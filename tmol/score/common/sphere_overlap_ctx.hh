@@ -108,7 +108,13 @@ struct RotSpheresCtxT {
 
   TMOL_HOST_DEVICE_FUNC auto sphere(int rot) const { return rot_spheres[rot]; }
 
-  TMOL_HOST_DEVICE_FUNC bool has_aabb() const { return false; }
+  TMOL_HOST_DEVICE_FUNC bool has_aabb() const {
+#if TMOL_PORTABLE_METAL
+    return false;
+#else
+    return rot_spheres.size(1) >= 10;
+#endif
+  }
 
   template <typename F>
   TMOL_HOST_DEVICE_FUNC void visit_views(F f) {

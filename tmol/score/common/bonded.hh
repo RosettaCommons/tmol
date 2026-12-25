@@ -165,6 +165,14 @@ template <typename T>
 struct has_cpu_connection_cache<T, std::void_t<typename T::ConnectionCache>>
     : std::true_type {};
 
+template <typename T, typename = void>
+struct has_cuda_connection_cache : std::false_type {};
+
+template <typename T>
+struct has_cuda_connection_cache<
+    T,
+    std::void_t<typename T::CudaConnectionCache>> : std::true_type {};
+
 }  // namespace detail
 
 template <
@@ -311,7 +319,73 @@ void bonded_rotamer(
         {},
         WG::lane());
   };
-#ifndef __NVCC__
+#ifdef __NVCC__
+  if constexpr (
+      !Backward && D == Device::CUDA
+      && detail::has_cuda_connection_cache<Tables>::value) {
+    if (block_pairs && !compute_derivs) {
+      int64_t const total = indices.size(1);
+      constexpr int64_t chunk_size = 32;
+      int const n_chunks = int((total + chunk_size - 1) / chunk_size);
+      auto score_chunk = [=] __device__(int chunk) {
+        __shared__ typename Tables::CudaConnectionCache caches[WG::warps];
+        auto& cache = caches[WG::warp_id()];
+        int const tid = int(threadIdx.x & 31u);
+        if (tid == 0) {
+          cache.type1 = -1;
+          cache.conn1 = -1;
+          cache.type2 = -1;
+          cache.conn2 = -1;
+          cache.count = 0;
+        }
+        __syncwarp();
+        int64_t const begin = int64_t(chunk) * chunk_size;
+        int64_t const end =
+            begin + chunk_size < total ? begin + chunk_size : total;
+        for (int64_t entry = begin; entry < end; ++entry) {
+          int const owner = owners[entry];
+          int const i = owner / (ports + 1);
+          int const conn = owner % (ports + 1);
+          if (movable.size(0)
+              && detail::bonded_pair_is_frozen<Tables>(
+                  movable,
+                  connections,
+                  poses[i],
+                  blocks[i],
+                  blocks[indices[2][entry]]))
+            continue;
+          BondedBlock a{types[i], conn == ports ? -1 : conn, offsets[i]};
+          BondedBlock b{};
+          if (conn != ports) {
+            int const j = indices[2][entry];
+            b = {
+                types[j],
+                connections[poses[i]][blocks[i]][conn][1],
+                offsets[j]};
+          }
+          detail::BondedOutput<false, Tables::channels, D, Real, Real, Real>
+              out{&values[0][entry], values.stride(0), gradient, {}, false};
+          tables.template evaluate_cuda_cached<32>(
+              tid, coords, a, b, out, cache);
+          int shared = 0;
+          Vec<Real, Tables::channels> sums;
+#pragma unroll
+          for (int ch = 0; ch < Tables::channels; ++ch)
+            sums[ch] = Ops<D>::template reduce_in_workgroup<32>(
+                out.scores[ch], shared, portable::plus_t<Real>(), WG::lane());
+          if (tid == 0) {
+#pragma unroll
+            for (int ch = 0; ch < Tables::channels; ++ch)
+              if (sums[ch] != 0) values[ch][entry] += sums[ch];
+          }
+        }
+      };
+      Ops<D>::template foreach_independent_warp_workgroup<launch_t>(
+          mgr, n_chunks, score_chunk);
+      return;
+    }
+  }
+#else
   if constexpr (
       !Backward && D == Device::CPU
       && detail::has_cpu_connection_cache<Tables>::value) {

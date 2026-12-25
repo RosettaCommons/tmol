@@ -209,9 +209,96 @@ TMOL_HOST_DEVICE_FUNC void compute_block_spheres_from_rot_body(
   ctx.block_spheres[pose][block][1] = cy;
   ctx.block_spheres[pose][block][2] = cz;
   ctx.block_spheres[pose][block][3] = rmax;
+#if !TMOL_PORTABLE_METAL
+  if (ctx.rot_spheres.size(1) >= 10 && ctx.block_spheres.size(2) >= 10) {
+    Real const pos_inf = std::numeric_limits<Real>::infinity();
+    Real bmin0 = pos_inf, bmin1 = pos_inf, bmin2 = pos_inf;
+    Real bmax0 = -pos_inf, bmax1 = -pos_inf, bmax2 = -pos_inf;
+    bool valid = true;
+    for (int r = 0; r < n_rots; ++r) {
+      Real const lo0 = ctx.rot_spheres[rot_start + r][4];
+      Real const lo1 = ctx.rot_spheres[rot_start + r][5];
+      Real const lo2 = ctx.rot_spheres[rot_start + r][6];
+      Real const hi0 = ctx.rot_spheres[rot_start + r][7];
+      Real const hi1 = ctx.rot_spheres[rot_start + r][8];
+      Real const hi2 = ctx.rot_spheres[rot_start + r][9];
+      if (!(tmol::portable::math::isfinite(lo0)
+            && tmol::portable::math::isfinite(lo1)
+            && tmol::portable::math::isfinite(lo2)
+            && tmol::portable::math::isfinite(hi0)
+            && tmol::portable::math::isfinite(hi1)
+            && tmol::portable::math::isfinite(hi2))) {
+        valid = false;
+        break;
+      }
+      if (lo0 < bmin0) bmin0 = lo0;
+      if (lo1 < bmin1) bmin1 = lo1;
+      if (lo2 < bmin2) bmin2 = lo2;
+      if (hi0 > bmax0) bmax0 = hi0;
+      if (hi1 > bmax1) bmax1 = hi1;
+      if (hi2 > bmax2) bmax2 = hi2;
+    }
+    Real const nan_v = std::numeric_limits<Real>::quiet_NaN();
+    ctx.block_spheres[pose][block][4] = valid ? bmin0 : nan_v;
+    ctx.block_spheres[pose][block][5] = valid ? bmin1 : nan_v;
+    ctx.block_spheres[pose][block][6] = valid ? bmin2 : nan_v;
+    ctx.block_spheres[pose][block][7] = valid ? bmax0 : nan_v;
+    ctx.block_spheres[pose][block][8] = valid ? bmax1 : nan_v;
+    ctx.block_spheres[pose][block][9] = valid ? bmax2 : nan_v;
+  }
+#endif
 }
 
-// Whether two rotamers' bounding spheres reach each other.
+#if !TMOL_PORTABLE_METAL
+// Conservative Euclidean gap test between two AABBs for positive reach.
+// Never prunes pairs whose exact gap is strictly below reach, including at
+// FP32/FP64 rounding boundaries, CUDA --use_fast_math flush-to-zero on
+// subnormals, subnormal reach*reach, and large-coordinate overflow.
+template <typename Real>
+TMOL_HOST_DEVICE_FUNC bool aabb_gap_within_reach(
+    Real min1x,
+    Real min1y,
+    Real min1z,
+    Real max1x,
+    Real max1y,
+    Real max1z,
+    Real min2x,
+    Real min2y,
+    Real min2z,
+    Real max2x,
+    Real max2y,
+    Real max2z,
+    Real reach) {
+  Real const xa = min1x - max2x;
+  Real const xb = min2x - max1x;
+  Real const gx = xa > Real(0) ? xa : (xb > Real(0) ? xb : Real(0));
+  Real const ya = min1y - max2y;
+  Real const yb = min2y - max1y;
+  Real const gy = ya > Real(0) ? ya : (yb > Real(0) ? yb : Real(0));
+  Real const za = min1z - max2z;
+  Real const zb = min2z - max1z;
+  Real const gz = za > Real(0) ? za : (zb > Real(0) ? zb : Real(0));
+  Real const min_normal = std::numeric_limits<Real>::min();
+  Real const slack = Real(1) + Real(8) * std::numeric_limits<Real>::epsilon();
+  // Under IEEE-754 or FTZ subtraction, fl(b - a) <= (b - a)*(1 + eps) + min_normal.
+  // By the Euclidean triangle inequality, adding 2 * min_normal (> sqrt(3) * min_normal)
+  // keeps both per-axis and L2 tests conservative across all finite coordinates.
+  Real const axis_tol = reach * slack + Real(2) * min_normal;
+  if (!(axis_tol < std::numeric_limits<Real>::max() * Real(0.5))) return true;
+  if (gx > axis_tol || gy > axis_tol || gz > axis_tol) return false;
+  Real const tol2 = axis_tol * axis_tol;
+  if (tol2 >= min_normal
+      && tol2 < std::numeric_limits<Real>::max() * Real(0.5)) {
+    return (gx * gx + gy * gy + gz * gz) <= tol2;
+  }
+  Real const sx = gx / axis_tol;
+  Real const sy = gy / axis_tol;
+  Real const sz = gz / axis_tol;
+  return (sx * sx + sy * sy + sz * sz) <= slack;
+}
+#endif
+
+// Whether two rotamers' bounding spheres (and AABBs, when present) reach each other.
 template <typename RotSpheresView, typename Real>
 TMOL_HOST_DEVICE_FUNC bool rot_spheres_overlap_view(
     TMOL_THREAD RotSpheresView const& rot_spheres,
@@ -222,7 +309,26 @@ TMOL_HOST_DEVICE_FUNC bool rot_spheres_overlap_view(
   Real const dy = rot_spheres[rot1][1] - rot_spheres[rot2][1];
   Real const dz = rot_spheres[rot1][2] - rot_spheres[rot2][2];
   Real const threshold = rot_spheres[rot1][3] + rot_spheres[rot2][3] + reach;
-  return dx * dx + dy * dy + dz * dz < threshold * threshold;
+  if (!(dx * dx + dy * dy + dz * dz < threshold * threshold)) return false;
+#if !TMOL_PORTABLE_METAL
+  if (rot_spheres.size(1) >= 10 && reach > Real(0)) {
+    return aabb_gap_within_reach(
+        rot_spheres[rot1][4],
+        rot_spheres[rot1][5],
+        rot_spheres[rot1][6],
+        rot_spheres[rot1][7],
+        rot_spheres[rot1][8],
+        rot_spheres[rot1][9],
+        rot_spheres[rot2][4],
+        rot_spheres[rot2][5],
+        rot_spheres[rot2][6],
+        rot_spheres[rot2][7],
+        rot_spheres[rot2][8],
+        rot_spheres[rot2][9],
+        reach);
+  }
+#endif
+  return true;
 }
 
 // Shared prologue of the count and fill passes: resolve a linear candidate
@@ -287,12 +393,52 @@ TMOL_HOST_DEVICE_FUNC void rot_pair_body(
       }
     }
   } else {
+#if !TMOL_PORTABLE_METAL
+    bool const use_aabb = ctx.rot_spheres.size(1) >= 10 && ctx.reach > Real(0);
+#endif
     for (int i = 0; i < nr1; ++i) {
+      int const r1 = off1 + i;
+      Real const x1 = ctx.rot_spheres[r1][0];
+      Real const y1 = ctx.rot_spheres[r1][1];
+      Real const z1 = ctx.rot_spheres[r1][2];
+      Real const rad1 = ctx.rot_spheres[r1][3];
+#if !TMOL_PORTABLE_METAL
+      Real const min1x = use_aabb ? ctx.rot_spheres[r1][4] : Real(0);
+      Real const min1y = use_aabb ? ctx.rot_spheres[r1][5] : Real(0);
+      Real const min1z = use_aabb ? ctx.rot_spheres[r1][6] : Real(0);
+      Real const max1x = use_aabb ? ctx.rot_spheres[r1][7] : Real(0);
+      Real const max1y = use_aabb ? ctx.rot_spheres[r1][8] : Real(0);
+      Real const max1z = use_aabb ? ctx.rot_spheres[r1][9] : Real(0);
+#endif
       for (int64_t begin = 0; begin < nr2; begin += width) {
         int const j = int(begin) + lane;
-        bool const hit = j < nr2
-                         && rot_spheres_overlap_view(
-                             ctx.rot_spheres, off1 + i, off2 + j, ctx.reach);
+        bool hit = false;
+        if (j < nr2) {
+          int const r2 = off2 + j;
+          Real const dx = x1 - ctx.rot_spheres[r2][0];
+          Real const dy = y1 - ctx.rot_spheres[r2][1];
+          Real const dz = z1 - ctx.rot_spheres[r2][2];
+          Real const threshold = (rad1 + ctx.rot_spheres[r2][3]) + ctx.reach;
+          hit = dx * dx + dy * dy + dz * dz < threshold * threshold;
+#if !TMOL_PORTABLE_METAL
+          if (hit && use_aabb) {
+            hit = aabb_gap_within_reach(
+                min1x,
+                min1y,
+                min1z,
+                max1x,
+                max1y,
+                max1z,
+                ctx.rot_spheres[r2][4],
+                ctx.rot_spheres[r2][5],
+                ctx.rot_spheres[r2][6],
+                ctx.rot_spheres[r2][7],
+                ctx.rot_spheres[r2][8],
+                ctx.rot_spheres[r2][9],
+                ctx.reach);
+          }
+#endif
+        }
 #ifdef __CUDA_ARCH__
         unsigned const mask = __ballot_sync(0xffffffffu, hit);
         int const rank = __popc(mask & ((1u << lane) - 1));
@@ -304,7 +450,7 @@ TMOL_HOST_DEVICE_FUNC void rot_pair_body(
           if (hit) {
             int const out = ctx.pair_offsets[candidate] + count + rank;
             ctx.indices[0][out] = pose;
-            ctx.indices[1][out] = off1 + i;
+            ctx.indices[1][out] = r1;
             ctx.indices[2][out] = off2 + j;
           }
         }

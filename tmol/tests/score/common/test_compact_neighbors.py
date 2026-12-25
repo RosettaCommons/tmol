@@ -88,3 +88,342 @@ def test_neighbor_ops_reject_missing_inputs():
         )
     with pytest.raises(RuntimeError, match="hydrogen-bond base inputs"):
         bridge.hbond_base_indices(0, [])
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+def test_rotamer_spheres_aabb_pruning_and_edge_cases(torch_device, dtype):
+    bridge = _load_bridge()
+    # Block 0 rot 0: [-5, 0, 0] and [5, 0, 0] -> sphere center (0, 0, 0) r=5, AABB x=[-5, 5], y=[0, 0].
+    # Block 1 rot 1: [9, 4, 0] and [9, 14, 0] -> sphere center (9, 9, 0) r=5, dist=12.73 < 13 (spheres overlap),
+    #   AABB x=[9, 9], y=[4, 14] -> gap to rot 0 is (4, 4, 0) -> dist 5.66 > 3.0 (AABB prunes).
+    # Block 1 rot 2: [7, 1, 0] and [7, 11, 0] -> AABB gap to rot 0 is (2, 1, 0) -> dist 2.24 < 3.0 (kept).
+    coords = torch.tensor(
+        [
+            [-5.0, 0.0, 0.0],
+            [5.0, 0.0, 0.0],
+            [9.0, 4.0, 0.0],
+            [9.0, 14.0, 0.0],
+            [7.0, 1.0, 0.0],
+            [7.0, 11.0, 0.0],
+        ],
+        dtype=dtype,
+        device=torch_device,
+    )
+
+    def i32(vals):
+        return torch.tensor(vals, dtype=torch.int32, device=torch_device)
+    offsets = i32([0, 2, 4])
+    first_bt = i32([[0, 0]])
+    rot_bt = i32([0, 0, 0])
+    counts = i32([[1, 2]])
+    starts = i32([[0, 1]])
+    n_atoms = i32([2])
+    groups = i32([[-1, -1]])
+
+    rot_spheres, block_spheres = bridge.rotamer_spheres(
+        coords, [offsets, first_bt, rot_bt, counts, starts, n_atoms]
+    )
+    expected_cols = 4 if torch_device.type == "mps" else 10
+    assert rot_spheres.shape == (3, expected_cols)
+    assert block_spheres.shape == (1, 2, expected_cols)
+
+    pairs = bridge.rotamer_dispatch_page(
+        block_spheres, [first_bt, counts, starts, rot_spheres, groups], 3.0, 0, 3
+    )
+    pair_list = list(zip(pairs[1].cpu().tolist(), pairs[2].cpu().tolist()))
+    if expected_cols == 10:
+        assert pair_list == [(0, 0), (0, 2), (1, 1), (2, 2)]
+    else:
+        assert (0, 2) in pair_list
+
+    # Zero reach disables AABB gap pruning and stays finite-safe.
+    zero_pairs = bridge.rotamer_dispatch_page(
+        block_spheres, [first_bt, counts, starts, rot_spheres, groups], 0.0, 0, 3
+    )
+    assert zero_pairs.shape[0] == 3
+
+    # Tiny positive reach whose square underflows to 0 must keep overlapping
+    # boxes and self-pairs rather than rejecting 0 < 0.
+    tiny_coords = torch.tensor(
+        [
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+        ],
+        dtype=dtype,
+        device=torch_device,
+    )
+    t_offsets = i32([0, 2])
+    t_first_bt = i32([[0, 0]])
+    t_rot_bt = i32([0, 0])
+    t_counts = i32([[1, 1]])
+    t_starts = i32([[0, 1]])
+    t_rs, t_bs = bridge.rotamer_spheres(
+        tiny_coords, [t_offsets, t_first_bt, t_rot_bt, t_counts, t_starts, n_atoms]
+    )
+    tiny_pairs = bridge.rotamer_dispatch_page(
+        t_bs, [t_first_bt, t_counts, t_starts, t_rs, groups], 1e-25, 0, 3
+    )
+    assert list(zip(tiny_pairs[1].cpu().tolist(), tiny_pairs[2].cpu().tolist())) == [
+        (0, 0),
+        (0, 1),
+        (1, 1),
+    ]
+
+    # Exact (r1 + r2) + reach summation order must not drop pairs at 5.9999995 A.
+    edge_coords = torch.tensor(
+        [
+            [-0.18388794, 0.0, 0.0],
+            [0.0, 0.0, 0.0],
+            [5.9999995, 0.0, 0.0],
+            [10.95639, 0.0, 0.0],
+        ],
+        dtype=dtype,
+        device=torch_device,
+    )
+    e_rs, e_bs = bridge.rotamer_spheres(
+        edge_coords, [t_offsets, t_first_bt, t_rot_bt, t_counts, t_starts, n_atoms]
+    )
+    edge_pairs = bridge.rotamer_dispatch_page(
+        e_bs, [t_first_bt, t_counts, t_starts, e_rs, groups], 6.0, 0, 3
+    )
+    assert (0, 1) in list(
+        zip(edge_pairs[1].cpu().tolist(), edge_pairs[2].cpu().tolist())
+    )
+
+    # Strict-cutoff AABB rounding: exact gap 6 - 2^-24 < 6 rounds to 6.0 in FP32
+    # and must not be dropped as a false negative.
+    round_coords = torch.tensor(
+        [
+            [2.0**-24, 0.0, 0.0],
+            [2.0**-24, 1.0, 0.0],
+            [6.0, 0.0, 0.0],
+            [6.0, 1.0, 0.0],
+        ],
+        dtype=dtype,
+        device=torch_device,
+    )
+    r_rs, r_bs = bridge.rotamer_spheres(
+        round_coords, [t_offsets, t_first_bt, t_rot_bt, t_counts, t_starts, n_atoms]
+    )
+    round_pairs = bridge.rotamer_dispatch_page(
+        r_bs, [t_first_bt, t_counts, t_starts, r_rs, groups], 6.0, 0, 3
+    )
+    assert (0, 1) in list(
+        zip(round_pairs[1].cpu().tolist(), round_pairs[2].cpu().tolist())
+    )
+
+    # Subnormal reach*reach must not drop a pair whose true gap < reach.
+    sub_coords = torch.tensor(
+        [
+            [0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [3.8e-23, 0.0, 0.0],
+            [3.8e-23, 1.0, 0.0],
+        ],
+        dtype=dtype,
+        device=torch_device,
+    )
+    s_rs, s_bs = bridge.rotamer_spheres(
+        sub_coords, [t_offsets, t_first_bt, t_rot_bt, t_counts, t_starts, n_atoms]
+    )
+    sub_pairs = bridge.rotamer_dispatch_page(
+        s_bs, [t_first_bt, t_counts, t_starts, s_rs, groups], 4.0e-23, 0, 3
+    )
+    assert (0, 1) in list(
+        zip(sub_pairs[1].cpu().tolist(), sub_pairs[2].cpu().tolist())
+    )
+
+    # Subnormal coordinates under CUDA --use_fast_math flush-to-zero must stay
+    # conservative across 4-col and 10-col block/rotamer bound combinations.
+    tiny = torch.finfo(dtype).tiny
+    for sign in (1.0, -1.0):
+        x0 = sign * 0.75 * tiny
+        x1 = sign * 1.5 * tiny
+        ftz_coords = torch.tensor(
+            [[x0, 0.0, 0.0], [x0, 1.0, 0.0], [x1, 0.0, 0.0], [x1, 1.0, 0.0]],
+            dtype=dtype,
+            device=torch_device,
+        )
+        f_rs, f_bs = bridge.rotamer_spheres(
+            ftz_coords, [t_offsets, t_first_bt, t_rot_bt, t_counts, t_starts, n_atoms]
+        )
+        for bs_in, rs_in in (
+            (f_bs, f_rs),
+            (f_bs[..., :4].contiguous(), f_rs),
+            (f_bs, f_rs[:, :4].contiguous()),
+            (f_bs[..., :4].contiguous(), f_rs[:, :4].contiguous()),
+        ):
+            ftz_pairs = bridge.rotamer_dispatch_page(
+                bs_in, [t_first_bt, t_counts, t_starts, rs_in, groups], 1.125 * tiny, 1, 2
+            )
+            assert list(
+                zip(ftz_pairs[1].cpu().tolist(), ftz_pairs[2].cpu().tolist())
+            ) == [(0, 1)]
+
+    # NaN coordinate in rotamer 1 must not drop valid rotamer 0 or crash.
+    nan_coords = coords.clone()
+    nan_coords[2, 0] = float("nan")
+    nan_rs, nan_bs = bridge.rotamer_spheres(
+        nan_coords, [offsets, first_bt, rot_bt, counts, starts, n_atoms]
+    )
+    nan_pairs = bridge.rotamer_dispatch_page(
+        nan_bs, [first_bt, counts, starts, nan_rs, groups], 3.0, 0, 3
+    )
+    assert (0, 0) in list(zip(nan_pairs[1].cpu().tolist(), nan_pairs[2].cpu().tolist()))
+
+
+@pytest.mark.parametrize("xmax", [8.0, -8.0])
+def test_custom_hbond_cutoff_matches_pose_rotamer_and_export(
+    xmax, default_database, torch_device
+):
+    import attr
+    from tests.data import data_path
+    from tmol import pose_stack_from_file, ScoreType
+    from tmol.score import ScoreFunction
+    from tmol.score._energy_tensor_plan import (
+        ScoringTensorParameters,
+        _bind_scorer,
+        _export_scorer,
+    )
+    from tmol.tests.score.hbond.test_hbond_energy_term import _current_rotamers
+
+    new_polys = []
+    for p in default_database.scoring.hbond.polynomial_parameters:
+        if p.dimension == "hbgd_AHdist":
+            d = {f.name: getattr(p, f.name) for f in attr.fields(type(p))}
+            d.update(xmin=-20.0, xmax=xmax, min_val=-10.0, max_val=-10.0, c_0=-10.0)
+            for k in range(1, 11):
+                d[f"c_{k}"] = 0.0
+            new_polys.append(type(p)(**d))
+        else:
+            new_polys.append(p)
+    hb_db = attr.evolve(
+        default_database.scoring.hbond, polynomial_parameters=tuple(new_polys)
+    )
+    custom_db = attr.evolve(
+        default_database,
+        scoring=attr.evolve(default_database.scoring, hbond=hb_db),
+    )
+
+    pose = pose_stack_from_file(
+        data_path("pdb", "1ubq.pdb"),
+        device=torch_device,
+        residue_end=15,
+        optimize_hydrogens=False,
+        missing_density_distance_threshold=0.0,
+    )
+    pose64 = attr.evolve(pose, coords=pose.coords.double())
+    pose64, rotamers, term = _current_rotamers(pose64, custom_db)
+    rotamers = attr.evolve(rotamers, coords=rotamers.coords.double())
+
+    direct_pose = float(term.render_whole_pose_scoring_module(pose64)(pose64.coords).sum())
+
+    sfn = ScoreFunction(custom_db, device=torch_device)
+    sfn.set_weight(ScoreType.hbond, 1.0)
+    wp = sfn.render_whole_pose_scoring_module(pose64)
+    wp_score = float(wp(pose64.coords).sum())
+
+    rs = sfn.render_rotamer_scoring_module(pose64, rotamers)
+    rot_table = rs(rotamers.coords)
+    rot_score = float(rot_table.coalesce().values().sum())
+
+    params = ScoringTensorParameters()
+    exported_wp = _export_scorer(wp, pose64.coords.shape, params)
+    exported_rs = _export_scorer(rs, rotamers.coords.shape, params)
+    bound_params = params.to(torch_device)
+    rebound_wp, _, _ = _bind_scorer(exported_wp, bound_params, dtype=torch.float64)
+    rebound_wp_score = float(rebound_wp(pose64.coords).sum())
+
+    rebound_rs, _, _ = _bind_scorer(exported_rs, bound_params, dtype=torch.float64)
+    rebound_rot_score = float(rebound_rs(rotamers.coords).coalesce().values().sum())
+
+    # Legacy archives written before custom HBond cutoff widening stored 5.5 A.
+    legacy_wp = {
+        **exported_wp,
+        "terms": [{**t, "cutoff": 5.5} for t in exported_wp["terms"]],
+    }
+    legacy_rs = {
+        **exported_rs,
+        "terms": [{**t, "cutoff": 5.5} for t in exported_rs["terms"]],
+    }
+    rebound_legacy_wp, _, _ = _bind_scorer(legacy_wp, bound_params, dtype=torch.float64)
+    rebound_legacy_wp_score = float(rebound_legacy_wp(pose64.coords).sum())
+    rebound_legacy_rs, _, _ = _bind_scorer(legacy_rs, bound_params, dtype=torch.float64)
+    legacy_rot_table = rebound_legacy_rs(rotamers.coords).coalesce()
+    rebound_legacy_rot_score = float(legacy_rot_table.values().sum())
+    legacy_pairs = set(
+        zip(
+            legacy_rot_table.indices()[1].cpu().tolist(),
+            legacy_rot_table.indices()[2].cpu().tolist(),
+        )
+    )
+
+    assert (11, 14) in legacy_pairs
+    assert wp_score == pytest.approx(direct_pose, rel=1e-12, abs=1e-10)
+    assert rot_score == pytest.approx(direct_pose, rel=1e-12, abs=1e-10)
+    assert rebound_wp_score == pytest.approx(direct_pose, rel=1e-12, abs=1e-10)
+    assert rebound_rot_score == pytest.approx(direct_pose, rel=1e-12, abs=1e-10)
+    assert rebound_legacy_wp_score == pytest.approx(direct_pose, rel=1e-12, abs=1e-10)
+    assert rebound_legacy_rot_score == pytest.approx(direct_pose, rel=1e-12, abs=1e-10)
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+def test_direct_hbond_inference_mode_and_zero_cuda_sync(
+    dtype, default_database, torch_device
+):
+    from tests.data import data_path
+    from tmol import pose_stack_from_file, ScoreType
+    from tmol.score import ScoreFunction
+
+    pose = pose_stack_from_file(data_path("pdb/1ubq.pdb"), device=torch_device)
+    score = ScoreFunction(default_database, device=torch_device)
+    score.set_weight(ScoreType.hbond, 1.0)
+    score.pre_work_initialization(pose)
+    term = next(iter(score.all_terms()))
+    module = term.render_whole_pose_scoring_module(pose)
+    coords = pose.coords.to(dtype)
+    expected = module(coords)
+    common = (coords.reshape(-1, 3), *module.common_parameters)
+    call = term.get_pose_score_term_function()
+    pose_args = (pose, pose.packed_block_types.hbpbt_params)
+    attr_args = term.get_score_term_attributes(pose)
+    nb = module._empty_block_neighbors
+
+    # Both direct call forms work inside torch.inference_mode() and match module.
+    with torch.inference_mode():
+        inf_attrs = term.get_score_term_attributes(pose)
+        for attrs in (pose_args, attr_args, inf_attrs):
+            scores, _ = call(*common, *attrs, False, nb)
+            torch.testing.assert_close(scores, expected)
+
+        # In-place cutoff edit inside inference_mode invalidates the reach cache.
+        from tmol.score._standard_terms import _hbond_reach_for_table
+
+        assert _hbond_reach_for_table(inf_attrs[20]) == pytest.approx(5.5)
+        inf_attrs[20][0, 5] = 8.0
+        assert _hbond_reach_for_table(inf_attrs[20]) == pytest.approx(8.0)
+
+        # Even a caller-constructed inference tensor must not cache stale reach.
+        raw_inf_glob = inf_attrs[20].clone()
+        assert raw_inf_glob.is_inference()
+        assert _hbond_reach_for_table(raw_inf_glob) == pytest.approx(8.0)
+        raw_inf_glob[0, 5] = 9.5
+        assert _hbond_reach_for_table(raw_inf_glob) == pytest.approx(9.5)
+
+    # Warmed direct calls under no_grad and inference_mode perform zero CUDA syncs.
+    if torch_device.type == "cuda":
+        for ctx in (torch.no_grad, torch.inference_mode):
+            with ctx():
+                warm_attrs = term.get_score_term_attributes(pose)
+                for attrs in (pose_args, warm_attrs):
+                    call(*common, *attrs, False, nb)
+                torch.cuda.synchronize()
+                torch.cuda.set_sync_debug_mode("error")
+                try:
+                    for attrs in (pose_args, warm_attrs):
+                        for _ in range(5):
+                            call(*common, *attrs, False, nb)
+                finally:
+                    torch.cuda.set_sync_debug_mode("default")

@@ -41,6 +41,7 @@ from tmol.score.common._scoring_module import (
     _iter_rotamer_dispatches,
     _parameter_versions,
     _parameters_changed,
+    _reusable_setup,
 )
 from tmol.score.disulfide._params import DisulfideGlobalParams
 from tmol.score.dunbrack._params import DunbrackParamResolver
@@ -107,6 +108,7 @@ def _scoring_annotation(term, pbt, name, key):
     return term.setup_packed_block_types(pbt) if cached is None else cached
 
 
+@_reusable_setup
 def _pair_parameters(*args):
     """Share integer topology, but isolate editable tables from cached chemistry."""
     tables = list(args)
@@ -232,10 +234,37 @@ class _AtomPairEnergyTerm(_PairEnergyTerm):
         )
 
 
-@cache
+_HBOND_REACH_CACHE = WeakIdentityLRU(capacity=256)
+
+
 @cache
 def _hbond_neighbor_reach():
     return _load_bridge().hbond_neighbor_reach()
+
+
+def _hbond_reach_for_table(global_param_table: torch.Tensor) -> float:
+    if global_param_table.is_inference():
+        return max(
+            _hbond_neighbor_reach(),
+            abs(float(global_param_table[0, 5].item())),
+        )
+    return _HBOND_REACH_CACHE.get_or_create(
+        global_param_table,
+        (global_param_table._version,),
+        lambda: max(
+            _hbond_neighbor_reach(),
+            abs(float(global_param_table[0, 5].item())),
+        ),
+    )
+
+
+def _cache_hbond_reach(global_param_table: torch.Tensor, reach: float) -> None:
+    if not global_param_table.is_inference():
+        _HBOND_REACH_CACHE.get_or_create(
+            global_param_table,
+            (global_param_table._version,),
+            lambda: reach,
+        )
 
 
 def _hbond_bases(common, connections, tables):
@@ -279,7 +308,14 @@ class HBondEnergyTerm(_PairEnergyTerm, HBondDependentTerm):
         self.hb_param_db = CompactedHBondDatabase.from_database(
             param_db.chemical, param_db.scoring.hbond, device
         )
-        self._max_dis = _hbond_neighbor_reach()
+        distances = [
+            p.xmax
+            for p in param_db.scoring.hbond.polynomial_parameters
+            if p.dimension == "hbgd_AHdist"
+        ]
+        max_ha_dis = abs(float(numpy.float32(max(distances, default=0.0))))
+        self._max_dis = max(_hbond_neighbor_reach(), max_ha_dis)
+        _cache_hbond_reach(self.hb_param_db.global_param_table, self._max_dis)
 
     score_only_in_no_grad = property(lambda self: self.device.type == "cuda")
 
@@ -310,33 +346,50 @@ class HBondEnergyTerm(_PairEnergyTerm, HBondDependentTerm):
             and int((pose_stack.block_type_ind >= 0).sum()) >= 2048
         )
 
+    @classmethod
+    def _bind_prepared(cls, inputs, args, cutoff, *, score_only_in_no_grad=False):
+        reach = _hbond_reach_for_table(args[20])
+        if cutoff is not None:
+            reach = max(float(cutoff), reach)
+        return super()._bind_prepared(
+            inputs, args, reach, score_only_in_no_grad=score_only_in_no_grad
+        )
+
     @staticmethod
     def _hbond_score_args(common, params, block_pair):
         # The native score gathers the current base coordinates by index.
         bases = params[22]
         if bases is None:
             bases = _hbond_bases(common, params[0], params[3:18])
+        reach = _hbond_reach_for_table(params[20])
         return (
             *common,
             *params[1:6],
             *params[10:21],
             bases,
-            _hbond_neighbor_reach(),
+            reach,
             block_pair,
         )
 
+    def _direct_hbond_args(self, args, common_len):
+        if isinstance(args[-4], PoseStack) or isinstance(args[-5], PoseStack):
+            reach = _hbond_reach_for_table(self.hb_param_db.global_param_table)
+        else:
+            reach = _hbond_reach_for_table(args[common_len + 20])
+        prepared = _direct_pair_args(args, self._hbond_parameters)
+        _cache_hbond_reach(prepared[common_len + 20], reach)
+        return prepared
+
     def pose_score_hbond(self, *args) -> list[torch.Tensor]:
-        return self._score_hbond_pose(*_direct_pair_args(args, self._hbond_parameters))
+        return self._score_hbond_pose(*self._direct_hbond_args(args, 13))
 
     def rotamer_score_hbond(self, *args) -> list[torch.Tensor]:
-        return self._score_hbond_rotamers(
-            *_direct_pair_args(args, self._hbond_parameters)
-        )
+        return self._score_hbond_rotamers(*self._direct_hbond_args(args, 14))
 
     def iter_packing_rotamer_scores(
         self, *args
     ) -> Iterator[Sequence[torch.Tensor | None]]:
-        return self._iter_hbond_scores(*_direct_pair_args(args, self._hbond_parameters))
+        return self._iter_hbond_scores(*self._direct_hbond_args(args, 14))
 
     @classmethod
     def _score_hbond_pose(cls, *args):
@@ -357,11 +410,12 @@ class HBondEnergyTerm(_PairEnergyTerm, HBondDependentTerm):
     @classmethod
     def _iter_hbond_scores(cls, *args):
         common, params, (pairs, topology_only) = args[:14], args[14:-2], args[-2:]
+        reach = _hbond_reach_for_table(params[20])
         prep = None if topology_only else cls._hbond_score_args(common, params, pairs)
         for idx in _iter_rotamer_dispatches(
             common,
             params[3],
-            _hbond_neighbor_reach(),
+            reach,
             _PACK_HBOND_ROTAMER_CANDIDATE_WINDOW,
         ):
             yield (None, idx) if topology_only else cls._score_ops.rotamer(*prep, idx)
@@ -375,7 +429,7 @@ class HBondEnergyTerm(_PairEnergyTerm, HBondDependentTerm):
     def _hbond_parameters(self, pose_stack, hb, bases):
         pbt = pose_stack.packed_block_types
         sep = pose_stack._ensure_bondsep()
-        return _pair_parameters(
+        params = _pair_parameters(
             pose_stack.inter_residue_connections,
             sep.near_blocks,
             sep.bondsep,
@@ -384,6 +438,10 @@ class HBondEnergyTerm(_PairEnergyTerm, HBondDependentTerm):
             getattr(pose_stack, "_hbond_allow_split_pairs", False),
             bases,
         )
+        _cache_hbond_reach(
+            params[20], _hbond_reach_for_table(self.hb_param_db.global_param_table)
+        )
+        return params
 
     def get_score_term_attributes(
         self, pose_stack: PoseStack
