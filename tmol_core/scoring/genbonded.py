@@ -6,12 +6,13 @@ lifetimes; this object owns lookup caches for exactly the supplied databases.
 
 import math
 from functools import cached_property
+from types import FunctionType, MappingProxyType
 from typing import Any, List, NamedTuple
 import numpy
 
 from tmol_core.scoring._genbonded_inter import build_inter_tables
 from tmol_core.scoring.atom_ids import AtomNames
-from tmol_core.scoring.channels import PalettePreparation
+from tmol_core.scoring.channels import PalettePreparation, ScoreTerm
 from tmol_core.chemical.restypes import BondType, RefinedResidueType
 from tmol_core.chemical.constants import CONJUGATION_PREFIX, MAX_PATHS_FROM_CONNECTION
 from tmol_core.scoring.dunbrack import (
@@ -26,8 +27,38 @@ from tmol_core.scoring.torsion_ownership import (
     _omega_connection,
     proper_torsions,
 )
+from tmol_core.weak_identity_cache import WeakIdentityLRU
 
 MAX_HIER_DEPTH = 5
+
+_GEN_TYPE_TO_IDX_CACHE = WeakIdentityLRU(capacity=16)
+_GEN_CHEM_ELEMENT_CACHE = WeakIdentityLRU(capacity=16)
+_GEN_DUNBRACK_LOOKUP_CACHE = WeakIdentityLRU(capacity=16)
+_GEN_INTER_TABLES_CACHE = WeakIdentityLRU(capacity=16)
+_GEN_PARAM_LOOKUP_CACHE = WeakIdentityLRU(capacity=16)
+_GEN_BLOCK_PREP_CACHE = WeakIdentityLRU(capacity=1024)
+_GEN_BLOCK_CONN_CACHE = WeakIdentityLRU(capacity=1024)
+_GEN_PACKED_CACHE = WeakIdentityLRU(capacity=16)
+_UNSET = object()
+
+
+def _freeze_array(arr: numpy.ndarray) -> numpy.ndarray:
+    arr.flags.writeable = False
+    return arr
+
+
+def _copy_gen_packed(data: "GenBondedPackedData") -> "GenBondedPackedData":
+    return GenBondedPackedData(
+        data.intra_subgraphs.copy(),
+        data.intra_subgraph_offsets.copy(),
+        data.intra_params.copy(),
+        data.atom_type_hierarchy.copy(),
+        data.atom_is_rosetta.copy(),
+        data.connection_bond_bins.copy(),
+        data.conn_scored_elsewhere.copy(),
+        data.source_atom_index.copy(),
+        data.source_block_type_index.copy(),
+    )
 
 
 def _linear_centers(block_type: RefinedResidueType) -> frozenset:
@@ -133,16 +164,81 @@ class GenBondedPreparation(AtomNames, PalettePreparation):
         )
         return (*packed, *self._prepared("inter_tables", self.inter_tables))
 
+    def _uses_default_preparation(self) -> bool:
+        cls = type(self)
+        if cls is not GenBondedPreparation and not ScoreTerm._is_stock.fget(self):
+            return False
+        inst = self.__dict__
+        for name, default_val in _GEN_DEFAULTS.items():
+            if name in inst:
+                if name == "_dunbrack_lookup" and inst[name] is inst.get(
+                    "_stock_dunbrack_lookup", _UNSET
+                ):
+                    pass
+                else:
+                    return False
+            for base in cls.__mro__:
+                if name in base.__dict__:
+                    if base.__dict__[name] is not default_val:
+                        return False
+                    break
+        return True
+
+    def __getstate__(self):
+        state = self.__dict__.copy()
+        for key in ("_type_to_idx", "_element_for_atom_type"):
+            val = state.get(key)
+            if isinstance(val, MappingProxyType):
+                state[key] = dict(val)
+        stock_dun = state.pop("_stock_dunbrack_lookup", _UNSET)
+        if state.get("_dunbrack_lookup", _UNSET) is stock_dun:
+            state.pop("_dunbrack_lookup", None)
+        return state
+
+    def __setstate__(self, state):
+        for key in ("_type_to_idx", "_element_for_atom_type"):
+            val = state.get(key)
+            if isinstance(val, dict):
+                state[key] = MappingProxyType(val)
+        self.__dict__.update(state)
+
     def __init__(self, chemical_database, genbonded_database, dunbrack_database=None):
         self._dunbrack_database = dunbrack_database
         self.gen_database = genbonded_database
-        self._type_to_idx = self.gen_database.make_type_to_idx()
+        try:
+            self._type_to_idx = _GEN_TYPE_TO_IDX_CACHE.get_or_create(
+                genbonded_database,
+                (),
+                lambda: MappingProxyType(genbonded_database.make_type_to_idx()),
+            )
+        except TypeError:
+            self._type_to_idx = MappingProxyType(genbonded_database.make_type_to_idx())
         self._all_type_names = list(self._type_to_idx)
-        self._torsion_params_cache = {}
-        self._improper_params_cache = {}
-        self._element_for_atom_type = {
-            at.name: at.element for at in chemical_database.atom_types
-        }
+        if self._uses_default_preparation():
+            try:
+                self._torsion_params_cache, self._improper_params_cache = (
+                    _GEN_PARAM_LOOKUP_CACHE.get_or_create(
+                        genbonded_database, (), lambda: ({}, {})
+                    )
+                )
+            except TypeError:
+                self._torsion_params_cache = {}
+                self._improper_params_cache = {}
+        else:
+            self._torsion_params_cache = {}
+            self._improper_params_cache = {}
+        try:
+            self._element_for_atom_type = _GEN_CHEM_ELEMENT_CACHE.get_or_create(
+                chemical_database,
+                (),
+                lambda: MappingProxyType(
+                    {at.name: at.element for at in chemical_database.atom_types}
+                ),
+            )
+        except TypeError:
+            self._element_for_atom_type = MappingProxyType(
+                {at.name: at.element for at in chemical_database.atom_types}
+            )
 
     @staticmethod
     def _calculate_offset(k1, k2, k3, k4):
@@ -330,10 +426,9 @@ class GenBondedPreparation(AtomNames, PalettePreparation):
         indices = [self._type_to_idx.get(ht, -1) for ht in hierarchy]
         return indices + [-1] * (MAX_HIER_DEPTH - len(indices))
 
-    def prepare_block(
+    def _compute_prepare_block(
         self, block_type: RefinedResidueType
     ) -> tuple[numpy.ndarray, numpy.ndarray, numpy.ndarray]:
-        """Pack tagged local torsions and the lookup hierarchy for inter-block bonds."""
         self._validate_generic_references(block_type)
         hierarchy = numpy.empty(
             (len(block_type.atoms), MAX_HIER_DEPTH), dtype=numpy.int32
@@ -374,10 +469,65 @@ class GenBondedPreparation(AtomNames, PalettePreparation):
         params[n:, :2] = improper_params
         return graphs, params, hierarchy
 
+    def prepare_block(
+        self, block_type: RefinedResidueType
+    ) -> tuple[numpy.ndarray, numpy.ndarray, numpy.ndarray]:
+        """Pack tagged local torsions and the lookup hierarchy for inter-block bonds."""
+        if self._uses_default_preparation():
+            is_generic = _generic_block(block_type, self.gen_database.rosetta_typed)
+            has_ref = any(atom.genbonded_type is not None for atom in block_type.atoms)
+            if not is_generic and not has_ref:
+                owners = (block_type, self.gen_database)
+                extra = ()
+            else:
+                elem_map = self._element_for_atom_type
+                elem_sig = tuple(elem_map.get(a.atom_type) for a in block_type.atoms)
+                ref_sig = (
+                    tuple(
+                        (a.genbonded_type, elem_map.get(a.genbonded_type))
+                        for a in block_type.atoms
+                        if a.genbonded_type is not None
+                    )
+                    if has_ref
+                    else ()
+                )
+                if is_generic and self._dunbrack_database is not None:
+                    owners = (block_type, self.gen_database, self._dunbrack_database)
+                    extra = (elem_sig, ref_sig, True)
+                else:
+                    owners = (block_type, self.gen_database)
+                    extra = (elem_sig, ref_sig, False)
+
+            def _build_frozen():
+                graphs, params, hierarchy = self._compute_prepare_block(block_type)
+                return (
+                    _freeze_array(graphs),
+                    _freeze_array(params),
+                    _freeze_array(hierarchy),
+                )
+
+            try:
+                graphs, params, hierarchy = _GEN_BLOCK_PREP_CACHE.get_or_create_many(
+                    owners, extra, _build_frozen
+                )
+                return graphs.copy(), params.copy(), hierarchy.copy()
+            except TypeError:
+                pass
+        return self._compute_prepare_block(block_type)
+
     @cached_property
     def _dunbrack_lookup(self):
         dun = self._dunbrack_database
-        return prepare_dunbrack_lookup(dun), _library_nchi(_libraries(dun))
+        try:
+            val = _GEN_DUNBRACK_LOOKUP_CACHE.get_or_create(
+                dun,
+                (),
+                lambda: (prepare_dunbrack_lookup(dun), _library_nchi(_libraries(dun))),
+            )
+        except TypeError:
+            val = (prepare_dunbrack_lookup(dun), _library_nchi(_libraries(dun)))
+        self._stock_dunbrack_lookup = val
+        return val
 
     def _claimed_local_bonds(self, block):
         """Exclude scored rotations, but allow extra chis used only for sampling."""
@@ -428,8 +578,52 @@ class GenBondedPreparation(AtomNames, PalettePreparation):
                     block.bond_to_type[bond], block.bond_to_ringness[bond]
                 )
 
-    def prepare_packed(
-        self, block_types: Any, block_values: Any = None, *, max_n_conn=0
+    def _block_conn_data(self, block: RefinedResidueType):
+        rosetta_typed = self.gen_database.rosetta_typed
+        is_generic = _generic_block(block, rosetta_typed)
+        has_conj = bool(block.connections) and _has_conjugation(block)
+        needs_claimed = bool(block.connections) and (is_generic or has_conj)
+
+        def _build():
+            is_rosetta = numpy.asarray(
+                [atom.atom_type in rosetta_typed for atom in block.atoms],
+                dtype=numpy.int32,
+            )
+            n_conn = len(block.connections)
+            if n_conn:
+                bins = numpy.zeros(
+                    (n_conn, MAX_PATHS_FROM_CONNECTION + 1), dtype=numpy.int32
+                )
+                excluded = numpy.zeros((n_conn,), dtype=numpy.int32)
+                self._prepare_connection_torsions(block, is_rosetta, bins, excluded)
+                return (
+                    _freeze_array(is_rosetta),
+                    _freeze_array(bins),
+                    _freeze_array(excluded),
+                )
+            return _freeze_array(is_rosetta), None, None
+
+        if not self._uses_default_preparation():
+            return _build()
+        if not needs_claimed:
+            owners = (block, self.gen_database)
+            extra = ()
+        else:
+            elem_map = self._element_for_atom_type
+            elem_sig = tuple(elem_map.get(a.atom_type) for a in block.atoms)
+            if self._dunbrack_database is not None:
+                owners = (block, self.gen_database, self._dunbrack_database)
+                extra = (elem_sig, True)
+            else:
+                owners = (block, self.gen_database)
+                extra = (elem_sig, False)
+        try:
+            return _GEN_BLOCK_CONN_CACHE.get_or_create_many(owners, extra, _build)
+        except TypeError:
+            return _build()
+
+    def _build_packed(
+        self, block_types: tuple, block_values: Any = None, *, max_n_conn=0
     ) -> GenBondedPackedData:
         """Pack native term arrays without attaching annotations to residues."""
         if block_values is None:
@@ -457,8 +651,10 @@ class GenBondedPreparation(AtomNames, PalettePreparation):
         source_block_type_index = numpy.empty(count, dtype=numpy.int32)
 
         rosetta_typed = self.gen_database.rosetta_typed
+        use_conn_cache = self._uses_default_preparation()
         by_name = {bt.name: i for i, bt in enumerate(block_types)}
         bases = {bt.name: bt for bt in block_types if bt.name == bt.base_name}
+        arange_cache = numpy.arange(width, dtype=numpy.int32)
         offset = 0
         for i, (bt, values) in enumerate(zip(block_types, block_values, strict=True)):
             graphs, parameters, hierarchy = values
@@ -473,17 +669,30 @@ class GenBondedPreparation(AtomNames, PalettePreparation):
             # Fragments retain the atom indices of their unsplit residue.
             source = bases.get(bt.base_name, bt) if bt.is_ligand_fragment else bt
             source_block_type_index[i] = by_name[source.name]
-            # Physical types determine ownership independently of lookup types.
-            for j, atom in enumerate(bt.atoms):
-                source_atom_index[i, j] = source.atom_to_idx.get(atom.name, j)
-                atom_is_rosetta[i, j] = atom.atom_type in rosetta_typed
-            if bt.connections:
-                self._prepare_connection_torsions(
-                    bt,
-                    atom_is_rosetta[i, : len(bt.atoms)],
-                    conn_bond_bins[i],
-                    conn_scored_elsewhere[i],
-                )
+            n_atoms = len(bt.atoms)
+            if source is bt:
+                source_atom_index[i, :n_atoms] = arange_cache[:n_atoms]
+            else:
+                for j, atom in enumerate(bt.atoms):
+                    source_atom_index[i, j] = source.atom_to_idx.get(atom.name, j)
+            if use_conn_cache:
+                is_rosetta_bt, bins_bt, excluded_bt = self._block_conn_data(bt)
+                atom_is_rosetta[i, :n_atoms] = is_rosetta_bt
+                if bins_bt is not None:
+                    n_conn = len(bins_bt)
+                    conn_bond_bins[i, :n_conn] = bins_bt
+                    conn_scored_elsewhere[i, :n_conn] = excluded_bt
+            else:
+                # Physical types determine ownership independently of lookup types.
+                for j, atom in enumerate(bt.atoms):
+                    atom_is_rosetta[i, j] = atom.atom_type in rosetta_typed
+                if bt.connections:
+                    self._prepare_connection_torsions(
+                        bt,
+                        atom_is_rosetta[i, :n_atoms],
+                        conn_bond_bins[i],
+                        conn_scored_elsewhere[i],
+                    )
 
         return GenBondedPackedData(
             intra_subgraphs,
@@ -497,8 +706,79 @@ class GenBondedPreparation(AtomNames, PalettePreparation):
             source_block_type_index,
         )
 
-    def inter_tables(self) -> tuple[numpy.ndarray, ...]:
-        """Database-wide tables, shared without retaining their database owner."""
-        return build_inter_tables(
+    def prepare_packed(
+        self, block_types: Any, block_values: Any = None, *, max_n_conn=0
+    ) -> GenBondedPackedData:
+        """Pack native term arrays without attaching annotations to residues."""
+        block_types = tuple(block_types)
+        if block_values is None and block_types and self._uses_default_preparation():
+            owners = (
+                (
+                    self.gen_database,
+                    self._dunbrack_database,
+                    *block_types,
+                )
+                if self._dunbrack_database is not None
+                else (self.gen_database, *block_types)
+            )
+            elem_map = self._element_for_atom_type
+            used_types = sorted(
+                {
+                    t
+                    for bt in block_types
+                    for a in bt.atoms
+                    for t in (a.atom_type, a.genbonded_type)
+                    if t is not None
+                }
+            )
+            elem_sig = tuple((t, elem_map.get(t)) for t in used_types)
+            extra = (int(max_n_conn), self._dunbrack_database is not None, elem_sig)
+
+            def _build_frozen():
+                packed = self._build_packed(block_types, max_n_conn=max_n_conn)
+                for arr in packed:
+                    _freeze_array(arr)
+                return packed
+
+            try:
+                cached = _GEN_PACKED_CACHE.get_or_create_many(
+                    owners, extra, _build_frozen
+                )
+                return _copy_gen_packed(cached)
+            except TypeError:
+                pass
+        return self._build_packed(
+            block_types, block_values=block_values, max_n_conn=max_n_conn
+        )
+
+    def _build_inter_tables(self) -> tuple[numpy.ndarray, ...]:
+        """Build and freeze database-wide inter-block lookup tables."""
+        tables = build_inter_tables(
             self.gen_database, self._type_to_idx, self._torsion_row
         )
+        return tuple(_freeze_array(arr) for arr in tables)
+
+    def inter_tables(self) -> tuple[numpy.ndarray, ...]:
+        """Database-wide tables, shared without retaining their database owner."""
+        if self._uses_default_preparation():
+            try:
+                cached = _GEN_INTER_TABLES_CACHE.get_or_create(
+                    self.gen_database, (), self._build_inter_tables
+                )
+            except TypeError:
+                cached = self._build_inter_tables()
+        else:
+            cached = self._build_inter_tables()
+        return tuple(arr.copy() for arr in cached)
+
+
+_GEN_DEFAULTS = {
+    name: val
+    for base in (AtomNames, GenBondedPreparation)
+    for name, val in base.__dict__.items()
+    if not name.startswith("__")
+    and isinstance(
+        val, (FunctionType, classmethod, staticmethod, property, cached_property)
+    )
+}
+_GEN_METHOD_NAMES = frozenset(_GEN_DEFAULTS)

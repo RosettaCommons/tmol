@@ -11,6 +11,7 @@ import threading
 from typing import Callable, Sequence, TypeVar
 import weakref
 
+import numpy
 import torch
 from torch.nn.modules import module as nn_module
 
@@ -57,6 +58,7 @@ from tmol_core.scoring.channels import (
 from tmol_core.scoring.plan import FUSED_PAIR_NAMES, ljlk_elec_payload
 from tmol_core.scoring.score_function import (
     ScoreTermLifecycle,
+    _normalized_movable_blocks_np,
     normalized_movable_blocks,
 )
 
@@ -556,7 +558,15 @@ class _RenderedTopology:
         self.indices = {}
         for name in (*fields, *distances):
             index = getattr(pose, name)
-            self.indices[name] = index, version(index)
+            ver = version(index)
+            snap = (
+                index.detach().clone()
+                if ver is not None
+                and isinstance(index, torch.Tensor)
+                and index.device.type == "cpu"
+                else None
+            )
+            self.indices[name] = index, ver, snap
 
     def matches(self, pose):
         if (
@@ -565,13 +575,22 @@ class _RenderedTopology:
             or self.device != pose.coords.device
         ):
             return False
-        for name, (old, version) in self.indices.items():
+        for name, (old, version, snap) in self.indices.items():
             if version is None or old._version != version:
                 return False
             new = getattr(pose, name)
-            if old is not new and (
+            if snap is not None:
+                if (
+                    not isinstance(new, torch.Tensor)
+                    or new.device != snap.device
+                    or new.dtype != snap.dtype
+                    or not torch.equal(snap, new)
+                ):
+                    return False
+            elif old is not new and (
                 not isinstance(new, torch.Tensor)
                 or old.device != new.device
+                or old.dtype != new.dtype
                 or not torch.equal(old, new)
             ):
                 return False
@@ -581,15 +600,119 @@ class _RenderedTopology:
 _WHOLE_POSE_CACHE_MAXSIZE = 16
 
 
+class _ConstraintSnapshot:
+    """Validate an immutable ConstraintSet, its callback registry, and tensor contents."""
+
+    __slots__ = ("constraint_set", "functions", "tensors", "valid")
+
+    def __init__(self, cs: ConstraintSet):
+        self.constraint_set = cs
+        self.functions = tuple(cs.constraint_functions)
+        raw_tensors = (
+            cs.constraint_function_inds,
+            cs.constraint_atoms,
+            cs.constraint_params,
+            cs.constraint_num_unique_blocks,
+            cs.constraint_unique_blocks,
+        )
+        snapshots = []
+        valid = True
+        for t in raw_tensors:
+            if not isinstance(t, torch.Tensor) or t.is_inference() or t.requires_grad:
+                valid = False
+                break
+            snapshots.append((t, t._version, t.detach().clone()))
+        self.tensors = tuple(snapshots)
+        self.valid = valid
+
+    def matches(self, cs: ConstraintSet | None) -> bool:
+        if not self.valid or cs is not self.constraint_set:
+            return False
+        cur_functions = tuple(cs.constraint_functions)
+        if len(cur_functions) != len(self.functions) or any(
+            a is not b for a, b in zip(cur_functions, self.functions)
+        ):
+            return False
+        for t, ver, snap in self.tensors:
+            if t.requires_grad or t._version != ver:
+                return False
+            if not torch.equal(t.detach(), snap):
+                return False
+        return True
+
+
+def _movable_mask_key(mask_np: numpy.ndarray) -> tuple:
+    return (mask_np.shape, numpy.packbits(mask_np != 0).tobytes())
+
+
+def _block_atom_indices(
+    pose_stack: PoseStack, block_mask: torch.Tensor
+) -> torch.Tensor:
+    """Flat coordinate indices for real atoms in blocks selected by ``block_mask``."""
+    max_block_atoms = int(pose_stack.packed_block_types.max_n_atoms)
+    device = pose_stack.device
+    if max_block_atoms == 0:
+        return torch.empty((0,), dtype=torch.int64, device=device)
+    n_poses, max_pose_atoms = pose_stack.coords.shape[:2]
+    selected = block_mask.to(dtype=torch.bool, device=device) & (
+        pose_stack.block_type_ind.to(device=device) >= 0
+    )
+    n_atoms = torch.where(
+        selected,
+        pose_stack.n_ats_per_block.to(dtype=torch.int64, device=device),
+        0,
+    )
+    local = torch.arange(max_block_atoms, device=device, dtype=torch.int64)
+    valid = local < n_atoms[..., None]
+    pose_base = (
+        torch.arange(n_poses, device=device, dtype=torch.int64)[:, None]
+        * max_pose_atoms
+    )
+    flat_base = (
+        pose_stack.block_coord_offset.to(dtype=torch.int64, device=device) + pose_base
+    )
+    return (flat_base[..., None] + local)[valid]
+
+
+def _frozen_block_atom_indices(
+    pose_stack: PoseStack, mask_tensor: torch.Tensor
+) -> torch.Tensor:
+    return _block_atom_indices(pose_stack, mask_tensor == 0)
+
+
+def _real_block_atom_indices(pose_stack: PoseStack) -> torch.Tensor:
+    return _block_atom_indices(pose_stack, pose_stack.block_type_ind >= 0)
+
+
+def _indexed_coords_match(
+    atom_indices: torch.Tensor | None,
+    cached_coords: torch.Tensor | None,
+    coords: torch.Tensor,
+) -> bool:
+    if atom_indices is None or atom_indices.numel() == 0:
+        return True
+    if cached_coords is None:
+        return False
+    return torch.equal(
+        coords.detach().reshape(-1, 3).index_select(0, atom_indices),
+        cached_coords,
+    )
+
+
 class _CachedWholePose:
     """Topology-validated cached template for repeated whole-pose rendering."""
 
     __slots__ = (
         "topology",
         "template",
+        "full_template",
         "override_snapshot",
         "live_term_versions",
         "charge_overrides",
+        "constraint_snapshot",
+        "term_offsets",
+        "coord_indices",
+        "cached_coords",
     )
 
     def __init__(
@@ -599,12 +722,22 @@ class _CachedWholePose:
         override_snapshot,
         live_term_versions,
         charge_overrides,
+        constraint_snapshot=None,
+        full_template=None,
+        term_offsets=None,
+        coord_indices=None,
+        cached_coords=None,
     ):
         self.topology = topology
         self.template = template
+        self.full_template = full_template
         self.override_snapshot = override_snapshot
         self.live_term_versions = live_term_versions
         self.charge_overrides = charge_overrides
+        self.constraint_snapshot = constraint_snapshot
+        self.term_offsets = term_offsets
+        self.coord_indices = coord_indices
+        self.cached_coords = cached_coords
 
 
 def _override_snapshot(terms) -> tuple:
@@ -655,14 +788,20 @@ def _clone_nn_module_shell(src: torch.nn.Module) -> torch.nn.Module:
     return dst
 
 
-def _clone_term_module(src: torch.nn.Module) -> torch.nn.Module:
+def _clone_term_module(
+    src: torch.nn.Module, *, movable_blocks: torch.Tensor | None = None
+) -> torch.nn.Module:
     dst = _clone_nn_module_shell(src)
     if type(src) is TermWholePoseScoringModule:
         is_ref = src.classname == "Ref"
+        slot = getattr(src, "_movable_blocks_slot", None)
         new_params = []
         param_versions = {}
         for idx, p in enumerate(src.term_parameters):
-            if isinstance(p, torch.nn.Parameter) and p.is_floating_point():
+            if slot is not None and idx == slot:
+                mask_data = p.data.clone() if movable_blocks is None else movable_blocks
+                new_params.append(torch.nn.Parameter(mask_data, requires_grad=False))
+            elif isinstance(p, torch.nn.Parameter) and p.is_floating_point():
                 # Clone tiny per-pose Ref buffers so caller in-place edits
                 # never affect cached templates or sibling clones; wrap other
                 # floating tables in fresh Parameter objects to isolate requires_grad_().
@@ -672,6 +811,11 @@ def _clone_term_module(src: torch.nn.Module) -> torch.nn.Module:
                 param_versions[wrapped] = (
                     None if wrapped.is_inference() else wrapped._version
                 )
+            elif isinstance(p, ConstraintSet):
+                new_params.append(p)
+                cp = p.constraint_params
+                if isinstance(cp, torch.Tensor) and cp.is_floating_point():
+                    param_versions[cp] = None if cp.is_inference() else cp._version
             else:
                 new_params.append(p)
         dst.term_parameters = new_params
@@ -684,11 +828,16 @@ def _clone_term_module(src: torch.nn.Module) -> torch.nn.Module:
 def _clone_whole_pose_module(
     template: "WholePoseScoringModule", weights: torch.Tensor
 ) -> "WholePoseScoringModule":
+    cloned_mask = (
+        None
+        if template.movable_blocks is None
+        else template.movable_blocks.detach().to(torch.int32).clone()
+    )
     cloned_map = {}
     cloned_terms = []
     score_parameters = {}
     for term in template.term_modules:
-        c = _clone_term_module(term)
+        c = _clone_term_module(term, movable_blocks=cloned_mask)
         cloned_map[id(term)] = c
         cloned_terms.append(c)
         versions = getattr(c, "_parameter_versions", None)
@@ -714,6 +863,7 @@ def _clone_whole_pose_module(
     d["term_modules"] = cloned_terms_tuple
     d["_execution_modules"] = tuple(cloned_exec)
     d["_score_parameters"] = score_parameters
+    d["movable_blocks"] = cloned_mask
     d["_whole_pose_plan"] = None
     d["_whole_pose_plan_checked"] = False
     dst.__dict__ = d
@@ -847,16 +997,26 @@ class ScoreFunction(ScoreTermLifecycle):
             if cuda_graph or not _allow_mps_offload
             else self._mps_offload_plan(pose_stack, _MPS_WHOLE_POSE_SCORE_TYPES)
         )
-        mask = normalized_movable_blocks(pose_stack, movable_blocks)
+        mask_np = _normalized_movable_blocks_np(pose_stack, movable_blocks)
+        mask = (
+            None
+            if mask_np is None
+            else torch.as_tensor(mask_np, device=pose_stack.device, dtype=torch.int32)
+        )
         terms = self.all_terms()
+        cs = pose_stack.get_constraint_set()
+        effective_cs = (
+            cs
+            if cs is not None
+            and any(ScoreType.constraint in t.score_types() for t in terms)
+            else None
+        )
         cacheable = (
-            mask is None
-            and not cuda_graph
+            not cuda_graph
             and plan is None
             and not self._trainable_weights
             and not _global_score_hooks()
             and pose_stack.device.type in ("cpu", "cuda")
-            and pose_stack.get_constraint_set() is None
             and all(getattr(t, "_is_stock", False) for t in terms)
         )
         cache_key = None
@@ -868,6 +1028,8 @@ class ScoreFunction(ScoreTermLifecycle):
             cpu_threads = (
                 torch.get_num_threads() if pose_stack.device.type == "cpu" else 0
             )
+            mask_key = None if mask_np is None else _movable_mask_key(mask_np)
+            restore_frozen = mask is not None and bool(include_frozen_energy)
             cache_key = (
                 id(pose_stack.packed_block_types),
                 id(pose_stack.block_type_ind),
@@ -876,33 +1038,60 @@ class ScoreFunction(ScoreTermLifecycle):
                 self._terms_version,
                 self._options_version,
                 cpu_threads,
+                None if effective_cs is None else id(effective_cs),
+                mask_key,
+                restore_frozen,
+                pose_stack.coords.dtype if restore_frozen else None,
             )
             entry = self._whole_pose_cache.get(cache_key)
             if entry is not None:
+                cs_ok = (
+                    entry.constraint_snapshot is None and effective_cs is None
+                ) or (
+                    entry.constraint_snapshot is not None
+                    and entry.constraint_snapshot.matches(effective_cs)
+                )
                 if (
-                    entry.topology.matches(pose_stack)
+                    cs_ok
+                    and entry.topology.matches(pose_stack)
                     and not _parameters_changed(entry.template._score_parameters)
                     and not _parameters_changed(entry.live_term_versions)
                     and entry.override_snapshot == _override_snapshot(terms)
                     and entry.charge_overrides == charge_overrides
                 ):
                     self._whole_pose_cache.move_to_end(cache_key)
-                    return _clone_whole_pose_module(
+                    cloned = _clone_whole_pose_module(
                         entry.template, self.weights_tensor()
                     )
+                    if entry.full_template is not None:
+                        term_offsets = _resolve_frozen_term_offsets(
+                            entry, cloned, pose_stack.coords
+                        )
+                        return FrozenContextScoringModule(cloned, term_offsets)
+                    return cloned
                 self._whole_pose_cache.pop(cache_key, None)
 
         modules = self._render_terms(
             terms, lambda t: t.render_whole_pose_scoring_module(pose_stack)
         )
-        scoring_module = _whole_pose_module(
-            self.weights_tensor(), modules, pose_stack, mask, include_frozen_energy
+        scoring_module, unmasked_template = _whole_pose_module(
+            self.weights_tensor(),
+            modules,
+            pose_stack,
+            mask,
+            include_frozen_energy,
+            return_unmasked=cache_key is not None,
         )
-        if mask is None and pose_stack.device.type in ("cpu", "cuda"):
-            spatial = scoring_module._shared_neighbor_term_indices
-            scoring_module._rendered_topology = _RenderedTopology(
+        is_frozen_ctx = type(scoring_module) is FrozenContextScoringModule
+        base_module = scoring_module._masked if is_frozen_ctx else scoring_module
+        rendered_topology = None
+        if pose_stack.device.type in ("cpu", "cuda"):
+            spatial = base_module._shared_neighbor_term_indices
+            rendered_topology = _RenderedTopology(
                 pose_stack, distances=("near_blocks", "bondsep") if spatial else ()
             )
+            if mask is None:
+                scoring_module._rendered_topology = rendered_topology
         if plan is not None and not scoring_module._has_trainable_term_parameters:
             scoring_module = _offload_whole_pose(plan, terms, scoring_module)
         elif cuda_graph:
@@ -912,25 +1101,54 @@ class ScoreFunction(ScoreTermLifecycle):
         if mask is None and self._param_db is not None:
             # OptH can reuse this context at export without extending its lifetime.
             scoring_module._param_db_ref = weakref.ref(self._param_db)
+        cs_snapshot = (
+            None if effective_cs is None else _ConstraintSnapshot(effective_cs)
+        )
         if (
             cache_key is not None
-            and type(scoring_module) is WholePoseScoringModule
-            and not scoring_module._has_trainable_term_parameters
+            and rendered_topology is not None
+            and (cs_snapshot is None or cs_snapshot.valid)
+            and type(base_module) is WholePoseScoringModule
+            and not base_module._has_trainable_term_parameters
             and all(
                 type(m) in (TermWholePoseScoringModule, ZeroTermPoseScoringModule)
-                for m in scoring_module.term_modules
+                for m in base_module.term_modules
             )
         ):
+            term_offsets = None
+            returned_offsets = None
+            coord_indices = None
+            cached_coords = None
+            if is_frozen_ctx:
+                returned_offsets = scoring_module._term_offsets.detach()
+                coord_indices = _real_block_atom_indices(pose_stack)
+                if bool(torch.isfinite(returned_offsets).all()):
+                    term_offsets = returned_offsets.clone()
+                    if coord_indices.numel() > 0:
+                        cached_coords = (
+                            pose_stack.coords.detach()
+                            .reshape(-1, 3)
+                            .index_select(0, coord_indices)
+                            .clone()
+                        )
             self._whole_pose_cache[cache_key] = _CachedWholePose(
-                topology=scoring_module._rendered_topology,
-                template=scoring_module,
+                topology=rendered_topology,
+                template=base_module,
                 override_snapshot=_override_snapshot(terms),
                 live_term_versions=_live_term_param_versions(terms),
                 charge_overrides=charge_overrides,
+                constraint_snapshot=cs_snapshot,
+                full_template=unmasked_template if is_frozen_ctx else None,
+                term_offsets=term_offsets,
+                coord_indices=coord_indices,
+                cached_coords=cached_coords,
             )
             if len(self._whole_pose_cache) > _WHOLE_POSE_CACHE_MAXSIZE:
                 self._whole_pose_cache.popitem(last=False)
-            return _clone_whole_pose_module(scoring_module, self.weights_tensor())
+            cloned = _clone_whole_pose_module(base_module, self.weights_tensor())
+            if is_frozen_ctx:
+                return FrozenContextScoringModule(cloned, returned_offsets.clone())
+            return cloned
         return scoring_module
 
     @_reusable_setup
@@ -1261,16 +1479,17 @@ class _WholePoseScore(torch.autograd.Function):
         return gradient, upstream, None, None
 
 
-def _declare_movable_blocks(term_modules, mask) -> None:
+def _declare_movable_blocks(term_modules, mask) -> torch.Tensor | None:
     # Newly rendered terms already have an empty mask.
     if mask is None:
-        return
-    value = mask.to(torch.int32)
+        return None
+    value = mask.detach().to(torch.int32).clone()
     for m in term_modules:
         slot = getattr(m, "_movable_blocks_slot", None)
         if slot is not None:
             m.term_parameters[slot] = torch.nn.Parameter(value, requires_grad=False)
             m._build_static_tails(bool(m._static_tail_f32[-1]))
+    return value
 
 
 def _empty_score_lanes(coords, *dims):
@@ -1278,22 +1497,67 @@ def _empty_score_lanes(coords, *dims):
     return coords[:0].reshape(0, coords.shape[0], *dims).clone()
 
 
+def _resolve_frozen_term_offsets(
+    entry: _CachedWholePose,
+    cloned: "WholePoseScoringModule",
+    coords: torch.Tensor,
+) -> torch.Tensor:
+    """Return cached finite frozen-context offsets or recompute and update cache."""
+    if entry.term_offsets is not None and _indexed_coords_match(
+        entry.coord_indices,
+        entry.cached_coords,
+        coords,
+    ):
+        return entry.term_offsets.clone()
+    with torch.no_grad():
+        detached = coords.detach()
+        term_offsets = entry.full_template.unweighted_scores(
+            detached
+        ) - cloned.unweighted_scores(detached)
+    if bool(torch.isfinite(term_offsets).all()):
+        entry.term_offsets = term_offsets.detach().clone()
+        if entry.coord_indices is not None and entry.coord_indices.numel() > 0:
+            entry.cached_coords = (
+                detached.reshape(-1, 3).index_select(0, entry.coord_indices).clone()
+            )
+    else:
+        entry.term_offsets = None
+        entry.cached_coords = None
+    return term_offsets.clone()
+
+
 def _whole_pose_module(
-    weights, term_modules, pose_stack, mask, include_frozen_energy=True
+    weights,
+    term_modules,
+    pose_stack,
+    mask,
+    include_frozen_energy=True,
+    *,
+    return_unmasked: bool = False,
 ):
     restore_frozen = mask is not None and include_frozen_energy
+    unmasked_template = None
     if restore_frozen:
         unmasked = WholePoseScoringModule(weights, term_modules)
+        if (
+            return_unmasked
+            and not unmasked._has_trainable_term_parameters
+            and all(
+                type(m) in (TermWholePoseScoringModule, ZeroTermPoseScoringModule)
+                for m in term_modules
+            )
+        ):
+            unmasked_template = _clone_whole_pose_module(unmasked, weights)
         with torch.no_grad():
             coords = pose_stack.coords.detach()
             reference = unmasked.unweighted_scores(coords)
-    _declare_movable_blocks(term_modules, mask)
-    masked = WholePoseScoringModule(weights, term_modules, movable_blocks=mask)
+    owned_mask = _declare_movable_blocks(term_modules, mask)
+    masked = WholePoseScoringModule(weights, term_modules, movable_blocks=owned_mask)
     if not restore_frozen:
-        return masked
+        return masked, None
     with torch.no_grad():
         offset = reference - masked.unweighted_scores(coords)
-    return FrozenContextScoringModule(masked, offset)
+    return FrozenContextScoringModule(masked, offset), unmasked_template
 
 
 def _offload_whole_pose(plan, terms, cpu):
@@ -1366,9 +1630,19 @@ class FrozenContextScoringModule(_WholePoseValueAndGrad):
     @property
     def offset(self):
         weights = self.weights
-        if (torch.is_grad_enabled() and weights.requires_grad) or (
-            weights.is_cuda and torch.cuda.is_current_stream_capturing()
-        ):
+        cacheable = not (
+            (torch.is_grad_enabled() and weights.requires_grad)
+            or torch.is_inference_mode_enabled()
+            or weights.is_inference()
+            or self._term_offsets.is_inference()
+        )
+        if cacheable and weights.is_cuda:
+            if weights.device.index == torch.cuda.current_device():
+                cacheable = not torch.cuda.is_current_stream_capturing()
+            else:
+                with torch.cuda.device(weights.device):
+                    cacheable = not torch.cuda.is_current_stream_capturing()
+        if not cacheable:
             return (weights * self._term_offsets).sum(dim=0)
         ver, cached = weights._version, self._cached_weights_key
         if cached is None or cached[0] is not weights or cached[1] != ver:

@@ -14,24 +14,176 @@ _CONNECTION_HYDROGEN_CAPACITIES = WeakIdentityLRU()
 _NONCOVALENT_NEIGHBORS = {*METAL_ELEMENTS, "H", "D"}
 
 
-def _connection_hydrogen_capacities(database):
-    """Maximum H count on each polymer connection atom across all database forms."""
-    element = {a.name: a.element.upper() for a in database.atom_types}
-    connections = {
+def _snapshot_matches(residues, atom_types, snap_residues, snap_atom_types) -> bool:
+    """True when ``residues`` and ``atom_types`` match the cached identity snapshots."""
+    return (
+        residues is snap_residues
+        or (
+            len(residues) == len(snap_residues)
+            and all(a is b for a, b in zip(residues, snap_residues))
+        )
+    ) and (
+        atom_types is snap_atom_types
+        or (
+            len(atom_types) == len(snap_atom_types)
+            and all(a is b for a, b in zip(atom_types, snap_atom_types))
+        )
+    )
+
+
+def _parent_prefix(database):
+    """Return ``(parent, prefix_len)`` when ``database`` safely appends to a live parent."""
+    parent_ref = getattr(database, "_parent_db", None)
+    prefix_len = getattr(database, "_prefix_len", None)
+    if parent_ref is None or prefix_len is None or prefix_len <= 0:
+        return None, None
+    parent = parent_ref()
+    if (
+        parent is None
+        or len(parent.residues) != prefix_len
+        or len(database.residues) < prefix_len
+        or len(database.atom_types) < len(parent.atom_types)
+        or (
+            database.name3_aliases is not parent.name3_aliases
+            and database.name3_aliases != parent.name3_aliases
+        )
+        or (
+            getattr(database, "variants", None) is not getattr(parent, "variants", None)
+            and getattr(database, "variants", None) != getattr(parent, "variants", None)
+        )
+    ):
+        return None, None
+    # Guard against post-derivation in-place mutation of parent's residue/atom lists.
+    if not all(a is b for a, b in zip(database.residues[:prefix_len], parent.residues)):
+        return None, None
+    if not all(
+        a is b
+        for a, b in zip(
+            database.atom_types[: len(parent.atom_types)], parent.atom_types
+        )
+    ):
+        return None, None
+    # Guard against appended atom types shadowing parent atom types by name.
+    if len(database.atom_types) > len(parent.atom_types):
+        parent_at_names = {a.name for a in parent.atom_types}
+        if any(
+            a.name in parent_at_names
+            for a in database.atom_types[len(parent.atom_types) :]
+        ):
+            return None, None
+    # Guard against appended residues shadowing parent residue names or base_names.
+    tail = database.residues[prefix_len:]
+    if tail:
+        parent_names = {r.name for r in parent.residues}
+        parent_base_names = {r.base_name for r in parent.residues}
+        if any(
+            r.name in parent_names or r.base_name in parent_base_names for r in tail
+        ):
+            return None, None
+    return parent, prefix_len
+
+
+def _connection_hydrogen_capacities_state(database):
+    """Compute ``(capacity, connections, classes, res_snap, at_snap)`` incrementally."""
+    res_snap = tuple(database.residues)
+    at_snap = tuple(database.atom_types)
+    parent, prefix_len = _parent_prefix(database)
+    if parent is not None:
+        (
+            parent_capacity,
+            parent_connections,
+            parent_classes,
+            p_res_snap,
+            p_at_snap,
+        ) = _CONNECTION_HYDROGEN_CAPACITIES.get_or_create(
+            parent, (), lambda: _connection_hydrogen_capacities_state(parent)
+        )
+        if _snapshot_matches(
+            res_snap[:prefix_len], at_snap[: len(p_at_snap)], p_res_snap, p_at_snap
+        ) and _snapshot_matches(
+            parent.residues, parent.atom_types, p_res_snap, p_at_snap
+        ):
+            tail = res_snap[prefix_len:]
+            if not tail:
+                return (
+                    parent_capacity,
+                    parent_connections,
+                    parent_classes,
+                    res_snap,
+                    at_snap,
+                )
+            tail_connections = {
+                (r.io_equiv_class, c.atom)
+                for r in tail
+                for c in r.connections
+                if c.name in ("up", "down")
+            }
+            brand_new = tail_connections - parent_connections
+            # If a new connection atom is declared on an existing class, parent
+            # forms of that class may already carry H on that atom; recompute fully.
+            if not any(cls in parent_classes for cls, _ in brand_new):
+                connections = (
+                    parent_connections | brand_new if brand_new else parent_connections
+                )
+                parent_conn_classes = {cls for cls, _ in connections}
+                tail_classes = {r.io_equiv_class for r in tail}
+                if not brand_new and tail_classes.isdisjoint(parent_conn_classes):
+                    return (
+                        parent_capacity,
+                        parent_connections,
+                        parent_classes | tail_classes,
+                        res_snap,
+                        at_snap,
+                    )
+                element = {a.name: a.element.upper() for a in at_snap}
+                capacity = dict(parent_capacity)
+                for residue in tail:
+                    if residue.io_equiv_class not in parent_conn_classes:
+                        continue
+                    hydrogens = {
+                        a.name
+                        for a in residue.atoms
+                        if element[a.atom_type] in ("H", "D")
+                    }
+                    counts = Counter(
+                        parent_atom
+                        for a, b, *_ in residue.bonds
+                        for parent_atom, hydrogen in ((a, b), (b, a))
+                        if hydrogen in hydrogens
+                    )
+                    for atom in residue.atoms:
+                        key = residue.io_equiv_class, atom.name
+                        if key in connections:
+                            capacity[key] = (
+                                max(capacity[key], counts[atom.name])
+                                if key in capacity
+                                else counts[atom.name]
+                            )
+                return (
+                    capacity,
+                    connections,
+                    parent_classes | tail_classes,
+                    res_snap,
+                    at_snap,
+                )
+
+    element = {a.name: a.element.upper() for a in at_snap}
+    connections = frozenset(
         (r.io_equiv_class, c.atom)
-        for r in database.residues
+        for r in res_snap
         for c in r.connections
         if c.name in ("up", "down")
-    }
+    )
+    classes = frozenset(r.io_equiv_class for r in res_snap)
     capacity = {}
-    for residue in database.residues:
+    for residue in res_snap:
         hydrogens = {
             a.name for a in residue.atoms if element[a.atom_type] in ("H", "D")
         }
         counts = Counter(
-            parent
+            parent_atom
             for a, b, *_ in residue.bonds
-            for parent, hydrogen in ((a, b), (b, a))
+            for parent_atom, hydrogen in ((a, b), (b, a))
             if hydrogen in hydrogens
         )
         for atom in residue.atoms:
@@ -42,7 +194,12 @@ def _connection_hydrogen_capacities(database):
                     if key in capacity
                     else counts[atom.name]
                 )
-    return capacity
+    return capacity, connections, classes, res_snap, at_snap
+
+
+def _connection_hydrogen_capacities(database):
+    """Maximum H count on each polymer connection atom across all database forms."""
+    return _connection_hydrogen_capacities_state(database)[0]
 
 
 def _validate_connection_hydrogens(structure, database):
@@ -60,9 +217,14 @@ def _validate_connection_hydrogens(structure, database):
     is_h = (elems == "H") | (elems == "D") | (elems == "h") | (elems == "d")
     if not is_h.any():
         return
-    capacities = _CONNECTION_HYDROGEN_CAPACITIES.get_or_create(
-        database, (), lambda: _connection_hydrogen_capacities(database)
+    entry = _CONNECTION_HYDROGEN_CAPACITIES.get_or_create(
+        database, (), lambda: _connection_hydrogen_capacities_state(database)
     )
+    if not _snapshot_matches(
+        database.residues, database.atom_types, entry[3], entry[4]
+    ):
+        entry = _connection_hydrogen_capacities_state(database)
+    capacities = entry[0]
     aliases = {a.name3: a.read_as for a in database.name3_aliases}
     bonds = template.bonds.as_array()
     bonds = bonds[bonds[:, 2] != struc.BondType.COORDINATION, :2]
@@ -81,16 +243,177 @@ def _validate_connection_hydrogens(structure, database):
             )
 
 
-def _terminal_chemistry(database, co):
-    if co is None:
-        from tmol_core.io.canonical_ordering import CanonicalOrdering
+def _cow_add(mapping, copied, key, value) -> bool:
+    existing = mapping.get(key)
+    if existing is None:
+        mapping[key] = {value}
+        copied.add(key)
+        return True
+    if value in existing:
+        return False
+    if key not in copied:
+        existing = set(existing)
+        mapping[key] = existing
+        copied.add(key)
+    existing.add(value)
+    return True
 
-        co = CanonicalOrdering.from_chemdb(database)
-    element = {a.name: a.element for a in database.atom_types}
+
+def _cow_update(mapping, copied, key, values) -> None:
+    existing = mapping.get(key)
+    if existing is None:
+        mapping[key] = set(values)
+        copied.add(key)
+        return
+    if key not in copied:
+        existing = set(existing)
+        mapping[key] = existing
+        copied.add(key)
+    existing.update(values)
+
+
+def _apply_tail_aliases(
+    touched,
+    aliases,
+    neighbors,
+    elements,
+    end_atoms,
+    copied_neighbors,
+    copied_elements,
+):
+    for key in touched:
+        alternatives = aliases.get(key)
+        if not alternatives:
+            continue
+        component, _ = key
+        src_nbrs = neighbors.get(key)
+        src_elems = elements[key]
+        src_end = end_atoms[key]
+        for alt in alternatives:
+            alt_key = (component, alt)
+            if src_nbrs is not None:
+                _cow_update(neighbors, copied_neighbors, alt_key, src_nbrs)
+            _cow_update(elements, copied_elements, alt_key, src_elems)
+            end_atoms[alt_key] = end_atoms.get(alt_key, 0) | src_end
+
+
+def _terminal_chemistry_incremental(database, co, parent, parent_co, prefix_len):
+    res_snap = tuple(database.residues)
+    at_snap = tuple(database.atom_types)
+    (
+        p_neighbors,
+        p_end_atoms,
+        p_ports,
+        p_residue_aliases,
+        p_elements,
+        p_aliases,
+        p_equivalence,
+        p_res_snap,
+        p_at_snap,
+    ) = _TERMINAL_CHEMISTRY.get_or_create_many(
+        (parent,),
+        (),
+        lambda: _terminal_chemistry_state(parent, parent_co, is_default_co=True),
+    )
+    if not (
+        _snapshot_matches(
+            res_snap[:prefix_len], at_snap[: len(p_at_snap)], p_res_snap, p_at_snap
+        )
+        and _snapshot_matches(parent.residues, parent.atom_types, p_res_snap, p_at_snap)
+    ):
+        return _terminal_chemistry_full(database, co)
+    tail = res_snap[prefix_len:]
+    new_termini = [
+        (k, v)
+        for k, v in co.termini_only_atoms.items()
+        if v and parent_co.termini_only_atoms.get(k) != v
+    ]
+    if not tail and not new_termini:
+        return (
+            p_neighbors,
+            p_end_atoms,
+            p_ports,
+            p_residue_aliases,
+            p_elements,
+            p_aliases,
+            p_equivalence,
+            res_snap,
+            at_snap,
+        )
+    element = {a.name: a.element for a in at_snap}
+    neighbors, end_atoms, ports = dict(p_neighbors), dict(p_end_atoms), dict(p_ports)
+    elements, aliases, equivalence = (
+        dict(p_elements),
+        dict(p_aliases),
+        dict(p_equivalence),
+    )
+    copied_neighbors, copied_elements, copied_aliases = set(), set(), set()
+    touched = set()
+
+    for residue in tail:
+        component = residue.io_equiv_class
+        equivalence[residue.base_name] = component
+        for atom in residue.atoms:
+            key = (component, atom.name)
+            if _cow_add(elements, copied_elements, key, element[atom.atom_type]):
+                end_atoms.setdefault(key, 0)
+                touched.add(key)
+        for alias in residue.atom_aliases:
+            key = (component, alias.name)
+            if _cow_add(aliases, copied_aliases, key, alias.alt_name):
+                touched.add(key)
+        for a, b, *_ in residue.bonds:
+            for src, dst in ((a, b), (b, a)):
+                key = (component, src)
+                if _cow_add(neighbors, copied_neighbors, key, dst):
+                    touched.add(key)
+        for connection in residue.connections:
+            if connection.name in ("down", "up"):
+                ports[component, 1 if connection.name == "down" else 2] = (
+                    connection.atom
+                )
+
+    for (base, patch), atoms in new_termini:
+        side = int(patch in co.down_termini_patches) + 2 * int(
+            patch in co.up_termini_patches
+        )
+        comp = equivalence[base]
+        for atom in atoms:
+            key = (comp, atom)
+            end_atoms[key] = end_atoms.get(key, 0) | side
+            touched.add(key)
+
+    _apply_tail_aliases(
+        touched,
+        aliases,
+        neighbors,
+        elements,
+        end_atoms,
+        copied_neighbors,
+        copied_elements,
+    )
+
+    return (
+        neighbors,
+        end_atoms,
+        ports,
+        p_residue_aliases,
+        elements,
+        aliases,
+        equivalence,
+        res_snap,
+        at_snap,
+    )
+
+
+def _terminal_chemistry_full(database, co):
+    res_snap = tuple(database.residues)
+    at_snap = tuple(database.atom_types)
+    element = {a.name: a.element for a in at_snap}
     neighbors, aliases, ports = {}, {}, {}
     elements = {}
     equivalence = {}
-    for residue in database.residues:
+    for residue in res_snap:
         component = residue.io_equiv_class
         equivalence[residue.base_name] = component
         names = {a.name: element[a.atom_type] for a in residue.atoms}
@@ -128,7 +451,52 @@ def _terminal_chemistry(database, co):
                 end_atoms.get((component, alias), 0) | end_atoms[component, name]
             )
     residue_aliases = {alias.name3: alias.read_as for alias in database.name3_aliases}
-    return neighbors, end_atoms, ports, residue_aliases, elements
+    return (
+        neighbors,
+        end_atoms,
+        ports,
+        residue_aliases,
+        elements,
+        aliases,
+        equivalence,
+        res_snap,
+        at_snap,
+    )
+
+
+def _terminal_chemistry_state(database, co, *, is_default_co: bool):
+    from tmol_core.io.canonical_ordering import CanonicalOrdering
+
+    if co is None:
+        co = CanonicalOrdering.from_chemdb(database)
+        is_default_co = True
+    if is_default_co:
+        parent, prefix_len = _parent_prefix(database)
+        if parent is not None:
+            parent_co = CanonicalOrdering.from_chemdb(parent)
+            if (
+                parent_co.down_termini_patches == co.down_termini_patches
+                and parent_co.up_termini_patches == co.up_termini_patches
+                and all(
+                    co.termini_only_atoms.get(k) == v
+                    for k, v in parent_co.termini_only_atoms.items()
+                )
+            ):
+                return _terminal_chemistry_incremental(
+                    database, co, parent, parent_co, prefix_len
+                )
+    return _terminal_chemistry_full(database, co)
+
+
+def _terminal_chemistry(database, co):
+    from tmol_core.io.canonical_ordering import CanonicalOrdering
+
+    default_co = CanonicalOrdering.from_chemdb(database)
+    is_default = co is None or co is default_co
+    effective_co = default_co if is_default else co
+    return _terminal_chemistry_state(database, effective_co, is_default_co=is_default)[
+        :5
+    ]
 
 
 def _inferred_residue_bonds(template):
@@ -146,6 +514,29 @@ def _inferred_residue_bonds(template):
     )
 
 
+def _lookup_terminal_chemistry(database, co):
+    from tmol_core.io.canonical_ordering import CanonicalOrdering
+
+    default_co = CanonicalOrdering.from_chemdb(database)
+    is_default_co = co is None or co is default_co
+    effective_co = default_co if is_default_co else co
+    owners = (database,) if is_default_co else (database, co)
+    entry = _TERMINAL_CHEMISTRY.get_or_create_many(
+        owners,
+        (),
+        lambda: _terminal_chemistry_state(
+            database, effective_co, is_default_co=is_default_co
+        ),
+    )
+    if not _snapshot_matches(
+        database.residues, database.atom_types, entry[7], entry[8]
+    ):
+        entry = _terminal_chemistry_state(
+            database, effective_co, is_default_co=is_default_co
+        )
+    return entry[:5]
+
+
 def _with_stated_termini(structure, database, co=None):
     """Fill missing hydrogen bonds and preserve stated terminal chemistry.
 
@@ -155,11 +546,8 @@ def _with_stated_termini(structure, database, co=None):
     An existing covalent bond through that connection is an input contradiction.
     Neither atom names nor coordinates change.
     """
-    owners = (database,) if co is None else (database, co)
     parents, terminal_atoms, ports, residue_aliases, elements = (
-        _TERMINAL_CHEMISTRY.get_or_create_many(
-            owners, (), lambda: _terminal_chemistry(database, co)
-        )
+        _lookup_terminal_chemistry(database, co)
     )
     template = (
         structure[0] if isinstance(structure, struc.AtomArrayStack) else structure
