@@ -359,3 +359,49 @@ def test_minimizermap_construction_jagged_465_ubq_named_dofs(
     jagged_mm.move_all_named_torsions = True
     mask, *_ = backend.minimizer_map(jagged_pose, ff_3_jagged_ubq_465res_H, jagged_mm)
     assert mask.sum() == 27 + 36
+
+
+def test_minimizermap_named_torsions_for_blocks(backend, api, pose, mm, ff_2ubq_6res_H):
+    mm.set_move_all_named_torsions_for_blocks(0, 2, True)
+    mask_named, *_ = backend.minimizer_map(pose, ff_2ubq_6res_H, mm)
+    assert mask_named.sum() > 0
+
+    mm_mc_sc = api.MoveMap.from_pose_stack(pose)
+    mm_mc_sc.set_move_all_mc_tors_for_blocks(0, 2, True)
+    mm_mc_sc.set_move_all_sc_tors_for_blocks(0, 2, True)
+    mask_mc_sc, *_ = backend.minimizer_map(pose, ff_2ubq_6res_H, mm_mc_sc)
+    np.testing.assert_array_equal(mask_named, mask_mc_sc)
+
+
+def test_minimizermap_atom_dof_slice_respects_block_atom_count(
+    backend, api, device, ff_2ubq_6res_H
+):
+    pose = api.pose_stack_from_file(
+        data_path("pdb", "1ubq.pdb"),
+        residue_start=0,
+        residue_end=6,
+        device=device,
+        optimize_hydrogens=False,
+    )
+    edges = ff_2ubq_6res_H[:1]
+    mm = api.MoveMap.from_pose_stack(pose)
+    mm.set_move_atom_dof_for_blocks(0, 2, slice(None), BondDOFTypes.phi_c, True)
+    mask, atoms, _, _ = backend.minimizer_map(pose, edges, mm)
+
+    offsets = to_numpy(pose.block_coord_offset)
+    types = to_numpy(pose.block_type_ind)
+    block2 = pose.packed_block_types.active_block_types[types[0, 2]]
+    block3 = pose.packed_block_types.active_block_types[types[0, 3]]
+    b2_start = int(offsets[0, 2])
+    b2_stop = b2_start + len(block2.atoms)
+    b3_start = int(offsets[0, 3])
+    b3_stop = b3_start + len(block3.atoms)
+    assert len(block2.atoms) == 19
+    assert pose.max_n_block_atoms > len(block2.atoms)
+
+    enabled = np.sort(atoms[mask[:, BondDOFTypes.phi_c]])
+    np.testing.assert_array_equal(enabled, np.arange(b2_start, b2_stop))
+    assert mask.sum() == len(block2.atoms)
+    b3_nodes = (atoms >= b3_start) & (atoms < b3_stop)
+    assert b3_nodes.sum() == len(block3.atoms)
+    assert not mask[b3_nodes].any()

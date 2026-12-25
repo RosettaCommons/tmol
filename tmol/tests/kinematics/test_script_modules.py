@@ -13,12 +13,24 @@ from tmol.io._canonical import (
 )
 from tmol.types._torch import Tensor
 
-from tmol import FoldForest, EdgeType
-from tmol.kinematics import PoseStackKinematicsModule, inverseKin
+from tmol import FoldForest, EdgeType, MoveMap
+from tmol.kinematics import (
+    BondDOFTypes,
+    NodeType,
+    PoseStackKinematicsModule,
+    inverseKin,
+)
+from tmol.kinematics._kinematics import (
+    KinForest,
+    KinForestScanOrdering,
+    MinimizerMap,
+)
 
 from tmol.kinematics.compiled._compiled_ops import (
     _forward_with_ht_batched_op,
+    _forward_with_ht_op,
     _kin_deriv_batched_op,
+    _kin_deriv_op,
 )
 from tmol.tests import requires_cuda
 
@@ -469,3 +481,234 @@ def test_batched_root_only_and_invalid_generations():
             _forward_with_ht_batched_op(*bad)
         with pytest.raises((RuntimeError, ValueError), match=message):
             _kin_deriv_batched_op(grad, hts, *bad)
+
+
+def test_movemap_named_torsions_for_blocks_and_atom_dof_phi_c(
+    pose_stack_system2, torch_device
+):
+    pose, ff = pose_stack_system2
+    km = PoseStackKinematicsModule(pose, ff)
+
+    mm_named = MoveMap.from_pose_stack(pose)
+    mm_named.set_move_all_named_torsions_for_blocks(0, 2, True)
+    mask_named = MinimizerMap(pose, km.kmd, mm_named).dof_mask
+    assert int(mask_named.sum().item()) > 0
+
+    mm_mc_sc = MoveMap.from_pose_stack(pose)
+    mm_mc_sc.set_move_all_mc_tors_for_blocks(0, 2, True)
+    mm_mc_sc.set_move_all_sc_tors_for_blocks(0, 2, True)
+    assert torch.equal(mask_named, MinimizerMap(pose, km.kmd, mm_mc_sc).dof_mask)
+
+    # More specific MC block override disables MC while preserving SC torsions.
+    mm_override_mc = MoveMap.from_pose_stack(pose)
+    mm_override_mc.set_move_all_named_torsions_for_blocks(0, 2, True)
+    mm_override_mc.set_move_all_mc_tors_for_blocks(0, 2, False)
+    mm_sc = MoveMap.from_pose_stack(pose)
+    mm_sc.set_move_all_sc_tors_for_blocks(0, 2, True)
+    assert torch.equal(
+        MinimizerMap(pose, km.kmd, mm_override_mc).dof_mask,
+        MinimizerMap(pose, km.kmd, mm_sc).dof_mask,
+    )
+
+    # Block-level False overrides global move_all_named_torsions=True.
+    mm_global = MoveMap.from_pose_stack(pose)
+    mm_global.move_all_named_torsions = True
+    mask_global = MinimizerMap(pose, km.kmd, mm_global).dof_mask
+    mm_global_minus_b2 = MoveMap.from_pose_stack(pose)
+    mm_global_minus_b2.move_all_named_torsions = True
+    mm_global_minus_b2.set_move_all_named_torsions_for_blocks(0, 2, False)
+    mask_minus_b2 = MinimizerMap(pose, km.kmd, mm_global_minus_b2).dof_mask
+    assert torch.equal(mask_minus_b2, mask_global & ~mask_named)
+
+    # Explicit atom-level phi_c (DOF index 3) must be honored by MinimizerMap.
+    mm_phi_c = MoveMap.from_pose_stack(pose)
+    mm_phi_c.set_move_atom_dof_for_blocks(0, 2, 0, BondDOFTypes.phi_c, True)
+    mask_phi_c = MinimizerMap(pose, km.kmd, mm_phi_c).dof_mask
+    assert int(mask_phi_c[:, BondDOFTypes.phi_c].sum().item()) == 1
+
+    # Slicing all padded block atoms must stop at block 2's actual atom count.
+    mm_slice = MoveMap.from_pose_stack(pose)
+    mm_slice.set_move_atom_dof_for_blocks(0, 2, slice(None), BondDOFTypes.phi_c, True)
+    mask_slice = MinimizerMap(pose, km.kmd, mm_slice).dof_mask
+    bt2 = int(pose.block_type_ind[0, 2].item())
+    bt3 = int(pose.block_type_ind[0, 3].item())
+    n2 = int(pose.packed_block_types.n_atoms[bt2].item())
+    n3 = int(pose.packed_block_types.n_atoms[bt3].item())
+    b2_start = int(pose.block_coord_offset[0, 2].item())
+    b3_start = int(pose.block_coord_offset[0, 3].item())
+    assert n2 == 19
+    assert pose.max_n_block_atoms > n2
+    enabled = torch.sort(km.kmd.forest.id[mask_slice[:, BondDOFTypes.phi_c]]).values
+    expected = torch.arange(
+        b2_start, b2_start + n2, dtype=enabled.dtype, device=enabled.device
+    )
+    assert torch.equal(enabled, expected)
+    assert int(mask_slice.sum().item()) == n2
+    b3_nodes = (km.kmd.forest.id >= b3_start) & (km.kmd.forest.id < b3_start + n3)
+    assert int(b3_nodes.sum().item()) == n3
+    assert not bool(mask_slice[b3_nodes].any().item())
+
+
+def _build_unbalanced_branched_kinforest(
+    trunk_len: int,
+    short_branches: tuple[int, int],
+    med_branches: tuple[int, int],
+    long_branches: tuple[int, int],
+    device: torch.device,
+) -> KinForest:
+    """Build a synthetic branched KinForest mixing short, medium, and long paths."""
+    parents = [0, 0]
+    doftypes = [int(NodeType.root), int(NodeType.jump)]
+
+    def add_chain(anchor: int, length: int) -> list[int]:
+        ids = []
+        prev = anchor
+        for _ in range(length):
+            idx = len(parents)
+            parents.append(prev)
+            doftypes.append(int(NodeType.bond))
+            ids.append(idx)
+            prev = idx
+        return ids
+
+    trunk = add_chain(1, trunk_len)
+    branch_anchor = trunk[min(10, trunk_len - 1)]
+    for count, length in (short_branches, med_branches, long_branches):
+        for _ in range(count):
+            add_chain(branch_anchor, length)
+
+    n = len(parents)
+    id_t = torch.arange(n, dtype=torch.int32, device=device)
+    id_t[0] = -1
+    parent_t = torch.tensor(parents, dtype=torch.int32, device=device)
+    doftype_t = torch.tensor(doftypes, dtype=torch.int32, device=device)
+    zeros = torch.zeros(n, dtype=torch.int32, device=device)
+    return KinForest(
+        id=id_t,
+        doftype=doftype_t,
+        parent=parent_t,
+        frame_x=zeros,
+        frame_y=zeros,
+        frame_z=zeros,
+    )
+
+
+@requires_cuda
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+@pytest.mark.parametrize(
+    "trunk_len,short_b,med_b,long_b",
+    [
+        # >2048 atoms: exercises k_*_scan_cta (gen 0) and k_*_scan_warp (gen 1,
+        # avg_len ~15.6) with short, medium, and multi-tile long (>512) paths.
+        (650, (140, 8), (6, 70), (1, 600)),
+        # >2048 atoms: exercises k_*_scan_cta (gen 0) and k_*_scan_hybrid (gen 1,
+        # avg_len ~11.9 <= 12) with short, medium, and multi-tile long (>512) paths.
+        (650, (240, 7), (6, 70), (1, 600)),
+        # <=2048 atoms: exercises k_*_fused_cta with all three path tiers.
+        (300, (90, 8), (4, 64), (1, 260)),
+    ],
+)
+def test_cuda_unbalanced_branched_kinforest_and_graph_capture(
+    dtype, trunk_len, short_b, med_b, long_b
+):
+    device = torch.device("cuda")
+    forest = _build_unbalanced_branched_kinforest(
+        trunk_len, short_b, med_b, long_b, device
+    )
+    ordering = KinForestScanOrdering.calculate_from_kinforest(forest)
+    kintree = torch.stack(
+        [
+            forest.id,
+            forest.doftype,
+            forest.parent,
+            forest.frame_x,
+            forest.frame_y,
+            forest.frame_z,
+        ],
+        dim=1,
+    )
+    n_atoms = forest.id.shape[0]
+
+    gen = torch.Generator(device="cpu").manual_seed(17)
+    dofs = torch.zeros((n_atoms, 9), dtype=dtype, device="cpu")
+    # Jump DOF on atom 1 (small translation + rotation).
+    dofs[1, :3] = torch.randn(3, generator=gen, dtype=dtype) * 0.5
+    dofs[1, 3:6] = torch.randn(3, generator=gen, dtype=dtype) * 0.2
+    # Bond DOFs on atoms 2..n-1: (phi_p, theta, d, phi_c).
+    dofs[2:, 0] = (torch.rand(n_atoms - 2, generator=gen, dtype=dtype) - 0.5) * 3.0
+    dofs[2:, 1] = 1.8 + 0.3 * torch.rand(n_atoms - 2, generator=gen, dtype=dtype)
+    dofs[2:, 2] = 1.2 + 0.3 * torch.rand(n_atoms - 2, generator=gen, dtype=dtype)
+    dofs[2:, 3] = (torch.rand(n_atoms - 2, generator=gen, dtype=dtype) - 0.5) * 3.0
+    dVdx = torch.randn((n_atoms, 3), generator=gen, dtype=dtype)
+
+    dofs_g = dofs.to(device)
+    dVdx_g = dVdx.to(device)
+    fw = ordering.forward_scan_paths
+    bw = ordering.backward_scan_paths
+
+    xyz_g, hts_g = _forward_with_ht_op(dofs_g, fw.nodes, fw.scans, fw.gens, kintree)
+    dd_g = _kin_deriv_op(dVdx_g, hts_g, dofs_g, bw.nodes, bw.scans, bw.gens, kintree)
+
+    xyz_c, hts_c = _forward_with_ht_op(
+        dofs, fw.nodes.cpu(), fw.scans.cpu(), fw.gens, kintree.cpu()
+    )
+    dd_c = _kin_deriv_op(
+        dVdx, hts_c, dofs, bw.nodes.cpu(), bw.scans.cpu(), bw.gens, kintree.cpu()
+    )
+
+    if dtype == torch.float64:
+        torch.testing.assert_close(xyz_g.cpu(), xyz_c, atol=1e-12, rtol=1e-12)
+        torch.testing.assert_close(hts_g.cpu(), hts_c, atol=1e-12, rtol=1e-12)
+        torch.testing.assert_close(dd_g.cpu(), dd_c, atol=1e-11, rtol=1e-12)
+    else:
+        rel_xyz = float((xyz_g.cpu() - xyz_c).abs().max() / (xyz_c.abs().max() + 1e-30))
+        rel_dd = float((dd_g.cpu() - dd_c).abs().max() / (dd_c.abs().max() + 1e-30))
+        assert rel_xyz < 1e-5
+        assert rel_dd < 1e-5
+
+    # Verify zero host-device syncs via CUDA graph capture and replay.
+    dofs_buf = dofs_g.clone()
+    dVdx_buf = dVdx_g.clone()
+    s = torch.cuda.Stream()
+    s.wait_stream(torch.cuda.current_stream())
+    with torch.cuda.stream(s):
+        for _ in range(2):
+            _xyz, _hts = _forward_with_ht_op(
+                dofs_buf, fw.nodes, fw.scans, fw.gens, kintree
+            )
+            _kin_deriv_op(
+                dVdx_buf, _hts, dofs_buf, bw.nodes, bw.scans, bw.gens, kintree
+            )
+    torch.cuda.current_stream().wait_stream(s)
+
+    graph = torch.cuda.CUDAGraph()
+    with torch.cuda.graph(graph):
+        xyz_cap, hts_cap = _forward_with_ht_op(
+            dofs_buf, fw.nodes, fw.scans, fw.gens, kintree
+        )
+        dd_cap = _kin_deriv_op(
+            dVdx_buf, hts_cap, dofs_buf, bw.nodes, bw.scans, bw.gens, kintree
+        )
+
+    # Perturb inputs in-place, replay captured graph, compare with eager CUDA.
+    dofs_new = dofs_g.clone()
+    dofs_new[2:, 0] += 0.15
+    dVdx_new = dVdx_g * 0.75 + 0.1
+    dofs_buf.copy_(dofs_new)
+    dVdx_buf.copy_(dVdx_new)
+    graph.replay()
+
+    xyz_ref, hts_ref = _forward_with_ht_op(
+        dofs_new, fw.nodes, fw.scans, fw.gens, kintree
+    )
+    dd_ref = _kin_deriv_op(
+        dVdx_new, hts_ref, dofs_new, bw.nodes, bw.scans, bw.gens, kintree
+    )
+    torch.testing.assert_close(xyz_cap, xyz_ref, atol=0.0, rtol=0.0)
+    torch.testing.assert_close(hts_cap, hts_ref, atol=0.0, rtol=0.0)
+    # Backward scan uses atomicAdd at branch junctions, so FP64 summation order
+    # can differ by ~1 ULP (~1e-15 relative) between runs.
+    if dtype == torch.float64:
+        torch.testing.assert_close(dd_cap, dd_ref, atol=1e-12, rtol=1e-12)
+    else:
+        torch.testing.assert_close(dd_cap, dd_ref, atol=0.0, rtol=0.0)

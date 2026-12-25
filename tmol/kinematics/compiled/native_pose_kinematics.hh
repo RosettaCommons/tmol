@@ -237,6 +237,7 @@ struct NativeKinForestFromStencil {
       TView<Int, 3, D> pose_stack_atom_for_jump,           // P x E x 2
       TView<Int, 2, D> pose_stack_atom_for_root_jump,      // P x L
       TView<bool, 2, D> keep_dof_fixed,                    // K x 9
+      TView<Int, 1, D> bt_n_atoms,
       TView<Int, 1, D> bt_n_named_torsions,
       TView<UnresolvedAtomID<Int>, 3, D> bt_uaid_for_torsion,
       TView<bool, 2, D> bt_named_torsion_is_mc,

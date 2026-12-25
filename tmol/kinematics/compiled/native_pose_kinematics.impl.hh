@@ -2707,6 +2707,7 @@ auto NativeKinForestFromStencil<DeviceDispatch, D, Int, Pack, Context>::
         TView<Int, 3, D> pose_stack_atom_for_jump,           // P x E x 2
         TView<Int, 2, D> pose_stack_atom_for_root_jump,      // P x L
         TView<bool, 2, D> keep_dof_fixed,                    // K x 9
+        TView<Int, 1, D> bt_n_atoms,
         TView<Int, 1, D> bt_n_named_torsions,
         TView<UnresolvedAtomID<Int>, 3, D> bt_uaid_for_torsion,
         TView<bool, 2, D> bt_named_torsion_is_mc,
@@ -2861,6 +2862,9 @@ auto NativeKinForestFromStencil<DeviceDispatch, D, Int, Pack, Context>::
       } else if (move_mcs_scs_mask[pose][block]) {
         // Next: look at the "move mcs/scs" directives for this block
         setting = move_mcs_scs[pose][block];
+      } else if (move_named_torsions_mask[pose][block]) {
+        // Next: look at the "move named torsions" directive for this block
+        setting = move_named_torsions[pose][block];
       } else {
         // Otherwise, fall back on the "global" settings
         setting = move_all_mcs_scs || move_all_named_torsions;
@@ -2951,12 +2955,20 @@ auto NativeKinForestFromStencil<DeviceDispatch, D, Int, Pack, Context>::
     int const block = i / max_n_atoms_per_block;
     int const atom = i % max_n_atoms_per_block;
 
-    for (int dof = 0; dof < 3; ++dof) {
+    int const block_type = pose_stack_block_type[pose][block];
+    if (block_type < 0 || atom >= bt_n_atoms[block_type]) {
+      return;
+    }
+    int const block_offset = pose_stack_block_coord_offset[pose][block];
+    if (block_offset < 0 || block_offset + atom >= max_n_atoms_per_pose) {
+      return;
+    }
+    int const pose_atom = pose * max_n_atoms_per_pose + block_offset + atom;
+
+    for (int dof = 0; dof < bond_dof_n_movable_dofs; ++dof) {
       if (move_atom_dof_mask[pose][block][atom][dof]) {
-        pose_atom_ordered_minimizer_map
-            [pose * max_n_atoms_per_pose
-             + pose_stack_block_coord_offset[pose][block] + atom][dof] =
-                move_atom_dof[pose][block][atom][dof];
+        pose_atom_ordered_minimizer_map[pose_atom][dof] =
+            move_atom_dof[pose][block][atom][dof];
       }
     }
   });

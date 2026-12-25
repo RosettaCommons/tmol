@@ -301,8 +301,10 @@ def test_native_abi_mismatch_is_explicit(native_runtime, monkeypatch, failure):
             with pytest.raises(RuntimeError, match="requires tmol-jax-native"):
                 native_runtime.register("test_missing_native")
         else:
-            # Older ABI 9 and ABI 13 builds predate newer host/table formats.
-            for version in (9, 13, native_runtime.ABI_VERSION + 1):
+            # Older ABI builds (9 before finiteness inputs, 13 before compact
+            # GenBonded inter tables, 14 before bt_n_atoms in
+            # create_minimizer_map) and future versions must be rejected.
+            for version in (9, 13, 14, native_runtime.ABI_VERSION + 1):
                 lib.tmol_jax_native_abi_version = lambda v=version: v
                 with pytest.raises(RuntimeError, match=f"ABI mismatch.*got {version}"):
                     native_runtime.libraries()
