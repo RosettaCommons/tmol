@@ -126,3 +126,281 @@ def test_pack_fingerprint_rows_raises_on_atom_identity_disagreement():
     rows = [[_make_fp([(token, 1)]), _make_fp([(token, 2)])]]
     with pytest.raises(ValueError, match="disagree on an atom identity"):
         pack_fingerprint_rows(rows, {"s0": 0, "s1": 1})
+
+
+def test_prepare_rotamer_kinematics_single_atom_polymer():
+    from types import SimpleNamespace
+
+    from tmol_core.pack.kinematics import prepare_rotamer_kinematics
+
+    rkd = SimpleNamespace(
+        bfto_2_orig=np.array([0], dtype=np.int32),
+        preds=np.array([-9999], dtype=np.int32),
+        dof_type=np.array([0], dtype=np.int32),
+    )
+
+    def _inv(coords, p, fx, fy, fz, dt):
+        return np.zeros((len(coords), 9), dtype=np.float32)
+
+    polymer = prepare_rotamer_kinematics(
+        rkd, 1, ["CA"], ("CA",), np.zeros((1, 3), dtype=np.float32), _inv
+    )
+    non_polymer = prepare_rotamer_kinematics(
+        rkd, 1, ["CA"], None, np.zeros((1, 3), dtype=np.float32), _inv
+    )
+    for field in (
+        "id",
+        "doftype",
+        "parent",
+        "frame_x",
+        "frame_y",
+        "frame_z",
+        "nodes",
+        "scans",
+        "gens",
+    ):
+        assert np.array_equal(getattr(polymer, field), getattr(non_polymer, field))
+
+
+def test_conjugated_sampler_annotation_key_and_weakref_expiry():
+    import gc
+    import weakref
+
+    from tmol_core.cache import AnnotationKey
+    from tmol_core.pack.fingerprint import _packing_annotation_key
+    from tmol_core.pack.samplers import ConjugatedChiSamplerBase
+
+    class _DummyDb:
+        pass
+
+    class _KeyedLib:
+        def __init__(self, source):
+            self._source = source
+
+        def _annotation_key(self):
+            return AnnotationKey.from_sources(self._source, settings=("v1",))
+
+    class _PlainLib:
+        pass
+
+    chem_db = _DummyDb()
+    s_none = ConjugatedChiSamplerBase(include_current=True)
+    k_none = _packing_annotation_key(chem_db, (s_none,), (ConjugatedChiSamplerBase,))
+    assert k_none is not None
+    s_diff = ConjugatedChiSamplerBase(include_current=False)
+    k_diff = _packing_annotation_key(chem_db, (s_diff,), (ConjugatedChiSamplerBase,))
+    assert k_diff is not None and not k_none.matches(k_diff)
+
+    src = _DummyDb()
+    src_ref = weakref.ref(src)
+    lib_keyed = _KeyedLib(src)
+    s_keyed = ConjugatedChiSamplerBase(library_sampler=lib_keyed)
+    k_keyed_1 = _packing_annotation_key(
+        chem_db, (s_keyed,), (ConjugatedChiSamplerBase,)
+    )
+    k_keyed_2 = _packing_annotation_key(
+        chem_db, (s_keyed,), (ConjugatedChiSamplerBase,)
+    )
+    assert k_keyed_1 is not None and k_keyed_1.matches(k_keyed_2)
+    del src, lib_keyed, s_keyed
+    gc.collect()
+    assert src_ref() is None
+    assert not k_keyed_1.matches(k_keyed_2)
+
+    plain = _PlainLib()
+    plain_ref = weakref.ref(plain)
+    s_plain = ConjugatedChiSamplerBase(library_sampler=plain)
+    k_plain_1 = _packing_annotation_key(
+        chem_db, (s_plain,), (ConjugatedChiSamplerBase,)
+    )
+    k_plain_2 = _packing_annotation_key(
+        chem_db, (s_plain,), (ConjugatedChiSamplerBase,)
+    )
+    assert k_plain_1 is not None and k_plain_1.matches(k_plain_2)
+    del plain, s_plain
+    gc.collect()
+    assert plain_ref() is None
+    assert not k_plain_1.matches(k_plain_2)
+
+    # Non-weakrefable library_sampler (e.g. object()) must not raise TypeError
+    # and must opt out of caching safely.
+    s_unweak = ConjugatedChiSamplerBase(library_sampler=object())
+    assert (
+        _packing_annotation_key(chem_db, (s_unweak,), (ConjugatedChiSamplerBase,))
+        is None
+    )
+
+
+def test_conjugated_sampler_expired_nested_annotation_key_not_reused():
+    import gc
+    from types import SimpleNamespace
+
+    from tmol_core.cache import AnnotationKey
+    from tmol_core.pack.fingerprint import (
+        _packing_annotation_key,
+        prepare_sampler_fingerprints,
+    )
+    from tmol_core.pack.samplers import ConjugatedChiSamplerBase
+
+    class _DummyDb:
+        pass
+
+    class _CachedKeyLib:
+        def __init__(self, key):
+            self._key = key
+
+        def _annotation_key(self):
+            return self._key
+
+    def _contains_annotation_key(value):
+        if isinstance(value, AnnotationKey):
+            return True
+        if isinstance(value, (tuple, list, set, frozenset)):
+            return any(_contains_annotation_key(item) for item in value)
+        if isinstance(value, dict):
+            return any(
+                _contains_annotation_key(k) or _contains_annotation_key(v)
+                for k, v in value.items()
+            )
+        return False
+
+    chem_db = _DummyDb()
+
+    # 1. Direct expired AnnotationKey returned repeatedly must never be cacheable.
+    src_direct = _DummyDb()
+    direct_key = AnnotationKey.from_sources(src_direct, settings=("v1",))
+    lib_direct = _CachedKeyLib(direct_key)
+    s_direct = ConjugatedChiSamplerBase(library_sampler=lib_direct)
+    assert (
+        _packing_annotation_key(chem_db, (s_direct,), (ConjugatedChiSamplerBase,))
+        is not None
+    )
+    del src_direct
+    gc.collect()
+    assert (
+        _packing_annotation_key(chem_db, (s_direct,), (ConjugatedChiSamplerBase,))
+        is None
+    )
+
+    # 2. Nested AnnotationKey inside tuple and inside another AnnotationKey.settings.
+    outer_src = _DummyDb()
+    inner_src = _DummyDb()
+    inner_key = AnnotationKey.from_sources(inner_src, settings=("inner",))
+    nested_key = AnnotationKey.from_sources(
+        outer_src, settings=("outer", ("wrapped", inner_key))
+    )
+    lib_nested = _CachedKeyLib(nested_key)
+    s_nested = ConjugatedChiSamplerBase(library_sampler=lib_nested)
+
+    k1 = _packing_annotation_key(chem_db, (s_nested,), (ConjugatedChiSamplerBase,))
+    assert k1 is not None
+    assert not _contains_annotation_key(k1.settings)
+    assert len(k1.sources) == 3  # chem_db, outer_src, inner_src
+
+    # Verify prepare_sampler_fingerprints caches while live, then refuses reuse after expiry.
+    pbt = SimpleNamespace(
+        active_block_types=(),
+        device="cpu",
+        n_atoms=np.zeros((0,), dtype=np.int32),
+        rotamer_kinforest=object(),
+    )
+    # Seed a synthetic _rotamer_annotations snapshot matching k1.
+    sentinel_fp = SimpleNamespace(sampler_mapping={})
+    pbt.mc_fingerprints = sentinel_fp
+    pbt._rotamer_annotations = (k1, sentinel_fp, (), (None,))
+    reused = prepare_sampler_fingerprints(
+        pbt,
+        (s_nested,),
+        chem_db,
+        keyed_types=(ConjugatedChiSamplerBase,),
+    )
+    assert reused is sentinel_fp
+
+    del inner_src
+    gc.collect()
+    assert (
+        _packing_annotation_key(chem_db, (s_nested,), (ConjugatedChiSamplerBase,))
+        is None
+    )
+    # Subsequent call must NOT reuse the stale snapshot when inner source is dead.
+    refreshed = prepare_sampler_fingerprints(
+        pbt,
+        (s_nested,),
+        chem_db,
+        keyed_types=(ConjugatedChiSamplerBase,),
+    )
+    assert refreshed is not sentinel_fp
+    assert pbt._rotamer_annotations is None
+
+    # 3. Nested AnnotationKey inside list and dict settings must also expire cleanly.
+    for wrap in (lambda k: ([k],), lambda k: ({"nested": k},)):
+        outer_c = _DummyDb()
+        inner_c = _DummyDb()
+        inner_ck = AnnotationKey.from_sources(inner_c, settings=("inner",))
+        container_key = AnnotationKey.from_sources(outer_c, settings=wrap(inner_ck))
+        sampler_c = ConjugatedChiSamplerBase(
+            library_sampler=_CachedKeyLib(container_key)
+        )
+        kc = _packing_annotation_key(chem_db, (sampler_c,), (ConjugatedChiSamplerBase,))
+        assert kc is not None
+        assert not _contains_annotation_key(kc.settings)
+        assert len(kc.sources) == 3
+
+        pbt_c = SimpleNamespace(
+            active_block_types=(),
+            device="cpu",
+            n_atoms=np.zeros((0,), dtype=np.int32),
+            rotamer_kinforest=object(),
+        )
+        sentinel_c = SimpleNamespace(sampler_mapping={})
+        pbt_c.mc_fingerprints = sentinel_c
+        pbt_c._rotamer_annotations = (kc, sentinel_c, (), (None,))
+        assert (
+            prepare_sampler_fingerprints(
+                pbt_c,
+                (sampler_c,),
+                chem_db,
+                keyed_types=(ConjugatedChiSamplerBase,),
+            )
+            is sentinel_c
+        )
+
+        del inner_c
+        gc.collect()
+        assert (
+            _packing_annotation_key(chem_db, (sampler_c,), (ConjugatedChiSamplerBase,))
+            is None
+        )
+        refreshed_c = prepare_sampler_fingerprints(
+            pbt_c,
+            (sampler_c,),
+            chem_db,
+            keyed_types=(ConjugatedChiSamplerBase,),
+        )
+        assert refreshed_c is not sentinel_c
+        assert pbt_c._rotamer_annotations is None
+
+    # 4. AnnotationKey inside dict keys or set/frozenset elements (both with and
+    # without weakref sources) opts out of caching safely (no key-collision stale
+    # reuse and no TypeError on unhashable settings).
+    src_a, src_b = _DummyDb(), _DummyDb()
+    ka = AnnotationKey.from_sources(src_a, settings=("same",))
+    kb = AnnotationKey.from_sources(src_b, settings=("same",))
+    k_zero = AnnotationKey.from_sources(settings=(["zero-source"],))
+    for bad_settings in (
+        ({ka: 1, kb: 2},),
+        ({k_zero: 1},),
+        (set([AnnotationKey.from_sources(src_a, settings=(["unhashable"],))]),),
+        (frozenset([AnnotationKey.from_sources(src_a, settings=(["unhashable"],))]),),
+        (set([k_zero]),),
+        (frozenset([k_zero]),),
+    ):
+        s_bad = ConjugatedChiSamplerBase(
+            library_sampler=_CachedKeyLib(
+                AnnotationKey.from_sources(src_a, settings=bad_settings)
+            )
+        )
+        assert (
+            _packing_annotation_key(chem_db, (s_bad,), (ConjugatedChiSamplerBase,))
+            is None
+        )

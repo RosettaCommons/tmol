@@ -98,38 +98,34 @@ def prepare_rotamer_kinematics(
     #   if root has only 1 child:  c1 = that child, c2 = first child of c1
     root_children = numpy.where((kfo_parents == 0) & (numpy.arange(n_atoms) > 0))[0]
 
-    if mainchain_atoms:
-        # Polymer residues: prefer mainchain atoms as frame atoms because their
-        # positions are fixed across rotamers (otherwise CB ends up as the ref
-        # frame and is not idealized).
-        mc_atoms = set(mainchain_atoms)
+    if len(root_children) == 0:
+        c1 = 0
+        c2 = 0
+    else:
+        if mainchain_atoms:
+            # Polymer residues: prefer mainchain atoms as frame atoms because their
+            # positions are fixed across rotamers (otherwise CB ends up as the ref
+            # frame and is not idealized).
+            mc_atoms = set(mainchain_atoms)
 
-        def sort_key(i):
-            return (atom_names[kfo_2_to[i]] not in mc_atoms, i)
+            def sort_key(i):
+                return (atom_names[kfo_2_to[i]] not in mc_atoms, i)
 
-        root_children = sorted(root_children, key=sort_key)
+            root_children = sorted(root_children, key=sort_key)
+        else:
+            # Ligand / non-polymer: no mainchain to prefer. Use the root's children
+            # (and grandchildren) in the order produced by the params-file icoor
+            # tree.
+            sort_key = None
+
         c1 = int(root_children[0])
         if len(root_children) >= 2:
             c2 = int(root_children[1])
         else:
             c1_children = numpy.where(kfo_parents == c1)[0]
-            c1_children = sorted(c1_children, key=sort_key)
+            if sort_key is not None:
+                c1_children = sorted(c1_children, key=sort_key)
             # a two-atom residue (1GJ2 O: O, HO) has no grandchild to frame on
-            c2 = int(c1_children[0]) if len(c1_children) else 0
-    else:
-        # Ligand / non-polymer: no mainchain to prefer. Use the root's children
-        #   (and grandchildren) in the order produced by the params-file icoor
-        #   tree
-        # need to handle case where natoms < 3
-        if len(root_children) == 0:
-            c1 = 0
-            c2 = 0
-        elif len(root_children) >= 2:
-            c1 = int(root_children[0])
-            c2 = int(root_children[1])
-        else:
-            c1 = int(root_children[0])
-            c1_children = numpy.where(kfo_parents == c1)[0]
             c2 = int(c1_children[0]) if len(c1_children) > 0 else 0
 
     # Root (KFO 0): frame_x=c1, frame_y=self(=0), frame_z=c2
