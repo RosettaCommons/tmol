@@ -154,3 +154,54 @@ def test_hack_cartbonded_params(
 
         else:
             assert dflt_param == new_param
+
+
+def test_cuda_rotamer_connection_cache_matches_cpu_and_is_deterministic(
+    ubq_pdb, default_database
+):
+    import pytest
+    from tmol import pose_stack_from_file, PackerPalette, PackerTask
+    from tmol.pack import (
+        SetPackerTask,
+        IncludeCurrentSampler,
+        build_rotamers,
+        create_dunbrack_sampler_from_database,
+    )
+
+    if not torch.cuda.is_available():
+        pytest.skip("CUDA required")
+
+    def score_on(device):
+        pose = pose_stack_from_file(
+            ubq_pdb,
+            device=device,
+            residue_end=15,
+            optimize_hydrogens=False,
+            missing_density_distance_threshold=0.0,
+        )
+        task = PackerTask(pose, PackerPalette())
+        task.restrict_to_repacking()
+        task.add_conformer_sampler(IncludeCurrentSampler())
+        task.add_conformer_sampler(
+            create_dunbrack_sampler_from_database(default_database, device=device)
+        )
+        pose, rotamers = build_rotamers(
+            pose, SetPackerTask.from_packer_task(task), pose.packed_block_types.chem_db
+        )
+        term = CartBondedEnergyTerm(param_db=default_database, device=device)
+        for bt in pose.packed_block_types.active_block_types:
+            term.setup_block_type(bt)
+        term.setup_packed_block_types(pose.packed_block_types)
+        term.setup_poses(pose)
+        scorer = term.render_rotamer_scoring_module(pose, rotamers)
+        with torch.no_grad():
+            vals1, idx1 = scorer(rotamers.coords)
+            vals2, idx2 = scorer(rotamers.coords)
+        return vals1.cpu(), idx1.cpu(), vals2.cpu(), idx2.cpu()
+
+    cpu_v1, cpu_i1, _, _ = score_on(torch.device("cpu"))
+    cuda_v1, cuda_i1, cuda_v2, cuda_i2 = score_on(torch.device("cuda", 0))
+    assert torch.equal(cuda_i1, cpu_i1)
+    assert torch.equal(cuda_i2, cuda_i1)
+    torch.testing.assert_close(cuda_v2, cuda_v1, rtol=0, atol=0)
+    torch.testing.assert_close(cuda_v1, cpu_v1, rtol=1e-4, atol=1e-4)

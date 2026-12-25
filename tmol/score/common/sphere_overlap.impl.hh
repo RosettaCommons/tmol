@@ -173,7 +173,7 @@ struct rot_neighbor_indices_from_block_neighbors {
       return TPack<Int, 1, D>(
           host_offsets_t.tensor.to(counts_t.tensor.device()));
     }
-    auto offsets_t = TPack<Int, 1, D>::zeros({n_candidates});
+    auto offsets_t = TPack<Int, 1, D>::empty({n_candidates});
     DeviceDispatch<D>::template scan<tmol::portable::scan_type::exclusive>(
         mgr,
         counts_t.view.data(),
@@ -231,7 +231,8 @@ struct rot_neighbor_indices_from_block_neighbors {
     // once the scan and the output allocation exist. They are bound to the
     // counts for now so the Metal collector never sees an undefined view.
     ctx.pair_offsets = pair_counts_t.view;
-    auto indices_placeholder_t = TPack<Int, 2, D>::empty({3, 1});
+    auto indices_placeholder_t =
+        TPack<Int, 2, D>::empty({3, D == tmol::Device::MPS ? 1 : 0});
     ctx.indices = indices_placeholder_t.view;
 
     if (D == tmol::Device::MPS) {
@@ -244,6 +245,7 @@ struct rot_neighbor_indices_from_block_neighbors {
     } else {
       launch_rotamer_pairs<false, DeviceDispatch, D, Real, Int>(mgr, ctx);
     }
+    indices_placeholder_t = TPack<Int, 2, D>{};
 
     // Step 2: check an int64 reduction before scanning int32 offsets. This
     // preserves the signed-32-bit dispatch limit without two int64 pair arrays.
@@ -257,6 +259,10 @@ struct rot_neighbor_indices_from_block_neighbors {
       throw std::overflow_error(
           "rotamer block-pair dispatch exceeds the signed 32-bit native "
           "dispatch limit (2147483647)");
+    }
+    if constexpr (D != tmol::Device::MPS) {
+      pair_count_overflow_t = TPack<int64_t, 1, D>{};
+      ctx.pair_count_overflow = {};
     }
     int64_t const total_64 =
         pair_counts_t.tensor.sum(tmol::native::ScalarType::Long)

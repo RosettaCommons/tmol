@@ -108,7 +108,8 @@ TMOL_HOST_DEVICE_FUNC void hbond_evaluate_pair(
       static_assert(nt == 32);
       bool contact_possible = true;
       if (ctx.block_bounds != nullptr && pair.block1 != pair.block2) {
-        Real const max_ha = ctx.global_params[0].max_ha_dis;
+        Real const raw_max_ha = ctx.global_params[0].max_ha_dis;
+        Real const max_ha = raw_max_ha < Real(0) ? -raw_max_ha : raw_max_ha;
         const Real* const b1 =
             ctx.block_bounds
             + (int64_t(pair.pose) * ctx.max_n_blocks + pair.block1) * 10;

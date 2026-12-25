@@ -367,12 +367,18 @@ void execute_dlpack_nb_candidates_typed(
       "rot_cand op=1 invalid reaches");
   Views<D> in{in_span};
   ContextManager mgr;
-  auto bsph = in.template v<Real, 3>(0, {-1, -1, 4});
+  auto bsph = in.template v<Real, 3>(0, {-1, -1, -1});
+  check(
+      bsph.size(2) == 4 || bsph.size(2) == 10,
+      "rot_cand op=1 block spheres must have 4 or 10 columns");
   int64_t p = bsph.size(0), m = bsph.size(1);
   auto fbt = in.template v<I, 2>(1, {p, m});
   auto nrb = in.template v<I, 2>(2, {p, m});
   auto rob = in.template v<I, 2>(3, {p, m});
-  auto rsph = in.template v<Real, 2>(4, {-1, 4});
+  auto rsph = in.template v<Real, 2>(4, {-1, -1});
+  check(
+      rsph.size(1) == 4 || rsph.size(1) == 10,
+      "rot_cand op=1 rotamer spheres must have 4 or 10 columns");
   auto grp = in.template v<I, 2>(5, {p, m});
   auto w = rotamer_pair_window(p, m, begin, count);
   auto counts = OwnedPack<I, 1, D>::empty({w.n_candidates});
@@ -464,8 +470,9 @@ void execute_dlpack_rotamer_candidates(
       auto nrb = in.template v<I, 2>(4, {-1, -1});
       int64_t p = nrb.size(0), m = nrb.size(1);
       auto rob = in.template v<I, 2>(5, {p, m});
-      auto rsph = OwnedPack<Real, 2, D>::zeros({n, 4});
-      auto bsph = OwnedPack<Real, 3, D>::zeros({p, m, 4});
+      constexpr int64_t sphere_cols = 10;
+      auto rsph = OwnedPack<Real, 2, D>::zeros({n, sphere_cols});
+      auto bsph = OwnedPack<Real, 3, D>::zeros({p, m, sphere_cols});
       RotSpheresCtxT<score::common::TViewBinder<D>::template View, Real, I>
           rc{};
       rc.rot_coords = coords;

@@ -33,7 +33,120 @@ struct CartBondedTables {
   TView<Vec<Int, 4>, 1, D> subgraphs;
   TView<Int, 1, D> offsets, parameter_indices;
 
-#ifndef __NVCC__
+#ifdef __NVCC__
+  struct CudaConnectionCache {
+    static constexpr int max_terms = 48;
+    struct Term {
+      int32_t local[4];
+      int32_t param;
+      uint32_t is_b;
+    };
+    int type1, conn1, type2, conn2;
+    int count;
+    Term terms[max_terms];
+  };
+
+  template <int nt, typename Output>
+  __device__ void evaluate_cuda_cached(
+      int tid,
+      TView<Vec<Real, 3>, 1, D> const& coords,
+      common::BondedBlock a,
+      common::BondedBlock b,
+      Output& out,
+      CudaConnectionCache& cache) const {
+    if (a.conn < 0) {
+      evaluate<nt>(tid, coords, a, b, out);
+      return;
+    }
+    if (cache.type1 != a.type || cache.conn1 != a.conn || cache.type2 != b.type
+        || cache.conn2 != b.conn) {
+      __syncwarp();
+      if (tid == 0) {
+        cache.type1 = a.type;
+        cache.conn1 = a.conn;
+        cache.type2 = b.type;
+        cache.conn2 = b.conn;
+        cache.count = 0;
+      }
+      __syncwarp();
+      constexpr int32_t b_tag = 1 << 29;
+      common::BondedBlock a_tag{a.type, a.conn, 0};
+      common::BondedBlock b_tag_block{b.type, b.conn, b_tag};
+      auto record = [&](Vec<Int, 4> atoms, int param) {
+        int const slot = atomicAdd(&cache.count, 1);
+        if (slot < CudaConnectionCache::max_terms) {
+          typename CudaConnectionCache::Term t{
+              {-1, -1, -1, -1}, int32_t(param), 0u};
+#pragma unroll
+          for (int k = 0; k < 4; ++k) {
+            if (atoms[k] >= b_tag) {
+              t.local[k] = int32_t(atoms[k] - b_tag);
+              t.is_b |= (1u << k);
+            } else if (atoms[k] >= 0) {
+              t.local[k] = int32_t(atoms[k]);
+            }
+          }
+          cache.terms[slot] = t;
+        }
+      };
+      paths<nt>(tid, a_tag, b_tag_block, record);
+      impropers<nt>(tid, a_tag, b_tag_block, record);
+      __syncwarp();
+      // Canonicalize term order so cached reduction does not depend on
+      // warp-level atomicAdd execution order under independent thread
+      // scheduling.
+      if (tid == 0 && cache.count > 1
+          && cache.count <= CudaConnectionCache::max_terms) {
+        auto term_less = [](typename CudaConnectionCache::Term const& u,
+                            typename CudaConnectionCache::Term const& v) {
+          if (u.param != v.param) return u.param < v.param;
+          if (u.is_b != v.is_b) return u.is_b < v.is_b;
+          for (int k = 0; k < 4; ++k) {
+            if (u.local[k] != v.local[k]) return u.local[k] < v.local[k];
+          }
+          return false;
+        };
+        for (int i = 1; i < cache.count; ++i) {
+          auto key = cache.terms[i];
+          int j = i - 1;
+          while (j >= 0 && term_less(key, cache.terms[j])) {
+            cache.terms[j + 1] = cache.terms[j];
+            --j;
+          }
+          cache.terms[j + 1] = key;
+        }
+      }
+      __syncwarp();
+    }
+    int const n_terms = cache.count;
+    if (n_terms > CudaConnectionCache::max_terms) {
+      evaluate<nt>(tid, coords, a, b, out);
+      return;
+    }
+    for (int i = tid; i < n_terms; i += nt) {
+      auto const& term = cache.terms[i];
+      auto const p = params[term.param];
+      int const channel = p[0];
+      int const a0 = term.local[0] + ((term.is_b & 1u) ? b.offset : a.offset);
+      int const a1 = term.local[1] + ((term.is_b & 2u) ? b.offset : a.offset);
+      auto const x = coords[a0], y = coords[a1];
+      if (term.local[2] < 0) {
+        out.scores[0] += cblength_V(x, y, p[2], p[1]);
+      } else if (term.local[3] < 0) {
+        int const a2 = term.local[2] + ((term.is_b & 4u) ? b.offset : a.offset);
+        auto const z = coords[a2];
+        out.scores[1] += cbangle_V(x, y, z, p[2], p[1]);
+      } else {
+        int const a2 = term.local[2] + ((term.is_b & 4u) ? b.offset : a.offset);
+        int const a3 = term.local[3] + ((term.is_b & 8u) ? b.offset : a.offset);
+        auto const z = coords[a2], t = coords[a3];
+        out.add_score(
+            channel,
+            cbtorsion_V(x, y, z, t, p[1], p[2], p[3], p[4], p[5], p[6]));
+      }
+    }
+  }
+#else
   struct ConnectionCache {
     struct Term {
       int32_t local[4];

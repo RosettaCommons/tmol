@@ -59,11 +59,12 @@ std::pair<TPack<Real, 2, D>, TPack<Real, 3, D>> compute_rot_and_block_spheres(
     const Tensor& n_atoms_t) {
   int64_t n_rots = coord_offset.size(0);
   int64_t n_poses = first_bt.size(0), max_blocks = first_bt.size(1);
-  auto rs = D == Device::CPU ? TPack<Real, 2, D>::zeros({n_rots, 4})
-                             : TPack<Real, 2, D>::empty({n_rots, 4});
+  constexpr int64_t sphere_cols = 10;
+  auto rs = D == Device::CPU ? TPack<Real, 2, D>::zeros({n_rots, sphere_cols})
+                             : TPack<Real, 2, D>::empty({n_rots, sphere_cols});
   auto bs = D == Device::CPU
-                ? TPack<Real, 3, D>::zeros({n_poses, max_blocks, 4})
-                : TPack<Real, 3, D>::empty({n_poses, max_blocks, 4});
+                ? TPack<Real, 3, D>::zeros({n_poses, max_blocks, sphere_cols})
+                : TPack<Real, 3, D>::empty({n_poses, max_blocks, sphere_cols});
   score::common::sphere_overlap::
       compute_rot_spheres<NeighborOps, D, Real, int32_t>::f(
           mgr,

@@ -72,8 +72,7 @@ bool try_cpu_spatial_compact_block_neighbors(
   bool const filter_frozen = movable_blocks.size(0) != 0;
   int const n_poses = pose_stack_block_type.size(0);
   int const max_n_blocks = pose_stack_block_type.size(1);
-  bool const use_aabb = block_spheres.size(2) >= 10;
-  Real const reach2 = reach * reach;
+  bool const use_aabb = block_spheres.size(2) >= 10 && reach > Real(0);
   constexpr int min_spatial_sweep_blocks = 150;
   if (n_poses != 1 || max_n_blocks < min_spatial_sweep_blocks) {
     return false;
@@ -161,17 +160,22 @@ bool try_cpu_spatial_compact_block_neighbors(
       Real const threshold = left_radius + block_spheres[0][right][3] + reach;
       if (d2 >= threshold * threshold) continue;
 
-      if (use_aabb) {
-        Real d2_box = Real(0);
-        for (int axis = 0; axis < 3; ++axis) {
-          Real const a = block_spheres[0][left][4 + axis]
-                         - block_spheres[0][right][7 + axis];
-          Real const b = block_spheres[0][right][4 + axis]
-                         - block_spheres[0][left][7 + axis];
-          Real const g = a > Real(0) ? a : (b > Real(0) ? b : Real(0));
-          d2_box += g * g;
-        }
-        if (d2_box >= reach2) continue;
+      if (use_aabb
+          && !aabb_gap_within_reach(
+              block_spheres[0][left][4],
+              block_spheres[0][left][5],
+              block_spheres[0][left][6],
+              block_spheres[0][left][7],
+              block_spheres[0][left][8],
+              block_spheres[0][left][9],
+              block_spheres[0][right][4],
+              block_spheres[0][right][5],
+              block_spheres[0][right][6],
+              block_spheres[0][right][7],
+              block_spheres[0][right][8],
+              block_spheres[0][right][9],
+              reach)) {
+        continue;
       }
 
       if (filter_frozen && movable_blocks[0][left] == 0
@@ -209,8 +213,7 @@ struct detect_compact_block_neighbors {
 
     int const n_poses = pose_stack_block_type.size(0);
     int const max_n_blocks = pose_stack_block_type.size(1);
-    bool const use_aabb = block_spheres.size(2) >= 10;
-    Real const reach2 = reach * reach;
+    bool const use_aabb = block_spheres.size(2) >= 10 && reach > Real(0);
     int const n_pairs = common::checked_triangular_size(
         max_n_blocks, true, "compact block-neighbor candidates per pose");
     int const n_candidates = common::checked_dispatch_product(
@@ -263,17 +266,22 @@ struct detect_compact_block_neighbors {
                  + (sphere1[2] - sphere2[2]) * (sphere1[2] - sphere2[2]));
             Real const threshold = sphere1[3] + sphere2[3] + reach;
             if (d2 >= threshold * threshold) return;
-            if (use_aabb) {
-              Real d2_box = Real(0);
-              for (int i = 0; i < 3; ++i) {
-                Real const a = block_spheres[pose_ind][block_ind1][4 + i]
-                               - block_spheres[pose_ind][block_ind2][7 + i];
-                Real const b = block_spheres[pose_ind][block_ind2][4 + i]
-                               - block_spheres[pose_ind][block_ind1][7 + i];
-                Real const g = a > Real(0) ? a : (b > Real(0) ? b : Real(0));
-                d2_box += g * g;
-              }
-              if (d2_box >= reach2) return;
+            if (use_aabb
+                && !aabb_gap_within_reach(
+                    block_spheres[pose_ind][block_ind1][4],
+                    block_spheres[pose_ind][block_ind1][5],
+                    block_spheres[pose_ind][block_ind1][6],
+                    block_spheres[pose_ind][block_ind1][7],
+                    block_spheres[pose_ind][block_ind1][8],
+                    block_spheres[pose_ind][block_ind1][9],
+                    block_spheres[pose_ind][block_ind2][4],
+                    block_spheres[pose_ind][block_ind2][5],
+                    block_spheres[pose_ind][block_ind2][6],
+                    block_spheres[pose_ind][block_ind2][7],
+                    block_spheres[pose_ind][block_ind2][8],
+                    block_spheres[pose_ind][block_ind2][9],
+                    reach)) {
+              return;
             }
 
             neighbor_indices[candidate + 1] = candidate;
@@ -358,17 +366,22 @@ struct detect_compact_block_neighbors {
             Real const threshold =
                 r1 + block_spheres[pose_ind][block_ind2][3] + reach;
             if (d2 >= threshold * threshold) continue;
-            if (use_aabb) {
-              Real const xa = min1x - block_spheres[pose_ind][block_ind2][7];
-              Real const xb = block_spheres[pose_ind][block_ind2][4] - max1x;
-              Real const gx = xa > Real(0) ? xa : (xb > Real(0) ? xb : Real(0));
-              Real const ya = min1y - block_spheres[pose_ind][block_ind2][8];
-              Real const yb = block_spheres[pose_ind][block_ind2][5] - max1y;
-              Real const gy = ya > Real(0) ? ya : (yb > Real(0) ? yb : Real(0));
-              Real const za = min1z - block_spheres[pose_ind][block_ind2][9];
-              Real const zb = block_spheres[pose_ind][block_ind2][6] - max1z;
-              Real const gz = za > Real(0) ? za : (zb > Real(0) ? zb : Real(0));
-              if (gx * gx + gy * gy + gz * gz >= reach2) continue;
+            if (use_aabb
+                && !aabb_gap_within_reach(
+                    min1x,
+                    min1y,
+                    min1z,
+                    max1x,
+                    max1y,
+                    max1z,
+                    block_spheres[pose_ind][block_ind2][4],
+                    block_spheres[pose_ind][block_ind2][5],
+                    block_spheres[pose_ind][block_ind2][6],
+                    block_spheres[pose_ind][block_ind2][7],
+                    block_spheres[pose_ind][block_ind2][8],
+                    block_spheres[pose_ind][block_ind2][9],
+                    reach)) {
+              continue;
             }
             int const lo = block_ind1 < block_ind2 ? block_ind1 : block_ind2;
             int const hi = block_ind1 < block_ind2 ? block_ind2 : block_ind1;

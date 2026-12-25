@@ -10,6 +10,7 @@
 #include <tmol/backends/torch/torch_common.hh>
 #include <tmol/backends/torch/torch_dispatch_decls.hh>
 #include <tmol/backends/torch/water_gen.hh>
+#include <tmol/score/common/pose_energy_accumulation.hh>
 #include <tmol/score/lk_ball/potentials/constants.hh>
 #include <tmol/score/lk_ball/potentials/lk_ball_pose_kernels.hh>
 #include <tmol/score/lk_ball/potentials/native_lk_ball_score_water.hh>
@@ -23,7 +24,8 @@ std::vector<Tensor> dispatch_water_pair(
     const Tensor& coords,
     const Tensor& waters,
     const std::vector<Tensor>& args,
-    Run run) {
+    Run run,
+    bool output_block_pair = false) {
   using namespace score::lk_ball::potentials;
   auto& mgr = shared_ctx_mgr();
   std::vector<Tensor> out;
@@ -47,9 +49,13 @@ std::vector<Tensor> dispatch_water_pair(
             dP.template cast<Vec<Real, 3>>().tensor,
             joint ? Tensor() : dW.template cast<Vec<Real, 3>>().tensor};
       } else {
-        auto c =
-            bind_lk_ball_ctx<D, Real, Rank, Real, Accum>(coords, waters, args);
-        out = run(mgr, potential, c, real, Accum{});
+        score::common::with_pose_energy_accumulation<D, Real>(
+            output_block_pair, [&](auto energy_prec) {
+              using EReal = decltype(energy_prec);
+              auto c = bind_lk_ball_ctx<D, Real, Rank, Real, EReal>(
+                  coords, waters, args);
+              out = run(mgr, potential, c, real, energy_prec);
+            });
       }
     };
     switch (op) {
@@ -97,7 +103,8 @@ std::vector<Tensor> NonbondedDispatch<D>::lk_ball_pose_fwd(
             int(n_poses),
             !output_block_pair && a.back().size(0) == 0);
         return {sc.template cast<Real>().tensor, nb.tensor};
-      });
+      },
+      output_block_pair);
 }
 
 template <Device D>
@@ -169,7 +176,8 @@ std::vector<Tensor> NonbondedDispatch<D>::lk_ball_rot_fwd(
         lk_ball_rotamer_native<decltype(potential), false, KernelOps, D>(
             mgr, c);
         return {sc.template cast<Real>().tensor, disp.tensor};
-      });
+      },
+      output_block_pair);
 }
 
 template <Device D>

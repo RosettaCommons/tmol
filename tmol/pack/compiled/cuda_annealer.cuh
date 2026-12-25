@@ -1484,6 +1484,7 @@ struct AnnealerSharedCache<Warps, 0> {
 }  // namespace annealer_detail
 
 constexpr int short_cache = 256;
+constexpr int mid_cache = 512;
 constexpr int long_cache = 2048;
 
 enum class AnnealPhase { high, low, full };
@@ -1667,9 +1668,9 @@ __launch_bounds__(K * 32, (K == 8 ? 4 : 8)) void k_anneal_trajectory_spec(
     annealer_detail::AnnealerGraphView<Energy2bT> g_ig,
     AnnealerTrajectoryArgs<Phase> args) {
   using Sum = PhaseScore<Phase>;
-  // Preload per-residue read-only metadata into smem only for short poses:
+  // Preload per-residue read-only metadata into smem for short/mid poses:
   // at long_cache it would cost 24 KB/CTA and halve occupancy.
-  constexpr bool smem_meta = CacheSize > 0 && CacheSize <= short_cache;
+  constexpr bool smem_meta = CacheSize > 0 && CacheSize <= mid_cache;
   using Meta = std::conditional_t<
       smem_meta,
       annealer_detail::SharedResMeta,
@@ -1915,6 +1916,8 @@ void run_cuda_annealer_with_e2b(
     if (use_spec) {
       if (use_cache && max_n_res <= short_cache)
         run_spec(std::integral_constant<int, short_cache>{});
+      else if (use_cache && max_n_res <= mid_cache)
+        run_spec(std::integral_constant<int, mid_cache>{});
       else if (use_cache && max_n_res <= long_cache)
         run_spec(std::integral_constant<int, long_cache>{});
       else

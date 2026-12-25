@@ -329,7 +329,7 @@ class _JaxRotamerScorer:
                 state = _SparseScore.pair(
                     cls,
                     params,
-                    float(term["cutoff"]),
+                    _term_cutoff(term, dec),
                     rot.first_rot_block_type.shape,
                     self.is_gpu,
                 )
@@ -396,6 +396,15 @@ class _JaxRotamerScorer:
         return indices, values
 
 
+def _term_cutoff(term, dec) -> float:
+    cutoff = float(term["cutoff"])
+    cls = score_term_class(EnergyTerm, term["name"])
+    if cls._native is not None and cls._native.pair_layout == "hbond":
+        glob = np.asarray(dec.raw(term["arguments"][20]))
+        cutoff = max(cutoff, abs(float(glob[0, 5])))
+    return cutoff
+
+
 def _bind_pose_term(term, dec):
     """Prepare standalone channels before a JAX transform can trace any tables."""
     cname = term["name"]
@@ -407,7 +416,7 @@ def _bind_pose_term(term, dec):
     cp, p = term["common"], term["arguments"]
     if cls._native and cls._native.pair_layout:
         params = dec.pair(cls._native.pair_layout, cp, p)
-        state = cls._bind_pair(params, dec.device, float(term["cutoff"]))
+        state = cls._bind_pair(params, dec.device, _term_cutoff(term, dec))
         return lambda x, nb: cls.evaluate(state, x, neighbors=nb).values()
     if cls._native is not None:
         state = (*dec.many(cp, (0, 2, 3), "i32"), *dec.native(cname, p))
@@ -431,7 +440,7 @@ def _bind_pose_neighbors(terms, dec):
         *dec.many(anchor["common"], (0, 4, 5, 3), "i32"),
         dec.index(anchor["n_atoms"]),
     )
-    return topology, max(float(t["cutoff"]) for t in spatial)
+    return topology, max(_term_cutoff(t, dec) for t in spatial)
 
 
 def _build_jax_plan_operands(
@@ -510,7 +519,7 @@ class _JaxWholePoseScorer:
         )
         by_key = {key: (terms[i], row) for key, (i, row) in slots.items()}
         term_mask, shared_reach, count = compute_plan_mask_and_reach(
-            by_key, lambda key: by_key[key][0]["cutoff"]
+            by_key, lambda key: _term_cutoff(by_key[key][0], dec)
         )
         self._has_plan = count > 0
         if self._has_plan:
