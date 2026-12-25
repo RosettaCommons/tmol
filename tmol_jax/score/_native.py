@@ -10,7 +10,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-ABI_VERSION = 13
+ABI_VERSION = 14
 
 
 @lru_cache(maxsize=1)

@@ -6,10 +6,10 @@ lifetimes; this object owns lookup caches for exactly the supplied databases.
 
 import math
 from functools import cached_property
-from itertools import permutations
 from typing import Any, List, NamedTuple
 import numpy
 
+from tmol_core.scoring._genbonded_inter import build_inter_tables
 from tmol_core.scoring.atom_ids import AtomNames
 from tmol_core.scoring.channels import PalettePreparation
 from tmol_core.chemical.restypes import BondType, RefinedResidueType
@@ -21,7 +21,6 @@ from tmol_core.scoring.dunbrack import (
 )
 from tmol_core.scoring.dunbrack_topology import dunbrack_scoring_table_indices
 from tmol_core.database.genbonded import _bond_btidx
-from tmol_core.scoring.hash_util import _make_hashtable_keys_values, _add_to_hashtable
 from tmol_core.scoring.na_torsion import _scored_torsion_bonds
 from tmol_core.scoring.torsion_ownership import (
     _omega_connection,
@@ -500,68 +499,6 @@ class GenBondedPreparation(AtomNames, PalettePreparation):
 
     def inter_tables(self) -> tuple[numpy.ndarray, ...]:
         """Database-wide tables, shared without retaining their database owner."""
-        # The CPU index owns bond coverage, reversed matches, and precedence.
-        # Values sorted by that priority let native lookup compare integer ranks.
-        index = self.gen_database._torsion_index
-        ranked = sorted(
-            {
-                (priority, entry)
-                for bucket in index.values()
-                for priority, _, entry in bucket
-            },
-            key=lambda row: row[0],
+        return build_inter_tables(
+            self.gen_database, self._type_to_idx, self._torsion_row
         )
-        ranks = {}
-        for rank, (_, entry) in enumerate(ranked):
-            ranks.setdefault(entry, rank)
-        keys = {}
-        for types, bucket in index.items():
-            encoded = tuple(self._type_to_idx[t] for t in types)
-            for _, bins, entry in bucket:
-                for bond_bin in bins:
-                    key = (*encoded, bond_bin)
-                    keys.setdefault(key, ranks[entry])
-        SCALE = 2
-        type_to_idx = self._type_to_idx
-        hash_keys = numpy.full((max(len(keys) * SCALE, 2), 6), -1, dtype=numpy.int32)
-        hash_values = numpy.zeros((max(len(ranked), 1), 5), dtype=numpy.float32)
-        for rank, (_, entry) in enumerate(ranked):
-            hash_values[rank] = self._torsion_row(entry)
-        for key, rank in keys.items():
-            _add_to_hashtable(hash_keys, hash_values, rank, key, hash_values[rank])
-
-        # Inter-block impropers are keyed by center type followed by an ordered
-        # permutation of the three neighbor types. Store all six permutations;
-        # the kernel can then use the same hierarchy walk as proper torsions
-        # without special-casing unordered neighbors.
-        n_improper_entries = len(self.gen_database.impropers) * 6
-        if n_improper_entries:
-            improper_hash_keys, improper_hash_values = _make_hashtable_keys_values(
-                n_improper_entries, SCALE, key_len=5, value_len=5
-            )
-            improper_val_idx = 0
-            for entry in self.gen_database.impropers:
-                center, n1, n2, n3 = entry.atoms
-                if any(
-                    atom_type not in type_to_idx for atom_type in (center, n1, n2, n3)
-                ):
-                    continue
-                for neighbors in permutations((n1, n2, n3)):
-                    key = (
-                        type_to_idx[center],
-                        *(type_to_idx[neighbor] for neighbor in neighbors),
-                    )
-                    values = (entry.k, entry.delta, 0.0, 0.0, 0.0)
-                    _add_to_hashtable(
-                        improper_hash_keys,
-                        improper_hash_values,
-                        improper_val_idx,
-                        key,
-                        values,
-                    )
-                    improper_val_idx += 1
-        else:
-            improper_hash_keys = numpy.full((2, 5), -1, dtype=numpy.int32)
-            improper_hash_values = numpy.zeros((1, 5), dtype=numpy.float32)
-
-        return hash_keys, hash_values, improper_hash_keys, improper_hash_values
