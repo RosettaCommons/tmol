@@ -467,6 +467,53 @@ def test_convergence_needs_patience_small_iterations(patience):
     assert optimizer.state[x]["n_iter"] == patience
 
 
+@pytest.mark.parametrize("bad_idx", [32, 100, 257])
+def test_nan_gradient_does_not_falsely_converge(torch_device, bad_idx):
+    """A NaN gradient entry in any warp or loop stride must not trigger convergence."""
+    x = torch.nn.Parameter(
+        torch.zeros((1, 300), device=torch_device, dtype=torch.float32)
+    )
+    optimizer = LBFGS_Armijo([x], max_iter=2, gradtol=1e-3, atol=None, rtol=None)
+
+    def closure():
+        optimizer.zero_grad()
+        loss = torch.zeros((1,), device=torch_device, dtype=torch.float32)
+        grad = torch.zeros_like(x)
+        grad[0, bad_idx] = float("nan")
+        x.grad = grad
+        return loss
+
+    optimizer.step(closure)
+    assert not bool(optimizer.state[x]["converged"].any())
+
+
+def test_rtol_convergence_avoids_premature_float32_scaling_cancellation(torch_device):
+    """Normal-magnitude float32 losses near rtol must not prematurely converge due to prescaling."""
+    import types
+
+    p = torch.nn.Parameter(torch.zeros((1,), device=torch_device, dtype=torch.float32))
+    opt = LBFGS_Armijo([p], rtol=0.01, atol=None, gradtol=None, patience=1)
+    ctx = types.SimpleNamespace(
+        loss_vec=torch.tensor(
+            [1.981386661529541], device=torch_device, dtype=torch.float32
+        ),
+        prev_loss_vec=torch.tensor(
+            [2.001300096511841], device=torch_device, dtype=torch.float32
+        ),
+        flat_grad=torch.tensor([1.0], device=torch_device, dtype=torch.float32),
+        small_steps=torch.zeros((1,), device=torch_device, dtype=torch.int64),
+        converged=torch.zeros((1,), device=torch_device, dtype=torch.bool),
+        stalled=torch.zeros((1,), device=torch_device, dtype=torch.bool),
+        needs_reset=torch.zeros((1,), device=torch_device, dtype=torch.bool),
+        atol=None,
+        rtol=0.01,
+        gradtol=None,
+        patience=1,
+    )
+    opt._update_convergence(ctx)
+    assert not bool(ctx.converged.item())
+
+
 @pytest.mark.xfail(reason="sparse tensor _copy failure in torch 1.6")
 def test_lbfgs_armijo_sparse():
     indices = torch.LongTensor([[0, 0, 1], [0, 1, 1]])
@@ -547,3 +594,357 @@ def test_lbfgs_armijo_wrapped_segment_histories(torch_device, first_segment_size
     optimizer.step(closure)
     assert optimizer.state[x]["n_iter"] > 4
     torch.testing.assert_close(x, torch.ones_like(x), atol=1e-6, rtol=0)
+
+
+def test_lbfgs_armijo_huge_loss_convergence_no_overflow(torch_device):
+    """Relative tolerance check on ~1e38 float32 losses must not overflow to Inf/NaN."""
+    seg_ids = torch.zeros(2, dtype=torch.int64, device=torch_device)
+
+    x = torch.nn.Parameter(
+        torch.tensor([1.0, 2.0], dtype=torch.float32, device=torch_device)
+    )
+    optimizer = LBFGS_Armijo(
+        [x],
+        max_iter=3,
+        rtol=1e-3,
+        atol=None,
+        gradtol=None,
+        patience=1,
+        lr=1.0,
+        segment_ids=seg_ids,
+    )
+    drop_losses = iter([2.4e38, 2.2e38, 2.0e38, 1.8e38, 1.6e38, 1.4e38])
+
+    def drop_closure():
+        optimizer.zero_grad()
+        val = next(drop_losses, 1.2e38)
+        x.grad = torch.ones_like(x)
+        return torch.tensor([val], dtype=torch.float32, device=torch_device)
+
+    optimizer.step(drop_closure)
+    assert torch.isfinite(x).all()
+    assert not bool(optimizer.state[x]["converged"].any())
+
+    x2 = torch.nn.Parameter(
+        torch.tensor([1.0, 2.0], dtype=torch.float32, device=torch_device)
+    )
+    opt2 = LBFGS_Armijo(
+        [x2],
+        max_iter=5,
+        rtol=1e-3,
+        atol=None,
+        gradtol=None,
+        patience=2,
+        lr=1.0,
+        segment_ids=seg_ids,
+    )
+    small_drop_losses = iter([2.0e38, 1.9998e38, 1.9996e38, 1.9994e38, 1.9992e38])
+
+    def flat_closure():
+        opt2.zero_grad()
+        val = next(small_drop_losses, 1.9990e38)
+        x2.grad = torch.ones_like(x2)
+        return torch.tensor([val], dtype=torch.float32, device=torch_device)
+
+    opt2.step(flat_closure)
+    assert torch.isfinite(x2).all()
+    assert bool(opt2.state[x2]["converged"].all())
+    assert opt2.state[x2]["n_iter"] == 2
+
+    x3 = torch.nn.Parameter(
+        torch.tensor([1.0, 2.0], dtype=torch.float32, device=torch_device)
+    )
+    opt3 = LBFGS_Armijo(
+        [x3],
+        max_iter=2,
+        rtol=1e-2,
+        atol=None,
+        gradtol=None,
+        patience=1,
+        lr=1.0,
+        segment_ids=seg_ids,
+    )
+    borderline_losses = iter(
+        [4.0591188297280775e31, 4.0187295852354084e31, 3.978742289383054e31]
+    )
+
+    def borderline_closure():
+        opt3.zero_grad()
+        val = next(borderline_losses, 3.93e31)
+        x3.grad = torch.ones_like(x3)
+        return torch.tensor([val], dtype=torch.float32, device=torch_device)
+
+    opt3.step(borderline_closure)
+    assert not bool(opt3.state[x3]["converged"].any())
+
+
+def test_lbfgs_op3_requires_contiguous_flat_grad():
+    """lbfgs_op(3) writes back into flat_grad and must reject non-contiguous buffers."""
+    if not torch.cuda.is_available():
+        pytest.skip("CUDA required for lbfgs_op(3)")
+    from tmol._load_ext import _load_bridge
+
+    bridge = _load_bridge()
+    dev = torch.device("cuda")
+    P, N = 1, 4
+    args = [
+        torch.zeros((P, N), dtype=torch.float32, device=dev),  # x
+        torch.zeros((P, N), dtype=torch.float32, device=dev),  # x_backup
+        torch.zeros((P, N), dtype=torch.float32, device=dev),  # d
+        torch.zeros((P, N * 2), dtype=torch.float32, device=dev)[
+            :, ::2
+        ],  # non-contig flat_grad
+        torch.zeros((P, N), dtype=torch.float32, device=dev),  # grad_accepted
+        torch.zeros((P,), dtype=torch.float32, device=dev),  # phi_eval
+        torch.zeros((8 * P,), dtype=torch.float32, device=dev),  # ls_scalars
+        torch.zeros((P,), dtype=torch.int64, device=dev),  # status
+        torch.zeros((4 * P,), dtype=torch.bool, device=dev),  # ls_bools
+        torch.zeros((P,), dtype=torch.float32, device=dev),  # t
+        torch.zeros((P,), dtype=torch.bool, device=dev),  # converged
+        torch.zeros((P,), dtype=torch.bool, device=dev),  # stalled
+        torch.zeros((P,), dtype=torch.bool, device=dev),  # needs_reset
+        torch.zeros((P,), dtype=torch.bool, device=dev),  # was_reset
+        torch.zeros((P,), dtype=torch.int64, device=dev),  # small_steps
+        torch.zeros((7,), dtype=torch.int32, device=dev),  # hist_meta
+        torch.zeros((10,), dtype=torch.float64, device=dev),  # params
+    ]
+    with pytest.raises(RuntimeError, match="contiguous"):
+        bridge.lbfgs_op(3, args, 0, 0)
+
+
+def test_lbfgs_op1_readonly_y_grad_and_latency(torch_device):
+    """lbfgs_op(1) treats y as read-only for autograd/version tracking and stays fast."""
+    import time
+
+    from tmol._load_ext import _load_bridge
+
+    bridge = _load_bridge()
+    P, M_cap, N = 1, 1, 16384
+    old_dirs_slot = torch.zeros((P, N), dtype=torch.float32, device=torch_device)
+    old_stps_slot = torch.zeros((P, N), dtype=torch.float32, device=torch_device)
+    Y = torch.zeros((P, M_cap, N), dtype=torch.float64, device=torch_device)
+    S = torch.zeros((P, M_cap, N), dtype=torch.float64, device=torch_device)
+    SY = torch.zeros((P, M_cap, M_cap), dtype=torch.float64, device=torch_device)
+    x_ref = torch.zeros((P, N), dtype=torch.float32, device=torch_device)
+    y_base = torch.ones((P, N), dtype=torch.float32, device=torch_device)
+    y_base.requires_grad_(True)
+    y = y_base * 2.0
+    s = torch.ones((P, N), dtype=torch.float32, device=torch_device)
+    x = torch.ones((P, N), dtype=torch.float32, device=torch_device)
+    keep = torch.empty((0,), dtype=torch.bool, device=torch_device)
+    args = [old_dirs_slot, old_stps_slot, Y, S, SY, x_ref, y, s, x, keep]
+
+    # Allowed under grad enabled because y (slot 6) is read-only.
+    bridge.lbfgs_op(1, args, 0, 1)
+
+    # Under no_grad, y's version counter must not advance so saved backward succeeds.
+    loss = y.square().sum()
+    v_y = y._version
+    v_dirs = old_dirs_slot._version
+    with torch.no_grad():
+        bridge.lbfgs_op(1, args, 0, 1)
+    assert y._version == v_y
+    assert old_dirs_slot._version == v_dirs + 1
+    loss.backward()
+    torch.testing.assert_close(y_base.grad, torch.full_like(y_base, 8.0))
+
+    # Latency check: P=1, N=16384, history=1 must execute well below 5 ms.
+    y_ro = y.detach()
+    fast_args = [old_dirs_slot, old_stps_slot, Y, S, SY, x_ref, y_ro, s, x, keep]
+    for _ in range(3):
+        bridge.lbfgs_op(1, fast_args, 0, 1)
+    if torch_device.type == "cuda":
+        torch.cuda.synchronize(torch_device)
+    iters = 10
+    t0 = time.perf_counter()
+    for _ in range(iters):
+        bridge.lbfgs_op(1, fast_args, 0, 1)
+    if torch_device.type == "cuda":
+        torch.cuda.synchronize(torch_device)
+    elapsed = (time.perf_counter() - t0) / iters
+    assert elapsed < 5e-3, f"lbfgs_op(1) too slow: {elapsed * 1e3:.3f} ms"
+
+
+def test_lbfgs_op1_rejects_aliased_grad_readonly_y(torch_device):
+    """Writable DLPack alias of a grad-tracked read-only y must fail before mutation."""
+    from tmol._load_ext import _load_bridge
+
+    bridge = _load_bridge()
+    P, M_cap, N = 1, 1, 16
+    old_dirs_slot = torch.full((P, N), 3.0, dtype=torch.float32, device=torch_device)
+    old_stps_slot = torch.full((P, N), 4.0, dtype=torch.float32, device=torch_device)
+    Y = torch.zeros((P, M_cap, N), dtype=torch.float64, device=torch_device)
+    S = torch.zeros((P, M_cap, N), dtype=torch.float64, device=torch_device)
+    SY = torch.zeros((P, M_cap, M_cap), dtype=torch.float64, device=torch_device)
+    y_base = torch.ones((P, N), dtype=torch.float32, device=torch_device)
+    y_base.requires_grad_(True)
+    y = y_base * 2.0
+    loss = y.square().sum()
+    x_ref_alias = torch.from_dlpack(y.detach())
+    s = torch.ones((P, N), dtype=torch.float32, device=torch_device)
+    x = torch.full((P, N), 9.0, dtype=torch.float32, device=torch_device)
+    keep = torch.empty((0,), dtype=torch.bool, device=torch_device)
+    args = [old_dirs_slot, old_stps_slot, Y, S, SY, x_ref_alias, y, s, x, keep]
+
+    dirs_orig = old_dirs_slot.clone()
+    y_orig = y.detach().clone()
+    v_dirs = old_dirs_slot._version
+    v_x_ref = x_ref_alias._version
+    v_y = y._version
+
+    with pytest.raises(RuntimeError, match="aliases"):
+        bridge.lbfgs_op(1, args, 0, 1)
+    with torch.no_grad():
+        with pytest.raises(RuntimeError, match="aliases"):
+            bridge.lbfgs_op(1, args, 0, 1)
+
+    assert old_dirs_slot._version == v_dirs
+    assert x_ref_alias._version == v_x_ref
+    assert y._version == v_y
+    torch.testing.assert_close(old_dirs_slot, dirs_orig, atol=0, rtol=0)
+    torch.testing.assert_close(y.detach(), y_orig, atol=0, rtol=0)
+    loss.backward()
+    torch.testing.assert_close(y_base.grad, torch.full_like(y_base, 8.0))
+
+
+def test_lbfgs_op1_rejects_aliased_saved_nograd_readonly_y(torch_device):
+    """Writable DLPack alias of a requires_grad=False saved operand must fail before mutation."""
+    from tmol._load_ext import _load_bridge
+
+    bridge = _load_bridge()
+    P, M_cap, N = 1, 1, 16
+    old_dirs_slot = torch.full((P, N), 3.0, dtype=torch.float32, device=torch_device)
+    old_stps_slot = torch.full((P, N), 4.0, dtype=torch.float32, device=torch_device)
+    Y = torch.zeros((P, M_cap, N), dtype=torch.float64, device=torch_device)
+    S = torch.zeros((P, M_cap, N), dtype=torch.float64, device=torch_device)
+    SY = torch.zeros((P, M_cap, M_cap), dtype=torch.float64, device=torch_device)
+    p = torch.ones((P, N), dtype=torch.float32, device=torch_device, requires_grad=True)
+    y = torch.full((P, N), 2.0, dtype=torch.float32, device=torch_device)
+    assert not y.requires_grad
+    loss = (p * y).sum()
+    x_ref_alias = torch.from_dlpack(y)
+    s = torch.ones((P, N), dtype=torch.float32, device=torch_device)
+    x = torch.full((P, N), 9.0, dtype=torch.float32, device=torch_device)
+    keep = torch.empty((0,), dtype=torch.bool, device=torch_device)
+    args = [old_dirs_slot, old_stps_slot, Y, S, SY, x_ref_alias, y, s, x, keep]
+
+    dirs_orig = old_dirs_slot.clone()
+    v_dirs = old_dirs_slot._version
+    v_x_ref = x_ref_alias._version
+    v_y = y._version
+
+    with pytest.raises(RuntimeError, match="aliases"):
+        bridge.lbfgs_op(1, args, 0, 1)
+    with torch.no_grad():
+        with pytest.raises(RuntimeError, match="aliases"):
+            bridge.lbfgs_op(1, args, 0, 1)
+
+    assert old_dirs_slot._version == v_dirs
+    assert x_ref_alias._version == v_x_ref
+    assert y._version == v_y
+    torch.testing.assert_close(old_dirs_slot, dirs_orig, atol=0, rtol=0)
+    torch.testing.assert_close(y, torch.full_like(y, 2.0), atol=0, rtol=0)
+    loss.backward()
+    torch.testing.assert_close(p.grad, torch.full_like(p, 2.0))
+
+
+@pytest.mark.parametrize("same_wrapper", [False, True])
+def test_lbfgs_op1_rejects_inference_mode_dlpack_alias(torch_device, same_wrapper):
+    """Inference-mode DLPack aliases of a saved tensor must fail before mutation."""
+    from tmol._load_ext import _load_bridge
+
+    bridge = _load_bridge()
+    P, M_cap, N = 1, 1, 16
+    p = torch.ones((P, N), dtype=torch.float32, device=torch_device, requires_grad=True)
+    y = torch.full((P, N), 2.0, dtype=torch.float32, device=torch_device)
+    loss = (p * y).sum()
+    assert y._version == 0
+
+    with torch.inference_mode():
+        old_dirs_slot = torch.full(
+            (P, N), 3.0, dtype=torch.float32, device=torch_device
+        )
+        old_stps_slot = torch.full(
+            (P, N), 4.0, dtype=torch.float32, device=torch_device
+        )
+        Y = torch.zeros((P, M_cap, N), dtype=torch.float64, device=torch_device)
+        S = torch.zeros((P, M_cap, N), dtype=torch.float64, device=torch_device)
+        SY = torch.zeros((P, M_cap, M_cap), dtype=torch.float64, device=torch_device)
+        w = torch.from_dlpack(y)
+        ro = w if same_wrapper else torch.from_dlpack(y)
+        s = torch.ones((P, N), dtype=torch.float32, device=torch_device)
+        x = torch.full((P, N), 9.0, dtype=torch.float32, device=torch_device)
+        keep = torch.empty((0,), dtype=torch.bool, device=torch_device)
+        args = [old_dirs_slot, old_stps_slot, Y, S, SY, w, ro, s, x, keep]
+        dirs_orig = old_dirs_slot.clone()
+
+        with pytest.raises(RuntimeError, match="aliases"):
+            bridge.lbfgs_op(1, args, 0, 1)
+
+        torch.testing.assert_close(old_dirs_slot, dirs_orig, atol=0, rtol=0)
+
+    torch.testing.assert_close(y, torch.full_like(y, 2.0), atol=0, rtol=0)
+    assert y._version == 0
+    loss.backward()
+    torch.testing.assert_close(p.grad, torch.full_like(p, 2.0))
+
+
+def test_lbfgs_op2_converged_stalled_readonly():
+    """lbfgs_op(2) reads converged/stalled (slots 15, 16) without bumping their versions."""
+    if not torch.cuda.is_available():
+        pytest.skip("CUDA required for lbfgs_op(2)")
+    from tmol._load_ext import _load_bridge
+
+    bridge = _load_bridge()
+    dev = torch.device("cuda")
+    P, M_cap, N = 1, 2, 4
+    with torch.inference_mode():
+        converged_inf = torch.zeros((P,), dtype=torch.bool, device=dev)
+        stalled_inf = torch.zeros((P,), dtype=torch.bool, device=dev)
+
+    def _make_args(converged, stalled):
+        hist_meta = torch.zeros((7,), dtype=torch.int32, device=dev)
+        hist_meta[2] = -1
+        params = torch.tensor(
+            [1.0, 1e-12, 0.5, 0.1, 0.8, 1e-5, 1e-5, 1e-5, 1.0, 0.0],
+            dtype=torch.float64,
+            device=dev,
+        )
+        return [
+            torch.ones((P, N), dtype=torch.float32, device=dev),  # 0 x
+            torch.zeros((P, N), dtype=torch.float32, device=dev),  # 1 x_backup
+            torch.zeros((P, N), dtype=torch.float32, device=dev),  # 2 x_ref
+            torch.ones((P, N), dtype=torch.float32, device=dev),  # 3 flat_grad
+            torch.zeros((P, N), dtype=torch.float32, device=dev),  # 4 prev_g
+            torch.zeros((P, N), dtype=torch.float32, device=dev),  # 5 d
+            torch.zeros((M_cap, P, N), dtype=torch.float32, device=dev),  # 6 old_dirs
+            torch.zeros((M_cap, P, N), dtype=torch.float32, device=dev),  # 7 old_stps
+            torch.zeros((P, M_cap, N), dtype=torch.float64, device=dev),  # 8 Y
+            torch.zeros((P, M_cap, N), dtype=torch.float64, device=dev),  # 9 S
+            torch.zeros((P, M_cap, M_cap), dtype=torch.float64, device=dev),  # 10 SY
+            torch.zeros((P, N), dtype=torch.float64, device=dev),  # 11 q_buf
+            torch.zeros((P * 8 * M_cap * M_cap,), dtype=torch.float64, device=dev),
+            torch.ones((P,), dtype=torch.float32, device=dev),  # 13 t
+            torch.zeros((8, P), dtype=torch.float32, device=dev),  # 14 ls_scalars
+            converged,  # 15 converged (read-only)
+            stalled,  # 16 stalled (read-only)
+            torch.zeros((P,), dtype=torch.bool, device=dev),  # 17 needs_reset
+            torch.zeros((P,), dtype=torch.bool, device=dev),  # 18 was_reset
+            torch.zeros((4, P), dtype=torch.bool, device=dev),  # 19 ls_bools
+            hist_meta,  # 20 hist_meta
+            params,  # 21 params
+        ]
+
+    converged = torch.zeros((P,), dtype=torch.bool, device=dev)
+    stalled = torch.zeros((P,), dtype=torch.bool, device=dev)
+    args = _make_args(converged, stalled)
+    v_conv = converged._version
+    v_stall = stalled._version
+    v_d = args[5]._version
+    bridge.lbfgs_op(2, args, 0, 0)
+    assert converged._version == v_conv
+    assert stalled._version == v_stall
+    assert args[5]._version == v_d + 1
+
+    # Inference tensors in read-only slots 15 and 16 are allowed outside inference_mode.
+    bridge.lbfgs_op(2, _make_args(converged_inf, stalled_inf), 0, 0)

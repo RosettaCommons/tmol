@@ -268,7 +268,33 @@ def _update_convergence(
     if has_atol:
         small |= dE <= atol
     if has_rtol:
-        small |= (2 * dE / (jnp.abs(loss) + jnp.abs(prev_loss) + 1e-10)) <= rtol
+        dtype = loss.dtype
+        one = jnp.asarray(1.0, dtype)
+        two = jnp.asarray(2.0, dtype)
+        eps = jnp.asarray(1e-10, dtype)
+        abs_loss = jnp.abs(loss)
+        abs_prev = jnp.abs(prev_loss)
+        scale = jnp.maximum(abs_loss, abs_prev)
+        large = scale >= jnp.asarray(0.25, dtype) * jnp.finfo(dtype).max
+        safe_scale = jnp.where(large, scale, one)
+        # Barrier prevents XLA from distributing safe_scale back into an
+        # overflowing unscaled sum on ~1e38 FP32 losses.
+        ratio = jax.lax.optimization_barrier(
+            jnp.minimum(abs_loss, abs_prev) / safe_scale
+        )
+        same_sign = (loss >= jnp.asarray(0.0, dtype)) == (
+            prev_loss >= jnp.asarray(0.0, dtype)
+        )
+        diff_over_scale = jnp.where(same_sign, dE / safe_scale, one + ratio)
+        rdiff_large = (two * diff_over_scale) / (one + ratio + eps / safe_scale)
+        rdiff_small = (two * dE) / (abs_loss + abs_prev + eps)
+        rdiff = jnp.where(large, rdiff_large, rdiff_small)
+        rdiff = jnp.where(
+            jnp.isfinite(loss) & jnp.isfinite(prev_loss),
+            rdiff,
+            jnp.asarray(jnp.nan, dtype),
+        )
+        small |= rdiff <= rtol
     small_steps = jnp.where(
         needs_reset, small_steps, jnp.where(small, small_steps + 1, 0)
     )

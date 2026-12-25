@@ -345,10 +345,9 @@ void ExactDispatch<D>::lbfgs_op(
     } else if (op == 3) {
       TORCH_CHECK(args.size() == 17, "lbfgs_op(3) requires 17 tensors");
       TORCH_CHECK(args[15].numel() >= 7, "invalid L-BFGS control buffer");
-      Tensor flat_grad = ensure_contig(args[3]);
       Tensor phi_eval = ensure_contig(args[5]);
       for (size_t i = 0; i < 17; ++i)
-        if (i != 3 && i != 5)
+        if (i != 5)
           TORCH_CHECK(
               args[i].is_contiguous(),
               "lbfgs_op(3) buffers must be contiguous");
@@ -357,7 +356,7 @@ void ExactDispatch<D>::lbfgs_op(
           args[0].data_ptr<Real>(),
           args[1].data_ptr<Real>(),
           args[2].data_ptr<Real>(),
-          flat_grad.data_ptr<Real>(),
+          args[3].data_ptr<Real>(),
           args[4].data_ptr<Real>(),
           phi_eval.data_ptr<Real>(),
           args[6].data_ptr<Real>(),

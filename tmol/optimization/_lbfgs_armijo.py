@@ -358,7 +358,11 @@ class LBFGS_Armijo(SegmentedLBFGSPolicy, Optimizer):
             padded = values.view(self._n_segments, self._segment_size)
             if out is not None:
                 out.copy_(padded)
-                return out.view(self._n_segments, self._segment_size)
+                return (
+                    out
+                    if out.shape == (self._n_segments, self._segment_size)
+                    else out.view(self._n_segments, self._segment_size)
+                )
             return padded
         if out is None:
             out = torch.zeros(
@@ -366,11 +370,16 @@ class LBFGS_Armijo(SegmentedLBFGSPolicy, Optimizer):
                 dtype=values.dtype,
                 device=values.device,
             )
-        else:
-            out = out.view(-1)
-            out.zero_()
-        out[self._pad_index] = values
-        return out.view(self._n_segments, self._segment_size)
+            out[self._pad_index] = values
+            return out.view(self._n_segments, self._segment_size)
+        flat = out.view(-1)
+        flat.zero_()
+        flat[self._pad_index] = values
+        return (
+            out
+            if out.shape == (self._n_segments, self._segment_size)
+            else out.view(self._n_segments, self._segment_size)
+        )
 
     def _unpad(self, padded):
         return (
@@ -694,11 +703,18 @@ class LBFGS_Armijo(SegmentedLBFGSPolicy, Optimizer):
                     int(ctx.history_start),
                 )
                 return ctx.d
-            d_pad = (
-                torch.empty_like(grad_in)
-                if grad_pad.device != op_dev
-                else ctx.state["grad_pad"]
-            )
+            if grad_pad.device != op_dev:
+                d_pad = torch.empty_like(grad_in)
+            else:
+                d_pad = ctx.state.get("d_pad")
+                if (
+                    d_pad is None
+                    or d_pad.shape != grad_in.shape
+                    or d_pad.dtype != grad_in.dtype
+                    or d_pad.device != grad_in.device
+                ):
+                    d_pad = torch.empty_like(grad_in)
+                    ctx.state["d_pad"] = d_pad
             _bridge.lbfgs_op(
                 0,
                 [grad_in, Y, S, SY, q_buf, small_buf, d_pad],

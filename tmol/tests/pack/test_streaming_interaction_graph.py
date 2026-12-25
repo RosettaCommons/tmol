@@ -264,3 +264,145 @@ def test_cuda_sparse_annealing_on_side_stream(chunk_size, counts, edges):
 
     assert torch.count_nonzero(assignments).item() == 0
     assert torch.equal(scores, scores.new_tensor(expected)[:, None].expand_as(scores))
+
+
+def test_pack_stream_ig_op5_negative_view_writeback_and_version(torch_device):
+    """pack_stream_ig(5) writes back negated accumulators and bumps only writable versions."""
+    counts = [[2, 2, 1]]
+    chunk_size = 2
+    metadata = graph_metadata(counts, torch_device)
+    n_rots_for_block, rot_offset_for_block = metadata[2:4]
+    block_ind_for_rot = metadata[-1]
+    empty_indices = torch.empty((3, 0), dtype=torch.int32, device=torch_device)
+    empty_values = torch.empty((0,), dtype=torch.float32, device=torch_device)
+    base = list(
+        _build_interaction_graph(
+            False, chunk_size, metadata, empty_indices, empty_values
+        )
+    )
+    # Self, two-body, fixed-background, and molten/background entries.
+    indices = torch.tensor(
+        [[0, 0, 0, 0], [0, 0, 4, 1], [0, 2, 4, 4]],
+        dtype=torch.int32,
+        device=torch_device,
+    )
+    values = torch.tensor(
+        [1.5, -2.25, 3.5, 4.0], dtype=torch.float32, device=torch_device
+    )
+
+    block_adj, orig_to_molten = _bridge.pack_stream_ig(
+        0, 0, [n_rots_for_block, base[4], empty_values]
+    )
+    _bridge.pack_stream_ig(
+        1, 0, [block_ind_for_rot, orig_to_molten, block_adj, indices, values]
+    )
+    nb_row, nb_blk, nb_ch_off, nb_bs_off, chunk_adj = _bridge.pack_stream_ig(
+        2, chunk_size, [base[4], block_adj, empty_values]
+    )
+    _bridge.pack_stream_ig(
+        3,
+        chunk_size,
+        [
+            rot_offset_for_block,
+            block_ind_for_rot,
+            orig_to_molten,
+            base[4],
+            nb_row,
+            nb_blk,
+            nb_bs_off,
+            chunk_adj,
+            indices,
+            values,
+        ],
+    )
+    nb_ch_off_custom = torch.full_like(nb_ch_off, 7)
+    v_off_before = nb_ch_off_custom._version
+    chunk_offsets, ref_e2 = _bridge.pack_stream_ig(
+        4,
+        chunk_size,
+        [base[4], nb_row, nb_blk, nb_ch_off_custom, nb_bs_off, chunk_adj, empty_values],
+    )
+    assert nb_ch_off_custom._version == v_off_before + 1
+    assert not torch.equal(nb_ch_off_custom, torch.full_like(nb_ch_off_custom, 7))
+    nb_ch_off = nb_ch_off_custom
+
+    # Negative-view writeback on nb_ch_off (slot 3) of pack_stream_ig(4).
+    nb_ch_off_base = torch.full_like(nb_ch_off, -7)
+    nb_ch_off_neg = nb_ch_off_base._neg_view()
+    v_off_neg_before = nb_ch_off_neg._version
+    chunk_offsets_neg, ref_e2_neg = _bridge.pack_stream_ig(
+        4,
+        chunk_size,
+        [base[4], nb_row, nb_blk, nb_ch_off_neg, nb_bs_off, chunk_adj, empty_values],
+    )
+    assert nb_ch_off_neg._version == v_off_neg_before + 1
+    assert torch.equal(nb_ch_off_neg, nb_ch_off)
+    assert torch.equal(nb_ch_off_base, -nb_ch_off)
+    assert torch.equal(chunk_offsets_neg, chunk_offsets)
+    assert ref_e2_neg.shape == ref_e2.shape
+
+    # Inference tensor in writable slot 3 of pack_stream_ig(4) must be rejected.
+    with torch.inference_mode():
+        nb_ch_off_inf = torch.full_like(nb_ch_off, 7)
+    with pytest.raises(RuntimeError, match="inference tensor"):
+        _bridge.pack_stream_ig(
+            4,
+            chunk_size,
+            [
+                base[4],
+                nb_row,
+                nb_blk,
+                nb_ch_off_inf,
+                nb_bs_off,
+                chunk_adj,
+                empty_values,
+            ],
+        )
+
+    ref_bg = torch.zeros_like(base[9])
+    ref_e1 = torch.zeros_like(base[10])
+    common = [
+        indices,
+        values,
+        block_ind_for_rot,
+        orig_to_molten,
+        rot_offset_for_block,
+        base[7],
+        base[4],
+        base[5],
+        nb_row,
+        nb_blk,
+        nb_ch_off,
+        chunk_offsets,
+    ]
+    v_val_before = values._version
+    v_ref_before = (ref_bg._version, ref_e1._version, ref_e2._version)
+    out_ref = _bridge.pack_stream_ig(5, chunk_size, [*common, ref_bg, ref_e1, ref_e2])
+    assert values._version == v_val_before
+    assert (ref_bg._version, ref_e1._version, ref_e2._version) == tuple(
+        v + 1 for v in v_ref_before
+    )
+    assert out_ref[0] is ref_bg and out_ref[1] is ref_e1 and out_ref[2] is ref_e2
+    assert torch.count_nonzero(ref_bg).item() > 0
+    assert torch.count_nonzero(ref_e1).item() > 0
+    assert torch.count_nonzero(ref_e2).item() > 0
+
+    # Negative-view writeback on all three accumulators (slots 12, 13, 14).
+    base_bg = torch.zeros_like(ref_bg)
+    base_e1 = torch.zeros_like(ref_e1)
+    base_e2 = torch.zeros_like(ref_e2)
+    neg_bg = base_bg._neg_view()
+    neg_e1 = base_e1._neg_view()
+    neg_e2 = base_e2._neg_view()
+    v_neg_before = (neg_bg._version, neg_e1._version, neg_e2._version)
+    out_neg = _bridge.pack_stream_ig(5, chunk_size, [*common, neg_bg, neg_e1, neg_e2])
+    assert out_neg[0] is neg_bg and out_neg[1] is neg_e1 and out_neg[2] is neg_e2
+    assert neg_bg._version == v_neg_before[0] + 1
+    assert neg_e1._version == v_neg_before[1] + 1
+    assert neg_e2._version == v_neg_before[2] + 1
+    torch.testing.assert_close(neg_bg, ref_bg, atol=0, rtol=0)
+    torch.testing.assert_close(neg_e1, ref_e1, atol=0, rtol=0)
+    torch.testing.assert_close(neg_e2, ref_e2, atol=0, rtol=0)
+    torch.testing.assert_close(base_bg, -ref_bg, atol=0, rtol=0)
+    torch.testing.assert_close(base_e1, -ref_e1, atol=0, rtol=0)
+    torch.testing.assert_close(base_e2, -ref_e2, atol=0, rtol=0)

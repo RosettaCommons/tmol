@@ -1046,7 +1046,10 @@ TMOL_LIBRARY(tmol_bridge, m) {
   TMOL_WATER_PAIR_SCORES(TMOL_REGISTER_WATER_PAIR)
 #undef TMOL_REGISTER_WATER_PAIR
   m.def("pack_build_ig", TMOL_FN(&pack_build_ig_op));
-  m.def("pack_stream_ig", TMOL_FN(&pack_stream_ig_op));
+  m.def(
+      "pack_stream_ig(int op, int chunk_size, Tensor(a!)[] args) -> "
+      "Tensor(a!)[]",
+      TMOL_FN(&pack_stream_ig_op));
   m.def("pack_anneal", TMOL_FN(&pack_anneal_op));
 }
 

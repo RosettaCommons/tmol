@@ -73,7 +73,7 @@ def test_dense_segment_layout_helpers(torch_device):
     torch.testing.assert_close(optimizer._seg_amax(values), expected.amax(-1))
 
     out = torch.empty_like(expected)
-    assert optimizer._pad(values, out=out).data_ptr() == out.data_ptr()
+    assert optimizer._pad(values, out=out) is out
     torch.testing.assert_close(out, expected)
 
 
@@ -87,6 +87,16 @@ def test_contiguous_unequal_segments_use_padding(torch_device):
     assert not optimizer._segments_are_dense
     torch.testing.assert_close(
         optimizer._seg_sum(values), torch.tensor([6.0, 15.0], device=torch_device)
+    )
+    out = torch.empty((2, 4), dtype=x.dtype, device=torch_device)
+    assert optimizer._pad(values, out=out) is out
+    torch.testing.assert_close(
+        out,
+        torch.tensor(
+            [[0.0, 1.0, 2.0, 3.0], [4.0, 5.0, 6.0, 0.0]],
+            dtype=x.dtype,
+            device=torch_device,
+        ),
     )
 
 
@@ -528,3 +538,58 @@ def test_device_polling_preserves_segment_state(fixed_iterations):
         return x.detach(), x.grad, {k: state[k] for k in keys}
 
     torch.testing.assert_close(run(True), run(False), rtol=0, atol=0)
+
+
+def test_segmented_lbfgs_subnormal_rtol_zero_converges(torch_device):
+    """With atol=0.0 and rtol=0.0, FP32 subnormal losses (1e-40) do not prematurely stop."""
+    import types
+
+    p = torch.nn.Parameter(torch.zeros((1,), device=torch_device, dtype=torch.float32))
+    opt = LBFGS_Armijo([p], rtol=0.0, atol=0.0, gradtol=None, patience=1)
+    smallest = float(
+        torch.nextafter(
+            torch.tensor(0.0, dtype=torch.float32),
+            torch.tensor(1.0, dtype=torch.float32),
+        ).item()
+    )
+    ctx = types.SimpleNamespace(
+        loss_vec=torch.tensor([1.0e-40], device=torch_device, dtype=torch.float32),
+        prev_loss_vec=torch.tensor(
+            [1.0e-40 + smallest], device=torch_device, dtype=torch.float32
+        ),
+        flat_grad=torch.tensor([1.0], device=torch_device, dtype=torch.float32),
+        small_steps=torch.zeros((1,), device=torch_device, dtype=torch.int64),
+        converged=torch.zeros((1,), device=torch_device, dtype=torch.bool),
+        stalled=torch.zeros((1,), device=torch_device, dtype=torch.bool),
+        needs_reset=torch.zeros((1,), device=torch_device, dtype=torch.bool),
+        atol=0.0,
+        rtol=0.0,
+        gradtol=None,
+        patience=1,
+    )
+    opt._update_convergence(ctx)
+    assert not bool(ctx.converged.item())
+
+    # End-to-end optimization starting at subnormal loss x^2 = 1e-40 with atol=0.0, rtol=0.0.
+    x = torch.nn.Parameter(
+        torch.tensor([1.0e-20], device=torch_device, dtype=torch.float32)
+    )
+    opt2 = LBFGS_Armijo(
+        [x],
+        segment_ids=torch.zeros(1, dtype=torch.int64, device=torch_device),
+        max_iter=20,
+        rtol=0.0,
+        atol=0.0,
+        gradtol=0.0,
+    )
+
+    @torch.no_grad()
+    def closure():
+        x.grad = 2.0 * x
+        return (x * x).sum()
+
+    opt2.step(closure)
+    state = opt2.state[x]
+    assert bool(state["converged"].item())
+    assert int(state["n_iter"]) < 20
+    assert float(x.item()) == 0.0

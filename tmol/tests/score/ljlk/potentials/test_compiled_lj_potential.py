@@ -115,3 +115,46 @@ def test_lj_spotcheck(ljlk_params, iname, jname):
     assert (eval_lj(ds, 2) == 0.0).all()
 
     torch.testing.assert_close(eval_lj(ds), eval_lj_alone(ds))
+
+
+def test_fused_ljlk_elec_handles_atom_type_above_int16_max(torch_device):
+    """Fused LJLK+Elec pose kernel must not truncate atom type indices via int16."""
+    from pathlib import Path
+    from tmol import beta2016_score_function, pose_stack_from_file
+    from tmol._load_ext import _load_bridge
+    from tmol.score._score_function import _ljlk_elec_native_arguments
+
+    pdb = Path(__file__).resolve().parents[3] / "data" / "pdb" / "1ubq.pdb"
+    pose = pose_stack_from_file(pdb, device=torch_device)
+    sfxn = beta2016_score_function(device=torch_device)
+    scorer = sfxn.render_whole_pose_scoring_module(pose)
+    fused = scorer._execution_modules[scorer._fused_ljlk_elec_module_index]
+    neighbors = scorer._build_shared_block_neighbors(pose.coords)
+    flat, tensors = _ljlk_elec_native_arguments(
+        fused.ljlk_module, fused.elec_module, pose.coords
+    )
+    tensors.append(neighbors)
+
+    bridge = _load_bridge()
+    empty_w = pose.coords.new_empty(0)
+    expected = bridge.ljlk_elec_pose_score(
+        flat, tensors, empty_w, False, fused.n_valid_rots
+    )[0]
+
+    offset = 32768
+    remapped = list(tensors)
+    atom_types = remapped[14]
+    remapped[14] = torch.where(atom_types >= 0, atom_types + offset, atom_types)
+    type_params = remapped[19]
+    padded = torch.zeros(
+        (offset + type_params.shape[0], type_params.shape[1]),
+        dtype=type_params.dtype,
+        device=type_params.device,
+    )
+    padded[offset:] = type_params
+    remapped[19] = padded
+
+    actual = bridge.ljlk_elec_pose_score(
+        flat, remapped, empty_w, False, fused.n_valid_rots
+    )[0]
+    torch.testing.assert_close(actual, expected, atol=1e-5, rtol=1e-5)
