@@ -312,7 +312,7 @@ tmol.ops.per_residue_block_pair_energies(block_pair_scores: torch.Tensor) -> tor
 tmol.ops.res_mask_to_coord_mask(pose_stack: PoseStack, mask: Tensor[torch.bool][:, :]) -> Tensor[torch.bool][:, :]
 tmol.ops.select_blocks_from_pose_stack(pose_stack: PoseStack, selection_string: str) -> Array
 tmol.ops.select_from_pose_stack(pose_stack: PoseStack, selection_string: str) -> Tensor[torch.bool][:, :]
-tmol.optimization.KinForestSfxnNetwork.__init__(self, pose_stack: PoseStack, score_function: ScoreFunction, kin_module: PoseStackKinematicsModule, dof_mask: torch.Tensor | None=None, fold_forest: FoldForest | None=None, move_map: MoveMap | None=None, kin_dtype: torch.dtype=torch.float32, *, movable_blocks: torch.Tensor | None=None, cuda_graph: bool | str=False)
+tmol.optimization.KinForestSfxnNetwork.__init__(self, pose_stack: PoseStack, score_function: ScoreFunction, kin_module: PoseStackKinematicsModule, dof_mask: torch.Tensor | None=None, fold_forest: FoldForest | None=None, move_map: MoveMap | None=None, kin_dtype: torch.dtype | None=None, *, movable_blocks: torch.Tensor | None=None, cuda_graph: bool | str=False)
 tmol.optimization.KinForestSfxnNetwork.direct_value_and_grad(self, *, copy_grad: bool=True) -> torch.Tensor | None
 tmol.optimization.KinForestSfxnNetwork.enable_cuda_graphs(self, mode: str='forward_backward') -> 'KinForestSfxnNetwork'
 [property] tmol.optimization.KinForestSfxnNetwork.flat_coords(self) -> torch.Tensor
@@ -437,7 +437,7 @@ tmol.relax.KinematicRelaxMinimizer.release_retained_state(self) -> None
 tmol.relax.RelaxMinimizer.__call__(self, pose_stack: PoseT, sfxn: ScoreT, *, rtol: float | None=None, verbose: bool=False) -> PoseT
 tmol.relax.fast_relax(pose_stack: PoseStack, sfxn: ScoreFunction, *, seed: int | None=None, minimizer: RelaxMinimizer | None=None, packer_palette: PackerPalette | None=None, task_operations: Sequence[PackerTaskOperation] | None=None, schedule: Sequence[RelaxScheduleEntry] | None=None, num_repeats: int=2, ramp_constraints: bool | None=None, release_between_stages: bool=True, verbose: bool=False) -> PoseStack
 tmol.run_cart_min(pose_stack: PoseStack, sfxn: ScoreFunction, coord_mask: Tensor[torch.bool][:, :] | None=None, optimizer_cls: type[torch.optim.Optimizer]=LBFGS_Armijo, optimizer_kwargs: dict[str, object] | None=None, *, verbose: bool=False, cuda_graph: bool | None=None) -> PoseStack
-tmol.run_kin_min(pose_stack: PoseStack, sfxn: ScoreFunction, fold_forest: FoldForest, move_map: MoveMap, optimizer_cls: type[torch.optim.Optimizer]=LBFGS_Armijo, optimizer_kwargs: dict[str, object] | None=None, kin_dtype: torch.dtype=torch.float32, *, movable_blocks: torch.Tensor | None=None, verbose: bool=False, cuda_graph: bool | None=None) -> PoseStack
+tmol.run_kin_min(pose_stack: PoseStack, sfxn: ScoreFunction, fold_forest: FoldForest, move_map: MoveMap, optimizer_cls: type[torch.optim.Optimizer]=LBFGS_Armijo, optimizer_kwargs: dict[str, object] | None=None, kin_dtype: torch.dtype | None=None, *, movable_blocks: torch.Tensor | None=None, verbose: bool=False, cuda_graph: bool | None=None) -> PoseStack
 tmol.score.EnergyTensorStore.__init__(self, root: str | Path, *, max_cached_gpu_bytes: int=512 * 2 ** 20, max_batch_bytes: int=512 * 2 ** 20, max_parameter_bytes: int=512 * 2 ** 20, prefetch_workers: int=4, cuda_streams: int=4, runtime_id: str | None=None, dtype: Any=None, device: Any=None) -> None
 tmol.score.EnergyTensorStore.acquire_batch(self, keys: Sequence[str]) -> dict[str, BoundEnergyTensors]
 tmol.score.EnergyTensorStore.clear_cache(self) -> None

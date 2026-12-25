@@ -714,8 +714,14 @@ __launch_bounds__(kBlockThreads) void k_lbfgs_post_dir_and_first_trial(
   }
 
   // First trial point x = x_backup + alpha0 * d.
-  for (int k = int(threadIdx.x); k < N; k += kBlockThreads) {
-    x[base + k] = x_backup[base + k] + alpha0 * d[base + k];
+  if (alpha0 == Real(0)) {
+    for (int k = int(threadIdx.x); k < N; k += kBlockThreads) {
+      x[base + k] = x_backup[base + k];
+    }
+  } else {
+    for (int k = int(threadIdx.x); k < N; k += kBlockThreads) {
+      x[base + k] = x_backup[base + k] + alpha0 * d[base + k];
+    }
   }
 }
 
@@ -768,6 +774,9 @@ __device__ __forceinline__ void update_convergence_segment(
   bool const has_atol = !isnan(atol_d);
   bool const has_rtol = !isnan(rtol_d);
 
+  Real const loss_p = ls_scalars[4 * P + p];  // phi_accepted
+  bool const finite_state = isfinite(loss_p) && isfinite(max_abs_grad);
+
   bool newly_converged = false;
   bool const small_grad =
       has_gradtol ? (max_abs_grad <= Real(gradtol_d)) : false;
@@ -779,7 +788,6 @@ __device__ __forceinline__ void update_convergence_segment(
     }
   }
 
-  Real const loss_p = ls_scalars[4 * P + p];  // phi_accepted
   Real const prev_p = ls_scalars[7 * P + p];  // phi0
   Real const dE = fabs(loss_p - prev_p);
   bool small = false;
@@ -803,7 +811,7 @@ __device__ __forceinline__ void update_convergence_segment(
   bool energy_converged = next_small >= patience;
   if (has_gradtol) energy_converged = energy_converged && small_grad;
   newly_converged = newly_converged || energy_converged;
-  if (newly_converged && !stalled[p]) {
+  if (newly_converged && finite_state && !stalled[p]) {
     converged[p] = true;
   }
 }
@@ -881,9 +889,10 @@ __global__ __launch_bounds__(kBlockThreads) void k_lbfgs_armijo_classify(
     Real const phi0 = ls_scalars[7 * P + p];
     bool const srch = searching[p];
 
+    bool const finite_phi = isfinite(phi);
     Real const delta = phi - phi0;
-    bool const linear = delta <= alpha * sigma_inc * gtd;
-    bool const sufficient = delta <= alpha * sigma_dec * gtd;
+    bool const linear = finite_phi && (delta <= alpha * sigma_inc * gtd);
+    bool const sufficient = finite_phi && (delta <= alpha * sigma_dec * gtd);
     bool const took = srch && (linear || sufficient);
 
     ls_scalars[3 * P + p] = took ? alpha : Real(0);
@@ -948,21 +957,29 @@ __global__ __launch_bounds__(kBlockThreads) void k_lbfgs_classify_post(
   if (any_act) {
     bool const save_g = (status[p] == 1);
     Real const tr = ls_scalars[6 * P + p];
-    for (int k = int(threadIdx.x); k < N; k += kBlockThreads) {
-      if (save_g) grad_accepted[base + k] = flat_grad[base + k];
-      x[base + k] = x_backup[base + k] + tr * d[base + k];
+    if (tr == Real(0)) {
+      for (int k = int(threadIdx.x); k < N; k += kBlockThreads) {
+        if (save_g) grad_accepted[base + k] = flat_grad[base + k];
+        x[base + k] = x_backup[base + k];
+      }
+    } else {
+      for (int k = int(threadIdx.x); k < N; k += kBlockThreads) {
+        if (save_g) grad_accepted[base + k] = flat_grad[base + k];
+        x[base + k] = x_backup[base + k] + tr * d[base + k];
+      }
     }
   } else {
-    for (int k = int(threadIdx.x); k < N; k += kBlockThreads)
-      grad_accepted[base + k] = flat_grad[base + k];
     Real max_g = Real(0);
-    if (params[9] == 0.0 && !isnan(params[5])) {
-      for (int k = int(threadIdx.x); k < N; k += kBlockThreads) {
-        Real const ag = fabs(flat_grad[base + k]);
+    bool const want_max = (params[9] == 0.0);
+    for (int k = int(threadIdx.x); k < N; k += kBlockThreads) {
+      Real const gk = flat_grad[base + k];
+      grad_accepted[base + k] = gk;
+      if (want_max) {
+        Real const ag = fabs(gk);
         max_g = nan_propagating_max(max_g, ag);
       }
-      max_g = block_reduce_max(max_g);
     }
+    if (want_max) max_g = block_reduce_max(max_g);
     if (threadIdx.x == 0) {
       update_convergence_segment(
           p,
@@ -1012,20 +1029,22 @@ __global__ __launch_bounds__(kBlockThreads) void k_lbfgs_armijo_update(
     int64_t st_i = status[p];
     bool fail_i = false;
 
+    bool const finite_phi_tr = isfinite(phi_tr);
     if (st_i == 1) {
-      if (phi_tr < phi_prev) {
+      if (finite_phi_tr && phi_tr < phi_prev) {
         accepted_i = trial_i;
         phi_acc_i = phi_tr;
       }
       st_i = 0;
     } else if (st_i == 2) {
-      bool const armijo = (phi_tr - phi0) <= trial_i * sigma_dec * gtd;
+      bool const armijo =
+          finite_phi_tr && ((phi_tr - phi0) <= trial_i * sigma_dec * gtd);
       if (armijo) {
         accepted_i = trial_i;
         phi_acc_i = phi_tr;
         st_i = 0;
       } else if (trial_i < minstep) {
-        if (phi_tr < phi0) {
+        if (finite_phi_tr && phi_tr < phi0) {
           accepted_i = trial_i;
           phi_acc_i = phi_tr;
           st_i = 0;
@@ -1093,8 +1112,14 @@ __global__ __launch_bounds__(kBlockThreads) void k_lbfgs_update_post(
 
   if (any_act) {
     Real const tr = ls_scalars[6 * P + p];
-    for (int k = int(threadIdx.x); k < N; k += kBlockThreads) {
-      x[base + k] = x_backup[base + k] + tr * d[base + k];
+    if (tr == Real(0)) {
+      for (int k = int(threadIdx.x); k < N; k += kBlockThreads) {
+        x[base + k] = x_backup[base + k];
+      }
+    } else {
+      for (int k = int(threadIdx.x); k < N; k += kBlockThreads) {
+        x[base + k] = x_backup[base + k] + tr * d[base + k];
+      }
     }
   } else {
     Real const alpha = ls_scalars[2 * P + p];
@@ -1102,7 +1127,7 @@ __global__ __launch_bounds__(kBlockThreads) void k_lbfgs_update_post(
     bool const need_restore = (alpha != acc);
     bool const use_prev = (acc == Real(0));
     Real max_g = Real(0);
-    bool const want_max = (params[9] == 0.0 && !isnan(params[5]));
+    bool const want_max = (params[9] == 0.0);
 
     for (int k = int(threadIdx.x); k < N; k += kBlockThreads) {
       Real gk;

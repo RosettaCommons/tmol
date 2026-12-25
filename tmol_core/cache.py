@@ -323,6 +323,7 @@ class PoseTopologySignature:
     constraint_set: object
     inter_block_bondsep: object
     arrays: tuple[tuple[object, int | None], ...]
+    chain_id: tuple[object, int | None] | None = None
 
     @property
     def block_type_ind(self):
@@ -339,7 +340,12 @@ class PoseTopologySignature:
                 pose_stack.inter_residue_connections,
             )
         )
-        if not allow_unversioned and any(v is None for _, v in arrays):
+        cid = getattr(pose_stack, "_chain_id", None)
+        cid_entry = None if cid is None else (cid, ver(cid))
+        if not allow_unversioned and (
+            any(v is None for _, v in arrays)
+            or (cid_entry is not None and cid_entry[1] is None)
+        ):
             return None
         return cls(
             pose_stack.packed_block_types,
@@ -348,6 +354,7 @@ class PoseTopologySignature:
             pose_stack.constraint_set,
             pose_stack.inter_block_bondsep,
             arrays,
+            cid_entry,
         )
 
     def matches(
@@ -373,17 +380,35 @@ class PoseTopologySignature:
         )
         if any(ver(old) != old_v for old, old_v in self.arrays):
             return False
-        if all(
-            cur is old and old_v is not None
-            for (old, old_v), cur in zip(self.arrays, current)
-        ) and (
-            not check_metadata
-            or pose_stack.inter_block_bondsep is self.inter_block_bondsep
+        cur_cid = getattr(pose_stack, "_chain_id", None)
+        if (self.chain_id is None) != (cur_cid is None):
+            return False
+        cid_same_ref = True
+        if self.chain_id is not None:
+            old_cid, old_cid_v = self.chain_id
+            if ver(old_cid) != old_cid_v:
+                return False
+            cid_same_ref = cur_cid is old_cid and old_cid_v is not None
+        if (
+            all(
+                cur is old and old_v is not None
+                for (old, old_v), cur in zip(self.arrays, current)
+            )
+            and cid_same_ref
+            and (
+                not check_metadata
+                or pose_stack.inter_block_bondsep is self.inter_block_bondsep
+            )
         ):
             return True
         if not check_values:
             return False
-        return arrays_equal(backend, tuple(old for old, _ in self.arrays), current)
+        old_arrs = tuple(old for old, _ in self.arrays)
+        cur_arrs = current
+        if self.chain_id is not None:
+            old_arrs = (*old_arrs, self.chain_id[0])
+            cur_arrs = (*cur_arrs, cur_cid)
+        return arrays_equal(backend, old_arrs, cur_arrs)
 
 
 @dataclass(frozen=True, slots=True)

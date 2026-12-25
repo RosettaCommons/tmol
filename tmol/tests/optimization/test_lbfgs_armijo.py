@@ -948,3 +948,177 @@ def test_lbfgs_op2_converged_stalled_readonly():
 
     # Inference tensors in read-only slots 15 and 16 are allowed outside inference_mode.
     bridge.lbfgs_op(2, _make_args(converged_inf, stalled_inf), 0, 0)
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+@pytest.mark.parametrize("first_segment_size", [2, 3])
+@pytest.mark.parametrize("gradtol", [None, 1e-4])
+def test_lbfgs_armijo_nan_gradient_preserves_coords_and_convergence(
+    torch_device, dtype, first_segment_size, gradtol
+):
+    total = 4
+    start = torch.tensor([3.0, -2.0, 1.5, -0.5], dtype=dtype, device=torch_device)
+    x = torch.nn.Parameter(start.clone())
+    segment_ids = torch.tensor(
+        [0] * first_segment_size + [1] * (total - first_segment_size),
+        device=torch_device,
+    )
+    opt_kwargs = dict(max_iter=20, rtol=1e-4, atol=1e-4, segment_ids=segment_ids)
+    if gradtol is not None:
+        opt_kwargs["gradtol"] = gradtol
+    optimizer = LBFGS_Armijo([x], **opt_kwargs)
+
+    def closure():
+        optimizer.zero_grad()
+        sq = x.square()
+        loss = torch.stack(
+            (sq[:first_segment_size].sum(), sq[first_segment_size:].sum())
+        )
+        loss.sum().backward()
+        x.grad.data[first_segment_size] = float("nan")
+        return loss
+
+    optimizer.step(closure)
+    assert torch.isfinite(x.data).all()
+    torch.testing.assert_close(
+        x.data[:first_segment_size],
+        torch.zeros(first_segment_size, dtype=dtype, device=torch_device),
+        atol=1e-4,
+        rtol=0,
+    )
+    torch.testing.assert_close(
+        x.data[first_segment_size:],
+        start[first_segment_size:],
+        atol=0,
+        rtol=0,
+    )
+    assert optimizer.state[x]["converged"].cpu().tolist() == [True, False]
+
+    # Single-segment NaN gradient must also preserve coordinates and stay unconverged.
+    x_single = torch.nn.Parameter(start.clone())
+    single_kwargs = dict(max_iter=10, rtol=1e-4, atol=1e-4)
+    if gradtol is not None:
+        single_kwargs["gradtol"] = gradtol
+    opt_single = LBFGS_Armijo([x_single], **single_kwargs)
+
+    def single_closure():
+        opt_single.zero_grad()
+        loss = x_single.square().sum()
+        loss.backward()
+        x_single.grad.data[0] = float("nan")
+        return loss
+
+    opt_single.step(single_closure)
+    assert torch.isfinite(x_single.data).all()
+    torch.testing.assert_close(x_single.data, start, atol=0, rtol=0)
+    assert opt_single.state[x_single]["converged"].cpu().tolist() == [False]
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+@pytest.mark.parametrize("energy_tol", [(1e-4, 1e-4), (None, None)])
+@pytest.mark.parametrize("first_segment_size", [2, 3])
+def test_lbfgs_armijo_nan_loss_zero_grad_does_not_converge(
+    torch_device, dtype, energy_tol, first_segment_size
+):
+    rtol, atol = energy_tol
+    total = 4
+    start = torch.tensor([1.0, -1.0, 0.5, -0.5], dtype=dtype, device=torch_device)
+    x = torch.nn.Parameter(start.clone())
+    segment_ids = torch.tensor(
+        [0] * first_segment_size + [1] * (total - first_segment_size),
+        device=torch_device,
+    )
+    optimizer = LBFGS_Armijo(
+        [x],
+        max_iter=10,
+        rtol=rtol,
+        atol=atol,
+        gradtol=1e-4,
+        segment_ids=segment_ids,
+    )
+
+    def closure():
+        optimizer.zero_grad()
+        x.grad = torch.zeros_like(x.data)
+        return torch.tensor([0.0, float("nan")], dtype=dtype, device=torch_device)
+
+    optimizer.step(closure)
+    assert torch.isfinite(x.data).all()
+    assert optimizer.state[x]["converged"].cpu().tolist() == [True, False]
+
+    x_single = torch.nn.Parameter(start.clone())
+    opt_single = LBFGS_Armijo(
+        [x_single], max_iter=10, rtol=rtol, atol=atol, gradtol=1e-4
+    )
+
+    def single_closure():
+        opt_single.zero_grad()
+        x_single.grad = torch.zeros_like(x_single.data)
+        return torch.tensor(float("nan"), dtype=dtype, device=torch_device)
+
+    opt_single.step(single_closure)
+    assert torch.isfinite(x_single.data).all()
+    assert opt_single.state[x_single]["converged"].cpu().tolist() == [False]
+
+
+@pytest.mark.parametrize("first_segment_size", [1, 2])
+def test_lbfgs_armijo_divergent_exp_rejects_nonfinite_trial(
+    torch_device, first_segment_size
+):
+    x = torch.nn.Parameter(
+        torch.tensor([0.85], dtype=torch.float32, device=torch_device)
+    )
+    optimizer = LBFGS_Armijo([x], max_iter=5)
+
+    def closure():
+        optimizer.zero_grad()
+        loss = -torch.exp(100.0 * x).sum()
+        loss.backward()
+        return loss
+
+    optimizer.step(closure)
+    assert torch.isfinite(x.data).all()
+    torch.testing.assert_close(
+        x.data,
+        torch.tensor([0.85], dtype=torch.float32, device=torch_device),
+        atol=0,
+        rtol=0,
+    )
+    assert optimizer.state[x]["converged"].cpu().tolist() == [False]
+
+    # Two-pose run (dense for size=1, ragged for size=2): well-behaved pose 0
+    # converges while divergent pose 1 keeps finite coordinates and does not converge.
+    start = torch.tensor(
+        [2.0] * first_segment_size + [0.85], dtype=torch.float32, device=torch_device
+    )
+    x_multi = torch.nn.Parameter(start.clone())
+    seg_ids = torch.tensor(
+        [0] * first_segment_size + [1], dtype=torch.int64, device=torch_device
+    )
+    opt_multi = LBFGS_Armijo(
+        [x_multi], max_iter=20, rtol=1e-4, atol=1e-4, segment_ids=seg_ids
+    )
+
+    def multi_closure():
+        opt_multi.zero_grad()
+        e0 = x_multi[:first_segment_size].square().sum()
+        e1 = -torch.exp(100.0 * x_multi[first_segment_size:]).sum()
+        loss = torch.stack((e0, e1))
+        loss.sum().backward()
+        return loss
+
+    opt_multi.step(multi_closure)
+    assert torch.isfinite(x_multi.data).all()
+    torch.testing.assert_close(
+        x_multi.data[:first_segment_size],
+        torch.zeros(first_segment_size, dtype=torch.float32, device=torch_device),
+        atol=1e-4,
+        rtol=0,
+    )
+    torch.testing.assert_close(
+        x_multi.data[first_segment_size:],
+        start[first_segment_size:],
+        atol=0,
+        rtol=0,
+    )
+    assert opt_multi.state[x_multi]["converged"].cpu().tolist() == [True, False]

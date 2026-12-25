@@ -451,3 +451,206 @@ def test_cold_relax_reuses_graph_across_weight_ramp(ubq_pdb):
     for current_graph, current_weights, snapshot in captures[1:]:
         assert current_graph is graph and current_weights is weights
         assert torch.count_nonzero(snapshot != initial) == 1
+
+
+def test_fast_relax_ramp_constraints_option(ubq_pdb, default_database, torch_device):
+    from tmol.score.constraint._utility import constrain_all_ca
+    from tmol_core.relax import DEFAULT_RELAX_SCHEDULE, _normalize_schedule
+
+    ramped = _normalize_schedule(
+        DEFAULT_RELAX_SCHEDULE, constrain=True, ramp_constraints=True
+    )
+    flat = _normalize_schedule(
+        DEFAULT_RELAX_SCHEDULE, constrain=True, ramp_constraints=False
+    )
+    disabled = _normalize_schedule(
+        DEFAULT_RELAX_SCHEDULE, constrain=False, ramp_constraints=False
+    )
+    assert [step[2] for step in ramped] == [1.0, 0.5, 0.0, 0.0]
+    assert [step[2] for step in flat] == [1.0, 1.0, 1.0, 1.0]
+    assert [step[2] for step in disabled] == [0.0, 0.0, 0.0, 0.0]
+
+    pose = constrain_all_ca(
+        pose_stack_from_file(ubq_pdb, device=torch_device, residue_end=15)
+    )
+    sfxn = relax_score(tmol, default_database, torch_device)
+    sfxn.set_weight(tmol.ScoreType.constraint, 2.0)
+
+    for ramp, expected in (
+        (False, [2.0, 2.0, 2.0, 2.0]),
+        (True, [2.0, 1.0, 0.0, 0.0]),
+    ):
+        seen_cst_weights = []
+
+        class RecordingMinimizer(CartesianRelaxMinimizer):
+            def __call__(self, current, stage_score, **kwargs):
+                seen_cst_weights.append(
+                    float(stage_score.get_weight(tmol.ScoreType.constraint))
+                )
+                return super().__call__(current, stage_score, **kwargs)
+
+        fast_relax(
+            pose,
+            sfxn,
+            minimizer=RecordingMinimizer(max_iter=2),
+            num_repeats=1,
+            seed=0,
+            ramp_constraints=ramp,
+        )
+        assert seen_cst_weights == expected
+
+
+def test_relax_minimizer_forwards_options_and_rejects_unknown(
+    ubq_pdb, default_database, torch_device
+):
+    from tmol.optimization._lbfgs_armijo import LBFGS_Armijo
+
+    pose = pose_stack_from_file(ubq_pdb, device=torch_device, residue_end=15)
+    sfxn = relax_score(tmol, default_database, torch_device)
+
+    with pytest.raises(TypeError, match="unexpected option"):
+        CartesianRelaxMinimizer(bogus_option=1)(pose, sfxn)
+    with pytest.raises(TypeError, match="unexpected option"):
+        KinematicRelaxMinimizer(bogus_option=1)(pose, sfxn)
+
+    called_custom_opt = False
+
+    class TrackingLBFGS(LBFGS_Armijo):
+        def __init__(self, *args, **kwargs):
+            nonlocal called_custom_opt
+            called_custom_opt = True
+            super().__init__(*args, **kwargs)
+
+    movable_blocks = torch.ones(
+        pose.block_type_ind.shape, dtype=torch.bool, device=torch_device
+    )
+    km = KinematicRelaxMinimizer(
+        kin_dtype=torch.float64,
+        movable_blocks=movable_blocks,
+        optimizer_cls=TrackingLBFGS,
+        max_iter=2,
+    )
+    out = km(pose, sfxn)
+    assert called_custom_opt
+    assert km.minimizer.kin_dtype == torch.float64
+    assert km.minimizer.network.kin_dtype == torch.float64
+    assert km.minimizer.movable_blocks is movable_blocks
+    assert torch.isfinite(out.coords).all()
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+@pytest.mark.parametrize(
+    "minimizer_cls", [CartesianRelaxMinimizer, KinematicRelaxMinimizer]
+)
+def test_fast_relax_outer_graph_capture_count_and_release(ubq_pdb, minimizer_cls):
+    device = torch.device("cuda")
+    pose = pose_stack_from_file(ubq_pdb, device=device, residue_end=15)
+    sfxn = tmol.beta2016_score_function(device=device)
+
+    captures = 0
+    orig_begin = torch.cuda.CUDAGraph.capture_begin
+
+    def counted_begin(self, *args, **kwargs):
+        nonlocal captures
+        captures += 1
+        return orig_begin(self, *args, **kwargs)
+
+    torch.cuda.CUDAGraph.capture_begin = counted_begin
+    try:
+        cached_min = minimizer_cls(cuda_graph=True)
+        captures = 0
+        out_cached = fast_relax(
+            pose,
+            sfxn,
+            minimizer=cached_min,
+            num_repeats=1,
+            seed=0,
+            release_between_stages=False,
+        )
+        cached_captures = captures
+
+        captures = 0
+        out_released = fast_relax(
+            pose,
+            sfxn,
+            minimizer=minimizer_cls(cuda_graph=True),
+            num_repeats=1,
+            seed=0,
+            release_between_stages=True,
+        )
+        released_captures = captures
+    finally:
+        torch.cuda.CUDAGraph.capture_begin = orig_begin
+
+    out_eager = fast_relax(
+        pose,
+        sfxn,
+        minimizer=minimizer_cls(cuda_graph=False),
+        num_repeats=1,
+        seed=0,
+        release_between_stages=True,
+    )
+
+    assert cached_captures == 1
+    assert released_captures == 4
+    torch.testing.assert_close(out_cached.coords, out_released.coords, atol=0, rtol=0)
+    torch.testing.assert_close(out_cached.coords, out_eager.coords, atol=0, rtol=0)
+
+    opt = cached_min.minimizer._lbfgs_factory.optimizer
+    assert opt is not None and opt._outer_graph_cache is not None
+    if minimizer_cls is KinematicRelaxMinimizer:
+        topo_refs = cached_min._default_topo_refs
+        default_mm = cached_min._default_move_map
+        default_ff = cached_min._default_fold_forest
+        assert (
+            topo_refs is not None and default_mm is not None and default_ff is not None
+        )
+    cached_min.release_retained_state()
+    assert opt._outer_graph_cache is None
+    if minimizer_cls is KinematicRelaxMinimizer:
+        assert cached_min._default_topo_refs is None
+        assert cached_min._default_move_map is None
+        assert cached_min._default_fold_forest is None
+
+
+def test_kinematic_relax_minimizer_invalidates_default_fold_forest_on_chain_id_change(
+    dna_pdb, default_database, torch_device
+):
+    import attrs
+    from tests.scientific.execution import torch_pdb_pose
+
+    pose = torch_pdb_pose(dna_pdb, torch_device)
+    sfxn = relax_score(tmol, default_database, torch_device)
+    km = KinematicRelaxMinimizer(max_iter=1, cuda_graph=False)
+
+    km(pose, sfxn)
+    ff_two_chains = km._default_fold_forest
+    assert ff_two_chains is not None
+
+    pose_one_chain = attrs.evolve(pose, chain_id=torch.zeros_like(pose.chain_id))
+    km(pose_one_chain, sfxn)
+    ff_one_chain = km._default_fold_forest
+    assert ff_one_chain is not None
+    assert ff_one_chain is not ff_two_chains
+    expected_one_chain = FoldForest.reasonable_fold_forest(pose_one_chain)
+    numpy.testing.assert_array_equal(ff_one_chain.edges, expected_one_chain.edges)
+    assert not numpy.array_equal(ff_one_chain.edges, ff_two_chains.edges)
+
+    km.release_retained_state()
+    assert km._default_topo_refs is None
+    assert km._default_move_map is None
+    assert km._default_fold_forest is None
+
+
+@pytest.mark.parametrize(
+    "minimizer_cls", [CartesianRelaxMinimizer, KinematicRelaxMinimizer]
+)
+def test_relax_minimizers_work_with_torch_lbfgs(
+    ubq_pdb, default_database, torch_device, minimizer_cls
+):
+    pose = pose_stack_from_file(ubq_pdb, device=torch_device, residue_end=15)
+    sfxn = relax_score(tmol, default_database, torch_device)
+    minimizer = minimizer_cls(optimizer_cls=torch.optim.LBFGS, max_iter=1)
+
+    out = minimizer(pose, sfxn, rtol=0.01)
+    assert torch.isfinite(out.coords).all()
