@@ -548,6 +548,7 @@
     <span class="n">_iter_rotamer_dispatches</span><span class="p">,</span>
     <span class="n">_parameter_versions</span><span class="p">,</span>
     <span class="n">_parameters_changed</span><span class="p">,</span>
+    <span class="n">_reusable_setup</span><span class="p">,</span>
 <span class="p">)</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score.disulfide._params</span><span class="w"> </span><span class="kn">import</span> <span class="n">DisulfideGlobalParams</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score.dunbrack._params</span><span class="w"> </span><span class="kn">import</span> <span class="n">DunbrackParamResolver</span>
@@ -614,6 +615,7 @@
     <span class="k">return</span> <span class="n">term</span><span class="o">.</span><span class="n">setup_packed_block_types</span><span class="p">(</span><span class="n">pbt</span><span class="p">)</span> <span class="k">if</span> <span class="n">cached</span> <span class="ow">is</span> <span class="kc">None</span> <span class="k">else</span> <span class="n">cached</span>
 
 
+<span class="nd">@_reusable_setup</span>
 <span class="k">def</span><span class="w"> </span><span class="nf">_pair_parameters</span><span class="p">(</span><span class="o">*</span><span class="n">args</span><span class="p">):</span>
 <span class="w">    </span><span class="sd">"""Share integer topology, but isolate editable tables from cached chemistry."""</span>
     <span class="n">tables</span> <span class="o">=</span> <span class="nb">list</span><span class="p">(</span><span class="n">args</span><span class="p">)</span>
@@ -739,10 +741,37 @@
         <span class="p">)</span>
 
 
-<span class="nd">@cache</span>
+<span class="n">_HBOND_REACH_CACHE</span> <span class="o">=</span> <span class="n">WeakIdentityLRU</span><span class="p">(</span><span class="n">capacity</span><span class="o">=</span><span class="mi">256</span><span class="p">)</span>
+
+
 <span class="nd">@cache</span>
 <span class="k">def</span><span class="w"> </span><span class="nf">_hbond_neighbor_reach</span><span class="p">():</span>
     <span class="k">return</span> <span class="n">_load_bridge</span><span class="p">()</span><span class="o">.</span><span class="n">hbond_neighbor_reach</span><span class="p">()</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_hbond_reach_for_table</span><span class="p">(</span><span class="n">global_param_table</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">float</span><span class="p">:</span>
+    <span class="k">if</span> <span class="n">global_param_table</span><span class="o">.</span><span class="n">is_inference</span><span class="p">():</span>
+        <span class="k">return</span> <span class="nb">max</span><span class="p">(</span>
+            <span class="n">_hbond_neighbor_reach</span><span class="p">(),</span>
+            <span class="nb">abs</span><span class="p">(</span><span class="nb">float</span><span class="p">(</span><span class="n">global_param_table</span><span class="p">[</span><span class="mi">0</span><span class="p">,</span> <span class="mi">5</span><span class="p">]</span><span class="o">.</span><span class="n">item</span><span class="p">())),</span>
+        <span class="p">)</span>
+    <span class="k">return</span> <span class="n">_HBOND_REACH_CACHE</span><span class="o">.</span><span class="n">get_or_create</span><span class="p">(</span>
+        <span class="n">global_param_table</span><span class="p">,</span>
+        <span class="p">(</span><span class="n">global_param_table</span><span class="o">.</span><span class="n">_version</span><span class="p">,),</span>
+        <span class="k">lambda</span><span class="p">:</span> <span class="nb">max</span><span class="p">(</span>
+            <span class="n">_hbond_neighbor_reach</span><span class="p">(),</span>
+            <span class="nb">abs</span><span class="p">(</span><span class="nb">float</span><span class="p">(</span><span class="n">global_param_table</span><span class="p">[</span><span class="mi">0</span><span class="p">,</span> <span class="mi">5</span><span class="p">]</span><span class="o">.</span><span class="n">item</span><span class="p">())),</span>
+        <span class="p">),</span>
+    <span class="p">)</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_cache_hbond_reach</span><span class="p">(</span><span class="n">global_param_table</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span> <span class="n">reach</span><span class="p">:</span> <span class="nb">float</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+    <span class="k">if</span> <span class="ow">not</span> <span class="n">global_param_table</span><span class="o">.</span><span class="n">is_inference</span><span class="p">():</span>
+        <span class="n">_HBOND_REACH_CACHE</span><span class="o">.</span><span class="n">get_or_create</span><span class="p">(</span>
+            <span class="n">global_param_table</span><span class="p">,</span>
+            <span class="p">(</span><span class="n">global_param_table</span><span class="o">.</span><span class="n">_version</span><span class="p">,),</span>
+            <span class="k">lambda</span><span class="p">:</span> <span class="n">reach</span><span class="p">,</span>
+        <span class="p">)</span>
 
 
 <span class="k">def</span><span class="w"> </span><span class="nf">_hbond_bases</span><span class="p">(</span><span class="n">common</span><span class="p">,</span> <span class="n">connections</span><span class="p">,</span> <span class="n">tables</span><span class="p">):</span>
@@ -788,7 +817,14 @@
         <span class="bp">self</span><span class="o">.</span><span class="n">hb_param_db</span> <span class="o">=</span> <span class="n">CompactedHBondDatabase</span><span class="o">.</span><span class="n">from_database</span><span class="p">(</span>
             <span class="n">param_db</span><span class="o">.</span><span class="n">chemical</span><span class="p">,</span> <span class="n">param_db</span><span class="o">.</span><span class="n">scoring</span><span class="o">.</span><span class="n">hbond</span><span class="p">,</span> <span class="n">device</span>
         <span class="p">)</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">_max_dis</span> <span class="o">=</span> <span class="n">_hbond_neighbor_reach</span><span class="p">()</span>
+        <span class="n">distances</span> <span class="o">=</span> <span class="p">[</span>
+            <span class="n">p</span><span class="o">.</span><span class="n">xmax</span>
+            <span class="k">for</span> <span class="n">p</span> <span class="ow">in</span> <span class="n">param_db</span><span class="o">.</span><span class="n">scoring</span><span class="o">.</span><span class="n">hbond</span><span class="o">.</span><span class="n">polynomial_parameters</span>
+            <span class="k">if</span> <span class="n">p</span><span class="o">.</span><span class="n">dimension</span> <span class="o">==</span> <span class="s2">"hbgd_AHdist"</span>
+        <span class="p">]</span>
+        <span class="n">max_ha_dis</span> <span class="o">=</span> <span class="nb">abs</span><span class="p">(</span><span class="nb">float</span><span class="p">(</span><span class="n">numpy</span><span class="o">.</span><span class="n">float32</span><span class="p">(</span><span class="nb">max</span><span class="p">(</span><span class="n">distances</span><span class="p">,</span> <span class="n">default</span><span class="o">=</span><span class="mf">0.0</span><span class="p">))))</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_max_dis</span> <span class="o">=</span> <span class="nb">max</span><span class="p">(</span><span class="n">_hbond_neighbor_reach</span><span class="p">(),</span> <span class="n">max_ha_dis</span><span class="p">)</span>
+        <span class="n">_cache_hbond_reach</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">hb_param_db</span><span class="o">.</span><span class="n">global_param_table</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">_max_dis</span><span class="p">)</span>
 
     <span class="n">score_only_in_no_grad</span> <span class="o">=</span> <span class="nb">property</span><span class="p">(</span><span class="k">lambda</span> <span class="bp">self</span><span class="p">:</span> <span class="bp">self</span><span class="o">.</span><span class="n">device</span><span class="o">.</span><span class="n">type</span> <span class="o">==</span> <span class="s2">"cuda"</span><span class="p">)</span>
 
@@ -819,33 +855,50 @@
             <span class="ow">and</span> <span class="nb">int</span><span class="p">((</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">block_type_ind</span> <span class="o">&gt;=</span> <span class="mi">0</span><span class="p">)</span><span class="o">.</span><span class="n">sum</span><span class="p">())</span> <span class="o">&gt;=</span> <span class="mi">2048</span>
         <span class="p">)</span>
 
+    <span class="nd">@classmethod</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">_bind_prepared</span><span class="p">(</span><span class="bp">cls</span><span class="p">,</span> <span class="n">inputs</span><span class="p">,</span> <span class="n">args</span><span class="p">,</span> <span class="n">cutoff</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">score_only_in_no_grad</span><span class="o">=</span><span class="kc">False</span><span class="p">):</span>
+        <span class="n">reach</span> <span class="o">=</span> <span class="n">_hbond_reach_for_table</span><span class="p">(</span><span class="n">args</span><span class="p">[</span><span class="mi">20</span><span class="p">])</span>
+        <span class="k">if</span> <span class="n">cutoff</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="n">reach</span> <span class="o">=</span> <span class="nb">max</span><span class="p">(</span><span class="nb">float</span><span class="p">(</span><span class="n">cutoff</span><span class="p">),</span> <span class="n">reach</span><span class="p">)</span>
+        <span class="k">return</span> <span class="nb">super</span><span class="p">()</span><span class="o">.</span><span class="n">_bind_prepared</span><span class="p">(</span>
+            <span class="n">inputs</span><span class="p">,</span> <span class="n">args</span><span class="p">,</span> <span class="n">reach</span><span class="p">,</span> <span class="n">score_only_in_no_grad</span><span class="o">=</span><span class="n">score_only_in_no_grad</span>
+        <span class="p">)</span>
+
     <span class="nd">@staticmethod</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">_hbond_score_args</span><span class="p">(</span><span class="n">common</span><span class="p">,</span> <span class="n">params</span><span class="p">,</span> <span class="n">block_pair</span><span class="p">):</span>
         <span class="c1"># The native score gathers the current base coordinates by index.</span>
         <span class="n">bases</span> <span class="o">=</span> <span class="n">params</span><span class="p">[</span><span class="mi">22</span><span class="p">]</span>
         <span class="k">if</span> <span class="n">bases</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
             <span class="n">bases</span> <span class="o">=</span> <span class="n">_hbond_bases</span><span class="p">(</span><span class="n">common</span><span class="p">,</span> <span class="n">params</span><span class="p">[</span><span class="mi">0</span><span class="p">],</span> <span class="n">params</span><span class="p">[</span><span class="mi">3</span><span class="p">:</span><span class="mi">18</span><span class="p">])</span>
+        <span class="n">reach</span> <span class="o">=</span> <span class="n">_hbond_reach_for_table</span><span class="p">(</span><span class="n">params</span><span class="p">[</span><span class="mi">20</span><span class="p">])</span>
         <span class="k">return</span> <span class="p">(</span>
             <span class="o">*</span><span class="n">common</span><span class="p">,</span>
             <span class="o">*</span><span class="n">params</span><span class="p">[</span><span class="mi">1</span><span class="p">:</span><span class="mi">6</span><span class="p">],</span>
             <span class="o">*</span><span class="n">params</span><span class="p">[</span><span class="mi">10</span><span class="p">:</span><span class="mi">21</span><span class="p">],</span>
             <span class="n">bases</span><span class="p">,</span>
-            <span class="n">_hbond_neighbor_reach</span><span class="p">(),</span>
+            <span class="n">reach</span><span class="p">,</span>
             <span class="n">block_pair</span><span class="p">,</span>
         <span class="p">)</span>
 
+    <span class="k">def</span><span class="w"> </span><span class="nf">_direct_hbond_args</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">args</span><span class="p">,</span> <span class="n">common_len</span><span class="p">):</span>
+        <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">args</span><span class="p">[</span><span class="o">-</span><span class="mi">4</span><span class="p">],</span> <span class="n">PoseStack</span><span class="p">)</span> <span class="ow">or</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">args</span><span class="p">[</span><span class="o">-</span><span class="mi">5</span><span class="p">],</span> <span class="n">PoseStack</span><span class="p">):</span>
+            <span class="n">reach</span> <span class="o">=</span> <span class="n">_hbond_reach_for_table</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">hb_param_db</span><span class="o">.</span><span class="n">global_param_table</span><span class="p">)</span>
+        <span class="k">else</span><span class="p">:</span>
+            <span class="n">reach</span> <span class="o">=</span> <span class="n">_hbond_reach_for_table</span><span class="p">(</span><span class="n">args</span><span class="p">[</span><span class="n">common_len</span> <span class="o">+</span> <span class="mi">20</span><span class="p">])</span>
+        <span class="n">prepared</span> <span class="o">=</span> <span class="n">_direct_pair_args</span><span class="p">(</span><span class="n">args</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">_hbond_parameters</span><span class="p">)</span>
+        <span class="n">_cache_hbond_reach</span><span class="p">(</span><span class="n">prepared</span><span class="p">[</span><span class="n">common_len</span> <span class="o">+</span> <span class="mi">20</span><span class="p">],</span> <span class="n">reach</span><span class="p">)</span>
+        <span class="k">return</span> <span class="n">prepared</span>
+
     <span class="k">def</span><span class="w"> </span><span class="nf">pose_score_hbond</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="o">*</span><span class="n">args</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">list</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">]:</span>
-        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_score_hbond_pose</span><span class="p">(</span><span class="o">*</span><span class="n">_direct_pair_args</span><span class="p">(</span><span class="n">args</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">_hbond_parameters</span><span class="p">))</span>
+        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_score_hbond_pose</span><span class="p">(</span><span class="o">*</span><span class="bp">self</span><span class="o">.</span><span class="n">_direct_hbond_args</span><span class="p">(</span><span class="n">args</span><span class="p">,</span> <span class="mi">13</span><span class="p">))</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">rotamer_score_hbond</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="o">*</span><span class="n">args</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">list</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">]:</span>
-        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_score_hbond_rotamers</span><span class="p">(</span>
-            <span class="o">*</span><span class="n">_direct_pair_args</span><span class="p">(</span><span class="n">args</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">_hbond_parameters</span><span class="p">)</span>
-        <span class="p">)</span>
+        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_score_hbond_rotamers</span><span class="p">(</span><span class="o">*</span><span class="bp">self</span><span class="o">.</span><span class="n">_direct_hbond_args</span><span class="p">(</span><span class="n">args</span><span class="p">,</span> <span class="mi">14</span><span class="p">))</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">iter_packing_rotamer_scores</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span> <span class="o">*</span><span class="n">args</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Iterator</span><span class="p">[</span><span class="n">Sequence</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span> <span class="o">|</span> <span class="kc">None</span><span class="p">]]:</span>
-        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_iter_hbond_scores</span><span class="p">(</span><span class="o">*</span><span class="n">_direct_pair_args</span><span class="p">(</span><span class="n">args</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">_hbond_parameters</span><span class="p">))</span>
+        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_iter_hbond_scores</span><span class="p">(</span><span class="o">*</span><span class="bp">self</span><span class="o">.</span><span class="n">_direct_hbond_args</span><span class="p">(</span><span class="n">args</span><span class="p">,</span> <span class="mi">14</span><span class="p">))</span>
 
     <span class="nd">@classmethod</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">_score_hbond_pose</span><span class="p">(</span><span class="bp">cls</span><span class="p">,</span> <span class="o">*</span><span class="n">args</span><span class="p">):</span>
@@ -866,11 +919,12 @@
     <span class="nd">@classmethod</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">_iter_hbond_scores</span><span class="p">(</span><span class="bp">cls</span><span class="p">,</span> <span class="o">*</span><span class="n">args</span><span class="p">):</span>
         <span class="n">common</span><span class="p">,</span> <span class="n">params</span><span class="p">,</span> <span class="p">(</span><span class="n">pairs</span><span class="p">,</span> <span class="n">topology_only</span><span class="p">)</span> <span class="o">=</span> <span class="n">args</span><span class="p">[:</span><span class="mi">14</span><span class="p">],</span> <span class="n">args</span><span class="p">[</span><span class="mi">14</span><span class="p">:</span><span class="o">-</span><span class="mi">2</span><span class="p">],</span> <span class="n">args</span><span class="p">[</span><span class="o">-</span><span class="mi">2</span><span class="p">:]</span>
+        <span class="n">reach</span> <span class="o">=</span> <span class="n">_hbond_reach_for_table</span><span class="p">(</span><span class="n">params</span><span class="p">[</span><span class="mi">20</span><span class="p">])</span>
         <span class="n">prep</span> <span class="o">=</span> <span class="kc">None</span> <span class="k">if</span> <span class="n">topology_only</span> <span class="k">else</span> <span class="bp">cls</span><span class="o">.</span><span class="n">_hbond_score_args</span><span class="p">(</span><span class="n">common</span><span class="p">,</span> <span class="n">params</span><span class="p">,</span> <span class="n">pairs</span><span class="p">)</span>
         <span class="k">for</span> <span class="n">idx</span> <span class="ow">in</span> <span class="n">_iter_rotamer_dispatches</span><span class="p">(</span>
             <span class="n">common</span><span class="p">,</span>
             <span class="n">params</span><span class="p">[</span><span class="mi">3</span><span class="p">],</span>
-            <span class="n">_hbond_neighbor_reach</span><span class="p">(),</span>
+            <span class="n">reach</span><span class="p">,</span>
             <span class="n">_PACK_HBOND_ROTAMER_CANDIDATE_WINDOW</span><span class="p">,</span>
         <span class="p">):</span>
             <span class="k">yield</span> <span class="p">(</span><span class="kc">None</span><span class="p">,</span> <span class="n">idx</span><span class="p">)</span> <span class="k">if</span> <span class="n">topology_only</span> <span class="k">else</span> <span class="bp">cls</span><span class="o">.</span><span class="n">_score_ops</span><span class="o">.</span><span class="n">rotamer</span><span class="p">(</span><span class="o">*</span><span class="n">prep</span><span class="p">,</span> <span class="n">idx</span><span class="p">)</span>
@@ -884,7 +938,7 @@
     <span class="k">def</span><span class="w"> </span><span class="nf">_hbond_parameters</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">,</span> <span class="n">hb</span><span class="p">,</span> <span class="n">bases</span><span class="p">):</span>
         <span class="n">pbt</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">packed_block_types</span>
         <span class="n">sep</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">_ensure_bondsep</span><span class="p">()</span>
-        <span class="k">return</span> <span class="n">_pair_parameters</span><span class="p">(</span>
+        <span class="n">params</span> <span class="o">=</span> <span class="n">_pair_parameters</span><span class="p">(</span>
             <span class="n">pose_stack</span><span class="o">.</span><span class="n">inter_residue_connections</span><span class="p">,</span>
             <span class="n">sep</span><span class="o">.</span><span class="n">near_blocks</span><span class="p">,</span>
             <span class="n">sep</span><span class="o">.</span><span class="n">bondsep</span><span class="p">,</span>
@@ -893,6 +947,10 @@
             <span class="nb">getattr</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="s2">"_hbond_allow_split_pairs"</span><span class="p">,</span> <span class="kc">False</span><span class="p">),</span>
             <span class="n">bases</span><span class="p">,</span>
         <span class="p">)</span>
+        <span class="n">_cache_hbond_reach</span><span class="p">(</span>
+            <span class="n">params</span><span class="p">[</span><span class="mi">20</span><span class="p">],</span> <span class="n">_hbond_reach_for_table</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">hb_param_db</span><span class="o">.</span><span class="n">global_param_table</span><span class="p">)</span>
+        <span class="p">)</span>
+        <span class="k">return</span> <span class="n">params</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">get_score_term_attributes</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">:</span> <span class="n">PoseStack</span>
