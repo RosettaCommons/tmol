@@ -204,10 +204,6 @@ def strong_wolfe(
     return f_new, g_new, t, ls_func_evals
 
 
-# Kept for callers of the initial shared implementation.
-_strong_wolfe = strong_wolfe
-
-
 class _HostTwoLoop:
     def __init__(self, execution):
         self.dot = execution.dot

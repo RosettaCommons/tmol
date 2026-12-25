@@ -227,7 +227,7 @@ class TorchBackend(Backend):
     )
     pack_fill_dofs = lazy_method("tmol.pack.rotamer._samplers", "_torch_pack_fill_dofs")
     prepare_ligands_from_smiles = lazy_method(
-        "tmol.ligand._preparation", "_prepare_ligands_from_smiles"
+        "tmol.ligand", "_prepare_ligands_from_smiles"
     )
     apply_torsion_deltas = lazy_method(
         "tmol.kinematics._kinematics", "_apply_torsion_deltas"
