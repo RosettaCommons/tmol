@@ -15,11 +15,11 @@ import json
 import math
 
 import attr
-import numpy as np
 from rdkit import Chem
 
 from tmol_core.chemical import RawResidueType
 from tmol_core.chemical.bond_orders import _order_name
+from tmol_core.chemical.ideal_coords import _frame_from_coords, full_ideal_coords
 from tmol_core.database.cartbonded import (
     AngleGroup,
     CartRes,
@@ -29,6 +29,7 @@ from tmol_core.database.cartbonded import (
 from tmol_core.ligand import _connection_params as connection
 from tmol_core.ligand._atom_typing import _assign_tmol_atom_types
 from tmol_core.ligand._conjugation_patches import CONNECTION_PREFIX
+from tmol_core.ligand._graph_utils import _atom_type_elements
 from tmol_core.ligand._parameter_replacements import _baseline_charges, _local_identity
 from tmol_core.ligand._residue_builder import _is_planar_resonance_bond
 
@@ -395,13 +396,7 @@ def _correct_icoors(rt, mol, props, mapping, neighbors, atoms, bonded, baseline)
             chemical_type[conn.atom] == "Nad" and ic.great_grand_parent in hydrogens
         ):
             # Keep the template's attachment direction while replacing an H
-            # frame dependency by a stable heavy neighbor. This avoids an
-            # H -> connection -> H construction cycle for an acylated amine.
-            from tmol_core.chemical.ideal_coords import (
-                _build_coords_from_icoors,
-                _frame_from_coords,
-            )
-
+            # frame dependency with a stable heavy neighbor.
             great = next(
                 (
                     n
@@ -416,26 +411,9 @@ def _correct_icoors(rt, mol, props, mapping, neighbors, atoms, bonded, baseline)
                 raise ValueError(
                     f"No heavy attachment plane reference at {rt.name},{conn.name}"
                 )
-            names = {value.name: i for i, value in enumerate(rt.icoors)}
-            ancestors = np.asarray(
-                [
-                    [
-                        names[value.parent],
-                        names[value.grand_parent],
-                        names[value.great_grand_parent],
-                    ]
-                    for value in rt.icoors
-                ],
-                dtype=np.int32,
-            )
-            geometry = np.asarray(
-                [[value.phi, value.theta, value.d] for value in rt.icoors]
-            )
-            xyz = _build_coords_from_icoors(ancestors, geometry)
-            frame = _frame_from_coords(
-                xyz[names[great]], xyz[names[grand]], xyz[names[conn.atom]]
-            )
-            vector = xyz[names[conn.name]] - xyz[names[conn.atom]]
+            xyz = full_ideal_coords(rt)
+            frame = _frame_from_coords(xyz[great], xyz[grand], xyz[conn.atom])
+            vector = xyz[conn.name] - xyz[conn.atom]
             phi = math.atan2(
                 -float(vector @ frame[:3, 0]), float(vector @ frame[:3, 1])
             )
@@ -509,7 +487,7 @@ def _generate_conjugate_parameters(
     charge_delta = parameter_source == "mmff94-harmonic"
     existing = tuple(existing)
     protected = {name for r in existing for name in (r.block_type1, r.block_type2)}
-    elements = {a.name: a.element for a in parameter_database.chemical.atom_types}
+    elements = _atom_type_elements(parameter_database.chemical)
     charge_index = {
         (p.res, p.atom): p.charge
         for p in parameter_database.scoring.elec.atom_charge_parameters

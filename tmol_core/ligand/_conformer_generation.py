@@ -380,6 +380,28 @@ def _tb_angles(
     return angles
 
 
+def _collect_angles(
+    rd: Chem.Mol,
+    elements: list[int],
+    pair_angle_fn,
+    *,
+    max_pair_degree: int | None = None,
+) -> list[tuple[int, int, int, float]]:
+    """Collect ideal bond angles across all atoms, using TB/OH rules for degree 5/6."""
+    angles = []
+    for atom in rd.GetAtoms():
+        v = atom.GetIdx()
+        nb = [x.GetIdx() for x in atom.GetNeighbors()]
+        deg = len(nb)
+        if deg == 6:
+            angles.extend(_octahedral_angles(rd, atom, nb))
+        elif deg == 5:
+            angles.extend(_tb_angles(atom, nb, elements))
+        elif max_pair_degree is None or deg <= max_pair_degree:
+            angles.extend(pair_angle_fn(atom, v, nb))
+    return angles
+
+
 def _mmff_bonds_angles(rd: Chem.Mol, props, elements=None):
     if elements is None:
         elements = [a.GetAtomicNum() for a in rd.GetAtoms()]
@@ -389,52 +411,39 @@ def _mmff_bonds_angles(rd: Chem.Mol, props, elements=None):
         p = props.GetMMFFBondStretchParams(rd, i, j)
         if p:
             bonds.append((i, j, p[2]))
-    angles = []
-    for a in rd.GetAtoms():
-        v = a.GetIdx()
-        nb = [x.GetIdx() for x in a.GetNeighbors()]
-        if len(nb) == 6:
-            angles.extend(_octahedral_angles(rd, a, nb))
-        elif len(nb) == 5:
-            angles.extend(_tb_angles(a, nb, elements))
-        else:
-            for m in range(len(nb)):
-                for o in range(m + 1, len(nb)):
-                    p = props.GetMMFFAngleBendParams(rd, nb[m], v, nb[o])
-                    if p and p[2] > 0:
-                        angles.append((nb[m], v, nb[o], p[2]))
-    return bonds, angles
+
+    def _mmff_pairs(_atom, v, nb):
+        return [
+            (nb[m], v, nb[o], p[2])
+            for m in range(len(nb))
+            for o in range(m + 1, len(nb))
+            if (p := props.GetMMFFAngleBendParams(rd, nb[m], v, nb[o])) and p[2] > 0
+        ]
+
+    return bonds, _collect_angles(rd, elements, _mmff_pairs)
 
 
 def _fallback_bonds_angles(rd: Chem.Mol, elements):
-    """MMFF-free ideals: covalent-radius bonds, hybridization angles. Degree-5
-    centers retain declared trigonal-bipyramidal stereo, otherwise choosing the
-    most electronegative substituents axial. Degree-6 centers use octahedral
-    angles, retaining declared octahedral stereo when present."""
+    """MMFF-free covalent-radius bonds and hybridization/TB/OH angles."""
     pt = Chem.GetPeriodicTable()
-    bonds = []
-    for b in rd.GetBonds():
-        i, j = b.GetBeginAtomIdx(), b.GetEndAtomIdx()
-        r0 = (
-            pt.GetRcovalent(elements[i])
-            + pt.GetRcovalent(elements[j])
-            - _BOND_ORDER_SHORTENING.get(b.GetBondTypeAsDouble(), 0.0)
+    bonds = [
+        (
+            b.GetBeginAtomIdx(),
+            b.GetEndAtomIdx(),
+            pt.GetRcovalent(elements[b.GetBeginAtomIdx()])
+            + pt.GetRcovalent(elements[b.GetEndAtomIdx()])
+            - _BOND_ORDER_SHORTENING.get(b.GetBondTypeAsDouble(), 0.0),
         )
-        bonds.append((i, j, r0))
-    angles = []
-    for a in rd.GetAtoms():
-        v = a.GetIdx()
-        nb = [x.GetIdx() for x in a.GetNeighbors()]
-        if len(nb) == 6:  # octahedral
-            angles.extend(_octahedral_angles(rd, a, nb))
-        elif len(nb) == 5:  # trigonal bipyramidal
-            angles.extend(_tb_angles(a, nb, elements))
-        elif len(nb) < 5:
-            th = _HYB_ANGLE.get(a.GetHybridization(), 109.5)
-            for m in range(len(nb)):
-                for o in range(m + 1, len(nb)):
-                    angles.append((nb[m], v, nb[o], th))
-    return bonds, angles
+        for b in rd.GetBonds()
+    ]
+
+    def _hyb_pairs(atom, v, nb):
+        th = _HYB_ANGLE.get(atom.GetHybridization(), 109.5)
+        return [
+            (nb[m], v, nb[o], th) for m in range(len(nb)) for o in range(m + 1, len(nb))
+        ]
+
+    return bonds, _collect_angles(rd, elements, _hyb_pairs, max_pair_degree=4)
 
 
 def _planar_systems(rd: Chem.Mol, bonds):  # noqa: C901
@@ -819,29 +828,24 @@ def _bounds_matrix(targets: dict, *, execution):
 
 
 def _smooth_bounds(L, U, lower_passes: int = 2):
-    """Triangle-inequality smoothing:
-    * upper bound via Floyd-Warshall shortest path,
-    * lower bound via the inverse triangle inequality."""
+    """Triangle-inequality smoothing of upper and lower distance bounds."""
     n = len(U)
     U = U.copy()
     L = L.copy()
     for k in range(n):
-        U = np.minimum(U, U[:, k, None] + U[None, k, :])
+        np.minimum(U, U[:, k, None] + U[None, k, :], out=U)
     for _ in range(lower_passes):
         for k in range(n):
             cand = L[:, k, None] - U[k, None, :]
-            L = np.maximum(L, cand)
-            L = np.maximum(L, cand.T)
+            np.maximum(L, cand, out=L)
+            np.maximum(L, cand.T, out=L)
     np.fill_diagonal(L, 0.0)
-    L = np.minimum(L, U)
+    np.minimum(L, U, out=L)
     return L, U
 
 
 def _metric_embed(L, U, seed: int) -> np.ndarray:
-    """The main embedding:
-    - randomly sample distances in [L, U],
-    - double-center to Gram mtx
-    - eigendecomposition to get coordinates."""
+    """Sample distances in ``[L, U]``, double-center, and extract 3D coordinates."""
     n = len(L)
     if n == 0:
         return np.zeros((0, 3), dtype=np.float64)
@@ -860,10 +864,7 @@ def _metric_embed(L, U, seed: int) -> np.ndarray:
 
 
 def _chiral_ok(X: np.ndarray, chirals):
-    """
-    Check stereochemical agreement to target.
-
-    returns (n_matching, n_total) chiral centers."""
+    """Return ``(n_matching, n_total)`` chiral centers matching target signs."""
     ch = np.array(chirals, float).reshape(-1, 5)
     if len(ch) == 0:
         return (0, 0)
@@ -879,12 +880,7 @@ def _chiral_ok(X: np.ndarray, chirals):
 def _embed_coordinates(
     targets: dict, *, seed: Optional[int] = None, execution=None
 ) -> np.ndarray:
-    """Outermost embedding loop:
-    - run stage 1 from random conditions until chirals are all correct
-      (at most N_RESTART times)
-    - run stage 2
-    - return final embedding
-    """
+    """Run bounds smoothing, chiral annealing restarts, and 3D stress refinement."""
     if execution is None:
         from tmol_core.ligand import _numpy_conformer
 
@@ -897,33 +893,22 @@ def _embed_coordinates(
     prepared = (
         prepare(L0, U0, L, U, components, chirals) if prepare is not None else None
     )
+    extra_kwargs = {"parameters": prepared} if prepared is not None else {}
     seeds = np.random.SeedSequence(seed).generate_state(N_RESTART)
     if chirals:
         best = None
         for s in seeds:
-            if prepared is not None:
-                X = execution.chiral_anneal(
-                    _metric_embed(L, U, int(s)),
-                    L0,
-                    U0,
-                    L,
-                    U,
-                    components,
-                    chirals,
-                    int(s),
-                    parameters=prepared,
-                )
-            else:
-                X = execution.chiral_anneal(
-                    _metric_embed(L, U, int(s)),
-                    L0,
-                    U0,
-                    L,
-                    U,
-                    components,
-                    chirals,
-                    int(s),
-                )
+            X = execution.chiral_anneal(
+                _metric_embed(L, U, int(s)),
+                L0,
+                U0,
+                L,
+                U,
+                components,
+                chirals,
+                int(s),
+                **extra_kwargs,
+            )
             n_ok, n_total = _chiral_ok(X, chirals)
             if best is None or n_ok > best[0]:
                 best = (n_ok, X)
@@ -932,8 +917,6 @@ def _embed_coordinates(
         X0 = best[1]
     else:
         X0 = _metric_embed(L, U, int(seeds[0]))
-    if prepared is not None:
-        return execution.stress_refine(
-            X0, L0, U0, L, U, components, chirals, parameters=prepared
-        )
-    return execution.stress_refine(X0, L0, U0, L, U, components, chirals)
+    return execution.stress_refine(
+        X0, L0, U0, L, U, components, chirals, **extra_kwargs
+    )

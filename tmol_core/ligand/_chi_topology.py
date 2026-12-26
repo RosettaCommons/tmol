@@ -1,60 +1,10 @@
 """Rotatable-bond (CHI / PROTON_CHI) classification for ligand residue types.
 
-Ports RosettaVS ``generic_potential`` ``define_rotable_torsions``
-(``SetupTopology.py``) and the PROTON_CHI sample tables (``Molecule.py``)
-into tmol's ligand-preparation pipeline.  The goal is *semantic* parity with
-RosettaVS: the same set of rotatable bond axes plus correct proton-chi sample
-sets, not byte-identical CHI numbering.
-
-The classifier is pure: it consumes the RDKit ``Mol``, the deterministic
-atom-tree already built by :mod:`tmol_core.ligand._residue_builder`
-(``order``/``parent``/``grandparents``), the per-atom names, and the
-``RosettaTypingState`` produced by :func:`tmol_core.ligand._atom_typing._assign_tmol_atom_types`
-(``return_state=True``).  It emits named ``Torsion`` objects (``chi1``..``chiN``)
-and, for polar-hydrogen rotations, matching ``ChiSamples``.
-
-Hard-coded RosettaVS default flags (see ``BasicClasses.py``):
-``report_Hapol_chi=False``, ``report_amide_chi=False``,
+Ports RosettaVS ``generic_potential`` ``define_rotable_torsions`` and
+``PROTON_CHI`` sample tables into tmol's ligand-preparation pipeline using
+default flags (``report_Hapol_chi=False``, ``report_amide_chi=False``,
 ``report_nbonded_chi=False``, ``report_ringring_chi=True``,
-``report_puckering_chi=False``, ``max_confs=5000``.
-
-Validated against the RosettaVS ground truth (``ref1``/``ref2`` via the SMILES
-path in ``TestGroundTruthRegression``): emitted CHI axes and PROTON_CHI
-samples/expansions match. The ``EXTRA`` encoding (``EXTRA 1 20`` ->
-``expansions=(20.0,)``, ``EXTRA 0`` -> ``()``) is consistent with
-``OptHSampler``'s ``len(samples) * (1 + 2 * len(expansions))`` expansion.
-
-Scope notes / latitude:
-- Conjugated-polar-H skipping is a faithful port of ``assign_bond_conjugation``'s
-  core: a bond is conjugated only when both atom classes are in
-  :data:`_CONJUGATING_ACLASSES` (and neither is sp3), plus Rosetta's all-but-one-H
-  test. So phenol/acid C-OH and aniline/amide -NH are classified like
-  mol2genparams (verified). The geometry-based planarity refinement (``is_planar``)
-  is not ported.
-- ``border > 1`` biaryl-pivot CHIs (ring <-> conjugated functional group) ARE
-  emitted via a port of ``search_special_biaryl_ring`` (the hard-coded
-  :data:`tmol_core.ligand._atom_typing.SPECIAL_BIARYL_PAIRS` class-pair list). The remaining pivots through
-  ring-like conjugated groups (guanidinium ``Ngu1``, tertiary amide ``Nad3``,
-  ``NG2``, furan ``Ofu``) are recovered not by the ``is_planar`` geometry port
-  but by honoring the source mol2's literal single-bond order
-  (``original_single_bonds``): RDKit kekulization promotes those aryl-X bonds to
-  DOUBLE, which the ``border > 1`` rule would skip, whereas Rosetta reads the
-  mol2 order ``1`` verbatim. Restoring ``border = 1`` for those bonds matches
-  mol2genparams and closes the DUD-80 parity set (80/80 full CHI).
-- NU / ring-pucker DOFs are unsupported (RosettaVS default
-  ``report_puckering_chi=False``); none are emitted by any preparation path.
-
-RosettaVS rules that are handled *implicitly* by emitting CHIs only for
-atom-tree edges (each non-root atom ``c`` with parent ``b``), rather than over
-a separately-enumerated torsion list:
-- ``ring_cuts``: a ring's closure bond is a non-tree (back) edge, so it is never
-  a parent->child edge and never a CHI candidate.
-- ``FT_connected``: fold-tree-disconnected torsions cannot arise — every emitted
-  axis is a tree edge by construction.
-- ``atms_puckering`` (default-off): puckering-ring internal bonds are
-  ring-internal and are already skipped by ``_share_ring``.
-num_H_confs is computed over the pre-skip polar-H set (so EXTRA matches
-RosettaVS even when a polar-H chi is counted but later skipped).
+``report_puckering_chi=False``, ``max_confs=5000``).
 """
 
 from __future__ import annotations
@@ -67,69 +17,42 @@ from tmol_core.ligand._atom_typing import (
     _find_special_biaryl_pivots,
 )
 
-# RosettaVS hard-coded constant (Molecule.py): controls EXTRA expansion.
 MAX_CONFS = 5000
-
-# Heteroatoms that can carry a rotatable polar hydrogen (O, N, S).
 _POLAR_HEAVY = {7, 8, 16}
-
-# RosettaVS Types.py CONJUGATING_ACLASSES: a single bond is treated as
-# conjugated (for the proton-chi skip) only when BOTH central atom types are in
-# this set. Notably it excludes hydroxyl ``Ohx`` and most carbonyl/carboxyl
-# oxygens, so phenol C-OH and aniline C-NH stay rotatable — unlike RDKit's
-# blanket ``GetIsConjugated()``.
-# The proton-chi rule also includes OS2, unlike bond-order correction.
 _CONJUGATING_ACLASSES = _CONJUGATING_ATOM_CLASSES | {"OS2"}
+_BOND_ORDERS = {
+    Chem.BondType.SINGLE: 1,
+    Chem.BondType.DOUBLE: 2,
+    Chem.BondType.TRIPLE: 3,
+}
 
 
 def _is_heavy(mol: Chem.Mol, idx: int) -> bool:
-    """True if atom ``idx`` is not a hydrogen."""
     return mol.GetAtomWithIdx(idx).GetAtomicNum() != 1
 
 
 def _is_polar_hydrogen(mol: Chem.Mol, idx: int) -> bool:
-    """True if ``idx`` is a hydrogen bonded to O/N/S."""
     atom = mol.GetAtomWithIdx(idx)
-    if atom.GetAtomicNum() != 1:
-        return False
-    for nbr in atom.GetNeighbors():
-        if nbr.GetAtomicNum() in _POLAR_HEAVY:
-            return True
-    return False
+    return atom.GetAtomicNum() == 1 and any(
+        nbr.GetAtomicNum() in _POLAR_HEAVY for nbr in atom.GetNeighbors()
+    )
 
 
 def _bond_order(bond: Chem.Bond) -> int:
-    """Return the integer bond order (aromatic and unknown treated as 2)."""
-    bt = bond.GetBondType()
-    if bt == Chem.BondType.SINGLE:
-        return 1
-    if bt == Chem.BondType.DOUBLE:
-        return 2
-    if bt == Chem.BondType.TRIPLE:
-        return 3
-    # AROMATIC and anything else are treated as order > 1 for chi selection.
-    return 2
+    return _BOND_ORDERS.get(bond.GetBondType(), 2)
 
 
 def _share_ring(ring_membership: dict[int, set[int]], a: int, b: int) -> bool:
-    """True if atoms ``a`` and ``b`` belong to a common ring."""
     return bool(ring_membership.get(a, set()) & ring_membership.get(b, set()))
 
 
 def _symmetry_order(mol: Chem.Mol, b: int, c: int) -> int:
-    """How many times the b-c torsion turns the tip onto itself in a full turn.
-
-    A tip of interchangeable terminal substituents -- a carboxylate's two
-    oxygens, a phosphate's three -- repeats every 360/order degrees, so only
-    that much of the circle holds distinct structures.
-    """
+    """Return rotational symmetry order of terminal substituents on ``c`` past ``b``."""
     others = [
         n.GetIdx() for n in mol.GetAtomWithIdx(c).GetNeighbors() if n.GetIdx() != b
     ]
     if len(others) < 2:
         return 1
-    # equivalent tips differ only by where the formal charge was written down,
-    #    so the element alone decides
     elements = set()
     for idx in others:
         atom = mol.GetAtomWithIdx(idx)

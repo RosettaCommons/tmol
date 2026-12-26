@@ -15,24 +15,19 @@ structure is generated for it.
 """
 
 import logging
-from tmol_core.ligand._rdkit_backend import mmff94_charges
-from tmol_core.ligand._polymer_builder import _adjacency
-
 import math
 
 import attr
 
-from tmol_core.chemical.patching import RestypeGraphBuilder, _pattern_namemaps
 from tmol_core.chemical import Atom, VariantScope
+from tmol_core.chemical.patching import RestypeGraphBuilder, _pattern_namemaps
 from tmol_core.extern.pysmiles import read_smiles
+from tmol_core.ligand._graph_utils import _atom_type_elements, _bond_adjacency
+from tmol_core.ligand._rdkit_backend import mmff94_charges
 
 logger = logging.getLogger(__name__)
 
 _PLACEHOLDER = "<"
-
-# Bond angle at the atom a terminal group hangs off when it is planar. The
-#    database's patches carry the tetrahedral value instead, because an alpha
-#    backbone's amide nitrogen is always sp3 once protonated.
 _PLANAR_ANGLE = 120.0
 
 
@@ -267,19 +262,12 @@ def _cap_subtree(profile, root):
     return reached
 
 
-def _terminal_cap_profile(profile, chemdb, template, at_down):
-    """``profile`` with one connection capped as a chain end, not as a stub.
-
-    A residue at a terminus is a different molecule from the same residue in a
-    chain. The stub standing in for the absent neighbour is replaced by what
-    the terminus patch puts there: an acid's oxygen where the patch adds one,
-    and nothing where it adds only hydrogens, since protonation supplies those.
-    """
+def _terminal_cap_profile(profile, element_of, template, at_down):
+    """Return ``profile`` with one chain end capped as a terminus instead of a stub."""
     partner = profile.down_partner if at_down else profile.up_partner
     if partner is None:
         return None
-    elements = {at.name: at.element for at in chemdb.atom_types}
-    added = {elements.get(a.atom_type, "") for a in template.add_atoms}
+    added = {element_of.get(a.atom_type, "") for a in template.add_atoms}
     dropped = _cap_subtree(profile, partner)
     kept = [cap for cap in profile.caps if cap.name not in dropped]
     heavy = sorted(added - {"H"})
@@ -291,15 +279,11 @@ def _terminal_cap_profile(profile, chemdb, template, at_down):
     return attr.evolve(profile, caps=tuple(kept))
 
 
-def _pattern_binding(chemdb, residue_type, template):
-    """Which residue atom each of the template's pattern placeholders names.
-
-    None where the pattern does not bind exactly one way, since then no single
-    atom answers for a placeholder.
-    """
-    elements = {a.atom_type: "" for a in residue_type.atoms} | {
-        at.name: at.element for at in chemdb.atom_types
-    }
+def _pattern_binding(chemdb, residue_type, template, element_of=None):
+    """Map template pattern placeholders to residue atom names when uniquely bound."""
+    elements = {a.atom_type: "" for a in residue_type.atoms} | (
+        _atom_type_elements(chemdb) if element_of is None else element_of
+    )
     patchgraph = read_smiles(
         template.pattern, explicit_hydrogen=True, do_fill_valence=False
     )
@@ -312,18 +296,10 @@ def _pattern_binding(chemdb, residue_type, template):
     return namemaps[0] if len(namemaps) == 1 else None
 
 
-def _atoms_the_patch_strips(template, residue_type, binding, chemdb):
-    """The residue's own heavy atoms the terminal form does not keep, by name.
-
-    A patch also removes the connection it acts on, which is not an atom, and
-    the atoms it replaces with others of the same element -- an acid's carbonyl
-    oxygen for its two. Those still describe the terminal form and stay; only a
-    group the patch takes away outright is stripped. Hydrogens are left to
-    protonation.
-    """
+def _atoms_the_patch_strips(template, residue_type, binding, element_of):
+    """Heavy residue atoms removed outright (not replaced by same-element atoms)."""
     if binding is None:
         return frozenset()
-    element_of = {at.name: at.element for at in chemdb.atom_types}
     added = _added_heavy_elements(template, element_of)
     removed = {binding.get(str(a)) for a in template.remove_atoms}
     types = {a.name: a.atom_type for a in residue_type.atoms}
@@ -337,16 +313,18 @@ def _atoms_the_patch_strips(template, residue_type, binding, chemdb):
 
 
 def _terminal_chemistry(
-    atom_array, residue_type, profile, chemdb, template, connection, ph
+    atom_array,
+    residue_type,
+    profile,
+    chemdb,
+    template,
+    connection,
+    ph,
+    *,
+    element_of=None,
+    binding=None,
 ):
-    """Protonation, atom types and charges of the residue's terminal form.
-
-    The molecule is only ever a SMILES here: Dimorphite, the ligand typer and
-    MMFF94 all work from topology, so nothing is embedded.
-
-    ``connection`` is the chain end this patch acts on, so the terminal form is
-    built at the end the patch actually changes.
-    """
+    """Compute protonation, atom types, and MMFF94 charges of the terminal form."""
     from rdkit import Chem
 
     from tmol_core.ligand._atom_typing import (
@@ -357,22 +335,21 @@ def _terminal_chemistry(
     from tmol_core.ligand._polymer_profile import _cap_residue
     from tmol_core.ligand._structure_to_smiles import ligand_smiles_from_atom_array
 
+    if element_of is None:
+        element_of = _atom_type_elements(chemdb)
     terminal = _terminal_cap_profile(
-        profile, chemdb, template, connection == profile.down
+        profile, element_of, template, connection == profile.down
     )
     if terminal is None:
         return None
     capped, _cap_names = _cap_residue(atom_array, terminal)
 
-    # the terminal form is what the patch leaves behind, so a group it takes
-    #    away is gone from the molecule that gets typed
-    binding = _pattern_binding(chemdb, residue_type, template)
-    stripped = _atoms_the_patch_strips(template, residue_type, binding, chemdb)
+    if binding is None:
+        binding = _pattern_binding(chemdb, residue_type, template, element_of)
+    stripped = _atoms_the_patch_strips(template, residue_type, binding, element_of)
     if stripped:
         capped = capped[[str(n) not in stripped for n in capped.atom_name]]
 
-    # types are read off the atom the patch builds its added atoms against,
-    #    which is the connection only where the patch keeps it
     site_name = connection[1]
     placeholder = _connection_placeholder(template, template.add_atoms)
     if binding is not None and placeholder is not None:
@@ -389,7 +366,7 @@ def _terminal_chemistry(
         return None
     mol = Chem.AddHs(mol)
     _sanitize_tolerant(mol)
-    # charges first: typing rewrites bond orders in place
+    # Compute charges before typing, which may rewrite bond orders in place.
     charges = mmff94_charges(mol)
     if charges is None:
         return None
@@ -402,7 +379,6 @@ def _terminal_chemistry(
     if site is None:
         return None
     hydrogens = [n for n in site.GetNeighbors() if n.GetAtomicNum() == 1]
-    element_of = {at.name: at.element for at in chemdb.atom_types}
     return {
         "measured": True,
         "element_of": element_of,
@@ -510,18 +486,12 @@ def _terminal_heavy_atoms(
     return out
 
 
-def _fallback_chemistry(residue_type, base_charges, template, connection_atom, chemdb):
-    """A terminal group described from the residue's own atoms.
-
-    Used where the terminal form could not be built, so Dimorphite, the typer
-    and the charge model never saw it. Everything except the proton count
-    comes from an atom the residue already has of the same kind: the oxygen a
-    C-terminus adds is typed and charged like the carbonyl oxygen already
-    there, and the protons an N-terminus adds like the one already on its
-    nitrogen. The proton count cannot be recovered and is the database
-    patch's, which assumes an alpha backbone.
-    """
-    element_of = {at.name: at.element for at in chemdb.atom_types}
+def _fallback_chemistry(
+    residue_type, base_charges, template, connection_atom, chemdb, element_of=None
+):
+    """Describe a terminal group from the residue's own atoms when capping fails."""
+    if element_of is None:
+        element_of = _atom_type_elements(chemdb)
     types = {a.name: a.atom_type for a in residue_type.atoms}
     added_elements = _added_heavy_elements(template, element_of)
     neighbours = [
@@ -532,31 +502,29 @@ def _fallback_chemistry(residue_type, base_charges, template, connection_atom, c
     ]
 
     def like(predicate, candidates):
-        for name in candidates:
-            if name in types and predicate(types[name]):
-                return name
-        return None
+        return next(
+            (name for name in candidates if name in types and predicate(types[name])),
+            None,
+        )
 
     heavy_source = like(lambda t: element_of.get(t, "") in added_elements, neighbours)
     hydrogen_source = like(lambda t: element_of.get(t, "") == "H", neighbours) or like(
-        lambda t: element_of.get(t, "") == "H", list(types)
+        lambda t: element_of.get(t, "") == "H", types
     )
-    if heavy_source is None and added_elements:
-        return None
-    if hydrogen_source is None and not added_elements:
+    if (heavy_source is None and added_elements) or (
+        hydrogen_source is None and not added_elements
+    ):
         return None
 
     n_heavy = sum(
-        1
-        for a in template.add_atoms
-        if element_of.get(a.atom_type, "") in added_elements
+        element_of.get(a.atom_type, "") in added_elements for a in template.add_atoms
     )
     return {
         "measured": False,
         "element_of": element_of,
         "added_elements": added_elements,
         "n_hydrogens": sum(
-            1 for a in template.add_atoms if element_of.get(a.atom_type, "") == "H"
+            element_of.get(a.atom_type, "") == "H" for a in template.add_atoms
         ),
         "hydrogen_type": types.get(hydrogen_source),
         "hydrogen_charge": base_charges.get(hydrogen_source, 0.0),
@@ -579,21 +547,11 @@ def _fallback_chemistry(residue_type, base_charges, template, connection_atom, c
 def _terminus_patches(
     chemdb, residue_type, profile, atom_array=None, ph=7.4, base_charges=None
 ):
-    """Patches for this residue's chain ends, and what each was modelled on.
-
-    Returns ``[(patch, template, chemistry), ...]``, one entry per chain end,
-    and the two are independent -- a residue can end up able to sit at one and
-    not the other. A terminus the residue cannot be described at is left
-    without a patch, and says so; without one it cannot sit there at all,
-    which beats sitting there described as something it is not.
-    """
-    # a terminus is one end of a chain that continues at the other, so a
-    #    residue with a single connection -- a cap -- has none. Patching its
-    #    one connection would make it a free molecule, which is the ligand
-    #    path's business rather than a variant of this residue
+    """Build per-end terminus patches and chemistry records for one polymer residue."""
     if profile.down is None or profile.up is None:
         return []
 
+    element_of = _atom_type_elements(chemdb)
     base_names = {a.name for a in residue_type.atoms}
     added_names = set()
     chi_taken = {t.name for t in residue_type.torsions}
@@ -602,6 +560,7 @@ def _terminus_patches(
         chemdb, profile
     ).items():
         template = _template_for(residue_type, connection[1], candidates)
+        binding = _pattern_binding(chemdb, residue_type, template, element_of)
         chemistry = None
         if atom_array is not None:
             try:
@@ -613,6 +572,8 @@ def _terminus_patches(
                     template,
                     connection,
                     ph,
+                    element_of=element_of,
+                    binding=binding,
                 )
             except Exception as err:  # noqa: BLE001 - reported, and no patch
                 logger.warning(
@@ -626,7 +587,12 @@ def _terminus_patches(
 
         if chemistry is None:
             chemistry = _fallback_chemistry(
-                residue_type, base_charges or {}, template, connection[1], chemdb
+                residue_type,
+                base_charges or {},
+                template,
+                connection[1],
+                chemdb,
+                element_of=element_of,
             )
             if chemistry is None:
                 logger.warning(
@@ -647,8 +613,7 @@ def _terminus_patches(
             )
 
         add_atoms = _terminal_add_atoms(template, chemistry)
-        binding = _pattern_binding(chemdb, residue_type, template) or {}
-        removed = {binding.get(str(a)) for a in template.remove_atoms}
+        removed = {(binding or {}).get(str(a)) for a in template.remove_atoms}
         taken = (base_names - removed) | added_names
         heavy_names = {
             a.name: e.get("input_name")
@@ -746,17 +711,11 @@ def _terminal_add_atoms(template, chemistry):
 
 
 def _with_every_added_atom(delta, variant, patch, chemistry):
-    """``delta`` with a charge for every atom the patch added.
-
-    A terminus patch can put an atom somewhere other than on the connection --
-    a 5' phosphate patch leaves its proton on the oxygen the phosphate was
-    attached to -- and an atom with no charge cannot be scored at all. What it
-    is bonded to describes it better than nothing does.
-    """
+    """Ensure every atom added by ``patch`` has a charge entry in ``delta``."""
     present = {a.name for a in variant.atoms}
     by_name = {a.name: a.atom_type for a in variant.atoms}
     element_of = chemistry["element_of"]
-    neighbours = _adjacency(variant.bonds)
+    neighbours = _bond_adjacency(variant.bonds)
 
     for atom in patch.add_atoms:
         if atom.name not in present or atom.name in delta:
@@ -770,13 +729,7 @@ def _with_every_added_atom(delta, variant, patch, chemistry):
 
 
 def _patch_charge_entries(param_db, patched_chemdb, residue_type, generated):
-    """``{variant name: {atom: charge}}`` for the generated patches.
-
-    A terminal form's charges are measured on it, never borrowed: a residue
-    whose backbone is not alpha has no counterpart in the database to borrow
-    from, and copying an alpha one's numbers would describe a chain end this
-    residue does not have.
-    """
+    """Return ``{variant_name: {atom: charge}}`` for generated terminus patches."""
     by_name = {r.name: r for r in patched_chemdb.residues}
     entries = {}
     for patch, _template, chemistry in generated:
@@ -791,63 +744,48 @@ def _patch_charge_entries(param_db, patched_chemdb, residue_type, generated):
     return entries
 
 
-def _fallback_delta(variant, patch, chemistry):
-    """Charges for the atoms the fallback added, and nothing else.
-
-    Every other atom has no entry and falls back to the in-chain row, which is
-    what the elec resolver does for a variant that does not mention an atom.
-    """
-    spare = _terminal_group_heavy(chemistry, patch.add_atoms)
-    hydrogens = {
-        a.name for a in patch.add_atoms if a.atom_type == chemistry["hydrogen_type"]
-    }
-    present = {a.name for a in variant.atoms}
-    delta = {
-        name: chemistry["hydrogen_charge"] for name in hydrogens if name in present
-    }
-    heavy_names = [a.name for a in patch.add_atoms if a.name not in hydrogens]
-    for name, entry in zip(heavy_names, _stretched(spare, len(heavy_names))):
-        if name in present:
-            delta[name] = entry["charge"]
-    return delta
-
-
 def _stretched(entries, wanted):
-    """``entries`` extended to ``wanted`` by repeating the last one.
-
-    A patch can add more atoms than the terminal form has to model them on --
-    a phosphate patch adds three oxygens where the molecule offers two. They
-    are equivalent, so the last one describes the rest.
-    """
+    """Extend ``entries`` to ``wanted`` by repeating its last item."""
     if not entries or len(entries) >= wanted:
         return entries
     return [*entries, *([entries[-1]] * (wanted - len(entries)))]
 
 
-def _computed_delta(variant, patch, chemistry):
-    """The terminal form's charges, mapped onto the variant's atom names.
-
-    Every atom it can account for, not only the ones the patch touched: a
-    charge model apportions a molecule's whole charge at once, so an atom near
-    the chain end is not the only one the terminus moves.
-    """
-    if not chemistry["measured"]:
-        return _fallback_delta(variant, patch, chemistry)
-
-    heavy_charge = dict(chemistry["heavy_charge"])
-    # the patch's own atoms are named by the patch; the terminal molecule knows
-    #    them by the cap names it was built with, in the same order
+def _added_heavy_charges(patch, chemistry):
+    """Return ``(hydrogens_set, {added_heavy_name: charge})`` for a terminus patch."""
     spare = _terminal_group_heavy(chemistry, patch.add_atoms)
     hydrogens = {
         a.name for a in patch.add_atoms if a.atom_type == chemistry["hydrogen_type"]
     }
     heavy_names = [a.name for a in patch.add_atoms if a.name not in hydrogens]
-    for atom, entry in zip(heavy_names, _stretched(spare, len(heavy_names))):
-        heavy_charge[atom] = entry["charge"]
+    heavy_charges = {
+        name: entry["charge"]
+        for name, entry in zip(heavy_names, _stretched(spare, len(heavy_names)))
+    }
+    return hydrogens, heavy_charges
 
-    by_parent = dict(chemistry["hydrogen_charge_by_parent"])
+
+def _fallback_delta(variant, patch, chemistry):
+    """Charges for the atoms added by the fallback patch."""
+    hydrogens, heavy_charges = _added_heavy_charges(patch, chemistry)
+    present = {a.name for a in variant.atoms}
+    delta = {
+        name: chemistry["hydrogen_charge"] for name in hydrogens if name in present
+    }
+    delta.update({name: q for name, q in heavy_charges.items() if name in present})
+    return delta
+
+
+def _computed_delta(variant, patch, chemistry):
+    """Map the terminal form's charges onto ``variant`` atom names."""
+    if not chemistry["measured"]:
+        return _fallback_delta(variant, patch, chemistry)
+
+    _, added_heavy = _added_heavy_charges(patch, chemistry)
+    heavy_charge = {**chemistry["heavy_charge"], **added_heavy}
+    by_parent = chemistry["hydrogen_charge_by_parent"]
     delta = {}
-    neighbours = _adjacency(variant.bonds)
+    neighbours = _bond_adjacency(variant.bonds)
     element_of = chemistry["element_of"]
     is_hydrogen = {
         a.name: element_of.get(a.atom_type, a.atom_type[:1]) == "H"
@@ -870,8 +808,4 @@ def _computed_delta(variant, patch, chemistry):
                 delta[atom.name] = source[index]
                 taken[parent] = index + 1
             break
-    # an atom the terminal molecule has no counterpart for keeps its in-chain
-    #    charge, which is the right value for it: the terminal form is only
-    #    consulted about the chain end, and the residue's own protonation is
-    #    what the variant's atoms actually are
     return delta

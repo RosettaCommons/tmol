@@ -37,29 +37,26 @@ _SOURCE_AROMATIC_PROP = "_tmol_source_aromatic"
 _SOURCE_SUBTYPE_PROP = "_tmol_source_subtype"
 
 
-def _apply_source_subtypes(mol: Chem.Mol, atom_array: struc.AtomArray) -> None:
-    """Stamp source subtype tags on atoms before H removal.
-
-    The source AtomArray and pre-RemoveHs RDKit mol share atom indices,
-    so this is the most reliable point to transfer subtype hints.
-    """
+def _apply_source_subtypes(
+    mol: Chem.Mol,
+    atom_array: struc.AtomArray,
+    arr_indices: list[int] | None = None,
+) -> None:
+    """Stamp ``tmol_source_subtype`` annotations from ``atom_array`` onto ``mol``."""
     if not hasattr(atom_array, "tmol_source_subtype"):
         return
     subtypes = atom_array.tmol_source_subtype
-    for idx, atom in enumerate(mol.GetAtoms()):
-        if idx >= len(subtypes):
-            break
-        sub = str(subtypes[idx])
+    indices = range(mol.GetNumAtoms()) if arr_indices is None else arr_indices
+    for mol_idx, arr_idx in enumerate(indices):
+        if arr_idx >= len(subtypes):
+            continue
+        sub = str(subtypes[arr_idx])
         if sub and sub != "?":
-            atom.SetProp(_SOURCE_SUBTYPE_PROP, sub)
+            mol.GetAtomWithIdx(mol_idx).SetProp(_SOURCE_SUBTYPE_PROP, sub)
 
 
 def _normalize_non_ring_aromatic_bonds(mol: Chem.Mol) -> None:
-    """Make single each aromatic bond on no cycle of aromatic bonds.
-
-    Aromaticity belongs to a ring; elsewhere the order only marks delocalization
-    (PDBbind 3GE7: an SDF's aromatic N-C in a ring of single bonds).
-    """
+    """Demote aromatic bonds that do not belong to any cycle of aromatic bonds."""
     graph = networkx.Graph(
         (b.GetBeginAtomIdx(), b.GetEndAtomIdx())
         for b in mol.GetBonds()
@@ -76,31 +73,15 @@ def _normalize_non_ring_aromatic_bonds(mol: Chem.Mol) -> None:
 def _apply_atom_array_annotations(
     mol: Chem.Mol, atom_array: struc.AtomArray, arr_indices: list[int]
 ) -> None:
-    """Apply source CIF/mol2 annotations onto ``mol`` at ``arr_indices``.
-
-    Each ``arr_indices[i]`` is the AtomArray index for RDKit atom index ``i``.
-    After ``RemoveHs``, ``arr_indices`` lists only heavy-atom source indices;
-    when explicit hydrogens are kept, it is ``range(n_atoms)``.
-    """
+    """Apply source CIF/mol2 subtype and aromatic annotations onto ``mol``."""
     if mol.GetNumAtoms() != len(arr_indices):
         return
-
-    if hasattr(atom_array, "tmol_source_subtype"):
-        subtypes = atom_array.tmol_source_subtype
-        for mol_idx, arr_idx in enumerate(arr_indices):
-            if arr_idx >= len(subtypes):
-                continue
-            sub = str(subtypes[arr_idx])
-            if sub and sub != "?":
-                mol.GetAtomWithIdx(mol_idx).SetProp(_SOURCE_SUBTYPE_PROP, sub)
-
+    _apply_source_subtypes(mol, atom_array, arr_indices)
     if not hasattr(atom_array, "tmol_aromatic"):
         return
     flags = atom_array.tmol_aromatic
     for mol_idx, arr_idx in enumerate(arr_indices):
         a = mol.GetAtomWithIdx(mol_idx)
-        # PoseBusters 6TW5: a flag adds aromaticity; an aromatic bond order is not
-        # overruled by a default False (6T88's FAD joined to an SDF ligand)
         aromatic_bond = any(
             b.GetBondType() == Chem.BondType.AROMATIC for b in a.GetBonds()
         )
@@ -115,27 +96,19 @@ def _apply_atom_array_annotations(
 
 
 def _source_subtype(atom: Chem.Atom) -> str:
-    """Return the source mol2 atom-type subtype tag (e.g. ``ar``, ``2``,
-    ``cat``, ``pl3``, ``3``) when known, else ``""``."""
-    if atom.HasProp(_SOURCE_SUBTYPE_PROP):
-        return atom.GetProp(_SOURCE_SUBTYPE_PROP)
-    return ""
+    """Return the source mol2 atom-type subtype tag when present, else ``""``."""
+    return (
+        atom.GetProp(_SOURCE_SUBTYPE_PROP) if atom.HasProp(_SOURCE_SUBTYPE_PROP) else ""
+    )
 
 
 def _source_carried_kekule(mol: Chem.Mol) -> bool:
-    """True iff the source molecule was constructed with Kekulé bond orders.
-
-    Set when the input AtomArray carried
-    explicit ``SINGLE`` / ``DOUBLE`` (or biotite's ``AROMATIC_SINGLE`` /
-    ``AROMATIC_DOUBLE``) ring bonds — typical for mol2 files written
-    with ``C.2`` (sp2). SMILES inputs come through with only
-    ``AROMATIC`` bonds and leave this flag unset.
-    """
+    """Return whether ``mol`` was built from explicit Kekulé ring bond orders."""
     return mol.HasProp(_SOURCE_KEKULE_PROP) and mol.GetProp(_SOURCE_KEKULE_PROP) == "1"
 
 
 def _source_has_aromatic_annotations(mol: Chem.Mol) -> bool:
-    """True iff aromatic atom flags were provided by the source input."""
+    """Return whether aromatic atom flags were provided by the source input."""
     return (
         mol.HasProp(_SOURCE_AROMATIC_PROP) and mol.GetProp(_SOURCE_AROMATIC_PROP) == "1"
     )
