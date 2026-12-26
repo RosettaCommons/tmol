@@ -497,15 +497,7 @@ auto NativeKinForestFromStencil<DeviceDispatch, D, Int, Pack, Context>::
         TView<Int, 1, D> block_type_n_conn,                     // T
         TView<Int, 2, D> block_type_conn_atom                   // T x C
         ) -> std::tuple<Pack<Int, 1, D>, Pack<Int, 1, D>> {
-  int const n_poses = pose_stack_block_type.size(0);
-  int const max_n_blocks = pose_stack_block_type.size(1);
-  int const max_n_atoms_per_block = block_type_parents.size(2);
   int const n_kfo_atoms = kfo_2_orig_mapping.size(0);
-
-  auto block_n_atoms_tp = Pack<Int, 2, D>::zeros({n_poses, max_n_blocks});
-  auto block_kfo_offset_tp = Pack<Int, 2, D>::zeros({n_poses, max_n_blocks});
-  auto block_n_atoms = block_n_atoms_tp.view;
-  auto block_kfo_offset = block_kfo_offset_tp.view;
 
   LAUNCH_BOX_32;
 
@@ -605,71 +597,29 @@ auto NativeKinForestFromStencil<DeviceDispatch, D, Int, Pack, Context>::
   auto child_list_span_t = Pack<Int, 1, D>::zeros({n_kfo_atoms + 1});
   auto n_children_t = Pack<Int, 1, D>::zeros(
       {n_kfo_atoms + 1});  // leave one extra space for scan
-  auto n_jump_children_t = Pack<Int, 1, D>::zeros({n_kfo_atoms + 1});
-  auto n_non_jump_children_t = Pack<Int, 1, D>::zeros({n_kfo_atoms + 1});
-  auto count_n_non_jump_children_t = Pack<Int, 1, D>::zeros({n_kfo_atoms});
-  auto count_jump_children_t = Pack<Int, 1, D>::zeros({n_kfo_atoms});
+  auto inserted_t = Pack<Int, 1, D>::zeros({n_kfo_atoms});
   auto is_atom_jump_t = Pack<bool, 1, D>::zeros({n_kfo_atoms});
 
   auto child_list = child_list_t.view;
   auto child_list_span = child_list_span_t.view;
   auto n_children = n_children_t.view;
-  auto n_jump_children = n_jump_children_t.view;
-  auto n_non_jump_children = n_non_jump_children_t.view;
-  auto count_n_non_jump_children = count_n_non_jump_children_t.view;
-  auto count_jump_children = count_jump_children_t.view;
+  auto inserted = inserted_t.view;
   auto is_atom_jump = is_atom_jump_t.view;
 
   auto count_children_for_parent = ([=] TMOL_DEVICE_FUNC(int i) {
-    // Each atom looks up its parent and atomic-increments its parent's
-    // child count; either recording that it's a jump child or that
-    // it's a non-jump child.
-    // As a knock-on, it also records whether it is a jump atom.
     int const parent = kfo_parent_atoms[i];
-    if (parent == i) {
-      // nothing to be done for the root; also, it doesn't have a valid
-      // entry in the Pose, so, subseqent lookups would fail.
-      return;
-    }
+    if (parent == i) return;
+    accumulate<D, Int>::add(n_children[parent], 1);
     int const pose = kfo_2_orig_mapping[i][0];
     int const block = kfo_2_orig_mapping[i][1];
-    int const atom = kfo_2_orig_mapping[i][2];
-    int const block_type = pose_stack_block_type[pose][block];
-    if (parent == 0) {
-      // This atom's parent is the root and is connected to it by a jump
-      Int one(1);
-      accumulate<D, Int>::add(n_jump_children[parent], one);
-      is_atom_jump[i] = true;
-    } else {
-      int const parent_block = kfo_2_orig_mapping[parent][1];
-      if (parent_block == block) {
-        // Intra-residue connection
-        accumulate<D, Int>::add(n_non_jump_children[parent], 1);
-      } else {
-        // Inter-residue connection, but, is it a jump connetion?
-        int const n_conn = block_type_n_conn[block_type];
-        int const conn_to_parent =
-            pose_stack_block_in_and_first_out[pose][block][0];
-        if (conn_to_parent >= n_conn) {
-          // Jump connection
-          accumulate<D, Int>::add(n_jump_children[parent], 1);
-          is_atom_jump[i] = true;
-        } else {
-          // Non-jump connection
-          accumulate<D, Int>::add(n_non_jump_children[parent], 1);
-        }
-      }
-    }
+    is_atom_jump[i] =
+        parent == 0
+        || (kfo_2_orig_mapping[parent][1] != block
+            && pose_stack_block_in_and_first_out[pose][block][0]
+                   >= block_type_n_conn[pose_stack_block_type[pose][block]]);
   });
   DeviceDispatch<D>::template forall<launch_t>(
       mgr, n_kfo_atoms, count_children_for_parent);
-
-  auto sum_jump_and_non_jump_children = ([=] TMOL_DEVICE_FUNC(int i) {
-    // Now each atom looks at how many jump and non-jump children it has.
-    n_children[i] = n_non_jump_children[i] + n_jump_children[i];
-  });
-  DeviceDispatch<D>::template forall<launch_t>(
-      mgr, n_kfo_atoms, sum_jump_and_non_jump_children);
 
   // Now get the beginning and end indices for the child-list ranges.
   DeviceDispatch<D>::template scan<tmol::portable::scan_type::exclusive>(
@@ -686,19 +636,8 @@ auto NativeKinForestFromStencil<DeviceDispatch, D, Int, Pack, Context>::
       // nothing to be done for the root
       return;
     }
-    bool is_jump = is_atom_jump[i];
-    if (is_jump) {
-      int const jump_offset =
-          accumulate<D, Int>::add(count_jump_children[parent], 1);
-      int const jump_start = child_list_span[parent];
-      child_list[jump_start + jump_offset] = i;
-    } else {
-      int const non_jump_offset =
-          accumulate<D, Int>::add(count_n_non_jump_children[parent], 1);
-      int const non_jump_start =
-          child_list_span[parent] + n_jump_children[parent];
-      child_list[non_jump_start + non_jump_offset] = i;
-    }
+    int const offset = accumulate<D, Int>::add(inserted[parent], 1);
+    child_list[child_list_span[parent] + offset] = i;
   });
   DeviceDispatch<D>::template forall<launch_t>(
       mgr, n_kfo_atoms, fill_child_list);
@@ -2049,14 +1988,12 @@ auto NativeKinForestFromStencil<DeviceDispatch, D, Int, Pack, Context>::
           n_gens_total * n_poses * max_n_edges_per_ff,
           tmol::portable::plus_t<Int>());
   // second scan for backward pass
-  int n_blocks_building_edges_total2 =
-      DeviceDispatch<D>::template scan_and_return_total<
-          tmol::portable::scan_type::exclusive>(
-          mgr,
-          n_blocks_that_build_tsedge_for_gen_bw.data(),
-          block_offset_for_tsedge_for_gen_bw.data(),
-          n_gens_total * n_poses * max_n_edges_per_ff,
-          tmol::portable::plus_t<Int>());
+  DeviceDispatch<D>::template scan<tmol::portable::scan_type::exclusive>(
+      mgr,
+      n_blocks_that_build_tsedge_for_gen_bw.data(),
+      block_offset_for_tsedge_for_gen_bw.data(),
+      n_gens_total * n_poses * max_n_edges_per_ff,
+      tmol::portable::plus_t<Int>());
 
   auto is_scan_path_seg_root_of_scan_path_t = Pack<Int, 1, D>::full(
       {n_blocks_building_edges_total * max_n_scan_path_segs_per_gen}, 0);
@@ -2343,8 +2280,7 @@ auto NativeKinForestFromStencil<DeviceDispatch, D, Int, Pack, Context>::
       nodes_offset_for_scan_path_seg_for_gen.data(),
       n_blocks_building_edges_total * max_n_scan_path_segs_per_gen,
       tmol::portable::plus_t<Int>());
-  int n_nodes_total2 = DeviceDispatch<D>::template scan_and_return_total<
-      tmol::portable::scan_type::exclusive>(
+  DeviceDispatch<D>::template scan<tmol::portable::scan_type::exclusive>(
       mgr,
       n_atoms_for_scan_path_seg_for_gen_bw.data(),
       nodes_offset_for_scan_path_seg_for_gen_bw.data(),
@@ -2358,14 +2294,12 @@ auto NativeKinForestFromStencil<DeviceDispatch, D, Int, Pack, Context>::
           root_scan_path_offset.data(),
           n_blocks_building_edges_total * max_n_scan_path_segs_per_gen,
           tmol::portable::plus_t<Int>());
-  int n_scan_path_roots_total2 =
-      DeviceDispatch<D>::template scan_and_return_total<
-          tmol::portable::scan_type::exclusive>(
-          mgr,
-          is_scan_path_seg_root_of_scan_path_bw.data(),
-          root_scan_path_offset_bw.data(),
-          n_blocks_building_edges_total * max_n_scan_path_segs_per_gen,
-          tmol::portable::plus_t<Int>());
+  DeviceDispatch<D>::template scan<tmol::portable::scan_type::exclusive>(
+      mgr,
+      is_scan_path_seg_root_of_scan_path_bw.data(),
+      root_scan_path_offset_bw.data(),
+      n_blocks_building_edges_total * max_n_scan_path_segs_per_gen,
+      tmol::portable::plus_t<Int>());
 
   DeviceDispatch<D>::template scan<tmol::portable::scan_type::exclusive>(
       mgr,

@@ -604,8 +604,10 @@ def _build_unbalanced_branched_kinforest(
         # >2048 atoms: exercises k_*_scan_cta (gen 0) and k_*_scan_hybrid (gen 1,
         # avg_len ~11.9 <= 12) with short, medium, and multi-tile long (>512) paths.
         (650, (240, 7), (6, 70), (1, 600)),
-        # <=2048 atoms: exercises k_*_fused_cta with all three path tiers.
+        # Intermediate forest: dispatch across CTAs with mixed path lengths.
         (300, (90, 8), (4, 64), (1, 260)),
+        # <=512 atoms: one fused CTA with thread, warp, and CTA paths.
+        (150, (10, 5), (1, 64), (1, 144)),
     ],
 )
 def test_cuda_unbalanced_branched_kinforest_and_graph_capture(
