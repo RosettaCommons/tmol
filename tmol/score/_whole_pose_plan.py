@@ -170,13 +170,10 @@ def _constraint_payload(module, device):
     cs, plan = module.term_parameters[:2]
     if cs is None or cs.n_constraints == 0:
         return (
-            (
-                torch.empty((0,), dtype=torch.int32, device=device),
-                torch.empty((0,), dtype=torch.int32, device=device),
-                torch.empty((0, 4), dtype=torch.int32, device=device),
-                torch.empty((0, 0), dtype=torch.float32, device=device),
-            ),
-            False,
+            torch.empty((0,), dtype=torch.int32, device=device),
+            torch.empty((0,), dtype=torch.int32, device=device),
+            torch.empty((0, 4), dtype=torch.int32, device=device),
+            torch.empty((0, 0), dtype=torch.float32, device=device),
         )
     if plan is None:
         return None
@@ -186,7 +183,6 @@ def _constraint_payload(module, device):
     n = int(cs.n_constraints)
     opcodes = torch.empty((n,), dtype=torch.int32, device=device)
     bounded_rows = []
-    has_circular_harmonic = False
     for fn, rows in plan.groups:
         op = _stock_constraint_opcode(fn)
         min_params = getattr(fn, "_tmol_constraint_parameters", 0)
@@ -198,8 +194,6 @@ def _constraint_payload(module, device):
             bounded_rows.append(rows)
         else:
             opcodes[rows] = op
-            if op == 4 and len(rows) > 0:
-                has_circular_harmonic = True
     params_dev = params.to(device=device).contiguous()
     if bounded_rows:
         if params_dev.shape[1] < 6:
@@ -216,7 +210,7 @@ def _constraint_payload(module, device):
         cs.constraint_atoms[:, 0, 0].to(dtype=torch.int32, device=device).contiguous()
     )
     atoms = plan.atoms.to(dtype=torch.int32, device=device).contiguous()
-    return (opcodes, poses, atoms, params_dev), has_circular_harmonic
+    return opcodes, poses, atoms, params_dev
 
 
 _unpack_dual = torch.autograd.forward_ad.unpack_dual
@@ -319,11 +313,7 @@ class _HigherOrderWholePosePlanFunction(torch.autograd.Function):
     @staticmethod
     def backward(ctx, grad_output, _grad_unused):
         coords, grad, saved_weights = ctx.saved_tensors[:3]
-        if (
-            not torch.is_grad_enabled()
-            or not ctx.plan._has_constraints
-            or ctx.plan._has_circular_harmonic
-        ):
+        if not torch.is_grad_enabled() or not ctx.plan._has_constraints:
             if not ctx.plan._has_constraints and not ctx.plan._mixed_higher_order:
                 return torch.zeros_like(coords), None, None, None
             return grad * grad_output.reshape(-1, 1, 1), None, None, None
@@ -353,7 +343,7 @@ class _HigherOrderWholePosePlanFunction(torch.autograd.Function):
         t_coords = None
         if grad_coords is not None:
             t_native = (grad * grad_coords).sum(dim=(1, 2))
-            if ctx.plan._has_constraints and not ctx.plan._has_circular_harmonic:
+            if ctx.plan._has_constraints:
                 gc_detached = grad_coords.detach()
                 if _is_functorch_wrapped_tensor(coords):
                     _, jvp_c = torch.func.jvp(
@@ -403,6 +393,7 @@ class WholePosePlan:
         head_f32,
         tail_f32,
         extra_terms,
+        coordinate_shape,
         device,
         tail_f64_overrides=(),
         higher_order_terms=None,
@@ -411,7 +402,6 @@ class WholePosePlan:
         ref_per_pose=None,
         ref_weight_slot=None,
         has_constraints=False,
-        has_circular_harmonic=False,
     ):
         self._plan_op, self._term_mask, self._base_flags, self._shared_reach = (
             plan_op,
@@ -424,6 +414,7 @@ class WholePosePlan:
         self._tail_f64_overrides = tuple(tail_f64_overrides)
         self._head_f64: tuple[torch.Tensor, ...] | None = None
         self._tail_f64: tuple[torch.Tensor, ...] | None = None
+        self._coordinate_shape = coordinate_shape
         self._extra_terms, self._device = extra_terms, device
         self._higher_order_terms = higher_order_terms
         self._mixed_higher_order = mixed_higher_order
@@ -431,7 +422,6 @@ class WholePosePlan:
         self._ref_per_pose = ref_per_pose
         self._ref_weight_slot = ref_weight_slot
         self._has_constraints = has_constraints
-        self._has_circular_harmonic = has_circular_harmonic
         self.precise_gradient = False
         self._reset_caches()
 
@@ -480,6 +470,7 @@ class WholePosePlan:
         yield self._plan_weights(weights, dtype)
         yield from self._head_f32
         yield from self._tail_f32
+        yield from (tensor for _, tensor in self._tail_f64_overrides)
         if dtype == torch.float64:
             head, tail = self._tensors_for_dtype(dtype)
             yield from head
@@ -495,6 +486,10 @@ class WholePosePlan:
                 raise ValueError(
                     f"WholePosePlan {label} on {t.device}; expected {self._device}"
                 )
+        if coords.shape != self._coordinate_shape:
+            raise ValueError(
+                f"WholePosePlan coordinate shape {tuple(coords.shape)}; expected {self._coordinate_shape}"
+            )
         if coords.dtype not in (torch.float32, torch.float64):
             raise TypeError(
                 f"WholePosePlan requires float32 or float64 coordinates; got {coords.dtype}"
@@ -734,7 +729,6 @@ class WholePosePlan:
         pre_payloads = {}
         f64_overrides_by_f32: list[tuple[torch.Tensor, torch.Tensor]] = []
         has_constraints = False
-        has_circular_harmonic = False
         if by_key:
             anchor_device = next(iter(by_key.values()))[0].common_parameters[3].device
             if "na_torsion" in by_key:
@@ -754,9 +748,8 @@ class WholePosePlan:
                     del by_key["constraint"]
                     extra_terms.append((m, r, r + m.n_score_types))
                 else:
-                    cst_arrays, has_circular_harmonic = built
-                    pre_payloads[PLAN_CONSTRAINT] = cst_arrays
-                    has_constraints = cst_arrays[1].numel() > 0
+                    pre_payloads[PLAN_CONSTRAINT] = built
+                    has_constraints = built[0].numel() > 0
 
         term_mask, shared_reach, n_plan = compute_plan_mask_and_reach(
             by_key, lambda k: by_key[k][0].block_neighbor_cutoff
@@ -766,7 +759,7 @@ class WholePosePlan:
 
         anchor = next(iter(by_key.values()))[0]
         cp = anchor.common_parameters
-        offsets, _, first, types, block, pose = cp[:6]
+        offsets, pose_for_atom, first, types, block, pose = cp[:6]
         device = types.device
         conn_src = next(
             (
@@ -869,6 +862,7 @@ class WholePosePlan:
             head_f32=head,
             tail_f32=tail,
             extra_terms=tuple(extra_terms),
+            coordinate_shape=(poses, pose_for_atom.numel() // max(1, poses), 3),
             device=device,
             tail_f64_overrides=tail_f64_overrides,
             higher_order_terms=higher_order_terms,
@@ -877,7 +871,6 @@ class WholePosePlan:
             ref_per_pose=ref_per_pose,
             ref_weight_slot=ref_weight_slot,
             has_constraints=has_constraints,
-            has_circular_harmonic=has_circular_harmonic,
         )
 
     def _tensors_for_dtype(self, dtype: torch.dtype):
@@ -927,7 +920,6 @@ class WholePosePlan:
         if (
             self._higher_order_terms is not None
             and not self._mixed_higher_order
-            and not self._has_circular_harmonic
             and (is_dual or is_functorch)
         ):
             total = self._eval_higher_order_terms(

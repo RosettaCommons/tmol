@@ -633,6 +633,7 @@ def test_value_and_grad_inference_and_graph_buffers(torch_device):
         head_f32=(),
         tail_f32=(),
         extra_terms=(),
+        coordinate_shape=(2, 1, 3),
         device=torch_device,
     )
     coords = torch.ones(2, 1, 3, device=torch_device, requires_grad=True)

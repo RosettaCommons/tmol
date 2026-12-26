@@ -336,6 +336,13 @@ def test_whole_pose_plan_na_only_energy_tensor_plan(default_database, torch_devi
     assert plan._term_mask == PLAN_NA_TORSION
     assert plan._extra_terms == ()
 
+    retained = {
+        t.untyped_storage()
+        for t in plan._binding_tensors(bound.scorer.weights, torch.float32)
+    }
+    assert plan._tail_f64_overrides
+    assert all(t.untyped_storage() in retained for _, t in plan._tail_f64_overrides)
+
     c = pose.coords.detach().clone().requires_grad_(True)
     e_plan = bound.scorer(c)
     (g_plan,) = torch.autograd.grad(e_plan.sum(), c)
@@ -709,7 +716,13 @@ def test_whole_pose_plan_circularharmonic_functorch_and_forward_ad(
     plan = _get_plan(sc, x)
     assert plan is not None
     assert plan._term_mask == PLAN_CONSTRAINT
-    assert plan._has_circular_harmonic is True
+    assert plan._tail_f32[-4].tolist() == [4]
+
+    batch = torch.stack((x, x + 0.02 * x.sin()))
+    expected_batch = torch.stack([sc(c) for c in batch])
+    torch.testing.assert_close(torch.vmap(sc)(batch), expected_batch)
+    with torch.inference_mode():
+        torch.testing.assert_close(torch.vmap(sc)(batch.clone()), expected_batch)
 
     off4 = int(pose.block_coord_offset[0, 4])
     tangent = torch.zeros_like(x)
@@ -857,3 +870,43 @@ def test_whole_pose_plan_weight_only_forward_ad(default_database, torch_device):
         sc_d.weights = w_d
         torch.testing.assert_close(p_d, e_d_ref, rtol=1e-5, atol=1e-4)
         torch.testing.assert_close(t_d, e_d_ref, rtol=1e-5, atol=1e-4)
+
+
+def test_constraint_plan_rejects_changed_coordinate_layout(
+    default_database, torch_device
+):
+    pose = _harmonic_ubq(torch_device)
+    score = tmol.ScoreFunction(param_db=default_database, device=torch_device)
+    score.set_weight(ScoreType.constraint, 1.0)
+    scorer = score.render_whole_pose_scoring_module(pose)
+    # An extra atom is safe to allocate but no longer matches the prepared stride.
+    larger = torch.cat((pose.coords, pose.coords[:, :1]), dim=1)
+    with pytest.raises(ValueError, match="coordinate.*shape"):
+        scorer(larger)
+
+
+def test_mixed_circular_constraint_hvp_matches_eager(default_database, torch_device):
+    pose = _constrained_ubq(torch_device)
+    score = tmol.ScoreFunction(param_db=default_database, device=torch_device)
+    score.set_weight(ScoreType.constraint, 1.0)
+    scorer = score.render_whole_pose_scoring_module(pose)
+    x = pose.coords.double().requires_grad_()
+    direction = torch.sin(
+        torch.arange(x.numel(), device=x.device, dtype=x.dtype)
+    ).reshape_as(x)
+    assert 4 in _get_plan(scorer, x)._tail_f32[-4].tolist()
+
+    def hvp():
+        (g,) = torch.autograd.grad(scorer(x).sum(), x, create_graph=True)
+        return torch.autograd.grad(g, x, direction)[0]
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(scorer, "_whole_pose_plan", None)
+        patch.setattr(scorer, "_whole_pose_plan_checked", True)
+        reference = hvp()
+    assert reference.norm() > 0
+    torch.testing.assert_close(hvp(), reference, rtol=1e-12, atol=1e-11)
+    grad_jvp = torch.func.grad(
+        lambda y: torch.func.jvp(scorer, (y,), (direction,))[1].sum()
+    )
+    torch.testing.assert_close(grad_jvp(x), reference, rtol=1e-12, atol=1e-11)
