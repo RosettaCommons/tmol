@@ -480,3 +480,57 @@ def test_movemap_import_does_not_require_compiled_kinematics():
         check=False,
     )
     assert proc.returncode == 0, proc.stderr
+
+
+def test_fold_forest_and_kin_module_inference_mode_and_save(
+    ubq_pdb, fresh_default_restype_set, torch_device
+):
+    """FoldForest works under torch.inference_mode() and PoseStackKinematicsModule is saveable."""
+    import io
+    import torch
+
+    from tmol import FoldForest, PackedBlockTypes, PoseStack
+    from tmol.kinematics import PoseStackKinematicsModule
+    from tmol.tests.pose import internal_ubiquitin
+
+    with torch.inference_mode():
+        ala = next(
+            bt for bt in fresh_default_restype_set.residue_types if bt.name == "ALA"
+        )
+        pbt = PackedBlockTypes.from_restype_list(
+            fresh_default_restype_set.chem_db,
+            fresh_default_restype_set,
+            [ala],
+            device=torch_device,
+        )
+        pose_inf = PoseStack._from_layout(
+            packed_block_types=pbt,
+            coords=torch.zeros(
+                (1, ala.n_atoms, 3), dtype=torch.float32, device=torch_device
+            ),
+            block_coord_offset=torch.tensor(
+                [[0]], dtype=torch.int32, device=torch_device
+            ),
+            inter_residue_connections=torch.full(
+                (1, 1, pbt.max_n_conn, 2), -1, dtype=torch.int32, device=torch_device
+            ),
+            inter_block_bondsep=torch.zeros(
+                (1, 1, 1, pbt.max_n_conn, pbt.max_n_conn),
+                dtype=torch.int32,
+                device=torch_device,
+            ),
+            block_type_ind=torch.tensor([[0]], dtype=torch.int32, device=torch_device),
+            chain_id=torch.tensor([[0]], dtype=torch.int32, device=torch_device),
+            pdb_info=None,
+            constraint_set=None,
+            device=torch_device,
+        )
+        ff_inf = FoldForest.reasonable_fold_forest(pose_inf)
+        assert ff_inf.edges.shape[0] == 1
+
+    pose = internal_ubiquitin(ubq_pdb, torch_device, 5)
+    ff = FoldForest.reasonable_fold_forest(pose)
+    kin_mod = PoseStackKinematicsModule(pose, ff)
+    buf = io.BytesIO()
+    torch.save(kin_mod, buf)
+    assert buf.tell() > 0

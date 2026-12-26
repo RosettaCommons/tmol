@@ -478,7 +478,9 @@ class FoldForest:
                 pbt.kinematic_conn,
             )
             can_cache = all(
-                hasattr(t, "_version") and not t.is_inference() for t in tensors
+                not (callable(getattr(t, "is_inference", None)) and t.is_inference())
+                and hasattr(t, "_version")
+                for t in tensors
             )
             cached = getattr(pbt, "_fold_forest_connections_torch", None)
             if (

@@ -616,9 +616,6 @@ class PoseStackKinematicsModule(torch.nn.Module):
             else numpy.ascontiguousarray(edges, dtype=numpy.int32)
         )
         kmd, kinforest = _get_or_build_kin_module_data(pose_stack, ff_edges_cpu)
-        from tmol.kinematics.compiled._compiled_ops import _forward_kin_op
-
-        self._forward_kin_op = _forward_kin_op
         self.kmd = kmd
         self.kinforest = kinforest
         self.nodes_f = kmd.scan_data_fw.nodes
@@ -629,7 +626,9 @@ class PoseStackKinematicsModule(torch.nn.Module):
         self.gens_b = kmd.scan_data_bw.gens
 
     def forward(self, dofs: torch.Tensor) -> torch.Tensor:
-        return self._forward_kin_op(
+        from tmol.kinematics.compiled._compiled_ops import _forward_kin_op
+
+        return _forward_kin_op(
             dofs,
             self.nodes_f,
             self.scans_f,
