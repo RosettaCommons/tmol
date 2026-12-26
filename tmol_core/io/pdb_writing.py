@@ -17,7 +17,7 @@ ATOM_RECORD_DTYPE = np.dtype(
         ("resi", int),
         ("atomi", int),
         ("model", str, 64),
-        ("chain", str, 1),
+        ("chain", str, 4),
         ("resn", str, 3),
         ("atomn", str, 4),
         ("x", float),
@@ -31,6 +31,22 @@ ATOM_RECORD_DTYPE = np.dtype(
 )
 
 
+def _atom_record_dtype(chain_width: int = 4) -> np.dtype:
+    width = max(4, int(chain_width))
+    if width == 4:
+        return ATOM_RECORD_DTYPE
+    return np.dtype(
+        [
+            (
+                ("chain", str, width)
+                if name == "chain"
+                else (name, ATOM_RECORD_DTYPE.fields[name][0])
+            )
+            for name in ATOM_RECORD_DTYPE.names
+        ]
+    )
+
+
 def format_atom_name(name: str) -> str:
     name = name.strip()
     if not name:
@@ -42,7 +58,7 @@ def default_chain_labels(max_n_chains: int) -> np.ndarray:
     assert max_n_chains <= 26 * 27
     return np.array(
         [
-            chr(i + 65) if i < 26 else chr(i // 26 + 65) + chr(i % 26 + 65)
+            chr(i + 65) if i < 26 else chr(i // 26 + 64) + chr(i % 26 + 65)
             for i in range(max_n_chains)
         ],
         dtype=object,
@@ -55,6 +71,46 @@ def _lookup_2d(table, p: int, r: int):
         if table is None or p >= len(table) or r >= len(table[p])
         else (table[p][r] or None)
     )
+
+
+def _apply_split_block_mapping_to_records(
+    res: np.ndarray,
+    rec_p: np.ndarray,
+    rec_b: np.ndarray,
+    active_block_types,
+    split_block_mapping,
+) -> None:
+    entries_by_pose: Dict[int, list] = {}
+    for e in split_block_mapping.entries:
+        entries_by_pose.setdefault(int(e.pose_ind), []).append(e)
+    for pose_i, pose_entries in entries_by_pose.items():
+        pose_mask = rec_p == pose_i
+        if not pose_mask.any():
+            continue
+        orig_pose_chains = res["chain"][pose_mask].copy()
+        for e in pose_entries:
+            mask = pose_mask & (rec_b == e.block_ind)
+            res["resn"][mask] = active_block_types[e.orig_block_type_ind].name
+            res["resi"][mask] = e.orig_residue_label
+            res["chain"][mask] = e.orig_chain_label
+            res["insert"][mask] = e.orig_ins_code
+        new_pose_chains = res["chain"][pose_mask]
+        changed = new_pose_chains != orig_pose_chains
+        if not changed.any():
+            continue
+        pose_chainis = res["chaini"][pose_mask].copy()
+        untouched = ~changed
+        chain_to_id: Dict[str, int] = {}
+        for ch, cid in zip(new_pose_chains[untouched], pose_chainis[untouched]):
+            chain_to_id.setdefault(str(ch), int(cid))
+        next_cid = int(pose_chainis[untouched].max()) + 1 if untouched.any() else 0
+        for idx in np.flatnonzero(changed):
+            ch = str(new_pose_chains[idx])
+            if ch not in chain_to_id:
+                chain_to_id[ch] = next_cid
+                next_cid += 1
+            pose_chainis[idx] = chain_to_id[ch]
+        res["chaini"][pose_mask] = pose_chainis
 
 
 def structured_atom_records(
@@ -108,11 +164,40 @@ def structured_atom_records(
     c_atom = chain_ind[p_atom, b_atom]
     max_chains = int(chain_ind.max()) + 1 if chain_ind.size else 1
 
-    res = np.empty(n_total, dtype=ATOM_RECORD_DTYPE)
+    if chain_labels is None:
+        default_chains = default_chain_labels(max_chains)
+        atom_chains = default_chains[c_atom]
+        chain_width = max((len(str(c)) for c in default_chains), default=4)
+    else:
+        atom_chains = chain_labels[p_atom, b_atom]
+        chain_width = max(
+            (len(str(c)) for c in chain_labels[real_p, real_b]), default=4
+        )
+    if (
+        merge_fragments
+        and split_block_mapping is not None
+        and split_block_mapping.entries
+    ):
+        chain_width = max(
+            chain_width,
+            *(len(str(e.orig_chain_label)) for e in split_block_mapping.entries),
+        )
+
+    res = np.empty(n_total, dtype=_atom_record_dtype(chain_width))
     res["record_name"] = "ATOM  "
     res["modeli"], res["chaini"] = p_atom, c_atom
     if residue_labels is not None:
-        res["resi"] = residue_labels[p_atom, b_atom]
+        res_labels_arr = np.asarray(residue_labels)
+        if res_labels_arr.dtype.kind not in ("i", "u"):
+            raise TypeError(
+                f"residue_labels must have an integer dtype, got {res_labels_arr.dtype}"
+            )
+        selected_resi = res_labels_arr[p_atom, b_atom]
+        if selected_resi.size and res_labels_arr.dtype.kind == "u":
+            hi = int(selected_resi.max())
+            if hi > np.iinfo(np.int64).max:
+                raise OverflowError(f"residue_labels value {hi} exceeds int64 range")
+        res["resi"] = selected_resi
     else:
         n_bpc = np.zeros((n_poses, max_chains), dtype=np.int64)
         np.add.at(n_bpc, (real_p, chain_ind[real_p, real_b]), 1)
@@ -121,11 +206,7 @@ def structured_atom_records(
         res["resi"] = b_atom - b_off[p_atom, c_atom] + 1
     res["atomi"] = np.arange(n_total, dtype=int) + 1 - pose_offsets[p_atom]
     res["model"] = p_atom + 1
-    res["chain"] = (
-        default_chain_labels(max_chains)[c_atom]
-        if chain_labels is None
-        else chain_labels[p_atom, b_atom]
-    )
+    res["chain"] = atom_chains
 
     n_types = len(active_block_types)
     bt_names = np.array([bt.name3 for bt in active_block_types])
@@ -149,65 +230,67 @@ def structured_atom_records(
     res["occupancy"], res["b"] = occ[atom_real], bfac[atom_real]
 
     keep = ~bt_virtual[bt_atom, local_atom]
+    rec_p, rec_b = p_atom, b_atom
     if not keep.all():
         res = res[keep]
-        kp = p_atom[keep]
-        res["atomi"] = np.arange(len(res)) - np.searchsorted(kp, kp) + 1
+        rec_p = p_atom[keep]
+        rec_b = b_atom[keep]
+        res["atomi"] = np.arange(len(res)) - np.searchsorted(rec_p, rec_p) + 1
 
     if (
         merge_fragments
         and split_block_mapping is not None
         and split_block_mapping.entries
     ):
-        for e in split_block_mapping.entries:
-            mask = (res["modeli"] == e.pose_ind) & (
-                res["resi"] == int(residue_labels[e.pose_ind, e.block_ind])
-            )
-            res["resn"][mask] = active_block_types[e.orig_block_type_ind].name
-            res["resi"][mask] = e.orig_residue_label
-            res["chain"][mask] = e.orig_chain_label
-            res["insert"][mask] = e.orig_ins_code
+        _apply_split_block_mapping_to_records(
+            res, rec_p, rec_b, active_block_types, split_block_mapping
+        )
     return res
 
 
-def _restore_fragment_dict_identities(records, block_names, pose, pose_index):
+def _restore_fragment_dict_identities(records, block_inds, pose, pose_index):
     mapping = pose.split_block_mapping
     if mapping is None or not mapping.entries:
         return
-    import biotite.structure as struc
-    from tmol_core.ligand.fragment_imposition import recombine_fragmented_ligands
-
-    s = struc.AtomArray(len(records))
-    s.res_name = np.asarray(block_names)
-    for field, key in (
-        ("res_id", "resi"),
-        ("chain_id", "chain"),
-        ("ins_code", "insert"),
-    ):
-        setattr(s, field, np.asarray([r[key] for r in records]))
-    restored = recombine_fragmented_ligands(
-        s,
-        mapping.split(pose_index),
-        np.asarray(pose.pdb_info.residue_labels)[pose_index : pose_index + 1],
-        np.asarray(pose.block_type_ind)[pose_index : pose_index + 1],
-        pose.packed_block_types.active_block_types,
-    )
-    changed = (
-        (restored.res_name != s.res_name)
-        | (restored.res_id != s.res_id)
-        | (restored.chain_id != s.chain_id)
-        | (restored.ins_code != s.ins_code)
-    )
-    for i in np.flatnonzero(changed):
-        records[i].update(
-            resn=str(restored.res_name[i])[:3],
-            resi=int(restored.res_id[i]),
-            chain=str(restored.chain_id[i]),
-            insert=str(restored.ins_code[i]),
+    by_block = {e.block_ind: e for e in mapping.entries if e.pose_ind == pose_index}
+    if not by_block:
+        return
+    active_block_types = pose.packed_block_types.active_block_types
+    changed_indices = []
+    for i, (rec, block_ind) in enumerate(zip(records, block_inds)):
+        entry = by_block.get(block_ind)
+        if entry is None:
+            continue
+        old_chain = str(rec["chain"])
+        new_chain = str(entry.orig_chain_label)
+        orig_name = str(active_block_types[entry.orig_block_type_ind].name)
+        rec.update(
+            resn=orig_name[:3],
+            resi=int(entry.orig_residue_label),
+            chain=new_chain,
+            insert=str(entry.orig_ins_code),
         )
-    chains: Dict[str, int] = {}
-    for r in records:
-        r["chaini"] = chains.setdefault(r["chain"], len(chains))
+        if new_chain != old_chain:
+            changed_indices.append(i)
+    if not changed_indices:
+        return
+    changed_set = set(changed_indices)
+    chain_to_id: Dict[str, int] = {}
+    max_untouched = -1
+    for i, r in enumerate(records):
+        if i in changed_set:
+            continue
+        cid = int(r["chaini"])
+        chain_to_id.setdefault(str(r["chain"]), cid)
+        if cid > max_untouched:
+            max_untouched = cid
+    next_cid = max_untouched + 1
+    for i in changed_indices:
+        ch = str(records[i]["chain"])
+        if ch not in chain_to_id:
+            chain_to_id[ch] = next_cid
+            next_cid += 1
+        records[i]["chaini"] = chain_to_id[ch]
 
 
 def dict_atom_records(
@@ -229,6 +312,10 @@ def dict_atom_records(
     if res_num is None:
         res_num = getattr(info, "res_num", None)
     res_num = None if res_num is None else np.asarray(res_num)
+    if res_num is not None and res_num.dtype.kind in ("f", "c", "b"):
+        raise TypeError(
+            f"residue_labels must have an integer dtype, got {res_num.dtype}"
+        )
     res_name = getattr(info, "res_name", None)
     rec_type = getattr(info, "atom_record_type", None)
     insertion = getattr(info, "residue_insertion_codes", None)
@@ -238,7 +325,7 @@ def dict_atom_records(
     records: List[Dict[str, Any]] = []
     for p in range(bti.shape[0]) if pose_index is None else (int(pose_index),):
         first = len(records)
-        block_names: List[str] = []
+        block_inds: List[int] = []
         chains: Dict[str, int] = {}
         atom_i = res_i = 0
         for r in range(bti.shape[1]):
@@ -272,7 +359,7 @@ def dict_atom_records(
                 atom = bt.atoms[a]
                 if atom.name in bt.properties.virtual:
                     continue
-                block_names.append(bt.name)
+                block_inds.append(r)
                 atom_i += 1
                 flat = start + a
                 x, y, z = coords[p, flat]
@@ -313,7 +400,7 @@ def dict_atom_records(
                 )
         if merge_fragments:
             _restore_fragment_dict_identities(
-                records[first:], block_names, pose_stack, p
+                records[first:], block_inds, pose_stack, p
             )
     return records
 
@@ -323,7 +410,11 @@ def format_atom_line(r: Dict[str, Any]) -> str:
     atomn = format_atom_name(str(r.get("atomn", "")))
     loc = (str(r.get("location", "")) or " ")[:1]
     resn = str(r.get("resn", "UNK"))[:3].rjust(3)
-    chain = (str(r.get("chain", "A")) or "A")[:1]
+    chain = str(r.get("chain", "A")) or "A"
+    if len(chain) > 1:
+        raise ValueError(
+            f"PDB format supports single-character chain IDs only, got {chain!r}"
+        )
     ins = (str(r.get("insert", "")) or " ")[:1]
     elem = str(r.get("element", "")).rjust(2)[:2]
     return (

@@ -55,13 +55,22 @@ def select_diverse_low_energy(
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Select energy-ranked RMS niches, then fill from rejected candidates."""
     n_candidates = energies.shape[0]
+    if npool < 0:
+        raise ValueError("npool must be non-negative")
     if npool > n_candidates:
         raise ValueError("npool cannot exceed the number of candidates")
+    if npool == 0:
+        return (
+            torch.empty(0, dtype=torch.int64, device=energies.device),
+            torch.zeros((), dtype=torch.int64, device=energies.device),
+        )
 
     order = torch.argsort(energies, stable=True)
     if rmsdthreshold == 0 and torch.isfinite(coords).all():
         selected = order[:npool]
-        return selected, energies.new_tensor(selected.numel(), dtype=torch.int64)
+        return selected, torch.full(
+            (), selected.numel(), dtype=torch.int64, device=energies.device
+        )
     flat = coords[order].reshape(n_candidates, -1)
     distance = torch.cdist(flat, flat, compute_mode="donot_use_mm_for_euclid_dist")
     too_close = ~(distance / math.sqrt(coords.shape[1]) >= rmsdthreshold)

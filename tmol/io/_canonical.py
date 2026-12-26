@@ -192,12 +192,17 @@ def _parse_atom_lines(lines):
 
 def _to_atom_lines(atom_records):
     for r in atom_records:
+        chain = str(r["chain"])
+        if len(chain) > 1:
+            raise ValueError(
+                f"PDB format supports single-character chain IDs only, got {chain!r}"
+            )
         yield _atom_record_format.format(
             atomi=r["atomi"],
             atomn=_format_atomn(r["atomn"]),
             location=r["location"],
             resn=r["resn"],
-            chain=r["chain"],
+            chain=chain,
             resi=r["resi"],
             insert=r["insert"],
             x=r["x"],
@@ -340,7 +345,7 @@ def _write_pose_stack_pdb(
 @_validate_args
 def _atom_records_from_pose_stack(
     pose_stack: PoseStack, merge_fragments: bool = True
-) -> NDArray[atom_record_dtype][:]:
+) -> numpy.ndarray:
     return _atom_records_from_coords(
         pose_stack.packed_block_types,
         pose_stack.chain_id64,
@@ -364,14 +369,14 @@ def _atom_records_from_coords(
     block_types64: Tensor[torch.int64][:, :],
     pose_like_coords: Tensor[torch.float32][:, :, 3],
     block_coord_offset: Tensor[torch.int32][:, :],
-    residue_labels: Optional[NDArray[int][:, :]],
-    residue_insertion_codes: Optional[NDArray[object][:, :]],
-    chain_labels: Optional[NDArray[object][:, :]],
+    residue_labels: Optional[numpy.ndarray],
+    residue_insertion_codes: Optional[numpy.ndarray],
+    chain_labels: Optional[numpy.ndarray],
     atom_occupancy: NDArray[numpy.float32][:, :],
     atom_b_factor: NDArray[numpy.float32][:, :],
     split_block_mapping=None,
     merge_fragments: bool = True,
-) -> NDArray[atom_record_dtype][:]:
+) -> numpy.ndarray:
     return structured_atom_records(
         pbt.active_block_types,
         pbt.n_atoms.detach().cpu().numpy(),

@@ -12,6 +12,7 @@ iteration is captured once as a CUDA graph and replayed.
 from __future__ import annotations
 
 from contextlib import nullcontext
+from numbers import Integral
 from typing import Callable
 
 import torch
@@ -21,6 +22,13 @@ from tmol.score.common._cuda_graph import capture_guard
 
 # evaluate(x[pose, trial, dof]) -> (energy[pose, trial], gradient[pose, trial, dof])
 Evaluate = Callable[[torch.Tensor], tuple[torch.Tensor, torch.Tensor]]
+
+
+def _validate_int(name: str, value: object, *, minimum: int) -> int:
+    if isinstance(value, bool) or not isinstance(value, Integral) or value < minimum:
+        kind = "positive" if minimum == 1 else "non-negative"
+        raise ValueError(f"{name} must be a {kind} integer")
+    return int(value)
 
 
 class BatchedLBFGS:
@@ -38,8 +46,9 @@ class BatchedLBFGS:
         c1: float = 1e-4,
         graph: bool = False,
     ) -> None:
-        if n_trials <= 0:
-            raise ValueError("n_trials must be positive")
+        n_trials = _validate_int("n_trials", n_trials, minimum=1)
+        history = _validate_int("history", history, minimum=1)
+        patience = _validate_int("patience", patience, minimum=1)
         self.evaluate = evaluate
         self.n_trials, self.history = n_trials, history
         self.atol, self.patience, self.c1 = atol, patience, c1
@@ -154,6 +163,8 @@ class BatchedLBFGS:
         self, x0: torch.Tensor, max_iter: int, check_every: int = 10
     ) -> torch.Tensor:
         """Run up to ``max_iter`` iterations from ``x0``; returns the final DOFs."""
+        max_iter = _validate_int("max_iter", max_iter, minimum=0)
+        check_every = _validate_int("check_every", check_every, minimum=1)
         device = (
             torch.cuda.device(self.x.device)
             if self._graph is not None

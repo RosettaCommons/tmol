@@ -47,7 +47,7 @@ def _with_metals_rejoined(structure, block_for_atom, origins):
         bonds[inside, 2] = biotite.structure.BondType.SINGLE
         structure.bonds = biotite.structure.BondList(structure.array_length(), bonds)
     if not after:
-        return structure
+        return structure, block_for_atom
     order = []
     for i in range(structure.array_length()):
         if i in after:
@@ -55,8 +55,8 @@ def _with_metals_rejoined(structure, block_for_atom, origins):
         order.append(i)
         order += [m for m, last in after.items() if last == i]
     if isinstance(structure, biotite.structure.AtomArrayStack):
-        return structure[:, order]
-    return structure[order]
+        return structure[:, order], block_for_atom[order]
+    return structure[order], block_for_atom[order]
 
 
 def _build_bt_bond_arrays(bt, chem_db):
@@ -393,6 +393,21 @@ def _biotite_from_canonical_form_impl(cf, co, include_virtual_atoms):
     import biotite.structure as struc
 
     n_poses, n_residues, max_atoms = cf.coords.shape[:3]
+    if n_poses == 0:
+        result = struc.AtomArrayStack(0, 0)
+        for name, values in (
+            ("b_factor", cf.atom_b_factor),
+            ("occupancy", cf.atom_occupancy),
+        ):
+            if values is not None:
+                result.set_annotation(name, numpy.empty(0, dtype=values.dtype))
+        if cf.residue_annotations is not None:
+            for name in cf.residue_annotations.dtype.names:
+                dtype = cf.residue_annotations.dtype.fields[name][0]
+                result.set_annotation(
+                    name, numpy.empty(0, dtype=str if dtype == object else dtype)
+                )
+        return result, numpy.empty(0, dtype=int)
     if n_poses > 1 and not _poses_have_identical_metadata(cf):
         raise ValueError(
             "Cannot convert CanonicalForm with multiple poses to biotite structure: "
@@ -577,6 +592,10 @@ def atom_array_from_host_pose(
 
     cf = canonical_export_form(pose, co, chain_id)
     structure, blocks = _biotite_from_canonical_form_impl(cf, co, include_virtual_atoms)
+    if cf.coords.shape[0] == 0:
+        structure.bonds = biotite.structure.BondList(0)
+        structure.set_annotation("is_polymer", numpy.empty(0, dtype=bool))
+        return structure
     structure.bonds = _bonds_from_pose_stack(pose, structure, blocks)
     if "is_polymer" not in structure.get_annotation_categories():
         polymer = numpy.array(
@@ -589,7 +608,9 @@ def atom_array_from_host_pose(
             "is_polymer", polymer[pose.block_type_ind64[0, blocks]]
         )
     if not include_virtual_atoms and cf.metal_origins is not None:
-        structure = _with_metals_rejoined(structure, blocks, cf.metal_origins[0])
+        structure, blocks = _with_metals_rejoined(
+            structure, blocks, cf.metal_origins[0]
+        )
     if merge_fragments and pose.split_block_mapping is not None:
         structure = recombine_fragmented_ligands(
             structure,
@@ -597,6 +618,7 @@ def atom_array_from_host_pose(
             cf.res_labels,
             pose.block_type_ind64,
             pose.packed_block_types.active_block_types,
+            block_for_atom=blocks,
         )
     return _renumbered_for_cif(structure)
 

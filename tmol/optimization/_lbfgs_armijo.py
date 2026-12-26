@@ -249,20 +249,19 @@ class LBFGS_Armijo(SegmentedLBFGSPolicy, Optimizer):
             fixed_iterations=fixed_iterations,
         )
         super().__init__(params, defaults)
-        validate_settings(self.param_groups[0], value_only_line_search)
+        validate_settings(self.param_groups[0], value_only_line_search, minstep=minstep)
+        if len(self.param_groups) != 1:
+            raise ValueError(
+                "LBFGS doesn't support per-parameter options (parameter groups)"
+            )
         self._params = self.param_groups[0]["params"]
-        self._minstep = minstep
+        self._minstep = float(minstep)
         self.verbose = verbose
         self.value_only_line_search = value_only_line_search
-        self._last_loss_vec = None
-        self._sum_scratch = None
-        self._double_history_scratch = None
-        self._sy_cache = None
-        self._lbfgs_q_buf = None
-        self._lbfgs_small_buf = None
-        self._step_gpu_buf = None
-        self._cuda_fast_bufs = None
-        self._outer_graph_cache = None
+        self.release()
+        self._init_segments(segment_ids, n_segments)
+
+    def _init_segments(self, segment_ids, n_segments) -> None:
         param = self._params[0]
         if segment_ids is None:
             segment_ids = torch.zeros(
@@ -285,12 +284,63 @@ class LBFGS_Armijo(SegmentedLBFGSPolicy, Optimizer):
             None if pad is None else torch.as_tensor(pad, device=param.device)
         )
 
+    def __getstate__(self):
+        state = super().__getstate__()
+        state.update(
+            _minstep=self._minstep,
+            verbose=self.verbose,
+            value_only_line_search=self.value_only_line_search,
+            _segment_ids=self._segment_ids,
+            _n_segments=self._n_segments,
+            _segment_size=self._segment_size,
+            _segments_are_dense=self._segments_are_dense,
+            _pad_index=self._pad_index,
+        )
+        return state
+
     def __setstate__(self, state):
         super().__setstate__(state)
-        # Rebuild from the restored history, even when its shape is unchanged.
-        self._sy_cache = None
-        self._outer_graph_cache = None
         group = self.param_groups[0]
+        self._params = group["params"]
+        self.__dict__.setdefault("_minstep", LBFGS_DEFAULTS["minstep"])
+        self.__dict__.setdefault("verbose", LBFGS_DEFAULTS["verbose"])
+        self.__dict__.setdefault(
+            "value_only_line_search", LBFGS_DEFAULTS["value_only_line_search"]
+        )
+        # Rebuild scratch and caches from the restored history, even when unchanged.
+        self.release()
+        if "_segment_ids" not in self.__dict__:
+            param = self._params[0]
+            pstate = self.state.get(param)
+            if pstate:
+                hist = pstate.get("old_dirs_mat")
+                if hist is None:
+                    hist = pstate.get("old_stps_mat")
+                bad_hist = hist is not None and (
+                    hist.ndim != 3
+                    or hist.shape[1] != 1
+                    or hist.shape[2] != param.numel()
+                )
+                bad_seg = "grad_pad" in pstate or any(
+                    isinstance(pstate.get(k), torch.Tensor) and pstate[k].numel() > 1
+                    for k in (
+                        "converged",
+                        "stalled",
+                        "needs_reset",
+                        "was_reset",
+                        "small_steps",
+                        "prev_loss_vec",
+                        "t",
+                    )
+                )
+                if bad_hist or bad_seg:
+                    raise ValueError(
+                        "Cannot unpickle a legacy multi-segment or ragged "
+                        "LBFGS_Armijo state without segment metadata; construct "
+                        "LBFGS_Armijo with segment_ids and use load_state_dict() "
+                        "instead."
+                    )
+            self._init_segments(None, None)
         migrate_settings(group, float(torch.finfo(group["params"][0].dtype).eps ** 0.5))
 
     def release(self) -> None:
@@ -478,7 +528,9 @@ class LBFGS_Armijo(SegmentedLBFGSPolicy, Optimizer):
     _current_gradient = staticmethod(lambda ctx: ctx.param.grad.data.view(-1))
 
     def _initial_step(self, x, value):
-        return torch.full((self._n_segments,), value, dtype=x.dtype, device=x.device)
+        return torch.full(
+            (self._n_segments,), float(value), dtype=x.dtype, device=x.device
+        )
 
     def _update_trial(self, ctx, step):
         if self._n_segments == 1 and step.device.type == "cpu":

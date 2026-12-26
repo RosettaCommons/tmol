@@ -83,15 +83,19 @@ def _armijo_update(
     minstep,
 ):
     s_dec = jnp.asarray(sigma_dec, trial.dtype)
-    ms = jnp.asarray(minstep, trial.dtype)
+    ms_raw = jnp.asarray(minstep, trial.dtype)
+    ms = jnp.where(
+        ms_raw > 0, ms_raw, jnp.asarray(jnp.finfo(trial.dtype).tiny, trial.dtype)
+    )
     is_inc = status == 1
     is_bt = status == 2
     finite_phi_tr = jnp.isfinite(phi_trial)
     inc_take = is_inc & finite_phi_tr & (phi_trial < phi)
     armijo = finite_phi_tr & (phi_trial - phi0 <= trial * s_dec * derphi0)
-    bt_below = is_bt & (~armijo) & (trial < ms)
+    below_ms = ~(trial >= ms)
+    bt_below = is_bt & (~armijo) & below_ms
     bt_improve = finite_phi_tr & (phi_trial < phi0)
-    bt_take = is_bt & (armijo | ((trial < ms) & bt_improve))
+    bt_take = is_bt & (armijo | (below_ms & bt_improve))
     bt_fail = bt_below & (~bt_improve)
     take = inc_take | bt_take
     next_acc = jnp.where(
@@ -112,7 +116,10 @@ def _safe_step(base, direction, step_per_el):
 
 
 def _armijo_finalize(status, derphi0, accepted, start, searching, minstep):
-    ms = jnp.asarray(minstep, accepted.dtype)
+    ms_raw = jnp.asarray(minstep, accepted.dtype)
+    ms = jnp.where(
+        ms_raw > 0, ms_raw, jnp.asarray(jnp.finfo(accepted.dtype).tiny, accepted.dtype)
+    )
     one = jnp.asarray(1.0, accepted.dtype)
     failed = status == 3
     magnitude = jnp.maximum(-derphi0, ms)
@@ -1012,7 +1019,7 @@ def armijo_minimize(
                 shape=(n_seg, seg_size),
                 dense=dense,
                 can_wrap=can_wrap,
-                minstep=settings["minstep"],
+                minstep=float(settings["minstep"]),
                 has_gradtol=settings["gradtol"] is not None,
                 has_atol=settings["atol"] is not None,
                 has_rtol=settings["rtol"] is not None,

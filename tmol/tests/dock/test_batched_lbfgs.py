@@ -439,3 +439,66 @@ def test_lbfgs_direction_disjoint_nonperiodic_small_views(torch_device):
         torch.testing.assert_close(actual, expected, atol=0, rtol=0)
     torch.testing.assert_close(rho, rho_ref, atol=0, rtol=0)
     torch.testing.assert_close(x, x_ref, atol=0, rtol=0)
+
+
+@pytest.mark.parametrize(
+    "init_kwargs",
+    [
+        {"n_trials": 0},
+        {"n_trials": True},
+        {"n_trials": 1.5},
+        {"n_trials": float("nan")},
+        {"history": 0},
+        {"history": -2},
+        {"history": False},
+        {"history": 1.5},
+        {"history": float("nan")},
+        {"patience": 0},
+        {"patience": -1},
+        {"patience": True},
+        {"patience": 2.5},
+        {"patience": float("nan")},
+    ],
+)
+def test_batched_lbfgs_rejects_invalid_init_args(init_kwargs, torch_device):
+    x0 = torch.ones((2, 3), device=torch_device)
+    called = False
+
+    def fail_if_called(v):
+        nonlocal called
+        called = True
+        return ((v**2).sum(-1), 2 * v)
+
+    with pytest.raises(ValueError):
+        BatchedLBFGS(fail_if_called, x0, **init_kwargs)
+    assert not called
+
+
+@pytest.mark.parametrize(
+    "min_kwargs",
+    [
+        {"max_iter": -1},
+        {"max_iter": True},
+        {"max_iter": 1.5},
+        {"max_iter": float("nan")},
+        {"check_every": 0},
+        {"check_every": -3},
+        {"check_every": False},
+        {"check_every": 1.5},
+        {"check_every": float("nan")},
+    ],
+)
+def test_batched_lbfgs_rejects_invalid_minimize_args(min_kwargs, torch_device):
+    x0 = torch.ones((2, 3), device=torch_device)
+    calls = 0
+
+    def counting_eval(v):
+        nonlocal calls
+        calls += 1
+        return ((v**2).sum(-1), 2 * v)
+
+    opt = BatchedLBFGS(counting_eval, x0)
+    calls_after_init = calls
+    with pytest.raises(ValueError):
+        opt.minimize(x0, **({"max_iter": 3} | min_kwargs))
+    assert calls == calls_after_init

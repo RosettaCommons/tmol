@@ -626,6 +626,20 @@ def test_build_grid_native_input_validation():
 
 
 @pytest.mark.parametrize(
+    "bad_spacing", [0.0, -0.5, float("nan"), float("inf"), float("-inf")]
+)
+def test_grid_geometry_rejects_nonfinite_or_nonpositive_spacing(bad_spacing):
+    with pytest.raises(ValueError, match="voxel_spacing"):
+        GridGeometry(
+            origin=torch.zeros(3),
+            dims=(4, 4, 4),
+            voxel_spacing=bad_spacing,
+            ligand_com=torch.zeros(3),
+            max_radius=1.0,
+        )
+
+
+@pytest.mark.parametrize(
     ("dtype", "cutoff"),
     [
         (torch.float32, 3.000159502029419),

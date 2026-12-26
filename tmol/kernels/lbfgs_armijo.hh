@@ -1,6 +1,7 @@
 // Fused CPU and CUDA compact L-BFGS direction and incremental history updates.
 #pragma once
 
+#include <cfloat>
 #include <cmath>
 #include <cstdint>
 #include <stdexcept>
@@ -726,6 +727,13 @@ __launch_bounds__(kBlockThreads) void k_lbfgs_post_dir_and_first_trial(
 }
 
 template <typename Real>
+__device__ __forceinline__ Real positive_minstep_cuda(Real minstep) {
+  Real const floor_step =
+      sizeof(Real) == sizeof(float) ? Real(FLT_MIN) : Real(DBL_MIN);
+  return minstep > Real(0) ? minstep : floor_step;
+}
+
+template <typename Real>
 __device__ __forceinline__ void finalize_armijo_segment(
     int p,
     int P,
@@ -741,8 +749,9 @@ __device__ __forceinline__ void finalize_armijo_segment(
   bool const failed_i = (st_i == 3);
   Real selected = ls_scalars[3 * P + p];  // accepted
   if (failed_i) {
+    Real const min_step = positive_minstep_cuda(minstep);
     Real magnitude = -ls_scalars[0 * P + p];  // -gtd
-    if (magnitude < minstep) magnitude = minstep;
+    if (magnitude < min_step) magnitude = min_step;
     Real retry = Real(1) / sqrt(magnitude);
     selected = retry < Real(1) ? retry : Real(1);
     if (was_reset[p]) {
@@ -1043,7 +1052,7 @@ __global__ __launch_bounds__(kBlockThreads) void k_lbfgs_armijo_update(
         accepted_i = trial_i;
         phi_acc_i = phi_tr;
         st_i = 0;
-      } else if (trial_i < minstep) {
+      } else if (!(trial_i >= positive_minstep_cuda(minstep))) {
         if (finite_phi_tr && phi_tr < phi0) {
           accepted_i = trial_i;
           phi_acc_i = phi_tr;

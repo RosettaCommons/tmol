@@ -93,16 +93,64 @@ LBFGS_DEFAULTS = dict(
 )
 
 
-def validate_settings(group, value_only_line_search):
-    patience = group["patience"]
-    if isinstance(patience, bool) or not isinstance(patience, Integral) or patience < 1:
-        raise ValueError("patience must be a positive integer")
+_UNSET = object()
+
+
+def _scalar_real(value):
+    """Return a concrete Python float for real scalars and 0-D non-bool arrays."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, Real):
+        return float(value)
+    if getattr(value, "ndim", None) != 0:
+        return None
+    dtype = getattr(value, "dtype", None)
+    if dtype is not None:
+        dtype_name = getattr(dtype, "name", "") or str(dtype)
+        kind = getattr(dtype, "kind", None)
+        if kind is not None:
+            if kind not in ("i", "u", "f") and dtype_name != "bfloat16":
+                return None
+        elif getattr(dtype, "is_complex", False) or dtype_name in (
+            "bool",
+            "torch.bool",
+        ):
+            return None
+    if not callable(getattr(value, "item", None)):
+        return None
+    try:
+        scalar = value.item()
+    except Exception:
+        return None
+    if isinstance(scalar, bool) or (
+        not isinstance(scalar, Real)
+        and getattr(type(scalar), "__name__", "") != "bfloat16"
+    ):
+        return None
+    return float(scalar)
+
+
+def validate_settings(group, value_only_line_search, *, minstep=_UNSET):
+    for name in ("patience", "history_size"):
+        value = group[name]
+        if isinstance(value, bool) or not isinstance(value, Integral) or value < 1:
+            raise ValueError(f"{name} must be a positive integer")
+    max_iter = group["max_iter"]
+    if isinstance(max_iter, bool) or not isinstance(max_iter, Integral) or max_iter < 0:
+        raise ValueError("max_iter must be a non-negative integer")
+    lr = _scalar_real(group["lr"])
+    if lr is None or not isfinite(lr) or lr <= 0:
+        raise ValueError("lr must be a finite positive number")
     for name in ("rtol", "atol", "gradtol"):
         value = group[name]
-        if value is not None and (
-            not isinstance(value, Real) or not isfinite(value) or value < 0
-        ):
-            raise ValueError(f"{name} must be None or a finite nonnegative number")
+        if value is not None:
+            scalar = _scalar_real(value)
+            if scalar is None or not isfinite(scalar) or scalar < 0:
+                raise ValueError(f"{name} must be None or a finite nonnegative number")
+    effective_minstep = group.get("minstep") if minstep is _UNSET else minstep
+    minstep_val = _scalar_real(effective_minstep)
+    if minstep_val is None or not isfinite(minstep_val) or minstep_val <= 0:
+        raise ValueError("minstep must be a finite positive number")
 
     if not isinstance(value_only_line_search, bool):
         raise TypeError("value_only_line_search must be bool")
