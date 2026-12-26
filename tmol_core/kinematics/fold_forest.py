@@ -16,59 +16,140 @@ class EdgeType(enum.IntEnum):
     chemical = enum.auto()
 
 
+_POLYMER = int(EdgeType.polymer)
+_JUMP = int(EdgeType.jump)
+_ROOT_JUMP = int(EdgeType.root_jump)
+_CHEMICAL = int(EdgeType.chemical)
+
+
+def _nonpolymeric_kinematic_mask(up_c, down_c, kinematic_c, n_conn, max_slots):
+    """Boolean mask ``[n_bt, slots]`` of kinematic non-polymeric connection slots."""
+    c_lim = min(max_slots, kinematic_c.shape[1] if kinematic_c.ndim == 2 else 0)
+    if c_lim == 0:
+        return numpy.zeros((len(n_conn), 0), dtype=bool)
+    c_idx = numpy.arange(c_lim)[None, :]
+    return (
+        kinematic_c[:, :c_lim].astype(bool, copy=False)
+        & (c_idx < n_conn[:, None])
+        & (c_idx != up_c[:, None])
+        & (c_idx != down_c[:, None])
+    )
+
+
+def _emit_chains(chains, bti_p, chain_id_p, chem_parent):
+    """Emit fold-forest edge records for ordered polymer chains."""
+    branch_blocks = (
+        {parent_res for parent_res, _, _ in chem_parent.values()}
+        if chem_parent
+        else None
+    )
+    result = []
+    jump_idx = 0
+    for ci, (start, end) in enumerate(chains):
+        if chem_parent and ci in chem_parent:
+            parent_res, parent_conn, entry = chem_parent[ci]
+            result.append([_CHEMICAL, parent_res, entry, parent_conn])
+        else:
+            entry = start
+            prev = start - 1
+            if prev >= 0 and bti_p[prev] >= 0 and chain_id_p[prev] == chain_id_p[start]:
+                result.append([_JUMP, prev, start, jump_idx])
+                jump_idx += 1
+            else:
+                result.append([_ROOT_JUMP, -1, start, -1])
+
+        if not branch_blocks:
+            if entry != start:
+                result.append([_POLYMER, entry, start, -1])
+            if entry != end:
+                result.append([_POLYMER, entry, end, -1])
+        else:
+            for run_end in (start, end):
+                if entry == run_end:
+                    continue
+                step = 1 if entry < run_end else -1
+                a = entry
+                for b in range(entry + step, run_end + step, step):
+                    if b in branch_blocks and b != run_end:
+                        result.append([_POLYMER, a, b, -1])
+                        a = b
+                result.append([_POLYMER, a, run_end, -1])
+    return result
+
+
+def _chains_from_general_polymer(real_mask, valid_r, valid_s, n_res):
+    """Trace arbitrary polymer paths and cycles into sorted ``(start, end)`` pairs."""
+    poly_succ_arr = numpy.full(n_res, -1, dtype=numpy.int64)
+    poly_pred_arr = numpy.full(n_res, -1, dtype=numpy.int64)
+    poly_succ_arr[valid_r] = valid_s
+    poly_pred_arr[valid_s] = valid_r
+
+    poly_succ = poly_succ_arr.tolist()
+    visited = bytearray(n_res)
+    chains = []
+    for r in numpy.flatnonzero(real_mask & (poly_pred_arr < 0)).tolist():
+        cur = r
+        while poly_succ[cur] >= 0:
+            visited[cur] = 1
+            cur = poly_succ[cur]
+        visited[cur] = 1
+        chains.append((r, cur))
+
+    for r in numpy.flatnonzero(real_mask).tolist():
+        if visited[r]:
+            continue
+        cycle = []
+        cur = r
+        while not visited[cur]:
+            visited[cur] = 1
+            cycle.append(cur)
+            cur = poly_succ[cur]
+        n_term = min(cycle)
+        c_term = int(poly_pred_arr[n_term])
+        chains.append((n_term, c_term))
+
+    chains.sort(key=lambda c: c[0])
+    return chains, poly_succ_arr
+
+
 def _build_pose_fold_forest(
-    bti_p, irc_p, up_c, down_c, kinematic_c, n_conn, chain_id_p
+    bti_p,
+    irc_p,
+    up_c,
+    down_c,
+    kinematic_c,
+    n_conn,
+    chain_id_p,
+    *,
+    nonpoly_kin=None,
 ):
     """Build fold forest edges for a single pose from its chemical connectivity.
 
     Backbone (up/down) connections give a disjoint union of simple paths
-    (linear chains) and simple cycles (C→N cyclisation).  Every other
-    kinematic connection is a chemical bond joining two such chains, and
-    becomes a chemical edge; non-kinematic ones (a disulfide, a metal-ligand
-    bond) are left to close on their own.
+    (linear chains) and simple cycles (C->N cyclisation). Every other
+    kinematic connection is a chemical bond joining two such chains and
+    becomes a chemical edge; non-kinematic bonds (disulfides, metal-ligand
+    bonds) are left to close on their own.
 
-    poly_succ / poly_pred are built with a vectorised numpy gather:
-    for each residue r, r's *up*-conn slot points to the C-terminal neighbour s,
-    and s's *down*-conn slot points back to r.  (In tmol nomenclature "up" is
-    the C-terminal / higher-index direction, mirroring Rosetta's upper_connect.)
+    Cyclic polymers are broken at the bond entering the lowest-index residue;
+    that bond is dropped so the result remains a valid spanning forest.
 
-    Chain walking is still a Python loop but is O(n_real) total iterations
-    across all chains (each residue is visited exactly once).
-
-    Cyclic polymers (C→N cyclisation) are broken at the bond entering the
-    lowest-index residue; that bond is simply dropped from the fold forest
-    (not emitted as a jump) so the result remains a valid tree.
-
-    Returns a list of [type, start, end, jump_idx] integer lists.
+    Returns a list of ``[type, start, end, jump_idx]`` integer lists.
     """
     n_res = len(bti_p)
-    rows = numpy.arange(n_res)
-
     real_mask = bti_p >= 0
-    real_res = numpy.where(real_mask)[0]
-
-    if len(real_res) == 0:
+    if not real_mask.any():
         return []
 
-    # ------------------------------------------------------------------
-    # Vectorised poly_succ / poly_pred construction.
-    #
-    # For each residue r:
-    #   1. Look up r's up-conn slot (points toward C-terminal neighbour).
-    #   2. Fetch the target residue s and its connection slot cs via irc_p.
-    #   3. Accept the bond only if cs == down-conn slot of s (the N-terminal
-    #      side of s), confirming a proper polymer bond in the right direction.
-    # ------------------------------------------------------------------
-    bt_safe = numpy.where(real_mask, bti_p, 0)  # safe block-type indices
-
-    uc_r = up_c[bt_safe]  # up-conn slot per residue
+    rows = numpy.arange(n_res)
+    bt_safe = numpy.where(real_mask, bti_p, 0)
+    uc_r = up_c[bt_safe]
     uc_safe = numpy.maximum(uc_r, 0)
 
-    succ_raw = irc_p[rows, uc_safe, 0]  # candidate C-terminal neighbour
-    succ_cs = irc_p[rows, uc_safe, 1]  # connection slot on that neighbour
-
+    succ_raw = irc_p[rows, uc_safe, 0]
+    succ_cs = irc_p[rows, uc_safe, 1]
     s_safe = numpy.maximum(succ_raw, 0)
-    dc_s = down_c[numpy.maximum(bti_p[s_safe], 0)]  # down-conn slot on s
+    dc_s = down_c[bt_safe[s_safe]]
 
     valid = (
         real_mask
@@ -77,59 +158,26 @@ def _build_pose_fold_forest(
         & real_mask[s_safe]
         & (succ_cs == dc_s)
     )
+    contiguous = not bool(numpy.any(valid & (succ_raw != rows + 1)))
+    if contiguous:
+        has_pred = numpy.zeros(n_res, dtype=bool)
+        if n_res > 1:
+            has_pred[1:] = valid[:-1]
+        starts = numpy.flatnonzero(real_mask & ~has_pred)
+        ends = numpy.flatnonzero(real_mask & ~valid)
+        chains = list(zip(starts.tolist(), ends.tolist()))
+        poly_succ_arr = None
+    else:
+        valid_r = numpy.flatnonzero(valid)
+        chains, poly_succ_arr = _chains_from_general_polymer(
+            real_mask, valid_r, succ_raw[valid_r], n_res
+        )
 
-    poly_succ_arr = numpy.full(n_res, -1, dtype=numpy.int64)
-    poly_pred_arr = numpy.full(n_res, -1, dtype=numpy.int64)
+    if nonpoly_kin is None:
+        nonpoly_kin = _nonpolymeric_kinematic_mask(
+            up_c, down_c, kinematic_c, n_conn, irc_p.shape[1]
+        )
 
-    valid_r = numpy.where(valid)[0]
-    valid_s = succ_raw[valid]
-    poly_succ_arr[valid_r] = valid_s
-    poly_pred_arr[valid_s] = valid_r
-
-    # ------------------------------------------------------------------
-    # Walk linear chains from each N-terminus (real residue, no predecessor).
-    # O(n_real) total Python iterations across all chains.
-    # ------------------------------------------------------------------
-    chains = []  # (start, end)
-    visited = numpy.zeros(n_res, dtype=bool)
-
-    for r in numpy.where(real_mask & (poly_pred_arr < 0))[0]:
-        r = int(r)
-        cur = r
-        while poly_succ_arr[cur] >= 0:
-            visited[cur] = True
-            cur = int(poly_succ_arr[cur])
-        visited[cur] = True
-        chains.append((r, cur))
-
-    # ------------------------------------------------------------------
-    # Handle cyclic polymers (C→N cyclisation).
-    # Every unvisited real residue belongs to a simple cycle.
-    # Break each cycle at the bond entering its lowest-index residue;
-    # that bond is dropped (not emitted as a jump) to keep the tree acyclic.
-    # ------------------------------------------------------------------
-    cyclized_res = numpy.where(real_mask & ~visited)[0]
-    for r in cyclized_res:
-        r = int(r)
-        if visited[r]:
-            continue
-        cycle = []
-        cur = r
-        while not visited[cur]:
-            visited[cur] = True
-            cycle.append(cur)
-            cur = int(poly_succ_arr[cur])
-        n_term = min(cycle)
-        c_term = int(poly_pred_arr[n_term])
-        chains.append((n_term, c_term))
-
-    chains = sorted(chains, key=lambda c: c[0])
-
-    # ------------------------------------------------------------------
-    # Contract each chain to a node and span the chemical bonds between
-    # them.  Chemical bonds are the connections that are neither polymeric
-    # nor non-kinematic: a glycan on a serine, a ligand on a lysine.
-    # ------------------------------------------------------------------
     chem_parent = _chemical_spanning_forest(
         chains,
         poly_succ_arr,
@@ -140,105 +188,95 @@ def _build_pose_fold_forest(
         kinematic_c,
         n_conn,
         real_mask,
+        nonpoly_kin=nonpoly_kin,
+        bt_safe=bt_safe,
+        contiguous=contiguous,
     )
-
-    # ------------------------------------------------------------------
-    # Emit edges.  A chain is entered either through a chemical bond, or --
-    # as before -- by a jump from the residue preceding its N-terminus when
-    # that residue belongs to the same biological chain (a chain gap), or
-    # by a root jump.  Polymer edges then run outward from the entry
-    # residue in both directions.
-    # ------------------------------------------------------------------
-    # Every edge must start at a block some other edge ends at, so a polymer
-    # edge is split wherever a chemical edge leaves from its middle -- a glycan
-    # on a serine partway along a chain. Rosetta splits its peptide edges at
-    # branch points for the same reason.
-    branch_blocks = {parent_res for parent_res, _, _ in chem_parent.values()}
-
-    result = []
-    jump_idx = 0
-
-    for ci, (start, end) in enumerate(chains):
-        if ci in chem_parent:
-            parent_res, parent_conn, entry = chem_parent[ci]
-            result.append([int(EdgeType.chemical), parent_res, entry, parent_conn])
-        else:
-            entry = start
-            prev = start - 1
-            if prev >= 0 and bti_p[prev] >= 0 and chain_id_p[prev] == chain_id_p[start]:
-                result.append([int(EdgeType.jump), prev, start, jump_idx])
-                # only true jumps are numbered; a root jump is identified by its
-                # downstream block, and numbering it would leave a gap in the
-                # jump indices, which must run contiguously from 0
-                jump_idx += 1
-            else:
-                result.append([int(EdgeType.root_jump), -1, start, -1])
-        for run_end in (start, end):
-            if entry == run_end:
-                continue
-            step = 1 if entry < run_end else -1
-            a = entry
-            for b in range(entry + step, run_end + step, step):
-                if b in branch_blocks and b != run_end:
-                    result.append([int(EdgeType.polymer), a, b, -1])
-                    a = b
-            result.append([int(EdgeType.polymer), a, run_end, -1])
-
-    return result
+    return _emit_chains(chains, bti_p, chain_id_p, chem_parent)
 
 
 def _chemical_spanning_forest(
-    chains, poly_succ_arr, bti_p, irc_p, up_c, down_c, kinematic_c, n_conn, real_mask
+    chains,
+    poly_succ_arr,
+    bti_p,
+    irc_p,
+    up_c,
+    down_c,
+    kinematic_c,
+    n_conn,
+    real_mask,
+    *,
+    nonpoly_kin=None,
+    bt_safe=None,
+    contiguous=False,
 ):
     """Which chemical bond, if any, builds each polymer chain.
 
-    Each chain is contracted to a node and the bonds between them -- the
-    kinematic connections that are not polymeric -- are spanned
-    breadth-first from each component's lowest-index chain.  A bond reaching
-    an already-visited chain would close a cycle and is dropped; because the
-    polymer chains are contracted first, a cycle of mixed polymer and
-    chemical bonds can only break at a chemical bond.
-
-    Returns a map from chain index to (parent residue, connection on it, the
-    residue it builds).
+    Each chain is contracted to a node and non-polymeric kinematic bonds are
+    spanned breadth-first from each component's lowest-index chain. Returns a
+    map from chain index to ``(parent_res, parent_conn, child_res)``.
     """
-    chain_of = numpy.full(len(real_mask), -1, dtype=numpy.int64)
-    for ci, (start, end) in enumerate(chains):
-        cur = start
-        chain_of[cur] = ci
-        while cur != end:
-            cur = int(poly_succ_arr[cur])
-            chain_of[cur] = ci
+    if nonpoly_kin is None:
+        nonpoly_kin = _nonpolymeric_kinematic_mask(
+            up_c, down_c, kinematic_c, n_conn, irc_p.shape[1]
+        )
+    c_lim = nonpoly_kin.shape[1]
+    if c_lim == 0 or not nonpoly_kin.any():
+        return {}
 
-    incident = [[] for _ in chains]
-    for r in numpy.where(real_mask)[0]:
-        r = int(r)
-        bt = int(bti_p[r])
-        polymer = {int(up_c[bt]), int(down_c[bt])}
-        for c in range(int(n_conn[bt])):
-            if c in polymer or not kinematic_c[bt, c]:
-                continue
-            partner = int(irc_p[r, c, 0])
-            if partner < 0 or not real_mask[partner]:
-                continue
-            incident[chain_of[r]].append((r, c, partner))
+    if bt_safe is None:
+        bt_safe = numpy.where(real_mask, bti_p, 0)
+    partners = irc_p[:, :c_lim, 0]
+    cand = real_mask[:, None] & nonpoly_kin[bt_safe] & (partners >= 0)
+    if not cand.any():
+        return {}
+
+    rs, cs = numpy.nonzero(cand)
+    ps = partners[rs, cs]
+    valid_p = real_mask[ps]
+    if not valid_p.any():
+        return {}
+    rs = rs[valid_p].tolist()
+    cs = cs[valid_p].tolist()
+    ps = ps[valid_p].tolist()
+
+    n_res = len(real_mask)
+    chain_of = [-1] * n_res
+    if contiguous:
+        for ci, (start, end) in enumerate(chains):
+            chain_of[start : end + 1] = [ci] * (end - start + 1)
+    else:
+        poly_succ = poly_succ_arr.tolist()
+        for ci, (start, end) in enumerate(chains):
+            cur = start
+            chain_of[cur] = ci
+            while cur != end:
+                cur = poly_succ[cur]
+                chain_of[cur] = ci
+
+    incident: list[list[tuple[int, int, int]]] = [[] for _ in chains]
+    for r, c, partner in zip(rs, cs, ps):
+        incident[chain_of[r]].append((r, c, partner))
     for bonds in incident:
-        bonds.sort()
+        if len(bonds) > 1:
+            bonds.sort()
 
     chem_parent = {}
-    seen = numpy.zeros(len(chains), dtype=bool)
+    seen = bytearray(len(chains))
     for ci in range(len(chains)):
         if seen[ci]:
             continue
-        seen[ci] = True
+        seen[ci] = 1
         queue = [ci]
-        while queue:
-            cur = queue.pop(0)
+        head = 0
+        while head < len(queue):
+            cur = queue[head]
+            head += 1
             for r, c, partner in incident[cur]:
-                child = int(chain_of[partner])
+                child = chain_of[partner]
                 if seen[child]:
                     continue
-                seen[child] = True
+                seen[child] = 1
                 chem_parent[child] = (r, c, partner)
                 queue.append(child)
     return chem_parent
@@ -246,46 +284,12 @@ def _chemical_spanning_forest(
 
 @attr.s(auto_attribs=True, frozen=True)
 class FoldForest:
-    """The fold forest will define the fold trees for the poses in a PoseStack.
-    Each tensor in the class has its first dimension over the number of poses.
+    """Fold trees defining directed assembly edges for each pose in a PoseStack.
 
-    The primary definition of a FoldTree is the Edge. The Edge defines a connection
-    between two parts of a Pose. The four types of edges are 1. polymer edges
-    (analgous to the previously named "peptide edges" from Rosetta++ and Rosetta3), 2.
-    jump edges which connect any pair of residues in the Pose, 3. root-jump
-    edges, which originate at the explicit virtual root and connect to a particular
-    residue, and 4. chemical edges, which join two residues through a single
-    non-polymeric bond (Rosetta's Edge::CHEMICAL). A polymer edge spans a contiguous range of polymeric block types where
-    the "up" connection of residue i is connected to the "down" connection of residue
-    i+1 for all i in the range between the "start" and "end" blocks.
-
-    Each edge is described by a 4-tuple of integers (type, start, end, jump-index);
-    where type is one of the EdgeType enum values, start is the index of the upstream
-    residue of the edge, end is the index of the downstream residue of the edge, and
-    jump-index is used to assign an id to any particular jump edge; jump-edge indices
-    must be unique and ascending from 0 to n_jumps-1. A chemical edge stores in that
-    fourth slot the index of the connection on its start residue that leads to its
-    end residue; the connection on the end residue follows from the PoseStack's
-    inter-residue connections. "Root jump" edges take their
-    "identity" from the downstream residue of the edge, so they do not need an index.
-
-    The FoldForest in tmol differs from the FoldTree in Rosetta3 in that there
-    is always a virtual root at the origin and any residue (block) may be
-    connected to this root by a "root jump". Such root-jump residues are defined
-    by listing the residue that the root is connected to as the "end" residue;
-    the "start" residue field should be left as -1. An example FoldForest for a
-    ten-residue protein might be::
-
-      (polymer, 0, 4)
-      (jump   , 0, 7)
-      (polymer, 7, 9)
-      (polymer, 7, 6)
-      (root-jump, -1, 0)
-      (root-jump, -1, 5)
-
-    where both residues are 0 and 5 are connected to the root.
-
-    Note that in the MoveMap, the root-jumps are distinct from the non-root-jumps.
+    Each edge is a 4-tuple ``(type, start, end, index)`` where ``type`` is an
+    :class:`EdgeType`. Jump edges use contiguous indices ``0..n_jumps-1``;
+    chemical edges store the source connection slot on ``start``; root-jump
+    edges originate at ``-1`` and target ``end``.
     """
 
     max_n_edges: int
@@ -303,13 +307,7 @@ class FoldForest:
         n_conn: numpy.ndarray,
         kinematic_conn: numpy.ndarray,
     ) -> "FoldForest":
-        """Build batched fold edges from NumPy chemical-connectivity arrays.
-
-        Polymer cycles and non-polymeric chemical bonds retain the same
-        spanning-tree policy as the Torch pose constructor. The input uses
-        padded block types (-1), reciprocal connection pairs, and per-type
-        connection metadata; it does not infer chemistry from residue names.
-        """
+        """Build batched fold edges from NumPy chemical-connectivity arrays."""
         bti = numpy.asarray(block_type_ind)
         irc = numpy.asarray(inter_residue_connections)
         chain_id = numpy.asarray(chain_id)
@@ -318,24 +316,92 @@ class FoldForest:
         n_conn = numpy.asarray(n_conn)
         kinematic_c = numpy.asarray(kinematic_conn)
         if irc.shape[2] == 0:
-            # A database consisting only of isolated atoms need not reserve a
-            # connection column. The gather below uses a masked sentinel slot.
             if numpy.any(n_conn) or numpy.any(up_c >= 0) or numpy.any(down_c >= 0):
                 raise ValueError("connection metadata requires connection slots")
             irc = numpy.full((*bti.shape, 1, 2), -1, dtype=irc.dtype)
-        all_pose_edges = [
-            _build_pose_fold_forest(
-                bti[p], irc[p], up_c, down_c, kinematic_c, n_conn, chain_id[p]
+
+        n_poses, n_res = bti.shape
+        if n_poses == 0 or n_res == 0:
+            edges = numpy.full((n_poses, 1, 4), -1, dtype=numpy.int64)
+            return cls(
+                max_n_edges=1,
+                n_edges=numpy.zeros(n_poses, dtype=int),
+                edges=edges,
             )
-            for p in range(bti.shape[0])
-        ]
+
+        real_mask = bti >= 0
+        pose_has_real = real_mask.any(axis=1)
+        bt_safe = numpy.where(real_mask, bti, 0)
+        uc_r = up_c[bt_safe]
+        uc_safe = numpy.maximum(uc_r, 0)
+
+        p_idx = numpy.arange(n_poses)[:, None]
+        r_idx = numpy.arange(n_res)[None, :]
+        succ_raw = irc[p_idx, r_idx, uc_safe, 0]
+        succ_cs = irc[p_idx, r_idx, uc_safe, 1]
+        s_safe = numpy.maximum(succ_raw, 0)
+        dc_s = down_c[bt_safe[p_idx, s_safe]]
+
+        valid = (
+            real_mask
+            & (uc_r >= 0)
+            & (succ_raw >= 0)
+            & real_mask[p_idx, s_safe]
+            & (succ_cs == dc_s)
+        )
+        is_contiguous = ~numpy.any(valid & (succ_raw != r_idx + 1), axis=1)
+
+        has_pred = numpy.zeros((n_poses, n_res), dtype=bool)
+        if n_res > 1:
+            has_pred[:, 1:] = valid[:, :-1]
+        start_mask = real_mask & ~has_pred
+        end_mask = real_mask & ~valid
+
+        nonpoly_kin = _nonpolymeric_kinematic_mask(
+            up_c, down_c, kinematic_c, n_conn, irc.shape[2]
+        )
+        has_nonpoly = bool(nonpoly_kin.any())
+
+        all_pose_edges = []
+        for p in range(n_poses):
+            if not pose_has_real[p]:
+                all_pose_edges.append([])
+                continue
+            if is_contiguous[p]:
+                starts = numpy.flatnonzero(start_mask[p])
+                ends = numpy.flatnonzero(end_mask[p])
+                chains = list(zip(starts.tolist(), ends.tolist()))
+                poly_succ_arr = None
+            else:
+                valid_r = numpy.flatnonzero(valid[p])
+                chains, poly_succ_arr = _chains_from_general_polymer(
+                    real_mask[p], valid_r, succ_raw[p, valid_r], n_res
+                )
+            chem_parent = (
+                _chemical_spanning_forest(
+                    chains,
+                    poly_succ_arr,
+                    bti[p],
+                    irc[p],
+                    up_c,
+                    down_c,
+                    kinematic_c,
+                    n_conn,
+                    real_mask[p],
+                    nonpoly_kin=nonpoly_kin,
+                    bt_safe=bt_safe[p],
+                    contiguous=bool(is_contiguous[p]),
+                )
+                if has_nonpoly
+                else {}
+            )
+            all_pose_edges.append(
+                _emit_chains(chains, bti[p], chain_id[p], chem_parent)
+            )
 
         max_n_edges = max((len(e) for e in all_pose_edges), default=1)
-        n_poses = bti.shape[0]
-
         edges = numpy.full((n_poses, max_n_edges, 4), -1, dtype=numpy.int64)
         n_edges = numpy.zeros(n_poses, dtype=int)
-
         for p, edges_p in enumerate(all_pose_edges):
             n = len(edges_p)
             if n > 0:
@@ -393,34 +459,33 @@ class FoldForest:
             label is None for label in chain_id_arr[block_types >= 0]
         ):
             raise ValueError("chain_id must identify every real block")
+
         pbt = pose_stack.packed_block_types
-        if be.name == "torch":
-            _annotate_packed_block_types_w_kinematic_conns(pbt)
-            up = be.to_numpy(pbt.up_conn_inds)
-            down = be.to_numpy(pbt.down_conn_inds)
-            n_conn = be.to_numpy(pbt.n_conn)
-            flags = be.to_numpy(pbt.kinematic_conn)
-        else:
-            cached = getattr(pbt, "_fold_forest_connections", None)
-            if cached is None:
-                host = getattr(pbt, "_host_data", None)
-                if host is not None:
-                    down, up, n_conn = (
-                        host.down_conn_inds,
-                        host.up_conn_inds,
-                        host.n_conn,
-                    )
-                else:
-                    down, up = PackedBlockTypesData.join_polymeric_connections(
-                        pbt.active_block_types
-                    )
-                    n_conn = be.to_numpy(pbt.n_conn)
-                flags = PackedBlockTypesData.join_kinematic_connections(
-                    pbt.active_block_types, pbt.max_n_conn
+        cached = getattr(pbt, "_fold_forest_connections", None)
+        if cached is None:
+            if be.name == "torch":
+                _annotate_packed_block_types_w_kinematic_conns(pbt)
+            host = getattr(pbt, "_host_data", None)
+            if host is not None:
+                down = host.down_conn_inds
+                up = host.up_conn_inds
+                n_conn = host.n_conn
+            elif be.name == "torch":
+                down = be.to_numpy(pbt.down_conn_inds)
+                up = be.to_numpy(pbt.up_conn_inds)
+                n_conn = be.to_numpy(pbt.n_conn)
+            else:
+                down, up = PackedBlockTypesData.join_polymeric_connections(
+                    pbt.active_block_types
                 )
-                cached = (down, up, n_conn, flags)
-                object.__setattr__(pbt, "_fold_forest_connections", cached)
-            down, up, n_conn, flags = cached
+                n_conn = be.to_numpy(pbt.n_conn)
+            flags = PackedBlockTypesData.join_kinematic_connections(
+                pbt.active_block_types, pbt.max_n_conn
+            )
+            cached = (down, up, n_conn, flags)
+            object.__setattr__(pbt, "_fold_forest_connections", cached)
+        down, up, n_conn, flags = cached
+
         return cls.from_connectivity(
             block_types,
             be.to_numpy(pose_stack.inter_residue_connections),

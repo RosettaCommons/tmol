@@ -6,180 +6,145 @@ import numpy
 from . import _native_int32, _validate_parent_tree
 
 
-def _get_children(parents):
-    nelts = parents.shape[0]
+def _build_csr_children(parents):
+    """Build CSR child spans ``(starts, ends, child_list)`` in ascending child order.
 
-    # Pass 1, count number of children for each parent.
-    n_immediate_children = numpy.full(nelts, 0, dtype=numpy.int32)
-    for i in range(nelts):
-        p = parents[i]
-        assert p <= i, "Invalid kinematic tree ordering, parent index >= child index."
-        if p == i:  # root
-            continue
-        n_immediate_children[p] += 1
-
-    # Pass 2, mark the span of each parent in the child node list.
-    child_list = numpy.full(nelts, -1, dtype=numpy.int32)
-    child_list_span = numpy.empty((nelts, 2), dtype=numpy.int32)
-
-    child_list_span[0, 0] = 0
-    child_list_span[0, 1] = n_immediate_children[0]
-    for i in range(1, nelts):
-        child_list_span[i, 0] = child_list_span[i - 1, 1]
-        child_list_span[i, 1] = child_list_span[i, 0] + n_immediate_children[i]
-
-    # Pass 3, fill the child list for each parent.
-    # As we do this, sum total # of descendents at each node, used to
-    #   prioritize scan ordering in DFS
-    n_descendents = numpy.ones(nelts, dtype=numpy.int32)
-    for i in range(nelts - 1, 0, -1):
-        p = parents[i]
-        if p == i:  # root
-            continue
-        n_descendents[p] += n_descendents[i]
-        child_list[child_list_span[p, 0] + n_immediate_children[p] - 1] = i
-        n_immediate_children[p] -= 1
-
-    return n_descendents, child_list_span, child_list
-
-
-# CPU scan operation
-# inputs:
-#    parents - the "parents" array from the kinematic tree
-#              assumes proper ordering: child index > parent index
-#    roots - the initial root nodes.  The code will efficiently support
-#            a graph with many disconnected components
-# returns:
-#    nodes - a 1D array with the node indices of each scan, concatenated
-#    scanStarts - a 1D index array in 'nodes' where each individual scan begins
-#    genStarts - an N x 2 array giving indices where each gen begins
-#         genStarts[:,0] indexes nodes
-#         genStarts[:,1] indexes scanStarts
-def _get_scans(parents, roots):
-    """Partitioning of a tree into linear subpaths.
-
-    The tree is stored as a list of pointers to parent indices, with an
-    arbitrary set of roots.  Each root implies a connected subtree.
-    Each index i has a parent index (p_i) "higher" in the tree (p_i < i).
-    The tree structure is fully defined by parent pointers, an index array
-    (parent) of len(tree_size) where parent[i] == i for all root nodes.
-
-    The source tree implies a per-node child list of length >= 0, defined by
-    all nodes for which the given node is a parent. Nodes with no children are
-    leaves.
-
-    Scan paths cuts the tree into linear paths, where each non-leaf node (i)
-    has a *single* child (c_i) "lower" in the tree (i < c_i). The path
-    structure is fully defined by child pointers, an index array (subpath_child)
-    of subpath_child[i] == c_i (non-leaves) or subpath_child[i] = -1 (leaves).
-
-    The path partitioning implies "subpath roots", the set of nodes which are
-    *not* the subpath child of their parent (subpath_child[parent[i]] != i).
-
-    Each path in the tree is labeled with a depth: a path with depth
-    i may depend on the values computed for atoms with depths 0..i-1.
-    All of the paths of the same depth can be processed in a single
-    kernel execution with segmented scan.
+    Uses flat Python lists (zero per-node container objects) so large forests do
+    not trigger CPython cyclic GC sweeps.
     """
+    nelts = int(parents.shape[0])
+    idx = numpy.arange(nelts, dtype=numpy.int32)
+    non_root = parents != idx
+    counts = numpy.bincount(parents[non_root], minlength=nelts).astype(numpy.int32)
+    ends = numpy.cumsum(counts, dtype=numpy.int32)
+    starts = ends - counts
+    total = int(ends[-1]) if nelts else 0
 
-    nelts = parents.shape[0]
-    n_descendents, child_list_span, child_list = _get_children(parents)
+    parents_list = parents.tolist()
+    starts_list = starts.tolist()
+    ends_list = ends.tolist()
+    cursor = ends_list.copy()
+    child_list = [-1] * total
+    for i in range(nelts - 1, 0, -1):
+        p = parents_list[i]
+        if p == i:
+            continue
+        pos = cursor[p] - 1
+        cursor[p] = pos
+        child_list[pos] = i
+    return parents_list, starts, ends, starts_list, ends_list, child_list
 
-    # scan storage - allocate upper bound for 4-connected graph
-    # scan indices are emitted as a 1D array of nodes ('scans') with:
-    #   scanStarts: indices in 'scans' where individual scans start
-    #   genStarts: indices in 'scanStarts' where generations start
-    nodes = numpy.full(4 * nelts, -1, dtype=numpy.int32)
-    scanStarts = numpy.full(nelts, -1, dtype=numpy.int32)
-    genStarts = numpy.full((nelts, 2), -1, dtype=numpy.int32)
 
-    # curr idx in each array
-    genidx, scanidx, nodeidx = 0, 0, 0
+def _get_children(parents):
+    nelts = int(parents.shape[0])
+    idx = numpy.arange(nelts, dtype=numpy.int32)
+    assert bool(
+        numpy.all(parents <= idx)
+    ), "Invalid kinematic tree ordering, parent index >= child index."
 
-    # store the active pool we are expanding
-    activeFront = numpy.full(4 * nelts, -1, dtype=numpy.int32)
-    nActiveFront = roots.shape[0]
-    activeFront[:nActiveFront] = roots
+    parents_list, starts, ends, _, _, flat_children = _build_csr_children(parents)
+    child_list_span = numpy.empty((nelts, 2), dtype=numpy.int32)
+    child_list_span[:, 0] = starts
+    child_list_span[:, 1] = ends
 
-    # DFS traversal through forest-of-rooted-trees drawing generational scan
-    # paths. Each pass through the DFS search follows a set of scan paths
-    # beginning from the current set of roots, following nodes to the full
-    # depth of the scan path. At each node the scan is extended through the
-    # child with the most descendents and the node is added to the generation
-    # n+1 roots, where it will root 0-or-more scans in the n+1 generation
-    # passing through its additional children.
-    #
-    # In typical kinematic trees this will minimize the total number of scan
-    # generations by tracing a long backbone path with many short side paths.
-    marked = numpy.zeros(nelts, dtype=numpy.int32)
-    marked[0] = 1
-    while not numpy.all(marked):
-        genStarts[genidx, :] = [nodeidx, scanidx]
-        for i in range(nActiveFront):
-            currRoot = activeFront[i]
+    n_desc = [1] * nelts
+    for i in range(nelts - 1, 0, -1):
+        p = parents_list[i]
+        if p != i:
+            n_desc[p] += n_desc[i]
 
-            # Active front nodes are members of an existing scan passing through
-            # to one child (or are gen 0) and may root 1-or-more scans through
-            # any additional children.
-            for j in range(child_list_span[currRoot, 0], child_list_span[currRoot, 1]):
-                expandedNode = child_list[j]
+    child_list = numpy.full(nelts, -1, dtype=numpy.int32)
+    if flat_children:
+        child_list[: len(flat_children)] = flat_children
+    return (
+        numpy.asarray(n_desc, dtype=numpy.int32),
+        child_list_span,
+        child_list,
+    )
 
-                if marked[expandedNode] != 0:
-                    # Child node has already been 'scanned' in a prev
-                    # generation and is not the first child of another scan.
+
+def _get_scans(parents, roots):
+    """Partition an ordered parent tree into generational linear subpaths."""
+    nelts = int(parents.shape[0])
+    idx = numpy.arange(nelts, dtype=numpy.int32)
+    assert bool(
+        numpy.all(parents <= idx)
+    ), "Invalid kinematic tree ordering, parent index >= child index."
+
+    non_root = parents != idx
+    counts = numpy.bincount(parents[non_root], minlength=nelts).astype(numpy.int32)
+    ends = numpy.cumsum(counts, dtype=numpy.int32)
+    starts = ends - counts
+    total = int(ends[-1]) if nelts else 0
+
+    parents_list = parents.tolist()
+    starts_list = starts.tolist()
+    ends_list = ends.tolist()
+    cursor = ends_list.copy()
+    child_list = [0] * total
+
+    # Single reverse pass populates ascending CSR children, subtree sizes, and
+    # each node's heaviest child (lowest index wins ties since i decreases).
+    n_desc = [1] * nelts
+    best_desc = [0] * nelts
+    heavy_child = [-1] * nelts
+    for i in range(nelts - 1, 0, -1):
+        p = parents_list[i]
+        if p == i:
+            continue
+        pos = cursor[p] - 1
+        cursor[p] = pos
+        child_list[pos] = i
+        di = n_desc[i]
+        n_desc[p] += di
+        if di >= best_desc[p]:
+            best_desc[p] = di
+            heavy_child[p] = i
+
+    nodes: list[int] = []
+    scan_starts: list[int] = []
+    gen_starts: list[tuple[int, int]] = []
+
+    marked = bytearray(nelts)
+    if nelts:
+        marked[0] = 1
+    remaining = max(nelts - 1, 0)
+    active_front = roots.tolist()
+
+    while remaining > 0:
+        gen_node_start = len(nodes)
+        gen_scan_start = len(scan_starts)
+        gen_starts.append((gen_node_start, gen_scan_start))
+        next_front: list[int] = []
+        for curr_root in active_front:
+            s0 = starts_list[curr_root]
+            s1 = ends_list[curr_root]
+            for pos in range(s0, s1):
+                child = child_list[pos]
+                if marked[child]:
                     continue
+                scan_starts.append(len(nodes) - gen_node_start)
+                nodes.append(curr_root)
+                u = child
+                while u >= 0:
+                    if not marked[u]:
+                        marked[u] = 1
+                        remaining -= 1
+                    nodes.append(u)
+                    if ends_list[u] - starts_list[u] > 1:
+                        next_front.append(u)
+                    u = heavy_child[u]
+        if gen_scan_start < len(scan_starts):
+            active_front = next_front
+        else:
+            break
 
-                # add the node as the start of a new scan
-                # -> numbering is w.r.t. generation (hence subtracting gen start)
-                scanStarts[scanidx] = nodeidx - genStarts[genidx, 0]
-                scanidx += 1
-
-                # Set root as start of the scan.
-                nodes[nodeidx] = currRoot
-                nodeidx += 1
-
-                while True:
-                    # Extend scan path into selected child and mark it.
-                    marked[expandedNode] = 1
-                    nodes[nodeidx] = expandedNode
-                    nodeidx += 1
-
-                    if (
-                        child_list_span[expandedNode, 0]
-                        == child_list_span[expandedNode, 1]
-                    ):
-                        # At a leaf node, scan path terminates.
-                        break
-                    else:
-                        # Extend path through the child with
-                        #  greatest number of descendants.
-                        nextExtension = child_list[child_list_span[expandedNode, 0]]
-                        for k in range(
-                            child_list_span[expandedNode, 0] + 1,
-                            child_list_span[expandedNode, 1],
-                        ):
-                            candidate = child_list[k]
-                            if n_descendents[candidate] > n_descendents[nextExtension]:
-                                nextExtension = candidate
-
-                        expandedNode = nextExtension
-
-        # Mark any node scanned in this generation as a potential root.
-        # Old roots and nodes with 1 child will be filtered during expansion.
-        if genStarts[genidx, 1] < scanidx:
-            lastgenScan0 = genStarts[genidx, 0]
-            activeFront.fill(-1)
-            nActiveFront = nodeidx - lastgenScan0
-            activeFront[:nActiveFront] = nodes[lastgenScan0:nodeidx]
-
-        # next generation
-        genidx += 1
-
-    # Pad genStarts by 1 to make downstream code cleaner
-    genStarts[genidx, :] = [nodeidx, scanidx]
-    genidx += 1
-
-    return nodes[:nodeidx], scanStarts[:scanidx], genStarts[:genidx, :]
+    gen_starts.append((len(nodes), len(scan_starts)))
+    return (
+        numpy.asarray(nodes, dtype=numpy.int32),
+        numpy.asarray(scan_starts, dtype=numpy.int32),
+        numpy.asarray(gen_starts, dtype=numpy.int32),
+    )
 
 
 @dataclass(frozen=True)
@@ -197,19 +162,20 @@ class ScanOrdering:
 
 def _reverse_plan(nodes, scans, gens):
     """Reverse generations and paths using the established derivative ordering."""
-    nodes_r = numpy.ascontiguousarray(numpy.flipud(nodes))
+    nodes_r = numpy.ascontiguousarray(nodes[::-1])
     gens_r = numpy.zeros_like(gens)
-    gens_r[1:, 0] = nodes.shape[0] - numpy.flipud(gens[:-1, 0])
-    gens_r[1:, 1] = scans.shape[0] - numpy.flipud(gens[:-1, 1])
+    n_nodes = nodes.shape[0]
+    n_scans = scans.shape[0]
+    gens_r[1:, 0] = n_nodes - gens[:-1, 0][::-1]
+    gens_r[1:, 1] = n_scans - gens[:-1, 1][::-1]
     scans_r = numpy.zeros_like(scans)
-    for i in range(gens.shape[0] - 1):
-        start, stop = gens_r[i, 1], gens_r[i + 1, 1]
+    gr = gens_r.tolist()
+    for i in range(len(gr) - 1):
+        start, stop = gr[i][1], gr[i + 1][1]
         if start == stop:
             continue
-        count = gens_r[i + 1, 0] - gens_r[i, 0]
-        offsets = count - numpy.ascontiguousarray(
-            numpy.flipud(scans[(scans.shape[0] - stop) : (scans.shape[0] - start)])
-        )
+        count = gr[i + 1][0] - gr[i][0]
+        offsets = count - scans[(n_scans - stop) : (n_scans - start)][::-1]
         scans_r[start] = 0
         scans_r[start + 1 : stop] = offsets[:-1]
     return nodes_r, scans_r, gens_r
@@ -223,13 +189,10 @@ def _snapshot_plan(nodes, scans, gens):
     )
 
 
-def _freeze_generated_plan(arrays):
-    # The planner creates int32 arrays from validated parents; only external
-    # plans require the full numeric/shape/topology checks below.
-    snapshots = tuple(numpy.array(value, copy=True) for value in arrays)
-    for value in snapshots:
+def _freeze_owned_plan(arrays):
+    for value in arrays:
         value.flags.writeable = False
-    return ScanPlan(*snapshots)
+    return ScanPlan(*arrays)
 
 
 def _scan_ordering_for_ordered_parent(parent):
@@ -269,7 +232,7 @@ def validate_scan_plan(parent, nodes, scans, gens, *, reverse=False):
         raise ValueError("gens offsets must be monotonic")
     if numpy.any(nodes < 0) or numpy.any(nodes >= len(parent)):
         raise ValueError("scan node index is outside the forest")
-    for (nb, sb), (ne, se) in zip(gens[:-1], gens[1:]):
+    for (nb, sb), (ne, se) in zip(gens[:-1].tolist(), gens[1:].tolist()):
         starts = scans[sb:se]
         if nb == ne and sb == se:
             continue
@@ -291,7 +254,7 @@ def _validate_scan_edges(parent, nodes, scans, gens):
     visited_count = int(bool(len(parent)))
     if len(parent):
         visited[0] = True
-    for (nb, sb), (ne, se) in zip(gens[:-1], gens[1:]):
+    for (nb, sb), (ne, se) in zip(gens[:-1].tolist(), gens[1:].tolist()):
         if nb == ne:
             continue
         paths, starts = nodes[nb:ne], scans[sb:se]
@@ -306,8 +269,6 @@ def _validate_scan_edges(parent, nodes, scans, gens):
             predecessors = paths[:-1][is_target[1:]]
         if numpy.any(parent[targets] != predecessors):
             raise ValueError("scan path does not follow the forest parent edges")
-        # A repeated edge (including a root write) cannot increase the number
-        # of visited nodes. Check once per generation, not once per scan path.
         visited[targets] = True
         visited_count += len(targets)
         if numpy.count_nonzero(visited) != visited_count:
@@ -317,7 +278,7 @@ def _validate_scan_edges(parent, nodes, scans, gens):
 
 
 def prepare_scan_ordering(parent):
-    """Create native forward/reverse plans with the shared mature tree planner.
+    """Create native forward/reverse plans with the shared tree planner.
 
     Already topologically ordered forests preserve their existing exact scan
     order. Other valid storage orders use a stable breadth-first remapping
@@ -330,23 +291,24 @@ def prepare_scan_ordering(parent):
     order = None
     ordered_parent = parent
     if not is_ordered:
-        children = [[] for _ in range(n)]
-        for node in range(1, n):
-            children[parent[node]].append(node)
+        _, _, _, starts_list, ends_list, child_list = _build_csr_children(parent)
         queue = [0]
         for node in queue:
-            queue.extend(children[node])
+            s0 = starts_list[node]
+            s1 = ends_list[node]
+            if s0 < s1:
+                queue.extend(child_list[s0:s1])
         order = numpy.asarray(queue, dtype=numpy.int32)
         inverse = numpy.empty(n, dtype=numpy.int32)
         inverse[order] = numpy.arange(n, dtype=numpy.int32)
         ordered_parent = inverse[parent[order]]
     plans = _scan_ordering_for_ordered_parent(ordered_parent)
 
-    def snapshot(plan):
+    def freeze(plan):
         nodes = plan.nodes if order is None else order[plan.nodes]
-        return _freeze_generated_plan((nodes, plan.scans, plan.gens))
+        return _freeze_owned_plan((nodes, plan.scans, plan.gens))
 
-    return ScanOrdering(snapshot(plans.forward), snapshot(plans.backward))
+    return ScanOrdering(freeze(plans.forward), freeze(plans.backward))
 
 
 def scan_ordering_from_forward(parent, nodes, scans, gens):
@@ -357,7 +319,7 @@ def scan_ordering_from_forward(parent, nodes, scans, gens):
     traversal with a different ordering.
     """
     forward = validate_scan_plan(parent, nodes, scans, gens)
-    backward = _freeze_generated_plan(
+    backward = _freeze_owned_plan(
         _reverse_plan(forward.nodes, forward.scans, forward.gens)
     )
     return ScanOrdering(forward, backward)
@@ -391,13 +353,12 @@ def repeat_local_scan_plan(rot_kf, count):
     """Repeat the generation-major forward scan plan for independent trees."""
     n_atoms = len(rot_kf.id)
     offsets = numpy.arange(count, dtype=numpy.int32)[:, None] * n_atoms
+    copy_idx = numpy.arange(count, dtype=numpy.int32)[:, None]
     node_parts, scan_parts = [], []
-    for (n0, s0), (n1, s1) in zip(rot_kf.gens[:-1], rot_kf.gens[1:]):
+    for (n0, s0), (n1, s1) in zip(rot_kf.gens[:-1].tolist(), rot_kf.gens[1:].tolist()):
         nodes = rot_kf.nodes[n0:n1]
         node_parts.append((nodes + numpy.where(nodes > 0, offsets, 0)).ravel())
-        scan_parts.append(
-            (rot_kf.scans[s0:s1] + numpy.arange(count)[:, None] * (n1 - n0)).ravel()
-        )
+        scan_parts.append((rot_kf.scans[s0:s1] + copy_idx * (n1 - n0)).ravel())
     return (
         numpy.asarray(numpy.concatenate(node_parts), dtype=numpy.int32),
         numpy.asarray(numpy.concatenate(scan_parts), dtype=numpy.int32),
