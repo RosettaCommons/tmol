@@ -1130,9 +1130,10 @@ class ConstraintEnergyTerm(EnergyTerm, _cphys.ConstraintFunctions):
     device: torch.device
     _constraint_set_type = ConstraintSet
     _constraint_ops = _CONSTRAINT_OPS
-    get_torsion_angle_test = staticmethod(
-        lambda tensor: _constraint_op("get_torsion_angle", tensor)
-    )
+
+    @staticmethod
+    def get_torsion_angle_test(tensor: torch.Tensor) -> torch.Tensor:
+        return _constraint_op("get_torsion_angle", tensor)
 
     def __init__(
         self, param_db: ParameterDatabase, *, device: torch.device | None = None
