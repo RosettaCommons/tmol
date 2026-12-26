@@ -519,7 +519,10 @@
     <span class="n">MAX_SIG_BOND_SEPARATION</span><span class="p">,</span>
     <span class="n">MAX_PATHS_FROM_CONNECTION</span><span class="p">,</span>
 <span class="p">)</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.chemical.ideal_coords</span><span class="w"> </span><span class="kn">import</span> <span class="n">_build_coords_from_icoors</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.chemical.ideal_coords</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
+    <span class="n">_build_coords_from_icoors</span><span class="p">,</span>
+    <span class="n">_build_coords_from_icoors_batch</span><span class="p">,</span>
+<span class="p">)</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.chemical.all_bonds</span><span class="w"> </span><span class="kn">import</span> <span class="n">_bonds_and_bond_ranges</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.weak_identity_cache</span><span class="w"> </span><span class="kn">import</span> <span class="n">WeakIdentityLRU</span>
 
@@ -926,21 +929,34 @@
 
     <span class="nd">@path_distance</span><span class="o">.</span><span class="n">default</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">_setup_path_distance</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
-        <span class="kn">from</span><span class="w"> </span><span class="nn">scipy.sparse</span><span class="w"> </span><span class="kn">import</span> <span class="n">coo_matrix</span>
-        <span class="kn">from</span><span class="w"> </span><span class="nn">scipy.sparse.csgraph</span><span class="w"> </span><span class="kn">import</span> <span class="n">dijkstra</span>
-
-        <span class="n">bonds_sparse</span> <span class="o">=</span> <span class="n">coo_matrix</span><span class="p">(</span>
-            <span class="p">(</span>
-                <span class="n">numpy</span><span class="o">.</span><span class="n">full</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">bond_indices</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">],</span> <span class="kc">True</span><span class="p">),</span>
-                <span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">bond_indices</span><span class="p">[:,</span> <span class="mi">0</span><span class="p">],</span> <span class="bp">self</span><span class="o">.</span><span class="n">bond_indices</span><span class="p">[:,</span> <span class="mi">1</span><span class="p">]),</span>
-            <span class="p">),</span>
-            <span class="n">shape</span><span class="o">=</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">n_atoms</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">n_atoms</span><span class="p">),</span>
-        <span class="p">)</span>
-        <span class="n">path_distance</span> <span class="o">=</span> <span class="n">dijkstra</span><span class="p">(</span>
-            <span class="n">bonds_sparse</span><span class="p">,</span> <span class="n">directed</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span> <span class="n">unweighted</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">limit</span><span class="o">=</span><span class="n">MAX_SIG_BOND_SEPARATION</span>
-        <span class="p">)</span>
-        <span class="n">path_distance</span><span class="p">[</span><span class="n">path_distance</span> <span class="o">==</span> <span class="n">numpy</span><span class="o">.</span><span class="n">inf</span><span class="p">]</span> <span class="o">=</span> <span class="n">MAX_SIG_BOND_SEPARATION</span>
-        <span class="k">return</span> <span class="n">path_distance</span><span class="o">.</span><span class="n">astype</span><span class="p">(</span><span class="n">numpy</span><span class="o">.</span><span class="n">int32</span><span class="p">)</span>
+        <span class="n">n_atoms</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">n_atoms</span>
+        <span class="n">limit</span> <span class="o">=</span> <span class="n">MAX_SIG_BOND_SEPARATION</span>
+        <span class="k">if</span> <span class="n">n_atoms</span> <span class="o">==</span> <span class="mi">0</span><span class="p">:</span>
+            <span class="k">return</span> <span class="n">numpy</span><span class="o">.</span><span class="n">empty</span><span class="p">((</span><span class="mi">0</span><span class="p">,</span> <span class="mi">0</span><span class="p">),</span> <span class="n">dtype</span><span class="o">=</span><span class="n">numpy</span><span class="o">.</span><span class="n">int32</span><span class="p">)</span>
+        <span class="n">adj</span> <span class="o">=</span> <span class="p">[</span><span class="mi">0</span><span class="p">]</span> <span class="o">*</span> <span class="n">n_atoms</span>
+        <span class="k">for</span> <span class="n">u</span><span class="p">,</span> <span class="n">v</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">bond_indices</span><span class="o">.</span><span class="n">tolist</span><span class="p">():</span>
+            <span class="n">adj</span><span class="p">[</span><span class="n">u</span><span class="p">]</span> <span class="o">|=</span> <span class="mi">1</span> <span class="o">&lt;&lt;</span> <span class="n">v</span>
+            <span class="n">adj</span><span class="p">[</span><span class="n">v</span><span class="p">]</span> <span class="o">|=</span> <span class="mi">1</span> <span class="o">&lt;&lt;</span> <span class="n">u</span>
+        <span class="n">rows</span> <span class="o">=</span> <span class="p">[[</span><span class="n">limit</span><span class="p">]</span> <span class="o">*</span> <span class="n">n_atoms</span> <span class="k">for</span> <span class="n">_</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="n">n_atoms</span><span class="p">)]</span>
+        <span class="k">for</span> <span class="n">u</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="n">n_atoms</span><span class="p">):</span>
+            <span class="n">row</span> <span class="o">=</span> <span class="n">rows</span><span class="p">[</span><span class="n">u</span><span class="p">]</span>
+            <span class="n">row</span><span class="p">[</span><span class="n">u</span><span class="p">]</span> <span class="o">=</span> <span class="mi">0</span>
+            <span class="n">visited</span> <span class="o">=</span> <span class="mi">1</span> <span class="o">&lt;&lt;</span> <span class="n">u</span>
+            <span class="n">frontier</span> <span class="o">=</span> <span class="n">adj</span><span class="p">[</span><span class="n">u</span><span class="p">]</span> <span class="o">&amp;</span> <span class="o">~</span><span class="n">visited</span>
+            <span class="n">d</span> <span class="o">=</span> <span class="mi">1</span>
+            <span class="k">while</span> <span class="n">frontier</span> <span class="ow">and</span> <span class="n">d</span> <span class="o">&lt;</span> <span class="n">limit</span><span class="p">:</span>
+                <span class="n">visited</span> <span class="o">|=</span> <span class="n">frontier</span>
+                <span class="n">nxt</span> <span class="o">=</span> <span class="mi">0</span>
+                <span class="n">f</span> <span class="o">=</span> <span class="n">frontier</span>
+                <span class="k">while</span> <span class="n">f</span><span class="p">:</span>
+                    <span class="n">lsb</span> <span class="o">=</span> <span class="n">f</span> <span class="o">&amp;</span> <span class="o">-</span><span class="n">f</span>
+                    <span class="n">v</span> <span class="o">=</span> <span class="n">lsb</span><span class="o">.</span><span class="n">bit_length</span><span class="p">()</span> <span class="o">-</span> <span class="mi">1</span>
+                    <span class="n">row</span><span class="p">[</span><span class="n">v</span><span class="p">]</span> <span class="o">=</span> <span class="n">d</span>
+                    <span class="n">nxt</span> <span class="o">|=</span> <span class="n">adj</span><span class="p">[</span><span class="n">v</span><span class="p">]</span>
+                    <span class="n">f</span> <span class="o">^=</span> <span class="n">lsb</span>
+                <span class="n">frontier</span> <span class="o">=</span> <span class="n">nxt</span> <span class="o">&amp;</span> <span class="o">~</span><span class="n">visited</span>
+                <span class="n">d</span> <span class="o">+=</span> <span class="mi">1</span>
+        <span class="k">return</span> <span class="n">numpy</span><span class="o">.</span><span class="n">array</span><span class="p">(</span><span class="n">rows</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">numpy</span><span class="o">.</span><span class="n">int32</span><span class="p">)</span>
 
     <span class="n">atom_paths_from_conn</span><span class="p">:</span> <span class="n">numpy</span><span class="o">.</span><span class="n">ndarray</span> <span class="o">=</span> <span class="n">attr</span><span class="o">.</span><span class="n">ib</span><span class="p">(</span><span class="n">kw_only</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
 
@@ -1149,14 +1165,45 @@
 
 
 
+<span class="k">def</span><span class="w"> </span><span class="nf">_icoors_arrays</span><span class="p">(</span><span class="n">icoors</span><span class="p">):</span>
+    <span class="n">index</span> <span class="o">=</span> <span class="p">{</span><span class="n">icoor</span><span class="o">.</span><span class="n">name</span><span class="p">:</span> <span class="n">i</span> <span class="k">for</span> <span class="n">i</span><span class="p">,</span> <span class="n">icoor</span> <span class="ow">in</span> <span class="nb">enumerate</span><span class="p">(</span><span class="n">icoors</span><span class="p">)}</span>
+    <span class="n">ancestors</span> <span class="o">=</span> <span class="n">numpy</span><span class="o">.</span><span class="n">array</span><span class="p">(</span>
+        <span class="p">[</span>
+            <span class="p">(</span>
+                <span class="n">index</span><span class="p">[</span><span class="n">ic</span><span class="o">.</span><span class="n">parent</span><span class="p">],</span>
+                <span class="n">index</span><span class="p">[</span><span class="n">ic</span><span class="o">.</span><span class="n">grand_parent</span><span class="p">],</span>
+                <span class="n">index</span><span class="p">[</span><span class="n">ic</span><span class="o">.</span><span class="n">great_grand_parent</span><span class="p">],</span>
+            <span class="p">)</span>
+            <span class="k">for</span> <span class="n">ic</span> <span class="ow">in</span> <span class="n">icoors</span>
+        <span class="p">],</span>
+        <span class="n">dtype</span><span class="o">=</span><span class="n">numpy</span><span class="o">.</span><span class="n">int32</span><span class="p">,</span>
+    <span class="p">)</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="nb">len</span><span class="p">(</span><span class="n">icoors</span><span class="p">),</span> <span class="mi">3</span><span class="p">)</span>
+    <span class="n">geom</span> <span class="o">=</span> <span class="n">numpy</span><span class="o">.</span><span class="n">array</span><span class="p">(</span>
+        <span class="p">[(</span><span class="n">ic</span><span class="o">.</span><span class="n">phi</span><span class="p">,</span> <span class="n">ic</span><span class="o">.</span><span class="n">theta</span><span class="p">,</span> <span class="n">ic</span><span class="o">.</span><span class="n">d</span><span class="p">)</span> <span class="k">for</span> <span class="n">ic</span> <span class="ow">in</span> <span class="n">icoors</span><span class="p">],</span> <span class="n">dtype</span><span class="o">=</span><span class="n">numpy</span><span class="o">.</span><span class="n">float64</span>
+    <span class="p">)</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="nb">len</span><span class="p">(</span><span class="n">icoors</span><span class="p">),</span> <span class="mi">3</span><span class="p">)</span>
+    <span class="k">return</span> <span class="n">index</span><span class="p">,</span> <span class="n">ancestors</span><span class="p">,</span> <span class="n">geom</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_refined_from_raw_with_icoors</span><span class="p">(</span>
+    <span class="n">raw</span><span class="p">:</span> <span class="n">RawResidueType</span><span class="p">,</span>
+    <span class="o">*</span><span class="p">,</span>
+    <span class="n">icoors_index</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
+    <span class="n">icoors_ancestors</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
+    <span class="n">icoors_geom</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
+    <span class="n">ideal_coords</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
+<span class="p">)</span> <span class="o">-&gt;</span> <span class="n">RefinedResidueType</span><span class="p">:</span>
+    <span class="n">kwargs</span> <span class="o">=</span> <span class="p">{</span><span class="n">name</span><span class="p">:</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">raw</span><span class="p">,</span> <span class="n">name</span><span class="p">)</span> <span class="k">for</span> <span class="n">name</span> <span class="ow">in</span> <span class="n">_RAW_FIELDS</span><span class="p">}</span>
+    <span class="k">if</span> <span class="n">icoors_index</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="n">kwargs</span><span class="p">[</span><span class="s2">"icoors_index"</span><span class="p">]</span> <span class="o">=</span> <span class="n">icoors_index</span>
+        <span class="n">kwargs</span><span class="p">[</span><span class="s2">"icoors_ancestors"</span><span class="p">]</span> <span class="o">=</span> <span class="n">icoors_ancestors</span>
+        <span class="n">kwargs</span><span class="p">[</span><span class="s2">"icoors_geom"</span><span class="p">]</span> <span class="o">=</span> <span class="n">icoors_geom</span>
+        <span class="n">kwargs</span><span class="p">[</span><span class="s2">"ideal_coords"</span><span class="p">]</span> <span class="o">=</span> <span class="n">ideal_coords</span>
+    <span class="k">return</span> <span class="n">RefinedResidueType</span><span class="p">(</span><span class="o">**</span><span class="n">kwargs</span><span class="p">)</span>
+
+
 <span class="k">def</span><span class="w"> </span><span class="nf">refined_from_raw</span><span class="p">(</span><span class="n">raw</span><span class="p">:</span> <span class="n">RawResidueType</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">RefinedResidueType</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""Refine a raw residue without loading any framework or default database."""</span>
-    <span class="k">return</span> <span class="n">RefinedResidueType</span><span class="p">(</span>
-        <span class="o">**</span><span class="p">{</span>
-            <span class="n">field</span><span class="o">.</span><span class="n">name</span><span class="p">:</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">raw</span><span class="p">,</span> <span class="n">field</span><span class="o">.</span><span class="n">name</span><span class="p">)</span>
-            <span class="k">for</span> <span class="n">field</span> <span class="ow">in</span> <span class="n">attr</span><span class="o">.</span><span class="n">fields</span><span class="p">(</span><span class="n">RawResidueType</span><span class="p">)</span>
-        <span class="p">}</span>
-    <span class="p">)</span>
+    <span class="k">return</span> <span class="n">_refined_from_raw_with_icoors</span><span class="p">(</span><span class="n">raw</span><span class="p">)</span>
 
 
 <span class="n">_REFINED</span> <span class="o">=</span> <span class="n">WeakIdentityLRU</span><span class="p">(</span><span class="n">capacity</span><span class="o">=</span><span class="mi">512</span><span class="p">)</span>
@@ -1168,15 +1215,7 @@
 <span class="p">)</span>
 
 
-<span class="k">def</span><span class="w"> </span><span class="nf">cached_refined_from_raw</span><span class="p">(</span><span class="n">raw</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">copy_derived</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">True</span><span class="p">):</span>
-    <span class="c1"># Raw records are mutable; include every input field so replacing geometry,</span>
-    <span class="c1"># identities or connectivity on the same owner cannot reuse stale topology.</span>
-    <span class="n">inputs</span> <span class="o">=</span> <span class="nb">tuple</span><span class="p">(</span><span class="nb">getattr</span><span class="p">(</span><span class="n">raw</span><span class="p">,</span> <span class="n">name</span><span class="p">)</span> <span class="k">for</span> <span class="n">name</span> <span class="ow">in</span> <span class="n">_RAW_FIELDS</span><span class="p">)</span>
-    <span class="k">try</span><span class="p">:</span>
-        <span class="nb">hash</span><span class="p">(</span><span class="n">inputs</span><span class="p">)</span>
-    <span class="k">except</span> <span class="ne">TypeError</span><span class="p">:</span>
-        <span class="k">return</span> <span class="n">refined_from_raw</span><span class="p">(</span><span class="n">raw</span><span class="p">)</span>
-    <span class="n">prototype</span> <span class="o">=</span> <span class="n">_REFINED</span><span class="o">.</span><span class="n">get_or_create</span><span class="p">(</span><span class="n">raw</span><span class="p">,</span> <span class="n">inputs</span><span class="p">,</span> <span class="k">lambda</span><span class="p">:</span> <span class="n">refined_from_raw</span><span class="p">(</span><span class="n">raw</span><span class="p">))</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">_clone_refined</span><span class="p">(</span><span class="n">prototype</span><span class="p">:</span> <span class="n">RefinedResidueType</span><span class="p">,</span> <span class="n">copy_derived</span><span class="p">:</span> <span class="nb">bool</span><span class="p">):</span>
     <span class="c1"># Preserve raw-field sharing while giving each caller an independent instance</span>
     <span class="c1"># so in-place annotations cannot leak across ResidueTypeSets.</span>
     <span class="n">result</span> <span class="o">=</span> <span class="n">copy</span><span class="o">.</span><span class="n">copy</span><span class="p">(</span><span class="n">prototype</span><span class="p">)</span>
@@ -1186,6 +1225,76 @@
             <span class="c1"># mappings/sets. Copy their storage without traversing chemistry again.</span>
             <span class="nb">setattr</span><span class="p">(</span><span class="n">result</span><span class="p">,</span> <span class="n">name</span><span class="p">,</span> <span class="n">copy</span><span class="o">.</span><span class="n">copy</span><span class="p">(</span><span class="nb">getattr</span><span class="p">(</span><span class="n">prototype</span><span class="p">,</span> <span class="n">name</span><span class="p">)))</span>
     <span class="k">return</span> <span class="n">result</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">cached_refined_from_raw</span><span class="p">(</span><span class="n">raw</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">copy_derived</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">True</span><span class="p">):</span>
+    <span class="c1"># Raw records are mutable; include every input field so replacing geometry,</span>
+    <span class="c1"># identities or connectivity on the same owner cannot reuse stale topology.</span>
+    <span class="n">inputs</span> <span class="o">=</span> <span class="nb">tuple</span><span class="p">(</span><span class="nb">getattr</span><span class="p">(</span><span class="n">raw</span><span class="p">,</span> <span class="n">name</span><span class="p">)</span> <span class="k">for</span> <span class="n">name</span> <span class="ow">in</span> <span class="n">_RAW_FIELDS</span><span class="p">)</span>
+    <span class="k">try</span><span class="p">:</span>
+        <span class="nb">hash</span><span class="p">(</span><span class="n">inputs</span><span class="p">)</span>
+    <span class="k">except</span> <span class="ne">TypeError</span><span class="p">:</span>
+        <span class="k">return</span> <span class="n">refined_from_raw</span><span class="p">(</span><span class="n">raw</span><span class="p">)</span>
+    <span class="n">prototype</span> <span class="o">=</span> <span class="n">_REFINED</span><span class="o">.</span><span class="n">get_or_create</span><span class="p">(</span><span class="n">raw</span><span class="p">,</span> <span class="n">inputs</span><span class="p">,</span> <span class="k">lambda</span><span class="p">:</span> <span class="n">refined_from_raw</span><span class="p">(</span><span class="n">raw</span><span class="p">))</span>
+    <span class="k">return</span> <span class="n">_clone_refined</span><span class="p">(</span><span class="n">prototype</span><span class="p">,</span> <span class="n">copy_derived</span><span class="p">)</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_cached_refined_from_raw_batch</span><span class="p">(</span><span class="n">raws</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">copy_derived</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">True</span><span class="p">):</span>
+    <span class="n">raws</span> <span class="o">=</span> <span class="nb">list</span><span class="p">(</span><span class="n">raws</span><span class="p">)</span>
+    <span class="n">n</span> <span class="o">=</span> <span class="nb">len</span><span class="p">(</span><span class="n">raws</span><span class="p">)</span>
+    <span class="k">if</span> <span class="n">n</span> <span class="o">&lt;=</span> <span class="mi">1</span><span class="p">:</span>
+        <span class="k">return</span> <span class="p">[</span><span class="n">cached_refined_from_raw</span><span class="p">(</span><span class="n">r</span><span class="p">,</span> <span class="n">copy_derived</span><span class="o">=</span><span class="n">copy_derived</span><span class="p">)</span> <span class="k">for</span> <span class="n">r</span> <span class="ow">in</span> <span class="n">raws</span><span class="p">]</span>
+
+    <span class="n">results</span> <span class="o">=</span> <span class="p">[</span><span class="kc">None</span><span class="p">]</span> <span class="o">*</span> <span class="n">n</span>
+    <span class="n">readiness_list</span> <span class="o">=</span> <span class="p">[]</span>
+    <span class="n">misses</span> <span class="o">=</span> <span class="p">[]</span>
+    <span class="k">with</span> <span class="n">_REFINED</span><span class="o">.</span><span class="n">_lock</span><span class="p">:</span>
+        <span class="n">entries</span> <span class="o">=</span> <span class="n">_REFINED</span><span class="o">.</span><span class="n">_entries</span>
+        <span class="k">for</span> <span class="n">i</span><span class="p">,</span> <span class="n">raw</span> <span class="ow">in</span> <span class="nb">enumerate</span><span class="p">(</span><span class="n">raws</span><span class="p">):</span>
+            <span class="n">inputs</span> <span class="o">=</span> <span class="nb">tuple</span><span class="p">(</span><span class="nb">getattr</span><span class="p">(</span><span class="n">raw</span><span class="p">,</span> <span class="n">name</span><span class="p">)</span> <span class="k">for</span> <span class="n">name</span> <span class="ow">in</span> <span class="n">_RAW_FIELDS</span><span class="p">)</span>
+            <span class="k">try</span><span class="p">:</span>
+                <span class="nb">hash</span><span class="p">(</span><span class="n">inputs</span><span class="p">)</span>
+            <span class="k">except</span> <span class="ne">TypeError</span><span class="p">:</span>
+                <span class="n">misses</span><span class="o">.</span><span class="n">append</span><span class="p">((</span><span class="n">i</span><span class="p">,</span> <span class="n">raw</span><span class="p">,</span> <span class="kc">None</span><span class="p">))</span>
+                <span class="k">continue</span>
+            <span class="n">key</span> <span class="o">=</span> <span class="p">((</span><span class="nb">id</span><span class="p">(</span><span class="n">raw</span><span class="p">),),</span> <span class="n">inputs</span><span class="p">)</span>
+            <span class="n">entry</span> <span class="o">=</span> <span class="n">entries</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">key</span><span class="p">)</span>
+            <span class="k">if</span> <span class="n">entry</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="n">entry</span><span class="p">[</span><span class="mi">0</span><span class="p">][</span><span class="mi">0</span><span class="p">]()</span> <span class="ow">is</span> <span class="n">raw</span><span class="p">:</span>
+                <span class="n">entries</span><span class="o">.</span><span class="n">move_to_end</span><span class="p">(</span><span class="n">key</span><span class="p">)</span>
+                <span class="k">if</span> <span class="nb">len</span><span class="p">(</span><span class="n">entry</span><span class="p">)</span> <span class="o">&gt;</span> <span class="mi">2</span> <span class="ow">and</span> <span class="n">entry</span><span class="p">[</span><span class="mi">2</span><span class="p">]:</span>
+                    <span class="n">readiness_list</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">entry</span><span class="p">[</span><span class="mi">2</span><span class="p">])</span>
+                <span class="n">results</span><span class="p">[</span><span class="n">i</span><span class="p">]</span> <span class="o">=</span> <span class="n">_clone_refined</span><span class="p">(</span><span class="n">entry</span><span class="p">[</span><span class="mi">1</span><span class="p">],</span> <span class="n">copy_derived</span><span class="p">)</span>
+            <span class="k">else</span><span class="p">:</span>
+                <span class="n">misses</span><span class="o">.</span><span class="n">append</span><span class="p">((</span><span class="n">i</span><span class="p">,</span> <span class="n">raw</span><span class="p">,</span> <span class="n">inputs</span><span class="p">))</span>
+    <span class="k">for</span> <span class="n">readiness</span> <span class="ow">in</span> <span class="n">readiness_list</span><span class="p">:</span>
+        <span class="n">_REFINED</span><span class="o">.</span><span class="n">_wait_readiness</span><span class="p">(</span><span class="n">readiness</span><span class="p">)</span>
+
+    <span class="k">if</span> <span class="n">misses</span><span class="p">:</span>
+        <span class="n">icoor_data</span> <span class="o">=</span> <span class="p">[</span><span class="n">_icoors_arrays</span><span class="p">(</span><span class="n">raw</span><span class="o">.</span><span class="n">icoors</span><span class="p">)</span> <span class="k">for</span> <span class="n">_</span><span class="p">,</span> <span class="n">raw</span><span class="p">,</span> <span class="n">_</span> <span class="ow">in</span> <span class="n">misses</span><span class="p">]</span>
+        <span class="n">coords_batch</span> <span class="o">=</span> <span class="n">_build_coords_from_icoors_batch</span><span class="p">(</span>
+            <span class="p">[(</span><span class="n">anc</span><span class="p">,</span> <span class="n">geom</span><span class="p">)</span> <span class="k">for</span> <span class="n">_</span><span class="p">,</span> <span class="n">anc</span><span class="p">,</span> <span class="n">geom</span> <span class="ow">in</span> <span class="n">icoor_data</span><span class="p">]</span>
+        <span class="p">)</span>
+        <span class="k">for</span> <span class="p">(</span><span class="n">i</span><span class="p">,</span> <span class="n">raw</span><span class="p">,</span> <span class="n">inputs</span><span class="p">),</span> <span class="p">(</span><span class="n">idx</span><span class="p">,</span> <span class="n">anc</span><span class="p">,</span> <span class="n">geom</span><span class="p">),</span> <span class="n">coords</span> <span class="ow">in</span> <span class="nb">zip</span><span class="p">(</span>
+            <span class="n">misses</span><span class="p">,</span> <span class="n">icoor_data</span><span class="p">,</span> <span class="n">coords_batch</span>
+        <span class="p">):</span>
+
+            <span class="k">def</span><span class="w"> </span><span class="nf">_build</span><span class="p">(</span>
+                <span class="n">_raw</span><span class="o">=</span><span class="n">raw</span><span class="p">,</span> <span class="n">_idx</span><span class="o">=</span><span class="n">idx</span><span class="p">,</span> <span class="n">_anc</span><span class="o">=</span><span class="n">anc</span><span class="p">,</span> <span class="n">_geom</span><span class="o">=</span><span class="n">geom</span><span class="p">,</span> <span class="n">_coords</span><span class="o">=</span><span class="n">coords</span>
+            <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">RefinedResidueType</span><span class="p">:</span>
+                <span class="k">return</span> <span class="n">_refined_from_raw_with_icoors</span><span class="p">(</span>
+                    <span class="n">_raw</span><span class="p">,</span>
+                    <span class="n">icoors_index</span><span class="o">=</span><span class="n">_idx</span><span class="p">,</span>
+                    <span class="n">icoors_ancestors</span><span class="o">=</span><span class="n">_anc</span><span class="p">,</span>
+                    <span class="n">icoors_geom</span><span class="o">=</span><span class="n">_geom</span><span class="p">,</span>
+                    <span class="n">ideal_coords</span><span class="o">=</span><span class="n">_coords</span><span class="p">,</span>
+                <span class="p">)</span>
+
+            <span class="k">if</span> <span class="n">inputs</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+                <span class="n">results</span><span class="p">[</span><span class="n">i</span><span class="p">]</span> <span class="o">=</span> <span class="n">_build</span><span class="p">()</span>
+            <span class="k">else</span><span class="p">:</span>
+                <span class="n">prototype</span> <span class="o">=</span> <span class="n">_REFINED</span><span class="o">.</span><span class="n">get_or_create</span><span class="p">(</span><span class="n">raw</span><span class="p">,</span> <span class="n">inputs</span><span class="p">,</span> <span class="n">_build</span><span class="p">)</span>
+                <span class="n">results</span><span class="p">[</span><span class="n">i</span><span class="p">]</span> <span class="o">=</span> <span class="n">_clone_refined</span><span class="p">(</span><span class="n">prototype</span><span class="p">,</span> <span class="n">copy_derived</span><span class="p">)</span>
+    <span class="k">return</span> <span class="n">results</span>
 
 
 <span class="nd">@attr</span><span class="o">.</span><span class="n">s</span><span class="p">(</span><span class="n">auto_attribs</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
@@ -1215,10 +1324,9 @@
 
     <span class="nd">@classmethod</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">from_database</span><span class="p">(</span><span class="bp">cls</span><span class="p">,</span> <span class="n">chemical_db</span><span class="p">:</span> <span class="n">typing</span><span class="o">.</span><span class="n">Any</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="s2">"ResidueTypeSet"</span><span class="p">:</span>
-        <span class="n">residue_types</span> <span class="o">=</span> <span class="p">[</span>
-            <span class="n">cached_refined_from_raw</span><span class="p">(</span><span class="n">r</span><span class="p">,</span> <span class="n">copy_derived</span><span class="o">=</span><span class="bp">cls</span><span class="o">.</span><span class="n">_copy_derived</span><span class="p">)</span>
-            <span class="k">for</span> <span class="n">r</span> <span class="ow">in</span> <span class="n">chemical_db</span><span class="o">.</span><span class="n">residues</span>
-        <span class="p">]</span>
+        <span class="n">residue_types</span> <span class="o">=</span> <span class="n">_cached_refined_from_raw_batch</span><span class="p">(</span>
+            <span class="n">chemical_db</span><span class="o">.</span><span class="n">residues</span><span class="p">,</span> <span class="n">copy_derived</span><span class="o">=</span><span class="bp">cls</span><span class="o">.</span><span class="n">_copy_derived</span>
+        <span class="p">)</span>
         <span class="k">return</span> <span class="bp">cls</span><span class="o">.</span><span class="n">from_restype_list</span><span class="p">(</span><span class="n">chemical_db</span><span class="p">,</span> <span class="n">residue_types</span><span class="p">)</span>
 
 <div class="viewcode-block" id="ResidueTypeSet.extended">
@@ -1232,10 +1340,9 @@
             <span class="ow">or</span> <span class="nb">any</span><span class="p">(</span><span class="n">a</span> <span class="ow">is</span> <span class="ow">not</span> <span class="n">b</span> <span class="k">for</span> <span class="n">a</span><span class="p">,</span> <span class="n">b</span> <span class="ow">in</span> <span class="nb">zip</span><span class="p">(</span><span class="n">chemical_db</span><span class="o">.</span><span class="n">residues</span><span class="p">,</span> <span class="n">old</span><span class="p">))</span>
         <span class="p">):</span>
             <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"chemical_db does not extend this residue type set"</span><span class="p">)</span>
-        <span class="n">added</span> <span class="o">=</span> <span class="p">[</span>
-            <span class="n">cached_refined_from_raw</span><span class="p">(</span><span class="n">r</span><span class="p">,</span> <span class="n">copy_derived</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">_copy_derived</span><span class="p">)</span>
-            <span class="k">for</span> <span class="n">r</span> <span class="ow">in</span> <span class="n">chemical_db</span><span class="o">.</span><span class="n">residues</span><span class="p">[</span><span class="nb">len</span><span class="p">(</span><span class="n">old</span><span class="p">)</span> <span class="p">:]</span>
-        <span class="p">]</span>
+        <span class="n">added</span> <span class="o">=</span> <span class="n">_cached_refined_from_raw_batch</span><span class="p">(</span>
+            <span class="n">chemical_db</span><span class="o">.</span><span class="n">residues</span><span class="p">[</span><span class="nb">len</span><span class="p">(</span><span class="n">old</span><span class="p">)</span> <span class="p">:],</span> <span class="n">copy_derived</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">_copy_derived</span>
+        <span class="p">)</span>
         <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">from_restype_list</span><span class="p">(</span><span class="n">chemical_db</span><span class="p">,</span> <span class="p">[</span><span class="o">*</span><span class="bp">self</span><span class="o">.</span><span class="n">residue_types</span><span class="p">,</span> <span class="o">*</span><span class="n">added</span><span class="p">])</span></div>
 
 </pre></div>
