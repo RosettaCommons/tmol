@@ -190,6 +190,20 @@ __device__ __forceinline__ void lbfgs_solve_lower_warp(
     int M_cap,
     int m,
     int history_start) {
+  if (m <= 32) {
+    int const lane = threadIdx.x;
+    int const slot = lbfgs_slot(history_start, lane, m);
+    double const diag = lane < m ? sy_p[slot * M_cap + slot] : 0.;
+    double rhs = lane < m ? du_p[lane] - vq_p[lane] : 0.;
+    for (int i = 0; i < m; ++i) {
+      double pi = lane == i ? rhs / (diag == 0. ? 1. : diag) : 0.;
+      pi = __shfl_sync(0xffffffffu, pi, i);
+      if (lane == i) pp_p[slot] = pi;
+      if (lane > i && lane < m)
+        rhs -= sy_p[lbfgs_slot(history_start, i, m) * M_cap + slot] * pi;
+    }
+    return;
+  }
   __shared__ double diag[kMaxHistory];
   __shared__ double rhs[kMaxHistory];
   int const lane = int(threadIdx.x);
@@ -370,7 +384,7 @@ void launch_direction(
       grad, q_buf, S, u_phys, d_out, hist_meta, P, M_cap, N, m);
 }
 
-template <typename Real, bool DevMeta, typename MathTag = detail::TuMathTag>
+template <typename Real, typename MathTag = detail::TuMathTag>
 __global__ __launch_bounds__(kBlockThreads) void k_lbfgs_write_slot(
     Real* __restrict__ old_dirs,
     Real* __restrict__ old_stps,
@@ -388,7 +402,7 @@ __global__ __launch_bounds__(kBlockThreads) void k_lbfgs_write_slot(
     int host_idx,
     int has_keep) {
   int idx;
-  if constexpr (DevMeta) {
+  if (hist_meta) {
     if (hist_meta[3] & 7) return;
     idx = hist_meta[2];
     if (idx < 0) return;
@@ -402,7 +416,7 @@ __global__ __launch_bounds__(kBlockThreads) void k_lbfgs_write_slot(
   bool kp;
   Real yv, sv;
   int64_t mat_off;
-  if constexpr (DevMeta) {
+  if (hist_meta) {
     kp = keep[p];
     yv = kp ? (y_or_grad[flat] - s_or_prev_grad[flat]) : Real(0);
     sv = kp ? (x[flat] - x_ref[flat]) : Real(0);
@@ -527,28 +541,24 @@ __global__ __launch_bounds__(kBlockThreads) void k_lbfgs_update_sy(
   }
 }
 
+// Reset the ring and trial steps while clearing the per-pose Gram matrix.
+// Each CTA owns one SY row so even a full history exposes parallel stores.
 template <typename Real, typename MathTag = detail::TuMathTag>
-__global__ __launch_bounds__(kBlockThreads) void k_lbfgs_init_iter1(
-    Real* __restrict__ t,
-    int32_t* __restrict__ hist_meta,
-    const double* __restrict__ params,
-    int P) {
-  if (blockIdx.x == 0 && threadIdx.x == 0) {
-    hist_meta[0] = 0;
-    hist_meta[1] = 0;
-    hist_meta[2] = -1;
-    hist_meta[3] = 0;
-  }
-  Real const lr = Real(params[0]);
-  for (int p = int(threadIdx.x); p < P; p += kBlockThreads) {
-    t[p] = lr;
+__global__ void k_lbfgs_reset_history(
+    double* SY, Real* t, int32_t* hist_meta, const double* params, int cap) {
+  int const p = blockIdx.y, row = blockIdx.x;
+  for (int c = threadIdx.x; c < cap; c += blockDim.x)
+    SY[(int64_t(p) * cap + row) * cap + c] = 0.;
+  if (row == 0 && threadIdx.x == 0) {
+    t[p] = Real(params[0]);
+    if (p == 0) {
+      hist_meta[0] = hist_meta[1] = hist_meta[3] = 0;
+      hist_meta[2] = -1;
+    }
   }
 }
 
-template <
-    typename Real,
-    bool AdvanceMetaP1,
-    typename MathTag = detail::TuMathTag>
+template <typename Real, typename MathTag = detail::TuMathTag>
 __global__ __launch_bounds__(kBlockThreads) void k_lbfgs_curvature_check(
     const Real* __restrict__ x,
     const Real* __restrict__ x_ref,
@@ -560,8 +570,7 @@ __global__ __launch_bounds__(kBlockThreads) void k_lbfgs_curvature_check(
     int M_cap,
     int N) {
   if (hist_meta[3] & 7) return;
-  int const p = AdvanceMetaP1 ? 0 : int(blockIdx.x);
-  if (!AdvanceMetaP1 && p >= P) return;
+  int const p = int(blockIdx.x);
   int64_t const base = int64_t(p) * N;
   double acc = 0.0;
   for (int k = int(threadIdx.x); k < N; k += kBlockThreads) {
@@ -574,7 +583,7 @@ __global__ __launch_bounds__(kBlockThreads) void k_lbfgs_curvature_check(
   if (threadIdx.x == 0) {
     bool const kp = (ys > 1e-6);
     keep[p] = kp;
-    if constexpr (AdvanceMetaP1) {
+    if (P == 1) {
       advance_hist_meta(hist_meta, M_cap, kp);
     }
   }
@@ -674,6 +683,9 @@ __launch_bounds__(kBlockThreads) void k_lbfgs_post_dir_and_first_trial(
 
   // Directional derivative check 1: flip signs of positive components.
   if (!inactive && gtd > Real(-1e-5)) {
+    // Consume the previous shared result in every warp before reusing the
+    // reduction scratch for a corrected direction.
+    __syncthreads();
     double acc1 = 0.0;
     for (int k = int(threadIdx.x); k < N; k += kBlockThreads) {
       Real const gk = flat_grad[base + k];
@@ -689,6 +701,7 @@ __launch_bounds__(kBlockThreads) void k_lbfgs_post_dir_and_first_trial(
 
     // Directional derivative check 2: fall back to steepest descent.
     if (gtd > Real(-1e-5)) {
+      __syncthreads();
       double acc2 = 0.0;
       for (int k = int(threadIdx.x); k < N; k += kBlockThreads) {
         Real const gk = flat_grad[base + k];
@@ -1199,7 +1212,7 @@ void lbfgs_update_history_native(
         "lbfgs_update_history_native: CUDA gridDim.y exceeds 65535");
     cudaStream_t st = detail::tu_cuda_stream();
     dim3 const grid_pn((N - 1) / kBlockThreads + 1, P);
-    k_lbfgs_write_slot<Real, false, detail::TuMathTag>
+    k_lbfgs_write_slot<Real, detail::TuMathTag>
         <<<grid_pn, kBlockThreads, 0, st>>>(
             old_dirs_slot,
             old_stps_slot,
@@ -1216,7 +1229,8 @@ void lbfgs_update_history_native(
             N,
             idx,
             has_keep ? 1 : 0);
-    k_lbfgs_update_sy<Real, false, detail::TuMathTag>
+    // Without the fused gradient dot, this kernel only reads FP64 history.
+    k_lbfgs_update_sy<double, false, detail::TuMathTag>
         <<<pm, kBlockThreads, 0, st>>>(
             Y, S, SY, nullptr, nullptr, nullptr, P, M_cap, N, idx, m);
 #else
@@ -1308,9 +1322,8 @@ void lbfgs_step_prep_cuda_native(
           old_stps_mat, 0, sizeof(Real) * int64_t(M_cap) * P * N, st);
       cudaMemsetAsync(Y, 0, sizeof(double) * int64_t(P) * M_cap * N, st);
       cudaMemsetAsync(S, 0, sizeof(double) * int64_t(P) * M_cap * N, st);
-      cudaMemsetAsync(SY, 0, sizeof(double) * int64_t(P) * M_cap * M_cap, st);
-      k_lbfgs_init_iter1<Real, detail::TuMathTag>
-          <<<1, kBlockThreads, 0, st>>>(t, hist_meta, params, P);
+      k_lbfgs_reset_history<Real, detail::TuMathTag>
+          <<<dim3(M_cap, P), 32, 0, st>>>(SY, t, hist_meta, params, M_cap);
     } else {
       int const mb = m_bound < 1 ? 1 : (m_bound > M_cap ? M_cap : m_bound);
       int const pm = score::common::checked_dispatch_product(
@@ -1318,34 +1331,22 @@ void lbfgs_step_prep_cuda_native(
       int const n_blocks_n = (N - 1) / kBlockThreads + 1;
       dim3 const grid_pn(n_blocks_n, P);
       double* a = small_buf;
-      if (P == 1) {
-        k_lbfgs_curvature_check<Real, true, detail::TuMathTag>
-            <<<1, kBlockThreads, 0, st>>>(
-                x,
-                x_ref,
-                flat_grad,
-                prev_flat_grad,
-                keep,
-                hist_meta,
-                1,
-                M_cap,
-                N);
-      } else {
-        k_lbfgs_curvature_check<Real, false, detail::TuMathTag>
-            <<<P, kBlockThreads, 0, st>>>(
-                x,
-                x_ref,
-                flat_grad,
-                prev_flat_grad,
-                keep,
-                hist_meta,
-                P,
-                M_cap,
-                N);
+      k_lbfgs_curvature_check<Real, detail::TuMathTag>
+          <<<P, kBlockThreads, 0, st>>>(
+              x,
+              x_ref,
+              flat_grad,
+              prev_flat_grad,
+              keep,
+              hist_meta,
+              P,
+              M_cap,
+              N);
+      if (P > 1) {
         k_lbfgs_advance_meta<detail::TuMathTag>
             <<<1, kBlockThreads, 0, st>>>(keep, hist_meta, P, M_cap);
       }
-      k_lbfgs_write_slot<Real, true, detail::TuMathTag>
+      k_lbfgs_write_slot<Real, detail::TuMathTag>
           <<<grid_pn, kBlockThreads, 0, st>>>(
               old_dirs_mat,
               old_stps_mat,

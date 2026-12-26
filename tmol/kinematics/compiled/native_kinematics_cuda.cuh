@@ -102,6 +102,23 @@ __device__ __forceinline__ bool f1f2_nonzero(const SumReal v[6]) {
          || v[3] != SumReal(0) || v[4] != SumReal(0) || v[5] != SumReal(0);
 }
 
+// Inclusive affine prefix in row-vector composition order. Keeping the five
+// shuffle stages rolled avoids copying twelve components of matrix code at
+// every stage in each CTA/fused kernel.
+template <typename Real>
+__device__ __forceinline__ Affine43<Real> warp_affine_prefix(
+    Affine43<Real> value, int lane, int count) {
+#pragma unroll 1
+  for (int offset = 1; offset < count; offset <<= 1) {
+    Affine43<Real> prefix;
+#pragma unroll
+    for (int c = 0; c < 12; ++c)
+      prefix.m[c] = __shfl_up_sync(0xffffffff, value.m[c], offset);
+    if (lane >= offset) value = Affine43<Real>::compose(value, prefix);
+  }
+  return value;
+}
+
 template <typename Real, typename Int>
 __device__ __forceinline__ void scan_path_thread(
     int path, ForwardScan<Real, Int> p) {
@@ -141,16 +158,7 @@ __device__ __forceinline__ void scan_path_warp(
     if (lane == 0 && base != start) {
       value = Affine43<Real>::compose(value, carry);
     }
-    for (int offset = 1; offset < count; offset <<= 1) {
-      Affine43<Real> prefix;
-#pragma unroll
-      for (int i = 0; i < 12; ++i) {
-        prefix.m[i] = __shfl_up_sync(0xffffffff, value.m[i], offset);
-      }
-      if (lane >= offset) {
-        value = Affine43<Real>::compose(value, prefix);
-      }
-    }
+    value = warp_affine_prefix(value, lane, count);
     // Paths may share their initial atom, which is already in world space.
     if (valid && (base != start || lane != 0)) {
       value.store_full(p.HTs[node].data());
@@ -170,18 +178,8 @@ __device__ __forceinline__ void scan_path_cta(
   constexpr int kWarps = kBlockThreads >> 5;
   int const start = p.scans[path];
   int const stop = p.stop(path);
-  if (start < 0 || stop <= start || stop > p.nnodes || stop - start <= 1)
-    return;
-
   int const warp_id = tid >> 5;
   int const lane = tid & 31;
-
-  if (stop - start <= 32) {
-    if (warp_id == 0) {
-      scan_path_warp(path, lane, p);
-    }
-    return;
-  }
 
   Affine43<Real> carry = Affine43<Real>::identity();
   for (int base = start;;) {
@@ -198,17 +196,7 @@ __device__ __forceinline__ void scan_path_cta(
       value = Affine43<Real>::compose(value, carry);
     }
 
-#pragma unroll
-    for (int offset = 1; offset < 32; offset <<= 1) {
-      Affine43<Real> prefix;
-#pragma unroll
-      for (int c = 0; c < 12; ++c) {
-        prefix.m[c] = __shfl_up_sync(0xffffffff, value.m[c], offset);
-      }
-      if (lane >= offset) {
-        value = Affine43<Real>::compose(value, prefix);
-      }
-    }
+    value = warp_affine_prefix(value, lane, 32);
 
     if (lane == 31) {
       smem_warp[warp_id] = value;
@@ -218,17 +206,7 @@ __device__ __forceinline__ void scan_path_cta(
     if (warp_id == 0) {
       Affine43<Real> wt =
           (lane < kWarps) ? smem_warp[lane] : Affine43<Real>::identity();
-#pragma unroll
-      for (int offset = 1; offset < kWarps; offset <<= 1) {
-        Affine43<Real> prefix;
-#pragma unroll
-        for (int c = 0; c < 12; ++c) {
-          prefix.m[c] = __shfl_up_sync(0xffffffff, wt.m[c], offset);
-        }
-        if (lane >= offset) {
-          wt = Affine43<Real>::compose(wt, prefix);
-        }
-      }
+      wt = warp_affine_prefix(wt, lane, kWarps);
       if (lane < kWarps) {
         smem_warp[lane] = wt;
       }
@@ -386,18 +364,8 @@ __device__ __forceinline__ void scan_path_cta(
   constexpr int kWarps = kBlockThreads >> 5;
   int const start = p.scans[path];
   int const stop = p.stop(path);
-  if (start < 0 || stop <= start || stop > p.nnodes || stop - start <= 1)
-    return;
-
   int const warp_id = tid >> 5;
   int const lane = tid & 31;
-
-  if (stop - start <= 32) {
-    if (warp_id == 0) {
-      scan_path_warp(path, lane, p);
-    }
-    return;
-  }
 
   SumReal carry[6] = {0, 0, 0, 0, 0, 0};
   bool carry_nz = false;
@@ -536,7 +504,15 @@ __device__ void scan_mixed_paths(Scan p, int first, int count) {
 
 template <int Threads, typename Scan>
 __global__ void scan_cta(Scan p) {
-  scan_path_cta<Threads>(blockIdx.x, threadIdx.x, p, warp_scratch<Threads>(p));
+  int const path = blockIdx.x;
+  int const start = p.scans[path], stop = p.stop(path);
+  if (start < 0 || stop <= start || stop > p.nnodes || stop - start <= 1)
+    return;
+  if (stop - start <= 32) {
+    if (threadIdx.x < 32) scan_path_warp(path, threadIdx.x, p);
+    return;
+  }
+  scan_path_cta<Threads>(path, threadIdx.x, p, warp_scratch<Threads>(p));
 }
 template <typename Scan>
 __global__ void scan_warp(Scan p) {
@@ -545,10 +521,10 @@ __global__ void scan_warp(Scan p) {
     scan_path_warp(static_cast<int>(path), threadIdx.x % 32, p);
 }
 template <typename Scan>
-__global__ void scan_hybrid(Scan p) {
-  int first = blockIdx.x * kHybridBlockThreads;
+__global__ void scan_hybrid(Scan p, int paths_per_cta) {
+  int first = blockIdx.x * paths_per_cta;
   scan_mixed_paths<kHybridBlockThreads, kShortPathLimit>(
-      p, first, min(kHybridBlockThreads, p.nscans - first));
+      p, first, min(paths_per_cta, p.nscans - first));
 }
 
 template <int CtaThreads, typename Scan>
@@ -560,11 +536,15 @@ void launch_scan(Scan p, cudaStream_t stream) {
     int threads = p.nscans <= kWarpSmallGridScanLimit ? 64 : 128;
     scan_warp<<<ceil_div_int(p.nscans, threads / 32), threads, 0, stream>>>(p);
   } else {
+    // With few independent paths, distribute the serial per-lane scans
+    // across more SMs. Keep a full CTA available for a long deferred path.
+    int paths_per_cta =
+        std::min(kHybridBlockThreads, ceil_div_int(p.nscans, 128));
     scan_hybrid<<<
-        ceil_div_int(p.nscans, kHybridBlockThreads),
+        ceil_div_int(p.nscans, paths_per_cta),
         kHybridBlockThreads,
         0,
-        stream>>>(p);
+        stream>>>(p, paths_per_cta);
   }
 }
 
@@ -924,16 +904,7 @@ __global__ void k_fwd_batched_warp(
           if (lane == 0 && base_k != start) {
             value = Affine43<Real>::compose(value, carry);
           }
-          for (int offset = 1; offset < count; offset <<= 1) {
-            Affine43<Real> prefix;
-#pragma unroll
-            for (int c = 0; c < 12; ++c) {
-              prefix.m[c] = __shfl_up_sync(0xffffffff, value.m[c], offset);
-            }
-            if (lane >= offset) {
-              value = Affine43<Real>::compose(value, prefix);
-            }
-          }
+          value = warp_affine_prefix(value, lane, count);
           if (valid && local_node > 0 && (base_k != start || lane != 0)) {
             smem_ht[local_node] = value;
             int const gnode = base + local_node;

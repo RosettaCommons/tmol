@@ -1316,3 +1316,58 @@ def test_lbfgs_armijo_legacy_multisegment_unpickle_raises(torch_device):
                 "param_groups": [dict(opt.param_groups[0])],
             }
         )
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+def test_masked_history_slot_and_gram_update(
+    torch_device: torch.device, dtype: torch.dtype
+) -> None:
+    """Only the selected slot and Gram row/column change for each pose."""
+    from tmol._load_ext import _load_bridge
+
+    # Integer-valued floats give an exact oracle across both reduction orders.
+    poses, capacity, size = 3, 4, 257
+    data = torch.arange(poses * size, device=torch_device).reshape(poses, size)
+    y, s = (data % 7).to(dtype), (data % 5 - 2).to(dtype)
+    x = -y
+    keep = torch.tensor([False, True, False], device=torch_device)
+    Y = y.double()[:, None].repeat(1, capacity, 1)
+    S = s.double()[:, None].repeat(1, capacity, 1)
+    SY = torch.full((poses, capacity, capacity), -1.0, device=torch_device).double()
+    ref = torch.ones_like(x)
+    dirs, steps = (torch.full_like(x, float("nan")) for _ in range(2))
+    _load_bridge().lbfgs_op(1, [dirs, steps, Y, S, SY, ref, y, s, x, keep], 2, 3)
+
+    y_slot, s_slot = (torch.where(keep[:, None], v, 0) for v in (y, s))
+    expected_y = y.double()[:, None].repeat(1, capacity, 1)
+    expected_s = s.double()[:, None].repeat(1, capacity, 1)
+    expected_y[:, 2], expected_s[:, 2] = y_slot, s_slot
+    gram = expected_s @ expected_y.transpose(1, 2)
+    expected_sy = torch.full_like(SY, -1)
+    expected_sy[:, 2, :3] = gram[:, 2, :3]
+    expected_sy[:, :3, 2] = gram[:, :3, 2]
+    torch.testing.assert_close(
+        (dirs, steps, Y, S, SY, ref),
+        (
+            y_slot,
+            s_slot,
+            expected_y,
+            expected_s,
+            expected_sy,
+            torch.where(keep[:, None], x, 1),
+        ),
+        atol=0,
+        rtol=0,
+    )
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+@pytest.mark.parametrize("depth", [1, 31, 32, 33])
+def test_rotated_direction_across_warp_boundary(depth: int) -> None:
+    from tmol.tests.optimization.test_lbfgs_native_direction import _direction, _history
+
+    # Keep unpublished slots poisoned and wrap the oldest pair across slot 0.
+    history = _history(2, 40, 67, depth, torch.float64)
+    expected = _direction(*history, depth, depth - 1)
+    actual = _direction(*(t.cuda() for t in history), depth, depth - 1)
+    torch.testing.assert_close(actual.cpu(), expected, atol=1e-12, rtol=1e-12)
