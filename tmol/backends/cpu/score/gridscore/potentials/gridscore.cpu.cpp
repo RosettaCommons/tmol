@@ -20,10 +20,21 @@ namespace tmol::score::gridscore::potentials {
       int64_t>
 
 TMOL_INSTANTIATE_GRIDSCORE_CPU(GridBuildDispatch);
-TMOL_INSTANTIATE_GRIDSCORE_CPU(GridInterpDispatch);
-TMOL_INSTANTIATE_GRIDSCORE_CPU(GridScoreDispatch);
 TMOL_INSTANTIATE_GRIDSCORE_CPU(LiveHBondDispatch);
 TMOL_INSTANTIATE_GRIDSCORE_CPU(LiveLKBallDispatch);
+
+// Float32 CPU/CUDA grid interpolation and scoring reuse the HasScales=true
+// instantiation with empty scale views, avoiding duplicate float32 kernels.
+template struct GridInterpDispatch<
+    common::DeviceOperations,
+    tmol::Device::CPU,
+    double,
+    int64_t>;
+template struct GridScoreDispatch<
+    common::DeviceOperations,
+    tmol::Device::CPU,
+    double,
+    int64_t>;
 
 #define TMOL_INSTANTIATE_GRIDSCORE_STORAGE_CPU(Dispatch, Storage) \
   template struct Dispatch<                                       \

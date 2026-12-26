@@ -232,21 +232,21 @@ bool has_internal_overlap(Tensor const& t) {
 
 struct TensorSpan {
   bool valid;
+  bool contiguous;
   __int128 lo;
   __int128 hi;
-  decltype(std::declval<Tensor const&>().device()) device;
 };
 
 TensorSpan compute_tensor_span(Tensor const& t) {
-  auto const dev = t.device();
   int64_t const n = t.numel();
-  if (n == 0) return {false, 0, 0, dev};
+  if (n == 0) return {false, true, 0, 0};
   __int128 const elem = element_size_bytes(t.scalar_type());
   __int128 const base =
       static_cast<__int128>(reinterpret_cast<std::uintptr_t>(t.data_ptr()));
   __int128 lo_byte = 0;
   __int128 hi_byte = 0;
-  if (t.is_contiguous()) {
+  bool const contig = t.is_contiguous();
+  if (contig) {
     lo_byte = base;
     hi_byte = base + static_cast<__int128>(n) * elem;
   } else {
@@ -272,7 +272,7 @@ TensorSpan compute_tensor_span(Tensor const& t) {
                             std::numeric_limits<std::uintptr_t>::max())
                             + 1,
       "tensor byte span out of address range");
-  return {true, lo_byte, hi_byte, dev};
+  return {true, contig, lo_byte, hi_byte};
 }
 
 bool tensors_overlap_periodic(Tensor const& a, Tensor const& b) {
@@ -414,8 +414,7 @@ bool tensors_overlap_periodic(Tensor const& a, Tensor const& b) {
 }
 
 bool spans_may_overlap(TensorSpan const& a, TensorSpan const& b) {
-  return a.valid && b.valid && a.device == b.device && a.lo < b.hi
-         && b.lo < a.hi;
+  return a.valid && b.valid && a.lo < b.hi && b.lo < a.hi;
 }
 
 bool tensors_overlap(
@@ -424,6 +423,7 @@ bool tensors_overlap(
     Tensor const& b,
     TensorSpan const& sb) {
   if (!spans_may_overlap(sa, sb)) return false;
+  if (sa.contiguous && sb.contiguous) return true;
   return tensors_overlap_periodic(a, b);
 }
 
@@ -447,6 +447,149 @@ void check_same_device_dtype(
       " has mismatched dtype");
 }
 
+struct LbfgsCoreDims {
+  int64_t n_poses;
+  int64_t n_dofs;
+  int64_t history;
+};
+
+LbfgsCoreDims check_lbfgs_core_state(
+    char const* op,
+    Tensor const& x,
+    Tensor const& g,
+    Tensor const& s_hist,
+    Tensor const& y_hist,
+    Tensor const& rho,
+    int64_t n_trials) {
+  TORCH_CHECK(x.dim() == 2, op, ": x must be 2D [pose, dof]");
+  int64_t const n_poses = x.size(0);
+  int64_t const n_dofs = x.size(1);
+  TORCH_CHECK(
+      n_poses <= std::numeric_limits<int>::max()
+          && n_dofs <= std::numeric_limits<int>::max()
+          && n_trials <= std::numeric_limits<int>::max(),
+      op,
+      ": dimension exceeds 32-bit index range");
+  TORCH_CHECK(
+      g.dim() == 2 && g.size(0) == n_poses && g.size(1) == n_dofs,
+      op,
+      ": g must match x shape [pose, dof]");
+  TORCH_CHECK(
+      s_hist.dim() == 3 && s_hist.size(0) == n_poses
+          && s_hist.size(2) == n_dofs,
+      op,
+      ": s_hist must have shape [pose, history, dof]");
+  int64_t const history = s_hist.size(1);
+  TORCH_CHECK(history <= MAX_HISTORY, "L-BFGS history is too long");
+  TORCH_CHECK(
+      y_hist.dim() == 3 && y_hist.size(0) == n_poses
+          && y_hist.size(1) == history && y_hist.size(2) == n_dofs,
+      op,
+      ": y_hist must match s_hist shape");
+  TORCH_CHECK(
+      rho.dim() == 2 && rho.size(0) == n_poses && rho.size(1) == history,
+      op,
+      ": rho must have shape [pose, history]");
+
+  auto const ftype = x.scalar_type();
+  check_same_device_dtype(x, g, op, "g", ftype);
+  check_same_device_dtype(x, s_hist, op, "s_hist", ftype);
+  check_same_device_dtype(x, y_hist, op, "y_hist", ftype);
+  check_same_device_dtype(x, rho, op, "rho", ftype);
+  return {n_poses, n_dofs, history};
+}
+
+void check_pose_1d(
+    char const* op,
+    Tensor const& x,
+    Tensor const& t,
+    char const* name,
+    int64_t n_poses,
+    tmol::native::ScalarType dtype) {
+  TORCH_CHECK(
+      t.dim() == 1 && t.size(0) == n_poses,
+      op,
+      ": ",
+      name,
+      " must have shape [pose]");
+  check_same_device_dtype(x, t, op, name, dtype);
+}
+
+void check_lbfgs_ring_state(
+    char const* op,
+    Tensor const& x,
+    Tensor const& hist_state,
+    Tensor const& pose_scalars,
+    int64_t n_poses) {
+  TORCH_CHECK(
+      hist_state.dim() == 2 && hist_state.size(0) == 2
+          && hist_state.size(1) == n_poses,
+      op,
+      ": hist_state must have shape [2, pose]");
+  TORCH_CHECK(
+      pose_scalars.dim() == 2 && pose_scalars.size(0) == 4
+          && pose_scalars.size(1) == n_poses,
+      op,
+      ": pose_scalars must have shape [4, pose]");
+  check_same_device_dtype(
+      x, hist_state, op, "hist_state", tmol::native::ScalarType::Int);
+  check_same_device_dtype(x, pose_scalars, op, "pose_scalars", x.scalar_type());
+}
+
+void check_lbfgs_update_trials(
+    char const* op,
+    Tensor const& x,
+    Tensor const& trial_x,
+    Tensor const& trial_f,
+    Tensor const& trial_g,
+    Tensor const& alpha,
+    int64_t n_poses,
+    int64_t n_dofs,
+    int64_t n_trials) {
+  TORCH_CHECK(
+      trial_f.size(0) == n_poses && alpha.dim() == 2 && alpha.size(0) == n_poses
+          && alpha.size(1) == n_trials && trial_x.dim() == 3
+          && trial_x.size(0) == n_poses && trial_x.size(1) == n_trials
+          && trial_x.size(2) == n_dofs && trial_g.dim() == 3
+          && trial_g.size(0) == n_poses && trial_g.size(1) == n_trials
+          && trial_g.size(2) == n_dofs,
+      "expected trial coordinates/gradients [pose, trial, dof] and "
+      "energies/steps [pose, trial]");
+  auto const ftype = x.scalar_type();
+  check_same_device_dtype(x, trial_x, op, "trial_x", ftype);
+  check_same_device_dtype(x, trial_f, op, "trial_f", ftype);
+  check_same_device_dtype(x, trial_g, op, "trial_g", ftype);
+  check_same_device_dtype(x, alpha, op, "alpha", ftype);
+}
+
+template <size_t N, size_t... Is>
+std::array<TensorSpan, N> compute_tensor_spans_impl(
+    std::array<Tensor const*, N> const& all_tensors,
+    std::index_sequence<Is...>) {
+  return {compute_tensor_span(*all_tensors[Is])...};
+}
+
+template <size_t N>
+void check_mutable_no_overlap(
+    std::array<Tensor const*, N> const& all_tensors,
+    size_t n_mutable,
+    char const* internal_msg,
+    char const* alias_msg) {
+  auto const spans =
+      compute_tensor_spans_impl(all_tensors, std::make_index_sequence<N>{});
+  for (size_t i = 0; i < n_mutable; ++i) {
+    TORCH_CHECK(
+        spans[i].contiguous || !has_internal_overlap(*all_tensors[i]),
+        internal_msg);
+    for (size_t j = i + 1; j < N; ++j) {
+      TORCH_CHECK(
+          !tensors_overlap(
+              *all_tensors[i], spans[i], *all_tensors[j], spans[j]),
+          alias_msg);
+    }
+  }
+}
+
 }  // namespace
 
 std::tuple<Tensor, Tensor, Tensor> lbfgs_direction(
@@ -459,57 +602,18 @@ std::tuple<Tensor, Tensor, Tensor> lbfgs_direction(
     Tensor shrink,
     int64_t n_trials) {
   TORCH_CHECK(n_trials > 0, "n_trials must be positive");
-  TORCH_CHECK(x.dim() == 2, "lbfgs_direction: x must be 2D [pose, dof]");
-  int64_t const n_poses = x.size(0);
-  int64_t const n_dofs = x.size(1);
-  TORCH_CHECK(
-      n_poses <= std::numeric_limits<int>::max()
-          && n_dofs <= std::numeric_limits<int>::max()
-          && n_trials <= std::numeric_limits<int>::max(),
-      "lbfgs_direction: dimension exceeds 32-bit index range");
-  TORCH_CHECK(
-      g.dim() == 2 && g.size(0) == n_poses && g.size(1) == n_dofs,
-      "lbfgs_direction: g must match x shape [pose, dof]");
-  TORCH_CHECK(
-      s_hist.dim() == 3 && s_hist.size(0) == n_poses
-          && s_hist.size(2) == n_dofs,
-      "lbfgs_direction: s_hist must have shape [pose, history, dof]");
-  int64_t const history = s_hist.size(1);
-  TORCH_CHECK(history <= MAX_HISTORY, "L-BFGS history is too long");
-  TORCH_CHECK(
-      y_hist.dim() == 3 && y_hist.size(0) == n_poses
-          && y_hist.size(1) == history && y_hist.size(2) == n_dofs,
-      "lbfgs_direction: y_hist must match s_hist shape");
-  TORCH_CHECK(
-      rho.dim() == 2 && rho.size(0) == n_poses && rho.size(1) == history,
-      "lbfgs_direction: rho must have shape [pose, history]");
-  TORCH_CHECK(
-      gamma.dim() == 1 && gamma.size(0) == n_poses,
-      "lbfgs_direction: gamma must have shape [pose]");
-  TORCH_CHECK(
-      shrink.dim() == 1 && shrink.size(0) == n_poses,
-      "lbfgs_direction: shrink must have shape [pose]");
-
+  auto const dims = check_lbfgs_core_state(
+      "lbfgs_direction", x, g, s_hist, y_hist, rho, n_trials);
   auto const ftype = x.scalar_type();
-  check_same_device_dtype(x, g, "lbfgs_direction", "g", ftype);
-  check_same_device_dtype(x, s_hist, "lbfgs_direction", "s_hist", ftype);
-  check_same_device_dtype(x, y_hist, "lbfgs_direction", "y_hist", ftype);
-  check_same_device_dtype(x, rho, "lbfgs_direction", "rho", ftype);
-  check_same_device_dtype(x, gamma, "lbfgs_direction", "gamma", ftype);
-  check_same_device_dtype(x, shrink, "lbfgs_direction", "shrink", ftype);
+  check_pose_1d("lbfgs_direction", x, gamma, "gamma", dims.n_poses, ftype);
+  check_pose_1d("lbfgs_direction", x, shrink, "shrink", dims.n_poses, ftype);
 
-  TORCH_CHECK(
-      !has_internal_overlap(rho),
-      "lbfgs_direction: rho must be non-overlapping");
-  TensorSpan const rho_span = compute_tensor_span(rho);
-  std::array<Tensor const*, 6> const other_tensors = {
-      &x, &g, &s_hist, &y_hist, &gamma, &shrink};
-  for (Tensor const* other : other_tensors) {
-    TensorSpan const other_span = compute_tensor_span(*other);
-    TORCH_CHECK(
-        !tensors_overlap(rho, rho_span, *other, other_span),
-        "lbfgs_direction: rho must not overlap any other operand");
-  }
+  check_mutable_no_overlap(
+      std::array<Tensor const*, 7>{
+          &rho, &x, &g, &s_hist, &y_hist, &gamma, &shrink},
+      1,
+      "lbfgs_direction: rho must be non-overlapping",
+      "lbfgs_direction: rho must not overlap any other operand");
 
 #ifdef WITH_CUDA
   // TView drops the device index, so guard before CUDA dispatch.
@@ -560,124 +664,61 @@ Tensor lbfgs_update(
     double c1,
     double atol,
     int64_t patience) {
-  TORCH_CHECK(x.dim() == 2, "lbfgs_update: x must be 2D [pose, dof]");
-  int64_t const n_poses = x.size(0);
-  int64_t const n_dofs = x.size(1);
   TORCH_CHECK(
       trial_f.dim() == 2 && trial_f.size(1) > 0, "n_trials must be positive");
   int64_t const n_trials = trial_f.size(1);
-  TORCH_CHECK(
-      n_poses <= std::numeric_limits<int>::max()
-          && n_dofs <= std::numeric_limits<int>::max()
-          && n_trials <= std::numeric_limits<int>::max(),
-      "lbfgs_update: dimension exceeds 32-bit index range");
-  TORCH_CHECK(
-      trial_f.size(0) == n_poses && alpha.dim() == 2 && alpha.size(0) == n_poses
-          && alpha.size(1) == n_trials && trial_x.dim() == 3
-          && trial_x.size(0) == n_poses && trial_x.size(1) == n_trials
-          && trial_x.size(2) == n_dofs && trial_g.dim() == 3
-          && trial_g.size(0) == n_poses && trial_g.size(1) == n_trials
-          && trial_g.size(2) == n_dofs,
-      "expected trial coordinates/gradients [pose, trial, dof] and "
-      "energies/steps [pose, trial]");
-  TORCH_CHECK(
-      f.dim() == 1 && f.size(0) == n_poses,
-      "lbfgs_update: f must have shape [pose]");
-  TORCH_CHECK(
-      g.dim() == 2 && g.size(0) == n_poses && g.size(1) == n_dofs,
-      "lbfgs_update: g must match x shape [pose, dof]");
-  TORCH_CHECK(
-      s_hist.dim() == 3 && s_hist.size(0) == n_poses
-          && s_hist.size(2) == n_dofs,
-      "lbfgs_update: s_hist must have shape [pose, history, dof]");
-  int64_t const history = s_hist.size(1);
-  TORCH_CHECK(history <= MAX_HISTORY, "L-BFGS history is too long");
-  TORCH_CHECK(
-      y_hist.dim() == 3 && y_hist.size(0) == n_poses
-          && y_hist.size(1) == history && y_hist.size(2) == n_dofs,
-      "lbfgs_update: y_hist must match s_hist shape");
-  TORCH_CHECK(
-      rho.dim() == 2 && rho.size(0) == n_poses && rho.size(1) == history,
-      "lbfgs_update: rho must have shape [pose, history]");
-  TORCH_CHECK(
-      gamma.dim() == 1 && gamma.size(0) == n_poses,
-      "lbfgs_update: gamma must have shape [pose]");
-  TORCH_CHECK(
-      shrink.dim() == 1 && shrink.size(0) == n_poses,
-      "lbfgs_update: shrink must have shape [pose]");
-  TORCH_CHECK(
-      small.dim() == 1 && small.size(0) == n_poses,
-      "lbfgs_update: small must have shape [pose]");
-  TORCH_CHECK(
-      active.dim() == 1 && active.size(0) == n_poses,
-      "lbfgs_update: active must have shape [pose]");
-  TORCH_CHECK(
-      gd.dim() == 1 && gd.size(0) == n_poses,
-      "lbfgs_update: gd must have shape [pose]");
-
+  auto const dims = check_lbfgs_core_state(
+      "lbfgs_update", x, g, s_hist, y_hist, rho, n_trials);
+  check_lbfgs_update_trials(
+      "lbfgs_update",
+      x,
+      trial_x,
+      trial_f,
+      trial_g,
+      alpha,
+      dims.n_poses,
+      dims.n_dofs,
+      n_trials);
   auto const ftype = x.scalar_type();
-  check_same_device_dtype(x, f, "lbfgs_update", "f", ftype);
-  check_same_device_dtype(x, g, "lbfgs_update", "g", ftype);
-  check_same_device_dtype(x, s_hist, "lbfgs_update", "s_hist", ftype);
-  check_same_device_dtype(x, y_hist, "lbfgs_update", "y_hist", ftype);
-  check_same_device_dtype(x, rho, "lbfgs_update", "rho", ftype);
-  check_same_device_dtype(x, gamma, "lbfgs_update", "gamma", ftype);
-  check_same_device_dtype(x, shrink, "lbfgs_update", "shrink", ftype);
-  check_same_device_dtype(
-      x, small, "lbfgs_update", "small", tmol::native::ScalarType::Long);
-  check_same_device_dtype(
-      x, active, "lbfgs_update", "active", tmol::native::ScalarType::Bool);
-  check_same_device_dtype(x, trial_x, "lbfgs_update", "trial_x", ftype);
-  check_same_device_dtype(x, trial_f, "lbfgs_update", "trial_f", ftype);
-  check_same_device_dtype(x, trial_g, "lbfgs_update", "trial_g", ftype);
-  check_same_device_dtype(x, alpha, "lbfgs_update", "alpha", ftype);
-  check_same_device_dtype(x, gd, "lbfgs_update", "gd", ftype);
+  check_pose_1d("lbfgs_update", x, f, "f", dims.n_poses, ftype);
+  check_pose_1d("lbfgs_update", x, gamma, "gamma", dims.n_poses, ftype);
+  check_pose_1d("lbfgs_update", x, shrink, "shrink", dims.n_poses, ftype);
+  check_pose_1d(
+      "lbfgs_update",
+      x,
+      small,
+      "small",
+      dims.n_poses,
+      tmol::native::ScalarType::Long);
+  check_pose_1d(
+      "lbfgs_update",
+      x,
+      active,
+      "active",
+      dims.n_poses,
+      tmol::native::ScalarType::Bool);
+  check_pose_1d("lbfgs_update", x, gd, "gd", dims.n_poses, ftype);
 
-  std::array<Tensor const*, 15> const all_tensors = {
-      &x,
-      &f,
-      &g,
-      &s_hist,
-      &y_hist,
-      &rho,
-      &gamma,
-      &shrink,
-      &small,
-      &active,
-      &trial_x,
-      &trial_f,
-      &trial_g,
-      &alpha,
-      &gd,
-  };
-  std::array<TensorSpan, 15> spans = {
-      compute_tensor_span(*all_tensors[0]),
-      compute_tensor_span(*all_tensors[1]),
-      compute_tensor_span(*all_tensors[2]),
-      compute_tensor_span(*all_tensors[3]),
-      compute_tensor_span(*all_tensors[4]),
-      compute_tensor_span(*all_tensors[5]),
-      compute_tensor_span(*all_tensors[6]),
-      compute_tensor_span(*all_tensors[7]),
-      compute_tensor_span(*all_tensors[8]),
-      compute_tensor_span(*all_tensors[9]),
-      compute_tensor_span(*all_tensors[10]),
-      compute_tensor_span(*all_tensors[11]),
-      compute_tensor_span(*all_tensors[12]),
-      compute_tensor_span(*all_tensors[13]),
-      compute_tensor_span(*all_tensors[14]),
-  };
-  for (size_t i = 0; i < 10; ++i) {
-    TORCH_CHECK(
-        !has_internal_overlap(*all_tensors[i]),
-        "lbfgs_update: mutable state tensors must be non-overlapping");
-    for (size_t j = i + 1; j < all_tensors.size(); ++j) {
-      TORCH_CHECK(
-          !tensors_overlap(
-              *all_tensors[i], spans[i], *all_tensors[j], spans[j]),
-          "lbfgs_update: mutable state tensors must not alias other operands");
-    }
-  }
+  check_mutable_no_overlap(
+      std::array<Tensor const*, 15>{
+          &x,
+          &f,
+          &g,
+          &s_hist,
+          &y_hist,
+          &rho,
+          &gamma,
+          &shrink,
+          &small,
+          &active,
+          &trial_x,
+          &trial_f,
+          &trial_g,
+          &alpha,
+          &gd},
+      10,
+      "lbfgs_update: mutable state tensors must be non-overlapping",
+      "lbfgs_update: mutable state tensors must not alias other operands");
 
 #ifdef WITH_CUDA
   // TView drops the device index, so guard before CUDA dispatch.
@@ -722,100 +763,39 @@ void lbfgs_direction_ring(
     Tensor pose_scalars,
     Tensor trial_x,
     Tensor alpha) {
-  TORCH_CHECK(x.dim() == 2, "lbfgs_direction_ring: x must be 2D [pose, dof]");
-  int64_t const n_poses = x.size(0);
-  int64_t const n_dofs = x.size(1);
   TORCH_CHECK(
       trial_x.dim() == 3 && trial_x.size(1) > 0, "n_trials must be positive");
   int64_t const n_trials = trial_x.size(1);
+  auto const dims = check_lbfgs_core_state(
+      "lbfgs_direction_ring", x, g, s_hist, y_hist, rho, n_trials);
+  check_lbfgs_ring_state(
+      "lbfgs_direction_ring", x, hist_state, pose_scalars, dims.n_poses);
   TORCH_CHECK(
-      n_poses <= std::numeric_limits<int>::max()
-          && n_dofs <= std::numeric_limits<int>::max()
-          && n_trials <= std::numeric_limits<int>::max(),
-      "lbfgs_direction_ring: dimension exceeds 32-bit index range");
-  TORCH_CHECK(
-      g.dim() == 2 && g.size(0) == n_poses && g.size(1) == n_dofs,
-      "lbfgs_direction_ring: g must match x shape [pose, dof]");
-  TORCH_CHECK(
-      s_hist.dim() == 3 && s_hist.size(0) == n_poses
-          && s_hist.size(2) == n_dofs,
-      "lbfgs_direction_ring: s_hist must have shape [pose, history, dof]");
-  int64_t const history = s_hist.size(1);
-  TORCH_CHECK(history <= MAX_HISTORY, "L-BFGS history is too long");
-  TORCH_CHECK(
-      y_hist.dim() == 3 && y_hist.size(0) == n_poses
-          && y_hist.size(1) == history && y_hist.size(2) == n_dofs,
-      "lbfgs_direction_ring: y_hist must match s_hist shape");
-  TORCH_CHECK(
-      rho.dim() == 2 && rho.size(0) == n_poses && rho.size(1) == history,
-      "lbfgs_direction_ring: rho must have shape [pose, history]");
-  TORCH_CHECK(
-      hist_state.dim() == 2 && hist_state.size(0) == 2
-          && hist_state.size(1) == n_poses,
-      "lbfgs_direction_ring: hist_state must have shape [2, pose]");
-  TORCH_CHECK(
-      pose_scalars.dim() == 2 && pose_scalars.size(0) == 4
-          && pose_scalars.size(1) == n_poses,
-      "lbfgs_direction_ring: pose_scalars must have shape [4, pose]");
-  TORCH_CHECK(
-      trial_x.size(0) == n_poses && trial_x.size(2) == n_dofs
-          && alpha.dim() == 2 && alpha.size(0) == n_poses
+      trial_x.size(0) == dims.n_poses && trial_x.size(2) == dims.n_dofs
+          && alpha.dim() == 2 && alpha.size(0) == dims.n_poses
           && alpha.size(1) == n_trials,
       "lbfgs_direction_ring: output buffer shapes must match "
       "[pose, trial, dof] and [pose, trial]");
-
   auto const ftype = x.scalar_type();
-  check_same_device_dtype(x, g, "lbfgs_direction_ring", "g", ftype);
-  check_same_device_dtype(x, s_hist, "lbfgs_direction_ring", "s_hist", ftype);
-  check_same_device_dtype(x, y_hist, "lbfgs_direction_ring", "y_hist", ftype);
-  check_same_device_dtype(x, rho, "lbfgs_direction_ring", "rho", ftype);
-  check_same_device_dtype(
-      x,
-      hist_state,
-      "lbfgs_direction_ring",
-      "hist_state",
-      tmol::native::ScalarType::Int);
-  check_same_device_dtype(
-      x, pose_scalars, "lbfgs_direction_ring", "pose_scalars", ftype);
   check_same_device_dtype(x, trial_x, "lbfgs_direction_ring", "trial_x", ftype);
   check_same_device_dtype(x, alpha, "lbfgs_direction_ring", "alpha", ftype);
 
   // First 4 are mutable outputs/state: hist_state, pose_scalars, trial_x,
   // alpha.
-  std::array<Tensor const*, 9> const all_tensors = {
-      &hist_state,
-      &pose_scalars,
-      &trial_x,
-      &alpha,
-      &x,
-      &g,
-      &s_hist,
-      &y_hist,
-      &rho,
-  };
-  std::array<TensorSpan, 9> spans = {
-      compute_tensor_span(*all_tensors[0]),
-      compute_tensor_span(*all_tensors[1]),
-      compute_tensor_span(*all_tensors[2]),
-      compute_tensor_span(*all_tensors[3]),
-      compute_tensor_span(*all_tensors[4]),
-      compute_tensor_span(*all_tensors[5]),
-      compute_tensor_span(*all_tensors[6]),
-      compute_tensor_span(*all_tensors[7]),
-      compute_tensor_span(*all_tensors[8]),
-  };
-  for (size_t i = 0; i < 4; ++i) {
-    TORCH_CHECK(
-        !has_internal_overlap(*all_tensors[i]),
-        "lbfgs_direction_ring: mutable tensors must be non-overlapping");
-    for (size_t j = i + 1; j < all_tensors.size(); ++j) {
-      TORCH_CHECK(
-          !tensors_overlap(
-              *all_tensors[i], spans[i], *all_tensors[j], spans[j]),
-          "lbfgs_direction_ring: mutable tensors must not alias other "
-          "operands");
-    }
-  }
+  check_mutable_no_overlap(
+      std::array<Tensor const*, 9>{
+          &hist_state,
+          &pose_scalars,
+          &trial_x,
+          &alpha,
+          &x,
+          &g,
+          &s_hist,
+          &y_hist,
+          &rho},
+      4,
+      "lbfgs_direction_ring: mutable tensors must be non-overlapping",
+      "lbfgs_direction_ring: mutable tensors must not alias other operands");
 
 #ifdef WITH_CUDA
   std::optional<tmol::native::CUDAGuard> guard;
@@ -857,122 +837,57 @@ void lbfgs_update_ring(
     double c1,
     double atol,
     int64_t patience) {
-  TORCH_CHECK(x.dim() == 2, "lbfgs_update_ring: x must be 2D [pose, dof]");
-  int64_t const n_poses = x.size(0);
-  int64_t const n_dofs = x.size(1);
   TORCH_CHECK(
       trial_f.dim() == 2 && trial_f.size(1) > 0, "n_trials must be positive");
   int64_t const n_trials = trial_f.size(1);
-  TORCH_CHECK(
-      n_poses <= std::numeric_limits<int>::max()
-          && n_dofs <= std::numeric_limits<int>::max()
-          && n_trials <= std::numeric_limits<int>::max(),
-      "lbfgs_update_ring: dimension exceeds 32-bit index range");
-  TORCH_CHECK(
-      trial_f.size(0) == n_poses && alpha.dim() == 2 && alpha.size(0) == n_poses
-          && alpha.size(1) == n_trials && trial_x.dim() == 3
-          && trial_x.size(0) == n_poses && trial_x.size(1) == n_trials
-          && trial_x.size(2) == n_dofs && trial_g.dim() == 3
-          && trial_g.size(0) == n_poses && trial_g.size(1) == n_trials
-          && trial_g.size(2) == n_dofs,
-      "expected trial coordinates/gradients [pose, trial, dof] and "
-      "energies/steps [pose, trial]");
-  TORCH_CHECK(
-      g.dim() == 2 && g.size(0) == n_poses && g.size(1) == n_dofs,
-      "lbfgs_update_ring: g must match x shape [pose, dof]");
-  TORCH_CHECK(
-      s_hist.dim() == 3 && s_hist.size(0) == n_poses
-          && s_hist.size(2) == n_dofs,
-      "lbfgs_update_ring: s_hist must have shape [pose, history, dof]");
-  int64_t const history = s_hist.size(1);
-  TORCH_CHECK(history <= MAX_HISTORY, "L-BFGS history is too long");
-  TORCH_CHECK(
-      y_hist.dim() == 3 && y_hist.size(0) == n_poses
-          && y_hist.size(1) == history && y_hist.size(2) == n_dofs,
-      "lbfgs_update_ring: y_hist must match s_hist shape");
-  TORCH_CHECK(
-      rho.dim() == 2 && rho.size(0) == n_poses && rho.size(1) == history,
-      "lbfgs_update_ring: rho must have shape [pose, history]");
-  TORCH_CHECK(
-      hist_state.dim() == 2 && hist_state.size(0) == 2
-          && hist_state.size(1) == n_poses,
-      "lbfgs_update_ring: hist_state must have shape [2, pose]");
-  TORCH_CHECK(
-      pose_scalars.dim() == 2 && pose_scalars.size(0) == 4
-          && pose_scalars.size(1) == n_poses,
-      "lbfgs_update_ring: pose_scalars must have shape [4, pose]");
-  TORCH_CHECK(
-      small.dim() == 1 && small.size(0) == n_poses,
-      "lbfgs_update_ring: small must have shape [pose]");
-  TORCH_CHECK(
-      active.dim() == 1 && active.size(0) == n_poses,
-      "lbfgs_update_ring: active must have shape [pose]");
-
-  auto const ftype = x.scalar_type();
-  check_same_device_dtype(x, g, "lbfgs_update_ring", "g", ftype);
-  check_same_device_dtype(x, s_hist, "lbfgs_update_ring", "s_hist", ftype);
-  check_same_device_dtype(x, y_hist, "lbfgs_update_ring", "y_hist", ftype);
-  check_same_device_dtype(x, rho, "lbfgs_update_ring", "rho", ftype);
-  check_same_device_dtype(
-      x,
-      hist_state,
+  auto const dims = check_lbfgs_core_state(
+      "lbfgs_update_ring", x, g, s_hist, y_hist, rho, n_trials);
+  check_lbfgs_update_trials(
       "lbfgs_update_ring",
-      "hist_state",
-      tmol::native::ScalarType::Int);
-  check_same_device_dtype(
-      x, pose_scalars, "lbfgs_update_ring", "pose_scalars", ftype);
-  check_same_device_dtype(
-      x, small, "lbfgs_update_ring", "small", tmol::native::ScalarType::Long);
-  check_same_device_dtype(
-      x, active, "lbfgs_update_ring", "active", tmol::native::ScalarType::Bool);
-  check_same_device_dtype(x, trial_x, "lbfgs_update_ring", "trial_x", ftype);
-  check_same_device_dtype(x, trial_f, "lbfgs_update_ring", "trial_f", ftype);
-  check_same_device_dtype(x, trial_g, "lbfgs_update_ring", "trial_g", ftype);
-  check_same_device_dtype(x, alpha, "lbfgs_update_ring", "alpha", ftype);
+      x,
+      trial_x,
+      trial_f,
+      trial_g,
+      alpha,
+      dims.n_poses,
+      dims.n_dofs,
+      n_trials);
+  check_lbfgs_ring_state(
+      "lbfgs_update_ring", x, hist_state, pose_scalars, dims.n_poses);
+  check_pose_1d(
+      "lbfgs_update_ring",
+      x,
+      small,
+      "small",
+      dims.n_poses,
+      tmol::native::ScalarType::Long);
+  check_pose_1d(
+      "lbfgs_update_ring",
+      x,
+      active,
+      "active",
+      dims.n_poses,
+      tmol::native::ScalarType::Bool);
 
   // First 9 are mutable state tensors.
-  std::array<Tensor const*, 13> const all_tensors = {
-      &x,
-      &g,
-      &s_hist,
-      &y_hist,
-      &rho,
-      &hist_state,
-      &pose_scalars,
-      &small,
-      &active,
-      &trial_x,
-      &trial_f,
-      &trial_g,
-      &alpha,
-  };
-  std::array<TensorSpan, 13> spans = {
-      compute_tensor_span(*all_tensors[0]),
-      compute_tensor_span(*all_tensors[1]),
-      compute_tensor_span(*all_tensors[2]),
-      compute_tensor_span(*all_tensors[3]),
-      compute_tensor_span(*all_tensors[4]),
-      compute_tensor_span(*all_tensors[5]),
-      compute_tensor_span(*all_tensors[6]),
-      compute_tensor_span(*all_tensors[7]),
-      compute_tensor_span(*all_tensors[8]),
-      compute_tensor_span(*all_tensors[9]),
-      compute_tensor_span(*all_tensors[10]),
-      compute_tensor_span(*all_tensors[11]),
-      compute_tensor_span(*all_tensors[12]),
-  };
-  for (size_t i = 0; i < 9; ++i) {
-    TORCH_CHECK(
-        !has_internal_overlap(*all_tensors[i]),
-        "lbfgs_update_ring: mutable state tensors must be non-overlapping");
-    for (size_t j = i + 1; j < all_tensors.size(); ++j) {
-      TORCH_CHECK(
-          !tensors_overlap(
-              *all_tensors[i], spans[i], *all_tensors[j], spans[j]),
-          "lbfgs_update_ring: mutable state tensors must not alias other "
-          "operands");
-    }
-  }
+  check_mutable_no_overlap(
+      std::array<Tensor const*, 13>{
+          &x,
+          &g,
+          &s_hist,
+          &y_hist,
+          &rho,
+          &hist_state,
+          &pose_scalars,
+          &small,
+          &active,
+          &trial_x,
+          &trial_f,
+          &trial_g,
+          &alpha},
+      9,
+      "lbfgs_update_ring: mutable state tensors must be non-overlapping",
+      "lbfgs_update_ring: mutable state tensors must not alias other operands");
 
 #ifdef WITH_CUDA
   std::optional<tmol::native::CUDAGuard> guard;
