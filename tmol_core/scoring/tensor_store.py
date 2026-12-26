@@ -425,17 +425,28 @@ def _manifest_fields(metadata):
     return _json_fields(fields)
 
 
+def _read_json_object(
+    path: Path, invalid_msg: str, not_dict_msg: str | None = None
+) -> dict[str, Any]:
+    try:
+        saved = json.loads(path.read_text())
+    except json.JSONDecodeError as error:
+        raise ValueError(invalid_msg) from error
+    if not isinstance(saved, dict):
+        raise ValueError(invalid_msg if not_dict_msg is None else not_dict_msg)
+    return saved
+
+
 def _workspace_fields(root, runtime_id):
     """Keep fields added by writers and overrides from the last seal."""
     fields = {}
     for path in (root / "workspace.json", root / "manifest.json"):
         if path.is_file():
-            try:
-                saved = json.loads(path.read_text())
-            except json.JSONDecodeError as error:
-                raise ValueError(f"Invalid JSON in {path.name}") from error
-            if not isinstance(saved, dict):
-                raise ValueError(f"Expected JSON object in {path.name}")
+            saved = _read_json_object(
+                path,
+                f"Invalid JSON in {path.name}",
+                f"Expected JSON object in {path.name}",
+            )
             if saved.get("runtime_id") != runtime_id:
                 raise ValueError(
                     "EnergyTensorStore workspace runtime_id differs from current runtime"
@@ -750,12 +761,7 @@ class BaseEnergyTensorStore:
             raise FileNotFoundError(
                 f"Sealed manifest.json missing under {self.root}; call seal()"
             )
-        try:
-            manifest = json.loads(mf_path.read_text())
-        except json.JSONDecodeError as error:
-            raise ValueError("Invalid EnergyTensorStore manifest JSON") from error
-        if not isinstance(manifest, dict):
-            raise ValueError("Invalid EnergyTensorStore manifest JSON")
+        manifest = _read_json_object(mf_path, "Invalid EnergyTensorStore manifest JSON")
         expected_rid = tensor_runtime_id() if runtime_id is None else str(runtime_id)
         if manifest.get("schema") != TENSOR_STORE_SCHEMA:
             raise ValueError("Unsupported EnergyTensorStore schema")
@@ -908,14 +914,6 @@ class BaseEnergyTensorStore:
             raise FileNotFoundError(f"No parameter shards found under {root}")
         return sorted(paths.values())
 
-    @classmethod
-    def _merge_parameter_shards(cls, root: Path, expected_rid: str) -> Any:
-        merged = cls._param_cls(expected_rid)
-        for path in cls._collect_parameter_shards(root):
-            loaded = cls._param_cls.load(path, expected_rid, device="cpu")
-            merged._tables.update(loaded._tables)
-        return merged
-
     def __enter__(self) -> Self:
         return self
 
@@ -1018,8 +1016,7 @@ class BaseEnergyTensorStore:
         ppath, tmp_p = sroot / "parameters.bin", sroot / "parameters.bin.tmp"
         if sole_bin is not None and sole_bin.resolve() == ppath.resolve():
             _invalidate_seal(sroot)
-            p_bytes = ppath.stat().st_size
-            p_sha256 = sha256_file(ppath)
+            p_bytes, p_sha256 = ppath.stat().st_size, sha256_file(ppath)
         elif sole_bin is not None:
             p_bytes, p_sha256 = _copy_and_sha256(sole_bin, tmp_p)
             _invalidate_seal(sroot)
@@ -1029,11 +1026,9 @@ class BaseEnergyTensorStore:
             _invalidate_seal(sroot)
             os.replace(tmp_p, ppath)
             if isinstance(param_spec, Mapping) and "bytes" in param_spec:
-                p_bytes = int(param_spec["bytes"])
-                p_sha256 = str(param_spec["sha256"])
+                p_bytes, p_sha256 = int(param_spec["bytes"]), str(param_spec["sha256"])
             else:
-                p_bytes = ppath.stat().st_size
-                p_sha256 = sha256_file(ppath)
+                p_bytes, p_sha256 = ppath.stat().st_size, sha256_file(ppath)
         check_sha = len(row_files) <= sqlite_threshold
 
         def iter_validated() -> Iterator[tuple[str, dict[str, Any]]]:

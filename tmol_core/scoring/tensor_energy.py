@@ -33,6 +33,7 @@ TENSOR_MODULE_SCHEMA = "tmol.tensor-module.v1"
 TENSOR_PLAN_SCHEMA = "tmol.energy-tensors.v1"
 ALIGNMENT = 64
 _ZERO_PAD = bytes(ALIGNMENT)
+_ZSTD_MAGIC = b"\x28\xb5\x2f\xfd"
 HEADER_LIMIT = 16 * 2**20
 _MT_ZSTD_THRESHOLD = 2 * 1024 * 1024
 NP_DTYPES: dict[str, np.dtype[Any]] = {
@@ -153,8 +154,15 @@ def _encode_tensor_parts(
     arrays: list[np.ndarray] = []
     size = 0
 
-    def encode(val: Any) -> Any:
+    def _append_tensor(data: np.ndarray, kind: str) -> int:
         nonlocal size
+        found = len(index)
+        index.append((size, data.shape, kind))
+        arrays.append(data)
+        size += aligned_offset(data.nbytes)
+        return found
+
+    def encode(val: Any) -> Any:
         arr = val if isinstance(val, np.ndarray) else None
         if arr is None and to_numpy is not None:
             arr = to_numpy(val)
@@ -164,26 +172,18 @@ def _encode_tensor_parts(
                 known_keys is not None
                 and (prekey := known_keys.get(id(val))) is not None
             ):
-                found = key_index.get(prekey)
-                if found is None:
-                    found = len(index)
-                    key_index[prekey] = found
-                    index.append((size, data.shape, kind))
-                    arrays.append(data)
-                    size += aligned_offset(data.nbytes)
+                if (found := key_index.get(prekey)) is None:
+                    found = key_index[prekey] = _append_tensor(data, kind)
                 return {"tensor": found}
             found, dedup_key, is_small = _array_dedup_lookup(
                 small_index, large_buckets, data, kind
             )
             if found is None:
-                found = len(index)
+                found = _append_tensor(data, kind)
                 if is_small:
                     small_index[dedup_key] = found
                 else:
                     large_buckets.setdefault(dedup_key, []).append((data, found))
-                index.append((size, data.shape, kind))
-                arrays.append(data)
-                size += aligned_offset(data.nbytes)
             return {"tensor": found}
         if type(val) is dict and all(type(k) is str for k in val):
             return {"dict": {k: encode(v) for k, v in val.items()}}
@@ -297,6 +297,17 @@ def write_tensor_record(
     }
 
 
+def _read_verified_bytes(
+    path: Path, expected_size: int, expected_sha256: Any, err_msg: str
+) -> tuple[bytes, str]:
+    with path.open("rb") as fh:
+        comp = fh.read(expected_size + 1)
+    digest = hashlib.sha256(comp).hexdigest()
+    if len(comp) != expected_size or digest != expected_sha256:
+        raise ValueError(err_msg)
+    return comp, digest
+
+
 def _read_compressed_record(
     path: Path,
     *,
@@ -304,8 +315,9 @@ def _read_compressed_record(
     file_spec: Mapping[str, Any] | None = None,
     max_bytes: int = 256 * 2**20,
     compute_sha256: bool = False,
-) -> tuple[bytes, int, str | None]:
+) -> tuple[bytes, int, str | None, Any]:
     digest: str | None = None
+    want: int | None = None
     if spec is not None:
         req = {"file", "bytes", "decoded_bytes", "sha256"}
         if (
@@ -324,37 +336,29 @@ def _read_compressed_record(
             raise ValueError("Tensor record path leaves its archive")
         if not (8 <= sd <= max_bytes and 0 < sb <= max_bytes):
             raise ValueError("Tensor record exceeds its byte budget")
-        with resolved.open("rb") as fh:
-            comp = fh.read(sb + 1)
-        digest = hashlib.sha256(comp).hexdigest()
-        if len(comp) != sb or digest != spec["sha256"]:
-            raise ValueError("Tensor record checksum differs")
-        want: int | None = sd
+        comp, digest = _read_verified_bytes(
+            resolved, sb, spec["sha256"], "Tensor record checksum differs"
+        )
+        want = sd
     elif file_spec is not None:
         size = file_spec.get("bytes")
+        err_msg = f"Shared {path.name} missing, oversized, or checksum differs"
         if (
             not path.is_file()
             or type(size) is not int
             or not 0 < size <= max_bytes
             or path.stat().st_size != size
         ):
-            raise ValueError(
-                f"Shared {path.name} missing, oversized, or checksum differs"
-            )
-        with path.open("rb") as fh:
-            comp = fh.read(size + 1)
-        digest = hashlib.sha256(comp).hexdigest()
-        if len(comp) != size or digest != file_spec.get("sha256"):
-            raise ValueError(
-                f"Shared {path.name} missing, oversized, or checksum differs"
-            )
-        want = None
+            raise ValueError(err_msg)
+        comp, digest = _read_verified_bytes(
+            path, size, file_spec.get("sha256"), err_msg
+        )
     else:
         if not path.is_file():
             raise FileNotFoundError(path)
         if not 0 < path.stat().st_size <= max_bytes:
             raise ValueError("Tensor record exceeds its byte budget")
-        comp, want = path.read_bytes(), None
+        comp = path.read_bytes()
         if compute_sha256:
             digest = hashlib.sha256(comp).hexdigest()
     try:
@@ -368,7 +372,7 @@ def _read_compressed_record(
         or frame.window_size > max_bytes
     ):
         raise ValueError("Tensor record decoded size or window differs")
-    return comp, exp, digest
+    return comp, exp, digest, frame
 
 
 def _read_exact(reader: Any, n: int) -> bytes:
@@ -431,29 +435,13 @@ def _parse_record_header_bytes(
     return tree, checked
 
 
-def decompress_record_bytes(
-    path: Path, *, spec: dict[str, Any] | None = None, max_bytes: int = 256 * 2**20
-) -> bytes:
-    comp, exp, _ = _read_compressed_record(path, spec=spec, max_bytes=max_bytes)
-    try:
-        data = zstandard.ZstdDecompressor().decompress(
-            comp, max_output_size=exp, allow_extra_data=False
-        )
-    except zstandard.ZstdError as error:
-        raise ValueError("Invalid compressed tensor record") from error
-    if len(data) != exp:
-        raise ValueError("Truncated tensor record")
-    return data
-
-
-def _verify_single_zstd_frame(comp: bytes) -> None:
+def _verify_single_zstd_frame(comp: bytes, frame: Any) -> None:
     """Reject truncated frames and any trailing bytes or extra Zstd frames."""
     n = len(comp)
-    if n < 4 or comp[:4] != b"\x28\xb5\x2f\xfd":
+    if n < 4 or comp[:4] != _ZSTD_MAGIC:
         raise ValueError("Invalid compressed tensor record")
     try:
         pos = zstandard.frame_header_size(comp)
-        params = zstandard.get_frame_parameters(comp)
     except zstandard.ZstdError as error:
         raise ValueError("Invalid compressed tensor record") from error
     while True:
@@ -461,19 +449,15 @@ def _verify_single_zstd_frame(comp: bytes) -> None:
             raise ValueError("Invalid compressed tensor record")
         bh = comp[pos] | (comp[pos + 1] << 8) | (comp[pos + 2] << 16)
         pos += 3
-        last = bh & 1
         btype = (bh >> 1) & 3
-        bsize = bh >> 3
         if btype == 3:
             raise ValueError("Invalid compressed tensor record")
-        pos += 1 if btype == 1 else bsize
+        pos += 1 if btype == 1 else (bh >> 3)
         if pos > n:
             raise ValueError("Invalid compressed tensor record")
-        if last:
+        if bh & 1:
             break
-    if params.has_checksum:
-        pos += 4
-    if pos != n:
+    if pos + (4 if frame.has_checksum else 0) != n:
         raise ValueError("Invalid compressed tensor record")
 
 
@@ -488,14 +472,14 @@ def read_record_into(
     compute_sha256: bool = False,
 ) -> tuple[Any, list[tuple[int, int, str, list[int]]], Any, int, str | None]:
     """Stream-decompress a zstd tensor record directly into caller-owned storage."""
-    comp, exp, digest = _read_compressed_record(
+    comp, exp, digest, frame = _read_compressed_record(
         path,
         spec=spec,
         file_spec=file_spec,
         max_bytes=max_bytes,
         compute_sha256=compute_sha256,
     )
-    _verify_single_zstd_frame(comp)
+    _verify_single_zstd_frame(comp, frame)
     bio = io.BytesIO(comp)
     try:
         with zstandard.ZstdDecompressor().stream_reader(
@@ -527,19 +511,6 @@ def read_record_into(
     return tree, checked, out_obj, len(comp), digest
 
 
-def parse_record_header(
-    data: bytes, *, allowed_dtypes: Mapping[str, Any] | None = None
-) -> tuple[Any, list[tuple[int, int, str, list[int]]], int]:
-    hlen = int.from_bytes(data[:8], "little")
-    start = aligned_offset(hlen + 8)
-    if hlen > HEADER_LIMIT or start > len(data):
-        raise ValueError("Invalid tensor record header size")
-    tree, checked = _parse_record_header_bytes(
-        data[8 : 8 + hlen], len(data) - start, allowed_dtypes=allowed_dtypes
-    )
-    return tree, checked, start
-
-
 def read_record_numpy(
     path: Path,
     *,
@@ -567,8 +538,7 @@ def is_zstd_tensor_record(path: Path) -> bool:
     if not path.is_file():
         return False
     with path.open("rb") as fh:
-        magic = fh.read(4)
-    return magic == b"\x28\xb5\x2f\xfd"
+        return fh.read(4) == _ZSTD_MAGIC
 
 
 class BaseScoringTensorParameters:
@@ -872,6 +842,12 @@ class BaseTensorModule(_TensorRecord):
             return built
 
     @classmethod
+    def _scorer_for_db(cls, backend, kind, db, device):
+        if db is None or db is backend.default_param_db():
+            return cls._default_scorer(backend, kind, device)
+        return cls._build_default_scorer(backend, kind, db, device)
+
+    @classmethod
     def _prepare_packing(
         cls, pose, orientation_score, parameters, share_blocks, scorer=None
     ):
@@ -887,16 +863,9 @@ class BaseTensorModule(_TensorRecord):
                     "Pass orientation_score explicitly or keep the ScoreFunction "
                     "alive until the plan is prepared."
                 )
-            default_db = backend.default_param_db()
-            if db is None or db is default_db:
-                orientation_score = cls._default_scorer(
-                    backend, "opth", pose.coords.device
-                )
-            else:
-                orientation_score = backend.opth_score_function(
-                    db,
-                    device=pose.coords.device,
-                )
+            orientation_score = cls._scorer_for_db(
+                backend, "opth", db, pose.coords.device
+            )
         return cls._export_opth(
             pose, orientation_score, parameters, share_block_types=share_blocks
         )
@@ -1088,11 +1057,12 @@ class BaseEnergyTensorPlan(_TensorRecord):
         if scorer is None:
             # An explicit database keeps the plan independent of edits to
             # the process-wide PyTorch score function.
-            db = getattr(orientation_score, "param_db", None)
-            if db is None or db is backend.default_param_db():
-                scorer = modules._default_scorer(backend, "beta2016", device)
-            else:
-                scorer = backend.beta2016_score_function(param_db=db, device=device)
+            scorer = modules._scorer_for_db(
+                backend,
+                "beta2016",
+                getattr(orientation_score, "param_db", None),
+                device,
+            )
         pose_stack = modules._prepare_pose(pose_stack)
         leaf, hydrogen = modules._prepare_leaf(pose_stack, source_heavy_to_packed)
         with cls._param_cls._for_plan(

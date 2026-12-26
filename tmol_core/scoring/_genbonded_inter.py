@@ -57,6 +57,7 @@ def _build_hash_torsion_tables(
     ranks: dict[Any, int],
     torsion_values: numpy.ndarray,
 ) -> tuple[numpy.ndarray, numpy.ndarray]:
+    del ranked
     keys: dict[tuple[int, int, int, int, int], int] = {}
     for types, bucket in gen_database._torsion_index.items():
         encoded = tuple(type_to_idx[t] for t in types)
@@ -164,33 +165,6 @@ def _prune_ordered_rules(
         pruned.append((rank, b1, b4))
         pruned_cov.append((c1, c4))
     return pruned
-
-
-def _pruned_slot_rules(
-    mid_sigs: list[tuple[int, ...]],
-    mid_pair_rules: dict[tuple[int, int, int], dict[tuple[int, int], int]],
-    end_bit: dict[int, int],
-    cov_mask: list[int],
-    m2: int,
-    m3: int,
-    bond_bin: int,
-) -> list[tuple[int, int, int]]:
-    best_for_ends: dict[tuple[int, int], int] = {}
-    for e2 in mid_sigs[m2]:
-        for e3 in mid_sigs[m3]:
-            rules = mid_pair_rules.get((e2, e3, bond_bin))
-            if not rules:
-                continue
-            for ends, rank in rules.items():
-                prev = best_for_ends.get(ends)
-                if prev is None or rank < prev:
-                    best_for_ends[ends] = rank
-    if not best_for_ends:
-        return []
-    ordered = sorted(
-        (rank, end_bit[t1], end_bit[t4]) for (t1, t4), rank in best_for_ends.items()
-    )
-    return _prune_ordered_rules(ordered, cov_mask)
 
 
 def _pack_torsion_slot_entries(
