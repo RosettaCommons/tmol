@@ -55,3 +55,16 @@ and gradients at several changing input geometries, with baseline repeats.
 CUDA reductions may differ between unchanged repeats; retain failed numerical
 gates rather than silently increasing tolerance. This API does not establish
 that a different hydrogen optimizer or reduced search is scientifically equivalent.
+
+## Choosing between `PreparedOptHTask` and `EnergyTensorPlan`
+
+| Requirement | Prefer `PreparedOptHTask` | Prefer `EnergyTensorPlan` / `EnergyTensorStore` |
+| :--- | :--- | :--- |
+| Input representation | Complete `PoseStack` coordinates | Heavy-atom coordinates only (rebuilds hydrogens and virtual sites) |
+| Amide / His flips (`flip_NHQ=True`) | Supported | Not supported (`flip_NHQ=False` only) |
+| Custom `ScoreFunction` hooks or terms | Supported | Not supported (portable registered kernels only) |
+| Multi-structure GPU dataset training & disk cache | Manual per-pose management | Built-in sharded preparation, deduplicated tables, batched CUDA OptH, and async prefetch |
+| Cross-frontend PyTorch / JAX reuse | PyTorch only | Shared binary plans and sealed stores |
+
+See {doc}`Fixed-topology energy batches <tensor_energy>` for the precompiled
+heavy-atom workflow.
