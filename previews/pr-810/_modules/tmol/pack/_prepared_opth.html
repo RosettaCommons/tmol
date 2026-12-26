@@ -534,7 +534,13 @@
 <div class="viewcode-block" id="PreparedOptHTask">
 <a class="viewcode-back" href="../../../api/pack.html#tmol.pack.PreparedOptHTask">[docs]</a>
 <span class="k">class</span><span class="w"> </span><span class="nc">PreparedOptHTask</span><span class="p">:</span>
-<span class="w">    </span><span class="sd">"""Prepare fixed-chemistry OptH once, then pack fresh coordinates normally."""</span>
+<span class="w">    </span><span class="sd">"""Prepare fixed-chemistry OptH once, then pack fresh coordinates normally.</span>
+
+<span class="sd">    Retains topology annotations for repeated ``pack_rotamers`` calls on a live</span>
+<span class="sd">    ``PoseStack`` (including ``flip_NHQ=True`` and custom score functions). For</span>
+<span class="sd">    heavy-atom-only differentiable scoring or batched dataset training, prefer</span>
+<span class="sd">    ``EnergyTensorPlan`` or ``EnergyTensorStore``.</span>
+<span class="sd">    """</span>
 
     <span class="n">_pose_fields</span> <span class="o">=</span> <span class="p">(</span>
         <span class="s2">"block_coord_offset"</span><span class="p">,</span>

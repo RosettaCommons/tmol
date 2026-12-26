@@ -50,6 +50,26 @@ and for differentiable rotamer scoring. If you attach a hook or edit a
 parameter on a Metal term, those CPU calls raise an error. Set
 `TMOL_MPS_OFFLOAD=0` before rendering to use the same CPU term throughout.
 
+## Choose a fast default workflow
+
+Default scoring already compiles a reusable whole-pose execution plan lazily on
+the first `scorer(pose_stack.coords)` call and caches per-topology setup tables
+across renders. Match the entry point to your workload to avoid redundant setup:
+
+| Workload | Entry point | Why use it |
+| :--- | :--- | :--- |
+| Full-atom scoring or minimization on one layout | `sfxn.render_whole_pose_scoring_module(pose_stack)` | Fast eager CPU/CUDA path; reuse across coordinate updates without re-rendering. |
+| Repeated fixed-shape CUDA full-atom scoring | `render_whole_pose_scoring_module(pose_stack, cuda_graph="forward")` | Captures CUDA launches; use `"forward_backward"` for coordinate gradients. See {doc}`GPU batching </workflows/gpu_batching>`. |
+| Heavy-atom scoring/training on one topology | `EnergyTensorPlan.from_pose(pose)` + `plan.bind(...)` | Rebuilds missing hydrogens/virtuals and optionally runs OptH from heavy atoms only. See {doc}`Fixed-topology energy batches </workflows/tensor_energy>`. |
+| Heavy-atom scoring/training on a dataset | `EnergyTensorStore.from_files(...)` or `from_poses(...)` | Deduplicates shared parameter tables once on disk and batches CUDA OptH with async prefetch. |
+| Repeated OptH on a live `PoseStack` | `PreparedOptHTask(pose, flip_NHQ=...)` | Skips per-call OptH topology setup while keeping full `pack_rotamers` support (including `flip_NHQ=True`). See {doc}`Reusing OptH preparation </workflows/prepared_opth>`. |
+
+Practical defaults to keep in mind:
+
+- Reuse one `ScoreFunction` across poses sharing a `ParameterDatabase`.
+- Pass `optimize_hydrogens=False` to `pose_stack_from_file(...)` or `pose_stack_from_atom_array(...)` when loading structures whose hydrogens will be rebuilt or scored without initial OptH.
+- For `EnergyTensorPlan.bind` and `EnergyTensorStore`, PyTorch defaults to `dtype=torch.float64`; pass `dtype=torch.float32` when single-precision scoring matches your accuracy target, and `optimize_hydrogens=False` when heavy-atom leaf geometry suffices without OptH annealing.
+
 ## CPU batch throughput
 
 Whole-pose CPU scoring follows PyTorch's process-wide intra-op thread budget.

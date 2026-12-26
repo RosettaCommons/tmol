@@ -205,3 +205,116 @@ Use a new store directory when the ID changes. The ID does not track custom
 parameters or `TMOL_JAX_DATABASE`. If you use that override,
 [refresh the JAX tables](../jax.md#install) and restart Python before
 rebuilding. Saved plans keep the tables used at export.
+
+## Preprocessing cookbook
+
+### Share parameter tables across plans on one device
+
+When binding multiple topologies on CUDA without a full `EnergyTensorStore`,
+move one `ScoringTensorParameters` bundle to the target device once instead of
+binding inline tables repeatedly:
+
+```python
+import torch
+from tmol import extended_pose_stack_from_sequences
+from tmol.score import EnergyTensorPlan, ScoringTensorParameters
+
+device = torch.device("cpu")  # Use "cuda" when CUDA is available.
+poses = [
+    extended_pose_stack_from_sequences(seq, device=device)
+    for seq in ("ASL", "VSL")
+]
+params = ScoringTensorParameters()
+plans = [
+    EnergyTensorPlan.from_pose(p, parameters=params, optimize_hydrogens=False)
+    for p in poses
+]
+device_params = params.to(device)
+scorers = [
+    plan.bind(device_params, dtype=torch.float32)
+    for plan in plans
+]
+totals = [s(s.heavy_coords(p)) for s, p in zip(scorers, poses)]
+```
+
+Moving `params` once avoids copying the ~60 MB shared beta2016/OptH tables to
+the GPU on every `plan.bind()` call.
+
+### Stream a dataset with prefetching and `float32`
+
+For training or batched evaluation loops over a sealed store, open the store
+once in a `with` block, choose `dtype` explicitly, and wrap your batch iterator
+with `prefetch_loader`:
+
+```python
+with EnergyTensorStore(
+    root,
+    device=device,
+    dtype=torch.float32,
+    max_batch_bytes=256 * 2**20,
+    max_parameter_bytes=256 * 2**20,
+    max_cached_gpu_bytes=1 * 2**30,
+) as store:
+    loader = [
+        {"ids": ["example", "example"], "coords": heavy.detach().repeat(2, 1, 1)}
+    ]
+    for batch in store.prefetch_loader(loader, "ids"):
+        coords = batch["coords"].detach().requires_grad_(True)
+        loss = store.score_batch(batch["ids"], coords, seed=[42, 43]).mean()
+        loss.backward()
+        assert torch.isfinite(coords.grad).all()
+    stats = store.stats()
+```
+
+### Prepare a large dataset across parallel workers
+
+Assign each worker a distinct `shard_index` with a shared `shard_count` and
+`seal=False`, then seal the store once after all workers finish:
+
+```python
+shard_count = 2
+ordered_poses = [
+    (f"seq_{i}", extended_pose_stack_from_sequences(seq, device=device))
+    for i, seq in enumerate(("ASL", "VSL", "GSL", "TSL"))
+]
+for shard_index in range(shard_count):
+    EnergyTensorStore.from_poses(
+        "sharded_store",
+        ordered_poses,
+        shard_index=shard_index,
+        shard_count=shard_count,
+        optimize_hydrogens=False,
+        seal=False,
+    )
+manifest = EnergyTensorStore.seal("sharded_store")
+```
+
+In production, run each `shard_index` in its own process or cluster job with
+the same ordered input list or directory.
+
+## Sizing, precision, and common gotchas
+
+| Choice | Default | When to change it |
+| :--- | :--- | :--- |
+| `dtype` in `bind()` / `EnergyTensorStore` | PyTorch: `float64`; JAX: `float64` if `jax_enable_x64` else `float32` | Pass `dtype=torch.float32` (or `jnp.float32`) to match single-precision scoring/training bandwidth and avoid allocating derived `float64` copies of parameter tables. |
+| `optimize_hydrogens` in `from_pose` / `from_poses` / `from_files` | `True` | Pass `optimize_hydrogens=False` when ideal leaf hydrogen geometry suffices; plans are much smaller and skip OptH table export and annealing. |
+| `optimize_hydrogens` when loading source poses with `pose_stack_from_file` | `True` | Pass `optimize_hydrogens=False` if you are only loading topologies to build an `EnergyTensorStore` and do not need load-time OptH on the initial coordinates. |
+| `scorer` in `from_pose` / `writer.add_pose` | `None` (standard beta2016) | Leave `None` for standard beta2016 (TMol reuses private default score functions internally). Pass one shared `ScoreFunction` across poses when using custom weights or prepared ligands. |
+
+Key rules of thumb and pitfalls:
+
+- **Parameter table memory:** Default standard-protein `float32` beta2016 + OptH
+  parameter tables occupy roughly 59 MB once deduplicated. Opening a store with
+  `dtype=torch.float64` materializes derived `float64` copies alongside the base
+  tables (~163 MB total in PyTorch). Size `max_parameter_bytes` with margin
+  above that, especially when custom ligands add residue-type tables.
+- **Per-plan cache memory:** Use `store.stats()` after a representative epoch
+  to inspect cache hits, evictions, and resident bytes before tuning
+  `max_cached_gpu_bytes` and `max_batch_bytes`.
+- **When not to use `EnergyTensorPlan`:** Use the live
+  `WholePoseScoringModule` for custom Python score terms, forward hooks, or
+  `movable_blocks`. Use {doc}`PreparedOptHTask <prepared_opth>` when you want
+  repeated OptH on a live `PoseStack` or need `flip_NHQ=True`.
+- **Overwrite and re-seal:** Re-adding an existing key is a no-op unless you
+  pass `overwrite=True`; always call `EnergyTensorStore.seal(root)` after
+  mutating rows or metadata before reopening the store.

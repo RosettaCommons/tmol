@@ -1752,12 +1752,33 @@
             <span class="kc">None</span><span class="p">,</span>
             <span class="n">variants</span><span class="o">=</span><span class="n">candidate_variants</span><span class="p">,</span>
         <span class="p">)</span>
+        <span class="n">can_single_reset</span> <span class="o">=</span> <span class="p">(</span>
+            <span class="n">n_trials</span> <span class="o">&gt;</span> <span class="mi">1</span>
+            <span class="ow">and</span> <span class="n">n_poses</span> <span class="o">%</span> <span class="n">scorer</span><span class="o">.</span><span class="n">_type_table</span><span class="o">.</span><span class="n">size</span><span class="p">(</span><span class="mi">0</span><span class="p">)</span> <span class="o">==</span> <span class="mi">0</span>
+            <span class="ow">and</span> <span class="nb">all</span><span class="p">(</span>
+                <span class="n">data</span> <span class="ow">is</span> <span class="kc">None</span> <span class="ow">or</span> <span class="n">n_poses</span> <span class="o">%</span> <span class="n">data</span><span class="o">.</span><span class="n">_pose_tables</span><span class="p">()[</span><span class="mi">0</span><span class="p">]</span><span class="o">.</span><span class="n">size</span><span class="p">(</span><span class="mi">0</span><span class="p">)</span> <span class="o">==</span> <span class="mi">0</span>
+                <span class="k">for</span> <span class="n">data</span> <span class="ow">in</span> <span class="p">(</span><span class="n">scorer</span><span class="o">.</span><span class="n">live_hbond</span><span class="p">,</span> <span class="n">scorer</span><span class="o">.</span><span class="n">live_lk_ball</span><span class="p">)</span>
+            <span class="p">)</span>
+        <span class="p">)</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">reset_objective</span> <span class="o">=</span> <span class="p">(</span>
+            <span class="n">_LightweightGridObjective</span><span class="p">(</span>
+                <span class="n">backend</span><span class="p">,</span>
+                <span class="n">pose_stack</span><span class="p">,</span>
+                <span class="n">docking_dofs</span><span class="p">,</span>
+                <span class="n">kin_dtype</span><span class="p">,</span>
+                <span class="kc">None</span><span class="p">,</span>
+                <span class="n">variants</span><span class="o">=</span><span class="n">backend</span><span class="o">.</span><span class="n">ligand_variant_dofs</span><span class="p">,</span>
+            <span class="p">)</span>
+            <span class="k">if</span> <span class="n">can_single_reset</span>
+            <span class="k">else</span> <span class="kc">None</span>
+        <span class="p">)</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">n_trials</span> <span class="o">=</span> <span class="n">n_trials</span>
         <span class="n">pose_major</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">pose_major</span>
         <span class="n">shape</span> <span class="o">=</span> <span class="p">(</span><span class="n">n_poses</span><span class="p">,</span> <span class="n">n_trials</span><span class="p">)</span> <span class="k">if</span> <span class="n">pose_major</span> <span class="k">else</span> <span class="p">(</span><span class="n">n_trials</span><span class="p">,</span> <span class="n">n_poses</span><span class="p">)</span>
         <span class="c1"># Capture the objective, not its owner: owner -&gt; lbfgs -&gt; evaluate -&gt;</span>
         <span class="c1"># owner otherwise keeps old CUDA graphs alive until cyclic GC.</span>
         <span class="n">objective</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">objective</span>
+        <span class="n">reset_objective</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">reset_objective</span>
 
         <span class="k">def</span><span class="w"> </span><span class="nf">evaluate</span><span class="p">(</span><span class="n">x</span><span class="p">):</span>
             <span class="n">ordered</span> <span class="o">=</span> <span class="n">x</span> <span class="k">if</span> <span class="n">pose_major</span> <span class="k">else</span> <span class="n">x</span><span class="o">.</span><span class="n">transpose</span><span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="mi">1</span><span class="p">)</span>
@@ -1768,6 +1789,15 @@
                 <span class="k">return</span> <span class="n">energy</span><span class="p">,</span> <span class="n">gradient</span>
             <span class="k">return</span> <span class="n">energy</span><span class="o">.</span><span class="n">transpose</span><span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="mi">1</span><span class="p">),</span> <span class="n">gradient</span><span class="o">.</span><span class="n">transpose</span><span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="mi">1</span><span class="p">)</span>
 
+        <span class="n">evaluate_initial</span> <span class="o">=</span> <span class="kc">None</span>
+        <span class="k">if</span> <span class="n">reset_objective</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+
+            <span class="k">def</span><span class="w"> </span><span class="nf">_evaluate_initial</span><span class="p">(</span><span class="n">x</span><span class="p">):</span>
+                <span class="n">energy</span><span class="p">,</span> <span class="n">gradient</span> <span class="o">=</span> <span class="n">reset_objective</span><span class="o">.</span><span class="n">energy_and_gradient</span><span class="p">(</span><span class="n">x</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="o">-</span><span class="mi">1</span><span class="p">))</span>
+                <span class="k">return</span> <span class="n">energy</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">x</span><span class="o">.</span><span class="n">dtype</span><span class="p">),</span> <span class="n">gradient</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="n">n_poses</span><span class="p">,</span> <span class="o">-</span><span class="mi">1</span><span class="p">)</span>
+
+            <span class="n">evaluate_initial</span> <span class="o">=</span> <span class="n">_evaluate_initial</span>
+
         <span class="n">initial</span> <span class="o">=</span> <span class="n">objective</span><span class="o">.</span><span class="n">initial_masked_dofs</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="o">*</span><span class="n">shape</span><span class="p">,</span> <span class="o">-</span><span class="mi">1</span><span class="p">)</span>
         <span class="n">x0</span> <span class="o">=</span> <span class="n">initial</span><span class="p">[:,</span> <span class="mi">0</span><span class="p">]</span> <span class="k">if</span> <span class="n">pose_major</span> <span class="k">else</span> <span class="n">initial</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">lbfgs</span> <span class="o">=</span> <span class="n">BatchedLBFGS</span><span class="p">(</span>
@@ -1775,6 +1805,7 @@
             <span class="n">x0</span><span class="o">.</span><span class="n">clone</span><span class="p">(),</span>
             <span class="n">n_trials</span><span class="o">=</span><span class="n">n_trials</span><span class="p">,</span>
             <span class="n">graph</span><span class="o">=</span><span class="n">backend</span><span class="o">.</span><span class="n">cuda_graph</span> <span class="ow">and</span> <span class="n">cuda</span><span class="p">,</span>
+            <span class="n">evaluate_initial</span><span class="o">=</span><span class="n">evaluate_initial</span><span class="p">,</span>
         <span class="p">)</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">minimize</span><span class="p">(</span>
@@ -1793,6 +1824,8 @@
             <span class="p">)</span>
         <span class="k">else</span><span class="p">:</span>
             <span class="n">dest</span><span class="p">[</span><span class="mi">1</span><span class="p">:]</span><span class="o">.</span><span class="n">view</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">n_trials</span><span class="p">,</span> <span class="o">*</span><span class="n">fixed_dofs</span><span class="p">[</span><span class="mi">1</span><span class="p">:]</span><span class="o">.</span><span class="n">shape</span><span class="p">)</span><span class="o">.</span><span class="n">copy_</span><span class="p">(</span><span class="n">fixed_dofs</span><span class="p">[</span><span class="mi">1</span><span class="p">:])</span>
+        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">reset_objective</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">reset_objective</span><span class="o">.</span><span class="n">full_dofs</span><span class="o">.</span><span class="n">copy_</span><span class="p">(</span><span class="n">fixed_dofs</span><span class="p">)</span>
         <span class="c1"># Inactive rows are frozen by lbfgs_update. Amortize the active-mask</span>
         <span class="c1"># readback across replays for a GPU population, keeping eager CPU</span>
         <span class="c1"># early stopping responsive.</span>

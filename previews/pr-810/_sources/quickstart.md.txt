@@ -159,6 +159,20 @@ Continue with the {ref}`ligands notebook </tutorial/01_tmol_tutorial.ipynb#4.-li
 To search for a ligand's placement rather than score a known one, see
 {doc}`Ligand docking <workflows/ligand_docking>`.
 
+## Choose the right scoring path
+
+TMol uses fast defaults automatically, including lazy whole-pose plan compilation on the first `scorer(pose.coords)` call and shared parameter caching across poses. Pick the workflow that matches how your structures change:
+
+| Workload | Recommended API | Key defaults and notes |
+| :--- | :--- | :--- |
+| Full-atom scoring or minimization on one layout | `sfxn.render_whole_pose_scoring_module(pose)` | Reuse while only coordinates change; re-render after packing or topology edits. |
+| Repeated fixed-shape CUDA full-atom scoring | `render_whole_pose_scoring_module(pose, cuda_graph="forward")` | Use `"forward_backward"` for gradients; clone outputs needed across replays. |
+| Heavy-atom scoring with leaf build & OptH (1 topology) | `EnergyTensorPlan.from_pose(pose)` + `plan.bind()` | PyTorch `bind()` defaults to `float64`; pass `dtype=torch.float32` or `optimize_hydrogens=False` when appropriate. |
+| Heavy-atom scoring/training across a dataset | `EnergyTensorStore.from_poses(...)` / `from_files(...)` | Prepare offline once, then iterate with `store.score_batch(...)` and `store.prefetch_loader(...)`. |
+| Repeated OptH on a live `PoseStack` | `PreparedOptHTask(pose, flip_NHQ=...)` | Reuses topology setup with `pack_rotamers(live, sfxn, prepared, seed=...)`. |
+
+See {doc}`Scoring and analysis <user_guide/scoring>`, {doc}`Fixed-topology energy batches <workflows/tensor_energy>`, {doc}`Reusing OptH preparation <workflows/prepared_opth>`, and {doc}`GPU batching <workflows/gpu_batching>` for full guidance.
+
 ## Further workflows
 
 {doc}`Tutorials <examples_index>` are runnable notebooks with plots and exercises.

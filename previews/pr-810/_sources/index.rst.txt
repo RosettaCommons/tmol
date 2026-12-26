@@ -9,6 +9,9 @@ TMol documentation
 
 Start with the :doc:`PyTorch quickstart <quickstart>` or the :doc:`JAX guide <jax>`
 to load, score, and relax a protein.
+For fixed-topology heavy-atom scoring datasets and preprocessing recipes, see
+:doc:`Fixed-topology energy batches <workflows/tensor_energy>` and
+:doc:`Reusing OptH preparation <workflows/prepared_opth>`.
 Explore the :doc:`Glossary <terminology>` for visual explanations, or try the
 :doc:`score playground <playground>` without installing anything.
 The tutorials contain runnable notebooks for more detailed workflows.
