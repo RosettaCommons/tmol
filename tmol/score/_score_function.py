@@ -34,6 +34,7 @@ from tmol.score.common._cuda_graph import capture_scoring_graphs, replay_scoring
 from tmol.score.common._scoring_module import (
     TermWholePoseScoringModule,
     ZeroTermPoseScoringModule,
+    _has_forward_ad_or_functorch,
     _iter_rotamer_dispatches,
     _parameter_versions,
     _parameters_changed,
@@ -638,7 +639,12 @@ class _ConstraintSnapshot:
         snapshots = []
         valid = True
         for t in raw_tensors:
-            if not isinstance(t, torch.Tensor) or t.is_inference() or t.requires_grad:
+            if (
+                not isinstance(t, torch.Tensor)
+                or t.is_inference()
+                or t.requires_grad
+                or _has_forward_ad_or_functorch(t)
+            ):
                 valid = False
                 break
             snapshots.append((t, t._version, t.detach().clone()))
@@ -654,7 +660,7 @@ class _ConstraintSnapshot:
         ):
             return False
         for t, ver, snap in self.tensors:
-            if t.requires_grad or t._version != ver:
+            if t.requires_grad or t._version != ver or _has_forward_ad_or_functorch(t):
                 return False
             if not torch.equal(t.detach(), snap):
                 return False
@@ -1651,6 +1657,8 @@ class FrozenContextScoringModule(_WholePoseValueAndGrad):
             or torch.is_inference_mode_enabled()
             or weights.is_inference()
             or self._term_offsets.is_inference()
+            or _has_forward_ad_or_functorch(weights)
+            or _has_forward_ad_or_functorch(self._term_offsets)
         )
         if cacheable and weights.is_cuda:
             if weights.device.index == torch.cuda.current_device():
@@ -1880,7 +1888,11 @@ class WholePoseScoringModule(
             captured = replay_scoring_graph(self._cuda_graphs, self, coords)
             if captured is not None:
                 return captured
-        if not torch.is_grad_enabled() and coords.requires_grad:
+        if (
+            not torch.is_grad_enabled()
+            and coords.requires_grad
+            and not _has_forward_ad_or_functorch(coords)
+        ):
             coords = coords.detach()
         if sum_terms and apply_weights:
             plan = self._get_whole_pose_plan(coords)
@@ -2156,7 +2168,11 @@ class WholePoseScoringModule(
         return self
 
     def _check_graph_capture(self):
-        if self._requires_eager_terms():
+        if (
+            self._requires_eager_terms()
+            or _has_forward_ad_or_functorch(self.weights)
+            or any(_has_forward_ad_or_functorch(p) for p in self._score_parameters)
+        ):
             raise ValueError(
                 "CUDA graph capture requires fixed parameters and unmodified "
                 "score terms without hooks"

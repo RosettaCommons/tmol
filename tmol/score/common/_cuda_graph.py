@@ -7,6 +7,8 @@ import warnings
 
 import torch
 
+from tmol.score.common._scoring_module import _has_forward_ad_or_functorch
+
 _CAPTURE_LOCK = threading.RLock()
 _CAPTURE_STATE = threading.local()
 
@@ -64,6 +66,15 @@ def capture_scoring_graphs(graphs, weights, example, mode, *, forward, autograd)
 def replay_scoring_graph(graphs, scorer, coords):
     """Replay for the current inputs, or let the caller use eager scoring."""
     if not graphs:
+        return None
+    if (
+        _has_forward_ad_or_functorch(coords)
+        or _has_forward_ad_or_functorch(scorer.weights)
+        or any(
+            _has_forward_ad_or_functorch(p)
+            for p in getattr(scorer, "_score_parameters", ())
+        )
+    ):
         return None
     grad = torch.is_grad_enabled() and (
         coords.requires_grad or scorer.weights.requires_grad

@@ -13,7 +13,10 @@ from tmol.score.common._scoring_module import (
     TermWholePoseScoringModule,
     ZeroTermPoseScoringModule,
     _float64_parameters,
+    _has_forward_ad_or_functorch,
+    _is_functorch_wrapped_tensor,
     _reusable_setup,
+    _unpack_dual,
 )
 from tmol_core.pose.bond_separation import InterBlockBondsep
 from tmol_core.scoring.channels import NATIVE_SCORES
@@ -178,7 +181,11 @@ def _constraint_payload(module, device):
     if plan is None:
         return None
     params = cs.constraint_params
-    if params.dtype != torch.float32 or params.requires_grad:
+    if (
+        params.dtype != torch.float32
+        or params.requires_grad
+        or _has_forward_ad_or_functorch(params)
+    ):
         return None
     n = int(cs.n_constraints)
     opcodes = torch.empty((n,), dtype=torch.int32, device=device)
@@ -213,10 +220,6 @@ def _constraint_payload(module, device):
     return opcodes, poses, atoms, params_dev
 
 
-_unpack_dual = torch.autograd.forward_ad.unpack_dual
-_is_functorch_wrapped_tensor = torch._C._functorch.is_functorch_wrapped_tensor
-
-
 def _collect_higher_order_param_tensors(higher_order_terms) -> tuple[torch.Tensor, ...]:
     tensors: list[torch.Tensor] = []
     seen: set[int] = set()
@@ -234,6 +237,61 @@ def _collect_higher_order_param_tensors(higher_order_terms) -> tuple[torch.Tenso
     return tuple(tensors)
 
 
+def _eval_plan_weight_tangent(
+    plan: "WholePosePlan",
+    coords: torch.Tensor,
+    grad_weights: torch.Tensor,
+) -> torch.Tensor:
+    coords_needs_ad = _is_functorch_wrapped_tensor(coords) or (
+        torch.is_grad_enabled() and coords.requires_grad
+    )
+    fn = (
+        _HigherOrderWholePosePlanFunction
+        if plan._higher_order_terms is not None
+        else _WholePosePlanFunction
+    )
+    dw_needs_ad = (
+        _is_functorch_wrapped_tensor(grad_weights)
+        or _unpack_dual(grad_weights).tangent is not None
+        or (torch.is_grad_enabled() and grad_weights.requires_grad)
+    )
+    if not dw_needs_ad:
+        if coords_needs_ad:
+            return fn.apply(coords, plan, grad_weights, None)[0]
+        plan_gw = plan._plan_weights(grad_weights, coords.dtype)
+        return plan._run(coords, plan_gw, None, False)[0]
+
+    dw_flat = grad_weights.reshape(-1)
+    active_slots = plan._active_weight_slots
+    if active_slots is None:
+        active_slots = tuple(
+            dict.fromkeys(
+                int(plan._slot_src[i])
+                for i in range(plan._slot_mask.numel())
+                if plan._slot_mask[i] != 0
+            )
+        )
+    if not active_slots:
+        return (dw_flat.to(coords.dtype).sum() * 0).expand(coords.shape[0])
+
+    n_weights = dw_flat.numel()
+    total = None
+    for src_idx in active_slots:
+        unit_w = torch.zeros(n_weights, dtype=coords.dtype, device=coords.device)
+        unit_w[src_idx] = 1.0
+        unit_w_shaped = unit_w.reshape(grad_weights.shape)
+        if coords_needs_ad:
+            channel_e = fn.apply(coords, plan, unit_w_shaped, None)[0]
+        else:
+            plan_unit_w = (
+                (unit_w[plan._slot_src] * plan._slot_mask).to(coords.dtype).contiguous()
+            )
+            channel_e = plan._run(coords, plan_unit_w, None, False)[0]
+        term = dw_flat[src_idx].to(channel_e.dtype) * channel_e
+        total = term if total is None else total + term
+    return total
+
+
 def _combine_plan_jvp_tangents(
     plan: "WholePosePlan",
     coords: torch.Tensor,
@@ -243,18 +301,7 @@ def _combine_plan_jvp_tangents(
 ) -> tuple[torch.Tensor | None, None]:
     tangent = t_coords
     if grad_weights is not None:
-        if _is_functorch_wrapped_tensor(coords) or (
-            torch.is_grad_enabled() and coords.requires_grad
-        ):
-            fn = (
-                _HigherOrderWholePosePlanFunction
-                if plan._higher_order_terms is not None
-                else _WholePosePlanFunction
-            )
-            t_weights = fn.apply(coords, plan, grad_weights, None)[0]
-        else:
-            plan_gw = plan._plan_weights(grad_weights, coords.dtype)
-            t_weights = plan._run(coords, plan_gw, None, False)[0]
+        t_weights = _eval_plan_weight_tangent(plan, coords, grad_weights)
         tangent = t_weights if tangent is None else tangent + t_weights
     if grad_offset is not None:
         t_offset = grad_offset.to(coords.dtype)
@@ -402,6 +449,7 @@ class WholePosePlan:
         ref_per_pose=None,
         ref_weight_slot=None,
         has_constraints=False,
+        active_weight_slots=None,
     ):
         self._plan_op, self._term_mask, self._base_flags, self._shared_reach = (
             plan_op,
@@ -410,6 +458,9 @@ class WholePosePlan:
             shared_reach,
         )
         self._slot_src, self._slot_mask = slot_src, slot_mask
+        self._active_weight_slots = (
+            None if active_weight_slots is None else tuple(active_weight_slots)
+        )
         self._head_f32, self._tail_f32 = head_f32, tail_f32
         self._tail_f64_overrides = tuple(tail_f64_overrides)
         self._head_f64: tuple[torch.Tensor, ...] | None = None
@@ -548,6 +599,14 @@ class WholePosePlan:
             and not coords.is_inference()
             and not weights.is_inference()
             and (frozen_offset is None or not frozen_offset.is_inference())
+            and not _is_functorch_wrapped_tensor(coords)
+            and not _is_functorch_wrapped_tensor(weights)
+            and (
+                frozen_offset is None or not _is_functorch_wrapped_tensor(frozen_offset)
+            )
+            and _unpack_dual(coords).tangent is None
+            and _unpack_dual(weights).tangent is None
+            and (frozen_offset is None or _unpack_dual(frozen_offset).tangent is None)
         ):
             if coords.device.index == torch.cuda.current_device():
                 return self._value_and_grad_cuda(
@@ -871,6 +930,9 @@ class WholePosePlan:
             ref_per_pose=ref_per_pose,
             ref_weight_slot=ref_weight_slot,
             has_constraints=has_constraints,
+            active_weight_slots=tuple(
+                dict.fromkeys(s for s, m in zip(src, msk) if m != 0.0)
+            ),
         )
 
     def _tensors_for_dtype(self, dtype: torch.dtype):
@@ -908,6 +970,10 @@ class WholePosePlan:
                 frozen_offset is not None
                 and _unpack_dual(frozen_offset).tangent is not None
             )
+            or any(
+                _unpack_dual(t).tangent is not None
+                for t in self._higher_order_param_tensors
+            )
         )
         is_functorch = (
             _is_functorch_wrapped_tensor(coords)
@@ -915,6 +981,10 @@ class WholePosePlan:
             or (
                 frozen_offset is not None
                 and _is_functorch_wrapped_tensor(frozen_offset)
+            )
+            or any(
+                _is_functorch_wrapped_tensor(t)
+                for t in self._higher_order_param_tensors
             )
         )
         if (
