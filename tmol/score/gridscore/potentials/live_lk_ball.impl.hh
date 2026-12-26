@@ -65,6 +65,68 @@ TMOL_HOST_DEVICE_FUNC bool slab_entries(
   return begin < end;
 }
 
+// Pose-innermost SoA helpers for internal scratch buffers:
+//   ligand_waters:   [n_polar, 4, 3, n_poses]
+//   d_ligand_waters: [n_polar, 3 * 4, 3, n_poses]
+// Adjacent CUDA lanes process consecutive poses for the same (polar_site,
+// slot), so stride-1 pose indexing turns 32-sector scatters into coalesced
+// 4-sector I/O.
+template <typename Real, tmol::Device D>
+TMOL_HOST_DEVICE_FUNC LKBVec<Real, 3> load_water(
+    TView<Real, 4, D> const& lw, int pose, int polar_site, int w) {
+  return LKBVec<Real, 3>{
+      lw[polar_site][w][0][pose],
+      lw[polar_site][w][1][pose],
+      lw[polar_site][w][2][pose]};
+}
+
+template <typename Real, tmol::Device D>
+TMOL_HOST_DEVICE_FUNC void store_water(
+    TView<Real, 4, D> const& lw,
+    int pose,
+    int polar_site,
+    int w,
+    LKBVec<Real, 3> const& v) {
+  lw[polar_site][w][0][pose] = v[0];
+  lw[polar_site][w][1][pose] = v[1];
+  lw[polar_site][w][2][pose] = v[2];
+}
+
+template <typename Real, tmol::Device D>
+TMOL_HOST_DEVICE_FUNC void zero_d_water(
+    TView<Real, 4, D> const& dlw, int pose, int polar_site, int w) {
+  for (int ch = 0; ch < 3; ++ch) {
+    int const cw = ch * 4 + w;
+    dlw[polar_site][cw][0][pose] = Real(0);
+    dlw[polar_site][cw][1][pose] = Real(0);
+    dlw[polar_site][cw][2][pose] = Real(0);
+  }
+}
+
+template <typename Real, tmol::Device D>
+TMOL_HOST_DEVICE_FUNC LKBVec<Real, 3> load_d_water(
+    TView<Real, 4, D> const& dlw, int pose, int polar_site, int ch, int w) {
+  int const cw = ch * 4 + w;
+  return LKBVec<Real, 3>{
+      dlw[polar_site][cw][0][pose],
+      dlw[polar_site][cw][1][pose],
+      dlw[polar_site][cw][2][pose]};
+}
+
+template <tmol::Device D, typename Real>
+TMOL_HOST_DEVICE_FUNC void add_d_water(
+    TView<Real, 4, D> const& dlw,
+    int pose,
+    int polar_site,
+    int ch,
+    int w,
+    LKBVec<Real, 3> const& v) {
+  int const cw = ch * 4 + w;
+  common::accumulate<D, Real>::add(dlw[polar_site][cw][0][pose], v[0]);
+  common::accumulate<D, Real>::add(dlw[polar_site][cw][1][pose], v[1]);
+  common::accumulate<D, Real>::add(dlw[polar_site][cw][2][pose], v[2]);
+}
+
 template <typename Real, typename Int, tmol::Device D>
 TMOL_HOST_DEVICE_FUNC void accumulate_bridge_pair(
     int pose,
@@ -75,9 +137,9 @@ TMOL_HOST_DEVICE_FUNC void accumulate_bridge_pair(
     Real lkb_water_dist,
     Real lk_iso_V,
     LKBVec<Real, 3> const& d_iso_dL,
-    TView<LKBVec<Real, 3>, 3, D> ligand_waters,
+    TView<Real, 4, D> ligand_waters,
     TView<LKBVec<Real, 3>, 2, D> receptor_waters,
-    TView<LKBVec<Real, 3>, 4, D> d_ligand_waters,
+    TView<Real, 4, D> d_ligand_waters,
     bool& contributed_bridge,
     Real& e2,
     Real& e3,
@@ -93,7 +155,7 @@ TMOL_HOST_DEVICE_FUNC void accumulate_bridge_pair(
   Real const ow = lk_ball::potentials::lkball_globals<Real>::overlap_width_A2();
   Real b_exp_sum = Real(0);
   for (int wl = 0; wl < 4; ++wl) {
-    Real3 const WL = ligand_waters[pose][polar_site][wl];
+    Real3 const WL = load_water(ligand_waters, pose, int(polar_site), wl);
     if (math::isnan(WL[0])) continue;
     for (int wr = 0; wr < 4; ++wr) {
       Real3 const WR = receptor_waters[receptor_atom][wr];
@@ -114,7 +176,7 @@ TMOL_HOST_DEVICE_FUNC void accumulate_bridge_pair(
   Real const w_dscale = angle.V * overlap.dV;
   if (w_dscale != Real(0)) {
     for (int wl = 0; wl < 4; ++wl) {
-      Real3 const WL = ligand_waters[pose][polar_site][wl];
+      Real3 const WL = load_water(ligand_waters, pose, int(polar_site), wl);
       if (math::isnan(WL[0])) continue;
       Real3 dwl = Real3::Zero();
       for (int wr = 0; wr < 4; ++wr) {
@@ -124,10 +186,10 @@ TMOL_HOST_DEVICE_FUNC void accumulate_bridge_pair(
         dwl += math::fast_exp(-(dw.squaredNorm() - og)) * dw;
       }
       dwl = w_dscale * dwl;
-      common::accumulate<D, Real3>::add(
-          d_ligand_waters[pose][polar_site][1][wl], lk_iso_V * dwl);
-      common::accumulate<D, Real3>::add(
-          d_ligand_waters[pose][polar_site][2][wl], Real(0.5) * dwl);
+      add_d_water<D>(
+          d_ligand_waters, pose, int(polar_site), 1, wl, lk_iso_V * dwl);
+      add_d_water<D>(
+          d_ligand_waters, pose, int(polar_site), 2, wl, Real(0.5) * dwl);
     }
   }
 }
@@ -222,11 +284,12 @@ auto LiveLKBallDispatch<DeviceOps, D, Real, Int>::forward(
 
   // Scratch buffers for precomputed ligand waters and accumulated water
   // gradients (channels 1=lkball, 2=lkbridge, 3=lkbridge_uncpl; channel 0
-  // lkball_iso has identically zero water gradient).
+  // lkball_iso has identically zero water gradient). Stored pose-innermost SoA
+  // so CUDA warps read and write stride-1 across consecutive poses.
   auto ligand_waters_t =
-      TPack<Real3, 3, D>::empty({n_poses, n_ligand_polar, 4});
+      TPack<Real, 4, D>::empty({n_ligand_polar, 4, 3, n_poses});
   auto d_ligand_waters_t =
-      TPack<Real3, 4, D>::empty({n_poses, n_ligand_polar, 3, 4});
+      TPack<Real, 4, D>::empty({n_ligand_polar, 12, 3, n_poses});
   auto ligand_waters = ligand_waters_t.view;
   auto d_ligand_waters = d_ligand_waters_t.view;
 
@@ -238,16 +301,15 @@ auto LiveLKBallDispatch<DeviceOps, D, Real, Int>::forward(
       int pose, polar_site, slot;
       decode_work<D>(work, n_poses, n_ligand_polar, 4, pose, polar_site, slot);
       if (polar_site == 0) energies[pose][slot] = Real(0);
-      d_ligand_waters[pose][polar_site][0][slot] = Real3::Zero();
-      d_ligand_waters[pose][polar_site][1][slot] = Real3::Zero();
-      d_ligand_waters[pose][polar_site][2][slot] = Real3::Zero();
+      zero_d_water(d_ligand_waters, pose, polar_site, slot);
       int const table = pose % n_tables;
       Int const atom = ligand_polar_atoms[table][polar_site];
       Int const kind =
           atom < 0 ? Int(0) : ligand_water_kinds[table][polar_site][slot];
       if (kind == 0) {
         Real const nan = math::quiet_nan<Real>();
-        ligand_waters[pose][polar_site][slot] = Real3{nan, nan, nan};
+        store_water(
+            ligand_waters, pose, polar_site, slot, Real3{nan, nan, nan});
         return;
       }
       Real3 const xyz0 =
@@ -256,20 +318,29 @@ auto LiveLKBallDispatch<DeviceOps, D, Real, Int>::forward(
           ligand_coords[pose][ligand_water_atoms[table][polar_site][slot][1]];
       Real3 const parameters = ligand_water_params[table][polar_site][slot];
       if (kind == 1) {
-        ligand_waters[pose][polar_site][slot] =
-            build_don_water<Real>::V(xyz0, xyz1, parameters[0]);
+        store_water(
+            ligand_waters,
+            pose,
+            polar_site,
+            slot,
+            build_don_water<Real>::V(xyz0, xyz1, parameters[0]));
         return;
       }
       Real3 const xyz2 =
           ligand_coords[pose][ligand_water_atoms[table][polar_site][slot][2]];
-      ligand_waters[pose][polar_site][slot] = build_acc_water<Real>::V(
-          xyz0,
-          xyz1,
-          xyz2,
-          parameters[0],
-          parameters[1],
-          parameters[2],
-          ligand_water_is_ring[table][polar_site][slot] != 0);
+      store_water(
+          ligand_waters,
+          pose,
+          polar_site,
+          slot,
+          build_acc_water<Real>::V(
+              xyz0,
+              xyz1,
+              xyz2,
+              parameters[0],
+              parameters[1],
+              parameters[2],
+              ligand_water_is_ring[table][polar_site][slot] != 0));
     };
     DeviceOps<D>::template forall<launch_t>(
         mgr, n_poses * n_ligand_polar * 4, build_waters);
@@ -304,7 +375,7 @@ auto LiveLKBallDispatch<DeviceOps, D, Real, Int>::forward(
       bool has_w = false;
       for (int w = 0; w < 4; ++w) {
         if (ligand_water_kinds[table][polar_site][w] != 0
-            && !math::isnan(ligand_waters[pose][polar_site][w][0])) {
+            && !math::isnan(ligand_waters[polar_site][w][0][pose])) {
           has_w = true;
           break;
         }
@@ -352,7 +423,7 @@ auto LiveLKBallDispatch<DeviceOps, D, Real, Int>::forward(
         Real const d2_low = lk_d2_low(rec.lj_radius);
         Real exp_sum = Real(0);
         for (int w = 0; w < 4; ++w) {
-          Real3 const W = ligand_waters[pose][polar_site][w];
+          Real3 const W = load_water(ligand_waters, pose, polar_site, w);
           if (math::isnan(W[0])) continue;
           Real3 const delta = R - W;
           exp_sum += math::fast_exp(-(delta.squaredNorm() - d2_low));
@@ -363,12 +434,12 @@ auto LiveLKBallDispatch<DeviceOps, D, Real, Int>::forward(
         if (frac.dV != Real(0)) {
           Real const scale_w = -lk_iso.V * frac.dV;
           for (int w = 0; w < 4; ++w) {
-            Real3 const W = ligand_waters[pose][polar_site][w];
+            Real3 const W = load_water(ligand_waters, pose, polar_site, w);
             if (math::isnan(W[0])) continue;
             Real3 const delta = R - W;
             Real const e = math::fast_exp(-(delta.squaredNorm() - d2_low));
-            accumulate<D, Real3>::add(
-                d_ligand_waters[pose][polar_site][0][w], (scale_w * e) * delta);
+            add_d_water<D>(
+                d_ligand_waters, pose, polar_site, 0, w, (scale_w * e) * delta);
           }
         }
 
@@ -571,9 +642,12 @@ auto LiveLKBallDispatch<DeviceOps, D, Real, Int>::forward(
       Int const kind = ligand_water_kinds[table][polar_site][slot];
       if (kind == 0) return;
 
-      Real3 const dW1 = d_ligand_waters[pose][polar_site][0][slot];
-      Real3 const dW2 = d_ligand_waters[pose][polar_site][1][slot];
-      Real3 const dW3 = d_ligand_waters[pose][polar_site][2][slot];
+      Real3 const dW1 =
+          load_d_water(d_ligand_waters, pose, polar_site, 0, slot);
+      Real3 const dW2 =
+          load_d_water(d_ligand_waters, pose, polar_site, 1, slot);
+      Real3 const dW3 =
+          load_d_water(d_ligand_waters, pose, polar_site, 2, slot);
       bool const any_grad =
           (dW1[0] != Real(0) || dW1[1] != Real(0) || dW1[2] != Real(0)
            || dW2[0] != Real(0) || dW2[1] != Real(0) || dW2[2] != Real(0)

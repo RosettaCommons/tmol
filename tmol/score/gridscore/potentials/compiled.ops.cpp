@@ -494,14 +494,20 @@ std::tuple<Tensor, Tensor, Tensor, Tensor> interpolate_with_derivatives(
       coefficients.options(), "grid_interp_derivatives", ([&] {
         using Real = scalar_t;
         constexpr tmol::Device Dev = device_t;
-        auto result =
-            GridInterpDispatch<common::DeviceOperations, Dev, Real, int64_t>::
-                forward_with_derivatives(
-                    interpolation_context,
-                    TCAST(coefficients),
-                    TCAST(indices),
-                    TCAST(grid_indices),
-                    Real(out_of_bounds_penalty));
+        constexpr bool kHasScales = std::is_same_v<Real, float>;
+        auto result = GridInterpDispatch<
+            common::DeviceOperations,
+            Dev,
+            Real,
+            int64_t,
+            Real,
+            kHasScales>::
+            forward_with_derivatives(
+                interpolation_context,
+                TCAST(coefficients),
+                TCAST(indices),
+                TCAST(grid_indices),
+                Real(out_of_bounds_penalty));
         values = std::get<0>(result).tensor;
         derivatives = std::get<1>(result).tensor;
         penalties = std::get<2>(result).tensor;
@@ -999,30 +1005,37 @@ std::tuple<Tensor, Tensor> grid_score_atoms(
       lk_ball,
       false);
   Tensor energy, gradient;
-  TMOL_DISPATCH_FLOATING_DEVICE_MPS(
-      coords.options(), "grid_score_atoms", ([&] {
-        using Real = scalar_t;
-        constexpr tmol::Device Dev = device_t;
-        auto result =
-            GridScoreDispatch<common::DeviceOperations, Dev, Real, int64_t>::
-                atoms(
-                    interpolation_context,
-                    TCAST(coords),
-                    TCAST(grid_atoms),
-                    TCAST(atom_types),
-                    TCAST(charges),
-                    TCAST(atr),
-                    TCAST(rep),
-                    TCAST(sol),
-                    TCAST(elec),
-                    TCAST(lk_ball),
-                    TCAST(origin),
-                    Real(voxel_spacing),
-                    TCAST(weights),
-                    Real(out_of_bounds_penalty));
-        energy = std::get<0>(result).tensor;
-        gradient = std::get<1>(result).tensor;
-      }));
+  TMOL_DISPATCH_FLOATING_DEVICE_MPS(coords.options(), "grid_score_atoms", ([&] {
+                                      using Real = scalar_t;
+                                      constexpr tmol::Device Dev = device_t;
+                                      constexpr bool kHasScales =
+                                          std::is_same_v<Real, float>
+                                          && Dev != tmol::Device::MPS;
+                                      auto result = GridScoreDispatch<
+                                          common::DeviceOperations,
+                                          Dev,
+                                          Real,
+                                          int64_t,
+                                          Real,
+                                          kHasScales>::
+                                          atoms(
+                                              interpolation_context,
+                                              TCAST(coords),
+                                              TCAST(grid_atoms),
+                                              TCAST(atom_types),
+                                              TCAST(charges),
+                                              TCAST(atr),
+                                              TCAST(rep),
+                                              TCAST(sol),
+                                              TCAST(elec),
+                                              TCAST(lk_ball),
+                                              TCAST(origin),
+                                              Real(voxel_spacing),
+                                              TCAST(weights),
+                                              Real(out_of_bounds_penalty));
+                                      energy = std::get<0>(result).tensor;
+                                      gradient = std::get<1>(result).tensor;
+                                    }));
   return {energy, gradient};
 }
 
@@ -1186,25 +1199,33 @@ Tensor grid_score_waters_packed(
       coords.options(), "grid_score_waters", ([&] {
         using Real = scalar_t;
         constexpr tmol::Device Dev = device_t;
-        GridScoreDispatch<common::DeviceOperations, Dev, Real, int64_t>::waters(
-            interpolation_context,
-            TCAST(coords),
-            TCAST(polar_atoms),
-            TCAST(water_kinds),
-            TCAST(water_atoms),
-            TCAST(water_params),
-            TCAST(water_is_ring),
-            TCAST(polar_types),
-            TCAST(water_grid),
-            TCAST(bridge_grid),
-            TCAST(origin),
-            Real(voxel_spacing),
-            Real(water_distance),
-            Real(fade),
-            bridge_enabled,
-            TCAST(energy),
-            TCAST(gradient),
-            packed.defined() ? packed.data_ptr<float>() : nullptr);
+        constexpr bool kHasScales = std::is_same_v<Real, float>;
+        GridScoreDispatch<
+            common::DeviceOperations,
+            Dev,
+            Real,
+            int64_t,
+            Real,
+            kHasScales>::
+            waters(
+                interpolation_context,
+                TCAST(coords),
+                TCAST(polar_atoms),
+                TCAST(water_kinds),
+                TCAST(water_atoms),
+                TCAST(water_params),
+                TCAST(water_is_ring),
+                TCAST(polar_types),
+                TCAST(water_grid),
+                TCAST(bridge_grid),
+                TCAST(origin),
+                Real(voxel_spacing),
+                Real(water_distance),
+                Real(fade),
+                bridge_enabled,
+                TCAST(energy),
+                TCAST(gradient),
+                packed.defined() ? packed.data_ptr<float>() : nullptr);
       }));
   return energy;
 }

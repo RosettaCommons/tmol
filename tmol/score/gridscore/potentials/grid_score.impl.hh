@@ -152,14 +152,16 @@ TMOL_HOST_DEVICE_FUNC void sample_water_slot(
     return;
   }
   bool paired = false;
-#ifdef __CUDACC__
+#if defined(__CUDA_ARCH__)
   if constexpr (
-      D == tmol::Device::CUDA && !HasScales && std::is_same_v<Real, float>) {
+      D == tmol::Device::CUDA
+      && std::is_same_v<Storage, float> && std::is_same_v<Real, float>) {
     if (packed) {
       auto const* plane = reinterpret_cast<float2 const*>(packed)
                           + int64_t(ptype) * dims[0] * dims[1] * dims[2];
       contract_grid_pair(
           plane,
+          dims[0],
           dims[1],
           dims[2],
           stencil,

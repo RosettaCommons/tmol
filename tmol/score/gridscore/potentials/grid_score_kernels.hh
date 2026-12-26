@@ -31,7 +31,6 @@ TMOL_HOST_DEVICE_FUNC void grid_score_atom_body_at(
 
   int const table = pose % int(ctx.atom_types.size(0));
   Real const voxel_spacing = ctx.voxel_spacing;
-  Real const scale = Real(1) / voxel_spacing;
   Int const atom = ctx.grid_atoms[g];
   Int const type = ctx.atom_types[table][g];
   int const dims[3] = {
@@ -50,12 +49,17 @@ TMOL_HOST_DEVICE_FUNC void grid_score_atom_body_at(
 
   Real3 const xyz = ctx.coords[pose][atom];
   Real position[3];
+  Real const max_index = Real(1 << 30);
+  bool valid = type >= 0 && type < ctx.n_types;
+#if defined(__CUDA_ARCH__)
+#pragma unroll
+#endif
   for (int axis = 0; axis < 3; ++axis) {
     position[axis] = (xyz[axis] - ctx.origin[axis]) / voxel_spacing;
+    valid = valid && math::isfinite(position[axis])
+            && math::abs(position[axis]) <= max_index;
   }
-  GridStencil<Real> const stencil =
-      make_grid_stencil<Real>(position, dims, ctx.out_of_bounds_penalty);
-  if (!stencil.valid || type < 0 || type >= ctx.n_types) {
+  if (!valid) {
     Real const nan = math::quiet_nan<Real>();
     ctx.energy[pose][g] = nan;
     Real3 bad;
@@ -65,18 +69,43 @@ TMOL_HOST_DEVICE_FUNC void grid_score_atom_body_at(
     ctx.gradient[pose][atom] = bad;
     return;
   }
+
+  int first[3];
+  Real frac[3];
+  int outside_mask = 0;
+#if defined(__CUDA_ARCH__)
+#pragma unroll
+#endif
+  for (int axis = 0; axis < 3; ++axis) {
+    Real idx = position[axis];
+    Real const upper = Real(dims[axis] - 1);
+    if (idx < Real(0)) {
+      outside_mask |= (1 << axis);
+      idx = Real(0);
+    } else if (idx > upper) {
+      outside_mask |= (1 << axis);
+      idx = upper;
+    }
+    Real const f = math::floor(idx - Real(1));
+    frac[axis] = idx - f - Real(1);
+    first[axis] = static_cast<int>(f);
+  }
+
+  Real const frac_x = frac[0];
+  Real const frac_y = frac[1];
+  Real wz[4];
+  Real dwz[4];
+  cubic_bspline_weights_and_derivatives(frac[2], wz, dwz);
+
   Real const charge = ctx.charges[table][g];
   int const t = int(type);
   bool const with_lk = ctx.with_lk_ball;
   Real w0 = ctx.weights[0];
-  Real const w1 = ctx.weights[1];
   Real w2 = ctx.weights[2];
   Real w3_charge = ctx.weights[3] * charge;
   Real w_lk = Real(1);
-  Real rep_scale = Real(1);
   if constexpr (Ctx::has_scales) {
     if (ctx.scales.atr_scale.size(0) > 0) w0 *= ctx.scales.atr_scale[t];
-    if (ctx.scales.rep_scale.size(0) > 0) rep_scale = ctx.scales.rep_scale[t];
     if (ctx.scales.sol_scale.size(0) > 0) w2 *= ctx.scales.sol_scale[t];
     if (ctx.scales.elec_scale.size(0) > 0)
       w3_charge *= ctx.scales.elec_scale[0];
@@ -89,52 +118,39 @@ TMOL_HOST_DEVICE_FUNC void grid_score_atom_body_at(
   // nonlinear rep into a single 3-stage separable contraction (z -> y -> x).
   // B-spline contraction is linear, so combining linear channels before the
   // contraction reduces 5 contractions to 2 while sharing stencil coordinates.
-  int const ix0 = stencil.index[0][0], ix1 = stencil.index[0][1],
-            ix2 = stencil.index[0][2], ix3 = stencil.index[0][3];
-  int const iy0 = stencil.index[1][0], iy1 = stencil.index[1][1],
-            iy2 = stencil.index[1][2], iy3 = stencil.index[1][3];
-  int const iz0 = stencil.index[2][0], iz1 = stencil.index[2][1],
-            iz2 = stencil.index[2][2], iz3 = stencil.index[2][3];
-  Real const wx0 = stencil.weight[0][0], wx1 = stencil.weight[0][1],
-             wx2 = stencil.weight[0][2], wx3 = stencil.weight[0][3];
-  Real const wy0 = stencil.weight[1][0], wy1 = stencil.weight[1][1],
-             wy2 = stencil.weight[1][2], wy3 = stencil.weight[1][3];
-  Real const wz0 = stencil.weight[2][0], wz1 = stencil.weight[2][1],
-             wz2 = stencil.weight[2][2], wz3 = stencil.weight[2][3];
-  Real const dwx0 = stencil.weight_derivative[0][0],
-             dwx1 = stencil.weight_derivative[0][1],
-             dwx2 = stencil.weight_derivative[0][2],
-             dwx3 = stencil.weight_derivative[0][3];
-  Real const dwy0 = stencil.weight_derivative[1][0],
-             dwy1 = stencil.weight_derivative[1][1],
-             dwy2 = stencil.weight_derivative[1][2],
-             dwy3 = stencil.weight_derivative[1][3];
-  Real const dwz0 = stencil.weight_derivative[2][0],
-             dwz1 = stencil.weight_derivative[2][1],
-             dwz2 = stencil.weight_derivative[2][2],
-             dwz3 = stencil.weight_derivative[2][3];
+  int const nx = dims[0];
+  int const ny = dims[1];
+  int const nz = dims[2];
+  bool const z_contig = (first[2] >= 0 && first[2] + 3 < nz);
+#if !defined(__CUDA_ARCH__)
+  int const iz0 = z_contig ? first[2] : mirror_stencil_tap(first[2], nz);
+  int const iz1 = z_contig ? (iz0 + 1) : mirror_stencil_tap(first[2] + 1, nz);
+  int const iz2 = z_contig ? (iz0 + 2) : mirror_stencil_tap(first[2] + 2, nz);
+  int const iz3 = z_contig ? (iz0 + 3) : mirror_stencil_tap(first[2] + 3, nz);
+#endif
+
+  Real const wz0 = wz[0], wz1 = wz[1], wz2 = wz[2], wz3 = wz[3];
+  Real const dwz0 = dwz[0], dwz1 = dwz[1], dwz2 = dwz[2], dwz3 = dwz[3];
 
   Real v_lin = Real(0), gx_lin = Real(0), gy_lin = Real(0), gz_lin = Real(0);
   Real v_rep = Real(0), gx_rep = Real(0), gy_rep = Real(0), gz_rep = Real(0);
 
 #if defined(__CUDA_ARCH__)
   // Only the channel base can exceed the host-checked 3D index range.
-  int64_t const plane_offset = int64_t(t) * dims[0] * dims[1] * dims[2];
+  int64_t const plane_offset = int64_t(t) * nx * ny * nz;
   auto const* __restrict__ atr_p = ctx.atr.data() + plane_offset;
   auto const* __restrict__ sol_p = ctx.sol.data() + plane_offset;
   auto const* __restrict__ elec_p = ctx.elec.data();
   auto const* __restrict__ rep_p = ctx.rep.data() + plane_offset;
   auto const* __restrict__ lk_p =
       with_lk ? ctx.lk_ball.data() + plane_offset : nullptr;
-  int const ny = dims[1];
-  int const nz = dims[2];
 #endif
 
 #if defined(__CUDA_ARCH__)
 #pragma unroll 1
 #endif
   for (int i = 0; i < 4; ++i) {
-    int const ix = select4(i, ix0, ix1, ix2, ix3);
+    int const ix = mirror_stencil_tap(first[0] + i, nx);
 #if defined(__CUDA_ARCH__)
     int const x_base = ix * ny;
 #endif
@@ -144,49 +160,47 @@ TMOL_HOST_DEVICE_FUNC void grid_score_atom_body_at(
 #pragma unroll 1
 #endif
     for (int j = 0; j < 4; ++j) {
-      int const iy = select4(j, iy0, iy1, iy2, iy3);
-
+      int const iy = mirror_stencil_tap(first[1] + j, ny);
       Real l0, l1, l2, l3;
       Real rp0, rp1, rp2, rp3;
 #if defined(__CUDA_ARCH__)
-      int const row_off = (x_base + iy) * nz;
-      int const o0 = row_off + iz0;
-      int const o1 = row_off + iz1;
-      int const o2 = row_off + iz2;
-      int const o3 = row_off + iz3;
-      l0 = w0 * ldg_grid_coeff<Real>(atr_p + o0);
-      l1 = w0 * ldg_grid_coeff<Real>(atr_p + o1);
-      l2 = w0 * ldg_grid_coeff<Real>(atr_p + o2);
-      l3 = w0 * ldg_grid_coeff<Real>(atr_p + o3);
-
-      l0 += w2 * ldg_grid_coeff<Real>(sol_p + o0);
-      l1 += w2 * ldg_grid_coeff<Real>(sol_p + o1);
-      l2 += w2 * ldg_grid_coeff<Real>(sol_p + o2);
-      l3 += w2 * ldg_grid_coeff<Real>(sol_p + o3);
-
-      l0 += w3_charge * ldg_grid_coeff<Real>(elec_p + o0);
-      l1 += w3_charge * ldg_grid_coeff<Real>(elec_p + o1);
-      l2 += w3_charge * ldg_grid_coeff<Real>(elec_p + o2);
-      l3 += w3_charge * ldg_grid_coeff<Real>(elec_p + o3);
-
+      uint32_t const row_off = uint32_t((x_base + iy) * nz);
+      Real c0, c1, c2, c3;
+      ldg_grid_row4<Real>(
+          atr_p + row_off, z_contig, first[2], nz, c0, c1, c2, c3);
+      l0 = w0 * c0;
+      l1 = w0 * c1;
+      l2 = w0 * c2;
+      l3 = w0 * c3;
+      ldg_grid_row4<Real>(
+          sol_p + row_off, z_contig, first[2], nz, c0, c1, c2, c3);
+      l0 += w2 * c0;
+      l1 += w2 * c1;
+      l2 += w2 * c2;
+      l3 += w2 * c3;
+      ldg_grid_row4<Real>(
+          elec_p + row_off, z_contig, first[2], nz, c0, c1, c2, c3);
+      l0 += w3_charge * c0;
+      l1 += w3_charge * c1;
+      l2 += w3_charge * c2;
+      l3 += w3_charge * c3;
       if (with_lk) {
+        ldg_grid_row4<Real>(
+            lk_p + row_off, z_contig, first[2], nz, c0, c1, c2, c3);
         if constexpr (Ctx::has_scales) {
-          l0 += w_lk * ldg_grid_coeff<Real>(lk_p + o0);
-          l1 += w_lk * ldg_grid_coeff<Real>(lk_p + o1);
-          l2 += w_lk * ldg_grid_coeff<Real>(lk_p + o2);
-          l3 += w_lk * ldg_grid_coeff<Real>(lk_p + o3);
+          l0 += w_lk * c0;
+          l1 += w_lk * c1;
+          l2 += w_lk * c2;
+          l3 += w_lk * c3;
         } else {
-          l0 += ldg_grid_coeff<Real>(lk_p + o0);
-          l1 += ldg_grid_coeff<Real>(lk_p + o1);
-          l2 += ldg_grid_coeff<Real>(lk_p + o2);
-          l3 += ldg_grid_coeff<Real>(lk_p + o3);
+          l0 += c0;
+          l1 += c1;
+          l2 += c2;
+          l3 += c3;
         }
       }
-
-      rp0 = ldg_grid_coeff<Real>(rep_p + o0);
-      rp1 = ldg_grid_coeff<Real>(rep_p + o1);
-      rp2 = ldg_grid_coeff<Real>(rep_p + o2);
-      rp3 = ldg_grid_coeff<Real>(rep_p + o3);
+      ldg_grid_row4<Real>(
+          rep_p + row_off, z_contig, first[2], nz, rp0, rp1, rp2, rp3);
 #else
       {
         auto const r = ctx.atr[t][ix][iy];
@@ -239,8 +253,8 @@ TMOL_HOST_DEVICE_FUNC void grid_score_atom_body_at(
       Real const cz_rep = wz0 * rp0 + wz1 * rp1 + wz2 * rp2 + wz3 * rp3;
       Real const dz_rep_ij = dwz0 * rp0 + dwz1 * rp1 + dwz2 * rp2 + dwz3 * rp3;
 
-      Real const wy_j = select4(j, wy0, wy1, wy2, wy3);
-      Real const dwy_j = select4(j, dwy0, dwy1, dwy2, dwy3);
+      Real wy_j, dwy_j;
+      cubic_bspline_weight_and_deriv_tap(frac_y, j, wy_j, dwy_j);
       cy_lin += wy_j * cz_lin;
       dy_lin += dwy_j * cz_lin;
       dz_lin += wy_j * dz_lin_ij;
@@ -248,8 +262,8 @@ TMOL_HOST_DEVICE_FUNC void grid_score_atom_body_at(
       dy_rep += dwy_j * cz_rep;
       dz_rep += wy_j * dz_rep_ij;
     }
-    Real const wx_i = select4(i, wx0, wx1, wx2, wx3);
-    Real const dwx_i = select4(i, dwx0, dwx1, dwx2, dwx3);
+    Real wx_i, dwx_i;
+    cubic_bspline_weight_and_deriv_tap(frac_x, i, wx_i, dwx_i);
     v_lin += wx_i * cy_lin;
     gx_lin += dwx_i * cy_lin;
     gy_lin += wx_i * dy_lin;
@@ -261,39 +275,62 @@ TMOL_HOST_DEVICE_FUNC void grid_score_atom_body_at(
   }
 
   if constexpr (Ctx::has_scales) {
-    v_rep *= rep_scale;
-    gx_rep *= rep_scale;
-    gy_rep *= rep_scale;
-    gz_rep *= rep_scale;
+    if (ctx.scales.rep_scale.size(0) > 0) {
+      Real const rep_scale = ctx.scales.rep_scale[t];
+      v_rep *= rep_scale;
+      gx_rep *= rep_scale;
+      gy_rep *= rep_scale;
+      gz_rep *= rep_scale;
+    }
   }
 
-  if (stencil.outside[0]) {
-    gx_lin = Real(0);
-    gx_rep = Real(0);
-  }
-  if (stencil.outside[1]) {
-    gy_lin = Real(0);
-    gy_rep = Real(0);
-  }
-  if (stencil.outside[2]) {
-    gz_lin = Real(0);
-    gz_rep = Real(0);
+  Real penalty = Real(0);
+  Real pgrad0 = Real(0), pgrad1 = Real(0), pgrad2 = Real(0);
+  if (outside_mask != 0) {
+    Real3 const xyz_o = ctx.coords[pose][atom];
+    Real const oob = ctx.out_of_bounds_penalty;
+    if (outside_mask & 1) {
+      Real const p = (xyz_o[0] - ctx.origin[0]) / voxel_spacing;
+      Real const u = Real(nx - 1);
+      Real const off = p < Real(0) ? p : (p - u);
+      penalty += oob * off * off;
+      pgrad0 = Real(2) * oob * off;
+      gx_lin = Real(0);
+      gx_rep = Real(0);
+    }
+    if (outside_mask & 2) {
+      Real const p = (xyz_o[1] - ctx.origin[1]) / voxel_spacing;
+      Real const u = Real(ny - 1);
+      Real const off = p < Real(0) ? p : (p - u);
+      penalty += oob * off * off;
+      pgrad1 = Real(2) * oob * off;
+      gy_lin = Real(0);
+      gy_rep = Real(0);
+    }
+    if (outside_mask & 4) {
+      Real const p = (xyz_o[2] - ctx.origin[2]) / voxel_spacing;
+      Real const u = Real(nz - 1);
+      Real const off = p < Real(0) ? p : (p - u);
+      penalty += oob * off * off;
+      pgrad2 = Real(2) * oob * off;
+      gz_lin = Real(0);
+      gz_rep = Real(0);
+    }
   }
 
   // fa_rep is stored transformed (rep^-4 - 1): chain rule via 4 multiplies.
+  Real const w1 = ctx.weights[1];
+  Real const scale = Real(1) / voxel_spacing;
   Real const inv_rep = Real(1) / v_rep;
   Real const inv_rep2 = inv_rep * inv_rep;
   Real const inv_rep4 = inv_rep2 * inv_rep2;
   Real const w1_rep_slope = w1 * Real(-4) * inv_rep4 * inv_rep;
 
-  ctx.energy[pose][g] = v_lin + w1 * (inv_rep4 - Real(1)) + stencil.penalty;
+  ctx.energy[pose][g] = v_lin + w1 * (inv_rep4 - Real(1)) + penalty;
   Real3 grad;
-  grad[0] =
-      scale * (gx_lin + w1_rep_slope * gx_rep + stencil.penalty_gradient[0]);
-  grad[1] =
-      scale * (gy_lin + w1_rep_slope * gy_rep + stencil.penalty_gradient[1]);
-  grad[2] =
-      scale * (gz_lin + w1_rep_slope * gz_rep + stencil.penalty_gradient[2]);
+  grad[0] = scale * (gx_lin + w1_rep_slope * gx_rep + pgrad0);
+  grad[1] = scale * (gy_lin + w1_rep_slope * gy_rep + pgrad1);
+  grad[2] = scale * (gz_lin + w1_rep_slope * gz_rep + pgrad2);
   ctx.gradient[pose][atom] = grad;
 }
 
