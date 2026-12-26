@@ -503,6 +503,9 @@
                   
   <h1>Source code for tmol_core.chemical.patching</h1><div class="highlight"><pre>
 <span></span><span class="kn">from</span><span class="w"> </span><span class="nn">collections.abc</span><span class="w"> </span><span class="kn">import</span> <span class="n">Iterable</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">dataclasses</span><span class="w"> </span><span class="kn">import</span> <span class="n">dataclass</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">functools</span><span class="w"> </span><span class="kn">import</span> <span class="n">lru_cache</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">types</span><span class="w"> </span><span class="kn">import</span> <span class="n">MappingProxyType</span>
 
 <span class="kn">from</span><span class="w"> </span><span class="nn">typing</span><span class="w"> </span><span class="kn">import</span> <span class="n">Tuple</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">weakref</span>
@@ -520,10 +523,154 @@
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.extern.pysmiles</span><span class="w"> </span><span class="kn">import</span> <span class="n">read_smiles</span>
 
 <span class="kn">import</span><span class="w"> </span><span class="nn">attr</span>
-<span class="kn">import</span><span class="w"> </span><span class="nn">copy</span>
 
 <span class="kn">import</span><span class="w"> </span><span class="nn">networkx</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">nx</span>
-<span class="kn">import</span><span class="w"> </span><span class="nn">networkx.algorithms.isomorphism</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">iso</span>
+
+
+<span class="k">class</span><span class="w"> </span><span class="nc">_CompactResGraph</span><span class="p">:</span>
+    <span class="vm">__slots__</span> <span class="o">=</span> <span class="p">(</span>
+        <span class="s2">"nodes"</span><span class="p">,</span>
+        <span class="s2">"elements"</span><span class="p">,</span>
+        <span class="s2">"adj"</span><span class="p">,</span>
+        <span class="s2">"adj_list"</span><span class="p">,</span>
+        <span class="s2">"by_element"</span><span class="p">,</span>
+        <span class="s2">"wildcard_nodes"</span><span class="p">,</span>
+        <span class="s2">"edges"</span><span class="p">,</span>
+        <span class="s2">"_nx_graph"</span><span class="p">,</span>
+    <span class="p">)</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span>
+        <span class="bp">self</span><span class="p">,</span>
+        <span class="n">nodes</span><span class="p">,</span>
+        <span class="n">elements</span><span class="p">,</span>
+        <span class="n">adj</span><span class="p">,</span>
+        <span class="n">adj_list</span><span class="p">,</span>
+        <span class="n">by_element</span><span class="p">,</span>
+        <span class="n">wildcard_nodes</span><span class="p">,</span>
+        <span class="n">edges</span><span class="p">,</span>
+    <span class="p">):</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">nodes</span> <span class="o">=</span> <span class="n">nodes</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">elements</span> <span class="o">=</span> <span class="n">elements</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">adj</span> <span class="o">=</span> <span class="n">adj</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">adj_list</span> <span class="o">=</span> <span class="n">adj_list</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">by_element</span> <span class="o">=</span> <span class="n">by_element</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">wildcard_nodes</span> <span class="o">=</span> <span class="n">wildcard_nodes</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">edges</span> <span class="o">=</span> <span class="n">edges</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_nx_graph</span> <span class="o">=</span> <span class="kc">None</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">to_nx</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">nx</span><span class="o">.</span><span class="n">Graph</span><span class="p">:</span>
+        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_nx_graph</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="n">mol</span> <span class="o">=</span> <span class="n">nx</span><span class="o">.</span><span class="n">Graph</span><span class="p">()</span>
+            <span class="n">elements</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">elements</span>
+            <span class="k">for</span> <span class="n">n</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">nodes</span><span class="p">:</span>
+                <span class="n">elem</span> <span class="o">=</span> <span class="n">elements</span><span class="p">[</span><span class="n">n</span><span class="p">]</span>
+                <span class="k">if</span> <span class="n">elem</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+                    <span class="n">mol</span><span class="o">.</span><span class="n">add_node</span><span class="p">(</span><span class="n">n</span><span class="p">)</span>
+                <span class="k">else</span><span class="p">:</span>
+                    <span class="n">mol</span><span class="o">.</span><span class="n">add_node</span><span class="p">(</span><span class="n">n</span><span class="p">,</span> <span class="n">element</span><span class="o">=</span><span class="n">elem</span><span class="p">)</span>
+            <span class="k">for</span> <span class="n">u</span><span class="p">,</span> <span class="n">v</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">edges</span><span class="p">:</span>
+                <span class="n">mol</span><span class="o">.</span><span class="n">add_edge</span><span class="p">(</span><span class="n">u</span><span class="p">,</span> <span class="n">v</span><span class="p">)</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_nx_graph</span> <span class="o">=</span> <span class="n">mol</span>
+        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_nx_graph</span>
+
+
+<span class="nd">@dataclass</span><span class="p">(</span><span class="n">frozen</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">slots</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+<span class="k">class</span><span class="w"> </span><span class="nc">_CompactPattern</span><span class="p">:</span>
+    <span class="n">nodes</span><span class="p">:</span> <span class="nb">tuple</span>
+    <span class="n">check_order</span><span class="p">:</span> <span class="nb">tuple</span>
+    <span class="n">names</span><span class="p">:</span> <span class="n">MappingProxyType</span>
+    <span class="n">elements</span><span class="p">:</span> <span class="n">MappingProxyType</span>
+    <span class="n">placeholders</span><span class="p">:</span> <span class="n">MappingProxyType</span>
+    <span class="n">adj</span><span class="p">:</span> <span class="n">MappingProxyType</span>
+    <span class="n">edges</span><span class="p">:</span> <span class="nb">tuple</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">to_nx</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">nx</span><span class="o">.</span><span class="n">Graph</span><span class="p">:</span>
+        <span class="n">mol</span> <span class="o">=</span> <span class="n">nx</span><span class="o">.</span><span class="n">Graph</span><span class="p">()</span>
+        <span class="n">names</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">names</span>
+        <span class="n">elements</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">elements</span>
+        <span class="k">for</span> <span class="n">n</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">nodes</span><span class="p">:</span>
+            <span class="n">elem</span> <span class="o">=</span> <span class="n">elements</span><span class="p">[</span><span class="n">n</span><span class="p">]</span>
+            <span class="k">if</span> <span class="n">elem</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+                <span class="n">mol</span><span class="o">.</span><span class="n">add_node</span><span class="p">(</span><span class="n">n</span><span class="p">,</span> <span class="n">name</span><span class="o">=</span><span class="n">names</span><span class="p">[</span><span class="n">n</span><span class="p">])</span>
+            <span class="k">else</span><span class="p">:</span>
+                <span class="n">mol</span><span class="o">.</span><span class="n">add_node</span><span class="p">(</span><span class="n">n</span><span class="p">,</span> <span class="n">name</span><span class="o">=</span><span class="n">names</span><span class="p">[</span><span class="n">n</span><span class="p">],</span> <span class="n">element</span><span class="o">=</span><span class="n">elem</span><span class="p">)</span>
+        <span class="k">for</span> <span class="n">u</span><span class="p">,</span> <span class="n">v</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">edges</span><span class="p">:</span>
+            <span class="n">mol</span><span class="o">.</span><span class="n">add_edge</span><span class="p">(</span><span class="n">u</span><span class="p">,</span> <span class="n">v</span><span class="p">)</span>
+        <span class="k">return</span> <span class="n">mol</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_elem_filter_rank</span><span class="p">(</span><span class="n">elem</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">int</span><span class="p">:</span>
+    <span class="k">if</span> <span class="n">elem</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="k">return</span> <span class="mi">4</span>
+    <span class="k">if</span> <span class="n">elem</span><span class="o">.</span><span class="n">startswith</span><span class="p">(</span><span class="s2">"{"</span><span class="p">):</span>
+        <span class="k">return</span> <span class="mi">0</span>
+    <span class="k">if</span> <span class="n">elem</span> <span class="ow">in</span> <span class="p">(</span><span class="s2">"C"</span><span class="p">,</span> <span class="s2">"H"</span><span class="p">):</span>
+        <span class="k">return</span> <span class="mi">3</span>
+    <span class="k">if</span> <span class="n">elem</span> <span class="ow">in</span> <span class="p">(</span><span class="s2">"N"</span><span class="p">,</span> <span class="s2">"O"</span><span class="p">):</span>
+        <span class="k">return</span> <span class="mi">2</span>
+    <span class="k">return</span> <span class="mi">1</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_atoms_match</span><span class="p">(</span><span class="n">x</span><span class="p">,</span> <span class="n">y</span><span class="p">):</span>
+    <span class="k">return</span> <span class="s2">"element"</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">y</span> <span class="ow">or</span> <span class="s2">"element"</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">x</span> <span class="ow">or</span> <span class="n">x</span><span class="p">[</span><span class="s2">"element"</span><span class="p">]</span> <span class="o">==</span> <span class="n">y</span><span class="p">[</span><span class="s2">"element"</span><span class="p">]</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_compile_nx_resgraph</span><span class="p">(</span><span class="n">resgraph</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">_CompactResGraph</span><span class="p">:</span>
+    <span class="n">nodes</span> <span class="o">=</span> <span class="nb">tuple</span><span class="p">(</span><span class="n">resgraph</span><span class="o">.</span><span class="n">nodes</span><span class="p">())</span>
+    <span class="n">elements</span> <span class="o">=</span> <span class="p">{}</span>
+    <span class="n">adj</span> <span class="o">=</span> <span class="p">{}</span>
+    <span class="n">adj_list</span> <span class="o">=</span> <span class="p">{}</span>
+    <span class="n">by_element</span><span class="p">:</span> <span class="nb">dict</span> <span class="o">=</span> <span class="p">{}</span>
+    <span class="n">wildcard_nodes</span> <span class="o">=</span> <span class="p">[]</span>
+    <span class="k">for</span> <span class="n">n</span><span class="p">,</span> <span class="n">data</span> <span class="ow">in</span> <span class="n">resgraph</span><span class="o">.</span><span class="n">nodes</span><span class="p">(</span><span class="n">data</span><span class="o">=</span><span class="kc">True</span><span class="p">):</span>
+        <span class="n">elem</span> <span class="o">=</span> <span class="n">data</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"element"</span><span class="p">)</span>
+        <span class="n">elements</span><span class="p">[</span><span class="n">n</span><span class="p">]</span> <span class="o">=</span> <span class="n">elem</span>
+        <span class="k">if</span> <span class="n">elem</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="n">wildcard_nodes</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">n</span><span class="p">)</span>
+        <span class="k">else</span><span class="p">:</span>
+            <span class="n">by_element</span><span class="o">.</span><span class="n">setdefault</span><span class="p">(</span><span class="n">elem</span><span class="p">,</span> <span class="p">[])</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">n</span><span class="p">)</span>
+        <span class="n">nbrs</span> <span class="o">=</span> <span class="nb">tuple</span><span class="p">(</span><span class="n">resgraph</span><span class="o">.</span><span class="n">neighbors</span><span class="p">(</span><span class="n">n</span><span class="p">))</span>
+        <span class="n">adj_list</span><span class="p">[</span><span class="n">n</span><span class="p">]</span> <span class="o">=</span> <span class="n">nbrs</span>
+        <span class="n">adj</span><span class="p">[</span><span class="n">n</span><span class="p">]</span> <span class="o">=</span> <span class="nb">frozenset</span><span class="p">(</span><span class="n">nbrs</span><span class="p">)</span>
+    <span class="k">return</span> <span class="n">_CompactResGraph</span><span class="p">(</span>
+        <span class="n">nodes</span><span class="p">,</span>
+        <span class="n">elements</span><span class="p">,</span>
+        <span class="n">adj</span><span class="p">,</span>
+        <span class="n">adj_list</span><span class="p">,</span>
+        <span class="p">{</span><span class="n">k</span><span class="p">:</span> <span class="nb">tuple</span><span class="p">(</span><span class="n">v</span><span class="p">)</span> <span class="k">for</span> <span class="n">k</span><span class="p">,</span> <span class="n">v</span> <span class="ow">in</span> <span class="n">by_element</span><span class="o">.</span><span class="n">items</span><span class="p">()},</span>
+        <span class="nb">tuple</span><span class="p">(</span><span class="n">wildcard_nodes</span><span class="p">),</span>
+        <span class="nb">tuple</span><span class="p">(</span><span class="n">resgraph</span><span class="o">.</span><span class="n">edges</span><span class="p">()),</span>
+    <span class="p">)</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_compile_nx_pattern</span><span class="p">(</span><span class="n">patchgraph</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">_CompactPattern</span><span class="p">:</span>
+    <span class="n">nodes</span> <span class="o">=</span> <span class="nb">tuple</span><span class="p">(</span><span class="n">patchgraph</span><span class="o">.</span><span class="n">nodes</span><span class="p">())</span>
+    <span class="n">names</span> <span class="o">=</span> <span class="p">{}</span>
+    <span class="n">elements</span> <span class="o">=</span> <span class="p">{}</span>
+    <span class="n">placeholders</span> <span class="o">=</span> <span class="p">{}</span>
+    <span class="n">adj</span> <span class="o">=</span> <span class="p">{}</span>
+    <span class="k">for</span> <span class="n">n</span><span class="p">,</span> <span class="n">data</span> <span class="ow">in</span> <span class="n">patchgraph</span><span class="o">.</span><span class="n">nodes</span><span class="p">(</span><span class="n">data</span><span class="o">=</span><span class="kc">True</span><span class="p">):</span>
+        <span class="n">names</span><span class="p">[</span><span class="n">n</span><span class="p">]</span> <span class="o">=</span> <span class="n">data</span><span class="p">[</span><span class="s2">"name"</span><span class="p">]</span>
+        <span class="n">elements</span><span class="p">[</span><span class="n">n</span><span class="p">]</span> <span class="o">=</span> <span class="n">data</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"element"</span><span class="p">)</span>
+        <span class="n">placeholders</span><span class="p">[</span><span class="n">n</span><span class="p">]</span> <span class="o">=</span> <span class="s2">"&lt;"</span> <span class="o">+</span> <span class="n">data</span><span class="p">[</span><span class="s2">"name"</span><span class="p">]</span> <span class="o">+</span> <span class="s2">"&gt;"</span>
+        <span class="n">adj</span><span class="p">[</span><span class="n">n</span><span class="p">]</span> <span class="o">=</span> <span class="nb">tuple</span><span class="p">(</span><span class="n">patchgraph</span><span class="o">.</span><span class="n">neighbors</span><span class="p">(</span><span class="n">n</span><span class="p">))</span>
+    <span class="n">check_order</span> <span class="o">=</span> <span class="nb">tuple</span><span class="p">(</span><span class="nb">sorted</span><span class="p">(</span><span class="n">nodes</span><span class="p">,</span> <span class="n">key</span><span class="o">=</span><span class="k">lambda</span> <span class="n">n</span><span class="p">:</span> <span class="n">_elem_filter_rank</span><span class="p">(</span><span class="n">elements</span><span class="p">[</span><span class="n">n</span><span class="p">])))</span>
+    <span class="k">return</span> <span class="n">_CompactPattern</span><span class="p">(</span>
+        <span class="n">nodes</span><span class="o">=</span><span class="n">nodes</span><span class="p">,</span>
+        <span class="n">check_order</span><span class="o">=</span><span class="n">check_order</span><span class="p">,</span>
+        <span class="n">names</span><span class="o">=</span><span class="n">MappingProxyType</span><span class="p">(</span><span class="n">names</span><span class="p">),</span>
+        <span class="n">elements</span><span class="o">=</span><span class="n">MappingProxyType</span><span class="p">(</span><span class="n">elements</span><span class="p">),</span>
+        <span class="n">placeholders</span><span class="o">=</span><span class="n">MappingProxyType</span><span class="p">(</span><span class="n">placeholders</span><span class="p">),</span>
+        <span class="n">adj</span><span class="o">=</span><span class="n">MappingProxyType</span><span class="p">(</span><span class="n">adj</span><span class="p">),</span>
+        <span class="n">edges</span><span class="o">=</span><span class="nb">tuple</span><span class="p">(</span><span class="n">patchgraph</span><span class="o">.</span><span class="n">edges</span><span class="p">()),</span>
+    <span class="p">)</span>
+
+
+<span class="nd">@lru_cache</span><span class="p">(</span><span class="n">maxsize</span><span class="o">=</span><span class="mi">256</span><span class="p">)</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">_compiled_pattern</span><span class="p">(</span><span class="n">pattern</span><span class="p">:</span> <span class="nb">str</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">_CompactPattern</span><span class="p">:</span>
+    <span class="k">return</span> <span class="n">_compile_nx_pattern</span><span class="p">(</span>
+        <span class="n">read_smiles</span><span class="p">(</span><span class="n">pattern</span><span class="p">,</span> <span class="n">explicit_hydrogen</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">do_fill_valence</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span>
+    <span class="p">)</span>
 
 
 <span class="c1"># build a graph from a restype</span>
@@ -542,24 +689,115 @@
             <span class="n">mol</span><span class="o">.</span><span class="n">add_edge</span><span class="p">(</span><span class="n">x</span><span class="o">.</span><span class="n">name</span><span class="p">,</span> <span class="n">x</span><span class="o">.</span><span class="n">atom</span><span class="p">)</span>
         <span class="k">return</span> <span class="n">mol</span>
 
+    <span class="k">def</span><span class="w"> </span><span class="nf">_compact_from_raw_res</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">r</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">_CompactResGraph</span><span class="p">:</span>
+        <span class="n">atomtypedict</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">atomtypedict</span>
+        <span class="n">nodes</span> <span class="o">=</span> <span class="p">[]</span>
+        <span class="n">elements</span> <span class="o">=</span> <span class="p">{}</span>
+        <span class="n">adj_sets</span><span class="p">:</span> <span class="nb">dict</span> <span class="o">=</span> <span class="p">{}</span>
+        <span class="n">adj_lists</span><span class="p">:</span> <span class="nb">dict</span> <span class="o">=</span> <span class="p">{}</span>
+        <span class="n">by_element</span><span class="p">:</span> <span class="nb">dict</span> <span class="o">=</span> <span class="p">{}</span>
+        <span class="n">edges</span> <span class="o">=</span> <span class="p">[]</span>
 
-<span class="c1"># remove all atom references from a raw restype</span>
-<span class="c1"># delete atoms, bonds, torsions, connections, and mainchain entries involving atom</span>
-<span class="k">def</span><span class="w"> </span><span class="nf">_remove_atom</span><span class="p">(</span><span class="n">res</span><span class="p">,</span> <span class="n">atom</span><span class="p">):</span>
-    <span class="n">res</span><span class="o">.</span><span class="n">atoms</span> <span class="o">=</span> <span class="nb">tuple</span><span class="p">(</span><span class="n">x</span> <span class="k">for</span> <span class="n">x</span> <span class="ow">in</span> <span class="n">res</span><span class="o">.</span><span class="n">atoms</span> <span class="k">if</span> <span class="n">x</span><span class="o">.</span><span class="n">name</span> <span class="o">!=</span> <span class="n">atom</span><span class="p">)</span>
-    <span class="n">res</span><span class="o">.</span><span class="n">bonds</span> <span class="o">=</span> <span class="nb">tuple</span><span class="p">(</span><span class="n">b</span> <span class="k">for</span> <span class="n">b</span> <span class="ow">in</span> <span class="n">res</span><span class="o">.</span><span class="n">bonds</span> <span class="k">if</span> <span class="n">b</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span> <span class="o">!=</span> <span class="n">atom</span> <span class="ow">and</span> <span class="n">b</span><span class="p">[</span><span class="mi">1</span><span class="p">]</span> <span class="o">!=</span> <span class="n">atom</span><span class="p">)</span>
+        <span class="k">for</span> <span class="n">x</span> <span class="ow">in</span> <span class="n">r</span><span class="o">.</span><span class="n">atoms</span><span class="p">:</span>
+            <span class="n">name</span> <span class="o">=</span> <span class="n">x</span><span class="o">.</span><span class="n">name</span>
+            <span class="n">elem</span> <span class="o">=</span> <span class="n">atomtypedict</span><span class="p">[</span><span class="n">x</span><span class="o">.</span><span class="n">atom_type</span><span class="p">]</span>
+            <span class="k">if</span> <span class="n">name</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">adj_sets</span><span class="p">:</span>
+                <span class="n">nodes</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">name</span><span class="p">)</span>
+                <span class="n">adj_sets</span><span class="p">[</span><span class="n">name</span><span class="p">]</span> <span class="o">=</span> <span class="nb">set</span><span class="p">()</span>
+                <span class="n">adj_lists</span><span class="p">[</span><span class="n">name</span><span class="p">]</span> <span class="o">=</span> <span class="p">[]</span>
+                <span class="n">by_element</span><span class="o">.</span><span class="n">setdefault</span><span class="p">(</span><span class="n">elem</span><span class="p">,</span> <span class="p">[])</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">name</span><span class="p">)</span>
+            <span class="k">elif</span> <span class="n">elements</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">name</span><span class="p">)</span> <span class="o">!=</span> <span class="n">elem</span><span class="p">:</span>
+                <span class="n">old</span> <span class="o">=</span> <span class="n">elements</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">name</span><span class="p">)</span>
+                <span class="k">if</span> <span class="n">old</span> <span class="ow">in</span> <span class="n">by_element</span><span class="p">:</span>
+                    <span class="n">by_element</span><span class="p">[</span><span class="n">old</span><span class="p">]</span><span class="o">.</span><span class="n">remove</span><span class="p">(</span><span class="n">name</span><span class="p">)</span>
+                <span class="n">by_element</span><span class="o">.</span><span class="n">setdefault</span><span class="p">(</span><span class="n">elem</span><span class="p">,</span> <span class="p">[])</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">name</span><span class="p">)</span>
+            <span class="n">elements</span><span class="p">[</span><span class="n">name</span><span class="p">]</span> <span class="o">=</span> <span class="n">elem</span>
+
+        <span class="k">for</span> <span class="n">x</span> <span class="ow">in</span> <span class="n">r</span><span class="o">.</span><span class="n">bonds</span><span class="p">:</span>
+            <span class="n">u</span><span class="p">,</span> <span class="n">v</span> <span class="o">=</span> <span class="n">x</span><span class="p">[</span><span class="mi">0</span><span class="p">],</span> <span class="n">x</span><span class="p">[</span><span class="mi">1</span><span class="p">]</span>
+            <span class="k">if</span> <span class="n">u</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">adj_sets</span><span class="p">:</span>
+                <span class="n">nodes</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">u</span><span class="p">)</span>
+                <span class="n">adj_sets</span><span class="p">[</span><span class="n">u</span><span class="p">]</span> <span class="o">=</span> <span class="nb">set</span><span class="p">()</span>
+                <span class="n">adj_lists</span><span class="p">[</span><span class="n">u</span><span class="p">]</span> <span class="o">=</span> <span class="p">[]</span>
+                <span class="n">elements</span><span class="p">[</span><span class="n">u</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span>
+            <span class="k">if</span> <span class="n">v</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">adj_sets</span><span class="p">:</span>
+                <span class="n">nodes</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">v</span><span class="p">)</span>
+                <span class="n">adj_sets</span><span class="p">[</span><span class="n">v</span><span class="p">]</span> <span class="o">=</span> <span class="nb">set</span><span class="p">()</span>
+                <span class="n">adj_lists</span><span class="p">[</span><span class="n">v</span><span class="p">]</span> <span class="o">=</span> <span class="p">[]</span>
+                <span class="n">elements</span><span class="p">[</span><span class="n">v</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span>
+            <span class="n">su</span> <span class="o">=</span> <span class="n">adj_sets</span><span class="p">[</span><span class="n">u</span><span class="p">]</span>
+            <span class="k">if</span> <span class="n">v</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">su</span><span class="p">:</span>
+                <span class="n">su</span><span class="o">.</span><span class="n">add</span><span class="p">(</span><span class="n">v</span><span class="p">)</span>
+                <span class="n">adj_lists</span><span class="p">[</span><span class="n">u</span><span class="p">]</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">v</span><span class="p">)</span>
+            <span class="n">sv</span> <span class="o">=</span> <span class="n">adj_sets</span><span class="p">[</span><span class="n">v</span><span class="p">]</span>
+            <span class="k">if</span> <span class="n">u</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">sv</span><span class="p">:</span>
+                <span class="n">sv</span><span class="o">.</span><span class="n">add</span><span class="p">(</span><span class="n">u</span><span class="p">)</span>
+                <span class="n">adj_lists</span><span class="p">[</span><span class="n">v</span><span class="p">]</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">u</span><span class="p">)</span>
+            <span class="n">edges</span><span class="o">.</span><span class="n">append</span><span class="p">((</span><span class="n">u</span><span class="p">,</span> <span class="n">v</span><span class="p">))</span>
+
+        <span class="k">for</span> <span class="n">x</span> <span class="ow">in</span> <span class="n">r</span><span class="o">.</span><span class="n">connections</span><span class="p">:</span>
+            <span class="n">name</span> <span class="o">=</span> <span class="n">x</span><span class="o">.</span><span class="n">name</span>
+            <span class="n">elem</span> <span class="o">=</span> <span class="s2">"{"</span> <span class="o">+</span> <span class="n">name</span> <span class="o">+</span> <span class="s2">"}"</span>
+            <span class="k">if</span> <span class="n">name</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">adj_sets</span><span class="p">:</span>
+                <span class="n">nodes</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">name</span><span class="p">)</span>
+                <span class="n">adj_sets</span><span class="p">[</span><span class="n">name</span><span class="p">]</span> <span class="o">=</span> <span class="nb">set</span><span class="p">()</span>
+                <span class="n">adj_lists</span><span class="p">[</span><span class="n">name</span><span class="p">]</span> <span class="o">=</span> <span class="p">[]</span>
+                <span class="n">by_element</span><span class="o">.</span><span class="n">setdefault</span><span class="p">(</span><span class="n">elem</span><span class="p">,</span> <span class="p">[])</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">name</span><span class="p">)</span>
+            <span class="k">elif</span> <span class="n">elements</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">name</span><span class="p">)</span> <span class="o">!=</span> <span class="n">elem</span><span class="p">:</span>
+                <span class="n">old</span> <span class="o">=</span> <span class="n">elements</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">name</span><span class="p">)</span>
+                <span class="k">if</span> <span class="n">old</span> <span class="ow">in</span> <span class="n">by_element</span><span class="p">:</span>
+                    <span class="n">by_element</span><span class="p">[</span><span class="n">old</span><span class="p">]</span><span class="o">.</span><span class="n">remove</span><span class="p">(</span><span class="n">name</span><span class="p">)</span>
+                <span class="n">by_element</span><span class="o">.</span><span class="n">setdefault</span><span class="p">(</span><span class="n">elem</span><span class="p">,</span> <span class="p">[])</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">name</span><span class="p">)</span>
+            <span class="n">elements</span><span class="p">[</span><span class="n">name</span><span class="p">]</span> <span class="o">=</span> <span class="n">elem</span>
+            <span class="n">v</span> <span class="o">=</span> <span class="n">x</span><span class="o">.</span><span class="n">atom</span>
+            <span class="k">if</span> <span class="n">v</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">adj_sets</span><span class="p">:</span>
+                <span class="n">nodes</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">v</span><span class="p">)</span>
+                <span class="n">adj_sets</span><span class="p">[</span><span class="n">v</span><span class="p">]</span> <span class="o">=</span> <span class="nb">set</span><span class="p">()</span>
+                <span class="n">adj_lists</span><span class="p">[</span><span class="n">v</span><span class="p">]</span> <span class="o">=</span> <span class="p">[]</span>
+                <span class="n">elements</span><span class="p">[</span><span class="n">v</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span>
+            <span class="n">su</span> <span class="o">=</span> <span class="n">adj_sets</span><span class="p">[</span><span class="n">name</span><span class="p">]</span>
+            <span class="k">if</span> <span class="n">v</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">su</span><span class="p">:</span>
+                <span class="n">su</span><span class="o">.</span><span class="n">add</span><span class="p">(</span><span class="n">v</span><span class="p">)</span>
+                <span class="n">adj_lists</span><span class="p">[</span><span class="n">name</span><span class="p">]</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">v</span><span class="p">)</span>
+            <span class="n">sv</span> <span class="o">=</span> <span class="n">adj_sets</span><span class="p">[</span><span class="n">v</span><span class="p">]</span>
+            <span class="k">if</span> <span class="n">name</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">sv</span><span class="p">:</span>
+                <span class="n">sv</span><span class="o">.</span><span class="n">add</span><span class="p">(</span><span class="n">name</span><span class="p">)</span>
+                <span class="n">adj_lists</span><span class="p">[</span><span class="n">v</span><span class="p">]</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">name</span><span class="p">)</span>
+            <span class="n">edges</span><span class="o">.</span><span class="n">append</span><span class="p">((</span><span class="n">name</span><span class="p">,</span> <span class="n">v</span><span class="p">))</span>
+
+        <span class="n">wildcard_nodes</span> <span class="o">=</span> <span class="nb">tuple</span><span class="p">(</span><span class="n">n</span> <span class="k">for</span> <span class="n">n</span> <span class="ow">in</span> <span class="n">nodes</span> <span class="k">if</span> <span class="n">elements</span><span class="p">[</span><span class="n">n</span><span class="p">]</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">)</span>
+        <span class="k">return</span> <span class="n">_CompactResGraph</span><span class="p">(</span>
+            <span class="nb">tuple</span><span class="p">(</span><span class="n">nodes</span><span class="p">),</span>
+            <span class="n">elements</span><span class="p">,</span>
+            <span class="n">adj_sets</span><span class="p">,</span>
+            <span class="p">{</span><span class="n">k</span><span class="p">:</span> <span class="nb">tuple</span><span class="p">(</span><span class="n">v</span><span class="p">)</span> <span class="k">for</span> <span class="n">k</span><span class="p">,</span> <span class="n">v</span> <span class="ow">in</span> <span class="n">adj_lists</span><span class="o">.</span><span class="n">items</span><span class="p">()},</span>
+            <span class="p">{</span><span class="n">k</span><span class="p">:</span> <span class="nb">tuple</span><span class="p">(</span><span class="n">v</span><span class="p">)</span> <span class="k">for</span> <span class="n">k</span><span class="p">,</span> <span class="n">v</span> <span class="ow">in</span> <span class="n">by_element</span><span class="o">.</span><span class="n">items</span><span class="p">()},</span>
+            <span class="n">wildcard_nodes</span><span class="p">,</span>
+            <span class="nb">tuple</span><span class="p">(</span><span class="n">edges</span><span class="p">),</span>
+        <span class="p">)</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_remove_atoms</span><span class="p">(</span><span class="n">res</span><span class="p">,</span> <span class="n">atoms</span><span class="p">:</span> <span class="nb">set</span><span class="p">[</span><span class="nb">str</span><span class="p">]):</span>
+    <span class="k">if</span> <span class="ow">not</span> <span class="n">atoms</span><span class="p">:</span>
+        <span class="k">return</span> <span class="n">res</span>
+    <span class="n">res</span><span class="o">.</span><span class="n">atoms</span> <span class="o">=</span> <span class="nb">tuple</span><span class="p">(</span><span class="n">x</span> <span class="k">for</span> <span class="n">x</span> <span class="ow">in</span> <span class="n">res</span><span class="o">.</span><span class="n">atoms</span> <span class="k">if</span> <span class="n">x</span><span class="o">.</span><span class="n">name</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">atoms</span><span class="p">)</span>
+    <span class="n">res</span><span class="o">.</span><span class="n">bonds</span> <span class="o">=</span> <span class="nb">tuple</span><span class="p">(</span><span class="n">b</span> <span class="k">for</span> <span class="n">b</span> <span class="ow">in</span> <span class="n">res</span><span class="o">.</span><span class="n">bonds</span> <span class="k">if</span> <span class="n">b</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">atoms</span> <span class="ow">and</span> <span class="n">b</span><span class="p">[</span><span class="mi">1</span><span class="p">]</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">atoms</span><span class="p">)</span>
     <span class="n">res</span><span class="o">.</span><span class="n">io_bond_orders</span> <span class="o">=</span> <span class="nb">tuple</span><span class="p">(</span>
-        <span class="n">b</span> <span class="k">for</span> <span class="n">b</span> <span class="ow">in</span> <span class="n">res</span><span class="o">.</span><span class="n">io_bond_orders</span> <span class="k">if</span> <span class="n">b</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span> <span class="o">!=</span> <span class="n">atom</span> <span class="ow">and</span> <span class="n">b</span><span class="p">[</span><span class="mi">1</span><span class="p">]</span> <span class="o">!=</span> <span class="n">atom</span>
-    <span class="p">)</span>
-    <span class="n">res</span><span class="o">.</span><span class="n">torsions</span> <span class="o">=</span> <span class="nb">tuple</span><span class="p">(</span>
-        <span class="n">x</span> <span class="k">for</span> <span class="n">x</span> <span class="ow">in</span> <span class="n">res</span><span class="o">.</span><span class="n">torsions</span> <span class="k">if</span> <span class="n">atom</span> <span class="ow">not</span> <span class="ow">in</span> <span class="p">[</span><span class="n">x</span><span class="o">.</span><span class="n">a</span><span class="o">.</span><span class="n">atom</span><span class="p">,</span> <span class="n">x</span><span class="o">.</span><span class="n">b</span><span class="o">.</span><span class="n">atom</span><span class="p">,</span> <span class="n">x</span><span class="o">.</span><span class="n">c</span><span class="o">.</span><span class="n">atom</span><span class="p">,</span> <span class="n">x</span><span class="o">.</span><span class="n">d</span><span class="o">.</span><span class="n">atom</span><span class="p">]</span>
+        <span class="n">b</span> <span class="k">for</span> <span class="n">b</span> <span class="ow">in</span> <span class="n">res</span><span class="o">.</span><span class="n">io_bond_orders</span> <span class="k">if</span> <span class="n">b</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">atoms</span> <span class="ow">and</span> <span class="n">b</span><span class="p">[</span><span class="mi">1</span><span class="p">]</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">atoms</span>
     <span class="p">)</span>
     <span class="n">res</span><span class="o">.</span><span class="n">torsions</span> <span class="o">=</span> <span class="nb">tuple</span><span class="p">(</span>
         <span class="n">x</span>
         <span class="k">for</span> <span class="n">x</span> <span class="ow">in</span> <span class="n">res</span><span class="o">.</span><span class="n">torsions</span>
-        <span class="k">if</span> <span class="n">atom</span> <span class="ow">not</span> <span class="ow">in</span> <span class="p">[</span><span class="n">x</span><span class="o">.</span><span class="n">a</span><span class="o">.</span><span class="n">connection</span><span class="p">,</span> <span class="n">x</span><span class="o">.</span><span class="n">b</span><span class="o">.</span><span class="n">connection</span><span class="p">,</span> <span class="n">x</span><span class="o">.</span><span class="n">c</span><span class="o">.</span><span class="n">connection</span><span class="p">,</span> <span class="n">x</span><span class="o">.</span><span class="n">d</span><span class="o">.</span><span class="n">connection</span><span class="p">]</span>
+        <span class="k">if</span> <span class="n">x</span><span class="o">.</span><span class="n">a</span><span class="o">.</span><span class="n">atom</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">atoms</span>
+        <span class="ow">and</span> <span class="n">x</span><span class="o">.</span><span class="n">b</span><span class="o">.</span><span class="n">atom</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">atoms</span>
+        <span class="ow">and</span> <span class="n">x</span><span class="o">.</span><span class="n">c</span><span class="o">.</span><span class="n">atom</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">atoms</span>
+        <span class="ow">and</span> <span class="n">x</span><span class="o">.</span><span class="n">d</span><span class="o">.</span><span class="n">atom</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">atoms</span>
+        <span class="ow">and</span> <span class="n">x</span><span class="o">.</span><span class="n">a</span><span class="o">.</span><span class="n">connection</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">atoms</span>
+        <span class="ow">and</span> <span class="n">x</span><span class="o">.</span><span class="n">b</span><span class="o">.</span><span class="n">connection</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">atoms</span>
+        <span class="ow">and</span> <span class="n">x</span><span class="o">.</span><span class="n">c</span><span class="o">.</span><span class="n">connection</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">atoms</span>
+        <span class="ow">and</span> <span class="n">x</span><span class="o">.</span><span class="n">d</span><span class="o">.</span><span class="n">connection</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">atoms</span>
     <span class="p">)</span>
-    <span class="n">res</span><span class="o">.</span><span class="n">connections</span> <span class="o">=</span> <span class="nb">tuple</span><span class="p">(</span><span class="n">x</span> <span class="k">for</span> <span class="n">x</span> <span class="ow">in</span> <span class="n">res</span><span class="o">.</span><span class="n">connections</span> <span class="k">if</span> <span class="n">x</span><span class="o">.</span><span class="n">name</span> <span class="o">!=</span> <span class="n">atom</span><span class="p">)</span>
+    <span class="n">res</span><span class="o">.</span><span class="n">connections</span> <span class="o">=</span> <span class="nb">tuple</span><span class="p">(</span><span class="n">x</span> <span class="k">for</span> <span class="n">x</span> <span class="ow">in</span> <span class="n">res</span><span class="o">.</span><span class="n">connections</span> <span class="k">if</span> <span class="n">x</span><span class="o">.</span><span class="n">name</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">atoms</span><span class="p">)</span>
     <span class="c1"># a chi sample names a torsion; one whose torsion has just gone with the</span>
     <span class="c1">#    atom would name nothing</span>
     <span class="n">remaining</span> <span class="o">=</span> <span class="p">{</span><span class="n">x</span><span class="o">.</span><span class="n">name</span> <span class="k">for</span> <span class="n">x</span> <span class="ow">in</span> <span class="n">res</span><span class="o">.</span><span class="n">torsions</span><span class="p">}</span>
@@ -568,15 +806,21 @@
     <span class="c1"># atom_downstream_of_conn indexes every mainchain atom, so a patch that drops</span>
     <span class="c1"># one (e.g. the DNA 5' terminus dropping P) must drop it here too</span>
     <span class="n">mainchain</span> <span class="o">=</span> <span class="n">res</span><span class="o">.</span><span class="n">properties</span><span class="o">.</span><span class="n">polymer</span><span class="o">.</span><span class="n">mainchain_atoms</span>
-    <span class="k">if</span> <span class="n">mainchain</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="n">atom</span> <span class="ow">in</span> <span class="n">mainchain</span><span class="p">:</span>
+    <span class="k">if</span> <span class="n">mainchain</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="nb">any</span><span class="p">(</span><span class="n">x</span> <span class="ow">in</span> <span class="n">atoms</span> <span class="k">for</span> <span class="n">x</span> <span class="ow">in</span> <span class="n">mainchain</span><span class="p">):</span>
         <span class="n">res</span><span class="o">.</span><span class="n">properties</span> <span class="o">=</span> <span class="n">attr</span><span class="o">.</span><span class="n">evolve</span><span class="p">(</span>
             <span class="n">res</span><span class="o">.</span><span class="n">properties</span><span class="p">,</span>
             <span class="n">polymer</span><span class="o">=</span><span class="n">attr</span><span class="o">.</span><span class="n">evolve</span><span class="p">(</span>
                 <span class="n">res</span><span class="o">.</span><span class="n">properties</span><span class="o">.</span><span class="n">polymer</span><span class="p">,</span>
-                <span class="n">mainchain_atoms</span><span class="o">=</span><span class="nb">tuple</span><span class="p">(</span><span class="n">x</span> <span class="k">for</span> <span class="n">x</span> <span class="ow">in</span> <span class="n">mainchain</span> <span class="k">if</span> <span class="n">x</span> <span class="o">!=</span> <span class="n">atom</span><span class="p">),</span>
+                <span class="n">mainchain_atoms</span><span class="o">=</span><span class="nb">tuple</span><span class="p">(</span><span class="n">x</span> <span class="k">for</span> <span class="n">x</span> <span class="ow">in</span> <span class="n">mainchain</span> <span class="k">if</span> <span class="n">x</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">atoms</span><span class="p">),</span>
             <span class="p">),</span>
         <span class="p">)</span>
     <span class="k">return</span> <span class="n">res</span>
+
+
+<span class="c1"># remove all atom references from a raw restype</span>
+<span class="c1"># delete atoms, bonds, torsions, connections, and mainchain entries involving atom</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">_remove_atom</span><span class="p">(</span><span class="n">res</span><span class="p">,</span> <span class="n">atom</span><span class="p">):</span>
+    <span class="k">return</span> <span class="n">_remove_atoms</span><span class="p">(</span><span class="n">res</span><span class="p">,</span> <span class="p">{</span><span class="n">atom</span><span class="p">})</span>
 
 
 <span class="k">def</span><span class="w"> </span><span class="nf">_modify_atom</span><span class="p">(</span><span class="n">res</span><span class="p">,</span> <span class="n">atom</span><span class="p">):</span>
@@ -657,16 +901,27 @@
     <span class="k">while</span> <span class="n">pending</span><span class="p">:</span>
         <span class="n">deferred</span> <span class="o">=</span> <span class="p">[]</span>
         <span class="k">for</span> <span class="n">icoor</span> <span class="ow">in</span> <span class="n">pending</span><span class="p">:</span>
-            <span class="n">frame</span> <span class="o">=</span> <span class="p">(</span><span class="n">icoor</span><span class="o">.</span><span class="n">parent</span><span class="p">,</span> <span class="n">icoor</span><span class="o">.</span><span class="n">grand_parent</span><span class="p">,</span> <span class="n">icoor</span><span class="o">.</span><span class="n">great_grand_parent</span><span class="p">)</span>
-            <span class="k">if</span> <span class="n">icoor</span><span class="o">.</span><span class="n">parent</span> <span class="o">==</span> <span class="n">icoor</span><span class="o">.</span><span class="n">name</span><span class="p">:</span>
+            <span class="n">name</span> <span class="o">=</span> <span class="n">icoor</span><span class="o">.</span><span class="n">name</span>
+            <span class="n">p</span> <span class="o">=</span> <span class="n">icoor</span><span class="o">.</span><span class="n">parent</span>
+            <span class="k">if</span> <span class="n">p</span> <span class="o">==</span> <span class="n">name</span><span class="p">:</span>
                 <span class="c1"># the root: it is built from nothing, so nothing constrains it</span>
-                <span class="n">frame</span> <span class="o">=</span> <span class="p">()</span>
-            <span class="k">if</span> <span class="nb">all</span><span class="p">(</span>
-                <span class="n">name</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">defined</span> <span class="ow">or</span> <span class="n">name</span> <span class="ow">in</span> <span class="n">emitted</span> <span class="ow">or</span> <span class="n">name</span> <span class="o">==</span> <span class="n">icoor</span><span class="o">.</span><span class="n">name</span>
-                <span class="k">for</span> <span class="n">name</span> <span class="ow">in</span> <span class="n">frame</span>
+                <span class="n">ordered</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">icoor</span><span class="p">)</span>
+                <span class="n">emitted</span><span class="o">.</span><span class="n">add</span><span class="p">(</span><span class="n">name</span><span class="p">)</span>
+            <span class="k">elif</span> <span class="p">(</span>
+                <span class="p">(</span><span class="n">p</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">defined</span> <span class="ow">or</span> <span class="n">p</span> <span class="ow">in</span> <span class="n">emitted</span><span class="p">)</span>
+                <span class="ow">and</span> <span class="p">(</span>
+                    <span class="n">icoor</span><span class="o">.</span><span class="n">grand_parent</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">defined</span>
+                    <span class="ow">or</span> <span class="n">icoor</span><span class="o">.</span><span class="n">grand_parent</span> <span class="ow">in</span> <span class="n">emitted</span>
+                    <span class="ow">or</span> <span class="n">icoor</span><span class="o">.</span><span class="n">grand_parent</span> <span class="o">==</span> <span class="n">name</span>
+                <span class="p">)</span>
+                <span class="ow">and</span> <span class="p">(</span>
+                    <span class="n">icoor</span><span class="o">.</span><span class="n">great_grand_parent</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">defined</span>
+                    <span class="ow">or</span> <span class="n">icoor</span><span class="o">.</span><span class="n">great_grand_parent</span> <span class="ow">in</span> <span class="n">emitted</span>
+                    <span class="ow">or</span> <span class="n">icoor</span><span class="o">.</span><span class="n">great_grand_parent</span> <span class="o">==</span> <span class="n">name</span>
+                <span class="p">)</span>
             <span class="p">):</span>
                 <span class="n">ordered</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">icoor</span><span class="p">)</span>
-                <span class="n">emitted</span><span class="o">.</span><span class="n">add</span><span class="p">(</span><span class="n">icoor</span><span class="o">.</span><span class="n">name</span><span class="p">)</span>
+                <span class="n">emitted</span><span class="o">.</span><span class="n">add</span><span class="p">(</span><span class="n">name</span><span class="p">)</span>
             <span class="k">else</span><span class="p">:</span>
                 <span class="n">deferred</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">icoor</span><span class="p">)</span>
         <span class="k">if</span> <span class="nb">len</span><span class="p">(</span><span class="n">deferred</span><span class="p">)</span> <span class="o">==</span> <span class="nb">len</span><span class="p">(</span><span class="n">pending</span><span class="p">):</span>
@@ -1101,7 +1356,54 @@
         <span class="k">raise</span> <span class="ne">RuntimeError</span><span class="p">(</span><span class="n">err_msg</span><span class="p">)</span>
 
 
-<span class="k">def</span><span class="w"> </span><span class="nf">_pattern_namemaps</span><span class="p">(</span><span class="n">variant</span><span class="p">,</span> <span class="n">resgraph</span><span class="p">,</span> <span class="n">patchgraph</span><span class="p">,</span> <span class="n">res</span><span class="o">=</span><span class="kc">None</span><span class="p">):</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">_consumed_placeholders</span><span class="p">(</span><span class="n">variant</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">set</span><span class="p">[</span><span class="nb">str</span><span class="p">]:</span>
+<span class="w">    </span><span class="sd">"""Return all atom/connection names that the patch resolves through namemap."""</span>
+    <span class="n">consumed</span><span class="p">:</span> <span class="nb">set</span><span class="p">[</span><span class="nb">str</span><span class="p">]</span> <span class="o">=</span> <span class="nb">set</span><span class="p">(</span><span class="n">variant</span><span class="o">.</span><span class="n">remove_atoms</span><span class="p">)</span>
+    <span class="k">for</span> <span class="n">atom</span> <span class="ow">in</span> <span class="n">variant</span><span class="o">.</span><span class="n">modify_atoms</span><span class="p">:</span>
+        <span class="n">consumed</span><span class="o">.</span><span class="n">add</span><span class="p">(</span><span class="n">atom</span><span class="o">.</span><span class="n">name</span><span class="p">)</span>
+    <span class="k">for</span> <span class="n">conn</span> <span class="ow">in</span> <span class="n">variant</span><span class="o">.</span><span class="n">add_connections</span><span class="p">:</span>
+        <span class="n">consumed</span><span class="o">.</span><span class="n">add</span><span class="p">(</span><span class="n">conn</span><span class="o">.</span><span class="n">atom</span><span class="p">)</span>
+    <span class="k">for</span> <span class="n">bond</span> <span class="ow">in</span> <span class="n">variant</span><span class="o">.</span><span class="n">add_bonds</span><span class="p">:</span>
+        <span class="n">consumed</span><span class="o">.</span><span class="n">add</span><span class="p">(</span><span class="n">bond</span><span class="p">[</span><span class="mi">0</span><span class="p">])</span>
+        <span class="n">consumed</span><span class="o">.</span><span class="n">add</span><span class="p">(</span><span class="n">bond</span><span class="p">[</span><span class="mi">1</span><span class="p">])</span>
+    <span class="k">for</span> <span class="n">ic</span> <span class="ow">in</span> <span class="n">variant</span><span class="o">.</span><span class="n">icoors</span><span class="p">:</span>
+        <span class="k">for</span> <span class="n">field</span> <span class="ow">in</span> <span class="p">(</span>
+            <span class="n">ic</span><span class="o">.</span><span class="n">name</span><span class="p">,</span>
+            <span class="n">ic</span><span class="o">.</span><span class="n">source</span><span class="p">,</span>
+            <span class="n">ic</span><span class="o">.</span><span class="n">parent</span><span class="p">,</span>
+            <span class="n">ic</span><span class="o">.</span><span class="n">grand_parent</span><span class="p">,</span>
+            <span class="n">ic</span><span class="o">.</span><span class="n">great_grand_parent</span><span class="p">,</span>
+        <span class="p">):</span>
+            <span class="k">if</span> <span class="n">field</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+                <span class="n">consumed</span><span class="o">.</span><span class="n">add</span><span class="p">(</span><span class="n">field</span><span class="p">)</span>
+    <span class="k">for</span> <span class="n">torsion</span> <span class="ow">in</span> <span class="n">variant</span><span class="o">.</span><span class="n">add_torsions</span><span class="p">:</span>
+        <span class="k">for</span> <span class="n">ref</span> <span class="ow">in</span> <span class="p">(</span><span class="n">torsion</span><span class="o">.</span><span class="n">a</span><span class="p">,</span> <span class="n">torsion</span><span class="o">.</span><span class="n">b</span><span class="p">,</span> <span class="n">torsion</span><span class="o">.</span><span class="n">c</span><span class="p">,</span> <span class="n">torsion</span><span class="o">.</span><span class="n">d</span><span class="p">):</span>
+            <span class="k">if</span> <span class="n">ref</span><span class="o">.</span><span class="n">atom</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+                <span class="n">consumed</span><span class="o">.</span><span class="n">add</span><span class="p">(</span><span class="n">ref</span><span class="o">.</span><span class="n">atom</span><span class="p">)</span>
+            <span class="k">if</span> <span class="n">ref</span><span class="o">.</span><span class="n">connection</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+                <span class="n">consumed</span><span class="o">.</span><span class="n">add</span><span class="p">(</span><span class="n">ref</span><span class="o">.</span><span class="n">connection</span><span class="p">)</span>
+    <span class="k">return</span> <span class="n">consumed</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_nx_pattern_namemaps</span><span class="p">(</span><span class="n">resgraph</span><span class="p">,</span> <span class="n">patchgraph</span><span class="p">,</span> <span class="n">modded_tuple</span><span class="p">,</span> <span class="n">expected_count</span><span class="o">=</span><span class="kc">None</span><span class="p">):</span>
+    <span class="n">nx_rg</span> <span class="o">=</span> <span class="n">resgraph</span> <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">resgraph</span><span class="p">,</span> <span class="n">nx</span><span class="o">.</span><span class="n">Graph</span><span class="p">)</span> <span class="k">else</span> <span class="n">resgraph</span><span class="o">.</span><span class="n">to_nx</span><span class="p">()</span>
+    <span class="n">nx_pg</span> <span class="o">=</span> <span class="n">patchgraph</span> <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">patchgraph</span><span class="p">,</span> <span class="n">nx</span><span class="o">.</span><span class="n">Graph</span><span class="p">)</span> <span class="k">else</span> <span class="n">patchgraph</span><span class="o">.</span><span class="n">to_nx</span><span class="p">()</span>
+    <span class="n">gm</span> <span class="o">=</span> <span class="n">nx</span><span class="o">.</span><span class="n">algorithms</span><span class="o">.</span><span class="n">isomorphism</span><span class="o">.</span><span class="n">GraphMatcher</span><span class="p">(</span><span class="n">nx_rg</span><span class="p">,</span> <span class="n">nx_pg</span><span class="p">,</span> <span class="n">node_match</span><span class="o">=</span><span class="n">_atoms_match</span><span class="p">)</span>
+    <span class="n">pg_nodes</span> <span class="o">=</span> <span class="n">nx_pg</span><span class="o">.</span><span class="n">nodes</span>
+    <span class="n">seen_mod</span><span class="p">:</span> <span class="nb">set</span> <span class="o">=</span> <span class="nb">set</span><span class="p">()</span>
+    <span class="n">namemaps</span><span class="p">:</span> <span class="nb">list</span><span class="p">[</span><span class="nb">dict</span><span class="p">]</span> <span class="o">=</span> <span class="p">[]</span>
+    <span class="k">for</span> <span class="n">match</span> <span class="ow">in</span> <span class="n">gm</span><span class="o">.</span><span class="n">subgraph_monomorphisms_iter</span><span class="p">():</span>
+        <span class="n">namemap</span> <span class="o">=</span> <span class="p">{</span><span class="s2">"&lt;"</span> <span class="o">+</span> <span class="n">pg_nodes</span><span class="p">[</span><span class="n">y</span><span class="p">][</span><span class="s2">"name"</span><span class="p">]</span> <span class="o">+</span> <span class="s2">"&gt;"</span><span class="p">:</span> <span class="n">x</span> <span class="k">for</span> <span class="n">x</span><span class="p">,</span> <span class="n">y</span> <span class="ow">in</span> <span class="n">match</span><span class="o">.</span><span class="n">items</span><span class="p">()}</span>
+        <span class="n">mod_key</span> <span class="o">=</span> <span class="nb">tuple</span><span class="p">(</span><span class="n">namemap</span><span class="p">[</span><span class="n">x</span><span class="p">]</span> <span class="k">for</span> <span class="n">x</span> <span class="ow">in</span> <span class="n">modded_tuple</span><span class="p">)</span>
+        <span class="k">if</span> <span class="n">mod_key</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">seen_mod</span><span class="p">:</span>
+            <span class="n">seen_mod</span><span class="o">.</span><span class="n">add</span><span class="p">(</span><span class="n">mod_key</span><span class="p">)</span>
+            <span class="n">namemaps</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">namemap</span><span class="p">)</span>
+            <span class="k">if</span> <span class="n">expected_count</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="nb">len</span><span class="p">(</span><span class="n">seen_mod</span><span class="p">)</span> <span class="o">==</span> <span class="n">expected_count</span><span class="p">:</span>
+                <span class="k">break</span>
+    <span class="k">return</span> <span class="n">namemaps</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_pattern_namemaps</span><span class="p">(</span><span class="n">variant</span><span class="p">,</span> <span class="n">resgraph</span><span class="p">,</span> <span class="n">patchgraph</span><span class="p">,</span> <span class="n">res</span><span class="o">=</span><span class="kc">None</span><span class="p">):</span>  <span class="c1"># noqa: C901</span>
 <span class="w">    </span><span class="sd">"""Each distinct way the patch's pattern binds to the residue.</span>
 
 <span class="sd">    A namemap sends every pattern placeholder to the name it matched, which is</span>
@@ -1125,21 +1427,164 @@
             <span class="k">return</span> <span class="p">[]</span>
         <span class="k">return</span> <span class="p">[</span><span class="n">namemap</span><span class="p">]</span>
 
-    <span class="k">def</span><span class="w"> </span><span class="nf">atoms_match</span><span class="p">(</span><span class="n">x</span><span class="p">,</span> <span class="n">y</span><span class="p">):</span>
-        <span class="k">return</span> <span class="s2">"element"</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">y</span> <span class="ow">or</span> <span class="s2">"element"</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">x</span> <span class="ow">or</span> <span class="n">x</span><span class="p">[</span><span class="s2">"element"</span><span class="p">]</span> <span class="o">==</span> <span class="n">y</span><span class="p">[</span><span class="s2">"element"</span><span class="p">]</span>
+    <span class="n">rg</span> <span class="o">=</span> <span class="p">(</span>
+        <span class="n">resgraph</span>
+        <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">resgraph</span><span class="p">,</span> <span class="n">_CompactResGraph</span><span class="p">)</span>
+        <span class="k">else</span> <span class="n">_compile_nx_resgraph</span><span class="p">(</span><span class="n">resgraph</span><span class="p">)</span>
+    <span class="p">)</span>
+    <span class="n">pg</span> <span class="o">=</span> <span class="p">(</span>
+        <span class="n">patchgraph</span>
+        <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">patchgraph</span><span class="p">,</span> <span class="n">_CompactPattern</span><span class="p">)</span>
+        <span class="k">else</span> <span class="n">_compile_nx_pattern</span><span class="p">(</span><span class="n">patchgraph</span><span class="p">)</span>
+    <span class="p">)</span>
 
-    <span class="n">gm</span> <span class="o">=</span> <span class="n">iso</span><span class="o">.</span><span class="n">GraphMatcher</span><span class="p">(</span><span class="n">resgraph</span><span class="p">,</span> <span class="n">patchgraph</span><span class="p">,</span> <span class="n">node_match</span><span class="o">=</span><span class="n">atoms_match</span><span class="p">)</span>
+    <span class="n">p_nodes</span> <span class="o">=</span> <span class="n">pg</span><span class="o">.</span><span class="n">nodes</span>
+    <span class="n">n_pat</span> <span class="o">=</span> <span class="nb">len</span><span class="p">(</span><span class="n">p_nodes</span><span class="p">)</span>
+    <span class="k">if</span> <span class="n">n_pat</span> <span class="o">==</span> <span class="mi">0</span><span class="p">:</span>
+        <span class="k">return</span> <span class="p">[{}]</span>
+
+    <span class="n">r_adj</span> <span class="o">=</span> <span class="n">rg</span><span class="o">.</span><span class="n">adj</span>
+    <span class="n">r_adj_list</span> <span class="o">=</span> <span class="n">rg</span><span class="o">.</span><span class="n">adj_list</span>
+    <span class="n">p_adj</span> <span class="o">=</span> <span class="n">pg</span><span class="o">.</span><span class="n">adj</span>
+    <span class="n">p_elems</span> <span class="o">=</span> <span class="n">pg</span><span class="o">.</span><span class="n">elements</span>
+    <span class="n">p_placeholders</span> <span class="o">=</span> <span class="n">pg</span><span class="o">.</span><span class="n">placeholders</span>
+
+    <span class="c1"># Compute feasible residue candidates per pattern node (element + degree + self-loop).</span>
+    <span class="c1"># Check rare/connection elements first so non-matching patterns exit on node 0.</span>
+    <span class="n">cands</span><span class="p">:</span> <span class="nb">dict</span> <span class="o">=</span> <span class="p">{}</span>
+    <span class="n">cands_set</span><span class="p">:</span> <span class="nb">dict</span> <span class="o">=</span> <span class="p">{}</span>
+    <span class="k">for</span> <span class="n">v</span> <span class="ow">in</span> <span class="n">pg</span><span class="o">.</span><span class="n">check_order</span><span class="p">:</span>
+        <span class="n">p_nbrs</span> <span class="o">=</span> <span class="n">p_adj</span><span class="p">[</span><span class="n">v</span><span class="p">]</span>
+        <span class="n">p_deg</span> <span class="o">=</span> <span class="nb">len</span><span class="p">(</span><span class="n">p_nbrs</span><span class="p">)</span>
+        <span class="n">has_self</span> <span class="o">=</span> <span class="n">v</span> <span class="ow">in</span> <span class="n">p_nbrs</span>
+        <span class="n">elem</span> <span class="o">=</span> <span class="n">p_elems</span><span class="p">[</span><span class="n">v</span><span class="p">]</span>
+        <span class="k">if</span> <span class="n">elem</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="n">pool</span> <span class="o">=</span> <span class="n">rg</span><span class="o">.</span><span class="n">nodes</span>
+        <span class="k">else</span><span class="p">:</span>
+            <span class="n">pool</span> <span class="o">=</span> <span class="n">rg</span><span class="o">.</span><span class="n">by_element</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">elem</span><span class="p">,</span> <span class="p">())</span>
+            <span class="k">if</span> <span class="n">rg</span><span class="o">.</span><span class="n">wildcard_nodes</span><span class="p">:</span>
+                <span class="n">pool</span> <span class="o">=</span> <span class="p">(</span><span class="o">*</span><span class="n">pool</span><span class="p">,</span> <span class="o">*</span><span class="n">rg</span><span class="o">.</span><span class="n">wildcard_nodes</span><span class="p">)</span>
+        <span class="n">feasible</span> <span class="o">=</span> <span class="p">[</span>
+            <span class="n">u</span>
+            <span class="k">for</span> <span class="n">u</span> <span class="ow">in</span> <span class="n">pool</span>
+            <span class="k">if</span> <span class="nb">len</span><span class="p">(</span><span class="n">r_adj</span><span class="p">[</span><span class="n">u</span><span class="p">])</span> <span class="o">&gt;=</span> <span class="n">p_deg</span> <span class="ow">and</span> <span class="p">(</span><span class="ow">not</span> <span class="n">has_self</span> <span class="ow">or</span> <span class="n">u</span> <span class="ow">in</span> <span class="n">r_adj</span><span class="p">[</span><span class="n">u</span><span class="p">])</span>
+        <span class="p">]</span>
+        <span class="k">if</span> <span class="ow">not</span> <span class="n">feasible</span><span class="p">:</span>
+            <span class="k">return</span> <span class="p">[]</span>
+        <span class="n">cands</span><span class="p">[</span><span class="n">v</span><span class="p">]</span> <span class="o">=</span> <span class="n">feasible</span>
+        <span class="n">cands_set</span><span class="p">[</span><span class="n">v</span><span class="p">]</span> <span class="o">=</span> <span class="nb">set</span><span class="p">(</span><span class="n">feasible</span><span class="p">)</span>
+
+    <span class="c1"># Choose a connected search order starting from the most constrained pattern node.</span>
+    <span class="n">remaining</span> <span class="o">=</span> <span class="nb">list</span><span class="p">(</span><span class="n">p_nodes</span><span class="p">)</span>
+    <span class="n">order</span> <span class="o">=</span> <span class="p">[]</span>
+    <span class="n">placed_idx</span><span class="p">:</span> <span class="nb">dict</span> <span class="o">=</span> <span class="p">{}</span>
+    <span class="n">back_neighbors</span><span class="p">:</span> <span class="nb">list</span><span class="p">[</span><span class="nb">tuple</span><span class="p">[</span><span class="nb">int</span><span class="p">,</span> <span class="o">...</span><span class="p">]]</span> <span class="o">=</span> <span class="p">[]</span>
+    <span class="k">while</span> <span class="n">remaining</span><span class="p">:</span>
+        <span class="k">if</span> <span class="n">placed_idx</span><span class="p">:</span>
+            <span class="n">connected</span> <span class="o">=</span> <span class="p">[</span>
+                <span class="n">v</span> <span class="k">for</span> <span class="n">v</span> <span class="ow">in</span> <span class="n">remaining</span> <span class="k">if</span> <span class="nb">any</span><span class="p">(</span><span class="n">nb</span> <span class="ow">in</span> <span class="n">placed_idx</span> <span class="k">for</span> <span class="n">nb</span> <span class="ow">in</span> <span class="n">p_adj</span><span class="p">[</span><span class="n">v</span><span class="p">])</span>
+            <span class="p">]</span>
+        <span class="k">else</span><span class="p">:</span>
+            <span class="n">connected</span> <span class="o">=</span> <span class="p">[]</span>
+        <span class="n">pool</span> <span class="o">=</span> <span class="n">connected</span> <span class="k">if</span> <span class="n">connected</span> <span class="k">else</span> <span class="n">remaining</span>
+        <span class="n">best</span> <span class="o">=</span> <span class="nb">min</span><span class="p">(</span>
+            <span class="n">pool</span><span class="p">,</span>
+            <span class="n">key</span><span class="o">=</span><span class="k">lambda</span> <span class="n">v</span><span class="p">:</span> <span class="p">(</span>
+                <span class="nb">len</span><span class="p">(</span><span class="n">cands</span><span class="p">[</span><span class="n">v</span><span class="p">]),</span>
+                <span class="o">-</span><span class="nb">sum</span><span class="p">(</span><span class="mi">1</span> <span class="k">for</span> <span class="n">nb</span> <span class="ow">in</span> <span class="n">p_adj</span><span class="p">[</span><span class="n">v</span><span class="p">]</span> <span class="k">if</span> <span class="n">nb</span> <span class="ow">in</span> <span class="n">placed_idx</span><span class="p">),</span>
+                <span class="o">-</span><span class="nb">len</span><span class="p">(</span><span class="n">p_adj</span><span class="p">[</span><span class="n">v</span><span class="p">]),</span>
+            <span class="p">),</span>
+        <span class="p">)</span>
+        <span class="n">remaining</span><span class="o">.</span><span class="n">remove</span><span class="p">(</span><span class="n">best</span><span class="p">)</span>
+        <span class="n">placed_idx</span><span class="p">[</span><span class="n">best</span><span class="p">]</span> <span class="o">=</span> <span class="nb">len</span><span class="p">(</span><span class="n">order</span><span class="p">)</span>
+        <span class="n">order</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">best</span><span class="p">)</span>
+        <span class="n">back_neighbors</span><span class="o">.</span><span class="n">append</span><span class="p">(</span>
+            <span class="nb">tuple</span><span class="p">(</span>
+                <span class="n">placed_idx</span><span class="p">[</span><span class="n">nb</span><span class="p">]</span> <span class="k">for</span> <span class="n">nb</span> <span class="ow">in</span> <span class="n">p_adj</span><span class="p">[</span><span class="n">best</span><span class="p">]</span> <span class="k">if</span> <span class="n">nb</span> <span class="ow">in</span> <span class="n">placed_idx</span> <span class="ow">and</span> <span class="n">nb</span> <span class="o">!=</span> <span class="n">best</span>
+            <span class="p">)</span>
+        <span class="p">)</span>
+
+    <span class="n">ordered_cands</span> <span class="o">=</span> <span class="p">[</span><span class="n">cands</span><span class="p">[</span><span class="n">v</span><span class="p">]</span> <span class="k">for</span> <span class="n">v</span> <span class="ow">in</span> <span class="n">order</span><span class="p">]</span>
+    <span class="n">ordered_cands_set</span> <span class="o">=</span> <span class="p">[</span><span class="n">cands_set</span><span class="p">[</span><span class="n">v</span><span class="p">]</span> <span class="k">for</span> <span class="n">v</span> <span class="ow">in</span> <span class="n">order</span><span class="p">]</span>
+
     <span class="n">_added</span><span class="p">,</span> <span class="n">modded</span><span class="p">,</span> <span class="n">_deleted</span> <span class="o">=</span> <span class="n">_get_modified_atoms</span><span class="p">(</span><span class="n">variant</span><span class="p">)</span>
+    <span class="n">modded_tuple</span> <span class="o">=</span> <span class="nb">tuple</span><span class="p">(</span><span class="n">modded</span><span class="p">)</span>
+    <span class="n">ph_to_search</span> <span class="o">=</span> <span class="p">{</span><span class="n">p_placeholders</span><span class="p">[</span><span class="n">v</span><span class="p">]:</span> <span class="n">i</span> <span class="k">for</span> <span class="n">i</span><span class="p">,</span> <span class="n">v</span> <span class="ow">in</span> <span class="nb">enumerate</span><span class="p">(</span><span class="n">order</span><span class="p">)}</span>
+    <span class="n">modded_idx</span> <span class="o">=</span> <span class="nb">tuple</span><span class="p">(</span><span class="n">ph_to_search</span><span class="p">[</span><span class="n">x</span><span class="p">]</span> <span class="k">for</span> <span class="n">x</span> <span class="ow">in</span> <span class="n">modded_tuple</span><span class="p">)</span>
+    <span class="n">modded_set</span> <span class="o">=</span> <span class="nb">set</span><span class="p">(</span><span class="n">modded_tuple</span><span class="p">)</span>
+    <span class="n">extra_consumed_idx</span> <span class="o">=</span> <span class="nb">tuple</span><span class="p">(</span>
+        <span class="n">ph_to_search</span><span class="p">[</span><span class="n">x</span><span class="p">]</span>
+        <span class="k">for</span> <span class="n">x</span> <span class="ow">in</span> <span class="nb">sorted</span><span class="p">(</span><span class="n">_consumed_placeholders</span><span class="p">(</span><span class="n">variant</span><span class="p">))</span>
+        <span class="k">if</span> <span class="n">x</span> <span class="ow">in</span> <span class="n">ph_to_search</span> <span class="ow">and</span> <span class="n">x</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">modded_set</span>
+    <span class="p">)</span>
+    <span class="n">ordered_phs</span> <span class="o">=</span> <span class="nb">tuple</span><span class="p">(</span><span class="n">p_placeholders</span><span class="p">[</span><span class="n">v</span><span class="p">]</span> <span class="k">for</span> <span class="n">v</span> <span class="ow">in</span> <span class="n">order</span><span class="p">)</span>
 
-    <span class="n">unique</span><span class="p">,</span> <span class="n">namemaps</span> <span class="o">=</span> <span class="p">[],</span> <span class="p">[]</span>
-    <span class="k">for</span> <span class="n">subgraph_x</span> <span class="ow">in</span> <span class="n">gm</span><span class="o">.</span><span class="n">subgraph_monomorphisms_iter</span><span class="p">():</span>
-        <span class="n">namemap</span> <span class="o">=</span> <span class="p">{</span>
-            <span class="s2">"&lt;"</span> <span class="o">+</span> <span class="n">patchgraph</span><span class="o">.</span><span class="n">nodes</span><span class="p">[</span><span class="n">y</span><span class="p">][</span><span class="s2">"name"</span><span class="p">]</span> <span class="o">+</span> <span class="s2">"&gt;"</span><span class="p">:</span> <span class="n">x</span> <span class="k">for</span> <span class="n">x</span><span class="p">,</span> <span class="n">y</span> <span class="ow">in</span> <span class="n">subgraph_x</span><span class="o">.</span><span class="n">items</span><span class="p">()</span>
-        <span class="p">}</span>
-        <span class="n">mod_i</span> <span class="o">=</span> <span class="p">[</span><span class="n">namemap</span><span class="p">[</span><span class="n">x</span><span class="p">]</span> <span class="k">for</span> <span class="n">x</span> <span class="ow">in</span> <span class="n">modded</span><span class="p">]</span>
-        <span class="k">if</span> <span class="n">mod_i</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">unique</span><span class="p">:</span>
-            <span class="n">unique</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">mod_i</span><span class="p">)</span>
-            <span class="n">namemaps</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">namemap</span><span class="p">)</span>
+    <span class="c1"># Stream monomorphisms and deduplicate on the fly so highly symmetric graphs</span>
+    <span class="c1"># (e.g. neopentane) never materialize all embeddings in memory. If a patch</span>
+    <span class="c1"># consumes placeholders omitted from mod_key (deletions, icoors, torsions,</span>
+    <span class="c1"># connections, bonds) and encounters competing embeddings that disagree on</span>
+    <span class="c1"># any of them for the same mod_key, delegate to streaming NetworkX</span>
+    <span class="c1"># GraphMatcher (stopping once all distinct mod_keys are found) so the</span>
+    <span class="c1"># representative matches the installed NetworkX version identically.</span>
+    <span class="n">seen_mod</span><span class="p">:</span> <span class="nb">dict</span> <span class="o">|</span> <span class="nb">set</span> <span class="o">=</span> <span class="p">{}</span> <span class="k">if</span> <span class="n">extra_consumed_idx</span> <span class="k">else</span> <span class="nb">set</span><span class="p">()</span>
+    <span class="n">namemaps</span><span class="p">:</span> <span class="nb">list</span><span class="p">[</span><span class="nb">dict</span><span class="p">]</span> <span class="o">=</span> <span class="p">[]</span>
+    <span class="n">ambiguous</span> <span class="o">=</span> <span class="kc">False</span>
+    <span class="n">mapped</span> <span class="o">=</span> <span class="p">[</span><span class="kc">None</span><span class="p">]</span> <span class="o">*</span> <span class="n">n_pat</span>
+    <span class="n">used</span><span class="p">:</span> <span class="nb">set</span> <span class="o">=</span> <span class="nb">set</span><span class="p">()</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">_search</span><span class="p">(</span><span class="n">depth</span><span class="p">:</span> <span class="nb">int</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="k">nonlocal</span> <span class="n">ambiguous</span>
+        <span class="k">if</span> <span class="n">depth</span> <span class="o">==</span> <span class="n">n_pat</span><span class="p">:</span>
+            <span class="n">mod_key</span> <span class="o">=</span> <span class="nb">tuple</span><span class="p">(</span><span class="n">mapped</span><span class="p">[</span><span class="n">i</span><span class="p">]</span> <span class="k">for</span> <span class="n">i</span> <span class="ow">in</span> <span class="n">modded_idx</span><span class="p">)</span>
+            <span class="k">if</span> <span class="n">extra_consumed_idx</span><span class="p">:</span>
+                <span class="n">extra_vals</span> <span class="o">=</span> <span class="nb">tuple</span><span class="p">(</span><span class="n">mapped</span><span class="p">[</span><span class="n">i</span><span class="p">]</span> <span class="k">for</span> <span class="n">i</span> <span class="ow">in</span> <span class="n">extra_consumed_idx</span><span class="p">)</span>
+                <span class="n">prev</span> <span class="o">=</span> <span class="n">seen_mod</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">mod_key</span><span class="p">)</span>
+                <span class="k">if</span> <span class="n">prev</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+                    <span class="n">seen_mod</span><span class="p">[</span><span class="n">mod_key</span><span class="p">]</span> <span class="o">=</span> <span class="n">extra_vals</span>
+                    <span class="n">namemaps</span><span class="o">.</span><span class="n">append</span><span class="p">({</span><span class="n">ordered_phs</span><span class="p">[</span><span class="n">i</span><span class="p">]:</span> <span class="n">mapped</span><span class="p">[</span><span class="n">i</span><span class="p">]</span> <span class="k">for</span> <span class="n">i</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="n">n_pat</span><span class="p">)})</span>
+                <span class="k">elif</span> <span class="n">prev</span> <span class="o">!=</span> <span class="n">extra_vals</span><span class="p">:</span>
+                    <span class="n">ambiguous</span> <span class="o">=</span> <span class="kc">True</span>
+            <span class="k">elif</span> <span class="n">mod_key</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">seen_mod</span><span class="p">:</span>
+                <span class="n">seen_mod</span><span class="o">.</span><span class="n">add</span><span class="p">(</span><span class="n">mod_key</span><span class="p">)</span>
+                <span class="n">namemaps</span><span class="o">.</span><span class="n">append</span><span class="p">({</span><span class="n">ordered_phs</span><span class="p">[</span><span class="n">i</span><span class="p">]:</span> <span class="n">mapped</span><span class="p">[</span><span class="n">i</span><span class="p">]</span> <span class="k">for</span> <span class="n">i</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="n">n_pat</span><span class="p">)})</span>
+            <span class="k">return</span>
+
+        <span class="n">backs</span> <span class="o">=</span> <span class="n">back_neighbors</span><span class="p">[</span><span class="n">depth</span><span class="p">]</span>
+        <span class="k">if</span> <span class="n">backs</span><span class="p">:</span>
+            <span class="n">cset</span> <span class="o">=</span> <span class="n">ordered_cands_set</span><span class="p">[</span><span class="n">depth</span><span class="p">]</span>
+            <span class="k">if</span> <span class="nb">len</span><span class="p">(</span><span class="n">backs</span><span class="p">)</span> <span class="o">==</span> <span class="mi">1</span><span class="p">:</span>
+                <span class="k">for</span> <span class="n">u</span> <span class="ow">in</span> <span class="n">r_adj_list</span><span class="p">[</span><span class="n">mapped</span><span class="p">[</span><span class="n">backs</span><span class="p">[</span><span class="mi">0</span><span class="p">]]]:</span>
+                    <span class="k">if</span> <span class="n">u</span> <span class="ow">in</span> <span class="n">cset</span> <span class="ow">and</span> <span class="n">u</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">used</span><span class="p">:</span>
+                        <span class="n">mapped</span><span class="p">[</span><span class="n">depth</span><span class="p">]</span> <span class="o">=</span> <span class="n">u</span>
+                        <span class="n">used</span><span class="o">.</span><span class="n">add</span><span class="p">(</span><span class="n">u</span><span class="p">)</span>
+                        <span class="n">_search</span><span class="p">(</span><span class="n">depth</span> <span class="o">+</span> <span class="mi">1</span><span class="p">)</span>
+                        <span class="n">used</span><span class="o">.</span><span class="n">remove</span><span class="p">(</span><span class="n">u</span><span class="p">)</span>
+            <span class="k">else</span><span class="p">:</span>
+                <span class="n">b0</span> <span class="o">=</span> <span class="n">backs</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span>
+                <span class="n">other_adj</span> <span class="o">=</span> <span class="nb">tuple</span><span class="p">(</span><span class="n">r_adj</span><span class="p">[</span><span class="n">mapped</span><span class="p">[</span><span class="n">b</span><span class="p">]]</span> <span class="k">for</span> <span class="n">b</span> <span class="ow">in</span> <span class="n">backs</span><span class="p">[</span><span class="mi">1</span><span class="p">:])</span>
+                <span class="k">for</span> <span class="n">u</span> <span class="ow">in</span> <span class="n">r_adj_list</span><span class="p">[</span><span class="n">mapped</span><span class="p">[</span><span class="n">b0</span><span class="p">]]:</span>
+                    <span class="k">if</span> <span class="p">(</span>
+                        <span class="n">u</span> <span class="ow">in</span> <span class="n">cset</span>
+                        <span class="ow">and</span> <span class="n">u</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">used</span>
+                        <span class="ow">and</span> <span class="nb">all</span><span class="p">(</span><span class="n">u</span> <span class="ow">in</span> <span class="n">adj_s</span> <span class="k">for</span> <span class="n">adj_s</span> <span class="ow">in</span> <span class="n">other_adj</span><span class="p">)</span>
+                    <span class="p">):</span>
+                        <span class="n">mapped</span><span class="p">[</span><span class="n">depth</span><span class="p">]</span> <span class="o">=</span> <span class="n">u</span>
+                        <span class="n">used</span><span class="o">.</span><span class="n">add</span><span class="p">(</span><span class="n">u</span><span class="p">)</span>
+                        <span class="n">_search</span><span class="p">(</span><span class="n">depth</span> <span class="o">+</span> <span class="mi">1</span><span class="p">)</span>
+                        <span class="n">used</span><span class="o">.</span><span class="n">remove</span><span class="p">(</span><span class="n">u</span><span class="p">)</span>
+        <span class="k">else</span><span class="p">:</span>
+            <span class="k">for</span> <span class="n">u</span> <span class="ow">in</span> <span class="n">ordered_cands</span><span class="p">[</span><span class="n">depth</span><span class="p">]:</span>
+                <span class="k">if</span> <span class="n">u</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">used</span><span class="p">:</span>
+                    <span class="n">mapped</span><span class="p">[</span><span class="n">depth</span><span class="p">]</span> <span class="o">=</span> <span class="n">u</span>
+                    <span class="n">used</span><span class="o">.</span><span class="n">add</span><span class="p">(</span><span class="n">u</span><span class="p">)</span>
+                    <span class="n">_search</span><span class="p">(</span><span class="n">depth</span> <span class="o">+</span> <span class="mi">1</span><span class="p">)</span>
+                    <span class="n">used</span><span class="o">.</span><span class="n">remove</span><span class="p">(</span><span class="n">u</span><span class="p">)</span>
+
+    <span class="n">_search</span><span class="p">(</span><span class="mi">0</span><span class="p">)</span>
+    <span class="k">if</span> <span class="n">ambiguous</span><span class="p">:</span>
+        <span class="k">return</span> <span class="n">_nx_pattern_namemaps</span><span class="p">(</span>
+            <span class="n">resgraph</span><span class="p">,</span> <span class="n">patchgraph</span><span class="p">,</span> <span class="n">modded_tuple</span><span class="p">,</span> <span class="n">expected_count</span><span class="o">=</span><span class="nb">len</span><span class="p">(</span><span class="n">seen_mod</span><span class="p">)</span>
+        <span class="p">)</span>
     <span class="k">return</span> <span class="n">namemaps</span>
 
 
@@ -1223,7 +1668,7 @@
     <span class="c1"># apply patches</span>
     <span class="n">newreses</span><span class="p">,</span> <span class="n">newmarked</span> <span class="o">=</span> <span class="p">[],</span> <span class="p">[]</span>
     <span class="k">for</span> <span class="n">namemap</span> <span class="ow">in</span> <span class="n">namemaps</span><span class="p">:</span>
-        <span class="n">newmark</span> <span class="o">=</span> <span class="n">copy</span><span class="o">.</span><span class="n">deepcopy</span><span class="p">(</span><span class="n">marked</span><span class="p">)</span>
+        <span class="n">newmark</span> <span class="o">=</span> <span class="nb">list</span><span class="p">(</span><span class="n">marked</span><span class="p">)</span>
         <span class="n">modded</span> <span class="o">=</span> <span class="p">[</span><span class="n">namemaps</span><span class="p">[</span><span class="mi">0</span><span class="p">][</span><span class="n">x</span><span class="p">]</span> <span class="k">for</span> <span class="n">x</span> <span class="ow">in</span> <span class="n">modded</span><span class="p">]</span>
         <span class="n">deleted</span> <span class="o">=</span> <span class="p">[</span><span class="n">namemaps</span><span class="p">[</span><span class="mi">0</span><span class="p">][</span><span class="n">x</span><span class="p">]</span> <span class="k">for</span> <span class="n">x</span> <span class="ow">in</span> <span class="n">deleted</span><span class="p">]</span>
 
@@ -1268,21 +1713,29 @@
         <span class="c1"># hydrogens on removed atoms go with them; a prepared residue can carry</span>
         <span class="c1">#    some where canonical ones do not (7KW4 A:2 XY7's HOP1/HOP2)</span>
         <span class="n">removed</span> <span class="o">=</span> <span class="p">{</span><span class="n">namemap</span><span class="p">[</span><span class="n">a</span><span class="p">]</span> <span class="k">for</span> <span class="n">a</span> <span class="ow">in</span> <span class="n">variant</span><span class="o">.</span><span class="n">remove_atoms</span> <span class="k">if</span> <span class="n">a</span> <span class="ow">in</span> <span class="n">namemap</span><span class="p">}</span>
-        <span class="n">stranded</span> <span class="o">=</span> <span class="nb">sorted</span><span class="p">(</span>
-            <span class="n">name</span>
-            <span class="k">for</span> <span class="n">name</span><span class="p">,</span> <span class="n">element</span> <span class="ow">in</span> <span class="n">resgraph</span><span class="o">.</span><span class="n">nodes</span><span class="p">(</span><span class="n">data</span><span class="o">=</span><span class="s2">"element"</span><span class="p">)</span>
-            <span class="k">if</span> <span class="n">element</span> <span class="ow">in</span> <span class="p">(</span><span class="s2">"H"</span><span class="p">,</span> <span class="s2">"D"</span><span class="p">)</span>
-            <span class="ow">and</span> <span class="n">name</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">removed</span>
-            <span class="ow">and</span> <span class="n">resgraph</span><span class="p">[</span><span class="n">name</span><span class="p">]</span>
-            <span class="ow">and</span> <span class="nb">set</span><span class="p">(</span><span class="n">resgraph</span><span class="p">[</span><span class="n">name</span><span class="p">])</span> <span class="o">&lt;=</span> <span class="n">removed</span>
-        <span class="p">)</span>
+        <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">resgraph</span><span class="p">,</span> <span class="n">_CompactResGraph</span><span class="p">):</span>
+            <span class="n">stranded</span> <span class="o">=</span> <span class="nb">sorted</span><span class="p">(</span>
+                <span class="n">name</span>
+                <span class="k">for</span> <span class="n">name</span><span class="p">,</span> <span class="n">element</span> <span class="ow">in</span> <span class="n">resgraph</span><span class="o">.</span><span class="n">elements</span><span class="o">.</span><span class="n">items</span><span class="p">()</span>
+                <span class="k">if</span> <span class="n">element</span> <span class="ow">in</span> <span class="p">(</span><span class="s2">"H"</span><span class="p">,</span> <span class="s2">"D"</span><span class="p">)</span>
+                <span class="ow">and</span> <span class="n">name</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">removed</span>
+                <span class="ow">and</span> <span class="n">resgraph</span><span class="o">.</span><span class="n">adj</span><span class="p">[</span><span class="n">name</span><span class="p">]</span>
+                <span class="ow">and</span> <span class="n">resgraph</span><span class="o">.</span><span class="n">adj</span><span class="p">[</span><span class="n">name</span><span class="p">]</span> <span class="o">&lt;=</span> <span class="n">removed</span>
+            <span class="p">)</span>
+        <span class="k">else</span><span class="p">:</span>
+            <span class="n">stranded</span> <span class="o">=</span> <span class="nb">sorted</span><span class="p">(</span>
+                <span class="n">name</span>
+                <span class="k">for</span> <span class="n">name</span><span class="p">,</span> <span class="n">element</span> <span class="ow">in</span> <span class="n">resgraph</span><span class="o">.</span><span class="n">nodes</span><span class="p">(</span><span class="n">data</span><span class="o">=</span><span class="s2">"element"</span><span class="p">)</span>
+                <span class="k">if</span> <span class="n">element</span> <span class="ow">in</span> <span class="p">(</span><span class="s2">"H"</span><span class="p">,</span> <span class="s2">"D"</span><span class="p">)</span>
+                <span class="ow">and</span> <span class="n">name</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">removed</span>
+                <span class="ow">and</span> <span class="n">resgraph</span><span class="p">[</span><span class="n">name</span><span class="p">]</span>
+                <span class="ow">and</span> <span class="nb">set</span><span class="p">(</span><span class="n">resgraph</span><span class="p">[</span><span class="n">name</span><span class="p">])</span> <span class="o">&lt;=</span> <span class="n">removed</span>
+            <span class="p">)</span>
         <span class="n">namemap</span> <span class="o">=</span> <span class="p">{</span><span class="o">**</span><span class="n">namemap</span><span class="p">,</span> <span class="o">**</span><span class="p">{</span><span class="n">name</span><span class="p">:</span> <span class="n">name</span> <span class="k">for</span> <span class="n">name</span> <span class="ow">in</span> <span class="n">stranded</span><span class="p">}}</span>
         <span class="n">remove_atoms</span> <span class="o">=</span> <span class="p">(</span><span class="o">*</span><span class="n">variant</span><span class="o">.</span><span class="n">remove_atoms</span><span class="p">,</span> <span class="o">*</span><span class="n">stranded</span><span class="p">)</span>
 
         <span class="c1"># 1. remove atoms</span>
-        <span class="k">for</span> <span class="n">atom</span> <span class="ow">in</span> <span class="n">remove_atoms</span><span class="p">:</span>
-            <span class="n">atom</span> <span class="o">=</span> <span class="n">namemap</span><span class="p">[</span><span class="n">atom</span><span class="p">]</span>
-            <span class="n">newres</span> <span class="o">=</span> <span class="n">_remove_atom</span><span class="p">(</span><span class="n">newres</span><span class="p">,</span> <span class="n">atom</span><span class="p">)</span>
+        <span class="n">newres</span> <span class="o">=</span> <span class="n">_remove_atoms</span><span class="p">(</span><span class="n">newres</span><span class="p">,</span> <span class="p">{</span><span class="n">namemap</span><span class="p">[</span><span class="n">atom</span><span class="p">]</span> <span class="k">for</span> <span class="n">atom</span> <span class="ow">in</span> <span class="n">remove_atoms</span><span class="p">})</span>
 
         <span class="k">for</span> <span class="n">atom</span> <span class="ow">in</span> <span class="n">variant</span><span class="o">.</span><span class="n">modify_atoms</span><span class="p">:</span>
             <span class="n">atom</span> <span class="o">=</span> <span class="n">attr</span><span class="o">.</span><span class="n">evolve</span><span class="p">(</span><span class="n">atom</span><span class="p">,</span> <span class="n">name</span><span class="o">=</span><span class="n">namemap</span><span class="p">[</span><span class="n">atom</span><span class="o">.</span><span class="n">name</span><span class="p">])</span>
@@ -1390,43 +1843,39 @@
     <span class="n">applicable</span> <span class="o">=</span> <span class="p">[</span><span class="n">v</span> <span class="k">for</span> <span class="n">v</span> <span class="ow">in</span> <span class="n">variants</span> <span class="k">if</span> <span class="n">v</span><span class="o">.</span><span class="n">applies_to</span><span class="o">.</span><span class="n">matches</span><span class="p">(</span><span class="n">res</span><span class="p">)]</span>
     <span class="n">applicable</span><span class="o">.</span><span class="n">sort</span><span class="p">(</span><span class="n">key</span><span class="o">=</span><span class="n">_donor_patch_order</span><span class="p">)</span>
 
-    <span class="n">resvariants</span><span class="p">,</span> <span class="n">resvariantnames</span><span class="p">,</span> <span class="n">marked_atoms</span> <span class="o">=</span> <span class="p">[</span><span class="n">res</span><span class="p">],</span> <span class="p">[</span><span class="s2">""</span><span class="p">],</span> <span class="p">[[]]</span>
-    <span class="n">done</span> <span class="o">=</span> <span class="kc">False</span>
-    <span class="k">while</span> <span class="ow">not</span> <span class="n">done</span><span class="p">:</span>
-        <span class="n">done</span> <span class="o">=</span> <span class="kc">True</span>
-
-        <span class="c1"># newly added variants, variant names, marked atoms</span>
-        <span class="n">rv_new</span><span class="p">,</span> <span class="n">rvn_new</span><span class="p">,</span> <span class="n">ma_new</span> <span class="o">=</span> <span class="p">[],</span> <span class="p">[],</span> <span class="p">[]</span>
-        <span class="k">for</span> <span class="n">res_i</span><span class="p">,</span> <span class="n">name_i</span><span class="p">,</span> <span class="n">mark_i</span> <span class="ow">in</span> <span class="nb">zip</span><span class="p">(</span><span class="n">resvariants</span><span class="p">,</span> <span class="n">resvariantnames</span><span class="p">,</span> <span class="n">marked_atoms</span><span class="p">):</span>
-            <span class="n">resgraph</span> <span class="o">=</span> <span class="n">graph_builder</span><span class="o">.</span><span class="n">from_raw_res</span><span class="p">(</span><span class="n">res_i</span><span class="p">)</span>
+    <span class="n">resvariants</span> <span class="o">=</span> <span class="p">[</span><span class="n">res</span><span class="p">]</span>
+    <span class="n">frontier</span> <span class="o">=</span> <span class="p">[(</span><span class="n">res</span><span class="p">,</span> <span class="p">(),</span> <span class="p">[])]</span>
+    <span class="n">seen_tags</span> <span class="o">=</span> <span class="p">{()}</span>
+    <span class="k">while</span> <span class="n">frontier</span><span class="p">:</span>
+        <span class="n">next_frontier</span> <span class="o">=</span> <span class="p">[]</span>
+        <span class="k">for</span> <span class="n">res_i</span><span class="p">,</span> <span class="n">name_i</span><span class="p">,</span> <span class="n">mark_i</span> <span class="ow">in</span> <span class="n">frontier</span><span class="p">:</span>
+            <span class="n">resgraph</span> <span class="o">=</span> <span class="kc">None</span>
             <span class="k">for</span> <span class="n">variant</span> <span class="ow">in</span> <span class="n">applicable</span><span class="p">:</span>
-                <span class="n">newtag</span> <span class="o">=</span> <span class="p">[</span><span class="o">*</span><span class="n">name_i</span><span class="p">,</span> <span class="n">variant</span><span class="o">.</span><span class="n">name</span><span class="p">]</span>
-                <span class="n">newtag</span><span class="o">.</span><span class="n">sort</span><span class="p">()</span>
-                <span class="k">if</span> <span class="n">newtag</span> <span class="ow">in</span> <span class="n">resvariantnames</span> <span class="ow">or</span> <span class="n">newtag</span> <span class="ow">in</span> <span class="n">rvn_new</span><span class="p">:</span>
+                <span class="n">newtag</span> <span class="o">=</span> <span class="nb">tuple</span><span class="p">(</span><span class="nb">sorted</span><span class="p">((</span><span class="o">*</span><span class="n">name_i</span><span class="p">,</span> <span class="n">variant</span><span class="o">.</span><span class="n">name</span><span class="p">)))</span>
+                <span class="k">if</span> <span class="n">newtag</span> <span class="ow">in</span> <span class="n">seen_tags</span><span class="p">:</span>
                     <span class="k">continue</span>  <span class="c1"># we already made this variant</span>
 
+                <span class="k">if</span> <span class="n">resgraph</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+                    <span class="n">resgraph</span> <span class="o">=</span> <span class="n">graph_builder</span><span class="o">.</span><span class="n">_compact_from_raw_res</span><span class="p">(</span><span class="n">res_i</span><span class="p">)</span>
                 <span class="n">patchgraph</span> <span class="o">=</span> <span class="p">(</span>
-                    <span class="n">read_smiles</span><span class="p">(</span>
-                        <span class="n">variant</span><span class="o">.</span><span class="n">pattern</span><span class="p">,</span>
-                        <span class="n">explicit_hydrogen</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>
-                        <span class="n">do_fill_valence</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span>
-                    <span class="p">)</span>
-                    <span class="k">if</span> <span class="n">variant</span><span class="o">.</span><span class="n">pattern</span>
-                    <span class="k">else</span> <span class="kc">None</span>
+                    <span class="n">_compiled_pattern</span><span class="p">(</span><span class="n">variant</span><span class="o">.</span><span class="n">pattern</span><span class="p">)</span> <span class="k">if</span> <span class="n">variant</span><span class="o">.</span><span class="n">pattern</span> <span class="k">else</span> <span class="kc">None</span>
                 <span class="p">)</span>
                 <span class="n">patched_reses</span><span class="p">,</span> <span class="n">mark_i_new</span> <span class="o">=</span> <span class="n">_do_patch</span><span class="p">(</span>
                     <span class="n">res_i</span><span class="p">,</span> <span class="n">variant</span><span class="p">,</span> <span class="n">resgraph</span><span class="p">,</span> <span class="n">patchgraph</span><span class="p">,</span> <span class="n">mark_i</span>
                 <span class="p">)</span>
 
                 <span class="k">if</span> <span class="nb">len</span><span class="p">(</span><span class="n">patched_reses</span><span class="p">)</span> <span class="o">&gt;</span> <span class="mi">0</span><span class="p">:</span>
-                    <span class="n">rv_new</span><span class="o">.</span><span class="n">extend</span><span class="p">(</span><span class="n">patched_reses</span><span class="p">)</span>
-                    <span class="n">rvn_new</span><span class="o">.</span><span class="n">extend</span><span class="p">((</span><span class="n">newtag</span><span class="p">,)</span> <span class="o">*</span> <span class="nb">len</span><span class="p">(</span><span class="n">patched_reses</span><span class="p">))</span>
-                    <span class="n">ma_new</span><span class="o">.</span><span class="n">extend</span><span class="p">(</span><span class="n">mark_i_new</span><span class="p">)</span>
-                    <span class="n">done</span> <span class="o">=</span> <span class="kc">False</span>  <span class="c1"># added new residues</span>
+                    <span class="n">seen_tags</span><span class="o">.</span><span class="n">add</span><span class="p">(</span><span class="n">newtag</span><span class="p">)</span>
+                    <span class="n">resvariants</span><span class="o">.</span><span class="n">extend</span><span class="p">(</span><span class="n">patched_reses</span><span class="p">)</span>
+                    <span class="k">for</span> <span class="n">patched_res</span><span class="p">,</span> <span class="n">new_mark</span> <span class="ow">in</span> <span class="nb">zip</span><span class="p">(</span><span class="n">patched_reses</span><span class="p">,</span> <span class="n">mark_i_new</span><span class="p">):</span>
+                        <span class="n">next_frontier</span><span class="o">.</span><span class="n">append</span><span class="p">((</span><span class="n">patched_res</span><span class="p">,</span> <span class="n">newtag</span><span class="p">,</span> <span class="n">new_mark</span><span class="p">))</span>
 
-        <span class="n">resvariants</span><span class="o">.</span><span class="n">extend</span><span class="p">(</span><span class="n">rv_new</span><span class="p">)</span>
-        <span class="n">resvariantnames</span><span class="o">.</span><span class="n">extend</span><span class="p">(</span><span class="n">rvn_new</span><span class="p">)</span>
-        <span class="n">marked_atoms</span><span class="o">.</span><span class="n">extend</span><span class="p">(</span><span class="n">ma_new</span><span class="p">)</span>
+            <span class="k">if</span> <span class="n">resgraph</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+                <span class="n">atomtypedict</span> <span class="o">=</span> <span class="n">graph_builder</span><span class="o">.</span><span class="n">atomtypedict</span>
+                <span class="k">for</span> <span class="n">atom</span> <span class="ow">in</span> <span class="n">res_i</span><span class="o">.</span><span class="n">atoms</span><span class="p">:</span>
+                    <span class="n">atomtypedict</span><span class="p">[</span><span class="n">atom</span><span class="o">.</span><span class="n">atom_type</span><span class="p">]</span>
+
+        <span class="n">frontier</span> <span class="o">=</span> <span class="n">next_frontier</span>
     <span class="k">return</span> <span class="n">resvariants</span>
 
 
