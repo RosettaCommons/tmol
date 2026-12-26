@@ -6,6 +6,14 @@ formula live here once. Flags select the mature reduction layout explicitly.
 """
 
 
+def _empty_direction(grad, Y, S, out_dtype, unbatched, execution):
+    result = -grad
+    if getattr(Y, "requires_grad", False) or getattr(S, "requires_grad", False):
+        # Preserve autograd connectivity to empty/zero-width histories.
+        result = result + execution.cast(Y.sum() * 0 + S.sum() * 0, out_dtype)
+    return result.squeeze(0) if unbatched else result
+
+
 def compact_lbfgs_direction(
     grad,
     dirs,
@@ -47,8 +55,7 @@ def compact_lbfgs_direction(
     elif not pose_major:
         Y, S = Y.swapaxes(0, 1), S.swapaxes(0, 1)
     if Y.shape[1] == 0 or grad.shape[-1] == 0:
-        result = -grad
-        return result.squeeze(0) if unbatched else result
+        return _empty_direction(grad, Y, S, out_dtype, unbatched, execution)
     q = -execution.float64(grad)
 
     def project(matrix, vector):

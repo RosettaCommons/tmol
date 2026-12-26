@@ -21,12 +21,26 @@ def _is_empty(array):
     return len(array) == 0
 
 
-def _bracket_order(bracket_f):
+def _is_finite_grad(execution, g):
+    return _is_empty(g) or isfinite(float(execution.abs_max(g)))
+
+
+def _is_finite_trial(execution, f_val, g_val, gtd_val):
     return (
-        (0, 1)
-        if (bracket_f[0] <= bracket_f[-1] or bracket_f[-1] != bracket_f[-1])
-        else (1, 0)
+        isfinite(f_val)
+        and isfinite(float(gtd_val))
+        and _is_finite_grad(execution, g_val)
     )
+
+
+def _bracket_order(bracket_f, bracket_valid):
+    if len(bracket_f) == 1:
+        return 0, 0
+    if not bracket_valid[1]:
+        return 0, 1
+    if not bracket_valid[0]:
+        return 1, 0
+    return (0, 1) if bracket_f[0] <= bracket_f[1] else (1, 0)
 
 
 def _cubic_interpolate(execution, x1, f1, g1, x2, f2, g2, bounds=None):
@@ -79,17 +93,22 @@ def strong_wolfe(
     gtd_new = execution.dot(g_new, d)
 
     # bracket an interval containing a point satisfying the Wolfe criteria
-    t_prev, f_prev, g_prev, gtd_prev = 0, f, g, gtd
+    v0 = isfinite(f) and isfinite(float(gtd))
+    t_prev, f_prev, g_prev, gtd_prev, v_prev = 0, f, g, gtd, v0
     done = False
     ls_iter = 0
     while ls_iter < max_ls:
-        armijo_fail = not (f_new <= f + c1 * t * gtd) or (
-            ls_iter > 1 and not (f_new < f_prev)
+        trial_ok = isfinite(f_new) and isfinite(float(gtd_new))
+        armijo_fail = (
+            not trial_ok
+            or not (f_new <= f + c1 * t * gtd)
+            or (ls_iter > 1 and not (f_new < f_prev))
         )
         if not armijo_fail and abs(gtd_new) <= -c2 * gtd:
             bracket = [t]
             bracket_f = [f_new]
             bracket_g = [g_new]
+            bracket_valid = [True]
             done = True
             break
         if armijo_fail or gtd_new >= 0:
@@ -97,6 +116,7 @@ def strong_wolfe(
             bracket_f = [f_prev, f_new]
             bracket_g = [g_prev, execution.clone(g_new)]
             bracket_gtd = [gtd_prev, gtd_new]
+            bracket_valid = [v_prev, trial_ok]
             break
 
         # interpolate
@@ -119,6 +139,7 @@ def strong_wolfe(
         f_prev = f_new
         g_prev = execution.clone(g_new)
         gtd_prev = gtd_new
+        v_prev = trial_ok
         f_new, g_new = obj_func(x, t, d)
         ls_func_evals += 1
         gtd_new = execution.dot(g_new, d)
@@ -129,10 +150,14 @@ def strong_wolfe(
         bracket = [0, t]
         bracket_f = [f, f_new]
         bracket_g = [g, g_new]
+        bracket_valid = [
+            v0 and _is_finite_grad(execution, g),
+            _is_finite_trial(execution, f_new, g_new, gtd_new),
+        ]
 
     # zoom phase: refine the bracket until Wolfe conditions hold
     insuf_progress = False
-    low_pos, high_pos = _bracket_order(bracket_f)
+    low_pos, high_pos = _bracket_order(bracket_f, bracket_valid)
     if not done and ls_iter < max_ls:
         d_norm = execution.abs_max(d)
     while not done and ls_iter < max_ls:
@@ -170,7 +195,12 @@ def strong_wolfe(
         gtd_new = execution.dot(g_new, d)
         ls_iter += 1
 
-        if not (f_new <= f + c1 * t * gtd) or not (f_new < bracket_f[low_pos]):
+        trial_ok = isfinite(f_new) and isfinite(float(gtd_new))
+        if (
+            not trial_ok
+            or not (f_new <= f + c1 * t * gtd)
+            or not (f_new < bracket_f[low_pos])
+        ):
             pos, reorder = high_pos, True
         else:
             if abs(gtd_new) <= -c2 * gtd:
@@ -180,14 +210,16 @@ def strong_wolfe(
                 bracket_f[high_pos] = bracket_f[low_pos]
                 bracket_g[high_pos] = bracket_g[low_pos]
                 bracket_gtd[high_pos] = bracket_gtd[low_pos]
+                bracket_valid[high_pos] = bracket_valid[low_pos]
             pos, reorder = low_pos, False
 
         bracket[pos] = t
         bracket_f[pos] = f_new
         bracket_g[pos] = execution.clone(g_new)
         bracket_gtd[pos] = gtd_new
+        bracket_valid[pos] = trial_ok
         if reorder:
-            low_pos, high_pos = _bracket_order(bracket_f)
+            low_pos, high_pos = _bracket_order(bracket_f, bracket_valid)
 
     return bracket_f[low_pos], bracket_g[low_pos], bracket[low_pos], ls_func_evals
 
@@ -218,14 +250,16 @@ def _record_curvature(execution, old_dirs, old_steps, rho, history_size, y, s, s
     if ys > 1e-10 and isfinite(ys):
         yy = execution.dot(y, y)
         if yy > 0 and isfinite(yy):
-            if len(old_dirs) == history_size:
-                old_dirs.pop(0)
-                old_steps.pop(0)
-                rho.pop(0)
-            old_dirs.append(y)
-            old_steps.append(s)
-            rho.append(1.0 / ys)
-            return ys / yy
+            new_scale = ys / yy
+            if isfinite(new_scale):
+                if len(old_dirs) == history_size:
+                    old_dirs.pop(0)
+                    old_steps.pop(0)
+                    rho.pop(0)
+                old_dirs.append(y)
+                old_steps.append(s)
+                rho.append(1.0 / ys)
+                return new_scale
     return scale
 
 

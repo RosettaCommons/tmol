@@ -36,11 +36,13 @@ def prepare_segments_host(ids, n_segments=None, *, dtype=np.int32):
     """
     flat = np.asarray(ids).reshape(-1)
     size = flat.size
-    sorted_flat = size <= 1 or not np.any(flat[1:] < flat[:-1])
+    is_int = np.issubdtype(flat.dtype, np.integer)
+    sorted_flat = is_int and (size <= 1 or not np.any(flat[1:] < flat[:-1]))
     if size:
-        if (int(flat[0]) if sorted_flat else int(flat.min())) < 0:
+        lo = flat[0] if sorted_flat else flat.min()
+        if lo < 0:
             raise AssertionError("segment_ids must be non-negative")
-        required = (int(flat[-1]) if sorted_flat else int(flat.max())) + 1
+        required = int(flat[-1] if sorted_flat else flat.max()) + 1
     else:
         required = 0
     explicit = n_segments is not None
@@ -50,10 +52,12 @@ def prepare_segments_host(ids, n_segments=None, *, dtype=np.int32):
         n_segments = required
     elif not _is_int(n_segments) or n_segments < 1:
         raise ValueError("n_segments must be a positive integer")
-    elif required > n_segments:
-        raise ValueError("segment_ids must be smaller than n_segments")
+    else:
+        n_segments = int(n_segments)
+        if required > n_segments:
+            raise ValueError("segment_ids must be smaller than n_segments")
 
-    max_index = np.iinfo(dtype).max
+    max_index = int(np.iinfo(dtype).max)
     if n_segments - 1 > max_index:
         raise OverflowError("padded segment layout exceeds index capacity")
 

@@ -17,9 +17,8 @@ class SegmentedLBFGSPolicy(SegmentedLBFGSSetup):
     def _curvature_update(self, ctx):
         y = ctx.flat_grad - ctx.prev_flat_grad
         s = ctx.x - ctx.x_ref  # cumulative displacement since last good step
-        ys = self._seg_sum(y * s)
-        # a segment with no finite positive curvature contributes no history
-        return y, s, (ys > 1e-6) & self._isfinite(ys)
+        # a segment with no curvature of its own contributes no history
+        return y, s, self._seg_sum(y * s) > 1e-6
 
     def _search_prep(self, ctx):
         searching = ctx.gtd_seg < 0
@@ -173,13 +172,30 @@ class SegmentedLBFGSPolicy(SegmentedLBFGSSetup):
         # iteration processes an empty mask and clears this flag.
         ctx.any_needs_reset = any_failed
 
+    def _small_energy_step(self, ctx):
+        dE = self._abs(ctx.loss_vec - ctx.prev_loss_vec)
+        small = dE <= ctx.atol if ctx.atol is not None else None
+        if ctx.rtol is not None:
+            abs_loss = self._abs(ctx.loss_vec)
+            abs_prev = self._abs(ctx.prev_loss_vec)
+            large = (abs_loss >= 1.0) | (abs_prev >= 1.0)
+            half_dE = self._abs(0.5 * ctx.loss_vec - 0.5 * ctx.prev_loss_vec)
+            half_sum = 0.5 * abs_loss + 0.5 * abs_prev
+            rdiff_large = 2.0 * (half_dE / (half_sum + 0.5e-10))
+            rdiff_small = (2.0 * dE) / (abs_loss + abs_prev + 1e-10)
+            r_small = self._where(large, rdiff_large, rdiff_small) <= ctx.rtol
+            small = r_small if small is None else (small | r_small)
+        return small
+
     def _update_convergence(self, ctx):
         has_energy_tol = ctx.atol is not None or ctx.rtol is not None
-        if ctx.gradtol is None and not has_energy_tol:
+        any_needs_reset = getattr(ctx, "any_needs_reset", True)
+        if ctx.gradtol is None and not has_energy_tol and not any_needs_reset:
+            if ctx.prev_loss_vec is not None:
+                ctx.small_steps = self._zero(ctx.small_steps)
             return self._count_true(self._inactive(ctx))
         max_grad = self._seg_amax(self._abs(ctx.flat_grad))
         finite_state = self._isfinite(ctx.loss_vec) & self._isfinite(max_grad)
-        any_needs_reset = getattr(ctx, "any_needs_reset", True)
         newly_converged = None
         small_grad = None
         if ctx.gradtol is not None:
@@ -190,33 +206,33 @@ class SegmentedLBFGSPolicy(SegmentedLBFGSSetup):
                 newly_converged = small_grad
             elif any_needs_reset:
                 newly_converged = ctx.needs_reset & small_grad
-        if ctx.prev_loss_vec is not None and has_energy_tol:
-            dE = self._abs(ctx.loss_vec - ctx.prev_loss_vec)
-            small = dE <= ctx.atol if ctx.atol is not None else None
-            if ctx.rtol is not None:
-                abs_loss = self._abs(ctx.loss_vec)
-                abs_prev = self._abs(ctx.prev_loss_vec)
-                large = (abs_loss >= 1.0) | (abs_prev >= 1.0)
-                half_dE = self._abs(0.5 * ctx.loss_vec - 0.5 * ctx.prev_loss_vec)
-                half_sum = 0.5 * abs_loss + 0.5 * abs_prev
-                rdiff_large = 2.0 * (half_dE / (half_sum + 0.5e-10))
-                rdiff_small = (2.0 * dE) / (abs_loss + abs_prev + 1e-10)
-                r_small = self._where(large, rdiff_large, rdiff_small) <= ctx.rtol
-                small = r_small if small is None else (small | r_small)
-            # A rejected zero step also has dE == 0, but it is not progress or
-            # its absence: keep the streak unchanged across scheduled resets.
-            counted = self._where(small, ctx.small_steps + 1, 0)
-            if any_needs_reset:
-                counted = self._where(ctx.needs_reset, ctx.small_steps, counted)
-            ctx.small_steps = self._copy(ctx.small_steps, counted)
-            energy_converged = ctx.small_steps >= ctx.patience
-            if small_grad is not None:
-                energy_converged = energy_converged & small_grad
-            newly_converged = (
-                energy_converged
-                if newly_converged is None
-                else (newly_converged | energy_converged)
-            )
+        if ctx.prev_loss_vec is not None:
+            if has_energy_tol:
+                # A rejected zero step also has dE == 0, but it is not progress
+                # or its absence: keep the streak across scheduled resets.
+                counted = self._where(
+                    self._small_energy_step(ctx), ctx.small_steps + 1, 0
+                )
+                if any_needs_reset:
+                    counted = self._where(ctx.needs_reset, ctx.small_steps, counted)
+                ctx.small_steps = self._copy(ctx.small_steps, counted)
+                energy_converged = ctx.small_steps >= ctx.patience
+            elif any_needs_reset:
+                ctx.small_steps = self._copy(
+                    ctx.small_steps, self._where(ctx.needs_reset, ctx.small_steps, 0)
+                )
+                energy_converged = ctx.small_steps >= ctx.patience
+            else:
+                ctx.small_steps = self._zero(ctx.small_steps)
+                energy_converged = None
+            if energy_converged is not None:
+                if small_grad is not None:
+                    energy_converged = energy_converged & small_grad
+                newly_converged = (
+                    energy_converged
+                    if newly_converged is None
+                    else (newly_converged | energy_converged)
+                )
         if newly_converged is not None:
             ctx.converged |= newly_converged & finite_state & ~ctx.stalled
         return self._count_true(self._inactive(ctx))
@@ -274,6 +290,10 @@ class SegmentedLBFGSPolicy(SegmentedLBFGSSetup):
         return self._run_step_loop(ctx, closure, line_search_closure)
 
     def _run_step_loop(self, ctx, closure, line_search_closure):
+        if not getattr(ctx, "fresh_history", False):
+            # Recompute from live masks so stale/legacy checkpoints never move retired poses.
+            ctx.any_inactive = self._any_true(self._inactive(ctx))
+
         def linefn(alpha_vec):
             """Evaluate every segment at its own step size."""
             self.ls_func_evals += 1

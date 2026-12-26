@@ -90,8 +90,16 @@ def test_prepare_segments_host_overflow_and_validation():
         prepare_segments_host(
             [0], n_segments=np.iinfo(np.int32).max + 2, dtype=np.int32
         )
+    # np.int32(50000) * 50000 wraps in int32; must check in Python int and raise.
+    wide = np.concatenate(
+        [np.zeros(50000, dtype=np.int32), np.array([49999], dtype=np.int32)]
+    )
+    with pytest.raises(OverflowError):
+        prepare_segments_host(wide, n_segments=np.int32(50000), dtype=np.int32)
     with pytest.raises(AssertionError, match="non-negative"):
         prepare_segments_host([-1, 0])
+    with pytest.raises(AssertionError, match="non-negative"):
+        prepare_segments_host([-0.5, 0])
     with pytest.raises(AssertionError, match="skip a segment"):
         prepare_segments_host([0, 2])
     with pytest.raises(ValueError, match="positive integer"):
@@ -175,6 +183,26 @@ def test_strong_wolfe_rejects_nan_trial_and_handles_degenerate_cubic():
         _NumPySWExec, obj, x0, 10.0, d0, f0, g0, gtd0, max_ls=0
     )
     assert step_acc0 == 0.0 and f_acc0 == f0 and np.isfinite(g_acc0).all()
+
+    # Budget fallback must also reject a finite lower loss paired with a NaN gradient.
+    def obj_nan_grad(x, step, d):
+        return f0 - 1.0, np.array([float("nan")])
+
+    f_ng, g_ng, step_ng, _ = strong_wolfe.strong_wolfe(
+        _NumPySWExec, obj_nan_grad, x0, 1.0, d0, f0, g0, gtd0, max_ls=0
+    )
+    assert step_ng == 0.0 and f_ng == f0 and np.isfinite(g_ng).all()
+
+
+def test_strong_wolfe_record_curvature_guards_scale_overflow():
+    # ys=1000, yy=1e-306 are individually finite but ys/yy overflows to inf.
+    old_dirs, old_steps, rho = [], [], []
+    y = np.array([1e-153], dtype=np.float64)
+    s = np.array([1e156], dtype=np.float64)
+    new_scale = strong_wolfe._record_curvature(
+        _NumPySWExec, old_dirs, old_steps, rho, 5, y, s, 2.5
+    )
+    assert new_scale == 2.5 and not old_dirs and not old_steps and not rho
 
 
 @pytest.mark.parametrize("dtype", (np.float32, np.float64))
@@ -313,6 +341,94 @@ def test_torch_zero_active_pose_and_empty_dof_strong_wolfe():
         lambda t: (0.0, torch.empty_like(t)), empty, _TorchSWExec, max_iter=5
     )
     assert res["reason"] == "gradient_tolerance" and res["x"].numel() == 0
+
+
+def test_torch_resumed_stale_any_inactive_never_moves_retired_pose():
+    torch = pytest.importorskip("torch")
+    from tmol.optimization._lbfgs_armijo import LBFGS_Armijo
+
+    x = torch.nn.Parameter(torch.tensor([1.0, 2.0], dtype=torch.float64))
+    seg = torch.tensor([0, 1])
+    opt = LBFGS_Armijo(
+        [x], segment_ids=seg, max_iter=2, fixed_iterations=True, minstep=1e-2
+    )
+
+    def failing_closure():
+        # Energy increases with step so Armijo fails twice and retires both poses.
+        x.grad = torch.tensor([1.0, 1.0], dtype=torch.float64)
+        return torch.tensor([10.0, 10.0], dtype=torch.float64)
+
+    opt.step(failing_closure)
+    assert bool(opt.state[x]["stalled"].all().item())
+    # Simulate a legacy/master checkpoint where any_inactive was persisted as False.
+    ckpt = opt.state_dict()
+    ckpt["state"][0]["any_inactive"] = False
+
+    x_res = torch.nn.Parameter(torch.tensor([1.0, 2.0], dtype=torch.float64))
+    resumed = LBFGS_Armijo([x_res], segment_ids=seg, max_iter=5, fixed_iterations=False)
+    resumed.load_state_dict(ckpt)
+    resumed_init = x_res.data.clone()
+
+    def active_closure():
+        diff = x_res.data
+        x_res.grad = diff.clone()
+        return 0.5 * diff * diff
+
+    resumed.step(active_closure)
+    torch.testing.assert_close(x_res.data, resumed_init, atol=0, rtol=0)
+    assert resumed.state[x_res]["any_inactive"] is True
+
+
+def test_torch_disabling_energy_tolerances_resets_patience_streak():
+    torch = pytest.importorskip("torch")
+    from tmol.optimization._lbfgs_armijo import LBFGS_Armijo
+
+    x = torch.nn.Parameter(torch.tensor([5.0], dtype=torch.float64))
+    opt = LBFGS_Armijo([x], max_iter=1, atol=100.0, rtol=None, gradtol=None, patience=2)
+
+    def closure():
+        x.grad = torch.tensor([0.1], dtype=torch.float64)
+        return (0.1 * x.data).sum()
+
+    # Step 1 (atol=100): streak -> 1.
+    opt.step(closure)
+    assert int(opt.state[x]["small_steps"].item()) == 1
+    assert not bool(opt.state[x]["converged"].item())
+
+    # Step 2 (atol=None): disabling energy tolerances must reset streak to 0.
+    opt.param_groups[0]["atol"] = None
+    opt.step(closure)
+    assert int(opt.state[x]["small_steps"].item()) == 0
+    assert not bool(opt.state[x]["converged"].item())
+
+    # Step 3 (atol=100): streak -> 1 (< patience=2), must NOT falsely converge.
+    opt.param_groups[0]["atol"] = 100.0
+    opt.step(closure)
+    assert int(opt.state[x]["small_steps"].item()) == 1
+    assert not bool(opt.state[x]["converged"].item())
+
+
+@pytest.mark.parametrize("dtype_name", ("float32", "float64"))
+@pytest.mark.parametrize("empty_axis", ("history", "coords"))
+def test_torch_compact_lbfgs_empty_preserves_autograd_graph(dtype_name, empty_axis):
+    torch = pytest.importorskip("torch")
+    from tmol.optimization._lbfgs_armijo import _lbfgs_two_loop
+
+    dtype = getattr(torch, dtype_name)
+    if empty_axis == "history":
+        grad = torch.randn(2, 4, dtype=dtype, requires_grad=True)
+        dirs = torch.empty(0, 2, 4, dtype=dtype, requires_grad=True)
+        stps = torch.empty(0, 2, 4, dtype=dtype, requires_grad=True)
+    else:
+        grad = torch.empty(2, 0, dtype=dtype, requires_grad=True)
+        dirs = torch.empty(2, 2, 0, dtype=dtype, requires_grad=True)
+        stps = torch.empty(2, 2, 0, dtype=dtype, requires_grad=True)
+
+    out = _lbfgs_two_loop(grad, dirs, stps)
+    assert out.shape == grad.shape and out.dtype == dtype
+    g_grad, g_dirs, g_stps = torch.autograd.grad(out.sum(), (grad, dirs, stps))
+    torch.testing.assert_close(g_grad, -torch.ones_like(grad))
+    assert g_dirs.shape == dirs.shape and g_stps.shape == stps.shape
 
 
 def test_jax_edge_cases_in_core_optimization():
