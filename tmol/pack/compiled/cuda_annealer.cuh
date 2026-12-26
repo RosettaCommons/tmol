@@ -494,42 +494,47 @@ __global__ void k_final_reindexing(
   }
 }
 
-template <int ChunkSize, typename Sum, typename Energy2bT, typename Meta>
+template <
+    int ChunkSize,
+    typename Sum,
+    typename Energy2bT,
+    typename CurT,
+    typename Meta>
 __device__ __forceinline__ Sum total_energy_stride(
     AnnealerGraphView<Energy2bT> const& g_ig,
     int n_res,
     int rank,
     int stride,
-    int32_t const* __restrict__ cur_ptr,
+    CurT const* __restrict__ cur_ptr,
     Meta const meta) {
   int32_t const chunk_size =
       ChunkSize == 0 ? g_ig.chunk_size : static_cast<int32_t>(ChunkSize);
   Sum totalE = 0;
 
   for (int i = rank; i < n_res; i += stride) {
-    int const irot_local = cur_ptr[i];
+    int const irot_local = static_cast<int>(cur_ptr[i]);
     int const irot_global = irot_local + meta.oneb_at(i);
     totalE += static_cast<Sum>(__ldg(g_ig.energy1b + irot_global));
   }
 
   for (int i = rank; i < n_res; i += stride) {
-    int const irot_local = cur_ptr[i];
+    int const irot_local = static_cast<int>(cur_ptr[i]);
     auto const a =
         ig_chunk_fast<ChunkSize>(irot_local, meta.nrot_at(i), chunk_size);
-    int32_t const edge_begin = meta.row_begin(i);
-    int32_t const edge_end = meta.row_end(i);
-    for (int32_t edge = edge_begin; edge < edge_end; ++edge) {
+    int64_t const edge_begin = meta.row_begin(i);
+    int64_t const edge_end = meta.row_end(i);
+    for (int64_t edge = edge_begin; edge < edge_end; ++edge) {
       int const j = __ldg(g_ig.neighbor_blocks + edge);
       if (j <= i) continue;
-      auto const b =
-          ig_chunk_fast<ChunkSize>(cur_ptr[j], meta.nrot_at(j), chunk_size);
+      auto const b = ig_chunk_fast<ChunkSize>(
+          static_cast<int>(cur_ptr[j]), meta.nrot_at(j), chunk_size);
       int64_t const pair_idx = __ldg(g_ig.neighbor_chunk_offset_offsets + edge)
                                + static_cast<int64_t>(a.index) * b.count
                                + b.index;
       int64_t const offset = __ldg(g_ig.chunk_offsets + pair_idx);
       if (offset >= 0) {
-        totalE += static_cast<Sum>(load_energy2b(
-            g_ig.energy2b, offset + a.offset * b.size + b.offset));
+        totalE +=
+            static_cast<Sum>(load_energy2b(g_ig.energy2b, offset + a.entry(b)));
       }
     }
   }
@@ -541,12 +546,13 @@ template <
     int TileSize,
     typename Sum,
     typename Energy2bT,
+    typename CurT,
     typename Meta>
 __device__ __forceinline__ Sum total_energy_parallel(
     AnnealerGraphView<Energy2bT> const& g_ig,
     int n_res,
     cooperative_groups::thread_block_tile<TileSize> g,
-    int32_t const* __restrict__ cur_ptr,
+    CurT const* __restrict__ cur_ptr,
     Meta const meta) {
   if constexpr (TileSize == 16) {
     int const lane = g.thread_rank();
@@ -568,6 +574,7 @@ template <
     typename Sum,
     int K,
     typename Energy2bT,
+    typename CurT,
     typename Meta>
 __device__ __forceinline__ Sum total_energy_cta(
     AnnealerGraphView<Energy2bT> const& g_ig,
@@ -575,7 +582,7 @@ __device__ __forceinline__ Sum total_energy_cta(
     cooperative_groups::thread_block_tile<TileSize> g,
     int tile_idx,
     Sum* s_reduce,
-    int32_t const* __restrict__ cur_ptr,
+    CurT const* __restrict__ cur_ptr,
     Meta const meta) {
   Sum wsum;
   if constexpr (TileSize == 16) {
@@ -599,185 +606,16 @@ __device__ __forceinline__ Sum total_energy_cta(
   return total;
 }
 
-// Single-sided (TwoSided=false) or two-sided (TwoSided=true) two-body energy
-// evaluation for a proposed rotamer.
-template <int ChunkSize, int TileSize, bool TwoSided, typename Energy2bT>
-__device__ __forceinline__ float evaluate_move_e2b_impl(
+// Exact per-edge two-sided delta evaluation in FP64:
+//   delta_e = (double(e1b_new) - double(e1b_prev))
+//             + sum_k (double(e2b(new, k)) - double(e2b(prev, k)))
+// Widening before per-edge subtraction and reducing in double prevents both
+// FP32 cancellation and intermediate +/-inf overflow on extreme pair terms.
+template <int ChunkSize, int TileSize, typename Energy2bT, typename CurT>
+__device__ __forceinline__ double evaluate_proposed_move(
     AnnealerGraphView<Energy2bT> const& g_ig,
     cooperative_groups::thread_block_tile<TileSize> g,
-    int32_t const* __restrict__ cur_ptr,
-    int32_t row_begin,
-    int32_t row_end,
-    IgChunk proposed,
-    IgChunk previous,
-    int32_t chunk_size,
-    float delta_e_lane0) {
-  int const tid_lane = g.thread_rank();
-  float acc = (TwoSided && tid_lane == 0) ? delta_e_lane0 : 0.0f;
-
-  if constexpr (!TwoSided && TileSize == 32) {
-    for (int32_t edge = row_begin + tid_lane; edge < row_end; edge += 64) {
-      int32_t const edge1 = edge + 32;
-      bool const has1 = (edge1 < row_end);
-
-      int2 const e0 = __ldg(g_ig.edge_pack + edge);
-      int2 const e1 = has1 ? __ldg(g_ig.edge_pack + edge1) : make_int2(0, 0);
-
-      auto const nb0 = ig_chunk_pos<ChunkSize>(cur_ptr[e0.x], chunk_size);
-      int32_t const p_next0 =
-          e0.y + nb0.index * proposed.count + proposed.index;
-      int64_t const off_next0 = __ldg(g_ig.chunk_offsets + p_next0);
-
-      IgChunkPos nb1{0, 0};
-      int64_t off_next1 = -1;
-      if (has1) {
-        nb1 = ig_chunk_pos<ChunkSize>(cur_ptr[e1.x], chunk_size);
-        int32_t const p_next1 =
-            e1.y + nb1.index * proposed.count + proposed.index;
-        off_next1 = __ldg(g_ig.chunk_offsets + p_next1);
-      }
-
-      if (off_next0 >= 0) {
-        acc += load_energy2b(
-            g_ig.energy2b,
-            off_next0 + nb0.offset * proposed.size + proposed.offset);
-      }
-      if (has1 && off_next1 >= 0) {
-        acc += load_energy2b(
-            g_ig.energy2b,
-            off_next1 + nb1.offset * proposed.size + proposed.offset);
-      }
-    }
-  } else {
-    bool const same_chunk = TwoSided && (proposed.index == previous.index);
-    for (int32_t edge = row_begin + tid_lane; edge < row_end;
-         edge += TileSize) {
-      int2 const e = __ldg(g_ig.edge_pack + edge);
-      auto const nb = ig_chunk_pos<ChunkSize>(cur_ptr[e.x], chunk_size);
-      int32_t const p_next = e.y + nb.index * proposed.count + proposed.index;
-      int64_t const off_next = __ldg(g_ig.chunk_offsets + p_next);
-      float const e_next =
-          (off_next < 0)
-              ? 0.0f
-              : load_energy2b(
-                    g_ig.energy2b,
-                    off_next + nb.offset * proposed.size + proposed.offset);
-      if constexpr (TwoSided) {
-        int32_t const p_prev = e.y + nb.index * previous.count + previous.index;
-        int64_t const off_prev =
-            same_chunk ? off_next : __ldg(g_ig.chunk_offsets + p_prev);
-        float const e_prev =
-            (off_prev < 0)
-                ? 0.0f
-                : load_energy2b(
-                      g_ig.energy2b,
-                      off_prev + nb.offset * previous.size + previous.offset);
-        acc += e_next - e_prev;
-      } else {
-        acc += e_next;
-      }
-    }
-  }
-
-  return tile_sum<TileSize>(g, acc);
-}
-
-// Recompute exact two-body energy for residue r into cur_res_e2b[r] and return
-// its pose contribution (energy1b + 0.5 * e2b) on lane 0.
-template <int ChunkSize, int TileSize, typename Energy2bT, typename Meta>
-__device__ __forceinline__ double recompute_one_res_e2b(
-    AnnealerGraphView<Energy2bT> const& g_ig,
-    int r,
-    cooperative_groups::thread_block_tile<TileSize> g,
-    int32_t const* __restrict__ cur_ptr,
-    Meta const meta,
-    double* __restrict__ cur_res_e2b,
-    int32_t chunk_size) {
-  int const lane = g.thread_rank();
-  int const cur_r = cur_ptr[r];
-  auto const a = ig_chunk_fast<ChunkSize>(cur_r, meta.nrot_at(r), chunk_size);
-  int32_t const rb = meta.row_begin(r);
-  int32_t const re = meta.row_end(r);
-  double partial = 0.0;
-  for (int32_t edge = rb + lane; edge < re; edge += TileSize) {
-    int2 const e = __ldg(g_ig.edge_pack + edge);
-    auto const nb = ig_chunk_pos<ChunkSize>(cur_ptr[e.x], chunk_size);
-    int32_t const p = e.y + nb.index * a.count + a.index;
-    int64_t const off = __ldg(g_ig.chunk_offsets + p);
-    if (off >= 0) {
-      partial += static_cast<double>(
-          load_energy2b(g_ig.energy2b, off + nb.offset * a.size + a.offset));
-    }
-  }
-  double const e2b_r = tile_sum<TileSize>(g, partial);
-  if (lane == 0) {
-    cur_res_e2b[r] = e2b_r;
-    double const e1b_r =
-        static_cast<double>(__ldg(g_ig.energy1b + meta.oneb_at(r) + cur_r));
-    return e1b_r + 0.5 * e2b_r;
-  }
-  return 0.0;
-}
-
-// Recompute exact per-residue two-body energies into cur_res_e2b (in double to
-// prevent cancellation drift across large clash-resolving moves) and return the
-// full pose energy (energy1b + 0.5 * sum(cur_res_e2b)).
-template <int ChunkSize, int TileSize, int K, typename Energy2bT, typename Meta>
-__device__ float recompute_res_e2b_cta(
-    AnnealerGraphView<Energy2bT> const& g_ig,
-    int n_res,
-    cooperative_groups::thread_block_tile<TileSize> g,
-    int tile_idx,
-    float* s_reduce,
-    int32_t const* __restrict__ cur_ptr,
-    Meta const meta,
-    double* __restrict__ cur_res_e2b) {
-  int32_t const chunk_size =
-      ChunkSize == 0 ? g_ig.chunk_size : static_cast<int32_t>(ChunkSize);
-  double tile_total = 0.0;
-  for (int r = tile_idx; r < n_res; r += K) {
-    tile_total += recompute_one_res_e2b<ChunkSize, TileSize>(
-        g_ig, r, g, cur_ptr, meta, cur_res_e2b, chunk_size);
-  }
-  if (g.thread_rank() == 0) s_reduce[tile_idx] = static_cast<float>(tile_total);
-  __syncthreads();
-  float total = 0.0f;
-#pragma unroll
-  for (int w = 0; w < K; ++w) total += s_reduce[w];
-  __syncthreads();
-  return total;
-}
-
-template <int ChunkSize, int TileSize, typename Energy2bT, typename Meta>
-__device__ float recompute_res_e2b_warp(
-    AnnealerGraphView<Energy2bT> const& g_ig,
-    int n_res,
-    cooperative_groups::thread_block_tile<TileSize> g,
-    int32_t const* __restrict__ cur_ptr,
-    Meta const meta,
-    double* __restrict__ cur_res_e2b) {
-  int32_t const chunk_size =
-      ChunkSize == 0 ? g_ig.chunk_size : static_cast<int32_t>(ChunkSize);
-  double total = 0.0;
-  for (int r = 0; r < n_res; ++r) {
-    total += recompute_one_res_e2b<ChunkSize, TileSize>(
-        g_ig, r, g, cur_ptr, meta, cur_res_e2b, chunk_size);
-  }
-  g.sync();
-  return static_cast<float>(g.shfl(total, 0));
-}
-
-template <
-    int ChunkSize,
-    int TileSize,
-    bool BroadcastDelta,
-    bool UseResE,
-    typename Energy2bT>
-__device__ __forceinline__ float evaluate_proposed_move(
-    AnnealerGraphView<Energy2bT> const& g_ig,
-    cooperative_groups::thread_block_tile<TileSize> g,
-    int32_t const* __restrict__ cur_ptr,
-    int res,
+    CurT const* __restrict__ cur_ptr,
     int local_prev_rot,
     int local_new_rot,
     int n_choices,
@@ -785,137 +623,78 @@ __device__ __forceinline__ float evaluate_proposed_move(
     int32_t row_begin,
     int32_t row_end,
     float e1b_new,
-    int32_t chunk_size,
-    double const* __restrict__ cur_res_e2b,
-    float& e2b_new_out) {
-  int const lane = g.thread_rank();
+    int32_t chunk_size) {
+  int const tid_lane = g.thread_rank();
   auto const proposed =
       ig_chunk_fast<ChunkSize>(local_new_rot, n_choices, chunk_size);
-  float const e1b_delta =
-      (lane == 0) ? (e1b_new - __ldg(g_ig.energy1b + first + local_prev_rot))
-                  : 0.0f;
-  if constexpr (UseResE) {
-    e2b_new_out = evaluate_move_e2b_impl<ChunkSize, TileSize, false>(
-        g_ig,
-        g,
-        cur_ptr,
-        row_begin,
-        row_end,
-        proposed,
-        IgChunk{0, 0, 0, 0},
-        chunk_size,
-        0.0f);
-    if constexpr (BroadcastDelta) {
-      return g.shfl(
-          e1b_delta + (e2b_new_out - static_cast<float>(cur_res_e2b[res])), 0);
-    } else {
-      return (lane == 0)
-                 ? (e1b_delta
-                    + (e2b_new_out - static_cast<float>(cur_res_e2b[res])))
-                 : 0.0f;
-    }
-  } else {
-    e2b_new_out = 0.0f;
-    auto const previous =
-        ig_chunk_fast<ChunkSize>(local_prev_rot, n_choices, chunk_size);
-    return evaluate_move_e2b_impl<ChunkSize, TileSize, true>(
-        g_ig,
-        g,
-        cur_ptr,
-        row_begin,
-        row_end,
-        proposed,
-        previous,
-        chunk_size,
-        e1b_delta);
-  }
-}
-
-template <int ChunkSize, int Stride, typename Energy2bT, typename Meta>
-__device__ __forceinline__ void update_neighbors_e2b(
-    AnnealerGraphView<Energy2bT> const& g_ig,
-    int res,
-    int prev_rot,
-    int new_rot,
-    int rank,
-    int32_t chunk_size,
-    int32_t const* __restrict__ cur_ptr,
-    Meta const meta,
-    double* __restrict__ cur_res_e2b) {
-  int32_t const rb = meta.row_begin(res);
-  int32_t const re = meta.row_end(res);
-  int const n_choices = meta.nrot_at(res);
-  auto const proposed =
-      ig_chunk_fast<ChunkSize>(new_rot, n_choices, chunk_size);
   auto const previous =
-      ig_chunk_fast<ChunkSize>(prev_rot, n_choices, chunk_size);
-  bool const same_chunk = (proposed.index == previous.index);
-  for (int32_t edge = rb + rank; edge < re; edge += Stride) {
-    int2 const e = __ldg(g_ig.edge_pack + edge);
-    auto const nb = ig_chunk_pos<ChunkSize>(cur_ptr[e.x], chunk_size);
-    int32_t const p_next = e.y + nb.index * proposed.count + proposed.index;
-    int32_t const p_prev = e.y + nb.index * previous.count + previous.index;
-    int64_t const off_next = __ldg(g_ig.chunk_offsets + p_next);
-    int64_t const off_prev =
-        same_chunk ? off_next : __ldg(g_ig.chunk_offsets + p_prev);
-    float const e_next =
-        (off_next < 0)
-            ? 0.0f
-            : load_energy2b(
-                  g_ig.energy2b,
-                  off_next + nb.offset * proposed.size + proposed.offset);
-    float const e_prev =
-        (off_prev < 0)
-            ? 0.0f
-            : load_energy2b(
-                  g_ig.energy2b,
-                  off_prev + nb.offset * previous.size + previous.offset);
-    cur_res_e2b[e.x] += static_cast<double>(e_next - e_prev);
-  }
-}
+      ig_chunk_fast<ChunkSize>(local_prev_rot, n_choices, chunk_size);
+  double acc = (tid_lane == 0) ? (static_cast<double>(e1b_new)
+                                  - static_cast<double>(__ldg(
+                                      g_ig.energy1b + first + local_prev_rot)))
+                               : 0.0;
 
-template <
-    int ChunkSize,
-    int Stride,
-    bool UseResE,
-    typename Energy2bT,
-    typename Meta,
-    typename SyncFn>
-__device__ __forceinline__ void commit_accepted_move(
-    AnnealerGraphView<Energy2bT> const& g_ig,
-    int res,
-    int prev_rot,
-    int new_rot,
-    float e2b_new,
-    int rank,
-    int32_t chunk_size,
-    int32_t* __restrict__ cur_ptr,
-    Meta const meta,
-    double* __restrict__ cur_res_e2b,
-    SyncFn sync_fn) {
-  if constexpr (UseResE) {
-    update_neighbors_e2b<ChunkSize, Stride>(
-        g_ig,
-        res,
-        prev_rot,
-        new_rot,
-        rank,
-        chunk_size,
-        cur_ptr,
-        meta,
-        cur_res_e2b);
-    sync_fn();
-    if (rank == 0) {
-      cur_ptr[res] = new_rot;
-      cur_res_e2b[res] = static_cast<double>(e2b_new);
+  // Fetch both reverse chunk offsets before following either dependent load.
+  // Within one chunk the old and new rotamers share the same sparse offset.
+  struct PairOffsets {
+    int64_t next, prev;
+    int neighbor_offset;
+  };
+  auto sum_edges = [&](auto same_chunk_tag) {
+    constexpr bool same_chunk = decltype(same_chunk_tag)::value;
+    auto offsets = [&](int64_t edge) {
+      int2 const e = __ldg(g_ig.edge_pack + edge);
+      auto const nb = ig_chunk_pos<ChunkSize>(cur_ptr[e.x], chunk_size);
+      int64_t const base = e.y + int64_t(nb.index) * proposed.count;
+      int64_t const next = __ldg(g_ig.chunk_offsets + base + proposed.index);
+      int64_t const prev =
+          same_chunk ? next : __ldg(g_ig.chunk_offsets + base + previous.index);
+      return PairOffsets{next, prev, nb.offset};
+    };
+    auto add_delta = [&](PairOffsets off) {
+      if constexpr (same_chunk) {
+        if (off.next < 0) return;
+        int64_t const base =
+            off.next + int64_t(off.neighbor_offset) * proposed.size;
+        acc += double(load_energy2b(g_ig.energy2b, base + proposed.offset))
+               - double(load_energy2b(g_ig.energy2b, base + previous.offset));
+      } else {
+        auto read = [&](int64_t offset, IgChunk rot) -> double {
+          return offset < 0
+                     ? 0.0
+                     : double(load_energy2b(
+                           g_ig.energy2b,
+                           offset + int64_t(off.neighbor_offset) * rot.size
+                               + rot.offset));
+        };
+        acc += read(off.next, proposed) - read(off.prev, previous);
+      }
+    };
+    int64_t edge = int64_t(row_begin) + tid_lane;
+    if (row_end - row_begin <= TileSize) {
+      if (edge < row_end) add_delta(offsets(edge));
+    } else {
+      for (; edge < row_end; edge += 2 * TileSize) {
+        auto const first = offsets(edge);
+        if (edge + TileSize < row_end) {
+          auto const second = offsets(edge + TileSize);
+          add_delta(first);
+          add_delta(second);
+        } else {
+          add_delta(first);
+        }
+      }
     }
+  };
+  if (proposed.index == previous.index) {
+    sum_edges(std::true_type{});
   } else {
-    if (rank == 0) cur_ptr[res] = new_rot;
+    sum_edges(std::false_type{});
   }
-  sync_fn();
+  return tile_sum<TileSize>(g, acc);
 }
 
-template <bool High, bool Low, int Stride>
+template <bool High, bool Low, int Stride, typename CurT>
 __device__ __forceinline__ void init_trajectory_rotamers(
     int pose,
     int traj,
@@ -930,7 +709,7 @@ __device__ __forceinline__ void init_trajectory_rotamers(
     int32_t const* __restrict__ high_survivors,
     int32_t const* __restrict__ low_survivors,
     int32_t const* __restrict__ prev_sorted_traj,
-    int32_t* __restrict__ cur_ptr,
+    CurT* __restrict__ cur_ptr,
     int32_t* __restrict__ best_ptr) {
   using S = FunnelSchedule;
   if constexpr (High) {
@@ -975,28 +754,26 @@ __device__ __forceinline__ void init_trajectory_rotamers(
   }
 }
 
-template <bool Low, bool Full, bool UseCache, int Stride>
+template <bool Low, bool Full, bool UseCache, int Stride, typename CurT>
 __device__ __forceinline__ void writeback_survivors(
     int n_res,
     int rank,
-    int32_t const* __restrict__ cur_ptr,
+    CurT const* __restrict__ cur_ptr,
     int32_t* __restrict__ global_low,
     int32_t* __restrict__ global_scratch) {
   if constexpr ((Low || Full) && UseCache) {
     int32_t* dst = Low ? global_low : global_scratch;
     for (int k = rank; k < n_res; k += Stride) {
-      dst[k] = cur_ptr[k];
+      dst[k] = static_cast<int32_t>(cur_ptr[k]);
     }
   }
 }
 
 struct alignas(16) SpecStep {
-  float delta_e;
-  float e2b_new;
+  double delta_e;
   int32_t res;
   int32_t rot;
   int32_t accept;
-  int32_t pad;
 };
 
 struct MoveProposal {
@@ -1062,22 +839,21 @@ template <
     int ChunkSize,
     int TileSize,
     bool Metropolis,
-    bool UseResE,
-    typename Energy2bT>
+    typename Energy2bT,
+    typename CurT>
 __device__ __forceinline__ void eval_spec_step(
     AnnealerGraphView<Energy2bT> const& g_ig,
     cooperative_groups::thread_block_tile<TileSize> g,
-    int32_t const* __restrict__ cur_ptr,
+    CurT const* __restrict__ cur_ptr,
     MoveProposal p,
     int32_t chunk_size,
-    double const* __restrict__ cur_res_e2b,
-    float inv_temp,
+    double inv_temp,
     SpecStep& out,
     int src_lane = 0) {
   int const lane = g.thread_rank();
   p.res = g.shfl(p.res, src_lane);
   p.local_new_rot = g.shfl(p.local_new_rot, src_lane);
-  int const local_prev_rot = cur_ptr[p.res];
+  int const local_prev_rot = static_cast<int>(cur_ptr[p.res]);
   if (p.local_new_rot == local_prev_rot) {
     if (lane == 0) out.accept = 0;
     return;
@@ -1089,29 +865,24 @@ __device__ __forceinline__ void eval_spec_step(
   p.e1b_new = g.shfl(p.e1b_new, src_lane);
   if constexpr (Metropolis) p.accept_rand = g.shfl(p.accept_rand, src_lane);
 
-  float e2b_new = 0.0f;
-  float const total_delta_e =
-      evaluate_proposed_move<ChunkSize, TileSize, false, UseResE>(
-          g_ig,
-          g,
-          cur_ptr,
-          p.res,
-          local_prev_rot,
-          p.local_new_rot,
-          p.n_choices,
-          p.first,
-          p.row_begin,
-          p.row_end,
-          p.e1b_new,
-          chunk_size,
-          cur_res_e2b,
-          e2b_new);
+  double const total_delta_e = evaluate_proposed_move<ChunkSize, TileSize>(
+      g_ig,
+      g,
+      cur_ptr,
+      local_prev_rot,
+      p.local_new_rot,
+      p.n_choices,
+      p.first,
+      p.row_begin,
+      p.row_end,
+      p.e1b_new,
+      chunk_size);
   if (lane == 0) {
-    bool const acc = Metropolis
-                         ? (total_delta_e < 0.0f
-                            || p.accept_rand < __expf(total_delta_e * inv_temp))
-                         : (total_delta_e < 0.0f);
-    out = {total_delta_e, e2b_new, p.res, p.local_new_rot, acc ? 1 : 0, 0};
+    bool const acc = Metropolis ? (total_delta_e <= 0.0
+                                   || static_cast<double>(p.accept_rand)
+                                          < exp(total_delta_e * inv_temp))
+                                : (total_delta_e < 0.0);
+    out = {total_delta_e, p.res, p.local_new_rot, acc ? 1 : 0};
   }
 }
 
@@ -1128,204 +899,10 @@ __device__ __forceinline__ uint32_t spec_accept_mask(SpecStep const* steps) {
 template <
     int ChunkSize,
     int TileSize,
-    int SpecK,
-    bool RoundUseResE,
-    typename Energy2bT,
-    typename Meta>
-__device__ __forceinline__ void run_cooling_round(
-    AnnealerGraphView<Energy2bT> const& g_ig,
-    int n_res,
-    int n_rotamers,
-    int pose_rotamer_offset,
-    PhiloxStream const& rng,
-    uint64_t round_base,
-    int steps,
-    float inv_temp,
-    int32_t chunk_size,
-    cooperative_groups::thread_block_tile<TileSize> g,
-    int tile_idx,
-    SpecStep (*s_step)[SpecK > 0 ? SpecK : 1],
-    float* s_reduce,
-    int32_t* __restrict__ cur_ptr,
-    int32_t* __restrict__ best_ptr,
-    Meta const meta,
-    double* __restrict__ cur_res_e2b,
-    float& energy,
-    float& best_energy,
-    int& n_steps,
-    int& parity) {
-  constexpr bool is_spec = (SpecK > 0);
-  constexpr int tile_mask = TileSize - 1;
-  int const tid_lane = g.thread_rank();
-
-  auto recompute_round_energy = [&]() {
-    if constexpr (is_spec) {
-      if constexpr (RoundUseResE) {
-        return recompute_res_e2b_cta<ChunkSize, TileSize, SpecK>(
-            g_ig, n_res, g, tile_idx, s_reduce, cur_ptr, meta, cur_res_e2b);
-      } else {
-        return total_energy_cta<ChunkSize, TileSize, float, SpecK>(
-            g_ig, n_res, g, tile_idx, s_reduce, cur_ptr, meta);
-      }
-    } else {
-      if constexpr (RoundUseResE) {
-        return recompute_res_e2b_warp<ChunkSize, TileSize>(
-            g_ig, n_res, g, cur_ptr, meta, cur_res_e2b);
-      } else {
-        return total_energy_parallel<ChunkSize, TileSize, float>(
-            g_ig, n_res, g, cur_ptr, meta);
-      }
-    }
-  };
-
-  if constexpr (is_spec) {
-    // Each lane prepares one state-independent proposal. Rejected lookahead
-    // is retried against the new assignment, reusing only its RNG and static
-    // graph metadata (never a previous rotamer or an acceptance decision).
-    int batch_base = -1;
-    MoveProposal batch{};
-    int j = 0;
-    while (j < steps) {
-      int const step_idx = j + tile_idx;
-      if (step_idx < steps) {
-        int const base = step_idx & ~tile_mask;
-        if (batch_base != base) {
-          batch_base = base;
-          batch = sample_cooling_proposal(
-              g_ig,
-              meta,
-              rng,
-              round_base + static_cast<uint64_t>(base + tid_lane),
-              n_rotamers,
-              pose_rotamer_offset);
-        }
-        eval_spec_step<ChunkSize, TileSize, true, RoundUseResE>(
-            g_ig,
-            g,
-            cur_ptr,
-            batch,
-            chunk_size,
-            cur_res_e2b,
-            inv_temp,
-            s_step[parity][tile_idx],
-            step_idx & tile_mask);
-      } else if (tid_lane == 0) {
-        s_step[parity][tile_idx].accept = 0;
-      }
-
-      __syncthreads();
-
-      uint32_t const accept_mask = spec_accept_mask<SpecK>(s_step[parity]);
-      int advance = 0;
-      if (accept_mask != 0u) {
-        int const m = __ffs(accept_mask) - 1;
-        SpecStep const win = s_step[parity][m];
-        commit_accepted_move<ChunkSize, SpecK * TileSize, RoundUseResE>(
-            g_ig,
-            win.res,
-            cur_ptr[win.res],
-            win.rot,
-            win.e2b_new,
-            threadIdx.x,
-            chunk_size,
-            cur_ptr,
-            meta,
-            cur_res_e2b,
-            []() { __syncthreads(); });
-        energy += win.delta_e;
-        if (energy < best_energy) {
-          best_energy = energy;
-          for (int k = threadIdx.x; k < n_res; k += SpecK * TileSize) {
-            best_ptr[k] = cur_ptr[k];
-          }
-        }
-        advance = m + 1;
-      } else {
-        int const rem = steps - j;
-        advance = rem < SpecK ? rem : SpecK;
-      }
-
-      j += advance;
-      n_steps += advance;
-      parity ^= 1;
-      if (n_steps >= 10000) {
-        n_steps = 0;
-        energy = recompute_round_energy();
-      }
-    }
-  } else {
-    MoveProposal batch{};
-    for (int j = 0; j < steps; ++j) {
-      int const lane = j & tile_mask;
-      if (!lane) {
-        batch = sample_cooling_proposal(
-            g_ig,
-            meta,
-            rng,
-            round_base + static_cast<uint64_t>(j + tid_lane),
-            n_rotamers,
-            pose_rotamer_offset);
-      }
-      int const res = g.shfl(batch.res, lane);
-      int const local_new_rot = g.shfl(batch.local_new_rot, lane);
-      int const local_prev_rot = cur_ptr[res];
-      if (local_new_rot == local_prev_rot) continue;
-
-      float e2b_new = 0.0f;
-      float const total_delta_e =
-          evaluate_proposed_move<ChunkSize, TileSize, true, RoundUseResE>(
-              g_ig,
-              g,
-              cur_ptr,
-              res,
-              local_prev_rot,
-              local_new_rot,
-              g.shfl(batch.n_choices, lane),
-              g.shfl(batch.first, lane),
-              g.shfl(batch.row_begin, lane),
-              g.shfl(batch.row_end, lane),
-              g.shfl(batch.e1b_new, lane),
-              chunk_size,
-              cur_res_e2b,
-              e2b_new);
-
-      float const accept_rand = g.shfl(batch.accept_rand, lane);
-      if (total_delta_e < 0.0f
-          || accept_rand < __expf(total_delta_e * inv_temp)) {
-        commit_accepted_move<ChunkSize, TileSize, RoundUseResE>(
-            g_ig,
-            res,
-            local_prev_rot,
-            local_new_rot,
-            e2b_new,
-            tid_lane,
-            chunk_size,
-            cur_ptr,
-            meta,
-            cur_res_e2b,
-            [&]() { g.sync(); });
-        energy += total_delta_e;
-        if (energy < best_energy) {
-          best_energy = energy;
-          for (int k = tid_lane; k < n_res; k += TileSize)
-            best_ptr[k] = cur_ptr[k];
-        }
-      }
-      if (++n_steps >= 10000) {
-        n_steps = 0;
-        energy = recompute_round_energy();
-      }
-    }
-  }
-}
-
-template <
-    int ChunkSize,
-    int TileSize,
     bool High,
     int SpecK,
-    bool UseResE,
     typename Energy2bT,
+    typename CurT,
     typename Meta>
 __device__ void run_cooling_phase(
     AnnealerGraphView<Energy2bT> const& g_ig,
@@ -1337,11 +914,10 @@ __device__ void run_cooling_phase(
     cooperative_groups::thread_block_tile<TileSize> g,
     int tile_idx,
     SpecStep (*s_step)[SpecK > 0 ? SpecK : 1],
-    float* s_reduce,
-    int32_t* __restrict__ cur_ptr,
+    double* s_reduce,
+    CurT* __restrict__ cur_ptr,
     int32_t* __restrict__ best_ptr,
-    Meta const meta,
-    double* __restrict__ cur_res_e2b) {
+    Meta const meta) {
   using S = FunnelSchedule;
   constexpr bool is_spec = (SpecK > 0);
   constexpr int rounds = High ? S::outer_hitemp : S::outer_lotemp;
@@ -1349,144 +925,150 @@ __device__ void run_cooling_phase(
   float temperature = High ? S::high_temp_initial : S::high_temp_later;
   int32_t const chunk_size =
       ChunkSize == 0 ? g_ig.chunk_size : static_cast<int32_t>(ChunkSize);
-
-  auto recompute_res = [&]() {
+  int const tid_lane = g.thread_rank();
+  auto recompute_energy = [&]() {
     if constexpr (is_spec) {
-      return recompute_res_e2b_cta<ChunkSize, TileSize, SpecK>(
-          g_ig, n_res, g, tile_idx, s_reduce, cur_ptr, meta, cur_res_e2b);
-    } else {
-      return recompute_res_e2b_warp<ChunkSize, TileSize>(
-          g_ig, n_res, g, cur_ptr, meta, cur_res_e2b);
-    }
-  };
-  auto recompute_total = [&]() {
-    if constexpr (is_spec) {
-      return total_energy_cta<ChunkSize, TileSize, float, SpecK>(
+      return total_energy_cta<ChunkSize, TileSize, double, SpecK>(
           g_ig, n_res, g, tile_idx, s_reduce, cur_ptr, meta);
     } else {
-      return total_energy_parallel<ChunkSize, TileSize, float>(
+      return total_energy_parallel<ChunkSize, TileSize, double>(
           g_ig, n_res, g, cur_ptr, meta);
     }
   };
 
-  int const res_e_start_round = High ? ((n_rotamers > 64 * n_res) ? 0 : 4) : 0;
-  float best_energy = 0.0f;
-  if constexpr (!UseResE) {
-    best_energy = recompute_total();
-  } else if constexpr (!High) {
-    best_energy = recompute_res();
-  } else {
-    best_energy =
-        (res_e_start_round == 0) ? recompute_res() : recompute_total();
-  }
-  float energy = best_energy;
+  double best_energy = recompute_energy();
+  double energy = best_energy;
   int n_steps = 0;
   int const steps =
       int(n_rotamers * (High ? S::inner_mult_hitemp : S::inner_mult_lotemp));
   int parity = 0;
 
   for (int i = 0; i < rounds; ++i) {
-    float const inv_temp = -1.0f / temperature;
+    double const inv_temp = -1.0 / static_cast<double>(temperature);
     uint64_t const round_base =
         rng_base + static_cast<uint64_t>(i) * static_cast<uint64_t>(steps);
 
-    if constexpr (!UseResE) {
-      run_cooling_round<ChunkSize, TileSize, SpecK, false>(
-          g_ig,
-          n_res,
-          n_rotamers,
-          pose_rotamer_offset,
-          rng,
-          round_base,
-          steps,
-          inv_temp,
-          chunk_size,
-          g,
-          tile_idx,
-          s_step,
-          s_reduce,
-          cur_ptr,
-          best_ptr,
-          meta,
-          cur_res_e2b,
-          energy,
-          best_energy,
-          n_steps,
-          parity);
-    } else if constexpr (!High) {
-      run_cooling_round<ChunkSize, TileSize, SpecK, true>(
-          g_ig,
-          n_res,
-          n_rotamers,
-          pose_rotamer_offset,
-          rng,
-          round_base,
-          steps,
-          inv_temp,
-          chunk_size,
-          g,
-          tile_idx,
-          s_step,
-          s_reduce,
-          cur_ptr,
-          best_ptr,
-          meta,
-          cur_res_e2b,
-          energy,
-          best_energy,
-          n_steps,
-          parity);
-    } else {
-      if (res_e_start_round > 0 && i == res_e_start_round) {
-        energy = recompute_res();
-        n_steps = 0;
+    if constexpr (is_spec) {
+      // Each lane prepares one state-independent proposal. Rejected lookahead
+      // is retried against the new assignment, reusing only its RNG and static
+      // graph metadata (never a previous rotamer or an acceptance decision).
+      int batch_base = -1;
+      MoveProposal batch{};
+      int j = 0;
+      while (j < steps) {
+        int const step_idx = j + tile_idx;
+        if (step_idx < steps) {
+          int const base = step_idx & ~(TileSize - 1);
+          if (batch_base != base) {
+            batch_base = base;
+            batch = sample_cooling_proposal(
+                g_ig,
+                meta,
+                rng,
+                round_base + static_cast<uint64_t>(base + tid_lane),
+                n_rotamers,
+                pose_rotamer_offset);
+          }
+          eval_spec_step<ChunkSize, TileSize, true>(
+              g_ig,
+              g,
+              cur_ptr,
+              batch,
+              chunk_size,
+              inv_temp,
+              s_step[parity][tile_idx],
+              step_idx & (TileSize - 1));
+        } else if (tid_lane == 0) {
+          s_step[parity][tile_idx].accept = 0;
+        }
+
+        __syncthreads();
+
+        uint32_t const accept_mask = spec_accept_mask<SpecK>(s_step[parity]);
+        int advance = 0;
+        if (accept_mask != 0u) {
+          int const m = __ffs(accept_mask) - 1;
+          SpecStep const win = s_step[parity][m];
+          if (threadIdx.x == 0) cur_ptr[win.res] = static_cast<CurT>(win.rot);
+          __syncthreads();
+          energy += win.delta_e;
+          if (energy < best_energy) {
+            best_energy = energy;
+            for (int k = threadIdx.x; k < n_res; k += SpecK * TileSize) {
+              best_ptr[k] = static_cast<int32_t>(cur_ptr[k]);
+            }
+          }
+          advance = m + 1;
+        } else {
+          int const rem = steps - j;
+          advance = rem < SpecK ? rem : SpecK;
+        }
+
+        j += advance;
+        n_steps += advance;
+        parity ^= 1;
+        if (n_steps >= 10000) {
+          n_steps = 0;
+          energy = recompute_energy();
+        }
       }
-      if (i >= res_e_start_round) {
-        run_cooling_round<ChunkSize, TileSize, SpecK, true>(
-            g_ig,
-            n_res,
-            n_rotamers,
-            pose_rotamer_offset,
-            rng,
-            round_base,
-            steps,
-            inv_temp,
-            chunk_size,
-            g,
-            tile_idx,
-            s_step,
-            s_reduce,
-            cur_ptr,
-            best_ptr,
-            meta,
-            cur_res_e2b,
-            energy,
-            best_energy,
-            n_steps,
-            parity);
-      } else {
-        run_cooling_round<ChunkSize, TileSize, SpecK, false>(
-            g_ig,
-            n_res,
-            n_rotamers,
-            pose_rotamer_offset,
-            rng,
-            round_base,
-            steps,
-            inv_temp,
-            chunk_size,
-            g,
-            tile_idx,
-            s_step,
-            s_reduce,
-            cur_ptr,
-            best_ptr,
-            meta,
-            cur_res_e2b,
-            energy,
-            best_energy,
-            n_steps,
-            parity);
+    } else {
+      MoveProposal batch{};
+      for (int j = 0; j < steps; ++j) {
+        int const lane = j & (TileSize - 1);
+        if (!lane) {
+          batch = sample_cooling_proposal(
+              g_ig,
+              meta,
+              rng,
+              round_base + static_cast<uint64_t>(j + tid_lane),
+              n_rotamers,
+              pose_rotamer_offset);
+        }
+        int const res = g.shfl(batch.res, lane);
+        int const local_new_rot = g.shfl(batch.local_new_rot, lane);
+        int const local_prev_rot = static_cast<int>(cur_ptr[res]);
+        if (local_new_rot == local_prev_rot) continue;
+
+        double const total_delta_e =
+            evaluate_proposed_move<ChunkSize, TileSize>(
+                g_ig,
+                g,
+                cur_ptr,
+                local_prev_rot,
+                local_new_rot,
+                g.shfl(batch.n_choices, lane),
+                g.shfl(batch.first, lane),
+                g.shfl(batch.row_begin, lane),
+                g.shfl(batch.row_end, lane),
+                g.shfl(batch.e1b_new, lane),
+                chunk_size);
+
+        float const accept_rand = g.shfl(batch.accept_rand, lane);
+        int accept = 0;
+        if (tid_lane == 0) {
+          accept = (total_delta_e <= 0.0
+                    || static_cast<double>(accept_rand)
+                           < exp(total_delta_e * inv_temp))
+                       ? 1
+                       : 0;
+        }
+        if (g.shfl(accept, 0)) {
+          g.sync();
+          if (tid_lane == 0) cur_ptr[res] = static_cast<CurT>(local_new_rot);
+          g.sync();
+          energy += total_delta_e;
+          if (energy < best_energy) {
+            best_energy = energy;
+            for (int k = tid_lane; k < n_res; k += TileSize) {
+              best_ptr[k] = static_cast<int32_t>(cur_ptr[k]);
+            }
+          }
+        }
+        if (++n_steps >= 10000) {
+          n_steps = 0;
+          energy = recompute_energy();
+        }
       }
     }
 
@@ -1500,8 +1082,8 @@ template <
     int TileSize,
     bool Full,
     int SpecK,
-    bool UseResE,
     typename Energy2bT,
+    typename CurT,
     typename Meta>
 __device__ void run_quench_phase(
     AnnealerGraphView<Energy2bT> const& g_ig,
@@ -1514,27 +1096,14 @@ __device__ void run_quench_phase(
     cooperative_groups::thread_block_tile<TileSize> g,
     int tile_idx,
     SpecStep (*s_step)[SpecK > 0 ? SpecK : 1],
-    float* s_reduce,
-    int32_t* __restrict__ cur_ptr,
-    Meta const meta,
-    double* __restrict__ cur_res_e2b) {
+    CurT* __restrict__ cur_ptr,
+    Meta const meta) {
   constexpr bool is_spec = (SpecK > 0);
-  constexpr int tile_mask = TileSize - 1;
   int32_t const chunk_size =
       ChunkSize == 0 ? g_ig.chunk_size : static_cast<int32_t>(ChunkSize);
   int const tid_lane = g.thread_rank();
   int const steps = Full ? n_rotamers : lite_count;
   if (steps <= 0) return;
-
-  if constexpr (UseResE) {
-    if constexpr (is_spec) {
-      recompute_res_e2b_cta<ChunkSize, TileSize, SpecK>(
-          g_ig, n_res, g, tile_idx, s_reduce, cur_ptr, meta, cur_res_e2b);
-    } else {
-      recompute_res_e2b_warp<ChunkSize, TileSize>(
-          g_ig, n_res, g, cur_ptr, meta, cur_res_e2b);
-    }
-  }
 
   if constexpr (is_spec) {
     int batch_base = -1;
@@ -1544,29 +1113,28 @@ __device__ void run_quench_phase(
     while (j < steps) {
       int const step_idx = j + tile_idx;
       if (step_idx < steps) {
-        int const base = step_idx & ~tile_mask;
+        int const base = step_idx & ~(TileSize - 1);
         if (batch_base != base) {
           batch_base = base;
           int const k = base + tid_lane;
           batch = sample_quench_proposal<Full>(
               g_ig,
               meta,
-              (k < steps ? k : step_idx),
+              (k < steps ? k : base),
               steps,
               pose_rotamer_offset,
               lite_rotamers_pose,
               quench_keys);
         }
-        eval_spec_step<ChunkSize, TileSize, false, UseResE>(
+        eval_spec_step<ChunkSize, TileSize, false>(
             g_ig,
             g,
             cur_ptr,
             batch,
             chunk_size,
-            cur_res_e2b,
-            0.0f,
+            0.0,
             s_step[parity][tile_idx],
-            step_idx & tile_mask);
+            step_idx & (TileSize - 1));
       } else if (tid_lane == 0) {
         s_step[parity][tile_idx].accept = 0;
       }
@@ -1577,18 +1145,8 @@ __device__ void run_quench_phase(
       if (accept_mask != 0u) {
         int const m = __ffs(accept_mask) - 1;
         SpecStep const win = s_step[parity][m];
-        commit_accepted_move<ChunkSize, SpecK * TileSize, UseResE>(
-            g_ig,
-            win.res,
-            cur_ptr[win.res],
-            win.rot,
-            win.e2b_new,
-            threadIdx.x,
-            chunk_size,
-            cur_ptr,
-            meta,
-            cur_res_e2b,
-            []() { __syncthreads(); });
+        if (threadIdx.x == 0) cur_ptr[win.res] = static_cast<CurT>(win.rot);
+        __syncthreads();
         j += m + 1;
       } else {
         j += SpecK;
@@ -1598,7 +1156,7 @@ __device__ void run_quench_phase(
   } else {
     MoveProposal batch{};
     for (int j = 0; j < steps; ++j) {
-      int const lane = j & tile_mask;
+      int const lane = j & (TileSize - 1);
       if (!lane) {
         int const k = j + tid_lane;
         batch = sample_quench_proposal<Full>(
@@ -1612,40 +1170,26 @@ __device__ void run_quench_phase(
       }
       int const res = g.shfl(batch.res, lane);
       int const local_new_rot = g.shfl(batch.local_new_rot, lane);
-      int const local_prev_rot = cur_ptr[res];
+      int const local_prev_rot = static_cast<int>(cur_ptr[res]);
       if (local_new_rot == local_prev_rot) continue;
 
-      float e2b_new = 0.0f;
-      float const total_delta_e =
-          evaluate_proposed_move<ChunkSize, TileSize, true, UseResE>(
-              g_ig,
-              g,
-              cur_ptr,
-              res,
-              local_prev_rot,
-              local_new_rot,
-              g.shfl(batch.n_choices, lane),
-              g.shfl(batch.first, lane),
-              g.shfl(batch.row_begin, lane),
-              g.shfl(batch.row_end, lane),
-              g.shfl(batch.e1b_new, lane),
-              chunk_size,
-              cur_res_e2b,
-              e2b_new);
+      double const total_delta_e = evaluate_proposed_move<ChunkSize, TileSize>(
+          g_ig,
+          g,
+          cur_ptr,
+          local_prev_rot,
+          local_new_rot,
+          g.shfl(batch.n_choices, lane),
+          g.shfl(batch.first, lane),
+          g.shfl(batch.row_begin, lane),
+          g.shfl(batch.row_end, lane),
+          g.shfl(batch.e1b_new, lane),
+          chunk_size);
 
-      if (total_delta_e < 0.0f) {
-        commit_accepted_move<ChunkSize, TileSize, UseResE>(
-            g_ig,
-            res,
-            local_prev_rot,
-            local_new_rot,
-            e2b_new,
-            tid_lane,
-            chunk_size,
-            cur_ptr,
-            meta,
-            cur_res_e2b,
-            [&]() { g.sync(); });
+      if (total_delta_e < 0.0) {
+        g.sync();
+        if (tid_lane == 0) cur_ptr[res] = static_cast<CurT>(local_new_rot);
+        g.sync();
       }
     }
   }
@@ -1653,8 +1197,8 @@ __device__ void run_quench_phase(
 
 }  // namespace annealer_detail
 
-constexpr int short_cache = 256;
 constexpr int mid_cache = 512;
+constexpr int batch_long_cache = 1024;
 constexpr int long_cache = 2048;
 
 enum class AnnealPhase { high, low, full };
@@ -1704,18 +1248,16 @@ __device__ __forceinline__ void execute_anneal_trajectory(
     cooperative_groups::thread_block_tile<TileSize> g,
     int32_t const* __restrict__ nrot_ptr,
     Meta const meta,
-    int32_t* smem_cur,
-    double* smem_res_e2b,
+    uint16_t* smem_cur,
     SpecStep (*s_step)[SpecK > 0 ? SpecK : 1],
-    PhaseScore<Phase>* s_reduce,
-    float* s_reduce_f) {
+    double* s_reduce) {
   constexpr bool high = Phase == AnnealPhase::high;
   constexpr bool low = Phase == AnnealPhase::low;
   constexpr bool full = Phase == AnnealPhase::full;
-  constexpr bool use_res_e = UseCache;
   constexpr bool is_spec = (SpecK > 0);
   constexpr int stride = is_spec ? (SpecK * TileSize) : TileSize;
   using Sum = PhaseScore<Phase>;
+  using CurT = std::conditional_t<UseCache, uint16_t, int32_t>;
   auto sync = [&]() {
     if constexpr (is_spec) {
       __syncthreads();
@@ -1733,9 +1275,14 @@ __device__ __forceinline__ void execute_anneal_trajectory(
   int32_t* global_scratch =
       args.scratch + (int64_t(pose) * args.low_traj + traj) * max_n_res;
 
-  int32_t* cur_ptr = UseCache ? smem_cur : (low ? global_low : global_scratch);
+  CurT* cur_ptr = [&]() -> CurT* {
+    if constexpr (UseCache) {
+      return smem_cur;
+    } else {
+      return low ? global_low : global_scratch;
+    }
+  }();
   int32_t* best_ptr = high ? global_high : global_scratch;
-  double* cur_res_e2b = UseCache ? smem_res_e2b : nullptr;
 
   uint64_t const seed =
       args.seeds[int(Phase) + (args.independent_pose_seeds ? 3 * pose : 0)];
@@ -1766,7 +1313,7 @@ __device__ __forceinline__ void execute_anneal_trajectory(
   prop_rng.init(seed, sequence, 0ull);
 
   if constexpr (!full) {
-    run_cooling_phase<ChunkSize, TileSize, high, SpecK, use_res_e>(
+    run_cooling_phase<ChunkSize, TileSize, high, SpecK>(
         g_ig,
         n_res,
         n_rotamers,
@@ -1776,12 +1323,14 @@ __device__ __forceinline__ void execute_anneal_trajectory(
         g,
         tile_idx,
         s_step,
-        s_reduce_f,
+        s_reduce,
         cur_ptr,
         best_ptr,
-        meta,
-        cur_res_e2b);
-    for (int k = rank; k < n_res; k += stride) cur_ptr[k] = best_ptr[k];
+        meta);
+    sync();
+    for (int k = rank; k < n_res; k += stride) {
+      cur_ptr[k] = static_cast<CurT>(best_ptr[k]);
+    }
     sync();
   }
 
@@ -1791,7 +1340,7 @@ __device__ __forceinline__ void execute_anneal_trajectory(
   int32_t const* lite_pose =
       full ? nullptr : (args.lite_rotamers + int64_t(pose) * args.lite_stride);
   int const lite_count = full ? 0 : args.lite_counts[pose];
-  run_quench_phase<ChunkSize, TileSize, full, SpecK, use_res_e>(
+  run_quench_phase<ChunkSize, TileSize, full, SpecK>(
       g_ig,
       n_res,
       n_rotamers,
@@ -1802,31 +1351,31 @@ __device__ __forceinline__ void execute_anneal_trajectory(
       g,
       tile_idx,
       s_step,
-      s_reduce_f,
       cur_ptr,
-      meta,
-      cur_res_e2b);
+      meta);
 
   writeback_survivors<low, full, UseCache, stride>(
       n_res, rank, cur_ptr, global_low, global_scratch);
 
-  Sum const score = [&]() {
+  double const score = [&]() {
     if constexpr (is_spec) {
-      return total_energy_cta<ChunkSize, TileSize, Sum, SpecK>(
+      return total_energy_cta<ChunkSize, TileSize, double, SpecK>(
           g_ig, n_res, g, tile_idx, s_reduce, cur_ptr, meta);
     } else {
-      return total_energy_parallel<ChunkSize, TileSize, Sum>(
+      return total_energy_parallel<ChunkSize, TileSize, double>(
           g_ig, n_res, g, cur_ptr, meta);
     }
   }();
-  if (rank == 0) args.scores[pose * args.trajectories + traj] = score;
+  if (rank == 0) {
+    args.scores[pose * args.trajectories + traj] = static_cast<Sum>(score);
+  }
 }
 
 }  // namespace annealer_detail
 
 // Speculative K-tile-per-trajectory kernel: all K tiles evaluate consecutive
 // proposals j, j+1, ..., j+K-1 simultaneously against a single shared cur_ptr
-// + cur_res_e2b cache and commit up to the first accepted proposal.
+// cache and commit up to the first accepted proposal.
 template <
     int ChunkSize,
     AnnealPhase Phase,
@@ -1840,15 +1389,13 @@ __launch_bounds__(K* TileSize, (K * TileSize == 256 ? 4 : (K * TileSize == 128 ?
     annealer_detail::AnnealerGraphView<Energy2bT> g_ig,
     AnnealerTrajectoryArgs<Phase> args,
     int res_stride) {
-  using Sum = PhaseScore<Phase>;
   using Meta = std::conditional_t<
       SmemMeta,
       annealer_detail::SharedResMeta,
       annealer_detail::GlobalResMeta>;
   extern __shared__ __align__(8) unsigned char dyn_smem[];
   __shared__ annealer_detail::SpecStep s_step[2][K];
-  __shared__ Sum s_reduce[K];
-  __shared__ float s_reduce_f[K];
+  __shared__ double s_reduce[K];
 
   int const traj_global = blockIdx.x;
   int const pose = traj_global / args.trajectories;
@@ -1871,13 +1418,11 @@ __launch_bounds__(K* TileSize, (K * TileSize == 256 ? 4 : (K * TileSize == 128 ?
   annealer_detail::GlobalResMeta const gmeta =
       annealer_detail::global_res_meta(g_ig, pose, nrot_ptr);
 
-  double* smem_res_e2b = nullptr;
-  int32_t* smem_cur = nullptr;
+  uint16_t* smem_cur = nullptr;
   int32_t* smem_meta_base = nullptr;
   if constexpr (UseCache) {
-    smem_res_e2b = reinterpret_cast<double*>(dyn_smem);
-    smem_cur = reinterpret_cast<int32_t*>(smem_res_e2b + res_stride);
-    smem_meta_base = smem_cur + res_stride;
+    smem_cur = reinterpret_cast<uint16_t*>(dyn_smem);
+    smem_meta_base = reinterpret_cast<int32_t*>(smem_cur + res_stride);
   }
 
   Meta meta;
@@ -1913,10 +1458,8 @@ __launch_bounds__(K* TileSize, (K * TileSize == 256 ? 4 : (K * TileSize == 128 ?
           nrot_ptr,
           meta,
           smem_cur,
-          smem_res_e2b,
           s_step,
-          s_reduce,
-          s_reduce_f);
+          s_reduce);
 }
 
 // High-batch throughput kernel: NT/TileSize independent trajectories per CTA
@@ -1933,15 +1476,13 @@ __global__ __launch_bounds__(NT, (NT == 128 ? 5 : 8)) void k_anneal_trajectory(
     AnnealerTrajectoryArgs<Phase> args,
     int n_threads,
     int res_stride) {
-  constexpr int tiles = NT / TileSize;
   extern __shared__ __align__(8) unsigned char dyn_smem[];
 
   int const tid = blockIdx.x * blockDim.x + threadIdx.x;
-  if (tid >= n_threads) return;
-
   cooperative_groups::thread_block_tile<TileSize> g =
       cooperative_groups::tiled_partition<TileSize>(
           cooperative_groups::this_thread_block());
+  if (tid >= n_threads) return;
   int const lane = g.thread_rank();
   int const tile_idx = threadIdx.x / TileSize;
   int const traj_global = tid / TileSize;
@@ -1961,14 +1502,9 @@ __global__ __launch_bounds__(NT, (NT == 128 ? 5 : 8)) void k_anneal_trajectory(
       g_ig.n_rotamers_for_res + pose * g_ig.max_n_res;
   annealer_detail::GlobalResMeta const meta =
       annealer_detail::global_res_meta(g_ig, pose, nrot_ptr);
-  double* smem_res_e2b = nullptr;
-  int32_t* smem_cur = nullptr;
+  uint16_t* smem_cur = nullptr;
   if constexpr (UseCache) {
-    double* const base_e2b = reinterpret_cast<double*>(dyn_smem);
-    int32_t* const base_cur =
-        reinterpret_cast<int32_t*>(base_e2b + tiles * res_stride);
-    smem_res_e2b = base_e2b + tile_idx * res_stride;
-    smem_cur = base_cur + tile_idx * res_stride;
+    smem_cur = reinterpret_cast<uint16_t*>(dyn_smem) + tile_idx * res_stride;
   }
   annealer_detail::
       execute_anneal_trajectory<ChunkSize, TileSize, Phase, UseCache, 0>(
@@ -1985,8 +1521,6 @@ __global__ __launch_bounds__(NT, (NT == 128 ? 5 : 8)) void k_anneal_trajectory(
           nrot_ptr,
           meta,
           smem_cur,
-          smem_res_e2b,
-          nullptr,
           nullptr,
           nullptr);
 }
@@ -2051,7 +1585,7 @@ void run_cuda_annealer_with_e2b(
   }
   if (n_rows > 0) {
     constexpr int kRevThreads = 128;
-    int const rev_blocks = (n_rows + kRevThreads - 1) / kRevThreads;
+    int const rev_blocks = (n_rows - 1) / kRevThreads + 1;
     annealer_detail::k_cache_reverse_offsets<Energy2bT>
         <<<rev_blocks, kRevThreads, 0, stream>>>(
             g_ig, n_rows, check_max_deg ? ws.degree_flag.data() : nullptr);
@@ -2064,7 +1598,9 @@ void run_cuda_annealer_with_e2b(
   auto const& props = annealer_detail::cached_device_props();
   int const sm_ver = props.major * 10 + props.minor;
   int const sm_count = props.multiProcessorCount;
-  int const res_stride = (max_n_res + 1) & ~1;
+  // Only cached kernels need a stride. Round to two uint16 entries so the
+  // speculative int32 metadata starts at its required alignment.
+  int const res_stride = max_n_res <= long_cache ? (max_n_res + 1) & ~1 : 0;
   bool low_degree = false;
   if (n_edges == 0) {
     low_degree = (total_res > 0);
@@ -2106,20 +1642,24 @@ void run_cuda_annealer_with_e2b(
         trajectories,
         independent_pose_seeds};
 
-    bool const use_cache = (sm_ver >= 75) && (max_n_res > 0);
+    int64_t const max_res_rotamers_ub = std::min<int64_t>(
+        ig.energy1b_.size(0),
+        ws.lite_rotamers.size(1) * int64_t(FunnelSchedule::quench_lite_stride));
+    bool const use_cache = (sm_ver >= 75) && (max_n_res > 0)
+                           && (max_res_rotamers_ub <= UINT16_MAX);
     bool const use_spec = (phase == Phase::full) ? (count <= 8 * sm_count)
                                                  : (count <= 4 * sm_count);
 
     auto dispatch_tile = [&](auto tile_tag) {
       constexpr int tile_sz = decltype(tile_tag)::value;
       constexpr int spec_k = (phase == Phase::full) ? 8 : 4;
-      constexpr int nt = 4 * tile_sz;
+      constexpr int nt = 64;
       constexpr int batch_tiles = nt / tile_sz;
 
       if (use_spec) {
         if (use_cache && max_n_res <= mid_cache) {
           size_t const smem_bytes =
-              size_t(res_stride) * (sizeof(double) + 3 * sizeof(int32_t))
+              size_t(res_stride) * (sizeof(uint16_t) + 2 * sizeof(int32_t))
               + size_t(max_n_res + 1) * sizeof(int32_t);
           k_anneal_trajectory_spec<
               ChunkSize,
@@ -2132,8 +1672,7 @@ void run_cuda_annealer_with_e2b(
               g_ig, run_args, res_stride);
         } else if constexpr (tile_sz == 32) {
           if (use_cache && max_n_res <= long_cache) {
-            size_t const smem_bytes =
-                size_t(res_stride) * (sizeof(double) + sizeof(int32_t));
+            size_t const smem_bytes = size_t(res_stride) * sizeof(uint16_t);
             k_anneal_trajectory_spec<
                 ChunkSize,
                 phase,
@@ -2158,13 +1697,9 @@ void run_cuda_annealer_with_e2b(
       } else {
         int const threads = tile_sz * count;
         int const blocks = (threads + nt - 1) / nt;
-        size_t const smem_bytes = size_t(batch_tiles) * size_t(res_stride)
-                                  * (sizeof(double) + sizeof(int32_t));
-        // Stay within the 48 KB static-limit shared memory budget and match the
-        // batched short_cache residue cutoff for FP32 trajectory parity.
-        constexpr size_t max_batch_smem = 46 * 1024;
-        if (use_cache && max_n_res <= short_cache
-            && smem_bytes <= max_batch_smem) {
+        size_t const smem_bytes =
+            size_t(batch_tiles) * size_t(res_stride) * sizeof(uint16_t);
+        if (use_cache && max_n_res <= batch_long_cache) {
           k_anneal_trajectory<ChunkSize, phase, true, tile_sz, nt, Energy2bT>
               <<<blocks, nt, smem_bytes, stream>>>(
                   g_ig, run_args, threads, res_stride);
@@ -2175,13 +1710,9 @@ void run_cuda_annealer_with_e2b(
       }
     };
 
-    bool const can_tile16 =
-        low_degree && use_cache
-        && (use_spec ? (max_n_res <= mid_cache)
-                     : (max_n_res <= short_cache
-                        && size_t(4) * size_t(res_stride)
-                                   * (sizeof(double) + sizeof(int32_t))
-                               <= 46 * 1024));
+    bool const can_tile16 = low_degree && use_cache
+                            && (use_spec ? (max_n_res <= mid_cache)
+                                         : (max_n_res <= batch_long_cache));
     if constexpr (ChunkSize == 16) {
       if (can_tile16) {
         dispatch_tile(std::integral_constant<int, 16>{});
