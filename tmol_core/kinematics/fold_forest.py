@@ -321,16 +321,24 @@ class FoldForest:
             irc = numpy.full((*bti.shape, 1, 2), -1, dtype=irc.dtype)
 
         n_poses, n_res = bti.shape
-        if n_poses == 0 or n_res == 0:
-            edges = numpy.full((n_poses, 1, 4), -1, dtype=numpy.int64)
+        if n_poses == 0:
+            edges = numpy.full((0, 1, 4), -1, dtype=numpy.int64)
             return cls(
                 max_n_edges=1,
-                n_edges=numpy.zeros(n_poses, dtype=int),
+                n_edges=numpy.zeros(0, dtype=int),
                 edges=edges,
             )
 
         real_mask = bti >= 0
         pose_has_real = real_mask.any(axis=1)
+        if n_res == 0 or not pose_has_real.any():
+            edges = numpy.full((n_poses, 0, 4), -1, dtype=numpy.int64)
+            return cls(
+                max_n_edges=0,
+                n_edges=numpy.zeros(n_poses, dtype=int),
+                edges=edges,
+            )
+
         bt_safe = numpy.where(real_mask, bti, 0)
         uc_r = up_c[bt_safe]
         uc_safe = numpy.maximum(uc_r, 0)
@@ -461,30 +469,57 @@ class FoldForest:
             raise ValueError("chain_id must identify every real block")
 
         pbt = pose_stack.packed_block_types
-        cached = getattr(pbt, "_fold_forest_connections", None)
-        if cached is None:
-            if be.name == "torch":
-                _annotate_packed_block_types_w_kinematic_conns(pbt)
-            host = getattr(pbt, "_host_data", None)
-            if host is not None:
-                down = host.down_conn_inds
-                up = host.up_conn_inds
-                n_conn = host.n_conn
-            elif be.name == "torch":
-                down = be.to_numpy(pbt.down_conn_inds)
-                up = be.to_numpy(pbt.up_conn_inds)
-                n_conn = be.to_numpy(pbt.n_conn)
-            else:
-                down, up = PackedBlockTypesData.join_polymeric_connections(
-                    pbt.active_block_types
-                )
-                n_conn = be.to_numpy(pbt.n_conn)
-            flags = PackedBlockTypesData.join_kinematic_connections(
-                pbt.active_block_types, pbt.max_n_conn
+        if be.name == "torch":
+            _annotate_packed_block_types_w_kinematic_conns(pbt)
+            tensors = (
+                pbt.down_conn_inds,
+                pbt.up_conn_inds,
+                pbt.n_conn,
+                pbt.kinematic_conn,
             )
-            cached = (down, up, n_conn, flags)
-            object.__setattr__(pbt, "_fold_forest_connections", cached)
-        down, up, n_conn, flags = cached
+            can_cache = all(
+                hasattr(t, "_version") and not t.is_inference() for t in tensors
+            )
+            cached = getattr(pbt, "_fold_forest_connections_torch", None)
+            if (
+                can_cache
+                and cached is not None
+                and all(
+                    t is ct and t._version == cv
+                    for t, (ct, cv) in zip(tensors, cached[0])
+                )
+            ):
+                down, up, n_conn, flags = cached[1]
+            else:
+                down, up, n_conn, flags = (be.to_numpy(t) for t in tensors)
+                if can_cache:
+                    object.__setattr__(
+                        pbt,
+                        "_fold_forest_connections_torch",
+                        (
+                            tuple((t, t._version) for t in tensors),
+                            (down, up, n_conn, flags),
+                        ),
+                    )
+        else:
+            cached = getattr(pbt, "_fold_forest_connections", None)
+            if cached is None:
+                host = getattr(pbt, "_host_data", None)
+                if host is not None:
+                    down = host.down_conn_inds
+                    up = host.up_conn_inds
+                    n_conn = host.n_conn
+                else:
+                    down, up = PackedBlockTypesData.join_polymeric_connections(
+                        pbt.active_block_types
+                    )
+                    n_conn = be.to_numpy(pbt.n_conn)
+                flags = PackedBlockTypesData.join_kinematic_connections(
+                    pbt.active_block_types, pbt.max_n_conn
+                )
+                cached = (down, up, n_conn, flags)
+                object.__setattr__(pbt, "_fold_forest_connections", cached)
+            down, up, n_conn, flags = cached
 
         return cls.from_connectivity(
             block_types,

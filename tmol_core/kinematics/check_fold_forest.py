@@ -339,6 +339,7 @@ def validate_fold_forest(
         is_forest, starts_ok = _pose_is_valid_forest_fast(n_blocks_list[i], pose_edges)
         if not is_forest:
             _pose_bfs_errors(i, n_blocks_list[i], pose_edges, errors)
+            unrooted_poses.append(i)
         elif not starts_ok:
             unrooted_poses.append(i)
 

@@ -106,10 +106,12 @@ def _get_scans(parents, roots):
     gen_starts: list[tuple[int, int]] = []
 
     marked = bytearray(nelts)
-    if nelts:
-        marked[0] = 1
-    remaining = max(nelts - 1, 0)
+    remaining = nelts
     active_front = roots.tolist()
+    for r in active_front:
+        if 0 <= r < nelts and not marked[r]:
+            marked[r] = 1
+            remaining -= 1
 
     while remaining > 0:
         gen_node_start = len(nodes)
@@ -134,10 +136,11 @@ def _get_scans(parents, roots):
                     if ends_list[u] - starts_list[u] > 1:
                         next_front.append(u)
                     u = heavy_child[u]
-        if gen_scan_start < len(scan_starts):
-            active_front = next_front
-        else:
-            break
+        if gen_scan_start == len(scan_starts):
+            raise ValueError(
+                "Invalid kinematic tree: nodes unreachable from the roots."
+            )
+        active_front = next_front
 
     gen_starts.append((len(nodes), len(scan_starts)))
     return (

@@ -7,12 +7,6 @@ import numpy
 import torch
 
 from tmol_core.pose.pose_stack import PoseStack
-from tmol.kinematics.compiled._compiled_ops import (
-    _assemble_pose,
-    _forward_kin_op,
-    _inverse_kin,
-    _minimizer_map_from_movemap,
-)
 from tmol.types._array import NDArray
 from tmol.types._attrs import ConvertAttrs, ValidateAttrs
 from tmol.types._functional import _convert_args, _validate_args
@@ -63,6 +57,8 @@ class KinForest(TensorGroup, ConvertAttrs):
 
     def inverse(self, coords: torch.Tensor) -> torch.Tensor:
         """Return nine internal coordinates per node from Cartesian positions in tree order."""
+        from tmol.kinematics.compiled._compiled_ops import _inverse_kin
+
         return _inverse_kin(
             coords, self.parent, self.frame_x, self.frame_y, self.frame_z, self.doftype
         )
@@ -187,7 +183,7 @@ class KinDOF(TensorGroup, ConvertAttrs):
 
 
 def _upload_packed_arrays(arrays: dict[str, numpy.ndarray], device: torch.device):
-    """Move a dict of NumPy arrays to ``device`` with one transfer per dtype on CUDA."""
+    """Move a dict of NumPy arrays to ``device`` using one CUDA allocation per dtype."""
     if device.type != "cuda":
         return {
             name: (
@@ -368,7 +364,6 @@ def _annotate_packed_block_type_with_gen_scan_path_segs(pbt):
         polymeric_conn_cpu,
         torch.from_numpy(arrays["scan_path_seg_that_builds_output_conn"]),
     )
-    pbt._kin_uaid_host = arrays["uaid_for_torsion_by_inconn"]
 
 
 def _tensor_version_or_none(tensor: torch.Tensor) -> int | None:
@@ -494,6 +489,8 @@ def _get_or_build_kin_module_data(
         polymeric_conn_cpu.numpy(),
         pose_stack.max_n_pose_atoms,
     )
+    from tmol.kinematics.compiled._compiled_ops import _assemble_pose
+
     (
         ids,
         doftype,
@@ -619,6 +616,9 @@ class PoseStackKinematicsModule(torch.nn.Module):
             else numpy.ascontiguousarray(edges, dtype=numpy.int32)
         )
         kmd, kinforest = _get_or_build_kin_module_data(pose_stack, ff_edges_cpu)
+        from tmol.kinematics.compiled._compiled_ops import _forward_kin_op
+
+        self._forward_kin_op = _forward_kin_op
         self.kmd = kmd
         self.kinforest = kinforest
         self.nodes_f = kmd.scan_data_fw.nodes
@@ -629,7 +629,7 @@ class PoseStackKinematicsModule(torch.nn.Module):
         self.gens_b = kmd.scan_data_bw.gens
 
     def forward(self, dofs: torch.Tensor) -> torch.Tensor:
-        return _forward_kin_op(
+        return self._forward_kin_op(
             dofs,
             self.nodes_f,
             self.scans_f,
@@ -708,6 +708,8 @@ class MinimizerMap:
         kmd: KinematicModuleData,
         mm: MoveMap,
     ) -> None:
+        from tmol.kinematics.compiled._compiled_ops import _minimizer_map_from_movemap
+
         pbt = pose_stack.packed_block_types
         self.dof_mask = _minimizer_map_from_movemap(
             kmd.forest.id,
@@ -729,33 +731,68 @@ class MinimizerMap:
         )
 
 
+def _download_tensors(tensors: tuple[torch.Tensor, ...]) -> list[numpy.ndarray]:
+    """Copy tensors to host NumPy arrays with one sync per dtype on CUDA."""
+    if not any(t.device.type == "cuda" for t in tensors):
+        return [t.detach().cpu().numpy() for t in tensors]
+    out: list[numpy.ndarray | None] = [None] * len(tensors)
+    groups: dict[torch.dtype, list[tuple[int, torch.Tensor]]] = {}
+    for idx, t in enumerate(tensors):
+        if t.device.type != "cuda" or t.numel() == 0:
+            out[idx] = t.detach().cpu().numpy()
+        else:
+            groups.setdefault(t.dtype, []).append((idx, t))
+    for items in groups.values():
+        if len(items) == 1:
+            idx, t = items[0]
+            out[idx] = t.detach().cpu().numpy()
+            continue
+        flat_np = torch.cat([t.detach().reshape(-1) for _, t in items]).cpu().numpy()
+        offset = 0
+        for idx, t in items:
+            sz = t.numel()
+            out[idx] = flat_np[offset : offset + sz].reshape(t.shape)
+            offset += sz
+    return out
+
+
 def _host_torsion_resolution_views(pose_stack, kmd):
-    """Materialize host NumPy views once to avoid per-torsion device syncs."""
+    """Materialize live host NumPy views once to avoid per-torsion device syncs."""
     pbt = pose_stack.packed_block_types
-    host = getattr(pbt, "_host_data", None)
-    uaid = getattr(pbt, "_kin_uaid_host", None)
-    if uaid is None:
-        uaid = pbt.gen_seg_scan_path_segs.uaid_for_torsion_by_inconn.cpu().numpy()
-        pbt._kin_uaid_host = uaid
-    downstream = (
-        host.atom_downstream_of_conn
-        if host is not None
-        else pbt.atom_downstream_of_conn.cpu().numpy()
+    (
+        bti,
+        in_out,
+        uaid,
+        offsets,
+        connections,
+        downstream,
+        ids_np,
+        doftype,
+    ) = _download_tensors(
+        (
+            pose_stack.block_type_ind,
+            kmd.block_in_and_first_out,
+            pbt.gen_seg_scan_path_segs.uaid_for_torsion_by_inconn,
+            pose_stack.block_coord_offset,
+            pose_stack.inter_residue_connections,
+            pbt.atom_downstream_of_conn,
+            kmd.forest.id[1:],
+            kmd.forest.doftype,
+        )
     )
-    ids_np = kmd.forest.id[1:].cpu().numpy()
     kfo_for_atom = numpy.full(
         pose_stack.n_poses * pose_stack.max_n_pose_atoms, -1, dtype=numpy.int64
     )
     kfo_for_atom[ids_np] = numpy.arange(1, len(ids_np) + 1, dtype=numpy.int64)
     return (
-        pose_stack.block_type_ind.cpu().numpy(),
-        kmd.block_in_and_first_out.cpu().numpy(),
+        bti,
+        in_out,
         uaid,
-        pose_stack.block_coord_offset.cpu().numpy(),
-        pose_stack.inter_residue_connections.cpu().numpy(),
+        offsets,
+        connections,
         downstream,
         kfo_for_atom,
-        kmd.forest.doftype.cpu().numpy(),
+        doftype,
     )
 
 

@@ -355,3 +355,128 @@ def test_prepare_kinematic_forest_accepts_empty_and_out_of_order_acyclic_trees()
 def test_prepare_kinematic_forest_rejects_malformed_indices(kwargs, match):
     with pytest.raises(ValueError, match=match):
         prepare_kinematic_forest(**kwargs)
+
+
+def test_fold_forest_honors_live_kinematic_conn_mutation(
+    fresh_default_restype_set, torch_device
+):
+    """Mutating ``pbt.kinematic_conn`` in place updates reasonable_fold_forest."""
+    import torch
+
+    from tmol import FoldForest, PackedBlockTypes, PoseStack
+
+    cyd = next(bt for bt in fresh_default_restype_set.residue_types if bt.name == "CYD")
+    pbt = PackedBlockTypes.from_restype_list(
+        fresh_default_restype_set.chem_db,
+        fresh_default_restype_set,
+        [cyd],
+        device=torch_device,
+    )
+    dslf_slot = cyd.connection_to_cidx["dslf"]
+    irc = torch.full(
+        (1, 2, pbt.max_n_conn, 2), -1, dtype=torch.int32, device=torch_device
+    )
+    irc[0, 0, dslf_slot] = torch.tensor(
+        [1, dslf_slot], dtype=torch.int32, device=torch_device
+    )
+    irc[0, 1, dslf_slot] = torch.tensor(
+        [0, dslf_slot], dtype=torch.int32, device=torch_device
+    )
+    pose = PoseStack._from_layout(
+        packed_block_types=pbt,
+        coords=torch.zeros(
+            (1, 2 * cyd.n_atoms, 3), dtype=torch.float32, device=torch_device
+        ),
+        block_coord_offset=torch.tensor(
+            [[0, cyd.n_atoms]], dtype=torch.int32, device=torch_device
+        ),
+        inter_residue_connections=irc,
+        inter_block_bondsep=torch.zeros(
+            (1, 2, 2, pbt.max_n_conn, pbt.max_n_conn),
+            dtype=torch.int32,
+            device=torch_device,
+        ),
+        block_type_ind=torch.tensor([[0, 0]], dtype=torch.int32, device=torch_device),
+        chain_id=torch.tensor([[0, 1]], dtype=torch.int32, device=torch_device),
+        pdb_info=None,
+        constraint_set=None,
+        device=torch_device,
+    )
+
+    ff_before = FoldForest.reasonable_fold_forest(pose)
+    types_before = [EdgeType(e[0]) for e in ff_before.edges[0] if e[0] != -1]
+    assert types_before == [EdgeType.root_jump, EdgeType.root_jump]
+
+    pbt.kinematic_conn[0, dslf_slot] = True
+    ff_after = FoldForest.reasonable_fold_forest(pose)
+    types_after = [EdgeType(e[0]) for e in ff_after.edges[0] if e[0] != -1]
+    assert EdgeType.chemical in types_after
+    assert types_after.count(EdgeType.root_jump) == 1
+
+
+def test_scan_ordering_rejects_unreachable_self_loop_parent():
+    """Cyclic/self-loop non-root parents must raise instead of returning an empty plan."""
+    import torch
+
+    from tmol.kinematics._kinematics import KinForest, KinForestScanOrdering
+    from tmol_core.kinematics.scan_ordering import _get_scans
+
+    with pytest.raises(ValueError, match="unreachable"):
+        _get_scans(np.array([0, 1], dtype=np.int32), np.array([0], dtype=np.int32))
+
+    kf = KinForest(
+        id=torch.tensor([-1, 0], dtype=torch.int32),
+        doftype=torch.tensor([NodeType.root, NodeType.bond], dtype=torch.int32),
+        parent=torch.tensor([0, 1], dtype=torch.int32),
+        frame_x=torch.tensor([0, 0], dtype=torch.int32),
+        frame_y=torch.tensor([0, 0], dtype=torch.int32),
+        frame_z=torch.tensor([0, 0], dtype=torch.int32),
+    )
+    with pytest.raises(ValueError, match="unreachable"):
+        KinForestScanOrdering.for_kinforest(kf)
+    assert not hasattr(kf, KinForestScanOrdering.kinforest_cache_key)
+
+
+def test_torsion_labels_observes_live_device_uaid_mutation(ubq_pdb, torch_device):
+    """In-place edits to ``uaid_for_torsion_by_inconn`` must be observed live."""
+    from tmol import FoldForest
+    from tmol.kinematics import PoseStackKinematicsModule, torsion_labels
+    from tmol.tests.pose import internal_ubiquitin
+
+    pose = internal_ubiquitin(ubq_pdb, torch_device, 5)
+    ff = FoldForest.reasonable_fold_forest(pose)
+    kin_mod = PoseStackKinematicsModule(pose, ff)
+
+    labels_before, nodes_before = torsion_labels(pose, kin_mod, 0)
+    assert len(labels_before) > 0 and len(nodes_before) == len(labels_before)
+
+    uaid = pose.packed_block_types.gen_seg_scan_path_segs.uaid_for_torsion_by_inconn
+    saved = uaid.clone()
+    try:
+        uaid.fill_(-1)
+        labels_after, nodes_after = torsion_labels(pose, kin_mod, 0)
+        assert labels_after == []
+        assert len(nodes_after) == 0
+    finally:
+        uaid.copy_(saved)
+
+
+def test_movemap_import_does_not_require_compiled_kinematics():
+    """Importing ``MoveMap`` must not eagerly import compiled native ops."""
+    import subprocess
+    import sys
+
+    code = (
+        "import sys\n"
+        "sys.modules['tmol.kinematics.compiled._compiled_ops'] = None\n"
+        "sys.modules['tmol._C'] = None\n"
+        "from tmol import MoveMap\n"
+        "assert MoveMap is not None\n"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", code],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
