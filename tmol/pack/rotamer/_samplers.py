@@ -858,55 +858,55 @@ def _repeated_kinforest(rot_kf, count, device):
     )
 
 
+def _chunked_kinematics(tensor, n_atoms, out_tail, fn):
+    count = tensor.shape[0]
+    if count == 0:
+        return tensor.new_empty((0, *out_tail))
+    chunk = max(1, _KINEMATICS_BATCH_ATOMS // n_atoms)
+    if count > chunk:
+        return torch.cat([fn(tensor[s : s + chunk]) for s in range(0, count, chunk)])
+    return fn(tensor)
+
+
 def _fold_group_conformers(rot_kf, dofs):
     from tmol.kinematics.compiled._compiled_ops import _forward_with_ht_op
 
-    count, n_atoms = dofs.shape[0], dofs.shape[1] - 1
-    if count == 0:
-        return dofs.new_empty((0, n_atoms, 3))
-    chunk = max(1, _KINEMATICS_BATCH_ATOMS // n_atoms)
-    if count > chunk:
-        return torch.cat(
-            [
-                _fold_group_conformers(rot_kf, dofs[s : s + chunk])
-                for s in range(0, count, chunk)
-            ]
-        )
-    nodes, scans, gens = repeat_local_scan_plan(rot_kf, count)
-    coords = _forward_with_ht_op(
-        torch.cat([dofs[0, :1], dofs[:, 1:].reshape(-1, 9)]),
-        torch.tensor(nodes, dtype=torch.int32, device=dofs.device),
-        torch.tensor(scans, dtype=torch.int32, device=dofs.device),
-        torch.tensor(gens, dtype=torch.int32, device="cpu"),
-        _repeated_kinforest(rot_kf, count, dofs.device),
-    )[0]
-    return coords[1:].reshape(count, n_atoms, 3)[
-        :, torch.tensor(numpy.argsort(rot_kf.id), device=dofs.device)
-    ]
+    n_atoms = dofs.shape[1] - 1
+
+    def _run(batch):
+        count = batch.shape[0]
+        nodes, scans, gens = repeat_local_scan_plan(rot_kf, count)
+        coords = _forward_with_ht_op(
+            torch.cat([batch[0, :1], batch[:, 1:].reshape(-1, 9)]),
+            torch.tensor(nodes, dtype=torch.int32, device=batch.device),
+            torch.tensor(scans, dtype=torch.int32, device=batch.device),
+            torch.tensor(gens, dtype=torch.int32, device="cpu"),
+            _repeated_kinforest(rot_kf, count, batch.device),
+        )[0]
+        return coords[1:].reshape(count, n_atoms, 3)[
+            :, torch.tensor(numpy.argsort(rot_kf.id), device=batch.device)
+        ]
+
+    return _chunked_kinematics(dofs, n_atoms, (n_atoms, 3), _run)
 
 
 def _measure_member_dofs(rot_kf, coords):
     from tmol.kinematics.compiled._compiled_ops import _inverse_kin
 
-    count, n_atoms = coords.shape[:2]
-    if count == 0:
-        return coords.new_empty((0, n_atoms, 9))
-    chunk = max(1, _KINEMATICS_BATCH_ATOMS // n_atoms)
-    if count > chunk:
-        return torch.cat(
-            [
-                _measure_member_dofs(rot_kf, coords[s : s + chunk])
-                for s in range(0, count, chunk)
-            ]
+    n_atoms = coords.shape[1]
+
+    def _run(batch):
+        count = batch.shape[0]
+        stack = _repeated_kinforest(rot_kf, count, batch.device)
+        atom_order = torch.tensor(rot_kf.id, dtype=torch.int64, device=batch.device)
+        ordered = torch.cat(
+            [batch.new_zeros((1, 3)), batch[:, atom_order].reshape(-1, 3)]
         )
-    stack = _repeated_kinforest(rot_kf, count, coords.device)
-    atom_order = torch.tensor(rot_kf.id, dtype=torch.int64, device=coords.device)
-    ordered = torch.cat(
-        [coords.new_zeros((1, 3)), coords[:, atom_order].reshape(-1, 3)]
-    )
-    return _inverse_kin(
-        ordered, stack[:, 2], stack[:, 3], stack[:, 4], stack[:, 5], stack[:, 1]
-    )[1:].reshape(count, n_atoms, 9)
+        return _inverse_kin(
+            ordered, stack[:, 2], stack[:, 3], stack[:, 4], stack[:, 5], stack[:, 1]
+        )[1:].reshape(count, n_atoms, 9)
+
+    return _chunked_kinematics(coords, n_atoms, (n_atoms, 9), _run)
 
 
 @attr.s(auto_attribs=True)

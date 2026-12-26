@@ -6,13 +6,17 @@ lifetimes; this object owns lookup caches for exactly the supplied databases.
 
 import math
 from functools import cached_property
-from types import FunctionType, MappingProxyType
+from types import MappingProxyType
 from typing import Any, List, NamedTuple
 import numpy
 
 from tmol_core.scoring._genbonded_inter import build_inter_tables
 from tmol_core.scoring.atom_ids import AtomNames
-from tmol_core.scoring.channels import PalettePreparation, ScoreTerm
+from tmol_core.scoring.channels import (
+    PalettePreparation,
+    collect_method_defaults,
+    uses_default_preparation,
+)
 from tmol_core.chemical.restypes import BondType, RefinedResidueType
 from tmol_core.chemical.constants import CONJUGATION_PREFIX, MAX_PATHS_FROM_CONNECTION
 from tmol_core.scoring.dunbrack import (
@@ -165,24 +169,12 @@ class GenBondedPreparation(AtomNames, PalettePreparation):
         return (*packed, *self._prepared("inter_tables", self.inter_tables))
 
     def _uses_default_preparation(self) -> bool:
-        cls = type(self)
-        if cls is not GenBondedPreparation and not ScoreTerm._is_stock.fget(self):
-            return False
-        inst = self.__dict__
-        for name, default_val in _GEN_DEFAULTS.items():
-            if name in inst:
-                if name == "_dunbrack_lookup" and inst[name] is inst.get(
-                    "_stock_dunbrack_lookup", _UNSET
-                ):
-                    pass
-                else:
-                    return False
-            for base in cls.__mro__:
-                if name in base.__dict__:
-                    if base.__dict__[name] is not default_val:
-                        return False
-                    break
-        return True
+        return uses_default_preparation(
+            self,
+            GenBondedPreparation,
+            _GEN_DEFAULTS,
+            allowed_instance_override=("_dunbrack_lookup", "_stock_dunbrack_lookup"),
+        )
 
     def __getstate__(self):
         state = self.__dict__.copy()
@@ -772,13 +764,4 @@ class GenBondedPreparation(AtomNames, PalettePreparation):
         return tuple(arr.copy() for arr in cached)
 
 
-_GEN_DEFAULTS = {
-    name: val
-    for base in (AtomNames, GenBondedPreparation)
-    for name, val in base.__dict__.items()
-    if not name.startswith("__")
-    and isinstance(
-        val, (FunctionType, classmethod, staticmethod, property, cached_property)
-    )
-}
-_GEN_METHOD_NAMES = frozenset(_GEN_DEFAULTS)
+_GEN_DEFAULTS = collect_method_defaults(AtomNames, GenBondedPreparation)

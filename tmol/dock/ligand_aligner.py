@@ -201,7 +201,7 @@ class LigandAligner:
         bounds: torch.Tensor,
         generator: torch.Generator,
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        from tmol.dock.ga import _quaternion_rotation_matrix
+        from tmol.dock.ga import _quaternion_rotation_matrix, _random_quaternions
 
         dtype, device = bounds.dtype, bounds.device
         unit_position = torch.rand(
@@ -210,23 +210,8 @@ class LigandAligner:
             device=device,
             generator=generator,
         )
-        random_values = torch.rand(
-            (self.n_candidates, 3),
-            dtype=dtype,
-            device=device,
-            generator=generator,
-        )
-        u1, u2, u3 = torch.unbind(random_values, dim=1)
-        u2 = 2 * math.pi * u2
-        u3 = 2 * math.pi * u3
-        quaternion = torch.stack(
-            (
-                torch.sqrt(u1) * torch.cos(u3),
-                torch.sqrt(1 - u1) * torch.sin(u2),
-                torch.sqrt(1 - u1) * torch.cos(u2),
-                torch.sqrt(u1) * torch.sin(u3),
-            ),
-            dim=1,
+        quaternion = _random_quaternions(
+            self.n_candidates, dtype=dtype, device=device, generator=generator
         )
         rotation = _quaternion_rotation_matrix(quaternion)
         return unit_position, rotation

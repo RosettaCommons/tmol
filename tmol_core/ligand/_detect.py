@@ -33,6 +33,7 @@ from tmol_core.ligand._input_repair import (
 from tmol_core.ligand._mol2_names import _apply_disambiguated_mol2_names
 from tmol_core.ligand._mol2_reader import (
     _drop_mol2_atoms,
+    _iter_mol2_records,
     _kekulize_with_charges,
     _mol2_atom_rows,
     _mol2_formal_charges,
@@ -406,14 +407,8 @@ def _mol2_single_bond_ids(mol2_text: str) -> frozenset[frozenset[int]]:
     """
     atom_ids = {}
     pairs = []
-    section = ""
-    for line in mol2_text.splitlines():
-        fields = line.split()
-        if not fields or fields[0].startswith("#"):
-            continue
-        if fields[0].startswith("@<TRIPOS>"):
-            section = fields[0]
-        elif section == "@<TRIPOS>ATOM":
+    for section, fields in _iter_mol2_records(mol2_text):
+        if section == "@<TRIPOS>ATOM":
             atom_ids[int(fields[0])] = len(atom_ids) + 1
         elif section == "@<TRIPOS>BOND" and len(fields) >= 4 and fields[3] == "1":
             try:
@@ -469,15 +464,9 @@ def _apply_mol2_metadata(mol, text):
     declared_charges = {}
     delocalized_bonds = set()
     coordinates = []
-    section = ""
     atom_id = None
-    for line in text.splitlines():
-        fields = line.split()
-        if not fields or fields[0].startswith("#"):
-            continue
-        if fields[0].startswith("@<TRIPOS>"):
-            section = fields[0]
-        elif section == "@<TRIPOS>ATOM":
+    for section, fields in _iter_mol2_records(text):
+        if section == "@<TRIPOS>ATOM":
             if int(fields[0]) in indices:
                 raise ValueError(f"Duplicate MOL2 atom ID {fields[0]}")
             atom = mol.GetAtomWithIdx(len(indices))

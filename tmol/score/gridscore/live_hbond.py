@@ -14,6 +14,7 @@ from tmol.score._standard_terms import HBondEnergyTerm
 from ._common import (
     LiveData,
     _SharedReceptorTerms,
+    _get_shared,
     build_cell_list,
     cell_grid,
     derived_atom_indices,
@@ -182,19 +183,16 @@ def build_live_hbond_data(
         _shared.moving if _shared is not None else None,
     )
     atom_map = moving.atom_map
-    if _shared is not None and _shared.hbond_term is not None:
-        term = _shared.hbond_term
-    else:
-        term = HBondEnergyTerm(param_db, device=device)
-        term.setup_packed_block_types(pose_stack.packed_block_types)
-        if _shared is not None:
-            _shared.hbond_term = term
-    if _shared is not None and _shared.derived_atoms is not None:
-        derived = _shared.derived_atoms
-    else:
-        derived = derived_atom_indices(pose_stack)
-        if _shared is not None:
-            _shared.derived_atoms = derived
+
+    def _make_hbond_term():
+        hbond = HBondEnergyTerm(param_db, device=device)
+        hbond.setup_packed_block_types(pose_stack.packed_block_types)
+        return hbond
+
+    term = _get_shared(_shared, "hbond_term", _make_hbond_term)
+    derived = _get_shared(
+        _shared, "derived_atoms", lambda: derived_atom_indices(pose_stack)
+    )
     donors, acceptors = _hbond_sites(pose_stack, derived)
     donor, hydrogen, donor_type = donors
     acceptor, base, base0, acceptor_type = acceptors

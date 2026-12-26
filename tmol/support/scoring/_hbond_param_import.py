@@ -15,7 +15,6 @@ Example::
         params.to_yaml(outfile)
 """
 
-import numpy
 import pandas
 import yaml
 import attr
@@ -316,27 +315,3 @@ class RosettaHBParams:
         if not outfile:
             return obuf.getvalue()
         return None
-
-
-basetype_for_dtype = {
-    numpy.dtype("O"): "str",
-    numpy.dtype("int64"): "int",
-    numpy.dtype("float64"): "float",
-}
-
-
-def _attrs_for_dtypes(name, dtypes):
-    obuf = io.StringIO()
-    p = IPython.lib.pretty.PrettyPrinter(
-        output=obuf, max_width=int(1e6), max_seq_length=int(1e6)
-    )
-
-    p.text("@attr.s(auto_attribs=True, slots=True, frozen=True)")
-    p.break_()
-    p.text(f"class {name}:")
-    with p.group(4):
-        for n, v in dtypes.items():
-            p.break_()
-            p.text(f"{n}: {basetype_for_dtype[v]}")
-
-    return obuf.getvalue()

@@ -218,6 +218,23 @@ class CartesianSfxnNetwork(_ReusableSfxnNetwork):
         self.masked_coords.grad = None
         return True
 
+    def _current_coords(
+        self, *, detach: bool = False, clone: bool = False
+    ) -> torch.Tensor:
+        if self._all_coords_movable:
+            if not detach and not clone:
+                return self.full_coords
+            coords = self.masked_coords.detach().view_as(self.full_coords)
+            return coords.clone() if clone else coords
+        masked = self.masked_coords.detach() if detach else self.masked_coords
+        target = self.full_coords.detach()
+        if clone:
+            target = target.clone()
+        else:
+            self.full_coords = target
+        target.view(-1, target.shape[-1])[self._coord_flat_idx] = masked
+        return target
+
     def _direct_value_and_grad(
         self, *, copy_grad: bool = True, use_graph: bool | None = None
     ) -> torch.Tensor | None:
@@ -225,14 +242,7 @@ class CartesianSfxnNetwork(_ReusableSfxnNetwork):
         if vg_fn is None:
             return None
         with torch.no_grad():
-            if not self._all_coords_movable:
-                self.full_coords = self.full_coords.detach()
-                self.full_coords.view(-1, self.full_coords.shape[-1])[
-                    self._coord_flat_idx
-                ] = self.masked_coords.detach()
-                coords = self.full_coords
-            else:
-                coords = self.masked_coords.detach().view_as(self.full_coords)
+            coords = self._current_coords(detach=True)
             if use_graph is None:
                 res = vg_fn(coords) if copy_grad else vg_fn(coords, copy_grad=False)
             else:
@@ -251,22 +261,12 @@ class CartesianSfxnNetwork(_ReusableSfxnNetwork):
         return self._direct_value_and_grad(copy_grad=copy_grad)
 
     def forward(self) -> torch.Tensor:
-        if not self._all_coords_movable:
-            self.full_coords = self.full_coords.detach()
-            self.full_coords.view(-1, self.full_coords.shape[-1])[
-                self._coord_flat_idx
-            ] = self.masked_coords
-        return self.whole_pose_scoring_module(self.full_coords)
+        return self.whole_pose_scoring_module(self._current_coords())
 
     def pose_stack_from_dofs(self) -> PoseStack:
-        if self._all_coords_movable:
-            full_coords = self.masked_coords.detach().view_as(self.full_coords).clone()
-            return attrs.evolve(self.pose_stack, coords=full_coords)
-        full_coords = self.full_coords.detach().clone()
-        full_coords.view(-1, full_coords.shape[-1])[
-            self._coord_flat_idx
-        ] = self.masked_coords.detach()
-        return attrs.evolve(self.pose_stack, coords=full_coords)
+        return attrs.evolve(
+            self.pose_stack, coords=self._current_coords(detach=True, clone=True)
+        )
 
 
 def _same_fold_forest(left: FoldForest, right: FoldForest) -> bool:
@@ -541,16 +541,7 @@ class KinForestSfxnNetwork(_ReusableSfxnNetwork):
                 else:
                     with torch.cuda.device(self.masked_dofs.device):
                         capturing = torch.cuda.is_current_stream_capturing()
-            if capturing:
-                res = self._direct_eval_body(
-                    self.masked_dofs.detach(), for_graph_capture=True
-                )
-                if res is None:
-                    return None
-                energy, grad = res
-                self.masked_dofs.grad = grad
-                return energy
-            if want_graph and self._use_direct_plan_cuda_graph:
+            if not capturing and want_graph and self._use_direct_plan_cuda_graph:
                 if (
                     self._direct_cg is not None
                     and self.whole_pose_scoring_module.weights is not self._direct_cg[4]
@@ -565,7 +556,8 @@ class KinForestSfxnNetwork(_ReusableSfxnNetwork):
                     self.masked_dofs.grad = static_g.clone() if copy_grad else static_g
                     return static_e.clone()
             res = self._direct_eval_body(
-                self.masked_dofs.detach(), for_graph_capture=(use_graph is False)
+                self.masked_dofs.detach(),
+                for_graph_capture=capturing or (use_graph is False),
             )
             if res is None:
                 return None

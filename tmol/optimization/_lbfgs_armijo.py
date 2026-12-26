@@ -250,10 +250,6 @@ class LBFGS_Armijo(SegmentedLBFGSPolicy, Optimizer):
         )
         super().__init__(params, defaults)
         validate_settings(self.param_groups[0], value_only_line_search)
-        if len(self.param_groups) != 1:
-            raise ValueError(
-                "LBFGS doesn't support per-parameter options (parameter groups)"
-            )
         self._params = self.param_groups[0]["params"]
         self._minstep = minstep
         self.verbose = verbose
@@ -673,59 +669,74 @@ class LBFGS_Armijo(SegmentedLBFGSPolicy, Optimizer):
                     S[:, :m], Y[:, idx].unsqueeze(-1), out=SY[:, :m, idx].unsqueeze(-1)
                 )
 
+    def _ensure_lbfgs_work_bufs(
+        self,
+        poses: int,
+        seg_size: int,
+        history_cap: int,
+        dev,
+        *,
+        invalidate_graph=False,
+    ):
+        q_buf = self._lbfgs_q_buf
+        if q_buf is None or q_buf.shape != (poses, seg_size) or q_buf.device != dev:
+            q_buf = torch.empty((poses, seg_size), dtype=torch.float64, device=dev)
+            self._lbfgs_q_buf = q_buf
+            if invalidate_graph:
+                self._outer_graph_cache = None
+        small_need = 4 * poses * history_cap
+        small_buf = self._lbfgs_small_buf
+        if (
+            small_buf is None
+            or small_buf.numel() < small_need
+            or small_buf.device != dev
+        ):
+            small_buf = torch.empty((small_need,), dtype=torch.float64, device=dev)
+            self._lbfgs_small_buf = small_buf
+            if invalidate_graph:
+                self._outer_graph_cache = None
+        return q_buf, small_buf
+
+    def _cuda_fast_capable(self, tensor: torch.Tensor, history_cap: int) -> bool:
+        return (
+            tensor.device.type == "cuda"
+            and self._segments_are_dense
+            and not self.value_only_line_search
+            and not self.verbose
+            and tensor.dtype in (torch.float32, torch.float64)
+            and tensor.is_contiguous()
+            and 1 <= self._n_segments <= 65535
+            and self._segment_size > 0
+            and 1 <= history_cap <= 256
+        )
+
     def _history_direction(self, ctx, old_dirs_view, old_stps_view):
         grad_pad = self._pad(
             ctx.flat_grad,
             out=None if self._segments_are_dense else ctx.state["grad_pad"],
         )
         m, poses = old_dirs_view.shape[0], grad_pad.shape[0]
+        needs_grad = torch.is_grad_enabled() and (
+            grad_pad.requires_grad
+            or old_dirs_view.requires_grad
+            or old_stps_view.requires_grad
+        )
         if (
-            grad_pad.device.type in ("cpu", "cuda", "mps")
+            not needs_grad
+            and grad_pad.device.type in ("cpu", "cuda", "mps")
             and 1 <= m <= 256
-            and not (
-                torch.is_grad_enabled()
-                and (
-                    grad_pad.requires_grad
-                    or old_dirs_view.requires_grad
-                    or old_stps_view.requires_grad
-                )
-            )
         ):
             Y, S, SY, _ = self._ensure_sy_cache(ctx)
             seg_size = grad_pad.shape[1]
             op_dev = Y.device
             grad_in = grad_pad.cpu() if grad_pad.device != op_dev else grad_pad
-            q_buf = self._lbfgs_q_buf
-            if (
-                q_buf is None
-                or q_buf.shape != (poses, seg_size)
-                or q_buf.device != op_dev
-            ):
-                q_buf = torch.empty(
-                    (poses, seg_size), dtype=torch.float64, device=op_dev
-                )
-                self._lbfgs_q_buf = q_buf
-            small_need = 4 * poses * Y.shape[1]
-            small_buf = self._lbfgs_small_buf
-            if (
-                small_buf is None
-                or small_buf.numel() < small_need
-                or small_buf.device != op_dev
-            ):
-                small_buf = torch.empty(
-                    (small_need,), dtype=torch.float64, device=op_dev
-                )
-                self._lbfgs_small_buf = small_buf
-            if self._segments_are_dense and grad_pad.device == op_dev:
-                d_out = ctx.d.view(poses, seg_size)
-                _bridge.lbfgs_op(
-                    0,
-                    [grad_in, Y, S, SY, q_buf, small_buf, d_out],
-                    int(m),
-                    int(ctx.history_start),
-                )
-                return ctx.d
-            if grad_pad.device != op_dev:
+            q_buf, small_buf = self._ensure_lbfgs_work_bufs(
+                poses, seg_size, Y.shape[1], op_dev
+            )
+            dense_in_place = self._segments_are_dense and grad_pad.device == op_dev
+            if dense_in_place:
+                d_pad = ctx.d.view(poses, seg_size)
+            elif grad_pad.device != op_dev:
                 d_pad = torch.empty_like(grad_in)
             else:
                 d_pad = ctx.state.get("d_pad")
@@ -743,17 +754,12 @@ class LBFGS_Armijo(SegmentedLBFGSPolicy, Optimizer):
                 int(m),
                 int(ctx.history_start),
             )
+            if dense_in_place:
+                return ctx.d
             if grad_pad.device != op_dev:
                 d_pad = d_pad.to(grad_pad.device)
             return ctx.d.copy_(self._unpad(d_pad))
-        if not (
-            torch.is_grad_enabled()
-            and (
-                grad_pad.requires_grad
-                or old_dirs_view.requires_grad
-                or old_stps_view.requires_grad
-            )
-        ):
+        if not needs_grad:
             Y, S, SY, _ = self._ensure_sy_cache(ctx)
             grad_in = grad_pad.cpu() if grad_pad.device != Y.device else grad_pad
             d_pad = compact_lbfgs_direction(
@@ -803,26 +809,14 @@ class LBFGS_Armijo(SegmentedLBFGSPolicy, Optimizer):
             return False
         n_iter = self.state.get(param, {}).get("n_iter", 0)
         capacity = min(group["history_size"], max(1, n_iter + max_iter - 1))
-        return (
-            param.device.type == "cuda"
-            and self._segments_are_dense
-            and not self.value_only_line_search
-            and not self.verbose
-            and param.dtype in (torch.float32, torch.float64)
-            and param.is_contiguous()
-            and 1 <= self._n_segments <= 65535
-            and self._segment_size > 0
-            and 1 <= capacity <= 256
-        )
+        return self._cuda_fast_capable(param, capacity)
 
     def _can_use_cuda_fast_path(self, ctx) -> bool:
         return (
-            ctx.x.device.type == "cuda"
-            and self._segments_are_dense
+            self._cuda_fast_capable(ctx.x, ctx.history_size)
             and ctx.loss_vec is not None
             and ctx.loss_vec.device == ctx.x.device
-            and not self.value_only_line_search
-            and not self.verbose
+            and ctx.flat_grad.is_contiguous()
             and not (
                 torch.is_grad_enabled()
                 and (
@@ -831,12 +825,6 @@ class LBFGS_Armijo(SegmentedLBFGSPolicy, Optimizer):
                     or ctx.old_dirs_mat.requires_grad
                 )
             )
-            and ctx.x.dtype in (torch.float32, torch.float64)
-            and ctx.x.is_contiguous()
-            and ctx.flat_grad.is_contiguous()
-            and 1 <= self._n_segments <= 65535
-            and self._segment_size > 0
-            and 1 <= ctx.history_size <= 256
         )
 
     def _ensure_cuda_fast_bufs(self, ctx):
@@ -886,21 +874,9 @@ class LBFGS_Armijo(SegmentedLBFGSPolicy, Optimizer):
         dev = ctx.x.device
 
         Y, S, SY, _ = self._ensure_sy_cache(ctx)
-        q_buf = self._lbfgs_q_buf
-        if q_buf is None or q_buf.shape != (poses, seg_size) or q_buf.device != dev:
-            q_buf = torch.empty((poses, seg_size), dtype=torch.float64, device=dev)
-            self._lbfgs_q_buf = q_buf
-            self._outer_graph_cache = None
-        small_need = 4 * poses * Y.shape[1]
-        small_buf = self._lbfgs_small_buf
-        if (
-            small_buf is None
-            or small_buf.numel() < small_need
-            or small_buf.device != dev
-        ):
-            small_buf = torch.empty((small_need,), dtype=torch.float64, device=dev)
-            self._lbfgs_small_buf = small_buf
-            self._outer_graph_cache = None
+        q_buf, small_buf = self._ensure_lbfgs_work_bufs(
+            poses, seg_size, Y.shape[1], dev, invalidate_graph=True
+        )
 
         if ctx.prev_flat_grad is None:
             ctx.prev_flat_grad = torch.empty_like(ctx.flat_grad)

@@ -2,9 +2,10 @@
 
 from dataclasses import dataclass
 from enum import Enum
+from functools import cached_property
 from importlib import import_module
-from types import MappingProxyType
-from typing import NamedTuple
+from types import FunctionType, MappingProxyType
+from typing import Any, NamedTuple
 
 from tmol_core.cache import AnnotationKey, PreparationCache
 
@@ -378,3 +379,49 @@ def coerce_score_type(score_type, target_enum):
     if isinstance(score_type, Enum) and name in target_enum.__members__:
         return target_enum[name]
     raise TypeError(f"score_type must be a {target_enum.__name__}")
+
+
+def collect_method_defaults(*bases) -> dict[str, Any]:
+    """Snapshot non-dunder descriptor defaults across preparation base classes."""
+    descriptor_types = (
+        FunctionType,
+        classmethod,
+        staticmethod,
+        property,
+        cached_property,
+    )
+    return {
+        name: val
+        for base in bases
+        for name, val in base.__dict__.items()
+        if not name.startswith("__") and isinstance(val, descriptor_types)
+    }
+
+
+def uses_default_preparation(
+    obj: Any,
+    base_cls: type,
+    defaults: dict[str, Any],
+    *,
+    allowed_instance_override: tuple[str, str] | None = None,
+) -> bool:
+    """Return whether ``obj`` uses stock preparation methods without overrides."""
+    cls = type(obj)
+    if cls is not base_cls and not ScoreTerm._is_stock.fget(obj):
+        return False
+    inst = obj.__dict__
+    sentinel = object()
+    for name, default_val in defaults.items():
+        if name in inst:
+            if (
+                allowed_instance_override is None
+                or name != allowed_instance_override[0]
+                or inst[name] is not inst.get(allowed_instance_override[1], sentinel)
+            ):
+                return False
+        for base in cls.__mro__:
+            if name in base.__dict__:
+                if base.__dict__[name] is not default_val:
+                    return False
+                break
+    return True

@@ -1120,11 +1120,6 @@ def _ligand_prep_cache_allowed() -> bool:
     return True
 
 
-def _clear_ligand_prep_cache() -> None:
-    with _LIGAND_PREP_CACHE_LOCK:
-        _LIGAND_PREP_CACHE.clear()
-
-
 def _prepare_ligand_via_smiles(
     ligand_info: NonStandardResidueInfo,
     *,
@@ -2245,6 +2240,25 @@ def prepare_ligands(  # noqa: C901
         fragment_definitions_by_name[ligand_name] = definition
         return True
 
+    def _flatten_fragment_preparations():
+        return [
+            fragment_prep
+            for definition in fragment_definitions_by_name.values()
+            for fragment_prep in definition.fragment_preparations
+        ]
+
+    def _pack_result(db, ordering, partners=frozenset()):
+        if return_fragment_definitions:
+            return (
+                db,
+                ordering,
+                tuple(fragment_definitions_by_name.values()),
+                *((frozenset(partners),) if return_cut_partners else ()),
+            )
+        if return_cut_partners:
+            return db, ordering, frozenset(partners)
+        return db, ordering
+
     if fragment_source_preparations:
         for prep in fragment_source_preparations.values():
             source = first_residue_by_name.get(prep.residue_type.name)
@@ -2259,11 +2273,7 @@ def prepare_ligands(  # noqa: C901
                 ) from err
             add_fragment_definition(prep.residue_type.name, definition)
         if fragment_definitions_by_name:
-            fragment_preparations = [
-                fragment_prep
-                for definition in fragment_definitions_by_name.values()
-                for fragment_prep in definition.fragment_preparations
-            ]
+            fragment_preparations = _flatten_fragment_preparations()
             _assert_fragment_names_available(param_db, fragment_preparations)
             param_db = _inject_ligand_preparations(
                 param_db,
@@ -2291,16 +2301,7 @@ def prepare_ligands(  # noqa: C901
             _write_preparations(
                 params_preparations, replacements, records, param_db, params_output
             )
-        if return_fragment_definitions:
-            return (
-                param_db,
-                canonical_ordering,
-                tuple(fragment_definitions_by_name.values()),
-                *((frozenset(),) if return_cut_partners else ()),
-            )
-        if return_cut_partners:
-            return param_db, canonical_ordering, frozenset()
-        return param_db, canonical_ordering
+        return _pack_result(param_db, canonical_ordering)
 
     logger.info("Found %d non-standard residue type(s) to prepare", len(ligands))
     cut_partners: frozenset[str] = frozenset()
@@ -2513,11 +2514,7 @@ def prepare_ligands(  # noqa: C901
         )
 
     if preparations or canonical_sites:
-        fragment_preparations = [
-            fragment_prep
-            for definition in fragment_definitions_by_name.values()
-            for fragment_prep in definition.fragment_preparations
-        ]
+        fragment_preparations = _flatten_fragment_preparations()
         _assert_fragment_names_available(param_db, fragment_preparations)
         partner_patches, partner_charges = _canonical_conjugation_parameters(
             param_db,
@@ -2581,16 +2578,7 @@ def prepare_ligands(  # noqa: C901
                 params_output,
             )
 
-    if return_fragment_definitions:
-        return (
-            param_db,
-            canonical_ordering,
-            tuple(fragment_definitions_by_name.values()),
-            *((frozenset(cut_partners),) if return_cut_partners else ()),
-        )
-    if return_cut_partners:
-        return param_db, canonical_ordering, frozenset(cut_partners)
-    return param_db, canonical_ordering
+    return _pack_result(param_db, canonical_ordering, cut_partners)
 
 
 def _ligand_info_from_cif(

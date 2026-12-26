@@ -589,31 +589,30 @@ def _prepare_conformer_layout_device(
         n_segs = (n_gens - 1) * n_conf
         seg_ids = torch.arange(n_segs, dtype=torch.int64, device=device)
 
+        def _expand_segments(starts, counts_flat, total_count, stride, table):
+            global_off = counts_flat.cumsum(0) - counts_flat
+            seg = torch.repeat_interleave(seg_ids, counts_flat, output_size=total_count)
+            local_idx = (
+                torch.arange(total_count, dtype=torch.int64, device=device)
+                - global_off[seg]
+            )
+            src = (
+                bt_for_conf[seg % n_conf] * stride + starts.reshape(-1)[seg] + local_idx
+            )
+            return seg, table[src]
+
         starts_n = bounds_t[:-1, :, 0].to(torch.int64)
         n_nodes = bounds_t[1:, :, 0].to(torch.int64) - starts_n
         gen_node_offsets = (n_nodes.cumsum(dim=1) - n_nodes).to(torch.int32)
 
         if node_count > 0:
-            n_nodes_flat = n_nodes.reshape(-1)
-            global_node_off = n_nodes_flat.cumsum(0) - n_nodes_flat
-            node_seg = torch.repeat_interleave(
-                seg_ids, n_nodes_flat, output_size=node_count
+            node_seg, local_nodes = _expand_segments(
+                starts_n, n_nodes.reshape(-1), node_count, stride_n, nodes_flat
             )
-            conf_of_node = node_seg % n_conf
-            local_n_idx = (
-                torch.arange(node_count, dtype=torch.int64, device=device)
-                - global_node_off[node_seg]
-            )
-            src_node = (
-                bt_for_conf[conf_of_node] * stride_n
-                + starts_n.reshape(-1)[node_seg]
-                + local_n_idx
-            )
-            local_nodes = nodes_flat[src_node]
             offsets_i32 = offsets.to(torch.int32)
             nodes = torch.where(
                 local_nodes != 0,
-                local_nodes + offsets_i32[conf_of_node],
+                local_nodes + offsets_i32[node_seg % n_conf],
                 local_nodes,
             )
         else:
@@ -622,21 +621,10 @@ def _prepare_conformer_layout_device(
         if scan_count > 0:
             starts_s = bounds_t[:-1, :, 1].to(torch.int64)
             n_scans_flat = (bounds_t[1:, :, 1].to(torch.int64) - starts_s).reshape(-1)
-            global_scan_off = n_scans_flat.cumsum(0) - n_scans_flat
-            scan_seg = torch.repeat_interleave(
-                seg_ids, n_scans_flat, output_size=scan_count
+            scan_seg, local_scans = _expand_segments(
+                starts_s, n_scans_flat, scan_count, stride_s, scans_flat
             )
-            conf_of_scan = scan_seg % n_conf
-            local_s_idx = (
-                torch.arange(scan_count, dtype=torch.int64, device=device)
-                - global_scan_off[scan_seg]
-            )
-            src_scan = (
-                bt_for_conf[conf_of_scan] * stride_s
-                + starts_s.reshape(-1)[scan_seg]
-                + local_s_idx
-            )
-            scans = scans_flat[src_scan] + gen_node_offsets.reshape(-1)[scan_seg]
+            scans = local_scans + gen_node_offsets.reshape(-1)[scan_seg]
         else:
             scans = torch.empty((0,), dtype=torch.int32, device=device)
 

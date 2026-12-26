@@ -148,11 +148,6 @@ class GridScorer:
             device=device,
         )
         self._charges = ligand_charges.to(device=device, dtype=dtype)
-        # Per-pose overrides, set when a population's poses hold different
-        # ligand block types: [pose, atom] each, present=False zeroing a slot.
-        self._pose_grid_index: torch.Tensor | None = None
-        self._pose_charges: torch.Tensor | None = None
-        self._pose_present: torch.Tensor | None = None
         #: (movable slot -> this pose's local index, slot is present) for the
         #: ligand-intra modules, or None while every pose is one molecule.
         self._intra_packing: tuple[torch.Tensor, torch.Tensor] | None = None
@@ -355,75 +350,6 @@ class GridScorer:
         if self.live_ligand_intra is not None:
             self.live_ligand_intra.set_rep_scale(scale)
 
-    def _grid_channels(self, grid_coords: torch.Tensor):
-        """Per-atom ``fa_atr, fa_rep, fa_sol, fa_elec`` values and gradients.
-
-        Returns ``(values [pose, atom, 4], gradients [pose, atom, 4, 3],
-        penalty [pose, atom], penalty_gradient [pose, atom, 3])`` in Cartesian
-        units, before term weights.
-        """
-        n_poses, n_atoms, _ = grid_coords.shape
-        grids = self.grids
-        indices = grids.geometry.zero_based_index_from_cartesian(
-            grid_coords.reshape(-1, 3)
-        ).contiguous()
-        rows = self._type_table.shape[0]
-        if n_poses % rows:
-            raise ValueError(
-                "grid tables need one row per pool pose, dividing the batch"
-            )
-        table_row = torch.arange(n_poses, device=self.device) % rows
-        atom_type = self._type_table[table_row].reshape(-1)
-        charge = self._charge_table[table_row].reshape(-1)
-        keep = atom_type >= 0
-        atom_type = atom_type.clamp(min=0)
-
-        def interp(coeffs, scales, grid_idx, penalty_val):
-            if scales is not None or coeffs.dtype in LOW_PRECISION_GRID_DTYPES:
-                return interpolate_with_derivatives_scaled(
-                    coeffs,
-                    self._empty_scale if scales is None else scales,
-                    indices,
-                    grid_idx,
-                    penalty_val,
-                )
-            return interpolate_with_derivatives(coeffs, indices, grid_idx, penalty_val)
-
-        atr, d_atr, penalty, d_penalty = interp(
-            grids.fa_atr_coeffs, grids.fa_atr_scales, atom_type, OUT_OF_BOUNDS_PENALTY
-        )
-        rep, d_rep, _, _ = interp(
-            grids.fa_rep_coeffs, grids.fa_rep_scales, atom_type, 0.0
-        )
-        sol, d_sol, _, _ = interp(
-            grids.fa_sol_coeffs, grids.fa_sol_scales, atom_type, 0.0
-        )
-        elec, d_elec, _, _ = interp(
-            grids.fa_elec_coeffs[None],
-            grids.fa_elec_scales,
-            torch.zeros_like(atom_type),
-            0.0,
-        )
-        scale = 1.0 / grids.geometry.voxel_spacing
-        values = torch.stack((atr, ixform_rep(rep), sol, charge * elec), dim=1)
-        # fa_rep is stored transformed; chain rule through its inverse.
-        d_rep = d_rep * (-4.0 * rep.pow(-5))[:, None]
-        gradients = torch.stack((d_atr, d_rep, d_sol, charge[:, None] * d_elec), dim=1)
-        # A slot this pose's block type has no atom for scores nothing, whatever
-        # its coordinate: replaced rather than scaled, since a coordinate off
-        # the grid gives a non-finite fa_rep chain rule.
-        zero = values.new_zeros(())
-        values = torch.where(keep[:, None], values, zero)
-        gradients = torch.where(keep[:, None, None], gradients, zero)
-        penalty = torch.where(keep, penalty, zero)
-        d_penalty = torch.where(keep[:, None], d_penalty, zero)
-        return (
-            values.reshape(n_poses, n_atoms, 4),
-            (gradients * scale).reshape(n_poses, n_atoms, 4, 3),
-            penalty.reshape(n_poses, n_atoms),
-            (d_penalty * scale).reshape(n_poses, n_atoms, 3),
-        )
-
     def set_pose_atom_state(
         self,
         grid_index: torch.Tensor | None,
@@ -437,9 +363,6 @@ class GridScorer:
         ``None`` for ``grid_index`` restores the shared vectors.
         """
         if grid_index is None:
-            self._pose_grid_index = None
-            self._pose_charges = None
-            self._pose_present = None
             self._set_tables(self._grid_index[None], self._charges[None])
             return
         if charges is None or present is None:
@@ -455,30 +378,15 @@ class GridScorer:
                     f"per-pose {name} must be [pose, {n_atoms}], got "
                     f"{tuple(tensor.shape)}"
                 )
-        # A captured CUDA graph reads these by address, so a new population
-        # writes into the same buffers. Only a changed pose count reallocates,
-        # and that invalidates the capture through its own shape.
         shape = (grid_index.shape[0], n_atoms)
-        if self._pose_grid_index is None or self._pose_grid_index.shape != shape:
-            self._pose_grid_index = torch.empty(
-                shape, dtype=torch.int64, device=self.device
-            )
-            self._pose_charges = torch.empty(
-                shape, dtype=self._charges.dtype, device=self.device
-            )
-            self._pose_present = torch.empty(
-                shape, dtype=torch.bool, device=self.device
-            )
-        self._pose_grid_index.copy_(grid_index)
-        self._pose_charges.copy_(charges)
-        self._pose_present.copy_(present)
+        grid_index = grid_index.to(device=self.device, dtype=torch.int64)
+        charges = charges.to(device=self.device, dtype=self._charges.dtype).expand(
+            shape
+        )
+        present = present.to(device=self.device, dtype=torch.bool).expand(shape)
         self._set_tables(
-            torch.where(
-                self._pose_present,
-                self._pose_grid_index,
-                self._pose_grid_index.new_full((), -1),
-            ),
-            self._pose_charges,
+            torch.where(present, grid_index, grid_index.new_full((), -1)),
+            charges,
         )
 
     def set_intra_topology(
@@ -538,8 +446,53 @@ class GridScorer:
         """Weighted ``fa_atr, fa_rep, fa_sol, fa_elec`` per pose, without the
         out-of-bounds penalty: ``[pose, 4]``."""
         with torch.no_grad():
-            values = self._grid_channels(self._grid_coords(coords.detach()))[0]
-            return (values * self._weights).sum(dim=1)
+            grid_coords = self._grid_coords(coords.detach())
+            n_poses, n_atoms, _ = grid_coords.shape
+            grids = self.grids
+            indices = grids.geometry.zero_based_index_from_cartesian(
+                grid_coords.reshape(-1, 3)
+            ).contiguous()
+            rows = self._type_table.shape[0]
+            if n_poses % rows:
+                raise ValueError(
+                    "grid tables need one row per pool pose, dividing the batch"
+                )
+            table_row = torch.arange(n_poses, device=self.device) % rows
+            atom_type = self._type_table[table_row].reshape(-1)
+            charge = self._charge_table[table_row].reshape(-1)
+            keep = atom_type >= 0
+            atom_type = atom_type.clamp(min=0)
+
+            def interp(coeffs, scales, grid_idx, penalty_val):
+                if scales is not None or coeffs.dtype in LOW_PRECISION_GRID_DTYPES:
+                    return interpolate_with_derivatives_scaled(
+                        coeffs,
+                        self._empty_scale if scales is None else scales,
+                        indices,
+                        grid_idx,
+                        penalty_val,
+                    )[0]
+                return interpolate_with_derivatives(
+                    coeffs, indices, grid_idx, penalty_val
+                )[0]
+
+            atr = interp(
+                grids.fa_atr_coeffs,
+                grids.fa_atr_scales,
+                atom_type,
+                OUT_OF_BOUNDS_PENALTY,
+            )
+            rep = interp(grids.fa_rep_coeffs, grids.fa_rep_scales, atom_type, 0.0)
+            sol = interp(grids.fa_sol_coeffs, grids.fa_sol_scales, atom_type, 0.0)
+            elec = interp(
+                grids.fa_elec_coeffs[None],
+                grids.fa_elec_scales,
+                torch.zeros_like(atom_type),
+                0.0,
+            )
+            values = torch.stack((atr, ixform_rep(rep), sol, charge * elec), dim=1)
+            values = torch.where(keep[:, None], values, values.new_zeros(()))
+            return (values.reshape(n_poses, n_atoms, 4) * self._weights).sum(dim=1)
 
     def value_and_grad(self, coords: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         """Per-pose energy ``[pose]`` and gradient ``[pose, atom, 3]``, graph-free.
@@ -585,39 +538,44 @@ class GridScorer:
                 _commit_mps()
                 live = self._live_terms(coords, need_gradient)
                 atom_energies, grad = (t.cpu() for t in pending)
-            elif grids.has_coeff_scales:
-                empty = self._empty_scale
-                lk_scale = (
-                    grids.lk_ball_scales
-                    if (
-                        self._lk_heavy_coeffs.shape[0]
-                        and grids.lk_ball_scales is not None
-                    )
-                    else empty
-                )
-                atom_energies, grad = grid_score_atoms_scaled(
-                    coords,
-                    self._grid_atom_index,
-                    self._type_table,
-                    self._charge_table,
-                    grids.fa_atr_coeffs,
-                    grids.fa_rep_coeffs,
-                    grids.fa_sol_coeffs,
-                    grids.fa_elec_coeffs[None],
-                    self._lk_heavy_coeffs,
-                    empty if grids.fa_atr_scales is None else grids.fa_atr_scales,
-                    empty if grids.fa_rep_scales is None else grids.fa_rep_scales,
-                    empty if grids.fa_sol_scales is None else grids.fa_sol_scales,
-                    empty if grids.fa_elec_scales is None else grids.fa_elec_scales,
-                    lk_scale,
-                    grids.geometry.origin,
-                    grids.geometry.voxel_spacing,
-                    self._weights,
-                    OUT_OF_BOUNDS_PENALTY,
-                )
-                live = None
             else:
-                atom_energies, grad = grid_score_atoms(
+                scaled = grids.has_coeff_scales
+                atom_scale_args = (
+                    (
+                        (
+                            self._empty_scale
+                            if grids.fa_atr_scales is None
+                            else grids.fa_atr_scales
+                        ),
+                        (
+                            self._empty_scale
+                            if grids.fa_rep_scales is None
+                            else grids.fa_rep_scales
+                        ),
+                        (
+                            self._empty_scale
+                            if grids.fa_sol_scales is None
+                            else grids.fa_sol_scales
+                        ),
+                        (
+                            self._empty_scale
+                            if grids.fa_elec_scales is None
+                            else grids.fa_elec_scales
+                        ),
+                        (
+                            grids.lk_ball_scales
+                            if (
+                                self._lk_heavy_coeffs.shape[0]
+                                and grids.lk_ball_scales is not None
+                            )
+                            else self._empty_scale
+                        ),
+                    )
+                    if scaled
+                    else ()
+                )
+                atom_op = grid_score_atoms_scaled if scaled else grid_score_atoms
+                atom_energies, grad = atom_op(
                     coords,
                     self._grid_atom_index,
                     self._type_table,
@@ -627,6 +585,7 @@ class GridScorer:
                     grids.fa_sol_coeffs,
                     grids.fa_elec_coeffs[None],
                     self._lk_heavy_coeffs,
+                    *atom_scale_args,
                     grids.geometry.origin,
                     grids.geometry.voxel_spacing,
                     self._weights,
@@ -638,52 +597,47 @@ class GridScorer:
                 self._lk_heavy_coeffs.shape[0]
                 and self.live_lk_ball.ligand_polar_atoms.numel()
             ):
-                if grids.has_coeff_scales:
-                    empty = self._empty_scale
-                    grid_score_waters_scaled(
-                        coords,
-                        *self._lk_tables,
-                        self._polar_type_table,
-                        grids.lk_ball_water_coeffs,
-                        grids.lk_bridge_coeffs,
+                scaled = grids.has_coeff_scales
+                pair = None if scaled else self._packed_waters()
+                waters_op = (
+                    grid_score_waters_scaled
+                    if scaled
+                    else (
+                        grid_score_waters if pair is None else grid_score_waters_packed
+                    )
+                )
+                water_scale_args = (
+                    (
                         (
-                            empty
+                            self._empty_scale
                             if grids.lk_ball_water_scales is None
                             else grids.lk_ball_water_scales
                         ),
                         (
-                            empty
+                            self._empty_scale
                             if grids.lk_bridge_scales is None
                             else grids.lk_bridge_scales
                         ),
-                        grids.geometry.origin,
-                        grids.geometry.voxel_spacing,
-                        GRID_LK_BALL_WATER_DISTANCE,
-                        GRID_LK_BALL_FADE,
-                        grids.lk_bridge_enabled,
-                        energies,
-                        grad,
                     )
-                else:
-                    pair = self._packed_waters()
-                    waters_op = (
-                        grid_score_waters if pair is None else grid_score_waters_packed
-                    )
-                    waters_op(
-                        coords,
-                        *self._lk_tables,
-                        self._polar_type_table,
-                        grids.lk_ball_water_coeffs,
-                        grids.lk_bridge_coeffs,
-                        grids.geometry.origin,
-                        grids.geometry.voxel_spacing,
-                        GRID_LK_BALL_WATER_DISTANCE,
-                        GRID_LK_BALL_FADE,
-                        grids.lk_bridge_enabled,
-                        energies,
-                        grad,
-                        *((pair,) if pair is not None else ()),
-                    )
+                    if scaled
+                    else ()
+                )
+                waters_op(
+                    coords,
+                    *self._lk_tables,
+                    self._polar_type_table,
+                    grids.lk_ball_water_coeffs,
+                    grids.lk_bridge_coeffs,
+                    *water_scale_args,
+                    grids.geometry.origin,
+                    grids.geometry.voxel_spacing,
+                    GRID_LK_BALL_WATER_DISTANCE,
+                    GRID_LK_BALL_FADE,
+                    grids.lk_bridge_enabled,
+                    energies,
+                    grad,
+                    *((pair,) if pair is not None else ()),
+                )
 
             if live is None:
                 live = self._live_terms(coords, need_gradient)
