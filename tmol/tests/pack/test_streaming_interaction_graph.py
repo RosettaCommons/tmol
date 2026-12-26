@@ -406,3 +406,106 @@ def test_pack_stream_ig_op5_negative_view_writeback_and_version(torch_device):
     torch.testing.assert_close(base_bg, -ref_bg, atol=0, rtol=0)
     torch.testing.assert_close(base_e1, -ref_e1, atol=0, rtol=0)
     torch.testing.assert_close(base_e2, -ref_e2, atol=0, rtol=0)
+
+
+@requires_cuda
+@pytest.mark.parametrize("hub_degree", [16, 66])
+@pytest.mark.parametrize("batched", [False, True], ids=["speculative", "batched"])
+def test_cuda_annealer_hub_and_low_degree_bit_exact_with_captured_tile32(
+    hub_degree, batched
+):
+    """Eager degree-aware dispatch must stay bit-exact with captured TileSize=32."""
+    device = torch.device("cuda")
+    sm_count = torch.cuda.get_device_properties(device).multi_processor_count
+    n_histories = (4 * sm_count + 1) if batched else 8
+    n_res = 67
+    counts = [[4] * n_res]
+    metadata = graph_metadata(counts, device)
+    edges = [(0, 0, i) for i in range(1, hub_degree + 1)]
+    if hub_degree == 16:
+        edges.extend((0, i, i + 1) for i in range(1, n_res - 1))
+    indices, _ = score_entries(metadata, edges)
+    gen = torch.Generator().manual_seed(17)
+    values = torch.randn(indices.size(1), generator=gen)
+    values[: 4 * n_res] += (
+        torch.randn(n_res, 1, generator=gen).expand(n_res, 4).reshape(-1) * 1e7
+    )
+    graph = staged_graph(metadata, [(indices, values.to(device))], chunk_size=16)
+    maximum, arrays = _annealing_inputs(graph)
+    seeds = torch.tensor([41, 839, 107], dtype=torch.int64, device=device)
+    inputs = [*arrays, seeds]
+
+    eager_scores, eager_assignments = _bridge.pack_anneal(
+        maximum, 16, n_histories, inputs
+    )
+
+    stream = torch.cuda.Stream(device=device)
+    stream.wait_stream(torch.cuda.current_stream(device))
+    with torch.cuda.stream(stream):
+        # Warm up workspace allocations before capturing the TileSize=32 path.
+        _bridge.pack_anneal(maximum, 16, n_histories, inputs)
+    torch.cuda.current_stream(device).wait_stream(stream)
+
+    captured_graph = torch.cuda.CUDAGraph()
+    with torch.cuda.graph(captured_graph, stream=stream):
+        captured_scores, captured_assignments = _bridge.pack_anneal(
+            maximum, 16, n_histories, inputs
+        )
+    captured_graph.replay()
+    torch.cuda.synchronize(device)
+
+    assert torch.equal(eager_scores, captured_scores)
+    assert torch.equal(eager_assignments, captured_assignments)
+
+
+@requires_cuda
+def test_cuda_annealer_batched_disables_res_cache_above_256_residues():
+    """Batched annealing must disable the per-residue cache above 256 residues."""
+    device = torch.device("cuda")
+    sm_count = torch.cuda.get_device_properties(device).multi_processor_count
+    n_histories = 4 * sm_count + 1
+    n_res = 257
+    padded_res = 1025
+    edges = [
+        (0, min(i, (i + j) % n_res), max(i, (i + j) % n_res))
+        for i in range(n_res)
+        for j in (1, 2)
+    ]
+    seeds = torch.tensor([41, 839, 107], dtype=torch.int64, device=device)
+
+    meta = graph_metadata([[4] * n_res], device)
+    indices, _ = score_entries(meta, edges)
+    gen = torch.Generator().manual_seed(6)
+    values = torch.randn(indices.shape[1], generator=gen)
+    values[4 * n_res :].view(-1, 4, 4).add_(
+        10000.0 * torch.randn(len(edges), 1, 1, generator=gen)
+    )
+    max_rot, arrays = _annealing_inputs(
+        staged_graph(meta, [(indices, values.to(device))], chunk_size=16)
+    )
+    assert arrays[3].shape[1] == n_res
+    scores_257, assigns_257 = _bridge.pack_anneal(
+        max_rot, 16, n_histories, [*arrays, seeds]
+    )
+
+    # A second pose with 1025 residues forces the uncached batched kernel while
+    # keeping pose 0's interaction graph and RNG stream identical.
+    padded_meta = graph_metadata(
+        [[4] * n_res + [0] * (padded_res - n_res), [2] * padded_res], device
+    )
+    padded_indices, _ = score_entries(padded_meta, edges)
+    padded_values = torch.zeros(padded_indices.shape[1], dtype=values.dtype)
+    padded_values[: 4 * n_res] = values[: 4 * n_res]
+    padded_values[4 * n_res + 2 * padded_res :] = values[4 * n_res :]
+    padded_max_rot, padded_arrays = _annealing_inputs(
+        staged_graph(
+            padded_meta, [(padded_indices, padded_values.to(device))], chunk_size=16
+        )
+    )
+    assert padded_arrays[3].shape[1] == padded_res
+    scores_pad, assigns_pad = _bridge.pack_anneal(
+        padded_max_rot, 16, n_histories, [*padded_arrays, seeds]
+    )
+
+    assert torch.equal(scores_257[0], scores_pad[0])
+    assert torch.equal(assigns_257[0], assigns_pad[0, :, :n_res])

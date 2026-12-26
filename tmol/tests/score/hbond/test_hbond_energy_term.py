@@ -221,3 +221,33 @@ def test_compact_specialization_preserves_subsets(
             torch.testing.assert_close(
                 actual_grad, expected_grad, atol=tolerance, rtol=tolerance
             )
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+def test_rotamer_hbond_nan_coord_matches_grad_path(
+    ubq_pdb, default_database, torch_device, dtype
+):
+    pose = pose_stack_from_file(ubq_pdb, device=torch_device, optimize_hydrogens=False)
+    pose, rotamers, term = _current_rotamers(pose, default_database)
+    sparse = term.render_rotamer_scoring_module(pose, rotamers)
+
+    base_coords = rotamers.coords.to(dtype).detach()
+    with torch.no_grad():
+        _, indices = sparse(base_coords)
+
+    poisoned = base_coords.clone()
+    poisoned[::13] = float("nan")
+    with torch.no_grad():
+        no_grad_values, _ = sparse(poisoned, indices)
+    grad_values, _ = sparse(poisoned.detach().requires_grad_(True), indices)
+    grad_values = grad_values.detach()
+
+    no_grad_nan = torch.isnan(no_grad_values)
+    grad_nan = torch.isnan(grad_values)
+    assert torch.equal(no_grad_nan, grad_nan)
+    assert int(no_grad_nan.sum().item()) > 0
+    finite = ~no_grad_nan
+    tol = 1e-12 if dtype == torch.float64 else 1e-5
+    torch.testing.assert_close(
+        no_grad_values[finite], grad_values[finite], rtol=tol, atol=tol
+    )
