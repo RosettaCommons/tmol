@@ -106,12 +106,12 @@ void constraint_candidate_fill_native(
                                  + (coupled ? local : local / n_first)
                            : first;
     sparse_indices[output] = Vec<Index, 3>{blocks[0], first, second};
+    Int const first_block = ctx.atoms[source][0][1];
+    Int const first_offset = ctx.coordinate_offsets[first];
+    Int const second_offset = two ? ctx.coordinate_offsets[second] : Int(0);
     for (int a = 0; a < 4; ++a) {
       auto const atom = ctx.atoms[source][a];
-      bool const on_first = atom[1] == ctx.atoms[source][0][1];
-      Int const offset = on_first
-                             ? ctx.coordinate_offsets[first]
-                             : (two ? ctx.coordinate_offsets[second] : Int(0));
+      Int const offset = atom[1] == first_block ? first_offset : second_offset;
       atom_indices[output][a] = offset + atom[2];
     }
   };
@@ -198,15 +198,20 @@ void launch_constraint_plan_native(
     Real energy = Real(0);
 
     switch (op) {
-      case CONSTRAINT_HARMONIC: {
-        Vec<Real, 3> const diff = coords[a[0]] - coords[a[1]];
-        Real const dist = diff.norm();
-        Real const z = (dist - p[0]) / p[1];
+      case CONSTRAINT_HARMONIC:
+      case CONSTRAINT_HARMONIC_COORDINATE: {
+        bool const pair = op == CONSTRAINT_HARMONIC;
+        Vec<Real, 3> const target =
+            pair ? coords[a[1]] : Vec<Real, 3>{p[1], p[2], p[3]};
+        Vec<Real, 3> const diff = coords[a[0]] - target;
+        Real const dist = diff.norm(), sd = p[pair ? 1 : 4];
+        Real const z = (dist - p[0]) / sd;
         energy = z * z;
         if (compute_derivs && dist > Real(0)) {
-          Vec<Real, 3> const g = ((Real(2) * z / p[1]) * w / dist) * diff;
+          Vec<Real, 3> const g = ((Real(2) * z / sd) * w / dist) * diff;
           accumulate_constraint_grad<D, GradReal, Real>(dV_dx, a[0], g);
-          accumulate_constraint_grad<D, GradReal, Real>(dV_dx, a[1], -g);
+          if (pair)
+            accumulate_constraint_grad<D, GradReal, Real>(dV_dx, a[1], -g);
         }
         break;
       }
@@ -233,18 +238,6 @@ void launch_constraint_plan_native(
           accumulate_constraint_grad<D, GradReal, Real>(
               dV_dx, a[1], -(du + dv));
           accumulate_constraint_grad<D, GradReal, Real>(dV_dx, a[2], dv);
-        }
-        break;
-      }
-      case CONSTRAINT_HARMONIC_COORDINATE: {
-        Vec<Real, 3> const target{p[1], p[2], p[3]};
-        Vec<Real, 3> const diff = coords[a[0]] - target;
-        Real const dist = diff.norm();
-        Real const z = (dist - p[0]) / p[4];
-        energy = z * z;
-        if (compute_derivs && dist > Real(0)) {
-          Vec<Real, 3> const g = ((Real(2) * z / p[4]) * w / dist) * diff;
-          accumulate_constraint_grad<D, GradReal, Real>(dV_dx, a[0], g);
         }
         break;
       }
