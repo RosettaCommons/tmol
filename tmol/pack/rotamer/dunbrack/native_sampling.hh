@@ -52,7 +52,8 @@ struct DunbrackSamplingPlan {
 };
 
 // Possible counts/offsets are prepared from host library metadata first.
-// Every other scratch element is overwritten by prepare_sampling_plan.
+// The staged adapter still supplies boundaries, keep, count_prefix and
+// count_workspace. Neither eager nor staged sampling reads these four slots.
 template <typename Real, typename Int, Device D>
 struct DunbrackSamplingScratch {
   TView<Int, 1, D> n_possible_rotamers_per_brt;
@@ -224,15 +225,11 @@ struct NativeDunbrackChiSampler {
       Context& mgr,
       TView<Real, 1, D> prob_cumsum_limit_for_buildable_restype,
       TView<Int, 1, D> n_possible_rotamers_per_brt,
-      TView<Int, 1, D> brt_for_possible_rotamer,
       TView<Int, 1, D> possible_rotamer_offset_for_brt,
       TView<Real, 1, D> rotamer_probability,
       TView<Int, 1, D> n_rotamers_to_build_per_brt,
       TView<Real, 1, D> rotamer_probability_cumsum,
-      TView<Int, 1, D> build_possible_rotamer,
-      TView<Int, 1, D> count_rotamers_to_build,
-      score::common::SegmentedScanWorkspace<Real, D> probability_workspace,
-      score::common::SegmentedScanWorkspace<Int, D> count_workspace);
+      score::common::SegmentedScanWorkspace<Real, D> probability_workspace);
 
   static Int count_expanded_rotamers(
       Context& mgr,
@@ -261,12 +258,6 @@ struct NativeDunbrackChiSampler {
       Context& mgr,
       TView<Int, 1, D> n_rotamers_to_build_per_brt_offsets,
       TView<Int, 1, D> brt_for_rotamer);
-
-  static void map_from_rotamer_index_to_brt_into(
-      Context& mgr,
-      TView<Int, 1, D> n_rotamers_to_build_per_brt_offsets,
-      TView<Int, 1, D> brt_for_rotamer,
-      TView<Int, 1, D> brt_for_rotamer_start);
 
   static void sample_chi_for_rotamers(
       Context& mgr,
