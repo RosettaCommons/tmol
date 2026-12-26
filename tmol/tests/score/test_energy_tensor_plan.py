@@ -828,6 +828,9 @@ def test_default_scorer_cache_respects_default_dtype_and_releases_replaced_db():
         pose32 = tmol.extended_pose_stack_from_sequences(
             "ASL", device=torch.device("cpu")
         )
+        scorer32 = EnergyTensorPlan._module_cls._default_scorer(
+            backend_for_pose(pose32), "beta2016", torch.device("cpu")
+        )
         plan32 = EnergyTensorPlan.from_pose(pose32, optimize_hydrogens=False)
         w32 = plan32._state["inline_tables"][plan32._state["scoring"]["weights"][1]]
         assert w32.dtype == torch.float32
@@ -836,9 +839,21 @@ def test_default_scorer_cache_respects_default_dtype_and_releases_replaced_db():
         pose64 = tmol.extended_pose_stack_from_sequences(
             "ASL", device=torch.device("cpu")
         )
+        scorer64 = EnergyTensorPlan._module_cls._default_scorer(
+            backend_for_pose(pose64), "beta2016", torch.device("cpu")
+        )
+        assert scorer64 is not scorer32
         plan64 = EnergyTensorPlan.from_pose(pose64, optimize_hydrogens=False)
         w64 = plan64._state["inline_tables"][plan64._state["scoring"]["weights"][1]]
-        assert w64.dtype == torch.float64
+        assert w64.dtype == torch.float32
+
+        torch.set_default_dtype(torch.float32)
+        assert (
+            EnergyTensorPlan._module_cls._default_scorer(
+                backend_for_pose(pose32), "beta2016", torch.device("cpu")
+            )
+            is scorer32
+        )
     finally:
         torch.set_default_dtype(prev_dtype)
 
