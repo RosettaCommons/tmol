@@ -43,9 +43,8 @@ from tmol_core.scoring.tensor_energy import (
     BaseScoringTensorParameters,
     array_sha256_key,
     decode_tree as _decode_tree,
-    decompress_record_bytes as _decompress_record_bytes,
     is_zstd_tensor_record,
-    parse_record_header,
+    read_record_into as _read_record_into,
     NP_DTYPES,
     validate_pose_coords,
 )
@@ -153,21 +152,29 @@ def _read_record_host(
     path: Path,
     *,
     spec: dict[str, Any] | None = None,
+    file_spec: Any = None,
     max_bytes: int = 256 * 2**20,
     pin_memory: bool = False,
 ) -> tuple[Any, list[tuple[int, int, torch.dtype, list[int]]], torch.Tensor]:
-    data = _decompress_record_bytes(path, spec=spec, max_bytes=max_bytes)
-    tree, raw_checked, start = parse_record_header(data, allowed_dtypes=_dtypes)
-    checked = [(off, sz, _dtypes[kind], sh) for off, sz, kind, sh in raw_checked]
-    raw = np.frombuffer(data, dtype=np.uint8, offset=start)
-    # Typed views need unit byte stride, even for an empty weight vector.
-    host = torch.empty(
-        raw.size,
-        dtype=torch.uint8,
-        device="cpu",
-        pin_memory=pin_memory and raw.size > 0,
+    def _alloc(size: int) -> tuple[torch.Tensor, memoryview]:
+        # Typed views need unit byte stride, even for an empty weight vector.
+        host = torch.empty(
+            size,
+            dtype=torch.uint8,
+            device="cpu",
+            pin_memory=pin_memory and size > 0,
+        )
+        return host, memoryview(host.numpy())
+
+    tree, raw_checked, host, _comp_len, _digest = _read_record_into(
+        path,
+        _alloc,
+        spec=spec,
+        file_spec=file_spec,
+        max_bytes=max_bytes,
+        allowed_dtypes=_dtypes,
     )
-    host.numpy()[:] = raw
+    checked = [(off, sz, _dtypes[kind], sh) for off, sz, kind, sh in raw_checked]
     return tree, checked, host
 
 
@@ -314,6 +321,14 @@ class ScoringTensorParameters(BaseScoringTensorParameters):
         if not is_zstd_tensor_record(path):
             return torch.load(path, map_location="cpu", weights_only=True, mmap=True)
         parsed = _read_record_host(path, max_bytes=max_bytes)
+        return _materialize_record(parsed, device=torch.device("cpu"))[0]
+
+    @classmethod
+    @_reusable_setup
+    def _read_checked(cls, path, max_bytes, file_spec=None):
+        if file_spec is None or not is_zstd_tensor_record(path):
+            return super()._read_checked(path, max_bytes, file_spec=file_spec)
+        parsed = _read_record_host(path, file_spec=file_spec, max_bytes=max_bytes)
         return _materialize_record(parsed, device=torch.device("cpu"))[0]
 
 

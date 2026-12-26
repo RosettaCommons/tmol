@@ -21,34 +21,61 @@ def variant_atoms(canonical_ordering, chemical_db, res_types):
     classes = canonical_ordering.restype_io_equiv_classes
     present = {int(c) for c in numpy.unique(res_types[res_types >= 0]).tolist()}
     wanted = {classes[c]: c for c in present}
-    atom_type = {at.name: at for at in chemical_db.atom_types}
-    hydrogens = {}
-    donates = {}
-    parent = {c: {} for c in present}
-    linked = {}
+    atom_index_map = canonical_ordering.restypes_atom_index_mapping
+    atom_types = {at.name: at for at in chemical_db.atom_types}
+    elem_of = {name: at.element for name, at in atom_types.items()}
+    donor_types = frozenset(
+        name for name, at in atom_types.items() if at.is_metal_donor
+    )
+    hydrogens: dict[int, dict[int, set[int]]] = {}
+    donates: dict[int, dict[int, set[int]]] = {}
+    parent: dict[int, dict[int, int]] = {c: {} for c in present}
+    linked: dict[int, set[int]] = {}
     for res in chemical_db.residues:
         c = wanted.get(res.io_equiv_class)
         if c is None:
             continue
         v = _special_case_variant_index(res)
-        index = canonical_ordering.restypes_atom_index_mapping[res.io_equiv_class]
-        linked.setdefault(c, set()).update(
-            index[x.atom] for x in res.connections if x.atom in index
-        )
-        element = {}
+        index = atom_index_map[res.io_equiv_class]
+        l_set = linked.get(c)
+        if l_set is None:
+            l_set = linked[c] = set()
+        for x in res.connections:
+            idx = index.get(x.atom)
+            if idx is not None:
+                l_set.add(idx)
+        element: dict[str, str] = {}
+        h_set = None
+        d_set = None
+        collect_h = v <= DEPROTONATED_VAR_IND
         for a in res.atoms:
-            at = atom_type.get(a.atom_type)
-            if a.name not in index or at is None:
+            aname = a.name
+            idx = index.get(aname)
+            if idx is None:
                 continue
-            element[a.name] = at.element
-            if at.element == "H" and v <= DEPROTONATED_VAR_IND:
-                hydrogens.setdefault(c, {}).setdefault(v, set()).add(index[a.name])
-            if at.is_metal_donor:
-                donates.setdefault(c, {}).setdefault(v, set()).add(index[a.name])
-        for a, b, *_ in res.bonds:
-            for h, heavy in ((a, b), (b, a)):
-                if element.get(h) == "H" and element.get(heavy, "H") != "H":
-                    parent.setdefault(c, {})[index[h]] = index[heavy]
+            atype = a.atom_type
+            el = elem_of.get(atype)
+            if el is None:
+                continue
+            element[aname] = el
+            if collect_h and el == "H":
+                if h_set is None:
+                    h_set = hydrogens.setdefault(c, {}).setdefault(v, set())
+                h_set.add(idx)
+            if atype in donor_types:
+                if d_set is None:
+                    d_set = donates.setdefault(c, {}).setdefault(v, set())
+                d_set.add(idx)
+        p_map = parent[c]
+        for bond in res.bonds:
+            a, b = bond[0], bond[1]
+            ea = element.get(a)
+            eb = element.get(b)
+            if ea == "H":
+                if eb is not None and eb != "H":
+                    p_map[index[a]] = index[b]
+            elif eb == "H" and ea is not None:
+                p_map[index[b]] = index[a]
     return hydrogens, donates, parent, linked
 
 

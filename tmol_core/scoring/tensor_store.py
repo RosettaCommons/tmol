@@ -14,7 +14,6 @@ from itertools import islice
 import json
 import os
 from pathlib import Path
-import shutil
 import sqlite3
 import threading
 from typing import Any, Self, TYPE_CHECKING
@@ -694,6 +693,18 @@ def _layout_bytes(value):
     return 0 if isinstance(value, int) else value.nbytes
 
 
+def _copy_and_sha256(src: Path, dst: Path) -> tuple[int, str]:
+    """Copy a verified binary shard while computing its byte length and SHA-256."""
+    hasher = hashlib.sha256()
+    total = 0
+    with src.open("rb") as fin, dst.open("wb") as fout:
+        while chunk := fin.read(1 << 20):
+            fout.write(chunk)
+            hasher.update(chunk)
+            total += len(chunk)
+    return total, hasher.hexdigest()
+
+
 class BaseEnergyTensorStore:
     """Framework-neutral sharded EnergyTensorStore base (LRU + async prefetch)."""
 
@@ -757,16 +768,15 @@ class BaseEnergyTensorStore:
             raise ValueError("Invalid EnergyTensorStore parameter manifest")
         pfile = str(pspec.get("file", "parameters.bin"))
         ppath = (self.root / pfile).resolve()
-        if ppath.parent != self.root or not matches_file_spec(
-            ppath, pspec, max_bytes=max_parameter_bytes
-        ):
+        if ppath.parent != self.root:
             raise ValueError(f"Shared {pfile} missing, oversized, or checksum differs")
-        params = self._param_cls.load(
+        params = self._param_cls._load_checked(
             ppath,
             expected_rid,
             device=target_dev,
             max_bytes=max_parameter_bytes,
-            _verify_keys=False,
+            verify_keys=False,
+            file_spec=pspec,
         )
         self._prepare_parameters(params, score_dtype)
         if params.nbytes > max_parameter_bytes:
@@ -1008,14 +1018,22 @@ class BaseEnergyTensorStore:
         ppath, tmp_p = sroot / "parameters.bin", sroot / "parameters.bin.tmp"
         if sole_bin is not None and sole_bin.resolve() == ppath.resolve():
             _invalidate_seal(sroot)
+            p_bytes = ppath.stat().st_size
+            p_sha256 = sha256_file(ppath)
         elif sole_bin is not None:
-            shutil.copyfile(sole_bin, tmp_p)
+            p_bytes, p_sha256 = _copy_and_sha256(sole_bin, tmp_p)
             _invalidate_seal(sroot)
             os.replace(tmp_p, ppath)
         else:
-            merged.save(tmp_p)
+            param_spec = merged.save(tmp_p)
             _invalidate_seal(sroot)
             os.replace(tmp_p, ppath)
+            if isinstance(param_spec, Mapping) and "bytes" in param_spec:
+                p_bytes = int(param_spec["bytes"])
+                p_sha256 = str(param_spec["sha256"])
+            else:
+                p_bytes = ppath.stat().st_size
+                p_sha256 = sha256_file(ppath)
         check_sha = len(row_files) <= sqlite_threshold
 
         def iter_validated() -> Iterator[tuple[str, dict[str, Any]]]:
@@ -1034,9 +1052,9 @@ class BaseEnergyTensorStore:
             "runtime_id": rid,
             "parameters": {
                 "file": ppath.name,
-                "bytes": ppath.stat().st_size,
+                "bytes": p_bytes,
                 "nbytes": merged.nbytes,
-                "sha256": sha256_file(ppath),
+                "sha256": p_sha256,
             },
         }
         if len(row_files) > sqlite_threshold:

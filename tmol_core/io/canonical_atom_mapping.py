@@ -8,28 +8,62 @@ def map_atoms_to_canonical(co, atom_res_inds, res_names, atom_names, elements):
 
     Returns (valid_atom_mask, valid_atom_inds, valid_res_inds).
     """
-
-    atom_inds = []
-    valid = []
+    n_atoms = len(res_names)
+    atom_inds = [-1] * n_atoms
+    valid = [False] * n_atoms
     unmapped = set()
-    destinations = set()
-    for i, (resname, atname) in enumerate(zip(res_names, atom_names)):
-        mapping = co.restypes_atom_index_mapping.get(resname, {})
+    res_list = res_names.tolist() if isinstance(res_names, numpy.ndarray) else res_names
+    at_list = (
+        atom_names.tolist() if isinstance(atom_names, numpy.ndarray) else atom_names
+    )
+    res_ind_list = (
+        atom_res_inds.tolist()
+        if isinstance(atom_res_inds, numpy.ndarray)
+        else atom_res_inds
+    )
+    elem_list = None
+    mapping_by_res = co.restypes_atom_index_mapping
+    empty: dict = {}
+    last_resname = None
+    mapping = empty
+    last_res_idx = None
+    cur_seen: set[int] | None = None
+    seen_by_res: dict[int, set[int]] = {}
+
+    for i in range(n_atoms):
+        resname = res_list[i]
+        if resname != last_resname:
+            last_resname = resname
+            mapping = mapping_by_res.get(resname, empty)
+        atname = at_list[i]
         idx = mapping.get(atname, -1)
-        atom_inds.append(idx)
-        valid.append(idx >= 0)
         if idx >= 0:
-            destination = (int(atom_res_inds[i]), idx)
-            if destination in destinations:
+            atom_inds[i] = idx
+            valid[i] = True
+            res_idx = int(res_ind_list[i])
+            if res_idx != last_res_idx:
+                last_res_idx = res_idx
+                cur_seen = seen_by_res.get(res_idx)
+                if cur_seen is None:
+                    cur_seen = set()
+                    seen_by_res[res_idx] = cur_seen
+            if idx in cur_seen:
                 raise ValueError(
                     f"Multiple input atoms map to canonical atom {idx} of "
-                    f"{resname} at residue index {destination[0]} ({atname}). "
+                    f"{resname} at residue index {res_idx} ({atname}). "
                     "Resolve alternate locations and preserve residue identifiers "
                     "and insertion codes before constructing a pose."
                 )
-            destinations.add(destination)
-        if idx < 0 and str(elements[i]).strip().upper() not in ("H", "D"):
-            unmapped.add((int(atom_res_inds[i]), str(resname), str(atname)))
+            cur_seen.add(idx)
+        else:
+            if elem_list is None:
+                elem_list = (
+                    elements.tolist()
+                    if isinstance(elements, numpy.ndarray)
+                    else elements
+                )
+            if str(elem_list[i]).strip().upper() not in ("H", "D"):
+                unmapped.add((int(res_ind_list[i]), str(resname), str(atname)))
 
     if unmapped:
         details = ", ".join(

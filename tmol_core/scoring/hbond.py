@@ -280,35 +280,72 @@ def prepare_hbond_block(block_type, chemistry, tile_size=32):
     )
 
     n_tiles = (block_type.n_atoms + tile_size - 1) // tile_size
-    tile_ends = numpy.arange(1, n_tiles + 1, dtype=numpy.int32) * tile_size
+    tile_buf = numpy.empty((9, n_tiles, tile_size), dtype=numpy.int32)
+    tile_buf.fill(-1)
 
-    def tile(atoms, *columns):
-        # Sorted atom lists make each tile a contiguous slice of every column.
-        sizes = numpy.empty(n_tiles, dtype=numpy.int32)
-        columns = (atoms % tile_size, *columns)
-        fields = [
-            numpy.full((n_tiles, tile_size), -1, dtype=numpy.int32) for _ in columns
-        ]
-        start = 0
-        for i, stop in enumerate(atoms.searchsorted(tile_ends)):
-            sizes[i] = stop - start
-            for field, column in zip(fields, columns):
-                field[i, : stop - start] = column[start:stop]
-            start = stop
-        return sizes, *fields
+    if n_tiles == 1:
+        # Almost all standard residues fit in one tile (n_atoms <= 32).
+        n_acc = numpy.array([acceptors.size], dtype=numpy.int32)
+        if acceptors.size:
+            k = acceptors.size
+            tile_buf[0, 0, :k] = acceptors
+            tile_buf[1, 0, :k] = acc_type[acceptors]
+            tile_buf[2, 0, :k] = chemistry.hybridization[atom_type_idx[acceptors]]
+            tile_buf[3, 0, :k] = attached[acceptors]
+        acc, types, hybridization, n_attached = (
+            tile_buf[0],
+            tile_buf[1],
+            tile_buf[2],
+            tile_buf[3],
+        )
 
-    n_acc, acc, types, hybridization, n_attached = tile(
-        acceptors,
-        acc_type[acceptors],
-        chemistry.hybridization[atom_type_idx[acceptors]],
-        attached[acceptors],
-    )
-    # A hydrogen may belong to a different tile from its donor. Keep its
-    # heavy atom index relative to the residue for water generation.
-    n_h, h, h_donors, h_types, h_ordinals = tile(
-        hydrogens, heavy, don_type[heavy], ordinal
-    )
-    n_don, don = tile(donors)
+        n_h = numpy.array([hydrogens.size], dtype=numpy.int32)
+        if hydrogens.size:
+            k = hydrogens.size
+            tile_buf[4, 0, :k] = hydrogens
+            tile_buf[5, 0, :k] = heavy
+            tile_buf[6, 0, :k] = don_type[heavy]
+            tile_buf[7, 0, :k] = ordinal
+        h, h_donors, h_types, h_ordinals = (
+            tile_buf[4],
+            tile_buf[5],
+            tile_buf[6],
+            tile_buf[7],
+        )
+
+        n_don = numpy.array([donors.size], dtype=numpy.int32)
+        if donors.size:
+            tile_buf[8, 0, : donors.size] = donors
+        don = tile_buf[8]
+    else:
+        tile_ends = numpy.arange(1, n_tiles + 1, dtype=numpy.int32) * tile_size
+
+        def tile(atoms, slot_start, *columns):
+            # Sorted atom lists make each tile a contiguous slice of every column.
+            sizes = numpy.empty(n_tiles, dtype=numpy.int32)
+            columns = (atoms % tile_size, *columns)
+            fields = [tile_buf[slot_start + j] for j in range(len(columns))]
+            start = 0
+            for i, stop in enumerate(atoms.searchsorted(tile_ends)):
+                sizes[i] = stop - start
+                for field, column in zip(fields, columns):
+                    field[i, : stop - start] = column[start:stop]
+                start = stop
+            return sizes, *fields
+
+        n_acc, acc, types, hybridization, n_attached = tile(
+            acceptors,
+            0,
+            acc_type[acceptors],
+            chemistry.hybridization[atom_type_idx[acceptors]],
+            attached[acceptors],
+        )
+        # A hydrogen may belong to a different tile from its donor. Keep its
+        # heavy atom index relative to the residue for water generation.
+        n_h, h, h_donors, h_types, h_ordinals = tile(
+            hydrogens, 4, heavy, don_type[heavy], ordinal
+        )
+        n_don, don = tile(donors, 8)
     return HBondBlockTypeParams(
         donH_inds=hydrogens,
         don_hvy_inds=donors,

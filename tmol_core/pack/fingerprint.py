@@ -198,7 +198,7 @@ def create_non_sidechain_fingerprint(  # noqa: C901
     ).tolist()
     parents_list = parents.tolist()
     at_to_icoor = rt.at_to_icoor_ind.tolist()
-    icoor_coords = rt.ideal_coords
+    icoor_coords = None
     chiral_frames = {}
 
     non_sc_atom_fingerprints = []
@@ -241,6 +241,8 @@ def create_non_sidechain_fingerprint(  # noqa: C901
 
         # Four substituents need side-of-plane labels even if chemically equal.
         if bonds_from_mc == 1 and n_bonds[atom] == 4:
+            if icoor_coords is None:
+                icoor_coords = rt.ideal_coords.tolist()
             if mc_anc not in chiral_frames:
                 chiral_frames[mc_anc] = _mc_inds_for_chiral_mc_atom(
                     rt, mc_atoms, mc_anc

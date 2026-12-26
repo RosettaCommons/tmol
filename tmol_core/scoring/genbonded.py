@@ -72,24 +72,44 @@ def _linear_centers(block_type: RefinedResidueType) -> frozenset:
     Ring atoms are excluded: they cannot be linear, and aromatic rings may be
     written with every bond DOUBLE (MOL2 input: DUD ada ZINC02169852).
     """
-    orders = {}
-    for (a, b), order in block_type.bond_to_type.items():
-        ring = block_type.bond_to_ringness.get((a, b), False)
-        orders.setdefault(int(a), []).append(None if ring else int(order))
+    n_atoms = block_type.n_atoms
+    if n_atoms == 0:
+        return frozenset()
+    deg = [0] * n_atoms
+    dbl = [0] * n_atoms
+    trp = [0] * n_atoms
+    in_ring = [False] * n_atoms
+    ring_get = block_type.bond_to_ringness.get
+    double_order = int(BondType.DOUBLE)
+    triple_order = int(BondType.TRIPLE)
+    for pair, order in block_type.bond_to_type.items():
+        a = pair[0]
+        deg[a] += 1
+        if ring_get(pair, False):
+            in_ring[a] = True
+        elif order == double_order:
+            dbl[a] += 1
+        elif order == triple_order:
+            trp[a] += 1
     # Cutting a ligand at or next to a triple bond leaves one neighbour
     # across a connection. The endpoint is still two-coordinate.
-    for atom, order, ring in zip(
-        block_type.ordered_connection_atoms,
-        block_type.connection_bond_types,
-        block_type.connection_bond_in_ring,
-    ):
-        orders.setdefault(int(atom), []).append(None if ring else int(order))
+    if len(block_type.ordered_connection_atoms):
+        for atom, order, ring in zip(
+            block_type.ordered_connection_atoms.tolist(),
+            block_type.connection_bond_types.tolist(),
+            block_type.connection_bond_in_ring.tolist(),
+        ):
+            deg[atom] += 1
+            if ring:
+                in_ring[atom] = True
+            elif order == double_order:
+                dbl[atom] += 1
+            elif order == triple_order:
+                trp[atom] += 1
     return frozenset(
         a
-        for a, o in orders.items()
-        if len(o) == 2
-        and None not in o
-        and (BondType.TRIPLE in o or o.count(BondType.DOUBLE) == 2)
+        for a in range(n_atoms)
+        if deg[a] == 2 and not in_ring[a] and (trp[a] > 0 or dbl[a] == 2)
     )
 
 
@@ -397,12 +417,7 @@ class GenBondedPreparation(AtomNames, PalettePreparation):
 
         return kept, numpy.asarray(rows, dtype=numpy.float32).reshape(-1, 2)
 
-    def atom_hierarchy_indices(self, atom_type: str) -> List[int]:
-        """Return a list of up to MAX_HIER_DEPTH type indices for *atom_type*.
-
-        The list goes from most specific to most generic.  Padded with -1 to
-        reach MAX_HIER_DEPTH elements.
-        """
+    def _atom_hierarchy_tuple(self, atom_type: str) -> tuple[int, ...]:
         hierarchy = self.gen_database.hierarchy_for(atom_type)
         if len(hierarchy) > MAX_HIER_DEPTH:
             # Silently dropping the most generic levels makes a torsion that
@@ -416,19 +431,50 @@ class GenBondedPreparation(AtomNames, PalettePreparation):
                 "chain in scoring/genbonded.yaml"
             )
         indices = [self._type_to_idx.get(ht, -1) for ht in hierarchy]
-        return indices + [-1] * (MAX_HIER_DEPTH - len(indices))
+        if len(indices) < MAX_HIER_DEPTH:
+            indices.extend([-1] * (MAX_HIER_DEPTH - len(indices)))
+        return tuple(indices)
+
+    def atom_hierarchy_indices(self, atom_type: str) -> List[int]:
+        """Return a list of up to MAX_HIER_DEPTH type indices for *atom_type*.
+
+        The list goes from most specific to most generic.  Padded with -1 to
+        reach MAX_HIER_DEPTH elements.
+        """
+        return list(self._atom_hierarchy_tuple(atom_type))
 
     def _compute_prepare_block(
         self, block_type: RefinedResidueType
     ) -> tuple[numpy.ndarray, numpy.ndarray, numpy.ndarray]:
         self._validate_generic_references(block_type)
-        hierarchy = numpy.empty(
-            (len(block_type.atoms), MAX_HIER_DEPTH), dtype=numpy.int32
-        )
-        for i in range(len(block_type.atoms)):
-            hierarchy[i] = self.atom_hierarchy_indices(
-                self.get_atom_chem_type(block_type, i)
+        atoms = block_type.atoms
+        n_atoms = len(atoms)
+        if self._uses_default_preparation():
+            hier_cache: dict[str, tuple[int, ...]] = {}
+            hier_fn = self._atom_hierarchy_tuple
+            rows = []
+            for atom in atoms:
+                at = (
+                    atom.atom_type
+                    if atom.genbonded_type is None
+                    else atom.genbonded_type
+                )
+                row = hier_cache.get(at)
+                if row is None:
+                    row = hier_fn(at)
+                    hier_cache[at] = row
+                rows.append(row)
+            hierarchy = (
+                numpy.array(rows, dtype=numpy.int32)
+                if n_atoms > 0
+                else numpy.empty((0, MAX_HIER_DEPTH), dtype=numpy.int32)
             )
+        else:
+            hierarchy = numpy.empty((n_atoms, MAX_HIER_DEPTH), dtype=numpy.int32)
+            for i in range(n_atoms):
+                hierarchy[i] = self.atom_hierarchy_indices(
+                    self.get_atom_chem_type(block_type, i)
+                )
 
         # Canonical blocks still supply the hierarchy for mixed connections.
         if not _generic_block(block_type, self.gen_database.rosetta_typed):
@@ -570,7 +616,9 @@ class GenBondedPreparation(AtomNames, PalettePreparation):
                     block.bond_to_type[bond], block.bond_to_ringness[bond]
                 )
 
-    def _block_conn_data(self, block: RefinedResidueType):
+    def _block_conn_data(
+        self, block: RefinedResidueType, *, use_default: bool | None = None
+    ):
         rosetta_typed = self.gen_database.rosetta_typed
         is_generic = _generic_block(block, rosetta_typed)
         has_conj = bool(block.connections) and _has_conjugation(block)
@@ -595,7 +643,9 @@ class GenBondedPreparation(AtomNames, PalettePreparation):
                 )
             return _freeze_array(is_rosetta), None, None
 
-        if not self._uses_default_preparation():
+        if not (
+            self._uses_default_preparation() if use_default is None else use_default
+        ):
             return _build()
         if not needs_claimed:
             owners = (block, self.gen_database)
@@ -668,7 +718,9 @@ class GenBondedPreparation(AtomNames, PalettePreparation):
                 for j, atom in enumerate(bt.atoms):
                     source_atom_index[i, j] = source.atom_to_idx.get(atom.name, j)
             if use_conn_cache:
-                is_rosetta_bt, bins_bt, excluded_bt = self._block_conn_data(bt)
+                is_rosetta_bt, bins_bt, excluded_bt = self._block_conn_data(
+                    bt, use_default=True
+                )
                 atom_is_rosetta[i, :n_atoms] = is_rosetta_bt
                 if bins_bt is not None:
                     n_conn = len(bins_bt)
