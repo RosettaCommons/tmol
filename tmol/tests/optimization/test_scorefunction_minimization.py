@@ -12,6 +12,7 @@ from tmol import (
     FoldForest,
     MoveMap,
 )
+from tmol.database import ParameterDatabase
 from tmol.optimization._lbfgs_armijo import LBFGS_Armijo
 from tmol.optimization._minimizers import CartesianSfxnNetwork
 from tmol.optimization import KinForestSfxnNetwork
@@ -399,7 +400,7 @@ def test_extra_term_minimization_cuda_graph_matches_eager(disulfide_pdb, torch_d
         optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
-    sfxn = beta2016_score_function(device=torch_device)
+    sfxn = beta2016_score_function(ParameterDatabase.get_default(), device=torch_device)
     ff = FoldForest.reasonable_fold_forest(pose_stack)
     mm = MoveMap.from_pose_stack(pose_stack)
     mm.move_all_named_torsions = True
@@ -610,7 +611,7 @@ def test_post_capture_weight_mutation_and_requires_grad(ubq_pdb, torch_device):
         torch.tensor([[3.8, 1.0]], device=torch_device),
     )
     pose_stack = base_pose.replace(constraint_set=cs)
-    sfxn = beta2016_score_function(device=torch_device)
+    sfxn = beta2016_score_function(ParameterDatabase.get_default(), device=torch_device)
     sfxn.set_weight(ScoreType.constraint, 1.0)
     ff = FoldForest.reasonable_fold_forest(pose_stack)
     mm = MoveMap.from_pose_stack(pose_stack)
@@ -679,7 +680,7 @@ def test_mixed_plan_custom_python_callback_stays_eager(ubq_pdb, torch_device):
         optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
-    sfxn = beta2016_score_function(device=torch_device)
+    sfxn = beta2016_score_function(ParameterDatabase.get_default(), device=torch_device)
     sfxn.set_weight(ScoreType.constraint, 1.0)
     ff = FoldForest.reasonable_fold_forest(base_pose)
     mm = MoveMap.from_pose_stack(base_pose)
@@ -762,7 +763,7 @@ def test_kinematic_graph_invalidates_on_same_storage_strided_constraint_params(
     )
     object.__setattr__(cs, "constraint_params", init_params)
     pose_stack = base_pose.replace(constraint_set=cs)
-    sfxn = beta2016_score_function(device=torch_device)
+    sfxn = beta2016_score_function(ParameterDatabase.get_default(), device=torch_device)
     sfxn.set_weight(ScoreType.constraint, 1.0)
     ff = FoldForest.reasonable_fold_forest(pose_stack)
     mm = MoveMap.from_pose_stack(pose_stack)
@@ -807,7 +808,7 @@ def test_trainable_replacement_constraint_params_preserve_gradients(
         optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
-    sfxn = beta2016_score_function(device=torch_device)
+    sfxn = beta2016_score_function(ParameterDatabase.get_default(), device=torch_device)
     sfxn.set_weight(ScoreType.constraint, 1.0)
     ff = FoldForest.reasonable_fold_forest(base_pose)
     mm = MoveMap.from_pose_stack(base_pose)
