@@ -257,3 +257,26 @@ def test_prepared_opth_snapshot_is_isolated_from_post_snapshot_mutations(torch_d
     pose2.inter_block_bondsep.bondsep[0, 0] = 99
     with pytest.raises(ValueError, match="inter_block_bondsep"):
         PreparedOptHTask(pose2, flip_NHQ=False, state=state2)
+
+
+def test_prepared_opth_rejects_unhashable_snapshot_annotation_name(torch_device):
+    import numpy
+
+    class _UnhashableStr(str):
+        __hash__ = None
+
+    pose = extended_pose_stack_from_sequences("LSVA", device=torch_device).replace()
+    state = PreparedOptHTask(pose, flip_NHQ=False).snapshot()
+    owner, pairs = state["annotations"][0]
+    for bad_name in ([], _UnhashableStr("bogus")):
+        anns = list(state["annotations"])
+        anns[0] = (owner, ((bad_name, 1),))
+        with pytest.raises(ValueError, match="unsupported annotation attribute"):
+            PreparedOptHTask(pose, flip_NHQ=False, state={**state, "annotations": anns})
+
+    np_anns = list(state["annotations"])
+    np_anns[0] = (owner, tuple((numpy.str_(k), v) for k, v in pairs))
+    restored = PreparedOptHTask(
+        pose, flip_NHQ=False, state={**state, "annotations": np_anns}
+    )
+    restored.bind(pose)

@@ -22,9 +22,13 @@ from tmol_core.pose.bond_separation import InterBlockBondsep, compact_dense_bond
 if TYPE_CHECKING:
     from tmol_core.pose.pose_stack import PoseStack
 
+_MISSING = object()
+
 
 def _is_seq(val: Any) -> bool:
-    return isinstance(val, Sequence) and not isinstance(val, (str, bytes))
+    return type(val) in (tuple, list) or (
+        isinstance(val, Sequence) and not isinstance(val, (str, bytes))
+    )
 
 
 def _clone_tensor(tensor: torch.Tensor) -> torch.Tensor:
@@ -67,6 +71,15 @@ def _bondsep_equal(actual: Any, expected: Any) -> bool:
     return _tensors_equal(actual, expected)
 
 
+def _is_allowed_annotation_name(name: Any, allowed: frozenset[str]) -> bool:
+    if not isinstance(name, str):
+        return False
+    try:
+        return name in allowed
+    except TypeError:
+        return False
+
+
 def _live_cache_value(
     cache: Mapping[str, Any], key: str, backend: Any, *sources: Any
 ) -> Any:
@@ -75,42 +88,44 @@ def _live_cache_value(
     if hit is None:
         return None
     previous, saved_versions, value = hit
-    versions = tuple(map(backend.array_version, sources))
-    if None in versions or saved_versions != versions:
+    if len(previous) != len(sources):
         return None
-    if len(previous) != len(sources) or any(
-        old is not new for old, new in zip(previous, sources)
-    ):
-        return None
+    for old, new, saved in zip(previous, sources, saved_versions):
+        if old is not new:
+            return None
+        ver = backend.array_version(new)
+        if ver is None or ver != saved:
+            return None
     return value
 
 
 def _derive_chain_id(
-    pbt: Any,
-    block_type_ind: torch.Tensor,
-    inter_residue_connections: torch.Tensor,
-    device: torch.device,
+    pbt: Any, bti: torch.Tensor, irc: torch.Tensor, device
 ) -> torch.Tensor:
     from tmol_core.io.chain_deduction import chain_indices, connection_masks
 
     derived = chain_indices(
-        block_type_ind.detach().cpu().numpy(),
-        inter_residue_connections.detach().cpu().numpy(),
+        bti.detach().cpu().numpy(),
+        irc.detach().cpu().numpy(),
         connection_masks(pbt.active_block_types, pbt.max_n_conn),
     )
     with torch.inference_mode(False):
         return torch.as_tensor(derived, dtype=torch.int32, device=device)
 
 
-def _derive_sparse_bondsep(
-    dense_bondsep: torch.Tensor, device: torch.device
-) -> InterBlockBondsep:
+def _derive_sparse_bondsep(dense_bondsep: torch.Tensor, device) -> InterBlockBondsep:
     near, dist = compact_dense_bondsep(dense_bondsep.detach().cpu().numpy())
     with torch.inference_mode(False):
         return InterBlockBondsep(
             near_blocks=torch.as_tensor(near, device=device),
             bondsep=torch.as_tensor(dist, device=device),
         )
+
+
+def _tracked_tensors(obj: Any) -> tuple[torch.Tensor, ...] | None:
+    if isinstance(obj, InterBlockBondsep):
+        return (obj.near_blocks, obj.bondsep)
+    return (obj,) if isinstance(obj, torch.Tensor) else None
 
 
 class PreparedOptHTask:
@@ -143,6 +158,8 @@ class PreparedOptHTask:
         "_opth_sampler_key",
         "mc_fingerprints",
     )
+    _residue_fields_set = frozenset(_residue_fields)
+    _packed_fields_set = frozenset(_packed_fields)
     _required_snapshot_keys = frozenset(
         {
             "protocol",
@@ -181,9 +198,7 @@ class PreparedOptHTask:
             return name, tensor, version
 
         self._has_chain_id = pose_stack._chain_id is not None
-        topology = [
-            track(name, getattr(pose_stack, name)) for name in self._pose_fields
-        ]
+        topology = [track(n, getattr(pose_stack, n)) for n in self._pose_fields]
         if self._has_chain_id:
             topology.append(track("chain_id", pose_stack._chain_id))
         self._topology = tuple(topology)
@@ -193,25 +208,20 @@ class PreparedOptHTask:
         if not self._has_chain_id:
             self._topology_snapshots["chain_id"] = None
         self._bondsep = sep = pose_stack.inter_block_bondsep
-        distances = (
-            (sep.near_blocks, sep.bondsep)
-            if isinstance(sep, InterBlockBondsep)
-            else (sep,)
-        )
         self._bondsep_versions = tuple(
-            track("inter_block_bondsep", t) for t in distances
+            track("inter_block_bondsep", t) for t in _tracked_tensors(sep)
         )
+        self._all_versions = self._topology + self._bondsep_versions
         self._bondsep_snapshot = _clone_bondsep(sep)
         self._shape = tuple(pose_stack.coords.shape)
         self.device = pose_stack.device
         self._expected_derived: dict[str, Any] = {
             f"{name}64": _to_int64(self._topology_snapshots[name])
-            for name in self._pose_fields
-        }
-        if self._has_chain_id:
-            self._expected_derived["chain_id64"] = _to_int64(
-                self._topology_snapshots["chain_id"]
+            for name in (
+                *self._pose_fields,
+                *(("chain_id",) if self._has_chain_id else ()),
             )
+        }
         self._verified_derived: dict[str, Any] = {}
         self._check_derived_caches(pose_stack)
         self._sampler = OptHSampler(flip_NHQ=flip_NHQ)
@@ -255,15 +265,15 @@ class PreparedOptHTask:
             (
                 owner,
                 tuple(
-                    (name, getattr(owner, name))
+                    (name, val)
                     for name in names
-                    if hasattr(owner, name)
+                    if (val := getattr(owner, name, _MISSING)) is not _MISSING
                 ),
             )
-            for owner, names in [
+            for owner, names in (
                 *((rt, self._residue_fields) for rt in self._pbt.active_block_types),
                 (self._pbt, self._packed_fields),
-            ]
+            )
         )
         self._readiness = _record_cuda_readiness(
             tuple(values for _, values in self._annotations)
@@ -280,110 +290,88 @@ class PreparedOptHTask:
                 self._topology_snapshots["inter_residue_connections"],
                 self.device,
             )
-            self._expected_derived["chain_id"] = expected
-            return expected
-        if name == "chain_id64":
-            chain_id = self._expected_derived_value("chain_id")
-            expected = _to_int64(chain_id)
-            self._expected_derived["chain_id64"] = expected
-            return expected
-        if name == "inter_block_bondsep":
+        elif name == "chain_id64":
+            expected = _to_int64(self._expected_derived_value("chain_id"))
+        elif name == "inter_block_bondsep":
             expected = _derive_sparse_bondsep(self._bondsep_snapshot, self.device)
-            self._expected_derived["inter_block_bondsep"] = expected
-            return expected
-        raise KeyError(name)
+        else:
+            raise KeyError(name)
+        self._expected_derived[name] = expected
+        return expected
 
-    def _check_derived_tensor(self, name: str, cached: Any, backend: Any) -> None:
+    def _check_derived_entry(self, name: str, cached: Any, backend: Any) -> None:
         verified = self._verified_derived.get(name)
-        version = (
-            backend.array_version(cached) if isinstance(cached, torch.Tensor) else None
-        )
-        if verified is not None:
-            prev_tensor, prev_version = verified
-            if cached is prev_tensor:
-                if version == prev_version:
+        if isinstance(cached, torch.Tensor):
+            ver = backend.array_version(cached)
+            if verified is not None and cached is verified[0]:
+                if ver == verified[1]:
                     return
                 raise ValueError(f"Prepared OptH topology changed: {name}")
-        expected = self._expected_derived_value(name)
-        if not _tensors_equal(cached, expected):
-            raise ValueError(f"Prepared OptH topology changed: {name}")
-        if version is not None:
-            self._verified_derived[name] = (cached, version)
-
-    def _check_derived_bondsep(self, cached: Any, backend: Any) -> None:
-        name = "inter_block_bondsep"
-        verified = self._verified_derived.get(name)
+            if not _tensors_equal(cached, self._expected_derived_value(name)):
+                raise ValueError(f"Prepared OptH topology changed: {name}")
+            if ver is not None:
+                self._verified_derived[name] = (cached, ver)
+            return
         if isinstance(cached, InterBlockBondsep):
             v_near = backend.array_version(cached.near_blocks)
             v_dist = backend.array_version(cached.bondsep)
-        else:
-            v_near = v_dist = None
-        if verified is not None:
-            (prev_near, prev_near_v), (prev_dist, prev_dist_v) = verified
             if (
-                isinstance(cached, InterBlockBondsep)
-                and cached.near_blocks is prev_near
-                and cached.bondsep is prev_dist
+                verified is not None
+                and cached.near_blocks is verified[0]
+                and cached.bondsep is verified[1]
             ):
-                if v_near == prev_near_v and v_dist == prev_dist_v:
+                if v_near == verified[2] and v_dist == verified[3]:
                     return
                 raise ValueError(f"Prepared OptH topology changed: {name}")
-        expected = self._expected_derived_value(name)
-        if not _bondsep_equal(cached, expected):
-            raise ValueError(f"Prepared OptH topology changed: {name}")
-        if v_near is not None and v_dist is not None:
-            self._verified_derived[name] = (
-                (cached.near_blocks, v_near),
-                (cached.bondsep, v_dist),
-            )
+            if not _bondsep_equal(cached, self._expected_derived_value(name)):
+                raise ValueError(f"Prepared OptH topology changed: {name}")
+            if v_near is not None and v_dist is not None:
+                self._verified_derived[name] = (
+                    cached.near_blocks,
+                    cached.bondsep,
+                    v_near,
+                    v_dist,
+                )
+            return
+        raise ValueError(f"Prepared OptH topology changed: {name}")
 
     def _check_derived_caches(self, pose_stack: PoseStack) -> None:
         """Reject in-place mutations to cached int64, chain_id or bondsep views."""
         backend = pose_stack._backend()
-        for name, cache, key, src in (
+        for name, cache, src in (
             (
                 "block_coord_offset64",
                 pose_stack._i64_cache,
-                "block_coord_offset64",
                 pose_stack.block_coord_offset,
             ),
-            (
-                "block_type_ind64",
-                pose_stack._i64_cache,
-                "block_type_ind64",
-                pose_stack.block_type_ind,
-            ),
+            ("block_type_ind64", pose_stack._i64_cache, pose_stack.block_type_ind),
             (
                 "inter_residue_connections64",
                 pose_stack._topo_cache,
-                "inter_residue_connections64",
                 pose_stack.inter_residue_connections,
             ),
         ):
-            cached = _live_cache_value(cache, key, backend, src)
+            cached = _live_cache_value(cache, name, backend, src)
             if cached is not None:
-                self._check_derived_tensor(name, cached, backend)
+                self._check_derived_entry(name, cached, backend)
 
-        derived_chain = None
-        if pose_stack._chain_id is None:
-            derived_chain = _live_cache_value(
+        chain_src = pose_stack._chain_id
+        if chain_src is None:
+            chain_src = _live_cache_value(
                 pose_stack._rot_cache,
                 "_derived_chain_id",
                 backend,
                 pose_stack.block_type_ind,
                 pose_stack.inter_residue_connections,
             )
-            if derived_chain is not None:
-                self._check_derived_tensor("chain_id", derived_chain, backend)
-        chain_src = (
-            pose_stack._chain_id if pose_stack._chain_id is not None else derived_chain
-        )
+            if chain_src is not None:
+                self._check_derived_entry("chain_id", chain_src, backend)
         if chain_src is not None:
             cached_chain64 = _live_cache_value(
                 pose_stack._i64_cache, "chain_id64", backend, chain_src
             )
             if cached_chain64 is not None:
-                self._check_derived_tensor("chain_id64", cached_chain64, backend)
+                self._check_derived_entry("chain_id64", cached_chain64, backend)
 
         if not isinstance(pose_stack.inter_block_bondsep, InterBlockBondsep):
             cached_sparse = _live_cache_value(
@@ -393,10 +381,10 @@ class PreparedOptHTask:
                 pose_stack.inter_block_bondsep,
             )
             if cached_sparse is not None:
-                self._check_derived_bondsep(cached_sparse, backend)
+                self._check_derived_entry("inter_block_bondsep", cached_sparse, backend)
 
     def _check_topology_versions(self) -> None:
-        for name, tensor, version in self._topology + self._bondsep_versions:
+        for name, tensor, version in self._all_versions:
             if tensor._version != version:
                 raise ValueError(f"Prepared OptH topology changed: {name}")
 
@@ -404,14 +392,13 @@ class PreparedOptHTask:
         """Return static state for a trusted, version-bound topology archive."""
         self._check_topology_versions()
         _wait_for_cuda_readiness(self._readiness)
-        topology = {
-            name: (None if tensor is None else _clone_tensor(tensor))
-            for name, tensor in self._topology_snapshots.items()
-        }
         return {
             "protocol": "prepared_opth_annotations_v1",
             "packed_block_types": self._pbt,
-            "topology": topology,
+            "topology": {
+                name: (None if tensor is None else _clone_tensor(tensor))
+                for name, tensor in self._topology_snapshots.items()
+            },
             "bondsep": _clone_bondsep(self._bondsep_snapshot),
             "coordinate_shape": self._shape,
             "flip_NHQ": self._flip_NHQ,
@@ -436,34 +423,28 @@ class PreparedOptHTask:
                 "Prepared OptH snapshot has different chemistry, topology or settings"
             )
         topology = state["topology"]
-        if (
-            not isinstance(topology, Mapping)
-            or any(name not in topology for name in cls._pose_fields)
-            or "chain_id" not in topology
+        if not isinstance(topology, Mapping) or any(
+            name not in topology for name in (*cls._pose_fields, "chain_id")
         ):
             raise ValueError("Prepared OptH snapshot topology is incomplete")
         for name in cls._pose_fields:
-            actual, expected = getattr(pose_stack, name), topology[name]
-            if not _tensors_equal(actual, expected):
+            if not _tensors_equal(getattr(pose_stack, name), topology[name]):
                 raise ValueError(f"Prepared OptH snapshot topology differs: {name}")
-        actual_chain = pose_stack._chain_id
-        expected_chain = topology["chain_id"]
-        if expected_chain is None:
-            if actual_chain is not None:
-                raise ValueError("Prepared OptH snapshot topology differs: chain_id")
-        elif actual_chain is None or not _tensors_equal(actual_chain, expected_chain):
+        actual_chain, expected_chain = pose_stack._chain_id, topology["chain_id"]
+        if (expected_chain is None) != (actual_chain is None) or (
+            expected_chain is not None
+            and not _tensors_equal(actual_chain, expected_chain)
+        ):
             raise ValueError("Prepared OptH snapshot topology differs: chain_id")
         if not _bondsep_equal(pose_stack.inter_block_bondsep, state["bondsep"]):
             raise ValueError(
                 "Prepared OptH snapshot topology differs: inter_block_bondsep"
             )
-        owners = [
-            *(
-                (rt, cls._residue_fields)
-                for rt in pose_stack.packed_block_types.active_block_types
-            ),
-            (pose_stack.packed_block_types, cls._packed_fields),
-        ]
+        pbt = pose_stack.packed_block_types
+        owners = (
+            *((rt, cls._residue_fields_set) for rt in pbt.active_block_types),
+            (pbt, cls._packed_fields_set),
+        )
         annotations = state["annotations"]
         if not _is_seq(annotations):
             raise ValueError("Prepared OptH snapshot annotations are malformed")
@@ -479,13 +460,15 @@ class PreparedOptHTask:
                 )
             if not _is_seq(values):
                 raise ValueError("Prepared OptH snapshot annotations are malformed")
-            if any(
-                not _is_seq(pair) or len(pair) != 2 or pair[0] not in allowed
-                for pair in values
-            ):
-                raise ValueError(
-                    "Prepared OptH snapshot contains an unsupported annotation attribute"
-                )
+            for pair in values:
+                if (
+                    not _is_seq(pair)
+                    or len(pair) != 2
+                    or not _is_allowed_annotation_name(pair[0], allowed)
+                ):
+                    raise ValueError(
+                        "Prepared OptH snapshot contains an unsupported annotation attribute"
+                    )
         if any(
             d != pose_stack.device
             for d in _cuda_devices(tuple(v for _, v in annotations))

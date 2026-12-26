@@ -35,6 +35,33 @@ def sequence_mutations(
     return name3_by_block
 
 
+def _validate_index(name: str, value: Any, upper: int) -> int:
+    if isinstance(value, bool) or not isinstance(value, (int, numpy.integer)):
+        raise ValueError(f"{name} must be an integer, got {value!r}")
+    idx = int(value)
+    if not (0 <= idx < upper):
+        raise ValueError(f"{name} {idx} is out of bounds for size {upper}")
+    return idx
+
+
+def _validate_mutation_targets(
+    shape: tuple[int, int],
+    pose_index: int,
+    blocks: Any,
+    orig_block_type: Any = None,
+) -> tuple[int, tuple[int, ...]]:
+    n_poses, max_n_blocks = shape
+    pose = _validate_index("pose_index", pose_index, n_poses)
+    validated = tuple(_validate_index("block", b, max_n_blocks) for b in blocks)
+    if orig_block_type is not None:
+        for block in validated:
+            if int(orig_block_type[pose, block]) < 0:
+                raise ValueError(
+                    f"pose {pose} block {block} is a padded block and cannot be mutated"
+                )
+    return pose, validated
+
+
 def configure_mutation_task(
     task: Any,
     shape: tuple[int, int],
@@ -43,13 +70,19 @@ def configure_mutation_task(
     mask_to_device: Any,
 ) -> None:
     """Freeze other blocks/poses and restrict requested identities on an existing task."""
+    pose, blocks = _validate_mutation_targets(
+        shape,
+        pose_index,
+        name3_by_block,
+        getattr(task, "per_block_orig_block_type", None),
+    )
     target_mask = numpy.zeros(shape, dtype=bool)
-    for block in name3_by_block:
-        target_mask[pose_index, block] = True
+    for block in blocks:
+        target_mask[pose, block] = True
     task.disable_packing_by_block_mask(mask_to_device(~target_mask))
     for block, name3 in name3_by_block.items():
         single_mask = numpy.zeros_like(target_mask)
-        single_mask[pose_index, block] = True
+        single_mask[pose, int(block)] = True
         task.restrict_absent_name3s({name3}, mask_to_device(single_mask))
 
 
@@ -94,11 +127,15 @@ def _mutate_blocks(
 
     be = backend_for_pose(pose_stack)
     be.same_device(("pose_stack", pose_stack), ("score_function", score_function))
+    shape = tuple(pose_stack.block_type_ind.shape)
+    _validate_mutation_targets(
+        shape, pose_index, name3_by_block, be.to_numpy(pose_stack.block_type_ind)
+    )
     return run_mutation_plan(
         pose_stack,
         pose_index,
         name3_by_block,
-        shape=pose_stack.block_type_ind.shape,
+        shape=shape,
         score_function=score_function,
         param_db=param_db,
         seed=seed,
@@ -162,14 +199,17 @@ def mutate_to_sequence(
     """
     be = backend_for_pose(pose_stack)
     be.same_device(("pose_stack", pose_stack), ("score_function", score_function))
+    pose = _validate_index(
+        "pose_index", pose_index, int(pose_stack.block_type_ind.shape[0])
+    )
     name3_by_block = sequence_mutations(
         pose_stack.packed_block_types.active_block_types,
-        be.to_numpy(pose_stack.block_type_ind[pose_index]),
+        be.to_numpy(pose_stack.block_type_ind[pose]),
         sequence,
-        pose_index,
+        pose,
     )
     if not name3_by_block:
         return pose_stack
     return _mutate_blocks(
-        pose_stack, pose_index, name3_by_block, score_function, param_db, seed
+        pose_stack, pose, name3_by_block, score_function, param_db, seed
     )

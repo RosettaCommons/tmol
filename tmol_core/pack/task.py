@@ -272,8 +272,8 @@ class PackerTask:
             id(sampler): i for i, sampler in enumerate(self.conformer_samplers)
         }
         considered_shape = self.per_block_considered_block_types.shape
-        self.per_block_is_block_type_allowed = be.ones(
-            considered_shape, dtype=be.dtype("bool"), device=self.device
+        self.per_block_is_block_type_allowed = (
+            self.per_block_considered_block_types >= 0
         )
         self.per_block_conformer_sampler_allowed = be.ones(
             (*self.is_real_block.shape, len(self.conformer_samplers)),
@@ -398,14 +398,22 @@ class PackerTask:
         previous = self.per_block_is_block_type_allowed
         allowed = previous & restriction
         if mask is not None:
-            emptied = mask & be.any(previous, axis=-1) & ~be.any(allowed, axis=-1)
+            emptied = (
+                mask
+                & self.is_real_block
+                & be.any(previous, axis=-1)
+                & ~be.any(allowed, axis=-1)
+            )
             if bool(be.any(emptied)):
                 pose, block = map(int, np.argwhere(be.to_numpy(emptied))[0])
-                original = self.pbt.active_block_types[
-                    int(self.per_block_orig_block_type[pose, block])
-                ]
+                orig_bt = int(self.per_block_orig_block_type[pose, block])
+                original_name = (
+                    self.pbt.active_block_types[orig_bt].name
+                    if orig_bt >= 0
+                    else "padding"
+                )
                 raise ValueError(
-                    f"pose {pose} block {block} ({original.name}): no allowed block type "
+                    f"pose {pose} block {block} ({original_name}): no allowed block type "
                     f"has a name3 in {sorted(names)}"
                 )
         self.per_block_is_block_type_allowed = allowed

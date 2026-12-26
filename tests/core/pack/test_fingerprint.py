@@ -489,3 +489,43 @@ def test_fingerprint_cache_shares_across_patched_dbs_and_tracks_atomic_numbers()
     del chem2, chem3, chem_mut
     gc.collect()
     assert all(ref() is None for ref in refs)
+
+
+def test_scalar_dihedral_planarity_boundary_reciprocal_precision():
+    from tmol_core.chemical.default import default_patched_chemical_database
+    from tmol_core.chemical.restypes import ResidueTypeSet
+    from tmol_core.pack.fingerprint import (
+        _mc_inds_for_chiral_mc_atom,
+        _scalar_dihedral_degrees,
+        create_non_sidechain_fingerprint,
+    )
+
+    pts = [
+        [0.5003525570463374, 0.5957219530396693, 0.6378578786248498],
+        [0.0, 0.0, 0.0],
+        [-0.4283278221631072, -0.3521335504882296, 0.5323091855533487],
+        [0.022960303104595903, 0.18086109918519844, 1.248029613801601],
+    ]
+    dihe = _scalar_dihedral_degrees(*pts)
+    assert abs(dihe) >= 1.0 and dihe < 0.0
+
+    chem = default_patched_chemical_database()
+    rts = ResidueTypeSet.from_database(chem)
+    ala = next(r for r in rts.residue_types if r.name == "ALA")
+    a, b = ala.atom_to_idx["CB"], ala.atom_to_idx["CA"]
+    mc = [ala.atom_to_idx[n] for n in ala.properties.polymer.mainchain_atoms]
+    c, d = _mc_inds_for_chiral_mc_atom(ala, mc, mc.index(b))
+    ix = [ala.at_to_icoor_ind[a], ala.at_to_icoor_ind[b], c, d]
+    orig_coords = ala.ideal_coords
+    try:
+        coords = np.array(orig_coords, dtype=np.float64)
+        coords[ix] = pts
+        object.__setattr__(ala, "ideal_coords", coords)
+        parents = np.full(ala.n_atoms, b, dtype=np.int32)
+        _, _, mapping = create_non_sidechain_fingerprint(
+            ala, parents, np.zeros(ala.n_atoms, dtype=np.int32), chem
+        )
+        cb_fp = next(fp for fp, atom in mapping.items() if atom == a)
+        assert cb_fp.chirality == 2
+    finally:
+        object.__setattr__(ala, "ideal_coords", orig_coords)

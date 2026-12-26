@@ -554,6 +554,20 @@ def has_conjugation_connection(restype) -> bool:
     )
 
 
+def _lru_cache_on(owner, attr_name: str, key, build, *, maxsize: int = 32):
+    """Per-owner bounded LRU cache stored under ``attr_name``."""
+    cache = getattr(owner, attr_name, None)
+    if not isinstance(cache, OrderedDict):
+        cache = OrderedDict()
+        setattr(owner, attr_name, cache)
+    if key not in cache:
+        cache[key] = build()
+        while len(cache) > maxsize:
+            cache.popitem(last=False)
+    cache.move_to_end(key)
+    return cache[key]
+
+
 def cached_group_sampling_topology(pbt, group, type_indices, fixed_owners=()):
     """LRU-cached ``group_sampling_topology`` keyed on group types and links."""
     indices = tuple(int(i) for i in type_indices)
@@ -563,18 +577,14 @@ def cached_group_sampling_topology(pbt, group, type_indices, fixed_owners=()):
         tuple((a, c) for a, c, _b, _bc in group.external_links),
         tuple(fixed_owners),
     )
-    cache = getattr(pbt, "conjugated_sampling_topology_cache", None)
-    if cache is None:
-        cache = OrderedDict()
-        pbt.conjugated_sampling_topology_cache = cache
-    if key not in cache:
-        cache[key] = group_sampling_topology(
+    return _lru_cache_on(
+        pbt,
+        "conjugated_sampling_topology_cache",
+        key,
+        lambda: group_sampling_topology(
             group, pbt.active_block_types, indices, fixed_owners
-        )
-        if len(cache) > 32:
-            cache.popitem(last=False)
-    cache.move_to_end(key)
-    return cache[key]
+        ),
+    )
 
 
 def enumerate_group_conformers(
