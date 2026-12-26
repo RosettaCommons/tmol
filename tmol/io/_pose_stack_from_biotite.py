@@ -12,7 +12,6 @@ import biotite.structure
 import numpy
 import toolz
 import torch
-from tmol._load_ext import _load_bridge
 
 from tmol.chemical import ResidueTypeSet
 from tmol.database import ParameterDatabase
@@ -22,14 +21,11 @@ from tmol.io._canonical import (
     _default_canonical_ordering,
     _default_packed_block_types,
 )
-from tmol_core.io.methyl_branches import (
-    _ORIENTATION_ROUNDOFF_BOUND,
-    _normalized_methyl_volume,
-)
 from tmol.io._pose_stack_construction import _pose_stack_from_canonical_form
-from tmol.io.details._canonical_details import _methyl_type_tables
+from tmol.io.details._canonical_details import _methyl_swap_mask, _methyl_type_tables
 from tmol.io.details._missing_atoms import (
     _apply_h_geometric_completion,
+    _build_coords_from_icoors,
     _minimize_proton_chis,
     _optimize_hydrogens,
 )
@@ -134,7 +130,6 @@ class _PreparedAtom37PoseTopology:
     def from_pose(
         cls,
         pose_stack: PoseStack,
-        canonical_coords: torch.Tensor,
         canonical_atom_mapping: torch.Tensor,
         pose_atom_mapping: torch.Tensor,
         block_has_missing_atoms: torch.Tensor,
@@ -142,25 +137,22 @@ class _PreparedAtom37PoseTopology:
         atom_occupancy: numpy.ndarray | None = None,
         atom_b_factor: numpy.ndarray | None = None,
     ) -> "_PreparedAtom37PoseTopology":
-        dev = pose_stack.device
-        canonical_atom_mapping = canonical_atom_mapping.to(torch.int64).clone()
-        pose_atom_mapping = pose_atom_mapping.to(torch.int64)
-        pose_ind, pose_atom = pose_atom_mapping.unbind(dim=1)
-        block_ind = canonical_atom_mapping[:, 1]
+        dev, pbt = pose_stack.device, pose_stack.packed_block_types
+        can_map_rows = canonical_atom_mapping.to(torch.int64).clone()
+        ps_map_rows = pose_atom_mapping.to(torch.int64)
+        pose_ind, pose_atom = ps_map_rows.unbind(dim=1)
+        block_ind = can_map_rows[:, 1]
         offsets = pose_stack.block_coord_offset64[pose_ind, block_ind]
         block_atom = pose_atom - offsets
         block_type = pose_stack.block_type_ind64[pose_ind, block_ind]
-        pbt = pose_stack.packed_block_types
         can_map = pbt.canonical_ordering_annotation.bt_canonical_atom_ind_map
-        canonical_atom_mapping[:, 2] = can_map[block_type, block_atom]
+        can_map_rows[:, 2] = can_map[block_type, block_atom]
         sibling = pbt.terminal_chi_sibling[block_type, block_atom]
-        pose_to_mapping = torch.full(
+        pose_to_map = torch.full(
             pose_stack.coords.shape[:2], -1, dtype=torch.int64, device=dev
         )
-        pose_to_mapping[pose_ind, pose_atom] = torch.arange(
-            len(canonical_atom_mapping), device=dev
-        )
-        sibling_mapping = pose_to_mapping[pose_ind, (offsets + sibling).clamp_min(0)]
+        pose_to_map[pose_ind, pose_atom] = torch.arange(len(can_map_rows), device=dev)
+        sibling_map = pose_to_map[pose_ind, (offsets + sibling).clamp_min(0)]
 
         definitions, desired_signs, swaps = _methyl_type_tables(pbt)
         btypes = pose_stack.block_type_ind64
@@ -169,34 +161,31 @@ class _PreparedAtom37PoseTopology:
             eligible = eligible & methyl_branch_is_equivalent
         epi, ebi = torch.nonzero(eligible, as_tuple=True)
         empty1 = torch.empty((0,), dtype=torch.int64, device=dev)
+        def_map = torch.empty((0, 4), dtype=torch.int64, device=dev)
+        desired_for_blocks = swap_block = swap_rows = swap_canonical = empty1
         if len(epi):
-            def_pose_atoms = (
+            def_atoms = (
                 pose_stack.block_coord_offset64[epi, ebi].unsqueeze(-1)
                 + definitions[btypes[epi, ebi]]
             )
-            def_map = pose_to_mapping[epi.unsqueeze(-1), def_pose_atoms]
+            def_map = pose_to_map[epi.unsqueeze(-1), def_atoms]
             all_mapped = (def_map >= 0).all(dim=-1)
             epi, ebi, def_map = epi[all_mapped], ebi[all_mapped], def_map[all_mapped]
-            desired_for_blocks = desired_signs[btypes[epi, ebi]]
-        else:
-            def_map = torch.empty((0, 4), dtype=torch.int64, device=dev)
-            desired_for_blocks = empty1
-        if len(epi):
-            block_slot = torch.full(btypes.shape, -1, dtype=torch.int64, device=dev)
-            block_slot[epi, ebi] = torch.arange(len(epi), device=dev)
-            row_slot = block_slot[pose_ind, block_ind]
-            swapped_ba = swaps[block_type, block_atom]
-            swap_rows = torch.nonzero(
-                (row_slot >= 0) & (swapped_ba != block_atom), as_tuple=True
-            )[0]
-            swap_block = row_slot[swap_rows]
-            swap_canonical = can_map[block_type[swap_rows], swapped_ba[swap_rows]]
-        else:
-            swap_block = swap_rows = swap_canonical = empty1
+            if len(epi):
+                desired_for_blocks = desired_signs[btypes[epi, ebi]]
+                block_slot = torch.full(btypes.shape, -1, dtype=torch.int64, device=dev)
+                block_slot[epi, ebi] = torch.arange(len(epi), device=dev)
+                row_slot = block_slot[pose_ind, block_ind]
+                swapped_ba = swaps[block_type, block_atom]
+                swap_rows = torch.nonzero(
+                    (row_slot >= 0) & (swapped_ba != block_atom), as_tuple=True
+                )[0]
+                swap_block = row_slot[swap_rows]
+                swap_canonical = can_map[block_type[swap_rows], swapped_ba[swap_rows]]
         return cls(
             pose_stack=_clone_pose_topology(pose_stack),
-            canonical_atom_mapping=canonical_atom_mapping,
-            pose_atom_mapping=pose_atom_mapping,
+            canonical_atom_mapping=can_map_rows,
+            pose_atom_mapping=ps_map_rows,
             block_leaf_atom_is_missing=torch.zeros(
                 (
                     pose_stack.n_poses,
@@ -212,8 +201,8 @@ class _PreparedAtom37PoseTopology:
             block_has_missing_atoms=block_has_missing_atoms,
             real_atoms=pose_stack.real_atoms,
             mapped_is_nonleaf=~pbt.is_leaf_atom[block_type, block_atom],
-            mapped_has_sibling=(sibling >= 0) & (sibling_mapping >= 0),
-            mapped_sibling=sibling_mapping.clamp_min(0),
+            mapped_has_sibling=(sibling >= 0) & (sibling_map >= 0),
+            mapped_sibling=sibling_map.clamp_min(0),
             methyl_def_mapping=def_map,
             methyl_desired_sign=desired_for_blocks,
             methyl_swap_block=swap_block,
@@ -226,37 +215,20 @@ class _PreparedAtom37PoseTopology:
     def pose_from_canonical(
         self, canonical_coords: torch.Tensor
     ) -> tuple[PoseStack, torch.Tensor]:
-
+        ps = self.pose_stack
         mapping, pose_mapping = self.canonical_atom_mapping, self.pose_atom_mapping
         source_coords = canonical_coords[mapping[:, 0], mapping[:, 1], mapping[:, 2]]
         finite = torch.isfinite(source_coords).all(dim=-1)
         pose_ind, pose_atom = pose_mapping[:, 0], pose_mapping[:, 1]
         block_ind = mapping[:, 1]
-        block_atom = (
-            pose_atom - self.pose_stack.block_coord_offset64[pose_ind, block_ind]
-        )
+        block_atom = pose_atom - ps.block_coord_offset64[pose_ind, block_ind]
         if len(self.methyl_desired_sign):
             defining = source_coords[self.methyl_def_mapping]
             present = torch.isfinite(defining).all(dim=(-1, -2))
             if bool(present.any()):
-                # Compute in float64 on CPU when on MPS (MPS lacks float64 support).
-                def_present = defining[present].detach()
-                vol_src = (
-                    def_present.cpu().to(torch.float64)
-                    if def_present.device.type == "mps"
-                    else def_present.to(torch.float64)
+                swap_present = _methyl_swap_mask(
+                    defining[present], self.methyl_desired_sign[present]
                 )
-                volume = _normalized_methyl_volume(vol_src)
-                if bool((volume.abs() <= _ORIENTATION_ROUNDOFF_BOUND).any()):
-                    raise ValueError(
-                        "Cannot canonically name a planar or numerically unresolved methyl-branch center"
-                    )
-                desired = (
-                    self.methyl_desired_sign[present].cpu()
-                    if def_present.device.type == "mps"
-                    else self.methyl_desired_sign[present]
-                )
-                swap_present = (volume * desired < 0).to(present.device)
                 if bool(swap_present.any()):
                     swapped = torch.zeros_like(present)
                     swapped[present] = swap_present
@@ -270,43 +242,28 @@ class _PreparedAtom37PoseTopology:
                     ]
                     finite = torch.isfinite(source_coords).all(dim=-1)
 
+        missing = ~finite
         block_leaf_missing = self.block_leaf_atom_is_missing.clone()
         block_leaf_missing[
-            pose_ind[~finite], block_ind[~finite], block_atom[~finite]
+            pose_ind[missing], block_ind[missing], block_atom[missing]
         ] = True
         pose_missing = self.pose_atom_is_missing.clone()
-        pose_missing[pose_ind[~finite], pose_atom[~finite]] = True
-        coords = torch.zeros_like(self.pose_stack.coords)
+        pose_missing[pose_ind[missing], pose_atom[missing]] = True
+        coords = torch.zeros_like(ps.coords)
         coords[pose_ind[finite], pose_atom[finite]] = source_coords[finite]
 
-        pbt = self.pose_stack.packed_block_types
-        ann = pbt.build_missing_leaf_atom_icoor_ann
-        coords = _load_bridge().leaf_atoms(
-            coords,
-            [
-                block_leaf_missing,
-                pose_missing,
-                self.pose_stack.block_coord_offset,
-                self.pose_stack.block_type_ind,
-                self.pose_stack.inter_residue_connections,
-                pbt.n_atoms,
-                pbt.atom_downstream_of_conn,
-                ann.anc_uaids,
-                ann.geom,
-                ann.anc_uaids_backup,
-                ann.geom_backup,
-                coords.new_empty((0, 0)),
-            ],
+        common = (
+            ps.block_coord_offset,
+            ps.block_type_ind,
+            ps.inter_residue_connections,
+        )
+        coords = _build_coords_from_icoors(
+            ps.packed_block_types, coords, block_leaf_missing, pose_missing, *common
         )
         coords = _apply_h_geometric_completion(
-            pbt,
-            coords,
-            block_leaf_missing,
-            self.pose_stack.block_coord_offset,
-            self.pose_stack.block_type_ind,
-            self.pose_stack.inter_residue_connections,
+            ps.packed_block_types, coords, block_leaf_missing, *common
         )
-        pose_stack = _clone_pose_topology(self.pose_stack)
+        pose_stack = _clone_pose_topology(ps)
         pose_stack.coords = coords
         if (
             self.canonical_atom_occupancy is not None
@@ -323,14 +280,14 @@ class _PreparedAtom37PoseTopology:
         return pose_stack, mapping
 
     def has_missing_nonleaf(self, canonical_coords: torch.Tensor) -> bool:
-        mapping = self.canonical_atom_mapping
-        missing = ~torch.isfinite(
-            canonical_coords[mapping[:, 0], mapping[:, 1], mapping[:, 2]]
-        ).all(dim=-1)
-        if not bool(torch.any(missing)):
+        m = self.canonical_atom_mapping
+        missing = ~torch.isfinite(canonical_coords[m[:, 0], m[:, 1], m[:, 2]]).all(
+            dim=-1
+        )
+        if not bool(missing.any()):
             return False
-        sibling_present = self.mapped_has_sibling & ~missing[self.mapped_sibling]
-        return bool(torch.any(missing & self.mapped_is_nonleaf & ~sibling_present))
+        sibling_ok = self.mapped_has_sibling & ~missing[self.mapped_sibling]
+        return bool((missing & self.mapped_is_nonleaf & ~sibling_ok).any())
 
 
 @attr.s(auto_attribs=True, frozen=True, slots=True)
@@ -356,23 +313,12 @@ class PreparedAtom37PoseBuilder:
 
     def __attrs_post_init__(self):
         if self.required_mainchain_entries:
-            device = self.canonical_template.coords.device
-            object.__setattr__(
-                self,
-                "_mainchain_indices",
-                (
-                    torch.tensor(
-                        [e[0] for e in self.required_mainchain_entries],
-                        dtype=torch.int64,
-                        device=device,
-                    ),
-                    torch.tensor(
-                        [e[1] for e in self.required_mainchain_entries],
-                        dtype=torch.int64,
-                        device=device,
-                    ),
-                ),
+            idx = torch.tensor(
+                [(e[0], e[1]) for e in self.required_mainchain_entries],
+                dtype=torch.int64,
+                device=self.canonical_template.coords.device,
             )
+            object.__setattr__(self, "_mainchain_indices", (idx[:, 0], idx[:, 1]))
 
     def __call__(
         self,
@@ -383,17 +329,20 @@ class PreparedAtom37PoseBuilder:
         backprop_compatible_rebuild: bool = True,
     ) -> PoseStack:
         canonical_coords = self._canonical_coords(atom37_coords)
-        fallback_kw = dict(
-            optimize_hydrogens=optimize_hydrogens,
-            optH_minimize=opt_h_minimize,
-            backprop_compatible_rebuild=backprop_compatible_rebuild,
-            atom37_coords=atom37_coords,
-            fragment_mapping=self.fragment_mapping,
-        )
-        if not self._topology_cache_safe:
+
+        def _fallback(cf=None):
             return _pose_stack_from_canonical_form_and_context(
-                self._canonical_form(canonical_coords), self.context, **fallback_kw
+                self._canonical_form(canonical_coords) if cf is None else cf,
+                self.context,
+                optimize_hydrogens=optimize_hydrogens,
+                optH_minimize=opt_h_minimize,
+                backprop_compatible_rebuild=backprop_compatible_rebuild,
+                atom37_coords=atom37_coords,
+                fragment_mapping=self.fragment_mapping,
             )
+
+        if not self._topology_cache_safe:
+            return _fallback()
         n_poses = atom37_coords.shape[0]
         topology = self._pose_topologies.pop(n_poses, None)
         topology_was_cached = topology is not None
@@ -409,15 +358,10 @@ class PreparedAtom37PoseBuilder:
                 return_atom_mapping=True,
             )
             missing_blocks = details["block_has_missing_atoms"]
-            if bool(torch.any(missing_blocks)):
-                if not optimize_hydrogens:
-                    return pose_stack
-                return _pose_stack_from_canonical_form_and_context(
-                    cf, self.context, **fallback_kw
-                )
+            if bool(missing_blocks.any()):
+                return _fallback(cf) if optimize_hydrogens else pose_stack
             topology = _PreparedAtom37PoseTopology.from_pose(
                 pose_stack,
-                canonical_coords,
                 details["can_atom_mapping"],
                 details["ps_atom_mapping"],
                 missing_blocks,
@@ -427,9 +371,7 @@ class PreparedAtom37PoseBuilder:
             )
         elif topology.has_missing_nonleaf(canonical_coords):
             self._pose_topologies[n_poses] = topology
-            return _pose_stack_from_canonical_form_and_context(
-                self._canonical_form(canonical_coords), self.context, **fallback_kw
-            )
+            return _fallback()
 
         pose_stack, source_mapping = topology.pose_from_canonical(canonical_coords)
         if len(self._pose_topologies) >= _MAX_PREPARED_BATCH_SIZES:
@@ -444,29 +386,24 @@ class PreparedAtom37PoseBuilder:
                     minimize=opt_h_minimize,
                 )
             else:
-                from tmol.pack._pack_rotamers import _build_missing_sidechains
-
-                pose_stack = _build_missing_sidechains(
+                pose_stack = _pack_after_construction(
                     pose_stack,
-                    self.context._opth_score_function,
-                    self.context._dunbrack_sampler,
+                    self.context,
                     topology.block_has_missing_atoms,
+                    False,
                     optimize_hydrogens=True,
-                    has_missing_atoms=False,
+                    optH_minimize=opt_h_minimize,
+                    packer_seed=None,
                     flip_NHQ=False,
                 )
-                if opt_h_minimize:
-                    pose_stack = _minimize_proton_chis(
-                        pose_stack, self.context._opth_score_function
-                    )
             pose_stack = _restore_canonical_input_coords(
                 pose_stack,
                 canonical_coords,
                 source_mapping,
                 topology.pose_atom_mapping,
             )
-        if optimize_hydrogens and not topology_was_cached:
-            _assert_no_nan_coords(pose_stack, topology.real_atoms)
+            if not topology_was_cached:
+                _assert_no_nan_coords(pose_stack, topology.real_atoms)
         return pose_stack
 
     def _canonical_coords(self, atom37_coords: torch.Tensor) -> torch.Tensor:
@@ -547,12 +484,7 @@ def prepare_atom37_pose_builder(
     *,
     unknown_residues: str = "drop",
 ) -> PreparedAtom37PoseBuilder:
-    """Prepare a callable for repeatedly binding Atom37 coordinates to topology.
-
-    Residue identities and connectivity are resolved once, before binding any
-    coordinates. Pass ``unknown_residues="raise"`` to reject residues absent
-    from the context instead of warning and dropping them.
-    """
+    """Prepare a callable for repeatedly binding Atom37 coordinates to topology."""
     device = context.packed_block_types.device
     topology = _prepare_atom37_biotite_topology(
         biotite_structure, context, unknown_residues=unknown_residues
@@ -595,13 +527,7 @@ def build_context_from_atom_array(
     strict_ligands: bool = True,
     device: torch.device | None = None,
 ) -> PoseBuildContext:
-    """Prepare a reusable context for structures with the same chemistry.
-
-    The context holds the parameter database, canonical ordering, residue
-    types and packed tables. Set ``prepare_ligands=True`` to include ligands
-    from the input. Reuse the context on the same device and pass its
-    ``parameter_database`` to the score function.
-    """
+    """Prepare a reusable PoseBuildContext for structures sharing chemistry."""
     device = resolve_device(device)
 
     def _prepare_ligands(*args, **kwargs):
@@ -625,7 +551,9 @@ def build_context_from_atom_array(
         ligand_preparer=_prepare_ligands,
     )
     if prepared.use_default_context:
-        return _default_pose_build_context_for(prepared.structure, device)
+        return _default_pose_build_context(
+            device, bool(_is_metal(prepared.structure).any())
+        )
     db = prepared.parameter_database
     co, rts, pbt = _derived_types_for_param_db(
         db, device, canonical_ordering=prepared.canonical_ordering
@@ -666,20 +594,7 @@ def pose_stack_from_atom_array(  # noqa: C901
     device: torch.device | str | None = None,
     **kwargs: object,
 ) -> PoseStack | tuple[PoseStack, dict] | tuple[PoseStack, PoseBuildContext]:
-    """Build a PoseStack from a Biotite AtomArray or AtomArrayStack.
-
-    Residues missing from the active ordering are omitted with a warning.
-    Pass ``unknown_residues="raise"`` to reject them, or ``prepare_ligands=True``
-    to prepare ligand parameters before checking the ordering.
-
-    Use ``return_context=True`` to get the pose and its build context.
-    For another structure with the same chemistry, pass ``context=`` and
-    omit ``param_db``, ``ligand_params_files`` and ``prepare_ligands``.
-
-    Set ``optimize_hydrogens=False`` to skip hydrogen optimization.
-    Missing side chains may still require packing. For differentiable input
-    with a supplied topology, see :func:`tmol.io.pose_stack_from_atom37_and_topology`.
-    """
+    """Build a PoseStack from a Biotite AtomArray or AtomArrayStack."""
     device = _check_same_device(
         ("device", device),
         ("context", None if context is None else context.packed_block_types.device),
@@ -801,11 +716,15 @@ def _pose_stack_from_canonical_form_and_context(
     block_has_missing = opt_return_vals["block_has_missing_atoms"]
     has_missing = block_has_missing is not None and bool(torch.any(block_has_missing))
     if has_missing:
-        _assert_no_ligand_with_missing_atoms(pose_stack, block_has_missing)
+        msg = format_missing_ligand_atoms_error(pose_stack, block_has_missing)
+        if msg is not None:
+            raise RuntimeError(msg)
     if backprop_compatible_rebuild is None:
         backprop_compatible_rebuild = atom37_coords is not None
     if backprop_compatible_rebuild and has_missing:
-        _raise_missing_heavy_atoms_for_backprop(pose_stack, block_has_missing)
+        raise ValueError(
+            format_missing_heavy_atoms_for_pose(pose_stack, block_has_missing)
+        )
 
     flip_NHQ = atom37_coords is None
     if backprop_compatible_rebuild and optimize_hydrogens:
@@ -960,22 +879,6 @@ def _atom_is_rebuilt_by_packer(
     return repacked & placed[block_type.clamp_min(0), block_atom]
 
 
-def _assert_no_ligand_with_missing_atoms(
-    pose_stack: PoseStack, block_has_missing_atoms: "torch.Tensor"
-) -> None:
-    msg = format_missing_ligand_atoms_error(pose_stack, block_has_missing_atoms)
-    if msg is not None:
-        raise RuntimeError(msg)
-
-
-def _raise_missing_heavy_atoms_for_backprop(
-    pose_stack: PoseStack, block_has_missing_atoms: torch.Tensor
-) -> None:
-    raise ValueError(
-        format_missing_heavy_atoms_for_pose(pose_stack, block_has_missing_atoms)
-    )
-
-
 def _assert_no_nan_coords(
     pose_stack: PoseStack, real_atoms: torch.Tensor | None = None
 ) -> None:
@@ -1011,16 +914,7 @@ def canonical_form_from_biotite(
     _cut_covalent_partners: frozenset[str] = frozenset(),
     _chemical_database: Any | None = None,
 ) -> CanonicalForm:
-    """Convert a Biotite AtomArray or AtomArrayStack to a CanonicalForm.
-
-    Pass ``unknown_residues="raise"`` to reject residues absent from
-    ``canonical_ordering`` instead of warning and dropping them.
-
-    The result includes chain and residue indices, connectivity, labels and
-    coordinates in canonical atom order. With ``atom37_coords``, the array
-    defines the topology and its integer ``token_id`` and ``atom37_slot``
-    annotations select coordinates from the tensor.
-    """
+    """Convert a Biotite AtomArray or AtomArrayStack to a CanonicalForm."""
     device = _check_same_device(("device", device), ("atom37_coords", atom37_coords))
     if canonical_ordering is None:
         canonical_ordering = _default_canonical_ordering()
@@ -1066,43 +960,22 @@ def _canonical_form_from_host_plan(plan, device, coordinates=None):
 
 @_validate_args
 @toolz.functoolz.memoize
-def _packed_block_types_for_biotite_with_metals(
-    device: torch.device,
-) -> PackedBlockTypes:
-    rts = ResidueTypeSet.get_default()
-    return PackedBlockTypes.from_restype_list(
-        rts.chem_db, rts, rts.residue_types, device=device
-    )
-
-
-def _default_pose_build_context_for(
-    structure, device: torch.device
-) -> PoseBuildContext:
-    return _default_pose_build_context(device, bool(_is_metal(structure).any()))
-
-
-def _restype_set_sharing_default(chemical_db) -> ResidueTypeSet:
-    try:
-        return ResidueTypeSet.get_default().extended(chemical_db)
-    except ValueError:
-        return ResidueTypeSet.from_database(chemical_db)
-
-
-@_validate_args
-@toolz.functoolz.memoize
 def _default_pose_build_context(
     device: torch.device, with_metals: bool
 ) -> PoseBuildContext:
-    packed = (
-        _packed_block_types_for_biotite_with_metals
+    rts = ResidueTypeSet.get_default()
+    pbt = (
+        PackedBlockTypes.from_restype_list(
+            rts.chem_db, rts, rts.residue_types, device=device
+        )
         if with_metals
-        else _default_packed_block_types
+        else _default_packed_block_types(device)
     )
     return PoseBuildContext(
         canonical_ordering=_default_canonical_ordering(),
-        packed_block_types=packed(device),
+        packed_block_types=pbt,
         parameter_database=ParameterDatabase.get_default(),
-        restype_set=ResidueTypeSet.get_default(),
+        restype_set=rts,
     )
 
 
@@ -1121,7 +994,10 @@ def _derived_types_for_param_db(
             if canonical_ordering is None
             else canonical_ordering
         )
-        rts = _restype_set_sharing_default(param_db.chemical)
+        try:
+            rts = ResidueTypeSet.get_default().extended(param_db.chemical)
+        except ValueError:
+            rts = ResidueTypeSet.from_database(param_db.chemical)
         pbt = PackedBlockTypes.from_restype_list(
             rts.chem_db, rts, rts.residue_types, device=device
         )
@@ -1143,12 +1019,7 @@ def atom_array_from_pose_stack(
     merge_fragments: bool = True,
     include_virtual_atoms: bool = False,
 ) -> biotite.structure.AtomArray | biotite.structure.AtomArrayStack:
-    """Convert a PoseStack to a Biotite AtomArray or AtomArrayStack.
-
-    By default, reassemble fragmented ligands and omit virtual atoms.
-    Set ``merge_fragments=False`` to inspect individual fragments, or
-    ``include_virtual_atoms=True`` to retain virtual sites.
-    """
+    """Convert a PoseStack to a Biotite AtomArray or AtomArrayStack."""
     return _core_atom_array_from_pose_stack(
         pose_stack,
         canonical_ordering=canonical_ordering,
@@ -1168,13 +1039,7 @@ def pose_stack_from_file(
     device: Optional[torch.device | str] = None,
     **kwargs,
 ) -> PoseStack | tuple[PoseStack, dict] | tuple[PoseStack, object]:
-    """Build a PoseStack from a PDB, CIF, MOL2 or SDF structure.
-
-    Pass a path, text or stream. Use ``model`` to select a PDB or CIF model,
-    ``assembly_id`` for a CIF assembly, or ``residue_start`` and
-    ``residue_end`` for a zero-based slice with an exclusive end.
-    Other keywords go to :func:`tmol.pose_stack_from_atom_array`.
-    """
+    """Build a PoseStack from a PDB, CIF, MOL2 or SDF structure."""
     return _structure_io_shared.pose_stack_from_file(
         source,
         file_format,
@@ -1200,21 +1065,13 @@ def file_from_pose_stack(
     )
 
 
-# ---- Atom37 & AtomWorks tensor adapters ----
-
-
 def atom37_slot_map_for_ordering(
     canonical_ordering: CanonicalOrdering,
     atom_names_by_slot: Mapping[str, Sequence[str]],
     *,
     device: torch.device | None = None,
 ) -> torch.Tensor:
-    """Map each residue type's Atom37 slots to canonical atom indices.
-
-    Supply a sequence of atom names per residue name, in input slot order.
-    The integer result is indexed by ``[residue_type, slot]``. Empty,
-    unknown and terminus-only names map to ``-1``.
-    """
+    """Map each residue type's Atom37 slots to canonical atom indices."""
     return torch.as_tensor(
         _core_atom37_slot_map(canonical_ordering, atom_names_by_slot),
         device=resolve_device(device),
@@ -1259,11 +1116,6 @@ def _canonical_form_from_atom37(
         chain_id=chain_id.to(torch.int32),
         res_types=res_types.to(torch.int32),
         coords=coords,
-        res_labels=None,
-        residue_insertion_codes=None,
-        chain_labels=None,
-        atom_occupancy=None,
-        atom_b_factor=None,
         disulfides=disulfides,
         res_not_connected=res_not_connected,
         cyclic_bonds=cyclic_bonds,
@@ -1286,17 +1138,7 @@ def pose_stack_from_atom37(
     backprop_compatible_rebuild: bool = True,
     **kwargs: object,
 ) -> PoseStack | tuple[PoseStack, dict] | tuple[PoseStack, PoseBuildContext]:
-    """Build a differentiable PoseStack from Atom37 tensors alone.
-
-    Provide coordinates shaped ``[pose, token, slot, 3]`` and ``[pose, token]``
-    arrays for ``res_types`` and ``chain_id``. Residue indices refer to
-    ``context.canonical_ordering``; use ``-1`` for padding. All inputs must
-    share the context's device.
-
-    Slots default to AtomWorks protein order. For other layouts, build a
-    ``slot_map`` with :func:`tmol.io.atom37_slot_map_for_ordering`. Use
-    ``covalent_bonds`` for connections outside the polymer chains.
-    """
+    """Build a differentiable PoseStack from Atom37 tensors alone."""
     _check_same_device(
         ("atom37_coords", atom37_coords),
         ("res_types", res_types),
@@ -1334,11 +1176,6 @@ def _paramdb_for_atomworks() -> ParameterDatabase:
     return atomworks_parameter_database(ParameterDatabase.get_default())
 
 
-@toolz.functoolz.memoize
-def _restype_set_for_atomworks() -> ResidueTypeSet:
-    return ResidueTypeSet.from_database(_paramdb_for_atomworks().chemical)
-
-
 @_validate_args
 @toolz.functoolz.memoize
 def _canonical_ordering_for_atomworks() -> CanonicalOrdering:
@@ -1348,19 +1185,9 @@ def _canonical_ordering_for_atomworks() -> CanonicalOrdering:
 @_validate_args
 @toolz.functoolz.memoize
 def _packed_block_types_for_atomworks(device: torch.device) -> PackedBlockTypes:
-    rts = _restype_set_for_atomworks()
+    rts = ResidueTypeSet.from_database(_paramdb_for_atomworks().chemical)
     return PackedBlockTypes.from_restype_list(
         rts.chem_db, rts, rts.residue_types, device=device
-    )
-
-
-@toolz.functoolz.memoize
-def _build_context_for_atomworks(device: torch.device) -> PoseBuildContext:
-    return PoseBuildContext(
-        canonical_ordering=_canonical_ordering_for_atomworks(),
-        packed_block_types=_packed_block_types_for_atomworks(device),
-        parameter_database=_paramdb_for_atomworks(),
-        restype_set=_restype_set_for_atomworks(),
     )
 
 
@@ -1420,9 +1247,16 @@ def pose_stack_from_canonical_aa_atom37(
         ("coords", coords), ("residue_type", residue_type), ("chain_iid", chain_iid)
     )
     cf = _canonical_form_from_atomworks(coords, residue_type, chain_iid)
+    pbt = _packed_block_types_for_atomworks(cf.coords.device)
+    ctx = PoseBuildContext(
+        canonical_ordering=_canonical_ordering_for_atomworks(),
+        packed_block_types=pbt,
+        parameter_database=_paramdb_for_atomworks(),
+        restype_set=pbt.restype_set,
+    )
     return _pose_stack_from_canonical_form_and_context(
         cf,
-        _build_context_for_atomworks(cf.coords.device),
+        ctx,
         optimize_hydrogens=optimize_hydrogens,
         backprop_compatible_rebuild=backprop_compatible_rebuild,
         atom37_coords=coords,
@@ -1440,17 +1274,7 @@ def pose_stack_from_atom37_and_topology(
     backprop_compatible_rebuild: bool = True,
     **kwargs,
 ) -> PoseStack | tuple[PoseStack, dict] | tuple[PoseStack, PoseBuildContext]:
-    """Build a differentiable PoseStack from Atom37 coordinates and a topology.
-
-    The Biotite structure supplies residue identities and connectivity. Its
-    integer ``token_id`` and ``atom37_slot`` annotations select entries in the
-    ``[pose, token, 37, 3]`` tensor. Unmapped atoms use reference coordinates.
-    Each mapped triplet must be finite or entirely NaN. An all-NaN triplet
-    marks a missing atom even if the reference supplies a coordinate.
-
-    The default differentiable path rejects missing heavy atoms that would
-    require side-chain packing.
-    """
+    """Build a differentiable PoseStack from Atom37 coordinates and a topology."""
     _check_same_device(
         ("atom37_coords", atom37_coords),
         ("context", context.packed_block_types.device),
@@ -1487,14 +1311,7 @@ def extended_pose_stack_from_sequences(
     return_context: bool = False,
     device: Optional[torch.device] = None,
 ) -> PoseStack | tuple[PoseStack, PoseBuildContext]:
-    """Build a PoseStack from sequences with ideal geometry and extended torsions.
-
-    Pass one string or a sequence of strings, one per pose. Uppercase letters
-    select amino acids, lowercase letters select DNA and ``:`` starts a new
-    chain. Use ``X[NAME]`` for an explicit residue type. Pass ``context`` or
-    ``param_db`` to supply the chemistry, and ``return_context=True`` to get
-    the context alongside the pose.
-    """
+    """Build a PoseStack from sequences with ideal geometry and extended torsions."""
     return _extended.extended_pose_stack_from_sequences(
         seqs,
         context=context,

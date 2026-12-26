@@ -55,7 +55,9 @@ def bonds_for_poses(bonds, n_poses):
     ).astype(np.int64, copy=False)
 
 
-def _optional_metadata(atoms, n_poses, n_res, max_atoms, valid, residues, slots):
+def _optional_metadata(
+    atoms, n_poses, n_res, max_atoms, valid, residues, slots, starts
+):
     b_factors, occupancy = populate_optional_atom_metadata(
         atoms, n_poses, n_res, max_atoms, residues, slots, valid
     )
@@ -67,21 +69,18 @@ def _optional_metadata(atoms, n_poses, n_res, max_atoms, valid, residues, slots)
         result[key] = (
             None if values is None else np.repeat(values[None], n_poses, axis=0)
         )
+    categories = atoms.get_annotation_categories()
     result["protonation_variants"] = None
-    if PROTONATION_VARIANT in atoms.get_annotation_categories():
-        values = atoms.get_annotation(PROTONATION_VARIANT)[
-            struc.get_residue_starts(atoms)
-        ]
+    if PROTONATION_VARIANT in categories:
+        values = atoms.get_annotation(PROTONATION_VARIANT)[starts]
         result["protonation_variants"] = np.repeat(
             values[None], n_poses, axis=0
         ).astype(np.int64)
     from tmol_core.io.methyl_branches import _SOURCE_EQUIVALENT
 
     result["methyl_branch_is_equivalent"] = None
-    if _SOURCE_EQUIVALENT in atoms.get_annotation_categories():
-        values = atoms.get_annotation(_SOURCE_EQUIVALENT)[
-            struc.get_residue_starts(atoms)
-        ]
+    if _SOURCE_EQUIVALENT in categories:
+        values = atoms.get_annotation(_SOURCE_EQUIVALENT)[starts]
         result["methyl_branch_is_equivalent"] = np.repeat(
             values[None], n_poses, axis=0
         ).astype(bool)
@@ -153,7 +152,11 @@ def prepare_canonical_atom_array(
     chains, labels, insertion_codes, residue_labels, names = (
         context._extract_residue_metadata(atoms, gaps)
     )
-    atom_residues = struc.get_all_residue_positions(atoms)
+    starts_with_stop = struc.get_residue_starts(atoms, add_exclusive_stop=True)
+    starts = starts_with_stop[:-1]
+    atom_residues = np.repeat(
+        np.arange(len(starts), dtype=np.intp), np.diff(starts_with_stop)
+    )
     types = np.asarray([co.restype_index(name) for name in names], dtype=np.int32)
     valid, slots, residues = map_atoms_to_canonical(
         co, atom_residues, atoms.res_name, atoms.atom_name, atoms.element
@@ -166,7 +169,8 @@ def prepare_canonical_atom_array(
             raise ValueError(
                 f"{atoms.res_name[i]} atom {atoms.atom_name[i]} is not in the chemical atom set"
             )
-    if PROTONATION_VARIANT in atoms.get_annotation_categories():
+    categories = atoms.get_annotation_categories()
+    if PROTONATION_VARIANT in categories:
         map_neutral_terminal_hydrogens(
             co,
             atom_residues,
@@ -189,8 +193,8 @@ def prepare_canonical_atom_array(
         n_poses = len(coords)
     else:
         n_poses = atom37_n_poses
-    if EXPLICIT_TERMINI in atoms.get_annotation_categories():
-        stated = atoms.get_annotation(EXPLICIT_TERMINI)[struc.get_residue_starts(atoms)]
+    if EXPLICIT_TERMINI in categories:
+        stated = atoms.get_annotation(EXPLICIT_TERMINI)[starts]
         closed = (chains[:-1] == chains[1:]) & (
             ((stated[:-1] & 2) != 0) | ((stated[1:] & 1) != 0)
         )
@@ -226,7 +230,14 @@ def prepare_canonical_atom_array(
     )
     fields.update(
         _optional_metadata(
-            atoms, n_poses, len(names), co.max_n_canonical_atoms, valid, residues, slots
+            atoms,
+            n_poses,
+            len(names),
+            co.max_n_canonical_atoms,
+            valid,
+            residues,
+            slots,
+            starts,
         )
     )
     return CanonicalAtomArrayPlan(atoms, names, valid, residues, slots, fields)

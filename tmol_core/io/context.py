@@ -15,21 +15,17 @@ from scipy.spatial import cKDTree
 
 from tmol_core.chemical.restypes import BondType
 
-# a heavy-atom pair closer than this clashes; donor-acceptor pairs may come closer
 CONTACT = 3.0
 POLAR_CONTACT = 2.6
-# pairs within this many bonds are not scored
 EXCLUDED_BONDS = 3
 SP3_STAGGERED = (60.0, 180.0, 300.0)
 SP3_EXPANSION = 20.0
 SP2_PLANAR = (0.0, 180.0)
-# orientations tried where no bond fixes a fragment's spin
 FREE_SPINS = tuple(float(x) for x in range(0, 360, 30))
 UNSATURATED = (int(BondType.DOUBLE), int(BondType.TRIPLE), int(BondType.AROMATIC))
 
 
 def _dihedral(a, b, c, d):
-    """The IUPAC dihedral a-b-c-d, which ``_signed_dihedral_angle`` negates."""
     return -_signed_dihedral_angle(a, b, c, d)
 
 
@@ -38,7 +34,6 @@ def _normalize(v):
 
 
 def _place_batch(a, b, c, dist, theta, phi):
-    """Place one atom per candidate: references [..., 3] (broadcast), phi [C]."""
     bc = _normalize(c - b)
     n = _normalize(numpy.cross(b - a, bc))
     m = numpy.cross(n, bc)
@@ -51,11 +46,7 @@ def _place_batch(a, b, c, dist, theta, phi):
 
 
 def context_frame_xyz(points, refs, dist, theta, phi, xp):
-    """Replay one chosen internal coordinate using live or packed atom references.
-
-    Keep both cross products in the differentiation graph. Clamp squared
-    lengths before the square root so coincident anchors have a finite VJP.
-    """
+    """Replay one chosen internal coordinate using live or packed atom references."""
 
     def unit(v):
         return v / xp.sqrt(xp.clip(xp.sum(v * v), 1e-24, None))
@@ -65,7 +56,6 @@ def context_frame_xyz(points, refs, dist, theta, phi, xp):
             return points[ref]
         kind, origin, through = ref
         o = points[origin]
-        # Select a basis vector without reading a device index on the host.
         axes = xp.arange(3, device=getattr(o, "device", None))
 
         def basis(i):
@@ -87,16 +77,7 @@ def context_frame_xyz(points, refs, dist, theta, phi, xp):
     )
 
 
-def _perpendicular_point(origin, through):
-    """A point off the origin-through axis, fixed relative to it."""
-    axis = _normalize(through - origin)
-    other = numpy.eye(3)[int(numpy.argmin(numpy.abs(axis)))]
-    return origin + numpy.cross(axis, other)
-
-
 class _BlockTypeGeometry:
-    """What the builder reads from a block type, computed once."""
-
     def __init__(self, bt, atom_types):
         n = bt.n_atoms
         self.n = n
@@ -107,7 +88,7 @@ class _BlockTypeGeometry:
         self.acceptor = numpy.array([bool(t.is_acceptor) for t in types])
         self.metal = numpy.array([bool(t.is_metal) for t in types])
         self.metal_donor = numpy.array([bool(t.is_metal_donor) for t in types])
-        ideal = bt.ideal_coords  # in icoor order
+        ideal = bt.ideal_coords
         self.ideal = numpy.array(
             [ideal[bt.icoors_index[a.name]] for a in bt.atoms], dtype=numpy.float64
         )
@@ -125,9 +106,7 @@ class _BlockTypeGeometry:
                 for i in range(n)
             ]
         )
-        # graph distance, capped past the scoring exclusion
-        cap = EXCLUDED_BONDS + 1
-        self.bonds_apart = numpy.full((n, n), cap, dtype=numpy.int8)
+        self.bonds_apart = numpy.full((n, n), EXCLUDED_BONDS + 1, dtype=numpy.int8)
         for s in range(n):
             self.bonds_apart[s, s] = 0
             frontier, depth = [s], 0
@@ -140,7 +119,6 @@ class _BlockTypeGeometry:
                             self.bonds_apart[s, v] = depth
                             nxt.append(v)
                 frontier = nxt
-        # connection partner positions in the ideal frame, where the icoors give them
         self.conn_atom = [bt.atom_to_idx[c.atom] for c in bt.connections]
         self.conn_ideal = [
             (
@@ -155,7 +133,6 @@ class _BlockTypeGeometry:
             and not bool(bt.connection_bond_in_ring[k])
             for k in range(len(bt.connections))
         ]
-        # chi samples by rotation axis: (g-side atom, g, p, p-side atom) -> samples
         samples = {cs.chi_dihedral: cs for cs in bt.chi_samples if cs.samples}
         self.chi_for_axis: Dict[Tuple[int, int], Tuple[int, int, List[float]]] = {}
         for torsion in bt.torsions:
@@ -170,7 +147,6 @@ class _BlockTypeGeometry:
                 for e in (0.0, *cs.expansions)
                 for sign in ((1.0,) if e == 0.0 else (1.0, -1.0))
             ]
-            # oriented both ways: dihedral(a,b,c,d) == dihedral(d,c,b,a)
             self.chi_for_axis[(b, c)] = (a, d, values)
             self.chi_for_axis[(c, b)] = (d, a, values)
 
@@ -240,13 +216,20 @@ def _plan(geom, known, targets, conn_nodes, ideal_of):
                 gg_options.insert(0, parent[g])
             if gg_options:
                 gg = gg_options[0]
-                if _rotatable(geom, g, p, n):
+                if (
+                    geom.conn_rotatable[g - n]
+                    if g >= n
+                    else (
+                        p < n
+                        and geom.bond_type.get((g, p)) == int(BondType.SINGLE)
+                        and not geom.in_ring.get((g, p), False)
+                    )
+                ):
                     axis = (g, p)
             else:
                 gg = ("perp", g, p)
                 axis = (g, p)
         else:
-            # a lone anchor: the first bond's direction is free
             g = ("perp", p, None)
             gg = ("perp2", p, None)
             axis = ("free", p)
@@ -263,18 +246,7 @@ def _plan(geom, known, targets, conn_nodes, ideal_of):
     return steps, axis_candidates
 
 
-def _rotatable(geom, g, p, n):
-    if g >= n:  # the bond to a connection partner
-        return geom.conn_rotatable[g - n]
-    if p >= n:
-        return False
-    return geom.bond_type.get((g, p)) == int(BondType.SINGLE) and not geom.in_ring.get(
-        (g, p), False
-    )
-
-
 def _candidates(geom, axis, phi0, ideal_of, n):
-    """Offsets from the axis's ideal dihedral, radians."""
     if axis[0] == "free":
         return [0.0] + [math.radians(x) for x in FREE_SPINS[1:]]
     g, p = axis
@@ -286,21 +258,20 @@ def _candidates(geom, axis, phi0, ideal_of, n):
         offsets += [math.radians(v) - chi0 for v in values]
     else:
         planar = (g < n and geom.unsaturated[g]) or (p < n and geom.unsaturated[p])
-        if planar:
-            absolute = SP2_PLANAR
-        else:
-            absolute = [
+        absolute = (
+            SP2_PLANAR
+            if planar
+            else [
                 s + e
                 for s in SP3_STAGGERED
                 for e in (0.0, SP3_EXPANSION, -SP3_EXPANSION)
             ]
+        )
         offsets += [math.radians(v) - phi0 for v in absolute]
     return offsets
 
 
 class _Environment:
-    """Heavy atoms a block's rebuilt atoms may clash with, outside that block."""
-
     def __init__(self, xyz, donor, acceptor, metal, metal_donor, usable):
         self.xyz = xyz
         self.donor, self.acceptor = donor, acceptor
@@ -308,7 +279,7 @@ class _Environment:
         idx = numpy.flatnonzero(usable)
         self.idx = idx
         self.tree = cKDTree(xyz[idx]) if len(idx) else None
-        self.extra: List[int] = []  # atoms built since the tree was made
+        self.extra: List[int] = []
         self.extra_tree = None
 
     def add(self, atoms):
@@ -316,14 +287,9 @@ class _Environment:
         self.extra_tree = None
 
     def moved(self):
-        """The extra atoms' coordinates changed."""
         self.extra_tree = None
 
     def pairs(self, points, excluded):
-        """(point index, environment atom, distance) for every pair within CONTACT.
-
-        points: a cKDTree of the query points.
-        """
         rows, cols, dist = [], [], []
         if self.tree is not None:
             found = points.sparse_distance_matrix(
@@ -353,10 +319,6 @@ class _Environment:
 
 
 def _overlap(d, a, b, atoms_a, atoms_b):
-    """Pair overlaps; a and b hold donor, acceptor, metal and metal_donor flags.
-
-    A metal is not scored against a metal or an atom that can coordinate it.
-    """
     polar = (a.donor[atoms_a] & b.acceptor[atoms_b]) | (
         a.acceptor[atoms_a] & b.donor[atoms_b]
     )
@@ -367,8 +329,6 @@ def _overlap(d, a, b, atoms_a, atoms_b):
 
 
 def _clash(moved, points, others, other_xyz, geom, env, excluded):
-    """Per-candidate heavy-atom overlap of ``moved`` at ``points`` [C, m, 3] with the
-    environment and the block's unmoved ``others``, beyond EXCLUDED_BONDS."""
     n_cand = points.shape[0]
     moved = numpy.asarray(moved)
     scorable = geom.heavy[moved]
@@ -384,7 +344,6 @@ def _clash(moved, points, others, other_xyz, geom, env, excluded):
         overlap = _overlap(d, geom, env, atom, cols)
         score += numpy.bincount(rows // m, weights=overlap, minlength=n_cand)
 
-    # the moved atoms turn rigidly, so their distances to each other do not change
     others = numpy.asarray(others, dtype=int)
     if len(others):
         keep = geom.heavy[others]
@@ -576,20 +535,19 @@ def _connection_nodes(
 
 
 def _resolve(ref, position_of):
-    """A reference's position: a node, or a point built off one to fix a free spin."""
     if not isinstance(ref, tuple):
         return position_of(ref)
     kind, origin, through = ref
     o = position_of(origin)
     if kind == "perp" and through is not None:
-        return _perpendicular_point(o, position_of(through))
+        axis = _normalize(position_of(through) - o)
+        return o + numpy.cross(axis, numpy.eye(3)[int(numpy.argmin(numpy.abs(axis)))])
     return o + (
         numpy.array([1.0, 0.0, 0.0]) if kind == "perp" else numpy.array([0.0, 1.0, 0.0])
     )
 
 
 class _BlockBuild:
-    """One block's plan and its build while the rotations are chosen."""
 
     def __init__(
         self,
@@ -671,10 +629,16 @@ class _BlockBuild:
         others = [x for x in positions if x < n and x not in moved_set]
         other_xyz = numpy.array([positions[x] for x in others]).reshape(-1, 3)
         offsets = numpy.asarray(self.axis_candidates[axis])
-        # a rotation turns everything it moves rigidly about its bond
         first = self.steps[which[0]]
         gg, g, p = (_resolve(r, positions.__getitem__) for r in first.refs)
-        sign = _rotation_sign(gg, g, p, first, positions[first.atom])
+        delta = 0.1
+        moved_pt = _place_batch(
+            gg, g, p, first.dist, first.theta, numpy.array([first.phi + delta])
+        )[0]
+        turned_pt = _rotate_about(
+            positions[first.atom][None], g, p, numpy.array([delta])
+        )[0, 0]
+        sign = 1.0 if numpy.linalg.norm(turned_pt - moved_pt) < 1e-3 else -1.0
         xyz = numpy.array([positions[a] for a in moved])
         points = _rotate_about(xyz, g, p, sign * offsets)
         scores = _clash(moved, points, others, other_xyz, self.geom, env, self.excluded)
@@ -685,19 +649,8 @@ class _BlockBuild:
 
 
 def _rotate_about(xyz, origin, through, angles):
-    """xyz [m, 3] turned about the origin-through axis by each angle: [C, m, 3]."""
     k = _normalize(through - origin)
     v = xyz - through
     c, s = numpy.cos(angles)[:, None, None], numpy.sin(angles)[:, None, None]
     kv = v @ k
     return through + v * c + numpy.cross(k, v) * s + k * kv[:, None] * (1 - c)
-
-
-def _rotation_sign(gg, g, p, step, at):
-    """+1 if raising the step's dihedral turns its atom positively about g->p."""
-    delta = 0.1
-    moved = _place_batch(
-        gg, g, p, step.dist, step.theta, numpy.array([step.phi + delta])
-    )[0]
-    turned = _rotate_about(at[None], g, p, numpy.array([delta]))[0, 0]
-    return 1.0 if numpy.linalg.norm(turned - moved) < 1e-3 else -1.0

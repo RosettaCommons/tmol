@@ -10,13 +10,9 @@ _H_COMPLETION_MAX_NEIGH = 3
 @attr.s(auto_attribs=True, slots=True, frozen=True)
 class BlockTypeLeafAtomsAnnotation:
     is_leaf: numpy.ndarray
-    # For an atom that is not a leaf only because it is the fourth atom of a
-    # named torsion (e.g. GLN OE1, ASP OD1), the index of the atom whose
-    # position fixes that torsion (NE2, OD2), else -1.
     terminal_chi_sibling: numpy.ndarray
 
     def buildable(self, present):
-        """A terminal chi atom needs an observed sibling to fix its torsion."""
         sibling = self.terminal_chi_sibling
         return self.is_leaf | ((sibling >= 0) & present[sibling])
 
@@ -31,15 +27,11 @@ class BlockTypeLeafAtomICoorAnnotation:
 
 @attr.s(auto_attribs=True, slots=True, frozen=True)
 class BlockTypeHCompletionAnnotation:
-    # For each atom: is it a hydrogen whose position should be re-derived from
-    # its parent's heavy-neighbor geometry (rather than a stored dihedral)?
     eligible: numpy.ndarray
     parent: numpy.ndarray
     neigh: numpy.ndarray
     n_neigh: numpy.ndarray
     dist: numpy.ndarray
-    # connections borne by the parent: the atoms on their far side are
-    # substituents too, and the open vertex is not right without them
     par_conn: numpy.ndarray
     n_par_conn: numpy.ndarray
 
@@ -61,39 +53,22 @@ def _annotate_block_type_atom_is_leaf_atom(block_type, is_hydrogen):
         icoorind_to_atomind != -1
     ]
 
-    # We also need to turn off "is leaf" for any atom that is the
-    # fourth one defining a named dihedral, unless, however, that atom
-    # is a hydroxyl / free methyl (e.g. chi4 would be on methionine)
-    # What atoms / dihedrals would this affect? OD1 / chi2 on ASP and
-    # OE1 / chi3 on GLU are not parent atoms and so would be called
-    # leaf atoms. Perhaps we could allow these atoms to be missing and
-    # build them with a garbage chi2 / chi3 of 180 the way we build
-    # missing hydroxyls? It seems like a poor decision.
+    # Exclude non-hydrogen 4th atoms of named dihedrals (e.g. ASP OD1, GLU OE1).
     fourth_torsion_atoms = block_type.ordered_torsions[:, 3, 0]
-    real_fourth_torsion_atoms = fourth_torsion_atoms[fourth_torsion_atoms != -1]
-
     is_fourth_chi_atom = numpy.zeros(block_type.n_atoms, dtype=bool)
-    is_fourth_chi_atom[real_fourth_torsion_atoms] = True
+    is_fourth_chi_atom[fourth_torsion_atoms[fourth_torsion_atoms != -1]] = True
     is_fourth_chi_atom[is_hydrogen == 1] = False
     is_icoor_parent = is_parent.copy()
-    is_parent = numpy.logical_or(is_parent, is_fourth_chi_atom)
-
-    is_leaf = numpy.logical_not(is_parent)
+    is_leaf = ~(is_parent | is_fourth_chi_atom)
     terminal_chi_sibling = _find_terminal_chi_siblings(
-        block_type,
-        is_hydrogen,
-        is_icoor_parent,
-        is_fourth_chi_atom,
+        block_type, is_hydrogen, is_icoor_parent, is_fourth_chi_atom
     )
 
-    # special case: we cannot build missing atoms if there are not enough
-    # atoms to define a coordinate frame
     if block_type.n_atoms == 3 and not block_type.connections:
         is_leaf[:] = False
-
-    leaf_annotation = BlockTypeLeafAtomsAnnotation(is_leaf, terminal_chi_sibling)
-
-    setattr(block_type, "leaf_atom_ann", leaf_annotation)
+    block_type.leaf_atom_ann = BlockTypeLeafAtomsAnnotation(
+        is_leaf, terminal_chi_sibling
+    )
 
 
 def _find_terminal_chi_siblings(
@@ -145,69 +120,42 @@ def _uaid_for_at(bt, icoor_at_name):
     return (bt.atom_to_idx[icoor_at_name], -1, -1)
 
 
-def _icoor_at_is_leaf(bt, icoor_at_name):
-    if icoor_at_name not in bt.atom_to_idx:
-        return 0
-    return bt.leaf_atom_ann.is_leaf[bt.atom_to_idx[icoor_at_name]]
-
-
-def _icoor_at_is_h(bt, atom_is_hydrogen, icoor_at_name):
-    if icoor_at_name not in bt.atom_to_idx:
-        return 0
-    return atom_is_hydrogen[bt.atom_to_idx[icoor_at_name]]
-
-
-def _icoor_at_is_inter_res(bt, icoor_at_name):
-    return icoor_at_name not in bt.atom_to_idx
-
-
 def _determine_leaf_atom_icoors_for_block_type(bt, atom_is_hydrogen):  # noqa: C901
     if hasattr(bt, "leaf_atom_icoor_ann"):
         return
 
     icoor_uaids = numpy.full((bt.n_atoms, 3, 3), -1, dtype=numpy.int32)
-    icoor_geom = numpy.full((bt.n_atoms, 3), 0, dtype=numpy.float32)
+    icoor_geom = numpy.zeros((bt.n_atoms, 3), dtype=numpy.float32)
     icoor_uaids_backup = numpy.full((bt.n_atoms, 3, 3), -1, dtype=numpy.int32)
-    icoor_geom_backup = numpy.full((bt.n_atoms, 3), 0, dtype=numpy.float32)
+    icoor_geom_backup = numpy.zeros((bt.n_atoms, 3), dtype=numpy.float32)
 
-    # We cannot build hydrogen atoms on a water molecule, for example
-    # because there isn't a (meaningful) coordinate frame we can create
-    # from only a single xyz coordinate. So, for now, we will skip
-    # water.
     if bt.n_atoms <= 3 and not bt.connections:
-        ann = BlockTypeLeafAtomICoorAnnotation(
-            geom=icoor_geom,
-            anc_uaids=icoor_uaids,
-            geom_backup=icoor_geom_backup,
-            anc_uaids_backup=icoor_uaids_backup,
+        bt.leaf_atom_icoor_ann = BlockTypeLeafAtomICoorAnnotation(
+            icoor_geom, icoor_uaids, icoor_geom_backup, icoor_uaids_backup
         )
-        setattr(bt, "leaf_atom_icoor_ann", ann)
         return
+    at_idx = bt.atom_to_idx
+    is_leaf_arr = bt.leaf_atom_ann.is_leaf
     cap_phi_offsets = {}
     torsion_defining_atoms = set(bt.ordered_torsions[:, 3, 0])
-    # chi-ending atom -> its sibling, for siblings that are not leaves
     partner_of_nonleaf_sibling = {
         int(sibling): x
         for x, sibling in enumerate(bt.leaf_atom_ann.terminal_chi_sibling)
-        if sibling != -1 and not bt.leaf_atom_ann.is_leaf[sibling]
+        if sibling != -1 and not is_leaf_arr[sibling]
     }
     for j, at in enumerate(bt.atoms):
-        atname = at.name
-        j_icoor_ind = bt.icoors_index[atname]
-        j_icoor = bt.icoors[j_icoor_ind]
-
+        j_icoor_ind = bt.icoors_index[at.name]
+        j_icoor = own = bt.icoors[j_icoor_ind]
         p_uaid = _uaid_for_at(bt, j_icoor.parent)
         gp_uaid = _uaid_for_at(bt, j_icoor.grand_parent)
+        phi, theta, d = j_icoor.phi, numpy.pi - j_icoor.theta, j_icoor.d
 
-        phi = j_icoor.phi
-        theta = numpy.pi - j_icoor.theta
-        d = j_icoor.d
-
-        # Compose sibling hydrogen dihedrals only up to the first heavy
-        # reference. Even a leaf oxygen can define the methyl frame. Following
-        # it farther can repeat the grandparent and lose the plane entirely.
+        # Compose sibling hydrogen dihedrals up to the first heavy reference.
         seen = {j_icoor_ind}
-        while _icoor_at_is_h(bt, atom_is_hydrogen, j_icoor.great_grand_parent):
+        while (
+            j_icoor.great_grand_parent in at_idx
+            and atom_is_hydrogen[at_idx[j_icoor.great_grand_parent]]
+        ):
             ggp_ind = bt.icoors_index[j_icoor.great_grand_parent]
             if ggp_ind in seen:
                 break
@@ -216,11 +164,7 @@ def _determine_leaf_atom_icoors_for_block_type(bt, atom_is_hydrogen):  # noqa: C
             phi += j_icoor.phi
         ggp_uaid = _uaid_for_at(bt, j_icoor.great_grand_parent)
 
-        # A one-heavy-atom polymer cap (e.g. NH2) has no local third
-        # reference for its hydrogen plane. Continue one bond into the
-        # connected residue rather than reusing the cap's nitrogen. Its
-        # first hydrogen is trans to that reference; retain the remaining
-        # hydrogens' relative dihedrals from the generated chemical geometry.
+        # One-heavy-atom polymer cap (e.g. NH2): continue one bond into partner.
         if gp_uaid[1] >= 0 and ggp_uaid == p_uaid:
             ggp_uaid = (-1, gp_uaid[1], 1)
             if atom_is_hydrogen[j]:
@@ -228,36 +172,25 @@ def _determine_leaf_atom_icoors_for_block_type(bt, atom_is_hydrogen):  # noqa: C
 
         ggp_ind_backup = None
         phi_backup = phi
-        if _icoor_at_is_inter_res(bt, j_icoor.great_grand_parent):
-            # Logic for when the great-grand parent atom is in another residue
-            # and is absent. This "general" logic is specifically for building
-            # the H atom on a residue where i-1 does not exist or is not
-            # chemically bonded to residue i.
-            while _icoor_at_is_inter_res(bt, j_icoor.great_grand_parent):
+        if j_icoor.great_grand_parent not in at_idx:
+            while j_icoor.great_grand_parent not in at_idx:
                 ggp_ind_backup = bt.icoors_index[j_icoor.great_grand_parent]
                 j_icoor = bt.icoors[ggp_ind_backup]
                 phi_backup += j_icoor.phi
-        elif not _icoor_at_is_h(bt, atom_is_hydrogen, j_icoor.great_grand_parent):
-            # Logic for handling when the heavy-atom great-grand parent,
-            # which itself is a leaf atom, is absent. This "general" logic
-            # is specifically for building the OXT atom on a cterm residue
-            # when the O atom is given but OXT is not.
+        elif not atom_is_hydrogen[at_idx[j_icoor.great_grand_parent]]:
             seen_backup = set()
             while True:
                 reference = j_icoor.great_grand_parent
                 candidate = bt.icoors[bt.icoors_index[reference]]
-                # HA can reference an unresolved non-leaf CB. Its fixed CB
-                # dihedral uses the same CA-N axis, so composing the two phi
-                # offsets supplies an independent C reference. A sampled
-                # torsion must not be replaced by its ideal dihedral.
                 fixed_axis = (
-                    candidate.parent == bt.icoors[j_icoor_ind].parent
-                    and candidate.grand_parent == bt.icoors[j_icoor_ind].grand_parent
-                    and bt.atom_to_idx.get(reference, -1) not in torsion_defining_atoms
+                    candidate.parent == own.parent
+                    and candidate.grand_parent == own.grand_parent
+                    and at_idx.get(reference, -1) not in torsion_defining_atoms
                 )
-                if not (_icoor_at_is_leaf(bt, reference) or fixed_axis):
+                ref_is_leaf = reference in at_idx and is_leaf_arr[at_idx[reference]]
+                if not (ref_is_leaf or fixed_axis):
                     break
-                ggp_ind_backup = bt.icoors_index[j_icoor.great_grand_parent]
+                ggp_ind_backup = bt.icoors_index[reference]
                 if ggp_ind_backup in seen_backup:
                     break
                 seen_backup.add(ggp_ind_backup)
@@ -266,65 +199,40 @@ def _determine_leaf_atom_icoors_for_block_type(bt, atom_is_hydrogen):  # noqa: C
 
         cycle_partner = partner_of_nonleaf_sibling.get(j)
         if cycle_partner is not None:
-            own = bt.icoors[bt.icoors_index[atname]]
             partner = bt.icoors[bt.icoors_index[bt.atoms[cycle_partner].name]]
-            icoor_uaids[j, 0] = numpy.array(p_uaid, dtype=numpy.int32)
-            icoor_uaids[j, 1] = numpy.array(gp_uaid, dtype=numpy.int32)
-            icoor_uaids[j, 2] = numpy.array(
-                _uaid_for_at(bt, partner.great_grand_parent), dtype=numpy.int32
+            icoor_uaids[j] = (
+                p_uaid,
+                gp_uaid,
+                _uaid_for_at(bt, partner.great_grand_parent),
             )
-            icoor_geom[j, 0] = own.phi + partner.phi
-            icoor_geom[j, 1] = numpy.pi - own.theta
-            icoor_geom[j, 2] = own.d
+            icoor_geom[j] = (own.phi + partner.phi, numpy.pi - own.theta, own.d)
             continue
 
         sibling = bt.leaf_atom_ann.terminal_chi_sibling[j]
         if sibling != -1:
-            sib_icoor = bt.icoors[bt.icoors_index[bt.atoms[sibling].name]]
-            icoor_uaids[j, 0] = numpy.array(p_uaid, dtype=numpy.int32)
-            icoor_uaids[j, 1] = numpy.array(gp_uaid, dtype=numpy.int32)
-            icoor_uaids[j, 2] = numpy.array(
-                _uaid_for_at(bt, bt.atoms[sibling].name), dtype=numpy.int32
-            )
-            icoor_geom[j, 0] = -sib_icoor.phi
-            icoor_geom[j, 1] = numpy.pi - bt.icoors[j_icoor_ind].theta
-            icoor_geom[j, 2] = bt.icoors[j_icoor_ind].d
+            sib_name = bt.atoms[sibling].name
+            sib_icoor = bt.icoors[bt.icoors_index[sib_name]]
+            icoor_uaids[j] = (p_uaid, gp_uaid, _uaid_for_at(bt, sib_name))
+            icoor_geom[j] = (-sib_icoor.phi, theta, d)
             continue
 
-        icoor_uaids[j, 0] = numpy.array(p_uaid, dtype=numpy.int32)
-        icoor_uaids[j, 1] = numpy.array(gp_uaid, dtype=numpy.int32)
-        icoor_uaids[j, 2] = numpy.array(ggp_uaid, dtype=numpy.int32)
-
-        icoor_geom[j, 0] = phi
-        icoor_geom[j, 1] = theta
-        icoor_geom[j, 2] = d
+        icoor_uaids[j] = (p_uaid, gp_uaid, ggp_uaid)
+        icoor_geom[j] = (phi, theta, d)
         if ggp_ind_backup is not None:
-            ggp_uaid_backup = _uaid_for_at(bt, j_icoor.great_grand_parent)
-            icoor_uaids_backup[j, 0] = numpy.array(p_uaid, dtype=numpy.int32)
-            icoor_uaids_backup[j, 1] = numpy.array(gp_uaid, dtype=numpy.int32)
-            icoor_uaids_backup[j, 2] = numpy.array(ggp_uaid_backup, dtype=numpy.int32)
+            icoor_uaids_backup[j] = (
+                p_uaid,
+                gp_uaid,
+                _uaid_for_at(bt, j_icoor.great_grand_parent),
+            )
+            icoor_geom_backup[j] = (phi_backup, theta, d)
 
-            icoor_geom_backup[j, 0] = phi_backup
-            icoor_geom_backup[j, 1] = theta
-            icoor_geom_backup[j, 2] = d
-
-    ann = BlockTypeLeafAtomICoorAnnotation(
-        geom=icoor_geom,
-        anc_uaids=icoor_uaids,
-        geom_backup=icoor_geom_backup,
-        anc_uaids_backup=icoor_uaids_backup,
+    bt.leaf_atom_icoor_ann = BlockTypeLeafAtomICoorAnnotation(
+        icoor_geom, icoor_uaids, icoor_geom_backup, icoor_uaids_backup
     )
-    setattr(bt, "leaf_atom_icoor_ann", ann)
 
 
 def _determine_h_completion_for_block_type(bt, atom_is_hydrogen):
-    """Flag, per block type, which added H should be placed from geometry.
-
-    An autogen ligand mixes two conformers: heavy atoms come from the input
-    structure, H icoors from the generated one.
-     - At an invertible center the stored dihedral can aim the H at a neighbor.
-     - We flag such "inversion centers" here.
-    """
+    """Flag per block type which added H should be placed from heavy-neighbor geometry."""
     if hasattr(bt, "h_completion_ann"):
         return
     n = bt.n_atoms
@@ -337,20 +245,14 @@ def _determine_h_completion_for_block_type(bt, atom_is_hydrogen):
     par_conn = numpy.full((n, _H_COMPLETION_MAX_NEIGH), -1, dtype=numpy.int32)
     n_par_conn = numpy.zeros(n, dtype=numpy.int32)
 
-    # Two cases need a hydrogen placed from geometry rather than from a stored
-    # dihedral: an autogen ligand, whose heavy atoms and H icoors come from
-    # different conformers, and an atom a conjugation bonded to something,
-    # whose icoors were measured before the bond existed and so describe the
-    # wrong geometry once it does. Canonical residues are otherwise left with
-    # their well-tested dihedral-built hydrogens, the backbone amide's
-    # included: its connection is the polymer's, not a conjugation.
     structural = {bt.down_connection_ind, bt.up_connection_ind}
     conjugated_atoms = {
         int(at)
         for i, at in enumerate(bt.ordered_connection_atoms)
         if i not in structural
     }
-    if getattr(bt, "hydrogens_regenerated", False) or conjugated_atoms:
+    regenerated = getattr(bt, "hydrogens_regenerated", False)
+    if regenerated or conjugated_atoms:
         adj = [[] for _ in range(n)]
         for a0, a1 in bt.bond_indices:
             adj[int(a0)].append(int(a1))
@@ -358,25 +260,21 @@ def _determine_h_completion_for_block_type(bt, atom_is_hydrogen):
         for ci, at in enumerate(bt.ordered_connection_atoms):
             conns_on_atom.setdefault(int(at), []).append(ci)
         for j in range(n):
-            if not is_h[j]:
+            if not is_h[j] or len(adj[j]) != 1:
                 continue
-            j_neighbors = adj[j]
-            if len(j_neighbors) != 1:
-                continue  # only ordinary terminal H
-            par = j_neighbors[0]
+            par = adj[j][0]
             if is_h[par]:
                 continue
             par_heavy = [k for k in adj[par] if not is_h[k]]
             par_n_h = sum(1 for k in adj[par] if is_h[k])
             par_conns = conns_on_atom.get(par, [])
-            n_heavy = len(par_heavy) + len(par_conns)
-            if not 2 <= n_heavy <= _H_COMPLETION_MAX_NEIGH or par_n_h != 1:
+            if (
+                not 2 <= len(par_heavy) + len(par_conns) <= _H_COMPLETION_MAX_NEIGH
+                or par_n_h != 1
+            ):
                 continue
-            if not getattr(bt, "hydrogens_regenerated", False):
-                # a canonical residue only needs this where a conjugation
-                #    changed the site out from under its icoors
-                if par not in conjugated_atoms:
-                    continue
+            if not regenerated and par not in conjugated_atoms:
+                continue
             eligible[j] = True
             parent[j] = par
             n_neigh[j] = len(par_heavy)
@@ -385,18 +283,8 @@ def _determine_h_completion_for_block_type(bt, atom_is_hydrogen):
             par_conn[j, : len(par_conns)] = par_conns
             dist[j] = float(bt.icoors[bt.icoors_index[bt.atoms[j].name]].d)
 
-    setattr(
-        bt,
-        "h_completion_ann",
-        BlockTypeHCompletionAnnotation(
-            eligible=eligible,
-            parent=parent,
-            neigh=neigh,
-            n_neigh=n_neigh,
-            dist=dist,
-            par_conn=par_conn,
-            n_par_conn=n_par_conn,
-        ),
+    bt.h_completion_ann = BlockTypeHCompletionAnnotation(
+        eligible, parent, neigh, n_neigh, dist, par_conn, n_par_conn
     )
 
 
@@ -413,9 +301,6 @@ def prepare_leaf_atom_flags(block_types, atom_is_hydrogen, max_n_atoms):
             block_type.leaf_atom_ann.terminal_chi_sibling.astype(numpy.int64)
         )
 
-    # Three-atom, connection-free molecules cannot supply three distinct icoor
-    # ancestors. Their declared hydrogens can still use the context builder's
-    # live anchors and free-orientation search (e.g. nitroxyl and water).
     small_components = [
         bt.n_atoms == 3 and not bt.connections and not bt.properties.polymer.is_polymer
         for bt in block_types
@@ -440,16 +325,10 @@ def prepare_leaf_atom_flags(block_types, atom_is_hydrogen, max_n_atoms):
                     [atom.name not in mainchain for atom in bt.atoms]
                 )
                 if small_components[i]:
-                    # Do not broaden missing-heavy-atom reconstruction. Water
-                    # is canonical, but its hydrogens are not icoor leaves.
                     rebuildable[i] &= numpy.asarray(atom_is_hydrogen[i], dtype=bool)
                 elif bt.properties.is_canonical:
                     rebuildable[i] &= is_leaf_atom[i]
-                # A retained 5′ phosphate can be unresolved after a backbone
-                # gap. Its O5′–C5′–C4′ frame is local to the resolved sugar.
                 if bt.properties.polymer.polymer_type == "nucleic_acid":
-                    # Fixed sugar branches can be reconstructed from observed
-                    # ring atoms even though their hydrogens make them non-leaves.
                     for name in ("P", "O4'", "C1'", "C2'", "O2'"):
                         atom = bt.atom_to_idx.get(name)
                         if atom is not None:
@@ -465,57 +344,38 @@ def prepare_leaf_atom_flags(block_types, atom_is_hydrogen, max_n_atoms):
 
 
 def prepare_leaf_icoor_metadata(block_types, atom_is_hydrogen, max_n_atoms):
-    icoor_atom_ancestor_uaids = numpy.full(
-        (len(block_types), max_n_atoms, 3, 3), -1, dtype=numpy.int32
-    )
-    icoor_geom = numpy.full((len(block_types), max_n_atoms, 3), -1, dtype=numpy.float32)
-    icoor_atom_ancestor_uaids_backup = numpy.full(
-        (len(block_types), max_n_atoms, 3, 3), -1, dtype=numpy.int32
-    )
-    icoor_geom_backup = numpy.full(
-        (len(block_types), max_n_atoms, 3), -1, dtype=numpy.float32
-    )
+    n = len(block_types)
+    uaids = numpy.full((n, max_n_atoms, 3, 3), -1, dtype=numpy.int32)
+    geom = numpy.full((n, max_n_atoms, 3), -1, dtype=numpy.float32)
+    uaids_b = uaids.copy()
+    geom_b = geom.copy()
     for i, bt in enumerate(block_types):
         _annotate_block_type_atom_is_leaf_atom(bt, atom_is_hydrogen[i, :])
         _determine_leaf_atom_icoors_for_block_type(bt, atom_is_hydrogen[i, :])
-
         ann = bt.leaf_atom_icoor_ann
-        icoor_geom[i, : bt.n_atoms] = ann.geom
-        icoor_atom_ancestor_uaids[i, : bt.n_atoms] = ann.anc_uaids
-        icoor_geom_backup[i, : bt.n_atoms] = ann.geom_backup
-        icoor_atom_ancestor_uaids_backup[i, : bt.n_atoms] = ann.anc_uaids_backup
-
-    return BlockTypeLeafAtomICoorAnnotation(
-        icoor_geom,
-        icoor_atom_ancestor_uaids,
-        icoor_geom_backup,
-        icoor_atom_ancestor_uaids_backup,
-    )
+        k = bt.n_atoms
+        geom[i, :k], uaids[i, :k] = ann.geom, ann.anc_uaids
+        geom_b[i, :k], uaids_b[i, :k] = ann.geom_backup, ann.anc_uaids_backup
+    return BlockTypeLeafAtomICoorAnnotation(geom, uaids, geom_b, uaids_b)
 
 
 def prepare_h_completion_metadata(block_types, atom_is_hydrogen, max_n_atoms):
-    eligible = numpy.zeros((len(block_types), max_n_atoms), dtype=bool)
-    parent = numpy.full((len(block_types), max_n_atoms), -1, dtype=numpy.int64)
-    neigh = numpy.full(
-        (len(block_types), max_n_atoms, _H_COMPLETION_MAX_NEIGH), -1, dtype=numpy.int64
-    )
-    n_neigh = numpy.zeros((len(block_types), max_n_atoms), dtype=numpy.int64)
-    dist = numpy.zeros((len(block_types), max_n_atoms), dtype=numpy.float32)
-    par_conn = numpy.full(
-        (len(block_types), max_n_atoms, _H_COMPLETION_MAX_NEIGH), -1, dtype=numpy.int64
-    )
-    n_par_conn = numpy.zeros((len(block_types), max_n_atoms), dtype=numpy.int64)
+    n = len(block_types)
+    shape = (n, max_n_atoms)
+    eligible = numpy.zeros(shape, dtype=bool)
+    parent = numpy.full(shape, -1, dtype=numpy.int64)
+    neigh = numpy.full((*shape, _H_COMPLETION_MAX_NEIGH), -1, dtype=numpy.int64)
+    n_neigh = numpy.zeros(shape, dtype=numpy.int64)
+    dist = numpy.zeros(shape, dtype=numpy.float32)
+    par_conn = neigh.copy()
+    n_par_conn = numpy.zeros(shape, dtype=numpy.int64)
     for i, bt in enumerate(block_types):
         _determine_h_completion_for_block_type(bt, atom_is_hydrogen[i, :])
-        ann = bt.h_completion_ann
-        eligible[i, : bt.n_atoms] = ann.eligible
-        parent[i, : bt.n_atoms] = ann.parent
-        neigh[i, : bt.n_atoms] = ann.neigh
-        n_neigh[i, : bt.n_atoms] = ann.n_neigh
-        dist[i, : bt.n_atoms] = ann.dist
-        par_conn[i, : bt.n_atoms] = ann.par_conn
-        n_par_conn[i, : bt.n_atoms] = ann.n_par_conn
-
+        ann, k = bt.h_completion_ann, bt.n_atoms
+        eligible[i, :k], parent[i, :k] = ann.eligible, ann.parent
+        neigh[i, :k], n_neigh[i, :k] = ann.neigh, ann.n_neigh
+        dist[i, :k] = ann.dist
+        par_conn[i, :k], n_par_conn[i, :k] = ann.par_conn, ann.n_par_conn
     return BlockTypeHCompletionAnnotation(
         eligible, parent, neigh, n_neigh, dist, par_conn, n_par_conn
     )

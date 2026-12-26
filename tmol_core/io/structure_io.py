@@ -39,24 +39,21 @@ _PDB_RECORDS = ("ATOM  ", "HETATM", "HEADER", "MODEL ", "CRYST1", "REMARK", "COM
 
 
 def _is_text(source) -> bool:
-    """True for a str holding file contents rather than a path."""
     return isinstance(source, str) and "\n" in source
 
 
 def _uncompressed_path(path) -> Path:
     path = Path(path)
-    if path.suffix.lower() in _COMPRESSION_EXTENSIONS:
-        return path.with_suffix("")
-    return path
+    return (
+        path.with_suffix("") if path.suffix.lower() in _COMPRESSION_EXTENSIONS else path
+    )
 
 
 def _format_from_extension(path) -> Optional[str]:
-    """The format a path's extension names, ignoring a compression suffix."""
     return _FORMAT_FOR_EXTENSION.get(_uncompressed_path(path).suffix.lower())
 
 
 def _format_from_contents(text: str) -> Optional[str]:
-    """The format text is written in, from its leading records."""
     if "@<TRIPOS>" in text:
         return "mol2"
     lines = [line for line in text.splitlines() if line.strip()]
@@ -70,13 +67,10 @@ def _format_from_contents(text: str) -> Optional[str]:
         or any(line.rstrip().endswith(("V2000", "V3000")) for line in lines[:5])
     ):
         return "sdf"
-    if any(line.startswith(_PDB_RECORDS) for line in lines):
-        return "pdb"
-    return None
+    return "pdb" if any(line.startswith(_PDB_RECORDS) for line in lines) else None
 
 
 def _read_contents(source) -> Union[str, bytes]:
-    """Text or bytes of a str-contents, stream or path source."""
     if _is_text(source):
         return source
     if isinstance(source, (str, Path)):
@@ -88,7 +82,6 @@ def _read_contents(source) -> Union[str, bytes]:
 
 
 def _infer_format(source) -> str:
-    """The format of a source, from its extension or else its contents."""
     if isinstance(source, (str, Path)) and not _is_text(source):
         fmt = _format_from_extension(source)
         if fmt is not None:
@@ -98,7 +91,6 @@ def _infer_format(source) -> str:
         try:
             contents = contents.decode()
         except UnicodeDecodeError:
-            # binary CIF is the only binary format read
             return "cif"
     fmt = _format_from_contents(contents)
     if fmt is None:
@@ -186,7 +178,6 @@ def _pdb_text(atom_array) -> str:
 def _cif_text(atom_array) -> str:
     from atomworks.io.files import CIFWriteConfig, atom_array_to_file
 
-    # chem_comp from the structure itself: a pose's components need not match the CCD
     config = CIFWriteConfig(
         id="tmol",
         include_entity_categories=True,
@@ -194,12 +185,9 @@ def _cif_text(atom_array) -> str:
         warn_on_ccd_without_registry=False,
         coord_decimals=None,
     )
-    # an input's entity ids belong to its label chains, not the author chains
-    # written here, so the writer assigns entities itself
     if "entity_id" in atom_array.get_annotation_categories():
         atom_array = atom_array.copy()
         atom_array.del_annotation("entity_id")
-    # the writer takes models as a list of AtomArrays
     models = (
         list(atom_array) if isinstance(atom_array, struc.AtomArrayStack) else atom_array
     )
@@ -215,32 +203,24 @@ def _cif_text(atom_array) -> str:
 
 
 def _write_explicit_formal_charges(block, atom_array):
-    """Write explicit ``0`` for known neutral sites in ``_atom_site.pdbx_formal_charge``.
-
-    AtomWorks writes ``?`` for ``charge == 0``, which makes neutral sites look
-    unspecified on reload and lets a residue-level ``_chem_comp_atom.charge``
-    (such as an N-terminal ``ALA N +1``) overwrite internal neutral residues.
-    """
     model = (
         atom_array[0] if isinstance(atom_array, struc.AtomArrayStack) else atom_array
     )
     categories = model.get_annotation_categories()
-    if "charge" not in categories or "atom_site" not in block:
+    if "charge" not in categories or "atom_site" not in block or not len(model):
         return
     n_atoms = len(model)
-    if n_atoms == 0:
-        return
     site = block["atom_site"]
     n_rows = len(site["label_atom_id"])
     if n_rows % n_atoms != 0:
         return
     charges = numpy.asarray(model.charge, dtype=int)
-    if FORMAL_CHARGE_SPECIFIED in categories:
-        known = numpy.asarray(
-            model.get_annotation(FORMAL_CHARGE_SPECIFIED), dtype=bool
-        ) | (charges != 0)
-    else:
-        known = numpy.ones(n_atoms, dtype=bool)
+    known = (
+        numpy.asarray(model.get_annotation(FORMAL_CHARGE_SPECIFIED), dtype=bool)
+        | (charges != 0)
+        if FORMAL_CHARGE_SPECIFIED in categories
+        else numpy.ones(n_atoms, dtype=bool)
+    )
     formatted = numpy.array(
         [
             "?" if not is_known else (f"{q:+d}" if q != 0 else "0")
@@ -262,15 +242,6 @@ _ORDER_FOR_BOND_TYPE = {
 
 
 def _declare_links_without_valence(block, atom_array):
-    """Declare inter-residue bonds at atoms the reader cannot check by valence.
-
-    The reader re-infers an undeclared polymer bond only at an atom with free
-    valence, a hydrogen or a declared leaving group. An element with no default
-    valence (P) needs the leaving group, which a component written from the
-    structure lacks, so nucleic acid links would be refused on reading.
-
-    TEMP until atomworks validates these links without CCD leaving groups.
-    """
     model = (
         atom_array[0] if isinstance(atom_array, struc.AtomArrayStack) else atom_array
     )
@@ -335,12 +306,6 @@ def _declare_links_without_valence(block, atom_array):
 
 
 def _number_label_seq_ids(block):
-    """Number label_seq_id 1..N in each chain with insertion codes.
-
-    The writer copies the author residue number into label_seq_id, so residues
-    told apart only by insertion code (Kabat 99, 99A) would share one label
-    residue, which readers key on. Author numbering is left as written.
-    """
     site = block["atom_site"]
     asym = site["label_asym_id"].as_array(str)
     seq = site["label_seq_id"].as_array(str)
@@ -348,6 +313,11 @@ def _number_label_seq_ids(block):
     chains = set(asym[~numpy.isin(ins, _MISSING_CIF_VALUE)])
     if not chains:
         return
+    entities = set()
+    if "label_entity_id" in site:
+        entity_col = site["label_entity_id"].as_array(str)
+        entities = set(entity_col[numpy.isin(asym, list(chains))])
+        chains.update(asym[numpy.isin(entity_col, list(entities))])
     label = {}
     count = dict.fromkeys(chains, 0)
     for key in zip(asym, seq, ins):
@@ -357,6 +327,19 @@ def _number_label_seq_ids(block):
     site["label_seq_id"] = numpy.array(
         [label.get(k, k[1]) for k in zip(asym, seq, ins)]
     )
+    if entities and "entity_poly_seq" in block:
+        poly_seq = block["entity_poly_seq"]
+        poly_entity = poly_seq["entity_id"].as_array(str)
+        poly_num = poly_seq["num"].as_array(str)
+        entity_count = dict.fromkeys(entities, 0)
+        new_nums = []
+        for ent, num in zip(poly_entity, poly_num):
+            if ent in entity_count:
+                entity_count[ent] += 1
+                new_nums.append(str(entity_count[ent]))
+            else:
+                new_nums.append(num)
+        poly_seq["num"] = numpy.array(new_nums)
     if "struct_conn" not in block:
         return
     conn = block["struct_conn"]

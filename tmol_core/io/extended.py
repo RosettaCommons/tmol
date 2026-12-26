@@ -44,27 +44,20 @@ def ideal_chained_coords(
                 continue
             bt = active_types[bt_ind]
             local = numpy.asarray(bt.ideal_coords, dtype=numpy.float64)
-            prev = _bonded_predecessor(bt, connections[pose, block], placed)
-            if prev is not None:
-                rot, trans = _junction_transform(bt, local, *prev)
-                local = local @ rot.T + trans
+            if bt.down_connection_ind != -1:
+                prev_block, conn = connections[pose, block, bt.down_connection_ind]
+                if prev_block in placed:
+                    prev_bt, prev_coords = placed[prev_block]
+                    if conn == prev_bt.up_connection_ind:
+                        rot, trans = _junction_transform(
+                            bt, local, prev_bt, prev_coords
+                        )
+                        local = local @ rot.T + trans
             # Keep full precision for the next junction, even for float32 output.
             placed[block] = bt, local
             offset = int(offsets[pose, block])
             coords[pose, offset : offset + bt.n_atoms] = local[bt.at_to_icoor_ind]
     return coords
-
-
-def _bonded_predecessor(bt, connections, placed):
-    if bt.down_connection_ind == -1:
-        return None
-    block, conn = connections[bt.down_connection_ind]
-    if block not in placed:
-        return None
-    prev_bt, coords = placed[block]
-    if conn != prev_bt.up_connection_ind:
-        return None
-    return prev_bt, coords
 
 
 def _junction_atom(ref, anchor, hinge, dist, angle, torsion):
@@ -117,27 +110,20 @@ def _junction_transform(bt, local, prev_bt, prev_coords):
     )
     dist = numpy.linalg.norm(src[2] - src[1])
     angle = _vertex_angle(src[0], src[1], src[2])
-    torsion = numpy.radians(_junction_torsion_value(prev_bt, prev_conn))
-
-    next_atom = _junction_atom(ref, anchor, hinge, dist, angle, torsion)
-    return _rigid_transform(src, numpy.array([anchor, hinge, next_atom]))
-
-
-def _junction_torsion_value(prev_bt, prev_conn):
     targets = EXTENDED_BACKBONE_TORSIONS.get(
         prev_bt.properties.polymer.backbone_type, {}
     )
+    torsion_deg = 180.0
     for tor in prev_bt.torsions:
-        uaids = prev_bt.torsion_to_uaids[tor.name]
-        spans = (
-            uaids[0][1] == -1
-            and uaids[1][1] == -1
-            and uaids[2][1] == prev_conn
-            and uaids[3][1] == prev_conn
-        )
-        if spans:
-            return targets.get(tor.name, 180.0)
-    return 180.0
+        u = prev_bt.torsion_to_uaids[tor.name]
+        if u[0][1] == u[1][1] == -1 and u[2][1] == u[3][1] == prev_conn:
+            torsion_deg = targets.get(tor.name, 180.0)
+            break
+
+    next_atom = _junction_atom(
+        ref, anchor, hinge, dist, angle, numpy.radians(torsion_deg)
+    )
+    return _rigid_transform(src, numpy.array([anchor, hinge, next_atom]))
 
 
 def _rigid_transform(src, dst):

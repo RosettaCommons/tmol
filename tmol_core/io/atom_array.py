@@ -4,6 +4,8 @@ This optional I/O module uses Biotite; importing the scientific core itself
 requires no structure-reader or framework runtime.
 """
 
+from itertools import product
+
 import numpy
 import biotite.structure
 from tmol_core.chemical import _metal_table
@@ -13,6 +15,28 @@ FORMAL_CHARGE_SPECIFIED = "tmol_formal_charge_specified"
 METAL_ORIGIN = "tmol_metal_origin"
 EXPLICIT_TERMINI = "tmol_explicit_termini"  # lower=1, upper=2
 PROTONATION_VARIANT = "tmol_protonation_variant"  # per atom, -1 if unset
+
+_DEFAULT_METAL_SYMBOLS: frozenset[str] | None = None
+
+
+def _case_variants(symbols) -> frozenset[str]:
+    out = set()
+    for sym in symbols:
+        s = str(sym)
+        for combo in product(*((c.lower(), c.upper()) for c in s)):
+            out.add("".join(combo))
+    return frozenset(out)
+
+
+def _metal_symbol_set(table=None) -> frozenset[str]:
+    global _DEFAULT_METAL_SYMBOLS
+    if table is None:
+        if _DEFAULT_METAL_SYMBOLS is None:
+            _DEFAULT_METAL_SYMBOLS = _case_variants(
+                ion["element"] for ion in _metal_table()["ions"]
+            )
+        return _DEFAULT_METAL_SYMBOLS
+    return _case_variants(ion["element"] for ion in table["ions"])
 
 
 def template_array(structure):
@@ -24,10 +48,11 @@ def template_array(structure):
 
 def is_metal(structure, table=None) -> numpy.ndarray:
     """Per atom, whether its element is one the metal table coordinates."""
-    table = _metal_table() if table is None else table
-    metals = [ion["element"].upper() for ion in table["ions"]]
-    return numpy.isin(
-        numpy.char.upper(numpy.asarray(structure.element, dtype=str)), metals
+    metals = _metal_symbol_set(table)
+    elems = structure.element
+    elem_list = elems.tolist() if isinstance(elems, numpy.ndarray) else elems
+    return numpy.fromiter(
+        map(metals.__contains__, elem_list), dtype=bool, count=len(elem_list)
     )
 
 
@@ -38,20 +63,25 @@ def metal_coordination_bond_mask(structure):
     if not len(bonds):
         return bonds, numpy.zeros(0, dtype=bool)
     template = template_array(structure)
+    coordination = bonds[:, 2] == biotite.structure.BondType.COORDINATION
     metal_atom = is_metal(template)
-    residue = biotite.structure.get_residue_positions(
-        template, numpy.arange(template.array_length())
+    if not metal_atom.any():
+        return bonds, coordination
+    touches_metal = metal_atom[bonds[:, 0]] | metal_atom[bonds[:, 1]]
+    if not touches_metal.any():
+        return bonds, coordination
+    starts = biotite.structure.get_residue_starts(template)
+    idx = numpy.flatnonzero(touches_metal)
+    crosses = numpy.searchsorted(starts, bonds[idx, 0], side="right") != (
+        numpy.searchsorted(starts, bonds[idx, 1], side="right")
     )
-    crosses = residue[bonds[:, 0]] != residue[bonds[:, 1]]
-    coordination = (bonds[:, 2] == biotite.structure.BondType.COORDINATION) | (
-        crosses & (metal_atom[bonds[:, 0]] | metal_atom[bonds[:, 1]])
-    )
+    coordination[idx[crosses]] = True
     return bonds, coordination
 
 
 def with_metal_coordination_typed(structure):
     """Type every metal coordination bond COORDINATION, however it was read."""
-    if structure.bonds is None:
+    if structure.bonds is None or not is_metal(template_array(structure)).any():
         return structure
     bonds, coordination = metal_coordination_bond_mask(structure)
     untyped = coordination & (bonds[:, 2] != biotite.structure.BondType.COORDINATION)
