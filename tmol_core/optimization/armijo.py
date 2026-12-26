@@ -128,4 +128,7 @@ def armijo_linesearch_segmented(
         if not combine_checks:
             any_active = execution.any_true(active)
 
-    return accepted, phi_accepted, n_evals, status, execution.equal(alpha, accepted)
+    # A first trial requiring neither increase nor backtracking was accepted
+    # everywhere (inactive segments evaluated zero). Avoid a device sync.
+    at_accepted = n_evals == 1 or execution.equal(alpha, accepted)
+    return accepted, phi_accepted, n_evals, status, at_accepted

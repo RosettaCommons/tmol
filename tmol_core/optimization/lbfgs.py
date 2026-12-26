@@ -32,64 +32,45 @@ def compact_lbfgs_direction(
     ``S @ Y^T`` so the O(P M^2 N) GEMM is skipped entirely.
     """
     unbatched = grad.ndim == 1
+    out_dtype = grad.dtype
     if unbatched:
         grad = grad[None, :]
-        if pose_major:
-            dirs = dirs[None, :, :]
-            stps = stps[None, :, :]
-        else:
-            dirs = dirs[:, None, :]
-            stps = stps[:, None, :]
-
-    out_dtype = grad.dtype
-    # Triangular solves are:
-    #  a) imprecise on CUDA at float32
-    #  b) small matrices (M x M) where M is history length (at most the configured capacity)
-    # promote to float64
-    if promoted_history is None:
-        Y, S = execution.float64(dirs), execution.float64(stps)
-    else:
-        Y, S = promoted_history
-        if unbatched:
-            Y = Y[None, :, :] if pose_major else Y[:, None, :]
-            S = S[None, :, :] if pose_major else S[:, None, :]
+    Y, S = (
+        promoted_history
+        if promoted_history is not None
+        else (execution.float64(dirs), execution.float64(stps))
+    )
+    # Use pose-major views in all three products. Swapping the two leading
+    # axes is a stride change; never rotate or copy the full histories.
+    if unbatched:
+        Y, S = Y[None, :, :], S[None, :, :]
+    elif not pose_major:
+        Y, S = Y.swapaxes(0, 1), S.swapaxes(0, 1)
     q = -execution.float64(grad)
-    # Explicit batched products avoid einsum's repeated layout planning. Keep
-    # the single-segment, broadcast, and differentiable paths: their reduction
-    # layouts can differ at tight double-precision tolerances.
-    if single_segment:
-        S_one, Y_one = (S[0], Y[0]) if pose_major else (S[:, 0], Y[:, 0])
-        a = execution.mv(S_one, q[0])[None, ...]  # a_i = s_i . g
-        SY = (
-            precomputed_sy
-            if precomputed_sy is not None
-            else execution.mm(S_one, Y_one.T)[None, ...]
-        )  # SY_ij = s_i . y_j
-    elif use_bmm:
-        S_by_pose, Y_by_pose = (
-            (S, Y) if pose_major else (S.swapaxes(0, 1), Y.swapaxes(0, 1))
-        )
-        a = execution.bmm(S_by_pose, q[..., None]).squeeze(-1)
-        SY = (
-            precomputed_sy
-            if precomputed_sy is not None
-            else execution.bmm(S_by_pose, Y_by_pose.swapaxes(-2, -1))
-        )
-    else:
-        if pose_major:
-            a = execution.einsum("pik,pk->pi", S, q)
-            SY = (
-                precomputed_sy
-                if precomputed_sy is not None
-                else execution.einsum("pik,pjk->pij", S, Y)
-            )
+
+    def project(matrix, vector):
+        if single_segment:
+            return execution.mv(matrix[0], vector[0])[None, :]
+        if use_bmm:
+            return execution.bmm(matrix, vector[..., None]).squeeze(-1)
+        return execution.einsum("pik,pk->pi", matrix, vector)
+
+    def expand(coefficients, matrix):
+        if single_segment:
+            return execution.mv(matrix[0].T, coefficients[0])[None, :]
+        if use_bmm:
+            return execution.bmm(coefficients[:, None, :], matrix).squeeze(1)
+        return execution.einsum("pi,pik->pk", coefficients, matrix)
+
+    a = project(S, q)
+    SY = precomputed_sy
+    if SY is None:
+        if single_segment:
+            SY = execution.mm(S[0], Y[0].T)[None, ...]
+        elif use_bmm:
+            SY = execution.bmm(S, Y.swapaxes(-2, -1))
         else:
-            a = execution.einsum("ipk,pk->pi", S, q)
-            SY = (
-                precomputed_sy
-                if precomputed_sy is not None
-                else execution.einsum("ipk,jpk->pij", S, Y)
-            )
+            SY = execution.einsum("pik,pjk->pij", S, Y)
     # Only the small history-space products need chronological ordering.
     # Moving entire (history, pose, coordinate) arrays after every wrap would
     # duplicate both histories. Coefficients return to physical slot order
@@ -110,18 +91,8 @@ def compact_lbfgs_direction(
     Du = D * u
     if rotate_history or history_start:
         u = execution.roll(u, history_start, dims=-1)
-    if single_segment:
-        q = (q[0] - execution.mv(Y_one.T, u[0]))[None, ...]
-        v = execution.mv(Y_one, q[0])[None, ...]
-    elif use_bmm:
-        q = q - execution.bmm(u[:, None, :], Y_by_pose).squeeze(1)
-        v = execution.bmm(Y_by_pose, q[..., None]).squeeze(-1)
-    elif pose_major:
-        q = q - execution.einsum("pi,pik->pk", u, Y)
-        v = execution.einsum("pik,pk->pi", Y, q)
-    else:
-        q = q - execution.einsum("pi,ipk->pk", u, Y)
-        v = execution.einsum("ipk,pk->pi", Y, q)
+    q = q - expand(u, Y)
+    v = project(Y, q)
     if rotate_history or history_start:
         v = execution.roll(v, -history_start, dims=-1)
     v = Du - v
@@ -131,16 +102,7 @@ def compact_lbfgs_direction(
     ).squeeze(-1)
     if rotate_history or history_start:
         p = execution.roll(p, history_start, dims=-1)
-    # result = q + S p
-    if single_segment:
-        result = (q[0] + execution.mv(S_one.T, p[0]))[None, ...]
-    elif use_bmm:
-        result = q + execution.bmm(p[:, None, :], S_by_pose).squeeze(1)
-    elif pose_major:
-        result = q + execution.einsum("pi,pik->pk", p, S)
-    else:
-        result = q + execution.einsum("pi,ipk->pk", p, S)
-    result = execution.cast(result, out_dtype)
+    result = execution.cast(q + expand(p, S), out_dtype)
     return result.squeeze(0) if unbatched else result
 
 

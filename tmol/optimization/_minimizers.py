@@ -94,6 +94,9 @@ class _ReusableSfxnNetwork(torch.nn.Module):
             and self._layout.matches(pose_stack)
         )
 
+    def direct_value_and_grad(self, *, copy_grad: bool = True) -> torch.Tensor | None:
+        return self._direct_value_and_grad(copy_grad=copy_grad)
+
     def _copy_score_weights(self, score_function: ScoreFunction) -> None:
         self.whole_pose_scoring_module.weights.copy_(
             score_function.weights_tensor().unsqueeze(1)
@@ -161,8 +164,9 @@ class CartesianSfxnNetwork(_ReusableSfxnNetwork):
         self._all_coords_movable = (
             self._coord_flat_idx.numel() == self.coord_mask.numel()
         )
+        flat = self.full_coords.view(-1, self.full_coords.shape[-1])
         self.masked_coords = torch.nn.Parameter(
-            self.full_coords.view(-1, self.full_coords.shape[-1])[self._coord_flat_idx]
+            flat if self._all_coords_movable else flat[self._coord_flat_idx]
         )
         if self._all_coords_movable:
             self.full_coords = self.masked_coords.view_as(self.full_coords)
@@ -228,9 +232,7 @@ class CartesianSfxnNetwork(_ReusableSfxnNetwork):
         self, *, detach: bool = False, clone: bool = False
     ) -> torch.Tensor:
         if self._all_coords_movable:
-            if not detach and not clone:
-                return self.full_coords
-            coords = self.masked_coords.detach().view_as(self.full_coords)
+            coords = self.full_coords.detach() if detach else self.full_coords
             return coords.clone() if clone else coords
         masked = self.masked_coords.detach() if detach else self.masked_coords
         target = self.full_coords.detach()
@@ -262,9 +264,6 @@ class CartesianSfxnNetwork(_ReusableSfxnNetwork):
                 else grad.view(-1, grad.shape[-1])[self._coord_flat_idx]
             )
             return energy
-
-    def direct_value_and_grad(self, *, copy_grad: bool = True) -> torch.Tensor | None:
-        return self._direct_value_and_grad(copy_grad=copy_grad)
 
     def forward(self) -> torch.Tensor:
         return self.whole_pose_scoring_module(self._current_coords())
@@ -396,12 +395,9 @@ class KinForestSfxnNetwork(_ReusableSfxnNetwork):
             raw_dofs.reshape(-1).index_select(0, self._dof_flat_idx)
         )
 
-        pose_for_node = torch.div(
-            self.id, pose_stack.coords.shape[1], rounding_mode="floor"
-        )
-        pose_for_dof = pose_for_node.unsqueeze(1).expand(raw_dofs.shape).reshape(-1)
         self.n_segments = pose_stack.n_poses
-        self.segment_ids = pose_for_dof[self._dof_flat_idx].to(torch.int64)
+        node_idx = self._dof_flat_idx // raw_dofs.shape[1]
+        self.segment_ids = (self.id[node_idx] // pose_stack.coords.shape[1]).long()
         assert bool((self.segment_ids >= 0).all()), "root node dofs cannot be minimized"
 
         self._kinematic_scoring = _KinematicScoringModule(
@@ -458,12 +454,10 @@ class KinForestSfxnNetwork(_ReusableSfxnNetwork):
         )
 
         km = self.kin_module
-        self._work_dofs.copy_(self._kinematic_scoring.base_dofs)
         self._work_dofs.view(-1)[self._dof_flat_idx] = masked_dofs
         kin_coords, hts = _forward_with_ht_op(
             self._work_dofs, km.nodes_f, km.scans_f, km.gens_f, km.kinforest
         )
-        self._work_coords.copy_(self._kinematic_scoring.base_coords)
         self._work_coords.view(-1, 3)[self._atom_idx] = kin_coords[1:].to(
             self._work_coords.dtype
         )
@@ -475,7 +469,6 @@ class KinForestSfxnNetwork(_ReusableSfxnNetwork):
         if res is None:
             return None
         energy, coord_grad = res
-        self._work_kin_grad.zero_()
         self._work_kin_grad[1:] = coord_grad.view(-1, 3)[self._atom_idx].to(
             self.kin_dtype
         )
@@ -571,9 +564,6 @@ class KinForestSfxnNetwork(_ReusableSfxnNetwork):
             self.masked_dofs.grad = grad
             return energy
 
-    def direct_value_and_grad(self, *, copy_grad: bool = True) -> torch.Tensor | None:
-        return self._direct_value_and_grad(copy_grad=copy_grad)
-
     def enable_cuda_graphs(
         self, mode: str = "forward_backward"
     ) -> "KinForestSfxnNetwork":
@@ -667,6 +657,10 @@ class KinForestSfxnNetwork(_ReusableSfxnNetwork):
             self._copy_score_weights(score_function)
             scoring.base_coords.copy_(pose_stack.coords)
             scoring.base_dofs.copy_(self._dofs_from_coords(pose_stack.coords))
+            # Refresh fixed DOFs and padding once. Each evaluation overwrites
+            # every movable DOF, real coordinate and non-root gradient.
+            self._work_dofs.copy_(scoring.base_dofs)
+            self._work_coords.copy_(scoring.base_coords)
             self.masked_dofs.copy_(scoring.base_dofs.view(-1)[self._dof_flat_idx])
         self.masked_dofs.grad = None
         return True
@@ -683,6 +677,13 @@ class KinForestSfxnNetwork(_ReusableSfxnNetwork):
         return attrs.evolve(self.pose_stack, coords=self.full_coords)
 
 
+def _timestamp(device: torch.device | None) -> float:
+    if device is None:
+        return 0.0
+    _synchronize_device(device)
+    return time.perf_counter()
+
+
 def _build_kinforest_network(
     pose_stack: PoseStack,
     sfxn: ScoreFunction,
@@ -694,17 +695,12 @@ def _build_kinforest_network(
     movable_blocks=None,
 ) -> KinForestSfxnNetwork:
     """Build a differentiable kinematic scoring network for a pose stack."""
-    if verbose:
-        _synchronize_device(pose_stack.device)
-    t0 = time.perf_counter()
+    timing_device = pose_stack.device if verbose else None
+    t0 = _timestamp(timing_device)
     kin_module = PoseStackKinematicsModule(pose_stack, ff)
-    if verbose:
-        _synchronize_device(pose_stack.device)
-    t1 = time.perf_counter()
+    t1 = _timestamp(timing_device)
     minimizer_map = MinimizerMap(pose_stack, kin_module.kmd, mm)
-    if verbose:
-        _synchronize_device(pose_stack.device)
-    t2 = time.perf_counter()
+    t2 = _timestamp(timing_device)
     kf_network = KinForestSfxnNetwork(
         pose_stack=pose_stack,
         score_function=sfxn,
@@ -717,8 +713,7 @@ def _build_kinforest_network(
         movable_blocks=movable_blocks,
     )
     if verbose:
-        _synchronize_device(pose_stack.device)
-        t3 = time.perf_counter()
+        t3 = _timestamp(timing_device)
         print(
             f"build_kinforest_network {t3 - t0: .2f}"
             f" s1: {t1 - t0: .2f} s2: {t2 - t1: .2f} s3: {t3 - t2: .2f}"
@@ -737,11 +732,8 @@ def _run_min(
     optimizer_kwargs = {} if optimizer_kwargs is None else dict(optimizer_kwargs)
     if all(p.numel() == 0 for p in sfxn_module.parameters()):
         return sfxn_module.pose_stack_from_dofs()
-    first_param = next(sfxn_module.parameters(), None)
-    timing_device = first_param.device if verbose and first_param is not None else None
-    if timing_device is not None:
-        _synchronize_device(timing_device)
-    t0 = time.perf_counter()
+    timing_device = next(sfxn_module.parameters()).device if verbose else None
+    t0 = _timestamp(timing_device)
 
     segment_ids = getattr(sfxn_module, "segment_ids", None)
     segmented = (
@@ -812,9 +804,7 @@ def _run_min(
             E = sfxn_module()
         return E if segmented else E.sum()
 
-    if timing_device is not None:
-        _synchronize_device(timing_device)
-    t1 = time.perf_counter()
+    t1 = _timestamp(timing_device)
     try:
         if getattr(optimizer, "value_only_line_search", False):
             optimizer.step(closure, value_only_closure)
@@ -826,13 +816,10 @@ def _run_min(
             for param in sfxn_module.parameters():
                 if param.grad is not None:
                     param.grad = param.grad.clone()
-    if timing_device is not None:
-        _synchronize_device(timing_device)
-    t2 = time.perf_counter()
+    t2 = _timestamp(timing_device)
     new_pose_stack = sfxn_module.pose_stack_from_dofs()
     if timing_device is not None:
-        _synchronize_device(timing_device)
-        t3 = time.perf_counter()
+        t3 = _timestamp(timing_device)
         print(
             f"run_min {t3 - t0: .2f} setup: {t1 - t0: .2f}"
             f" opt {t2 - t1: .2f} stack-ctor: {t3 - t2: .2f}"
@@ -915,11 +902,10 @@ class _ReusableLBFGSFactory:
         if reusable:
             assert self.optimizer is not None
             self._reconfigure(self.optimizer, options)
-            self.options = dict(options)
-            return self.optimizer
-        self.optimizer = LBFGS_Armijo(parameters, **options)
-        self.parameter = parameter
-        self.options = dict(options)
+        else:
+            self.optimizer = LBFGS_Armijo(parameters, **options)
+            self.parameter = parameter
+        self.options = options
         return self.optimizer
 
     def clear(self) -> None:
