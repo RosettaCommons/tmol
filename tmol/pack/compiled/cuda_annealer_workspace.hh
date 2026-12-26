@@ -33,6 +33,8 @@ struct CudaAnnealerWorkspace : AnnealerWorkspace<Device::CUDA> {
   TView<int32_t, 2, D> lite_rotamers;
   TView<int32_t, 1, D> lite_counts;
   TView<int32_t, 1, D> reverse_offsets;
+  TView<int32_t, 2, D> edge_pack;
+  TView<int32_t, 1, D> degree_flag;
   void* sort_data = nullptr;
   int64_t sort_bytes = 0;
 
@@ -67,7 +69,9 @@ struct CudaAnnealerWorkspace : AnnealerWorkspace<Device::CUDA> {
         rotamers / FunnelSchedule::quench_lite_stride + residues;
     lite_rotamers = take<int32_t, 2>({poses, lite});
     lite_counts = take<int32_t, 1>({poses});
-    reverse_offsets = take<int32_t, 1>({edges});
+    reverse_offsets = take<int32_t, 1>({0});
+    edge_pack = take<int32_t, 2>({edges, 2});
+    degree_flag = take<int32_t, 1>({1});
     sort_bytes = (l <= 2048) ? 0 : cuda_annealer_sort_bytes(poses * l);
     sort_data = take<unsigned char, 1>({sort_bytes}, 256).data();
     validate(storage_bytes);

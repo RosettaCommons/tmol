@@ -89,6 +89,18 @@ void launch_hbond_pose(
       HBondEvaluator<Score, deriv, Ops, D, bwd_launch_t, Ctx>{ctx});
 }
 
+template <class Score, typename Ctx>
+struct HBondRotamerEnergyEvaluator {
+  Ctx ctx;
+  TMOL_DEVICE_FUNC void operator()(int cta) const {
+#ifdef __CUDACC__
+    hbond_evaluate_rotamer_energy<Score>(ctx, cta);
+#else
+    (void)cta;
+#endif
+  }
+};
+
 // Block-pair autograd may request a separate backward. Keep its scheduling
 // independent of whether the forward pass accumulates derivatives.
 template <
@@ -120,11 +132,20 @@ void launch_hbond_rotamer(Context& mgr, Ctx ctx) {
             D,
             launch_t,
             Ctx>{ctx});
-  else
+  else {
+#ifdef __CUDACC__
+    if constexpr (D == Device::CUDA) {
+      LAUNCH_BOX_128_OCC_AS(rot_energy_launch_t, 4);
+      Ops<D>::template forall<rot_energy_launch_t>(
+          mgr, n, HBondRotamerEnergyEvaluator<Score, Ctx>{ctx});
+      return;
+    }
+#endif
     Ops<D>::template foreach_independent_warp_workgroup<launch_t>(
         mgr,
         n,
         HBondEvaluator<Score, Mode::Energy, Ops, D, launch_t, Ctx>{ctx});
+  }
 }
 
 }  // namespace tmol::score::hbond::potentials
