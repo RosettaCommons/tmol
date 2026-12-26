@@ -202,6 +202,7 @@ TMOL_DEVICE_FUNC void hbond_evaluate_pair(
 template <class Score, typename Ctx>
 TMOL_DEVICE_FUNC void hbond_evaluate_rotamer_energy(Ctx const& ctx, int cta) {
   using Real = typename Ctx::Scalar;
+  constexpr int tile_size = common::atom_pair_tile_size;
   common::BlockPair pair;
   if (!pair.load_sparse(ctx, cta)) return;
 
@@ -243,11 +244,11 @@ TMOL_DEVICE_FUNC void hbond_evaluate_rotamer_energy(Ctx const& ctx, int cta) {
   Real total = Real(0);
 
   if (intra) {
-    for (int ti = 0, s1 = 0; s1 < n_atoms1; ++ti, s1 += TILE_SIZE) {
+    for (int ti = 0, s1 = 0; s1 < n_atoms1; ++ti, s1 += tile_size) {
       int const dh1 = ctx.block_type_tile_n_donH[pair.type1][ti];
       int const ac1 = ctx.block_type_tile_n_acc[pair.type1][ti];
       if (!dh1 && !ac1) continue;
-      for (int tj = ti, s2 = s1; s2 < n_atoms1; ++tj, s2 += TILE_SIZE) {
+      for (int tj = ti, s2 = s1; s2 < n_atoms1; ++tj, s2 += tile_size) {
         int const ac2 = ctx.block_type_tile_n_acc[pair.type1][tj];
         if (dh1 && ac2) {
           for (int d = 0; d < dh1; ++d) {
@@ -263,11 +264,9 @@ TMOL_DEVICE_FUNC void hbond_evaluate_rotamer_energy(Ctx const& ctx, int cta) {
               if (!((H - A).squaredNorm() < max_ha_dis_sq)) continue;
               if (ctx.block_type_path_distance[pair.type1][h_atom][a_atom] < 5)
                 continue;
-              auto const params = ctx.global_params[0];
               total += detail::
                   score_hbond<Score, PairEvaluationMode::Energy, Device::CUDA>(
                       ctx,
-                      params,
                       off1 + h_atom,
                       off2 + a_atom,
                       H,
@@ -295,13 +294,11 @@ TMOL_DEVICE_FUNC void hbond_evaluate_rotamer_energy(Ctx const& ctx, int cta) {
                 if (ctx.block_type_path_distance[pair.type1][h_atom][a_atom]
                     < 5)
                   continue;
-                auto const params = ctx.global_params[0];
                 total += detail::score_hbond<
                     Score,
                     PairEvaluationMode::Energy,
                     Device::CUDA>(
                     ctx,
-                    params,
                     off2 + h_atom,
                     off1 + a_atom,
                     H,
@@ -358,11 +355,11 @@ TMOL_DEVICE_FUNC void hbond_evaluate_rotamer_energy(Ctx const& ctx, int cta) {
     return sep >= 5;
   };
 
-  for (int ti = 0, s1 = 0; s1 < n_atoms1; ++ti, s1 += TILE_SIZE) {
+  for (int ti = 0, s1 = 0; s1 < n_atoms1; ++ti, s1 += tile_size) {
     int const dh1 = ctx.block_type_tile_n_donH[pair.type1][ti];
     int const ac1 = ctx.block_type_tile_n_acc[pair.type1][ti];
     if (!dh1 && !ac1) continue;
-    for (int tj = 0, s2 = 0; s2 < n_atoms2; ++tj, s2 += TILE_SIZE) {
+    for (int tj = 0, s2 = 0; s2 < n_atoms2; ++tj, s2 += tile_size) {
       int const ac2 = ctx.block_type_tile_n_acc[pair.type2][tj];
       if (dh1 && ac2) {
         for (int d = 0; d < dh1; ++d) {
@@ -375,11 +372,9 @@ TMOL_DEVICE_FUNC void hbond_evaluate_rotamer_energy(Ctx const& ctx, int cta) {
             auto const A = ctx.rot_coords[off2 + a_atom];
             if (!((H - A).squaredNorm() < max_ha_dis_sq)) continue;
             if (!interres_allowed(h_atom, a_atom)) continue;
-            auto const params = ctx.global_params[0];
             total += detail::
                 score_hbond<Score, PairEvaluationMode::Energy, Device::CUDA>(
                     ctx,
-                    params,
                     off1 + h_atom,
                     off2 + a_atom,
                     H,
@@ -402,11 +397,9 @@ TMOL_DEVICE_FUNC void hbond_evaluate_rotamer_energy(Ctx const& ctx, int cta) {
             auto const A = ctx.rot_coords[off1 + a_atom];
             if (!((H - A).squaredNorm() < max_ha_dis_sq)) continue;
             if (!interres_allowed(a_atom, h_atom)) continue;
-            auto const params = ctx.global_params[0];
             total += detail::
                 score_hbond<Score, PairEvaluationMode::Energy, Device::CUDA>(
                     ctx,
-                    params,
                     off2 + h_atom,
                     off1 + a_atom,
                     H,
