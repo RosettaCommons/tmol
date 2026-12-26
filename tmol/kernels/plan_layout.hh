@@ -18,6 +18,10 @@ enum PlanTermBit : uint64_t {
   PLAN_DUNBRACK = 1ULL << 4,
   PLAN_BACKBONE = 1ULL << 5,
   PLAN_GENBONDED = 1ULL << 6,
+  PLAN_DISULFIDE = 1ULL << 7,
+  PLAN_METAL = 1ULL << 8,
+  PLAN_NA_TORSION = 1ULL << 9,
+  PLAN_CONSTRAINT = 1ULL << 10,
 };
 
 enum PlanFlagBit : uint64_t {
@@ -28,7 +32,7 @@ enum PlanFlagBit : uint64_t {
   PLAN_HAS_DOWNSTREAM = 1ULL << 4,
 };
 
-// Canonical weight vector layout (length 21):
+// Canonical weight vector layout (length 26):
 // [0..3]  fa_ljatr, fa_ljrep, fa_lk, fa_elec
 // [4]     hbond
 // [5..8]  lk_ball_iso, lk_ball, lk_ball_bridge, lk_ball_bridge_uncpl
@@ -37,13 +41,18 @@ enum PlanFlagBit : uint64_t {
 // [17..18] rama, omega
 // [19]    genbonded
 // [20]    ref
-inline constexpr int kPlanWeightCount = 21;
+// [21]    disulfide
+// [22]    metal_coordination
+// [23..24] na_torsion, na_torsion_well
+// [25]    constraint
+inline constexpr int kPlanWeightCount = 26;
 
 // Keep operand offsets identical for workspace queries and execution.
 // Slots 0 through 10 are mandatory. Zero denotes an absent optional group.
 struct PlanLayout {
   size_t movable, ref, offset, paths, downstream;
   size_t ljlk, lk, hb, cart, dun, backbone, gen;
+  size_t disulfide, metal, na_torsion, constraint;
   int64_t dun_dihedrals;
 };
 
@@ -65,6 +74,10 @@ inline PlanLayout plan_layout(TensorSpan a, uint64_t terms, uint64_t flags) {
       take(terms & PLAN_DUNBRACK, 30),
       take(terms & PLAN_BACKBONE, 10),
       take(terms & PLAN_GENBONDED, 13),
+      take(terms & PLAN_DISULFIDE, 2),
+      take(terms & PLAN_METAL, 10),
+      take(terms & PLAN_NA_TORSION, 23),
+      take(terms & PLAN_CONSTRAINT, 4),
       0};
   check(a.size() == cursor, "WholePosePlan operand count mismatch");
   if (layout.dun) {
@@ -140,10 +153,11 @@ PlanHeader<D, Real> bind_plan_header(
     check(
         (flags & PLAN_HAS_ATOM_PATHS) != 0,
         "WholePosePlan requires PLAN_HAS_ATOM_PATHS for bonded terms");
-  if (term_mask & (PLAN_DUNBRACK | PLAN_BACKBONE))
+  if (term_mask & (PLAN_DUNBRACK | PLAN_BACKBONE | PLAN_DISULFIDE))
     check(
         (flags & PLAN_HAS_DOWNSTREAM) != 0,
-        "WholePosePlan requires PLAN_HAS_DOWNSTREAM for dunbrack/backbone");
+        "WholePosePlan requires PLAN_HAS_DOWNSTREAM for "
+        "dunbrack/backbone/disulfide");
   return h;
 }
 

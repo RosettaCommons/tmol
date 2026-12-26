@@ -1012,8 +1012,57 @@ def _constraint_torsion(tensor: torch.Tensor) -> torch.Tensor:
     return torch.ops.tmol_constraint.get_torsion_angle(tensor)
 
 
+class _WeightedTorsionTransform(torch.autograd.Function):
+    """Expose the native angle/plane Jacobian to forward AD and torch.func."""
+
+    @staticmethod
+    def forward(atoms):
+        # The stable ABI operator owns the coordinate Jacobian and only
+        # exposes it via VJPs. Rows are independent across constraints.
+        with torch.inference_mode(False), torch.enable_grad():
+            x = (
+                atoms.clone() if atoms.is_inference() else atoms.detach()
+            ).requires_grad_()
+            values = torch.ops.tmol_constraint.weighted_torsion(x)
+            (angle,) = torch.autograd.grad(values[0].sum(), x, retain_graph=True)
+            (plane,) = torch.autograd.grad(values[1].sum(), x)
+        return values.detach(), torch.stack((angle, plane))
+
+    @staticmethod
+    def setup_context(ctx, inputs, output):
+        _, jacobian = output
+        ctx.mark_non_differentiable(jacobian)
+        ctx.save_for_backward(jacobian)
+        ctx.save_for_forward(jacobian)
+
+    @staticmethod
+    def backward(ctx, upstream, _unused):
+        (jacobian,) = ctx.saved_tensors
+        return (jacobian * upstream[..., None, None]).sum(dim=0)
+
+    @staticmethod
+    def jvp(ctx, tangent):
+        (jacobian,) = ctx.saved_tensors
+        return (jacobian * tangent).sum(dim=(-1, -2)), None
+
+    @staticmethod
+    def vmap(info, in_dims, atoms):
+        # Groups and vmap samples are independent along the native row axis.
+        rows = atoms.movedim(in_dims[0], 0)
+        values, jacobian = _WeightedTorsionTransform.apply(rows.flatten(0, 1))
+        return (
+            values.unflatten(1, rows.shape[:2]),
+            jacobian.unflatten(1, rows.shape[:2]),
+        ), (1, 1)
+
+
 def _weighted_torsion(tensor: torch.Tensor) -> torch.Tensor:
     _load_bridge()
+    if (
+        torch._C._functorch.is_functorch_wrapped_tensor(tensor)
+        or torch.autograd.forward_ad.unpack_dual(tensor).tangent is not None
+    ):
+        return _WeightedTorsionTransform.apply(tensor)[0]
     return torch.ops.tmol_constraint.weighted_torsion(tensor)
 
 

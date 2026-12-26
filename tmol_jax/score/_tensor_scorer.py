@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+import math
 from typing import Any, TYPE_CHECKING
 
 import jax
@@ -16,11 +17,15 @@ from tmol_core.scoring.na_torsion_params import NA_SCALAR_ATTRIBUTE_FIELDS
 from tmol_core.scoring.plan import (
     FUSED_PAIR_NAMES,
     PairTopology,
+    PLAN_BITS,
     PLAN_BONDED_BITS,
+    PLAN_DISULFIDE,
     PLAN_SPATIAL,
     PLAN_HBOND,
     PLAN_LJLK_ELEC,
     PLAN_LK_BALL,
+    PLAN_METAL,
+    PLAN_NA_TORSION,
     RADIAL_TABLES,
     RotamerScoreInputs,
     assemble_plan_operands,
@@ -447,13 +452,16 @@ def _build_jax_plan_operands(
     by_key: Mapping[str, tuple[dict[str, Any], int]],
     term_mask: int,
     dec: _RefDecoder,
-) -> tuple[int, tuple[jax.Array, ...]]:
+    pre_payloads: Mapping[int, tuple[jax.Array, ...]],
+) -> tuple[int, tuple[jax.Array, ...]] | None:
     anchor = next(iter(by_key.values()))[0]
     cp = anchor["common"]
     poses, blocks = dec.raw(cp[3]).shape
     ports, conn_ref, sep = score_topology(
         (term for term, _ in by_key.values()), dec.raw
     )
+    if ports > 12:
+        return None
     conns = (
         dec(conn_ref, "i32")
         if conn_ref is not None
@@ -475,7 +483,7 @@ def _build_jax_plan_operands(
         dec(anchor["n_atoms"], "i32"),
     )
     args = {key: term["arguments"] for key, (term, _) in by_key.items()}
-    payloads = {}
+    payloads = dict(pre_payloads)
     if term_mask & PLAN_LJLK_ELEC:
         payloads[PLAN_LJLK_ELEC] = dec.fused_pair(args["ljlk"], args["elec"])
     if term_mask & PLAN_LK_BALL:
@@ -485,6 +493,13 @@ def _build_jax_plan_operands(
     for key, bit in PLAN_BONDED_BITS.items():
         if term_mask & bit:
             payloads[bit] = dec.native(term_name(key), args[key], fused=True)
+    if term_mask & PLAN_DISULFIDE:
+        has_d, downstream, values = dec.native(
+            term_name("disulfide"), args["disulfide"], fused=True
+        )
+        payloads[PLAN_DISULFIDE] = (downstream, has_d, values)
+    if term_mask & PLAN_METAL:
+        payloads[PLAN_METAL] = dec.native(term_name("metal"), args["metal"], fused=True)
     head, tail, flags = assemble_plan_operands(
         header=header,
         term_mask=term_mask,
@@ -513,21 +528,63 @@ class _JaxWholePoseScorer:
         terms = st["terms"]
         self._terms = tuple(_bind_pose_term(t, dec) for t in terms)
         self._neighbors = _bind_pose_neighbors(terms, dec)
+        jax_plan_keys = frozenset(PLAN_BITS) - {"constraint"}
+
+        def _is_inactive(term: dict[str, Any]) -> bool:
+            if term["zero"]:
+                return True
+            cls = score_term_class(EnergyTerm, term["name"])
+            return cls._execution_family == "na_torsion" and not bool(
+                dec.raw(term["arguments"][0])
+            )
+
         slots, self._extra_specs = split_plan_terms(
-            (t["name"], None if t["zero"] else i, term_channel_count(t))
-            for i, t in enumerate(terms)
+            (
+                (t["name"], None if _is_inactive(t) else i, term_channel_count(t))
+                for i, t in enumerate(terms)
+            ),
+            supported_keys=jax_plan_keys,
         )
+        pre_payloads: dict[int, tuple[jax.Array, ...]] = {}
+        if "na_torsion" in slots:
+            idx, row = slots["na_torsion"]
+            na_params, na_attrs = dec.na_torsion(terms[idx]["arguments"])
+            pucker_temp, blend_sdev = (
+                float(na_attrs[k]) for k in NA_SCALAR_ATTRIBUTE_FIELDS
+            )
+            if (
+                len(na_params) == 22
+                and math.isfinite(pucker_temp)
+                and pucker_temp > 0.0
+                and math.isfinite(blend_sdev)
+                and blend_sdev > 0.0
+            ):
+                scalars = jax.device_put(
+                    np.asarray([pucker_temp, blend_sdev], dtype=score_dtype), dev
+                )
+                pre_payloads[PLAN_NA_TORSION] = (*na_params, scalars)
+            else:
+                del slots["na_torsion"]
+                self._extra_specs.append(
+                    (idx, row, row + term_channel_count(terms[idx]))
+                )
         by_key = {key: (terms[i], row) for key, (i, row) in slots.items()}
         term_mask, shared_reach, count = compute_plan_mask_and_reach(
             by_key, lambda key: _term_cutoff(by_key[key][0], dec)
         )
-        self._has_plan = count > 0
+        built = (
+            _build_jax_plan_operands(by_key, term_mask, dec, pre_payloads)
+            if count > 0
+            else None
+        )
+        self._has_plan = built is not None
+        self._plan_term_mask = term_mask if self._has_plan else 0
         if self._has_plan:
+            flags, self._plan_params = built
             src, mask = plan_weight_slots({k: r for k, (_, r) in by_key.items()})
             self._plan_weights = jax.device_put(
                 np.where(mask, w_np[src], 0).astype(score_dtype), dev
             )
-            flags, self._plan_params = _build_jax_plan_operands(by_key, term_mask, dec)
             self._plan_attrs, self._plan_ws = whole_pose_plan_options(
                 self.coordinate_shape,
                 score_dtype,

@@ -31,6 +31,10 @@ TMOL_DEVICE_FUNC DihedralScore<Real> dihedral_mixture(
     const Real (&logA)[N],
     const Real (&kappa)[N],
     const Real (&mu)[N]) {
+  using std::cos;
+  using std::exp;
+  using std::log;
+  using std::sin;
   Real density = exp(Real(-20));
   Real derivative = 0;
   for (int i = 0; i < N; ++i) {
@@ -76,16 +80,30 @@ struct DisulfideEndpoint {
   int type, connection, offset;
 };
 
-template <typename Real, tmol::Device D, typename Int>
+template <tmol::Device D, typename GradReal, typename Real>
+TMOL_DEVICE_FUNC void accumulate_disulfide_grad(
+    TView<Vec<GradReal, 3>, 2, D> dV_dx, int atom_ind, Vec<Real, 3> const& g) {
+  accumulate<D, Vec<GradReal, 3>>::add(
+      dV_dx[0][atom_ind],
+      Vec<GradReal, 3>{GradReal(g[0]), GradReal(g[1]), GradReal(g[2])});
+}
+
+template <
+    typename Real,
+    tmol::Device D,
+    typename Int,
+    typename EnergyReal = Real,
+    typename GradReal = Real>
 TMOL_DEVICE_FUNC void accumulate_disulfide(
     TView<Vec<Real, 3>, 1, D> coords,
     DisulfideEndpoint first,
     DisulfideEndpoint second,
     TView<Int, 3, D> downstream,
     TView<DisulfideGlobalParams<Real>, 1, D> params,
-    TView<Vec<Real, 3>, 2, D> dV_dx,
+    TView<Vec<GradReal, 3>, 2, D> dV_dx,
     Real dTdV,
-    Real* V) {
+    EnergyReal* V,
+    bool compute_derivs = true) {
   // Mirrored residues carry negated dihedral means in their own rows.
   auto const& params1 = params[first.type];
   auto const& params2 = params[second.type];
@@ -127,17 +145,19 @@ TMOL_DEVICE_FUNC void accumulate_disulfide(
     score += params1.wt_len * score_d;
 
     // Derivatives
-    Real dscore_d =
-        z / params1.d_scale
-        - (exp(-0.5 * z * z * params1.d_shape * params1.d_shape)
-           * sqrt(2.0 / M_PI) * params1.d_shape)
-              / (params1.d_scale
-                 * (std::erfc(-params1.d_shape * z / sqrt(2.0)) + MEST));
-    dscore_d *= params1.wt_len;
-    accumulate<D, Vec<Real, 3>>::add(
-        dV_dx[0][A_S_ind], dscore_d * ssdist.dV_dA * dTdV);
-    accumulate<D, Vec<Real, 3>>::add(
-        dV_dx[0][B_S_ind], dscore_d * ssdist.dV_dB * dTdV);
+    if (compute_derivs) {
+      Real dscore_d =
+          z / params1.d_scale
+          - (exp(-0.5 * z * z * params1.d_shape * params1.d_shape)
+             * sqrt(2.0 / M_PI) * params1.d_shape)
+                / (params1.d_scale
+                   * (std::erfc(-params1.d_shape * z / sqrt(2.0)) + MEST));
+      dscore_d *= params1.wt_len;
+      accumulate_disulfide_grad<D, GradReal, Real>(
+          dV_dx, A_S_ind, dscore_d * ssdist.dV_dA * dTdV);
+      accumulate_disulfide_grad<D, GradReal, Real>(
+          dV_dx, B_S_ind, dscore_d * ssdist.dV_dB * dTdV);
+    }
   }
 
   {  // Calculate Angles
@@ -153,75 +173,77 @@ TMOL_DEVICE_FUNC void accumulate_disulfide(
     score += ang_score;
 
     // Derivatives
-    Real dscore_a =
-        params1.a_kappa * sin(angle1 - params1.a_mu) * params1.wt_ang;
-    Real dscore_b =
-        params1.a_kappa * sin(angle2 - params1.a_mu) * params1.wt_ang;
-    accumulate<D, Vec<Real, 3>>::add(
-        dV_dx[0][A_CB_ind], dscore_a * csang_1.dV_dA * dTdV);
-    accumulate<D, Vec<Real, 3>>::add(
-        dV_dx[0][A_S_ind], dscore_a * csang_1.dV_dB * dTdV);
-    accumulate<D, Vec<Real, 3>>::add(
-        dV_dx[0][B_S_ind], dscore_a * csang_1.dV_dC * dTdV);
-    accumulate<D, Vec<Real, 3>>::add(
-        dV_dx[0][B_CB_ind], dscore_b * csang_2.dV_dA * dTdV);
-    accumulate<D, Vec<Real, 3>>::add(
-        dV_dx[0][B_S_ind], dscore_b * csang_2.dV_dB * dTdV);
-    accumulate<D, Vec<Real, 3>>::add(
-        dV_dx[0][A_S_ind], dscore_b * csang_2.dV_dC * dTdV);
+    if (compute_derivs) {
+      Real dscore_a =
+          params1.a_kappa * sin(angle1 - params1.a_mu) * params1.wt_ang;
+      Real dscore_b =
+          params1.a_kappa * sin(angle2 - params1.a_mu) * params1.wt_ang;
+      accumulate_disulfide_grad<D, GradReal, Real>(
+          dV_dx, A_CB_ind, dscore_a * csang_1.dV_dA * dTdV);
+      accumulate_disulfide_grad<D, GradReal, Real>(
+          dV_dx, A_S_ind, dscore_a * csang_1.dV_dB * dTdV);
+      accumulate_disulfide_grad<D, GradReal, Real>(
+          dV_dx, B_S_ind, dscore_a * csang_1.dV_dC * dTdV);
+      accumulate_disulfide_grad<D, GradReal, Real>(
+          dV_dx, B_CB_ind, dscore_b * csang_2.dV_dA * dTdV);
+      accumulate_disulfide_grad<D, GradReal, Real>(
+          dV_dx, B_S_ind, dscore_b * csang_2.dV_dB * dTdV);
+      accumulate_disulfide_grad<D, GradReal, Real>(
+          dV_dx, A_S_ind, dscore_b * csang_2.dV_dC * dTdV);
+    }
   }
 
   {  // SS dihed
     auto ss = ss_dihedral(dihed.V, params1, params2);
     score += params1.wt_dih_ss * ss.V;
-    Real dscore_ss = params1.wt_dih_ss * ss.dV;
+    if (compute_derivs) {
+      Real dscore_ss = params1.wt_dih_ss * ss.dV;
 
-    accumulate<D, Vec<Real, 3>>::add(
-        dV_dx[0][A_CB_ind], dscore_ss * dihed.dV_dI * dTdV);
-    accumulate<D, Vec<Real, 3>>::add(
-        dV_dx[0][A_S_ind], dscore_ss * dihed.dV_dJ * dTdV);
-    accumulate<D, Vec<Real, 3>>::add(
-        dV_dx[0][B_S_ind], dscore_ss * dihed.dV_dK * dTdV);
-    accumulate<D, Vec<Real, 3>>::add(
-        dV_dx[0][B_CB_ind], dscore_ss * dihed.dV_dL * dTdV);
+      accumulate_disulfide_grad<D, GradReal, Real>(
+          dV_dx, A_CB_ind, dscore_ss * dihed.dV_dI * dTdV);
+      accumulate_disulfide_grad<D, GradReal, Real>(
+          dV_dx, A_S_ind, dscore_ss * dihed.dV_dJ * dTdV);
+      accumulate_disulfide_grad<D, GradReal, Real>(
+          dV_dx, B_S_ind, dscore_ss * dihed.dV_dK * dTdV);
+      accumulate_disulfide_grad<D, GradReal, Real>(
+          dV_dx, B_CB_ind, dscore_ss * dihed.dV_dL * dTdV);
+    }
   }
 
   {  // CB-S dihed
     auto cs1 = cs_dihedral(disulf_ca_dihedral_angle_1.V, params1);
     auto cs2 = cs_dihedral(disulf_ca_dihedral_angle_2.V, params2);
     score += params1.wt_dih_cs * cs1.V + params2.wt_dih_cs * cs2.V;
-    Real dscore_cs = params1.wt_dih_cs * cs1.dV;
+    if (compute_derivs) {
+      Real dscore_cs = params1.wt_dih_cs * cs1.dV;
 
-    accumulate<D, Vec<Real, 3>>::add(
-        dV_dx[0][A_CA_ind],
-        dscore_cs * disulf_ca_dihedral_angle_1.dV_dI * dTdV);
-    accumulate<D, Vec<Real, 3>>::add(
-        dV_dx[0][A_CB_ind],
-        dscore_cs * disulf_ca_dihedral_angle_1.dV_dJ * dTdV);
-    accumulate<D, Vec<Real, 3>>::add(
-        dV_dx[0][A_S_ind], dscore_cs * disulf_ca_dihedral_angle_1.dV_dK * dTdV);
-    accumulate<D, Vec<Real, 3>>::add(
-        dV_dx[0][B_S_ind], dscore_cs * disulf_ca_dihedral_angle_1.dV_dL * dTdV);
+      accumulate_disulfide_grad<D, GradReal, Real>(
+          dV_dx, A_CA_ind, dscore_cs * disulf_ca_dihedral_angle_1.dV_dI * dTdV);
+      accumulate_disulfide_grad<D, GradReal, Real>(
+          dV_dx, A_CB_ind, dscore_cs * disulf_ca_dihedral_angle_1.dV_dJ * dTdV);
+      accumulate_disulfide_grad<D, GradReal, Real>(
+          dV_dx, A_S_ind, dscore_cs * disulf_ca_dihedral_angle_1.dV_dK * dTdV);
+      accumulate_disulfide_grad<D, GradReal, Real>(
+          dV_dx, B_S_ind, dscore_cs * disulf_ca_dihedral_angle_1.dV_dL * dTdV);
 
-    dscore_cs = params2.wt_dih_cs * cs2.dV;
+      dscore_cs = params2.wt_dih_cs * cs2.dV;
 
-    accumulate<D, Vec<Real, 3>>::add(
-        dV_dx[0][B_CA_ind],
-        dscore_cs * disulf_ca_dihedral_angle_2.dV_dI * dTdV);
-    accumulate<D, Vec<Real, 3>>::add(
-        dV_dx[0][B_CB_ind],
-        dscore_cs * disulf_ca_dihedral_angle_2.dV_dJ * dTdV);
-    accumulate<D, Vec<Real, 3>>::add(
-        dV_dx[0][B_S_ind], dscore_cs * disulf_ca_dihedral_angle_2.dV_dK * dTdV);
-    accumulate<D, Vec<Real, 3>>::add(
-        dV_dx[0][A_S_ind], dscore_cs * disulf_ca_dihedral_angle_2.dV_dL * dTdV);
+      accumulate_disulfide_grad<D, GradReal, Real>(
+          dV_dx, B_CA_ind, dscore_cs * disulf_ca_dihedral_angle_2.dV_dI * dTdV);
+      accumulate_disulfide_grad<D, GradReal, Real>(
+          dV_dx, B_CB_ind, dscore_cs * disulf_ca_dihedral_angle_2.dV_dJ * dTdV);
+      accumulate_disulfide_grad<D, GradReal, Real>(
+          dV_dx, B_S_ind, dscore_cs * disulf_ca_dihedral_angle_2.dV_dK * dTdV);
+      accumulate_disulfide_grad<D, GradReal, Real>(
+          dV_dx, A_S_ind, dscore_cs * disulf_ca_dihedral_angle_2.dV_dL * dTdV);
+    }
   }
 
   if (V != nullptr) {
     // Atomic even for block-pair scoring: rotamer-pair scoring assigns one
     // output thread per disulfide connection, and a block type could carry
     // more than one of them.
-    accumulate<D, Real>::add(*V, score);
+    accumulate<D, EnergyReal>::add(*V, EnergyReal(score) * EnergyReal(dTdV));
   }
 }
 

@@ -45,6 +45,16 @@ class _RotamerInputs(NamedTuple):
     dispatch: tuple = ()
 
 
+_unpack_dual = torch.autograd.forward_ad.unpack_dual
+_is_functorch_wrapped_tensor = torch._C._functorch.is_functorch_wrapped_tensor
+
+
+def _has_forward_ad_or_functorch(tensor: torch.Tensor) -> bool:
+    return (
+        _is_functorch_wrapped_tensor(tensor) or _unpack_dual(tensor).tangent is not None
+    )
+
+
 def _parameter_versions(tensors):
     """Track the floating inputs baked into a cast, plan or graph."""
     return {

@@ -70,7 +70,7 @@ inline TensorRef ffi_to_tensor_ref(ffi::AnyBuffer b) {
   return r;
 }
 
-template <size_t Capacity = 160>
+template <size_t Capacity = 224>
 size_t bind_args(
     ffi::RemainingArgs args, std::array<TensorRef, Capacity>& dst) {
   check(args.size() <= Capacity, "native FFI argument count exceeds capacity");
@@ -433,7 +433,7 @@ inline ffi::Error run_whole_pose_plan_ffi(
     double shared_reach,
     bool precise) {
   return ffi_call([&] {
-    std::array<TensorRef, 160> in_refs{};
+    std::array<TensorRef, 224> in_refs{};
     size_t n_in = bind_args(args, in_refs);
     check(n_in >= 11, "WholePosePlan operand count out of range");
     check(
@@ -612,7 +612,7 @@ TMOL_JAX_SIMPLE_STAGE(tmol_hbond_base_indices, HBondBaseIndicesStage);
 
 #ifndef TMOL_JAX_ONLY_NONBONDED
 extern "C" {
-int tmol_jax_native_abi_version() { return 15; }
+int tmol_jax_native_abi_version() { return 16; }
 uint64_t tmol_whole_pose_plan_workspace_bytes(
     uint64_t term_mask,
     int64_t poses,
