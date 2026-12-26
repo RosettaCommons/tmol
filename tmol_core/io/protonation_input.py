@@ -37,8 +37,22 @@ _HYDROGEN = ("H", "D")
 _HYDROGEN_SET = frozenset(_HYDROGEN)
 _WATER = ("HOH", "DOD", "WAT")
 _WATER_SET = frozenset(_WATER)
-_CARRIES_HYDROGEN = ("C", "N", "O", "S", "P", "B", "SE")
-_CARRIES_HYDROGEN_SET = frozenset(_CARRIES_HYDROGEN)
+_CARRIES_HYDROGEN_VARIANTS = tuple(
+    {v for e in ("C", "N", "O", "S", "P", "B", "SE") for v in (e, e.lower(), e.title())}
+)
+_METAL_ELEMENTS_UPPER = frozenset(e.upper() for e in METAL_ELEMENTS)
+_OTHER_ELEMENTS_UPPER = _HYDROGEN_SET | _METAL_ELEMENTS_UPPER
+
+
+def _is_hydrogen_elem(elements: numpy.ndarray) -> numpy.ndarray:
+    return (elements == "H") | (elements == "D") | (elements == "h") | (elements == "d")
+
+
+def _residue_of_from_starts(starts: numpy.ndarray) -> numpy.ndarray:
+    return numpy.repeat(
+        numpy.arange(len(starts) - 1, dtype=numpy.intp), numpy.diff(starts)
+    )
+
 
 # (heavy atoms whose hydrogen counts tell a class's forms apart,
 #    {their counts: res_type_variant}, {other heavy atoms: the count all forms give},
@@ -54,9 +68,6 @@ _STATE_CAPACITY = 8192
 def _hydrogen_names_by_parent(
     parents: list[tuple[str, str, int]], taken: set[str]
 ) -> list[list[str]]:
-    """AtomWorks' names for the hydrogens of each ``(parent name, element, count)``.
-
-    Names avoid ``taken``, which gains every name given."""
     out = []
     for name, element, count in parents:
         out.append(names_from_parent(name, element.upper(), count, taken))
@@ -65,16 +76,13 @@ def _hydrogen_names_by_parent(
 
 
 def _database_forms(chemdb) -> dict[str, Forms]:
-    """The protonation ``Forms`` of each default-database class in ``chemdb``.
-
-    Only plain, histidine and deprotonated forms count; tmol's disulfide search
-    decides CYD. Connection atoms have no fixed count."""
     from tmol_core.io.input_termini import _snapshot_matches
 
-    entry = _FORMS.get_or_create(chemdb, (), lambda: _database_forms_impl(chemdb))
-    forms, res_snap, at_snap = entry
+    forms, res_snap, at_snap = _FORMS.get_or_create(
+        chemdb, (), lambda: _database_forms_impl(chemdb)
+    )
     if not _snapshot_matches(chemdb.residues, chemdb.atom_types, res_snap, at_snap):
-        forms = _database_forms_impl(chemdb)[0]
+        return _database_forms_impl(chemdb)[0]
     return forms
 
 
@@ -83,8 +91,7 @@ def _database_forms_impl(chemdb) -> tuple[dict[str, Forms], tuple, tuple]:
     from tmol_core.io.canonical_ordering import CanonicalOrdering
     from tmol_core.io.input_termini import _parent_prefix, _snapshot_matches
 
-    res_snap = tuple(chemdb.residues)
-    at_snap = tuple(chemdb.atom_types)
+    res_snap, at_snap = tuple(chemdb.residues), tuple(chemdb.atom_types)
     known = set(
         CanonicalOrdering.from_chemdb(
             default_patched_chemical_database()
@@ -104,9 +111,7 @@ def _database_forms_impl(chemdb) -> tuple[dict[str, Forms], tuple, tuple]:
         ):
             return parent_forms, res_snap, at_snap
     element = {t.name: t.element.upper() for t in at_snap}
-    counts = {}
-    linked = {}
-    amine = {}
+    counts, linked, amine = {}, {}, {}
     for res in res_snap:
         variant = _special_case_variant_index(res)
         if (
@@ -121,7 +126,7 @@ def _database_forms_impl(chemdb) -> tuple[dict[str, Forms], tuple, tuple]:
             for heavy, h in ((a, b), (b, a)):
                 if heavy in on and h not in on:
                     on[heavy] += 1
-        counts.setdefault(res.io_equiv_class, dict()).setdefault(variant, on)
+        counts.setdefault(res.io_equiv_class, {}).setdefault(variant, on)
         linked.setdefault(res.io_equiv_class, set()).update(
             c.atom for c in res.connections
         )
@@ -149,51 +154,43 @@ def _database_forms_impl(chemdb) -> tuple[dict[str, Forms], tuple, tuple]:
     return out, res_snap, at_snap
 
 
-def _template(structure):
-    return structure[0] if isinstance(structure, struc.AtomArrayStack) else structure
-
-
 def _residues_lacking_hydrogens(
     structure: struc.AtomArray | struc.AtomArrayStack,
     residue_names: Collection[str] | None = None,
     forms: Mapping[str, Forms] | None = None,
 ) -> tuple[numpy.ndarray, numpy.ndarray]:
-    """Residue starts, and which non-water residues with a hydrogen-bearing element
-    (named in ``residue_names``, if given) have no hydrogen at finite coordinates, or
-    are named in ``forms`` with a heavy atom carrying other hydrogens than its forms."""
-    template = _template(structure)
+    template = (
+        structure[0] if isinstance(structure, struc.AtomArrayStack) else structure
+    )
     starts = struc.get_residue_starts(template, add_exclusive_stop=True)
-    n_atoms = len(template)
-    if n_atoms == 0:
+    if len(template) == 0:
         return starts, numpy.zeros(0, dtype=bool)
-    raw_elem = template.element.tolist()
-    uniq_elem = set(raw_elem)
-    h_map = {u: u.upper() in _HYDROGEN_SET for u in uniq_elem}
-    c_map = {u: u.upper() in _CARRIES_HYDROGEN_SET for u in uniq_elem}
-    is_h_elem = numpy.fromiter((h_map[e] for e in raw_elem), dtype=bool, count=n_atoms)
-    carrier = numpy.fromiter((c_map[e] for e in raw_elem), dtype=bool, count=n_atoms)
-    resolved = numpy.isfinite(template.coord).all(axis=-1)
-    is_h_resolved = is_h_elem & resolved
+    elems = template.element
+    is_h_elem = _is_hydrogen_elem(elems)
     first = starts[:-1]
-    has_h = numpy.logical_or.reduceat(is_h_resolved, first)
-    has_carrier = numpy.logical_or.reduceat(carrier, first)
-    names = template.res_name[first]
-    names_list = names.tolist()
+    has_carrier = numpy.logical_or.reduceat(
+        numpy.isin(elems, _CARRIES_HYDROGEN_VARIANTS), first
+    )
+    any_h = bool(is_h_elem.any())
+    if any_h:
+        resolved = numpy.isfinite(template.coord).all(axis=-1)
+        is_h_resolved = is_h_elem & resolved
+        has_h = numpy.logical_or.reduceat(is_h_resolved, first)
+    else:
+        has_h = numpy.zeros(len(first), dtype=bool)
+    names_list = template.res_name[first].tolist()
     not_water = numpy.fromiter(
         (n not in _WATER_SET for n in names_list), dtype=bool, count=len(names_list)
     )
     lacking = ~has_h & has_carrier & not_water
-    if forms:
-        has_h_list = has_h.tolist()
+    if forms and any_h:
         check_res = [
             r
-            for r, (hh, nm) in enumerate(zip(has_h_list, names_list))
+            for r, (hh, nm) in enumerate(zip(has_h.tolist(), names_list))
             if hh and nm in forms
         ]
         if check_res:
-            # PDBbind 10GS draws polar hydrogens only: a missing thiol H says nothing
-            count = _hydrogens_by_parent(template, is_h=is_h_resolved)
-            count_list = count.tolist()
+            count_list = _hydrogens_by_parent(template, is_h=is_h_resolved).tolist()
             resolved_list = resolved.tolist()
             atom_names_list = template.atom_name.tolist()
             starts_list = starts.tolist()
@@ -221,14 +218,13 @@ def _residues_lacking_hydrogens(
 def _hydrogens_by_parent(
     template: struc.AtomArray, *, is_h: numpy.ndarray | None = None
 ) -> numpy.ndarray:
-    """Resolved hydrogens bonded to each atom; bonded by residue name without bonds."""
     if is_h is None:
-        raw_elem = template.element.tolist()
-        h_map = {u: u.upper() in _HYDROGEN_SET for u in set(raw_elem)}
-        is_h_elem = numpy.fromiter(
-            (h_map[e] for e in raw_elem), dtype=bool, count=len(raw_elem)
-        )
+        is_h_elem = _is_hydrogen_elem(template.element)
+        if not is_h_elem.any():
+            return numpy.zeros(len(template), dtype=numpy.int64)
         is_h = is_h_elem & numpy.isfinite(template.coord).all(-1)
+    elif not is_h.any():
+        return numpy.zeros(len(template), dtype=numpy.int64)
     bonds = template.bonds
     if bonds is None:
         bonds = struc.connect_via_residue_names(template)
@@ -240,40 +236,28 @@ def _hydrogens_by_parent(
     return numpy.bincount(parent, minlength=len(template))
 
 
-def _cache_protonation_states(keys, states):
-    """Update the bounded state cache under its lock."""
-    with _STATE_LOCK:
-        for key in keys:
-            _STATES[key] = states[key]
-            _STATES.move_to_end(key)
-        while len(_STATES) > _STATE_CAPACITY:
-            _STATES.popitem(last=False)
-
-
 def _stated_terminal_variants(template, starts, lacking, forms):
-    """Database variants for complete, explicitly supplied free amines."""
     variant = numpy.full(len(template), -1, dtype=numpy.int8)
     if EXPLICIT_TERMINI in template.get_annotation_categories():
         stated = template.get_annotation(EXPLICIT_TERMINI)[starts[:-1]]
-        count = _hydrogens_by_parent(template)
-        # Complete input states need no protonation call, including their zero
-        # hydrogens on the unprotonated atom of a histidine tautomer.
-        for r in numpy.flatnonzero(~lacking & ((stated & 1) != 0)):
-            begin, end = starts[r : r + 2]
-            name = template.res_name[begin]
-            if name in (forms or {}):
-                state = {
-                    str(template.atom_name[i]): (int(count[i]), 0)
-                    for i in range(begin, end)
-                }
-                chosen = _variant(forms[name], state, terminal=True)
-                if chosen >= NEUTRAL_TERMINUS_VAR_BASE:
-                    variant[begin:end] = chosen
+        candidates = numpy.flatnonzero(~lacking & ((stated & 1) != 0))
+        if len(candidates):
+            count = _hydrogens_by_parent(template)
+            for r in candidates:
+                begin, end = starts[r : r + 2]
+                name = template.res_name[begin]
+                if name in (forms or {}):
+                    state = {
+                        str(template.atom_name[i]): (int(count[i]), 0)
+                        for i in range(begin, end)
+                    }
+                    chosen = _variant(forms[name], state, terminal=True)
+                    if chosen >= NEUTRAL_TERMINUS_VAR_BASE:
+                        variant[begin:end] = chosen
     return variant
 
 
 def _map_stack_chemistry(structure, transform, mismatch_message):
-    """Keep an ensemble only when independently assigned models share chemistry."""
     models = list(structure)
     registry = getattr(structure, "_custom_ccd_registry", None)
     if registry is not None:
@@ -293,16 +277,7 @@ def _map_stack_chemistry(structure, transform, mismatch_message):
     return result
 
 
-def _protonate_stack(structure, **kwargs):
-    return _map_stack_chemistry(
-        structure,
-        lambda model: _with_atomworks_hydrogens(model, **kwargs),
-        "AtomWorks protonates the models of this stack differently",
-    )
-
-
 def _declared_radical(residue):
-    """Does this odd-electron input exactly match a hydrogen-free CCD entry?"""
     numbers = [ELEMENT_NAME_TO_ATOMIC_NUMBER.get(e.upper()) for e in residue.element]
     if not all(numbers):
         return False
@@ -325,121 +300,40 @@ def _declared_radical(residue):
     )
 
 
-def _with_atomworks_hydrogens(
-    structure: struc.AtomArray | struc.AtomArrayStack,
-    *,
-    ph: float = 7.4,
-    residue_names: Collection[str] | None = None,
-    coordination: numpy.ndarray | None = None,
-    backbone: Mapping[str, tuple[str | None, str | None]] | None = None,
-    forms: Mapping[str, Forms] | None = None,
-    hydrogens: numpy.ndarray | None = None,
-) -> struc.AtomArray | struc.AtomArrayStack:
-    """``structure`` with AtomWorks' protonation of every residue lacking hydrogens.
-
-    AtomWorks keeps the counts ``hydrogens`` and the resolved hydrogens of residues
-    in ``forms`` declare. Residues in ``forms`` are only marked
-    ``PROTONATION_VARIANT`` for tmol to build; others get AtomWorks' hydrogens and
-    formal charges.
-
-    Args:
-        structure: Input AtomArray or AtomArrayStack.
-        ph: pH AtomWorks protonates at.
-        residue_names: Only residues with these names are protonated; ``None``
-            protonates every residue lacking hydrogens.
-        coordination: ``[n, 2]`` (metal, donor) atom indices AtomWorks is to
-            treat as coordination bonds besides those the structure declares.
-        backbone: ``(upper, lower)`` polymer connection atoms by residue name,
-            through which consecutive residues of a chain are bonded for
-            AtomWorks where the structure leaves them unbonded.
-        forms: ``_database_forms`` of the residues tmol builds itself.
-        hydrogens: Hydrogen count per atom AtomWorks is to keep, -1 where none.
-
-    Returns:
-        ``structure`` itself when nothing lacks hydrogens, else a new structure.
-
-    Raises:
-        ValueError: If the models of a stack are protonated differently.
-    """
-    if isinstance(structure, struc.AtomArrayStack):
-        return _protonate_stack(
-            structure,
-            ph=ph,
-            residue_names=residue_names,
-            coordination=coordination,
-            backbone=backbone,
-            forms=forms,
-            hydrogens=hydrogens,
-        )
-
-    starts, lacking = _residues_lacking_hydrogens(structure, residue_names, forms)
-    template = _template(structure)
-    variant = _stated_terminal_variants(template, starts, lacking, forms)
-    if not lacking.any():
-        if (variant >= 0).any():
-            structure = structure.copy()
-            structure.set_annotation(PROTONATION_VARIANT, variant)
-        return structure
-    bonds_given = _template(structure).bonds is not None
-    if not bonds_given:
-        structure = structure.copy()
-        structure.bonds = struc.connect_via_residue_names(_template(structure))
-    template = _template(structure)
-    n_atoms = len(template)
-    residue_of = struc.get_all_residue_positions(template)
-    res_name = template.res_name[starts[:-1]]
-    is_h = numpy.isin(numpy.char.upper(template.element.astype(str)), _HYDROGEN)
-    bonds = template.bonds.as_array().astype(numpy.int64)
-    single = int(struc.BondType.SINGLE)
-    coordination = numpy.zeros((0, 2)) if coordination is None else coordination
-    disulfides = _disulfides(template)
-    extra = numpy.concatenate(
-        [
-            numpy.c_[
-                coordination,
-                numpy.full(len(coordination), int(struc.BondType.COORDINATION)),
-            ],
-            _polymer_gap_links(template, starts, backbone or {}),
-            numpy.c_[disulfides, numpy.full(len(disulfides), single)],
-        ]
-    ).astype(numpy.int64)
-
-    declared = numpy.where(lacking[residue_of], _hydrogens_by_parent(template), 0)
-    declared[declared == 0] = -1
-    if hydrogens is not None:
-        declared = numpy.where(hydrogens >= 0, hydrogens, declared)
-    every = numpy.r_[bonds, extra]
-    forms = forms or {}
-    placing = lacking & ~numpy.isin(res_name, list(forms))
-    # a heavy bond to another residue, not a state, replaces a hydrogen there
+def _varying_and_amine_masks(structure, res_name, lacking, forms):
+    n_atoms = len(structure)
     varying = numpy.zeros(n_atoms, dtype=bool)
     amine = numpy.zeros(n_atoms, dtype=bool)
-    for name in set(res_name[lacking].tolist()) & set(forms):
-        mine = template.res_name == name
-        varying |= mine & numpy.isin(template.atom_name, forms[name][0])
-        amine |= mine & (template.atom_name == forms[name][3])
-    bonded = _bonded_out(template, residue_of, every)
-    replaced = numpy.logical_or.reduceat(varying & bonded, starts[:-1])
-    terminal = numpy.logical_or.reduceat(amine & ~bonded, starts[:-1])
-    asked = [
-        r
-        for r in numpy.flatnonzero(lacking & ~placing & ~replaced)
-        if forms[res_name[r]][0] or terminal[r]
-    ]
-    keys = _contexts(template, starts, residue_of, every, asked, ph, declared)
-    registry = (
-        getattr(structure, "_custom_ccd_registry", None) or get_custom_ccd_entries()
-    )
-    # Respect complete odd-electron molecules. Filling their open valence
-    # would change the input before ligand preparation can reject it.
-    isolated = placing & ~numpy.logical_or.reduceat(bonded, starts[:-1])
-    for r in numpy.flatnonzero(isolated & (numpy.diff(starts) > 1)):
-        if res_name[r].upper() not in registry and _declared_radical(
-            template[starts[r] : starts[r + 1]]
-        ):
-            placing[r] = False
+    lacking_forms = set(res_name[lacking].tolist()) & set(forms)
+    if lacking_forms:
+        anames, rnames = structure.atom_name, structure.res_name
+        by_amine: dict[str, list[str]] = {}
+        for name in lacking_forms:
+            v_atoms, _, _, am = forms[name]
+            if v_atoms:
+                varying |= (rnames == name) & numpy.isin(anames, v_atoms)
+            if am is not None:
+                by_amine.setdefault(am, []).append(name)
+        for am, group in by_amine.items():
+            amine |= (anames == am) & numpy.isin(rnames, group)
+    return varying, amine
 
-    cacheable = not registry
+
+def _resolve_protonation_states(
+    structure,
+    starts,
+    residue_of,
+    bonds,
+    extra,
+    is_h,
+    res_name,
+    placing,
+    asked,
+    keys,
+    ph,
+    declared,
+    cacheable,
+):
     with _STATE_LOCK:
         states = {key: _STATES[key] for key in keys if cacheable and key in _STATES}
         for key in states:
@@ -449,7 +343,9 @@ def _with_atomworks_hydrogens(
     }
     call = placing.copy()
     call[list(new.values())] = True
+    placed = None
     if call.any():
+        n_atoms = len(structure)
         pairs = residue_of[numpy.r_[bonds[:, :2], extra[:, :2]]]
         selected = call.copy()
         for a, b in (pairs.T, pairs.T[::-1]):
@@ -458,20 +354,134 @@ def _with_atomworks_hydrogens(
         placed = _placed_hydrogens(
             structure, selected[residue_of] & ~is_h, ph, extra, declared
         )
-        parent, names, charge, _, free = placed
+        parent, _, charge, _, free = placed
         count = numpy.bincount(parent, minlength=n_atoms)
-        # a free tautomer and an unresolved atom (4NDZ B:171 TYR ring) say nothing
         count[free] = -1
-        count[~numpy.isfinite(template.coord).all(axis=-1)] = -1
+        count[~numpy.isfinite(structure.coord).all(axis=-1)] = -1
         state_charge = numpy.zeros(n_atoms, dtype=numpy.int64)
         state_charge[charge[0]] = charge[1]
         for key, r in new.items():
             states[key] = {
-                str(template.atom_name[i]): (int(count[i]), int(state_charge[i]))
+                str(structure.atom_name[i]): (int(count[i]), int(state_charge[i]))
                 for i in range(starts[r], starts[r + 1])
             }
         if cacheable:
-            _cache_protonation_states(new, states)
+            with _STATE_LOCK:
+                for key in new:
+                    _STATES[key] = states[key]
+                    _STATES.move_to_end(key)
+                while len(_STATES) > _STATE_CAPACITY:
+                    _STATES.popitem(last=False)
+    return states, placed
+
+
+def _with_atomworks_hydrogens(
+    structure: struc.AtomArray | struc.AtomArrayStack,
+    *,
+    ph: float = 7.4,
+    residue_names: Collection[str] | None = None,
+    coordination: numpy.ndarray | None = None,
+    backbone: Mapping[str, tuple[str | None, str | None]] | None = None,
+    forms: Mapping[str, Forms] | None = None,
+    hydrogens: numpy.ndarray | None = None,
+    _lacking_info: tuple[numpy.ndarray, numpy.ndarray] | None = None,
+) -> struc.AtomArray | struc.AtomArrayStack:
+    if isinstance(structure, struc.AtomArrayStack):
+        return _map_stack_chemistry(
+            structure,
+            lambda model: _with_atomworks_hydrogens(
+                model,
+                ph=ph,
+                residue_names=residue_names,
+                coordination=coordination,
+                backbone=backbone,
+                forms=forms,
+                hydrogens=hydrogens,
+            ),
+            "AtomWorks protonates the models of this stack differently",
+        )
+
+    starts, lacking = (
+        _residues_lacking_hydrogens(structure, residue_names, forms)
+        if _lacking_info is None
+        else _lacking_info
+    )
+    variant = _stated_terminal_variants(structure, starts, lacking, forms)
+    if not lacking.any():
+        if (variant >= 0).any():
+            structure = structure.copy()
+            structure.set_annotation(PROTONATION_VARIANT, variant)
+        return structure
+    bonds_given = structure.bonds is not None
+    if not bonds_given:
+        structure = structure.copy()
+        structure.bonds = struc.connect_via_residue_names(structure)
+    n_atoms = len(structure)
+    residue_of = _residue_of_from_starts(starts)
+    res_name = structure.res_name[starts[:-1]]
+    is_h = _is_hydrogen_elem(structure.element)
+    bonds = structure.bonds.as_array().astype(numpy.int64)
+    single = int(struc.BondType.SINGLE)
+    coordination = numpy.zeros((0, 2)) if coordination is None else coordination
+    disulfides = _disulfides(structure)
+    extra = numpy.concatenate(
+        [
+            numpy.c_[
+                coordination,
+                numpy.full(len(coordination), int(struc.BondType.COORDINATION)),
+            ],
+            _polymer_gap_links(
+                structure, starts, backbone or {}, residue_of=residue_of
+            ),
+            numpy.c_[disulfides, numpy.full(len(disulfides), single)],
+        ]
+    ).astype(numpy.int64)
+
+    if is_h.any():
+        declared = numpy.where(lacking[residue_of], _hydrogens_by_parent(structure), 0)
+        declared[declared == 0] = -1
+    else:
+        declared = numpy.full(n_atoms, -1, dtype=numpy.int64)
+    if hydrogens is not None:
+        declared = numpy.where(hydrogens >= 0, hydrogens, declared)
+    every = numpy.r_[bonds, extra]
+    forms = forms or {}
+    placing = lacking & ~numpy.isin(res_name, list(forms))
+    varying, amine = _varying_and_amine_masks(structure, res_name, lacking, forms)
+    bonded = _bonded_out(structure, residue_of, every)
+    replaced = numpy.logical_or.reduceat(varying & bonded, starts[:-1])
+    terminal = numpy.logical_or.reduceat(amine & ~bonded, starts[:-1])
+    asked = [
+        r
+        for r in numpy.flatnonzero(lacking & ~placing & ~replaced)
+        if forms[res_name[r]][0] or terminal[r]
+    ]
+    keys = _contexts(structure, starts, residue_of, every, asked, ph, declared)
+    registry = (
+        getattr(structure, "_custom_ccd_registry", None) or get_custom_ccd_entries()
+    )
+    isolated = placing & ~numpy.logical_or.reduceat(bonded, starts[:-1])
+    for r in numpy.flatnonzero(isolated & (numpy.diff(starts) > 1)):
+        if res_name[r].upper() not in registry and _declared_radical(
+            structure[starts[r] : starts[r + 1]]
+        ):
+            placing[r] = False
+
+    states, placed = _resolve_protonation_states(
+        structure,
+        starts,
+        residue_of,
+        bonds,
+        extra,
+        is_h,
+        res_name,
+        placing,
+        asked,
+        keys,
+        ph,
+        declared,
+        not registry,
+    )
 
     for r, key in zip(asked, keys):
         variant[starts[r] : starts[r + 1]] = _variant(
@@ -480,16 +490,19 @@ def _with_atomworks_hydrogens(
     if not placing.any():
         marked = structure.copy()
         marked.set_annotation(PROTONATION_VARIANT, variant)
-        return marked if bonds_given else _unbonded(marked)
+        if not bonds_given:
+            marked.bonds = None
+        return marked
 
+    parent, names, charge, placed_coords, _ = placed
     keep_h = placing[residue_of[parent]]
     parent, names = parent[keep_h], names[keep_h]
-    names = _names_by_parent(template, parent, names, residue_of)
-    coords = placed[3][keep_h]
+    names = _names_by_parent(structure, parent, names, residue_of)
+    coords = placed_coords[keep_h]
 
-    categories = template.get_annotation_categories()
+    categories = structure.get_annotation_categories()
     charges = (
-        template.charge.copy()
+        structure.charge.copy()
         if "charge" in categories
         else numpy.zeros(n_atoms, dtype=numpy.int8)
     )
@@ -497,14 +510,12 @@ def _with_atomworks_hydrogens(
     charges[charge[0][updated]] = charge[1][updated]
 
     registry = getattr(structure, "_custom_ccd_registry", None)
-    # the placed residues' own unresolved hydrogens are replaced
     kept = ~(is_h & placing[residue_of])
     base = structure.copy()
     base.set_annotation("charge", charges.astype(numpy.int8))
     base.set_annotation(PROTONATION_VARIANT, variant)
     if "charge" not in categories and _FORMAL_CHARGE_SPECIFIED not in categories:
         base.set_annotation(_FORMAL_CHARGE_SPECIFIED, placing[residue_of])
-    # a bond table cannot be indexed with repeated atoms
     base.bonds = None
     hydrogens = base[parent]
     hydrogens.coord = coords
@@ -523,26 +534,35 @@ def _with_atomworks_hydrogens(
     is_new = numpy.r_[numpy.zeros(n_atoms), numpy.ones(len(parent))]
     keep = numpy.r_[kept, numpy.ones(len(parent), dtype=bool)]
     order = numpy.lexsort((numpy.arange(total), is_new, residue_key))
-    order = order[keep[order]]
-    merged = merged[order]
+    merged = merged[order[keep[order]]]
     if registry is not None:
         merged._custom_ccd_registry = registry
-    return merged if bonds_given else _unbonded(merged)
+    if not bonds_given:
+        merged.bonds = None
+    return merged
 
 
 def _disulfides(template) -> numpy.ndarray:
-    """The SG pairs the pose builder makes: closest unpaired SG within 2.5 A."""
     sg = numpy.flatnonzero(
-        numpy.isin(template.res_name, ("CYS", "DCY"))
+        ((template.res_name == "CYS") | (template.res_name == "DCY"))
         & (template.atom_name == "SG")
         & numpy.isfinite(template.coord).all(axis=-1)
     )
+    if len(sg) < 2:
+        return numpy.zeros((0, 2), dtype=numpy.int64)
+    is_sg = numpy.zeros(len(template), dtype=bool)
+    is_sg[sg] = True
     bonds = template.bonds.as_array()[:, :2]
-    bonds = bonds[numpy.isin(bonds, sg).any(axis=1)]
-    to_s = numpy.char.upper(template.element[bonds[:, ::-1]].astype(str)) == "S"
-    paired = numpy.isin(sg, bonds[to_s])
+    bonds = bonds[is_sg[bonds[:, 0]] | is_sg[bonds[:, 1]]]
+    paired = numpy.zeros(len(sg), dtype=bool)
+    if len(bonds):
+        elems = template.element
+        to_s = (elems[bonds[:, ::-1]] == "S") | (elems[bonds[:, ::-1]] == "s")
+        paired = numpy.isin(sg, bonds[to_s])
     coord = template.coord[sg]
     close = cKDTree(coord).query_pairs(2.5, output_type="ndarray")
+    if not len(close):
+        return numpy.zeros((0, 2), dtype=numpy.int64)
     d = numpy.linalg.norm(coord[close[:, 0]] - coord[close[:, 1]], axis=-1)
     pairs = []
     for i, j in close[numpy.lexsort((d, close[:, 0]))]:
@@ -552,38 +572,30 @@ def _disulfides(template) -> numpy.ndarray:
     return numpy.array(pairs, dtype=numpy.int64).reshape(-1, 2)
 
 
-def _unbonded(structure):
-    structure.bonds = None
-    return structure
-
-
 def _contexts(template, starts, residue_of, bonds, residues, ph, declared) -> list[str]:
-    """Per residue, a key of what AtomWorks decides its state from: pH, name, resolved
-    atoms' charges and ``declared`` hydrogen counts, and each bond out (with its
-    length to a metal)."""
     mine = numpy.zeros(len(starts) - 1, dtype=bool)
     mine[residues] = True
     name = template.atom_name.tolist()
     element = template.element.tolist()
-    metal = numpy.isin(
-        numpy.char.upper(template.element.astype(str)), sorted(METAL_ELEMENTS)
+    charge = (
+        template.charge.tolist()
+        if "charge" in template.get_annotation_categories()
+        else [0] * len(name)
     )
-    categories = template.get_annotation_categories()
-    charge = template.charge.tolist() if "charge" in categories else [0] * len(name)
     tokens = {}
     resolved = numpy.isfinite(template.coord).all(-1)
     for i in numpy.flatnonzero(mine[residue_of] & resolved).tolist():
-        tokens.setdefault(residue_of[i], list()).append(
+        tokens.setdefault(residue_of[i], []).append(
             f"{name[i]}{charge[i]}h{declared[i]}"
         )
     across = bonds[residue_of[bonds[:, 0]] != residue_of[bonds[:, 1]]]
     for i, j, k in numpy.r_[across, across[:, [1, 0, 2]]].tolist():
         if mine[residue_of[i]]:
             token = f"{name[i]}>{element[j]}{charge[j]}:{k}"
-            if metal[j]:
+            if element[j].upper() in _METAL_ELEMENTS_UPPER:
                 length = numpy.linalg.norm(template.coord[i] - template.coord[j])
                 token += f"@{float(length)!r}"
-            tokens.setdefault(residue_of[i], list()).append(token)
+            tokens.setdefault(residue_of[i], []).append(token)
     return [
         f"{ph}|{template.res_name[starts[r]]}|{'|'.join(sorted(tokens.get(r, ())))}"
         for r in residues
@@ -593,10 +605,6 @@ def _contexts(template, starts, residue_of, bonds, residues, ph, declared) -> li
 def _variant(
     forms: Forms, state: Mapping[str, tuple[int, int]], terminal: bool = False
 ) -> int:
-    """The res_type_variant ``state`` selects among ``forms``; -1 where it leaves it open.
-
-    A ``terminal`` residue whose amine keeps two hydrogens is a neutral amino terminus.
-    """
     got = tuple(state.get(a, (-1, 0))[0] for a in forms[0])
     variant = -1 if any(n < 0 for n in got) else forms[1].get(got, -1)
     if variant >= 0 and terminal and state.get(forms[3], (0, 0))[0] == 2:
@@ -605,20 +613,32 @@ def _variant(
 
 
 def _bonded_out(template, residue_of, bonds) -> numpy.ndarray:
-    """Atoms with a covalent bond to a heavy atom of another residue, metals aside."""
-    element = numpy.char.upper(template.element.astype(str))
-    other = numpy.isin(element, [*_HYDROGEN, *METAL_ELEMENTS])
-    covalent = bonds[bonds[:, 2] != int(struc.BondType.COORDINATION)]
-    a, b = covalent[:, 0], covalent[:, 1]
-    across = (residue_of[a] != residue_of[b]) & ~other[a] & ~other[b]
     out = numpy.zeros(len(template), dtype=bool)
-    out[numpy.r_[a[across], b[across]]] = True
+    if not len(bonds):
+        return out
+    covalent = bonds[bonds[:, 2] != int(struc.BondType.COORDINATION)]
+    if not len(covalent):
+        return out
+    a, b = covalent[:, 0], covalent[:, 1]
+    across_res = residue_of[a] != residue_of[b]
+    if not across_res.any():
+        return out
+    a, b = a[across_res], b[across_res]
+    elems = template.element
+    ea, eb = elems[a].tolist(), elems[b].tolist()
+    other = _OTHER_ELEMENTS_UPPER
+    keep = numpy.fromiter(
+        (x.upper() not in other and y.upper() not in other for x, y in zip(ea, eb)),
+        dtype=bool,
+        count=len(ea),
+    )
+    if keep.any():
+        out[a[keep]] = True
+        out[b[keep]] = True
     return out
 
 
 def _names_by_parent(template, parent, names, residue_of):
-    """``names`` with the placed hydrogens named after their parents, as generated
-    types name them (AtomWorks names them after its dictionary)."""
     names = names.astype(object)
     heavy = ~numpy.isin(numpy.char.upper(template.element.astype(str)), _HYDROGEN)
     for residue in numpy.unique(residue_of[parent]):
@@ -644,19 +664,19 @@ def _polymer_gap_links(
     template: struc.AtomArray,
     starts: numpy.ndarray,
     backbone: Mapping[str, tuple[str | None, str | None]],
+    residue_of: numpy.ndarray | None = None,
 ):
-    """``[n, 3]`` single bonds joining consecutive polymer residues of a chain across its
-    gaps by ``backbone`` (upper, lower) atoms, else C/N or O3'/P; free atoms only."""
     n_res = len(starts) - 1
     if n_res < 2:
         return numpy.zeros((0, 3), dtype=numpy.int64)
-    residue_of = struc.get_all_residue_positions(template)
+    if residue_of is None:
+        residue_of = _residue_of_from_starts(starts)
     names = template.atom_name
     res_name = template.res_name[starts[:-1]]
     same_chain = numpy.ones(n_res - 1, dtype=bool)
-    # entity too: 3T14's FAD 500 follows MET 418 in chain A
+    categories = template.get_annotation_categories()
     for key in ("chain_id", "entity_id", "sym_id"):
-        if key in template.get_annotation_categories():
+        if key in categories:
             values = template.get_annotation(key)[starts[:-1]]
             same_chain &= values[1:] == values[:-1]
     bonds = template.bonds.as_array()[:, :2].astype(numpy.int64)
@@ -672,22 +692,30 @@ def _polymer_gap_links(
         upper[has], lower[has] = up, down
     for name in set(res_name.tolist()) & set(backbone):
         up, down = backbone[name]
-        upper[res_name == name], lower[res_name == name] = up or "", down or ""
+        mask = res_name == name
+        upper[mask], lower[mask] = up or "", down or ""
 
     def atom_by_residue(wanted):
         out = numpy.full(n_res, -1, dtype=numpy.int64)
-        found = numpy.flatnonzero(names == wanted.astype(str)[residue_of])
+        uniq = {w for w in wanted.tolist() if w}
+        if not uniq:
+            return out
+        if len(uniq) == 1:
+            target = next(iter(uniq))
+            found = numpy.flatnonzero(
+                (names == target) & (wanted == target)[residue_of]
+            )
+        else:
+            found = numpy.flatnonzero(names == wanted.astype(str)[residue_of])
         out[residue_of[found[::-1]]] = found[::-1]
         return out
 
     u, d = atom_by_residue(upper)[:-1], atom_by_residue(lower)[1:]
-    gap = same_chain & (u >= 0) & (d >= 0)
-    gap &= ~linked[u] & ~linked[d]
-    if EXPLICIT_TERMINI in template.get_annotation_categories():
+    gap = same_chain & (u >= 0) & (d >= 0) & ~linked[u] & ~linked[d]
+    if EXPLICIT_TERMINI in categories:
         stated = template.get_annotation(EXPLICIT_TERMINI)[starts[:-1]]
         gap &= ((stated[:-1] & 2) == 0) & ((stated[1:] & 1) == 0)
-    if "is_polymer" in template.get_annotation_categories():
-        # 8GPB AMP A930/A940: free nucleotides of one chain are no neighbours
+    if "is_polymer" in categories:
         polymer = template.is_polymer[starts[:-1]].astype(bool)
         gap &= polymer[:-1] & polymer[1:]
     return numpy.column_stack(
@@ -698,8 +726,6 @@ def _polymer_gap_links(
 def _with_chelates_covalent(
     sub: struc.AtomArray,
 ) -> tuple[struc.AtomArray, numpy.ndarray]:
-    """``sub`` with each split chelated metal bonded covalently to its component, as
-    the dictionary draws it (155C heme: bare pyrrole N), and ``[n, 2]`` those bonds."""
     from tmol_core.io.atom_array import METAL_ORIGIN
 
     none = numpy.zeros((0, 2), dtype=numpy.int64)
@@ -708,16 +734,16 @@ def _with_chelates_covalent(
     origin = sub.get_annotation(METAL_ORIGIN).astype(str)
     if not numpy.char.str_len(origin).any():
         return sub, none
-    ins = sub.ins_code.astype(str)
     residue = numpy.char.add(
-        numpy.char.add(numpy.char.add(sub.res_id.astype(str), "\t"), ins),
+        numpy.char.add(
+            numpy.char.add(sub.res_id.astype(str), "\t"), sub.ins_code.astype(str)
+        ),
         numpy.char.add("\t", sub.res_name.astype(str)),
     )
     home = numpy.array(["\t".join(o.split("\t")[:3]) for o in origin])
     bonds = sub.bonds.as_array()
     a, b = bonds[:, 0].astype(int), bonds[:, 1].astype(int)
-    same_chain = sub.chain_id[a] == sub.chain_id[b]
-    chelate = same_chain & (
+    chelate = (sub.chain_id[a] == sub.chain_id[b]) & (
         ((numpy.char.str_len(origin[a]) > 0) & (home[a] == residue[b]))
         | ((numpy.char.str_len(origin[b]) > 0) & (home[b] == residue[a]))
     )
@@ -742,8 +768,6 @@ _BOND_ORDER = {
 def _charges_without_chelates(
     state: struc.AtomArray, hydrogens: numpy.ndarray, chelates: numpy.ndarray
 ):
-    """Formal charges of ``state`` once its chelate bonds are coordination again:
-    a donor short of its default valence is an anion by that much."""
     charge = state.charge.copy()
     if not len(chelates):
         return charge
@@ -767,22 +791,15 @@ def _charges_without_chelates(
             continue
         if valence <= 0 or element in ("C", "H"):
             continue
-        short = valence - hydrogens[donor]
-        short -= sum(_BOND_ORDER[int(t)] for t in rows[:, 2])
+        short = (
+            valence - hydrogens[donor] - sum(_BOND_ORDER[int(t)] for t in rows[:, 2])
+        )
         if short > 0 and charge[donor] == 0:
             charge[donor] = -short
     return charge
 
 
 def _phosphorane_hydrogen_positions(state: struc.AtomArray):
-    """Place one assigned P-H from four observed single bonds, without changing chemistry.
-
-    AtomWorks 3.1.2 assigns this state but cannot place its fifth neighbor. An
-    ideal trigonal-bipyramidal shell sums to zero, so the four observed unit
-    vectors estimate the missing one, including for distorted finite shells that
-    will be minimized. Only undefined directions are rejected.
-    Other hydrogen counts, elements and bond orders stay with AtomWorks.
-    """
     parents, coords = [], []
     for parent in numpy.flatnonzero(
         (state.element == "P") & (state.nhyd == 1) & ~state.skip_hydrogen_placement
@@ -798,16 +815,14 @@ def _phosphorane_hydrogen_positions(state: struc.AtomArray):
             raise ValueError(
                 f"Phosphorus {parent} needs four distinct observed bond directions"
             )
-        observed = vectors / lengths[:, None]
-        direction = -observed.sum(axis=0)
+        direction = -(vectors / lengths[:, None]).sum(axis=0)
         length = numpy.linalg.norm(direction)
         if length < 1e-8:
             raise ValueError(
                 f"Phosphorus {parent} has ambiguous trigonal-bipyramidal H direction"
             )
-        direction /= length
         parents.append(parent)
-        coords.append(state.coord[parent] + 1.42 * direction)
+        coords.append(state.coord[parent] + 1.42 * (direction / length))
     return numpy.asarray(parents, dtype=numpy.int64), numpy.asarray(coords).reshape(
         -1, 3
     )
@@ -820,9 +835,6 @@ def _placed_hydrogens(
     extra_bonds: numpy.ndarray,
     declared: numpy.ndarray | None = None,
 ):
-    """AtomWorks protonation of the ``heavy_mask`` atoms of one model, keeping the
-    ``declared`` counts (-1 where none): hydrogen parents, names, (index, charge) of
-    heavy atoms, coordinates, and tautomer-free atoms."""
     source, sub, chelates, registry = _protonation_input(model, heavy_mask, extra_bonds)
     with custom_ccd_residues(registry):
         atom_array = assign_hydrogens(
@@ -834,7 +846,6 @@ def _placed_hydrogens(
             placement_state = atom_array.copy()
             placement_state.skip_hydrogen_placement[phosphorus] = True
         protonated = place_hydrogens(placement_state)
-    # each placed hydrogen has one bond, to its parent
     bonds = protonated.bonds.as_array()[:, :2]
     is_new = protonated.atom_id[bonds] >= len(atom_array)
     hydrogen = bonds[is_new]
@@ -845,7 +856,6 @@ def _placed_hydrogens(
     coords = protonated.coord[hydrogen]
     parent = numpy.concatenate([parent, phosphorus])
     if len(phosphorus):
-        # The outer preparation pipeline assigns the final parent-based names.
         p_names = _hydrogen_names_by_parent(
             [(str(atom_array.atom_name[p]), "P", 1) for p in phosphorus],
             set(atom_array.atom_name.tolist()),
@@ -865,7 +875,6 @@ def _placed_hydrogens(
 
 
 def _protonation_input(model, heavy_mask, extra_bonds):
-    """Select heavy atoms and supply the bonds/CCD context used by AtomWorks."""
     from tmol_core.io.atom_array import (
         with_metal_coordination_typed as _with_metal_coordination_typed,
     )

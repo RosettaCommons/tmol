@@ -9,8 +9,9 @@ def map_atoms_to_canonical(co, atom_res_inds, res_names, atom_names, elements):
     Returns (valid_atom_mask, valid_atom_inds, valid_res_inds).
     """
     n_atoms = len(res_names)
-    atom_inds = [-1] * n_atoms
     valid = [False] * n_atoms
+    valid_inds: list[int] = []
+    valid_append = valid_inds.append
     unmapped = set()
     res_list = res_names.tolist() if isinstance(res_names, numpy.ndarray) else res_names
     at_list = (
@@ -27,34 +28,35 @@ def map_atoms_to_canonical(co, atom_res_inds, res_names, atom_names, elements):
     last_resname = None
     mapping = empty
     last_res_idx = None
-    cur_seen: set[int] | None = None
-    seen_by_res: dict[int, set[int]] = {}
+    cur_seen_mask = 0
+    seen_by_res: dict[int, int] = {}
 
-    for i in range(n_atoms):
-        resname = res_list[i]
+    for i, (resname, atname, res_idx) in enumerate(
+        zip(res_list, at_list, res_ind_list)
+    ):
         if resname != last_resname:
             last_resname = resname
             mapping = mapping_by_res.get(resname, empty)
-        atname = at_list[i]
         idx = mapping.get(atname, -1)
         if idx >= 0:
-            atom_inds[i] = idx
-            valid[i] = True
-            res_idx = int(res_ind_list[i])
+            if type(idx) is not int:
+                idx = int(idx)
             if res_idx != last_res_idx:
+                if last_res_idx is not None:
+                    seen_by_res[last_res_idx] = cur_seen_mask
                 last_res_idx = res_idx
-                cur_seen = seen_by_res.get(res_idx)
-                if cur_seen is None:
-                    cur_seen = set()
-                    seen_by_res[res_idx] = cur_seen
-            if idx in cur_seen:
+                cur_seen_mask = seen_by_res.get(res_idx, 0)
+            bit = 1 << idx
+            if cur_seen_mask & bit:
                 raise ValueError(
                     f"Multiple input atoms map to canonical atom {idx} of "
                     f"{resname} at residue index {res_idx} ({atname}). "
                     "Resolve alternate locations and preserve residue identifiers "
                     "and insertion codes before constructing a pose."
                 )
-            cur_seen.add(idx)
+            cur_seen_mask |= bit
+            valid[i] = True
+            valid_append(idx)
         else:
             if elem_list is None:
                 elem_list = (
@@ -63,7 +65,7 @@ def map_atoms_to_canonical(co, atom_res_inds, res_names, atom_names, elements):
                     else elements
                 )
             if str(elem_list[i]).strip().upper() not in ("H", "D"):
-                unmapped.add((int(res_ind_list[i]), str(resname), str(atname)))
+                unmapped.add((int(res_idx), str(resname), str(atname)))
 
     if unmapped:
         details = ", ".join(
@@ -77,10 +79,9 @@ def map_atoms_to_canonical(co, atom_res_inds, res_names, atom_names, elements):
         )
 
     valid_atom_mask = numpy.array(valid, dtype=bool)
-    atom_inds_arr = numpy.array(atom_inds, dtype=numpy.int64)
     return (
         valid_atom_mask,
-        atom_inds_arr[valid_atom_mask],
+        numpy.array(valid_inds, dtype=numpy.int64),
         atom_res_inds[valid_atom_mask],
     )
 
@@ -98,9 +99,16 @@ def map_neutral_terminal_hydrogens(
     from tmol_core.chemical import NEUTRAL_TERMINUS_VAR_BASE
 
     neutral = variants >= NEUTRAL_TERMINUS_VAR_BASE
+    if not numpy.any(neutral):
+        return valid_atom_inds
     for atom in numpy.flatnonzero(neutral & (atom_names == "H")):
         mapping = co.restypes_atom_index_mapping[res_names[atom]]
         residue = atom_res_inds == atom_res_inds[atom]
-        if "H1" in mapping and not numpy.any(residue & (atom_names == "H1")):
-            valid_atom_inds[valid_atom_mask.nonzero()[0] == atom] = mapping["H1"]
+        if (
+            "H1" in mapping
+            and valid_atom_mask[atom]
+            and not numpy.any(residue & (atom_names == "H1"))
+        ):
+            pos = int(numpy.count_nonzero(valid_atom_mask[:atom]))
+            valid_atom_inds[pos] = mapping["H1"]
     return valid_atom_inds

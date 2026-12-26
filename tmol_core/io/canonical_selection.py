@@ -159,18 +159,14 @@ def canonical_chain_endings(
     first = (real & ~previous) | (previous & ~prev_poly)
     last = (real & ~next_) | (next_ & ~next_poly)
     if width > 1:
-        first[:, 1:] |= (
+        break_edge = (
             ~up_port[:, :-1]
             | ~down_port[:, 1:]
             | explicit_ports[:, :-1, 1]
             | explicit_ports[:, 1:, 0]
         )
-        last[:, :-1] |= (
-            ~up_port[:, :-1]
-            | ~down_port[:, 1:]
-            | explicit_ports[:, :-1, 1]
-            | explicit_ports[:, 1:, 0]
-        )
+        first[:, 1:] |= break_edge
+        last[:, :-1] |= break_edge
 
     down = ((first & ~disconnected[..., 0]) | (poly & ~down_port)) & ~explicit_ports[
         ..., 0
@@ -671,6 +667,14 @@ def resolve_canonical_variants_host(
     )
 
 
+def _rows(arr, width: int) -> np.ndarray:
+    return (
+        np.empty((0, width), dtype=np.int32)
+        if arr is None
+        else np.asarray(arr, dtype=np.int32).reshape(-1, width)
+    )
+
+
 def select_and_wire_canonical_host(
     co,
     block_types,
@@ -698,35 +702,19 @@ def select_and_wire_canonical_host(
         prepare_metal_connections,
     )
 
-    types = np.asarray(types, dtype=np.int32)
-    chains = np.asarray(chains, dtype=np.int32)
-    variants = np.asarray(variants, dtype=np.int32)
+    types, chains, variants = (
+        np.asarray(types, dtype=np.int32),
+        np.asarray(chains, dtype=np.int32),
+        np.asarray(variants, dtype=np.int32),
+    )
     present = np.asarray(present, dtype=bool)
     gaps = (
         np.zeros((*types.shape, 2), dtype=bool)
         if gaps is None
         else np.asarray(gaps, dtype=bool)
     )
-    disulfides = (
-        np.empty((0, 3), dtype=np.int32)
-        if disulfides is None
-        else np.asarray(disulfides, dtype=np.int32).reshape(-1, 3)
-    )
-    cycles = (
-        np.empty((0, 3), dtype=np.int32)
-        if cycles is None
-        else np.asarray(cycles, dtype=np.int32).reshape(-1, 3)
-    )
-    covalent_bonds = (
-        np.empty((0, 5), dtype=np.int32)
-        if covalent_bonds is None
-        else np.asarray(covalent_bonds, dtype=np.int32).reshape(-1, 5)
-    )
-    metal_rows = (
-        np.empty((0, 5), dtype=np.int32)
-        if metal_rows is None
-        else np.asarray(metal_rows, dtype=np.int32).reshape(-1, 5)
-    )
+    disulfides, cycles = _rows(disulfides, 3), _rows(cycles, 3)
+    covalent_bonds, metal_rows = _rows(covalent_bonds, 5), _rows(metal_rows, 5)
 
     real = types >= 0
     explicit_ports = np.zeros((*types.shape, 2), bool)
@@ -757,7 +745,6 @@ def select_and_wire_canonical_host(
     cand_ok = prepared.var_combo_is_real_candidate
     bt_abs = prepared.bt_canonical_atom_is_absent
     bt_patch = prepared.bt_non_term_patch_added_canonical_atom_is_present
-    bt_nondef = prepared.bt_is_non_default_terminus
 
     termini = canonical_atom_termini(
         present,
@@ -783,7 +770,7 @@ def select_and_wire_canonical_host(
         cand_ok,
         bt_abs,
         bt_patch,
-        bt_nondef,
+        prepared.bt_is_non_default_terminus,
     )
     warn_th, fail_th = candidate_score_thresholds(co.max_n_canonical_atoms)
     bad_mask = real & ((selected < 0) | (scores >= warn_th))
@@ -842,9 +829,7 @@ def select_and_wire_canonical_host(
         for message in (*covalent.warnings, *metal.warnings):
             logger.warning(message)
     selected = metal.block_types.astype(np.int32)
-    edges = np.asarray(covalent.connections + metal.connections, np.int32).reshape(
-        -1, 5
-    )
+    edges = _rows(covalent.connections + metal.connections, 5)
     up = np.array([bt.up_connection_ind for bt in block_types], np.int32)
     down = np.array([bt.down_connection_ind for bt in block_types], np.int32)
     dslf = np.array(

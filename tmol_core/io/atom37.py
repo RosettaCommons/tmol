@@ -53,39 +53,34 @@ def atom37_mapping(
 
     token_id = numpy.asarray(biotite_structure.token_id)
     slot = numpy.asarray(biotite_structure.atom37_slot)
-    if not numpy.issubdtype(token_id.dtype, numpy.integer):
-        raise Atom37MappingError(
-            "Biotite token_id annotation must have an integer dtype"
-        )
-    if not numpy.issubdtype(slot.dtype, numpy.integer):
-        raise Atom37MappingError(
-            "Biotite atom37_slot annotation must have an integer dtype"
-        )
+    for name, arr in (("token_id", token_id), ("atom37_slot", slot)):
+        if not numpy.issubdtype(arr.dtype, numpy.integer):
+            raise Atom37MappingError(
+                f"Biotite {name} annotation must have an integer dtype"
+            )
 
     token_id = token_id.astype(numpy.int64, copy=False)[valid_atom_mask]
     slot = slot.astype(numpy.int64, copy=False)[valid_atom_mask]
     mapped = (token_id >= 0) & (slot >= 0)
-    if numpy.any(slot[mapped] >= 37):
-        maximum = int(slot[mapped].max())
-        raise Atom37MappingError(
-            f"atom37_slot values must be less than 37; got {maximum}"
-        )
     if not numpy.any(mapped):
         raise Atom37MappingError("No supported Biotite atoms map to atom37_coords")
-    if max_n_tokens is not None and numpy.any(token_id[mapped] >= max_n_tokens):
-        maximum = int(token_id[mapped].max())
+    m_tok, m_slot = token_id[mapped], slot[mapped]
+    if numpy.any(m_slot >= 37):
         raise Atom37MappingError(
-            f"token_id {maximum} exceeds atom37_coords token count {max_n_tokens}"
+            f"atom37_slot values must be less than 37; got {int(m_slot.max())}"
         )
-
-    source_pairs = numpy.column_stack((token_id[mapped], slot[mapped]))
+    if max_n_tokens is not None and numpy.any(m_tok >= max_n_tokens):
+        raise Atom37MappingError(
+            f"token_id {int(m_tok.max())} exceeds atom37_coords token count {max_n_tokens}"
+        )
+    source_pairs = numpy.column_stack((m_tok, m_slot))
     if numpy.unique(source_pairs, axis=0).shape[0] != source_pairs.shape[0]:
         raise Atom37MappingError(
             "Each mapped Biotite atom must use a unique (token_id, atom37_slot) pair"
         )
     return (
-        token_id[mapped],
-        slot[mapped],
+        m_tok,
+        m_slot,
         numpy.asarray(valid_res_inds)[mapped],
         numpy.asarray(valid_atom_inds)[mapped],
     )

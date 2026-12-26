@@ -256,6 +256,20 @@ def _methyl_type_tables(pbt):
     return result
 
 
+def _methyl_swap_mask(defining: torch.Tensor, desired: torch.Tensor) -> torch.Tensor:
+    vol_src = defining.detach()
+    if vol_src.device.type == "mps":
+        vol_src, desired = vol_src.cpu().to(torch.float64), desired.cpu()
+    else:
+        vol_src = vol_src.to(torch.float64)
+    volume = _normalized_methyl_volume(vol_src)
+    if bool((volume.abs() <= _ORIENTATION_ROUNDOFF_BOUND).any()):
+        raise ValueError(
+            "Cannot canonically name a planar or numerically unresolved methyl-branch center"
+        )
+    return (volume * desired < 0).to(defining.device)
+
+
 def _normalize_methyl_block_coords(pbt, block_types, coords, missing, allowed=None):
     definitions, desired, swaps = _methyl_type_tables(pbt)
     types = block_types.clamp_min(0)
@@ -267,13 +281,9 @@ def _normalize_methyl_block_coords(pbt, block_types, coords, missing, allowed=No
     pi, bi = torch.nonzero(eligible, as_tuple=True)
     if not len(pi):
         return coords, None
-    defining = coords[pi[:, None], bi[:, None], rows[pi, bi]]
-    volume = _normalized_methyl_volume(defining.detach().to(torch.float64))
-    if bool((volume.abs() <= _ORIENTATION_ROUNDOFF_BOUND).any()):
-        raise ValueError(
-            "Cannot canonically name a planar or numerically unresolved methyl-branch center"
-        )
-    swap = volume * desired[types[pi, bi]] < 0
+    swap = _methyl_swap_mask(
+        coords[pi[:, None], bi[:, None], rows[pi, bi]], desired[types[pi, bi]]
+    )
     pi, bi = pi[swap], bi[swap]
     if not len(pi):
         return coords, None
@@ -314,7 +324,10 @@ def _annotate_packed_block_types_w_canonical_res_order(
         return
     _annotate_packed_block_types_w_conjugations(pbt)
     host = _canonical.prepare_canonical_selection(
-        canonical_ordering, pbt.active_block_types, pbt.max_n_atoms
+        canonical_ordering,
+        pbt.active_block_types,
+        pbt.max_n_atoms,
+        conjugations=pbt._conjugation_metadata,
     )
     pbt._canonical_selection_host = host
     pbt.canonical_ordering_annotation = CanonicalOrderingAnnotation(
@@ -340,15 +353,6 @@ def _annotate_packed_block_types_w_conjugations(pbt: PackedBlockTypes):
         setattr(pbt, name, value)
 
 
-def _apply_connection_plan(pbt, block_type_ind64, plan):
-    block_type_ind64.copy_(
-        torch.tensor(plan.block_type_rows, dtype=torch.int64, device=pbt.device)
-    )
-    for message in plan.warnings:
-        logger.warning(message)
-    return plan.connections
-
-
 @_validate_args
 def _apply_conjugated_variants(
     canonical_ordering, pbt, block_type_ind64, covalent_bonds64
@@ -356,17 +360,19 @@ def _apply_conjugated_variants(
     if covalent_bonds64 is None or covalent_bonds64.shape[0] == 0:
         return []
     _annotate_packed_block_types_w_conjugations(pbt)
-    return _apply_connection_plan(
-        pbt,
-        block_type_ind64,
-        _connections.prepare_covalent_connections(
-            canonical_ordering,
-            pbt.active_block_types,
-            pbt._conjugation_metadata,
-            block_type_ind64.cpu().tolist(),
-            covalent_bonds64.cpu().tolist(),
-        ),
+    plan = _connections.prepare_covalent_connections(
+        canonical_ordering,
+        pbt.active_block_types,
+        pbt._conjugation_metadata,
+        block_type_ind64.cpu().tolist(),
+        covalent_bonds64.cpu().tolist(),
     )
+    block_type_ind64.copy_(
+        torch.tensor(plan.block_type_rows, dtype=torch.int64, device=pbt.device)
+    )
+    for message in plan.warnings:
+        logger.warning(message)
+    return plan.connections
 
 
 @_validate_args
@@ -486,22 +492,27 @@ def _take_block_type_atoms_from_canonical(
     )
 
     _validate_ligand_hydrogens(ligand_hydrogens)
-    regenerate = torch.tensor(
-        [bool(bt.hydrogens_regenerated) for bt in pbt.active_block_types],
-        dtype=torch.bool,
-        device=device,
-    )
-    indices = block_types64.clamp_min(0)
-    rebuild = (
-        regenerate[indices].unsqueeze(-1)
-        & pbt.atom_is_hydrogen[indices].bool()
-        & real_atoms
-    )
-    if ligand_hydrogens == "input":
-        rebuild &= ~_hydrogens_on_their_parents(
-            pbt, indices, block_coords.detach(), missing_atoms
+    regen_info = getattr(pbt, "_hydrogens_regenerated_info", None)
+    if regen_info is None:
+        flags = [bool(bt.hydrogens_regenerated) for bt in pbt.active_block_types]
+        regen_info = (
+            any(flags),
+            torch.tensor(flags, dtype=torch.bool, device=device),
         )
-    missing_atoms |= rebuild
+        pbt._hydrogens_regenerated_info = regen_info
+    any_regen, regenerate = regen_info
+    if any_regen:
+        indices = block_types64.clamp_min(0)
+        rebuild = (
+            regenerate[indices].unsqueeze(-1)
+            & pbt.atom_is_hydrogen[indices].bool()
+            & real_atoms
+        )
+        if ligand_hydrogens == "input":
+            rebuild &= ~_hydrogens_on_their_parents(
+                pbt, indices, block_coords.detach(), missing_atoms
+            )
+        missing_atoms |= rebuild
 
     canonical_atom_occupancy = canonical_atom_b_factor = None
     if atom_occupancy is not None or atom_b_factor is not None:

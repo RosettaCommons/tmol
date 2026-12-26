@@ -18,20 +18,11 @@ from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import connected_components
 from scipy.spatial import cKDTree
 
-# heavy atoms of two residues this close are bonded, coordinated or overlapping
 LINK_DISTANCE = 2.2
-# shorter than any bond between two residues: the atoms are alternates of one site
 OVERLAP_DISTANCE = 1.2
 
 
 def _select_altlocs(atom_array):
-    """Keep one alternate per linked group of residues (AtomWorks' rule, first letter).
-
-    Residues with alternates are linked when they share a chain or when an
-    alternate heavy atom lies within ``LINK_DISTANCE`` of another residue; each
-    group keeps its first letter. A residue without it keeps its first alternate
-    that overlaps no kept atom; if all overlap, it is absent.
-    """
     arr = atom_array
     altloc_ids = arr.altloc_id
     is_alt = ~np.isin(altloc_ids, ALTLOC_DEFAULT_IDS)
@@ -44,7 +35,6 @@ def _select_altlocs(atom_array):
     _, chain = np.unique(arr.chain_id, return_inverse=True)
     is_heavy = ~np.isin(arr.element, HYDROGEN_LIKE_SYMBOLS)
     heavy = np.flatnonzero(is_heavy & np.isfinite(arr.coord).all(-1))
-    # hydrogens follow the heavy atoms of their residue
     defining = is_alt & (is_heavy | ~np.isin(res, res[is_alt & is_heavy]))
     alt_heavy = heavy[is_alt[heavy]]
     near = cKDTree(arr.coord[heavy]).query_ball_point(
@@ -82,7 +72,7 @@ def _select_altlocs(atom_array):
         clash = [set() for _ in options]
         for o, i, n in zip(option[probe], lacking[probe], near, strict=True):
             clash[o] |= {owner[j] for j in n if res[atoms[j]] != res[i]}
-        chosen = {-1}  # kept atoms, then the alternates chosen here in residue order
+        chosen = {-1}
         for o, (r, letter) in enumerate(options.tolist()):
             if pick[r] == "" and not clash[o] & chosen:
                 pick[r] = letter
@@ -91,11 +81,6 @@ def _select_altlocs(atom_array):
 
 
 def _one_alternate(atoms):
-    """``atoms``, read with every alternate, keeping one per linked group.
-
-    Atoms without a letter at a microheterogeneity site take the kept residue's
-    name, or are dropped where its CCD entry lacks them (1EJG A:22 PRO/SER).
-    """
     atoms = _select_altlocs(atoms)
     lettered = ~np.isin(atoms.altloc_id, ALTLOC_DEFAULT_IDS)
     _, residue = np.unique(
@@ -118,7 +103,6 @@ def _one_alternate(atoms):
 
 
 def _pdb_lines_with_one_alternate(lines, model):
-    """The PDB lines less the alternates ``_one_alternate`` drops and their LINKs."""
     atom = np.array([line.startswith(("ATOM  ", "HETATM")) for line in lines])
     if not any(lines[i][16:17].strip() for i in np.flatnonzero(atom)):
         return lines
@@ -139,7 +123,6 @@ def _pdb_lines_with_one_alternate(lines, model):
     for i, line in enumerate(lines):
         if line.startswith("LINK  "):
             line = line.ljust(80)
-            # each partner's chain, residue number, insertion code and altloc
             partners = [
                 (line[at + 9], line[at + 10 : at + 14].strip())
                 + (line[at + 14].strip(), line[at + 4].strip())
@@ -151,10 +134,6 @@ def _pdb_lines_with_one_alternate(lines, model):
 
 
 def _records_with_one_alternate(atom_records):
-    """``_parse_pdb`` records keeping one alternate per linked group in each model.
-
-    Otherwise a later alternate overwrites an earlier one atom by atom (1EJG A:22).
-    """
     if (atom_records["location"] == "").all():
         return atom_records
     atoms = struc.AtomArray(len(atom_records))
@@ -178,18 +157,10 @@ def _records_with_one_alternate(atom_records):
     return kept.reset_index(drop=True)
 
 
-# closer than the shortest metal-metal contact of any site (Cu-Cu in CuA, 2.4 A)
 ION_SITE = 2.0
 
 
 def _one_residue_per_site(array):
-    """The array keeping one of the non-polymer residues occupying each site.
-
-    Two residues occupy one site when half the heavy atoms of either lie within
-    ``OVERLAP_DISTANCE`` of the other's, or both are ions closer than ``ION_SITE``:
-    alternates without letters (8A7K Mn/Mg, 1P4K two GOL) or in other chains
-    (3F7L Cu, 8CH1 LAO/VDF). Waters are left alone.
-    """
     residue = struc.get_all_residue_positions(array)
     elements = np.char.upper(array.element.astype(str))
     heavy = ~np.isin(elements, HYDROGEN_LIKE_SYMBOLS) & np.isfinite(array.coord).all(-1)

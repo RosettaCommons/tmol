@@ -60,74 +60,55 @@ def prepare_covalent_connections(  # noqa: C901
         else covalent_bonds
     )
 
-    def atom_name(bt_ind, canonical_atom):
-        equiv = active_block_types[bt_ind].io_equiv_class
-        return names_for_class[equiv][canonical_atom]
+    # Per-block-type fast lookup: (ordered_names, up_down_mask_by_atom, conns_by_atom)
+    bt_cache: dict[int, tuple] = {}
 
-    def is_polymer_pair(pose_ind, res1, atom1, res2, atom2):
-        endpoints = []
-        for res, atom in ((res1, atom1), (res2, atom2)):
-            bt = active_block_types[block_types[pose_ind][res]]
-            name = atom_name(block_types[pose_ind][res], atom)
-            endpoints.append(
-                {
-                    connection.name
-                    for connection in bt.connections
-                    if connection.atom == name
-                }
-            )
-        return any(
-            is_polymer_link(first, second)
-            for first in endpoints[0]
-            for second in endpoints[1]
-        )
+    def bt_info(bt_ind):
+        info = bt_cache.get(bt_ind)
+        if info is not None:
+            return info
+        bt = active_block_types[bt_ind]
+        names = names_for_class[bt.io_equiv_class]
+        ud_mask: dict[str, int] = {}
+        by_atom: dict[str, list[tuple[int, str]]] = {}
+        for i, conn in enumerate(bt.connections):
+            by_atom.setdefault(conn.atom, []).append((i, conn.name))
+            if conn.name == "up":
+                ud_mask[conn.atom] = ud_mask.get(conn.atom, 0) | 1
+            elif conn.name == "down":
+                ud_mask[conn.atom] = ud_mask.get(conn.atom, 0) | 2
+        info = (bt, names, ud_mask, by_atom)
+        bt_cache[bt_ind] = info
+        return info
 
-    # the sites each residue is attached at, from the bonds themselves
-    sites, contexts = {}, {}
+    sites: dict[tuple[int, int], set[str]] = {}
+    contexts: dict[tuple[int, int], list[tuple[str, str, str]]] = {}
     for pose_ind, res1, atom1, res2, atom2 in bonds:
-        if (
-            block_types[pose_ind][res1] < 0
-            or block_types[pose_ind][res2] < 0
-            or is_polymer_pair(pose_ind, res1, atom1, res2, atom2)
-        ):
+        row = block_types[pose_ind]
+        bt1_ind, bt2_ind = row[res1], row[res2]
+        if bt1_ind < 0 or bt2_ind < 0:
             continue
-        for res, atom, partner, partner_atom in (
-            (res1, atom1, res2, atom2),
-            (res2, atom2, res1, atom1),
-        ):
-            bt_ind = block_types[pose_ind][res]
-            partner_ind = block_types[pose_ind][partner]
-            if bt_ind < 0 or partner_ind < 0:
-                continue
-            sites.setdefault((pose_ind, res), set()).add(atom_name(bt_ind, atom))
-            contexts.setdefault((pose_ind, res), []).append(
-                (
-                    atom_name(bt_ind, atom),
-                    active_block_types[partner_ind].io_equiv_class,
-                    atom_name(partner_ind, partner_atom),
-                )
-            )
+        bt1, names1, ud1, _ = bt_info(bt1_ind)
+        bt2, names2, ud2, _ = bt_info(bt2_ind)
+        n1, n2 = names1[atom1], names2[atom2]
+        m1, m2 = ud1.get(n1, 0), ud2.get(n2, 0)
+        if (m1 & 1 and m2 & 2) or (m1 & 2 and m2 & 1):
+            continue
+        sites.setdefault((pose_ind, res1), set()).add(n1)
+        contexts.setdefault((pose_ind, res1), []).append((n1, bt2.io_equiv_class, n2))
+        sites.setdefault((pose_ind, res2), set()).add(n2)
+        contexts.setdefault((pose_ind, res2), []).append((n2, bt1.io_equiv_class, n1))
 
     for (pose_ind, res), atoms in sites.items():
-        bt_ind = block_types[pose_ind][res]
-        bt = active_block_types[bt_ind]
-        # Explicitly constructed types, including ligand fragments, may
-        # already declare the requested site. Keep the caller's bond between
-        # these block instances; equal component names do not make it a cut
-        # bond handled elsewhere. Fragment expansion removes exact cut bonds.
-        atoms = atoms - {
-            connection.atom
-            for connection in bt.connections
-            if connection.name not in ("up", "down")
-        }
+        bt = active_block_types[block_types[pose_ind][res]]
+        atoms = atoms - {c.atom for c in bt.connections if c.name not in ("up", "down")}
         if not atoms:
             continue
-        base = bt.name
-        key = (base, tuple(sorted((False, atom) for atom in atoms)))
+        key = (bt.name, tuple(sorted((False, atom) for atom in atoms)))
         conjugated = conjugations.conjugated_bt_for_base_and_atoms.get(key)
         if conjugated is None:
             raise ValueError(
-                f"no residue type for {base} attached at {sorted(atoms)}; the "
+                f"no residue type for {bt.name} attached at {sorted(atoms)}; the "
                 "component was prepared without a connection at every site the "
                 "input bonds it through"
             )
@@ -153,56 +134,44 @@ def prepare_covalent_connections(  # noqa: C901
         return f"residue {res} {bt.name}.{site.atom} ({site.name})"
 
     for pose_ind, res1, atom1, res2, atom2 in bonds:
-        candidates = []
-        for res, atom in ((res1, atom1), (res2, atom2)):
-            bt = active_block_types[block_types[pose_ind][res]]
-            name = names_for_class[bt.io_equiv_class][atom]
-            choices = [
-                i
-                for i, connection in enumerate(bt.connections)
-                if connection.atom == name
-            ]
-            if not choices:
-                raise ValueError(
-                    f"{bt.name} has no connection at {name} for a declared bond"
-                )
-            candidates.append((res, choices))
-        polymer_pair = next(
-            (
-                (first, second)
-                for first in candidates[0][1]
-                for second in candidates[1][1]
-                if {
-                    active_block_types[block_types[pose_ind][res1]]
-                    .connections[first]
-                    .name,
-                    active_block_types[block_types[pose_ind][res2]]
-                    .connections[second]
-                    .name,
-                }
-                == {"up", "down"}
-            ),
-            None,
-        )
-        selected = (
-            polymer_pair
-            if polymer_pair is not None
-            else tuple(
-                next(
-                    (
-                        choice
-                        for choice in choices
-                        if active_block_types[block_types[pose_ind][res]]
-                        .connections[choice]
-                        .name.startswith(CONJUGATION_PREFIX)
-                    ),
-                    choices[0],
-                )
-                for res, choices in candidates
+        row = block_types[pose_ind]
+        bt1, names1, _, by_atom1 = bt_info(row[res1])
+        bt2, names2, _, by_atom2 = bt_info(row[res2])
+        n1, n2 = names1[atom1], names2[atom2]
+        c1, c2 = by_atom1.get(n1), by_atom2.get(n2)
+        if not c1:
+            raise ValueError(
+                f"{bt1.name} has no connection at {n1} for a declared bond"
             )
-        )
-        resolved = [(candidates[side][0], selected[side]) for side in (0, 1)]
-        for endpoint, partner in (resolved, resolved[::-1]):
+        if not c2:
+            raise ValueError(
+                f"{bt2.name} has no connection at {n2} for a declared bond"
+            )
+        selected = None
+        for i1, cn1 in c1:
+            if cn1 == "up":
+                for i2, cn2 in c2:
+                    if cn2 == "down":
+                        selected = (i1, i2)
+                        break
+            elif cn1 == "down":
+                for i2, cn2 in c2:
+                    if cn2 == "up":
+                        selected = (i1, i2)
+                        break
+            if selected is not None:
+                break
+        if selected is None:
+            selected = (
+                next(
+                    (i for i, cn in c1 if cn.startswith(CONJUGATION_PREFIX)), c1[0][0]
+                ),
+                next(
+                    (i for i, cn in c2 if cn.startswith(CONJUGATION_PREFIX)), c2[0][0]
+                ),
+            )
+        resolved = ((res1, selected[0]), (res2, selected[1]))
+        for endpoint, partner in (resolved, (resolved[1], resolved[0])):
             previous = occupied.setdefault((pose_ind, *endpoint), partner)
             if previous != partner:
                 raise ValueError(
@@ -255,8 +224,6 @@ def prepare_metal_connections(
         key = (conjugations.conjugation_base_for_bt[bt_ind], tuple(sorted(attached)))
         coordinating = conjugations.conjugated_bt_for_base_and_atoms.get(key)
         if coordinating is None:
-            # 6YV5 A:45: the given protonation state wins; a neutral TYR's OH has no
-            #    donor form (TYR_DEP has), so its metal bond is dropped
             warnings.append(
                 f"pose {pose}: {active_block_types[bt_ind].name} {res} "
                 f"cannot coordinate a metal at {sorted(atoms)} in its given "
@@ -279,7 +246,6 @@ def prepare_metal_connections(
                 f"{donor_bt.name} {name} left uncoordinated"
             )
             continue
-        # an atom bridging several metals has a connection for each
         donor_conn = next(
             i
             for i, c in enumerate(donor_bt.connections)

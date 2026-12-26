@@ -73,6 +73,23 @@ def _lookup_2d(table, p: int, r: int):
     )
 
 
+def _reassign_chain_ids(chains, chainis, changed_mask):
+    """Assign chain integer IDs for entries whose chain label changed."""
+    untouched = ~changed_mask
+    chain_to_id: Dict[str, int] = {}
+    for ch, cid in zip(chains[untouched], chainis[untouched]):
+        chain_to_id.setdefault(str(ch), int(cid))
+    next_cid = int(chainis[untouched].max()) + 1 if untouched.any() else 0
+    out = chainis.copy()
+    for idx in np.flatnonzero(changed_mask):
+        ch = str(chains[idx])
+        if ch not in chain_to_id:
+            chain_to_id[ch] = next_cid
+            next_cid += 1
+        out[idx] = chain_to_id[ch]
+    return out
+
+
 def _apply_split_block_mapping_to_records(
     res: np.ndarray,
     rec_p: np.ndarray,
@@ -96,21 +113,10 @@ def _apply_split_block_mapping_to_records(
             res["insert"][mask] = e.orig_ins_code
         new_pose_chains = res["chain"][pose_mask]
         changed = new_pose_chains != orig_pose_chains
-        if not changed.any():
-            continue
-        pose_chainis = res["chaini"][pose_mask].copy()
-        untouched = ~changed
-        chain_to_id: Dict[str, int] = {}
-        for ch, cid in zip(new_pose_chains[untouched], pose_chainis[untouched]):
-            chain_to_id.setdefault(str(ch), int(cid))
-        next_cid = int(pose_chainis[untouched].max()) + 1 if untouched.any() else 0
-        for idx in np.flatnonzero(changed):
-            ch = str(new_pose_chains[idx])
-            if ch not in chain_to_id:
-                chain_to_id[ch] = next_cid
-                next_cid += 1
-            pose_chainis[idx] = chain_to_id[ch]
-        res["chaini"][pose_mask] = pose_chainis
+        if changed.any():
+            res["chaini"][pose_mask] = _reassign_chain_ids(
+                new_pose_chains, res["chaini"][pose_mask], changed
+            )
 
 
 def structured_atom_records(
@@ -256,41 +262,28 @@ def _restore_fragment_dict_identities(records, block_inds, pose, pose_index):
     if not by_block:
         return
     active_block_types = pose.packed_block_types.active_block_types
-    changed_indices = []
+    changed = np.zeros(len(records), dtype=bool)
     for i, (rec, block_ind) in enumerate(zip(records, block_inds)):
         entry = by_block.get(block_ind)
         if entry is None:
             continue
-        old_chain = str(rec["chain"])
-        new_chain = str(entry.orig_chain_label)
-        orig_name = str(active_block_types[entry.orig_block_type_ind].name)
+        old_chain, new_chain = str(rec["chain"]), str(entry.orig_chain_label)
         rec.update(
-            resn=orig_name[:3],
+            resn=str(active_block_types[entry.orig_block_type_ind].name)[:3],
             resi=int(entry.orig_residue_label),
             chain=new_chain,
             insert=str(entry.orig_ins_code),
         )
-        if new_chain != old_chain:
-            changed_indices.append(i)
-    if not changed_indices:
+        changed[i] = new_chain != old_chain
+    if not changed.any():
         return
-    changed_set = set(changed_indices)
-    chain_to_id: Dict[str, int] = {}
-    max_untouched = -1
-    for i, r in enumerate(records):
-        if i in changed_set:
-            continue
-        cid = int(r["chaini"])
-        chain_to_id.setdefault(str(r["chain"]), cid)
-        if cid > max_untouched:
-            max_untouched = cid
-    next_cid = max_untouched + 1
-    for i in changed_indices:
-        ch = str(records[i]["chain"])
-        if ch not in chain_to_id:
-            chain_to_id[ch] = next_cid
-            next_cid += 1
-        records[i]["chaini"] = chain_to_id[ch]
+    new_ids = _reassign_chain_ids(
+        np.array([str(r["chain"]) for r in records], dtype=object),
+        np.array([int(r["chaini"]) for r in records], dtype=np.int64),
+        changed,
+    )
+    for i in np.flatnonzero(changed):
+        records[int(i)]["chaini"] = int(new_ids[i])
 
 
 def dict_atom_records(
@@ -324,22 +317,18 @@ def dict_atom_records(
 
     records: List[Dict[str, Any]] = []
     for p in range(bti.shape[0]) if pose_index is None else (int(pose_index),):
-        first = len(records)
-        block_inds: List[int] = []
-        chains: Dict[str, int] = {}
-        atom_i = res_i = 0
+        first, block_inds, chains, atom_i, res_i = len(records), [], {}, 0, 0
         for r in range(bti.shape[1]):
             bt_ind = int(bti[p, r])
             if bt_ind < 0:
                 continue
             bt = pbt.active_block_types[bt_ind]
-            n_at = int(n_atoms_bt[bt_ind])
             c_str = str(_lookup_2d(chain_id, p, r) or "A")
             c_int = chains.setdefault(c_str, len(chains))
             if (
                 res_num is not None
-                and res_num.shape[0] > p
-                and res_num.shape[1] > r
+                and p < res_num.shape[0]
+                and r < res_num.shape[1]
                 and str(res_num[p, r]).strip()
             ):
                 resi = int(res_num[p, r])
@@ -355,7 +344,7 @@ def dict_atom_records(
             ins, start = " " if insertion is None else insertion[p, r], int(
                 offsets[p, r]
             )
-            for a in range(n_at):
+            for a in range(int(n_atoms_bt[bt_ind])):
                 atom = bt.atoms[a]
                 if atom.name in bt.properties.virtual:
                     continue
@@ -363,15 +352,14 @@ def dict_atom_records(
                 atom_i += 1
                 flat = start + a
                 x, y, z = coords[p, flat]
+                is_het = (
+                    rtypes is not None
+                    and a < len(rtypes)
+                    and str(rtypes[a]).upper() == "HETATM"
+                )
                 records.append(
                     {
-                        "record_name": (
-                            "HETATM"
-                            if rtypes is not None
-                            and a < len(rtypes)
-                            and str(rtypes[a]).upper() == "HETATM"
-                            else "ATOM  "
-                        ),
+                        "record_name": "HETATM" if is_het else "ATOM  ",
                         "modeli": p,
                         "chaini": c_int,
                         "resi": resi,

@@ -29,13 +29,6 @@ def _heavy_graph(atoms, shared_names):
 
 
 def _unique_component_mapping(template, reference, residues, connections):
-    """Match the complete heavy graph, fixed names and observed leaving groups.
-
-    Aliases alone are insufficient: the modern LCC CCD aliases OP3 to O1P,
-    although deposited internal LCC residues retain O1P and displace OXT.
-    A linked copy can distinguish those symmetric oxygens. With no such
-    evidence, ambiguous mappings must remain unresolved.
-    """
     from atomworks.io.utils.link_chemistry import get_leaving_atom_groups
 
     shared = set(template.atom_name) & set(reference.atom_name)
@@ -64,7 +57,6 @@ def _unique_component_mapping(template, reference, residues, connections):
         for name in group
         if anchor in heavy and name in heavy
     }
-    # A heavy atom observed beside a linked anchor cannot be its leaving atom.
     retained = {
         (anchor, name)
         for residue, linked in zip(residues, connections)
@@ -72,8 +64,6 @@ def _unique_component_mapping(template, reference, residues, connections):
         for name in residue.atom_name
     }
     chosen = None
-    # Bound work on highly symmetric components; reaching the bound is not
-    # evidence that the mapping is unique.
     for count, mapping in enumerate(matcher.isomorphisms_iter()):
         if count == 128:
             return None
@@ -90,14 +80,6 @@ def _unique_component_mapping(template, reference, residues, connections):
 
 
 def _supplement_mixed_name_templates(array, block=None):
-    """Fill missing template geometry and leaving flags without renaming input.
-
-    AtomWorks 3.1.2 supplements one CCD naming convention per component.
-    For a mixed convention, require an identical complete heavy-atom graph
-    and a unique mapping supported by shared names and actual chain links.
-    Authored geometry and flags win; unrelated or ambiguous components stay
-    untouched. Only the input-scoped registry is updated.
-    """
     from atomworks.io.utils.ccd import atom_array_from_bundled_ccd_code
     from tmol_core.io.cif import _connection_atoms_by_residue
 
@@ -128,8 +110,6 @@ def _supplement_mixed_name_templates(array, block=None):
         )
         if mapping is None:
             continue
-        # Hydrogen names often changed too. Transfer only unambiguous matches
-        # attached to a mapped heavy atom, never arbitrary symmetric hydrogens.
         for i, j in list(mapping.items()):
             src_neighbors, _ = template.bonds.get_bonds(i)
             ref_neighbors, _ = reference.bonds.get_bonds(j)
@@ -157,8 +137,6 @@ def _supplement_mixed_name_templates(array, block=None):
 
 
 def _with_authored_stereo(template, block, code):
-    # AtomWorks 3.1.2 does not carry authored tetrahedral stereo into these
-    # templates. Skip re-parsing once AtomWorks provides it directly.
     if (
         "stereo" in template.get_annotation_categories()
         or block is None

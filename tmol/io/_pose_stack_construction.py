@@ -267,18 +267,17 @@ def _pose_stack_from_canonical_form(  # noqa: C901
     )
 
     if atom_occupancy is not None or atom_b_factor is not None:
-        real_block_atoms = real_block_atoms.cpu().numpy()
-        pose_at_is_real = pose_at_is_real.cpu().numpy()
-    occ_layout = numpy.full(
-        pose_stack_coords.shape[:2], DEFAULT_ATOM_OCCUPANCY, dtype=numpy.float32
-    )
-    if atom_occupancy is not None:
-        occ_layout[pose_at_is_real] = atom_occupancy[real_block_atoms]
-    b_layout = numpy.full(
-        pose_stack_coords.shape[:2], DEFAULT_ATOM_B_FACTOR, dtype=numpy.float32
-    )
-    if atom_b_factor is not None:
-        b_layout[pose_at_is_real] = atom_b_factor[real_block_atoms]
+        real_block_atoms_np = real_block_atoms.cpu().numpy()
+        pose_at_is_real_np = pose_at_is_real.cpu().numpy()
+
+    def _pack_atom_meta(values, default):
+        out = numpy.full(pose_stack_coords.shape[:2], default, dtype=numpy.float32)
+        if values is not None:
+            out[pose_at_is_real_np] = values[real_block_atoms_np]
+        return out
+
+    occ_layout = _pack_atom_meta(atom_occupancy, DEFAULT_ATOM_OCCUPANCY)
+    b_layout = _pack_atom_meta(atom_b_factor, DEFAULT_ATOM_B_FACTOR)
 
     block_coord_offset64 = block_coord_offset.to(torch.int64)
     ps = PoseStack(
@@ -360,21 +359,36 @@ def _closest_open_site(pose_stack, pose, metal, donor, atom, open_sites):
     return max(open_sites, key=alignment)
 
 
-def _rebuild(canonical_ordering, pose_stack, cf, rows):
+def _rebuild_with_rows(canonical_ordering, pose_stack, edit_fn, preserve_dtype=False):
+    dtype = pose_stack.coords.dtype
+    ps = (
+        pose_stack
+        if not preserve_dtype or dtype == torch.float32
+        else attr.evolve(pose_stack, coords=pose_stack.coords.to(torch.float32))
+    )
+    cf = _canonical_form_from_pose_stack(canonical_ordering, ps, chain_id=ps.chain_id)
+    edited = edit_fn(cf)
+    if edited is None:
+        return pose_stack
+    cf, rows = edited
     coord = (
-        torch.tensor(rows, dtype=torch.int64, device=pose_stack.device).view(-1, 5)
+        torch.tensor(rows, dtype=torch.int64, device=ps.device).view(-1, 5)
         if rows
         else None
     )
-    cf = attr.evolve(cf, metal_coordination=coord)
-    return _pose_stack_from_canonical_form(
+    out = _pose_stack_from_canonical_form(
         canonical_ordering,
-        pose_stack.packed_block_types,
-        *cf,
+        ps.packed_block_types,
+        *attr.evolve(cf, metal_coordination=coord),
         ligand_hydrogens="input",
         find_additional_disulfides=False,
         find_additional_cyclic_closures=False,
         find_additional_metal_coordination=False,
+    )
+    return (
+        out
+        if not preserve_dtype or dtype == torch.float32
+        else attr.evolve(out, coords=out.coords.to(dtype))
     )
 
 
@@ -387,40 +401,45 @@ def _add_metal_coordination(
     atom: str,
     site: Optional[int] = None,
 ) -> PoseStack:
-    cf = _canonical_form_from_pose_stack(
-        canonical_ordering, pose_stack, chain_id=pose_stack.chain_id
-    )
-    rows = _rows(cf.metal_coordination)
-    metal_bt = _block_type(pose_stack, pose, metal)
-    if not metal_bt.metal_sites:
-        raise ValueError(f"residue {metal} ({metal_bt.name}) is not a metal")
-    filled = {s for p, m, s, _, _ in rows if (p, m) == (pose, metal)}
-    open_sites = [k for k in range(len(_site_connections(metal_bt))) if k not in filled]
-    if site is None:
-        if not open_sites:
-            raise ValueError(f"{metal_bt.name} at residue {metal} has no open site")
-        site = _closest_open_site(pose_stack, pose, metal, donor, atom, open_sites)
-    elif site not in open_sites:
-        raise ValueError(f"site {site} of {metal_bt.name} is not open")
+    def _edit(cf):
+        rows = _rows(cf.metal_coordination)
+        metal_bt = _block_type(pose_stack, pose, metal)
+        if not metal_bt.metal_sites:
+            raise ValueError(f"residue {metal} ({metal_bt.name}) is not a metal")
+        filled = {s for p, m, s, _, _ in rows if (p, m) == (pose, metal)}
+        open_sites = [
+            k for k in range(len(_site_connections(metal_bt))) if k not in filled
+        ]
+        chosen = site
+        if chosen is None:
+            if not open_sites:
+                raise ValueError(f"{metal_bt.name} at residue {metal} has no open site")
+            chosen = _closest_open_site(
+                pose_stack, pose, metal, donor, atom, open_sites
+            )
+        elif chosen not in open_sites:
+            raise ValueError(f"site {chosen} of {metal_bt.name} is not open")
 
-    donor_bt = _block_type(pose_stack, pose, donor)
-    index = canonical_ordering.restypes_atom_index_mapping[donor_bt.io_equiv_class]
-    rows.append((pose, metal, site, donor, index[atom]))
-    is_h = pose_stack.packed_block_types.atom_is_hydrogen[
-        int(pose_stack.block_type_ind64[pose, donor])
-    ]
-    donor_atom = donor_bt.atom_to_idx[atom]
-    hydrogens = [
-        int(b)
-        for a, b in donor_bt.bond_indices.tolist()
-        if a == donor_atom and bool(is_h[b]) and donor_bt.atoms[b].name in index
-    ]
-    if hydrogens:
-        coords = cf.coords.clone()
-        for h in hydrogens:
-            coords[pose, donor, index[donor_bt.atoms[h].name]] = float("nan")
-        cf = attr.evolve(cf, coords=coords)
-    return _rebuild(canonical_ordering, pose_stack, cf, rows)
+        donor_bt = _block_type(pose_stack, pose, donor)
+        index = canonical_ordering.restypes_atom_index_mapping[donor_bt.io_equiv_class]
+        rows.append((pose, metal, chosen, donor, index[atom]))
+        is_h = pose_stack.packed_block_types.atom_is_hydrogen[
+            int(pose_stack.block_type_ind64[pose, donor])
+        ]
+        donor_atom = donor_bt.atom_to_idx[atom]
+        hydrogens = [
+            int(b)
+            for a, b in donor_bt.bond_indices.tolist()
+            if a == donor_atom and bool(is_h[b]) and donor_bt.atoms[b].name in index
+        ]
+        if hydrogens:
+            coords = cf.coords.clone()
+            for h in hydrogens:
+                coords[pose, donor, index[donor_bt.atoms[h].name]] = float("nan")
+            cf = attr.evolve(cf, coords=coords)
+        return cf, rows
+
+    return _rebuild_with_rows(canonical_ordering, pose_stack, _edit)
 
 
 def _remove_metal_coordination(
@@ -430,14 +449,14 @@ def _remove_metal_coordination(
     metal: int,
     site: int,
 ) -> PoseStack:
-    cf = _canonical_form_from_pose_stack(
-        canonical_ordering, pose_stack, chain_id=pose_stack.chain_id
-    )
-    rows = _rows(cf.metal_coordination)
-    kept = [r for r in rows if r[:3] != (pose, metal, site)]
-    if len(kept) == len(rows):
-        raise ValueError(f"site {site} of residue {metal} is not filled")
-    return _rebuild(canonical_ordering, pose_stack, cf, kept)
+    def _edit(cf):
+        rows = _rows(cf.metal_coordination)
+        kept = [r for r in rows if r[:3] != (pose, metal, site)]
+        if len(kept) == len(rows):
+            raise ValueError(f"site {site} of residue {metal} is not filled")
+        return cf, kept
+
+    return _rebuild_with_rows(canonical_ordering, pose_stack, _edit)
 
 
 def redetect_metal_coordination(
@@ -468,20 +487,22 @@ def redetect_metal_coordination(
     if plan is None:
         return pose_stack
     co, sites, rows, cf_coords = plan
-    dtype = pose_stack.coords.dtype
-    if dtype != torch.float32:
-        pose_stack = attr.evolve(pose_stack, coords=pose_stack.coords.to(torch.float32))
-    cf = _canonical_form_from_pose_stack(co, pose_stack, chain_id=pose_stack.chain_id)
-    cf = attr.evolve(
-        cf,
-        coords=torch.from_numpy(cf_coords).to(
-            device=cf.coords.device, dtype=cf.coords.dtype
+    return _rebuild_with_rows(
+        co,
+        pose_stack,
+        lambda cf: (
+            attr.evolve(
+                cf,
+                coords=torch.from_numpy(cf_coords).to(
+                    device=cf.coords.device, dtype=cf.coords.dtype
+                ),
+                metal_sites=torch.tensor(
+                    sites, dtype=torch.int64, device=cf.coords.device
+                ),
+            ),
+            rows,
         ),
-        metal_sites=torch.tensor(sites, dtype=torch.int64, device=cf.coords.device),
-    )
-    out = _rebuild(co, pose_stack, cf, rows)
-    return (
-        out if dtype == torch.float32 else attr.evolve(out, coords=out.coords.to(dtype))
+        preserve_dtype=True,
     )
 
 
@@ -498,20 +519,13 @@ def _without_metal_coordination(
         canonical_ordering = CanonicalOrdering.from_chemdb(
             pose_stack.packed_block_types.chem_db
         )
-    dtype = pose_stack.coords.dtype
-    if dtype != torch.float32:
-        pose_stack = attr.evolve(pose_stack, coords=pose_stack.coords.to(torch.float32))
-    cf = _canonical_form_from_pose_stack(
-        canonical_ordering, pose_stack, chain_id=pose_stack.chain_id
-    )
-    rows = _rows(cf.metal_coordination)
     released = {int(block) for block in blocks}
-    kept = [row for row in rows if row[1] not in released and row[3] not in released]
-    out = (
-        pose_stack
-        if len(kept) == len(rows)
-        else _rebuild(canonical_ordering, pose_stack, cf, kept)
-    )
-    return (
-        out if dtype == torch.float32 else attr.evolve(out, coords=out.coords.to(dtype))
+
+    def _drop(cf):
+        rows = _rows(cf.metal_coordination)
+        kept = [r for r in rows if r[1] not in released and r[3] not in released]
+        return None if len(kept) == len(rows) else (cf, kept)
+
+    return _rebuild_with_rows(
+        canonical_ordering, pose_stack, _drop, preserve_dtype=True
     )

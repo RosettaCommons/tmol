@@ -214,3 +214,123 @@ def test_structure_io_format_inference_and_cif_pdb_roundtrips(ubq_pdb, tmp_path)
     expected_p_links = _inter_residue_p_links(dna_arr)
     assert len(expected_p_links) == 2
     assert _inter_residue_p_links(dna_back) == expected_p_links
+
+
+def test_cif_roundtrip_preserves_duplicate_res_ids_with_insertion_codes(
+    tmp_path, torch_device
+):
+    import biotite.structure as struc
+    import tmol
+
+    ps = tmol.extended_pose_stack_from_sequences(["ACDE"], device=torch_device)
+    aa = tmol.atom_array_from_pose_stack(ps)
+    rs = struc.get_residue_starts(aa, add_exclusive_stop=True)
+    for i, (s, e) in enumerate(zip(rs[:-1], rs[1:])):
+        aa.chain_id[s:e] = "A"
+        aa.res_id[s:e] = [10, 10, 10, 11][i]
+        aa.ins_code[s:e] = ["", "A", "B", ""][i]
+    ps_ins = tmol.pose_stack_from_atom_array(aa, device=torch_device)
+
+    cif_path = tmp_path / "ins_codes.cif"
+    tmol.file_from_pose_stack(ps_ins, cif_path)
+    ps_back = tmol.pose_stack_from_file(cif_path, device=torch_device)
+    np.testing.assert_array_equal(ps_back.pdb_info.residue_labels[0], [10, 10, 10, 11])
+    np.testing.assert_array_equal(
+        ps_back.pdb_info.residue_insertion_codes[0], ["", "A", "B", ""]
+    )
+
+
+def test_export_cache_tracks_virtual_atoms_and_connection_bond_orders():
+    import copy
+    from tmol.io._canonical import _default_canonical_ordering
+    from tmol_core.chemical.restypes import BondType
+
+    ps = tmol.extended_pose_stack_from_sequences(["AAA"], device="cpu")
+    co = copy.deepcopy(_default_canonical_ordering())
+    before = tmol.atom_array_from_pose_stack(ps, canonical_ordering=co)
+    assert int((before.atom_name == "CB").sum()) == 3
+
+    co.restypes_virtual_atoms["ALA"] = co.restypes_virtual_atoms.get(
+        "ALA", frozenset()
+    ) | {"CB"}
+    after_virt = tmol.atom_array_from_pose_stack(ps, canonical_ordering=co)
+    assert int((after_virt.atom_name == "CB").sum()) == 0
+
+    bt = ps.packed_block_types.active_block_types[int(ps.block_type_ind64[0, 1])]
+    up = bt.connection_to_cidx["up"]
+    cold_before = tmol.atom_array_from_pose_stack(ps)
+    res_ids = np.unique(cold_before.res_id)
+    c_idx = int(
+        np.flatnonzero(
+            (cold_before.res_id == res_ids[1]) & (cold_before.atom_name == "C")
+        )[0]
+    )
+    assert int(cold_before.charge[c_idx]) == 0
+
+    orders = bt.connection_bond_types.copy()
+    orders[up] = int(BondType.DOUBLE)
+    bt.connection_bond_types = orders
+    warm_after = tmol.atom_array_from_pose_stack(ps)
+    assert int(warm_after.charge[c_idx]) == 1
+
+
+def test_protonation_cache_tracks_residue_property_mutation():
+    import copy
+    import attr
+    from tmol_core.chemical.default import default_patched_chemical_database
+    from tmol_core.io.canonical_ordering import CanonicalOrdering, ordered_set
+    from tmol_core.io.protonation import select_protonation_variants_host
+
+    oset = ordered_set(["b", "a", "b"])
+    oset.add("c")
+    assert oset.ordered_vals == ["b", "a", "c"]
+
+    base = default_patched_chemical_database()
+    ref = copy.copy(next(r for r in base.residues if r.name == "TYR"))
+    dep = copy.copy(next(r for r in base.residues if r.name == "TYR_DEP"))
+    db = attr.evolve(base, residues=(ref, dep))
+    co = CanonicalOrdering.from_chemdb(db)
+    amap = co.restypes_atom_index_mapping["TYR"]
+    rt = np.array([[co.restype_index("TYR")]])
+    present = np.zeros((1, 1, co.max_n_canonical_atoms), dtype=bool)
+    present[0, 0, [amap[a.name] for a in ref.atoms if a.name != "HH"]] = True
+
+    before = int(
+        select_protonation_variants_host(co, db, rt, np.zeros_like(rt), present).item()
+    )
+    assert before == 4
+
+    dep.properties = attr.evolve(dep.properties, protonation=ref.properties.protonation)
+    warm_after = int(
+        select_protonation_variants_host(co, db, rt, np.zeros_like(rt), present).item()
+    )
+    assert warm_after == 0
+
+
+def test_canonical_mapping_rejects_duplicate_atom_at_numpy_int64_slot_64():
+    import copy
+    import attr
+    import biotite.structure as struc
+    from tmol.io._canonical import _default_canonical_ordering
+    from tmol.io._pose_stack_from_biotite import canonical_form_from_biotite
+
+    ps = tmol.extended_pose_stack_from_sequences(["AA"], device="cpu")
+    aa = tmol.atom_array_from_pose_stack(ps)
+    co = copy.deepcopy(_default_canonical_ordering())
+    names = co.restypes_ordered_atom_names["ALA"]
+    tab = co.restypes_atom_index_mapping["ALA"]
+    old = tab["CB"]
+    names.extend(f"CUSTOM{i}" for i in range(len(names), 65))
+    names[64], names[old] = names[old], names[64]
+    tab.update({n: np.int64(i) for i, n in enumerate(names)})
+    co = attr.evolve(co, max_n_canonical_atoms=max(65, co.max_n_canonical_atoms))
+
+    cb_idx = int(np.flatnonzero(aa.atom_name == "CB")[0])
+    dup = struc.concatenate(
+        [aa[: cb_idx + 1], aa[cb_idx : cb_idx + 1], aa[cb_idx + 1 :]]
+    )
+    dup.coord[cb_idx + 1] += 1.0
+    with pytest.raises(
+        ValueError, match="Multiple input atoms map to canonical atom 64"
+    ):
+        canonical_form_from_biotite(dup, canonical_ordering=co, device="cpu")
