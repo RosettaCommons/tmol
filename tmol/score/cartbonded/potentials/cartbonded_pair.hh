@@ -125,25 +125,7 @@ struct CartBondedTables {
     }
     for (int i = tid; i < n_terms; i += nt) {
       auto const& term = cache.terms[i];
-      auto const p = params[term.param];
-      int const channel = p[0];
-      int const a0 = term.local[0] + ((term.is_b & 1u) ? b.offset : a.offset);
-      int const a1 = term.local[1] + ((term.is_b & 2u) ? b.offset : a.offset);
-      auto const x = coords[a0], y = coords[a1];
-      if (term.local[2] < 0) {
-        out.scores[0] += cblength_V(x, y, p[2], p[1]);
-      } else if (term.local[3] < 0) {
-        int const a2 = term.local[2] + ((term.is_b & 4u) ? b.offset : a.offset);
-        auto const z = coords[a2];
-        out.scores[1] += cbangle_V(x, y, z, p[2], p[1]);
-      } else {
-        int const a2 = term.local[2] + ((term.is_b & 4u) ? b.offset : a.offset);
-        int const a3 = term.local[3] + ((term.is_b & 8u) ? b.offset : a.offset);
-        auto const z = coords[a2], t = coords[a3];
-        out.add_score(
-            channel,
-            cbtorsion_V(x, y, z, t, p[1], p[2], p[3], p[4], p[5], p[6]));
-      }
+      score_cached(coords, a, b, term, out);
     }
   }
 #else
@@ -194,24 +176,7 @@ struct CartBondedTables {
       impropers<1>(0, a_tag, b_tag_block, record);
     }
     for (auto const& term : cache.terms) {
-      auto const p = params[term.param];
-      int const channel = p[0];
-      int const a0 = term.local[0] + ((term.is_b & 1u) ? b.offset : a.offset);
-      int const a1 = term.local[1] + ((term.is_b & 2u) ? b.offset : a.offset);
-      auto const x = coords[a0], y = coords[a1];
-      if (term.local[2] < 0) {
-        out.scores[0] += cblength_V(x, y, p[2], p[1]);
-      } else if (term.local[3] < 0) {
-        int const a2 = term.local[2] + ((term.is_b & 4u) ? b.offset : a.offset);
-        auto const z = coords[a2];
-        out.scores[1] += cbangle_V(x, y, z, p[2], p[1]);
-      } else {
-        int const a2 = term.local[2] + ((term.is_b & 4u) ? b.offset : a.offset);
-        int const a3 = term.local[3] + ((term.is_b & 8u) ? b.offset : a.offset);
-        auto const z = coords[a2], t = coords[a3];
-        out.scores[channel] +=
-            cbtorsion_V(x, y, z, t, p[1], p[2], p[3], p[4], p[5], p[6]);
-      }
+      score_cached(coords, a, b, term, out);
     }
   }
 #endif
@@ -281,6 +246,31 @@ struct CartBondedTables {
   }
 
  private:
+  template <typename Term, typename Output>
+  TMOL_DEVICE_FUNC void score_cached(
+      TView<Vec<Real, 3>, 1, D> const& coords,
+      common::BondedBlock a,
+      common::BondedBlock b,
+      Term const& term,
+      Output& out) const {
+    auto const p = params[term.param];
+    int const channel = p[0];
+    auto atom = [&](int k) {
+      return term.local[k] + ((term.is_b & (1u << k)) ? b.offset : a.offset);
+    };
+    auto const x = coords[atom(0)], y = coords[atom(1)];
+    if (term.local[2] < 0) {
+      out.scores[0] += cblength_V(x, y, p[2], p[1]);
+    } else if (term.local[3] < 0) {
+      auto const z = coords[atom(2)];
+      out.scores[1] += cbangle_V(x, y, z, p[2], p[1]);
+    } else {
+      auto const z = coords[atom(2)], t = coords[atom(3)];
+      out.add_score(
+          channel, cbtorsion_V(x, y, z, t, p[1], p[2], p[3], p[4], p[5], p[6]));
+    }
+  }
+
   // A connection-centered improper has the center at position 2.
   template <int nt, typename ScoreSubgraph>
   TMOL_DEVICE_FUNC void impropers(
