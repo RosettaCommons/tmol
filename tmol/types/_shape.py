@@ -1,92 +1,51 @@
-"""
-Shape Specifications
---------------------
+"""Runtime-validatable tensor shape specifications.
 
-Shape specifications are intended to allow a reasonable description of common
-array shapes, with an emphasis on functionally relevant shape cases. This
-includes dimensionality, shape of specific dimensions, implied broadcastable
-dimensions, contiguous ordering (ie. C vs F ordering), and density.
-
-``ndim`` and ``shape``
-~~~~~~~~~~~~~~~~~~~~~~
-
-Basic dimensionality and shape requirements are specified via slices.
-Dimensions may be unconstrained or constrainted to a fixed shape.
+Basic dimensionality and fixed-size dimensions are specified via slices or ints:
 
 - ``[:]`` - ndim 1, any shape
-- ``[3]`` or ``[:3]`` - ndim 1, shape (3,)
-- ``[:,3]`` - ndim 2, shape (n,3)
-- ``[3,3]`` - ndim 2, shape (3,3)
+- ``[3]`` or ``[:3]`` - ndim 1, shape ``(3,)``
+- ``[:, 3]`` - ndim 2, shape ``(n, 3)``
+- ``[3, 3]`` - ndim 2, shape ``(3, 3)``
 
-Broadcastable Dimensions
-~~~~~~~~~~~~~~~~~~~~~~~~
+Optional leading broadcastable dimensions are represented by an ellipsis:
 
-Optional dimensions are represented by an elipsis. This should generally be
-limited to *only* [implicitly
-broadcastable](https://docs.scipy.org/doc/numpy/user/basics.broadcasting.html)
-upper dimensions.
-
-- ``[...,:3]`` - ndim 1+, shape ([any]*, 3)
-- ``[...,:,:3]`` - ndim 2+, shape ([any]+, 3, 3)
-- ``[...,:3,:3]`` - ndim 2+, shape ([any]+, 3, 3)
-
-Stride and Contiguous Dimensions
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-Memory layout constraints can be used to specify contiguous dimensions and
-their ordering. Dense dimensions are specified in the standard
-(inner|c|numpy|row-major) order or or in (outer|fortran|col-major) order.
-Any number of dimensions, starting from either ordering, can be specified as
-dense. Elements of dense dimensions are contiguous support a raveled view.
-
-The exact syntax for this dimension specification is unclear. The "inline",
-utilizing the slide step component:
-
-
-- ``[::1]`` - ndim 1, any shape, contiguous
-- ``[:,::1]`` - ndim 2, any shape, c-contiguous
-- ``[::1,:3]`` - ndim 2, shape (any, 3), f-contiguous
-- ``[:4:1j,:4:1]`` - ndim 2, shape (4,4), fully dense, c-contiguous
-- ``[:,:4:1j,:4:1]`` - ndim 3, shape (n, 4,4), 2-dense, c-contiguous
-
-Or a standard, ordering/density:
-
-- ``t[:].dense()`` - ndim 1, any shape, contiguous
-- ``t[:,:].order('c')`` - ndim 2, any shape, c-contiguous
-- ``t[:,:].dense().order('c')`` - ndim 2, any shape, fully dense, c-contiguous
-- ``t[:,3].dense(1).order('f')`` - ndim 2, shape (any, 3), f-contiguous
-- ``[:,4,4].dense(2).order('c')`` - ndim 3, shape (n, 4,4), 2-dense, c-contiguous
+- ``[..., :3]`` - ndim 1+, shape ``(..., 3)``
+- ``[..., :, :3]`` - ndim 2+, shape ``(..., n, 3)``
+- ``[..., :3, :3]`` - ndim 2+, shape ``(..., 3, 3)``
 """
 
-from collections.abc import Sequence
+from collections.abc import Iterable
+from functools import lru_cache
 from typing import Any
 
 import attr
+
+
+def _to_size(size: Any) -> Any:
+    if isinstance(size, Dim):
+        return size.size
+    if size is None or size is Ellipsis:
+        return size
+    if isinstance(size, slice):
+        if size.start is not None or size.step is not None:
+            raise ValueError("Invalid slice.", size)
+        return size.stop
+    return int(size)
+
+
+def _to_dims(dims: Iterable[Any]) -> tuple["Dim", ...]:
+    return tuple(d if isinstance(d, Dim) else Dim(d) for d in dims)
 
 
 @attr.s(frozen=True, slots=True)
 class Dim:
     """One dimension in a runtime-validated tensor shape."""
 
-    @staticmethod
-    def _to_size(size):
-        if size in (None, Ellipsis):
-            return size
-        if isinstance(size, slice):
-            if size.start is not None:
-                raise ValueError("Invalid slice.", size)
-            if size.step is not None:
-                raise ValueError("Invalid slice.", size)
-            return size.stop
-        return int(size)
-
-    size = attr.ib(converter=_to_size.__func__)
+    size = attr.ib(converter=_to_size)
 
     @size.validator
-    def _valid_size(self, _, size):
-        if size is None:
-            return
-        if size is Ellipsis:
+    def _valid_size(self, _: Any, size: Any) -> None:
+        if size is None or size is Ellipsis:
             return
         if not isinstance(size, int) or size < 1:
             raise ValueError("size must be None, Ellipsis, or >1", size)
@@ -99,6 +58,34 @@ class Dim:
         return str(self.size)
 
 
+def _compute_shape_spec(
+    parsed: tuple[Dim, ...],
+) -> tuple[bool, int, tuple[tuple[int, int], ...]]:
+    n = len(parsed)
+    has_ellipsis = parsed[0].size is Ellipsis
+    if has_ellipsis:
+        min_ndim = n - 1
+        fixed = tuple(
+            (i - n, d.size) for i, d in enumerate(parsed[1:], 1) if d.size is not None
+        )
+    else:
+        min_ndim = n
+        fixed = tuple((i, d.size) for i, d in enumerate(parsed) if d.size is not None)
+    return has_ellipsis, min_ndim, fixed
+
+
+_compile_shape_spec_cached = lru_cache(maxsize=512)(_compute_shape_spec)
+
+
+def _compile_shape_spec(
+    parsed: tuple[Dim, ...],
+) -> tuple[bool, int, tuple[tuple[int, int], ...]]:
+    try:
+        return _compile_shape_spec_cached(parsed)
+    except TypeError:
+        return _compute_shape_spec(parsed)
+
+
 @attr.s(slots=True, frozen=True)
 class Shape:
     """Runtime-validatable tensor shape specification."""
@@ -108,59 +95,45 @@ class Shape:
 
         @staticmethod
         def __getitem__(args: Any) -> "Shape":
-            if not isinstance(args, tuple):
-                args = (args,)
-
-            return Shape(list(args))
+            return Shape(args if isinstance(args, tuple) else (args,))
 
     spec = Factory()
 
-    @staticmethod
-    def _to_dims(dims):
-        return tuple(map(Dim, dims))
-
-    dims = attr.ib(converter=_to_dims.__func__)
+    dims = attr.ib(converter=_to_dims)
 
     @dims.validator
-    def _valid_dims(self, _, dims):
+    def _valid_dims(self, _: Any, dims: tuple[Dim, ...]) -> None:
         if len(dims) < 1:
             raise ValueError("Must have at least one dim.")
         if any(e.size is Ellipsis for e in dims[1:]):
             raise ValueError("Invalid dims", dims)
 
-    def validate(self, shape: Sequence[int]) -> bool:
+    def validate(self, shape: Iterable[int]) -> bool:
         """Validate concrete dimensions against this specification."""
-        dims = list(self.dims)
-        adims = list(shape)
-
-        if len(dims) < len(adims):
-            if dims[0].size is not Ellipsis:
-                raise ValueError(
-                    f"No implied broadcast to shape. "
-                    f"expected: {self!s} received: {adims}"
-                )
-
-            dims = [Dim(Ellipsis)] * (len(adims) - len(dims)) + dims
-        elif len(dims) > len(adims):
-            if not len(dims) - len(adims) == 1:
+        if not isinstance(shape, (tuple, list)):
+            shape = tuple(shape)
+        n = len(shape)
+        has_ellipsis, min_ndim, fixed = _compile_shape_spec(self.dims)
+        if has_ellipsis:
+            if n < min_ndim:
                 raise ValueError(
                     f"Fewer than expected dims in shape. "
-                    f"expected: {self!s} received: {adims}"
+                    f"expected: {self!s} received: {list(shape)}"
                 )
-            if dims[0].size is not Ellipsis:
-                raise ValueError(
-                    f"No implied broadcast to shape. "
-                    f"expected: {self!s} received: {adims}"
-                )
-            dims = dims[1:]
+        elif n != min_ndim:
+            msg = (
+                "No implied broadcast to shape."
+                if (n > min_ndim or min_ndim - n == 1)
+                else "Fewer than expected dims in shape."
+            )
+            raise ValueError(f"{msg} expected: {self!s} received: {list(shape)}")
 
-        assert len(dims) == len(adims)
-
-        for d, a in zip(dims, adims):
-            if d.size and d.size is not Ellipsis and d.size != a:
+        for axis, expected in fixed:
+            actual = shape[axis]
+            if actual != expected:
                 raise ValueError(
-                    f"Invalid dimension size. "
-                    f"expected: {self!s} received: {adims} dim: {d} size: {a}"
+                    f"Invalid dimension size. expected: {self!s} "
+                    f"received: {list(shape)} dim: {expected} size: {actual}"
                 )
 
         return True
@@ -178,5 +151,4 @@ class Shape:
 
     def _repr_pretty_(self, p: Any, cycle: bool) -> None:
         assert not cycle
-
         p.text(str(self))

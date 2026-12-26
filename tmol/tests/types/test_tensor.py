@@ -354,3 +354,121 @@ def test_tensorgroup_to_device():
     assert _like_kwargs(cuda_double_group.s) == cuda_double
     assert _like_kwargs(cuda_double_group.d) == cuda_double
     assert _like_kwargs(cuda_double_group.sub.s) == cuda_double
+
+
+def test_tensor_subclass_overrides_and_cache_isolation():
+    from tmol.types._array import Casting
+    from tmol.types._shape import Shape
+    from tmol.types._validators import _get_validator
+
+    class PositiveArray(NDArray[int][:]):
+        @classmethod
+        def validate(cls, value):
+            super().validate(value)
+            if (value < 0).any():
+                raise ValueError("negative")
+            return True
+
+    neg = numpy.array([-1])
+    assert not isinstance(neg, PositiveArray)
+    with pytest.raises(ValueError, match="negative"):
+        _get_validator(PositiveArray)(neg)
+
+    class FixedTrailing(Tensor[torch.int64]):
+        shape = Shape.spec[..., 3]
+
+    z = FixedTrailing.zeros(2)
+    assert tuple(z.shape) == (2, 3)
+    assert FixedTrailing.validate(z)
+
+    # Cache keys distinguish dtype metadata, int vs float slices, and mutated casting.
+    dt_foo = numpy.dtype("i4", metadata={"unit": "foo"})
+    dt_bar = numpy.dtype("i4", metadata={"unit": "bar"})
+    assert NDArray[dt_foo].zeros(1).dtype.metadata == {"unit": "foo"}
+    assert NDArray[dt_bar].zeros(1).dtype.metadata == {"unit": "bar"}
+
+    assert str(Tensor[torch.double][:, :3].shape) == "[:,3]"
+    with pytest.raises(ValueError):
+        _ = Tensor[torch.double][:, :3.0]
+
+    strict_arr = NDArray[numpy.int32][:]
+    other_arr = NDArray[numpy.int32][:]
+    strict_arr.casting = Casting.safe
+    assert other_arr.convert(numpy.array([1.5])).tolist() == [1]
+
+    parent_arr = NDArray[numpy.int32]
+    parent_arr.casting = Casting.unsafe
+    child_arr = parent_arr[:]
+    parent_arr.casting = Casting.safe
+    assert child_arr.convert(numpy.array([1.5])).tolist() == [1]
+
+    # Mutating shape, parent validate, Shape.validate subclass, and staticmethod validate.
+    class ParentT(Tensor[torch.float32][...]):
+        pass
+
+    class ChildT(ParentT):
+        pass
+
+    assert isinstance(torch.tensor(-1.0), ChildT)
+    ParentT.validate = classmethod(lambda _cls, _v: (_ for _ in ()).throw(ValueError()))
+    assert not isinstance(torch.tensor(-1.0), ChildT)
+
+    mut_t = Tensor[torch.int64][2]
+    check_mut = _get_validator(mut_t)
+    mut_t.shape = Shape.spec[3]
+    with pytest.raises(TypeError):
+        check_mut(torch.zeros(2, dtype=torch.int64))
+
+    class EvenShape(Shape):
+        def validate(self, shape):
+            super().validate(shape)
+            if shape[-1] % 2:
+                raise ValueError("must be even")
+            return True
+
+    class EvenTensor(Tensor[float]):
+        shape = EvenShape((None,))
+
+    assert not isinstance(torch.ones(3), EvenTensor)
+    with pytest.raises(TypeError, match="must be even"):
+        _get_validator(EvenTensor)(torch.ones(3))
+
+    class StaticValid(Tensor[int][:]):
+        @staticmethod
+        def validate(_v):
+            return True
+
+    assert isinstance(torch.ones(3), StaticValid)
+
+
+def test_tensorgroup_custom_ctor_and_empty_shape():
+    @attr.s(auto_attribs=True, init=False)
+    class Swapped(TensorGroup):
+        a: Tensor[int][...]
+        b: Tensor[int][...]
+
+        def __init__(self, b, a):
+            self.b = b
+            self.a = a
+
+    s = Swapped(a=torch.tensor([1]), b=torch.tensor([2]))
+    assert (s[0].a.item(), s[0].b.item()) == (1, 2)
+
+    @attr.s(auto_attribs=True)
+    class DeferredGroup(TensorGroup):
+        v: "Tensor[torch.float32][...]"
+
+    dg = DeferredGroup(torch.ones(3))
+    dg[1] = DeferredGroup(torch.tensor(7.0))
+    assert dg.v.tolist() == [1.0, 7.0, 1.0]
+    with pytest.raises(TypeError):
+        _ = dg[0]
+    attr.resolve_types(DeferredGroup, localns={"Tensor": Tensor, "torch": torch})
+    assert dg[0].v.item() == 1.0
+
+    @attr.s(auto_attribs=True)
+    class EmptyGroup(TensorGroup):
+        pass
+
+    with pytest.raises(AssertionError):
+        _ = EmptyGroup().shape
