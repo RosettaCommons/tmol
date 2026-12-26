@@ -2,7 +2,11 @@ import pytest
 import torch
 
 from tmol.dock._batched_lbfgs import BatchedLBFGS
-from tmol.dock._lbfgs_compiled import lbfgs_direction
+from tmol.dock._lbfgs_compiled import (
+    lbfgs_direction,
+    lbfgs_direction_ring,
+    lbfgs_update_ring,
+)
 
 
 def _quadratic_evaluate(centers, scales):
@@ -502,3 +506,214 @@ def test_batched_lbfgs_rejects_invalid_minimize_args(min_kwargs, torch_device):
     with pytest.raises(ValueError):
         opt.minimize(x0, **({"max_iter": 3} | min_kwargs))
     assert calls == calls_after_init
+
+
+@pytest.mark.parametrize("n_dofs", [18, 32, 33, 64, 128, 160])
+@pytest.mark.parametrize("history", [1, 3, 10])
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+def test_lbfgs_ring_matches_reference_across_dof_tiers_and_wrap(
+    torch_device, n_dofs, history, dtype
+):
+    """Ring L-BFGS matches shift-based lbfgs_direction/lbfgs_update across wraparound and all CUDA tiers."""
+    from tmol.dock._lbfgs_compiled import lbfgs_update
+
+    n_poses = 6
+    n_trials = 4
+    n_steps = 25
+    gen = torch.Generator().manual_seed(100 + n_dofs + history)
+    a = torch.randn((n_poses, n_dofs), generator=gen, dtype=dtype).to(torch_device)
+    b = (0.5 + 4.0 * torch.rand((n_poses, n_dofs), generator=gen, dtype=dtype)).to(
+        torch_device
+    )
+    x0 = torch.randn((n_poses, n_dofs), generator=gen, dtype=dtype).to(torch_device)
+
+    def evaluate(x):
+        d = x - a[:, None]
+        # Coupled quartic + quadratic to trigger Armijo backtracks & curvature updates.
+        f = (b[:, None] * d**2 + 0.1 * d**4).sum(-1)
+        g = 2 * b[:, None] * d + 0.4 * d**3
+        return f, g
+
+    opt = BatchedLBFGS(
+        evaluate,
+        x0,
+        history=history,
+        n_trials=n_trials,
+        c1=1e-4,
+        atol=0.0,
+        patience=100,
+        graph=False,
+    )
+    x_ring = opt.minimize(x0, n_steps)
+
+    # Reference step-by-step using legacy shift-based ops.
+    x = x0.clone()
+    f0, g0 = evaluate(x[:, None].expand(-1, n_trials, -1))
+    f = f0[:, 0].clone()
+    g = g0[:, 0].clone()
+    s_hist = torch.zeros((n_poses, history, n_dofs), dtype=dtype, device=torch_device)
+    y_hist = torch.zeros_like(s_hist)
+    rho = torch.zeros((n_poses, history), dtype=dtype, device=torch_device)
+    gamma = torch.ones(n_poses, dtype=dtype, device=torch_device)
+    shrink = torch.ones(n_poses, dtype=dtype, device=torch_device)
+    small = torch.zeros(n_poses, dtype=torch.int64, device=torch_device)
+    active = torch.ones(n_poses, dtype=torch.bool, device=torch_device)
+    for _ in range(n_steps):
+        tx, alpha, gd = lbfgs_direction(
+            x, g, s_hist, y_hist, rho, gamma, shrink, n_trials
+        )
+        tf, tg = evaluate(tx)
+        lbfgs_update(
+            x,
+            f,
+            g,
+            s_hist,
+            y_hist,
+            rho,
+            gamma,
+            shrink,
+            small,
+            active,
+            tx,
+            tf,
+            tg,
+            alpha,
+            gd,
+            1e-4,
+            0.0,
+            100,
+        )
+
+    atol = 1e-5 if dtype == torch.float32 else 1e-12
+    rtol = 1e-5 if dtype == torch.float32 else 1e-12
+    torch.testing.assert_close(x_ring, x, atol=atol, rtol=rtol)
+    torch.testing.assert_close(opt.f, f, atol=atol, rtol=rtol)
+    torch.testing.assert_close(opt.g, g, atol=atol, rtol=rtol)
+
+    # CUDA graph capture + replay + reset matches eager exactly.
+    if (
+        torch_device.type == "cuda"
+        and dtype == torch.float64
+        and history == 10
+        and n_dofs in (18, 128)
+    ):
+        opt_graph = BatchedLBFGS(
+            evaluate,
+            x0,
+            history=history,
+            n_trials=n_trials,
+            c1=1e-4,
+            atol=0.0,
+            patience=100,
+            graph=True,
+        )
+        x_graph = opt_graph.minimize(x0, n_steps)
+        torch.testing.assert_close(x_graph, x_ring, atol=0.0, rtol=0.0)
+        x_graph2 = opt_graph.minimize(x0 + 0.25, n_steps)
+        x_eager2 = opt.minimize(x0 + 0.25, n_steps)
+        torch.testing.assert_close(x_graph2, x_eager2, atol=0.0, rtol=0.0)
+
+
+def test_lbfgs_ring_aliasing_and_shape_validation(torch_device):
+    n_poses, history, n_dofs, n_trials = 3, 4, 8, 2
+    x = torch.zeros(n_poses, n_dofs, dtype=torch.float64, device=torch_device)
+    g = torch.ones_like(x)
+    s_hist = torch.zeros(
+        n_poses, history, n_dofs, dtype=torch.float64, device=torch_device
+    )
+    y_hist = torch.zeros_like(s_hist)
+    rho = torch.zeros(n_poses, history, dtype=torch.float64, device=torch_device)
+    hist_state = torch.zeros(2, n_poses, dtype=torch.int32, device=torch_device)
+    pose_scalars = torch.ones(4, n_poses, dtype=torch.float64, device=torch_device)
+    trial_x = torch.zeros(
+        n_poses, n_trials, n_dofs, dtype=torch.float64, device=torch_device
+    )
+    alpha = torch.zeros(n_poses, n_trials, dtype=torch.float64, device=torch_device)
+    small = torch.zeros(n_poses, dtype=torch.int64, device=torch_device)
+    active = torch.ones(n_poses, dtype=torch.bool, device=torch_device)
+    trial_f = torch.zeros(n_poses, n_trials, dtype=torch.float64, device=torch_device)
+    trial_g = torch.zeros_like(trial_x)
+
+    # Aliasing trial_x with s_hist slice must be rejected.
+    with pytest.raises(RuntimeError, match="alias"):
+        lbfgs_direction_ring(
+            x,
+            g,
+            s_hist,
+            y_hist,
+            rho,
+            hist_state,
+            pose_scalars,
+            s_hist[:, :n_trials],
+            alpha,
+        )
+    # Self-overlapping broadcast hist_state must be rejected.
+    bad_hist = hist_state[:1].expand(2, n_poses)
+    with pytest.raises(RuntimeError, match="non-overlapping"):
+        lbfgs_direction_ring(
+            x, g, s_hist, y_hist, rho, bad_hist, pose_scalars, trial_x, alpha
+        )
+    # Aliasing x with trial_x slice in update_ring must be rejected.
+    with pytest.raises(RuntimeError, match="alias"):
+        lbfgs_update_ring(
+            trial_x[:, 0],
+            g,
+            s_hist,
+            y_hist,
+            rho,
+            hist_state,
+            pose_scalars,
+            small,
+            active,
+            trial_x,
+            trial_f,
+            trial_g,
+            alpha,
+            1e-4,
+            1e-6,
+            5,
+        )
+    # Bad pose_scalars row count must be rejected.
+    with pytest.raises(RuntimeError, match="pose_scalars"):
+        lbfgs_direction_ring(
+            x, g, s_hist, y_hist, rho, hist_state, pose_scalars[:3], trial_x, alpha
+        )
+
+
+def test_batched_lbfgs_fixed_trial_callback_contract(torch_device):
+    """BatchedLBFGS never probes generic evaluate with trial=1; uses evaluate_initial only when provided."""
+    n_poses, n_trials, n_dofs = 3, 4, 5
+    x0 = torch.randn(n_poses, n_dofs, dtype=torch.float64, device=torch_device)
+    seen_shapes: list[tuple[int, ...]] = []
+
+    def strict_evaluate(x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        seen_shapes.append(tuple(x.shape))
+        if x.shape != (n_poses, n_trials, n_dofs):
+            raise AssertionError(f"unexpected shape {tuple(x.shape)}")
+        return (x * x).sum(-1), 2.0 * x
+
+    opt = BatchedLBFGS(
+        strict_evaluate, x0, n_trials=n_trials, graph=(torch_device.type == "cuda")
+    )
+    out = opt.minimize(x0, 5)
+    assert all(s == (n_poses, n_trials, n_dofs) for s in seen_shapes)
+    assert out.norm().item() < x0.norm().item()
+
+    init_calls = 0
+
+    def evaluate_initial(x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        nonlocal init_calls
+        init_calls += 1
+        assert x.shape == (n_poses, n_dofs)
+        return (x * x).sum(-1), 2.0 * x
+
+    opt_init = BatchedLBFGS(
+        strict_evaluate,
+        x0,
+        n_trials=n_trials,
+        graph=(torch_device.type == "cuda"),
+        evaluate_initial=evaluate_initial,
+    )
+    out_init = opt_init.minimize(x0, 5)
+    assert init_calls >= 1
+    torch.testing.assert_close(out_init, out, atol=1e-12, rtol=1e-12)
