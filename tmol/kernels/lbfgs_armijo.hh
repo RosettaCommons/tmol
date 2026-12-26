@@ -1,12 +1,12 @@
 // Fused CPU and CUDA compact L-BFGS direction and incremental history updates.
 #pragma once
 
-#include <cfloat>
 #include <cmath>
 #include <cstdint>
 #include <stdexcept>
 #include <tmol/kernels/ops.hh>
 #include <tmol/kernels/tensor_ref.hh>
+#include <tmol/optimization/armijo.hh>
 
 namespace tmol::kernels {
 
@@ -85,11 +85,17 @@ __device__ __forceinline__ void advance_hist_meta(
   }
 }
 
-template <
-    typename Real,
-    bool NegGrad,
-    bool DevMeta,
-    typename MathTag = detail::TuMathTag>
+// A captured iteration reads its ring on device; an isolated direction call
+// passes the logical depth and start directly. A zero depth requests -grad.
+struct HistoryLayout {
+  int depth, start, stride;
+  __device__ HistoryLayout(const int32_t* meta, int cap, int m, int hs)
+      : depth(meta ? meta[0] : m),
+        start(meta ? meta[1] : hs),
+        stride(meta ? cap : m) {}
+};
+
+template <typename Real, bool NegGrad, typename MathTag = detail::TuMathTag>
 __global__ __launch_bounds__(kBlockThreads) void k_lbfgs_dot_rows(
     const double* __restrict__ mat,
     const Real* __restrict__ vec,
@@ -100,24 +106,13 @@ __global__ __launch_bounds__(kBlockThreads) void k_lbfgs_dot_rows(
     int N,
     int host_m,
     int host_history_start) {
-  int m, history_start, out_stride;
-  if constexpr (DevMeta) {
-    if (hist_meta[3] & 7) return;
-    m = hist_meta[0];
-    if (m <= 0) return;
-    history_start = hist_meta[1];
-    out_stride = M_cap;
-  } else {
-    m = host_m;
-    history_start = host_history_start;
-    out_stride = m;
-  }
+  if (hist_meta && (hist_meta[3] & 7)) return;
+  auto [m, history_start, out_stride] =
+      HistoryLayout(hist_meta, M_cap, host_m, host_history_start);
   int const blk = int(blockIdx.x);
   int const p = blk / host_m;
   int const i = blk % host_m;
-  if constexpr (DevMeta) {
-    if (i >= m) return;
-  }
+  if (i >= m) return;
   int const slot = (history_start + i) % m;
   const double* row = mat + (int64_t(p) * M_cap + slot) * N;
   const Real* v = vec + int64_t(p) * N;
@@ -220,7 +215,7 @@ __device__ __forceinline__ void lbfgs_solve_lower_warp(
   }
 }
 
-template <bool DevMeta, typename MathTag = detail::TuMathTag>
+template <typename MathTag = detail::TuMathTag>
 __global__ __launch_bounds__(32) void k_lbfgs_solve_upper(
     const double* __restrict__ SY,
     const double* __restrict__ a,
@@ -232,19 +227,10 @@ __global__ __launch_bounds__(32) void k_lbfgs_solve_upper(
     int host_m,
     int host_history_start) {
   int const p = int(blockIdx.x);
-  int m, hs, stride;
-  if constexpr (DevMeta) {
-    if (hist_meta[3] & 7) return;
-    m = hist_meta[0];
-    if (m <= 0 || p >= P) return;
-    hs = hist_meta[1];
-    stride = M_cap;
-  } else {
-    if (p >= P) return;
-    m = host_m;
-    hs = host_history_start;
-    stride = host_m;
-  }
+  if (hist_meta && (hist_meta[3] & 7)) return;
+  auto [m, hs, stride] =
+      HistoryLayout(hist_meta, M_cap, host_m, host_history_start);
+  if (!m) return;
   lbfgs_solve_upper_warp(
       SY + int64_t(p) * M_cap * M_cap,
       a + int64_t(p) * stride,
@@ -255,7 +241,7 @@ __global__ __launch_bounds__(32) void k_lbfgs_solve_upper(
       hs);
 }
 
-template <typename Real, bool DevMeta, typename MathTag = detail::TuMathTag>
+template <typename Real, typename MathTag = detail::TuMathTag>
 __global__ __launch_bounds__(kBlockThreads) void k_lbfgs_q_update(
     const Real* __restrict__ grad,
     const double* __restrict__ Y,
@@ -266,16 +252,9 @@ __global__ __launch_bounds__(kBlockThreads) void k_lbfgs_q_update(
     int M_cap,
     int N,
     int host_m) {
-  int m, stride;
-  if constexpr (DevMeta) {
-    if (hist_meta[3] & 7) return;
-    m = hist_meta[0];
-    if (m <= 0) return;
-    stride = M_cap;
-  } else {
-    m = host_m;
-    stride = host_m;
-  }
+  if (hist_meta && (hist_meta[3] & 7)) return;
+  auto [m, hs, stride] = HistoryLayout(hist_meta, M_cap, host_m, 0);
+  if (!m) return;
   int const p = int(blockIdx.y);
   int const k = int(blockIdx.x) * kBlockThreads + int(threadIdx.x);
   __shared__ double sh_u[kMaxHistory];
@@ -292,7 +271,7 @@ __global__ __launch_bounds__(kBlockThreads) void k_lbfgs_q_update(
   q_buf[int64_t(p) * N + k] = qk;
 }
 
-template <bool DevMeta, typename MathTag = detail::TuMathTag>
+template <typename MathTag = detail::TuMathTag>
 __global__ __launch_bounds__(32) void k_lbfgs_solve_lower(
     const double* __restrict__ SY,
     const double* __restrict__ Du,
@@ -304,19 +283,10 @@ __global__ __launch_bounds__(32) void k_lbfgs_solve_lower(
     int host_m,
     int host_history_start) {
   int const p = int(blockIdx.x);
-  int m, hs, stride;
-  if constexpr (DevMeta) {
-    if (hist_meta[3] & 7) return;
-    m = hist_meta[0];
-    if (m <= 0 || p >= P) return;
-    hs = hist_meta[1];
-    stride = M_cap;
-  } else {
-    if (p >= P) return;
-    m = host_m;
-    hs = host_history_start;
-    stride = host_m;
-  }
+  if (hist_meta && (hist_meta[3] & 7)) return;
+  auto [m, hs, stride] =
+      HistoryLayout(hist_meta, M_cap, host_m, host_history_start);
+  if (!m) return;
   lbfgs_solve_lower_warp(
       SY + int64_t(p) * M_cap * M_cap,
       Du + int64_t(p) * stride,
@@ -327,7 +297,7 @@ __global__ __launch_bounds__(32) void k_lbfgs_solve_lower(
       hs);
 }
 
-template <typename Real, bool DevMeta, typename MathTag = detail::TuMathTag>
+template <typename Real, typename MathTag = detail::TuMathTag>
 __global__ __launch_bounds__(kBlockThreads) void k_lbfgs_assemble_d(
     const Real* __restrict__ grad,
     const double* __restrict__ q_buf,
@@ -341,18 +311,11 @@ __global__ __launch_bounds__(kBlockThreads) void k_lbfgs_assemble_d(
     int host_m) {
   int const p = int(blockIdx.y);
   int const k = int(blockIdx.x) * kBlockThreads + int(threadIdx.x);
-  int m, stride;
-  if constexpr (DevMeta) {
-    if (hist_meta[3] & 7) return;
-    m = hist_meta[0];
-    if (m <= 0) {
-      if (k < N) d_out[int64_t(p) * N + k] = -grad[int64_t(p) * N + k];
-      return;
-    }
-    stride = M_cap;
-  } else {
-    m = host_m;
-    stride = host_m;
+  if (hist_meta && (hist_meta[3] & 7)) return;
+  auto [m, hs, stride] = HistoryLayout(hist_meta, M_cap, host_m, 0);
+  if (!m) {
+    if (k < N) d_out[int64_t(p) * N + k] = -grad[int64_t(p) * N + k];
+    return;
   }
   __shared__ double sh_p[kMaxHistory];
   for (int i = int(threadIdx.x); i < m; i += kBlockThreads) {
@@ -366,6 +329,45 @@ __global__ __launch_bounds__(kBlockThreads) void k_lbfgs_assemble_d(
     dk += sh_p[i] * s_p[int64_t(i) * N];
   }
   d_out[int64_t(p) * N + k] = Real(dk);
+}
+
+template <typename Real>
+void launch_direction(
+    const Real* grad,
+    const double* Y,
+    const double* S,
+    const double* SY,
+    double* q_buf,
+    double* small_buf,
+    Real* d_out,
+    const int32_t* hist_meta,
+    int P,
+    int M_cap,
+    int N,
+    int m,
+    int history_start,
+    int pm,
+    dim3 grid_pn,
+    cudaStream_t s) {
+  int64_t stride = hist_meta ? int64_t(P) * M_cap : pm;
+  double *a = small_buf, *u_phys = a + stride, *Du = u_phys + stride,
+         *vq = Du + stride;
+  if (!hist_meta)
+    k_lbfgs_dot_rows<Real, true, detail::TuMathTag>
+        <<<pm, kBlockThreads, 0, s>>>(
+            S, grad, a, hist_meta, P, M_cap, N, m, history_start);
+  k_lbfgs_solve_upper<detail::TuMathTag><<<P, 32, 0, s>>>(
+      SY, a, u_phys, Du, hist_meta, P, M_cap, m, history_start);
+  k_lbfgs_q_update<Real, detail::TuMathTag><<<grid_pn, kBlockThreads, 0, s>>>(
+      grad, Y, u_phys, q_buf, hist_meta, P, M_cap, N, m);
+  k_lbfgs_dot_rows<double, false, detail::TuMathTag>
+      <<<pm, kBlockThreads, 0, s>>>(
+          Y, q_buf, vq, hist_meta, P, M_cap, N, m, history_start);
+  // Reuse u_phys buffer for p_phys once q_update has finished.
+  k_lbfgs_solve_lower<detail::TuMathTag><<<P, 32, 0, s>>>(
+      SY, Du, vq, u_phys, hist_meta, P, M_cap, m, history_start);
+  k_lbfgs_assemble_d<Real, detail::TuMathTag><<<grid_pn, kBlockThreads, 0, s>>>(
+      grad, q_buf, S, u_phys, d_out, hist_meta, P, M_cap, N, m);
 }
 
 template <typename Real, bool DevMeta, typename MathTag = detail::TuMathTag>
@@ -727,43 +729,6 @@ __launch_bounds__(kBlockThreads) void k_lbfgs_post_dir_and_first_trial(
 }
 
 template <typename Real>
-__device__ __forceinline__ Real positive_minstep_cuda(Real minstep) {
-  Real const floor_step =
-      sizeof(Real) == sizeof(float) ? Real(FLT_MIN) : Real(DBL_MIN);
-  return minstep > Real(0) ? minstep : floor_step;
-}
-
-template <typename Real>
-__device__ __forceinline__ void finalize_armijo_segment(
-    int p,
-    int P,
-    Real minstep,
-    const int64_t* status,
-    const Real* ls_scalars,
-    const bool* searching,
-    const bool* was_reset,
-    Real* t,
-    bool* stalled,
-    bool* needs_reset) {
-  int64_t const st_i = status[p];
-  bool const failed_i = (st_i == 3);
-  Real selected = ls_scalars[3 * P + p];  // accepted
-  if (failed_i) {
-    Real const min_step = positive_minstep_cuda(minstep);
-    Real magnitude = -ls_scalars[0 * P + p];  // -gtd
-    if (magnitude < min_step) magnitude = min_step;
-    Real retry = Real(1) / sqrt(magnitude);
-    selected = retry < Real(1) ? retry : Real(1);
-    if (was_reset[p]) {
-      stalled[p] = true;
-    } else {
-      needs_reset[p] = true;
-    }
-  }
-  t[p] = searching[p] ? selected : ls_scalars[1 * P + p];  // start_t
-}
-
-template <typename Real>
 __device__ __forceinline__ void update_convergence_segment(
     int p,
     int P,
@@ -845,86 +810,96 @@ __device__ __forceinline__ void finish_armijo_phase(
       int64_t const st_i = status[p];
       Real const alpha = ls_scalars[2 * P + p];
       Real const acc = ls_scalars[3 * P + p];
-      ls_scalars[6 * P + p] = st_i == 1   ? (alpha / factor)
-                              : st_i == 2 ? (alpha * factor * factor)
-                                          : acc;
+      optimization::ArmijoPoint<Real> point{acc, Real(0), st_i};
+      ls_scalars[6 * P + p] = point.trial(alpha, factor);
     }
     if (threadIdx.x == 0) hist_meta[3] = 1 | (any_fail ? 2 : 0);
   } else {
     for (int p = int(threadIdx.x); p < P; p += kBlockThreads) {
-      finalize_armijo_segment(
-          p,
-          P,
-          minstep,
-          status,
-          ls_scalars,
-          searching,
-          was_reset,
-          t,
-          stalled,
-          needs_reset);
+      t[p] = optimization::next_armijo_step(
+          status[p],
+          ls_scalars[p],
+          ls_scalars[3 * P + p],
+          ls_scalars[P + p],
+          searching[p],
+          minstep);
+      if (status[p] == optimization::LS_FAILED) {
+        if (was_reset[p])
+          stalled[p] = true;
+        else
+          needs_reset[p] = true;
+      }
     }
     if (threadIdx.x == 0) hist_meta[3] = any_fail ? 2 : 0;
   }
 }
 
+// Phase 0 classifies the first trial, phase 1 updates the accepted point.
+// The control CTA decides whether the batch needs another objective call.
 template <typename Real, typename MathTag = detail::TuMathTag>
-__global__ __launch_bounds__(kBlockThreads) void k_lbfgs_armijo_classify(
+__global__ __launch_bounds__(kBlockThreads) void k_lbfgs_armijo_transition(
     const Real* __restrict__ phi_eval,
     Real* __restrict__ ls_scalars,
     int64_t* __restrict__ status,
-    bool* __restrict__ ls_bools,  // [4, P]: searching, keep, failed, active
+    bool* __restrict__ ls_bools,
     Real* __restrict__ t,
     bool* __restrict__ stalled,
     bool* __restrict__ needs_reset,
     const bool* __restrict__ was_reset,
     int32_t* __restrict__ hist_meta,
     const double* __restrict__ params,
-    int P) {
-  if (hist_meta[4] != 0) return;
-  Real const minstep = Real(params[1]);
-  Real const factor = Real(params[2]);
-  Real const sigma_dec = Real(params[3]);
-  Real const sigma_inc = Real(params[4]);
-  const bool* searching = ls_bools + 0 * P;
-  bool* failed = ls_bools + 2 * P;
-  bool* active = ls_bools + 3 * P;
-
-  int any_act = 0;
+    int P,
+    int phase) {
+  if (hist_meta[4] != phase) return;
+  int any_act = 0, any_fail = 0;
   for (int p = int(threadIdx.x); p < P; p += kBlockThreads) {
-    Real const gtd = ls_scalars[0 * P + p];
-    Real const alpha = ls_scalars[2 * P + p];
-    Real const phi = phi_eval[p];
-    Real const phi0 = ls_scalars[7 * P + p];
-    bool const srch = searching[p];
-
-    bool const finite_phi = isfinite(phi);
-    Real const delta = phi - phi0;
-    bool const linear = finite_phi && (delta <= alpha * sigma_inc * gtd);
-    bool const sufficient = finite_phi && (delta <= alpha * sigma_dec * gtd);
-    bool const took = srch && (linear || sufficient);
-
-    ls_scalars[3 * P + p] = took ? alpha : Real(0);
-    ls_scalars[4 * P + p] = took ? phi : phi0;
+    using Point = optimization::ArmijoPoint<Real>;
+    Real const gtd = ls_scalars[p], phi0 = ls_scalars[7 * P + p],
+               phi = phi_eval[p];
+    Point point;
+    bool failed = false;
+    if (phase == 0) {
+      point = Point::classify(
+          ls_bools[p],
+          ls_scalars[2 * P + p],
+          phi,
+          phi0,
+          gtd,
+          Real(params[4]),
+          Real(params[3]));
+    } else {
+      Real const trial = ls_scalars[6 * P + p];
+      point = {ls_scalars[3 * P + p], ls_scalars[4 * P + p], status[p]};
+      failed = point.update(
+          trial,
+          phi,
+          ls_scalars[5 * P + p],
+          phi0,
+          gtd,
+          Real(params[3]),
+          Real(params[1]));
+      ls_scalars[2 * P + p] = trial;
+    }
+    ls_scalars[3 * P + p] = point.step;
+    ls_scalars[4 * P + p] = point.value;
     ls_scalars[5 * P + p] = phi;
-    int64_t const st_i = !srch ? 0 : linear ? 1 : !sufficient ? 2 : 0;
-    status[p] = st_i;
-    bool const act = (st_i == 1 || st_i == 2);
-    active[p] = act;
-    failed[p] = false;
-    if (act) any_act = 1;
+    status[p] = point.status;
+    ls_bools[2 * P + p] = failed;
+    ls_bools[3 * P + p] = point.active();
+    any_act |= point.active();
+    any_fail |= failed;
   }
   any_act = __syncthreads_or(any_act);
-
+  if (phase == 1) any_fail = __syncthreads_or(any_fail);
   finish_armijo_phase(
       P,
-      minstep,
-      factor,
+      Real(params[1]),
+      Real(params[2]),
       any_act,
-      0,
+      any_fail,
       ls_scalars,
       status,
-      searching,
+      ls_bools,
       was_reset,
       t,
       stalled,
@@ -933,11 +908,12 @@ __global__ __launch_bounds__(kBlockThreads) void k_lbfgs_armijo_classify(
 }
 
 template <typename Real, typename MathTag = detail::TuMathTag>
-__global__ __launch_bounds__(kBlockThreads) void k_lbfgs_classify_post(
+__global__ __launch_bounds__(kBlockThreads) void k_lbfgs_trial_post(
     Real* __restrict__ x,
     const Real* __restrict__ x_backup,
     const Real* __restrict__ d,
     Real* __restrict__ flat_grad,
+    const Real* __restrict__ prev_flat_grad,
     Real* __restrict__ grad_accepted,
     const Real* __restrict__ ls_scalars,
     const int64_t* __restrict__ status,
@@ -948,48 +924,47 @@ __global__ __launch_bounds__(kBlockThreads) void k_lbfgs_classify_post(
     int64_t* __restrict__ small_steps,
     bool* __restrict__ converged,
     int P,
-    int N) {
+    int N,
+    int phase) {
   int const p = int(blockIdx.x);
-  if (p >= P) return;
   int64_t const base = int64_t(p) * N;
   int const any_act = hist_meta[3] & 1;
-
-  // Speculative scorer replays overwrite the static gradient even when
-  // control is paused. Keep the exact accepted gradient for resume/return.
-  if (hist_meta[4] != 0) {
-    if (!any_act && (hist_meta[4] & 6)) {
+  if (hist_meta[4] != phase) {
+    // Speculative graph replays can overwrite the accepted gradient while
+    // paused.
+    if (phase == 0 && !any_act && (hist_meta[4] & 6)) {
       for (int k = int(threadIdx.x); k < N; k += kBlockThreads)
         flat_grad[base + k] = grad_accepted[base + k];
     }
     return;
   }
   if (any_act) {
-    bool const save_g = (status[p] == 1);
-    Real const tr = ls_scalars[6 * P + p];
-    if (tr == Real(0)) {
-      for (int k = int(threadIdx.x); k < N; k += kBlockThreads) {
-        if (save_g) grad_accepted[base + k] = flat_grad[base + k];
-        x[base + k] = x_backup[base + k];
-      }
-    } else {
-      for (int k = int(threadIdx.x); k < N; k += kBlockThreads) {
-        if (save_g) grad_accepted[base + k] = flat_grad[base + k];
-        x[base + k] = x_backup[base + k] + tr * d[base + k];
-      }
-    }
-  } else {
-    Real max_g = Real(0);
-    bool const want_max = (params[9] == 0.0);
+    bool const save = phase == 0 && status[p] == optimization::LS_INCREASE;
+    Real const trial = ls_scalars[6 * P + p];
     for (int k = int(threadIdx.x); k < N; k += kBlockThreads) {
-      Real const gk = flat_grad[base + k];
-      grad_accepted[base + k] = gk;
-      if (want_max) {
-        Real const ag = fabs(gk);
-        max_g = nan_propagating_max(max_g, ag);
-      }
+      int64_t i = base + k;
+      if (save) grad_accepted[i] = flat_grad[i];
+      x[i] = trial == Real(0) ? x_backup[i] : x_backup[i] + trial * d[i];
     }
-    if (want_max) max_g = block_reduce_max(max_g);
-    if (threadIdx.x == 0) {
+    return;
+  }
+  Real const step = ls_scalars[3 * P + p];
+  bool const restore = phase == 1 && ls_scalars[2 * P + p] != step;
+  bool const want_max = params[9] == 0.0;
+  Real max_g = Real(0);
+  for (int k = int(threadIdx.x); k < N; k += kBlockThreads) {
+    int64_t i = base + k;
+    if (restore) {
+      x[i] = step == Real(0) ? x_backup[i] : x_backup[i] + step * d[i];
+      flat_grad[i] = step == Real(0) ? prev_flat_grad[i] : grad_accepted[i];
+    }
+    Real const g = flat_grad[i];
+    grad_accepted[i] = g;
+    if (want_max) max_g = nan_propagating_max(max_g, Real(fabs(g)));
+  }
+  if (want_max) {
+    max_g = block_reduce_max(max_g);
+    if (threadIdx.x == 0)
       update_convergence_segment(
           p,
           P,
@@ -1000,173 +975,6 @@ __global__ __launch_bounds__(kBlockThreads) void k_lbfgs_classify_post(
           stalled,
           small_steps,
           converged);
-    }
-  }
-}
-
-template <typename Real, typename MathTag = detail::TuMathTag>
-__global__ __launch_bounds__(kBlockThreads) void k_lbfgs_armijo_update(
-    const Real* __restrict__ phi_trial_eval,
-    Real* __restrict__ ls_scalars,
-    int64_t* __restrict__ status,
-    bool* __restrict__ ls_bools,
-    Real* __restrict__ t,
-    bool* __restrict__ stalled,
-    bool* __restrict__ needs_reset,
-    const bool* __restrict__ was_reset,
-    int32_t* __restrict__ hist_meta,
-    const double* __restrict__ params,
-    int P) {
-  if (hist_meta[4] != 1) return;
-  Real const minstep = Real(params[1]);
-  Real const factor = Real(params[2]);
-  Real const sigma_dec = Real(params[3]);
-  const bool* searching = ls_bools + 0 * P;
-  bool* failed = ls_bools + 2 * P;
-  bool* active = ls_bools + 3 * P;
-
-  int any_act = 0;
-  int any_fail = 0;
-  for (int p = int(threadIdx.x); p < P; p += kBlockThreads) {
-    Real const gtd = ls_scalars[0 * P + p];
-    Real accepted_i = ls_scalars[3 * P + p];
-    Real phi_acc_i = ls_scalars[4 * P + p];
-    Real const phi_prev = ls_scalars[5 * P + p];
-    Real const trial_i = ls_scalars[6 * P + p];
-    Real const phi0 = ls_scalars[7 * P + p];
-    Real const phi_tr = phi_trial_eval[p];
-    int64_t st_i = status[p];
-    bool fail_i = false;
-
-    bool const finite_phi_tr = isfinite(phi_tr);
-    if (st_i == 1) {
-      if (finite_phi_tr && phi_tr < phi_prev) {
-        accepted_i = trial_i;
-        phi_acc_i = phi_tr;
-      }
-      st_i = 0;
-    } else if (st_i == 2) {
-      bool const armijo =
-          finite_phi_tr && ((phi_tr - phi0) <= trial_i * sigma_dec * gtd);
-      if (armijo) {
-        accepted_i = trial_i;
-        phi_acc_i = phi_tr;
-        st_i = 0;
-      } else if (!(trial_i >= positive_minstep_cuda(minstep))) {
-        if (finite_phi_tr && phi_tr < phi0) {
-          accepted_i = trial_i;
-          phi_acc_i = phi_tr;
-          st_i = 0;
-        } else {
-          accepted_i = Real(0);
-          phi_acc_i = phi0;
-          st_i = 3;
-          fail_i = true;
-        }
-      }
-    }
-
-    ls_scalars[2 * P + p] = trial_i;  // alpha = trial
-    ls_scalars[3 * P + p] = accepted_i;
-    ls_scalars[4 * P + p] = phi_acc_i;
-    ls_scalars[5 * P + p] = phi_tr;  // phi = phi_trial
-    status[p] = st_i;
-    failed[p] = fail_i;
-    bool const act = (st_i == 1 || st_i == 2);
-    active[p] = act;
-    if (act) any_act = 1;
-    if (fail_i) any_fail = 1;
-  }
-  any_act = __syncthreads_or(any_act);
-  any_fail = __syncthreads_or(any_fail);
-
-  finish_armijo_phase(
-      P,
-      minstep,
-      factor,
-      any_act,
-      any_fail,
-      ls_scalars,
-      status,
-      searching,
-      was_reset,
-      t,
-      stalled,
-      needs_reset,
-      hist_meta);
-}
-
-template <typename Real, typename MathTag = detail::TuMathTag>
-__global__ __launch_bounds__(kBlockThreads) void k_lbfgs_update_post(
-    Real* __restrict__ x,
-    const Real* __restrict__ x_backup,
-    const Real* __restrict__ d,
-    Real* __restrict__ flat_grad,
-    const Real* __restrict__ prev_flat_grad,
-    Real* __restrict__ grad_accepted,
-    const Real* __restrict__ ls_scalars,
-    const int32_t* __restrict__ hist_meta,
-    const double* __restrict__ params,
-    const bool* __restrict__ needs_reset,
-    const bool* __restrict__ stalled,
-    int64_t* __restrict__ small_steps,
-    bool* __restrict__ converged,
-    int P,
-    int N) {
-  if (hist_meta[4] != 1) return;
-  int const p = int(blockIdx.x);
-  if (p >= P) return;
-  int64_t const base = int64_t(p) * N;
-  int const any_act = hist_meta[3] & 1;
-
-  if (any_act) {
-    Real const tr = ls_scalars[6 * P + p];
-    if (tr == Real(0)) {
-      for (int k = int(threadIdx.x); k < N; k += kBlockThreads) {
-        x[base + k] = x_backup[base + k];
-      }
-    } else {
-      for (int k = int(threadIdx.x); k < N; k += kBlockThreads) {
-        x[base + k] = x_backup[base + k] + tr * d[base + k];
-      }
-    }
-  } else {
-    Real const alpha = ls_scalars[2 * P + p];
-    Real const acc = ls_scalars[3 * P + p];
-    bool const need_restore = (alpha != acc);
-    bool const use_prev = (acc == Real(0));
-    Real max_g = Real(0);
-    bool const want_max = (params[9] == 0.0);
-
-    for (int k = int(threadIdx.x); k < N; k += kBlockThreads) {
-      Real gk;
-      if (need_restore) {
-        x[base + k] = use_prev ? x_backup[base + k]
-                               : (x_backup[base + k] + acc * d[base + k]);
-        gk = use_prev ? prev_flat_grad[base + k] : grad_accepted[base + k];
-        flat_grad[base + k] = gk;
-      } else {
-        gk = flat_grad[base + k];
-      }
-      grad_accepted[base + k] = gk;
-      if (want_max) {
-        Real const ag = fabs(gk);
-        max_g = nan_propagating_max(max_g, ag);
-      }
-    }
-    if (want_max) max_g = block_reduce_max(max_g);
-    if (threadIdx.x == 0) {
-      update_convergence_segment(
-          p,
-          P,
-          max_g,
-          ls_scalars,
-          params,
-          needs_reset,
-          stalled,
-          small_steps,
-          converged);
-    }
   }
 }
 
@@ -1257,23 +1065,23 @@ void lbfgs_direction_native(
     int const n_blocks_n = (N - 1) / kBlockThreads + 1;
     dim3 const grid_pn(n_blocks_n, P);
 
-    k_lbfgs_dot_rows<Real, true, false, detail::TuMathTag>
-        <<<pm, kBlockThreads, 0, s>>>(
-            S, grad, a, nullptr, P, M_cap, N, m, history_start);
-    k_lbfgs_solve_upper<false, detail::TuMathTag><<<P, 32, 0, s>>>(
-        SY, a, u_phys, Du, nullptr, P, M_cap, m, history_start);
-    k_lbfgs_q_update<Real, false, detail::TuMathTag>
-        <<<grid_pn, kBlockThreads, 0, s>>>(
-            grad, Y, u_phys, q_buf, nullptr, P, M_cap, N, m);
-    k_lbfgs_dot_rows<double, false, false, detail::TuMathTag>
-        <<<pm, kBlockThreads, 0, s>>>(
-            Y, q_buf, vq, nullptr, P, M_cap, N, m, history_start);
-    // Reuse u_phys buffer for p_phys once q_update has finished.
-    k_lbfgs_solve_lower<false, detail::TuMathTag><<<P, 32, 0, s>>>(
-        SY, Du, vq, u_phys, nullptr, P, M_cap, m, history_start);
-    k_lbfgs_assemble_d<Real, false, detail::TuMathTag>
-        <<<grid_pn, kBlockThreads, 0, s>>>(
-            nullptr, q_buf, S, u_phys, d_out, nullptr, P, M_cap, N, m);
+    launch_direction(
+        grad,
+        Y,
+        S,
+        SY,
+        q_buf,
+        small_buf,
+        d_out,
+        nullptr,
+        P,
+        M_cap,
+        N,
+        m,
+        history_start,
+        pm,
+        grid_pn,
+        s);
 #else
     throw std::runtime_error(
         "CUDA lbfgs_direction_native called without CUDA support");
@@ -1281,6 +1089,8 @@ void lbfgs_direction_native(
     return;
   }
 
+  int slots[256];
+  for (int i = 0; i < m; ++i) slots[i] = (history_start + i) % m;
   detail::run_host_parallel(P, 2, [&](int pb, int pe) {
     double u[256], p_rot[256];
     for (int p = pb; p < pe; ++p) {
@@ -1296,17 +1106,17 @@ void lbfgs_direction_native(
       double* vq_p = vq + int64_t(p) * m;
 
       for (int i = 0; i < m; ++i) {
-        int const si = (history_start + i) % m;
+        int const si = slots[i];
         const double* s_row = s_p + int64_t(si) * N;
         double acc = 0.0;
         for (int k = 0; k < N; ++k) acc -= s_row[k] * double(g_p[k]);
         a_p[i] = acc;
       }
       for (int i = m - 1; i >= 0; --i) {
-        int const si = (history_start + i) % m;
+        int const si = slots[i];
         double ssum = a_p[i];
         for (int j = i + 1; j < m; ++j) {
-          int const sj = (history_start + j) % m;
+          int const sj = slots[j];
           ssum -= sy_p[si * M_cap + sj] * u[j];
         }
         double d = sy_p[si * M_cap + si];
@@ -1322,17 +1132,17 @@ void lbfgs_direction_native(
         for (int k = 0; k < N; ++k) q_p[k] -= ui * y_row[k];
       }
       for (int i = 0; i < m; ++i) {
-        int const si = (history_start + i) % m;
+        int const si = slots[i];
         const double* y_row = y_p + int64_t(si) * N;
         double acc = 0.0;
         for (int k = 0; k < N; ++k) acc += y_row[k] * q_p[k];
         vq_p[i] = acc;
       }
       for (int i = 0; i < m; ++i) {
-        int const si = (history_start + i) % m;
+        int const si = slots[i];
         double ssum = du_p[i] - vq_p[i];
         for (int j = 0; j < i; ++j) {
-          int const sj = (history_start + j) % m;
+          int const sj = slots[j];
           ssum -= sy_p[sj * M_cap + si] * p_rot[j];
         }
         double d = sy_p[si * M_cap + si];
@@ -1507,12 +1317,7 @@ void lbfgs_step_prep_cuda_native(
           P, mb, "lbfgs_step_prep_cuda_native P*m_bound");
       int const n_blocks_n = (N - 1) / kBlockThreads + 1;
       dim3 const grid_pn(n_blocks_n, P);
-      int64_t const p_mcap = int64_t(P) * M_cap;
       double* a = small_buf;
-      double* u_phys = a + p_mcap;
-      double* Du = u_phys + p_mcap;
-      double* vq = Du + p_mcap;
-
       if (P == 1) {
         k_lbfgs_curvature_check<Real, true, detail::TuMathTag>
             <<<1, kBlockThreads, 0, st>>>(
@@ -1560,19 +1365,23 @@ void lbfgs_step_prep_cuda_native(
       k_lbfgs_update_sy<Real, true, detail::TuMathTag>
           <<<pm, kBlockThreads, 0, st>>>(
               Y, S, SY, flat_grad, a, hist_meta, P, M_cap, N, 0, mb);
-      k_lbfgs_solve_upper<true, detail::TuMathTag>
-          <<<P, 32, 0, st>>>(SY, a, u_phys, Du, hist_meta, P, M_cap, 0, 0);
-      k_lbfgs_q_update<Real, true, detail::TuMathTag>
-          <<<grid_pn, kBlockThreads, 0, st>>>(
-              flat_grad, Y, u_phys, q_buf, hist_meta, P, M_cap, N, 0);
-      k_lbfgs_dot_rows<double, false, true, detail::TuMathTag>
-          <<<pm, kBlockThreads, 0, st>>>(
-              Y, q_buf, vq, hist_meta, P, M_cap, N, mb, 0);
-      k_lbfgs_solve_lower<true, detail::TuMathTag>
-          <<<P, 32, 0, st>>>(SY, Du, vq, u_phys, hist_meta, P, M_cap, 0, 0);
-      k_lbfgs_assemble_d<Real, true, detail::TuMathTag>
-          <<<grid_pn, kBlockThreads, 0, st>>>(
-              flat_grad, q_buf, S, u_phys, d, hist_meta, P, M_cap, N, 0);
+      launch_direction(
+          flat_grad,
+          Y,
+          S,
+          SY,
+          q_buf,
+          small_buf,
+          d,
+          hist_meta,
+          P,
+          M_cap,
+          N,
+          mb,
+          0,
+          pm,
+          grid_pn,
+          st);
     }
 
     k_lbfgs_post_dir_and_first_trial<Real, detail::TuMathTag>
@@ -1610,71 +1419,8 @@ void lbfgs_step_prep_cuda_native(
 }
 
 template <Device D, typename Real>
-void lbfgs_armijo_classify_cuda_native(
-    Real* x,
-    const Real* x_backup,
-    const Real* d,
-    Real* flat_grad,
-    Real* grad_accepted,
-    const Real* phi_eval,
-    Real* ls_scalars,
-    int64_t* status,
-    bool* ls_bools,
-    Real* t,
-    bool* converged,
-    bool* stalled,
-    bool* needs_reset,
-    const bool* was_reset,
-    int64_t* small_steps,
-    int32_t* hist_meta,
-    const double* params,
-    int P,
-    int N) {
-  if constexpr (D == Device::CUDA) {
-#ifdef __CUDACC__
-    using namespace lbfgs_cuda_detail;
-    if (P <= 0 || N <= 0) return;
-    cudaStream_t st = detail::tu_cuda_stream();
-    k_lbfgs_armijo_classify<Real, detail::TuMathTag>
-        <<<1, kBlockThreads, 0, st>>>(
-            phi_eval,
-            ls_scalars,
-            status,
-            ls_bools,
-            t,
-            stalled,
-            needs_reset,
-            was_reset,
-            hist_meta,
-            params,
-            P);
-    k_lbfgs_classify_post<Real, detail::TuMathTag><<<P, kBlockThreads, 0, st>>>(
-        x,
-        x_backup,
-        d,
-        flat_grad,
-        grad_accepted,
-        ls_scalars,
-        status,
-        hist_meta,
-        params,
-        needs_reset,
-        stalled,
-        small_steps,
-        converged,
-        P,
-        N);
-#else
-    throw std::runtime_error(
-        "CUDA lbfgs_armijo_classify_cuda_native called without CUDA support");
-#endif
-  } else {
-    throw std::runtime_error("lbfgs_armijo_classify_cuda_native is CUDA-only");
-  }
-}
-
-template <Device D, typename Real>
-void lbfgs_armijo_update_cuda_native(
+void launch_lbfgs_armijo_phase(
+    int phase,
     Real* x,
     const Real* x_backup,
     const Real* d,
@@ -1700,19 +1446,21 @@ void lbfgs_armijo_update_cuda_native(
     using namespace lbfgs_cuda_detail;
     if (P <= 0 || N <= 0) return;
     cudaStream_t st = detail::tu_cuda_stream();
-    k_lbfgs_armijo_update<Real, detail::TuMathTag><<<1, kBlockThreads, 0, st>>>(
-        phi_trial_eval,
-        ls_scalars,
-        status,
-        ls_bools,
-        t,
-        stalled,
-        needs_reset,
-        was_reset,
-        hist_meta,
-        params,
-        P);
-    k_lbfgs_update_post<Real, detail::TuMathTag><<<P, kBlockThreads, 0, st>>>(
+    k_lbfgs_armijo_transition<Real, detail::TuMathTag>
+        <<<1, kBlockThreads, 0, st>>>(
+            phi_trial_eval,
+            ls_scalars,
+            status,
+            ls_bools,
+            t,
+            stalled,
+            needs_reset,
+            was_reset,
+            hist_meta,
+            params,
+            P,
+            phase);
+    k_lbfgs_trial_post<Real, detail::TuMathTag><<<P, kBlockThreads, 0, st>>>(
         x,
         x_backup,
         d,
@@ -1720,6 +1468,7 @@ void lbfgs_armijo_update_cuda_native(
         prev_flat_grad,
         grad_accepted,
         ls_scalars,
+        status,
         hist_meta,
         params,
         needs_reset,
@@ -1727,16 +1476,36 @@ void lbfgs_armijo_update_cuda_native(
         small_steps,
         converged,
         P,
-        N);
-    k_lbfgs_check_all_done<detail::TuMathTag><<<1, kBlockThreads, 0, st>>>(
-        converged, stalled, needs_reset, was_reset, params, hist_meta, P);
+        N,
+        phase);
+    if (phase == 1)
+      k_lbfgs_check_all_done<detail::TuMathTag><<<1, kBlockThreads, 0, st>>>(
+          converged, stalled, needs_reset, was_reset, params, hist_meta, P);
 #else
     throw std::runtime_error(
-        "CUDA lbfgs_armijo_update_cuda_native called without CUDA support");
+        "CUDA lbfgs_armijo_phase called without CUDA support");
 #endif
   } else {
-    throw std::runtime_error("lbfgs_armijo_update_cuda_native is CUDA-only");
+    throw std::runtime_error("lbfgs_armijo_phase is CUDA-only");
   }
+}
+
+// Both bridge opcodes use the same control and work buffers. Classification
+// has no previous gradient because it never restores a rejected trial.
+template <Device D, typename Real, typename... Buffers>
+void lbfgs_armijo_classify_cuda_native(
+    Real* x,
+    const Real* backup,
+    const Real* d,
+    Real* grad,
+    Buffers... buffers) {
+  launch_lbfgs_armijo_phase<D, Real>(
+      0, x, backup, d, grad, nullptr, buffers...);
+}
+
+template <Device D, typename Real, typename... Buffers>
+void lbfgs_armijo_update_cuda_native(Real* x, Buffers... buffers) {
+  launch_lbfgs_armijo_phase<D, Real>(1, x, buffers...);
 }
 
 }  // namespace tmol::kernels

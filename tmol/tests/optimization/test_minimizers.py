@@ -76,7 +76,15 @@ def test_build_kinforest_sfxn_network_smoke(
     mm.move_all_named_torsions = True
 
     kf_sfxn_net = _build_kinforest_network(pose_stack, sfxn, ff, mm)
-    assert kf_sfxn_net is not None
+    # Reset a jagged network with different fixed DOFs and padding. Direct
+    # evaluation must use the new base in every slot it does not overwrite.
+    coords = pose_stack.coords * 1.01
+    coords[~pose_stack.real_atoms] = 123.0
+    updated = attrs.evolve(pose_stack, coords=coords)
+    assert kf_sfxn_net._reset(sfxn, updated, ff, mm)
+    assert kf_sfxn_net.direct_value_and_grad() is not None
+    torch.testing.assert_close(kf_sfxn_net._work_dofs, kf_sfxn_net.full_dofs)
+    torch.testing.assert_close(kf_sfxn_net._work_coords, kf_sfxn_net.full_coords)
 
 
 def test_cartesian_minimizer_reuses_compatible_network(

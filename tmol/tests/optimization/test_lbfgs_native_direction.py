@@ -16,6 +16,10 @@ def _history(P: int, M_cap: int, N: int, m: int, dtype: torch.dtype):
     S[:, :m] = torch.randn(P, m, N, generator=gen, dtype=torch.float64)
     Y = S @ A
     SY = S @ Y.transpose(1, 2)  # SY[p, a, b] = s_a . y_b
+    # Unpublished slots and scratch can contain arbitrary values after reset.
+    for matrix in (Y, S, SY):
+        matrix[:, m:] = float("nan")
+    SY[:, :, m:] = float("nan")
     grad = torch.randn(P, N, generator=gen, dtype=torch.float64).to(dtype)
     return grad, Y, S, SY
 
@@ -25,6 +29,8 @@ def _direction(grad, Y, S, SY, m: int, history_start: int) -> torch.Tensor:
     d = torch.empty_like(grad)
     q_buf = torch.empty(P, N, dtype=torch.float64, device=grad.device)
     small = torch.empty(4 * P * Y.shape[1], dtype=torch.float64, device=grad.device)
+    for buf in (d, q_buf, small):
+        buf.fill_(float("nan"))
     _bridge.lbfgs_op(0, [grad, Y, S, SY, q_buf, small, d], m, history_start)
     return d
 
@@ -32,7 +38,7 @@ def _direction(grad, Y, S, SY, m: int, history_start: int) -> torch.Tensor:
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
 @pytest.mark.parametrize(
     ("P", "M_cap", "m", "history_start"),
-    [(1, 4, 4, 0), (1, 40, 37, 11), (2, 64, 64, 63), (1, 256, 256, 97)],
+    [(1, 4, 4, 0), (3, 40, 37, 11), (2, 64, 64, 63), (1, 256, 256, 97)],
 )
 def test_cuda_direction_matches_cpu_fp64(P, M_cap, m, history_start):
     """CUDA triangular solves (right-looking lower) match the CPU two-loop."""

@@ -131,25 +131,23 @@ class SegmentedLBFGSPolicy(SegmentedLBFGSSetup):
                 gtd_seg = self._dot_seg(flat_grad, d)
         ctx.gtd_seg = gtd_seg
 
-    def _segment_line_search(self, ctx, linefn_vec):
-        """Line search with an independent step size per segment."""
-        # a segment with no downhill direction cannot search; any negative
-        # slope is worth searching, however small, since the Armijo test
-        # scales with it
-        searching, start_t = self._search_prep(ctx)
-
-        accepted, phi_accepted, ls_evals, status, trial_is_accepted = self._line_search(
-            linefn_vec,
-            ctx.gtd_seg,
-            ctx.prev_loss_vec,  # energies at x_backup
-            start_t,
-            searching,
-            factor=0.5,
-            sigma_decrease=0.1,
-            sigma_increase=0.8,
-            minstep=self._minstep,
+    def _search_steps(self, func, slope, baseline, start, searching):
+        accepted, value, evals, status, at_accepted = self._line_search(
+            func, slope, baseline, start, searching, minstep=self._minstep
         )
-        ctx.ls_evals = ls_evals
+        next_step, failed = self._finalize_search(
+            status, slope, accepted, start, searching, self._minstep
+        )
+        return accepted, value, evals, at_accepted, next_step, failed
+
+    def _segment_line_search(self, ctx, linefn_vec):
+        """Find the next accepted point and gradient for each segment."""
+        searching, start = self._search_prep(ctx)
+        accepted, phi_accepted, ctx.ls_evals, trial_is_accepted, ctx.t, failed = (
+            self._search_steps(
+                linefn_vec, ctx.gtd_seg, ctx.prev_loss_vec, start, searching
+            )
+        )
 
         if self.value_only_line_search:
             self._update_trial(ctx, accepted)
@@ -167,14 +165,6 @@ class SegmentedLBFGSPolicy(SegmentedLBFGSSetup):
 
         # a failed search gets one steepest-descent restart, applied on the next
         # iteration so the other segments are not held up; then it is retired
-        ctx.t, failed = self._finalize_search(
-            status,
-            ctx.gtd_seg,
-            accepted,
-            start_t,
-            searching,
-            self._minstep,
-        )
         any_failed = self._any_true(failed)
         if any_failed:
             self._record_failures(ctx, failed)

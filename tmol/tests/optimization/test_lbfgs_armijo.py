@@ -1273,7 +1273,7 @@ def test_lbfgs_armijo_scalar_tensor_lr_accepted_and_invalid_rejected(torch_devic
         x = torch.nn.Parameter(
             torch.tensor([3.0, -2.0], dtype=torch.float32, device=torch_device)
         )
-        opt = LBFGS_Armijo([x], lr=good_lr, max_iter=10)
+        opt = LBFGS_Armijo([x], lr=good_lr, atol=x.new_tensor(1e-2), max_iter=10)
         opt.step(lambda: _simple_quad_step(x))
         assert float(x.detach().square().sum()) < 1e-3
 
