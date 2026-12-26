@@ -153,10 +153,27 @@ def _tensor_has_hooks(tensor: torch.Tensor) -> bool:
 
 
 def _tensor_is_dual(tensor: torch.Tensor) -> bool:
-    return torch.autograd.forward_ad.unpack_dual(tensor)[1] is not None
+    if torch.autograd.forward_ad.unpack_dual(tensor)[1] is not None:
+        return True
+    functorch = getattr(torch._C, "_functorch", None)
+    return bool(functorch is not None and functorch.is_functorch_wrapped_tensor(tensor))
 
 
 def _tensor_state_token(tensor: torch.Tensor, *, include_version: bool = True) -> tuple:
+    is_dual = _tensor_is_dual(tensor)
+    if is_dual:
+        return (
+            id(tensor),
+            None,
+            None,
+            tuple(tensor.shape),
+            None,
+            None,
+            tensor.dtype,
+            tensor.device,
+            tensor.requires_grad,
+            True,
+        )
     return (
         id(tensor),
         tensor.data_ptr(),
@@ -167,7 +184,7 @@ def _tensor_state_token(tensor: torch.Tensor, *, include_version: bool = True) -
         tensor.dtype,
         tensor.device,
         tensor.requires_grad,
-        _tensor_is_dual(tensor),
+        False,
     )
 
 
@@ -218,6 +235,9 @@ def _iter_scorer_live_tensors(scorer: object):
 
 def _scorer_has_live_grad_or_hooks(scorer: object) -> bool:
     if getattr(scorer, "_has_trainable_term_parameters", False):
+        return True
+    fwd_guard = getattr(scorer, "_has_forward_ad_or_functorch_state", None)
+    if fwd_guard is not None and (fwd_guard() if callable(fwd_guard) else fwd_guard):
         return True
     for attr in (
         "_can_replay_cuda_graph",
@@ -1228,7 +1248,9 @@ def _run_min(
     closure._graph_owner = sfxn_module
     closure._graph_weights = weights
     closure._graph_state_token = (
-        None if scorer is None else _scorer_live_state_token(scorer)
+        None
+        if not graph_objective or scorer is None
+        else _scorer_live_state_token(scorer)
     )
 
     def value_only_closure() -> torch.Tensor:
