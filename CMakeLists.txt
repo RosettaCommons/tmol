@@ -412,27 +412,34 @@ set(_C_SOURCES
 )
 
 if(TMOL_HAS_CUDA)
-  set(_C_CUDA_NONBONDED_SOURCES
-    tmol/backends/torch/torch_bridge_nb_pair_pose_fwd.cuda.cu
-    tmol/backends/torch/torch_bridge_nb_hbond_pose_fwd.cuda.cu
-    tmol/backends/torch/torch_bridge_nb_pair_pose_bwd.cuda.cu
-    tmol/backends/torch/torch_bridge_nb_pair_rot.cuda.cu
-    tmol/backends/torch/torch_bridge_nb_ljlk_pose.cuda.cu
-    tmol/backends/torch/torch_bridge_nb_ljlk_rot_plan.cuda.cu
-    tmol/backends/torch/torch_bridge_nb_lk_ball_pose.cuda.cu
-    tmol/backends/torch/torch_bridge_nb_lk_ball_rot.cuda.cu
-    tmol/backends/torch/torch_bridge_nb_lk_ball_plan.cuda.cu
-    tmol/backends/torch/torch_bridge_nb_hbond_plan.cuda.cu
-  )
+  # Keep local builds parallel. In cu13 wheels, compile related bridge entry
+  # points together: nvcc emits a shared specialization once per architecture
+  # and compresses similar kernels in the same image. Never mix math modes.
+  function(tmol_bridge_sources output group)
+    set(sources "")
+    set(includes "")
+    foreach(name IN LISTS ARGN)
+      set(source "tmol/backends/torch/torch_bridge_${name}.cuda.cu")
+      list(APPEND sources "${source}")
+      string(APPEND includes "#include <${source}>\n")
+    endforeach()
+    if(TMOL_OPS_CUDA STREQUAL "13")
+      set(sources "${CMAKE_CURRENT_BINARY_DIR}/bridge_${group}.cu")
+      file(GENERATE OUTPUT "${sources}" CONTENT "${includes}")
+    endif()
+    set(${output} ${${output}} ${sources} PARENT_SCOPE)
+  endfunction()
+
+  tmol_bridge_sources(_C_SOURCES exact_score
+    exact_pose_fwd exact_pose_bwd exact_rot_fwd exact_rot_bwd exact_plan exact_na_constraint)
+  tmol_bridge_sources(_C_CUDA_NONBONDED_SOURCES pair
+    nb_pair_pose_fwd nb_pair_pose_bwd nb_pair_rot nb_hbond_pose_fwd nb_hbond_plan)
+  tmol_bridge_sources(_C_CUDA_NONBONDED_SOURCES ljlk nb_ljlk_pose nb_ljlk_rot_plan)
+  tmol_bridge_sources(_C_CUDA_NONBONDED_SOURCES lk_ball
+    nb_lk_ball_pose nb_lk_ball_rot nb_lk_ball_plan)
   list(APPEND _C_SOURCES
-    tmol/backends/torch/torch_bridge_exact_pose_fwd.cuda.cu
-    tmol/backends/torch/torch_bridge_exact_pose_bwd.cuda.cu
-    tmol/backends/torch/torch_bridge_exact_na_constraint.cuda.cu
-    tmol/backends/torch/torch_bridge_exact_rot_fwd.cuda.cu
-    tmol/backends/torch/torch_bridge_exact_rot_bwd.cuda.cu
     tmol/backends/torch/torch_bridge_exact_kin.cuda.cu
     tmol/backends/torch/torch_bridge_exact_pack.cuda.cu
-    tmol/backends/torch/torch_bridge_exact_plan.cuda.cu
     ${_C_CUDA_NONBONDED_SOURCES}
     tmol/backends/cuda/score/common/whole_pose_scoring.cuda.cu
     tmol/backends/cuda/dock/lbfgs_compiled.cuda.cu
