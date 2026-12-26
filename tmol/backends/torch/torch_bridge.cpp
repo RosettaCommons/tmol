@@ -75,7 +75,7 @@ class ExactPoseScoreAutograd
   static std::vector<Tensor> forward(
       AutogradContext* ctx,
       Tensor rot_coords,
-      std::vector<Tensor> args,
+      const std::vector<Tensor>& args,
       int64_t op_id,
       bool output_block_pair) {
     auto res = dispatch_device(rot_coords, [&](auto d) {
@@ -132,7 +132,7 @@ class ExactRotamerScoreAutograd
   static std::vector<Tensor> forward(
       AutogradContext* ctx,
       Tensor rot_coords,
-      std::vector<Tensor> args,
+      const std::vector<Tensor>& args,
       int64_t op_id,
       bool output_block_pair,
       bool topology_only) {
@@ -195,7 +195,7 @@ class NaTorsionPoseAutograd
   static std::vector<Tensor> forward(
       AutogradContext* ctx,
       Tensor coords,
-      std::vector<Tensor> args,
+      const std::vector<Tensor>& args,
       double pucker_temperature,
       double bin_blend_sdev) {
     auto res = dispatch_device(coords, [&](auto d) {
@@ -250,7 +250,9 @@ class LeafAtomsAutograd
     : public tmol::native::autograd::Function<LeafAtomsAutograd> {
  public:
   static Tensor forward(
-      AutogradContext* ctx, Tensor orig_coords, std::vector<Tensor> args) {
+      AutogradContext* ctx,
+      Tensor orig_coords,
+      const std::vector<Tensor>& args) {
     auto all = pack_saved({orig_coords}, args);
     Tensor new_coords = dispatch_device(
         orig_coords, [&](auto d) { return d.leaf_atoms(false, all); });
@@ -260,12 +262,9 @@ class LeafAtomsAutograd
 
   static tensor_list backward(AutogradContext* ctx, tensor_list grad_outputs) {
     auto saved = ctx->get_saved_variables();
-    std::vector<Tensor> all;
-    all.reserve(saved.size() + 1);
-    all.insert(all.end(), saved.begin(), saved.end());
-    all.push_back(grad_outputs[0].contiguous());
+    saved.push_back(grad_outputs[0].contiguous());
     Tensor d_orig = dispatch_device(
-        saved[0], [&](auto d) { return d.leaf_atoms(true, all); });
+        saved[0], [&](auto d) { return d.leaf_atoms(true, saved); });
     return {d_orig, Tensor()};
   }
 };
@@ -314,7 +313,7 @@ class NonbondedPoseAutograd
   static std::vector<Tensor> forward(
       AutogradContext* ctx,
       Tensor rot_coords,
-      std::vector<Tensor> args,
+      const std::vector<Tensor>& args,
       int64_t op_id,
       double max_dis,
       bool output_block_pair,
@@ -367,7 +366,7 @@ class NonbondedRotamerAutograd
   static std::vector<Tensor> forward(
       AutogradContext* ctx,
       Tensor rot_coords,
-      std::vector<Tensor> args,
+      const std::vector<Tensor>& args,
       int64_t op_id,
       double max_dis,
       bool output_block_pair) {
@@ -417,7 +416,7 @@ class LJLKElecPoseAutograd
   static std::vector<Tensor> forward(
       AutogradContext* ctx,
       Tensor rot_coords,
-      std::vector<Tensor> args,
+      const std::vector<Tensor>& args,
       Tensor score_weights,
       bool weighted,
       int64_t n_valid_rots) {
@@ -509,7 +508,9 @@ class WaterGenAutograd
     : public tmol::native::autograd::Function<WaterGenAutograd> {
  public:
   static Tensor forward(
-      AutogradContext* ctx, Tensor rot_coords, std::vector<Tensor> args) {
+      AutogradContext* ctx,
+      Tensor rot_coords,
+      const std::vector<Tensor>& args) {
     Tensor waters = dispatch_with_mps(
         rot_coords, [&](auto d) { return d.water_gen_fwd(rot_coords, args); });
     ctx->save_for_backward(pack_saved({rot_coords}, args));
@@ -537,8 +538,8 @@ class LKBallPoseAutograd
       AutogradContext* ctx,
       Tensor rot_coords,
       Tensor water_coords,
-      std::vector<Tensor> args,
-      std::vector<Tensor> water_meta,
+      const std::vector<Tensor>& args,
+      const std::vector<Tensor>& water_meta,
       double max_dis,
       bool output_block_pair,
       bool allow_split_backward) {
@@ -599,7 +600,7 @@ class LKBallRotamerAutograd
       AutogradContext* ctx,
       Tensor rot_coords,
       Tensor water_coords,
-      std::vector<Tensor> args,
+      const std::vector<Tensor>& args,
       double max_dis,
       bool output_block_pair) {
     auto res = dispatch_with_mps(rot_coords, [&](auto d) {
@@ -892,7 +893,7 @@ std::vector<Tensor> conformer_op(
 
 std::vector<Tensor> dun_sample_chi_op(
     std::vector<Tensor> args, int64_t max_samples) {
-  TORCH_CHECK(!args.empty(), "kin_stencil requires at least one tensor");
+  TORCH_CHECK(!args.empty(), "dun_sample_chi requires tensor inputs");
   return dispatch_device(
       args[0], [&](auto d) { return d.dun_sample_chi(args, max_samples); });
 }
