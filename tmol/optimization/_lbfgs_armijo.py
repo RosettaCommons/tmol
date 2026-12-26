@@ -419,6 +419,7 @@ class LBFGS_Armijo(SegmentedLBFGSPolicy, Optimizer):
         wrapped._batched_poll = getattr(closure, "_batched_poll", False)
         wrapped._graph_owner = getattr(closure, "_graph_owner", None)
         wrapped._graph_weights = getattr(closure, "_graph_weights", None)
+        wrapped._graph_state_token = getattr(closure, "_graph_state_token", None)
         return wrapped
 
     def _setup_group(self):
@@ -598,7 +599,7 @@ class LBFGS_Armijo(SegmentedLBFGSPolicy, Optimizer):
                 torch.empty((poses, seg_size), dtype=dtype, device=device),
                 torch.empty((poses, seg_size), dtype=dtype, device=device),
                 torch.empty((poses, seg_size), dtype=dtype, device=device),
-                torch.empty((poses, seg_size), dtype=dtype, device=device),
+                torch.zeros((poses, seg_size), dtype=dtype, device=device),
                 torch.empty((0,), dtype=torch.bool, device=device),
             )
             self._sy_scratch = scratch
@@ -929,13 +930,14 @@ class LBFGS_Armijo(SegmentedLBFGSPolicy, Optimizer):
         params_dev.copy_(params_host, non_blocking=True)
         return (Y, S, SY, q_buf, small_buf, *bufs)
 
-    def _capture_outer_graph(self, key, owner, device, evaluate):
+    def _capture_outer_graph(self, key, owner, weights, device, evaluate):
         cached = self._outer_graph_cache
         if (
             key is not None
             and cached is not None
             and cached[0] == key
             and cached[1]() is owner
+            and (weights is None if cached[3] is None else cached[3]() is weights)
         ):
             return cached[2]
         stream = torch.cuda.Stream(device=device)
@@ -949,7 +951,12 @@ class LBFGS_Armijo(SegmentedLBFGSPolicy, Optimizer):
                 graph.capture_end()
         torch.cuda.current_stream(device).wait_stream(stream)
         if key is not None:
-            self._outer_graph_cache = (key, weakref.ref(owner), graph)
+            self._outer_graph_cache = (
+                key,
+                weakref.ref(owner),
+                graph,
+                None if weights is None else weakref.ref(weights),
+            )
         return graph
 
     def _run_step_loop(self, ctx, closure, line_search_closure):
@@ -1006,6 +1013,7 @@ class LBFGS_Armijo(SegmentedLBFGSPolicy, Optimizer):
 
         owner = getattr(closure, "_graph_owner", None)
         weights = getattr(closure, "_graph_weights", None)
+        state_token = getattr(closure, "_graph_state_token", None)
         cache_key = (
             None
             if not will_graph or owner is None
@@ -1013,6 +1021,7 @@ class LBFGS_Armijo(SegmentedLBFGSPolicy, Optimizer):
                 id(owner),
                 ctx.x.data_ptr(),
                 0 if weights is None else weights.data_ptr(),
+                state_token,
                 m_cap,
                 ctx.x.dtype,
                 dev,
@@ -1098,7 +1107,7 @@ class LBFGS_Armijo(SegmentedLBFGSPolicy, Optimizer):
             # its full capacity as a launch bound and read its size on device.
             if submitted == 2 and will_graph:
                 graph = self._capture_outer_graph(
-                    cache_key, owner, dev, lambda: evaluate(2, m_cap)
+                    cache_key, owner, weights, dev, lambda: evaluate(2, m_cap)
                 )
             if graph is None:
                 evaluate(global_iter, min(m_cap, start_hist_count + submitted))
