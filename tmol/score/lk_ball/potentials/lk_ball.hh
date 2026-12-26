@@ -760,16 +760,19 @@ struct lk_ball_score {
     Real const rw = lkball_globals<Real>::ramp_width_A2();
     Real const d2_low = lk_d2_low(j.lj_radius);
 
-    bool has_w = false;
+    unsigned int valid_mask = 0u;
     Real desolv_exp_sum = Real(0);
+    Real e_w[MAX_WATER];
     for (int w = 0; w < MAX_WATER; ++w) {
       Real3 const W = coord_from_shared(wi_coords, wi_base + w);
       if (tmol::portable::math::isnan(W[0])) continue;
-      has_w = true;
+      valid_mask |= (1u << w);
       Real const d2_delta = (J - W).squaredNorm() - d2_low;
-      desolv_exp_sum += tmol::portable::math::fast_exp(-d2_delta);
+      Real const e = tmol::portable::math::fast_exp(-d2_delta);
+      e_w[w] = e;
+      desolv_exp_sum += e;
     }
-    if (!has_w) return Real(0);
+    if (valid_mask == 0u) return Real(0);
 
     Real const sigma = lj_sigma<Real>(i, j, global);
     Real3 const delta_ij = I - J;
@@ -794,12 +797,9 @@ struct lk_ball_score {
     if (desolv.dV != Real(0) && w_ball_iso != Real(0)) {
       Real const sc = w_ball_iso * desolv.dV;
       for (int w = 0; w < MAX_WATER; ++w) {
+        if ((valid_mask & (1u << w)) == 0u) continue;
         Real3 const W = coord_from_shared(wi_coords, wi_base + w);
-        if (tmol::portable::math::isnan(W[0])) continue;
-        Real3 const delta = J - W;
-        Real const e =
-            tmol::portable::math::fast_exp(-(delta.squaredNorm() - d2_low));
-        Real3 const g = (sc * e) * delta;
+        Real3 const g = (sc * e_w[w]) * (J - W);
         dJ_out += g;
         add_dWI(w, -g);
       }
