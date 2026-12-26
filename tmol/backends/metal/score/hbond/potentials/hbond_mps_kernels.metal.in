@@ -36,7 +36,10 @@ typedef HBondCtxMetal<float, int32_t, 4, 1, 1> PoseDerivCtx;
 // Rotamer scoring: output is [term, rot_pair], dispatch is [3, rot_pair].
 typedef HBondCtxMetal<float, int32_t, 2, 2, 2> RotCtx;
 
-typedef tmol::score::common::AtomPairSharedMem<float, launch_t> HBondShared;
+struct HBondShared {
+  enum { nt = launch_t::sm_ptx::nt };
+  int unused;
+};
 
 // One float per simdgroup in the threadgroup. nt is 32 and the simdgroup
 // width on Apple silicon is also 32, so this is a single slot -- but sizing
@@ -52,47 +55,59 @@ typedef tmol::score::common::AtomPairSharedMem<float, launch_t> HBondShared;
 
 // Whole-pose entries first read their block pair from the neighbor list; the
 // body call then names it `candidate`.
-#define TMOL_HBOND_POSE_ENTRY(ENTRY_NAME, CTX_T, BODY_CALL) \
-  TMOL_HBOND_ENTRY_AT(                                       \
-      ENTRY_NAME,                                            \
-      CTX_T,                                                 \
-      TMOL_MPS_BLOCK_NEIGHBOR_CANDIDATE(                     \
-          candidate, ctx.dispatch_indices, cta),             \
+#define TMOL_HBOND_POSE_ENTRY(ENTRY_NAME, CTX_T, BODY_CALL)                    \
+  TMOL_HBOND_ENTRY_AT(                                                         \
+      ENTRY_NAME,                                                              \
+      CTX_T,                                                                   \
+      TMOL_MPS_BLOCK_NEIGHBOR_CANDIDATE(candidate, ctx.dispatch_indices, cta), \
       BODY_CALL)
 
-#define TMOL_HBOND_ENTRY_AT(ENTRY_NAME, CTX_T, PREAMBLE, BODY_CALL)          \
-  kernel void ENTRY_NAME(                                                    \
-      device const int64_t* meta [[buffer(0)]],                              \
-      TMOL_MPS_BIND_26, \
-      uint cta [[threadgroup_position_in_grid]],                            \
-      uint tid [[thread_position_in_threadgroup]],                           \
-      uint n_threads [[threads_per_threadgroup]]) {                          \
-    static_assert(                                                           \
-        CTX_T::n_views == 26,                                                \
-        "buffer bindings here must cover every view visit_views enumerates");\
-    device void* ptrs[26] = {TMOL_MPS_PTRS_26};                                                                \
-    threadgroup HBondShared shared;                                          \
-    threadgroup float reduce_scratch[TMOL_N_SIMDS];                          \
-    CTX_T ctx = tmol::score::common::mps_build_ctx<CTX_T>(ptrs, meta);                     \
-    PREAMBLE;                                                                \
-    Lane lane(tid, n_threads, reduce_scratch);                               \
-    BODY_CALL;                                                               \
+#define TMOL_HBOND_ENTRY_AT(ENTRY_NAME, CTX_T, PREAMBLE, BODY_CALL)           \
+  kernel void ENTRY_NAME(                                                     \
+      device const int64_t* meta [[buffer(0)]],                               \
+      TMOL_MPS_BIND_26,                                                       \
+      uint cta [[threadgroup_position_in_grid]],                              \
+      uint tid [[thread_position_in_threadgroup]],                            \
+      uint n_threads [[threads_per_threadgroup]]) {                           \
+    static_assert(                                                            \
+        CTX_T::n_views == 26,                                                 \
+        "buffer bindings here must cover every view visit_views enumerates"); \
+    device void* ptrs[26] = {TMOL_MPS_PTRS_26};                               \
+    threadgroup HBondShared shared;                                           \
+    threadgroup float reduce_scratch[TMOL_N_SIMDS];                           \
+    CTX_T ctx = tmol::score::common::mps_build_ctx<CTX_T>(ptrs, meta);        \
+    PREAMBLE;                                                                 \
+    Lane lane(tid, n_threads, reduce_scratch);                                \
+    BODY_CALL;                                                                \
   }
 
 #define TMOL_HBOND_CALL(type, mode, index) \
-  (hbond_evaluate_pair<type<float, int32_t>, PairEvaluationMode::mode, \
-      DeviceOperations, tmol::Device::MPS>(ctx, shared, index, lane))
+  (hbond_evaluate_pair<                    \
+      type<float, int32_t>,                \
+      PairEvaluationMode::mode,            \
+      DeviceOperations,                    \
+      tmol::Device::MPS>(ctx, shared, index, lane))
 
-#define TMOL_HBOND_ENTRIES(name, type, id) \
-  TMOL_HBOND_POSE_ENTRY(name##_pose_eval_energies_f32, PoseCtx, \
-      TMOL_HBOND_CALL(type, Energy, candidate)) \
-  TMOL_HBOND_POSE_ENTRY(name##_pose_eval_energies_derivs_f32, PoseCtx, \
+#define TMOL_HBOND_ENTRIES(name, type, id)                    \
+  TMOL_HBOND_POSE_ENTRY(                                      \
+      name##_pose_eval_energies_f32,                          \
+      PoseCtx,                                                \
+      TMOL_HBOND_CALL(type, Energy, candidate))               \
+  TMOL_HBOND_POSE_ENTRY(                                      \
+      name##_pose_eval_energies_derivs_f32,                   \
+      PoseCtx,                                                \
       TMOL_HBOND_CALL(type, EnergyAndDerivatives, candidate)) \
-  TMOL_HBOND_POSE_ENTRY(name##_pose_eval_derivs_f32, PoseDerivCtx, \
-      TMOL_HBOND_CALL(type, Backward, candidate)) \
-  TMOL_HBOND_ENTRY(name##_rotamer_eval_energies_f32, RotCtx, \
-      TMOL_HBOND_CALL(type, Energy, int(cta))) \
-  TMOL_HBOND_ENTRY(name##_rotamer_eval_derivs_energies_f32, RotCtx, \
+  TMOL_HBOND_POSE_ENTRY(                                      \
+      name##_pose_eval_derivs_f32,                            \
+      PoseDerivCtx,                                           \
+      TMOL_HBOND_CALL(type, Backward, candidate))             \
+  TMOL_HBOND_ENTRY(                                           \
+      name##_rotamer_eval_energies_f32,                       \
+      RotCtx,                                                 \
+      TMOL_HBOND_CALL(type, Energy, int(cta)))                \
+  TMOL_HBOND_ENTRY(                                           \
+      name##_rotamer_eval_derivs_energies_f32,                \
+      RotCtx,                                                 \
       TMOL_HBOND_CALL(type, EnergyAndDerivatives, int(cta)))
 
 TMOL_HBOND_SCORES(TMOL_HBOND_ENTRIES)

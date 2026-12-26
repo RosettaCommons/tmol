@@ -54,6 +54,16 @@ def AH_dist_V(
       dist, AHdist_poly.coeffs, AHdist_poly.range, AHdist_poly.bound);
 }
 
+// An angle with a collapsed arm has no coordinate derivative. Keep the
+// value-only convention and choose the zero derivative at that point.
+template <typename Real>
+def hbond_angle_V_dV(Real3 A, Real3 B, Real3 C) ->
+    typename pt_interior_angle<Real>::V_dV_T {
+  if ((A - B).squaredNorm() == 0 || (C - B).squaredNorm() == 0)
+    return {pt_interior_angle<Real>::V(A, B, C), {}, {}, {}};
+  return pt_interior_angle<Real>::V_dV(A, B, C);
+}
+
 template <typename Real, typename PolyReal>
 def AHD_angle_V_dV(
     Real3 A,
@@ -62,7 +72,7 @@ def AHD_angle_V_dV(
     TMOL_DEVICE_REF(HBondPoly<PolyReal> const) cosAHD_poly)
     -> tuple<Real, Real3, Real3, Real3> {
   // In non-cos space
-  auto AHD = pt_interior_angle<Real>::V_dV(A, H, D);
+  auto AHD = hbond_angle_V_dV(A, H, D);
   auto poly = bound_poly<11, Real, PolyReal, PolyReal>::V_dV(
       AHD.V, cosAHD_poly.coeffs, cosAHD_poly.range, cosAHD_poly.bound);
 
@@ -95,7 +105,10 @@ def _BAH_angle_base_form_V_dV(
   Real3 AH = H - A;
   Real3 BA = A - B;
 
-  auto cosT = cos_interior_angle<Real>::V_dV(AH, BA);
+  // With no direction the cosine is undefined. Use zero in both passes.
+  bool const collapsed = AH.squaredNorm() == 0 || BA.squaredNorm() == 0;
+  auto cosT = collapsed ? typename cos_interior_angle<Real>::V_dV_T{}
+                        : cos_interior_angle<Real>::V_dV(AH, BA);
   auto poly = bound_poly<11, Real, PolyReal, PolyReal>::V_dV(
       cosT.V, cosBAH_poly.coeffs, cosBAH_poly.range, cosBAH_poly.bound);
 
@@ -115,7 +128,9 @@ def _BAH_angle_base_form_V(
   Real3 AH = H - A;
   Real3 BA = A - B;
 
-  Real cosT = cos_interior_angle<Real>::V(AH, BA);
+  Real cosT = AH.squaredNorm() == 0 || BA.squaredNorm() == 0
+                  ? Real(0)
+                  : cos_interior_angle<Real>::V(AH, BA);
   return bound_poly<11, Real, PolyReal, PolyReal>::V(
       cosT, cosBAH_poly.coeffs, cosBAH_poly.range, cosBAH_poly.bound);
 }
@@ -306,13 +321,20 @@ def B0BAH_chi_V_dV(
     // SP-2 Chi Angle
     Real BAH;
     Real3 dBAH_dB, dBAH_dA, dBAH_dH;
-    tie(BAH, dBAH_dB, dBAH_dA, dBAH_dH) =
-        pt_interior_angle<Real>::V_dV(B, A, H).astuple();
+    tie(BAH, dBAH_dB, dBAH_dA, dBAH_dH) = hbond_angle_V_dV(B, A, H).astuple();
 
     Real B0BAH;
     Real3 dB0BAH_dB0, dB0BAH_dB, dB0BAH_dA, dB0BAH_dH;
-    tie(B0BAH, dB0BAH_dB0, dB0BAH_dB, dB0BAH_dA, dB0BAH_dH) =
-        dihedral_angle<Real>::V_dV(B0, B, A, H).astuple();
+    auto const axis = B - A;
+    if ((B0 - B).cross(axis).squaredNorm() == 0
+        || (H - A).cross(axis).squaredNorm() == 0) {
+      // A collapsed plane has a value convention but no torsion gradient.
+      B0BAH = dihedral_angle<Real>::V(B0, B, A, H);
+      dB0BAH_dB0 = dB0BAH_dB = dB0BAH_dA = dB0BAH_dH = Real3{};
+    } else {
+      tie(B0BAH, dB0BAH_dB0, dB0BAH_dB, dB0BAH_dA, dB0BAH_dH) =
+          dihedral_angle<Real>::V_dV(B0, B, A, H).astuple();
+    }
 
     Real E, dE_dBAH, dE_dB0BAH;
     tie(E, dE_dBAH, dE_dB0BAH) = sp2chi_energy_V_dV(

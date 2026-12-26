@@ -14,79 +14,56 @@ template <
     template <Device> class Ops,
     Device D,
     typename Launch,
-    typename Ctx,
-    TilePairMode Pairs = TilePairMode::InterAndIntra>
+    typename Ctx>
 struct HBondEvaluator {
   Ctx ctx;
-  TMOL_DEVICE_FUNC void operator()(int cta) const {
+#ifdef __CUDACC__
+  __forceinline__
+#endif
+      TMOL_DEVICE_FUNC void operator()(int cta) const {
+#if defined(__CUDA_ARCH__) && __CUDACC_VER_MAJOR__ >= 13 \
+    && !defined(__CUDACC_DEBUG__) && !defined(__CUDACC_RDC__)
+    // CUDA 13 can use spare CTA shared memory before spilling to local memory.
+    asm volatile(".pragma \"enable_smem_spilling\";");
+#endif
     using WG = common::WarpGroupConfig<D, Launch>;
     LAUNCH_BOX_32;
-    SHARED_MEMORY
-    common::AtomPairSharedMem<typename Ctx::Scalar, launch_t> shared[WG::warps];
-    hbond_evaluate_pair<Score, Mode, Ops, D, Pairs>(
-        ctx, shared[WG::warp_id()], cta, WG::lane());
+    struct Reduction {
+      enum { nt = launch_t::sm_ptx::nt };
+    };
+    Reduction reduction;
+    hbond_evaluate_pair<Score, Mode, Ops, D>(ctx, reduction, cta, WG::lane());
   }
 };
 
-// Split the diagonal only for large CUDA derivative workloads.
 template <class Score, template <Device> class Ops, Device D, typename Ctx>
 void launch_hbond_pose(
     ContextManager& mgr,
     Ctx& ctx,
     TView<int32_t, 1, D> neighbors,
-    bool allow_split_pairs,
+    bool /*allow_split_pairs*/,
     common::sphere_overlap::CpuNeighborShard shard = {}) {
   using Mode = PairEvaluationMode;
-  LAUNCH_BOX_128_OCC_AS(fwd_launch_t, 5);
-  LAUNCH_BOX_128_OCC_AS(bwd_launch_t, 4);
+  LAUNCH_BOX_128_OCC((sizeof(typename Ctx::Scalar) == 4 ? 5 : 3));
   int const n_poses = ctx.rot_offset_for_block.size(0);
   ctx.max_n_upper_triangle_inds = common::checked_triangular_size(
       ctx.max_n_blocks, true, "hydrogen-bond block-pair dispatch");
-  auto launch = [&](auto launch_tag, auto eval) {
-    using Launch = decltype(launch_tag);
+  auto launch = [&](auto eval) {
     common::sphere_overlap::
-        launch_precomputed_block_neighbors<Ops, D, Launch, int32_t>(
+        launch_precomputed_block_neighbors<Ops, D, launch_t, int32_t>(
             mgr, neighbors, n_poses, ctx.max_n_blocks, eval, shard);
   };
-  if (!ctx.accumulate_derivs) {
+  if (ctx.accumulate_derivs)
     launch(
-        fwd_launch_t{},
-        HBondEvaluator<Score, Mode::Energy, Ops, D, fwd_launch_t, Ctx>{ctx});
-    return;
-  }
-  constexpr auto deriv = Mode::EnergyAndDerivatives;
-#ifdef __CUDACC__
-  if (allow_split_pairs && !ctx.output_block_pair_energies
-      && ctx.max_n_blocks > 1 && int64_t(n_poses) * ctx.max_n_blocks >= 4096
-      && neighbors.size(0) - 1 >= (1 << 15)) {
-    launch(
-        bwd_launch_t{},
         HBondEvaluator<
             Score,
-            deriv,
+            Mode::EnergyAndDerivatives,
             Ops,
             D,
-            bwd_launch_t,
-            Ctx,
-            TilePairMode::Inter>{ctx});
-    Ops<D>::template foreach_pose_warp_workgroup<bwd_launch_t>(
-        mgr,
-        n_poses,
-        ctx.max_n_blocks,
-        HBondEvaluator<
-            Score,
-            deriv,
-            Ops,
-            D,
-            bwd_launch_t,
-            Ctx,
-            TilePairMode::Intra>{ctx});
-    return;
-  }
-#endif
-  launch(
-      bwd_launch_t{},
-      HBondEvaluator<Score, deriv, Ops, D, bwd_launch_t, Ctx>{ctx});
+            launch_t,
+            Ctx>{ctx});
+  else
+    launch(HBondEvaluator<Score, Mode::Energy, Ops, D, launch_t, Ctx>{ctx});
 }
 
 template <class Score, typename Ctx>
@@ -111,9 +88,8 @@ template <
     typename Context,
     typename Ctx>
 void launch_hbond_rotamer(Context& mgr, Ctx ctx) {
-  // One warp per rotamer pair, four warps per CTA. Four CTAs per SM keep
-  // float energy scoring spill-free.
-  LAUNCH_BOX_128_OCC(4);
+  // Each warp scores one sparse rotamer pair.
+  LAUNCH_BOX_128_OCC((sizeof(typename Ctx::Scalar) == 4 ? 5 : 3));
   using Mode = PairEvaluationMode;
   int const n = ctx.dispatch_indices.size(1);
   if constexpr (Backward)
