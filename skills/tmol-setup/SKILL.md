@@ -49,6 +49,10 @@ For a CPU build without development dependencies, use this final command.
 python -m pip install dist/core/tmol_core-*.whl -e .
 ```
 
+For **JAX** (Torch-free or alongside PyTorch), build the three JAX wheels with
+`python scripts/build_packages.py jax --outdir dist/jax` (add `--cuda` for GPU);
+see `docs/jax.md#install`.
+
 For an existing PyTorch environment, install the small build dependencies and
 use `--no-build-isolation`; see `docs/user_guide/development.md`. Control build
 parallelism with `MAX_JOBS` and CUDA compiler parallelism with
@@ -75,6 +79,7 @@ import torch
 import tmol
 
 print("tmol", tmol.__version__)
+print("backends", tmol.available_backends() if hasattr(tmol, "available_backends") else ("torch",))
 print("torch", torch.__version__)
 print("torch CUDA", torch.version.cuda)
 print("TMol CUDA kernels", tmol.has_cuda())

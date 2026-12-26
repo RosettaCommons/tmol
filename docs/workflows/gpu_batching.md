@@ -5,8 +5,6 @@ call. The inputs in `poses` and the score function `sfxn` must use the same
 parameter database and target `device`.
 
 ```python
-from time import perf_counter
-
 import torch
 
 from tmol import PoseStackBuilder
@@ -41,6 +39,8 @@ CUDA launches are asynchronous. Warm up the rendered module, synchronize on both
 sides of each timed call, and report multiple repeats:
 
 ```python
+from time import perf_counter
+
 for _ in range(warmup):
     scorer(batch.coords)
 torch.cuda.synchronize(device)

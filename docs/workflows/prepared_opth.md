@@ -6,15 +6,23 @@ Use it when scoring changing coordinates on one immutable pose topology:
 ```python
 import copy
 import torch
-from tmol import beta2016_score_function, pack_rotamers
+import tmol
+from tmol import (
+    beta2016_score_function,
+    extended_pose_stack_from_sequences,
+    pack_rotamers,
+)
 from tmol.pack import PreparedOptHTask
 
-score = beta2016_score_function(device=pose.device)
+device = torch.device("cuda" if tmol.has_cuda() and torch.cuda.is_available() else "cpu")
+pose = extended_pose_stack_from_sequences("ASL", device=device)
+sfxn = beta2016_score_function(device=device)
 prepared = PreparedOptHTask(pose, flip_NHQ=False)
+
 live = copy.copy(pose)
-live.coords = new_coordinates
+live.coords = pose.coords.clone()  # replace with updated coordinates on the same topology
 with torch.no_grad():
-    oriented = pack_rotamers(live, score, prepared, seed=42)
+    oriented = pack_rotamers(live, sfxn, prepared, seed=42)
 ```
 
 The task retains its sampler, finalized task and packing annotations. It still

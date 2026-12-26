@@ -10,18 +10,22 @@ search box; the population starts from random placements inside it.
 
 ```python
 import torch
+import tmol
 from tmol import ParameterDatabase, atom_array_from_file, pose_stack_from_atom_array
 from tmol.dock import GASchedule, GridBackend, run_docking
 
+device = torch.device("cuda" if tmol.has_cuda() and torch.cuda.is_available() else "cpu")
 complex_pose, context = pose_stack_from_atom_array(
     atom_array_from_file("complex.cif"),
-    device=torch.device("cuda"),
+    device=device,
     prepare_ligands=True,
     param_db=ParameterDatabase.get_default(),
     return_context=True,
 )
 
-backend = GridBackend.from_pose_stack(complex_pose, "BTN", context.parameter_database)
+backend = GridBackend.from_pose_stack(
+    complex_pose, "BTN", context.parameter_database, grid_device=device
+)
 result = run_docking(complex_pose, backend, schedule=GASchedule(), finalize=True)
 ```
 
@@ -67,7 +71,11 @@ from tmol.dock import select_pocket_residues
 
 flexible = select_pocket_residues(complex_pose, "BTN")
 backend = GridBackend.from_pose_stack(
-    complex_pose, "BTN", context.parameter_database, flexible_residues=flexible
+    complex_pose,
+    "BTN",
+    context.parameter_database,
+    flexible_residues=flexible,
+    grid_device=device,
 )
 ```
 
