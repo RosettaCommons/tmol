@@ -1,7 +1,6 @@
 """Cross-array validation for shared native pose assembly."""
 
 import numpy as np
-import numba
 
 from tmol_core.array import fits_int32
 from .check_fold_forest import validate_fold_forest
@@ -87,18 +86,14 @@ def validate_pose_kinematics_inputs(
     )
 
 
-@numba.njit
-def _validate_connections_and_fold_edges(
-    block_type, connections, edges, n_conn, polymeric
-):
-    # Like the mature fold-forest validator, traverse topology in compiled
-    # loops. Validation runs during preparation, never coordinate execution.
+def _validate_connections_slow(block_type, connections, edges, n_conn, polymeric):
+    """Exact ordered error reporting when fast vectorized validation detects a fault."""
     for p in range(block_type.shape[0]):
         for b in range(block_type.shape[1]):
-            bt = block_type[p, b]
+            bt = int(block_type[p, b])
             for c in range(connections.shape[2]):
-                target, port = connections[p, b, c]
-                # Legacy termini retain an unused opposite-port number.
+                target = int(connections[p, b, c, 0])
+                port = int(connections[p, b, c, 1])
                 if target == -1:
                     continue
                 if target < -1 or port < 0:
@@ -107,41 +102,120 @@ def _validate_connections_and_fold_edges(
                     )
                 if target >= block_type.shape[1] or bt < 0:
                     raise ValueError("Connection endpoint is outside physical blocks")
-                dest_type = block_type[p, target]
-                if dest_type < 0 or c >= n_conn[bt] or port >= n_conn[dest_type]:
+                dest_type = int(block_type[p, target])
+                if (
+                    dest_type < 0
+                    or c >= int(n_conn[bt])
+                    or port >= int(n_conn[dest_type])
+                ):
                     raise ValueError("Connection endpoint is outside physical ports")
                 if (
-                    connections[p, target, port, 0] != b
-                    or connections[p, target, port, 1] != c
+                    int(connections[p, target, port, 0]) != b
+                    or int(connections[p, target, port, 1]) != c
                 ):
                     raise ValueError("Chemical connections must be reciprocal")
         for e in range(edges.shape[1]):
-            kind, start, stop, index = edges[p, e]
+            kind, start, stop, index = (int(x) for x in edges[p, e])
             if kind == 3:
-                if not 0 <= index < n_conn[block_type[p, start]]:
+                if not 0 <= index < int(n_conn[block_type[p, start]]):
                     raise ValueError("Chemical fold edge uses an invalid source port")
-                if connections[p, start, index, 0] != stop:
+                if int(connections[p, start, index, 0]) != stop:
                     raise ValueError("Chemical fold edge disagrees with connectivity")
             elif kind == 0:
                 direction = 1 if stop > start else -1
                 outgoing = 1 if direction == 1 else 0
                 incoming = 1 - outgoing
                 for b in range(start, stop, direction):
-                    left_type, right_type = (
-                        block_type[p, b],
-                        block_type[p, b + direction],
-                    )
-                    left = polymeric[left_type, outgoing]
-                    right = polymeric[right_type, incoming]
-                    if (
-                        not 0 <= left < n_conn[left_type]
-                        or not 0 <= right < n_conn[right_type]
+                    left_type = int(block_type[p, b])
+                    right_type = int(block_type[p, b + direction])
+                    left = int(polymeric[left_type, outgoing])
+                    right = int(polymeric[right_type, incoming])
+                    if not 0 <= left < int(n_conn[left_type]) or not 0 <= right < int(
+                        n_conn[right_type]
                     ):
                         raise ValueError("Polymer fold edge requires polymeric ports")
                     if (
-                        connections[p, b, left, 0] != b + direction
-                        or connections[p, b, left, 1] != right
+                        int(connections[p, b, left, 0]) != b + direction
+                        or int(connections[p, b, left, 1]) != right
                     ):
                         raise ValueError(
                             "Polymer fold edge crosses a chemical chain break"
                         )
+
+
+def _validate_connections_and_fold_edges(
+    block_type, connections, edges, n_conn, polymeric
+):
+    target = connections[:, :, :, 0]
+    port = connections[:, :, :, 1]
+    active = target != -1
+    if active.any():
+        p, b, c = np.nonzero(active)
+        t = target[p, b, c]
+        pt = port[p, b, c]
+        bt = block_type[p, b]
+        if (
+            np.any(t < -1)
+            or np.any(pt < 0)
+            or np.any(t >= block_type.shape[1])
+            or np.any(bt < 0)
+        ):
+            _validate_connections_slow(
+                block_type, connections, edges, n_conn, polymeric
+            )
+            return
+        dest_type = block_type[p, t]
+        if (
+            np.any(dest_type < 0)
+            or np.any(c >= n_conn[bt])
+            or np.any(pt >= n_conn[dest_type])
+        ):
+            _validate_connections_slow(
+                block_type, connections, edges, n_conn, polymeric
+            )
+            return
+        if np.any(connections[p, t, pt, 0] != b) or np.any(
+            connections[p, t, pt, 1] != c
+        ):
+            _validate_connections_slow(
+                block_type, connections, edges, n_conn, polymeric
+            )
+            return
+
+    edges_list = edges.tolist()
+    for p, pose_edges in enumerate(edges_list):
+        bt_p = block_type[p]
+        conn_p = connections[p]
+        for kind, start, stop, index in pose_edges:
+            if kind == 3:
+                if not 0 <= index < int(n_conn[bt_p[start]]):
+                    raise ValueError("Chemical fold edge uses an invalid source port")
+                if int(conn_p[start, index, 0]) != stop:
+                    raise ValueError("Chemical fold edge disagrees with connectivity")
+            elif kind == 0 and start != stop:
+                direction = 1 if stop > start else -1
+                outgoing = 1 if direction == 1 else 0
+                incoming = 1 - outgoing
+                bs = np.arange(start, stop, direction, dtype=np.intp)
+                bs_next = bs + direction
+                left_types = bt_p[bs]
+                right_types = bt_p[bs_next]
+                left = polymeric[left_types, outgoing]
+                right = polymeric[right_types, incoming]
+                if (
+                    np.any(left < 0)
+                    or np.any(left >= n_conn[left_types])
+                    or np.any(right < 0)
+                    or np.any(right >= n_conn[right_types])
+                ):
+                    _validate_connections_slow(
+                        block_type, connections, edges, n_conn, polymeric
+                    )
+                    return
+                if np.any(conn_p[bs, left, 0] != bs_next) or np.any(
+                    conn_p[bs, left, 1] != right
+                ):
+                    _validate_connections_slow(
+                        block_type, connections, edges, n_conn, polymeric
+                    )
+                    return

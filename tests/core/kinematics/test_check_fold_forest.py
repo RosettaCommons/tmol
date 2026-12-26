@@ -353,3 +353,63 @@ def test_fold_forest_builds_outward_from_a_mid_chain_conjugation():
         numpy.array([7], dtype=numpy.int64),
         numpy.array([edges], dtype=numpy.int64),
     )
+
+
+@pytest.mark.parametrize(
+    "n_blocks,edges,expected_error",
+    [
+        ([1], [[[EdgeType.root_jump, -1, -1, -1]]], "Block 0 unreachable in pose 0"),
+        ([0], [[[EdgeType.root_jump, -1, -1, -1]]], None),
+        (
+            [1],
+            [[[EdgeType.root_jump, -1, 0, -1], [EdgeType.chemical, 0, -1, -1]]],
+            "Cycle detected in pose 0 at block 0",
+        ),
+        (
+            [1],
+            [[[EdgeType.root_jump, -1, 0, -1], [EdgeType.jump, 0, -2, 0]]],
+            "end index -2 out of range",
+        ),
+    ],
+)
+def test_fold_forest_negative_sentinels_and_legacy_mst(n_blocks, edges, expected_error):
+    """Negative edge sentinels never wrap via Python indexing; legacy sparse MSTs rebuild."""
+    import scipy.sparse as sp
+
+    from tmol_core.chemical.default import default_patched_chemical_database
+    from tmol_core.chemical.restypes import ResidueTypeSet
+    from tmol_core.kinematics.chemical import (
+        _annotate_block_type_with_gen_scan_path_segs,
+        _annotate_block_type_with_residue_kinforest_data,
+    )
+    from tmol_core.kinematics.pose import validate_pose_kinematics_inputs
+
+    nb = numpy.array(n_blocks, dtype=numpy.int64)
+    ed = numpy.array(edges, dtype=numpy.int64)
+    if expected_error is None:
+        _validate_fold_forest(nb, ed)
+    else:
+        with pytest.raises(ValueError, match=expected_error):
+            _validate_fold_forest(nb, ed)
+
+    if n_blocks == [1]:
+        with pytest.raises(ValueError, match=expected_error):
+            validate_pose_kinematics_inputs(
+                numpy.array([[0]], dtype=numpy.int32),
+                numpy.array([[0]], dtype=numpy.int32),
+                numpy.full((1, 1, 1, 2), -1, dtype=numpy.int32),
+                ed.astype(numpy.int32),
+                numpy.array([4], dtype=numpy.int32),
+                numpy.array([1], dtype=numpy.int32),
+                numpy.array([[-1, -1]], dtype=numpy.int32),
+                4,
+            )
+
+    if expected_error is None:
+        rts = ResidueTypeSet.from_database(default_patched_chemical_database())
+        bt = next(r for r in rts.residue_types if r.name == "ALA")
+        _annotate_block_type_with_residue_kinforest_data(bt)
+        bt._bond_graph_mst = sp.csr_matrix((bt.n_atoms, bt.n_atoms))
+        _annotate_block_type_with_gen_scan_path_segs(bt)
+        assert isinstance(bt._bond_graph_mst, tuple)
+        assert hasattr(bt, "gen_seg_scan_path_segs")

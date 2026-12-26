@@ -53,52 +53,63 @@ from tmol_core.io.atom_array import INFERRED_POLYMER_BOND  # noqa: E402
 
 def _pdb_declared_pairs(array, path, model):
     """CONECT/LINK endpoints present in the selected conformer, without inference."""
-    serial = {int(value): i for i, value in enumerate(array.atom_id)}
     file = read_any(path)
-    # Read identities without the Python wrapper's unnecessary element inference.
-    authored = RawPDBFile.get_structure(
-        file, model=model, altloc="all", extra_fields=["atom_id"]
-    )
-    keys = zip(
-        authored.chain_id,
-        authored.res_id.astype(str),
-        authored.ins_code,
-        authored.res_name,
-        authored.atom_name,
-    )
-    # Serial numbers retain identity even when decreasing author IDs are repaired.
-    index = {
-        tuple(str(value).strip() for value in key): serial[int(atom_id)]
-        for atom_id, key in zip(authored.atom_id, keys)
-        if int(atom_id) in serial
-    }
-    pairs = set()
+    conect_lines = []
+    link_lines = []
     for line in file.lines:
         if line.startswith("CONECT"):
-            atoms = [
-                serial.get(decode_hybrid36(line[k : k + 5]))
-                for k in range(6, 31, 5)
-                if line[k : k + 5].strip()
-            ]
-            if atoms and atoms[0] is not None:
-                pairs.update(
-                    frozenset((atoms[0], j)) for j in atoms[1:] if j is not None
-                )
+            conect_lines.append(line)
         elif line.startswith("LINK  "):
-            line = line.ljust(80)
-            if {line[59:65].strip(), line[66:72].strip()} - {"", "1555"}:
-                continue
+            padded = line.ljust(80)
+            if not ({padded[59:65].strip(), padded[66:72].strip()} - {"", "1555"}):
+                link_lines.append(padded)
+    if not conect_lines and not link_lines:
+        return set()
+
+    serial = {int(value): i for i, value in enumerate(array.atom_id.tolist())}
+    pairs = set()
+    for line in conect_lines:
+        atoms = [
+            serial.get(decode_hybrid36(line[k : k + 5]))
+            for k in range(6, 31, 5)
+            if line[k : k + 5].strip()
+        ]
+        if atoms and atoms[0] is not None:
+            pairs.update(frozenset((atoms[0], j)) for j in atoms[1:] if j is not None)
+
+    if link_lines:
+        # Read identities without the Python wrapper's unnecessary element inference.
+        authored = RawPDBFile.get_structure(
+            file, model=model, altloc="all", extra_fields=["atom_id"]
+        )
+        # Serial numbers retain identity even when decreasing author IDs are repaired.
+        index = {
+            (
+                str(chain).strip(),
+                str(res_id).strip(),
+                str(ins).strip(),
+                str(res_name).strip(),
+                str(atom_name).strip(),
+            ): serial[atom_id]
+            for atom_id, chain, res_id, ins, res_name, atom_name in zip(
+                authored.atom_id.tolist(),
+                authored.chain_id.tolist(),
+                authored.res_id.tolist(),
+                authored.ins_code.tolist(),
+                authored.res_name.tolist(),
+                authored.atom_name.tolist(),
+            )
+            if atom_id in serial
+        }
+        for line in link_lines:
             atoms = [
                 index.get(
-                    tuple(
-                        value.strip()
-                        for value in (
-                            line[k + 9],
-                            line[k + 10 : k + 14],
-                            line[k + 14],
-                            line[k + 5 : k + 8],
-                            line[k : k + 4],
-                        )
+                    (
+                        line[k + 9].strip(),
+                        line[k + 10 : k + 14].strip(),
+                        line[k + 14].strip(),
+                        line[k + 5 : k + 8].strip(),
+                        line[k : k + 4].strip(),
                     )
                 )
                 for k in (12, 42)
@@ -443,32 +454,35 @@ def _link_bonds(array, lines):
     A link to a metal is a coordination bond (1HZY A:401 ZN), as in the mmCIF
     struct_conn path, whose distance limits these are.
     """
+    link_lines = [line for line in lines if line.startswith("LINK  ")]
+    if not link_lines:
+        return struc.BondList(len(array))
     index = {}
     for i, key in enumerate(
         zip(
-            array.auth_asym_id,
-            array.res_id,
-            array.ins_code,
-            array.res_name,
-            array.atom_name,
+            array.auth_asym_id.tolist(),
+            array.res_id.tolist(),
+            array.ins_code.tolist(),
+            array.res_name.tolist(),
+            array.atom_name.tolist(),
             strict=True,
         )
     ):
         index.setdefault(tuple(str(k) for k in key), i)
-    elements = np.char.upper(array.element.astype(str))
+    elements = [e.upper() for e in array.element.tolist()]
     bonds = []
-    for line in lines:
-        if not line.startswith("LINK  "):
-            continue
+    for line in link_lines:
         line = line.ljust(80)
+        mate = {line[59:65].strip(), line[66:72].strip()} - {"", "1555"}
+        if mate:
+            continue
         partners = [
             (line[at + 9], line[at + 10 : at + 14], line[at + 14])
             + (line[at + 5 : at + 8], line[at : at + 4])
             for at in (12, 42)
         ]
         i, j = (index.get(tuple(field.strip() for field in p)) for p in partners)
-        mate = {line[59:65].strip(), line[66:72].strip()} - {"", "1555"}
-        if i is None or j is None or mate:
+        if i is None or j is None:
             continue
         pair = {elements[i], elements[j]}
         if pair <= set("CHNO"):
@@ -494,10 +508,11 @@ def _stated_hetero_bonds(array, lines):
     shared = array.hetero & np.isin(array.res_name, array.res_name[~array.hetero])
     bonds = array.bonds.as_array()
     inside = shared[bonds[:, 0]] & (residue[bonds[:, 0]] == residue[bonds[:, 1]])
-    index = {int(i): n for n, i in enumerate(array.atom_id.tolist())}
+    conect_lines = [line for line in lines if line.startswith("CONECT")]
     stated = set()
-    for line in lines:
-        if line.startswith("CONECT"):
+    if conect_lines:
+        index = {int(i): n for n, i in enumerate(array.atom_id.tolist())}
+        for line in conect_lines:
             ids = [line[k : k + 5] for k in range(6, 31, 5) if line[k : k + 5].strip()]
             at = [index.get(decode_hybrid36(i), -1) for i in ids]
             stated |= {frozenset((at[0], j)) for j in at[1:]}
@@ -534,14 +549,11 @@ def _mark_stated_polymer_ports(array, declared_pairs):
 
     residue = struc.get_all_residue_positions(array)
     bonds = array.bonds.as_array()
-    inferred = np.array(
-        [
-            residue[i] != residue[j]
-            and frozenset((int(i), int(j))) not in declared_pairs
-            for i, j, _ in bonds
-        ],
-        dtype=bool,
-    )
+    inferred = residue[bonds[:, 0]] != residue[bonds[:, 1]]
+    if declared_pairs and inferred.any():
+        for idx in np.flatnonzero(inferred).tolist():
+            if frozenset((int(bonds[idx, 0]), int(bonds[idx, 1]))) in declared_pairs:
+                inferred[idx] = False
     co = default_canonical_ordering()
     candidate = array.copy()
     candidate.bonds = struc.BondList(len(array), bonds[~inferred])
@@ -549,9 +561,13 @@ def _mark_stated_polymer_ports(array, declared_pairs):
     if EXPLICIT_TERMINI not in marked.get_annotation_categories():
         return array
     flags = marked.get_annotation(EXPLICIT_TERMINI)
+    if not flags.any():
+        return array
     closed = set()
     starts = struc.get_residue_starts(array, add_exclusive_stop=True)
     for begin, end in zip(starts[:-1], starts[1:]):
+        if not flags[begin]:
+            continue
         name = str(array.res_name[begin])
         required = co.restypes_required_mainchain_atoms.get(name)
         resolved = np.isfinite(array.coord[begin:end]).all(-1)

@@ -7,8 +7,6 @@ and padding conventions are prepared once here.
 
 import attr
 import numpy
-import scipy.sparse as sparse
-import scipy.sparse.csgraph as csgraph
 
 from . import NodeType
 
@@ -103,11 +101,20 @@ class BTGenerationalSegScanPathSegs:
         )
 
 
+def _gen_depth_for_atom(k_kids, first_desc, gen_depth):
+    best = 0
+    for kid in k_kids:
+        d = gen_depth[kid] if kid == first_desc else gen_depth[kid] + 1
+        if d > best:
+            best = d
+    return best
+
+
 def _handle_case_on_primary_exit_path(
     k_atom_ind,
     j_conn_atom,
     k_kids,
-    gen_depth_given_first_descendant,
+    first_descendant,
     gen_depth,
 ):
     # in this case, the first_descendant for this atom
@@ -115,25 +122,28 @@ def _handle_case_on_primary_exit_path(
     if k_atom_ind == j_conn_atom:
         # this atom's first descendent is the atom on the next residue
         # to which this residue is connected
-        gen_depth[k_atom_ind] = max([gen_depth[l] for l in k_kids]) + 1
+        best = gen_depth[k_kids[0]]
+        for kid in k_kids[1:]:
+            d = gen_depth[kid]
+            if d > best:
+                best = d
+        gen_depth[k_atom_ind] = best + 1
     else:
         # first_descendant is already determined for this atom
-        gen_depth[k_atom_ind] = gen_depth_given_first_descendant()
+        gen_depth[k_atom_ind] = _gen_depth_for_atom(
+            k_kids, first_descendant[k_atom_ind], gen_depth
+        )
 
 
 def _handle_case_of_no_exit_scan_path_segment(
-    bt,
     n_conn,
-    i,
     j,
-    k,
     k_kids,
     k_atom_ind,
     is_on_exit_sp_segment,
     first_descendant,
     interres_conn_scan_path_segment_rooted_by_atom,
     atom_rooting_scan_path_segment_for_interres_conn,
-    gen_depth_given_first_descendant,
     gen_depth,
 ):
     # most-common case: an atom not on the primary-exit sp seg, and that isn't
@@ -205,17 +215,23 @@ def _handle_case_of_no_exit_scan_path_segment(
 
     if not is_on_exit_sp_segment[k_atom_ind]:
         # which should be the first descendant? the one with the greatest gen depth
-        first_descendant[k_atom_ind] = k_kids[
-            numpy.argmax(numpy.array([gen_depth[kid] for kid in k_kids]))
-        ]
-    gen_depth[k_atom_ind] = gen_depth_given_first_descendant()
+        best_kid = k_kids[0]
+        best_depth = gen_depth[best_kid]
+        for kid in k_kids[1:]:
+            d = gen_depth[kid]
+            if d > best_depth:
+                best_depth = d
+                best_kid = kid
+        first_descendant[k_atom_ind] = best_kid
+    gen_depth[k_atom_ind] = _gen_depth_for_atom(
+        k_kids, first_descendant[k_atom_ind], gen_depth
+    )
 
 
 def _record_scan_path_segments(
-    bt,
+    n_atoms,
     bfto_2_orig,
     processed_node_into_scan_path_segment,
-    i,
     j,
     i_conn_atom,
     n_conn,
@@ -225,8 +241,7 @@ def _record_scan_path_segments(
     is_on_exit_sp_segment,
     gen_scan_path_segments,
 ):
-    for k in range(bt.n_atoms):
-        k_atom_ind = bfto_2_orig[k]
+    for k_atom_ind in bfto_2_orig:
         if processed_node_into_scan_path_segment[k_atom_ind]:
             # we have already added this atom and its first
             # descendant (and their first descendant and so on)
@@ -244,12 +259,14 @@ def _record_scan_path_segments(
         # the scan path segment since we build the root's coordinate
         # frame from its parent's coordinate frame
         if k_atom_ind != i_conn_atom:
-            path.append(preds[k_atom_ind])
+            p = preds[k_atom_ind]
+            path.append(p)
             focused_atom = k_atom_ind
-
-            gen_to_build_atom[focused_atom] = gen_to_build_atom[preds[focused_atom]] + 1
+            gen_val = gen_to_build_atom[p] + 1
+            gen_to_build_atom[focused_atom] = gen_val
         else:
             focused_atom = k_atom_ind
+            gen_val = 0
             gen_to_build_atom[focused_atom] = 0
 
         # now we traverse the path along each atom's first descendant
@@ -258,29 +275,31 @@ def _record_scan_path_segments(
             processed_node_into_scan_path_segment[focused_atom] = True
             focused_atom = first_descendant[focused_atom]
             if focused_atom >= 0:
-                gen_to_build_atom[focused_atom] = gen_to_build_atom[preds[focused_atom]]
+                gen_to_build_atom[focused_atom] = gen_val
 
-        if is_on_exit_sp_segment[k_atom_ind]:
+        segs = gen_scan_path_segments.get(gen_val)
+        if segs is None:
+            gen_scan_path_segments[gen_val] = [path]
+        elif is_on_exit_sp_segment[k_atom_ind]:
             # we will go ahead and put exit sp segs at the beginning of the
             # list of scan path segs for a generation, however, there is no
             # demand that we must do so.
-            gen_scan_path_segments.setdefault(gen_to_build_atom[k_atom_ind], []).insert(
-                0, path
-            )
+            segs.insert(0, path)
         else:
-            gen_scan_path_segments.setdefault(gen_to_build_atom[k_atom_ind], []).append(
-                path
-            )
+            segs.append(path)
 
 
 def _annotate_block_type_for_in_and_out_pair(  # noqa: C901
     i,
     i_conn_atom,
     j,
-    bt,
+    n_atoms,
+    conn_atoms,
+    jump_atom,
     n_conn,
     preds,
     bfto_2_orig,
+    atom_kids,
     is_conn_atom,
     scan_path_segment_data,
 ):
@@ -288,21 +307,14 @@ def _annotate_block_type_for_in_and_out_pair(  # noqa: C901
     # and as part of this building process, we will track which scan-
     # path segments are exit paths to other blocks.
     gen_scan_path_segments = {}
-    atom_rooting_scan_path_segment_for_interres_conn = numpy.full(
-        (n_conn,), -1, dtype=numpy.int64
-    )
-    interres_conn_scan_path_segment_rooted_by_atom = numpy.full(
-        (bt.n_atoms,), -1, dtype=numpy.int64
-    )
-    scan_path_segment_building_interres_conn = numpy.full(
-        (n_conn,), -1, dtype=numpy.int64
-    )
-    gen_of_scan_path_segment_building_interres_conn = numpy.full(
-        (n_conn,), -1, dtype=numpy.int64
-    )
+    atom_rooting_scan_path_segment_for_interres_conn = [-1] * n_conn
+    interres_conn_scan_path_segment_rooted_by_atom = [-1] * n_atoms
+    scan_path_segment_building_interres_conn = [-1] * n_conn
+    gen_of_scan_path_segment_building_interres_conn = [-1] * n_conn
 
-    is_on_primary_exit_sp_seg = numpy.zeros((bt.n_atoms,), dtype=bool)
-    first_descendant = numpy.full((bt.n_atoms,), -9999, dtype=numpy.int64)
+    is_on_primary_exit_sp_seg = [False] * n_atoms
+    first_descendant = [-9999] * n_atoms
+    j_conn_atom = -1
     if j <= n_conn:
         # Case 1: we have a designated exit from this block type to
         # the next block in the kinematic tree.
@@ -310,11 +322,7 @@ def _annotate_block_type_for_in_and_out_pair(  # noqa: C901
         # Start at the j_conn_atom and work backwards toward the root,
         # which marks the first scan-path segment for this block type:
         # the "primary exit scan-path segment"
-        j_conn_atom = (
-            bt.ordered_connection_atoms[j]
-            if j < n_conn
-            else bt.default_jump_connection_atom_index
-        )
+        j_conn_atom = conn_atoms[j] if j < n_conn else jump_atom
 
         is_on_primary_exit_sp_seg[i_conn_atom] = True
 
@@ -334,11 +342,11 @@ def _annotate_block_type_for_in_and_out_pair(  # noqa: C901
         for k in range(n_conn):
             if k == i or k == j:
                 continue  # truly unnecessary; nothing changes if I remove these two lines
-            k_conn_atom = bt.ordered_connection_atoms[k]
+            k_conn_atom = conn_atoms[k]
             is_on_exit_sp_segment[k_conn_atom] = True
             atom_rooting_scan_path_segment_for_interres_conn[k] = k_conn_atom
             interres_conn_scan_path_segment_rooted_by_atom[k_conn_atom] = k
-        gen_scan_path_segments.setdefault(0, []).append(primary_exit_scan_path_segment)
+        gen_scan_path_segments[0] = [primary_exit_scan_path_segment]
         # our first exit scan path segment: keep track of the gen/scan-path-seg indices
         # for exit scan-path segments using inter-residue connections. We don't have
         # to worry about scan paths that exit by jump or that dont exit.
@@ -349,21 +357,7 @@ def _annotate_block_type_for_in_and_out_pair(  # noqa: C901
         # Case 2: A leaf node of the kinematic tree.
         # we will not be exiting from any connection point.
         # NOTE: this is an inter-block segment
-        primary_exit_scan_path_segment = []
-        is_on_exit_sp_segment = numpy.zeros((bt.n_atoms,), dtype=bool)
-        pass
-
-    # Create a list of children for each atom.
-    n_kids = numpy.zeros((bt.n_atoms,), dtype=numpy.int64)
-    atom_kids = [[] for _ in range(bt.n_atoms)]
-    for k in range(bt.n_atoms):
-        if preds[k] < 0:
-            assert (
-                k == i_conn_atom
-            ), f"bad predecesor for atom {k} in {bt.name}, {preds[k]}"
-            continue  # the root
-        n_kids[preds[k]] += 1
-        atom_kids[preds[k]].append(k)
+        is_on_exit_sp_segment = [False] * n_atoms
 
     # now we label each node with its "generation depth" using a
     # leaf-to-root traversal perscribed by the original DFS, taking
@@ -371,81 +365,63 @@ def _annotate_block_type_for_in_and_out_pair(  # noqa: C901
     # exit scan-path segments -- that is, we must describe exit spsegs
     # being the first children of their parents and the other children
     # as being younger siblings.
-    gen_depth = numpy.ones((bt.n_atoms,), dtype=numpy.int64)
-    for k in range(bt.n_atoms - 1, -1, -1):
-        k_atom_ind = bfto_2_orig[k]
+    gen_depth = [1] * n_atoms
+    for k_atom_ind in reversed(bfto_2_orig):
         k_kids = atom_kids[k_atom_ind]
-        if len(k_kids) == 0:
+        if not k_kids:
             continue
         # from here forward, we know that k_atom_ind has > 0 children
-
-        def gen_depth_given_first_descendant():
-            # First, set the first_descendant for k_atom_ind.
-            # Then, the logic is: we have to add one to the
-            # gen-depth of every child except the first descendant
-            # which we get "for free" since it will be built
-            # along the same-scan path segment as k_atom_ind
-            return max(
-                [
-                    (
-                        gen_depth[k_kid] + 1
-                        if k_kid != first_descendant[k_atom_ind]
-                        else gen_depth[k_kid]
-                    )
-                    for k_kid in k_kids
-                ]
-            )
-
         if is_on_primary_exit_sp_seg[k_atom_ind]:
             _handle_case_on_primary_exit_path(
                 k_atom_ind,
                 j_conn_atom,
                 k_kids,
-                gen_depth_given_first_descendant,
+                first_descendant,
                 gen_depth,
             )
+        elif j != n_conn + 1 and is_conn_atom[k_atom_ind]:
+            # In this case, "the" connection (there can possibly be more than one!)
+            # will be the first child and the other descendants will be second children.
+            # We save the gen depth, but when calculating the gen depth of the
+            # fold-forest, if this residue is at the upstream end of an edge, then
+            # its depth will have to be calculated as the min gen-depth of the
+            # intra-residue bits and the gen-depth of the nodes downstream of it.
+            # TO DO: This case needs to be properly handled when calculating the
+            # maximum number of generations to run gen-seg-scan.
+            best = gen_depth[k_kids[0]]
+            for kid in k_kids[1:]:
+                d = gen_depth[kid]
+                if d > best:
+                    best = d
+            gen_depth[k_atom_ind] = best + 1
         else:
+            _handle_case_of_no_exit_scan_path_segment(
+                n_conn,
+                j,
+                k_kids,
+                k_atom_ind,
+                is_on_exit_sp_segment,
+                first_descendant,
+                interres_conn_scan_path_segment_rooted_by_atom,
+                atom_rooting_scan_path_segment_for_interres_conn,
+                gen_depth,
+            )
 
-            if j != n_conn + 1 and is_conn_atom[k_atom_ind]:
-                # In this case, "the" connection (there can possibly be more than one!)
-                # will be the first child and the other descendants will be second children.
-                # We save the gen depth, but when calculating the gen depth of the
-                # fold-forest, if this residue is at the upstream end of an edge, then
-                # its depth will have to be calculated as the min gen-depth of the
-                # intra-residue bits and the gen-depth of the nodes downstream of it.
-                # TO DO: This case needs to be properly handled when calculating the
-                # maximum number of generations to run gen-seg-scan.
-                gen_depth[k_atom_ind] = max([gen_depth[l] for l in k_kids]) + 1
-            else:
-                _handle_case_of_no_exit_scan_path_segment(
-                    bt,
-                    n_conn,
-                    i,
-                    j,
-                    k,
-                    k_kids,
-                    k_atom_ind,
-                    is_on_exit_sp_segment,
-                    first_descendant,
-                    interres_conn_scan_path_segment_rooted_by_atom,
-                    atom_rooting_scan_path_segment_for_interres_conn,
-                    gen_depth_given_first_descendant,
-                    gen_depth,
-                )
     # OKAY!
     # now we have paths rooted at each node up to the root
     # we need to turn these paths into scan paths
     # Let's now traverse the atoms in bfs order and build the scan paths
     # along the way
     processed_node_into_scan_path_segment = is_on_primary_exit_sp_seg.copy()
-    gen_to_build_atom = numpy.full((bt.n_atoms,), -1, dtype=numpy.int64)
-    gen_to_build_atom[is_on_primary_exit_sp_seg] = 0
+    gen_to_build_atom = [-1] * n_atoms
+    if j <= n_conn:
+        for atom in primary_exit_scan_path_segment:
+            gen_to_build_atom[atom] = 0
 
     _record_scan_path_segments(
-        bt,
+        n_atoms,
         bfto_2_orig,
         processed_node_into_scan_path_segment,
-        i,
         j,
         i_conn_atom,
         n_conn,
@@ -458,34 +434,28 @@ def _annotate_block_type_for_in_and_out_pair(  # noqa: C901
 
     # Now we need to assemble the scan path segments in a compact way:
     ij_n_gens = gen_depth[i_conn_atom]
-    ij_n_scan_path_segments = numpy.array(
-        [len(gen_scan_path_segments[k]) for k in range(ij_n_gens)], dtype=int
-    )
-    ij_scan_path_segment_starts = [
-        numpy.zeros((ij_n_scan_path_segments[k],), dtype=int) for k in range(ij_n_gens)
-    ]
-    ij_scan_path_segment_lengths = [
-        numpy.array(
-            [
-                len(gen_scan_path_segments[k][l])
-                for l in range(len(gen_scan_path_segments[k]))
-            ],
-            dtype=int,
-        )
-        for k in range(ij_n_gens)
-    ]
-    for k in range(ij_n_gens):
-        offset = 0
-        for l in range(ij_n_scan_path_segments[k]):
-            ij_scan_path_segment_starts[k][l] = offset
-            offset += ij_scan_path_segment_lengths[k][l]
-    ij_scan_path_segment_is_inter_block = [
-        numpy.zeros((ij_n_scan_path_segments[k],), dtype=bool) for k in range(ij_n_gens)
-    ]
+    ij_n_scan_path_segments = []
+    ij_scan_path_segment_starts = []
+    ij_scan_path_segment_lengths = []
+    ij_scan_path_segment_is_inter_block = []
+    ij_n_nodes_for_gen = []
+    not_leaf = j != n_conn + 1
 
     for k in range(ij_n_gens):
-        for l in range(ij_n_scan_path_segments[k]):
-            l_first_at = gen_scan_path_segments[k][l][0 if k == 0 else 1]
+        segs = gen_scan_path_segments[k]
+        n_segs = len(segs)
+        ij_n_scan_path_segments.append(n_segs)
+        starts = []
+        lengths = []
+        is_inter = []
+        offset = 0
+        first_idx = 0 if k == 0 else 1
+        for l_idx, path in enumerate(segs):
+            plen = len(path)
+            starts.append(offset)
+            lengths.append(plen)
+            offset += plen
+            l_first_at = path[first_idx]
             # "interblock" is really asking "does this scan path segment
             # exit to a different block?". This is "answered" by whether the
             # last atom in the scan path segment is a connection atom.
@@ -493,24 +463,18 @@ def _annotate_block_type_for_in_and_out_pair(  # noqa: C901
             # in the forward pass, and they are likely to not be roots
             # of SPs in the backward pass as long as there are edges leaving
             # from the connection atoms.
-            kl_last_atom = gen_scan_path_segments[k][l][-1]
-            ij_scan_path_segment_is_inter_block[k][l] = (
-                is_conn_atom[kl_last_atom] and j != n_conn + 1
-            ) or (  # is the last atom in the path a connection atom?
-                k == 0 and l == 0
-            )  # the first scan path segment is always inter-block
+            is_inter.append(
+                (is_conn_atom[path[-1]] and not_leaf) or (k == 0 and l_idx == 0)
+            )
             conn_for_path = interres_conn_scan_path_segment_rooted_by_atom[l_first_at]
             if conn_for_path != -1:
                 gen_of_scan_path_segment_building_interres_conn[conn_for_path] = k
-                scan_path_segment_building_interres_conn[conn_for_path] = l
+                scan_path_segment_building_interres_conn[conn_for_path] = l_idx
+        ij_scan_path_segment_starts.append(starts)
+        ij_scan_path_segment_lengths.append(lengths)
+        ij_scan_path_segment_is_inter_block.append(is_inter)
+        ij_n_nodes_for_gen.append(offset)
 
-    ij_n_nodes_for_gen = numpy.array(
-        [
-            sum(len(path) for path in gen_scan_path_segments[k])
-            for k in range(ij_n_gens)
-        ],
-        dtype=int,
-    )
     scan_path_segment_data[(i, j)] = dict(
         n_gens=ij_n_gens,
         n_nodes_for_gen=ij_n_nodes_for_gen,
@@ -602,50 +566,142 @@ def _mark_kin_uaids_controlling_torsions(
 
 
 def _gather_scan_path_data(scan_path_segment_data, i, j, bt_gen_seg_scan_path_segments):
-    ij_n_gens = scan_path_segment_data[(i, j)]["n_gens"]
+    data = scan_path_segment_data[(i, j)]
+    ij_n_gens = data["n_gens"]
     bt_gen_seg_scan_path_segments.n_gens[i, j] = ij_n_gens
     bt_gen_seg_scan_path_segments.scan_path_seg_that_builds_output_conn[i, j, :, 0] = (
-        scan_path_segment_data[(i, j)]["gen_building_output_conn"]
+        data["gen_building_output_conn"]
     )
     bt_gen_seg_scan_path_segments.scan_path_seg_that_builds_output_conn[i, j, :, 1] = (
-        scan_path_segment_data[(i, j)]["scan_path_seg_building_output_conn"]
+        data["scan_path_seg_building_output_conn"]
     )
+    n_nodes_list = data["n_nodes_for_gen"]
+    n_segs_list = data["n_scan_path_segs"]
+    starts_list = data["scan_path_seg_starts"]
+    inter_list = data["scan_path_seg_is_inter_block"]
+    lengths_list = data["scan_path_seg_lengths"]
+    nodes_dict = data["nodes_for_gen"]
+    nodes_out = bt_gen_seg_scan_path_segments.nodes_for_gen
+    bt_gen_seg_scan_path_segments.n_nodes_for_gen[i, j, :ij_n_gens] = n_nodes_list
+    bt_gen_seg_scan_path_segments.n_scan_path_segs[i, j, :ij_n_gens] = n_segs_list
     for k in range(ij_n_gens):
-        bt_gen_seg_scan_path_segments.n_nodes_for_gen[i, j, k] = scan_path_segment_data[
-            (i, j)
-        ]["n_nodes_for_gen"][k]
-        bt_gen_seg_scan_path_segments.n_scan_path_segs[i, j, k] = (
-            scan_path_segment_data[(i, j)]["n_scan_path_segs"][k]
-        )
+        ijk_n_scan_path_segs = n_segs_list[k]
         bt_gen_seg_scan_path_segments.scan_path_seg_is_real[
-            i, j, k, : bt_gen_seg_scan_path_segments.n_scan_path_segs[i, j, k]
+            i, j, k, :ijk_n_scan_path_segs
         ] = True
-
-        ijk_n_scan_path_segs = scan_path_segment_data[(i, j)]["n_scan_path_segs"][k]
         bt_gen_seg_scan_path_segments.scan_path_seg_starts[
             i, j, k, :ijk_n_scan_path_segs
-        ] = scan_path_segment_data[(i, j)]["scan_path_seg_starts"][k]
+        ] = starts_list[k]
         bt_gen_seg_scan_path_segments.scan_path_seg_is_inter_block[
             i, j, k, :ijk_n_scan_path_segs
-        ] = scan_path_segment_data[(i, j)]["scan_path_seg_is_inter_block"][k]
+        ] = inter_list[k]
         bt_gen_seg_scan_path_segments.scan_path_seg_lengths[
             i, j, k, :ijk_n_scan_path_segs
-        ] = scan_path_segment_data[(i, j)]["scan_path_seg_lengths"][k]
-        for l in range(ijk_n_scan_path_segs):
-            m_offset = scan_path_segment_data[(i, j)]["scan_path_seg_starts"][k][l]
-            for m in range(len(scan_path_segment_data[(i, j)]["nodes_for_gen"][k][l])):
-                bt_gen_seg_scan_path_segments.nodes_for_gen[i, j, k, m_offset + m] = (
-                    scan_path_segment_data[(i, j)]["nodes_for_gen"][k][l][m]
-                )
+        ] = lengths_list[k]
+        flat_nodes = []
+        for path in nodes_dict[k]:
+            flat_nodes.extend(path)
+        nodes_out[i, j, k, : len(flat_nodes)] = flat_nodes
 
 
-def _bond_csgraph(bonds, weight, n_atoms):
-    """A sparse n_atoms x n_atoms graph with one weighted edge per bond row."""
-    weights = numpy.broadcast_to(
-        numpy.full((1,), weight, dtype=numpy.float32), bonds[:, 0].shape
-    )
-    return sparse.csr_matrix(
-        (weights, (bonds[:, 0], bonds[:, 1])), shape=(n_atoms, n_atoms)
+def _connected_components_uf(edges, n_atoms):
+    """Return (n_components, component_root_per_atom) via union-find."""
+    parent = list(range(n_atoms))
+    for u, v in edges:
+        ru = u
+        while parent[ru] != ru:
+            parent[ru] = parent[parent[ru]]
+            ru = parent[ru]
+        rv = v
+        while parent[rv] != rv:
+            parent[rv] = parent[parent[rv]]
+            rv = parent[rv]
+        if ru != rv:
+            parent[ru] = rv
+    roots = [0] * n_atoms
+    n_comp = 0
+    for i in range(n_atoms):
+        r = i
+        while parent[r] != r:
+            r = parent[r]
+        parent[i] = r
+        roots[i] = r
+        if r == i:
+            n_comp += 1
+    return n_comp, roots
+
+
+def _mst_adjacency(bonds, tor_bonds, n_atoms):
+    """Build MST adjacency matching scipy.sparse.csgraph.minimum_spanning_tree.
+
+    Each directed edge (u, v) accumulates -1.0 per bond occurrence and -0.125 per
+    torsion-axis occurrence. Kruskal's algorithm scans directed edges in ascending
+    (weight, u, v) order, and each node's adjacency lists outgoing MST neighbors
+    sorted ascending followed by incoming MST neighbors sorted ascending so BFS
+    matches csgraph.breadth_first_order(..., directed=False) exactly.
+    """
+    edge_w = {}
+    for u, v in bonds:
+        key = (u, v)
+        edge_w[key] = edge_w.get(key, 0.0) - 1.0
+    for u, v in tor_bonds:
+        key = (u, v)
+        edge_w[key] = edge_w.get(key, 0.0) - 0.125
+
+    csr_edges = sorted(edge_w.items(), key=lambda kv: (kv[1], kv[0][0], kv[0][1]))
+    parent = list(range(n_atoms))
+    out_adj = [[] for _ in range(n_atoms)]
+    in_adj = [[] for _ in range(n_atoms)]
+    needed = n_atoms - 1
+    added = 0
+    for (u, v), _ in csr_edges:
+        ru = u
+        while parent[ru] != ru:
+            parent[ru] = parent[parent[ru]]
+            ru = parent[ru]
+        rv = v
+        while parent[rv] != rv:
+            parent[rv] = parent[parent[rv]]
+            rv = parent[rv]
+        if ru != rv:
+            parent[ru] = rv
+            out_adj[u].append(v)
+            in_adj[v].append(u)
+            added += 1
+            if added == needed:
+                break
+
+    adj = []
+    for u in range(n_atoms):
+        out_u = out_adj[u]
+        in_u = in_adj[u]
+        if len(out_u) > 1:
+            out_u.sort()
+        if len(in_u) > 1:
+            in_u.sort()
+        out_u.extend(in_u)
+        adj.append(tuple(out_u))
+    return tuple(adj)
+
+
+def _bfs_from_mst(mst_adj, root, n_atoms):
+    """Breadth-first traversal matching csgraph.breadth_first_order(directed=False)."""
+    preds = [-9999] * n_atoms
+    visited = [False] * n_atoms
+    visited[root] = True
+    order = [root]
+    head = 0
+    while head < len(order):
+        u = order[head]
+        head += 1
+        for v in mst_adj[u]:
+            if not visited[v]:
+                visited[v] = True
+                preds[v] = u
+                order.append(v)
+    return (
+        numpy.asarray(order, dtype=numpy.int32),
+        numpy.asarray(preds, dtype=numpy.int32),
     )
 
 
@@ -673,15 +729,8 @@ def _tree_bond_indices(bt):
     the edge the kinematic tree follows, though it is not a bond.
     """
     bonds = numpy.asarray(bt.bond_indices, dtype=numpy.int64).reshape(-1, 2)
-
-    def components(edges):
-        graph = sparse.csr_matrix(
-            (numpy.ones(len(edges)), (edges[:, 0], edges[:, 1])),
-            shape=(bt.n_atoms, bt.n_atoms),
-        )
-        return csgraph.connected_components(graph, directed=False)
-
-    n_fragments, fragment = components(bonds)
+    bond_pairs = bonds.tolist()
+    n_fragments, fragment = _connected_components_uf(bond_pairs, bt.n_atoms)
     if n_fragments == 1:
         return bonds
     joins = []
@@ -690,8 +739,14 @@ def _tree_bond_indices(bt):
         parent = bt.atom_to_idx.get(bt.icoors[parent_icoor].name)
         if parent is not None and fragment[parent] != fragment[i]:
             joins += [(i, parent), (parent, i)]
+    if not joins:
+        raise ValueError(
+            f"{bt.name}: its atoms form {n_fragments} unbonded fragments and its "
+            "icoors do not place each one from another, so no kinematic tree "
+            "reaches them all"
+        )
     edges = numpy.concatenate([bonds, numpy.array(joins, dtype=numpy.int64)])
-    if components(edges)[0] != 1:
+    if _connected_components_uf(bond_pairs + joins, bt.n_atoms)[0] != 1:
         raise ValueError(
             f"{bt.name}: its atoms form {n_fragments} unbonded fragments and its "
             "icoors do not place each one from another, so no kinematic tree "
@@ -721,9 +776,9 @@ def _block_group_kinforest_data(block_types, links, anchor: int = 0):
     all_bonds, tor_bonds = [], []
     for i, bt in enumerate(block_types):
         off = int(offsets[i])
-        all_bonds.append(_tree_bond_indices(bt) + off)
+        all_bonds.extend((u + off, v + off) for u, v in _tree_bond_indices(bt).tolist())
         tor_bonds.extend(
-            (uaids[1][0] + off, uaids[2][0] + off)
+            (int(uaids[1][0]) + off, int(uaids[2][0]) + off)
             for uaids in bt.torsion_to_uaids.values()
             if uaids[1][0] >= 0 and uaids[2][0] >= 0
         )
@@ -737,27 +792,15 @@ def _block_group_kinforest_data(block_types, links, anchor: int = 0):
         b = int(offsets[child]) + int(
             block_types[child].ordered_connection_atoms[child_conn]
         )
-        all_bonds.append(numpy.array([[a, b], [b, a]], dtype=numpy.int64))
+        all_bonds.extend([(a, b), (b, a)])
         tor_bonds.extend([(a, b), (b, a)])
 
-    all_bonds = numpy.concatenate(all_bonds)
-    tor_bonds = (
-        numpy.array(tor_bonds, dtype=numpy.int64)
-        if tor_bonds
-        else numpy.zeros((0, 2), dtype=numpy.int64)
-    )
-
-    bond_graph = _bond_csgraph(all_bonds, -1, n_atoms) + _bond_csgraph(
-        tor_bonds, -0.125, n_atoms
-    )
-    spanning_tree = csgraph.minimum_spanning_tree(bond_graph.tocsr())
+    mst_adj = _mst_adjacency(all_bonds, tor_bonds, n_atoms)
 
     jump_atom = int(offsets[anchor]) + (
         block_types[anchor].default_jump_connection_atom_index
     )
-    bfto_2_orig, preds = csgraph.breadth_first_order(
-        spanning_tree, jump_atom, directed=False, return_predecessors=True
-    )
+    bfto_2_orig, preds = _bfs_from_mst(mst_adj, jump_atom, n_atoms)
 
     dof_type = numpy.full((n_atoms,), NodeType.bond, dtype=numpy.int64)
     dof_type[jump_atom] = NodeType.jump
@@ -773,44 +816,37 @@ def _block_group_kinforest_data(block_types, links, anchor: int = 0):
     )
 
 
+def _block_type_mst_adjacency(bt):
+    mst_adj = getattr(bt, "_bond_graph_mst", None)
+    if isinstance(mst_adj, tuple) and len(mst_adj) == bt.n_atoms:
+        return mst_adj
+    tree_bonds = _tree_bond_indices(bt).tolist()
+    tor_atoms = [
+        (int(uaids[1][0]), int(uaids[2][0]))
+        for uaids in bt.torsion_to_uaids.values()
+        if uaids[1][0] >= 0 and uaids[2][0] >= 0
+    ]
+    mst_adj = _mst_adjacency(tree_bonds, tor_atoms, bt.n_atoms)
+    setattr(bt, "_bond_graph_mst", mst_adj)
+    return mst_adj
+
+
 def _annotate_block_type_with_residue_kinforest_data(bt):
     """Annotate a block type with the single-residue kinforest spanning tree,
     rooted at its default jump connection atom (CA for amino acids, O for water).
 
     Caches:
       bt.residue_kinforest_data  -- ResidueKinforestData (public, used by rotamer packing)
-      bt._bond_graph_mst         -- scipy MST (private, reused by
+      bt._bond_graph_mst         -- MST adjacency tuple (private, reused by
                                     _annotate_block_type_with_gen_scan_path_segs)
     """
     if hasattr(bt, "residue_kinforest_data"):
         return
 
-    potential_bonds = _bond_csgraph(_tree_bond_indices(bt), -1, bt.n_atoms)
-    tor_atoms = [
-        (uaids[1][0], uaids[2][0])
-        for tor, uaids in bt.torsion_to_uaids.items()
-        if uaids[1][0] >= 0 and uaids[2][0] >= 0
-    ]
-    if len(tor_atoms) == 0:
-        tor_atoms = numpy.zeros((0, 2), dtype=numpy.int64)
-    else:
-        tor_atoms = numpy.array(tor_atoms)
-
-    prioritized_bonds = _bond_csgraph(tor_atoms, -0.125, bt.n_atoms)
-    bond_graph = potential_bonds + prioritized_bonds
-    bond_graph_spanning_tree = csgraph.minimum_spanning_tree(bond_graph.tocsr())
-
-    # Cache MST so _annotate_block_type_with_gen_scan_path_segs can reuse it
-    # without recomputing the (identical) spanning tree.
-    setattr(bt, "_bond_graph_mst", bond_graph_spanning_tree)
+    mst_adj = _block_type_mst_adjacency(bt)
 
     jump_atom = bt.default_jump_connection_atom_index
-    bfto_2_orig, preds = csgraph.breadth_first_order(
-        bond_graph_spanning_tree,
-        jump_atom,
-        directed=False,
-        return_predecessors=True,
-    )
+    bfto_2_orig, preds = _bfs_from_mst(mst_adj, jump_atom, bt.n_atoms)
 
     dof_type = numpy.full((bt.n_atoms,), NodeType.bond, dtype=numpy.int64)
     dof_type[jump_atom] = NodeType.jump
@@ -832,6 +868,9 @@ def _annotate_block_type_with_gen_scan_path_segs(bt):  # noqa: C901
     if hasattr(bt, "gen_seg_scan_path_segs"):
         return
     n_conn = len(bt.connections)
+    n_atoms = bt.n_atoms
+    conn_atoms = [int(a) for a in bt.ordered_connection_atoms]
+    jump_atom = int(bt.default_jump_connection_atom_index)
 
     n_input_types = n_conn + 2  # n_conn + jump input + root "input"
     n_output_types = n_conn + 2  # n_conn + jump output + no output at all
@@ -839,24 +878,22 @@ def _annotate_block_type_with_gen_scan_path_segs(bt):  # noqa: C901
     # Compute (and cache) the MST and jump-rooted BFS once, reused below for
     # the i >= n_conn input types and by construct_single_residue_kinforest.
     _annotate_block_type_with_residue_kinforest_data(bt)
-    bond_graph_spanning_tree = bt._bond_graph_mst
+    mst_adj = _block_type_mst_adjacency(bt)
 
     # As we are iterating across atoms, we need to keep track of which atoms
     # are bridges to other resiudes, so write down the reverse mapping from
     # atom index to the inter-residue connection index
-    is_conn_atom = numpy.zeros((bt.n_atoms,), dtype=bool)
-    conn_ind_for_atom = numpy.full((bt.n_atoms,), -1, dtype=numpy.int64)
+    is_conn_atom = [False] * n_atoms
     for i in range(n_conn):
-        is_conn_atom[bt.ordered_connection_atoms[i]] = True
-        conn_ind_for_atom[bt.ordered_connection_atoms[i]] = i
+        is_conn_atom[conn_atoms[i]] = True
 
     scan_path_segment_data = {}
-    parents = numpy.full((n_input_types, bt.n_atoms), -1, dtype=numpy.int64)
+    parents = numpy.full((n_input_types, n_atoms), -1, dtype=numpy.int64)
     input_conn_atom = numpy.zeros((n_input_types,), dtype=numpy.int64)
     dof_type = numpy.full(
         (
             n_input_types,
-            bt.n_atoms,
+            n_atoms,
         ),
         NodeType.bond,
         dtype=numpy.int64,
@@ -868,20 +905,10 @@ def _annotate_block_type_with_gen_scan_path_segs(bt):  # noqa: C901
     torsion_direction = numpy.full((n_input_types, bt.n_torsions), 1, dtype=numpy.int64)
 
     for i in range(n_input_types):
-
-        i_conn_atom = (
-            bt.ordered_connection_atoms[i]
-            if i < n_conn
-            else bt.default_jump_connection_atom_index
-        )
+        i_conn_atom = conn_atoms[i] if i < n_conn else jump_atom
         input_conn_atom[i] = i_conn_atom
         if i < n_conn:
-            bfto_2_orig, preds = csgraph.breadth_first_order(
-                bond_graph_spanning_tree,
-                i_conn_atom,
-                directed=False,
-                return_predecessors=True,
-            )
+            bfto_2_orig, preds = _bfs_from_mst(mst_adj, i_conn_atom, n_atoms)
         else:
             # Both i == n_conn and i == n_conn+1 are rooted at
             # default_jump_connection_atom_index; reuse the cached BFS result.
@@ -891,9 +918,21 @@ def _annotate_block_type_with_gen_scan_path_segs(bt):  # noqa: C901
         if i >= n_conn:
             dof_type[i, i_conn_atom] = NodeType.jump
 
+        preds_list = preds.tolist()
+        bfto_list = bfto_2_orig.tolist()
         _mark_kin_uaids_controlling_torsions(
-            uaid_for_torsion, torsion_direction, i, i_conn_atom, bt, preds
+            uaid_for_torsion, torsion_direction, i, i_conn_atom, bt, preds_list
         )
+
+        # Build children list once per input type i, shared across all output types j.
+        atom_kids = [[] for _ in range(n_atoms)]
+        for k, pk in enumerate(preds_list):
+            if pk < 0:
+                assert (
+                    k == i_conn_atom
+                ), f"bad predecesor for atom {k} in {bt.name}, {pk}"
+                continue
+            atom_kids[pk].append(k)
 
         # Now, the parent of the i_conn_atom comes from the previous residue, so we will
         # need to fix this atom when we are hooking the blocks together. For now, leave
@@ -909,10 +948,13 @@ def _annotate_block_type_with_gen_scan_path_segs(bt):  # noqa: C901
                 i,
                 i_conn_atom,
                 j,
-                bt,
+                n_atoms,
+                conn_atoms,
+                jump_atom,
                 n_conn,
-                preds,
-                bfto_2_orig,
+                preds_list,
+                bfto_list,
+                atom_kids,
                 is_conn_atom,
                 scan_path_segment_data,
             )
