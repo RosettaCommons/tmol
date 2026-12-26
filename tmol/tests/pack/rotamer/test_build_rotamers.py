@@ -1048,3 +1048,167 @@ def test_build_rotamers_differentiable_through_mainchain_and_chi_dofs(
     g_src, g_dst = torch.autograd.grad((dst_mut * 2.0).sum(), (src, dst_base))
     assert torch.isfinite(g_src).all() and torch.isfinite(g_dst).all()
     assert float(g_src.abs().sum()) > 0.0
+
+
+def test_rotamer_kinforest_device_cache_invalidates_on_frame_change(
+    ubq_pdb, default_database, torch_device
+):
+    import attr
+    from tmol.pack import build_rotamers, create_dunbrack_sampler_from_database
+
+    pose = pdb_fragment(tmol, ubq_pdb, torch_device, 4)
+    sampler = create_dunbrack_sampler_from_database(
+        default_database, device=torch_device
+    )
+    task = PackerTask(pose)
+    task.restrict_to_repacking()
+    task.add_conformer_sampler(sampler)
+    set_task = SetPackerTask.from_packer_task(task)
+    pbt = pose.packed_block_types
+
+    orig = build_rotamers(pose, set_task, default_database.chemical)[1].coords.clone()
+    rk = pbt.rotamer_kinforest
+    bid = int(pose.block_type_ind[0, 0])
+    fx, fz = rk.frame_x.copy(), rk.frame_z.copy()
+    fx[bid, 0], fz[bid, 0] = fz[bid, 0], fx[bid, 0]
+    changed = attr.evolve(rk, frame_x=fx, frame_z=fz)
+    pbt.rotamer_kinforest = changed
+
+    warm = build_rotamers(pose, set_task, default_database.chemical)[1].coords.clone()
+    pbt.rotamer_kinforest = attr.evolve(changed, id=changed.id.copy())
+    cold = build_rotamers(pose, set_task, default_database.chemical)[1].coords.clone()
+
+    assert float((orig - warm).abs().max()) > 1.0
+    assert torch.equal(warm, cold)
+
+
+def test_rotamer_kinforest_cpu_observes_inplace_frame_mutation(
+    ubq_pdb, default_database
+):
+    import attr
+    from tmol.pack import build_rotamers, create_dunbrack_sampler_from_database
+
+    cpu = torch.device("cpu")
+    pose = pdb_fragment(tmol, ubq_pdb, cpu, 4)
+    sampler = create_dunbrack_sampler_from_database(default_database, device=cpu)
+    task = PackerTask(pose)
+    task.restrict_to_repacking()
+    task.add_conformer_sampler(sampler)
+    set_task = SetPackerTask.from_packer_task(task)
+    pbt = pose.packed_block_types
+
+    orig = build_rotamers(pose, set_task, default_database.chemical)[1].coords.clone()
+    rk = pbt.rotamer_kinforest
+    bid = int(pose.block_type_ind[0, 0])
+    rk.frame_x[bid, 0], rk.frame_z[bid, 0] = rk.frame_z[bid, 0], rk.frame_x[bid, 0]
+    warm = build_rotamers(pose, set_task, default_database.chemical)[1].coords.clone()
+    pbt.rotamer_kinforest = attr.evolve(rk, id=rk.id.copy())
+    cold = build_rotamers(pose, set_task, default_database.chemical)[1].coords.clone()
+
+    assert float((orig - warm).abs().max()) > 1.0
+    assert torch.equal(warm, cold)
+
+
+def test_pack_import_does_not_require_native_extension():
+    import subprocess
+    import sys
+
+    code = (
+        "import importlib.abc, sys\n"
+        "class _NoNative(importlib.abc.MetaPathFinder):\n"
+        "    def find_spec(self, fullname, path, target=None):\n"
+        "        if fullname == 'tmol._C':\n"
+        "            raise ModuleNotFoundError(fullname, name=fullname)\n"
+        "sys.meta_path.insert(0, _NoNative())\n"
+        "import tmol.pack\n"
+        "from tmol.pack import FixedAAChiSampler\n"
+        "assert isinstance(FixedAAChiSampler(), FixedAAChiSampler)\n"
+    )
+    subprocess.run([sys.executable, "-c", code], check=True)
+
+
+def test_compact_conformer_forest_sync_free_and_zero_atom_safe(
+    ubq_pdb, default_database, torch_device
+):
+    from tmol.pack import build_rotamers, create_dunbrack_sampler_from_database
+    from tmol.pack.rotamer._build_rotamers import _compact_conformer_forest_device
+
+    pose = pdb_fragment(tmol, ubq_pdb, torch_device, 4)
+    sampler = create_dunbrack_sampler_from_database(
+        default_database, device=torch_device
+    )
+    task = PackerTask(pose)
+    task.restrict_to_repacking()
+    task.add_conformer_sampler(sampler)
+    build_rotamers(
+        pose, SetPackerTask.from_packer_task(task), default_database.chemical
+    )
+
+    pbt = pose.packed_block_types
+    bt = pose.block_type_ind.flatten().long()
+    n_atoms = pbt.n_atoms[bt].long()
+    starts = n_atoms.cumsum(0) - n_atoms
+    total = int(n_atoms.sum())
+
+    n_zero = n_atoms.clone()
+    n_zero[1] = 0
+    n_zero[-1] = 0
+    starts_zero = n_zero.cumsum(0) - n_zero
+    total_zero = int(n_zero.sum())
+
+    # Warm device tables before checking sync-free compaction on CUDA.
+    _compact_conformer_forest_device(
+        pbt, bt, n_atoms, starts, starts, total, torch_device
+    )
+    if torch_device.type == "cuda":
+        torch.cuda.synchronize()
+        torch.cuda.set_sync_debug_mode("error")
+    try:
+        compact = _compact_conformer_forest_device(
+            pbt, bt, n_atoms, starts, starts, total, torch_device
+        )
+        compact_zero = _compact_conformer_forest_device(
+            pbt, bt, n_zero, starts_zero, starts_zero, total_zero, torch_device
+        )
+    finally:
+        if torch_device.type == "cuda":
+            torch.cuda.set_sync_debug_mode("default")
+
+    assert int(compact[2, 0]) == 0
+    assert torch.all(compact[2, starts + 1] == 0)
+    assert int(compact_zero[2, 0]) == 0
+    assert int(compact_zero[2, int(starts_zero[0]) + 1]) == 0
+    assert int(compact_zero[2, int(starts_zero[2]) + 1]) == 0
+
+
+def test_dunbrack_subclass_none_annotation_hooks(
+    ubq_pdb, default_database, torch_device
+):
+    from tmol.pack import DunbrackChiSampler, create_dunbrack_sampler_from_database
+
+    pose = pdb_fragment(tmol, ubq_pdb, torch_device, 4)
+    base = create_dunbrack_sampler_from_database(default_database, device=torch_device)
+    pbt = PackedBlockTypes.from_restype_list(
+        pose.packed_block_types.chem_db,
+        pose.packed_block_types.restype_set,
+        pose.packed_block_types.active_block_types,
+        device=torch_device,
+    )
+    seen_rt, seen_pbt = [], []
+
+    class _ObserverSampler(DunbrackChiSampler):
+        def annotate_residue_type(self, restype):
+            seen_rt.append(restype.name)
+            super().annotate_residue_type(restype)
+
+        def annotate_packed_block_types(self, packed_block_types):
+            seen_pbt.append(packed_block_types)
+            super().annotate_packed_block_types(packed_block_types)
+
+    obs = _ObserverSampler(base.dun_param_resolver)
+    obs.annotate_packed_block_types(pbt)
+    bt_inds = pose.block_type_ind.flatten().long()
+    defined = obs.defines_rotamers_for_block_types(pbt, bt_inds)
+    assert len(seen_rt) == len(pbt.active_block_types)
+    assert len(seen_pbt) >= 2
+    assert defined.shape == bt_inds.shape

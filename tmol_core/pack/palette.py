@@ -123,72 +123,41 @@ def prepare_packer_palette(chemical_database, block_types, noncanonical_design=F
         groups.setdefault(key, []).append(j)
     group_of = {j: members for members in groups.values() for j in members}
     for i, orig_bt in enumerate(block_types):
+        orig_poly = orig_bt.properties.polymer
+        orig_chirality = orig_poly.sidechain_chirality
+        is_aa = orig_poly.polymer_type == "amino_acid"
+        row_bt = allowed_block_types_for_block_type[i]
+        row_orig = allowed_block_is_orig[i]
+        row_repack = restrict_to_repacking_masks[i]
         for j in group_of[i]:
             alt_bt = block_types[j]
             if i != j and (selected_by_detection[i] or selected_by_detection[j]):
                 continue
-            # a noncanonical type replaces only its own kind unless asked for
             if (
                 not noncanonical_design
                 and not alt_bt.properties.is_canonical
                 and alt_bt.name3 != orig_bt.name3
             ):
                 continue
-            j_allowed_for_restrict_to_repack = alt_bt.name3 == orig_bt.name3
-            if _exchangeable(orig_bt, alt_bt, backbones[i], backbones[j]):
-                if (
-                    alt_bt.properties.polymer.sidechain_chirality
-                    == orig_bt.properties.polymer.sidechain_chirality
-                ):
-                    allowed_block_types_for_block_type[i].append(j)
-                    allowed_block_is_orig[i].append(j == i)
-                    restrict_to_repacking_masks[i].append(
-                        j_allowed_for_restrict_to_repack
-                    )
-                elif orig_bt.properties.polymer.polymer_type == "amino_acid" and (
-                    (
-                        orig_bt.properties.polymer.sidechain_chirality == "l"
-                        and alt_bt.properties.polymer.sidechain_chirality == "achiral"
-                    )
+            alt_chirality = alt_bt.properties.polymer.sidechain_chirality
+            if i == j or (
+                _exchangeable(orig_bt, alt_bt, backbones[i], backbones[j])
+                and (
+                    alt_chirality == orig_chirality
                     or (
-                        orig_bt.properties.polymer.sidechain_chirality == "achiral"
-                        and alt_bt.properties.polymer.sidechain_chirality == "l"
+                        is_aa
+                        and (
+                            noncanonical_design
+                            or (orig_chirality == "l" and alt_chirality == "achiral")
+                            or (orig_chirality == "achiral" and alt_chirality == "l")
+                            or (orig_chirality == "d" and alt_chirality == "achiral")
+                        )
                     )
-                ):
-                    # allow glycine <--> l-caa mutations
-                    allowed_block_types_for_block_type[i].append(j)
-                    allowed_block_is_orig[i].append(j == i)
-                    restrict_to_repacking_masks[i].append(
-                        j_allowed_for_restrict_to_repack
-                    )
-                elif (
-                    orig_bt.properties.polymer.polymer_type == "amino_acid"
-                    and orig_bt.properties.polymer.sidechain_chirality == "d"
-                    and alt_bt.properties.polymer.sidechain_chirality == "achiral"
-                ):
-                    # allow d-caa --> glycine mutations;
-                    # dangerous because this packer pallete will allow
-                    # your d-caa to become glycine, and then later
-                    # to an l-caa, but not the other way around
-                    allowed_block_types_for_block_type[i].append(j)
-                    allowed_block_is_orig[i].append(j == i)
-                    restrict_to_repacking_masks[i].append(
-                        j_allowed_for_restrict_to_repack
-                    )
-                elif (
-                    noncanonical_design
-                    and orig_bt.properties.polymer.polymer_type == "amino_acid"
-                ):
-                    # noncanonical design also crosses between l and d amino acids
-                    allowed_block_types_for_block_type[i].append(j)
-                    allowed_block_is_orig[i].append(j == i)
-                    restrict_to_repacking_masks[i].append(
-                        j_allowed_for_restrict_to_repack
-                    )
-            elif i == j:
-                allowed_block_types_for_block_type[i].append(j)
-                allowed_block_is_orig[i].append(j == i)
-                restrict_to_repacking_masks[i].append(j_allowed_for_restrict_to_repack)
+                )
+            ):
+                row_bt.append(j)
+                row_orig.append(j == i)
+                row_repack.append(alt_bt.name3 == orig_bt.name3)
 
     n_types = len(block_types)
     max_n_allowed = max(map(len, allowed_block_types_for_block_type), default=0)
