@@ -32,6 +32,7 @@ from tmol_core.scoring.torsion_ownership import (
     proper_torsions,
 )
 from tmol_core.weak_identity_cache import WeakIdentityLRU
+from . import _cached_or_build, _cached_or_build_many, _freeze_array
 
 MAX_HIER_DEPTH = 5
 
@@ -44,25 +45,6 @@ _GEN_BLOCK_PREP_CACHE = WeakIdentityLRU(capacity=1024)
 _GEN_BLOCK_CONN_CACHE = WeakIdentityLRU(capacity=1024)
 _GEN_PACKED_CACHE = WeakIdentityLRU(capacity=16)
 _UNSET = object()
-
-
-def _freeze_array(arr: numpy.ndarray) -> numpy.ndarray:
-    arr.flags.writeable = False
-    return arr
-
-
-def _copy_gen_packed(data: "GenBondedPackedData") -> "GenBondedPackedData":
-    return GenBondedPackedData(
-        data.intra_subgraphs.copy(),
-        data.intra_subgraph_offsets.copy(),
-        data.intra_params.copy(),
-        data.atom_type_hierarchy.copy(),
-        data.atom_is_rosetta.copy(),
-        data.connection_bond_bins.copy(),
-        data.conn_scored_elsewhere.copy(),
-        data.source_atom_index.copy(),
-        data.source_block_type_index.copy(),
-    )
 
 
 def _linear_centers(block_type: RefinedResidueType) -> frozenset:
@@ -82,15 +64,18 @@ def _linear_centers(block_type: RefinedResidueType) -> frozenset:
     ring_get = block_type.bond_to_ringness.get
     double_order = int(BondType.DOUBLE)
     triple_order = int(BondType.TRIPLE)
-    for pair, order in block_type.bond_to_type.items():
-        a = pair[0]
-        deg[a] += 1
-        if ring_get(pair, False):
-            in_ring[a] = True
+
+    def _record(atom: int, order: int, ring: bool) -> None:
+        deg[atom] += 1
+        if ring:
+            in_ring[atom] = True
         elif order == double_order:
-            dbl[a] += 1
+            dbl[atom] += 1
         elif order == triple_order:
-            trp[a] += 1
+            trp[atom] += 1
+
+    for pair, order in block_type.bond_to_type.items():
+        _record(pair[0], order, ring_get(pair, False))
     # Cutting a ligand at or next to a triple bond leaves one neighbour
     # across a connection. The endpoint is still two-coordinate.
     if len(block_type.ordered_connection_atoms):
@@ -99,13 +84,7 @@ def _linear_centers(block_type: RefinedResidueType) -> frozenset:
             block_type.connection_bond_types.tolist(),
             block_type.connection_bond_in_ring.tolist(),
         ):
-            deg[atom] += 1
-            if ring:
-                in_ring[atom] = True
-            elif order == double_order:
-                dbl[atom] += 1
-            elif order == triple_order:
-                trp[atom] += 1
+            _record(atom, order, ring)
     return frozenset(
         a
         for a in range(n_atoms)
@@ -217,40 +196,28 @@ class GenBondedPreparation(AtomNames, PalettePreparation):
     def __init__(self, chemical_database, genbonded_database, dunbrack_database=None):
         self._dunbrack_database = dunbrack_database
         self.gen_database = genbonded_database
-        try:
-            self._type_to_idx = _GEN_TYPE_TO_IDX_CACHE.get_or_create(
-                genbonded_database,
-                (),
-                lambda: MappingProxyType(genbonded_database.make_type_to_idx()),
-            )
-        except TypeError:
-            self._type_to_idx = MappingProxyType(genbonded_database.make_type_to_idx())
+        self._type_to_idx = _cached_or_build(
+            _GEN_TYPE_TO_IDX_CACHE,
+            genbonded_database,
+            (),
+            lambda: MappingProxyType(genbonded_database.make_type_to_idx()),
+        )
         self._all_type_names = list(self._type_to_idx)
         if self._uses_default_preparation():
-            try:
-                self._torsion_params_cache, self._improper_params_cache = (
-                    _GEN_PARAM_LOOKUP_CACHE.get_or_create(
-                        genbonded_database, (), lambda: ({}, {})
-                    )
-                )
-            except TypeError:
-                self._torsion_params_cache = {}
-                self._improper_params_cache = {}
+            self._torsion_params_cache, self._improper_params_cache = _cached_or_build(
+                _GEN_PARAM_LOOKUP_CACHE, genbonded_database, (), lambda: ({}, {})
+            )
         else:
             self._torsion_params_cache = {}
             self._improper_params_cache = {}
-        try:
-            self._element_for_atom_type = _GEN_CHEM_ELEMENT_CACHE.get_or_create(
-                chemical_database,
-                (),
-                lambda: MappingProxyType(
-                    {at.name: at.element for at in chemical_database.atom_types}
-                ),
-            )
-        except TypeError:
-            self._element_for_atom_type = MappingProxyType(
+        self._element_for_atom_type = _cached_or_build(
+            _GEN_CHEM_ELEMENT_CACHE,
+            chemical_database,
+            (),
+            lambda: MappingProxyType(
                 {at.name: at.element for at in chemical_database.atom_types}
-            )
+            ),
+        )
 
     @staticmethod
     def _calculate_offset(k1, k2, k3, k4):
@@ -261,20 +228,11 @@ class GenBondedPreparation(AtomNames, PalettePreparation):
         is zero at its lowest point. Only invoked when the database offset
         is zero (non-zero database offsets override this entirely).
         """
-        nk_nonzero = sum(1 for k in (k1, k2, k3) if abs(k) > 1e-6)
-        if nk_nonzero <= 1:
+        if sum(abs(k) > 1e-6 for k in (k1, k2, k3)) <= 1:
             return 0.0
         c1, c2, c3, c4 = _OFFSET_COS
         e = k1 * c1 + k2 * c2 + k3 * c3 + k4 * c4
-        shift = 0.0
-        if k1 < 0:
-            shift += -2.0 * k1
-        if k2 < 0:
-            shift += -2.0 * k2
-        if k3 < 0:
-            shift += -2.0 * k3
-        if k4 < 0:
-            shift += -2.0 * k4
+        shift = -2.0 * sum(k for k in (k1, k2, k3, k4) if k < 0)
         return -float(e.min() + shift)
 
     def _torsion_row(self, entry):
@@ -537,33 +495,26 @@ class GenBondedPreparation(AtomNames, PalettePreparation):
                     extra = (elem_sig, ref_sig, False)
 
             def _build_frozen():
-                graphs, params, hierarchy = self._compute_prepare_block(block_type)
-                return (
-                    _freeze_array(graphs),
-                    _freeze_array(params),
-                    _freeze_array(hierarchy),
+                return tuple(
+                    _freeze_array(arr)
+                    for arr in self._compute_prepare_block(block_type)
                 )
 
-            try:
-                graphs, params, hierarchy = _GEN_BLOCK_PREP_CACHE.get_or_create_many(
-                    owners, extra, _build_frozen
-                )
-                return graphs.copy(), params.copy(), hierarchy.copy()
-            except TypeError:
-                pass
+            graphs, params, hierarchy = _cached_or_build_many(
+                _GEN_BLOCK_PREP_CACHE, owners, extra, _build_frozen
+            )
+            return graphs.copy(), params.copy(), hierarchy.copy()
         return self._compute_prepare_block(block_type)
 
     @cached_property
     def _dunbrack_lookup(self):
         dun = self._dunbrack_database
-        try:
-            val = _GEN_DUNBRACK_LOOKUP_CACHE.get_or_create(
-                dun,
-                (),
-                lambda: (prepare_dunbrack_lookup(dun), _library_nchi(_libraries(dun))),
-            )
-        except TypeError:
-            val = (prepare_dunbrack_lookup(dun), _library_nchi(_libraries(dun)))
+        val = _cached_or_build(
+            _GEN_DUNBRACK_LOOKUP_CACHE,
+            dun,
+            (),
+            lambda: (prepare_dunbrack_lookup(dun), _library_nchi(_libraries(dun))),
+        )
         self._stock_dunbrack_lookup = val
         return val
 
@@ -659,10 +610,7 @@ class GenBondedPreparation(AtomNames, PalettePreparation):
             else:
                 owners = (block, self.gen_database)
                 extra = (elem_sig, False)
-        try:
-            return _GEN_BLOCK_CONN_CACHE.get_or_create_many(owners, extra, _build)
-        except TypeError:
-            return _build()
+        return _cached_or_build_many(_GEN_BLOCK_CONN_CACHE, owners, extra, _build)
 
     def _build_packed(
         self, block_types: tuple, block_values: Any = None, *, max_n_conn=0
@@ -784,13 +732,10 @@ class GenBondedPreparation(AtomNames, PalettePreparation):
                     _freeze_array(arr)
                 return packed
 
-            try:
-                cached = _GEN_PACKED_CACHE.get_or_create_many(
-                    owners, extra, _build_frozen
-                )
-                return _copy_gen_packed(cached)
-            except TypeError:
-                pass
+            cached = _cached_or_build_many(
+                _GEN_PACKED_CACHE, owners, extra, _build_frozen
+            )
+            return GenBondedPackedData(*(arr.copy() for arr in cached))
         return self._build_packed(
             block_types, block_values=block_values, max_n_conn=max_n_conn
         )
@@ -804,15 +749,16 @@ class GenBondedPreparation(AtomNames, PalettePreparation):
 
     def inter_tables(self) -> tuple[numpy.ndarray, ...]:
         """Database-wide tables, shared without retaining their database owner."""
-        if self._uses_default_preparation():
-            try:
-                cached = _GEN_INTER_TABLES_CACHE.get_or_create(
-                    self.gen_database, (), self._build_inter_tables
-                )
-            except TypeError:
-                cached = self._build_inter_tables()
-        else:
-            cached = self._build_inter_tables()
+        cached = (
+            _cached_or_build(
+                _GEN_INTER_TABLES_CACHE,
+                self.gen_database,
+                (),
+                self._build_inter_tables,
+            )
+            if self._uses_default_preparation()
+            else self._build_inter_tables()
+        )
         return tuple(arr.copy() for arr in cached)
 
 

@@ -254,31 +254,61 @@ class _DunbrackBuilder:
             ]
         )
 
-        rotameric_mean_offsets = self._create_rot_mean_offsets(all_rotlibs)
-
+        rotameric_mean_offsets = exclusive_cumsum(
+            numpy.asarray(
+                [
+                    r.rotameric_data.rotamer_means.shape[0]
+                    * r.rotameric_data.rotamer_means.shape[3]
+                    for r in all_rotlibs
+                ],
+                dtype=numpy.int32,
+            )
+        )
         mean_coeffs, mc_sizes, mc_strides = self._calculate_rot_mean_coeffs(all_rotlibs)
-        sdev_coeffs = self._calculate_rot_sdev_coeffs(all_rotlibs)
-
+        sdev_coeffs, _, _ = self._pack_chi_tables(all_rotlibs, "rotamer_stdvs")
         rot_bb_start, rot_bb_step, rot_bb_per = self._create_rot_periodicities(
             all_rotlibs
         )
-
         rot_ri2ti, semirot_ri2ti, allchi_ri2ti = self._create_rotind2tableinds(
             dun_database
         )
-
-        rotameric_chi_ri2ti_offsets = self._create_rotameric_rotind2tableind_offsets(
-            dun_database
+        rotameric_chi_ri2ti_offsets = exclusive_cumsum(
+            numpy.asarray(
+                [
+                    3 ** r.rotameric_data.rotamers.shape[1]
+                    for r in dun_database.rotameric_libraries
+                ]
+                + [
+                    3 ** r.rotameric_chi_rotamers.shape[1]
+                    for r in dun_database.semi_rotameric_libraries
+                ],
+                dtype=numpy.int32,
+            )
         )
-
-        sr_coeffs, sr_sizes, sr_strides = self._calc_semirot_coeffs(dun_database)
-
+        sr_coeffs, sr_sizes, sr_strides = self._pack_coefficients(
+            [
+                table
+                for lib in dun_database.semi_rotameric_libraries
+                for table in _negative_log_probabilities(
+                    lib.nonrotameric_chi_probabilities
+                )
+            ],
+            ndim=3,
+        )
         sr_start, sr_step, sr_periodicity = self._create_semirot_periodicity(
             dun_database,
             rot_bb_start[len(dun_database.rotameric_libraries) :],
             rot_bb_step[len(dun_database.rotameric_libraries) :],
         )
-        sr_tableset_offsets = self._create_semirot_offsets(dun_database)
+        sr_tableset_offsets = exclusive_cumsum(
+            numpy.asarray(
+                [
+                    r.nonrotameric_chi_probabilities.shape[0]
+                    for r in dun_database.semi_rotameric_libraries
+                ],
+                dtype=numpy.int32,
+            )
+        )
 
         scoring_db = dict(
             rotameric_neglnprob_tables=nlp_coeffs,
@@ -369,84 +399,64 @@ class _DunbrackBuilder:
                 dtype=numpy.bool_,
             ),
             all_chi_rotind2tableind=allchi_ri2ti,
-            all_chi_rotind2tableind_offsets=self._create_all_chi_rotind2tableind_offsets(
-                dun_database
+            all_chi_rotind2tableind_offsets=exclusive_cumsum(
+                numpy.asarray(
+                    [
+                        3 ** r.rotameric_data.rotamers.shape[1]
+                        for r in dun_database.rotameric_libraries
+                    ]
+                    + [
+                        r.rotameric_data.rotamers.shape[0]
+                        for r in dun_database.semi_rotameric_libraries
+                    ],
+                    dtype=numpy.int32,
+                )
             ),
             rotwells=self.create_rotamer_well_table(all_rotlibs),
         )
 
-    def _create_rot_mean_offsets(self, all_rotlibs):
-        mean_table_n_entries = [
-            rotlib.rotameric_data.rotamer_means.shape[0]
-            * rotlib.rotameric_data.rotamer_means.shape[3]
-            for rotlib in all_rotlibs
-        ]
-        return exclusive_cumsum(numpy.asarray(mean_table_n_entries, dtype=numpy.int32))
-
-    def _calculate_rot_mean_coeffs(self, all_rotlibs):
-        rotameric_mean_tables = []
+    def _pack_chi_tables(self, all_rotlibs, attr_name, *, wrap_means=False):
+        tables = []
         deg2rad = numpy.pi / 180
         for rotlib in all_rotlibs:
             data = rotlib.rotameric_data
             # Transpose (n_rot, h, w, n_chi) -> (n_rot, n_chi, h, w) with copy=True
             # so n_chi == 1 libraries (already C-contiguous) are never mutated in place.
-            means = numpy.array(
-                data.rotamer_means.transpose(0, 3, 1, 2), order="C", copy=True
+            arr = numpy.array(
+                getattr(data, attr_name).transpose(0, 3, 1, 2), order="C", copy=True
             )
-            if getattr(data, "backbone_is_mirrored", False):
-                means[means > 120] -= 360
-            else:
-                means[means < -120] += 360
-            means *= deg2rad
-            rotameric_mean_tables.extend(
-                means.reshape(-1, means.shape[2], means.shape[3])
-            )
+            if wrap_means:
+                if getattr(data, "backbone_is_mirrored", False):
+                    arr[arr > 120] -= 360
+                else:
+                    arr[arr < -120] += 360
+            arr *= deg2rad
+            tables.extend(arr.reshape(-1, arr.shape[2], arr.shape[3]))
+        return self._pack_coefficients(tables)
 
-        mean_coeffs, mean_coeffs_sizes, mean_coeffs_strides = self._pack_coefficients(
-            rotameric_mean_tables
-        )
-
-        return mean_coeffs, mean_coeffs_sizes, mean_coeffs_strides
-
-    def _calculate_rot_sdev_coeffs(self, all_rotlibs):
-        rotameric_sdev_tables = []
-        deg2rad = numpy.pi / 180
-        for rotlib in all_rotlibs:
-            sdevs = numpy.array(
-                rotlib.rotameric_data.rotamer_stdvs.transpose(0, 3, 1, 2),
-                order="C",
-                copy=True,
-            )
-            sdevs *= deg2rad
-            rotameric_sdev_tables.extend(
-                sdevs.reshape(-1, sdevs.shape[2], sdevs.shape[3])
-            )
-
-        sdev_coeffs, _, _2 = self._pack_coefficients(rotameric_sdev_tables)
-        return sdev_coeffs
+    def _calculate_rot_mean_coeffs(self, all_rotlibs):
+        return self._pack_chi_tables(all_rotlibs, "rotamer_means", wrap_means=True)
 
     def _create_rot_periodicities(self, all_rotlibs):
         if not all_rotlibs:
             empty = numpy.empty((0, 2), dtype=numpy.float32)
             return empty, empty, empty
-        rotameric_bb_start = numpy.asarray(
-            [
-                list(rotlib.rotameric_data.backbone_dihedral_start)
-                for rotlib in all_rotlibs
-            ],
-            dtype=numpy.float32,
+        deg2rad = numpy.pi / 180
+        start = (
+            numpy.asarray(
+                [list(r.rotameric_data.backbone_dihedral_start) for r in all_rotlibs],
+                dtype=numpy.float32,
+            )
+            * deg2rad
         )
-        rotameric_bb_start *= numpy.pi / 180
-        rotameric_bb_step = numpy.asarray(
-            [
-                list(rotlib.rotameric_data.backbone_dihedral_step)
-                for rotlib in all_rotlibs
-            ],
-            dtype=numpy.float32,
+        step = (
+            numpy.asarray(
+                [list(r.rotameric_data.backbone_dihedral_step) for r in all_rotlibs],
+                dtype=numpy.float32,
+            )
+            * deg2rad
         )
-        rotameric_bb_step *= numpy.pi / 180
-        rotameric_bb_periodicity = numpy.ones_like(rotameric_bb_step) * 2 * numpy.pi
-        return rotameric_bb_start, rotameric_bb_step, rotameric_bb_periodicity
+        return start, step, numpy.full_like(step, 2 * numpy.pi)
 
     def _create_rot_source_starts(self, all_rotlibs, target_starts):
         data = [lib.rotameric_data for lib in all_rotlibs]
@@ -463,48 +473,28 @@ class _DunbrackBuilder:
             dtype=numpy.float32,
         ) * (numpy.pi / 180)
 
-    def _create_rotind2tableinds(self, dun_database):
-        """
-        rotameric_rotind2tableind: a mapping based on the rotameric chi for a residue
-           to the table index for that rotamer; the table index can then be used to
-           access the rotamer probability, rotamer chi mean, and rotamer sdev
-           tables
-        semirotameric_rotind2tableind: a mapping based on the rotameric chi for a
-           residue to the table index for that rotamer; the table index can then be
-           used to access the semirotameric_tables table. Only valid for
-           semirotameric residue types
-        all_chi_rotind2tableind: a mapping based on both rotameric and non-rotameric
-           chi for a residue to the table index for that rotamer; the table index
-           can then be used to access the rotamer probability, rotamer chi mean,
-           and rotamer sdev tables
-        """
+    @staticmethod
+    def _rotamer_well_indices(rotamers):
+        n_chi = rotamers.shape[1]
+        prods = numpy.power(3, numpy.arange(n_chi - 1, -1, -1, dtype=numpy.int32))
+        rotinds = numpy.sum((rotamers - 1) * prods, 1)
+        ri2ti = numpy.full(3**n_chi, -1, dtype=numpy.int32)
+        ri2ti[rotinds] = numpy.arange(rotamers.shape[0], dtype=numpy.int32)
+        return prods, rotinds, ri2ti
 
-        rotameric_rotind2tableind = []
-        semirotameric_rotind2tableind = []
-        all_chi_rotind2tableind = []
-        ntablerots = [0]
+    def _create_rotind2tableinds(self, dun_database):
+        """Build rotameric, semi-rotameric, and all-chi rotind2tableind maps."""
+        rotameric_ri2ti = []
+        semirotameric_ri2ti = []
+        all_chi_ri2ti = []
         for rotlib in dun_database.rotameric_libraries:
             rotamers = rotlib.rotameric_data.rotamers
-            exponents = [x for x in range(rotamers.shape[1])]
-            exponents.reverse()
-            exponents = numpy.asarray(exponents, dtype=numpy.int32)
-            prods = numpy.power(3, exponents)
-            rotinds = numpy.sum((rotamers - 1) * prods, 1)
-            ri2ti = -1 * numpy.ones([3 ** rotamers.shape[1]], dtype=numpy.int32)
-            ri2ti[rotinds] = numpy.arange(rotamers.shape[0], dtype=numpy.int32)
-
-            if (
-                len(rotlib.rotameric_data.rotamer_alias.shape) == 2
-                and rotlib.rotameric_data.rotamer_alias.shape[0] > 0
-            ):
-                orig_rotids = rotlib.rotameric_data.rotamer_alias[
-                    :, 0 : rotamers.shape[1]
-                ].copy()
-                alt_rotids = rotlib.rotameric_data.rotamer_alias[
-                    :, rotamers.shape[1] :
-                ].copy()
-                orig_inds = numpy.sum((orig_rotids - 1) * prods, 1)
-                alt_inds = numpy.sum((alt_rotids - 1) * prods, 1)
+            prods, _, ri2ti = self._rotamer_well_indices(rotamers)
+            alias = rotlib.rotameric_data.rotamer_alias
+            if alias.ndim == 2 and alias.shape[0] > 0:
+                n_chi = rotamers.shape[1]
+                orig_inds = numpy.sum((alias[:, :n_chi] - 1) * prods, 1)
+                alt_inds = numpy.sum((alias[:, n_chi:] - 1) * prods, 1)
                 ri2ti[orig_inds.astype(numpy.int64)] = ri2ti[
                     alt_inds.astype(numpy.int64)
                 ]
@@ -512,9 +502,7 @@ class _DunbrackBuilder:
             # Wells absent from the library take Rosetta's representative: the
             # first defined well differing in one chi, scanning from the last
             # chi inward, bins in order; else the most common rotamer.
-            # A -1 entry would index into the previous library's tables.
-            # Mirror the tie-break as well as the wells: reflected rows must
-            # choose the same source rotamer as their L counterparts.
+            # Mirror the tie-break as well as the wells for D-amino acids.
             bins = (
                 range(2, -1, -1)
                 if rotlib.rotameric_data.backbone_is_mirrored
@@ -541,158 +529,54 @@ class _DunbrackBuilder:
                         )
                     ri2ti[well] = most_common
 
-            rotameric_rotind2tableind.extend(list(ri2ti))
-            semirotameric_rotind2tableind.extend([0] * len(ri2ti))
-            all_chi_rotind2tableind.extend(list(ri2ti))
-            ntablerots.append(rotinds.shape[0])
+            vals = ri2ti.tolist()
+            rotameric_ri2ti.extend(vals)
+            semirotameric_ri2ti.extend([0] * len(vals))
+            all_chi_ri2ti.extend(vals)
 
         for rotlib in dun_database.semi_rotameric_libraries:
             rotameric_rotamers = rotlib.rotameric_data.rotamers
-            semirotameric_rotamers = rotlib.rotameric_chi_rotamers
-            exponents = [x for x in range(semirotameric_rotamers.shape[1])]
-            exponents.reverse()
-            exponents = numpy.asarray(exponents, dtype=numpy.int32)
-            prods = numpy.power(3, exponents)
-            rotinds = numpy.sum((semirotameric_rotamers - 1) * prods, 1)
-            sr_ri2ti = -1 * numpy.ones(
-                [3 ** semirotameric_rotamers.shape[1]], dtype=numpy.int32
-            )
-            sr_ri2ti[rotinds] = numpy.arange(
-                semirotameric_rotamers.shape[0], dtype=numpy.int32
-            )
-            semirotameric_rotind2tableind.extend(list(sr_ri2ti))
+            semirot_rotamers = rotlib.rotameric_chi_rotamers
+            _, rotinds, sr_ri2ti = self._rotamer_well_indices(semirot_rotamers)
+            semirotameric_ri2ti.extend(sr_ri2ti.tolist())
 
-            # OK: this code assumes that a) for the rotameric data, all combinations
-            # of rotameric-chi rotamers + binned-non-rotameric-chi are defined
-            # (an assumption not needed for rotameric residues) so that
-            # 3^(n-rotameric-chi) divides n-rotameric-rotamers cleanly , and
-            # b) the rotamers stored in the rotameric_data are in sorted order
-
-            r_ri2ti = -1 * numpy.ones(
-                [3 ** semirotameric_rotamers.shape[1]], dtype=numpy.int32
-            )
-            n_nonrotameric_chi_rotamers = (
-                rotameric_rotamers.shape[0] / 3 ** semirotameric_rotamers.shape[1]
-            )
+            # Rotameric data stores all combinations of rotameric-chi rotamers +
+            # binned-non-rotameric-chi in sorted order.
+            n_wells = 3 ** semirot_rotamers.shape[1]
+            r_ri2ti = numpy.full(n_wells, -1, dtype=numpy.int32)
+            n_nonrot = rotameric_rotamers.shape[0] / n_wells
             r_ri2ti[rotinds] = (
-                n_nonrotameric_chi_rotamers
-                * numpy.arange(semirotameric_rotamers.shape[0])
+                n_nonrot * numpy.arange(semirot_rotamers.shape[0])
             ).astype(numpy.int32)
-            rotameric_rotind2tableind.extend(list(r_ri2ti))
+            rotameric_ri2ti.extend(r_ri2ti.tolist())
+            all_chi_ri2ti.extend(range(rotameric_rotamers.shape[0]))
 
-            ac_ri2ti = numpy.arange(rotameric_rotamers.shape[0], dtype=numpy.int32)
-            all_chi_rotind2tableind.extend(list(ac_ri2ti))
-
-        rotameric_rotind2tableind = numpy.asarray(
-            rotameric_rotind2tableind, dtype=numpy.int32
-        ).reshape((-1,))
-
-        semirotameric_rotind2tableind = numpy.asarray(
-            semirotameric_rotind2tableind, dtype=numpy.int32
-        ).reshape((-1,))
-
-        all_chi_rotind2tableind = numpy.asarray(
-            all_chi_rotind2tableind, dtype=numpy.int32
-        )
         return (
-            rotameric_rotind2tableind,
-            semirotameric_rotind2tableind,
-            all_chi_rotind2tableind,
+            numpy.asarray(rotameric_ri2ti, dtype=numpy.int32),
+            numpy.asarray(semirotameric_ri2ti, dtype=numpy.int32),
+            numpy.asarray(all_chi_ri2ti, dtype=numpy.int32),
         )
-
-    def _create_rotameric_rotind2tableind_offsets(self, dun_database):
-        rotamer_sets = [
-            rotlib.rotameric_data.rotamers
-            for rotlib in dun_database.rotameric_libraries
-        ] + [
-            rotlib.rotameric_chi_rotamers
-            for rotlib in dun_database.semi_rotameric_libraries
-        ]
-
-        # same for both rotameric and semi-rotameric rotind2tableind tables
-        return exclusive_cumsum(
-            numpy.asarray(
-                [3 ** rotamers.shape[1] for rotamers in rotamer_sets],
-                dtype=numpy.int32,
-            ),
-        )
-
-    def _create_all_chi_rotind2tableind_offsets(self, dun_database):
-        """
-        Offsets into the all-chi rotind2tableind table
-        """
-        rotamer_counts_sets = [
-            3 ** rotlib.rotameric_data.rotamers.shape[1]
-            for rotlib in dun_database.rotameric_libraries
-        ] + [
-            rotlib.rotameric_data.rotamers.shape[0]
-            for rotlib in dun_database.semi_rotameric_libraries
-        ]
-
-        return exclusive_cumsum(
-            numpy.asarray(rotamer_counts_sets, dtype=numpy.int32),
-        )
-
-    def _calc_semirot_coeffs(self, dun_database):
-        semirotameric_prob_tables = []
-        for rotlib in dun_database.semi_rotameric_libraries:
-            semirotameric_prob_tables.extend(
-                _negative_log_probabilities(rotlib.nonrotameric_chi_probabilities)
-            )
-
-        return self._pack_coefficients(semirotameric_prob_tables, ndim=3)
 
     def _create_semirot_periodicity(self, dun_database, backbone_start, backbone_step):
-        semirot_start = numpy.zeros(
-            (len(dun_database.semi_rotameric_libraries), 3),
-            dtype=numpy.float32,
-        )
-        semirot_start[:, :2] = backbone_start
-        semirot_start[:, 2] = (
-            numpy.asarray(
-                [x.non_rot_chi_start for x in dun_database.semi_rotameric_libraries],
-                dtype=numpy.float32,
-            )
-            * numpy.pi
-            / 180
-        )
+        libs = dun_database.semi_rotameric_libraries
+        deg2rad = numpy.pi / 180
 
-        semirot_step = numpy.zeros(
-            (len(dun_database.semi_rotameric_libraries), 3),
-            dtype=numpy.float32,
-        )
-        semirot_step[:, :2] = backbone_step
-        semirot_step[:, 2] = (
-            numpy.asarray(
-                [x.non_rot_chi_step for x in dun_database.semi_rotameric_libraries],
-                dtype=numpy.float32,
+        def _pack3(bb_prefix, attr_name):
+            out = numpy.zeros((len(libs), 3), dtype=numpy.float32)
+            out[:, :2] = bb_prefix
+            out[:, 2] = (
+                numpy.asarray(
+                    [getattr(x, attr_name) for x in libs], dtype=numpy.float32
+                )
+                * deg2rad
             )
-            * numpy.pi
-            / 180
-        )
+            return out
 
-        semirot_periodicity = numpy.zeros(
-            (len(dun_database.semi_rotameric_libraries), 3),
-            dtype=numpy.float32,
+        return (
+            _pack3(backbone_start, "non_rot_chi_start"),
+            _pack3(backbone_step, "non_rot_chi_step"),
+            _pack3(2 * numpy.pi, "non_rot_chi_period"),
         )
-        semirot_periodicity[:, 0] = 2 * numpy.pi
-        semirot_periodicity[:, 1] = 2 * numpy.pi
-        semirot_periodicity[:, 2] = (
-            numpy.asarray(
-                [x.non_rot_chi_period for x in dun_database.semi_rotameric_libraries],
-                dtype=numpy.float32,
-            )
-            * numpy.pi
-            / 180
-        )
-        return semirot_start, semirot_step, semirot_periodicity
-
-    def _create_semirot_offsets(self, dun_database):
-        nsemirot_rotamers = [
-            rotlib.nonrotameric_chi_probabilities.shape[0]
-            for rotlib in dun_database.semi_rotameric_libraries
-        ]
-        return exclusive_cumsum(numpy.asarray(nsemirot_rotamers, dtype=numpy.int32))
 
     def create_sorted_rot_2_rot(self, all_rotlibs):
         if not all_rotlibs:

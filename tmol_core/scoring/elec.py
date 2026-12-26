@@ -12,6 +12,7 @@ from types import MappingProxyType
 
 from tmol_core.chemical.constants import CONJUGATION_PREFIX
 from tmol_core.weak_identity_cache import WeakIdentityLRU
+from . import _cached_or_build
 from .count_pair import electrostatic_distances
 from .radial import AtomPairPreparation
 from typing import TypeAlias
@@ -35,14 +36,12 @@ def _variant_table(rows, atom_field, value_field):
 
 
 def _cached_variant_table(database, key, rows, atom_field, value_field):
-    try:
-        return _ELEC_TABLES.get_or_create(
-            database,
-            key,
-            lambda: _variant_table(rows, atom_field, value_field),
-        )
-    except TypeError:
-        return _variant_table(rows, atom_field, value_field)
+    return _cached_or_build(
+        _ELEC_TABLES,
+        database,
+        key,
+        lambda: _variant_table(rows, atom_field, value_field),
+    )
 
 
 def partial_charge_table(database) -> PartialChargeTable:
