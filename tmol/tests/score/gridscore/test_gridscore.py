@@ -428,6 +428,63 @@ def test_grids_built_on_cuda_match_cpu():
         )
 
 
+def test_quantize_grid_coefficients_and_validation_guards():
+    """Grid quantization covers FP32/64/BF16/FP16/FP8 scaling and rejects invalid inputs."""
+    from tmol.score.gridscore.grid import _quantize_grid_coefficients
+
+    cpu = torch.device("cpu")
+    assert _quantize_grid_coefficients(
+        None, None, device=cpu, target_dtype=torch.float32
+    ) == (
+        None,
+        None,
+    )
+
+    grid4d = torch.linspace(-10.0, 10.0, 2 * 2 * 2 * 2, dtype=torch.float32).reshape(
+        2, 2, 2, 2
+    )
+    grid3d = grid4d[0]
+
+    for dt in (torch.float32, torch.float64, torch.bfloat16, torch.float16):
+        q, sc = _quantize_grid_coefficients(grid4d, None, device=cpu, target_dtype=dt)
+        assert q.dtype == dt and sc is None
+
+    # FP16 overflow triggers per-grid scaling; re-quantizing same dtype preserves scales.
+    huge4d = grid4d * 1e4
+    q16, sc16 = _quantize_grid_coefficients(
+        huge4d, None, device=cpu, target_dtype=torch.float16
+    )
+    assert q16.dtype == torch.float16 and sc16 is not None and sc16.shape == (2,)
+    q16_same, sc16_same = _quantize_grid_coefficients(
+        q16, sc16, device=cpu, target_dtype=torch.float16
+    )
+    assert q16_same.dtype == torch.float16 and torch.equal(sc16_same, sc16)
+    # Dequantizing pre-scaled tensor back to float32 restores values.
+    restored, sc_none = _quantize_grid_coefficients(
+        q16, sc16, device=cpu, target_dtype=torch.float32
+    )
+    assert sc_none is None
+    torch.testing.assert_close(restored, huge4d, rtol=2e-3, atol=10.0)
+
+    # FP8 quantization on both 4D and 3D grids, plus unsupported dtype guard.
+    q8_4d, sc8_4d = _quantize_grid_coefficients(
+        grid4d, None, device=cpu, target_dtype=torch.float8_e4m3fn
+    )
+    assert q8_4d.dtype == torch.float8_e4m3fn and sc8_4d.shape == (2,)
+    q8_3d, sc8_3d = _quantize_grid_coefficients(
+        grid3d, None, device=cpu, target_dtype=torch.float8_e4m3fn
+    )
+    assert q8_3d.dtype == torch.float8_e4m3fn and sc8_3d.shape == (1,)
+    with pytest.raises(ValueError, match="unsupported grid_dtype"):
+        _quantize_grid_coefficients(grid4d, None, device=cpu, target_dtype=torch.int32)
+
+    # B-spline prefilter dimension guards.
+    with pytest.raises(ValueError, match="at least three dimensions"):
+        compute_cubic_bspline_coefficients(torch.zeros((2, 2)))
+    with pytest.raises(ValueError, match="positive"):
+        compute_cubic_bspline_coefficients(torch.zeros((2, 0, 2)))
+
+
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
 @pytest.mark.parametrize(
     "dims,n_probes,with_waters", [((1, 1, 1), 1, False), ((3, 5, 7), 3, True)]
