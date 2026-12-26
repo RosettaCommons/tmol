@@ -537,6 +537,7 @@
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.ligand._mol2_names</span><span class="w"> </span><span class="kn">import</span> <span class="n">_apply_disambiguated_mol2_names</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">tmol_core.ligand._mol2_reader</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
     <span class="n">_drop_mol2_atoms</span><span class="p">,</span>
+    <span class="n">_iter_mol2_records</span><span class="p">,</span>
     <span class="n">_kekulize_with_charges</span><span class="p">,</span>
     <span class="n">_mol2_atom_rows</span><span class="p">,</span>
     <span class="n">_mol2_formal_charges</span><span class="p">,</span>
@@ -913,14 +914,8 @@
 <span class="sd">    """</span>
     <span class="n">atom_ids</span> <span class="o">=</span> <span class="p">{}</span>
     <span class="n">pairs</span> <span class="o">=</span> <span class="p">[]</span>
-    <span class="n">section</span> <span class="o">=</span> <span class="s2">""</span>
-    <span class="k">for</span> <span class="n">line</span> <span class="ow">in</span> <span class="n">mol2_text</span><span class="o">.</span><span class="n">splitlines</span><span class="p">():</span>
-        <span class="n">fields</span> <span class="o">=</span> <span class="n">line</span><span class="o">.</span><span class="n">split</span><span class="p">()</span>
-        <span class="k">if</span> <span class="ow">not</span> <span class="n">fields</span> <span class="ow">or</span> <span class="n">fields</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span><span class="o">.</span><span class="n">startswith</span><span class="p">(</span><span class="s2">"#"</span><span class="p">):</span>
-            <span class="k">continue</span>
-        <span class="k">if</span> <span class="n">fields</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span><span class="o">.</span><span class="n">startswith</span><span class="p">(</span><span class="s2">"@&lt;TRIPOS&gt;"</span><span class="p">):</span>
-            <span class="n">section</span> <span class="o">=</span> <span class="n">fields</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span>
-        <span class="k">elif</span> <span class="n">section</span> <span class="o">==</span> <span class="s2">"@&lt;TRIPOS&gt;ATOM"</span><span class="p">:</span>
+    <span class="k">for</span> <span class="n">section</span><span class="p">,</span> <span class="n">fields</span> <span class="ow">in</span> <span class="n">_iter_mol2_records</span><span class="p">(</span><span class="n">mol2_text</span><span class="p">):</span>
+        <span class="k">if</span> <span class="n">section</span> <span class="o">==</span> <span class="s2">"@&lt;TRIPOS&gt;ATOM"</span><span class="p">:</span>
             <span class="n">atom_ids</span><span class="p">[</span><span class="nb">int</span><span class="p">(</span><span class="n">fields</span><span class="p">[</span><span class="mi">0</span><span class="p">])]</span> <span class="o">=</span> <span class="nb">len</span><span class="p">(</span><span class="n">atom_ids</span><span class="p">)</span> <span class="o">+</span> <span class="mi">1</span>
         <span class="k">elif</span> <span class="n">section</span> <span class="o">==</span> <span class="s2">"@&lt;TRIPOS&gt;BOND"</span> <span class="ow">and</span> <span class="nb">len</span><span class="p">(</span><span class="n">fields</span><span class="p">)</span> <span class="o">&gt;=</span> <span class="mi">4</span> <span class="ow">and</span> <span class="n">fields</span><span class="p">[</span><span class="mi">3</span><span class="p">]</span> <span class="o">==</span> <span class="s2">"1"</span><span class="p">:</span>
             <span class="k">try</span><span class="p">:</span>
@@ -976,15 +971,9 @@
     <span class="n">declared_charges</span> <span class="o">=</span> <span class="p">{}</span>
     <span class="n">delocalized_bonds</span> <span class="o">=</span> <span class="nb">set</span><span class="p">()</span>
     <span class="n">coordinates</span> <span class="o">=</span> <span class="p">[]</span>
-    <span class="n">section</span> <span class="o">=</span> <span class="s2">""</span>
     <span class="n">atom_id</span> <span class="o">=</span> <span class="kc">None</span>
-    <span class="k">for</span> <span class="n">line</span> <span class="ow">in</span> <span class="n">text</span><span class="o">.</span><span class="n">splitlines</span><span class="p">():</span>
-        <span class="n">fields</span> <span class="o">=</span> <span class="n">line</span><span class="o">.</span><span class="n">split</span><span class="p">()</span>
-        <span class="k">if</span> <span class="ow">not</span> <span class="n">fields</span> <span class="ow">or</span> <span class="n">fields</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span><span class="o">.</span><span class="n">startswith</span><span class="p">(</span><span class="s2">"#"</span><span class="p">):</span>
-            <span class="k">continue</span>
-        <span class="k">if</span> <span class="n">fields</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span><span class="o">.</span><span class="n">startswith</span><span class="p">(</span><span class="s2">"@&lt;TRIPOS&gt;"</span><span class="p">):</span>
-            <span class="n">section</span> <span class="o">=</span> <span class="n">fields</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span>
-        <span class="k">elif</span> <span class="n">section</span> <span class="o">==</span> <span class="s2">"@&lt;TRIPOS&gt;ATOM"</span><span class="p">:</span>
+    <span class="k">for</span> <span class="n">section</span><span class="p">,</span> <span class="n">fields</span> <span class="ow">in</span> <span class="n">_iter_mol2_records</span><span class="p">(</span><span class="n">text</span><span class="p">):</span>
+        <span class="k">if</span> <span class="n">section</span> <span class="o">==</span> <span class="s2">"@&lt;TRIPOS&gt;ATOM"</span><span class="p">:</span>
             <span class="k">if</span> <span class="nb">int</span><span class="p">(</span><span class="n">fields</span><span class="p">[</span><span class="mi">0</span><span class="p">])</span> <span class="ow">in</span> <span class="n">indices</span><span class="p">:</span>
                 <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="sa">f</span><span class="s2">"Duplicate MOL2 atom ID </span><span class="si">{</span><span class="n">fields</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
             <span class="n">atom</span> <span class="o">=</span> <span class="n">mol</span><span class="o">.</span><span class="n">GetAtomWithIdx</span><span class="p">(</span><span class="nb">len</span><span class="p">(</span><span class="n">indices</span><span class="p">))</span>
