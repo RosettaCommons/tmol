@@ -17,11 +17,10 @@ from tmol.dock.ga import (
 )
 from tmol.dock.scoring_backend import ScoringBackend
 from tmol.dock.ligand_dofs import (
-    per_pose_fold_forest_and_move_map,
+    _sidechain_block_local_atoms,
     build_ligand_docking_dofs,
-    _sidechain_coordinate_indices,
+    per_pose_fold_forest_and_move_map,
 )
-from tmol.kinematics import PoseStackKinematicsModule
 from tmol.optimization._minimizers import (
     CartesianMinimizer,
     KinematicMinimizer,
@@ -155,37 +154,19 @@ def _score_pose_stack(pose_stack: PoseStack, sfxn) -> torch.Tensor:
         return scorer(pose_stack.coords)
 
 
-def _refine_fa_rep_scaled(base_fa_ljrep, param_db, device, rep_mult):
-    """Fresh beta2016 with scaled fa_ljrep and all other weights identical."""
-    sfxn = beta2016_score_function(device=device, param_db=param_db)
-    sfxn.set_weight(ScoreType.fa_ljrep, float(base_fa_ljrep) * float(rep_mult))
-    return sfxn
-
-
 def _soft_hard_refine(
     promoted, minimize, *, param_db, device, exact_sfxn, schedule, cycles
 ):
-    """Run soft-to-hard cycles, accepting each pose's best exact-energy state.
-
-    ``minimize(pose_stack, step_sfxn, tol, max_iter)`` runs one ramp step.
-    """
-    # beta2016_score_function MEMOIZES when param_db is None, so a None db would
-    # make the soft/hard/exact score functions ALIAS one object (set_weight on
-    # "hard" would clobber "soft"). Resolve an explicit database so every stage
-    # is an independent, freshly built score function.
+    """Run soft-to-hard cycles, accepting each pose's best exact-energy state."""
+    # Resolve an explicit database so each ramp stage gets an independent ScoreFunction.
     if param_db is None:
         param_db = ParameterDatabase.get_default()
     base_fa_ljrep = float(exact_sfxn.get_weight(ScoreType.fa_ljrep))
-    step_sfxns = [
-        (
-            _refine_fa_rep_scaled(base_fa_ljrep, param_db, device, rep_mult),
-            tol,
-            max_iter,
-        )
-        for rep_mult, tol, max_iter in schedule
-    ]
-    # The refined topology never changes, so render the exact scorer once and
-    # feed it coordinates; rendering per cycle is pure setup.
+    step_sfxns = []
+    for rep_mult, tol, max_iter in schedule:
+        sfxn = beta2016_score_function(device=device, param_db=param_db)
+        sfxn.set_weight(ScoreType.fa_ljrep, base_fa_ljrep * float(rep_mult))
+        step_sfxns.append((sfxn, tol, max_iter))
     exact_scorer = exact_sfxn.render_whole_pose_scoring_module(promoted)
 
     def exact_energy(pose):
@@ -193,10 +174,6 @@ def _soft_hard_refine(
             return exact_scorer(pose.coords)
 
     best_coords = promoted.coords.clone()
-    # A non-finite pre-refine score (e.g. a severe clash scoring to +/-inf/NaN)
-    # must not block accept-to-best: seed it to +inf so any finite refined-cycle
-    # energy is accepted. A candidate that stays non-finite ranks last (dH/dG=inf)
-    # rather than poisoning the sort with NaN.
     best_energy = exact_energy(promoted)
     best_energy = torch.where(
         torch.isfinite(best_energy),
@@ -215,49 +192,29 @@ def _soft_hard_refine(
     return attr.evolve(promoted, coords=best_coords), best_energy
 
 
-def _masked_cartmin(
-    pose_stack, exact_sfxn, coord_mask, *, max_iter=50, rtol=1e-4, minimizer=None
-):
-    """Cartesian minimization of the selected atoms at exact hard weights."""
-    kwargs = {"max_iter": max_iter, "rtol": rtol}
-    if minimizer is not None:
-        return minimizer(pose_stack, exact_sfxn, coord_mask, optimizer_kwargs=kwargs)
-    return run_cart_min(
-        pose_stack,
-        exact_sfxn,
-        coord_mask=coord_mask,
-        optimizer_kwargs=kwargs,
-    )
-
-
 def _ligand_atom_indices(pose_stack: PoseStack, ligand_block: int) -> torch.Tensor:
-    block_type_indices = pose_stack.block_type_ind64[:, ligand_block]
-    if bool(torch.any(block_type_indices < 0)):
+    bt_inds = pose_stack.block_type_ind64[:, ligand_block]
+    if bool((bt_inds < 0).any()):
         raise ValueError("ligand block is absent from at least one pose")
-    if not bool(torch.all(block_type_indices == block_type_indices[0])):
+    if not bool((bt_inds == bt_inds[0]).all()):
         raise ValueError("finalization requires one homogeneous ligand type")
-    block_type = pose_stack.packed_block_types.active_block_types[
-        int(block_type_indices[0])
-    ]
-    local_atoms = torch.arange(
-        block_type.n_atoms, dtype=torch.int64, device=pose_stack.device
-    )
-    return pose_stack.block_coord_offset64[:, ligand_block, None] + local_atoms
+    n_atoms = pose_stack.packed_block_types.active_block_types[int(bt_inds[0])].n_atoms
+    local = torch.arange(n_atoms, dtype=torch.int64, device=pose_stack.device)
+    return pose_stack.block_coord_offset64[:, ligand_block, None] + local
 
 
 def _ligand_atom_mask(pose_stack: PoseStack, ligand_block: int) -> torch.Tensor:
-    """[pose, atom] mask of the ligand block; its form, and size, may vary by pose."""
-    block_type_indices = pose_stack.block_type_ind64[:, ligand_block]
-    if bool(torch.any(block_type_indices < 0)):
+    """[pose, atom] mask of the ligand block across possibly heterogeneous forms."""
+    bt_inds = pose_stack.block_type_ind64[:, ligand_block]
+    if bool((bt_inds < 0).any()):
         raise ValueError("ligand block is absent from at least one pose")
     start = pose_stack.block_coord_offset64[:, ligand_block, None]
-    end = start + pose_stack.packed_block_types.n_atoms[block_type_indices, None]
+    end = start + pose_stack.packed_block_types.n_atoms[bt_inds, None]
     atoms = torch.arange(pose_stack.coords.shape[1], device=pose_stack.device)
     return (atoms >= start) & (atoms < end)
 
 
 def _stack_poses(poses: list[PoseStack]) -> PoseStack:
-    """Single-pose stacks, whose block layouts may differ, as one stack in their dtype."""
     stacked = PoseStackBuilder.from_poses(poses, device=poses[0].device)
     coords = torch.zeros_like(stacked.coords, dtype=poses[0].coords.dtype)
     for i, pose in enumerate(poses):
@@ -266,24 +223,16 @@ def _stack_poses(poses: list[PoseStack]) -> PoseStack:
 
 
 def _reordered_poses(pose_stack: PoseStack, order: torch.Tensor) -> PoseStack:
-    """The poses in ``order``; whole poses move when their layouts differ."""
-    types = pose_stack.block_type_ind64
-    connections = pose_stack.inter_residue_connections64
-    if bool(torch.all(types == types[:1])) and bool(
-        torch.all(connections == connections[:1])
-    ):
+    types, conns = pose_stack.block_type_ind64, pose_stack.inter_residue_connections64
+    if bool((types == types[:1]).all()) and bool((conns == conns[:1]).all()):
         return attr.evolve(pose_stack, coords=pose_stack.coords[order].detach().clone())
     return _stack_poses([pose_stack.split(int(i)) for i in order])
 
 
 def _free_ligand_pose_stack(pose_stack: PoseStack, ligand_block: int) -> PoseStack:
-    """Each pose's ligand alone, in the form it takes in that complex.
-
-    A ligand that coordinates a metal stays the conjugate base it bound as; only
-    its connections go.
-    """
-    connected = pose_stack.inter_residue_connections64[:, ligand_block, :, 0] >= 0
-    if not bool(connected.any()):
+    if not bool(
+        (pose_stack.inter_residue_connections64[:, ligand_block, :, 0] >= 0).any()
+    ):
         return movable_pose_stack(pose_stack, ligand_block)
     return _stack_poses(
         [
@@ -300,23 +249,18 @@ def _promote_top_candidates(
     layout: SearchLayout,
 ) -> tuple[PoseStack, torch.Tensor]:
     """Copy the top ``top_k`` pool poses' moving atoms into full complexes."""
-
     if reference_pose_stack.n_poses != 1:
         raise ValueError("finalization requires one reference pose")
     pool = ga_result.pool.pose_stack
     if pool.max_n_blocks != layout.pose_stack.max_n_blocks:
         raise ValueError("GA pool topology does not match the backend's search view")
     flat = torch.argsort(ga_result.pool.energies)[:top_k]
-    ligand_atom_map = ga_result.pool_ligand_atoms
+    amap = ga_result.pool_ligand_atoms
     promoted = _place_ligand_in_reference(
         repeat_pose_stack(reference_pose_stack, int(flat.numel())),
         select_poses(pool, flat),
         layout,
-        ligand_atom_map=(
-            None
-            if ligand_atom_map is None
-            else ligand_atom_map[flat.to(ligand_atom_map.device)]
-        ),
+        ligand_atom_map=None if amap is None else amap[flat.to(amap.device)],
     )
     return promoted, ga_result.pool.genes[flat].unsqueeze(0)
 
@@ -324,7 +268,6 @@ def _promote_top_candidates(
 def _sidechain_block_atoms(
     layout: SearchLayout,
 ) -> tuple[tuple[int, torch.Tensor], ...]:
-    """(reference block, block-local moving atoms) of each flexible sidechain."""
     return tuple((block, atoms) for _, block, atoms in layout.sidechain_atoms)
 
 
@@ -333,15 +276,7 @@ def _refinement_sidechain_atoms(reference, ligand_block, blocks):
     if not blocks:
         return ()
     dofs = build_ligand_docking_dofs(reference, ligand_block, sidechain_blocks=blocks)
-    forest = PoseStackKinematicsModule(reference, dofs.fold_forest).kmd.forest
-    _, indices = _sidechain_coordinate_indices(reference, dofs, forest)
-    moving = indices[0]
-    result = []
-    for block in blocks:
-        start = int(reference.block_coord_offset64[0, block])
-        end = start + reference.block_type(0, block).n_atoms
-        result.append((block, moving[(moving >= start) & (moving < end)] - start))
-    return tuple(result)
+    return _sidechain_block_local_atoms(reference, dofs, blocks)
 
 
 def _mapped_atom_indices(
@@ -394,32 +329,18 @@ def _with_coordinate_constraints(pose_stack: PoseStack) -> PoseStack:
 
 
 def count_non_proton_ligand_chis(pose_stack: PoseStack, ligand_block: int) -> int:
-    """Count named ligand chis whose outer atoms are not polar hydrogens.
-
-    Rosetta params encode proton chis as a named chi ending at the rotating
-    OH/SH/NH hydrogen. Checking both outer atoms also handles an equivalent
-    reversed torsion declaration.
-    """
-
-    block_type_index = int(pose_stack.block_type_ind64[0, ligand_block])
-    block_type = pose_stack.packed_block_types.active_block_types[block_type_index]
-    atom_is_hydrogen = (
-        pose_stack.packed_block_types.atom_is_hydrogen[block_type_index]
-        .to(torch.bool)
-        .detach()
-        .cpu()
-        .numpy()
-    )
+    """Count named ligand chis whose outer atoms are not polar hydrogens."""
+    bt_idx = int(pose_stack.block_type_ind64[0, ligand_block])
+    pbt = pose_stack.packed_block_types
+    block_type = pbt.active_block_types[bt_idx]
+    is_h = pbt.host_data.atom_is_hydrogen[bt_idx].astype(bool)
     nchi = 0
     for torsion_index in range(block_type.n_torsions):
         atoms = block_type.ordered_torsions[torsion_index, :, 0]
         if numpy.any(atoms < 0):
             raise ValueError("ligand chi atoms must be local to the ligand block")
-        if bool(atom_is_hydrogen[int(atoms[0])]) or bool(
-            atom_is_hydrogen[int(atoms[3])]
-        ):
-            continue
-        nchi += 1
+        if not (bool(is_h[int(atoms[0])]) or bool(is_h[int(atoms[3])])):
+            nchi += 1
     return nchi
 
 
@@ -432,27 +353,19 @@ def _refine_cartesian(
 def _refine_packed(
     promoted, exact_sfxn, coord_mask, protocol, pack_blocks, *, ligand_block=None
 ):
-    """ramp_repack_min over the selected ligand and receptor atoms.
-
-    Runs tmol's own FastRelax so the repack at each ramp step, and the
-    accept-to-best across cycles, are the shared implementation rather than a
-    second one. ``pack_blocks`` selects the sidechains the packer may rebuild;
-    an empty selection disables receptor packing. The coordinate mask controls
-    which atoms may move during minimization.
-    """
-    if ligand_block is None:
-        minimizer = CartesianRelaxMinimizer(
+    """Run FastRelax ramp_repack_min while keeping atoms outside ``coord_mask`` fixed."""
+    minimizer = (
+        CartesianRelaxMinimizer(
             CartesianMoveMap(coord_mask=coord_mask), max_iter=protocol.max_iter
         )
-    else:
-        minimizer = KinematicMinimizer(
+        if ligand_block is None
+        else KinematicMinimizer(
             kin_dtype=promoted.coords.dtype, movable_blocks=coord_mask
         )
+    )
 
     class PreserveFixedAtoms:
         def __call__(self, pose, sfxn, *, verbose=False, rtol=None):
-            # Packing rebuilds whole residues. Restore the atoms outside the
-            # move mask before scoring or minimizing a packed candidate.
             pose = attr.evolve(
                 pose,
                 coords=torch.where(
@@ -461,8 +374,6 @@ def _refine_packed(
             )
             if ligand_block is None:
                 return minimizer(pose, sfxn, verbose=verbose, rtol=rtol)
-            # Packing can change a residue's hydrogen form, so rebuild the
-            # kinematic selection against this stage's actual block types.
             forest, moves = per_pose_fold_forest_and_move_map(
                 pose, ligand_block, pack_blocks
             )
@@ -497,37 +408,24 @@ def _refine_packed(
 
 
 def refine_task_operations(pose_stack, sfxn, pack_blocks, repack):
-    """Packer task operations for the refinement stage.
+    """Packer task operations for the refinement stage."""
+    if pack_blocks is None:
+        return []
+    operations = [default_relax_task_operation(pose_stack, sfxn)] if repack else []
 
-    Without ``repack`` the only sampler is the fallback one, whose single
-    rotamer is the input conformation, so the packer cannot move a sidechain.
-    """
-    operations = []
-    if pack_blocks is not None:
-        if repack:
-            operations.append(default_relax_task_operation(pose_stack, sfxn))
-        operations.append(_repack_only_blocks(pose_stack, pack_blocks))
-    return operations
-
-
-def _repack_only_blocks(pose_stack, blocks):
-    """Task operation restricting repacking to ``blocks``.
-
-    Composed after the relax default, whose samplers it keeps.
-    """
-
-    def operation(task):
+    def restrict_blocks(task):
         mask = torch.zeros(
             (pose_stack.n_poses, pose_stack.max_n_blocks),
             dtype=torch.bool,
             device=pose_stack.device,
         )
-        if len(blocks):
-            mask[:, torch.as_tensor(list(blocks), device=pose_stack.device)] = True
+        if len(pack_blocks):
+            mask[:, torch.as_tensor(list(pack_blocks), device=pose_stack.device)] = True
         task.restrict_to_repacking()
         task.disable_packing_by_block_mask(~mask)
 
-    return operation
+    operations.append(restrict_blocks)
+    return operations
 
 
 def _refine_torsion(
@@ -550,21 +448,16 @@ def _refine_torsion(
             ligand_block=ligand_block,
         )
     reference_coords = promoted.coords
-    # One minimizer per distinct score function, reused across refine cycles:
-    # the rendered network and its topology tensors are setup, not numerics.
     cartesian = CartesianMinimizer()
+    cart_kwargs = {"max_iter": 50, "rtol": 1e-4}
     torsion_minimizers: dict[int, KinematicMinimizer] = {}
 
-    promoted = _masked_cartmin(promoted, exact_sfxn, coord_mask, minimizer=cartesian)
-    # Redetection can leave the promoted poses holding different ligand forms.
+    promoted = cartesian(promoted, exact_sfxn, coord_mask, optimizer_kwargs=cart_kwargs)
     fold_forest, move_map = per_pose_fold_forest_and_move_map(
         promoted, ligand_block, sidechain_blocks
     )
 
     def torsion_step(pose, step_sfxn, tol, max_iter):
-        # Fixed-hydrogen harness: no whole-pose optH, ramp steps minimize only.
-        # rtol maps Rosetta's fractional-energy tolerance (in float32 1e-5 is
-        # below the dtype floor, so the hard step stops on gradient/atol/max_iter).
         minimizer = torsion_minimizers.get(id(step_sfxn))
         if minimizer is None:
             minimizer = KinematicMinimizer(
@@ -588,16 +481,10 @@ def _refine_torsion(
         schedule=protocol.ramp(),
         cycles=protocol.cycles,
     )
-    refined = _masked_cartmin(promoted, exact_sfxn, coord_mask, minimizer=cartesian)
-    # run_kin_min refolds the whole pose and float32 kinematics leave ~1e-3 A
-    # noise on nominally fixed atoms; restore everything outside the mask.
+    refined = cartesian(promoted, exact_sfxn, coord_mask, optimizer_kwargs=cart_kwargs)
     refined = attr.evolve(
         refined,
-        coords=torch.where(
-            coord_mask.unsqueeze(-1),
-            refined.coords,
-            reference_coords,
-        ),
+        coords=torch.where(coord_mask.unsqueeze(-1), refined.coords, reference_coords),
     )
     return refined, _score_pose_stack(refined, exact_sfxn)
 
@@ -668,9 +555,8 @@ def finalize_ga_docking(
     if top_k is not None and top_k > npool:
         raise ValueError(f"top_k ({top_k}) cannot exceed GA pool size ({npool})")
     if refine is None:
-        refine = _default_refine(backend)
+        refine = FLEX_REFINE if backend.sidechain_blocks else RIGID_REFINE
     if top_k is None:
-        # The protocol's count is a default, not a demand on the pool size.
         top_k = min(refine.top_k, npool)
 
     layout = search_layout(reference_pose_stack, backend)
@@ -678,19 +564,8 @@ def finalize_ga_docking(
         reference_pose_stack, ga_result, top_k, layout
     )
     return _finalize_promoted(
-        reference_pose_stack,
-        backend,
-        refine,
-        top_pose_metric,
-        promoted,
-        genes,
-        layout,
+        reference_pose_stack, backend, refine, top_pose_metric, promoted, genes, layout
     )
-
-
-def _default_refine(backend) -> RefineProtocol:
-    """FLEX_REFINE when the backend moves sidechains, else RIGID_REFINE."""
-    return FLEX_REFINE if backend.sidechain_blocks else RIGID_REFINE
 
 
 def _finalize_promoted(

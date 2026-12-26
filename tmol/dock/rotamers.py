@@ -60,21 +60,24 @@ class RotamerGeneLibrary:
             per_column[:, :, None],
         ).squeeze(-1)
 
+    def _sample_rotamers(
+        self, n_genes: int, generator: torch.Generator
+    ) -> torch.Tensor:
+        u = torch.rand(
+            (n_genes, self.n_groups),
+            device=self.column_genes.device,
+            generator=generator,
+        )
+        return torch.minimum(
+            (u * self.n_rotamers[None, :]).to(torch.int64),
+            self.n_rotamers[None, :] - 1,
+        )
+
     def draw(
         self, n_genes: int, *, generator: torch.Generator, dtype: torch.dtype
     ) -> torch.Tensor:
-        """Uniform rotamer gene values for every residue, ``[gene, column]``.
-
-        Rosetta's packer draws uniformly from an already probability-filtered
-        set rather than by rotamer probability (``GridScorer.cc:2777``).
-        """
-        device = self.column_genes.device
-        uniform = torch.rand(
-            (n_genes, self.n_groups), device=device, generator=generator
-        )
-        rotamer_index = (uniform * self.n_rotamers[None, :]).to(torch.int64)
-        rotamer_index = torch.minimum(rotamer_index, self.n_rotamers[None, :] - 1)
-        return self._gather(rotamer_index).to(dtype)
+        """Uniform rotamer gene values for every residue, ``[gene, column]``."""
+        return self._gather(self._sample_rotamers(n_genes, generator)).to(dtype)
 
     def substitute(
         self,
@@ -83,11 +86,12 @@ class RotamerGeneLibrary:
         rotamer_index: torch.Tensor,
     ) -> torch.Tensor:
         """Replace one residue's chis per candidate, leaving the rest alone."""
-        columns = genes[:, -self.n_sidechain_columns :]
+        n_sc = self.n_sidechain_columns
+        columns = genes[:, -n_sc:]
         chosen = self._gather(rotamer_index).to(genes.dtype)
         moved = self.column_group[None, :] == group[:, None]
         result = genes.clone()
-        result[:, -self.n_sidechain_columns :] = torch.where(moved, chosen, columns)
+        result[:, -n_sc:] = torch.where(moved, chosen, columns)
         return result
 
     def random_moves(
@@ -97,28 +101,16 @@ class RotamerGeneLibrary:
         generator: torch.Generator,
         weights: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        """One residue per candidate, and a rotamer for every residue.
-
-        ``weights`` biases which residue each candidate proposes; without it
-        every flexible residue is equally likely.
-        """
+        """One residue per candidate and a uniformly sampled rotamer per residue."""
         device = self.column_genes.device
-        if weights is None:
-            group = torch.randint(
-                self.n_groups, (n_genes,), device=device, generator=generator
-            )
-        else:
-            group = torch.multinomial(
+        group = (
+            torch.randint(self.n_groups, (n_genes,), device=device, generator=generator)
+            if weights is None
+            else torch.multinomial(
                 weights, 1, replacement=True, generator=generator
             ).squeeze(1)
-        uniform = torch.rand(
-            (n_genes, self.n_groups), device=device, generator=generator
         )
-        rotamer_index = torch.minimum(
-            (uniform * self.n_rotamers[None, :]).to(torch.int64),
-            self.n_rotamers[None, :] - 1,
-        )
-        return group, rotamer_index
+        return group, self._sample_rotamers(n_genes, generator)
 
 
 def _rotamer_chis(

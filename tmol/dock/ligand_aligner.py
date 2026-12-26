@@ -55,8 +55,6 @@ class LigandAligner:
         """Return ``n_placements`` rigid placements of the reference ligand."""
         if n_placements > self.n_candidates:
             raise ValueError("n_placements cannot exceed n_candidates")
-        # The aligner seeds the starting pool from one template ligand, so it
-        # reads that pose's own slots out of the per-pose maps.
         template_coordinates = layout.template.coords[0]
         ligand_atom_indices = (
             layout.template.block_coord_offset64[0, layout.docking_dofs.ligand_block]
@@ -97,12 +95,13 @@ class LigandAligner:
             preselected_rotations,
         )
 
-        selected = _select_diverse_indices(
-            preselected_ligand.index_select(1, heavy_atom_indices),
+        selected, _ = select_diverse_low_energy(
             preselected_energies,
-            n_placements,
-            self.cluster_rmsd,
+            preselected_ligand.index_select(1, heavy_atom_indices),
+            npool=n_placements,
+            rmsdthreshold=self.cluster_rmsd,
         )
+        selected = selected[torch.argsort(preselected_energies[selected], stable=True)]
         return LigandAlignment(
             coordinates=preselected_ligand[selected],
             energies=preselected_energies[selected],
@@ -119,13 +118,7 @@ class LigandAligner:
         pocket_bounds: torch.Tensor | None,
         generator: torch.Generator,
     ) -> torch.Tensor:
-        """Replace a fraction of a blind population with rigid aligner seeds.
-
-        Row zero remains the reference state. Aligner placements replace
-        the complete fixed-template gene for those rows. Unseeded rows retain
-        their blind-random rigid, torsional, and receptor-sidechain genes.
-        """
-
+        """Replace a fraction of a blind population with rigid aligner seeds."""
         if random_genes.shape != (layout.template.n_poses, layout.n_dof):
             raise ValueError("random genes do not match the gene layout")
         if random_genes.device != layout.template.device:
@@ -175,26 +168,21 @@ class LigandAligner:
     ) -> torch.Tensor:
         dtype, device = template_coordinates.dtype, template_coordinates.device
         if pocket_bounds is not None:
-            bounds = torch.as_tensor(pocket_bounds, dtype=dtype, device=device)
-        else:
-            geometry = backend._scorer(device, dtype).grids.geometry
-            grid_max = (
-                geometry.origin
-                + geometry.origin.new_tensor(geometry.dims).sub(1)
-                * geometry.voxel_spacing
-            )
-            ligand = template_coordinates[ligand_atom_indices]
-            heavy = ligand.index_select(0, heavy_atom_indices)
-            centroid = heavy.mean(dim=0)
-            radius = torch.linalg.vector_norm(ligand - centroid, dim=1).amax()
-            lower = geometry.origin + radius
-            upper = grid_max - radius
-            grid_center = 0.5 * (geometry.origin + grid_max)
-            invalid = lower > upper
-            lower = torch.where(invalid, grid_center, lower)
-            upper = torch.where(invalid, grid_center, upper)
-            bounds = torch.stack((lower, upper))
-        return bounds
+            return torch.as_tensor(pocket_bounds, dtype=dtype, device=device)
+        geometry = backend._scorer(device, dtype).grids.geometry
+        grid_max = (
+            geometry.origin
+            + geometry.origin.new_tensor(geometry.dims).sub(1) * geometry.voxel_spacing
+        )
+        ligand = template_coordinates[ligand_atom_indices]
+        centroid = ligand.index_select(0, heavy_atom_indices).mean(dim=0)
+        radius = torch.linalg.vector_norm(ligand - centroid, dim=1).amax()
+        lower, upper = geometry.origin + radius, grid_max - radius
+        center = 0.5 * (geometry.origin + grid_max)
+        invalid = lower > upper
+        return torch.stack(
+            (torch.where(invalid, center, lower), torch.where(invalid, center, upper))
+        )
 
     def _sample_transforms(
         self,
@@ -205,16 +193,12 @@ class LigandAligner:
 
         dtype, device = bounds.dtype, bounds.device
         unit_position = torch.rand(
-            (self.n_candidates, 3),
-            dtype=dtype,
-            device=device,
-            generator=generator,
+            (self.n_candidates, 3), dtype=dtype, device=device, generator=generator
         )
         quaternion = _random_quaternions(
             self.n_candidates, dtype=dtype, device=device, generator=generator
         )
-        rotation = _quaternion_rotation_matrix(quaternion)
-        return unit_position, rotation
+        return unit_position, _quaternion_rotation_matrix(quaternion)
 
     def _placed_ligand_coordinates(
         self,
@@ -225,24 +209,10 @@ class LigandAligner:
         rotation: torch.Tensor,
     ) -> torch.Tensor:
         ligand = template_coordinates[ligand_atom_indices]
-        heavy = ligand.index_select(0, heavy_atom_indices)
-        centroid = heavy.mean(dim=0)
-        centered = ligand - centroid
+        centered = ligand - ligand.index_select(0, heavy_atom_indices).mean(dim=0)
         return (
             torch.einsum("ae,mde->mad", centered, rotation) + target_centroids[:, None]
         )
-
-    def _candidate_coordinates(
-        self,
-        template_coordinates: torch.Tensor,
-        ligand_atom_indices: torch.Tensor,
-        placed_ligand: torch.Tensor,
-    ) -> torch.Tensor:
-        candidates = (
-            template_coordinates[None].expand(placed_ligand.shape[0], -1, -1).clone()
-        )
-        candidates[:, ligand_atom_indices] = placed_ligand
-        return candidates
 
     def _score_and_preselect(
         self,
@@ -255,88 +225,36 @@ class LigandAligner:
         rotations: torch.Tensor,
         preselect_count: int,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-        candidate_batch_size = self.score_batch_size
-        selected_centroids = None
-        selected_rotations = None
-        selected_energies = None
-        selected_indices = None
-        for start in range(0, self.n_candidates, candidate_batch_size):
-            end = min(start + candidate_batch_size, self.n_candidates)
-            target_centroids = bounds[0] + unit_positions[start:end] * (
-                bounds[1] - bounds[0]
-            )
+        selected = None
+        span = bounds[1] - bounds[0]
+        for start in range(0, self.n_candidates, self.score_batch_size):
+            end = min(start + self.score_batch_size, self.n_candidates)
+            target_centroids = bounds[0] + unit_positions[start:end] * span
             batch_rotations = rotations[start:end]
-            placed_ligand = self._placed_ligand_coordinates(
+            placed = self._placed_ligand_coordinates(
                 template_coordinates,
                 ligand_atom_indices,
                 heavy_atom_indices,
                 target_centroids,
                 batch_rotations,
             )
-            coordinates = self._candidate_coordinates(
-                template_coordinates,
-                ligand_atom_indices,
-                placed_ligand,
-            )
-            energies = self._score_candidates(backend, coordinates)
+            coords = template_coordinates[None].expand(placed.shape[0], -1, -1).clone()
+            coords[:, ligand_atom_indices] = placed
+            with torch.no_grad():
+                energies = backend._score_ligand_coordinates(coords)
             indices = torch.arange(
                 start, end, dtype=torch.int64, device=energies.device
             )
-            if selected_centroids is not None:
-                target_centroids = torch.cat(
-                    (selected_centroids, target_centroids), dim=0
-                )
-                batch_rotations = torch.cat(
-                    (selected_rotations, batch_rotations), dim=0
-                )
-                energies = torch.cat((selected_energies, energies), dim=0)
-                indices = torch.cat((selected_indices, indices), dim=0)
-            keep_count = min(preselect_count, energies.shape[0])
-            keep = torch.argsort(energies, stable=True)[:keep_count]
-            selected_centroids = target_centroids[keep]
-            selected_rotations = batch_rotations[keep]
-            selected_energies = energies[keep]
-            selected_indices = indices[keep]
-        if (
-            selected_centroids is None
-            or selected_rotations is None
-            or selected_energies is None
-            or selected_indices is None
-        ):
+            batch = (target_centroids, batch_rotations, energies, indices)
+            if selected is not None:
+                batch = tuple(torch.cat((s, b), dim=0) for s, b in zip(selected, batch))
+            keep = torch.argsort(batch[2], stable=True)[
+                : min(preselect_count, batch[2].shape[0])
+            ]
+            selected = tuple(t[keep] for t in batch)
+        if selected is None:
             raise RuntimeError("aligner candidate sampling produced no placements")
-        return (
-            selected_centroids,
-            selected_rotations,
-            selected_energies,
-            selected_indices,
-        )
-
-    def _score_candidates(
-        self, backend: "GridBackend", coordinates: torch.Tensor
-    ) -> torch.Tensor:
-        chunks = []
-        with torch.no_grad():
-            for start in range(0, coordinates.shape[0], self.score_batch_size):
-                chunks.append(
-                    backend._score_ligand_coordinates(
-                        coordinates[start : start + self.score_batch_size]
-                    )
-                )
-        return torch.cat(chunks)
-
-
-def _select_diverse_indices(
-    heavy_coordinates: torch.Tensor,
-    energies: torch.Tensor,
-    n_select: int,
-    rmsd_threshold: float,
-) -> torch.Tensor:
-    """Energy-ranked RMS-diverse placements, returned lowest energy first."""
-
-    selected, _ = select_diverse_low_energy(
-        energies, heavy_coordinates, npool=n_select, rmsdthreshold=rmsd_threshold
-    )
-    return selected[torch.argsort(energies[selected], stable=True)]
+        return selected
 
 
 __all__ = ["LigandAligner", "LigandAlignment"]
