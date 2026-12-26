@@ -69,6 +69,24 @@ struct Term {
       common::accumulate<D, GradReal>::add(
           gradient[atom][axis], GradReal(value[axis] * weight));
   }
+  TMOL_DEVICE_FUNC void add_scaled_gradient(
+      int atom, Vec<Real, 3> value, Real scale) const {
+#pragma unroll
+    for (int axis = 0; axis < 3; ++axis)
+      common::accumulate<D, GradReal>::add(
+          gradient[atom][axis], GradReal(value[axis] * scale));
+  }
+
+  template <typename Int>
+  TMOL_DEVICE_FUNC void add_torsion_gradient(
+      Vec<Int, 4> const& atoms,
+      typename common::dihedral_angle<Real>::V_dV_T const& ang,
+      Real scale) const {
+    add_scaled_gradient(atoms[0], ang.dV_dI, scale);
+    add_scaled_gradient(atoms[1], ang.dV_dJ, scale);
+    add_scaled_gradient(atoms[2], ang.dV_dK, scale);
+    add_scaled_gradient(atoms[3], ang.dV_dL, scale);
+  }
 };
 
 template <typename Real, typename Int, Device D>
@@ -93,11 +111,11 @@ struct BackboneInputs {
     return prev < 0 || !movable[pose][prev];
   }
 
-  template <bool Derivatives>
-  TMOL_DEVICE_FUNC bool load(
-      int pose, Block a, Block b, int start, Torsion<Real, Int>& out) const {
+  TMOL_DEVICE_FUNC bool resolve_atoms(
+      int pose, Block a, Block b, int start, Vec<Int, 4>& atoms) const {
+#pragma unroll
     for (int i = 0; i < 4; ++i) {
-      out.atoms[i] = common::resolve_rotamer_pair_atom_from_uaid(
+      atoms[i] = common::resolve_rotamer_pair_atom_from_uaid(
           tables.atoms[a.type][start + i],
           a.rotamer,
           b.rotamer,
@@ -113,8 +131,15 @@ struct BackboneInputs {
           groups,
           rotamer_types);
       // Includes the {-1, -1, ...} sentinel for an undefined torsion.
-      if (out.atoms[i] < 0) return false;
+      if (atoms[i] < 0) return false;
     }
+    return true;
+  }
+
+  template <bool Derivatives>
+  TMOL_DEVICE_FUNC bool load(
+      int pose, Block a, Block b, int start, Torsion<Real, Int>& out) const {
+    if (!resolve_atoms(pose, a, b, start, out.atoms)) return false;
     using Angle = common::dihedral_angle<Real>;
     auto const& ids = out.atoms;
     if constexpr (Derivatives) {
@@ -135,52 +160,106 @@ struct BackboneInputs {
     int const o = tables.omega_index[a.type][prepro];
     if (r < 0 && o < 0) return;
 
-    // Evaluate phi and psi once for both terms. Interleave gradient writes
-    // in atom order because the three angles share atoms.
-    Torsion<Real, Int> phi, psi, om;
-    bool const valid = load<Derivatives>(pose, a, b, 0, phi)
-                       && load<Derivatives>(pose, a, b, 4, psi);
+    using Angle = common::dihedral_angle<Real>;
+    Vec<Int, 4> phi_atoms, psi_atoms;
+    bool const valid = resolve_atoms(pose, a, b, 0, phi_atoms)
+                       && resolve_atoms(pose, a, b, 4, psi_atoms);
+    Real phi_val = Real(0), psi_val = Real(0);
+    if (valid) {
+      phi_val = Angle::V(
+          coords[phi_atoms[0]],
+          coords[phi_atoms[1]],
+          coords[phi_atoms[2]],
+          coords[phi_atoms[3]]);
+      psi_val = Angle::V(
+          coords[psi_atoms[0]],
+          coords[psi_atoms[1]],
+          coords[psi_atoms[2]],
+          coords[psi_atoms[3]]);
+    }
+
+    Real dphi_rama = Real(0), dpsi_rama = Real(0);
+    Real dphi_omega = Real(0), dpsi_omega = Real(0);
     Vec<Real, 2> dgrid;
     if (valid && r >= 0) {
       auto const& params = tables.rama_params[r];
-      auto pos = grid_position(phi.angle.V, psi.angle.V, params);
+      auto pos = grid_position(phi_val, psi_val, params);
       rama.add_energy(sample<Derivatives, Int>(tables.rama[r], pos, dgrid));
       if constexpr (Derivatives) {
-        auto dp = phi.gradient(dgrid[0], params.bbsteps[0]);
-        auto dq = psi.gradient(dgrid[1], params.bbsteps[1]);
-        for (int j = 0; j < 4; ++j) {
-          rama.add_gradient(phi.atoms[j], dp.row(j));
-          rama.add_gradient(psi.atoms[j], dq.row(j));
+        dphi_rama = (dgrid[0] / params.bbsteps[0]) * rama.weight;
+        dpsi_rama = (dgrid[1] / params.bbsteps[1]) * rama.weight;
+      }
+    }
+
+    Torsion<Real, Int> om;
+    if (o >= 0 && load<Derivatives>(pose, a, b, 8, om)) {
+      Real const angle = om.angle.V;
+      Real const pi = portable::math::pi<Real>();
+      Real dangle = Real(0);
+      if (!valid || (angle > -Real(0.5) * pi && angle < Real(0.5) * pi)) {
+        omega.add_energy(simple_omega(angle, dangle));
+        if constexpr (Derivatives) {
+          omega.add_torsion_gradient(om.atoms, om.angle, dangle * omega.weight);
+        }
+      } else {
+        auto const& params = tables.omega_params[o];
+        auto pos = grid_position(phi_val, psi_val, params);
+        omega.add_energy(
+            trans_omega<Derivatives, Int>(
+                angle, tables.omega[o], pos, dgrid, dangle));
+        if constexpr (Derivatives) {
+          dphi_omega = (dgrid[0] / params.bbsteps[0]) * omega.weight;
+          dpsi_omega = (dgrid[1] / params.bbsteps[1]) * omega.weight;
+          omega.add_torsion_gradient(om.atoms, om.angle, dangle * omega.weight);
         }
       }
     }
 
-    if (o < 0 || !load<Derivatives>(pose, a, b, 8, om)) return;
-    Real const angle = om.angle.V;
-    Real const pi = portable::math::pi<Real>();
-    Real dangle;
-    if (!valid || (angle > -Real(0.5) * pi && angle < Real(0.5) * pi)) {
-      omega.add_energy(simple_omega(angle, dangle));
-      if constexpr (Derivatives) {
-        auto dw = om.gradient(dangle);
-        for (int j = 0; j < 4; ++j) omega.add_gradient(om.atoms[j], dw.row(j));
-      }
-      return;
-    }
-
-    auto const& params = tables.omega_params[o];
-    auto pos = grid_position(phi.angle.V, psi.angle.V, params);
-    omega.add_energy(
-        trans_omega<Derivatives, Int>(
-            angle, tables.omega[o], pos, dgrid, dangle));
     if constexpr (Derivatives) {
-      auto dp = phi.gradient(dgrid[0], params.bbsteps[0]);
-      auto dq = psi.gradient(dgrid[1], params.bbsteps[1]);
-      auto dw = om.gradient(dangle);
-      for (int j = 0; j < 4; ++j) {
-        omega.add_gradient(phi.atoms[j], dp.row(j));
-        omega.add_gradient(psi.atoms[j], dq.row(j));
-        omega.add_gradient(om.atoms[j], dw.row(j));
+      if (!valid) return;
+      bool const merged = (rama.gradient.data() == omega.gradient.data());
+      if (merged) {
+        Real const s_phi = dphi_rama + dphi_omega;
+        if (s_phi != Real(0)) {
+          auto const ang = Angle::V_dV(
+              coords[phi_atoms[0]],
+              coords[phi_atoms[1]],
+              coords[phi_atoms[2]],
+              coords[phi_atoms[3]]);
+          rama.add_torsion_gradient(phi_atoms, ang, s_phi);
+        }
+        Real const s_psi = dpsi_rama + dpsi_omega;
+        if (s_psi != Real(0)) {
+          auto const ang = Angle::V_dV(
+              coords[psi_atoms[0]],
+              coords[psi_atoms[1]],
+              coords[psi_atoms[2]],
+              coords[psi_atoms[3]]);
+          rama.add_torsion_gradient(psi_atoms, ang, s_psi);
+        }
+      } else {
+        if (dphi_rama != Real(0) || dphi_omega != Real(0)) {
+          auto const ang = Angle::V_dV(
+              coords[phi_atoms[0]],
+              coords[phi_atoms[1]],
+              coords[phi_atoms[2]],
+              coords[phi_atoms[3]]);
+          if (dphi_rama != Real(0))
+            rama.add_torsion_gradient(phi_atoms, ang, dphi_rama);
+          if (dphi_omega != Real(0))
+            omega.add_torsion_gradient(phi_atoms, ang, dphi_omega);
+        }
+        if (dpsi_rama != Real(0) || dpsi_omega != Real(0)) {
+          auto const ang = Angle::V_dV(
+              coords[psi_atoms[0]],
+              coords[psi_atoms[1]],
+              coords[psi_atoms[2]],
+              coords[psi_atoms[3]]);
+          if (dpsi_rama != Real(0))
+            rama.add_torsion_gradient(psi_atoms, ang, dpsi_rama);
+          if (dpsi_omega != Real(0))
+            omega.add_torsion_gradient(psi_atoms, ang, dpsi_omega);
+        }
       }
     }
   }

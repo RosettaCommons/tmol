@@ -210,6 +210,233 @@ TMOL_HOST_DEVICE_FUNC void hbond_evaluate_pair(
   }
 }
 
+#ifdef __CUDACC__
+// Energy-only sparse rotamer scoring on CUDA uses one thread per rotamer pair
+// with zero shared memory and lazy bond-separation lookup on cutoff hits.
+template <class Score, typename Ctx>
+TMOL_DEVICE_FUNC void hbond_evaluate_rotamer_energy(Ctx const& ctx, int cta) {
+  using Real = typename Ctx::Scalar;
+  common::BlockPair pair;
+  if (!pair.load_sparse(ctx, cta)) return;
+
+  Real const max_ha_dis = ctx.global_params[0].max_ha_dis;
+  Real const max_ha_dis_sq = max_ha_dis * max_ha_dis;
+  bool const intra = pair.block1 == pair.block2;
+
+  if (!intra && ctx.block_bounds != nullptr) {
+    Real const max_ha = max_ha_dis < Real(0) ? -max_ha_dis : max_ha_dis;
+    const Real* const b1 =
+        ctx.block_bounds
+        + (int64_t(pair.pose) * ctx.max_n_blocks + pair.block1) * 10;
+    const Real* const b2 =
+        ctx.block_bounds
+        + (int64_t(pair.pose) * ctx.max_n_blocks + pair.block2) * 10;
+    Real const dx = b1[0] - b2[0];
+    Real const dy = b1[1] - b2[1];
+    Real const dz = b1[2] - b2[2];
+    Real const sr = b1[3] + b2[3] + max_ha;
+    if (dx * dx + dy * dy + dz * dz >= sr * sr) {
+      ctx.output[0][cta] = Real(0);
+      return;
+    }
+    Real const xa = b1[4] - b2[7], xb = b2[4] - b1[7];
+    Real const gx = xa > Real(0) ? xa : (xb > Real(0) ? xb : Real(0));
+    Real const ya = b1[5] - b2[8], yb = b2[5] - b1[8];
+    Real const gy = ya > Real(0) ? ya : (yb > Real(0) ? yb : Real(0));
+    Real const za = b1[6] - b2[9], zb = b2[6] - b1[9];
+    Real const gz = za > Real(0) ? za : (zb > Real(0) ? zb : Real(0));
+    if (gx * gx + gy * gy + gz * gz >= max_ha * max_ha) {
+      ctx.output[0][cta] = Real(0);
+      return;
+    }
+  }
+
+  int const off1 = ctx.rot_coord_offset[pair.rot1];
+  int const off2 = ctx.rot_coord_offset[pair.rot2];
+  int const n_atoms1 = ctx.block_type_n_atoms[pair.type1];
+  Real total = Real(0);
+
+  if (intra) {
+    for (int ti = 0, s1 = 0; s1 < n_atoms1; ++ti, s1 += TILE_SIZE) {
+      int const dh1 = ctx.block_type_tile_n_donH[pair.type1][ti];
+      int const ac1 = ctx.block_type_tile_n_acc[pair.type1][ti];
+      if (!dh1 && !ac1) continue;
+      for (int tj = ti, s2 = s1; s2 < n_atoms1; ++tj, s2 += TILE_SIZE) {
+        int const ac2 = ctx.block_type_tile_n_acc[pair.type1][tj];
+        if (dh1 && ac2) {
+          for (int d = 0; d < dh1; ++d) {
+            int const h_atom =
+                s1 + ctx.block_type_tile_donH_inds[pair.type1][ti][d];
+            auto const H = ctx.rot_coords[off1 + h_atom];
+            int const d_type =
+                ctx.block_type_tile_donor_type[pair.type1][ti][d];
+            for (int a = 0; a < ac2; ++a) {
+              int const a_atom =
+                  s2 + ctx.block_type_tile_acc_inds[pair.type1][tj][a];
+              auto const A = ctx.rot_coords[off2 + a_atom];
+              if (!((H - A).squaredNorm() < max_ha_dis_sq)) continue;
+              if (ctx.block_type_path_distance[pair.type1][h_atom][a_atom] < 5)
+                continue;
+              auto const params = ctx.global_params[0];
+              total += detail::
+                  score_hbond<Score, PairEvaluationMode::Energy, Device::CUDA>(
+                      ctx,
+                      params,
+                      off1 + h_atom,
+                      off2 + a_atom,
+                      H,
+                      A,
+                      d_type,
+                      ctx.block_type_tile_acceptor_type[pair.type1][tj][a],
+                      Real(0));
+            }
+          }
+        }
+        if (tj > ti && ac1) {
+          int const dh2 = ctx.block_type_tile_n_donH[pair.type1][tj];
+          if (dh2) {
+            for (int d = 0; d < dh2; ++d) {
+              int const h_atom =
+                  s2 + ctx.block_type_tile_donH_inds[pair.type1][tj][d];
+              auto const H = ctx.rot_coords[off2 + h_atom];
+              int const d_type =
+                  ctx.block_type_tile_donor_type[pair.type1][tj][d];
+              for (int a = 0; a < ac1; ++a) {
+                int const a_atom =
+                    s1 + ctx.block_type_tile_acc_inds[pair.type1][ti][a];
+                auto const A = ctx.rot_coords[off1 + a_atom];
+                if (!((H - A).squaredNorm() < max_ha_dis_sq)) continue;
+                if (ctx.block_type_path_distance[pair.type1][h_atom][a_atom]
+                    < 5)
+                  continue;
+                auto const params = ctx.global_params[0];
+                total += detail::score_hbond<
+                    Score,
+                    PairEvaluationMode::Energy,
+                    Device::CUDA>(
+                    ctx,
+                    params,
+                    off2 + h_atom,
+                    off1 + a_atom,
+                    H,
+                    A,
+                    d_type,
+                    ctx.block_type_tile_acceptor_type[pair.type1][ti][a],
+                    Real(0));
+              }
+            }
+          }
+        }
+      }
+    }
+    ctx.output[0][cta] = total;
+    return;
+  }
+
+  int const n_atoms2 = ctx.block_type_n_atoms[pair.type2];
+  bool sep_loaded = false;
+  int near_slot = 0;
+  int min_sep = common::count_pair::max_important_bond_separation + 1;
+  int n_conn1 = 0, n_conn2 = 0;
+
+  auto interres_allowed = [&](int atom1, int atom2) -> bool {
+    if (!sep_loaded) {
+      sep_loaded = true;
+      auto const row = ctx.pose_stack_near_blocks[pair.pose][pair.block1];
+      near_slot = common::count_pair::near_block_slot(row, pair.block2);
+      min_sep = row[near_slot][1];
+      if (min_sep <= common::count_pair::max_important_bond_separation) {
+        n_conn1 = ctx.block_type_n_interblock_bonds[pair.type1];
+        n_conn2 = ctx.block_type_n_interblock_bonds[pair.type2];
+      }
+    }
+    if (min_sep > common::count_pair::max_important_bond_separation)
+      return true;
+    int sep = common::count_pair::max_important_bond_separation + 1;
+    for (int ci = 0; ci < n_conn1; ++ci) {
+      int const c1 =
+          ctx.block_type_atoms_forming_chemical_bonds[pair.type1][ci];
+      int const left = ctx.block_type_path_distance[pair.type1][c1][atom1];
+      for (int cj = 0; cj < n_conn2; ++cj) {
+        int const c2 =
+            ctx.block_type_atoms_forming_chemical_bonds[pair.type2][cj];
+        int const between =
+            ctx.pose_stack_inter_block_bondsep[pair.pose][pair.block1]
+                                              [near_slot][ci][cj];
+        int const length =
+            left + between
+            + ctx.block_type_path_distance[pair.type2][c2][atom2];
+        if (length < sep) sep = length;
+      }
+    }
+    return sep >= 5;
+  };
+
+  for (int ti = 0, s1 = 0; s1 < n_atoms1; ++ti, s1 += TILE_SIZE) {
+    int const dh1 = ctx.block_type_tile_n_donH[pair.type1][ti];
+    int const ac1 = ctx.block_type_tile_n_acc[pair.type1][ti];
+    if (!dh1 && !ac1) continue;
+    for (int tj = 0, s2 = 0; s2 < n_atoms2; ++tj, s2 += TILE_SIZE) {
+      int const ac2 = ctx.block_type_tile_n_acc[pair.type2][tj];
+      if (dh1 && ac2) {
+        for (int d = 0; d < dh1; ++d) {
+          int const h_atom =
+              s1 + ctx.block_type_tile_donH_inds[pair.type1][ti][d];
+          auto const H = ctx.rot_coords[off1 + h_atom];
+          for (int a = 0; a < ac2; ++a) {
+            int const a_atom =
+                s2 + ctx.block_type_tile_acc_inds[pair.type2][tj][a];
+            auto const A = ctx.rot_coords[off2 + a_atom];
+            if (!((H - A).squaredNorm() < max_ha_dis_sq)) continue;
+            if (!interres_allowed(h_atom, a_atom)) continue;
+            auto const params = ctx.global_params[0];
+            total += detail::
+                score_hbond<Score, PairEvaluationMode::Energy, Device::CUDA>(
+                    ctx,
+                    params,
+                    off1 + h_atom,
+                    off2 + a_atom,
+                    H,
+                    A,
+                    ctx.block_type_tile_donor_type[pair.type1][ti][d],
+                    ctx.block_type_tile_acceptor_type[pair.type2][tj][a],
+                    Real(0));
+          }
+        }
+      }
+      int const dh2 = ctx.block_type_tile_n_donH[pair.type2][tj];
+      if (dh2 && ac1) {
+        for (int d = 0; d < dh2; ++d) {
+          int const h_atom =
+              s2 + ctx.block_type_tile_donH_inds[pair.type2][tj][d];
+          auto const H = ctx.rot_coords[off2 + h_atom];
+          for (int a = 0; a < ac1; ++a) {
+            int const a_atom =
+                s1 + ctx.block_type_tile_acc_inds[pair.type1][ti][a];
+            auto const A = ctx.rot_coords[off1 + a_atom];
+            if (!((H - A).squaredNorm() < max_ha_dis_sq)) continue;
+            if (!interres_allowed(a_atom, h_atom)) continue;
+            auto const params = ctx.global_params[0];
+            total += detail::
+                score_hbond<Score, PairEvaluationMode::Energy, Device::CUDA>(
+                    ctx,
+                    params,
+                    off2 + h_atom,
+                    off1 + a_atom,
+                    H,
+                    A,
+                    ctx.block_type_tile_donor_type[pair.type2][tj][d],
+                    ctx.block_type_tile_acceptor_type[pair.type1][ti][a],
+                    Real(0));
+          }
+        }
+      }
+    }
+  }
+  ctx.output[0][cta] = total;
+}
+#endif
+
 }  // namespace potentials
 }  // namespace hbond
 }  // namespace score
