@@ -874,3 +874,20 @@ def test_build_grid_on_non_default_cuda_device():
     )
     proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
     assert proc.returncode == 0, proc.stdout + proc.stderr
+
+
+@pytest.mark.parametrize("empty", [False, True])
+def test_cell_list_preserves_site_order_across_empty_bins(torch_device, empty):
+    from tmol.score.gridscore._common import build_cell_list, cell_grid
+
+    # The two sites in cell 3 are separated in source order. Cell 2 is empty.
+    x = torch.tensor([2.5, -0.5, 2.0, 0.25], device=torch_device)
+    sites = torch.zeros((4, 6), device=torch_device)[:, ::2]
+    sites[:, 0] = x
+    source = torch.tensor([11, 19, 3, 7], device=torch_device)
+    if empty:
+        sites, source = sites[:0], source[:0]
+    origin, dims = cell_grid(sites, 1.0)
+    offsets, indices = build_cell_list(sites, origin, dims, 1.0, source)
+    assert offsets.tolist() == ([0, 0] if empty else [0, 1, 2, 2, 4])
+    assert indices.tolist() == ([] if empty else [19, 7, 11, 3])

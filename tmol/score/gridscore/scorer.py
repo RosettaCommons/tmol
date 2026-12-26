@@ -215,6 +215,23 @@ class GridScorer:
         self._lk_tables = None
         self._refresh_polar_tables()
 
+        # The grid set is frozen. Keep tensor references (including in-place
+        # scale edits) without rebuilding the native argument lists per score.
+        def scales(*values):
+            if not self.grids.has_coeff_scales:
+                return ()
+            return tuple(self._empty_scale if t is None else t for t in values)
+
+        self._atom_scales = scales(
+            self.grids.fa_atr_scales,
+            self.grids.fa_rep_scales,
+            self.grids.fa_sol_scales,
+            self.grids.fa_elec_scales,
+            self.grids.lk_ball_scales if self._lk_heavy_coeffs.shape[0] else None,
+        )
+        self._water_scales = scales(
+            self.grids.lk_ball_water_scales, self.grids.lk_bridge_scales
+        )
         self._mps = self._mps_grid_tensors()
         self._water_pair_cache = None
 
@@ -539,42 +556,9 @@ class GridScorer:
                 live = self._live_terms(coords, need_gradient)
                 atom_energies, grad = (t.cpu() for t in pending)
             else:
-                scaled = grids.has_coeff_scales
-                atom_scale_args = (
-                    (
-                        (
-                            self._empty_scale
-                            if grids.fa_atr_scales is None
-                            else grids.fa_atr_scales
-                        ),
-                        (
-                            self._empty_scale
-                            if grids.fa_rep_scales is None
-                            else grids.fa_rep_scales
-                        ),
-                        (
-                            self._empty_scale
-                            if grids.fa_sol_scales is None
-                            else grids.fa_sol_scales
-                        ),
-                        (
-                            self._empty_scale
-                            if grids.fa_elec_scales is None
-                            else grids.fa_elec_scales
-                        ),
-                        (
-                            grids.lk_ball_scales
-                            if (
-                                self._lk_heavy_coeffs.shape[0]
-                                and grids.lk_ball_scales is not None
-                            )
-                            else self._empty_scale
-                        ),
-                    )
-                    if scaled
-                    else ()
+                atom_op = (
+                    grid_score_atoms_scaled if self._atom_scales else grid_score_atoms
                 )
-                atom_op = grid_score_atoms_scaled if scaled else grid_score_atoms
                 atom_energies, grad = atom_op(
                     coords,
                     self._grid_atom_index,
@@ -585,7 +569,7 @@ class GridScorer:
                     grids.fa_sol_coeffs,
                     grids.fa_elec_coeffs[None],
                     self._lk_heavy_coeffs,
-                    *atom_scale_args,
+                    *self._atom_scales,
                     grids.geometry.origin,
                     grids.geometry.voxel_spacing,
                     self._weights,
@@ -597,30 +581,13 @@ class GridScorer:
                 self._lk_heavy_coeffs.shape[0]
                 and self.live_lk_ball.ligand_polar_atoms.numel()
             ):
-                scaled = grids.has_coeff_scales
-                pair = None if scaled else self._packed_waters()
+                pair = None if self._water_scales else self._packed_waters()
                 waters_op = (
                     grid_score_waters_scaled
-                    if scaled
+                    if self._water_scales
                     else (
                         grid_score_waters if pair is None else grid_score_waters_packed
                     )
-                )
-                water_scale_args = (
-                    (
-                        (
-                            self._empty_scale
-                            if grids.lk_ball_water_scales is None
-                            else grids.lk_ball_water_scales
-                        ),
-                        (
-                            self._empty_scale
-                            if grids.lk_bridge_scales is None
-                            else grids.lk_bridge_scales
-                        ),
-                    )
-                    if scaled
-                    else ()
                 )
                 waters_op(
                     coords,
@@ -628,7 +595,7 @@ class GridScorer:
                     self._polar_type_table,
                     grids.lk_ball_water_coeffs,
                     grids.lk_bridge_coeffs,
-                    *water_scale_args,
+                    *self._water_scales,
                     grids.geometry.origin,
                     grids.geometry.voxel_spacing,
                     GRID_LK_BALL_WATER_DISTANCE,
@@ -642,9 +609,9 @@ class GridScorer:
             if live is None:
                 live = self._live_terms(coords, need_gradient)
             for e, g in live:
-                energies = energies + e
+                energies.add_(e)
                 if need_gradient:
-                    grad = grad + g
+                    grad.add_(g)
         return energies, grad
 
     def _intra_term(self, coords: torch.Tensor, need_gradient=True):
@@ -684,7 +651,7 @@ class GridScorer:
         rows = torch.arange(n_poses, device=coords.device)[:, None]
         rows = rows.expand_as(index)
         safe = torch.where(present, index, index.new_zeros(()))
-        packed = coords.new_zeros(coords.shape).index_put(
+        packed = coords.new_zeros(coords.shape).index_put_(
             (rows, safe),
             torch.where(present[..., None], coords, coords.new_zeros(())),
             accumulate=True,

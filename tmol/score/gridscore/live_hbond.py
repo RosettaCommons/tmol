@@ -15,6 +15,7 @@ from ._common import (
     LiveData,
     _SharedReceptorTerms,
     _get_shared,
+    _prepared_term,
     build_cell_list,
     cell_grid,
     derived_atom_indices,
@@ -105,7 +106,8 @@ def _hbond_sites(pose_stack: PoseStack, derived: torch.Tensor):
         tiles = torch.arange(n_tiles, device=device) * HBondEnergyTerm.tile_size
         chosen = torch.arange(width, device=device) < n_per_tile[types].unsqueeze(-1)
         atoms = offsets[:, None, None] + tiles[None, :, None] + atom_inds[types]
-        return atoms[chosen].to(torch.int64), site_types[types][chosen].to(torch.int64)
+        selection = chosen.nonzero(as_tuple=True)
+        return atoms[selection].long(), site_types[types][selection].long()
 
     hydrogen, donor_type = sites(
         params.tile_n_donH, params.tile_donH_inds, params.tile_donorH_type
@@ -139,8 +141,7 @@ def ligand_variant_sites(
     ``atom_maps`` is block type index -> ``[slot] -> that form's local atom``,
     -1 where the form has no atom for a slot.
     """
-    term = HBondEnergyTerm(param_db, device=pose_stack.device)
-    term.setup_packed_block_types(pose_stack.packed_block_types)
+    _prepared_term(HBondEnergyTerm, pose_stack, param_db)
     sites = {}
     for index, variant, inverse in ligand_variants(pose_stack, ligand_block, atom_maps):
         donors, acceptors = _hbond_sites(variant, derived_atom_indices(variant))
@@ -172,7 +173,6 @@ def build_live_hbond_data(
     default; required with ``sidechain_blocks``).
     """
 
-    device = pose_stack.device
     moving, is_query = live_query_atoms(
         pose_stack,
         ligand_block,
@@ -184,33 +184,29 @@ def build_live_hbond_data(
     )
     atom_map = moving.atom_map
 
-    def _make_hbond_term():
-        hbond = HBondEnergyTerm(param_db, device=device)
-        hbond.setup_packed_block_types(pose_stack.packed_block_types)
-        return hbond
-
-    term = _get_shared(_shared, "hbond_term", _make_hbond_term)
-    derived = _get_shared(
-        _shared, "derived_atoms", lambda: derived_atom_indices(pose_stack)
+    term = _get_shared(
+        _shared, "hbond_term", _prepared_term, HBondEnergyTerm, pose_stack, param_db
     )
+    derived = _get_shared(_shared, "derived_atoms", derived_atom_indices, pose_stack)
     donors, acceptors = _hbond_sites(pose_stack, derived)
     donor, hydrogen, donor_type = donors
     acceptor, base, base0, acceptor_type = acceptors
 
-    def compact(atoms):
-        return atom_map[atoms]
-
-    # A site of a moving block is a ligand site when its heavy atom moves;
-    # every other site belongs to the fixed receptor.
-    donor_fixed = compact(hydrogen) < 0
-    donor_mine = (compact(donor) >= 0) & is_query[compact(donor).clamp(min=0)]
-    acceptor_fixed = compact(acceptor) < 0
-    acceptor_mine = (compact(acceptor) >= 0) & is_query[compact(acceptor).clamp(min=0)]
-    invalid_fixed = (donor_fixed & (compact(donor) >= 0)).any() | (
-        acceptor_fixed & ((compact(base) >= 0) | (compact(base0) >= 0))
+    donor_atoms = torch.stack((donor, hydrogen), 1)
+    acceptor_atoms = torch.stack((acceptor, base, base0), 1)
+    compact_donors = atom_map[donor_atoms]
+    compact_acceptors = atom_map[acceptor_atoms]
+    d, h = compact_donors.unbind(1)
+    a, b, b0 = compact_acceptors.unbind(1)
+    # Sites follow their heavy atom. Both bases must stay on the same side.
+    donor_fixed, acceptor_fixed = h < 0, a < 0
+    donor_mine = (d >= 0) & is_query[d.clamp_min(0)]
+    acceptor_mine = (a >= 0) & is_query[a.clamp_min(0)]
+    invalid_fixed = (donor_fixed & (d >= 0)).any() | (
+        acceptor_fixed & ((b >= 0) | (b0 >= 0))
     ).any()
-    invalid_moving = (donor_mine & (compact(hydrogen) < 0)).any() | (
-        acceptor_mine & ((compact(base) < 0) | (compact(base0) < 0))
+    invalid_moving = (donor_mine & (h < 0)).any() | (
+        acceptor_mine & ((b < 0) | (b0 < 0))
     ).any()
     bad_fixed, bad_moving = torch.stack((invalid_fixed, invalid_moving)).tolist()
     if bad_fixed:
@@ -224,8 +220,8 @@ def build_live_hbond_data(
         for mask in (donor_fixed, acceptor_fixed, donor_mine, acceptor_mine)
     )
     coords = pose_stack.coords.reshape(-1, 3).detach().to(torch.float64)
-    receptor_donors = coords[torch.stack((donor, hydrogen), 1)[donor_fixed]]
-    receptor_acceptors = coords[torch.stack((acceptor, base, base0), 1)[acceptor_fixed]]
+    receptor_donors = coords[donor_atoms[donor_fixed]]
+    receptor_acceptors = coords[acceptor_atoms[acceptor_fixed]]
 
     pair_params, pair_polynomials, global_params = term._param_tables(torch.float64)
     max_ha_dis = float(global_params[0, 5])
@@ -241,11 +237,9 @@ def build_live_hbond_data(
         receptor_acceptors[:, 0], cell_origin, cell_dims, max_ha_dis
     )
     base_tables = (
-        torch.stack((compact(donor), compact(hydrogen)), 1)[donor_mine],
+        compact_donors[donor_mine],
         donor_type[donor_mine].to(torch.int64),
-        torch.stack((compact(acceptor), compact(base), compact(base0)), 1)[
-            acceptor_mine
-        ],
+        compact_acceptors[acceptor_mine],
         acceptor_type[acceptor_mine].to(torch.int64),
     )
     variant_tables = {}

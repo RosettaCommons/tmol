@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Sequence
 
+import numpy as np
 import torch
 
 from tmol_core.scoring.lk_ball import LK_BALL_TYPE_FIELDS, lk_ball_type_columns
@@ -13,6 +14,7 @@ from tmol.database import ParameterDatabase
 from tmol_core.pose.pose_stack import PoseStack
 from tmol_core.scoring.plan import pose_score_inputs
 from tmol._load_ext import _load_bridge
+from tmol.utility._device import _numpy_from_tensors
 from tmol.score.common._scoring_module import _float64_parameters
 from tmol.score._standard_terms import (
     _water_inputs,
@@ -24,6 +26,7 @@ from ._common import (
     LiveData,
     _SharedReceptorTerms,
     _get_shared,
+    _prepared_term,
     build_cell_list,
     cell_grid,
     derived_atom_indices,
@@ -125,10 +128,7 @@ def _rescale_reference_waters(
     water_distance: float,
 ) -> torch.Tensor:
     """Rescale precomputed reference waters radially from each parent atom."""
-    default_distance = float(
-        term._lk_ball_water_gen_global_params.to(torch.float64)[0, 0]
-    )
-    scale = water_distance / default_distance
+    scale = water_distance / float(term._lk_ball_water_gen_global_params[0, 0])
     coords = pose_stack.coords.reshape(-1, 3).to(
         device=reference_waters.device, dtype=torch.float64
     )
@@ -141,30 +141,25 @@ def _ligand_water_topology(
     term: LKBallEnergyTerm,
     derived_atom_inds: torch.Tensor,
 ) -> tuple[torch.Tensor, ...]:
-    pbt = pose_stack.packed_block_types
-    type_index = int(pose_stack.block_type_ind64[0, ligand_block])
-    block_type = pbt.active_block_types[type_index]
+    block_type = pose_stack.block_type(0, ligand_block)
     hb = block_type.hbbt_params
     n_atoms = block_type.n_atoms
     offset = int(pose_stack.block_coord_offset64[0, ligand_block])
     end = offset + n_atoms
-    polar_atoms = sorted(set(hb.don_hvy_inds.tolist()) | set(hb.acc_inds.tolist()))
-    polar = torch.tensor(polar_atoms, dtype=torch.int64, device="cpu")
-    atom_to_polar = torch.full((n_atoms,), -1, dtype=torch.int64, device="cpu")
-    if polar.numel():
-        atom_to_polar[polar] = torch.arange(
-            polar.shape[0], dtype=torch.int64, device="cpu"
-        )
-    kinds = torch.zeros((polar.shape[0], MAX_N_WATER), dtype=torch.int64, device="cpu")
-    atoms = torch.full(
-        (polar.shape[0], MAX_N_WATER, 3), -1, dtype=torch.int64, device="cpu"
-    )
-    params = torch.zeros(
-        (polar.shape[0], MAX_N_WATER, 3), dtype=torch.float64, device="cpu"
-    )
-    rings = torch.zeros((polar.shape[0], MAX_N_WATER), dtype=torch.int64, device="cpu")
+    polar = np.union1d(hb.don_hvy_inds, hb.acc_inds).astype(np.int64, copy=False)
+    atom_to_polar = np.full(n_atoms, -1, dtype=np.int64)
+    atom_to_polar[polar] = np.arange(polar.size)
+    kinds = np.zeros((polar.size, MAX_N_WATER), dtype=np.int64)
+    atoms = np.full((*kinds.shape, 3), -1, dtype=np.int64)
+    params = np.zeros(atoms.shape, dtype=np.float64)
+    rings = np.zeros_like(kinds)
 
-    water_globals = term._lk_ball_water_gen_global_params[0].tolist()
+    # Transfer the small topology inputs together before filling the host tables.
+    water_globals, bases, *torsions = _numpy_from_tensors(
+        term._lk_ball_water_gen_global_params[0],
+        derived_atom_inds[offset:end, 1:3],
+        *_water_torsions(term.ljlk_param_resolver.global_params),
+    )
     water_dist = float(water_globals[0])
     for tile in range(hb.tile_n_donH.shape[0]):
         for site in range(int(hb.tile_n_donH[tile])):
@@ -179,20 +174,9 @@ def _ligand_water_topology(
             if polar_site < 0 or int(kinds[polar_site, slot]) != 0:
                 raise RuntimeError("ligand donor water topology is inconsistent")
             kinds[polar_site, slot] = 1
-            atoms[polar_site, slot, :2] = torch.tensor(
-                (donor, hydrogen), dtype=torch.int64, device="cpu"
-            )
+            atoms[polar_site, slot, :2] = (donor, hydrogen)
             params[polar_site, slot, 0] = water_dist
 
-    # These loops fill CPU topology tables. Read the block's base atoms and
-    # torsion parameters once, rather than synchronizing for each water slot.
-    bases = derived_atom_inds[offset:end, 1:3].tolist()
-    torsions = {
-        i: values.tolist()
-        for i, values in enumerate(
-            _water_torsions(term.ljlk_param_resolver.global_params), start=1
-        )
-    }
     acceptors = {}
     for tile in range(hb.tile_n_acc.shape[0]):
         for site in range(int(hb.tile_n_acc[tile])):
@@ -211,32 +195,28 @@ def _ligand_water_topology(
                 "ligand acceptor water geometry crosses a block boundary; "
                 "live grid LK-ball cannot represent it"
             )
-        if hybridization not in torsions:
+        if not 1 <= hybridization <= len(torsions):
             raise RuntimeError("ligand acceptor has unsupported hybridization")
         polar_site = int(atom_to_polar[int(acceptor)])
-        for water_index, torsion in enumerate(torsions[hybridization]):
+        for water_index, torsion in enumerate(torsions[hybridization - 1]):
             slot = water_offset + water_index
             if not 0 <= slot < MAX_N_WATER:
                 raise RuntimeError("ligand acceptor water slot exceeds MAX_N_WATER")
             if int(kinds[polar_site, slot]) != 0:
                 raise RuntimeError("ligand acceptor water topology is inconsistent")
             kinds[polar_site, slot] = 2
-            atoms[polar_site, slot] = torch.tensor(
-                (int(acceptor), base - offset, base0 - offset),
-                dtype=torch.int64,
-                device="cpu",
-            )
-            params[polar_site, slot] = torch.tensor(
-                (water_dist, float(water_globals[hybridization]), float(torsion)),
-                dtype=torch.float64,
-                device="cpu",
+            atoms[polar_site, slot] = (acceptor, base - offset, base0 - offset)
+            params[polar_site, slot] = (
+                water_dist,
+                water_globals[hybridization],
+                torsion,
             )
             rings[polar_site, slot] = int(hybridization == 3)
     # The slot assignment above is scalar bookkeeping over numpy tile tables,
     # so it stays on the host; only its result reaches the pose's device.
     device = pose_stack.device
     return tuple(
-        t.to(device, non_blocking=device.type == "cuda")
+        torch.from_numpy(t).to(device, non_blocking=device.type == "cuda")
         for t in (polar, atom_to_polar, kinds, atoms, params, rings)
     )
 
@@ -268,18 +248,14 @@ def ligand_variant_waters(
     return tables
 
 
-def _polar_atom_mask(pbt, block_types: torch.Tensor) -> torch.Tensor:
+def _polar_atom_mask(pbt) -> torch.Tensor:
     """``[block type, atom]`` mask of hbond donor heavy atoms and acceptors."""
-    mask = torch.zeros(pbt.atom_types.shape, dtype=torch.bool, device="cpu")
-    for index in block_types.unique().tolist():
-        hb = pbt.active_block_types[index].hbbt_params
-        mask[
-            index, torch.as_tensor(hb.don_hvy_inds, dtype=torch.int64, device="cpu")
-        ] = True
-        mask[index, torch.as_tensor(hb.acc_inds, dtype=torch.int64, device="cpu")] = (
-            True
-        )
-    return mask.to(block_types.device)
+    mask = np.zeros(pbt.atom_types.shape, dtype=bool)
+    for index, block in enumerate(pbt.active_block_types):
+        hb = block.hbbt_params
+        mask[index, hb.don_hvy_inds] = True
+        mask[index, hb.acc_inds] = True
+    return torch.from_numpy(mask).to(pbt.device, non_blocking=True)
 
 
 def _atom_to_polar(polar, n_atoms):
@@ -316,21 +292,14 @@ def build_live_lk_ball_data(
         _shared.moving if _shared is not None else None,
     )
 
-    def _make_lk_ball_term():
-        lk_ball = LKBallEnergyTerm(param_db, device=device)
-        lk_ball.setup_packed_block_types(pose_stack.packed_block_types)
-        return lk_ball
-
-    term = _get_shared(_shared, "lk_ball_term", _make_lk_ball_term)
+    term = _get_shared(
+        _shared, "lk_ball_term", _prepared_term, LKBallEnergyTerm, pose_stack, param_db
+    )
     type_params = _pack_type_params(term)
     reference_waters = _get_shared(
-        _shared,
-        "reference_waters",
-        lambda: _generate_reference_waters(pose_stack, term),
+        _shared, "reference_waters", _generate_reference_waters, pose_stack, term
     )
-    derived = _get_shared(
-        _shared, "derived_atoms", lambda: derived_atom_indices(pose_stack)
-    )
+    derived = _get_shared(_shared, "derived_atoms", derived_atom_indices, pose_stack)
     pbt = pose_stack.packed_block_types
     is_hydrogen = pbt.hbpbt_params.is_hydrogen.to(torch.bool)
 
@@ -355,7 +324,6 @@ def build_live_lk_ball_data(
         water_atoms.append(torch.where(block_atoms >= 0, block_atoms + offset, -1))
         water_params.append(block_params)
         rings.append(block_rings)
-    ligand_width = pose_stack.block_type(0, ligand_block).n_atoms
     ligand_atom_types = torch.cat(atom_types)
     ligand_polar_atoms = torch.cat(polar).contiguous()
     ligand_atom_to_polar = _atom_to_polar(ligand_polar_atoms, moving.n_atoms)
@@ -368,12 +336,17 @@ def build_live_lk_ball_data(
     # Fixed receptor heavy atoms, with their reference waters and polar flag.
     atom, _, block_type, local = pose_atom_table(pose_stack)
     heavy = (moving.atom_map[atom] < 0) & ~is_hydrogen[block_type, local]
-    atom, block_type, local = atom[heavy], block_type[heavy], local[heavy]
+    heavy_rows = heavy.nonzero().flatten()
+    atom, block_type, local = (
+        atom[heavy_rows],
+        block_type[heavy_rows],
+        local[heavy_rows],
+    )
     if not atom.numel():
         raise ValueError("pose contains no receptor heavy atoms")
     receptor_coords = pose_stack.coords.reshape(-1, 3)[atom].to(torch.float64)
     receptor_polar_atoms = torch.nonzero(
-        _polar_atom_mask(pbt, block_type)[block_type, local]
+        _polar_atom_mask(pbt)[block_type, local]
     ).squeeze(1)
 
     global_params = term._lk_ball_global_params.to(torch.float64).contiguous()
@@ -396,6 +369,7 @@ def build_live_lk_ball_data(
     )
     variant_waters = {}
     if ligand_atom_maps:
+        ligand_width = atom_types[0].numel()
         n_ligand_polar = int((ligand_polar_atoms < ligand_width).sum())
         shared = tuple(
             row[n_ligand_polar:] for row in (ligand_polar_atoms, *water_tables)
