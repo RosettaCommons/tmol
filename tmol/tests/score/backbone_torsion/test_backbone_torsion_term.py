@@ -256,3 +256,57 @@ def test_rotamer_scoring_matches_whole_pose_and_fp64_finite_differences(
                 torch.testing.assert_close(
                     grad[atom_idx, axis], fd, rtol=1e-5, atol=1e-6
                 )
+
+
+@pytest.mark.parametrize(
+    "missing_phi", [True, False], ids=["cis-omega", "collinear-trans"]
+)
+def test_unmerged_gradients_ignore_zero_scale_torsions(
+    ubq_pdb, default_database, torch_device, missing_phi
+):
+    pose = pose_stack_from_file(
+        ubq_pdb, device=torch_device, residue_end=3, optimize_hydrogens=False
+    )
+    term = _setup_backbone_term(pose, default_database, torch_device)
+    whole = term.render_whole_pose_scoring_module(pose)
+    pairs = term.render_block_pair_scoring_module(pose)
+    x = pose.coords.detach().double().squeeze(0)
+
+    def atom(block, name):
+        return (
+            int(pose.block_coord_offset[0, block])
+            + pose.block_type(0, block).atom_to_idx[name]
+        )
+
+    ca, c, n, next_ca = atom(1, "CA"), atom(1, "C"), atom(2, "N"), atom(2, "CA")
+    if missing_phi:
+        # Non-planar cis omega depends on none of the missing atom's coordinates.
+        x[[ca, c, n, next_ca]] = x.new_tensor(
+            [(0, 1, 0), (0, 0, 0), (1, 0, 0), (1, 1, 1)]
+        )
+        channel, atoms = 1, [ca]
+    else:
+        # After making the last three atoms collinear, the final normal is zero.
+        # The triple product rounds to nonzero, selecting the trans branch at ±pi/2.
+        x[[ca, c, n, next_ca]] = x.new_tensor(
+            [(1 + 2**-52, 1, 5), (0, 0, 0), (-1, -1, -1), (-2, -2, 0)]
+        )
+        channel, atoms = 0, [c, n]
+
+    # Reference: one block pair and channel, with nonsingular coordinates.
+    x.requires_grad_()
+    expected = torch.autograd.grad(pairs(x[None])[channel, 0, 1, 2], x)[0][atoms]
+    assert torch.isfinite(expected).all() and expected.abs().max() > 0
+    with torch.no_grad():
+        if missing_phi:
+            x[atom(0, "C")] = math.nan
+        else:
+            x[next_ca, 2] = -2
+
+    # Only the last bond is movable. Inspect its two raw Jacobian channels
+    # before autograd sums them. The active singular derivative stays undefined.
+    tail = whole._static_tail_for_coords(x)
+    movable = x.new_tensor([[0, 0, 1]], dtype=torch.int32)
+    _, jac = whole.term_score_poses(x, *tail[:-2], movable, tail[-1])
+    assert torch.isnan(jac[1 - channel, atoms]).all()
+    torch.testing.assert_close(jac[channel, atoms], expected, rtol=1e-12, atol=1e-12)

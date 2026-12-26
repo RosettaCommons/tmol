@@ -177,6 +177,21 @@ TMOL_DEVICE_FUNC void emit_atom_gradient_pair(
   }
 }
 
+// Coordinate derivative at atom i (0..3) of a Blondel/Karplus torsion.
+template <typename Real>
+TMOL_DEVICE_FUNC Vec<Real, 3> torsion_atom_derivative(
+    int i,
+    Real n,
+    Real q,
+    Real r,
+    Vec<Real, 3> const& a,
+    Vec<Real, 3> const& b) {
+  if (i == 0) return (-n) * a;
+  if (i == 1) return (n + q) * a - r * b;
+  if (i == 2) return (-q) * a + (r - n) * b;
+  return n * b;
+}
+
 // Blondel/Karplus torsion gradient without recomputing atan2.
 template <bool Coalesce, typename Real, typename Int, typename Output, Device D>
 TMOL_DEVICE_FUNC void add_dihedral_gradient(
@@ -220,16 +235,7 @@ TMOL_DEVICE_FUNC void add_dihedral_gradient(
                      : (k == 2) ? atoms[2]
                                 : atoms[3];
     Vec<Real, 3> d{};
-    if (active) {
-      if (k == 0)
-        d = (-norm_G) * A;
-      else if (k == 1)
-        d = (norm_G + q) * A - r * B;
-      else if (k == 2)
-        d = (-q) * A + (r - norm_G) * B;
-      else
-        d = norm_G * B;
-    }
+    if (active) d = torsion_atom_derivative(k, norm_G, q, r, A, B);
     emit_atom_gradient_pair<Coalesce>(
         atom,
         out0,
@@ -320,56 +326,37 @@ TMOL_DEVICE_FUNC void add_chain_gradient(
       r2 = -v3.dot(v4) * inv_n3;
     }
   }
-  auto atom_grad = [&](int k, Real sp, Real sq, Real so) -> Vec<Real, 3> {
-    if (k == 0) return (-sp * n1) * u0;
-    if (k == 1) return (sp * (n1 + q0)) * u0 + (-sp * r0 - sq * n2) * u1;
-    if (k == 2)
-      return (-sp * q0) * u0 + (sp * (r0 - n1) + sq * (n2 + q1)) * u1
-             + (-sq * r1 - so * n3) * u2;
-    if (k == 3)
-      return (sp * n1 - sq * q1) * u1 + (sq * (r1 - n2) + so * (n3 + q2)) * u2
-             + (-so * r2) * u3;
-    if (k == 4) return (sq * n2 - so * q2) * u2 + (so * (r2 - n3)) * u3;
-    return (so * n3) * u3;
-  };
-  bool const ch0_any =
-      lane_active
-      && (s0_phi != Real(0) || s0_psi != Real(0) || s0_om != Real(0));
-  bool const ch1_any =
-      lane_active && !merged
-      && (s1_phi != Real(0) || s1_psi != Real(0) || s1_om != Real(0));
-#pragma unroll 1
+  // A zero scale must skip the whole derivative, even on atoms shared with
+  // a singular torsion in the other channel. Unroll to fold the atom cases.
+#pragma unroll
   for (int k = 0; k < 6; ++k) {
-    int const atom = (k == 0)   ? a0
-                     : (k == 1) ? a1
-                     : (k == 2) ? a2
-                     : (k == 3) ? a3
-                     : (k == 4) ? a4
-                                : a5;
-    bool const ok0 = ch0_any
-                     && ((k == 0)   ? (s0_phi != Real(0))
-                         : (k == 1) ? (s0_phi != Real(0) || s0_psi != Real(0))
-                         : (k == 4) ? (s0_psi != Real(0) || s0_om != Real(0))
-                         : (k == 5) ? (s0_om != Real(0))
-                                    : true);
-    bool const ok1 = ch1_any
-                     && ((k == 0)   ? (s1_phi != Real(0))
-                         : (k == 1) ? (s1_phi != Real(0) || s1_psi != Real(0))
-                         : (k == 4) ? (s1_psi != Real(0) || s1_om != Real(0))
-                         : (k == 5) ? (s1_om != Real(0))
-                                    : true);
+    int const atom = k == 0   ? a0
+                     : k == 1 ? a1
+                     : k == 2 ? a2
+                     : k == 3 ? a3
+                     : k == 4 ? a4
+                              : a5;
+    auto const phi = [&](Real sp) { return k <= 3 && sp != Real(0); };
+    auto const psi = [&](Real sq) { return 1 <= k && k <= 4 && sq != Real(0); };
+    auto const om = [&](Real so) { return 2 <= k && so != Real(0); };
+    auto active = [&](Real sp, Real sq, Real so) {
+      return lane_active && (phi(sp) || psi(sq) || om(so));
+    };
+    auto gradient = [&](Real sp, Real sq, Real so) {
+      Vec<Real, 3> g{};
+      if (phi(sp)) g = sp * torsion_atom_derivative(k, n1, q0, r0, u0, u1);
+      if (psi(sq)) g += sq * torsion_atom_derivative(k - 1, n2, q1, r1, u1, u2);
+      if (om(so)) g += so * torsion_atom_derivative(k - 2, n3, q2, r2, u2, u3);
+      return g;
+    };
     emit_atom_gradient_pair<Coalesce>(
         atom,
         out0,
-        ok0,
-        [&]() {
-          return ok0 ? atom_grad(k, s0_phi, s0_psi, s0_om) : Vec<Real, 3>{};
-        },
+        active(s0_phi, s0_psi, s0_om),
+        [&]() { return gradient(s0_phi, s0_psi, s0_om); },
         out1,
-        ok1,
-        [&]() {
-          return ok1 ? atom_grad(k, s1_phi, s1_psi, s1_om) : Vec<Real, 3>{};
-        },
+        active(s1_phi, s1_psi, s1_om),
+        [&]() { return gradient(s1_phi, s1_psi, s1_om); },
         merged,
         lane,
         warp_n,
