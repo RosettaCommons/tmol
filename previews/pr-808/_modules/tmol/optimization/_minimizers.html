@@ -640,22 +640,24 @@
     <span class="p">):</span>
         <span class="nb">super</span><span class="p">()</span><span class="o">.</span><span class="fm">__init__</span><span class="p">()</span>
         <span class="c1"># Scoring also accepts block masks, but the optimizer indexes atoms.</span>
-        <span class="k">if</span> <span class="n">coord_mask</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="n">coord_mask</span><span class="o">.</span><span class="n">shape</span> <span class="o">!=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">coords</span><span class="o">.</span><span class="n">shape</span><span class="p">[:</span><span class="mi">2</span><span class="p">]:</span>
-            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
-                <span class="sa">f</span><span class="s2">"coord_mask must select atoms with shape </span><span class="si">{</span><span class="nb">tuple</span><span class="p">(</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">coords</span><span class="o">.</span><span class="n">shape</span><span class="p">[:</span><span class="mi">2</span><span class="p">])</span><span class="si">}</span><span class="s2">, "</span>
-                <span class="sa">f</span><span class="s2">"got </span><span class="si">{</span><span class="nb">tuple</span><span class="p">(</span><span class="n">coord_mask</span><span class="o">.</span><span class="n">shape</span><span class="p">)</span><span class="si">}</span><span class="s2">"</span>
-            <span class="p">)</span>
+        <span class="k">if</span> <span class="n">coord_mask</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="k">if</span> <span class="n">coord_mask</span><span class="o">.</span><span class="n">shape</span> <span class="o">!=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">coords</span><span class="o">.</span><span class="n">shape</span><span class="p">[:</span><span class="mi">2</span><span class="p">]:</span>
+                <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+                    <span class="sa">f</span><span class="s2">"coord_mask must select atoms with shape </span><span class="si">{</span><span class="nb">tuple</span><span class="p">(</span><span class="n">pose_stack</span><span class="o">.</span><span class="n">coords</span><span class="o">.</span><span class="n">shape</span><span class="p">[:</span><span class="mi">2</span><span class="p">])</span><span class="si">}</span><span class="s2">, "</span>
+                    <span class="sa">f</span><span class="s2">"got </span><span class="si">{</span><span class="nb">tuple</span><span class="p">(</span><span class="n">coord_mask</span><span class="o">.</span><span class="n">shape</span><span class="p">)</span><span class="si">}</span><span class="s2">"</span>
+                <span class="p">)</span>
+            <span class="n">effective_mask</span> <span class="o">=</span> <span class="n">coord_mask</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">bool</span><span class="p">)</span> <span class="o">&amp;</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">real_atoms</span>
+        <span class="k">else</span><span class="p">:</span>
+            <span class="n">effective_mask</span> <span class="o">=</span> <span class="kc">None</span>
         <span class="n">wpsm</span> <span class="o">=</span> <span class="n">score_function</span><span class="o">.</span><span class="n">render_whole_pose_scoring_module</span><span class="p">(</span>
-            <span class="n">pose_stack</span><span class="p">,</span> <span class="n">cuda_graph</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span> <span class="n">movable_blocks</span><span class="o">=</span><span class="n">coord_mask</span>
+            <span class="n">pose_stack</span><span class="p">,</span> <span class="n">cuda_graph</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span> <span class="n">movable_blocks</span><span class="o">=</span><span class="n">effective_mask</span>
         <span class="p">)</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_init_score_tracking</span><span class="p">(</span><span class="n">score_function</span><span class="p">,</span> <span class="n">pose_stack</span><span class="p">,</span> <span class="n">wpsm</span><span class="p">)</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">full_coords</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">coords</span><span class="o">.</span><span class="n">clone</span><span class="p">()</span><span class="o">.</span><span class="n">detach</span><span class="p">()</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">_frozen_indices</span> <span class="o">=</span> <span class="n">_frozen_atom_indices</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">coord_mask</span><span class="p">)</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">_uses_default_coord_mask</span> <span class="o">=</span> <span class="n">coord_mask</span> <span class="ow">is</span> <span class="kc">None</span>
-        <span class="k">if</span> <span class="n">coord_mask</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
-            <span class="n">coord_mask</span> <span class="o">=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">real_atoms</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_frozen_indices</span> <span class="o">=</span> <span class="n">_frozen_atom_indices</span><span class="p">(</span><span class="n">pose_stack</span><span class="p">,</span> <span class="n">effective_mask</span><span class="p">)</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_uses_default_coord_mask</span> <span class="o">=</span> <span class="n">effective_mask</span> <span class="ow">is</span> <span class="kc">None</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">coord_mask</span> <span class="o">=</span> <span class="p">(</span>
-            <span class="n">coord_mask</span><span class="o">.</span><span class="n">clone</span><span class="p">()</span> <span class="k">if</span> <span class="ow">not</span> <span class="bp">self</span><span class="o">.</span><span class="n">_uses_default_coord_mask</span> <span class="k">else</span> <span class="n">coord_mask</span>
+            <span class="n">pose_stack</span><span class="o">.</span><span class="n">real_atoms</span> <span class="k">if</span> <span class="n">effective_mask</span> <span class="ow">is</span> <span class="kc">None</span> <span class="k">else</span> <span class="n">effective_mask</span><span class="o">.</span><span class="n">clone</span><span class="p">()</span>
         <span class="p">)</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_coord_flat_idx</span> <span class="o">=</span> <span class="p">(</span>
             <span class="bp">self</span><span class="o">.</span><span class="n">coord_mask</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="o">-</span><span class="mi">1</span><span class="p">)</span><span class="o">.</span><span class="n">nonzero</span><span class="p">(</span><span class="n">as_tuple</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span><span class="o">.</span><span class="n">squeeze</span><span class="p">(</span><span class="o">-</span><span class="mi">1</span><span class="p">)</span>
@@ -694,10 +696,14 @@
             <span class="k">return</span> <span class="kc">False</span>
         <span class="k">if</span> <span class="p">(</span><span class="n">coord_mask</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">)</span> <span class="o">!=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_uses_default_coord_mask</span><span class="p">:</span>
             <span class="k">return</span> <span class="kc">False</span>
-        <span class="k">return</span> <span class="p">(</span>
-            <span class="n">coord_mask</span> <span class="ow">is</span> <span class="kc">None</span>
-            <span class="ow">or</span> <span class="n">coord_mask</span> <span class="ow">is</span> <span class="bp">self</span><span class="o">.</span><span class="n">coord_mask</span>
-            <span class="ow">or</span> <span class="n">torch</span><span class="o">.</span><span class="n">equal</span><span class="p">(</span><span class="n">coord_mask</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">coord_mask</span><span class="p">)</span>
+        <span class="k">if</span> <span class="n">coord_mask</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="k">return</span> <span class="kc">True</span>
+        <span class="k">if</span> <span class="n">coord_mask</span> <span class="ow">is</span> <span class="bp">self</span><span class="o">.</span><span class="n">coord_mask</span><span class="p">:</span>
+            <span class="k">return</span> <span class="kc">True</span>
+        <span class="k">if</span> <span class="n">coord_mask</span><span class="o">.</span><span class="n">shape</span> <span class="o">!=</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">coords</span><span class="o">.</span><span class="n">shape</span><span class="p">[:</span><span class="mi">2</span><span class="p">]:</span>
+            <span class="k">return</span> <span class="kc">False</span>
+        <span class="k">return</span> <span class="n">torch</span><span class="o">.</span><span class="n">equal</span><span class="p">(</span>
+            <span class="n">coord_mask</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">bool</span><span class="p">)</span> <span class="o">&amp;</span> <span class="n">pose_stack</span><span class="o">.</span><span class="n">real_atoms</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">coord_mask</span>
         <span class="p">)</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">_reset</span><span class="p">(</span>
@@ -886,7 +892,7 @@
             <span class="p">)</span>
             <span class="n">dof_mask</span><span class="p">[</span><span class="n">kmd</span><span class="o">.</span><span class="n">forest</span><span class="o">.</span><span class="n">doftype</span> <span class="o">==</span> <span class="n">NodeType</span><span class="o">.</span><span class="n">bond</span><span class="p">,</span> <span class="n">BondDOFTypes</span><span class="o">.</span><span class="n">phi_c</span><span class="p">]</span> <span class="o">=</span> <span class="kc">True</span>
             <span class="n">dof_mask</span><span class="p">[</span>
-                <span class="n">kmd</span><span class="o">.</span><span class="n">forest</span><span class="o">.</span><span class="n">doftype</span> <span class="o">==</span> <span class="n">NodeType</span><span class="o">.</span><span class="n">jump</span><span class="p">,</span> <span class="p">:</span> <span class="n">JumpDOFTypes</span><span class="o">.</span><span class="n">RBdel_gamma</span>
+                <span class="n">kmd</span><span class="o">.</span><span class="n">forest</span><span class="o">.</span><span class="n">doftype</span> <span class="o">==</span> <span class="n">NodeType</span><span class="o">.</span><span class="n">jump</span><span class="p">,</span> <span class="p">:</span> <span class="nb">int</span><span class="p">(</span><span class="n">JumpDOFTypes</span><span class="o">.</span><span class="n">RBdel_gamma</span><span class="p">)</span> <span class="o">+</span> <span class="mi">1</span>
             <span class="p">]</span> <span class="o">=</span> <span class="kc">True</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">dof_mask</span> <span class="o">=</span> <span class="n">dof_mask</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_dof_flat_idx</span> <span class="o">=</span> <span class="p">(</span>
@@ -1242,7 +1248,10 @@
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">PoseStack</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""Run minimization on a Cartesian or KinForest scoring network."""</span>
     <span class="n">optimizer_kwargs</span> <span class="o">=</span> <span class="p">{}</span> <span class="k">if</span> <span class="n">optimizer_kwargs</span> <span class="ow">is</span> <span class="kc">None</span> <span class="k">else</span> <span class="nb">dict</span><span class="p">(</span><span class="n">optimizer_kwargs</span><span class="p">)</span>
-    <span class="n">timing_device</span> <span class="o">=</span> <span class="nb">next</span><span class="p">(</span><span class="n">sfxn_module</span><span class="o">.</span><span class="n">parameters</span><span class="p">())</span><span class="o">.</span><span class="n">device</span> <span class="k">if</span> <span class="n">verbose</span> <span class="k">else</span> <span class="kc">None</span>
+    <span class="k">if</span> <span class="nb">all</span><span class="p">(</span><span class="n">p</span><span class="o">.</span><span class="n">numel</span><span class="p">()</span> <span class="o">==</span> <span class="mi">0</span> <span class="k">for</span> <span class="n">p</span> <span class="ow">in</span> <span class="n">sfxn_module</span><span class="o">.</span><span class="n">parameters</span><span class="p">()):</span>
+        <span class="k">return</span> <span class="n">sfxn_module</span><span class="o">.</span><span class="n">pose_stack_from_dofs</span><span class="p">()</span>
+    <span class="n">first_param</span> <span class="o">=</span> <span class="nb">next</span><span class="p">(</span><span class="n">sfxn_module</span><span class="o">.</span><span class="n">parameters</span><span class="p">(),</span> <span class="kc">None</span><span class="p">)</span>
+    <span class="n">timing_device</span> <span class="o">=</span> <span class="n">first_param</span><span class="o">.</span><span class="n">device</span> <span class="k">if</span> <span class="n">verbose</span> <span class="ow">and</span> <span class="n">first_param</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="k">else</span> <span class="kc">None</span>
     <span class="k">if</span> <span class="n">timing_device</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
         <span class="n">_synchronize_device</span><span class="p">(</span><span class="n">timing_device</span><span class="p">)</span>
     <span class="n">t0</span> <span class="o">=</span> <span class="n">time</span><span class="o">.</span><span class="n">perf_counter</span><span class="p">()</span>
@@ -1262,8 +1271,6 @@
             <span class="n">optimizer_kwargs</span><span class="p">[</span><span class="s2">"n_segments"</span><span class="p">]</span> <span class="o">=</span> <span class="n">n_segments</span>
 
     <span class="n">optimizer</span> <span class="o">=</span> <span class="n">optimizer_cls</span><span class="p">(</span><span class="n">sfxn_module</span><span class="o">.</span><span class="n">parameters</span><span class="p">(),</span> <span class="o">**</span><span class="n">optimizer_kwargs</span><span class="p">)</span>
-    <span class="k">if</span> <span class="nb">all</span><span class="p">(</span><span class="n">p</span><span class="o">.</span><span class="n">numel</span><span class="p">()</span> <span class="o">==</span> <span class="mi">0</span> <span class="k">for</span> <span class="n">p</span> <span class="ow">in</span> <span class="n">sfxn_module</span><span class="o">.</span><span class="n">parameters</span><span class="p">()):</span>
-        <span class="k">return</span> <span class="n">sfxn_module</span><span class="o">.</span><span class="n">pose_stack_from_dofs</span><span class="p">()</span>
     <span class="n">direct_vg_internal</span> <span class="o">=</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">sfxn_module</span><span class="p">,</span> <span class="s2">"_direct_value_and_grad"</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span>
     <span class="n">direct_vg</span> <span class="o">=</span> <span class="p">(</span>
         <span class="n">direct_vg_internal</span>
@@ -1384,10 +1391,14 @@
         <span class="n">settings</span> <span class="o">=</span> <span class="p">{</span><span class="o">**</span><span class="n">LBFGS_DEFAULTS</span><span class="p">,</span> <span class="o">**</span><span class="n">options</span><span class="p">}</span>
         <span class="n">group</span> <span class="o">=</span> <span class="n">optimizer</span><span class="o">.</span><span class="n">param_groups</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span>
         <span class="n">values</span> <span class="o">=</span> <span class="p">{</span><span class="n">name</span><span class="p">:</span> <span class="n">settings</span><span class="p">[</span><span class="n">name</span><span class="p">]</span> <span class="k">for</span> <span class="n">name</span> <span class="ow">in</span> <span class="n">optimizer</span><span class="o">.</span><span class="n">defaults</span><span class="p">}</span>
-        <span class="n">validate_settings</span><span class="p">({</span><span class="o">**</span><span class="n">group</span><span class="p">,</span> <span class="o">**</span><span class="n">values</span><span class="p">},</span> <span class="n">settings</span><span class="p">[</span><span class="s2">"value_only_line_search"</span><span class="p">])</span>
+        <span class="n">validate_settings</span><span class="p">(</span>
+            <span class="p">{</span><span class="o">**</span><span class="n">group</span><span class="p">,</span> <span class="o">**</span><span class="n">values</span><span class="p">},</span>
+            <span class="n">settings</span><span class="p">[</span><span class="s2">"value_only_line_search"</span><span class="p">],</span>
+            <span class="n">minstep</span><span class="o">=</span><span class="n">settings</span><span class="p">[</span><span class="s2">"minstep"</span><span class="p">],</span>
+        <span class="p">)</span>
         <span class="n">group</span><span class="o">.</span><span class="n">update</span><span class="p">(</span><span class="n">values</span><span class="p">)</span>
         <span class="n">optimizer</span><span class="o">.</span><span class="n">defaults</span><span class="o">.</span><span class="n">update</span><span class="p">(</span><span class="n">values</span><span class="p">)</span>
-        <span class="n">optimizer</span><span class="o">.</span><span class="n">_minstep</span> <span class="o">=</span> <span class="n">settings</span><span class="p">[</span><span class="s2">"minstep"</span><span class="p">]</span>
+        <span class="n">optimizer</span><span class="o">.</span><span class="n">_minstep</span> <span class="o">=</span> <span class="nb">float</span><span class="p">(</span><span class="n">settings</span><span class="p">[</span><span class="s2">"minstep"</span><span class="p">])</span>
         <span class="n">optimizer</span><span class="o">.</span><span class="n">verbose</span> <span class="o">=</span> <span class="n">settings</span><span class="p">[</span><span class="s2">"verbose"</span><span class="p">]</span>
         <span class="n">optimizer</span><span class="o">.</span><span class="n">value_only_line_search</span> <span class="o">=</span> <span class="n">settings</span><span class="p">[</span><span class="s2">"value_only_line_search"</span><span class="p">]</span>
 
@@ -1424,6 +1435,14 @@
         <span class="bp">self</span><span class="o">.</span><span class="n">options</span> <span class="o">=</span> <span class="nb">dict</span><span class="p">(</span><span class="n">options</span><span class="p">)</span>
         <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">optimizer</span>
 
+    <span class="k">def</span><span class="w"> </span><span class="nf">clear</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">optimizer</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">optimizer</span><span class="o">.</span><span class="n">release</span><span class="p">()</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">optimizer</span> <span class="o">=</span> <span class="kc">None</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">parameter</span> <span class="o">=</span> <span class="kc">None</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">options</span> <span class="o">=</span> <span class="kc">None</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">last_reused</span> <span class="o">=</span> <span class="kc">False</span>
+
 
 <span class="k">class</span><span class="w"> </span><span class="nc">_ReusableMinimizer</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""Base for topology-reusing minimizers holding a network and L-BFGS factory."""</span>
@@ -1437,15 +1456,10 @@
 
     <span class="k">def</span><span class="w"> </span><span class="nf">release_retained_state</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
 <span class="w">        </span><span class="sd">"""Release topology-specific scoring and optimizer state."""</span>
-        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_lbfgs_factory</span><span class="o">.</span><span class="n">optimizer</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
-            <span class="bp">self</span><span class="o">.</span><span class="n">_lbfgs_factory</span><span class="o">.</span><span class="n">optimizer</span><span class="o">.</span><span class="n">release</span><span class="p">()</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_lbfgs_factory</span><span class="o">.</span><span class="n">clear</span><span class="p">()</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">network</span> <span class="o">=</span> <span class="kc">None</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">optimizer</span> <span class="o">=</span> <span class="kc">None</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">last_optimizer_reused</span> <span class="o">=</span> <span class="kc">False</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">_lbfgs_factory</span><span class="o">.</span><span class="n">optimizer</span> <span class="o">=</span> <span class="kc">None</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">_lbfgs_factory</span><span class="o">.</span><span class="n">parameter</span> <span class="o">=</span> <span class="kc">None</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">_lbfgs_factory</span><span class="o">.</span><span class="n">options</span> <span class="o">=</span> <span class="kc">None</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">_lbfgs_factory</span><span class="o">.</span><span class="n">last_reused</span> <span class="o">=</span> <span class="kc">False</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">_run_network</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span>
@@ -1453,6 +1467,11 @@
         <span class="n">optimizer_kwargs</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="nb">object</span><span class="p">]</span> <span class="o">|</span> <span class="kc">None</span><span class="p">,</span>
         <span class="n">verbose</span><span class="p">:</span> <span class="nb">bool</span><span class="p">,</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">PoseStack</span><span class="p">:</span>
+        <span class="k">if</span> <span class="nb">all</span><span class="p">(</span><span class="n">p</span><span class="o">.</span><span class="n">numel</span><span class="p">()</span> <span class="o">==</span> <span class="mi">0</span> <span class="k">for</span> <span class="n">p</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">network</span><span class="o">.</span><span class="n">parameters</span><span class="p">()):</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_lbfgs_factory</span><span class="o">.</span><span class="n">clear</span><span class="p">()</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">optimizer</span> <span class="o">=</span> <span class="kc">None</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">last_optimizer_reused</span> <span class="o">=</span> <span class="kc">False</span>
+            <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">network</span><span class="o">.</span><span class="n">pose_stack_from_dofs</span><span class="p">()</span>
         <span class="n">selected</span> <span class="o">=</span> <span class="p">(</span>
             <span class="bp">self</span><span class="o">.</span><span class="n">_lbfgs_factory</span> <span class="k">if</span> <span class="n">optimizer_cls</span> <span class="ow">is</span> <span class="n">LBFGS_Armijo</span> <span class="k">else</span> <span class="n">optimizer_cls</span>
         <span class="p">)</span>

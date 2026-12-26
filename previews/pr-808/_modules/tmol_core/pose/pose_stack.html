@@ -910,9 +910,12 @@
 <a class="viewcode-back" href="../../../api/top_level.html#tmol.PoseStack.block_type">[docs]</a>
     <span class="k">def</span><span class="w"> </span><span class="nf">block_type</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">pose_ind</span><span class="p">:</span> <span class="nb">int</span><span class="p">,</span> <span class="n">block_ind</span><span class="p">:</span> <span class="nb">int</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Any</span><span class="p">:</span>
 <span class="w">        </span><span class="sd">"""Look up the block type for a particular pose and block."""</span>
-        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">packed_block_types</span><span class="o">.</span><span class="n">active_block_types</span><span class="p">[</span>
-            <span class="nb">int</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">block_type_ind</span><span class="p">[</span><span class="n">pose_ind</span><span class="p">,</span> <span class="n">block_ind</span><span class="p">]</span><span class="o">.</span><span class="n">item</span><span class="p">())</span>
-        <span class="p">]</span></div>
+        <span class="n">bti</span> <span class="o">=</span> <span class="nb">int</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">block_type_ind</span><span class="p">[</span><span class="n">pose_ind</span><span class="p">,</span> <span class="n">block_ind</span><span class="p">]</span><span class="o">.</span><span class="n">item</span><span class="p">())</span>
+        <span class="k">if</span> <span class="n">bti</span> <span class="o">&lt;</span> <span class="mi">0</span><span class="p">:</span>
+            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+                <span class="sa">f</span><span class="s2">"pose </span><span class="si">{</span><span class="n">pose_ind</span><span class="si">}</span><span class="s2"> block </span><span class="si">{</span><span class="n">block_ind</span><span class="si">}</span><span class="s2"> is padding (no block type)"</span>
+            <span class="p">)</span>
+        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">packed_block_types</span><span class="o">.</span><span class="n">active_block_types</span><span class="p">[</span><span class="n">bti</span><span class="p">]</span></div>
 
 
 <div class="viewcode-block" id="PoseStack.get_constraint_set">
@@ -1129,9 +1132,49 @@
 
 
 
-<span class="n">register_pytree_class</span><span class="p">(</span>
-    <span class="n">PoseStack</span><span class="p">,</span>
-    <span class="k">lambda</span> <span class="n">p</span><span class="p">:</span> <span class="p">(</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">_array_snapshot</span><span class="p">(</span><span class="n">arr</span><span class="p">:</span> <span class="n">Any</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Any</span><span class="p">:</span>
+    <span class="k">if</span> <span class="n">arr</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="k">return</span> <span class="kc">None</span>
+    <span class="n">a</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">asarray</span><span class="p">(</span><span class="n">arr</span><span class="p">)</span>
+    <span class="n">data</span><span class="p">:</span> <span class="n">Any</span> <span class="o">=</span> <span class="nb">tuple</span><span class="p">(</span><span class="n">a</span><span class="o">.</span><span class="n">flat</span><span class="p">)</span> <span class="k">if</span> <span class="n">a</span><span class="o">.</span><span class="n">dtype</span> <span class="o">==</span> <span class="nb">object</span> <span class="k">else</span> <span class="n">a</span><span class="o">.</span><span class="n">tobytes</span><span class="p">()</span>
+    <span class="k">return</span> <span class="p">(</span><span class="n">a</span><span class="o">.</span><span class="n">shape</span><span class="p">,</span> <span class="n">a</span><span class="o">.</span><span class="n">dtype</span><span class="o">.</span><span class="n">str</span><span class="p">,</span> <span class="n">data</span><span class="p">)</span>
+
+
+<span class="k">class</span><span class="w"> </span><span class="nc">_PDBInfoAux</span><span class="p">:</span>
+<span class="w">    </span><span class="sd">"""Pytree aux wrapper that invalidates JAX caches on in-place PDBInfo edits."""</span>
+
+    <span class="vm">__slots__</span> <span class="o">=</span> <span class="p">(</span><span class="s2">"pdb_info"</span><span class="p">,</span> <span class="s2">"snapshot"</span><span class="p">)</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">pdb_info</span><span class="p">:</span> <span class="n">Any</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">pdb_info</span> <span class="o">=</span> <span class="n">pdb_info</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">snapshot</span> <span class="o">=</span> <span class="p">(</span>
+            <span class="kc">None</span>
+            <span class="k">if</span> <span class="n">pdb_info</span> <span class="ow">is</span> <span class="kc">None</span>
+            <span class="k">else</span> <span class="p">(</span>
+                <span class="n">_array_snapshot</span><span class="p">(</span><span class="n">pdb_info</span><span class="o">.</span><span class="n">chain_labels</span><span class="p">),</span>
+                <span class="n">_array_snapshot</span><span class="p">(</span><span class="n">pdb_info</span><span class="o">.</span><span class="n">residue_labels</span><span class="p">),</span>
+                <span class="n">_array_snapshot</span><span class="p">(</span><span class="n">pdb_info</span><span class="o">.</span><span class="n">residue_insertion_codes</span><span class="p">),</span>
+            <span class="p">)</span>
+        <span class="p">)</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="fm">__eq__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">other</span><span class="p">:</span> <span class="nb">object</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">bool</span><span class="p">:</span>
+        <span class="k">return</span> <span class="p">(</span>
+            <span class="nb">isinstance</span><span class="p">(</span><span class="n">other</span><span class="p">,</span> <span class="n">_PDBInfoAux</span><span class="p">)</span>
+            <span class="ow">and</span> <span class="bp">self</span><span class="o">.</span><span class="n">pdb_info</span> <span class="ow">is</span> <span class="n">other</span><span class="o">.</span><span class="n">pdb_info</span>
+            <span class="ow">and</span> <span class="bp">self</span><span class="o">.</span><span class="n">snapshot</span> <span class="o">==</span> <span class="n">other</span><span class="o">.</span><span class="n">snapshot</span>
+        <span class="p">)</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="fm">__hash__</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">int</span><span class="p">:</span>
+        <span class="k">return</span> <span class="nb">hash</span><span class="p">((</span><span class="nb">id</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">pdb_info</span><span class="p">),</span> <span class="bp">self</span><span class="o">.</span><span class="n">snapshot</span><span class="p">))</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_flatten_pose_stack</span><span class="p">(</span><span class="n">p</span><span class="p">:</span> <span class="n">PoseStack</span><span class="p">):</span>
+    <span class="n">pdb_aux</span> <span class="o">=</span> <span class="p">(</span>
+        <span class="nb">getattr</span><span class="p">(</span><span class="n">p</span><span class="p">,</span> <span class="s2">"_lowered_pdb_info_aux"</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span>
+        <span class="k">if</span> <span class="nb">type</span><span class="p">(</span><span class="n">p</span><span class="o">.</span><span class="n">block_type_ind</span><span class="p">)</span><span class="o">.</span><span class="vm">__name__</span> <span class="o">==</span> <span class="s2">"ArgInfo"</span>
+        <span class="k">else</span> <span class="kc">None</span>
+    <span class="p">)</span>
+    <span class="k">return</span> <span class="p">(</span>
         <span class="p">(</span>
             <span class="n">p</span><span class="o">.</span><span class="n">packed_block_types</span><span class="p">,</span>
             <span class="n">p</span><span class="o">.</span><span class="n">coords</span><span class="p">,</span>
@@ -1142,9 +1185,16 @@
             <span class="n">p</span><span class="o">.</span><span class="n">_chain_id</span><span class="p">,</span>
             <span class="n">p</span><span class="o">.</span><span class="n">constraint_set</span><span class="p">,</span>
         <span class="p">),</span>
-        <span class="p">(</span><span class="nb">type</span><span class="p">(</span><span class="n">p</span><span class="p">),</span> <span class="n">p</span><span class="o">.</span><span class="n">pdb_info</span><span class="p">,</span> <span class="n">p</span><span class="o">.</span><span class="n">split_block_mapping</span><span class="p">),</span>
-    <span class="p">),</span>
-    <span class="k">lambda</span> <span class="n">aux</span><span class="p">,</span> <span class="n">c</span><span class="p">:</span> <span class="n">aux</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span><span class="o">.</span><span class="n">_from_layout</span><span class="p">(</span>
+        <span class="p">(</span>
+            <span class="nb">type</span><span class="p">(</span><span class="n">p</span><span class="p">),</span>
+            <span class="n">pdb_aux</span> <span class="k">if</span> <span class="n">pdb_aux</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="k">else</span> <span class="n">_PDBInfoAux</span><span class="p">(</span><span class="n">p</span><span class="o">.</span><span class="n">pdb_info</span><span class="p">),</span>
+            <span class="n">p</span><span class="o">.</span><span class="n">split_block_mapping</span><span class="p">,</span>
+        <span class="p">),</span>
+    <span class="p">)</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_unflatten_pose_stack</span><span class="p">(</span><span class="n">aux</span><span class="p">,</span> <span class="n">c</span><span class="p">):</span>
+    <span class="n">pose</span> <span class="o">=</span> <span class="n">aux</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span><span class="o">.</span><span class="n">_from_layout</span><span class="p">(</span>
         <span class="n">packed_block_types</span><span class="o">=</span><span class="n">c</span><span class="p">[</span><span class="mi">0</span><span class="p">],</span>
         <span class="n">coords</span><span class="o">=</span><span class="n">c</span><span class="p">[</span><span class="mi">1</span><span class="p">],</span>
         <span class="n">block_coord_offset</span><span class="o">=</span><span class="n">c</span><span class="p">[</span><span class="mi">2</span><span class="p">],</span>
@@ -1153,10 +1203,15 @@
         <span class="n">block_type_ind</span><span class="o">=</span><span class="n">c</span><span class="p">[</span><span class="mi">5</span><span class="p">],</span>
         <span class="n">chain_id</span><span class="o">=</span><span class="n">c</span><span class="p">[</span><span class="mi">6</span><span class="p">],</span>
         <span class="n">constraint_set</span><span class="o">=</span><span class="n">c</span><span class="p">[</span><span class="mi">7</span><span class="p">],</span>
-        <span class="n">pdb_info</span><span class="o">=</span><span class="n">aux</span><span class="p">[</span><span class="mi">1</span><span class="p">],</span>
+        <span class="n">pdb_info</span><span class="o">=</span><span class="n">aux</span><span class="p">[</span><span class="mi">1</span><span class="p">]</span><span class="o">.</span><span class="n">pdb_info</span><span class="p">,</span>
         <span class="n">split_block_mapping</span><span class="o">=</span><span class="n">aux</span><span class="p">[</span><span class="mi">2</span><span class="p">],</span>
-    <span class="p">),</span>
-<span class="p">)</span>
+    <span class="p">)</span>
+    <span class="k">if</span> <span class="nb">type</span><span class="p">(</span><span class="n">c</span><span class="p">[</span><span class="mi">5</span><span class="p">])</span><span class="o">.</span><span class="vm">__name__</span> <span class="o">==</span> <span class="s2">"ArgInfo"</span><span class="p">:</span>
+        <span class="n">pose</span><span class="o">.</span><span class="n">_lowered_pdb_info_aux</span> <span class="o">=</span> <span class="n">aux</span><span class="p">[</span><span class="mi">1</span><span class="p">]</span>
+    <span class="k">return</span> <span class="n">pose</span>
+
+
+<span class="n">register_pytree_class</span><span class="p">(</span><span class="n">PoseStack</span><span class="p">,</span> <span class="n">_flatten_pose_stack</span><span class="p">,</span> <span class="n">_unflatten_pose_stack</span><span class="p">)</span>
 </pre></div>
 
                 </article>
