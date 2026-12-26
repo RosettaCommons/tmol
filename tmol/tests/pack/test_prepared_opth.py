@@ -152,3 +152,108 @@ def test_prepared_opth_double_instantiation_remaps_residue_aliases(
     restored = PreparedOptHTask(pose, flip_NHQ=False, state=second.snapshot())
     plan = prepare_pbt_atom_copy_plan(pbt)
     assert id(restored._sampler) in plan.sampler_mapping
+
+
+@pytest.mark.parametrize("with_chain_id", (True, False))
+def test_prepared_opth_allows_replace_evolve_and_chained_pack(
+    ubq_pdb, torch_device, with_chain_id
+):
+    import attr
+
+    pose = pose_stack_from_file(
+        ubq_pdb, residue_end=15, device=torch_device, optimize_hydrogens=False
+    )
+    if not with_chain_id:
+        pose = pose.replace(chain_id=None)
+    score = beta2016_score_function(device=torch_device)
+    prepared = PreparedOptHTask(pose, flip_NHQ=False)
+
+    # PoseStack.replace, attr.evolve, and chained pack_rotamers reset lazy
+    # *_64 / derived chain_id caches while preserving canonical topology.
+    shifted = pose.coords + 0.01
+    for updated in (
+        pose.replace(coords=shifted),
+        attr.evolve(pose, coords=shifted),
+    ):
+        with torch.no_grad():
+            packed = pack_rotamers(updated, score, prepared, seed=7)
+            repacked = pack_rotamers(packed, score, prepared, seed=7)
+        assert torch.isfinite(repacked.coords).all()
+
+    # Snapshot round-trip works with or without an explicit chain_id tensor.
+    restored = PreparedOptHTask(pose, flip_NHQ=False, state=prepared.snapshot())
+    restored.bind(pose.replace(coords=shifted))
+
+    # Mutating or replacing chain_id must still be rejected.
+    if with_chain_id:
+        with pytest.raises(ValueError, match="chain_id"):
+            prepared.bind(pose.replace(chain_id=None))
+        with pytest.raises(ValueError, match="chain_id"):
+            prepared.bind(pose.replace(chain_id=pose.chain_id.clone()))
+        pose.chain_id.add_(0)
+        with pytest.raises(ValueError, match="chain_id"):
+            prepared.bind(pose)
+    else:
+        with pytest.raises(ValueError, match="chain_id"):
+            prepared.bind(pose.replace(chain_id=pose.chain_id.clone()))
+        with pytest.raises(ValueError, match="chain_id"):
+            PreparedOptHTask(
+                pose.replace(chain_id=pose.chain_id.clone()),
+                flip_NHQ=False,
+                state=prepared.snapshot(),
+            )
+
+
+@pytest.mark.parametrize(
+    ("field", "with_chain_id", "dense"),
+    [
+        ("block_type_ind64", True, False),
+        ("block_coord_offset64", True, False),
+        ("inter_residue_connections64", True, False),
+        ("chain_id64", True, False),
+        ("chain_id", False, False),
+        ("chain_id64", False, False),
+        ("bondsep", True, True),
+    ],
+)
+def test_prepared_opth_rejects_mutated_derived_caches(
+    torch_device, field, with_chain_id, dense
+):
+    pose = extended_pose_stack_from_sequences("LSVA", device=torch_device).replace()
+    if not with_chain_id:
+        pose = pose.replace(chain_id=None)
+    if dense:
+        pose.inter_block_bondsep = pose.inter_block_bondsep.to_dense()
+    prepared = PreparedOptHTask(pose, flip_NHQ=False)
+    derived = getattr(pose, field)
+    derived.fill_(99)
+    match = "inter_block_bondsep" if field == "bondsep" else field
+    with pytest.raises(ValueError, match=match):
+        prepared.bind(pose)
+
+
+def test_prepared_opth_snapshot_is_isolated_from_post_snapshot_mutations(torch_device):
+    pose = extended_pose_stack_from_sequences("LSVA", device=torch_device).replace()
+    prepared = PreparedOptHTask(pose, flip_NHQ=False)
+    state = prepared.snapshot()
+    assert state["topology"]["block_type_ind"] is not pose.block_type_ind
+    assert (
+        state["topology"]["inter_residue_connections"]
+        is not pose.inter_residue_connections
+    )
+    assert state["bondsep"].bondsep is not pose.inter_block_bondsep.bondsep
+
+    mutated_conn = pose.clone()
+    mutated_conn.inter_residue_connections[0, 0, 0, 0] = -1
+    with pytest.raises(ValueError, match="inter_residue_connections"):
+        PreparedOptHTask(mutated_conn, flip_NHQ=False, state=state)
+
+    pose.inter_residue_connections[0, 0, 0, 0] = -1
+    with pytest.raises(ValueError, match="inter_residue_connections"):
+        PreparedOptHTask(pose, flip_NHQ=False, state=state)
+
+    pose2 = extended_pose_stack_from_sequences("LSVA", device=torch_device).replace()
+    state2 = PreparedOptHTask(pose2, flip_NHQ=False).snapshot()
+    pose2.inter_block_bondsep.bondsep[0, 0] = 99
+    with pytest.raises(ValueError, match="inter_block_bondsep"):
+        PreparedOptHTask(pose2, flip_NHQ=False, state=state2)

@@ -14,7 +14,7 @@ import numpy
 
 T = TypeVar("T")
 
-_CACHE_FORMAT_VERSION = "v1"
+_CACHE_FORMAT_VERSION = "v2"
 _MAGIC = b"TMOLDB01"
 
 

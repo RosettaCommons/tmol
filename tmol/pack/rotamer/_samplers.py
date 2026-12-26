@@ -467,7 +467,7 @@ class DunbrackChiSampler(ChiSampler):
         configured, task = _sampler_for_task(self, task)
         if configured is not self:
             return configured.sample_chi_for_poses(pose_stack, task)
-        assert self.device == pose_stack.coords.device
+        _check_same_device(("sampler", self.device), ("pose_stack", pose_stack.coords))
         pbt = pose_stack.packed_block_types
         self.annotate_packed_block_types(pbt)
         from tmol_core.pose.query import _measure_torsion_indices

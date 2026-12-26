@@ -167,7 +167,7 @@ class AtomType:
     conjugated_type: Optional[str] = None
 
 
-@attr.s(auto_attribs=True, frozen=True, slots=True)
+@attr.s(auto_attribs=True, frozen=True, slots=True, getstate_setstate=False)
 class Atom:
     """Named residue atom and its chemical atom type."""
 
@@ -190,6 +190,38 @@ class Atom:
     # Fallback peptide role for cross-residue Cartesian parameter lookup.
     # Authored atom names and explicitly supplied parameters retain priority.
     cartbonded_reference: Optional[str] = None
+    # Declared integer formal charge from input chemistry when valence alone is
+    # ambiguous (for example carbocations vs carbanions or radical centers).
+    formal_charge: Optional[int] = None
+
+    def __getstate__(self):
+        return (
+            self.name,
+            self.atom_type,
+            self.genbonded_type,
+            self.cartbonded_reference,
+            self.formal_charge,
+        )
+
+    def __setstate__(self, state):
+        names = (
+            "name",
+            "atom_type",
+            "genbonded_type",
+            "cartbonded_reference",
+            "formal_charge",
+        )
+        if isinstance(state, tuple) and len(state) == 2 and isinstance(state[1], dict):
+            slot_state = state[1]
+            for key in names:
+                object.__setattr__(self, key, slot_state.get(key))
+        elif isinstance(state, dict):
+            for key in names:
+                object.__setattr__(self, key, state.get(key))
+        else:
+            values = state + (None,) * (len(names) - len(state))
+            for key, val in zip(names, values):
+                object.__setattr__(self, key, val)
 
 
 @attr.s(frozen=True, slots=True)

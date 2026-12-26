@@ -14,6 +14,219 @@ from tmol_core.weak_identity_cache import WeakIdentityLRU
 
 _BT_BOND_CACHE = WeakIdentityLRU(capacity=1024)
 
+_FORMAL_CHARGE_VALENCES = {
+    "H": (1,),
+    "B": (3,),
+    "C": (4,),
+    "N": (3,),
+    "O": (2,),
+    "F": (1,),
+    "SI": (4,),
+    "P": (3, 5),
+    "S": (2, 4, 6),
+    "CL": (1, 3, 5, 7),
+    "AS": (3, 5),
+    "SE": (2, 4, 6),
+    "BR": (1, 3, 5),
+    "TE": (2, 4, 6),
+    "I": (1, 3, 5, 7),
+}
+_ELECTRON_POOR_ELEMENTS = frozenset({"B", "AL"})
+_BOND_ORDER_VALENCE = {"SINGLE": 1, "DOUBLE": 2, "TRIPLE": 3}
+
+
+def _has_perfect_matching(nodes: set[int], adj: dict[int, set[int]]) -> bool:
+    """Return True iff the subgraph of ``adj`` induced on ``nodes`` has a perfect matching."""
+    if len(nodes) % 2:
+        return False
+    remaining = set(nodes)
+
+    def search() -> bool:
+        if not remaining:
+            return True
+        u = min(remaining, key=lambda x: len(adj[x] & remaining))
+        neighbors = adj[u] & remaining
+        if not neighbors:
+            return False
+        remaining.remove(u)
+        for v in sorted(neighbors):
+            remaining.remove(v)
+            if search():
+                return True
+            remaining.add(v)
+        remaining.add(u)
+        return False
+
+    return search()
+
+
+def _solve_aromatic_charges(bt, atom_types_by_name, arom_adj, valence, charges):
+    """Assign formal charges to aromatic components whose neutral graph cannot kekulize."""
+    visited: set[int] = set()
+    for start in sorted(arom_adj):
+        if start in visited:
+            continue
+        comp: list[int] = []
+        stack = [start]
+        visited.add(start)
+        while stack:
+            u = stack.pop()
+            comp.append(u)
+            for v in arom_adj[u]:
+                if v not in visited:
+                    visited.add(v)
+                    stack.append(v)
+        comp.sort()
+
+        required: set[int] = set()
+        candidates: list[tuple[int, int]] = []
+        for u in comp:
+            atom = bt.atoms[u]
+            elem = atom_types_by_name[atom.atom_type].element.upper()
+            allowed = _FORMAL_CHARGE_VALENCES.get(elem)
+            if not allowed:
+                continue
+            v_sigma = len(arom_adj[u]) + int(valence[u])
+            if atom.formal_charge is not None:
+                q = int(atom.formal_charge)
+                target = v_sigma + q if elem in _ELECTRON_POOR_ELEMENTS else v_sigma - q
+                if target not in allowed and (target + 1) in allowed:
+                    required.add(u)
+                continue
+            if v_sigma not in allowed and (v_sigma + 1) in allowed:
+                required.add(u)
+            if elem in ("N", "O", "S", "P"):
+                priority = 0 if elem == "N" else 1
+                candidates.append((priority, u))
+
+        if _has_perfect_matching(required, arom_adj):
+            continue
+        candidates.sort()
+        for _, u in candidates:
+            if u in required:
+                if _has_perfect_matching(required - {u}, arom_adj):
+                    charges[u] = -1
+                    break
+            elif _has_perfect_matching(required | {u}, arom_adj):
+                charges[u] = 1
+                break
+
+
+def _add_connection_valence(bt, a2i, is_metal, connected_conns, valence):
+    """Accumulate covalent inter-residue connection valences onto ``valence``."""
+    sites = frozenset(_site_connections(bt))
+    counted_atoms = set()
+    for want_connected in (True, False):
+        for ci, conn in enumerate(bt.connections):
+            if (ci in connected_conns) != want_connected:
+                continue
+            if conn.name in sites or (
+                not conn.kinematic and conn.name.startswith("metal")
+            ):
+                continue
+            ia = a2i.get(conn.atom)
+            if ia is None or is_metal[ia]:
+                continue
+            if not want_connected and ia in counted_atoms:
+                continue
+            order = ChemBondType(bt.connection_bond_types[ci]).name
+            valence[ia] += (
+                1 if order == "AROMATIC" else _BOND_ORDER_VALENCE.get(order, 1)
+            )
+            counted_atoms.add(ia)
+
+
+def _bt_formal_charges(bt, chem_db, connected_conns, atom_types_by_name):
+    """Per-atom integer formal charges derived from block chemistry and connections."""
+    a2i = bt.atom_to_idx
+    n = len(bt.atoms)
+    charges = numpy.zeros(n, dtype=numpy.int8)
+    is_metal = numpy.array(
+        [atom_types_by_name[atom.atom_type].is_metal for atom in bt.atoms],
+        dtype=bool,
+    )
+    valence = numpy.zeros(n, dtype=numpy.int32)
+    has_arom = numpy.zeros(n, dtype=bool)
+    arom_adj: dict[int, set[int]] = {}
+
+    for key, order in _chemical_bond_orders(bt, chem_db).items():
+        a, b = tuple(key)
+        ia, ib = a2i.get(a), a2i.get(b)
+        if ia is None or ib is None or is_metal[ia] or is_metal[ib]:
+            continue
+        if order == "AROMATIC":
+            has_arom[ia] = True
+            has_arom[ib] = True
+            arom_adj.setdefault(ia, set()).add(ib)
+            arom_adj.setdefault(ib, set()).add(ia)
+        else:
+            v = _BOND_ORDER_VALENCE.get(order, 1)
+            valence[ia] += v
+            valence[ib] += v
+
+    _add_connection_valence(bt, a2i, is_metal, connected_conns, valence)
+
+    for i, atom in enumerate(bt.atoms):
+        if atom.formal_charge is not None:
+            charges[i] = atom.formal_charge
+            continue
+        at = atom_types_by_name[atom.atom_type]
+        if at.oxidation_state is not None:
+            charges[i] = at.oxidation_state
+            continue
+        if is_metal[i] or has_arom[i]:
+            continue
+        element = at.element.upper()
+        allowed = _FORMAL_CHARGE_VALENCES.get(element)
+        if not allowed or valence[i] in allowed:
+            continue
+        v = int(valence[i])
+        lower = [x for x in allowed if x < v]
+        if not lower:
+            charges[i] = v - min(allowed)
+        else:
+            excess = v - max(lower)
+            charges[i] = -excess if element in _ELECTRON_POOR_ELEMENTS else excess
+    if arom_adj:
+        _solve_aromatic_charges(bt, atom_types_by_name, arom_adj, valence, charges)
+    return charges
+
+
+def _charges_from_pose_stack(pose_stack, structure, block_for_atom):
+    """Per-atom formal charges for an exported structure from its block types."""
+    pbt = pose_stack.packed_block_types
+    bt_for_block = pose_stack.block_type_ind64[0].tolist()
+    irc0 = pose_stack.inter_residue_connections64[0]
+    active_bts = pbt.active_block_types
+    atom_types_by_name = {at.name: at for at in pbt.chem_db.atom_types}
+
+    bt_cache = {}
+    block_charges = []
+    for block, bt_ind in enumerate(bt_for_block):
+        if bt_ind < 0:
+            block_charges.append(None)
+            continue
+        n_conn = len(active_bts[bt_ind].connections)
+        connected = frozenset(ci for ci in range(n_conn) if irc0[block, ci, 0] >= 0)
+        key = (bt_ind, connected)
+        if key not in bt_cache:
+            bt_cache[key] = _bt_formal_charges(
+                active_bts[bt_ind], pbt.chem_db, connected, atom_types_by_name
+            )
+        block_charges.append(bt_cache[key])
+
+    charges = numpy.zeros(structure.array_length(), dtype=numpy.int8)
+    for idx, (block, name) in enumerate(
+        zip(block_for_atom.tolist(), structure.atom_name.tolist())
+    ):
+        bt_ind = bt_for_block[block]
+        if bt_ind < 0:
+            continue
+        li = active_bts[bt_ind].atom_to_idx.get(name)
+        if li is not None:
+            charges[idx] = block_charges[block][li]
+    return charges
+
 
 def _with_metals_rejoined(structure, block_for_atom, origins):
     """Put each split-out metal back in the component it came from."""
@@ -594,9 +807,13 @@ def atom_array_from_host_pose(
     structure, blocks = _biotite_from_canonical_form_impl(cf, co, include_virtual_atoms)
     if cf.coords.shape[0] == 0:
         structure.bonds = biotite.structure.BondList(0)
+        structure.set_annotation("charge", numpy.empty(0, dtype=numpy.int8))
         structure.set_annotation("is_polymer", numpy.empty(0, dtype=bool))
         return structure
     structure.bonds = _bonds_from_pose_stack(pose, structure, blocks)
+    structure.set_annotation(
+        "charge", _charges_from_pose_stack(pose, structure, blocks)
+    )
     if "is_polymer" not in structure.get_annotation_categories():
         polymer = numpy.array(
             [

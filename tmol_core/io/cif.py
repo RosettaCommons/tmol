@@ -26,10 +26,13 @@ _MISSING_CIF_VALUE = ("", ".", "?")
 _SOURCE_FORMAL_CHARGE = "tmol_source_formal_charge"
 # neutral valence of the atoms whose deposited charge their bonds can contradict
 _CHARGE_VALENCE = {"C": 4, "N": 3, "O": 2, "F": 1, "CL": 1, "BR": 1, "I": 1}
-# (fewest, most) bond orders each BondType can stand for, indexed by its value
+# (fewest, most) bond orders each BondType can stand for, indexed by its value.
+# Kekule aromatic bonds (AROMATIC_SINGLE=5, AROMATIC_DOUBLE=6) span [1, 2] like
+# AROMATIC=9 so resonance-equivalent charged sites (such as HIS_DEP ND1 -1 vs
+# NE2 -1 under CCD HIS) are validated identically across CIF and PDB.
 _BOND_ORDER_RANGE = (
-    np.array([1, 1, 2, 3, 4, 1, 2, 3, 0, 1]),
-    np.array([3, 1, 2, 3, 4, 1, 2, 3, 0, 2]),
+    np.array([1, 1, 2, 3, 4, 1, 1, 3, 0, 1]),
+    np.array([3, 1, 2, 3, 4, 2, 2, 3, 0, 2]),
 )
 
 

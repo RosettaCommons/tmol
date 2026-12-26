@@ -54,10 +54,11 @@ def _lewis_charge(atom: Chem.Atom) -> int:
     return excess
 
 
-def _recombine_charges(mol: Chem.RWMol) -> None:
+def _recombine_charges(mol: Chem.RWMol, declared: set[int] | None = None) -> None:
     """Turn X+ - Y- into X=Y where X allows the higher valence (P+ - O- -> P=O)."""
+    declared = declared or set()
     for atom in mol.GetAtoms():
-        if atom.GetFormalCharge() != 1:
+        if atom.GetFormalCharge() != 1 or atom.GetIdx() in declared:
             continue
         allowed = _PERIODIC_TABLE.GetValenceList(atom.GetAtomicNum())
         valence = int(round(sum(b.GetBondTypeAsDouble() for b in atom.GetBonds())))
@@ -67,6 +68,7 @@ def _recombine_charges(mol: Chem.RWMol) -> None:
             other = bond.GetOtherAtom(atom)
             if (
                 other.GetFormalCharge() == -1
+                and other.GetIdx() not in declared
                 and bond.GetBondType() == Chem.BondType.SINGLE
             ):
                 bond.SetBondType(Chem.BondType.DOUBLE)
@@ -172,10 +174,16 @@ def _mol_from_block_type(
             _RDKIT_ORDER["SINGLE" if order == "AROMATIC" else order],
         )
 
-    for atom in mol.GetAtoms():
+    declared_indices: set[int] = set()
+    for idx, atom in enumerate(mol.GetAtoms()):
         if atom.GetAtomicNum() > 0:
-            atom.SetFormalCharge(_lewis_charge(atom))
-    _recombine_charges(mol)
+            declared = block_type.atoms[source[idx]].formal_charge
+            if declared is not None:
+                declared_indices.add(idx)
+            atom.SetFormalCharge(
+                declared if declared is not None else _lewis_charge(atom)
+            )
+    _recombine_charges(mol, declared_indices)
     return _sanitize(mol), source
 
 

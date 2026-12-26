@@ -842,7 +842,7 @@ def compute_receptor_grids(
     if not build_lk_ball or receptor_waters is None:
         receptor_waters = receptor_coords.new_empty((0, 4, 3), device=device)
     if lk_ball_weights is None:
-        lk_ball_weights = torch.zeros(4, dtype=torch.float64)
+        lk_ball_weights = torch.zeros(4, dtype=torch.float64, device="cpu")
     on = partial(_contiguous_on, device)
     # The op dereferences these on the host to fill by-value parameter structs,
     # so they must stay on the CPU whatever device the grids are built on.
@@ -862,7 +862,7 @@ def compute_receptor_grids(
         on(cell_origin),
         on(cell_dims),
         on(origin),
-        torch.tensor(dims, dtype=torch.int64),
+        torch.tensor(dims, dtype=torch.int64, device="cpu"),
         float(voxel_spacing),
         build_lk_ball,
     )
@@ -922,7 +922,9 @@ def build_grid(
     if unknown:
         raise ValueError(f"unknown probe atom types: {unknown}")
     probe_atom_type_indices = torch.tensor(
-        [type_rows[name] for name in atom_type_names], dtype=torch.int64
+        [type_rows[name] for name in atom_type_names],
+        dtype=torch.int64,
+        device="cpu",
     )
 
     reference_waters = lk_ball_weights = None

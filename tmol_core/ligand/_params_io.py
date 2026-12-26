@@ -118,7 +118,8 @@ def _flow_atom(d: dict[str, Any]) -> dict[str, Any]:
     return _FlowDict(
         (key, value)
         for key, value in d.items()
-        if key not in ("genbonded_type", "cartbonded_reference") or value is not None
+        if key not in ("genbonded_type", "cartbonded_reference", "formal_charge")
+        or value is not None
     )
 
 

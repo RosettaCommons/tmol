@@ -19,6 +19,8 @@ class DisulfideGlobalParams(TensorGroup):
     def from_database(cls, disulfide_database: DisulfideDatabase, device: torch.device):
         params = disulfide_database.global_parameters
         values = torch.tensor(
-            [getattr(params, name) for name in DISULFIDE_FIELDS], device=device
+            [getattr(params, name) for name in DISULFIDE_FIELDS],
+            dtype=torch.float32,
+            device=device,
         )
         return cls(*values.split(1))

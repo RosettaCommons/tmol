@@ -149,14 +149,20 @@ def _ligand_water_topology(
     offset = int(pose_stack.block_coord_offset64[0, ligand_block])
     end = offset + n_atoms
     polar_atoms = sorted(set(hb.don_hvy_inds.tolist()) | set(hb.acc_inds.tolist()))
-    polar = torch.tensor(polar_atoms, dtype=torch.int64)
-    atom_to_polar = torch.full((n_atoms,), -1, dtype=torch.int64)
+    polar = torch.tensor(polar_atoms, dtype=torch.int64, device="cpu")
+    atom_to_polar = torch.full((n_atoms,), -1, dtype=torch.int64, device="cpu")
     if polar.numel():
-        atom_to_polar[polar] = torch.arange(polar.shape[0], dtype=torch.int64)
-    kinds = torch.zeros((polar.shape[0], MAX_N_WATER), dtype=torch.int64)
-    atoms = torch.full((polar.shape[0], MAX_N_WATER, 3), -1, dtype=torch.int64)
-    params = torch.zeros((polar.shape[0], MAX_N_WATER, 3), dtype=torch.float64)
-    rings = torch.zeros((polar.shape[0], MAX_N_WATER), dtype=torch.int64)
+        atom_to_polar[polar] = torch.arange(
+            polar.shape[0], dtype=torch.int64, device="cpu"
+        )
+    kinds = torch.zeros((polar.shape[0], MAX_N_WATER), dtype=torch.int64, device="cpu")
+    atoms = torch.full(
+        (polar.shape[0], MAX_N_WATER, 3), -1, dtype=torch.int64, device="cpu"
+    )
+    params = torch.zeros(
+        (polar.shape[0], MAX_N_WATER, 3), dtype=torch.float64, device="cpu"
+    )
+    rings = torch.zeros((polar.shape[0], MAX_N_WATER), dtype=torch.int64, device="cpu")
 
     water_globals = term._lk_ball_water_gen_global_params[0].tolist()
     water_dist = float(water_globals[0])
@@ -173,7 +179,9 @@ def _ligand_water_topology(
             if polar_site < 0 or int(kinds[polar_site, slot]) != 0:
                 raise RuntimeError("ligand donor water topology is inconsistent")
             kinds[polar_site, slot] = 1
-            atoms[polar_site, slot, :2] = torch.tensor((donor, hydrogen))
+            atoms[polar_site, slot, :2] = torch.tensor(
+                (donor, hydrogen), dtype=torch.int64, device="cpu"
+            )
             params[polar_site, slot, 0] = water_dist
 
     # These loops fill CPU topology tables. Read the block's base atoms and
@@ -214,11 +222,14 @@ def _ligand_water_topology(
                 raise RuntimeError("ligand acceptor water topology is inconsistent")
             kinds[polar_site, slot] = 2
             atoms[polar_site, slot] = torch.tensor(
-                (int(acceptor), base - offset, base0 - offset), dtype=torch.int64
+                (int(acceptor), base - offset, base0 - offset),
+                dtype=torch.int64,
+                device="cpu",
             )
             params[polar_site, slot] = torch.tensor(
                 (water_dist, float(water_globals[hybridization]), float(torsion)),
                 dtype=torch.float64,
+                device="cpu",
             )
             rings[polar_site, slot] = int(hybridization == 3)
     # The slot assignment above is scalar bookkeeping over numpy tile tables,
@@ -262,8 +273,12 @@ def _polar_atom_mask(pbt, block_types: torch.Tensor) -> torch.Tensor:
     mask = torch.zeros(pbt.atom_types.shape, dtype=torch.bool, device="cpu")
     for index in block_types.unique().tolist():
         hb = pbt.active_block_types[index].hbbt_params
-        mask[index, torch.as_tensor(hb.don_hvy_inds, dtype=torch.int64)] = True
-        mask[index, torch.as_tensor(hb.acc_inds, dtype=torch.int64)] = True
+        mask[
+            index, torch.as_tensor(hb.don_hvy_inds, dtype=torch.int64, device="cpu")
+        ] = True
+        mask[index, torch.as_tensor(hb.acc_inds, dtype=torch.int64, device="cpu")] = (
+            True
+        )
     return mask.to(block_types.device)
 
 

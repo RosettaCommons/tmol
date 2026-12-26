@@ -2040,3 +2040,55 @@ def test_whole_pose_accumulation_preserves_term_hooks(
         torch.autograd.grad(actual.sum(), pose_ref)[0],
         torch.autograd.grad(expected.sum(), pose_ref)[0],
     )
+
+
+def test_default_float64_keeps_weights_and_ljlk_global_params_float32(
+    ubq_pdb, default_database, torch_device
+):
+    from tmol.pack import PreparedOptHTask
+
+    prev_dtype = torch.get_default_dtype()
+    torch.set_default_dtype(torch.float64)
+    try:
+        pose = pose_stack_from_file(
+            ubq_pdb, residue_end=10, optimize_hydrogens=False, device=torch_device
+        )
+        sfxn = _non_memoized_beta2016(torch_device, param_db=default_database)
+        assert sfxn._weights.dtype == torch.float32
+
+        lk_ball_term = next(
+            term
+            for term in sfxn.all_terms()
+            if type(term).__name__ == "LKBallEnergyTerm"
+        )
+        for field in attr.fields(type(lk_ball_term.ljlk_param_resolver.global_params)):
+            tensor = getattr(lk_ball_term.ljlk_param_resolver.global_params, field.name)
+            assert tensor.dtype == torch.float32, field.name
+
+        dslf_term = next(
+            term
+            for term in sfxn.all_terms()
+            if type(term).__name__ == "DisulfideEnergyTerm"
+        )
+        for field in attr.fields(type(dslf_term.global_params)):
+            tensor = getattr(dslf_term.global_params, field.name)
+            assert tensor.dtype == torch.float32, field.name
+
+        scorer = sfxn.render_whole_pose_scoring_module(pose)
+        coords = pose.coords.detach().clone().requires_grad_(True)
+        energy = scorer(coords)
+        (grad,) = torch.autograd.grad(energy.sum(), coords)
+        assert energy.dtype == torch.float32
+        assert grad.dtype == torch.float32
+        assert torch.isfinite(energy).all()
+        assert torch.isfinite(grad).all()
+
+        bp = sfxn.render_block_pair_scoring_module(pose)
+        bp_energy = bp(pose.coords)
+        assert bp_energy.dtype == torch.float32
+        assert torch.isfinite(bp_energy).all()
+
+        packed = tmol.pack_rotamers(pose, sfxn, PreparedOptHTask(pose), seed=1)
+        assert torch.isfinite(packed.coords).all()
+    finally:
+        torch.set_default_dtype(prev_dtype)
