@@ -459,21 +459,31 @@ def _reduce_weighted_fused(
 
 
 def _constraint_param_snapshots_for(term_modules):
-    return tuple(
-        (
-            p,
-            p.constraint_params,
-            (
-                None
-                if p.constraint_params.is_inference()
-                else p.constraint_params._version
-            ),
-        )
-        for term in term_modules
-        for p in term.parameters()
-        if isinstance(p, ConstraintSet)
-        and isinstance(p.constraint_params, torch.Tensor)
-    )
+    snapshots = []
+    seen: set[int] = set()
+    for term in term_modules:
+        for p in (
+            *getattr(term, "term_parameters", ()),
+            *getattr(term, "_static_tail_f32", ()),
+        ):
+            if (
+                isinstance(p, ConstraintSet)
+                and isinstance(p.constraint_params, torch.Tensor)
+                and id(p) not in seen
+            ):
+                seen.add(id(p))
+                snapshots.append(
+                    (
+                        p,
+                        p.constraint_params,
+                        (
+                            None
+                            if p.constraint_params.is_inference()
+                            else p.constraint_params._version
+                        ),
+                    )
+                )
+    return tuple(snapshots)
 
 
 class _RenderedTerms:

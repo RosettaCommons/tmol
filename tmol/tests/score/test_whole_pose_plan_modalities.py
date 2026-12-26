@@ -1279,3 +1279,86 @@ def test_cuda_graph_defers_capture_for_dual_constraint_params(
     with torch.no_grad():
         e_nograd = sc(x)
     torch.testing.assert_close(e_nograd, e_ref, rtol=1e-5, atol=1e-4)
+
+
+@pytest.mark.parametrize("cuda_graph", [True, "forward", "forward_backward"])
+@pytest.mark.parametrize("mixed", [False, True])
+def test_cuda_graph_bypasses_on_post_capture_constraint_params_replacement(
+    cuda_graph, mixed, default_database, torch_device
+):
+    """Post-capture constraint_params replacement bypasses stale CUDA graph replay."""
+    if torch_device.type != "cuda":
+        pytest.skip("CUDA graph test requires CUDA")
+    pose = pose_stack_from_file(DATA / "pdb/1ubq.pdb", device=torch_device)
+    atoms = torch.tensor(
+        [[[0, 0, 1], [0, 1, 1]]], dtype=torch.int32, device=torch_device
+    )
+    p = torch.tensor([[1.0, 0.5]], dtype=torch.float32, device=torch_device)
+    dp = torch.tensor([[1.0, 0.0]], dtype=torch.float32, device=torch_device)
+    p_alt = torch.tensor([[2.5, 1.25]], dtype=torch.float32, device=torch_device)
+    sfxn = tmol.ScoreFunction(param_db=default_database, device=torch_device)
+    if mixed:
+        sfxn.set_weight(ScoreType.cart_lengths, 0.1)
+    sfxn.set_weight(ScoreType.constraint, 1.0)
+    x = pose.coords.detach().clone()
+    dx = torch.zeros_like(x)
+    dx[0, 1, 0] = 1.0
+
+    cs = tmol.ConstraintSet.create_empty(
+        n_poses=1, device=torch_device
+    ).add_constraints(ConstraintEnergyTerm.harmonic, atoms, p)
+    sc = sfxn.render_whole_pose_scoring_module(
+        pose.replace(constraint_set=cs), cuda_graph=cuda_graph
+    )
+    assert sc._cuda_graphs
+    assert sc._constraint_param_snapshots
+    e_ref, g_ref = _eval_eager(sc, x)
+    # Warm CUDA graph replay with original constraint_params.
+    torch.testing.assert_close(sc(x), e_ref, rtol=1e-5, atol=1e-4)
+
+    cs_alt = tmol.ConstraintSet.create_empty(
+        n_poses=1, device=torch_device
+    ).add_constraints(ConstraintEnergyTerm.harmonic, atoms, p_alt)
+    e_alt_ref, _ = _eval_eager(
+        sfxn.render_whole_pose_scoring_module(pose.replace(constraint_set=cs_alt)), x
+    )
+    if not mixed:
+        torch.testing.assert_close(
+            e_alt_ref,
+            torch.tensor([1.08902], dtype=x.dtype, device=torch_device),
+            rtol=1e-4,
+            atol=1e-4,
+        )
+
+    def score_live(params, coords_in=x):
+        old = cs.constraint_params
+        object.__setattr__(cs, "constraint_params", params)
+        try:
+            return sc(coords_in)
+        finally:
+            object.__setattr__(cs, "constraint_params", old)
+
+    expected_dp = torch.tensor([-22.4356], dtype=x.dtype, device=torch_device)
+    expected_both = expected_dp + (g_ref * dx).sum(dim=(1, 2))
+
+    # 1. Plain replacement returns live energy (1.08902 for pure), not stale replay.
+    e_live = score_live(p_alt)
+    torch.testing.assert_close(e_live, e_alt_ref, rtol=1e-5, atol=1e-4)
+    assert not torch.allclose(e_live, e_ref)
+
+    # 2. Raw forward_ad on replaced constraint_params (and simultaneous coords).
+    with torch.autograd.forward_ad.dual_level():
+        p_dual = torch.autograd.forward_ad.make_dual(p, dp)
+        e_d, t_d = torch.autograd.forward_ad.unpack_dual(score_live(p_dual))
+        _, t_both = torch.autograd.forward_ad.unpack_dual(
+            score_live(p_dual, torch.autograd.forward_ad.make_dual(x, dx))
+        )
+    assert t_d is not None and t_both is not None
+    torch.testing.assert_close(e_d, e_ref, rtol=1e-5, atol=1e-4)
+    torch.testing.assert_close(t_d, expected_dp, rtol=1e-4, atol=1e-3)
+    torch.testing.assert_close(t_both, expected_both, rtol=1e-4, atol=1e-3)
+
+    # 3. torch.func.jvp on replaced constraint_params.
+    e_jvp, d_jvp = torch.func.jvp(score_live, (p,), (dp,))
+    torch.testing.assert_close(e_jvp, e_ref, rtol=1e-5, atol=1e-4)
+    torch.testing.assert_close(d_jvp, expected_dp, rtol=1e-4, atol=1e-3)
