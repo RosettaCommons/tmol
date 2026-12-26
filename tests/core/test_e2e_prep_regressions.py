@@ -245,3 +245,103 @@ def test_methyl_source_equivalence_bonded_val_chain():
 
     out = methyl_branches.annotate_methyl_source_equivalence(arr)
     assert bool(out.get_annotation(methyl_branches._SOURCE_EQUIVALENT).all())
+
+
+def test_scoring_cleanup_bit_exact_and_cache_regressions():
+    import math
+
+    from tmol_core.scoring import _cached_or_build, _cached_or_build_many, dunbrack
+    from tmol_core.weak_identity_cache import WeakIdentityLRU
+
+    # 1. Dunbrack semirot periodicity preserves exact (deg * pi) / 180 float32 ULP order.
+    sample_libs = tuple(
+        SimpleNamespace(non_rot_chi_start=s, non_rot_chi_step=st, non_rot_chi_period=p)
+        for s, st, p in (
+            (-180.0, 10.0, 360.0),
+            (-120.0, 15.0, 180.0),
+            (-60.0, 5.0, 120.0),
+            (-90.0, 20.0, 180.0),
+        )
+    )
+    fake_db = SimpleNamespace(semi_rotameric_libraries=sample_libs)
+    bb_start = np.zeros((len(sample_libs), 2), dtype=np.float32)
+    bb_step = np.full((len(sample_libs), 2), 10.0, dtype=np.float32)
+    start, step, period = dunbrack._DunbrackBuilder(
+        lambda x: x
+    )._create_semirot_periodicity(fake_db, bb_start, bb_step)
+    for got, attr_name in (
+        (start, "non_rot_chi_start"),
+        (step, "non_rot_chi_step"),
+        (period, "non_rot_chi_period"),
+    ):
+        expected = (
+            np.asarray([getattr(x, attr_name) for x in sample_libs], dtype=np.float32)
+            * np.pi
+            / 180
+        ).astype(np.float32)
+        np.testing.assert_array_equal(got[:, 2], expected)
+
+    # 2. GenBonded offset preserves exact left-to-right float64 summation order.
+    offset = genbonded.GenBondedPreparation._calculate_offset(-0.1, -0.1, -0.1, -0.3)
+    assert offset == 0.0 and math.copysign(1.0, offset) == -1.0
+
+    # 3a. CartBonded _insert_param_lookup ignores >4-atom rules instead of truncating them.
+    lookup: dict[tuple[int, int, int, int], tuple[str, ...]] = {}
+    parsed = {
+        "A": [
+            (("A", "B", "C", "D", "E"), ("A", "B", "C", "D", "E")),
+            (("A", "B"), ("A", "B")),
+        ]
+    }
+    cartbonded._insert_param_lookup(lookup, parsed, {"A": 0, "B": 1, "C": 2, "D": 3})
+    assert (0, 1, 2, 3) not in lookup
+    assert lookup[(0, 1, -1, -1)] == ("A", "B")
+
+    # 3b. CartBondedPreparation.prepare_block works with a subclass overriding
+    # _block_subgraphs_data(self, block_type) without use_default kwarg.
+    class _SubclassCart(cartbonded.CartBondedPreparation):
+        def __init__(self):
+            self.cart_database = SimpleNamespace(residue_params={"ALA": object()})
+
+        def _block_subgraphs_data(self, block_type):
+            return (
+                np.zeros((0, 4), dtype=np.int32),
+                np.zeros((5,), dtype=np.int32),
+                np.zeros((5,), dtype=np.int32),
+            )
+
+        def _parameter_name(self, block_type):
+            return "ALA"
+
+        def get_params_for_res(self, res):
+            return {}
+
+    ann = _SubclassCart().prepare_block(SimpleNamespace(name="ALA"))
+    assert ann.cartbonded_subgraphs.shape == (0, 4)
+
+    # 4. _cached_or_build* never retries builder() on builder TypeError or non-weakref owners.
+    cache = WeakIdentityLRU(capacity=4)
+
+    class _WeakOwner:
+        pass
+
+    calls = 0
+
+    def _bad_builder():
+        nonlocal calls
+        calls += 1
+        raise TypeError("builder boom")
+
+    with pytest.raises(TypeError, match="builder boom"):
+        _cached_or_build(cache, _WeakOwner(), "k", _bad_builder)
+    assert calls == 1
+
+    one_shot = iter(["only-once"])
+    assert _cached_or_build(cache, {}, "k", lambda: next(one_shot)) == "only-once"
+    one_shot_many = iter(["only-once-many"])
+    assert (
+        _cached_or_build_many(
+            cache, (_WeakOwner(),), ["unhashable"], lambda: next(one_shot_many)
+        )
+        == "only-once-many"
+    )

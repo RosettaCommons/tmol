@@ -223,6 +223,8 @@ def _insert_param_lookup(
     for i0, bucket in pairs:
         for names, orig_key in bucket:
             n = len(names)
+            if not 1 <= n <= 4:
+                continue
             if n == 1:
                 fwd_entries.append(((i0, -1, -1, -1), orig_key))
                 continue
@@ -674,7 +676,11 @@ class CartBondedPreparation(AtomNames, PalettePreparation):
             cart_subgraphs,
             cart_subgraph_type_counts,
             cart_subgraph_type_offsets,
-        ) = self._block_subgraphs_data(block_type, use_default=True if frozen else None)
+        ) = (
+            self._block_subgraphs_data(block_type, use_default=True)
+            if frozen
+            else self._block_subgraphs_data(block_type)
+        )
         # An exact patched name replaces this residue's complete CartRes.
         # Keep its atom namespace separate so the unpatched type, other
         # variants and other score terms can retain their existing parameters.

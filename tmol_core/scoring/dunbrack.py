@@ -559,7 +559,6 @@ class _DunbrackBuilder:
 
     def _create_semirot_periodicity(self, dun_database, backbone_start, backbone_step):
         libs = dun_database.semi_rotameric_libraries
-        deg2rad = numpy.pi / 180
 
         def _pack3(bb_prefix, attr_name):
             out = numpy.zeros((len(libs), 3), dtype=numpy.float32)
@@ -568,7 +567,8 @@ class _DunbrackBuilder:
                 numpy.asarray(
                     [getattr(x, attr_name) for x in libs], dtype=numpy.float32
                 )
-                * deg2rad
+                * numpy.pi
+                / 180
             )
             return out
 

@@ -232,7 +232,10 @@ class GenBondedPreparation(AtomNames, PalettePreparation):
             return 0.0
         c1, c2, c3, c4 = _OFFSET_COS
         e = k1 * c1 + k2 * c2 + k3 * c3 + k4 * c4
-        shift = -2.0 * sum(k for k in (k1, k2, k3, k4) if k < 0)
+        shift = 0.0
+        for k in (k1, k2, k3, k4):
+            if k < 0:
+                shift += -2.0 * k
         return -float(e.min() + shift)
 
     def _torsion_row(self, entry):

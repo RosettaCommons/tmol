@@ -34,14 +34,23 @@ def _copy_record(record, fields):
 
 
 def _cached_or_build(cache, owner, key, builder):
-    try:
-        return cache.get_or_create(owner, key, builder)
-    except TypeError:
-        return builder()
+    return _cached_or_build_many(cache, (owner,), key, builder)
 
 
 def _cached_or_build_many(cache, owners, key, builder):
+    state = 0
+    result = None
+
+    def _run():
+        nonlocal state, result
+        state = 1
+        result = builder()
+        state = 2
+        return result
+
     try:
-        return cache.get_or_create_many(owners, key, builder)
+        return cache.get_or_create_many(owners, key, _run)
     except TypeError:
-        return builder()
+        if state == 1:
+            raise
+        return result if state == 2 else builder()
