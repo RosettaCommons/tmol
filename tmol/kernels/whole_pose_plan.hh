@@ -179,7 +179,14 @@ void run_cpu_plan(
   // indices in reduction order regardless of which worker finishes first.
   constexpr int max_pair_shards = 8, max_hbond_shards = 4;
   constexpr PlanTermBit bonded[] = {
-      PLAN_CARTBONDED, PLAN_DUNBRACK, PLAN_BACKBONE, PLAN_GENBONDED};
+      PLAN_CARTBONDED,
+      PLAN_DUNBRACK,
+      PLAN_BACKBONE,
+      PLAN_GENBONDED,
+      PLAN_DISULFIDE,
+      PLAN_METAL,
+      PLAN_NA_TORSION,
+      PLAN_CONSTRAINT};
   struct alignas(64) Task {
     PlanTermBit term;
     CpuNeighborShard shard;
@@ -408,6 +415,43 @@ void execute_whole_pose_plan_typed(
           e,
           grad_2d,
           weights(19, 1));
+    if (terms & PLAN_DISULFIDE)
+      Disulfide::launch_plan<KernelOps, D, Real>(
+          mgr,
+          h,
+          bind_disulfide_plan_tables<D, Real>(
+              in.tail(h.layout.disulfide), h.atom_downstream),
+          deriv,
+          e,
+          grad_2d,
+          weights(21, 1));
+    if (terms & PLAN_METAL)
+      MetalCoordination::launch_plan<KernelOps, D, Real>(
+          mgr,
+          h,
+          bind_metal_tables<D, Real>(in.tail(h.layout.metal), h.ports),
+          deriv,
+          e,
+          grad_2d,
+          weights(22, 1));
+    if (terms & PLAN_NA_TORSION)
+      NaTorsionKernel::launch_plan<KernelOps, D, Real>(
+          mgr,
+          h,
+          TensorSpan{a.ptr + h.layout.na_torsion, 23},
+          deriv,
+          energy,
+          grad_2d,
+          weights(23, 2));
+    if (terms & PLAN_CONSTRAINT)
+      ConstraintPlanKernel::launch_plan<KernelOps, D, Real>(
+          mgr,
+          h,
+          in.tail(h.layout.constraint),
+          deriv,
+          energy,
+          grad_2d,
+          weights(25, 1));
   };
 
   bool use_lj = (term_mask & PLAN_LJLK_ELEC) != 0;
@@ -446,7 +490,8 @@ void execute_whole_pose_plan_typed(
         h, a, neighbors, hbond_bounds, lk, acc_e, grad_2d, deriv};
     bool use_bd =
         (term_mask
-         & (PLAN_CARTBONDED | PLAN_DUNBRACK | PLAN_BACKBONE | PLAN_GENBONDED))
+         & (PLAN_CARTBONDED | PLAN_DUNBRACK | PLAN_BACKBONE | PLAN_GENBONDED
+            | PLAN_DISULFIDE | PLAN_METAL | PLAN_NA_TORSION | PLAN_CONSTRAINT))
         != 0;
     int active_groups = int(has_lk) + int(use_lj) + int(use_hb) + int(use_bd);
     using detail::check_cuda;

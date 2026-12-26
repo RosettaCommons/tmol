@@ -8,6 +8,12 @@ import warnings
 import torch
 
 _CAPTURE_LOCK = threading.RLock()
+_CAPTURE_STATE = threading.local()
+
+
+def in_capture_guard() -> bool:
+    """Return whether the current thread is inside ``capture_guard()``."""
+    return getattr(_CAPTURE_STATE, "depth", 0) > 0
 
 
 @contextmanager
@@ -18,9 +24,11 @@ def capture_guard():
     with _CAPTURE_LOCK:
         enabled = gc.isenabled()
         gc.disable()
+        _CAPTURE_STATE.depth = getattr(_CAPTURE_STATE, "depth", 0) + 1
         try:
             yield
         finally:
+            _CAPTURE_STATE.depth -= 1
             if enabled:
                 gc.enable()
 

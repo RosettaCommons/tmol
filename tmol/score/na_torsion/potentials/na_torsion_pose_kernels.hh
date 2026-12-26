@@ -340,7 +340,12 @@ TMOL_HOST_DEVICE_FUNC DihedralDeriv<Real> dihedral_deriv(
   return result;
 }
 
-template <typename Real, tmol::Device D, typename Int, bool Combined = false>
+template <
+    typename Real,
+    tmol::Device D,
+    typename Int,
+    bool Combined = false,
+    typename GradReal = Real>
 TMOL_HOST_DEVICE_FUNC void add_torsion_gradient(
     Real const* coords,
     Int const* torsion_indices,
@@ -350,7 +355,7 @@ TMOL_HOST_DEVICE_FUNC void add_torsion_gradient(
     Real harmonic_deriv,
     Real well_deriv,
     int n_atoms,
-    Real* derivatives) {
+    GradReal* derivatives) {
   if (!torsion_ok[flat_block * N_TORSION + torsion]) return;
   if constexpr (Combined) harmonic_deriv += well_deriv;
   int offset = (flat_block * N_TORSION + torsion) * 4;
@@ -367,24 +372,29 @@ TMOL_HOST_DEVICE_FUNC void add_torsion_gradient(
   for (int i = 0; i < 4; ++i) {
     int64_t coord = atom[i] * 3;
     Vec3<Real> d = d_angle.atom[i] * degrees_per_radian;
-    tmol::score::common::accumulate<D, Real>::add(
-        *(derivatives + coord), harmonic_deriv * d.x);
-    tmol::score::common::accumulate<D, Real>::add(
-        *(derivatives + coord + 1), harmonic_deriv * d.y);
-    tmol::score::common::accumulate<D, Real>::add(
-        *(derivatives + coord + 2), harmonic_deriv * d.z);
+    tmol::score::common::accumulate<D, GradReal>::add(
+        *(derivatives + coord), GradReal(harmonic_deriv * d.x));
+    tmol::score::common::accumulate<D, GradReal>::add(
+        *(derivatives + coord + 1), GradReal(harmonic_deriv * d.y));
+    tmol::score::common::accumulate<D, GradReal>::add(
+        *(derivatives + coord + 2), GradReal(harmonic_deriv * d.z));
     if constexpr (!Combined) {
-      tmol::score::common::accumulate<D, Real>::add(
-          *(derivatives + n_atoms * 3 + coord), well_deriv * d.x);
-      tmol::score::common::accumulate<D, Real>::add(
-          *(derivatives + n_atoms * 3 + coord + 1), well_deriv * d.y);
-      tmol::score::common::accumulate<D, Real>::add(
-          *(derivatives + n_atoms * 3 + coord + 2), well_deriv * d.z);
+      tmol::score::common::accumulate<D, GradReal>::add(
+          *(derivatives + n_atoms * 3 + coord), GradReal(well_deriv * d.x));
+      tmol::score::common::accumulate<D, GradReal>::add(
+          *(derivatives + n_atoms * 3 + coord + 1), GradReal(well_deriv * d.y));
+      tmol::score::common::accumulate<D, GradReal>::add(
+          *(derivatives + n_atoms * 3 + coord + 2), GradReal(well_deriv * d.z));
     }
   }
 }
 
-template <typename Real, tmol::Device D, typename Int, bool Combined = false>
+template <
+    typename Real,
+    tmol::Device D,
+    typename Int,
+    bool Combined = false,
+    typename GradReal = Real>
 TMOL_HOST_DEVICE_FUNC void add_pucker_gradient(
     Real const* coords,
     Int const* ring_indices,
@@ -394,7 +404,7 @@ TMOL_HOST_DEVICE_FUNC void add_pucker_gradient(
     Real const* pucker,
     Real const d_energy_dpucker[2][N_PUCKER],
     int n_atoms,
-    Real* derivatives) {
+    GradReal* derivatives) {
   Vec3<Real> ring[5];
   bool any_ring_atom = false;
 #pragma unroll
@@ -489,13 +499,14 @@ TMOL_HOST_DEVICE_FUNC void add_pucker_gradient(
     int64_t coord = ring_indices[offset] * 3;
 #pragma unroll
     for (int score = 0; score < 2; ++score) {
-      Real* out = derivatives + (Combined ? 0 : score * n_atoms * 3) + coord;
-      tmol::score::common::accumulate<D, Real>::add(
-          *(out), ring_gradient[score][atom].x);
-      tmol::score::common::accumulate<D, Real>::add(
-          *(out + 1), ring_gradient[score][atom].y);
-      tmol::score::common::accumulate<D, Real>::add(
-          *(out + 2), ring_gradient[score][atom].z);
+      GradReal* out =
+          derivatives + (Combined ? 0 : score * n_atoms * 3) + coord;
+      tmol::score::common::accumulate<D, GradReal>::add(
+          *(out), GradReal(ring_gradient[score][atom].x));
+      tmol::score::common::accumulate<D, GradReal>::add(
+          *(out + 1), GradReal(ring_gradient[score][atom].y));
+      tmol::score::common::accumulate<D, GradReal>::add(
+          *(out + 2), GradReal(ring_gradient[score][atom].z));
     }
   }
 }
@@ -508,7 +519,10 @@ template <
     tmol::Device D,
     bool ComputeDerivatives,
     typename Int = int64_t,
-    bool Weighted = false>
+    bool Weighted = false,
+    typename EnergyReal = Real,
+    typename GradReal = Real,
+    bool PlanMode = false>
 TMOL_HOST_DEVICE_FUNC void na_torsion_block(
     int flat_block,
     Real const* coords,
@@ -540,15 +554,23 @@ TMOL_HOST_DEVICE_FUNC void na_torsion_block(
     int max_n_blocks,
     int n_atoms,
     int n_bases,
-    Real* derivatives,
-    Real* output,
+    GradReal* derivatives,
+    EnergyReal* output,
     Real const* entry_weights = nullptr,
     int64_t weight_stride_score = 0,
-    int64_t weight_stride_entry = 0) {
+    int64_t weight_stride_entry = 0,
+    Real const* plan_scalars = nullptr) {
   // Weighted mode applies each entry's cotangent BEFORE scattering to shared
   // background atoms and writes one [n_atoms,3] buffer. Unweighted mode keeps
   // the mature two-channel derivative layout. Output may be null for VJPs.
   static_assert(!Weighted || ComputeDerivatives);
+  if constexpr (PlanMode) {
+    if (entry_weights[0] == Real(0) && entry_weights[1] == Real(0)) return;
+    if (plan_scalars != nullptr) {
+      pucker_temperature = plan_scalars[0];
+      bin_blend_sdev = plan_scalars[1];
+    }
+  }
   int n_blocks = n_poses * max_n_blocks;
   if (flat_block >= n_blocks || !is_na[flat_block]) return;
 
@@ -784,12 +806,27 @@ TMOL_HOST_DEVICE_FUNC void na_torsion_block(
   }
 
   if (output) {
-    tmol::score::common::accumulate<D, Real>::add(*(output + pose), energy[0]);
-    tmol::score::common::accumulate<D, Real>::add(
-        *(output + n_poses + pose), energy[1]);
+    if constexpr (PlanMode) {
+      tmol::score::common::accumulate<D, EnergyReal>::add(
+          *(output + pose),
+          EnergyReal(entry_weights[0]) * EnergyReal(energy[0])
+              + EnergyReal(entry_weights[1]) * EnergyReal(energy[1]));
+    } else {
+      tmol::score::common::accumulate<D, EnergyReal>::add(
+          *(output + pose), EnergyReal(energy[0]));
+      tmol::score::common::accumulate<D, EnergyReal>::add(
+          *(output + n_poses + pose), EnergyReal(energy[1]));
+    }
   }
   if constexpr (!ComputeDerivatives) return;
-  if constexpr (Weighted) {
+  if constexpr (PlanMode) {
+    for (int score = 0; score < 2; ++score) {
+      Real const weight = entry_weights[score];
+      for (int tor = 0; tor < N_TORSION; ++tor) d_angle[score][tor] *= weight;
+      for (int p = 0; p < N_PUCKER; ++p) d_pucker[score][p] *= weight;
+      for (int t = 0; t < 2; ++t) d_prev[score][t] *= weight;
+    }
+  } else if constexpr (Weighted) {
     for (int score = 0; score < 2; ++score) {
       Real const weight = entry_weights
           [score * weight_stride_score + flat_block * weight_stride_entry];
@@ -799,9 +836,10 @@ TMOL_HOST_DEVICE_FUNC void na_torsion_block(
     }
   }
 
+  constexpr bool Combined = Weighted || PlanMode;
 #pragma unroll
   for (int tor = 0; tor < N_TORSION; ++tor) {
-    add_torsion_gradient<Real, D, Int, Weighted>(
+    add_torsion_gradient<Real, D, Int, Combined, GradReal>(
         coords,
         torsion_indices,
         torsion_ok,
@@ -813,7 +851,7 @@ TMOL_HOST_DEVICE_FUNC void na_torsion_block(
         derivatives);
   }
   if (prev_ok) {
-    add_torsion_gradient<Real, D, Int, Weighted>(
+    add_torsion_gradient<Real, D, Int, Combined, GradReal>(
         coords,
         torsion_indices,
         torsion_ok,
@@ -823,7 +861,7 @@ TMOL_HOST_DEVICE_FUNC void na_torsion_block(
         d_prev[1][0],
         n_atoms,
         derivatives);
-    add_torsion_gradient<Real, D, Int, Weighted>(
+    add_torsion_gradient<Real, D, Int, Combined, GradReal>(
         coords,
         torsion_indices,
         torsion_ok,
@@ -834,7 +872,7 @@ TMOL_HOST_DEVICE_FUNC void na_torsion_block(
         n_atoms,
         derivatives);
   }
-  add_pucker_gradient<Real, D, Int, Weighted>(
+  add_pucker_gradient<Real, D, Int, Combined, GradReal>(
       coords,
       ring_indices,
       ring_ok,

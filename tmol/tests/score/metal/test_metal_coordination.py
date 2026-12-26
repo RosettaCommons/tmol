@@ -99,3 +99,56 @@ def test_bridge_is_zero_beyond_its_floor(default_database, torch_device):
     assert (
         float(metal_oracle.bridge_energies(torch, a, b, torch.tensor(row).to(a))) == 0.0
     )
+
+
+def test_bridge_movable_blocks_keeps_external_bridge(default_database, torch_device):
+    """Moving one metal of a 2-hop donor-bridged pair keeps bridge energy and grad."""
+    import tmol
+
+    pose_stack, cu, zn = bridged_sod(torch_device)
+    coords = pose_stack.coords.detach().clone()
+    cu_at, zn_at = (
+        global_index(pose_stack, 0, b, metal_atom(pose_stack, b)) for b in (cu, zn)
+    )
+    toward = coords[0, cu_at] - coords[0, zn_at]
+    coords[0, zn_at] += toward * (1 - 1.5 / float(toward.norm()))
+    pose_stack = pose_stack.replace(coords=coords)
+
+    sfxn = tmol.ScoreFunction(default_database, device=torch_device)
+    sfxn.set_weight(tmol.ScoreType.metal_coordination, 1.0)
+    full = sfxn.render_whole_pose_scoring_module(pose_stack)
+    c_full = pose_stack.coords.detach().clone().requires_grad_(True)
+    e_full = full(c_full)
+    (g_full,) = torch.autograd.grad(e_full.sum(), c_full)
+    bp_full = sfxn.render_block_pair_scoring_module(pose_stack)(pose_stack.coords)
+    lo, hi = min(cu, zn), max(cu, zn)
+    assert float(bp_full[0, lo, hi]) > 1.0
+
+    types = pose_stack.packed_block_types.active_block_types
+    for metal_block in (cu, zn):
+        mb = torch.zeros(
+            (1, pose_stack.max_n_blocks), dtype=torch.bool, device=torch_device
+        )
+        mb[0, metal_block] = True
+        masked = sfxn.render_whole_pose_scoring_module(pose_stack, movable_blocks=mb)
+        c_m = pose_stack.coords.detach().clone().requires_grad_(True)
+        e_m = masked(c_m)
+        (g_m,) = torch.autograd.grad(e_m.sum(), c_m)
+        off = int(pose_stack.block_coord_offset[0, metal_block])
+        n_atoms = types[int(pose_stack.block_type_ind[0, metal_block])].n_atoms
+        torch.testing.assert_close(e_m, e_full, rtol=1e-5, atol=1e-4)
+        torch.testing.assert_close(
+            g_m[0, off : off + n_atoms],
+            g_full[0, off : off + n_atoms],
+            rtol=1e-5,
+            atol=1e-4,
+        )
+        bp_m = sfxn.render_block_pair_scoring_module(pose_stack, movable_blocks=mb)(
+            pose_stack.coords
+        )
+        torch.testing.assert_close(
+            bp_m[:, metal_block, :], bp_full[:, metal_block, :], rtol=1e-5, atol=1e-4
+        )
+        torch.testing.assert_close(
+            bp_m[:, :, metal_block], bp_full[:, :, metal_block], rtol=1e-5, atol=1e-4
+        )

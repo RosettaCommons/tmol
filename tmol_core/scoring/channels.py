@@ -113,7 +113,6 @@ _TERMS = {
             "disulfide.DisulfidePreparation",
             identities=2,
             always_gradient=True,
-            movable=False,
         ),
         kernel="Disulfide",
     ),

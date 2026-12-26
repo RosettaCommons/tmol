@@ -267,8 +267,9 @@ void metal_rotamer_score_native(
     int const rot_ind1 = terms_for_dispatch[0][dispatch_ind];
     int const rot_ind2 = terms_for_dispatch[1][dispatch_ind];
     int const block_ind1 = block_ind_for_rot[rot_ind1];
-    if (common::region_is_frozen(
-            movable, pose_stack_inter_block_connections, pose_ind, block_ind1))
+    int const block_ind2 = block_ind_for_rot[rot_ind2];
+    if (movable.size(0) > 0 && movable[pose_ind][block_ind1] == 0
+        && movable[pose_ind][block_ind2] == 0)
       return;
     int const conn1 = terms_for_dispatch[2][dispatch_ind];
     int const block_type1 = block_type_ind_for_rot[rot_ind1];

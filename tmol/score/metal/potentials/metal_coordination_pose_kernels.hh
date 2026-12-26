@@ -194,7 +194,9 @@ template <
     template <tmol::Device> class DeviceDispatch,
     tmol::Device D,
     typename Real,
-    typename Int>
+    typename Int,
+    typename EnergyReal = Real,
+    typename GradReal = Real>
 void metal_coordination_pose(
     ContextManager& mgr,
     TView<Vec<Real, 3>, 1, D> rot_coords,
@@ -216,8 +218,9 @@ void metal_coordination_pose(
     TView<Int, 2, D> movable_blocks,
     bool output_block_pair_energies,
     bool compute_derivs,
-    TView<Real, 4, D> V,
-    TView<Vec<Real, 3>, 2, D> dV_dx) {
+    TView<EnergyReal, 4, D> V,
+    TView<Vec<GradReal, 3>, 2, D> dV_dx,
+    TView<Real, 1, D> weights = {}) {
   int const n_poses = first_rot_for_block.size(0);
   int const max_n_blocks = first_rot_for_block.size(1);
   int const max_n_conns = conn_virt.size(1);
@@ -235,6 +238,11 @@ void metal_coordination_pose(
   LAUNCH_BOX_32;
 
   auto evaluate = ([=] TMOL_DEVICE_FUNC(int ind) {
+    bool const has_weight = weights.size(0) > 0;
+    Real const plan_w = has_weight ? weights[0] : Real(1);
+    if (has_weight && plan_w == Real(0)) {
+      return;
+    }
     int const pose_ind = ind / max_n_blocks;
     int const block_ind1 = ind % max_n_blocks;
     int const rot_ind1 = first_rot_for_block[pose_ind][block_ind1];
@@ -245,30 +253,36 @@ void metal_coordination_pose(
     if (block_type1 < 0) {
       return;
     }
-    if (common::region_is_frozen(
-            movable_blocks,
-            pose_stack_inter_block_connections,
-            pose_ind,
-            block_ind1))
-      return;
+    bool const has_movable = movable_blocks.size(0) > 0;
+    bool const block1_movable =
+        !has_movable || movable_blocks[pose_ind][block_ind1] != 0;
+    auto output_for = [&](int first, int second) {
+      if (has_weight) {
+        return common::ConnectionOutput<EnergyReal>{
+            EnergyReal(plan_w), &V[0][pose_ind][0][0]};
+      }
+      return common::connection_output<Backward>(
+          V, output_block_pair_energies, pose_ind, first, second);
+    };
     Int const offset1 = rot_coord_offset[rot_ind1];
-    auto const fan = common::connection_output<Backward>(
-        V, output_block_pair_energies, pose_ind, block_ind1, block_ind1);
-    if (fan.weight != 0) {
-      for (int i = 0; i < max_n_fan; i++) {
-        Vec<Int, 2> const pair = fan_atoms[block_type1][i];
-        if (pair[0] < 0) {
-          break;
+    if (block1_movable) {
+      auto const fan = output_for(block_ind1, block_ind1);
+      if (fan.weight != 0) {
+        for (int i = 0; i < max_n_fan; i++) {
+          Vec<Int, 2> const pair = fan_atoms[block_type1][i];
+          if (pair[0] < 0) {
+            break;
+          }
+          accumulate_metal_fan_pair<Real, D, EnergyReal, GradReal>(
+              rot_coords,
+              offset1 + pair[0],
+              offset1 + pair[1],
+              fan_params[block_type1][i],
+              dV_dx,
+              Backward || compute_derivs,
+              Real(fan.weight),
+              fan.energy);
         }
-        accumulate_metal_fan_pair<Real, D>(
-            rot_coords,
-            offset1 + pair[0],
-            offset1 + pair[1],
-            fan_params[block_type1][i],
-            dV_dx,
-            Backward || compute_derivs,
-            fan.weight,
-            fan.energy);
       }
     }
 
@@ -282,6 +296,9 @@ void metal_coordination_pose(
       if (block_ind2 < 0) {
         continue;
       }
+      if (!block1_movable && movable_blocks[pose_ind][block_ind2] == 0) {
+        continue;
+      }
       int const conn2 =
           pose_stack_inter_block_connections[pose_ind][block_ind1][conn1][1];
       int const rot_ind2 = first_rot_for_block[pose_ind][block_ind2];
@@ -293,10 +310,9 @@ void metal_coordination_pose(
       if (key < 0) {
         continue;
       }
-      auto const site = common::connection_output<Backward>(
-          V, output_block_pair_energies, pose_ind, block_ind1, block_ind2);
+      auto const site = output_for(block_ind1, block_ind2);
       if (site.weight == 0) continue;
-      accumulate_metal_site<Real, D>(
+      accumulate_metal_site<Real, D, EnergyReal, GradReal>(
           rot_coords,
           offset1 + conn_metal[block_type1][conn1],
           virt >= 0 ? offset1 + virt : -1,
@@ -304,7 +320,7 @@ void metal_coordination_pose(
           site_params[block_type1][conn1][key],
           dV_dx,
           Backward || compute_derivs,
-          site.weight,
+          Real(site.weight),
           site.energy);
     }
 
@@ -331,10 +347,12 @@ void metal_coordination_pose(
             Real d1,
             Real d2,
             int key) {
-          auto const bridge = common::connection_output<Backward>(
-              V, output_block_pair_energies, pose_ind, block_ind1, other);
+          if (!block1_movable && movable_blocks[pose_ind][other] == 0) {
+            return;
+          }
+          auto const bridge = output_for(block_ind1, other);
           if (bridge.weight == 0) return;
-          accumulate_metal_bridge<Real, D>(
+          accumulate_metal_bridge<Real, D, Int, EnergyReal, GradReal>(
               rot_coords,
               offset1 + metal1,
               rot_coord_offset[first_rot_for_block[pose_ind][other]] + metal2,
@@ -343,7 +361,7 @@ void metal_coordination_pose(
               bridge_params[key],
               dV_dx,
               Backward || compute_derivs,
-              bridge.weight,
+              Real(bridge.weight),
               bridge.energy);
         });
   });

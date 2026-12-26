@@ -31,7 +31,7 @@ std::vector<tmol::native::Tensor> torch_whole_pose_plan_forward(
     bool compute_grad,
     bool precise) {
   TORCH_CHECK(inputs.size() >= 11, "WholePosePlan requires >= 11 inputs");
-  std::array<TensorRef, 160> refs{};
+  std::array<TensorRef, 224> refs{};
   TORCH_CHECK(inputs.size() <= refs.size(), "WholePosePlan operand overflow");
   auto const device = inputs[0].device();
   for (size_t i = 0; i < inputs.size(); ++i) {

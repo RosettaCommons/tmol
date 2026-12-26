@@ -18,7 +18,14 @@ PLAN_CARTBONDED = 1 << 3
 PLAN_DUNBRACK = 1 << 4
 PLAN_BACKBONE = 1 << 5
 PLAN_GENBONDED = 1 << 6
+PLAN_DISULFIDE = 1 << 7
+PLAN_METAL = 1 << 8
+PLAN_NA_TORSION = 1 << 9
+PLAN_CONSTRAINT = 1 << 10
 PLAN_SPATIAL = PLAN_LJLK_ELEC | PLAN_LK_BALL | PLAN_HBOND
+PLAN_SHARED_TABLE = (
+    PLAN_CARTBONDED | PLAN_GENBONDED | PLAN_DUNBRACK | PLAN_BACKBONE | PLAN_DISULFIDE
+)
 
 PLAN_HAS_MOVABLE = 1 << 0
 PLAN_HAS_REF = 1 << 1
@@ -171,6 +178,10 @@ PLAN_TERM_PAYLOAD_LEN = (
     (PLAN_DUNBRACK, 30),
     (PLAN_BACKBONE, 10),
     (PLAN_GENBONDED, 13),
+    (PLAN_DISULFIDE, 2),
+    (PLAN_METAL, 10),
+    (PLAN_NA_TORSION, 23),
+    (PLAN_CONSTRAINT, 4),
 )
 PLAN_DUNBRACK_DIH_OFFSET = 19
 
@@ -185,23 +196,31 @@ PLAN_BITS = {
     "backbone_torsion": PLAN_BACKBONE,
     "genbonded": PLAN_GENBONDED,
     "ref": 0,
+    "disulfide": PLAN_DISULFIDE,
+    "metal": PLAN_METAL,
+    "na_torsion": PLAN_NA_TORSION,
+    "constraint": PLAN_CONSTRAINT,
 }
 SPATIAL_TERMS = frozenset(PAIR_LAYOUTS)
 FUSED_PAIR_NAMES = tuple(map(term_name, FUSED_PAIR_TERMS))
 PLAN_BONDED_BITS = {
-    key: bit for key, bit in PLAN_BITS.items() if bit and not bit & PLAN_SPATIAL
+    "cartbonded": PLAN_CARTBONDED,
+    "dunbrack": PLAN_DUNBRACK,
+    "backbone_torsion": PLAN_BACKBONE,
+    "genbonded": PLAN_GENBONDED,
 }
 PLAN_WEIGHT_NAMES = tuple(name for key in PLAN_BITS for name in TERM_CHANNELS[key])
 PLAN_WEIGHT_COUNT = len(PLAN_WEIGHT_NAMES)
 PLAN_WEIGHT_SLOT = {name: i for i, name in enumerate(PLAN_WEIGHT_NAMES)}
 
 
-def split_plan_terms(entries):
+def split_plan_terms(entries, *, supported_keys=None):
     """Partition (name, term, width) rows for rendered and archived scorers.
 
     An inactive term is None but still occupies weight rows. Unregistered
     names and duplicate terms keep their original, standalone calls.
     """
+    allowed = PLAN_BITS if supported_keys is None else supported_keys
     by_key, extra = {}, []
     row = 0
     for name, term, width in entries:
@@ -209,7 +228,7 @@ def split_plan_terms(entries):
         if term is None:
             continue
         key = TERM_KEY_BY_NAME.get(name)
-        if key not in PLAN_BITS or key in by_key or width != len(TERM_CHANNELS[key]):
+        if key not in allowed or key in by_key or width != len(TERM_CHANNELS[key]):
             extra.append((term, start, row))
         else:
             by_key[key] = (term, start)
@@ -258,17 +277,18 @@ def assemble_plan_operands(
     if ref is not None:
         flags |= PLAN_HAS_REF
         head.append(ref)
-    for flag, primary, fallback in (
-        (PLAN_HAS_ATOM_PATHS, PLAN_CARTBONDED, PLAN_GENBONDED),
-        (PLAN_HAS_DOWNSTREAM, PLAN_DUNBRACK, PLAN_BACKBONE),
+    for flag, bits in (
+        (PLAN_HAS_ATOM_PATHS, (PLAN_CARTBONDED, PLAN_GENBONDED)),
+        (PLAN_HAS_DOWNSTREAM, (PLAN_DUNBRACK, PLAN_BACKBONE, PLAN_DISULFIDE)),
     ):
-        if term_mask & (primary | fallback):
+        source = next((bit for bit in bits if term_mask & bit), 0)
+        if source:
             flags |= flag
-            tail.append(payloads[primary if term_mask & primary else fallback][0])
+            tail.append(payloads[source][0])
     for bit, count in PLAN_TERM_PAYLOAD_LEN:
         if term_mask & bit:
             arrays = payloads[bit]
-            if not bit & PLAN_SPATIAL:
+            if bit & PLAN_SHARED_TABLE:
                 arrays = arrays[1:]
             if len(arrays) != count:
                 raise ValueError(
@@ -279,7 +299,7 @@ def assemble_plan_operands(
 
 
 def plan_weight_slots(key_to_row: dict[str, int]) -> tuple[list[int], list[float]]:
-    """Map active term starting rows into the 21 canonical WholePosePlan weight slots."""
+    """Map active term starting rows into the canonical WholePosePlan weight slots."""
     src, msk = [0] * PLAN_WEIGHT_COUNT, [0.0] * PLAN_WEIGHT_COUNT
     for key, r0 in key_to_row.items():
         for off, st_name in enumerate(TERM_CHANNELS[key]):

@@ -10,7 +10,11 @@ namespace tmol::score::na_torsion::potentials {
 // caller. Weighted=true requires [2,n_blocks] cotangents and a single
 // [n_atoms,3] output. CPU launch is serial because entries can share background
 // atoms.
-template <typename Real, typename Int = int64_t>
+template <
+    typename Real,
+    typename Int = int64_t,
+    typename EnergyReal = Real,
+    typename GradReal = Real>
 struct NATorsionContext {
   Real const* coords;
   Int const* base;
@@ -41,11 +45,12 @@ struct NATorsionContext {
   int max_n_blocks;
   int n_atoms;
   int n_bases;
-  Real* derivatives;
-  Real* output;
+  GradReal* derivatives;
+  EnergyReal* output;
   Real const* entry_weights;
   int64_t weight_stride_score;
   int64_t weight_stride_entry;
+  Real const* plan_scalars = nullptr;
 };
 template <
     bool Derivatives,
@@ -53,12 +58,24 @@ template <
     template <tmol::Device> class Ops,
     tmol::Device D,
     typename Real,
-    typename Int>
+    typename Int,
+    typename EnergyReal = Real,
+    typename GradReal = Real,
+    bool PlanMode = false>
 void launch_na_torsion_native(
-    ContextManager& mgr, NATorsionContext<Real, Int> ctx) {
+    ContextManager& mgr,
+    NATorsionContext<Real, Int, EnergyReal, GradReal> ctx) {
   LAUNCH_BOX_128;
   auto eval = [ctx] TMOL_DEVICE_FUNC(int block) {
-    na_torsion_block<Real, D, Derivatives, Int, Weighted>(
+    na_torsion_block<
+        Real,
+        D,
+        Derivatives,
+        Int,
+        Weighted,
+        EnergyReal,
+        GradReal,
+        PlanMode>(
         block,
         ctx.coords,
         ctx.base,
@@ -93,7 +110,8 @@ void launch_na_torsion_native(
         ctx.output,
         ctx.entry_weights,
         ctx.weight_stride_score,
-        ctx.weight_stride_entry);
+        ctx.weight_stride_entry,
+        ctx.plan_scalars);
   };
   Ops<D>::template forall<launch_t>(mgr, ctx.n_poses * ctx.max_n_blocks, eval);
 }
