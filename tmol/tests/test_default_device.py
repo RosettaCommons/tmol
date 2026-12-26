@@ -27,6 +27,7 @@ from tmol.utility import resolve_device
 
 META = torch.device("meta")
 
+
 def test_default_device_constructors_and_reporting(
     default_database, cpu_pose, meta_sfxn
 ):

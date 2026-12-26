@@ -61,40 +61,47 @@ def beta2016_score_function(
     return _memoized_beta2016(device).clone()
 
 
-_ENERGY_PLAN_EXPORTS = (
+__all__ = [
+    *sorted(TERM_CLASSES.values()),
     "BoundEnergyTensors",
     "EnergyTensorPlan",
+    "EnergyTensorStore",
+    "ScoreFunction",
+    "ScoreTermFactory",
     "ScoringTensorParameters",
     "TensorModule",
-    "render_leaf_atom_module",
-    "render_opt_h_module",
-    "render_scoring_module",
-)
-_CONSTRAINT_EXPORTS = (
+    "beta2016_score_function",
     "constrain_all_ca",
     "constrain_closest_interchain_ca_pair",
     "create_mainchain_coordinate_constraints",
-)
+    "render_leaf_atom_module",
+    "render_opt_h_module",
+    "render_scoring_module",
+]
+
 
 # API names defined in modules this package does not otherwise import; they
 # load on first access so importing the package stays cheap and acyclic.
 _LAZY_ATTRS = {
     **dict.fromkeys(TERM_CLASSES.values(), "tmol.score._standard_terms"),
-    **dict.fromkeys(_ENERGY_PLAN_EXPORTS, "tmol.score._energy_tensor_plan"),
-    **dict.fromkeys(_CONSTRAINT_EXPORTS, "tmol.score.constraint._utility"),
+    **dict.fromkeys(
+        (
+            "BoundEnergyTensors",
+            "EnergyTensorPlan",
+            "ScoringTensorParameters",
+            "TensorModule",
+            "render_leaf_atom_module",
+            "render_opt_h_module",
+            "render_scoring_module",
+        ),
+        "tmol.score._energy_tensor_plan",
+    ),
     "EnergyTensorStore": "tmol.score._energy_tensor_store",
     "NaTorsionEnergyTerm": "tmol.score.na_torsion._na_torsion_energy_term",
     "ScoreTermFactory": "tmol.score.terms",
+    "constrain_all_ca": "tmol.score.constraint._utility",
+    "constrain_closest_interchain_ca_pair": "tmol.score.constraint._utility",
+    "create_mainchain_coordinate_constraints": "tmol.score.constraint._utility",
 }
-
-__all__ = [
-    *sorted(TERM_CLASSES.values()),
-    *_ENERGY_PLAN_EXPORTS,
-    "EnergyTensorStore",
-    "ScoreFunction",
-    "ScoreTermFactory",
-    "beta2016_score_function",
-    *_CONSTRAINT_EXPORTS,
-]
 
 __getattr__, __dir__ = _lazy_exports(globals(), _LAZY_ATTRS)

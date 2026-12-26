@@ -1216,7 +1216,15 @@ class ConstraintEnergyTerm(EnergyTerm, _cphys.ConstraintFunctions):
         )
         n_poses, max_b = first_rot_block_type.shape
         if constraint_set is None or constraint_set.n_constraints == 0:
-            shape = (1, 0) if has_rot else (1, n_poses, max_b, max_b) if output_block_pair_energies else (1, n_poses)
+            shape = (
+                (1, 0)
+                if has_rot
+                else (
+                    (1, n_poses, max_b, max_b)
+                    if output_block_pair_energies
+                    else (1, n_poses)
+                )
+            )
             return _empty_constraints(coords, shape)
 
         if plan is None or has_rot:
