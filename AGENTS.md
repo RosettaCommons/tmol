@@ -9,6 +9,9 @@ CUDA. Prefer its public APIs and existing workflows before adding custom code.
   [setup skill](skills/tmol-setup/SKILL.md).
 - Load structures, score, or differentiate: [quickstart](docs/quickstart.md)
   and [scoring skill](skills/tmol-score/SKILL.md).
+- Precompile heavy-atom scoring plans/datasets or reuse OptH setup:
+  [tensor energy workflow](docs/workflows/tensor_energy.md) and
+  [prepared OptH workflow](docs/workflows/prepared_opth.md).
 - Repack, design, minimize, or relax: [packing and relax skill](skills/tmol-pack-relax/SKILL.md).
 - Prepare ligands or noncanonical chemistry: [structure I/O](docs/workflows/structure_io.md)
   and [ligand preparation](docs/user_guide/ligands.md).
@@ -33,6 +36,12 @@ scores = scorer(pose.coords)  # One weighted total per pose, in TMol score units
   constructing the score function. Preserve atom identities and input chemistry.
 - Reuse a rendered scorer for coordinate changes; render again after changing
   types, connectivity, atom layout, or batch layout, including after packing.
+- Prefer fast defaults by workload: `render_whole_pose_scoring_module` for live
+  full-atom scoring (with `cuda_graph="forward"` or `"forward_backward"` for
+  fixed-shape CUDA replay), `EnergyTensorPlan` / `EnergyTensorStore` for
+  heavy-atom scoring and dataset training (choose `dtype=torch.float32` and
+  `optimize_hydrogens=False` when appropriate), and `PreparedOptHTask` for
+  repeated OptH on a live `PoseStack`.
 - Use `sum_terms=False` for weighted term contributions and additionally
   `apply_weights=False` for unweighted values.
 - Repacking preserves sequence only when the task restricts it. Set fixed

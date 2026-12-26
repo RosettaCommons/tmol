@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+from collections import OrderedDict
 from copy import copy
 from pathlib import Path
+import threading
 from typing import Any
 
 import numpy as np
@@ -39,6 +41,7 @@ from tmol_core.scoring.tensor_energy import (
     BaseBoundCoordinates,
     BaseTensorModule,
     BaseScoringTensorParameters,
+    array_sha256_key,
     decode_tree as _decode_tree,
     decompress_record_bytes as _decompress_record_bytes,
     is_zstd_tensor_record,
@@ -49,6 +52,87 @@ from tmol_core.scoring.tensor_energy import (
 
 _Scalar = int | float | bool | None
 _dtypes = {name: getattr(torch, name) for name in (*NP_DTYPES, "bfloat16")}
+_DEFAULT_TABLE_LOCK = threading.RLock()
+_DEFAULT_TABLE_CACHE: OrderedDict[
+    tuple[Any, ...], tuple[str, torch.Tensor, torch.Tensor, int]
+] = OrderedDict()
+_DEFAULT_TABLE_CACHE_MAXSIZE = 2048
+_DEFAULT_TABLE_CACHE_MAX_BYTES = 256 * 2**20
+_DEFAULT_TABLE_CACHE_BYTES = 0
+
+
+def _canonical_bytes(t: torch.Tensor) -> torch.Tensor:
+    if t.numel() == 0:
+        return t.new_empty((0,), dtype=torch.uint8)
+    flat = t.reshape(-1)
+    if flat.stride(0) != 1:
+        flat = flat.clone(memory_format=torch.contiguous_format)
+    return flat.view(torch.uint8)
+
+
+def _equal_canonical_bytes(a: torch.Tensor, b: torch.Tensor) -> bool:
+    n = a.numel()
+    if n != b.numel():
+        return False
+    if n == 0 or (a.device == b.device and a.data_ptr() == b.data_ptr()):
+        return True
+    head = n & ~7
+    if (
+        head
+        and (a.data_ptr() & 7) == 0
+        and (b.data_ptr() & 7) == 0
+        and (a.storage_offset() & 7) == 0
+        and (b.storage_offset() & 7) == 0
+    ):
+        if not torch.equal(a[:head].view(torch.int64), b[:head].view(torch.int64)):
+            return False
+        return head == n or torch.equal(a[head:], b[head:])
+    return torch.equal(a, b)
+
+
+def _same_bytes(a: torch.Tensor, b: torch.Tensor) -> bool:
+    if a.dtype != b.dtype or a.shape != b.shape:
+        return False
+    if a.numel() == 0:
+        return True
+    return _equal_canonical_bytes(_canonical_bytes(a), _canonical_bytes(b))
+
+
+def _matches_canonical_bytes(
+    value: torch.Tensor,
+    expected_shape: torch.Size,
+    expected_dtype: torch.dtype,
+    expected_bytes: torch.Tensor,
+) -> bool:
+    if value.dtype != expected_dtype or value.shape != expected_shape:
+        return False
+    if value.numel() == 0:
+        return True
+    return _equal_canonical_bytes(_canonical_bytes(value), expected_bytes)
+
+
+def _store_default_table_entry(
+    cache_key: tuple[Any, ...],
+    key: str,
+    stored: torch.Tensor,
+    stored_bytes: torch.Tensor,
+) -> None:
+    global _DEFAULT_TABLE_CACHE_BYTES
+    nbytes = int(stored_bytes.numel())
+    if nbytes > _DEFAULT_TABLE_CACHE_MAX_BYTES:
+        return
+    with _DEFAULT_TABLE_LOCK:
+        old = _DEFAULT_TABLE_CACHE.pop(cache_key, None)
+        if old is not None:
+            _DEFAULT_TABLE_CACHE_BYTES = max(0, _DEFAULT_TABLE_CACHE_BYTES - old[3])
+        while _DEFAULT_TABLE_CACHE and (
+            len(_DEFAULT_TABLE_CACHE) >= _DEFAULT_TABLE_CACHE_MAXSIZE
+            or _DEFAULT_TABLE_CACHE_BYTES + nbytes > _DEFAULT_TABLE_CACHE_MAX_BYTES
+        ):
+            _, evicted = _DEFAULT_TABLE_CACHE.popitem(last=False)
+            _DEFAULT_TABLE_CACHE_BYTES = max(0, _DEFAULT_TABLE_CACHE_BYTES - evicted[3])
+        _DEFAULT_TABLE_CACHE[cache_key] = (key, stored, stored_bytes, nbytes)
+        _DEFAULT_TABLE_CACHE_BYTES += nbytes
 
 
 def _torch_to_numpy(val: Any) -> np.ndarray | None:
@@ -134,6 +218,72 @@ class ScoringTensorParameters(BaseScoringTensorParameters):
 
     _move = _table
 
+    def _cached_default_table(self, value: Any) -> tuple[str, torch.Tensor] | None:
+        if (
+            not isinstance(value, torch.Tensor)
+            or value.requires_grad
+            or value.is_inference()
+            or self.device.type != "cpu"
+        ):
+            return None
+        if str(value.dtype).removeprefix("torch.") not in NP_DTYPES:
+            return None
+        cache_key = (
+            value.data_ptr(),
+            tuple(value.shape),
+            tuple(value.stride()),
+            value.dtype,
+            value.device,
+        )
+        with _DEFAULT_TABLE_LOCK:
+            hit = _DEFAULT_TABLE_CACHE.get(cache_key)
+            if hit is not None:
+                _DEFAULT_TABLE_CACHE.move_to_end(cache_key)
+        t_cpu = value.detach() if value.device.type == "cpu" else value.detach().cpu()
+        if hit is not None:
+            cached_key, cached_cpu, cached_cpu_bytes, _ = hit
+            if _matches_canonical_bytes(
+                t_cpu, cached_cpu.shape, cached_cpu.dtype, cached_cpu_bytes
+            ):
+                return cached_key, cached_cpu
+        arr = _torch_to_numpy(t_cpu)
+        if arr is None:
+            return None
+        key = array_sha256_key(arr)
+        stored = self._table(arr.copy(), self.device)
+        stored_bytes = _canonical_bytes(stored)
+        _store_default_table_entry(cache_key, key, stored, stored_bytes)
+        return key, stored
+
+    @staticmethod
+    @_reusable_setup
+    def _copy_cached_table(stored: torch.Tensor) -> torch.Tensor:
+        return stored.clone()
+
+    def _same_stored_value(self, value: Any, stored: Any) -> bool | None:
+        if (
+            not isinstance(value, torch.Tensor)
+            or value.requires_grad
+            or not isinstance(stored, torch.Tensor)
+            or stored.device.type != "cpu"
+            or str(value.dtype).removeprefix("torch.") not in NP_DTYPES
+        ):
+            return None
+        t_cpu = value.detach() if value.device.type == "cpu" else value.detach().cpu()
+        return _same_bytes(t_cpu, stored)
+
+    def _same_stored_table(self, arr: np.ndarray, stored: Any) -> bool:
+        if (
+            isinstance(stored, torch.Tensor)
+            and stored.device.type == "cpu"
+            and arr.flags.writeable
+            and arr.dtype.byteorder in ("=", "|")
+        ):
+            c = np.asarray(arr, order="C")
+            t_arr = torch.from_numpy(c)
+            return _same_bytes(t_arr, stored)
+        return super()._same_stored_table(arr, stored)
+
     @_reusable_setup
     def _resolve(self, key: str, dtype: torch.dtype) -> torch.Tensor:
         table = self._tables[key]
@@ -150,13 +300,13 @@ class ScoringTensorParameters(BaseScoringTensorParameters):
         return self._derived[key]
 
     @classmethod
-    def _write(cls, target, payload):
+    def _write(cls, target, payload, *, known_keys=None):
         if target.suffix == ".pt" or target.name.endswith(".pt.tmp"):
             payload["tables"] = {
                 k: t.detach().cpu() for k, t in payload["tables"].items()
             }
             return torch.save(payload, target)
-        return super()._write(target, payload)
+        return super()._write(target, payload, known_keys=known_keys)
 
     @staticmethod
     @_reusable_setup
@@ -449,6 +599,15 @@ class TensorModule(BaseTensorModule):
     _coordinates_cls = _BoundCoordinates
     _prepare_leaf = staticmethod(_TensorLeafPlan.prepare)
 
+    @classmethod
+    def _default_scorer_dtype(cls, backend):
+        return str(torch.get_default_dtype())
+
+    @classmethod
+    @_reusable_setup
+    def _build_default_scorer(cls, backend, kind, db, device):
+        return super()._build_default_scorer(backend, kind, db, device)
+
     @staticmethod
     @_reusable_setup
     def _prepare_pose(pose):
@@ -583,7 +742,12 @@ class EnergyTensorPlan(BaseEnergyTensorPlan):
         dtype: torch.dtype | None = None,
         device: torch.device | str | None = None,
     ) -> BoundEnergyTensors:
-        """Return a reusable scorer on the requested device. Scoring defaults to float64."""
+        """Return a reusable scorer on the requested device.
+
+        Scoring defaults to ``torch.float64``; pass ``dtype=torch.float32`` for
+        single-precision scoring. Pass a shared ``ScoringTensorParameters``
+        already on the target device to avoid copying inline tables per bind.
+        """
         score_dtype = _resolve_torch_score_dtype(dtype)
         params = self._parameters(parameters, device)
         gpu_bytes = None

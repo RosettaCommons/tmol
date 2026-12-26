@@ -1,9 +1,14 @@
 """Torch-specific integration with native packing, autograd and direct scoring."""
 
+import copy
 import gc
+from multiprocessing.reduction import ForkingPickler
+import pickle
 import weakref
 from unittest.mock import patch
 
+import attr
+import numpy as np
 import pytest
 import torch
 
@@ -23,6 +28,7 @@ from tmol.score import EnergyTensorPlan, EnergyTensorStore, ScoringTensorParamet
 from tmol.score._energy_tensor_plan import _bind_scorer, _export_scorer
 from tmol.score._whole_pose_plan import WholePosePlan
 from tmol_core.runtime import backend_for_pose
+from tmol_core.scoring.tensor_energy import is_zstd_tensor_record
 from tmol.tests import requires_cuda
 from tmol.tests.ligand.complexes import load_target_pose
 
@@ -656,3 +662,253 @@ def test_value_and_grad_inference_and_graph_buffers(torch_device):
         assert len(plan._vg_graphs) == 2
         for entry in plan._vg_graphs.values():
             assert not entry[1].requires_grad and entry[1].grad_fn is None
+
+
+def test_parameter_dedup_detects_in_place_edits_and_version_bumps(torch_device):
+    pose = tmol.extended_pose_stack_from_sequences("LSVL", device=torch_device)
+    score = tmol.ScoreFunction(
+        tmol.ParameterDatabase.get_default(), device=torch_device
+    )
+    score.set_weight(tmol.ScoreType.ref, 1.0)
+    live = score.render_whole_pose_scoring_module(pose)
+    params = ScoringTensorParameters()
+    first = EnergyTensorPlan.from_pose(
+        pose, params, scorer=live, optimize_hydrogens=False
+    )
+    # Bypass autograd version tracking via .data to verify custom scorers still compare exact bytes.
+    live.term_modules[0].term_parameters[1].data.add_(3.0)
+    second = EnergyTensorPlan.from_pose(
+        pose, params, scorer=live, optimize_hydrogens=False
+    )
+    on_dev = params.to(torch_device)
+    b1 = first.bind(on_dev, dtype=torch.float32)
+    b2 = second.bind(on_dev, dtype=torch.float32)
+    assert not torch.allclose(b1(b1.heavy_coords(pose)), b2(b2.heavy_coords(pose)))
+
+    # Default-table version cache must miss after in-place updates and ignore inference tensors.
+    raw = torch.arange(8, dtype=torch.float32, device=torch_device)
+    params._trust_default_tables = True
+    k1 = params._add(raw, slot=("test", 0))
+    raw.add_(1.0)
+    k2 = params._add(raw, slot=("test", 0))
+    assert k1 != k2
+    with torch.inference_mode():
+        inf = torch.arange(8, dtype=torch.float32, device=torch_device)
+        k_inf = params._add(inf, slot=("test", 1))
+    assert k_inf == k1
+    assert not params._tables[k_inf].is_inference()
+
+    # Strided singleton (1,) with stride (3,) must not crash byte comparison.
+    strided = torch.arange(6, dtype=torch.float32, device=torch_device)[::3][:1]
+    assert strided.shape == (1,) and strided.stride() == (3,)
+    ks1 = params._add(strided, slot=("strided", 0))
+    ks2 = params._add(strided, slot=("strided", 0))
+    assert ks1 == ks2
+    params._trust_default_tables = False
+    ks3 = params._add(strided, slot=("strided", 0))
+    assert ks3 == ks1
+
+    # Contiguous FP32 view with 8-byte-aligned data_ptr() but 4-byte storage_offset().
+    if torch_device.type == "cpu":
+        arr = np.arange(16, dtype=np.float32)
+        shifted = torch.from_numpy(arr[1:])[1:]
+        assert shifted.storage_offset() * shifted.element_size() == 4
+        params._trust_default_tables = True
+        ko1 = params._add(shifted, slot=("shifted", 0))
+        ko2 = params._add(shifted, slot=("shifted", 0))
+        assert ko1 == ko2
+        params._trust_default_tables = False
+        ko3 = params._add(shifted, slot=("shifted", 0))
+        assert ko3 == ko1
+
+
+def test_default_table_cache_detects_cross_wrapper_shared_storage_edits(torch_device):
+    pose = tmol.extended_pose_stack_from_sequences("ASL", device=torch_device)
+    base_plan = EnergyTensorPlan.from_pose(pose, optimize_hydrogens=False)
+    base_bound = base_plan.bind(dtype=torch.float32)
+    heavy = base_bound.heavy_coords(pose)
+    base_score = base_bound(heavy)
+
+    public = tmol.beta2016_score_function(
+        device=torch_device
+    ).render_whole_pose_scoring_module(pose)
+    bb_term = next(
+        tm for tm in public.term_modules if tm.classname == "BackboneTorsion"
+    )
+    target_param = bb_term.term_parameters[9]
+    saved = target_param.detach().clone()
+    try:
+        with torch.no_grad():
+            target_param.add_(10.0)
+        edited_plan = EnergyTensorPlan.from_pose(pose, optimize_hydrogens=False)
+        edited_bound = edited_plan.bind(dtype=torch.float32)
+        edited_score = edited_bound(heavy)
+        assert not torch.allclose(edited_score, base_score)
+        expected_live = public(
+            tmol.score._energy_tensor_plan._BoundCoordinates(
+                edited_plan._state,
+                edited_plan._parameters(None, torch_device),
+            ).complete(heavy)
+        )
+        assert torch.allclose(edited_score, expected_live, atol=1e-4)
+
+        target_param.data.add_(5.0)
+        edited2 = EnergyTensorPlan.from_pose(pose, optimize_hydrogens=False).bind(
+            dtype=torch.float32
+        )
+        assert not torch.allclose(edited2(heavy), edited_score)
+    finally:
+        with torch.no_grad():
+            target_param.copy_(saved)
+
+
+def test_inline_plan_second_bind_detects_table_mutation():
+    pose = tmol.extended_pose_stack_from_sequences("ASL", device=torch.device("cpu"))
+    plan = EnergyTensorPlan.from_pose(pose, optimize_hydrogens=False)
+    first = plan.bind(dtype=torch.float32)
+    bb_term = next(
+        tm for tm in first.scorer.term_modules if tm.classname == "BackboneTorsion"
+    )
+    with torch.no_grad():
+        bb_term.term_parameters[9].add_(1.0)
+    with pytest.raises(ValueError, match="Corrupt shared scoring tensor"):
+        plan.bind(dtype=torch.float32)
+
+
+@attr.s(frozen=True, slots=True)
+class _SlottedParameterDatabase(tmol.ParameterDatabase):
+    label: str = attr.ib(default="custom")
+
+
+def test_inline_plan_copies_and_pickles_verify_tables_on_bind():
+    pose = tmol.extended_pose_stack_from_sequences("ASL", device=torch.device("cpu"))
+    for make_alias in (
+        lambda p: p.to("cpu"),
+        copy.copy,
+        lambda p: pickle.loads(ForkingPickler.dumps(p)),
+    ):
+        plan = EnergyTensorPlan.from_pose(pose, optimize_hydrogens=False)
+        alias = make_alias(plan)
+        bound_alias = alias.bind(dtype=torch.float32)
+        bb_term = next(
+            tm
+            for tm in bound_alias.scorer.term_modules
+            if tm.classname == "BackboneTorsion"
+        )
+        with torch.no_grad():
+            bb_term.term_parameters[9].add_(10.0)
+        with pytest.raises(ValueError, match="Corrupt shared scoring tensor"):
+            plan.bind(dtype=torch.float32)
+        with pytest.raises(ValueError, match="Corrupt shared scoring tensor"):
+            alias.bind(dtype=torch.float32)
+
+
+def test_default_table_cache_hits_on_warm_cpu_export():
+    pose = tmol.extended_pose_stack_from_sequences("ASL", device=torch.device("cpu"))
+    _ = EnergyTensorPlan.from_pose(pose, optimize_hydrogens=False)
+    hashed_bytes = []
+    real_hash = tmol.score._energy_tensor_plan.array_sha256_key
+
+    def _counting_hash(arr):
+        hashed_bytes.append(arr.nbytes)
+        return real_hash(arr)
+
+    with patch(
+        "tmol.score._energy_tensor_plan.array_sha256_key", side_effect=_counting_hash
+    ):
+        plan = EnergyTensorPlan.from_pose(pose, optimize_hydrogens=False)
+    assert plan is not None
+    assert sum(hashed_bytes) < 4096
+
+
+def test_default_scorer_cache_respects_default_dtype_and_releases_replaced_db():
+    prev_dtype = torch.get_default_dtype()
+    try:
+        torch.set_default_dtype(torch.float32)
+        pose32 = tmol.extended_pose_stack_from_sequences(
+            "ASL", device=torch.device("cpu")
+        )
+        plan32 = EnergyTensorPlan.from_pose(pose32, optimize_hydrogens=False)
+        w32 = plan32._state["inline_tables"][plan32._state["scoring"]["weights"][1]]
+        assert w32.dtype == torch.float32
+
+        torch.set_default_dtype(torch.float64)
+        pose64 = tmol.extended_pose_stack_from_sequences(
+            "ASL", device=torch.device("cpu")
+        )
+        plan64 = EnergyTensorPlan.from_pose(pose64, optimize_hydrogens=False)
+        w64 = plan64._state["inline_tables"][plan64._state["scoring"]["weights"][1]]
+        assert w64.dtype == torch.float64
+    finally:
+        torch.set_default_dtype(prev_dtype)
+
+    db = tmol.ParameterDatabase.get_default()
+    restored = pickle.loads(pickle.dumps(db, protocol=5))
+    assert restored.chemical is not None and restored.scoring is not None
+    assert "_default_plan_scorers" not in restored.__dict__
+
+    sub_db = _SlottedParameterDatabase(
+        scoring=db.scoring, chemical=db.chemical, label="slotted-tag"
+    )
+    object.__setattr__(sub_db, "_default_plan_scorers", {"k": object()})
+    assert copy.copy(sub_db).label == "slotted-tag"
+    assert "_default_plan_scorers" not in copy.copy(sub_db).__dict__
+    assert copy.deepcopy(sub_db).label == "slotted-tag"
+    assert "_default_plan_scorers" not in copy.deepcopy(sub_db).__dict__
+    unpickled_sub = pickle.loads(pickle.dumps(sub_db, protocol=5))
+    assert unpickled_sub.label == "slotted-tag"
+    assert "_default_plan_scorers" not in unpickled_sub.__dict__
+
+    copied_db = copy.copy(db)
+    assert "_default_plan_scorers" not in copied_db.__dict__
+    prev_default = tmol.ParameterDatabase.__dict__.get("_default")
+    try:
+        tmol.ParameterDatabase._default = copied_db
+        pose = tmol.extended_pose_stack_from_sequences(
+            "ASL", device=torch.device("cpu")
+        )
+        scorer = EnergyTensorPlan._module_cls._default_scorer(
+            backend_for_pose(pose), "beta2016", torch.device("cpu")
+        )
+        assert scorer.param_db is copied_db
+    finally:
+        tmol.ParameterDatabase._default = prev_default
+
+    alt_db = tmol.ParameterDatabase._load_default()
+    db_ref = weakref.ref(alt_db)
+    try:
+        tmol.ParameterDatabase._default = alt_db
+        pose = tmol.extended_pose_stack_from_sequences(
+            "ASL", device=torch.device("cpu")
+        )
+        plan = EnergyTensorPlan.from_pose(pose, optimize_hydrogens=False)
+        assert plan is not None
+        del pose, plan
+    finally:
+        tmol.ParameterDatabase._default = prev_default
+    del alt_db
+    gc.collect()
+    assert db_ref() is None
+
+
+def test_seal_converts_legacy_pt_shard_renamed_to_bin(tmp_path):
+    pose = tmol.extended_pose_stack_from_sequences("ASL", device=torch.device("cpu"))
+    root = tmp_path / "legacy_store"
+    EnergyTensorStore.from_poses(
+        root, {"a": pose}, optimize_hydrogens=False, seal=False
+    )
+    shard = root / "parameter_shards" / "parameters-0-of-1.bin"
+    assert is_zstd_tensor_record(shard)
+    params = ScoringTensorParameters()
+    EnergyTensorPlan.from_pose(pose, params, optimize_hydrogens=False)
+    legacy_pt = tmp_path / "legacy.pt"
+    params.save(legacy_pt)
+    assert not is_zstd_tensor_record(legacy_pt)
+    shard.write_bytes(legacy_pt.read_bytes())
+    assert not is_zstd_tensor_record(shard)
+
+    EnergyTensorStore.seal(root)
+    assert is_zstd_tensor_record(root / "parameters.bin")
+    with EnergyTensorStore(root, device="cpu", dtype=torch.float32) as store:
+        heavy = store["a"].heavy_coords(pose)
+        assert torch.isfinite(store.score_batch(["a"], heavy[None])).all()

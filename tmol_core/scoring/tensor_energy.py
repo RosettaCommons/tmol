@@ -11,6 +11,7 @@ import hashlib
 import json
 import math
 from pathlib import Path
+import threading
 from typing import Any, Self, TYPE_CHECKING
 
 import numpy as np
@@ -45,7 +46,7 @@ def aligned_offset(size: int) -> int:
     return (size + ALIGNMENT - 1) // ALIGNMENT * ALIGNMENT
 
 
-def _record_array(arr: np.ndarray) -> tuple[np.ndarray, str, str]:
+def _record_array_norm(arr: np.ndarray) -> tuple[np.ndarray, str]:
     """Normalize once for both the content key and the on-disk payload."""
     # ascontiguousarray would give a scalar and a length-one vector the same key.
     c = np.asarray(arr, order="C")
@@ -54,6 +55,12 @@ def _record_array(arr: np.ndarray) -> tuple[np.ndarray, str, str]:
     kind = _DTYPE_TO_NAME.get(c.dtype.newbyteorder("="))
     if kind is None:
         raise ValueError(f"Unsupported tensor record dtype: {arr.dtype}")
+    return c, kind
+
+
+def _record_array(arr: np.ndarray) -> tuple[np.ndarray, str, str]:
+    """Normalize once for both the content key and the on-disk payload."""
+    c, kind = _record_array_norm(arr)
     h = hashlib.sha256(f"torch.{kind}:{c.shape}:".encode())
     if c.nbytes:
         h.update(memoryview(c).cast("B"))
@@ -70,11 +77,22 @@ def _same_table(a: np.ndarray, b: np.ndarray) -> bool:
         return False
     # Bound the comparison buffer for multi-megabyte rotamer tables.
     left, right = a.ravel().view(np.uint8), b.ravel().view(np.uint8)
-    chunk = _TABLE_CHUNK
-    return all(
-        np.array_equal(left[i : i + chunk], right[i : i + chunk])
-        for i in range(0, left.size, chunk)
-    )
+    n = left.size
+    words = n // 8
+    if words:
+        wchunk = _TABLE_CHUNK // 8
+        lw = left[: words * 8].view(np.uint64)
+        rw = right[: words * 8].view(np.uint64)
+        if not all(
+            np.array_equal(lw[i : i + wchunk], rw[i : i + wchunk])
+            for i in range(0, words, wchunk)
+        ):
+            return False
+    tail = words * 8
+    return tail == n or np.array_equal(left[tail:], right[tail:])
+
+
+_DEFAULT_SCORER_LOCK = threading.Lock()
 
 
 @cache
@@ -140,6 +158,7 @@ def encode_tensor_record(
     state: Any,
     *,
     to_numpy: Callable[[Any], np.ndarray | None] | None = None,
+    known_keys: Mapping[int, str] | None = None,
 ) -> bytes:
     indices: dict[str, int] = {}
     index = []
@@ -152,7 +171,14 @@ def encode_tensor_record(
         if arr is None and to_numpy is not None:
             arr = to_numpy(val)
         if arr is not None:
-            data, kind, key = _record_array(arr)
+            if (
+                known_keys is not None
+                and (prekey := known_keys.get(id(val))) is not None
+            ):
+                data, kind = _record_array_norm(arr)
+                key = prekey
+            else:
+                data, kind, key = _record_array(arr)
             if key not in indices:
                 indices[key] = len(index)
                 index.append((size, data.shape, kind))
@@ -202,8 +228,9 @@ def write_tensor_record(
     state: Any,
     *,
     to_numpy: Callable[[Any], np.ndarray | None] | None = None,
+    known_keys: Mapping[int, str] | None = None,
 ) -> dict[str, Any]:
-    raw = encode_tensor_record(state, to_numpy=to_numpy)
+    raw = encode_tensor_record(state, to_numpy=to_numpy, known_keys=known_keys)
     comp = zstandard.ZstdCompressor(level=1).compress(raw)
     path.write_bytes(comp)
     return {
@@ -351,6 +378,7 @@ class BaseScoringTensorParameters:
         self._derived = {}
         self._last_key_by_slot = {}
         self._sealed = False
+        self._trust_default_tables = False
 
     def to(self, device: Device) -> Self:
         """Move the parameter bundle and its already prepared device tables."""
@@ -362,8 +390,10 @@ class BaseScoringTensorParameters:
         return res
 
     @classmethod
-    def _write(cls, target, payload):
-        return write_tensor_record(target, payload, to_numpy=cls._to_numpy)
+    def _write(cls, target, payload, *, known_keys=None):
+        return write_tensor_record(
+            target, payload, to_numpy=cls._to_numpy, known_keys=known_keys
+        )
 
     @classmethod
     def _check_instance(cls, parameters: Any) -> None:
@@ -375,14 +405,17 @@ class BaseScoringTensorParameters:
 
     @classmethod
     @contextmanager
-    def _for_plan(cls, shared):
+    def _for_plan(cls, shared, *, trust_default_tables: bool = False):
         """Publish new tables only after the entire plan has been prepared."""
         if shared is None:
-            yield cls()
+            fresh = cls()
+            fresh._trust_default_tables = trust_default_tables
+            yield fresh
             return
         # Look up prior tables without copying the archive or exposing a partial
         # export to another plan that uses the same parameter bundle.
         staged = copy(shared)
+        staged._trust_default_tables = trust_default_tables
         tables, hints = {}, {}
         staged._tables = ChainMap(tables, shared._tables)
         staged._last_key_by_slot = ChainMap(hints, shared._last_key_by_slot)
@@ -390,22 +423,52 @@ class BaseScoringTensorParameters:
         shared._tables.update(tables)
         shared._last_key_by_slot.update(hints)
 
+    def _cached_default_table(self, value):
+        return None
+
+    def _copy_cached_table(self, stored):
+        return stored
+
+    def _same_stored_value(self, value: Any, stored: Any) -> bool | None:
+        return None
+
+    def _same_stored_table(self, arr: np.ndarray, stored: Any) -> bool:
+        return _same_table(arr, self._to_numpy(stored))
+
     def _add(self, value, slot=None):
         if self._sealed:
             raise ValueError("A loaded parameter bundle cannot be extended")
+        slot_checked = False
+        if slot is not None and (key := self._last_key_by_slot.get(slot)) is not None:
+            matched = self._same_stored_value(value, self._tables[key])
+            if matched is True:
+                return key
+            slot_checked = matched is False
+        if self._trust_default_tables:
+            cached = self._cached_default_table(value)
+            if cached is not None:
+                key, stored = cached
+                if key not in self._tables:
+                    self._tables[key] = self._copy_cached_table(stored)
+                if slot is not None:
+                    self._last_key_by_slot[slot] = key
+                return key
         arr = self._to_numpy(value)
         if arr is None:
             raise ValueError("Unsupported shared scoring tensor")
         # Treat the previous table for this term and argument as a hint only.
         # A new pose can use different chemistry or an in-place parameter edit.
-        large = slot is not None and arr.nbytes >= _TABLE_CHUNK
-        if large and (key := self._last_key_by_slot.get(slot)) is not None:
-            if _same_table(arr, self._to_numpy(self._tables[key])):
+        if (
+            not slot_checked
+            and slot is not None
+            and (key := self._last_key_by_slot.get(slot)) is not None
+        ):
+            if self._same_stored_table(arr, self._tables[key]):
                 return key
         key = array_sha256_key(arr)
         if key not in self._tables:
             self._tables[key] = self._table(arr.copy(), self.device)
-        if large:
+        if slot is not None:
             self._last_key_by_slot[slot] = key
         return key
 
@@ -421,6 +484,7 @@ class BaseScoringTensorParameters:
                 "runtime_id": self.runtime_id,
                 "tables": self._tables,
             },
+            known_keys={id(t): k for k, t in self._tables.items()},
         )
 
     @classmethod
@@ -518,6 +582,56 @@ class BaseTensorModule(_TensorRecord):
         return pose._snapshot_host_topology()
 
     @classmethod
+    def _default_scorer_dtype(cls, backend):
+        if backend.name == "jax":
+            import jax
+
+            return "float64" if jax.config.x64_enabled else "float32"
+        return None
+
+    @classmethod
+    def _build_default_scorer(cls, backend, kind, db, device):
+        if kind == "beta2016":
+            return backend.beta2016_score_function(param_db=db, device=device)
+        return backend.opth_score_function(db, device=device)
+
+    @classmethod
+    def _default_scorer(cls, backend, kind, device):
+        """Cache private default score functions on the active default database.
+
+        Storing the cache on ``db`` itself avoids module-level strong references
+        so replacing and dropping the default database allows immediate GC.
+        """
+        db = backend.default_param_db()
+        cache_key = (
+            backend.name,
+            kind,
+            str(device),
+            cls._default_scorer_dtype(backend),
+        )
+        if not hasattr(db, "__dict__"):
+            return cls._build_default_scorer(backend, kind, db, device)
+        with _DEFAULT_SCORER_LOCK:
+            cache = db.__dict__.get("_default_plan_scorers")
+            if (
+                cache is not None
+                and (cached := cache.get(cache_key)) is not None
+                and getattr(cached, "param_db", db) is db
+            ):
+                return cached
+        built = cls._build_default_scorer(backend, kind, db, device)
+        with _DEFAULT_SCORER_LOCK:
+            cache = db.__dict__.get("_default_plan_scorers")
+            if cache is None:
+                cache = {}
+                object.__setattr__(db, "_default_plan_scorers", cache)
+            existing = cache.get(cache_key)
+            if existing is not None and getattr(existing, "param_db", db) is db:
+                return existing
+            cache[cache_key] = built
+            return built
+
+    @classmethod
     def _prepare_packing(
         cls, pose, orientation_score, parameters, share_blocks, scorer=None
     ):
@@ -533,10 +647,16 @@ class BaseTensorModule(_TensorRecord):
                     "Pass orientation_score explicitly or keep the ScoreFunction "
                     "alive until the plan is prepared."
                 )
-            orientation_score = backend.opth_score_function(
-                db if db is not None else backend.default_param_db(),
-                device=pose.coords.device,
-            )
+            default_db = backend.default_param_db()
+            if db is None or db is default_db:
+                orientation_score = cls._default_scorer(
+                    backend, "opth", pose.coords.device
+                )
+            else:
+                orientation_score = backend.opth_score_function(
+                    db,
+                    device=pose.coords.device,
+                )
         return cls._export_opth(
             pose, orientation_score, parameters, share_block_types=share_blocks
         )
@@ -593,12 +713,20 @@ class BaseTensorModule(_TensorRecord):
             runtime_id=parameters.runtime_id,
             tables=parameters._tables,
         )
-        return cls(cls._host_state(state), device=pose.coords.device)
+        return cls._from_state(
+            cls._host_state(state), device=pose.coords.device, verify_keys=False
+        )
 
-    def __init__(self, state, *, device):
+    @classmethod
+    def _from_state(cls, state, *, device, verify_keys: bool = True):
+        obj = cls.__new__(cls)
+        obj._init_from_state(state, device=device, verify_keys=verify_keys)
+        return obj
+
+    def _init_from_state(self, state, *, device, verify_keys: bool = True):
         self._state = state
         parameters = self._param_cls._from_tables(
-            state["runtime_id"], state["tables"], device
+            state["runtime_id"], state["tables"], device, verify_keys=verify_keys
         )
         self.device = parameters.device
         kind = state["kind"]
@@ -611,6 +739,9 @@ class BaseTensorModule(_TensorRecord):
                 self._call = coords.complete
             else:
                 self._call = coords.optimize_hydrogens
+
+    def __init__(self, state, *, device):
+        self._init_from_state(state, device=device, verify_keys=True)
 
     def __call__(self, coords: Array, **kwargs: Any) -> Array:
         """Evaluate this stage with new coordinates."""
@@ -698,6 +829,8 @@ class BaseEnergyTensorPlan(_TensorRecord):
         atoms in packed order.
         Pass a configured ``ScoreFunction`` as ``scorer`` for the final energy
         or as ``orientation_score`` for OptH. Both default to the same parameter database.
+        Pass ``optimize_hydrogens=False`` to skip OptH export and annealing when
+        leaf-reconstructed hydrogen positions suffice.
         To set the input order, pass integer indices ``source_heavy_to_packed``
         of shape [n_heavy]. Supplying ``parameters`` stores shared tables separately.
         """
@@ -711,17 +844,20 @@ class BaseEnergyTensorPlan(_TensorRecord):
             and pose_stack.packed_block_types.chem_db
             is backend.default_param_db().chemical
         )
+        default_scorers = scorer is None and orientation_score is None
         if scorer is None:
             # An explicit database keeps the plan independent of edits to
             # the process-wide PyTorch score function.
             db = getattr(orientation_score, "param_db", None)
-            scorer = backend.beta2016_score_function(
-                param_db=db if db is not None else backend.default_param_db(),
-                device=device,
-            )
+            if db is None or db is backend.default_param_db():
+                scorer = modules._default_scorer(backend, "beta2016", device)
+            else:
+                scorer = backend.beta2016_score_function(param_db=db, device=device)
         pose_stack = modules._prepare_pose(pose_stack)
         leaf, hydrogen = modules._prepare_leaf(pose_stack, source_heavy_to_packed)
-        with cls._param_cls._for_plan(parameters) as active:
+        with cls._param_cls._for_plan(
+            parameters, trust_default_tables=default_scorers
+        ) as active:
             packing = None
             if optimize_hydrogens:
                 packing = modules._prepare_packing(
@@ -795,7 +931,9 @@ class BaseEnergyTensorPlan(_TensorRecord):
                 raise ValueError("Plan requires shared ScoringTensorParameters")
             target = self._default_device if device is None else device
             parameters = self._param_cls._from_tables(
-                self._state["runtime_id"], inline, target
+                self._state["runtime_id"],
+                inline,
+                target,
             )
         else:
             self._param_cls._check_instance(parameters)

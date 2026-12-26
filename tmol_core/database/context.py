@@ -41,6 +41,41 @@ class ParameterDatabase:
     scoring: object = attr.ib()
     chemical: PatchedChemicalDatabase = attr.ib()
 
+    def __getstate__(self):
+        state = object.__getstate__(self)
+        if isinstance(state, tuple):
+            dict_state, slot_state = state
+            if dict_state is not None:
+                dict_state = {
+                    key: value
+                    for key, value in dict_state.items()
+                    if key != "_default_plan_scorers"
+                }
+            return (dict_state, slot_state)
+        if isinstance(state, dict):
+            return {
+                key: value
+                for key, value in state.items()
+                if key != "_default_plan_scorers"
+            }
+        return state
+
+    def __setstate__(self, state):
+        if isinstance(state, tuple):
+            dict_state, slot_state = state
+            if dict_state is not None:
+                self.__dict__.update(dict_state)
+            if slot_state is not None:
+                for key, value in slot_state.items():
+                    object.__setattr__(self, key, value)
+        elif isinstance(state, dict):
+            self.__dict__.update(state)
+
+    def __copy__(self):
+        copied = type(self).__new__(type(self))
+        copied.__setstate__(self.__getstate__())
+        return copied
+
     @staticmethod
     def _load_scoring(path):
         raise NotImplementedError(

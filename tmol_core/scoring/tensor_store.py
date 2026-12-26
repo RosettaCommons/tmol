@@ -14,6 +14,7 @@ from itertools import islice
 import json
 import os
 from pathlib import Path
+import shutil
 import sqlite3
 import threading
 from typing import Any, Self, TYPE_CHECKING
@@ -24,7 +25,11 @@ import zstandard
 
 from tmol_core.pack.tensor_opth import pack_rotamer_layouts, validate_seed
 from tmol_core.runtime import Array, Device
-from tmol_core.scoring.tensor_energy import HEADER_LIMIT, tensor_runtime_id
+from tmol_core.scoring.tensor_energy import (
+    HEADER_LIMIT,
+    is_zstd_tensor_record,
+    tensor_runtime_id,
+)
 
 if TYPE_CHECKING:
     from tmol_core.io.methyl_branches import MethylBranch
@@ -880,7 +885,7 @@ class BaseEnergyTensorStore:
         pass
 
     @classmethod
-    def _merge_parameter_shards(cls, root: Path, expected_rid: str) -> Any:
+    def _collect_parameter_shards(cls, root: Path) -> list[Path]:
         # A migrated binary shard takes precedence over its old Torch copy.
         paths: dict[Path, Path] = {}
         for suffix in cls._parameter_suffixes:
@@ -891,8 +896,12 @@ class BaseEnergyTensorStore:
                 paths.setdefault(shard.with_suffix(""), shard)
         if not paths:
             raise FileNotFoundError(f"No parameter shards found under {root}")
+        return sorted(paths.values())
+
+    @classmethod
+    def _merge_parameter_shards(cls, root: Path, expected_rid: str) -> Any:
         merged = cls._param_cls(expected_rid)
-        for path in sorted(paths.values()):
+        for path in cls._collect_parameter_shards(root):
             loaded = cls._param_cls.load(path, expected_rid, device="cpu")
             merged._tables.update(loaded._tables)
         return merged
@@ -938,12 +947,49 @@ class BaseEnergyTensorStore:
         manifest_extra: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Seal prepared records for training, reusing an unchanged index."""
+        return cls._seal(
+            root,
+            sqlite_threshold=sqlite_threshold,
+            runtime_id=runtime_id,
+            manifest_extra=manifest_extra,
+        )
+
+    @classmethod
+    def _seal(
+        cls,
+        root: str | Path,
+        *,
+        sqlite_threshold: int = DEFAULT_SQLITE_THRESHOLD,
+        runtime_id: str | None = None,
+        manifest_extra: Mapping[str, Any] | None = None,
+        _known_shard: tuple[Path, tuple[int, int, int], Any] | None = None,
+    ) -> dict[str, Any]:
         sroot = Path(root).resolve()
         records_dir, rows_dir = sroot / "records", sroot / "rows"
         rid = tensor_runtime_id() if runtime_id is None else str(runtime_id)
         extra = _workspace_fields(sroot, rid)
         extra.update(_manifest_fields(manifest_extra))
-        merged = cls._merge_parameter_shards(sroot, rid)
+        shard_paths = cls._collect_parameter_shards(sroot)
+        sole_bin: Path | None = None
+        merged = None
+        if _known_shard is not None and len(shard_paths) == 1:
+            known_path, known_version, known_params = _known_shard
+            if (
+                shard_paths[0].resolve() == known_path.resolve()
+                and is_zstd_tensor_record(known_path)
+                and known_params.runtime_id == rid
+                and not known_params._derived
+                and _shard_version(known_path) == known_version
+            ):
+                merged = known_params
+                sole_bin = known_path
+        if merged is None:
+            merged = cls._param_cls(rid)
+            for path in shard_paths:
+                loaded = cls._param_cls.load(path, rid, device="cpu")
+                merged._tables.update(loaded._tables)
+            if len(shard_paths) == 1 and is_zstd_tensor_record(shard_paths[0]):
+                sole_bin = shard_paths[0]
         reused = reusable_sealed_manifest(
             sroot, rid, merged.nbytes, sqlite_threshold, extra
         )
@@ -960,9 +1006,16 @@ class BaseEnergyTensorStore:
             raise FileNotFoundError(f"No prepared row files found under {rows_dir}")
 
         ppath, tmp_p = sroot / "parameters.bin", sroot / "parameters.bin.tmp"
-        merged.save(tmp_p)
-        _invalidate_seal(sroot)
-        os.replace(tmp_p, ppath)
+        if sole_bin is not None and sole_bin.resolve() == ppath.resolve():
+            _invalidate_seal(sroot)
+        elif sole_bin is not None:
+            shutil.copyfile(sole_bin, tmp_p)
+            _invalidate_seal(sroot)
+            os.replace(tmp_p, ppath)
+        else:
+            merged.save(tmp_p)
+            _invalidate_seal(sroot)
+            os.replace(tmp_p, ppath)
         check_sha = len(row_files) <= sqlite_threshold
 
         def iter_validated() -> Iterator[tuple[str, dict[str, Any]]]:
@@ -1008,7 +1061,12 @@ class BaseEnergyTensorStore:
         seal: bool = True,
         device: Any = None,
     ) -> Path:
-        """Prepare and seal files, using relative paths without extensions as directory keys."""
+        """Prepare and seal files, using relative paths without extensions as directory keys.
+
+        For parallel preparation across workers, pass distinct ``shard_index``
+        values with a shared ``shard_count`` and ``seal=False``, then call
+        ``seal(root)`` once after all workers finish.
+        """
         items = discover_structure_files(files)
         with cls._prepare_shard(
             root, shard_index, shard_count, runtime_id, seal
@@ -1036,7 +1094,12 @@ class BaseEnergyTensorStore:
         overwrite: bool = False,
         seal: bool = True,
     ) -> Path:
-        """Prepare and seal uniquely keyed, unpadded singleton poses."""
+        """Prepare and seal uniquely keyed, unpadded singleton poses.
+
+        For parallel preparation across workers, pass distinct ``shard_index``
+        values with a shared ``shard_count`` and ``seal=False``, then call
+        ``seal(root)`` once after all workers finish.
+        """
         raw = pose_stacks.items() if isinstance(pose_stacks, Mapping) else pose_stacks
         items = [(str(k), pose) for k, pose in raw]
         if not items:
@@ -1069,7 +1132,12 @@ class BaseEnergyTensorStore:
         ) as writer:
             yield writer
         if seal:
-            cls.seal(writer.root, runtime_id=runtime_id)
+            known_shard = (
+                (writer._shard_param_path, writer._saved_version, writer.parameters)
+                if writer._saved_version is not None
+                else None
+            )
+            cls._seal(writer.root, runtime_id=runtime_id, _known_shard=known_shard)
 
     def _reset_after_fork(self, *, closing=False) -> None:
         if self._pid == os.getpid():
