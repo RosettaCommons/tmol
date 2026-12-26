@@ -71,16 +71,17 @@ TMOL_HOST_DEVICE_FUNC Real lk_d2_low(Real lj_radius_j) {
 
 template <typename Real>
 TMOL_HOST_DEVICE_FUNC Real lk_poly_ramp_V(Real x, Real width) {
-  return lk_square(Real(1) - lk_square(x / width));
+  Real const inv_w2 = Real(1) / (width * width);
+  return lk_square(Real(1) - (x * x) * inv_w2);
 }
 
 template <typename Real>
 TMOL_HOST_DEVICE_FUNC lk_scalar_v_dv<Real> lk_poly_ramp_V_dV(
     Real x, Real width) {
-  Real const w2 = width * width;
-  Real const x2 = x * x;
-  Real const V = lk_square(Real(1) - x2 / w2);
-  Real const dV = x != Real(0) ? Real(-4) * x * (w2 - x2) / (w2 * w2) : Real(0);
+  Real const inv_w2 = Real(1) / (width * width);
+  Real const t = Real(1) - (x * x) * inv_w2;
+  Real const V = t * t;
+  Real const dV = x != Real(0) ? Real(-4) * x * t * inv_w2 : Real(0);
   return {V, dV};
 }
 
@@ -568,91 +569,56 @@ struct lk_ball_score {
             frac_IJ_water_overlap.dV.dWJ / 2}};
   }
 
-  template <bool UseSharedScratch = false>
-  static def weighted_dV(
-      Real3 I,
-      Real3 J,
-      TMOL_THREAD WatersMat const& WI,
-      TMOL_THREAD WatersMat const& WJ,
-      Real bonded_path_length,
-      LKBallTypeParams<Real> i,
-      LKBallTypeParams<Real> j,
-      LKBallGlobalParams<Real> global,
-      Vec<Real, 4> weights) -> lk_ball_weighted_dVt<Real, MAX_WATER> {
-    using tmol::score::common::distance;
-    using tmol::score::ljlk::potentials::lj_sigma;
-    using tmol::score::ljlk::potentials::lk_isotropic_pair;
+  template <typename WaterView>
+  struct WaterRowView {
+    TMOL_THREAD_PTR(WaterView const) view;
+    int atom;
 
-    if (!has_water(WI)) {
-      return lk_ball_weighted_dVt<Real, MAX_WATER>::Zero();
+    TMOL_HOST_DEVICE_FUNC bool load(int w, TMOL_THREAD Real3& out) const {
+      TMOL_DEVICE_REF(Real3 const) p = (*view)[atom][w];
+      Real const x = p[0];
+      if (tmol::portable::math::isnan(x)) return false;
+      out[0] = x;
+      out[1] = p[1];
+      out[2] = p[2];
+      return true;
     }
 
-    Real const sigma = lj_sigma<Real>(i, j, global);
-    auto const dist = distance<Real>::V_dV(I, J);
-    auto const lk_iso = lk_isotropic_pair<Real>::V_dV(
-        dist.V,
-        bonded_path_length,
-        sigma,
-        i.lj_radius,
-        j.lk_volume,
-        i.lk_coeff,
-        i.lk_inv_lambda2,
-        global.distance_threshold,
-        ((tmol::score::ljlk::potentials::ljlk_flag_bits(i.flags)
-          & tmol::score::ljlk::potentials::ljlk_flag_bits(j.flags))
-         & tmol::score::ljlk::potentials::LJLK_FLAG_IS_CARBON_LK)
-            != 0u);
+    TMOL_HOST_DEVICE_FUNC Real3 operator[](int w) const {
+      return (*view)[atom][w];
+    }
+  };
 
-    auto frac_desolv = lk_fraction<Real, MAX_WATER>::V_dV(WI, J, j.lj_radius);
+  struct WatersMatRowView {
+    TMOL_THREAD_PTR(WatersMat const) mat;
 
-    typename lk_bridge_fraction<Real, MAX_WATER>::V_dV_t frac_bridge;
-    if ((tmol::score::ljlk::potentials::ljlk_flag_bits(j.flags)
-         & (tmol::score::ljlk::potentials::LJLK_FLAG_IS_DONOR
-            | tmol::score::ljlk::potentials::LJLK_FLAG_IS_ACCEPTOR))
-        != 0u) {
-      frac_bridge = lk_bridge_fraction<Real, MAX_WATER>::V_dV(
-          I, J, WI, WJ, global.lkb_water_dist);
-    } else {
-      frac_bridge = {0.0, decltype(frac_bridge.dV)::Zero()};
+    TMOL_HOST_DEVICE_FUNC bool load(int w, TMOL_THREAD Real3& out) const {
+      Real const x = (*mat)(w, 0);
+      if (tmol::portable::math::isnan(x)) return false;
+      out[0] = x;
+      out[1] = (*mat)(w, 1);
+      out[2] = (*mat)(w, 2);
+      return true;
     }
 
-    Real const iso_scale = weights[w_lk_ball_iso]
-                           + weights[w_lk_ball] * frac_desolv.V
-                           + weights[w_lk_bridge] * frac_bridge.V;
-    Real const bridge_scale = weights[w_lk_bridge] * lk_iso.V
-                              + weights[w_lk_bridge_uncpl] * Real(0.5);
-    Real3 const d_iso_dI = lk_iso.dV_ddist * dist.dV_dA;
+    TMOL_HOST_DEVICE_FUNC Real3 operator[](int w) const {
+      return Real3{(*mat)(w, 0), (*mat)(w, 1), (*mat)(w, 2)};
+    }
+  };
 
-    Real const weighted_V =
-        lk_iso.V * iso_scale
-        + weights[w_lk_bridge_uncpl] * Real(0.5) * frac_bridge.V;
-
-    return lk_ball_weighted_dVt<Real, MAX_WATER>{
-        d_iso_dI * iso_scale + frac_bridge.dV.dI * bridge_scale,
-        -d_iso_dI * iso_scale
-            + frac_desolv.dV.dJ * (weights[w_lk_ball] * lk_iso.V)
-            + frac_bridge.dV.dJ * bridge_scale,
-        frac_desolv.dV.dWI * (weights[w_lk_ball] * lk_iso.V)
-            + frac_bridge.dV.dWI * bridge_scale,
-        frac_bridge.dV.dWJ * bridge_scale,
-        weighted_V};
-  }
-
-  // Register-lean streaming forward evaluation: reads waters directly from
-  // water_coords without materializing WatersMat arrays in thread registers.
+  // Register-lean streaming forward evaluation: reads waters through stride-
+  // aware row views without materializing WatersMat arrays in thread registers.
+  template <typename WIRow, typename WJRow>
   static def eval_V_stream(
       Real3 I,
       Real3 J,
       Real dist2,
-      TMOL_DEVICE_PTR(Real) wi_coords,
-      int wi_base,
-      TMOL_DEVICE_PTR(Real) wj_coords,
-      int wj_base,
+      TMOL_THREAD WIRow const& wi_row,
+      TMOL_THREAD WJRow const& wj_row,
       Real bonded_path_length,
       LKBallTypeParams<Real> i,
       LKBallTypeParams<Real> j,
       LKBallGlobalParams<Real> global) -> lk_ball_Vt<Real> {
-    using tmol::score::common::coord_from_shared;
     using tmol::score::ljlk::potentials::lj_sigma;
     using tmol::score::ljlk::potentials::ljlk_flag_bits;
     using tmol::score::ljlk::potentials::LJLK_FLAG_IS_ACCEPTOR;
@@ -663,31 +629,37 @@ struct lk_ball_score {
     Real const rw = lkball_globals<Real>::ramp_width_A2();
     Real const d2_low = lk_d2_low(j.lj_radius);
 
-    bool has_w = false;
+    unsigned int wi_mask = 0u;
     Real desolv_exp_sum = Real(0);
+#ifdef __NVCC__
+#pragma unroll 1
+#endif
     for (int w = 0; w < MAX_WATER; ++w) {
-      Real3 const W = coord_from_shared(wi_coords, wi_base + w);
-      if (tmol::portable::math::isnan(W[0])) continue;
-      has_w = true;
+      Real3 W;
+      if (!wi_row.load(w, W)) continue;
+      wi_mask |= (1u << w);
       Real const d2_delta = (J - W).squaredNorm() - d2_low;
       desolv_exp_sum += tmol::portable::math::fast_exp(-d2_delta);
     }
-    if (!has_w) return {Real(0), Real(0), Real(0), Real(0)};
+    if (wi_mask == 0u) return {Real(0), Real(0), Real(0), Real(0)};
 
     Real const sigma = lj_sigma<Real>(i, j, global);
     Real const dist = tmol::portable::math::sqrt(dist2);
-    Real const lk_iso_IJ = lk_isotropic_pair<Real>::V(
-        dist,
-        bonded_path_length,
-        sigma,
-        i.lj_radius,
-        j.lk_volume,
-        i.lk_coeff,
-        i.lk_inv_lambda2,
-        global.distance_threshold,
-        ((ljlk_flag_bits(i.flags) & ljlk_flag_bits(j.flags))
-         & LJLK_FLAG_IS_CARBON_LK)
-            != 0u);
+    Real const lk_iso_IJ =
+        lk_isotropic_pair<Real>::template eval<false>(
+            dist,
+            dist2,
+            bonded_path_length,
+            sigma,
+            i.lj_radius,
+            j.lk_volume,
+            i.lk_coeff,
+            i.lk_inv_lambda2,
+            global.distance_threshold,
+            ((ljlk_flag_bits(i.flags) & ljlk_flag_bits(j.flags))
+             & LJLK_FLAG_IS_CARBON_LK)
+                != 0u)
+            .V;
 
     Real const frac_desolv = lk_exp_ramp_V(desolv_exp_sum, rw);
 
@@ -701,12 +673,18 @@ struct lk_ball_score {
         Real const og = lkball_globals<Real>::overlap_gap_A2();
         Real const ow = lkball_globals<Real>::overlap_width_A2();
         Real b_exp_sum = Real(0);
+#ifdef __NVCC__
+#pragma unroll 1
+#endif
         for (int wi = 0; wi < MAX_WATER; ++wi) {
-          Real3 const WI = coord_from_shared(wi_coords, wi_base + wi);
-          if (tmol::portable::math::isnan(WI[0])) continue;
+          if ((wi_mask & (1u << wi)) == 0u) continue;
+          Real3 const WI = wi_row[wi];
+#ifdef __NVCC__
+#pragma unroll 1
+#endif
           for (int wj = 0; wj < MAX_WATER; ++wj) {
-            Real3 const WJ = coord_from_shared(wj_coords, wj_base + wj);
-            if (tmol::portable::math::isnan(WJ[0])) continue;
+            Real3 WJ;
+            if (!wj_row.load(wj, WJ)) continue;
             b_exp_sum +=
                 tmol::portable::math::fast_exp(-((WI - WJ).squaredNorm() - og));
           }
@@ -728,15 +706,13 @@ struct lk_ball_score {
   // Register-lean streaming backward evaluation: computes scalar desolvation
   // and bridge terms without keeping WatersMat arrays live in registers,
   // scattering water gradients directly through add_dWI / add_dWJ.
-  template <typename AddWI, typename AddWJ>
+  template <typename WIRow, typename WJRow, typename AddWI, typename AddWJ>
   static def eval_weighted_dV_stream(
       Real3 I,
       Real3 J,
       Real dist2,
-      TMOL_DEVICE_PTR(Real) wi_coords,
-      int wi_base,
-      TMOL_DEVICE_PTR(Real) wj_coords,
-      int wj_base,
+      TMOL_THREAD WIRow const& wi_row,
+      TMOL_THREAD WJRow const& wj_row,
       Real bonded_path_length,
       LKBallTypeParams<Real> i,
       LKBallTypeParams<Real> j,
@@ -746,7 +722,6 @@ struct lk_ball_score {
       TMOL_THREAD Real3& dJ_out,
       TMOL_THREAD AddWI const& add_dWI,
       TMOL_THREAD AddWJ const& add_dWJ) -> Real {
-    using tmol::score::common::coord_from_shared;
     using tmol::score::ljlk::potentials::lj_sigma;
     using tmol::score::ljlk::potentials::ljlk_flag_bits;
     using tmol::score::ljlk::potentials::LJLK_FLAG_IS_ACCEPTOR;
@@ -764,8 +739,8 @@ struct lk_ball_score {
     Real desolv_exp_sum = Real(0);
     Real e_w[MAX_WATER];
     for (int w = 0; w < MAX_WATER; ++w) {
-      Real3 const W = coord_from_shared(wi_coords, wi_base + w);
-      if (tmol::portable::math::isnan(W[0])) continue;
+      Real3 W;
+      if (!wi_row.load(w, W)) continue;
       valid_mask |= (1u << w);
       Real const d2_delta = (J - W).squaredNorm() - d2_low;
       Real const e = tmol::portable::math::fast_exp(-d2_delta);
@@ -777,9 +752,9 @@ struct lk_ball_score {
     Real const sigma = lj_sigma<Real>(i, j, global);
     Real3 const delta_ij = I - J;
     Real const dist = tmol::portable::math::sqrt(dist2);
-    Real3 const d_dist_dI = delta_ij * (Real(1) / dist);
-    auto const lk_iso = lk_isotropic_pair<Real>::V_dV(
+    auto const lk_iso = lk_isotropic_pair<Real>::template eval<true>(
         dist,
+        dist2,
         bonded_path_length,
         sigma,
         i.lj_radius,
@@ -798,7 +773,7 @@ struct lk_ball_score {
       Real const sc = w_ball_iso * desolv.dV;
       for (int w = 0; w < MAX_WATER; ++w) {
         if ((valid_mask & (1u << w)) == 0u) continue;
-        Real3 const W = coord_from_shared(wi_coords, wi_base + w);
+        Real3 const W = wi_row[w];
         Real3 const g = (sc * e_w[w]) * (J - W);
         dJ_out += g;
         add_dWI(w, -g);
@@ -806,19 +781,30 @@ struct lk_ball_score {
     }
 
     Real frac_bridge = Real(0);
-    if ((ljlk_flag_bits(j.flags) & (LJLK_FLAG_IS_DONOR | LJLK_FLAG_IS_ACCEPTOR))
-        != 0u) {
+    if ((weights[w_lk_bridge] != Real(0)
+         || weights[w_lk_bridge_uncpl] != Real(0))
+        && (ljlk_flag_bits(j.flags)
+            & (LJLK_FLAG_IS_DONOR | LJLK_FLAG_IS_ACCEPTOR))
+               != 0u) {
       auto const angle = lk_bridge_angle_V_dV(dist2, global.lkb_water_dist);
       if (angle.V > Real(0)) {
         Real const og = lkball_globals<Real>::overlap_gap_A2();
         Real const ow = lkball_globals<Real>::overlap_width_A2();
+        unsigned int wj_mask = 0u;
         Real b_exp_sum = Real(0);
+#ifdef __NVCC__
+#pragma unroll 1
+#endif
         for (int wi = 0; wi < MAX_WATER; ++wi) {
-          Real3 const WI = coord_from_shared(wi_coords, wi_base + wi);
-          if (tmol::portable::math::isnan(WI[0])) continue;
+          if ((valid_mask & (1u << wi)) == 0u) continue;
+          Real3 const WI = wi_row[wi];
+#ifdef __NVCC__
+#pragma unroll 1
+#endif
           for (int wj = 0; wj < MAX_WATER; ++wj) {
-            Real3 const WJ = coord_from_shared(wj_coords, wj_base + wj);
-            if (tmol::portable::math::isnan(WJ[0])) continue;
+            Real3 WJ;
+            if (!wj_row.load(wj, WJ)) continue;
+            wj_mask |= (1u << wj);
             b_exp_sum +=
                 tmol::portable::math::fast_exp(-((WI - WJ).squaredNorm() - og));
           }
@@ -834,33 +820,27 @@ struct lk_ball_score {
           dJ_out -= d_base;
           Real const w_dscale = angle.V * overlap.dV * bridge_scale;
           if (w_dscale != Real(0)) {
+#ifdef __NVCC__
+#pragma unroll 1
+#endif
             for (int wi = 0; wi < MAX_WATER; ++wi) {
-              Real3 const WI = coord_from_shared(wi_coords, wi_base + wi);
-              if (tmol::portable::math::isnan(WI[0])) continue;
+              if ((valid_mask & (1u << wi)) == 0u) continue;
+              Real3 const WI = wi_row[wi];
               Real3 dwi = Real3::Zero();
+#ifdef __NVCC__
+#pragma unroll 1
+#endif
               for (int wj = 0; wj < MAX_WATER; ++wj) {
-                Real3 const WJ = coord_from_shared(wj_coords, wj_base + wj);
-                if (tmol::portable::math::isnan(WJ[0])) continue;
+                if ((wj_mask & (1u << wj)) == 0u) continue;
+                Real3 const WJ = wj_row[wj];
                 Real3 const dw = WI - WJ;
                 Real const e =
                     tmol::portable::math::fast_exp(-(dw.squaredNorm() - og));
-                dwi += e * dw;
+                Real3 const g = e * dw;
+                dwi += g;
+                add_dWJ(wj, (-w_dscale) * g);
               }
               add_dWI(wi, w_dscale * dwi);
-            }
-            for (int wj = 0; wj < MAX_WATER; ++wj) {
-              Real3 const WJ = coord_from_shared(wj_coords, wj_base + wj);
-              if (tmol::portable::math::isnan(WJ[0])) continue;
-              Real3 dwj = Real3::Zero();
-              for (int wi = 0; wi < MAX_WATER; ++wi) {
-                Real3 const WI = coord_from_shared(wi_coords, wi_base + wi);
-                if (tmol::portable::math::isnan(WI[0])) continue;
-                Real3 const dw = WJ - WI;
-                Real const e =
-                    tmol::portable::math::fast_exp(-(dw.squaredNorm() - og));
-                dwj += e * dw;
-              }
-              add_dWJ(wj, w_dscale * dwj);
             }
           }
         }
@@ -870,11 +850,58 @@ struct lk_ball_score {
     Real const iso_scale = weights[w_lk_ball_iso]
                            + weights[w_lk_ball] * frac_desolv
                            + weights[w_lk_bridge] * frac_bridge;
-    Real3 const d_iso_dI = (lk_iso.dV_ddist * iso_scale) * d_dist_dI;
+    // Guard exact dist == 0 (overlapping finite atoms) while preserving NaN/inf
+    // propagation, matching geom.hh::distance subgradient semantics.
+    Real const d_iso_scale =
+        dist == Real(0) ? Real(0) : (lk_iso.dV_ddist * iso_scale) / dist;
+    Real3 const d_iso_dI = d_iso_scale * delta_ij;
     dI_out += d_iso_dI;
     dJ_out -= d_iso_dI;
     return lk_iso.V * iso_scale
            + weights[w_lk_bridge_uncpl] * Real(0.5) * frac_bridge;
+  }
+
+  template <bool UseSharedScratch = false>
+  static def weighted_dV(
+      Real3 I,
+      Real3 J,
+      TMOL_THREAD WatersMat const& WI,
+      TMOL_THREAD WatersMat const& WJ,
+      Real bonded_path_length,
+      LKBallTypeParams<Real> i,
+      LKBallTypeParams<Real> j,
+      LKBallGlobalParams<Real> global,
+      Vec<Real, 4> weights) -> lk_ball_weighted_dVt<Real, MAX_WATER> {
+    lk_ball_weighted_dVt<Real, MAX_WATER> out =
+        lk_ball_weighted_dVt<Real, MAX_WATER>::Zero();
+    WatersMatRowView const wi{&WI};
+    WatersMatRowView const wj{&WJ};
+    auto add_wi = [&](int w, TMOL_THREAD Real3 const& g) {
+      out.dWI(w, 0) += g[0];
+      out.dWI(w, 1) += g[1];
+      out.dWI(w, 2) += g[2];
+    };
+    auto add_wj = [&](int w, TMOL_THREAD Real3 const& g) {
+      out.dWJ(w, 0) += g[0];
+      out.dWJ(w, 1) += g[1];
+      out.dWJ(w, 2) += g[2];
+    };
+    out.weighted_V = eval_weighted_dV_stream(
+        I,
+        J,
+        (I - J).squaredNorm(),
+        wi,
+        wj,
+        bonded_path_length,
+        i,
+        j,
+        global,
+        weights,
+        out.dI,
+        out.dJ,
+        add_wi,
+        add_wj);
+    return out;
   }
 };
 
@@ -889,7 +916,6 @@ class LKBallSingleResData {
   // straight at the immutable source tensors). Metal makes the address space
   // part of the pointer type, so it has to be spelled; see metal_view.hh.
   TMOL_SHARED_PTR(Real) pose_coords;
-  TMOL_DEVICE_PTR(Real) water_coords;
   unsigned char n_polars;
   unsigned char n_occluders;
   TMOL_SHARED_PTR(unsigned char) pol_occ_tile_inds;
@@ -915,6 +941,102 @@ struct LKBallScoringData {
 
 #undef def
 
+namespace detail {
+
+template <tmol::Device Dev, typename Ctx, typename Real>
+struct WaterGradAdder {
+  using Real3 = tmol::portable::Vec<Real, 3>;
+  using GradReal = typename Ctx::Gradient;
+
+  TMOL_THREAD_PTR(Ctx const) ctx;
+  int atom;
+
+  TMOL_DEVICE_FUNC void operator()(int w, TMOL_THREAD Real3 const& g) const {
+    for (int axis = 0; axis < 3; ++axis) {
+      if (g[axis] != Real(0))
+        tmol::score::common::accumulate_grad<Dev, GradReal>::add(
+            (*ctx).dV_d_water_coords[atom][w][axis], g[axis]);
+    }
+  }
+};
+
+}  // namespace detail
+
+// Direct pre-screened pair evaluator taking resolved coordinates and global
+// atom indices so CUDA kernels do not keep per-residue tile/water/param
+// pointers live in registers across tile iterations.
+template <
+    class Potential,
+    int MaxNWater,
+    tmol::Device Dev,
+    bool Derivatives,
+    typename Real,
+    typename Ctx>
+TMOL_DEVICE_FUNC auto lk_ball_atom_pair_direct(
+    TMOL_THREAD Ctx const& ctx,
+    tmol::portable::Vec<Real, 3> polar_xyz,
+    tmol::portable::Vec<Real, 3> occluder_xyz,
+    int polar_atom,
+    int occluder_atom,
+    LKBallTypeParams<Real> polar_params,
+    LKBallTypeParams<Real> occluder_params,
+    LKBallGlobalParams<Real> global,
+    int cp_separation,
+    Vec<Real, 4> weights) {
+  using Real3 = tmol::portable::Vec<Real, 3>;
+  using WaterView = decltype(ctx.water_coords);
+  using WaterRow = typename Potential::template WaterRowView<WaterView>;
+  Real const dist2 = (polar_xyz - occluder_xyz).squaredNorm();
+  WaterRow const wi_row{&ctx.water_coords, polar_atom};
+  WaterRow const wj_row{&ctx.water_coords, occluder_atom};
+
+  if constexpr (!Derivatives) {
+    return Potential::eval_V_stream(
+        polar_xyz,
+        occluder_xyz,
+        dist2,
+        wi_row,
+        wj_row,
+        cp_separation,
+        polar_params,
+        occluder_params,
+        global);
+  } else {
+    using tmol::score::common::accumulate_grad;
+    using GradReal = typename Ctx::Gradient;
+
+    detail::WaterGradAdder<Dev, Ctx, Real> const add_dWI{&ctx, polar_atom};
+    detail::WaterGradAdder<Dev, Ctx, Real> const add_dWJ{&ctx, occluder_atom};
+
+    Real3 dI, dJ;
+    Real const weighted_V = Potential::eval_weighted_dV_stream(
+        polar_xyz,
+        occluder_xyz,
+        dist2,
+        wi_row,
+        wj_row,
+        cp_separation,
+        polar_params,
+        occluder_params,
+        global,
+        weights,
+        dI,
+        dJ,
+        add_dWI,
+        add_dWJ);
+
+    for (int axis = 0; axis < 3; ++axis) {
+      if (dI[axis] != Real(0))
+        accumulate_grad<Dev, GradReal>::add(
+            ctx.dV_d_pose_coords[polar_atom][axis], dI[axis]);
+      if (dJ[axis] != Real(0))
+        accumulate_grad<Dev, GradReal>::add(
+            ctx.dV_d_pose_coords[occluder_atom][axis], dJ[axis]);
+    }
+    return weighted_V;
+  }
+}
+
 // Both passes screen the same geometry and load waters for the same atoms.
 // Only the derivative pass contracts the four channels and scatters forces.
 template <
@@ -922,6 +1044,7 @@ template <
     int MaxNWater,
     tmol::Device Dev,
     bool Derivatives,
+    bool PreScreened = false,
     typename Real,
     typename Ctx>
 TMOL_DEVICE_FUNC auto lk_ball_atom_pair(
@@ -945,86 +1068,34 @@ TMOL_DEVICE_FUNC auto lk_ball_atom_pair(
     else
       return lk_ball_Vt<Real>{};
   };
-  if (cp_separation <= 3) return zero();
+  if constexpr (!PreScreened) {
+    if (cp_separation <= 3) return zero();
+  }
   Real3 const polar_xyz =
       coord_from_shared(polar_block_dat.pose_coords, polar_atom_tile_ind);
   Real3 const occluder_xyz =
       coord_from_shared(occluder_block_dat.pose_coords, occluder_atom_tile_ind);
-  Real const reach = global.distance_threshold;
   Real const dist2 = (polar_xyz - occluder_xyz).squaredNorm();
-  if (dist2 >= reach * reach) return zero();
-
-  auto const polar_params = polar_block_dat.lk_ball_params[polar_ind];
-  auto const occluder_params = occluder_block_dat.lk_ball_params[occluder_ind];
-  int const wi_base = MaxNWater * polar_atom_tile_ind;
-  int const wj_base = MaxNWater * occluder_atom_tile_ind;
-
-  if constexpr (!Derivatives) {
-    return Potential::eval_V_stream(
-        polar_xyz,
-        occluder_xyz,
-        dist2,
-        polar_block_dat.water_coords,
-        wi_base,
-        occluder_block_dat.water_coords,
-        wj_base,
-        cp_separation,
-        polar_params,
-        occluder_params,
-        global);
-  } else {
-    using tmol::score::common::accumulate_grad;
-    using GradReal = typename Ctx::Gradient;
-    int const polar_atom =
-        polar_block_dat.rot_coord_offset + polar_start + polar_atom_tile_ind;
-    int const occluder_atom = occluder_block_dat.rot_coord_offset
-                              + occluder_start + occluder_atom_tile_ind;
-
-    struct WaterGradAdder {
-      TMOL_THREAD Ctx const& ctx;
-      int atom;
-
-      TMOL_DEVICE_FUNC void operator()(
-          int w, TMOL_THREAD Real3 const& g) const {
-        for (int axis = 0; axis < 3; ++axis) {
-          if (g[axis] != Real(0))
-            accumulate_grad<Dev, GradReal>::add(
-                ctx.dV_d_water_coords[atom][w][axis], g[axis]);
-        }
-      }
-    };
-    WaterGradAdder const add_dWI{ctx, polar_atom};
-    WaterGradAdder const add_dWJ{ctx, occluder_atom};
-
-    Real3 dI, dJ;
-    Real const weighted_V = Potential::eval_weighted_dV_stream(
-        polar_xyz,
-        occluder_xyz,
-        dist2,
-        polar_block_dat.water_coords,
-        wi_base,
-        occluder_block_dat.water_coords,
-        wj_base,
-        cp_separation,
-        polar_params,
-        occluder_params,
-        global,
-        weights,
-        dI,
-        dJ,
-        add_dWI,
-        add_dWJ);
-
-    for (int axis = 0; axis < 3; ++axis) {
-      if (dI[axis] != Real(0))
-        accumulate_grad<Dev, GradReal>::add(
-            ctx.dV_d_pose_coords[polar_atom][axis], dI[axis]);
-      if (dJ[axis] != Real(0))
-        accumulate_grad<Dev, GradReal>::add(
-            ctx.dV_d_pose_coords[occluder_atom][axis], dJ[axis]);
-    }
-    return weighted_V;
+  if constexpr (!PreScreened) {
+    Real const reach = global.distance_threshold;
+    if (dist2 >= reach * reach) return zero();
   }
+
+  int const polar_atom =
+      polar_block_dat.rot_coord_offset + polar_start + polar_atom_tile_ind;
+  int const occluder_atom = occluder_block_dat.rot_coord_offset + occluder_start
+                            + occluder_atom_tile_ind;
+  return lk_ball_atom_pair_direct<Potential, MaxNWater, Dev, Derivatives>(
+      ctx,
+      polar_xyz,
+      occluder_xyz,
+      polar_atom,
+      occluder_atom,
+      polar_block_dat.lk_ball_params[polar_ind],
+      occluder_block_dat.lk_ball_params[occluder_ind],
+      global,
+      cp_separation,
+      weights);
 }
 
 }  // namespace potentials
