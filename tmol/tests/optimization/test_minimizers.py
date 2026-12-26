@@ -260,7 +260,20 @@ def test_reused_lbfgs_rejects_invalid_settings_like_fresh(torch_device):
     network = _SegmentedRosenbrock(torch_device)
     _run_min(network, optimizer_cls=factory, optimizer_kwargs=_BASE)
     layout = {**_BASE, "segment_ids": network.segment_ids}
-    for bad in ({"patience": 0}, {"rtol": -1.0}):
+    for bad in (
+        {"patience": 0},
+        {"patience": True},
+        {"history_size": 0},
+        {"history_size": -1},
+        {"max_iter": -1},
+        {"max_iter": False},
+        {"lr": 0.0},
+        {"lr": -1.0},
+        {"lr": float("nan")},
+        {"rtol": -1.0},
+        {"minstep": -1.0},
+        {"minstep": float("nan")},
+    ):
         with pytest.raises(ValueError, match="must be"):
             LBFGS_Armijo([network.x], **{**layout, **bad})
         with pytest.raises(ValueError, match="must be"):
@@ -392,3 +405,110 @@ def test_minimization_with_offloaded_whole_pose_scorer(ubq_pdb, monkeypatch):
     )
     assert torch.isfinite(kin_out.coords).all()
     assert torch.isfinite(cart_out.coords).all()
+
+
+def test_kinforest_default_dof_mask_includes_rbdel_gamma(torch_device):
+    from tmol import extended_pose_stack_from_sequences
+    from tmol.kinematics._kinematics import (
+        JumpDOFTypes,
+        NodeType,
+        PoseStackKinematicsModule,
+    )
+    from tmol.optimization import KinForestSfxnNetwork
+
+    pose = extended_pose_stack_from_sequences(["ACDE"], device=torch_device)
+    sfxn = beta2016_score_function(device=torch_device)
+    ff = FoldForest.reasonable_fold_forest(pose)
+    km = PoseStackKinematicsModule(pose, ff)
+    net = KinForestSfxnNetwork(pose, sfxn, km, dof_mask=None)
+    jump_rows = net.dof_mask[km.kmd.forest.doftype == NodeType.jump]
+    assert jump_rows.shape[0] > 0
+    assert bool(jump_rows[:, : int(JumpDOFTypes.RBdel_gamma) + 1].all())
+
+
+def test_cart_min_explicit_coord_mask_excludes_nan_padding(torch_device):
+    from tmol import PoseStackBuilder, extended_pose_stack_from_sequences
+    from tmol.optimization._minimizers import CartesianSfxnNetwork
+
+    p1 = extended_pose_stack_from_sequences(["ACDE"], device=torch_device)
+    p2 = extended_pose_stack_from_sequences(["AG"], device=torch_device)
+    pm = PoseStackBuilder.from_poses([p1, p2], device=torch_device)
+    coords = pm.coords.clone()
+    coords[~pm.real_atoms] = float("nan")
+    pm = pm.replace(coords=coords)
+    sfxn = beta2016_score_function(device=torch_device)
+    mask = torch.ones(
+        (pm.n_poses, pm.max_n_pose_atoms), dtype=torch.bool, device=torch_device
+    )
+
+    net = CartesianSfxnNetwork(sfxn, pm, coord_mask=mask)
+    assert torch.isfinite(net.masked_coords).all()
+
+    net_real = CartesianSfxnNetwork(sfxn, pm, coord_mask=pm.real_atoms)
+    e_all = net()
+    e_real = net_real()
+    torch.testing.assert_close(e_all, e_real, atol=0, rtol=0)
+    e_all.sum().backward()
+    e_real.sum().backward()
+    torch.testing.assert_close(
+        net.masked_coords.grad, net_real.masked_coords.grad, atol=0, rtol=0
+    )
+
+    minimizer = CartesianMinimizer()
+    out1 = minimizer(pm, sfxn, coord_mask=mask, optimizer_kwargs={"max_iter": 3})
+    first_net = minimizer.network
+    out2 = minimizer(pm, sfxn, coord_mask=mask, optimizer_kwargs={"max_iter": 3})
+    out_real = CartesianMinimizer()(
+        pm, sfxn, coord_mask=pm.real_atoms, optimizer_kwargs={"max_iter": 3}
+    )
+    assert minimizer.network is first_net
+    assert torch.isfinite(out1.coords[out1.real_atoms]).all()
+    torch.testing.assert_close(
+        out1.coords[out1.real_atoms], out2.coords[out2.real_atoms], atol=0, rtol=0
+    )
+    torch.testing.assert_close(
+        out1.coords[out1.real_atoms],
+        out_real.coords[out_real.real_atoms],
+        atol=0,
+        rtol=0,
+    )
+    scorer = sfxn.render_whole_pose_scoring_module(pm)
+    e_before = scorer(pm.coords).sum(dim=0)
+    e_after = scorer(out1.coords).sum(dim=0)
+    assert bool((e_after < e_before).all())
+
+
+@pytest.mark.parametrize("per_pose", [False, True])
+def test_run_min_zero_dofs_and_empty_pose_stack(per_pose, torch_device):
+    from tmol import extended_pose_stack_from_sequences, run_cart_min
+    from tmol.optimization._minimizers import CartesianSfxnNetwork
+
+    pose = extended_pose_stack_from_sequences(["ACDE"], device=torch_device)
+    sfxn = beta2016_score_function(device=torch_device)
+    empty_mask = torch.zeros_like(pose.real_atoms)
+    net_zero = CartesianSfxnNetwork(sfxn, pose, coord_mask=empty_mask)
+    out_zero = _run_min(net_zero, per_pose=per_pose, optimizer_kwargs={"max_iter": 3})
+    assert torch.equal(out_zero.coords, pose.coords)
+
+    out_empty = run_cart_min(
+        pose[0:0], sfxn, optimizer_kwargs={"max_iter": 3}, cuda_graph=False
+    )
+    assert out_empty.n_poses == 0
+
+
+def test_reusable_minimizer_active_to_frozen_clears_optimizer(torch_device):
+    from tmol import extended_pose_stack_from_sequences
+
+    pose = extended_pose_stack_from_sequences(["ACDE"], device=torch_device)
+    sfxn = beta2016_score_function(device=torch_device)
+    minimizer = CartesianMinimizer()
+
+    minimizer(pose, sfxn, optimizer_kwargs={"max_iter": 2})
+    assert minimizer.optimizer is not None
+
+    empty_mask = torch.zeros_like(pose.real_atoms)
+    out = minimizer(pose, sfxn, coord_mask=empty_mask, optimizer_kwargs={"max_iter": 2})
+    assert torch.equal(out.coords, pose.coords)
+    assert minimizer.optimizer is None
+    assert minimizer._lbfgs_factory.optimizer is None
+    assert minimizer.last_optimizer_reused is False

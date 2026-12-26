@@ -418,6 +418,9 @@ def pack_rotamers(
     four and controls the parallel annealer.
     """
     _check_same_device(("pose_stack", pose_stack), ("sfxn", sfxn), ("task", task))
+    if pose_stack.n_poses == 0:
+        validate_anneal_trajectories(n_anneal_trajectories)
+        return pose_stack.clone()
     if seed is not None:
         cuda = pose_stack.device.type == "cuda"
         with torch.random.fork_rng(devices=[pose_stack.device] if cuda else []):

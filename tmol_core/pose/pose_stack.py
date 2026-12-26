@@ -399,9 +399,12 @@ class PoseStack:
 
     def block_type(self, pose_ind: int, block_ind: int) -> Any:
         """Look up the block type for a particular pose and block."""
-        return self.packed_block_types.active_block_types[
-            int(self.block_type_ind[pose_ind, block_ind].item())
-        ]
+        bti = int(self.block_type_ind[pose_ind, block_ind].item())
+        if bti < 0:
+            raise ValueError(
+                f"pose {pose_ind} block {block_ind} is padding (no block type)"
+            )
+        return self.packed_block_types.active_block_types[bti]
 
     def get_constraint_set(self) -> ConstraintSet | None:
         """Return the optional constraint set associated with this pose stack."""
@@ -592,9 +595,49 @@ class PoseStack:
     select_poses = __getitem__
 
 
-register_pytree_class(
-    PoseStack,
-    lambda p: (
+def _array_snapshot(arr: Any) -> Any:
+    if arr is None:
+        return None
+    a = np.asarray(arr)
+    data: Any = tuple(a.flat) if a.dtype == object else a.tobytes()
+    return (a.shape, a.dtype.str, data)
+
+
+class _PDBInfoAux:
+    """Pytree aux wrapper that invalidates JAX caches on in-place PDBInfo edits."""
+
+    __slots__ = ("pdb_info", "snapshot")
+
+    def __init__(self, pdb_info: Any) -> None:
+        self.pdb_info = pdb_info
+        self.snapshot = (
+            None
+            if pdb_info is None
+            else (
+                _array_snapshot(pdb_info.chain_labels),
+                _array_snapshot(pdb_info.residue_labels),
+                _array_snapshot(pdb_info.residue_insertion_codes),
+            )
+        )
+
+    def __eq__(self, other: object) -> bool:
+        return (
+            isinstance(other, _PDBInfoAux)
+            and self.pdb_info is other.pdb_info
+            and self.snapshot == other.snapshot
+        )
+
+    def __hash__(self) -> int:
+        return hash((id(self.pdb_info), self.snapshot))
+
+
+def _flatten_pose_stack(p: PoseStack):
+    pdb_aux = (
+        getattr(p, "_lowered_pdb_info_aux", None)
+        if type(p.block_type_ind).__name__ == "ArgInfo"
+        else None
+    )
+    return (
         (
             p.packed_block_types,
             p.coords,
@@ -605,9 +648,16 @@ register_pytree_class(
             p._chain_id,
             p.constraint_set,
         ),
-        (type(p), p.pdb_info, p.split_block_mapping),
-    ),
-    lambda aux, c: aux[0]._from_layout(
+        (
+            type(p),
+            pdb_aux if pdb_aux is not None else _PDBInfoAux(p.pdb_info),
+            p.split_block_mapping,
+        ),
+    )
+
+
+def _unflatten_pose_stack(aux, c):
+    pose = aux[0]._from_layout(
         packed_block_types=c[0],
         coords=c[1],
         block_coord_offset=c[2],
@@ -616,7 +666,12 @@ register_pytree_class(
         block_type_ind=c[5],
         chain_id=c[6],
         constraint_set=c[7],
-        pdb_info=aux[1],
+        pdb_info=aux[1].pdb_info,
         split_block_mapping=aux[2],
-    ),
-)
+    )
+    if type(c[5]).__name__ == "ArgInfo":
+        pose._lowered_pdb_info_aux = aux[1]
+    return pose
+
+
+register_pytree_class(PoseStack, _flatten_pose_stack, _unflatten_pose_stack)

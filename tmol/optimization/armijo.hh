@@ -2,6 +2,7 @@
 
 // Allocation-free scientific state transitions for segmented Armijo searches.
 // Frameworks own objective evaluation, storage, and loop synchronization.
+#include <cfloat>
 #include <cmath>
 #include <cstdint>
 #include <tmol/utility/portable/device.hh>
@@ -10,6 +11,13 @@
 #include <tmol/score/common/launch_box_macros.hh>
 
 namespace tmol::optimization {
+
+template <typename Real>
+TMOL_DEVICE_FUNC constexpr Real positive_minstep(Real minstep) {
+  Real const floor_step =
+      sizeof(Real) == sizeof(float) ? Real(FLT_MIN) : Real(DBL_MIN);
+  return minstep > Real(0) ? minstep : floor_step;
+}
 
 constexpr int64_t LS_DONE = 0;
 constexpr int64_t LS_INCREASE = 1;
@@ -144,6 +152,7 @@ void launch_armijo_update(
           }
           status_i = LS_DONE;
         } else if (status_i == LS_BACKTRACK) {
+          Real const min_step = positive_minstep(minstep);
           bool const armijo = finite_phi_tr
                               && (phi_trial[i] - phi0[i]
                                   <= trial[i] * sigma_decrease * derphi0[i]);
@@ -151,7 +160,7 @@ void launch_armijo_update(
             accepted_i = trial[i];
             phi_accepted_i = phi_trial[i];
             status_i = LS_DONE;
-          } else if (trial[i] < minstep) {
+          } else if (!(trial[i] >= min_step)) {
             if (finite_phi_tr && phi_trial[i] < phi0[i]) {
               accepted_i = trial[i];
               phi_accepted_i = phi_trial[i];
@@ -198,8 +207,9 @@ void launch_armijo_finalize(
         bool const failed_i = status[i] == LS_FAILED;
         Real selected = accepted[i];
         if (failed_i) {
+          Real const min_step = positive_minstep(minstep);
           Real magnitude = -derphi0[i];
-          magnitude = magnitude < minstep ? minstep : magnitude;
+          magnitude = magnitude < min_step ? min_step : magnitude;
           Real retry = Real(1) / sqrt(magnitude);
           selected = retry < Real(1) ? retry : Real(1);
         }

@@ -11,6 +11,7 @@ from tmol_core.io.extended import EXTENDED_BACKBONE_TORSIONS
 from tmol_core.pose.query import (
     atom_for_residue_label,
     block_for_residue_label,
+    blocks_for_residue_labels,
     constraint_atoms_for_labels,
     get_named_torsions,
     get_torsion_names,
@@ -261,6 +262,62 @@ def test_block_for_residue_label_distinguishes_insertion_codes(api):
     assert plain_block == 1
     assert inserted_block == 2
     assert plain_block != inserted_block
+
+
+def test_blocks_for_residue_labels_jax_jit_relabel_and_ml_dtypes(backend):
+    """JIT invalidates on in-place PDBInfo edits and matches eager on ml_dtypes."""
+    if backend.framework != "jax":
+        pytest.skip("JAX-specific JIT cache and ml_dtypes checks")
+
+    import jax
+    import jax.numpy as jnp
+    from tmol_core.io.extended import create_pose_stack_from_sequences
+
+    pose_stack = create_pose_stack_from_sequences(["AC"], backend="jax")
+    q = jnp.array([1], dtype=jnp.int32)
+    trace_count = [0]
+
+    @jax.jit
+    def lookup(ps, rn):
+        trace_count[0] += 1
+        return blocks_for_residue_labels(ps, 0, "A", rn)
+
+    assert lookup(pose_stack, q).tolist() == [0]
+    assert lookup(pose_stack, q).tolist() == [0]
+    assert trace_count[0] == 1
+
+    assert lookup.lower(pose_stack, q).compile()(pose_stack, q).tolist() == [0]
+    lowered = lookup.lower(pose_stack, q)
+    pose_stack.pdb_info.residue_labels[0, :] = [2, 1]
+    with pytest.raises((TypeError, ValueError)):
+        lowered.compile()(pose_stack, q)
+    traces_before = trace_count[0]
+    assert lookup(pose_stack, q).tolist() == [1]
+    assert lookup(pose_stack, q).tolist() == [1]
+    assert trace_count[0] == traces_before + 1
+
+    for dtype in (
+        jnp.int4,
+        jnp.uint4,
+        jnp.float8_e4m3fn,
+        jnp.float8_e5m2,
+        jnp.float8_e4m3fnuz,
+    ):
+        qv = jnp.array([1], dtype=dtype)
+        assert blocks_for_residue_labels(pose_stack, 0, "A", qv).tolist() == [1]
+        assert jax.jit(lambda ps, rn: blocks_for_residue_labels(ps, 0, "A", rn))(
+            pose_stack, qv
+        ).tolist() == [1]
+
+    pose_stack.pdb_info.residue_labels = numpy.array(
+        [[17, 4294967297]], dtype=numpy.int64
+    )
+    for dtype in (jnp.int4, jnp.float8_e4m3fn):
+        qv = jnp.array([1], dtype=dtype)
+        assert blocks_for_residue_labels(pose_stack, 0, "A", qv).tolist() == [-1]
+        assert jax.jit(lambda ps, rn: blocks_for_residue_labels(ps, 0, "A", rn))(
+            pose_stack, qv
+        ).tolist() == [-1]
 
 
 def test_atom_for_residue_label_returns_pose_block_atom_triple(api):

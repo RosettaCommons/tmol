@@ -319,8 +319,8 @@ class GridGeometry:
     def __post_init__(self):
         if len(self.dims) != 3 or any(dim <= 0 for dim in self.dims):
             raise ValueError("dims must contain three positive integers")
-        if self.voxel_spacing <= 0:
-            raise ValueError("voxel_spacing must be positive")
+        if not math.isfinite(self.voxel_spacing) or self.voxel_spacing <= 0:
+            raise ValueError("voxel_spacing must be finite and positive")
 
     def cartesian_from_zero_based_index(
         self, index: Sequence[int] | torch.Tensor

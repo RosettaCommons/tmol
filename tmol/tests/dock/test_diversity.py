@@ -53,6 +53,25 @@ def test_rejects_npool_above_candidate_count(torch_device):
     energies = torch.randn(4, dtype=torch.float32, device=torch_device)
     with pytest.raises(ValueError):
         select_diverse_low_energy(energies, coords, npool=5, rmsdthreshold=1.0)
+    with pytest.raises(ValueError):
+        select_diverse_low_energy(energies, coords, npool=-1, rmsdthreshold=1.0)
+
+
+@pytest.mark.parametrize("n_candidates", [0, 3])
+@pytest.mark.parametrize("threshold", [0.0, 2.0])
+def test_select_diverse_low_energy_zero_npool(n_candidates, threshold, torch_device):
+    energies = torch.arange(n_candidates, dtype=torch.float32, device=torch_device)
+    coords = torch.zeros((n_candidates, 5, 3), dtype=torch.float32, device=torch_device)
+    selected, count = select_diverse_low_energy(
+        energies, coords, npool=0, rmsdthreshold=threshold
+    )
+    assert selected.shape == (0,)
+    assert selected.dtype == torch.int64
+    assert selected.device == torch_device
+    assert count.shape == ()
+    assert count.dtype == torch.int64
+    assert count.device == torch_device
+    assert int(count) == 0
 
 
 @pytest.mark.parametrize("threshold", [0.0, 0.5])

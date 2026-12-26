@@ -110,6 +110,28 @@ class PDBInfo:
                     setattr(merged, name, left)
                 if right.shape[1] != width:
                     right = numpy.pad(right, ((0, 0), (0, width - right.shape[1])))
+            if (
+                len(rows)
+                and isinstance(left, numpy.ndarray)
+                and isinstance(right, numpy.ndarray)
+                and left.dtype != right.dtype
+            ):
+                if left.dtype.kind in ("U", "S", "O") and right.dtype.kind in (
+                    "U",
+                    "S",
+                    "O",
+                ):
+                    left = left.astype(numpy.result_type(left.dtype, right.dtype))
+                    setattr(merged, name, left)
+                elif left.dtype.kind in ("i", "u") and right.dtype.kind in ("i", "u"):
+                    selected = right[rows]
+                    if selected.size:
+                        info = numpy.iinfo(left.dtype)
+                        lo, hi = int(selected.min()), int(selected.max())
+                        if lo < info.min or hi > info.max:
+                            raise OverflowError(
+                                f"PDBInfo.{name} values in [{lo}, {hi}] cannot fit in {left.dtype}"
+                            )
             for row in rows:
                 left[row] = copy.deepcopy(right[row])
         return merged

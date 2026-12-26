@@ -136,22 +136,24 @@ class CartesianSfxnNetwork(_ReusableSfxnNetwork):
     ):
         super().__init__()
         # Scoring also accepts block masks, but the optimizer indexes atoms.
-        if coord_mask is not None and coord_mask.shape != pose_stack.coords.shape[:2]:
-            raise ValueError(
-                f"coord_mask must select atoms with shape {tuple(pose_stack.coords.shape[:2])}, "
-                f"got {tuple(coord_mask.shape)}"
-            )
+        if coord_mask is not None:
+            if coord_mask.shape != pose_stack.coords.shape[:2]:
+                raise ValueError(
+                    f"coord_mask must select atoms with shape {tuple(pose_stack.coords.shape[:2])}, "
+                    f"got {tuple(coord_mask.shape)}"
+                )
+            effective_mask = coord_mask.to(dtype=torch.bool) & pose_stack.real_atoms
+        else:
+            effective_mask = None
         wpsm = score_function.render_whole_pose_scoring_module(
-            pose_stack, cuda_graph=False, movable_blocks=coord_mask
+            pose_stack, cuda_graph=False, movable_blocks=effective_mask
         )
         self._init_score_tracking(score_function, pose_stack, wpsm)
         self.full_coords = pose_stack.coords.clone().detach()
-        self._frozen_indices = _frozen_atom_indices(pose_stack, coord_mask)
-        self._uses_default_coord_mask = coord_mask is None
-        if coord_mask is None:
-            coord_mask = pose_stack.real_atoms
+        self._frozen_indices = _frozen_atom_indices(pose_stack, effective_mask)
+        self._uses_default_coord_mask = effective_mask is None
         self.coord_mask = (
-            coord_mask.clone() if not self._uses_default_coord_mask else coord_mask
+            pose_stack.real_atoms if effective_mask is None else effective_mask.clone()
         )
         self._coord_flat_idx = (
             self.coord_mask.reshape(-1).nonzero(as_tuple=False).squeeze(-1)
@@ -190,10 +192,14 @@ class CartesianSfxnNetwork(_ReusableSfxnNetwork):
             return False
         if (coord_mask is None) != self._uses_default_coord_mask:
             return False
-        return (
-            coord_mask is None
-            or coord_mask is self.coord_mask
-            or torch.equal(coord_mask, self.coord_mask)
+        if coord_mask is None:
+            return True
+        if coord_mask is self.coord_mask:
+            return True
+        if coord_mask.shape != pose_stack.coords.shape[:2]:
+            return False
+        return torch.equal(
+            coord_mask.to(dtype=torch.bool) & pose_stack.real_atoms, self.coord_mask
         )
 
     def _reset(
@@ -380,7 +386,7 @@ class KinForestSfxnNetwork(_ReusableSfxnNetwork):
             )
             dof_mask[kmd.forest.doftype == NodeType.bond, BondDOFTypes.phi_c] = True
             dof_mask[
-                kmd.forest.doftype == NodeType.jump, : JumpDOFTypes.RBdel_gamma
+                kmd.forest.doftype == NodeType.jump, : int(JumpDOFTypes.RBdel_gamma) + 1
             ] = True
         self.dof_mask = dof_mask
         self._dof_flat_idx = (
@@ -729,7 +735,10 @@ def _run_min(
 ) -> PoseStack:
     """Run minimization on a Cartesian or KinForest scoring network."""
     optimizer_kwargs = {} if optimizer_kwargs is None else dict(optimizer_kwargs)
-    timing_device = next(sfxn_module.parameters()).device if verbose else None
+    if all(p.numel() == 0 for p in sfxn_module.parameters()):
+        return sfxn_module.pose_stack_from_dofs()
+    first_param = next(sfxn_module.parameters(), None)
+    timing_device = first_param.device if verbose and first_param is not None else None
     if timing_device is not None:
         _synchronize_device(timing_device)
     t0 = time.perf_counter()
@@ -749,8 +758,6 @@ def _run_min(
             optimizer_kwargs["n_segments"] = n_segments
 
     optimizer = optimizer_cls(sfxn_module.parameters(), **optimizer_kwargs)
-    if all(p.numel() == 0 for p in sfxn_module.parameters()):
-        return sfxn_module.pose_stack_from_dofs()
     direct_vg_internal = getattr(sfxn_module, "_direct_value_and_grad", None)
     direct_vg = (
         direct_vg_internal
@@ -871,10 +878,14 @@ class _ReusableLBFGSFactory:
         settings = {**LBFGS_DEFAULTS, **options}
         group = optimizer.param_groups[0]
         values = {name: settings[name] for name in optimizer.defaults}
-        validate_settings({**group, **values}, settings["value_only_line_search"])
+        validate_settings(
+            {**group, **values},
+            settings["value_only_line_search"],
+            minstep=settings["minstep"],
+        )
         group.update(values)
         optimizer.defaults.update(values)
-        optimizer._minstep = settings["minstep"]
+        optimizer._minstep = float(settings["minstep"])
         optimizer.verbose = settings["verbose"]
         optimizer.value_only_line_search = settings["value_only_line_search"]
 
@@ -911,6 +922,14 @@ class _ReusableLBFGSFactory:
         self.options = dict(options)
         return self.optimizer
 
+    def clear(self) -> None:
+        if self.optimizer is not None:
+            self.optimizer.release()
+        self.optimizer = None
+        self.parameter = None
+        self.options = None
+        self.last_reused = False
+
 
 class _ReusableMinimizer:
     """Base for topology-reusing minimizers holding a network and L-BFGS factory."""
@@ -924,15 +943,10 @@ class _ReusableMinimizer:
 
     def release_retained_state(self) -> None:
         """Release topology-specific scoring and optimizer state."""
-        if self._lbfgs_factory.optimizer is not None:
-            self._lbfgs_factory.optimizer.release()
+        self._lbfgs_factory.clear()
         self.network = None
         self.optimizer = None
         self.last_optimizer_reused = False
-        self._lbfgs_factory.optimizer = None
-        self._lbfgs_factory.parameter = None
-        self._lbfgs_factory.options = None
-        self._lbfgs_factory.last_reused = False
 
     def _run_network(
         self,
@@ -940,6 +954,11 @@ class _ReusableMinimizer:
         optimizer_kwargs: dict[str, object] | None,
         verbose: bool,
     ) -> PoseStack:
+        if all(p.numel() == 0 for p in self.network.parameters()):
+            self._lbfgs_factory.clear()
+            self.optimizer = None
+            self.last_optimizer_reused = False
+            return self.network.pose_stack_from_dofs()
         selected = (
             self._lbfgs_factory if optimizer_cls is LBFGS_Armijo else optimizer_cls
         )

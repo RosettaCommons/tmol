@@ -560,3 +560,22 @@ def test_fused_ljlk_elec_empty_table_gradient(monkeypatch):
         (torch.Size([0]), torch.Size([0, 0])),
         (torch.Size([0]), torch.Size([3, 0])),
     ]
+
+
+def test_pack_rotamers_empty_pose_stack(torch_device):
+    from tmol import (
+        PackerPalette,
+        PackerTask,
+        extended_pose_stack_from_sequences,
+        pack_rotamers,
+    )
+
+    pose = extended_pose_stack_from_sequences(["ACDE"], device=torch_device)
+    empty = pose[0:0]
+    sfxn = beta2016_score_function(device=torch_device)
+    task = PackerTask(empty, PackerPalette())
+    packed = pack_rotamers(empty, sfxn, task, seed=0)
+    assert packed.n_poses == 0
+    assert packed.coords.shape == empty.coords.shape
+    with pytest.raises(ValueError):
+        pack_rotamers(empty, sfxn, task, n_anneal_trajectories=0)

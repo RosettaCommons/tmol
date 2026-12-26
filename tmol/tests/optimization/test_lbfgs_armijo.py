@@ -1122,3 +1122,197 @@ def test_lbfgs_armijo_divergent_exp_rejects_nonfinite_trial(
         rtol=0,
     )
     assert opt_multi.state[x_multi]["converged"].cpu().tolist() == [True, False]
+
+
+@pytest.mark.parametrize("value_only", [False, True])
+@pytest.mark.parametrize("ragged", [False, True])
+def test_lbfgs_armijo_pickle_roundtrip_preserves_state_and_step(
+    torch_device, value_only, ragged
+):
+    import pickle
+
+    x = torch.nn.Parameter(
+        torch.tensor([3.0, -2.0, 4.0, -1.0], dtype=torch.float64, device=torch_device)
+    )
+    seg = (
+        torch.tensor([0, 0, 0, 1], dtype=torch.int64, device=torch_device)
+        if ragged
+        else None
+    )
+    opt = LBFGS_Armijo(
+        [x],
+        max_iter=2,
+        minstep=1e-9,
+        verbose=False,
+        segment_ids=seg,
+        value_only_line_search=value_only,
+    )
+
+    def make_closures(param):
+        def value_only_fn():
+            sq = param.square()
+            return torch.stack((sq[:3].sum(), sq[3:].sum())) if ragged else sq.sum()
+
+        def closure():
+            param.grad = None
+            loss = value_only_fn()
+            loss.sum().backward()
+            return loss
+
+        return closure, value_only_fn
+
+    c1, vc1 = make_closures(x)
+    opt.step(c1, value_only_closure=vc1 if value_only else None)
+
+    restored = pickle.loads(pickle.dumps(opt))
+    assert restored._minstep == 1e-9
+    assert restored.value_only_line_search is value_only
+    assert restored._n_segments == (2 if ragged else 1)
+
+    p = restored.param_groups[0]["params"][0]
+    c2, vc2 = make_closures(p)
+    restored.step(c2, value_only_closure=vc2 if value_only else None)
+    assert torch.isfinite(p).all()
+
+    restored.reset()
+    restored.param_groups[0]["max_iter"] = 40
+    restored.step(c2, value_only_closure=vc2 if value_only else None)
+    torch.testing.assert_close(p.data, torch.zeros_like(p), atol=1e-5, rtol=0)
+
+    # Legacy state dict without custom fields still restores safely.
+    lp = torch.nn.Parameter(
+        torch.tensor([2.0, -1.0], dtype=torch.float64, device=torch_device)
+    )
+    legacy = LBFGS_Armijo.__new__(LBFGS_Armijo)
+    legacy.__setstate__(
+        {
+            "defaults": dict(opt.defaults),
+            "state": {lp: {}},
+            "param_groups": [
+                {
+                    **opt.param_groups[0],
+                    "params": [lp],
+                }
+            ],
+        }
+    )
+    legacy.reset()
+    legacy.step(lambda: _simple_quad_step(lp))
+    assert torch.isfinite(lp).all()
+
+
+def _simple_quad_step(param):
+    param.grad = None
+    loss = param.square().sum()
+    loss.backward()
+    return loss
+
+
+@pytest.mark.parametrize(
+    "bad_minstep", [None, 0, 0.0, -1e-6, float("nan"), float("inf"), True]
+)
+def test_lbfgs_armijo_rejects_nonpositive_or_nonfinite_minstep(
+    bad_minstep, torch_device
+):
+    from tmol_core.optimization.setup import validate_settings
+
+    x = torch.nn.Parameter(torch.ones(2, device=torch_device))
+    with pytest.raises(ValueError, match="minstep"):
+        LBFGS_Armijo([x], minstep=bad_minstep)
+
+    # A group dict entry must not mask an invalid effective constructor minstep.
+    group = {
+        "lr": 1.0,
+        "max_iter": 5,
+        "rtol": 1e-4,
+        "atol": 1e-4,
+        "gradtol": 1e-4,
+        "history_size": 5,
+        "patience": 1,
+        "minstep": 1e-6,
+    }
+    with pytest.raises(ValueError, match="minstep"):
+        validate_settings(group, False, minstep=bad_minstep)
+
+
+def test_lbfgs_armijo_fp32_underflowing_minstep_with_nan_objective_terminates(
+    torch_device,
+):
+    x = torch.nn.Parameter(
+        torch.tensor([2.0, -3.0], dtype=torch.float32, device=torch_device)
+    )
+    opt = LBFGS_Armijo([x], max_iter=2, minstep=1e-100)
+    calls = 0
+
+    def closure():
+        nonlocal calls
+        calls += 1
+        assert calls <= 256, f"line search did not terminate (calls={calls})"
+        opt.zero_grad()
+        if calls == 1:
+            loss = x.square().sum()
+            loss.backward()
+            return loss
+        x.grad = torch.ones_like(x)
+        return torch.tensor(float("nan"), dtype=torch.float32, device=torch_device)
+
+    opt.step(closure)
+    assert calls <= 256
+    assert torch.isfinite(x.data).all()
+
+
+def test_lbfgs_armijo_scalar_tensor_lr_accepted_and_invalid_rejected(torch_device):
+    import numpy as np
+
+    for good_lr in (
+        torch.tensor(0.5, dtype=torch.float32, device=torch_device),
+        torch.tensor(0.5, dtype=torch.bfloat16, device=torch_device),
+        np.float32(0.5),
+        np.array(0.5, dtype=np.float64),
+    ):
+        x = torch.nn.Parameter(
+            torch.tensor([3.0, -2.0], dtype=torch.float32, device=torch_device)
+        )
+        opt = LBFGS_Armijo([x], lr=good_lr, max_iter=10)
+        opt.step(lambda: _simple_quad_step(x))
+        assert float(x.detach().square().sum()) < 1e-3
+
+    for bad_lr in (
+        torch.tensor([0.5], dtype=torch.float32, device=torch_device),
+        torch.tensor(True, device=torch_device),
+        torch.tensor(float("nan"), device=torch_device),
+        torch.tensor(0.0, device=torch_device),
+        np.array([0.5]),
+        np.bool_(True),
+    ):
+        x = torch.nn.Parameter(torch.ones(2, device=torch_device))
+        with pytest.raises(ValueError, match="lr"):
+            LBFGS_Armijo([x], lr=bad_lr)
+
+
+def test_lbfgs_armijo_legacy_multisegment_unpickle_raises(torch_device):
+    x = torch.nn.Parameter(
+        torch.tensor([3.0, -2.0, 4.0, -1.0], dtype=torch.float64, device=torch_device)
+    )
+    seg = torch.tensor([0, 0, 1, 1], dtype=torch.int64, device=torch_device)
+    opt = LBFGS_Armijo([x], max_iter=2, segment_ids=seg)
+
+    def closure():
+        opt.zero_grad()
+        sq = x.square()
+        loss = torch.stack((sq[:2].sum(), sq[2:].sum()))
+        loss.sum().backward()
+        return loss
+
+    opt.step(closure)
+
+    legacy = LBFGS_Armijo.__new__(LBFGS_Armijo)
+    legacy_state = {x: dict(opt.state[x])}
+    with pytest.raises(ValueError, match="segment metadata"):
+        legacy.__setstate__(
+            {
+                "defaults": dict(opt.defaults),
+                "state": legacy_state,
+                "param_groups": [dict(opt.param_groups[0])],
+            }
+        )
