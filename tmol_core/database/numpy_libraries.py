@@ -30,7 +30,10 @@ from .metal_coordination import MetalCoordinationDatabase
 from .na_torsion import NaTorsionDatabase
 
 
-def _readonly(arr):
+def _readonly(arr, dtype=None):
+    arr = np.asarray(arr, dtype=dtype)
+    if not arr.flags.owndata:
+        arr = arr.copy()
     arr.setflags(write=False)
     return arr
 
@@ -41,9 +44,7 @@ def _load_backbone_tables(path, record_type, array_fields):
             record_type(
                 table_id=str(data[f"t{i}__table_id"]),
                 **{
-                    field: _readonly(
-                        np.asarray(data[f"t{i}__{field}"], dtype=np.float32).copy()
-                    )
+                    field: _readonly(data[f"t{i}__{field}"], dtype=np.float32)
                     for field in array_fields
                 },
                 bbstep=tuple(float(x) for x in data[f"t{i}__bbstep"]),
@@ -51,6 +52,13 @@ def _load_backbone_tables(path, record_type, array_fields):
             )
             for i in range(int(data["__n_tables"]))
         )
+
+
+def _load_backbone_db(cls, path, raw_type, lookup_attr):
+    rows = structure(_load_yaml(path), raw_type)
+    tables = cls.load_tables_from_npz(os.path.splitext(path)[0] + ".npz")
+    db = cls("", getattr(rows, lookup_attr), tables)
+    return attr.evolve(db, uniq_id=db.content_id())
 
 
 @attr.s(auto_attribs=True, frozen=True, slots=True)
@@ -83,11 +91,7 @@ class RamaDatabase:
 
     @classmethod
     def from_file(cls, path):
-        rows = structure(_load_yaml(path), _RamaLookupRaw)
-        stem = os.path.splitext(path)[0]
-        tables = cls.load_tables_from_npz(stem + ".npz")
-        database = cls("", rows.rama_lookup, tables)
-        return attr.evolve(database, uniq_id=database.content_id())
+        return _load_backbone_db(cls, path, _RamaLookupRaw, "rama_lookup")
 
     def content_id(self):
         return _content_hash(self.rama_lookup, self.rama_tables)
@@ -120,11 +124,7 @@ class OmegaBBDepDatabase:
 
     @classmethod
     def from_file(cls, path):
-        rows = structure(_load_yaml(path), _OmegaBBDepLookupRaw)
-        stem = os.path.splitext(path)[0]
-        tables = cls.load_tables_from_npz(stem + ".npz")
-        database = cls("", rows.omega_bbdep_lookup, tables)
-        return attr.evolve(database, uniq_id=database.content_id())
+        return _load_backbone_db(cls, path, _OmegaBBDepLookupRaw, "omega_bbdep_lookup")
 
     def content_id(self):
         return _content_hash(self.bbdep_omega_lookup, self.bbdep_omega_tables)
@@ -206,55 +206,43 @@ class DunbrackRotamerLibrary(_LazyMirroredLibraryMixin):
             source_key = prefix + "data__backbone_source_start"
             return RotamericDataForAA(
                 **{
-                    field: _readonly(np.asarray(data[prefix + "data__" + field]).copy())
+                    field: _readonly(data[prefix + "data__" + field])
                     for field in rot_data_fields
                 },
                 backbone_is_mirrored=(
                     bool(data[mirror_key]) if mirror_key in data else False
                 ),
                 backbone_source_start=(
-                    _readonly(np.asarray(data[source_key]).copy())
-                    if source_key in data
-                    else None
+                    _readonly(data[source_key]) if source_key in data else None
                 ),
             )
 
         with np.load(npz_path, allow_pickle=False) as data:
-            n_rot = int(data["__n_rot"])
-            n_semi = int(data["__n_semi"])
-            rot_libs_out = []
-            for i in range(n_rot):
-                prefix = f"rot{i}__"
-                rot_libs_out.append(
-                    RotamericAADunbrackLibrary(
-                        table_name=str(data[prefix + "table_name"]),
-                        rotameric_data=_load_rot_data(data, prefix),
-                    )
+            rot_libs = tuple(
+                RotamericAADunbrackLibrary(
+                    table_name=str(data[f"rot{i}__table_name"]),
+                    rotameric_data=_load_rot_data(data, f"rot{i}__"),
                 )
-            semi_libs_out = []
-            for i in range(n_semi):
-                prefix = f"semi{i}__"
-                semi_libs_out.append(
-                    SemiRotamericAADunbrackLibrary(
-                        table_name=str(data[prefix + "table_name"]),
-                        rotameric_data=_load_rot_data(data, prefix),
-                        non_rot_chi_start=float(data[prefix + "non_rot_chi_start"]),
-                        non_rot_chi_step=float(data[prefix + "non_rot_chi_step"]),
-                        non_rot_chi_period=float(data[prefix + "non_rot_chi_period"]),
-                        rotameric_chi_rotamers=_readonly(
-                            np.asarray(data[prefix + "rotameric_chi_rotamers"]).copy()
-                        ),
-                        nonrotameric_chi_probabilities=_readonly(
-                            np.asarray(
-                                data[prefix + "nonrotameric_chi_probabilities"]
-                            ).copy()
-                        ),
-                        rotamer_boundaries=_readonly(
-                            np.asarray(data[prefix + "rotamer_boundaries"]).copy()
-                        ),
-                    )
+                for i in range(int(data["__n_rot"]))
+            )
+            semi_libs = tuple(
+                SemiRotamericAADunbrackLibrary(
+                    table_name=str(data[f"semi{i}__table_name"]),
+                    rotameric_data=_load_rot_data(data, f"semi{i}__"),
+                    non_rot_chi_start=float(data[f"semi{i}__non_rot_chi_start"]),
+                    non_rot_chi_step=float(data[f"semi{i}__non_rot_chi_step"]),
+                    non_rot_chi_period=float(data[f"semi{i}__non_rot_chi_period"]),
+                    rotameric_chi_rotamers=_readonly(
+                        data[f"semi{i}__rotameric_chi_rotamers"]
+                    ),
+                    nonrotameric_chi_probabilities=_readonly(
+                        data[f"semi{i}__nonrotameric_chi_probabilities"]
+                    ),
+                    rotamer_boundaries=_readonly(data[f"semi{i}__rotamer_boundaries"]),
                 )
-        return (tuple(rot_libs_out), tuple(semi_libs_out))
+                for i in range(int(data["__n_semi"]))
+            )
+        return (rot_libs, semi_libs)
 
     @classmethod
     def from_file(cls, path):

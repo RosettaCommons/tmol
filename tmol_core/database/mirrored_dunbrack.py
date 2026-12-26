@@ -67,27 +67,17 @@ def _materialize_pending_field(library, field_name: str) -> None:
         if entry is None or entry[0]() is not library:
             return
         spec = entry[1]
-        rot_req, semi_req, mirror_rot, mirror_semi = spec
-        if field_name == "rotameric_libraries":
-            if not rot_req:
-                return
-            base = object.__getattribute__(library, "rotameric_libraries")
-            materialized = (
-                *base,
-                *(mirror_rot(lib) for lib in base if lib.table_name in rot_req),
+        idx = 0 if field_name == "rotameric_libraries" else 1
+        req = spec[idx]
+        if req:
+            base = object.__getattribute__(library, field_name)
+            mirror_fn = spec[idx + 2]
+            object.__setattr__(
+                library,
+                field_name,
+                (*base, *(mirror_fn(lib) for lib in base if lib.table_name in req)),
             )
-            object.__setattr__(library, "rotameric_libraries", materialized)
-            spec[0] = frozenset()
-        elif field_name == "semi_rotameric_libraries":
-            if not semi_req:
-                return
-            base = object.__getattribute__(library, "semi_rotameric_libraries")
-            materialized = (
-                *base,
-                *(mirror_semi(lib) for lib in base if lib.table_name in semi_req),
-            )
-            object.__setattr__(library, "semi_rotameric_libraries", materialized)
-            spec[1] = frozenset()
+            spec[idx] = frozenset()
         if not spec[0] and not spec[1]:
             _PENDING_MIRRORS.pop(obj_id, None)
 
@@ -148,7 +138,7 @@ def _wells_per_chi(data) -> np.ndarray:
 def _mirror_wells(wells: np.ndarray, n_per_column: np.ndarray) -> np.ndarray:
     """Relabel rotamer wells with their mirror images."""
     if wells.size == 0:
-        return wells
+        return wells.copy()
     return n_per_column[None, :] + 1 - wells
 
 
@@ -159,11 +149,27 @@ def _reflect(table: np.ndarray, dims, start, step) -> np.ndarray:
     integer to -2*start/step. Changing the target origin to -start-c*step
     preserves the exact reflected coordinates even for nonaligned grids.
     """
+    if not dims:
+        return table.copy()
+    axes = tuple(d % table.ndim for d in dims)
+    perms = tuple(
+        (
+            int(round(-2.0 * float(dim_start) / float(dim_step)))
+            - np.arange(table.shape[a])
+        )
+        % table.shape[a]
+        for a, dim_start, dim_step in zip(axes, start, step)
+    )
+    if len(axes) == 1:
+        return np.take(table, perms[0], axis=axes[0])
+    if axes == tuple(range(axes[0], axes[0] + len(axes))):
+        idx = [slice(None)] * table.ndim
+        for a, g in zip(axes, np.ix_(*perms)):
+            idx[a] = g
+        return table[tuple(idx)]
     out = table
-    for dim, dim_start, dim_step in zip(dims, start, step):
-        n = out.shape[dim]
-        c = int(round(-2.0 * float(dim_start) / float(dim_step)))
-        out = np.roll(np.flip(out, axis=dim), (c - n + 1) % n, axis=dim)
+    for a, p in zip(axes, perms):
+        out = np.take(out, p, axis=a)
     return out
 
 
@@ -210,6 +216,7 @@ def _mirror_rotameric_data(data):
     counts = _wells_per_chi(data)
     n_chi = data.rotamers.shape[1]
     alias = data.rotamer_alias
+    rotamer_means = -_reflect(data.rotamer_means, dims, start, step)
     return _mirror_record(
         data,
         backbone_is_mirrored=not was_mirrored,
@@ -217,7 +224,7 @@ def _mirror_rotameric_data(data):
         backbone_source_start=None if was_mirrored else data.backbone_dihedral_start,
         rotamers=_mirror_wells(data.rotamers, counts),
         rotamer_probabilities=_reflect(data.rotamer_probabilities, dims, start, step),
-        rotamer_means=-_reflect(data.rotamer_means, dims, start, step),
+        rotamer_means=rotamer_means,
         rotamer_stdvs=_reflect(data.rotamer_stdvs, dims, start, step),
         # entries name rows, which keep their positions; only the backbone bin
         #    they are read from reflects
@@ -233,7 +240,7 @@ def _mirror_rotameric_data(data):
                 axis=1,
             )
             if alias.size
-            else alias
+            else alias.copy()
         ),
     )
 
@@ -335,9 +342,8 @@ def _with_mirrored_libraries(
     if not added:
         return library
 
+    rot_base, semi_base = library.rotameric_libraries, library.semi_rotameric_libraries
     if isinstance(library, _LazyMirroredLibraryMixin):
-        rot_base = library.rotameric_libraries
-        semi_base = library.semi_rotameric_libraries
         rot_req = frozenset(
             lib.table_name for lib in rot_base if lib.table_name in required
         )
@@ -360,19 +366,11 @@ def _with_mirrored_libraries(
         library,
         dun_lookup=tuple(lookup),
         rotameric_libraries=(
-            *library.rotameric_libraries,
-            *(
-                mirror_rotameric(lib)
-                for lib in library.rotameric_libraries
-                if lib.table_name in required
-            ),
+            *rot_base,
+            *(mirror_rotameric(lib) for lib in rot_base if lib.table_name in required),
         ),
         semi_rotameric_libraries=(
-            *library.semi_rotameric_libraries,
-            *(
-                mirror_semi(lib)
-                for lib in library.semi_rotameric_libraries
-                if lib.table_name in required
-            ),
+            *semi_base,
+            *(mirror_semi(lib) for lib in semi_base if lib.table_name in required),
         ),
     )

@@ -1,7 +1,5 @@
 """Logical chain labels for ragged, optionally multichain sequences."""
 
-import copy
-
 import numpy
 
 
@@ -32,57 +30,31 @@ def find_connections_in_sequences(sequences):
     third use of a label is an error. Input sequences are never modified.
     """
     ps_conns = []
-    trimmed_seqs = copy.deepcopy(sequences)
-    for i in range(len(sequences)):
-        labels = {}
-        p_conns = []
-        completed_labels = {}
-        for j, resname in enumerate(sequences[i]):
-            if len(resname) < 6:
-                # X--C-I
-                # is the shortest possible string containing
-                # an inter-residue connection
+    trimmed_seqs = [list(seq) for seq in sequences]
+    for i, seq in enumerate(sequences):
+        labels, p_conns, completed = {}, [], {}
+        for j, resname in enumerate(seq):
+            if len(resname) < 6 or "--" not in resname:
                 continue
             connections = resname.split("--")
-            if len(connections) < 2:
-                # no inter-residue connections specified here,
-                # just a long name for the residue type
-                continue
             trimmed_seqs[i][j] = connections[0]
             for conn in connections[1:]:
                 conn_name, conn_label = conn.split("-")
                 if conn_label in labels:
                     partner, partner_conn_name = labels[conn_label]
                     if partner == -1:
-                        # error: more than two inter-residue connections have
-                        # been given the same connection label
-                        prev_conn = completed_labels[conn_label]
-                        err_msg = (
-                            "Fatal error: found more than two "
-                            + "residue-connections with the "
-                            + 'same connection label: "'
-                            + conn_label
-                            + '"'
-                            + "\nPreviously encountered between residues "
-                            + str(prev_conn[0])
-                            + ", conn "
-                            + prev_conn[1]
-                            + " and "
-                            + str(prev_conn[2])
-                            + ", conn "
-                            + prev_conn[3]
-                            + " and "
-                            + "now found again for "
-                            + str(j)
-                            + " as part of the residue "
-                            + resname
-                            + "\n"
+                        prev = completed[conn_label]
+                        raise ValueError(
+                            "Fatal error: found more than two residue-connections "
+                            f'with the same connection label: "{conn_label}"\n'
+                            f"Previously encountered between residues {prev[0]}, "
+                            f"conn {prev[1]} and {prev[2]}, conn {prev[3]} and now "
+                            f"found again for {j} as part of the residue {resname}\n"
                         )
-                        raise ValueError(err_msg)
-                    conn = (partner, partner_conn_name, j, conn_name)
-                    completed_labels[conn_label] = conn
+                    pair = (partner, partner_conn_name, j, conn_name)
+                    completed[conn_label] = pair
                     labels[conn_label] = (-1, None)
-                    p_conns.append(conn)
+                    p_conns.append(pair)
                 else:
                     labels[conn_label] = (j, conn_name)
         ps_conns.append(p_conns)
@@ -92,56 +64,32 @@ def find_connections_in_sequences(sequences):
 def resolve_connection_pairs(
     active_types, sequences, block_type_indices, residue_connections
 ):
-    """When there are only a handful of inter-residue connections that
-    must be resolved by name, such as disulfides, then handle these
-    few connections one-by-one.
-    """
+    """Resolve named inter-residue connections (such as disulfides) to indices."""
     ps_conn_inds = []
-    bt_inds = block_type_indices
-
-    def conn_ind_for_bt(bt_ind, c_name):
-        bt = active_types[bt_ind]
-        return bt.connection_to_cidx[c_name]
-
     for i, pose_conns in enumerate(residue_connections):
         pose_conn_inds = []
         for r1, c_name1, r2, c_name2 in pose_conns:
-            c1, c2 = None, None
+            c1 = None
             try:
-                bt1_ind = bt_inds[i, r1]
-                bt2_ind = bt_inds[i, r2]
-                c1 = conn_ind_for_bt(bt1_ind, c_name1)
-                c2 = conn_ind_for_bt(bt2_ind, c_name2)
+                bt1_ind, bt2_ind = block_type_indices[i, r1], block_type_indices[i, r2]
+                c1 = active_types[bt1_ind].connection_to_cidx[c_name1]
+                c2 = active_types[bt2_ind].connection_to_cidx[c_name2]
                 pose_conn_inds.append((r1, c1, r2, c2))
             except KeyError:
-                if c1 is None:
-                    missing = (c_name1, r1, bt1_ind, c_name2, r2)
-                else:
-                    missing = (c_name2, r2, bt2_ind, c_name1, r1)
-
-                new_err_msg = (
-                    "Failed to find connection '"
-                    + missing[0]
-                    + "' on residue type '"
-                    + sequences[i][missing[1]]
-                    + "' which is listed as forming a chemical"
-                    + " bond to connection '"
-                    + missing[3]
-                    + "' on residue type '"
-                    + sequences[i][missing[4]]
-                    + "'\n"
-                    + "Valid connection names on '"
-                    + sequences[i][missing[1]]
-                    + "' are: "
-                    + "'"
-                    + "', '".join(
-                        x
-                        for x in active_types[missing[2]].connection_to_cidx.keys()
-                        if x is not None
-                    )
-                    + "'"
+                c_miss, r_miss, bt_miss, c_other, r_other = (
+                    (c_name1, r1, bt1_ind, c_name2, r2)
+                    if c1 is None
+                    else (c_name2, r2, bt2_ind, c_name1, r1)
                 )
-                raise ValueError(new_err_msg)
-
+                valid = "', '".join(
+                    x for x in active_types[bt_miss].connection_to_cidx if x is not None
+                )
+                raise ValueError(
+                    f"Failed to find connection '{c_miss}' on residue type "
+                    f"'{sequences[i][r_miss]}' which is listed as forming a chemical "
+                    f"bond to connection '{c_other}' on residue type "
+                    f"'{sequences[i][r_other]}'\n"
+                    f"Valid connection names on '{sequences[i][r_miss]}' are: '{valid}'"
+                )
         ps_conn_inds.append(pose_conn_inds)
     return ps_conn_inds

@@ -9,7 +9,9 @@ from tmol_core.io.split_block_mapping import SplitBlockMapping
 
 def is_leading_run(items, of) -> bool:
     """Whether ``items`` begin ``of``, as the same objects."""
-    return len(items) <= len(of) and all(a is b for a, b in zip(items, of))
+    return items is of or (
+        len(items) <= len(of) and all(a is b for a, b in zip(items, of))
+    )
 
 
 @dataclass(frozen=True)

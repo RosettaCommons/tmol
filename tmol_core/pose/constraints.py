@@ -9,6 +9,7 @@ from typing import Any, ClassVar
 import attr
 import numpy as np
 
+from tmol_core.pose.bond_separation import _take_axis0
 from tmol_core.runtime import (
     Array,
     Backend,
@@ -27,6 +28,7 @@ TOPOLOGY_ARRAYS = (
     "constraint_num_unique_blocks",
     "constraint_unique_blocks",
 )
+_ALL_ARRAYS = (*TOPOLOGY_ARRAYS, "constraint_params")
 ConstraintFunction = Callable[[Array, Array], Array]
 
 
@@ -123,12 +125,38 @@ class ConstraintTopology:
         return ConstraintTopology(self.n_poses, **merged), repeats
 
     def split(self, index):
-        rows = np.flatnonzero(np.any(self.constraint_atoms[:, :, 0] == index, axis=1))
-        arrays = {k: v[rows].copy() for k, v in self.arrays().items()}
+        return self.take_poses([index])
+
+    def take_poses(self, indices):
+        indices = np.asarray(indices, dtype=np.int64)
+        c_poses = self.constraint_atoms[:, :, 0]
+        if len(indices) == 1:
+            rows = np.flatnonzero(np.any(c_poses == int(indices[0]), axis=1))
+            if not rows.size:
+                return ConstraintTopology.empty(1), rows
+            arrays = {k: v[rows] for k, v in self.arrays().items()}
+            poses = arrays["constraint_atoms"][:, :, 0]
+            poses[poses != -1] = 0
+            arrays["constraint_unique_blocks"][:, 0] = 0
+            return ConstraintTopology(1, **arrays), rows
+        cache: dict[int, np.ndarray] = {}
+        chunks = []
+        for idx in indices:
+            key = int(idx)
+            if key not in cache:
+                cache[key] = np.flatnonzero(np.any(c_poses == key, axis=1))
+            chunks.append(cache[key])
+        if not chunks or not any(c.size for c in chunks):
+            return ConstraintTopology.empty(len(indices)), np.empty(0, dtype=np.int64)
+        counts = np.asarray([c.size for c in chunks], dtype=np.int64)
+        all_rows = np.concatenate(chunks)
+        arrays = {k: v[all_rows] for k, v in self.arrays().items()}
+        new_pose = np.repeat(np.arange(len(indices), dtype=np.int32), counts)
         poses = arrays["constraint_atoms"][:, :, 0]
-        poses[poses != -1] = 0
-        arrays["constraint_unique_blocks"][:, 0] = 0
-        return ConstraintTopology(1, **arrays), rows
+        mask = poses != -1
+        poses[mask] = np.broadcast_to(new_pose[:, None], poses.shape)[mask]
+        arrays["constraint_unique_blocks"][:, 0] = new_pose
+        return ConstraintTopology(len(indices), **arrays), all_rows
 
     @classmethod
     def concatenate(
@@ -345,7 +373,15 @@ class ConstraintSet:
             )
         width = max(p.shape[1] for p in params_list)
         return b.concatenate(
-            [b.pad(p, ((0, 0), (0, width - p.shape[1]))) for p in params_list], axis=0
+            [
+                (
+                    p
+                    if p.shape[1] == width
+                    else b.pad(p, ((0, 0), (0, width - p.shape[1])))
+                )
+                for p in params_list
+            ],
+            axis=0,
         )
 
     @classmethod
@@ -444,10 +480,16 @@ class ConstraintSet:
             (self.constraint_functions, (constraint_function,))
         )
         empty = not self.constraint_functions
-        topology, repeats = self._topology().add(
+        base_topo = (
+            ConstraintTopology.empty(self.n_poses) if empty else self._topology()
+        )
+        topology, repeats = base_topo.add(
             atoms_np, int(remaps[1][0]), replace_empty=empty
         )
-        new_params = b.tile(new_params, (repeats, 1))
+        if repeats != 1:
+            new_params = b.tile(new_params, (repeats, 1))
+        elif empty and b.is_mutable:
+            new_params = b.clone(new_params)
         combined = (
             new_params
             if empty
@@ -479,14 +521,32 @@ class ConstraintSet:
             raise IndexError("constraint pose index is out of range")
         topology, rows = self._topology().split(index)
         b = self._backend()
-        sel = self.constraint_params[
-            b.from_numpy(rows, device=self.device, dtype=b.idx_dtype)
-        ]
+        params = _take_axis0(
+            self.constraint_params,
+            b.from_numpy(rows, device=self.device, dtype=b.idx_dtype),
+        )
         return self._from_topology(
             topology,
-            b.clone(sel) if b.is_mutable else sel,
+            params,
             self.constraint_functions,
             self.device,
+        )
+
+    def _take_poses(self, indices: np.ndarray) -> ConstraintSet:
+        """Select and renumber constraints for a 1-D array of pose indices."""
+        if not len(indices):
+            return self.create_empty(0, device=self.device)
+        topology, rows = self._topology().take_poses(indices)
+        b = self._backend()
+        if rows.size:
+            params = _take_axis0(
+                self.constraint_params,
+                b.from_numpy(rows, device=self.device, dtype=b.idx_dtype),
+            )
+        else:
+            params = b.empty((0, 0), dtype=b.dtype("float32"), device=self.device)
+        return self._from_topology(
+            topology, params, self.constraint_functions, self.device
         )
 
     @classmethod
@@ -527,37 +587,32 @@ class ConstraintSet:
     def clone(self) -> ConstraintSet:
         """Return a copy with independent array storage."""
         b = self._backend()
-        return attr.evolve(
-            self,
-            **{
-                k: b.clone(getattr(self, k))
-                for k in (*TOPOLOGY_ARRAYS, "constraint_params")
-            },
-        )
+        return attr.evolve(self, **{k: b.clone(getattr(self, k)) for k in _ALL_ARRAYS})
 
     def to(self, device: Device) -> ConstraintSet:
         """Return a copy whose arrays and metadata use ``device``."""
         b = self._backend()
         dev = b.resolve_device(device)
+        if dev == self.device and all(
+            b.device_of(getattr(self, k)) == dev for k in _ALL_ARRAYS
+        ):
+            return self
         return attr.evolve(
             self,
             device=dev,
-            **{
-                k: b.to_device(getattr(self, k), dev)
-                for k in (*TOPOLOGY_ARRAYS, "constraint_params")
-            },
+            **{k: b.to_device(getattr(self, k), dev) for k in _ALL_ARRAYS},
         )
 
 
 register_pytree_class(
     ConstraintSet,
     lambda cs: (
-        tuple(getattr(cs, k) for k in (*TOPOLOGY_ARRAYS, "constraint_params")),
+        tuple(getattr(cs, k) for k in _ALL_ARRAYS),
         (type(cs), cs.n_poses, cs.constraint_functions),
     ),
     lambda aux, leaves: aux[0](
         n_poses=aux[1],
         constraint_functions=aux[2],
-        **dict(zip((*TOPOLOGY_ARRAYS, "constraint_params"), leaves)),
+        **dict(zip(_ALL_ARRAYS, leaves)),
     ),
 )
