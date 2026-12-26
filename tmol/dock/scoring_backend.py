@@ -1224,12 +1224,33 @@ class _PopulationMinimizer:
             None,
             variants=candidate_variants,
         )
+        can_single_reset = (
+            n_trials > 1
+            and n_poses % scorer._type_table.size(0) == 0
+            and all(
+                data is None or n_poses % data._pose_tables()[0].size(0) == 0
+                for data in (scorer.live_hbond, scorer.live_lk_ball)
+            )
+        )
+        self.reset_objective = (
+            _LightweightGridObjective(
+                backend,
+                pose_stack,
+                docking_dofs,
+                kin_dtype,
+                None,
+                variants=backend.ligand_variant_dofs,
+            )
+            if can_single_reset
+            else None
+        )
         self.n_trials = n_trials
         pose_major = self.pose_major
         shape = (n_poses, n_trials) if pose_major else (n_trials, n_poses)
         # Capture the objective, not its owner: owner -> lbfgs -> evaluate ->
         # owner otherwise keeps old CUDA graphs alive until cyclic GC.
         objective = self.objective
+        reset_objective = self.reset_objective
 
         def evaluate(x):
             ordered = x if pose_major else x.transpose(0, 1)
@@ -1240,6 +1261,15 @@ class _PopulationMinimizer:
                 return energy, gradient
             return energy.transpose(0, 1), gradient.transpose(0, 1)
 
+        evaluate_initial = None
+        if reset_objective is not None:
+
+            def _evaluate_initial(x):
+                energy, gradient = reset_objective.energy_and_gradient(x.reshape(-1))
+                return energy.to(x.dtype), gradient.reshape(n_poses, -1)
+
+            evaluate_initial = _evaluate_initial
+
         initial = objective.initial_masked_dofs.reshape(*shape, -1)
         x0 = initial[:, 0] if pose_major else initial[0]
         self.lbfgs = BatchedLBFGS(
@@ -1247,6 +1277,7 @@ class _PopulationMinimizer:
             x0.clone(),
             n_trials=n_trials,
             graph=backend.cuda_graph and cuda,
+            evaluate_initial=evaluate_initial,
         )
 
     def minimize(
@@ -1265,6 +1296,8 @@ class _PopulationMinimizer:
             )
         else:
             dest[1:].view(self.n_trials, *fixed_dofs[1:].shape).copy_(fixed_dofs[1:])
+        if self.reset_objective is not None:
+            self.reset_objective.full_dofs.copy_(fixed_dofs)
         # Inactive rows are frozen by lbfgs_update. Amortize the active-mask
         # readback across replays for a GPU population, keeping eager CPU
         # early stopping responsive.

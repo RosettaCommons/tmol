@@ -183,5 +183,187 @@ void LBFGSDispatch<DeviceDispatch, D, Real>::update(
       });
 }
 
+template <
+    template <tmol::Device> class DeviceDispatch,
+    tmol::Device D,
+    typename Real>
+void LBFGSDispatch<DeviceDispatch, D, Real>::direction_ring(
+    ContextManager& mgr,
+    TView<Real, 2, D> x,
+    TView<Real, 2, D> g,
+    TView<Real, 3, D> s_hist,
+    TView<Real, 3, D> y_hist,
+    TView<Real, 2, D> rho,
+    TView<int32_t, 2, D> hist_state,
+    TView<Real, 2, D> pose_scalars,
+    TView<Real, 3, D> trial_x,
+    TView<Real, 2, D> alpha) {
+  int const n_poses =
+      score::common::checked_dispatch_size(x.size(0), "lbfgs_direction_ring");
+  int const n_dofs =
+      score::common::checked_dispatch_size(x.size(1), "lbfgs_direction_ring");
+  int const history = score::common::checked_dispatch_size(
+      s_hist.size(1), "lbfgs_direction_ring");
+  int const n_trials_i = score::common::checked_dispatch_size(
+      trial_x.size(1), "lbfgs_direction_ring");
+
+  LAUNCH_BOX_32;
+  DeviceDispatch<D>::template forall_independent<launch_t>(
+      mgr, n_poses, [=] TMOL_DEVICE_FUNC(int i) {
+        auto d = [&](int k) -> Real& { return trial_x[i][0][k]; };
+        Real a[MAX_HISTORY];
+        int const raw_len = (history > 0) ? int(hist_state[1][i]) : 0;
+        int const len =
+            raw_len < 0 ? 0 : (raw_len > history ? history : raw_len);
+        int const head =
+            (history > 0)
+                ? ((int(hist_state[0][i]) % history + history) % history)
+                : 0;
+        for (int k = 0; k < n_dofs; ++k) d(k) = g[i][k];
+        bool any_rho = false;
+        for (int step = 1; step <= len; ++step) {
+          int slot = head - step;
+          if (slot < 0) slot += history;
+          Real const rho_s = rho[i][slot];
+          if (rho_s != Real(0)) {
+            any_rho = true;
+            Real dot = 0;
+            for (int k = 0; k < n_dofs; ++k) dot += s_hist[i][slot][k] * d(k);
+            a[slot] = rho_s * dot;
+            for (int k = 0; k < n_dofs; ++k)
+              d(k) -= a[slot] * y_hist[i][slot][k];
+          }
+        }
+        Real const gamma_i = pose_scalars[1][i];
+        for (int k = 0; k < n_dofs; ++k) d(k) *= gamma_i;
+        for (int step = len; step >= 1; --step) {
+          int slot = head - step;
+          if (slot < 0) slot += history;
+          Real const rho_s = rho[i][slot];
+          if (rho_s != Real(0)) {
+            Real dot = 0;
+            for (int k = 0; k < n_dofs; ++k) dot += y_hist[i][slot][k] * d(k);
+            Real const b = rho_s * dot;
+            for (int k = 0; k < n_dofs; ++k)
+              d(k) += s_hist[i][slot][k] * (a[slot] - b);
+          }
+        }
+        Real gdv = 0;
+        for (int k = 0; k < n_dofs; ++k) {
+          d(k) = -d(k);
+          gdv += g[i][k] * d(k);
+        }
+        if (gdv >= 0) {
+          gdv = 0;
+          for (int k = 0; k < n_dofs; ++k) {
+            d(k) = -g[i][k];
+            gdv += g[i][k] * d(k);
+          }
+          any_rho = false;
+          hist_state[1][i] = 0;
+        }
+        bool const fresh = !any_rho;
+        Real gmax = 1;
+        for (int k = 0; k < n_dofs; ++k) {
+          gmax = std::max(gmax, std::abs(g[i][k]));
+        }
+        Real const scale = fresh ? pose_scalars[2][i] / gmax : Real(1);
+        pose_scalars[3][i] = gdv;
+        for (int t = n_trials_i - 1; t >= 0; --t) {
+          Real const step = scale * std::pow(Real(0.5), Real(t));
+          alpha[i][t] = step;
+          for (int k = 0; k < n_dofs; ++k) {
+            trial_x[i][t][k] = x[i][k] + step * trial_x[i][0][k];
+          }
+        }
+      });
+}
+
+template <
+    template <tmol::Device> class DeviceDispatch,
+    tmol::Device D,
+    typename Real>
+void LBFGSDispatch<DeviceDispatch, D, Real>::update_ring(
+    ContextManager& mgr,
+    TView<Real, 2, D> x,
+    TView<Real, 2, D> g,
+    TView<Real, 3, D> s_hist,
+    TView<Real, 3, D> y_hist,
+    TView<Real, 2, D> rho,
+    TView<int32_t, 2, D> hist_state,
+    TView<Real, 2, D> pose_scalars,
+    TView<int64_t, 1, D> small,
+    TView<bool, 1, D> active,
+    TView<Real, 3, D> trial_x,
+    TView<Real, 2, D> trial_f,
+    TView<Real, 3, D> trial_g,
+    TView<Real, 2, D> alpha,
+    Real c1,
+    Real atol,
+    int64_t patience) {
+  int const n_poses =
+      score::common::checked_dispatch_size(x.size(0), "lbfgs_update_ring");
+  int const n_dofs =
+      score::common::checked_dispatch_size(x.size(1), "lbfgs_update_ring");
+  int const history =
+      score::common::checked_dispatch_size(s_hist.size(1), "lbfgs_update_ring");
+  int const n_trials = score::common::checked_dispatch_size(
+      trial_f.size(1), "lbfgs_update_ring");
+
+  LAUNCH_BOX_32;
+  DeviceDispatch<D>::template forall_independent<launch_t>(
+      mgr, n_poses, [=] TMOL_DEVICE_FUNC(int i) {
+        if (!active[i]) return;
+        Real const fi = pose_scalars[0][i];
+        Real const gdi = pose_scalars[3][i];
+        int first = -1;
+        for (int t = 0; t < n_trials && first < 0; ++t) {
+          if (trial_f[i][t] <= fi + c1 * alpha[i][t] * gdi) first = t;
+        }
+        if (first < 0) {
+          hist_state[1][i] = 0;
+          pose_scalars[2][i] = pose_scalars[2][i] / 64;
+          small[i] = 0;
+          return;
+        }
+        pose_scalars[2][i] = 1;
+        int const slot =
+            (history > 0)
+                ? ((int(hist_state[0][i]) % history + history) % history)
+                : 0;
+        Real sy = 0, ss = 0, yy = 0;
+        for (int k = 0; k < n_dofs; ++k) {
+          Real const s = trial_x[i][first][k] - x[i][k];
+          Real const y = trial_g[i][first][k] - g[i][k];
+          sy += s * y;
+          ss += s * s;
+          yy += y * y;
+          if (history > 0) {
+            s_hist[i][slot][k] = s;
+            y_hist[i][slot][k] = y;
+          }
+        }
+        bool const useful = sy > Real(1e-10) * std::sqrt(ss) * std::sqrt(yy);
+        if (history > 0) {
+          rho[i][slot] = useful ? Real(1) / std::max(sy, Real(1e-30)) : Real(0);
+          hist_state[0][i] = (slot + 1 == history) ? 0 : (slot + 1);
+          int const raw_len = int(hist_state[1][i]);
+          int const clamped =
+              raw_len < 0 ? 0 : (raw_len > history ? history : raw_len);
+          hist_state[1][i] = (clamped < history) ? (clamped + 1) : history;
+        }
+        if (useful) pose_scalars[1][i] = sy / std::max(yy, Real(1e-30));
+
+        Real const new_f = trial_f[i][first];
+        small[i] = std::abs(new_f - fi) <= atol ? small[i] + 1 : 0;
+        for (int k = 0; k < n_dofs; ++k) {
+          x[i][k] = trial_x[i][first][k];
+          g[i][k] = trial_g[i][first][k];
+        }
+        pose_scalars[0][i] = new_f;
+        if (small[i] >= patience) active[i] = false;
+      });
+}
+
 }  // namespace dock
 }  // namespace tmol
