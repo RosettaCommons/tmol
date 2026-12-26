@@ -8,6 +8,8 @@ prepared multi-chain `PoseStack` and a score function from the same parameter da
 Build partner masks from the author chain labels in `pdb_info`:
 
 ```python
+import torch
+
 chain_labels = pose_stack.pdb_info.chain_labels
 partner_a = torch.as_tensor(chain_labels == "A", device=pose_stack.device)
 partner_b = torch.as_tensor(chain_labels == "B", device=pose_stack.device)
@@ -27,7 +29,7 @@ interface_by_term = calculate_block_pair_ddg(
     pose_stack,
     partner_a,
     partner_b,
-    sfxn=score_function,
+    sfxn=sfxn,
     sum_terms=False,
     minimize=False,
     pack=False,
@@ -44,7 +46,7 @@ a rendered scorer. For shared block indices across the batch, the following
 returns one weighted value per score term and pose.
 
 ```python
-scorer = score_function.render_block_pair_scoring_module(
+scorer = sfxn.render_block_pair_scoring_module(
     pose_stack, interaction_only=True
 )
 cross = (partner_a[0, :, None] & partner_b[0, None, :])
@@ -64,6 +66,9 @@ Construct one pose per requested site/state, then restrict task choices
 monotonically:
 
 ```python
+import torch
+from tmol import PackerPalette, PackerTask, PoseStackBuilder
+
 scan_batch = PoseStackBuilder.from_poses([pose_stack] * n_requests, device=device)
 task = PackerTask(scan_batch, PackerPalette())
 

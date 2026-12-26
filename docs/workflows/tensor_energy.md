@@ -40,7 +40,7 @@ PyTorch scorer, keep its `ScoreFunction` or database alive until preparation
 finishes, or pass `orientation_score=` explicitly.
 
 For custom ligands, load with `prepare_ligands=True, return_context=True` and
-unpack `pose, context`. Pass `scorer=beta2016_score_function(context.parameter_database, device=device)`
+unpack `pose, context`. Pass `scorer=beta2016_score_function(device=device, param_db=context.parameter_database)`
 to `from_pose` or `writer.add_pose` so both stages use the prepared ligand parameters.
 When rebuilding a store, [set the input seeds](../user_guide/benchmarking.md#compare-fastrelax-outcomes)
 as well. The scorer's `seed` controls hydrogen optimization during replay.

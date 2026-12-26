@@ -43,8 +43,9 @@ coordinate-only update with the same layout can reuse it.
 | Full-atom scoring on one topology | `sfxn.render_whole_pose_scoring_module(pose)` | Compiles `WholePosePlan` lazily on first call; reuse while only coordinates change. |
 | Fixed-shape CUDA full-atom replay | `render_whole_pose_scoring_module(pose, cuda_graph="forward")` | Use `"forward_backward"` when differentiating; clone outputs needed across replays. |
 | Heavy-atom scoring on one topology | `EnergyTensorPlan.from_pose(pose)` + `plan.bind(...)` | PyTorch `bind()` defaults to `float64`; pass `dtype=torch.float32` or `optimize_hydrogens=False` when appropriate. |
-| Heavy-atom dataset training / batching | `EnergyTensorStore.from_poses(...)` / `from_files(...)` | Offline deduplicated tables + batched CUDA OptH + `store.prefetch_loader(...)`. |
-| Repeated OptH on a live `PoseStack` | `PreparedOptHTask(pose, flip_NHQ=...)` | Reuses topology setup with `pack_rotamers`; supports `flip_NHQ=True`. |
+| Heavy-atom dataset training / batching | `EnergyTensorStore.from_poses(...)` / `from_files(...)` | Offline deduplicated tables + batched CUDA OptH + `store.prefetch_loader(...)`; shared across PyTorch and JAX. |
+| Repeated OptH on a live `PoseStack` | `PreparedOptHTask(pose, flip_NHQ=...)` | Reuses topology setup with `pack_rotamers`; supports `flip_NHQ=True` (PyTorch only). |
+| Torch-free JAX scoring & AD | `import tmol_jax as tmol` (JAX-only) or `with tmol.use_backend("jax"):` (dual install) | Native CPU/CUDA kernels with `scorer.value_and_grad()` and shared `EnergyTensorStore`; see `docs/jax.md`. |
 
 See `docs/workflows/tensor_energy.md` for preprocessing recipes, sizing rules
 of thumb (`max_parameter_bytes`, `max_batch_bytes`, `max_cached_gpu_bytes`),
@@ -118,11 +119,13 @@ shapes or unsupported dynamic behavior.
 
 ## Validate
 
-Check finite totals and, when requested, finite coordinate gradients. For an
+Check finite totals and, when requested, finite coordinate gradients. Confirm
+that external coordinate tensors match `pose.coords.shape` before calling a
+rendered PyTorch scorer. For an
 optimization or implementation comparison, also compare decomposed weighted
 terms, not only a final total that could hide compensating errors.
 
 Primary references: `docs/user_guide/scoring.md`,
 `docs/workflows/tensor_energy.md`, `docs/workflows/prepared_opth.md`,
-`docs/user_guide/cpu_threading.md`, `docs/workflows/gpu_batching.md`, and
-`docs/api/score.rst`.
+`docs/user_guide/cpu_threading.md`, `docs/workflows/gpu_batching.md`,
+`docs/jax.md`, and `docs/api/score.rst`.

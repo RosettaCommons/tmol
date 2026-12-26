@@ -20,12 +20,15 @@ ordinary all-atom nonbonded terms, and nucleic-acid cartbonded parameters.
 
 ## Repack selected bases
 
-Use `NaChiRotamerSampler` with an explicit block mask:
+Use `NaChiRotamerSampler` with a boolean block mask shaped
+`[n_poses, max_n_blocks]` (for example from `get_polymer_type_mask`):
 
 ```python
-from tmol import pack_rotamers, PackerPalette, PackerTask
+from tmol import PackerPalette, PackerTask, pack_rotamers
 from tmol.pack import IncludeCurrentSampler, NaChiRotamerSampler
+from tmol.pose import get_polymer_type_mask
 
+selected_na_blocks = get_polymer_type_mask(pose_stack, "nucleic_acid")
 task = PackerTask(pose_stack, PackerPalette())
 task.restrict_to_repacking()
 task.disable_packing_by_block_mask(~selected_na_blocks)

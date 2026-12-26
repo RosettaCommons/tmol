@@ -16,10 +16,11 @@
   <a href="https://github.com/RosettaCommons/tmol/blob/master/LICENSE"><img src="https://img.shields.io/badge/license-BSD--3--Clause-blue.svg" alt="License"></a>
 </p>
 
-TMol provides all-atom scoring, packing, minimization, and FastRelax in
-PyTorch and JAX. Both frontends support batches of proteins, nucleic acids,
-ligands, and complexes on CPU or CUDA, with gradients through coordinate
-scoring. On Apple silicon, the PyTorch frontend can offload work to Metal.
+TMol provides all-atom scoring, packing, minimization, and FastRelax in PyTorch
+and JAX, plus ligand docking in PyTorch. Both frontends support batches of
+proteins, nucleic acids, ligands, and complexes on CPU or CUDA, with gradients
+through coordinate scoring. On Apple silicon, the PyTorch frontend can offload
+work to Metal.
 
 [Paper](https://arxiv.org/abs/2611.21857) ·
 [Documentation](https://rosettacommons.github.io/tmol/) ·
@@ -77,6 +78,17 @@ packing or changing atom layout. See the
 gradients, minimization, repacking, FastRelax, and batching, or the
 [model input notebook](https://colab.research.google.com/github/RosettaCommons/tmol/blob/master/docs/model_input_example.ipynb)
 for scoring model predictions.
+
+### Choose the fastest workflow
+
+| Task | Entry point | Guide |
+| --- | --- | --- |
+| Live full-atom scoring, gradients, and CUDA graph replay | `beta2016_score_function` + `render_whole_pose_scoring_module` | [Scoring and analysis](https://rosettacommons.github.io/tmol/latest/user_guide/scoring.html) |
+| Heavy-atom scoring & ML dataset training (PyTorch + JAX) | `EnergyTensorPlan` / `EnergyTensorStore` | [Fixed-topology energy batches](https://rosettacommons.github.io/tmol/latest/workflows/tensor_energy.html) |
+| Repeated OptH on a live `PoseStack` | `PreparedOptHTask` + `pack_rotamers` | [Reusing OptH preparation](https://rosettacommons.github.io/tmol/latest/workflows/prepared_opth.html) |
+| Side-chain packing, minimization, and FastRelax | `pack_rotamers`, `run_cart_min`, `run_kin_min`, `fast_relax` | [Packing](https://rosettacommons.github.io/tmol/latest/workflows/packing.html) · [Optimization](https://rosettacommons.github.io/tmol/latest/user_guide/optimization.html) |
+| Ligand docking (rigid or flexible pocket, PyTorch) | `GridBackend` + `run_docking` | [Ligand docking](https://rosettacommons.github.io/tmol/latest/workflows/ligand_docking.html) |
+| Torch-free JAX or dual-install switching | `import tmol_jax as tmol` / `with tmol.use_backend("jax"):` | [JAX frontend](https://rosettacommons.github.io/tmol/latest/jax.html) |
 
 ## Development
 

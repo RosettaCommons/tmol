@@ -3,26 +3,33 @@
 Start with a prepared `PoseStack` and a score function from the same parameter database.
 
 Fixed-sequence repacking changes conformations while preserving block identities.
-Create a `PackerTask`, restrict it to repacking, and attach samplers:
+Create a `PackerTask`, restrict it to repacking, and attach samplers. Pass
+`ParameterDatabase.get_default()` for canonical proteins or
+`context.parameter_database` when the pose includes prepared ligands:
 
 ```python
-from tmol import pack_rotamers, PackerPalette, PackerTask
+from tmol import ParameterDatabase, PackerPalette, PackerTask, pack_rotamers
 from tmol.pack import (
-    create_dunbrack_sampler_from_database,
     FixedAAChiSampler,
     IncludeCurrentSampler,
+    create_dunbrack_sampler_from_database,
 )
 
+param_db = ParameterDatabase.get_default()  # or context.parameter_database for ligands
 task = PackerTask(pose_stack, PackerPalette())
 task.restrict_to_repacking()
 task.add_conformer_sampler(
-    create_dunbrack_sampler_from_database(context.parameter_database, device=device)
+    create_dunbrack_sampler_from_database(param_db, device=pose_stack.device)
 )
 task.add_conformer_sampler(FixedAAChiSampler())
 task.add_conformer_sampler(IncludeCurrentSampler())
 
 packed_pose_stack = pack_rotamers(pose_stack, sfxn, task)
 ```
+
+For repeated hydrogen optimization (`OptH`) on changing coordinates with a fixed
+topology, use {doc}`PreparedOptHTask <prepared_opth>` to skip rebuilding topology
+setup on every call.
 
 To keep a subset of residues fixed, build a boolean block mask and disable
 packing for those blocks:

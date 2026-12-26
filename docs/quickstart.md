@@ -11,14 +11,15 @@ python -m pip install tmol --only-binary=tmol
 curl -fL https://files.rcsb.org/download/1UBQ.pdb -o 1ubq.pdb
 ```
 
-This installs CPU-only TMol. For CUDA, follow {doc}`installation` and use
-`torch.device("cuda")` below.
+This installs CPU-only TMol. For CUDA, follow {doc}`installation`. The snippet
+below selects CUDA automatically when available and falls back to CPU:
 
 ```python
 import torch
+import tmol
 from tmol import file_from_pose_stack, pose_stack_from_file, beta2016_score_function
 
-device = torch.device("cpu")
+device = torch.device("cuda" if tmol.has_cuda() and torch.cuda.is_available() else "cpu")
 pose = pose_stack_from_file("1ubq.pdb", device=device)
 sfxn = beta2016_score_function(device=device)
 scorer = sfxn.render_whole_pose_scoring_module(pose)
@@ -136,7 +137,7 @@ Score with the extended parameter database returned during preparation.
 ```python
 from io import StringIO
 
-from tmol import atom_array_from_file, pose_stack_from_atom_array
+from tmol import ParameterDatabase, atom_array_from_file, pose_stack_from_atom_array
 from tmol.io import fetch_cif
 
 structure = atom_array_from_file(StringIO(fetch_cif("3PTB")))
@@ -170,8 +171,9 @@ TMol uses fast defaults automatically, including lazy whole-pose plan compilatio
 | Heavy-atom scoring with leaf build & OptH (1 topology) | `EnergyTensorPlan.from_pose(pose)` + `plan.bind()` | PyTorch `bind()` defaults to `float64`; pass `dtype=torch.float32` or `optimize_hydrogens=False` when appropriate. |
 | Heavy-atom scoring/training across a dataset | `EnergyTensorStore.from_poses(...)` / `from_files(...)` | Prepare offline once, then iterate with `store.score_batch(...)` and `store.prefetch_loader(...)`. |
 | Repeated OptH on a live `PoseStack` | `PreparedOptHTask(pose, flip_NHQ=...)` | Reuses topology setup with `pack_rotamers(live, sfxn, prepared, seed=...)`. |
+| Ligand docking (rigid or flexible pocket) | `GridBackend.from_pose_stack(...)` + `run_docking(...)` | Precomputed receptor grids with optional `select_pocket_residues(...)` and exact `finalize=True` refinement. |
 
-See {doc}`Scoring and analysis <user_guide/scoring>`, {doc}`Fixed-topology energy batches <workflows/tensor_energy>`, {doc}`Reusing OptH preparation <workflows/prepared_opth>`, and {doc}`GPU batching <workflows/gpu_batching>` for full guidance.
+See {doc}`Scoring and analysis <user_guide/scoring>`, {doc}`Fixed-topology energy batches <workflows/tensor_energy>`, {doc}`Reusing OptH preparation <workflows/prepared_opth>`, {doc}`GPU batching <workflows/gpu_batching>`, {doc}`Ligand docking <workflows/ligand_docking>`, and {doc}`JAX frontend <jax>` for full guidance.
 
 ## Further workflows
 
