@@ -142,6 +142,92 @@ TMOL_DEVICE_FUNC Scores evaluate_atom_pairs(
   return total;
 }
 
+#ifdef __CUDA_ARCH__
+// Two-phase warp compaction for CUDA (TILE <= 32).
+// Phase 1 screens candidate pairs cheaply (distance cutoff) and packs passing
+// (atom1, atom2) indices into a small per-warp shared-memory buffer via
+// __ballot_sync + __popc. Phase 2 evaluates full 32-lane batches with only
+// (k, count, base) live across the heavy physics evaluator, avoiding register
+// spills while eliminating lane stalls on cutoff-out pairs.
+template <
+    int TILE,
+    int BufCap,
+    typename Scores,
+    typename Data,
+    typename Screen,
+    typename Eval>
+TMOL_DEVICE_FUNC Scores evaluate_atom_pairs_warp_compact(
+    int tid,
+    int pair_shard,
+    int pair_shards,
+    int start1,
+    int start2,
+    bool intra,
+    TMOL_THREAD Data const& data,
+    unsigned short* s_pairs,
+    TMOL_THREAD Screen const& screen,
+    TMOL_THREAD Eval const& eval) {
+  static_assert(TILE <= 32, "warp pair compaction requires TILE <= 32");
+  static_assert(BufCap >= 32, "warp pair buffer must hold at least one warp");
+  Scores total{};
+  int const n1 = min(int(TILE), data.r1.n_atoms - start1);
+  int const n2 = min(int(TILE), data.r2.n_atoms - start2);
+  if (n1 <= 0 || n2 <= 0) return total;
+
+  bool const diagonal = intra && start1 == start2;
+  int const n_pairs = n1 * n2;
+  int const stride = 32 * pair_shards;
+  int base = pair_shard * 32;
+  unsigned const lane_lt_mask = (1u << tid) - 1u;
+
+  while (base < n_pairs) {
+    int count = 0;
+    {
+      int const step_row = stride / n2;
+      int const step_col = stride - step_row * n2;
+      int const init_ind = base + tid;
+      int atom1 = init_ind / n2;
+      int atom2 = init_ind - atom1 * n2;
+      for (; base < n_pairs && count <= BufCap - 32; base += stride) {
+        bool hit = false;
+        if (atom1 < n1 && (!diagonal || atom1 < atom2)) {
+          hit = screen(atom1, atom2, data);
+        }
+        unsigned const mask = __ballot_sync(0xffffffffu, hit);
+        if (mask != 0u) {
+          if (hit) {
+            int const slot = count + __popc(mask & lane_lt_mask);
+            s_pairs[slot] =
+                (unsigned short)((atom1 & 31) | ((atom2 & 31) << 5));
+          }
+          count += __popc(mask);
+        }
+        atom1 += step_row;
+        atom2 += step_col;
+        if (atom2 >= n2) {
+          atom2 -= n2;
+          ++atom1;
+        }
+      }
+    }
+    if (count > 0) {
+      __syncwarp();
+      for (int k = tid; k < count; k += 32) {
+        unsigned short const p = s_pairs[k];
+        auto const values =
+            eval(start1, start2, int(p & 31u), int((p >> 5) & 31u), data);
+        if constexpr (Scores::size() != 0) {
+#pragma unroll
+          for (int t = 0; t < Scores::size(); ++t) total[t] += values[t];
+        }
+      }
+      if (base < n_pairs) __syncwarp();
+    }
+  }
+  return total;
+}
+#endif
+
 namespace detail {
 
 // Load each left tile once. Inter-block pairs visit the full rectangle,

@@ -57,6 +57,10 @@ template <typename Real>
 struct LKBallTile {
   common::AtomPairTile<Real> atoms;
   unsigned char indices[2][lk_tile_size];
+#ifdef __NVCC__
+  static constexpr int kActivePairBuf = 128;
+  unsigned short active_pairs[kActivePairBuf];
+#endif
 };
 
 template <typename Real, class Launch>
@@ -184,6 +188,127 @@ TMOL_DEVICE_FUNC void evaluate_lk_ball_tiles(
                       int start2,
                       bool intra) {
     bool const diagonal = intra && start1 == start2;
+#ifdef __CUDA_ARCH__
+    if constexpr (Dev == tmol::Device::CUDA && nt == 32) {
+      int const n1_pol = tile.r1.n_polars;
+      int const n2_occ = tile.r2.n_occluders;
+      int const n2_pol = diagonal ? 0 : tile.r2.n_polars;
+      int const n1_occ = tile.r1.n_occluders;
+      int const n_first = n1_pol * n2_occ;
+      int const n_total = n_first + n2_pol * n1_occ;
+      if (n_total == 0) return;
+
+      Real const reach = tile.global_params.distance_threshold;
+      Real const reach2 = reach * reach;
+      unsigned short* s_pairs = shared.m.active_pairs;
+      constexpr int kBufCap = LKBallTile<Real>::kActivePairBuf;
+      using Residue =
+          common::PairInput<TMOL_THREAD LKBallSingleResData<Real> const&>;
+
+      DeviceDispatch<Dev>::template for_each_in_workgroup<nt>(
+          [&](int tid) {
+            unsigned const lane_lt_mask = (1u << tid) - 1u;
+            int base = 0;
+            while (base < n_total) {
+              int count = 0;
+              for (; base < n_total && count <= kBufCap - 32; base += 32) {
+                int const idx = base + tid;
+                bool hit = false;
+                unsigned short packed = 0;
+                if (idx < n_total) {
+                  bool const first = idx < n_first;
+                  int const local = first ? idx : (idx - n_first);
+                  int const n_occ = first ? n2_occ : n1_occ;
+                  int const i = local / n_occ;
+                  int const j = local - i * n_occ;
+                  if (!(diagonal && i == j)) {
+                    auto const pol_inds = first ? tile.r1.pol_occ_tile_inds
+                                                : tile.r2.pol_occ_tile_inds;
+                    auto const occ_inds = first ? tile.r2.pol_occ_tile_inds
+                                                : tile.r1.pol_occ_tile_inds;
+                    auto const pol_coords =
+                        first ? tile.r1.pose_coords : tile.r2.pose_coords;
+                    auto const occ_coords =
+                        first ? tile.r2.pose_coords : tile.r1.pose_coords;
+                    int const p = pol_inds[i];
+                    int const o = occ_inds[j];
+                    auto const polar_xyz =
+                        common::coord_from_shared(pol_coords, p);
+                    auto const occluder_xyz =
+                        common::coord_from_shared(occ_coords, o);
+                    if (!((polar_xyz - occluder_xyz).squaredNorm() >= reach2)) {
+                      int const pol_start = first ? start1 : start2;
+                      int const occ_start = first ? start2 : start1;
+                      int const pol_bt =
+                          first ? tile.r1.block_type : tile.r2.block_type;
+                      int const separation =
+                          intra ? ctx.block_type_path_distance[pol_bt]
+                                                              [pol_start + p]
+                                                              [occ_start + o]
+                                : common::count_pair::interres_separation<
+                                      lk_tile_size>(
+                                      tile, first ? p : o, first ? o : p);
+                      if (separation > 3) {
+                        hit = true;
+                        packed = static_cast<unsigned short>(
+                            (i & 31) | ((j & 31) << 5) | (first ? (1 << 10) : 0)
+                            | ((separation == 4) ? (1 << 11) : 0));
+                      }
+                    }
+                  }
+                }
+                unsigned const mask = __ballot_sync(0xffffffffu, hit);
+                if (mask != 0u) {
+                  if (hit) {
+                    s_pairs[count + __popc(mask & lane_lt_mask)] = packed;
+                  }
+                  count += __popc(mask);
+                }
+              }
+              if (count > 0) {
+                __syncwarp();
+                for (int k = tid; k < count; k += 32) {
+                  unsigned short const pkt = s_pairs[k];
+                  int const i = int(pkt & 31u);
+                  int const j = int((pkt >> 5) & 31u);
+                  bool const first = ((pkt >> 10) & 1u) != 0u;
+                  int const separation = ((pkt >> 11) & 1u) ? 4 : 5;
+                  Residue pol = first ? tile.r1 : tile.r2;
+                  Residue occ = first ? tile.r2 : tile.r1;
+                  int const p = pol.pol_occ_tile_inds[i];
+                  int const o = occ.pol_occ_tile_inds[j];
+                  int const pol_start = first ? start1 : start2;
+                  int const occ_start = first ? start2 : start1;
+                  auto const value = lk_ball_atom_pair<
+                      Potential,
+                      lk_max_n_water,
+                      Dev,
+                      Derivatives>(
+                      ctx,
+                      i,
+                      j,
+                      p,
+                      o,
+                      pol,
+                      occ,
+                      tile.global_params,
+                      separation,
+                      pol_start,
+                      occ_start,
+                      weights);
+                  if constexpr (!Derivatives)
+                    tile.add(value);
+                  else if constexpr (AccumulateEnergy)
+                    tile.totals[w_lk_ball] += value;
+                }
+                if (base < n_total) __syncwarp();
+              }
+            }
+          },
+          lane);
+      return;
+    }
+#endif
     auto score = [&](bool first, int i, int j) {
       if (diagonal && i == j) return;
       using Residue =

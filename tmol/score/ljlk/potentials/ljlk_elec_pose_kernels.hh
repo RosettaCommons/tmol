@@ -185,19 +185,30 @@ auto ljlk_elec_native_forward(
     }
 
     using AtomType = int32_t;
+#ifdef __NVCC__
+    constexpr int kActivePairBuf = 256;
+#endif
     SHARED_MEMORY union shared_mem_union {
       shared_mem_union() {}
-      LJLKElecSharedData<Real, tile_size, max_n_conn, AtomType> m;
+      struct {
+        LJLKElecSharedData<Real, tile_size, max_n_conn, AtomType> data;
+#ifdef __NVCC__
+        unsigned short active_pairs[kActivePairBuf];
+#endif
+      } tile;
       CTA_REAL_REDUCE_T_VARIABLE;
     } shared_warps[WG::warps];
     auto& shared = shared_warps[WG::warp_id()];
+#ifdef __CUDA_ARCH__
+    unsigned short* active_pairs = shared.tile.active_pairs;
+#endif
     auto const lane = WG::lane();
 
     using Data = LJLKElecScoringData<Real, AtomType>;
     Data data{};
     tmol::portable::array<Real, n_output_scores> totals{};
     prepare_ljlk_elec_pair<DeviceOperations, D, score_nt>(
-        c, pair, data, shared.m, lane);
+        c, pair, data, shared.tile.data, lane);
 #ifndef __NVCC__
     if (use_cache && cache) {
       if (pair.block1 == pair.block2 || data.r1.n_atoms > tile_size
@@ -259,6 +270,77 @@ auto ljlk_elec_native_forward(
       auto evaluate = ([&](int tid) {
         int const score_tid = tid + pair_shard * score_nt;
         int const score_stride = score_nt * pair_shards;
+#ifdef __CUDA_ARCH__
+        if constexpr (D == tmol::Device::CUDA && score_nt == tile_size) {
+          auto screen = [&](int atom1, int atom2, Data const& pair_data) {
+            Real3 const delta = coord_from_shared(pair_data.r1.coords, atom1)
+                                - coord_from_shared(pair_data.r2.coords, atom2);
+            return !(delta.squaredNorm() >= cutoff2);
+          };
+          auto eval_hit = [&](int pair_start1,
+                              int pair_start2,
+                              int atom1,
+                              int atom2,
+                              Data const& pair_data) {
+            Real3 const delta = coord_from_shared(pair_data.r1.coords, atom1)
+                                - coord_from_shared(pair_data.r2.coords, atom2);
+            Real const dist2 = delta.squaredNorm();
+            Real const dist = tmol::portable::math::sqrt(dist2);
+            auto const result =
+                evaluate_ljlk_elec_pair<require_gradient, tile_size>(
+                    pair_start1,
+                    pair_start2,
+                    atom1,
+                    atom2,
+                    intra,
+                    pair_data,
+                    dist2,
+                    dist,
+                    c);
+            if (require_gradient) {
+              common::add_pair_gradient<weighted, false, D, GradReal>(
+                  pair_data.r1.rot_coord_offset + pair_start1 + atom1,
+                  pair_data.r2.rot_coord_offset + pair_start2 + atom2,
+                  dist,
+                  delta,
+                  result.derivative,
+                  c.score_weights,
+                  dV_dcoords,
+                  derivative_scale);
+            }
+            if constexpr (compute_scores)
+              return result.energy;
+            else
+              return PairScores{};
+          };
+          auto const scores = common::evaluate_atom_pairs_warp_compact<
+              tile_size,
+              kActivePairBuf,
+              PairScores>(
+              tid,
+              pair_shard,
+              pair_shards,
+              start1,
+              start2,
+              intra,
+              data,
+              active_pairs,
+              screen,
+              eval_hit);
+          if constexpr (compute_scores) {
+            if constexpr (weighted) {
+              totals[0] += c.score_weights[0] * scores[0]
+                           + c.score_weights[1] * scores[1]
+                           + c.score_weights[2] * scores[2]
+                           + c.score_weights[3] * scores[3];
+            } else {
+#pragma unroll
+              for (int t = 0; t < totals.size(); ++t) totals[t] += scores[t];
+            }
+          }
+          return;
+        }
+#endif
         auto score = [&](int row, int col, int i, int j, Data const& tile) {
           if (use_cache && cache && cache->reuse[j]) return cache->scores[i][j];
           auto result = pair_score(row, col, i, j, tile);
@@ -284,7 +366,7 @@ auto ljlk_elec_native_forward(
     });
 
     common::tile_evaluate_rot_pair<DeviceOperations, D, tile_size, pair_mode>(
-        pair, data, shared.m, load_tile, eval_pairs, lane);
+        pair, data, shared.tile.data, load_tile, eval_pairs, lane);
     if (compute_scores) {
       // Every lane participates. Only lane zero writes the reduced score.
       auto reduce = [&](int tid) {

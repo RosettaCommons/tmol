@@ -1469,6 +1469,122 @@ def test_cpu_rotamer_terms_run_concurrently(monkeypatch: pytest.MonkeyPatch) -> 
     torch.testing.assert_close(scores.to_dense(), torch.tensor([[[2.0]]]))
 
 
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+def test_nonbonded_nonfinite_coords_and_waters_preserve_parity(
+    ubq_pdb, default_database, torch_device: torch.device, dtype: torch.dtype
+) -> None:
+    from tmol.score._standard_terms import (
+        LKBallEnergyTerm,
+        _lk_ball_args,
+        _water_inputs,
+    )
+
+    op = _load_bridge()
+    groups = (
+        (
+            "ljlk_elec",
+            (
+                ScoreType.fa_ljatr,
+                ScoreType.fa_ljrep,
+                ScoreType.fa_lk,
+                ScoreType.fa_elec,
+            ),
+        ),
+        (
+            "lk_ball",
+            (
+                ScoreType.lk_ball,
+                ScoreType.lk_ball_iso,
+                ScoreType.lk_bridge,
+                ScoreType.lk_bridge_uncpl,
+            ),
+        ),
+    )
+
+    def eval_whole_pose(
+        device: torch.device, score_types: tuple[ScoreType, ...], mode: str
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        pose = pose_stack_from_file(
+            ubq_pdb, device=device, residue_end=6, optimize_hydrogens=False
+        )
+        sfxn = ScoreFunction(default_database, device=device)
+        for score_type in score_types:
+            sfxn.set_weight(score_type, 1.0)
+        scorer = sfxn.render_whole_pose_scoring_module(pose)
+        coords = pose.coords.detach().clone().to(dtype)
+        if mode == "nan":
+            coords[0, 4, 0] = float("nan")
+        else:
+            coords[0, 4, 0] = float("inf")
+            coords[0, 24, 0] = float("inf")
+        energy, grad = scorer.value_and_grad(coords, use_graph=False)
+        return energy.detach().cpu(), grad.detach().cpu()
+
+    for name, score_types in groups:
+        for mode in ("nan", "same_sign_inf"):
+            energy, grad = eval_whole_pose(torch_device, score_types, mode)
+            ref_energy, ref_grad = eval_whole_pose(
+                torch.device("cpu"), score_types, mode
+            )
+            if mode == "nan" or name == "ljlk_elec":
+                assert bool(energy.isnan().any())
+            assert bool((~grad.isfinite()).any())
+            assert torch.equal(energy.isnan(), ref_energy.isnan())
+            assert torch.equal(grad.isfinite(), ref_grad.isfinite())
+            assert torch.equal(grad.isnan(), ref_grad.isnan())
+
+    def eval_lk_ball_direct(
+        device: torch.device, mode: str
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        pose = pose_stack_from_file(
+            ubq_pdb, device=device, residue_end=6, optimize_hydrogens=False
+        )
+        sfxn = ScoreFunction(default_database, device=device)
+        for score_type in groups[1][1]:
+            sfxn.set_weight(score_type, 1.0)
+        term = sfxn.render_whole_pose_scoring_module(pose).term_modules[0]
+        coords = pose.coords.detach().clone().to(dtype)
+        common_base = (coords.reshape(-1, 3), *term.common_parameters)
+        params = [
+            p.to(dtype) if isinstance(p, torch.Tensor) and p.is_floating_point() else p
+            for p in term.term_parameters
+        ]
+        wargs = _water_inputs(common_base, params, params[29])
+        with torch.no_grad():
+            waters = op.water_gen(common_base[0], wargs).clone()
+        has_w0 = waters[:, 0, 0].isfinite()
+        if mode == "inf_water":
+            waters[has_w0, 2, :] = 0.0
+            waters[has_w0, 2, 0] = float("inf")
+        else:
+            coords[0, 0, 0] = float("inf")
+            coords[0, 6, 0] = float("inf")
+        coords.requires_grad_(True)
+        waters.requires_grad_(True)
+        common = (coords.reshape(-1, 3), *term.common_parameters)
+        lk_scores, _ = LKBallEnergyTerm._score_ops.pose(
+            *_lk_ball_args(common, params, False),
+            term._empty_block_neighbors,
+            waters=waters,
+            water_meta=(),
+            split_pairs=params[30],
+        )
+        dx, dw = torch.autograd.grad(lk_scores.sum(), (coords, waters))
+        return lk_scores.detach().cpu(), dx.detach().cpu(), dw.detach().cpu()
+
+    for mode in ("inf_water", "same_sign_inf"):
+        lk_scores, dx, dw = eval_lk_ball_direct(torch_device, mode)
+        ref_scores, ref_dx, ref_dw = eval_lk_ball_direct(torch.device("cpu"), mode)
+        assert bool(lk_scores.isfinite().all())
+        assert int((~dx.isfinite()).sum()) > 0
+        if mode == "inf_water":
+            assert int((~dw.isfinite()).sum()) > 0
+        assert torch.equal(lk_scores.isnan(), ref_scores.isnan())
+        assert torch.equal(dx.isfinite(), ref_dx.isfinite())
+        assert torch.equal(dx.isnan(), ref_dx.isnan())
+        assert torch.equal(dw.isfinite(), ref_dw.isfinite())
+
+
 def test_cuda_graphed_protein_score_matches_eager(ubq_pdb, torch_device):
     if torch_device.type != "cuda":
         pytest.skip("CUDA graph test")
