@@ -1,12 +1,11 @@
 """Tensor type attributes for torch arrays."""
 
-import typing
+from functools import singledispatch
 import numbers
+import typing
 
 import numpy
 import torch
-
-from functools import singledispatch
 
 from ._tensor import _TensorType, _cat_internal
 
@@ -28,15 +27,13 @@ _torch_dtype_mapping = {
 @singledispatch
 def _torch_dtype(dt):
     """Resolve a torch dtype via numpy's dtype parsing system."""
-    explict_dtype = _torch_dtype_mapping.get(dt, None)
-
-    if explict_dtype:
-        return explict_dtype
+    explicit_dtype = _torch_dtype_mapping.get(dt)
+    if explicit_dtype is not None:
+        return explicit_dtype
 
     numeric_type = numpy.dtype(dt).type
-
-    torch_type = _torch_dtype_mapping.get(numeric_type, None)
-    if not torch_type:
+    torch_type = _torch_dtype_mapping.get(numeric_type)
+    if torch_type is None:
         raise ValueError(f"Unsupported dtype: {dt} numeric type: {numeric_type}")
 
     return torch_type
@@ -64,28 +61,26 @@ class Tensor(_TensorType):
 
     @classmethod
     def convert(cls, value):
-        if isinstance(value, torch.Tensor):
-            value = value
-        elif isinstance(value, numpy.ndarray):
-            if value.dtype.type == numpy.bool_:
-                value = value.astype("u1")
-            value = torch.from_numpy(value)
-        elif isinstance(value, numbers.Number):
-            value = torch.Tensor([value])[0]
-        else:
-            value = torch.Tensor(value)
+        if not isinstance(value, torch.Tensor):
+            if isinstance(value, numpy.ndarray):
+                if value.dtype.type == numpy.bool_:
+                    value = value.astype("u1")
+                value = torch.from_numpy(value)
+            elif isinstance(value, numbers.Number):
+                value = torch.Tensor([value])[0]
+            else:
+                value = torch.Tensor(value)
 
-        if not value.dtype == cls.dtype:
+        if value.dtype != cls.dtype:
             value = value.to(cls.dtype)
 
-        if value.shape == () and [d.size for d in cls.shape.dims] == [1]:
+        if value.ndim == 0 and cls._shape_meta()[1]:
             value = value.reshape(1)
 
         cls.validate(value)
-
         return value
 
 
 @_cat_internal.register(torch.Tensor)
 def _cat_tensor(first, rest, dim=0, out=None):
-    return torch.cat([first] + list(rest), dim=dim, out=out)
+    return torch.cat([first, *rest], dim=dim, out=out)

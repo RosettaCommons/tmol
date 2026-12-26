@@ -82,3 +82,16 @@ def test_convert_attrs(example):
     for args, kwargs in invalid:
         with pytest.raises((TypeError, ValueError)):
             func(*args, **kwargs)
+
+
+@pytest.mark.parametrize("mixin,raw_val", [(ValidateAttrs, 1), (ConvertAttrs, "1")])
+def test_attrs_respects_resolve_types_after_unresolved_attempt(mixin, raw_val):
+    @attr.s(auto_attribs=True)
+    class Deferred(mixin):
+        value: "int"
+
+    with pytest.raises(TypeError):
+        Deferred(raw_val)
+
+    attr.resolve_types(Deferred)
+    assert Deferred(raw_val).value == 1
