@@ -78,15 +78,16 @@ template <
     typename Context,
     typename Ctx>
 void launch_rotamer_pairs(Context& mgr, Ctx const& ctx) {
-  LAUNCH_BOX_32;
   int const n =
       checked_dispatch_size(ctx.pair_counts.size(0), "rotamer dispatch stage");
   auto run = ([=] TMOL_DEVICE_FUNC(int candidate) {
     rot_pair_body<Fill, D, Real, Int>(ctx, candidate);
   });
   if constexpr (D == Device::CUDA) {
-    Ops<D>::template foreach_independent_workgroup<launch_t>(mgr, n, run);
+    LAUNCH_BOX_128;
+    Ops<D>::template foreach_independent_warp_workgroup<launch_t>(mgr, n, run);
   } else {
+    LAUNCH_BOX_32;
     Ops<D>::template forall_independent<launch_t>(mgr, n, run);
   }
 }

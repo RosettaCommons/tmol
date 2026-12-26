@@ -74,6 +74,24 @@ TMOL_HOST_DEVICE_FUNC IgChunk ig_chunk_fast(int local, int count, int width) {
   }
 }
 
+struct IgChunkPos {
+  int index, offset;
+};
+
+template <int ChunkSize>
+TMOL_HOST_DEVICE_FUNC IgChunkPos ig_chunk_pos(int local, int width) {
+  if constexpr (ChunkSize == 16) {
+    return {
+        static_cast<int>(static_cast<unsigned int>(local) >> 4), local & 15};
+  } else if constexpr (ChunkSize == 32) {
+    return {
+        static_cast<int>(static_cast<unsigned int>(local) >> 5), local & 31};
+  } else {
+    int const index = local / width;
+    return {index, local - index * width};
+  }
+}
+
 // Missing chunks carry offset -1 and contribute zero.
 template <typename Energies>
 TMOL_HOST_DEVICE_FUNC float ig_pair_energy(
