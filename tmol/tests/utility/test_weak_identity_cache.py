@@ -1,15 +1,96 @@
 """Weak identity cache publication must respect owner and CUDA lifetimes."""
 
+from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 import threading
 
+import attr
 import pytest
 import torch
 
 from tests.scientific.database import Owner, cached_resolver
 from tmol.tests._torch import requires_cuda
+import tmol.utility.weak_identity_cache as wic
 from tmol.utility.weak_identity_cache import WeakIdentityLRU, _cuda_devices
+
+
+def test_type_plan_and_device_traversal_containers(monkeypatch):
+    """Device discovery plans dataclasses, attrs, mappings, sequences, and cycles."""
+
+    class _CustomMapping(Mapping):
+        def __init__(self, data):
+            self._data = data
+
+        def __getitem__(self, k):
+            return self._data[k]
+
+        def __iter__(self):
+            return iter(self._data)
+
+        def __len__(self):
+            return len(self._data)
+
+    class _SubList(list):
+        pass
+
+    @dataclass
+    class _EmptyDC:
+        pass
+
+    @dataclass
+    class _OneDC:
+        a: object
+
+    @dataclass
+    class _TwoDC:
+        a: object
+        b: object
+
+    @attr.s(auto_attribs=True)
+    class _EmptyAttrs:
+        pass
+
+    @attr.s(auto_attribs=True)
+    class _OneAttrs:
+        a: object
+
+    @attr.s(auto_attribs=True)
+    class _TwoAttrs:
+        a: object
+        b: object
+
+    class _Plain:
+        pass
+
+    class _MockTensor:
+        device = torch.device("cuda:0")
+
+    monkeypatch.setattr(torch.cuda, "is_initialized", lambda: True)
+    monkeypatch.setattr(wic, "_TYPE_PLAN_MAXSIZE", 4)
+    monkeypatch.setattr(wic, "_TYPE_PLAN", {})
+    orig_plan = wic._plan_for_type
+    monkeypatch.setattr(
+        wic,
+        "_plan_for_type",
+        lambda cls: (wic._KIND_TENSOR, None) if cls is _MockTensor else orig_plan(cls),
+    )
+
+    fake = _MockTensor()
+    cpu_t = torch.zeros(1)
+    container = {
+        "dc": (_EmptyDC(), _OneDC(cpu_t), _TwoDC(_Plain(), _SubList([fake]))),
+        "attrs": (
+            _EmptyAttrs(),
+            _OneAttrs(1),
+            _TwoAttrs(frozenset(), _CustomMapping({"k": fake})),
+        ),
+        "empty": ({}, []),
+    }
+    assert _cuda_devices(container) == {torch.device("cuda:0")}
+    # Uninitialized CUDA skips planning completely.
+    monkeypatch.setattr(torch.cuda, "is_initialized", lambda: False)
+    assert _cuda_devices(container) == set()
 
 
 def test_cuda_devices_skips_uninitialized_cuda(monkeypatch):

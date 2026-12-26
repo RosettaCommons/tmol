@@ -715,6 +715,65 @@ def test_weight_updates_after_inference(default_database, torch_device, evaluate
     assert score.weights_tensor().tolist() == [1.0, 3.0, 0.0]
 
 
+@pytest.mark.parametrize("apply_weights", [True, False])
+@pytest.mark.parametrize("requires_grad", [False, True])
+def test_block_pair_score_interactions_matches_full_matrix(
+    ubq_pdb, default_database, torch_device, apply_weights, requires_grad
+):
+    """Sparse interaction scoring matches indexing the full block-pair tensor."""
+    pose = pdb_fragment(tmol, ubq_pdb, torch_device, 6)
+    sfxn = beta2016_score_function(device=torch_device, param_db=default_database)
+    scorer = sfxn.render_block_pair_scoring_module(pose)
+    pairs = torch.tensor(
+        [[0, 1], [1, 3], [2, 5]], dtype=torch.int64, device=torch_device
+    )
+
+    coords_ref = pose.coords.detach().clone().requires_grad_(requires_grad)
+    coords_sub = pose.coords.detach().clone().requires_grad_(requires_grad)
+
+    full = scorer(coords_ref, sum_terms=False, apply_weights=apply_weights)
+    expected = full[..., pairs[:, 0], pairs[:, 1]].sum(dim=2)
+    actual = scorer.score_interactions(
+        coords_sub, pairs, sum_terms=False, apply_weights=apply_weights
+    )
+    torch.testing.assert_close(actual, expected, atol=1e-5, rtol=1e-5)
+
+    # Also verify the active-lane sparse interaction fast path matches exactly.
+    from tmol.score._score_function import ZeroTermPoseScoringModule
+
+    lanes = [
+        i
+        for i, owner in enumerate(
+            t for t in scorer.term_modules for _ in range(t.n_score_types)
+        )
+        if not isinstance(owner, ZeroTermPoseScoringModule)
+    ]
+    scorer._interaction_lanes = torch.tensor(lanes, device=torch_device)
+    coords_fast = pose.coords.detach().clone().requires_grad_(requires_grad)
+    fast = scorer.score_interactions(
+        coords_fast, pairs, sum_terms=False, apply_weights=apply_weights
+    )
+    torch.testing.assert_close(fast, expected, atol=1e-5, rtol=1e-5)
+
+    if requires_grad:
+        (g_ref,) = torch.autograd.grad(expected.sum(), coords_ref)
+        (g_sub,) = torch.autograd.grad(actual.sum(), coords_sub)
+        (g_fast,) = torch.autograd.grad(fast.sum(), coords_fast)
+        torch.testing.assert_close(g_sub, g_ref, atol=1e-5, rtol=1e-5)
+        torch.testing.assert_close(g_fast, g_ref, atol=1e-5, rtol=1e-5)
+
+    summed = scorer.score_interactions(
+        pose.coords, pairs, sum_terms=True, apply_weights=apply_weights
+    )
+    torch.testing.assert_close(summed, expected.sum(dim=0), atol=1e-5, rtol=1e-5)
+    with pytest.raises(ValueError, match="shape"):
+        scorer.score_interactions(
+            pose.coords, torch.zeros((3,), dtype=torch.int64, device=torch_device)
+        )
+    with pytest.raises(TypeError, match="integer dtype"):
+        scorer.score_interactions(pose.coords, pairs.to(torch.float32))
+
+
 def test_score_function_resolves_unindexed_cuda(default_database, torch_device):
     if torch_device.type != "cuda":
         pytest.skip("Requires CUDA")

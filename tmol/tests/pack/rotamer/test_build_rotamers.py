@@ -980,3 +980,71 @@ def test_conjugated_sampler_subclass_group_coords_override_called(torch_device):
 
     assert len(calls) > 0
     torch.testing.assert_close(rot_spy.coords, rot_base.coords, rtol=1e-5, atol=1e-5)
+
+
+def test_build_rotamers_differentiable_through_mainchain_and_chi_dofs(
+    ubq_pdb, default_database, torch_device, dun_sampler
+):
+    """Differentiable current-only rotamers and _CopyMainchainDofs propagate gradients."""
+    import attr
+    from tmol.pack import build_rotamers
+    from tmol.pack.rotamer._build_rotamers import copy_mainchain_dofs
+
+    pose = pdb_fragment(tmol, ubq_pdb, torch_device, 5)
+    coords = pose.coords.detach().clone().requires_grad_(True)
+    pose_grad = attr.evolve(pose, coords=coords)
+
+    # Current-only conformers propagate coordinate gradients cleanly.
+    task_cur = PackerTask(pose_grad, PackerPalette())
+    task_cur.restrict_to_repacking()
+    task_cur.add_conformer_sampler(FixedAAChiSampler())
+    _, rot_cur = build_rotamers(
+        pose_grad, SetPackerTask.from_packer_task(task_cur), default_database.chemical
+    )
+    (grad,) = torch.autograd.grad((rot_cur.coords**2).sum(), coords)
+    assert grad.shape == coords.shape and torch.isfinite(grad).all()
+    assert float(grad.abs().sum()) > 0.0
+
+    # Chi-sampled conformers with differentiable coords fail loudly.
+    task_chi = PackerTask(pose_grad, PackerPalette())
+    task_chi.restrict_to_repacking()
+    task_chi.add_conformer_sampler(dun_sampler)
+    with pytest.raises(NotImplementedError, match="inverse-kinematics"):
+        build_rotamers(
+            pose_grad,
+            SetPackerTask.from_packer_task(task_chi),
+            default_database.chemical,
+        )
+
+    # Exercise _CopyMainchainDofs forward+backward directly on source and target DOFs.
+    from tmol.pack.rotamer._build_rotamers import mainchain_copy_metadata
+
+    pbt = pose.packed_block_types
+    _annotate_everything(default_database.chemical, (dun_sampler,), pbt)
+    set_task_chi = SetPackerTask.from_packer_task(task_chi)
+    _, orig_dofs = _measure_pose_dofs(pose)
+    src = orig_dofs.detach().clone().requires_grad_(True)
+    n_cons = int(set_task_chi.cons_bt_pose.shape[0])
+    conf_inds = torch.arange(n_cons, dtype=torch.int64, device=torch_device)
+    bt_for_rot = set_task_chi.cons_bt_block_type.to(torch.int64)
+    offsets = exclusive_cumsum(pbt.n_atoms[bt_for_rot].to(torch.int64))
+    dst_base = torch.zeros(
+        (int(offsets[-1]) + int(pbt.n_atoms[bt_for_rot[-1]]) + 1, 9),
+        dtype=src.dtype,
+        device=torch_device,
+        requires_grad=True,
+    )
+    dst_mut = dst_base.clone()
+    metadata, sampler_idx = mainchain_copy_metadata(
+        pose,
+        set_task_chi,
+        dun_sampler.sampler_name(),
+        conf_inds,
+        bt_for_rot,
+        conf_inds,
+        offsets,
+    )
+    copy_mainchain_dofs(*metadata, src, dst_mut, sampler_idx)
+    g_src, g_dst = torch.autograd.grad((dst_mut * 2.0).sum(), (src, dst_base))
+    assert torch.isfinite(g_src).all() and torch.isfinite(g_dst).all()
+    assert float(g_src.abs().sum()) > 0.0

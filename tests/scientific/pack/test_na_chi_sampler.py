@@ -294,3 +294,46 @@ def test_nucleotide_counts_checked_before_cast_and_row_allocation(
     monkeypatch.setattr(type(sampler), "_fill_na_samples", premature_allocation)
     with pytest.raises(ValueError, match="Sampling count"):
         sampler.sample_chi_for_poses(pose, task)
+
+
+@pytest.mark.parametrize("sample_syn", [True, False])
+def test_na_sampler_device_path_matches_host_and_budget_check(
+    rna_pdb, default_database, backend, monkeypatch, sample_syn
+):
+    """Device NA sampling and device budget checking match host results exactly."""
+    if backend.framework != "torch":
+        pytest.skip("Device NA sampling path is Torch-only; JAX always runs on host")
+    pose = backend.canonical_pdb_pose(rna_pdb)
+    sampler = attr.evolve(
+        backend.na_sampler(default_database, chi_sample_level=1),
+        sample_syn=sample_syn,
+    )
+    task = _set_task(pose, sampler)
+    monkeypatch.setattr(samplers, "_sample_on_host", lambda be, arr: True)
+    host = sampler.sample_chi_for_poses(pose, task)
+
+    monkeypatch.setattr(samplers, "_sample_on_host", lambda be, arr: False)
+    dev = sampler.sample_chi_for_poses(pose, task)
+    for h_arr, d_arr in zip(host, dev, strict=True):
+        np.testing.assert_allclose(
+            to_numpy(d_arr), to_numpy(h_arr), rtol=0, atol=1e-6, strict=True
+        )
+
+    # Empty active mask exercises zero-total and zero-active early returns on device.
+    empty_allowed = backend.array(
+        np.zeros_like(to_numpy(task.is_cons_bt_allowed), dtype=bool)
+    )
+    empty_task = copy.copy(task)
+    empty_task.is_cons_bt_allowed = empty_allowed
+    e_counts, e_owners, e_atoms, e_chi = sampler.sample_chi_for_poses(pose, empty_task)
+    assert to_numpy(e_counts).sum() == 0 and e_owners.shape == (0,)
+    assert e_atoms.shape[0] == 0 and e_chi.shape[0] == 0
+
+    # Device budget check enforces chi_sample_budget identically to host.
+    ok_task = copy.copy(task)
+    ok_task.chi_sample_budget = (100_000,)
+    samplers._check_task_sample_budget(ok_task, [dev])
+    tight_task = copy.copy(task)
+    tight_task.chi_sample_budget = (1,)
+    with pytest.raises(ValueError, match="budget|limit|sample"):
+        samplers._check_task_sample_budget(tight_task, [dev])
