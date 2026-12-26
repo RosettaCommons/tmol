@@ -25,6 +25,8 @@ IdealArray = TypeVar("IdealArray")
 class RotamerKintree:
     """Residue-local kinematic tree and scan ordering in NumPy form."""
 
+    _tmol_host_only = True
+
     kinforest_idx: numpy.ndarray  # mapping from restype order to kinforest order
 
     # the following arrays are all in kinforest order

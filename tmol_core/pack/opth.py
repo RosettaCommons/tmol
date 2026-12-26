@@ -30,6 +30,8 @@ class OptHSamplerRTCache:
     """
 
     # proton chis (S/T/Y/C)
+    _tmol_host_only = True
+
     has_proton_chi: bool
     n_chi_total: int
     chi_defining_atom: numpy.ndarray

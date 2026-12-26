@@ -28,7 +28,13 @@ def _is_seq(val: Any) -> bool:
 
 
 class PreparedOptHTask:
-    """Prepare fixed-chemistry OptH once, then pack fresh coordinates normally."""
+    """Prepare fixed-chemistry OptH once, then pack fresh coordinates normally.
+
+    Retains topology annotations for repeated ``pack_rotamers`` calls on a live
+    ``PoseStack`` (including ``flip_NHQ=True`` and custom score functions). For
+    heavy-atom-only differentiable scoring or batched dataset training, prefer
+    ``EnergyTensorPlan`` or ``EnergyTensorStore``.
+    """
 
     _pose_fields = (
         "block_coord_offset",
