@@ -571,11 +571,11 @@ struct lk_ball_score {
 
   template <typename WaterView>
   struct WaterRowView {
-    TMOL_THREAD WaterView const& view;
+    TMOL_THREAD_PTR(WaterView const) view;
     int atom;
 
     TMOL_HOST_DEVICE_FUNC bool load(int w, TMOL_THREAD Real3& out) const {
-      auto const& p = view[atom][w];
+      TMOL_DEVICE_REF(Real3 const) p = (*view)[atom][w];
       Real const x = p[0];
       if (tmol::portable::math::isnan(x)) return false;
       out[0] = x;
@@ -585,24 +585,24 @@ struct lk_ball_score {
     }
 
     TMOL_HOST_DEVICE_FUNC Real3 operator[](int w) const {
-      return view[atom][w];
+      return (*view)[atom][w];
     }
   };
 
   struct WatersMatRowView {
-    TMOL_THREAD WatersMat const& mat;
+    TMOL_THREAD_PTR(WatersMat const) mat;
 
     TMOL_HOST_DEVICE_FUNC bool load(int w, TMOL_THREAD Real3& out) const {
-      Real const x = mat(w, 0);
+      Real const x = (*mat)(w, 0);
       if (tmol::portable::math::isnan(x)) return false;
       out[0] = x;
-      out[1] = mat(w, 1);
-      out[2] = mat(w, 2);
+      out[1] = (*mat)(w, 1);
+      out[2] = (*mat)(w, 2);
       return true;
     }
 
     TMOL_HOST_DEVICE_FUNC Real3 operator[](int w) const {
-      return Real3{mat(w, 0), mat(w, 1), mat(w, 2)};
+      return Real3{(*mat)(w, 0), (*mat)(w, 1), (*mat)(w, 2)};
     }
   };
 
@@ -874,8 +874,8 @@ struct lk_ball_score {
       Vec<Real, 4> weights) -> lk_ball_weighted_dVt<Real, MAX_WATER> {
     lk_ball_weighted_dVt<Real, MAX_WATER> out =
         lk_ball_weighted_dVt<Real, MAX_WATER>::Zero();
-    WatersMatRowView const wi{WI};
-    WatersMatRowView const wj{WJ};
+    WatersMatRowView const wi{&WI};
+    WatersMatRowView const wj{&WJ};
     auto add_wi = [&](int w, TMOL_THREAD Real3 const& g) {
       out.dWI(w, 0) += g[0];
       out.dWI(w, 1) += g[1];
@@ -941,6 +941,27 @@ struct LKBallScoringData {
 
 #undef def
 
+namespace detail {
+
+template <tmol::Device Dev, typename Ctx, typename Real>
+struct WaterGradAdder {
+  using Real3 = tmol::portable::Vec<Real, 3>;
+  using GradReal = typename Ctx::Gradient;
+
+  TMOL_THREAD_PTR(Ctx const) ctx;
+  int atom;
+
+  TMOL_DEVICE_FUNC void operator()(int w, TMOL_THREAD Real3 const& g) const {
+    for (int axis = 0; axis < 3; ++axis) {
+      if (g[axis] != Real(0))
+        tmol::score::common::accumulate_grad<Dev, GradReal>::add(
+            (*ctx).dV_d_water_coords[atom][w][axis], g[axis]);
+    }
+  }
+};
+
+}  // namespace detail
+
 // Direct pre-screened pair evaluator taking resolved coordinates and global
 // atom indices so CUDA kernels do not keep per-residue tile/water/param
 // pointers live in registers across tile iterations.
@@ -966,8 +987,8 @@ TMOL_DEVICE_FUNC auto lk_ball_atom_pair_direct(
   using WaterView = decltype(ctx.water_coords);
   using WaterRow = typename Potential::template WaterRowView<WaterView>;
   Real const dist2 = (polar_xyz - occluder_xyz).squaredNorm();
-  WaterRow const wi_row{ctx.water_coords, polar_atom};
-  WaterRow const wj_row{ctx.water_coords, occluder_atom};
+  WaterRow const wi_row{&ctx.water_coords, polar_atom};
+  WaterRow const wj_row{&ctx.water_coords, occluder_atom};
 
   if constexpr (!Derivatives) {
     return Potential::eval_V_stream(
@@ -984,21 +1005,8 @@ TMOL_DEVICE_FUNC auto lk_ball_atom_pair_direct(
     using tmol::score::common::accumulate_grad;
     using GradReal = typename Ctx::Gradient;
 
-    struct WaterGradAdder {
-      TMOL_THREAD Ctx const& ctx;
-      int atom;
-
-      TMOL_DEVICE_FUNC void operator()(
-          int w, TMOL_THREAD Real3 const& g) const {
-        for (int axis = 0; axis < 3; ++axis) {
-          if (g[axis] != Real(0))
-            accumulate_grad<Dev, GradReal>::add(
-                ctx.dV_d_water_coords[atom][w][axis], g[axis]);
-        }
-      }
-    };
-    WaterGradAdder const add_dWI{ctx, polar_atom};
-    WaterGradAdder const add_dWJ{ctx, occluder_atom};
+    detail::WaterGradAdder<Dev, Ctx, Real> const add_dWI{&ctx, polar_atom};
+    detail::WaterGradAdder<Dev, Ctx, Real> const add_dWJ{&ctx, occluder_atom};
 
     Real3 dI, dJ;
     Real const weighted_V = Potential::eval_weighted_dV_stream(
