@@ -470,11 +470,39 @@ class WholePosePlan:
         self._higher_order_terms = higher_order_terms
         self._mixed_higher_order = mixed_higher_order
         self._higher_order_param_tensors = tuple(higher_order_param_tensors)
+        self._constraint_param_snapshots = tuple(
+            (
+                item,
+                item.constraint_params,
+                (
+                    None
+                    if item.constraint_params.is_inference()
+                    else item.constraint_params._version
+                ),
+            )
+            for m, _, _ in (higher_order_terms or ())
+            for item in m.term_parameters
+            if hasattr(item, "constraint_params")
+            and isinstance(item.constraint_params, torch.Tensor)
+        )
         self._ref_per_pose = ref_per_pose
         self._ref_weight_slot = ref_weight_slot
         self._has_constraints = has_constraints
         self.precise_gradient = False
         self._reset_caches()
+
+    def _live_constraint_params_dirty(self) -> bool:
+        for cs, baked, baked_ver in self._constraint_param_snapshots:
+            live = cs.constraint_params
+            if (
+                live is not baked
+                or baked_ver is None
+                or live._version != baked_ver
+                or live.requires_grad
+                or _has_forward_ad_or_functorch(live)
+            ):
+                return True
+        return False
 
     def _eval_higher_order_terms(
         self,
@@ -743,7 +771,7 @@ class WholePosePlan:
         use_graph: bool = False,
         copy_grad: bool = True,
     ) -> tuple[torch.Tensor, torch.Tensor] | None:
-        if self._extra_terms:
+        if self._extra_terms or self._live_constraint_params_dirty():
             return None
         self._validate_inputs(coords, weights, frozen_offset)
         if use_graph:
@@ -963,16 +991,13 @@ class WholePosePlan:
         self._validate_inputs(coords, weights, frozen_offset)
         if coords.is_neg():
             coords = coords.resolve_neg()
+        live_dirty = self._live_constraint_params_dirty()
         is_dual = (
             (_unpack_dual(coords).tangent is not None)
             or (_unpack_dual(weights).tangent is not None)
             or (
                 frozen_offset is not None
                 and _unpack_dual(frozen_offset).tangent is not None
-            )
-            or any(
-                _unpack_dual(t).tangent is not None
-                for t in self._higher_order_param_tensors
             )
         )
         is_functorch = (
@@ -982,19 +1007,34 @@ class WholePosePlan:
                 frozen_offset is not None
                 and _is_functorch_wrapped_tensor(frozen_offset)
             )
-            or any(
-                _is_functorch_wrapped_tensor(t)
-                for t in self._higher_order_param_tensors
-            )
         )
-        if (
-            self._higher_order_terms is not None
-            and not self._mixed_higher_order
-            and (is_dual or is_functorch)
+        if self._higher_order_terms is not None and (
+            live_dirty or (not self._mixed_higher_order and (is_dual or is_functorch))
         ):
-            total = self._eval_higher_order_terms(
-                coords, weights, frozen_offset, include_ref=True
-            )
+            if not self._mixed_higher_order:
+                total = self._eval_higher_order_terms(
+                    coords, weights, frozen_offset, include_ref=True
+                )
+            else:
+                mask = torch.ones(
+                    weights.shape, dtype=weights.dtype, device=weights.device
+                )
+                for _, r0, r1 in self._higher_order_terms:
+                    mask[r0:r1] = 0.0
+                w_native = weights * mask
+                if (
+                    (torch.is_grad_enabled() and coords.requires_grad)
+                    or is_dual
+                    or is_functorch
+                ):
+                    native_total = _WholePosePlanFunction.apply(
+                        coords, self, w_native, frozen_offset
+                    )[0]
+                else:
+                    plan_w = self._plan_weights(w_native, coords.dtype)
+                    native_total = self._run(coords, plan_w, frozen_offset, False)[0]
+                ho_total = self._eval_higher_order_terms(coords, weights)
+                total = native_total + ho_total
         elif (
             (torch.is_grad_enabled() and coords.requires_grad)
             or is_dual

@@ -30,7 +30,11 @@ from tmol.score._mps_offload import (
     mps_offload_enabled,
 )
 from tmol.score._score_types import ScoreType
-from tmol.score.common._cuda_graph import capture_scoring_graphs, replay_scoring_graph
+from tmol.score.common._cuda_graph import (
+    capture_scoring_graphs,
+    in_capture_guard,
+    replay_scoring_graph,
+)
 from tmol.score.common._scoring_module import (
     TermWholePoseScoringModule,
     ZeroTermPoseScoringModule,
@@ -454,6 +458,24 @@ def _reduce_weighted_fused(
     return _load_bridge().weighted_fused_score_sum(score_lanes, sw, wb, we - wb)[0]
 
 
+def _constraint_param_snapshots_for(term_modules):
+    return tuple(
+        (
+            p,
+            p.constraint_params,
+            (
+                None
+                if p.constraint_params.is_inference()
+                else p.constraint_params._version
+            ),
+        )
+        for term in term_modules
+        for p in term.parameters()
+        if isinstance(p, ConstraintSet)
+        and isinstance(p.constraint_params, torch.Tensor)
+    )
+
+
 class _RenderedTerms:
     """Own the score weights and track edits to rendered term parameters."""
 
@@ -470,6 +492,9 @@ class _RenderedTerms:
             p.constraint_params if isinstance(p, ConstraintSet) else p
             for term in self.term_modules
             for p in (*term.parameters(), *getattr(term, "_static_tail_f32", ()))
+        )
+        self._constraint_param_snapshots = _constraint_param_snapshots_for(
+            self.term_modules
         )
 
     @property
@@ -498,7 +523,44 @@ class _RenderedTerms:
 
     @property
     def _has_trainable_term_parameters(self):
-        return any(p.requires_grad for p in self._score_parameters)
+        return any(p.requires_grad for p in self._score_parameters) or any(
+            cs.constraint_params.requires_grad
+            for cs, _, _ in self._constraint_param_snapshots
+        )
+
+    def _constraint_params_changed(self) -> bool:
+        for cs, orig, orig_ver in self._constraint_param_snapshots:
+            live = cs.constraint_params
+            if (
+                live is not orig
+                or orig_ver is None
+                or live._version != orig_ver
+                or live.requires_grad
+            ):
+                return True
+        return False
+
+    def _has_forward_ad_or_functorch_parameters(self) -> bool:
+        return (
+            _has_forward_ad_or_functorch(self.weights)
+            or any(_has_forward_ad_or_functorch(p) for p in self._score_parameters)
+            or any(
+                _has_forward_ad_or_functorch(cs.constraint_params)
+                for cs, _, _ in self._constraint_param_snapshots
+            )
+        )
+
+    def _has_forward_ad_or_functorch_state(
+        self, coords: torch.Tensor | None = None, *, frozen_offset=None
+    ) -> bool:
+        return (
+            (coords is not None and _has_forward_ad_or_functorch(coords))
+            or (
+                frozen_offset is not None
+                and _has_forward_ad_or_functorch(frozen_offset)
+            )
+            or self._has_forward_ad_or_functorch_parameters()
+        )
 
 
 class _SharedBlockNeighbors:
@@ -659,10 +721,22 @@ class _ConstraintSnapshot:
             a is not b for a, b in zip(cur_functions, self.functions)
         ):
             return False
-        for t, ver, snap in self.tensors:
-            if t.requires_grad or t._version != ver or _has_forward_ad_or_functorch(t):
+        cur_tensors = (
+            cs.constraint_function_inds,
+            cs.constraint_atoms,
+            cs.constraint_params,
+            cs.constraint_num_unique_blocks,
+            cs.constraint_unique_blocks,
+        )
+        for cur, (t, ver, snap) in zip(cur_tensors, self.tensors):
+            if (
+                cur is not t
+                or cur.requires_grad
+                or cur._version != ver
+                or _has_forward_ad_or_functorch(cur)
+            ):
                 return False
-            if not torch.equal(t.detach(), snap):
+            if not torch.equal(cur.detach(), snap):
                 return False
         return True
 
@@ -883,6 +957,9 @@ def _clone_whole_pose_module(
     d["term_modules"] = cloned_terms_tuple
     d["_execution_modules"] = tuple(cloned_exec)
     d["_score_parameters"] = score_parameters
+    d["_constraint_param_snapshots"] = _constraint_param_snapshots_for(
+        cloned_terms_tuple
+    )
     d["movable_blocks"] = cloned_mask
     d["_whole_pose_plan"] = None
     d["_whole_pose_plan_checked"] = False
@@ -1682,6 +1759,9 @@ class FrozenContextScoringModule(_WholePoseValueAndGrad):
 
     def __call__(self, coords, sum_terms=True, apply_weights=True):
         if sum_terms and apply_weights:
+            self._masked._maybe_capture_deferred_cuda_graphs(
+                coords, frozen_offset=self._term_offsets
+            )
             captured = replay_scoring_graph(
                 self._masked._cuda_graphs, self._masked, coords
             )
@@ -1705,7 +1785,9 @@ class FrozenContextScoringModule(_WholePoseValueAndGrad):
         return self._masked.enable_plan_cuda_graph(example_coords)
 
     def enable_cuda_graphs(self, example_coords: torch.Tensor, mode: str = "both"):
-        self._masked.enable_cuda_graphs(example_coords, mode=mode)
+        self._masked._enable_cuda_graphs(
+            example_coords, mode=mode, frozen_offset=self._term_offsets
+        )
         return self
 
     def _graph_capturable_module(self, example_coords):
@@ -1769,6 +1851,7 @@ class WholePoseScoringModule(
     def _reset_cuda_state(self):
         self._cuda_term_streams: tuple[torch.cuda.Stream, ...] | None = None
         self._cuda_graphs = {}
+        self._deferred_cuda_graph_mode: str | None = None
         self._use_plan_cuda_graph = False
         self._cuda_forward_graph_uses_fused_execution = False
         self._cuda_forward_graph_uses_weighted_fusion = False
@@ -1884,6 +1967,8 @@ class WholePoseScoringModule(
         sum_terms: bool = True,
         apply_weights: bool = True,
     ) -> torch.Tensor:
+        if sum_terms and apply_weights:
+            self._maybe_capture_deferred_cuda_graphs(coords)
         if self._cuda_graphs and sum_terms and apply_weights:
             captured = replay_scoring_graph(self._cuda_graphs, self, coords)
             if captured is not None:
@@ -2140,9 +2225,26 @@ class WholePoseScoringModule(
     def enable_cuda_graphs(
         self, example_coords: torch.Tensor, mode: str = "both"
     ) -> "WholePoseScoringModule":
+        return self._enable_cuda_graphs(example_coords, mode=mode)
+
+    def _enable_cuda_graphs(
+        self,
+        example_coords: torch.Tensor,
+        *,
+        mode: str = "both",
+        frozen_offset: torch.Tensor | None = None,
+    ) -> "WholePoseScoringModule":
         if not example_coords.is_cuda:
             raise ValueError("CUDA graphs require CUDA coordinates")
+        if mode not in ("forward", "forward_backward", "both"):
+            raise ValueError(f"unsupported CUDA graph mode: {mode!r}")
         self._check_graph_capture()
+        if self._has_forward_ad_or_functorch_state(
+            example_coords, frozen_offset=frozen_offset
+        ):
+            self._deferred_cuda_graph_mode = mode
+            return self
+        self._deferred_cuda_graph_mode = None
         if mode in ("forward", "both"):
             fused = self._fused_ljlk_elec_module_index is not None
             self._cuda_forward_graph_uses_fused_execution = fused
@@ -2167,12 +2269,39 @@ class WholePoseScoringModule(
             del self._force_weighted_fusion_for_cuda_graph
         return self
 
-    def _check_graph_capture(self):
+    def _maybe_capture_deferred_cuda_graphs(
+        self, coords: torch.Tensor, *, frozen_offset: torch.Tensor | None = None
+    ) -> None:
+        mode = self._deferred_cuda_graph_mode
+        if mode is None:
+            return
         if (
-            self._requires_eager_terms()
-            or _has_forward_ad_or_functorch(self.weights)
-            or any(_has_forward_ad_or_functorch(p) for p in self._score_parameters)
+            not coords.is_cuda
+            or torch.is_inference_mode_enabled()
+            or coords.is_inference()
+            or self.weights.is_inference()
+            or (frozen_offset is not None and frozen_offset.is_inference())
+            or in_capture_guard()
+            or self._requires_eager_terms()
+            or self._constraint_params_changed()
+            or self._has_forward_ad_or_functorch_state(
+                coords, frozen_offset=frozen_offset
+            )
         ):
+            return
+        if coords.device.index == torch.cuda.current_device():
+            capturing = torch.cuda.is_current_stream_capturing()
+        else:
+            with torch.cuda.device(coords.device):
+                capturing = torch.cuda.is_current_stream_capturing()
+        if capturing:
+            return
+        self._whole_pose_plan = None
+        self._whole_pose_plan_checked = False
+        self._enable_cuda_graphs(coords, mode=mode, frozen_offset=frozen_offset)
+
+    def _check_graph_capture(self):
+        if self._requires_eager_terms() or self._constraint_params_changed():
             raise ValueError(
                 "CUDA graph capture requires fixed parameters and unmodified "
                 "score terms without hooks"

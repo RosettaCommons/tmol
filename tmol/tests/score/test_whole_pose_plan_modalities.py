@@ -1019,19 +1019,55 @@ def test_forward_ad_through_constraint_params(mixed, default_database, torch_dev
     expected_both = tangent_p + (g_ref * dx).sum(dim=(1, 2))
     torch.testing.assert_close(tangent_both, expected_both, rtol=1e-4, atol=1e-3)
 
-    if not mixed:
+    # Warm the plan with plain constraint_params before live replacement.
+    e_warm = sc_primal(x)
+    torch.testing.assert_close(e_warm, e_ref, rtol=1e-5, atol=1e-4)
+    assert sc_primal._whole_pose_plan is not None
 
-        def score_live_params(params):
-            old = cs_primal.constraint_params
-            object.__setattr__(cs_primal, "constraint_params", params)
-            try:
-                return sc_primal(x)
-            finally:
-                object.__setattr__(cs_primal, "constraint_params", old)
+    def score_live_params(params, coords_in=x):
+        old = cs_primal.constraint_params
+        object.__setattr__(cs_primal, "constraint_params", params)
+        try:
+            return sc_primal(coords_in)
+        finally:
+            object.__setattr__(cs_primal, "constraint_params", old)
 
-        e_jvp, d_jvp = torch.func.jvp(score_live_params, (p,), (dp,))
-        torch.testing.assert_close(e_jvp, e_ref, rtol=1e-5, atol=1e-4)
-        torch.testing.assert_close(d_jvp, tangent_p, rtol=1e-4, atol=1e-3)
+    # 1. torch.func.jvp wrt live constraint_params on a warmed plan.
+    e_jvp, d_jvp = torch.func.jvp(score_live_params, (p,), (dp,))
+    torch.testing.assert_close(e_jvp, e_ref, rtol=1e-5, atol=1e-4)
+    torch.testing.assert_close(d_jvp, tangent_p, rtol=1e-4, atol=1e-3)
+
+    # 2. forward_ad (params alone + simultaneous coords and params) on a warmed plan.
+    with torch.autograd.forward_ad.dual_level():
+        p_live_dual = torch.autograd.forward_ad.make_dual(p, dp)
+        e_lp, t_lp = torch.autograd.forward_ad.unpack_dual(
+            score_live_params(p_live_dual)
+        )
+        _, t_lp_both = torch.autograd.forward_ad.unpack_dual(
+            score_live_params(p_live_dual, torch.autograd.forward_ad.make_dual(x, dx))
+        )
+    assert t_lp is not None and t_lp_both is not None
+    torch.testing.assert_close(e_lp, e_ref, rtol=1e-5, atol=1e-4)
+    torch.testing.assert_close(t_lp, tangent_p, rtol=1e-4, atol=1e-3)
+    torch.testing.assert_close(t_lp_both, expected_both, rtol=1e-4, atol=1e-3)
+
+    # 3. Reverse-mode autograd wrt live constraint_params on a warmed plan.
+    p_req = p.detach().clone().requires_grad_(True)
+    (g_p,) = torch.autograd.grad(score_live_params(p_req).sum(), p_req)
+    torch.testing.assert_close(
+        (g_p * dp).sum().reshape_as(tangent_p), tangent_p, rtol=1e-4, atol=1e-3
+    )
+
+    # 4. Plain non-dual replacement updates live energy rather than using stale baked values.
+    p_alt = torch.tensor([[2.5, 1.25]], dtype=torch.float32, device=torch_device)
+    cs_alt = tmol.ConstraintSet.create_empty(
+        n_poses=1, device=torch_device
+    ).add_constraints(ConstraintEnergyTerm.harmonic, atoms, p_alt)
+    sc_alt = sfxn.render_whole_pose_scoring_module(pose.replace(constraint_set=cs_alt))
+    e_alt_ref, _ = _eval_eager(sc_alt, x)
+    e_live_alt = score_live_params(p_alt)
+    torch.testing.assert_close(e_live_alt, e_alt_ref, rtol=1e-5, atol=1e-4)
+    assert not torch.allclose(e_live_alt, e_ref)
 
 
 @pytest.mark.parametrize("use_movable", [False, True])
@@ -1162,3 +1198,84 @@ def test_cuda_graph_bypasses_for_forward_ad_jvp_and_vmap(
     torch.testing.assert_close(
         torch.func.vmap(sc)(batch), expected_batch, rtol=1e-5, atol=1e-4
     )
+
+
+@pytest.mark.parametrize("cuda_graph", [True, "forward", "forward_backward"])
+@pytest.mark.parametrize("mixed", [False, True])
+@pytest.mark.parametrize("use_movable", [False, True])
+def test_cuda_graph_defers_capture_for_dual_constraint_params(
+    cuda_graph, mixed, use_movable, default_database, torch_device
+):
+    """Rendering with dual constraint_params and cuda_graph defers capture cleanly."""
+    if torch_device.type != "cuda":
+        pytest.skip("CUDA graph test requires CUDA")
+    pose = pose_stack_from_file(DATA / "pdb/1ubq.pdb", device=torch_device)
+    atoms = torch.tensor(
+        [[[0, 0, 1], [0, 1, 1]]], dtype=torch.int32, device=torch_device
+    )
+    p = torch.tensor([[1.0, 0.5]], dtype=torch.float32, device=torch_device)
+    dp = torch.tensor([[1.0, 0.0]], dtype=torch.float32, device=torch_device)
+    sfxn = tmol.ScoreFunction(param_db=default_database, device=torch_device)
+    if mixed:
+        sfxn.set_weight(ScoreType.cart_lengths, 0.1)
+    sfxn.set_weight(ScoreType.constraint, 1.0)
+    mb = None
+    if use_movable:
+        mb = torch.zeros((1, pose.max_n_blocks), dtype=torch.bool, device=torch_device)
+        mb[0, : pose.max_n_blocks // 2] = True
+    x = pose.coords.detach().clone()
+    dx = torch.zeros_like(x)
+    dx[0, 1, 0] = 1.0
+
+    cs_ref = tmol.ConstraintSet.create_empty(
+        n_poses=1, device=torch_device
+    ).add_constraints(ConstraintEnergyTerm.harmonic, atoms, p)
+    sc_ref = sfxn.render_whole_pose_scoring_module(
+        pose.replace(constraint_set=cs_ref), movable_blocks=mb
+    )
+    e_ref, g_ref = _eval_eager(sc_ref, x)
+
+    with torch.autograd.forward_ad.dual_level():
+        p_dual = torch.autograd.forward_ad.make_dual(p, dp)
+        cs = tmol.ConstraintSet.create_empty(
+            n_poses=1, device=torch_device
+        ).add_constraints(ConstraintEnergyTerm.harmonic, atoms, p_dual)
+        sc = sfxn.render_whole_pose_scoring_module(
+            pose.replace(constraint_set=cs),
+            cuda_graph=cuda_graph,
+            movable_blocks=mb,
+        )
+        inner = sc._masked if isinstance(sc, FrozenContextScoringModule) else sc
+        assert not inner._cuda_graphs
+        assert inner._deferred_cuda_graph_mode == (
+            "both" if cuda_graph is True else cuda_graph
+        )
+        primal, tangent_p = torch.autograd.forward_ad.unpack_dual(sc(x))
+        assert tangent_p is not None
+        torch.testing.assert_close(primal, e_ref, rtol=1e-5, atol=1e-4)
+        torch.testing.assert_close(
+            tangent_p,
+            torch.tensor([-22.4356], dtype=x.dtype, device=torch_device),
+            rtol=1e-4,
+            atol=1e-3,
+        )
+        _, tangent_both = torch.autograd.forward_ad.unpack_dual(
+            sc(torch.autograd.forward_ad.make_dual(x, dx))
+        )
+        assert tangent_both is not None
+        expected_both = tangent_p + (g_ref * dx).sum(dim=(1, 2))
+        torch.testing.assert_close(tangent_both, expected_both, rtol=1e-4, atol=1e-3)
+        assert not inner._cuda_graphs
+
+    # Once outside dual_level(), plain calls capture lazily and match eager.
+    x_plain = x.detach().clone().requires_grad_(True)
+    e_plain = sc(x_plain)
+    assert inner._deferred_cuda_graph_mode is None
+    assert inner._cuda_graphs
+    torch.testing.assert_close(e_plain, e_ref, rtol=1e-5, atol=1e-4)
+    (g_plain,) = torch.autograd.grad(e_plain.sum(), x_plain)
+    torch.testing.assert_close(g_plain, g_ref, rtol=1e-4, atol=5e-4)
+    # Forward-only plain call also matches eager.
+    with torch.no_grad():
+        e_nograd = sc(x)
+    torch.testing.assert_close(e_nograd, e_ref, rtol=1e-5, atol=1e-4)

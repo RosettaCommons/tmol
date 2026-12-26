@@ -74,6 +74,14 @@ def replay_scoring_graph(graphs, scorer, coords):
             _has_forward_ad_or_functorch(p)
             for p in getattr(scorer, "_score_parameters", ())
         )
+        or any(
+            _has_forward_ad_or_functorch(cs.constraint_params)
+            for cs, _, _ in getattr(scorer, "_constraint_param_snapshots", ())
+        )
+        or (
+            getattr(scorer, "_constraint_params_changed", None) is not None
+            and scorer._constraint_params_changed()
+        )
     ):
         return None
     grad = torch.is_grad_enabled() and (
