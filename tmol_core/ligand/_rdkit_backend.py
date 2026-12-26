@@ -279,31 +279,21 @@ def _mmff94_partial_charges(
 _DEFAULT_MMFF94_PARTIAL_CHARGES = _mmff94_partial_charges
 
 
-# Electronegativity equalization (Bultinck et al., J. Phys. Chem. A 2002, 106,
-# 7895): per element (A, B); elements without their own row take the default.
 _EEM_KAPPA = 0.529176
 _EEM_DEFAULT = (0.20606, 1.31942)
+_EEM_CARBON_LIKE = (0.36237, 0.65932)
 _EEM_PARAMETERS = {
-    "H": (0.20606, 1.31942),
-    "Li": (0.36237, 0.65932),
-    "B": (0.36237, 0.65932),
-    "C": (0.36237, 0.65932),
+    "H": _EEM_DEFAULT,
     "N": (0.49279, 0.69038),
     "O": (0.73013, 1.08856),
     "F": (0.72052, 1.45328),
-    "Na": (0.36237, 0.65932),
-    "Mg": (0.36237, 0.65932),
-    "Si": (0.36237, 0.65932),
-    "P": (0.36237, 0.65932),
     "S": (0.62020, 0.41280),
-    "Cl": (0.36237, 0.65932),
-    "K": (0.36237, 0.65932),
-    "Ca": (0.36237, 0.65932),
-    "Fe": (0.36237, 0.65932),
-    "Cu": (0.36237, 0.65932),
-    "Zn": (0.36237, 0.65932),
     "Br": (0.70052, 1.09108),
     "I": (0.68052, 0.61328),
+    **dict.fromkeys(
+        ("Li", "B", "C", "Na", "Mg", "Si", "P", "Cl", "K", "Ca", "Fe", "Cu", "Zn"),
+        _EEM_CARBON_LIKE,
+    ),
 }
 
 
@@ -583,22 +573,23 @@ def _sulfur_type(atom: Chem.Atom) -> str:
     return "S.3"
 
 
+_SYBYL_BY_ELEMENT = {
+    6: _carbon_type,
+    7: _nitrogen_type,
+    8: _oxygen_type,
+    16: _sulfur_type,
+}
+
+
 def _sybyl_atom_type(atom: Chem.Atom) -> str:
     """Tripos atom type from RDKit perception (aromaticity, hybridization, groups)."""
     z = atom.GetAtomicNum()
     if z == 1:
         return "H"
-    if z == 6:
-        return _carbon_type(atom)
-    if z == 7:
-        return _nitrogen_type(atom)
-    if z == 8:
-        return _oxygen_type(atom)
-    if z == 16:
-        return _sulfur_type(atom)
     if z == 15:
         return "P.3"
-    return atom.GetSymbol()
+    classifier = _SYBYL_BY_ELEMENT.get(z)
+    return classifier(atom) if classifier is not None else atom.GetSymbol()
 
 
 def _sybyl_bond_type(bond: Chem.Bond) -> str:

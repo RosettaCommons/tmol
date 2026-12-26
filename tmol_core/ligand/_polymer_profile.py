@@ -26,6 +26,11 @@ from atomworks.io.utils.link_chemistry import get_leaving_atom_groups
 
 from tmol_core.chemical.bond_orders import _chemical_bond_orders, _order_name
 from tmol_core.chemical.ideal_coords import full_ideal_coords
+from tmol_core.ligand._graph_utils import (
+    _atom_type_elements,
+    _bond_adjacency,
+    _shortest_path,
+)
 from tmol_core.ligand._input_repair import _fit_missing_coordinates
 from tmol_core.weak_identity_cache import WeakIdentityLRU
 
@@ -50,8 +55,6 @@ class CapAtom:
 
     name: str
     element: str
-    # frame for place_atom(a, b, c, ...); a residue with only two heavy atoms
-    #    cannot supply three, so a two-name frame gets a synthetic first point
     refs: Tuple[str, ...]
     d: float
     angle: float
@@ -67,49 +70,23 @@ class PolymerProfile:
     name: str
     polymer_type: str
     backbone_type: str
-    # geometry/type donor for the backbone transplant
     reference_restype: Optional[str]
     mainchain_atoms: Tuple[str, ...]
-    # (connection name, atom it attaches to); None where the residue does not
-    #    continue the chain, as a terminal cap does not
     down: Optional[Tuple[str, str]]
     up: Optional[Tuple[str, str]]
     connection_bond_type: str
     caps: Tuple[CapAtom, ...]
-    # cap atom standing in for the neighbour across each connection
     down_partner: Optional[str]
     up_partner: Optional[str]
-    # mainchain atoms whose non-mainchain heavy neighbours root a sidechain;
-    #    identified structurally, so no sidechain atom name is ever assumed.
-    #    Empty where the backbone is the whole residue, None where a sidechain
-    #    may hang anywhere along the mainchain
     sidechain_root_atoms: Optional[Tuple[str, ...]]
-    # backbone atoms are retyped to protein types; sidechain keeps ligand types
     backbone_types: Tuple[Tuple[str, str], ...]
-    # mainchain amide N, (carrying a hydrogen, substituted)
     amide_n_types: Tuple[str, str]
-    # (parent mainchain atom, type) for the hydrogens on the backbone
     backbone_h_types: Tuple[Tuple[str, str], ...]
-    # named backbone torsions; "conn:n" is the atom n bonds past a connection
     mainchain_torsions: Tuple[Tuple[str, Tuple[str, str, str, str]], ...]
-    # icoors taken verbatim from reference_restype; these records are identical
-    #    across every canonical residue, so transplanting them keeps the
-    #    backbone on database geometry instead of the generated conformer's
     transplant_icoors: Tuple[str, ...]
-    # mainchain atoms whose hydrogens must carry canonical names. Only the
-    #    amide hydrogen qualifies: cartbonded's wildcard rows reach across the
-    #    peptide bond and name it. No wildcard row names an alpha hydrogen, so
-    #    the rest keep whatever the ligand pipeline gave them
     renamed_h_parents: Tuple[str, ...] = ()
-    # a torsion the builder derives from the residue rather than declaring it:
-    #    the glycosidic one runs into the base, so its atoms differ per residue
     glycosidic_torsion: Optional[str] = None
-    # whose termini patches a generated one is modelled on, where this backbone
-    #    is not one the database describes
     terminus_template_backbone: str = "alpha_aa"
-    # the mainchain atom the icoor tree is rooted at, where that is not its
-    #    first: a nucleotide roots at its 5' oxygen so that losing the
-    #    phosphate at a 5' terminus does not orphan the rest of the backbone
     icoor_root: Optional[str] = None
 
     @property
@@ -157,15 +134,7 @@ def _commonest(counter):
 def _stub_from_icoor(
     name, element, refs, icoor, dihedral, bond_to, order="SINGLE", distance=None
 ):
-    """A cap stub placed on a neighbouring residue's own internal coordinates.
-
-    The stubs stand in for the residues across the peptide bonds, so their
-    geometry is that backbone's: an icoor gives the angle as the supplement of
-    its theta, and its length unless one is taken from elsewhere. An alpha
-    carbon's own icoor holds the length but not a usable angle, being the
-    placement of the atom tree's root. The dihedral is the stub's placement
-    rather than the neighbour's, and keeps the amide planar.
-    """
+    """Build a cap stub from a reference residue's internal coordinates."""
     return CapAtom(
         name,
         element,
@@ -182,20 +151,14 @@ _POLYMER_PROFILE_CACHE = WeakIdentityLRU()
 
 
 def _alpha_profile(chemdb) -> PolymerProfile:
-    """The alpha-amino-acid profile, read off the database's own residues.
-
-    Nothing about an alanine backbone is written here: the mainchain, the
-    connections, the atom types, the hydrogen types and the peptide-bond
-    geometry are all surveyed from the canonical residues that already carry
-    them, so a change to the database reaches this without an edit.
-    """
+    """Return the cached alpha-amino-acid profile derived from ``chemdb``."""
     return _POLYMER_PROFILE_CACHE.get_or_create(
         chemdb, "alpha", lambda: _build_alpha_profile(chemdb)
     )
 
 
 def _common_mainchain_and_connections(chemdb, residues):
-    element = {a.name: a.element for a in chemdb.atom_types}
+    element = _atom_type_elements(chemdb)
     mainchain = _commonest(
         Counter(r.properties.polymer.mainchain_atoms for r in residues)
     )
@@ -221,7 +184,6 @@ def _build_alpha_profile(chemdb) -> PolymerProfile:  # noqa: C901
         _common_mainchain_and_connections(chemdb, residues)
     )
 
-    # atom types, hydrogen types, and off-mainchain carbonyl oxygen across canonical residues
     types = {}
     hydrogen_types = {}
     off_mainchain = Counter()
@@ -230,10 +192,8 @@ def _build_alpha_profile(chemdb) -> PolymerProfile:  # noqa: C901
         atom_types = {a.name: a.atom_type for a in residue.atoms}
         for name, atom_type in atom_types.items():
             types.setdefault(name, Counter())[atom_type] += 1
-        adjacency = {}
+        adjacency = _bond_adjacency(residue.bonds, as_set=True)
         for a, b, *_ in residue.bonds:
-            adjacency.setdefault(a, set()).add(b)
-            adjacency.setdefault(b, set()).add(a)
             for atom, other in ((a, b), (b, a)):
                 if atom in mainchain and element.get(atom_types.get(other, "")) == "H":
                     hydrogen_types.setdefault(atom, Counter())[atom_types[other]] += 1
@@ -355,12 +315,7 @@ def _build_alpha_profile(chemdb) -> PolymerProfile:  # noqa: C901
 
 
 def _cap_polymer_profile(atom_array, connection_atom: str, chemdb) -> PolymerProfile:
-    """A profile for a residue that terminates a chain rather than continuing it.
-
-    Built from the atom the chain is bonded through, so any capping group is
-    described the same way. The peptide bond it makes is real, so the atoms
-    forming it take the same types the database gives a backbone.
-    """
+    """Build a profile for a terminal cap bonded through ``connection_atom``."""
     alpha = _alpha_profile(chemdb)
     backbone_types = dict(alpha.backbone_types)
     hydrogen_types = dict(alpha.backbone_h_types)
@@ -471,12 +426,7 @@ def _place_atom(a, b, c, d, angle, dihedral):
 
 
 def _synthetic_reference(b, c=None):
-    """A frame point for a residue with too few atoms to supply one.
-
-    Only its direction matters: the caps are scaffolding, stripped again once
-    the residue is typed, so any point off the b-c line serves. With a single
-    atom to work from there is no line, and any offset from it does.
-    """
+    """Return a synthetic frame point off ``b`` (or off the ``b-c`` axis)."""
     if c is None:
         return b + numpy.array([1.0, 0.0, 0.0])
     axis = c - b
@@ -488,18 +438,7 @@ def _synthetic_reference(b, c=None):
     return b + perp / numpy.linalg.norm(perp)
 
 
-# a ring closing from the amide nitrogen back onto the mainchain leaves the
-# backbone in a class the peptide potentials describe -- proline, the
-# thioprolines, azetidine-2-carboxylic and the pipecolic acids all sit here --
-# while an exocyclic substituent does not. Above six atoms the ring stops
-# pinning phi and the residue is an n-alkylated backbone that happens to be
-# macrocyclized. Both the rule and the bound are modelling decisions.
 _PROLINE_LIKE_RING_SIZES = (4, 5, 6)
-
-
-# Deuterium is hydrogen. Treating it as a heavy atom in one place and not
-# another makes the representative-copy choice and the capping disagree about
-# the same atom of a neutron structure.
 _HYDROGEN_ELEMENTS = ("H", "D")
 
 
@@ -542,26 +481,13 @@ def _can_cap_through(atom_array, atom: str) -> bool:
 
 
 def _smallest_ring_size(adj, start: str, end: str) -> Optional[int]:
-    """Size of the smallest ring containing the ``start``-``end`` bond."""
-    queue = deque([(start, [start])])
-    while queue:
-        current, path = queue.popleft()
-        for neighbour in sorted(adj.get(current, ())):
-            if current == start and neighbour == end:
-                continue  # the bond itself is not a way around the ring
-            if neighbour == end:
-                return len(path) + 1
-            if neighbour not in path:
-                queue.append((neighbour, path + [neighbour]))
-    return None
+    """Return the size of the smallest ring containing ``start``-``end``, or None."""
+    ring = _smallest_ring_through(adj, start, end)
+    return None if ring is None else len(ring)
 
 
 def _ring_substituent_on_nitrogen(adj, element, n_atom: str, ca_atom: str):
-    """The heavy substituent on the amide N, or None if it carries only H.
-
-    Returns ``(name, ring_size)``; a ring size outside the proline-like range
-    means the residue is not an unmodified alpha backbone.
-    """
+    """Return ``(substituent, ring_size)`` for the heavy substituent on amide ``N``."""
     for substituent in sorted(adj.get(n_atom, ())):
         if substituent == ca_atom or element.get(substituent) == "H":
             continue
@@ -572,20 +498,11 @@ def _ring_substituent_on_nitrogen(adj, element, n_atom: str, ca_atom: str):
 def _nitrogen_is_unmodified(adj, element, n_atom: str, ca_atom: str) -> bool:
     """Whether every heavy substituent on the amide N closes a small ring."""
     substituent, ring = _ring_substituent_on_nitrogen(adj, element, n_atom, ca_atom)
-    if substituent is None:
-        return True
-    return ring in _PROLINE_LIKE_RING_SIZES
+    return substituent is None or ring in _PROLINE_LIKE_RING_SIZES
 
 
 def _alpha_backbone_atoms(atom_array, connection_atoms=None):
-    """``(N, CA, C)`` of an unmodified alpha backbone, or None.
-
-    The backbone is found by its bonds, never by atom names: a beta amino acid
-    and an aromatic hydrazide both carry atoms called N, CA and C. When the
-    caller knows which atoms bond to neighbouring residues, the path must end
-    on them -- a residue linked through a sidechain carbon has an alpha
-    fragment but is not an alpha residue.
-    """
+    """Return ``(N, CA, C)`` of an unmodified alpha backbone, or None."""
     if atom_array.bonds is None or atom_array.bonds.get_bond_count() == 0:
         return None
     adj, double, element = _heavy_adjacency(atom_array)
@@ -609,11 +526,7 @@ def _alpha_backbone_atoms(atom_array, connection_atoms=None):
 
 
 def _nitrogen_has_hydrogen_capacity(atom_array, nitrogen: str) -> Optional[bool]:
-    """Whether an amine-like nitrogen carries or can carry a hydrogen.
-
-    True and False are supported candidate and supported saturated states.
-    None means the topology or charge is unsupported and must not imply a cap.
-    """
+    """Return True if ``nitrogen`` can carry H, False if saturated, or None if unsupported."""
     names = {i: str(n) for i, n in enumerate(atom_array.atom_name)}
     indices = {name: i for i, name in names.items()}
     elements = {
@@ -633,12 +546,6 @@ def _nitrogen_has_hydrogen_capacity(atom_array, nitrogen: str) -> Optional[bool]
             return True
         heavy_bonds.append((other, int(order)))
 
-    # Count what each bond contributes to the nitrogen's valence. A nitrogen
-    # multiply bonded inside a ring is described chemistry, not unsupported
-    # chemistry: the ring already spoke for its valence, so it is saturated
-    # rather than unknown. The same bond to a substituent outside every ring is
-    # different -- on a heavy-only residue nothing says whether it is real or a
-    # mis-typed single bond -- so that one leaves the answer open.
     contributions = {
         int(struc.BondType.SINGLE): 1.0,
         int(struc.BondType.DOUBLE): 2.0,
@@ -649,11 +556,6 @@ def _nitrogen_has_hydrogen_capacity(atom_array, nitrogen: str) -> Optional[bool]
     }
     if not heavy_bonds or any(order not in contributions for _, order in heavy_bonds):
         return None
-    # An aromatic nitrogen with no hydrogen is saturated whether the ring leaves
-    # it two sigma bonds, as pyridine does, or three, as a purine N9 does. Adding
-    # its bond orders instead puts N9 over the target valence and reports
-    # unsupported chemistry, which loses a terminal G or A its 5' end; counting
-    # only sigma bonds would go the other way and offer pyridine a hydrogen.
     aromatic = (
         int(struc.BondType.AROMATIC),
         int(struc.BondType.AROMATIC_SINGLE),
@@ -661,13 +563,6 @@ def _nitrogen_has_hydrogen_capacity(atom_array, nitrogen: str) -> Optional[bool]
     )
     if any(order in aromatic for _, order in heavy_bonds):
         return False
-    # A multiple bond to a carbon that has no other heavy neighbour is the one
-    # shape that cannot be real: a methyl carbon has nothing to double-bond
-    # with. Ring membership is the wrong test here -- an imine like LLP's Schiff
-    # base and a nitroso like SNC's both sit outside any ring and are perfectly
-    # ordinary chemistry, and rejecting them reports their nitrogens as
-    # unsupported. Over the whole dictionary this test changes no answer; it
-    # exists to refuse a bond order nothing could have meant.
     heavy_degree: dict = {}
     for first, second, _order in atom_array.bonds.as_array():
         for owner, neighbour in ((int(first), int(second)), (int(second), int(first))):
@@ -682,33 +577,21 @@ def _nitrogen_has_hydrogen_capacity(atom_array, nitrogen: str) -> Optional[bool]
         return None
     if "charge" not in atom_array.get_annotation_categories():
         return None
-    charge = atom_array.charge[index]
-    target_valence = {0: 3, 1: 4}.get(charge)
+    target_valence = {0: 3, 1: 4}.get(atom_array.charge[index])
     if target_valence is None:
         return None
     valence = sum(contributions[order] for _, order in heavy_bonds)
-    if valence < target_valence:
-        return True
-    if valence == target_valence:
-        return False
-    return None
+    return (
+        True
+        if valence < target_valence
+        else False if valence == target_valence else None
+    )
 
 
 def _chain_end_candidates(atom_array, known: str) -> Optional[list]:
-    """Atoms that could carry the backbone's other polymer connection.
-
-    An empty list means the residue does not continue the chain at all: it is
-    a cap, terminating whatever it is bonded to. Exactly one candidate is a
-    chain member seen at a terminus. More than one cannot be told apart. None
-    means at least one nitrogen has unsupported chemistry, which must not imply
-    a cap.
-    """
+    """Return candidate atoms for the opposite polymer connection, or None if unsupported."""
     adj, double, element = _heavy_adjacency(atom_array)
     if element.get(known) == "N":
-        # the acid the chain would continue through. Counting its oxygens would
-        #    find a free sidechain carboxylate ahead of a backbone carbonyl
-        #    whose terminal hydroxyl was never modeled, so what separates them
-        #    is the nitrogen an amide sidechain carbon carries and this does not
         candidates = [
             c
             for c in sorted(adj)
@@ -729,30 +612,13 @@ def _chain_end_candidates(atom_array, known: str) -> Optional[list]:
 
 
 def _far_chain_end(atom_array, known: str) -> Optional[str]:
-    """The other end of the backbone, inferred from one known connection.
-
-    A residue seen only at a chain terminus bonds on one side, so the far end
-    has to come from its chemistry: the amine that would carry the peptide bond
-    if the known end is the carbonyl, the acid if it is the nitrogen. More than
-    one candidate is not resolved by guessing -- shortest path and the
-    conventional name both pick wrong on real residues -- so it returns None
-    and the caller reports what it could not tell apart.
-    """
+    """Return the unique opposite polymer connection atom, or None."""
     candidates = _chain_end_candidates(atom_array, known)
     return candidates[0] if candidates is not None and len(candidates) == 1 else None
 
 
 def _completed_connection_atoms(atom_array, connection_atoms):
-    """Both ends of the backbone where the structure only shows one.
-
-    A residue seen only at a chain terminus is bonded on one side, and one
-    connection does not say where the backbone stops; its own chemistry does.
-    Where more than one atom could carry the other connection the conventional
-    backbone wins, since a residue deposited under a code that says nothing
-    else is far likelier to be linked conventionally than through a sidechain.
-    Returns the input unchanged when nothing settles it, leaving the caller to
-    refuse.
-    """
+    """Infer the missing polymer connection atom when only one end is bonded."""
     if not connection_atoms or len(connection_atoms) != 1:
         return connection_atoms
     known = next(iter(connection_atoms))
@@ -762,10 +628,6 @@ def _completed_connection_atoms(atom_array, connection_atoms):
     if far is not None:
         return frozenset({known, far})
 
-    # more than one candidate: a residue linked through a sidechain carboxyl
-    #    looks the same at a terminus as one linked through its own. Prefer the
-    #    conventional backbone, which is what a chain of this residue almost
-    #    always uses, and say so
     candidates = _chain_end_candidates(atom_array, known)
     if candidates is None:
         return connection_atoms
@@ -810,69 +672,41 @@ def _mainchain_path(atom_array, connection_atoms) -> Optional[Tuple[str, ...]]:
 
 
 def _orient_connections(ends, double, element):
-    """Order the two connection atoms so the chain runs down-to-up.
-
-    A polymer residue is written from its amine end to its carbonyl end, so
-    down attaches at the nitrogen and up at the carbon bearing the carbonyl.
-    """
+    """Order the two connection atoms from down (amine) to up (carbonyl)."""
     first, second = ends
     nitrogens = [e for e in ends if element.get(e) == "N"]
     if len(nitrogens) == 1:
-        other = second if nitrogens[0] == first else first
-        return nitrogens[0], other
+        return nitrogens[0], (second if nitrogens[0] == first else first)
     carbonyls = [
         e for e in ends if any(element.get(o) == "O" for o in double.get(e, ()))
     ]
     if len(carbonyls) == 1:
-        other = second if carbonyls[0] == first else first
-        return other, carbonyls[0]
+        return (second if carbonyls[0] == first else first), carbonyls[0]
     return first, second
 
 
 def _generic_mainchain_torsions(path):
-    """phi, theta.., psi, omega over a mainchain of any length.
-
-    Named for what people call them rather than for anything that reads them:
-    a residue with no rama or omega table is skipped by the backbone-torsion
-    term before its torsions are looked at.
-    """
+    """Return ``phi, theta.., psi, omega`` torsion tuples for an arbitrary mainchain."""
     if len(path) < 3:
         return ()
     out = [("phi", ("down:0", path[0], path[1], path[2]))]
-    for i, start in enumerate(range(1, len(path) - 3 + 1), start=1):
-        window = path[start : start + 3]
-        if len(window) < 3:
-            break
-        out.append((f"theta{i}", (path[start - 1], *window)))
+    for i, start in enumerate(range(1, len(path) - 2), start=1):
+        out.append((f"theta{i}", (path[start - 1], *path[start : start + 3])))
     out.append(("psi", (path[-3], path[-2], path[-1], "up:0")))
     out.append(("omega", (path[-2], path[-1], "up:0", "up:1")))
     return tuple(out)
 
 
 def _generic_polymer_profile(path, element=None, chemdb=None) -> PolymerProfile:
-    """A profile for a backbone tmol has no standard description of.
-
-    Everything the standard profiles do to make a residue score as protein or
-    as a nucleotide is dropped: no atom retyping, no hydrogen renaming, no
-    transplanted backbone geometry. The residue keeps its ligand atom types;
-    its own cartbonded entry covers lengths and angles, and gen_bonded covers
-    torsions, the one across the bond to its neighbour included.
-
-    A backbone running through a phosphorus is capped as a nucleotide's rather
-    than as a peptide's -- an amide stub on a phosphate would be chemistry the
-    residue does not have.
-    """
+    """Build a nonstandard polymer profile for a custom mainchain path."""
     first, last = path[0], path[-1]
     if element is not None and any(element.get(a) == "P" for a in path) and chemdb:
-        # a nucleotide chain runs 5' to 3', so the phosphorus end goes first
         if element.get(last) == "P" and element.get(first) != "P":
             path = tuple(reversed(path))
         return _generic_na_profile(path, chemdb)
     return PolymerProfile(
         name="nonstandard_aa",
         polymer_type="amino_acid",
-        # anything but "alpha_aa": the terms that only describe a peptide backbone
-        #    key on this and skip
         backbone_type="nonstandard_aa",
         reference_restype=None,
         mainchain_atoms=tuple(path),
@@ -890,7 +724,6 @@ def _generic_polymer_profile(path, element=None, chemdb=None) -> PolymerProfile:
         ),
         down_partner="CY",
         up_partner="NM",
-        # no single atom roots the sidechain; every mainchain atom may carry one
         sidechain_root_atoms=None,
         backbone_types=(),
         amide_n_types=None,
@@ -900,10 +733,6 @@ def _generic_polymer_profile(path, element=None, chemdb=None) -> PolymerProfile:
     )
 
 
-# the backbone atoms cartbonded's wildcard rows name. Those rows carry the
-# terms that span the peptide bond, which no per-residue entry can supply, and
-# they are looked up by atom name -- so a residue whose backbone is called
-# something else loses them silently. Nothing else needs a canonical name.
 _CANONICAL_ALPHA_BACKBONE = ("N", "CA", "C", "O")
 
 
@@ -1352,60 +1181,50 @@ def _sugar_path(adjacency, element, ring, require_o3):
     return None
 
 
-def _five_rings(adjacency, element):
-    """Five-membered rings carrying exactly one non-carbon, in name order."""
-    rings = []
+def _hetero_carbon_rings(adjacency, element, sizes, *, oxygen_only: bool = False):
+    """Yield ``(hetero, carbon_path)`` for rings of given sizes closed by one heteroatom."""
     for hetero in sorted(adjacency):
-        if element.get(hetero) in ("C", "H", None):
+        elem = element.get(hetero)
+        if oxygen_only:
+            if elem != "O":
+                continue
+        elif elem in ("C", "H", None):
             continue
         neighbours = sorted(n for n in adjacency[hetero] if element.get(n) == "C")
         if len(neighbours) != 2:
             continue
-        first, second = neighbours
         path = _shortest_path(
-            {a: bs - {hetero} for a, bs in adjacency.items()}, first, second
+            {a: bs - {hetero} for a, bs in adjacency.items()},
+            neighbours[0],
+            neighbours[1],
         )
-        if path is None or len(path) != 4:
+        if path is None or len(path) + 1 not in sizes:
             continue
-        ring = {hetero, *path}
-        if len(ring) == 5 and sum(element.get(a) != "C" for a in ring) == 1:
-            rings.append(ring)
-    return rings
+        if all(element.get(a) == "C" for a in path):
+            yield hetero, path
 
 
-# a furanose or pyranose; larger rings are not sugars for our purposes
+def _five_rings(adjacency, element):
+    """Five-membered rings carrying exactly one non-carbon, in name order."""
+    return [
+        {hetero, *path}
+        for hetero, path in _hetero_carbon_rings(adjacency, element, (5,))
+    ]
+
+
 _SUGAR_RING_SIZES = (5, 6)
 
 
 def _sugar_ring(adjacency, element):
-    """A ring of carbons closed by exactly one oxygen, or None."""
-    for oxygen in sorted(adjacency):
-        if element.get(oxygen) != "O":
-            continue
-        neighbours = sorted(n for n in adjacency[oxygen] if element.get(n) == "C")
-        if len(neighbours) != 2:
-            continue
-        first, second = neighbours
-        path = _shortest_path(
-            {a: bs - {oxygen} for a, bs in adjacency.items()}, first, second
-        )
-        if path is None or len(path) + 1 not in _SUGAR_RING_SIZES:
-            continue
-        if all(element.get(a) == "C" for a in path):
-            return oxygen, tuple(path)
-    return None
+    """Return ``(ring_oxygen, carbon_path)`` for a 5- or 6-membered sugar ring."""
+    return next(
+        _hetero_carbon_rings(adjacency, element, _SUGAR_RING_SIZES, oxygen_only=True),
+        None,
+    )
 
 
 def _is_carbohydrate(atom_array, connection_atoms=None) -> bool:
-    """Whether this residue is a sugar, from its ring rather than its name.
-
-    A sugar closes a five- or six-membered ring through one oxygen and carries
-    an anomeric carbon: the ring carbon that also bears an oxygen outside the
-    ring. Once a glycosidic bond forms that oxygen belongs to the neighbouring
-    residue, so an attachment at the carbon counts in its place. A nucleotide's
-    ribose has the ring but no such carbon -- C1' carries the base, and the
-    nucleotide attaches through its phosphate and O3' instead.
-    """
+    """Return whether ``atom_array`` has a furanose/pyranose ring with an anomeric carbon."""
     adjacency, _double, element = _heavy_adjacency(atom_array)
     ring = _sugar_ring(adjacency, element)
     if ring is None:
@@ -1425,25 +1244,13 @@ def _is_carbohydrate(atom_array, connection_atoms=None) -> bool:
 
 
 def _na_backbone_kind(atom_array, connection_atoms) -> Optional[str]:
-    """ "dna" or "rna" if this residue has a standard nucleotide backbone.
-
-    Standard means a five-membered sugar with the phosphate-to-3'-oxygen path
-    closed on it. What hangs off the sugar is not looked at, so a modified base
-    or a substituted 2' position is still standard; RNA is told from DNA by an
-    oxygen on C2', where a ribose differs from a deoxyribose (1G5E abasic AAB has a
-    C1' hydroxyl and is DNA).
-    """
+    """Return ``"dna"`` or ``"rna"`` if ``atom_array`` has a standard nucleotide backbone."""
     if not connection_atoms:
         return None
     adjacency, _double, element = _heavy_adjacency(atom_array)
     path, ring = _na_sugar_mainchain(adjacency, element)
-    if path is None:
+    if path is None or not set(connection_atoms) <= {path[0], path[-1]}:
         return None
-    # the chain has to bond at this backbone's ends
-    if not set(connection_atoms) <= {path[0], path[-1]}:
-        return None
-
-    # C2' is the ring carbon past C3', the last ring atom on the path
     c4, c3 = [atom for atom in path if atom in ring][-2:]
     c2 = next(atom for atom in adjacency[c3] & set(ring) if atom != c4)
     exocyclic_oxygen = any(
@@ -1454,27 +1261,8 @@ def _na_backbone_kind(atom_array, connection_atoms) -> Optional[str]:
     return "rna" if exocyclic_oxygen else "dna"
 
 
-def _shortest_path(adjacency, start, end):
-    """Shortest bonded path between two atoms, or None."""
-    queue = deque([(start, (start,))])
-    seen = {start}
-    while queue:
-        current, path = queue.popleft()
-        if current == end:
-            return path
-        for neighbour in sorted(adjacency.get(current, ())):
-            if neighbour not in seen:
-                seen.add(neighbour)
-                queue.append((neighbour, path + (neighbour,)))
-    return None
-
-
 def _resolve_cap_names(profile: PolymerProfile, existing):
-    """Map each cap atom to a name the residue does not already use.
-
-    Cap names are only scaffolding, but noncanonicals do use names like CM, so
-    they cannot be fixed strings.
-    """
+    """Map each cap atom to a unique name not present in ``existing``."""
     taken = set(existing)
     resolved = {}
     for cap in profile.caps:
@@ -1659,14 +1447,7 @@ def _orient_rebuilt_leaves(capped, cap_bonds, rebuilt):
 
 
 def _na_profile(chemdb, kind: str) -> Optional[PolymerProfile]:
-    """The DNA or RNA profile, read off the database's own nucleotides.
-
-    Nothing about a nucleotide is written here: the mainchain, the connections,
-    the atom types and the torsions are surveyed from the canonical residues
-    that already carry them. The backbone is the phosphate and the whole sugar
-    -- everything on the near side of the bond from the sugar to the base --
-    so only the base is left to the ligand typer.
-    """
+    """Return the cached DNA or RNA profile derived from ``chemdb``."""
     return _POLYMER_PROFILE_CACHE.get_or_create(
         chemdb, ("na", kind), lambda: _build_na_profile(chemdb, kind)
     )
@@ -1683,16 +1464,8 @@ def _canonical_na_residues(chemdb, kind):
 
 
 def _sugar_backbone(residue, mainchain, element):
-    """(backbone atom names, sugar ring, glycosidic bond) of one nucleotide.
-
-    The backbone is everything reachable from the mainchain without crossing
-    the bond from the sugar to the base, so what counts as backbone is decided
-    by the topology rather than by a list of names.
-    """
-    adjacency = {}
-    for a, b, *_ in residue.bonds:
-        adjacency.setdefault(a, set()).add(b)
-        adjacency.setdefault(b, set()).add(a)
+    """Return ``(backbone_atoms, sugar_ring, glycosidic_bond)`` for one nucleotide."""
+    adjacency = _bond_adjacency(residue.bonds, as_set=True)
     types = {a.name: a.atom_type for a in residue.atoms}
     if not set(mainchain) <= types.keys():
         return None
@@ -1846,17 +1619,8 @@ def _build_na_profile(chemdb, kind: str) -> Optional[PolymerProfile]:
 
 
 def _na_caps(icoors, mainchain, down_atom, up_atom, reference=None):
-    """Stubs standing in for the nucleotides either side, on their own geometry.
-
-    Across the down connection sits the previous residue's O3' and the carbon
-    it hangs off, which makes this residue's phosphate the diester it is in a
-    chain. Across the up connection sits the next residue's phosphate, so the
-    3' oxygen sees an ester rather than a bare hydroxyl.
-    """
-    phosphate, five_prime = mainchain[0], mainchain[1]
-    c5, c4, c3 = mainchain[2], mainchain[3], mainchain[4]
-    # the frame is this residue's atoms; the geometry is the canonical one's,
-    #    looked up by the role each atom plays rather than by what it is called
+    """Build 5' and 3' cap stubs for a nucleotide backbone."""
+    phosphate, five_prime, c5, c4, c3 = mainchain[:5]
     ref_phosphate, ref_up = reference or (phosphate, up_atom)
     return (
         _stub_from_icoor(
@@ -1877,29 +1641,25 @@ def _na_caps(icoors, mainchain, down_atom, up_atom, reference=None):
 
 
 def _na_backbone_torsions(residues, backbone, mainchain, element):
-    """The canonical torsions that name only backbone atoms and connections.
-
-    Everything but the glycosidic one: alpha through zeta and the sugar
-    puckers are the same four atoms in every nucleotide, while chi runs into
-    the base and is named per residue. Proton chis (1BZT PSU's 2'-hydroxyl) stay
-    with the residue's own chi.
-    """
+    """Collect canonical heavy-atom torsions defined purely on backbone/connection atoms."""
 
     def spec(atom):
-        if atom.atom is not None:
-            return atom.atom
-        return f"{atom.connection}:{atom.bond_sep_from_conn}"
+        return (
+            atom.atom
+            if atom.atom is not None
+            else f"{atom.connection}:{atom.bond_sep_from_conn}"
+        )
 
     out, seen = [], set()
     for residue in residues:
         types = {a.name: a.atom_type for a in residue.atoms}
         for torsion in residue.torsions:
-            atoms = tuple(spec(a) for a in (torsion.a, torsion.b, torsion.c, torsion.d))
             if torsion.name in seen:
                 continue
-            if any(element.get(types.get(a, "")) == "H" for a in atoms):
-                continue
-            if not all(a in backbone or ":" in a for a in atoms):
+            atoms = tuple(spec(a) for a in (torsion.a, torsion.b, torsion.c, torsion.d))
+            if any(element.get(types.get(a, "")) == "H" for a in atoms) or not all(
+                a in backbone or ":" in a for a in atoms
+            ):
                 continue
             seen.add(torsion.name)
             out.append((torsion.name, atoms))
@@ -1907,17 +1667,7 @@ def _na_backbone_torsions(residues, backbone, mainchain, element):
 
 
 def _glycosidic_torsion_atoms(profile, adjacency, element):
-    """The four atoms of a nucleotide's glycosidic torsion, or None.
-
-    Rosetta measures chi from the sugar's ring oxygen through the bond to the
-    base: O4'-C1'-N9-C4 in a purine, O4'-C1'-N1-C2 in a pyrimidine. The tables
-    are calibrated on that, so the atoms cannot be whichever four a rotatable
-    bond search happened to pick.
-
-    The last atom is the base neighbour lying in the most rings, and the lowest
-    name among equals -- which reproduces the convention for purines (the fused
-    carbon), pyrimidines and C-glycosides alike.
-    """
+    """Return the four atom names defining a nucleotide's glycosidic torsion, or None."""
     mainchain = profile.mainchain_atoms
     if len(mainchain) < 5:
         return None
@@ -1960,13 +1710,7 @@ def _glycosidic_torsion_atoms(profile, adjacency, element):
 
 
 def _generic_na_profile(path, chemdb) -> PolymerProfile:
-    """A nucleotide backbone with no standard description: capped as one.
-
-    Reached by a component the standard profiles cannot map -- a dinucleotide
-    fused into one residue, say -- so nothing is retyped and no nucleic acid
-    torsion is declared. Only the stubs standing in for its neighbours are a
-    nucleotide's, since that is what its two ends actually bond to.
-    """
+    """Build a nonstandard nucleic-acid profile capped on phosphate/3'-O ends."""
     reference = _na_profile(chemdb, "dna")
     icoors = (
         {}
@@ -2039,18 +1783,7 @@ def _backbone_substitutions(atom_array, graph, optional):
 
 
 def _complete_backbone_from_reference(atom_array, profile, param_db):
-    """Backbone atoms the residue is missing, donated by a canonical one.
-
-    A residue seen only at a chain end lacks whatever that end does not carry:
-    a nucleotide at a 5' terminus has no phosphate at all. The residue type has
-    to describe it in a chain, so the missing atoms come from the canonical
-    residue of its own class. Fit each missing group locally so distant
-    conformational differences cannot pull it away from its attachment.
-
-    The donor is a canonical residue of the same class, so the graft needs
-    no component definition for this residue and works under a code nothing
-    defines.
-    """
+    """Donate missing terminal backbone atoms from the profile's canonical reference."""
     if profile.reference_restype is None or not profile.backbone_types:
         return atom_array
     present = {str(n) for n in atom_array.atom_name}
@@ -2116,29 +1849,23 @@ def _complete_backbone_from_reference(atom_array, profile, param_db):
 
 
 def _reference_icoor_root(residue_type, mainchain):
-    """The mainchain atom the canonical residue roots its icoor tree at.
-
-    An atom tree's root is its own parent. Which atom that is decides what a
-    patch can safely remove: everything is placed against it, directly or not.
-    """
-    for icoor in residue_type.icoors:
-        if icoor.name == icoor.parent and icoor.name in mainchain:
-            return icoor.name
-    return None
+    """Return the mainchain atom at which ``residue_type`` roots its icoor tree."""
+    return next(
+        (
+            ic.name
+            for ic in residue_type.icoors
+            if ic.name == ic.parent and ic.name in mainchain
+        ),
+        None,
+    )
 
 
 def _base_skeleton(residue_type, mainchain, element_of):
-    """An element-and-connectivity graph of one nucleotide's base, or None.
-
-    Bond orders are deliberately dropped: an input's orders are not trusted,
-    and the base is identified by its skeleton and heteroatom placement.
-    """
+    """Return an element-and-connectivity RDKit Mol of a nucleotide's base, or None."""
     parts = _sugar_backbone(residue_type, mainchain, element_of)
-    if parts is None:
+    if parts is None or parts[2] is None:
         return None
-    backbone, _ring, glycosidic = parts
-    if glycosidic is None:
-        return None
+    backbone = parts[0]
     types = {a.name: a.atom_type for a in residue_type.atoms}
     names = sorted(
         n
@@ -2158,12 +1885,7 @@ def _base_skeleton(residue_type, mainchain, element_of):
 
 
 def _base_similarity(query, reference):
-    """Jaccard overlap of the largest common substructure of two skeletons.
-
-    Runs to completion: the reference is one of the canonical bases, a dozen
-    atoms at most, which bounds the search however large the query is. A
-    timeout would return a partial match that scores like a poor one.
-    """
+    """Return the Jaccard MCS overlap between two base skeletons."""
     result = rdFMCS.FindMCS(
         [query, reference],
         atomCompare=rdFMCS.AtomCompare.CompareElements,
@@ -2171,32 +1893,24 @@ def _base_similarity(query, reference):
         ringMatchesRingOnly=True,
     )
     shared = result.numAtoms
-    if not shared:
-        return 0.0
-    return shared / (query.GetNumAtoms() + reference.GetNumAtoms() - shared)
+    return (
+        shared / (query.GetNumAtoms() + reference.GetNumAtoms() - shared)
+        if shared
+        else 0.0
+    )
 
 
 def _na_base_reference(residue_type, profile, chemdb, minimum=0.5):
-    """The canonical nucleotide whose base tables this one is scored on.
-
-    Chosen by matching the base's skeleton against the canonical bases of the
-    same polymer, so a modification is scored on the base it modifies without
-    anything being declared: 8-oxoguanine keeps guanine's tables because
-    guanine is still the closest of the four. A base too unlike any of them --
-    or none at all, as at an abasic site -- falls back to the polymer's
-    averaged base, so the residue is still scored rather than dropped.
-    """
+    """Select the canonical nucleotide whose base torsion tables best match ``residue_type``."""
     from tmol_core.scoring.na_torsion import BASE_FOR_NAME3, UNKNOWN_BASE_REFERENCE
 
     kind = profile.backbone_type
     fallback = UNKNOWN_BASE_REFERENCE[kind]
-    element_of = {at.name: at.element for at in chemdb.atom_types}
+    element_of = _atom_type_elements(chemdb)
     query = _base_skeleton(residue_type, profile.mainchain_atoms, element_of)
     if query is None:
         return fallback
 
-    # the table is keyed by PDB code, the database by its own residue name;
-    #    the io equivalence class is what carries one to the other
     references = sorted(
         (r.io_equiv_class, r)
         for r in chemdb.residues
@@ -2209,9 +1923,8 @@ def _na_base_reference(residue_type, profile, chemdb, minimum=0.5):
         skeleton = _base_skeleton(
             reference, reference.properties.polymer.mainchain_atoms, element_of
         )
-        if skeleton is None:
-            continue
-        similarity = _base_similarity(query, skeleton)
-        if similarity > score:
-            best, score = name, similarity
+        if skeleton is not None:
+            similarity = _base_similarity(query, skeleton)
+            if similarity > score:
+                best, score = name, similarity
     return best

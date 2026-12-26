@@ -55,46 +55,7 @@ _FORMAL_CHARGE_SPECIFIED_ANNOTATION = "tmol_formal_charge_specified"
 
 @attr.s(auto_attribs=True, frozen=True)
 class NonStandardResidueInfo:
-    """Detected non-standard residue requiring preparation.
-
-    Any residue not in tmol's standard database is represented here,
-    regardless of whether it is a true ligand, modified amino acid,
-    or modified nucleotide.
-
-    Attributes:
-        res_name: Three-letter residue code (e.g. "ATP", "NAG").
-        component_type: Chemical component type the input file declares, or
-            "UNKNOWN" where it declares none.
-        in_polymer_entity: Whether the input file places this residue in a
-            polymer entity (mmCIF label_seq_id). ``None`` where the source
-            cannot say, as a bare SMILES cannot.
-        chemistry_problem: Why this residue's chemistry cannot be established,
-            or None. A residue carrying one is refused rather than prepared
-            from atoms that may not be the whole molecule.
-        atom_names: Atom names for one representative instance.
-        elements: Element symbols for each atom.
-        coords: Cartesian coordinates of shape (n_atoms, 3).
-        atom_array: The sub-AtomArray (with bonds if available).
-        connection_atom_names: Names of the atoms bonded to a neighbouring
-            residue, which is where this residue's polymer connections attach.
-            ``None`` where the source cannot say, as a bare SMILES cannot.
-        partial_charges: Authoritative ``{atom_name: charge}`` map (the
-            generator's MMFF94 charges). Set only on the mol2 / SMILES-via-mol2 reader path,
-            where ``prepare_single_ligand`` consumes them directly. ``None`` for
-            raw CIF/atom-array detections (the unified path re-derives charges
-            from the SMILES).
-        protonate: If True (default), the ligand is protonated anew
-            (Dimorphite-DL). False preserves the explicit hydrogens from the
-            input (mol2); paired with ``partial_charges`` on the mol2 /
-            SMILES-via-mol2 path.
-        protonation: Requested pH and method for a SMILES-derived molecule.
-        original_single_bonds: Optional set of ``frozenset({name_a, name_b})``
-            pairs that the source mol2 records as literal single (order ``'1'``)
-            bonds, keyed by disambiguated atom name. ``_build_chi_topology`` uses
-            these to honor the mol2 bond order (Rosetta-faithful) instead of
-            RDKit's post-kekulization order. Only set on the mol2 / SMILES-via-
-            mol2 paths; ``None`` elsewhere.
-    """
+    """Detected non-standard residue requiring ligand or polymer preparation."""
 
     res_name: str
     component_type: str
@@ -109,44 +70,31 @@ class NonStandardResidueInfo:
     original_single_bonds: Optional[frozenset[frozenset[str]]] = attr.ib(
         default=None, kw_only=True
     )
-    # source atom-array index per mol2 heavy atom (SMILES-via-mol2 path only)
     source_atom_order: Optional[tuple[int, ...]] = attr.ib(default=None, kw_only=True)
-    # atoms bonded to a neighbouring residue; empty when the residue stands
-    #    alone, None when the source cannot say (a bare SMILES)
     connection_atom_names: Optional[frozenset[str]] = attr.ib(
         default=None, kw_only=True
     )
-    # whether the input file places this residue in a polymer entity
     in_polymer_entity: Optional[bool] = attr.ib(default=None, kw_only=True)
-    # why this residue's chemistry cannot be trusted, or None
     chemistry_problem: Optional[str] = attr.ib(default=None, kw_only=True)
-    # {own connection atom: {(partner residue name, partner atom name)}}
     connection_partners: Optional[dict] = attr.ib(
         default=None, eq=False, hash=False, kw_only=True
     )
-    # Chemistry+geometry fingerprint when coordinates already converged under FF.
     _ff_minimized_fingerprint: Optional[tuple] = attr.ib(
         init=False, default=None, eq=False, hash=False, repr=False
     )
 
 
+def _annotation_bytes(
+    atom_array: struc.AtomArray, categories, name: str, dtype
+) -> bytes:
+    if name not in categories:
+        return b""
+    return np.ascontiguousarray(atom_array.get_annotation(name), dtype=dtype).tobytes()
+
+
 def _ff_minimization_fingerprint(atom_array: struc.AtomArray) -> tuple:
     """Compact chemistry and coordinate fingerprint for FF minimization reuse."""
     categories = atom_array.get_annotation_categories()
-    charges = (
-        np.ascontiguousarray(
-            atom_array.get_annotation("charge"), dtype=np.int64
-        ).tobytes()
-        if "charge" in categories
-        else b""
-    )
-    aromatic = (
-        np.ascontiguousarray(
-            atom_array.get_annotation("tmol_aromatic"), dtype=bool
-        ).tobytes()
-        if "tmol_aromatic" in categories
-        else b""
-    )
     subtypes = (
         tuple(str(s) for s in atom_array.get_annotation("tmol_subtype"))
         if "tmol_subtype" in categories
@@ -167,8 +115,8 @@ def _ff_minimization_fingerprint(atom_array: struc.AtomArray) -> tuple:
         np.ascontiguousarray(quantized_coords, dtype=np.float64).tobytes(),
         tuple(str(e) for e in atom_array.element),
         bonds,
-        charges,
-        aromatic,
+        _annotation_bytes(atom_array, categories, "charge", np.int64),
+        _annotation_bytes(atom_array, categories, "tmol_aromatic", bool),
         subtypes,
         source_subtypes,
     )
@@ -191,16 +139,12 @@ def _missing_declared_atoms(residue):
 
 
 def _formal_charge(residue: struc.AtomArray, index: int = 0) -> int:
-    """Formal charge of one atom, or zero when the array declares none.
-
-    ``charge`` is an optional Biotite annotation: an array built by hand, or
-    read by a path that never saw a formal-charge column, simply does not have
-    it. Treat that as uncharged rather than raising, which is what the callers
-    below already do for the two tmol-specific charge annotations.
-    """
-    if "charge" not in residue.get_annotation_categories():
-        return 0
-    return int(residue.charge[index])
+    """Return formal charge of one atom, or 0 if no ``charge`` annotation exists."""
+    return (
+        int(residue.charge[index])
+        if "charge" in residue.get_annotation_categories()
+        else 0
+    )
 
 
 def _formal_charge_is_specified(residue: struc.AtomArray) -> bool:
@@ -273,19 +217,19 @@ def _isolated_atom_charge_problem(
     )
 
 
+_RDKIT_TO_BIOTITE_BOND = {
+    Chem.BondType.SINGLE: int(struc.BondType.SINGLE),
+    Chem.BondType.DOUBLE: int(struc.BondType.DOUBLE),
+    Chem.BondType.TRIPLE: int(struc.BondType.TRIPLE),
+    Chem.BondType.QUADRUPLE: int(struc.BondType.QUADRUPLE),
+    Chem.BondType.AROMATIC: int(struc.BondType.AROMATIC),
+}
+
+
 def _get_chem_comp_type(
     res_name: str, chem_comp_types: Optional[dict] = None
 ) -> Optional[str]:
-    """The chemical component type the input file declares for a residue.
-
-    Args:
-        res_name: Three-letter residue code.
-        chem_comp_types: Types declared by the input file.
-
-    Returns:
-        The type string (e.g. "NON-POLYMER", "L-PEPTIDE LINKING"), or None
-        where the file declares none.
-    """
+    """Return the declared ``_chem_comp.type`` for ``res_name``, or None."""
     if not chem_comp_types:
         return None
     declared = chem_comp_types.get(res_name.upper())
@@ -293,11 +237,7 @@ def _get_chem_comp_type(
 
 
 def _chem_comp_types_from_cif(cif_path) -> dict:
-    """Read the _chem_comp.type of every component declared by a CIF file.
-
-    A file that does not number its residues along a polymer sequence can still
-    declare their types, which is what says whether they are polymer-linking.
-    """
+    """Read ``_chem_comp.type`` for every component declared in ``cif_path``."""
     from atomworks.io.utils.io_utils import read_any
 
     cif = read_any(cif_path)
@@ -308,9 +248,9 @@ def _chem_comp_types_from_cif(cif_path) -> dict:
         category = block["chem_comp"]
         if "id" not in category or "type" not in category:
             continue
-        ids = category["id"].as_array()
-        values = category["type"].as_array()
-        for comp_id, comp_type in zip(ids, values):
+        for comp_id, comp_type in zip(
+            category["id"].as_array(), category["type"].as_array()
+        ):
             comp_id = str(comp_id).strip().upper()
             comp_type = str(comp_type).strip().upper()
             if comp_id and comp_type and comp_type != "?":
@@ -319,39 +259,28 @@ def _chem_comp_types_from_cif(cif_path) -> dict:
 
 
 def _strip_metals(mol: Chem.Mol) -> Chem.Mol:
-    """Remove metal atoms from an RDKit Mol.
-
-    Metals are dropped during ligand preparation (CCD EMC's Hg too).
-    """
+    """Remove metal atoms from an RDKit Mol."""
     metals = [
         a.GetIdx() for a in mol.GetAtoms() if a.GetSymbol().upper() in METAL_ELEMENTS
     ]
-    if metals:
-        em = RWMol(mol)
-        for idx in sorted(metals, reverse=True):
-            em.RemoveAtom(idx)
-        return em.GetMol()
-    return mol
+    if not metals:
+        return mol
+    em = RWMol(mol)
+    for idx in sorted(metals, reverse=True):
+        em.RemoveAtom(idx)
+    return em.GetMol()
 
 
 def _rdkit_bond_to_biotite_type(bond: Chem.Bond) -> int:
     """Map an RDKit bond to a Biotite ``BondType`` integer."""
     btype = bond.GetBondType()
-    if bond.GetIsAromatic() and btype == Chem.BondType.SINGLE:
-        return int(struc.BondType.AROMATIC_SINGLE)
-    if bond.GetIsAromatic() and btype == Chem.BondType.DOUBLE:
-        return int(struc.BondType.AROMATIC_DOUBLE)
-    if bond.GetIsAromatic() or btype == Chem.BondType.AROMATIC:
+    if bond.GetIsAromatic():
+        if btype == Chem.BondType.SINGLE:
+            return int(struc.BondType.AROMATIC_SINGLE)
+        if btype == Chem.BondType.DOUBLE:
+            return int(struc.BondType.AROMATIC_DOUBLE)
         return int(struc.BondType.AROMATIC)
-    if btype == Chem.BondType.SINGLE:
-        return int(struc.BondType.SINGLE)
-    if btype == Chem.BondType.DOUBLE:
-        return int(struc.BondType.DOUBLE)
-    if btype == Chem.BondType.TRIPLE:
-        return int(struc.BondType.TRIPLE)
-    if btype == Chem.BondType.QUADRUPLE:
-        return int(struc.BondType.QUADRUPLE)
-    return int(struc.BondType.ANY)
+    return _RDKIT_TO_BIOTITE_BOND.get(btype, int(struc.BondType.ANY))
 
 
 def _infer_res_name_from_mol2(mol: Chem.Mol, fallback: str) -> str:
@@ -739,7 +668,8 @@ def _nonstandard_residue_info_from_mol2_mol(
 
     atom_names: list[str] = []
     elements: list[str] = []
-    coords = np.zeros((n_atoms, 3), dtype=np.float64)
+    coords = np.array(conf.GetPositions(), dtype=np.float64)
+    formal_charges = np.empty(n_atoms, dtype=np.int32)
     aromatic_flags = np.zeros(n_atoms, dtype=bool)
     source_subtypes: list[str] = []
     partial_charges: dict[str, float] = {}
@@ -748,8 +678,7 @@ def _nonstandard_residue_info_from_mol2_mol(
         name = disambiguated_names[i]
         atom_names.append(name)
         elements.append(atom.GetSymbol())
-        p = conf.GetAtomPosition(i)
-        coords[i] = [float(p.x), float(p.y), float(p.z)]
+        formal_charges[i] = atom.GetFormalCharge()
         mol2_type = (
             atom.GetProp("_TriposAtomType") if atom.HasProp("_TriposAtomType") else ""
         )
@@ -770,11 +699,8 @@ def _nonstandard_residue_info_from_mol2_mol(
     atom_array.chain_id = np.array(["A"] * n_atoms, dtype="U4")
     atom_array.res_id = np.array([1] * n_atoms, dtype=np.int32)
     atom_array.hetero = np.array([True] * n_atoms, dtype=bool)
-    atom_array.set_annotation(
-        "charge",
-        np.array([atom.GetFormalCharge() for atom in mol.GetAtoms()], dtype=np.int32),
-    )
-    atom_array.set_annotation("tmol_aromatic", aromatic_flags.astype(bool))
+    atom_array.set_annotation("charge", formal_charges)
+    atom_array.set_annotation("tmol_aromatic", aromatic_flags)
     atom_array.set_annotation(
         "tmol_source_subtype", np.array(source_subtypes, dtype="U8")
     )
@@ -838,17 +764,7 @@ def _nonstandard_residue_info_from_mol2_mol(
 
 
 def _normalize_radical_oxygens_in_smiles(smiles: str) -> str:
-    """Restore the formal charge on bare radical oxygens (e.g. DUD ``[O]``).
-
-    Some source databases write anionic oxygens (carboxylate, sulfonate,
-    phosphate) as a bare ``[O]`` — a neutral, singly-bonded oxygen with no
-    hydrogen, which RDKit reads as a radical. Dimorphite cannot act on it
-    (its acid rules need an explicit ``-O-H``), and downstream 3D tools fill
-    the open valence inconsistently. Convert
-    each such oxygen to the proper anion ``[O-]`` so the protonation state is
-    well-defined end to end. Returns the input unchanged if nothing matches or
-    the SMILES cannot be parsed. Reject any remaining radical electrons.
-    """
+    """Convert bare radical oxygens (``[O]``) to anions and reject other radicals."""
     mol = Chem.MolFromSmiles(smiles)
     if mol is None:
         return smiles
@@ -859,8 +775,7 @@ def _normalize_radical_oxygens_in_smiles(smiles: str) -> str:
 
 
 def _dimorphite_protonate_smiles(smiles: str, ph: float = 7.4) -> str:
-    """The SMILES protonated at ``ph`` by AtomWorks' Dimorphite-DL, or the input
-    SMILES if RDKit cannot parse it or Dimorphite gives no state."""
+    """Return ``smiles`` protonated at ``ph`` by Dimorphite-DL, or unchanged on failure."""
     mol = Chem.MolFromSmiles(smiles)
     if mol is None:
         return smiles
@@ -871,9 +786,7 @@ def _dimorphite_protonate_smiles(smiles: str, ph: float = 7.4) -> str:
             "Dimorphite protonation failed for SMILES %r; using input", smiles
         )
         return smiles
-    if protonated is None:
-        return smiles
-    return Chem.MolToSmiles(protonated)
+    return smiles if protonated is None else Chem.MolToSmiles(protonated)
 
 
 def nonstandard_residue_info_from_smiles_via_mol2(
@@ -885,29 +798,15 @@ def nonstandard_residue_info_from_smiles_via_mol2(
     protonate: bool = True,
     conformer_execution: ConformerExecution | None = None,
 ) -> NonStandardResidueInfo:
-    """Construct ``NonStandardResidueInfo`` from a SMILES via the mol2 route.
-
-    Implements the canonical ligand-prep protocol end to end:
-
-    0. normalize bare radical oxygens (``[O]`` -> ``[O-]``) so source
-       carboxylate/sulfonate notation has a well-defined charge,
-    1. optionally pKa-protonate the SMILES with Dimorphite-DL (``protonate``),
-    2. generate a 3D mol2 with MMFF94 partial charges (EEM where MMFF94
-       cannot type the molecule), kept in memory as a string, then
-    3. read that mol2 with :func:`_nonstandard_residue_info_from_mol2_block`.
-
-    This never builds a biotite atom-array from an RDKit embedding and never
-    recomputes MMFF on a reconstructed graph — the generated charges
-    flow through untouched (``protonate=False`` / authoritative charges are
-    set by the mol2 reader), so fused-ring aromatics keep correct charges.
+    """Construct ``NonStandardResidueInfo`` from ``smiles`` via the charged-mol2 pipeline.
 
     Args:
         smiles: Ligand SMILES string.
-        res_name: Residue name (default inferred / ``"L_1"``).
-        ph: Target pH for the Dimorphite protonation step.
-        protonate: When ``True`` (default) run Dimorphite on ``smiles`` first;
-            set ``False`` to pin an already-protonated SMILES verbatim.
+        res_name: Residue name (default inferred or ``"L_1"``).
+        ph: Target pH for Dimorphite protonation.
         seed: Fixed RNG seed for reproducible 3D coordinates; ``None`` is random.
+        protonate: Run Dimorphite on ``smiles`` before 3D generation.
+        conformer_execution: Optional conformer execution backend configuration.
 
     Raises:
         ValueError: If no charged mol2 can be built for ``smiles``.
@@ -1181,31 +1080,14 @@ def _with_resolved_coordinates(atom_array, res_name: str):
 
 
 def _is_polymer_linking_component_type(component_type: Optional[str]) -> bool:
-    """Whether a declared chemical-component type denotes a polymer residue.
-
-    Returns True for modified amino acids, nucleotides, and saccharides
-    (e.g. "L-PEPTIDE LINKING", "DNA LINKING", "D-SACCHARIDE"), which are
-    expected to be covalently attached to a chain. Returns False for
-    "NON-POLYMER" small-molecule ligands and where nothing is declared.
-    """
-    if not component_type:
-        return False
-    return "LINKING" in component_type or "SACCHARIDE" in component_type
+    """Return whether ``component_type`` declares a polymer-linking or saccharide residue."""
+    return bool(component_type) and (
+        "LINKING" in component_type or "SACCHARIDE" in component_type
+    )
 
 
 def _polymer_entity_residues(atom_array: struc.AtomArray) -> Optional[frozenset[str]]:
-    """Names of the residues the input file places in a polymer entity.
-
-    An mmCIF says which of its entities are polymers, and that is what
-    separates a chain from a ligand, a glycan or solvent -- including for a
-    terminal cap, which is typed NON-POLYMER despite being part of the chain.
-    :func:`tmol.atom_array_from_file` records it per atom.
-
-    Failing that, ``label_seq_id`` is read as a proxy: a polymer entity numbers
-    its residues along its sequence. It is only a proxy -- a generated file may
-    number a ligand that belongs to no sequence -- so it is used only where the
-    entities themselves are not recorded. Returns None when neither is.
-    """
+    """Return residue names belonging to a polymer entity, or None if unstated."""
     categories = atom_array.get_annotation_categories()
     names = atom_array.res_name.astype(str)
     for annotation in ("tmol_polymer_entity", "is_polymer"):
@@ -1216,74 +1098,49 @@ def _polymer_entity_residues(atom_array: struc.AtomArray) -> Optional[frozenset[
         return None
     seq = atom_array.get_annotation("label_seq_id").astype(str)
     numbered = np.char.strip(seq) != "."
-    if not numbered.any():
-        return None
-    return frozenset(str(n).strip() for n in names[numbered])
+    return (
+        frozenset(str(n).strip() for n in names[numbered]) if numbered.any() else None
+    )
 
 
 def _cross_residue_bond_atoms(
     atom_array: struc.AtomArray,
 ) -> tuple[dict[tuple, frozenset[str]], dict[tuple, dict[str, frozenset[tuple]]]]:
-    """Atoms of each residue instance that bond to a different residue.
+    """Return ``(linked_atoms_by_res, partners_by_res_and_atom)`` for inter-residue bonds."""
+    if atom_array.bonds is None or atom_array.bonds.get_bond_count() == 0:
+        return {}, {}
 
-    Returns the atoms alongside, for each of them, the (residue name, atom
-    name) pairs on the far side of the bond. Which residue an attachment lands
-    on is what separates a chain link from a conjugation.
-
-    Keyed by ``(chain_id, res_id, res_name)``. These atoms are where the
-    residue's polymer connections attach, which is what says where its backbone
-    ends; classifying a backbone from atom names instead mistakes a residue
-    linked through a sidechain carbon for one linked through its carbonyl.
-
-    A "different residue" is identified by (chain_id, res_id, res_name) — so
-    distinct instances of the same residue name (e.g. two NAGs in a glycan
-    chain) also count as cross-residue bonds. Used to flag ligands that are
-    covalently attached to a polymer or to other ligand instances.
-
-    Use the supplied bond graph, independent of coordinates and component type.
-    Readers own polymer/link inference. Preparation must not turn close contacts
-    into covalent links or generate unused conjugation types from those contacts.
-    Supply explicit connectivity before preparation when a file omits link data.
-    """
     chain_ids = atom_array.chain_id if hasattr(atom_array, "chain_id") else None
     res_ids = atom_array.res_id
     res_names = atom_array.res_name
+    ins_codes = atom_array.ins_code
+    atom_names = atom_array.atom_name
+
+    bonds = atom_array.bonds.as_array()
+    a_idx, b_idx = bonds[:, 0], bonds[:, 1]
+    spans = (
+        (res_ids[a_idx] != res_ids[b_idx])
+        | (res_names[a_idx] != res_names[b_idx])
+        | (ins_codes[a_idx] != ins_codes[b_idx])
+    )
+    if chain_ids is not None:
+        spans |= chain_ids[a_idx] != chain_ids[b_idx]
 
     linked: dict[tuple, set[str]] = {}
     partners: dict[tuple, dict[str, set[tuple[str, str]]]] = {}
-    atom_names = atom_array.atom_name
-
-    def _key(idx: int) -> tuple:
-        chain = chain_ids[idx] if chain_ids is not None else None
-        return (chain, res_ids[idx], res_names[idx].strip())
-
-    def _record(idx: int, partner: Optional[int] = None) -> None:
-        name = str(atom_names[idx]).strip()
-        linked.setdefault(_key(idx), set()).add(name)
-        if partner is None:
-            return
-        partners.setdefault(_key(idx), {}).setdefault(name, set()).add(
-            (res_names[partner].strip(), str(atom_names[partner]).strip())
-        )
-
-    def _spans_residues(a: int, b: int) -> bool:
-        """Whether atoms ``a`` and ``b`` belong to different residues."""
-        same_chain = chain_ids is None or chain_ids[a] == chain_ids[b]
-        if (
-            same_chain
-            and res_ids[a] == res_ids[b]
-            and res_names[a] == res_names[b]
-            and atom_array.ins_code[a] == atom_array.ins_code[b]
-        ):
-            return False
-        return True
-
-    if atom_array.bonds is not None and atom_array.bonds.get_bond_count() > 0:
-        for a, b, _ in atom_array.bonds.as_array():
-            a, b = int(a), int(b)
-            if _spans_residues(a, b):
-                _record(a, b)
-                _record(b, a)
+    for a, b in zip(a_idx[spans], b_idx[spans]):
+        a, b = int(a), int(b)
+        for idx, partner in ((a, b), (b, a)):
+            key = (
+                chain_ids[idx] if chain_ids is not None else None,
+                res_ids[idx],
+                res_names[idx].strip(),
+            )
+            name = str(atom_names[idx]).strip()
+            linked.setdefault(key, set()).add(name)
+            partners.setdefault(key, {}).setdefault(name, set()).add(
+                (res_names[partner].strip(), str(atom_names[partner]).strip())
+            )
 
     return (
         {key: frozenset(names) for key, names in linked.items()},

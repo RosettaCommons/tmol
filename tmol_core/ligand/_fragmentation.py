@@ -19,6 +19,7 @@ from tmol_core.chemical.ideal_coords import full_ideal_coords as _full_ideal_coo
 from tmol_core.chemical import Connection, Icoor, RawResidueType
 from tmol_core.chemical.bond_orders import _bond_type_name
 from tmol_core.chemical.icoor_tree import _signed_dihedral_angle, _vertex_angle
+from tmol_core.ligand._graph_utils import _bond_adjacency
 from tmol_core.ligand._registry import LigandPreparation
 
 FRAGMENT_ID_ANNOTATION = "tmol_fragment_id"
@@ -123,11 +124,7 @@ def _fragment_atom_tree(  # noqa: C901
     bonds: Sequence[tuple],
     coords: Mapping[str, np.ndarray],
 ) -> tuple[list[str], dict[str, str], dict[str, tuple[str, str]]]:
-    adjacency = {name: [] for name in atom_names}
-    for a, b, *_ in bonds:
-        adjacency[a].append(b)
-        adjacency[b].append(a)
-
+    adjacency = _bond_adjacency(bonds, atom_names)
     root = max(
         atom_names, key=lambda name: (len(adjacency[name]), -atom_names.index(name))
     )
@@ -138,10 +135,9 @@ def _fragment_atom_tree(  # noqa: C901
         current = queue.popleft()
         order.append(current)
         for neighbor in sorted(adjacency[current]):
-            if neighbor in parent:
-                continue
-            parent[neighbor] = current
-            queue.append(neighbor)
+            if neighbor not in parent:
+                parent[neighbor] = current
+                queue.append(neighbor)
     if len(order) != len(atom_names):
         raise ValueError("fragment atoms must form one connected component")
 
@@ -151,23 +147,25 @@ def _fragment_atom_tree(  # noqa: C901
         par = parent[name]
         gp = parent.get(par, par)
         if name != root and gp == par:
-            alternatives = [
-                n
-                for n in adjacency[par]
-                if n != name and position.get(n, len(order)) < position[name]
-            ]
-            if alternatives:
-                gp = alternatives[0]
+            gp = next(
+                (
+                    n
+                    for n in adjacency[par]
+                    if n != name and position.get(n, len(order)) < position[name]
+                ),
+                gp,
+            )
         ggp = parent.get(gp, gp)
         if name != root and ggp in (name, par, gp):
-            alternatives = [
-                n
-                for n in (*adjacency[par], *adjacency.get(gp, []))
-                if n not in (name, par, gp)
-                and position.get(n, len(order)) < position[name]
-            ]
-            if alternatives:
-                ggp = alternatives[0]
+            ggp = next(
+                (
+                    n
+                    for n in (*adjacency[par], *adjacency.get(gp, ()))
+                    if n not in (name, par, gp)
+                    and position.get(n, len(order)) < position[name]
+                ),
+                ggp,
+            )
         grandparents[name] = (gp, ggp)
     return order, parent, grandparents
 
@@ -182,21 +180,20 @@ def _atom_icoors(
     for i, name in enumerate(order):
         par = parent[name]
         gp, ggp = grandparents[name]
+        d = 0.0 if i == 0 else float(np.linalg.norm(coords[name] - coords[par]))
         if i == 0:
-            phi = theta = d = 0.0
+            phi = theta = 0.0
         elif i == 1:
             phi, theta = 0.0, math.pi
-            d = float(np.linalg.norm(coords[name] - coords[par]))
-        elif i == 2:
-            phi = 0.0
-            theta = math.pi - _angle(coords[name], coords[par], coords[gp])
-            d = float(np.linalg.norm(coords[name] - coords[par]))
         else:
-            phi = -_signed_dihedral_angle(
-                coords[name], coords[par], coords[gp], coords[ggp]
-            )
             theta = math.pi - _angle(coords[name], coords[par], coords[gp])
-            d = float(np.linalg.norm(coords[name] - coords[par]))
+            phi = (
+                0.0
+                if i == 2
+                else -_signed_dihedral_angle(
+                    coords[name], coords[par], coords[gp], coords[ggp]
+                )
+            )
         result.append(
             Icoor(
                 name=name,
@@ -217,21 +214,18 @@ def _connection_icoor(
     local_bonds: Sequence[tuple],
     coords: Mapping[str, np.ndarray],
 ) -> Icoor:
-    adjacency = {name: [] for name in local_atoms}
-    for a, b, *_ in local_bonds:
-        adjacency[a].append(b)
-        adjacency[b].append(a)
+    adjacency = _bond_adjacency(local_bonds, local_atoms)
     parent = connection.atom_name
     gp_candidates = adjacency[parent]
     if not gp_candidates:
         raise ValueError(f"connection atom {parent} has no local frame atom")
-    gp = sorted(gp_candidates)[0]
-    ggp_candidates = [name for name in adjacency[gp] if name != parent]
-    if not ggp_candidates:
-        ggp_candidates = [name for name in local_atoms if name not in (parent, gp)]
+    gp = min(gp_candidates)
+    ggp_candidates = [n for n in adjacency[gp] if n != parent] or [
+        n for n in local_atoms if n not in (parent, gp)
+    ]
     if not ggp_candidates:
         raise ValueError(f"connection at {parent} lacks a third local frame atom")
-    ggp = sorted(ggp_candidates)[0]
+    ggp = min(ggp_candidates)
     remote = coords[connection.partner_atom_name]
     return Icoor(
         name=connection.connection_name,
@@ -340,10 +334,7 @@ def _build_ligand_fragment_definition(  # noqa: C901
         for name, element in zip(source_atom_array.atom_name, source_atom_array.element)
     }
     atom_names = [atom.name for atom in restype.atoms]
-    adjacency = {name: [] for name in atom_names}
-    for a, b, *_ in restype.bonds:
-        adjacency[a].append(b)
-        adjacency[b].append(a)
+    adjacency = _bond_adjacency(restype.bonds, atom_names)
 
     atom_to_fragment: dict[str, int] = {
         name: source_name_to_id[name]
@@ -426,31 +417,20 @@ def _build_ligand_fragment_definition(  # noqa: C901
             if bond[0] in name_set and bond[1] in name_set
         )
 
-        seen = set()
-        queue = deque([names[0]])
-        while queue:
-            current = queue.popleft()
-            if current in seen:
-                continue
-            seen.add(current)
-            queue.extend(
-                b if a == current else a
-                for a, b, *_ in local_bonds
-                if a == current or b == current
+        try:
+            order, parent, grandparents = _fragment_atom_tree(
+                names, local_bonds, coords
             )
-        if seen != name_set:
+        except ValueError as err:
             raise ValueError(
                 f"{restype.name}.{fragment_id}: fragment must be one connected component"
-            )
+            ) from err
 
         element_by_name = {}
         for atom in restype.atoms:
             if atom.name not in name_set:
                 continue
             element = source_elements.get(atom.name)
-            # Sources may omit element labels. Prefer the declared atom-type
-            # metadata, then recognize hydrogen from the type name. Unknown
-            # elements count as heavy atoms for the minimum fragment size.
             if element in (None, "") and preparation.atom_type_elements is not None:
                 element = preparation.atom_type_elements.get(atom.atom_type)
             if element in (None, ""):
@@ -468,7 +448,6 @@ def _build_ligand_fragment_definition(  # noqa: C901
                 "inter-block connections are supported"
             )
 
-        order, parent, grandparents = _fragment_atom_tree(names, local_bonds, coords)
         icoors = _atom_icoors(order, parent, grandparents, coords)
         icoors.extend(
             _connection_icoor(conn, names, local_bonds, coords)

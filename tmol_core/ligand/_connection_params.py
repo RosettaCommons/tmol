@@ -19,6 +19,7 @@ from tmol_core.database.content_hash import _content_hash
 from tmol_core.ligand._conjugate_model import _iter_capped_conjugate_models
 from tmol_core.ligand._conjugation_patches import CONNECTION_PREFIX
 from tmol_core.ligand._conformer_generation import _mmff_bonds_angles
+from tmol_core.ligand._graph_utils import _atom_type_elements, _bond_adjacency
 from tmol_core.ligand._registry import GENERATED_LENGTH_K, GENERATED_ANGLE_K
 
 # RDKit MMFF/Params.h, MDYNE_A_TO_KCAL_MOL. At equilibrium the bond and
@@ -55,11 +56,8 @@ def _parameterized_model(model, ph):
 
 
 def _neighbors(restype):
-    neighbors = {a.name: set() for a in restype.atoms}
-    for a, b, *_ in restype.bonds:
-        neighbors[a].add(b)
-        neighbors[b].add(a)
-    return {name: sorted(adjacent) for name, adjacent in neighbors.items()}
+    adj = _bond_adjacency(restype.bonds, [a.name for a in restype.atoms], as_set=True)
+    return {name: sorted(adjacent) for name, adjacent in adj.items()}
 
 
 def _residue_mapping(model, mol, heavy_map, locals_, restype, elements, neighbors):
@@ -455,7 +453,7 @@ def _generate_conjugate_connection_params(
         for (base, sites), types in list(candidates.items()):
             if base == alias.read_as:
                 candidates.setdefault((alias.name3, sites), types)
-    elements = {a.name: a.element for a in chem.atom_types}
+    elements = _atom_type_elements(chem)
     records, contexts, provenance = {}, {}, {}
     existing = frozenset(
         frozenset(((r.block_type1, r.connection1), (r.block_type2, r.connection2)))

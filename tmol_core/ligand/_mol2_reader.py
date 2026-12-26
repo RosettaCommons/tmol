@@ -209,21 +209,20 @@ def _states(
 
 def _has_perfect_matching(graph: nx.Graph, needy: set[int]) -> Optional[set]:
     """Edges pairing every needy atom through aromatic bonds, or None."""
+    n = len(needy)
+    if n == 0:
+        return set()
+    if n & 1:
+        return None
     sub = graph.subgraph(needy)
     matching = nx.max_weight_matching(sub, maxcardinality=True)
-    return matching if 2 * len(matching) == len(needy) else None
+    return matching if 2 * len(matching) == n else None
 
 
 def _component_solutions(atoms, states, graph, exhaustive=False):
-    """{net charge change: (cost, charges, double bonds)} for one aromatic system.
-
-    Starts from each atom's preferred state and changes at most
-    _MAX_CHARGE_CHANGES atoms, keeping the cheapest solution per charge change.
-    Unless exhaustive, stops at the first change count past zero once a
-    neutral solution is found. An exhaustive search, as RDKit, gives no
-    carbon a new charge.
-    """
+    """{net charge change: (cost, charges, double bonds)} for one aromatic system."""
     base = {i: states[i][0] for i in atoms}
+    base_cost = sum(c for _, _, c in base.values())
     alternatives = [
         (i, s)
         for i in atoms
@@ -237,7 +236,11 @@ def _component_solutions(atoms, states, graph, exhaustive=False):
     best: dict[int, tuple] = {}
     for k in range(_MAX_CHARGE_CHANGES + 1):
         for changes in itertools.combinations(alternatives, k):
-            if len({i for i, _ in changes}) < k:
+            if k > 1 and len({i for i, _ in changes}) < k:
+                continue
+            delta = sum(s[0] - base[i][0] for i, s in changes)
+            cost = base_cost + sum(s[2] - base[i][2] for i, s in changes)
+            if delta in best and cost >= best[delta][0]:
                 continue
             chosen = dict(base)
             chosen.update(changes)
@@ -245,16 +248,11 @@ def _component_solutions(atoms, states, graph, exhaustive=False):
             matching = _has_perfect_matching(graph, needy)
             if matching is None:
                 continue
-            delta = sum(q for q, _, _ in chosen.values()) - sum(
-                q for q, _, _ in base.values()
+            best[delta] = (
+                cost,
+                {i: q for i, (q, _, _) in chosen.items()},
+                matching,
             )
-            cost = sum(c for _, _, c in chosen.values())
-            if delta not in best or cost < best[delta][0]:
-                best[delta] = (
-                    cost,
-                    {i: q for i, (q, _, _) in chosen.items()},
-                    matching,
-                )
         if 0 in best and k > 0 and not exhaustive:
             break
     return best

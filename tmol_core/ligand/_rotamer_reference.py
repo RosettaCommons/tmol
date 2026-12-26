@@ -8,6 +8,7 @@ measured -- including which atom each is measured to, which fixes the value.
 """
 
 import itertools
+from collections import deque
 from typing import Mapping, Optional
 
 import attr
@@ -18,45 +19,25 @@ from tmol_core.chemical.bond_orders import _bond_type_name
 from tmol_core.chemical.restypes import RefinedResidueType
 from tmol_core.weak_identity_cache import WeakIdentityLRU
 
-# every atom is weighted by how far it sits from the sidechain root, halving
-#    per bond: an error at chi1 swings the whole sidechain where one at the far
-#    end moves a single atom. One curve for every candidate, so that the costs
-#    of competing references are on the same scale and can be compared
 FADE = 0.5
-# the two charges add: a corresponding atom of a different element pays for the
-#    element, and pays again if it also changes what the atom does to a torsion
 SUBSTITUTE_POLAR = 0.5
 SUBSTITUTE_ELEMENT = 1.5
-# a residue reads every chi its reference defines: a shorter reference of the
-#    same shape always exists and is always cheaper, so nothing is gained by
-#    reading a longer library's leading chi and leaving the rest unsampled
-# a sidechain reaching well past the library's last chi is a different residue
 MAX_EXTRA_CHI = 2
-# above this the reference is refused
 MAX_COST = 1.0
+PLANAR_ANGLE_SUM = 350.0
 
 
 class ReferenceRefused(Exception):
     """A candidate reference cannot supply this residue's chi."""
 
 
-# a three-coordinate atom whose bond angles sum to more than this is planar
-PLANAR_ANGLE_SUM = 350.0
-
-
 def _planar_atoms(adjacency, coords) -> frozenset:
-    """Heavy atoms that are planar, from the angles at them.
-
-    Read from geometry rather than bond orders: which bond of a delocalized
-    group a file writes as double differs between sources, and a guanidinium
-    nitrogen is planar however its tautomer was drawn. ``adjacency`` must
-    include hydrogens, since they carry the angles.
-    """
+    """Return heavy atoms whose three bond angles sum past ``PLANAR_ANGLE_SUM``."""
     planar = set()
     for atom, neighbours in adjacency.items():
-        neighbours = sorted(neighbours)
         if len(neighbours) != 3 or atom not in coords:
             continue
+        neighbours = sorted(neighbours)
         try:
             vectors = [coords[n] - coords[atom] for n in neighbours]
         except KeyError:
@@ -64,10 +45,18 @@ def _planar_atoms(adjacency, coords) -> frozenset:
         norms = [numpy.linalg.norm(v) for v in vectors]
         if min(norms) < 1e-6:
             continue
-        total = 0.0
-        for i, j in ((0, 1), (0, 2), (1, 2)):
-            cosine = numpy.dot(vectors[i], vectors[j]) / (norms[i] * norms[j])
-            total += numpy.degrees(numpy.arccos(numpy.clip(cosine, -1.0, 1.0)))
+        total = sum(
+            numpy.degrees(
+                numpy.arccos(
+                    numpy.clip(
+                        numpy.dot(vectors[i], vectors[j]) / (norms[i] * norms[j]),
+                        -1.0,
+                        1.0,
+                    )
+                )
+            )
+            for i, j in ((0, 1), (0, 2), (1, 2))
+        )
         if total > PLANAR_ANGLE_SUM:
             planar.add(atom)
     return frozenset(planar)
@@ -75,21 +64,14 @@ def _planar_atoms(adjacency, coords) -> frozenset:
 
 @attr.s(auto_attribs=True, frozen=True)
 class SidechainGraph:
-    """A residue's heavy-atom graph, with the backbone marked off.
-
-    ``mainchain`` is in sequence order, so the atom before an attachment is the
-    one toward the residue's own N terminus -- the atom chi1 is measured from.
-    """
+    """A residue's heavy-atom graph, with the backbone marked off."""
 
     name: str
     element: Mapping[str, str]
-    # atoms their resolved atom type marks as hydrogen bond donors / acceptors
     donor: frozenset
     acceptor: frozenset
     adjacency: Mapping[str, frozenset]
     rigid: frozenset
-    # heavy atoms carrying a bond that is not a plain single: their torsions
-    #    are two-fold and planar where an sp3 centre's are three-fold
     planar: frozenset
     mainchain: tuple
     backbone_type: str
@@ -117,10 +99,7 @@ class SidechainGraph:
         return self.mainchain[1] if len(self.mainchain) > 1 else None
 
     def bridges_backbone(self):
-        """Whether a sidechain runs from one backbone atom back to another.
-
-        Proline's ring does; a pendant ring does not, however saturated.
-        """
+        """Return whether any sidechain component touches more than one mainchain atom."""
         seen = set()
         for attachment in self.attachments():
             for start in self.sidechain_neighbours(attachment):
@@ -143,29 +122,20 @@ class SidechainGraph:
 
 
 def _degenerate_turn(graph: "SidechainGraph", previous: str, atom: str) -> bool:
-    """Whether turning previous-atom moves nothing distinguishable.
-
-    A tetrahedral centre carrying three interchangeable terminal substituents
-    -- a deprotonated phosphate or sulfonate, a tert-butyl -- has no torsion:
-    every third of a turn returns the same structure. A planar pair, as a
-    carboxylate's two oxygens, is not this: its plane still has an orientation,
-    which is why glutamate's last chi is a chi.
-    """
+    """Return whether ``previous-atom`` turns three identical terminal substituents."""
     substituents = [n for n in graph.adjacency.get(atom, ()) if n != previous]
-    if len(substituents) < 3 or atom in graph.planar:
-        return False
-    if len({graph.element[n] for n in substituents}) != 1:
-        return False
-    return all(not (graph.adjacency.get(n, frozenset()) - {atom}) for n in substituents)
+    return (
+        len(substituents) >= 3
+        and atom not in graph.planar
+        and len({graph.element[n] for n in substituents}) == 1
+        and all(
+            not (graph.adjacency.get(n, frozenset()) - {atom}) for n in substituents
+        )
+    )
 
 
 def _chi_paths(graph: SidechainGraph, n_chi: int) -> list:
-    """Every way to read n_chi chi off this residue, as paths p0..pN+1.
-
-    Chi i turns the bond (p[i-1], p[i]) and is measured to p[i+1]. Only the
-    turned bonds must be rotatable; the atom a chi is measured to may sit
-    across a rigid bond, as tyrosine's chi2 is measured into its ring.
-    """
+    """Return every valid ``n_chi`` rotatable-bond path ``p0..pN+1`` on ``graph``."""
     if n_chi < 1:
         return []
     mainchain = graph.mainchain_set
@@ -181,51 +151,38 @@ def _chi_paths(graph: SidechainGraph, n_chi: int) -> list:
         for nbr in sorted(graph.adjacency.get(path[-1], ())):
             if nbr in path:
                 continue
-            if depth < n_chi:
-                # p1..pN are sidechain, and their bonds are the ones turned
-                if nbr in mainchain:
-                    continue
-                if frozenset((path[-1], nbr)) in graph.rigid:
-                    continue
+            if depth < n_chi and (
+                nbr in mainchain or frozenset((path[-1], nbr)) in graph.rigid
+            ):
+                continue
             extend(path + [nbr])
 
     for attachment in graph.attachments():
-        if graph.anchor(attachment) is None:
-            continue
-        extend([attachment])
+        if graph.anchor(attachment) is not None:
+            extend([attachment])
     return paths
 
 
 def _longest_chi(graph: SidechainGraph) -> int:
-    """The most chi this residue offers along one chain.
-
-    A rigid bond is crossed rather than turned, so chi past a ring or a double
-    bond still count: phosphotyrosine turns its phosphate ester beyond the
-    ring. The last bond of a chain is never a chi, having nothing beyond it to
-    measure to.
-    """
+    """Return the maximum number of rotatable sidechain chi along any single chain."""
     mainchain = graph.mainchain_set
     best = 0
 
-    def turns_along(path):
-        return sum(
+    def walk(path):
+        nonlocal best
+        turns = sum(
             1
             for i in range(len(path) - 2)
             if frozenset((path[i], path[i + 1])) not in graph.rigid
             and not _degenerate_turn(graph, path[i], path[i + 1])
         )
-
-    def walk(path):
-        nonlocal best
-        best = max(best, turns_along(path))
+        if turns > best:
+            best = turns
         if len(path) > 2 and path[-1] in mainchain:
             return
         for nbr in sorted(graph.adjacency.get(path[-1], ())):
-            if nbr in path:
-                continue
-            # a ring closing on the backbone ends the chain at the atom it
-            #    closes on, which is what the last chi is measured to
-            walk(path + [nbr])
+            if nbr not in path:
+                walk(path + [nbr])
 
     for attachment in graph.attachments():
         for start in sorted(graph.sidechain_neighbours(attachment)):
@@ -240,7 +197,6 @@ class ReferenceProfile:
     name: str
     graph: SidechainGraph
     path: tuple
-    # the chi it declares, as (a, b, c, d) atom names
     chi: tuple = ()
 
     @property
@@ -249,17 +205,17 @@ class ReferenceProfile:
 
 
 def _character(graph, atom) -> tuple:
-    """(donates, accepts, element) for an atom, from its resolved atom type."""
+    """Return ``(is_donor, is_acceptor, element)`` for ``atom``."""
     return (atom in graph.donor, atom in graph.acceptor, graph.element[atom])
 
 
 def _distances(graph, path) -> dict:
-    """Bonds from the sidechain root to every sidechain atom, shortest first."""
+    """Return shortest bond distances from the sidechain root to all sidechain atoms."""
     root = path[1] if len(path) > 1 else path[0]
     distance = {root: 0}
-    queue = [root]
+    queue = deque([root])
     while queue:
-        node = queue.pop(0)
+        node = queue.popleft()
         for nbr in sorted(graph.adjacency.get(node, ())):
             if nbr in distance or nbr in graph.mainchain_set:
                 continue
@@ -269,11 +225,7 @@ def _distances(graph, path) -> dict:
 
 
 def _parity(graph, atom, neighbours) -> Optional[float]:
-    """Signed volume at an atom, in the frame of three of its neighbours.
-
-    None where the sign says nothing: at a planar centre it is a cis/trans
-    choice, and with fewer than three neighbours placed there is no frame.
-    """
+    """Return signed volume at ``atom`` in the frame of its first three neighbours."""
     if graph.coords is None or atom in graph.planar or len(neighbours) < 3:
         return None
     try:
@@ -285,25 +237,16 @@ def _parity(graph, atom, neighbours) -> Optional[float]:
 
 
 def _embed(graph, path, reference, horizon):
-    """Map the reference's sidechain onto this residue's, or None.
-
-    The chi path seeds the correspondence; the rest of the reference is grown
-    onto the residue by its bonds, so a five-membered ring cannot be read as a
-    six-membered one. Only connectivity constrains the map, never bond order,
-    which the dictionary and the residue database do not agree on for amides.
-    Handedness is checked as the map is built, and a centre
-    of the wrong handedness rejects that correspondence rather than the whole
-    residue: another way of laying the two on each other may still work.
-    """
+    """Map ``reference``'s sidechain onto ``graph`` with matching handedness, or None."""
     forward = {reference.path[i]: path[i] for i in range(horizon + 1)}
     used = set(forward.values())
     ref_graph = reference.graph
 
     order = []
     seen = set(forward)
-    queue = list(forward)
+    queue = deque(forward)
     while queue:
-        node = queue.pop(0)
+        node = queue.popleft()
         for nbr in sorted(ref_graph.adjacency.get(node, ())):
             if nbr in seen or nbr in ref_graph.mainchain_set:
                 continue
@@ -312,13 +255,11 @@ def _embed(graph, path, reference, horizon):
             queue.append(nbr)
 
     def consistent(ref_atom, atom):
-        for nbr in ref_graph.adjacency.get(ref_atom, ()):
-            image = forward.get(nbr)
-            if image is None:
-                continue
-            if image not in graph.adjacency.get(atom, ()):
-                return False
-        return True
+        nbrs = graph.adjacency.get(atom, ())
+        return all(
+            (image := forward.get(nbr)) is None or image in nbrs
+            for nbr in ref_graph.adjacency.get(ref_atom, ())
+        )
 
     def handed(ref_atom, atom):
         placed = [
@@ -353,45 +294,28 @@ def _embed(graph, path, reference, horizon):
                     return found
             del forward[ref_atom]
             used.discard(atom)
-        # the reference reaches somewhere this residue does not; leave it unmapped
         return extend(index + 1)
 
-    for position in range(horizon + 1):
-        if not handed(reference.path[position], path[position]):
-            return None
+    if any(not handed(reference.path[pos], path[pos]) for pos in range(horizon + 1)):
+        return None
     return extend(0)
 
 
 def _substitution_cost(graph, mine, reference, theirs) -> float:
-    """What it costs that two corresponding atoms are not the same atom.
-
-    The two charges add: swapping a carbon for a hydroxyl oxygen changes both
-    the element and what the atom does to a torsion, and costs both, where
-    swapping it for a thiol sulfur changes only the element.
-    """
+    """Return substitution penalty between two corresponding atoms."""
     a = _character(graph, mine)
     b = _character(reference, theirs)
-    cost = 0.0
-    if any(a[:2]) != any(b[:2]):
-        cost += SUBSTITUTE_POLAR
-    if a[2] != b[2]:
-        cost += SUBSTITUTE_ELEMENT
-    return cost
+    return (SUBSTITUTE_POLAR if any(a[:2]) != any(b[:2]) else 0.0) + (
+        SUBSTITUTE_ELEMENT if a[2] != b[2] else 0.0
+    )
 
 
 def _path_cost(
     graph: SidechainGraph, path: tuple, reference: ReferenceProfile
 ) -> float:
-    """How poorly the reference's chi stand in for this reading of the residue.
-
-    The reference's sidechain is laid onto the residue's and the two compared
-    atom by atom: an atom with no counterpart costs its weight, one whose
-    counterpart is the wrong kind of atom costs a fraction of it.
-    """
+    """Score how well ``reference``'s sidechain matches ``graph`` along ``path``."""
     horizon = len(path) - 1
     for position in range(horizon):
-        # the atoms a chi turns between decide its periodicity; only the atom a
-        #    chi is measured to may differ, and that is the horizon
         if (path[position] in graph.planar) != (
             reference.path[position] in reference.graph.planar
         ):
@@ -404,34 +328,23 @@ def _path_cost(
     if mapping is None:
         raise ReferenceRefused("no correspondence of the right handedness")
 
-    def fade(distance):
-        return FADE**distance
-
     ours = _distances(graph, path)
     theirs = _distances(reference.graph, reference.path)
     image = set(mapping.values())
 
-    cost = 0.0
-    for ref_atom, atom in mapping.items():
-        if atom in ours:
-            cost += fade(ours[atom]) * _substitution_cost(
-                graph, atom, reference.graph, ref_atom
-            )
-    for ref_atom, distance in theirs.items():
-        if ref_atom not in mapping:
-            cost += fade(distance)
-    for atom, distance in ours.items():
-        if atom not in image:
-            cost += fade(distance)
+    cost = sum(
+        (FADE ** ours[atom])
+        * _substitution_cost(graph, atom, reference.graph, ref_atom)
+        for ref_atom, atom in mapping.items()
+        if atom in ours
+    )
+    cost += sum(FADE**d for ref_atom, d in theirs.items() if ref_atom not in mapping)
+    cost += sum(FADE**d for atom, d in ours.items() if atom not in image)
     return cost
 
 
 def _reference_cost(graph: SidechainGraph, reference: ReferenceProfile):
-    """The cost of this reference and the chi path that earns it.
-
-    Raises ReferenceRefused where the residue cannot read the reference's chi
-    at all, so that no cost could make the borrowed numbers mean anything.
-    """
+    """Return ``(cost, best_path)`` for ``reference``, or raise ``ReferenceRefused``."""
     if reference.n_chi == 0:
         raise ReferenceRefused("reference defines no chi")
     if graph.chirality != reference.graph.chirality:
@@ -451,7 +364,6 @@ def _reference_cost(graph: SidechainGraph, reference: ReferenceProfile):
         raise ReferenceRefused(
             f"{declared - reference.n_chi} chi past the reference's last"
         )
-
     if declared < reference.n_chi:
         raise ReferenceRefused(
             f"{reference.n_chi - declared} chi short of the reference"
@@ -471,23 +383,18 @@ def _reference_cost(graph: SidechainGraph, reference: ReferenceProfile):
 
 
 def _declared_chi(residue_type, element) -> tuple:
-    """The chi a residue declares, up to its first proton chi, as atom tuples."""
+    """Return declared non-proton chi atom tuples for ``residue_type``."""
     by_name = {t.name: t for t in residue_type.torsions}
     path = _declared_chi_path(residue_type, element)
-    out = []
-    for index in range(1, len(path) - 1):
-        torsion = by_name["chi%d" % index]
-        out.append((torsion.a.atom, torsion.b.atom, torsion.c.atom, torsion.d.atom))
-    return tuple(out)
+    return tuple(
+        (t.a.atom, t.b.atom, t.c.atom, t.d.atom)
+        for index in range(1, len(path) - 1)
+        for t in (by_name["chi%d" % index],)
+    )
 
 
 def _declared_chi_path(residue_type, element) -> tuple:
-    """The chi path a residue type declares, up to its first proton chi.
-
-    A chi measured to a hydrogen is optH's to sample and no rotamer library
-    counts one among its chi; chi past a branch start a second chain the
-    reference cannot reach.
-    """
+    """Return the linear heavy-atom chi path declared by ``residue_type``."""
     by_name = {t.name: t for t in residue_type.torsions}
     path = []
     for index in itertools.count(1):
@@ -495,9 +402,7 @@ def _declared_chi_path(residue_type, element) -> tuple:
         if torsion is None:
             break
         atoms = (torsion.b.atom, torsion.c.atom, torsion.d.atom)
-        if any(a is None for a in atoms):
-            break
-        if element[atoms[2]].upper() == "H":
+        if any(a is None for a in atoms) or element[atoms[2]].upper() == "H":
             break
         if not path:
             path = list(atoms)
@@ -509,11 +414,7 @@ def _declared_chi_path(residue_type, element) -> tuple:
 
 
 def _element_map(atoms, atom_type_index, owner: str) -> dict:
-    """Element of every atom, read from its atom type's database record.
-
-    An atom type the index does not describe is an error rather than a guess:
-    substituting an element silently gives the atom another one's chemistry.
-    """
+    """Return ``{atom_name: element}`` from ``atom_type_index``, raising on unknown types."""
     elements = {}
     for atom in atoms:
         record = atom_type_index.get(atom.atom_type)
@@ -526,59 +427,68 @@ def _element_map(atoms, atom_type_index, owner: str) -> dict:
     return elements
 
 
-def _graph_from_residue_type(residue_type, atom_type_index, coords=None):
-    """A SidechainGraph for a residue type.
-
-    atom_type_index maps an atom type name to its database record, which is
-    where an atom's element and its hydrogen bonding roles both come from.
-    """
-
-    def described(name):
-        return atom_type_index.get(name)
-
-    element = _element_map(residue_type.atoms, atom_type_index, residue_type.name)
-    donor = frozenset(
-        a.name
-        for a in residue_type.atoms
-        if described(a.atom_type) and described(a.atom_type).is_donor
-    )
-    acceptor = frozenset(
-        a.name
-        for a in residue_type.atoms
-        if described(a.atom_type) and described(a.atom_type).is_acceptor
-    )
-    heavy = {name for name, symbol in element.items() if symbol.upper() != "H"}
-    adjacency = {name: set() for name in element}
+def _build_sidechain_graph(
+    name: str,
+    atoms,
+    bonds,
+    mainchain,
+    backbone_type: str,
+    chirality: str,
+    atom_type_index,
+    coords=None,
+    *,
+    strict_bonds: bool = True,
+) -> SidechainGraph:
+    """Construct a ``SidechainGraph`` from atoms, bonds, polymer metadata, and coords."""
+    element = _element_map(atoms, atom_type_index, name)
+    described = {a.name: atom_type_index[a.atom_type] for a in atoms}
+    heavy = {n for n, symbol in element.items() if symbol.upper() != "H"}
+    adjacency = {n: set() for n in element}
     rigid = set()
-    for bond in residue_type.bonds:
-        adjacency[bond[0]].add(bond[1])
-        adjacency[bond[1]].add(bond[0])
-        order = _bond_type_name(bond)
-        if order != "SINGLE" and bond[0] in heavy and bond[1] in heavy:
-            rigid.add(frozenset((bond[0], bond[1])))
-    planar = _planar_atoms(adjacency, coords or {})
-    polymer = residue_type.properties.polymer
+    for bond in bonds:
+        first, second = bond[0], bond[1]
+        if not strict_bonds and (first not in adjacency or second not in adjacency):
+            continue
+        adjacency[first].add(second)
+        adjacency[second].add(first)
+        if _bond_type_name(bond) != "SINGLE" and first in heavy and second in heavy:
+            rigid.add(frozenset((first, second)))
     return SidechainGraph(
-        name=residue_type.name,
+        name=name,
         element=element,
-        donor=donor,
-        acceptor=acceptor,
+        donor=frozenset(n for n, r in described.items() if r.is_donor),
+        acceptor=frozenset(n for n, r in described.items() if r.is_acceptor),
         adjacency={
             k: frozenset(n for n in v if n in heavy)
             for k, v in adjacency.items()
             if k in heavy
         },
         rigid=frozenset(rigid),
-        planar=planar,
-        mainchain=tuple(polymer.mainchain_atoms),
-        backbone_type=polymer.backbone_type,
-        chirality=polymer.sidechain_chirality,
+        planar=_planar_atoms(adjacency, coords or {}),
+        mainchain=tuple(mainchain),
+        backbone_type=backbone_type,
+        chirality=chirality,
+        coords=coords,
+    )
+
+
+def _graph_from_residue_type(residue_type, atom_type_index, coords=None):
+    """Build a ``SidechainGraph`` for ``residue_type``."""
+    polymer = residue_type.properties.polymer
+    return _build_sidechain_graph(
+        residue_type.name,
+        residue_type.atoms,
+        residue_type.bonds,
+        polymer.mainchain_atoms,
+        polymer.backbone_type,
+        polymer.sidechain_chirality,
+        atom_type_index,
         coords=coords,
     )
 
 
 def _reference_profiles(chemical_database, library_names) -> list:
-    """ReferenceProfiles for the canonical residues that own a rotamer library."""
+    """Build ``ReferenceProfile`` entries for canonical residues owning a rotamer library."""
     atom_type_index = {a.name: a for a in chemical_database.atom_types}
     wanted = {name.upper() for name in library_names}
     profiles = []
@@ -590,7 +500,6 @@ def _reference_profiles(chemical_database, library_names) -> list:
         if len(path) < 3:
             continue
         refined = cattr.structure(cattr.unstructure(residue), RefinedResidueType)
-        # ideal_coords is indexed by icoor order, not atom order
         coords = {
             icoor.name: refined.ideal_coords[index]
             for index, icoor in enumerate(refined.icoors)
@@ -615,12 +524,7 @@ def _cached_profiles(chemical_database, library_names) -> list:
 
 
 def _anchor_atom(mainchain, attachment) -> Optional[str]:
-    """The mainchain atom on the N-terminal side of a sidechain's attachment.
-
-    Chi1 is measured from it, so a residue and the reference it borrows from
-    have to pick the corresponding one: always the neighbour towards the
-    residue's own N terminus, whatever the backbone's length or naming.
-    """
+    """Return the mainchain atom N-terminal to ``attachment``, or None."""
     mainchain = tuple(mainchain)
     if attachment not in mainchain:
         return None
@@ -629,15 +533,7 @@ def _anchor_atom(mainchain, attachment) -> Optional[str]:
 
 
 def _transferred_chi(reference: ReferenceProfile, path, anchor) -> Optional[tuple]:
-    """The reference's chi, read onto this residue through the path alignment.
-
-    Every atom of a declared chi sits on the reference's chi path except the
-    first of chi1, which is the mainchain atom it is measured from. Taking the
-    same positions off the residue's path gives chi that correspond atom for
-    atom, so a borrowed torsion means here what it meant there. None where the
-    correspondence cannot be made, which is a reason to refuse the reference
-    rather than to guess at it.
-    """
+    """Transfer ``reference.chi`` onto ``path`` using ``anchor`` for chi1's first atom."""
     if len(path) != len(reference.path):
         return None
     position = {atom: index for index, atom in enumerate(reference.path)}
@@ -659,12 +555,7 @@ def _transferred_chi(reference: ReferenceProfile, path, anchor) -> Optional[tupl
 def _reference_chi_for_graph(
     graph: SidechainGraph, references, *, max_cost: float = MAX_COST
 ):
-    """The cheapest reference this residue can take its chi from, and those chi.
-
-    A reference whose chi cannot be transferred is passed over rather than
-    borrowed from: numbers read off a library mean nothing unless the torsions
-    they name are the ones the library measured.
-    """
+    """Return ``(ref_name, transferred_chi)`` for the lowest-cost matching reference."""
     scored = []
     for candidate in references:
         try:

@@ -19,6 +19,8 @@ import numpy as np
 from atomworks.io.utils.link_chemistry import get_leaving_atom_groups
 
 from tmol_core.chemical.icoor_tree import _signed_dihedral_angle, _vertex_angle
+from tmol_core.chemical.ideal_coords import full_ideal_coords
+from tmol_core.ligand._graph_utils import _atom_type_elements, _bond_adjacency
 from tmol_core.ligand._input_repair import _get_absent_substitution_leaving_groups
 from tmol_core.chemical.constants import CONJUGATION_PREFIX as CONNECTION_PREFIX
 from tmol_core.chemical import (
@@ -44,7 +46,7 @@ def _connection_name(atom: str) -> str:
 
 
 def _element_for_atom(residue_type, chemdb):
-    element = {atom_type.name: atom_type.element for atom_type in chemdb.atom_types}
+    element = _atom_type_elements(chemdb)
     return {atom.name: element.get(atom.atom_type) for atom in residue_type.atoms}
 
 
@@ -102,7 +104,7 @@ def _declared_heavy_leaving_groups(atom_array, chemdb):
     if atom_array.bonds is None:
         return {}
     types = {rt.name: rt for rt in chemdb.residues if rt.name == rt.base_name}
-    element = {at.name: at.element for at in chemdb.atom_types}
+    element = _atom_type_elements(chemdb)
     in_db = {rt.name for rt in chemdb.residues}
     templates = {
         name: template
@@ -156,13 +158,9 @@ def _declared_heavy_leaving_groups(atom_array, chemdb):
 
 
 def _database_leaving_atoms(restype, atom, element, present):
-    """Heavy atoms bonded only to ``atom`` in ``restype`` that are not ``present``.
-    An unresolved atom is kept by the reader, so it does not count."""
+    """Heavy atoms bonded only to ``atom`` in ``restype`` that are not ``present``."""
     heavy = {a.name for a in restype.atoms if element[a.atom_type] != "H"}
-    neighbors = {}
-    for a, b, *_ in restype.bonds:
-        neighbors.setdefault(a, set()).add(b)
-        neighbors.setdefault(b, set()).add(a)
+    neighbors = _bond_adjacency(restype.bonds, as_set=True)
     if atom not in neighbors:
         return frozenset()
     return frozenset(
@@ -190,36 +188,19 @@ def _icoor_for(residue_type, name):
 
 
 def _open_valence_frame(residue_type, atom, chemdb, distance, geometry=None):
-    """A connection direction from the prepared geometry when no H leaves.
-
-    Two neighbors or a pyramidal three-neighbor center define an open vertex.
-    A planar three-neighbor center has no unique side to attach to. A one-neighbor
-    oxygen needs the complete conjugate's generator targets and a local plane;
-    its free torsion is sampled by the group packer.
-    """
-    from tmol_core.ligand._fragmentation import _full_ideal_coords, _angle
-
+    """Build a connection frame from prepared geometry when no hydrogen leaves."""
     element = _element_for_atom(residue_type, chemdb)
+    adj = _bond_adjacency(residue_type.bonds, as_set=True)
     neighbors = sorted(
-        {
-            other
-            for first, second, *_ in residue_type.bonds
-            for this, other in ((first, second), (second, first))
-            if this == atom
-        },
+        adj.get(atom, ()),
         key=lambda name: (element[name] == "H", name),
     )
     if len(neighbors) == 1 and geometry is not None:
         parent, target_angle, target_length = geometry
-        # A deprotonated oxygen has no departing H to supply its frame. Use
-        # the conjugate generator's angle; the linkage chi owns its free torsion.
         gp = neighbors[0]
-        xyz = _full_ideal_coords(residue_type)
+        xyz = full_ideal_coords(residue_type)
         plane_refs = sorted(
-            other
-            for first, second, *_ in residue_type.bonds
-            for this, other in ((first, second), (second, first))
-            if this == gp and other != atom and element[other] != "H"
+            n for n in adj.get(gp, ()) if n != atom and element[n] != "H"
         )
         ggp = next(
             (
@@ -244,7 +225,7 @@ def _open_valence_frame(residue_type, atom, chemdb, distance, geometry=None):
         raise ValueError(
             f"No unambiguous open attachment frame at {residue_type.name}.{atom}"
         )
-    xyz = _full_ideal_coords(residue_type)
+    xyz = full_ideal_coords(residue_type)
     vectors = np.stack([xyz[n] - xyz[atom] for n in neighbors])
     lengths = np.linalg.norm(vectors, axis=-1)
     if not np.isfinite(lengths).all() or (lengths < 1e-8).any():
@@ -268,7 +249,7 @@ def _open_valence_frame(residue_type, atom, chemdb, distance, geometry=None):
         grand_parent=gp,
         great_grand_parent=ggp,
         phi=-_signed_dihedral_angle(remote, xyz[atom], xyz[gp], xyz[ggp]),
-        theta=np.pi - _angle(remote, xyz[atom], xyz[gp]),
+        theta=np.pi - _vertex_angle(remote, xyz[atom], xyz[gp]),
         d=float(distance if distance is not None else lengths.mean()),
     )
 
@@ -309,16 +290,9 @@ def _linkage_torsion(name, frame, atom, chi_name, across_connection=False):
 
 
 def _retained_atom_frames(residue_type, gone, chemdb):
-    """Reframe retained atoms whose icoors reference a departing atom.
-
-    Internal coordinates are only a construction representation. Recompute
-    them from the original ideal geometry in a surviving heavy-atom frame,
-    preserving each atom's Cartesian position and its bonded parent. Only
-    earlier atoms can become frame references, so no dependency cycle is added.
-    """
-    from tmol_core.ligand._fragmentation import _full_ideal_coords
-
+    """Reframe retained atoms whose icoors reference a departing atom."""
     element = _element_for_atom(residue_type, chemdb)
+    adj = _bond_adjacency(residue_type.bonds, as_set=True)
     xyz = None
     replacements = []
     positions = {ic.name: i for i, ic in enumerate(residue_type.icoors)}
@@ -331,17 +305,9 @@ def _retained_atom_frames(residue_type, gone, chemdb):
         ):
             continue
         if xyz is None:
-            xyz = _full_ideal_coords(residue_type)
+            xyz = full_ideal_coords(residue_type)
         parent = ic.parent
-        neighbors = sorted(
-            {
-                b if a == parent else a
-                for a, b, *_ in residue_type.bonds
-                if parent in (a, b)
-            }
-            - gone
-            - {ic.name}
-        )
+        neighbors = adj.get(parent, set()) - gone - {ic.name}
         heavy = sorted(
             (
                 n
@@ -590,8 +556,7 @@ def _combined_terminal_conjugation_patch(
     """
     from tmol_core.chemical.patching import RestypeGraphBuilder, _do_patch
 
-    elements = {atom_type.name: atom_type.element for atom_type in chemdb.atom_types}
-    builder = RestypeGraphBuilder(elements)
+    builder = RestypeGraphBuilder(_atom_type_elements(chemdb))
     # The terminal molecule already supplied the correct physical amine type.
     # Conjugation removes one proton but must not turn that free amine into Nbb.
     terminal_conjugation = attr.evolve(conjugation, modify_atoms=())
