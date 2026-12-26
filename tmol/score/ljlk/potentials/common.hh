@@ -14,11 +14,11 @@ namespace potentials {
 template <typename Real, typename Int>
 def connectivity_weight(Int bonded_path_length) -> Real {
   if (bonded_path_length > 4) {
-    return 1.0;
+    return Real(1);
   } else if (bonded_path_length == 4) {
-    return 0.2;
+    return Real(0.2);
   } else {
-    return 0.0;
+    return Real(0);
   }
 }
 

@@ -68,6 +68,11 @@ TMOL_DEVICE_FUNC void prepare_ljlk_elec_pair(
     common::WorkgroupLane<D> lane) {
   common::count_pair::prepare<Dispatch, D, nt>(ctx, pair, data, m, lane);
   data.crossover_3full = pair.crossover_3full(ctx);
+#ifdef __CUDA_ARCH__
+  if constexpr (D == tmol::Device::CUDA && nt == 32) {
+    return;
+  }
+#endif
   data.ljlk_global_params = ctx.ljlk.global_params[0];
   data.elec_global_params = ctx.elec.global_params[0];
   data.r1.coords = m.coords1;
@@ -80,6 +85,48 @@ TMOL_DEVICE_FUNC void prepare_ljlk_elec_pair(
   data.r2.ljlk_path_dist = m.ljlk_path_dist2;
   data.r1.elec_path_dist = m.elec_path_dist1;
   data.r2.elec_path_dist = m.elec_path_dist2;
+}
+
+// Stage the types, charges and both bond paths directly into explicit shared
+// buffers (used on CUDA to avoid keeping 10 generic 64-bit tile pointers live
+// in LJLKElecSingleResData across tile iterations).
+template <
+    template <tmol::Device> class Dispatch,
+    tmol::Device D,
+    int nt,
+    int TILE,
+    typename Real,
+    typename AtomType,
+    typename Ctx>
+TMOL_DEVICE_FUNC void load_ljlk_elec_tile_direct(
+    TMOL_THREAD Ctx const& ctx,
+    int block_type,
+    int rot_coord_offset,
+    int n_conn,
+    TMOL_SHARED_PTR(Real) coords_dst,
+    TMOL_SHARED_PTR(AtomType) types_dst,
+    TMOL_SHARED_PTR(Real) charges_dst,
+    TMOL_SHARED_PTR(unsigned char) lj_pd_dst,
+    TMOL_SHARED_PTR(unsigned char) el_pd_dst,
+    TMOL_SHARED_PTR(int const) conn_ats,
+    int start,
+    int count,
+    common::WorkgroupLane<D> lane = {}) {
+  common::load_tile_coords<Dispatch, D, nt>(
+      coords_dst, ctx.rot_coords, rot_coord_offset + start, count, lane);
+  auto load = [&](int tid) {
+    for (int i = tid; i < count; i += nt) {
+      int const atom = start + i;
+      types_dst[i] = AtomType(ctx.ljlk.atom_types[block_type][atom]);
+      charges_dst[i] = ctx.elec.charges[block_type][atom];
+      for (int j = 0; j < n_conn; ++j) {
+        int const connection = conn_ats[j];
+        lj_pd_dst[j * TILE + i] = ctx.ljlk.paths[block_type][connection][atom];
+        el_pd_dst[j * TILE + i] = ctx.elec.paths[block_type][connection][atom];
+      }
+    }
+  };
+  Dispatch<D>::template for_each_in_workgroup<nt>(load, lane);
 }
 
 // Stage the types, charges and both bond paths in a single pass.
@@ -98,20 +145,29 @@ TMOL_DEVICE_FUNC void load_ljlk_elec_tile(
     int start,
     int count,
     common::WorkgroupLane<D> lane = {}) {
-  res.coords = common::load_tile_coords<Dispatch, D, nt>(
-      res.coords, ctx.rot_coords, res.rot_coord_offset + start, count, lane);
-  if constexpr (D == tmol::Device::CPU) {
+  if constexpr (D != tmol::Device::CPU) {
+    load_ljlk_elec_tile_direct<Dispatch, D, nt, TILE>(
+        ctx,
+        res.block_type,
+        res.rot_coord_offset,
+        res.n_conn,
+        res.coords,
+        res.atom_types,
+        res.charges,
+        res.ljlk_path_dist,
+        res.elec_path_dist,
+        conn_ats,
+        start,
+        count,
+        lane);
+  } else {
+    res.coords = common::load_tile_coords<Dispatch, D, nt>(
+        res.coords, ctx.rot_coords, res.rot_coord_offset + start, count, lane);
     res.atom_types = &ctx.ljlk.atom_types[res.block_type][start];
     res.charges = &ctx.elec.charges[res.block_type][start];
     if (res.n_conn == 0) return;
-  }
-  auto load = [&](int tid) {
-    for (int i = tid; i < count; i += nt) {
+    for (int i = 0; i < count; ++i) {
       int const atom = start + i;
-      if constexpr (D != tmol::Device::CPU) {
-        res.atom_types[i] = AtomType(ctx.ljlk.atom_types[res.block_type][atom]);
-        res.charges[i] = ctx.elec.charges[res.block_type][atom];
-      }
       for (int j = 0; j < res.n_conn; ++j) {
         int const connection = conn_ats[j];
         res.ljlk_path_dist[j * TILE + i] =
@@ -120,8 +176,7 @@ TMOL_DEVICE_FUNC void load_ljlk_elec_tile(
             ctx.elec.paths[res.block_type][connection][atom];
       }
     }
-  };
-  Dispatch<D>::template for_each_in_workgroup<nt>(load, lane);
+  }
 }
 
 // Keep the cutoff in the inner loop before either bond-path lookup.
@@ -150,7 +205,6 @@ TMOL_DEVICE_FUNC common::AtomPairResult<Real, 4> evaluate_ljlk_elec_pair(
     Real dist2,
     Real dist,
     TMOL_THREAD Ctx const& ctx) {
-  Real const lj_cutoff = data.ljlk_global_params.max_dis;
   int lj_sep, elec_sep;
   if (intra) {
     int const type = data.r1.block_type;
@@ -174,23 +228,29 @@ TMOL_DEVICE_FUNC common::AtomPairResult<Real, 4> evaluate_ljlk_elec_pair(
   }
   if (lj_sep < 4 && elec_sep < 4) return {};
 
-  int const t1 = data.r1.atom_types[i], t2 = data.r2.atom_types[j];
+  Real const lj_cutoff = data.ljlk_global_params.max_dis;
   common::AtomPairResult<Real, 3> lj{};
-  if (t1 >= 0 && t2 >= 0 && dist2 < lj_cutoff * lj_cutoff) {
-    lj = LJLKPotential::evaluate<Derivatives, Real>(
-        dist,
-        lj_sep,
-        ctx.ljlk.type_params[t1],
-        ctx.ljlk.type_params[t2],
-        data.ljlk_global_params);
-  }
-  auto const elec =
-      score::elec::potentials::ElecPotential::evaluate<Derivatives, Real>(
+  if (lj_sep >= 4) {
+    int const t1 = data.r1.atom_types[i], t2 = data.r2.atom_types[j];
+    if (t1 >= 0 && t2 >= 0 && dist2 < lj_cutoff * lj_cutoff) {
+      lj = LJLKPotential::evaluate_with_dist2<Derivatives, Real>(
           dist,
-          elec_sep,
-          data.r1.charges[i],
-          data.r2.charges[j],
-          data.elec_global_params);
+          dist2,
+          lj_sep,
+          ctx.ljlk.type_params[t1],
+          ctx.ljlk.type_params[t2],
+          data.ljlk_global_params);
+    }
+  }
+  common::AtomPairResult<Real, 1> elec{};
+  if (elec_sep >= 4) {
+    elec = score::elec::potentials::ElecPotential::evaluate<Derivatives, Real>(
+        dist,
+        elec_sep,
+        data.r1.charges[i],
+        data.r2.charges[j],
+        data.elec_global_params);
+  }
   return {
       {lj.energy[0], lj.energy[1], lj.energy[2], elec.energy[0]},
       {lj.derivative[0],
