@@ -34,8 +34,11 @@ from tmol_core.io.atom_array import (
 from tmol_core.weak_identity_cache import WeakIdentityLRU
 
 _HYDROGEN = ("H", "D")
+_HYDROGEN_SET = frozenset(_HYDROGEN)
 _WATER = ("HOH", "DOD", "WAT")
+_WATER_SET = frozenset(_WATER)
 _CARRIES_HYDROGEN = ("C", "N", "O", "S", "P", "B", "SE")
+_CARRIES_HYDROGEN_SET = frozenset(_CARRIES_HYDROGEN)
 
 # (heavy atoms whose hydrogen counts tell a class's forms apart,
 #    {their counts: res_type_variant}, {other heavy atoms: the count all forms give},
@@ -160,40 +163,79 @@ def _residues_lacking_hydrogens(
     are named in ``forms`` with a heavy atom carrying other hydrogens than its forms."""
     template = _template(structure)
     starts = struc.get_residue_starts(template, add_exclusive_stop=True)
-    if len(template) == 0:
+    n_atoms = len(template)
+    if n_atoms == 0:
         return starts, numpy.zeros(0, dtype=bool)
-    element = numpy.char.upper(template.element.astype(str))
+    raw_elem = template.element.tolist()
+    uniq_elem = set(raw_elem)
+    h_map = {u: u.upper() in _HYDROGEN_SET for u in uniq_elem}
+    c_map = {u: u.upper() in _CARRIES_HYDROGEN_SET for u in uniq_elem}
+    is_h_elem = numpy.fromiter((h_map[e] for e in raw_elem), dtype=bool, count=n_atoms)
+    carrier = numpy.fromiter((c_map[e] for e in raw_elem), dtype=bool, count=n_atoms)
     resolved = numpy.isfinite(template.coord).all(axis=-1)
-    carrier = numpy.isin(element, _CARRIES_HYDROGEN)
+    is_h_resolved = is_h_elem & resolved
     first = starts[:-1]
-    has_h = numpy.logical_or.reduceat(numpy.isin(element, _HYDROGEN) & resolved, first)
+    has_h = numpy.logical_or.reduceat(is_h_resolved, first)
     has_carrier = numpy.logical_or.reduceat(carrier, first)
     names = template.res_name[first]
-    lacking = ~has_h & has_carrier & ~numpy.isin(names, _WATER)
-    if forms and (has_h & numpy.isin(names, list(forms))).any():
-        # PDBbind 10GS draws polar hydrogens only: a missing thiol H says nothing
-        count = _hydrogens_by_parent(template)
-        expected = numpy.full(len(template), -1)
-        residue_of = struc.get_all_residue_positions(template)
-        for name in set(names[has_h].tolist()) & set(forms):
-            mine = names[residue_of] == name
-            fixed = forms[name][2]
-            expected[mine] = [fixed.get(a, -1) for a in template.atom_name[mine]]
-        off = (expected >= 0) & resolved & (count != expected)
-        lacking |= has_h & numpy.logical_or.reduceat(off, first)
+    names_list = names.tolist()
+    not_water = numpy.fromiter(
+        (n not in _WATER_SET for n in names_list), dtype=bool, count=len(names_list)
+    )
+    lacking = ~has_h & has_carrier & not_water
+    if forms:
+        has_h_list = has_h.tolist()
+        check_res = [
+            r
+            for r, (hh, nm) in enumerate(zip(has_h_list, names_list))
+            if hh and nm in forms
+        ]
+        if check_res:
+            # PDBbind 10GS draws polar hydrogens only: a missing thiol H says nothing
+            count = _hydrogens_by_parent(template, is_h=is_h_resolved)
+            count_list = count.tolist()
+            resolved_list = resolved.tolist()
+            atom_names_list = template.atom_name.tolist()
+            starts_list = starts.tolist()
+            for r in check_res:
+                fixed = forms[names_list[r]][2]
+                if not fixed:
+                    continue
+                for i in range(starts_list[r], starts_list[r + 1]):
+                    exp = fixed.get(atom_names_list[i], -1)
+                    if exp >= 0 and resolved_list[i] and count_list[i] != exp:
+                        lacking[r] = True
+                        break
     if residue_names is not None:
-        lacking &= numpy.isin(names, list(residue_names))
+        allowed = (
+            residue_names
+            if isinstance(residue_names, (set, frozenset))
+            else set(residue_names)
+        )
+        lacking &= numpy.fromiter(
+            (n in allowed for n in names_list), dtype=bool, count=len(names_list)
+        )
     return starts, lacking
 
 
-def _hydrogens_by_parent(template: struc.AtomArray) -> numpy.ndarray:
+def _hydrogens_by_parent(
+    template: struc.AtomArray, *, is_h: numpy.ndarray | None = None
+) -> numpy.ndarray:
     """Resolved hydrogens bonded to each atom; bonded by residue name without bonds."""
-    element = numpy.char.upper(template.element.astype(str))
-    is_h = numpy.isin(element, _HYDROGEN) & numpy.isfinite(template.coord).all(-1)
+    if is_h is None:
+        raw_elem = template.element.tolist()
+        h_map = {u: u.upper() in _HYDROGEN_SET for u in set(raw_elem)}
+        is_h_elem = numpy.fromiter(
+            (h_map[e] for e in raw_elem), dtype=bool, count=len(raw_elem)
+        )
+        is_h = is_h_elem & numpy.isfinite(template.coord).all(-1)
     bonds = template.bonds
     if bonds is None:
         bonds = struc.connect_via_residue_names(template)
-    a, b = bonds.as_array()[:, :2].T.astype(numpy.int64)
+    bond_arr = bonds.as_array()
+    if len(bond_arr) == 0:
+        return numpy.zeros(len(template), dtype=numpy.int64)
+    a, b = bond_arr[:, :2].T.astype(numpy.int64)
     parent = numpy.r_[a[is_h[b] & ~is_h[a]], b[is_h[a] & ~is_h[b]]]
     return numpy.bincount(parent, minlength=len(template))
 

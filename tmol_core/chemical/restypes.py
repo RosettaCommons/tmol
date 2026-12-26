@@ -15,7 +15,10 @@ from tmol_core.chemical.constants import (
     MAX_SIG_BOND_SEPARATION,
     MAX_PATHS_FROM_CONNECTION,
 )
-from tmol_core.chemical.ideal_coords import _build_coords_from_icoors
+from tmol_core.chemical.ideal_coords import (
+    _build_coords_from_icoors,
+    _build_coords_from_icoors_batch,
+)
 from tmol_core.chemical.all_bonds import _bonds_and_bond_ranges
 from tmol_core.weak_identity_cache import WeakIdentityLRU
 
@@ -420,21 +423,34 @@ class RefinedResidueType(RawResidueType):
 
     @path_distance.default
     def _setup_path_distance(self):
-        from scipy.sparse import coo_matrix
-        from scipy.sparse.csgraph import dijkstra
-
-        bonds_sparse = coo_matrix(
-            (
-                numpy.full(self.bond_indices.shape[0], True),
-                (self.bond_indices[:, 0], self.bond_indices[:, 1]),
-            ),
-            shape=(self.n_atoms, self.n_atoms),
-        )
-        path_distance = dijkstra(
-            bonds_sparse, directed=False, unweighted=True, limit=MAX_SIG_BOND_SEPARATION
-        )
-        path_distance[path_distance == numpy.inf] = MAX_SIG_BOND_SEPARATION
-        return path_distance.astype(numpy.int32)
+        n_atoms = self.n_atoms
+        limit = MAX_SIG_BOND_SEPARATION
+        if n_atoms == 0:
+            return numpy.empty((0, 0), dtype=numpy.int32)
+        adj = [0] * n_atoms
+        for u, v in self.bond_indices.tolist():
+            adj[u] |= 1 << v
+            adj[v] |= 1 << u
+        rows = [[limit] * n_atoms for _ in range(n_atoms)]
+        for u in range(n_atoms):
+            row = rows[u]
+            row[u] = 0
+            visited = 1 << u
+            frontier = adj[u] & ~visited
+            d = 1
+            while frontier and d < limit:
+                visited |= frontier
+                nxt = 0
+                f = frontier
+                while f:
+                    lsb = f & -f
+                    v = lsb.bit_length() - 1
+                    row[v] = d
+                    nxt |= adj[v]
+                    f ^= lsb
+                frontier = nxt & ~visited
+                d += 1
+        return numpy.array(rows, dtype=numpy.int32)
 
     atom_paths_from_conn: numpy.ndarray = attr.ib(kw_only=True)
 
@@ -642,14 +658,45 @@ class RefinedResidueType(RawResidueType):
         return self.path_distance
 
 
+def _icoors_arrays(icoors):
+    index = {icoor.name: i for i, icoor in enumerate(icoors)}
+    ancestors = numpy.array(
+        [
+            (
+                index[ic.parent],
+                index[ic.grand_parent],
+                index[ic.great_grand_parent],
+            )
+            for ic in icoors
+        ],
+        dtype=numpy.int32,
+    ).reshape(len(icoors), 3)
+    geom = numpy.array(
+        [(ic.phi, ic.theta, ic.d) for ic in icoors], dtype=numpy.float64
+    ).reshape(len(icoors), 3)
+    return index, ancestors, geom
+
+
+def _refined_from_raw_with_icoors(
+    raw: RawResidueType,
+    *,
+    icoors_index=None,
+    icoors_ancestors=None,
+    icoors_geom=None,
+    ideal_coords=None,
+) -> RefinedResidueType:
+    kwargs = {name: getattr(raw, name) for name in _RAW_FIELDS}
+    if icoors_index is not None:
+        kwargs["icoors_index"] = icoors_index
+        kwargs["icoors_ancestors"] = icoors_ancestors
+        kwargs["icoors_geom"] = icoors_geom
+        kwargs["ideal_coords"] = ideal_coords
+    return RefinedResidueType(**kwargs)
+
+
 def refined_from_raw(raw: RawResidueType) -> RefinedResidueType:
     """Refine a raw residue without loading any framework or default database."""
-    return RefinedResidueType(
-        **{
-            field.name: getattr(raw, field.name)
-            for field in attr.fields(RawResidueType)
-        }
-    )
+    return _refined_from_raw_with_icoors(raw)
 
 
 _REFINED = WeakIdentityLRU(capacity=512)
@@ -661,15 +708,7 @@ _DERIVED_FIELDS = tuple(
 )
 
 
-def cached_refined_from_raw(raw, *, copy_derived: bool = True):
-    # Raw records are mutable; include every input field so replacing geometry,
-    # identities or connectivity on the same owner cannot reuse stale topology.
-    inputs = tuple(getattr(raw, name) for name in _RAW_FIELDS)
-    try:
-        hash(inputs)
-    except TypeError:
-        return refined_from_raw(raw)
-    prototype = _REFINED.get_or_create(raw, inputs, lambda: refined_from_raw(raw))
+def _clone_refined(prototype: RefinedResidueType, copy_derived: bool):
     # Preserve raw-field sharing while giving each caller an independent instance
     # so in-place annotations cannot leak across ResidueTypeSets.
     result = copy.copy(prototype)
@@ -679,6 +718,76 @@ def cached_refined_from_raw(raw, *, copy_derived: bool = True):
             # mappings/sets. Copy their storage without traversing chemistry again.
             setattr(result, name, copy.copy(getattr(prototype, name)))
     return result
+
+
+def cached_refined_from_raw(raw, *, copy_derived: bool = True):
+    # Raw records are mutable; include every input field so replacing geometry,
+    # identities or connectivity on the same owner cannot reuse stale topology.
+    inputs = tuple(getattr(raw, name) for name in _RAW_FIELDS)
+    try:
+        hash(inputs)
+    except TypeError:
+        return refined_from_raw(raw)
+    prototype = _REFINED.get_or_create(raw, inputs, lambda: refined_from_raw(raw))
+    return _clone_refined(prototype, copy_derived)
+
+
+def _cached_refined_from_raw_batch(raws, *, copy_derived: bool = True):
+    raws = list(raws)
+    n = len(raws)
+    if n <= 1:
+        return [cached_refined_from_raw(r, copy_derived=copy_derived) for r in raws]
+
+    results = [None] * n
+    readiness_list = []
+    misses = []
+    with _REFINED._lock:
+        entries = _REFINED._entries
+        for i, raw in enumerate(raws):
+            inputs = tuple(getattr(raw, name) for name in _RAW_FIELDS)
+            try:
+                hash(inputs)
+            except TypeError:
+                misses.append((i, raw, None))
+                continue
+            key = ((id(raw),), inputs)
+            entry = entries.get(key)
+            if entry is not None and entry[0][0]() is raw:
+                entries.move_to_end(key)
+                if len(entry) > 2 and entry[2]:
+                    readiness_list.append(entry[2])
+                results[i] = _clone_refined(entry[1], copy_derived)
+            else:
+                misses.append((i, raw, inputs))
+    for readiness in readiness_list:
+        _REFINED._wait_readiness(readiness)
+
+    if misses:
+        icoor_data = [_icoors_arrays(raw.icoors) for _, raw, _ in misses]
+        coords_batch = _build_coords_from_icoors_batch(
+            [(anc, geom) for _, anc, geom in icoor_data]
+        )
+        for (i, raw, inputs), (idx, anc, geom), coords in zip(
+            misses, icoor_data, coords_batch
+        ):
+
+            def _build(
+                _raw=raw, _idx=idx, _anc=anc, _geom=geom, _coords=coords
+            ) -> RefinedResidueType:
+                return _refined_from_raw_with_icoors(
+                    _raw,
+                    icoors_index=_idx,
+                    icoors_ancestors=_anc,
+                    icoors_geom=_geom,
+                    ideal_coords=_coords,
+                )
+
+            if inputs is None:
+                results[i] = _build()
+            else:
+                prototype = _REFINED.get_or_create(raw, inputs, _build)
+                results[i] = _clone_refined(prototype, copy_derived)
+    return results
 
 
 @attr.s(auto_attribs=True)
@@ -708,10 +817,9 @@ class ResidueTypeSet:
 
     @classmethod
     def from_database(cls, chemical_db: typing.Any) -> "ResidueTypeSet":
-        residue_types = [
-            cached_refined_from_raw(r, copy_derived=cls._copy_derived)
-            for r in chemical_db.residues
-        ]
+        residue_types = _cached_refined_from_raw_batch(
+            chemical_db.residues, copy_derived=cls._copy_derived
+        )
         return cls.from_restype_list(chemical_db, residue_types)
 
     def extended(self, chemical_db: typing.Any) -> "ResidueTypeSet":
@@ -723,8 +831,7 @@ class ResidueTypeSet:
             or any(a is not b for a, b in zip(chemical_db.residues, old))
         ):
             raise ValueError("chemical_db does not extend this residue type set")
-        added = [
-            cached_refined_from_raw(r, copy_derived=self._copy_derived)
-            for r in chemical_db.residues[len(old) :]
-        ]
+        added = _cached_refined_from_raw_batch(
+            chemical_db.residues[len(old) :], copy_derived=self._copy_derived
+        )
         return self.from_restype_list(chemical_db, [*self.residue_types, *added])

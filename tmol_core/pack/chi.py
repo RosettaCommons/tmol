@@ -172,7 +172,16 @@ def chi_moving_roots(rt, chi_name: str) -> tuple[str, ...]:
     held, turned = uaids[1][0], uaids[2][0]
     if held < 0 or turned < 0:
         return ()
-    moved = {int(j) for i, j in rt.bond_indices if int(i) == turned and int(j) != held}
+    bond_ranges = getattr(rt, "atom_all_bond_ranges", None)
+    all_bonds = getattr(rt, "all_bonds", None)
+    if bond_ranges is not None and all_bonds is not None:
+        start = int(bond_ranges[turned, 0])
+        stop = int(bond_ranges[turned, 1])
+        moved = {
+            nbr for nbr in all_bonds[start:stop, 1].tolist() if nbr >= 0 and nbr != held
+        }
+    else:
+        moved = {j for i, j in rt.bond_indices.tolist() if i == turned and j != held}
     return tuple(rt.atoms[at].name for at in sorted(moved))
 
 

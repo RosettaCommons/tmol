@@ -36,41 +36,42 @@ def _bonds_and_bond_ranges(
     n_inter_bonds = ordered_connection_atoms.shape[0]
     n_all_bonds = n_intra_bonds + n_inter_bonds
 
-    count_intra_bonds = numpy.zeros((n_atoms,), dtype=int_dtype)
-    count_inter_bonds = numpy.zeros((n_atoms,), dtype=int_dtype)
+    intra_list = intra_res_bonds.tolist()
+    inter_list = ordered_connection_atoms.tolist()
 
-    for i in range(n_intra_bonds):
-        count_intra_bonds[intra_res_bonds[i, 0]] += 1
-    for i in range(n_inter_bonds):
-        count_inter_bonds[ordered_connection_atoms[i]] += 1
+    counts = [0] * n_atoms
+    for u, _ in intra_list:
+        counts[u] += 1
+    for u in inter_list:
+        counts[u] += 1
 
-    bond_ranges = numpy.full((n_atoms, 2), -1, dtype=int_dtype)
+    starts = [0] * n_atoms
+    ranges_list = [None] * n_atoms
+    cur = 0
     for i in range(n_atoms):
-        i_n_bonds = count_intra_bonds[i] + count_inter_bonds[i]
-        if i == 0:
-            bond_ranges[i, 0] = 0
-            bond_ranges[i, 1] = i_n_bonds
-        else:
-            bond_ranges[i, 0] = bond_ranges[i - 1, 1]
-            bond_ranges[i, 1] = bond_ranges[i - 1, 1] + i_n_bonds
+        nxt = cur + counts[i]
+        starts[i] = cur
+        ranges_list[i] = (cur, nxt)
+        cur = nxt
 
-    bonds = numpy.zeros((n_all_bonds, 3), dtype=int_dtype)
-    count_bond = numpy.zeros((n_atoms,), dtype=int_dtype)
-    for i in range(n_intra_bonds):
-        i_atm = intra_res_bonds[i, 0]
-        i_count = count_bond[i_atm]
-        count_bond[i_atm] += 1
-        bond = bond_ranges[i_atm, 0] + i_count
-        bonds[bond, 0] = i_atm
-        bonds[bond, 1] = intra_res_bonds[i, 1]
-        bonds[bond, 2] = -1
-    for i in range(n_inter_bonds):
-        i_atm = ordered_connection_atoms[i]
-        i_count = count_bond[i_atm]
-        count_bond[i_atm] += 1
-        bond = bond_ranges[i_atm, 0] + i_count
-        bonds[bond, 0] = i_atm
-        bonds[bond, 1] = -1  # unresolved; on another residue
-        bonds[bond, 2] = i  # i is the index of the inter-residue connection
+    bonds_list = [None] * n_all_bonds
+    for u, v in intra_list:
+        idx = starts[u]
+        starts[u] = idx + 1
+        bonds_list[idx] = (u, v, -1)
+    for conn_i, u in enumerate(inter_list):
+        idx = starts[u]
+        starts[u] = idx + 1
+        bonds_list[idx] = (u, -1, conn_i)
 
+    bond_ranges = (
+        numpy.array(ranges_list, dtype=int_dtype)
+        if n_atoms > 0
+        else numpy.empty((0, 2), dtype=int_dtype)
+    )
+    bonds = (
+        numpy.array(bonds_list, dtype=int_dtype)
+        if n_all_bonds > 0
+        else numpy.empty((0, 3), dtype=int_dtype)
+    )
     return bonds, bond_ranges

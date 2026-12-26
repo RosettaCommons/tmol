@@ -145,6 +145,27 @@ def _encode_type_masks_and_mid_sigs(
     return type_end_mask, type_mid_sig, mid_sigs
 
 
+def _prune_ordered_rules(
+    ordered: list[tuple[int, int, int]],
+    cov_mask: list[int],
+) -> list[tuple[int, int, int]]:
+    pruned: list[tuple[int, int, int]] = []
+    pruned_cov: list[tuple[int, int]] = []
+    for rank, b1, b4 in ordered:
+        c1 = cov_mask[b1]
+        c4 = cov_mask[b4]
+        covered = False
+        for pc1, pc4 in pruned_cov:
+            if (c1 & ~pc1) == 0 and (c4 & ~pc4) == 0:
+                covered = True
+                break
+        if covered:
+            continue
+        pruned.append((rank, b1, b4))
+        pruned_cov.append((c1, c4))
+    return pruned
+
+
 def _pruned_slot_rules(
     mid_sigs: list[tuple[int, ...]],
     mid_pair_rules: dict[tuple[int, int, int], dict[tuple[int, int], int]],
@@ -157,7 +178,10 @@ def _pruned_slot_rules(
     best_for_ends: dict[tuple[int, int], int] = {}
     for e2 in mid_sigs[m2]:
         for e3 in mid_sigs[m3]:
-            for ends, rank in mid_pair_rules.get((e2, e3, bond_bin), {}).items():
+            rules = mid_pair_rules.get((e2, e3, bond_bin))
+            if not rules:
+                continue
+            for ends, rank in rules.items():
                 prev = best_for_ends.get(ends)
                 if prev is None or rank < prev:
                     best_for_ends[ends] = rank
@@ -166,17 +190,7 @@ def _pruned_slot_rules(
     ordered = sorted(
         (rank, end_bit[t1], end_bit[t4]) for (t1, t4), rank in best_for_ends.items()
     )
-    pruned: list[tuple[int, int, int]] = []
-    for rank, b1, b4 in ordered:
-        c1 = cov_mask[b1]
-        c4 = cov_mask[b4]
-        if any(
-            (c1 & ~cov_mask[pb1]) == 0 and (c4 & ~cov_mask[pb4]) == 0
-            for _, pb1, pb4 in pruned
-        ):
-            continue
-        pruned.append((rank, b1, b4))
-    return pruned
+    return _prune_ordered_rules(ordered, cov_mask)
 
 
 def _pack_torsion_slot_entries(
@@ -192,15 +206,45 @@ def _pack_torsion_slot_entries(
     rule_rows: list[list[int]] = []
     dedup_rows: dict[tuple[int, ...], int] = {}
 
+    # Pre-index by (e2, bond_bin) -> {e3: [((b1, b4), rank), ...]} so empty
+    # (m2, bond_bin) slices skip all m3 and end_bit is resolved once per rule.
+    by_e2_bin: dict[tuple[int, int], dict[int, list[tuple[tuple[int, int], int]]]] = {}
+    for (e2, e3, bond_bin), rules in mid_pair_rules.items():
+        translated = [
+            ((end_bit[t1], end_bit[t4]), rank) for (t1, t4), rank in rules.items()
+        ]
+        by_e2_bin.setdefault((e2, bond_bin), {})[e3] = translated
+
     for m2 in range(n_mid):
-        for m3 in range(n_mid):
-            for bond_bin in range(1, _NUM_BOND_BINS + 1):
-                pruned = _pruned_slot_rules(
-                    mid_sigs, mid_pair_rules, end_bit, cov_mask, m2, m3, bond_bin
-                )
-                if not pruned:
+        e2_sig = mid_sigs[m2]
+        m2_base = m2 * n_mid
+        for bond_bin in range(1, _NUM_BOND_BINS + 1):
+            e2_tables = [
+                by_e2_bin[(e2, bond_bin)]
+                for e2 in e2_sig
+                if (e2, bond_bin) in by_e2_bin
+            ]
+            if not e2_tables:
+                continue
+            bin_off = bond_bin - 1
+            for m3 in range(n_mid):
+                best_for_ends: dict[tuple[int, int], int] = {}
+                for e3 in mid_sigs[m3]:
+                    for tbl in e2_tables:
+                        items = tbl.get(e3)
+                        if items is None:
+                            continue
+                        for ends, rank in items:
+                            prev = best_for_ends.get(ends)
+                            if prev is None or rank < prev:
+                                best_for_ends[ends] = rank
+                if not best_for_ends:
                     continue
-                slot = (m2 * n_mid + m3) * _NUM_BOND_BINS + (bond_bin - 1)
+                ordered = sorted(
+                    (rank, b1, b4) for (b1, b4), rank in best_for_ends.items()
+                )
+                pruned = _prune_ordered_rules(ordered, cov_mask)
+                slot = (m2_base + m3) * _NUM_BOND_BINS + bin_off
                 if (
                     len(pruned) == 1
                     and cov_mask[pruned[0][1]] == all_types_mask

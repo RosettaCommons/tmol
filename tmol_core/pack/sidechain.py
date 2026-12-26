@@ -39,6 +39,4 @@ def sidechain_region(restype, sc_roots):
     parents = restype.rotamer_kinforest.parent.copy()
     parents[parents < 0] = 0
     parents[id] = id[parents]
-    return parents, sidechain_atoms_from_parents(
-        parents, numpy.array(sc_roots, dtype=numpy.int32)
-    )
+    return parents, sidechain_atoms_from_parents(parents, sc_roots)
