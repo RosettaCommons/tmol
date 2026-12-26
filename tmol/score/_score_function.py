@@ -895,7 +895,9 @@ class ScoreFunction(ScoreTermLifecycle):
         self, param_db: ParameterDatabase, *, device: torch.device | None = None
     ):
         device = resolve_device(device)
-        self._weights = torch.zeros((ScoreType.n_score_types.value,), device=device)
+        self._weights = torch.zeros(
+            (ScoreType.n_score_types.value,), dtype=torch.float32, device=device
+        )
         super().__init__(param_db)
         self._trainable_weights = {}
         self._weights_tensor = self._weight_indices_tensor = None

@@ -114,7 +114,9 @@ class LJLKParamResolver(ValidateAttrs):
         global_params = LJLKGlobalParams(
             **{
                 name: torch.tensor(
-                    getattr(database.global_parameters, name), device="cpu"
+                    getattr(database.global_parameters, name),
+                    dtype=torch.float32,
+                    device="cpu",
                 )
                 .reshape(-1)
                 .to(device, non_blocking=device.type == "cuda")

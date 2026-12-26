@@ -780,6 +780,7 @@ def _to_polymer_residue_type(
         type(a)(
             name=rename(a.name),
             atom_type=retyped.get(rename(a.name), a.atom_type),
+            formal_charge=None if rename(a.name) in retyped else a.formal_charge,
         )
         for a in restype.atoms
         if a.name not in dropped

@@ -204,7 +204,21 @@ def _build_residue_type(  # noqa: C901
     atom_names = [idx_to_name.get(i) for i in range(mol.GetNumAtoms())]
     atom_type_by_name = {at.atom_name: at.atom_type for at in atom_types}
 
-    atoms = tuple(Atom(name=at.atom_name, atom_type=at.atom_type) for at in atom_types)
+    atoms = tuple(
+        Atom(
+            name=at.atom_name,
+            atom_type=at.atom_type,
+            formal_charge=(
+                int(mol.GetAtomWithIdx(at.index).GetFormalCharge())
+                if (
+                    mol.GetAtomWithIdx(at.index).GetFormalCharge() != 0
+                    or mol.GetAtomWithIdx(at.index).GetNumRadicalElectrons() != 0
+                )
+                else None
+            ),
+        )
+        for at in atom_types
+    )
 
     bonds: list[tuple[str, str, str]] = []
     for bond in mol.GetBonds():

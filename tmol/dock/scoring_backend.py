@@ -1589,12 +1589,12 @@ class GridBackend(ScoringBackend):
             )
             grid_atom_indices = torch.cat(
                 (
-                    torch.arange(block_type.n_atoms, dtype=torch.int64),
+                    torch.arange(block_type.n_atoms, dtype=torch.int64, device="cpu"),
                     sidechain_atom_indices[0].to(device="cpu"),
                 )
             ).contiguous()
         query = (
-            torch.arange(block_type.n_atoms)
+            torch.arange(block_type.n_atoms, dtype=torch.int64, device="cpu")
             if grid_atom_indices is None
             else grid_atom_indices
         )
@@ -1653,7 +1653,7 @@ class GridBackend(ScoringBackend):
                 pbt.elec_partial_charge[index, : pbt.active_block_types[index].n_atoms]
                 for index in source_types
             ]
-        )[query]
+        )[query.to(pbt.elec_partial_charge.device)]
         # Every bound form is already in the palette, so each one's sites can
         # be built now rather than when detection first reaches it.
         ligand_atom_maps = (
@@ -1774,7 +1774,7 @@ class GridBackend(ScoringBackend):
             present = torch.cat(
                 (
                     (local >= 0),
-                    torch.ones(n_other, dtype=torch.bool),
+                    torch.ones(n_other, dtype=torch.bool, device=local.device),
                 )
             )
             # Read on the host above, held on the population's device below.

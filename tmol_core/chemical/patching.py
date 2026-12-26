@@ -1231,13 +1231,26 @@ def _do_patch(res, variant, resgraph, patchgraph, marked):  # noqa: C901
         remove_atoms = (*variant.remove_atoms, *stranded)
 
         # 1. remove atoms
-        newres = _remove_atoms(newres, {namemap[atom] for atom in remove_atoms})
+        removed_names = {namemap[atom] for atom in remove_atoms}
+        rebonded = {
+            other
+            for a, b, *_ in res.bonds
+            for endpoint, other in ((a, b), (b, a))
+            if endpoint in removed_names and other not in removed_names
+        }
+        newres = _remove_atoms(newres, removed_names)
 
+        explicit_charge = set()
         for atom in variant.modify_atoms:
             atom = attr.evolve(atom, name=namemap[atom.name])
+            if atom.formal_charge is not None:
+                explicit_charge.add(atom.name)
             newres = _modify_atom(newres, atom)
 
         # 2. add atoms
+        for atom in variant.add_atoms:
+            if atom.formal_charge is not None:
+                explicit_charge.add(atom.name)
         newres.atoms = (*newres.atoms, *variant.add_atoms)
 
         # A patch cannot repurpose a real atom name or an existing alias.
@@ -1253,6 +1266,8 @@ def _do_patch(res, variant, resgraph, patchgraph, marked):  # noqa: C901
         for i in variant.add_connections:
             if i.atom in namemap:
                 i = attr.evolve(i, atom=namemap[i.atom])
+            if i.kinematic:
+                rebonded.add(i.atom)
             newconnections.append(i)
         newres.connections = (*newres.connections, *newconnections)
 
@@ -1265,8 +1280,21 @@ def _do_patch(res, variant, resgraph, patchgraph, marked):  # noqa: C901
                 i = namemap[i]
             if j in namemap:
                 j = namemap[j]
+            rebonded.update((i, j))
             newbonds.append((i, j, btype, is_ring))
         newres.bonds = (*newres.bonds, *newbonds)
+        rebonded -= explicit_charge
+        if rebonded and any(
+            a.name in rebonded and a.formal_charge is not None for a in newres.atoms
+        ):
+            newres.atoms = tuple(
+                (
+                    attr.evolve(a, formal_charge=None)
+                    if a.name in rebonded and a.formal_charge is not None
+                    else a
+                )
+                for a in newres.atoms
+            )
 
         # 5. update icoors
         newres.icoors = _update_icoor(

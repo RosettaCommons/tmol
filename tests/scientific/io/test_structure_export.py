@@ -139,6 +139,7 @@ def _heavy_atom_mask(pose):
         ("metal_fixtures", "sf4_ferredoxin_2fdn.cif.zst"),
         ("metal_fixtures", "sf4_ferredoxin_1fdn.cif.zst"),
         ("covalent_fixtures", "lactam_cyclic_7ag5.cif.zst"),
+        ("cif", "184l__1__1.A__1.E.cif"),
     ],
     ids=lambda p: p[1].split(".")[0],
 )
@@ -162,6 +163,122 @@ def test_export_rebuilds_without_its_context(api, build_pose, path, route, tmp_p
         equal_nan=False,
         strict=True,
     )
+
+
+@pytest.mark.filterwarnings("ignore:Renumbering chain")
+def test_export_preserves_halide_formal_charges_across_pdb_roundtrip(
+    api, build_pose, tmp_path
+):
+    """Exported formal charges allow monatomic halide ions to survive PDB round-trips."""
+    pose, _, exported = _export(api, build_pose, ("cif", "184l__1__1.A__1.E.cif"))
+    cl = exported[exported.res_name == "CL"]
+    assert cl.charge.tolist() == [-1, -1]
+    reloaded = atom_array_from_file(
+        file_from_atom_array(exported, tmp_path / "184l.pdb")
+    )
+    rebuilt = build_pose(reloaded, prepare_ligands=True)
+    assert block_type_names(rebuilt) == block_type_names(pose)
+    _assert_same_connections(rebuilt, pose)
+
+
+@pytest.mark.parametrize("file_format", ["cif", "pdb"])
+def test_export_cif_preserves_neutral_and_charged_residue_formal_charges(
+    api, device, file_format
+):
+    """Exported CIF/PDB preserves neutral backbone N and charged aromatic HIS rings."""
+    pose = api.extended_pose_stack_from_sequences(["AAA"], device=device)
+    exported = api.atom_array_from_pose_stack(pose)
+    reloaded = atom_array_from_file(
+        file_from_atom_array(exported, file_format=file_format),
+        file_format=file_format,
+    )
+    n_charges = reloaded.charge[reloaded.atom_name == "N"].tolist()
+    oxt_charges = reloaded.charge[reloaded.atom_name == "OXT"].tolist()
+    assert n_charges == [1, 0, 0]
+    assert oxt_charges == [-1]
+    assert int(reloaded.charge.sum()) == 0
+
+    his_pose = api.extended_pose_stack_from_sequences(
+        ["AX[HIS_POS]X[HIS_DEP]A"], device=device
+    )
+    his_exported = api.atom_array_from_pose_stack(his_pose)
+    his_reloaded = atom_array_from_file(
+        file_from_atom_array(his_exported, file_format=file_format),
+        file_format=file_format,
+    )
+    for atoms in (his_exported, his_reloaded):
+        by_res = [int(atoms.charge[atoms.res_id == rid].sum()) for rid in (1, 2, 3, 4)]
+        assert by_res == [1, 1, -1, -1]
+
+
+@pytest.mark.parametrize(
+    ("smiles", "expected_charge", "expected_smiles"),
+    [("[CH2+]C=C", 1, "C=C[CH2+]"), ("[CH2-]C=C", -1, "C=C[CH2-]")],
+    ids=["carbocation", "carbanion"],
+)
+def test_export_preserves_ambiguous_carbon_formal_charge(
+    api, build_pose, smiles, expected_charge, expected_smiles
+):
+    """Carbocation and carbanion ligands keep their declared formal charge on export."""
+    biotite_struc = pytest.importorskip("biotite.structure")
+    Chem = pytest.importorskip("rdkit.Chem")
+    AllChem = pytest.importorskip("rdkit.Chem.AllChem")
+    from tmol_core.ligand import smiles_from_block_type
+
+    mol = Chem.AddHs(Chem.MolFromSmiles(smiles))
+    AllChem.EmbedMolecule(mol, randomSeed=1)
+    conf = mol.GetConformer()
+    n_atoms = mol.GetNumAtoms()
+    atoms = biotite_struc.AtomArray(n_atoms)
+    atoms.chain_id[:] = "L"
+    atoms.res_id[:] = 1
+    atoms.res_name[:] = "LIG"
+    atoms.hetero[:] = True
+    charges = np.zeros(n_atoms, dtype=np.int8)
+    for i, atom in enumerate(mol.GetAtoms()):
+        symbol = atom.GetSymbol()
+        atoms.element[i] = symbol
+        atoms.atom_name[i] = f"{symbol}{i + 1}"
+        atoms.coord[i] = list(conf.GetAtomPosition(i))
+        charges[i] = atom.GetFormalCharge()
+    atoms.set_annotation("charge", charges)
+    bond_types = {
+        Chem.BondType.SINGLE: biotite_struc.BondType.SINGLE,
+        Chem.BondType.DOUBLE: biotite_struc.BondType.DOUBLE,
+        Chem.BondType.TRIPLE: biotite_struc.BondType.TRIPLE,
+        Chem.BondType.AROMATIC: biotite_struc.BondType.AROMATIC,
+    }
+    atoms.bonds = biotite_struc.BondList(
+        n_atoms,
+        np.array(
+            [
+                (
+                    b.GetBeginAtomIdx(),
+                    b.GetEndAtomIdx(),
+                    int(bond_types[b.GetBondType()]),
+                )
+                for b in mol.GetBonds()
+            ],
+            dtype=np.int32,
+        ),
+    )
+
+    pose = build_pose(atoms, prepare_ligands=True)
+    bt = pose.packed_block_types.active_block_types[
+        int(to_numpy(pose.block_type_ind)[0, 0])
+    ]
+    assert (
+        smiles_from_block_type(bt, pose.packed_block_types.chem_db) == expected_smiles
+    )
+
+    exported = api.atom_array_from_pose_stack(pose)
+    reloaded = atom_array_from_file(
+        file_from_atom_array(exported, file_format="cif"), file_format="cif"
+    )
+    for structure in (exported, reloaded):
+        c1_charge = structure.charge[structure.atom_name == "C1"].tolist()
+        assert c1_charge == [expected_charge]
+        assert int(structure.charge.sum()) == expected_charge
 
 
 def _atoms(pdb):

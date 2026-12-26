@@ -215,8 +215,10 @@ def pack_variant_tables(
     ):
         return cached
     columns = tuple(torch.stack(column) for column in zip(*rows, strict=True))
-    lookup = torch.full((max(block_types) + 1,), -1, dtype=torch.int64)
-    lookup[list(block_types)] = torch.arange(len(block_types))
+    lookup = torch.full((max(block_types) + 1,), -1, dtype=torch.int64, device="cpu")
+    lookup[list(block_types)] = torch.arange(
+        len(block_types), dtype=torch.int64, device="cpu"
+    )
     return PackedVariantTables(
         block_types, rows, versions, lookup.to(columns[0].device), columns
     )
@@ -270,7 +272,11 @@ def stack_variant_tables(
     """
     packed = pack_variant_tables(variants, packed)
     if not isinstance(block_types, torch.Tensor):
-        block_types = torch.tensor(tuple(map(int, block_types)), dtype=torch.int64)
+        block_types = torch.tensor(
+            tuple(map(int, block_types)),
+            dtype=torch.int64,
+            device=packed.lookup.device,
+        )
     rows = variant_rows(packed, block_types, label, validate=validate)
     return tuple(column[rows.to(column.device)] for column in packed.columns)
 

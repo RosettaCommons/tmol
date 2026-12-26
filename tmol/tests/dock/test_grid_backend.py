@@ -1051,3 +1051,29 @@ def test_apply_pose_variants_accepts_inference_mode_block_types(torch_device):
         backend.ligand_local_atom_map(inference),
         expected.ligand_local_atom_map(inference),
     )
+
+
+@pytest.mark.parametrize("grid_device", ["cpu", "cuda:0"])
+@pytest.mark.parametrize("default_device", ["cpu", "cuda:0"])
+def test_grid_backend_respects_host_allocations_under_default_device(
+    cpu_grid_case, default_device, grid_device
+):
+    if (default_device.startswith("cuda") or grid_device.startswith("cuda")) and not (
+        CUDA_AVAILABLE
+    ):
+        pytest.skip("CUDA is unavailable")
+    case = cpu_grid_case
+    expected = case.backend.score(case.reference)
+    before_stack = list(torch.overrides._get_current_function_mode_stack())
+    with torch.device(default_device):
+        backend = GridBackend.from_pose_stack(
+            case.reference,
+            case.ligand_block,
+            case.param_db,
+            kin_dtype=torch.float64,
+            grid_device=grid_device,
+            lk_ball_grid=True,
+        )
+        energy = backend.score(case.reference)
+    assert list(torch.overrides._get_current_function_mode_stack()) == before_stack
+    torch.testing.assert_close(energy, expected, rtol=1e-5, atol=1e-5)

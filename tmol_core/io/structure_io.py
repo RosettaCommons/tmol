@@ -14,6 +14,8 @@ import numpy
 from biotite.structure.io.pdb import PDBFile
 from biotite.structure.io.pdbx import CIFCategory, CIFFile
 
+from tmol_core.io.atom_array import FORMAL_CHARGE_SPECIFIED
+
 StructureFormat = Literal["pdb", "cif", "mol2", "sdf"]
 READ_FORMATS = ("pdb", "cif", "mol2", "sdf")
 WRITE_FORMATS = ("pdb", "cif")
@@ -205,10 +207,51 @@ def _cif_text(atom_array) -> str:
         io.StringIO(atom_array_to_file(models, file_type="cif", config=config))
     )
     _number_label_seq_ids(cif.block)
+    _write_explicit_formal_charges(cif.block, atom_array)
     _declare_links_without_valence(cif.block, atom_array)
     out = io.StringIO()
     cif.write(out)
     return out.getvalue()
+
+
+def _write_explicit_formal_charges(block, atom_array):
+    """Write explicit ``0`` for known neutral sites in ``_atom_site.pdbx_formal_charge``.
+
+    AtomWorks writes ``?`` for ``charge == 0``, which makes neutral sites look
+    unspecified on reload and lets a residue-level ``_chem_comp_atom.charge``
+    (such as an N-terminal ``ALA N +1``) overwrite internal neutral residues.
+    """
+    model = (
+        atom_array[0] if isinstance(atom_array, struc.AtomArrayStack) else atom_array
+    )
+    categories = model.get_annotation_categories()
+    if "charge" not in categories or "atom_site" not in block:
+        return
+    n_atoms = len(model)
+    if n_atoms == 0:
+        return
+    site = block["atom_site"]
+    n_rows = len(site["label_atom_id"])
+    if n_rows % n_atoms != 0:
+        return
+    charges = numpy.asarray(model.charge, dtype=int)
+    if FORMAL_CHARGE_SPECIFIED in categories:
+        known = numpy.asarray(
+            model.get_annotation(FORMAL_CHARGE_SPECIFIED), dtype=bool
+        ) | (charges != 0)
+    else:
+        known = numpy.ones(n_atoms, dtype=bool)
+    formatted = numpy.array(
+        [
+            "?" if not is_known else (f"{q:+d}" if q != 0 else "0")
+            for q, is_known in zip(charges.tolist(), known.tolist())
+        ],
+        dtype=str,
+    )
+    n_models = n_rows // n_atoms
+    site["pdbx_formal_charge"] = (
+        numpy.tile(formatted, n_models) if n_models > 1 else formatted
+    )
 
 
 _ORDER_FOR_BOND_TYPE = {

@@ -75,7 +75,7 @@ def _flex_blocks(backend, library: RotamerGeneLibrary) -> torch.Tensor:
         )
     receptor = sorted(set(blocks) | set(backend.context_blocks))
     compact = {block: rank + 1 for rank, block in enumerate(receptor)}
-    return torch.tensor([compact[b] for b in blocks], dtype=torch.int64)
+    return torch.tensor([compact[b] for b in blocks], dtype=torch.int64, device="cpu")
 
 
 def _reduce(matrix: torch.Tensor, flex: torch.Tensor) -> tuple[torch.Tensor, ...]:

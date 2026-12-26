@@ -1411,7 +1411,7 @@ def _ligand_donor_mask(pose_stack: PoseStack, ligand_block: int) -> torch.Tensor
     types = pose_stack.block_type_ind64[:, ligand_block]
     present = sorted(set(types.tolist()))
     width = int(pbt.n_atoms[present].max())
-    rows = torch.zeros((len(present), width), dtype=torch.bool)
+    rows = torch.zeros((len(present), width), dtype=torch.bool, device="cpu")
     for row, index in enumerate(present):
         block_type = pbt.active_block_types[index]
         names = {
