@@ -17,8 +17,12 @@ template <
     typename Ctx>
 struct HBondEvaluator {
   Ctx ctx;
-  TMOL_DEVICE_FUNC void operator()(int cta) const {
-#if defined(__CUDA_ARCH__) && __CUDACC_VER_MAJOR__ >= 13
+#ifdef __CUDACC__
+  __forceinline__
+#endif
+      TMOL_DEVICE_FUNC void operator()(int cta) const {
+#if defined(__CUDA_ARCH__) && __CUDACC_VER_MAJOR__ >= 13 \
+    && !defined(__CUDACC_DEBUG__) && !defined(__CUDACC_RDC__)
     // CUDA 13 can use spare CTA shared memory before spilling to local memory.
     asm volatile(".pragma \"enable_smem_spilling\";");
 #endif
