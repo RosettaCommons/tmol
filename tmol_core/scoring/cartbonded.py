@@ -5,7 +5,6 @@ reference aliases, explicit connection-owned parameters and improper ownership.
 Only a frontend owns annotation lifetime and device transfer.
 """
 
-from functools import cached_property
 import logging
 import types
 from itertools import permutations, product
@@ -15,7 +14,11 @@ from typing import Any, Generic, TypeVar
 import attrs
 import numpy
 
-from tmol_core.scoring.channels import PalettePreparation, ScoreTerm
+from tmol_core.scoring.channels import (
+    PalettePreparation,
+    collect_method_defaults,
+    uses_default_preparation,
+)
 from tmol_core.weak_identity_cache import WeakIdentityLRU
 
 from .torsion_ownership import proper_torsions, rosetta_atom_mask
@@ -296,19 +299,7 @@ class CartBondedPreparation(AtomNames, PalettePreparation):
         self.hash = cart_database.hash
 
     def _uses_default_preparation(self) -> bool:
-        cls = type(self)
-        if cls is not CartBondedPreparation and not ScoreTerm._is_stock.fget(self):
-            return False
-        inst = self.__dict__
-        for name, default_val in _CART_DEFAULTS.items():
-            if name in inst:
-                return False
-            for base in cls.__mro__:
-                if name in base.__dict__:
-                    if base.__dict__[name] is not default_val:
-                        return False
-                    break
-        return True
+        return uses_default_preparation(self, CartBondedPreparation, _CART_DEFAULTS)
 
     def find_subgraphs(self, bonds: Any, block_type: Any) -> Any:
         bondmap = {}
@@ -1021,14 +1012,4 @@ class CartBondedPreparation(AtomNames, PalettePreparation):
         return rosetta_atom_mask(block_types, self.rosetta_typed)
 
 
-_CART_DEFAULTS = {
-    name: val
-    for base in (AtomNames, CartBondedPreparation)
-    for name, val in base.__dict__.items()
-    if not name.startswith("__")
-    and isinstance(
-        val,
-        (types.FunctionType, classmethod, staticmethod, property, cached_property),
-    )
-}
-_CART_METHOD_NAMES = frozenset(_CART_DEFAULTS)
+_CART_DEFAULTS = collect_method_defaults(AtomNames, CartBondedPreparation)

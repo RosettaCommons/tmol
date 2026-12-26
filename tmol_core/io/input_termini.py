@@ -137,28 +137,9 @@ def _connection_hydrogen_capacities_state(database):
                     )
                 element = {a.name: a.element.upper() for a in at_snap}
                 capacity = dict(parent_capacity)
-                for residue in tail:
-                    if residue.io_equiv_class not in parent_conn_classes:
-                        continue
-                    hydrogens = {
-                        a.name
-                        for a in residue.atoms
-                        if element[a.atom_type] in ("H", "D")
-                    }
-                    counts = Counter(
-                        parent_atom
-                        for a, b, *_ in residue.bonds
-                        for parent_atom, hydrogen in ((a, b), (b, a))
-                        if hydrogen in hydrogens
-                    )
-                    for atom in residue.atoms:
-                        key = residue.io_equiv_class, atom.name
-                        if key in connections:
-                            capacity[key] = (
-                                max(capacity[key], counts[atom.name])
-                                if key in capacity
-                                else counts[atom.name]
-                            )
+                _accumulate_hydrogen_capacities(
+                    tail, element, connections, capacity, parent_conn_classes
+                )
                 return (
                     capacity,
                     connections,
@@ -176,7 +157,19 @@ def _connection_hydrogen_capacities_state(database):
     )
     classes = frozenset(r.io_equiv_class for r in res_snap)
     capacity = {}
-    for residue in res_snap:
+    _accumulate_hydrogen_capacities(res_snap, element, connections, capacity)
+    return capacity, connections, classes, res_snap, at_snap
+
+
+def _accumulate_hydrogen_capacities(
+    residues, element, connections, capacity, allowed_classes=None
+):
+    for residue in residues:
+        if (
+            allowed_classes is not None
+            and residue.io_equiv_class not in allowed_classes
+        ):
+            continue
         hydrogens = {
             a.name for a in residue.atoms if element[a.atom_type] in ("H", "D")
         }
@@ -194,7 +187,6 @@ def _connection_hydrogen_capacities_state(database):
                     if key in capacity
                     else counts[atom.name]
                 )
-    return capacity, connections, classes, res_snap, at_snap
 
 
 def _connection_hydrogen_capacities(database):

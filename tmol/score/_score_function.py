@@ -294,6 +294,26 @@ def _score_call_in_thread(
         )
 
 
+def _run_cpu_score_calls(executor, calls, coords, shared_nbrs=None):
+    ctx = _cpu_thread_context()
+    futures = [
+        executor.submit(
+            _score_call_in_thread,
+            call,
+            coords,
+            *ctx,
+            (
+                shared_nbrs
+                if shared_nbrs is not None
+                and getattr(call, "block_neighbor_cutoff", None) is not None
+                else None
+            ),
+        )
+        for call in calls
+    ]
+    return tuple(f.result() for f in futures)
+
+
 def _score_grad_in_thread(
     scores: torch.Tensor,
     coords: torch.Tensor | torch.autograd.graph.GradientEdge,
@@ -672,12 +692,6 @@ def _block_atom_indices(
         pose_stack.block_coord_offset.to(dtype=torch.int64, device=device) + pose_base
     )
     return (flat_base[..., None] + local)[valid]
-
-
-def _frozen_block_atom_indices(
-    pose_stack: PoseStack, mask_tensor: torch.Tensor
-) -> torch.Tensor:
-    return _block_atom_indices(pose_stack, mask_tensor == 0)
 
 
 def _real_block_atom_indices(pose_stack: PoseStack) -> torch.Tensor:
@@ -1986,22 +2000,9 @@ class WholePoseScoringModule(
             return _ParallelScoreTerms.apply(
                 coords, shared_nbrs, executor, exec_mods, *_cpu_autocast_context()
             )
-        ctx = _cpu_thread_context()
-        futures = [
-            executor.submit(
-                _score_call_in_thread,
-                term,
-                coords,
-                *ctx,
-                (
-                    shared_nbrs
-                    if getattr(term, "block_neighbor_cutoff", None) is not None
-                    else None
-                ),
-            )
-            for term in exec_mods
-        ]
-        return torch.cat([f.result() for f in futures], dim=0)
+        return torch.cat(
+            _run_cpu_score_calls(executor, exec_mods, coords, shared_nbrs), dim=0
+        )
 
     def _parallel_cpu_sharded_scores(
         self,
@@ -2046,17 +2047,7 @@ class WholePoseScoringModule(
                 coords, None, executor, calls, *_cpu_autocast_context()
             )
         else:
-            ctx = _cpu_thread_context()
-            combined = torch.cat(
-                [
-                    f.result()
-                    for f in [
-                        executor.submit(_score_call_in_thread, call, coords, *ctx)
-                        for call in calls
-                    ]
-                ],
-                dim=0,
-            )
+            combined = torch.cat(_run_cpu_score_calls(executor, calls, coords), dim=0)
 
         term_scores, row = [], 0
         for i, (term, pieces) in enumerate(zip(self._execution_modules, n_pieces)):
@@ -2313,23 +2304,8 @@ class BlockPairScoringModule(_SharedBlockNeighbors, _RenderedTerms):
         ):
             return None
         executor = _cpu_score_term_executor(self._cpu_term_workers)
-        ctx = _cpu_thread_context()
-        return tuple(
-            f.result()
-            for f in [
-                executor.submit(
-                    _score_call_in_thread,
-                    term,
-                    coords,
-                    *ctx,
-                    (
-                        shared_nbrs
-                        if getattr(term, "block_neighbor_cutoff", None) is not None
-                        else None
-                    ),
-                )
-                for term in self._active_term_modules
-            ]
+        return _run_cpu_score_calls(
+            executor, self._active_term_modules, coords, shared_nbrs
         )
 
     def __call__(

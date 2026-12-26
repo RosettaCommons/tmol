@@ -194,12 +194,8 @@ def _alpha_profile(chemdb) -> PolymerProfile:
     )
 
 
-def _build_alpha_profile(chemdb) -> PolymerProfile:  # noqa: C901
-    residues = _canonical_alpha_residues(chemdb)
-    if not residues:
-        raise ValueError("the chemical database defines no alpha amino acids")
+def _common_mainchain_and_connections(chemdb, residues):
     element = {a.name: a.element for a in chemdb.atom_types}
-
     mainchain = _commonest(
         Counter(r.properties.polymer.mainchain_atoms for r in residues)
     )
@@ -214,27 +210,34 @@ def _build_alpha_profile(chemdb) -> PolymerProfile:  # noqa: C901
     by_name = {name: (atom, kind) for name, atom, kind in connections}
     down_atom, bond_type = by_name["down"]
     up_atom, _ = by_name["up"]
+    return element, mainchain, down_atom, up_atom, bond_type
 
-    # atom types, and the hydrogen types, as the canonical residues assign them
+
+def _build_alpha_profile(chemdb) -> PolymerProfile:  # noqa: C901
+    residues = _canonical_alpha_residues(chemdb)
+    if not residues:
+        raise ValueError("the chemical database defines no alpha amino acids")
+    element, mainchain, down_atom, up_atom, bond_type = (
+        _common_mainchain_and_connections(chemdb, residues)
+    )
+
+    # atom types, hydrogen types, and off-mainchain carbonyl oxygen across canonical residues
     types = {}
     hydrogen_types = {}
+    off_mainchain = Counter()
+    residue_graphs = []
     for residue in residues:
         atom_types = {a.name: a.atom_type for a in residue.atoms}
         for name, atom_type in atom_types.items():
             types.setdefault(name, Counter())[atom_type] += 1
-        for bond in residue.bonds:
-            for atom, other in (bond[:2], bond[1::-1]):
-                if atom in mainchain and element.get(atom_types.get(other, "")) == "H":
-                    hydrogen_types.setdefault(atom, Counter())[atom_types[other]] += 1
-
-    # the carbonyl oxygen: the one atom off the mainchain every residue shares
-    off_mainchain = Counter()
-    for residue in residues:
-        atom_types = {atom.name: atom.atom_type for atom in residue.atoms}
         adjacency = {}
         for a, b, *_ in residue.bonds:
             adjacency.setdefault(a, set()).add(b)
             adjacency.setdefault(b, set()).add(a)
+            for atom, other in ((a, b), (b, a)):
+                if atom in mainchain and element.get(atom_types.get(other, "")) == "H":
+                    hydrogen_types.setdefault(atom, Counter())[atom_types[other]] += 1
+        residue_graphs.append((atom_types, adjacency))
         for atom in mainchain:
             for other in adjacency[atom]:
                 if other not in mainchain and element.get(atom_types[other]) == "O":
@@ -244,12 +247,7 @@ def _build_alpha_profile(chemdb) -> PolymerProfile:  # noqa: C901
     # the mainchain atom a sidechain hangs off: the one whose non-mainchain
     #    heavy neighbour is not that oxygen
     roots = Counter()
-    for residue in residues:
-        atom_types = {a.name: a.atom_type for a in residue.atoms}
-        adjacency = {}
-        for a, b, *_ in residue.bonds:
-            adjacency.setdefault(a, set()).add(b)
-            adjacency.setdefault(b, set()).add(a)
+    for atom_types, adjacency in residue_graphs:
         for atom in mainchain:
             for other in adjacency[atom]:
                 if (
@@ -1774,22 +1772,9 @@ def _build_na_profile(chemdb, kind: str) -> Optional[PolymerProfile]:
     residues = _canonical_na_residues(chemdb, kind)
     if not residues:
         return None
-    element = {a.name: a.element for a in chemdb.atom_types}
-
-    mainchain = _commonest(
-        Counter(r.properties.polymer.mainchain_atoms for r in residues)
+    element, mainchain, down_atom, up_atom, bond_type = (
+        _common_mainchain_and_connections(chemdb, residues)
     )
-    connections = _commonest(
-        Counter(
-            tuple(
-                (c.name, c.atom, c.type) for c in r.connections if c.atom in mainchain
-            )
-            for r in residues
-        )
-    )
-    by_name = {name: (atom, kind_) for name, atom, kind_ in connections}
-    down_atom, bond_type = by_name["down"]
-    up_atom, _ = by_name["up"]
 
     # the backbone the canonical residues agree on, and the types they give it
     backbones, rings = [], []

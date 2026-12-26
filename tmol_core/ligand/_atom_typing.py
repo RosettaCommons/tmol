@@ -119,6 +119,13 @@ def _elem_symbol(atomic_num: int) -> str:
     return Chem.GetPeriodicTable().GetElementSymbol(atomic_num)
 
 
+_SANITIZE_ERRORS = (
+    Chem.rdchem.KekulizeException,
+    Chem.rdchem.AtomKekulizeException,
+    Chem.rdchem.AtomValenceException,
+)
+
+
 def _sanitize_tolerant(mol: Chem.Mol) -> None:
     """Run ``Chem.SanitizeMol`` with a Kekulé/valence-tolerant fallback.
 
@@ -142,32 +149,17 @@ def _sanitize_tolerant(mol: Chem.Mol) -> None:
 
     if _source_carried_kekule(mol) or _source_has_aromatic_annotations(mol):
         ops = Chem.SANITIZE_ALL ^ Chem.SANITIZE_KEKULIZE ^ Chem.SANITIZE_SETAROMATICITY
-        try:
-            Chem.SanitizeMol(mol, sanitizeOps=ops)
-            return
-        except (
-            Chem.rdchem.KekulizeException,
-            Chem.rdchem.AtomKekulizeException,
-            Chem.rdchem.AtomValenceException,
-        ):
-            # Retry after normalizing non-ring aromatic placeholders.
-            _normalize_non_ring_aromatic_bonds(mol)
+        for normalize in (False, True):
+            if normalize:
+                _normalize_non_ring_aromatic_bonds(mol)
             try:
                 Chem.SanitizeMol(mol, sanitizeOps=ops)
                 return
-            except (
-                Chem.rdchem.KekulizeException,
-                Chem.rdchem.AtomKekulizeException,
-                Chem.rdchem.AtomValenceException,
-            ):
+            except _SANITIZE_ERRORS:
                 pass
     try:
         Chem.SanitizeMol(mol)
-    except (
-        Chem.rdchem.KekulizeException,
-        Chem.rdchem.AtomKekulizeException,
-        Chem.rdchem.AtomValenceException,
-    ):
+    except _SANITIZE_ERRORS:
         _normalize_non_ring_aromatic_bonds(mol)
         ops = (
             Chem.SANITIZE_ALL
@@ -859,7 +851,23 @@ def _classify_N(  # noqa: C901
     return "NG2"
 
 
-def _classify_O_no_carbon(  # noqa: C901
+def _is_oxime_oxygen(
+    atom: Chem.Atom, nH: int, nN: int, ntot: int, state: RosettaTypingState
+) -> bool:
+    """Rosetta infer_atomtypes oxime rescue: O(sp2)-N(sp2)-H."""
+    if nH < 1 or nN < 1 or ntot != 2:
+        return False
+    return (
+        sum(
+            1
+            for nbr in atom.GetNeighbors()
+            if nbr.GetAtomicNum() == 7 and _get_hyb(nbr, state) == 2
+        )
+        == 1
+    )
+
+
+def _classify_O_no_carbon(
     atom: Chem.Atom,
     hyb: int,
     nH: int,
@@ -871,23 +879,14 @@ def _classify_O_no_carbon(  # noqa: C901
     state = _state_for_atom(atom, state)
     if hyb == 3:
         if nH >= 1:
-            is_PO4H = False
-            if ntot == 2:
-                for nbr in atom.GetNeighbors():
-                    if nbr.GetAtomicNum() == 15:
-                        is_PO4H = True
-                        break
+            is_PO4H = ntot == 2 and any(
+                nbr.GetAtomicNum() == 15 for nbr in atom.GetNeighbors()
+            )
             return "Ohx" if is_PO4H else "OG31"
         return "OG3"
     if hyb == 2:
-        # Rosetta infer_atomtypes oxime rescue: O(sp2)-N(sp2)-H.
-        if nH >= 1 and nN >= 1:
-            n_sp2_n = 0
-            for nbr in atom.GetNeighbors():
-                if nbr.GetAtomicNum() == 7 and _get_hyb(nbr, state) == 2:
-                    n_sp2_n += 1
-            if n_sp2_n == 1 and ntot == 2:
-                return "OG31"
+        if _is_oxime_oxygen(atom, nH, nN, ntot, state):
+            return "OG31"
         return "Ont" if nN == 1 and ntot == 1 else "OG2"
     return "OG2"
 
@@ -968,26 +967,13 @@ def _classify_O(  # noqa: C901
 
     # When source says ``O.2``, route to the sp2 classifier directly.
     if sub == "2":
-        # Rosetta infer_atomtypes special-case: oxime-like O (N(sp2)-O-H)
-        # can map to OG31 despite source O.2.
-        if nH >= 1 and nN >= 1:
-            n_sp2_n = 0
-            for nbr in atom.GetNeighbors():
-                if nbr.GetAtomicNum() == 7 and _get_hyb(nbr, state) == 2:
-                    n_sp2_n += 1
-            if n_sp2_n == 1 and ntot == 2:
-                return "OG31"
+        if _is_oxime_oxygen(atom, nH, nN, ntot, state):
+            return "OG31"
         return _classify_O_sp2(atom, nC, state)
-    # Source ``O.3`` should follow Rosetta's sp3 oxygen branch even when
-    # RDKit drifts toward sp2 due nearby conjugation.
-    if sub == "3":
-        if nH >= 1:
-            return "Ohx"
-        if ntot == 2 and nC == 2:
-            return "Ofu" if atom.GetIdx() in state.atms_aro else "Oet"
-        return "OG31" if nH >= 1 else "OG3"
 
-    if hyb == 3:
+    # Source ``O.3`` follows Rosetta's sp3 oxygen branch even when RDKit
+    # drifts toward sp2 due to nearby conjugation.
+    if sub == "3" or hyb == 3:
         if nH >= 1:
             return "Ohx"
         if ntot == 2 and nC == 2:

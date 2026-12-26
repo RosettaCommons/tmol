@@ -940,20 +940,10 @@ class NaChiSamplerBase(ChiSampler):
             c_poses[active_gbt] * pose.max_n_blocks + c_blocks[active_gbt],
             return_inverse=True,
         )
-        coords = pose.coords
-        on_host = _sample_on_host(be, coords)
-        # For small accelerator batches only the five ring atoms need to cross
-        # to the host. For large batches keep both indices and weights on device.
-        if on_host or len(unique) <= 384:
-            types = be.to_numpy(pose.block_type_ind)
-            offsets = be.to_numpy(pose.block_coord_offset)
-            ring_table = host["ring"]
-            if on_host:
-                coords = be.to_numpy(coords)
-        else:
-            unique = be.from_numpy(unique, device=pose.device)
-            types, offsets = pose.block_type_ind64, pose.block_coord_offset64
-            ring_table = pose.packed_block_types.na_chi_sampler_cache["ring"]
+        coords = be.to_numpy(pose.coords)
+        types = be.to_numpy(pose.block_type_ind)
+        offsets = be.to_numpy(pose.block_coord_offset)
+        ring_table = host["ring"]
         rows, blocks = unique // pose.max_n_blocks, unique % pose.max_n_blocks
         bt = types[rows, blocks]
         rings = ring_table[bt.clip(0)]

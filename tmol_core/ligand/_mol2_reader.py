@@ -41,6 +41,19 @@ _BOND_ORDERS = {
 }
 
 
+def _iter_mol2_records(mol2_block: str):
+    """Yield ``(section, fields)`` for non-empty, non-comment Tripos MOL2 lines."""
+    section = ""
+    for line in mol2_block.splitlines():
+        fields = line.split()
+        if not fields or fields[0].startswith("#"):
+            continue
+        if fields[0].startswith("@<TRIPOS>"):
+            section = fields[0]
+        else:
+            yield section, fields
+
+
 def _mol2_skeleton(mol2_block: str) -> Chem.RWMol:
     """Atoms and bonds of a mol2 block; ar bonds stay AROMATIC, hydrogens explicit.
 
@@ -52,14 +65,8 @@ def _mol2_skeleton(mol2_block: str) -> Chem.RWMol:
     """
     mol = Chem.RWMol()
     ids: dict[int, int] = {}
-    section = ""
-    for line in mol2_block.splitlines():
-        fields = line.split()
-        if not fields or fields[0].startswith("#"):
-            continue
-        if fields[0].startswith("@<TRIPOS>"):
-            section = fields[0]
-        elif section == "@<TRIPOS>ATOM":
+    for section, fields in _iter_mol2_records(mol2_block):
+        if section == "@<TRIPOS>ATOM":
             symbol = fields[5].split(".")[0]
             try:
                 atom = Chem.Atom(symbol)
@@ -83,31 +90,19 @@ def _mol2_skeleton(mol2_block: str) -> Chem.RWMol:
 
 def _mol2_atom_rows(mol2_block: str) -> list[list[str]]:
     """ATOM record fields in row order, so list index is the skeleton's atom index."""
-    rows = []
-    section = ""
-    for line in mol2_block.splitlines():
-        fields = line.split()
-        if not fields or fields[0].startswith("#"):
-            continue
-        if fields[0].startswith("@<TRIPOS>"):
-            section = fields[0]
-        elif section == "@<TRIPOS>ATOM":
-            rows.append(fields)
-    return rows
+    return [
+        fields
+        for section, fields in _iter_mol2_records(mol2_block)
+        if section == "@<TRIPOS>ATOM"
+    ]
 
 
 def _mol2_formal_charges(mol2_block: str) -> dict[int, int]:
     """{Tripos atom ID: formal charge} from the UNITY_ATOM_ATTR records."""
     charges = {}
-    section = ""
     atom_id = None
-    for line in mol2_block.splitlines():
-        fields = line.split()
-        if not fields or fields[0].startswith("#"):
-            continue
-        if fields[0].startswith("@<TRIPOS>"):
-            section = fields[0]
-        elif section == "@<TRIPOS>UNITY_ATOM_ATTR":
+    for section, fields in _iter_mol2_records(mol2_block):
+        if section == "@<TRIPOS>UNITY_ATOM_ATTR":
             if fields[0].isdigit():
                 atom_id = int(fields[0])
             elif fields[0] == "charge":

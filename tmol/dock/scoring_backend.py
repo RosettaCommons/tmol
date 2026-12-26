@@ -25,6 +25,7 @@ from tmol.dock.ligand_dofs import (
     LigandDockingDOFs,
     _block_kinforest_nodes,
     _ligand_kinforest_nodes,
+    _scatter_kin_coords,
     _sidechain_coordinate_indices,
     build_ligand_docking_dofs,
     merge_ligand_variant_dofs,
@@ -98,11 +99,6 @@ class MinimizationResult:
     energies: Optional[torch.Tensor] = None
 
 
-#: How far clear of the structure an absent union slot is parked, in Angstroms.
-#: Well past every live-term cutoff, so hbond, LK-ball and ligand-intra drop it
-#: on distance alone; the grid masks it instead.
-
-
 @dataclass(frozen=True)
 class LigandVariantAtoms:
     """One ligand block type's union-slot atom data.
@@ -143,6 +139,24 @@ def _genes_from_kinforest_dofs(
     )
 
 
+def _build_gene_index(
+    pose_stack: PoseStack,
+    docking_dofs: LigandDockingDOFs,
+    forest: KinForest,
+    dof_mask: torch.Tensor,
+    dtype: torch.dtype,
+    ligand_nodes: Optional[torch.Tensor] = None,
+    variants: Optional[LigandVariantDOFs] = None,
+) -> GeneIndex:
+    if variants is None:
+        return GeneIndex.build(
+            pose_stack, docking_dofs, forest, dof_mask, dtype, ligand_nodes
+        )
+    return GeneIndex.build_union(
+        pose_stack, variants, forest, dof_mask, dtype, ligand_nodes
+    )
+
+
 def _genes_from_raw_kinforest_dofs(
     pose_stack: PoseStack,
     docking_dofs: LigandDockingDOFs,
@@ -154,14 +168,14 @@ def _genes_from_raw_kinforest_dofs(
 ) -> torch.Tensor:
     """Map raw kinematic DOFs directly to the docking gene layout."""
 
-    index = (
-        GeneIndex.build(
-            pose_stack, docking_dofs, forest, dof_mask, raw_dofs.dtype, ligand_nodes
-        )
-        if variants is None
-        else GeneIndex.build_union(
-            pose_stack, variants, forest, dof_mask, raw_dofs.dtype, ligand_nodes
-        )
+    index = _build_gene_index(
+        pose_stack,
+        docking_dofs,
+        forest,
+        dof_mask,
+        raw_dofs.dtype,
+        ligand_nodes,
+        variants,
     )
     return index.genes_from_raw_dofs(raw_dofs).to(dtype=pose_stack.coords.dtype)
 
@@ -249,6 +263,18 @@ def _on_complete_block_types(backend, pose_stack: PoseStack) -> PoseStack:
         complete = backend.complete_block_types.to(pose_stack.device)
         backend._complete_on[pose_stack.device] = complete
     return attrs.evolve(pose_stack, packed_block_types=complete)
+
+
+@contextmanager
+def _scoped_rep_scale(backend, scale: float, apply_fn) -> Iterator[None]:
+    previous = backend._rep_scale
+    backend._rep_scale = float(scale)
+    apply_fn()
+    try:
+        yield
+    finally:
+        backend._rep_scale = previous
+        apply_fn()
 
 
 class ScoringBackend(ABC):
@@ -471,19 +497,15 @@ class ExactBackend(ScoringBackend):
             ),
         )
 
+    def _apply_rep_scale(self) -> None:
+        for sfxn in self._score_functions.values():
+            self._apply_weights(sfxn)
+
     @contextmanager
     def rep_scale(self, scale: float) -> Iterator[None]:
         """Scale fa_rep for the duration of the block, as the grid backend does."""
-        previous = self._rep_scale
-        self._rep_scale = float(scale)
-        for sfxn in self._score_functions.values():
-            self._apply_weights(sfxn)
-        try:
+        with _scoped_rep_scale(self, scale, self._apply_rep_scale):
             yield
-        finally:
-            self._rep_scale = previous
-            for sfxn in self._score_functions.values():
-                self._apply_weights(sfxn)
 
     def set_metal_term(self, pose_stack: PoseStack, weight: float) -> None:
         """Score the ligand's metal bonds at the search's ``weight``.
@@ -885,7 +907,9 @@ class _LightweightGridObjective:
             0, self.dof_flat_idx, masked_dofs.detach()
         )
 
-    def _forward_only(self, masked_dofs: torch.Tensor) -> torch.Tensor:
+    def _forward_kinematics(
+        self, masked_dofs: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor]:
         self._set_masked_dofs(masked_dofs)
         if self._batched_kin is not None:
             n_poses, atoms_per_pose, nf0, sf0, gf0, _, _, _ = self._batched_kin
@@ -897,41 +921,20 @@ class _LightweightGridObjective:
                 self.kintree,
                 n_poses,
                 atoms_per_pose,
-            )[0]
+            )
         return _forward_with_ht_op(
             self.full_dofs,
             self.nodes_f,
             self.scans_f,
             self.gens_f,
             self.kintree,
-        )[0]
+        )
 
     def energy_and_gradient(
         self, masked_dofs: torch.Tensor
     ) -> tuple[torch.Tensor, torch.Tensor]:
         with torch.no_grad():
-            self._set_masked_dofs(masked_dofs)
-            if self._batched_kin is not None:
-                n_poses, atoms_per_pose, nf0, sf0, gf0, nb0, sb0, gb0 = (
-                    self._batched_kin
-                )
-                kin_coords, hts = _forward_with_ht_batched_op(
-                    self.full_dofs,
-                    nf0,
-                    sf0,
-                    gf0,
-                    self.kintree,
-                    n_poses,
-                    atoms_per_pose,
-                )
-            else:
-                kin_coords, hts = _forward_with_ht_op(
-                    self.full_dofs,
-                    self.nodes_f,
-                    self.scans_f,
-                    self.gens_f,
-                    self.kintree,
-                )
+            kin_coords, hts = self._forward_kinematics(masked_dofs)
             # A slot this pose's ligand has no atom for keeps whatever its
             # node held: every term is told the slot is absent and reads none
             # of it, so no placeholder coordinate is needed.
@@ -960,6 +963,7 @@ class _LightweightGridObjective:
                         movable_gradients.reshape(-1, 3)[self.movable_present_flat]
                     )
             if self._batched_kin is not None:
+                n_poses, atoms_per_pose, _, _, _, nb0, sb0, gb0 = self._batched_kin
                 dof_gradients = _kin_deriv_batched_op(
                     coordinate_gradients,
                     hts,
@@ -1026,50 +1030,26 @@ class _LightweightGridObjective:
         """Build output coordinates and gene directly from final raw DOFs."""
 
         with torch.no_grad():
-            kin_coords = self._forward_only(masked_dofs)
-            full_coords = self.pose_stack.coords.detach().clone()
-            pose_indices = torch.arange(
-                self.pose_stack.n_poses,
-                dtype=torch.int64,
-                device=self.pose_stack.device,
+            kin_coords = self._forward_kinematics(masked_dofs)[0]
+            full_coords = _scatter_kin_coords(
+                self.pose_stack.coords.detach(),
+                kin_coords,
+                self.ligand_nodes,
+                self.ligand_atom_indices,
+                all_ligand_present=self.ligand_all_present,
+                sidechain_nodes=self.sidechain_nodes,
+                sidechain_atom_indices=self.sidechain_atom_indices,
             )
-            ligand_xyz = kin_coords[self.ligand_nodes.clamp(min=0)].to(
-                full_coords.dtype
-            )
-            if self.ligand_all_present:
-                full_coords[pose_indices[:, None], self.ligand_atom_indices] = (
-                    ligand_xyz
-                )
-            else:
-                present = self.ligand_nodes >= 0
-                rows = pose_indices[:, None].expand_as(self.ligand_atom_indices)
-                full_coords[rows[present], self.ligand_atom_indices[present]] = (
-                    ligand_xyz[present]
-                )
-            if self.sidechain_nodes.shape[1]:
-                full_coords[pose_indices[:, None], self.sidechain_atom_indices] = (
-                    kin_coords[self.sidechain_nodes].to(full_coords.dtype)
-                )
             minimized_pose = attrs.evolve(self.pose_stack, coords=full_coords)
             if self._gene_index is None:
-                self._gene_index = (
-                    GeneIndex.build(
-                        self.pose_stack,
-                        self.docking_dofs,
-                        self.forest,
-                        self.dof_mask,
-                        self.full_dofs.dtype,
-                        self.ligand_nodes,
-                    )
-                    if self.variants is None
-                    else GeneIndex.build_union(
-                        self.pose_stack,
-                        self.variants,
-                        self.forest,
-                        self.dof_mask,
-                        self.full_dofs.dtype,
-                        self.ligand_nodes,
-                    )
+                self._gene_index = _build_gene_index(
+                    self.pose_stack,
+                    self.docking_dofs,
+                    self.forest,
+                    self.dof_mask,
+                    self.full_dofs.dtype,
+                    self.ligand_nodes,
+                    self.variants,
                 )
             genes = (
                 self._gene_index.genes_from_raw_dofs(self.full_dofs)
@@ -1784,8 +1764,6 @@ class GridBackend(ScoringBackend):
         It is rendered once per population shape, on a stack this backend owns.
         ``weight`` of zero, or a pose with no metal site, drops the term.
         """
-        from tmol.score import ScoreFunction
-
         pbt = pose_stack.packed_block_types
         has_metal = any(bt.metal_sites for bt in pbt.active_block_types) and any(
             pbt.active_block_types[int(index)].metal_sites
@@ -2025,23 +2003,15 @@ class GridBackend(ScoringBackend):
             present,
         )
 
-    @contextmanager
-    def rep_scale(self, scale: float) -> Iterator[None]:
-        """Scale fa_rep for the duration of the block, as Rosetta packing does.
-
-        Rosetta packs each ramp step at a softened repulsive weight and then
-        minimizes at the full one (``GridScorer::optimize``).
-        """
-        previous = self._rep_scale
-        self._rep_scale = float(scale)
+    def _apply_rep_scale(self) -> None:
         for scorer in self._scorers.values():
             scorer.set_rep_scale(self._rep_scale)
-        try:
+
+    @contextmanager
+    def rep_scale(self, scale: float) -> Iterator[None]:
+        """Scale fa_rep for the duration of the block (used for GA ramp)."""
+        with _scoped_rep_scale(self, scale, self._apply_rep_scale):
             yield
-        finally:
-            self._rep_scale = previous
-            for scorer in self._scorers.values():
-                scorer.set_rep_scale(previous)
 
     def ligand_local_atom_map(self, pose_stack: PoseStack) -> Optional[torch.Tensor]:
         """Per-pose ``[pose, slot]`` ligand-block-local atom index, -1 absent.
@@ -2164,13 +2134,7 @@ class GridBackend(ScoringBackend):
             gradients = gradients + metal_gradient.to(gradients.dtype)
         return energies, gradients
 
-    def score(self, pose_stack: PoseStack) -> torch.Tensor:
-        """Return one grid GA objective energy per pose.
-
-        This is the grid ligand-receptor terms (grid LJ/LK/elec + live hbond +
-        live LK-ball) plus the live ligand-intramolecular energy.
-        """
-
+    def _gather_movable_coords(self, pose_stack: PoseStack) -> torch.Tensor:
         pose_indices = torch.arange(
             pose_stack.n_poses, dtype=torch.int64, device=pose_stack.device
         )
@@ -2179,10 +2143,18 @@ class GridBackend(ScoringBackend):
             # so gather each onto the shared slots; an absent slot is marked
             # absent for every term rather than given a placeholder.
             atom_indices, _ = self._packed_from_union(pose_stack)
-            ligand_coordinates = pose_stack.coords[pose_indices[:, None], atom_indices]
         else:
             atom_indices = self._movable_atom_indices(pose_stack, self.ligand_block)
-            ligand_coordinates = pose_stack.coords[pose_indices[:, None], atom_indices]
+        return pose_stack.coords[pose_indices[:, None], atom_indices]
+
+    def score(self, pose_stack: PoseStack) -> torch.Tensor:
+        """Return one grid GA objective energy per pose.
+
+        This is the grid ligand-receptor terms (grid LJ/LK/elec + live hbond +
+        live LK-ball) plus the live ligand-intramolecular energy.
+        """
+
+        ligand_coordinates = self._gather_movable_coords(pose_stack)
         with torch.no_grad():
             energies = self._score_ligand_coordinates(ligand_coordinates)
         expected_shape = (pose_stack.n_poses,)
@@ -2202,14 +2174,7 @@ class GridBackend(ScoringBackend):
         terms of :meth:`score` are absent: those are one-body in a rotamer
         choice and never couple two sidechains.
         """
-        pose_indices = torch.arange(
-            pose_stack.n_poses, dtype=torch.int64, device=pose_stack.device
-        )
-        if self.ligand_variants:
-            atom_indices, _ = self._packed_from_union(pose_stack)
-        else:
-            atom_indices = self._movable_atom_indices(pose_stack, self.ligand_block)
-        coords = pose_stack.coords[pose_indices[:, None], atom_indices]
+        coords = self._gather_movable_coords(pose_stack)
         scorer = self._scorer(coords.device, coords.dtype)
         return scorer.block_pair_energies(coords)
 

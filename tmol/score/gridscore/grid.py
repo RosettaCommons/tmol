@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import math
 import os
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import cache, lru_cache, partial
 from pathlib import Path
 from typing import Sequence
@@ -31,7 +31,7 @@ from tmol.score._standard_terms import ElecEnergyTerm, LJLKEnergyTerm, LKBallEne
 from tmol.score import ScoreFunction, beta2016_score_function
 from tmol.score._score_types import ScoreType
 
-from ._common import _SharedReceptorTerms, build_cell_list, cell_grid
+from ._common import _SharedReceptorTerms, _get_shared, build_cell_list, cell_grid
 from .live_lk_ball import _generate_reference_waters, _rescale_reference_waters
 
 DEFAULT_VOXEL_SPACING = 0.25
@@ -355,6 +355,11 @@ class GridGeometry:
         )
 
 
+_BASE_GRID_NAMES = ("fa_atr", "fa_rep", "fa_sol", "fa_elec")
+_LK_GRID_NAMES = ("lk_ball", "lk_ball_water", "lk_bridge")
+_ALL_GRID_NAMES = _BASE_GRID_NAMES + _LK_GRID_NAMES
+
+
 @dataclass(frozen=True)
 class GridSet:
     """All grids and metadata needed by later rigid-receptor scoring stages.
@@ -399,24 +404,14 @@ class GridSet:
         if self.atom_type_indices.shape != (len(self.atom_type_names),):
             raise ValueError("atom_type_indices must have one entry per grid type")
 
-        lk_fields = (
-            ("lk_ball", "lk_ball_coeffs"),
-            ("lk_ball_water", "lk_ball_water_coeffs"),
-            ("lk_bridge", "lk_bridge_coeffs"),
-        )
-        lk_present = [getattr(self, name) is not None for name, _ in lk_fields]
+        lk_present = [getattr(self, name) is not None for name in _LK_GRID_NAMES]
         if any(lk_present) and not all(lk_present):
             raise ValueError("all three LK-ball grid families must be present together")
 
-        all_fields = [
-            ("fa_atr", "fa_atr_coeffs"),
-            ("fa_rep", "fa_rep_coeffs"),
-            ("fa_sol", "fa_sol_coeffs"),
-            ("fa_elec", "fa_elec_coeffs"),
-        ]
-        for grid_name, coefficient_name in lk_fields:
-            grid = getattr(self, grid_name)
-            if grid is None:
+        all_fields = [(name, f"{name}_coeffs") for name in _BASE_GRID_NAMES]
+        for grid_name in _LK_GRID_NAMES:
+            coefficient_name = f"{grid_name}_coeffs"
+            if getattr(self, grid_name) is None:
                 if getattr(self, coefficient_name) is not None:
                     raise ValueError(f"{coefficient_name} requires {grid_name}")
                 continue
@@ -488,30 +483,14 @@ class GridSet:
             "atom_type_names": self.atom_type_names,
             "atom_type_indices": self.atom_type_indices,
             "atom_type_to_grid": self.atom_type_to_grid,
-            "fa_atr": self.fa_atr,
-            "fa_rep": self.fa_rep,
-            "fa_sol": self.fa_sol,
-            "fa_elec": self.fa_elec,
-            "fa_atr_coeffs": self.fa_atr_coeffs,
-            "fa_rep_coeffs": self.fa_rep_coeffs,
-            "fa_sol_coeffs": self.fa_sol_coeffs,
-            "fa_elec_coeffs": self.fa_elec_coeffs,
-            "lk_ball": self.lk_ball,
-            "lk_ball_water": self.lk_ball_water,
-            "lk_bridge": self.lk_bridge,
             "lk_ball_enabled": self.lk_ball_enabled,
             "lk_bridge_enabled": self.lk_bridge_enabled,
             "lk_ball_weights": self.lk_ball_weights,
-            "lk_ball_coeffs": self.lk_ball_coeffs,
-            "lk_ball_water_coeffs": self.lk_ball_water_coeffs,
-            "lk_bridge_coeffs": self.lk_bridge_coeffs,
-            "fa_atr_scales": self.fa_atr_scales,
-            "fa_rep_scales": self.fa_rep_scales,
-            "fa_sol_scales": self.fa_sol_scales,
-            "fa_elec_scales": self.fa_elec_scales,
-            "lk_ball_scales": self.lk_ball_scales,
-            "lk_ball_water_scales": self.lk_ball_water_scales,
-            "lk_bridge_scales": self.lk_bridge_scales,
+            **{
+                field_name: getattr(self, field_name)
+                for name in _ALL_GRID_NAMES
+                for field_name in (name, f"{name}_coeffs", f"{name}_scales")
+            },
         }
         torch.save(state, Path(path))
 
@@ -535,76 +514,37 @@ class GridSet:
         if state["atom_type_to_grid"] != expected_map:
             raise ValueError("serialized atom_type_to_grid is inconsistent")
 
-        geometry = GridGeometry.from_dict(state["geometry"])
         return cls(
-            geometry=geometry,
+            geometry=GridGeometry.from_dict(state["geometry"]),
             atom_type_names=atom_type_names,
             atom_type_indices=state["atom_type_indices"],
-            fa_atr=state["fa_atr"],
-            fa_rep=state["fa_rep"],
-            fa_sol=state["fa_sol"],
-            fa_elec=state["fa_elec"],
-            fa_atr_coeffs=state.get("fa_atr_coeffs"),
-            fa_rep_coeffs=state.get("fa_rep_coeffs"),
-            fa_sol_coeffs=state.get("fa_sol_coeffs"),
-            fa_elec_coeffs=state.get("fa_elec_coeffs"),
-            lk_ball=state["lk_ball"],
-            lk_ball_water=state["lk_ball_water"],
-            lk_bridge=state["lk_bridge"],
             lk_ball_enabled=bool(state.get("lk_ball_enabled", False)),
             lk_bridge_enabled=bool(state.get("lk_bridge_enabled", False)),
             lk_ball_weights=state.get("lk_ball_weights"),
-            lk_ball_coeffs=state.get("lk_ball_coeffs"),
-            lk_ball_water_coeffs=state.get("lk_ball_water_coeffs"),
-            lk_bridge_coeffs=state.get("lk_bridge_coeffs"),
-            fa_atr_scales=state.get("fa_atr_scales"),
-            fa_rep_scales=state.get("fa_rep_scales"),
-            fa_sol_scales=state.get("fa_sol_scales"),
-            fa_elec_scales=state.get("fa_elec_scales"),
-            lk_ball_scales=state.get("lk_ball_scales"),
-            lk_ball_water_scales=state.get("lk_ball_water_scales"),
-            lk_bridge_scales=state.get("lk_bridge_scales"),
+            **{name: state[name] for name in _ALL_GRID_NAMES},
+            **{
+                field_name: state.get(field_name)
+                for name in _ALL_GRID_NAMES
+                for field_name in (f"{name}_coeffs", f"{name}_scales")
+            },
         )
 
     @property
     def has_coeff_scales(self) -> bool:
         """Whether any spline coefficient grid carries per-grid dequantization scales."""
         return any(
-            getattr(self, name) is not None
-            for name in (
-                "fa_atr_scales",
-                "fa_rep_scales",
-                "fa_sol_scales",
-                "fa_elec_scales",
-                "lk_ball_scales",
-                "lk_ball_water_scales",
-                "lk_bridge_scales",
-            )
+            getattr(self, f"{name}_scales") is not None for name in _ALL_GRID_NAMES
         )
 
     @property
     def coeff_nbytes(self) -> int:
         """Total byte footprint of spline coefficient grids and any per-grid scales."""
         total = 0
-        for name in (
-            "fa_atr_coeffs",
-            "fa_rep_coeffs",
-            "fa_sol_coeffs",
-            "fa_elec_coeffs",
-            "lk_ball_coeffs",
-            "lk_ball_water_coeffs",
-            "lk_bridge_coeffs",
-            "fa_atr_scales",
-            "fa_rep_scales",
-            "fa_sol_scales",
-            "fa_elec_scales",
-            "lk_ball_scales",
-            "lk_ball_water_scales",
-            "lk_bridge_scales",
-        ):
-            tensor = getattr(self, name)
-            if tensor is not None:
-                total += tensor.numel() * tensor.element_size()
+        for name in _ALL_GRID_NAMES:
+            for suffix in ("_coeffs", "_scales"):
+                tensor = getattr(self, f"{name}{suffix}")
+                if tensor is not None:
+                    total += tensor.numel() * tensor.element_size()
         return total
 
     def on(
@@ -666,37 +606,16 @@ class GridSet:
             target_dtype = dtype if value.dtype.is_floating_point else value.dtype
             return value.to(device=device, dtype=target_dtype)
 
-        def move_coeffs(
-            coeffs: torch.Tensor | None, scales: torch.Tensor | None
-        ) -> tuple[torch.Tensor | None, torch.Tensor | None]:
-            return _quantize_grid_coefficients(
-                coeffs,
-                scales,
+        moved: dict[str, torch.Tensor | None] = {}
+        for name in _ALL_GRID_NAMES:
+            coeffs, scales = _quantize_grid_coefficients(
+                getattr(self, f"{name}_coeffs"),
+                getattr(self, f"{name}_scales"),
                 device=device,
                 target_dtype=target_grid_dtype,
             )
-
-        fa_atr_coeffs, fa_atr_scales = move_coeffs(
-            self.fa_atr_coeffs, self.fa_atr_scales
-        )
-        fa_rep_coeffs, fa_rep_scales = move_coeffs(
-            self.fa_rep_coeffs, self.fa_rep_scales
-        )
-        fa_sol_coeffs, fa_sol_scales = move_coeffs(
-            self.fa_sol_coeffs, self.fa_sol_scales
-        )
-        fa_elec_coeffs, fa_elec_scales = move_coeffs(
-            self.fa_elec_coeffs, self.fa_elec_scales
-        )
-        lk_ball_coeffs, lk_ball_scales = move_coeffs(
-            self.lk_ball_coeffs, self.lk_ball_scales
-        )
-        lk_ball_water_coeffs, lk_ball_water_scales = move_coeffs(
-            self.lk_ball_water_coeffs, self.lk_ball_water_scales
-        )
-        lk_bridge_coeffs, lk_bridge_scales = move_coeffs(
-            self.lk_bridge_coeffs, self.lk_bridge_scales
-        )
+            moved[f"{name}_coeffs"] = coeffs
+            moved[f"{name}_scales"] = scales
 
         geometry = GridGeometry(
             origin=move(self.geometry.origin),
@@ -705,36 +624,14 @@ class GridSet:
             ligand_com=move(self.geometry.ligand_com),
             max_radius=self.geometry.max_radius,
         )
-        return GridSet(
+        # Only the spline coefficients are interpolated; the sampled
+        # values are kept where they are, for serialization.
+        return replace(
+            self,
             geometry=geometry,
-            atom_type_names=self.atom_type_names,
             atom_type_indices=move(self.atom_type_indices),
-            # Only the spline coefficients are interpolated; the sampled
-            # values are kept where they are, for serialization.
-            fa_atr=self.fa_atr,
-            fa_rep=self.fa_rep,
-            fa_sol=self.fa_sol,
-            fa_elec=self.fa_elec,
-            fa_atr_coeffs=fa_atr_coeffs,
-            fa_rep_coeffs=fa_rep_coeffs,
-            fa_sol_coeffs=fa_sol_coeffs,
-            fa_elec_coeffs=fa_elec_coeffs,
-            fa_atr_scales=fa_atr_scales,
-            fa_rep_scales=fa_rep_scales,
-            fa_sol_scales=fa_sol_scales,
-            fa_elec_scales=fa_elec_scales,
-            lk_ball=self.lk_ball,
-            lk_ball_water=self.lk_ball_water,
-            lk_bridge=self.lk_bridge,
-            lk_ball_enabled=self.lk_ball_enabled,
-            lk_bridge_enabled=self.lk_bridge_enabled,
             lk_ball_weights=move(self.lk_ball_weights),
-            lk_ball_coeffs=lk_ball_coeffs,
-            lk_ball_water_coeffs=lk_ball_water_coeffs,
-            lk_bridge_coeffs=lk_bridge_coeffs,
-            lk_ball_scales=lk_ball_scales,
-            lk_ball_water_scales=lk_ball_water_scales,
-            lk_bridge_scales=lk_bridge_scales,
+            **moved,
         )
 
 
@@ -1030,21 +927,22 @@ def build_grid(
 
     reference_waters = lk_ball_weights = None
     if build_lk_ball:
-        if _shared is not None and _shared.lk_ball_term is not None:
-            lk_ball_term = _shared.lk_ball_term
-        else:
-            lk_ball_term = LKBallEnergyTerm(param_db, device=pose_stack.device)
-            lk_ball_term.setup_packed_block_types(pose_stack.packed_block_types)
-            if _shared is not None:
-                _shared.lk_ball_term = lk_ball_term
+
+        def _make_lk_ball_term():
+            term = LKBallEnergyTerm(param_db, device=pose_stack.device)
+            term.setup_packed_block_types(pose_stack.packed_block_types)
+            return term
+
+        lk_ball_term = _get_shared(_shared, "lk_ball_term", _make_lk_ball_term)
         if _shared is not None:
-            if _shared.reference_waters is None:
-                _shared.reference_waters = _generate_reference_waters(
-                    pose_stack, lk_ball_term
-                )
+            base_waters = _get_shared(
+                _shared,
+                "reference_waters",
+                lambda: _generate_reference_waters(pose_stack, lk_ball_term),
+            )
             reference_waters = _rescale_reference_waters(
                 pose_stack,
-                _shared.reference_waters,
+                base_waters,
                 lk_ball_term,
                 GRID_LK_BALL_WATER_DISTANCE,
             )

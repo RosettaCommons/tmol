@@ -23,6 +23,7 @@ from tmol.score._standard_terms import (
 from ._common import (
     LiveData,
     _SharedReceptorTerms,
+    _get_shared,
     build_cell_list,
     cell_grid,
     derived_atom_indices,
@@ -299,26 +300,22 @@ def build_live_lk_ball_data(
         "LK-ball",
         _shared.moving if _shared is not None else None,
     )
-    if _shared is not None and _shared.lk_ball_term is not None:
-        term = _shared.lk_ball_term
-    else:
-        term = LKBallEnergyTerm(param_db, device=device)
-        term.setup_packed_block_types(pose_stack.packed_block_types)
-        if _shared is not None:
-            _shared.lk_ball_term = term
+
+    def _make_lk_ball_term():
+        lk_ball = LKBallEnergyTerm(param_db, device=device)
+        lk_ball.setup_packed_block_types(pose_stack.packed_block_types)
+        return lk_ball
+
+    term = _get_shared(_shared, "lk_ball_term", _make_lk_ball_term)
     type_params = _pack_type_params(term)
-    if _shared is not None and _shared.reference_waters is not None:
-        reference_waters = _shared.reference_waters
-    else:
-        reference_waters = _generate_reference_waters(pose_stack, term)
-        if _shared is not None:
-            _shared.reference_waters = reference_waters
-    if _shared is not None and _shared.derived_atoms is not None:
-        derived = _shared.derived_atoms
-    else:
-        derived = derived_atom_indices(pose_stack)
-        if _shared is not None:
-            _shared.derived_atoms = derived
+    reference_waters = _get_shared(
+        _shared,
+        "reference_waters",
+        lambda: _generate_reference_waters(pose_stack, term),
+    )
+    derived = _get_shared(
+        _shared, "derived_atoms", lambda: derived_atom_indices(pose_stack)
+    )
     pbt = pose_stack.packed_block_types
     is_hydrogen = pbt.hbpbt_params.is_hydrogen.to(torch.bool)
 

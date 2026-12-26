@@ -295,3 +295,15 @@ class _SharedReceptorTerms:
     derived_atoms: torch.Tensor | None = None
     reference_waters: torch.Tensor | None = None
     moving: MovableAtoms | None = None
+
+
+def _get_shared(shared: _SharedReceptorTerms | None, attr: str, factory):
+    """Return ``shared.<attr>`` if cached, otherwise compute and store it."""
+    if shared is not None:
+        cached = getattr(shared, attr)
+        if cached is not None:
+            return cached
+    value = factory()
+    if shared is not None:
+        setattr(shared, attr, value)
+    return value

@@ -525,6 +525,39 @@ def _check_ro_aliases(mutated: list[torch.Tensor], readonly, inf_mode: bool) -> 
                 _raise_if_overlapping(w, ro, inf_mode)
 
 
+def _run_guarded_inplace(
+    operator, mutated, readonly, keyset_tensors, args, kwargs=None
+):
+    inf_mode = _is_inference_mode_enabled()
+    if mutated:
+        if not inf_mode:
+            grad_en = _is_grad_enabled()
+            for tensor in mutated:
+                if tensor.is_inference():
+                    raise RuntimeError(
+                        "Inplace update to inference tensor outside InferenceMode is not allowed."
+                    )
+                if grad_en and tensor.requires_grad:
+                    _raise_grad_inplace(tensor)
+        if readonly is not None:
+            _check_ro_aliases(mutated, readonly, inf_mode)
+
+    keyset = _redispatch_keyset(keyset_tensors)
+    out = (
+        operator.redispatch(keyset, *args, **kwargs)
+        if kwargs
+        else operator.redispatch(keyset, *args)
+    )
+    if mutated:
+        if inf_mode:
+            non_inf = [t for t in mutated if not t.is_inference()]
+            if non_inf:
+                _increment_version(non_inf)
+        else:
+            _increment_version(mutated)
+    return out
+
+
 def _guard_inplace_general(operator, write_args, list_write_spec, *args, **kwargs):
     mutated = []
     readonly = []
@@ -536,30 +569,14 @@ def _guard_inplace_general(operator, write_args, list_write_spec, *args, **kwarg
         else:
             readonly.append(t)
 
-    inf_mode = _is_inference_mode_enabled()
-    if not inf_mode:
-        grad_en = _is_grad_enabled()
-        for tensor in mutated:
-            if tensor.is_inference():
-                raise RuntimeError(
-                    "Inplace update to inference tensor outside InferenceMode is not allowed."
-                )
-            if grad_en and tensor.requires_grad:
-                _raise_grad_inplace(tensor)
-    if mutated and readonly:
-        _check_ro_aliases(mutated, readonly, inf_mode)
-
-    out = operator.redispatch(
-        _redispatch_keyset((*mutated, *readonly)), *args, **kwargs
+    return _run_guarded_inplace(
+        operator,
+        mutated,
+        readonly or None,
+        (*mutated, *readonly),
+        args,
+        kwargs,
     )
-    if mutated:
-        if inf_mode:
-            non_inf = [t for t in mutated if not t.is_inference()]
-            if non_inf:
-                _increment_version(non_inf)
-        else:
-            _increment_version(mutated)
-    return out
 
 
 def _guard_inplace_list(
@@ -583,32 +600,13 @@ def _guard_inplace_list(
         return operator.redispatch(_redispatch_keyset(tensors), *args)
     n = len(tensors)
     mutated = [tensors[j] for j in write_tuple if j < n]
-    inf_mode = _is_inference_mode_enabled()
-    if not inf_mode:
-        grad_en = _is_grad_enabled()
-        for tensor in mutated:
-            if tensor.is_inference():
-                raise RuntimeError(
-                    "Inplace update to inference tensor outside InferenceMode is not allowed."
-                )
-            if grad_en and tensor.requires_grad:
-                _raise_grad_inplace(tensor)
-    if mutated:
-        _check_ro_aliases(
-            mutated,
-            (ro for j, ro in enumerate(tensors) if j not in write_set),
-            inf_mode,
-        )
-
-    out = operator.redispatch(_redispatch_keyset(tensors), *args)
-    if mutated:
-        if inf_mode:
-            non_inf = [t for t in mutated if not t.is_inference()]
-            if non_inf:
-                _increment_version(non_inf)
-        else:
-            _increment_version(mutated)
-    return out
+    return _run_guarded_inplace(
+        operator,
+        mutated,
+        (ro for j, ro in enumerate(tensors) if j not in write_set),
+        tensors,
+        args,
+    )
 
 
 def _guard_inplace_pos(
@@ -617,32 +615,13 @@ def _guard_inplace_pos(
     if kwargs or len(args) < min_args:
         return _guard_inplace_general(operator, write_args, None, *args, **kwargs)
     mutated = [args[i] for i in write_pos]
-    inf_mode = _is_inference_mode_enabled()
-    if not inf_mode:
-        grad_en = _is_grad_enabled()
-        for tensor in mutated:
-            if tensor.is_inference():
-                raise RuntimeError(
-                    "Inplace update to inference tensor outside InferenceMode is not allowed."
-                )
-            if grad_en and tensor.requires_grad:
-                _raise_grad_inplace(tensor)
-    if ro_pos:
-        _check_ro_aliases(mutated, (args[i] for i in ro_pos), inf_mode)
-
-    out = operator.redispatch(
-        _redispatch_keyset((*mutated, *(args[i] for i in ro_pos))), *args
+    return _run_guarded_inplace(
+        operator,
+        mutated,
+        (args[i] for i in ro_pos) if ro_pos else None,
+        (*mutated, *(args[i] for i in ro_pos)),
+        args,
     )
-    if inf_mode:
-        non_inf = [t for t in mutated if not t.is_inference()]
-        if non_inf:
-            _increment_version(non_inf)
-    else:
-        _increment_version(mutated)
-    return out
-
-
-_guard_inplace = _guard_inplace_general
 
 
 def _replace_resolved(out, resolved_to_orig):

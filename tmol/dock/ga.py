@@ -36,6 +36,7 @@ from tmol.dock.ligand_dofs import (
     LigandDockingDOFs,
     _inverse_dofs,
     _local_torsion_atoms,
+    _scatter_kin_coords,
     _sidechain_coordinate_indices,
     _sidechain_coordinate_metadata,
     _sidechain_end_local_atoms,
@@ -123,62 +124,38 @@ class GASchedule:
     ramp: tuple[float, ...] = field(default=(0.1, 1.0), kw_only=True)
 
     def __post_init__(self) -> None:
-        if (
-            isinstance(self.generations, bool)
-            or not isinstance(self.generations, numbers.Integral)
-            or self.generations < 0
-        ):
-            raise ValueError(
-                f"generations must be a non-negative int, got {self.generations!r}"
+        def _check_int(name: str, value, *, positive: bool = False) -> None:
+            bad = (
+                isinstance(value, bool)
+                or not isinstance(value, numbers.Integral)
+                or (value <= 0 if positive else value < 0)
             )
-        if (
-            isinstance(self.npool, bool)
-            or not isinstance(self.npool, numbers.Integral)
-            or self.npool <= 0
-        ):
-            raise ValueError(f"npool must be a positive int, got {self.npool!r}")
-        if (
-            isinstance(self.rmsdthreshold, bool)
-            or not isinstance(self.rmsdthreshold, numbers.Real)
-            or not math.isfinite(self.rmsdthreshold)
-            or self.rmsdthreshold < 0.0
-        ):
-            raise ValueError(
-                f"rmsdthreshold must be finite and non-negative, got {self.rmsdthreshold!r}"
+            if bad:
+                kind = "positive" if positive else "non-negative"
+                raise ValueError(f"{name} must be a {kind} int, got {value!r}")
+
+        def _check_real(name: str, value, *, upper: float | None = None) -> None:
+            bad = (
+                isinstance(value, bool)
+                or not isinstance(value, numbers.Real)
+                or not math.isfinite(value)
+                or value < 0.0
+                or (upper is not None and value > upper)
             )
-        if (
-            isinstance(self.pmut, bool)
-            or not isinstance(self.pmut, numbers.Real)
-            or not math.isfinite(self.pmut)
-            or not (0.0 <= self.pmut <= 1.0)
-        ):
-            raise ValueError(f"pmut must be in [0, 1], got {self.pmut!r}")
-        if (
-            isinstance(self.maxiter, bool)
-            or not isinstance(self.maxiter, numbers.Integral)
-            or self.maxiter < 0
-        ):
-            raise ValueError(
-                f"maxiter must be a non-negative int, got {self.maxiter!r}"
-            )
-        if (
-            isinstance(self.pack_outer_scale, bool)
-            or not isinstance(self.pack_outer_scale, numbers.Real)
-            or not math.isfinite(self.pack_outer_scale)
-            or self.pack_outer_scale < 0.0
-        ):
-            raise ValueError(
-                f"pack_outer_scale must be finite and non-negative, got {self.pack_outer_scale!r}"
-            )
-        if (
-            isinstance(self.pack_inner_scale, bool)
-            or not isinstance(self.pack_inner_scale, numbers.Real)
-            or not math.isfinite(self.pack_inner_scale)
-            or self.pack_inner_scale < 0.0
-        ):
-            raise ValueError(
-                f"pack_inner_scale must be finite and non-negative, got {self.pack_inner_scale!r}"
-            )
+            if bad:
+                if upper is not None:
+                    raise ValueError(f"{name} must be in [0, {upper:g}], got {value!r}")
+                raise ValueError(
+                    f"{name} must be finite and non-negative, got {value!r}"
+                )
+
+        _check_int("generations", self.generations)
+        _check_int("npool", self.npool, positive=True)
+        _check_real("rmsdthreshold", self.rmsdthreshold)
+        _check_real("pmut", self.pmut, upper=1.0)
+        _check_int("maxiter", self.maxiter)
+        _check_real("pack_outer_scale", self.pack_outer_scale)
+        _check_real("pack_inner_scale", self.pack_inner_scale)
         if (
             not isinstance(self.ramp, (tuple, list))
             or not self.ramp
@@ -620,27 +597,19 @@ class LigandGeneLayout:
 
     def _pose_stack_from_raw_dofs(self, raw_dofs: torch.Tensor) -> PoseStack:
         kin_coords = self.kin_module(raw_dofs)
-        coords = self.template.coords.clone()
-        pose_indices = torch.arange(
-            self.template.n_poses,
-            dtype=torch.int64,
-            device=self.template.device,
-        )
         atom_indices = self.template.block_coord_offset64[
             :, self.docking_dofs.ligand_block, None
         ] + self.ligand_local_atoms.clamp(min=0)
-        ligand_xyz = kin_coords[self.ligand_nodes.clamp(min=0)].to(coords.dtype)
-        if self.all_ligand_atoms_present:
-            coords[pose_indices[:, None], atom_indices] = ligand_xyz
-        else:
-            present = self.ligand_local_atoms >= 0
-            rows = pose_indices[:, None].expand_as(atom_indices)
-            coords[rows[present], atom_indices[present]] = ligand_xyz[present]
-        if self.sidechain_nodes.shape[1]:
-            rebuilt_sidechains = kin_coords[self.sidechain_nodes].to(coords.dtype)
-            coords[pose_indices[:, None], self.sidechain_atom_indices] = (
-                rebuilt_sidechains
-            )
+        coords = _scatter_kin_coords(
+            self.template.coords,
+            kin_coords,
+            self.ligand_nodes,
+            atom_indices,
+            all_ligand_present=self.all_ligand_atoms_present,
+            present_mask=self.ligand_local_atoms >= 0,
+            sidechain_nodes=self.sidechain_nodes,
+            sidechain_atom_indices=self.sidechain_atom_indices,
+        )
         return attr.evolve(self.template, coords=coords)
 
     def ligand_heavy_coords(self, pose_stack: PoseStack) -> torch.Tensor:
@@ -648,13 +617,7 @@ class LigandGeneLayout:
 
         block = self.docking_dofs.ligand_block
         if self._same_template_block_types(pose_stack):
-            pose_indices = torch.arange(
-                pose_stack.n_poses, dtype=torch.int64, device=pose_stack.device
-            )
-            atom_indices = (
-                pose_stack.block_coord_offset64[:, block, None] + self.heavy_local_atoms
-            )
-            return pose_stack.coords[pose_indices[:, None], atom_indices]
+            return _gather_block_coords(pose_stack, block, self.heavy_local_atoms)
         indices = torch.stack(
             [
                 self.heavy_atoms_by_type[t]
@@ -662,6 +625,16 @@ class LigandGeneLayout:
             ]
         )
         return _block_heavy_coords(pose_stack, block, indices)
+
+
+def _gather_block_coords(
+    pose_stack: PoseStack, block: int, local_atoms: torch.Tensor
+) -> torch.Tensor:
+    pose_indices = torch.arange(
+        pose_stack.n_poses, dtype=torch.int64, device=pose_stack.device
+    )
+    atom_indices = pose_stack.block_coord_offset64[:, block, None] + local_atoms
+    return pose_stack.coords[pose_indices[:, None], atom_indices]
 
 
 def _block_heavy_coords(
@@ -692,11 +665,7 @@ def _block_heavy_coords(
         ).flatten()
     if heavy_local_atoms.dim() == 1:
         heavy_local_atoms = heavy_local_atoms.expand(pose_stack.n_poses, -1)
-    pose_indices = torch.arange(
-        pose_stack.n_poses, dtype=torch.int64, device=pose_stack.device
-    )
-    atom_indices = pose_stack.block_coord_offset64[:, block, None] + heavy_local_atoms
-    return pose_stack.coords[pose_indices[:, None], atom_indices]
+    return _gather_block_coords(pose_stack, block, heavy_local_atoms)
 
 
 def _has_ring_closed_chi(block_type) -> bool:
@@ -1168,6 +1137,27 @@ def _torsion_group_index(
     return groups.to(device=device, dtype=torch.int64), n_groups
 
 
+def _random_quaternions(
+    n: int,
+    *,
+    dtype: torch.dtype,
+    device: torch.device,
+    generator: torch.Generator,
+    w_first: bool = True,
+) -> torch.Tensor:
+    """Shoemake uniform random unit quaternions on SO(3)."""
+    u1, u2, u3 = torch.rand(
+        (n, 3), dtype=dtype, device=device, generator=generator
+    ).unbind(dim=1)
+    u2 = 2 * math.pi * u2
+    u3 = 2 * math.pi * u3
+    a = torch.sqrt(1 - u1) * torch.sin(u2)
+    b = torch.sqrt(1 - u1) * torch.cos(u2)
+    c = torch.sqrt(u1) * torch.sin(u3)
+    d = torch.sqrt(u1) * torch.cos(u3)
+    return torch.stack((d, a, b, c) if w_first else (a, b, c, d), dim=1)
+
+
 def mutate(
     genes: torch.Tensor,
     *,
@@ -1216,20 +1206,8 @@ def mutate(
     result[:, :3] += randomize_rt[:, None] * translation_axis * translation_length
 
     if rotation_width > math.pi:
-        random_values = torch.rand(
-            (n_genes, 3), dtype=dtype, device=device, generator=generator
-        )
-        u1 = random_values[:, 0]
-        u2 = 2 * math.pi * random_values[:, 1]
-        u3 = 2 * math.pi * random_values[:, 2]
-        random_quaternion = torch.stack(
-            (
-                torch.sqrt(1 - u1) * torch.sin(u2),
-                torch.sqrt(1 - u1) * torch.cos(u2),
-                torch.sqrt(u1) * torch.sin(u3),
-                torch.sqrt(u1) * torch.cos(u3),
-            ),
-            dim=1,
+        random_quaternion = _random_quaternions(
+            n_genes, dtype=dtype, device=device, generator=generator, w_first=False
         )
         random_rotation = _quaternion_rotation_matrix(random_quaternion)
         mutated_rotation = _rotation_matrix_to_zyx(random_rotation.transpose(-1, -2))
@@ -1908,20 +1886,8 @@ def _random_initial_genes(
     target_centroid = bounds[0] + unit_position * (bounds[1] - bounds[0])
     result = genes.clone()
 
-    random_values = torch.rand(
-        (npool, 3), dtype=dtype, device=device, generator=generator
-    )
-    u1, u2, u3 = torch.unbind(random_values, dim=1)
-    u2 = 2 * math.pi * u2
-    u3 = 2 * math.pi * u3
-    quaternion = torch.stack(
-        (
-            torch.sqrt(u1) * torch.cos(u3),
-            torch.sqrt(1 - u1) * torch.sin(u2),
-            torch.sqrt(1 - u1) * torch.cos(u2),
-            torch.sqrt(u1) * torch.sin(u3),
-        ),
-        dim=1,
+    quaternion = _random_quaternions(
+        npool, dtype=dtype, device=device, generator=generator
     )
     result[:, 3:6] = _rotation_matrix_to_zyx(
         _quaternion_rotation_matrix(quaternion).transpose(-1, -2)
