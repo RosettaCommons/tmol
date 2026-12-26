@@ -61,12 +61,12 @@ bool launch_partitioned_block_neighbors(
   PartitionedNeighborEvaluator<Int, D, Eval> work{
       neighbors, evaluate, tasks, groups, partitions, implicit};
 #ifdef __NVCC__
-  if constexpr (Launch::sm_ptx::nt > 32) {
-    Ops<D>::template foreach_warp_workgroup<Launch>(mgr, groups, work);
-    return true;
-  }
-#endif
+  // The warp launcher also handles a one-warp CTA. A separate fallback
+  // after a compile-time return still instantiates an unused CUDA kernel.
+  Ops<D>::template foreach_warp_workgroup<Launch>(mgr, groups, work);
+#else
   Ops<D>::template foreach_workgroup<Launch>(mgr, groups, work);
+#endif
   return true;
 }
 
@@ -210,13 +210,11 @@ void launch_pose_pairs(
   auto dispatch_pose = [&](auto tag) {
     using L = decltype(tag);
 #ifdef __NVCC__
-    if constexpr (L::sm_ptx::nt > 32) {
-      Ops<D>::template foreach_pose_warp_workgroup<L>(
-          mgr, n_poses, pairs, evaluate);
-      return;
-    }
-#endif
+    Ops<D>::template foreach_pose_warp_workgroup<L>(
+        mgr, n_poses, pairs, evaluate);
+#else
     Ops<D>::template foreach_pose_workgroup<L>(mgr, n_poses, pairs, evaluate);
+#endif
   };
   if (!ctx.output_block_pair_energies && candidates >= (1 << 14))
     dispatch_pose(HighOccupancy{});
