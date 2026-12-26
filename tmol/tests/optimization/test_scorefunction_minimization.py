@@ -378,3 +378,78 @@ def test_minimizer(ubq_pdb, torch_device):
     optimizer.step(closure)
     Estop = network().sum()
     assert Estop < Estart
+
+
+def test_extra_term_minimization_cuda_graph_matches_eager(disulfide_pdb, torch_device):
+    if torch_device.type != "cuda":
+        pytest.skip("CUDA graph test")
+
+    from tmol.optimization._minimizers import (
+        CartesianMinimizer,
+        KinematicMinimizer,
+        run_cart_min,
+        run_kin_min,
+    )
+
+    pose_stack = pose_stack_from_file(
+        disulfide_pdb,
+        device=torch_device,
+        optimize_hydrogens=False,
+        missing_density_distance_threshold=0.0,
+    )
+    sfxn = beta2016_score_function(device=torch_device)
+    ff = FoldForest.reasonable_fold_forest(pose_stack)
+    mm = MoveMap.from_pose_stack(pose_stack)
+    mm.move_all_named_torsions = True
+    mm.move_all_jumps = True
+
+    cart_net = CartesianSfxnNetwork(sfxn, pose_stack, cuda_graph=True)
+    kin_net = _build_kinforest_network(pose_stack, sfxn, ff, mm, cuda_graph=True)
+    assert cart_net._use_outer_graph
+    assert kin_net._use_direct_plan_cuda_graph
+    assert cart_net._graph_scoring is not None
+    assert kin_net._graph_scoring is not None
+    assert len(list(cart_net.parameters())) == 1
+    assert len(list(kin_net.parameters())) == 1
+
+    out_cart_cg = run_cart_min(
+        pose_stack, sfxn, optimizer_kwargs={"max_iter": 25}, cuda_graph=True
+    )
+    out_cart_eg = run_cart_min(
+        pose_stack, sfxn, optimizer_kwargs={"max_iter": 25}, cuda_graph=False
+    )
+    torch.testing.assert_close(out_cart_cg.coords, out_cart_eg.coords, atol=0, rtol=0)
+
+    out_kin_cg = run_kin_min(
+        pose_stack, sfxn, ff, mm, optimizer_kwargs={"max_iter": 25}, cuda_graph=True
+    )
+    out_kin_eg = run_kin_min(
+        pose_stack, sfxn, ff, mm, optimizer_kwargs={"max_iter": 25}, cuda_graph=False
+    )
+    torch.testing.assert_close(out_kin_cg.coords, out_kin_eg.coords, atol=0, rtol=0)
+
+    cmin = CartesianMinimizer(cuda_graph=True)
+    kmin = KinematicMinimizer(cuda_graph=True)
+    for rep_w in (0.2, 0.8):
+        sfxn.set_weight(ScoreType.fa_ljrep, rep_w)
+        torch.testing.assert_close(
+            cmin(pose_stack, sfxn, optimizer_kwargs={"max_iter": 20}).coords,
+            run_cart_min(
+                pose_stack, sfxn, optimizer_kwargs={"max_iter": 20}, cuda_graph=False
+            ).coords,
+            atol=0,
+            rtol=0,
+        )
+        torch.testing.assert_close(
+            kmin(pose_stack, sfxn, ff, mm, optimizer_kwargs={"max_iter": 20}).coords,
+            run_kin_min(
+                pose_stack,
+                sfxn,
+                ff,
+                mm,
+                optimizer_kwargs={"max_iter": 20},
+                cuda_graph=False,
+            ).coords,
+            atol=0,
+            rtol=0,
+        )
