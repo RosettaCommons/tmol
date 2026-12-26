@@ -22,9 +22,9 @@ def cell_grid(
             torch.zeros(3, dtype=torch.float64, device=points.device),
             torch.ones(3, dtype=torch.int64, device=points.device),
         )
-    origin = torch.floor(points.min(dim=0).values / cell_width) * cell_width
-    cells = torch.floor((points - origin) / cell_width).to(torch.int64)
-    return origin, cells.max(dim=0).values + 1
+    origin = torch.floor(points.amin(dim=0) / cell_width) * cell_width
+    extent = (points.amax(dim=0) - origin) / cell_width
+    return origin, extent.floor().long() + 1
 
 
 def build_cell_list(
@@ -51,11 +51,9 @@ def build_cell_list(
     if bool(((cells < 0) | (cells >= dims)).any()):
         raise RuntimeError(f"{label} fell outside its cell structure")
     linear = (cells[:, 0] * dims[1] + cells[:, 1]) * dims[2] + cells[:, 2]
-    order = torch.argsort(linear, stable=True)
-    counts = torch.bincount(linear, minlength=n_cells)
-    offsets = torch.cat(
-        (torch.zeros(1, dtype=torch.int64, device=counts.device), counts.cumsum(0))
-    )
+    sorted_cells, order = linear.sort(stable=True)
+    boundaries = torch.arange(n_cells + 1, device=anchors.device)
+    offsets = torch.searchsorted(sorted_cells, boundaries)
     if source_indices is not None:
         order = source_indices[order]
     return offsets.contiguous(), order.to(torch.int64).contiguous()
@@ -113,15 +111,12 @@ class LiveData:
         for field in fields(self):
             value = getattr(self, field.name)
             if isinstance(value, torch.Tensor):
-                if value.dtype.is_floating_point:
-                    value = value.to(
-                        dtype=(
-                            torch.float64
-                            if field.name in self._float64_fields
-                            else dtype
-                        )
-                    )
-                value = value.to(device=device).contiguous()
+                target_dtype = (
+                    (torch.float64 if field.name in self._float64_fields else dtype)
+                    if value.is_floating_point()
+                    else value.dtype
+                )
+                value = value.to(device=device, dtype=target_dtype).contiguous()
             values[field.name] = value
         return type(self)(**values)
 
@@ -303,13 +298,19 @@ class _SharedReceptorTerms:
     moving: MovableAtoms | None = None
 
 
-def _get_shared(shared: _SharedReceptorTerms | None, attr: str, factory):
+def _get_shared(shared: _SharedReceptorTerms | None, attr: str, factory, *args):
     """Return ``shared.<attr>`` if cached, otherwise compute and store it."""
     if shared is not None:
         cached = getattr(shared, attr)
         if cached is not None:
             return cached
-    value = factory()
+    value = factory(*args)
     if shared is not None:
         setattr(shared, attr, value)
     return value
+
+
+def _prepared_term(term_type, pose_stack, param_db):
+    term = term_type(param_db, device=pose_stack.device)
+    term.setup_packed_block_types(pose_stack.packed_block_types)
+    return term

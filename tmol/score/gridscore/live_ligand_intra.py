@@ -14,7 +14,7 @@ from tmol.score import ScoreFunction, beta2016_score_function
 from tmol.score._score_types import ScoreType
 
 from ._common import validate_ligand_coords
-from ._movable import movable_block_mapping, movable_pose_stack
+from ._movable import _compact_pose, movable_block_mapping
 
 _LJLK_ELEC_SCORE_TYPES = (
     ScoreType.fa_ljatr,
@@ -237,19 +237,10 @@ def build_live_ligand_intra_data(
     if reference_pose_stack.n_poses != 1:
         raise ValueError("live ligand-intra construction requires one reference pose")
 
-    ligand_pose_stack = movable_pose_stack(
+    blocks, _, context_block_indices = movable_block_mapping(
         reference_pose_stack, ligand_block, sidechain_blocks, extra_blocks
     )
-    context_block_indices: tuple[int, ...] = ()
-    if sidechain_blocks or extra_blocks:
-        _, _, context_block_indices = movable_block_mapping(
-            reference_pose_stack, ligand_block, sidechain_blocks, extra_blocks
-        )
-    ligand_pose_stack = _ligand_pose_to(
-        ligand_pose_stack,
-        reference_pose_stack.device,
-        reference_pose_stack.coords.dtype,
-    )
+    ligand_pose_stack = _compact_pose(reference_pose_stack, blocks)
     include_cart_bonded = any(
         any(ligand_pose_stack.block_type(0, block).bond_to_ringness.values())
         for block in range(ligand_pose_stack.max_n_blocks)

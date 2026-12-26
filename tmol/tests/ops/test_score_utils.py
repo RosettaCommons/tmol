@@ -395,3 +395,37 @@ def test_select_from_pose_stack_matches_res_mask_to_coord_mask(torch_device):
     expected = score_utils.res_mask_to_coord_mask(pose_stack, block_mask)
     actual = select_from_pose_stack(pose_stack, selection)
     torch.testing.assert_close(actual, expected)
+
+
+@pytest.mark.parametrize("dtype", [torch.float64, torch.float32])
+def test_single_pose_ddg_projects_dense_pairs_in_order(torch_device, ubq_pdb, dtype):
+    pose = pose_stack_from_file(
+        ubq_pdb, device=torch_device, residue_end=8, optimize_hydrogens=False
+    )
+    pose.coords = pose.coords.to(dtype)
+    score = beta2016_score_function(device=torch_device)
+    blocks = torch.arange(2 * pose.max_n_blocks, device=torch_device)[None]
+    mask = (blocks % 3 == 0)[:, ::2]
+    scorer = score.render_block_pair_scoring_module(pose, interaction_only=True)
+    dense = scorer(pose.coords, sum_terms=False)
+    for selected in (mask, torch.zeros_like(mask)):
+        cross = (selected.T & ~selected) | (~selected.T & selected)
+        expected = dense[..., cross].sum(-1)
+        actual = score_utils.calculate_block_pair_ddg(
+            pose, selected, sfxn=score, minimize=False, sum_terms=False
+        )
+        torch.testing.assert_close(actual, expected, atol=0, rtol=0)
+    with pytest.raises(ValueError, match="mask is on device"):
+        score_utils.calculate_block_pair_ddg(pose, mask.to("meta"), minimize=False)
+
+
+def test_per_residue_energy_and_gradient_for_strided_scores(torch_device):
+    scores = torch.arange(18, dtype=torch.float64, device=torch_device).view(2, 3, 3)
+    scores = scores.transpose(-1, -2).requires_grad_()
+    residue_weights = scores.new_tensor([0.5, 2, 4])
+    energy = score_utils.per_residue_block_pair_energies(scores)
+    expected = (scores.sum(-2) + scores.sum(-1)) * 0.5
+    torch.testing.assert_close(energy, expected, rtol=0, atol=0)
+    gradient = torch.autograd.grad((energy * residue_weights).sum(), scores)[0]
+    pair_weights = (residue_weights[:, None] + residue_weights) * 0.5
+    torch.testing.assert_close(gradient, pair_weights.expand_as(scores), rtol=0, atol=0)

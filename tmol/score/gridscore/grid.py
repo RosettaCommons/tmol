@@ -31,7 +31,13 @@ from tmol.score._standard_terms import ElecEnergyTerm, LJLKEnergyTerm, LKBallEne
 from tmol.score import ScoreFunction, beta2016_score_function
 from tmol.score._score_types import ScoreType
 
-from ._common import _SharedReceptorTerms, _get_shared, build_cell_list, cell_grid
+from ._common import (
+    _SharedReceptorTerms,
+    _get_shared,
+    _prepared_term,
+    build_cell_list,
+    cell_grid,
+)
 from .live_lk_ball import _generate_reference_waters, _rescale_reference_waters
 
 DEFAULT_VOXEL_SPACING = 0.25
@@ -702,13 +708,10 @@ def probe_atom_types_from_name3(
 def _setup_scoring_parameters(
     pose_stack: PoseStack, param_db: ParameterDatabase
 ) -> tuple[LJLKEnergyTerm, ElecEnergyTerm]:
-    # The terms annotate the pose's PackedBlockTypes, so they share its device.
-    device = pose_stack.device
-    ljlk_term = LJLKEnergyTerm(param_db, device=device)
-    elec_term = ElecEnergyTerm(param_db, device=device)
-    ljlk_term.setup_packed_block_types(pose_stack.packed_block_types)
-    elec_term.setup_packed_block_types(pose_stack.packed_block_types)
-    return ljlk_term, elec_term
+    return (
+        _prepared_term(LJLKEnergyTerm, pose_stack, param_db),
+        _prepared_term(ElecEnergyTerm, pose_stack, param_db),
+    )
 
 
 def _pack_parameter_tensors(
@@ -833,7 +836,8 @@ def compute_receptor_grids(
             dtype=np.float32 if receptor_coords.dtype == torch.float32 else np.float64,
         )
     )
-    max_dis = float(max(ljlk_global_params[0, 0], elec_global_params[0, 4]))
+    ljlk_global_params = ljlk_global_params.cpu().contiguous()
+    max_dis = max(float(ljlk_global_params[0, 0]), float(elec_global_params[0, 4]))
     cell_origin, cell_dims = cell_grid(receptor_coords, max_dis)
     cell_offsets, cell_indices = build_cell_list(
         receptor_coords, cell_origin, cell_dims, max_dis
@@ -846,7 +850,6 @@ def compute_receptor_grids(
     on = partial(_contiguous_on, device)
     # The op dereferences these on the host to fill by-value parameter structs,
     # so they must stay on the CPU whatever device the grids are built on.
-    host = lambda t: t.cpu().contiguous()  # noqa: E731
     grids = build_grid_op(
         on(receptor_coords),
         on(receptor_types),
@@ -854,9 +857,9 @@ def compute_receptor_grids(
         on(receptor_waters),
         on(probe_types),
         on(ljlk_type_params),
-        host(ljlk_global_params),
+        ljlk_global_params,
         elec_global_params,
-        host(lk_ball_weights),
+        lk_ball_weights.cpu().contiguous(),
         on(cell_offsets),
         on(cell_indices),
         on(cell_origin),
@@ -930,17 +933,21 @@ def build_grid(
     reference_waters = lk_ball_weights = None
     if build_lk_ball:
 
-        def _make_lk_ball_term():
-            term = LKBallEnergyTerm(param_db, device=pose_stack.device)
-            term.setup_packed_block_types(pose_stack.packed_block_types)
-            return term
-
-        lk_ball_term = _get_shared(_shared, "lk_ball_term", _make_lk_ball_term)
+        lk_ball_term = _get_shared(
+            _shared,
+            "lk_ball_term",
+            _prepared_term,
+            LKBallEnergyTerm,
+            pose_stack,
+            param_db,
+        )
         if _shared is not None:
             base_waters = _get_shared(
                 _shared,
                 "reference_waters",
-                lambda: _generate_reference_waters(pose_stack, lk_ball_term),
+                _generate_reference_waters,
+                pose_stack,
+                lk_ball_term,
             )
             reference_waters = _rescale_reference_waters(
                 pose_stack,
