@@ -5,12 +5,16 @@ executors. Chronological/circular history ordering and the inverse-Hessian
 formula live here once. Flags select the mature reduction layout explicitly.
 """
 
+import sys
+
 
 def _empty_direction(grad, Y, S, out_dtype, unbatched, execution):
     result = -grad
     if getattr(Y, "requires_grad", False) or getattr(S, "requires_grad", False):
-        # Preserve autograd connectivity to empty/zero-width histories.
-        result = result + execution.cast(Y.sum() * 0 + S.sum() * 0, out_dtype)
+        torch_mod = sys.modules.get("torch")
+        if torch_mod is None or torch_mod.is_grad_enabled():
+            # Preserve autograd connectivity to empty/zero-width histories.
+            result = result + execution.cast(Y.sum() * 0 + S.sum() * 0, out_dtype)
     return result.squeeze(0) if unbatched else result
 
 

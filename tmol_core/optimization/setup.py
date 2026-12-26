@@ -62,6 +62,8 @@ def prepare_segments_host(ids, n_segments=None, *, dtype=np.int32):
         raise OverflowError("padded segment layout exceeds index capacity")
 
     flat = flat.astype(dtype, copy=False)
+    if not is_int:
+        sorted_flat = size <= 1 or not np.any(flat[1:] < flat[:-1])
     if n_segments == 1 and size:
         return flat, 1, size, None
     seg_range = np.arange(n_segments, dtype=dtype)
