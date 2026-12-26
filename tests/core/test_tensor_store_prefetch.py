@@ -151,6 +151,20 @@ def test_sqlite_row_count_and_iteration(tmp_path):
         assert dict(index) == rows
 
 
+def test_sqlite_close_during_read(tmp_path):
+    class RowMap(ts.SqliteRowMap):
+        def _query_row(self, key):
+            row = super()._query_row(key)
+            self.close()  # After releasing the query lock, before LRU insertion.
+            return row
+
+    spec = ts.write_sqlite_index(tmp_path, [("a", {"id": "a"})])
+    with closing(RowMap(tmp_path / spec["file"], expected_count=1)) as rows:
+        assert rows["a"] == {"id": "a"}
+        with pytest.raises(RuntimeError, match="closed"):
+            _ = rows["a"]
+
+
 def test_ragged_layout_cache_does_not_pin_plans():
     class Plan:
         def __init__(self, *counts):
