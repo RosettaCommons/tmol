@@ -2012,24 +2012,21 @@ def run_docking(
         else None
     )
     groups = layout.torsion_groups if compact_sidechains else None
-    table_layout = (
-        _table_layout(
+    if rotamers:
+        n_rot = [int(v) for v in rotamers.n_rotamers.tolist()]
+        table_layout = _table_layout(
             search_pose,
             ligand_block,
             compact_sidechains,
             schedule.npool,
             single_dofs=single_dofs,
             max_configs=max(
-                1 + int(rotamers.n_rotamers.sum()),
-                math.ceil(
-                    _schedule_pair_rows(rotamers.n_rotamers.tolist())[0]
-                    / max(schedule.npool, 1)
-                ),
+                1 + sum(n_rot),
+                math.ceil(_schedule_pair_rows(n_rot)[0] / max(schedule.npool, 1)),
             ),
         )
-        if rotamers
-        else None
-    )
+    else:
+        table_layout = None
     generation_kwargs = dict(
         maxiter=schedule.maxiter,
         rotamers=rotamers,

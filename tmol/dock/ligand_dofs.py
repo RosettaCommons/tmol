@@ -279,6 +279,10 @@ def select_docking_dofs(
     idx_by_device: dict[torch.device, torch.Tensor] = {}
 
     def _gather(value: torch.Tensor) -> torch.Tensor:
+        if value.ndim == 0:
+            return value
+        if value.shape[0] == 1:
+            return value.expand((len(idx_np),) + value.shape[1:]).clone()
         idx = idx_by_device.get(value.device)
         if idx is None:
             idx = torch.tensor(idx_np, dtype=torch.int64, device=value.device)
@@ -525,7 +529,9 @@ class GeneIndex:
                 signs[rows, column] = mapping.sign
                 offset = mapping.offset.to(device=device, dtype=dtype)
                 offsets[rows, column] = (
-                    offset if single_variant or offset.ndim == 0 else offset[rows]
+                    offset
+                    if single_variant or offset.ndim == 0 or offset.shape[0] == 1
+                    else offset[rows]
                 )
                 valid[rows, column] = True
             all_variants_have_column &= variant_has_column
@@ -1107,20 +1113,23 @@ def _empirical_torsion_signs(
 
     # Measure in float64 regardless of pose dtype; fp32 forward kinematics near
     # the root jump introduces spurious non-unit slopes at delta=1e-3.
-    measure_dofs = raw_dofs.double()
+    measure_dofs = raw_dofs.double().contiguous()
     delta = 1.0e-3
     base_coords = kin_module(measure_dofs)
     atom_nodes = ligand_nodes[:, torsion_atoms]
     base = _batched_coord_dihedrals(base_coords, atom_nodes)
 
     perturbed_dofs = measure_dofs.clone()
+    flat_measure = measure_dofs.view(-1)
+    flat_perturbed = perturbed_dofs.view(-1)
+    flat_indices = raw_nodes * measure_dofs.shape[1] + dof_types[None, :]
     response_rows = []
     for torsion_index in range(torsion_atoms.shape[0]):
-        col_nodes = raw_nodes[:, torsion_index]
-        col_type = dof_types[torsion_index]
-        perturbed_dofs[col_nodes, col_type] = measure_dofs[col_nodes, col_type] + delta
+        col_flat = flat_indices[:, torsion_index]
+        orig = flat_measure.index_select(0, col_flat)
+        flat_perturbed.index_copy_(0, col_flat, orig + delta)
         perturbed_coords = kin_module(perturbed_dofs)
-        perturbed_dofs[col_nodes, col_type] = measure_dofs[col_nodes, col_type]
+        flat_perturbed.index_copy_(0, col_flat, orig)
         changed = _batched_coord_dihedrals(perturbed_coords, atom_nodes)
         response_rows.append(_wrap_angle(changed - base) / delta)
     responses = torch.stack(response_rows, dim=1)

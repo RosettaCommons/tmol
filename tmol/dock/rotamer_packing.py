@@ -134,19 +134,18 @@ def _score_configs(layout, table_layout, backend, library, flex, genes, configs)
     n_sc = library.n_sidechain_columns
     sc_offset = genes.shape[1] - n_sc
     col_genes = library.column_genes.to(genes.dtype)
-    group_cols = [
-        torch.nonzero(library.column_group == g, as_tuple=False).flatten()
-        for g in range(library.n_groups)
-    ]
     for start in range(0, len(configs), per_batch):
         batch = configs[start : start + per_batch]
         batch_genes = genes.unsqueeze(0).expand(len(batch), n_cand, -1).clone()
-        for idx, config in enumerate(batch):
-            if config is not None and n_sc:
-                group, rotamer = config
-                cols = group_cols[group]
-                if cols.numel():
-                    batch_genes[idx, :, sc_offset + cols] = col_genes[cols, rotamer]
+        if n_sc and col_genes.shape[1]:
+            sc = batch_genes[:, :, sc_offset:]
+            for idx, config in enumerate(batch):
+                if config is not None:
+                    group, rotamer = config
+                    moved = library.column_group == group
+                    sc[idx] = torch.where(
+                        moved[None, :], col_genes[:, rotamer][None, :], sc[idx]
+                    )
         receptor, pairs, own = _score_batch(
             wide, backend, flex, batch_genes.reshape(len(batch) * n_cand, -1)
         )

@@ -217,6 +217,18 @@ def _on_complete_block_types(backend, pose_stack: PoseStack) -> PoseStack:
     return attrs.evolve(pose_stack, packed_block_types=complete)
 
 
+@contextmanager
+def _scoped_rep_scale(backend, scale: float) -> Iterator[None]:
+    previous = backend._rep_scale
+    backend._rep_scale = float(scale)
+    backend._apply_rep_scale()
+    try:
+        yield
+    finally:
+        backend._rep_scale = previous
+        backend._apply_rep_scale()
+
+
 class ScoringBackend(ABC):
     """Scoring and local-minimization contract used by the docking loop."""
 
@@ -224,7 +236,6 @@ class ScoringBackend(ABC):
     sidechain_blocks: tuple[int, ...] = ()
     metal_blocks: tuple[int, ...] = ()
     param_db: Optional[ParameterDatabase] = None
-    _rep_scale: float = 1.0
 
     def search_view(
         self, pose_stack: PoseStack
@@ -232,20 +243,10 @@ class ScoringBackend(ABC):
         """Return ``(search_pose, search_backend, sidechain_blocks)`` for the GA."""
         return pose_stack, self, tuple(self.sidechain_blocks)
 
-    def _apply_rep_scale(self) -> None:
-        pass
-
     @contextmanager
     def rep_scale(self, scale: float) -> Iterator[None]:
         """Scale ``fa_rep`` for the duration of the block (the GA packing ramp)."""
-        previous = self._rep_scale
-        self._rep_scale = float(scale)
-        self._apply_rep_scale()
-        try:
-            yield
-        finally:
-            self._rep_scale = previous
-            self._apply_rep_scale()
+        yield
 
     def set_ligand_variants(
         self, variants: "LigandVariantDOFs", pose_stack: PoseStack
@@ -379,6 +380,12 @@ class ExactBackend(ScoringBackend):
     def _apply_rep_scale(self) -> None:
         for sfxn in self._score_functions.values():
             self._apply_weights(sfxn)
+
+    @contextmanager
+    def rep_scale(self, scale: float) -> Iterator[None]:
+        """Scale ``fa_rep`` for the duration of the block."""
+        with _scoped_rep_scale(self, scale):
+            yield
 
     def set_metal_term(self, pose_stack: PoseStack, weight: float) -> None:
         """Score the ligand's metal bonds at ``weight``."""
@@ -1637,6 +1644,12 @@ class GridBackend(ScoringBackend):
     def _apply_rep_scale(self) -> None:
         for scorer in self._scorers.values():
             scorer.set_rep_scale(self._rep_scale)
+
+    @contextmanager
+    def rep_scale(self, scale: float) -> Iterator[None]:
+        """Scale ``fa_rep`` for the duration of the block."""
+        with _scoped_rep_scale(self, scale):
+            yield
 
     def ligand_local_atom_map(self, pose_stack: PoseStack) -> Optional[torch.Tensor]:
         """Per-pose ``[pose, slot]`` ligand-block-local atom index (-1 absent), or ``None``."""

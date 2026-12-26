@@ -59,9 +59,9 @@ def _bridging_metal_pairs(pose_stack: PoseStack, metal_blocks) -> bool:
     )
     if centers.shape[0] < 2:
         return False
-    dists = torch.cdist(centers.double(), centers.double())
+    dists = (centers[:, None] - centers[None, :]).norm(dim=-1)
     upper = torch.triu(torch.ones_like(dists, dtype=torch.bool), diagonal=1)
-    return bool((upper & (dists <= reach)).any())
+    return bool((upper & (dists.double() <= reach)).any())
 
 
 def released_ligand(pose_stack: PoseStack, ligand_block: int) -> PoseStack:
