@@ -20,6 +20,7 @@ import math
 import re
 from functools import partial
 from importlib.metadata import PackageNotFoundError, version
+from itertools import chain
 from threading import RLock
 
 import torch
@@ -105,108 +106,48 @@ def _extension_load_error_details(exc: OSError) -> str:
     )
 
 
-_AFTER_BACKEND_SELECT_RAW = torch._C._dispatch_keyset_full_after(
+_AFTER_BACKEND_SELECT = torch._C._dispatch_keyset_full_after(
     torch._C.DispatchKey.BackendSelect
-).raw_repr()
-_dispatch_keys = torch._C._dispatch_keys
-_dispatch_keyset_from_raw = torch._C.DispatchKeySet.from_raw_repr
-_tls_include_set = torch._C._dispatch_tls_local_include_set
-_tls_exclude_set = torch._C._dispatch_tls_local_exclude_set
-_is_inference_mode_enabled = torch.is_inference_mode_enabled
-_is_grad_enabled = torch.is_grad_enabled
-_increment_version = torch.autograd.graph.increment_version
-
-
-def _redispatch_keyset(tensors) -> torch._C.DispatchKeySet:
-    raw = _tls_include_set().raw_repr()
-    for t in tensors:
-        raw |= _dispatch_keys(t).raw_repr()
-    return _dispatch_keyset_from_raw(
-        raw & ~_tls_exclude_set().raw_repr() & _AFTER_BACKEND_SELECT_RAW
-    )
+)
 
 
 # Variadic list-dispatched bridge ops select writable slots by opcode:
-# (op_arg_idx, list_arg_idx, {opcode: (writable_tuple, writable_frozenset)}).
+# (list argument index, writable indices for each opcode). Both schemas name
+# the list "args" and take the integer opcode first.
 _LIST_WRITE_SLOTS = {
     ("tmol_bridge", "lbfgs_op"): (
-        0,
         1,
-        {
-            op: (slots, frozenset(slots))
-            for op, slots in {
-                0: (4, 5, 6),
-                1: (0, 1, 2, 3, 4, 5),
-                2: (0, 1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 17, 18, 19, 20),
-                3: (0, 3, 4, 6, 7, 8, 9, 10, 11, 12, 14, 15),
-                4: (0, 3, 5, 7, 8, 9, 10, 11, 12, 13, 15, 16),
-            }.items()
-        },
+        (
+            (4, 5, 6),
+            (0, 1, 2, 3, 4, 5),
+            (0, 1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 17, 18, 19, 20),
+            (0, 3, 4, 6, 7, 8, 9, 10, 11, 12, 14, 15),
+            (0, 3, 5, 7, 8, 9, 10, 11, 12, 13, 15, 16),
+        ),
     ),
-    ("tmol_bridge", "pack_stream_ig"): (
-        0,
-        2,
-        {
-            op: (slots, frozenset(slots))
-            for op, slots in {
-                0: (),
-                1: (2,),
-                2: (),
-                3: (7,),
-                4: (3,),
-                5: (12, 13, 14),
-            }.items()
-        },
-    ),
+    ("tmol_bridge", "pack_stream_ig"): (2, ((), (2,), (), (7,), (3,), (12, 13, 14))),
 }
 
 
-def _list_writable_indices(list_write_spec, args, kwargs):
-    if list_write_spec is None:
-        return None
-    op_idx, list_idx, op_map = list_write_spec
-    if op_idx < len(args):
-        op_val = args[op_idx]
-    else:
-        op_val = kwargs.get("op")
-    try:
-        op_int = op_val if type(op_val) is int else int(op_val)
-    except (TypeError, ValueError):
-        return (list_idx, frozenset())
-    entry = op_map.get(op_int)
-    return (list_idx, frozenset() if entry is None else entry[1])
+def _write_slots(spec, args, kwargs):
+    # Torch has already checked and unboxed the schema's int argument.
+    _, slots = spec
+    op = args[0] if args else kwargs["op"]
+    return slots[op] if 0 <= op < len(slots) else ()
 
 
 def _iter_tensor_operands(write_args, list_write_spec, args, kwargs):
-    list_spec = _list_writable_indices(list_write_spec, args, kwargs)
-    list_idx = None if list_spec is None else list_spec[0]
-    list_slots = None if list_spec is None else list_spec[1]
-    for i, value in enumerate(args):
+    for key, value in chain(enumerate(args), kwargs.items()):
+        writable = key in write_args
         if isinstance(value, torch.Tensor):
-            yield ((i, None), value, i in write_args)
+            yield (key, None), value, writable
         elif isinstance(value, (list, tuple)):
-            arg_writable = i in write_args
+            slots = None
+            if list_write_spec and key in (list_write_spec[0], "args"):
+                slots = _write_slots(list_write_spec, args, kwargs)
             for j, item in enumerate(value):
                 if isinstance(item, torch.Tensor):
-                    writable = (
-                        j in list_slots
-                        if list_idx is not None and i == list_idx
-                        else arg_writable
-                    )
-                    yield ((i, j), item, writable)
-    for name, value in kwargs.items():
-        if isinstance(value, torch.Tensor):
-            yield ((name, None), value, name in write_args)
-        elif isinstance(value, (list, tuple)):
-            arg_writable = name in write_args
-            for j, item in enumerate(value):
-                if isinstance(item, torch.Tensor):
-                    writable = (
-                        j in list_slots
-                        if list_idx is not None and name == "args"
-                        else arg_writable
-                    )
-                    yield ((name, j), item, writable)
+                    yield (key, j), item, writable if slots is None else j in slots
 
 
 def _can_peel_outer_residue(block: list[tuple[int, int, int]]) -> bool:
@@ -489,22 +430,6 @@ def _check_ro_aliases(mutated: list[torch.Tensor], readonly, inf_mode: bool) -> 
             w_spans.append((w, w_dev, w_key, lo, hi))
     if not w_spans:
         return
-    if len(w_spans) == 1:
-        w0, w_dev, w_key, w_lo, w_hi = w_spans[0]
-        for ro in readonly:
-            nb = ro.nbytes
-            if not nb or ro.device != w_dev:
-                continue
-            if w_key is not None and ro.untyped_storage()._cdata != w_key:
-                continue
-            if ro.is_contiguous():
-                ro_lo = _tensor_base_addr(ro)
-                ro_hi = ro_lo + nb
-            else:
-                ro_lo, ro_hi = _tensor_byte_span(ro)
-            if w_lo < ro_hi and ro_lo < w_hi:
-                _raise_if_overlapping(w0, ro, inf_mode)
-        return
     for ro in readonly:
         nb = ro.nbytes
         if not nb:
@@ -525,103 +450,42 @@ def _check_ro_aliases(mutated: list[torch.Tensor], readonly, inf_mode: bool) -> 
                 _raise_if_overlapping(w, ro, inf_mode)
 
 
-def _run_guarded_inplace(
-    operator, mutated, readonly, keyset_tensors, args, kwargs=None
-):
-    inf_mode = _is_inference_mode_enabled()
-    if mutated:
-        if not inf_mode:
-            grad_en = _is_grad_enabled()
-            for tensor in mutated:
-                if tensor.is_inference():
-                    raise RuntimeError(
-                        "Inplace update to inference tensor outside InferenceMode is not allowed."
-                    )
-                if grad_en and tensor.requires_grad:
-                    _raise_grad_inplace(tensor)
-        if readonly is not None:
-            _check_ro_aliases(mutated, readonly, inf_mode)
+def _check_mutable(tensor: torch.Tensor, inf_mode: bool, grad_enabled: bool) -> None:
+    if not inf_mode:
+        if tensor.is_inference():
+            raise RuntimeError(
+                "Inplace update to inference tensor outside InferenceMode is not allowed."
+            )
+        if grad_enabled and tensor.requires_grad:
+            _raise_grad_inplace(tensor)
 
-    keyset = _redispatch_keyset(keyset_tensors)
-    out = (
-        operator.redispatch(keyset, *args, **kwargs)
-        if kwargs
-        else operator.redispatch(keyset, *args)
-    )
-    if mutated:
-        if inf_mode:
-            non_inf = [t for t in mutated if not t.is_inference()]
-            if non_inf:
-                _increment_version(non_inf)
-        else:
-            _increment_version(mutated)
+
+def _guard_inplace(operator, write_args, list_spec, keyset, *args, **kwargs):
+    # BackendSelect already receives the dispatcher keyset for *all* operands,
+    # including Tensor[] elements, with the current thread's TLS applied.
+    keyset = keyset & _AFTER_BACKEND_SELECT
+    if list_spec and not kwargs:
+        tensors = args[list_spec[0]]
+        slots = _write_slots(list_spec, args, kwargs)
+        if not slots:
+            return operator.redispatch(keyset, *args)
+        mutated = [tensors[i] for i in slots if i < len(tensors)]
+        readonly = (t for i, t in enumerate(tensors) if i not in slots)
+    else:
+        mutated, readonly = [], []
+        for _, t, write in _iter_tensor_operands(write_args, list_spec, args, kwargs):
+            (mutated if write else readonly).append(t)
+
+    inf_mode = torch.is_inference_mode_enabled()
+    grad_enabled = torch.is_grad_enabled()
+    for t in mutated:
+        _check_mutable(t, inf_mode, grad_enabled)
+    _check_ro_aliases(mutated, readonly, inf_mode)
+    out = operator.redispatch(keyset, *args, **kwargs)
+    # PyTorch's increment_version skips inference tensors, including a mixed
+    # list of ordinary and inference-mode buffers.
+    torch.autograd.graph.increment_version(mutated)
     return out
-
-
-def _guard_inplace_general(operator, write_args, list_write_spec, *args, **kwargs):
-    mutated = []
-    readonly = []
-    for _, t, writable in _iter_tensor_operands(
-        write_args, list_write_spec, args, kwargs
-    ):
-        if writable:
-            mutated.append(t)
-        else:
-            readonly.append(t)
-
-    return _run_guarded_inplace(
-        operator,
-        mutated,
-        readonly or None,
-        (*mutated, *readonly),
-        args,
-        kwargs,
-    )
-
-
-def _guard_inplace_list(
-    operator, op_idx, list_idx, op_map, write_args, list_write_spec, *args, **kwargs
-):
-    if kwargs or list_idx >= len(args):
-        return _guard_inplace_general(
-            operator, write_args, list_write_spec, *args, **kwargs
-        )
-    tensors = args[list_idx]
-    op_val = args[op_idx]
-    try:
-        op_int = op_val if type(op_val) is int else int(op_val)
-    except (TypeError, ValueError):
-        return operator.redispatch(_redispatch_keyset(tensors), *args)
-    entry = op_map.get(op_int)
-    if entry is None:
-        return operator.redispatch(_redispatch_keyset(tensors), *args)
-    write_tuple, write_set = entry
-    if not write_tuple:
-        return operator.redispatch(_redispatch_keyset(tensors), *args)
-    n = len(tensors)
-    mutated = [tensors[j] for j in write_tuple if j < n]
-    return _run_guarded_inplace(
-        operator,
-        mutated,
-        (ro for j, ro in enumerate(tensors) if j not in write_set),
-        tensors,
-        args,
-    )
-
-
-def _guard_inplace_pos(
-    operator, write_pos, ro_pos, min_args, write_args, *args, **kwargs
-):
-    if kwargs or len(args) < min_args:
-        return _guard_inplace_general(operator, write_args, None, *args, **kwargs)
-    mutated = [args[i] for i in write_pos]
-    return _run_guarded_inplace(
-        operator,
-        mutated,
-        (args[i] for i in ro_pos) if ro_pos else None,
-        (*mutated, *(args[i] for i in ro_pos)),
-        args,
-    )
 
 
 def _replace_resolved(out, resolved_to_orig):
@@ -643,17 +507,11 @@ def _resolve_negative(operator, write_args, list_write_spec, *args, **kwargs):
 
     # Validate writable layouts and cross-operand aliasing BEFORE cloning or
     # mutating anything so errors cannot leave partial unversioned state.
-    inf_mode = _is_inference_mode_enabled()
-    grad_en = _is_grad_enabled()
+    inf_mode = torch.is_inference_mode_enabled()
+    grad_en = torch.is_grad_enabled()
     for slot, tensor, writable in neg_operands:
         if writable:
-            if not inf_mode:
-                if tensor.is_inference():
-                    raise RuntimeError(
-                        "Inplace update to inference tensor outside InferenceMode is not allowed."
-                    )
-                if grad_en and tensor.requires_grad:
-                    _raise_grad_inplace(tensor)
+            _check_mutable(tensor, inf_mode, grad_en)
             if _tensor_has_internal_overlap(tensor):
                 raise RuntimeError(
                     "more than one element of the written-to tensor refers to a single memory location"
@@ -694,47 +552,6 @@ def _resolve_negative(operator, write_args, list_write_spec, *args, **kwargs):
                 orig.copy_(resolved)
         out = _replace_resolved(out, resolved_to_orig)
     return out
-
-
-def _make_inplace_guard(operation, schema, write_args, list_write_spec):
-    overload = operation.default
-    if list_write_spec is not None:
-        op_idx, list_idx, op_map = list_write_spec
-        return partial(
-            _guard_inplace_list,
-            overload,
-            op_idx,
-            list_idx,
-            op_map,
-            write_args,
-            list_write_spec,
-        )
-    schema_args = schema.arguments
-    if all(
-        not ("Tensor" in str(arg.type) and str(arg.type) != "Tensor")
-        for arg in schema_args
-    ):
-        write_pos = tuple(
-            i
-            for i, arg in enumerate(schema_args)
-            if arg.is_write and str(arg.type) == "Tensor"
-        )
-        ro_pos = tuple(
-            i
-            for i, arg in enumerate(schema_args)
-            if not arg.is_write and str(arg.type) == "Tensor"
-        )
-        if write_pos:
-            min_args = max((*write_pos, *ro_pos)) + 1
-            return partial(
-                _guard_inplace_pos,
-                overload,
-                write_pos,
-                ro_pos,
-                min_args,
-                write_args,
-            )
-    return partial(_guard_inplace_general, overload, write_args, None)
 
 
 def _discover_namespace_operators(namespace: str) -> list[str]:
@@ -785,7 +602,10 @@ def _register_namespace_dispatch(
                     )
                 backend_select.impl(
                     operator,
-                    _make_inplace_guard(operation, schema, write_args, list_write_spec),
+                    partial(
+                        _guard_inplace, operation.default, write_args, list_write_spec
+                    ),
+                    with_keyset=True,
                 )
         _libraries.extend((library, negative))
         if backend_select is not None:

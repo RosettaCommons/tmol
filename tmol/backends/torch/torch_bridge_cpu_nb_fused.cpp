@@ -5,51 +5,20 @@
 
 namespace tmol::torch_bridge {
 
-template std::vector<Tensor> NonbondedDispatch<Device::CPU>::ljlk_elec_pose_fwd(
-    const Tensor&,
-    const std::vector<Tensor>&,
-    const Tensor&,
-    bool,
-    bool,
-    int64_t);
-template std::vector<Tensor>
-NonbondedDispatch<Device::CPU>::ljlk_elec_weighted_rot(
-    const Tensor&,
-    const std::vector<Tensor>&,
-    double,
-    const Tensor&,
-    const Tensor&,
-    const Tensor&);
-template std::vector<Tensor> NonbondedDispatch<Device::CPU>::lk_ball_pose_fwd(
-    WaterScore,
-    const Tensor&,
-    const Tensor&,
-    const std::vector<Tensor>&,
-    double,
-    bool);
-template std::vector<Tensor> NonbondedDispatch<Device::CPU>::lk_ball_pose_bwd(
-    WaterScore,
-    const Tensor&,
-    const Tensor&,
-    const std::vector<Tensor>&,
-    const Tensor&,
-    const Tensor&,
-    bool,
-    bool,
-    const std::vector<Tensor>&);
-template std::vector<Tensor> NonbondedDispatch<Device::CPU>::lk_ball_rot_fwd(
-    WaterScore,
-    const Tensor&,
-    const Tensor&,
-    const std::vector<Tensor>&,
-    double,
-    bool);
-template std::vector<Tensor> NonbondedDispatch<Device::CPU>::lk_ball_rot_bwd(
-    WaterScore,
-    const Tensor&,
-    const Tensor&,
-    const std::vector<Tensor>&,
-    const Tensor&,
-    const Tensor&);
+// Instantiate only the members defined in this translation unit.
+using NonbondedCpu = NonbondedDispatch<Device::CPU>;
+
+template decltype(NonbondedCpu::ljlk_elec_pose_fwd)
+    NonbondedDispatch<Device::CPU>::ljlk_elec_pose_fwd;
+template decltype(NonbondedCpu::ljlk_elec_weighted_rot)
+    NonbondedDispatch<Device::CPU>::ljlk_elec_weighted_rot;
+template decltype(NonbondedCpu::lk_ball_pose_fwd)
+    NonbondedDispatch<Device::CPU>::lk_ball_pose_fwd;
+template decltype(NonbondedCpu::lk_ball_pose_bwd)
+    NonbondedDispatch<Device::CPU>::lk_ball_pose_bwd;
+template decltype(NonbondedCpu::lk_ball_rot_fwd)
+    NonbondedDispatch<Device::CPU>::lk_ball_rot_fwd;
+template decltype(NonbondedCpu::lk_ball_rot_bwd)
+    NonbondedDispatch<Device::CPU>::lk_ball_rot_bwd;
 
 }  // namespace tmol::torch_bridge

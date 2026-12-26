@@ -5,68 +5,39 @@
 
 namespace tmol::torch_bridge {
 
-template std::vector<Tensor> ExactDispatch<Device::CPU>::armijo(
-    int64_t, const std::vector<Tensor>&, double, double);
-template void ExactDispatch<Device::CPU>::lbfgs_op(
-    int64_t, const std::vector<Tensor>&, int64_t, int64_t);
-template Tensor ExactDispatch<Device::CPU>::leaf_atoms(
-    bool, const std::vector<Tensor>&);
-template std::vector<Tensor> ExactDispatch<Device::CPU>::io_op(
-    int64_t, const std::vector<Tensor>&, double, int64_t);
-template void ExactDispatch<Device::CPU>::conformer_inplace(
-    int64_t, const Tensor&, const std::vector<Tensor>&, int64_t, int64_t);
-template std::vector<Tensor> ExactDispatch<Device::CPU>::conformer_op(
-    int64_t, const std::vector<Tensor>&, int64_t, int64_t, bool);
-template std::vector<Tensor> ExactDispatch<Device::CPU>::dun_sample_chi(
-    const std::vector<Tensor>&, int64_t);
-template std::vector<Tensor> ExactDispatch<Device::CPU>::kin_fwd(
-    const Tensor&, const Tensor&, const Tensor&, const Tensor&, const Tensor&);
-template std::vector<Tensor> ExactDispatch<Device::CPU>::kin_fwd_batched(
-    const Tensor&,
-    const Tensor&,
-    const Tensor&,
-    const Tensor&,
-    const Tensor&,
-    int64_t,
-    int64_t);
-template Tensor ExactDispatch<Device::CPU>::kin_deriv(
-    const Tensor&,
-    const Tensor&,
-    const Tensor&,
-    const Tensor&,
-    const Tensor&,
-    const Tensor&,
-    const Tensor&);
-template Tensor ExactDispatch<Device::CPU>::kin_deriv_batched(
-    const Tensor&,
-    const Tensor&,
-    const Tensor&,
-    const Tensor&,
-    const Tensor&,
-    const Tensor&,
-    const Tensor&,
-    int64_t,
-    int64_t);
-template Tensor ExactDispatch<Device::CPU>::kin_inv(
-    const Tensor&,
-    const Tensor&,
-    const Tensor&,
-    const Tensor&,
-    const Tensor&,
-    const Tensor&);
-template std::vector<Tensor> ExactDispatch<Device::CPU>::kin_stencil(
-    int64_t, const std::vector<Tensor>&, int64_t, int64_t);
-template Tensor ExactDispatch<Device::CPU>::hbond_base_indices(
-    int64_t, const std::vector<Tensor>&);
-template Tensor ExactDispatch<Device::CPU>::water_gen_fwd(
-    const Tensor&, const std::vector<Tensor>&);
-template Tensor ExactDispatch<Device::CPU>::water_gen_bwd(
-    const Tensor&, const Tensor&, const std::vector<Tensor>&);
-template std::vector<Tensor> ExactDispatch<Device::CPU>::pack_build_ig(
-    int64_t, int64_t, int64_t, const std::vector<Tensor>&);
-template std::vector<Tensor> ExactDispatch<Device::CPU>::pack_stream_ig(
-    int64_t, int64_t, const std::vector<Tensor>&);
-template std::vector<Tensor> ExactDispatch<Device::CPU>::pack_anneal(
-    int64_t, int64_t, int64_t, const std::vector<Tensor>&);
+// Instantiate only the members defined in this translation unit.
+using ExactCpu = ExactDispatch<Device::CPU>;
+
+template decltype(ExactCpu::armijo) ExactDispatch<Device::CPU>::armijo;
+template decltype(ExactCpu::lbfgs_op) ExactDispatch<Device::CPU>::lbfgs_op;
+template decltype(ExactCpu::leaf_atoms) ExactDispatch<Device::CPU>::leaf_atoms;
+template decltype(ExactCpu::io_op) ExactDispatch<Device::CPU>::io_op;
+template decltype(ExactCpu::conformer_inplace)
+    ExactDispatch<Device::CPU>::conformer_inplace;
+template decltype(ExactCpu::conformer_op)
+    ExactDispatch<Device::CPU>::conformer_op;
+template decltype(ExactCpu::dun_sample_chi)
+    ExactDispatch<Device::CPU>::dun_sample_chi;
+template decltype(ExactCpu::kin_fwd) ExactDispatch<Device::CPU>::kin_fwd;
+template decltype(ExactCpu::kin_fwd_batched)
+    ExactDispatch<Device::CPU>::kin_fwd_batched;
+template decltype(ExactCpu::kin_deriv) ExactDispatch<Device::CPU>::kin_deriv;
+template decltype(ExactCpu::kin_deriv_batched)
+    ExactDispatch<Device::CPU>::kin_deriv_batched;
+template decltype(ExactCpu::kin_inv) ExactDispatch<Device::CPU>::kin_inv;
+template decltype(ExactCpu::kin_stencil)
+    ExactDispatch<Device::CPU>::kin_stencil;
+template decltype(ExactCpu::hbond_base_indices)
+    ExactDispatch<Device::CPU>::hbond_base_indices;
+template decltype(ExactCpu::water_gen_fwd)
+    ExactDispatch<Device::CPU>::water_gen_fwd;
+template decltype(ExactCpu::water_gen_bwd)
+    ExactDispatch<Device::CPU>::water_gen_bwd;
+template decltype(ExactCpu::pack_build_ig)
+    ExactDispatch<Device::CPU>::pack_build_ig;
+template decltype(ExactCpu::pack_stream_ig)
+    ExactDispatch<Device::CPU>::pack_stream_ig;
+template decltype(ExactCpu::pack_anneal)
+    ExactDispatch<Device::CPU>::pack_anneal;
 
 }  // namespace tmol::torch_bridge

@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <tuple>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -156,61 +157,64 @@ std::vector<Tensor> conformer_op_typed(
   TORCH_CHECK(false, "invalid conformer_op");
 }
 
-template <Device D, typename Real>
-std::vector<Tensor> dun_sample_chi_typed(
-    const std::vector<Tensor>& args_in, int64_t max_samples) {
-  using I = int32_t;
-  auto a = contig_vec(args_in);
-  auto& mgr = shared_ctx_mgr();
-  auto res = pack::rotamer::dunbrack::NativeDunbrackChiSampler<
-      score::common::DeviceOperations,
-      D,
-      Real,
-      I,
-      TPack,
-      ContextManager>::
-      f(mgr,
-        tv<Vec<Real, 3>, 1, D>(a[0]),
-        tv<Real, 3, D>(a[1]),
-        tv<Vec<int64_t, 2>, 1, D>(a[2]),
-        tv<Vec<int64_t, 2>, 1, D>(a[3]),
-        tv<Real, 3, D>(a[4]),
-        tv<Real, 3, D>(a[5]),
-        tv<Vec<int64_t, 2>, 1, D>(a[6]),
-        tv<Vec<int64_t, 2>, 1, D>(a[7]),
-        tv<I, 1, D>(a[8]),
-        tv<Vec<Real, 2>, 1, D>(a[9]),
-        tv<Vec<Real, 2>, 1, D>(a[10]),
-        tv<Vec<Real, 2>, 1, D>(a[11]),
-        tv<Vec<Real, 2>, 1, D>(a[12]),
-        tv<bool, 1, D>(a[13]),
-        tv<Real, 4, D>(a[14]),
-        tv<Vec<int64_t, 3>, 1, D>(a[15]),
-        tv<Vec<int64_t, 3>, 1, D>(a[16]),
-        tv<Vec<Real, 3>, 1, D>(a[17]),
-        tv<Vec<Real, 3>, 1, D>(a[18]),
-        tv<Vec<Real, 3>, 1, D>(a[19]),
-        tv<I, 1, D>(a[20]),
-        tv<I, 1, D>(a[21]),
-        tv<I, 1, D>(a[22]),
-        tv<I, 1, D>(a[23]),
-        tv<int64_t, 1, D>(a[24]),
-        tv<I, 1, D>(a[25]),
-        tv<int64_t, 3, D>(a[26]),
-        tv<I, 1, D>(a[27]),
-        tv<I, 2, D>(a[28]),
-        tv<I, 1, D>(a[29]),
-        tv<I, 1, D>(a[30]),
-        tv<Vec<I, 4>, 1, D>(a[31]),
-        tv<I, 2, D>(a[32]),
-        tv<I, 2, D>(a[33]),
-        tv<Real, 3, D>(a[34]),
-        tv<I, 2, D>(a[35]),
-        tv<Real, 1, D>(a[36]),
-        tv<I, 1, D>(a[37]),
-        max_samples);
-  return unpack_packs(std::move(res));
-}
+// Bind the framework-neutral kernel signature in declaration order. It is
+// the source of truth for each view's element type, rank and device (including
+// explicit CPU topology mirrors on CUDA). Keep any contiguous copies alive
+// through the call, without copying the common already-contiguous list.
+struct KinInputs {
+  const std::vector<Tensor>& tensors;
+  int64_t extent;
+  uint64_t flags;
+  size_t position = 0;
+  std::vector<Tensor> copies{};
+
+  template <typename T, size_t N, Device D>
+  static std::vector<Tensor> results(TPack<T, N, D>&& p) {
+    return {std::move(p.tensor)};
+  }
+  template <typename... Packs>
+  static std::vector<Tensor> results(std::tuple<Packs...>&& p) {
+    return unpack_packs(std::move(p));
+  }
+
+  int64_t next(int64_t*) const { return extent; }
+  bool next(bool*) {
+    bool bit = flags & 1;
+    flags >>= 1;
+    return bit;
+  }
+  const Tensor& next_tensor(Device expected) {
+    const auto& t = tensors[position++];
+    TORCH_CHECK(
+        t.device().type() == expected
+            && (expected == Device::CPU
+                || t.device() == tensors.front().device()),
+        "kinematics/sampling input ",
+        position - 1,
+        " on wrong device");
+    return t.is_contiguous() ? t : copies.emplace_back(t.contiguous());
+  }
+  template <typename T, size_t Rank, Device D>
+  auto next(TView<T, Rank, D>*) {
+    return tv<T, Rank, D>(next_tensor(D));
+  }
+  template <typename Result, typename... Args>
+  std::vector<Tensor> call(Result (*op)(ContextManager&, Args...)) {
+    constexpr size_t count = (size_t(!std::is_arithmetic_v<Args>) + ...);
+    TORCH_CHECK(
+        tensors.size() == count,
+        "kinematics/sampling expected ",
+        count,
+        " tensor operands, got ",
+        tensors.size());
+    // Braced initialization consumes tensors and flag bits left to right.
+    return results(
+        std::apply(
+            op,
+            std::tuple<ContextManager&, Args...>{
+                shared_ctx_mgr(), next(static_cast<Args*>(nullptr))...}));
+  }
+};
 
 template <Device D, typename Real, bool Deriv>
 std::pair<Tensor, TensorRef> alloc_kin_ws(
@@ -469,160 +473,24 @@ std::vector<Tensor> kin_stencil_dev(
       I,
       TPack,
       ContextManager>;
-  auto a = contig_vec(args_in);
-  auto& mgr = shared_ctx_mgr();
+  KinInputs in{args_in, i0, uint64_t(i1)};
   switch (op) {
     case 0:
-      return unpack_packs(
-          S::assemble_pose(
-              mgr,
-              i0,
-              tv<I, 2, D>(a[0]),
-              tv<I, 2, D>(a[1]),
-              tv<I, 4, D>(a[2]),
-              tv<I, 3, D>(a[3]),
-              tv<I, 1, D>(a[4]),
-              tv<bool, 2, D>(a[5]),
-              tv<I, 1, D>(a[6]),
-              tv<I, 2, D>(a[7]),
-              tv<I, 2, D>(a[8]),
-              tv<I, 1, D>(a[9]),
-              tv<I, 3, D>(a[10]),
-              tv<I, 3, D>(a[11]),
-              tv<I, 3, D>(a[12]),
-              tv<I, 5, D>(a[13]),
-              tv<I, 5, D>(a[14]),
-              tv<I, 4, D>(a[15]),
-              tv<I, 5, D>(a[16]),
-              tv<bool, 5, D>(a[17]),
-              tv<bool, 5, D>(a[18]),
-              tv<I, 5, D>(a[19]),
-              tv<I, 3, Device::CPU>(a[20]),
-              tv<I, 2, Device::CPU>(a[21]),
-              tv<I, 4, Device::CPU>(a[22]),
-              tv<I, 5, Device::CPU>(a[23]),
-              tv<I, 2, Device::CPU>(a[24]),
-              tv<I, 1, Device::CPU>(a[25])));
+      return in.call(&S::assemble_pose);
     case 1:
-      return unpack_packs(
-          S::get_kfo_indices_for_atoms(
-              mgr,
-              tv<I, 2, D>(a[0]),
-              tv<I, 2, D>(a[1]),
-              tv<I, 1, D>(a[2]),
-              tv<bool, 2, D>(a[3])));
+      return in.call(&S::get_kfo_indices_for_atoms);
     case 2:
-      return unpack_packs(
-          S::get_kfo_atom_parents(
-              mgr,
-              tv<I, 2, D>(a[0]),
-              tv<I, 4, D>(a[1]),
-              tv<I, 2, D>(a[2]),
-              tv<I, 3, D>(a[3]),
-              tv<I, 3, D>(a[4]),
-              tv<I, 2, D>(a[5]),
-              tv<I, 3, D>(a[6]),
-              tv<I, 1, D>(a[7]),
-              tv<I, 1, D>(a[8]),
-              tv<I, 2, D>(a[9])));
+      return in.call(&S::get_kfo_atom_parents);
     case 3:
-      return unpack_packs(
-          S::get_children(
-              mgr,
-              tv<I, 2, D>(a[0]),
-              tv<I, 3, D>(a[1]),
-              tv<I, 2, D>(a[2]),
-              tv<I, 1, D>(a[3]),
-              tv<I, 1, D>(a[4])));
+      return in.call(&S::get_children);
     case 4:
-      return unpack_packs(
-          S::get_id_and_frame_xyz(
-              mgr,
-              i0,
-              tv<I, 2, D>(a[0]),
-              tv<I, 2, D>(a[1]),
-              tv<I, 1, D>(a[2]),
-              tv<I, 1, D>(a[3]),
-              tv<I, 1, D>(a[4]),
-              tv<bool, 1, D>(a[5])));
+      return in.call(&S::get_id_and_frame_xyz);
     case 5:
-      return unpack_packs(
-          S::calculate_ff_edge_delays(
-              mgr,
-              tv<I, 2, D>(a[0]),
-              tv<I, 2, D>(a[1]),
-              tv<I, 3, Device::CPU>(a[2]),
-              tv<I, 5, D>(a[3]),
-              tv<I, 5, D>(a[4]),
-              tv<I, 5, D>(a[5]),
-              tv<I, 2, Device::CPU>(a[6]),
-              tv<I, 4, Device::CPU>(a[7]),
-              tv<I, 5, Device::CPU>(a[8]),
-              tv<I, 2, Device::CPU>(a[9]),
-              tv<I, 1, Device::CPU>(a[10])));
+      return in.call(&S::calculate_ff_edge_delays);
     case 7:
-      return {S::get_block_parent_connectivity_from_toposort(
-                  mgr,
-                  tv<I, 2, D>(a[0]),
-                  tv<I, 4, D>(a[1]),
-                  tv<I, 2, D>(a[2]),
-                  tv<I, 2, D>(a[3]),
-                  tv<I, 1, D>(a[4]),
-                  tv<I, 3, D>(a[5]),
-                  tv<I, 2, D>(a[6]),
-                  tv<I, 2, D>(a[7]),
-                  tv<I, 2, D>(a[8]),
-                  tv<I, 1, D>(a[9]),
-                  tv<I, 1, D>(a[10]),
-                  tv<I, 2, D>(a[11]))
-                  .tensor};
+      return in.call(&S::get_block_parent_connectivity_from_toposort);
     case 9:
-      return {S::create_minimizer_map(
-                  mgr,
-                  tv<I, 1, D>(a[0]),
-                  i0,
-                  tv<I, 2, D>(a[1]),
-                  tv<I, 2, D>(a[2]),
-                  tv<Eigen::Matrix<I, 2, 1>, 3, D>(a[3]),
-                  tv<I, 3, D>(a[4]),
-                  tv<I, 3, D>(a[5]),
-                  tv<I, 2, D>(a[6]),
-                  tv<bool, 2, D>(a[7]),
-                  tv<I, 1, D>(a[8]),
-                  tv<I, 1, D>(a[9]),
-                  tv<UnresolvedAtomID<I>, 3, D>(a[10]),
-                  tv<bool, 2, D>(a[11]),
-                  tv<I, 2, D>(a[12]),
-                  tv<I, 3, D>(a[13]),
-                  (i1 & 1) != 0,
-                  (i1 & 2) != 0,
-                  (i1 & 4) != 0,
-                  (i1 & 8) != 0,
-                  (i1 & 16) != 0,
-                  (i1 & 32) != 0,
-                  tv<bool, 2, D>(a[14]),
-                  tv<bool, 2, D>(a[15]),
-                  tv<bool, 2, D>(a[16]),
-                  tv<bool, 2, D>(a[17]),
-                  tv<bool, 2, D>(a[18]),
-                  tv<bool, 2, D>(a[19]),
-                  tv<bool, 2, D>(a[20]),
-                  tv<bool, 2, D>(a[21]),
-                  tv<bool, 2, D>(a[22]),
-                  tv<bool, 2, D>(a[23]),
-                  tv<bool, 3, D>(a[24]),
-                  tv<bool, 3, D>(a[25]),
-                  tv<bool, 3, D>(a[26]),
-                  tv<bool, 3, D>(a[27]),
-                  tv<bool, 3, D>(a[28]),
-                  tv<bool, 3, D>(a[29]),
-                  tv<bool, 3, D>(a[30]),
-                  tv<bool, 3, D>(a[31]),
-                  tv<bool, 3, D>(a[32]),
-                  tv<bool, 3, D>(a[33]),
-                  tv<bool, 4, D>(a[34]),
-                  tv<bool, 4, D>(a[35]))
-                  .tensor};
+      return in.call(&S::create_minimizer_map);
     default:
       TORCH_CHECK(false, "unknown kin_stencil op");
   }
@@ -661,7 +529,14 @@ template <Device D>
 std::vector<Tensor> ExactDispatch<D>::dun_sample_chi(
     const std::vector<Tensor>& args, int64_t max_samples) {
   return dispatch_float_ret<D>(args[0], [&](auto r) {
-    return dun_sample_chi_typed<D, decltype(r)>(args, max_samples);
+    using Sampler = pack::rotamer::dunbrack::NativeDunbrackChiSampler<
+        score::common::DeviceOperations,
+        D,
+        decltype(r),
+        int32_t,
+        TPack,
+        ContextManager>;
+    return KinInputs{args, max_samples, 0}.call(&Sampler::f);
   });
 }
 
