@@ -509,3 +509,586 @@ def test_cuda_annealer_batched_disables_res_cache_above_256_residues():
 
     assert torch.equal(scores_257[0], scores_pad[0])
     assert torch.equal(assigns_257[0], assigns_pad[0, :, :n_res])
+
+
+def _bump_check_devices():
+    devices = [torch.device("cpu")]
+    if torch.cuda.is_available():
+        devices.append(torch.device("cuda"))
+    return devices
+
+
+def test_bump_check_retains_global_optimum_on_unallocated_chunk():
+    """An unallocated chunk pair encodes e2b == 0.0 and must enter the block min."""
+    graphs = []
+    for device in _bump_check_devices():
+        # Block 0 has rotamers 0, 1; block 1 has chunk 0 = {2, 3} and chunk 1 = {4, 5}.
+        # Rotamer 0 clashes (+50) with chunk 0 but has no entries with chunk 1 (e2b = 0),
+        # so its true lower bound is -10 + min(50, 50, 0, 0) = -10 <= 5.
+        metadata = graph_metadata([[2, 4]], device)
+        indices = torch.tensor(
+            [[0, 0, 0, 0, 0], [0, 0, 0, 1, 1], [0, 2, 3, 1, 2]],
+            dtype=torch.int32,
+            device=device,
+        )
+        values = torch.tensor(
+            [-10.0, 50.0, 50.0, 0.0, 0.0], dtype=torch.float32, device=device
+        )
+        graph = _build_interaction_graph(True, 2, metadata, indices, values)
+        assert graph[1].tolist() == [2]
+        assert graph[2].tolist() == [6]
+        assert graph[7].tolist() == [[-1, -1]]
+        assert graph[8].tolist() == [0, 1, 2, 3, 4, 5]
+        graphs.append(graph)
+
+    if len(graphs) == 2:
+        for cpu_tensor, cuda_tensor in zip(*graphs, strict=True):
+            assert torch.equal(cpu_tensor, cuda_tensor.cpu())
+
+
+def test_bump_check_prunes_clashes_above_1234_identically_on_cpu_and_cuda():
+    """Idle CUDA warp lanes must not clamp block-pair minimums to 1234."""
+    graphs = []
+    for device in _bump_check_devices():
+        # Block 0: rot 0 has e1b = -2000 and e2b = +3000 with every rotamer in
+        # block 1 -> true lower bound is +1000 (> 5, must be pruned even though
+        # block 1 has < 32 rotamers). Block 2 has all rotamers > 1234 so all
+        # its rotamers stay retained via best_energy_per_block >= 5.
+        metadata = graph_metadata([[2, 2, 2]], device)
+        indices = torch.tensor(
+            [
+                [0, 0, 0, 0, 0, 0, 0, 0],
+                [0, 0, 0, 1, 1, 1, 4, 5],
+                [0, 2, 3, 1, 2, 3, 4, 5],
+            ],
+            dtype=torch.int32,
+            device=device,
+        )
+        values = torch.tensor(
+            [-2000.0, 3000.0, 3000.0, 0.0, 0.0, 0.0, 2000.0, 2500.0],
+            dtype=torch.float32,
+            device=device,
+        )
+        graph = _build_interaction_graph(True, 2, metadata, indices, values)
+        assert graph[1].tolist() == [2]
+        assert graph[2].tolist() == [4]
+        assert graph[7].tolist() == [[1, -1, -1]]
+        assert graph[8].tolist() == [2, 3, 4, 5]
+        graphs.append(graph)
+
+    if len(graphs) == 2:
+        for cpu_tensor, cuda_tensor in zip(*graphs, strict=True):
+            assert torch.equal(cpu_tensor, cuda_tensor.cpu())
+
+
+def test_bump_check_handles_infinite_and_nan_energies_on_cpu_and_cuda():
+    """Bump-check bounds preserve -inf/+inf and ignore NaN partners when valid partners exist."""
+    for case in (
+        "neg_overflow",
+        "pos_overflow",
+        "nan_row_0",
+        "nan_row_1",
+        "all_nan_both_rows",
+    ):
+        graphs = []
+        for device in _bump_check_devices():
+            metadata = graph_metadata([[2, 2]], device)
+            if case == "neg_overflow":
+                # rot 0: e1b=+10, pair with block 1 = -2e38 + -2e38 = -inf -> retained
+                indices = torch.tensor(
+                    [
+                        [0, 0, 0, 0, 0, 0],
+                        [0, 0, 0, 0, 0, 1],
+                        [0, 2, 2, 3, 3, 1],
+                    ],
+                    dtype=torch.int32,
+                    device=device,
+                )
+                values = torch.tensor(
+                    [10.0, -2e38, -2e38, -2e38, -2e38, 0.0],
+                    dtype=torch.float32,
+                    device=device,
+                )
+                expected_fixed = [[-1, -1]]
+                expected_kept = [0, 1, 2, 3]
+            elif case == "pos_overflow":
+                # rot 0: e1b=0, pair with block 1 = +2e38 + +2e38 = +inf -> pruned
+                indices = torch.tensor(
+                    [
+                        [0, 0, 0, 0, 0, 0],
+                        [0, 0, 0, 0, 0, 1],
+                        [0, 2, 2, 3, 3, 1],
+                    ],
+                    dtype=torch.int32,
+                    device=device,
+                )
+                values = torch.tensor(
+                    [0.0, 2e38, 2e38, 2e38, 2e38, 0.0],
+                    dtype=torch.float32,
+                    device=device,
+                )
+                expected_fixed = [[1, -1]]
+                expected_kept = [2, 3]
+            elif case == "nan_row_0":
+                # Row 0 = [NaN, NaN], Row 1 = [0, 0]: rot 0 is infeasible (+inf),
+                # rot 1 is valid, and block 1 rotamers {2, 3} see valid partner rot 1.
+                indices = torch.tensor(
+                    [
+                        [0, 0, 0, 0],
+                        [0, 0, 0, 1],
+                        [0, 2, 3, 1],
+                    ],
+                    dtype=torch.int32,
+                    device=device,
+                )
+                values = torch.tensor(
+                    [0.0, float("nan"), float("nan"), 0.0],
+                    dtype=torch.float32,
+                    device=device,
+                )
+                expected_fixed = [[1, -1]]
+                expected_kept = [2, 3]
+            elif case == "nan_row_1":
+                # Row 0 = [0, 0], Row 1 = [NaN, NaN]: symmetric under row swap.
+                indices = torch.tensor(
+                    [
+                        [0, 0, 0, 0],
+                        [0, 0, 1, 1],
+                        [0, 0, 2, 3],
+                    ],
+                    dtype=torch.int32,
+                    device=device,
+                )
+                values = torch.tensor(
+                    [0.0, 0.0, float("nan"), float("nan")],
+                    dtype=torch.float32,
+                    device=device,
+                )
+                expected_fixed = [[0, -1]]
+                expected_kept = [2, 3]
+            else:
+                # Every pair is NaN: every rotamer is infeasible (+inf), so
+                # best_energy_per_block >= 5 retains all rotamers per block.
+                indices = torch.tensor(
+                    [
+                        [0, 0, 0, 0],
+                        [0, 0, 1, 1],
+                        [2, 3, 2, 3],
+                    ],
+                    dtype=torch.int32,
+                    device=device,
+                )
+                values = torch.tensor(
+                    [float("nan")] * 4,
+                    dtype=torch.float32,
+                    device=device,
+                )
+                expected_fixed = [[-1, -1]]
+                expected_kept = [0, 1, 2, 3]
+
+            graph = _build_interaction_graph(True, 2, metadata, indices, values)
+            assert graph[7].tolist() == expected_fixed
+            assert graph[8].tolist() == expected_kept
+            # Packable-residue invariant: every non-empty block is either fixed or molten.
+            n_molten = int(graph[1][0].item())
+            n_fixed = sum(1 for x in graph[7][0].tolist() if x != -1)
+            assert n_molten + n_fixed == 2
+            graphs.append(graph)
+
+        if len(graphs) == 2:
+            for cpu_tensor, cuda_tensor in zip(*graphs, strict=True):
+                torch.testing.assert_close(
+                    cpu_tensor, cuda_tensor.cpu(), rtol=0, atol=0, equal_nan=True
+                )
+
+
+def test_bump_check_accumulates_bounds_in_fp64_on_cpu_and_cuda():
+    """Bump-check lower-bound accumulation in FP64 avoids intermediate FP32 overflow."""
+    big = float(2**127)
+    graphs = []
+    for device in _bump_check_devices():
+        # Block 0 rot 0 has e1b = +C and neighbor minimums [+C, -C, -C] -> exact
+        # sum is 0.0 <= 5.0 (would overflow to +inf in FP32). Rot 1 has e1b = 1.0.
+        metadata = graph_metadata([[2, 2, 2, 2]], device)
+        entries = [
+            (0, 0, 0, big),
+            (0, 1, 1, 1.0),
+            (0, 0, 2, big),
+            (0, 0, 3, big),
+            (0, 0, 4, -big),
+            (0, 0, 5, -big),
+            (0, 0, 6, -big),
+            (0, 0, 7, -big),
+        ]
+        indices = torch.tensor(
+            [[e[0] for e in entries], [e[1] for e in entries], [e[2] for e in entries]],
+            dtype=torch.int32,
+            device=device,
+        )
+        values = torch.tensor(
+            [e[3] for e in entries], dtype=torch.float32, device=device
+        )
+        graph = _build_interaction_graph(True, 2, metadata, indices, values)
+        assert graph[7].tolist() == [[-1, -1, -1, -1]]
+        assert graph[8].tolist() == [0, 1, 2, 3, 4, 5, 6, 7]
+        graphs.append(graph)
+
+    if len(graphs) == 2:
+        for cpu_tensor, cuda_tensor in zip(*graphs, strict=True):
+            assert torch.equal(cpu_tensor, cuda_tensor.cpu())
+
+
+@requires_cuda
+@pytest.mark.parametrize(
+    ("n_poses", "n_res", "n_trajectories"),
+    [
+        (8, 32, 128),
+        (8, 280, 128),
+        (70, 16, 5),
+        (70, 260, 5),
+    ],
+)
+def test_cuda_batched_annealer_short_and_mid_cache(n_poses, n_res, n_trajectories):
+    """Batched CUDA annealing reaches exact optima across short_cache, mid_cache
+    (>256 residues), packed edges, and non-multiple-of-4 trajectory counts."""
+    device = torch.device("cuda")
+    counts = [[2] * n_res for _ in range(n_poses - 1)] + [[0] * n_res]
+    edges = [
+        (pose, i, i + 1)
+        for pose in range(n_poses - 1)
+        for i in range(0, min(n_res - 1, 24), 2)
+    ]
+    graph, expected = sparse_annealer_graph(counts, edges, device, chunk_size=32)
+    maximum, arrays = _annealing_inputs(graph)
+
+    torch.manual_seed(0)
+    scores, assignments = _bridge.pack_anneal(maximum, 32, n_trajectories, arrays)
+    rng_after_first = torch.cuda.get_rng_state()
+
+    torch.manual_seed(0)
+    scores_repeat, assignments_repeat = _bridge.pack_anneal(
+        maximum, 32, n_trajectories, arrays
+    )
+    assert torch.equal(scores, scores_repeat)
+    assert torch.equal(assignments, assignments_repeat)
+    assert torch.equal(rng_after_first, torch.cuda.get_rng_state())
+    assert torch.count_nonzero(assignments).item() == 0
+    assert torch.equal(scores, scores.new_tensor(expected)[:, None].expand_as(scores))
+
+
+@requires_cuda
+@pytest.mark.parametrize("n_poses", [9, 1])
+@pytest.mark.parametrize("n_res", [255, 257])
+def test_cuda_annealer_two_sided_avoids_fp32_cancellation(n_poses, n_res):
+    """Two-sided move evaluation preserves sub-ULP pair deltas when large
+    shared pair terms (B = 2^25, 1.0) cancel across rotamers (h = 2^-24)."""
+    device = torch.device("cuda")
+    counts = [[2] * n_res] + [[0] * n_res for _ in range(n_poses - 1)]
+    metadata = graph_metadata(counts, device)
+    big = float(2**25)
+    tiny = float(2**-24)
+    # Res 0 rot 0: e1b = h/2, pair terms [B, 1, 0]; rot 1: e1b = 0, pair terms [B, 1, h].
+    # Common offsets -B and -1 on res 4, 5 cancel total energy down to O(h).
+    entries = [
+        (0, 0, 0, tiny / 2.0),
+        (0, 0, 2, big),
+        (0, 0, 3, big),
+        (0, 0, 4, 1.0),
+        (0, 0, 5, 1.0),
+        (0, 1, 2, big),
+        (0, 1, 3, big),
+        (0, 1, 4, 1.0),
+        (0, 1, 5, 1.0),
+        (0, 1, 6, tiny),
+        (0, 1, 7, tiny),
+        (0, 8, 8, -big),
+        (0, 9, 9, -big),
+        (0, 10, 10, -1.0),
+        (0, 11, 11, -1.0),
+    ]
+    indices = torch.tensor(
+        [
+            [e[0] for e in entries],
+            [e[1] for e in entries],
+            [e[2] for e in entries],
+        ],
+        dtype=torch.int32,
+        device=device,
+    )
+    values = torch.tensor([e[3] for e in entries], dtype=torch.float32, device=device)
+    graph = _build_interaction_graph(False, 32, metadata, indices, values)
+    maximum, arrays = _annealing_inputs(graph)
+
+    torch.manual_seed(0)
+    scores, assignments = _bridge.pack_anneal(maximum, 32, 128, arrays)
+    expected = torch.full_like(scores[0], tiny / 2.0)
+    assert torch.isfinite(scores).all()
+    assert torch.equal(assignments[0, :, 0], torch.zeros_like(assignments[0, :, 0]))
+    assert torch.equal(scores[0], expected)
+
+
+@requires_cuda
+@pytest.mark.parametrize("n_poses", [9, 1])
+@pytest.mark.parametrize("n_res", [255, 257])
+def test_cuda_annealer_two_sided_avoids_finite_extreme_nan(n_poses, n_res):
+    """Two-sided move evaluation handles extreme finite pair terms
+    (a = 3 * 2^103, b = -FLT_MAX) without intermediate overflow or NaN."""
+    device = torch.device("cuda")
+    counts = [[2] * n_res] + [[0] * n_res for _ in range(n_poses - 1)]
+    metadata = graph_metadata(counts, device)
+    a = float(3.0 * (2.0**103))
+    b = -float(torch.finfo(torch.float32).max)
+    entries = [
+        (0, 0, 2, a),
+        (0, 0, 3, a),
+        (0, 0, 4, b),
+        (0, 0, 5, b),
+        (0, 1, 2, a),
+        (0, 1, 3, a),
+        (0, 1, 4, b),
+        (0, 1, 5, b),
+        (0, 1, 6, 1.0),
+        (0, 1, 7, 1.0),
+    ]
+    indices = torch.tensor(
+        [
+            [e[0] for e in entries],
+            [e[1] for e in entries],
+            [e[2] for e in entries],
+        ],
+        dtype=torch.int32,
+        device=device,
+    )
+    values = torch.tensor([e[3] for e in entries], dtype=torch.float32, device=device)
+    graph = _build_interaction_graph(False, 32, metadata, indices, values)
+    maximum, arrays = _annealing_inputs(graph)
+
+    torch.manual_seed(0)
+    scores, assignments = _bridge.pack_anneal(maximum, 32, 128, arrays)
+    assert torch.isfinite(scores).all()
+    assert not torch.isnan(scores).any()
+    assert torch.equal(assignments[0, :, 0], torch.zeros_like(assignments[0, :, 0]))
+
+
+@requires_cuda
+@pytest.mark.parametrize("n_poses,n_high", [(1, 4), (350, 4)])
+@pytest.mark.parametrize("case", ["cancellation", "flt_max_overflow"])
+def test_cuda_annealer_fp64_delta_repros(n_poses, n_high, case):
+    """FP64 per-edge delta evaluation and Metropolis acceptance avoid both FP32
+    subtraction rounding ([2^25, -2^25] vs [1, 0]) and FP32 difference overflow
+    ([FLT_MAX, -FLT_MAX] vs [-FLT_MAX, FLT_MAX/2]) on spec and batch kernels."""
+    device = torch.device("cuda")
+    counts = [[2, 2, 2]] + [[0, 0, 0] for _ in range(n_poses - 1)]
+    metadata = graph_metadata(counts, device)
+    if case == "cancellation":
+        big = float(2**25)
+        entries = [
+            (0, 0, 2, big),
+            (0, 0, 3, big),
+            (0, 0, 4, -big),
+            (0, 0, 5, -big),
+            (0, 1, 2, 1.0),
+            (0, 1, 3, 1.0),
+        ]
+        seed_vals = [3, 1, 2]
+        expected_rot = 0
+        expected_score = 0.0
+    else:
+        flt_max = float(torch.finfo(torch.float32).max)
+        entries = [
+            (0, 0, 2, flt_max),
+            (0, 0, 3, flt_max),
+            (0, 0, 4, -flt_max),
+            (0, 0, 5, -flt_max),
+            (0, 1, 2, -flt_max),
+            (0, 1, 3, -flt_max),
+            (0, 1, 4, flt_max / 2.0),
+            (0, 1, 5, flt_max / 2.0),
+        ]
+        seed_vals = [4, 1, 2]
+        expected_rot = 1
+        expected_score = -flt_max / 2.0
+
+    indices = torch.tensor(
+        [[e[0] for e in entries], [e[1] for e in entries], [e[2] for e in entries]],
+        dtype=torch.int32,
+        device=device,
+    )
+    values = torch.tensor([e[3] for e in entries], dtype=torch.float32, device=device)
+    graph = _build_interaction_graph(False, 32, metadata, indices, values)
+    maximum, arrays = _annealing_inputs(graph)
+    seeds = torch.tensor(seed_vals, dtype=torch.int64, device=device)
+
+    scores, assignments = _bridge.pack_anneal(maximum, 32, n_high, [*arrays, seeds])
+    assert torch.isfinite(scores).all()
+    assert torch.equal(
+        assignments[0, :, 0],
+        torch.full_like(assignments[0, :, 0], expected_rot),
+    )
+    assert torch.equal(scores[0], torch.full_like(scores[0], expected_score))
+
+
+@requires_cuda
+def test_cuda_batched_annealer_racecheck_repro():
+    """350 poses with 1 active 4-residue pose and 4 high trajectories exercises
+    the 64-thread batch kernel without WAR hazards on shared cur_rot."""
+    device = torch.device("cuda")
+    counts = [[2, 2, 2, 2]] + [[0, 0, 0, 0] for _ in range(349)]
+    edges = [(0, i, j) for i in range(4) for j in range(i + 1, 4)]
+    graph, expected = sparse_annealer_graph(counts, edges, device, chunk_size=32)
+    maximum, arrays = _annealing_inputs(graph)
+    seeds = torch.tensor([7, 11, 13], dtype=torch.int64, device=device)
+
+    scores, assignments = _bridge.pack_anneal(maximum, 32, 4, [*arrays, seeds])
+    assert torch.count_nonzero(assignments).item() == 0
+    assert torch.equal(scores, scores.new_tensor(expected)[:, None].expand_as(scores))
+
+
+@requires_cuda
+@pytest.mark.parametrize("degree", [32, 33, 64, 65])
+@pytest.mark.parametrize("same_chunk", [True, False])
+def test_cuda_annealer_degree_boundaries(degree, same_chunk):
+    """Edge-loop dispatch boundaries (deg 32/33/64/65, same/different chunk)
+    must include the decisive interaction on the final edge."""
+    device = torch.device("cuda")
+    n_rots0 = 2 if same_chunk else 33
+    opt_rot0 = 1 if same_chunk else 32
+    counts = [[n_rots0] + [2] * degree]
+    metadata = graph_metadata(counts, device)
+
+    entries = []
+    # Make intermediate rotamers on res 0 strongly unfavorable when n_rots0 == 33.
+    for r in range(1, opt_rot0):
+        entries.append((0, r, r, 1000.0))
+    # Neutral edges to neighbors 1 .. degree - 1, decisive interaction on edge degree.
+    for nb in range(1, degree + 1):
+        nb_rot0 = n_rots0 + 2 * (nb - 1)
+        nb_rot1 = nb_rot0 + 1
+        entries.append((0, nb_rot1, nb_rot1, 5.0))
+        if nb < degree:
+            e_a, e_b = 1.0, 1.0
+        else:
+            e_a, e_b = 10.0, -10.0
+        entries.append((0, 0, nb_rot0, e_a))
+        entries.append((0, 0, nb_rot1, e_a))
+        entries.append((0, opt_rot0, nb_rot0, e_b))
+        entries.append((0, opt_rot0, nb_rot1, e_b))
+
+    indices = torch.tensor(
+        [[e[0] for e in entries], [e[1] for e in entries], [e[2] for e in entries]],
+        dtype=torch.int32,
+        device=device,
+    )
+    values = torch.tensor([e[3] for e in entries], dtype=torch.float32, device=device)
+    graph = _build_interaction_graph(False, 32, metadata, indices, values)
+    maximum, arrays = _annealing_inputs(graph)
+    seeds = torch.tensor([17, 19, 23], dtype=torch.int64, device=device)
+
+    scores, assignments = _bridge.pack_anneal(maximum, 32, 4, [*arrays, seeds])
+    expected_score = float(degree - 1) - 10.0
+    assert torch.equal(
+        assignments[0, :, 0],
+        torch.full_like(assignments[0, :, 0], opt_rot0),
+    )
+    assert torch.count_nonzero(assignments[0, :, 1:]).item() == 0
+    assert torch.equal(scores[0], torch.full_like(scores[0], expected_score))
+
+
+@requires_cuda
+@pytest.mark.parametrize(
+    ("counts", "expected_last"),
+    [
+        ([[65535]], 65534),
+        ([[65536]], 65535),
+        ([[65537]], 65536),
+        ([[65537, 2]], 65536),
+    ],
+)
+def test_cuda_annealer_rotamer_count_uint16_boundary(counts, expected_last):
+    """Shared uint16 cache vs int32 global fallback around 65535/65536/65537
+    rotamers must never truncate the optimal final rotamer index."""
+    device = torch.device("cuda")
+    metadata = graph_metadata(counts, device)
+    if len(counts[0]) == 1:
+        entries = [(0, expected_last, expected_last, -10.0)]
+        expected_score = -10.0
+    else:
+        nb_rot0 = counts[0][0]
+        nb_rot1 = nb_rot0 + 1
+        entries = [
+            (0, expected_last, expected_last, -5.0),
+            (0, nb_rot1, nb_rot1, -5.0),
+            (0, expected_last, nb_rot1, -10.0),
+        ]
+        expected_score = -20.0
+
+    indices = torch.tensor(
+        [[e[0] for e in entries], [e[1] for e in entries], [e[2] for e in entries]],
+        dtype=torch.int32,
+        device=device,
+    )
+    values = torch.tensor([e[3] for e in entries], dtype=torch.float32, device=device)
+    graph = _build_interaction_graph(False, 32, metadata, indices, values)
+    maximum, arrays = _annealing_inputs(graph)
+    seeds = torch.tensor([29, 31, 37], dtype=torch.int64, device=device)
+
+    scores, assignments = _bridge.pack_anneal(maximum, 32, 4, [*arrays, seeds])
+    assert torch.equal(
+        assignments[0, :, 0],
+        torch.full_like(assignments[0, :, 0], expected_last),
+    )
+    if len(counts[0]) == 2:
+        assert torch.equal(
+            assignments[0, :, 1],
+            torch.ones_like(assignments[0, :, 1]),
+        )
+    assert torch.equal(scores[0], torch.full_like(scores[0], expected_score))
+
+
+@requires_cuda
+def test_cuda_annealer_reverse_offset_above_21bit_pack_limit():
+    """Reverse chunk-offset indices >= 2^21 must disable 21-bit edge packing
+    and evaluate exact pair energies without truncating the offset."""
+    device = torch.device("cuda")
+    metadata = graph_metadata([[2, 2]], device)
+    entries = [
+        (0, 0, 2, 10.0),
+        (0, 0, 3, 5.0),
+        (0, 1, 2, 5.0),
+        (0, 1, 3, -10.0),
+    ]
+    indices = torch.tensor(
+        [[e[0] for e in entries], [e[1] for e in entries], [e[2] for e in entries]],
+        dtype=torch.int32,
+        device=device,
+    )
+    values = torch.tensor([e[3] for e in entries], dtype=torch.float32, device=device)
+    graph = _build_interaction_graph(False, 32, metadata, indices, values)
+    maximum, arrays = _annealing_inputs(graph)
+
+    # Shift neighbor_chunk_offset_offsets and chunk_offsets by 2^21 so reverse
+    # offsets equal 2^21 and 2^21 + 1. Put a bogus +100 table at index 0 so
+    # 21-bit truncation would corrupt energies instead of matching.
+    pad = 1 << 21
+    arrays = list(arrays)
+    orig_nb_off = arrays[8]
+    orig_chunk_off = arrays[9]
+    orig_e2b = arrays[11]
+    bogus_e2b_off = orig_e2b.numel()
+    padded_e2b = torch.cat(
+        [orig_e2b, torch.full((4,), 100.0, dtype=orig_e2b.dtype, device=device)]
+    )
+    padded_chunk_off = torch.full(
+        (pad + orig_chunk_off.numel(),), -1, dtype=orig_chunk_off.dtype, device=device
+    )
+    padded_chunk_off[0] = bogus_e2b_off
+    padded_chunk_off[1] = bogus_e2b_off
+    padded_chunk_off[pad:] = orig_chunk_off
+    arrays[8] = orig_nb_off + pad
+    arrays[9] = padded_chunk_off
+    arrays[11] = padded_e2b
+
+    seeds = torch.tensor([41, 43, 47], dtype=torch.int64, device=device)
+    scores, assignments = _bridge.pack_anneal(maximum, 32, 4, [*arrays, seeds])
+    assert torch.equal(assignments[0], torch.ones_like(assignments[0]))
+    assert torch.equal(scores[0], torch.full_like(scores[0], -10.0))

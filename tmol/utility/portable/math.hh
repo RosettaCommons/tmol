@@ -191,6 +191,19 @@ TMOL_HOST_DEVICE_FUNC T epsilon() {
 }
 #endif
 
+// Positive infinity, which Metal has no numeric_limits to supply.
+#if TMOL_PORTABLE_METAL
+template <typename T>
+TMOL_HOST_DEVICE_FUNC T infinity() {
+  return as_type<float>(0x7f800000u);
+}
+#else
+template <typename T>
+TMOL_HOST_DEVICE_FUNC T infinity() {
+  return ::std::numeric_limits<T>::infinity();
+}
+#endif
+
 #undef TMOL_MATH_NS
 
 }  // namespace math

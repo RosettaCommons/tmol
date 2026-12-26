@@ -7,6 +7,7 @@
 #include <tmol/pack/compiled/interaction_graph_topology.hh>
 #include <tmol/pack/compiled/interaction_graph_layout.hh>
 #include <tmol/utility/tensor/TensorAccessor.h>
+#include <tmol/utility/portable/math.hh>
 #include <tmol/utility/portable/reduce_ops.hh>
 #include <tmol/score/common/counting.hh>
 #include <tmol/score/common/diamond_macros.hh>
@@ -16,6 +17,51 @@
 #include <stdexcept>
 
 namespace tmol::pack::compiled {
+namespace ig_bounds_detail {
+
+template <typename Real>
+struct OptionalMin {
+  Real value = Real(0);
+  int has_val = 0;
+
+  TMOL_HOST_DEVICE_FUNC void update(Real v) {
+    if (tmol::portable::math::isnan(v)) return;
+    if (!has_val || v < value) {
+      value = v;
+      has_val = 1;
+    }
+  }
+};
+
+template <typename Real>
+TMOL_HOST_DEVICE_FUNC OptionalMin<Real> combine_optional_min(
+    OptionalMin<Real> a, OptionalMin<Real> b) {
+  if (!b.has_val) return a;
+  if (!a.has_val) return b;
+  return b.value < a.value ? b : a;
+}
+
+template <int NT, typename Real>
+TMOL_DEVICE_FUNC OptionalMin<Real> warp_reduce_optional_min(
+    OptionalMin<Real> val) {
+#ifdef __CUDA_ARCH__
+  static_assert(NT == 32);
+  constexpr unsigned int full_mask = 0xffffffffu;
+#pragma unroll
+  for (int offset = 16; offset > 0; offset >>= 1) {
+    OptionalMin<Real> const other{
+        __shfl_down_sync(full_mask, val.value, offset),
+        __shfl_down_sync(full_mask, val.has_val, offset)};
+    val = combine_optional_min(val, other);
+  }
+  return val;
+#else
+  return val;
+#endif
+}
+
+}  // namespace ig_bounds_detail
+
 struct BumpGraphSizes {
   int poses, blocks, rotamers, entries;
   int block_cells, pair_cells_per_pose, pair_cells;
@@ -243,43 +289,44 @@ void launch_ig_bump_bounds(Context& mgr, BumpGraphContext<Real, Int, D> data) {
     int const pose = data.pose_for_rot[rot1];
     auto const a = data.chunk(pose, block1, rot1);
     auto find_min_for_rot1 = ([&] TMOL_DEVICE_FUNC(int tid) {
-      Real rot_best_total = tid == 0 ? data.energy1b[rot1] : Real(0);
+      double rot_best_total =
+          tid == 0 ? static_cast<double>(data.energy1b[rot1]) : 0.0;
+      bool infeasible = false;
       for (int block2 = 0; block2 < sizes.blocks; ++block2) {
         if (block2 == block1) continue;
         int64_t const block_pair_chunk_offset =
             data.chunk_pair_offset_for_block_pair[pose][block1][block2];
         if (block_pair_chunk_offset == -1) continue;
 
-        bool first_rotamer = true;
-        Real best_energy_for_rot1_w_block2 = 1234;
         int const n_rots_block2 = data.n_rots_for_block[pose][block2];
+        if (n_rots_block2 == 0) continue;
+
+        ig_bounds_detail::OptionalMin<Real> local_min{};
         for (int local_rot2 = tid; local_rot2 < n_rots_block2;
              local_rot2 += nt) {
           auto const b = ig_chunk(local_rot2, n_rots_block2, data.chunk_size);
           int64_t const offset =
               data.chunk_pair_offsets[block_pair_chunk_offset + a.pair(b)];
-          if (offset == -1) continue;
-          Real const e2b = data.energy2b[offset + a.entry(b)];
-          if (first_rotamer || e2b < best_energy_for_rot1_w_block2) {
-            best_energy_for_rot1_w_block2 = e2b;
-            first_rotamer = false;
-          }
+          Real const e2b =
+              offset == -1 ? Real(0) : data.energy2b[offset + a.entry(b)];
+          local_min.update(e2b);
         }
 
-        bool all_first_rotamer =
-            DeviceDispatch<D>::template shuffle_reduce_in_workgroup<nt>(
-                first_rotamer, tmol::portable::minimum_t<bool>());
-        Real best_energy =
-            DeviceDispatch<D>::template shuffle_reduce_in_workgroup<nt>(
-                best_energy_for_rot1_w_block2,
-                tmol::portable::minimum_t<Real>());
+        auto const best =
+            ig_bounds_detail::warp_reduce_optional_min<nt>(local_min);
 
-        if (!all_first_rotamer && tid == 0 && best_energy != Real(0)) {
-          rot_best_total += best_energy;
+        if (tid == 0) {
+          if (best.has_val) {
+            rot_best_total += static_cast<double>(best.value);
+          } else {
+            infeasible = true;
+          }
         }
       }
       if (tid == 0) {
-        data.best_energy_for_rot[rot1] = rot_best_total;
+        data.best_energy_for_rot[rot1] =
+            infeasible ? tmol::portable::math::infinity<Real>()
+                       : static_cast<Real>(rot_best_total);
       }
     });
     DeviceDispatch<D>::template for_each_in_workgroup<nt>(find_min_for_rot1);
@@ -294,30 +341,22 @@ void launch_ig_bump_bounds(Context& mgr, BumpGraphContext<Real, Int, D> data) {
     int const pose = cta / sizes.blocks;
     int const block = cta % sizes.blocks;
 
-    if (data.n_rots_for_block[pose][block] == 0) {
+    int const block_n_rots = data.n_rots_for_block[pose][block];
+    if (block_n_rots == 0) {
       return;
     }
     auto find_min_energy_for_block = ([&] TMOL_DEVICE_FUNC(int tid) {
-      Real best_energy = 1234;
-      bool first_rotamer = true;
-      int const block_n_rots = data.n_rots_for_block[pose][block];
+      ig_bounds_detail::OptionalMin<Real> local_min{};
       for (int rot_in_block = tid; rot_in_block < block_n_rots;
            rot_in_block += nt) {
         int const rot = data.rot_offset_for_block[pose][block] + rot_in_block;
-        Real energy_for_rot = data.best_energy_for_rot[rot];
-        if (first_rotamer || energy_for_rot < best_energy) {
-          best_energy = energy_for_rot;
-          first_rotamer = false;
-        }
+        local_min.update(data.best_energy_for_rot[rot]);
       }
-      bool none_found =
-          DeviceDispatch<D>::template shuffle_reduce_in_workgroup<nt>(
-              first_rotamer, tmol::portable::minimum_t<bool>());
-      Real block_best_energy =
-          DeviceDispatch<D>::template shuffle_reduce_in_workgroup<nt>(
-              best_energy, tmol::portable::minimum_t<Real>());
-      if (!none_found && tid == 0) {
-        data.best_energy_per_block[pose][block] = block_best_energy;
+      auto const best =
+          ig_bounds_detail::warp_reduce_optional_min<nt>(local_min);
+      if (tid == 0) {
+        data.best_energy_per_block[pose][block] =
+            best.has_val ? best.value : tmol::portable::math::infinity<Real>();
       }
     });
     DeviceDispatch<D>::template for_each_in_workgroup<nt>(
@@ -393,7 +432,8 @@ auto prepare_ig_bump_bounds(
           tmol::portable::plus_t<int64_t>());
   auto energy2b = Pack<Real, 1, D>::zeros({pair_energies});
   auto best_rotamer = Pack<Real, 1, D>::zeros({sizes.rotamers});
-  auto best_block = Pack<Real, 2, D>::full({sizes.poses, sizes.blocks}, 1234);
+  auto best_block = Pack<Real, 2, D>::full(
+      {sizes.poses, sizes.blocks}, tmol::portable::math::infinity<Real>());
   data.energy2b = energy2b.view;
   data.best_energy_for_rot = best_rotamer.view;
   data.best_energy_per_block = best_block.view;
