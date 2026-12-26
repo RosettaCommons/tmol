@@ -291,3 +291,181 @@ def test_validate_restype_bad_icoor():
         '    icoor for HB2: grand_parent atom "CY" undeclared',
         residues=(residue,),
     )
+
+
+def test_patch_vf2_tie_break_and_compiled_pattern_immutability():
+    """Patch matching preserves NetworkX VF2 tie-break order and immutable cached patterns."""
+    import dataclasses
+
+    from networkx.algorithms import isomorphism as iso
+
+    from tmol_core.chemical import (
+        Connection,
+        IcoorVariant,
+        Torsion,
+        UnresolvedAtom,
+        VariantScope,
+    )
+    from tmol_core.chemical.patching import RestypeGraphBuilder, _compiled_pattern
+    from tmol_core.extern.pysmiles import read_smiles
+
+    raw_db = ChemicalDatabase.get_default()
+    gly = next(r for r in raw_db.residues if r.name == "GLY")
+    icoors = tuple(
+        (
+            evolve(ic, great_grand_parent="O")
+            if ic.name == "HA3" and ic.great_grand_parent == "HA2"
+            else ic
+        )
+        for ic in gly.icoors
+    )
+    gly_rev = evolve(gly, bonds=tuple(reversed(gly.bonds)), icoors=icoors)
+    ca_atom = next(a for a in gly.atoms if a.name == "CA")
+    gb = RestypeGraphBuilder({a.name: a.element for a in raw_db.atom_types})
+    rg_nx = gb.from_raw_res(gly_rev)
+
+    def _atoms_match(x, y):
+        return "element" not in y or "element" not in x or x["element"] == y["element"]
+
+    for pattern in ("[H]C", "C[H]"):
+        pg_nx = read_smiles(pattern, explicit_hydrogen=True, do_fill_valence=False)
+        gm = iso.GraphMatcher(rg_nx, pg_nx, node_match=_atoms_match)
+        first = next(gm.subgraph_monomorphisms_iter())
+        expected_h = next(
+            atom for atom, pnode in first.items() if pg_nx.nodes[pnode]["name"] == "H1"
+        )
+        expected_ic = next(ic for ic in gly_rev.icoors if ic.name == expected_h)
+
+        strip_h = VariantType(
+            name="stripH",
+            display_name="stripH",
+            pattern=pattern,
+            remove_atoms=("<H1>",),
+            modify_atoms=(evolve(ca_atom, name="<C1>"),),
+            add_atoms=(),
+            add_atom_aliases=(),
+            add_connections=(),
+            add_bonds=(),
+            icoors=(),
+            add_torsions=(),
+            add_chi_samples=(),
+        )
+        patched = PatchedChemicalDatabase.from_chem_db(
+            evolve(raw_db, residues=(gly_rev,), variants=(strip_h,))
+        )
+        p_gly = next(r for r in patched.residues if r.name == "GLY:stripH")
+        removed = [
+            a.name for a in gly_rev.atoms if a.name not in {x.name for x in p_gly.atoms}
+        ]
+        assert removed == [expected_h]
+
+        # No-deletion patch consuming <H1> in add_torsions.
+        add_tor = VariantType(
+            name="addTor",
+            display_name="addTor",
+            pattern=pattern,
+            remove_atoms=(),
+            modify_atoms=(evolve(ca_atom, name="<C1>"),),
+            add_atoms=(),
+            add_atom_aliases=(),
+            add_connections=(),
+            add_bonds=(),
+            icoors=(),
+            add_torsions=(
+                Torsion(
+                    name="test_tor",
+                    a=UnresolvedAtom(atom="<H1>"),
+                    b=UnresolvedAtom(atom="<C1>"),
+                    c=UnresolvedAtom(atom="C"),
+                    d=UnresolvedAtom(atom="O"),
+                ),
+            ),
+            add_chi_samples=(),
+        )
+        p_tor = next(
+            r
+            for r in PatchedChemicalDatabase.from_chem_db(
+                evolve(raw_db, residues=(gly_rev,), variants=(add_tor,))
+            ).residues
+            if r.name == "GLY:addTor"
+        )
+        tor = next(t for t in p_tor.torsions if t.name == "test_tor")
+        assert [tor.a.atom, tor.b.atom, tor.c.atom, tor.d.atom] == [
+            expected_h,
+            "CA",
+            "C",
+            "O",
+        ]
+
+        # No-deletion patch consuming <H1> as an internal-coordinate source.
+        add_conn = VariantType(
+            name="addConn",
+            display_name="addConn",
+            pattern=pattern,
+            remove_atoms=(),
+            modify_atoms=(),
+            add_atoms=(),
+            add_atom_aliases=(),
+            add_connections=(Connection(name="side", atom="<C1>"),),
+            add_bonds=(),
+            icoors=(IcoorVariant(name="side", source="<H1>"),),
+            add_torsions=(),
+            add_chi_samples=(),
+        )
+        p_conn = next(
+            r
+            for r in PatchedChemicalDatabase.from_chem_db(
+                evolve(raw_db, residues=(gly_rev,), variants=(add_conn,))
+            ).residues
+            if r.name == "GLY:addConn"
+        )
+        ic_side = next(ic for ic in p_conn.icoors if ic.name == "side")
+        assert (
+            ic_side.d,
+            ic_side.parent,
+            ic_side.grand_parent,
+            ic_side.great_grand_parent,
+        ) == (
+            expected_ic.d,
+            expected_ic.parent,
+            expected_ic.grand_parent,
+            expected_ic.great_grand_parent,
+        )
+
+    pat = _compiled_pattern("[H]C")
+    with pytest.raises((dataclasses.FrozenInstanceError, AttributeError)):
+        pat.nodes = ()
+    for mapping in (pat.names, pat.elements, pat.placeholders, pat.adj):
+        with pytest.raises(TypeError):
+            mapping[0] = "X"
+
+    # Unknown atom_type still raises KeyError even when no variant applies.
+    bad_gly = evolve(
+        gly,
+        atoms=(evolve(gly.atoms[0], atom_type="CAb_typo"), *gly.atoms[1:]),
+    )
+    ser_only = VariantType(
+        name="serOnly",
+        display_name="serOnly",
+        pattern="[H]C",
+        remove_atoms=("<H1>",),
+        modify_atoms=(),
+        add_atoms=(),
+        add_atom_aliases=(),
+        add_connections=(),
+        add_bonds=(),
+        icoors=(),
+        add_torsions=(),
+        add_chi_samples=(),
+        applies_to=VariantScope(base_names=("SER",)),
+    )
+    for variants in ((), (ser_only,)):
+        with pytest.raises(KeyError, match="CAb_typo"):
+            PatchedChemicalDatabase.from_chem_db(
+                evolve(raw_db, residues=(bad_gly,), variants=variants)
+            )
+        base_db = PatchedChemicalDatabase.from_chem_db(
+            evolve(raw_db, residues=(gly,), variants=variants)
+        )
+        with pytest.raises(KeyError, match="CAb_typo"):
+            base_db.with_added_residues((bad_gly,))

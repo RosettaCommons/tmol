@@ -4,11 +4,15 @@ from types import SimpleNamespace
 import warnings
 import numpy
 import biotite.structure
+from frozendict import frozendict
 
 from tmol_core.chemical.restypes import BondType as ChemBondType
 from tmol_core.chemical.bond_orders import _chemical_bond_orders
 from tmol_core.chemical import _site_connections
 from tmol_core.io.atom_array import template_array as _template_array
+from tmol_core.weak_identity_cache import WeakIdentityLRU
+
+_BT_BOND_CACHE = WeakIdentityLRU(capacity=1024)
 
 
 def _with_metals_rejoined(structure, block_for_atom, origins):
@@ -55,12 +59,78 @@ def _with_metals_rejoined(structure, block_for_atom, origins):
     return structure[order]
 
 
-def _bonds_from_pose_stack(pose_stack, structure, block_for_atom):
+def _build_bt_bond_arrays(bt, chem_db):
+    orders = _chemical_bond_orders(bt, chem_db)
+    a2i = bt.atom_to_idx
+    bond_type_enum = biotite.structure.BondType
+    src_a, src_b, btypes = [], [], []
+    has_extra = False
+    for key, order in orders.items():
+        a, b = tuple(key)
+        btype = int(getattr(bond_type_enum, order))
+        ia = a2i.get(a)
+        ib = a2i.get(b)
+        if ia is not None and ib is not None:
+            src_a.append(ia)
+            src_b.append(ib)
+            btypes.append(btype)
+        else:
+            has_extra = True
+    return (
+        numpy.asarray(src_a, dtype=numpy.intp),
+        numpy.asarray(src_b, dtype=numpy.intp),
+        numpy.asarray(btypes, dtype=numpy.int64),
+        orders if has_extra else None,
+    )
+
+
+def _bt_bond_arrays(bt, chem_db):
+    atoms = bt.atoms
+    bonds = bt.bonds
+    io_orders = bt.io_bond_orders
+    a2i = bt.atom_to_idx
+    atom_types = chem_db.atom_types
+    # Cache only when every chemistry container is immutable, keying on exact
+    # container identities so any attribute replacement invalidates immediately.
+    if (
+        type(atoms) is tuple
+        and type(bonds) is tuple
+        and type(io_orders) is tuple
+        and type(atom_types) is tuple
+        and isinstance(a2i, frozendict)
+        and all(type(b) is tuple for b in bonds)
+        and all(type(o) is tuple for o in io_orders)
+    ):
+        sig = (id(atoms), id(bonds), id(io_orders), id(a2i), id(atom_types))
+        cached = _BT_BOND_CACHE.get_or_create_many(
+            (bt, chem_db),
+            sig,
+            lambda: (
+                atoms,
+                bonds,
+                io_orders,
+                a2i,
+                atom_types,
+                _build_bt_bond_arrays(bt, chem_db),
+            ),
+        )
+        if (
+            cached[0] is atoms
+            and cached[1] is bonds
+            and cached[2] is io_orders
+            and cached[3] is a2i
+            and cached[4] is atom_types
+        ):
+            return cached[5]
+    return _build_bt_bond_arrays(bt, chem_db)
+
+
+def _bonds_from_pose_stack(pose_stack, structure, block_for_atom):  # noqa: C901
     """The bond table of an exported structure, from the pose's residue types, which
     every pose of the stack must share; bonds to atoms left out are dropped."""
     block_types = pose_stack.block_type_ind64
     connections = pose_stack.inter_residue_connections64
-    if not (
+    if block_types.shape[0] > 1 and not (
         numpy.all(block_types == block_types[:1])
         and numpy.all(connections == connections[:1])
     ):
@@ -69,12 +139,44 @@ def _bonds_from_pose_stack(pose_stack, structure, block_for_atom):
             "one bond table"
         )
     pbt = pose_stack.packed_block_types
-    bt_for_block = block_types[0].tolist()
-    irc = connections[0].tolist()
-    index = {
-        (int(block), str(name)): i
-        for i, (block, name) in enumerate(zip(block_for_atom, structure.atom_name))
-    }
+    bt_for_block = block_types[0]
+    bt_for_block_list = bt_for_block.tolist()
+    n_blocks = len(bt_for_block_list)
+    active_bts = pbt.active_block_types
+
+    export_idx = numpy.full((n_blocks, pbt.max_n_atoms), -1, dtype=numpy.int64)
+    a2i_by_block = [
+        active_bts[bt_ind].atom_to_idx if bt_ind >= 0 else None
+        for bt_ind in bt_for_block_list
+    ]
+    blocks_list = block_for_atom.tolist()
+    atom_names_list = structure.atom_name.tolist()
+    local_idx = numpy.fromiter(
+        (
+            a2i_by_block[b].get(name, -1) if a2i_by_block[b] is not None else -1
+            for b, name in zip(blocks_list, atom_names_list)
+        ),
+        dtype=numpy.intp,
+        count=len(blocks_list),
+    )
+    valid_local = local_idx >= 0
+    if valid_local.any():
+        export_idx[block_for_atom[valid_local], local_idx[valid_local]] = (
+            numpy.flatnonzero(valid_local)
+        )
+
+    # Scoped per export call so mutations to BlockType bond metadata are always seen.
+    bt_cache: dict[int, tuple] = {}
+    has_any_extra = False
+    max_bt_bonds = 0
+    for bt_ind in bt_for_block_list:
+        if bt_ind >= 0 and bt_ind not in bt_cache:
+            entry = _bt_bond_arrays(active_bts[bt_ind], pbt.chem_db)
+            bt_cache[bt_ind] = entry
+            if entry[3] is not None:
+                has_any_extra = True
+            if entry[0].size > max_bt_bonds:
+                max_bt_bonds = int(entry[0].size)
 
     sites_for_type = {}
 
@@ -83,44 +185,158 @@ def _bonds_from_pose_stack(pose_stack, structure, block_for_atom):
             sites_for_type[bt_ind] = frozenset(_site_connections(bt))
         return bt.connections[conn].name in sites_for_type[bt_ind]
 
-    orders_for_type = {}
-    bonds = []
-    for block, bt_ind in enumerate(bt_for_block):
+    coord_btype = int(biotite.structure.BondType.COORDINATION)
+    bond_type_enum = biotite.structure.BondType
+
+    if has_any_extra:
+        index = {
+            (b, name): i
+            for i, (b, name) in enumerate(zip(blocks_list, atom_names_list))
+        }
+        irc = connections[0].tolist()
+        bonds = []
+        for block, bt_ind in enumerate(bt_for_block_list):
+            if bt_ind < 0:
+                continue
+            bt = active_bts[bt_ind]
+            orders = bt_cache[bt_ind][3]
+            if orders is None:
+                orders = _chemical_bond_orders(bt, pbt.chem_db)
+            for key, order in orders.items():
+                a, b = tuple(key)
+                i, j = index.get((block, a)), index.get((block, b))
+                if i is not None and j is not None:
+                    bonds.append((i, j, int(getattr(bond_type_enum, order))))
+            for conn, (partner, partner_conn) in enumerate(irc[block]):
+                if partner < 0 or (partner, partner_conn) <= (block, conn):
+                    continue
+                other = active_bts[bt_for_block_list[partner]]
+                i = index.get((block, bt.connections[conn].atom))
+                j = index.get((partner, other.connections[partner_conn].atom))
+                if i is None or j is None:
+                    continue
+                if metal_bond(bt, bt_ind, conn) or metal_bond(
+                    other, bt_for_block_list[partner], partner_conn
+                ):
+                    bonds.append((i, j, coord_btype))
+                else:
+                    order = ChemBondType(bt.connection_bond_types[conn]).name
+                    btype = int(
+                        getattr(
+                            bond_type_enum,
+                            "SINGLE" if order == "AROMATIC" else order,
+                        )
+                    )
+                    bonds.append((i, j, btype))
+        bond_array = (
+            numpy.asarray(bonds, dtype=numpy.int64)
+            if bonds
+            else numpy.empty((0, 3), dtype=numpy.int64)
+        )
+        return biotite.structure.BondList(structure.array_length(), bond_array)
+
+    # Emit intra-residue bonds in exact block order using padded per-type arrays.
+    n_active_bts = len(active_bts)
+    n_intra_by_block = numpy.zeros((n_blocks,), dtype=numpy.int64)
+    intra_ia = numpy.empty((0,), dtype=numpy.int64)
+    intra_ib = numpy.empty((0,), dtype=numpy.int64)
+    intra_bt = numpy.empty((0,), dtype=numpy.int64)
+    if max_bt_bonds > 0 and n_blocks > 0:
+        bt_src_a = numpy.full((n_active_bts, max_bt_bonds), -1, dtype=numpy.intp)
+        bt_src_b = numpy.full((n_active_bts, max_bt_bonds), -1, dtype=numpy.intp)
+        bt_btype = numpy.zeros((n_active_bts, max_bt_bonds), dtype=numpy.int64)
+        for bt_ind, (src_a, src_b, btypes, _) in bt_cache.items():
+            k = src_a.size
+            if k:
+                bt_src_a[bt_ind, :k] = src_a
+                bt_src_b[bt_ind, :k] = src_b
+                bt_btype[bt_ind, :k] = btypes
+        valid_blks = numpy.flatnonzero(bt_for_block >= 0)
+        if valid_blks.size:
+            v_bts = bt_for_block[valid_blks]
+            sa = bt_src_a[v_bts]
+            sb = bt_src_b[v_bts]
+            btp = bt_btype[v_bts]
+            in_bounds = sa >= 0
+            ia = numpy.where(
+                in_bounds,
+                export_idx[valid_blks[:, None], numpy.maximum(sa, 0)],
+                -1,
+            )
+            ib = numpy.where(
+                in_bounds,
+                export_idx[valid_blks[:, None], numpy.maximum(sb, 0)],
+                -1,
+            )
+            mask = (ia >= 0) & (ib >= 0)
+            n_intra_by_block[valid_blks] = mask.sum(axis=1)
+            intra_ia = ia[mask]
+            intra_ib = ib[mask]
+            intra_bt = btp[mask]
+
+    irc0 = connections[0]
+    inter_rows = []
+    inter_blocks = []
+    block_ids, conn_ids = numpy.nonzero(irc0[:, :, 0] >= 0)
+    for block, conn in zip(block_ids.tolist(), conn_ids.tolist()):
+        bt_ind = bt_for_block_list[block]
         if bt_ind < 0:
             continue
-        bt = pbt.active_block_types[bt_ind]
-        if bt_ind not in orders_for_type:
-            # Only the first block of each type needs this; there are two dozen
-            # types behind hundreds of blocks.
-            orders_for_type[bt_ind] = _chemical_bond_orders(bt, pbt.chem_db)
-        for key, order in orders_for_type[bt_ind].items():
-            a, b = tuple(key)
-            i, j = index.get((block, a)), index.get((block, b))
-            if i is not None and j is not None:
-                bonds.append((i, j, order))
-        for conn, (partner, partner_conn) in enumerate(irc[block]):
-            if partner < 0 or (partner, partner_conn) <= (block, conn):
-                continue
-            other = pbt.active_block_types[bt_for_block[partner]]
-            i = index.get((block, bt.connections[conn].atom))
-            j = index.get((partner, other.connections[partner_conn].atom))
-            if i is None or j is None:
-                continue
-            if metal_bond(bt, bt_ind, conn) or metal_bond(
-                other, bt_for_block[partner], partner_conn
-            ):
-                bonds.append((i, j, "COORDINATION"))
-            else:
-                order = ChemBondType(bt.connection_bond_types[conn]).name
-                bonds.append((i, j, "SINGLE" if order == "AROMATIC" else order))
+        partner = int(irc0[block, conn, 0])
+        partner_conn = int(irc0[block, conn, 1])
+        if (partner, partner_conn) <= (block, conn):
+            continue
+        partner_bt_ind = bt_for_block_list[partner]
+        bt = active_bts[bt_ind]
+        other = active_bts[partner_bt_ind]
+        li = bt.atom_to_idx.get(bt.connections[conn].atom)
+        lj = other.atom_to_idx.get(other.connections[partner_conn].atom)
+        if li is None or lj is None:
+            continue
+        i = int(export_idx[block, li])
+        j = int(export_idx[partner, lj])
+        if i < 0 or j < 0:
+            continue
+        if metal_bond(bt, bt_ind, conn) or metal_bond(
+            other, partner_bt_ind, partner_conn
+        ):
+            inter_rows.append((i, j, coord_btype))
+        else:
+            order = ChemBondType(bt.connection_bond_types[conn]).name
+            btype = int(
+                getattr(bond_type_enum, "SINGLE" if order == "AROMATIC" else order)
+            )
+            inter_rows.append((i, j, btype))
+        inter_blocks.append(block)
 
-    bond_array = numpy.array(
-        [
-            (i, j, int(getattr(biotite.structure.BondType, order)))
-            for i, j, order in bonds
-        ],
-        dtype=numpy.int64,
-    ).reshape(-1, 3)
+    n_intra = intra_ia.size
+    n_inter = len(inter_rows)
+    total = n_intra + n_inter
+    if total == 0:
+        bond_array = numpy.empty((0, 3), dtype=numpy.int64)
+    elif n_inter == 0:
+        bond_array = numpy.column_stack((intra_ia, intra_ib, intra_bt))
+    elif n_intra == 0:
+        bond_array = numpy.asarray(inter_rows, dtype=numpy.int64)
+    else:
+        # Interleave each block's inter-residue bonds immediately after its
+        # intra-residue bonds, matching the block-by-block emission order.
+        inter_arr = numpy.asarray(inter_rows, dtype=numpy.int64)
+        inter_blk_arr = numpy.asarray(inter_blocks, dtype=numpy.intp)
+        n_inter_by_block = numpy.bincount(inter_blk_arr, minlength=n_blocks)
+        inter_before = numpy.cumsum(n_inter_by_block) - n_inter_by_block
+        intra_up_to = numpy.cumsum(n_intra_by_block)
+
+        bond_array = numpy.empty((total, 3), dtype=numpy.int64)
+        intra_pos = numpy.arange(n_intra, dtype=numpy.intp) + numpy.repeat(
+            inter_before, n_intra_by_block
+        )
+        inter_pos = numpy.arange(n_inter, dtype=numpy.intp) + intra_up_to[inter_blk_arr]
+        bond_array[intra_pos, 0] = intra_ia
+        bond_array[intra_pos, 1] = intra_ib
+        bond_array[intra_pos, 2] = intra_bt
+        bond_array[inter_pos] = inter_arr
+
     return biotite.structure.BondList(structure.array_length(), bond_array)
 
 

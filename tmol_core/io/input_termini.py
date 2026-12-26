@@ -289,6 +289,14 @@ def _apply_tail_aliases(
             end_atoms[alt_key] = end_atoms.get(alt_key, 0) | src_end
 
 
+def _terminal_names_by_component(end_atoms):
+    by_comp: dict[str, set[str]] = {}
+    for (component, name), side in end_atoms.items():
+        if side:
+            by_comp.setdefault(component, set()).add(name)
+    return {comp: frozenset(names) for comp, names in by_comp.items()}
+
+
 def _terminal_chemistry_incremental(database, co, parent, parent_co, prefix_len):
     res_snap = tuple(database.residues)
     at_snap = tuple(database.atom_types)
@@ -302,6 +310,7 @@ def _terminal_chemistry_incremental(database, co, parent, parent_co, prefix_len)
         p_equivalence,
         p_res_snap,
         p_at_snap,
+        p_terminal_by_comp,
     ) = _TERMINAL_CHEMISTRY.get_or_create_many(
         (parent,),
         (),
@@ -331,6 +340,7 @@ def _terminal_chemistry_incremental(database, co, parent, parent_co, prefix_len)
             p_equivalence,
             res_snap,
             at_snap,
+            p_terminal_by_comp,
         )
     element = {a.name: a.element for a in at_snap}
     neighbors, end_atoms, ports = dict(p_neighbors), dict(p_end_atoms), dict(p_ports)
@@ -395,6 +405,7 @@ def _terminal_chemistry_incremental(database, co, parent, parent_co, prefix_len)
         equivalence,
         res_snap,
         at_snap,
+        _terminal_names_by_component(end_atoms),
     )
 
 
@@ -453,6 +464,7 @@ def _terminal_chemistry_full(database, co):
         equivalence,
         res_snap,
         at_snap,
+        _terminal_names_by_component(end_atoms),
     )
 
 
@@ -526,10 +538,10 @@ def _lookup_terminal_chemistry(database, co):
         entry = _terminal_chemistry_state(
             database, effective_co, is_default_co=is_default_co
         )
-    return entry[:5]
+    return (*entry[:5], entry[9])
 
 
-def _with_stated_termini(structure, database, co=None):
+def _with_stated_termini(structure, database, co=None):  # noqa: C901
     """Fill missing hydrogen bonds and preserve stated terminal chemistry.
 
     A terminal atom's element and bonded parent must match the database. Source
@@ -538,7 +550,7 @@ def _with_stated_termini(structure, database, co=None):
     An existing covalent bond through that connection is an input contradiction.
     Neither atom names nor coordinates change.
     """
-    parents, terminal_atoms, ports, residue_aliases, elements = (
+    parents, terminal_atoms, ports, residue_aliases, elements, terminal_by_comp = (
         _lookup_terminal_chemistry(database, co)
     )
     template = (
@@ -551,32 +563,85 @@ def _with_stated_termini(structure, database, co=None):
     all_bonds, all_bond_types = bonds.get_all_bonds()
     bound = (all_bonds >= 0).any(axis=1)
     flags = np.zeros(len(template), dtype=np.uint8)
-    resolved = np.isfinite(template.coord).all(axis=-1).tolist()
     added_bonds = []
-    elem_list = [str(e).upper() for e in template.element]
+    elem_list = [e.upper() for e in template.element.tolist()]
     res_names = template.res_name.tolist()
     atom_names = template.atom_name.tolist()
     is_h_elem = np.fromiter(
         (e in ("H", "D") for e in elem_list), dtype=bool, count=len(elem_list)
     )
+    unbound_h = ~bound & is_h_elem
+    has_unbound_h = bool(unbound_h.any())
     inferred_bonds = (
         _inferred_residue_bonds(template).get_all_bonds()[0]
-        if np.any(~bound & is_h_elem)
+        if has_unbound_h
         else all_bonds
     )
-    bound_list = bound.tolist()
+    bound_list = bound.tolist() if has_unbound_h else None
+    unbound_h_list = unbound_h.tolist() if has_unbound_h else None
+    inferred_list = inferred_bonds.tolist() if has_unbound_h else None
+    all_bonds_list = None
+    all_types_list = None
+    resolved = None
     metal_set = frozenset(METAL_ELEMENTS)
     noncovalent_set = frozenset(_NONCOVALENT_NEIGHBORS)
     coord_type = int(struc.BondType.COORDINATION)
-    all_bonds_list = all_bonds.tolist()
-    all_types_list = all_bond_types.tolist()
-    inferred_list = (
-        inferred_bonds.tolist() if inferred_bonds is not all_bonds else all_bonds_list
-    )
+    single_bond = struc.BondType.SINGLE
 
-    for begin, end in zip(bounds[:-1], bounds[1:]):
+    for begin, end in zip(bounds[:-1].tolist(), bounds[1:].tolist()):
         res_name = res_names[begin]
         component = residue_aliases.get(res_name, res_name)
+        term_names = terminal_by_comp.get(component)
+        has_term = False
+        has_res_unbound = False
+        if term_names:
+            for i in range(begin, end):
+                if atom_names[i] in term_names:
+                    has_term = True
+                    break
+                if has_unbound_h and unbound_h_list[i]:
+                    has_res_unbound = True
+        elif has_unbound_h:
+            for i in range(begin, end):
+                if unbound_h_list[i]:
+                    has_res_unbound = True
+                    break
+        if not has_term and not has_res_unbound:
+            continue
+
+        # Fast path: residue has only non-terminal unbound hydrogens.
+        if not has_term:
+            atoms = {atom_names[i]: i for i in range(begin, end)}
+            for name, index in atoms.items():
+                if not unbound_h_list[index]:
+                    continue
+                if "H" not in elements.get((component, name), ()):
+                    continue
+                neighbors = [nb for nb in inferred_list[index] if nb >= 0]
+                if not neighbors:
+                    candidates = parents.get((component, name), ())
+                    if len(candidates) == 1:
+                        cand = atoms.get(next(iter(candidates)))
+                        if cand is not None and elem_list[cand] in elements.get(
+                            (component, atom_names[cand]), ()
+                        ):
+                            neighbors = [cand]
+                if len(neighbors) == 1:
+                    nb = neighbors[0]
+                    if (
+                        begin <= nb < end
+                        and atoms.get(atom_names[nb]) == nb
+                        and elem_list[nb]
+                        in elements.get((component, atom_names[nb]), ())
+                    ):
+                        added_bonds.append((index, nb, single_bond))
+            continue
+
+        if resolved is None:
+            resolved = np.isfinite(template.coord).all(axis=-1).tolist()
+        if all_bonds_list is None:
+            all_bonds_list = all_bonds.tolist()
+            all_types_list = all_bond_types.tolist()
         atoms = {atom_names[i]: i for i in range(begin, end)}
         stated = 0
         valid_parents = {
@@ -585,21 +650,22 @@ def _with_stated_termini(structure, database, co=None):
             if elem_list[i] in elements.get((component, n), ())
         }
         for name, index in atoms.items():
-            candidates = parents.get((component, name), ())
             raw_kind = elem_list[index]
             kind = "H" if raw_kind == "D" else raw_kind
             terminal = terminal_atoms.get((component, name), 0)
-            if kind not in elements.get((component, name), ()) or (
-                not terminal and not (kind == "H" and not bound_list[index])
-            ):
+            is_unbound = has_unbound_h and kind == "H" and not bound_list[index]
+            if not terminal and not is_unbound:
                 continue
+            if kind not in elements.get((component, name), ()):
+                continue
+            candidates = parents.get((component, name), ())
             expected = {atoms[n] for n in candidates if n in atoms} & valid_parents
-            if kind == "H" and not bound_list[index]:
+            if is_unbound:
                 neighbors = [nb for nb in inferred_list[index] if nb >= 0]
                 if not neighbors and len(candidates) == 1:
                     neighbors = list(expected)
                 if len(neighbors) == 1 and neighbors[0] in valid_parents:
-                    added_bonds.append((index, neighbors[0], struc.BondType.SINGLE))
+                    added_bonds.append((index, neighbors[0], single_bond))
             else:
                 neighbors = [
                     nb
@@ -611,25 +677,28 @@ def _with_stated_termini(structure, database, co=None):
             if resolved[index] and set(neighbors) <= expected:
                 stated |= terminal
         flags[begin:end] = stated
-        for side in (1, 2):
-            parent = atoms.get(ports.get((component, side)))
-            if not stated & side or parent is None:
-                continue
-            for neighbor, kind in zip(all_bonds_list[parent], all_types_list[parent]):
-                if neighbor < 0:
+        if stated:
+            for side in (1, 2):
+                parent = atoms.get(ports.get((component, side)))
+                if not stated & side or parent is None:
                     continue
-                if (
-                    not begin <= neighbor < end
-                    and kind != coord_type
-                    and elem_list[neighbor] not in noncovalent_set
+                for neighbor, kind in zip(
+                    all_bonds_list[parent], all_types_list[parent]
                 ):
-                    raise ValueError(
-                        "Stated terminus conflicts with a covalent connection: "
-                        f"{template.chain_id[parent]}:{template.res_id[parent]}:"
-                        f"{component}/{template.atom_name[parent]} -- "
-                        f"{template.chain_id[neighbor]}:{template.res_id[neighbor]}:"
-                        f"{template.res_name[neighbor]}/{template.atom_name[neighbor]}"
-                    )
+                    if neighbor < 0:
+                        continue
+                    if (
+                        not begin <= neighbor < end
+                        and kind != coord_type
+                        and elem_list[neighbor] not in noncovalent_set
+                    ):
+                        raise ValueError(
+                            "Stated terminus conflicts with a covalent connection: "
+                            f"{template.chain_id[parent]}:{template.res_id[parent]}:"
+                            f"{component}/{template.atom_name[parent]} -- "
+                            f"{template.chain_id[neighbor]}:{template.res_id[neighbor]}:"
+                            f"{template.res_name[neighbor]}/{template.atom_name[neighbor]}"
+                        )
     if (
         not added_bonds
         and not flags.any()

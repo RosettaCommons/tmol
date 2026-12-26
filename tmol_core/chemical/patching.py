@@ -1,4 +1,7 @@
 from collections.abc import Iterable
+from dataclasses import dataclass
+from functools import lru_cache
+from types import MappingProxyType
 
 from typing import Tuple
 import weakref
@@ -16,10 +19,154 @@ from tmol_core.chemical import (
 from tmol_core.extern.pysmiles import read_smiles
 
 import attr
-import copy
 
 import networkx as nx
-import networkx.algorithms.isomorphism as iso
+
+
+class _CompactResGraph:
+    __slots__ = (
+        "nodes",
+        "elements",
+        "adj",
+        "adj_list",
+        "by_element",
+        "wildcard_nodes",
+        "edges",
+        "_nx_graph",
+    )
+
+    def __init__(
+        self,
+        nodes,
+        elements,
+        adj,
+        adj_list,
+        by_element,
+        wildcard_nodes,
+        edges,
+    ):
+        self.nodes = nodes
+        self.elements = elements
+        self.adj = adj
+        self.adj_list = adj_list
+        self.by_element = by_element
+        self.wildcard_nodes = wildcard_nodes
+        self.edges = edges
+        self._nx_graph = None
+
+    def to_nx(self) -> nx.Graph:
+        if self._nx_graph is None:
+            mol = nx.Graph()
+            elements = self.elements
+            for n in self.nodes:
+                elem = elements[n]
+                if elem is None:
+                    mol.add_node(n)
+                else:
+                    mol.add_node(n, element=elem)
+            for u, v in self.edges:
+                mol.add_edge(u, v)
+            self._nx_graph = mol
+        return self._nx_graph
+
+
+@dataclass(frozen=True, slots=True)
+class _CompactPattern:
+    nodes: tuple
+    check_order: tuple
+    names: MappingProxyType
+    elements: MappingProxyType
+    placeholders: MappingProxyType
+    adj: MappingProxyType
+    edges: tuple
+
+    def to_nx(self) -> nx.Graph:
+        mol = nx.Graph()
+        names = self.names
+        elements = self.elements
+        for n in self.nodes:
+            elem = elements[n]
+            if elem is None:
+                mol.add_node(n, name=names[n])
+            else:
+                mol.add_node(n, name=names[n], element=elem)
+        for u, v in self.edges:
+            mol.add_edge(u, v)
+        return mol
+
+
+def _elem_filter_rank(elem) -> int:
+    if elem is None:
+        return 4
+    if elem.startswith("{"):
+        return 0
+    if elem in ("C", "H"):
+        return 3
+    if elem in ("N", "O"):
+        return 2
+    return 1
+
+
+def _atoms_match(x, y):
+    return "element" not in y or "element" not in x or x["element"] == y["element"]
+
+
+def _compile_nx_resgraph(resgraph) -> _CompactResGraph:
+    nodes = tuple(resgraph.nodes())
+    elements = {}
+    adj = {}
+    adj_list = {}
+    by_element: dict = {}
+    wildcard_nodes = []
+    for n, data in resgraph.nodes(data=True):
+        elem = data.get("element")
+        elements[n] = elem
+        if elem is None:
+            wildcard_nodes.append(n)
+        else:
+            by_element.setdefault(elem, []).append(n)
+        nbrs = tuple(resgraph.neighbors(n))
+        adj_list[n] = nbrs
+        adj[n] = frozenset(nbrs)
+    return _CompactResGraph(
+        nodes,
+        elements,
+        adj,
+        adj_list,
+        {k: tuple(v) for k, v in by_element.items()},
+        tuple(wildcard_nodes),
+        tuple(resgraph.edges()),
+    )
+
+
+def _compile_nx_pattern(patchgraph) -> _CompactPattern:
+    nodes = tuple(patchgraph.nodes())
+    names = {}
+    elements = {}
+    placeholders = {}
+    adj = {}
+    for n, data in patchgraph.nodes(data=True):
+        names[n] = data["name"]
+        elements[n] = data.get("element")
+        placeholders[n] = "<" + data["name"] + ">"
+        adj[n] = tuple(patchgraph.neighbors(n))
+    check_order = tuple(sorted(nodes, key=lambda n: _elem_filter_rank(elements[n])))
+    return _CompactPattern(
+        nodes=nodes,
+        check_order=check_order,
+        names=MappingProxyType(names),
+        elements=MappingProxyType(elements),
+        placeholders=MappingProxyType(placeholders),
+        adj=MappingProxyType(adj),
+        edges=tuple(patchgraph.edges()),
+    )
+
+
+@lru_cache(maxsize=256)
+def _compiled_pattern(pattern: str) -> _CompactPattern:
+    return _compile_nx_pattern(
+        read_smiles(pattern, explicit_hydrogen=True, do_fill_valence=False)
+    )
 
 
 # build a graph from a restype
@@ -38,24 +185,115 @@ class RestypeGraphBuilder:
             mol.add_edge(x.name, x.atom)
         return mol
 
+    def _compact_from_raw_res(self, r) -> _CompactResGraph:
+        atomtypedict = self.atomtypedict
+        nodes = []
+        elements = {}
+        adj_sets: dict = {}
+        adj_lists: dict = {}
+        by_element: dict = {}
+        edges = []
 
-# remove all atom references from a raw restype
-# delete atoms, bonds, torsions, connections, and mainchain entries involving atom
-def _remove_atom(res, atom):
-    res.atoms = tuple(x for x in res.atoms if x.name != atom)
-    res.bonds = tuple(b for b in res.bonds if b[0] != atom and b[1] != atom)
+        for x in r.atoms:
+            name = x.name
+            elem = atomtypedict[x.atom_type]
+            if name not in adj_sets:
+                nodes.append(name)
+                adj_sets[name] = set()
+                adj_lists[name] = []
+                by_element.setdefault(elem, []).append(name)
+            elif elements.get(name) != elem:
+                old = elements.get(name)
+                if old in by_element:
+                    by_element[old].remove(name)
+                by_element.setdefault(elem, []).append(name)
+            elements[name] = elem
+
+        for x in r.bonds:
+            u, v = x[0], x[1]
+            if u not in adj_sets:
+                nodes.append(u)
+                adj_sets[u] = set()
+                adj_lists[u] = []
+                elements[u] = None
+            if v not in adj_sets:
+                nodes.append(v)
+                adj_sets[v] = set()
+                adj_lists[v] = []
+                elements[v] = None
+            su = adj_sets[u]
+            if v not in su:
+                su.add(v)
+                adj_lists[u].append(v)
+            sv = adj_sets[v]
+            if u not in sv:
+                sv.add(u)
+                adj_lists[v].append(u)
+            edges.append((u, v))
+
+        for x in r.connections:
+            name = x.name
+            elem = "{" + name + "}"
+            if name not in adj_sets:
+                nodes.append(name)
+                adj_sets[name] = set()
+                adj_lists[name] = []
+                by_element.setdefault(elem, []).append(name)
+            elif elements.get(name) != elem:
+                old = elements.get(name)
+                if old in by_element:
+                    by_element[old].remove(name)
+                by_element.setdefault(elem, []).append(name)
+            elements[name] = elem
+            v = x.atom
+            if v not in adj_sets:
+                nodes.append(v)
+                adj_sets[v] = set()
+                adj_lists[v] = []
+                elements[v] = None
+            su = adj_sets[name]
+            if v not in su:
+                su.add(v)
+                adj_lists[name].append(v)
+            sv = adj_sets[v]
+            if name not in sv:
+                sv.add(name)
+                adj_lists[v].append(name)
+            edges.append((name, v))
+
+        wildcard_nodes = tuple(n for n in nodes if elements[n] is None)
+        return _CompactResGraph(
+            tuple(nodes),
+            elements,
+            adj_sets,
+            {k: tuple(v) for k, v in adj_lists.items()},
+            {k: tuple(v) for k, v in by_element.items()},
+            wildcard_nodes,
+            tuple(edges),
+        )
+
+
+def _remove_atoms(res, atoms: set[str]):
+    if not atoms:
+        return res
+    res.atoms = tuple(x for x in res.atoms if x.name not in atoms)
+    res.bonds = tuple(b for b in res.bonds if b[0] not in atoms and b[1] not in atoms)
     res.io_bond_orders = tuple(
-        b for b in res.io_bond_orders if b[0] != atom and b[1] != atom
-    )
-    res.torsions = tuple(
-        x for x in res.torsions if atom not in [x.a.atom, x.b.atom, x.c.atom, x.d.atom]
+        b for b in res.io_bond_orders if b[0] not in atoms and b[1] not in atoms
     )
     res.torsions = tuple(
         x
         for x in res.torsions
-        if atom not in [x.a.connection, x.b.connection, x.c.connection, x.d.connection]
+        if x.a.atom not in atoms
+        and x.b.atom not in atoms
+        and x.c.atom not in atoms
+        and x.d.atom not in atoms
+        and x.a.connection not in atoms
+        and x.b.connection not in atoms
+        and x.c.connection not in atoms
+        and x.d.connection not in atoms
     )
-    res.connections = tuple(x for x in res.connections if x.name != atom)
+    res.connections = tuple(x for x in res.connections if x.name not in atoms)
     # a chi sample names a torsion; one whose torsion has just gone with the
     #    atom would name nothing
     remaining = {x.name for x in res.torsions}
@@ -64,15 +302,21 @@ def _remove_atom(res, atom):
     # atom_downstream_of_conn indexes every mainchain atom, so a patch that drops
     # one (e.g. the DNA 5' terminus dropping P) must drop it here too
     mainchain = res.properties.polymer.mainchain_atoms
-    if mainchain is not None and atom in mainchain:
+    if mainchain is not None and any(x in atoms for x in mainchain):
         res.properties = attr.evolve(
             res.properties,
             polymer=attr.evolve(
                 res.properties.polymer,
-                mainchain_atoms=tuple(x for x in mainchain if x != atom),
+                mainchain_atoms=tuple(x for x in mainchain if x not in atoms),
             ),
         )
     return res
+
+
+# remove all atom references from a raw restype
+# delete atoms, bonds, torsions, connections, and mainchain entries involving atom
+def _remove_atom(res, atom):
+    return _remove_atoms(res, {atom})
 
 
 def _modify_atom(res, atom):
@@ -153,16 +397,27 @@ def _icoors_in_dependency_order(icoors):
     while pending:
         deferred = []
         for icoor in pending:
-            frame = (icoor.parent, icoor.grand_parent, icoor.great_grand_parent)
-            if icoor.parent == icoor.name:
+            name = icoor.name
+            p = icoor.parent
+            if p == name:
                 # the root: it is built from nothing, so nothing constrains it
-                frame = ()
-            if all(
-                name not in defined or name in emitted or name == icoor.name
-                for name in frame
+                ordered.append(icoor)
+                emitted.add(name)
+            elif (
+                (p not in defined or p in emitted)
+                and (
+                    icoor.grand_parent not in defined
+                    or icoor.grand_parent in emitted
+                    or icoor.grand_parent == name
+                )
+                and (
+                    icoor.great_grand_parent not in defined
+                    or icoor.great_grand_parent in emitted
+                    or icoor.great_grand_parent == name
+                )
             ):
                 ordered.append(icoor)
-                emitted.add(icoor.name)
+                emitted.add(name)
             else:
                 deferred.append(icoor)
         if len(deferred) == len(pending):
@@ -597,7 +852,54 @@ def _validate_patch_icoors(patch, added_ats_and_conns):
         raise RuntimeError(err_msg)
 
 
-def _pattern_namemaps(variant, resgraph, patchgraph, res=None):
+def _consumed_placeholders(variant) -> set[str]:
+    """Return all atom/connection names that the patch resolves through namemap."""
+    consumed: set[str] = set(variant.remove_atoms)
+    for atom in variant.modify_atoms:
+        consumed.add(atom.name)
+    for conn in variant.add_connections:
+        consumed.add(conn.atom)
+    for bond in variant.add_bonds:
+        consumed.add(bond[0])
+        consumed.add(bond[1])
+    for ic in variant.icoors:
+        for field in (
+            ic.name,
+            ic.source,
+            ic.parent,
+            ic.grand_parent,
+            ic.great_grand_parent,
+        ):
+            if field is not None:
+                consumed.add(field)
+    for torsion in variant.add_torsions:
+        for ref in (torsion.a, torsion.b, torsion.c, torsion.d):
+            if ref.atom is not None:
+                consumed.add(ref.atom)
+            if ref.connection is not None:
+                consumed.add(ref.connection)
+    return consumed
+
+
+def _nx_pattern_namemaps(resgraph, patchgraph, modded_tuple, expected_count=None):
+    nx_rg = resgraph if isinstance(resgraph, nx.Graph) else resgraph.to_nx()
+    nx_pg = patchgraph if isinstance(patchgraph, nx.Graph) else patchgraph.to_nx()
+    gm = nx.algorithms.isomorphism.GraphMatcher(nx_rg, nx_pg, node_match=_atoms_match)
+    pg_nodes = nx_pg.nodes
+    seen_mod: set = set()
+    namemaps: list[dict] = []
+    for match in gm.subgraph_monomorphisms_iter():
+        namemap = {"<" + pg_nodes[y]["name"] + ">": x for x, y in match.items()}
+        mod_key = tuple(namemap[x] for x in modded_tuple)
+        if mod_key not in seen_mod:
+            seen_mod.add(mod_key)
+            namemaps.append(namemap)
+            if expected_count is not None and len(seen_mod) == expected_count:
+                break
+    return namemaps
+
+
+def _pattern_namemaps(variant, resgraph, patchgraph, res=None):  # noqa: C901
     """Each distinct way the patch's pattern binds to the residue.
 
     A namemap sends every pattern placeholder to the name it matched, which is
@@ -621,21 +923,164 @@ def _pattern_namemaps(variant, resgraph, patchgraph, res=None):
             return []
         return [namemap]
 
-    def atoms_match(x, y):
-        return "element" not in y or "element" not in x or x["element"] == y["element"]
+    rg = (
+        resgraph
+        if isinstance(resgraph, _CompactResGraph)
+        else _compile_nx_resgraph(resgraph)
+    )
+    pg = (
+        patchgraph
+        if isinstance(patchgraph, _CompactPattern)
+        else _compile_nx_pattern(patchgraph)
+    )
 
-    gm = iso.GraphMatcher(resgraph, patchgraph, node_match=atoms_match)
+    p_nodes = pg.nodes
+    n_pat = len(p_nodes)
+    if n_pat == 0:
+        return [{}]
+
+    r_adj = rg.adj
+    r_adj_list = rg.adj_list
+    p_adj = pg.adj
+    p_elems = pg.elements
+    p_placeholders = pg.placeholders
+
+    # Compute feasible residue candidates per pattern node (element + degree + self-loop).
+    # Check rare/connection elements first so non-matching patterns exit on node 0.
+    cands: dict = {}
+    cands_set: dict = {}
+    for v in pg.check_order:
+        p_nbrs = p_adj[v]
+        p_deg = len(p_nbrs)
+        has_self = v in p_nbrs
+        elem = p_elems[v]
+        if elem is None:
+            pool = rg.nodes
+        else:
+            pool = rg.by_element.get(elem, ())
+            if rg.wildcard_nodes:
+                pool = (*pool, *rg.wildcard_nodes)
+        feasible = [
+            u
+            for u in pool
+            if len(r_adj[u]) >= p_deg and (not has_self or u in r_adj[u])
+        ]
+        if not feasible:
+            return []
+        cands[v] = feasible
+        cands_set[v] = set(feasible)
+
+    # Choose a connected search order starting from the most constrained pattern node.
+    remaining = list(p_nodes)
+    order = []
+    placed_idx: dict = {}
+    back_neighbors: list[tuple[int, ...]] = []
+    while remaining:
+        if placed_idx:
+            connected = [
+                v for v in remaining if any(nb in placed_idx for nb in p_adj[v])
+            ]
+        else:
+            connected = []
+        pool = connected if connected else remaining
+        best = min(
+            pool,
+            key=lambda v: (
+                len(cands[v]),
+                -sum(1 for nb in p_adj[v] if nb in placed_idx),
+                -len(p_adj[v]),
+            ),
+        )
+        remaining.remove(best)
+        placed_idx[best] = len(order)
+        order.append(best)
+        back_neighbors.append(
+            tuple(
+                placed_idx[nb] for nb in p_adj[best] if nb in placed_idx and nb != best
+            )
+        )
+
+    ordered_cands = [cands[v] for v in order]
+    ordered_cands_set = [cands_set[v] for v in order]
+
     _added, modded, _deleted = _get_modified_atoms(variant)
+    modded_tuple = tuple(modded)
+    ph_to_search = {p_placeholders[v]: i for i, v in enumerate(order)}
+    modded_idx = tuple(ph_to_search[x] for x in modded_tuple)
+    modded_set = set(modded_tuple)
+    extra_consumed_idx = tuple(
+        ph_to_search[x]
+        for x in sorted(_consumed_placeholders(variant))
+        if x in ph_to_search and x not in modded_set
+    )
+    ordered_phs = tuple(p_placeholders[v] for v in order)
 
-    unique, namemaps = [], []
-    for subgraph_x in gm.subgraph_monomorphisms_iter():
-        namemap = {
-            "<" + patchgraph.nodes[y]["name"] + ">": x for x, y in subgraph_x.items()
-        }
-        mod_i = [namemap[x] for x in modded]
-        if mod_i not in unique:
-            unique.append(mod_i)
-            namemaps.append(namemap)
+    # Stream monomorphisms and deduplicate on the fly so highly symmetric graphs
+    # (e.g. neopentane) never materialize all embeddings in memory. If a patch
+    # consumes placeholders omitted from mod_key (deletions, icoors, torsions,
+    # connections, bonds) and encounters competing embeddings that disagree on
+    # any of them for the same mod_key, delegate to streaming NetworkX
+    # GraphMatcher (stopping once all distinct mod_keys are found) so the
+    # representative matches the installed NetworkX version identically.
+    seen_mod: dict | set = {} if extra_consumed_idx else set()
+    namemaps: list[dict] = []
+    ambiguous = False
+    mapped = [None] * n_pat
+    used: set = set()
+
+    def _search(depth: int) -> None:
+        nonlocal ambiguous
+        if depth == n_pat:
+            mod_key = tuple(mapped[i] for i in modded_idx)
+            if extra_consumed_idx:
+                extra_vals = tuple(mapped[i] for i in extra_consumed_idx)
+                prev = seen_mod.get(mod_key)
+                if prev is None:
+                    seen_mod[mod_key] = extra_vals
+                    namemaps.append({ordered_phs[i]: mapped[i] for i in range(n_pat)})
+                elif prev != extra_vals:
+                    ambiguous = True
+            elif mod_key not in seen_mod:
+                seen_mod.add(mod_key)
+                namemaps.append({ordered_phs[i]: mapped[i] for i in range(n_pat)})
+            return
+
+        backs = back_neighbors[depth]
+        if backs:
+            cset = ordered_cands_set[depth]
+            if len(backs) == 1:
+                for u in r_adj_list[mapped[backs[0]]]:
+                    if u in cset and u not in used:
+                        mapped[depth] = u
+                        used.add(u)
+                        _search(depth + 1)
+                        used.remove(u)
+            else:
+                b0 = backs[0]
+                other_adj = tuple(r_adj[mapped[b]] for b in backs[1:])
+                for u in r_adj_list[mapped[b0]]:
+                    if (
+                        u in cset
+                        and u not in used
+                        and all(u in adj_s for adj_s in other_adj)
+                    ):
+                        mapped[depth] = u
+                        used.add(u)
+                        _search(depth + 1)
+                        used.remove(u)
+        else:
+            for u in ordered_cands[depth]:
+                if u not in used:
+                    mapped[depth] = u
+                    used.add(u)
+                    _search(depth + 1)
+                    used.remove(u)
+
+    _search(0)
+    if ambiguous:
+        return _nx_pattern_namemaps(
+            resgraph, patchgraph, modded_tuple, expected_count=len(seen_mod)
+        )
     return namemaps
 
 
@@ -719,7 +1164,7 @@ def _do_patch(res, variant, resgraph, patchgraph, marked):  # noqa: C901
     # apply patches
     newreses, newmarked = [], []
     for namemap in namemaps:
-        newmark = copy.deepcopy(marked)
+        newmark = list(marked)
         modded = [namemaps[0][x] for x in modded]
         deleted = [namemaps[0][x] for x in deleted]
 
@@ -764,21 +1209,29 @@ def _do_patch(res, variant, resgraph, patchgraph, marked):  # noqa: C901
         # hydrogens on removed atoms go with them; a prepared residue can carry
         #    some where canonical ones do not (7KW4 A:2 XY7's HOP1/HOP2)
         removed = {namemap[a] for a in variant.remove_atoms if a in namemap}
-        stranded = sorted(
-            name
-            for name, element in resgraph.nodes(data="element")
-            if element in ("H", "D")
-            and name not in removed
-            and resgraph[name]
-            and set(resgraph[name]) <= removed
-        )
+        if isinstance(resgraph, _CompactResGraph):
+            stranded = sorted(
+                name
+                for name, element in resgraph.elements.items()
+                if element in ("H", "D")
+                and name not in removed
+                and resgraph.adj[name]
+                and resgraph.adj[name] <= removed
+            )
+        else:
+            stranded = sorted(
+                name
+                for name, element in resgraph.nodes(data="element")
+                if element in ("H", "D")
+                and name not in removed
+                and resgraph[name]
+                and set(resgraph[name]) <= removed
+            )
         namemap = {**namemap, **{name: name for name in stranded}}
         remove_atoms = (*variant.remove_atoms, *stranded)
 
         # 1. remove atoms
-        for atom in remove_atoms:
-            atom = namemap[atom]
-            newres = _remove_atom(newres, atom)
+        newres = _remove_atoms(newres, {namemap[atom] for atom in remove_atoms})
 
         for atom in variant.modify_atoms:
             atom = attr.evolve(atom, name=namemap[atom.name])
@@ -886,43 +1339,39 @@ def _patch_residue(res, variants, graph_builder):
     applicable = [v for v in variants if v.applies_to.matches(res)]
     applicable.sort(key=_donor_patch_order)
 
-    resvariants, resvariantnames, marked_atoms = [res], [""], [[]]
-    done = False
-    while not done:
-        done = True
-
-        # newly added variants, variant names, marked atoms
-        rv_new, rvn_new, ma_new = [], [], []
-        for res_i, name_i, mark_i in zip(resvariants, resvariantnames, marked_atoms):
-            resgraph = graph_builder.from_raw_res(res_i)
+    resvariants = [res]
+    frontier = [(res, (), [])]
+    seen_tags = {()}
+    while frontier:
+        next_frontier = []
+        for res_i, name_i, mark_i in frontier:
+            resgraph = None
             for variant in applicable:
-                newtag = [*name_i, variant.name]
-                newtag.sort()
-                if newtag in resvariantnames or newtag in rvn_new:
+                newtag = tuple(sorted((*name_i, variant.name)))
+                if newtag in seen_tags:
                     continue  # we already made this variant
 
+                if resgraph is None:
+                    resgraph = graph_builder._compact_from_raw_res(res_i)
                 patchgraph = (
-                    read_smiles(
-                        variant.pattern,
-                        explicit_hydrogen=True,
-                        do_fill_valence=False,
-                    )
-                    if variant.pattern
-                    else None
+                    _compiled_pattern(variant.pattern) if variant.pattern else None
                 )
                 patched_reses, mark_i_new = _do_patch(
                     res_i, variant, resgraph, patchgraph, mark_i
                 )
 
                 if len(patched_reses) > 0:
-                    rv_new.extend(patched_reses)
-                    rvn_new.extend((newtag,) * len(patched_reses))
-                    ma_new.extend(mark_i_new)
-                    done = False  # added new residues
+                    seen_tags.add(newtag)
+                    resvariants.extend(patched_reses)
+                    for patched_res, new_mark in zip(patched_reses, mark_i_new):
+                        next_frontier.append((patched_res, newtag, new_mark))
 
-        resvariants.extend(rv_new)
-        resvariantnames.extend(rvn_new)
-        marked_atoms.extend(ma_new)
+            if resgraph is None:
+                atomtypedict = graph_builder.atomtypedict
+                for atom in res_i.atoms:
+                    atomtypedict[atom.atom_type]
+
+        frontier = next_frontier
     return resvariants
 
 
