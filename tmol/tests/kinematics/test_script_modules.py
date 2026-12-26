@@ -1,10 +1,11 @@
+import attr
 import pytest
 import typing
 import numpy
 
 import torch
 
-from tmol import PoseStack, PackedBlockTypes
+from tmol import PoseStack, PoseStackBuilder, PackedBlockTypes
 from tmol.io._pose_stack_construction import _pose_stack_from_canonical_form
 from tmol.io._canonical import (
     _canonical_form_from_pdb,
@@ -19,12 +20,17 @@ from tmol.kinematics import (
     NodeType,
     PoseStackKinematicsModule,
     inverseKin,
+    set_named_torsions,
+    torsion_labels,
 )
 from tmol.kinematics._kinematics import (
     KinForest,
     KinForestScanOrdering,
     MinimizerMap,
 )
+from tmol_core.chemical import Torsion, UnresolvedAtom
+from tmol_core.chemical.restypes import RefinedResidueType
+from tmol_core.pose.query import get_named_torsions
 
 from tmol.kinematics.compiled._compiled_ops import (
     _forward_with_ht_batched_op,
@@ -547,6 +553,472 @@ def test_movemap_named_torsions_for_blocks_and_atom_dof_phi_c(
     b3_nodes = (km.kmd.forest.id >= b3_start) & (km.kmd.forest.id < b3_start + n3)
     assert int(b3_nodes.sum().item()) == n3
     assert not bool(mask_slice[b3_nodes].any().item())
+
+
+def test_movemap_cutpoint_torsions_do_not_alias_or_race(
+    ubq_pdb, pose_stack_system2, torch_device
+):
+    pose, ff = pose_stack_system2
+    km = PoseStackKinematicsModule(pose, ff)
+    b2_start = int(pose.block_coord_offset[0, 2].item())
+    b3_start = int(pose.block_coord_offset[0, 3].item())
+    b3_n_node = int((km.kmd.forest.id == b3_start).nonzero()[0].item())
+
+    mm_b2 = MoveMap.from_pose_stack(pose)
+    mm_b2.set_move_all_named_torsions_for_blocks(0, 2, True)
+    mm_b3 = MoveMap.from_pose_stack(pose)
+    mm_b3.set_move_all_named_torsions_for_blocks(0, 3, True)
+    mm_all_minus_b2 = MoveMap.from_pose_stack(pose)
+    mm_all_minus_b2.move_all_named_torsions = True
+    mm_all_minus_b2.set_move_all_named_torsions_for_blocks(0, 2, False)
+
+    # Block 2's omega crosses the cutpoint into block 3's N atom; it is not a
+    # DOF in this fold forest and must neither alias nor race with block 3's phi.
+    ref_b2 = MinimizerMap(pose, km.kmd, mm_b2).dof_mask
+    ref_b3 = MinimizerMap(pose, km.kmd, mm_b3).dof_mask
+    ref_minus = MinimizerMap(pose, km.kmd, mm_all_minus_b2).dof_mask
+
+    enabled_b2 = km.kmd.forest.id[ref_b2[:, BondDOFTypes.phi_c]]
+    assert bool(((enabled_b2 >= b2_start) & (enabled_b2 < b3_start)).all().item())
+    assert not bool(ref_b2[b3_n_node, BondDOFTypes.phi_c].item())
+    assert bool(ref_b3[b3_n_node, BondDOFTypes.phi_c].item())
+    assert bool(ref_minus[b3_n_node, BondDOFTypes.phi_c].item())
+
+    for _ in range(20):
+        assert torch.equal(MinimizerMap(pose, km.kmd, mm_b2).dof_mask, ref_b2)
+        assert torch.equal(MinimizerMap(pose, km.kmd, mm_b3).dof_mask, ref_b3)
+        assert torch.equal(
+            MinimizerMap(pose, km.kmd, mm_all_minus_b2).dof_mask, ref_minus
+        )
+
+    # torsion_labels and set_named_torsions must agree on cutpoint ownership,
+    # and every accepted set_named_torsions call must round-trip the measured
+    # dihedral angle (including rejecting cutpoint-broken block 2 psi, block 2
+    # omega, and block 3 phi).
+    labels, label_nodes = torsion_labels(pose, km, 0)
+    assert len(set(label_nodes.tolist())) == int(label_nodes.numel())
+    cutpoint_rejected = {(2, "psi"), (2, "omega"), (3, "phi")}
+    accepted_count = 0
+    for block in range(pose.max_n_blocks):
+        bt = pose.packed_block_types.active_block_types[
+            int(pose.block_type_ind[0, block].item())
+        ]
+        for tor in bt.torsions:
+            before = float(get_named_torsions(pose, 0, block, tor.name, degrees=True))
+            target = ((before + 25.0 + 180.0) % 360.0) - 180.0
+            if (block, tor.name) in cutpoint_rejected:
+                with pytest.raises(ValueError, match="not a bonded degree of freedom"):
+                    set_named_torsions(
+                        pose, 0, block, tor.name, target, fold_forest=ff, degrees=True
+                    )
+            else:
+                moved = set_named_torsions(
+                    pose, 0, block, tor.name, target, fold_forest=ff, degrees=True
+                )
+                after = float(
+                    get_named_torsions(moved, 0, block, tor.name, degrees=True)
+                )
+                err = abs(((after - target + 180.0) % 360.0) - 180.0)
+                assert err < 1e-2, (block, tor.name, before, target, after)
+                accepted_count += 1
+    assert len(labels) == accepted_count
+
+    # Stress multi-pose cutpoints across both reverse-polymer and jump-entered
+    # boundaries, checking CPU/CUDA parity and non_ideal=True.
+    co = _default_canonical_ordering()
+    poses_by_dev = {}
+    for dev in (
+        (torch.device("cpu"),)
+        if torch_device.type == "cpu"
+        else (torch.device("cpu"), torch_device)
+    ):
+        pbt = _default_packed_block_types(dev)
+        one = _pose_stack_from_canonical_form(
+            co,
+            pbt,
+            *_canonical_form_from_pdb(
+                co, ubq_pdb, dev, residue_start=0, residue_end=12
+            ),
+        )
+        poses_by_dev[dev.type] = PoseStackBuilder.from_poses([one] * 4, device=dev)
+
+    # Cutpoints at 2-/-3 (reverse polymer 4->3), 5-/-6 (jump at 6), 8-/-9 (reverse 10->9).
+    edges = numpy.zeros((4, 11, 4), dtype=int)
+    for p in range(4):
+        edges[p, 0] = [EdgeType.root_jump, -1, 1, 0]
+        edges[p, 1] = [EdgeType.polymer, 1, 0, 0]
+        edges[p, 2] = [EdgeType.polymer, 1, 2, 0]
+        edges[p, 3] = [EdgeType.jump, 1, 4, 0]
+        edges[p, 4] = [EdgeType.polymer, 4, 3, 0]
+        edges[p, 5] = [EdgeType.polymer, 4, 5, 0]
+        edges[p, 6] = [EdgeType.jump, 4, 6, 1]
+        edges[p, 7] = [EdgeType.polymer, 6, 8, 0]
+        edges[p, 8] = [EdgeType.jump, 6, 10, 2]
+        edges[p, 9] = [EdgeType.polymer, 10, 9, 0]
+        edges[p, 10] = [EdgeType.polymer, 10, 11, 0]
+    ff_multi = FoldForest(
+        max_n_edges=11, n_edges=numpy.full((4,), 11, dtype=int), edges=edges
+    )
+
+    kms = {k: PoseStackKinematicsModule(p, ff_multi) for k, p in poses_by_dev.items()}
+    for non_ideal in (False, True):
+        for global_on, toggled_blocks in (
+            (False, [2, 5, 8]),
+            (True, [2, 5, 8]),
+            (False, [3, 6, 9]),
+        ):
+            masks = {}
+            for k, p in poses_by_dev.items():
+                mm = MoveMap.from_pose_stack(p)
+                mm.move_all_named_torsions = global_on
+                mm.non_ideal = non_ideal
+                for b in toggled_blocks:
+                    mm.set_move_all_named_torsions_for_blocks(
+                        slice(None), b, not global_on
+                    )
+                masks[k] = MinimizerMap(p, kms[k].kmd, mm).dof_mask
+                for _ in range(5):
+                    assert torch.equal(
+                        MinimizerMap(p, kms[k].kmd, mm).dof_mask, masks[k]
+                    )
+            if "cuda" in masks:
+                assert torch.equal(masks["cuda"].cpu(), masks["cpu"])
+
+
+def _clone_restype(rt: RefinedResidueType, **overrides) -> RefinedResidueType:
+    base_cls = RefinedResidueType.__bases__[0]
+    init_fields = {
+        f.name: getattr(rt, f.name) for f in base_cls.__attrs_attrs__ if f.init
+    }
+    init_fields.update(overrides)
+    return RefinedResidueType(**init_fields)
+
+
+def test_movemap_and_named_torsions_central_bond_counterexamples(
+    pose_stack_system2, torch_device
+):
+    pose_orig, ff_cut = pose_stack_system2
+    pbt_orig = pose_orig.packed_block_types
+    orig_rts = [
+        pbt_orig.active_block_types[int(i)]
+        for i in pose_orig.block_type_ind[0].tolist()
+    ]
+    ile_rt, phe_rt = orig_rts[2], orig_rts[3]
+    bt_seq = torch.arange(6, dtype=torch.int32, device=torch_device).unsqueeze(0)
+    bt_seq64 = bt_seq.to(torch.int64)
+
+    # Counterexample 1: custom torsion C2-N3-CA3-C3 defined on block 2 across
+    # cutpoint 2-/-3 with block 3 rooted on amide H (H3 -> N3 -> CA3 -> C3).
+    # Even though block 3 is entered via a jump rather than its down connection,
+    # N3 -> CA3 is a real movable KinForest BOND edge with slope +1.
+    remote_phi = Torsion(
+        name="remote_phi",
+        a=UnresolvedAtom(atom="C"),
+        b=UnresolvedAtom(connection="up", bond_sep_from_conn=0),
+        c=UnresolvedAtom(connection="up", bond_sep_from_conn=1),
+        d=UnresolvedAtom(connection="up", bond_sep_from_conn=2),
+    )
+    ile_ce1 = _clone_restype(
+        ile_rt, name="ILE_CE1", torsions=ile_rt.torsions + (remote_phi,)
+    )
+    phe_ce1 = _clone_restype(
+        phe_rt,
+        name="PHE_HROOT",
+        default_jump_connection_atom="H",
+        torsions=tuple(t for t in phe_rt.torsions if t.name != "phi"),
+    )
+    pbt_ce1 = PackedBlockTypes.from_restype_list(
+        pbt_orig.chem_db,
+        pbt_orig.restype_set,
+        [orig_rts[0], orig_rts[1], ile_ce1, phe_ce1, orig_rts[4], orig_rts[5]],
+        device=torch_device,
+    )
+    pose_ce1 = attr.evolve(
+        pose_orig,
+        packed_block_types=pbt_ce1,
+        block_type_ind=bt_seq,
+        block_type_ind64=bt_seq64,
+    )
+    edges_ce1 = numpy.zeros((1, 5, 4), dtype=int)
+    edges_ce1[0, 0] = [EdgeType.root_jump, -1, 1, 0]
+    edges_ce1[0, 1] = [EdgeType.polymer, 1, 0, 0]
+    edges_ce1[0, 2] = [EdgeType.polymer, 1, 2, 0]
+    edges_ce1[0, 3] = [EdgeType.jump, 1, 3, 0]
+    edges_ce1[0, 4] = [EdgeType.polymer, 3, 5, 0]
+    ff_ce1 = FoldForest.from_edges(edges_ce1)
+    km_ce1 = PoseStackKinematicsModule(pose_ce1, ff_ce1)
+
+    b3_off = int(pose_ce1.block_coord_offset[0, 3].item())
+    n3_node = int(
+        (km_ce1.kmd.forest.id == b3_off + phe_ce1.atom_to_idx["N"]).nonzero()[0].item()
+    )
+    ca3_node = int(
+        (km_ce1.kmd.forest.id == b3_off + phe_ce1.atom_to_idx["CA"]).nonzero()[0].item()
+    )
+    assert int(km_ce1.kmd.forest.parent[ca3_node].item()) == n3_node
+    assert int(km_ce1.kmd.forest.doftype[ca3_node].item()) == int(NodeType.bond)
+
+    mm_ce1 = MoveMap.from_pose_stack(pose_ce1)
+    remote_phi_idx = len(ile_ce1.torsions) - 1
+    mm_ce1.set_move_named_torsion_for_blocks(0, 2, remote_phi_idx, True)
+    mask_ce1 = MinimizerMap(pose_ce1, km_ce1.kmd, mm_ce1).dof_mask
+    enabled_ce1 = mask_ce1[:, BondDOFTypes.phi_c].nonzero().flatten().tolist()
+    assert enabled_ce1 == [ca3_node]
+
+    labels_ce1, nodes_ce1 = torsion_labels(pose_ce1, km_ce1, 0)
+    assert ca3_node in nodes_ce1.tolist()
+    assert labels_ce1[nodes_ce1.tolist().index(ca3_node)].endswith(" remote_phi")
+
+    before1 = float(get_named_torsions(pose_ce1, 0, 2, "remote_phi", degrees=True))
+    target1 = ((before1 + 30.0 + 180.0) % 360.0) - 180.0
+    moved_ce1 = set_named_torsions(
+        pose_ce1, 0, 2, "remote_phi", target1, fold_forest=ff_ce1, degrees=True
+    )
+    after1 = float(get_named_torsions(moved_ce1, 0, 2, "remote_phi", degrees=True))
+    assert abs(((after1 - target1 + 180.0) % 360.0) - 180.0) < 1e-2
+
+    # Counterexample 2: reversed-atom-order block 2 omega (CA3-N3-C2-CA2)
+    # across cutpoint 2-/-3 must not alias onto block 2 psi (C2) or race on CUDA.
+    rev_omega = Torsion(
+        name="omega",
+        a=UnresolvedAtom(connection="up", bond_sep_from_conn=1),
+        b=UnresolvedAtom(connection="up", bond_sep_from_conn=0),
+        c=UnresolvedAtom(atom="C"),
+        d=UnresolvedAtom(atom="CA"),
+    )
+    ile_ce2 = _clone_restype(
+        ile_rt,
+        name="ILE_REV_OMEGA",
+        torsions=tuple(rev_omega if t.name == "omega" else t for t in ile_rt.torsions),
+    )
+    pbt_ce2 = PackedBlockTypes.from_restype_list(
+        pbt_orig.chem_db,
+        pbt_orig.restype_set,
+        [orig_rts[0], orig_rts[1], ile_ce2, orig_rts[3], orig_rts[4], orig_rts[5]],
+        device=torch_device,
+    )
+    pose_ce2 = attr.evolve(
+        pose_orig,
+        packed_block_types=pbt_ce2,
+        block_type_ind=bt_seq,
+        block_type_ind64=bt_seq64,
+    )
+    km_ce2 = PoseStackKinematicsModule(pose_ce2, ff_cut)
+    b2_off = int(pose_ce2.block_coord_offset[0, 2].item())
+    c2_node = int(
+        (km_ce2.kmd.forest.id == b2_off + ile_ce2.atom_to_idx["C"]).nonzero()[0].item()
+    )
+    psi_idx = [t.name for t in ile_ce2.torsions].index("psi")
+    omega_idx = [t.name for t in ile_ce2.torsions].index("omega")
+
+    mm_omega_only = MoveMap.from_pose_stack(pose_ce2)
+    mm_omega_only.set_move_named_torsion_for_blocks(0, 2, omega_idx, True)
+    assert int(MinimizerMap(pose_ce2, km_ce2.kmd, mm_omega_only).dof_mask.sum()) == 0
+
+    mm_psi_on_omega_off = MoveMap.from_pose_stack(pose_ce2)
+    mm_psi_on_omega_off.set_move_named_torsion_for_blocks(0, 2, psi_idx, True)
+    mm_psi_on_omega_off.set_move_named_torsion_for_blocks(0, 2, omega_idx, False)
+
+    mm_psi_off_omega_on = MoveMap.from_pose_stack(pose_ce2)
+    mm_psi_off_omega_on.set_move_named_torsion_for_blocks(0, 2, psi_idx, False)
+    mm_psi_off_omega_on.set_move_named_torsion_for_blocks(0, 2, omega_idx, True)
+
+    for _ in range(20):
+        mask_on = MinimizerMap(pose_ce2, km_ce2.kmd, mm_psi_on_omega_off).dof_mask
+        mask_off = MinimizerMap(pose_ce2, km_ce2.kmd, mm_psi_off_omega_on).dof_mask
+        assert bool(mask_on[c2_node, BondDOFTypes.phi_c].item())
+        assert not bool(mask_off[c2_node, BondDOFTypes.phi_c].item())
+
+    with pytest.raises(ValueError, match="not a bonded degree of freedom"):
+        set_named_torsions(pose_ce2, 0, 2, "omega", 170.0, fold_forest=ff_cut)
+
+    # Without the cutpoint, reversed-atom-order omega is a valid forest bond on N3.
+    ff_nocut = FoldForest.reasonable_fold_forest(pose_ce2)
+    km_nocut = PoseStackKinematicsModule(pose_ce2, ff_nocut)
+    b3_off_ce2 = int(pose_ce2.block_coord_offset[0, 3].item())
+    n3_node_ce2 = int(
+        (km_nocut.kmd.forest.id == b3_off_ce2 + orig_rts[3].atom_to_idx["N"])
+        .nonzero()[0]
+        .item()
+    )
+    mask_nocut = MinimizerMap(pose_ce2, km_nocut.kmd, mm_omega_only).dof_mask
+    assert mask_nocut[:, BondDOFTypes.phi_c].nonzero().flatten().tolist() == [
+        n3_node_ce2
+    ]
+
+    before2 = float(get_named_torsions(pose_ce2, 0, 2, "omega", degrees=True))
+    target2 = ((before2 + 20.0 + 180.0) % 360.0) - 180.0
+    moved_ce2 = set_named_torsions(
+        pose_ce2, 0, 2, "omega", target2, fold_forest=ff_nocut, degrees=True
+    )
+    after2 = float(get_named_torsions(moved_ce2, 0, 2, "omega", degrees=True))
+    assert abs(((after2 - target2 + 180.0) % 360.0) - 180.0) < 1e-2
+
+
+def test_aliased_torsions_precedence_and_coupled_batched_updates(ubq_pdb, torch_device):
+    from tmol_core.kinematics.torsion_updates import plan_torsion_updates
+
+    co = _default_canonical_ordering()
+    devs = [torch.device("cpu")]
+    if torch_device.type == "cuda":
+        devs.append(torch_device)
+
+    remote_phi = Torsion(
+        name="remote_phi",
+        a=UnresolvedAtom(atom="C"),
+        b=UnresolvedAtom(connection="up", bond_sep_from_conn=0),
+        c=UnresolvedAtom(connection="up", bond_sep_from_conn=1),
+        d=UnresolvedAtom(connection="up", bond_sep_from_conn=2),
+    )
+    edges = numpy.zeros((1, 5, 4), dtype=int)
+    edges[0, 0] = [EdgeType.root_jump, -1, 1, 0]
+    edges[0, 1] = [EdgeType.polymer, 1, 0, 0]
+    edges[0, 2] = [EdgeType.polymer, 1, 2, 0]
+    edges[0, 3] = [EdgeType.jump, 1, 3, 0]
+    edges[0, 4] = [EdgeType.polymer, 3, 5, 0]
+    ff = FoldForest.from_edges(edges)
+
+    poses_by_dev = {}
+    kms_by_dev = {}
+    for dev in devs:
+        pbt_orig = _default_packed_block_types(dev)
+        pose_orig = _pose_stack_from_canonical_form(
+            co,
+            pbt_orig,
+            *_canonical_form_from_pdb(co, ubq_pdb, dev, residue_start=0, residue_end=6),
+        )
+        orig_rts = [
+            pbt_orig.active_block_types[int(i)]
+            for i in pose_orig.block_type_ind[0].tolist()
+        ]
+        # Keep PHE's native phi AND add remote_phi on ILE so both resolve to CA3.
+        ile_alias = _clone_restype(
+            orig_rts[2],
+            name="ILE_ALIAS",
+            torsions=orig_rts[2].torsions + (remote_phi,),
+        )
+        phe_hroot = _clone_restype(
+            orig_rts[3],
+            name="PHE_HROOT_WITH_PHI",
+            default_jump_connection_atom="H",
+        )
+        pbt_alias = PackedBlockTypes.from_restype_list(
+            pbt_orig.chem_db,
+            pbt_orig.restype_set,
+            [orig_rts[0], orig_rts[1], ile_alias, phe_hroot, orig_rts[4], orig_rts[5]],
+            device=dev,
+        )
+        bt_seq = torch.arange(6, dtype=torch.int32, device=dev).unsqueeze(0)
+        pose_alias = attr.evolve(
+            pose_orig,
+            packed_block_types=pbt_alias,
+            block_type_ind=bt_seq,
+            block_type_ind64=bt_seq.to(torch.int64),
+        )
+        poses_by_dev[dev.type] = pose_alias
+        kms_by_dev[dev.type] = PoseStackKinematicsModule(pose_alias, ff)
+
+    pose = poses_by_dev[torch_device.type]
+    km = kms_by_dev[torch_device.type]
+    ile_bt = pose.packed_block_types.active_block_types[2]
+    phe_bt = pose.packed_block_types.active_block_types[3]
+    remote_phi_idx = len(ile_bt.torsions) - 1
+    phe_phi_idx = [t.name for t in phe_bt.torsions].index("phi")
+    b3_off = int(pose.block_coord_offset[0, 3].item())
+    ca3_node = int(
+        (km.kmd.forest.id == b3_off + phe_bt.atom_to_idx["CA"]).nonzero()[0].item()
+    )
+
+    # 1. Deterministic precedence merge in MinimizerMap (CPU == CUDA, ideal & non-ideal).
+    scenarios = [
+        ("enable_remote_only", False, [(2, remote_phi_idx, True)], True),
+        ("disable_remote_over_global", True, [(2, remote_phi_idx, False)], False),
+        (
+            "equal_level_remote_on_phi_off",
+            False,
+            [(2, remote_phi_idx, True), (3, phe_phi_idx, False)],
+            True,
+        ),
+        (
+            "equal_level_remote_off_phi_on",
+            False,
+            [(2, remote_phi_idx, False), (3, phe_phi_idx, True)],
+            True,
+        ),
+    ]
+    for non_ideal in (False, True):
+        candidate_dofs = (
+            [0, 1, 2, BondDOFTypes.phi_c] if non_ideal else [BondDOFTypes.phi_c]
+        )
+        expected_dofs = [
+            dof
+            for dof in candidate_dofs
+            if not bool(km.kmd.keep_atom_fixed[ca3_node, dof].item())
+        ]
+        for _, global_on, overrides, expected_val in scenarios:
+            masks = {}
+            for dev_key, p in poses_by_dev.items():
+                mm = MoveMap.from_pose_stack(p)
+                mm.move_all_named_torsions = global_on
+                mm.non_ideal = non_ideal
+                for block, tor_idx, flag in overrides:
+                    mm.set_move_named_torsion_for_blocks(0, block, tor_idx, flag)
+                mask = MinimizerMap(p, kms_by_dev[dev_key].kmd, mm).dof_mask
+                for _ in range(10):
+                    assert torch.equal(
+                        MinimizerMap(p, kms_by_dev[dev_key].kmd, mm).dof_mask, mask
+                    )
+                for dof in expected_dofs:
+                    assert bool(mask[ca3_node, dof].item()) is expected_val
+                masks[dev_key] = mask
+            if "cuda" in masks:
+                assert torch.equal(masks["cuda"].cpu(), masks["cpu"])
+
+    # 2. Batched set_named_torsions must reject duplicate controlling nodes.
+    with pytest.raises(ValueError, match="shares the same kinematic bond"):
+        set_named_torsions(
+            pose,
+            [0, 0],
+            [2, 3],
+            ["remote_phi", "phi"],
+            [-95.0, -90.0],
+            fold_forest=ff,
+            degrees=True,
+        )
+
+    # 3. Coupled cross-cut batched updates (block 2 phi moves C2, an outer atom
+    # of remote_phi C2-N3-CA3-C3) must hit BOTH targets in either request order.
+    target_b2_phi = -101.099
+    target_remote_phi = -95.991
+    for names, targets in (
+        (["phi", "remote_phi"], [target_b2_phi, target_remote_phi]),
+        (["remote_phi", "phi"], [target_remote_phi, target_b2_phi]),
+    ):
+        moved = set_named_torsions(
+            pose, 0, 2, names, targets, fold_forest=ff, degrees=True
+        )
+        got_b2_phi = float(get_named_torsions(moved, 0, 2, "phi", degrees=True))
+        got_remote = float(get_named_torsions(moved, 0, 2, "remote_phi", degrees=True))
+        assert abs(((got_b2_phi - target_b2_phi + 180.0) % 360.0) - 180.0) < 1e-2
+        assert abs(((got_remote - target_remote_phi + 180.0) % 360.0) - 180.0) < 1e-2
+
+    # 4. Cyclic cross-cut dependencies raise ValueError cleanly.
+    # Two branches under root 0: 0->1->2->3 and 0->4->5->6.
+    # Torsion A (node 2) has outer atom 6; Torsion B (node 5) has outer atom 3.
+    cyc_parents = numpy.array([0, 0, 1, 2, 0, 4, 5], dtype=numpy.int32)
+    cyc_doftypes = numpy.array([0, 1, 2, 2, 1, 2, 2], dtype=numpy.int32)
+    cyc_requests = [(0, 0, 0, "tor_a"), (0, 1, 0, "tor_b")]
+    cyc_map = {
+        (0, 0, 0): (2, (6, 1, 2, 3)),
+        (0, 1, 0): (5, (3, 4, 5, 6)),
+    }
+    with pytest.raises(ValueError, match="cyclic dependency"):
+        plan_torsion_updates(
+            cyc_requests,
+            lambda p, b, t: cyc_map[(p, b, t)],
+            cyc_parents,
+            cyc_doftypes,
+        )
 
 
 def _build_unbalanced_branched_kinforest(

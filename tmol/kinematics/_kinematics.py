@@ -36,6 +36,9 @@ from tmol_core.kinematics.pose import validate_pose_kinematics_inputs
 from tmol_core.kinematics.torsion_updates import (  # noqa: F401
     collect_torsion_labels,
     controlling_node,
+    controlling_node_and_atoms,
+    layer_torsion_deltas,
+    plan_torsion_updates,
     require_bonded_node,
     set_named_torsions,
 )
@@ -712,17 +715,18 @@ class MinimizerMap:
         pbt = pose_stack.packed_block_types
         self.dof_mask = _minimizer_map_from_movemap(
             kmd.forest.id,
+            kmd.forest.parent,
+            kmd.forest.doftype,
             pose_stack.max_n_pose_atoms,
             pose_stack.block_coord_offset,
             pose_stack.block_type_ind,
             pose_stack.inter_residue_connections,
-            kmd.block_in_and_first_out,
             kmd.pose_stack_atom_for_jump,
             kmd.pose_stack_atom_for_root_jump,
             kmd.keep_atom_fixed,
             pbt.n_atoms,
             pbt.n_torsions,
-            pbt.gen_seg_scan_path_segs.uaid_for_torsion_by_inconn,
+            pbt.torsion_uaids,
             pbt.is_torsion_mc,
             pbt.which_mcsc_torsions,
             pbt.atom_downstream_of_conn,
@@ -760,22 +764,22 @@ def _host_torsion_resolution_views(pose_stack, kmd):
     pbt = pose_stack.packed_block_types
     (
         bti,
-        in_out,
-        uaid,
+        torsion_uaids,
         offsets,
         connections,
         downstream,
         ids_np,
-        doftype,
+        parents,
+        doftypes,
     ) = _download_tensors(
         (
             pose_stack.block_type_ind,
-            kmd.block_in_and_first_out,
-            pbt.gen_seg_scan_path_segs.uaid_for_torsion_by_inconn,
+            pbt.torsion_uaids,
             pose_stack.block_coord_offset,
             pose_stack.inter_residue_connections,
             pbt.atom_downstream_of_conn,
             kmd.forest.id[1:],
+            kmd.forest.parent,
             kmd.forest.doftype,
         )
     )
@@ -785,13 +789,13 @@ def _host_torsion_resolution_views(pose_stack, kmd):
     kfo_for_atom[ids_np] = numpy.arange(1, len(ids_np) + 1, dtype=numpy.int64)
     return (
         bti,
-        in_out,
-        uaid,
+        torsion_uaids,
         offsets,
         connections,
         downstream,
         kfo_for_atom,
-        doftype,
+        parents,
+        doftypes,
     )
 
 
@@ -801,38 +805,41 @@ def torsion_labels(
     """Labels and kinforest nodes for the named torsions of one pose driven by a bond phi_c."""
     (
         bti,
-        in_out,
-        uaid,
+        torsion_uaids,
         offsets,
         connections,
         downstream,
         kfo_for_atom,
-        doftype,
+        parents,
+        doftypes,
     ) = _host_torsion_resolution_views(pose_stack, kin_module.kmd)
     max_atoms = pose_stack.max_n_pose_atoms
 
     labels, nodes = collect_torsion_labels(
         pose_stack,
         pose,
-        lambda p, b, t: controlling_node(
+        lambda p, b, t: controlling_node_and_atoms(
             bti,
-            in_out,
-            uaid,
+            torsion_uaids,
             offsets,
             connections,
             downstream,
             max_atoms,
             kfo_for_atom,
+            parents,
+            doftypes,
             p,
             b,
             t,
-        ),
-        doftype,
+        )[0],
+        doftypes,
     )
     return labels, torch.tensor(nodes, dtype=torch.int64)
 
 
-def _apply_torsion_deltas(pose_stack, requests, deltas, fold_forest=None):
+def _apply_torsion_deltas(
+    pose_stack, requests, deltas, fold_forest=None, *, targets=None
+):
     """Apply a set of torsion deltas to a PoseStack using inverse kinematics."""
     if fold_forest is None:
         fold_forest = FoldForest.reasonable_fold_forest(pose_stack)
@@ -846,43 +853,57 @@ def _apply_torsion_deltas(pose_stack, requests, deltas, fold_forest=None):
     )
     kincoords[1:] = pose_stack.coords.view(-1, 3)[ids]
     dofs = kmd.forest.inverse(kincoords)
-
     (
         bti,
-        in_out,
-        uaid,
+        torsion_uaids,
         offsets,
         connections,
         downstream,
         kfo_for_atom,
-        doftype,
+        parents,
+        doftypes,
     ) = _host_torsion_resolution_views(pose_stack, kmd)
     max_atoms = pose_stack.max_n_pose_atoms
-
-    nodes = []
-    for pose, block, tor_ind, name in requests:
-        node = controlling_node(
+    nodes, layers = plan_torsion_updates(
+        requests,
+        lambda p, b, t: controlling_node_and_atoms(
             bti,
-            in_out,
-            uaid,
+            torsion_uaids,
             offsets,
             connections,
             downstream,
             max_atoms,
             kfo_for_atom,
-            pose,
-            block,
-            tor_ind,
+            parents,
+            doftypes,
+            p,
+            b,
+            t,
+        ),
+        parents,
+        doftypes,
+    )
+    if len(layers) > 1 and targets is None:
+        raise ValueError("coupled cross-cut torsion updates require target angles")
+
+    current_pose = pose_stack
+    for layer_idx, layer in enumerate(layers or [[]]):
+        if layer_idx == 0:
+            layer_deltas = [deltas[i] for i in layer]
+        else:
+            layer_deltas = layer_torsion_deltas(current_pose, requests, targets, layer)
+        if layer:
+            layer_nodes_t = torch.tensor(
+                [nodes[i] for i in layer], dtype=torch.int64, device=pose_stack.device
+            )
+            layer_deltas_t = torch.as_tensor(
+                layer_deltas, dtype=dofs.dtype, device=pose_stack.device
+            )
+            dofs[:, BondDOFTypes.phi_c].index_add_(0, layer_nodes_t, layer_deltas_t)
+        kin_coords = kin_module(dofs)
+        flat = current_pose.coords.reshape(-1, 3).clone()
+        flat[ids] = kin_coords[1:].to(flat.dtype)
+        current_pose = attr.evolve(
+            current_pose, coords=flat.view(current_pose.coords.shape)
         )
-        require_bonded_node(node, doftype, (pose, block, tor_ind, name))
-        nodes.append(node)
-
-    if nodes:
-        nodes_t = torch.tensor(nodes, dtype=torch.int64, device=pose_stack.device)
-        deltas_t = torch.as_tensor(deltas, dtype=dofs.dtype, device=pose_stack.device)
-        dofs[:, BondDOFTypes.phi_c].index_add_(0, nodes_t, deltas_t)
-
-    kin_coords = kin_module(dofs)
-    flat = pose_stack.coords.reshape(-1, 3).clone()
-    flat[ids] = kin_coords[1:].to(flat.dtype)
-    return attr.evolve(pose_stack, coords=flat.view(pose_stack.coords.shape))
+    return current_pose
