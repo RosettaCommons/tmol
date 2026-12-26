@@ -46,6 +46,9 @@ def compact_lbfgs_direction(
         Y, S = Y[None, :, :], S[None, :, :]
     elif not pose_major:
         Y, S = Y.swapaxes(0, 1), S.swapaxes(0, 1)
+    if Y.shape[1] == 0 or grad.shape[-1] == 0:
+        result = -grad
+        return result.squeeze(0) if unbatched else result
     q = -execution.float64(grad)
 
     def project(matrix, vector):
@@ -72,35 +75,32 @@ def compact_lbfgs_direction(
         else:
             SY = execution.einsum("pik,pjk->pij", S, Y)
     # Only the small history-space products need chronological ordering.
-    # Moving entire (history, pose, coordinate) arrays after every wrap would
-    # duplicate both histories. Coefficients return to physical slot order
-    # before multiplying by S or Y below.
-    if rotate_history or history_start:
+    # Coefficients return to physical slot order before multiplying S or Y.
+    rotate = bool(rotate_history) or bool(history_start)
+    if rotate:
         a = execution.roll(a, -history_start, dims=-1)
         SY = execution.roll(SY, (-history_start, -history_start), dims=(-2, -1))
     R = execution.triu(SY)  # upper-triangular incl. diagonal
     D = execution.diagonal(SY)  # D_i = s_i . y_i
 
-    # An absent slot has an all-zero row and column; a unit diagonal there keeps
-    # R invertible and leaves the search direction unchanged.
+    # Absent slots are all-zero; a unit diagonal keeps R invertible.
     R = execution.fill_diagonal_where(R, D == 0, 1)
 
-    # u = R^-1 a
+    # u = R^-1 a; q = g - Y u; v = D u - Y^T q avoids forming Y^T Y.
     u = execution.solve_triangular(R, a[..., None], upper=True).squeeze(-1)
-    # q = g - Y u; v = D u - Y^T q avoids forming Y^T Y.
     Du = D * u
-    if rotate_history or history_start:
+    if rotate:
         u = execution.roll(u, history_start, dims=-1)
     q = q - expand(u, Y)
     v = project(Y, q)
-    if rotate_history or history_start:
+    if rotate:
         v = execution.roll(v, -history_start, dims=-1)
     v = Du - v
     # p = R^-T v
     p = execution.solve_triangular(
         R.swapaxes(-2, -1), v[..., None], upper=False
     ).squeeze(-1)
-    if rotate_history or history_start:
+    if rotate:
         p = execution.roll(p, history_start, dims=-1)
     result = execution.cast(q + expand(p, S), out_dtype)
     return result.squeeze(0) if unbatched else result

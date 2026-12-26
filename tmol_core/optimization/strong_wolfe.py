@@ -6,35 +6,50 @@ stopping rules match the mature optimizer. Array operations remain compiled
 backend primitives; this module imports neither framework nor NumPy.
 """
 
+from math import isfinite
+
 from .lbfgs import two_loop_direction
+
+
+def _is_empty(array):
+    size = getattr(array, "size", None)
+    if isinstance(size, int):
+        return size == 0
+    numel = getattr(array, "numel", None)
+    if callable(numel):
+        return numel() == 0
+    return len(array) == 0
+
+
+def _bracket_order(bracket_f):
+    return (
+        (0, 1)
+        if (bracket_f[0] <= bracket_f[-1] or bracket_f[-1] != bracket_f[-1])
+        else (1, 0)
+    )
 
 
 def _cubic_interpolate(execution, x1, f1, g1, x2, f2, g2, bounds=None):
     # ported from https://github.com/torch/optim/blob/master/polyinterp.lua
-    # Compute bounds of interpolation area
-    if bounds is not None:
-        xmin_bound, xmax_bound = bounds
-    else:
-        xmin_bound, xmax_bound = (x1, x2) if x1 <= x2 else (x2, x1)
+    if x1 > x2:
+        x1, f1, g1, x2, f2, g2 = x2, f2, g2, x1, f1, g1
+    xmin_bound, xmax_bound = bounds if bounds is not None else (x1, x2)
+    midpoint = (xmin_bound + xmax_bound) / 2.0
+    if x1 == x2:
+        return midpoint
 
-    # Code for most common case: cubic interpolation of 2 points
-    #   w/ function and derivative values for both
-    # Solution in this case (where x2 is the farthest point):
-    #   d1 = g1 + g2 - 3*(f1-f2)/(x1-x2);
-    #   d2 = sqrt(d1^2 - g1*g2);
-    #   min_pos = x2 - (x2 - x1)*((g2 + d2 - d1)/(g2 - g1 + 2*d2));
-    #   t_new = min(max(min_pos,xmin_bound),xmax_bound);
     d1 = g1 + g2 - 3 * (f1 - f2) / (x1 - x2)
     d2_square = d1**2 - g1 * g2
     if d2_square >= 0:
         d2 = execution.sqrt(d2_square)
-        if x1 <= x2:
-            min_pos = x2 - (x2 - x1) * ((g2 + d2 - d1) / (g2 - g1 + 2 * d2))
-        else:
-            min_pos = x1 - (x1 - x2) * ((g1 + d2 - d1) / (g1 - g2 + 2 * d2))
+        denom = g2 - g1 + 2 * d2
+        if denom == 0:
+            return midpoint
+        min_pos = x2 - (x2 - x1) * ((g2 + d2 - d1) / denom)
+        if min_pos != min_pos:
+            return midpoint
         return min(max(min_pos, xmin_bound), xmax_bound)
-    else:
-        return (xmin_bound + xmax_bound) / 2.0
+    return midpoint
 
 
 def strong_wolfe(
@@ -58,9 +73,7 @@ def strong_wolfe(
     optimizer. Frontends own objective validation and coordinate masks.
     """
     # ported from https://github.com/torch/optim/blob/master/lswolfe.lua
-    d_norm = execution.abs_max(d)
     g = execution.clone(g)
-    # evaluate objective and gradient using initial step
     f_new, g_new = obj_func(x, t, d)
     ls_func_evals = 1
     gtd_new = execution.dot(g_new, d)
@@ -70,22 +83,16 @@ def strong_wolfe(
     done = False
     ls_iter = 0
     while ls_iter < max_ls:
-        # check conditions
-        if f_new > (f + c1 * t * gtd) or (ls_iter > 1 and f_new >= f_prev):
-            bracket = [t_prev, t]
-            bracket_f = [f_prev, f_new]
-            bracket_g = [g_prev, execution.clone(g_new)]
-            bracket_gtd = [gtd_prev, gtd_new]
-            break
-
-        if abs(gtd_new) <= -c2 * gtd:
+        armijo_fail = not (f_new <= f + c1 * t * gtd) or (
+            ls_iter > 1 and not (f_new < f_prev)
+        )
+        if not armijo_fail and abs(gtd_new) <= -c2 * gtd:
             bracket = [t]
             bracket_f = [f_new]
             bracket_g = [g_new]
             done = True
             break
-
-        if gtd_new >= 0:
+        if armijo_fail or gtd_new >= 0:
             bracket = [t_prev, t]
             bracket_f = [f_prev, f_new]
             bracket_g = [g_prev, execution.clone(g_new)]
@@ -118,23 +125,20 @@ def strong_wolfe(
         ls_iter += 1
 
     # reached max number of iterations?
-    if ls_iter == max_ls:
+    if ls_iter >= max_ls:
         bracket = [0, t]
         bracket_f = [f, f_new]
         bracket_g = [g, g_new]
 
-    # zoom phase: we now have a point satisfying the criteria, or
-    # a bracket around it. We refine the bracket until we find the
-    # exact point satisfying the criteria
+    # zoom phase: refine the bracket until Wolfe conditions hold
     insuf_progress = False
-    # find high and low points in bracket
-    low_pos, high_pos = (0, 1) if bracket_f[0] <= bracket_f[-1] else (1, 0)
+    low_pos, high_pos = _bracket_order(bracket_f)
+    if not done and ls_iter < max_ls:
+        d_norm = execution.abs_max(d)
     while not done and ls_iter < max_ls:
-        # line-search bracket is so small
         if abs(bracket[1] - bracket[0]) * d_norm < tolerance_change:
             break
 
-        # compute new trial value
         t = _cubic_interpolate(
             execution,
             bracket[0],
@@ -145,63 +149,47 @@ def strong_wolfe(
             bracket_gtd[1],
         )
 
-        # test that we are making sufficient progress:
-        # in case `t` is so close to boundary, we mark that we are making
-        # insufficient progress, and if
-        #   + we have made insufficient progress in the last step, or
-        #   + `t` is at one of the boundary,
-        # we will move `t` to a position which is `0.1 * len(bracket)`
-        # away from the nearest boundary point.
-        eps = 0.1 * (max(bracket) - min(bracket))
-        if min(max(bracket) - t, t - min(bracket)) < eps:
-            # interpolation close to boundary
-            if insuf_progress or t >= max(bracket) or t <= min(bracket):
-                # evaluate at 0.1 away from boundary
-                if abs(t - max(bracket)) < abs(t - min(bracket)):
-                    t = max(bracket) - eps
-                else:
-                    t = min(bracket) + eps
+        # Guard against interpolation stalling near a bracket boundary.
+        b_lo, b_hi = (
+            (bracket[0], bracket[1])
+            if bracket[0] <= bracket[1]
+            else (bracket[1], bracket[0])
+        )
+        eps = 0.1 * (b_hi - b_lo)
+        if min(b_hi - t, t - b_lo) < eps:
+            if insuf_progress or t >= b_hi or t <= b_lo:
+                t = b_hi - eps if abs(t - b_hi) < abs(t - b_lo) else b_lo + eps
                 insuf_progress = False
             else:
                 insuf_progress = True
         else:
             insuf_progress = False
 
-        # Evaluate new point
         f_new, g_new = obj_func(x, t, d)
         ls_func_evals += 1
         gtd_new = execution.dot(g_new, d)
         ls_iter += 1
 
-        if f_new > (f + c1 * t * gtd) or f_new >= bracket_f[low_pos]:
-            # Armijo condition not satisfied or not lower than lowest point
-            bracket[high_pos] = t
-            bracket_f[high_pos] = f_new
-            bracket_g[high_pos] = execution.clone(g_new)
-            bracket_gtd[high_pos] = gtd_new
-            low_pos, high_pos = (0, 1) if bracket_f[0] <= bracket_f[1] else (1, 0)
+        if not (f_new <= f + c1 * t * gtd) or not (f_new < bracket_f[low_pos]):
+            pos, reorder = high_pos, True
         else:
             if abs(gtd_new) <= -c2 * gtd:
-                # Wolfe conditions satisfied
                 done = True
             elif gtd_new * (bracket[high_pos] - bracket[low_pos]) >= 0:
-                # old high becomes new low
                 bracket[high_pos] = bracket[low_pos]
                 bracket_f[high_pos] = bracket_f[low_pos]
                 bracket_g[high_pos] = bracket_g[low_pos]
                 bracket_gtd[high_pos] = bracket_gtd[low_pos]
+            pos, reorder = low_pos, False
 
-            # new point becomes new low
-            bracket[low_pos] = t
-            bracket_f[low_pos] = f_new
-            bracket_g[low_pos] = execution.clone(g_new)
-            bracket_gtd[low_pos] = gtd_new
+        bracket[pos] = t
+        bracket_f[pos] = f_new
+        bracket_g[pos] = execution.clone(g_new)
+        bracket_gtd[pos] = gtd_new
+        if reorder:
+            low_pos, high_pos = _bracket_order(bracket_f)
 
-    # return stuff
-    t = bracket[low_pos]
-    f_new = bracket_f[low_pos]
-    g_new = bracket_g[low_pos]
-    return f_new, g_new, t, ls_func_evals
+    return bracket_f[low_pos], bracket_g[low_pos], bracket[low_pos], ls_func_evals
 
 
 class _HostTwoLoop:
@@ -223,6 +211,32 @@ class _HostTwoLoop:
         for index in range(start, stop):
             state = body(index, state)
         return state
+
+
+def _record_curvature(execution, old_dirs, old_steps, rho, history_size, y, s, scale):
+    ys = execution.dot(y, s)
+    if ys > 1e-10 and isfinite(ys):
+        yy = execution.dot(y, y)
+        if yy > 0 and isfinite(yy):
+            if len(old_dirs) == history_size:
+                old_dirs.pop(0)
+                old_steps.pop(0)
+                rho.pop(0)
+            old_dirs.append(y)
+            old_steps.append(s)
+            rho.append(1.0 / ys)
+            return ys / yy
+    return scale
+
+
+def _make_two_loop(execution):
+    two_loop = getattr(execution, "two_loop", None)
+    if two_loop is not None:
+        return two_loop
+    host = _HostTwoLoop(execution)
+    return lambda grad, steps, dirs, rho, scale: two_loop_direction(
+        grad, steps, dirs, rho, scale, len(dirs), host
+    )
 
 
 def _validate_optimizer_settings(
@@ -292,56 +306,42 @@ def lbfgs_minimize(
     n_eval, n_iter = 1, 0
     reason = "max_iter"
     old_dirs, old_steps, rho = [], [], []
-    previous_gradient, direction, step = None, None, None
+    previous_gradient = direction = step = step_vec = None
     scale = 1
-    two_loop = getattr(execution, "two_loop", None)
-    host_two_loop = _HostTwoLoop(execution)
-    if execution.abs_max(gradient) <= tolerance_grad:
+    compute_direction = _make_two_loop(execution)
+
+    def evaluate(base, alpha, search_dir):
+        value, grad = value_and_grad(execution.add_scaled(base, search_dir, alpha))
+        return float(value), grad
+
+    if _is_empty(x) or execution.abs_max(gradient) <= tolerance_grad:
         reason = "gradient_tolerance"
     else:
         while n_iter < max_iter:
             n_iter += 1
             if n_iter == 1:
                 direction = -gradient
+                g_sum = execution.abs_sum(gradient)
+                step = (min(1.0, 1.0 / g_sum) if g_sum > 0 else 1.0) * lr
             else:
-                y, s = gradient - previous_gradient, direction * step
-                ys = execution.dot(y, s)
-                if ys > 1e-10:
-                    if len(old_dirs) == history_size:
-                        old_dirs.pop(0)
-                        old_steps.pop(0)
-                        rho.pop(0)
-                    old_dirs.append(y)
-                    old_steps.append(s)
-                    rho.append(1.0 / ys)
-                    scale = ys / execution.dot(y, y)
-                if two_loop is None:
-                    direction = two_loop_direction(
-                        gradient,
-                        old_steps,
-                        old_dirs,
-                        rho,
-                        scale,
-                        len(old_dirs),
-                        host_two_loop,
-                    )
-                else:
-                    direction = two_loop(gradient, old_steps, old_dirs, rho, scale)
+                scale = _record_curvature(
+                    execution,
+                    old_dirs,
+                    old_steps,
+                    rho,
+                    history_size,
+                    gradient - previous_gradient,
+                    direction * step if step_vec is None else step_vec,
+                    scale,
+                )
+                direction = compute_direction(gradient, old_steps, old_dirs, rho, scale)
+                step = lr
             previous_gradient = execution.clone(gradient)
             previous_loss = loss
-            step = (
-                min(1.0, 1.0 / execution.abs_sum(gradient)) * lr if n_iter == 1 else lr
-            )
             gtd = execution.dot(gradient, direction)
             if tolerance_change is not None and gtd > -tolerance_change:
                 reason = "directional_derivative"
                 break
-
-            def evaluate(base, step, direction):
-                value, grad = value_and_grad(
-                    execution.add_scaled(base, direction, step)
-                )
-                return float(value), grad
 
             loss, gradient, step, evaluations = strong_wolfe(
                 execution,
@@ -362,15 +362,14 @@ def lbfgs_minimize(
             )
             x = execution.add_scaled(x, direction, step)
             n_eval += evaluations
-            if (
-                relative_loss_tolerance is not None
-                and step == 0
-                and execution.abs_max(gradient) > tolerance_grad
-            ):
-                # Exhausting the search without a descent step is not relative
-                # convergence. Keep the mature default stopping order intact.
-                reason = "line_search_failed"
-                break
+            step_vec = grad_max = None
+            if relative_loss_tolerance is not None and step == 0:
+                grad_max = execution.abs_max(gradient)
+                if grad_max > tolerance_grad:
+                    # Exhausting the search without a descent step is not
+                    # relative convergence. Keep the default stopping order.
+                    reason = "line_search_failed"
+                    break
             if accepted_step is not None:
                 accepted_step(n_iter, x, loss, gradient)
             # Preserve the mature stopping order, including the evaluation
@@ -381,21 +380,19 @@ def lbfgs_minimize(
             if n_eval >= max_eval:
                 reason = "max_eval"
                 break
-            if execution.abs_max(gradient) <= tolerance_grad:
+            if (
+                execution.abs_max(gradient) if grad_max is None else grad_max
+            ) <= tolerance_grad:
                 reason = "gradient_tolerance"
                 break
-            if (
-                tolerance_change is not None
-                and execution.abs_max(direction * step) <= tolerance_change
-            ):
-                reason = "step_tolerance"
-                break
-            if (
-                tolerance_change is not None
-                and abs(loss - previous_loss) < tolerance_change
-            ):
-                reason = "loss_tolerance"
-                break
+            if tolerance_change is not None:
+                step_vec = direction * step
+                if execution.abs_max(step_vec) <= tolerance_change:
+                    reason = "step_tolerance"
+                    break
+                if abs(loss - previous_loss) < tolerance_change:
+                    reason = "loss_tolerance"
+                    break
             if relative_loss_tolerance is not None and 2 * abs(
                 loss - previous_loss
             ) <= relative_loss_tolerance * (abs(loss) + abs(previous_loss) + 1e-10):
