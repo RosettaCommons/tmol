@@ -481,34 +481,26 @@ struct RotamerBackboneTorsionStageT : StageBase {
 // Dunbrack (whole-pose & sparse rotamer)
 // ---------------------------------------------------------------------------
 template <typename Real>
-struct DunbrackScratch {
-  using I = int32_t;
-  using Derivative = tmol::portable::Mat<Real, 4, 3>;
-  Vec<I, 4>* atoms;
-  Real* values;
-  Derivative *dihedral_derivatives, *term_derivatives;
+struct DunbrackWorkspace {
+  PackedWorkspace storage;
+  double *energy = nullptr, *gradient_accumulation = nullptr;
 
+  // The v15 host size query also sizes independently loaded CUDA adapters.
+  // Reserve its historical layout without writing temporary torsion tensors.
   template <size_t Alignment>
-  void bind(
+  static void reserve_torsions(
       Workspace<Alignment>& storage,
       size_t rots,
       size_t dihedrals,
-      bool derivatives) {
-    auto const n = score::common::checked_count_product(
+      bool deriv) {
+    auto n = score::common::checked_count_product(
         rots, dihedrals, "Dunbrack dihedrals");
-    atoms = storage.template take<Vec<I, 4>>(n);
-    values = storage.template take<Real>(n);
-    dihedral_derivatives =
-        storage.template take<Derivative>(derivatives ? n : 0);
-    term_derivatives =
-        storage.template take<Derivative>(derivatives ? rots * 3 : 0);
+    using Quad = tmol::portable::Mat<Real, 4, 3>;
+    storage.template take<Vec<int32_t, 4>>(n);
+    storage.template take<Real>(n);
+    storage.template take<Quad>(deriv ? n : 0);
+    storage.template take<Quad>(deriv ? rots * 3 : 0);
   }
-};
-
-template <typename Real>
-struct DunbrackWorkspace : DunbrackScratch<Real> {
-  PackedWorkspace storage;
-  double *energy = nullptr, *gradient_accumulation = nullptr;
 
   DunbrackWorkspace(
       size_t rots,
@@ -518,7 +510,7 @@ struct DunbrackWorkspace : DunbrackScratch<Real> {
       size_t poses = 0,
       size_t gradient_values = 0)
       : storage(data) {
-    this->bind(storage, rots, dihedrals, derivatives);
+    reserve_torsions(storage, rots, dihedrals, derivatives);
     if constexpr (std::is_same_v<Real, float>) {
       energy = storage.take<double>(3 * poses);
       gradient_accumulation = storage.take<double>(gradient_values);
@@ -603,7 +595,6 @@ struct DunbrackKernelT : KernelBase {
       bool deriv,
       TView<EnergyReal, 4, D> e,
       TView<Vec<GradReal, 3>, 2, D> g,
-      const DunbrackScratch<Real>& work,
       TView<Real, 1, D> weights = {}) {
     using I = int32_t;
     std::apply(
@@ -622,7 +613,6 @@ struct DunbrackKernelT : KernelBase {
                   deriv,
                   e,
                   g,
-                  work,
                   {},
                   {},
                   {},
@@ -638,12 +628,12 @@ struct DunbrackKernelT : KernelBase {
     Views<D> in{k.a};
     auto tables = bind_dunbrack_tables<D, Real>(
         in.tail(6), detail::atom_downstream(in.tail(5), p.ports));
-    auto rots = p.coord_offset.size(0),
-         dihedrals = std::get<20>(tables).size(1);
     bool deriv = k.gradient != nullptr;
     size_t gvals = PreciseGradient && deriv && std::is_same_v<Real, float>
                        ? gradient_values(p.poses * p.atoms)
                        : 0;
+    auto rots = p.coord_offset.size(0),
+         dihedrals = std::get<20>(tables).size(1);
     DunbrackWorkspace<Real> sizing(
         rots, dihedrals, deriv, nullptr, p.poses, gvals);
     k.prepare(sizing.storage.size_bytes());
@@ -661,8 +651,7 @@ struct DunbrackKernelT : KernelBase {
         deriv,
         accum.template energy_view<4>({3, p.poses, 1, 1}),
         contiguous_view<Vec<GradReal, 3>, 2, D>(
-            accum.grad_ptr, {3, deriv ? p.poses * p.atoms : 0}),
-        work);
+            accum.grad_ptr, {3, deriv ? p.poses * p.atoms : 0}));
     accum.finish(ctx);
   }
 };
@@ -693,13 +682,13 @@ struct RotamerDunbrackStageT : StageBase {
     auto o0 = in.template v<I, 1>(36, {rots});
     auto o1 = in.template v<I, 1>(37, {rots});
     auto o2 = in.template v<I, 1>(38, {rots});
-    auto dihedrals = std::get<20>(tables).size(1);
     detail::SparseScoreArgs<D, Real> args(s, 39, 3, rots, a4, true);
     if constexpr (Bwd) out.template v<Vec<Real, 3>, 2>(0, {3, atoms});
     auto assign = out.template v<I, 2>(2, {3, Bwd ? 0 : rots});
     size_t gvals = PreciseGradient && Bwd && std::is_same_v<Real, float>
                        ? DunbrackKernel::gradient_values(atoms)
                        : 0;
+    auto dihedrals = std::get<20>(tables).size(1);
     DunbrackWorkspace<Real> sizing(rots, dihedrals, Bwd, nullptr, 0, gvals);
     require_workspace(s.out[1], sizing.storage.size_bytes());
     s.clear();
@@ -727,7 +716,6 @@ struct RotamerDunbrackStageT : StageBase {
                   args.values,
                   contiguous_view<Vec<GradReal, 3>, 2, D>(
                       gptr, {3, Bwd ? atoms : 0}),
-                  work,
                   o0,
                   o1,
                   o2,

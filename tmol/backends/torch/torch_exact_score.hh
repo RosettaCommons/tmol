@@ -20,6 +20,26 @@
 namespace tmol::torch_bridge {
 
 namespace detail {
+// The exact pose kernels use offsets, first-rotamer maps and term tables.
+// Sparse-only topology can contain expanded views. Leave it unmaterialized.
+inline const std::vector<Tensor>& exact_pose_args(
+    const Tensor& coords,
+    const std::vector<Tensor>& args,
+    std::vector<Tensor>& storage) {
+  TORCH_CHECK(args.size() >= 11, "missing scoring topology");
+  for (size_t i = 0; i < args.size(); ++i) {
+    const auto& arg = args[i];
+    TORCH_CHECK(
+        arg.device() == coords.device(), "score operands must share a device");
+    if (i != 0 && i != 2 && i != 3 && i < 11) continue;
+    if (arg.defined() && !arg.is_contiguous()) {
+      if (storage.empty()) storage = args;
+      storage[i] = arg.contiguous();
+    }
+  }
+  return storage.empty() ? args : storage;
+}
+
 template <Device D, typename Int>
 void fill_dunbrack_topology(
     ContextManager& mgr,
@@ -80,21 +100,6 @@ auto dunbrack_views(const std::vector<Tensor>& a) {
   });
 }
 
-// Keep one allocation alive for the shared pose and rotamer scratch layout.
-template <Device D, typename Real>
-struct DunbrackBuffer {
-  using Work = kernels::DunbrackWorkspace<Real>;
-  Tensor storage;
-  Work work;
-
-  DunbrackBuffer(int64_t rots, int64_t dihedrals, bool deriv)
-      : storage(
-            TPack<uint8_t, 1, D>::empty(
-                {int64_t(Work(rots, dihedrals, deriv).storage.size_bytes())})
-                .tensor),
-        work(rots, dihedrals, deriv, storage.data_ptr()) {}
-};
-
 template <class Backbone, class Bonded, class Dunbrack, class Connection>
 auto dispatch_exact(
     int64_t id,
@@ -152,12 +157,13 @@ auto exact_pose_typed(
   using GradReal = std::conditional_t<cuda_f32, double, Real>;
 
   Tensor coords = ensure_contig(coords_in);
-  auto a = detail::exact_args(coords_in, args_in);
+  std::vector<Tensor> storage;
+  const auto& a = detail::exact_pose_args(coords_in, args_in, storage);
   auto rot_coords = tv<Vec<Real, 3>, 1, D>(coords);
   auto rot_coord_offset = tv<I, 1, D>(a[0]);
   auto first_rot_for_block = tv<I, 2, D>(a[2]);
   auto first_rot_block_type = tv<I, 2, D>(a[3]);
-  int64_t const n_atoms = rot_coords.size(0), n_rots = rot_coord_offset.size(0);
+  int64_t const n_atoms = rot_coords.size(0);
   int64_t const n_poses = first_rot_for_block.size(0);
   int64_t const n_V = output_block_pair ? first_rot_for_block.size(1) : 1;
   bool const accum_derivs = Backward || (compute_derivs && !output_block_pair);
@@ -235,8 +241,6 @@ auto exact_pose_typed(
   };
   auto dunbrack = [&]() {
     using namespace score::dunbrack::potentials;
-    detail::DunbrackBuffer<D, Real> scratch(
-        n_rots, a.at(32).size(1), accum_derivs);
     auto views = std::tuple_cat(
         detail::dunbrack_views<D, Real>(a),
         std::make_tuple(tv<I, 2, D>(a.at(43))));
@@ -247,12 +251,7 @@ auto exact_pose_typed(
         views,
         [&](auto energy, auto grad, auto&... p) {
           dunbrack_pose<Backward, KernelOps, D, Real, I>(
-              p...,
-              output_block_pair,
-              compute_derivs,
-              energy,
-              grad,
-              scratch.work);
+              p..., output_block_pair, compute_derivs, energy, grad);
         });
   };
   auto connection = [&](auto spec) {
@@ -457,7 +456,6 @@ auto exact_rotamer_typed(
     auto dV = make_buf<Vec<GradReal, 3>, 2, D>(
         {3, acc && !topology_only ? n_atoms : 0}, acc);
     if (!topology_only) {
-      detail::DunbrackBuffer<D, Real> scratch(n_rots, a.at(32).size(1), acc);
       std::apply(
           [&](auto&&... p) {
             score::dunbrack::potentials::
@@ -473,7 +471,6 @@ auto exact_rotamer_typed(
                     compute_derivs,
                     Backward ? dTdV.view : V.view,
                     dV.view,
-                    scratch.work,
                     pose_ind_for_rot,
                     block_ind_for_rot,
                     block_type_ind_for_rot,
