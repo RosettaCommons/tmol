@@ -469,3 +469,150 @@ def test_patch_vf2_tie_break_and_compiled_pattern_immutability():
         )
         with pytest.raises(KeyError, match="CAb_typo"):
             base_db.with_added_residues((bad_gly,))
+
+
+def test_patch_same_name_scoped_variants_and_retype_icoor_order():
+    """Same-name scoped variants stay distinct and retype-only patches sort icoors."""
+    from tmol_core.chemical import VariantScope
+
+    raw_db = ChemicalDatabase.get_default()
+    gly = next(r for r in raw_db.residues if r.name == "GLY")
+    ala = next(r for r in raw_db.residues if r.name == "ALA")
+    ca_gly = next(a for a in gly.atoms if a.name == "CA")
+    ca_ala = next(a for a in ala.atoms if a.name == "CA")
+
+    v_gly = VariantType(
+        name="same_name",
+        display_name="G_ONLY",
+        pattern="NCC",
+        remove_atoms=(),
+        modify_atoms=(evolve(ca_gly, name="<C1>"),),
+        add_atoms=(),
+        add_atom_aliases=(),
+        add_connections=(),
+        add_bonds=(),
+        icoors=(),
+        add_torsions=(),
+        add_chi_samples=(),
+        applies_to=VariantScope(base_names=("GLY",)),
+    )
+    v_ala = VariantType(
+        name="same_name",
+        display_name="A_ONLY",
+        pattern="NCC",
+        remove_atoms=(),
+        modify_atoms=(evolve(ca_ala, name="<C1>"),),
+        add_atoms=(),
+        add_atom_aliases=(),
+        add_connections=(),
+        add_bonds=(),
+        icoors=(),
+        add_torsions=(),
+        add_chi_samples=(),
+        applies_to=VariantScope(base_names=("ALA",)),
+    )
+    patched = PatchedChemicalDatabase.from_chem_db(
+        evolve(raw_db, residues=(gly, ala), variants=(v_gly, v_ala))
+    )
+    names = {r.name for r in patched.residues}
+    assert {"GLY:G_ONLY", "ALA:A_ONLY"} <= names
+    assert "GLY:A_ONLY" not in names
+    assert "ALA:G_ONLY" not in names
+
+    # Retyping-only patch (no variant.icoors and no remove_atoms) still runs
+    # topological dependency ordering on icoors.
+    icoors_acyclic = list(ala.icoors)
+    icoors_acyclic[1] = evolve(
+        icoors_acyclic[1], grand_parent="N", great_grand_parent="N"
+    )
+    o_idx = next(i for i, ic in enumerate(icoors_acyclic) if ic.name == "O")
+    up_idx = next(i for i, ic in enumerate(icoors_acyclic) if ic.name == "up")
+    icoors_acyclic[up_idx], icoors_acyclic[o_idx] = (
+        icoors_acyclic[o_idx],
+        icoors_acyclic[up_idx],
+    )
+    ala_reordered = evolve(ala, icoors=tuple(icoors_acyclic))
+    patched_ord = PatchedChemicalDatabase.from_chem_db(
+        evolve(raw_db, residues=(ala_reordered,), variants=(v_ala,))
+    )
+    patched_ala = next(r for r in patched_ord.residues if r.name == "ALA:A_ONLY")
+    pos = {ic.name: i for i, ic in enumerate(patched_ala.icoors)}
+    assert pos["up"] < pos["O"]
+
+
+def test_ideal_coords_bit_exact_and_restypes_unshared_derived():
+    """Batched ideal coords match sequential exactly; ResidueTypeSet isolates mutable derived fields."""
+    import numpy as np
+
+    from tmol_core.chemical.ideal_coords import (
+        _build_coords_from_icoors_batch,
+        _build_coords_sequential,
+    )
+    from tmol_core.chemical.restypes import (
+        ResidueTypeSet,
+        _icoors_arrays,
+        refined_from_raw,
+    )
+
+    pdb = PatchedChemicalDatabase.from_chem_db(ChemicalDatabase.get_default())
+    items = [_icoors_arrays(r.icoors)[1:] for r in pdb.residues]
+    batched = _build_coords_from_icoors_batch(items)
+    for (anc, geom), coords in zip(items, batched):
+        np.testing.assert_array_equal(coords, _build_coords_sequential(anc, geom))
+
+    # Batching >=34 four-atom trees with int8 local ancestors crosses offset 128.
+    anc_i8 = np.array([[0, 0, 0], [0, 0, 0], [1, 0, 0], [2, 1, 0]], dtype=np.int8)
+    geom_4 = np.array(
+        [[0.0, 0.0, 0.0], [0.0, 0.0, 1.5], [0.0, 1.1, 1.5], [0.8, 1.1, 1.5]],
+        dtype=np.float64,
+    )
+    ref_4 = _build_coords_sequential(anc_i8, geom_4)
+    batched_i8 = _build_coords_from_icoors_batch([(anc_i8, geom_4)] * 40)
+    assert len(batched_i8) == 40
+    np.testing.assert_array_equal(batched_i8[-1], ref_4)
+
+    # Torsionless polymer with mainchain_atoms=None refines cleanly, while
+    # a polymer with torsions and mainchain_atoms=None still raises TypeError.
+    gly = next(r for r in ChemicalDatabase.get_default().residues if r.name == "GLY")
+    poly_none_mc_props = evolve(
+        gly.properties,
+        polymer=evolve(gly.properties.polymer, mainchain_atoms=None),
+    )
+    rt_none_mc = refined_from_raw(
+        evolve(gly, torsions=(), properties=poly_none_mc_props)
+    )
+    assert rt_none_mc.n_torsions == 0
+    assert rt_none_mc.is_torsion_mc.shape == (0,)
+    with pytest.raises(TypeError):
+        refined_from_raw(evolve(gly, properties=poly_none_mc_props))
+
+    # Near-linear chain (theta = 1e-6) must also match sequential bit-for-bit.
+    anc_lin = np.array(
+        [[0, 0, 0], [0, 0, 0], [1, 0, 0], [2, 1, 0], [3, 2, 1], [4, 3, 2]],
+        dtype=np.int32,
+    )
+    geom_lin = np.array(
+        [
+            [0.0, 0.0, 0.0],
+            [0.0, 0.0, 1.5],
+            [0.0, 1e-6, 1.5],
+            [0.5, 1e-6, 1.5],
+            [1.2, 1e-6, 1.5],
+            [-0.7, 1e-6, 1.5],
+        ],
+        dtype=np.float64,
+    )
+    np.testing.assert_array_equal(
+        _build_coords_from_icoors_batch([(anc_lin, geom_lin)])[0],
+        _build_coords_sequential(anc_lin, geom_lin),
+    )
+
+    rts1 = ResidueTypeSet.from_database(pdb)
+    rts2 = ResidueTypeSet.from_database(pdb)
+    rt1, rt2 = rts1.residue_types[0], rts2.residue_types[0]
+    assert rt1.coord_dtype is not rt2.coord_dtype
+    assert rt1.bond_indices is not rt2.bond_indices
+    assert rt1.connection_bond_types is not rt2.connection_bond_types
+    assert rt1.connection_bond_in_ring is not rt2.connection_bond_in_ring
+    rt1.bond_indices[0, 0] = 999
+    assert rt2.bond_indices[0, 0] != 999

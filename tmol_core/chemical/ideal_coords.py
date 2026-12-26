@@ -10,7 +10,6 @@ _EPS32 = numpy.finfo(numpy.float32).eps
 
 def _eye4() -> numpy.ndarray:
     """Return a single-precision homogeneous identity transform."""
-
     return numpy.eye(4, dtype=numpy.float32)
 
 
@@ -37,9 +36,7 @@ def _frame_from_coords(
             normal = numpy.eye(3, dtype=z.dtype)[numpy.argmin(numpy.abs(z))]
         y = numpy.cross(z, normal)
     y = _normalize(y)
-    x = _normalize(numpy.cross(y, z))
-
-    ht[0:3, 0] = x
+    ht[0:3, 0] = _normalize(numpy.cross(y, z))
     ht[0:3, 1] = y
     ht[0:3, 2] = z
     ht[0:3, 3] = p3
@@ -49,24 +46,20 @@ def _frame_from_coords(
 def _rot_x(rot: float) -> numpy.ndarray:
     """Return a homogeneous rotation about the x-axis."""
     ht = _eye4()
-    crot = numpy.cos(rot)
-    srot = numpy.sin(rot)
-    ht[1, 1] = crot
+    crot, srot = numpy.cos(rot), numpy.sin(rot)
+    ht[1, 1] = ht[2, 2] = crot
     ht[2, 1] = srot
     ht[1, 2] = -srot
-    ht[2, 2] = crot
     return ht
 
 
 def _rot_z(rot: float) -> numpy.ndarray:
     """Return a homogeneous rotation about the z-axis."""
     ht = _eye4()
-    crot = numpy.cos(rot)
-    srot = numpy.sin(rot)
-    ht[0, 0] = crot
+    crot, srot = numpy.cos(rot), numpy.sin(rot)
+    ht[0, 0] = ht[1, 1] = crot
     ht[1, 0] = srot
     ht[0, 1] = -srot
-    ht[1, 1] = crot
     return ht
 
 
@@ -75,6 +68,43 @@ def _trans_z(trans: float) -> numpy.ndarray:
     ht = _eye4()
     ht[2, 3] = trans
     return ht
+
+
+def _place_atom(
+    p1: numpy.ndarray,
+    p2: numpy.ndarray,
+    p3: numpy.ndarray,
+    phi: float,
+    theta: float,
+    d: float,
+) -> numpy.ndarray:
+    ht = _frame_from_coords(p1, p2, p3)
+    return (ht @ _rot_z(phi) @ _rot_x(-theta) @ _trans_z(d))[:3, 3]
+
+
+def _place_seed_atoms(
+    coords: numpy.ndarray,
+    off: int,
+    anc: numpy.ndarray,
+    geom: numpy.ndarray,
+) -> None:
+    n = anc.shape[0]
+    if n < 2:
+        return
+    coords[off + 1, 0] = geom[1, 2]
+    if n < 3:
+        return
+    # Place atom 2 in the x-y plane relative to atom 1 (chain 0->1->2) or
+    # atom 0 (sibling of atom 1 off the root, angle pi - theta).
+    theta2 = geom[2, 1]
+    d2 = numpy.float32(geom[2, 2])
+    if anc[2, 0] == 1:
+        coords[off + 2, 0] = coords[off + 1, 0] + numpy.float32(numpy.cos(theta2)) * d2
+        coords[off + 2, 1] = numpy.float32(numpy.sin(theta2)) * d2
+    else:
+        angle = numpy.pi - theta2
+        coords[off + 2, 0] = numpy.float32(numpy.cos(angle)) * d2
+        coords[off + 2, 1] = numpy.float32(numpy.sin(angle)) * d2
 
 
 def _dot3(a: numpy.ndarray, b: numpy.ndarray) -> numpy.ndarray:
@@ -91,19 +121,15 @@ def _cross3(a: numpy.ndarray, b: numpy.ndarray) -> numpy.ndarray:
     return out
 
 
-def _step_level_4x4(
+def _step_level(
     coords: numpy.ndarray,
     idx: numpy.ndarray,
-    a0: numpy.ndarray,
-    a1: numpy.ndarray,
-    a2: numpy.ndarray,
-    phis: numpy.ndarray,
-    thetas: numpy.ndarray,
-    ds: numpy.ndarray,
+    anc: numpy.ndarray,
+    geom: numpy.ndarray,
 ) -> None:
-    p1 = coords[a2]
-    p2 = coords[a1]
-    p3 = coords[a0]
+    p1 = coords[anc[:, 2]]
+    p2 = coords[anc[:, 1]]
+    p3 = coords[anc[:, 0]]
     d32 = p3 - p2
     d12 = p1 - p2
     z = d32 / numpy.sqrt(_dot3(d32, d32))
@@ -113,63 +139,50 @@ def _step_level_4x4(
     bad = ~(y2 > _EPS32)
     if numpy.any(bad):
         for bp in numpy.flatnonzero(bad):
-            i = int(idx[bp])
-            ht_i = _frame_from_coords(p1[bp], p2[bp], p3[bp])
-            ht_i = ht_i @ _rot_z(phis[bp]) @ _rot_x(-thetas[bp]) @ _trans_z(ds[bp])
-            coords[i] = ht_i[:3, 3]
+            coords[int(idx[bp])] = _place_atom(
+                p1[bp], p2[bp], p3[bp], geom[bp, 0], geom[bp, 1], geom[bp, 2]
+            )
         good = ~bad
         if not numpy.any(good):
             return
-        idx = idx[good]
-        p3 = p3[good]
-        z = z[good]
-        y = y[good]
-        y2 = y2[good]
-        phis = phis[good]
-        thetas = thetas[good]
-        ds = ds[good]
+        idx, p3, z, y, y2, geom = (
+            idx[good],
+            p3[good],
+            z[good],
+            y[good],
+            y2[good],
+            geom[good],
+        )
 
     k = len(idx)
     y = y / numpy.sqrt(y2)[:, None]
     x = _cross3(y, z)
     x = x / numpy.sqrt(_dot3(x, x))
+    phis, thetas, ds = geom[:, 0], geom[:, 1], geom[:, 2]
 
     ht = numpy.zeros((k, 4, 4), dtype=numpy.float32)
-    ht[:, :3, 0] = x
-    ht[:, :3, 1] = y
-    ht[:, :3, 2] = z
-    ht[:, :3, 3] = p3
+    ht[:, :3, 0], ht[:, :3, 1], ht[:, :3, 2], ht[:, :3, 3] = x, y, z, p3
     ht[:, 3, 3] = 1.0
 
     rot_z = numpy.zeros((k, 4, 4), dtype=numpy.float32)
-    cz = numpy.cos(phis)
-    sz = numpy.sin(phis)
-    rot_z[:, 0, 0] = cz
+    cz, sz = numpy.cos(phis), numpy.sin(phis)
+    rot_z[:, 0, 0] = rot_z[:, 1, 1] = cz
     rot_z[:, 1, 0] = sz
     rot_z[:, 0, 1] = -sz
-    rot_z[:, 1, 1] = cz
-    rot_z[:, 2, 2] = 1.0
-    rot_z[:, 3, 3] = 1.0
+    rot_z[:, 2, 2] = rot_z[:, 3, 3] = 1.0
 
     rot_x = numpy.zeros((k, 4, 4), dtype=numpy.float32)
-    cx = numpy.cos(-thetas)
-    sx = numpy.sin(-thetas)
-    rot_x[:, 0, 0] = 1.0
-    rot_x[:, 1, 1] = cx
+    cx, sx = numpy.cos(-thetas), numpy.sin(-thetas)
+    rot_x[:, 0, 0] = rot_x[:, 3, 3] = 1.0
+    rot_x[:, 1, 1] = rot_x[:, 2, 2] = cx
     rot_x[:, 2, 1] = sx
     rot_x[:, 1, 2] = -sx
-    rot_x[:, 2, 2] = cx
-    rot_x[:, 3, 3] = 1.0
 
     trans_z = numpy.zeros((k, 4, 4), dtype=numpy.float32)
-    trans_z[:, 0, 0] = 1.0
-    trans_z[:, 1, 1] = 1.0
-    trans_z[:, 2, 2] = 1.0
-    trans_z[:, 3, 3] = 1.0
+    trans_z[:, 0, 0] = trans_z[:, 1, 1] = trans_z[:, 2, 2] = trans_z[:, 3, 3] = 1.0
     trans_z[:, 2, 3] = ds
 
-    res = ht @ rot_z @ rot_x @ trans_z
-    coords[idx] = res[:, :3, 3]
+    coords[idx] = (ht @ rot_z @ rot_x @ trans_z)[:, :3, 3]
 
 
 def _build_coords_sequential(
@@ -183,30 +196,26 @@ def _build_coords_sequential(
     coords[1, 0] = icoors_geom[1, 2]
     if n_atoms < 3:
         return coords
+    ht_base = _eye4()
     if icoors_ancestors[2, 0] == 1:
-        ht_base = _eye4()
         ht_base[:3, 3] = coords[1, :]
         rot_2 = _rot_z(icoors_geom[2, 1])
     else:
-        ht_base = _eye4()
         ht_base[:3, 3] = coords[0, :]
         rot_2 = _rot_z(numpy.pi - icoors_geom[2, 1])
     trans_2 = _eye4()
     trans_2[0, 3] = icoors_geom[2, 2]
     coords[2, :] = (ht_base @ rot_2 @ trans_2)[:3, 3]
     for i in range(3, n_atoms):
-        ht_i = _frame_from_coords(
-            coords[icoors_ancestors[i, 2], :],
-            coords[icoors_ancestors[i, 1], :],
-            coords[icoors_ancestors[i, 0], :],
+        a0, a1, a2 = icoors_ancestors[i]
+        coords[i] = _place_atom(
+            coords[a2],
+            coords[a1],
+            coords[a0],
+            icoors_geom[i, 0],
+            icoors_geom[i, 1],
+            icoors_geom[i, 2],
         )
-        ht_i = (
-            ht_i
-            @ _rot_z(icoors_geom[i, 0])
-            @ _rot_x(-icoors_geom[i, 1])
-            @ _trans_z(icoors_geom[i, 2])
-        )
-        coords[i, :3] = ht_i[:3, 3]
     return coords
 
 
@@ -222,42 +231,13 @@ def _build_coords_from_icoors_batch(
         offsets.append(total)
         total += anc.shape[0]
     coords = numpy.zeros((total, 3), dtype=numpy.float32)
-    geom_dtype = numpy.result_type(*(geom.dtype for _, geom in items))
-    levels: list[
-        tuple[list[int], list[int], list[int], list[int], list, list, list]
-    ] = []
+    levels: list[list[int]] = []
     fallback_indices: list[int] = []
 
     for item_idx, ((anc, geom), off) in enumerate(zip(items, offsets)):
         n = anc.shape[0]
-        if n < 2:
-            continue
-        coords[off + 1, 0] = geom[1, 2]
-        if n < 3:
-            continue
-        # coord 2 in the x-y plane. Atom 2 is bonded to either atom 1 or atom 0
-        # (its only two possible predecessors); its parent is whichever it is
-        # bonded to and the geometry (d, theta) is measured against that parent.
-        #
-        # parent == atom 1 (chain 0->1->2, the canonical case): walk d from atom 1,
-        #   angle taken against the atom1->atom0 direction.
-        # parent == atom 0 (atom 2 is a sibling of atom 1 off the root): walk d from
-        #   the origin, angle taken against the atom0->atom1 direction (rotate by
-        #   pi - theta so atom 2 still lands in the +y half plane).
-        theta2 = geom[2, 1]
-        d2 = numpy.float32(geom[2, 2])
-        if anc[2, 0] == 1:
-            c2 = numpy.float32(numpy.cos(theta2))
-            s2 = numpy.float32(numpy.sin(theta2))
-            coords[off + 2, 0] = coords[off + 1, 0] + c2 * d2
-            coords[off + 2, 1] = s2 * d2
-        else:
-            angle = numpy.pi - theta2
-            c2 = numpy.float32(numpy.cos(angle))
-            s2 = numpy.float32(numpy.sin(angle))
-            coords[off + 2, 0] = c2 * d2
-            coords[off + 2, 1] = s2 * d2
-        if n == 3:
+        _place_seed_atoms(coords, off, anc, geom)
+        if n <= 3:
             continue
         anc_list = anc.tolist()
         depth = [0] * n
@@ -276,37 +256,37 @@ def _build_coords_from_icoors_batch(
         if non_topo:
             fallback_indices.append(item_idx)
             continue
-        geom_list = geom.tolist()
         for i in range(3, n):
-            a0, a1, a2 = anc_list[i]
             d = depth[i]
             while len(levels) < d:
-                levels.append(([], [], [], [], [], [], []))
-            lv = levels[d - 1]
-            lv[0].append(off + i)
-            lv[1].append(off + a0)
-            lv[2].append(off + a1)
-            lv[3].append(off + a2)
-            g = geom_list[i]
-            lv[4].append(g[0])
-            lv[5].append(g[1])
-            lv[6].append(g[2])
+                levels.append([])
+            levels[d - 1].append(off + i)
 
-    for lv in levels:
-        _step_level_4x4(
-            coords,
-            numpy.asarray(lv[0], dtype=numpy.intp),
-            numpy.asarray(lv[1], dtype=numpy.intp),
-            numpy.asarray(lv[2], dtype=numpy.intp),
-            numpy.asarray(lv[3], dtype=numpy.intp),
-            numpy.asarray(lv[4], dtype=geom_dtype),
-            numpy.asarray(lv[5], dtype=geom_dtype),
-            numpy.asarray(lv[6], dtype=geom_dtype),
-        )
+    if levels:
+        if len(items) == 1:
+            all_anc, all_geom = items[0]
+        else:
+            all_anc = numpy.empty((total, 3), dtype=numpy.intp)
+            geom_dtype = numpy.result_type(*(geom.dtype for _, geom in items))
+            all_geom = numpy.empty((total, 3), dtype=geom_dtype)
+            for (anc, geom), off in zip(items, offsets):
+                n = anc.shape[0]
+                all_anc[off : off + n] = anc
+                if off:
+                    all_anc[off : off + n] += off
+                all_geom[off : off + n] = geom
+        for lv in levels:
+            idx = numpy.asarray(lv, dtype=numpy.intp)
+            _step_level(coords, idx, all_anc[idx], all_geom[idx])
 
-    results = [
-        coords[off : off + anc.shape[0]].copy() for (anc, _), off in zip(items, offsets)
-    ]
+    results = (
+        [coords]
+        if len(items) == 1
+        else [
+            coords[off : off + anc.shape[0]].copy()
+            for (anc, _), off in zip(items, offsets)
+        ]
+    )
     for item_idx in fallback_indices:
         anc, geom = items[item_idx]
         results[item_idx] = _build_coords_sequential(anc, geom)
@@ -318,22 +298,11 @@ def _build_coords_from_icoors(
     icoors_geom: numpy.ndarray,
 ) -> numpy.ndarray:
     """Build Cartesian coordinates from ancestor indices and internal geometry."""
-    # start with atom 1 at the origin
-    # place atom 2 along the x axis
-    # place atom 3 in the x-y plane
-    # place all other atoms
     return _build_coords_from_icoors_batch(((icoors_ancestors, icoors_geom),))[0]
 
 
-def _build_ideal_coords(
-    restype: "RefinedResidueType",
-) -> numpy.ndarray:
+def _build_ideal_coords(restype: "RefinedResidueType") -> numpy.ndarray:
     """Build ideal Cartesian coordinates for a refined residue type."""
-    # lets build a kinforest using not the prioritized bonds,
-    # but the icoors; let's not even use the scan algorithm.
-    # let's just build the coordinates directly from the
-    # tree provided in the icoors.
-
     return _build_coords_from_icoors(restype.icoors_ancestors, restype.icoors_geom)
 
 

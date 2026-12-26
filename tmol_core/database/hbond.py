@@ -104,28 +104,36 @@ class HBondDatabase:
     pair_parameters: Tuple[PairParameters, ...]
     polynomial_parameters: Tuple[PolynomialParameters, ...]
 
-    @cached_property
-    def donor_type_mapper(self) -> Any:
-        if self._donor_type_mapper is not None:
-            return self._donor_type_mapper
+    @staticmethod
+    def _build_mapper(override, rows, key_attr, type_attr, col_name):
+        if override is not None:
+            return override
         import pandas
 
-        rows = self.donor_atom_types
-        names = [row.d for row in rows]
+        names = [getattr(row, key_attr) for row in rows]
         return pandas.DataFrame(
-            {"d": names, "don_type": [row.donor_type for row in rows]}, index=names
+            {key_attr: names, col_name: [getattr(row, type_attr) for row in rows]},
+            index=names,
+        )
+
+    @cached_property
+    def donor_type_mapper(self) -> Any:
+        return self._build_mapper(
+            self._donor_type_mapper,
+            self.donor_atom_types,
+            "d",
+            "donor_type",
+            "don_type",
         )
 
     @cached_property
     def acceptor_type_mapper(self) -> Any:
-        if self._acceptor_type_mapper is not None:
-            return self._acceptor_type_mapper
-        import pandas
-
-        rows = self.acceptor_atom_types
-        names = [row.a for row in rows]
-        return pandas.DataFrame(
-            {"a": names, "acc_type": [row.acceptor_type for row in rows]}, index=names
+        return self._build_mapper(
+            self._acceptor_type_mapper,
+            self.acceptor_atom_types,
+            "a",
+            "acceptor_type",
+            "acc_type",
         )
 
     @classmethod

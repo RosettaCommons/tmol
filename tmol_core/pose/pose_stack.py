@@ -7,7 +7,11 @@ from typing import Any, TYPE_CHECKING
 import attr
 import numpy as np
 
-from tmol_core.pose.bond_separation import InterBlockBondsep, compact_dense_bondsep
+from tmol_core.pose.bond_separation import (
+    InterBlockBondsep,
+    _take_axis0,
+    compact_dense_bondsep,
+)
 from tmol_core.pose.constraints import ConstraintSet
 from tmol_core.pose.packed_block_types import PackedBlockTypes
 from tmol_core.runtime import (
@@ -447,7 +451,10 @@ class PoseStack:
             )
             atom_index = b.where(real, offsets + local, flat.shape[0])
             padded = b.pad(flat, ((0, 1), (0, 0)), value=0)
-            return padded[atom_index.reshape(-1)].reshape(*real.shape, 3), real
+            return (
+                _take_axis0(padded, atom_index.reshape(-1)).reshape(*real.shape, 3),
+                real,
+            )
 
     # ---------- Device transfer, cloning, indexing ----------
 
@@ -546,32 +553,30 @@ class PoseStack:
             )
         )
 
+        is_slice = isinstance(idx, slice)
+
         def take(a):
+            taken = _take_axis0(a, idx)
             if not b.is_mutable:
-                return a[idx]
-            sliced = b.detach(a[idx])
-            return b.clone(sliced) if copy else sliced
+                return taken
+            sliced = b.detach(taken)
+            return b.clone(sliced) if copy and is_slice else sliced
 
         ibb = self.inter_block_bondsep
         if isinstance(ibb, InterBlockBondsep):
             new_ibb: Any = ibb.take_poses(idx)
-            if b.is_mutable and copy:
+            if b.is_mutable and copy and is_slice:
                 new_ibb = new_ibb.clone()
         else:
             new_ibb = None if ibb is None else take(ibb)
 
         constraints = None
         if self.constraint_set is not None:
-            if is_int:
-                constraints = self.constraint_set.split(int(indices[0]))
-            elif len(indices):
-                constraints = type(self.constraint_set).concatenate(
-                    [self.constraint_set.split(int(i)) for i in indices]
-                )
-            else:
-                constraints = type(self.constraint_set).create_empty(
-                    0, device=self.device
-                )
+            constraints = (
+                self.constraint_set.split(int(indices[0]))
+                if is_int
+                else self.constraint_set._take_poses(indices)
+            )
 
         def sel_meta(obj):
             if obj is None:

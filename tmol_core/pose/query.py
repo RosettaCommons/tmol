@@ -10,13 +10,23 @@ import numpy as np
 
 from tmol_core.chemical.atom_resolution import resolve_atom_id, torsion_atom_indices
 from tmol_core.chemical.restypes import _three2one
+from tmol_core.pose.bond_separation import _take_axis0
 from tmol_core.pose.pose_stack import PoseStack
 from tmol_core.runtime import Array, backend_for_array, to_numpy
 
 _IndexSelection = int | np.integer | Iterable[int] | None
-_RESIDUE_ID = re.compile(r"^(?P<number>\d+)(?P<insertion_code>[A-Za-z]*)$")
+_RESIDUE_ID = re.compile(r"^(?P<number>-?\d+)(?P<insertion_code>[A-Za-z]*)$")
+_RESIDUE_RANGE = re.compile(
+    r"^(?P<n1>-?\d+)(?P<i1>[A-Za-z]*)(?:-(?P<n2>-?\d+)(?P<i2>[A-Za-z]*))?$"
+)
 _SELECTION_STRING = re.compile(r"^\[[^\[\]]*\](?:\s*,\s*\[[^\[\]]*\])*$")
 _SELECTION_CLAUSE = re.compile(r"\[([^\[\]]*)\]")
+_FLOAT_UINT_DTYPES = {
+    1: np.dtype(np.uint8),
+    2: np.dtype(np.uint16),
+    4: np.dtype(np.uint32),
+    8: np.dtype(np.uint64),
+}
 
 
 def _is_scalar(x: Any) -> bool:
@@ -55,6 +65,7 @@ def torsion_requests(
     )
 
     requests = []
+    tor_inds_cache: dict[int, Any] = {}
     for i, (pose, block) in enumerate(pairs):
         bt_ind = int(bti[pose, block])
         if bt_ind == -1:
@@ -62,7 +73,12 @@ def torsion_requests(
                 continue
             raise ValueError(f"block {block} of pose {pose} is not a real block")
         bt = active_types[bt_ind]
-        tor_inds = {tor.name: j for j, tor in enumerate(bt.torsions)}
+        tor_inds = tor_inds_cache.get(bt_ind)
+        if tor_inds is None:
+            tor_inds = getattr(bt, "torsion_to_tidx", None)
+            if tor_inds is None:
+                tor_inds = {tor.name: j for j, tor in enumerate(bt.torsions)}
+            tor_inds_cache[bt_ind] = tor_inds
         wanted = (
             [paired_names[i]]
             if paired_names is not None
@@ -192,26 +208,24 @@ def _selection_range(field, numbers, codes=None):
     spec = field.removeprefix("~")
     if spec == "*":
         return np.full(numbers.shape, not negate, dtype=bool)
-    low, dash, high = spec.partition("-")
-    if not dash:
-        high = low
     if codes is None:
+        low, dash, high = spec.partition("-")
+        high = high if dash else low
         if not low.isdecimal() or not high.isdecimal():
             raise ValueError(f"invalid poses field: {field!r}")
         selected = (numbers >= int(low)) & (numbers <= int(high))
     else:
-        start, stop = _RESIDUE_ID.fullmatch(low), _RESIDUE_ID.fullmatch(high)
-        if not start or not stop:
+        match = _RESIDUE_RANGE.fullmatch(spec)
+        if not match:
             raise ValueError(f"invalid residues field: {field!r}")
         # Author IDs sort as 12, 12A, 12B, 13. A bare 12 excludes its insertions.
-        first, last = int(start["number"]), int(stop["number"])
-        after = (numbers > first) | (
-            (numbers == first) & (codes >= start["insertion_code"])
+        first = int(match["n1"])
+        last = first if match["n2"] is None else int(match["n2"])
+        i1 = match["i1"]
+        i2 = i1 if match["n2"] is None else match["i2"]
+        selected = ((numbers > first) | ((numbers == first) & (codes >= i1))) & (
+            (numbers < last) | ((numbers == last) & (codes <= i2))
         )
-        before = (numbers < last) | (
-            (numbers == last) & (codes <= stop["insertion_code"])
-        )
-        selected = after & before
     return ~selected if negate else selected
 
 
@@ -273,39 +287,23 @@ def select_blocks_from_pose_stack(
     return backend.from_numpy(mask, device=pose_stack.device) & (types >= 0)
 
 
-def _bti_row_np(types: Array, pose_index: int, backend) -> np.ndarray:
-    """Read one pose's block_type_ind row without tracing concrete JAX arrays."""
-    if backend.name == "jax":
-        return np.asarray(types)[pose_index]
-    return backend.to_numpy(types[pose_index])
+def _host_np(arr: Any, backend) -> np.ndarray:
+    """Read a concrete array on host without tracing concrete JAX arrays."""
+    return np.asarray(arr) if backend.name == "jax" else backend.to_numpy(arr)
 
 
-def _int_info(dt: np.dtype):
-    """Return integer info for standard NumPy and ml_dtypes integer dtypes."""
-    if dt.kind in ("i", "u"):
-        return np.iinfo(dt)
-    if dt.kind == "V":
+def _num_info(dt: np.dtype, kind: str):
+    """Return integer (``'i'``) or floating (``'f'``) info for NumPy and ml_dtypes."""
+    if dt.kind in ("i", "u") if kind == "i" else dt.kind == "f":
         try:
-            import ml_dtypes
-
-            return ml_dtypes.iinfo(dt)
-        except (ImportError, ValueError, TypeError):
-            return None
-    return None
-
-
-def _float_info(dt: np.dtype):
-    """Return floating info for standard NumPy and ml_dtypes float dtypes."""
-    if dt.kind == "f":
-        try:
-            return np.finfo(dt)
+            return (np.iinfo if kind == "i" else np.finfo)(dt)
         except ValueError:
             pass
-    if dt.kind in ("f", "V"):
+    if dt.kind == "V" or (kind == "f" and dt.kind == "f"):
         try:
             import ml_dtypes
 
-            return ml_dtypes.finfo(dt)
+            return (ml_dtypes.iinfo if kind == "i" else ml_dtypes.finfo)(dt)
         except (ImportError, ValueError, TypeError):
             return None
     return None
@@ -321,9 +319,7 @@ def _in_int_range(arr: np.ndarray, info) -> np.ndarray:
     if arr.dtype.kind == "i":
         if lo >= 0:
             nonneg = arr >= 0
-            if hi >= np.iinfo(np.int64).max:
-                return nonneg
-            return nonneg & (arr <= hi)
+            return nonneg if hi >= np.iinfo(np.int64).max else nonneg & (arr <= hi)
         return (arr >= lo) & (arr <= hi)
     return np.ones(arr.shape, dtype=bool)
 
@@ -334,61 +330,40 @@ def _exact_int_equal(a: np.ndarray, b: np.ndarray) -> np.ndarray:
         a = a.astype(np.int64)
     if b.dtype.kind == "V":
         b = b.astype(np.int64)
-    if (a.dtype.kind == "u" and b.dtype.kind == "i") or (
-        a.dtype.kind == "i" and b.dtype.kind == "u"
-    ):
+    if {a.dtype.kind, b.dtype.kind} == {"u", "i"}:
         u, s = (a, b) if a.dtype.kind == "u" else (b, a)
         return (s >= 0) & (u == np.where(s >= 0, s, 0).astype(np.uint64))
     return a == b
 
 
-def _float_uint_dtype(float_dtype: np.dtype) -> np.dtype:
-    itemsize = np.dtype(float_dtype).itemsize
-    if itemsize == 1:
-        return np.dtype(np.uint8)
-    if itemsize == 2:
-        return np.dtype(np.uint16)
-    if itemsize == 4:
-        return np.dtype(np.uint32)
-    if itemsize == 8:
-        return np.dtype(np.uint64)
-    raise TypeError(f"unsupported floating dtype width: {float_dtype}")
-
-
 def _float_neg_zero_spec(float_dtype: np.dtype):
-    udt = _float_uint_dtype(float_dtype)
-    pz = np.asarray(0.0, dtype=float_dtype)
-    nz = np.asarray(-0.0, dtype=float_dtype)
-    pz_bits = udt.type(pz.view(udt).item())
-    nz_bits = udt.type(nz.view(udt).item())
+    udt = _FLOAT_UINT_DTYPES.get(np.dtype(float_dtype).itemsize)
+    if udt is None:
+        raise TypeError(f"unsupported floating dtype width: {float_dtype}")
+    pz, nz = np.asarray(0.0, dtype=float_dtype), np.asarray(-0.0, dtype=float_dtype)
+    pz_bits, nz_bits = udt.type(pz.view(udt).item()), udt.type(nz.view(udt).item())
     has_neg_zero = bool(nz_bits != pz_bits and np.isfinite(nz.astype(np.float64)))
     return udt, pz_bits, nz_bits, has_neg_zero
 
 
-def _canonical_float_bits_np(arr: np.ndarray, finfo) -> np.ndarray:
+def _canonical_float_bits(
+    arr: Any, finfo, *, float_dtype: np.dtype | None = None, is_jax: bool = False
+) -> Any:
     """Bitwise float representation with -0.0 canonicalized to +0.0 (DAZ-safe)."""
+    if is_jax:
+        import jax
+        import jax.numpy as jnp
+
+        if getattr(finfo, "bits", 8) < 8:
+            arr, float_dtype = arr.astype(jnp.float32), np.dtype(np.float32)
+        udt, pz_bits, nz_bits, has_neg_zero = _float_neg_zero_spec(float_dtype)
+        bits = jax.lax.bitcast_convert_type(arr, udt)
+        return jnp.where(bits == nz_bits, pz_bits, bits) if has_neg_zero else bits
     if getattr(finfo, "bits", 8) < 8:
         arr = arr.astype(np.float32)
     udt, pz_bits, nz_bits, has_neg_zero = _float_neg_zero_spec(arr.dtype)
     bits = np.ascontiguousarray(arr).view(udt)
-    if not has_neg_zero:
-        return bits
-    return np.where(bits == nz_bits, pz_bits, bits)
-
-
-def _canonical_float_bits_jax(arr: Array, float_dtype: np.dtype, finfo) -> Array:
-    """Bitwise float representation on JAX arrays with -0.0 -> +0.0 (DAZ-safe)."""
-    import jax
-    import jax.numpy as jnp
-
-    if getattr(finfo, "bits", 8) < 8:
-        arr = arr.astype(jnp.float32)
-        float_dtype = np.dtype(np.float32)
-    udt, pz_bits, nz_bits, has_neg_zero = _float_neg_zero_spec(float_dtype)
-    bits = jax.lax.bitcast_convert_type(arr, udt)
-    if not has_neg_zero:
-        return bits
-    return jnp.where(bits == nz_bits, pz_bits, bits)
+    return np.where(bits == nz_bits, pz_bits, bits) if has_neg_zero else bits
 
 
 def _exact_float_cast(
@@ -397,24 +372,21 @@ def _exact_float_cast(
     """Cast integer labels to float_dtype and flag exact round-trip entries."""
     f64_raw = raw_labels.astype(np.float64)
     in_f = (f64_raw >= float(finfo.min)) & (f64_raw <= float(finfo.max))
-    safe_raw = np.where(in_f, raw_labels, 0)
-    cast_f = safe_raw.astype(float_dtype)
+    cast_f = np.where(in_f, raw_labels, 0).astype(float_dtype)
     f64 = cast_f.astype(np.float64)
-    if raw_labels.dtype.kind == "u":
-        in_bounds = (
-            in_f & np.isfinite(f64) & (f64 >= 0.0) & (f64 < 18446744073709551616.0)
-        )
-        rt = np.where(in_bounds, f64, 0.0).astype(np.uint64)
-    else:
-        in_bounds = (
-            in_f
-            & np.isfinite(f64)
-            & (f64 >= -9223372036854775808.0)
-            & (f64 < 9223372036854775808.0)
-        )
-        rt = np.where(in_bounds, f64, 0.0).astype(np.int64)
-    exact = in_bounds & (rt == raw_labels)
-    return exact, cast_f
+    lo, hi, rt_dt = (
+        (0.0, 18446744073709551616.0, np.uint64)
+        if raw_labels.dtype.kind == "u"
+        else (-9223372036854775808.0, 9223372036854775808.0, np.int64)
+    )
+    in_bounds = in_f & np.isfinite(f64) & (f64 >= lo) & (f64 < hi)
+    rt = np.where(in_bounds, f64, 0.0).astype(rt_dt)
+    return in_bounds & (rt == raw_labels), cast_f
+
+
+def _real_float_dtype(dt: np.dtype) -> tuple[np.dtype, Any]:
+    real_dt = np.empty((), dtype=dt).real.dtype if dt.kind == "c" else dt
+    return real_dt, _num_info(real_dt, "f")
 
 
 def _prepare_traced_labels(
@@ -424,21 +396,14 @@ def _prepare_traced_labels(
     if q_dtype.kind == "b":
         exact = (raw_labels == 0) | (raw_labels == 1)
         return exact, np.where(exact, raw_labels, 0).astype(np.bool_)
-    iinfo = _int_info(q_dtype)
-    if iinfo is not None:
+    if (iinfo := _num_info(q_dtype, "i")) is not None:
         exact = _in_int_range(raw_labels, iinfo)
         return exact, np.where(exact, raw_labels, 0).astype(q_dtype)
-    finfo = _float_info(q_dtype)
+    fdt, finfo = _real_float_dtype(q_dtype)
     if finfo is not None:
-        exact, cast_f = _exact_float_cast(raw_labels, q_dtype, finfo)
-        return exact, np.where(exact, cast_f, np.zeros((), dtype=q_dtype))
-    if q_dtype.kind == "c":
-        real_dtype = np.empty((), dtype=q_dtype).real.dtype
-        real_finfo = _float_info(real_dtype)
-        exact, cast_f = _exact_float_cast(raw_labels, real_dtype, real_finfo)
-        return exact, np.where(
-            exact, cast_f.astype(q_dtype), np.zeros((), dtype=q_dtype)
-        )
+        exact, cast_f = _exact_float_cast(raw_labels, fdt, finfo)
+        vals = cast_f.astype(q_dtype) if q_dtype.kind == "c" else cast_f
+        return exact, np.where(exact, vals, np.zeros((), dtype=q_dtype))
     raise TypeError(f"unsupported residue_numbers dtype: {q_dtype}")
 
 
@@ -448,49 +413,33 @@ def _exact_label_equal(raw_labels: np.ndarray, q: np.ndarray) -> np.ndarray:
     if q_dtype.kind == "b":
         exact = (raw_labels == 0) | (raw_labels == 1)
         return exact & (np.where(exact, raw_labels, 0).astype(np.bool_) == q)
-    if _int_info(q_dtype) is not None:
+    if _num_info(q_dtype, "i") is not None:
         return _exact_int_equal(raw_labels, q)
-    finfo = _float_info(q_dtype)
+    fdt, finfo = _real_float_dtype(q_dtype)
     if finfo is not None:
-        exact, cast_f = _exact_float_cast(raw_labels, q_dtype, finfo)
-        return exact & (
-            _canonical_float_bits_np(cast_f, finfo)
-            == _canonical_float_bits_np(q, finfo)
+        exact, cast_f = _exact_float_cast(raw_labels, fdt, finfo)
+        q_real = q.real if q_dtype.kind == "c" else q
+        eq = exact & (
+            _canonical_float_bits(cast_f, finfo) == _canonical_float_bits(q_real, finfo)
         )
-    if q_dtype.kind == "c":
-        real_dtype = np.empty((), dtype=q_dtype).real.dtype
-        real_finfo = _float_info(real_dtype)
-        exact, cast_f = _exact_float_cast(raw_labels, real_dtype, real_finfo)
-        udt, pz_bits, _, _ = _float_neg_zero_spec(real_dtype)
-        return (
-            exact
-            & (
-                _canonical_float_bits_np(cast_f, real_finfo)
-                == _canonical_float_bits_np(q.real, real_finfo)
-            )
-            & (_canonical_float_bits_np(q.imag, real_finfo) == pz_bits)
-        )
+        if q_dtype.kind == "c":
+            _, pz_bits, _, _ = _float_neg_zero_spec(fdt)
+            eq = eq & (_canonical_float_bits(q.imag, finfo) == pz_bits)
+        return eq
     raise TypeError(f"unsupported residue_numbers dtype: {q_dtype}")
 
 
 def _traced_first_match(matches: Array, n_blocks: int, device, backend) -> Array:
-    block_ids = backend.from_numpy(
-        np.arange(n_blocks, dtype=np.int32),
-        device=device,
-        dtype=backend.idx_dtype,
+    def to_idx(x):
+        return backend.from_numpy(
+            np.asarray(x, dtype=np.int32), device=device, dtype=backend.idx_dtype
+        )
+
+    sentinel = to_idx(n_blocks)
+    first = backend.amin(
+        backend.where(matches, to_idx(np.arange(n_blocks)), sentinel), -1
     )
-    sentinel = backend.from_numpy(
-        np.asarray(n_blocks, dtype=np.int32),
-        device=device,
-        dtype=backend.idx_dtype,
-    )
-    missing = backend.from_numpy(
-        np.asarray(-1, dtype=np.int32),
-        device=device,
-        dtype=backend.idx_dtype,
-    )
-    first = backend.amin(backend.where(matches, block_ids, sentinel), -1)
-    return backend.where(first < sentinel, first, missing)
+    return backend.where(first < sentinel, first, to_idx(-1))
 
 
 def _block_for_residue_label(
@@ -501,7 +450,7 @@ def _block_for_residue_label(
     *,
     bti_row: np.ndarray | None = None,
 ) -> int:
-    match = _RESIDUE_ID.match(residue_id)
+    match = _RESIDUE_ID.fullmatch(residue_id)
     if not match:
         raise ValueError(f"invalid residue id: {residue_id!r}")
     pdb = pose_stack.pdb_info
@@ -520,11 +469,12 @@ def _block_for_residue_label(
                 "resolve scalar block indices outside jit, close over a concrete "
                 "PoseStack, or use blocks_for_residue_labels"
             )
-        real_row = _bti_row_np(types, pose_index, backend) >= 0
-    else:
-        real_row = bti_row >= 0
-    mask = mask & real_row
-    matches = np.flatnonzero(mask)
+        bti_row = (
+            _host_np(types, backend)[pose_index]
+            if backend.name == "jax"
+            else backend.to_numpy(types[pose_index])
+        )
+    matches = np.flatnonzero(mask & (bti_row >= 0))
     if not len(matches):
         raise ValueError(
             f"no block found for chain {chain!r} residue {residue_id!r} in pose {pose_index}"
@@ -549,87 +499,81 @@ def blocks_for_residue_labels(
     """Block index of each ``(chain, author residue number)`` label in a batch."""
     types = pose_stack.block_type_ind
     backend = backend_for_array(types)
+    dev = pose_stack.device
     pdb = pose_stack.pdb_info
     chain_mask = pdb.chain_labels[pose_index] == chain
     raw_labels = np.asarray(pdb.residue_labels[pose_index])
     types_traced = backend.is_tracer(types)
     nums_traced = backend.is_tracer(residue_numbers)
-    if types_traced or nums_traced:
-        n_blocks = int(types.shape[1])
-        if not nums_traced:
-            q_np = (
-                np.asarray(residue_numbers)
-                if backend.name == "jax"
-                else backend.to_numpy(residue_numbers)
-            )
-            if n_blocks == 0:
-                return backend.from_numpy(
-                    np.full(q_np.shape, -1, dtype=np.int32),
-                    device=pose_stack.device,
-                    dtype=backend.idx_dtype,
-                )
-            host_matches = chain_mask & _exact_label_equal(raw_labels, q_np[..., None])
-            real = types[pose_index] >= 0
-            matches = real & backend.from_numpy(host_matches, device=pose_stack.device)
-            return _traced_first_match(matches, n_blocks, pose_stack.device, backend)
-        res_nums = backend.from_numpy(residue_numbers, device=pose_stack.device)
-        if n_blocks == 0:
-            return backend.from_numpy(
-                np.full(res_nums.shape, -1, dtype=np.int32),
-                device=pose_stack.device,
-                dtype=backend.idx_dtype,
-            )
-        real = types[pose_index] >= 0
-        q_dtype = np.dtype(res_nums.dtype)
-        finfo = _float_info(q_dtype)
-        if backend.name == "jax" and finfo is not None:
-            exact, cast_f = _exact_float_cast(raw_labels, q_dtype, finfo)
-            label_bits = _canonical_float_bits_np(
-                np.where(exact, cast_f, np.zeros((), dtype=q_dtype)), finfo
-            )
-            q_bits = _canonical_float_bits_jax(res_nums, q_dtype, finfo)
-            labels = backend.from_numpy(label_bits, device=pose_stack.device)
-            chain_ok = backend.from_numpy(chain_mask & exact, device=pose_stack.device)
-            matches = real & chain_ok & (labels == q_bits[..., None])
-        elif backend.name == "jax" and q_dtype.kind == "c":
+    if not (types_traced or nums_traced):
+        bti_row = (
+            np.asarray(types)[pose_index]
+            if backend.name == "jax"
+            else backend.to_numpy(types[pose_index])
+        )
+        q_np = _host_np(residue_numbers, backend)
+        matches = (
+            (bti_row >= 0)
+            & _exact_label_equal(raw_labels, q_np[..., None])
+            & chain_mask
+        )
+        blocks = np.where(matches.any(axis=-1), matches.argmax(axis=-1), -1)
+        return backend.from_numpy(blocks, device=dev, dtype=backend.idx_dtype)
+
+    n_blocks = int(types.shape[1])
+    res_nums = (
+        backend.from_numpy(residue_numbers, device=dev)
+        if nums_traced
+        else _host_np(residue_numbers, backend)
+    )
+    if n_blocks == 0:
+        return backend.from_numpy(
+            np.full(res_nums.shape, -1, dtype=np.int32),
+            device=dev,
+            dtype=backend.idx_dtype,
+        )
+    real = types[pose_index] >= 0
+    if not nums_traced:
+        host_matches = chain_mask & _exact_label_equal(raw_labels, res_nums[..., None])
+        matches = real & backend.from_numpy(host_matches, device=dev)
+        return _traced_first_match(matches, n_blocks, dev, backend)
+
+    q_dtype = np.dtype(res_nums.dtype)
+    fdt, fi = _real_float_dtype(q_dtype)
+    if backend.name == "jax" and fi is not None:
+        exact, cast_f = _exact_float_cast(raw_labels, fdt, fi)
+        label_bits = _canonical_float_bits(
+            np.where(exact, cast_f, np.zeros((), dtype=fdt)), fi
+        )
+        labels = backend.from_numpy(label_bits, device=dev)
+        chain_ok = backend.from_numpy(chain_mask & exact, device=dev)
+        if q_dtype.kind == "c":
             import jax.numpy as jnp
 
-            real_dtype = np.empty((), dtype=q_dtype).real.dtype
-            real_finfo = _float_info(real_dtype)
-            exact, cast_f = _exact_float_cast(raw_labels, real_dtype, real_finfo)
-            label_bits = _canonical_float_bits_np(
-                np.where(exact, cast_f, np.zeros((), dtype=real_dtype)), real_finfo
-            )
-            ri_bits = _canonical_float_bits_jax(
+            ri_bits = _canonical_float_bits(
                 jnp.stack([res_nums.real, res_nums.imag], axis=-1),
-                real_dtype,
-                real_finfo,
+                fi,
+                float_dtype=fdt,
+                is_jax=True,
             )
-            re_bits, im_bits = ri_bits[..., 0], ri_bits[..., 1]
-            _, pz_bits, _, _ = _float_neg_zero_spec(real_dtype)
-            labels = backend.from_numpy(label_bits, device=pose_stack.device)
-            chain_ok = backend.from_numpy(chain_mask & exact, device=pose_stack.device)
+            _, pz_bits, _, _ = _float_neg_zero_spec(fdt)
             matches = (
                 real
                 & chain_ok
-                & (labels == re_bits[..., None])
-                & (im_bits[..., None] == pz_bits)
+                & (labels == ri_bits[..., 0][..., None])
+                & (ri_bits[..., 1][..., None] == pz_bits)
             )
         else:
-            exact, safe_labels = _prepare_traced_labels(raw_labels, q_dtype)
-            labels = backend.from_numpy(safe_labels, device=pose_stack.device)
-            chain_ok = backend.from_numpy(chain_mask & exact, device=pose_stack.device)
-            matches = real & chain_ok & (labels == res_nums[..., None])
-        return _traced_first_match(matches, n_blocks, pose_stack.device, backend)
-    real = _bti_row_np(types, pose_index, backend) >= 0
-    q_np = (
-        np.asarray(residue_numbers)
-        if backend.name == "jax"
-        else backend.to_numpy(residue_numbers)
-    )
-    matches = real & _exact_label_equal(raw_labels, q_np[..., None]) & chain_mask
-    blocks = np.where(matches.any(axis=-1), matches.argmax(axis=-1), -1)
-    return backend.from_numpy(blocks, device=pose_stack.device, dtype=backend.idx_dtype)
+            q_bits = _canonical_float_bits(res_nums, fi, float_dtype=fdt, is_jax=True)
+            matches = real & chain_ok & (labels == q_bits[..., None])
+    else:
+        exact, safe_labels = _prepare_traced_labels(raw_labels, q_dtype)
+        matches = (
+            real
+            & backend.from_numpy(chain_mask & exact, device=dev)
+            & (backend.from_numpy(safe_labels, device=dev) == res_nums[..., None])
+        )
+    return _traced_first_match(matches, n_blocks, dev, backend)
 
 
 def _atom_triple_np(
@@ -770,10 +714,10 @@ def _measure_torsion_indices(
             inds[ok], device=pose_stack.device, dtype=backend.idx_dtype
         )
         measured = backend.coord_dihedrals(
-            flat[sel[:, 0]],
-            flat[sel[:, 1]],
-            flat[sel[:, 2]],
-            flat[sel[:, 3]],
+            _take_axis0(flat, sel[:, 0]),
+            _take_axis0(flat, sel[:, 1]),
+            _take_axis0(flat, sel[:, 2]),
+            _take_axis0(flat, sel[:, 3]),
             output_dtype=pose_stack.coords.dtype,
         )
         values[ok] = backend.to_numpy(measured).astype(np.float64).reshape(-1)

@@ -19,6 +19,21 @@ from tmol_core.runtime import (
 )
 
 
+def _take_axis0(arr: Any, idx: Any) -> Any:
+    """Index axis 0, using index_select for 1-D integer Torch tensors."""
+    if (
+        not isinstance(idx, slice)
+        and hasattr(arr, "index_select")
+        and getattr(idx, "ndim", 0) == 1
+        and str(getattr(idx, "dtype", "")) in ("torch.int64", "torch.int32")
+    ):
+        if idx.device.type == "cpu" and arr.device.type != "cpu":
+            idx = idx.to(arr.device)
+        idx = idx.where(idx >= 0, idx + arr.shape[0])
+        return arr.index_select(0, idx)
+    return arr[idx]
+
+
 @attr.s(auto_attribs=True, frozen=True, slots=True)
 class InterBlockBondsepData:
     near_blocks: numpy.ndarray
@@ -345,38 +360,39 @@ class InterBlockBondsep:
         """Stack the poses of several tables, padding blocks and connections."""
         b = backend_for_array(parts[0].bondsep)
         n_slots = max(p.n_slots for p in parts)
+
+        def _pad(arr: Array, pads: tuple[tuple[int, int], ...], value: int) -> Array:
+            return b.pad(arr, pads, value=value) if any(hi for _, hi in pads) else arr
+
         with b.device_scope(parts[0].device):
-            partners = b.concatenate(
-                [
-                    b.pad(
-                        p.near_blocks[..., 0],
-                        (
-                            (0, 0),
-                            (0, max_n_blocks - p.max_n_blocks),
-                            (0, n_slots - p.n_slots),
-                        ),
-                        value=-1,
+            if all(
+                p.max_n_blocks == max_n_blocks and p.n_slots == n_slots for p in parts
+            ):
+                near = b.concatenate([p.near_blocks for p in parts])
+            else:
+
+                def _nb_pads(p):
+                    return (
+                        (0, 0),
+                        (0, max_n_blocks - p.max_n_blocks),
+                        (0, n_slots - p.n_slots),
                     )
-                    for p in parts
-                ]
-            )
-            mins = b.concatenate(
-                [
-                    b.pad(
-                        p.near_blocks[..., 1],
-                        (
-                            (0, 0),
-                            (0, max_n_blocks - p.max_n_blocks),
-                            (0, n_slots - p.n_slots),
-                        ),
-                        value=MAX_SIG_BOND_SEPARATION,
-                    )
-                    for p in parts
-                ]
-            )
+
+                partners = b.concatenate(
+                    [_pad(p.near_blocks[..., 0], _nb_pads(p), -1) for p in parts]
+                )
+                mins = b.concatenate(
+                    [
+                        _pad(
+                            p.near_blocks[..., 1], _nb_pads(p), MAX_SIG_BOND_SEPARATION
+                        )
+                        for p in parts
+                    ]
+                )
+                near = b.stack((partners, mins), axis=-1)
             bsep = b.concatenate(
                 [
-                    b.pad(
+                    _pad(
                         p.bondsep,
                         (
                             (0, 0),
@@ -385,12 +401,12 @@ class InterBlockBondsep:
                             (0, max_n_conn - p.max_n_conn),
                             (0, max_n_conn - p.max_n_conn),
                         ),
-                        value=MAX_SIG_BOND_SEPARATION,
+                        MAX_SIG_BOND_SEPARATION,
                     )
                     for p in parts
                 ]
             )
-            return cls(near_blocks=b.stack((partners, mins), axis=-1), bondsep=bsep)
+            return cls(near_blocks=near, bondsep=bsep)
 
     def to_dense(self) -> Array:
         """Materialize the ``[pose, block1, block2, conn1, conn2]`` table."""
@@ -423,7 +439,8 @@ class InterBlockBondsep:
 
     def take_poses(self, indices: Any) -> InterBlockBondsep:
         return InterBlockBondsep(
-            near_blocks=self.near_blocks[indices], bondsep=self.bondsep[indices]
+            near_blocks=_take_axis0(self.near_blocks, indices),
+            bondsep=_take_axis0(self.bondsep, indices),
         )
 
     def clone(self) -> InterBlockBondsep:
@@ -435,6 +452,8 @@ class InterBlockBondsep:
     def to(self, device: Device) -> InterBlockBondsep:
         b = backend_for_array(self.bondsep)
         dev = b.resolve_device(device)
+        if all(b.device_of(a) == dev for a in (self.near_blocks, self.bondsep)):
+            return self
         return InterBlockBondsep(
             near_blocks=b.to_device(self.near_blocks, dev),
             bondsep=b.to_device(self.bondsep, dev),

@@ -43,22 +43,14 @@ class ParameterDatabase:
 
     def __getstate__(self):
         state = object.__getstate__(self)
+
+        def strip(d):
+            return {k: v for k, v in d.items() if k != "_default_plan_scorers"}
+
         if isinstance(state, tuple):
             dict_state, slot_state = state
-            if dict_state is not None:
-                dict_state = {
-                    key: value
-                    for key, value in dict_state.items()
-                    if key != "_default_plan_scorers"
-                }
-            return (dict_state, slot_state)
-        if isinstance(state, dict):
-            return {
-                key: value
-                for key, value in state.items()
-                if key != "_default_plan_scorers"
-            }
-        return state
+            return (strip(dict_state) if dict_state is not None else None, slot_state)
+        return strip(state) if isinstance(state, dict) else state
 
     def __setstate__(self, state):
         if isinstance(state, tuple):

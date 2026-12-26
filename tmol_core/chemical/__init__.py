@@ -211,17 +211,20 @@ class Atom:
             "cartbonded_reference",
             "formal_charge",
         )
-        if isinstance(state, tuple) and len(state) == 2 and isinstance(state[1], dict):
-            slot_state = state[1]
-            for key in names:
-                object.__setattr__(self, key, slot_state.get(key))
-        elif isinstance(state, dict):
-            for key in names:
-                object.__setattr__(self, key, state.get(key))
-        else:
-            values = state + (None,) * (len(names) - len(state))
-            for key, val in zip(names, values):
-                object.__setattr__(self, key, val)
+        mapping = (
+            state[1]
+            if isinstance(state, tuple)
+            and len(state) == 2
+            and isinstance(state[1], dict)
+            else state if isinstance(state, dict) else None
+        )
+        values = (
+            (mapping.get(k) for k in names)
+            if mapping is not None
+            else (*state, *(None,) * (len(names) - len(state)))
+        )
+        for key, val in zip(names, values):
+            object.__setattr__(self, key, val)
 
 
 @attr.s(frozen=True, slots=True)

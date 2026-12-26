@@ -166,46 +166,28 @@ class GenBondedDatabase:
             for pe1, pe2, pe3 in permutations((eb1, eb2, eb3)):
                 imp_index.setdefault((ec, pe1, pe2, pe3), (order, entry))
 
-    # ------------------------------------------------------------------
-    # Construction
-    # ------------------------------------------------------------------
-
     @classmethod
     def from_file(cls, path: str) -> "GenBondedDatabase":
         raw = _load_yaml(path)
-
-        # --- atom hierarchy -------------------------------------------
-        atom_hierarchy: Dict[str, List[str]] = {}
-        for section in ("atoms", "rosetta_atoms"):
-            for atom_type, fallbacks in raw.get(section, {}).items():
-                # BOND / ANGLE sentinel entries have empty lists; skip them
-                if fallbacks:
-                    atom_hierarchy[atom_type] = list(fallbacks)
+        atom_hierarchy: Dict[str, List[str]] = {
+            atom_type: list(fallbacks)
+            for section in ("atoms", "rosetta_atoms")
+            for atom_type, fallbacks in raw.get(section, {}).items()
+            if fallbacks
+        }
         rosetta_typed = frozenset(raw.get("rosetta_atoms", {}))
 
-        # --- coverage map (Rosetta: indices_i.size() per atom type) ---
-        # For each group/wildcard type string, count how many concrete types
-        # have it in their hierarchy.  Mirrors name_index_map[atm].size().
         coverage: Dict[str, int] = {}
         for hier in atom_hierarchy.values():
             for h_type in hier:
                 coverage[h_type] = coverage.get(h_type, 0) + 1
 
-        # multi_max = indicesX.size() / 2  (X covers all concrete types).
-        # Use integer division to match Rosetta's int arithmetic and keep
-        # the resulting multiplicities integer-valued.
-        multi_max = coverage.get("X", 1) // 2
-
-        # --- torsion entries ------------------------------------------
-        torsion_list: List[GenBondedTorsionEntry] = []
+        torsions = []
         for entry in raw.get("torsions", []):
-            atoms_raw = entry["atoms"]
+            atoms_raw, k_list = entry["atoms"], entry.get("K")
             assert len(atoms_raw) == 4, f"Expected 4 atoms, got {atoms_raw}"
-
-            k_list = entry.get("K")
             assert len(k_list) == 4, f"Expected 4 components, got {atoms_raw}"
-
-            torsion_list.append(
+            torsions.append(
                 GenBondedTorsionEntry(
                     atoms=tuple(atoms_raw),
                     bond=entry.get("bond"),
@@ -217,15 +199,13 @@ class GenBondedDatabase:
                 )
             )
 
-        # --- improper entries -----------------------------------------
-        impropers_list: List[GenBondedImproperEntry] = []
+        impropers = []
         for entry in raw.get("impropers", []):
-            atoms_raw = [entry["center"], *entry["bonded"]]
+            atoms_raw = (entry["center"], *entry["bonded"])
             assert len(atoms_raw) == 4, f"Expected 4 atoms, got {atoms_raw}"
-
-            impropers_list.append(
+            impropers.append(
                 GenBondedImproperEntry(
-                    atoms=tuple(atoms_raw),
+                    atoms=atoms_raw,
                     k=float(entry.get("k", 0.0)),
                     delta=float(entry.get("delta", 0.0)),
                 )
@@ -234,29 +214,19 @@ class GenBondedDatabase:
         return cls(
             atom_hierarchy=atom_hierarchy,
             rosetta_typed=rosetta_typed,
-            torsions=tuple(torsion_list),
-            impropers=tuple(impropers_list),
+            torsions=tuple(torsions),
+            impropers=tuple(impropers),
             coverage=coverage,
-            multi_max=multi_max,
+            multi_max=coverage.get("X", 1) // 2,
         )
-
-    # ------------------------------------------------------------------
-    # Type-index helpers
-    # ------------------------------------------------------------------
 
     def all_type_names(self) -> List[str]:
         """Sorted list of all unique chemical type strings in the database."""
-        all_types: set = set()
-        for ct, hierarchy in self.atom_hierarchy.items():
-            all_types.add(ct)
-            for ht in hierarchy:
-                all_types.add(ht)
-        for entry in self.torsions:
-            for at in entry.atoms:
-                all_types.add(at)
-        for entry in self.impropers:
-            for at in entry.atoms:
-                all_types.add(at)
+        all_types = set(self.atom_hierarchy)
+        for hierarchy in self.atom_hierarchy.values():
+            all_types.update(hierarchy)
+        for entry in (*self.torsions, *self.impropers):
+            all_types.update(entry.atoms)
         return sorted(all_types)
 
     def make_type_to_idx(self) -> Dict[str, int]:

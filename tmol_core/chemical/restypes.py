@@ -1,25 +1,23 @@
 import copy
 from enum import IntEnum
-
-from frozendict import frozendict
-from toolz.curried import concat, compose
 import typing
-from typing import Dict, List, Mapping, Optional, NewType, Sequence, Tuple, Set, Union
+from typing import Dict, List, Mapping, NewType, Optional, Sequence, Set, Tuple, Union
+
 import attr
 import cattr
-
+from frozendict import frozendict
 import numpy
 
 from tmol_core.chemical import RawResidueType, _l_base_name  # noqa: F401
+from tmol_core.chemical.all_bonds import _bonds_and_bond_ranges
 from tmol_core.chemical.constants import (
-    MAX_SIG_BOND_SEPARATION,
     MAX_PATHS_FROM_CONNECTION,
+    MAX_SIG_BOND_SEPARATION,
 )
 from tmol_core.chemical.ideal_coords import (
     _build_coords_from_icoors,
     _build_coords_from_icoors_batch,
 )
-from tmol_core.chemical.all_bonds import _bonds_and_bond_ranges
 from tmol_core.weak_identity_cache import WeakIdentityLRU
 
 AtomIndex = NewType("AtomIndex", int)
@@ -52,13 +50,10 @@ def _bond_type(value):
         raise ValueError(f"Unsupported declared bond order: {value!r}") from error
 
 
-# As of cattr 24.1.0, more types must be explicitly registered in order to
-# use cattr.structure. We use that here
+# As of cattr 24.1.0, more types must be explicitly registered for cattr.structure.
 cattr.register_structure_hook(numpy.dtype, lambda d, _: numpy.dtype(d))
 cattr.register_structure_hook(numpy.ndarray, lambda d, _: numpy.array(d))
 
-
-# perhaps deserving of its own file
 UnresolvedAtomID = Tuple[AtomIndex, ConnectionIndex, BondCount]
 uaid_t = numpy.dtype(
     [
@@ -70,7 +65,6 @@ uaid_t = numpy.dtype(
 
 ResName3 = typing.NewType("ResName3", str)
 IcoorIndex = NewType("AtomIndex", int)
-
 
 _ONE_LETTER_CODE = {
     "ALA": "A",
@@ -95,46 +89,33 @@ _ONE_LETTER_CODE = {
     "TYR": "Y",
 }
 _THREE_LETTER_CODE = {one: three for three, one in _ONE_LETTER_CODE.items()}
+_TWO_LETTER_ELEMENTS = frozenset(("FE", "MG", "CL", "ZN", "NA", "CU"))
 
 
 def _three2one(three: str) -> Union[str, None]:
-    """Return the one-letter amino acid code given its three letter code,
-    or None if not a valid three-letter code
-    """
+    """Return the one-letter amino acid code for a three-letter code, or None."""
     return _ONE_LETTER_CODE.get(three)
 
 
 def _one2three(one: str) -> Union[str, None]:
-    """Return the three-letter amino acid code given its one-letter code,
-    or None if not a valid one-letter code.
-    """
+    """Return the three-letter amino acid code for a one-letter code, or None."""
     return _THREE_LETTER_CODE.get(one)
 
 
 def _get_element_from_atom_name(atom_name: str) -> str:
-    """Parse a PDB atom name and return the element symbol.
-
-    PDB columns 13-16: two-letter elements start at col 13, one-letter at col 14.
-    """
+    """Parse a PDB atom name and return the element symbol."""
     stripped = atom_name.strip()
-
-    if stripped[0].isdigit():
+    if stripped[0].isdigit() or (len(atom_name) == 4 and atom_name[0] == "H"):
         return "H"
-
-    if len(atom_name) == 4 and atom_name[0] == "H":
-        return "H"
-
     element = ""
     for char in stripped:
-        if char.isalpha():
-            element += char
-            if len(element) == 2:
-                if element.upper() in ["FE", "MG", "CL", "ZN", "NA", "CU"]:
-                    return element.capitalize()
-                return element[0].upper()
-        else:
+        if not char.isalpha():
             break
-
+        element += char
+        if len(element) == 2:
+            if element.upper() in _TWO_LETTER_ELEMENTS:
+                return element.capitalize()
+            return element[0].upper()
     return element.upper()
 
 
@@ -152,7 +133,7 @@ class RefinedResidueType(RawResidueType):
 
     @atom_names_set.default
     def _atom_names_set(self):
-        return set([a.name for a in self.atoms])
+        return {a.name for a in self.atoms}
 
     atom_to_idx: Mapping[str, AtomIndex] = attr.ib(kw_only=True)
 
@@ -164,10 +145,7 @@ class RefinedResidueType(RawResidueType):
 
     @aliases_map.default
     def _setup_atom_aliases_mapping(self):
-        # make sure no alias is for an existing atom
-        # and that there are no name colisions among
-        # the aliases
-        aliases = set([])
+        aliases = set()
         for a in self.atom_aliases:
             assert a.alt_name not in self.atom_to_idx
             assert a.alt_name not in aliases
@@ -184,28 +162,26 @@ class RefinedResidueType(RawResidueType):
 
     @bond_indices.default
     def _setup_bond_indices(self):
-        bondi = compose(list, sorted, set, concat)(
-            [(ai, bi), (bi, ai)]
-            for ai, bi in (
-                (self.atom_to_idx.get(b[0]), self.atom_to_idx.get(b[1]))
-                for b in self.bonds
-            )
-        )
-        bond_array = numpy.array(bondi, dtype=numpy.int32).reshape(-1, 2)
-        bond_array.flags.writeable = False
-        return bond_array
+        a2i = self.atom_to_idx
+        pairs = set()
+        for b in self.bonds:
+            ai, bi = a2i.get(b[0]), a2i.get(b[1])
+            pairs.add((ai, bi))
+            pairs.add((bi, ai))
+        arr = numpy.array(sorted(pairs), dtype=numpy.int32).reshape(-1, 2)
+        arr.flags.writeable = False
+        return arr
 
     bond_to_type: Mapping = attr.ib(kw_only=True)
 
     @bond_to_type.default
     def _setup_bond_to_type(self):
+        a2i = self.atom_to_idx
         bt_map = {}
         for b in self.bonds:
-            a0, a1, btype_str = b[0], b[1], b[2]
-            ai = self.atom_to_idx.get(a0)
-            bi = self.atom_to_idx.get(a1)
+            ai, bi = a2i.get(b[0]), a2i.get(b[1])
             if ai is not None and bi is not None:
-                bt_int = int(_bond_type(btype_str))
+                bt_int = int(_bond_type(b[2]))
                 bt_map[(ai, bi)] = bt_int
                 bt_map[(bi, ai)] = bt_int
         return frozendict(bt_map)
@@ -214,13 +190,12 @@ class RefinedResidueType(RawResidueType):
 
     @bond_to_ringness.default
     def _setup_bond_to_ringness(self):
+        a2i = self.atom_to_idx
         ring_map = {}
         for b in self.bonds:
-            a0, a1 = b[0], b[1]
-            is_ring = bool(b[3]) if len(b) > 3 else False
-            ai = self.atom_to_idx.get(a0)
-            bi = self.atom_to_idx.get(a1)
+            ai, bi = a2i.get(b[0]), a2i.get(b[1])
             if ai is not None and bi is not None:
+                is_ring = bool(b[3]) if len(b) > 3 else False
                 ring_map[(ai, bi)] = is_ring
                 ring_map[(bi, ai)] = is_ring
         return frozendict(ring_map)
@@ -229,7 +204,6 @@ class RefinedResidueType(RawResidueType):
     def n_conn(self) -> int:
         return len(self.connections)
 
-    # The index of the atom for a given inter-residue connection point
     connection_to_idx: Mapping[str, AtomIndex] = attr.ib(kw_only=True)
 
     @connection_to_idx.default
@@ -240,8 +214,9 @@ class RefinedResidueType(RawResidueType):
 
     @connection_to_cidx.default
     def _setup_connection_to_cidx(self):
-        centries = [(None, -1)] + [(c.name, i) for i, c in enumerate(self.connections)]
-        return frozendict(centries)
+        return frozendict(
+            [(None, -1), *((c.name, i) for i, c in enumerate(self.connections))]
+        )
 
     ordered_connection_atoms: numpy.ndarray = attr.ib(kw_only=True)
 
@@ -256,8 +231,7 @@ class RefinedResidueType(RawResidueType):
     @connection_bond_types.default
     def _setup_connection_bond_types(self):
         arr = numpy.array(
-            [int(_bond_type(c.type)) for c in self.connections],
-            dtype=numpy.int32,
+            [int(_bond_type(c.type)) for c in self.connections], dtype=numpy.int32
         )
         arr.flags.writeable = False
         return arr
@@ -271,19 +245,8 @@ class RefinedResidueType(RawResidueType):
         arr.flags.writeable = False
         return arr
 
-    # The set of "all-bonds" includes both inter- and intra- block chemical bonds
-    # Each all-bond (think of "all" here as an adjective like "inter" or "intra")
-    # is described as a pair (atom-ind1, unresolved-atom id) where the
-    # unresolved-atom id is a tuple (intra-block-atom-ind, conn-id)
-    # following the same rules for undresolved-atom ids for describing
-    # torsions, except that the "bond sep from conn" integer is always 0
-    # because the chemical bond is always defined as to the connection
-    # atom on the other residue, so it is omitted from the all-bonds info.
-    # That is, the "intra-block-atom-ind" is >= 0 if the atom to which atom_ind1
-    # is chemically bound and is in the same block as it, and is -1 otherwise;
-    # conn-id is >= 0 and represents the index of the connection on *this*
-    # block that connects atom_ind1 to its partner when the partner is
-    # on a different block and is -1 otherwise.
+    # Intra- and inter-block chemical bonds as (atom_ind1, intra_atom_ind, conn_id)
+    # where intra_atom_ind >= 0 for intra-block bonds and conn_id >= 0 for inter-block.
     all_bonds: numpy.ndarray = attr.ib(kw_only=True)
 
     # NOTE: this also creates self.atom_all_bond_ranges
@@ -299,17 +262,13 @@ class RefinedResidueType(RawResidueType):
 
     @down_connection_ind.default
     def _setup_down_connection_ind(self):
-        if "down" in self.connection_to_cidx:
-            return self.connection_to_cidx["down"]
-        return -1
+        return self.connection_to_cidx.get("down", -1)
 
     up_connection_ind: int = attr.ib(kw_only=True)
 
     @up_connection_ind.default
     def _setup_up_connection_ind(self):
-        if "up" in self.connection_to_cidx:
-            return self.connection_to_cidx["up"]
-        return -1
+        return self.connection_to_cidx.get("up", -1)
 
     def _repr_pretty_(self, p, _cycle):
         p.text(f"RefinedResidueType(name={self.name},...)")
@@ -318,26 +277,22 @@ class RefinedResidueType(RawResidueType):
 
     @torsion_to_uaids.default
     def _setup_torsion_to_uaids(self):
-        torsion_to_uaids = {}
-        for tor in self.torsions:
-            ats = []
-            for at in (tor.a, tor.b, tor.c, tor.d):
-                if at.atom is not None:
-                    ats.append((self.atom_to_idx[at.atom], -1, -1))
-                else:
-                    ats.append(
-                        (
-                            -1,
-                            next(
-                                i
-                                for i, conn in enumerate(self.connections)
-                                if conn.name == at.connection
-                            ),
-                            at.bond_sep_from_conn,
-                        )
+        a2i = self.atom_to_idx
+        c2i = self.connection_to_cidx
+        return frozendict(
+            (
+                tor.name,
+                [
+                    (
+                        (a2i[at.atom], -1, -1)
+                        if at.atom is not None
+                        else (-1, c2i[at.connection], at.bond_sep_from_conn)
                     )
-            torsion_to_uaids[tor.name] = ats
-        return frozendict(torsion_to_uaids)
+                    for at in (tor.a, tor.b, tor.c, tor.d)
+                ],
+            )
+            for tor in self.torsions
+        )
 
     ordered_torsions: numpy.ndarray = attr.ib(kw_only=True)
 
@@ -358,34 +313,22 @@ class RefinedResidueType(RawResidueType):
 
     @is_torsion_mc.default
     def _setup_is_torsion_mc(self):
-        # A torsion is a "main chain" torsion if all of its atoms are
-        # listed as main chain atoms, or if they are listed as parts of
-        # other residues. E.g., omega is a main chain torsion because
-        # CA and C are both main chain atoms, and the other two atoms
-        # belong to the next residue; however, chi 1 is not main chain
-        # because, even though N and CA are listed as main chain atoms,
-        # CB and CG are not.
-        def all_torsion_atoms_are_mainchain(tor_ind):
-            if not self.properties.polymer.is_polymer:
-                return False
-            # check that all atoms in the torsion are either part of the
-            # mainchain or are atoms from other residues
-            for i in range(4):
-                at_i = self.ordered_torsions[tor_ind, i, 0]
-                if at_i == -1:
-                    continue
-                atname = self.atoms[at_i].name
-                if atname not in self.properties.polymer.mainchain_atoms:
-                    return False
-            return True
-
+        # Mainchain torsions use only mainchain atoms or inter-residue atoms.
+        if not self.properties.polymer.is_polymer:
+            return numpy.zeros(self.n_torsions, dtype=bool)
+        mc_atoms = self.properties.polymer.mainchain_atoms
+        mc = set(mc_atoms) if mc_atoms is not None else None
         return numpy.array(
-            [all_torsion_atoms_are_mainchain(tor) for tor in range(self.n_torsions)],
+            [
+                all(
+                    at.atom is None or (at.atom in (mc if mc is not None else mc_atoms))
+                    for at in (tor.a, tor.b, tor.c, tor.d)
+                )
+                for tor in self.torsions
+            ],
             dtype=bool,
         )
 
-    # torsions are either "main chain" or they are "side chain"; if a residue is not
-    # polymeric, then all of its named torsions are side chain.
     mc_torsions: numpy.ndarray = attr.ib(kw_only=True)
 
     @mc_torsions.default
@@ -400,9 +343,7 @@ class RefinedResidueType(RawResidueType):
 
     @sc_torsions.default
     def _setup_sc_torsions(self):
-        return numpy.nonzero(numpy.logical_not(self.is_torsion_mc))[0].astype(
-            numpy.int32
-        )
+        return numpy.nonzero(~self.is_torsion_mc)[0].astype(numpy.int32)
 
     @property
     def n_sc_torsions(self) -> int:
@@ -412,12 +353,10 @@ class RefinedResidueType(RawResidueType):
 
     @which_mcsc_torsion.default
     def _setup_which_mcsc_torsion(self):
-        which_mcsc_torsion = numpy.full(self.n_torsions, -1, dtype=numpy.int32)
-        for i in range(self.n_mc_torsions):
-            which_mcsc_torsion[self.mc_torsions[i]] = i
-        for i in range(self.n_sc_torsions):
-            which_mcsc_torsion[self.sc_torsions[i]] = i
-        return which_mcsc_torsion
+        out = numpy.full(self.n_torsions, -1, dtype=numpy.int32)
+        out[self.mc_torsions] = numpy.arange(self.n_mc_torsions, dtype=numpy.int32)
+        out[self.sc_torsions] = numpy.arange(self.n_sc_torsions, dtype=numpy.int32)
+        return out
 
     path_distance: numpy.ndarray = attr.ib(kw_only=True)
 
@@ -427,94 +366,73 @@ class RefinedResidueType(RawResidueType):
         limit = MAX_SIG_BOND_SEPARATION
         if n_atoms == 0:
             return numpy.empty((0, 0), dtype=numpy.int32)
-        adj = [0] * n_atoms
+        adj = [[] for _ in range(n_atoms)]
         for u, v in self.bond_indices.tolist():
-            adj[u] |= 1 << v
-            adj[v] |= 1 << u
+            adj[u].append(v)
         rows = [[limit] * n_atoms for _ in range(n_atoms)]
         for u in range(n_atoms):
             row = rows[u]
             row[u] = 0
-            visited = 1 << u
-            frontier = adj[u] & ~visited
-            d = 1
+            frontier = adj[u]
+            for v in frontier:
+                row[v] = 1
+            d = 2
             while frontier and d < limit:
-                visited |= frontier
-                nxt = 0
-                f = frontier
-                while f:
-                    lsb = f & -f
-                    v = lsb.bit_length() - 1
-                    row[v] = d
-                    nxt |= adj[v]
-                    f ^= lsb
-                frontier = nxt & ~visited
+                nxt = []
+                for v in frontier:
+                    for w in adj[v]:
+                        if row[w] == limit:
+                            row[w] = d
+                            nxt.append(w)
+                frontier = nxt
                 d += 1
         return numpy.array(rows, dtype=numpy.int32)
 
     atom_paths_from_conn: numpy.ndarray = attr.ib(kw_only=True)
 
     @atom_paths_from_conn.default
-    def _setup_atom_paths_from_conn(self):  # noqa: C901
+    def _setup_atom_paths_from_conn(self):
         n_conns = len(self.connections)
-
         atom_paths = numpy.full(
             (n_conns, MAX_PATHS_FROM_CONNECTION, 3), -1, dtype=numpy.int32
         )
-
         if n_conns == 0:
             return atom_paths
 
-        # Create a numpy array with the paths coming from a connection.
-        # The first entry will be the immediate atom, followed by the
-        # 3 paths coming from that atom, followed by the 3 coming out
-        # of each of those in turn. If a path doesn't exist, it is
-        # filled with -1s to ensure deterministic indexing of the paths.
-        # bonds to follow, built once for every connection; virtual atoms have no
-        #    bonded geometry to reach
-        virtual = {self.atom_to_idx[name] for name in self.properties.virtual}
+        # Paths of length <= 3 from each connection, excluding virtual atoms.
+        a2i = self.atom_to_idx
+        virtual = {a2i[name] for name in self.properties.virtual}
         bondmap = {i: [] for i in range(-1, self.n_atoms)}
-        for bond in self.bond_indices:
-            if bond[0] not in virtual and bond[1] not in virtual:
-                bondmap.setdefault(bond[0], list()).append(bond[1])
+        for u, v in self.bond_indices.tolist():
+            if u not in virtual and v not in virtual:
+                bondmap[u].append(v)
 
-        def get_paths_length_3(connection):
-            paths = numpy.full((MAX_PATHS_FROM_CONNECTION, 3), -1, dtype=numpy.int32)
-            atom0 = self.atom_to_idx[connection.atom]
-            # Add the immediate atom
-            paths[0] = (atom0, -1, -1)
+        def partners(atom, back=None):
+            out = bondmap[atom]
+            rest = [a for a in out if a != back]
+            if len(rest) > 3:
+                out = ([back] if back in out else []) + rest[:3]
+            return out + [-1] * (3 - len(out))
 
-            # an atom with more than three partners besides the way back (a
-            #    cluster metal or a bridging oxide) keeps the first three
-            def partners(atom, back=None):
-                out = bondmap[atom]
-                rest = [a for a in out if a != back]
-                if len(rest) > 3:
-                    out = ([back] if back in out else []) + rest[:3]
-                return out + [-1] * (3 - len(out))
-
-            idx = 1
-            # Add the 3 paths connecting to the immediate atom
-            for atom1 in partners(atom0):
-                if atom1 != -1:
-                    paths[idx] = (atom0, atom1, -1)
-                idx += 1
-
-            # Add the 9 paths connecting to the 3 from the previous step
-            for atom1 in partners(atom0):
-                for atom2 in partners(atom1, atom0):
-                    if atom2 != atom0 and atom2 != -1:
-                        paths[idx] = (atom0, atom1, atom2)
-                    if atom2 != atom0:
-                        idx += 1
-
-            return paths
-
-        # construct a list of paths starting from each connection point of length 3 and record the atom indices of the atoms in those paths
         for i, connection in enumerate(self.connections):
-            paths = get_paths_length_3(connection)
-            atom_paths[i][: len(paths)] = paths
-
+            paths = atom_paths[i]
+            atom0 = a2i[connection.atom]
+            paths[0, 0] = atom0
+            p0 = partners(atom0)
+            idx = 1
+            for atom1 in p0:
+                if atom1 != -1:
+                    paths[idx, 0] = atom0
+                    paths[idx, 1] = atom1
+                idx += 1
+            for atom1 in p0:
+                for atom2 in partners(atom1, atom0):
+                    if atom2 != atom0:
+                        if atom2 != -1:
+                            paths[idx, 0] = atom0
+                            paths[idx, 1] = atom1
+                            paths[idx, 2] = atom2
+                        idx += 1
         return atom_paths
 
     atom_downstream_of_conn: numpy.ndarray = attr.ib(kw_only=True)
@@ -522,71 +440,40 @@ class RefinedResidueType(RawResidueType):
     @atom_downstream_of_conn.default
     def _setup_atom_downstream_of_conn(self):
         n_conns = len(self.connections)
-        atom_downstream_of_conn = numpy.full(
-            (n_conns, self.n_atoms), -1, dtype=numpy.int32
-        )
-        for i in range(n_conns):
-            i_conn_atom = self.atom_to_idx[self.connections[i].atom]
-            if self.connections[i].name == "down":
-                # walk up through the mainchain atoms
-                mc_ats = self.properties.polymer.mainchain_atoms
+        n_atoms = self.n_atoms
+        downstream = numpy.full((n_conns, n_atoms), -1, dtype=numpy.int32)
+        a2i = self.atom_to_idx
+        mc_ats = self.properties.polymer.mainchain_atoms
+        parent_of = None
+        for i, conn in enumerate(self.connections):
+            i_conn_atom = a2i[conn.atom]
+            if conn.name in ("down", "up"):
                 if mc_ats is None:
-                    # weird case? The user has a "down" connection but no
-                    # atoms are part of the mainchain?
-                    atom_downstream_of_conn[i, :] = i_conn_atom
+                    downstream[i, :] = i_conn_atom
                 else:
-                    assert mc_ats[0] == self.connections[i].atom
-                    if len(mc_ats) == 1:
-                        # A cap has no atom farther along its backbone. Keep
-                        # the undefined-depth sentinel instead of repeating
-                        # the connection atom into a degenerate torsion.
-                        atom_downstream_of_conn[i, 0] = i_conn_atom
+                    seq = mc_ats if conn.name == "down" else mc_ats[::-1]
+                    assert seq[0] == conn.atom
+                    if len(seq) == 1:
+                        # A cap has no farther backbone atom; keep sentinel -1.
+                        downstream[i, 0] = i_conn_atom
                         continue
-                    for j in range(self.n_atoms):
-                        atom_downstream_of_conn[i, j] = self.atom_to_idx[
-                            mc_ats[j] if j < len(mc_ats) else mc_ats[-1]
-                        ]
-            elif self.connections[i].name == "up":
-                # walk up through the mainchain atoms untill we
-                # hit the first mainchain atom and then report all
-                # the other atoms downstream of the connection as the first
-                mc_ats = self.properties.polymer.mainchain_atoms
-                if mc_ats is None:
-                    # weird case? The user has a "down" connection but no
-                    # atoms are part of the mainchain?
-                    atom_downstream_of_conn[i, :] = i_conn_atom
-                else:
-                    assert mc_ats[-1] == self.connections[i].atom
-                    if len(mc_ats) == 1:
-                        atom_downstream_of_conn[i, 0] = i_conn_atom
-                        continue
-                    for j in range(self.n_atoms):
-                        atom_downstream_of_conn[i, j] = self.atom_to_idx[
-                            (
-                                mc_ats[len(mc_ats) - j - 1]
-                                if j < len(mc_ats)
-                                else mc_ats[0]
-                            )
-                        ]
-
+                    mc_idx = [a2i[name] for name in seq]
+                    k = min(len(mc_idx), n_atoms)
+                    downstream[i, :k] = mc_idx[:k]
+                    if k < n_atoms:
+                        downstream[i, k:] = mc_idx[-1]
             else:
-                # we walk backwards through the parents of the the
-                # connection atom; when we hit the root atom, just
-                # keep going -- report all the other atoms downstream of
-                # the connection as the root atom.
-                parent = self.connections[i].atom
-                parent_of = None
-                for j in range(self.n_atoms):
-                    atom_downstream_of_conn[i, j] = self.atom_to_idx[parent]
-                    atom_index = atom_downstream_of_conn[i, j]
-                    atom = parent
-                    if self.icoors[atom_index].name == atom:
+                parent = conn.atom
+                for j in range(n_atoms):
+                    atom_index = a2i[parent]
+                    downstream[i, j] = atom_index
+                    if self.icoors[atom_index].name == parent:
                         parent = self.icoors[atom_index].parent
                     else:
                         if parent_of is None:
                             parent_of = {x.name: x.parent for x in self.icoors}
-                        parent = parent_of[atom]
-        return atom_downstream_of_conn
+                        parent = parent_of[parent]
+        return downstream
 
     @property
     def n_icoors(self) -> int:
@@ -602,43 +489,29 @@ class RefinedResidueType(RawResidueType):
 
     @at_to_icoor_ind.default
     def _setup_at_to_icoor_ind(self):
-        return numpy.array(
-            [self.icoors_index[at.name] for at in self.atoms], dtype=numpy.int32
-        )
+        idx = self.icoors_index
+        return numpy.array([idx[at.name] for at in self.atoms], dtype=numpy.int32)
 
     icoors_ancestors: numpy.ndarray = attr.ib(kw_only=True)
 
     @icoors_ancestors.default
     def _setup_icoors_ancestors(self):
-        icoors_ancestors = numpy.full((len(self.icoors), 3), -1, dtype=numpy.int32)
-        for i in range(len(self.icoors)):
-            for j in range(3):
-                at = (
-                    self.icoors[i].parent
-                    if j == 0
-                    else (
-                        self.icoors[i].grand_parent
-                        if j == 1
-                        else self.icoors[i].great_grand_parent
-                    )
-                )
-                icoors_ancestors[i, j] = self.icoors_index[at]
-
-        return icoors_ancestors
+        idx = self.icoors_index
+        return numpy.array(
+            [
+                (idx[ic.parent], idx[ic.grand_parent], idx[ic.great_grand_parent])
+                for ic in self.icoors
+            ],
+            dtype=numpy.int32,
+        ).reshape(len(self.icoors), 3)
 
     icoors_geom: numpy.ndarray = attr.ib(kw_only=True)
 
     @icoors_geom.default
     def _setup_icoors_geom(self):
-        icoors_geom = numpy.zeros((len(self.icoors), 3), dtype=numpy.float64)
-        for i in range(len(self.icoors)):
-            for j in range(3):
-                icoors_geom[i, j] = (
-                    self.icoors[i].phi
-                    if j == 0
-                    else (self.icoors[i].theta if j == 1 else self.icoors[i].d)
-                )
-        return icoors_geom
+        return numpy.array(
+            [(ic.phi, ic.theta, ic.d) for ic in self.icoors], dtype=numpy.float64
+        ).reshape(len(self.icoors), 3)
 
     ideal_coords: numpy.ndarray = attr.ib(kw_only=True)
 
@@ -662,11 +535,7 @@ def _icoors_arrays(icoors):
     index = {icoor.name: i for i, icoor in enumerate(icoors)}
     ancestors = numpy.array(
         [
-            (
-                index[ic.parent],
-                index[ic.grand_parent],
-                index[ic.great_grand_parent],
-            )
+            (index[ic.parent], index[ic.grand_parent], index[ic.great_grand_parent])
             for ic in icoors
         ],
         dtype=numpy.int32,
@@ -701,28 +570,40 @@ def refined_from_raw(raw: RawResidueType) -> RefinedResidueType:
 
 _REFINED = WeakIdentityLRU(capacity=512)
 _RAW_FIELDS = tuple(field.name for field in attr.fields(RawResidueType))
-_DERIVED_FIELDS = tuple(
+_IMMUTABLE_DERIVED = frozenset(
+    (
+        "atom_to_idx",
+        "aliases_map",
+        "bond_to_type",
+        "bond_to_ringness",
+        "connection_to_idx",
+        "connection_to_cidx",
+        "down_connection_ind",
+        "up_connection_ind",
+        "default_jump_connection_atom_index",
+    )
+)
+_MUTABLE_DERIVED_FIELDS = tuple(
     field.name
     for field in attr.fields(RefinedResidueType)
-    if field.name not in _RAW_FIELDS
+    if field.name not in _RAW_FIELDS and field.name not in _IMMUTABLE_DERIVED
 )
 
 
 def _clone_refined(prototype: RefinedResidueType, copy_derived: bool):
-    # Preserve raw-field sharing while giving each caller an independent instance
-    # so in-place annotations cannot leak across ResidueTypeSets.
+    # Preserve raw-field and immutable-derived sharing while giving each caller
+    # an independent instance so in-place annotations/array/dtype writes do not leak.
     result = copy.copy(prototype)
     if copy_derived:
-        for name in _DERIVED_FIELDS:
-            # Common refinement produces arrays, scalars and flat immutable-value
-            # mappings/sets. Copy their storage without traversing chemistry again.
-            setattr(result, name, copy.copy(getattr(prototype, name)))
+        for name in _MUTABLE_DERIVED_FIELDS:
+            val = getattr(prototype, name)
+            setattr(
+                result, name, val.copy() if hasattr(val, "copy") else copy.copy(val)
+            )
     return result
 
 
 def cached_refined_from_raw(raw, *, copy_derived: bool = True):
-    # Raw records are mutable; include every input field so replacing geometry,
-    # identities or connectivity on the same owner cannot reuse stale topology.
     inputs = tuple(getattr(raw, name) for name in _RAW_FIELDS)
     try:
         hash(inputs)

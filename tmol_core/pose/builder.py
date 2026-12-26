@@ -52,17 +52,20 @@ def _pad_stack_arrays(
     device: Device,
     fill: int | float = 0,
 ) -> Array:
-    return b.concatenate(
-        [
-            b.pad(
-                b.cast(b.to_device(a, device), dtype),
-                ((0, 0), *((0, n - d) for n, d in zip(shape[1:], a.shape[1:]))),
+    tail = shape[1:]
+    parts = []
+    for a in values:
+        arr = b.to_device(a, device)
+        if arr.dtype != dtype:
+            arr = b.cast(arr, dtype)
+        if arr.shape[1:] != tail:
+            arr = b.pad(
+                arr,
+                ((0, 0), *((0, n - d) for n, d in zip(tail, arr.shape[1:]))),
                 value=fill,
             )
-            for a in values
-        ],
-        axis=0,
-    )
+        parts.append(arr)
+    return b.concatenate(parts, axis=0)
 
 
 def _assert_connections_are_well_formed(
@@ -156,8 +159,11 @@ class PoseStackBuilder:
                 )
             )
             layout = concatenation_layout(poses)
-            n_poses, max_b = layout.n_poses, layout.max_n_blocks
-            max_a = max(p.coords.shape[1] for p in poses)
+            n_poses, max_b, max_a = (
+                layout.n_poses,
+                layout.max_n_blocks,
+                layout.max_n_atoms,
+            )
             i32 = b.dtype("int32")
             coords_dtype = poses[0].coords.dtype
 
