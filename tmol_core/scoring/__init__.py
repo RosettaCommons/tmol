@@ -2,8 +2,6 @@
 
 from collections.abc import Mapping
 
-import numpy as np
-
 
 def parameter_columns(parameters, fields):
     """Read host mappings or device records in kernel order without copying."""
@@ -12,12 +10,14 @@ def parameter_columns(parameters, fields):
     return tuple(getattr(parameters, name) for name in fields)
 
 
-def _freeze_array(arr: np.ndarray) -> np.ndarray:
+def _freeze_array(arr):
     arr.flags.writeable = False
     return arr
 
 
 def _freeze_record(record, fields):
+    import numpy as np
+
     for name in fields:
         value = getattr(record, name)
         if isinstance(value, np.ndarray):
@@ -26,6 +26,8 @@ def _freeze_record(record, fields):
 
 
 def _copy_record(record, fields):
+    import numpy as np
+
     vals = []
     for name in fields:
         v = getattr(record, name)
