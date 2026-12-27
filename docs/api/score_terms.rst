@@ -33,8 +33,8 @@ Score-type map
      - Bonded geometry used by Cartesian scoring and minimization.
    * - ``constraint``
      - :class:`~tmol.score.ConstraintEnergyTerm`
-     - Harmonic distance, bounded distance, harmonic coordinate, and
-       circular-harmonic torsion constraints attached through
+     - Harmonic distance, bounded distance, harmonic angle, harmonic coordinate,
+       and circular-harmonic torsion constraints attached through
        :class:`tmol.ConstraintSet`.
    * - ``disulfide``
      - :class:`~tmol.score.DisulfideEnergyTerm`
@@ -58,6 +58,9 @@ Score-type map
      - :class:`~tmol.score.NaTorsionEnergyTerm`
      - DNA/RNA backbone, glycosidic-chi, sugar, coupling, and rotamer-well
        preferences with polymer-specific parameters.
+   * - ``metal_coordination``
+     - :class:`~tmol.score.MetalCoordinationEnergyTerm`
+     - Metal-ion and metal-cluster coordination geometry restraints.
 
 ``ScoreType.n_score_types`` is a terminal size sentinel used for weight-vector
 allocation; it is not a score component.
@@ -99,6 +102,9 @@ including any constant offset.
 .. autoclass:: tmol.score.DisulfideEnergyTerm
    :show-inheritance:
 
+.. autoclass:: tmol.score.MetalCoordinationEnergyTerm
+   :show-inheritance:
+
 .. autoclass:: tmol.score.BackboneTorsionEnergyTerm
    :show-inheritance:
 
@@ -129,6 +135,8 @@ Constraints
    :show-inheritance:
 
 .. autofunction:: tmol.score.constrain_all_ca
+
+.. autofunction:: tmol.score.constrain_closest_interchain_ca_pair
 
 .. autofunction:: tmol.score.create_mainchain_coordinate_constraints
 
