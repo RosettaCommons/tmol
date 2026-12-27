@@ -10,22 +10,25 @@ import os
 from tmol_core._yaml import _safe_load
 from tmol_core.data import chemical_directory
 
+
+def _enum_hook(name: str, valid):
+    def parse(v, t):
+        if v in valid:
+            return v
+        raise ValueError(f"Invalid {name} value: {v}")
+
+    return parse
+
+
 AcceptorHybridization = NewType("AcceptorHybridization", str)
-_acceptor_hybridizations = {"sp2", "sp3", "ring"}
-
-
-def _parse_acceptor_hybridization(v, t):
-    if v in _acceptor_hybridizations:
-        return v
-    raise ValueError(f"Invalid AcceptorHybridization value: {v}")
-
-
-cattr.register_structure_hook(AcceptorHybridization, _parse_acceptor_hybridization)
+cattr.register_structure_hook(
+    AcceptorHybridization,
+    _enum_hook("AcceptorHybridization", {"sp2", "sp3", "ring"}),
+)
 
 CoordinationGeometry = NewType("CoordinationGeometry", str)
 
-# vertices per coordination geometry; "irregular" is untemplated: only metal-ligand
-#    distances are restrained, and the structure sets how many sites are filled
+# Vertices per coordination geometry ("irregular" is untemplated).
 GEOMETRY_SITE_COUNT = {
     "linear": 2,
     "trigonal": 3,
@@ -36,22 +39,14 @@ GEOMETRY_SITE_COUNT = {
     "octahedral": 6,
     "irregular": None,
 }
-
-
-# the geometries' order on the res_type_variant axis
 GEOMETRY_NAMES = tuple(GEOMETRY_SITE_COUNT)
 
-# res_type_variant, per io class: 0-2 CYD and histidine tautomers, 3 an unresolved
-#    tautomer (selects nothing), 4 deprotonated donors, then one per metal geometry
+# res_type_variant axis layout: 0-2 CYD/HIS tautomers, 3 unresolved,
+# 4 deprotonated donors, 5+ metal geometries, then neutral N-terminus forms.
 HIS_UNRESOLVED_VAR_IND = 3
 DEPROTONATED_VAR_IND = 4
 METAL_GEOMETRY_VAR_BASE = 5
-
-# protonation_state of the forms a residue takes without its titratable hydrogen
 DEPROTONATED_STATE = "negatively_charged"
-
-# display name of the neutral amino terminus, whose forms sit on the variant
-#    axis past the metal geometries, each at this base plus its sidechain index
 NEUTRAL_TERMINUS = "nterm_neutral"
 NEUTRAL_TERMINUS_VAR_BASE = METAL_GEOMETRY_VAR_BASE + len(GEOMETRY_NAMES)
 N_VARIANT_INDICES = NEUTRAL_TERMINUS_VAR_BASE + DEPROTONATED_VAR_IND + 1
@@ -69,8 +64,7 @@ def _metal_table() -> dict:
     """The metal reference table in chemical/metals.yaml, loaded once."""
     global _METAL_TABLE
     if _METAL_TABLE is None:
-        path = chemical_directory() / "metals.yaml"
-        with open(path) as infile:
+        with open(chemical_directory() / "metals.yaml") as infile:
             _METAL_TABLE = _safe_load(infile)
     return _METAL_TABLE
 
@@ -83,52 +77,33 @@ def _ideal_distances(ion: dict, donor_radii: dict) -> dict:
     return out
 
 
-def _parse_coordination_geometry(v, t):
-    if v in GEOMETRY_SITE_COUNT:
-        return v
-    raise ValueError(f"Invalid CoordinationGeometry value: {v}")
+cattr.register_structure_hook(
+    CoordinationGeometry, _enum_hook("CoordinationGeometry", GEOMETRY_SITE_COUNT)
+)
 
 
-cattr.register_structure_hook(CoordinationGeometry, _parse_coordination_geometry)
-
-
-def _normalize_bond_tuples(raw: Any) -> Any:  # noqa: C901
-    """Normalize legacy 2-field bond entries to include bond order.
-
-    Historically, some YAML snippets used ``[atom1, atom2]`` for bonds.
-    The typed schema expects 3-tuples: ``(atom1, atom2, bond_type)``.
-    This helper expands 2-field entries to use ``"SINGLE"`` as default.
-
-    Handles both the top-level dict shape (``chemical.yaml``) and a
-    flat list of residue/variant dicts.
-    """
+def _normalize_bond_tuples(raw: Any) -> Any:
+    """Expand legacy 2/3-field bond entries to ``[atom1, atom2, order, in_ring]``."""
     if isinstance(raw, dict):
         for key in ("residues", "variants"):
-            entries = raw.get(key)
-            if isinstance(entries, list):
+            if isinstance(entries := raw.get(key), list):
                 _normalize_bond_tuples(entries)
         return raw
-
     if not isinstance(raw, list):
         return raw
-
     for entry in raw:
         if not isinstance(entry, dict):
             continue
         for field in ("bonds", "add_bonds"):
-            bonds = entry.get(field)
-            if not isinstance(bonds, list):
-                continue
-
-            normalized = []
-            for bond in bonds:
-                if isinstance(bond, (list, tuple)) and len(bond) == 2:
-                    normalized.append([bond[0], bond[1], "SINGLE", False])
-                elif isinstance(bond, (list, tuple)) and len(bond) == 3:
-                    normalized.append([bond[0], bond[1], bond[2], False])
-                else:
-                    normalized.append(bond)
-            entry[field] = normalized
+            if isinstance(bonds := entry.get(field), list):
+                entry[field] = [
+                    (
+                        [b[0], b[1], "SINGLE" if len(b) == 2 else b[2], False]
+                        if isinstance(b, (list, tuple)) and len(b) in (2, 3)
+                        else b
+                    )
+                    for b in bonds
+                ]
     return raw
 
 
@@ -151,20 +126,21 @@ class AtomType:
     is_hydroxyl: bool = False
     is_polarh: bool = False
     acceptor_hybridization: Optional[AcceptorHybridization] = None
-    # Metals are typed per oxidation state, because the state sets both the
-    # electrostatic charge and the Lennard-Jones radius: Fe2p is not Fe3p.
     is_metal: bool = False
     oxidation_state: Optional[int] = None
-    # a metal that strips a hydrogen from a donor it binds (a thiol binds as thiolate)
     deprotonates_donors: bool = False
-    # donates a lone pair to a metal; not is_acceptor, which follows Rosetta's hbond
-    #    typing and excludes thiolate and thioether sulfur
     is_metal_donor: bool = False
-    # coordinates a metal as its conjugate base: binding removes one hydrogen
     deprotonates_on_metal_binding: bool = False
-    # the type this atom takes when a covalent bond replaces its hydrogen:
-    #    a hydroxyl becomes an ether, a thiol a thioether
     conjugated_type: Optional[str] = None
+
+
+_ATOM_FIELDS = (
+    "name",
+    "atom_type",
+    "genbonded_type",
+    "cartbonded_reference",
+    "formal_charge",
+)
 
 
 @attr.s(auto_attribs=True, frozen=True, slots=True, getstate_setstate=False)
@@ -173,44 +149,14 @@ class Atom:
 
     name: str = attr.ib()
     atom_type: str = attr.ib()
-    # Generic bonded lookup can describe a changed local environment without
-    # changing nonbonded typing or transferring Rosetta torsion ownership.
-    #
-    # This is deliberately per atom rather than a wider genbonded hierarchy.
-    # The hierarchy is a property of an atom type and is global: it fixes gaps
-    # like Nbb reaching NG2 without passing through Nad, and that fix belongs
-    # in scoring/genbonded.yaml. Conjugation is different -- it changes one
-    # atom's chemistry as a function of what became bonded to it, while the
-    # base residue keeps the Rosetta type that owns its canonical torsions.
-    # ASN:conj_ND2 is the worked example: ND2 stays Nglyc for the Rosetta
-    # terms and looks up generic parameters as the amide Nad it has become.
-    # No per-type hierarchy can express that, because it depends on the
-    # partner, not on the atom type.
     genbonded_type: Optional[str] = None
-    # Fallback peptide role for cross-residue Cartesian parameter lookup.
-    # Authored atom names and explicitly supplied parameters retain priority.
     cartbonded_reference: Optional[str] = None
-    # Declared integer formal charge from input chemistry when valence alone is
-    # ambiguous (for example carbocations vs carbanions or radical centers).
     formal_charge: Optional[int] = None
 
     def __getstate__(self):
-        return (
-            self.name,
-            self.atom_type,
-            self.genbonded_type,
-            self.cartbonded_reference,
-            self.formal_charge,
-        )
+        return tuple(getattr(self, k) for k in _ATOM_FIELDS)
 
     def __setstate__(self, state):
-        names = (
-            "name",
-            "atom_type",
-            "genbonded_type",
-            "cartbonded_reference",
-            "formal_charge",
-        )
         mapping = (
             state[1]
             if isinstance(state, tuple)
@@ -219,11 +165,11 @@ class Atom:
             else state if isinstance(state, dict) else None
         )
         values = (
-            (mapping.get(k) for k in names)
+            (mapping.get(k) for k in _ATOM_FIELDS)
             if mapping is not None
-            else (*state, *(None,) * (len(names) - len(state)))
+            else (*state, *(None,) * (len(_ATOM_FIELDS) - len(state)))
         )
-        for key, val in zip(names, values):
+        for key, val in zip(_ATOM_FIELDS, values):
             object.__setattr__(self, key, val)
 
 

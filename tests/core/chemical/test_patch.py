@@ -616,3 +616,201 @@ def test_ideal_coords_bit_exact_and_restypes_unshared_derived():
     assert rt1.connection_bond_in_ring is not rt2.connection_bond_in_ring
     rt1.bond_indices[0, 0] = 999
     assert rt2.bond_indices[0, 0] != 999
+
+
+def test_chemical_regressions_validation_cache_uaid_and_path_distance(monkeypatch):
+    """Cover patch validation, UAID broadcasting/width, cache bounds/isolation, and path distance."""
+    import numpy as np
+
+    from tmol_core.chemical import IcoorVariant
+    from tmol_core.chemical.atom_resolution import resolve_selected_uaids
+    from tmol_core.chemical.packed import PackedBlockTypesDeviceMixin
+    from tmol_core.chemical.patching import _validate_patch
+    from tmol_core.chemical.restypes import (
+        ResidueTypeSet,
+        WeakIdentityLRU,
+        _path_distance_from_bonds,
+        cached_refined_from_raw,
+    )
+    import tmol_core.chemical.restypes as restypes_mod
+
+    # Patch validation must reject name=None even when source is provided.
+    bad_patch = VariantType(
+        name="bad_null_name",
+        display_name="bad",
+        pattern="[C]",
+        remove_atoms=(),
+        modify_atoms=(),
+        add_atoms=(),
+        add_atom_aliases=(),
+        add_connections=(),
+        add_bonds=(),
+        icoors=(
+            IcoorVariant(
+                name=None,
+                source="<C1>",
+                phi=0.0,
+                theta=0.0,
+                d=1.0,
+                parent=None,
+                grand_parent=None,
+                great_grand_parent=None,
+            ),
+        ),
+        add_torsions=(),
+        add_chi_samples=(),
+    )
+    with pytest.raises(RuntimeError, match="illegal_icoor"):
+        _validate_patch(bad_patch)
+
+    # UAID resolution: scalar inter-block, broadcasting, int8 non-overflow, and int64 output.
+    bt = np.array([[0, 0], [0, 0]], dtype=np.int32)
+    off = np.array([[0, 150], [10, 160]], dtype=np.int32)
+    irc = np.array([[[[1, 0]], [[0, 0]]], [[[1, 0]], [[0, 0]]]], dtype=np.int32)
+    ds = np.array([[[130, 1, 2]]], dtype=np.int32)
+
+    _, idx_s, ok_s = resolve_selected_uaids(
+        np.array([-1, 0, 0], dtype=np.int32), 0, 0, bt, off, irc, ds
+    )
+    assert int(idx_s) == 280 and bool(ok_s) and np.asarray(idx_s).dtype == np.int64
+
+    _, idx_b, ok_b = resolve_selected_uaids(
+        np.array([-1, 0, 0], dtype=np.int32),
+        np.array([0, 1]),
+        np.array([0, 0]),
+        bt,
+        off,
+        irc,
+        ds,
+    )
+    assert idx_b.tolist() == [280, 290] and ok_b.tolist() == [True, True]
+    assert idx_b.dtype == np.int64
+
+    _, idx_i8, ok_i8 = resolve_selected_uaids(
+        np.array([[-1, 0, 0]], dtype=np.int8),
+        np.array([0]),
+        np.array([0]),
+        bt,
+        off,
+        irc,
+        ds,
+    )
+    assert idx_i8.tolist() == [280] and ok_i8.tolist() == [True]
+    assert idx_i8.dtype == np.int64
+
+    _, idx_loc, ok_loc = resolve_selected_uaids(
+        np.array([[2, -1, -1]], dtype=np.int32),
+        np.array([0]),
+        np.array([1]),
+        bt,
+        off,
+        irc,
+        ds,
+    )
+    assert idx_loc.tolist() == [152] and ok_loc.tolist() == [True]
+    assert idx_loc.dtype == np.int64
+
+    # Refined input isolation, torsion_to_uaids list contract, device mixin invocation, and bounded cache.
+    from tmol_core.chemical.atom_resolution import torsion_atom_indices
+    from tmol_core.chemical.packed import PackedBlockTypesData
+
+    pdb = PatchedChemicalDatabase.from_chem_db(ChemicalDatabase.get_default())
+    rts = ResidueTypeSet.from_database(pdb)
+    ala = next(r for r in rts.residue_types if r.name == "ALA")
+    leu = next(r for r in rts.residue_types if r.name == "LEU")
+    lys = next(r for r in rts.residue_types if r.name == "LYS")
+    assert isinstance(next(iter(leu.torsion_to_uaids.values())), list)
+
+    class _NumpyMixin(PackedBlockTypesDeviceMixin):
+        @classmethod
+        def _to_device(cls, value, device):
+            return np.asarray(value)
+
+    n_atoms_arr = np.array([ala.n_atoms, leu.n_atoms], dtype=np.int32)
+    max_n = max(ala.n_atoms, leu.n_atoms)
+    np.testing.assert_array_equal(
+        _NumpyMixin.determine_real_atoms(max_n, n_atoms_arr, device="cpu"),
+        PackedBlockTypesData.determine_real_atoms(max_n, n_atoms_arr),
+    )
+    np.testing.assert_array_equal(
+        _NumpyMixin.determine_h_atoms(
+            pdb, max_n, n_atoms_arr, [ala, leu], device="cpu"
+        ),
+        PackedBlockTypesData.determine_h_atoms(pdb, max_n, n_atoms_arr, [ala, leu]),
+    )
+
+    # Mixed ALA/LYS torsion indexing wraps negative indices per-residue and raises IndexError OOB.
+    mix_bt = np.array([[0, 1]], dtype=np.int32)
+    mix_off = np.array([[0, ala.n_atoms]], dtype=np.int32)
+    mix_irc = np.full((1, 2, 2, 2), -1, dtype=np.int32)
+    mix_irc[0, 0, 1] = [1, 0]
+    mix_irc[0, 1, 0] = [0, 1]
+    mix_ds = np.zeros((2, 2, 3), dtype=np.int32)
+    max_pose_atoms = ala.n_atoms + lys.n_atoms
+    inds_neg = torsion_atom_indices(
+        [ala, lys],
+        [(0, 0, -1, "ala_last"), (0, 1, 0, "lys0"), (0, 1, -1, "lys_last")],
+        mix_bt,
+        mix_off,
+        mix_irc,
+        mix_ds,
+        max_pose_atoms,
+    )
+    inds_pos = torsion_atom_indices(
+        [ala, lys],
+        [
+            (0, 0, len(ala.torsions) - 1, "ala_last"),
+            (0, 1, 0, "lys0"),
+            (0, 1, len(lys.torsions) - 1, "lys_last"),
+        ],
+        mix_bt,
+        mix_off,
+        mix_irc,
+        mix_ds,
+        max_pose_atoms,
+    )
+    np.testing.assert_array_equal(inds_neg, inds_pos)
+    assert not np.all(inds_neg[0] == -1)
+    with pytest.raises(IndexError):
+        torsion_atom_indices(
+            [ala, lys],
+            [
+                (0, 0, len(ala.torsions), "ala_oob"),
+                (0, 1, 0, "lys0"),
+                (0, 1, 1, "lys1"),
+            ],
+            mix_bt,
+            mix_off,
+            mix_irc,
+            mix_ds,
+            max_pose_atoms,
+        )
+
+    refined_db = evolve(pdb, residues=tuple(rts.residue_types[:2]))
+    rts_a = ResidueTypeSet.from_database(refined_db)
+    rts_b = ResidueTypeSet.from_database(refined_db)
+    assert rts_a.residue_types[0] is not refined_db.residues[0]
+    assert rts_a.residue_types[0] is not rts_b.residue_types[0]
+    rts_a.residue_types[0].custom_tag = "isolated"
+    assert not hasattr(rts_b.residue_types[0], "custom_tag")
+
+    small_cache = WeakIdentityLRU(capacity=2)
+    monkeypatch.setattr(restypes_mod, "_REFINED", small_cache)
+    for raw in pdb.residues[:12]:
+        cached_refined_from_raw(raw)
+    assert len(small_cache) <= 2
+    assert len(small_cache.__dict__.get("_by_id", {})) <= 2
+
+    # Self-bond diagonal distance is 1 for both small and large paths; sparse chain matches exact distances.
+    sb_small = _path_distance_from_bonds(
+        4, np.array([[0, 0], [0, 1], [1, 0]], dtype=np.int32)
+    )
+    sb_large = _path_distance_from_bonds(
+        80, np.array([[0, 0], [0, 1], [1, 0]], dtype=np.int32)
+    )
+    assert sb_small[0, 0] == 1 and sb_small[1, 1] == 0
+    assert sb_large[0, 0] == 1 and sb_large[1, 1] == 0
+    edges = np.column_stack([np.arange(127), np.arange(1, 128)])
+    bi = np.vstack([edges, edges[:, ::-1]]).astype(np.int32)
+    pd = _path_distance_from_bonds(128, bi)
+    assert pd[0, 0] == 0 and pd[0, 1] == 1 and pd[0, 5] == 5 and pd[0, 6] == 6

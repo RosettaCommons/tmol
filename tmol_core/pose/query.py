@@ -47,49 +47,81 @@ def torsion_requests(
     block_list = _as_list(blocks, range(max_n_blocks))
     name_list = None if names is None else _as_list(names, ())
 
-    if (
+    paired = (
         poses is not None
         and blocks is not None
         and not _is_scalar(poses)
         and not _is_scalar(blocks)
-    ):
+    )
+    if paired:
         if len(pose_list) != len(block_list):
             raise ValueError("poses and blocks must be the same length")
         pairs = list(zip(pose_list, block_list))
     else:
         pairs = [(p, b) for p in pose_list for b in block_list]
+    if not pairs:
+        return []
     paired_names = (
         name_list
         if name_list is not None and len(name_list) == len(pairs) > 1
         else None
     )
 
+    if len(pairs) == 1:
+        bt_inds = [int(bti[pairs[0]])]
+    elif paired:
+        bt_inds = bti[
+            np.asarray(pose_list, dtype=np.intp), np.asarray(block_list, dtype=np.intp)
+        ].tolist()
+    elif poses is None and blocks is None:
+        bt_inds = bti.ravel().tolist()
+    else:
+        bt_inds = (
+            bti[
+                np.ix_(
+                    np.asarray(pose_list, dtype=np.intp),
+                    np.asarray(block_list, dtype=np.intp),
+                )
+            ]
+            .ravel()
+            .tolist()
+        )
     requests = []
-    tor_inds_cache: dict[int, Any] = {}
-    for i, (pose, block) in enumerate(pairs):
-        bt_ind = int(bti[pose, block])
+    append = requests.append
+    cache: dict[int, tuple[Any, tuple[tuple[int, str], ...]]] = {}
+
+    def _entry(bt_ind: int):
+        hit = cache.get(bt_ind)
+        if hit is None:
+            bt = active_types[bt_ind]
+            tor_inds = getattr(bt, "torsion_to_tidx", None)
+            if tor_inds is None:
+                tor_inds = {tor.name: j for j, tor in enumerate(bt.torsions)}
+            hit = cache[bt_ind] = (
+                tor_inds,
+                tuple((j, name) for name, j in tor_inds.items()),
+            )
+        return hit
+
+    for i, ((pose, block), bt_ind) in enumerate(zip(pairs, bt_inds)):
         if bt_ind == -1:
             if blocks is None:
                 continue
             raise ValueError(f"block {block} of pose {pose} is not a real block")
-        bt = active_types[bt_ind]
-        tor_inds = tor_inds_cache.get(bt_ind)
-        if tor_inds is None:
-            tor_inds = getattr(bt, "torsion_to_tidx", None)
-            if tor_inds is None:
-                tor_inds = {tor.name: j for j, tor in enumerate(bt.torsions)}
-            tor_inds_cache[bt_ind] = tor_inds
-        wanted = (
-            [paired_names[i]]
-            if paired_names is not None
-            else (name_list if name_list is not None else list(tor_inds))
-        )
-        for name in wanted:
-            if name not in tor_inds:
-                if name_list is None or blocks is None:
+        tor_inds, all_tors = _entry(bt_ind)
+        if name_list is None:
+            for tidx, name in all_tors:
+                append((pose, block, tidx, name))
+            continue
+        for name in (paired_names[i],) if paired_names is not None else name_list:
+            tidx = tor_inds.get(name)
+            if tidx is None:
+                if blocks is None:
                     continue
-                raise ValueError(f"block type {bt.name} has no torsion {name!r}")
-            requests.append((pose, block, tor_inds[name], name))
+                raise ValueError(
+                    f"block type {active_types[bt_ind].name} has no torsion {name!r}"
+                )
+            append((pose, block, tidx, name))
     return requests
 
 
@@ -354,16 +386,18 @@ def _canonical_float_bits(
         import jax
         import jax.numpy as jnp
 
-        if getattr(finfo, "bits", 8) < 8:
-            arr, float_dtype = arr.astype(jnp.float32), np.dtype(np.float32)
-        udt, pz_bits, nz_bits, has_neg_zero = _float_neg_zero_spec(float_dtype)
-        bits = jax.lax.bitcast_convert_type(arr, udt)
-        return jnp.where(bits == nz_bits, pz_bits, bits) if has_neg_zero else bits
+        xp, dt = jnp, float_dtype
+    else:
+        xp, dt = np, arr.dtype
     if getattr(finfo, "bits", 8) < 8:
-        arr = arr.astype(np.float32)
-    udt, pz_bits, nz_bits, has_neg_zero = _float_neg_zero_spec(arr.dtype)
-    bits = np.ascontiguousarray(arr).view(udt)
-    return np.where(bits == nz_bits, pz_bits, bits) if has_neg_zero else bits
+        arr, dt = arr.astype(xp.float32), np.dtype(np.float32)
+    udt, pz_bits, nz_bits, has_neg_zero = _float_neg_zero_spec(dt)
+    bits = (
+        jax.lax.bitcast_convert_type(arr, udt)
+        if is_jax
+        else np.ascontiguousarray(arr).view(udt)
+    )
+    return xp.where(bits == nz_bits, pz_bits, bits) if has_neg_zero else bits
 
 
 def _exact_float_cast(
@@ -442,6 +476,14 @@ def _traced_first_match(matches: Array, n_blocks: int, device, backend) -> Array
     return backend.where(first < sentinel, first, to_idx(-1))
 
 
+def _bti_row(types: Array, pose_index: int, backend) -> np.ndarray:
+    return (
+        np.asarray(types)[pose_index]
+        if backend.name == "jax"
+        else backend.to_numpy(types[pose_index])
+    )
+
+
 def _block_for_residue_label(
     pose_stack: PoseStack,
     pose_index: int,
@@ -469,11 +511,7 @@ def _block_for_residue_label(
                 "resolve scalar block indices outside jit, close over a concrete "
                 "PoseStack, or use blocks_for_residue_labels"
             )
-        bti_row = (
-            _host_np(types, backend)[pose_index]
-            if backend.name == "jax"
-            else backend.to_numpy(types[pose_index])
-        )
+        bti_row = _bti_row(types, pose_index, backend)
     matches = np.flatnonzero(mask & (bti_row >= 0))
     if not len(matches):
         raise ValueError(
@@ -506,11 +544,7 @@ def blocks_for_residue_labels(
     types_traced = backend.is_tracer(types)
     nums_traced = backend.is_tracer(residue_numbers)
     if not (types_traced or nums_traced):
-        bti_row = (
-            np.asarray(types)[pose_index]
-            if backend.name == "jax"
-            else backend.to_numpy(types[pose_index])
-        )
+        bti_row = _bti_row(types, pose_index, backend)
         q_np = _host_np(residue_numbers, backend)
         matches = (
             (bti_row >= 0)

@@ -37,7 +37,6 @@ class _CompactResGraph:
     nodes: tuple
     elements: dict
     adj: dict
-    adj_list: dict
     by_element: dict
     wildcard_nodes: tuple
     edges: tuple
@@ -57,8 +56,6 @@ class _CompactResGraph:
 @dataclass(frozen=True, slots=True)
 class _CompactPattern:
     nodes: tuple
-    check_order: tuple
-    node_order: MappingProxyType
     names: MappingProxyType
     elements: MappingProxyType
     placeholders: MappingProxyType
@@ -94,7 +91,7 @@ def _elem_filter_rank(elem) -> int:
 
 def _compile_nx_resgraph(resgraph) -> _CompactResGraph:
     nodes = tuple(resgraph.nodes())
-    elements, adj, adj_list, by_element, wildcards = {}, {}, {}, {}, []
+    elements, adj, by_element, wildcards = {}, {}, {}, []
     for n, data in resgraph.nodes(data=True):
         elem = data.get("element")
         elements[n] = elem
@@ -102,15 +99,12 @@ def _compile_nx_resgraph(resgraph) -> _CompactResGraph:
             wildcards.append(n)
         else:
             by_element.setdefault(elem, []).append(n)
-        nbrs = tuple(resgraph.neighbors(n))
-        adj_list[n] = nbrs
-        adj[n] = frozenset(nbrs)
+        adj[n] = dict.fromkeys(resgraph.neighbors(n))
     return _CompactResGraph(
         nodes,
         elements,
         adj,
-        adj_list,
-        {k: tuple(v) for k, v in by_element.items()},
+        by_element,
         tuple(wildcards),
         tuple(resgraph.edges()),
     )
@@ -124,7 +118,6 @@ def _compile_nx_pattern(patchgraph) -> _CompactPattern:
         elements[n] = data.get("element")
         placeholders[n] = "<" + data["name"] + ">"
         adj[n] = tuple(patchgraph.neighbors(n))
-    check_order = tuple(sorted(nodes, key=lambda n: _elem_filter_rank(elements[n])))
     # Precompute a connected search order starting from the most selective node.
     remaining = list(nodes)
     search_order: list = []
@@ -150,14 +143,21 @@ def _compile_nx_pattern(patchgraph) -> _CompactPattern:
         back_neighbors.append(
             tuple(placed_idx[nb] for nb in adj[best] if nb in placed_idx and nb != best)
         )
+
     ordered_phs = tuple(placeholders[v] for v in search_order)
+    check_order = sorted(nodes, key=lambda n: _elem_filter_rank(elements[n]))
     check_specs = tuple(
-        (placed_idx[v], elements[v], len(adj[v]), v in adj[v]) for v in check_order
+        (
+            placed_idx[v],
+            elements[v],
+            len(adj[v]),
+            v in adj[v],
+            bool(back_neighbors[placed_idx[v]]),
+        )
+        for v in check_order
     )
     return _CompactPattern(
         nodes=nodes,
-        check_order=check_order,
-        node_order=MappingProxyType({n: i for i, n in enumerate(nodes)}),
         names=MappingProxyType(names),
         elements=MappingProxyType(elements),
         placeholders=MappingProxyType(placeholders),
@@ -183,59 +183,59 @@ class RestypeGraphBuilder:
         self.atomtypedict = atomtypedict
 
     def from_raw_res(self, r):
-        return self._compact_from_raw_res(r).to_nx()
+        atomtypedict = self.atomtypedict
+        mol = nx.Graph()
+        for x in r.atoms:
+            elem = atomtypedict[x.atom_type]
+            mol.add_node(x.name) if elem is None else mol.add_node(x.name, element=elem)
+        for bond in r.bonds:
+            mol.add_edge(bond[0], bond[1])
+        for x in r.connections:
+            mol.add_node(x.name, element="{" + x.name + "}")
+            mol.add_edge(x.name, x.atom)
+        return mol
 
     def _compact_from_raw_res(self, r) -> _CompactResGraph:
         atomtypedict = self.atomtypedict
         nodes: list = []
         elements: dict = {}
-        adj_sets: dict = {}
-        adj_lists: dict = {}
+        adj: dict = {}
         by_element: dict = {}
+        wildcards: list = []
         edges: list = []
 
-        def ensure_node(name, elem=None):
-            if name not in adj_sets:
+        def _set_node(name, elem=None):
+            if name not in adj:
                 nodes.append(name)
-                adj_sets[name] = set()
-                adj_lists[name] = []
+                adj[name] = {}
                 elements[name] = elem
-                if elem is not None:
-                    by_element.setdefault(elem, []).append(name)
+                (wildcards if elem is None else by_element.setdefault(elem, [])).append(
+                    name
+                )
             elif elem is not None and elements[name] != elem:
                 old = elements[name]
-                if old in by_element:
-                    by_element[old].remove(name)
+                (wildcards if old is None else by_element[old]).remove(name)
                 elements[name] = elem
                 by_element.setdefault(elem, []).append(name)
 
-        def add_edge(u, v):
-            ensure_node(u)
-            ensure_node(v)
-            if v not in adj_sets[u]:
-                adj_sets[u].add(v)
-                adj_lists[u].append(v)
-            if u not in adj_sets[v]:
-                adj_sets[v].add(u)
-                adj_lists[v].append(u)
+        def _add_edge(u, v):
+            if u not in adj:
+                _set_node(u)
+            if v not in adj:
+                _set_node(v)
+            adj[u][v] = None
+            adj[v][u] = None
             edges.append((u, v))
 
         for x in r.atoms:
-            ensure_node(x.name, atomtypedict[x.atom_type])
+            _set_node(x.name, atomtypedict[x.atom_type])
         for bond in r.bonds:
-            add_edge(bond[0], bond[1])
+            _add_edge(bond[0], bond[1])
         for x in r.connections:
-            ensure_node(x.name, "{" + x.name + "}")
-            add_edge(x.name, x.atom)
-
+            _set_node(x.name, "{" + x.name + "}")
+            _add_edge(x.name, x.atom)
         return _CompactResGraph(
-            tuple(nodes),
-            elements,
-            adj_sets,
-            {k: tuple(v) for k, v in adj_lists.items()},
-            {k: tuple(v) for k, v in by_element.items()},
-            tuple(n for n in nodes if elements[n] is None),
-            tuple(edges),
+            tuple(nodes), elements, adj, by_element, tuple(wildcards), tuple(edges)
         )
 
 
@@ -250,14 +250,9 @@ def _remove_atoms(res, atoms: set[str]):
     res.torsions = tuple(
         x
         for x in res.torsions
-        if x.a.atom not in atoms
-        and x.b.atom not in atoms
-        and x.c.atom not in atoms
-        and x.d.atom not in atoms
-        and x.a.connection not in atoms
-        and x.b.connection not in atoms
-        and x.c.connection not in atoms
-        and x.d.connection not in atoms
+        if not any(
+            ref.atom in atoms or ref.connection in atoms for ref in (x.a, x.b, x.c, x.d)
+        )
     )
     res.connections = tuple(x for x in res.connections if x.name not in atoms)
     remaining = {x.name for x in res.torsions}
@@ -277,15 +272,7 @@ def _remove_atoms(res, atoms: set[str]):
     return res
 
 
-_EMPTY_ICOOR = Icoor(
-    name=None,
-    phi=None,
-    theta=None,
-    d=None,
-    parent=None,
-    grand_parent=None,
-    great_grand_parent=None,
-)
+_EMPTY_ICOOR = Icoor(None, None, None, None, None, None, None)
 
 
 def _update_icoor(res, patch, atoms_remove, namemap):
@@ -293,22 +280,31 @@ def _update_icoor(res, patch, atoms_remove, namemap):
     replacements = {}
     for target in patch:
         src = by_name[namemap[target.source]] if target.source else _EMPTY_ICOOR
-        p = src.parent if target.parent is None else target.parent
-        gp = src.grand_parent if target.grand_parent is None else target.grand_parent
-        ggp = (
-            src.great_grand_parent
-            if target.great_grand_parent is None
-            else target.great_grand_parent
-        )
         name = namemap.get(target.name, target.name)
+        p, gp, ggp = (
+            namemap.get(v, v)
+            for v in (
+                src.parent if target.parent is None else target.parent,
+                (
+                    src.grand_parent
+                    if target.grand_parent is None
+                    else target.grand_parent
+                ),
+                (
+                    src.great_grand_parent
+                    if target.great_grand_parent is None
+                    else target.great_grand_parent
+                ),
+            )
+        )
         replacements[name] = Icoor(
             name=name,
             phi=src.phi if target.phi is None else target.phi,
             theta=src.theta if target.theta is None else target.theta,
             d=src.d if target.d is None else target.d,
-            parent=namemap.get(p, p),
-            grand_parent=namemap.get(gp, gp),
-            great_grand_parent=namemap.get(ggp, ggp),
+            parent=p,
+            grand_parent=gp,
+            great_grand_parent=ggp,
         )
 
     removed = {namemap[i] for i in atoms_remove}
@@ -324,26 +320,22 @@ def _icoors_in_dependency_order(icoors):
     emitted, ordered = set(), []
     while pending:
         deferred = []
-        for icoor in pending:
-            name = icoor.name
-            p = icoor.parent
+        for ic in pending:
+            name, p, gp, ggp = (
+                ic.name,
+                ic.parent,
+                ic.grand_parent,
+                ic.great_grand_parent,
+            )
             if p == name or (
                 (p not in defined or p in emitted)
-                and (
-                    icoor.grand_parent not in defined
-                    or icoor.grand_parent in emitted
-                    or icoor.grand_parent == name
-                )
-                and (
-                    icoor.great_grand_parent not in defined
-                    or icoor.great_grand_parent in emitted
-                    or icoor.great_grand_parent == name
-                )
+                and (gp not in defined or gp in emitted or gp == name)
+                and (ggp not in defined or ggp in emitted or ggp == name)
             ):
-                ordered.append(icoor)
+                ordered.append(ic)
                 emitted.add(name)
             else:
-                deferred.append(icoor)
+                deferred.append(ic)
         if len(deferred) == len(pending):
             ordered.extend(deferred)
             break
@@ -389,14 +381,80 @@ def _get_modified_atoms(patch):
     return added, modded, deleted
 
 
+def _bad_res(res, msg: str) -> None:
+    raise RuntimeError(f"Bad raw residue: {res.name}\nError: {msg}")
+
+
 def _validate_raw_residue(res):
     allatoms = {i.name for i in res.atoms}
     allconns = {i.name for i in res.connections}
-    _validate_raw_residue_atoms(res, allatoms)
-    _validate_raw_residue_bonds(res, allatoms)
-    _validate_raw_residue_torsions(res, allatoms, allconns)
-    _validate_raw_residue_connections(res, allatoms)
-    _validate_raw_residue_icoors(res, allatoms, allconns)
+    if len(allatoms) != len(res.atoms):
+        lines = "\n".join(
+            f'    "{n}" appears {c} times'
+            for n, c in Counter(a.name for a in res.atoms).items()
+            if c > 1
+        )
+        _bad_res(
+            res,
+            f"duplicated_atom_name; atoms may appear only once\nOffending atoms:\n{lines}",
+        )
+    if bad_b := [
+        (i, j, end) for i, j, *_ in res.bonds for end in (i, j) if end not in allatoms
+    ]:
+        lines = "\n".join(
+            f'    Undeclared atom "{e}" in bond ("{i}", "{j}")' for i, j, e in bad_b
+        )
+        _bad_res(
+            res,
+            f"illegal_bond; must be between declared atoms\nOffending atoms:\n{lines}",
+        )
+    bad_t = [
+        ("connection" if a.atom is None else "atom", a, t)
+        for t in res.torsions
+        for a in (t.a, t.b, t.c, t.d)
+        if (a.connection not in allconns if a.atom is None else a.atom not in allatoms)
+    ]
+    if bad_t:
+        ua = lambda x: x.atom if x.atom is not None else x.connection  # noqa: E731
+        lines = "\n".join(
+            f'    atom "{ua(a)}" of ({ua(t.a)}, {ua(t.b)}, {ua(t.c)}, {ua(t.d)}) is not a declared {k}'
+            for k, a, t in bad_t
+        )
+        _bad_res(
+            res,
+            "illegal_torsion; Torsion atoms must be either previously-declared "
+            f'connections or previously-declared atoms\nOffending atom{"s" if len(bad_t) > 1 else ""}:\n{lines}',
+        )
+    if bad_c := [c for c in res.connections if c.atom not in allatoms]:
+        lines = "\n".join(
+            f'    connection "{c.name}" with undeclared atom "{c.atom}"' for c in bad_c
+        )
+        _bad_res(
+            res,
+            "illegal_connection; connection atom must be previously declared\n"
+            f'Offending connection{"s" if len(bad_c) > 1 else ""}:\n{lines}',
+        )
+    known = allatoms | allconns
+    bad_ic = [
+        (ic, field, val)
+        for ic in res.icoors
+        for field, val in (
+            ("name", ic.name),
+            ("parent", ic.parent),
+            ("grand_parent", ic.grand_parent),
+            ("great_grand_parent", ic.great_grand_parent),
+        )
+        if val not in known
+    ]
+    if bad_ic:
+        lines = "\n".join(
+            f'    icoor for {ic.name}: {f} atom "{v}" undeclared' for ic, f, v in bad_ic
+        )
+        _bad_res(
+            res,
+            "illegal_icoor; must reference previoulsy-declared atoms or connections only.\n"
+            f'Offending icoor{"s" if len(bad_ic) > 1 else ""}\n{lines}',
+        )
     if res.metal_sites:
         _validate_raw_residue_metal_sites(res, allatoms)
 
@@ -405,139 +463,42 @@ def _validate_raw_residue_metal_sites(res, allatoms):
     """Every metal site names atoms this residue has, and no site is oversubscribed."""
     virtual = set(res.properties.virtual)
     connections = {c.name: c for c in res.connections}
-    for site in res.metal_sites:
-        named = (site.metal_atom, *site.internal_satisfiers, *site.site_virts)
-        missing = [name for name in named if name not in allatoms]
-        if missing:
-            raise RuntimeError(
-                f"Bad raw residue: {res.name}\n"
-                f"Error: metal site on {site.metal_atom} names atoms the residue "
-                f"does not have: {', '.join(missing)}"
+    for s in res.metal_sites:
+        m = s.metal_atom
+        if missing := [
+            n for n in (m, *s.internal_satisfiers, *s.site_virts) if n not in allatoms
+        ]:
+            _bad_res(
+                res,
+                f"metal site on {m} names atoms the residue does not have: {', '.join(missing)}",
             )
-        not_virtual = [name for name in site.site_virts if name not in virtual]
-        if not_virtual:
-            raise RuntimeError(
-                f"Bad raw residue: {res.name}\n"
-                f"Error: metal site on {site.metal_atom} marks free sites with "
-                f"atoms that are not virtual: {', '.join(not_virtual)}"
+        if bad_v := [n for n in s.site_virts if n not in virtual]:
+            _bad_res(
+                res,
+                f"metal site on {m} marks free sites with atoms that are not virtual: {', '.join(bad_v)}",
             )
-        for name in site.site_connections:
+        for name in s.site_connections:
             conn = connections.get(name)
-            if conn is None or conn.atom != site.metal_atom or conn.kinematic:
-                raise RuntimeError(
-                    f"Bad raw residue: {res.name}\n"
-                    f"Error: metal site connection {name} must be a non-kinematic "
-                    f"connection on {site.metal_atom}"
+            if conn is None or conn.atom != m or conn.kinematic:
+                _bad_res(
+                    res,
+                    f"metal site connection {name} must be a non-kinematic connection on {m}",
                 )
-        n_total = GEOMETRY_SITE_COUNT[site.geometry]
+        n_total = GEOMETRY_SITE_COUNT[s.geometry]
         if n_total is None:
             continue
-        if len(site.internal_satisfiers) + len(site.site_virts) > n_total:
-            raise RuntimeError(
-                f"Bad raw residue: {res.name}\n"
-                f"Error: metal site on {site.metal_atom} is {site.geometry} with "
-                f"{n_total} sites, but names {len(site.internal_satisfiers)} "
-                f"internal satisfier(s) and {len(site.site_virts)} free-site "
-                f"virtual(s)"
+        if len(s.internal_satisfiers) + len(s.site_virts) > n_total:
+            _bad_res(
+                res,
+                f"metal site on {m} is {s.geometry} with {n_total} sites, but names "
+                f"{len(s.internal_satisfiers)} internal satisfier(s) and {len(s.site_virts)} free-site virtual(s)",
             )
-        if len(site.site_connections) != len(site.site_virts):
-            raise RuntimeError(
-                f"Bad raw residue: {res.name}\n"
-                f"Error: metal site on {site.metal_atom} has "
-                f"{len(site.site_virts)} free-site virtual(s) but "
-                f"{len(site.site_connections)} site connection(s)"
+        if len(s.site_connections) != len(s.site_virts):
+            _bad_res(
+                res,
+                f"metal site on {m} has {len(s.site_virts)} free-site virtual(s) "
+                f"but {len(s.site_connections)} site connection(s)",
             )
-
-
-def _validate_raw_residue_atoms(res, allatoms):
-    if len(allatoms) != len(res.atoms):
-        counts = Counter(at.name for at in res.atoms)
-        lines = "\n".join(
-            f'    "{name}" appears {cnt} times'
-            for name, cnt in counts.items()
-            if cnt > 1
-        )
-        raise RuntimeError(
-            f"Bad raw residue: {res.name}\n"
-            "Error: duplicated_atom_name; atoms may appear only once\n"
-            f"Offending atoms:\n{lines}"
-        )
-
-
-def _validate_raw_residue_bonds(res, allatoms):
-    bad = [
-        (end, i, j) for i, j, *_ in res.bonds for end in (i, j) if end not in allatoms
-    ]
-    if bad:
-        lines = "\n".join(
-            f'    Undeclared atom "{x[0]}" in bond ("{x[1]}", "{x[2]}")' for x in bad
-        )
-        raise RuntimeError(
-            f"Bad raw residue: {res.name}\n"
-            "Error: illegal_bond; must be between declared atoms\n"
-            f"Offending atoms:\n{lines}"
-        )
-
-
-def _validate_raw_residue_torsions(res, allatoms, allconns):
-    bad = []
-    for t in res.torsions:
-        for a in (t.a, t.b, t.c, t.d):
-            if a.atom is None:
-                if a.connection is None or a.connection not in allconns:
-                    bad.append(("connection", a, t))
-            elif a.atom not in allatoms:
-                bad.append(("atom", a, t))
-    if bad:
-        ua = lambda x: x.atom if x.atom is not None else x.connection  # noqa: E731
-        lines = "\n".join(
-            f'    atom "{ua(a)}" of ({ua(t.a)}, {ua(t.b)}, {ua(t.c)}, {ua(t.d)}) '
-            f"is not a declared {kind}"
-            for kind, a, t in bad
-        )
-        raise RuntimeError(
-            f"Bad raw residue: {res.name}\n"
-            "Error: illegal_torsion; Torsion atoms must be either "
-            "previously-declared connections or previously-declared atoms\n"
-            f'Offending atom{"s" if len(bad) > 1 else ""}:\n{lines}'
-        )
-
-
-def _validate_raw_residue_connections(res, allatoms):
-    bad = [c for c in res.connections if c.atom not in allatoms]
-    if bad:
-        lines = "\n".join(
-            f'    connection "{c.name}" with undeclared atom "{c.atom}"' for c in bad
-        )
-        raise RuntimeError(
-            f"Bad raw residue: {res.name}\n"
-            "Error: illegal_connection; connection atom must be previously declared\n"
-            f'Offending connection{"s" if len(bad) > 1 else ""}:\n{lines}'
-        )
-
-
-def _validate_raw_residue_icoors(res, allatoms, allconns):
-    known = allatoms | allconns
-    bad = []
-    for ic in res.icoors:
-        if ic.name not in known:
-            bad.append((ic, "name", ic.name))
-        if ic.parent not in known:
-            bad.append((ic, "parent", ic.parent))
-        if ic.grand_parent not in known:
-            bad.append((ic, "grand_parent", ic.grand_parent))
-        if ic.great_grand_parent not in known:
-            bad.append((ic, "great_grand_parent", ic.great_grand_parent))
-    if bad:
-        lines = "\n".join(
-            f'    icoor for {ic.name}: {field} atom "{val}" undeclared'
-            for ic, field, val in bad
-        )
-        raise RuntimeError(
-            f"Bad raw residue: {res.name}\n"
-            "Error: illegal_icoor; must reference previoulsy-declared atoms or connections only.\n"
-            f'Offending icoor{"s" if len(bad) > 1 else ""}\n{lines}'
-        )
 
 
 _REQUIRED_PATCH_ATTRS = (
@@ -556,78 +517,64 @@ _REQUIRED_PATCH_ATTRS = (
 
 def _validate_patch(patch):
     """Validate a given patch object or raise a RuntimeError."""
-    missing = [a for a in _REQUIRED_PATCH_ATTRS if getattr(patch, a) is None]
-    if missing:
-        plural = "s: " if len(missing) > 1 else ": "
+    if missing := [a for a in _REQUIRED_PATCH_ATTRS if getattr(patch, a) is None]:
         raise RuntimeError(
-            f"Bad patch: {patch.name}\nError: Undefined field{plural}{', '.join(missing)}"
+            f"Bad patch: {patch.name}\nError: Undefined field{'s' if len(missing) > 1 else ''}: {', '.join(missing)}"
         )
-
-    if not patch.pattern:
-        base_names = patch.applies_to.base_names
-        if not base_names or len(base_names) != 1:
-            raise RuntimeError(
-                f"Bad patch: {patch.name}\n"
-                "Error: a patch with no pattern names atoms outright, so it must "
-                "be scoped with applies_to.base_names to exactly one residue type."
-            )
-
+    if not patch.pattern and (
+        not patch.applies_to.base_names or len(patch.applies_to.base_names) != 1
+    ):
+        raise RuntimeError(
+            f"Bad patch: {patch.name}\nError: a patch with no pattern names atoms outright, so it must "
+            "be scoped with applies_to.base_names to exactly one residue type."
+        )
     for attr_name, err_name, getter in (
         ("remove_atoms", "remove_nonreference_atom", lambda x: x),
         ("modify_atoms", "modify_nonreference_atom", lambda x: x.name),
     ):
-        bad = [getter(x) for x in getattr(patch, attr_name) if not _is_ref(getter(x))]
-        if bad:
+        if bad := [
+            getter(x) for x in getattr(patch, attr_name) if not _is_ref(getter(x))
+        ]:
             raise RuntimeError(
-                f"Bad patch: {patch.name}\n"
-                f'Error: {err_name}; atoms listed with "{attr_name}" '
-                'must begin with "<" and end with ">".\n'
-                f"Offending atoms: {','.join(bad)}"
+                f'Bad patch: {patch.name}\nError: {err_name}; atoms listed with "{attr_name}" '
+                f'must begin with "<" and end with ">".\nOffending atoms: {",".join(bad)}'
             )
-
     added_atoms = {i.name for i in patch.add_atoms}
     added_all = added_atoms | {i.name for i in patch.add_connections}
-
-    bad_aliases = [a for a in patch.add_atom_aliases if a.name not in added_atoms]
-    if bad_aliases:
+    if bad_aliases := [a for a in patch.add_atom_aliases if a.name not in added_atoms]:
         items = ", ".join(f'"{x.name}" --> "{x.alt_name}"' for x in bad_aliases)
         raise RuntimeError(
-            f"Bad patch {patch.name}\n"
-            "Error: illegal_add_alias. Added atom alias must refer to newly added atoms. "
+            f"Bad patch {patch.name}\nError: illegal_add_alias. Added atom alias must refer to newly added atoms. "
             f"Bad add_atom_aliases from: {items}"
         )
-
-    bad_bonds = [
+    if bad_bonds := [
         (i, j) for i, j, *_ in patch.add_bonds if not _is_ref(i) and i not in added_all
-    ]
-    if bad_bonds:
+    ]:
         items = ", ".join(f'("{i}" "{j}")' for i, j in bad_bonds)
         raise RuntimeError(
-            f"Bad patch {patch.name}\n"
-            "Error: illegal bond; first atom in each bond must be either atom reference "
-            '(start with "<" and end with ">") or an added atom.\n'
-            f"Offending bonds: {items}"
+            f"Bad patch {patch.name}\nError: illegal bond; first atom in each bond must be either atom reference "
+            f'(start with "<" and end with ">") or an added atom.\nOffending bonds: {items}'
         )
-
-    bad_icoors = []
-    for ic in patch.icoors:
-        if not _is_ref(ic.name) and ic.name not in added_all:
-            bad_icoors.append(("name", ic, ic.name))
+    bad_icoors = [
+        (field, ic, val)
+        for ic in patch.icoors
         for field, val in (
+            ("name", ic.name),
             ("source", ic.source),
             ("parent", ic.parent),
             ("grand_parent", ic.grand_parent),
             ("great_grand_parent", ic.great_grand_parent),
-        ):
-            if val is None:
-                if field != "source" and ic.source is None:
-                    bad_icoors.append((field, ic, val))
-            elif not _is_ref(val) and val not in added_all:
-                bad_icoors.append((field, ic, val))
+        )
+        if (
+            (field == "name" or (field != "source" and ic.source is None))
+            if val is None
+            else (not _is_ref(val) and val not in added_all)
+        )
+    ]
     if bad_icoors:
         lines = "\n".join(
-            f'    Icoor for {ic.name} with atom reference "{field}" of "{val}"'
-            for field, ic, val in bad_icoors
+            f'    Icoor for {ic.name} with atom reference "{f}" of "{v}"'
+            for f, ic, v in bad_icoors
         )
         added_str = ", ".join(f'"{x}"' for x in sorted(added_all))
         raise RuntimeError(
@@ -711,9 +658,7 @@ def _prepare_variant(variant: VariantType) -> _PreparedVariant:
     return _PreparedVariant(
         variant=variant,
         pattern=pattern,
-        nx_pattern=(
-            pattern.to_nx() if (pattern is not None and extra_consumed_idx) else None
-        ),
+        nx_pattern=pattern.to_nx() if extra_consumed_idx else None,
         added=tuple(added),
         modded=modded_tpl,
         deleted=tuple(deleted),
@@ -733,11 +678,7 @@ def _atoms_match(x, y):
 
 
 class _PrunedGraphMatcher(nx.algorithms.isomorphism.GraphMatcher):
-    """NetworkX VF2 matcher pruned to node pairs participating in valid bindings.
-
-    Preserves the installed NetworkX version's exact GMState and candidate
-    iteration order because pruned pairs never lead to a valid monomorphism.
-    """
+    """NetworkX VF2 matcher pruned to node pairs participating in valid bindings."""
 
     def __init__(self, G1, G2, node_match, valid_u_for_v):
         self._valid_u_for_v = valid_u_for_v
@@ -813,16 +754,13 @@ def _pattern_namemaps(  # noqa: C901
         else _compile_nx_pattern(patchgraph)
     )
 
-    p_nodes = pg.nodes
-    n_pat = len(p_nodes)
+    n_pat = len(pg.nodes)
     if n_pat == 0:
         return [{}]
 
     r_adj = rg.adj
-    r_adj_list = rg.adj_list
     ordered_cands: list = [None] * n_pat
-    ordered_cands_set: list = [None] * n_pat
-    for s_idx, elem, p_deg, has_self in pg.check_specs:
+    for s_idx, elem, p_deg, has_self, has_backs in pg.check_specs:
         if elem is None:
             pool = rg.nodes
         else:
@@ -836,12 +774,13 @@ def _pattern_namemaps(  # noqa: C901
         ]
         if not feasible:
             return []
-        ordered_cands[s_idx] = feasible
-        ordered_cands_set[s_idx] = set(feasible)
+        ordered_cands[s_idx] = set(feasible) if has_backs else feasible
 
-    order = pg.search_order
-    back_neighbors = pg.back_neighbors
-    ordered_phs = pg.ordered_phs
+    order, back_neighbors, ordered_phs = (
+        pg.search_order,
+        pg.back_neighbors,
+        pg.ordered_phs,
+    )
     if _prepared is not None and _prepared.pattern is pg:
         modded_idx = _prepared.modded_idx
         extra_consumed_idx = _prepared.extra_consumed_idx
@@ -857,7 +796,7 @@ def _pattern_namemaps(  # noqa: C901
 
     seen_mod: dict | set = {} if extra_consumed_idx else set()
     namemaps: list[dict] = []
-    valid_u_for_v = {v: set() for v in p_nodes} if extra_consumed_idx else None
+    valid_u_for_v = {v: set() for v in pg.nodes} if extra_consumed_idx else None
     ambiguous = False
     mapped = [None] * n_pat
     used: set = set()
@@ -882,35 +821,25 @@ def _pattern_namemaps(  # noqa: C901
             return
 
         backs = back_neighbors[depth]
-        if backs:
-            cset = ordered_cands_set[depth]
-            if len(backs) == 1:
-                for u in r_adj_list[mapped[backs[0]]]:
-                    if u in cset and u not in used:
-                        mapped[depth] = u
-                        used.add(u)
-                        _search(depth + 1)
-                        used.remove(u)
-            else:
-                b0 = backs[0]
-                rest = backs[1:]
-                for u in r_adj_list[mapped[b0]]:
-                    if (
-                        u in cset
-                        and u not in used
-                        and all(u in r_adj[mapped[bi]] for bi in rest)
-                    ):
-                        mapped[depth] = u
-                        used.add(u)
-                        _search(depth + 1)
-                        used.remove(u)
-        else:
+        if not backs:
             for u in ordered_cands[depth]:
                 if u not in used:
                     mapped[depth] = u
                     used.add(u)
                     _search(depth + 1)
                     used.remove(u)
+            return
+        cset, rest = ordered_cands[depth], backs[1:]
+        for u in r_adj[mapped[backs[0]]]:
+            if (
+                u in cset
+                and u not in used
+                and (not rest or all(u in r_adj[mapped[bi]] for bi in rest))
+            ):
+                mapped[depth] = u
+                used.add(u)
+                _search(depth + 1)
+                used.remove(u)
 
     _search(0)
     if ambiguous:
@@ -934,10 +863,10 @@ def _patch_preserves_torsion_support(res, variant, namemap, deleted):
     }
     for torsion in variant.add_torsions:
         for ref in (torsion.a, torsion.b, torsion.c, torsion.d):
-            if ref.atom is not None and namemap.get(ref.atom, ref.atom) not in atoms:
-                return False
             if (
-                ref.connection is not None
+                ref.atom is not None
+                and namemap.get(ref.atom, ref.atom) not in atoms
+                or ref.connection is not None
                 and namemap.get(ref.connection, ref.connection) not in connections
             ):
                 return False
@@ -969,9 +898,9 @@ def _do_patch(  # noqa: C901
         _prepared.modded,
         _prepared.deleted,
     )
-    assert len(modded_tpl) + len(deleted_tpl) > 0, (
-        "Patch " + variant.name + " does not modify any atoms!"
-    )
+    assert (
+        len(modded_tpl) + len(deleted_tpl) > 0
+    ), f"Patch {variant.name} does not modify any atoms!"
 
     namemaps = _pattern_namemaps(
         variant, resgraph, patchgraph, res, _prepared=_prepared
@@ -982,174 +911,166 @@ def _do_patch(  # noqa: C901
         f"{[[m[x] for x in modded_tpl] for m in namemaps]}. Narrow the pattern, or "
         f"scope the patch with applies_to."
     )
+    if not namemaps:
+        return [], []
 
-    newreses, newmarked = [], []
-    for namemap in namemaps:
-        newmark = list(marked)
-        modded = [namemap[x] for x in modded_tpl]
-        deleted = [namemap[x] for x in deleted_tpl]
-        gone = set(deleted)
+    namemap = namemaps[0]
+    newmark = list(marked)
+    modded = [namemap[x] for x in modded_tpl]
+    deleted = [namemap[x] for x in deleted_tpl]
+    gone = set(deleted)
+    if gone:
+        for i, j, *_ in res.bonds:
+            if i in gone and j not in gone:
+                modded.append(j)
+            if j in gone and i not in gone:
+                modded.append(i)
 
-        if gone:
-            for i, j, *_ in res.bonds:
-                if i in gone and j not in gone:
-                    modded.append(j)
-                if j in gone and i not in gone:
-                    modded.append(i)
+    blocking = {
+        x.lstrip(CREATED + ANCHORED)
+        for x in newmark
+        if not (
+            _prepared.nonkinematic_only
+            or (x.startswith((CREATED, ANCHORED)) and _prepared.connection_only)
+        )
+    }
+    if (
+        set(modded) & blocking
+        or gone
+        and any(c.atom in gone and c.name not in gone for c in res.connections)
+        or (gone or variant.add_torsions)
+        and not _patch_preserves_torsion_support(res, variant, namemap, deleted)
+    ):
+        return [], []
 
-        connection_only = _prepared.connection_only
-        nonkinematic_only = _prepared.nonkinematic_only
-        blocking = {
-            x.lstrip(CREATED + ANCHORED)
-            for x in newmark
-            if not (
-                nonkinematic_only
-                or (x.startswith((CREATED, ANCHORED)) and connection_only)
-            )
-        }
-        if set(modded) & blocking:
-            continue
-        if gone and any(c.atom in gone and c.name not in gone for c in res.connections):
-            continue
-        if not _patch_preserves_torsion_support(res, variant, namemap, deleted):
-            continue
-
-        newres = attr.evolve(res, name=res.name + ":" + variant.display_name)
-
-        removed = {namemap[a] for a in variant.remove_atoms if a in namemap}
-        if removed:
-            rg = (
-                resgraph
-                if isinstance(resgraph, _CompactResGraph)
-                else _compile_nx_resgraph(resgraph)
-            )
-            stranded = sorted(
-                name
-                for name, elem in rg.elements.items()
-                if elem in ("H", "D")
-                and name not in removed
-                and rg.adj[name]
-                and rg.adj[name] <= removed
-            )
-            if stranded:
-                namemap = {**namemap, **{name: name for name in stranded}}
-                remove_atoms = (*variant.remove_atoms, *stranded)
-            else:
-                remove_atoms = variant.remove_atoms
+    newres = attr.evolve(res, name=res.name + ":" + variant.display_name)
+    if gone:
+        rg = (
+            resgraph
+            if isinstance(resgraph, _CompactResGraph)
+            else _compile_nx_resgraph(resgraph)
+        )
+        stranded = sorted(
+            name
+            for name, elem in rg.elements.items()
+            if elem in ("H", "D")
+            and name not in gone
+            and rg.adj[name]
+            and rg.adj[name].keys() <= gone
+        )
+        if stranded:
+            namemap = {**namemap, **{name: name for name in stranded}}
+            remove_atoms = (*variant.remove_atoms, *stranded)
+            removed_names = gone | set(stranded)
         else:
-            remove_atoms = ()
-
-        removed_names = {namemap[atom] for atom in remove_atoms}
-        rebonded = (
-            {
-                other
-                for a, b, *_ in res.bonds
-                for endpoint, other in ((a, b), (b, a))
-                if endpoint in removed_names and other not in removed_names
-            }
-            if removed_names
-            else set()
-        )
-        newres = _remove_atoms(newres, removed_names)
-
-        explicit_charge = set()
-        if variant.modify_atoms:
-            mod_by_name = {}
-            for atom in variant.modify_atoms:
-                evolved = attr.evolve(atom, name=namemap[atom.name])
-                if evolved.formal_charge is not None:
-                    explicit_charge.add(evolved.name)
-                mod_by_name[evolved.name] = evolved
-            newres.atoms = tuple(mod_by_name.get(x.name, x) for x in newres.atoms)
-
-        if variant.add_atoms:
-            for atom in variant.add_atoms:
-                if atom.formal_charge is not None:
-                    explicit_charge.add(atom.name)
-            newres.atoms = (*newres.atoms, *variant.add_atoms)
-
-        if variant.add_atom_aliases:
-            claimed = {a.name for a in newres.atoms} | {
-                a.alt_name for a in res.atom_aliases
-            }
-            newres.atom_aliases += tuple(
-                a for a in variant.add_atom_aliases if a.alt_name not in claimed
-            )
-
-        if variant.add_connections:
-            newconns = []
-            for c in variant.add_connections:
-                if c.atom in namemap:
-                    c = attr.evolve(c, atom=namemap[c.atom])
-                if c.kinematic:
-                    rebonded.add(c.atom)
-                newconns.append(c)
-            newres.connections = (*newres.connections, *newconns)
-
-        if variant.add_bonds:
-            newbonds = []
-            for bond in variant.add_bonds:
-                i = namemap.get(bond[0], bond[0])
-                j = namemap.get(bond[1], bond[1])
-                rebonded.update((i, j))
-                newbonds.append((i, j, bond[2], bond[3] if len(bond) > 3 else False))
-            newres.bonds = (*newres.bonds, *newbonds)
-
-        rebonded -= explicit_charge
-        if rebonded and any(
-            a.name in rebonded and a.formal_charge is not None for a in newres.atoms
-        ):
-            newres.atoms = tuple(
-                (
-                    attr.evolve(a, formal_charge=None)
-                    if a.name in rebonded and a.formal_charge is not None
-                    else a
-                )
-                for a in newres.atoms
-            )
-
-        newres.icoors = _update_icoor(
-            newres.icoors, variant.icoors, remove_atoms, namemap
-        )
-        _assert_no_orphaned_icoors(
-            newres.icoors,
-            removed_names - _prepared.add_atom_names,
-            newres.name,
-        )
-
-        if variant.add_torsions:
-            newres.torsions = (
-                *newres.torsions,
-                *(
-                    attr.evolve(
-                        t,
-                        a=attr.evolve(t.a, atom=namemap.get(t.a.atom, t.a.atom)),
-                        b=attr.evolve(t.b, atom=namemap.get(t.b.atom, t.b.atom)),
-                        c=attr.evolve(t.c, atom=namemap.get(t.c.atom, t.c.atom)),
-                        d=attr.evolve(t.d, atom=namemap.get(t.d.atom, t.d.atom)),
-                    )
-                    for t in variant.add_torsions
-                ),
-            )
-        if variant.add_chi_samples:
-            newres.chi_samples = (*newres.chi_samples, *variant.add_chi_samples)
-
-        changed = {
-            namemap.get(x, x)
-            for x in (
-                *(i.name for i in variant.icoors),
-                *(c.atom for c in variant.add_connections),
-            )
+            remove_atoms, removed_names = variant.remove_atoms, gone
+        rebonded = {
+            other
+            for a, b, *_ in res.bonds
+            for endpoint, other in ((a, b), (b, a))
+            if endpoint in removed_names and other not in removed_names
         }
-        newmark.extend(x if x in changed else ANCHORED + x for x in modded)
-        newmark.extend(CREATED + a for a in added)
-        if gone:
-            newmark = [x for x in newmark if x.lstrip(CREATED + ANCHORED) not in gone]
+        newres = _remove_atoms(newres, removed_names)
+    else:
+        remove_atoms, removed_names, rebonded = (), set(), set()
 
-        newreses.append(newres)
-        newmarked.append(newmark)
+    explicit_charge = set()
+    if variant.modify_atoms:
+        mod_by_name = {
+            namemap[a.name]: attr.evolve(a, name=namemap[a.name])
+            for a in variant.modify_atoms
+        }
+        explicit_charge.update(
+            n for n, a in mod_by_name.items() if a.formal_charge is not None
+        )
+        newres.atoms = tuple(mod_by_name.get(x.name, x) for x in newres.atoms)
 
-    return newreses, newmarked
+    if variant.add_atoms:
+        explicit_charge.update(
+            a.name for a in variant.add_atoms if a.formal_charge is not None
+        )
+        newres.atoms = (*newres.atoms, *variant.add_atoms)
+
+    if variant.add_atom_aliases:
+        claimed = {a.name for a in newres.atoms} | {
+            a.alt_name for a in res.atom_aliases
+        }
+        newres.atom_aliases += tuple(
+            a for a in variant.add_atom_aliases if a.alt_name not in claimed
+        )
+
+    if variant.add_connections:
+        newconns = [
+            attr.evolve(c, atom=namemap[c.atom]) if c.atom in namemap else c
+            for c in variant.add_connections
+        ]
+        rebonded.update(c.atom for c in newconns if c.kinematic)
+        newres.connections = (*newres.connections, *newconns)
+
+    if variant.add_bonds:
+        newbonds = [
+            (
+                namemap.get(b[0], b[0]),
+                namemap.get(b[1], b[1]),
+                b[2],
+                b[3] if len(b) > 3 else False,
+            )
+            for b in variant.add_bonds
+        ]
+        for i, j, *_ in newbonds:
+            rebonded.update((i, j))
+        newres.bonds = (*newres.bonds, *newbonds)
+
+    rebonded -= explicit_charge
+    if rebonded and any(
+        a.name in rebonded and a.formal_charge is not None for a in newres.atoms
+    ):
+        newres.atoms = tuple(
+            (
+                attr.evolve(a, formal_charge=None)
+                if a.name in rebonded and a.formal_charge is not None
+                else a
+            )
+            for a in newres.atoms
+        )
+
+    newres.icoors = _update_icoor(newres.icoors, variant.icoors, remove_atoms, namemap)
+    _assert_no_orphaned_icoors(
+        newres.icoors, removed_names - _prepared.add_atom_names, newres.name
+    )
+
+    if variant.add_torsions:
+        newres.torsions = (
+            *newres.torsions,
+            *(
+                attr.evolve(
+                    t,
+                    **{
+                        k: attr.evolve(
+                            getattr(t, k),
+                            atom=namemap.get(getattr(t, k).atom, getattr(t, k).atom),
+                        )
+                        for k in ("a", "b", "c", "d")
+                    },
+                )
+                for t in variant.add_torsions
+            ),
+        )
+    if variant.add_chi_samples:
+        newres.chi_samples = (*newres.chi_samples, *variant.add_chi_samples)
+
+    changed = {
+        namemap.get(x, x)
+        for x in (
+            *(i.name for i in variant.icoors),
+            *(c.atom for c in variant.add_connections),
+        )
+    }
+    newmark.extend(x if x in changed else ANCHORED + x for x in modded)
+    newmark.extend(CREATED + a for a in added)
+    if gone:
+        newmark = [x for x in newmark if x.lstrip(CREATED + ANCHORED) not in gone]
+    return [newres], [newmark]
 
 
 def _donor_patch_order(variant):

@@ -11,6 +11,7 @@ from tmol_core.chemical.packed import PackedBlockTypesData, PackedBlockTypesDevi
 from tmol_core.chemical.restypes import (
     RefinedResidueType,
     ResidueTypeSet,
+    _cached_refined_from_raw_batch,
     cached_refined_from_raw,
 )
 from tmol_core.runtime import (
@@ -306,27 +307,36 @@ class PackedBlockTypes(PackedBlockTypesDeviceMixin):
         if chem_db is None:
             chem_db = cls._class_backend(device).default_param_db().chemical
         # Contexts need the full set, including metal-only types outside the
-        # default palette. Refine each residue once for both views.
-        restypes = ResidueTypeSet.from_restype_list(
-            chem_db,
-            [
+        # default palette. Refine each residue once for both views, preserving
+        # already-refined inputs verbatim.
+        raw_residues = chem_db.residues
+        if any(isinstance(r, RefinedResidueType) for r in raw_residues):
+            refined = [
                 r if isinstance(r, RefinedResidueType) else cached_refined_from_raw(r)
-                for r in chem_db.residues
-            ],
-        )
+                for r in raw_residues
+            ]
+        else:
+            refined = _cached_refined_from_raw_batch(raw_residues)
+        restypes = ResidueTypeSet.from_restype_list(chem_db, refined)
         active = tuple(
             r for r in restypes.residue_types if not only_coordinates_a_metal(r)
         )
         return cls.from_restype_list(chem_db, restypes, active, device=device)
 
     @classmethod
+    def _backend_and_device(
+        cls, device: Device | None, array: Any
+    ) -> tuple[Backend, Device]:
+        b = cls._class_backend(
+            device if device is not None else getattr(array, "device", None)
+        )
+        return b, b.same_device(("device", device), ("n_atoms", array))
+
+    @classmethod
     def determine_real_atoms(
         cls, max_n_atoms: int, n_atoms: Array, *, device: Device | None = None
     ) -> Array:
-        b = cls._class_backend(
-            device if device is not None else getattr(n_atoms, "device", None)
-        )
-        dev = b.same_device(("device", device), ("n_atoms", n_atoms))
+        b, dev = cls._backend_and_device(device, n_atoms)
         return (
             b.arange(max_n_atoms, dtype=b.dtype("int32"), device=dev)[None, :]
             < n_atoms[:, None]
@@ -342,10 +352,7 @@ class PackedBlockTypes(PackedBlockTypesDeviceMixin):
         *,
         device: Device | None = None,
     ) -> Array:
-        b = cls._class_backend(
-            device if device is not None else getattr(n_atoms, "device", None)
-        )
-        dev = b.same_device(("device", device), ("n_atoms", n_atoms))
+        b, dev = cls._backend_and_device(device, n_atoms)
         return b.from_numpy(
             PackedBlockTypesData.determine_h_atoms(
                 chem_db, max_n_atoms, b.to_numpy(n_atoms), active_block_types
@@ -431,32 +438,36 @@ register_pytree_class(
 )
 
 
-def _annotate_packed_block_types_w_dslf_conn_inds(pbt: PackedBlockTypes) -> None:
-    if hasattr(pbt, "canonical_dslf_conn_ind"):
+def _annotate_once(
+    pbt: PackedBlockTypes, name: str, build: Any, dtype_name: str
+) -> None:
+    if hasattr(pbt, name):
         return
     b = backend_for_array(pbt.n_atoms)
-    dslf = numpy.array(
-        [bt.connection_to_cidx.get("dslf", -1) for bt in pbt.active_block_types],
-        dtype=numpy.int64,
-    )
-    setattr(
+    dt = b.idx_dtype if dtype_name == "idx" else b.dtype(dtype_name)
+    setattr(pbt, name, b.from_numpy(build(b), device=pbt.device, dtype=dt))
+
+
+def _annotate_packed_block_types_w_dslf_conn_inds(pbt: PackedBlockTypes) -> None:
+    _annotate_once(
         pbt,
         "canonical_dslf_conn_ind",
-        b.from_numpy(dslf, device=pbt.device, dtype=b.idx_dtype),
+        lambda _b: numpy.array(
+            [bt.connection_to_cidx.get("dslf", -1) for bt in pbt.active_block_types],
+            dtype=numpy.int64,
+        ),
+        "idx",
     )
 
 
 def _annotate_packed_block_types_w_kinematic_conns(pbt: PackedBlockTypes) -> None:
-    if hasattr(pbt, "kinematic_conn"):
-        return
-    b = backend_for_array(pbt.n_atoms)
-    kc = PackedBlockTypesData.join_kinematic_connections(
-        pbt.active_block_types, pbt.max_n_conn
-    )
-    setattr(
+    _annotate_once(
         pbt,
         "kinematic_conn",
-        b.from_numpy(kc, device=pbt.device, dtype=b.dtype("bool")),
+        lambda _b: PackedBlockTypesData.join_kinematic_connections(
+            pbt.active_block_types, pbt.max_n_conn
+        ),
+        "bool",
     )
 
 
@@ -464,12 +475,13 @@ def _annotate_packed_block_types_w_conjugation_conns(pbt: PackedBlockTypes) -> N
     if hasattr(pbt, "conjugation_conn"):
         return
     _annotate_packed_block_types_w_kinematic_conns(pbt)
-    b = backend_for_array(pbt.n_atoms)
     from tmol_core.pack.conjugated import conjugation_connections
 
-    cc = conjugation_connections(pbt.active_block_types, b.to_numpy(pbt.kinematic_conn))
-    setattr(
+    _annotate_once(
         pbt,
         "conjugation_conn",
-        b.from_numpy(cc, device=pbt.device, dtype=b.dtype("bool")),
+        lambda b: conjugation_connections(
+            pbt.active_block_types, b.to_numpy(pbt.kinematic_conn)
+        ),
+        "bool",
     )
