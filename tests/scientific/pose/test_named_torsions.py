@@ -122,3 +122,36 @@ def test_named_torsions_agree_across_fold_forests(api, pose_stack):
     numpy.testing.assert_allclose(forward[:n_first], start[:n_first], atol=1e-4)
     numpy.testing.assert_allclose(reverse[last_offset:], start[last_offset:], atol=1e-4)
     assert not numpy.allclose(forward, reverse, atol=1e-3)
+
+
+def test_set_named_torsions_rejects_cutpoint_and_ring_closure_torsions(api, device):
+    pose = api.extended_pose_stack_from_sequences("AKPLFG", device=device)
+
+    # Proline chi3 spans the broken CD-N ring-closure bond; rotating CD cannot
+    # move N to change the dihedral, whereas chi1 and chi2 round-trip cleanly.
+    with pytest.raises(ValueError, match="not a bonded degree of freedom"):
+        api.kinematics.set_named_torsions(pose, 0, 2, "chi3", 20.0)
+    moved_pro = api.kinematics.set_named_torsions(pose, 0, 2, "chi1", 25.0)
+    assert get_named_torsions(moved_pro, 0, 2, "chi1") == pytest.approx(25.0, abs=1e-2)
+
+    # With a cutpoint between blocks 2 and 3, block 2 psi/omega and block 3 phi
+    # cannot change their 4-atom dihedrals via a single bond phi_c DOF.
+    edges = numpy.array(
+        [
+            [
+                [EdgeType.root_jump, -1, 1, 0],
+                [EdgeType.polymer, 1, 0, 0],
+                [EdgeType.polymer, 1, 2, 0],
+                [EdgeType.jump, 1, 4, 0],
+                [EdgeType.polymer, 4, 3, 0],
+                [EdgeType.polymer, 4, 5, 0],
+            ]
+        ],
+        dtype=int,
+    )
+    ff = FoldForest.from_edges(edges)
+    for block, name in ((2, "psi"), (2, "omega"), (3, "phi")):
+        with pytest.raises(ValueError, match="not a bonded degree of freedom"):
+            api.kinematics.set_named_torsions(pose, 0, block, name, -90.0, ff)
+    moved_cut = api.kinematics.set_named_torsions(pose, 0, 3, "psi", 135.0, ff)
+    assert get_named_torsions(moved_cut, 0, 3, "psi") == pytest.approx(135.0, abs=1e-2)

@@ -438,7 +438,7 @@ def test_scan_ordering_rejects_unreachable_self_loop_parent():
 
 
 def test_torsion_labels_observes_live_device_uaid_mutation(ubq_pdb, torch_device):
-    """In-place edits to ``uaid_for_torsion_by_inconn`` must be observed live."""
+    """In-place edits to ``torsion_uaids`` must be observed live."""
     from tmol import FoldForest
     from tmol.kinematics import PoseStackKinematicsModule, torsion_labels
     from tmol.tests.pose import internal_ubiquitin
@@ -450,7 +450,7 @@ def test_torsion_labels_observes_live_device_uaid_mutation(ubq_pdb, torch_device
     labels_before, nodes_before = torsion_labels(pose, kin_mod, 0)
     assert len(labels_before) > 0 and len(nodes_before) == len(labels_before)
 
-    uaid = pose.packed_block_types.gen_seg_scan_path_segs.uaid_for_torsion_by_inconn
+    uaid = pose.packed_block_types.torsion_uaids
     saved = uaid.clone()
     try:
         uaid.fill_(-1)

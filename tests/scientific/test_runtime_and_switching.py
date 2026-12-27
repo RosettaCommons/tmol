@@ -303,9 +303,10 @@ def test_native_abi_mismatch_is_explicit(native_runtime, monkeypatch, failure):
         else:
             # Older ABI builds (9 before finiteness inputs, 13 before compact
             # GenBonded inter tables, 14 before bt_n_atoms in
-            # create_minimizer_map, 15 before extended WholePosePlan modalities)
+            # create_minimizer_map, 15 before extended WholePosePlan modalities,
+            # 16 before central-bond KinForest inputs in create_minimizer_map)
             # and future versions must be rejected.
-            for version in (9, 13, 14, 15, native_runtime.ABI_VERSION + 1):
+            for version in (9, 13, 14, 15, 16, native_runtime.ABI_VERSION + 1):
                 lib.tmol_jax_native_abi_version = lambda v=version: v
                 with pytest.raises(RuntimeError, match=f"ABI mismatch.*got {version}"):
                     native_runtime.libraries()

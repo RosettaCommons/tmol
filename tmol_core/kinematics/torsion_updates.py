@@ -18,39 +18,203 @@ from tmol_core.pose.query import (
 from tmol_core.runtime import backend_for_pose, to_numpy
 
 
-def controlling_node(
+def _is_strict_descendant(parents, node, ancestor):
+    if node <= 0 or node == ancestor:
+        return False
+    cur = int(parents[node])
+    limit = len(parents)
+    steps = 0
+    while cur > 0 and steps < limit:
+        if cur == ancestor:
+            return True
+        nxt = int(parents[cur])
+        if nxt == cur:
+            break
+        cur = nxt
+        steps += 1
+    return False
+
+
+def _is_tree_edge(parents, u, v):
+    return int(parents[u]) == v or int(parents[v]) == u
+
+
+def _torsion_depends_on(parents, atoms, other_node):
+    """True if rotating other_node's phi_c alters the dihedral of atoms."""
+    if not any(_is_strict_descendant(parents, a, other_node) for a in atoms):
+        return False
+    other_parent = int(parents[other_node])
+    return not all(
+        a == other_node
+        or a == other_parent
+        or _is_strict_descendant(parents, a, other_node)
+        for a in atoms
+    )
+
+
+def controlling_node_and_atoms(
     block_type_ind,
-    block_in_and_first_out,
-    uaid_for_torsion_by_inconn,
+    torsion_uaids,
     offsets,
     connections,
     downstream_atoms,
     max_n_pose_atoms,
     kfo_for_atom,
+    parents,
+    doftypes,
     pose,
     block,
     torsion,
 ):
-    """Forest node whose bond phi_c controls a named torsion, or -1.
-
-    Phi_c and the requested torsion have slope +1: reversing the rotation axis
-    and the controlled dihedral end cancels. Arrays may be structural views;
-    executors own their placement and any device-to-host transfer.
-    """
+    """Return (controlling_node, (a, b, c, d)) with slope +1, or (-1, None)."""
     block_type = int(block_type_ind[pose, block])
-    in_conn = int(block_in_and_first_out[pose, block, 0])
-    uaid = uaid_for_torsion_by_inconn[block_type, in_conn, torsion]
-    atom = resolve_atom_id(
-        pose,
-        block,
-        uaid,
+    if block_type < 0:
+        return -1, None
+
+    nodes = []
+    for k in range(4):
+        atom = resolve_atom_id(
+            pose,
+            block,
+            torsion_uaids[block_type, torsion, k],
+            block_type_ind,
+            offsets,
+            connections,
+            downstream_atoms,
+            max_n_pose_atoms,
+        )
+        if atom == -1:
+            return -1, None
+        node = int(kfo_for_atom[atom])
+        if node <= 0:
+            return -1, None
+        nodes.append(node)
+
+    node_a, node_b, node_c, node_d = nodes
+    atoms = (node_a, node_b, node_c, node_d)
+    if int(parents[node_c]) == node_b and int(doftypes[node_c]) == NodeType.bond:
+        if _is_strict_descendant(parents, node_d, node_c) and not _is_strict_descendant(
+            parents, node_a, node_c
+        ):
+            return node_c, atoms
+    elif int(parents[node_b]) == node_c and int(doftypes[node_b]) == NodeType.bond:
+        if _is_strict_descendant(parents, node_a, node_b) and not _is_strict_descendant(
+            parents, node_d, node_b
+        ):
+            return node_b, atoms
+    return -1, None
+
+
+def controlling_node(
+    block_type_ind,
+    torsion_uaids,
+    offsets,
+    connections,
+    downstream_atoms,
+    max_n_pose_atoms,
+    kfo_for_atom,
+    parents,
+    doftypes,
+    pose,
+    block,
+    torsion,
+):
+    """Forest node whose bond phi_c controls a named torsion with slope +1, or -1.
+
+    A torsion (a, b, c, d) is controlled by the child endpoint of the KinForest
+    bond edge {b, c} if and only if rotating that node's phi_c moves exactly the
+    outer atom on the child's side of the bond, yielding slope +1 with respect
+    to the measured dihedral. Arrays may be structural views; executors own
+    their placement and any device-to-host transfer.
+    """
+    node, _ = controlling_node_and_atoms(
         block_type_ind,
+        torsion_uaids,
         offsets,
         connections,
         downstream_atoms,
         max_n_pose_atoms,
+        kfo_for_atom,
+        parents,
+        doftypes,
+        pose,
+        block,
+        torsion,
     )
-    return -1 if atom == -1 else int(kfo_for_atom[atom])
+    return node
+
+
+def plan_torsion_updates(requests, resolve_node_and_atoms, parents, doftypes):
+    """Validate controlling nodes and partition coupled cross-cut torsions into layers."""
+    nodes = []
+    atoms_list = []
+    seen = {}
+    for req in requests:
+        pose, block, tor_ind, name = req
+        node, atoms = resolve_node_and_atoms(pose, block, tor_ind)
+        require_bonded_node(node, doftypes, req)
+        if node in seen:
+            prev_pose, prev_block, _, prev_name = seen[node]
+            raise ValueError(
+                f"duplicate torsion assignment: {name!r} on block {block} of pose "
+                f"{pose} shares the same kinematic bond as {prev_name!r} on block "
+                f"{prev_block} of pose {prev_pose}"
+            )
+        seen[node] = req
+        nodes.append(node)
+        atoms_list.append(atoms)
+
+    n = len(requests)
+    if n == 0:
+        return [], []
+
+    # A torsion whose 4 atoms form a connected 3-edge path in the KinForest is
+    # invariant under every other controlling node's phi_c rotation. Only
+    # torsions with a non-tree outer bond (cross-cut or ring-spanning) can
+    # depend on another requested torsion.
+    cross_cut = [
+        i
+        for i, (a, b, c, d) in enumerate(atoms_list)
+        if not (_is_tree_edge(parents, a, b) and _is_tree_edge(parents, c, d))
+    ]
+    if not cross_cut or n == 1:
+        return nodes, [list(range(n))]
+
+    deps = [[] for _ in range(n)]
+    in_degree = [0] * n
+    for i in cross_cut:
+        atoms_i = atoms_list[i]
+        for j in range(n):
+            if j != i and _torsion_depends_on(parents, atoms_i, nodes[j]):
+                deps[j].append(i)
+                in_degree[i] += 1
+
+    layers = []
+    ready = [i for i in range(n) if in_degree[i] == 0]
+    scheduled = 0
+    while ready:
+        layers.append(ready)
+        scheduled += len(ready)
+        next_ready = []
+        for u in ready:
+            for v in deps[u]:
+                in_degree[v] -= 1
+                if in_degree[v] == 0:
+                    next_ready.append(v)
+        ready = next_ready
+
+    if scheduled != n:
+        raise ValueError(
+            "coupled torsions form a cyclic dependency and cannot be set simultaneously"
+        )
+    return nodes, layers
+
+
+def layer_torsion_deltas(pose_stack, requests, targets, layer):
+    """Re-measure current dihedrals for a dependent layer and return deltas."""
+    layer_requests = [requests[i] for i in layer]
+    current = _measure_torsions(pose_stack, layer_requests, degrees=False)
+    return [float(targets[i] - cur) for i, cur in zip(layer, current)]
 
 
 def is_bonded_node(node, node_types):
@@ -146,5 +310,5 @@ def set_named_torsions(
     current = _measure_torsions(pose_stack, requests, degrees=False)
     deltas = torsion_deltas(requests, targets, current)
     return backend_for_pose(pose_stack).apply_torsion_deltas(
-        pose_stack, requests, deltas, fold_forest=fold_forest
+        pose_stack, requests, deltas, fold_forest=fold_forest, targets=targets
     )
