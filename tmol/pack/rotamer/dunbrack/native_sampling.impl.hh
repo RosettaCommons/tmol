@@ -51,11 +51,10 @@ void NativeDunbrackChiSampler<Dispatch, D, Real, Int, Pack, Context>::
       in.dihedral_offset_for_res,
       in.dihedral_atom_inds,
       plan.backbone_dihedrals);
-  map_from_rotamer_index_to_brt_into(
+  map_from_rotamer_index_to_brt(
       mgr,
       scratch.possible_rotamer_offset_for_brt,
-      scratch.brt_for_possible_rotamer,
-      scratch.boundaries);
+      scratch.brt_for_possible_rotamer);
   interpolate_probabilities_for_possible_rotamers(
       mgr,
       in.rotameric_prob_tables,
@@ -77,15 +76,11 @@ void NativeDunbrackChiSampler<Dispatch, D, Real, Int, Pack, Context>::
       mgr,
       in.prob_cumsum_limit_for_buildable_restype,
       scratch.n_possible_rotamers_per_brt,
-      scratch.brt_for_possible_rotamer,
       scratch.possible_rotamer_offset_for_brt,
       scratch.rotamer_probability,
       plan.n_rotamers_to_build_per_brt,
       scratch.probability_prefix,
-      scratch.keep,
-      scratch.count_prefix,
-      scratch.probability_workspace,
-      scratch.count_workspace);
+      scratch.probability_workspace);
   count_expanded_rotamers_into(
       mgr,
       in.nchi_for_buildable_restype,
@@ -112,15 +107,9 @@ void NativeDunbrackChiSampler<Dispatch, D, Real, Int, Pack, Context>::
         Plan const& plan,
         TView<Int, 1, D> offsets,
         TView<Int, 1, D> brt,
-        TView<Int, 1, D> boundaries,
+        TView<Int, 1, D> /* staged boundary workspace */,
         TView<Real, 2, D> chi) {
-  LAUNCH_BOX_32;
-  map_from_rotamer_index_to_brt_into(mgr, offsets, brt, boundaries);
-  int const width = chi.size(1);
-  Dispatch<D>::template forall<launch_t>(
-      mgr, chi.size(0), [=] TMOL_DEVICE_FUNC(int r) {
-        for (int c = 0; c < width; ++c) chi[r][c] = Real(0);
-      });
+  map_from_rotamer_index_to_brt(mgr, offsets, brt);
   sample_chi_for_rotamers(
       mgr,
       in.rotameric_mean_tables,
@@ -272,9 +261,6 @@ Int NativeDunbrackChiSampler<Dispatch, D, Real, Int, Pack, Context>::
       counts.size(0) == offsets.size(0),
       "Dunbrack count/offset shape mismatch");
   if (counts.size(0) == 0) return 0;
-  // The serial primitive preserves the caller's exclusive-scan identity;
-  // this checked count scan always uses zero, independent of buffer contents.
-  if constexpr (D == Device::CPU) offsets[0] = 0;
   auto add = [] TMOL_DEVICE_FUNC(Int a, Int b) -> Int {
     if (a < 0 || b < 0 || a > std::numeric_limits<Int>::max() - b) return -1;
     return a + b;
@@ -304,7 +290,7 @@ Int NativeDunbrackChiSampler<Dispatch, D, Real, Int, Pack, Context>::
         TView<Int, 1, D> offsets,
         int64_t max_samples_per_restype) {
   Int const n_rotamers = checked_count_offsets(mgr, counts, offsets);
-  if (max_samples_per_restype > 0 && counts.size(0) != 0) {
+  if (max_samples_per_restype > 0 && n_rotamers > max_samples_per_restype) {
     Int const maximum = Dispatch<D>::reduce(
         mgr, counts.data(), counts.size(0), portable::maximum_t<Int>());
     sampling_require(
@@ -433,36 +419,29 @@ auto NativeDunbrackChiSampler<Dispatch, D, Real, Int, Pack, Context>::f(
   Plan plan{backbone.view, expansions.view, products.view, counts.view};
   {
     auto possible_brt = Pack<Int, 1, D>::empty(n_possible);
-    auto possible_boundary = Pack<Int, 1, D>::empty(n_possible);
     auto probability = Pack<Real, 1, D>::empty(n_possible);
     auto probability_prefix = Pack<Real, 1, D>::empty(n_possible);
-    auto keep = Pack<Int, 1, D>::empty(n_possible);
-    auto count_prefix = Pack<Int, 1, D>::empty(n_possible);
     score::common::OwnedSegmentedScanWorkspace<Real, D, Pack> probability_ws(
-        n_possible, n_brt);
-    score::common::OwnedSegmentedScanWorkspace<Int, D, Pack> count_ws(
         n_possible, n_brt);
     Scratch scratch{
         possible_counts.view,
         possible_offsets.view,
         possible_brt.view,
-        possible_boundary.view,
+        {},
         probability.view,
         probability_prefix.view,
-        keep.view,
-        count_prefix.view,
+        {},
+        {},
         probability_ws.views(),
-        count_ws.views()};
+        {}};
     prepare_sampling_plan(mgr, in, plan, scratch);
   }
   auto offsets = Pack<Int, 1, D>::empty(n_brt);
   Int const n_rotamers = checked_sample_offsets(
       mgr, counts.view, offsets.view, max_samples_per_restype);
   auto brt = Pack<Int, 1, D>::empty(n_rotamers);
-  auto boundaries = Pack<Int, 1, D>::empty(n_rotamers);
   auto chi = Pack<Real, 2, D>::empty({n_rotamers, max_n_chi});
-  emit_samples(
-      mgr, in, plan, offsets.view, brt.view, boundaries.view, chi.view);
+  emit_samples(mgr, in, plan, offsets.view, brt.view, {}, chi.view);
   return {counts, offsets, brt, chi};
 }
 
@@ -541,8 +520,6 @@ void NativeDunbrackChiSampler<Dispatch, D, Real, Int, Pack, Context>::
         TView<Real, 1, D> rotamer_probability) {
   LAUNCH_BOX_32;
 
-  // std::cout << "interpolate_probabilities_for_possible_rotamers" <<
-  // std::endl;
   int const n_possible_rotamers = brt_for_possible_rotamer.size(0);
 
   auto calculate_possible_rotamer_probability = [=] TMOL_DEVICE_FUNC(
@@ -595,8 +572,9 @@ void NativeDunbrackChiSampler<Dispatch, D, Real, Int, Pack, Context>::
             + rot_table_ind * rotameric_prob_tables.stride(0),
         rotprob_table_sizes[rot_table_ind].data(),
         rotprob_table_strides[rot_table_ind].data());
-    auto prob_and_derivs = tmol::numeric::bspline::
-        ndspline_kernel<2, 3, D, Real, Int>::interpolate(rotprob_slice, bbdihe);
+    auto prob_and_derivs =
+        tmol::numeric::bspline::ndspline_kernel<2, 3, D, Real, Int>::
+            template interpolate<false>(rotprob_slice, bbdihe);
     rotamer_probability[possible_rotamer] =
         score::common::get<0>(prob_and_derivs);
   };
@@ -622,26 +600,19 @@ void NativeDunbrackChiSampler<Dispatch, D, Real, Int, Pack, Context>::
         TView<Int, 1, D> n_rotamers_to_build_per_brt) {
   int const count = rotamer_probability.size(0);
   int const segments = possible_rotamer_offset_for_brt.size(0);
+  assert(brt_for_possible_rotamer.size(0) == count);
   auto probability_prefix = Pack<Real, 1, D>::empty(count);
-  auto keep = Pack<Int, 1, D>::empty(count);
-  auto count_prefix = Pack<Int, 1, D>::empty(count);
   score::common::OwnedSegmentedScanWorkspace<Real, D, Pack> probability_ws(
-      count, segments);
-  score::common::OwnedSegmentedScanWorkspace<Int, D, Pack> count_ws(
       count, segments);
   determine_n_base_rotamers_to_build_into(
       mgr,
       prob_cumsum_limit_for_buildable_restype,
       n_possible_rotamers_per_brt,
-      brt_for_possible_rotamer,
       possible_rotamer_offset_for_brt,
       rotamer_probability,
       n_rotamers_to_build_per_brt,
       probability_prefix.view,
-      keep.view,
-      count_prefix.view,
-      probability_ws.views(),
-      count_ws.views());
+      probability_ws.views());
 }
 
 template <
@@ -656,27 +627,19 @@ void NativeDunbrackChiSampler<Dispatch, D, Real, Int, Pack, Context>::
         Context& mgr,
         TView<Real, 1, D> prob_cumsum_limit_for_buildable_restype,
         TView<Int, 1, D> n_possible_rotamers_per_brt,
-        TView<Int, 1, D> brt_for_possible_rotamer,
         TView<Int, 1, D> possible_rotamer_offset_for_brt,
         TView<Real, 1, D> rotamer_probability,
         TView<Int, 1, D> n_rotamers_to_build_per_brt,
         TView<Real, 1, D> rotamer_probability_cumsum,
-        TView<Int, 1, D> build_possible_rotamer,
-        TView<Int, 1, D> count_rotamers_to_build,
-        score::common::SegmentedScanWorkspace<Real, D> probability_workspace,
-        score::common::SegmentedScanWorkspace<Int, D> count_workspace) {
+        score::common::SegmentedScanWorkspace<Real, D> probability_workspace) {
   LAUNCH_BOX_32;
 
   int const n_brt = n_rotamers_to_build_per_brt.size(0);
   int const n_possible_rotamers = rotamer_probability.size(0);
   assert(prob_cumsum_limit_for_buildable_restype.size(0) == n_brt);
-  assert(brt_for_possible_rotamer.size(0) == n_possible_rotamers);
   assert(possible_rotamer_offset_for_brt.size(0) == n_brt);
 
-  // OK
-  // Now we perform (exclusive) segmented scans on the possible-rotamer
-  // probabilities to get the cumulative sums of the probabilities so
-  // that we can decide where to put the cutoff
+  // Preserve the scan order: reassociation can move a prefix across the cutoff.
   Dispatch<D>::template segmented_scan_into<
       tmol::portable::scan_type::exclusive>(
       mgr,
@@ -689,41 +652,18 @@ void NativeDunbrackChiSampler<Dispatch, D, Real, Int, Pack, Context>::
       Real(0),
       probability_workspace);
 
-  // And with the cumulative sum, we can now decide which rotamers we will
-  // build
-  auto decide_on_possible_rotamer = [=] TMOL_DEVICE_FUNC(int possible_rotamer) {
-    int const rt = brt_for_possible_rotamer[possible_rotamer];
-    int keep = rotamer_probability_cumsum[possible_rotamer]
-               <= prob_cumsum_limit_for_buildable_restype[rt];
-    build_possible_rotamer[possible_rotamer] = keep;
-  };
-
+  // Only the final count is needed. Test every prefix: interpolated
+  // probabilities need not be positive, so a binary search is incorrect.
   Dispatch<D>::template forall<launch_t>(
-      mgr, n_possible_rotamers, decide_on_possible_rotamer);
-
-  // *in*clusive segmented scan on the build_possible_rotamer array
-  Dispatch<D>::template segmented_scan_into<
-      tmol::portable::scan_type::inclusive>(
-      mgr,
-      build_possible_rotamer.data(),
-      possible_rotamer_offset_for_brt.data(),
-      count_rotamers_to_build.data(),
-      n_possible_rotamers,
-      n_brt,
-      tmol::portable::plus_t<Int>(),
-      Int(0),
-      count_workspace);
-
-  auto count_rots_to_build_per_brt = [=] TMOL_DEVICE_FUNC(int brt) {
-    Int const offset = possible_rotamer_offset_for_brt[brt];
-    Int const npossible = n_possible_rotamers_per_brt[brt];
-    Int const last = offset + npossible - 1;
-    Int const brt_count = npossible == 0 ? 0 : count_rotamers_to_build[last];
-    n_rotamers_to_build_per_brt[brt] = brt_count;
-  };
-
-  Dispatch<D>::template forall<launch_t>(
-      mgr, n_brt, count_rots_to_build_per_brt);
+      mgr, n_brt, [=] TMOL_DEVICE_FUNC(int brt) {
+        Int count = 0;
+        Int const offset = possible_rotamer_offset_for_brt[brt];
+        auto const limit = prob_cumsum_limit_for_buildable_restype[brt];
+        for (Int i = 0; i < n_possible_rotamers_per_brt[brt]; ++i) {
+          count += rotamer_probability_cumsum[offset + i] <= limit;
+        }
+        n_rotamers_to_build_per_brt[brt] = count;
+      });
 }
 
 template <
@@ -780,7 +720,6 @@ void NativeDunbrackChiSampler<Dispatch, D, Real, Int, Pack, Context>::
   LAUNCH_BOX_32;
 
   int const n_brt = nchi_for_buildable_restype.size(0);
-  int const max_nchi = expansion_dim_prods_for_brt.size(1);
 
   assert(bubl_and_rottable_set_for_buildable_restype.size(0) == n_brt);
   assert(chi_expansion_for_buildable_restype.size(0) == n_brt);
@@ -794,8 +733,7 @@ void NativeDunbrackChiSampler<Dispatch, D, Real, Int, Pack, Context>::
     Int const n_dun_chi = table_set < 0 ? 0 : nchi_for_tableset[table_set];
     Int n_expansions = 1;
 
-    Int const n_chi = nchi_for_buildable_restype[brt];
-    for (int ii = n_chi - 1; ii >= n_dun_chi; --ii) {
+    for (int ii = nchi - 1; ii >= n_dun_chi; --ii) {
       expansion_dim_prods_for_brt[brt][ii] = n_expansions;
       Int ii_expansion =
           non_dunbrack_expansion_counts_for_buildable_restype[brt][ii];
@@ -832,54 +770,22 @@ void NativeDunbrackChiSampler<Dispatch, D, Real, Int, Pack, Context>::
         Context& mgr,
         TView<Int, 1, D> n_rotamers_to_build_per_brt_offsets,
         TView<Int, 1, D> brt_for_rotamer) {
-  auto boundary = Pack<Int, 1, D>::empty(brt_for_rotamer.size(0));
-  map_from_rotamer_index_to_brt_into(
-      mgr, n_rotamers_to_build_per_brt_offsets, brt_for_rotamer, boundary.view);
-}
-
-template <
-    template <tmol::Device> class Dispatch,
-    tmol::Device D,
-    typename Real,
-    typename Int,
-    template <typename, size_t, tmol::Device> class Pack,
-    typename Context>
-void NativeDunbrackChiSampler<Dispatch, D, Real, Int, Pack, Context>::
-    map_from_rotamer_index_to_brt_into(
-        Context& mgr,
-        TView<Int, 1, D> n_rotamers_to_build_per_brt_offsets,
-        TView<Int, 1, D> brt_for_rotamer,
-        TView<Int, 1, D> brt_for_rotamer_start) {
   LAUNCH_BOX_32;
-
-  int const n_rotamers = brt_for_rotamer.size(0);
+  constexpr int lanes = launch_t::sm_ptx::nt;
   int const n_brt = n_rotamers_to_build_per_brt_offsets.size(0);
-
-  sampling_require(
-      brt_for_rotamer_start.size(0) == n_rotamers,
-      "Dunbrack boundary workspace has the wrong size");
-  Dispatch<D>::template forall<launch_t>(
-      mgr, n_rotamers, [=] TMOL_DEVICE_FUNC(int i) {
-        brt_for_rotamer_start[i] = 0;
+  int const total = brt_for_rotamer.size(0);
+  Dispatch<D>::template foreach_workgroup<launch_t>(
+      mgr, n_brt, [=] TMOL_DEVICE_FUNC(int brt) {
+        int const start = n_rotamers_to_build_per_brt_offsets[brt];
+        int const end = brt + 1 < n_brt
+                            ? n_rotamers_to_build_per_brt_offsets[brt + 1]
+                            : total;
+        Dispatch<D>::template for_each_in_workgroup<lanes>(
+            [=] TMOL_DEVICE_FUNC(int lane) {
+              for (int64_t i = int64_t(start) + lane; i < end; i += lanes)
+                brt_for_rotamer[i] = brt;
+            });
       });
-  auto mark_rot_brt_boundary_beginnings = [=] TMOL_DEVICE_FUNC(int brt) {
-    Int const offset = n_rotamers_to_build_per_brt_offsets[brt];
-    Int const end = brt + 1 < n_brt
-                        ? n_rotamers_to_build_per_brt_offsets[brt + 1]
-                        : n_rotamers;
-    if (offset < end) brt_for_rotamer_start[offset] = brt;
-  };
-
-  Dispatch<D>::template forall<launch_t>(
-      mgr, n_brt, mark_rot_brt_boundary_beginnings);
-
-  // Now scan on max and record the restype for each rotamer
-  Dispatch<D>::template scan<tmol::portable::scan_type::inclusive>(
-      mgr,
-      brt_for_rotamer_start.data(),
-      brt_for_rotamer.data(),
-      n_rotamers,
-      tmol::portable::maximum_t<Int>());
 }
 
 template <
@@ -979,20 +885,6 @@ void NativeDunbrackChiSampler<Dispatch, D, Real, Int, Pack, Context>::
                           + rotameric_meansdev_tableset_offsets[table_set]
                     : 0;
 
-    // OK: we have the phi & psi values, and we have the rotamer index
-    // Now we can start calculating the chi.
-
-    // How do we do that?
-    // For each chi,
-    //  if it is a dunbrack chi:
-    //    we will look up the mean value, and if
-    //    we are expanding this chi, and the expansion
-    //    index calls for the standard devation, then
-    //    we will also look up the standard devation.
-    //    then we will record the perturbed chi value
-    //  else
-    //    we will look up the non_dunbrack_expansion
-
     int expanded_rot_remainder = expanded_rotno;
     for (int ii = 0; ii < n_chi; ++ii) {
       int const ii_dim_prods = expansion_dim_prods_for_brt[brt][ii];
@@ -1009,9 +901,9 @@ void NativeDunbrackChiSampler<Dispatch, D, Real, Int, Pack, Context>::
 
         auto mean_and_derivs =
             tmol::numeric::bspline::ndspline_kernel<2, 3, D, Real, Int>::
-                interpolate(rotmean_slice, bbdihe);
+                template interpolate<false>(rotmean_slice, bbdihe);
         ii_chi = score::common::get<0>(mean_and_derivs);
-        if (chi_expansion_for_buildable_restype[brt][ii]) {
+        if (chi_expansion_for_buildable_restype[brt][ii] && ii_expansion != 1) {
           // OK! we expand this chi; so retrieve the standard deviation
           TensorAccessor<Real, 2, D> rotsdev_slice(
               rotameric_sdev_tables.data()
@@ -1020,7 +912,7 @@ void NativeDunbrackChiSampler<Dispatch, D, Real, Int, Pack, Context>::
               rotmean_table_strides[rot_table_start + ii].data());
           auto sdev_and_derivs =
               tmol::numeric::bspline::ndspline_kernel<2, 3, D, Real, Int>::
-                  interpolate(rotsdev_slice, bbdihe);
+                  template interpolate<false>(rotsdev_slice, bbdihe);
           Real sdev = score::common::get<0>(sdev_and_derivs);
           if (ii_expansion == 0) {
             ii_chi -= sdev;
@@ -1034,6 +926,8 @@ void NativeDunbrackChiSampler<Dispatch, D, Real, Int, Pack, Context>::
       }
       chi_for_rotamers[rotamer][ii] = ii_chi;
     }
+    for (int ii = n_chi; ii < max_n_chi; ++ii)
+      chi_for_rotamers[rotamer][ii] = Real(0);
   };
 
   Dispatch<D>::template forall<launch_t>(
