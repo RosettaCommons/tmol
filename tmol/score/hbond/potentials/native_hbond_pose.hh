@@ -21,11 +21,6 @@ struct HBondEvaluator {
   __forceinline__
 #endif
       TMOL_DEVICE_FUNC void operator()(int cta) const {
-#if defined(__CUDA_ARCH__) && __CUDACC_VER_MAJOR__ >= 13 \
-    && !defined(__CUDACC_DEBUG__) && !defined(__CUDACC_RDC__)
-    // CUDA 13 can use spare CTA shared memory before spilling to local memory.
-    asm volatile(".pragma \"enable_smem_spilling\";");
-#endif
     using WG = common::WarpGroupConfig<D, Launch>;
     LAUNCH_BOX_32;
     struct Reduction {
@@ -33,6 +28,27 @@ struct HBondEvaluator {
     };
     Reduction reduction;
     hbond_evaluate_pair<Score, Mode, Ops, D>(ctx, reduction, cta, WG::lane());
+  }
+};
+
+template <class Score, PairEvaluationMode Mode, typename Ctx>
+struct HBondPoseScalarEvaluator {
+  Ctx ctx;
+  TView<int32_t, 1, Device::CUDA> neighbors;
+  int64_t n_candidates;
+  int64_t n_threads;
+  TMOL_DEVICE_FUNC void operator()(int tid) const {
+#ifdef __CUDACC__
+    int64_t const n_neighbors = static_cast<int64_t>(neighbors[0]);
+    int64_t const limit =
+        n_neighbors < n_candidates ? n_neighbors : n_candidates;
+    for (int64_t index = static_cast<int64_t>(tid); index < limit;
+         index += n_threads) {
+      hbond_evaluate_pair_scalar<Score, Mode>(ctx, neighbors[index + 1]);
+    }
+#else
+    (void)tid;
+#endif
   }
 };
 
@@ -44,34 +60,94 @@ void launch_hbond_pose(
     bool /*allow_split_pairs*/,
     common::sphere_overlap::CpuNeighborShard shard = {}) {
   using Mode = PairEvaluationMode;
-  LAUNCH_BOX_128_OCC((sizeof(typename Ctx::Scalar) == 4 ? 5 : 3));
   int const n_poses = ctx.rot_offset_for_block.size(0);
   ctx.max_n_upper_triangle_inds = common::checked_triangular_size(
       ctx.max_n_blocks, true, "hydrogen-bond block-pair dispatch");
-  auto launch = [&](auto eval) {
-    common::sphere_overlap::
-        launch_precomputed_block_neighbors<Ops, D, launch_t, int32_t>(
-            mgr, neighbors, n_poses, ctx.max_n_blocks, eval, shard);
-  };
-  if (ctx.accumulate_derivs)
-    launch(
-        HBondEvaluator<
-            Score,
-            Mode::EnergyAndDerivatives,
-            Ops,
-            D,
-            launch_t,
-            Ctx>{ctx});
-  else
-    launch(HBondEvaluator<Score, Mode::Energy, Ops, D, launch_t, Ctx>{ctx});
+#ifdef __CUDACC__
+  if constexpr (D == Device::CUDA) {
+    if (int64_t(n_poses) * int64_t(ctx.max_n_blocks) >= 2048) {
+      int64_t const n_candidates = int64_t(neighbors.size(0)) - 1;
+      if (n_candidates <= 0) return;
+      constexpr int64_t max_threads = 1 << 17;
+      int const n_threads = static_cast<int>(
+          n_candidates < max_threads ? n_candidates : max_threads);
+      LAUNCH_BOX_64_OCC_AS(
+          e_launch_t, (sizeof(typename Ctx::Scalar) == 4 ? 8 : 6));
+      LAUNCH_BOX_64_OCC_AS(
+          d_launch_t, (sizeof(typename Ctx::Scalar) == 4 ? 6 : 4));
+      if (ctx.accumulate_derivs) {
+        Ops<D>::template forall<d_launch_t>(
+            mgr,
+            n_threads,
+            HBondPoseScalarEvaluator<Score, Mode::EnergyAndDerivatives, Ctx>{
+                ctx, neighbors, n_candidates, int64_t(n_threads)});
+      } else {
+        Ops<D>::template forall<e_launch_t>(
+            mgr,
+            n_threads,
+            HBondPoseScalarEvaluator<Score, Mode::Energy, Ctx>{
+                ctx, neighbors, n_candidates, int64_t(n_threads)});
+      }
+      return;
+    }
+    LAUNCH_BOX_128_OCC_AS(
+        e_warp_t, (sizeof(typename Ctx::Scalar) == 4 ? 5 : 4));
+    LAUNCH_BOX_128_OCC_AS(
+        d_warp_t, (sizeof(typename Ctx::Scalar) == 4 ? 4 : 2));
+    if (ctx.accumulate_derivs) {
+      common::sphere_overlap::
+          launch_precomputed_block_neighbors<Ops, D, d_warp_t, int32_t>(
+              mgr,
+              neighbors,
+              n_poses,
+              ctx.max_n_blocks,
+              HBondEvaluator<
+                  Score,
+                  Mode::EnergyAndDerivatives,
+                  Ops,
+                  D,
+                  d_warp_t,
+                  Ctx>{ctx},
+              shard);
+    } else {
+      common::sphere_overlap::
+          launch_precomputed_block_neighbors<Ops, D, e_warp_t, int32_t>(
+              mgr,
+              neighbors,
+              n_poses,
+              ctx.max_n_blocks,
+              HBondEvaluator<Score, Mode::Energy, Ops, D, e_warp_t, Ctx>{ctx},
+              shard);
+    }
+  } else
+#endif
+  {
+    LAUNCH_BOX_128_OCC((sizeof(typename Ctx::Scalar) == 4 ? 5 : 3));
+    auto launch = [&](auto eval) {
+      common::sphere_overlap::
+          launch_precomputed_block_neighbors<Ops, D, launch_t, int32_t>(
+              mgr, neighbors, n_poses, ctx.max_n_blocks, eval, shard);
+    };
+    if (ctx.accumulate_derivs)
+      launch(
+          HBondEvaluator<
+              Score,
+              Mode::EnergyAndDerivatives,
+              Ops,
+              D,
+              launch_t,
+              Ctx>{ctx});
+    else
+      launch(HBondEvaluator<Score, Mode::Energy, Ops, D, launch_t, Ctx>{ctx});
+  }
 }
 
-template <class Score, typename Ctx>
-struct HBondRotamerEnergyEvaluator {
+template <class Score, PairEvaluationMode Mode, typename Ctx>
+struct HBondRotamerScalarEvaluator {
   Ctx ctx;
   TMOL_DEVICE_FUNC void operator()(int cta) const {
 #ifdef __CUDACC__
-    hbond_evaluate_rotamer_energy<Score>(ctx, cta);
+    hbond_evaluate_pair_scalar<Score, Mode>(ctx, cta);
 #else
     (void)cta;
 #endif
@@ -88,39 +164,82 @@ template <
     typename Context,
     typename Ctx>
 void launch_hbond_rotamer(Context& mgr, Ctx ctx) {
-  // Each warp scores one sparse rotamer pair.
-  LAUNCH_BOX_128_OCC((sizeof(typename Ctx::Scalar) == 4 ? 5 : 3));
   using Mode = PairEvaluationMode;
   int const n = ctx.dispatch_indices.size(1);
-  if constexpr (Backward)
-    Ops<D>::template foreach_warp_workgroup<launch_t>(
-        mgr,
-        n,
-        HBondEvaluator<Score, Mode::Backward, Ops, D, launch_t, Ctx>{ctx});
-  else if (ctx.accumulate_derivs)
-    Ops<D>::template foreach_warp_workgroup<launch_t>(
-        mgr,
-        n,
-        HBondEvaluator<
-            Score,
-            Mode::EnergyAndDerivatives,
-            Ops,
-            D,
-            launch_t,
-            Ctx>{ctx});
-  else {
 #ifdef __CUDACC__
-    if constexpr (D == Device::CUDA) {
-      LAUNCH_BOX_128_OCC_AS(rot_energy_launch_t, 4);
-      Ops<D>::template forall<rot_energy_launch_t>(
-          mgr, n, HBondRotamerEnergyEvaluator<Score, Ctx>{ctx});
+  if constexpr (D == Device::CUDA) {
+    if (n >= 4096) {
+      LAUNCH_BOX_64_OCC_AS(
+          e_launch_t, (sizeof(typename Ctx::Scalar) == 4 ? 8 : 6));
+      LAUNCH_BOX_64_OCC_AS(
+          d_launch_t, (sizeof(typename Ctx::Scalar) == 4 ? 6 : 4));
+      if constexpr (Backward) {
+        Ops<D>::template forall<d_launch_t>(
+            mgr,
+            n,
+            HBondRotamerScalarEvaluator<Score, Mode::Backward, Ctx>{ctx});
+      } else if (ctx.accumulate_derivs) {
+        Ops<D>::template forall<d_launch_t>(
+            mgr,
+            n,
+            HBondRotamerScalarEvaluator<Score, Mode::EnergyAndDerivatives, Ctx>{
+                ctx});
+      } else {
+        Ops<D>::template forall<e_launch_t>(
+            mgr, n, HBondRotamerScalarEvaluator<Score, Mode::Energy, Ctx>{ctx});
+      }
       return;
     }
+    LAUNCH_BOX_128_OCC_AS(
+        e_warp_t, (sizeof(typename Ctx::Scalar) == 4 ? 5 : 4));
+    LAUNCH_BOX_128_OCC_AS(
+        d_warp_t, (sizeof(typename Ctx::Scalar) == 4 ? 4 : 2));
+    if constexpr (Backward)
+      Ops<D>::template foreach_warp_workgroup<d_warp_t>(
+          mgr,
+          n,
+          HBondEvaluator<Score, Mode::Backward, Ops, D, d_warp_t, Ctx>{ctx});
+    else if (ctx.accumulate_derivs)
+      Ops<D>::template foreach_warp_workgroup<d_warp_t>(
+          mgr,
+          n,
+          HBondEvaluator<
+              Score,
+              Mode::EnergyAndDerivatives,
+              Ops,
+              D,
+              d_warp_t,
+              Ctx>{ctx});
+    else
+      Ops<D>::template foreach_independent_warp_workgroup<e_warp_t>(
+          mgr,
+          n,
+          HBondEvaluator<Score, Mode::Energy, Ops, D, e_warp_t, Ctx>{ctx});
+  } else
 #endif
-    Ops<D>::template foreach_independent_warp_workgroup<launch_t>(
-        mgr,
-        n,
-        HBondEvaluator<Score, Mode::Energy, Ops, D, launch_t, Ctx>{ctx});
+  {
+    LAUNCH_BOX_128_OCC((sizeof(typename Ctx::Scalar) == 4 ? 5 : 3));
+    if constexpr (Backward)
+      Ops<D>::template foreach_warp_workgroup<launch_t>(
+          mgr,
+          n,
+          HBondEvaluator<Score, Mode::Backward, Ops, D, launch_t, Ctx>{ctx});
+    else if (ctx.accumulate_derivs)
+      Ops<D>::template foreach_warp_workgroup<launch_t>(
+          mgr,
+          n,
+          HBondEvaluator<
+              Score,
+              Mode::EnergyAndDerivatives,
+              Ops,
+              D,
+              launch_t,
+              Ctx>{ctx});
+    else
+      Ops<D>::template foreach_independent_warp_workgroup<launch_t>(
+          mgr,
+          n,
+          HBondEvaluator<Score, Mode::Energy, Ops, D, launch_t, Ctx>{ctx});
   }
 }
 

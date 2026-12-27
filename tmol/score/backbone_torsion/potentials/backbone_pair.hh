@@ -286,32 +286,34 @@ TMOL_DEVICE_FUNC void add_chain_gradient(
   Real q1 = Real(0), r1 = Real(0);
   Real q2 = Real(0), r2 = Real(0);
   if (need_phi || need_psi || need_om) {
-    auto const P0 = coords[a0];
-    auto const P1 = coords[a1];
-    auto const P2 = coords[a2];
-    auto const P3 = coords[a3];
-    auto const P4 = coords[a4];
-    auto const P5 = coords[a5];
-    auto const v0 = P0 - P1;
-    auto const v1 = P1 - P2;
-    auto const v2 = P2 - P3;
-    auto const v3 = P3 - P4;
-    auto const v4 = P4 - P5;
-    auto const c0 = v0.cross(v1);
-    auto const c1 = v1.cross(v2);
-    auto const c2 = v2.cross(v3);
-    auto const c3 = v3.cross(v4);
-    if (need_phi) u0 = c0 * (Real(1) / c0.dot(c0));
-    if (need_phi || need_psi) u1 = c1 * (Real(1) / c1.dot(c1));
-    if (need_psi || need_om) u2 = c2 * (Real(1) / c2.dot(c2));
-    if (need_om) u3 = c3 * (Real(1) / c3.dot(c3));
+    auto P_prev = coords[a0];
+    auto P_cur = coords[a1];
+    auto const v0 = P_prev - P_cur;
+    P_prev = coords[a2];
+    auto const v1 = P_cur - P_prev;
+    if (need_phi) {
+      auto const c0 = v0.cross(v1);
+      u0 = c0 * (Real(1) / c0.dot(c0));
+    }
+    P_cur = coords[a3];
+    auto const v2 = P_prev - P_cur;
     Real const d12 = v1.dot(v2);
-    Real const d23 = v2.dot(v3);
+    if (need_phi || need_psi) {
+      auto const c1 = v1.cross(v2);
+      u1 = c1 * (Real(1) / c1.dot(c1));
+    }
     if (need_phi) {
       n1 = v1.norm();
       Real const inv_n1 = Real(1) / n1;
       q0 = v0.dot(v1) * inv_n1;
       r0 = -d12 * inv_n1;
+    }
+    P_prev = coords[a4];
+    auto const v3 = P_cur - P_prev;
+    Real const d23 = v2.dot(v3);
+    if (need_psi || need_om) {
+      auto const c2 = v2.cross(v3);
+      u2 = c2 * (Real(1) / c2.dot(c2));
     }
     if (need_psi) {
       n2 = v2.norm();
@@ -320,6 +322,9 @@ TMOL_DEVICE_FUNC void add_chain_gradient(
       r1 = -d23 * inv_n2;
     }
     if (need_om) {
+      auto const v4 = P_prev - coords[a5];
+      auto const c3 = v3.cross(v4);
+      u3 = c3 * (Real(1) / c3.dot(c3));
       n3 = v3.norm();
       Real const inv_n3 = Real(1) / n3;
       q2 = d23 * inv_n3;
@@ -529,23 +534,22 @@ struct BackboneInputs : LockstepViews<Int, D, HasRotamers> {
         && psi_atoms[3] == om_atoms[2];
     Real phi_val = Real(0), psi_val = Real(0), om_val = Real(0);
     if (chain) {
-      auto const P0 = coords[phi_atoms[0]];
-      auto const P1 = coords[phi_atoms[1]];
-      auto const P2 = coords[phi_atoms[2]];
-      auto const P3 = coords[phi_atoms[3]];
-      auto const P4 = coords[psi_atoms[3]];
-      auto const P5 = coords[om_atoms[3]];
-      auto const v0 = P0 - P1;
-      auto const v1 = P1 - P2;
-      auto const v2 = P2 - P3;
-      auto const v3 = P3 - P4;
-      auto const v4 = P4 - P5;
+      auto P_prev = coords[phi_atoms[0]];
+      auto P_cur = coords[phi_atoms[1]];
+      auto const v0 = P_prev - P_cur;
+      P_prev = coords[phi_atoms[2]];
+      auto const v1 = P_cur - P_prev;
       auto const c0 = v0.cross(v1);
+      P_cur = coords[phi_atoms[3]];
+      auto const v2 = P_prev - P_cur;
       auto const c1 = v1.cross(v2);
-      auto const c2 = v2.cross(v3);
-      auto const c3 = v3.cross(v4);
       phi_val = dihedral_from_normals(c0, c1, v2, v1.norm());
+      P_prev = coords[psi_atoms[3]];
+      auto const v3 = P_cur - P_prev;
+      auto const c2 = v2.cross(v3);
       psi_val = dihedral_from_normals(c1, c2, v3, v2.norm());
+      auto const v4 = P_prev - coords[om_atoms[3]];
+      auto const c3 = v3.cross(v4);
       om_val = dihedral_from_normals(c2, c3, v4, v3.norm());
     } else {
       if (valid) {

@@ -166,8 +166,8 @@ void backbone_torsion_pose(
   bool const pairs = Backward || block_pairs;
   bool const deriv = Backward || (compute_derivs && !pairs);
   bool const weighted = !pairs && weights.size(0) >= 2;
-  LAUNCH_BOX_128_OCC_AS(deriv_launch_t, sizeof(Real) == 8 ? 4 : 5);
-  LAUNCH_BOX_128_OCC_AS(score_launch_t, 6);
+  LAUNCH_BOX_32_OCC_AS(deriv_launch_t, 16);
+  LAUNCH_BOX_32_OCC_AS(score_launch_t, 16);
   if constexpr (Backward) {
     detail::launch_backbone_torsion_pose<
         true,
