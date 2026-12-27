@@ -1092,3 +1092,23 @@ def test_cuda_annealer_reverse_offset_above_21bit_pack_limit():
     scores, assignments = _bridge.pack_anneal(maximum, 32, 4, [*arrays, seeds])
     assert torch.equal(assignments[0], torch.ones_like(assignments[0]))
     assert torch.equal(scores[0], torch.full_like(scores[0], -10.0))
+
+
+@requires_cuda
+def test_segmented_annealer_sort_preserves_tied_survivors():
+    device = torch.device("cuda")
+    layout = graph_metadata([[4] * 5], device)
+    indices, values = score_entries(layout, [])
+    maximum, arrays = _annealing_inputs(
+        _build_interaction_graph(False, 32, layout, indices, values.zero_())
+    )
+    seeds = torch.tensor([4, 21, 60], dtype=torch.int64, device=device)
+
+    # All scores tie. Increasing the trajectory count must preserve the prefix
+    # of survivor identities when each phase crosses the block sort limit.
+    def run(high):
+        return _bridge.pack_anneal(maximum, 32, high, [*arrays, seeds])[1]
+
+    reference = run(128)
+    assert reference.unique(dim=1).size(1) > 1
+    assert torch.equal(run(3301)[:, : reference.size(1)], reference)

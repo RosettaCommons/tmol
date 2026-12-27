@@ -3,12 +3,10 @@
 #include <tmol/pack/compiled/interaction_graph_layout.hh>
 #include <cooperative_groups.h>
 #include <cub/block/block_radix_sort.cuh>
-#include <cub/device/device_segmented_sort.cuh>
 #include <cuda_bf16.h>
 #include <cuda_fp16.h>
 #include <cuda_runtime_api.h>
 #include <curand_kernel.h>
-#include <iterator>
 #include <limits>
 #include <mutex>
 #include <stdexcept>
@@ -225,47 +223,6 @@ feistel_permute(uint32_t idx, uint32_t n, uint4 keys) {
   return x;
 }
 
-struct StridedOffsetIterator {
-  using iterator_category = std::random_access_iterator_tag;
-  using value_type = int;
-  using difference_type = std::ptrdiff_t;
-  using pointer = const int*;
-  using reference = int;
-
-  int stride;
-  int offset = 0;
-
-  __host__ __device__ __forceinline__ int operator[](difference_type i) const {
-    return (offset + static_cast<int>(i)) * stride;
-  }
-  __host__ __device__ __forceinline__ int operator*() const {
-    return (*this)[0];
-  }
-  __host__ __device__ __forceinline__ StridedOffsetIterator
-  operator+(difference_type n) const {
-    return {stride, offset + static_cast<int>(n)};
-  }
-  __host__ __device__ __forceinline__ StridedOffsetIterator& operator+=(
-      difference_type n) {
-    offset += static_cast<int>(n);
-    return *this;
-  }
-  __host__ __device__ __forceinline__ StridedOffsetIterator
-  operator-(difference_type n) const {
-    return {stride, offset - static_cast<int>(n)};
-  }
-  __host__ __device__ __forceinline__ StridedOffsetIterator& operator-=(
-      difference_type n) {
-    offset -= static_cast<int>(n);
-    return *this;
-  }
-  __host__ __device__ __forceinline__ difference_type
-  operator-(const StridedOffsetIterator& other) const {
-    return static_cast<difference_type>(offset)
-           - static_cast<difference_type>(other.offset);
-  }
-};
-
 template <typename KeyT>
 __device__ __forceinline__ KeyT sort_oob_sentinel() {
   if constexpr (std::is_same_v<KeyT, float>) {
@@ -275,13 +232,14 @@ __device__ __forceinline__ KeyT sort_oob_sentinel() {
   }
 }
 
-template <typename KeyT, int NT, int IPT>
+template <typename KeyT, int NT, int IPT, bool Tiled = false>
 __global__ void k_annealer_block_radix_sort(
     KeyT* __restrict__ scores, int32_t* __restrict__ sorted, int trajectories) {
   using SortT = cub::BlockRadixSort<KeyT, NT, IPT, int32_t>;
   __shared__ typename SortT::TempStorage s_sort;
 
-  int const pose = blockIdx.x;
+  int const tile_begin = Tiled ? int(blockIdx.x) * (NT * IPT) : 0;
+  int const pose = Tiled ? blockIdx.y : blockIdx.x;
   int const base = pose * trajectories;
   KeyT const sentinel = sort_oob_sentinel<KeyT>();
 
@@ -289,7 +247,7 @@ __global__ void k_annealer_block_radix_sort(
   int32_t vals[IPT];
 #pragma unroll
   for (int k = 0; k < IPT; ++k) {
-    int const idx = threadIdx.x * IPT + k;
+    int const idx = tile_begin + threadIdx.x * IPT + k;
     if (idx < trajectories) {
       keys[k] = scores[base + idx];
       vals[k] = idx;
@@ -303,12 +261,59 @@ __global__ void k_annealer_block_radix_sort(
 
 #pragma unroll
   for (int k = 0; k < IPT; ++k) {
-    int const idx = threadIdx.x * IPT + k;
+    int const idx = tile_begin + threadIdx.x * IPT + k;
     if (idx < trajectories) {
       scores[base + idx] = keys[k];
       sorted[base + idx] = vals[k];
     }
   }
+}
+
+// Use the same bit order as BlockRadixSort. Signed zeros compare equal.
+// Including the sign of a NaN and its payload avoids unordered comparisons.
+template <typename T>
+__device__ auto annealer_sort_key(T key) {
+  auto bits = [&] {
+    if constexpr (std::is_same_v<T, float>)
+      return __float_as_uint(key);
+    else
+      return static_cast<uint64_t>(__double_as_longlong(key));
+  }();
+  auto const sign = decltype(bits)(1) << (sizeof(T) * 8 - 1);
+  if (bits == sign) bits = 0;
+  return bits ^ ((bits & sign) ? ~decltype(bits)(0) : sign);
+}
+
+// Merge adjacent sorted runs. Each item ranks itself in the opposite run;
+// lower/upper bound gives the left run precedence on ties.
+template <typename T>
+__global__ void k_merge_trajectory_runs(
+    T const* keys,
+    int32_t const* ids,
+    T* out_keys,
+    int32_t* out_ids,
+    int n,
+    int width) {
+  int const i = blockIdx.x * blockDim.x + threadIdx.x;
+  if (i >= n) return;
+  int const base = blockIdx.y * n;
+  int const run = i & ~(width - 1);
+  int const other = run ^ width;
+  bool const right = other < run;
+  int lo = other, hi = other + min(width, n - other);
+  auto const value = keys[base + i];
+  auto const key = annealer_sort_key(value);
+  while (lo < hi) {
+    int const mid = lo + (hi - lo) / 2;
+    auto const candidate = annealer_sort_key(keys[base + mid]);
+    if (candidate < key || (right && candidate == key))
+      lo = mid + 1;
+    else
+      hi = mid;
+  }
+  int const dest = base + min(run, other) + (i - run) + (lo - other);
+  out_keys[dest] = value;
+  out_ids[dest] = ids[base + i];
 }
 
 template <typename KeyT>
@@ -332,65 +337,35 @@ void sort_annealer_trajectories(
     return;
   }
 
-  int64_t const count = int64_t(n_poses) * trajectories;
-  auto align256 = [](size_t x) { return (x + 255) & ~size_t(255); };
-  size_t const keys_alt_bytes = align256(size_t(count) * sizeof(KeyT));
-  size_t const vals_alt_bytes = align256(size_t(count) * sizeof(int32_t));
-  StridedOffsetIterator begin_it{trajectories, 0};
-  StridedOffsetIterator end_it{trajectories, 1};
-
-  size_t temp_bytes = 0;
-  cub::DoubleBuffer<KeyT> d_keys(scores, nullptr);
-  cub::DoubleBuffer<int32_t> d_vals(sorted, nullptr);
-  if (cub::DeviceSegmentedSort::SortPairs(
-          nullptr,
-          temp_bytes,
-          d_keys,
-          d_vals,
-          count,
-          n_poses,
-          begin_it,
-          end_it,
-          stream)
-      != cudaSuccess) {
-    throw std::runtime_error("CUB segmented sort query failed");
-  }
-  size_t const total_bytes = keys_alt_bytes + vals_alt_bytes + temp_bytes;
-  if (!sort_data || int64_t(total_bytes) > sort_bytes) {
+  // Workspace construction bounds 32 * poses * trajectories by INT32_MAX.
+  // With >2048 trajectories this also keeps the grid's y dimension in range.
+  int const count = n_poses * trajectories;
+  size_t const key_bytes = sizeof(KeyT) * size_t(count);
+  if (!sort_data
+      || int64_t(key_bytes + sizeof(int32_t) * size_t(count)) > sort_bytes)
     throw std::invalid_argument("CUDA annealer sort workspace is too small");
+  auto* aux_keys = static_cast<KeyT*>(sort_data);
+  auto* aux_ids = reinterpret_cast<int32_t*>(aux_keys + count);
+  dim3 tiles((trajectories - 1) / 2048 + 1, n_poses);
+  k_annealer_block_radix_sort<KeyT, 256, 8, true>
+      <<<tiles, 256, 0, stream>>>(scores, sorted, trajectories);
+  KeyT* from = scores;
+  int32_t* ids = sorted;
+  dim3 grid((trajectories - 1) / 128 + 1, n_poses);
+  for (int width = 2048; width < trajectories; width *= 2) {
+    k_merge_trajectory_runs<<<grid, 128, 0, stream>>>(
+        from, ids, aux_keys, aux_ids, trajectories, width);
+    std::swap(from, aux_keys);
+    std::swap(ids, aux_ids);
   }
-  auto* base = static_cast<unsigned char*>(sort_data);
-  KeyT* keys_alt = reinterpret_cast<KeyT*>(base);
-  int32_t* vals_alt = reinterpret_cast<int32_t*>(base + keys_alt_bytes);
-  void* temp = base + keys_alt_bytes + vals_alt_bytes;
-  d_keys = cub::DoubleBuffer<KeyT>(scores, keys_alt);
-  d_vals = cub::DoubleBuffer<int32_t>(sorted, vals_alt);
-  if (cub::DeviceSegmentedSort::SortPairs(
-          temp,
-          temp_bytes,
-          d_keys,
-          d_vals,
-          count,
-          n_poses,
-          begin_it,
-          end_it,
-          stream)
-      != cudaSuccess) {
-    throw std::runtime_error("CUB segmented sort failed");
-  }
-  if (d_keys.Current() != scores) {
-    cudaMemcpyAsync(
-        scores,
-        d_keys.Current(),
-        size_t(count) * sizeof(KeyT),
-        cudaMemcpyDeviceToDevice,
-        stream);
-  }
-  if (d_vals.Current() != sorted) {
+  if (ids != sorted) {
+    if constexpr (std::is_same_v<KeyT, double>)
+      cudaMemcpyAsync(
+          scores, from, key_bytes, cudaMemcpyDeviceToDevice, stream);
     cudaMemcpyAsync(
         sorted,
-        d_vals.Current(),
-        size_t(count) * sizeof(int32_t),
+        ids,
+        sizeof(int32_t) * size_t(count),
         cudaMemcpyDeviceToDevice,
         stream);
   }
