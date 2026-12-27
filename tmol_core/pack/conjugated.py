@@ -1,6 +1,6 @@
 """Covalently coupled packing groups, motion boundaries and shared chi budgets."""
 
-from collections import OrderedDict, deque
+from collections import OrderedDict
 from copy import copy
 from typing import Tuple
 import attr
@@ -74,9 +74,8 @@ def find_conjugated_groups(bti, irc, conj, n_conn, is_polymer):
             blocks = [block]
             links = []
             index_of = {block: 0}
-            queue = deque([block])
-            while queue:
-                cur = queue.popleft()
+            # Appending newly discovered blocks extends this breadth-first walk.
+            for cur_i, cur in enumerate(blocks):
                 cur_bt = int(bti[pose, cur])
                 for c in range(int(n_conn[cur_bt])):
                     if not conj[cur_bt, c]:
@@ -88,15 +87,8 @@ def find_conjugated_groups(bti, irc, conj, n_conn, is_polymer):
                         continue  # Remaining internal bonds are collected below.
                     index_of[partner] = len(blocks)
                     blocks.append(partner)
-                    links.append(
-                        (
-                            index_of[cur],
-                            c,
-                            index_of[partner],
-                            int(irc[pose, cur, c, 1]),
-                        )
-                    )
-                    queue.append(partner)
+                    port = int(irc[pose, cur, c, 1])
+                    links.append((cur_i, c, index_of[partner], port))
 
             # Preserve every constraint, including non-conjugation bonds
             # between members (e.g. a disulfide or polymer bond closing a loop).
@@ -216,6 +208,19 @@ def group_sampling_topology(group, active_types, type_indices, fixed_owners=()):
     return GroupSamplingTopology(types, offsets, partners, rkd, axes)
 
 
+def _group_axis(cs, owner, topology):
+    central = topology.block_types[owner].torsion_to_uaids[cs.chi_dihedral][1:3]
+    atoms = tuple(
+        resolve_group_atom(
+            u, owner, topology.block_types, topology.offsets, topology.partners
+        )
+        for u in central
+    )
+    if min(atoms) < 0:
+        raise ValueError(f"Cannot resolve group torsion {cs.chi_dihedral}")
+    return atoms
+
+
 def sampled_group_chi(
     group,
     topology,
@@ -242,35 +247,22 @@ def sampled_group_chi(
 
     Returns a list of (index within the group, ChiSamples) for the survivors.
     """
-    block_types, offsets, partners = (
-        topology.block_types,
-        topology.offsets,
-        topology.partners,
-    )
 
     selected = []
     seen = set(exclude_axes)
     # Prefer the downstream owner's definition when both sides name one axis.
-    for i, bt in reversed(list(enumerate(block_types))):
-        if i == 0 and not include_anchor:
-            continue
+    for i in reversed(range(int(not include_anchor), len(topology.block_types))):
+        bt = topology.block_types[i]
         for j, cs in enumerate(bt.chi_samples):
             if cs.is_proton:
                 continue
-            atoms = [
-                resolve_group_atom(u, i, block_types, offsets, partners)
-                for u in bt.torsion_to_uaids[cs.chi_dihedral][1:3]
-            ]
-            if min(atoms) < 0:
-                raise ValueError(f"Cannot resolve group torsion {cs.chi_dihedral}")
-            axis = frozenset(atoms)
+            axis = frozenset(_group_axis(cs, i, topology))
             if axis in seen or axis not in topology.movable_axes:
                 continue
             seen.add(axis)
             selected.append((i, j, cs, topology.movable_axes[axis]))
     selected.sort(key=lambda item: item[:2])
     entries = [item[2] for item in selected]
-    owners = [item[0] for item in selected]
     depths = chi_depths(topology.kinforest, [item[3] for item in selected])
     # Only active members carry a copy of each conformer.
     n_blocks = len(group.blocks) if sampled_members is None else sampled_members
@@ -295,7 +287,7 @@ def sampled_group_chi(
         library_size=library_size,
     )
 
-    return [(owners[index], cs) for index, cs in kept]
+    return [(selected[index][0], cs) for index, cs in kept]
 
 
 def group_conformer_grid(
@@ -309,17 +301,11 @@ def group_conformer_grid(
 ):
     """Enumerate coupled library/sample states with shared topology and budgets."""
     group, topology = sampling_plan.group, sampling_plan.topology
-    block_types, offsets, partners = (
-        topology.block_types,
-        topology.offsets,
-        topology.partners,
-    )
     anchor_cols = []
     lib = numpy.empty((1, 0), dtype=numpy.float32)
-    entry = anchor_entry
-    if entry is not None and entry[0].shape[0]:
-        anchor_atoms, anchor_values = entry
-        anchor_bt = block_types[0]
+    if anchor_entry is not None and anchor_entry[0].shape[0]:
+        anchor_atoms, anchor_values = anchor_entry
+        anchor_bt = topology.block_types[0]
         atom_to_chi = {
             int(uaids[2][0]): (name, uaids[1][0], uaids[2][0])
             for name, uaids in anchor_bt.torsion_to_uaids.items()
@@ -357,19 +343,11 @@ def group_conformer_grid(
         include_anchor=include_anchor,
         sampled_members=len(sampling_plan.owners),
     )
-    columns, per_chi = [], []
-    for owner, cs in kept:
-        bt = block_types[owner]
-        uaids = bt.torsion_to_uaids[cs.chi_dihedral]
-        axis = [
-            resolve_group_atom(u, owner, block_types, offsets, partners)
-            for u in uaids[1:3]
-        ]
-        if min(axis) < 0:
-            raise ValueError(f"Cannot resolve group torsion {cs.chi_dihedral}")
-        # Central atoms use group-wide numbering, including connections.
-        columns.append((owner, cs.chi_dihedral, *axis))
-        per_chi.append(expanded_chi_samples(cs))
+    columns = [
+        (owner, cs.chi_dihedral, *_group_axis(cs, owner, topology))
+        for owner, cs in kept
+    ]
+    per_chi = [expanded_chi_samples(cs) for _, cs in kept]
     # The empty product is one state, not an absent group: the anchor
     # can still move while all child chi are frozen.
     tree = numpy.array(list(itertools.product(*per_chi)), dtype=numpy.float32)
@@ -377,8 +355,7 @@ def group_conformer_grid(
         [numpy.repeat(lib, len(tree), axis=0), numpy.tile(tree, (len(lib), 1))],
         axis=1,
     )
-    columns = anchor_cols + columns
-    return columns, conformers
+    return anchor_cols + columns, conformers
 
 
 def append_current_conformer(conformers, current_angles):
@@ -405,8 +382,7 @@ def registration_masks(groups, pose_shape, with_anchor):
     members = numpy.zeros_like(sampled)
     for group in groups:
         members[group.pose, list(group.blocks)] = True
-        for block in group.blocks if with_anchor else group.blocks[1:]:
-            sampled[group.pose, block] = True
+        sampled[group.pose, list(group.blocks[int(not with_anchor) :])] = True
 
     return sampled, members
 
@@ -437,10 +413,31 @@ def group_torsion_nodes(rot_kf, columns, n_atoms):
 
 def group_task_rows(pose_of, block_of, type_of, allowed, sampler_allowed):
     """Concrete original-type rows admitted by both task and sampler masks."""
+
+    indices = pose_of, block_of, type_of
+    if (
+        all(
+            type(a) is numpy.ndarray and a.ndim == 1 and a.dtype.kind in "iu"
+            for a in indices
+        )
+        and type(allowed) is numpy.ndarray
+        and allowed.shape == (min(map(len, indices)),)
+        and allowed.dtype == bool
+        and type(sampler_allowed) is numpy.ndarray
+        and sampler_allowed.ndim == 2
+        and sampler_allowed.dtype == bool
+    ):
+        rows = numpy.flatnonzero(allowed)
+        try:
+            rows = rows[sampler_allowed[pose_of[rows], block_of[rows]]]
+            keys = zip(*(a[rows].tolist() for a in indices))
+            return dict(zip(keys, rows.tolist()))
+        except IndexError:
+            pass  # Report the original scalar indexing error below.
     return {
-        (int(pose), int(block), int(kind)): i
-        for i, (pose, block, kind) in enumerate(zip(pose_of, block_of, type_of))
-        if allowed[i] and sampler_allowed[pose, block]
+        (int(p), int(b), int(t)): i
+        for i, (p, b, t) in enumerate(zip(pose_of, block_of, type_of))
+        if allowed[i] and sampler_allowed[p, b]
     }
 
 
@@ -454,37 +451,27 @@ def group_sampling_plans(
     topology_for_group=None,
 ):
     """Freeze excluded members before determining each group's movable axes."""
-    first_owner = int(not include_anchor)
+
+    def build(group, fixed):
+        indices = block_types[group.pose, list(group.blocks)]
+        return group_sampling_topology(group, active_types, indices, fixed)
+
+    build_topology = build if topology_for_group is None else topology_for_group
     plans = []
     for group in groups:
-        owners = tuple(
-            owner
-            for owner in range(first_owner, len(group))
-            if allowed_rows is None
-            or (
-                group.pose,
-                group.blocks[owner],
-                int(block_types[group.pose, group.blocks[owner]]),
-            )
-            in allowed_rows
-        )
+        owners = []
+        for i in range(int(not include_anchor), len(group)):
+            block = group.blocks[i]
+            if (
+                allowed_rows is None
+                or (group.pose, block, int(block_types[group.pose, block]))
+                in allowed_rows
+            ):
+                owners.append(i)
         if owners:
-            fixed = tuple(owner for owner in range(len(group)) if owner not in owners)
+            fixed = tuple(i for i in range(len(group)) if i not in owners)
             plans.append(
-                GroupSamplingPlan(
-                    group,
-                    (
-                        topology_for_group(group, fixed)
-                        if topology_for_group is not None
-                        else group_sampling_topology(
-                            group,
-                            active_types,
-                            block_types[group.pose, list(group.blocks)],
-                            fixed,
-                        )
-                    ),
-                    owners,
-                )
+                GroupSamplingPlan(group, build_topology(group, fixed), tuple(owners))
             )
     return plans
 

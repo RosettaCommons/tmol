@@ -10,6 +10,8 @@ import numpy as np
 
 from tmol_core.chemical import DEPROTONATED_STATE
 
+_CHIRAL_EXCHANGES = (("l", "achiral"), ("achiral", "l"), ("d", "achiral"))
+
 
 @dataclass(frozen=True)
 class PackerPaletteData:
@@ -24,12 +26,7 @@ def _set_compare(x, y):
     """Treat the collections x and y as if they are sets. Return true if they
     contain the same elements and false otherwise
     """
-    if len(x) != len(y):
-        return False
-    for val in x:
-        if val not in y:
-            return False
-    return True
+    return len(x) == len(y) and all(value in y for value in x)
 
 
 def _mainchain_elements(block_type, element_for_atom_type):
@@ -66,17 +63,22 @@ def _backbone_signatures(chemical_database, block_types):
     ]
 
 
+def _backbone_key(bt, backbone):
+    polymer = bt.properties.polymer
+    return (
+        polymer.is_polymer,
+        polymer.polymer_type,
+        polymer.backbone_type,
+        bt.connections,
+        bt.conjugation_context,
+        backbone,
+    )
+
+
 def _exchangeable(orig_bt, alt_bt, orig_backbone, alt_backbone) -> bool:
     """Whether block types can exchange, aside from side-chain protonation."""
     return (
-        alt_bt.properties.polymer.is_polymer == orig_bt.properties.polymer.is_polymer
-        and alt_bt.properties.polymer.polymer_type
-        == orig_bt.properties.polymer.polymer_type
-        and alt_bt.properties.polymer.backbone_type
-        == orig_bt.properties.polymer.backbone_type
-        and alt_bt.connections == orig_bt.connections
-        and alt_bt.conjugation_context == orig_bt.conjugation_context
-        and orig_backbone == alt_backbone
+        _backbone_key(orig_bt, orig_backbone) == _backbone_key(alt_bt, alt_backbone)
         and _set_compare(
             alt_bt.properties.chemical_modifications,
             orig_bt.properties.chemical_modifications,
@@ -91,86 +93,62 @@ def prepare_packer_palette(chemical_database, block_types, noncanonical_design=F
     """Prepare ordered choices for arbitrary residue types and explicit chemistry."""
     block_types = tuple(block_types)
     backbones = _backbone_signatures(chemical_database, block_types)
-    allowed_block_types_for_block_type = [list() for _ in range(len(block_types))]
-    allowed_block_is_orig = [list() for _ in range(len(block_types))]
-    restrict_to_repacking_masks = [list() for _ in range(len(block_types))]
-    # types that only metal detection selects never trade places with another
-    selected_by_detection = [
-        bool(bt.metal_sites)
-        or bt.properties.protonation.protonation_state == DEPROTONATED_STATE
-        for bt in block_types
-    ]
     # types can exchange only within a group that agrees on these fields; each
     #    type's candidates keep the order of the full n^2 scan
     groups = {}
     for j, bt in enumerate(block_types):
-        polymer = bt.properties.polymer
         mods = bt.properties.chemical_modifications
         conn = bt.properties.connectivity
         key = (
-            polymer.is_polymer,
-            polymer.polymer_type,
-            polymer.backbone_type,
+            _backbone_key(bt, backbones[j]),
             bt.properties.protonation.protonation_state,
-            bt.connections,
-            bt.conjugation_context,
-            backbones[j],
             len(mods),
             frozenset(mods),
             len(conn),
             frozenset(conn),
         )
+        # Detection-only types must have a singleton palette row.
+        if (
+            bt.metal_sites
+            or bt.properties.protonation.protonation_state == DEPROTONATED_STATE
+        ):
+            key = j
         groups.setdefault(key, []).append(j)
-    group_of = {j: members for members in groups.values() for j in members}
-    for i, orig_bt in enumerate(block_types):
-        orig_poly = orig_bt.properties.polymer
-        orig_chirality = orig_poly.sidechain_chirality
-        is_aa = orig_poly.polymer_type == "amino_acid"
-        row_bt = allowed_block_types_for_block_type[i]
-        row_orig = allowed_block_is_orig[i]
-        row_repack = restrict_to_repacking_masks[i]
-        for j in group_of[i]:
-            alt_bt = block_types[j]
-            if i != j and (selected_by_detection[i] or selected_by_detection[j]):
-                continue
-            if (
-                not noncanonical_design
-                and not alt_bt.properties.is_canonical
-                and alt_bt.name3 != orig_bt.name3
-            ):
-                continue
-            alt_chirality = alt_bt.properties.polymer.sidechain_chirality
-            if i == j or (
-                _exchangeable(orig_bt, alt_bt, backbones[i], backbones[j])
+    # Within each bucket the backbone, connections and chemical classifications
+    # already agree. Only the directional design rules remain.
+    names = [bt.name3 for bt in block_types]
+    chiral = [bt.properties.polymer.sidechain_chirality for bt in block_types]
+    canonical = [bt.properties.is_canonical for bt in block_types]
+
+    rows = [[] for _ in block_types]
+    for members in groups.values():
+        aa = block_types[members[0]].properties.polymer.polymer_type == "amino_acid"
+        for i in members:
+            rows[i] = [
+                j
+                for j in members
+                if (noncanonical_design or canonical[j] or names[j] == names[i])
                 and (
-                    alt_chirality == orig_chirality
-                    or (
-                        is_aa
-                        and (
-                            noncanonical_design
-                            or (orig_chirality == "l" and alt_chirality == "achiral")
-                            or (orig_chirality == "achiral" and alt_chirality == "l")
-                            or (orig_chirality == "d" and alt_chirality == "achiral")
-                        )
+                    i == j
+                    or chiral[i] == chiral[j]
+                    or aa
+                    and (
+                        noncanonical_design
+                        or (chiral[i], chiral[j]) in _CHIRAL_EXCHANGES
                     )
                 )
-            ):
-                row_bt.append(j)
-                row_orig.append(j == i)
-                row_repack.append(alt_bt.name3 == orig_bt.name3)
-
-    n_types = len(block_types)
-    max_n_allowed = max(map(len, allowed_block_types_for_block_type), default=0)
-    n_allowed = np.asarray(
-        [len(row) for row in allowed_block_types_for_block_type], dtype=np.int64
-    )
-    allowed_types = np.full((n_types, max_n_allowed), -1, dtype=np.int64)
-    is_original = np.zeros((n_types, max_n_allowed), dtype=np.bool_)
-    repack_mask = np.zeros_like(is_original)
-    for i, row in enumerate(allowed_block_types_for_block_type):
-        allowed_types[i, : len(row)] = row
-        is_original[i, : len(row)] = allowed_block_is_orig[i]
-        repack_mask[i, : len(row)] = restrict_to_repacking_masks[i]
+            ]
+    n_allowed = np.array([len(row) for row in rows], dtype=np.int64)
+    width = int(n_allowed.max(initial=0))
+    allowed = np.full((len(rows), width), -1, dtype=np.int64)
+    repack = np.zeros(allowed.shape, dtype=bool)
+    for i, row in enumerate(rows):
+        allowed[i, : len(row)] = row
+        repack[i, : len(row)] = [names[j] == names[i] for j in row]
     return PackerPaletteData(
-        max_n_allowed, n_allowed, allowed_types, is_original, repack_mask
+        width,
+        n_allowed,
+        allowed,
+        allowed == np.arange(len(rows))[:, None],
+        repack,
     )

@@ -6,9 +6,10 @@ from typing import Generic, Mapping, TypeVar
 import attr
 import numpy
 from tmol_core.geometry import numpy_coord_dihedrals
-from tmol_core.pack.chi import (
+from tmol_core.pack.chi import (  # noqa: F401 (legacy budget helpers)
     apply_chi_sample_budget,
     chi_depths,
+    _residue_chi_samples,
     expanded_chi_samples,
     sidechain_roots_for_chis,
 )
@@ -123,17 +124,13 @@ def prepare_dunbrack_sampler_residue(  # noqa: C901
     n_chi = metadata.nchi_for_table[dun_lib_ind] if dun_lib_ind >= 0 else 0
     sampled = restype.chi_samples
     if sampled and metadata.defines_rotamers(restype):
-        prepare_kinematics(restype)
-        depths = chi_depths(
-            restype.residue_kinforest_data,
-            [restype.torsion_to_uaids[cs.chi_dihedral][2][0] for cs in sampled],
-        )
         lib_size = (
             max(1, metadata.library_sizes[dun_lib_ind]) if dun_lib_ind >= 0 else 1
         )
-        sampled = apply_chi_sample_budget(
+        sampled = _residue_chi_samples(
+            restype,
             sampled,
-            depths,
+            prepare_kinematics,
             max(1, expanded_limit // lib_size),
             max(1, limit // lib_size),
             n_library_chi=n_chi,
@@ -159,39 +156,35 @@ def prepare_dunbrack_sampler_residue(  # noqa: C901
                 attr.evolve(cs, samples=(numpy.degrees(angle),), expansions=()),
             )
 
-    if dun_lib_ind >= 0 or restype.chi_samples:
-        n_chi_total = max(
-            (int(cs.chi_dihedral[3:]) for cs in restype.chi_samples),
-            default=n_chi,
-        )
-        n_chi_total = max(n_chi_total, n_chi)
-        for cs in restype.chi_samples:
-            assert cs.chi_dihedral.startswith("chi")
-        chi_names = [f"chi{i + 1}" for i in range(n_chi)]
-        for chi_name in chi_names:
-            assert chi_name in restype.torsion_to_uaids
+    n_chi_total = max(
+        (int(cs.chi_dihedral[3:]) for cs in restype.chi_samples),
+        default=n_chi,
+    )
+    n_chi_total = max(n_chi_total, n_chi)
+    for cs in restype.chi_samples:
+        assert cs.chi_dihedral.startswith("chi")
+    chi_names = [f"chi{i + 1}" for i in range(n_chi)]
+    for chi_name in chi_names:
+        assert chi_name in restype.torsion_to_uaids
 
-        chi_defining_atom = numpy.full(n_chi_total, -1, dtype=numpy.int32)
-        chi_defining_atom[:n_chi] = [
-            restype.torsion_to_uaids[name][2][0] for name in chi_names
-        ]
-        non_dun_counts = numpy.zeros((n_chi_total, 2), dtype=numpy.int32)
-        expanded = [expanded_chi_samples(cs) for cs in sampled]
-        non_dun_samples = numpy.zeros(
-            (n_chi_total, 2, max(map(len, expanded), default=0)), dtype=numpy.float32
-        )
-        for cs, values in zip(sampled, expanded, strict=True):
-            assert cs.chi_dihedral.startswith("chi")
-            idx = int(cs.chi_dihedral[3:]) - 1
-            chi_defining_atom[idx] = restype.torsion_to_uaids[cs.chi_dihedral][2][0]
-            n = len(cs.samples)
-            non_dun_counts[idx] = n, len(values)
-            non_dun_samples[idx, 0, :n] = numpy.radians(cs.samples)
-            non_dun_samples[idx, 1, : len(values)] = values
-    else:
-        chi_defining_atom = numpy.zeros((0,), dtype=numpy.int32)
-        non_dun_counts = numpy.zeros((0, 2), dtype=numpy.int32)
-        non_dun_samples = numpy.zeros((0, 2, 0), dtype=numpy.int32)
+    chi_defining_atom = numpy.full(n_chi_total, -1, dtype=numpy.int32)
+    chi_defining_atom[:n_chi] = [
+        restype.torsion_to_uaids[name][2][0] for name in chi_names
+    ]
+    non_dun_counts = numpy.zeros((n_chi_total, 2), dtype=numpy.int32)
+    expanded = [expanded_chi_samples(cs) for cs in sampled]
+    non_dun_samples = numpy.zeros(
+        (n_chi_total, 2, max(map(len, expanded), default=0)),
+        dtype=numpy.float32 if dun_lib_ind >= 0 or restype.chi_samples else numpy.int32,
+    )
+    for cs, values in zip(sampled, expanded, strict=True):
+        assert cs.chi_dihedral.startswith("chi")
+        idx = int(cs.chi_dihedral[3:]) - 1
+        chi_defining_atom[idx] = restype.torsion_to_uaids[cs.chi_dihedral][2][0]
+        n = len(cs.samples)
+        non_dun_counts[idx] = n, len(values)
+        non_dun_samples[idx, 0, :n] = numpy.radians(cs.samples)
+        non_dun_samples[idx, 1, : len(values)] = values
 
     return DunSamplerRTCache(
         bbdihe_uaids=uaids,

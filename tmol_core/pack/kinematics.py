@@ -16,17 +16,10 @@ from tmol_core.kinematics.chemical import (
     _block_group_kinforest_data,
 )
 from tmol_core.kinematics.scan_ordering import prepare_scan_ordering
+from tmol_core.pack.conformer_layout import KINFOREST_FIELDS
 
 IdealArray = TypeVar("IdealArray")
-_KINTREE_ATOM_FIELDS = (
-    "kinforest_idx",
-    "id",
-    "doftype",
-    "parent",
-    "frame_x",
-    "frame_y",
-    "frame_z",
-)
+_KINTREE_ATOM_FIELDS = ("kinforest_idx", *KINFOREST_FIELDS)
 
 
 @attr.s(auto_attribs=True, frozen=True, slots=True)
@@ -84,38 +77,24 @@ def prepare_rotamer_kinematics(
     for kfo_i, to_i in enumerate(kfo_2_to):
         to_2_kfo[to_i] = kfo_i
 
-    kfo_parents = [0] * n_atoms
-    root_children = []
-    for i in range(1, n_atoms):
-        p = to_2_kfo[preds[kfo_2_to[i]]]
-        kfo_parents[i] = p
-        if p == 0:
-            root_children.append(i)
-
+    kfo_parents = [0, *(to_2_kfo[preds[kfo_2_to[i]]] for i in range(1, n_atoms))]
     dof_type_kfo = [dof_type_to[to_i] for to_i in kfo_2_to]
     frame_x = list(range(n_atoms))
     frame_y = kfo_parents[:]
     frame_z = [kfo_parents[p] for p in kfo_parents]
 
     # Pick jump-root frame atoms c1, c2 (preferring mainchain atoms on polymers).
-    if not root_children:
-        c1 = c2 = 0
-    else:
-        mc_atoms = set(mainchain_atoms) if mainchain_atoms else None
+    def ordered_children(parent):
+        children = [i for i in range(1, n_atoms) if kfo_parents[i] == parent]
+        if children and mainchain_atoms:
+            mc = set(mainchain_atoms)
+            children.sort(key=lambda i: atom_names[kfo_2_to[i]] not in mc)
+        return children
 
-        def _sort_by_mc(i):
-            return (atom_names[kfo_2_to[i]] not in mc_atoms, i)
-
-        if mc_atoms is not None:
-            root_children.sort(key=_sort_by_mc)
-        c1 = root_children[0]
-        if len(root_children) >= 2:
-            c2 = root_children[1]
-        else:
-            c1_children = [i for i, p in enumerate(kfo_parents) if p == c1]
-            if mc_atoms is not None:
-                c1_children.sort(key=_sort_by_mc)
-            c2 = c1_children[0] if c1_children else 0
+    root_children = ordered_children(0)
+    c1, c2 = (root_children + [0, 0])[:2]
+    if len(root_children) == 1:
+        c2 = next(iter(ordered_children(c1)), 0)
 
     frame_x[0], frame_y[0], frame_z[0] = c1, 0, c2
     frame_z[c1] = c2
@@ -126,20 +105,18 @@ def prepare_rotamer_kinematics(
     # Jump root uses -1 so +1 shift yields 0 (global root) instead of self-loop 1.
     kfo_parents_kf = [-1, *kfo_parents[1:]]
     kf_doftype = numpy.array([int(NodeType.root), *dof_type_kfo], dtype=numpy.int32)
-    kf_parent = numpy.array([0, *(p + 1 for p in kfo_parents_kf)], dtype=numpy.int32)
-    kf_frame_x = numpy.array([0, *(x + 1 for x in frame_x)], dtype=numpy.int32)
-    kf_frame_y = numpy.array([0, *(y + 1 for y in frame_y)], dtype=numpy.int32)
-    kf_frame_z = numpy.array([0, *(z + 1 for z in frame_z)], dtype=numpy.int32)
 
-    fwd = prepare_scan_ordering(kf_parent).forward
+    def with_root(indices):
+        return numpy.array([0, *(v + 1 for v in indices)], dtype=numpy.int32)
+
+    parent, x, y, z = map(with_root, (kfo_parents_kf, frame_x, frame_y, frame_z))
+    fwd = prepare_scan_ordering(parent).forward
     kfo_2_to_arr = numpy.array(kfo_2_to, dtype=numpy.int32)
     ideal_coords = numpy.zeros((n_atoms + 1, 3), dtype=numpy.float32)
     ideal_coords[1:] = ideal[kfo_2_to_arr]
 
     dofs_ideal = numpy.asarray(
-        inverse_kinematics(
-            ideal_coords, kf_parent, kf_frame_x, kf_frame_y, kf_frame_z, kf_doftype
-        )
+        inverse_kinematics(ideal_coords, parent, x, y, z, kf_doftype)
     )
     if dofs_ideal.dtype != numpy.float32 or dofs_ideal.shape != (n_atoms + 1, 9):
         raise ValueError(
@@ -166,22 +143,19 @@ def pack_rotamer_kinematics(block_types):
     """Coalesce prepared residue/group forests with native padding conventions."""
     n_types = len(block_types)
     kfs = [rt.rotamer_kinforest for rt in block_types]
-    max_nodes = max((len(kf.nodes) for kf in kfs), default=0)
-    max_scans = max((kf.scans.shape[0] for kf in kfs), default=0)
-    max_gens = max((kf.gens.shape[0] for kf in kfs), default=0)
-    max_atoms = max((kf.id.shape[0] for kf in kfs), default=0)
+
+    def width(field):
+        return max((len(getattr(kf, field)) for kf in kfs), default=0)
+
+    def padded(size):
+        return numpy.full((n_types, size), -1, dtype=numpy.int32)
 
     rt_n_nodes = numpy.zeros(n_types, dtype=numpy.int32)
-    rt_nodes = numpy.full((n_types, max_nodes), -1, dtype=numpy.int32)
-    rt_scans = numpy.full((n_types, max_scans), -1, dtype=numpy.int32)
+    rt_nodes, rt_scans = padded(width("nodes")), padded(width("scans"))
+    max_gens, max_atoms = width("gens"), width("id")
     rt_gens = numpy.zeros((n_types, max_gens, 2), dtype=numpy.int32)
-    rt_n_scans_per_gen = numpy.full(
-        (n_types, max(max_gens - 1, 0)), -1, dtype=numpy.int32
-    )
-    atom_fields = {
-        name: numpy.full((n_types, max_atoms), -1, dtype=numpy.int32)
-        for name in _KINTREE_ATOM_FIELDS
-    }
+    rt_n_scans_per_gen = padded(max(max_gens - 1, 0))
+    atom_fields = {name: padded(max_atoms) for name in _KINTREE_ATOM_FIELDS}
     rt_dofs_ideal = numpy.zeros((n_types, max_atoms, 9), dtype=numpy.float32)
 
     for i, (rt, kf) in enumerate(zip(block_types, kfs)):
@@ -191,9 +165,10 @@ def pack_rotamer_kinematics(block_types):
         rt_gens[i, : kf.gens.shape[0], :] = kf.gens
         rt_gens[i, kf.gens.shape[0] :, :] = kf.gens[-1, :]
         rt_n_scans_per_gen[i, : kf.n_scans_per_gen.shape[0]] = kf.n_scans_per_gen
+        n_atoms = rt.n_atoms
         for name, arr in atom_fields.items():
-            arr[i, : rt.n_atoms] = getattr(kf, name)
-        rt_dofs_ideal[i, : rt.n_atoms] = kf.dofs_ideal
+            arr[i, :n_atoms] = getattr(kf, name)
+        rt_dofs_ideal[i, :n_atoms] = kf.dofs_ideal
 
     return PackedRotamerKintree(
         **atom_fields,

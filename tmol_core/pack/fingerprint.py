@@ -1,5 +1,6 @@
 """Chemical retained-atom identities and sampler-owned packing copy plans."""
 
+from collections import deque
 from dataclasses import replace as dc_replace
 import math
 from typing import Generic, Mapping, Tuple, TypeVar, Union
@@ -99,20 +100,15 @@ def _closest_mainchain_by_bond(rt, mc_atom_list: list[int], n_atoms: int):
         adj[u].append(v)
         adj[v].append(u)
     best_mc, dist = [-1] * n_atoms, [-1] * n_atoms
-    frontier = sorted(set(mc_atom_list))
-    for m in frontier:
+    queue = deque(sorted(set(mc_atom_list)))
+    for m in queue:
         best_mc[m], dist[m] = m, 0
-    d = 0
-    while frontier:
-        d += 1
-        nxt = []
-        for u in frontier:
-            mc_u = best_mc[u]
-            for nb in adj[u]:
-                if dist[nb] == -1:
-                    dist[nb], best_mc[nb] = d, mc_u
-                    nxt.append(nb)
-        frontier = nxt
+    while queue:
+        u = queue.popleft()
+        for nb in adj[u]:
+            if dist[nb] == -1:
+                dist[nb], best_mc[nb] = dist[u] + 1, best_mc[u]
+                queue.append(nb)
     return best_mc, dist
 
 
@@ -303,23 +299,14 @@ def annotate_residue_type_with_sampler_fingerprints(restype, samplers, chem_db):
                     build_tmpl,
                     maxsize=_FINGERPRINT_HISTORY_CAPACITY,
                 )
-                return MCFingerprint(
-                    mc_ats=mc_ats.copy(),
-                    mc_at_fingerprints=mc_at_fps,
-                    fingerprint=sorted_fp,
-                    at_for_fingerprint=dict(items),
-                )
+                return MCFingerprint(mc_ats.copy(), mc_at_fps, sorted_fp, dict(items))
 
             try:
                 value = history.get_or_create(chem_db, key, _build_mc)
             except TypeError:
                 value = _build_mc()
-            records[slot], fingerprints[slot], labels[slot], aliases[id(sampler)] = (
-                (key, value),
-                value,
-                (name, index),
-                slot,
-            )
+            records[slot], fingerprints[slot] = (key, value), value
+            labels[slot], aliases[id(sampler)] = (name, index), slot
     restype._mc_fingerprint_annotations = records
     restype.mc_fingerprints = fingerprints
     restype._mc_sampler_labels = labels
@@ -359,59 +346,47 @@ def pack_fingerprint_rows(rows, sampler_mapping):
     indices and -1 padding; frontends choose their device index representation.
     """
     n_types, n_samplers = len(rows), (len(rows[0]) if rows else 0)
+    # Order distinct identities once. Integer tuples then have exactly the same
+    # lexicographic order as their corresponding chemical fingerprints.
     sources = []
     for row in rows:
         source = {}
         for fp in row:
             if fp is None:
                 continue
-            for atom_fp, atom in fp.at_for_fingerprint.items():
-                prev = source.get(atom_fp)
+            for at, atom in fp.at_for_fingerprint.items():
+                prev = source.get(at)
                 if prev is not None and prev != atom:
                     raise ValueError(
                         "Sampler fingerprints disagree on an atom identity"
                     )
-                source[atom_fp] = atom
+                source[at] = atom
         sources.append(source)
-    source_fps = [tuple(sorted(s)) for s in sources]
-    fp_sets = sorted({fp for fp in source_fps if fp})
-    fp_to_ind = {fp: i for i, fp in enumerate(fp_sets)}
-    max_n_mc = max((len(fp) for fp in fp_sets), default=0)
-    source_indices = numpy.full((n_types, max_n_mc), -1, dtype=numpy.int32)
-    source_fp_indices = numpy.full(n_types, -1, dtype=numpy.int32)
-    for i, (source, fp) in enumerate(zip(sources, source_fps)):
-        if fp:
-            source_indices[i, : len(fp)] = [source[a] for a in fp]
-            source_fp_indices[i] = fp_to_ind[fp]
-
-    n_fp_sets = len(fp_sets)
-    if n_samplers and n_fp_sets and n_types and max_n_mc:
-        afp_to_id: dict[AtomFingerprint, int] = {}
-        fp_set_rows = [
-            [afp_to_id.setdefault(at, len(afp_to_id)) for at in fp] for fp in fp_sets
-        ]
-        pad_id = len(afp_to_id)
-        fp_set_ids = numpy.full((n_fp_sets, max_n_mc), pad_id, dtype=numpy.int32)
-        for fi, id_row in enumerate(fp_set_rows):
-            fp_set_ids[fi, : len(id_row)] = id_row
-        # Column ``pad_id`` remains -1 so padded entries in ``fp_set_ids`` map to -1.
-        lut = numpy.full((n_samplers, n_types, pad_id + 1), -1, dtype=numpy.int32)
+    ids = {at: i for i, at in enumerate(sorted(set().union(*sources)))}
+    signatures = [tuple(sorted(map(ids.__getitem__, src))) for src in sources]
+    unique = sorted({sig for sig in signatures if sig})
+    index = {sig: i for i, sig in enumerate(unique)}
+    width = max(map(len, unique), default=0)
+    # A sentinel column at the end of the lookup always maps padding to -1.
+    columns = numpy.full((len(unique), width), len(ids), dtype=numpy.int32)
+    for i, sig in enumerate(unique):
+        columns[i, : len(sig)] = sig
+    source_indices = numpy.full((n_types, width), -1, dtype=numpy.int32)
+    source_fp_indices = numpy.array(
+        [index.get(sig, -1) for sig in signatures], dtype=numpy.int32
+    )
+    ordered_atoms = tuple(ids)
+    for i, (sig, source) in enumerate(zip(signatures, sources)):
+        source_indices[i, : len(sig)] = [source[ordered_atoms[j]] for j in sig]
+    lut = numpy.full((n_samplers, n_types, len(ids) + 1), -1, dtype=numpy.int32)
+    if n_samplers and ids:
         for ti, row in enumerate(rows):
             for si, fp in enumerate(row):
-                if fp is None:
-                    continue
-                lut_row = lut[si, ti]
-                for atom_fp, atom_idx in fp.at_for_fingerprint.items():
-                    aid = afp_to_id.get(atom_fp)
-                    if aid is not None:
-                        lut_row[aid] = atom_idx
-        atom_mapping = numpy.ascontiguousarray(
-            lut[:, :, fp_set_ids].transpose(0, 2, 1, 3)
-        )
-    else:
-        atom_mapping = numpy.full(
-            (n_samplers, n_fp_sets, n_types, max_n_mc), -1, dtype=numpy.int32
-        )
+                if fp is not None:
+                    target = lut[si, ti]
+                    for at, atom in fp.at_for_fingerprint.items():
+                        target[ids[at]] = atom
+    atom_mapping = numpy.ascontiguousarray(lut[:, :, columns].transpose(0, 2, 1, 3))
 
     return MCFingerprints(
         atom_mapping=atom_mapping,
@@ -480,28 +455,21 @@ def prepare_sampler_fingerprints(
             sampler.annotate_packed_block_types(pbt)
     if reuse:
         mapping, slot_for_pos = pbt.mc_fingerprints, previous[3]
-        if any(
-            slot is not None and mapping.sampler_mapping.get(id(s)) != slot
-            for s, slot in zip(samplers, slot_for_pos)
-        ):
-            updated = {
+        aliases = {
+            id(s): slot for s, slot in zip(samplers, slot_for_pos) if slot is not None
+        }
+        if any(mapping.sampler_mapping.get(k) != v for k, v in aliases.items()):
+            named = {
                 k: v
                 for k, v in mapping.sampler_mapping.items()
                 if not isinstance(k, int)
             }
-            updated.update(
-                {
-                    id(s): slot
-                    for s, slot in zip(samplers, slot_for_pos)
-                    if slot is not None
-                }
-            )
             name_to_id = {s.sampler_name(): id(s) for s in samplers}
             for rt in pbt.active_block_types:
                 rt._mc_sampler_aliases = {
                     name_to_id[slot]: slot for slot in rt.mc_fingerprints
                 }
-            mapping = attr.evolve(mapping, sampler_mapping=updated)
+            mapping = attr.evolve(mapping, sampler_mapping=named | aliases)
             pbt.mc_fingerprints = mapping
             pbt._rotamer_annotations = (previous[0], mapping, previous[2], slot_for_pos)
         return mapping
