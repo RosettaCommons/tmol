@@ -7,7 +7,13 @@ from tmol.optimization._lbfgs_armijo import LBFGS_Armijo
 
 
 @pytest.mark.parametrize(
-    "dtype,lengths", [(torch.float32, (7, 7)), (torch.float64, (5, 9))]
+    "dtype,lengths",
+    [
+        (torch.float32, (7, 7)),
+        (torch.float64, (5, 9)),
+        (torch.float64, (64, 64)),
+        (torch.float64, (33, 97)),
+    ],
 )
 def test_checkpoint_resume_preserves_trajectory(torch_device, dtype, lengths):
     device = torch.device(torch_device)

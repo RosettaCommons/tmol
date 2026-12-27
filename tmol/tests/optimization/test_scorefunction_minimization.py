@@ -12,6 +12,7 @@ from tmol import (
     FoldForest,
     MoveMap,
 )
+from tmol.database import ParameterDatabase
 from tmol.optimization._lbfgs_armijo import LBFGS_Armijo
 from tmol.optimization._minimizers import CartesianSfxnNetwork
 from tmol.optimization import KinForestSfxnNetwork
@@ -378,3 +379,503 @@ def test_minimizer(ubq_pdb, torch_device):
     optimizer.step(closure)
     Estop = network().sum()
     assert Estop < Estart
+
+
+def test_extra_term_minimization_cuda_graph_matches_eager(disulfide_pdb, torch_device):
+    if torch_device.type != "cuda":
+        pytest.skip("CUDA graph test")
+
+    from tmol.optimization._minimizers import (
+        CartesianMinimizer,
+        KinematicMinimizer,
+        run_cart_min,
+        run_kin_min,
+    )
+    from tmol.score import ConstraintEnergyTerm
+    from tmol_core.pose.constraints import ConstraintSet
+
+    pose_stack = pose_stack_from_file(
+        disulfide_pdb,
+        device=torch_device,
+        optimize_hydrogens=False,
+        missing_density_distance_threshold=0.0,
+    )
+    sfxn = beta2016_score_function(ParameterDatabase.get_default(), device=torch_device)
+    ff = FoldForest.reasonable_fold_forest(pose_stack)
+    mm = MoveMap.from_pose_stack(pose_stack)
+    mm.move_all_named_torsions = True
+    mm.move_all_jumps = True
+
+    cart_net = CartesianSfxnNetwork(sfxn, pose_stack, cuda_graph=True)
+    kin_net = _build_kinforest_network(pose_stack, sfxn, ff, mm, cuda_graph=True)
+    assert (
+        cart_net._use_outer_graph
+        or cart_net.whole_pose_scoring_module._use_plan_cuda_graph
+    )
+    assert kin_net._use_direct_plan_cuda_graph
+    assert len(list(cart_net.parameters())) == 1
+    assert len(list(kin_net.parameters())) == 1
+
+    out_cart_cg = run_cart_min(
+        pose_stack, sfxn, optimizer_kwargs={"max_iter": 25}, cuda_graph=True
+    )
+    out_cart_eg = run_cart_min(
+        pose_stack, sfxn, optimizer_kwargs={"max_iter": 25}, cuda_graph=False
+    )
+    torch.testing.assert_close(out_cart_cg.coords, out_cart_eg.coords, atol=0, rtol=0)
+
+    out_kin_cg = run_kin_min(
+        pose_stack, sfxn, ff, mm, optimizer_kwargs={"max_iter": 25}, cuda_graph=True
+    )
+    out_kin_eg = run_kin_min(
+        pose_stack, sfxn, ff, mm, optimizer_kwargs={"max_iter": 25}, cuda_graph=False
+    )
+    torch.testing.assert_close(out_kin_cg.coords, out_kin_eg.coords, atol=0, rtol=0)
+
+    cmin = CartesianMinimizer(cuda_graph=True)
+    kmin = KinematicMinimizer(cuda_graph=True)
+    for rep_w in (0.2, 0.8):
+        sfxn.set_weight(ScoreType.fa_ljrep, rep_w)
+        torch.testing.assert_close(
+            cmin(pose_stack, sfxn, optimizer_kwargs={"max_iter": 20}).coords,
+            run_cart_min(
+                pose_stack, sfxn, optimizer_kwargs={"max_iter": 20}, cuda_graph=False
+            ).coords,
+            atol=0,
+            rtol=0,
+        )
+        torch.testing.assert_close(
+            kmin(pose_stack, sfxn, ff, mm, optimizer_kwargs={"max_iter": 20}).coords,
+            run_kin_min(
+                pose_stack,
+                sfxn,
+                ff,
+                mm,
+                optimizer_kwargs={"max_iter": 20},
+                cuda_graph=False,
+            ).coords,
+            atol=0,
+            rtol=0,
+        )
+    assert cmin.optimizer is not None and cmin.optimizer._outer_graph_cache is not None
+    assert kmin.optimizer is not None and kmin.optimizer._outer_graph_cache is not None
+
+    # Built-in constraints must capture outer graphs cleanly and match eager.
+    cs = ConstraintSet.create_empty(device=torch_device).add_constraints(
+        ConstraintEnergyTerm.harmonic,
+        torch.tensor([[[0, 0, 1], [0, 1, 1]]], device=torch_device),
+        torch.tensor([[3.8, 1.0]], device=torch_device),
+    )
+    constrained_pose = pose_stack.replace(constraint_set=cs)
+    sfxn.set_weight(ScoreType.constraint, 1.0)
+    cart_cs_net = CartesianSfxnNetwork(sfxn, constrained_pose, cuda_graph=True)
+    kin_cs_net = _build_kinforest_network(
+        constrained_pose, sfxn, ff, mm, cuda_graph=True
+    )
+    assert (
+        cart_cs_net._use_outer_graph
+        or cart_cs_net.whole_pose_scoring_module._use_plan_cuda_graph
+    )
+    assert kin_cs_net._use_direct_plan_cuda_graph
+    cmin_cs = CartesianMinimizer(cuda_graph=True)
+    kmin_cs = KinematicMinimizer(cuda_graph=True)
+    torch.testing.assert_close(
+        cmin_cs(constrained_pose, sfxn, optimizer_kwargs={"max_iter": 20}).coords,
+        run_cart_min(
+            constrained_pose, sfxn, optimizer_kwargs={"max_iter": 20}, cuda_graph=False
+        ).coords,
+        atol=0,
+        rtol=0,
+    )
+    torch.testing.assert_close(
+        kmin_cs(
+            constrained_pose, sfxn, ff, mm, optimizer_kwargs={"max_iter": 20}
+        ).coords,
+        run_kin_min(
+            constrained_pose,
+            sfxn,
+            ff,
+            mm,
+            optimizer_kwargs={"max_iter": 20},
+            cuda_graph=False,
+        ).coords,
+        atol=0,
+        rtol=0,
+    )
+    assert (
+        cmin_cs.optimizer is not None
+        and cmin_cs.optimizer._outer_graph_cache is not None
+    )
+    assert (
+        kmin_cs.optimizer is not None
+        and kmin_cs.optimizer._outer_graph_cache is not None
+    )
+
+
+def test_cartesian_minimization_masked_coords_backward_hook(ubq_pdb, torch_device):
+    from tmol.optimization._minimizers import _run_min
+
+    pose_stack = pose_stack_from_file(
+        ubq_pdb,
+        device=torch_device,
+        residue_end=4,
+        optimize_hydrogens=False,
+        missing_density_distance_threshold=0.0,
+    )
+    sfxn = beta2016_score_function(device=torch_device)
+
+    results = {}
+    for use_cg in (False, True) if torch_device.type == "cuda" else (False,):
+        net = CartesianSfxnNetwork(sfxn, pose_stack, cuda_graph=use_cg)
+        calls = []
+
+        def grad_hook(grad):
+            calls.append(1)
+            return grad * 0.5
+
+        net.masked_coords.register_hook(grad_hook)
+        _run_min(net, LBFGS_Armijo, {"max_iter": 10})
+        assert len(calls) > 0
+        results[use_cg] = (len(calls), net.masked_coords.detach().clone())
+
+    if torch_device.type == "cuda":
+        assert results[True][0] == results[False][0]
+        torch.testing.assert_close(results[True][1], results[False][1], atol=0, rtol=0)
+
+
+def test_stationary_objective_with_forward_hook_no_extra_calls(
+    ubq_pdb, default_database, torch_device
+):
+    from tmol.optimization._minimizers import _run_min
+
+    class StationaryModule(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.x = torch.nn.Parameter(torch.zeros((4,), device=torch_device))
+            self.n_segments = 1
+            self.segment_ids = torch.zeros((4,), dtype=torch.long, device=torch_device)
+
+        def forward(self):
+            return (self.x * self.x).sum().unsqueeze(0)
+
+        def pose_stack_from_dofs(self):
+            return None
+
+    mod = StationaryModule()
+    mod_calls = []
+    mod.register_forward_hook(lambda m, inp, out: mod_calls.append(1))
+    _run_min(mod, LBFGS_Armijo, {"max_iter": 30})
+    # Default patience=5 stops after 1 initial + 5 small-step evals (never 17 from batched poll).
+    assert len(mod_calls) == 6
+
+    pose_stack = pose_stack_from_file(
+        ubq_pdb,
+        device=torch_device,
+        residue_end=4,
+        optimize_hydrogens=False,
+        missing_density_distance_threshold=0.0,
+    )
+    zero_sfxn = ScoreFunction(default_database, device=torch_device)
+    zero_sfxn.set_weight(ScoreType.fa_ljatr, 0.0)
+
+    counts = {}
+    for use_cg in (False, True) if torch_device.type == "cuda" else (False,):
+        net = CartesianSfxnNetwork(zero_sfxn, pose_stack, cuda_graph=use_cg)
+        calls = []
+        net.register_forward_hook(lambda m, inp, out: calls.append(1))
+        _run_min(net, LBFGS_Armijo, {"max_iter": 30})
+        assert len(calls) == 6
+        counts[use_cg] = len(calls)
+    if torch_device.type == "cuda":
+        assert counts[True] == counts[False]
+
+
+def test_post_capture_weight_mutation_and_requires_grad(ubq_pdb, torch_device):
+    if torch_device.type != "cuda":
+        pytest.skip("CUDA graph test")
+
+    from tmol.optimization._minimizers import _ReusableLBFGSFactory, _run_min
+    from tmol.score import ConstraintEnergyTerm
+    from tmol_core.pose.constraints import ConstraintSet
+
+    base_pose = pose_stack_from_file(
+        ubq_pdb,
+        device=torch_device,
+        residue_end=6,
+        optimize_hydrogens=False,
+        missing_density_distance_threshold=0.0,
+    )
+    cs = ConstraintSet.create_empty(device=torch_device).add_constraints(
+        ConstraintEnergyTerm.harmonic,
+        torch.tensor([[[0, 0, 1], [0, 1, 1]]], device=torch_device),
+        torch.tensor([[3.8, 1.0]], device=torch_device),
+    )
+    pose_stack = base_pose.replace(constraint_set=cs)
+    sfxn = beta2016_score_function(ParameterDatabase.get_default(), device=torch_device)
+    sfxn.set_weight(ScoreType.constraint, 1.0)
+    ff = FoldForest.reasonable_fold_forest(pose_stack)
+    mm = MoveMap.from_pose_stack(pose_stack)
+    mm.move_all_named_torsions = True
+    mm.move_all_jumps = True
+
+    for kind in ("cart", "kin"):
+        if kind == "cart":
+            net_cg = CartesianSfxnNetwork(sfxn, pose_stack, cuda_graph=True)
+            net_eg = CartesianSfxnNetwork(sfxn, pose_stack, cuda_graph=False)
+        else:
+            net_cg = _build_kinforest_network(pose_stack, sfxn, ff, mm, cuda_graph=True)
+            net_eg = _build_kinforest_network(
+                pose_stack, sfxn, ff, mm, cuda_graph=False
+            )
+
+        # 1. Capture graph on initial weights.
+        opt_cg = _ReusableLBFGSFactory()
+        opt_eg = _ReusableLBFGSFactory()
+        _run_min(net_cg, opt_cg, {"max_iter": 20})
+        _run_min(net_eg, opt_eg, {"max_iter": 20})
+        assert opt_cg.optimizer is not None
+        assert opt_cg.optimizer._outer_graph_cache is not None
+        if kind == "kin":
+            net_cg._direct_value_and_grad()
+            assert net_cg._direct_cg is not None
+
+        # 2. Replace weights with a plain Tensor (not Parameter) and mutate values.
+        new_w = net_cg.whole_pose_scoring_module.weights.detach().clone() * 0.5
+        net_cg.whole_pose_scoring_module.weights = new_w
+        net_eg.whole_pose_scoring_module.weights = new_w.clone()
+        _run_min(net_cg, opt_cg, {"max_iter": 20})
+        _run_min(net_eg, opt_eg, {"max_iter": 20})
+        p_cg = next(net_cg.parameters())
+        p_eg = next(net_eg.parameters())
+        torch.testing.assert_close(p_cg, p_eg, atol=0, rtol=0)
+
+        # 3. Flip weights.requires_grad_(True) after capture -> must fall back to eager.
+        net_cg.whole_pose_scoring_module.weights.requires_grad_(True)
+        net_eg.whole_pose_scoring_module.weights.requires_grad_(True)
+        net_cg.whole_pose_scoring_module.weights.grad = None
+        net_eg.whole_pose_scoring_module.weights.grad = None
+        assert net_cg._direct_value_and_grad() is None
+        _run_min(net_cg, opt_cg, {"max_iter": 2})
+        _run_min(net_eg, opt_eg, {"max_iter": 2})
+        assert net_cg.whole_pose_scoring_module.weights.grad is not None
+        torch.testing.assert_close(
+            net_cg.whole_pose_scoring_module.weights.grad,
+            net_eg.whole_pose_scoring_module.weights.grad,
+            atol=0,
+            rtol=0,
+        )
+
+
+def test_mixed_plan_custom_python_callback_stays_eager(ubq_pdb, torch_device):
+    if torch_device.type != "cuda":
+        pytest.skip("CUDA graph test")
+
+    from tmol.optimization._minimizers import run_cart_min, run_kin_min
+    from tmol_core.pose.constraints import ConstraintSet
+
+    base_pose = pose_stack_from_file(
+        ubq_pdb,
+        device=torch_device,
+        residue_end=6,
+        optimize_hydrogens=False,
+        missing_density_distance_threshold=0.0,
+    )
+    sfxn = beta2016_score_function(ParameterDatabase.get_default(), device=torch_device)
+    sfxn.set_weight(ScoreType.constraint, 1.0)
+    ff = FoldForest.reasonable_fold_forest(base_pose)
+    mm = MoveMap.from_pose_stack(base_pose)
+    mm.move_all_named_torsions = True
+    mm.move_all_jumps = True
+
+    def make_pose_with_callback(counter):
+        def custom_cb(atoms, params):
+            counter.append(float(atoms[0, 0, 0].detach().item()))
+            diff = atoms[:, 0] - atoms[:, 1]
+            dist = torch.linalg.norm(diff, dim=-1)
+            return ((dist - params[:, 0]) / params[:, 1]) ** 2
+
+        cs = ConstraintSet.create_empty(device=torch_device).add_constraints(
+            custom_cb,
+            torch.tensor([[[0, 0, 1], [0, 1, 1]]], device=torch_device),
+            torch.tensor([[3.8, 1.0]], device=torch_device),
+        )
+        return base_pose.replace(constraint_set=cs)
+
+    cg_calls, eg_calls = [], []
+    pose_cg = make_pose_with_callback(cg_calls)
+    pose_eg = make_pose_with_callback(eg_calls)
+
+    cart_net = CartesianSfxnNetwork(sfxn, pose_cg, cuda_graph=True)
+    kin_net = _build_kinforest_network(pose_cg, sfxn, ff, mm, cuda_graph=True)
+    assert not cart_net._use_outer_graph
+    assert not cart_net.whole_pose_scoring_module._use_plan_cuda_graph
+    assert not kin_net._use_direct_plan_cuda_graph
+
+    out_cart_cg = run_cart_min(
+        pose_cg, sfxn, optimizer_kwargs={"max_iter": 10}, cuda_graph=True
+    )
+    out_cart_eg = run_cart_min(
+        pose_eg, sfxn, optimizer_kwargs={"max_iter": 10}, cuda_graph=False
+    )
+    assert len(cg_calls) > 0 and len(cg_calls) == len(eg_calls)
+    torch.testing.assert_close(out_cart_cg.coords, out_cart_eg.coords, atol=0, rtol=0)
+
+    cg_calls.clear()
+    eg_calls.clear()
+    out_kin_cg = run_kin_min(
+        pose_cg, sfxn, ff, mm, optimizer_kwargs={"max_iter": 10}, cuda_graph=True
+    )
+    out_kin_eg = run_kin_min(
+        pose_eg, sfxn, ff, mm, optimizer_kwargs={"max_iter": 10}, cuda_graph=False
+    )
+    assert len(cg_calls) > 0 and len(cg_calls) == len(eg_calls)
+    torch.testing.assert_close(out_kin_cg.coords, out_kin_eg.coords, atol=0, rtol=0)
+
+
+def test_kinematic_graph_invalidates_on_same_storage_strided_constraint_params(
+    ubq_pdb, torch_device
+):
+    if torch_device.type != "cuda":
+        pytest.skip("CUDA graph test")
+
+    from tmol.score import ConstraintEnergyTerm
+    from tmol_core.pose.constraints import ConstraintSet
+
+    base_pose = pose_stack_from_file(
+        ubq_pdb,
+        device=torch_device,
+        residue_end=6,
+        optimize_hydrogens=False,
+        missing_density_distance_threshold=0.0,
+    )
+    backing = torch.tensor([[3.8, 1.0], [2.5, 0.5], [10.0, 0.2]], device=torch_device)
+    init_params = backing[:2]
+    strided_params = backing[::2]
+    assert init_params.data_ptr() == strided_params.data_ptr()
+    assert init_params._version == strided_params._version
+    assert init_params.stride() != strided_params.stride()
+
+    atoms = torch.tensor(
+        [[[0, 0, 1], [0, 1, 1]], [[0, 1, 1], [0, 2, 1]]], device=torch_device
+    )
+    cs = ConstraintSet.create_empty(device=torch_device).add_constraints(
+        ConstraintEnergyTerm.harmonic, atoms, init_params
+    )
+    object.__setattr__(cs, "constraint_params", init_params)
+    pose_stack = base_pose.replace(constraint_set=cs)
+    sfxn = beta2016_score_function(ParameterDatabase.get_default(), device=torch_device)
+    sfxn.set_weight(ScoreType.constraint, 1.0)
+    ff = FoldForest.reasonable_fold_forest(pose_stack)
+    mm = MoveMap.from_pose_stack(pose_stack)
+    mm.move_all_named_torsions = True
+    mm.move_all_jumps = True
+
+    net_cg = _build_kinforest_network(pose_stack, sfxn, ff, mm, cuda_graph=True)
+    e0 = net_cg._direct_value_and_grad()
+    assert e0 is not None and net_cg._direct_cg is not None
+    old_graph = net_cg._direct_cg[0]
+
+    # Swap to a same-storage, same-version, different-stride view on the live ConstraintSet.
+    object.__setattr__(cs, "constraint_params", strided_params)
+    e_cg = net_cg._direct_value_and_grad()
+    assert net_cg._direct_cg is None or net_cg._direct_cg[0] is not old_graph
+    if e_cg is None:
+        net_cg.masked_dofs.grad = None
+        e_cg = net_cg()
+        e_cg.sum().backward()
+        e_cg = e_cg.detach()
+    g_cg = net_cg.masked_dofs.grad.clone()
+
+    net_eg = _build_kinforest_network(pose_stack, sfxn, ff, mm, cuda_graph=False)
+    net_eg.masked_dofs.grad = None
+    e_eg = net_eg()
+    e_eg.sum().backward()
+    torch.testing.assert_close(e_cg, e_eg.detach(), atol=1e-4, rtol=1e-4)
+    torch.testing.assert_close(g_cg, net_eg.masked_dofs.grad, atol=1e-4, rtol=1e-4)
+
+
+def test_trainable_replacement_constraint_params_preserve_gradients(
+    ubq_pdb, torch_device
+):
+    from tmol.optimization._minimizers import _run_min
+    from tmol.score import ConstraintEnergyTerm
+    from tmol_core.pose.constraints import ConstraintSet
+
+    base_pose = pose_stack_from_file(
+        ubq_pdb,
+        device=torch_device,
+        residue_end=6,
+        optimize_hydrogens=False,
+        missing_density_distance_threshold=0.0,
+    )
+    sfxn = beta2016_score_function(ParameterDatabase.get_default(), device=torch_device)
+    sfxn.set_weight(ScoreType.constraint, 1.0)
+    ff = FoldForest.reasonable_fold_forest(base_pose)
+    mm = MoveMap.from_pose_stack(base_pose)
+    mm.move_all_named_torsions = True
+    mm.move_all_jumps = True
+
+    def make_pose():
+        cs = ConstraintSet.create_empty(device=torch_device).add_constraints(
+            ConstraintEnergyTerm.harmonic,
+            torch.tensor([[[0, 0, 1], [0, 1, 1]]], device=torch_device),
+            torch.tensor([[3.8, 1.0]], device=torch_device),
+        )
+        return base_pose.replace(constraint_set=cs), cs
+
+    for kind in ("cart", "kin"):
+        pose_cg, cs_cg = make_pose()
+        pose_eg, cs_eg = make_pose()
+        use_cg = torch_device.type == "cuda"
+        if kind == "cart":
+            net_cg = CartesianSfxnNetwork(sfxn, pose_cg, cuda_graph=use_cg)
+            net_eg = CartesianSfxnNetwork(sfxn, pose_eg, cuda_graph=False)
+        else:
+            net_cg = _build_kinforest_network(pose_cg, sfxn, ff, mm, cuda_graph=use_cg)
+            net_eg = _build_kinforest_network(pose_eg, sfxn, ff, mm, cuda_graph=False)
+
+        if use_cg:
+            assert net_cg._direct_value_and_grad() is not None
+
+        trainable_cg = cs_cg.constraint_params.detach().clone().requires_grad_(True)
+        trainable_eg = cs_eg.constraint_params.detach().clone().requires_grad_(True)
+        object.__setattr__(cs_cg, "constraint_params", trainable_cg)
+        object.__setattr__(cs_eg, "constraint_params", trainable_eg)
+
+        assert net_cg._direct_value_and_grad() is None
+        _run_min(net_cg, LBFGS_Armijo, {"max_iter": 2})
+        _run_min(net_eg, LBFGS_Armijo, {"max_iter": 2})
+        assert trainable_cg.grad is not None and torch.isfinite(trainable_cg.grad).all()
+        assert trainable_cg.grad.abs().max().item() > 0.0
+        torch.testing.assert_close(trainable_cg.grad, trainable_eg.grad, atol=0, rtol=0)
+
+
+def test_stationary_network_subclass_override_forward_no_batched_poll(
+    ubq_pdb, default_database, torch_device
+):
+    from tmol.optimization._minimizers import _run_min
+
+    pose_stack = pose_stack_from_file(
+        ubq_pdb,
+        device=torch_device,
+        residue_end=4,
+        optimize_hydrogens=False,
+        missing_density_distance_threshold=0.0,
+    )
+    zero_sfxn = ScoreFunction(default_database, device=torch_device)
+    zero_sfxn.set_weight(ScoreType.fa_ljatr, 0.0)
+
+    class CountingCartNet(CartesianSfxnNetwork):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            self.forward_calls = 0
+
+        def forward(self):
+            self.forward_calls += 1
+            return super().forward()
+
+    for use_cg in (False, True) if torch_device.type == "cuda" else (False,):
+        net = CountingCartNet(zero_sfxn, pose_stack, cuda_graph=use_cg)
+        assert net._direct_value_and_grad() is None
+        _run_min(net, LBFGS_Armijo, {"max_iter": 30})
+        assert net.forward_calls == 6

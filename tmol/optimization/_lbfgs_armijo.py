@@ -322,6 +322,7 @@ class LBFGS_Armijo(SegmentedLBFGSPolicy, Optimizer):
         self._outer_graph_cache = None
         self._cuda_fast_bufs = None
         self._sy_cache = None
+        self._sy_scratch = None
         self._lbfgs_q_buf = None
         self._lbfgs_small_buf = None
         self._step_gpu_buf = None
@@ -415,8 +416,10 @@ class LBFGS_Armijo(SegmentedLBFGSPolicy, Optimizer):
             return loss
 
         wrapped._graph_objective = getattr(closure, "_graph_objective", False)
+        wrapped._batched_poll = getattr(closure, "_batched_poll", False)
         wrapped._graph_owner = getattr(closure, "_graph_owner", None)
         wrapped._graph_weights = getattr(closure, "_graph_weights", None)
+        wrapped._graph_state_token = getattr(closure, "_graph_state_token", None)
         return wrapped
 
     def _setup_group(self):
@@ -540,6 +543,68 @@ class LBFGS_Armijo(SegmentedLBFGSPolicy, Optimizer):
     def _record_failures(self, ctx, failed):
         super()._record_failures(ctx, failed.to(ctx.x.device))
 
+    @staticmethod
+    def _can_use_native_sy(
+        device: torch.device, dtype: torch.dtype, poses: int
+    ) -> bool:
+        return (
+            device.type in ("cpu", "cuda")
+            and dtype in (torch.float32, torch.float64)
+            and (device.type == "cpu" or poses <= 65535)
+        )
+
+    @staticmethod
+    def _update_sy_slot_native(
+        Y: torch.Tensor,
+        S: torch.Tensor,
+        SY: torch.Tensor,
+        y_slot: torch.Tensor,
+        s_slot: torch.Tensor,
+        idx: int,
+        m: int,
+        scratch: tuple[
+            torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor
+        ],
+    ) -> None:
+        out_dirs, out_stps, out_xref, in_x, empty_keep = scratch
+        _bridge.lbfgs_op(
+            1,
+            [
+                out_dirs,
+                out_stps,
+                Y,
+                S,
+                SY,
+                out_xref,
+                y_slot,
+                s_slot,
+                in_x,
+                empty_keep,
+            ],
+            int(idx),
+            int(m),
+        )
+
+    def _ensure_sy_scratch(
+        self, poses: int, seg_size: int, dtype: torch.dtype, device: torch.device
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+        scratch = self._sy_scratch
+        if (
+            scratch is None
+            or scratch[0].shape != (poses, seg_size)
+            or scratch[0].dtype != dtype
+            or scratch[0].device != device
+        ):
+            scratch = (
+                torch.empty((poses, seg_size), dtype=dtype, device=device),
+                torch.empty((poses, seg_size), dtype=dtype, device=device),
+                torch.empty((poses, seg_size), dtype=dtype, device=device),
+                torch.zeros((poses, seg_size), dtype=dtype, device=device),
+                torch.empty((0,), dtype=torch.bool, device=device),
+            )
+            self._sy_scratch = scratch
+        return scratch
+
     def _ensure_sy_cache(self, ctx):
         cap, poses, seg_size = ctx.old_dirs_mat.shape
         device = ctx.old_dirs_mat.device
@@ -561,18 +626,47 @@ class LBFGS_Armijo(SegmentedLBFGSPolicy, Optimizer):
         if not valid:
             m = ctx.history_count
             if m > 0:
-                src_dirs = ctx.old_dirs_mat[:m].swapaxes(0, 1)
-                src_stps = ctx.old_stps_mat[:m].swapaxes(0, 1)
-                Y[:, :m].copy_(src_dirs)
-                S[:, :m].copy_(src_stps)
-                torch.bmm(S[:, :m], Y[:, :m].transpose(1, 2), out=SY[:, :m, :m])
+                hist_dtype = ctx.old_dirs_mat.dtype
+                if self._can_use_native_sy(cache_dev, hist_dtype, poses):
+                    # Rebuild slot-by-slot through the native kernel so SY uses
+                    # the exact same FP64 reduction order as incremental updates.
+                    scratch = self._ensure_sy_scratch(
+                        poses, seg_size, hist_dtype, cache_dev
+                    )
+                    for j in range(m):
+                        self._update_sy_slot_native(
+                            Y,
+                            S,
+                            SY,
+                            ctx.old_dirs_mat[j].to(cache_dev),
+                            ctx.old_stps_mat[j].to(cache_dev),
+                            j,
+                            j + 1,
+                            scratch,
+                        )
+                else:
+                    src_dirs = ctx.old_dirs_mat[:m].swapaxes(0, 1)
+                    src_stps = ctx.old_stps_mat[:m].swapaxes(0, 1)
+                    Y[:, :m].copy_(src_dirs)
+                    S[:, :m].copy_(src_stps)
+                    for j in range(m):
+                        torch.bmm(
+                            Y[:, : j + 1],
+                            S[:, j, :, None],
+                            out=SY[:, j, : j + 1, None],
+                        )
+                        torch.bmm(
+                            S[:, : j + 1],
+                            Y[:, j, :, None],
+                            out=SY[:, : j + 1, j, None],
+                        )
             self._sy_cache = (Y, S, SY, True)
         return self._sy_cache
 
     def _write_history(self, ctx, idx, y, s, keep):
         if (
             self._segments_are_dense
-            and ctx.x.device.type in ("cpu", "cuda")
+            and self._can_use_native_sy(ctx.x.device, ctx.x.dtype, self._n_segments)
             and not (torch.is_grad_enabled() and ctx.old_dirs_mat.requires_grad)
         ):
             Y, S, SY, _ = self._ensure_sy_cache(ctx)
@@ -612,10 +706,26 @@ class LBFGS_Armijo(SegmentedLBFGSPolicy, Optimizer):
         if not (torch.is_grad_enabled() and ctx.old_dirs_mat.requires_grad):
             Y, S, SY, _ = self._ensure_sy_cache(ctx)
             m = max(ctx.history_count, idx + 1)
-            Y[:, idx].copy_(ctx.old_dirs_mat[idx])
-            S[:, idx].copy_(ctx.old_stps_mat[idx])
-            torch.bmm(Y[:, :m], S[:, idx, :, None], out=SY[:, idx, :m, None])
-            torch.bmm(S[:, :m], Y[:, idx, :, None], out=SY[:, :m, idx, None])
+            hist_dtype = ctx.old_dirs_mat.dtype
+            if self._can_use_native_sy(Y.device, hist_dtype, self._n_segments):
+                scratch = self._ensure_sy_scratch(
+                    self._n_segments, self._segment_size, hist_dtype, Y.device
+                )
+                self._update_sy_slot_native(
+                    Y,
+                    S,
+                    SY,
+                    ctx.old_dirs_mat[idx].to(Y.device),
+                    ctx.old_stps_mat[idx].to(Y.device),
+                    idx,
+                    m,
+                    scratch,
+                )
+            else:
+                Y[:, idx].copy_(ctx.old_dirs_mat[idx])
+                S[:, idx].copy_(ctx.old_stps_mat[idx])
+                torch.bmm(Y[:, :m], S[:, idx, :, None], out=SY[:, idx, :m, None])
+                torch.bmm(S[:, :m], Y[:, idx, :, None], out=SY[:, :m, idx, None])
 
     def _ensure_lbfgs_work_bufs(
         self,
@@ -820,19 +930,20 @@ class LBFGS_Armijo(SegmentedLBFGSPolicy, Optimizer):
         params_dev.copy_(params_host, non_blocking=True)
         return (Y, S, SY, q_buf, small_buf, *bufs)
 
-    def _capture_outer_graph(self, key, owner, device, evaluate):
+    def _capture_outer_graph(self, key, owner, weights, device, evaluate):
         cached = self._outer_graph_cache
         if (
             key is not None
             and cached is not None
             and cached[0] == key
             and cached[1]() is owner
+            and (weights is None if cached[3] is None else cached[3]() is weights)
         ):
             return cached[2]
         stream = torch.cuda.Stream(device=device)
         stream.wait_stream(torch.cuda.current_stream(device))
         graph = torch.cuda.CUDAGraph()
-        with capture_guard(), torch.cuda.stream(stream):
+        with capture_guard(), torch.cuda.device(device), torch.cuda.stream(stream):
             graph.capture_begin(capture_error_mode="thread_local")
             try:
                 evaluate()
@@ -840,7 +951,12 @@ class LBFGS_Armijo(SegmentedLBFGSPolicy, Optimizer):
                 graph.capture_end()
         torch.cuda.current_stream(device).wait_stream(stream)
         if key is not None:
-            self._outer_graph_cache = (key, weakref.ref(owner), graph)
+            self._outer_graph_cache = (
+                key,
+                weakref.ref(owner),
+                graph,
+                None if weights is None else weakref.ref(weights),
+            )
         return graph
 
     def _run_step_loop(self, ctx, closure, line_search_closure):
@@ -883,10 +999,12 @@ class LBFGS_Armijo(SegmentedLBFGSPolicy, Optimizer):
         n_iter = 0
         last_flags = 0
 
-        # Only internal graph objectives tolerate extra evaluations at the
+        # Only internal minimizer objectives tolerate extra evaluations at the
         # final coordinates. Arbitrary closures can have observable side effects.
-        interval = 16 if closure._graph_objective else 1
-        will_graph = interval > 1 and ctx.max_iter >= interval
+        graph_objective = bool(closure._graph_objective)
+        batched_poll = graph_objective or bool(getattr(closure, "_batched_poll", False))
+        interval = 16 if batched_poll else 1
+        will_graph = graph_objective and interval > 1 and ctx.max_iter >= interval
         if will_graph:
             flat_grad_buf.copy_(ctx.flat_grad)
             flat_grad = flat_grad_buf
@@ -895,6 +1013,7 @@ class LBFGS_Armijo(SegmentedLBFGSPolicy, Optimizer):
 
         owner = getattr(closure, "_graph_owner", None)
         weights = getattr(closure, "_graph_weights", None)
+        state_token = getattr(closure, "_graph_state_token", None)
         cache_key = (
             None
             if not will_graph or owner is None
@@ -902,6 +1021,7 @@ class LBFGS_Armijo(SegmentedLBFGSPolicy, Optimizer):
                 id(owner),
                 ctx.x.data_ptr(),
                 0 if weights is None else weights.data_ptr(),
+                state_token,
                 m_cap,
                 ctx.x.dtype,
                 dev,
@@ -987,7 +1107,7 @@ class LBFGS_Armijo(SegmentedLBFGSPolicy, Optimizer):
             # its full capacity as a launch bound and read its size on device.
             if submitted == 2 and will_graph:
                 graph = self._capture_outer_graph(
-                    cache_key, owner, dev, lambda: evaluate(2, m_cap)
+                    cache_key, owner, weights, dev, lambda: evaluate(2, m_cap)
                 )
             if graph is None:
                 evaluate(global_iter, min(m_cap, start_hist_count + submitted))

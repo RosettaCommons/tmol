@@ -8,6 +8,7 @@ import time
 import attrs
 import numpy
 import torch
+import torch.nn.modules.module as _nn_module
 
 from tmol.kinematics._kinematics import (
     BondDOFTypes,
@@ -18,23 +19,319 @@ from tmol.kinematics._kinematics import (
     PoseStackKinematicsModule,
 )
 from tmol.optimization._lbfgs_armijo import LBFGS_Armijo
-from tmol.score._score_function import ScoreFunction, _RenderedTopology
+from tmol.score._energy_term import EnergyTerm
+from tmol.score._score_function import (
+    ScoreFunction,
+    _FusedLJLKAndElecWholePoseModule,
+    _RenderedTopology,
+)
+from tmol.score._standard_terms import (
+    ConstraintEnergyTerm,
+    _ConstraintScoringPlan,
+    _eval_residue_energy_for_pose,
+)
 from tmol.score.common._cuda_graph import (
     capture_guard,
     capture_scoring_graphs,
     replay_scoring_graph,
 )
+from tmol.score.common._scoring_module import (
+    TermWholePoseScoringModule,
+    ZeroTermPoseScoringModule,
+)
+from tmol.score.na_torsion._na_torsion_energy_term import _eval_na_torsion_for_pose
 from tmol.types._torch import Tensor
 from tmol.utility._device import _check_same_device, _synchronize_device
 from tmol_core.cache import MoveMapSignature, same_move_map
 from tmol_core.kinematics.fold_forest import FoldForest
 from tmol_core.pose.bond_separation import InterBlockBondsep
+from tmol_core.pose.constraints import ConstraintSet
 from tmol_core.optimization.setup import LBFGS_DEFAULTS, validate_settings
 from tmol_core.pose.pose_stack import PoseStack
+from tmol_core.scoring.channels import TERM_KEY_BY_NAME
+
+_BUILTIN_CONSTRAINT_FUNCS = frozenset(
+    cb.__func__
+    for cb in (
+        ConstraintEnergyTerm.harmonic,
+        ConstraintEnergyTerm.harmonic_angle,
+        ConstraintEnergyTerm.harmonic_coordinate,
+        ConstraintEnergyTerm.bounded,
+        ConstraintEnergyTerm.circularharmonic,
+        ConstraintEnergyTerm.coordinate_flatbottom,
+    )
+)
 
 
 def _scorer_requires_eager_terms(scorer: object) -> bool:
     return bool(getattr(scorer, "_requires_eager_terms", lambda: True)())
+
+
+def _is_builtin_constraint_callback(fn: object) -> bool:
+    return (
+        getattr(fn, "__self__", None) is ConstraintEnergyTerm
+        and getattr(fn, "__func__", None) in _BUILTIN_CONSTRAINT_FUNCS
+    )
+
+
+def _is_stock_term_scoring_module(term: TermWholePoseScoringModule) -> bool:
+    key = TERM_KEY_BY_NAME.get(term.classname)
+    if key is None:
+        return False
+    score_fn = term.term_score_poses
+    cls = EnergyTerm._registered_term_class(key)
+    if cls._native:
+        return score_fn == cls._prepared_kernels().pose
+    if key == "constraint":
+        return (
+            getattr(score_fn, "__func__", None)
+            is ConstraintEnergyTerm._constraint_pose_scores_positional
+            and type(getattr(score_fn, "__self__", None)) is ConstraintEnergyTerm
+        )
+    if key == "ref":
+        return score_fn is _eval_residue_energy_for_pose
+    if key == "na_torsion":
+        return score_fn is _eval_na_torsion_for_pose
+    return False
+
+
+def _scorer_has_custom_callbacks(scorer: object) -> bool:
+    terms = getattr(scorer, "term_modules", None)
+    if terms is None:
+        return True
+    for term in terms:
+        if isinstance(
+            term, (ZeroTermPoseScoringModule, _FusedLJLKAndElecWholePoseModule)
+        ):
+            continue
+        if type(term) is not TermWholePoseScoringModule:
+            return True
+        if "_custom_score_term" in term.__dict__:
+            return True
+        if not _is_stock_term_scoring_module(term):
+            return True
+        constraint_set = None
+        constraint_plan = None
+        for param in getattr(term, "term_parameters", ()):
+            if isinstance(param, ConstraintSet):
+                constraint_set = param
+            elif isinstance(param, _ConstraintScoringPlan):
+                constraint_plan = param
+        if constraint_set is not None:
+            if any(
+                not _is_builtin_constraint_callback(fn)
+                for fn in constraint_set.constraint_functions
+            ):
+                return True
+            if constraint_set.n_constraints > 0 and (
+                constraint_plan is None
+                or any(
+                    not _is_builtin_constraint_callback(fn)
+                    for fn, _ in constraint_plan.groups
+                )
+            ):
+                return True
+    return False
+
+
+def _module_has_custom_hooks(module: object) -> bool:
+    return bool(
+        getattr(module, "_compiled_call_impl", None) is not None
+        or "forward" in getattr(module, "__dict__", ())
+        or getattr(module, "_forward_pre_hooks", None)
+        or getattr(module, "_forward_hooks", None)
+        or getattr(module, "_backward_pre_hooks", None)
+        or getattr(module, "_backward_hooks", None)
+    )
+
+
+def _tensor_has_hooks(tensor: torch.Tensor) -> bool:
+    return bool(
+        getattr(tensor, "_backward_hooks", None)
+        or getattr(tensor, "_post_accumulate_grad_hooks", None)
+    )
+
+
+def _tensor_is_dual(tensor: torch.Tensor) -> bool:
+    if torch.autograd.forward_ad.unpack_dual(tensor)[1] is not None:
+        return True
+    functorch = getattr(torch._C, "_functorch", None)
+    return bool(functorch is not None and functorch.is_functorch_wrapped_tensor(tensor))
+
+
+def _tensor_state_token(tensor: torch.Tensor, *, include_version: bool = True) -> tuple:
+    is_dual = _tensor_is_dual(tensor)
+    if is_dual:
+        return (
+            id(tensor),
+            None,
+            None,
+            tuple(tensor.shape),
+            None,
+            None,
+            tensor.dtype,
+            tensor.device,
+            tensor.requires_grad,
+            True,
+        )
+    return (
+        id(tensor),
+        tensor.data_ptr(),
+        None if not include_version or tensor.is_inference() else tensor._version,
+        tuple(tensor.shape),
+        tuple(tensor.stride()),
+        tensor.storage_offset(),
+        tensor.dtype,
+        tensor.device,
+        tensor.requires_grad,
+        False,
+    )
+
+
+def _is_stock_minimizer_network(network: object) -> bool:
+    return (
+        type(network) in (CartesianSfxnNetwork, KinForestSfxnNetwork)
+        and "forward" not in network.__dict__
+    )
+
+
+def _network_has_custom_hooks(network: object) -> bool:
+    if (
+        _nn_module._global_forward_pre_hooks
+        or _nn_module._global_forward_hooks
+        or _nn_module._global_backward_pre_hooks
+        or _nn_module._global_backward_hooks
+    ):
+        return True
+    if isinstance(network, torch.nn.Module):
+        for module in network.modules():
+            if _module_has_custom_hooks(module):
+                return True
+        for param in network.parameters():
+            if _tensor_has_hooks(param) or _tensor_is_dual(param):
+                return True
+    return False
+
+
+def _iter_scorer_live_tensors(scorer: object):
+    weights = getattr(scorer, "weights", None)
+    if isinstance(weights, torch.Tensor):
+        yield weights
+    term_offsets = getattr(scorer, "_term_offsets", None)
+    if isinstance(term_offsets, torch.Tensor):
+        yield term_offsets
+    for term in getattr(scorer, "term_modules", ()):
+        if isinstance(term, torch.nn.Module):
+            yield from term.parameters()
+            yield from term.buffers()
+        for param in getattr(term, "term_parameters", ()):
+            if isinstance(param, torch.Tensor):
+                yield param
+            elif isinstance(param, ConstraintSet):
+                yield param.constraint_params
+                yield param.constraint_atoms
+                yield param.constraint_function_inds
+
+
+def _scorer_has_live_grad_or_hooks(scorer: object) -> bool:
+    if getattr(scorer, "_has_trainable_term_parameters", False):
+        return True
+    fwd_guard = getattr(scorer, "_has_forward_ad_or_functorch_state", None)
+    if fwd_guard is not None and (fwd_guard() if callable(fwd_guard) else fwd_guard):
+        return True
+    for attr in (
+        "_can_replay_cuda_graph",
+        "_cuda_graph_eligible",
+        "_graph_replay_eligible",
+    ):
+        guard = getattr(scorer, attr, None)
+        if guard is not None and not (guard() if callable(guard) else guard):
+            return True
+    for tensor in _iter_scorer_live_tensors(scorer):
+        if tensor.requires_grad or _tensor_has_hooks(tensor) or _tensor_is_dual(tensor):
+            return True
+    return False
+
+
+def _scorer_live_state_token(scorer: object) -> tuple:
+    tokens: list[object] = []
+    for attr in (
+        "_graph_state_token",
+        "_live_state_token",
+        "graph_state_token",
+        "_cuda_graph_state_token",
+    ):
+        guard = getattr(scorer, attr, None)
+        if guard is not None:
+            tokens.append((attr, guard() if callable(guard) else guard))
+    weights = getattr(scorer, "weights", None)
+    if isinstance(weights, torch.Tensor):
+        tokens.append(("weights", _tensor_state_token(weights, include_version=False)))
+    term_offsets = getattr(scorer, "_term_offsets", None)
+    if isinstance(term_offsets, torch.Tensor):
+        tokens.append(("offset", _tensor_state_token(term_offsets)))
+    for term in getattr(scorer, "term_modules", ()):
+        for param in getattr(term, "term_parameters", ()):
+            if isinstance(param, ConstraintSet):
+                tokens.append(
+                    (
+                        "cs",
+                        id(param),
+                        tuple(
+                            (
+                                id(getattr(fn, "__self__", None)),
+                                id(getattr(fn, "__func__", fn)),
+                            )
+                            for fn in param.constraint_functions
+                        ),
+                        _tensor_state_token(param.constraint_params),
+                        _tensor_state_token(param.constraint_atoms),
+                        _tensor_state_token(param.constraint_function_inds),
+                    )
+                )
+    return tuple(tokens)
+
+
+def _can_use_outer_graph_scoring(scorer: object) -> bool:
+    weights = getattr(scorer, "weights", None)
+    return (
+        not _scorer_requires_eager_terms(scorer)
+        and not _scorer_has_custom_callbacks(scorer)
+        and not _scorer_has_live_grad_or_hooks(scorer)
+        and weights is not None
+        and not weights.is_inference()
+        and hasattr(scorer, "_graph_capturable_module")
+        and not (torch.is_autocast_enabled() and torch.is_autocast_cache_enabled())
+    )
+
+
+def _set_graph_scoring_weights(graph_scoring, weights: torch.Tensor) -> None:
+    if graph_scoring.weights is not weights or "weights" in graph_scoring._parameters:
+        graph_scoring._parameters.pop("weights", None)
+        object.__setattr__(graph_scoring, "weights", weights)
+
+
+def _eval_graph_scoring_value_and_grad(
+    graph_scoring,
+    weights: torch.Tensor,
+    coords_in: torch.Tensor,
+    wrt_tensor: torch.Tensor,
+    *,
+    for_outer_graph: bool = False,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    _set_graph_scoring_weights(graph_scoring, weights)
+    if for_outer_graph:
+        plan = getattr(graph_scoring, "_plan", None)
+        if plan is not None:
+            # Avoid capturing a throwaway inner plan graph during outer warmup.
+            plan._ag_hits.clear()
+    energy = graph_scoring(coords_in)
+    if energy.requires_grad:
+        (grad,) = torch.autograd.grad(energy.sum(), (wrt_tensor,), allow_unused=True)
+        grad = torch.zeros_like(wrt_tensor) if grad is None else grad.detach()
+    else:
+        grad = torch.zeros_like(wrt_tensor)
+    return energy.detach(), grad
 
 
 class _ReusableSfxnNetwork(torch.nn.Module):
@@ -151,7 +448,7 @@ class CartesianSfxnNetwork(_ReusableSfxnNetwork):
         wpsm = score_function.render_whole_pose_scoring_module(
             pose_stack, cuda_graph=False, movable_blocks=effective_mask
         )
-        self._init_score_tracking(score_function, pose_stack, wpsm)
+        plan = self._init_score_tracking(score_function, pose_stack, wpsm)
         self.full_coords = pose_stack.coords.clone().detach()
         self._frozen_indices = _frozen_atom_indices(pose_stack, effective_mask)
         self._uses_default_coord_mask = effective_mask is None
@@ -170,16 +467,31 @@ class CartesianSfxnNetwork(_ReusableSfxnNetwork):
         )
         if self._all_coords_movable:
             self.full_coords = self.masked_coords.view_as(self.full_coords)
+        object.__setattr__(self, "_graph_scoring", None)
+        self._use_outer_graph = False
         if (
             cuda_graph
             and self.masked_coords.numel() > 0
             and pose_stack.device.type == "cuda"
+            and _is_stock_minimizer_network(self)
             and not _scorer_requires_eager_terms(wpsm)
+            and not _scorer_has_custom_callbacks(wpsm)
+            and not _scorer_has_live_grad_or_hooks(wpsm)
         ):
             enable_plan = getattr(wpsm, "enable_plan_cuda_graph", None)
             if not (enable_plan is not None and enable_plan(pose_stack.coords)):
                 mode = cuda_graph if isinstance(cuda_graph, str) else "forward_backward"
-                wpsm.enable_cuda_graphs(pose_stack.coords, mode=mode)
+                if (
+                    plan is not None
+                    and mode == "forward_backward"
+                    and _can_use_outer_graph_scoring(wpsm)
+                ):
+                    graph_scoring = wpsm._graph_capturable_module(pose_stack.coords)
+                    _set_graph_scoring_weights(graph_scoring, wpsm.weights)
+                    object.__setattr__(self, "_graph_scoring", graph_scoring)
+                    self._use_outer_graph = True
+                else:
+                    wpsm.enable_cuda_graphs(pose_stack.coords, mode=mode)
         pose_for_atom = torch.div(
             self._coord_flat_idx, self.full_coords.shape[1], rounding_mode="floor"
         )
@@ -246,24 +558,56 @@ class CartesianSfxnNetwork(_ReusableSfxnNetwork):
     def _direct_value_and_grad(
         self, *, copy_grad: bool = True, use_graph: bool | None = None
     ) -> torch.Tensor | None:
-        vg_fn = getattr(self.whole_pose_scoring_module, "value_and_grad", None)
-        if vg_fn is None:
+        if not _is_stock_minimizer_network(self) or _network_has_custom_hooks(self):
             return None
-        with torch.no_grad():
-            coords = self._current_coords(detach=True)
-            if use_graph is None:
-                res = vg_fn(coords) if copy_grad else vg_fn(coords, copy_grad=False)
+        scorer = self.whole_pose_scoring_module
+        weights = getattr(scorer, "weights", None)
+        if (
+            _scorer_requires_eager_terms(scorer)
+            or _scorer_has_custom_callbacks(scorer)
+            or _scorer_has_live_grad_or_hooks(scorer)
+            or weights is None
+            or weights.is_inference()
+        ):
+            return None
+        vg_fn = getattr(scorer, "value_and_grad", None)
+        if vg_fn is not None:
+            with torch.no_grad():
+                coords = self._current_coords(detach=True)
+                if use_graph is None:
+                    res = vg_fn(coords) if copy_grad else vg_fn(coords, copy_grad=False)
+                else:
+                    res = vg_fn(coords, copy_grad=copy_grad, use_graph=use_graph)
+                if res is not None:
+                    energy, grad = res
+                    self.masked_coords.grad = (
+                        grad.view_as(self.masked_coords)
+                        if self._all_coords_movable
+                        else grad.view(-1, grad.shape[-1])[self._coord_flat_idx]
+                    )
+                    return energy
+        if self._graph_scoring is None or not _can_use_outer_graph_scoring(scorer):
+            return None
+        with torch.enable_grad():
+            masked_in = self.masked_coords.detach().requires_grad_(True)
+            if self._all_coords_movable:
+                coords_in = masked_in.view_as(self.full_coords)
             else:
-                res = vg_fn(coords, copy_grad=copy_grad, use_graph=use_graph)
-            if res is None:
-                return None
-            energy, grad = res
-            self.masked_coords.grad = (
-                grad.view_as(self.masked_coords)
-                if self._all_coords_movable
-                else grad.view(-1, grad.shape[-1])[self._coord_flat_idx]
+                coords_in = (
+                    self.full_coords.detach()
+                    .view(-1, self.full_coords.shape[-1])
+                    .index_put((self._coord_flat_idx,), masked_in)
+                    .view_as(self.full_coords)
+                )
+            energy, grad = _eval_graph_scoring_value_and_grad(
+                self._graph_scoring,
+                weights,
+                coords_in,
+                masked_in,
+                for_outer_graph=use_graph is False,
             )
-            return energy
+        self.masked_coords.grad = grad
+        return energy
 
     def forward(self) -> torch.Tensor:
         return self.whole_pose_scoring_module(self._current_coords())
@@ -415,21 +759,43 @@ class KinForestSfxnNetwork(_ReusableSfxnNetwork):
                 torch.Tensor,
                 torch.Tensor,
                 torch.Tensor,
+                tuple,
             ]
             | None
         ) = None
         self._use_direct_plan_cuda_graph = False
+        object.__setattr__(self, "_graph_scoring", None)
         self._plan = plan
         self._cuda_graphs: dict[str, object] = {}
         if (
             cuda_graph
             and self.masked_dofs.numel() > 0
-            and not (self.masked_dofs.is_cuda and _scorer_requires_eager_terms(wpsm))
+            and _is_stock_minimizer_network(self)
+            and not (
+                self.masked_dofs.is_cuda
+                and (
+                    _scorer_requires_eager_terms(wpsm)
+                    or _scorer_has_custom_callbacks(wpsm)
+                    or _scorer_has_live_grad_or_hooks(wpsm)
+                )
+            )
         ):
             mode = "forward_backward" if cuda_graph is True else cuda_graph
             if mode == "forward_backward" and self._can_use_direct_plan_cuda_graph(
                 plan
             ):
+                self._use_direct_plan_cuda_graph = True
+            elif (
+                plan is not None
+                and mode == "forward_backward"
+                and self.masked_dofs.is_cuda
+                and _can_use_outer_graph_scoring(wpsm)
+            ):
+                graph_scoring = wpsm._graph_capturable_module(
+                    self._kinematic_scoring.base_coords
+                )
+                _set_graph_scoring_weights(graph_scoring, wpsm.weights)
+                object.__setattr__(self, "_graph_scoring", graph_scoring)
                 self._use_direct_plan_cuda_graph = True
             else:
                 self.enable_cuda_graphs(mode)
@@ -446,7 +812,7 @@ class KinForestSfxnNetwork(_ReusableSfxnNetwork):
         self, masked_dofs: torch.Tensor, *, for_graph_capture: bool = False
     ) -> tuple[torch.Tensor, torch.Tensor] | None:
         vg_fn = getattr(self.whole_pose_scoring_module, "value_and_grad", None)
-        if vg_fn is None or masked_dofs.numel() == 0:
+        if masked_dofs.numel() == 0 or (vg_fn is None and self._graph_scoring is None):
             return None
         from tmol.kinematics.compiled._compiled_ops import (
             _forward_with_ht_op,
@@ -461,14 +827,29 @@ class KinForestSfxnNetwork(_ReusableSfxnNetwork):
         self._work_coords.view(-1, 3)[self._atom_idx] = kin_coords[1:].to(
             self._work_coords.dtype
         )
-        res = (
-            vg_fn(self._work_coords, copy_grad=False, use_graph=False)
-            if for_graph_capture
-            else vg_fn(self._work_coords, copy_grad=False)
-        )
+        res = None
+        if vg_fn is not None:
+            res = (
+                vg_fn(self._work_coords, copy_grad=False, use_graph=False)
+                if for_graph_capture
+                else vg_fn(self._work_coords, copy_grad=False)
+            )
         if res is None:
-            return None
-        energy, coord_grad = res
+            if self._graph_scoring is None or not _can_use_outer_graph_scoring(
+                self.whole_pose_scoring_module
+            ):
+                return None
+            with torch.enable_grad():
+                coords_in = self._work_coords.detach().requires_grad_(True)
+                energy, coord_grad = _eval_graph_scoring_value_and_grad(
+                    self._graph_scoring,
+                    self.whole_pose_scoring_module.weights,
+                    coords_in,
+                    coords_in,
+                    for_outer_graph=for_graph_capture,
+                )
+        else:
+            energy, coord_grad = res
         self._work_kin_grad[1:] = coord_grad.view(-1, 3)[self._atom_idx].to(
             self.kin_dtype
         )
@@ -494,21 +875,42 @@ class KinForestSfxnNetwork(_ReusableSfxnNetwork):
         )
 
     def _enable_direct_plan_cuda_graph(self, plan) -> bool:
-        if not self._can_use_direct_plan_cuda_graph(plan):
+        if not self._use_direct_plan_cuda_graph:
             return False
         if self._direct_cg is not None:
             return True
+        scorer = self.whole_pose_scoring_module
+        if (
+            not _is_stock_minimizer_network(self)
+            or _network_has_custom_hooks(self)
+            or _scorer_requires_eager_terms(scorer)
+            or _scorer_has_custom_callbacks(scorer)
+            or _scorer_has_live_grad_or_hooks(scorer)
+            or scorer.weights is None
+            or scorer.weights.is_inference()
+            or (
+                self._graph_scoring is not None
+                and not _can_use_outer_graph_scoring(scorer)
+            )
+        ):
+            return False
         with torch.no_grad():
             static_in = self.masked_dofs.detach().clone()
-            captured_weights = self.whole_pose_scoring_module.weights
+            captured_weights = scorer.weights
+            captured_state = _scorer_live_state_token(scorer)
             stream = torch.cuda.Stream(device=static_in.device)
             stream.wait_stream(torch.cuda.current_stream(static_in.device))
-            with torch.cuda.stream(stream):
+            with torch.cuda.device(static_in.device), torch.cuda.stream(stream):
                 warm = self._direct_eval_body(static_in, for_graph_capture=True)
                 if warm is None:
                     return False
                 graph = torch.cuda.CUDAGraph()
-                with capture_guard(), torch.cuda.graph(graph, stream=stream):
+                with (
+                    capture_guard(),
+                    torch.cuda.graph(
+                        graph, stream=stream, capture_error_mode="thread_local"
+                    ),
+                ):
                     res = self._direct_eval_body(static_in, for_graph_capture=True)
                     assert res is not None
                     static_e, static_g = res
@@ -519,16 +921,35 @@ class KinForestSfxnNetwork(_ReusableSfxnNetwork):
                 static_e,
                 static_g,
                 captured_weights,
+                captured_state,
             )
         return True
 
     def _direct_value_and_grad(
         self, *, copy_grad: bool = True, use_graph: bool | None = None
     ) -> torch.Tensor | None:
-        if self._cuda_graphs:
+        if (
+            self._cuda_graphs
+            or not _is_stock_minimizer_network(self)
+            or _network_has_custom_hooks(self)
+        ):
             return None
-        if _scorer_requires_eager_terms(self.whole_pose_scoring_module):
+        scorer = self.whole_pose_scoring_module
+        weights = getattr(scorer, "weights", None)
+        if (
+            _scorer_requires_eager_terms(scorer)
+            or _scorer_has_custom_callbacks(scorer)
+            or _scorer_has_live_grad_or_hooks(scorer)
+            or weights is None
+            or weights.is_inference()
+            or (
+                self._graph_scoring is not None
+                and not _can_use_outer_graph_scoring(scorer)
+            )
+        ):
+            self._direct_cg = None
             return None
+        state_token = _scorer_live_state_token(scorer)
         want_graph = (
             self._use_direct_plan_cuda_graph if use_graph is None else use_graph
         )
@@ -541,15 +962,15 @@ class KinForestSfxnNetwork(_ReusableSfxnNetwork):
                     with torch.cuda.device(self.masked_dofs.device):
                         capturing = torch.cuda.is_current_stream_capturing()
             if not capturing and want_graph and self._use_direct_plan_cuda_graph:
-                if (
-                    self._direct_cg is not None
-                    and self.whole_pose_scoring_module.weights is not self._direct_cg[4]
+                if self._direct_cg is not None and (
+                    weights is not self._direct_cg[4]
+                    or state_token != self._direct_cg[5]
                 ):
                     self._direct_cg = None
                 if self._direct_cg is None:
                     self._enable_direct_plan_cuda_graph(self._plan)
                 if self._direct_cg is not None:
-                    graph, static_in, static_e, static_g, _ = self._direct_cg
+                    graph, static_in, static_e, static_g, _, _ = self._direct_cg
                     static_in.copy_(self.masked_dofs.detach())
                     graph.replay()
                     self.masked_dofs.grad = static_g.clone() if copy_grad else static_g
@@ -750,20 +1171,47 @@ def _run_min(
             optimizer_kwargs["n_segments"] = n_segments
 
     optimizer = optimizer_cls(sfxn_module.parameters(), **optimizer_kwargs)
-    direct_vg_internal = getattr(sfxn_module, "_direct_value_and_grad", None)
+    is_stock_network = _is_stock_minimizer_network(sfxn_module)
+    direct_vg_internal = (
+        getattr(sfxn_module, "_direct_value_and_grad", None)
+        if is_stock_network
+        else None
+    )
     direct_vg = (
         direct_vg_internal
         if direct_vg_internal is not None
-        else getattr(sfxn_module, "direct_value_and_grad", None)
+        else (
+            getattr(sfxn_module, "direct_value_and_grad", None)
+            if is_stock_network
+            else None
+        )
     )
     scorer = getattr(sfxn_module, "whole_pose_scoring_module", None)
-    graph_objective = not (
-        scorer is not None and _scorer_requires_eager_terms(scorer)
-    ) and (
-        getattr(sfxn_module, "_use_direct_plan_cuda_graph", False)
-        or getattr(sfxn_module, "_direct_cg", None) is not None
-        or getattr(scorer, "_use_plan_cuda_graph", False)
+    use_graph_scoring = getattr(sfxn_module, "_graph_scoring", None) is not None
+    has_hooks = _network_has_custom_hooks(sfxn_module)
+    eager_scorer = scorer is not None and _scorer_requires_eager_terms(scorer)
+    custom_callbacks = scorer is not None and _scorer_has_custom_callbacks(scorer)
+    weights = None if scorer is None else getattr(scorer, "weights", None)
+    live_grad_or_hooks = scorer is not None and _scorer_has_live_grad_or_hooks(scorer)
+    stock_eligible = (
+        is_stock_network
+        and scorer is not None
+        and not has_hooks
+        and not eager_scorer
+        and not custom_callbacks
+        and not live_grad_or_hooks
     )
+    graph_objective = (
+        stock_eligible
+        and not (use_graph_scoring and not _can_use_outer_graph_scoring(scorer))
+        and (
+            getattr(sfxn_module, "_use_direct_plan_cuda_graph", False)
+            or getattr(sfxn_module, "_direct_cg", None) is not None
+            or getattr(sfxn_module, "_use_outer_graph", False)
+            or getattr(scorer, "_use_plan_cuda_graph", False)
+        )
+    )
+    batched_poll = stock_eligible
     use_outer_graph = isinstance(
         optimizer, LBFGS_Armijo
     ) and optimizer._will_capture_outer_graph(
@@ -796,8 +1244,14 @@ def _run_min(
         return E if segmented else total
 
     closure._graph_objective = graph_objective
+    closure._batched_poll = batched_poll
     closure._graph_owner = sfxn_module
-    closure._graph_weights = None if scorer is None else scorer.weights
+    closure._graph_weights = weights
+    closure._graph_state_token = (
+        None
+        if not graph_objective or scorer is None
+        else _scorer_live_state_token(scorer)
+    )
 
     def value_only_closure() -> torch.Tensor:
         with torch.no_grad():
