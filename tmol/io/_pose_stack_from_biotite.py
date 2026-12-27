@@ -33,7 +33,7 @@ from tmol.pose._packed_block_types import PackedBlockTypes
 from tmol_core.pose.pose_stack import PoseStack
 from tmol.types._functional import _validate_args
 from tmol.utility import resolve_device
-from tmol.utility._device import _check_same_device
+from tmol.utility._device import _check_same_device, _numpy_from_tensors
 from tmol.utility.weak_identity_cache import WeakIdentityLRU
 from tmol_core.io import extended as _extended
 from tmol_core.io import structure_context as _structure_context
@@ -111,8 +111,7 @@ class _PreparedAtom37PoseTopology:
     pose_stack: PoseStack
     canonical_atom_mapping: torch.Tensor
     pose_atom_mapping: torch.Tensor
-    block_leaf_atom_is_missing: torch.Tensor
-    pose_atom_is_missing: torch.Tensor
+    block_atom: torch.Tensor
     block_has_missing_atoms: torch.Tensor
     real_atoms: torch.Tensor
     mapped_is_nonleaf: torch.Tensor
@@ -160,54 +159,37 @@ class _PreparedAtom37PoseTopology:
         if methyl_branch_is_equivalent is not None:
             eligible = eligible & methyl_branch_is_equivalent
         epi, ebi = torch.nonzero(eligible, as_tuple=True)
-        empty1 = torch.empty((0,), dtype=torch.int64, device=dev)
-        def_map = torch.empty((0, 4), dtype=torch.int64, device=dev)
-        desired_for_blocks = swap_block = swap_rows = swap_canonical = empty1
-        if len(epi):
-            def_atoms = (
-                pose_stack.block_coord_offset64[epi, ebi].unsqueeze(-1)
-                + definitions[btypes[epi, ebi]]
-            )
-            def_map = pose_to_map[epi.unsqueeze(-1), def_atoms]
-            all_mapped = (def_map >= 0).all(dim=-1)
-            epi, ebi, def_map = epi[all_mapped], ebi[all_mapped], def_map[all_mapped]
-            if len(epi):
-                desired_for_blocks = desired_signs[btypes[epi, ebi]]
-                block_slot = torch.full(btypes.shape, -1, dtype=torch.int64, device=dev)
-                block_slot[epi, ebi] = torch.arange(len(epi), device=dev)
-                row_slot = block_slot[pose_ind, block_ind]
-                swapped_ba = swaps[block_type, block_atom]
-                swap_rows = torch.nonzero(
-                    (row_slot >= 0) & (swapped_ba != block_atom), as_tuple=True
-                )[0]
-                swap_block = row_slot[swap_rows]
-                swap_canonical = can_map[block_type[swap_rows], swapped_ba[swap_rows]]
+        def_atoms = (
+            pose_stack.block_coord_offset64[epi, ebi, None]
+            + definitions[btypes[epi, ebi]]
+        )
+        def_map = pose_to_map[epi[:, None], def_atoms]
+        all_mapped = (def_map >= 0).all(dim=-1)
+        epi, ebi, def_map = epi[all_mapped], ebi[all_mapped], def_map[all_mapped]
+        block_slot = torch.full_like(btypes, -1)
+        block_slot[epi, ebi] = torch.arange(len(epi), device=dev)
+        row_slot = block_slot[pose_ind, block_ind]
+        swapped_ba = swaps[block_type, block_atom]
+        swap_rows = torch.nonzero(
+            (row_slot >= 0) & (swapped_ba != block_atom), as_tuple=True
+        )[0]
         return cls(
             pose_stack=_clone_pose_topology(pose_stack),
             canonical_atom_mapping=can_map_rows,
             pose_atom_mapping=ps_map_rows,
-            block_leaf_atom_is_missing=torch.zeros(
-                (
-                    pose_stack.n_poses,
-                    pose_stack.max_n_blocks,
-                    pose_stack.max_n_block_atoms,
-                ),
-                dtype=torch.bool,
-                device=dev,
-            ),
-            pose_atom_is_missing=torch.zeros(
-                pose_stack.coords.shape[:2], dtype=torch.bool, device=dev
-            ),
+            block_atom=block_atom,
             block_has_missing_atoms=block_has_missing_atoms,
             real_atoms=pose_stack.real_atoms,
             mapped_is_nonleaf=~pbt.is_leaf_atom[block_type, block_atom],
             mapped_has_sibling=(sibling >= 0) & (sibling_map >= 0),
             mapped_sibling=sibling_map.clamp_min(0),
             methyl_def_mapping=def_map,
-            methyl_desired_sign=desired_for_blocks,
-            methyl_swap_block=swap_block,
+            methyl_desired_sign=desired_signs[btypes[epi, ebi]],
+            methyl_swap_block=row_slot[swap_rows],
             methyl_swap_rows=swap_rows,
-            methyl_swap_canonical_atom=swap_canonical,
+            methyl_swap_canonical_atom=can_map[
+                block_type[swap_rows], swapped_ba[swap_rows]
+            ],
             canonical_atom_occupancy=atom_occupancy,
             canonical_atom_b_factor=atom_b_factor,
         )
@@ -218,10 +200,8 @@ class _PreparedAtom37PoseTopology:
         ps = self.pose_stack
         mapping, pose_mapping = self.canonical_atom_mapping, self.pose_atom_mapping
         source_coords = canonical_coords[mapping[:, 0], mapping[:, 1], mapping[:, 2]]
-        finite = torch.isfinite(source_coords).all(dim=-1)
         pose_ind, pose_atom = pose_mapping[:, 0], pose_mapping[:, 1]
         block_ind = mapping[:, 1]
-        block_atom = pose_atom - ps.block_coord_offset64[pose_ind, block_ind]
         if len(self.methyl_desired_sign):
             defining = source_coords[self.methyl_def_mapping]
             present = torch.isfinite(defining).all(dim=(-1, -2))
@@ -240,17 +220,16 @@ class _PreparedAtom37PoseTopology:
                     source_coords = canonical_coords[
                         mapping[:, 0], mapping[:, 1], mapping[:, 2]
                     ]
-                    finite = torch.isfinite(source_coords).all(dim=-1)
 
-        missing = ~finite
-        block_leaf_missing = self.block_leaf_atom_is_missing.clone()
-        block_leaf_missing[
-            pose_ind[missing], block_ind[missing], block_atom[missing]
-        ] = True
-        pose_missing = self.pose_atom_is_missing.clone()
-        pose_missing[pose_ind[missing], pose_atom[missing]] = True
+        missing = ~torch.isfinite(source_coords).all(dim=-1)
+        block_leaf_missing = missing.new_zeros(
+            (*ps.block_type_ind.shape, ps.max_n_block_atoms)
+        )
+        block_leaf_missing[pose_ind, block_ind, self.block_atom] = missing
+        pose_missing = missing.new_zeros(ps.coords.shape[:2])
+        pose_missing[pose_ind, pose_atom] = missing
         coords = torch.zeros_like(ps.coords)
-        coords[pose_ind[finite], pose_atom[finite]] = source_coords[finite]
+        coords[pose_ind, pose_atom] = source_coords.masked_fill(missing[:, None], 0)
 
         common = (
             ps.block_coord_offset,
@@ -269,8 +248,8 @@ class _PreparedAtom37PoseTopology:
             self.canonical_atom_occupancy is not None
             or self.canonical_atom_b_factor is not None
         ):
-            src_rows = tuple(mapping.cpu().numpy().T)
-            pose_rows = tuple(pose_mapping.cpu().numpy().T)
+            src, dst = _numpy_from_tensors(mapping, pose_mapping)
+            src_rows, pose_rows = tuple(src.T), tuple(dst.T)
             for name, values in (
                 ("atom_occupancy", self.canonical_atom_occupancy),
                 ("atom_b_factor", self.canonical_atom_b_factor),
@@ -284,8 +263,6 @@ class _PreparedAtom37PoseTopology:
         missing = ~torch.isfinite(canonical_coords[m[:, 0], m[:, 1], m[:, 2]]).all(
             dim=-1
         )
-        if not bool(missing.any()):
-            return False
         sibling_ok = self.mapped_has_sibling & ~missing[self.mapped_sibling]
         return bool((missing & self.mapped_is_nonleaf & ~sibling_ok).any())
 
@@ -421,11 +398,7 @@ class PreparedAtom37PoseBuilder:
             raise ValueError(
                 f"Biotite structure has {t_poses} poses but atom37_coords has {n_poses}"
             )
-        coords = (
-            template.coords.clone()
-            if t_poses == n_poses
-            else template.coords.expand(n_poses, *template.coords.shape[1:]).clone()
-        )
+        coords = template.coords.expand(n_poses, *template.coords.shape[1:]).clone()
         source_coords = atom37_coords[:, self.mapped_token_id, self.mapped_slot]
         has_inf = torch.isinf(source_coords).any(dim=-1)
         nan_count = torch.isnan(source_coords).sum(dim=-1)
@@ -450,30 +423,27 @@ class PreparedAtom37PoseBuilder:
     def _canonical_form(self, coords: torch.Tensor) -> CanonicalForm:
         template = self.canonical_template
         n_poses = coords.shape[0]
-        same = template.coords.shape[0] == n_poses
-        bond_fields = (
-            "disulfides",
-            "cyclic_bonds",
-            "covalent_bonds",
-            "metal_coordination",
-        )
-        fields = {}
-        for f in attr.fields(CanonicalForm):
-            val = getattr(template, f.name)
-            if f.name == "coords":
-                fields[f.name] = coords
-            elif val is None or same:
-                fields[f.name] = val
-            elif f.name in bond_fields:
-                bonds = val.repeat(n_poses, 1)
-                bonds[:, 0] = torch.arange(
-                    n_poses, device=coords.device
-                ).repeat_interleave(val.shape[0])
-                fields[f.name] = bonds
-            elif isinstance(val, torch.Tensor):
-                fields[f.name] = val.expand(n_poses, *val.shape[1:]).clone()
-            else:
-                fields[f.name] = numpy.repeat(val, n_poses, axis=0)
+        fields = attr.asdict(template, recurse=False)
+        if template.coords.shape[0] != n_poses:
+            for name, val in fields.items():
+                if name == "coords" or val is None:
+                    continue
+                if name in (
+                    "disulfides",
+                    "cyclic_bonds",
+                    "covalent_bonds",
+                    "metal_coordination",
+                ):
+                    bonds = val.repeat(n_poses, 1)
+                    bonds[:, 0] = torch.arange(
+                        n_poses, device=coords.device
+                    ).repeat_interleave(len(val))
+                    fields[name] = bonds
+                elif isinstance(val, torch.Tensor):
+                    fields[name] = val.expand(n_poses, *val.shape[1:]).clone()
+                else:
+                    fields[name] = numpy.repeat(val, n_poses, axis=0)
+        fields["coords"] = coords
         return CanonicalForm(**fields)
 
 

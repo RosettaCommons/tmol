@@ -9,7 +9,7 @@ import torch
 from tmol_core.chemical import _site_connections, _site_metal
 from tmol.io._canonical import CanonicalOrdering, _canonical_form_from_pose_stack
 from tmol.io.details._canonical_details import (
-    _assign_block_types,
+    _wire_block_types,
     _find_cyclic_closures,
     _left_justify_canonical_form,
     _normalize_methyl_block_coords,
@@ -25,6 +25,7 @@ from tmol_core.pose.pose_stack import PoseStack
 from tmol.types._array import NDArray
 from tmol.types._functional import _validate_args
 from tmol.types._torch import Tensor
+from tmol.utility._device import _numpy_from_tensors
 from tmol_core.io.canonical_records import CanonicalResidueOrder
 from tmol_core.io.canonical_selection import (
     resolve_canonical_variants_host,
@@ -153,8 +154,13 @@ def _pose_stack_from_canonical_form(  # noqa: C901
             coords,
             atom_is_present,
         )
-        return v_t.cpu().numpy(), obs, pres_t.cpu().numpy()
+        variants, present = _numpy_from_tensors(v_t, pres_t)
+        return variants, obs, present
 
+    types, xyz, present, chains = _numpy_from_tensors(
+        res_types, coords, atom_is_present, chain_id
+    )
+    bonds = None if covalent_bonds is None else covalent_bonds.cpu().numpy()
     (
         pbt,
         found_dslf_np,
@@ -167,9 +173,9 @@ def _pose_stack_from_canonical_form(  # noqa: C901
     ) = resolve_canonical_variants_host(
         canonical_ordering,
         pbt,
-        res_types.cpu().numpy(),
-        coords.detach().cpu().numpy(),
-        atom_is_present.cpu().numpy(),
+        types,
+        xyz,
+        present,
         disulfides=None if disulfides is None else disulfides.cpu().numpy(),
         find_additional_disulfides=find_additional_disulfides,
         explicit_protonation=(
@@ -179,17 +185,12 @@ def _pose_stack_from_canonical_form(  # noqa: C901
         required_metal_donors=required_metal_donors,
         find_additional_metal_coordination=find_additional_metal_coordination,
         require_all_metal_donors=require_all_metal_donors,
-        extra_bonds=None if covalent_bonds is None else covalent_bonds.cpu().numpy(),
+        extra_bonds=bonds,
         grow_palette=lambda cur, patches, _mcls: _with_donor_patches(cur, patches),
         resolve_histidine=_resolve_his,
         on_metal_swaps=_apply_swaps,
         skip_single_res_disulfide=True,
     )
-    found_disulfides = torch.from_numpy(found_dslf_np.astype(numpy.int64)).to(device)
-    res_type_variants = torch.from_numpy(variants_np).to(
-        device=device, dtype=res_types.dtype
-    )
-    resolved_atom_is_present = torch.from_numpy(resolved_present_np).to(device)
     cyclic_closures = _find_cyclic_closures(
         canonical_ordering,
         chain_id,
@@ -199,20 +200,18 @@ def _pose_stack_from_canonical_form(  # noqa: C901
         find_additional_cyclic_closures,
     )
 
-    block_types64, inter_residue_connections64, inter_block_bondsep = (
-        _assign_block_types(
-            canonical_ordering,
-            pbt,
-            resolved_atom_is_present,
-            chain_id,
-            res_types,
-            res_type_variants,
-            found_disulfides,
-            res_not_connected,
-            cyclic_closures,
-            covalent_bonds,
-            metal_rows.tolist(),
-        )
+    block_types64, inter_residue_connections64, inter_block_bondsep = _wire_block_types(
+        canonical_ordering,
+        pbt,
+        present=resolved_present_np,
+        chains=chains,
+        types=types,
+        variants=variants_np,
+        disulfides=found_dslf_np,
+        gaps=None if res_not_connected is None else res_not_connected.cpu().numpy(),
+        cycles=cyclic_closures.cpu().numpy(),
+        covalent_bonds=bonds,
+        metal_rows=metal_rows,
     )
     (
         block_coords,
@@ -267,8 +266,9 @@ def _pose_stack_from_canonical_form(  # noqa: C901
     )
 
     if atom_occupancy is not None or atom_b_factor is not None:
-        real_block_atoms_np = real_block_atoms.cpu().numpy()
-        pose_at_is_real_np = pose_at_is_real.cpu().numpy()
+        real_block_atoms_np, pose_at_is_real_np = _numpy_from_tensors(
+            real_block_atoms, pose_at_is_real
+        )
 
     def _pack_atom_meta(values, default):
         out = numpy.full(pose_stack_coords.shape[:2], default, dtype=numpy.float32)

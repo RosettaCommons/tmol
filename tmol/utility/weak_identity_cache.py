@@ -54,7 +54,7 @@ def _plan_for_type(cls: type) -> tuple[int, object]:
         or issubclass(cls, (numpy.generic, type))
     ):
         plan = (_KIND_LEAF, None)
-    elif cls is torch.Tensor or issubclass(cls, torch.Tensor):
+    elif issubclass(cls, torch.Tensor):
         plan = (_KIND_TENSOR, None)
     elif cls is dict:
         plan = (_KIND_DICT, None)
@@ -64,25 +64,15 @@ def _plan_for_type(cls: type) -> tuple[int, object]:
         plan = (_KIND_MAPPING, None)
     elif issubclass(cls, (tuple, list, set, frozenset)):
         plan = (_KIND_SEQ, None)
-    elif is_dataclass(cls):
-        names = tuple(field.name for field in fields(cls))
-        if not names:
-            plan = (_KIND_LEAF, None)
-        elif len(names) == 1:
-            plan = (_KIND_SINGLE_FIELD, attrgetter(names[0]))
-        else:
-            plan = (_KIND_MULTI_FIELD, attrgetter(*names))
     else:
-        attrs_fields = getattr(cls, "__attrs_attrs__", ())
-        if not attrs_fields:
-            plan = (_KIND_LEAF, None)
-        elif len(attrs_fields) == 1:
-            plan = (_KIND_SINGLE_FIELD, attrgetter(attrs_fields[0].name))
+        members = (
+            fields(cls) if is_dataclass(cls) else getattr(cls, "__attrs_attrs__", ())
+        )
+        if members:
+            kind = _KIND_SINGLE_FIELD if len(members) == 1 else _KIND_MULTI_FIELD
+            plan = (kind, attrgetter(*(field.name for field in members)))
         else:
-            plan = (
-                _KIND_MULTI_FIELD,
-                attrgetter(*(field.name for field in attrs_fields)),
-            )
+            plan = (_KIND_LEAF, None)
     if len(_TYPE_PLAN) >= _TYPE_PLAN_MAXSIZE:
         _TYPE_PLAN.clear()
     _TYPE_PLAN[cls] = plan
