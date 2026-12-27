@@ -5,6 +5,7 @@ reference aliases, explicit connection-owned parameters and improper ownership.
 Only a frontend owns annotation lifetime and device transfer.
 """
 
+import array
 import logging
 import types
 from itertools import chain, permutations, product
@@ -40,7 +41,6 @@ CROSS_RES_PREFIX = "+"
 _CART_DB_IMPROPER_ROOTS = WeakIdentityLRU(capacity=32)
 _CART_RES_PARAMS_CACHE = WeakIdentityLRU(capacity=1024)
 _CART_BLOCK_SUBGRAPHS_CACHE = WeakIdentityLRU(capacity=1024)
-_CART_MATCHES = WeakIdentityLRU(capacity=1024)
 _CART_PACKED_CACHE = WeakIdentityLRU(capacity=16)
 
 
@@ -49,22 +49,57 @@ def _build_cartbonded_hashtable(
     atom_id_index: dict[str, int],
     *,
     need_int_key_map: bool,
+    need_str_key_map: bool = True,
     padded_key: Any = None,
 ):
     """Build hash_keys and hash_values bit-identical to _add_to_hashtable."""
     total_size = max(len(named_params), 1)
     table_size = total_size * 2
-    keys_rows = [(-1, -1, -1, -1, -1)] * table_size
-    val_rows = [(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)] * total_size
     str_key_to_index: dict[tuple[str, ...], int] = {}
     param_key_to_index: dict[tuple[int, ...], int] = {}
-
     get_id = atom_id_index.__getitem__
     pads = ((), (-1,), (-1, -1), (-1, -1, -1))
+
+    if all(len(key) <= 4 for key in named_params):
+        kbuf = array.array("i", [-1]) * (table_size * 5)
+        vbuf = array.array("f", [0.0]) * (total_size * 7)
+        for cur_val, (key_w_str, value) in enumerate(named_params.items()):
+            if need_str_key_map:
+                str_key_to_index[key_w_str] = cur_val
+            key = tuple(map(get_id, key_w_str))
+            h = 0x1234
+            for kv in key:
+                h = (kv ^ h) * 3141 % table_size
+            base = h * 5
+            while kbuf[base + 4] != -1:
+                h = 0 if h + 1 == table_size else h + 1
+                base = h * 5
+            for idx_k, kv in enumerate(key):
+                kbuf[base + idx_k] = kv
+            kbuf[base + 4] = cur_val
+            if need_int_key_map:
+                param_key_to_index[
+                    key + pads[4 - len(key)] if padded_key is None else padded_key(key)
+                ] = cur_val
+            vbase = cur_val * 7
+            for idx_v, vv in enumerate(value):
+                vbuf[vbase + idx_v] = vv
+
+        hash_keys = (
+            numpy.frombuffer(kbuf, dtype=numpy.int32).reshape(table_size, 5).copy()
+        )
+        hash_values = (
+            numpy.frombuffer(vbuf, dtype=numpy.float32).reshape(total_size, 7).copy()
+        )
+        return hash_keys, hash_values, str_key_to_index, param_key_to_index
+
+    keys_rows = [(-1, -1, -1, -1, -1)] * table_size
+    val_rows = [(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)] * total_size
     for cur_val, (key_w_str, value) in enumerate(named_params.items()):
-        str_key_to_index[key_w_str] = cur_val
+        if need_str_key_map:
+            str_key_to_index[key_w_str] = cur_val
         key = tuple(map(get_id, key_w_str))
-        padded = key + pads[4 - len(key)]
+        padded = key + (pads[4 - len(key)] if len(key) <= 4 else ())
         h = _hash_fun(key, table_size)
         while keys_rows[h][-1] != -1:
             h = (h + 1) % table_size
@@ -73,21 +108,15 @@ def _build_cartbonded_hashtable(
             param_key_to_index[padded if padded_key is None else padded_key(key)] = (
                 cur_val
             )
-        vlen = len(value)
         val_rows[cur_val] = (
-            tuple(value) if vlen == 7 else (*value, *(0.0,) * (7 - vlen))
+            tuple(value) if len(value) == 7 else (*value, *(0.0,) * (7 - len(value)))
         )
-
-    if all(len(key) <= 4 for key in named_params):
-        # Stream fixed-width rows, avoiding per-row NumPy shape discovery.
-        hash_keys = numpy.fromiter(
-            chain.from_iterable(keys_rows), numpy.int32, table_size * 5
-        )
-        hash_keys.resize((table_size, 5))
-    else:
-        hash_keys = numpy.asarray(keys_rows, dtype=numpy.int32)
-    hash_values = numpy.asarray(val_rows, dtype=numpy.float32)
-    return hash_keys, hash_values, str_key_to_index, param_key_to_index
+    return (
+        numpy.asarray(keys_rows, dtype=numpy.int32),
+        numpy.asarray(val_rows, dtype=numpy.float32),
+        str_key_to_index,
+        param_key_to_index,
+    )
 
 
 @attrs.define(auto_attribs=True, slots=True, frozen=True)
@@ -281,8 +310,45 @@ class CartBondedPreparation(AtomNames, PalettePreparation):
             return types.MappingProxyType({})
 
         def _build_frozen():
-            raw = self._build_params_for_res(res)
-            return types.MappingProxyType({k: tuple(v) for k, v in raw.items()})
+            prefix = "WILDCARD_ID:" if res == "wildcard" else f"UNIQUE_ID:{res}:"
+            names: dict[str, str] = {}
+
+            def _map(atom: str) -> str:
+                mapped = names.get(atom)
+                if mapped is not None:
+                    return mapped
+                mapped = (
+                    "CROSS_ID:" + atom[len(CROSS_RES_PREFIX) :]
+                    if atom.startswith(CROSS_RES_PREFIX)
+                    else prefix + atom
+                )
+                names[atom] = mapped
+                return mapped
+
+            result: dict[tuple[str, ...], tuple[Any, ...]] = {}
+            for p in cart_res.length_parameters:
+                result[(_map(p.atm1), _map(p.atm2))] = (p.type, p.x0, p.K)
+            for p in cart_res.angle_parameters:
+                result[(_map(p.atm1), _map(p.atm2), _map(p.atm3))] = (
+                    p.type,
+                    p.x0,
+                    p.K,
+                )
+            for p in chain(
+                cart_res.torsion_parameters,
+                cart_res.improper_parameters,
+                cart_res.hxltorsion_parameters,
+            ):
+                result[(_map(p.atm1), _map(p.atm2), _map(p.atm3), _map(p.atm4))] = (
+                    p.type,
+                    p.k1,
+                    p.k2,
+                    p.k3,
+                    p.phi1,
+                    p.phi2,
+                    p.phi3,
+                )
+            return types.MappingProxyType(result)
 
         return _cached_or_build(_CART_RES_PARAMS_CACHE, cart_res, res, _build_frozen)
 
@@ -499,54 +565,83 @@ class CartBondedPreparation(AtomNames, PalettePreparation):
     def prepare_block(self, block_type: Any) -> CartBondedBlockAnnotations:
         return self._prepare_block_annotation(block_type, frozen=False)
 
+    @staticmethod
+    def _pack4(ids: numpy.ndarray) -> numpy.ndarray:
+        return (
+            ((ids[:, 0] + 1).astype(numpy.uint64) << 48)
+            | ((ids[:, 1] + 1).astype(numpy.uint64) << 32)
+            | ((ids[:, 2] + 1).astype(numpy.uint64) << 16)
+            | (ids[:, 3] + 1).astype(numpy.uint64)
+        )
+
+    @staticmethod
     def _resolve_fast_subgraph_param_indices(
-        self,
-        block_types,
-        block_annotations,
-        subgraph_offsets,
-        total_subgraphs,
-        str_key_to_index,
-        wildcard_dict,
-    ):
-        subgraph_param_indices = numpy.full(total_subgraphs, -1, dtype=numpy.int32)
-        # Resolve local rows against their actual residue records. Reordering a
-        # palette changes global parameter indices, not the winning local keys.
-        records = self.cart_database.residue_params
-        wildcard = records.get("wildcard")
-        wildcard_keys = None
-        lookups = {}
-        for i, (bt, ann) in enumerate(zip(block_types, block_annotations)):
-            name = self._parameter_name(bt)
-            graphs = ann.cartbonded_subgraphs
+        subgraphs: numpy.ndarray,
+        sizes: numpy.ndarray,
+        atom_unique_ids: numpy.ndarray,
+        atom_wildcard_ids: numpy.ndarray,
+        hash_keys: numpy.ndarray,
+    ) -> numpy.ndarray:
+        n_sub = len(subgraphs)
+        if n_sub == 0:
+            return numpy.empty(0, dtype=numpy.int32)
+        valid = hash_keys[:, 4] >= 0
+        if not numpy.any(valid):
+            return numpy.full(n_sub, -1, dtype=numpy.int32)
+        rows = hash_keys[valid]
+        vals = rows[:, 4]
+        fwd = CartBondedPreparation._pack4(rows)
+        k0 = (rows[:, 0] + 1).astype(numpy.uint64)
+        k1 = (rows[:, 1] + 1).astype(numpy.uint64)
+        k2 = (rows[:, 2] + 1).astype(numpy.uint64)
+        k3 = (rows[:, 3] + 1).astype(numpy.uint64)
+        is4, is3 = k3 != 0, (k3 == 0) & (k2 != 0)
+        has_rev = is4 | is3 | (k1 != 0)
+        rev = (
+            (numpy.where(is4, k3, numpy.where(is3, k2, k1)) << 48)
+            | (numpy.where(is4, k2, numpy.where(is3, k1, k0)) << 32)
+            | (numpy.where(is4, k1, numpy.where(is3, k0, 0)) << 16)
+            | numpy.where(is4, k0, 0)
+        )[has_rev]
+        rev_vals = vals[has_rev]
 
-            def match():
-                nonlocal wildcard_keys
-                if wildcard_keys is None:
-                    wildcard_keys = _local_param_keys(wildcard_dict, "WILDCARD_ID:")
-                if name not in lookups:
-                    lookups[name] = wildcard_keys | _local_param_keys(
-                        ann.cartbonded_params, f"UNIQUE_ID:{name}:"
-                    )
-                # -1 in a padded graph indexes the final (None) name.
-                names = numpy.full(bt.n_atoms + 1, None, dtype=object)
-                for atom, index in bt.atom_to_idx.items():
-                    names[index] = atom
-                keys = list(map(lookups[name].get, zip(*names[graphs.T].tolist())))
-                hits = [j for j, key in enumerate(keys) if key is not None]
-                return numpy.asarray(hits, dtype=numpy.int32), tuple(
-                    keys[j] for j in hits
-                )
+        fwd_order = numpy.argsort(fwd)
+        t_k, t_v = fwd[fwd_order], vals[fwd_order]
+        pos = numpy.searchsorted(t_k, rev)
+        in_fwd = (pos < len(t_k)) & (t_k[numpy.minimum(pos, len(t_k) - 1)] == rev)
+        if not numpy.all(in_fwd):
+            all_k = numpy.concatenate((t_k, rev[~in_fwd]))
+            all_v = numpy.concatenate((t_v, rev_vals[~in_fwd]))
+            order = numpy.argsort(all_k, kind="mergesort")
+            t_k, t_v = all_k[order], all_v[order]
 
-            owners = tuple(
-                o for o in (graphs, records.get(name), wildcard) if o is not None
+        block_for_sub = numpy.repeat(numpy.arange(len(sizes), dtype=numpy.int32), sizes)
+        pad_col = numpy.full((len(sizes), 1), -1, dtype=numpy.int32)
+        n_t = len(t_k)
+        q_u = CartBondedPreparation._pack4(
+            numpy.concatenate((atom_unique_ids, pad_col), axis=1)[
+                block_for_sub[:, None], subgraphs
+            ]
+        )
+        idx = numpy.searchsorted(t_k, q_u)
+        idx_c = numpy.minimum(idx, n_t - 1)
+        hit = (idx < n_t) & (t_k[idx_c] == q_u)
+        spi = numpy.full(n_sub, -1, dtype=numpy.int32)
+        spi[hit] = t_v[idx_c[hit]]
+
+        miss = numpy.flatnonzero(~hit)
+        if len(miss):
+            q_w = CartBondedPreparation._pack4(
+                numpy.concatenate((atom_wildcard_ids, pad_col), axis=1)[
+                    block_for_sub[miss, None], subgraphs[miss]
+                ]
             )
-            hits, keys = _cached_or_build_many(
-                _CART_MATCHES, owners, (name, wildcard is None), match
-            )
-            subgraph_param_indices[subgraph_offsets[i] + hits] = numpy.fromiter(
-                map(str_key_to_index.__getitem__, keys), numpy.int32, len(keys)
-            )
-        return subgraph_param_indices
+            idx_w = numpy.searchsorted(t_k, q_w)
+            idx_wc = numpy.minimum(idx_w, n_t - 1)
+            hit_w = (idx_w < n_t) & (t_k[idx_wc] == q_w)
+            if numpy.any(hit_w):
+                spi[miss[hit_w]] = t_v[idx_wc[hit_w]]
+        return spi
 
     def _build_packed(
         self,
@@ -560,21 +655,37 @@ class CartBondedPreparation(AtomNames, PalettePreparation):
             active_block_types=block_types, **vars(ids)
         )
         use_default = self._uses_default_preparation()
-        use_fast_resolved = (
-            block_annotations is None
-            and atom_ids is None
-            and use_default
-            and not any(self._parameter_name(bt) == "wildcard" for bt in block_types)
-        )
         if block_annotations is None:
-            block_annotations = [
-                (
-                    self._prepare_block_annotation(bt, frozen=True)
-                    if use_default
-                    else self.prepare_block(bt)
-                )
-                for bt in block_types
-            ]
+            if use_default:
+                topo_cache: dict[tuple, tuple] = {}
+                improper_roots = self.improper_roots
+                records = self.cart_database.residue_params
+                block_annotations = []
+                for bt in block_types:
+                    centers = tuple(
+                        idx
+                        for name, idx in bt.atom_to_idx.items()
+                        if name in improper_roots
+                    )
+                    tk = (
+                        bt.bond_indices.shape,
+                        bt.bond_indices.dtype,
+                        bt.bond_indices.tobytes(),
+                        centers,
+                    )
+                    sg = topo_cache.get(tk)
+                    if sg is None:
+                        sg = self._block_subgraphs_data(bt, use_default=True)
+                        topo_cache[tk] = sg
+                    parameter_name = self._parameter_name(bt)
+                    cartbonded_params = self._frozen_params_for_res(parameter_name)
+                    if parameter_name not in records:
+                        self._warn_unparameterized(bt, sg[0][: int(sg[1][0])].tolist())
+                    block_annotations.append(
+                        CartBondedBlockAnnotations(*sg, cartbonded_params)
+                    )
+            else:
+                block_annotations = [self.prepare_block(bt) for bt in block_types]
         graphs = [ann.cartbonded_subgraphs for ann in block_annotations]
         sizes = numpy.asarray([len(g) for g in graphs], dtype=numpy.int32)
         subgraph_offsets = exclusive_cumsum(sizes)
@@ -620,28 +731,31 @@ class CartBondedPreparation(AtomNames, PalettePreparation):
         atom_wildcard_ids, atom_cross_ids = self._reference_params(
             packed_block_types, cbet_atom_unique_id_index, named_params
         )
-        has_ref_blocks = atom_wildcard_ids is not packed_block_types.atom_wildcard_ids
-        need_int_key_map = (not use_fast_resolved) or has_ref_blocks
-        hash_keys, hash_values, str_key_to_index, param_key_to_index = (
-            _build_cartbonded_hashtable(
-                named_params,
-                cbet_atom_unique_id_index,
-                need_int_key_map=need_int_key_map,
-                padded_key=None if use_default else self._padded_param_key,
-            )
+        use_vectorized_spi = (
+            use_default
+            and len(cbet_atom_unique_id_index) < 65535
+            and subgraphs.ndim == 2
+            and subgraphs.shape[1] == 4
+            and all(len(key) <= 4 for key in named_params)
+        )
+        hash_keys, hash_values, _, param_key_to_index = _build_cartbonded_hashtable(
+            named_params,
+            cbet_atom_unique_id_index,
+            need_int_key_map=not use_vectorized_spi,
+            need_str_key_map=False,
+            padded_key=None if use_default else self._padded_param_key,
         )
 
         # Intra-block topology and atom naming are fixed for a packed block
         # type. Resolve the exact/reversed/wildcard parameter search once here
         # instead of repeating four hash probes in every scoring invocation.
-        if use_fast_resolved and not has_ref_blocks:
+        if use_vectorized_spi:
             subgraph_param_indices = self._resolve_fast_subgraph_param_indices(
-                block_types,
-                block_annotations,
-                subgraph_offsets,
-                len(subgraphs),
-                str_key_to_index,
-                wildcard_dict,
+                subgraphs,
+                sizes,
+                atom_unique_ids,
+                atom_wildcard_ids,
+                hash_keys,
             )
         else:
             subgraph_param_indices = self._precompute_subgraph_param_indices(

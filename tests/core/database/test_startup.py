@@ -146,3 +146,88 @@ def test_unmaterialized_mirrors_and_cached_hash_release_owners():
     del owner, base, row
     gc.collect()
     assert key not in _PENDING_MIRRORS and owner_ref() is row_ref() is None
+
+
+def test_disk_cache_stat_manifest_and_racy_overwrite(tmp_path, monkeypatch):
+    import time
+    from tmol_core.database import _disk_cache
+
+    src = tmp_path / "src"
+    src.mkdir()
+    data = src / "a.txt"
+    data.write_text("v1")
+    cache_dir = tmp_path / "cache"
+    monkeypatch.delenv("TMOL_DISABLE_PARAM_CACHE", raising=False)
+    monkeypatch.setenv("TMOL_CACHE_DIR", str(cache_dir))
+
+    builds = 0
+
+    def build():
+        nonlocal builds
+        builds += 1
+        return data.read_text()
+
+    assert load_or_build_snapshot("ns", (str(src),), build) == "v1"
+    assert builds == 1
+    # Rapid same-size overwrite within racy window must still invalidate.
+    data.write_text("v2")
+    assert load_or_build_snapshot("ns", (str(src),), build) == "v2"
+    assert builds == 2
+
+    # Once index strictly predates source past the racy window, stat hit skips full digest.
+    time.sleep(0.03)
+    assert load_or_build_snapshot("ns", (str(src),), build) == "v2"
+    idx_files = list((cache_dir / "param_db").glob(".ns-*.idx"))
+    assert len(idx_files) >= 1
+    future_ns = time.time_ns() + 1_000_000_000
+    for idx_file in idx_files:
+        os.utime(idx_file, ns=(future_ns, future_ns))
+    monkeypatch.setattr(
+        _disk_cache,
+        "_directory_content_digest",
+        lambda *a, **k: (_ for _ in ()).throw(AssertionError("full digest called")),
+    )
+    assert load_or_build_snapshot("ns", (str(src),), build) == "v2"
+    assert builds == 2
+
+
+def test_cartbonded_from_cartres_dict_and_incremental_updates():
+    import cattr
+    import json
+    from tmol_core.database.cartbonded import (
+        AngleGroup,
+        CartBondedDatabase,
+        CartRes,
+        ConnectionCartRes,
+        LengthGroup,
+    )
+
+    res_a = CartRes((LengthGroup("N", "CA", 1.46, 300.0, 0),), (), (), (), ())
+    res_b = CartRes((LengthGroup("C1", "C2", 1.54, 250.0, 0),), (), (), (), ())
+    conn = ConnectionCartRes(
+        "ALA",
+        "up",
+        "GLY",
+        "down",
+        (LengthGroup("C", "+N", 1.33, 500.0, 0),),
+        (AngleGroup("CA", "C", "+N", 2.0, 80.0, 1),),
+        "test",
+    )
+    for conns in ((), (conn,)):
+        db = CartBondedDatabase.from_cartres_dict({"ALA": res_a}, conns)
+        raw = cattr.unstructure({"ALA": res_a})
+        if conns:
+            raw = {"residue_params": raw, "connection_params": cattr.unstructure(conns)}
+        expected = hashlib.sha256(
+            json.dumps(raw, sort_keys=True).encode("utf-8")
+        ).hexdigest()
+        assert db.database_hash == expected
+
+    base = CartBondedDatabase.from_cartres_dict({"ALA": res_a})
+    assert base._with_updates({"ALA": res_a}) is base
+    upd1 = base._with_updates({"LIG": res_b})
+    upd2 = base._with_updates({"LIG": res_b})
+    assert upd1.database_hash == upd2.database_hash != base.database_hash
+    upd3 = upd1._with_updates(connection_params=(conn,))
+    assert upd3.database_hash != upd1.database_hash
+    assert upd3._with_updates(connection_params=(conn,)) is upd3

@@ -19,7 +19,13 @@ from tmol_core.scoring.channels import (
 )
 from tmol_core.chemical.restypes import BondType, RefinedResidueType
 from tmol_core.chemical.constants import CONJUGATION_PREFIX, MAX_PATHS_FROM_CONNECTION
+from tmol_core.database.mirrored_dunbrack import (
+    D_PREFIX,
+    _PENDING_LOCK,
+    _PENDING_MIRRORS,
+)
 from tmol_core.scoring.dunbrack import (
+    _create_table_indices,
     prepare_dunbrack_lookup,
     _libraries,
     _library_nchi,
@@ -47,23 +53,43 @@ _GEN_PACKED_CACHE = WeakIdentityLRU(capacity=16)
 _UNSET = object()
 
 
-def _linear_centers(block_type: RefinedResidueType) -> frozenset:
-    """Acyclic two-coordinate atoms with a triple bond or two double bonds (the
-    terminal alkyne of 7E9I A:101 J0C).
+def _dunbrack_lookup_and_nchi(dun):
+    """Build (table_indices, nchi) without materializing deferred D mirrors."""
+    with _PENDING_LOCK:
+        entry = _PENDING_MIRRORS.get(id(dun))
+        if entry is not None and entry[0]() is dun:
+            rot_req, semi_req = entry[1][0], entry[1][1]
+            rot_base = object.__getattribute__(dun, "rotameric_libraries")
+            semi_base = object.__getattribute__(dun, "semi_rotameric_libraries")
+            rot_names = [lib.table_name for lib in rot_base]
+            rot_nchi = [lib.rotameric_data.rotamers.shape[1] for lib in rot_base]
+            if rot_req:
+                for lib in rot_base:
+                    if lib.table_name in rot_req:
+                        rot_names.append(D_PREFIX + lib.table_name)
+                        rot_nchi.append(lib.rotameric_data.rotamers.shape[1])
+            semi_names = [lib.table_name for lib in semi_base]
+            semi_nchi = [lib.rotameric_data.rotamers.shape[1] for lib in semi_base]
+            if semi_req:
+                for lib in semi_base:
+                    if lib.table_name in semi_req:
+                        semi_names.append(D_PREFIX + lib.table_name)
+                        semi_nchi.append(lib.rotameric_data.rotamers.shape[1])
+            return (
+                _create_table_indices(
+                    rot_names + semi_names, dun.dun_lookup, len(rot_names)
+                ),
+                numpy.asarray(rot_nchi + semi_nchi, dtype=numpy.int32),
+            )
+    return prepare_dunbrack_lookup(dun), _library_nchi(_libraries(dun))
 
-    Ring atoms are excluded: they cannot be linear, and aromatic rings may be
-    written with every bond DOUBLE (MOL2 input: DUD ada ZINC02169852).
-    """
+
+def _linear_centers_from_bonds(block_type: RefinedResidueType) -> frozenset:
     n_atoms = block_type.n_atoms
-    if n_atoms == 0:
-        return frozenset()
-    deg = [0] * n_atoms
-    dbl = [0] * n_atoms
-    trp = [0] * n_atoms
+    deg, dbl, trp = [0] * n_atoms, [0] * n_atoms, [0] * n_atoms
     in_ring = [False] * n_atoms
     ring_get = block_type.bond_to_ringness.get
-    double_order = int(BondType.DOUBLE)
-    triple_order = int(BondType.TRIPLE)
+    double_order, triple_order = int(BondType.DOUBLE), int(BondType.TRIPLE)
 
     def _record(atom: int, order: int, ring: bool) -> None:
         deg[atom] += 1
@@ -76,8 +102,6 @@ def _linear_centers(block_type: RefinedResidueType) -> frozenset:
 
     for pair, order in block_type.bond_to_type.items():
         _record(pair[0], order, ring_get(pair, False))
-    # Cutting a ligand at or next to a triple bond leaves one neighbour
-    # across a connection. The endpoint is still two-coordinate.
     if len(block_type.ordered_connection_atoms):
         for atom, order, ring in zip(
             block_type.ordered_connection_atoms.tolist(),
@@ -90,6 +114,50 @@ def _linear_centers(block_type: RefinedResidueType) -> frozenset:
         for a in range(n_atoms)
         if deg[a] == 2 and not in_ring[a] and (trp[a] > 0 or dbl[a] == 2)
     )
+
+
+def _linear_centers(block_type: RefinedResidueType) -> frozenset:
+    """Acyclic two-coordinate atoms with a triple bond or two double bonds (the
+    terminal alkyne of 7E9I A:101 J0C).
+
+    Ring atoms are excluded: they cannot be linear, and aromatic rings may be
+    written with every bond DOUBLE (MOL2 input: DUD ada ZINC02169852).
+    """
+    n_atoms = block_type.n_atoms
+    if n_atoms == 0:
+        return frozenset()
+    ranges = getattr(block_type, "atom_all_bond_ranges", None)
+    all_bonds = getattr(block_type, "all_bonds", None)
+    if ranges is None or all_bonds is None:
+        return _linear_centers_from_bonds(block_type)
+    deg2 = [a for a in range(n_atoms) if ranges[a, 1] - ranges[a, 0] == 2]
+    if not deg2:
+        return frozenset()
+    double_order, triple_order = int(BondType.DOUBLE), int(BondType.TRIPLE)
+    bond_to_type = block_type.bond_to_type
+    ring_get = block_type.bond_to_ringness.get
+    conn_types = block_type.connection_bond_types
+    conn_ring = block_type.connection_bond_in_ring
+    linear = []
+    for a in deg2:
+        dbl = trp = 0
+        in_ring = False
+        for idx in range(int(ranges[a, 0]), int(ranges[a, 1])):
+            other = int(all_bonds[idx, 1])
+            if other >= 0:
+                pair = (a, other)
+                ring, order = ring_get(pair, False), bond_to_type[pair]
+            else:
+                cidx = int(all_bonds[idx, 2])
+                ring, order = bool(conn_ring[cidx]), int(conn_types[cidx])
+            if ring:
+                in_ring = True
+                break
+            dbl += order == double_order
+            trp += order == triple_order
+        if not in_ring and (trp > 0 or dbl == 2):
+            linear.append(a)
+    return frozenset(linear)
 
 
 _OFFSET_ANGLES = numpy.arange(-180.0, 180.0, 5.0) * (math.pi / 180.0)
@@ -404,19 +472,26 @@ class GenBondedPreparation(AtomNames, PalettePreparation):
         return list(self._atom_hierarchy_tuple(atom_type))
 
     def _compute_prepare_block(
-        self, block_type: RefinedResidueType
+        self,
+        block_type: RefinedResidueType,
+        *,
+        use_default: bool | None = None,
+        hier_cache: dict[str, tuple[int, ...]] | None = None,
     ) -> tuple[numpy.ndarray, numpy.ndarray, numpy.ndarray]:
         self._validate_generic_references(block_type)
         atoms = block_type.atoms
         n_atoms = len(atoms)
-        if self._uses_default_preparation():
+        if self._uses_default_preparation() if use_default is None else use_default:
+            cache = {} if hier_cache is None else hier_cache
             types = [
                 a.atom_type if a.genbonded_type is None else a.genbonded_type
                 for a in atoms
             ]
-            by_type = {t: self._atom_hierarchy_tuple(t) for t in dict.fromkeys(types)}
+            for t in types:
+                if t not in cache:
+                    cache[t] = self._atom_hierarchy_tuple(t)
             hierarchy = (
-                numpy.asarray([by_type[t] for t in types], dtype=numpy.int32)
+                numpy.asarray([cache[t] for t in types], dtype=numpy.int32)
                 if n_atoms
                 else numpy.empty((0, MAX_HIER_DEPTH), dtype=numpy.int32)
             )
@@ -477,7 +552,9 @@ class GenBondedPreparation(AtomNames, PalettePreparation):
             owners += (self._dunbrack_database,)
         return owners, (elem_sig, *references, has_dun)
 
-    def _frozen_block(self, block):
+    def _frozen_block(
+        self, block, hier_cache: dict[str, tuple[int, ...]] | None = None
+    ):
         generic = _generic_block(block, self.gen_database.rosetta_typed)
         elements = self._element_for_atom_type
         refs = tuple(
@@ -490,7 +567,14 @@ class GenBondedPreparation(AtomNames, PalettePreparation):
             _GEN_BLOCK_PREP_CACHE,
             owners,
             extra,
-            lambda: tuple(map(_freeze_array, self._compute_prepare_block(block))),
+            lambda: tuple(
+                map(
+                    _freeze_array,
+                    self._compute_prepare_block(
+                        block, use_default=True, hier_cache=hier_cache
+                    ),
+                )
+            ),
         )
 
     @cached_property
@@ -500,7 +584,7 @@ class GenBondedPreparation(AtomNames, PalettePreparation):
             _GEN_DUNBRACK_LOOKUP_CACHE,
             dun,
             (),
-            lambda: (prepare_dunbrack_lookup(dun), _library_nchi(_libraries(dun))),
+            lambda: _dunbrack_lookup_and_nchi(dun),
         )
         self._stock_dunbrack_lookup = val
         return val
@@ -509,7 +593,12 @@ class GenBondedPreparation(AtomNames, PalettePreparation):
         """Exclude scored rotations, but allow extra chis used only for sampling."""
         bonds = set(_scored_torsion_bonds(block, self._element_for_atom_type))
         names = ["phi", "psi"] if block.rama_reference is not None else []
-        if self._dunbrack_database is not None:
+        polymer = block.properties.polymer
+        if (
+            self._dunbrack_database is not None
+            and polymer.is_polymer
+            and polymer.backbone_type == "alpha_aa"
+        ):
             lookup, counts = self._dunbrack_lookup
             table, _, _ = dunbrack_scoring_table_indices(block, lookup)
             if table >= 0:
@@ -522,36 +611,54 @@ class GenBondedPreparation(AtomNames, PalettePreparation):
 
     def _prepare_connection_torsions(self, block, is_rosetta, bins, excluded):
         """Fill one block's bond bins and exclusions for torsions crossing a link."""
-        linear = _linear_centers(block)
         omega = _omega_connection(block)
         claimed = None
-        all_rosetta = is_rosetta.all()
-        for conn, paths in enumerate(block.atom_paths_from_conn):
+        all_rosetta = bool(is_rosetta.all())
+        conn_atoms = block.ordered_connection_atoms.tolist()
+        conn_types = block.connection_bond_types.tolist()
+        conn_rings = block.connection_bond_in_ring.tolist()
+        conns = block.connections
+        has_conj = any(c.name.startswith(CONJUGATION_PREFIX) for c in conns)
+        ranges = getattr(block, "atom_all_bond_ranges", None)
+        if (
+            all_rosetta
+            and not has_conj
+            and ranges is not None
+            and all(ranges[a, 1] - ranges[a, 0] != 2 for a in conn_atoms)
+        ):
+            linear: frozenset = frozenset()
+        else:
+            linear = _linear_centers(block)
+
+        is_rosetta_list = is_rosetta.tolist() if not all_rosetta else None
+        for conn, (conn_atom, ctype, cring) in enumerate(
+            zip(conn_atoms, conn_types, conn_rings)
+        ):
             # A 2+2 torsion rotates about the link. Either end can exclude it.
-            excluded[conn] = (
-                conn == omega or block.ordered_connection_atoms[conn] in linear
-            )
-            bins[conn, 0] = _bond_btidx(
-                int(block.connection_bond_types[conn]),
-                bool(block.connection_bond_in_ring[conn]),
-            )
+            excluded[conn] = conn == omega or conn_atom in linear
+            bins[conn, 0] = _bond_btidx(ctype, bool(cring))
 
             # In a 3+1 torsion the axis is local. A Cartesian row cannot name
             # a conjugate partner, but named torsions can still own the axis.
-            conjugate = block.connections[conn].name.startswith(CONJUGATION_PREFIX)
+            conjugate = conns[conn].name.startswith(CONJUGATION_PREFIX)
             if all_rosetta and not conjugate:
                 continue
             # Most standard residues only need the connection bin above.
             if claimed is None:
                 claimed = self._claimed_local_bonds(block)
-            for path, (a, b, c) in enumerate(paths):
-                if c < 0 or (not conjugate and is_rosetta[a] and is_rosetta[b]):
+            bond_to_type = block.bond_to_type
+            bond_to_ringness = block.bond_to_ringness
+            for path, (a, b, c) in enumerate(block.atom_paths_from_conn[conn].tolist()):
+                if c < 0 or (
+                    not conjugate
+                    and (all_rosetta or (is_rosetta_list[a] and is_rosetta_list[b]))
+                ):
                     continue
                 if a in linear or b in linear or frozenset((a, b)) in claimed:
                     continue
-                bond = (int(a), int(b))
+                bond = (a, b)
                 bins[conn, path + 1] = _bond_btidx(
-                    block.bond_to_type[bond], block.bond_to_ringness[bond]
+                    bond_to_type[bond], bond_to_ringness[bond]
                 )
 
     def _block_conn_data(
@@ -591,8 +698,13 @@ class GenBondedPreparation(AtomNames, PalettePreparation):
         use_conn_cache = self._uses_default_preparation()
         if block_values is None:
             # Packing copies the rows into new buffers; only public block results need writable copies.
-            prepare = self._frozen_block if use_conn_cache else self.prepare_block
-            block_values = [prepare(bt) for bt in block_types]
+            if use_conn_cache:
+                hier_cache: dict[str, tuple[int, ...]] = {}
+                block_values = [
+                    self._frozen_block(bt, hier_cache) for bt in block_types
+                ]
+            else:
+                block_values = [self.prepare_block(bt) for bt in block_types]
         count = len(block_types)
         if len(block_values) != count:
             raise ValueError("Expected one generic bonded annotation per block type")

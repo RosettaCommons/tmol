@@ -228,6 +228,100 @@ def merge_constraint_functions(registries):
     return tuple(functions), remaps
 
 
+def _validate_rotamer_constraint_identities(
+    atoms, actual, pose_types, rotamers, blocks
+):
+    """Validate that constrained atoms keep their names across candidate rotamers."""
+    rot_types = to_numpy(rotamers.block_type_ind_for_rot)
+    offs = to_numpy(rotamers.rot_offset_for_block)
+    cnts = to_numpy(rotamers.n_rots_for_block)
+    if not rot_types.size:
+        return
+    valid = cnts > 0
+    if not np.any(valid):
+        return
+    valid_p, valid_b = np.nonzero(valid)
+    valid_offs = offs[valid]
+    valid_ends = valid_offs + cnts[valid]
+    order = np.argsort(valid_offs, kind="mergesort")
+    sorted_offs = valid_offs[order]
+    sorted_ends = valid_ends[order]
+    if (
+        sorted_offs[0] < 0
+        or sorted_ends[-1] > rot_types.size
+        or (sorted_offs.size > 1 and np.any(sorted_ends[:-1] > sorted_offs[1:]))
+    ):
+        from tmol_core.pack.pose_imposition import validate_constraint_identities
+
+        validate_constraint_identities(
+            atoms,
+            pose_types,
+            rot_types,
+            blocks,
+            rotamer_ranges=(offs, cnts),
+        )
+        return
+
+    # Lossless run-length compression of candidate block types per (pose, block).
+    change = np.empty(rot_types.size, dtype=bool)
+    change[0] = True
+    change[1:] = rot_types[1:] != rot_types[:-1]
+    change[sorted_offs] = True
+    run_idx = np.flatnonzero(change)
+    slots = np.searchsorted(sorted_offs, run_idx, side="right") - 1
+    in_range = (slots >= 0) & (run_idx < sorted_ends[np.maximum(slots, 0)])
+    if not np.any(in_range):
+        return
+    run_idx = run_idx[in_range]
+    orig_slots = order[slots[in_range]]
+    rp = valid_p[orig_slots]
+    rb = valid_b[orig_slots]
+    rt = rot_types[run_idx]
+    orig = pose_types[rp, rb]
+    diff = rt != orig
+    if not np.any(diff):
+        return
+    rp, rb, rt, orig = rp[diff], rb[diff], rt[diff], orig[diff]
+
+    act_atoms = atoms[actual]
+    has_diff = np.zeros(pose_types.shape, dtype=bool)
+    has_diff[rp, rb] = True
+    c_mask = has_diff[act_atoms[:, 0], act_atoms[:, 1]]
+    if not np.any(c_mask):
+        return
+    ca = act_atoms[c_mask]
+    c_orig = pose_types[ca[:, 0], ca[:, 1]]
+    c_atom = ca[:, 2]
+    atom_stride = int(c_atom.max()) + 1
+    orig_atoms: dict[int, list[int]] = {}
+    for key in np.unique(c_orig.astype(np.int64) * atom_stride + c_atom).tolist():
+        o_i, a_i = divmod(key, atom_stride)
+        orig_atoms.setdefault(o_i, []).append(a_i)
+    constrained_pb = np.zeros(pose_types.shape, dtype=bool)
+    constrained_pb[ca[:, 0], ca[:, 1]] = True
+    keep_c = constrained_pb[rp, rb]
+    n_types = len(blocks)
+    pair_keys = np.unique(orig[keep_c].astype(np.int64) * n_types + rt[keep_c])
+    for pk in pair_keys.tolist():
+        o_i, s_i = divmod(pk, n_types)
+        ob, sb = blocks[o_i], blocks[s_i]
+        sb_n = sb.n_atoms
+        for a_i in orig_atoms[o_i]:
+            if a_i >= sb_n or ob.atoms[a_i].name != sb.atoms[a_i].name:
+                from tmol_core.pack.pose_imposition import (
+                    validate_constraint_identities,
+                )
+
+                validate_constraint_identities(
+                    atoms,
+                    pose_types,
+                    rot_types,
+                    blocks,
+                    rotamer_ranges=(offs, cnts),
+                )
+                return
+
+
 def prepare_geometric_constraint_groups(pose, constraints, *, rotamers=None):
     """Validate topology and group callbacks without reordering the atom table."""
     n_poses, max_n_atoms = pose.coords.shape[:2]
@@ -255,49 +349,46 @@ def prepare_geometric_constraint_groups(pose, constraints, *, rotamers=None):
     actual = atoms[..., 0] >= 0
     if not np.all(actual[:, 0]) or np.any(atoms[~actual] != -1):
         raise ValueError("constraint atoms contain invalid padding")
-    if np.any(
-        atoms[..., 0][actual] != np.broadcast_to(atoms[:, :1, 0], actual.shape)[actual]
-    ):
+    p, b, a = atoms[..., 0], atoms[..., 1], atoms[..., 2]
+    if np.any(actual & (p != p[:, :1])):
         raise ValueError("a constraint cannot contain atoms from multiple poses")
-    p, b, a = np.moveaxis(atoms, -1, 0)
+    p_act, b_act, a_act = p[actual], b[actual], a[actual]
     if (
-        np.any(p[actual] >= n_poses)
-        or np.any(b[actual] < 0)
-        or np.any(b[actual] >= pose.max_n_blocks)
-        or np.any(a[actual] < 0)
+        np.any(p_act >= n_poses)
+        or np.any(b_act < 0)
+        or np.any(b_act >= pose.max_n_blocks)
+        or np.any(a_act < 0)
     ):
         raise ValueError("constraint atom index is outside the pose")
     pose_types = to_numpy(pose.block_type_ind)
-    real_types = pose_types[p[actual], b[actual]]
+    real_types = pose_types[p_act, b_act]
     n_atoms_per_type = to_numpy(pose.packed_block_types.n_atoms)
-    if np.any(real_types < 0) or np.any(a[actual] >= n_atoms_per_type[real_types]):
+    if np.any(real_types < 0) or np.any(a_act >= n_atoms_per_type[real_types]):
         raise ValueError("constraint atom refers to molecular padding")
     if rotamers is not None and len(atoms):
-        from tmol_core.pack.pose_imposition import validate_constraint_identities
-
         if np.any(to_numpy(constraints.constraint_num_unique_blocks) > 2):
             raise NotImplementedError(
                 "sparse constraints spanning more than two blocks are not supported"
             )
-        validate_constraint_identities(
+        _validate_rotamer_constraint_identities(
             atoms,
+            actual,
             pose_types,
-            to_numpy(rotamers.block_type_ind_for_rot),
+            rotamers,
             pose.packed_block_types.active_block_types,
-            rotamer_ranges=(
-                to_numpy(rotamers.rot_offset_for_block),
-                to_numpy(rotamers.n_rots_for_block),
-            ),
         )
     flat_atoms = np.full(atoms.shape[:2], -1, np.int32)
     flat_atoms[actual] = (
-        p[actual] * max_n_atoms
-        + to_numpy(pose.block_coord_offset)[p[actual], b[actual]]
-        + a[actual]
+        p_act * max_n_atoms + to_numpy(pose.block_coord_offset)[p_act, b_act] + a_act
     )
     groups = []
+    single_fn = len(registry) == 1
     for index, function in enumerate(registry):
-        rows = np.flatnonzero(functions == index)
+        rows = (
+            np.arange(len(functions), dtype=np.intp)
+            if single_fn
+            else np.flatnonzero(functions == index)
+        )
         if not rows.size:
             continue
         req_atoms = getattr(function, "_tmol_constraint_atoms", None)

@@ -100,19 +100,23 @@ def concatenate_pdb_info(pose_stacks, n_poses, ps_offsets, max_n_blocks):
     ps_offsets = numpy.asarray(ps_offsets, dtype=numpy.int64)
     max_n_atoms = max(ps.coords.shape[1] for ps in pose_stacks)
     block_shape, atom_shape = (n_poses, max_n_blocks), (n_poses, max_n_atoms)
-    fields = {
-        "residue_labels": numpy.full(block_shape, 0, dtype=int),
-        "residue_insertion_codes": numpy.full(block_shape, "", dtype=object),
-        "chain_labels": numpy.full(block_shape, "", dtype=object),
-        "atom_occupancy": numpy.full(atom_shape, 1.0, dtype=numpy.float32),
+    field_specs = (
+        ("residue_labels", block_shape, 0, int),
+        ("residue_insertion_codes", block_shape, "", object),
+        ("chain_labels", block_shape, "", object),
+        ("atom_occupancy", atom_shape, 1.0, numpy.float32),
         # Concatenation historically pads B factors with zero, independently
         # of the default applied when reading atoms with absent B factors.
-        "atom_b_factor": numpy.full(atom_shape, 0.0, dtype=numpy.float32),
-        "metal_origins": (
-            numpy.full(block_shape, None, dtype=object)
-            if any(ps.pdb_info.metal_origins is not None for ps in pose_stacks)
+        ("atom_b_factor", atom_shape, 0.0, numpy.float32),
+        ("metal_origins", block_shape, None, object),
+    )
+    fields = {
+        name: (
+            numpy.full(shape, fill, dtype=dtype)
+            if any(getattr(ps.pdb_info, name) is not None for ps in pose_stacks)
             else None
-        ),
+        )
+        for name, shape, fill, dtype in field_specs
     }
     annotations = [ps.pdb_info.residue_annotations for ps in pose_stacks]
     fields["residue_annotations"] = (
@@ -124,12 +128,12 @@ def concatenate_pdb_info(pose_stacks, n_poses, ps_offsets, max_n_blocks):
     for pose, offset in zip(pose_stacks, ps_offsets):
         for name, destination in fields.items():
             value = getattr(pose.pdb_info, name)
-            if destination is None or (name == "metal_origins" and value is None):
+            if destination is None or value is None:
                 continue
             width = (
                 pose.coords.shape[1]
                 if name in ("atom_occupancy", "atom_b_factor")
-                else pose.pdb_info.residue_labels.shape[1]
+                else value.shape[1]
             )
             destination[offset : offset + pose.n_poses, :width] = value
     return fields
