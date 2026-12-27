@@ -1,28 +1,25 @@
 from types import SimpleNamespace
 
 import attr
-
 import numpy
 import pandas
 import torch
 
-from tmol.types._array import NDArray
-from tmol.types._torch import Tensor
-from tmol.types._attrs import ValidateAttrs
-from tmol.utility._device import _dev_tensor
-from tmol.types._functional import _validate_args
-from tmol.numeric._bspline import BSplineInterpolation
-from tmol.utility import resolve_device
-from tmol.utility.weak_identity_cache import WeakIdentityLRU
-
 from tmol.database.scoring import DunbrackRotamerLibrary
-
+from tmol.numeric._bspline import BSplineInterpolation
+from tmol.types._array import NDArray
+from tmol.types._attrs import ValidateAttrs
+from tmol.types._functional import _validate_args
+from tmol.types._torch import Tensor
+from tmol.utility import resolve_device
+from tmol.utility._device import _dev_tensor
+from tmol.utility.weak_identity_cache import WeakIdentityLRU
 from tmol_core.scoring.dunbrack import (
     DUNBRACK_SAMPLING_TABLE_ARGUMENTS,
+    _DunbrackBuilder,
     dunbrack_sampling_tables,
     prepare_dunbrack_sampling_extra,
     prepare_dunbrack_tables,
-    _DunbrackBuilder,
 )
 
 
@@ -51,12 +48,12 @@ def _fit_coefficients(tables):
 
 
 def _device_arrays(value, device, memo=None):
-    if memo is None:
-        memo = {}
+    memo = {} if memo is None else memo
     if isinstance(value, numpy.ndarray):
-        if id(value) not in memo:
-            memo[id(value)] = _dev_tensor(value, device)
-        return memo[id(value)]
+        key = id(value)
+        if key not in memo:
+            memo[key] = _dev_tensor(value, device)
+        return memo[key]
     if isinstance(value, tuple):
         return tuple(_device_arrays(v, device, memo) for v in value)
     return value
@@ -69,7 +66,6 @@ def _table_dataframe(mapping):
     )
 
 
-# Keep the sampler's named fields in the same order as the native arguments.
 SamplingDunbrackDatabaseView = attr.make_class(
     "SamplingDunbrackDatabaseView",
     DUNBRACK_SAMPLING_TABLE_ARGUMENTS,
@@ -80,19 +76,13 @@ SamplingDunbrackDatabaseView = attr.make_class(
 
 @attr.s(frozen=True, slots=True, auto_attribs=True)
 class DunbrackParamResolver(ValidateAttrs):
-    # Each default resolver owns about 67 MB of derived tables. Keep a small
-    # working set, and release an entry when its immutable source expires.
     _from_dun_db_cache = WeakIdentityLRU(capacity=4)
 
-    # Retain the ordered field mappings built by tmol_core for both frontends.
     scoring_db: dict
     scoring_db_aux: dict
-
-    # This will live on the CPU
     all_table_indices: pandas.DataFrame
     rotameric_table_indices: pandas.DataFrame
     semirotameric_table_indices: pandas.DataFrame
-
     device: torch.device
 
     block_parameters: tuple = attr.ib(repr=False, kw_only=True)
@@ -103,9 +93,8 @@ class DunbrackParamResolver(ValidateAttrs):
 
     @property
     def sampling_db(self) -> SamplingDunbrackDatabaseView:
-        cached = self._sampling_db_cache
-        if cached is not None:
-            return cached
+        if self._sampling_db_cache is not None:
+            return self._sampling_db_cache
         extra = prepare_dunbrack_sampling_extra(
             self._sampling_source, _fit_coefficients
         )
@@ -115,11 +104,7 @@ class DunbrackParamResolver(ValidateAttrs):
             for name, value in extra.items()
         }
         view = SamplingDunbrackDatabaseView(
-            **dunbrack_sampling_tables(
-                self.scoring_db,
-                self.scoring_db_aux,
-                dev_extra,
-            )
+            **dunbrack_sampling_tables(self.scoring_db, self.scoring_db_aux, dev_extra)
         )
         object.__setattr__(self, "_sampling_db_cache", view)
         object.__setattr__(self, "_sampling_source", None)
@@ -184,8 +169,7 @@ class DunbrackParamResolver(ValidateAttrs):
         names: NDArray[object][:, :],
         device: torch.device,
     ) -> Tensor[torch.int64][:, :]:
-        names_flat = names.ravel()
-        inds = dataframe.index.get_indexer(names_flat)
-        inds[inds != -1] = dataframe.iloc[inds[inds != -1]]["dun_table_name"].values
-        inds = inds.reshape(names.shape)
-        return torch.tensor(inds, dtype=torch.int64, device=device)
+        inds = dataframe.index.get_indexer(names.ravel())
+        valid = inds != -1
+        inds[valid] = dataframe.iloc[inds[valid]]["dun_table_name"].values
+        return torch.tensor(inds.reshape(names.shape), dtype=torch.int64, device=device)
