@@ -310,11 +310,11 @@ def _assignment_energy(
 
 def _group_neighbors(
     groups: int, blocks: dict[tuple[int, int], torch.Tensor]
-) -> list[list[tuple[int, torch.Tensor, bool]]]:
-    neighbors: list[list[tuple[int, torch.Tensor, bool]]] = [[] for _ in range(groups)]
+) -> list[list[tuple[int, torch.Tensor]]]:
+    neighbors: list[list[tuple[int, torch.Tensor]]] = [[] for _ in range(groups)]
     for (g, h), block in blocks.items():
-        neighbors[g].append((h, block, True))
-        neighbors[h].append((g, block, False))
+        neighbors[g].append((h, block))
+        neighbors[h].append((g, block.transpose(1, 2)))
     return neighbors
 
 
@@ -323,38 +323,32 @@ def _delta(
     group: int,
     proposal: torch.Tensor,
     one_body: list[torch.Tensor],
-    group_neighbors: list[tuple[int, torch.Tensor, bool]],
+    group_neighbors: list[tuple[int, torch.Tensor]],
     rows: torch.Tensor,
-) -> torch.Tensor:
-    """Energy change from moving ``group`` to ``proposal`` in every candidate."""
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Return the current one-body energy and the total change for each proposal."""
     current = assignment[:, group]
-    delta = one_body[group][rows, proposal] - one_body[group][rows, current]
-    for partner_group, block, is_first in group_neighbors:
+    previous = one_body[group][rows, current]
+    delta = one_body[group][rows, proposal] - previous
+    for partner_group, block in group_neighbors:
         partner = assignment[:, partner_group]
-        if is_first:
-            delta = delta + (
-                block[rows, proposal, partner] - block[rows, current, partner]
-            )
-        else:
-            delta = delta + (
-                block[rows, partner, proposal] - block[rows, partner, current]
-            )
-    return delta
+        delta = delta + (block[rows, proposal, partner] - block[rows, current, partner])
+    return previous, delta
 
 
 def _delta_all(
     assignment: torch.Tensor,
     group: int,
     one_body: list[torch.Tensor],
-    group_neighbors: list[tuple[int, torch.Tensor, bool]],
+    group_neighbors: list[tuple[int, torch.Tensor]],
     rows: torch.Tensor,
 ) -> torch.Tensor:
     """Energy change of every rotamer of ``group``, ``[candidate, rotamer]``."""
     current = assignment[:, group]
     delta = one_body[group] - one_body[group][rows, current][:, None]
-    for partner_group, block, is_first in group_neighbors:
+    for partner_group, block in group_neighbors:
         partner = assignment[:, partner_group]
-        against = block[rows, :, partner] if is_first else block[rows, partner, :]
+        against = block[rows, :, partner]
         delta = delta + (against - against[rows, current][:, None])
     return delta
 
@@ -384,11 +378,9 @@ def pack_candidates(
         layout, backend, library, genes, table, table_layout
     )
     # Start where Rosetta starts: every residue holding its own conformation.
-    start = (
-        torch.tensor(table.n_rotamers, dtype=torch.int64, device=genes.device)[None, :]
-        .expand(genes.shape[0], -1)
-        .clone()
-    )
+    start = torch.tensor(
+        table.n_rotamers, dtype=torch.int64, device=genes.device
+    ).expand(genes.shape[0], -1)
     best = anneal_tables(
         start,
         one_body,
@@ -463,10 +455,9 @@ def anneal_tables(
                 proposal = torch.randint(
                     n_r + 1, (n_cand,), generator=generator, device=device
                 )
-                delta = _delta(
+                prev, delta = _delta(
                     current, group, proposal, one_body, neighbors[group], rows
                 )
-                prev = one_body[group][rows, current[:, group]]
                 scaled = torch.where(prev > 1, delta / prev.clamp(min=1e-6), delta)
                 accept = (delta < 0) | (
                     torch.rand((n_cand,), generator=generator, device=device).double()

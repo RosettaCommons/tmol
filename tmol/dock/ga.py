@@ -675,18 +675,16 @@ def _block_heavy_coords(
     return _gather_block_coords(pose_stack, block, heavy_local_atoms)
 
 
-def _has_ring_closed_chi(block_type) -> bool:
-    """True if any sidechain chi's central bond lies in a ring.
-
-    Rotating such a chi would move atoms outside the sidechain, so the torsion
-    has no controller the docking kinematics can expose.
-    """
-    cpu = torch.device("cpu")
-    for torsion_index in block_type.sc_torsions:
-        atoms = _local_torsion_atoms(block_type, int(torsion_index))
-        if _sidechain_end_local_atoms(block_type, atoms, cpu).numel() == 0:
-            return True
-    return False
+def _pocket_chi_axis(block_type):
+    """First chi axis, excluding residues with any ring-closed sidechain chi."""
+    first_axis = None
+    for i in block_type.sc_torsions:
+        atoms = _local_torsion_atoms(block_type, int(i))
+        if not _sidechain_end_local_atoms(block_type, atoms):
+            return None
+        if first_axis is None:
+            first_axis = atoms[1:3]
+    return first_axis
 
 
 #: Smallest ligand semi-axis, so a planar ligand keeps a pocket above its face
@@ -755,29 +753,26 @@ def select_pocket_residues(
     blocks: list[int] = []
     chi1_axis: list[tuple[int, int]] = []
     pbt = pose_stack.packed_block_types
-    for block in range(pose_stack.max_n_blocks):
-        if block == ligand_block:
+    # Topology is discrete. Transfer the extrema once and inspect each type's
+    # chemical graph only once, even when it occurs in hundreds of blocks.
+    types = pose_stack.block_type_ind64
+    low, high = torch.aminmax(types, dim=0)
+    axes_by_type = {}
+    for block, (bt_idx, highest) in enumerate(torch.stack((low, high), dim=1).tolist()):
+        if block == ligand_block or bt_idx < 0:
             continue
-        bt_inds = pose_stack.block_type_ind64[:, block]
-        if bool((bt_inds < 0).any()):
-            continue
-        if bool((bt_inds != bt_inds[0]).any()):
+        if highest != bt_idx:
             raise ValueError(f"all poses must use the same type at block {block}")
-        bt_idx = int(bt_inds[0])
         block_type = pbt.active_block_types[bt_idx]
-        if (
-            not block_type.properties.polymer.is_polymer
-            or has_nonpolymer_connection(pose_stack, block, bt_idx)
-            or int(block_type.n_sc_torsions) == 0
-            or _has_ring_closed_chi(block_type)
+        if not block_type.properties.polymer.is_polymer or has_nonpolymer_connection(
+            pose_stack, block, bt_idx
         ):
             continue
-        try:
-            chi1 = _local_torsion_atoms(block_type, int(block_type.sc_torsions[0]))
-        except ValueError:
-            continue
-        blocks.append(block)
-        chi1_axis.append((chi1[1], chi1[2]))
+        if bt_idx not in axes_by_type:
+            axes_by_type[bt_idx] = _pocket_chi_axis(block_type)
+        if axes_by_type[bt_idx] is not None:
+            blocks.append(block)
+            chi1_axis.append(axes_by_type[bt_idx])
 
     device = pose_stack.device
     if not blocks:

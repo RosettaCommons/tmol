@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import pytest
+import torch
 
 from tmol.dock import (
     ExactBackend,
@@ -11,6 +12,7 @@ from tmol.dock import (
 )
 from tmol.dock.ga import search_layout
 from tmol.dock.scoring_backend import ScoringBackend
+from tmol.pose import repeat_pose_stack
 from tmol.tests.ligand.complexes import find_ligand_block, load_target_pose
 
 
@@ -21,6 +23,29 @@ def _flexible_residue(pose_stack, ligand_block):
         if pose_stack.block_type(0, block).n_sc_torsions:
             return (block,)
     raise AssertionError("cdk2's pocket has no flexible sidechain")
+
+
+def test_pocket_selection_rechecks_batched_types_and_coordinates(torch_device):
+    pose, _ = load_target_pose(device=torch_device)
+    ligand = find_ligand_block(pose)
+    selected = select_pocket_residues(pose, ligand, cutoff=6.0)
+    block = int(selected[0])
+    pop = repeat_pose_stack(pose, 2)
+    start = int(pop.block_coord_offset[0, block])
+    atoms = slice(start, start + pose.block_type(0, block).n_atoms)
+    pop.coords[0, atoms] = torch.nan
+
+    def select():
+        return select_pocket_residues(pop, ligand, cutoff=6.0)
+
+    torch.testing.assert_close(select(), selected)
+    pop.coords[1, atoms] = torch.nan
+    torch.testing.assert_close(select(), selected[1:])
+    pop.block_type_ind[1, block] = -1
+    torch.testing.assert_close(select(), selected[1:])
+    pop.block_type_ind[1, block] = pop.block_type_ind[1, ligand]
+    with pytest.raises(ValueError, match=f"same type at block {block}"):
+        select()
 
 
 @pytest.fixture(scope="module")

@@ -15,7 +15,6 @@ from tmol.dock import ExactBackend, GASchedule, GridBackend, run_docking
 from tmol.dock.ga import LigandGeneLayout
 from tmol.dock.scoring_backend import ScoringBackend
 from tmol.dock.ligand_dofs import build_ligand_docking_dofs
-from tmol_core.pose.pose_stack import PoseStack
 from tmol.pose import repeat_pose_stack
 from tmol.score.gridscore._common import pack_variant_tables, variant_rows
 from tmol.score.gridscore._movable import (
@@ -313,28 +312,6 @@ def test_lightweight_grid_dof_gradient_matches_finite_difference(grid_pose_case)
     torch.testing.assert_close(analytic, finite, rtol=2.0e-5, atol=2.0e-5)
     assert energies.grad_fn is None
     assert analytic.grad_fn is None
-
-
-class _GridPoseObjective(torch.nn.Module):
-    """Gather one ligand block and score it against a shared receptor grid."""
-
-    def __init__(
-        self,
-        backend,
-        pose_stack: PoseStack,
-        ligand_block: int,
-    ) -> None:
-        super().__init__()
-        self.backend = backend
-        self.n_poses = pose_stack.n_poses
-        self.pose_indices = torch.arange(
-            pose_stack.n_poses, dtype=torch.int64, device=pose_stack.device
-        )
-        self.atom_indices = backend._movable_atom_indices(pose_stack, ligand_block)
-
-    def forward(self, coordinates: torch.Tensor) -> torch.Tensor:
-        ligand_coordinates = coordinates[self.pose_indices[:, None], self.atom_indices]
-        return self.backend._score_ligand_coordinates(ligand_coordinates)
 
 
 @pytest.mark.slow
