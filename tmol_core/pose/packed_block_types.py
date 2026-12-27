@@ -55,6 +55,42 @@ def _wrap_index(value: _ResidueIndex | None) -> _ResidueContext | None:
     return _ResidueContext.wrap(value)
 
 
+def _upload_packed_arrays(
+    b: Backend, arrays: dict[str, numpy.ndarray], dev: Device
+) -> dict[str, Array]:
+    """Transfer same-dtype NumPy tables in one device upload per dtype."""
+    if dev == b.resolve_device("cpu"):
+        return {name: b.from_numpy(arr, device=dev) for name, arr in arrays.items()}
+    groups: dict[numpy.dtype, list[tuple[str, numpy.ndarray]]] = {}
+    for name, arr in arrays.items():
+        np_arr = numpy.asarray(arr, order="C")
+        groups.setdefault(np_arr.dtype, []).append((name, np_arr))
+    result: dict[str, Array] = {}
+    for dt, items in groups.items():
+        if len(items) == 1:
+            name, arr = items[0]
+            result[name] = b.from_numpy(arr, device=dev)
+            continue
+        total = sum(arr.size for _, arr in items)
+        if total == 0:
+            for name, arr in items:
+                result[name] = b.from_numpy(arr, device=dev)
+            continue
+        buf = numpy.empty(total, dtype=dt)
+        slices: list[tuple[str, int, int, tuple[int, ...]]] = []
+        offset = 0
+        for name, arr in items:
+            end = offset + arr.size
+            if arr.size:
+                buf[offset:end] = arr.ravel()
+            slices.append((name, offset, end, arr.shape))
+            offset = end
+        dev_buf = b.from_numpy(buf, device=dev)
+        for name, start, end, shape in slices:
+            result[name] = dev_buf[start:end].reshape(shape)
+    return result
+
+
 class _HostArray:
     """Non-data cached descriptor materializing a host topology array on device."""
 
@@ -265,14 +301,15 @@ class PackedBlockTypes(PackedBlockTypesDeviceMixin):
         host = PackedBlockTypesData.from_restypes(
             chem_db, active_block_types, min_n_conn=2 if is_jax else 1
         )
-        values: dict[str, Array] = {}
+        raw: dict[str, numpy.ndarray] = {}
         for name in _ARRAY_FIELDS:
             arr = getattr(host, name)
             if is_jax and name == "atom_is_hydrogen":
                 arr = numpy.asarray(arr, dtype=bool)
             elif is_jax and name == "bond_indices":
                 arr = numpy.where(host.bond_is_real[..., None], arr, 0)
-            values[name] = b.from_numpy(arr, device=dev)
+            raw[name] = arr
+        values = _upload_packed_arrays(b, raw, dev)
         return cls(
             chem_db=chem_db,
             restype_set=restype_set,
@@ -445,7 +482,9 @@ def _annotate_once(
         return
     b = backend_for_array(pbt.n_atoms)
     dt = b.idx_dtype if dtype_name == "idx" else b.dtype(dtype_name)
-    setattr(pbt, name, b.from_numpy(build(b), device=pbt.device, dtype=dt))
+    host = numpy.asarray(build(b))
+    setattr(pbt, f"_{name}_host", host)
+    setattr(pbt, name, b.from_numpy(host, device=pbt.device, dtype=dt))
 
 
 def _annotate_packed_block_types_w_dslf_conn_inds(pbt: PackedBlockTypes) -> None:
@@ -474,14 +513,37 @@ def _annotate_packed_block_types_w_kinematic_conns(pbt: PackedBlockTypes) -> Non
 def _annotate_packed_block_types_w_conjugation_conns(pbt: PackedBlockTypes) -> None:
     if hasattr(pbt, "conjugation_conn"):
         return
-    _annotate_packed_block_types_w_kinematic_conns(pbt)
     from tmol_core.pack.conjugated import conjugation_connections
 
+    b = backend_for_array(pbt.n_atoms)
+    if not hasattr(pbt, "kinematic_conn"):
+        kin_host = numpy.asarray(
+            PackedBlockTypesData.join_kinematic_connections(
+                pbt.active_block_types, pbt.max_n_conn
+            ),
+            dtype=bool,
+        )
+        conj_host = numpy.asarray(
+            conjugation_connections(pbt.active_block_types, kin_host),
+            dtype=bool,
+        )
+        pbt._kinematic_conn_host = kin_host
+        pbt._conjugation_conn_host = conj_host
+        uploaded = _upload_packed_arrays(
+            b,
+            {"kinematic_conn": kin_host, "conjugation_conn": conj_host},
+            pbt.device,
+        )
+        pbt.kinematic_conn = uploaded["kinematic_conn"]
+        pbt.conjugation_conn = uploaded["conjugation_conn"]
+        return
+
+    kin_host = getattr(pbt, "_kinematic_conn_host", None)
+    if kin_host is None:
+        kin_host = b.to_numpy(pbt.kinematic_conn)
     _annotate_once(
         pbt,
         "conjugation_conn",
-        lambda b: conjugation_connections(
-            pbt.active_block_types, b.to_numpy(pbt.kinematic_conn)
-        ),
+        lambda _b: conjugation_connections(pbt.active_block_types, kin_host),
         "bool",
     )

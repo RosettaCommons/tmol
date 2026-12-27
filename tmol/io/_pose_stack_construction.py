@@ -9,13 +9,16 @@ import torch
 from tmol_core.chemical import _site_connections, _site_metal
 from tmol.io._canonical import CanonicalOrdering, _canonical_form_from_pose_stack
 from tmol.io.details._canonical_details import (
-    _wire_block_types,
-    _find_cyclic_closures,
+    _find_cyclic_closures_host,
+    _hydrogens_regenerated_info,
     _left_justify_canonical_form,
+    _methyl_type_tables_host,
     _normalize_methyl_block_coords,
+    _normalize_methyl_block_coords_host,
     _place_site_virtuals,
-    _resolve_his_tautomerization,
+    _resolve_his_tautomerization_host,
     _take_block_type_atoms_from_canonical,
+    _wire_block_types_with_host,
     _with_donor_patches,
 )
 from tmol.io.details._missing_atoms import _build_missing_leaf_atoms
@@ -37,6 +40,434 @@ from tmol_core.io.metal_detection import (
     plan_metal_redetection,
 )
 from tmol_core.io.metal_geometry import _unit
+
+
+def _opt_numpy(value):
+    if value is None:
+        return None
+    if isinstance(value, torch.Tensor):
+        return value.detach().cpu().numpy()
+    return numpy.asarray(value)
+
+
+def _build_pose_stack_from_canonical_host(  # noqa: C901
+    canonical_ordering: CanonicalOrdering,
+    pbt: PackedBlockTypes,
+    device: torch.device,
+    chains_np: numpy.ndarray,
+    types_np: numpy.ndarray,
+    xyz_np: numpy.ndarray,
+    present_np: numpy.ndarray,
+    *,
+    coords_t: Optional[torch.Tensor] = None,
+    atom_is_present_t: Optional[torch.Tensor] = None,
+    chain_id_t: Optional[torch.Tensor] = None,
+    res_labels: Optional[numpy.ndarray] = None,
+    res_ins_codes: Optional[numpy.ndarray] = None,
+    chain_labels: Optional[numpy.ndarray] = None,
+    atom_occupancy: Optional[numpy.ndarray] = None,
+    atom_b_factor: Optional[numpy.ndarray] = None,
+    disulfides_np: Optional[numpy.ndarray] = None,
+    res_not_connected_np: Optional[numpy.ndarray] = None,
+    cyclic_bonds_np: Optional[numpy.ndarray] = None,
+    covalent_bonds_np: Optional[numpy.ndarray] = None,
+    metal_origins: Optional[numpy.ndarray] = None,
+    residue_annotations: Optional[numpy.ndarray] = None,
+    protonation_variants_np: Optional[numpy.ndarray] = None,
+    methyl_branch_is_equivalent_np: Optional[numpy.ndarray] = None,
+    declared_metal_sites_map,
+    required_metal_donors,
+    ligand_hydrogens: str = "names",
+    find_additional_disulfides: Optional[bool] = True,
+    find_additional_cyclic_closures: Optional[bool] = True,
+    find_additional_metal_coordination: bool = True,
+    require_all_metal_donors: bool = False,
+    return_chain_ind: bool = False,
+    return_atom_mapping: bool = False,
+    return_block_has_missing_atoms: bool = False,
+    return_pose_at_is_real: bool = False,
+    packer_atoms=None,
+):
+    validate_canonical_coordinate_shape(xyz_np.shape)
+
+    def _apply_swaps(swaps):
+        nonlocal coords_t, atom_is_present_t, xyz_np, present_np
+        xyz_np, present_np = xyz_np.copy(), present_np.copy()
+        for pose, res, a, b in swaps:
+            xyz_np[pose, res, [a, b]] = xyz_np[pose, res, [b, a]]
+            present_np[pose, res, [a, b]] = present_np[pose, res, [b, a]]
+        if coords_t is not None:
+            coords_t, atom_is_present_t = coords_t.clone(), atom_is_present_t.clone()
+            for pose, res, a, b in swaps:
+                coords_t[pose, res, [a, b]] = coords_t[pose, res, [b, a]]
+                atom_is_present_t[pose, res, [a, b]] = atom_is_present_t[
+                    pose, res, [b, a]
+                ]
+
+    def _resolve_his(obs, t, v, pres, his_rows):
+        return _resolve_his_tautomerization_host(
+            canonical_ordering, t, v, obs, pres, his_rows
+        )
+
+    (
+        pbt,
+        found_dslf_np,
+        variants_np,
+        _,
+        resolved_present_np,
+        metal_assignments,
+        metal_rows,
+        _,
+    ) = resolve_canonical_variants_host(
+        canonical_ordering,
+        pbt,
+        types_np,
+        xyz_np,
+        present_np,
+        disulfides=disulfides_np,
+        find_additional_disulfides=find_additional_disulfides,
+        explicit_protonation=protonation_variants_np,
+        declared_metal_sites=declared_metal_sites_map,
+        required_metal_donors=required_metal_donors,
+        find_additional_metal_coordination=find_additional_metal_coordination,
+        require_all_metal_donors=require_all_metal_donors,
+        extra_bonds=covalent_bonds_np,
+        grow_palette=lambda cur, patches, _mcls: _with_donor_patches(cur, patches),
+        resolve_histidine=_resolve_his,
+        on_metal_swaps=_apply_swaps,
+        skip_single_res_disulfide=True,
+    )
+    cyclic_closures_np = _find_cyclic_closures_host(
+        canonical_ordering,
+        chains_np,
+        types_np,
+        xyz_np,
+        cyclic_bonds_np,
+        find_additional_cyclic_closures,
+    )
+
+    (
+        block_types32,
+        block_types64,
+        inter_residue_connections,
+        inter_residue_connections64,
+        uploaded_chain_id,
+        inter_block_bondsep,
+        selected_host,
+        _,
+    ) = _wire_block_types_with_host(
+        canonical_ordering,
+        pbt,
+        upload_chains=chains_np if chain_id_t is None else None,
+        present=resolved_present_np,
+        chains=chains_np,
+        types=types_np,
+        variants=variants_np,
+        disulfides=found_dslf_np,
+        gaps=res_not_connected_np,
+        cycles=cyclic_closures_np,
+        covalent_bonds=covalent_bonds_np,
+        metal_rows=metal_rows,
+    )
+
+    if coords_t is None:
+        coords_t = torch.as_tensor(xyz_np, dtype=torch.float32, device=device)
+    if atom_is_present_t is None:
+        atom_is_present_t = torch.all(torch.logical_not(torch.isnan(coords_t)), dim=3)
+    if chain_id_t is None:
+        chain_id_t = uploaded_chain_id
+
+    (
+        block_coords,
+        missing_atoms,
+        real_atoms,
+        real_can_inds,
+        atom_occupancy,
+        atom_b_factor,
+    ) = _take_block_type_atoms_from_canonical(
+        pbt,
+        block_types64,
+        coords_t,
+        atom_is_present_t,
+        atom_occupancy,
+        atom_b_factor,
+        ligand_hydrogens=ligand_hydrogens,
+        return_real_can_inds=return_atom_mapping,
+        _selected_host=selected_host,
+    )
+
+    bt_host_safe = numpy.maximum(selected_host, 0)
+    real_host = (selected_host != -1)[..., None] & pbt.host_data.atom_is_real[
+        bt_host_safe
+    ]
+    can_inds_host = pbt._canonical_selection_host.bt_canonical_atom_ind_map[
+        bt_host_safe
+    ]
+    if xyz_np.shape[2] == 0:
+        missing_host = real_host.copy()
+    else:
+        missing_host = real_host & (
+            (can_inds_host < 0)
+            | ~numpy.take_along_axis(
+                present_np, numpy.maximum(can_inds_host, 0), axis=2
+            )
+        )
+
+    any_regen, _, regen_flags_host = _hydrogens_regenerated_info(pbt)
+    _, desired_host, _ = _methyl_type_tables_host(pbt)
+    if any_regen and bool(numpy.any(regen_flags_host & (desired_host != 0))):
+        methyl_allowed_t = (
+            None
+            if methyl_branch_is_equivalent_np is None
+            else torch.as_tensor(
+                methyl_branch_is_equivalent_np, dtype=torch.bool, device=device
+            )
+        )
+        block_coords, methyl_perm = _normalize_methyl_block_coords(
+            pbt, block_types64, block_coords, missing_atoms, methyl_allowed_t
+        )
+        perm_np = None if methyl_perm is None else methyl_perm.cpu().numpy()
+    else:
+        perm_np = _normalize_methyl_block_coords_host(
+            pbt,
+            selected_host,
+            xyz_np,
+            can_inds_host,
+            missing_host,
+            methyl_branch_is_equivalent_np,
+        )
+        if perm_np is not None:
+            methyl_perm = torch.as_tensor(perm_np, dtype=torch.int64, device=device)
+            block_coords = torch.gather(
+                block_coords, 2, methyl_perm[..., None].expand_as(block_coords)
+            )
+        else:
+            methyl_perm = None
+
+    if methyl_perm is not None:
+        missing_atoms = torch.gather(missing_atoms, 2, methyl_perm)
+        missing_host = numpy.take_along_axis(missing_host, perm_np, axis=2)
+        if return_atom_mapping:
+            can_inds = pbt.canonical_ordering_annotation.bt_canonical_atom_ind_map[
+                block_types64.clamp_min(0)
+            ]
+            real_can_inds = torch.gather(can_inds, 2, methyl_perm)[real_atoms]
+        for metadata in (atom_occupancy, atom_b_factor):
+            if metadata is not None:
+                metadata[:] = numpy.take_along_axis(metadata, perm_np, axis=2)
+
+    block_coords, missing_atoms = _place_site_virtuals(
+        pbt,
+        block_types64,
+        block_coords,
+        missing_atoms,
+        metal_assignments,
+        _selected_host=selected_host,
+        _missing_host=None if any_regen else missing_host,
+    )
+    (
+        pose_stack_coords,
+        block_coord_offset,
+        _real_block_atoms,
+        pose_at_is_real,
+        block_has_missing_atoms,
+    ) = _build_missing_leaf_atoms(
+        pbt,
+        block_types64,
+        real_atoms,
+        block_coords,
+        missing_atoms,
+        inter_residue_connections,
+        fail_on_missing_nonleaf_atoms=not return_block_has_missing_atoms,
+        packer_atoms=packer_atoms,
+        _selected_host=selected_host,
+    )
+
+    if atom_occupancy is not None or atom_b_factor is not None:
+        n_atoms_host = numpy.where(
+            selected_host >= 0, pbt.host_data.n_atoms[bt_host_safe], 0
+        )
+        counts_host = n_atoms_host.sum(axis=1, keepdims=True)
+        pose_at_is_real_np = numpy.arange(pose_stack_coords.shape[1]) < counts_host
+
+    def _pack_atom_meta(values, default):
+        out = numpy.full(pose_stack_coords.shape[:2], default, dtype=numpy.float32)
+        if values is not None:
+            out[pose_at_is_real_np] = values[real_host]
+        return out
+
+    occ_layout = _pack_atom_meta(atom_occupancy, DEFAULT_ATOM_OCCUPANCY)
+    b_layout = _pack_atom_meta(atom_b_factor, DEFAULT_ATOM_B_FACTOR)
+
+    block_coord_offset64 = block_coord_offset.to(torch.int64)
+    ps = PoseStack(
+        packed_block_types=pbt,
+        coords=pose_stack_coords,
+        block_coord_offset=block_coord_offset,
+        block_coord_offset64=block_coord_offset64,
+        inter_residue_connections=inter_residue_connections,
+        inter_residue_connections64=inter_residue_connections64,
+        inter_block_bondsep=inter_block_bondsep,
+        block_type_ind=block_types32,
+        block_type_ind64=block_types64,
+        chain_id=chain_id_t,
+        chain_id64=chain_id_t.to(torch.int64),
+        pdb_info=PDBInfo(
+            residue_labels=res_labels,
+            residue_insertion_codes=res_ins_codes,
+            chain_labels=chain_labels,
+            atom_occupancy=occ_layout,
+            atom_b_factor=b_layout,
+            metal_origins=metal_origins,
+            residue_annotations=residue_annotations,
+        ),
+        constraint_set=None,
+        device=pbt.device,
+    )
+
+    opt_return_vals = {}
+    if return_chain_ind:
+        opt_return_vals["chain_ind"] = chain_id_t
+    if return_atom_mapping:
+        nz_p, nz_b, nz_a = torch.nonzero(real_atoms, as_tuple=True)
+        opt_return_vals["can_atom_mapping"] = torch.stack(
+            (nz_p, nz_b, real_can_inds), dim=1
+        )
+        opt_return_vals["ps_atom_mapping"] = torch.stack(
+            (nz_p, block_coord_offset64[nz_p, nz_b] + nz_a), dim=1
+        )
+    if return_block_has_missing_atoms:
+        opt_return_vals["block_has_missing_atoms"] = block_has_missing_atoms
+    if return_pose_at_is_real:
+        opt_return_vals["_pose_at_is_real"] = pose_at_is_real
+    return (ps, opt_return_vals) if opt_return_vals else ps
+
+
+def _pose_stack_from_host_canonical_form(
+    canonical_ordering: CanonicalOrdering,
+    pbt: PackedBlockTypes,
+    fields: dict,
+    *,
+    coords_tensor: Optional[torch.Tensor] = None,
+    **kwargs,
+):
+    """Build a PoseStack directly from host canonical plan fields without H2D/D2H ping-pong."""
+    device = pbt.device
+    chains_np = numpy.asarray(fields["chain_id"], dtype=numpy.int32)
+    types_np = numpy.asarray(fields["res_types"], dtype=numpy.int32)
+    shape = chains_np.shape
+    assert types_np.shape == shape
+
+    res_labels = fields.get("res_labels")
+    res_ins_codes = fields.get("residue_insertion_codes")
+    chain_labels = fields.get("chain_labels")
+    atom_occupancy = fields.get("atom_occupancy")
+    atom_b_factor = fields.get("atom_b_factor")
+    disulfides_np = _opt_numpy(fields.get("disulfides"))
+    res_not_connected_np = _opt_numpy(fields.get("res_not_connected"))
+    cyclic_bonds_np = _opt_numpy(fields.get("cyclic_bonds"))
+    covalent_bonds_np = _opt_numpy(fields.get("covalent_bonds"))
+    metal_sites_np = _opt_numpy(fields.get("metal_sites"))
+    metal_coordination_np = _opt_numpy(fields.get("metal_coordination"))
+    metal_origins = fields.get("metal_origins")
+    residue_annotations = fields.get("residue_annotations")
+    protonation_variants_np = _opt_numpy(fields.get("protonation_variants"))
+    methyl_branch_is_equivalent_np = _opt_numpy(
+        fields.get("methyl_branch_is_equivalent")
+    )
+
+    if coords_tensor is not None:
+        assert coords_tensor.device == device
+        assert coords_tensor.shape[:2] == shape
+        assert coords_tensor.shape[2] == canonical_ordering.max_n_canonical_atoms
+        coords_t = coords_tensor
+        atom_is_present_t = torch.all(torch.logical_not(torch.isnan(coords_t)), dim=3)
+    else:
+        xyz_raw = numpy.asarray(fields["coords"], dtype=numpy.float32)
+        assert xyz_raw.shape[:2] == shape
+        assert xyz_raw.shape[2] == canonical_ordering.max_n_canonical_atoms
+        coords_t = None
+        atom_is_present_t = None
+        present_raw = numpy.all(~numpy.isnan(xyz_raw), axis=3)
+
+    layout = CanonicalResidueOrder(types_np)
+    protonation_variants_np = layout.take(protonation_variants_np, -1)
+    methyl_branch_is_equivalent_np = layout.take(methyl_branch_is_equivalent_np, False)
+    metal_origins = layout.take(metal_origins, None)
+    residue_annotations = layout.take(residue_annotations)
+    declared_metal_sites_map, required_metal_donors = declared_metal_sites(
+        layout.remap(metal_sites_np, (1,)),
+        layout.remap(metal_coordination_np, (1, 3)),
+    )
+    if types_np.shape[1] != 1:
+        (
+            chains_np,
+            types_np,
+            coords_out,
+            present_out,
+            disulfides_np,
+            cyclic_bonds_np,
+            covalent_bonds_np,
+            res_not_connected_np,
+            res_labels,
+            res_ins_codes,
+            chain_labels,
+            atom_occupancy,
+            atom_b_factor,
+        ) = _left_justify_canonical_form(
+            chains_np,
+            types_np,
+            coords_t if coords_t is not None else xyz_raw,
+            atom_is_present_t if coords_t is not None else present_raw,
+            disulfides_np,
+            cyclic_bonds_np,
+            covalent_bonds_np,
+            res_not_connected_np,
+            res_labels,
+            res_ins_codes,
+            chain_labels,
+            atom_occupancy,
+            atom_b_factor,
+            layout=layout,
+        )
+        if coords_t is not None:
+            coords_t, atom_is_present_t = coords_out, present_out
+        else:
+            xyz_np, present_np = coords_out, present_out
+    elif coords_t is None:
+        xyz_np, present_np = xyz_raw, present_raw
+
+    if coords_t is not None:
+        xyz_np, present_np = _numpy_from_tensors(coords_t, atom_is_present_t)
+
+    return _build_pose_stack_from_canonical_host(
+        canonical_ordering,
+        pbt,
+        device,
+        chains_np,
+        types_np,
+        xyz_np,
+        present_np,
+        coords_t=coords_t,
+        atom_is_present_t=atom_is_present_t,
+        chain_id_t=None,
+        res_labels=res_labels,
+        res_ins_codes=res_ins_codes,
+        chain_labels=chain_labels,
+        atom_occupancy=atom_occupancy,
+        atom_b_factor=atom_b_factor,
+        disulfides_np=disulfides_np,
+        res_not_connected_np=res_not_connected_np,
+        cyclic_bonds_np=cyclic_bonds_np,
+        covalent_bonds_np=covalent_bonds_np,
+        metal_origins=metal_origins,
+        residue_annotations=residue_annotations,
+        protonation_variants_np=protonation_variants_np,
+        methyl_branch_is_equivalent_np=methyl_branch_is_equivalent_np,
+        declared_metal_sites_map=declared_metal_sites_map,
+        required_metal_donors=required_metal_donors,
+        **kwargs,
+    )
 
 
 @_validate_args
@@ -71,6 +502,7 @@ def _pose_stack_from_canonical_form(  # noqa: C901
     return_atom_mapping: bool = False,
     return_block_has_missing_atoms: bool = False,
     packer_atoms=None,
+    _return_pose_at_is_real: bool = False,
 ):
     """Build a PoseStack from canonical-ordering tensors."""
     assert chain_id.device == res_types.device == coords.device
@@ -87,32 +519,35 @@ def _pose_stack_from_canonical_form(  # noqa: C901
     ):
         assert arr is None or arr.shape[:2] == shape
 
+    device = res_types.device
     atom_is_present = torch.all(torch.logical_not(torch.isnan(coords)), dim=3)
-    layout = CanonicalResidueOrder(res_types)
-    if protonation_variants is not None:
-        protonation_variants = layout.take(
-            protonation_variants.to(res_types.device), -1
-        )
-    methyl_branch_is_equivalent = layout.take(methyl_branch_is_equivalent, False)
+    types_np, chains_np = _numpy_from_tensors(res_types, chain_id)
+    layout = CanonicalResidueOrder(types_np)
+    protonation_variants_np = layout.take(_opt_numpy(protonation_variants), -1)
+    methyl_branch_is_equivalent_np = layout.take(
+        _opt_numpy(methyl_branch_is_equivalent), False
+    )
     metal_origins = layout.take(metal_origins, None)
     residue_annotations = layout.take(residue_annotations)
     declared_metal_sites_map, required_metal_donors = declared_metal_sites(
-        layout.remap(None if metal_sites is None else metal_sites.cpu().numpy(), (1,)),
-        layout.remap(
-            None if metal_coordination is None else metal_coordination.cpu().numpy(),
-            (1, 3),
-        ),
+        layout.remap(_opt_numpy(metal_sites), (1,)),
+        layout.remap(_opt_numpy(metal_coordination), (1, 3)),
     )
+    disulfides_np = _opt_numpy(disulfides)
+    cyclic_bonds_np = _opt_numpy(cyclic_bonds)
+    covalent_bonds_np = _opt_numpy(covalent_bonds)
+    res_not_connected_np = _opt_numpy(res_not_connected)
+
     if res_types.shape[1] != 1:
         (
             chain_id,
-            res_types,
+            types_np,
             coords,
             atom_is_present,
-            disulfides,
-            cyclic_bonds,
-            covalent_bonds,
-            res_not_connected,
+            disulfides_np,
+            cyclic_bonds_np,
+            covalent_bonds_np,
+            res_not_connected_np,
             res_labels,
             res_ins_codes,
             chain_labels,
@@ -120,13 +555,13 @@ def _pose_stack_from_canonical_form(  # noqa: C901
             atom_b_factor,
         ) = _left_justify_canonical_form(
             chain_id,
-            res_types,
+            types_np,
             coords,
             atom_is_present,
-            disulfides,
-            cyclic_bonds,
-            covalent_bonds,
-            res_not_connected,
+            disulfides_np,
+            cyclic_bonds_np,
+            covalent_bonds_np,
+            res_not_connected_np,
             res_labels,
             res_ins_codes,
             chain_labels,
@@ -134,191 +569,46 @@ def _pose_stack_from_canonical_form(  # noqa: C901
             atom_b_factor,
             layout=layout,
         )
+        chains_np = layout.take(chains_np, -1)
 
-    validate_canonical_coordinate_shape(coords.shape)
-
-    device = res_types.device
-
-    def _apply_swaps(swaps):
-        nonlocal coords, atom_is_present
-        coords, atom_is_present = coords.clone(), atom_is_present.clone()
-        for pose, res, a, b in swaps:
-            coords[pose, res, [a, b]] = coords[pose, res, [b, a]]
-            atom_is_present[pose, res, [a, b]] = atom_is_present[pose, res, [b, a]]
-
-    def _resolve_his(obs, _t, v, _pres, _his_rows):
-        _, v_t, _, pres_t = _resolve_his_tautomerization(
-            canonical_ordering,
-            res_types,
-            torch.from_numpy(v).to(device=device, dtype=res_types.dtype),
-            coords,
-            atom_is_present,
-        )
-        variants, present = _numpy_from_tensors(v_t, pres_t)
-        return variants, obs, present
-
-    types, xyz, present, chains = _numpy_from_tensors(
-        res_types, coords, atom_is_present, chain_id
-    )
-    bonds = None if covalent_bonds is None else covalent_bonds.cpu().numpy()
-    (
-        pbt,
-        found_dslf_np,
-        variants_np,
-        _,
-        resolved_present_np,
-        metal_assignments,
-        metal_rows,
-        _,
-    ) = resolve_canonical_variants_host(
+    xyz_np, present_np = _numpy_from_tensors(coords, atom_is_present)
+    return _build_pose_stack_from_canonical_host(
         canonical_ordering,
         pbt,
-        types,
-        xyz,
-        present,
-        disulfides=None if disulfides is None else disulfides.cpu().numpy(),
-        find_additional_disulfides=find_additional_disulfides,
-        explicit_protonation=(
-            None if protonation_variants is None else protonation_variants.cpu().numpy()
-        ),
-        declared_metal_sites=declared_metal_sites_map,
+        device,
+        chains_np,
+        types_np,
+        xyz_np,
+        present_np,
+        coords_t=coords,
+        atom_is_present_t=atom_is_present,
+        chain_id_t=chain_id,
+        res_labels=res_labels,
+        res_ins_codes=res_ins_codes,
+        chain_labels=chain_labels,
+        atom_occupancy=atom_occupancy,
+        atom_b_factor=atom_b_factor,
+        disulfides_np=disulfides_np,
+        res_not_connected_np=res_not_connected_np,
+        cyclic_bonds_np=cyclic_bonds_np,
+        covalent_bonds_np=covalent_bonds_np,
+        metal_origins=metal_origins,
+        residue_annotations=residue_annotations,
+        protonation_variants_np=protonation_variants_np,
+        methyl_branch_is_equivalent_np=methyl_branch_is_equivalent_np,
+        declared_metal_sites_map=declared_metal_sites_map,
         required_metal_donors=required_metal_donors,
+        ligand_hydrogens=ligand_hydrogens,
+        find_additional_disulfides=find_additional_disulfides,
+        find_additional_cyclic_closures=find_additional_cyclic_closures,
         find_additional_metal_coordination=find_additional_metal_coordination,
         require_all_metal_donors=require_all_metal_donors,
-        extra_bonds=bonds,
-        grow_palette=lambda cur, patches, _mcls: _with_donor_patches(cur, patches),
-        resolve_histidine=_resolve_his,
-        on_metal_swaps=_apply_swaps,
-        skip_single_res_disulfide=True,
-    )
-    cyclic_closures = _find_cyclic_closures(
-        canonical_ordering,
-        chain_id,
-        res_types,
-        coords,
-        cyclic_bonds,
-        find_additional_cyclic_closures,
-    )
-
-    block_types64, inter_residue_connections64, inter_block_bondsep = _wire_block_types(
-        canonical_ordering,
-        pbt,
-        present=resolved_present_np,
-        chains=chains,
-        types=types,
-        variants=variants_np,
-        disulfides=found_dslf_np,
-        gaps=None if res_not_connected is None else res_not_connected.cpu().numpy(),
-        cycles=cyclic_closures.cpu().numpy(),
-        covalent_bonds=bonds,
-        metal_rows=metal_rows,
-    )
-    (
-        block_coords,
-        missing_atoms,
-        real_atoms,
-        real_can_inds,
-        atom_occupancy,
-        atom_b_factor,
-    ) = _take_block_type_atoms_from_canonical(
-        pbt,
-        block_types64,
-        coords,
-        atom_is_present,
-        atom_occupancy,
-        atom_b_factor,
-        ligand_hydrogens=ligand_hydrogens,
-    )
-    block_coords, methyl_perm = _normalize_methyl_block_coords(
-        pbt, block_types64, block_coords, missing_atoms, methyl_branch_is_equivalent
-    )
-    if methyl_perm is not None:
-        missing_atoms = torch.gather(missing_atoms, 2, methyl_perm)
-        can_inds = pbt.canonical_ordering_annotation.bt_canonical_atom_ind_map[
-            block_types64.clamp_min(0)
-        ]
-        real_can_inds = torch.gather(can_inds, 2, methyl_perm)[real_atoms]
-        if atom_occupancy is not None or atom_b_factor is not None:
-            perm_np = methyl_perm.cpu().numpy()
-            for metadata in (atom_occupancy, atom_b_factor):
-                if metadata is not None:
-                    metadata[:] = numpy.take_along_axis(metadata, perm_np, axis=2)
-
-    block_coords, missing_atoms = _place_site_virtuals(
-        pbt, block_types64, block_coords, missing_atoms, metal_assignments
-    )
-    inter_residue_connections = inter_residue_connections64.to(torch.int32)
-    (
-        pose_stack_coords,
-        block_coord_offset,
-        real_block_atoms,
-        pose_at_is_real,
-        block_has_missing_atoms,
-    ) = _build_missing_leaf_atoms(
-        pbt,
-        block_types64,
-        real_atoms,
-        block_coords,
-        missing_atoms,
-        inter_residue_connections,
-        fail_on_missing_nonleaf_atoms=not return_block_has_missing_atoms,
+        return_chain_ind=return_chain_ind,
+        return_atom_mapping=return_atom_mapping,
+        return_block_has_missing_atoms=return_block_has_missing_atoms,
+        return_pose_at_is_real=_return_pose_at_is_real,
         packer_atoms=packer_atoms,
     )
-
-    if atom_occupancy is not None or atom_b_factor is not None:
-        real_block_atoms_np, pose_at_is_real_np = _numpy_from_tensors(
-            real_block_atoms, pose_at_is_real
-        )
-
-    def _pack_atom_meta(values, default):
-        out = numpy.full(pose_stack_coords.shape[:2], default, dtype=numpy.float32)
-        if values is not None:
-            out[pose_at_is_real_np] = values[real_block_atoms_np]
-        return out
-
-    occ_layout = _pack_atom_meta(atom_occupancy, DEFAULT_ATOM_OCCUPANCY)
-    b_layout = _pack_atom_meta(atom_b_factor, DEFAULT_ATOM_B_FACTOR)
-
-    block_coord_offset64 = block_coord_offset.to(torch.int64)
-    ps = PoseStack(
-        packed_block_types=pbt,
-        coords=pose_stack_coords,
-        block_coord_offset=block_coord_offset,
-        block_coord_offset64=block_coord_offset64,
-        inter_residue_connections=inter_residue_connections,
-        inter_residue_connections64=inter_residue_connections64,
-        inter_block_bondsep=inter_block_bondsep,
-        block_type_ind=block_types64.to(torch.int32),
-        block_type_ind64=block_types64,
-        chain_id=chain_id,
-        chain_id64=chain_id.to(torch.int64),
-        pdb_info=PDBInfo(
-            residue_labels=res_labels,
-            residue_insertion_codes=res_ins_codes,
-            chain_labels=chain_labels,
-            atom_occupancy=occ_layout,
-            atom_b_factor=b_layout,
-            metal_origins=metal_origins,
-            residue_annotations=residue_annotations,
-        ),
-        constraint_set=None,
-        device=pbt.device,
-    )
-
-    opt_return_vals = {}
-    if return_chain_ind:
-        opt_return_vals["chain_ind"] = chain_id
-    if return_atom_mapping:
-        nz_p, nz_b, nz_a = torch.nonzero(real_atoms, as_tuple=True)
-        opt_return_vals["can_atom_mapping"] = torch.stack(
-            (nz_p, nz_b, real_can_inds), dim=1
-        )
-        opt_return_vals["ps_atom_mapping"] = torch.stack(
-            (nz_p, block_coord_offset64[nz_p, nz_b] + nz_a), dim=1
-        )
-    if return_block_has_missing_atoms:
-        opt_return_vals["block_has_missing_atoms"] = block_has_missing_atoms
-    return (ps, opt_return_vals) if opt_return_vals else ps
 
 
 # ---- Metal coordination editing ----

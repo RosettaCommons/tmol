@@ -21,8 +21,15 @@ from tmol.io._canonical import (
     _default_canonical_ordering,
     _default_packed_block_types,
 )
-from tmol.io._pose_stack_construction import _pose_stack_from_canonical_form
-from tmol.io.details._canonical_details import _methyl_swap_mask, _methyl_type_tables
+from tmol.io._pose_stack_construction import (
+    _pose_stack_from_canonical_form,
+    _pose_stack_from_host_canonical_form,
+)
+from tmol.io.details._canonical_details import (
+    _methyl_swap_mask,
+    _methyl_type_tables,
+    _pack_numpy_to_device,
+)
 from tmol.io.details._missing_atoms import (
     _apply_h_geometric_completion,
     _build_coords_from_icoors,
@@ -461,16 +468,25 @@ def prepare_atom37_pose_builder(
     )
     canonical_template = _canonical_form_from_host_plan(topology.plan, device)
     token_id, slot, mapped_res, mapped_at = topology.routing
+    routing_dev = _pack_numpy_to_device(
+        {
+            "token_id": token_id,
+            "slot": slot,
+            "mapped_res": mapped_res,
+            "mapped_at": mapped_at,
+        },
+        device,
+    )
     ambiguous_his = _has_ambiguous_his_template(
         topology.plan, context.canonical_ordering
     )
     return PreparedAtom37PoseBuilder(
         context=context,
         canonical_template=canonical_template,
-        mapped_token_id=torch.as_tensor(token_id, device=device),
-        mapped_slot=torch.as_tensor(slot, device=device),
-        mapped_residue=torch.as_tensor(mapped_res, device=device),
-        mapped_atom=torch.as_tensor(mapped_at, device=device),
+        mapped_token_id=routing_dev["token_id"],
+        mapped_slot=routing_dev["slot"],
+        mapped_residue=routing_dev["mapped_res"],
+        mapped_atom=routing_dev["mapped_at"],
         max_token_id=int(token_id.max()),
         required_mainchain_entries=topology.required_mainchain_entries,
         fragment_mapping=topology.fragment_mapping,
@@ -596,39 +612,48 @@ def pose_stack_from_atom_array(  # noqa: C901
         biotite_structure, fragment_mapping = _expand_fragmented_ligands(
             biotite_structure, context.fragment_definitions
         )
-    cf = canonical_form_from_biotite(
+    if atom37_coords is not None:
+        _validate_atom37_coords(atom37_coords, device)
+    plan = prepare_canonical_atom_array(
         biotite_structure,
-        device=device,
-        canonical_ordering=context.canonical_ordering,
+        context.canonical_ordering,
         missing_density_distance_threshold=missing_density_distance_threshold,
-        atom37_coords=atom37_coords,
-        unknown_residues=unknown_residues,
-        _cut_covalent_partners=context.cut_covalent_partners,
-        _chemical_database=(
+        filter_missing_mainchain=True,
+        cut_partners=context.cut_covalent_partners,
+        atom37_n_poses=None if atom37_coords is None else atom37_coords.shape[0],
+        chemical_database=(
             context.parameter_database.chemical if atom37_coords is not None else None
         ),
+        unknown_residues=unknown_residues,
     )
+    coordinates = (
+        canonical_atom37_coords(plan, context.canonical_ordering, atom37_coords)
+        if atom37_coords is not None
+        else None
+    )
+    host_fields = plan.fields.copy()
     disconnected = kwargs.pop("res_not_connected", None)
     if disconnected is not None:
         if (
-            disconnected.shape != (*cf.chain_id.shape, 2)
+            disconnected.shape != (*host_fields["chain_id"].shape, 2)
             or disconnected.dtype != torch.bool
             or disconnected.device != device
         ):
             raise ValueError(
                 "res_not_connected must be a boolean [pose, residue, 2] tensor on the pose device"
             )
-        bonds = filter_disconnected_bonds(
+        disconnected_np = disconnected.detach().cpu().numpy()
+        bonds_np = filter_disconnected_bonds(
             context.canonical_ordering,
-            cf.res_types,
-            cf.covalent_bonds,
-            disconnected,
-            as_index=lambda values: torch.as_tensor(values, device=device),
+            host_fields["res_types"],
+            host_fields["covalent_bonds"],
+            disconnected_np,
         )
-        cf = attr.evolve(cf, res_not_connected=disconnected, covalent_bonds=bonds)
+        host_fields["res_not_connected"] = disconnected_np
+        host_fields["covalent_bonds"] = bonds_np
 
     return _pose_stack_from_canonical_form_and_context(
-        cf,
+        None,
         context,
         optimize_hydrogens=optimize_hydrogens,
         optH_minimize=optH_minimize,
@@ -638,12 +663,14 @@ def pose_stack_from_atom_array(  # noqa: C901
         return_context=return_context,
         packer_seed=packer_seed,
         ligand_hydrogens=ligand_hydrogens,
+        _host_fields=host_fields,
+        _coords_tensor=coordinates,
         **kwargs,
     )
 
 
 def _pose_stack_from_canonical_form_and_context(
-    cf: CanonicalForm,
+    cf: CanonicalForm | None,
     context: PoseBuildContext,
     *,
     optimize_hydrogens: bool,
@@ -653,6 +680,8 @@ def _pose_stack_from_canonical_form_and_context(
     fragment_mapping=None,
     return_context: bool = False,
     packer_seed: int | None = None,
+    _host_fields: dict | None = None,
+    _coords_tensor: torch.Tensor | None = None,
     **kwargs: object,
 ) -> PoseStack | tuple[PoseStack, dict] | tuple[PoseStack, PoseBuildContext]:
     from tmol.pack import FixedAAChiSampler
@@ -669,14 +698,29 @@ def _pose_stack_from_canonical_form_and_context(
         kwargs["return_atom_mapping"] = True
     return_missing = bool(kwargs.pop("return_block_has_missing_atoms", False))
 
-    pose_stack, opt_return_vals = _pose_stack_from_canonical_form(
-        context.canonical_ordering,
-        context.packed_block_types,
-        *cf,
-        return_block_has_missing_atoms=True,
-        packer_atoms=packer_atoms,
-        **kwargs,
-    )
+    if _host_fields is not None:
+        pose_stack, opt_return_vals = _pose_stack_from_host_canonical_form(
+            context.canonical_ordering,
+            context.packed_block_types,
+            _host_fields,
+            coords_tensor=_coords_tensor,
+            return_block_has_missing_atoms=True,
+            return_pose_at_is_real=True,
+            packer_atoms=packer_atoms,
+            **kwargs,
+        )
+    else:
+        assert cf is not None
+        pose_stack, opt_return_vals = _pose_stack_from_canonical_form(
+            context.canonical_ordering,
+            context.packed_block_types,
+            *cf,
+            return_block_has_missing_atoms=True,
+            _return_pose_at_is_real=True,
+            packer_atoms=packer_atoms,
+            **kwargs,
+        )
+    real_atoms = opt_return_vals.pop("_pose_at_is_real", None)
     if fragment_mapping is not None:
         from tmol.ligand._fragmentation import _apply_fragment_connections
 
@@ -684,7 +728,26 @@ def _pose_stack_from_canonical_form_and_context(
         fragment_mapping = pose_stack.split_block_mapping
 
     block_has_missing = opt_return_vals["block_has_missing_atoms"]
-    has_missing = block_has_missing is not None and bool(torch.any(block_has_missing))
+    if (
+        not optimize_hydrogens
+        and atom37_coords is None
+        and block_has_missing is not None
+    ):
+        real = pose_stack.real_atoms if real_atoms is None else real_atoms
+        nan_mask = torch.isnan(pose_stack.coords).any(dim=-1) & real
+        has_missing, has_nan = (
+            torch.stack((torch.any(block_has_missing), torch.any(nan_mask)))
+            .cpu()
+            .tolist()
+        )
+        checked_nan = not has_missing
+    else:
+        has_missing = block_has_missing is not None and bool(
+            torch.any(block_has_missing)
+        )
+        nan_mask = None
+        has_nan = False
+        checked_nan = False
     if has_missing:
         msg = format_missing_ligand_atoms_error(pose_stack, block_has_missing)
         if msg is not None:
@@ -723,12 +786,16 @@ def _pose_stack_from_canonical_form_and_context(
         )
 
     if atom37_coords is not None:
+        can_coords = _coords_tensor if _host_fields is not None else cf.coords
+        can_res_types = (
+            _host_fields["res_types"] if _host_fields is not None else cf.res_types
+        )
         pose_stack = _restore_canonical_input_coords(
             pose_stack,
-            cf.coords,
+            can_coords,
             opt_return_vals["can_atom_mapping"],
             opt_return_vals["ps_atom_mapping"],
-            canonical_res_types=cf.res_types,
+            canonical_res_types=can_res_types,
             repacked_blocks=block_has_missing if has_missing else None,
             samplers=(*samplers, context._na_sampler if has_missing else None),
         )
@@ -738,7 +805,14 @@ def _pose_stack_from_canonical_form_and_context(
 
     if fragment_mapping is not None:
         pose_stack.split_block_mapping = fragment_mapping
-    _assert_no_nan_coords(pose_stack)
+    if checked_nan:
+        if has_nan:
+            raise RuntimeError(format_nan_coords_error(pose_stack, nan_mask))
+    else:
+        _assert_no_nan_coords(
+            pose_stack,
+            real_atoms if not optimize_hydrogens and not has_missing else None,
+        )
     return _structure_context.pose_build_result(
         pose_stack,
         opt_return_vals,
@@ -794,21 +868,31 @@ def _restore_canonical_input_coords(
     repacked_blocks: torch.Tensor | None = None,
     samplers: tuple = (),
     *,
-    canonical_res_types: torch.Tensor | None = None,
+    canonical_res_types: torch.Tensor | numpy.ndarray | None = None,
 ) -> PoseStack:
-    if (
-        canonical_res_types is not None
-        and canonical_res_types.shape[1] != 1
-        and bool((canonical_res_types == -1).any())
-    ):
-        order = torch.argsort(
-            (canonical_res_types == -1).to(torch.int8), dim=1, stable=True
-        )
-        canonical_coords = torch.gather(
-            canonical_coords,
-            1,
-            order.unsqueeze(-1).unsqueeze(-1).expand_as(canonical_coords),
-        )
+    if canonical_res_types is not None and canonical_res_types.shape[1] != 1:
+        if isinstance(canonical_res_types, numpy.ndarray):
+            if bool((canonical_res_types == -1).any()):
+                order_np = numpy.argsort(
+                    canonical_res_types == -1, axis=1, kind="stable"
+                )
+                order = torch.as_tensor(
+                    order_np, dtype=torch.int64, device=canonical_coords.device
+                )
+                canonical_coords = torch.gather(
+                    canonical_coords,
+                    1,
+                    order.unsqueeze(-1).unsqueeze(-1).expand_as(canonical_coords),
+                )
+        elif bool((canonical_res_types == -1).any()):
+            order = torch.argsort(
+                (canonical_res_types == -1).to(torch.int8), dim=1, stable=True
+            )
+            canonical_coords = torch.gather(
+                canonical_coords,
+                1,
+                order.unsqueeze(-1).unsqueeze(-1).expand_as(canonical_coords),
+            )
     can_map = canonical_atom_mapping.to(torch.int64)
     ps_map = pose_atom_mapping.to(torch.int64)
     source_coords = canonical_coords[can_map[:, 0], can_map[:, 1], can_map[:, 2]]
@@ -908,11 +992,11 @@ def canonical_form_from_biotite(
 
 def _canonical_form_from_host_plan(plan, device, coordinates=None):
     fields = plan.fields.copy()
-    fields["coords"] = (
-        torch.as_tensor(fields["coords"], device=device)
-        if coordinates is None
-        else coordinates
-    )
+    to_upload: dict[str, numpy.ndarray] = {}
+    if coordinates is None:
+        to_upload["coords"] = fields["coords"]
+    else:
+        fields["coords"] = coordinates
     for name in (
         "chain_id",
         "res_types",
@@ -924,7 +1008,8 @@ def _canonical_form_from_host_plan(plan, device, coordinates=None):
         "methyl_branch_is_equivalent",
     ):
         if fields[name] is not None:
-            fields[name] = torch.as_tensor(fields[name], device=device)
+            to_upload[name] = fields[name]
+    fields.update(_pack_numpy_to_device(to_upload, device))
     return CanonicalForm(**fields)
 
 
