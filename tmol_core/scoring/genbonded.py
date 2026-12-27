@@ -391,10 +391,9 @@ class GenBondedPreparation(AtomNames, PalettePreparation):
                 "MAX_HIER_DEPTH and GB_MAX_HIER_DEPTH together, or shorten the "
                 "chain in scoring/genbonded.yaml"
             )
-        indices = [self._type_to_idx.get(ht, -1) for ht in hierarchy]
-        if len(indices) < MAX_HIER_DEPTH:
-            indices.extend([-1] * (MAX_HIER_DEPTH - len(indices)))
-        return tuple(indices)
+        return tuple(self._type_to_idx.get(ht, -1) for ht in hierarchy) + (-1,) * (
+            MAX_HIER_DEPTH - len(hierarchy)
+        )
 
     def atom_hierarchy_indices(self, atom_type: str) -> List[int]:
         """Return a list of up to MAX_HIER_DEPTH type indices for *atom_type*.
@@ -411,23 +410,14 @@ class GenBondedPreparation(AtomNames, PalettePreparation):
         atoms = block_type.atoms
         n_atoms = len(atoms)
         if self._uses_default_preparation():
-            hier_cache: dict[str, tuple[int, ...]] = {}
-            hier_fn = self._atom_hierarchy_tuple
-            rows = []
-            for atom in atoms:
-                at = (
-                    atom.atom_type
-                    if atom.genbonded_type is None
-                    else atom.genbonded_type
-                )
-                row = hier_cache.get(at)
-                if row is None:
-                    row = hier_fn(at)
-                    hier_cache[at] = row
-                rows.append(row)
+            types = [
+                a.atom_type if a.genbonded_type is None else a.genbonded_type
+                for a in atoms
+            ]
+            by_type = {t: self._atom_hierarchy_tuple(t) for t in dict.fromkeys(types)}
             hierarchy = (
-                numpy.array(rows, dtype=numpy.int32)
-                if n_atoms > 0
+                numpy.asarray([by_type[t] for t in types], dtype=numpy.int32)
+                if n_atoms
                 else numpy.empty((0, MAX_HIER_DEPTH), dtype=numpy.int32)
             )
         else:
@@ -472,42 +462,36 @@ class GenBondedPreparation(AtomNames, PalettePreparation):
         self, block_type: RefinedResidueType
     ) -> tuple[numpy.ndarray, numpy.ndarray, numpy.ndarray]:
         """Pack tagged local torsions and the lookup hierarchy for inter-block bonds."""
-        if self._uses_default_preparation():
-            is_generic = _generic_block(block_type, self.gen_database.rosetta_typed)
-            has_ref = any(atom.genbonded_type is not None for atom in block_type.atoms)
-            if not is_generic and not has_ref:
-                owners = (block_type, self.gen_database)
-                extra = ()
-            else:
-                elem_map = self._element_for_atom_type
-                elem_sig = tuple(elem_map.get(a.atom_type) for a in block_type.atoms)
-                ref_sig = (
-                    tuple(
-                        (a.genbonded_type, elem_map.get(a.genbonded_type))
-                        for a in block_type.atoms
-                        if a.genbonded_type is not None
-                    )
-                    if has_ref
-                    else ()
-                )
-                if is_generic and self._dunbrack_database is not None:
-                    owners = (block_type, self.gen_database, self._dunbrack_database)
-                    extra = (elem_sig, ref_sig, True)
-                else:
-                    owners = (block_type, self.gen_database)
-                    extra = (elem_sig, ref_sig, False)
+        if not self._uses_default_preparation():
+            return self._compute_prepare_block(block_type)
+        return tuple(arr.copy() for arr in self._frozen_block(block_type))
 
-            def _build_frozen():
-                return tuple(
-                    _freeze_array(arr)
-                    for arr in self._compute_prepare_block(block_type)
-                )
+    def _block_cache_key(self, block, uses_elements, uses_dun, references=()):
+        owners = (block, self.gen_database)
+        if not uses_elements:
+            return owners, ()
+        elements = self._element_for_atom_type
+        elem_sig = tuple(elements.get(a.atom_type) for a in block.atoms)
+        has_dun = uses_dun and self._dunbrack_database is not None
+        if has_dun:
+            owners += (self._dunbrack_database,)
+        return owners, (elem_sig, *references, has_dun)
 
-            graphs, params, hierarchy = _cached_or_build_many(
-                _GEN_BLOCK_PREP_CACHE, owners, extra, _build_frozen
-            )
-            return graphs.copy(), params.copy(), hierarchy.copy()
-        return self._compute_prepare_block(block_type)
+    def _frozen_block(self, block):
+        generic = _generic_block(block, self.gen_database.rosetta_typed)
+        elements = self._element_for_atom_type
+        refs = tuple(
+            (a.genbonded_type, elements.get(a.genbonded_type))
+            for a in block.atoms
+            if a.genbonded_type is not None
+        )
+        owners, extra = self._block_cache_key(block, generic or refs, generic, (refs,))
+        return _cached_or_build_many(
+            _GEN_BLOCK_PREP_CACHE,
+            owners,
+            extra,
+            lambda: tuple(map(_freeze_array, self._compute_prepare_block(block))),
+        )
 
     @cached_property
     def _dunbrack_lookup(self):
@@ -590,37 +574,25 @@ class GenBondedPreparation(AtomNames, PalettePreparation):
                 )
                 excluded = numpy.zeros((n_conn,), dtype=numpy.int32)
                 self._prepare_connection_torsions(block, is_rosetta, bins, excluded)
-                return (
-                    _freeze_array(is_rosetta),
-                    _freeze_array(bins),
-                    _freeze_array(excluded),
-                )
+                return tuple(map(_freeze_array, (is_rosetta, bins, excluded)))
             return _freeze_array(is_rosetta), None, None
 
         if not (
             self._uses_default_preparation() if use_default is None else use_default
         ):
             return _build()
-        if not needs_claimed:
-            owners = (block, self.gen_database)
-            extra = ()
-        else:
-            elem_map = self._element_for_atom_type
-            elem_sig = tuple(elem_map.get(a.atom_type) for a in block.atoms)
-            if self._dunbrack_database is not None:
-                owners = (block, self.gen_database, self._dunbrack_database)
-                extra = (elem_sig, True)
-            else:
-                owners = (block, self.gen_database)
-                extra = (elem_sig, False)
+        owners, extra = self._block_cache_key(block, needs_claimed, needs_claimed)
         return _cached_or_build_many(_GEN_BLOCK_CONN_CACHE, owners, extra, _build)
 
     def _build_packed(
         self, block_types: tuple, block_values: Any = None, *, max_n_conn=0
     ) -> GenBondedPackedData:
         """Pack native term arrays without attaching annotations to residues."""
+        use_conn_cache = self._uses_default_preparation()
         if block_values is None:
-            block_values = [self.prepare_block(bt) for bt in block_types]
+            # Packing copies the rows into new buffers; only public block results need writable copies.
+            prepare = self._frozen_block if use_conn_cache else self.prepare_block
+            block_values = [prepare(bt) for bt in block_types]
         count = len(block_types)
         if len(block_values) != count:
             raise ValueError("Expected one generic bonded annotation per block type")
@@ -644,7 +616,6 @@ class GenBondedPreparation(AtomNames, PalettePreparation):
         source_block_type_index = numpy.empty(count, dtype=numpy.int32)
 
         rosetta_typed = self.gen_database.rosetta_typed
-        use_conn_cache = self._uses_default_preparation()
         by_name = {bt.name: i for i, bt in enumerate(block_types)}
         bases = {bt.name: bt for bt in block_types if bt.name == bt.base_name}
         arange_cache = numpy.arange(width, dtype=numpy.int32)
@@ -707,15 +678,12 @@ class GenBondedPreparation(AtomNames, PalettePreparation):
         """Pack native term arrays without attaching annotations to residues."""
         block_types = tuple(block_types)
         if block_values is None and block_types and self._uses_default_preparation():
-            owners = (
-                (
-                    self.gen_database,
-                    self._dunbrack_database,
-                    *block_types,
-                )
-                if self._dunbrack_database is not None
-                else (self.gen_database, *block_types)
+            databases = (
+                (self.gen_database,)
+                if self._dunbrack_database is None
+                else (self.gen_database, self._dunbrack_database)
             )
+            owners = (*databases, *block_types)
             elem_map = self._element_for_atom_type
             used_types = sorted(
                 {

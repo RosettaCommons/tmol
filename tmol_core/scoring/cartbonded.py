@@ -7,7 +7,7 @@ Only a frontend owns annotation lifetime and device transfer.
 
 import logging
 import types
-from itertools import permutations, product
+from itertools import chain, permutations, product
 from types import SimpleNamespace
 from typing import Any, Generic, TypeVar
 
@@ -29,6 +29,7 @@ from . import (
     _freeze_array,
     _freeze_record,
 )
+from .hash_util import _hash_fun
 from .torsion_ownership import proper_torsions, rosetta_atom_mask
 from .atom_ids import AtomNames, packed_atom_ids
 from .cartbonded_connections import _compile_connection_parameters
@@ -54,7 +55,6 @@ def _build_cartbonded_hashtable(
     total_size = max(len(named_params), 1)
     table_size = total_size * 2
     keys_rows = [(-1, -1, -1, -1, -1)] * table_size
-    occupied = [False] * table_size
     val_rows = [(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)] * total_size
     str_key_to_index: dict[tuple[str, ...], int] = {}
     param_key_to_index: dict[tuple[int, ...], int] = {}
@@ -63,48 +63,11 @@ def _build_cartbonded_hashtable(
     pads = ((), (-1,), (-1, -1), (-1, -1, -1))
     for cur_val, (key_w_str, value) in enumerate(named_params.items()):
         str_key_to_index[key_w_str] = cur_val
-        klen = len(key_w_str)
-        if klen == 4:
-            k0, k1, k2, k3 = (
-                get_id(key_w_str[0]),
-                get_id(key_w_str[1]),
-                get_id(key_w_str[2]),
-                get_id(key_w_str[3]),
-            )
-            h = (
-                (((((0x1234 ^ k0) * 3141 % table_size) ^ k1) * 3141 % table_size) ^ k2)
-                * 3141
-                % table_size
-            )
-            h = (k3 ^ h) * 3141 % table_size
-            key = padded = (k0, k1, k2, k3)
-        elif klen == 3:
-            k0, k1, k2 = (
-                get_id(key_w_str[0]),
-                get_id(key_w_str[1]),
-                get_id(key_w_str[2]),
-            )
-            h = (
-                ((((0x1234 ^ k0) * 3141 % table_size) ^ k1) * 3141 % table_size ^ k2)
-                * 3141
-                % table_size
-            )
-            key = (k0, k1, k2)
-            padded = (k0, k1, k2, -1)
-        elif klen == 2:
-            k0, k1 = get_id(key_w_str[0]), get_id(key_w_str[1])
-            h = (((0x1234 ^ k0) * 3141 % table_size) ^ k1) * 3141 % table_size
-            key = (k0, k1)
-            padded = (k0, k1, -1, -1)
-        else:
-            key = tuple(map(get_id, key_w_str))
-            h = 0x1234
-            for k in key:
-                h = (k ^ h) * 3141 % table_size
-            padded = key + pads[4 - klen]
-        while occupied[h]:
+        key = tuple(map(get_id, key_w_str))
+        padded = key + pads[4 - len(key)]
+        h = _hash_fun(key, table_size)
+        while keys_rows[h][-1] != -1:
             h = (h + 1) % table_size
-        occupied[h] = True
         keys_rows[h] = (*padded, cur_val)
         if need_int_key_map:
             param_key_to_index[padded if padded_key is None else padded_key(key)] = (
@@ -115,7 +78,14 @@ def _build_cartbonded_hashtable(
             tuple(value) if vlen == 7 else (*value, *(0.0,) * (7 - vlen))
         )
 
-    hash_keys = numpy.asarray(keys_rows, dtype=numpy.int32)
+    if all(len(key) <= 4 for key in named_params):
+        # Stream fixed-width rows, avoiding per-row NumPy shape discovery.
+        hash_keys = numpy.fromiter(
+            chain.from_iterable(keys_rows), numpy.int32, table_size * 5
+        )
+        hash_keys.resize((table_size, 5))
+    else:
+        hash_keys = numpy.asarray(keys_rows, dtype=numpy.int32)
     hash_values = numpy.asarray(val_rows, dtype=numpy.float32)
     return hash_keys, hash_values, str_key_to_index, param_key_to_index
 
@@ -195,6 +165,14 @@ _PARAM_FIELD_NAMES = ("type", "x0", "K", "k1", "k2", "k3", "phi1", "phi2", "phi3
 _MISSING = object()
 
 
+def _present_fields(record, fields):
+    return [
+        value
+        for field in fields
+        if (value := getattr(record, field, _MISSING)) is not _MISSING
+    ]
+
+
 class CartBondedPreparation(AtomNames, PalettePreparation):
     def setup_native(self, database):
         db = database.scoring
@@ -257,56 +235,45 @@ class CartBondedPreparation(AtomNames, PalettePreparation):
 
     def get_raw_params_for_res(self, res: str) -> Any:
         if res in self.cart_database.residue_params:
+            record = self.cart_database.residue_params[res]
             return (
-                self.cart_database.residue_params[res].length_parameters
-                + self.cart_database.residue_params[res].angle_parameters
-                + self.cart_database.residue_params[res].torsion_parameters
-                + self.cart_database.residue_params[res].improper_parameters
-                + self.cart_database.residue_params[res].hxltorsion_parameters
+                record.length_parameters
+                + record.angle_parameters
+                + record.torsion_parameters
+                + record.improper_parameters
+                + record.hxltorsion_parameters
             )
         return []
 
     def get_formatted_atoms_and_params(self, raw_params: Any) -> dict[str, Any]:
-        atoms = [
-            val
-            for f in _ATOM_FIELD_NAMES
-            if (val := getattr(raw_params, f, _MISSING)) is not _MISSING
-        ]
-        params = [
-            val
-            for f in _PARAM_FIELD_NAMES
-            if (val := getattr(raw_params, f, _MISSING)) is not _MISSING
-        ]
-        return atoms, params
+        return (
+            _present_fields(raw_params, _ATOM_FIELD_NAMES),
+            _present_fields(raw_params, _PARAM_FIELD_NAMES),
+        )
 
     def _build_params_for_res(self, res: str) -> dict[Any, list[Any]]:
-        params_by_atom_unique_id = {}
-
-        # Fetch the raw params from the DB
-        all_params = self.get_raw_params_for_res(res)
-
-        # res "wildcard" matches by atom name in any residue type; a leading '+'
-        # marks an atom across a residue connection. The two axes are independent.
-        is_wildcard = res == "wildcard"
-
-        for param in all_params:
-            # Format the raw param
+        result = {}
+        # Stock parameter keys repeat the same atom names in many paths.
+        names = {} if self._uses_default_preparation() else None
+        for param in self.get_raw_params_for_res(res):
             atoms, params = self.get_formatted_atoms_and_params(param)
-
             for i, atom in enumerate(atoms):
+                cache_name = names is not None and type(atom) is str
+                if cache_name and atom in names:
+                    atoms[i] = names[atom]
+                    continue
                 if atom.startswith(CROSS_RES_PREFIX):
                     atoms[i] = self.get_atom_cross_id_name(
                         atom[len(CROSS_RES_PREFIX) :]
                     )
-                elif is_wildcard:
+                elif res == "wildcard":
                     atoms[i] = self.get_atom_wildcard_id_name(atom)
                 else:
                     atoms[i] = self.get_atom_unique_id_name(res, atom)
-
-            key = tuple(atoms)
-
-            params_by_atom_unique_id[key] = params
-        return params_by_atom_unique_id
+                if cache_name:
+                    names[atom] = atoms[i]
+            result[tuple(atoms)] = params
+        return result
 
     def _frozen_params_for_res(self, res: str) -> types.MappingProxyType:
         cart_res = self.cart_database.residue_params.get(res)
@@ -409,28 +376,19 @@ class CartBondedPreparation(AtomNames, PalettePreparation):
             ).tolist()
             out = [-1] * len(subgraphs)
             for local_index, (a, b, c, d) in enumerate(subgraphs):
-                atoms = (
-                    (a, b, c, d)
-                    if d != -1
-                    else (
-                        (a, b, c)
-                        if c != -1
-                        else (a, b) if b != -1 else (a,) if a != -1 else ()
-                    )
-                )
+                atoms = [a, b, c, d]
+                while atoms and atoms[-1] == -1:
+                    atoms.pop()
                 if not atoms:
                     continue
                 pad = (-1,) * (4 - len(atoms))
-                found = -1
                 for ids in (unique_ids, wildcard_ids):
-                    fwd = tuple(ids[i] for i in atoms)
-                    found = get((*fwd, *pad), -1)
+                    forward = tuple(map(ids.__getitem__, atoms))
+                    found = get(forward + pad, -1)
+                    if found == -1 and len(atoms) > 1:
+                        found = get(forward[::-1] + pad, -1)
                     if found != -1:
                         break
-                    if len(atoms) > 1:
-                        found = get((*fwd[::-1], *pad), -1)
-                        if found != -1:
-                            break
                 out[local_index] = found
             if out:
                 param_indices[block_offset : block_offset + len(out)] = out
@@ -495,28 +453,18 @@ class CartBondedPreparation(AtomNames, PalettePreparation):
             lengths, angles, torsions, improper = self.find_subgraphs(
                 block_type.bond_indices, block_type
             )
-            cart_subgraphs = _freeze_array(
-                numpy.asarray(
-                    lengths + angles + torsions + improper, dtype=numpy.int32
+            rows = lengths + angles + torsions + improper
+            if use_default:
+                # Stock find_subgraphs returns four integers per row.
+                graphs = numpy.fromiter(
+                    chain.from_iterable(rows), numpy.int32, 4 * len(rows)
                 ).reshape(-1, 4)
+            else:
+                graphs = numpy.asarray(rows, dtype=numpy.int32).reshape(-1, 4)
+            counts = numpy.array(
+                [len(lengths), len(angles), len(torsions) + len(improper)]
             )
-            cart_subgraph_type_counts = _freeze_array(
-                numpy.array([len(lengths), len(angles), len(torsions) + len(improper)])
-            )
-            cart_subgraph_type_offsets = _freeze_array(
-                numpy.array(
-                    [
-                        0,
-                        cart_subgraph_type_counts[0],
-                        cart_subgraph_type_counts[0] + cart_subgraph_type_counts[1],
-                    ]
-                )
-            )
-            return (
-                cart_subgraphs,
-                cart_subgraph_type_counts,
-                cart_subgraph_type_offsets,
-            )
+            return tuple(map(_freeze_array, (graphs, counts, exclusive_cumsum(counts))))
 
         if self._uses_default_preparation() if use_default is None else use_default:
             return _cached_or_build(
@@ -527,11 +475,7 @@ class CartBondedPreparation(AtomNames, PalettePreparation):
     def _prepare_block_annotation(
         self, block_type: Any, *, frozen: bool = False
     ) -> CartBondedBlockAnnotations:
-        (
-            cart_subgraphs,
-            cart_subgraph_type_counts,
-            cart_subgraph_type_offsets,
-        ) = (
+        graphs, counts, offsets = (
             self._block_subgraphs_data(block_type, use_default=True)
             if frozen
             else self._block_subgraphs_data(block_type)
@@ -546,22 +490,11 @@ class CartBondedPreparation(AtomNames, PalettePreparation):
             else self.get_params_for_res(parameter_name)
         )
         if parameter_name not in self.cart_database.residue_params:
-            n_lengths = int(cart_subgraph_type_counts[0])
-            self._warn_unparameterized(block_type, cart_subgraphs[:n_lengths].tolist())
-        return CartBondedBlockAnnotations(
-            cartbonded_subgraphs=(cart_subgraphs if frozen else cart_subgraphs.copy()),
-            cartbonded_subgraph_type_counts=(
-                cart_subgraph_type_counts
-                if frozen
-                else cart_subgraph_type_counts.copy()
-            ),
-            cartbonded_subgraph_type_offsets=(
-                cart_subgraph_type_offsets
-                if frozen
-                else cart_subgraph_type_offsets.copy()
-            ),
-            cartbonded_params=cartbonded_params,
-        )
+            self._warn_unparameterized(block_type, graphs[: int(counts[0])].tolist())
+        arrays = (graphs, counts, offsets)
+        if not frozen:
+            arrays = tuple(array.copy() for array in arrays)
+        return CartBondedBlockAnnotations(*arrays, cartbonded_params)
 
     def prepare_block(self, block_type: Any) -> CartBondedBlockAnnotations:
         return self._prepare_block_annotation(block_type, frozen=False)
@@ -580,13 +513,16 @@ class CartBondedPreparation(AtomNames, PalettePreparation):
         # palette changes global parameter indices, not the winning local keys.
         records = self.cart_database.residue_params
         wildcard = records.get("wildcard")
-        wildcard_keys = _local_param_keys(wildcard_dict, "WILDCARD_ID:")
+        wildcard_keys = None
         lookups = {}
         for i, (bt, ann) in enumerate(zip(block_types, block_annotations)):
             name = self._parameter_name(bt)
             graphs = ann.cartbonded_subgraphs
 
             def match():
+                nonlocal wildcard_keys
+                if wildcard_keys is None:
+                    wildcard_keys = _local_param_keys(wildcard_dict, "WILDCARD_ID:")
                 if name not in lookups:
                     lookups[name] = wildcard_keys | _local_param_keys(
                         ann.cartbonded_params, f"UNIQUE_ID:{name}:"
@@ -661,38 +597,26 @@ class CartBondedPreparation(AtomNames, PalettePreparation):
             packed_block_types, cbet_atom_unique_id_index
         )
 
-        # get the params not associated with any specific residue
         wildcard_dict = (
             self._frozen_params_for_res("wildcard")
             if use_default
             else self.get_params_for_res("wildcard")
         )
-        wildcard_params = wildcard_dict.items()
-
-        # we have perhaps created new atom ids for this "wildcard" residue name,
-        # so we must expand our set of unique atom ids.
-        for key, _ in wildcard_params:
-            for at in key:
-                if at not in cbet_atom_unique_id_index:
-                    cbet_atom_unique_id_index[at] = len(cbet_atom_unique_id_index)
-
-        # Collect each parameter key once. Residue variants with the same base
-        # name share cached parameter dictionaries, and hash lookup uses the
-        # first inserted value for duplicate keys.
+        # Preserve the two insertion orders: wildcard atoms receive IDs first,
+        # but residue-specific parameters precede wildcard rows in the native table.
         unique_dicts = {
-            id(ann.cartbonded_params): ann.cartbonded_params
-            for ann in block_annotations
+            id(a.cartbonded_params): a.cartbonded_params for a in block_annotations
         }
         named_params = {}
-        for params_dict in unique_dicts.values():
-            for key_w_str, value in params_dict.items():
-                for at in key_w_str:
-                    if at not in cbet_atom_unique_id_index:
-                        cbet_atom_unique_id_index[at] = len(cbet_atom_unique_id_index)
-                named_params.setdefault(key_w_str, value)
-
-        for key_w_str, value in wildcard_params:
-            named_params.setdefault(key_w_str, value)
+        for params in unique_dicts.values():
+            for key, value in params.items():
+                named_params.setdefault(key, value)
+        for key in chain(wildcard_dict, named_params):
+            for atom in key:
+                if atom not in cbet_atom_unique_id_index:
+                    cbet_atom_unique_id_index[atom] = len(cbet_atom_unique_id_index)
+        for key, value in wildcard_dict.items():
+            named_params.setdefault(key, value)
         atom_wildcard_ids, atom_cross_ids = self._reference_params(
             packed_block_types, cbet_atom_unique_id_index, named_params
         )

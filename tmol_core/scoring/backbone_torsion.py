@@ -138,12 +138,6 @@ class BackboneTorsionPreparation(PalettePreparation):
         self.n_omega_tables = len(omega_names)
 
     def prepare_block(self, block_type):
-        def uaids_to_np(tor_uaids):
-            uaids = numpy.full((4,), -1, dtype=uaid_t)
-            for i in range(4):
-                uaids[i] = numpy.array(tor_uaids[i], dtype=uaid_t)
-            return uaids
-
         rname = block_type.rama_reference
 
         def table_inds(lookup, n_tables):
@@ -159,9 +153,12 @@ class BackboneTorsionPreparation(PalettePreparation):
                     raise ValueError(
                         f"{block_type.name}: backbone lookup {rname}/{upper} names a missing table"
                     )
-                mirrored = bool(invert_flags(phi, psi, block_type.name)) ^ bool(
-                    block_type.reference_mirrored
+                invert = (
+                    phi
+                    if type(phi) is bool and phi is psi
+                    else bool(invert_flags(phi, psi, block_type.name))
                 )
+                mirrored = invert ^ bool(block_type.reference_mirrored)
                 inds[i] = index + n_tables if mirrored else index
             return inds
 
@@ -172,61 +169,50 @@ class BackboneTorsionPreparation(PalettePreparation):
         if rama_table_inds[0] != -1 or rama_table_inds[1] != -1:
             for i, tor in enumerate(["phi", "psi", "omega"]):
                 if tor in block_type.torsion_to_uaids:
-                    backbone_torsion_atoms[i] = uaids_to_np(
-                        block_type.torsion_to_uaids[tor]
-                    )
-        backbone_torsion_atoms = backbone_torsion_atoms.reshape(-1)
+                    rows = block_type.torsion_to_uaids[tor]
+                    for j in range(4):
+                        row = rows[j]
+                        backbone_torsion_atoms[i, j] = (
+                            row
+                            if type(row) is tuple
+                            else numpy.array(row, dtype=uaid_t)
+                        )
 
-        lower_conn_id = numpy.full((1,), -1, dtype=numpy.int32)
-        if "down" in block_type.connection_to_cidx:
-            lower_conn_id[0] = block_type.connection_to_cidx["down"]
-        upper_conn_id = numpy.full((1,), -1, dtype=numpy.int32)
-        if "up" in block_type.connection_to_cidx:
-            upper_conn_id[0] = block_type.connection_to_cidx["up"]
-        is_pro = numpy.full((1,), 0, dtype=numpy.int32)
-
-        # is_pro selects the *previous* residue's prepro table, so it follows
-        #    the tables the residue reads rather than what it is called
-        if block_type.rama_reference == "PRO":
-            is_pro[0] = 1
+        def connection(name):
+            result = numpy.empty(1, dtype=numpy.int32)
+            connections = block_type.connection_to_cidx
+            result[0] = connections[name] if name in connections else -1
+            return result
 
         return BackboneTorsionBlockTypeParams(
-            rama_table_inds=rama_table_inds,
-            omega_table_inds=omega_table_inds,
-            lower_conn_ind=lower_conn_id,
-            upper_conn_ind=upper_conn_id,
-            is_pro=is_pro,
-            backbone_torsion_atoms=backbone_torsion_atoms,
+            rama_table_inds,
+            omega_table_inds,
+            connection("down"),
+            connection("up"),
+            numpy.array([bool(rname == "PRO")], dtype=numpy.int32),
+            backbone_torsion_atoms.reshape(-1),
         )
 
     @staticmethod
     def prepare_packed(block_params):
         n_types = len(block_params)
-        bt_rama_table = numpy.full((n_types, 2), -1, dtype=numpy.int32)
-        bt_omega_table = numpy.full((n_types, 2), -1, dtype=numpy.int32)
-        bt_lower_conn_ind = numpy.full((n_types,), -1, dtype=numpy.int32)
-        bt_upper_conn_ind = numpy.full((n_types,), -1, dtype=numpy.int32)
-        bt_is_pro = numpy.full((n_types,), -1, dtype=numpy.int32)
-        bt_backbone_torsion_atoms = numpy.full((n_types, 12, 3), -1, dtype=numpy.int32)
 
-        for i, i_bbtors_params in enumerate(block_params):
-            bt_rama_table[i] = i_bbtors_params.rama_table_inds
-            bt_omega_table[i] = i_bbtors_params.omega_table_inds
-            bt_lower_conn_ind[i] = i_bbtors_params.lower_conn_ind[0]
-            bt_upper_conn_ind[i] = i_bbtors_params.upper_conn_ind[0]
-            bt_is_pro[i] = i_bbtors_params.is_pro[0]
-            bt_backbone_torsion_atoms[i] = i_bbtors_params.backbone_torsion_atoms.view(
+        def padded(*shape):
+            return numpy.full((n_types, *shape), -1, dtype=numpy.int32)
+
+        tables = BackboneTorsionPackedBlockTypesParams(
+            padded(2), padded(2), padded(), padded(), padded(), padded(12, 3)
+        )
+        for i, row in enumerate(block_params):
+            tables.bt_rama_table[i] = row.rama_table_inds
+            tables.bt_omega_table[i] = row.omega_table_inds
+            tables.bt_lower_conn_ind[i] = row.lower_conn_ind[0]
+            tables.bt_upper_conn_ind[i] = row.upper_conn_ind[0]
+            tables.bt_is_pro[i] = row.is_pro[0]
+            tables.bt_backbone_torsion_atoms[i] = row.backbone_torsion_atoms.view(
                 numpy.int32
             ).reshape(12, 3)
-
-        return BackboneTorsionPackedBlockTypesParams(
-            bt_rama_table=bt_rama_table,
-            bt_omega_table=bt_omega_table,
-            bt_lower_conn_ind=bt_lower_conn_ind,
-            bt_upper_conn_ind=bt_upper_conn_ind,
-            bt_is_pro=bt_is_pro,
-            bt_backbone_torsion_atoms=bt_backbone_torsion_atoms,
-        )
+        return tables
 
     def prepare_native(self, pbt):
         rama, omega = self.param_db.scoring.rama, self.param_db.scoring.omega_bbdep
