@@ -77,3 +77,61 @@ def test_checkpoint_resume_preserves_trajectory(torch_device, dtype, lengths):
     replayed_losses = step(x, optimizer)
     torch.testing.assert_close(x, resumed_x, atol=0, rtol=0)
     torch.testing.assert_close(replayed_losses, expected_losses, atol=0, rtol=0)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+def test_ragged_cuda_graph_matches_padded_trajectory_and_resume(dtype):
+    # Interleaved variables, a stationary segment and a trailing empty pose.
+    ids = torch.tensor([1, 0, 1, 1, 2], device="cuda")
+    idx = torch.tensor([3, 0, 4, 5, 6], device="cuda")
+    start = torch.tensor([-2.5, 0.0, 1.75, -1.5, 0.125], device="cuda", dtype=dtype)
+    packed = torch.nn.Parameter(start.clone())
+    dense = torch.nn.Parameter(start.new_zeros(12).scatter_(0, idx, start))
+    options = dict(n_segments=4, max_iter=17, history_size=3, fixed_iterations=True)
+    ref = LBFGS_Armijo(
+        [dense], segment_ids=torch.arange(4).repeat_interleave(3), **options
+    )
+    opt = LBFGS_Armijo([packed], segment_ids=ids, **options)
+
+    def advance(param, opt, compact):
+        @torch.no_grad()
+        def closure():
+            x = param if compact else param[idx]
+            diff = x.square() - 1
+            grad = 4 * x * diff
+            energies = (
+                x.new_zeros(12).scatter_(0, idx, diff.square()).view(4, 3).sum(-1)
+            )
+            param.grad = grad if compact else x.new_zeros(12).scatter_(0, idx, grad)
+            return energies
+
+        closure._graph_objective = True
+        closure._graph_owner = opt
+        opt.step(closure)
+
+    for stage in range(3):
+        if stage == 2:
+            checkpoint = copy.deepcopy(opt.state_dict())
+            packed = torch.nn.Parameter(packed.detach().clone())
+            opt = LBFGS_Armijo([packed], segment_ids=ids, **options)
+            opt.load_state_dict(checkpoint)
+        advance(dense, ref, False)
+        advance(packed, opt, True)
+        assert opt._outer_graph_cache is not None
+        if stage == 0:
+            graph = opt._outer_graph_cache[2]
+        elif stage == 1:
+            assert opt._outer_graph_cache[2] is graph
+        torch.testing.assert_close(
+            packed.grad, 4 * packed * (packed.square() - 1), rtol=0, atol=0
+        )
+        for a, b in [(packed, dense), (packed.grad, dense.grad)] + [
+            (opt.state[packed][key], ref.state[dense][key])
+            for key in ("d", "x_ref", "x_backup", "prev_flat_grad")
+        ]:
+            torch.testing.assert_close(a, b[idx], rtol=0, atol=0)
+        for key in ("old_dirs_mat", "old_stps_mat", "t", "n_iter", "func_evals"):
+            torch.testing.assert_close(
+                opt.state[packed][key], ref.state[dense][key], rtol=0, atol=0
+            )

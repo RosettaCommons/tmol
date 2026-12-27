@@ -38,7 +38,16 @@ def _direction(grad, Y, S, SY, m: int, history_start: int) -> torch.Tensor:
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
 @pytest.mark.parametrize(
     ("P", "M_cap", "m", "history_start"),
-    [(1, 4, 4, 0), (3, 40, 37, 11), (2, 64, 64, 63), (1, 256, 256, 97)],
+    [
+        (1, 4, 4, 0),
+        (3, 40, 8, 7),
+        (3, 40, 9, 8),
+        (3, 40, 20, 7),
+        (2, 32, 32, 31),
+        (3, 40, 37, 11),
+        (2, 64, 64, 63),
+        (1, 256, 256, 97),
+    ],
 )
 def test_cuda_direction_matches_cpu_fp64(P, M_cap, m, history_start):
     """CUDA triangular solves (right-looking lower) match the CPU two-loop."""

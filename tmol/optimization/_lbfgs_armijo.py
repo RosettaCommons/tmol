@@ -246,10 +246,10 @@ class LBFGS_Armijo(SegmentedLBFGSPolicy, Optimizer):
                 self._n_segments, self._segment_size = 1, param.numel()
                 self._segments_are_dense, self._pad_index = True, None
                 return
-        ids = segment_ids.reshape(-1).to(dtype=torch.int64, device=param.device)
+        ids = segment_ids.reshape(-1).to(dtype=torch.int64)
         if ids.numel() != param.numel():
             raise AssertionError("segment_ids needs one entry per parameter element")
-        self._segment_ids = ids
+        self._segment_ids = ids.to(param.device)
         _, self._n_segments, self._segment_size, pad = prepare_segments_host(
             ids.cpu().numpy(), n_segments, dtype="int64"
         )
@@ -321,6 +321,7 @@ class LBFGS_Armijo(SegmentedLBFGSPolicy, Optimizer):
         """Release cached CUDA graphs and temporary scratch buffers."""
         self._outer_graph_cache = None
         self._cuda_fast_bufs = None
+        self._ragged_vectors = None
         self._sy_cache = None
         self._sy_scratch = None
         self._lbfgs_q_buf = None
@@ -754,7 +755,6 @@ class LBFGS_Armijo(SegmentedLBFGSPolicy, Optimizer):
     def _cuda_fast_capable(self, tensor: torch.Tensor, history_cap: int) -> bool:
         return (
             tensor.device.type == "cuda"
-            and self._segments_are_dense
             and not self.value_only_line_search
             and not self.verbose
             and tensor.dtype in (torch.float32, torch.float64)
@@ -959,11 +959,56 @@ class LBFGS_Armijo(SegmentedLBFGSPolicy, Optimizer):
             )
         return graph
 
+    def _cuda_step_vectors(self, ctx):
+        poses, seg_size = self._n_segments, self._segment_size
+        # Keep the public parameter and checkpoint vectors compact. Only the
+        # native step sees padded rows. Its zero lanes contribute nothing to
+        # curvature, slope, convergence or the search direction.
+        vectors = (ctx.x, ctx.x_backup, ctx.x_ref, ctx.d, ctx.prev_flat_grad)
+        if not self._segments_are_dense:
+            if (
+                self._ragged_vectors is None
+                or self._ragged_vectors.dtype != ctx.x.dtype
+                or self._ragged_vectors.device != ctx.x.device
+            ):
+                self._ragged_vectors = ctx.x.new_zeros((5, poses, seg_size))
+                self._outer_graph_cache = None
+            padded = self._ragged_vectors.unbind()
+            # Backup and direction are overwritten before first use.
+            self._pad(ctx.x, out=padded[0])
+            self._pad(ctx.x_ref, out=padded[2])
+            if ctx.state["n_iter"]:
+                self._pad(ctx.prev_flat_grad, out=padded[4])
+        else:
+            padded = tuple(v.view(poses, seg_size) for v in vectors)
+        return vectors, padded
+
+    def _cuda_step_gradient(self, grad, buffer, graph):
+        if not self._segments_are_dense:
+            self._pad(grad, out=buffer.view(self._n_segments, self._segment_size))
+            return buffer
+        return buffer.copy_(grad) if graph else grad
+
+    def _restore_cuda_vectors(self, ctx, vectors, padded, grad, graph):
+        if not self._segments_are_dense:
+            for compact, matrix in zip(vectors, padded):
+                torch.index_select(matrix.view(-1), 0, self._pad_index, out=compact)
+            ctx.param.grad = self._unpad(grad).view_as(ctx.param)
+        elif graph:
+            ctx.param.grad = grad.view_as(ctx.param).clone()
+        if graph or not self._segments_are_dense:
+            self._last_loss_vec = None
+
     def _run_step_loop(self, ctx, closure, line_search_closure):
         # Only the initial evaluation needs a scalar return for Optimizer.step.
         if ctx.loss_vec is not None:
             ctx.orig_loss = ctx.orig_loss.sum()
-        if not self._can_use_cuda_fast_path(ctx):
+        if not self._can_use_cuda_fast_path(ctx) or (
+            not self._segments_are_dense
+            and not (closure._graph_objective or closure._batched_poll)
+        ):
+            # Only stock objectives are read-only on the compact parameter during
+            # an evaluation. Arbitrary closures retain their original flat layout.
             return super()._run_step_loop(ctx, closure, line_search_closure)
 
         poses = self._n_segments
@@ -988,11 +1033,9 @@ class LBFGS_Armijo(SegmentedLBFGSPolicy, Optimizer):
             _,
         ) = self._prepare_cuda_fast_step(ctx)
 
-        x_2d = ctx.x.view(poses, seg_size)
-        x_backup_2d = ctx.x_backup.view(poses, seg_size)
-        x_ref_2d = ctx.x_ref.view(poses, seg_size)
-        d_2d = ctx.d.view(poses, seg_size)
-        prev_g_2d = ctx.prev_flat_grad.view(poses, seg_size)
+        ragged = not self._segments_are_dense
+        vectors, padded = self._cuda_step_vectors(ctx)
+        x_2d, x_backup_2d, x_ref_2d, d_2d, prev_g_2d = padded
         grad_acc_2d = grad_accepted.view(poses, seg_size)
 
         start_hist_count = int(ctx.history_count)
@@ -1005,11 +1048,7 @@ class LBFGS_Armijo(SegmentedLBFGSPolicy, Optimizer):
         batched_poll = graph_objective or bool(getattr(closure, "_batched_poll", False))
         interval = 16 if batched_poll else 1
         will_graph = graph_objective and interval > 1 and ctx.max_iter >= interval
-        if will_graph:
-            flat_grad_buf.copy_(ctx.flat_grad)
-            flat_grad = flat_grad_buf
-        else:
-            flat_grad = ctx.flat_grad
+        flat_grad = self._cuda_step_gradient(ctx.flat_grad, flat_grad_buf, will_graph)
 
         owner = getattr(closure, "_graph_owner", None)
         weights = getattr(closure, "_graph_weights", None)
@@ -1073,12 +1112,11 @@ class LBFGS_Armijo(SegmentedLBFGSPolicy, Optimizer):
                     global_iter,
                     m_bound,
                 )
+            if ragged:
+                torch.index_select(x_2d.view(-1), 0, self._pad_index, out=ctx.x)
             closure()
             new_grad = ctx.param.grad.data.view(-1)
-            if will_graph:
-                flat_grad.copy_(new_grad)
-            else:
-                flat_grad = new_grad
+            flat_grad = self._cuda_step_gradient(new_grad, flat_grad_buf, will_graph)
             shared = [
                 grad_acc_2d,
                 self._last_loss_vec,
@@ -1144,9 +1182,7 @@ class LBFGS_Armijo(SegmentedLBFGSPolicy, Optimizer):
             ctx.any_was_reset = bool(last_flags & 16)
             ctx.any_inactive = bool(last_flags & 32)
             ctx.prev_loss_vec = ls_scalars[7].clone()
-            if will_graph:
-                ctx.param.grad = flat_grad.view_as(ctx.param).clone()
-                self._last_loss_vec = None
+            self._restore_cuda_vectors(ctx, vectors, padded, flat_grad, will_graph)
 
         ctx.state.update((name, getattr(ctx, name)) for name in self._step_fields)
         return ctx.orig_loss

@@ -1,6 +1,8 @@
 #pragma once
 #include "native_kinematics.hh"
 #include <cuda_runtime.h>
+#include <cooperative_groups.h>
+#include <stdexcept>
 #include <tmol/utility/nvtx.hh>
 
 namespace tmol {
@@ -249,9 +251,41 @@ __global__ void k_fwd_init_transforms(
     const KinForestParams<Int>* kintree,
     KinTransform<Real>* HTs,
     KinCoord<Real>* xs) {
-  int64_t const i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
-  if (i < num_atoms)
-    init_transform(static_cast<int>(i), dofs, kintree, HTs, xs);
+  // Each warp transposes one tile at the I/O boundary. Keep the external
+  // AoS layout and the per-atom transform arithmetic unchanged. A padded
+  // shared stride avoids a 16-way bank conflict on the column stores.
+  constexpr int kThreads = 256;
+  __shared__ Real tile[kThreads / 32][32 * 17];
+  Real* buf = tile[threadIdx.x / 32];
+  int lane = threadIdx.x % 32;
+  int64_t base = int64_t(blockIdx.x) * kThreads + (threadIdx.x & ~31);
+  if (base >= num_atoms) return;
+#pragma unroll
+  for (int c = 0; c < 9; ++c) {
+    int k = 32 * c + lane;
+    if (base + k / 9 < num_atoms) buf[k] = dofs[base + k / 9].data()[k % 9];
+  }
+  __syncwarp();
+  int64_t i = base + lane;
+  Affine43<Real> ht;
+  if (i < num_atoms) {
+    auto type = static_cast<DOFtype>(kintree[i].doftype);
+    ht = Affine43<Real>::from_dof(type, buf + 9 * lane);
+    if (type == ROOT || kintree[i].parent == i) xs[i] = ht.translation();
+  }
+  __syncwarp();
+  if (i < num_atoms) {
+#pragma unroll
+    for (int c = 0; c < 12; ++c) buf[17 * lane + c] = ht.m[c];
+  }
+  __syncwarp();
+#pragma unroll
+  for (int c = 0; c < 16; ++c) {
+    int k = 32 * c + lane, col = k % 16;
+    if (base + k / 16 < num_atoms)
+      HTs[base + k / 16].data()[col] =
+          col < 12 ? buf[17 * (k / 16) + col] : Real(col == 15);
+  }
 }
 
 template <typename SumReal, typename Int>
@@ -548,6 +582,76 @@ void launch_scan(Scan p, cudaStream_t stream) {
   }
 }
 
+// Medium forests have too little work per generation to fill a grid, but too
+// much transform/force work for one CTA. Keep their atom-parallel init and
+// finalization and synchronize the path scans on a resident cooperative grid.
+// This uses only per-warp scratch, independent of the number of atoms.
+template <int Threads, typename Scan>
+__global__ __launch_bounds__(Threads) void scan_generations(
+    Scan all, GenTable table) {
+  auto grid = cooperative_groups::this_grid();
+  for (int g = 0; g < table.ngens; ++g) {
+    Scan p = all;
+    p.nodes += table.node_start[g];
+    p.scans += table.scan_start[g];
+    p.nnodes = table.node_start[g + 1] - table.node_start[g];
+    p.nscans = table.scan_start[g + 1] - table.scan_start[g];
+    if (!p.nscans || !p.nnodes) continue;
+    if (p.nscans <= kCtaGridScanLimit
+        || p.nnodes >= int64_t(kMedPathLimit) * p.nscans) {
+      for (int path = blockIdx.x; path < p.nscans; path += gridDim.x) {
+        int start = p.scans[path], stop = p.stop(path);
+        if (start < 0 || stop > p.nnodes || stop <= start + 1) continue;
+        if (stop - start <= 32) {
+          if (threadIdx.x < 32) scan_path_warp(path, threadIdx.x, p);
+        } else {
+          scan_path_cta<Threads>(
+              path, threadIdx.x, p, warp_scratch<Threads>(p));
+        }
+      }
+    } else if (p.nnodes <= int64_t(kShortPathLimit) * p.nscans) {
+      // One lane per short path; use the same warp/CTA ordering as the
+      // standalone hybrid scan for the infrequent longer paths.
+      for (int first = blockIdx.x * Threads; first < p.nscans;
+           first += gridDim.x * Threads) {
+        scan_mixed_paths<Threads, kShortPathLimit>(
+            p, first, min(Threads, p.nscans - first));
+        __syncthreads();
+      }
+    } else {
+      for (int path = (blockIdx.x * Threads + threadIdx.x) / 32;
+           path < p.nscans;
+           path += gridDim.x * (Threads / 32))
+        scan_path_warp(path, threadIdx.x % 32, p);
+    }
+    grid.sync();
+  }
+}
+
+template <int Threads, typename Scan, typename Int>
+bool launch_fused_generations(
+    Scan p,
+    TView<KinForestGenData<Int>, 1, Device::CPU> gens,
+    cudaStream_t stream) {
+  if (p.num_atoms > 98304 || gens.size(0) > kMaxFusedGens + 1) return false;
+  int device, supported, sms;
+  auto check = [](cudaError_t err) {
+    if (err != cudaSuccess) throw std::runtime_error(cudaGetErrorString(err));
+  };
+  check(cudaGetDevice(&device));
+  check(
+      cudaDeviceGetAttribute(&supported, cudaDevAttrCooperativeLaunch, device));
+  if (!supported) return false;
+  check(cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, device));
+  // At most one CTA per SM. Launch bounds ensure a full block fits.
+  int blocks = std::min(sms, ceil_div_int(p.num_atoms, 64));
+  GenTable table(gens);
+  void* args[] = {&p, &table};
+  check(cudaLaunchCooperativeKernel(
+      scan_generations<Threads, Scan>, blocks, Threads, args, 0, stream));
+  return true;
+}
+
 template <typename Real, typename Int>
 __global__ void k_fwd_fused_cta(
     int num_atoms,
@@ -749,6 +853,11 @@ void forward_kinematics_cuda_native(
           num_atoms, dofs.data(), kintree.data(), HTs.data(), xs.data());
   nvtx_range_pop();
 
+  detail::ForwardScan<Real, Int> all{
+      {0, 0, num_atoms, nodes.data(), scans.data()}, HTs.data(), xs.data()};
+  if (detail::launch_fused_generations<kFwdCtaThreads>(all, gens, stream))
+    return;
+
   for (int gen = 0; gen < ngens; ++gen) {
     int nodestart = gens[gen].node_start;
     int scanstart = gens[gen].scan_start;
@@ -813,7 +922,11 @@ void kin_derivatives_cuda_native(
           num_atoms, dVdx.data(), hts.data(), f1f2s.data());
   nvtx_range_pop();
 
-  for (int gen = 0; gen < ngens; ++gen) {
+  detail::BackwardScan<SumReal, Int> all{
+      {0, 0, num_atoms, nodes.data(), scans.data()}, 0, f1f2s.data()};
+  bool fused =
+      detail::launch_fused_generations<kBwdCtaThreads>(all, gens, stream);
+  for (int gen = 0; !fused && gen < ngens; ++gen) {
     int nodestart = gens[gen].node_start;
     int scanstart = gens[gen].scan_start;
     int nnodes = gens[gen + 1].node_start - nodestart;

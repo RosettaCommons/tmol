@@ -1186,3 +1186,37 @@ def test_cuda_unbalanced_branched_kinforest_and_graph_capture(
         torch.testing.assert_close(dd_cap, dd_ref, atol=1e-12, rtol=1e-12)
     else:
         torch.testing.assert_close(dd_cap, dd_ref, atol=0.0, rtol=0.0)
+
+
+@requires_cuda
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+def test_inverse_relative_frames_matches_cpu_after_translation(dtype):
+    # General child/parent rotations, a ROOT, and both movable node types.
+    # Changing the translation stresses the bottom row of the rigid inverse.
+    from tmol.kinematics.compiled._compiled_ops import _inverse_kin
+
+    gen = torch.Generator().manual_seed(913)
+    coords = torch.randn(37, 3, generator=gen, dtype=dtype)
+    nodes = torch.arange(len(coords), dtype=torch.int32)
+    parent = (nodes - 1).clamp(min=0)
+    types = 1 + nodes % 2
+    types[0] = 0
+    args = [parent, nodes, (nodes + 1) % len(nodes), (nodes + 2) % len(nodes), types]
+    args_gpu = [v.cuda() for v in args]
+    for shift in (0.0, 7.25):
+        x = coords + shift
+        expected = _inverse_kin(x, *args)
+        actual = _inverse_kin(x.cuda(), *args_gpu).cpu()
+        # Overlapping frame stubs put some BOND phi_p at the atan2 cut.
+        # +pi and -pi encode the same rotation. Check both sine and cosine
+        # there and retain the raw-value comparison for every other entry.
+        cut = (types == NodeType.bond) & torch.isclose(
+            expected[:, 0].abs(),
+            expected.new_tensor(torch.pi),
+            rtol=0,
+            atol=4 * torch.finfo(dtype).eps,
+        )
+        torch.testing.assert_close(actual[:, 1:], expected[:, 1:])
+        torch.testing.assert_close(actual[~cut, 0], expected[~cut, 0])
+        torch.testing.assert_close(actual[cut, 0].sin(), expected[cut, 0].sin())
+        torch.testing.assert_close(actual[cut, 0].cos(), expected[cut, 0].cos())

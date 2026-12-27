@@ -138,6 +138,17 @@ def _same_logical_buffer(a: torch.Tensor, b: torch.Tensor) -> bool:
     )
 
 
+@contextmanager
+def _record(graph, pool=None, *, capture_error_mode="global"):
+    # torch.cuda.graph drains the entire device and empties both allocators at
+    # entry. Here warmup and recording are ordered on the same private stream.
+    graph.capture_begin(pool=pool, capture_error_mode=capture_error_mode)
+    try:
+        yield
+    finally:
+        graph.capture_end()
+
+
 class _InferenceCUDAGraph:
     """Forward-only graph replay with a fixed-address input buffer."""
 
@@ -147,12 +158,11 @@ class _InferenceCUDAGraph:
             stream = torch.cuda.Stream()
             stream.wait_stream(torch.cuda.current_stream())
             with torch.cuda.stream(stream), torch.no_grad():
-                for _ in range(3):
-                    module(self._coords)
+                module(self._coords)
+                self._graph = torch.cuda.CUDAGraph()
+                with _record(self._graph):
+                    self._output = module(self._coords)
             torch.cuda.current_stream().wait_stream(stream)
-            self._graph = torch.cuda.CUDAGraph()
-            with torch.cuda.graph(self._graph, stream=stream), torch.no_grad():
-                self._output = module(self._coords)
 
     def __call__(self, coords: torch.Tensor) -> torch.Tensor:
         _validate_graph_input(coords, self._coords)
@@ -246,37 +256,36 @@ class CapturedScoringGraph(torch.nn.Module):
             torch.cuda.device(example_coords.device),
             torch.enable_grad(),
         ):
-            torch.cuda.synchronize()
             stream = torch.cuda.Stream(device=example_coords.device)
+            stream.wait_stream(torch.cuda.current_stream())
             with torch.cuda.stream(stream):
-                for _ in range(3):
-                    output = module(example_coords)
-                    if output.requires_grad and differentiable:
-                        torch.autograd.grad(
-                            output,
-                            differentiable,
-                            torch.empty_like(output),
-                            allow_unused=True,
-                        )
-            torch.cuda.synchronize()
-
-            pool = torch.cuda.graph_pool_handle()
-            self._forward_graph = torch.cuda.CUDAGraph()
-            with torch.cuda.graph(self._forward_graph, pool=pool, stream=stream):
-                self._output = module(example_coords)
-
-            self._backward_graph = None
-            gradients = ()
-            if self._output.requires_grad and differentiable:
-                self._grad_output = torch.empty_like(self._output)
-                self._backward_graph = torch.cuda.CUDAGraph()
-                with torch.cuda.graph(self._backward_graph, pool=pool, stream=stream):
-                    gradients = torch.autograd.grad(
-                        self._output,
+                output = module(example_coords)
+                if output.requires_grad and differentiable:
+                    torch.autograd.grad(
+                        output,
                         differentiable,
-                        self._grad_output,
+                        torch.zeros_like(output),
                         allow_unused=True,
                     )
+                del output
+                pool = torch.cuda.graph_pool_handle()
+                self._forward_graph = torch.cuda.CUDAGraph()
+                with _record(self._forward_graph, pool):
+                    self._output = module(example_coords)
+
+                self._backward_graph = None
+                gradients = ()
+                if self._output.requires_grad and differentiable:
+                    self._grad_output = torch.empty_like(self._output)
+                    self._backward_graph = torch.cuda.CUDAGraph()
+                    with _record(self._backward_graph, pool):
+                        gradients = torch.autograd.grad(
+                            self._output,
+                            differentiable,
+                            self._grad_output,
+                            allow_unused=True,
+                        )
+            torch.cuda.current_stream().wait_stream(stream)
             gradient_iter = iter(gradients)
             self._grad_inputs = tuple(
                 next(gradient_iter) if value.requires_grad and gradients else None
