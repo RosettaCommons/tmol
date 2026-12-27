@@ -12,6 +12,13 @@ namespace score {
 namespace na_torsion {
 namespace potentials {
 
+// Keep repeated multi-atom geometry out of each unrolled CUDA call site.
+#ifdef __CUDACC__
+#define TMOL_NA_GEOMETRY __host__ __device__ __noinline__
+#else
+#define TMOL_NA_GEOMETRY inline
+#endif
+
 constexpr int N_TORSION = 10;
 constexpr int N_PUCKER = 10;
 constexpr int ALPHA = 0;
@@ -96,14 +103,23 @@ TMOL_HOST_DEVICE_FUNC Vec3<Real> load_coord(Real const* coords, int64_t atom) {
 }
 
 template <typename Real>
-TMOL_HOST_DEVICE_FUNC Real mod360(Real angle) {
+TMOL_NA_GEOMETRY Real mod360(Real angle) {
   angle = tmol::portable::math::fmod(angle, Real(360));
   return angle < Real(0) ? angle + Real(360) : angle;
 }
 
 template <typename Real>
 TMOL_HOST_DEVICE_FUNC Real wrap_degrees(Real angle) {
-  return mod360(angle + Real(180)) - Real(180);
+  // Normal tables and atan2-derived angles need at most one turn. Keep
+  // the original shift/add/subtract order (including for tiny negative x).
+  Real const x = angle + Real(180);
+  if (x >= Real(-360) && x < Real(720)) {
+    Real const wrapped = x < Real(0)      ? x + Real(360)
+                         : x >= Real(360) ? x - Real(360)
+                                          : x;
+    return wrapped - Real(180);
+  }
+  return mod360(x) - Real(180);
 }
 
 template <typename Real>
@@ -121,12 +137,13 @@ dihedral_degrees(Vec3<Real> p0, Vec3<Real> p1, Vec3<Real> p2, Vec3<Real> p3) {
   Vec3<Real> w = b2 - b1 * dot(b2, b1);
   Real y = dot(cross(b1, v), w);
   Real x = dot(v, w);
-  return mod360(
-      tmol::portable::math::atan2(y, x) * Real(180.0 / 3.14159265358979323846));
+  Real const angle =
+      tmol::portable::math::atan2(y, x) * Real(180.0 / 3.14159265358979323846);
+  return angle < Real(0) ? angle + Real(360) : angle;
 }
 
 template <typename Real, typename Int>
-TMOL_HOST_DEVICE_FUNC Real torsion_angle(
+TMOL_NA_GEOMETRY Real torsion_angle(
     Real const* coords,
     Int const* torsion_indices,
     bool const* torsion_ok,
@@ -212,15 +229,25 @@ TMOL_HOST_DEVICE_FUNC void pucker_weights(
   }
 }
 
+// Keep each wrapped deviation for the energy and both derivative terms.
 template <typename Real>
-TMOL_HOST_DEVICE_FUNC void triple_bin_weights(
-    Real angle, Real const* means, Real sdev, Real* weights) {
-  // Shift by the nearest bin so even narrow distributions have a unit peak.
+TMOL_HOST_DEVICE_FUNC void score_triple_bin(
+    Real angle,
+    Real const* means,
+    Real sdev,
+    Real* weights,
+    Real* derivatives,
+    bool valid,
+    Real bb_weight,
+    Real bb_sdev,
+    Real& energy,
+    Real& d_angle) {
+  Real dev[3];
   Real min_sq = Real(180 * 180);
 #pragma unroll
   for (int bin = 0; bin < 3; ++bin) {
-    Real dev = wrap_degrees(angle - means[bin]);
-    weights[bin] = dev * dev;
+    dev[bin] = wrap_degrees(angle - means[bin]);
+    weights[bin] = dev[bin] * dev[bin];
     min_sq = weights[bin] < min_sq ? weights[bin] : min_sq;
   }
   Real total = Real(0);
@@ -230,56 +257,26 @@ TMOL_HOST_DEVICE_FUNC void triple_bin_weights(
         -(weights[bin] - min_sq) / (Real(2) * sdev * sdev));
     total += weights[bin];
   }
-#pragma unroll
-  for (int bin = 0; bin < 3; ++bin) weights[bin] /= total;
-}
-
-template <typename Real>
-TMOL_HOST_DEVICE_FUNC void triple_bin_weights_deriv(
-    Real angle,
-    Real const* means,
-    Real sdev,
-    Real* weights,
-    Real* derivatives) {
-  triple_bin_weights(angle, means, sdev, weights);
   Real mean_log_deriv = Real(0);
 #pragma unroll
   for (int bin = 0; bin < 3; ++bin) {
-    Real dev = wrap_degrees(angle - means[bin]);
-    derivatives[bin] = -dev / (sdev * sdev);
+    weights[bin] /= total;
+    derivatives[bin] = -dev[bin] / (sdev * sdev);
     mean_log_deriv += weights[bin] * derivatives[bin];
   }
+  Real value = Real(0), derivative = Real(0);
 #pragma unroll
   for (int bin = 0; bin < 3; ++bin) {
     derivatives[bin] = weights[bin] * (derivatives[bin] - mean_log_deriv);
+    value += weights[bin] * dev[bin] * dev[bin];
+    derivative += derivatives[bin] * dev[bin] * dev[bin]
+                  + Real(2) * weights[bin] * dev[bin];
   }
-}
-
-template <typename Real>
-TMOL_HOST_DEVICE_FUNC Real
-blended_devsq(Real angle, Real const* means, Real const* weights, int n_bins) {
-  Real value = Real(0);
-  for (int bin = 0; bin < n_bins; ++bin) {
-    Real dev = wrap_degrees(angle - means[bin]);
-    value += weights[bin] * dev * dev;
+  if (valid) {
+    Real const inv_var = Real(1) / (bb_sdev * bb_sdev);
+    energy += bb_weight * value * inv_var;
+    d_angle += bb_weight * derivative * inv_var;
   }
-  return value;
-}
-
-template <typename Real>
-TMOL_HOST_DEVICE_FUNC Real blended_devsq_deriv(
-    Real angle,
-    Real const* means,
-    Real const* weights,
-    Real const* weight_derivatives,
-    int n_bins) {
-  Real derivative = Real(0);
-  for (int bin = 0; bin < n_bins; ++bin) {
-    Real dev = wrap_degrees(angle - means[bin]);
-    derivative +=
-        weight_derivatives[bin] * dev * dev + Real(2) * weights[bin] * dev;
-  }
-  return derivative;
 }
 
 template <typename Real>
@@ -346,7 +343,7 @@ template <
     typename Int,
     bool Combined = false,
     typename GradReal = Real>
-TMOL_HOST_DEVICE_FUNC void add_torsion_gradient(
+TMOL_NA_GEOMETRY void add_torsion_gradient(
     Real const* coords,
     Int const* torsion_indices,
     bool const* torsion_ok,
@@ -598,32 +595,28 @@ TMOL_HOST_DEVICE_FUNC void na_torsion_block(
   Real sugar_weight = weight_sugar[polymer];
 
   Real alpha_w[3], alpha_dw[3], gamma_w[3], gamma_dw[3];
-  triple_bin_weights_deriv(
-      torsion[ALPHA], means + ALPHA * 3, bin_blend_sdev, alpha_w, alpha_dw);
-  triple_bin_weights_deriv(
-      torsion[GAMMA], means + GAMMA * 3, bin_blend_sdev, gamma_w, gamma_dw);
-  if (torsion_ok[flat_block * N_TORSION + ALPHA]) {
-    Real inv_var = Real(1) / (sdev_bb[ALPHA] * sdev_bb[ALPHA]);
-    energy[0] += bb_weight
-                 * blended_devsq(torsion[ALPHA], means + ALPHA * 3, alpha_w, 3)
-                 * inv_var;
-    d_angle[0][ALPHA] +=
-        bb_weight
-        * blended_devsq_deriv(
-            torsion[ALPHA], means + ALPHA * 3, alpha_w, alpha_dw, 3)
-        * inv_var;
-  }
-  if (torsion_ok[flat_block * N_TORSION + GAMMA]) {
-    Real inv_var = Real(1) / (sdev_bb[GAMMA] * sdev_bb[GAMMA]);
-    energy[0] += bb_weight
-                 * blended_devsq(torsion[GAMMA], means + GAMMA * 3, gamma_w, 3)
-                 * inv_var;
-    d_angle[0][GAMMA] +=
-        bb_weight
-        * blended_devsq_deriv(
-            torsion[GAMMA], means + GAMMA * 3, gamma_w, gamma_dw, 3)
-        * inv_var;
-  }
+  score_triple_bin(
+      torsion[ALPHA],
+      means + ALPHA * 3,
+      bin_blend_sdev,
+      alpha_w,
+      alpha_dw,
+      torsion_ok[flat_block * N_TORSION + ALPHA],
+      bb_weight,
+      sdev_bb[ALPHA],
+      energy[0],
+      d_angle[0][ALPHA]);
+  score_triple_bin(
+      torsion[GAMMA],
+      means + GAMMA * 3,
+      bin_blend_sdev,
+      gamma_w,
+      gamma_dw,
+      torsion_ok[flat_block * N_TORSION + GAMMA],
+      bb_weight,
+      sdev_bb[GAMMA],
+      energy[0],
+      d_angle[0][GAMMA]);
 
   bool both = torsion_ok[flat_block * N_TORSION + EPSILON]
               && torsion_ok[flat_block * N_TORSION + ZETA];
@@ -819,17 +812,12 @@ TMOL_HOST_DEVICE_FUNC void na_torsion_block(
     }
   }
   if constexpr (!ComputeDerivatives) return;
-  if constexpr (PlanMode) {
+  if constexpr (PlanMode || Weighted) {
     for (int score = 0; score < 2; ++score) {
-      Real const weight = entry_weights[score];
-      for (int tor = 0; tor < N_TORSION; ++tor) d_angle[score][tor] *= weight;
-      for (int p = 0; p < N_PUCKER; ++p) d_pucker[score][p] *= weight;
-      for (int t = 0; t < 2; ++t) d_prev[score][t] *= weight;
-    }
-  } else if constexpr (Weighted) {
-    for (int score = 0; score < 2; ++score) {
-      Real const weight = entry_weights
-          [score * weight_stride_score + flat_block * weight_stride_entry];
+      Real const weight = PlanMode ? entry_weights[score]
+                                   : entry_weights
+                                         [score * weight_stride_score
+                                          + flat_block * weight_stride_entry];
       for (int tor = 0; tor < N_TORSION; ++tor) d_angle[score][tor] *= weight;
       for (int p = 0; p < N_PUCKER; ++p) d_pucker[score][p] *= weight;
       for (int t = 0; t < 2; ++t) d_prev[score][t] *= weight;
@@ -904,6 +892,8 @@ TMOL_HOST_DEVICE_FUNC void na_torsion_weighted_derivative(
   grad_coords[index] = grad_harmonic * derivatives[index]
                        + grad_well * derivatives[n_values + index];
 }
+
+#undef TMOL_NA_GEOMETRY
 
 }  // namespace potentials
 }  // namespace na_torsion

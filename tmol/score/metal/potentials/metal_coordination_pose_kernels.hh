@@ -52,8 +52,10 @@ TMOL_DEVICE_FUNC void for_each_bridge(
     TView<MetalSiteParams<Real>, 3, D> site_params,
     TView<Int, 3, D> bridge_internal_metal,
     TView<Real, 3, D> bridge_internal_d0,
-    Func f) {
-  for (int conn1 = 0; conn1 < max_n_conns; conn1++) {
+    Func f,
+    int lane = 0,
+    int lanes = 1) {
+  for (int conn1 = lane; conn1 < max_n_conns; conn1 += lanes) {
     int const partner =
         pose_stack_inter_block_connections[pose_ind][block_ind1][conn1][0];
     if (partner < 0) {
@@ -236,8 +238,8 @@ void metal_coordination_pose(
   assert(pose_stack_inter_block_connections.size(2) == max_n_conns);
 
   LAUNCH_BOX_32;
-
-  auto evaluate = ([=] TMOL_DEVICE_FUNC(int ind) {
+  constexpr int lanes = D == tmol::Device::CUDA && sizeof(Real) == 4 ? 32 : 1;
+  auto evaluate = [=] TMOL_DEVICE_FUNC(int ind, int lane) {
     bool const has_weight = weights.size(0) > 0;
     Real const plan_w = has_weight ? weights[0] : Real(1);
     if (has_weight && plan_w == Real(0)) {
@@ -268,7 +270,7 @@ void metal_coordination_pose(
     if (block1_movable) {
       auto const fan = output_for(block_ind1, block_ind1);
       if (fan.weight != 0) {
-        for (int i = 0; i < max_n_fan; i++) {
+        for (int i = lane; i < max_n_fan; i += lanes) {
           Vec<Int, 2> const pair = fan_atoms[block_type1][i];
           if (pair[0] < 0) {
             break;
@@ -286,7 +288,7 @@ void metal_coordination_pose(
       }
     }
 
-    for (int conn1 = 0; conn1 < max_n_conns; conn1++) {
+    for (int conn1 = lane; conn1 < max_n_conns; conn1 += lanes) {
       int const virt = conn_virt[block_type1][conn1];
       if (virt == NOT_A_SITE) {
         continue;
@@ -363,11 +365,25 @@ void metal_coordination_pose(
               Backward || compute_derivs,
               Real(bridge.weight),
               bridge.energy);
-        });
-  });
+        },
+        lane,
+        lanes);
+  };
 
-  DeviceDispatch<D>::template forall_grouped<launch_t>(
-      mgr, n_poses, max_n_blocks, evaluate);
+  // Share FP32 fan pairs and ports across a warp. Preserve the FP64
+  // accumulation order for stiff restraints, where one ulp can exceed 1e-12.
+  if constexpr (lanes > 1) {
+    DeviceDispatch<D>::template foreach_pose_workgroup<launch_t>(
+        mgr, n_poses, max_n_blocks, [=] TMOL_DEVICE_FUNC(int ind) {
+          DeviceDispatch<D>::template for_each_in_workgroup<lanes>(
+              [&](int lane) { evaluate(ind, lane); });
+        });
+  } else {
+    DeviceDispatch<D>::template forall_grouped<launch_t>(
+        mgr, n_poses, max_n_blocks, [=] TMOL_DEVICE_FUNC(int ind) {
+          evaluate(ind, 0);
+        });
+  }
 }
 
 }  // namespace potentials
