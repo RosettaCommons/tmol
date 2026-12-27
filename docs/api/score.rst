@@ -39,3 +39,11 @@ See :doc:`../workflows/tensor_energy` for runnable examples.
 .. autoclass:: tmol.score.ScoringTensorParameters
    :members:
    :inherited-members:
+
+Rigid-receptor grid scoring
+^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+.. automodule:: tmol.score.gridscore
+   :members:
+   :imported-members:
+   :show-inheritance:

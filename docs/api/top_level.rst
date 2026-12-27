@@ -59,13 +59,17 @@ Pose queries and editing
 .. autosummary::
    :nosignatures:
 
+   atom_for_residue_label
    block_for_residue_label
+   blocks_for_residue_labels
+   constraint_atoms_for_labels
    get_ligand_mask
    get_sequence
    get_torsion_names
    mutate_residue
    mutate_to_sequence
    recombine_fragmented_ligands
+   redetect_metal_coordination
 
 Scoring, packing, and optimization
 ----------------------------------
@@ -86,7 +90,12 @@ Environment
 .. autosummary::
    :nosignatures:
 
+   active_backend
+   available_backends
+   get_backend
    has_cuda
+   set_backend
+   use_backend
 
 Reference
 ---------
