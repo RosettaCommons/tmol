@@ -281,7 +281,15 @@ TMOL_HOST_DEVICE_FUNC Real strict_mul(Real a, Real b) {
     return __dmul_rn(a, b);
   }
 #else
-  return a * b;
+  Real r = a * b;
+#if !defined(__METAL_VERSION__) && (defined(__GNUC__) || defined(__clang__))
+#if defined(__x86_64__) || defined(__SSE2__)
+  asm("" : "+x"(r));
+#elif defined(__aarch64__)
+  asm("" : "+w"(r));
+#endif
+#endif
+  return r;
 #endif
 }
 
