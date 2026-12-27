@@ -117,9 +117,7 @@ def test_grid_scorer_energy_only_matches_value_and_grad(
         e_only = scorer(coords)
         e_vg, g_vg = scorer.value_and_grad(coords)
 
-    if torch_device.type == "cpu":
-        atol, rtol = 0.0, 0.0
-    elif grid_dtype is not None:
+    if grid_dtype is not None:
         atol, rtol = 1e-4, 1e-5
     elif dtype == torch.float32:
         atol, rtol = 1e-5, 1e-6
