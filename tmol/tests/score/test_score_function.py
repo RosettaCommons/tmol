@@ -11,7 +11,11 @@ import pytest
 
 import tmol
 from tests.scientific.pose import pdb_fragment
-from tmol.score import _score_function as score_function_module, _non_memoized_beta2016
+from tmol.score import (
+    RefEnergyTerm,
+    _non_memoized_beta2016,
+    _score_function as score_function_module,
+)
 from tmol import (
     ScoreFunction,
     ScoreType,
@@ -2151,3 +2155,366 @@ def test_default_float64_keeps_weights_and_ljlk_global_params_float32(
         assert torch.isfinite(packed.coords).all()
     finally:
         torch.set_default_dtype(prev_dtype)
+
+
+@pytest.mark.parametrize("kind", ["whole_pose", "frozen_context", "block_pair"])
+def test_scoring_modules_validate_coords_shape_dtype_and_device(
+    ubq_pdb, torch_device, kind
+):
+    pose = pdb_fragment(tmol, ubq_pdb, torch_device, 4)
+    sfxn = beta2016_score_function(device=torch_device)
+    if kind == "whole_pose":
+        scorer = sfxn.render_whole_pose_scoring_module(pose)
+    elif kind == "frozen_context":
+        mask = torch.zeros(
+            pose.block_type_ind.shape, dtype=torch.bool, device=torch_device
+        )
+        mask[:, 1] = True
+        scorer = sfxn.render_whole_pose_scoring_module(pose, movable_blocks=mask)
+    else:
+        scorer = sfxn.render_block_pair_scoring_module(pose)
+
+    coords = pose.coords
+    bad_shapes = [
+        coords.reshape(-1, 3),
+        coords.repeat(2, 1, 1),
+        coords[:, :-1, :],
+        coords[..., :2],
+    ]
+    for bad in bad_shapes:
+        with pytest.raises(
+            ValueError, match="expected floating coordinates with shape"
+        ):
+            scorer(bad)
+        with pytest.raises(
+            ValueError, match="expected floating coordinates with shape"
+        ):
+            scorer.unweighted_scores(bad)
+
+    for bad in (
+        coords.to(torch.int32),
+        torch.zeros_like(coords, dtype=torch.bool),
+        coords.to(torch.float16),
+        coords.to(torch.bfloat16),
+    ):
+        with pytest.raises(
+            ValueError, match="expected floating coordinates with shape"
+        ):
+            scorer(bad)
+
+    for bad in ([], coords.tolist()):
+        with pytest.raises(TypeError, match="expected torch.Tensor coordinates"):
+            scorer(bad)
+        with pytest.raises(TypeError, match="expected torch.Tensor coordinates"):
+            scorer.unweighted_scores(bad)
+
+    wrong_device = torch.empty(coords.shape, dtype=coords.dtype, device="meta")
+    with pytest.raises(ValueError, match="expected coordinates on device"):
+        scorer(wrong_device)
+
+    if kind in ("whole_pose", "frozen_context"):
+        with pytest.raises(
+            ValueError, match="expected floating coordinates with shape"
+        ):
+            scorer.value_and_grad(coords[:, :-1, :])
+        with pytest.raises(TypeError, match="expected torch.Tensor coordinates"):
+            scorer.value_and_grad([])
+        if torch_device.type == "cuda":
+            for mode in ("forward", "forward_backward"):
+                graphed = sfxn.render_whole_pose_scoring_module(
+                    pose,
+                    cuda_graph=mode,
+                    movable_blocks=mask if kind == "frozen_context" else None,
+                )
+                with pytest.raises(
+                    TypeError, match="expected torch.Tensor coordinates"
+                ):
+                    graphed([])
+                with torch.no_grad():
+                    with pytest.raises(
+                        TypeError, match="expected torch.Tensor coordinates"
+                    ):
+                        graphed([])
+                with pytest.raises(
+                    TypeError, match="expected torch.Tensor coordinates"
+                ):
+                    graphed.value_and_grad([])
+                for bad_dt in (torch.float16, torch.bfloat16):
+                    bad = coords.to(bad_dt).requires_grad_(mode == "forward_backward")
+                    with pytest.raises(
+                        TypeError, match="CUDA graph coordinates must have dtype"
+                    ):
+                        graphed(bad)
+    else:
+        pairs = torch.tensor([[0, 1]], dtype=torch.int64, device=torch_device)
+        with pytest.raises(
+            ValueError, match="expected floating coordinates with shape"
+        ):
+            scorer.score_interactions(coords[:, :-1, :], pairs)
+
+
+def test_missing_ligand_param_db_keyerror_includes_hint(
+    ubq_pdb, default_database, torch_device
+):
+    pose = pdb_fragment(tmol, ubq_pdb, torch_device, 3)
+    sfxn = ScoreFunction(param_db=default_database, device=torch_device)
+    sfxn.set_weight(ScoreType.fa_ljatr, 1.0)
+    term = sfxn.all_terms()[0]
+
+    def fail_setup(_pose_stack):
+        raise KeyError("LIG_ATOM_TYPE")
+
+    term.setup_poses = fail_setup
+    with pytest.raises(KeyError) as exc_info:
+        sfxn.render_whole_pose_scoring_module(pose)
+    msg = str(exc_info.value)
+    assert "LIG_ATOM_TYPE" in msg
+    assert "param_db=context.parameter_database" in msg
+
+    def fail_with_hint(_pose_stack):
+        raise KeyError("already mentions param_db=custom")
+
+    term.setup_poses = fail_with_hint
+    with pytest.raises(KeyError) as exc_info2:
+        sfxn.render_whole_pose_scoring_module(pose)
+    assert exc_info2.value.args == ("already mentions param_db=custom",)
+
+
+def test_ref_only_score_function_autograd_and_cart_min(default_database, torch_device):
+    pose = tmol.extended_pose_stack_from_sequences(["ACDE"], device=torch_device)
+    sf_ref = ScoreFunction(param_db=default_database, device=torch_device)
+    sf_ref.set_weight(ScoreType.ref, 1.0)
+
+    wp = sf_ref.render_whole_pose_scoring_module(pose)
+    coords = pose.coords.detach().clone().requires_grad_(True)
+    score = wp(coords)
+    (grad,) = torch.autograd.grad(score.sum(), coords)
+    assert grad.shape == coords.shape and grad.dtype == coords.dtype
+    torch.testing.assert_close(grad, torch.zeros_like(coords))
+
+    bp = sf_ref.render_block_pair_scoring_module(pose)
+    coords_bp = pose.coords.detach().clone().requires_grad_(True)
+    (grad_bp,) = torch.autograd.grad(bp(coords_bp).sum(), coords_bp)
+    torch.testing.assert_close(grad_bp, torch.zeros_like(coords_bp))
+
+    relaxed = tmol.run_cart_min(pose, sf_ref, optimizer_kwargs={"max_iter": 3})
+    torch.testing.assert_close(relaxed.coords, pose.coords)
+
+
+def test_beta2016_score_function_returns_isolated_clones(ubq_pdb, torch_device):
+    sfxn1 = beta2016_score_function(device=torch_device)
+    sfxn2 = beta2016_score_function(device=torch_device)
+    assert sfxn1 is not sfxn2
+    orig_rep = float(sfxn1.get_weight(ScoreType.fa_ljrep))
+    assert orig_rep > 0.0
+    assert float(sfxn1.get_weight(ScoreType.constraint)) == 0.0
+
+    sfxn1.set_weight(ScoreType.fa_ljrep, 0.0)
+    sfxn1.set_weight(ScoreType.constraint, 1.0)
+
+    sfxn3 = beta2016_score_function(device=torch_device)
+    assert sfxn3 is not sfxn1
+    assert float(sfxn2.get_weight(ScoreType.fa_ljrep)) == pytest.approx(orig_rep)
+    assert float(sfxn2.get_weight(ScoreType.constraint)) == 0.0
+    assert float(sfxn3.get_weight(ScoreType.fa_ljrep)) == pytest.approx(orig_rep)
+    assert float(sfxn3.get_weight(ScoreType.constraint)) == 0.0
+
+    # Calling beta2016_score_function inside inference_mode must still return a
+    # normal mutable ScoreFunction usable outside inference_mode.
+    with torch.inference_mode():
+        sfxn_inf = beta2016_score_function(device=torch_device)
+    sfxn_inf.set_weight(ScoreType.fa_ljatr, 2.0)
+    assert float(sfxn_inf.get_weight(ScoreType.fa_ljatr)) == pytest.approx(2.0)
+    pose = pdb_fragment(tmol, ubq_pdb, torch_device, 4)
+    coords = pose.coords.detach().clone().requires_grad_(True)
+    (grad,) = torch.autograd.grad(
+        sfxn_inf.render_whole_pose_scoring_module(pose)(coords).sum(), coords
+    )
+    assert torch.isfinite(grad).all()
+
+    # Mutating RefEnergyTerm.ref_weights on one clone must not leak to siblings,
+    # the default parameter database, or shared render-cache entries.
+    sfxn_mut = beta2016_score_function(device=torch_device)
+    sfxn_ref = beta2016_score_function(device=torch_device)
+    ref_mut = next(t for t in sfxn_mut.all_terms() if isinstance(t, RefEnergyTerm))
+    ref_clean = next(t for t in sfxn_ref.all_terms() if isinstance(t, RefEnergyTerm))
+    assert ref_mut.ref_weights is not ref_clean.ref_weights
+    assert ref_mut.ref_weights is not sfxn_ref.param_db.scoring.ref.weights
+    e_base = sfxn_ref.render_whole_pose_scoring_module(pose)(pose.coords)
+    orig_met = ref_mut.ref_weights["MET"]
+    ref_mut.ref_weights["MET"] = orig_met + 10.0
+    assert ref_clean.ref_weights["MET"] == orig_met
+    assert sfxn_ref.param_db.scoring.ref.weights["MET"] == orig_met
+    e_mut = sfxn_mut.render_whole_pose_scoring_module(pose)(pose.coords)
+    torch.testing.assert_close(
+        e_mut, e_base + 10.0 * sfxn_mut.get_weight(ScoreType.ref)
+    )
+    torch.testing.assert_close(
+        sfxn_ref.render_whole_pose_scoring_module(pose)(pose.coords),
+        e_base,
+        atol=0.0,
+        rtol=0.0,
+    )
+    torch.testing.assert_close(
+        beta2016_score_function(device=torch_device).render_whole_pose_scoring_module(
+            pose
+        )(pose.coords),
+        e_base,
+        atol=0.0,
+        rtol=0.0,
+    )
+
+
+@pytest.mark.parametrize("first_is_edited", [True, False])
+def test_direct_term_options_mutation_isolated_across_render_orders(
+    ubq_pdb, default_database, torch_device, first_is_edited
+):
+    from tmol.score import _memoized_beta2016
+
+    pose = pose_stack_from_file(
+        ubq_pdb, device=torch_device, residue_end=5, optimize_hydrogens=False
+    )
+    coords = pose.coords * 0.78
+
+    hard_sf = beta2016_score_function(param_db=default_database, device=torch_device)
+    soft_sf = beta2016_score_function(param_db=default_database, device=torch_device)
+    soft_sf.set_option("soft_rep", True)
+    hard_ref = hard_sf.render_whole_pose_scoring_module(pose)(coords)
+    soft_ref = soft_sf.render_whole_pose_scoring_module(pose)(coords)
+    assert abs(float(soft_ref) - float(hard_ref)) > 1.0
+
+    _memoized_beta2016.cache_clear()
+    edited = beta2016_score_function(device=torch_device)
+    clean = beta2016_score_function(device=torch_device)
+    edited.term_options["soft_rep"] = True
+    if first_is_edited:
+        e_edited = edited.render_whole_pose_scoring_module(pose)(coords)
+        e_clean = clean.render_whole_pose_scoring_module(pose)(coords)
+    else:
+        e_clean = clean.render_whole_pose_scoring_module(pose)(coords)
+        e_edited = edited.render_whole_pose_scoring_module(pose)(coords)
+    e_fresh = beta2016_score_function(
+        device=torch_device
+    ).render_whole_pose_scoring_module(pose)(coords)
+
+    torch.testing.assert_close(e_edited, soft_ref)
+    torch.testing.assert_close(e_clean, hard_ref)
+    torch.testing.assert_close(e_fresh, hard_ref)
+
+    cloned_soft = edited.clone()
+    edited.term_options.clear()
+    torch.testing.assert_close(
+        edited.render_whole_pose_scoring_module(pose)(coords), hard_ref
+    )
+    torch.testing.assert_close(
+        cloned_soft.render_whole_pose_scoring_module(pose)(coords), soft_ref
+    )
+
+
+def test_rendered_lj_table_mutation_isolated_across_factory_calls(
+    ubq_pdb, torch_device
+):
+    from tmol.score import _memoized_beta2016
+
+    pose = pose_stack_from_file(
+        ubq_pdb, device=torch_device, residue_end=5, optimize_hydrogens=False
+    )
+    _memoized_beta2016.cache_clear()
+    sf_a = beta2016_score_function(device=torch_device)
+    sf_b = beta2016_score_function(device=torch_device)
+    mod_a = sf_a.render_whole_pose_scoring_module(pose)
+    mod_b = sf_b.render_whole_pose_scoring_module(pose)
+
+    lj_idx = sf_a.all_score_types().index(ScoreType.fa_ljatr)
+    lj_a = next(t for t in mod_a.term_modules if t.classname == "LJLK")
+    lj_b = next(t for t in mod_b.term_modules if t.classname == "LJLK")
+    table_idx = next(
+        i
+        for i, p in enumerate(lj_a.term_parameters)
+        if torch.is_tensor(p)
+        and p.is_floating_point()
+        and p.ndim == 2
+        and p.size(0) > 1
+    )
+    wa, wb = lj_a.term_parameters[table_idx], lj_b.term_parameters[table_idx]
+    assert wa.data_ptr() != wb.data_ptr()
+
+    coords64 = pose.coords.double()
+    orig64 = mod_b(coords64, False, False)[lj_idx].clone()
+    _ = mod_a(coords64, False, False)[lj_idx]
+    v_before = wb._version
+    with torch.no_grad():
+        wa[:, 1].zero_()
+
+    assert wb._version == v_before
+    torch.testing.assert_close(
+        mod_a(pose.coords, False, False)[lj_idx], torch.zeros_like(orig64.float())
+    )
+    torch.testing.assert_close(
+        mod_a(coords64, False, False)[lj_idx], torch.zeros_like(orig64)
+    )
+    torch.testing.assert_close(mod_b(coords64, False, False)[lj_idx], orig64)
+    torch.testing.assert_close(
+        mod_b(pose.coords, False, False)[lj_idx], orig64.float(), atol=1e-4, rtol=1e-4
+    )
+    fresh = beta2016_score_function(
+        device=torch_device
+    ).render_whole_pose_scoring_module(pose)
+    torch.testing.assert_close(fresh(coords64, False, False)[lj_idx], orig64)
+
+    # Shared large parameter tables keep isolated requires_grad flags.
+    dun_a = next(t for t in mod_a.term_modules if t.classname == "Dunbrack")
+    dun_b = next(t for t in mod_b.term_modules if t.classname == "Dunbrack")
+    dp_a = next(
+        p
+        for p in dun_a.term_parameters
+        if isinstance(p, torch.nn.Parameter) and p.is_floating_point()
+    )
+    dp_b = next(
+        p
+        for p in dun_b.term_parameters
+        if isinstance(p, torch.nn.Parameter) and p.is_floating_point()
+    )
+    dp_a.requires_grad_(True)
+    assert not dp_b.requires_grad
+
+
+def test_score_function_clone_preserves_slotted_and_unhashable_custom_terms(
+    ubq_pdb, default_database, torch_device
+):
+    from tmol.score import HBondEnergyTerm
+
+    class SlottedHBond(HBondEnergyTerm):
+        __slots__ = ("scale",)
+
+        def __init__(self, param_db, device, scale=2.0):
+            super().__init__(param_db, device=device)
+            self.scale = scale
+
+    class ByValueHBond(HBondEnergyTerm):
+        __hash__ = None
+
+        def __init__(self, param_db, device, scale=2.0):
+            super().__init__(param_db, device=device)
+            self.scale = scale
+
+        def __eq__(self, other):
+            return type(self) is type(other) and self.scale == other.scale
+
+    pose = pose_stack_from_file(
+        ubq_pdb, device=torch_device, residue_end=5, optimize_hydrogens=False
+    )
+    for cls in (SlottedHBond, ByValueHBond):
+
+        class CustomScoreFunction(ScoreFunction):
+            def _create_term_for_score_type(self, st):
+                return cls(self.param_db, device=self.device, scale=2.5)
+
+        sf = CustomScoreFunction(default_database, device=torch_device)
+        sf.set_weight(ScoreType.hbond, 1.0)
+        cloned = sf.clone()
+        cloned_term = cloned.all_terms()[0]
+        assert isinstance(cloned_term, cls)
+        assert cloned_term.scale == 2.5
+        score = cloned.render_whole_pose_scoring_module(pose)(pose.coords)
+        assert torch.isfinite(score).all()

@@ -1032,8 +1032,9 @@ def test_fast_relax_handles_inference_tensors_and_tensor_options(
         {"a": torch.tensor([1.0, 3.0], device=torch_device)},
     )
 
-    # Under inference_mode, stage_sfxn = sfxn.clone() creates inference weight
-    # tensors lacking ._version; stage weight helpers must fall back cleanly.
+    # Under inference_mode, ScoreFunction.clone() keeps reusable non-inference
+    # weight tensors while _tensor_version and fast_relax still handle inference
+    # tensors cleanly.
     saw_inference_weights = []
 
     def noop_min(current, stage_score, **kw):
@@ -1041,7 +1042,12 @@ def test_fast_relax_handles_inference_tensors_and_tensor_options(
         return current
 
     with torch.inference_mode():
+        assert (
+            fast_relax_module._tensor_version(torch.zeros(1, device=torch_device))
+            is None
+        )
         inf_sfxn = relax_score(tmol, default_database, torch_device)
+        inf_sfxn.set_option("inf_vec", torch.tensor([1.0, 2.0], device=torch_device))
         inf_out = fast_relax(
             pose,
             inf_sfxn,
@@ -1050,7 +1056,7 @@ def test_fast_relax_handles_inference_tensors_and_tensor_options(
             seed=0,
             schedule=[0.5, 1.0],
         )
-        assert saw_inference_weights == [True, True]
+        assert saw_inference_weights == [False, False]
         assert torch.isfinite(inf_out.coords).all()
 
 

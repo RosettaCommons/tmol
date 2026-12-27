@@ -67,6 +67,10 @@ def replay_scoring_graph(graphs, scorer, coords):
     """Replay for the current inputs, or let the caller use eager scoring."""
     if not graphs:
         return None
+    if not isinstance(coords, torch.Tensor):
+        raise TypeError(
+            f"expected torch.Tensor coordinates, got {type(coords).__name__}"
+        )
     if (
         _has_forward_ad_or_functorch(coords)
         or _has_forward_ad_or_functorch(scorer.weights)

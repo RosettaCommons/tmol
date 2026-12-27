@@ -31,11 +31,21 @@ META = torch.device("meta")
 def test_default_device_constructors_and_reporting(
     default_database, cpu_pose, meta_sfxn
 ):
+    from tmol.score import _memoized_beta2016
+
     default_dev = resolve_device(None)
+    _memoized_beta2016.cache_clear()
     sfxn = beta2016_score_function()
     assert sfxn._device == default_dev
-    # Memoized score function is keyed on resolved device, so None and explicit share an entry.
-    assert sfxn is beta2016_score_function(device=default_dev)
+    # The memoized prototype is keyed on resolved device, so None and explicit
+    # hit the same cache entry while returning isolated clones.
+    explicit = beta2016_score_function(device=default_dev)
+    assert explicit is not sfxn
+    assert explicit._device == sfxn._device
+    assert torch.equal(explicit._weights, sfxn._weights)
+    info = _memoized_beta2016.cache_info()
+    assert info.misses == 1
+    assert info.hits == 1
     assert HBondEnergyTerm(default_database).device == default_dev
     assert create_dunbrack_sampler_from_database(default_database).device == default_dev
     assert (
