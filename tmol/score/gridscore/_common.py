@@ -24,7 +24,7 @@ def cell_grid(
     """Return the cell-grid origin and dimensions covering ``points``."""
     if points.shape[0] == 0:
         return (
-            torch.zeros(3, dtype=torch.float64, device=points.device),
+            torch.zeros(3, dtype=points.dtype, device=points.device),
             torch.ones(3, dtype=torch.int64, device=points.device),
         )
     width = _cell_width_f64(cell_width, points.dtype)
@@ -110,6 +110,9 @@ class LiveData:
 
     _float64_fields: ClassVar[frozenset] = frozenset()
 
+    def _rebuild_cell_lists(self, values: dict[str, Any]) -> None:
+        """Rebuild spatial cell indices after a coordinate dtype change."""
+
     def to(self, device: torch.device | str, dtype: torch.dtype):
         """Copy on ``device`` with coordinates and parameters in ``dtype``."""
         values = {}
@@ -123,6 +126,8 @@ class LiveData:
                 )
                 value = value.to(device=device, dtype=target_dtype).contiguous()
             values[f.name] = value
+        if hasattr(self, "cell_origin") and dtype != self.cell_origin.dtype:
+            self._rebuild_cell_lists(values)
         return type(self)(**values)
 
     def _pose_tables(self):

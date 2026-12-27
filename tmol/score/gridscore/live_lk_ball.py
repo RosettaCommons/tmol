@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Sequence
+from typing import Any, Sequence
 
 import numpy as np
 import torch
@@ -89,6 +89,53 @@ class LiveLKBallData(LiveData):
             if bool(((polar >= 0) & (slot_of[polar.clamp(min=0)] < 0)).any()):
                 raise ValueError("an LK-ball polar atom is not grid-scored")
         self._set_variant_tables(tables)
+
+    def _rebuild_cell_lists(self, values: dict[str, Any]) -> None:
+        cutoff = float(values["global_params"][0, 4])
+        (
+            values["cell_origin"],
+            values["cell_dims"],
+            values["receptor_cell_offsets"],
+            values["receptor_cell_indices"],
+            values["receptor_polar_cell_offsets"],
+            values["receptor_polar_cell_indices"],
+        ) = _lk_ball_cell_lists(
+            values["receptor_coords"], values["receptor_polar_atoms"], cutoff
+        )
+
+
+def _lk_ball_cell_lists(
+    receptor_coords: torch.Tensor,
+    receptor_polar_atoms: torch.Tensor,
+    cutoff: float,
+) -> tuple[
+    torch.Tensor,
+    torch.Tensor,
+    torch.Tensor,
+    torch.Tensor,
+    torch.Tensor,
+    torch.Tensor,
+]:
+    cell_origin, cell_dims = cell_grid(receptor_coords, cutoff)
+    atom_offsets, atom_indices = build_cell_list(
+        receptor_coords, cell_origin, cell_dims, cutoff, label="receptor LK-ball atom"
+    )
+    polar_offsets, polar_indices = build_cell_list(
+        receptor_coords[receptor_polar_atoms],
+        cell_origin,
+        cell_dims,
+        cutoff,
+        receptor_polar_atoms,
+        "receptor LK-ball atom",
+    )
+    return (
+        cell_origin.contiguous(),
+        cell_dims.contiguous(),
+        atom_offsets,
+        atom_indices,
+        polar_offsets,
+        polar_indices,
+    )
 
 
 def _pack_type_params(term: LKBallEnergyTerm) -> torch.Tensor:
@@ -340,18 +387,14 @@ def build_live_lk_ball_data(
 
     global_params = term._lk_ball_global_params.to(torch.float64).contiguous()
     cutoff = float(global_params[0, 4])
-    cell_origin, cell_dims = cell_grid(receptor_coords, cutoff)
-    atom_offsets, atom_indices = build_cell_list(
-        receptor_coords, cell_origin, cell_dims, cutoff, label="receptor LK-ball atom"
-    )
-    polar_offsets, polar_indices = build_cell_list(
-        receptor_coords[receptor_polar_atoms],
+    (
         cell_origin,
         cell_dims,
-        cutoff,
-        receptor_polar_atoms,
-        "receptor LK-ball atom",
-    )
+        atom_offsets,
+        atom_indices,
+        polar_offsets,
+        polar_indices,
+    ) = _lk_ball_cell_lists(receptor_coords, receptor_polar_atoms, cutoff)
     variant_waters = {}
     if ligand_atom_maps:
         ligand_width = atom_types[0].numel()

@@ -1507,3 +1507,61 @@ def test_gridscore_review_regressions():
             100.0,
         )
         assert torch.isnan(oob_e[0, 0]) and float(oob_e[0, 1]) == 0.0
+
+
+def test_live_data_to_rebuilds_cell_lists_on_dtype_change():
+    import attr
+    from tmol.score.gridscore._common import build_cell_list, cell_grid
+    from tmol.score.gridscore._movable import resolve_ligand_block
+    from tmol.score.gridscore.live_hbond import build_live_hbond_data
+    from tmol.score.gridscore.live_lk_ball import (
+        _live_lk_ball_energy_op,
+        _live_lk_ball_op,
+        build_live_lk_ball_data,
+    )
+
+    pose, database = load_target_pose("cdk2")
+    _setup_scoring_parameters(pose, database)
+    shift = torch.tensor([float(1 << 28), 0.0, 0.0], dtype=torch.float64)
+    shifted = attr.evolve(pose, coords=pose.coords.to(torch.float64) + shift)
+    lig_block = resolve_ligand_block(shifted, LIGAND_RES_NAME)
+    lig_coords, _, _ = ligand_scoring_inputs(shifted)
+    lk64 = build_live_lk_ball_data(shifted, lig_block, database)
+    hb64 = build_live_hbond_data(shifted, lig_block, database)
+
+    devices = ["cpu", "cuda"] if torch.cuda.is_available() else ["cpu"]
+    for dev in devices:
+        lk32 = lk64.to(dev, torch.float32)
+        coords = lig_coords.to(device=dev, dtype=torch.float32).unsqueeze(0)
+        e_cell = _live_lk_ball_energy_op(lk32, coords, use_cell_list=True)
+        e_full = _live_lk_ball_energy_op(lk32, coords, use_cell_list=False)
+        torch.testing.assert_close(e_cell, e_full, atol=1e-4, rtol=1e-4)
+        vg_cell, g_cell = _live_lk_ball_op(lk32, coords, use_cell_list=True)
+        vg_full, g_full = _live_lk_ball_op(lk32, coords, use_cell_list=False)
+        torch.testing.assert_close(vg_cell, vg_full, atol=1e-4, rtol=1e-4)
+        torch.testing.assert_close(g_cell, g_full, atol=1e-4, rtol=1e-4)
+
+        hb32 = hb64.to(dev, torch.float32)
+        max_ha_dis = float(hb32.global_params[0, 5])
+        anchors = torch.cat((hb32.receptor_donors[:, 1], hb32.receptor_acceptors[:, 0]))
+        ref_origin, ref_dims = cell_grid(anchors, max_ha_dis)
+        ref_d_off, ref_d_idx = build_cell_list(
+            hb32.receptor_donors[:, 1], ref_origin, ref_dims, max_ha_dis
+        )
+        ref_a_off, ref_a_idx = build_cell_list(
+            hb32.receptor_acceptors[:, 0], ref_origin, ref_dims, max_ha_dis
+        )
+        torch.testing.assert_close(hb32.cell_origin, ref_origin, atol=0, rtol=0)
+        torch.testing.assert_close(hb32.cell_dims, ref_dims, atol=0, rtol=0)
+        torch.testing.assert_close(
+            hb32.receptor_donor_cell_offsets, ref_d_off, atol=0, rtol=0
+        )
+        torch.testing.assert_close(
+            hb32.receptor_donor_cell_indices, ref_d_idx, atol=0, rtol=0
+        )
+        torch.testing.assert_close(
+            hb32.receptor_acceptor_cell_offsets, ref_a_off, atol=0, rtol=0
+        )
+        torch.testing.assert_close(
+            hb32.receptor_acceptor_cell_indices, ref_a_idx, atol=0, rtol=0
+        )
