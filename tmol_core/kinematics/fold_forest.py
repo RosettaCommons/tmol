@@ -136,79 +136,27 @@ def _build_pose_fold_forest(
 
     Returns a list of ``[type, start, end, jump_idx]`` integer lists.
     """
-    n_res = len(bti_p)
-    real_mask = bti_p >= 0
-    if not real_mask.any():
+    if not (bti_p >= 0).any():
         return []
-
-    rows = numpy.arange(n_res)
-    bt_safe = numpy.where(real_mask, bti_p, 0)
-    uc_r = up_c[bt_safe]
-    uc_safe = numpy.maximum(uc_r, 0)
-
-    succ_raw = irc_p[rows, uc_safe, 0]
-    succ_cs = irc_p[rows, uc_safe, 1]
-    s_safe = numpy.maximum(succ_raw, 0)
-    dc_s = down_c[bt_safe[s_safe]]
-
-    valid = (
-        real_mask
-        & (uc_r >= 0)
-        & (succ_raw >= 0)
-        & real_mask[s_safe]
-        & (succ_cs == dc_s)
-    )
-    contiguous = not bool(numpy.any(valid & (succ_raw != rows + 1)))
-    if contiguous:
-        has_pred = numpy.zeros(n_res, dtype=bool)
-        if n_res > 1:
-            has_pred[1:] = valid[:-1]
-        starts = numpy.flatnonzero(real_mask & ~has_pred)
-        ends = numpy.flatnonzero(real_mask & ~valid)
-        chains = list(zip(starts.tolist(), ends.tolist()))
-        poly_succ_arr = None
-    else:
-        valid_r = numpy.flatnonzero(valid)
-        chains, poly_succ_arr = _chains_from_general_polymer(
-            real_mask, valid_r, succ_raw[valid_r], n_res
-        )
-
-    if nonpoly_kin is None:
-        nonpoly_kin = _nonpolymeric_kinematic_mask(
-            up_c, down_c, kinematic_c, n_conn, irc_p.shape[1]
-        )
-
-    chem_parent = _chemical_spanning_forest(
-        chains,
-        poly_succ_arr,
-        bti_p,
-        irc_p,
+    return _batch_pose_edges(
+        bti_p[None],
+        irc_p[None],
+        chain_id_p[None],
         up_c,
         down_c,
         kinematic_c,
         n_conn,
-        real_mask,
-        nonpoly_kin=nonpoly_kin,
-        bt_safe=bt_safe,
-        contiguous=contiguous,
-    )
-    return _emit_chains(chains, bti_p, chain_id_p, chem_parent)
+        nonpoly_kin,
+    )[0]
 
 
 def _chemical_spanning_forest(
     chains,
     poly_succ_arr,
-    bti_p,
     irc_p,
-    up_c,
-    down_c,
-    kinematic_c,
-    n_conn,
     real_mask,
-    *,
-    nonpoly_kin=None,
-    bt_safe=None,
-    contiguous=False,
+    nonpoly_kin,
+    bt_safe,
 ):
     """Which chemical bond, if any, builds each polymer chain.
 
@@ -216,16 +164,7 @@ def _chemical_spanning_forest(
     spanned breadth-first from each component's lowest-index chain. Returns a
     map from chain index to ``(parent_res, parent_conn, child_res)``.
     """
-    if nonpoly_kin is None:
-        nonpoly_kin = _nonpolymeric_kinematic_mask(
-            up_c, down_c, kinematic_c, n_conn, irc_p.shape[1]
-        )
     c_lim = nonpoly_kin.shape[1]
-    if c_lim == 0 or not nonpoly_kin.any():
-        return {}
-
-    if bt_safe is None:
-        bt_safe = numpy.where(real_mask, bti_p, 0)
     partners = irc_p[:, :c_lim, 0]
     cand = real_mask[:, None] & nonpoly_kin[bt_safe] & (partners >= 0)
     if not cand.any():
@@ -242,7 +181,7 @@ def _chemical_spanning_forest(
 
     n_res = len(real_mask)
     chain_of = [-1] * n_res
-    if contiguous:
+    if poly_succ_arr is None:
         for ci, (start, end) in enumerate(chains):
             chain_of[start : end + 1] = [ci] * (end - start + 1)
     else:
@@ -255,11 +194,9 @@ def _chemical_spanning_forest(
                 chain_of[cur] = ci
 
     incident: list[list[tuple[int, int, int]]] = [[] for _ in chains]
+    # numpy.nonzero visited each (residue, slot) in ascending row-major order.
     for r, c, partner in zip(rs, cs, ps):
         incident[chain_of[r]].append((r, c, partner))
-    for bonds in incident:
-        if len(bonds) > 1:
-            bonds.sort()
 
     chem_parent = {}
     seen = bytearray(len(chains))
@@ -268,10 +205,7 @@ def _chemical_spanning_forest(
             continue
         seen[ci] = 1
         queue = [ci]
-        head = 0
-        while head < len(queue):
-            cur = queue[head]
-            head += 1
+        for cur in queue:
             for r, c, partner in incident[cur]:
                 child = chain_of[partner]
                 if seen[child]:
@@ -280,6 +214,72 @@ def _chemical_spanning_forest(
                 chem_parent[child] = (r, c, partner)
                 queue.append(child)
     return chem_parent
+
+
+def _batch_pose_edges(
+    bti, irc, chain_id, up_c, down_c, kinematic_c, n_conn, nonpoly_kin=None
+):
+    """Extract backbone paths in batch, then span chemical links per pose."""
+    n_poses, n_res = bti.shape
+    real_mask = bti >= 0
+    bt_safe = numpy.where(real_mask, bti, 0)
+    uc_r = up_c[bt_safe]
+    uc_safe = numpy.maximum(uc_r, 0)
+
+    p_idx = numpy.arange(n_poses)[:, None]
+    r_idx = numpy.arange(n_res)[None, :]
+    succ_raw = irc[p_idx, r_idx, uc_safe, 0]
+    succ_cs = irc[p_idx, r_idx, uc_safe, 1]
+    s_safe = numpy.maximum(succ_raw, 0)
+    dc_s = down_c[bt_safe[p_idx, s_safe]]
+
+    valid = (
+        real_mask
+        & (uc_r >= 0)
+        & (succ_raw >= 0)
+        & real_mask[p_idx, s_safe]
+        & (succ_cs == dc_s)
+    )
+    is_contiguous = ~numpy.any(valid & (succ_raw != r_idx + 1), axis=1)
+
+    has_pred = numpy.zeros((n_poses, n_res), dtype=bool)
+    has_pred[:, 1:] = valid[:, :-1]
+    start_mask = real_mask & ~has_pred
+    end_mask = real_mask & ~valid
+
+    if nonpoly_kin is None:
+        nonpoly_kin = _nonpolymeric_kinematic_mask(
+            up_c, down_c, kinematic_c, n_conn, irc.shape[2]
+        )
+    has_nonpoly = bool(nonpoly_kin.any())
+
+    all_pose_edges = []
+    for p in range(n_poses):
+        if is_contiguous[p]:
+            starts = numpy.flatnonzero(start_mask[p])
+            ends = numpy.flatnonzero(end_mask[p])
+            chains = list(zip(starts.tolist(), ends.tolist()))
+            poly_succ_arr = None
+        else:
+            valid_r = numpy.flatnonzero(valid[p])
+            chains, poly_succ_arr = _chains_from_general_polymer(
+                real_mask[p], valid_r, succ_raw[p, valid_r], n_res
+            )
+        chem_parent = (
+            _chemical_spanning_forest(
+                chains,
+                poly_succ_arr,
+                irc[p],
+                real_mask[p],
+                nonpoly_kin,
+                bt_safe[p],
+            )
+            if has_nonpoly
+            else {}
+        )
+        all_pose_edges.append(_emit_chains(chains, bti[p], chain_id[p], chem_parent))
+
+    return all_pose_edges
 
 
 @attr.s(auto_attribs=True, frozen=True)
@@ -321,100 +321,18 @@ class FoldForest:
             irc = numpy.full((*bti.shape, 1, 2), -1, dtype=irc.dtype)
 
         n_poses, n_res = bti.shape
-        if n_poses == 0:
-            edges = numpy.full((0, 1, 4), -1, dtype=numpy.int64)
-            return cls(
-                max_n_edges=1,
-                n_edges=numpy.zeros(0, dtype=int),
-                edges=edges,
+        if n_res and (bti >= 0).any():
+            all_pose_edges = _batch_pose_edges(
+                bti, irc, chain_id, up_c, down_c, kinematic_c, n_conn
             )
-
-        real_mask = bti >= 0
-        pose_has_real = real_mask.any(axis=1)
-        if n_res == 0 or not pose_has_real.any():
-            edges = numpy.full((n_poses, 0, 4), -1, dtype=numpy.int64)
-            return cls(
-                max_n_edges=0,
-                n_edges=numpy.zeros(n_poses, dtype=int),
-                edges=edges,
-            )
-
-        bt_safe = numpy.where(real_mask, bti, 0)
-        uc_r = up_c[bt_safe]
-        uc_safe = numpy.maximum(uc_r, 0)
-
-        p_idx = numpy.arange(n_poses)[:, None]
-        r_idx = numpy.arange(n_res)[None, :]
-        succ_raw = irc[p_idx, r_idx, uc_safe, 0]
-        succ_cs = irc[p_idx, r_idx, uc_safe, 1]
-        s_safe = numpy.maximum(succ_raw, 0)
-        dc_s = down_c[bt_safe[p_idx, s_safe]]
-
-        valid = (
-            real_mask
-            & (uc_r >= 0)
-            & (succ_raw >= 0)
-            & real_mask[p_idx, s_safe]
-            & (succ_cs == dc_s)
-        )
-        is_contiguous = ~numpy.any(valid & (succ_raw != r_idx + 1), axis=1)
-
-        has_pred = numpy.zeros((n_poses, n_res), dtype=bool)
-        if n_res > 1:
-            has_pred[:, 1:] = valid[:, :-1]
-        start_mask = real_mask & ~has_pred
-        end_mask = real_mask & ~valid
-
-        nonpoly_kin = _nonpolymeric_kinematic_mask(
-            up_c, down_c, kinematic_c, n_conn, irc.shape[2]
-        )
-        has_nonpoly = bool(nonpoly_kin.any())
-
-        all_pose_edges = []
-        for p in range(n_poses):
-            if not pose_has_real[p]:
-                all_pose_edges.append([])
-                continue
-            if is_contiguous[p]:
-                starts = numpy.flatnonzero(start_mask[p])
-                ends = numpy.flatnonzero(end_mask[p])
-                chains = list(zip(starts.tolist(), ends.tolist()))
-                poly_succ_arr = None
-            else:
-                valid_r = numpy.flatnonzero(valid[p])
-                chains, poly_succ_arr = _chains_from_general_polymer(
-                    real_mask[p], valid_r, succ_raw[p, valid_r], n_res
-                )
-            chem_parent = (
-                _chemical_spanning_forest(
-                    chains,
-                    poly_succ_arr,
-                    bti[p],
-                    irc[p],
-                    up_c,
-                    down_c,
-                    kinematic_c,
-                    n_conn,
-                    real_mask[p],
-                    nonpoly_kin=nonpoly_kin,
-                    bt_safe=bt_safe[p],
-                    contiguous=bool(is_contiguous[p]),
-                )
-                if has_nonpoly
-                else {}
-            )
-            all_pose_edges.append(
-                _emit_chains(chains, bti[p], chain_id[p], chem_parent)
-            )
-
+        else:
+            all_pose_edges = [[] for _ in range(n_poses)]
         max_n_edges = max((len(e) for e in all_pose_edges), default=1)
         edges = numpy.full((n_poses, max_n_edges, 4), -1, dtype=numpy.int64)
-        n_edges = numpy.zeros(n_poses, dtype=int)
-        for p, edges_p in enumerate(all_pose_edges):
-            n = len(edges_p)
-            if n > 0:
-                edges[p, :n] = edges_p
-            n_edges[p] = n
+        n_edges = numpy.array([len(row) for row in all_pose_edges], dtype=int)
+        for p, row in enumerate(all_pose_edges):
+            if row:
+                edges[p, : len(row)] = row
 
         return cls(max_n_edges=max_n_edges, n_edges=n_edges, edges=edges)
 
@@ -477,29 +395,25 @@ class FoldForest:
                 pbt.n_conn,
                 pbt.kinematic_conn,
             )
-            can_cache = all(
-                not (callable(getattr(t, "is_inference", None)) and t.is_inference())
-                and hasattr(t, "_version")
-                for t in tensors
-            )
+            versions = tuple(map(be.array_version, tensors))
             cached = getattr(pbt, "_fold_forest_connections_torch", None)
             if (
-                can_cache
+                None not in versions
                 and cached is not None
                 and all(
-                    t is ct and t._version == cv
-                    for t, (ct, cv) in zip(tensors, cached[0])
+                    t is ct and v == cv
+                    for t, v, (ct, cv) in zip(tensors, versions, cached[0])
                 )
             ):
                 down, up, n_conn, flags = cached[1]
             else:
                 down, up, n_conn, flags = (be.to_numpy(t) for t in tensors)
-                if can_cache:
+                if None not in versions:
                     object.__setattr__(
                         pbt,
                         "_fold_forest_connections_torch",
                         (
-                            tuple((t, t._version) for t in tensors),
+                            tuple(zip(tensors, versions)),
                             (down, up, n_conn, flags),
                         ),
                     )

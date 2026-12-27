@@ -1,6 +1,7 @@
 """Named torsion ownership and updates shared by the coordinate backends."""
 
 from collections.abc import Iterable
+from functools import partial
 
 import numpy as np
 from numpy.typing import ArrayLike
@@ -8,6 +9,7 @@ from numpy.typing import ArrayLike
 from tmol_core.chemical.atom_resolution import resolve_atom_id
 from tmol_core.kinematics import NodeType
 from tmol_core.kinematics.fold_forest import FoldForest
+from tmol_core.kinematics.scan_ordering import _build_csr_children
 from tmol_core.pose.pose_stack import PoseStack
 from tmol_core.pose.query import (
     _IndexSelection,
@@ -39,17 +41,49 @@ def _is_tree_edge(parents, u, v):
     return int(parents[u]) == v or int(parents[v]) == u
 
 
-def _torsion_depends_on(parents, atoms, other_node):
-    """True if rotating other_node's phi_c alters the dihedral of atoms."""
-    if not any(_is_strict_descendant(parents, a, other_node) for a in atoms):
-        return False
-    other_parent = int(parents[other_node])
-    return not all(
-        a == other_node
-        or a == other_parent
-        or _is_strict_descendant(parents, a, other_node)
-        for a in atoms
-    )
+def _subtree_query(parents):
+    """Index strict ancestry for repeated queries on this host snapshot only."""
+    walk = partial(_is_strict_descendant, parents)
+    # A few parent hops cost less than indexing a small residue/ligand tree.
+    # Non-NumPy structural views retain their scalar indexing semantics.
+    if (
+        not isinstance(parents, np.ndarray)
+        or parents.ndim != 1
+        or parents.dtype.kind != "i"
+        or len(parents) < 64
+        or parents[0] != 0
+        or np.any((parents < 0) | (parents >= len(parents)))
+    ):
+        return walk
+    starts, ends, children = _build_csr_children(parents)
+    entry = [0] * len(parents)
+    size = [1] * len(parents)
+    order = []
+    pending = [0]
+    while pending:
+        node = pending.pop()
+        entry[node] = len(order)
+        order.append(node)
+        pending.extend(children[starts[node] : ends[node]])
+    if len(order) != len(parents):
+        return walk  # Preserve scalar handling of malformed or cyclic live metadata.
+    # A depth-first traversal puts a subtree in [entry, entry + size).
+    parent_ids = parents.tolist()
+    for node in reversed(order[1:]):
+        size[parent_ids[node]] += size[node]
+
+    def below(node, ancestor):
+        try:
+            return (
+                ancestor > 0
+                and node > 0
+                and entry[ancestor] < entry[node] < entry[ancestor] + size[ancestor]
+            )
+        except IndexError:
+            # Preserve scalar indexing errors on malformed atom maps.
+            return walk(node, ancestor)
+
+    return below
 
 
 def controlling_node_and_atoms(
@@ -67,7 +101,39 @@ def controlling_node_and_atoms(
     torsion,
 ):
     """Return (controlling_node, (a, b, c, d)) with slope +1, or (-1, None)."""
-    block_type = int(block_type_ind[pose, block])
+    atom_metadata = (
+        block_type_ind,
+        offsets,
+        connections,
+        downstream_atoms,
+        max_n_pose_atoms,
+    )
+    return _resolve_torsion(
+        torsion_uaids,
+        atom_metadata,
+        kfo_for_atom,
+        parents,
+        doftypes,
+        pose,
+        block,
+        torsion,
+    )
+
+
+def _resolve_torsion(
+    uaids,
+    atom_metadata,
+    kfo_for_atom,
+    parents,
+    doftypes,
+    pose,
+    block,
+    torsion,
+    *,
+    below=None,
+):
+    block_types, offsets, connections, downstream, max_atoms = atom_metadata
+    block_type = int(block_types[pose, block])
     if block_type < 0:
         return -1, None
 
@@ -76,12 +142,12 @@ def controlling_node_and_atoms(
         atom = resolve_atom_id(
             pose,
             block,
-            torsion_uaids[block_type, torsion, k],
-            block_type_ind,
+            uaids[block_type, torsion, k],
+            block_types,
             offsets,
             connections,
-            downstream_atoms,
-            max_n_pose_atoms,
+            downstream,
+            max_atoms,
         )
         if atom == -1:
             return -1, None
@@ -90,19 +156,20 @@ def controlling_node_and_atoms(
             return -1, None
         nodes.append(node)
 
-    node_a, node_b, node_c, node_d = nodes
-    atoms = (node_a, node_b, node_c, node_d)
-    if int(parents[node_c]) == node_b and int(doftypes[node_c]) == NodeType.bond:
-        if _is_strict_descendant(parents, node_d, node_c) and not _is_strict_descendant(
-            parents, node_a, node_c
-        ):
-            return node_c, atoms
-    elif int(parents[node_b]) == node_c and int(doftypes[node_b]) == NodeType.bond:
-        if _is_strict_descendant(parents, node_a, node_b) and not _is_strict_descendant(
-            parents, node_d, node_b
-        ):
-            return node_b, atoms
-    return -1, None
+    a, b, c, d = nodes
+    if int(parents[c]) == b and int(doftypes[c]) == NodeType.bond:
+        child, moving, fixed = c, d, a
+    elif int(parents[b]) == c and int(doftypes[b]) == NodeType.bond:
+        child, moving, fixed = b, a, d
+    else:
+        return -1, None
+    if below is None:
+        controls = _is_strict_descendant(
+            parents, moving, child
+        ) and not _is_strict_descendant(parents, fixed, child)
+    else:
+        controls = below(moving, child) and not below(fixed, child)
+    return (child, (a, b, c, d)) if controls else (-1, None)
 
 
 def controlling_node(
@@ -182,10 +249,18 @@ def plan_torsion_updates(requests, resolve_node_and_atoms, parents, doftypes):
 
     deps = [[] for _ in range(n)]
     in_degree = [0] * n
+    below = (
+        _subtree_query(parents) if n > 2 else partial(_is_strict_descendant, parents)
+    )
     for i in cross_cut:
-        atoms_i = atoms_list[i]
-        for j in range(n):
-            if j != i and _torsion_depends_on(parents, atoms_i, nodes[j]):
+        atoms = atoms_list[i]
+        for j, node in enumerate(nodes):
+            if j == i or not any(below(a, node) for a in atoms):
+                continue
+            # A rotation changes the dihedral only if some atom also lies
+            # outside both the moving subtree and the central axis.
+            parent = int(parents[node])
+            if any(a != node and a != parent and not below(a, node) for a in atoms):
                 deps[j].append(i)
                 in_degree[i] += 1
 

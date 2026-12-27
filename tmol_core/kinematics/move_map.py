@@ -290,34 +290,12 @@ class MoveMap(Generic[ArrayT]):
         )
 
         if contiguous:
-            pb = n_poses * max_n_blocks
-            n_blocks = pb
-            n_torsions = pb * max_n_named_torsions
-            n_jumps = pb * n_movable_jump_dof_types
-            n_atoms = pb * max_n_atoms_per_block * n_movable_bond_dof_types
+            n_blocks = n_poses * max_n_blocks
+            n_torsions = n_blocks * max_n_named_torsions
+            n_jumps = n_blocks * n_movable_jump_dof_types
+            n_atoms = n_blocks * max_n_atoms_per_block * n_movable_bond_dof_types
             sizes = (
-                n_blocks,
-                n_blocks,
-                n_blocks,
-                n_blocks,
-                n_blocks,
-                n_blocks,
-                n_blocks,
-                n_blocks,
-                n_blocks,
-                n_blocks,
-                n_torsions,
-                n_torsions,
-                n_torsions,
-                n_torsions,
-                n_torsions,
-                n_torsions,
-                n_jumps,
-                n_jumps,
-                n_jumps,
-                n_jumps,
-                n_atoms,
-                n_atoms,
+                (n_blocks,) * 10 + (n_torsions,) * 6 + (n_jumps,) * 4 + (n_atoms,) * 2
             )
             buf = allocate((sum(sizes),))
             parts = buf.split(sizes)

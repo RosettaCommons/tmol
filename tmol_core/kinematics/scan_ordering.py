@@ -18,21 +18,9 @@ def _build_csr_children(parents):
     counts = numpy.bincount(parents[non_root], minlength=nelts).astype(numpy.int32)
     ends = numpy.cumsum(counts, dtype=numpy.int32)
     starts = ends - counts
-    total = int(ends[-1]) if nelts else 0
-
-    parents_list = parents.tolist()
-    starts_list = starts.tolist()
-    ends_list = ends.tolist()
-    cursor = ends_list.copy()
-    child_list = [-1] * total
-    for i in range(nelts - 1, 0, -1):
-        p = parents_list[i]
-        if p == i:
-            continue
-        pos = cursor[p] - 1
-        cursor[p] = pos
-        child_list[pos] = i
-    return parents_list, starts, ends, starts_list, ends_list, child_list
+    children = idx[non_root]
+    order = numpy.argsort(parents[children], kind="stable")
+    return starts, ends, children[order].tolist()
 
 
 def _get_children(parents):
@@ -42,7 +30,8 @@ def _get_children(parents):
         numpy.all(parents <= idx)
     ), "Invalid kinematic tree ordering, parent index >= child index."
 
-    parents_list, starts, ends, _, _, flat_children = _build_csr_children(parents)
+    starts, ends, flat_children = _build_csr_children(parents)
+    parents_list = parents.tolist()
     child_list_span = numpy.empty((nelts, 2), dtype=numpy.int32)
     child_list_span[:, 0] = starts
     child_list_span[:, 1] = ends
@@ -71,20 +60,11 @@ def _get_scans(parents, roots):
         numpy.all(parents <= idx)
     ), "Invalid kinematic tree ordering, parent index >= child index."
 
-    non_root = parents != idx
-    counts = numpy.bincount(parents[non_root], minlength=nelts).astype(numpy.int32)
-    ends = numpy.cumsum(counts, dtype=numpy.int32)
-    starts = ends - counts
-    total = int(ends[-1]) if nelts else 0
-
-    parents_list = parents.tolist()
+    starts, ends, child_list = _build_csr_children(parents)
     starts_list = starts.tolist()
     ends_list = ends.tolist()
-    cursor = ends_list.copy()
-    child_list = [0] * total
-
-    # Single reverse pass populates ascending CSR children, subtree sizes, and
-    # each node's heaviest child (lowest index wins ties since i decreases).
+    parents_list = parents.tolist()
+    # Visit children in descending order so the lowest index wins size ties.
     n_desc = [1] * nelts
     best_desc = [0] * nelts
     heavy_child = [-1] * nelts
@@ -92,9 +72,6 @@ def _get_scans(parents, roots):
         p = parents_list[i]
         if p == i:
             continue
-        pos = cursor[p] - 1
-        cursor[p] = pos
-        child_list[pos] = i
         di = n_desc[i]
         n_desc[p] += di
         if di >= best_desc[p]:
@@ -294,7 +271,8 @@ def prepare_scan_ordering(parent):
     order = None
     ordered_parent = parent
     if not is_ordered:
-        _, _, _, starts_list, ends_list, child_list = _build_csr_children(parent)
+        starts, ends, child_list = _build_csr_children(parent)
+        starts_list, ends_list = starts.tolist(), ends.tolist()
         queue = [0]
         for node in queue:
             s0 = starts_list[node]
