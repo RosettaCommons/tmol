@@ -1,3 +1,4 @@
+import attr
 import pytest
 import torch
 
@@ -257,6 +258,22 @@ def test_hbond_poly_subnormal_bounds_and_sp2chi_large_phase(
     ubq_pdb, default_database, torch_device: torch.device
 ):
     """H-bond polynomial evaluation handles subnormal double coeffs/bounds and large sp2chi phases."""
+    # Build an evolved HBondDatabase so we never mutate the cached
+    # CompactedHBondDatabase associated with default_database.
+    hb_db = default_database.scoring.hbond
+    ahdist_names = {p.AHdist for p in hb_db.pair_parameters}
+    custom_hb = attr.evolve(
+        hb_db,
+        global_parameters=attr.evolve(hb_db.global_parameters, hb_sp2_outer_width=1e-4),
+        polynomial_parameters=tuple(
+            attr.evolve(p, c_0=2.0**-130) if p.name in ahdist_names else p
+            for p in hb_db.polynomial_parameters
+        ),
+    )
+    custom_db = attr.evolve(
+        default_database,
+        scoring=attr.evolve(default_database.scoring, hbond=custom_hb),
+    )
 
     def _build(dev):
         pose = pose_stack_from_file(
@@ -266,7 +283,7 @@ def test_hbond_poly_subnormal_bounds_and_sp2chi_large_phase(
             optimize_hydrogens=False,
             missing_density_distance_threshold=0.0,
         )
-        term = HBondEnergyTerm(param_db=default_database, device=dev)
+        term = HBondEnergyTerm(param_db=custom_db, device=dev)
         for bt in pose.packed_block_types.active_block_types:
             term.setup_block_type(bt)
         term.setup_packed_block_types(pose.packed_block_types)
@@ -276,12 +293,8 @@ def test_hbond_poly_subnormal_bounds_and_sp2chi_large_phase(
     pose_dev, term_dev = _build(torch_device)
     pose_cpu, term_cpu = _build(torch.device("cpu"))
 
-    # Inject a subnormal float32 value (2^-130) into AHdist polynomial
-    # constant term and shrink hb_sp2_outer_width so sp2chi outer-rise phase is large.
-    with torch.no_grad():
-        for term in (term_dev, term_cpu):
-            term.hb_param_db.pair_poly_table[:, :, 10] = 2.0**-130
-            term.hb_param_db.global_param_table[:, 2] = 1e-4
+    assert (term_cpu.hb_param_db.pair_poly_table[:, :, 10] == 2.0**-130).all()
+    assert float(term_cpu.hb_param_db.global_param_table[0, 2]) == pytest.approx(1e-4)
 
     scorer_dev = term_dev.render_whole_pose_scoring_module(pose_dev)
     scorer_cpu = term_cpu.render_whole_pose_scoring_module(pose_cpu)
