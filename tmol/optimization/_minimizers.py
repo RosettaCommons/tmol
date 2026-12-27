@@ -1091,6 +1091,25 @@ class KinForestSfxnNetwork(_ReusableSfxnNetwork):
         self.masked_dofs.grad = None
         return True
 
+    def _set_initial_dofs(self, initial_raw_dofs: torch.Tensor) -> None:
+        base_dofs = self._kinematic_scoring.base_dofs
+        if initial_raw_dofs.shape != base_dofs.shape:
+            raise ValueError(
+                "initial raw DOF shape does not match the minimizer: "
+                f"{tuple(initial_raw_dofs.shape)} != {tuple(base_dofs.shape)}"
+            )
+        if initial_raw_dofs.device != base_dofs.device:
+            raise ValueError(
+                "initial raw DOF device does not match the minimizer: "
+                f"{initial_raw_dofs.device} != {base_dofs.device}"
+            )
+        initial = initial_raw_dofs.to(dtype=self.kin_dtype).detach()
+        with torch.no_grad():
+            base_dofs.copy_(initial)
+            self._work_dofs.copy_(initial)
+            self.masked_dofs.copy_(initial.reshape(-1)[self._dof_flat_idx])
+        self.masked_dofs.grad = None
+
     def forward(self) -> torch.Tensor:
         scores = replay_scoring_graph(
             self._cuda_graphs, self.whole_pose_scoring_module, self.masked_dofs

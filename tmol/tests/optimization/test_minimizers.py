@@ -86,6 +86,22 @@ def test_build_kinforest_sfxn_network_smoke(
     torch.testing.assert_close(kf_sfxn_net._work_dofs, kf_sfxn_net.full_dofs)
     torch.testing.assert_close(kf_sfxn_net._work_coords, kf_sfxn_net.full_coords)
 
+    # Updating raw DOFs (including fixed slots) must refresh _work_dofs so
+    # direct evaluation matches autograd evaluation.
+    shifted_dofs = kf_sfxn_net.full_dofs.clone()
+    fixed_mask = ~kf_sfxn_net.dof_mask
+    shifted_dofs[fixed_mask] = shifted_dofs[fixed_mask] + 1e-3
+    kf_sfxn_net._set_initial_dofs(shifted_dofs)
+    direct_energy = kf_sfxn_net.direct_value_and_grad()
+    assert direct_energy is not None
+    direct_grad = kf_sfxn_net.masked_dofs.grad.detach().clone()
+    kf_sfxn_net.masked_dofs.grad = None
+    ref_energy = kf_sfxn_net()
+    ref_energy.sum().backward()
+    torch.testing.assert_close(direct_energy, ref_energy.detach())
+    torch.testing.assert_close(direct_grad, kf_sfxn_net.masked_dofs.grad.detach())
+    torch.testing.assert_close(kf_sfxn_net._work_dofs, kf_sfxn_net.full_dofs)
+
 
 def test_cartesian_minimizer_reuses_compatible_network(
     jagged_stack_of_465_res_ubqs: PoseStack,

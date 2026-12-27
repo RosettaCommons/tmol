@@ -455,16 +455,7 @@ class ExactBackend(ScoringBackend):
             kin_dtype=kin_dtype,
         )
         if initial_raw_dofs is not None:
-            base_dofs = kf_network._kinematic_scoring.base_dofs
-            if initial_raw_dofs.shape != base_dofs.shape:
-                raise ValueError(
-                    "initial raw DOF shape does not match the minimizer: "
-                    f"{tuple(initial_raw_dofs.shape)} != {tuple(base_dofs.shape)}"
-                )
-            initial = initial_raw_dofs.to(dtype=kin_dtype).detach()
-            with torch.no_grad():
-                base_dofs.copy_(initial)
-                kf_network.masked_dofs.copy_(initial[kf_network.dof_mask])
+            kf_network._set_initial_dofs(initial_raw_dofs)
         optimizer_kwargs = {"value_only_line_search": self.value_only_line_search}
         if maxiter is not None:
             optimizer_kwargs["max_iter"] = maxiter
