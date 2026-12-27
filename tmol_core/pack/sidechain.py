@@ -14,22 +14,12 @@ def sidechain_atoms_from_parents(parents, sc_roots):
         children[parent].append(i)
 
     visited = [0] * n_atoms
-    queue = []
-    # Mark atoms when enqueued: overlapping roots must not enqueue a subtree
-    # twice or overflow the one-entry-per-atom queue.
-    for root in sc_roots:
-        r = int(root)
-        if not visited[r]:
-            visited[r] = 1
-            queue.append(r)
-    head = 0
-    while head < len(queue):
-        node = queue[head]
-        head += 1
-        for child in children[node]:
-            if not visited[child]:
-                visited[child] = 1
-                queue.append(child)
+    # Mark on pop so overlapping roots, including a self-parent, expand once.
+    queue = list(map(int, sc_roots))
+    for node in queue:
+        if not visited[node]:
+            visited[node] = 1
+            queue.extend(children[node])
     return numpy.array(visited, dtype=numpy.int32)
 
 

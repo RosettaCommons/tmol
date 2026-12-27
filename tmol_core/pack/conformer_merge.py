@@ -188,23 +188,17 @@ def run_conformer_samplers(samplers, poses, task, *, copy_counts=None):
     samplers = tuple(samplers)
     if not samplers:
         raise ValueError("At least one conformer sampler is required")
-    deferred = [
-        i for i, sampler in enumerate(samplers) if sampler.samples_after_other_samplers
+    deferred = [i for i, s in enumerate(samplers) if s.samples_after_other_samplers]
+    samples = [
+        None if i in deferred else s.create_samples_for_poses(poses, task)
+        for i, s in enumerate(samplers)
     ]
-    samples = [None] * len(samplers)
-    for i, sampler in enumerate(samplers):
-        if i not in deferred:
-            samples[i] = sampler.create_samples_for_poses(poses, task)
     if deferred:
-        built = None
-        for sample in samples:
-            if sample is None:
-                continue
-            counts = sample[0]
-            built = (
-                (copy_counts(counts) if copy_counts is not None else counts)
-                if built is None
-                else built + counts
+        primary = (s[0] for s in samples if s is not None)
+        built = next(primary, None)
+        if built is not None:
+            built = sum(
+                primary, copy_counts(built) if copy_counts is not None else built
             )
         for i in deferred:
             samples[i] = samplers[i].create_samples_for_poses(

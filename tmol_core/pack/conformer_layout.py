@@ -130,14 +130,7 @@ def compact_conformer_forest(
     *,
     return_ideal_indices=False,
 ):
-    """Construct a KinForest for a set of conformers by stringing
-    together the kinforest data for individual conformers.
-    The "block_ofset_for_conf" array is used to construct
-    the "id" tensor in the KinForest, which maps to the atom
-    indices; thus it should contain the atom-index offsets
-    for the first atom in each rotamer in the coords tensor
-    that will be used to construct the kinforest_coords tensor.
-    """
+    """Join conformer forests at one root, using block offsets for coordinate IDs."""
     starts = numpy.cumsum(n_atoms_for_conf, dtype=numpy.int64) - n_atoms_for_conf
     source = numpy.repeat(
         conf_block_type_ind.astype(numpy.int64) * max_n_atoms - starts, n_atoms_for_conf
@@ -155,16 +148,10 @@ def compact_conformer_forest(
             dst = compact[i, 1:]
             numpy.take(getattr(metadata, name).reshape(-1), source, out=dst)
             if name == "id":
-                if block_offset_for_conf is starts:
-                    dst += offsets_i32 - 1
-                else:
-                    dst += numpy.repeat(
-                        numpy.asarray(
-                            block_offset_for_conf[: n_atoms_for_conf.shape[0]],
-                            dtype=numpy.int32,
-                        ),
-                        n_atoms_for_conf,
-                    )
+                coord_offsets = numpy.asarray(
+                    block_offset_for_conf[: len(starts)], dtype=numpy.int32
+                )
+                dst += numpy.repeat(coord_offsets, n_atoms_for_conf)
             elif name != "doftype":
                 dst += offsets_i32
         compact[2, starts[n_atoms_for_conf > 0] + 1] = 0

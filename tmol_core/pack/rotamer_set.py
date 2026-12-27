@@ -36,26 +36,70 @@ def atom_array_from_rotamers(
     """Export each rotamer as a numbered model using the mature atom-name policy."""
     import biotite.structure as struc
 
-    atoms = []
-    model_ids = []
-    for i in range(len(block_ind_for_rot)):
-        offset = int(coord_offset_for_rot[i])
-        bt = active_block_types[int(block_type_ind_for_rot[i])]
-        res_id = int(block_ind_for_rot[i]) + 1
-        for j, atom in enumerate(bt.atoms):
-            atoms.append(
-                struc.Atom(
-                    coords[offset + j],
-                    chain_id="A",
-                    res_id=res_id,
-                    res_name=bt.name3,
-                    atom_name=atom.name,
-                    element=_get_element_from_atom_name(atom.name),
-                )
+    def atoms(bt, start=None, res_id=0):
+        return [
+            struc.Atom(
+                (0, 0, 0) if start is None else coords[start + j],
+                chain_id="A",
+                res_id=res_id,
+                res_name=bt.name3,
+                atom_name=a.name,
+                element=_get_element_from_atom_name(a.name),
             )
-            model_ids.append(i)
-    result = struc.array(atoms)
-    result.set_annotation("model", np.array(model_ids, dtype=np.int32))
+            for j, a in enumerate(bt.atoms)
+        ]
+
+    def scalar():
+        # Preserve scalar indexing and Biotite's exceptions for nonstandard input.
+        out, models = [], []
+        for i in range(len(block_ind_for_rot)):
+            start = int(coord_offset_for_rot[i])
+            bt = active_block_types[int(block_type_ind_for_rot[i])]
+            row = atoms(bt, start, int(block_ind_for_rot[i]) + 1)
+            out.extend(row)
+            models.extend([i] * len(row))
+        result = struc.array(out)
+        result.set_annotation("model", np.array(models, dtype=np.int32))
+        return result
+
+    n = len(block_ind_for_rot)
+    columns = (block_type_ind_for_rot, block_ind_for_rot, coord_offset_for_rot)
+
+    def index_column(a):
+        return (
+            type(a) is np.ndarray
+            and a.ndim == 1
+            and a.dtype.kind == "i"
+            and len(a) >= n
+        )
+
+    if not (
+        all(map(index_column, columns))
+        and type(coords) is np.ndarray
+        and coords.shape[1:] == (3,)
+        and coords.dtype.kind == "f"
+    ):
+        return scalar()
+    types, inverse = np.unique(block_type_ind_for_rot[:n], return_inverse=True)
+    try:
+        residues = [active_block_types[int(i)] for i in types]
+        counts = np.array([len(bt.atoms) for bt in residues], dtype=np.intp)
+        widths = counts[inverse]
+        model = np.repeat(np.arange(n), widths)
+        # One template per used chemistry lets Biotite choose annotation dtypes,
+        # including string widths. Actual coordinates are gathered in model order.
+        template = struc.array([atom for bt in residues for atom in atoms(bt)])
+        local = np.arange(len(model)) - (widths.cumsum() - widths)[model]
+        result = template[(counts.cumsum() - counts)[inverse[model]] + local]
+        result.coord = coords[coord_offset_for_rot[model] + local]
+        ids = block_ind_for_rot.astype(np.int64, copy=False)[model]
+        bounds = np.iinfo(result.res_id.dtype)
+        if ids.max(initial=0) >= bounds.max or ids.min(initial=0) < bounds.min - 1:
+            return scalar()
+        result.res_id[:] = ids + 1
+        result.set_annotation("model", model.astype(np.int32))
+    except (IndexError, ValueError, OverflowError, TypeError, KeyError, AttributeError):
+        return scalar()
     return result
 
 

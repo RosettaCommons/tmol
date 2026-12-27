@@ -162,3 +162,31 @@ def test_chi_atom_table_is_keyed_by_the_atom_each_chi_turns():
     # chi10 cannot move atom 12, so it gets no row
     assert (table[0, 11] == -1).all()
     assert (table[0, 0] == -1).all()
+
+
+def test_group_rows_ignore_disabled_padding_and_keep_last_duplicate():
+    from tmol_core.pack.conjugated import group_task_rows
+
+    pose = np.array([9, 0, 0, 0, 0])
+    block = np.array([9, 1, 0, 1, 0])
+    allowed = np.array([False, True, True, True, True])
+    mask = np.array([[False, True]])
+    kinds = np.array([2, 3, 4, 3, 4])
+    assert group_task_rows(pose, block, kinds, allowed, mask) == {(0, 1, 3): 3}
+    assert group_task_rows(pose, block, kinds[:4], allowed, mask) == {(0, 1, 3): 3}
+    with pytest.raises(IndexError):
+        group_task_rows(pose, block, [2, 3], allowed[:1], mask)
+
+
+@pytest.mark.parametrize("limit,lengths", [(9, [3, 3]), (3, [3, 1]), (1, [1, 1])])
+def test_budget_freezes_heavy_chi_before_shallow_protons(limit, lengths):
+    import attr
+
+    chis = [
+        attr.evolve(sample("chi1"), is_proton=True),
+        sample("chi2"),
+        attr.evolve(sample("chi3"), is_proton=True),
+    ]
+    result = budgeted_chi_samples(chis, [1, 0, 4], 1, limit)
+    assert tuple(i for i, _ in result) == (0, 2)
+    assert [len(cs.samples) for i, cs in result] == lengths

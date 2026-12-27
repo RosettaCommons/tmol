@@ -128,20 +128,17 @@ def _annotate_packed_block_types_for_default_packer_palette(
     data = prepare_packer_palette(
         pbt.chem_db, pbt.active_block_types, noncanonical_design
     )
+
+    def put(value, dtype):
+        return be.from_numpy(value, device=pbt.device, dtype=dtype)
+
+    mask = be.dtype("bool")
     annotation = PackerPalleteAnnotation(
-        max_n_allowed=data.max_n_allowed,
-        n_allowed_block_types_for_block_type=be.from_numpy(
-            data.n_allowed, device=pbt.device, dtype=be.idx_dtype
-        ),
-        allowed_block_types_for_block_type=be.from_numpy(
-            data.allowed_types, device=pbt.device, dtype=be.idx_dtype
-        ),
-        allowed_block_type_is_orig=be.from_numpy(
-            data.is_original, device=pbt.device, dtype=be.dtype("bool")
-        ),
-        restrict_to_repacking_masks=be.from_numpy(
-            data.repack_mask, device=pbt.device, dtype=be.dtype("bool")
-        ),
+        data.max_n_allowed,
+        put(data.n_allowed, be.idx_dtype),
+        put(data.allowed_types, be.idx_dtype),
+        put(data.is_original, mask),
+        put(data.repack_mask, mask),
     )
     setattr(pbt, attr_name, annotation)
     return annotation
@@ -191,19 +188,11 @@ class PackerPalette:
         be, ann, orig = self._prepare(pbt, orig)
         with be.device_scope(pbt.device):
             if ann.n_allowed_block_types_for_block_type.shape[0] == 0:
+                shape = (*orig.shape, ann.max_n_allowed)
                 return (
                     be.zeros(orig.shape, dtype=be.idx_dtype, device=pbt.device),
-                    be.full(
-                        (*orig.shape, ann.max_n_allowed),
-                        -1,
-                        dtype=be.idx_dtype,
-                        device=pbt.device,
-                    ),
-                    be.zeros(
-                        (*orig.shape, ann.max_n_allowed),
-                        dtype=be.dtype("bool"),
-                        device=pbt.device,
-                    ),
+                    be.full(shape, -1, dtype=be.idx_dtype, device=pbt.device),
+                    be.zeros(shape, dtype=be.dtype("bool"), device=pbt.device),
                 )
             real = orig >= 0
             safe = be.clip_min(orig, 0)
@@ -236,6 +225,10 @@ class PackerPalette:
         """Return the default fallback sampler covering uncovered positions."""
         # Tasks own the list. The stateless, frozen sampler belongs to the palette.
         return [self._fallback]
+
+
+def _task_topology(pose):
+    return pose.block_type_ind, pose.block_coord_offset, pose.inter_residue_connections
 
 
 class PackerTask:
@@ -314,11 +307,7 @@ class PackerTask:
         pose_stack = pose_stack._snapshot_host_topology()
         self.pose_stack = pose_stack
         self._coordinate_shape = pose_stack.coords.shape
-        self._topology = (
-            pose_stack.block_type_ind,
-            pose_stack.block_coord_offset,
-            pose_stack.inter_residue_connections,
-        )
+        self._topology = _task_topology(pose_stack)
 
     def _validate_pose(self, pose_stack: PoseStack) -> None:
         be = self._backend
@@ -329,14 +318,7 @@ class PackerTask:
             or any(
                 expected is not actual
                 and not np.array_equal(be.to_numpy(expected), be.to_numpy(actual))
-                for expected, actual in zip(
-                    self._topology,
-                    (
-                        pose_stack.block_type_ind,
-                        pose_stack.block_coord_offset,
-                        pose_stack.inter_residue_connections,
-                    ),
-                )
+                for expected, actual in zip(self._topology, _task_topology(pose_stack))
             )
         ):
             raise ValueError(
@@ -518,8 +500,9 @@ class SetPackerTask:
             else prepare_packing_task_rows(*(be.to_numpy(v) for v in inputs))
         )
         snapshot = cls()
+        columns = vars(rows)
         for name, value in vars(task).items():
-            if name in vars(rows):
+            if name in columns:
                 continue
             if be.is_mutable and be.is_array(value):
                 value = be.clone(value)
@@ -527,18 +510,14 @@ class SetPackerTask:
         snapshot.bump_check = task.bump_check
         snapshot.conformer_samplers = list(task.conformer_samplers)
         snapshot.conformer_sampler_index = dict(task.conformer_sampler_index)
-        for name, value in vars(rows).items():
+        for name, value in columns.items():
             if device_rows:
                 if not be.is_bool_dtype(value):
                     value = be.cast(value, be.idx_dtype)
-                setattr(snapshot, name, value)
-                continue
-            dtype = None
-            if value.dtype.kind in "iu":
-                dtype = be.idx_dtype
-                if be.name == "jax":
+            else:
+                dtype = be.idx_dtype if value.dtype.kind in "iu" else None
+                if dtype is not None and be.name == "jax":
                     value = check_int32(value, "packing row indices exceed int32")
-            setattr(
-                snapshot, name, be.from_numpy(value, device=task.device, dtype=dtype)
-            )
+                value = be.from_numpy(value, device=task.device, dtype=dtype)
+            setattr(snapshot, name, value)
         return snapshot

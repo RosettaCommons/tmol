@@ -6,9 +6,10 @@ from typing import Generic, TypeVar
 import attr
 import numpy
 from tmol_core.chemical import _l_base_name
-from tmol_core.pack.chi import (
+from tmol_core.pack.chi import (  # noqa: F401 (legacy budget helpers)
     apply_chi_sample_budget,
     chi_depths,
+    _residue_chi_samples,
     expanded_chi_samples,
     sample_rows,
 )
@@ -110,36 +111,25 @@ def annotate_opth_residue(rt, expanded_limit, limit, prepare_kinforest):
     else:
         is_his = False
 
-    proton_chi = [cs for cs in rt.chi_samples if cs.is_proton]
-    if proton_chi:
-        prepare_kinforest(rt)
-        depths = chi_depths(
-            rt.residue_kinforest_data,
-            [rt.torsion_to_uaids[cs.chi_dihedral][2][0] for cs in proton_chi],
-        )
-        proton_chi = list(
-            apply_chi_sample_budget(proton_chi, depths, expanded_limit, limit)
-        )
-
-    if proton_chi:
-        chi_inds = [int(cs.chi_dihedral[3:]) - 1 for cs in proton_chi]
-        n_chi_total = max(chi_inds) + 1
-        chi_defining_atom = numpy.full(n_chi_total, -1, dtype=numpy.int32)
-        n_samples_per_chi = numpy.zeros(n_chi_total, dtype=numpy.int32)
-        expanded = [expanded_chi_samples(cs) for cs in proton_chi]
-        expanded_samples = numpy.zeros(
-            (n_chi_total, max(map(len, expanded))), dtype=numpy.float32
-        )
-        for ci, cs, vals in zip(chi_inds, proton_chi, expanded, strict=True):
-            chi_defining_atom[ci] = rt.torsion_to_uaids[cs.chi_dihedral][2][0]
-            n_samples_per_chi[ci] = len(vals)
-            expanded_samples[ci, : len(vals)] = vals
-        n_proton_samples = math.prod(int(n) for n in n_samples_per_chi if n > 0)
-    else:
-        n_chi_total, n_proton_samples = 0, 0
-        chi_defining_atom = numpy.zeros(0, dtype=numpy.int32)
-        n_samples_per_chi = numpy.zeros(0, dtype=numpy.int32)
-        expanded_samples = numpy.zeros((0, 0), dtype=numpy.float32)
+    protons = [cs for cs in rt.chi_samples if cs.is_proton]
+    proton_chi = _residue_chi_samples(
+        rt, protons, prepare_kinforest, expanded_limit, limit
+    )
+    chi_inds = [int(cs.chi_dihedral[3:]) - 1 for cs in proton_chi]
+    n_chi_total = max(chi_inds, default=-1) + 1
+    chi_defining_atom = numpy.full(n_chi_total, -1, dtype=numpy.int32)
+    n_samples_per_chi = numpy.zeros(n_chi_total, dtype=numpy.int32)
+    expanded = [expanded_chi_samples(cs) for cs in proton_chi]
+    expanded_samples = numpy.zeros(
+        (n_chi_total, max(map(len, expanded), default=0)), dtype=numpy.float32
+    )
+    for ci, cs, vals in zip(chi_inds, proton_chi, expanded, strict=True):
+        chi_defining_atom[ci] = rt.torsion_to_uaids[cs.chi_dihedral][2][0]
+        n_samples_per_chi[ci] = len(vals)
+        expanded_samples[ci, : len(vals)] = vals
+    n_proton_samples = (
+        math.prod(int(n) for n in n_samples_per_chi if n > 0) if proton_chi else 0
+    )
 
     cache = OptHSamplerRTCache(
         has_proton_chi=bool(proton_chi),
@@ -180,19 +170,26 @@ def pack_opth_metadata(caches, max_n_atoms, flip_NHQ):
         else numpy.zeros((0, 4), dtype=numpy.int32)
     )
     nhq_downstream_kfo = numpy.zeros((n, max_n_atoms), dtype=numpy.int32)
-    n_samples_by_orig = numpy.zeros((2, n, n), dtype=numpy.int32)
-    n_chi_needed = numpy.ones((2, n), dtype=numpy.int32)
-    his_nhq = numpy.array([c.nhq_chi_col >= 0 and c.is_his for c in caches], dtype=bool)
 
+    def column(name, dtype=numpy.int32):
+        return numpy.array([getattr(c, name) for c in caches], dtype=dtype)
+
+    proton = column("has_proton_chi", bool)
+    n_chi = column("n_chi_total")
+    n_proton = column("n_proton_samples")
+    flip_col = column("nhq_chi_col")
+    his = column("is_his", bool)
+    # Count tables are indexed by original type, then destination type.
+    p = numpy.flatnonzero(proton)
+    flips = numpy.flatnonzero(~proton & (flip_col >= 0))
+    n_samples_by_orig = numpy.zeros((2, n, n), dtype=numpy.int32)
+    n_samples_by_orig[:, p, p] = n_proton[p]
+    n_samples_by_orig[1, flips, flips] = 2
+    n_samples_by_orig[1][numpy.ix_(flips[his[flips]], his & (flip_col >= 0))] = 2
+    n_chi_needed = numpy.ones((2, n), dtype=numpy.int32)
+    n_chi_needed[:, p] = n_chi[p]
+    n_chi_needed[1, flips] = flip_col[flips] + 1
     for i, c in enumerate(caches):
-        if c.has_proton_chi:
-            n_samples_by_orig[:, i, i] = c.n_proton_samples
-            n_chi_needed[:, i] = c.n_chi_total
-        elif c.nhq_chi_col >= 0:
-            n_chi_needed[1, i] = c.nhq_chi_col + 1
-            n_samples_by_orig[1, i, i] = 2
-            if c.is_his:
-                n_samples_by_orig[1, i, his_nhq] = 2
         if c.n_chi_total:
             chi_defining_atom[i, : c.n_chi_total] = c.chi_defining_atom
             expanded_samples[i, : c.n_chi_total, : c.expanded_samples.shape[1]] = (
@@ -202,25 +199,21 @@ def pack_opth_metadata(caches, max_n_atoms, flip_NHQ):
         nhq_downstream_kfo[i, : len(c.nhq_downstream_kfo)] = c.nhq_downstream_kfo
 
     return OptHSamplerPackedBlockTypeCache(
-        opth_sample_for_bt=numpy.array(
-            [opth_builds_residue(c, flip_NHQ) for c in caches], dtype=bool
-        ),
-        has_proton_chi=numpy.array([c.has_proton_chi for c in caches], dtype=bool),
-        n_chi_total=numpy.array([c.n_chi_total for c in caches], dtype=numpy.int32),
+        opth_sample_for_bt=proton | (bool(flip_NHQ) & (flip_col >= 0)),
+        has_proton_chi=proton,
+        n_chi_total=n_chi,
         chi_defining_atom=chi_defining_atom,
-        n_proton_samples=numpy.array(
-            [c.n_proton_samples for c in caches], dtype=numpy.int32
-        ),
+        n_proton_samples=n_proton,
         expanded_samples=expanded_samples,
         n_samples_per_chi=n_samples_per_chi,
-        nhq_chi_col=numpy.array([c.nhq_chi_col for c in caches], dtype=numpy.int32),
-        nhq_chi_atom=numpy.array([c.nhq_chi_atom for c in caches], dtype=numpy.int32),
+        nhq_chi_col=flip_col,
+        nhq_chi_atom=column("nhq_chi_atom"),
         nhq_chi_4atoms=nhq_chi_4atoms,
         nhq_downstream_kfo=nhq_downstream_kfo,
         nhq_downstream_count=numpy.array(
             [len(c.nhq_downstream_kfo) for c in caches], dtype=numpy.int32
         ),
-        is_his=numpy.array([c.is_his for c in caches], dtype=bool),
+        is_his=his,
         n_samples_for_bt_by_orig_bt=n_samples_by_orig,
         n_chi_needed_for_bt=n_chi_needed,
     )
