@@ -91,7 +91,7 @@ print(packed_scorer(packed.coords).tolist())
 ```
 
 Render a new scorer after packing because the output atom layout can change.
-See the {ref}`scoring and optimization notebook </tutorial/01_tmol_tutorial.ipynb#2.-scoring-and-optimization>` for
+See the {ref}`scoring and optimization section </tutorial/01_tmol_tutorial.ipynb#2.-scoring-and-optimization>` for
 fixed residues, mutation scans, and residue-level results.
 
 ## Combine packing and minimization
@@ -155,8 +155,8 @@ complex_scorer = complex_sfxn.render_whole_pose_scoring_module(complex_pose)
 print(complex_scorer(complex_pose.coords).tolist())
 ```
 
-Continue with the {ref}`ligands notebook </tutorial/01_tmol_tutorial.ipynb#4.-ligands-and-ncaas>` or
-{ref}`metals and nucleic acids notebook </tutorial/01_tmol_tutorial.ipynb#3.-metals-and-nucleic-acids>` for those systems.
+Continue with the {ref}`ligands section </tutorial/01_tmol_tutorial.ipynb#4.-ligands-and-ncaas>` or
+{ref}`metals and nucleic acids section </tutorial/01_tmol_tutorial.ipynb#3.-metals-and-nucleic-acids>` for those systems.
 To search for a ligand's placement rather than score a known one, see
 {doc}`Ligand docking <workflows/ligand_docking>`.
 

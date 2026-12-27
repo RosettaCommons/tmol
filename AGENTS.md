@@ -1,18 +1,22 @@
 # Working with TMol
 
-TMol scores, repacks, and relaxes molecular structures with PyTorch on CPU or
-CUDA. Prefer its public APIs and existing workflows before adding custom code.
+TMol scores, repacks, docks, and relaxes molecular structures on CPU or CUDA
+with PyTorch (`tmol`) and supports Torch-free or dual-install JAX scoring and
+autodiff (`tmol_jax`, `TMOL_BACKEND=jax`, or `tmol.use_backend("jax")`). Prefer
+its public APIs and existing workflows before adding custom code.
 
 ## Find the right workflow
 
 - Install or troubleshoot: [installation](docs/installation.md) and
   [setup skill](skills/tmol-setup/SKILL.md).
-- Load structures, score, or differentiate: [quickstart](docs/quickstart.md)
-  and [scoring skill](skills/tmol-score/SKILL.md).
+- Load structures, score, or differentiate: [quickstart](docs/quickstart.md),
+  [JAX frontend](docs/jax.md), and [scoring skill](skills/tmol-score/SKILL.md).
 - Precompile heavy-atom scoring plans/datasets or reuse OptH setup:
   [tensor energy workflow](docs/workflows/tensor_energy.md) and
   [prepared OptH workflow](docs/workflows/prepared_opth.md).
-- Repack, design, minimize, or relax: [packing and relax skill](skills/tmol-pack-relax/SKILL.md).
+- Repack, design, minimize, dock, or relax:
+  [packing and relax skill](skills/tmol-pack-relax/SKILL.md) and
+  [ligand docking workflow](docs/workflows/ligand_docking.md).
 - Prepare ligands or noncanonical chemistry: [structure I/O](docs/workflows/structure_io.md)
   and [ligand preparation](docs/user_guide/ligands.md).
 - Runnable examples: [tutorial index](docs/examples_index.rst).

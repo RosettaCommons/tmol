@@ -2,9 +2,10 @@
 
 ## Description
 
-`tmol-pack-relax` configures side-chain/nucleic conformer sampling, coordinate
-or kinematic minimization, constraints, and FastRelax while keeping large CPU or
-CUDA packing workloads within bounded native work units.
+`tmol-pack-relax` configures side-chain/nucleic conformer sampling, reusable
+OptH (`PreparedOptHTask`), coordinate or kinematic minimization, constraints,
+ligand docking (`tmol.dock`), and FastRelax while keeping large CPU or CUDA
+packing workloads within bounded native work units.
 
 ## Owner and license
 
@@ -31,12 +32,13 @@ from the same parameter database. CUDA is optional.
 
 ## References and output
 
-References: `docs/workflows/packing.md`, `docs/user_guide/optimization.md`,
-`docs/workflows/nucleic_acids.md`, and `docs/api/relax.rst`.
+References: `docs/workflows/packing.md`, `docs/workflows/prepared_opth.md`,
+`docs/workflows/ligand_docking.md`, `docs/user_guide/optimization.md`,
+`docs/workflows/nucleic_acids.md`, `docs/api/pack.rst`, and `docs/api/relax.rst`.
 
-Output: a new packed, minimized, or relaxed `PoseStack`, plus validation of task
-masks, finite coordinates/scores, and relevant memory/timing metadata.
+Output: a new packed, docked, minimized, or relaxed `PoseStack`, plus validation
+of task masks, finite coordinates/scores, and relevant memory/timing metadata.
 
 ## Skill version
 
-0.1.0 (2026-09)
+1.2.0 (2026-12)

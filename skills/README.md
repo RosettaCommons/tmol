@@ -10,9 +10,9 @@ does not have to rediscover them from implementation details.
 
 | Skill | What it does | Typical order |
 | --- | --- | --- |
-| [`tmol-setup`](tmol-setup/) | Choose a compatible wheel or source/JIT installation and verify CPU/CUDA extension loading. | 1 |
-| [`tmol-score`](tmol-score/) | Load and score structures, inspect terms, compute gradients, and configure CPU threads or CUDA graph replay. | 2 |
-| [`tmol-pack-relax`](tmol-pack-relax/) | Repack or design side chains, minimize coordinates, and run FastRelax with bounded memory. | 3 |
+| [`tmol-setup`](tmol-setup/) | Choose a compatible wheel or source/JIT installation for PyTorch or JAX and verify CPU/CUDA extension loading. | 1 |
+| [`tmol-score`](tmol-score/) | Load and score structures in PyTorch or JAX, inspect terms, compute gradients, precompile `EnergyTensorPlan`/`EnergyTensorStore` batches, and configure CPU threads or CUDA graph replay. | 2 |
+| [`tmol-pack-relax`](tmol-pack-relax/) | Repack or design side chains, reuse `PreparedOptHTask`, dock ligands with `tmol.dock`, minimize coordinates, and run FastRelax with bounded memory. | 3 |
 | [`tmol-develop`](tmol-develop/) | Build, test, benchmark, profile, and review TMol implementation changes. | Contributor workflow |
 
 Typical modeling order is **setup → score → pack/relax**. The development skill
