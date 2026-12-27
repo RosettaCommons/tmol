@@ -524,7 +524,16 @@ class _LightweightGridObjective:
         )
         self.kintree = kin_module.kinforest
 
-        self.dof_flat_idx, self.dof_pad_width = self._freed_dofs(pose_stack)
+        self.dof_flat_idx, width = self._freed_dofs(pose_stack)
+        if width is None:
+            ids = self.forest.id[self.dof_flat_idx // self.dof_mask.shape[1]]
+            self.segment_ids = (ids // pose_stack.max_n_pose_atoms).long()
+        else:
+            self.segment_ids = torch.arange(
+                pose_stack.n_poses, device=pose_stack.device
+            ).repeat_interleave(width)
+        if bool((self.segment_ids < 0).any()):
+            raise ValueError("root node DOFs cannot be minimized")
         self.full_dofs = torch.empty(
             (self.forest.id.shape[0], 9), dtype=kin_dtype, device=pose_stack.device
         )
@@ -566,25 +575,13 @@ class _LightweightGridObjective:
             else bool((self.ligand_nodes >= 0).all())
         )
         self._gene_index: Optional[GeneIndex] = None
-        self.movable_present_flat = (
-            self.movable_present.reshape(-1).nonzero(as_tuple=False).squeeze(-1)
-        )
-        self.movable_present_nodes = self.movable_nodes.reshape(-1)[
-            self.movable_present_flat
-        ]
-
-        if self.dof_pad_width is None:
-            pose_for_node = torch.div(
-                self.forest.id, pose_stack.max_n_pose_atoms, rounding_mode="floor"
+        if not self.movable_all_present:
+            self.movable_present_flat = (
+                self.movable_present.flatten().nonzero().flatten()
             )
-            pose_for_dof = pose_for_node[:, None].expand_as(self.full_dofs).reshape(-1)
-            self.segment_ids = pose_for_dof[self.dof_flat_idx].to(torch.int64)
-        else:
-            self.segment_ids = torch.arange(
-                pose_stack.n_poses, dtype=torch.int64, device=pose_stack.device
-            ).repeat_interleave(self.dof_pad_width)
-        if bool(torch.any(self.segment_ids < 0)):
-            raise ValueError("root node DOFs cannot be minimized")
+            self.movable_present_nodes = self.movable_nodes.flatten()[
+                self.movable_present_flat
+            ]
 
         self._movable_nodes_clamped = self.movable_nodes.clamp(min=0)
         self._movable_nodes_flat = self.movable_nodes.reshape(-1)
@@ -699,17 +696,11 @@ class _LightweightGridObjective:
         """Flat freed-DOF indices, padded to equal per-pose width for variant mixes."""
         n_cols = self.dof_mask.shape[1]
         flat = self.dof_mask.reshape(-1).nonzero(as_tuple=False).squeeze(-1)
-        pose_of = (
-            torch.div(
-                self.forest.id, pose_stack.max_n_pose_atoms, rounding_mode="floor"
-            )
-            .to(torch.int64)
-            .repeat_interleave(n_cols)[flat]
-        )
-        counts = torch.bincount(pose_of.clamp(min=0), minlength=pose_stack.n_poses)[
-            : pose_stack.n_poses
-        ]
-        if pose_stack.n_poses < 2 or bool((counts == counts[0]).all()):
+        if pose_stack.n_poses == 1:
+            return flat, None
+        pose_of = (self.forest.id[flat // n_cols] // pose_stack.max_n_pose_atoms).long()
+        counts = torch.bincount(pose_of.clamp(min=0), minlength=pose_stack.n_poses)
+        if bool((counts == counts[0]).all()):
             return flat, None
         bond = torch.nonzero(self.forest.doftype != int(NodeType.jump))
         if bond.numel() == 0:
@@ -820,7 +811,7 @@ class _LightweightGridObjective:
                     pose_stack, self.forest, self.kin_dtype
                 ).detach()
             )
-        self.initial_masked_dofs = self.full_dofs.reshape(-1)[self.dof_flat_idx].clone()
+        self.initial_masked_dofs = self.full_dofs.reshape(-1)[self.dof_flat_idx]
 
     def final_result(self, masked_dofs: torch.Tensor) -> MinimizationResult:
         """Build output coordinates and gene directly from final raw DOFs."""
@@ -1054,7 +1045,7 @@ class _PopulationMinimizer:
         x0 = initial[:, 0] if pose_major else initial[0]
         self.lbfgs = BatchedLBFGS(
             evaluate,
-            x0.clone(),
+            x0,
             n_trials=n_trials,
             graph=backend.cuda_graph and cuda,
             evaluate_initial=None if reset_objective is None else _evaluate_initial,
@@ -1723,24 +1714,6 @@ class GridBackend(ScoringBackend):
             self._atom_index_cache[cache_key] = (layout, versions, atom_indices)
         return atom_indices
 
-    def _movable_atom_indices(
-        self, pose_stack: PoseStack, ligand_block: int
-    ) -> torch.Tensor:
-        if not self.sidechain_blocks and not self.metal_blocks:
-            return self._ligand_atom_indices(pose_stack, ligand_block)
-        expected_blocks = 1 + len(self.sidechain_blocks) + len(self.context_blocks)
-        if ligand_block != 0 or pose_stack.max_n_blocks != expected_blocks:
-            raise ValueError(
-                "flexible GridBackend requires a compact ligand-plus-sidechains pose"
-            )
-        if pose_stack.max_n_pose_atoms != self.movable_n_atoms:
-            raise ValueError(
-                "movable pose atom count does not match the grid backend topology"
-            )
-        return torch.arange(
-            self.movable_n_atoms, dtype=torch.int64, device=pose_stack.device
-        )[None, :].expand(pose_stack.n_poses, -1)
-
     def _score_ligand_coordinates(
         self, ligand_coordinates: torch.Tensor
     ) -> torch.Tensor:
@@ -1764,14 +1737,22 @@ class GridBackend(ScoringBackend):
         return energies, gradients
 
     def _gather_movable_coords(self, pose_stack: PoseStack) -> torch.Tensor:
-        pose_indices = torch.arange(
-            pose_stack.n_poses, dtype=torch.int64, device=pose_stack.device
-        )
-        atom_indices = (
-            self._packed_from_union(pose_stack)[0]
-            if self.ligand_variants
-            else self._movable_atom_indices(pose_stack, self.ligand_block)
-        )
+        if self.ligand_variants:
+            atom_indices = self._packed_from_union(pose_stack)[0]
+        elif self.sidechain_blocks or self.metal_blocks:
+            expected_blocks = 1 + len(self.sidechain_blocks) + len(self.context_blocks)
+            if self.ligand_block != 0 or pose_stack.max_n_blocks != expected_blocks:
+                raise ValueError(
+                    "flexible GridBackend requires a compact ligand-plus-sidechains pose"
+                )
+            if pose_stack.max_n_pose_atoms != self.movable_n_atoms:
+                raise ValueError(
+                    "movable pose atom count does not match the grid backend topology"
+                )
+            return pose_stack.coords.contiguous()
+        else:
+            atom_indices = self._ligand_atom_indices(pose_stack, self.ligand_block)
+        pose_indices = torch.arange(pose_stack.n_poses, device=pose_stack.device)
         return pose_stack.coords[pose_indices[:, None], atom_indices]
 
     def score(self, pose_stack: PoseStack) -> torch.Tensor:

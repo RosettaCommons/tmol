@@ -22,6 +22,7 @@ import torch
 
 from tmol.kinematics.compiled._compiled_ops import _inverse_kin
 from tmol.kinematics import BondDOFTypes, JumpDOFTypes, NodeType
+from tmol_core.kinematics.chemical import _connected_components_uf
 from tmol_core.kinematics.fold_forest import EdgeType, FoldForest
 from tmol.kinematics._kinematics import MoveMap
 from tmol.kinematics import PoseStackKinematicsModule
@@ -658,51 +659,17 @@ def _block_kinforest_nodes(
 _ligand_kinforest_nodes = _block_kinforest_nodes
 
 
-def _raw_dof_affected_nodes(
-    forest,
-    controller_node: torch.Tensor,
-    candidate_nodes: torch.Tensor,
-    dof_type: BondDOFTypes,
-) -> torch.Tensor:
-    """Return the candidate nodes moved by one raw torsion DOF."""
-
-    ancestors = candidate_nodes.clone()
-    affected = torch.zeros_like(ancestors, dtype=torch.bool)
-    if dof_type == BondDOFTypes.phi_p:
-        affected |= ancestors == controller_node
-    while bool(torch.any(ancestors != 0)):
-        ancestors = forest.parent[ancestors].to(torch.int64)
-        affected |= ancestors == controller_node
-    return affected
-
-
-def _sidechain_end_local_atoms(
-    block_type,
-    torsion_atoms: tuple[int, int, int, int],
-    device: torch.device,
-) -> torch.Tensor:
-    """Return the chemical-graph component beyond a chi's central bond."""
-
-    _, atom_b, atom_c, atom_d = torsion_atoms
-    adjacency = [set() for _ in range(block_type.n_atoms)]
-    for left, right in block_type.bond_indices:
-        left = int(left)
-        right = int(right)
-        if {left, right} == {atom_b, atom_c}:
-            continue
-        adjacency[left].add(right)
-        adjacency[right].add(left)
-
-    downstream = {atom_d}
-    pending = [atom_d]
-    while pending:
-        atom = pending.pop()
-        for neighbor in adjacency[atom] - downstream:
-            downstream.add(neighbor)
-            pending.append(neighbor)
-    if atom_b in downstream:
-        return torch.empty(0, dtype=torch.int64, device=device)
-    return torch.tensor(sorted(downstream), dtype=torch.int64, device=device)
+def _sidechain_end_local_atoms(block_type, torsion_atoms) -> set[int]:
+    """Chemical component beyond the central bond, empty if the bond closes a ring."""
+    _, b, c, d = torsion_atoms
+    cut = (min(b, c), max(b, c))
+    edges = (
+        (i, j) for i, j in block_type.bond_indices.tolist() if i < j and (i, j) != cut
+    )
+    _, roots = _connected_components_uf(edges, block_type.n_atoms)
+    if roots[b] == roots[d]:
+        return set()
+    return {i for i, root in enumerate(roots) if root == roots[d]}
 
 
 def _ligand_controller_preserves_components(
@@ -710,11 +677,7 @@ def _ligand_controller_preserves_components(
 ):
     """Check whether a control rotates one complete chemical component."""
     _, atom_b, atom_c, _ = torsion_atoms
-    component = set(
-        _sidechain_end_local_atoms(
-            block_type, torsion_atoms, torch.device("cpu")
-        ).tolist()
-    )
+    component = _sidechain_end_local_atoms(block_type, torsion_atoms)
     if not component:
         return False
     affected = set()
@@ -774,46 +737,29 @@ def _resolve_ligand_ring_controllers(
     return raw_atoms
 
 
-def _first_pose_nodes(forest, max_n_pose_atoms: int) -> torch.Tensor:
-    first_pose_stop = int(
-        torch.searchsorted(forest.id, forest.id.new_tensor(max_n_pose_atoms))
-    )
-    return torch.arange(
-        1, first_pose_stop, dtype=torch.int64, device=forest.parent.device
-    )
+def _first_pose_children(forest, max_n_pose_atoms: int) -> dict[int, list[int]]:
+    """Index the first pose's tree once for discrete controller checks on the host."""
+    stop = int(torch.searchsorted(forest.id, forest.id.new_tensor(max_n_pose_atoms)))
+    children = {}
+    for node, parent in enumerate(forest.parent[1:stop].tolist(), 1):
+        children.setdefault(parent, []).append(node)
+    return children
 
 
-def _validate_sidechain_controller(
-    forest,
-    block: int,
-    block_nodes: torch.Tensor,
-    sidechain_local_atoms: torch.Tensor,
-    raw_atom: int,
-    dof_type: BondDOFTypes,
-    required_local_atom: int,
-    max_n_pose_atoms: int,
-    *,
-    pose_nodes: torch.Tensor | None = None,
-) -> torch.Tensor | None:
-    """Return a topology-local downstream mask, or ``None`` if unsafe."""
-    if pose_nodes is None:
-        pose_nodes = _first_pose_nodes(forest, max_n_pose_atoms)
-    affected = _raw_dof_affected_nodes(
-        forest,
-        block_nodes[0, raw_atom],
-        pose_nodes,
-        dof_type,
-    )
-    affected_nodes = pose_nodes[affected]
-    allowed_nodes = block_nodes[0, sidechain_local_atoms]
-    required_node = block_nodes[0, required_local_atom]
-    if (
-        affected_nodes.numel() == 0
-        or not bool(torch.any(affected_nodes == required_node))
-        or not bool(torch.all(torch.isin(affected_nodes, allowed_nodes)))
+def _controlled_atoms(children, nodes, allowed, raw_atom, dof_type, required):
+    """Local atoms rotated by this controller, or None if its subtree is unsafe."""
+    root = nodes[raw_atom]
+    pending = list(children.get(root, ()))
+    affected = {root} if dof_type == BondDOFTypes.phi_p else set()
+    while pending:
+        node = pending.pop()
+        affected.add(node)
+        pending.extend(children.get(node, ()))
+    if nodes[required] not in affected or not affected.issubset(
+        nodes[i] for i in allowed
     ):
         return None
-    return torch.isin(block_nodes[0], affected_nodes)
+    return [i for i, node in enumerate(nodes) if node in affected]
 
 
 def _scatter_kin_coords(
@@ -856,85 +802,51 @@ def _sidechain_coordinate_metadata(
     """Gather sidechain atoms and their per-chi downstream relationships."""
     device = pose_stack.device
 
-    def _empty(n_torsions: int = 0):
+    if not docking_dofs.sidechain_torsions:
         empty = torch.empty((pose_stack.n_poses, 0), dtype=torch.int64, device=device)
         return (
             empty,
             empty.clone(),
-            torch.empty((n_torsions, 0), dtype=torch.bool, device=device),
+            torch.empty((0, 0), dtype=torch.bool, device=device),
         )
-
-    if not docking_dofs.sidechain_torsions:
-        return _empty()
 
     if id_to_node is None:
         id_to_node = _forest_id_to_node(pose_stack, forest.id)
-    pose_nodes = _first_pose_nodes(forest, pose_stack.max_n_pose_atoms)
-    affected_by_block: dict[int, set[int]] = {
-        b: set() for b in docking_dofs.sidechain_blocks
-    }
-    mapping_local_masks = []
-    block_nodes_by_block = {
-        b: _block_kinforest_nodes(
-            pose_stack,
-            b,
-            pose_stack.block_type(0, b).n_atoms,
-            forest.id,
-            id_to_node=id_to_node,
-        )
-        for b in docking_dofs.sidechain_blocks
-    }
-
-    for mapping in docking_dofs.sidechain_torsions:
-        block_type = pose_stack.block_type(0, mapping.block)
-        torsion_atoms = _local_torsion_atoms(block_type, mapping.torsion_index)
-        local_mask = _validate_sidechain_controller(
-            forest,
-            mapping.block,
-            block_nodes_by_block[mapping.block],
-            _sidechain_end_local_atoms(block_type, torsion_atoms, device),
-            mapping.raw_atom,
-            mapping.dof_type,
-            torsion_atoms[3],
-            pose_stack.max_n_pose_atoms,
-            pose_nodes=pose_nodes,
-        )
-        if local_mask is None:
-            raise ValueError(
-                f"sidechain chi {mapping.name!r} in block {mapping.block} "
-                "does not control only its own downstream sidechain atoms"
-            )
-        affected_by_block[mapping.block].update(
-            torch.nonzero(local_mask, as_tuple=False).flatten().cpu().tolist()
-        )
-        mapping_local_masks.append((mapping.block, local_mask))
-
-    node_parts, atom_index_parts = [], []
-    block_slices: dict[int, tuple[int, int, torch.Tensor]] = {}
-    total_atoms = 0
+    children = _first_pose_children(forest, pose_stack.max_n_pose_atoms)
+    mappings = docking_dofs.sidechain_torsions
+    node_parts, atom_parts, masks = [], [], []
     for block in docking_dofs.sidechain_blocks:
-        local_host = sorted(affected_by_block[block])
-        if not local_host:
-            continue
-        local_atoms = torch.tensor(local_host, dtype=torch.int64, device=device)
-        node_parts.append(block_nodes_by_block[block][:, local_atoms])
-        atom_index_parts.append(
-            pose_stack.block_coord_offset64[:, block, None] + local_atoms[None, :]
+        block_type = pose_stack.block_type(0, block)
+        block_nodes = _block_kinforest_nodes(
+            pose_stack, block, block_type.n_atoms, forest.id, id_to_node=id_to_node
         )
-        block_slices[block] = (total_atoms, total_atoms + len(local_host), local_atoms)
-        total_atoms += len(local_host)
-
-    if not node_parts:
-        return _empty(len(docking_dofs.sidechain_torsions))
-
-    influence = torch.zeros(
-        (len(mapping_local_masks), total_atoms), dtype=torch.bool, device=device
-    )
-    for i, (block, local_mask) in enumerate(mapping_local_masks):
-        if block in block_slices:
-            start, stop, local_atoms = block_slices[block]
-            influence[i, start:stop] = local_mask[local_atoms]
-    return torch.cat(node_parts, dim=1), torch.cat(atom_index_parts, dim=1), influence
+        first_nodes = block_nodes[0].tolist()
+        mask = numpy.zeros((len(mappings), block_type.n_atoms), dtype=bool)
+        for i, mapping in enumerate(mappings):
+            if mapping.block != block:
+                continue
+            atoms = _local_torsion_atoms(block_type, mapping.torsion_index)
+            moved = _controlled_atoms(
+                children,
+                first_nodes,
+                _sidechain_end_local_atoms(block_type, atoms),
+                mapping.raw_atom,
+                mapping.dof_type,
+                atoms[3],
+            )
+            if moved is None:
+                raise ValueError(
+                    f"sidechain chi {mapping.name!r} in block {block} "
+                    "does not control only its own downstream sidechain atoms"
+                )
+            mask[i, moved] = True
+        local = numpy.flatnonzero(mask.any(axis=0))
+        atoms = torch.as_tensor(local, device=device)
+        node_parts.append(block_nodes[:, atoms])
+        atom_parts.append(pose_stack.block_coord_offset64[:, block, None] + atoms)
+        masks.append(mask[:, local])
+    influence = torch.as_tensor(numpy.concatenate(masks, axis=1), device=device)
+    return torch.cat(node_parts, dim=1), torch.cat(atom_parts, dim=1), influence
 
 
 def _sidechain_coordinate_indices(
@@ -1245,7 +1157,6 @@ def _prepare_block_torsion_geometry(
         block_nodes,
         torsion_atoms_host,
         torsion_atoms,
-        atom_d,
         child_central,
         reverse_outer,
         parent_nodes,
@@ -1304,7 +1215,7 @@ def _resolve_sidechain_torsions(
     kmd = kin_module.kmd
     if id_to_node is None:
         id_to_node = _forest_id_to_node(pose_stack, kmd.forest.id)
-    pose_nodes = _first_pose_nodes(kmd.forest, pose_stack.max_n_pose_atoms)
+    children = _first_pose_children(kmd.forest, pose_stack.max_n_pose_atoms)
     pose_indices = torch.arange(
         pose_stack.n_poses, dtype=torch.int64, device=pose_stack.device
     )
@@ -1320,7 +1231,6 @@ def _resolve_sidechain_torsions(
             block_nodes,
             torsion_atoms_host,
             torsion_atoms,
-            atom_d,
             child_central,
             reverse_outer,
             parent_nodes,
@@ -1342,10 +1252,9 @@ def _resolve_sidechain_torsions(
             )
         raw_atoms = torch.empty_like(child_central)
         dof_types = torch.empty_like(child_central)
-        for chi_index in range(torsion_atoms.shape[0]):
-            sidechain_local_atoms = _sidechain_end_local_atoms(
-                block_type, torsion_atoms_host[chi_index], pose_stack.device
-            )
+        first_nodes = block_nodes[0].tolist()
+        for chi_index, atoms in enumerate(torsion_atoms_host):
+            sidechain_local_atoms = _sidechain_end_local_atoms(block_type, atoms)
             candidates = []
             if not bool(normal_fixed[0, chi_index]):
                 candidates.append((int(child_central[chi_index]), BondDOFTypes.phi_c))
@@ -1376,16 +1285,13 @@ def _resolve_sidechain_torsions(
 
             selected = None
             for raw_atom, dof_type in candidates:
-                affected = _validate_sidechain_controller(
-                    kmd.forest,
-                    block,
-                    block_nodes,
+                affected = _controlled_atoms(
+                    children,
+                    first_nodes,
                     sidechain_local_atoms,
                     raw_atom,
                     dof_type,
-                    int(atom_d[chi_index]),
-                    pose_stack.max_n_pose_atoms,
-                    pose_nodes=pose_nodes,
+                    atoms[3],
                 )
                 if affected is not None:
                     selected = (raw_atom, dof_type)
@@ -1469,7 +1375,6 @@ def build_ligand_docking_dofs(
         ligand_nodes,
         torsion_atoms_host,
         torsion_atoms,
-        _,
         child_central,
         reverse_outer,
         parent_nodes,
