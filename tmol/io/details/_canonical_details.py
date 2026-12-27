@@ -79,8 +79,14 @@ def _pack_numpy_to_device(
             slices.append((name, offset, end, arr.shape))
             offset = end
         dev_buf = torch.as_tensor(buf, device=device)
-        for name, start, end, shape in slices:
-            result[name] = dev_buf[start:end].reshape(shape)
+        views = [dev_buf[start:end].reshape(shape) for _, start, end, shape in slices]
+        dsts = [
+            torch.empty(shape, dtype=dev_buf.dtype, device=device)
+            for _, _, _, shape in slices
+        ]
+        torch._foreach_copy_(dsts, views)
+        for (name, _, _, _), dst in zip(slices, dsts):
+            result[name] = dst
     return result
 
 
@@ -219,6 +225,138 @@ def _find_cyclic_closures(
     return torch.as_tensor(found_all, dtype=torch.int64, device=device)
 
 
+def _his_taut_native(
+    canonical_ordering: CanonicalOrdering,
+    res_types: Tensor[torch.int32][:, :],
+    res_type_variants: Tensor[torch.int32][:, :],
+    coords: Tensor[torch.float32][:, :, :, 3],
+    atom_is_present: Tensor[torch.bool][:, :, :],
+):
+    his_inds = canonical_ordering.his_inds
+    his_pose_ind, his_res_ind = torch.nonzero(
+        torch.isin(
+            res_types,
+            torch.tensor(
+                his_inds.his_co_aa_inds, dtype=res_types.dtype, device=res_types.device
+            ),
+        ),
+        as_tuple=True,
+    )
+    if his_pose_ind.shape[0] == 0:
+        return None
+    return _load_bridge().io_op(
+        0,
+        [
+            coords,
+            res_types,
+            res_type_variants,
+            his_pose_ind,
+            his_res_ind,
+            atom_is_present,
+            _his_atom_inds_tensor(his_inds, coords.device),
+        ],
+        0.0,
+        0,
+    )
+
+
+def _his_near_tie(d1: float, d2: float) -> bool:
+    if not (numpy.isfinite(d1) and numpy.isfinite(d2)):
+        return True
+    return abs(d1 - d2) <= 1e-5 * max(1.0, d1, d2)
+
+
+def _resolve_his_near_tie_native(
+    canonical_ordering: CanonicalOrdering,
+    res_types: numpy.ndarray,
+    res_type_variants: numpy.ndarray,
+    coords: numpy.ndarray,
+    atom_is_present: numpy.ndarray,
+    device: torch.device | None,
+):
+    target_device = torch.device("cpu") if device is None else device
+    native = _his_taut_native(
+        canonical_ordering,
+        torch.as_tensor(res_types, dtype=torch.int32, device=target_device),
+        torch.as_tensor(res_type_variants, dtype=torch.int32, device=target_device),
+        torch.as_tensor(coords, dtype=torch.float32, device=target_device),
+        torch.as_tensor(atom_is_present, dtype=torch.bool, device=target_device),
+    )
+    if native is None:
+        return res_type_variants, coords, atom_is_present, []
+    variants_t, dst_t, _ = native
+    variants = variants_t.cpu().numpy()
+    dst_np = dst_t.cpu().numpy()
+    ident = numpy.arange(atom_is_present.shape[2], dtype=dst_np.dtype)
+    changed = numpy.argwhere(dst_np != ident)
+    if not changed.size:
+        return variants, coords, atom_is_present, []
+    present = atom_is_present.copy()
+    coords_out = coords.copy()
+    remaps: list[tuple[int, int, int, int]] = []
+    for ip, ir, dst_i in changed.tolist():
+        src_i = int(dst_np[ip, ir, dst_i])
+        present[ip, ir, dst_i] = atom_is_present[ip, ir, src_i]
+        coords_out[ip, ir, dst_i] = coords[ip, ir, src_i]
+        remaps.append((ip, ir, dst_i, src_i))
+    return variants, coords_out, present, remaps
+
+
+def _resolve_his_row_host(
+    p_row: numpy.ndarray, c_row: numpy.ndarray, inds: tuple[int, ...]
+) -> tuple[int, tuple[tuple[int, int], ...], bool]:
+    nd1, ne2, hd1, he2, hn, nh, nn, cg = inds
+    nd1_p, ne2_p, hd1_p, he2_p = (
+        bool(p_row[nd1]),
+        bool(p_row[ne2]),
+        bool(p_row[hd1]),
+        bool(p_row[he2]),
+    )
+    hn_p, nh_p, nn_p, cg_p = (
+        bool(p_row[hn]),
+        bool(p_row[nh]),
+        bool(p_row[nn]),
+        bool(p_row[cg]),
+    )
+    if hd1_p and not he2_p:
+        return his_taut_variant_ND1_protonated, (), False
+    if he2_p and not hd1_p:
+        return his_taut_variant_NE2_protonated, (), False
+    if hn_p and not hd1_p and not he2_p and nd1_p and ne2_p:
+        d_nd1 = c_row[nd1] - c_row[hn]
+        d_ne2 = c_row[ne2] - c_row[hn]
+        dis2_nd1 = float(numpy.sum(d_nd1 * d_nd1, dtype=numpy.float64))
+        dis2_ne2 = float(numpy.sum(d_ne2 * d_ne2, dtype=numpy.float64))
+        if _his_near_tie(dis2_nd1, dis2_ne2):
+            return 3, (), True
+        if dis2_nd1 < dis2_ne2:
+            return his_taut_variant_ND1_protonated, ((hd1, hn),), False
+        return his_taut_variant_NE2_protonated, ((he2, hn),), False
+    if nh_p and nn_p and hn_p and cg_p:
+        d_nh = c_row[nh] - c_row[cg]
+        d_nn = c_row[nn] - c_row[cg]
+        dis2_nh = float(numpy.sum(d_nh * d_nh, dtype=numpy.float64))
+        dis2_nn = float(numpy.sum(d_nn * d_nn, dtype=numpy.float64))
+        if _his_near_tie(dis2_nh, dis2_nn):
+            return 3, (), True
+        if dis2_nh < dis2_nn:
+            return (
+                his_taut_variant_ND1_protonated,
+                ((nd1, nh), (hd1, hn), (ne2, nn)),
+                False,
+            )
+        return (
+            his_taut_variant_NE2_protonated,
+            ((nd1, nn), (he2, hn), (ne2, nh)),
+            False,
+        )
+    if not hd1_p and not he2_p and not hn_p:
+        return his_taut_variant_NE2_protonated, (), False
+    if hd1_p and he2_p:
+        return his_taut_variant_both_ND1_and_NE2_protonated, (), False
+    return 3, (), False
+
+
 def _resolve_his_tautomerization_host(
     canonical_ordering: CanonicalOrdering,
     res_types: numpy.ndarray,
@@ -226,6 +364,9 @@ def _resolve_his_tautomerization_host(
     coords: numpy.ndarray,
     atom_is_present: numpy.ndarray,
     his_rows: tuple[numpy.ndarray, numpy.ndarray],
+    *,
+    device: torch.device | None = None,
+    on_remaps=None,
 ) -> tuple[numpy.ndarray, numpy.ndarray, numpy.ndarray]:
     """Resolve histidine tautomer variants and atom presence on host NumPy arrays."""
     his_pose_ind, his_res_ind = his_rows
@@ -235,68 +376,48 @@ def _resolve_his_tautomerization_host(
     n_poses, max_n_blocks, max_n_atoms = atom_is_present.shape
     variants = res_type_variants.copy()
     present = atom_is_present
-    present_copied = False
+    coords_out = coords
+    copied = False
+    all_remaps: list[tuple[int, int, int, int]] = []
+    near_tie = False
     for ip, ir in zip(his_pose_ind.tolist(), his_res_ind.tolist()):
         if ip < 0 or ip >= n_poses or ir < 0 or ir >= max_n_blocks:
             continue
         row_idx = 0 if table.shape[0] == 1 else int(res_types[ip, ir])
         if row_idx < 0 or row_idx >= table.shape[0]:
             continue
-        nd1, ne2, hd1, he2, hn, nh, nn, cg = (int(x) for x in table[row_idx])
-        if (
-            min(nd1, ne2, hd1, he2, hn, nh, nn, cg) < 0
-            or max(nd1, ne2, hd1, he2, hn, nh, nn, cg) >= max_n_atoms
-        ):
+        inds = tuple(int(x) for x in table[row_idx])
+        if min(inds) < 0 or max(inds) >= max_n_atoms:
             continue
         p_row = atom_is_present[ip, ir]
-        nd1_p = bool(p_row[nd1])
-        ne2_p = bool(p_row[ne2])
-        hd1_p = bool(p_row[hd1])
-        he2_p = bool(p_row[he2])
-        hn_p = bool(p_row[hn])
-        nh_p = bool(p_row[nh])
-        nn_p = bool(p_row[nn])
-        cg_p = bool(p_row[cg])
-
-        variant = 3  # his_taut_variant_unresolved
-        remaps: tuple[tuple[int, int], ...] = ()
-        if hd1_p and not he2_p:
-            variant = his_taut_variant_ND1_protonated
-        elif he2_p and not hd1_p:
-            variant = his_taut_variant_NE2_protonated
-        elif hn_p and not hd1_p and not he2_p and nd1_p and ne2_p:
-            c_row = coords[ip, ir]
-            d_nd1 = c_row[nd1] - c_row[hn]
-            d_ne2 = c_row[ne2] - c_row[hn]
-            if float((d_nd1 * d_nd1).sum()) < float((d_ne2 * d_ne2).sum()):
-                variant = his_taut_variant_ND1_protonated
-                remaps = ((hd1, hn),)
-            else:
-                variant = his_taut_variant_NE2_protonated
-                remaps = ((he2, hn),)
-        elif nh_p and nn_p and hn_p and cg_p:
-            c_row = coords[ip, ir]
-            d_nh = c_row[nh] - c_row[cg]
-            d_nn = c_row[nn] - c_row[cg]
-            if float((d_nh * d_nh).sum()) < float((d_nn * d_nn).sum()):
-                variant = his_taut_variant_ND1_protonated
-                remaps = ((nd1, nh), (hd1, hn), (ne2, nn))
-            else:
-                variant = his_taut_variant_NE2_protonated
-                remaps = ((nd1, nn), (he2, hn), (ne2, nh))
-        elif not hd1_p and not he2_p and not hn_p:
-            variant = his_taut_variant_NE2_protonated
-        elif hd1_p and he2_p:
-            variant = his_taut_variant_both_ND1_and_NE2_protonated
-
+        c_row = numpy.asarray(coords[ip, ir], dtype=numpy.float32)
+        variant, remaps, near_tie = _resolve_his_row_host(p_row, c_row, inds)
+        if near_tie:
+            break
         variants[ip, ir] = variant
         if remaps:
-            if not present_copied:
+            if not copied:
                 present = atom_is_present.copy()
-                present_copied = True
+                coords_out = coords.copy()
+                copied = True
             for dst_i, src_i in remaps:
                 present[ip, ir, dst_i] = p_row[src_i]
-    return variants, coords, present
+                coords_out[ip, ir, dst_i] = coords[ip, ir, src_i]
+                all_remaps.append((ip, ir, dst_i, src_i))
+
+    if near_tie:
+        variants, coords_out, present, all_remaps = _resolve_his_near_tie_native(
+            canonical_ordering,
+            res_types,
+            res_type_variants,
+            coords,
+            atom_is_present,
+            device,
+        )
+
+    if all_remaps and on_remaps is not None:
+        on_remaps(all_remaps)
+    return variants, coords_out, present
 
 
 @_validate_args
@@ -312,35 +433,15 @@ def _resolve_his_tautomerization(
     Tensor[torch.float32][:, :, :, 3],
     Tensor[torch.bool][:, :, :],
 ]:
-    his_inds = canonical_ordering.his_inds
-    if not his_inds.his_co_aa_inds:
+    if not canonical_ordering.his_inds.his_co_aa_inds:
         return (torch.zeros_like(res_types), res_type_variants, coords, atom_is_present)
 
-    his_pose_ind, his_res_ind = torch.nonzero(
-        torch.isin(
-            res_types,
-            torch.tensor(
-                his_inds.his_co_aa_inds, dtype=res_types.dtype, device=res_types.device
-            ),
-        ),
-        as_tuple=True,
+    native = _his_taut_native(
+        canonical_ordering, res_types, res_type_variants, coords, atom_is_present
     )
-    if his_pose_ind.shape[0] == 0:
+    if native is None:
         return (torch.zeros_like(res_types), res_type_variants, coords, atom_is_present)
-    res_type_variants, dst, his_taut = _load_bridge().io_op(
-        0,
-        [
-            coords,
-            res_types,
-            res_type_variants,
-            his_pose_ind,
-            his_res_ind,
-            atom_is_present,
-            _his_atom_inds_tensor(his_inds, coords.device),
-        ],
-        0.0,
-        0,
-    )
+    res_type_variants, dst, his_taut = native
     dst3 = dst.unsqueeze(3).expand(-1, -1, -1, 3)
     return (
         his_taut.to(dtype=torch.int32, device=coords.device),

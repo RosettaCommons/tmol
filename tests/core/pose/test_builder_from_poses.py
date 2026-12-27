@@ -167,3 +167,134 @@ def test_from_poses_heterogeneous_torch_autograd():
             n2 = sum(1 for p in batch if p is p2g)
             torch.testing.assert_close(c1.grad, 2.0 * n1 * c1.detach())
             torch.testing.assert_close(c2.grad, 2.0 * n2 * c2.detach())
+
+
+def test_live_connectivity_cache_honors_inplace_edits_and_replacement():
+    """Live in-place edits and field replacements invalidate host connectivity caches."""
+    torch = pytest.importorskip("torch")
+    from tmol_core.pose.builder import _find_conjugated_groups
+    from tmol_core.pose.packed_block_types import (
+        _annotate_packed_block_types_w_conjugation_conns,
+        _annotate_packed_block_types_w_kinematic_conns,
+    )
+    from tmol_core.pose.pose_stack import PoseStack
+
+    devices = [torch.device("cpu")]
+    if torch.cuda.is_available():
+        devices.append(torch.device("cuda"))
+
+    chem_db = default_patched_chemical_database()
+    rts = ResidueTypeSet.from_database(chem_db)
+    cyd = next(rt for rt in rts.residue_types if rt.name == "CYD")
+    dslf_slot = cyd.connection_to_cidx["dslf"]
+
+    for dev in devices:
+        # 1. In-place mutation of kinematic_conn before conjugation annotation.
+        pbt_inplace = PackedBlockTypes.from_restype_list(
+            chem_db, rts, [cyd], device=dev
+        )
+        _annotate_packed_block_types_w_kinematic_conns(pbt_inplace)
+        assert not bool(pbt_inplace.kinematic_conn[0, dslf_slot])
+        pbt_inplace.kinematic_conn[0, dslf_slot] = True
+        _annotate_packed_block_types_w_conjugation_conns(pbt_inplace)
+        assert bool(pbt_inplace.conjugation_conn[0, dslf_slot])
+
+        # 2. Field replacement of kinematic_conn before conjugation annotation.
+        pbt_replace = PackedBlockTypes.from_restype_list(
+            chem_db, rts, [cyd], device=dev
+        )
+        _annotate_packed_block_types_w_kinematic_conns(pbt_replace)
+        new_kin = pbt_replace.kinematic_conn.clone()
+        new_kin[0, dslf_slot] = True
+        pbt_replace.kinematic_conn = new_kin
+        _annotate_packed_block_types_w_conjugation_conns(pbt_replace)
+        assert bool(pbt_replace.conjugation_conn[0, dslf_slot])
+
+        # 3. Live in-place edit and replacement of conjugation_conn in _find_conjugated_groups.
+        pbt_groups = PackedBlockTypes.from_restype_list(chem_db, rts, [cyd], device=dev)
+        irc = torch.full(
+            (1, 2, pbt_groups.max_n_conn, 2), -1, dtype=torch.int32, device=dev
+        )
+        irc[0, 0, dslf_slot] = torch.tensor(
+            [1, dslf_slot], dtype=torch.int32, device=dev
+        )
+        irc[0, 1, dslf_slot] = torch.tensor(
+            [0, dslf_slot], dtype=torch.int32, device=dev
+        )
+        pose = PoseStack._from_layout(
+            packed_block_types=pbt_groups,
+            coords=torch.zeros(
+                (1, 2 * cyd.n_atoms, 3), dtype=torch.float32, device=dev
+            ),
+            block_coord_offset=torch.tensor(
+                [[0, cyd.n_atoms]], dtype=torch.int32, device=dev
+            ),
+            inter_residue_connections=irc,
+            inter_block_bondsep=torch.zeros(
+                (1, 2, 2, pbt_groups.max_n_conn, pbt_groups.max_n_conn),
+                dtype=torch.int32,
+                device=dev,
+            ),
+            block_type_ind=torch.tensor([[0, 0]], dtype=torch.int32, device=dev),
+            chain_id=torch.tensor([[0, 1]], dtype=torch.int32, device=dev),
+            pdb_info=None,
+            constraint_set=None,
+            device=dev,
+        )
+
+        # Default CYD disulfide port is not kinematic/conjugated -> no conjugated groups.
+        assert _find_conjugated_groups(pose) == []
+
+        # Enable conjugation_conn in-place -> immediately reflected.
+        pbt_groups.conjugation_conn[0, dslf_slot] = True
+        groups_enabled = _find_conjugated_groups(pose)
+        assert len(groups_enabled) == 1
+
+        # Disable conjugation_conn via field replacement -> immediately reflected.
+        pbt_groups.conjugation_conn = torch.zeros_like(pbt_groups.conjugation_conn)
+        assert _find_conjugated_groups(pose) == []
+
+        # Re-enable via field replacement -> immediately reflected.
+        enabled_tensor = torch.zeros_like(pbt_groups.conjugation_conn)
+        enabled_tensor[0, dslf_slot] = True
+        pbt_groups.conjugation_conn = enabled_tensor
+        assert len(_find_conjugated_groups(pose)) == 1
+
+
+def test_jax_pbt_construction_does_not_query_cpu_platform(monkeypatch):
+    """Building a JAX PBT must not call jax.devices('cpu') when a device is provided."""
+    jax = pytest.importorskip("jax")
+    from tmol_core.pose.packed_block_types import _upload_packed_arrays
+    from tmol_jax._backend import JaxBackend
+
+    dev = jax.devices()[0]
+    orig_devices = jax.devices
+
+    def _forbid_cpu_lookup(backend=None):
+        if backend == "cpu":
+            raise RuntimeError("CPU platform unavailable under JAX_PLATFORMS=cuda")
+        return orig_devices(backend)
+
+    monkeypatch.setattr(jax, "devices", _forbid_cpu_lookup)
+
+    chem_db = default_patched_chemical_database()
+    rts = ResidueTypeSet.from_database(chem_db)
+    by_name = {rt.name: rt for rt in rts.residue_types}
+    pbt = PackedBlockTypes.from_restype_list(
+        chem_db, rts, [by_name["ALA:nterm"], by_name["VAL:cterm"]], device=dev
+    )
+    assert pbt.n_types == 2
+
+    # Also exercise the non-CPU packed upload branch directly without touching cpu platform.
+    b = JaxBackend()
+    monkeypatch.setattr(b, "device_kind", lambda _d: "cuda")
+    uploaded = _upload_packed_arrays(
+        b,
+        {
+            "a": np.array([1, 2], dtype=np.int32),
+            "b": np.array([3, 4, 5], dtype=np.int32),
+        },
+        dev,
+    )
+    np.testing.assert_array_equal(b.to_numpy(uploaded["a"]), [1, 2])
+    np.testing.assert_array_equal(b.to_numpy(uploaded["b"]), [3, 4, 5])

@@ -33,6 +33,8 @@ from tmol_core.pose.packed_block_types import (
     PackedBlockTypes,
     _annotate_packed_block_types_w_conjugation_conns,
     _annotate_packed_block_types_w_dslf_conn_inds,
+    _cached_host_array,
+    _store_host_cache,
 )
 from tmol_core.pose.pose_stack import PoseStack
 from tmol_core.pose.sequences import (
@@ -194,7 +196,7 @@ def _find_conjugated_groups(pose_stack: PoseStack) -> list[ConjugatedGroup]:
     pbt = pose_stack.packed_block_types
     _annotate_packed_block_types_w_conjugation_conns(pbt)
     b = backend_for_array(pose_stack.block_type_ind)
-    conj_host = getattr(pbt, "_conjugation_conn_host", None)
+    conj_host = _cached_host_array(pbt, "conjugation_conn", b)
     if conj_host is not None:
         if not bool(np.any(conj_host)):
             return []
@@ -205,9 +207,21 @@ def _find_conjugated_groups(pose_stack: PoseStack) -> list[ConjugatedGroup]:
         )
     else:
         if not bool(b.any(pbt.conjugation_conn)):
+            _store_host_cache(
+                pbt,
+                "conjugation_conn",
+                np.zeros(pbt.conjugation_conn.shape, dtype=bool),
+                pbt.conjugation_conn,
+                b,
+            )
             return []
-        conj_host = b.to_numpy(pbt.conjugation_conn)
-        n_conn_host = b.to_numpy(pbt.n_conn)
+        conj_host = np.asarray(b.to_numpy(pbt.conjugation_conn), dtype=bool)
+        _store_host_cache(pbt, "conjugation_conn", conj_host, pbt.conjugation_conn, b)
+        n_conn_host = (
+            pbt.host_data.n_conn
+            if isinstance(pbt, PackedBlockTypes)
+            else b.to_numpy(pbt.n_conn)
+        )
     return find_conjugated_groups(
         b.to_numpy(pose_stack.block_type_ind),
         b.to_numpy(pose_stack.inter_residue_connections),
@@ -445,9 +459,16 @@ class PoseStackBuilder:
             broken_np,
         )
         _annotate_packed_block_types_w_dslf_conn_inds(pbt)
-        dslf_conn_host = getattr(pbt, "_canonical_dslf_conn_ind_host", None)
+        dslf_conn_host = _cached_host_array(pbt, "canonical_dslf_conn_ind", b)
         if dslf_conn_host is None:
             dslf_conn_host = b.to_numpy(pbt.canonical_dslf_conn_ind)
+            _store_host_cache(
+                pbt,
+                "canonical_dslf_conn_ind",
+                dslf_conn_host,
+                pbt.canonical_dslf_conn_ind,
+                b,
+            )
         conns_np, status_np = canonical_wiring(
             kinds.astype(np.int64),
             polymeric_np,

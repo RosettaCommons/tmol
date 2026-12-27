@@ -104,16 +104,34 @@ def _build_pose_stack_from_canonical_host(  # noqa: C901
                     pose, res, [b, a]
                 ]
 
+    def _apply_his_remaps(remaps):
+        nonlocal coords_t, atom_is_present_t
+        if coords_t is not None and remaps:
+            orig_coords = coords_t
+            orig_present = atom_is_present_t
+            coords_t = orig_coords.clone()
+            atom_is_present_t = orig_present.clone()
+            for pose, res, dst_i, src_i in remaps:
+                coords_t[pose, res, dst_i] = orig_coords[pose, res, src_i]
+                atom_is_present_t[pose, res, dst_i] = orig_present[pose, res, src_i]
+
     def _resolve_his(obs, t, v, pres, his_rows):
         return _resolve_his_tautomerization_host(
-            canonical_ordering, t, v, obs, pres, his_rows
+            canonical_ordering,
+            t,
+            v,
+            obs,
+            pres,
+            his_rows,
+            device=device,
+            on_remaps=_apply_his_remaps,
         )
 
     (
         pbt,
         found_dslf_np,
         variants_np,
-        _,
+        resolved_coords_np,
         resolved_present_np,
         metal_assignments,
         metal_rows,
@@ -141,7 +159,7 @@ def _build_pose_stack_from_canonical_host(  # noqa: C901
         canonical_ordering,
         chains_np,
         types_np,
-        xyz_np,
+        resolved_coords_np,
         cyclic_bonds_np,
         find_additional_cyclic_closures,
     )
@@ -171,7 +189,9 @@ def _build_pose_stack_from_canonical_host(  # noqa: C901
     )
 
     if coords_t is None:
-        coords_t = torch.as_tensor(xyz_np, dtype=torch.float32, device=device)
+        coords_t = torch.as_tensor(
+            resolved_coords_np, dtype=torch.float32, device=device
+        )
     if atom_is_present_t is None:
         atom_is_present_t = torch.all(torch.logical_not(torch.isnan(coords_t)), dim=3)
     if chain_id_t is None:
@@ -203,13 +223,13 @@ def _build_pose_stack_from_canonical_host(  # noqa: C901
     can_inds_host = pbt._canonical_selection_host.bt_canonical_atom_ind_map[
         bt_host_safe
     ]
-    if xyz_np.shape[2] == 0:
+    if resolved_coords_np.shape[2] == 0:
         missing_host = real_host.copy()
     else:
         missing_host = real_host & (
             (can_inds_host < 0)
             | ~numpy.take_along_axis(
-                present_np, numpy.maximum(can_inds_host, 0), axis=2
+                resolved_present_np, numpy.maximum(can_inds_host, 0), axis=2
             )
         )
 
@@ -231,7 +251,7 @@ def _build_pose_stack_from_canonical_host(  # noqa: C901
         perm_np = _normalize_methyl_block_coords_host(
             pbt,
             selected_host,
-            xyz_np,
+            resolved_coords_np,
             can_inds_host,
             missing_host,
             methyl_branch_is_equivalent_np,
