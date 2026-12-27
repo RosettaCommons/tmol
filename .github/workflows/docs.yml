@@ -10,7 +10,7 @@ on:
 
 concurrency:
   group: docs-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name != 'push' }}
 
 permissions:
   contents: read
@@ -31,9 +31,6 @@ jobs:
       CCACHE_MAXSIZE: 750M
     steps:
       - uses: actions/checkout@v5
-        with:
-          submodules: recursive
-          fetch-depth: 0
 
       - uses: actions/setup-python@v6
         with:
@@ -104,6 +101,7 @@ jobs:
         with:
           ref: gh-pages
           path: gh-pages
+          fetch-depth: 1
 
       - name: Download rendered docs
         uses: actions/download-artifact@v7
@@ -148,7 +146,7 @@ jobs:
           publish_branch: gh-pages
           publish_dir: gh-pages
           keep_files: false
-          force_orphan: false
+          force_orphan: true
           user_name: github-actions[bot]
           user_email: github-actions[bot]@users.noreply.github.com
 
@@ -171,6 +169,7 @@ jobs:
       - uses: actions/checkout@v5
         with:
           ref: gh-pages
+          fetch-depth: 1
       - name: Stage closed previews
         env:
           GH_TOKEN: ${{ github.token }}
@@ -192,6 +191,7 @@ jobs:
           fi
           git config user.name 'github-actions[bot]'
           git config user.email 'github-actions[bot]@users.noreply.github.com'
+          git checkout --orphan gh-pages-clean
           git commit -m "Remove documentation previews for closed PRs"
-          git push origin HEAD:gh-pages
+          git push --force origin HEAD:gh-pages
           gh api --method POST "repos/$GITHUB_REPOSITORY/pages/builds"

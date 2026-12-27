@@ -1,10 +1,11 @@
 ---
 name: tmol-setup
 description: >
-  Install and verify TMol on CPU or CUDA. Use for wheel selection, source or
-  editable builds, AOT versus JIT extension loading, PyTorch/CUDA compatibility,
-  and import or compiler failures. Do not use for scoring or modeling once an
-  installation already works.
+  Install and verify TMol on CPU or CUDA for PyTorch and JAX. Use for wheel
+  selection, source or editable builds, JAX wheel builds and verification, AOT
+  versus JIT extension loading, PyTorch/CUDA compatibility, and import or
+  compiler failures. Do not use for scoring or modeling once an installation
+  already works.
 allowed-tools: Bash, Read, Write, AskUserQuestion
 license: BSD-3-Clause
 ---
@@ -49,6 +50,10 @@ For a CPU build without development dependencies, use this final command.
 python -m pip install dist/core/tmol_core-*.whl -e .
 ```
 
+For **JAX** (Torch-free or alongside PyTorch), build the three JAX wheels with
+`python scripts/build_packages.py jax --outdir dist/jax` (add `--cuda` for GPU);
+see `docs/jax.md#install`.
+
 For an existing PyTorch environment, install the small build dependencies and
 use `--no-build-isolation`; see `docs/user_guide/development.md`. Control build
 parallelism with `MAX_JOBS` and CUDA compiler parallelism with
@@ -75,6 +80,7 @@ import torch
 import tmol
 
 print("tmol", tmol.__version__)
+print("backends", tmol.available_backends() if hasattr(tmol, "available_backends") else ("torch",))
 print("torch", torch.__version__)
 print("torch CUDA", torch.version.cuda)
 print("TMol CUDA kernels", tmol.has_cuda())

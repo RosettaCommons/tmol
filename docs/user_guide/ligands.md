@@ -10,6 +10,10 @@ types support scoring and minimization.
 
 ## Supported chemistry
 
+TMol does not model open-shell ligands. For example, preparing neutral nitric
+oxide (CCD `NO`) raises a ligand preparation error. Adding a hydrogen would
+produce nitroxyl (`HNO`), a different molecule.
+
 `prepare_ligands=True` also handles nonstandard polymers and covalent groups.
 Backbone type is inferred from connectivity. The following fixtures use this
 same preparation path:
@@ -80,9 +84,9 @@ from tmol.ligand import (
     prepare_ligand_from_smiles,
 )
 
-param_db, co = prepare_ligand_from_mol2("ligand.mol2")
-param_db, co = prepare_ligand_from_cif("ligand.cif")
-param_db, co = prepare_ligand_from_smiles("c1ccccc1C(=O)O", res_name="L_1")
+param_db, canonical_ordering = prepare_ligand_from_mol2("ligand.mol2")
+param_db, canonical_ordering = prepare_ligand_from_cif("ligand.cif")
+param_db, canonical_ordering = prepare_ligand_from_smiles("c1ccccc1C(=O)O", res_name="L_1")
 ```
 
 Each returns a new `(ParameterDatabase, CanonicalOrdering)`. The input database
@@ -230,13 +234,13 @@ For manual edits or cold reuse, write `.tmol` params and load them later:
 from tmol import ParameterDatabase
 from tmol.ligand import prepare_ligands
 
-param_db, co = prepare_ligands(
+param_db, canonical_ordering = prepare_ligands(
     atom_array,
     ph=7.4,
     params_output="my_ligands.tmol",
 )
 
-param_db, co = prepare_ligands(
+param_db, canonical_ordering = prepare_ligands(
     atom_array,
     param_db=ParameterDatabase.get_default(),
     params_files=["my_ligands.tmol"],

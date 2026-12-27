@@ -41,4 +41,5 @@ extending_tmol
 
 Packing can change block types and atom counts: render a new scorer for its
 output. Coordinate-only minimization can reuse a scorer for the same layout.
+For repeated heavy-atom scoring or training datasets, use {doc}`Fixed-topology energy batches <tensor_energy>`; for repeated OptH on a live `PoseStack`, use {doc}`Reusing OptH preparation <prepared_opth>`.
 See {doc}`Scorer reuse </terminology>` for details.

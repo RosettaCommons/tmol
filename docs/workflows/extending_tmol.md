@@ -16,12 +16,13 @@ Choose an API for the property you need to change.
 
 ## Changing score weights
 
-Pass `param_db=ParameterDatabase.get_default()` to `beta2016_score_function`
-to get a fresh score function before calling `set_weight()`. Render again
-after changing the active terms. A rendered PyTorch scorer owns a snapshot
-of its weights. To differentiate the score with respect to those weights,
-call `scorer.weights.requires_grad_(True)` and read `scorer.weights.grad`
-after backpropagation.
+`beta2016_score_function()` returns an independent score function (cloning the
+cached preset in PyTorch), so calling `set_weight()` does not affect other
+callers. Call `sfxn.clone()` before modifying weights on an already-customized
+score function. Render again after changing the active terms. A rendered PyTorch
+scorer owns a snapshot of its weights. To differentiate the score with respect
+to those weights, call `scorer.weights.requires_grad_(True)` and read
+`scorer.weights.grad` after backpropagation.
 
 ## Validate an extension
 

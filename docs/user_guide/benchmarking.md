@@ -67,12 +67,16 @@ different hydrogen orientations even with the same seed.
 ## JAX packing adapter builds
 
 Record the native adapter's source revision alongside the JAX frontend version.
-[Rebuild `tmol-jax-native` with the frontend](../jax.md#install). ABI 12
-uses the same LJ/LK and electrostatics table order as Torch and
-supports selected hydrogen coordinates, batched finiteness checks and
-per-pose seeds for CUDA annealing. It retains the mobility mask for
-sparse block-pair scoring, eager packing, paging and support for
-double-precision accumulation buffers larger than 2 GiB in FastRelax.
+[Rebuild `tmol-jax-native` with the frontend](../jax.md#install). ABI 17
+unifies all whole-pose plan modalities (disulfide, metal coordination,
+nucleic-acid torsions, and constraints), resolves named torsions through the
+exact KinForest central-bond invariant in `create_minimizer_map`, and uses the
+shared dihedral plane taper, compact inter-block generic bonded lookups, and
+hybrid CUDA kinematic scans. It retains the shared LJ/LK and electrostatics
+table order with Torch, selected hydrogen coordinates, batched finiteness
+checks, per-pose seeds for CUDA annealing, sparse mobility masks, eager packing
+and paging, and support for double-precision accumulation buffers larger than
+2 GiB in FastRelax.
 
 ## Compare revisions
 

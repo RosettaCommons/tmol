@@ -121,7 +121,16 @@ energies, grad = value_and_grad(pose.coords)
 # Standard JAX transforms also trace cleanly.
 grad = jax.jit(jax.grad(lambda x: scorer(x).sum()))(pose.coords)
 
-# Cartesian / kinematic minimization and FastRelax
+# Repacking, Cartesian / kinematic minimization, and FastRelax
+task = tmol.PackerTask(pose, tmol.PackerPalette())
+task.restrict_to_repacking()
+task.add_conformer_sampler(
+    tmol.pack.DunbrackChiSampler.from_database(tmol.ParameterDatabase.get_default())
+)
+task.add_conformer_sampler(tmol.pack.FixedAAChiSampler())
+task.add_conformer_sampler(tmol.pack.IncludeCurrentSampler())
+packed = tmol.pack_rotamers(pose, sfxn, task, seed=0)
+
 cart_pose = tmol.run_cart_min(pose, sfxn, optimizer_kwargs={"max_iter": 100})
 ff = tmol.FoldForest.reasonable_fold_forest(pose)
 mm = tmol.MoveMap.from_pose_stack(pose)
@@ -209,6 +218,17 @@ with jax.enable_x64(), EnergyTensorStore("store", device="cpu") as store:
 To prepare the store in JAX instead, call
 `EnergyTensorStore.from_poses("store", {"example": pose})` before opening it.
 Both frontends also accept the same `.bin` files via `EnergyTensorPlan.load`.
+
+## PyTorch and JAX parity at a glance
+
+| Feature | PyTorch (`tmol`) | JAX (`tmol_jax`) |
+| --- | --- | --- |
+| Whole-pose and batched scoring + gradients | Yes (CPU, CUDA, Metal offload) | Yes (CPU, CUDA; first-order JVP and reverse AD) |
+| Block-pair scoring + gradients | Yes (CPU, CUDA; no Metal offload) | Yes (CPU, CUDA; reverse AD) |
+| Shared binary `EnergyTensorPlan` / `EnergyTensorStore` | Yes (default `float64`; `dtype=torch.float32` optional) | Yes (`float64` when x64 enabled, else `float32`) |
+| Side-chain packing (`pack_rotamers`) & `fast_relax` | `create_dunbrack_sampler_from_database(param_db, device=device)` | `DunbrackChiSampler.from_database(param_db)` |
+| Minimization (`run_cart_min`, `run_kin_min`) | Eager CPU; CUDA graphs by default on CUDA | CPU and CUDA (call the minimizer eagerly; the default Armijo loop is compiled internally) |
+| `PreparedOptHTask` & ligand docking (`tmol.dock`) | Yes | PyTorch only |
 
 ## Validation and known limits
 

@@ -33,8 +33,8 @@ Score-type map
      - Bonded geometry used by Cartesian scoring and minimization.
    * - ``constraint``
      - :class:`~tmol.score.ConstraintEnergyTerm`
-     - Harmonic distance, bounded distance, harmonic coordinate, and
-       circular-harmonic torsion constraints attached through
+     - Harmonic distance, bounded distance, harmonic angle, harmonic coordinate,
+       and circular-harmonic torsion constraints attached through
        :class:`tmol.ConstraintSet`.
    * - ``disulfide``
      - :class:`~tmol.score.DisulfideEnergyTerm`
@@ -58,6 +58,9 @@ Score-type map
      - :class:`~tmol.score.NaTorsionEnergyTerm`
      - DNA/RNA backbone, glycosidic-chi, sugar, coupling, and rotamer-well
        preferences with polymer-specific parameters.
+   * - ``metal_coordination``
+     - :class:`~tmol.score.MetalCoordinationEnergyTerm`
+     - Metal-ion and metal-cluster coordination geometry restraints.
 
 ``ScoreType.n_score_types`` is a terminal size sentinel used for weight-vector
 allocation; it is not a score component.
@@ -83,19 +86,23 @@ Bonded, torsional, and reference terms
 .. autoclass:: tmol.score.CartBondedEnergyTerm
    :show-inheritance:
 
-The Cartesian torsion terms (``cart_torsions``, ``cart_impropers``, and
-``cart_hxltorsions``) smoothly reduce the restraint when three consecutive
+Cartesian torsions (``cart_torsions``, ``cart_impropers``, and
+``cart_hxltorsions``), generic bonded torsions and impropers, and circular
+harmonic dihedral constraints smoothly reduce the restraint when three consecutive
 atoms become nearly collinear. For each of the two planes, defined by vectors
 :math:`u` and :math:`v` from the middle atom, the restraint is unchanged when
 :math:`|u \times v| / \sqrt{|u|^2 + |v|^2}` is at least 0.05 angstrom.
 Below that threshold, the energy and its coordinate gradient approach zero
-as the plane loses its orientation. Other dihedral-based terms use their own
-potentials.
+as the plane loses its orientation. The taper applies to the entire energy,
+including any constant offset.
 
 .. autoclass:: tmol.score.GenBondedEnergyTerm
    :show-inheritance:
 
 .. autoclass:: tmol.score.DisulfideEnergyTerm
+   :show-inheritance:
+
+.. autoclass:: tmol.score.MetalCoordinationEnergyTerm
    :show-inheritance:
 
 .. autoclass:: tmol.score.BackboneTorsionEnergyTerm
@@ -128,6 +135,8 @@ Constraints
    :show-inheritance:
 
 .. autofunction:: tmol.score.constrain_all_ca
+
+.. autofunction:: tmol.score.constrain_closest_interchain_ca_pair
 
 .. autofunction:: tmol.score.create_mainchain_coordinate_constraints
 

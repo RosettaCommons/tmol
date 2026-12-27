@@ -25,10 +25,11 @@ paths described in the {doc}`model input tutorial </model_inputs>`.
 
 ```python
 import torch
+import tmol
 
 from tmol import pose_stack_from_file
 
-device = torch.device("cuda")
+device = torch.device("cuda" if tmol.has_cuda() and torch.cuda.is_available() else "cpu")
 pose_stack = pose_stack_from_file("input.cif", device=device)
 ```
 

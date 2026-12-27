@@ -2,8 +2,9 @@
 
 ## Description
 
-`tmol-setup` selects and verifies a compatible TMol CPU or CUDA installation,
-including release wheels, editable source builds, and JIT extension loading.
+`tmol-setup` selects and verifies a compatible TMol CPU or CUDA installation
+for PyTorch and JAX, including release wheels, editable source builds, JAX
+wheel builds, and JIT extension loading.
 
 ## Owner and license
 
@@ -11,9 +12,10 @@ TMol maintainers. BSD-3-Clause; see the repository `LICENSE`.
 
 ## Requirements
 
-Python 3.12+, PyTorch 2.11+, and a supported platform. Source builds use the
-checkout's `tmol-core` wheel, PyTorch 2.14+ headers and CMake. Source and JIT
-builds need Ninja and a C++ compiler; CUDA builds additionally need `nvcc`.
+Python 3.12+ and a supported platform; PyTorch 2.11+ for the PyTorch backend
+or JAX for the Torch-free JAX backend. Source builds use the checkout's
+`tmol-core` wheel, CMake, and (for PyTorch) PyTorch 2.14+ headers. Source and
+JIT builds need Ninja and a C++ compiler; CUDA builds additionally need `nvcc`.
 
 ## Risks and mitigations
 
@@ -27,12 +29,13 @@ builds need Ninja and a C++ compiler; CUDA builds additionally need `nvcc`.
 
 ## References and output
 
-References: `docs/installation.md` and `docs/user_guide/development.md`.
+References: `docs/installation.md`, `docs/jax.md`, and
+`docs/user_guide/development.md`.
 
-Output: a working import, reported TMol/PyTorch/CUDA versions, device
+Output: a working import, reported TMol/backend/CUDA versions, device
 availability, and a bounded test result. Installation may modify only the
 selected Python environment and explicitly chosen build/cache directories.
 
 ## Skill version
 
-0.1.0 (2026-09)
+1.2.0 (2026-12)

@@ -6,15 +6,23 @@ Use it when scoring changing coordinates on one immutable pose topology:
 ```python
 import copy
 import torch
-from tmol import beta2016_score_function, pack_rotamers
+import tmol
+from tmol import (
+    beta2016_score_function,
+    extended_pose_stack_from_sequences,
+    pack_rotamers,
+)
 from tmol.pack import PreparedOptHTask
 
-score = beta2016_score_function(device=pose.device)
+device = torch.device("cuda" if tmol.has_cuda() and torch.cuda.is_available() else "cpu")
+pose = extended_pose_stack_from_sequences("ASL", device=device)
+sfxn = beta2016_score_function(device=device)
 prepared = PreparedOptHTask(pose, flip_NHQ=False)
+
 live = copy.copy(pose)
-live.coords = new_coordinates
+live.coords = pose.coords.clone()  # replace with updated coordinates on the same topology
 with torch.no_grad():
-    oriented = pack_rotamers(live, score, prepared, seed=42)
+    oriented = pack_rotamers(live, sfxn, prepared, seed=42)
 ```
 
 The task retains its sampler, finalized task and packing annotations. It still
@@ -55,3 +63,16 @@ and gradients at several changing input geometries, with baseline repeats.
 CUDA reductions may differ between unchanged repeats; retain failed numerical
 gates rather than silently increasing tolerance. This API does not establish
 that a different hydrogen optimizer or reduced search is scientifically equivalent.
+
+## Choosing between `PreparedOptHTask` and `EnergyTensorPlan`
+
+| Requirement | Prefer `PreparedOptHTask` | Prefer `EnergyTensorPlan` / `EnergyTensorStore` |
+| :--- | :--- | :--- |
+| Input representation | Complete `PoseStack` coordinates | Heavy-atom coordinates only (rebuilds hydrogens and virtual sites) |
+| Amide / His flips (`flip_NHQ=True`) | Supported | Not supported (`flip_NHQ=False` only) |
+| Custom `ScoreFunction` hooks or terms | Supported | Not supported (portable registered kernels only) |
+| Multi-structure GPU dataset training & disk cache | Manual per-pose management | Built-in sharded preparation, deduplicated tables, batched CUDA OptH, and async prefetch |
+| Cross-frontend PyTorch / JAX reuse | PyTorch only | Shared binary plans and sealed stores |
+
+See {doc}`Fixed-topology energy batches <tensor_energy>` for the precompiled
+heavy-atom workflow.

@@ -21,22 +21,30 @@ and a score function built from the same `ParameterDatabase`.
 ## Fixed-sequence repacking
 
 ```python
-from tmol import PackerPalette, PackerTask, pack_rotamers
+from tmol import ParameterDatabase, PackerPalette, PackerTask, pack_rotamers
 from tmol.pack import (
     FixedAAChiSampler,
     IncludeCurrentSampler,
     create_dunbrack_sampler_from_database,
 )
 
+# Use context.parameter_database instead of ParameterDatabase.get_default() for prepared ligands.
+param_db = ParameterDatabase.get_default()
 task = PackerTask(pose, PackerPalette())
 task.restrict_to_repacking()
 task.add_conformer_sampler(
-    create_dunbrack_sampler_from_database(database, device=pose.device)
+    create_dunbrack_sampler_from_database(param_db, device=pose.device)
 )
 task.add_conformer_sampler(FixedAAChiSampler())
 task.add_conformer_sampler(IncludeCurrentSampler())
 packed = pack_rotamers(pose, sfxn, task)
 ```
+
+For repeated hydrogen optimization (`OptH`) on changing coordinates with a fixed
+topology, reuse topology setup with `PreparedOptHTask(pose, flip_NHQ=...)`
+(`docs/workflows/prepared_opth.md`). For ligand placement in a binding site,
+use `tmol.dock` (`GridBackend` + `run_docking`, `docs/workflows/ligand_docking.md`)
+rather than global coordinate minimization.
 
 Use `disable_packing_by_block_mask()` to freeze selected blocks.
 `restrict_to_repacking()` preserves the original identities; mutation or design

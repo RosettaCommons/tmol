@@ -108,6 +108,21 @@ def _remove_expected_cpu_cuda_noise(notebook) -> None:
         cell.outputs = retained
 
 
+def _strip_3dmol_duplicate_mime(notebook) -> None:
+    """Drop py3Dmol's duplicate MIME payload when ``text/html`` is present."""
+    for cell in notebook.cells:
+        if cell.cell_type != "code":
+            continue
+        for output in cell.outputs:
+            data = output.get("data") if isinstance(output, dict) else None
+            if (
+                isinstance(data, dict)
+                and "text/html" in data
+                and "application/3dmoljs_load.v0" in data
+            ):
+                del data["application/3dmoljs_load.v0"]
+
+
 def execute_notebook(
     path: Path,
     timeout: int,
@@ -142,6 +157,7 @@ def execute_notebook(
                 continue
             source_cell.outputs = executed_cell.outputs
             source_cell.execution_count = executed_cell.execution_count
+        _strip_3dmol_duplicate_mime(notebook)
         with path.open("w", encoding="utf-8") as handle:
             nbformat.write(notebook, handle)
 

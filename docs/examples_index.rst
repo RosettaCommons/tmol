@@ -5,7 +5,9 @@ Choose a notebook
 -----------------
 
 - **TMol How-To Guide** covers loading structures, scoring, packing,
-  minimization, ligands, selections and constraints.
+  minimization, metals and nucleic acids, ligands and noncanonical amino acids,
+  selections, constraints, advanced kinematics, differentiable loss, and ligand
+  docking.
   `Open the guide in Colab <https://colab.research.google.com/github/RosettaCommons/tmol/blob/master/docs/tutorial/01_tmol_tutorial.ipynb>`_.
 - **Model inputs** shows how to score predicted coordinates and pass gradients
   back to your model. See :doc:`model_inputs` or

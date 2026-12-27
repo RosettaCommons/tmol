@@ -2,9 +2,11 @@
 
 ## Description
 
-`tmol-score` constructs compatible poses and score functions, evaluates totals
-or term decompositions, computes coordinate gradients, and selects CPU
-threading, CUDA batching, or fixed-shape graph replay.
+`tmol-score` constructs compatible poses and score functions across PyTorch and
+JAX, evaluates totals or term decompositions, computes coordinate gradients,
+precompiles heavy-atom scoring plans and dataset stores (`EnergyTensorPlan`,
+`EnergyTensorStore`), reuses live OptH setup (`PreparedOptHTask`), and selects
+CPU threading, CUDA batching, or fixed-shape graph replay.
 
 ## Owner and license
 
@@ -12,8 +14,8 @@ TMol maintainers. BSD-3-Clause; see the repository `LICENSE`.
 
 ## Requirements
 
-A working TMol installation and an input whose chemistry can be represented by
-the selected parameter database. CUDA is optional.
+A working TMol installation (PyTorch and/or JAX) and an input whose chemistry
+can be represented by the selected parameter database. CUDA is optional.
 
 ## Risks and mitigations
 
@@ -29,8 +31,9 @@ the selected parameter database. CUDA is optional.
 
 ## References and output
 
-References: `docs/user_guide/scoring.md`, `docs/user_guide/cpu_threading.md`,
-`docs/workflows/gpu_batching.md`, and `docs/api/score.rst`.
+References: `docs/user_guide/scoring.md`, `docs/workflows/tensor_energy.md`,
+`docs/workflows/prepared_opth.md`, `docs/user_guide/cpu_threading.md`,
+`docs/workflows/gpu_batching.md`, `docs/jax.md`, and `docs/api/score.rst`.
 
 Output: finite per-pose scores, optional canonical score-term lanes, and optional
 coordinate gradients. The workflow reads structures and does not modify them
@@ -38,4 +41,4 @@ unless the user separately requests output files.
 
 ## Skill version
 
-0.1.0 (2026-09)
+1.2.0 (2026-12)

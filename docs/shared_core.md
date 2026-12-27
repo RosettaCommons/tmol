@@ -39,8 +39,9 @@ formula and keep the precision of their input arrays.
   weights raise `ValueError`. Setting the last nonzero weight of a term to
   zero removes it from the scorer.
 - For hydrogen bonds and water generation, `native_bond_inputs` in
-  `tmol_core/chemical/bonds.py` orders the bond tables. Use `hbond_base_tiles`
-  in `tmol_core/scoring/hbond.py` to select the geometric fields for base atoms.
+  `tmol_core/chemical/bonds.py` orders the bond tables. Use `hbond_tables`
+  and `hbond_base_inputs` in `tmol_core/scoring/hbond.py` to pack the tile
+  metadata and select the geometric fields for base generation.
 
 ### Registering a constant per residue type
 
@@ -249,7 +250,7 @@ changes with `tests/scientific/test_kinematics_and_optimization.py` and
   `TMOL_BACKEND=jax` import neither `torch` nor `atomworks`.
   Full mmCIF/AtomWorks preparation uses `biotite==2.0.0` and
   `atomworks>=3.1.2`. AtomWorks can import PyTorch if it is installed.
-- **Bounded host caches**: `PreparationCache(max_entries=8)` retains prepared
+- **Bounded host caches**: `PreparationCache(max_entries=32)` retains prepared
   host metadata under weak source identity without owning device synchronization.
 
 ## Building and testing

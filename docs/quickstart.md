@@ -11,14 +11,15 @@ python -m pip install tmol --only-binary=tmol
 curl -fL https://files.rcsb.org/download/1UBQ.pdb -o 1ubq.pdb
 ```
 
-This installs CPU-only TMol. For CUDA, follow {doc}`installation` and use
-`torch.device("cuda")` below.
+This installs CPU-only TMol. For CUDA, follow {doc}`installation`. The snippet
+below selects CUDA automatically when available and falls back to CPU:
 
 ```python
 import torch
+import tmol
 from tmol import file_from_pose_stack, pose_stack_from_file, beta2016_score_function
 
-device = torch.device("cpu")
+device = torch.device("cuda" if tmol.has_cuda() and torch.cuda.is_available() else "cpu")
 pose = pose_stack_from_file("1ubq.pdb", device=device)
 sfxn = beta2016_score_function(device=device)
 scorer = sfxn.render_whole_pose_scoring_module(pose)
@@ -90,7 +91,7 @@ print(packed_scorer(packed.coords).tolist())
 ```
 
 Render a new scorer after packing because the output atom layout can change.
-See the {ref}`scoring and optimization notebook </tutorial/01_tmol_tutorial.ipynb#2.-scoring-and-optimization>` for
+See the {ref}`scoring and optimization section </tutorial/01_tmol_tutorial.ipynb#2.-scoring-and-optimization>` for
 fixed residues, mutation scans, and residue-level results.
 
 ## Combine packing and minimization
@@ -136,7 +137,7 @@ Score with the extended parameter database returned during preparation.
 ```python
 from io import StringIO
 
-from tmol import atom_array_from_file, pose_stack_from_atom_array
+from tmol import ParameterDatabase, atom_array_from_file, pose_stack_from_atom_array
 from tmol.io import fetch_cif
 
 structure = atom_array_from_file(StringIO(fetch_cif("3PTB")))
@@ -154,10 +155,25 @@ complex_scorer = complex_sfxn.render_whole_pose_scoring_module(complex_pose)
 print(complex_scorer(complex_pose.coords).tolist())
 ```
 
-Continue with the {ref}`ligands notebook </tutorial/01_tmol_tutorial.ipynb#4.-ligands-and-ncaas>` or
-{ref}`metals and nucleic acids notebook </tutorial/01_tmol_tutorial.ipynb#3.-metals-and-nucleic-acids>` for those systems.
+Continue with the {ref}`ligands section </tutorial/01_tmol_tutorial.ipynb#4.-ligands-and-ncaas>` or
+{ref}`metals and nucleic acids section </tutorial/01_tmol_tutorial.ipynb#3.-metals-and-nucleic-acids>` for those systems.
 To search for a ligand's placement rather than score a known one, see
 {doc}`Ligand docking <workflows/ligand_docking>`.
+
+## Choose the right scoring path
+
+TMol uses fast defaults automatically, including lazy whole-pose plan compilation on the first `scorer(pose.coords)` call and shared parameter caching across poses. Pick the workflow that matches how your structures change:
+
+| Workload | Recommended API | Key defaults and notes |
+| :--- | :--- | :--- |
+| Full-atom scoring or minimization on one layout | `sfxn.render_whole_pose_scoring_module(pose)` | Reuse while only coordinates change; re-render after packing or topology edits. |
+| Repeated fixed-shape CUDA full-atom scoring | `render_whole_pose_scoring_module(pose, cuda_graph="forward")` | Use `"forward_backward"` for gradients; clone outputs needed across replays. |
+| Heavy-atom scoring with leaf build & OptH (1 topology) | `EnergyTensorPlan.from_pose(pose)` + `plan.bind()` | PyTorch `bind()` defaults to `float64`; pass `dtype=torch.float32` or `optimize_hydrogens=False` when appropriate. |
+| Heavy-atom scoring/training across a dataset | `EnergyTensorStore.from_poses(...)` / `from_files(...)` | Prepare offline once, then iterate with `store.score_batch(...)` and `store.prefetch_loader(...)`. |
+| Repeated OptH on a live `PoseStack` | `PreparedOptHTask(pose, flip_NHQ=...)` | Reuses topology setup with `pack_rotamers(live, sfxn, prepared, seed=...)`. |
+| Ligand docking (rigid or flexible pocket) | `GridBackend.from_pose_stack(...)` + `run_docking(...)` | Precomputed receptor grids with optional `select_pocket_residues(...)` and exact `finalize=True` refinement. |
+
+See {doc}`Scoring and analysis <user_guide/scoring>`, {doc}`Fixed-topology energy batches <workflows/tensor_energy>`, {doc}`Reusing OptH preparation <workflows/prepared_opth>`, {doc}`GPU batching <workflows/gpu_batching>`, {doc}`Ligand docking <workflows/ligand_docking>`, and {doc}`JAX frontend <jax>` for full guidance.
 
 ## Further workflows
 

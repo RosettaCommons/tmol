@@ -33,10 +33,10 @@ def test_release_matrix_is_complete_and_unique():
     ) == len(smoke_linux)
 
     assert {
-        (row["torch-version"], row["python-version"], row["arch"])
+        (row["torch-package-version"], row["python-version"], row["arch"])
         for row in cpu_wheel_rows() + macos_wheel_rows()
     } == {
-        ("2.14", python_version, arch)
+        ("2.14.1", python_version, arch)
         for python_version in ("3.12", "3.13", "3.14")
         for arch in ("x86_64", "aarch64", "arm64")
     }
@@ -51,13 +51,11 @@ def test_matrix_cli_emits_workflow_json():
         "linux": len(linux_wheel_rows()),
         "test": 36,
     }.items():
-        result = subprocess.run(
-            [sys.executable, str(script), name],
-            check=True,
-            text=True,
-            capture_output=True,
-        )
-        assert len(json.loads(result.stdout)["include"]) == expected_count
+        command = [sys.executable, str(script), name]
+        rows = json.loads(subprocess.check_output(command))["include"]
+        assert len(rows) == expected_count
+        smoke = json.loads(subprocess.check_output([*command, "--smoke"]))["include"]
+        assert smoke == [row for row in rows if row["python-tag"] == "312"]
 
 
 @pytest.mark.parametrize(

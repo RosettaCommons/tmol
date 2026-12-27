@@ -130,6 +130,8 @@ intersphinx_mapping = {
 intersphinx_timeout = 10
 
 html_theme = "pydata_sphinx_theme"
+html_copy_source = False
+html_show_sourcelink = False
 html_baseurl = (
     os.environ["TMOL_DOCS_BASE_URL"]
     if "TMOL_DOCS_BASE_URL" in os.environ
@@ -169,6 +171,11 @@ html_theme_options = {
             "name": "GitHub",
             "url": "https://github.com/RosettaCommons/tmol",
             "icon": "fa-brands fa-github",
+        },
+        {
+            "name": "Paper (arXiv)",
+            "url": "https://arxiv.org/abs/2611.21857",
+            "icon": "fa-solid fa-file-lines",
         },
     ],
 }
@@ -224,6 +231,26 @@ def _viewcode_backlinks(app, pagename, templatename, context, doctree):
     )
 
 
+def _strip_published_notebook_outputs(app: Sphinx, exception: Exception | None) -> None:
+    """Clear code-cell outputs from emitted downloadable notebooks."""
+    if exception is not None:
+        return
+    for path in Path(app.outdir).rglob("*.ipynb"):
+        notebook = nbformat.read(path, as_version=4)
+        changed = False
+        for cell in notebook.cells:
+            if cell.cell_type != "code":
+                continue
+            had_execution = cell.metadata.pop("execution", None) is not None
+            if cell.outputs or cell.execution_count is not None or had_execution:
+                cell.outputs = []
+                cell.execution_count = None
+                changed = True
+        if changed:
+            nbformat.write(notebook, path)
+
+
 def setup(app: Sphinx) -> None:
     app.connect("doctree-resolved", _mark_tagged_cells)
     app.connect("html-page-context", _viewcode_backlinks)
+    app.connect("build-finished", _strip_published_notebook_outputs)
