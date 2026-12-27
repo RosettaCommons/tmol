@@ -19,45 +19,67 @@ def resolve_selected_uaids(
 ):
     """Resolve UAIDs at explicit broadcastable pose/block positions."""
     uaids = np.asarray(uaids, dtype=np.int64)
-    atom, conn, sep = (uaids[..., i] for i in range(3))
+    atom, conn, sep = uaids[..., 0], uaids[..., 1], uaids[..., 2]
     real = block_type[pose, block] >= 0
     is_inter = is_inter_block_atom(atom, conn) & real
     if not np.any(is_inter):
-        return pose, block_coord_offset[pose, block] + atom, (atom >= 0) & real
-    if inter_res_conn.shape[2] == 0:
-        other_block = np.full_like(atom, -1)
-        other_conn = np.full_like(atom, -1)
-    else:
-        in_range = is_inter & (conn < inter_res_conn.shape[2])
-        partner = inter_res_conn[pose, block, np.where(in_range, conn, 0)]
-        other_block = np.where(in_range, partner[..., 0], -1)
-        other_conn = np.where(in_range, partner[..., 1], -1)
-    target = np.where(is_inter, other_block, block)
-    ok = real & np.where(is_inter, (other_block >= 0) & (other_conn >= 0), atom >= 0)
-    target = np.maximum(target, 0)
-    target_bt = block_type[pose, target]
-    ok &= target_bt >= 0
-    if atom_downstream_of_conn.shape[1] == 0:
-        local_inter = np.full_like(atom, -1)
-    else:
-        ds_ok = (
-            (other_conn >= 0)
-            & (other_conn < atom_downstream_of_conn.shape[1])
-            & (sep >= 0)
-            & (sep < atom_downstream_of_conn.shape[2])
+        return (
+            pose,
+            np.asarray(block_coord_offset[pose, block], dtype=np.int64) + atom,
+            (atom >= 0) & real,
         )
-        local_inter = np.where(
+    p_arr, b_arr, a_arr, c_arr, s_arr = np.broadcast_arrays(
+        pose, block, atom, conn, sep
+    )
+    shape = p_arr.shape
+    local = a_arr.astype(np.int64, copy=True).ravel()
+    target = b_arr.astype(np.intp, copy=True).ravel()
+    ok = np.broadcast_to((a_arr >= 0) & real, shape).astype(bool, copy=True).ravel()
+    inter = np.flatnonzero(np.broadcast_to(is_inter, shape).ravel())
+    if inter_res_conn.shape[2] and atom_downstream_of_conn.shape[1]:
+        ip = p_arr.ravel()[inter]
+        ib = b_arr.ravel()[inter]
+        ic = c_arr.ravel()[inter]
+        isep = s_arr.ravel()[inter]
+        in_r = ic < inter_res_conn.shape[2]
+        partner = inter_res_conn[ip, ib, np.where(in_r, ic, 0)]
+        ob = np.where(in_r, partner[..., 0], -1)
+        oc = np.where(in_r, partner[..., 1], -1)
+        ob_safe = np.maximum(ob, 0)
+        tbt = block_type[ip, ob_safe]
+        ds_ok = (
+            (ob >= 0)
+            & (oc >= 0)
+            & (tbt >= 0)
+            & (oc < atom_downstream_of_conn.shape[1])
+            & (isep >= 0)
+            & (isep < atom_downstream_of_conn.shape[2])
+        )
+        loc = np.where(
             ds_ok,
             atom_downstream_of_conn[
-                np.maximum(target_bt, 0),
-                np.where(ds_ok, other_conn, 0),
-                np.where(ds_ok, sep, 0),
+                np.maximum(tbt, 0),
+                np.where(ds_ok, oc, 0),
+                np.where(ds_ok, isep, 0),
             ],
             -1,
-        )
-    local = np.where(is_inter, local_inter, atom)
-    ok &= local >= 0
-    return pose, block_coord_offset[pose, target] + local, ok
+        ).astype(np.int64, copy=False)
+        target[inter] = ob_safe
+        local[inter] = loc
+        ok[inter] = ds_ok & (loc >= 0)
+    else:
+        target[inter] = 0
+        ok[inter] = False
+    target_out = target.reshape(shape)
+    local_out = local.reshape(shape)
+    ok_out = ok.reshape(shape)
+    if shape == ():
+        target_out, local_out, ok_out = target_out[()], local_out[()], ok_out[()]
+    return (
+        pose,
+        np.asarray(block_coord_offset[pose, target_out], dtype=np.int64) + local_out,
+        ok_out,
+    )
 
 
 def resolve_uaids(
@@ -127,8 +149,6 @@ def torsion_atom_indices(
     """Flat coordinate indices for requested (pose, block, torsion, name) rows."""
     if not requests:
         return np.empty((0, 4), dtype=np.int64)
-    # Scalar queries avoid the fixed setup cost of broadcasted array indexing.
-    # This is also the resolver used by the legacy scalar pose-query adapter.
     if len(requests) <= 2:
         return np.asarray(
             [
@@ -149,13 +169,28 @@ def torsion_atom_indices(
             ],
             dtype=np.int64,
         )
-    pose, block, torsion, _ = zip(*requests)
-    pose, block = np.asarray(pose), np.asarray(block)
+    p, b, t, _ = zip(*requests)
+    pose, block, torsion = (np.asarray(col, dtype=np.intp) for col in (p, b, t))
     types = block_type[pose, block]
-    uaids = np.asarray(
-        [block_types[t].ordered_torsions[tor] for t, tor in zip(types, torsion)]
+    uniq, inv = np.unique(types, return_inverse=True)
+    tables = [block_types[int(bt)].ordered_torsions for bt in uniq]
+    n_tors = np.asarray([tbl.shape[0] for tbl in tables], dtype=np.intp)[inv]
+    tor_idx = np.where(torsion < 0, torsion + n_tors, torsion)
+    oob = (tor_idx < 0) | (tor_idx >= n_tors)
+    if np.any(oob):
+        bad = int(np.flatnonzero(oob)[0])
+        raise IndexError(
+            f"index {int(torsion[bad])} is out of bounds for axis 0 with size {int(n_tors[bad])}"
+        )
+    packed = np.full(
+        (len(uniq), max((tbl.shape[0] for tbl in tables), default=0), 4, 3),
+        -1,
+        dtype=np.int32,
     )
-    pose, local, valid = resolve_selected_uaids(
+    for i, tbl in enumerate(tables):
+        packed[i, : tbl.shape[0]] = tbl
+    uaids = packed[inv, tor_idx]
+    pose_out, local, valid = resolve_selected_uaids(
         uaids,
         pose[:, None],
         block[:, None],
@@ -164,4 +199,10 @@ def torsion_atom_indices(
         inter_res_conn,
         atom_downstream_of_conn,
     )
-    return np.where(valid, pose * max_n_pose_atoms + local, -1).astype(np.int64)
+    out = np.full(local.shape, -1, dtype=np.int64)
+    out[valid] = (
+        np.broadcast_to(pose_out, local.shape)[valid].astype(np.int64)
+        * max_n_pose_atoms
+        + local[valid]
+    )
+    return out

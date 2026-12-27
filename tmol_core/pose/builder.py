@@ -113,12 +113,20 @@ def _validate_rows(
     block_types, coordinates, chains, numbers, names, disulfides
 ) -> None:
     poses = len(block_types)
-    if not poses or any(
-        len(r) != poses for r in (coordinates, chains, numbers, names, disulfides)
-    ):
+    seq_checks = (
+        (coordinates, chains, numbers, disulfides)
+        if names is None
+        else (coordinates, chains, numbers, names, disulfides)
+    )
+    if not poses or any(len(r) != poses for r in seq_checks):
         raise ValueError("pose inputs must have the same nonzero batch length")
-    for types, labels, nums, res_names in zip(block_types, chains, numbers, names):
-        if any(len(r) != len(types) for r in (labels, nums, res_names)):
+    per_pose = (
+        zip(block_types, chains, numbers)
+        if names is None
+        else zip(block_types, chains, numbers, names)
+    )
+    for types, *rest in per_pose:
+        if any(len(r) != len(types) for r in rest):
             raise ValueError("residue metadata must match each pose's block count")
     if not any(len(r) for r in block_types):
         raise ValueError("pose batch contains no residues")
@@ -170,7 +178,9 @@ class PoseStackBuilder:
             remapped = []
             for p in poses:
                 bti = b.to_device(p.block_type_ind, dev)
-                if p.packed_block_types is pbt:
+                if p.packed_block_types is pbt or is_leading_run(
+                    p.packed_block_types.active_block_types, pbt.active_block_types
+                ):
                     remapped.append(bti)
                     continue
                 m = b.from_numpy(
@@ -200,44 +210,30 @@ class PoseStackBuilder:
                 if present_cs
                 else None
             )
+
+            def _pad(values, shape, *, fill=0, dtype=i32):
+                return _pad_stack_arrays(
+                    b, values, shape, dtype=dtype, device=dev, fill=fill
+                )
+
             return PoseStack._from_layout(
                 packed_block_types=pbt,
-                coords=_pad_stack_arrays(
-                    b,
-                    [p.coords for p in poses],
-                    (n_poses, max_a, 3),
-                    dtype=coords_dtype,
-                    device=dev,
+                coords=_pad(
+                    [p.coords for p in poses], (n_poses, max_a, 3), dtype=coords_dtype
                 ),
-                block_coord_offset=_pad_stack_arrays(
-                    b,
-                    [p.block_coord_offset for p in poses],
-                    (n_poses, max_b),
-                    dtype=i32,
-                    device=dev,
+                block_coord_offset=_pad(
+                    [p.block_coord_offset for p in poses], (n_poses, max_b)
                 ),
-                inter_residue_connections=_pad_stack_arrays(
-                    b,
+                inter_residue_connections=_pad(
                     [p.inter_residue_connections for p in poses],
                     (n_poses, max_b, pbt.max_n_conn, 2),
-                    dtype=i32,
-                    device=dev,
                     fill=-1,
                 ),
                 inter_block_bondsep=InterBlockBondsep.concatenate(
                     [p._ensure_bondsep().to(dev) for p in poses], max_b, pbt.max_n_conn
                 ),
-                block_type_ind=_pad_stack_arrays(
-                    b, remapped, (n_poses, max_b), dtype=i32, device=dev, fill=-1
-                ),
-                chain_id=_pad_stack_arrays(
-                    b,
-                    [p.chain_id for p in poses],
-                    (n_poses, max_b),
-                    dtype=i32,
-                    device=dev,
-                    fill=-1,
-                ),
+                block_type_ind=_pad(remapped, (n_poses, max_b), fill=-1),
+                chain_id=_pad([p.chain_id for p in poses], (n_poses, max_b), fill=-1),
                 pdb_info=PDBInfo(
                     **concatenate_pdb_info(poses, n_poses, layout.pose_offsets, max_b)
                 ),
@@ -271,25 +267,25 @@ class PoseStackBuilder:
         n_poses, max_n_res = len(counts), max(counts)
         kinds = np.full((n_poses, max_n_res), -1, dtype=np.int32)
         missing = []
+        get_idx = by_name.get
         for pi, row in enumerate(trimmed):
-            for ri, name in enumerate(row):
-                idx = by_name.get(name, -1)
-                if idx < 0:
-                    missing.append(f"({name} at pose {pi} residue {ri})")
-                else:
-                    kinds[pi, ri] = idx
+            mapped = [get_idx(name, -1) for name in row]
+            if -1 in mapped:
+                for ri, (name, idx) in enumerate(zip(row, mapped)):
+                    if idx < 0:
+                        missing.append(f"({name} at pose {pi} residue {ri})")
+            else:
+                kinds[pi, : len(row)] = mapped
         if missing:
             raise ValueError(
                 f"Fatal error: could not resolve residue type by name for the following residues: {', '.join(missing)}\n"
             )
 
         chains = chain_ids_from_lengths(counts, max_n_res, chain_lengths)
-        polymer_flags = getattr(pbt, "_sequence_polymer_flags", None)
-        if polymer_flags is None:
-            polymer_flags = pbt._sequence_polymer_flags = np.array(
-                [bt.properties.polymer.is_polymer for bt in pbt.active_block_types],
-                dtype=bool,
-            )
+        polymer_flags = np.array(
+            [bt.properties.polymer.is_polymer for bt in pbt.active_block_types],
+            dtype=bool,
+        )
         broken_np = np.zeros((n_poses, max_n_res, 2), dtype=bool)
         empty3 = np.empty((0, 3), dtype=np.int64)
         _, first_np, last_np, polymeric_np = canonical_chain_endings(
@@ -371,11 +367,6 @@ class PoseStackBuilder:
             raise ValueError("use explicit connections or disulfide pairs, not both")
         if any(np.any(r >= pbt.n_types) for r in rows):
             raise ValueError("block type index is outside the residue palette")
-        if res_name_per_pose is None:
-            res_name_per_pose = [
-                [pbt.active_block_types[int(k)].name3 if k >= 0 else "UNK" for k in row]
-                for row in rows
-            ]
         disulfides = (
             [()] * len(rows)
             if disulfide_pairs_per_pose is None
@@ -451,10 +442,7 @@ class PoseStackBuilder:
                 coords=b.from_numpy(coords, device=dev),
                 block_coord_offset=b.from_numpy(offsets, device=dev, dtype=i32),
                 inter_residue_connections=b.from_numpy(conns, device=dev, dtype=i32),
-                inter_block_bondsep=InterBlockBondsep(
-                    near_blocks=b.from_numpy(distances.near_blocks, device=dev),
-                    bondsep=b.from_numpy(distances.bondsep, device=dev),
-                ),
+                inter_block_bondsep=InterBlockBondsep._from_host(distances, b, dev),
                 block_type_ind=b.from_numpy(block_types, device=dev, dtype=i32),
                 pdb_info=pdb_info,
                 constraint_set=None,

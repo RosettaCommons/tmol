@@ -27,6 +27,26 @@ def test_constraint_topology_take_poses_empty_and_selection():
     np.testing.assert_array_equal(rows, np.array([1, 0], dtype=np.int64))
     np.testing.assert_array_equal(reordered.constraint_atoms[:, 0, 0], np.array([0, 1]))
 
+    # Sparse topology with huge n_poses must not allocate O(n_poses) arrays.
+    import tracemalloc
+
+    huge = ConstraintTopology(
+        n_poses=100_000_000,
+        constraint_function_inds=np.array([0], dtype=np.int32),
+        constraint_atoms=np.array(
+            [[[42, 0, 0], [42, 0, 1], [-1, -1, -1], [-1, -1, -1]]], dtype=np.int32
+        ),
+        constraint_unique_blocks=np.array([[42, 0, 0]], dtype=np.int32),
+        constraint_num_unique_blocks=np.array([1], dtype=np.int32),
+    )
+    tracemalloc.start()
+    sub, sub_rows = huge.take_poses([42, 99_999_999])
+    _, peak = tracemalloc.get_traced_memory()
+    tracemalloc.stop()
+    assert sub.n_poses == 2
+    np.testing.assert_array_equal(sub_rows, np.array([0], dtype=np.int64))
+    assert peak < 1_000_000
+
 
 def test_constraint_set_torch_clones_autograd_and_device_checks():
     """Torch ConstraintSet isolates caller params, keeps empty-split autograd, and checks child devices."""

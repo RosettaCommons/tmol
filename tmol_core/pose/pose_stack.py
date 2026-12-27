@@ -50,6 +50,16 @@ def _i64_prop(src_attr: str, cache_attr: str = "_i64_cache") -> property:
     return property(getter)
 
 
+def _rot_prop(key: str, fn: Any, *src_attrs: str) -> property:
+    def getter(self: PoseStack) -> Array:
+        b = self._backend()
+        return self._cached(
+            key, lambda: fn(self, b), *(getattr(self, a) for a in src_attrs)
+        )
+
+    return property(getter)
+
+
 def _reset_layout(pose, field, value):
     # Replacing coordinates during minimization keeps the same flattened
     # indices. Changing the padded atom stride shifts every subsequent pose.
@@ -258,89 +268,57 @@ class PoseStack:
             ),
         )
 
-    block_ind_for_rot = property(
-        lambda self: self._cached(
-            "block_ind_for_rot",
-            lambda: self._backend().tile(
-                self._backend().arange(
-                    self.max_n_blocks,
-                    dtype=self.block_coord_offset.dtype,
-                    device=self.device,
-                ),
-                (self.n_poses,),
-            ),
-        )
+    block_ind_for_rot = _rot_prop(
+        "block_ind_for_rot",
+        lambda s, b: b.tile(
+            b.arange(s.max_n_blocks, dtype=s.block_coord_offset.dtype, device=s.device),
+            (s.n_poses,),
+        ),
     )
-    pose_ind_for_rot = property(
-        lambda self: self._cached(
-            "pose_ind_for_rot",
-            lambda: self._backend()
-            .broadcast_to(self._pose_inds()[:, None], (self.n_poses, self.max_n_blocks))
-            .reshape(-1),
-        )
+    pose_ind_for_rot = _rot_prop(
+        "pose_ind_for_rot",
+        lambda s, b: b.broadcast_to(
+            s._pose_inds()[:, None], (s.n_poses, s.max_n_blocks)
+        ).reshape(-1),
     )
     block_type_ind_for_rot = property(lambda self: self.block_type_ind.reshape(-1))
-    rot_offset_for_block = property(
-        lambda self: self._cached(
-            "rot_offset_for_block",
-            lambda: self._backend()
-            .arange(
-                self.n_poses * self.max_n_blocks,
-                dtype=self._backend().dtype("int32"),
-                device=self.device,
-            )
-            .reshape(self.n_poses, self.max_n_blocks),
-        )
+    rot_offset_for_block = _rot_prop(
+        "rot_offset_for_block",
+        lambda s, b: b.arange(
+            s.n_poses * s.max_n_blocks, dtype=b.dtype("int32"), device=s.device
+        ).reshape(s.n_poses, s.max_n_blocks),
     )
     first_rot_for_block = rot_offset_for_block
     first_rot_block_type = property(lambda self: self.block_type_ind)
-    n_rots_for_pose = property(
-        lambda self: self._cached(
-            "n_rots_for_pose",
-            lambda: self._backend().broadcast_to(
-                self._backend().full(
-                    (1,),
-                    self.max_n_blocks,
-                    dtype=self._backend().dtype("int32"),
-                    device=self.device,
-                ),
-                (self.n_poses,),
-            ),
-        )
+    n_rots_for_pose = _rot_prop(
+        "n_rots_for_pose",
+        lambda s, b: b.broadcast_to(
+            b.full((1,), s.max_n_blocks, dtype=b.dtype("int32"), device=s.device),
+            (s.n_poses,),
+        ),
     )
-    rot_offset_for_pose = property(
-        lambda self: self._cached(
-            "rot_offset_for_pose", lambda: self.n_rots_for_pose * self._pose_inds()
-        )
+    rot_offset_for_pose = _rot_prop(
+        "rot_offset_for_pose", lambda s, _b: s.n_rots_for_pose * s._pose_inds()
     )
-    n_rots_for_block = property(
-        lambda self: self._cached(
-            "n_rots_for_block",
-            lambda: self._backend().full(
-                self.block_coord_offset.shape,
-                1,
-                dtype=self.block_coord_offset.dtype,
-                device=self.device,
-            ),
-        )
+    n_rots_for_block = _rot_prop(
+        "n_rots_for_block",
+        lambda s, b: b.full(
+            s.block_coord_offset.shape,
+            1,
+            dtype=s.block_coord_offset.dtype,
+            device=s.device,
+        ),
     )
-    rot_coord_offset = property(
-        lambda self: self._cached(
-            "rot_coord_offset",
-            lambda: (
-                self.block_coord_offset
-                + (self.coords.shape[1] * self._pose_inds())[:, None]
-            ).reshape(-1),
-            self.block_coord_offset,
-        )
+    rot_coord_offset = _rot_prop(
+        "rot_coord_offset",
+        lambda s, _b: (
+            s.block_coord_offset + (s.coords.shape[1] * s._pose_inds())[:, None]
+        ).reshape(-1),
+        "block_coord_offset",
     )
-    pose_ind_for_atom = property(
-        lambda self: self._cached(
-            "pose_ind_for_atom",
-            lambda: self._backend().repeat_interleave(
-                self._pose_inds(), self.max_n_pose_atoms
-            ),
-        )
+    pose_ind_for_atom = _rot_prop(
+        "pose_ind_for_atom",
+        lambda s, b: b.repeat_interleave(s._pose_inds(), s.max_n_pose_atoms),
     )
 
     # ---------- Dimensions & queries ----------
@@ -464,16 +442,14 @@ class PoseStack:
         dev = b.resolve_device(device)
         if dev == self.device:
             return self
-        ibb = self.inter_block_bondsep
-        new_ibb = (
-            ibb.to(dev)
-            if isinstance(ibb, InterBlockBondsep)
-            else (None if ibb is None else b.to_device(ibb, dev))
-        )
         return attr.evolve(
             self,
             packed_block_types=self.packed_block_types.to(dev),
-            inter_block_bondsep=new_ibb,
+            inter_block_bondsep=_map_bondsep(
+                self.inter_block_bondsep,
+                lambda x: x.to(dev),
+                lambda x: b.to_device(x, dev),
+            ),
             chain_id=(
                 None if self._chain_id is None else b.to_device(self._chain_id, dev)
             ),
@@ -505,11 +481,8 @@ class PoseStack:
             None if self.constraint_set is None else self.constraint_set.clone()
         )
         if not share_topology:
-            ibb = self.inter_block_bondsep
-            updates["inter_block_bondsep"] = (
-                ibb.clone()
-                if isinstance(ibb, InterBlockBondsep)
-                else (None if ibb is None else clone_arr(ibb))
+            updates["inter_block_bondsep"] = _map_bondsep(
+                self.inter_block_bondsep, lambda x: x.clone(), clone_arr
             )
         cloned = attr.evolve(self, **updates)
         if share_topology:
@@ -552,31 +525,29 @@ class PoseStack:
                 else b.from_numpy(indices, device=self.device, dtype=b.idx_dtype)
             )
         )
-
-        is_slice = isinstance(idx, slice)
+        clone_slice = b.is_mutable and copy and isinstance(idx, slice)
 
         def take(a):
             taken = _take_axis0(a, idx)
             if not b.is_mutable:
                 return taken
             sliced = b.detach(taken)
-            return b.clone(sliced) if copy and is_slice else sliced
+            return b.clone(sliced) if clone_slice else sliced
 
-        ibb = self.inter_block_bondsep
-        if isinstance(ibb, InterBlockBondsep):
-            new_ibb: Any = ibb.take_poses(idx)
-            if b.is_mutable and copy and is_slice:
-                new_ibb = new_ibb.clone()
-        else:
-            new_ibb = None if ibb is None else take(ibb)
-
-        constraints = None
-        if self.constraint_set is not None:
-            constraints = (
+        new_ibb = _map_bondsep(
+            self.inter_block_bondsep,
+            lambda x: x.take_poses(idx).clone() if clone_slice else x.take_poses(idx),
+            take,
+        )
+        constraints = (
+            None
+            if self.constraint_set is None
+            else (
                 self.constraint_set.split(int(indices[0]))
                 if is_int
                 else self.constraint_set._take_poses(indices)
             )
+        )
 
         def sel_meta(obj):
             if obj is None:
@@ -600,12 +571,17 @@ class PoseStack:
     select_poses = __getitem__
 
 
+def _map_bondsep(ibb: Any, on_sparse: Any, on_dense: Any) -> Any:
+    if ibb is None:
+        return None
+    return on_sparse(ibb) if isinstance(ibb, InterBlockBondsep) else on_dense(ibb)
+
+
 def _array_snapshot(arr: Any) -> Any:
     if arr is None:
         return None
     a = np.asarray(arr)
-    data: Any = tuple(a.flat) if a.dtype == object else a.tobytes()
-    return (a.shape, a.dtype.str, data)
+    return (a.shape, a.dtype.str, tuple(a.flat) if a.dtype == object else a.tobytes())
 
 
 class _PDBInfoAux:
@@ -618,10 +594,9 @@ class _PDBInfoAux:
         self.snapshot = (
             None
             if pdb_info is None
-            else (
-                _array_snapshot(pdb_info.chain_labels),
-                _array_snapshot(pdb_info.residue_labels),
-                _array_snapshot(pdb_info.residue_insertion_codes),
+            else tuple(
+                _array_snapshot(getattr(pdb_info, k))
+                for k in ("chain_labels", "residue_labels", "residue_insertion_codes")
             )
         )
 
@@ -636,6 +611,18 @@ class _PDBInfoAux:
         return hash((id(self.pdb_info), self.snapshot))
 
 
+_PYTREE_LEAF_FIELDS = (
+    ("packed_block_types", "packed_block_types"),
+    ("coords", "coords"),
+    ("block_coord_offset", "block_coord_offset"),
+    ("inter_residue_connections", "inter_residue_connections"),
+    ("inter_block_bondsep", "inter_block_bondsep"),
+    ("block_type_ind", "block_type_ind"),
+    ("_chain_id", "chain_id"),
+    ("constraint_set", "constraint_set"),
+)
+
+
 def _flatten_pose_stack(p: PoseStack):
     pdb_aux = (
         getattr(p, "_lowered_pdb_info_aux", None)
@@ -643,16 +630,7 @@ def _flatten_pose_stack(p: PoseStack):
         else None
     )
     return (
-        (
-            p.packed_block_types,
-            p.coords,
-            p.block_coord_offset,
-            p.inter_residue_connections,
-            p.inter_block_bondsep,
-            p.block_type_ind,
-            p._chain_id,
-            p.constraint_set,
-        ),
+        tuple(getattr(p, attr_name) for attr_name, _ in _PYTREE_LEAF_FIELDS),
         (
             type(p),
             pdb_aux if pdb_aux is not None else _PDBInfoAux(p.pdb_info),
@@ -663,14 +641,7 @@ def _flatten_pose_stack(p: PoseStack):
 
 def _unflatten_pose_stack(aux, c):
     pose = aux[0]._from_layout(
-        packed_block_types=c[0],
-        coords=c[1],
-        block_coord_offset=c[2],
-        inter_residue_connections=c[3],
-        inter_block_bondsep=c[4],
-        block_type_ind=c[5],
-        chain_id=c[6],
-        constraint_set=c[7],
+        **{kw: val for (_, kw), val in zip(_PYTREE_LEAF_FIELDS, c)},
         pdb_info=aux[1].pdb_info,
         split_block_mapping=aux[2],
     )

@@ -32,46 +32,33 @@ def _bonds_and_bond_ranges(
     """
 
     int_dtype = intra_res_bonds.dtype
-    n_intra_bonds = intra_res_bonds.shape[0]
-    n_inter_bonds = ordered_connection_atoms.shape[0]
-    n_all_bonds = n_intra_bonds + n_inter_bonds
+    n_intra = intra_res_bonds.shape[0]
+    n_inter = ordered_connection_atoms.shape[0]
+    n_all = n_intra + n_inter
+    if n_all == 0:
+        return (
+            numpy.empty((0, 3), dtype=int_dtype),
+            numpy.zeros((n_atoms, 2), dtype=int_dtype),
+        )
 
-    intra_list = intra_res_bonds.tolist()
-    inter_list = ordered_connection_atoms.tolist()
-
-    counts = [0] * n_atoms
-    for u, _ in intra_list:
-        counts[u] += 1
-    for u in inter_list:
-        counts[u] += 1
-
-    starts = [0] * n_atoms
-    ranges_list = [None] * n_atoms
-    cur = 0
-    for i in range(n_atoms):
-        nxt = cur + counts[i]
-        starts[i] = cur
-        ranges_list[i] = (cur, nxt)
-        cur = nxt
-
-    bonds_list = [None] * n_all_bonds
-    for u, v in intra_list:
-        idx = starts[u]
-        starts[u] = idx + 1
-        bonds_list[idx] = (u, v, -1)
-    for conn_i, u in enumerate(inter_list):
-        idx = starts[u]
-        starts[u] = idx + 1
-        bonds_list[idx] = (u, -1, conn_i)
-
-    bond_ranges = (
-        numpy.array(ranges_list, dtype=int_dtype)
-        if n_atoms > 0
-        else numpy.empty((0, 2), dtype=int_dtype)
+    u = (
+        numpy.concatenate((intra_res_bonds[:, 0], ordered_connection_atoms))
+        if n_inter
+        else intra_res_bonds[:, 0]
     )
-    bonds = (
-        numpy.array(bonds_list, dtype=int_dtype)
-        if n_all_bonds > 0
-        else numpy.empty((0, 3), dtype=int_dtype)
-    )
+    bonds = numpy.empty((n_all, 3), dtype=int_dtype)
+    if n_intra:
+        bonds[:n_intra, :2] = intra_res_bonds
+        bonds[:n_intra, 2] = -1
+    if n_inter:
+        bonds[n_intra:, 0] = ordered_connection_atoms
+        bonds[n_intra:, 1] = -1
+        bonds[n_intra:, 2] = numpy.arange(n_inter, dtype=int_dtype)
+    bonds = bonds[numpy.argsort(u, kind="stable")]
+
+    counts = numpy.bincount(u, minlength=n_atoms).astype(int_dtype, copy=False)
+    ends = numpy.cumsum(counts, dtype=int_dtype)
+    bond_ranges = numpy.empty((n_atoms, 2), dtype=int_dtype)
+    bond_ranges[:, 0] = ends - counts
+    bond_ranges[:, 1] = ends
     return bonds, bond_ranges

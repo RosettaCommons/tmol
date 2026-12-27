@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, fields
+from dataclasses import dataclass
 from typing import Any, ClassVar
 
 import attr
@@ -71,9 +71,7 @@ class ConstraintTopology:
         )
 
     def arrays(self):
-        return {
-            f.name: getattr(self, f.name) for f in fields(self) if f.name != "n_poses"
-        }
+        return {k: getattr(self, k) for k in TOPOLOGY_ARRAYS}
 
     def add(self, atom_indices, function_index, *, replace_empty=False):
         atoms = np.asarray(atom_indices)
@@ -129,34 +127,47 @@ class ConstraintTopology:
 
     def take_poses(self, indices):
         indices = np.asarray(indices, dtype=np.int64)
+        n_out = len(indices)
         c_poses = self.constraint_atoms[:, :, 0]
-        if len(indices) == 1:
-            rows = np.flatnonzero(np.any(c_poses == int(indices[0]), axis=1))
-            if not rows.size:
-                return ConstraintTopology.empty(1), rows
-            arrays = {k: v[rows] for k, v in self.arrays().items()}
-            poses = arrays["constraint_atoms"][:, :, 0]
-            poses[poses != -1] = 0
-            arrays["constraint_unique_blocks"][:, 0] = 0
-            return ConstraintTopology(1, **arrays), rows
-        cache: dict[int, np.ndarray] = {}
-        chunks = []
-        for idx in indices:
-            key = int(idx)
-            if key not in cache:
-                cache[key] = np.flatnonzero(np.any(c_poses == key, axis=1))
-            chunks.append(cache[key])
-        if not chunks or not any(c.size for c in chunks):
-            return ConstraintTopology.empty(len(indices)), np.empty(0, dtype=np.int64)
-        counts = np.asarray([c.size for c in chunks], dtype=np.int64)
-        all_rows = np.concatenate(chunks)
+        if n_out == 0 or c_poses.shape[0] == 0:
+            return ConstraintTopology.empty(n_out), np.empty(0, dtype=np.int64)
+        p0 = c_poses[:, 0]
+        single_pose = bool(np.all((c_poses == p0[:, None]) | (c_poses == -1)))
+        if single_pose:
+            if n_out == 1:
+                all_rows = np.flatnonzero(p0 == int(indices[0]))
+                counts = np.array([all_rows.size], dtype=np.int64)
+            else:
+                order = np.argsort(p0, kind="stable")
+                sorted_p = p0[order]
+                starts = np.searchsorted(sorted_p, indices, side="left")
+                counts = np.searchsorted(sorted_p, indices, side="right") - starts
+                total = int(counts.sum())
+                if not total:
+                    return ConstraintTopology.empty(n_out), np.empty(0, dtype=np.int64)
+                within = np.arange(total, dtype=np.int64) - np.repeat(
+                    np.cumsum(counts) - counts, counts
+                )
+                all_rows = order[np.repeat(starts, counts) + within]
+        else:
+            cache: dict[int, np.ndarray] = {}
+            chunks = []
+            for idx in indices:
+                key = int(idx)
+                if key not in cache:
+                    cache[key] = np.flatnonzero(np.any(c_poses == key, axis=1))
+                chunks.append(cache[key])
+            counts = np.asarray([c.size for c in chunks], dtype=np.int64)
+            all_rows = np.concatenate(chunks) if chunks else np.empty(0, dtype=np.int64)
+        if not all_rows.size:
+            return ConstraintTopology.empty(n_out), np.empty(0, dtype=np.int64)
         arrays = {k: v[all_rows] for k, v in self.arrays().items()}
-        new_pose = np.repeat(np.arange(len(indices), dtype=np.int32), counts)
+        new_pose = np.repeat(np.arange(n_out, dtype=np.int32), counts)
         poses = arrays["constraint_atoms"][:, :, 0]
         mask = poses != -1
         poses[mask] = np.broadcast_to(new_pose[:, None], poses.shape)[mask]
         arrays["constraint_unique_blocks"][:, 0] = new_pose
-        return ConstraintTopology(len(indices), **arrays), all_rows
+        return ConstraintTopology(n_out, **arrays), all_rows
 
     @classmethod
     def concatenate(
@@ -515,30 +526,11 @@ class ConstraintSet:
             atoms = atoms[:, :, 1:3]
         return self.add_constraints(constraint_function, atoms, params)
 
-    def split(self, index: int) -> ConstraintSet:
-        """Split out a single pose's worth of constraints from a batch."""
-        if index < 0 or index >= self.n_poses:
-            raise IndexError("constraint pose index is out of range")
-        topology, rows = self._topology().split(index)
+    def _select_rows(
+        self, topology: ConstraintTopology, rows: np.ndarray, *, keep_width: bool
+    ) -> ConstraintSet:
         b = self._backend()
-        params = _take_axis0(
-            self.constraint_params,
-            b.from_numpy(rows, device=self.device, dtype=b.idx_dtype),
-        )
-        return self._from_topology(
-            topology,
-            params,
-            self.constraint_functions,
-            self.device,
-        )
-
-    def _take_poses(self, indices: np.ndarray) -> ConstraintSet:
-        """Select and renumber constraints for a 1-D array of pose indices."""
-        if not len(indices):
-            return self.create_empty(0, device=self.device)
-        topology, rows = self._topology().take_poses(indices)
-        b = self._backend()
-        if rows.size:
+        if rows.size or keep_width:
             params = _take_axis0(
                 self.constraint_params,
                 b.from_numpy(rows, device=self.device, dtype=b.idx_dtype),
@@ -548,6 +540,20 @@ class ConstraintSet:
         return self._from_topology(
             topology, params, self.constraint_functions, self.device
         )
+
+    def split(self, index: int) -> ConstraintSet:
+        """Split out a single pose's worth of constraints from a batch."""
+        if index < 0 or index >= self.n_poses:
+            raise IndexError("constraint pose index is out of range")
+        topology, rows = self._topology().split(index)
+        return self._select_rows(topology, rows, keep_width=True)
+
+    def _take_poses(self, indices: np.ndarray) -> ConstraintSet:
+        """Select and renumber constraints for a 1-D array of pose indices."""
+        if not len(indices):
+            return self.create_empty(0, device=self.device)
+        topology, rows = self._topology().take_poses(indices)
+        return self._select_rows(topology, rows, keep_width=False)
 
     @classmethod
     def concatenate(
