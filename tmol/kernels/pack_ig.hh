@@ -202,7 +202,7 @@ RetainedTopology<D, Int, Pack> compute_retained_topology(
       keep_block.view,
       fixed.view);
 
-  auto old_to_new_rot = Pack<int64_t, 1, D>::zeros({rots});
+  auto old_to_new_rot = Pack<int64_t, 1, D>::empty({rots});
   int64_t n_kept = KernelOps<D>::template scan_and_return_total<
       tmol::portable::scan_type::exclusive>(
       mgr,
@@ -210,11 +210,11 @@ RetainedTopology<D, Int, Pack> compute_retained_topology(
       old_to_new_rot.view.data(),
       int(rots),
       tmol::portable::plus_t<int64_t>());
-  auto inv_rot = Pack<int64_t, 1, D>::zeros({n_kept});
+  auto inv_rot = Pack<int64_t, 1, D>::empty({n_kept});
   launch_ig_invert_rotamers<KernelOps, D>(
       mgr, keep_rotamer, old_to_new_rot.view, inv_rot.view);
 
-  auto block_to_molten = Pack<int64_t, 1, D>::zeros({cells});
+  auto block_to_molten = Pack<int64_t, 1, D>::empty({cells});
   int64_t n_molten_64 = KernelOps<D>::template scan_and_return_total<
       tmol::portable::scan_type::exclusive>(
       mgr,
@@ -224,14 +224,14 @@ RetainedTopology<D, Int, Pack> compute_retained_topology(
       tmol::portable::plus_t<int64_t>());
   int n_molten = score::common::checked_dispatch_size(
       n_molten_64, "retained molten blocks");
-  auto inv_blk = Pack<int64_t, 1, D>::zeros({n_molten});
+  auto inv_blk = Pack<int64_t, 1, D>::empty({n_molten});
   launch_ig_invert_blocks<KernelOps, D>(
       mgr, keep_block.view, block_to_molten.view, inv_blk.view);
 
   auto blk_pose_off = Pack<Int, 1, D>::zeros({poses});
   launch_ig_pose_block_offsets<KernelOps, D>(
       mgr, keep_block.view, block_to_molten.view, blk_pose_off.view);
-  auto blk_pose_cnt = Pack<Int, 1, D>::zeros({poses});
+  auto blk_pose_cnt = Pack<Int, 1, D>::empty({poses});
   launch_ig_pose_block_counts<KernelOps, D>(
       mgr, blk_pose_off.view, blk_pose_cnt.view, n_molten);
 
@@ -243,8 +243,8 @@ RetainedTopology<D, Int, Pack> compute_retained_topology(
                                        int(poses),
                                        tmol::portable::maximum_t<Int>()));
 
-  auto rot_pose_off = Pack<Int, 1, D>::zeros({poses});
-  auto rot_pose_cnt = Pack<Int, 1, D>::zeros({poses});
+  auto rot_pose_off = Pack<Int, 1, D>::empty({poses});
+  auto rot_pose_cnt = Pack<Int, 1, D>::empty({poses});
   launch_ig_pose_rotamer_offsets<KernelOps, D>(
       mgr,
       rot_offset_for_pose,
@@ -256,7 +256,7 @@ RetainedTopology<D, Int, Pack> compute_retained_topology(
 
   auto blk_rot_off = Pack<Int, 2, D>::zeros({poses, max_m});
   auto blk_rot_cnt = Pack<Int, 2, D>::zeros({poses, max_m});
-  auto blk_for_rot = Pack<Int, 1, D>::zeros({n_kept});
+  auto blk_for_rot = Pack<Int, 1, D>::empty({n_kept});
   launch_ig_block_rotamer_offsets<KernelOps, D>(
       mgr,
       inv_blk.view,
@@ -325,7 +325,7 @@ IgNeighbors<D, Pack> ig_neighbors(
       nrm.size(0), nrm.size(1), "interaction-graph block dispatch");
   auto nb_cnt = Pack<int64_t, 1, D>::zeros({int64_t(rows) + 1});
   launch_ig_count_neighbors<KernelOps, D>(mgr, adj, nb_cnt.view);
-  auto nb_row = Pack<int64_t, 1, D>::zeros({int64_t(rows) + 1});
+  auto nb_row = Pack<int64_t, 1, D>::empty({int64_t(rows) + 1});
   int edges = score::common::checked_dispatch_size(
       KernelOps<D>::template scan_and_return_total<
           tmol::portable::scan_type::exclusive>(
@@ -335,11 +335,11 @@ IgNeighbors<D, Pack> ig_neighbors(
           rows + 1,
           tmol::portable::plus_t<int64_t>()),
       "interaction-graph edge dispatch");
-  auto nb_blk = Pack<int32_t, 1, D>::zeros({edges});
-  auto n_ch = Pack<int64_t, 1, D>::zeros({edges});
+  auto nb_blk = Pack<int32_t, 1, D>::empty({edges});
+  auto n_ch = Pack<int64_t, 1, D>::empty({edges});
   launch_ig_fill_neighbors<KernelOps, D>(
       mgr, cs, nrm, adj, nb_row.view, nb_blk.view, n_ch.view);
-  auto nb_ch_off = Pack<int64_t, 1, D>::zeros({edges});
+  auto nb_ch_off = Pack<int64_t, 1, D>::empty({edges});
   int64_t chunks = KernelOps<D>::template scan_and_return_total<
       tmol::portable::scan_type::exclusive>(
       mgr,
@@ -413,6 +413,17 @@ IgChunkGraph<D, Pack> build_ig_chunk_graph(
   auto const block_rot_offsets = ret.block_rotamer_offsets.view;
   int64_t const poses = block_rot_counts.size(0);
   int64_t const max_m = ret.max_molten_blocks;
+  // An empty first page establishes the streaming graph's retained numbering.
+  // Its CSR contains zero row offsets and no edges or chunks.
+  if (!sparse_inds.size(1)) {
+    return {
+        Pack<int64_t, 1, D>::zeros({poses * max_m + 1}),
+        Pack<int32_t, 1, D>::empty({0}),
+        Pack<int64_t, 1, D>::empty({0}),
+        Pack<int64_t, 1, D>::empty({0}),
+        0,
+        {}};
+  }
   auto adj = Pack<int32_t, 3, D>::zeros({poses, max_m, (max_m + 31) / 32});
   auto adj_v = adj.view;
   int n_entries = score::common::checked_dispatch_size(
@@ -466,7 +477,7 @@ IgChunkGraph<D, Pack> build_ig_chunk_graph(
         });
       });
 
-  auto ch_off = Pack<int64_t, 1, D>::zeros({n_ch_tot});
+  auto ch_off = Pack<int64_t, 1, D>::empty({n_ch_tot});
   int64_t n_2b = KernelOps<D>::template scan_and_return_total<
       tmol::portable::scan_type::exclusive>(
       mgr,
@@ -760,9 +771,9 @@ StreamNeighborsResult<D, Pack> stream_ig_finalize_neighbors(
   auto [nb_row, nb_blk, nb_ch_off, n_ch, chunks] =
       detail::ig_neighbors<D, Int, Pack>(mgr, cs, nrm, adj);
   int const edges = int(nb_blk.view.size(0));
-  auto n_cw = Pack<int64_t, 1, D>::zeros({edges});
+  auto n_cw = Pack<int64_t, 1, D>::empty({edges});
   launch_ig_count_chunk_words<KernelOps, D>(mgr, n_ch.view, n_cw.view);
-  auto nb_bs_off = Pack<int64_t, 1, D>::zeros({edges});
+  auto nb_bs_off = Pack<int64_t, 1, D>::empty({edges});
   int64_t n_words = KernelOps<D>::template scan_and_return_total<
       tmol::portable::scan_type::exclusive>(
       mgr,
@@ -802,7 +813,7 @@ StreamChunksResult<D, Pack> stream_ig_finalize_chunks(
   using namespace pack::compiled;
   int edges = score::common::checked_dispatch_size(
       nb_blk.size(0), "streaming interaction-graph edge dispatch");
-  auto n_ch = Pack<int64_t, 1, D>::zeros({edges});
+  auto n_ch = Pack<int64_t, 1, D>::empty({edges});
   launch_ig_count_chunk_pairs<KernelOps, D>(
       mgr, cs, nrm, nb_row, nb_blk, n_ch.view);
   int64_t n_cp = overwrite_nb_ch_off
@@ -822,7 +833,7 @@ StreamChunksResult<D, Pack> stream_ig_finalize_chunks(
   auto cp_sz = Pack<int64_t, 1, D>::zeros({n_cp});
   launch_ig_fill_chunk_pair_sizes<KernelOps, D>(
       mgr, cs, nrm, nb_row, nb_blk, nb_ch_off, nb_bs_off, ch_adj, cp_sz.view);
-  auto ch_off = Pack<int64_t, 1, D>::zeros({n_cp});
+  auto ch_off = Pack<int64_t, 1, D>::empty({n_cp});
   int64_t n_2b = KernelOps<D>::template scan_and_return_total<
       tmol::portable::scan_type::exclusive>(
       mgr,
