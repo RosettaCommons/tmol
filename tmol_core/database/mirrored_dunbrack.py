@@ -21,6 +21,8 @@ semirotameric residue's rotamer -- indexes those rows in order, so relabeling
 in place leaves both correct.
 """
 
+from functools import lru_cache
+from math import prod
 from threading import RLock
 import weakref
 
@@ -37,8 +39,8 @@ _PENDING_LOCK = RLock()
 
 def _register_pending_mirrors(
     library,
-    rot_required: frozenset[str],
-    semi_required: frozenset[str],
+    rot_required: set[str],
+    semi_required: set[str],
     mirror_rotameric,
     mirror_semi,
 ) -> None:
@@ -77,7 +79,7 @@ def _materialize_pending_field(library, field_name: str) -> None:
                 field_name,
                 (*base, *(mirror_fn(lib) for lib in base if lib.table_name in req)),
             )
-            spec[idx] = frozenset()
+            spec[idx] = None
         if not spec[0] and not spec[1]:
             _PENDING_MIRRORS.pop(obj_id, None)
 
@@ -91,21 +93,6 @@ class _LazyMirroredLibraryMixin:
         if name in ("rotameric_libraries", "semi_rotameric_libraries"):
             _materialize_pending_field(self, name)
         return object.__getattribute__(self, name)
-
-    def __getstate__(self):
-        _materialize_pending_field(self, "rotameric_libraries")
-        _materialize_pending_field(self, "semi_rotameric_libraries")
-        return (
-            object.__getattribute__(self, "dun_lookup"),
-            object.__getattribute__(self, "rotameric_libraries"),
-            object.__getattribute__(self, "semi_rotameric_libraries"),
-        )
-
-    def __setstate__(self, state):
-        dun_lookup, rot, semi = state
-        object.__setattr__(self, "dun_lookup", dun_lookup)
-        object.__setattr__(self, "rotameric_libraries", rot)
-        object.__setattr__(self, "semi_rotameric_libraries", semi)
 
 
 def _d_table_name(table_name: str) -> str:
@@ -142,7 +129,16 @@ def _mirror_wells(wells: np.ndarray, n_per_column: np.ndarray) -> np.ndarray:
     return n_per_column[None, :] + 1 - wells
 
 
-def _reflect(table: np.ndarray, dims, start, step) -> np.ndarray:
+@lru_cache(maxsize=32)
+def _flat_reflection(shape, offsets):
+    """Map reflected grid coordinates to flat row-major indices."""
+    indices = np.zeros((), dtype=np.intp)
+    for size, offset in zip(shape, offsets):
+        indices = indices[..., None] * size + (offset - np.arange(size)) % size
+    return indices.ravel()
+
+
+def _reflect(table: np.ndarray, dims, start, step, *, contiguous=False) -> np.ndarray:
     """Permute reflected points onto the grid from ``_reflected_grid_start``.
 
     Point k moves to (c - k) modulo the number of bins, where c is the nearest
@@ -152,25 +148,34 @@ def _reflect(table: np.ndarray, dims, start, step) -> np.ndarray:
     if not dims:
         return table.copy()
     axes = tuple(d % table.ndim for d in dims)
+    first, stop = axes[0], axes[-1] + 1
+    consecutive = axes == tuple(range(first, stop))
+    shape = table.shape[first:stop]
+    if (
+        len(axes) > 1
+        and consecutive
+        and table.flags.c_contiguous
+        and len(axes) == len(start) == len(step)
+        and 0 < prod(shape) <= 65536
+    ):
+        offsets = tuple(round(-2.0 * float(s) / float(d)) for s, d in zip(start, step))
+        indices = _flat_reflection(shape, offsets)
+        flat = table.reshape((*table.shape[:first], indices.size, *table.shape[stop:]))
+        if contiguous:  # Torch consumes a C-contiguous host array.
+            return flat.take(indices, axis=first).reshape(table.shape)
+        # NumPy's advanced indexing preserves the original result strides and owner.
+        return flat[(slice(None),) * first + (indices.reshape(shape),)]
     perms = tuple(
-        (
-            int(round(-2.0 * float(dim_start) / float(dim_step)))
-            - np.arange(table.shape[a])
-        )
-        % table.shape[a]
-        for a, dim_start, dim_step in zip(axes, start, step)
+        (round(-2 * float(s) / float(d)) - np.arange(table.shape[a])) % table.shape[a]
+        for a, s, d in zip(axes, start, step)
     )
     if len(axes) == 1:
-        return np.take(table, perms[0], axis=axes[0])
-    if axes == tuple(range(axes[0], axes[0] + len(axes))):
-        idx = [slice(None)] * table.ndim
-        for a, g in zip(axes, np.ix_(*perms)):
-            idx[a] = g
-        return table[tuple(idx)]
-    out = table
-    for a, p in zip(axes, perms):
-        out = np.take(out, p, axis=a)
-    return out
+        return table.take(perms[0], axis=first)
+    if consecutive:
+        return table[(slice(None),) * first + np.ix_(*perms)]
+    for axis, perm in zip(axes, perms):
+        table = table.take(perm, axis=axis)
+    return table
 
 
 def _reflected_grid_start(start, step):
@@ -201,7 +206,7 @@ def _mirror_record(source, **changes):
     return attr.evolve(source, **changes)
 
 
-def _mirror_rotameric_data(data):
+def _mirror_rotameric_data(data, *, contiguous=False):
     dims, start, step = _backbone_dims(data)
     target_start = [_reflected_grid_start(s, d) for s, d in zip(start, step)]
     # The default aligned grids retain the same tensor and physical origin.
@@ -214,22 +219,29 @@ def _mirror_rotameric_data(data):
     # the rotamer table and its aliases share one count per chi, or an alias
     #    will redirect onto a well tuple that no row carries
     counts = _wells_per_chi(data)
-    n_chi = data.rotamers.shape[1]
     alias = data.rotamer_alias
-    rotamer_means = -_reflect(data.rotamer_means, dims, start, step)
+    n_chi = data.rotamers.shape[1]
+
+    def reflect(table, axes=dims):
+        return _reflect(table, axes, start, step, contiguous=contiguous)
+
+    rotamer_means = reflect(data.rotamer_means)
+    # NumPy unary minus produces owned storage with native byte order.
+    out = rotamer_means if contiguous and rotamer_means.dtype.isnative else None
+    rotamer_means = np.negative(rotamer_means, out=out)
     return _mirror_record(
         data,
         backbone_is_mirrored=not was_mirrored,
         backbone_dihedral_start=target_start,
         backbone_source_start=None if was_mirrored else data.backbone_dihedral_start,
         rotamers=_mirror_wells(data.rotamers, counts),
-        rotamer_probabilities=_reflect(data.rotamer_probabilities, dims, start, step),
+        rotamer_probabilities=reflect(data.rotamer_probabilities),
         rotamer_means=rotamer_means,
-        rotamer_stdvs=_reflect(data.rotamer_stdvs, dims, start, step),
+        rotamer_stdvs=reflect(data.rotamer_stdvs),
         # entries name rows, which keep their positions; only the backbone bin
         #    they are read from reflects
-        prob_sorted_rot_inds=_reflect(
-            data.prob_sorted_rot_inds, tuple(d - 1 for d in dims), start, step
+        prob_sorted_rot_inds=reflect(
+            data.prob_sorted_rot_inds, tuple(d - 1 for d in dims)
         ),
         rotamer_alias=(
             np.concatenate(
@@ -245,19 +257,17 @@ def _mirror_rotameric_data(data):
     )
 
 
-def _mirror_rotameric_library(
-    library,
-):
+def _mirror_rotameric_library(library, *, contiguous=False):
     return attr.evolve(
         library,
         table_name=_d_table_name(library.table_name),
-        rotameric_data=_mirror_rotameric_data(library.rotameric_data),
+        rotameric_data=_mirror_rotameric_data(
+            library.rotameric_data, contiguous=contiguous
+        ),
     )
 
 
-def _mirror_semi_rotameric_library(
-    library,
-):
+def _mirror_semi_rotameric_library(library, *, contiguous=False):
     data = library.rotameric_data
     dims, start, step = _backbone_dims(data)
     # the non-rotameric chi is the trailing axis and negates with the rest
@@ -266,17 +276,16 @@ def _mirror_semi_rotameric_library(
         (*dims, library.nonrotameric_chi_probabilities.ndim - 1),
         [*start, library.non_rot_chi_start],
         [*step, library.non_rot_chi_step],
+        contiguous=contiguous,
     )
     chi_rotamers = library.rotameric_chi_rotamers
     return _mirror_record(
         library,
         table_name=_d_table_name(library.table_name),
-        rotameric_data=_mirror_rotameric_data(data),
+        rotameric_data=_mirror_rotameric_data(data, contiguous=contiguous),
         non_rot_chi_start=_reflected_grid_start(
             library.non_rot_chi_start, library.non_rot_chi_step
         ),
-        non_rot_chi_step=library.non_rot_chi_step,
-        non_rot_chi_period=library.non_rot_chi_period,
         rotameric_chi_rotamers=_mirror_wells(chi_rotamers, chi_rotamers.max(axis=0)),
         nonrotameric_chi_probabilities=nonrot,
         # a well spanning [left, right] spans [-right, -left] mirrored
@@ -342,35 +351,25 @@ def _with_mirrored_libraries(
     if not added:
         return library
 
-    rot_base, semi_base = library.rotameric_libraries, library.semi_rotameric_libraries
+    rot, semi = library.rotameric_libraries, library.semi_rotameric_libraries
+
+    def needed(base):
+        return (lib for lib in base if lib.table_name in required)
+
     if isinstance(library, _LazyMirroredLibraryMixin):
-        rot_req = frozenset(
-            lib.table_name for lib in rot_base if lib.table_name in required
+        result = attr.evolve(library, dun_lookup=tuple(lookup))
+        _register_pending_mirrors(
+            result,
+            {lib.table_name for lib in needed(rot)},
+            {lib.table_name for lib in needed(semi)},
+            mirror_rotameric,
+            mirror_semi,
         )
-        semi_req = frozenset(
-            lib.table_name for lib in semi_base if lib.table_name in required
-        )
-        result = attr.evolve(
-            library,
-            dun_lookup=tuple(lookup),
-            rotameric_libraries=rot_base,
-            semi_rotameric_libraries=semi_base,
-        )
-        if rot_req or semi_req:
-            _register_pending_mirrors(
-                result, rot_req, semi_req, mirror_rotameric, mirror_semi
-            )
         return result
 
     return attr.evolve(
         library,
         dun_lookup=tuple(lookup),
-        rotameric_libraries=(
-            *rot_base,
-            *(mirror_rotameric(lib) for lib in rot_base if lib.table_name in required),
-        ),
-        semi_rotameric_libraries=(
-            *semi_base,
-            *(mirror_semi(lib) for lib in semi_base if lib.table_name in required),
-        ),
+        rotameric_libraries=(*rot, *(mirror_rotameric(lib) for lib in needed(rot))),
+        semi_rotameric_libraries=(*semi, *(mirror_semi(lib) for lib in needed(semi))),
     )

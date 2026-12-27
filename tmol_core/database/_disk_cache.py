@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import suppress
 import hashlib
 import os
 import pickle
@@ -55,9 +56,14 @@ def _directory_content_digest(directories: tuple[str, ...]) -> str:
             digest.update(len(rel_bytes).to_bytes(8, "big"))
             digest.update(rel_bytes)
             with open(full_path, "rb") as infile:
-                data = infile.read()
-            digest.update(len(data).to_bytes(8, "big"))
-            digest.update(data)
+                size = os.fstat(infile.fileno()).st_size
+                digest.update(size.to_bytes(8, "big"))
+                chunk_size = min(size + 1, 8 * 1024 * 1024)
+                while chunk := infile.read(chunk_size):
+                    digest.update(chunk)
+                    del chunk  # Release the buffer before reading the next block.
+                if infile.tell() != size:
+                    raise OSError(f"Size changed while hashing {full_path}")
     return digest.hexdigest()
 
 
@@ -100,16 +106,14 @@ def load_or_build_snapshot(
     except OSError:
         return builder()
 
-    key_bytes = key.encode("ascii")
+    header = _MAGIC + key.encode("ascii")
     if os.path.isfile(cache_path):
         try:
             with open(cache_path, "rb") as infile:
-                magic = infile.read(len(_MAGIC))
-                stored_key = infile.read(len(key_bytes))
-                if magic == _MAGIC and stored_key == key_bytes:
+                if infile.read(len(header)) == header:
                     return pickle.load(infile)
         except Exception:
-            pass
+            pass  # Corrupt or incompatible snapshot.
 
     value = builder()
 
@@ -124,19 +128,15 @@ def load_or_build_snapshot(
             delete=False,
         ) as tmp_file:
             tmp_path = tmp_file.name
-            tmp_file.write(_MAGIC)
-            tmp_file.write(key_bytes)
+            tmp_file.write(header)
             pickle.dump(value, tmp_file, protocol=pickle.HIGHEST_PROTOCOL)
-            tmp_file.flush()
         os.replace(tmp_path, cache_path)
         tmp_path = None
     except Exception:
         pass
     finally:
         if tmp_path is not None:
-            try:
+            with suppress(OSError):
                 os.unlink(tmp_path)
-            except OSError:
-                pass
 
     return value

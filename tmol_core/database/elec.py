@@ -1,11 +1,13 @@
 import os
 from collections.abc import Iterable
+from typing import Tuple
 
 import attr
 import cattr
-from tmol_core._yaml import _load_yaml, _existing_paths
 
-from typing import Tuple
+from tmol_core._yaml import _existing_paths
+
+from ._yaml import _load_yaml
 
 
 @attr.s(auto_attribs=True, frozen=True, slots=True)

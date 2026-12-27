@@ -1,25 +1,12 @@
-import attr
-from tmol_core._yaml import _load_yaml
-
-from itertools import permutations
+from collections import Counter
+from itertools import permutations, product
 from typing import Dict, FrozenSet, List, Optional, Tuple
 
-# ---------------------------------------------------------------------------
-# Bond-type bin constants (mirror Rosetta's bin_from_bond)
-#
-#   btidx = ((BondName - 1) << 1) + BondRingness
-#     BondName:    SingleBond=1, DoubleBond=2, TripleBond=3, AromaticBond=4
-#     BondRingness: NotInRing=1, InRing=2
-#
-#   Results:  Single+NotInRing=1, Single+InRing=2,
-#             Double+NotInRing=3, Double+InRing=4,
-#             Triple+NotInRing=5, Triple+InRing=6,
-#             Aromatic+NotInRing=7, Aromatic+InRing=8
-#   Wildcard (~) bin: 0 (not a valid query bin, but used for bin_count)
-# ---------------------------------------------------------------------------
+import attr
 
-# Which Rosetta bond bins each database bond-char covers (for btidx 1-8).
-# An entry matches a query bond if query btidx is in the entry's covered set.
+from ._yaml import _load_yaml
+
+# Covered Rosetta bond bins: odd/even means acyclic/cyclic for each bond order.
 _BOND_CHAR_COVERED_BINS: Dict[str, frozenset] = {
     "~": frozenset({1, 2, 3, 4, 5, 6, 7, 8}),  # any of 8 bond types
     "@": frozenset({2, 4, 6, 8}),  # any bond, in ring
@@ -27,12 +14,6 @@ _BOND_CHAR_COVERED_BINS: Dict[str, frozenset] = {
     "=": frozenset({3, 4}),  # double,   ring or not
     "#": frozenset({5, 6}),  # triple,   ring or not
     ":": frozenset({7, 8}),  # aromatic, ring or not
-}
-
-# Number of bins each bond-char covers.  Mirrors Rosetta's indicesBT.size():
-# more bins = less specific = higher multiplicity.
-_BOND_CHAR_BIN_COUNT: Dict[str, int] = {
-    c: len(bins) for c, bins in _BOND_CHAR_COVERED_BINS.items()
 }
 
 
@@ -143,7 +124,6 @@ class GenBondedDatabase:
             covered = _BOND_CHAR_COVERED_BINS.get(entry.bond)
             if covered is None:
                 continue
-            bin_count = _BOND_CHAR_BIN_COUNT.get(entry.bond, 1)
             et1, et2, et3, et4 = entry.atoms
             atom_cov = (
                 self.coverage.get(et1, 1)
@@ -151,20 +131,22 @@ class GenBondedDatabase:
                 * self.coverage.get(et3, 1)
                 * self.coverage.get(et4, 1)
             )
-            mult = bin_count * mm4 + atom_cov
+            mult = len(covered) * mm4 + atom_cov
             record = ((mult, order), covered, entry)
             # Native table layout depends on insertion order. Index each
             # direction once, including when the two directions coincide.
-            for key in dict.fromkeys((entry.atoms, entry.atoms[::-1])):
-                index.setdefault(key, []).append(record)
+            index.setdefault(entry.atoms, []).append(record)
+            reverse = entry.atoms[::-1]
+            if reverse != entry.atoms:
+                index.setdefault(reverse, []).append(record)
         for bucket in index.values():
             bucket.sort(key=lambda r: r[0])
 
         imp_index = self._improper_index
         for order, entry in enumerate(self.impropers):
-            ec, eb1, eb2, eb3 = entry.atoms
-            for pe1, pe2, pe3 in permutations((eb1, eb2, eb3)):
-                imp_index.setdefault((ec, pe1, pe2, pe3), (order, entry))
+            center, a, b, c = entry.atoms
+            for neighbors in permutations((a, b, c)):
+                imp_index.setdefault((center, *neighbors), (order, entry))
 
     @classmethod
     def from_file(cls, path: str) -> "GenBondedDatabase":
@@ -177,10 +159,9 @@ class GenBondedDatabase:
         }
         rosetta_typed = frozenset(raw.get("rosetta_atoms", {}))
 
-        coverage: Dict[str, int] = {}
-        for hier in atom_hierarchy.values():
-            for h_type in hier:
-                coverage[h_type] = coverage.get(h_type, 0) + 1
+        coverage = dict(
+            Counter(t for hierarchy in atom_hierarchy.values() for t in hierarchy)
+        )
 
         torsions = []
         for entry in raw.get("torsions", []):
@@ -189,12 +170,9 @@ class GenBondedDatabase:
             assert len(k_list) == 4, f"Expected 4 components, got {atoms_raw}"
             torsions.append(
                 GenBondedTorsionEntry(
-                    atoms=tuple(atoms_raw),
-                    bond=entry.get("bond"),
-                    k1=float(k_list[0]),
-                    k2=float(k_list[1]),
-                    k3=float(k_list[2]),
-                    k4=float(k_list[3]),
+                    tuple(atoms_raw),
+                    entry.get("bond"),
+                    *(float(k_list[i]) for i in range(4)),
                     offset=float(entry.get("offset", 0.0)),
                 )
             )
@@ -233,10 +211,6 @@ class GenBondedDatabase:
         """Return a dict mapping every chemical type string to a unique int index."""
         return {ct: i for i, ct in enumerate(self.all_type_names())}
 
-    # ------------------------------------------------------------------
-    # Parameter lookup helpers
-    # ------------------------------------------------------------------
-
     def hierarchy_for(self, atom_type: str) -> List[str]:
         """Return the fallback list for *atom_type*, defaulting to [atom_type]."""
         return self.atom_hierarchy.get(atom_type, [atom_type])
@@ -269,32 +243,16 @@ class GenBondedDatabase:
         btidx = _bond_btidx(bond_type_int, is_ring)
         index = self._torsion_index
 
-        h1 = self.hierarchy_for(type1)
-        h2 = self.hierarchy_for(type2)
-        h3 = self.hierarchy_for(type3)
-        h4 = self.hierarchy_for(type4)
-
+        hierarchies = map(self.hierarchy_for, (type1, type2, type3, type4))
         best_entry = None
         best_priority = (float("inf"), 0)
-
-        # Enumerate the (small) Cartesian product of the four hierarchies and
-        # probe the precomputed index.  Reversed-direction matches are already
-        # represented in the index, so a single direction of iteration suffices.
-        for e1 in h1:
-            for e2 in h2:
-                for e3 in h3:
-                    for e4 in h4:
-                        bucket = index.get((e1, e2, e3, e4))
-                        if bucket is None:
-                            continue
-                        for priority, covered, entry in bucket:
-                            if priority >= best_priority:
-                                break
-                            if btidx in covered:
-                                best_priority = priority
-                                best_entry = entry
-                                break
-
+        for bucket in filter(None, map(index.get, product(*hierarchies))):
+            for priority, covered, entry in bucket:
+                if priority >= best_priority:
+                    break
+                if btidx in covered:
+                    best_priority, best_entry = priority, entry
+                    break
         return best_entry
 
     def find_improper_params(

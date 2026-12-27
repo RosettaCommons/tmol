@@ -9,7 +9,7 @@ import attr
 import numpy as np
 from cattr import structure
 
-from tmol_core._yaml import _load_yaml
+from ._yaml import _load_yaml
 from .content_hash import _content_hash
 from .mirrored_dunbrack import _LazyMirroredLibraryMixin
 from .library_records import (
@@ -30,10 +30,25 @@ from .metal_coordination import MetalCoordinationDatabase
 from .na_torsion import NaTorsionDatabase
 
 
-def _readonly(arr, dtype=None):
-    arr = np.asarray(arr, dtype=dtype)
+def _archive_array(data, key, dtype=None):
+    """Freeze an independently decoded NPZ member in owned storage."""
+    arr = np.asarray(data[key], dtype=dtype)
     if not arr.flags.owndata:
-        arr = arr.copy()
+        # np.load returns a fresh 1-D owner reshaped to the NPY header. Reuse
+        # that allocation only for a full C-order view of the same dtype.
+        owner = arr.base
+        if (
+            isinstance(owner, np.ndarray)
+            and owner.flags.owndata
+            and owner.ndim == 1
+            and arr.flags.c_contiguous
+            and owner.dtype == arr.dtype
+            and owner.size == arr.size > 0
+        ):
+            owner.resize(arr.shape)
+            arr = owner
+        else:
+            arr = arr.copy()
     arr.setflags(write=False)
     return arr
 
@@ -44,7 +59,7 @@ def _load_backbone_tables(path, record_type, array_fields):
             record_type(
                 table_id=str(data[f"t{i}__table_id"]),
                 **{
-                    field: _readonly(data[f"t{i}__{field}"], dtype=np.float32)
+                    field: _archive_array(data, f"t{i}__{field}", dtype=np.float32)
                     for field in array_fields
                 },
                 bbstep=tuple(float(x) for x in data[f"t{i}__bbstep"]),
@@ -190,59 +205,41 @@ class DunbrackRotamerLibrary(_LazyMirroredLibraryMixin):
         ``rot{i}__...`` / ``semi{i}__...`` prefixes, plus ``__n_rot``
         and ``__n_semi`` counters.
         """
-        rot_data_fields = (
-            "rotamers",
-            "rotamer_probabilities",
-            "rotamer_means",
-            "rotamer_stdvs",
-            "prob_sorted_rot_inds",
-            "backbone_dihedral_start",
-            "backbone_dihedral_step",
-            "rotamer_alias",
-        )
 
-        def _load_rot_data(data, prefix: str) -> RotamericDataForAA:
-            mirror_key = prefix + "data__backbone_is_mirrored"
-            source_key = prefix + "data__backbone_source_start"
-            return RotamericDataForAA(
-                **{
-                    field: _readonly(data[prefix + "data__" + field])
-                    for field in rot_data_fields
-                },
-                backbone_is_mirrored=(
-                    bool(data[mirror_key]) if mirror_key in data else False
-                ),
-                backbone_source_start=(
-                    _readonly(data[source_key]) if source_key in data else None
-                ),
-            )
-
+        required = [
+            f.name for f in attr.fields(RotamericDataForAA) if f.default is attr.NOTHING
+        ]
         with np.load(npz_path, allow_pickle=False) as data:
-            rot_libs = tuple(
-                RotamericAADunbrackLibrary(
-                    table_name=str(data[f"rot{i}__table_name"]),
-                    rotameric_data=_load_rot_data(data, f"rot{i}__"),
-                )
-                for i in range(int(data["__n_rot"]))
+
+            def entries(kind, lib_type):
+                for i in range(int(data[f"__n_{kind}"])):
+                    prefix = f"{kind}{i}__"
+                    name = str(data[prefix + "table_name"])
+                    rot = prefix + "data__"
+                    fields = {key: _archive_array(data, rot + key) for key in required}
+                    if (key := rot + "backbone_is_mirrored") in data:
+                        fields["backbone_is_mirrored"] = bool(data[key])
+                    if (key := rot + "backbone_source_start") in data:
+                        fields["backbone_source_start"] = _archive_array(data, key)
+                    extra = {}
+                    if kind == "semi":
+                        for key in (
+                            "non_rot_chi_start",
+                            "non_rot_chi_step",
+                            "non_rot_chi_period",
+                        ):
+                            extra[key] = float(data[prefix + key])
+                        for key in (
+                            "rotameric_chi_rotamers",
+                            "nonrotameric_chi_probabilities",
+                            "rotamer_boundaries",
+                        ):
+                            extra[key] = _archive_array(data, prefix + key)
+                    yield lib_type(name, RotamericDataForAA(**fields), **extra)
+
+            return tuple(entries("rot", RotamericAADunbrackLibrary)), tuple(
+                entries("semi", SemiRotamericAADunbrackLibrary)
             )
-            semi_libs = tuple(
-                SemiRotamericAADunbrackLibrary(
-                    table_name=str(data[f"semi{i}__table_name"]),
-                    rotameric_data=_load_rot_data(data, f"semi{i}__"),
-                    non_rot_chi_start=float(data[f"semi{i}__non_rot_chi_start"]),
-                    non_rot_chi_step=float(data[f"semi{i}__non_rot_chi_step"]),
-                    non_rot_chi_period=float(data[f"semi{i}__non_rot_chi_period"]),
-                    rotameric_chi_rotamers=_readonly(
-                        data[f"semi{i}__rotameric_chi_rotamers"]
-                    ),
-                    nonrotameric_chi_probabilities=_readonly(
-                        data[f"semi{i}__nonrotameric_chi_probabilities"]
-                    ),
-                    rotamer_boundaries=_readonly(data[f"semi{i}__rotamer_boundaries"]),
-                )
-                for i in range(int(data["__n_semi"]))
-            )
-        return (rot_libs, semi_libs)
 
     @classmethod
     def from_file(cls, path):

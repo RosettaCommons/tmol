@@ -17,6 +17,17 @@ def _prepare(record, operation):
     originals = {}
     device = None
 
+    def transform(value, convert):
+        if attr.has(type(value)):
+            return attr.evolve(
+                value,
+                **{
+                    f.name: transform(getattr(value, f.name), convert)
+                    for f in attr.fields(type(value))
+                },
+            )
+        return convert(value)
+
     def host(value):
         nonlocal device
         if isinstance(value, torch.Tensor):
@@ -24,14 +35,6 @@ def _prepare(record, operation):
             array = value.detach().cpu().numpy()
             originals[id(array)] = value
             return array
-        if attr.has(type(value)):
-            return attr.evolve(
-                value,
-                **{
-                    field.name: host(getattr(value, field.name))
-                    for field in attr.fields(type(value))
-                },
-            )
         return value
 
     def restore(value):
@@ -40,17 +43,9 @@ def _prepare(record, operation):
             if original is not None:
                 return original
             return torch.from_numpy(np.ascontiguousarray(value)).to(device=device)
-        if attr.has(type(value)):
-            return attr.evolve(
-                value,
-                **{
-                    field.name: restore(getattr(value, field.name))
-                    for field in attr.fields(type(value))
-                },
-            )
         return value
 
-    return restore(operation(host(record)))
+    return transform(operation(transform(record, host), contiguous=True), restore)
 
 
 def _mirror_rotameric_data(data):

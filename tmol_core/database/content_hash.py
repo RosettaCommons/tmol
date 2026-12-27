@@ -38,12 +38,12 @@ def _content_hash(*parts, array_view=None) -> str:
     """A sha256 over attrs records, arrays and scalars, in the order given."""
     if array_view is None and len(parts) == 1:
         part = parts[0]
-        if is_deeply_immutable(part):
-            try:
-                weakref.ref(part)
-            except TypeError:
-                pass
-            else:
+        try:
+            weakref.ref(part)
+        except TypeError:
+            pass
+        else:
+            if is_deeply_immutable(part):
                 return _IMMUTABLE_HASH_CACHE.get_or_create(
                     part,
                     (),
