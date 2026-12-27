@@ -280,3 +280,47 @@ def test_prepared_opth_rejects_unhashable_snapshot_annotation_name(torch_device)
         pose, flip_NHQ=False, state={**state, "annotations": np_anns}
     )
     restored.bind(pose)
+
+
+def test_prepared_opth_rejects_non_tensor_bondsep(torch_device):
+    pose = extended_pose_stack_from_sequences("LSVA", device=torch_device).replace()
+    bad = pose.replace(inter_block_bondsep="not-a-bondsep")
+    with pytest.raises(ValueError, match="inter_block_bondsep"):
+        PreparedOptHTask(bad, flip_NHQ=False)
+
+
+def test_prepared_opth_rejects_mutated_derived_caches_in_batch(torch_device):
+    pose = extended_pose_stack_from_sequences("LSVA", device=torch_device).replace()
+    prepared = PreparedOptHTask(pose, flip_NHQ=False)
+    # Populate all derived int64 caches on a live pose before mutating one.
+    _ = pose.block_coord_offset64
+    _ = pose.block_type_ind64
+    _ = pose.inter_residue_connections64
+    _ = pose.chain_id64
+    prepared.bind(pose)
+
+    pose.chain_id64[0, 0] = 99
+    with pytest.raises(ValueError, match="chain_id64"):
+        prepared.bind(pose)
+
+
+def test_prepared_opth_rejects_none_required_topology_and_aliased_mutation(
+    torch_device,
+):
+    import copy
+
+    pose = extended_pose_stack_from_sequences("LSVA", device=torch_device).replace()
+    for field in ("block_coord_offset", "inter_residue_connections", "block_type_ind"):
+        with pytest.raises(ValueError, match=field):
+            PreparedOptHTask(pose.replace(**{field: None}), flip_NHQ=False)
+
+    prepared = PreparedOptHTask(pose, flip_NHQ=False)
+    orig = int(pose.block_type_ind[0, 0])
+    alias = copy.copy(pose.block_type_ind)
+    alias[0, 0] = orig + 1
+    snap = prepared.snapshot()
+    assert int(snap["topology"]["block_type_ind"][0, 0]) == orig
+    pose._i64_cache.clear()
+    _ = pose.block_type_ind64
+    with pytest.raises(ValueError, match="block_type_ind64"):
+        prepared.bind(pose)
