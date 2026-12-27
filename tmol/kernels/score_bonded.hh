@@ -894,11 +894,9 @@ struct Disulfide {
     std::apply(
         [&](auto... a) {
           if constexpr (Fill)
-            disulfide_rotamer_fill_native<Ops, D, Real, int32_t>(
-                ctx, c.rot_off, a..., out...);
+            disulfide_rotamer_fill_native<Ops, D>(ctx, c.rot_off, a..., out...);
           else
-            disulfide_rotamer_count_native<Ops, D, Real, int32_t>(
-                ctx, a..., out...);
+            disulfide_rotamer_count_native<Ops, D>(ctx, a..., out...);
         },
         args);
   }

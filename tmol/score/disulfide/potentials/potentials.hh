@@ -125,14 +125,7 @@ TMOL_DEVICE_FUNC void accumulate_disulfide(
   auto B_CA = coords[B_CA_ind];
 
   auto ssdist = distance<Real>::V_dV(A_S, B_S);
-  auto csang_1 = pt_interior_angle<Real>::V_dV(A_CB, A_S, B_S);
-  auto csang_2 = pt_interior_angle<Real>::V_dV(B_CB, B_S, A_S);
   auto dihed = dihedral_angle<Real>::V_dV(A_CB, A_S, B_S, B_CB);
-  auto disulf_ca_dihedral_angle_1 =
-      dihedral_angle<Real>::V_dV(A_CA, A_CB, A_S, B_S);
-  auto disulf_ca_dihedral_angle_2 =
-      dihedral_angle<Real>::V_dV(B_CA, B_CB, B_S, A_S);
-
   const Real MEST = exp(-20.0);
 
   Real score = -params1.shift;
@@ -163,34 +156,24 @@ TMOL_DEVICE_FUNC void accumulate_disulfide(
   {  // Calculate Angles
     // Score
     Real ang_score(0);
-    Real angle1(csang_1.V), angle2(csang_2.V);
-    ang_score +=
-        params1.wt_ang
-        * (-params1.a_logA - params1.a_kappa * cos(angle1 - params1.a_mu));
-    ang_score +=
-        params1.wt_ang
-        * (-params1.a_logA - params1.a_kappa * cos(angle2 - params1.a_mu));
-    score += ang_score;
-
-    // Derivatives
-    if (compute_derivs) {
-      Real dscore_a =
-          params1.a_kappa * sin(angle1 - params1.a_mu) * params1.wt_ang;
-      Real dscore_b =
-          params1.a_kappa * sin(angle2 - params1.a_mu) * params1.wt_ang;
-      accumulate_disulfide_grad<D, GradReal, Real>(
-          dV_dx, A_CB_ind, dscore_a * csang_1.dV_dA * dTdV);
-      accumulate_disulfide_grad<D, GradReal, Real>(
-          dV_dx, A_S_ind, dscore_a * csang_1.dV_dB * dTdV);
-      accumulate_disulfide_grad<D, GradReal, Real>(
-          dV_dx, B_S_ind, dscore_a * csang_1.dV_dC * dTdV);
-      accumulate_disulfide_grad<D, GradReal, Real>(
-          dV_dx, B_CB_ind, dscore_b * csang_2.dV_dA * dTdV);
-      accumulate_disulfide_grad<D, GradReal, Real>(
-          dV_dx, B_S_ind, dscore_b * csang_2.dV_dB * dTdV);
-      accumulate_disulfide_grad<D, GradReal, Real>(
-          dV_dx, A_S_ind, dscore_b * csang_2.dV_dC * dTdV);
+#pragma unroll 1
+    for (int side = 0; side < 2; ++side) {
+      auto a = pt_interior_angle<Real>::V_dV(
+          side ? B_CB : A_CB, side ? B_S : A_S, side ? A_S : B_S);
+      Real const delta = a.V - params1.a_mu;
+      ang_score +=
+          params1.wt_ang * (-params1.a_logA - params1.a_kappa * cos(delta));
+      if (compute_derivs) {
+        Real const slope = params1.a_kappa * sin(delta) * params1.wt_ang;
+        accumulate_disulfide_grad<D>(
+            dV_dx, side ? B_CB_ind : A_CB_ind, slope * a.dV_dA * dTdV);
+        accumulate_disulfide_grad<D>(
+            dV_dx, side ? B_S_ind : A_S_ind, slope * a.dV_dB * dTdV);
+        accumulate_disulfide_grad<D>(
+            dV_dx, side ? A_S_ind : B_S_ind, slope * a.dV_dC * dTdV);
+      }
     }
+    score += ang_score;
   }
 
   {  // SS dihed
@@ -210,34 +193,30 @@ TMOL_DEVICE_FUNC void accumulate_disulfide(
     }
   }
 
-  {  // CB-S dihed
-    auto cs1 = cs_dihedral(disulf_ca_dihedral_angle_1.V, params1);
-    auto cs2 = cs_dihedral(disulf_ca_dihedral_angle_2.V, params2);
-    score += params1.wt_dih_cs * cs1.V + params2.wt_dih_cs * cs2.V;
+  Real cs_score = 0;
+#pragma unroll 1
+  for (int side = 0; side < 2; ++side) {
+    auto angle = dihedral_angle<Real>::V_dV(
+        side ? B_CA : A_CA,
+        side ? B_CB : A_CB,
+        side ? B_S : A_S,
+        side ? A_S : B_S);
+    auto const& params_side = side ? params2 : params1;
+    auto const cs = cs_dihedral(angle.V, params_side);
+    cs_score += params_side.wt_dih_cs * cs.V;
     if (compute_derivs) {
-      Real dscore_cs = params1.wt_dih_cs * cs1.dV;
-
-      accumulate_disulfide_grad<D, GradReal, Real>(
-          dV_dx, A_CA_ind, dscore_cs * disulf_ca_dihedral_angle_1.dV_dI * dTdV);
-      accumulate_disulfide_grad<D, GradReal, Real>(
-          dV_dx, A_CB_ind, dscore_cs * disulf_ca_dihedral_angle_1.dV_dJ * dTdV);
-      accumulate_disulfide_grad<D, GradReal, Real>(
-          dV_dx, A_S_ind, dscore_cs * disulf_ca_dihedral_angle_1.dV_dK * dTdV);
-      accumulate_disulfide_grad<D, GradReal, Real>(
-          dV_dx, B_S_ind, dscore_cs * disulf_ca_dihedral_angle_1.dV_dL * dTdV);
-
-      dscore_cs = params2.wt_dih_cs * cs2.dV;
-
-      accumulate_disulfide_grad<D, GradReal, Real>(
-          dV_dx, B_CA_ind, dscore_cs * disulf_ca_dihedral_angle_2.dV_dI * dTdV);
-      accumulate_disulfide_grad<D, GradReal, Real>(
-          dV_dx, B_CB_ind, dscore_cs * disulf_ca_dihedral_angle_2.dV_dJ * dTdV);
-      accumulate_disulfide_grad<D, GradReal, Real>(
-          dV_dx, B_S_ind, dscore_cs * disulf_ca_dihedral_angle_2.dV_dK * dTdV);
-      accumulate_disulfide_grad<D, GradReal, Real>(
-          dV_dx, A_S_ind, dscore_cs * disulf_ca_dihedral_angle_2.dV_dL * dTdV);
+      Real const dscore = params_side.wt_dih_cs * cs.dV;
+      accumulate_disulfide_grad<D>(
+          dV_dx, side ? B_CA_ind : A_CA_ind, dscore * angle.dV_dI * dTdV);
+      accumulate_disulfide_grad<D>(
+          dV_dx, side ? B_CB_ind : A_CB_ind, dscore * angle.dV_dJ * dTdV);
+      accumulate_disulfide_grad<D>(
+          dV_dx, side ? B_S_ind : A_S_ind, dscore * angle.dV_dK * dTdV);
+      accumulate_disulfide_grad<D>(
+          dV_dx, side ? A_S_ind : B_S_ind, dscore * angle.dV_dL * dTdV);
     }
   }
+  score += cs_score;
 
   if (V != nullptr) {
     // Atomic even for block-pair scoring: rotamer-pair scoring assigns one

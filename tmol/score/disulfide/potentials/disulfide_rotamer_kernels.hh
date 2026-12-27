@@ -10,7 +10,6 @@ namespace tmol::score::disulfide::potentials {
 template <
     template <tmol::Device> class DeviceDispatch,
     tmol::Device D,
-    typename Real,
     typename Int>
 void disulfide_rotamer_count_native(
     ContextManager& mgr,
@@ -72,7 +71,6 @@ void disulfide_rotamer_count_native(
 template <
     template <tmol::Device> class DeviceDispatch,
     tmol::Device D,
-    typename Real,
     typename Int>
 void disulfide_rotamer_fill_native(
     ContextManager& mgr,

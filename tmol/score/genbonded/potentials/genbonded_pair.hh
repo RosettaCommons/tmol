@@ -339,23 +339,22 @@ TMOL_DEVICE_FUNC int inter_block_torsion_parameter(
     GenBondedTables<Real, Int, D> const& t,
     Vec<Int, 4>& atoms,
     bool& source_parameter) {
-  int const block_type1 = a.type, block_type2 = b.type;
-  auto path_a = t.paths[a.type][a.conn][ia];
-  auto path_b = t.paths[b.type][b.conn][ib];
-  if (path_a[0] < 0 || path_b[0] < 0) return -1;
-  int const len_a = common::count_real_atoms(path_a);
-  int const len_b = common::count_real_atoms(path_b);
-  if (len_a + len_b != 4) return -1;
-  // Only the 2+2 split turns about the connection itself, which may
-  // already be scored as backbone omega.
+  // Path slots 0, 1..3, and 4..12 have length 1, 2, and 3. Test the
+  // axis before loading either endpoint: most protein axes are excluded.
+  int const len_a = ia == 0 ? 1 : (ib == 0 ? 3 : 2);
+  int const len_b = 4 - len_a;
   if (len_a == 2 && (t.claimed[a.type][a.conn] || t.claimed[b.type][b.conn]))
     return -1;
-  // For 3+1 paths preparation leaves a zero bin on claimed local axes.
-  // For 2+2 the central pair still determines ownership.
   int const bin = len_a == 3   ? t.bins[a.type][a.conn][ia + 1]
                   : len_b == 3 ? t.bins[b.type][b.conn][ib + 1]
                                : t.bins[a.type][a.conn][0];
-  if (bin == 0) return -1;
+  if (!bin) return -1;
+  auto path_a = t.paths[a.type][a.conn][ia];
+  auto path_b = t.paths[b.type][b.conn][ib];
+  if (path_a[0] < 0 || path_b[0] < 0
+      || common::count_real_atoms(path_a) != len_a
+      || common::count_real_atoms(path_b) != len_b)
+    return -1;
 
   Vec<Int, 3> path_a_rev = {path_a[2], path_a[1], path_a[0]};
   Vec<Int, 4> local_indices, local_block_types;
@@ -369,25 +368,16 @@ TMOL_DEVICE_FUNC int inter_block_torsion_parameter(
   if (len_a == 2 && t.is_rosetta[a.type][local_indices[1]]
       && t.is_rosetta[b.type][local_indices[2]])
     return -1;
-  Int const source_bt = t.source_type[block_type1];
-  bool const same_source_fragments = source_bt == t.source_type[block_type2]
-                                     && source_bt != block_type1
-                                     && source_bt != block_type2;
+  Int const source_bt = t.source_type[a.type];
+  bool const same_source_fragments = source_bt == t.source_type[b.type]
+                                     && source_bt != a.type
+                                     && source_bt != b.type;
   if (same_source_fragments
       && t.source_atom[local_block_types[0]][local_indices[0]]
              > t.source_atom[local_block_types[3]][local_indices[3]]) {
-    for (int pos = 0; pos < 2; ++pos) {
-      int opposite = 3 - pos;
-      Int tmp = atoms[pos];
-      atoms[pos] = atoms[opposite];
-      atoms[opposite] = tmp;
-      tmp = local_indices[pos];
-      local_indices[pos] = local_indices[opposite];
-      local_indices[opposite] = tmp;
-      tmp = local_block_types[pos];
-      local_block_types[pos] = local_block_types[opposite];
-      local_block_types[opposite] = tmp;
-    }
+    atoms.reverseInPlace();
+    local_indices.reverseInPlace();
+    local_block_types.reverseInPlace();
   }
 
   if (same_source_fragments) {
