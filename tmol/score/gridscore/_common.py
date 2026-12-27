@@ -12,17 +12,26 @@ if TYPE_CHECKING:
     from ._movable import MovableAtoms
 
 
+def _cell_width_f64(cell_width: float, dtype: torch.dtype) -> float:
+    if dtype == torch.float32:
+        return float(torch.tensor(cell_width, dtype=torch.float32).item())
+    return float(cell_width)
+
+
 def cell_grid(
     points: torch.Tensor, cell_width: float
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Return the cell-grid origin and dimensions covering ``points``."""
     if points.shape[0] == 0:
         return (
-            torch.zeros(3, dtype=torch.float64, device=points.device),
+            torch.zeros(3, dtype=points.dtype, device=points.device),
             torch.ones(3, dtype=torch.int64, device=points.device),
         )
-    origin = torch.floor(points.amin(dim=0) / cell_width) * cell_width
-    extent = (points.amax(dim=0) - origin) / cell_width
+    width = _cell_width_f64(cell_width, points.dtype)
+    pmin = points.amin(dim=0)
+    origin = (torch.floor(pmin.to(torch.float64) / width) * width).to(points.dtype)
+    origin = torch.minimum(origin, pmin)
+    extent = (points.amax(dim=0).to(torch.float64) - origin.to(torch.float64)) / width
     return origin, extent.floor().long() + 1
 
 
@@ -41,7 +50,10 @@ def build_cell_list(
             torch.zeros(n_cells + 1, dtype=torch.int64, device=anchors.device),
             torch.empty(0, dtype=torch.int64, device=anchors.device),
         )
-    cells = torch.floor((anchors - origin) / cell_width).to(torch.int64)
+    width = _cell_width_f64(cell_width, anchors.dtype)
+    cells = torch.floor(
+        (anchors.to(torch.float64) - origin.to(torch.float64)) / width
+    ).to(torch.int64)
     if bool(((cells < 0) | (cells >= dims)).any()):
         raise RuntimeError(f"{label} fell outside its cell structure")
     linear = (cells[:, 0] * dims[1] + cells[:, 1]) * dims[2] + cells[:, 2]
@@ -84,10 +96,12 @@ class _AnalyticScore(torch.autograd.Function):
         return torch.where(weights != 0, gradients * weights, 0.0).sum(1), None
 
 
-def live_energy(op, data, coords, label):
+def live_energy(op, data, coords, label, *, energy_op=None):
     validate_ligand_coords(coords, data.n_ligand_atoms, label)
     if torch.is_grad_enabled() and coords.requires_grad:
         return _AnalyticScore.apply(coords, partial(op, data))
+    if energy_op is not None:
+        return energy_op(data, coords)
     return op(data, coords)[0]
 
 
@@ -95,6 +109,9 @@ class LiveData:
     """Mixin for frozen dataclasses of tensors moved between device and dtype."""
 
     _float64_fields: ClassVar[frozenset] = frozenset()
+
+    def _rebuild_cell_lists(self, values: dict[str, Any]) -> None:
+        """Rebuild spatial cell indices after a coordinate dtype change."""
 
     def to(self, device: torch.device | str, dtype: torch.dtype):
         """Copy on ``device`` with coordinates and parameters in ``dtype``."""
@@ -109,6 +126,8 @@ class LiveData:
                 )
                 value = value.to(device=device, dtype=target_dtype).contiguous()
             values[f.name] = value
+        if hasattr(self, "cell_origin") and dtype != self.cell_origin.dtype:
+            self._rebuild_cell_lists(values)
         return type(self)(**values)
 
     def _pose_tables(self):

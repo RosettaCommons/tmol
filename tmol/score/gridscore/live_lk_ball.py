@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Sequence
+from typing import Any, Sequence
 
 import numpy as np
 import torch
@@ -35,7 +35,10 @@ from ._common import (
     validate_ligand_coords,
 )
 from ._movable import ligand_variants, live_query_atoms, pose_atom_table
-from .potentials.compiled import live_lk_ball as _live_lk_ball_kernel
+from .potentials.compiled import (
+    live_lk_ball as _live_lk_ball_kernel,
+    live_lk_ball_energy as _live_lk_ball_energy_kernel,
+)
 
 MAX_N_WATER = 4
 
@@ -86,6 +89,53 @@ class LiveLKBallData(LiveData):
             if bool(((polar >= 0) & (slot_of[polar.clamp(min=0)] < 0)).any()):
                 raise ValueError("an LK-ball polar atom is not grid-scored")
         self._set_variant_tables(tables)
+
+    def _rebuild_cell_lists(self, values: dict[str, Any]) -> None:
+        cutoff = float(values["global_params"][0, 4])
+        (
+            values["cell_origin"],
+            values["cell_dims"],
+            values["receptor_cell_offsets"],
+            values["receptor_cell_indices"],
+            values["receptor_polar_cell_offsets"],
+            values["receptor_polar_cell_indices"],
+        ) = _lk_ball_cell_lists(
+            values["receptor_coords"], values["receptor_polar_atoms"], cutoff
+        )
+
+
+def _lk_ball_cell_lists(
+    receptor_coords: torch.Tensor,
+    receptor_polar_atoms: torch.Tensor,
+    cutoff: float,
+) -> tuple[
+    torch.Tensor,
+    torch.Tensor,
+    torch.Tensor,
+    torch.Tensor,
+    torch.Tensor,
+    torch.Tensor,
+]:
+    cell_origin, cell_dims = cell_grid(receptor_coords, cutoff)
+    atom_offsets, atom_indices = build_cell_list(
+        receptor_coords, cell_origin, cell_dims, cutoff, label="receptor LK-ball atom"
+    )
+    polar_offsets, polar_indices = build_cell_list(
+        receptor_coords[receptor_polar_atoms],
+        cell_origin,
+        cell_dims,
+        cutoff,
+        receptor_polar_atoms,
+        "receptor LK-ball atom",
+    )
+    return (
+        cell_origin.contiguous(),
+        cell_dims.contiguous(),
+        atom_offsets,
+        atom_indices,
+        polar_offsets,
+        polar_indices,
+    )
 
 
 def _pack_type_params(term: LKBallEnergyTerm) -> torch.Tensor:
@@ -337,18 +387,14 @@ def build_live_lk_ball_data(
 
     global_params = term._lk_ball_global_params.to(torch.float64).contiguous()
     cutoff = float(global_params[0, 4])
-    cell_origin, cell_dims = cell_grid(receptor_coords, cutoff)
-    atom_offsets, atom_indices = build_cell_list(
-        receptor_coords, cell_origin, cell_dims, cutoff, label="receptor LK-ball atom"
-    )
-    polar_offsets, polar_indices = build_cell_list(
-        receptor_coords[receptor_polar_atoms],
+    (
         cell_origin,
         cell_dims,
-        cutoff,
-        receptor_polar_atoms,
-        "receptor LK-ball atom",
-    )
+        atom_offsets,
+        atom_indices,
+        polar_offsets,
+        polar_indices,
+    ) = _lk_ball_cell_lists(receptor_coords, receptor_polar_atoms, cutoff)
     variant_waters = {}
     if ligand_atom_maps:
         ligand_width = atom_types[0].numel()
@@ -449,11 +495,47 @@ def _live_lk_ball_op(
     )
 
 
+def _live_lk_ball_energy_op(
+    data: LiveLKBallData,
+    ligand_coords: torch.Tensor,
+    *,
+    use_cell_list: bool = True,
+) -> torch.Tensor:
+    return _live_lk_ball_energy_kernel(
+        ligand_coords.contiguous(),
+        data.ligand_atom_params,
+        data.ligand_heavy_atoms,
+        data.ligand_polar_atoms,
+        data.ligand_atom_to_polar,
+        data.ligand_water_kinds,
+        data.ligand_water_atoms,
+        data.ligand_water_params,
+        data.ligand_water_is_ring,
+        data.receptor_coords,
+        data.receptor_params,
+        data.receptor_waters,
+        data.cell_origin,
+        data.cell_dims,
+        data.receptor_cell_offsets,
+        data.receptor_cell_indices,
+        data.receptor_polar_cell_offsets,
+        data.receptor_polar_cell_indices,
+        data.global_params,
+        use_cell_list,
+    )
+
+
 def score_ligand_lk_ball(
     data: LiveLKBallData, ligand_coords: torch.Tensor
 ) -> torch.Tensor:
     """Return four unweighted live LK-ball channels for each ligand pose."""
-    return live_energy(_live_lk_ball_op, data, ligand_coords, "LK-ball")
+    return live_energy(
+        _live_lk_ball_op,
+        data,
+        ligand_coords,
+        "LK-ball",
+        energy_op=_live_lk_ball_energy_op,
+    )
 
 
 def score_ligand_lk_ball_with_gradients(

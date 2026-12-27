@@ -205,6 +205,21 @@ TMOL_HOST_DEVICE_FUNC void cubic_bspline_weights_and_derivatives(
 }
 
 template <typename Real>
+TMOL_HOST_DEVICE_FUNC Real cubic_bspline_weight_tap(Real fraction, int tap) {
+  Real const f2 = fraction * fraction;
+  Real const f3 = f2 * fraction;
+  if (tap == 0) {
+    return Real(1) / Real(6) + (f2 - fraction) * Real(0.5) - f3 / Real(6);
+  } else if (tap == 1) {
+    return Real(2) / Real(3) - f2 + Real(0.5) * f3;
+  } else if (tap == 2) {
+    return Real(1) / Real(6) + Real(0.5) * (fraction + f2 - f3);
+  } else {
+    return f3 / Real(6);
+  }
+}
+
+template <typename Real>
 TMOL_HOST_DEVICE_FUNC void cubic_bspline_weight_and_deriv_tap(
     Real fraction, int tap, TMOL_THREAD Real& w, TMOL_THREAD Real& dw) {
   Real const f2 = fraction * fraction;
@@ -482,6 +497,158 @@ TMOL_HOST_DEVICE_FUNC void contract_grid(
   gradient[0] = s.outside[0] ? Real(0) : gx;
   gradient[1] = s.outside[1] ? Real(0) : gy;
   gradient[2] = s.outside[2] ? Real(0) : gz;
+}
+
+template <typename Real>
+struct GridValueStencil {
+  int first[3];
+  Real weight[3][4];
+  bool valid;
+};
+
+template <typename Real>
+TMOL_HOST_DEVICE_FUNC GridValueStencil<Real> make_grid_value_stencil(
+    Real const position[3], int const dims[3]) {
+  GridValueStencil<Real> stencil;
+  Real const max_index = Real(1 << 30);
+  stencil.valid = true;
+#if defined(__CUDA_ARCH__)
+#pragma unroll
+#endif
+  for (int axis = 0; axis < 3; ++axis) {
+    stencil.valid = stencil.valid
+                    && tmol::portable::math::isfinite(position[axis])
+                    && tmol::portable::math::abs(position[axis]) <= max_index;
+  }
+  if (!stencil.valid) return stencil;
+
+#if defined(__CUDA_ARCH__)
+#pragma unroll
+#endif
+  for (int axis = 0; axis < 3; ++axis) {
+    Real idx = position[axis];
+    Real const upper = Real(dims[axis] - 1);
+    if (idx < Real(0)) {
+      idx = Real(0);
+    } else if (idx > upper) {
+      idx = upper;
+    }
+    Real const first = tmol::portable::math::floor(idx - Real(1));
+    cubic_bspline_weights(idx - first - Real(1), stencil.weight[axis]);
+    stencil.first[axis] = static_cast<int>(first);
+  }
+  return stencil;
+}
+
+#if defined(__CUDA_ARCH__)
+__device__ __forceinline__ void contract_grid_pair_value(
+    float2 const* plane,
+    int nx,
+    int ny,
+    int nz,
+    GridValueStencil<float> const& s,
+    float& water,
+    float& bridge) {
+  using Pair = tmol::portable::Vec<float, 2>;
+  bool const z_contig = (s.first[2] >= 0 && s.first[2] + 3 < nz);
+  int const iz0 = z_contig ? s.first[2] : mirror_stencil_tap(s.first[2], nz);
+  int const iz1 = z_contig ? (iz0 + 1) : mirror_stencil_tap(s.first[2] + 1, nz);
+  int const iz2 = z_contig ? (iz0 + 2) : mirror_stencil_tap(s.first[2] + 2, nz);
+  int const iz3 = z_contig ? (iz0 + 3) : mirror_stencil_tap(s.first[2] + 3, nz);
+  Pair val{};
+#pragma unroll 1
+  for (int i = 0; i < 4; ++i) {
+    int const ix = mirror_stencil_tap(s.first[0] + i, nx);
+    Pair cy{};
+#pragma unroll 1
+    for (int j = 0; j < 4; ++j) {
+      int const iy = mirror_stencil_tap(s.first[1] + j, ny);
+      uint32_t const row_off = uint32_t((ix * ny + iy) * nz);
+      float2 v[4];
+      load_pair_row(plane + row_off, z_contig, iz0, iz1, iz2, iz3, v);
+      Pair const c0{{v[0].x, v[0].y}}, c1{{v[1].x, v[1].y}},
+          c2{{v[2].x, v[2].y}}, c3{{v[3].x, v[3].y}};
+      auto const& w = s.weight[2];
+      Pair const cz = w[0] * c0 + w[1] * c1 + w[2] * c2 + w[3] * c3;
+      float const wy = select4(
+          j, s.weight[1][0], s.weight[1][1], s.weight[1][2], s.weight[1][3]);
+      cy += wy * cz;
+    }
+    float const wx = select4(
+        i, s.weight[0][0], s.weight[0][1], s.weight[0][2], s.weight[0][3]);
+    val += wx * cy;
+  }
+  water = val[0];
+  bridge = val[1];
+}
+#endif
+
+template <tmol::Device D, typename Real, typename Coefficients>
+TMOL_HOST_DEVICE_FUNC Real contract_grid_value(
+    TMOL_THREAD Coefficients const& coefficients,
+    int grid,
+    TMOL_THREAD GridValueStencil<Real> const& s) {
+  int const nx = int(coefficients.size(1));
+  int const ny = int(coefficients.size(2));
+  int const nz = int(coefficients.size(3));
+  bool const z_contig = (s.first[2] >= 0 && s.first[2] + 3 < nz);
+#if !defined(__CUDA_ARCH__)
+  int const iz0 = z_contig ? s.first[2] : mirror_stencil_tap(s.first[2], nz);
+  int const iz1 = z_contig ? (iz0 + 1) : mirror_stencil_tap(s.first[2] + 1, nz);
+  int const iz2 = z_contig ? (iz0 + 2) : mirror_stencil_tap(s.first[2] + 2, nz);
+  int const iz3 = z_contig ? (iz0 + 3) : mirror_stencil_tap(s.first[2] + 3, nz);
+#endif
+  Real const wx0 = s.weight[0][0], wx1 = s.weight[0][1], wx2 = s.weight[0][2],
+             wx3 = s.weight[0][3];
+  Real const wy0 = s.weight[1][0], wy1 = s.weight[1][1], wy2 = s.weight[1][2],
+             wy3 = s.weight[1][3];
+  Real const wz0 = s.weight[2][0], wz1 = s.weight[2][1], wz2 = s.weight[2][2],
+             wz3 = s.weight[2][3];
+
+#if defined(__CUDA_ARCH__)
+  auto const* __restrict__ base_p =
+      coefficients.data() + int64_t(grid) * coefficients.stride(0);
+#else
+  auto const plane = coefficients[grid];
+#endif
+  Real val = Real(0);
+
+#if defined(__CUDA_ARCH__)
+#pragma unroll 1
+#endif
+  for (int i = 0; i < 4; ++i) {
+    int const ix = mirror_stencil_tap(s.first[0] + i, nx);
+#if defined(__CUDA_ARCH__)
+    int const x_base = ix * ny;
+#else
+    auto const slice = plane[ix];
+#endif
+    Real cy = Real(0);
+#if defined(__CUDA_ARCH__)
+#pragma unroll 1
+#endif
+    for (int j = 0; j < 4; ++j) {
+      int const iy = mirror_stencil_tap(s.first[1] + j, ny);
+      Real c0, c1, c2, c3;
+#if defined(__CUDA_ARCH__)
+      auto const* __restrict__ row_p = base_p + uint32_t((x_base + iy) * nz);
+      ldg_grid_row4<Real>(row_p, z_contig, s.first[2], nz, c0, c1, c2, c3);
+#else
+      auto const row = slice[iy];
+      c0 = load_grid_coeff<Real>(row[iz0]);
+      c1 = load_grid_coeff<Real>(row[iz1]);
+      c2 = load_grid_coeff<Real>(row[iz2]);
+      c3 = load_grid_coeff<Real>(row[iz3]);
+#endif
+      Real const cz = wz0 * c0 + wz1 * c1 + wz2 * c2 + wz3 * c3;
+      Real const wy_j = select4(j, wy0, wy1, wy2, wy3);
+      cy += wy_j * cz;
+    }
+    Real const wx_i = select4(i, wx0, wx1, wx2, wx3);
+    val += wx_i * cy;
+  }
+
+  return val;
 }
 
 }  // namespace potentials

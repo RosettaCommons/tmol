@@ -1,4 +1,5 @@
 #include <tmol/backends/cuda/score/common/device_operations.cuda.impl.cuh>
+#include <tmol/score/gridscore/potentials/bspline_prefilter.impl.hh>
 #include <tmol/score/gridscore/potentials/grid_build.impl.hh>
 #include <tmol/score/gridscore/potentials/grid_interp_pose_score.impl.hh>
 #include <tmol/score/gridscore/potentials/grid_score.impl.hh>
@@ -18,6 +19,10 @@ namespace tmol::score::gridscore::potentials {
       tmol::Device::CUDA,                         \
       double,                                     \
       int64_t>
+
+template struct BSplinePrefilterDispatch<
+    common::DeviceOperations,
+    tmol::Device::CUDA>;
 
 TMOL_INSTANTIATE_GRIDSCORE_CUDA(GridBuildDispatch);
 TMOL_INSTANTIATE_GRIDSCORE_CUDA(LiveHBondDispatch);

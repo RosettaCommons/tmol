@@ -660,10 +660,14 @@ def test_build_grid_native_input_validation():
     assert len(ok) == 7
     assert all(torch.isfinite(t).all() for t in ok)
 
-    # Representable subnormal/tiny positive spacing is allowed (spacing is only multiplied).
+    # Representable subnormal/tiny positive spacing is allowed and must match
+    # ordinary spacing on a 1x1x1 grid (reciprocal overflow cannot cull atoms).
     tiny_args = list(base_args)
     tiny_args[15] = 1e-309
-    assert all(torch.isfinite(t).all() for t in op(*tiny_args))
+    tiny_out = op(*tiny_args)
+    assert all(torch.isfinite(t).all() for t in tiny_out)
+    for actual, expected in zip(tiny_out, ok, strict=True):
+        torch.testing.assert_close(actual, expected, atol=0, rtol=0)
 
     for bad_spacing in (0.0, -0.5, float("nan"), float("inf")):
         bad = list(base_args)
@@ -962,4 +966,602 @@ def test_grid_set_rejects_none_base_grid_and_keeps_scorer_helpers_private(missin
             atom_type_names=("C",),
             atom_type_indices=torch.zeros((1,), dtype=torch.int64),
             **fields,
+        )
+
+
+def test_gridscore_review_regressions():
+    """Cover in-place version guards, variant polar updates, validation, and cull edges."""
+    from tmol.score.gridscore.grid import compute_receptor_grids
+    from tmol.score.gridscore.live_lk_ball import build_live_lk_ball_data
+    from tmol.score.gridscore._movable import resolve_ligand_block
+    from tmol.score.gridscore.potentials.compiled import (
+        bspline_prefilter_3d_inplace,
+        build_grid as build_grid_op,
+        grid_score_atoms_energy,
+        grid_score_waters_energy,
+    )
+
+    # 1. In-place prefilter must bump autograd version so stale saved tensors error.
+    x = torch.tensor([[[[0.0, 1.0]]]], dtype=torch.float64, requires_grad=True)
+    loss = (x * x).sum()
+    with torch.no_grad():
+        bspline_prefilter_3d_inplace(x)
+    with pytest.raises(RuntimeError, match="inplace operation"):
+        loss.backward()
+
+    # 2. Extreme FP32 origin rounding: CUDA broad phase must match CPU on voxel x=3.
+    origin_val = float(2**25)
+    cpu_args = _native_build_grid_args(
+        dtype=torch.float32,
+        device="cpu",
+        coords_xyz=(origin_val + 8.0, 0.0, 0.0),
+        lj_max_dis=5.0,
+        build_lk_ball=False,
+    )
+    cpu_args[11] = torch.tensor([origin_val + 7.0, -1.0, -1.0], dtype=torch.float32)
+    cpu_args[13] = torch.tensor([origin_val, 0.0, 0.0], dtype=torch.float32)
+    cpu_args[14] = torch.tensor([4, 1, 1], dtype=torch.long)
+    cpu_args[15] = 0.75
+    cpu_out = build_grid_op(*cpu_args)
+    assert abs(float(cpu_out[0][0, 3])) > 1e-3
+    if torch.cuda.is_available():
+        cuda_args = [
+            a.cuda() if isinstance(a, torch.Tensor) and i not in (6, 7, 8, 14) else a
+            for i, a in enumerate(cpu_args)
+        ]
+        cuda_out = build_grid_op(*cuda_args)
+        for actual, expected in zip(cuda_out, cpu_out, strict=True):
+            torch.testing.assert_close(actual.cpu(), expected, atol=1e-5, rtol=1e-5)
+
+        # 3. Mixed-device inputs with partial receptor culling in compute_receptor_grids.
+        from tmol.score._standard_terms import ElecEnergyTerm, LJLKEnergyTerm
+        from tmol.score.gridscore.grid import _pack_parameter_tensors
+
+        _, db_mix = load_target_pose("cdk2")
+        ljlk_term = LJLKEnergyTerm(db_mix, device=torch.device("cpu"))
+        elec_term = ElecEnergyTerm(db_mix, device=torch.device("cpu"))
+        ljlk_t, ljlk_g, elec_g = _pack_parameter_tensors(ljlk_term, elec_term)
+        rec_coords = torch.tensor(
+            [[0.0, 0.0, 0.0], [100.0, 100.0, 100.0]],
+            dtype=torch.float32,
+            device="cuda",
+        )
+        rec_types = torch.tensor([0, 0], dtype=torch.long, device="cpu")
+        rec_charges = torch.tensor([0.2, 0.2], dtype=torch.float32, device="cpu")
+        probe_types = torch.tensor([0], dtype=torch.long, device="cpu")
+        mixed_out = compute_receptor_grids(
+            rec_coords,
+            rec_types,
+            rec_charges,
+            probe_types,
+            torch.zeros(3, dtype=torch.float32, device="cpu"),
+            (2, 2, 2),
+            0.5,
+            ljlk_t.to(torch.float32),
+            ljlk_g.to(torch.float32),
+            elec_g.to(torch.float32),
+            device="cuda",
+        )
+        assert all(t.is_cuda and torch.isfinite(t).all() for t in mixed_out)
+
+    # 4. Native validation on malformed channel counts, water slots, and energy size.
+    g = torch.zeros((2, 2, 2, 2), dtype=torch.float32)
+    with pytest.raises(RuntimeError, match="incompatible channel counts"):
+        grid_score_atoms_energy(
+            torch.zeros((1, 1, 3), dtype=torch.float32),
+            torch.zeros((1,), dtype=torch.long),
+            torch.zeros((1, 1), dtype=torch.long),
+            torch.zeros((1, 1), dtype=torch.float32),
+            g,
+            g[:1],
+            g,
+            g[:1],
+            g[:0],
+            torch.zeros(3, dtype=torch.float32),
+            0.5,
+            torch.ones(5, dtype=torch.float32),
+            100.0,
+        )
+    with pytest.raises(RuntimeError, match="energy must be"):
+        grid_score_waters_energy(
+            torch.zeros((2, 1, 3), dtype=torch.float32),
+            torch.zeros((1, 1), dtype=torch.long),
+            torch.zeros((1, 1, 4), dtype=torch.long),
+            torch.zeros((1, 1, 4, 3), dtype=torch.long),
+            torch.zeros((1, 1, 4, 3), dtype=torch.float32),
+            torch.zeros((1, 1, 4), dtype=torch.long),
+            torch.zeros((1, 1), dtype=torch.long),
+            g,
+            g,
+            torch.zeros(3, dtype=torch.float32),
+            0.5,
+            2.65,
+            0.1,
+            True,
+            torch.zeros((1,), dtype=torch.float32),
+        )
+
+    # 5. GridScorer updated from zero polar atoms to populated polar tables must
+    # enable gridded waters for both energy_only and value_and_grad.
+    pose, database = load_target_pose("cdk2")
+    _setup_scoring_parameters(pose, database)
+    lig_coords, lig_types, lig_charges = ligand_scoring_inputs(pose)
+    lig_block = resolve_ligand_block(pose, LIGAND_RES_NAME)
+    probes = probe_atom_types_from_name3(pose, LIGAND_RES_NAME)
+    grids = build_grid(
+        pose, probes, database, build_lk_ball=True, voxel_spacing=0.5, device="cpu"
+    )
+    lk_full = build_live_lk_ball_data(pose, lig_block, database)
+    assert lk_full.ligand_polar_atoms.numel() > 0
+    lk_empty = build_live_lk_ball_data(pose, lig_block, database)
+    empty_tables = tuple(
+        (
+            getattr(lk_empty, name)[:, :0].clone()
+            if name in lk_empty._water_fields
+            else getattr(lk_empty, name).clone()
+        )
+        for name in lk_empty._variant_fields
+    )
+    lk_empty._set_pose_tables(empty_tables, None)
+    scorer = GridScorer(
+        grids,
+        lig_types,
+        lig_charges,
+        live_lk_ball=lk_empty,
+        lk_ball_grid=True,
+        device="cpu",
+        dtype=torch.float64,
+    )
+    fresh = GridScorer(
+        grids,
+        lig_types,
+        lig_charges,
+        live_lk_ball=lk_full,
+        lk_ball_grid=True,
+        device="cpu",
+        dtype=torch.float64,
+    )
+    full_tables = tuple(
+        getattr(lk_full, name).clone() for name in lk_full._variant_fields
+    )
+    scorer.live_lk_ball._set_pose_tables(full_tables, scorer._grid_slot_of)
+    scorer.set_pose_atom_state(None)
+    coords = lig_coords.to(torch.float64).unsqueeze(0).contiguous()
+    with torch.inference_mode():
+        torch.testing.assert_close(
+            scorer(coords), fresh(coords), atol=1e-12, rtol=1e-12
+        )
+        e_up, g_up = scorer.value_and_grad(coords)
+        e_fr, g_fr = fresh.value_and_grad(coords)
+        torch.testing.assert_close(e_up, e_fr, atol=1e-12, rtol=1e-12)
+        torch.testing.assert_close(g_up, g_fr, atol=1e-12, rtol=1e-12)
+
+    # 6. compute_cubic_bspline_coefficients stays compatible with functionalize
+    # and aot_eager fullgraph torch.compile.
+    from tmol.score.gridscore.grid import compute_cubic_bspline_coefficients
+
+    sample_grid = torch.randn((2, 4, 5, 6), dtype=torch.float32)
+    expected_coeffs = compute_cubic_bspline_coefficients(sample_grid)
+    func_coeffs = torch.func.functionalize(compute_cubic_bspline_coefficients)(
+        sample_grid
+    )
+    compiled_coeffs = torch.compile(
+        compute_cubic_bspline_coefficients, backend="aot_eager", fullgraph=True
+    )(sample_grid)
+    torch.testing.assert_close(func_coeffs, expected_coeffs, atol=1e-5, rtol=1e-5)
+    torch.testing.assert_close(compiled_coeffs, expected_coeffs, atol=1e-5, rtol=1e-5)
+
+    for dev in ("cpu", "cuda") if torch.cuda.is_available() else ("cpu",):
+        fp64_in = torch.arange(8, dtype=torch.float64, device=dev).reshape(2, 2, 2)
+        fp64_ref = fp64_in.clone()
+        fp64_eager = compute_cubic_bspline_coefficients(fp64_in)
+        assert torch.equal(fp64_in, fp64_ref)
+        assert fp64_eager.data_ptr() != fp64_in.data_ptr()
+        fp64_param = torch.nn.Parameter(fp64_ref.clone())
+        fp64_param_out = compute_cubic_bspline_coefficients(fp64_param)
+        assert torch.equal(fp64_param.data, fp64_ref)
+        assert fp64_param_out.data_ptr() != fp64_param.data_ptr()
+        torch.testing.assert_close(fp64_param_out, fp64_eager)
+        if dev == "cpu":
+            fp64_func_in = fp64_ref.clone()
+            fp64_func_out = torch.func.functionalize(
+                compute_cubic_bspline_coefficients
+            )(fp64_func_in)
+            assert torch.equal(fp64_func_in, fp64_ref)
+            torch.testing.assert_close(fp64_func_out, fp64_eager)
+            fp64_comp_in = fp64_ref.clone()
+            fp64_comp_out = torch.compile(
+                compute_cubic_bspline_coefficients,
+                backend="aot_eager",
+                fullgraph=True,
+            )(fp64_comp_in)
+            assert torch.equal(fp64_comp_in, fp64_ref)
+            assert fp64_comp_out.data_ptr() != fp64_comp_in.data_ptr()
+            torch.testing.assert_close(fp64_comp_out, fp64_eager)
+
+    # 7. set_pose_atom_state(None) after multi-row LK-ball tables must keep
+    # gridded water tables aligned instead of leaving _polar_type_table=None.
+    two_row_tables = tuple(torch.cat((t, t), dim=0).contiguous() for t in full_tables)
+    scorer.live_lk_ball._set_pose_tables(two_row_tables, scorer._grid_slot_of)
+    two_types = scorer._grid_index[None].expand(2, -1).contiguous()
+    two_charges = scorer._charges[None].expand(2, -1).contiguous()
+    two_present = torch.ones_like(two_types, dtype=torch.bool)
+    scorer.set_pose_atom_state(two_types, two_charges, two_present)
+    scorer.set_pose_atom_state(None)
+    coords2 = coords.expand(2, -1, -1).contiguous()
+    with torch.inference_mode():
+        e2 = scorer(coords2)
+        e2_ref = fresh(coords).expand(2)
+        torch.testing.assert_close(e2, e2_ref, atol=1e-12, rtol=1e-12)
+
+    # 8. Oversized coords.size(1) must be rejected and masked polar_types (-1)
+    # must be skipped cleanly on CPU and CUDA.
+    huge_empty = torch.empty((0, 2**32 + 5, 3), dtype=torch.float32)
+    with pytest.raises(RuntimeError, match="kernel integer range"):
+        grid_score_atoms_energy(
+            huge_empty,
+            torch.zeros((0,), dtype=torch.long),
+            torch.zeros((1, 0), dtype=torch.long),
+            torch.zeros((1, 0), dtype=torch.float32),
+            g,
+            g,
+            g,
+            g[:1],
+            g[:0],
+            torch.zeros(3, dtype=torch.float32),
+            0.5,
+            torch.ones(5, dtype=torch.float32),
+            100.0,
+        )
+    for dev in ("cpu", "cuda") if torch.cuda.is_available() else ("cpu",):
+        e_buf = torch.zeros((1,), dtype=torch.float32, device=dev)
+        grid_score_waters_energy(
+            torch.zeros((1, 3, 3), dtype=torch.float32, device=dev),
+            torch.zeros((1, 1), dtype=torch.long, device=dev),
+            torch.tensor([[[1, 0, 0, 0]]], dtype=torch.long, device=dev),
+            torch.tensor([[[[0, 1, 2]] * 4]], dtype=torch.long, device=dev),
+            torch.zeros((1, 1, 4, 3), dtype=torch.float32, device=dev),
+            torch.zeros((1, 1, 4), dtype=torch.long, device=dev),
+            torch.tensor([[-1]], dtype=torch.long, device=dev),
+            g.to(dev),
+            g.to(dev),
+            torch.zeros(3, dtype=torch.float32, device=dev),
+            0.5,
+            2.65,
+            0.1,
+            True,
+            e_buf,
+        )
+        assert float(e_buf.item()) == 0.0
+
+    # 9. Extreme voxel spacing (1e21) must keep voxel-0 atoms instead of
+    # overflowing float->int64 cell bounds; cutoff-edge CPU z-culling must keep
+    # atoms within FP32 ULP of max_dis2.
+    edge_args = _native_build_grid_args(
+        dtype=torch.float32,
+        device="cpu",
+        coords_xyz=(0.0, 0.0, 0.0),
+        lj_max_dis=6.0,
+        build_lk_ball=False,
+    )
+    edge_args[14] = torch.tensor([2, 1, 2], dtype=torch.long)
+    edge_args[15] = 1e21
+    edge_cpu = build_grid_op(*edge_args)
+    assert abs(float(edge_cpu[0][0, 0])) > 1e-3
+    if torch.cuda.is_available():
+        edge_cuda_args = [
+            a.cuda() if isinstance(a, torch.Tensor) and i not in (6, 7, 8, 14) else a
+            for i, a in enumerate(edge_args)
+        ]
+        edge_cuda = build_grid_op(*edge_cuda_args)
+        torch.testing.assert_close(
+            edge_cuda[0].cpu(), edge_cpu[0], atol=1e-5, rtol=1e-5
+        )
+
+    z_edge = _native_build_grid_args(
+        dtype=torch.float32,
+        device="cpu",
+        coords_xyz=(5.656854, 2.0, -0.0001),
+        lj_max_dis=6.0,
+        build_lk_ball=False,
+    )
+    z_edge[14] = torch.tensor([1, 1, 1], dtype=torch.long)
+    z_edge[15] = 0.5
+    z_cpu = build_grid_op(*z_edge)
+    if torch.cuda.is_available():
+        z_cuda_args = [
+            a.cuda() if isinstance(a, torch.Tensor) and i not in (6, 7, 8, 14) else a
+            for i, a in enumerate(z_edge)
+        ]
+        z_cuda = build_grid_op(*z_cuda_args)
+        torch.testing.assert_close(z_cuda[0].cpu(), z_cpu[0], atol=1e-5, rtol=1e-5)
+
+    # 10. Python receptor box culling must account for FMA endpoint rounding.
+    if torch.cuda.is_available():
+        from tmol.score._standard_terms import ElecEnergyTerm, LJLKEnergyTerm
+        from tmol.score.gridscore.grid import _pack_parameter_tensors
+
+        ljlk_term = LJLKEnergyTerm(database, device=torch.device("cpu"))
+        elec_term = ElecEnergyTerm(database, device=torch.device("cpu"))
+        ljlk_t, ljlk_g, elec_g = _pack_parameter_tensors(ljlk_term, elec_term)
+        fma_coords = torch.tensor(
+            [[8.0, 0.0, 0.0], [1000.0, 1000.0, 1000.0]],
+            dtype=torch.float32,
+            device="cuda",
+        )
+        fma_types = torch.tensor([0, 0], dtype=torch.long, device="cuda")
+        fma_charges = torch.tensor([0.2, 0.0], dtype=torch.float32, device="cuda")
+        fma_origin = torch.tensor(
+            [-300000064.0, 0.0, 0.0], dtype=torch.float32, device="cuda"
+        )
+        fma_out = compute_receptor_grids(
+            fma_coords,
+            fma_types,
+            fma_charges,
+            torch.tensor([0], dtype=torch.long, device="cuda"),
+            fma_origin,
+            (4, 1, 1),
+            100000024.0,
+            ljlk_t.to(torch.float32),
+            ljlk_g.to(torch.float32),
+            elec_g.to(torch.float32),
+            device="cuda",
+        )
+        # Single-atom reference bypasses receptor_coords.shape[0] > 1 culling.
+        fma_ref = compute_receptor_grids(
+            fma_coords[:1],
+            fma_types[:1],
+            fma_charges[:1],
+            torch.tensor([0], dtype=torch.long, device="cuda"),
+            fma_origin,
+            (4, 1, 1),
+            100000024.0,
+            ljlk_t.to(torch.float32),
+            ljlk_g.to(torch.float32),
+            elec_g.to(torch.float32),
+            device="cuda",
+        )
+        for actual, expected in zip(fma_out, fma_ref, strict=True):
+            torch.testing.assert_close(actual, expected, atol=1e-5, rtol=1e-5)
+
+    # 11. Overflowing far endpoint, FP32 dim=2^24+1 cell clamping, int64
+    # receptor-type validation, malformed pre-cull lengths, and OOB grid_atoms.
+    from tmol.score._standard_terms import ElecEnergyTerm, LJLKEnergyTerm
+    from tmol.score.gridscore.grid import _pack_parameter_tensors
+
+    ljlk_t32, ljlk_g32, elec_g32 = (
+        t.to(torch.float32).contiguous()
+        for t in _pack_parameter_tensors(
+            LJLKEnergyTerm(database, device=torch.device("cpu")),
+            ElecEnergyTerm(database, device=torch.device("cpu")),
+        )
+    )
+    for dev in ("cpu", "cuda") if torch.cuda.is_available() else ("cpu",):
+        ov = _native_build_grid_args(
+            dtype=torch.float32,
+            device=dev,
+            coords_xyz=(0.0, 0.0, 0.0),
+            lj_max_dis=6.0,
+            build_lk_ball=False,
+        )
+        ov[2] = torch.tensor([0.5], dtype=torch.float32, device=dev)
+        ov[14] = torch.tensor([1, 1, 3], dtype=torch.long)
+        ov[15] = 3e38
+        assert abs(float(build_grid_op(*ov)[3][0].item())) > 1.0
+
+        dim_big = (1 << 24) + 1
+        cell_w = 6.0
+        cl = _native_build_grid_args(
+            dtype=torch.float32,
+            device=dev,
+            coords_xyz=(-4.5, 0.0, 0.0),
+            lj_max_dis=cell_w,
+            build_lk_ball=False,
+        )
+        cl[2] = torch.tensor([0.5], dtype=torch.float32, device=dev)
+        offsets_big = torch.zeros((dim_big + 1,), dtype=torch.long, device=dev)
+        offsets_big[dim_big - 1 :] = 1
+        cl[9] = offsets_big
+        cl[10] = torch.tensor([0], dtype=torch.long, device=dev)
+        cl[11] = torch.tensor(
+            [-float(1 << 24) * cell_w, 0.0, 0.0], dtype=torch.float32, device=dev
+        )
+        cl[12] = torch.tensor([dim_big, 1, 1], dtype=torch.long, device=dev)
+        cl[13] = torch.tensor([0.0, 0.0, 0.0], dtype=torch.float32, device=dev)
+        cl[14] = torch.tensor([1, 1, 1], dtype=torch.long)
+        cl[15] = 0.5
+        assert abs(float(build_grid_op(*cl)[3][0].item())) > 0.1
+
+        dim_round = (1 << 24) + 3
+        cell_w8 = 8.0
+        cl2 = _native_build_grid_args(
+            dtype=torch.float32,
+            device=dev,
+            coords_xyz=(23.0, 0.0, 0.0),
+            lj_max_dis=cell_w8,
+            build_lk_ball=False,
+        )
+        cl2[2] = torch.tensor([0.5], dtype=torch.float32, device=dev)
+        offsets_round = torch.zeros((dim_round + 1,), dtype=torch.long, device=dev)
+        offsets_round[dim_round:] = 1
+        cl2[9] = offsets_round
+        cl2[10] = torch.tensor([0], dtype=torch.long, device=dev)
+        cl2[11] = torch.tensor(
+            [-cell_w8 * float(1 << 24), 0.0, 0.0], dtype=torch.float32, device=dev
+        )
+        cl2[12] = torch.tensor([dim_round, 1, 1], dtype=torch.long, device=dev)
+        cl2[13] = torch.tensor([25.0, 0.0, 0.0], dtype=torch.float32, device=dev)
+        cl2[14] = torch.tensor([1, 1, 1], dtype=torch.long)
+        cl2[15] = 0.5
+        assert abs(float(build_grid_op(*cl2)[3][0].item())) > 1.0
+
+        # End-to-end compute_receptor_grids consistency between cell_grid /
+        # build_cell_list and native lookup at extreme FP32 cell offsets.
+        lj_g8 = ljlk_g32.clone()
+        lj_g8[0, 0] = 8.0
+        e2e_coords = torch.tensor(
+            [[-float(1 << 28), 0.0, 0.0], [16.0, 0.0, 0.0]],
+            dtype=torch.float32,
+            device=dev,
+        )
+        e2e_types = torch.tensor([0, 0], dtype=torch.long, device=dev)
+        e2e_charges = torch.tensor([0.0, 0.5], dtype=torch.float32, device=dev)
+        e2e_probes = torch.tensor([0], dtype=torch.long, device=dev)
+        e2e_origin = torch.tensor(
+            [-float(1 << 28) + 16.0, 0.0, 0.0], dtype=torch.float32, device=dev
+        )
+        e2e_out = compute_receptor_grids(
+            e2e_coords,
+            e2e_types,
+            e2e_charges,
+            e2e_probes,
+            e2e_origin,
+            (5, 1, 1),
+            float(1 << 26),
+            ljlk_t32,
+            lj_g8,
+            elec_g32,
+            device=dev,
+        )
+        e2e_ref = compute_receptor_grids(
+            e2e_coords[1:],
+            e2e_types[1:],
+            e2e_charges[1:],
+            e2e_probes,
+            torch.tensor([16.0, 0.0, 0.0], dtype=torch.float32, device=dev),
+            (1, 1, 1),
+            0.5,
+            ljlk_t32,
+            lj_g8,
+            elec_g32,
+            device=dev,
+        )
+        torch.testing.assert_close(
+            e2e_out[3][4, 0, 0], e2e_ref[3][0, 0, 0], atol=1e-5, rtol=1e-5
+        )
+
+        rt = _native_build_grid_args(
+            dtype=torch.float32,
+            device=dev,
+            coords_xyz=(3.5, 0.0, 0.0),
+            lj_max_dis=6.0,
+            build_lk_ball=False,
+        )
+        rt[1] = rt[1] + (1 << 32)
+        assert float(build_grid_op(*rt)[0][0, 0].item()) == 0.0
+
+        with pytest.raises(RuntimeError, match="receptor_atom_types"):
+            compute_receptor_grids(
+                torch.tensor(
+                    [[0.0, 0.0, 0.0], [1000.0, 1000.0, 1000.0]],
+                    dtype=torch.float32,
+                    device=dev,
+                ),
+                torch.tensor([0], dtype=torch.long, device=dev),
+                torch.tensor([0.0, 0.0], dtype=torch.float32, device=dev),
+                torch.tensor([0], dtype=torch.long, device=dev),
+                torch.zeros(3, dtype=torch.float32, device=dev),
+                (2, 2, 2),
+                0.5,
+                ljlk_t32,
+                ljlk_g32,
+                elec_g32,
+                device=dev,
+            )
+
+        with pytest.raises(RuntimeError, match="receptor_waters"):
+            compute_receptor_grids(
+                torch.tensor(
+                    [[0.0, 0.0, 0.0], [1000.0, 1000.0, 1000.0]],
+                    dtype=torch.float32,
+                    device=dev,
+                ),
+                torch.tensor([0, 0], dtype=torch.long, device=dev),
+                torch.tensor([0.0, 0.0], dtype=torch.float32, device=dev),
+                torch.tensor([0], dtype=torch.long, device=dev),
+                torch.zeros(3, dtype=torch.float32, device=dev),
+                (2, 2, 2),
+                0.5,
+                ljlk_t32,
+                ljlk_g32,
+                elec_g32,
+                receptor_waters=torch.tensor(0.0, dtype=torch.float32, device=dev),
+                lk_ball_weights=torch.ones(4, dtype=torch.float32),
+                device=dev,
+            )
+
+        g_dev = g.to(dev)
+        oob_e = grid_score_atoms_energy(
+            torch.zeros((1, 2, 3), dtype=torch.float32, device=dev),
+            torch.tensor([99, -5], dtype=torch.long, device=dev),
+            torch.tensor([[0, -1]], dtype=torch.long, device=dev),
+            torch.zeros((1, 2), dtype=torch.float32, device=dev),
+            g_dev,
+            g_dev,
+            g_dev,
+            g_dev[:1],
+            g_dev[:0],
+            torch.zeros(3, dtype=torch.float32, device=dev),
+            0.5,
+            torch.ones(5, dtype=torch.float32, device=dev),
+            100.0,
+        )
+        assert torch.isnan(oob_e[0, 0]) and float(oob_e[0, 1]) == 0.0
+
+
+def test_live_data_to_rebuilds_cell_lists_on_dtype_change():
+    import attr
+    from tmol.score.gridscore._common import build_cell_list, cell_grid
+    from tmol.score.gridscore._movable import resolve_ligand_block
+    from tmol.score.gridscore.live_hbond import build_live_hbond_data
+    from tmol.score.gridscore.live_lk_ball import (
+        _live_lk_ball_energy_op,
+        _live_lk_ball_op,
+        build_live_lk_ball_data,
+    )
+
+    pose, database = load_target_pose("cdk2")
+    _setup_scoring_parameters(pose, database)
+    shift = torch.tensor([float(1 << 28), 0.0, 0.0], dtype=torch.float64)
+    shifted = attr.evolve(pose, coords=pose.coords.to(torch.float64) + shift)
+    lig_block = resolve_ligand_block(shifted, LIGAND_RES_NAME)
+    lig_coords, _, _ = ligand_scoring_inputs(shifted)
+    lk64 = build_live_lk_ball_data(shifted, lig_block, database)
+    hb64 = build_live_hbond_data(shifted, lig_block, database)
+
+    devices = ["cpu", "cuda"] if torch.cuda.is_available() else ["cpu"]
+    for dev in devices:
+        lk32 = lk64.to(dev, torch.float32)
+        coords = lig_coords.to(device=dev, dtype=torch.float32).unsqueeze(0)
+        e_cell = _live_lk_ball_energy_op(lk32, coords, use_cell_list=True)
+        e_full = _live_lk_ball_energy_op(lk32, coords, use_cell_list=False)
+        torch.testing.assert_close(e_cell, e_full, atol=1e-4, rtol=1e-4)
+        vg_cell, g_cell = _live_lk_ball_op(lk32, coords, use_cell_list=True)
+        vg_full, g_full = _live_lk_ball_op(lk32, coords, use_cell_list=False)
+        torch.testing.assert_close(vg_cell, vg_full, atol=1e-4, rtol=1e-4)
+        torch.testing.assert_close(g_cell, g_full, atol=1e-4, rtol=1e-4)
+
+        hb32 = hb64.to(dev, torch.float32)
+        max_ha_dis = float(hb32.global_params[0, 5])
+        anchors = torch.cat((hb32.receptor_donors[:, 1], hb32.receptor_acceptors[:, 0]))
+        ref_origin, ref_dims = cell_grid(anchors, max_ha_dis)
+        ref_d_off, ref_d_idx = build_cell_list(
+            hb32.receptor_donors[:, 1], ref_origin, ref_dims, max_ha_dis
+        )
+        ref_a_off, ref_a_idx = build_cell_list(
+            hb32.receptor_acceptors[:, 0], ref_origin, ref_dims, max_ha_dis
+        )
+        torch.testing.assert_close(hb32.cell_origin, ref_origin, atol=0, rtol=0)
+        torch.testing.assert_close(hb32.cell_dims, ref_dims, atol=0, rtol=0)
+        torch.testing.assert_close(
+            hb32.receptor_donor_cell_offsets, ref_d_off, atol=0, rtol=0
+        )
+        torch.testing.assert_close(
+            hb32.receptor_donor_cell_indices, ref_d_idx, atol=0, rtol=0
+        )
+        torch.testing.assert_close(
+            hb32.receptor_acceptor_cell_offsets, ref_a_off, atol=0, rtol=0
+        )
+        torch.testing.assert_close(
+            hb32.receptor_acceptor_cell_indices, ref_a_idx, atol=0, rtol=0
         )

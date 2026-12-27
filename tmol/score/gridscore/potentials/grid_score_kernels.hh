@@ -23,7 +23,12 @@ namespace potentials {
 // gridded LK-ball total) and the out-of-bounds penalty of one grid-scored
 // atom of one pose, with its Cartesian gradient. ``work`` indexes
 // (pose, grid atom); every work item owns its outputs.
-template <tmol::Device D, typename Real, typename Int, typename Ctx>
+template <
+    tmol::Device D,
+    typename Real,
+    typename Int,
+    typename Ctx,
+    bool NeedGrad = true>
 TMOL_HOST_DEVICE_FUNC void grid_score_atom_body_at(
     TMOL_THREAD Ctx const& ctx, int pose, int g) {
   using Real3 = tmol::portable::Vec<Real, 3>;
@@ -36,14 +41,26 @@ TMOL_HOST_DEVICE_FUNC void grid_score_atom_body_at(
   int const dims[3] = {
       int(ctx.atr.size(1)), int(ctx.atr.size(2)), int(ctx.atr.size(3))};
 
+  int const n_atoms = int(ctx.coords.size(1));
+  bool const atom_in_bounds = atom >= 0 && atom < n_atoms;
+
   // An absent atom scores nothing; its coordinate is never read.
   if (type == -1) {
     ctx.energy[pose][g] = Real(0);
-    Real3 zero;
-    zero[0] = Real(0);
-    zero[1] = Real(0);
-    zero[2] = Real(0);
-    ctx.gradient[pose][atom] = zero;
+    if constexpr (NeedGrad) {
+      if (atom_in_bounds) {
+        Real3 zero;
+        zero[0] = Real(0);
+        zero[1] = Real(0);
+        zero[2] = Real(0);
+        ctx.gradient[pose][atom] = zero;
+      }
+    }
+    return;
+  }
+
+  if (!atom_in_bounds) {
+    ctx.energy[pose][g] = math::quiet_nan<Real>();
     return;
   }
 
@@ -62,11 +79,13 @@ TMOL_HOST_DEVICE_FUNC void grid_score_atom_body_at(
   if (!valid) {
     Real const nan = math::quiet_nan<Real>();
     ctx.energy[pose][g] = nan;
-    Real3 bad;
-    bad[0] = nan;
-    bad[1] = nan;
-    bad[2] = nan;
-    ctx.gradient[pose][atom] = bad;
+    if constexpr (NeedGrad) {
+      Real3 bad;
+      bad[0] = nan;
+      bad[1] = nan;
+      bad[2] = nan;
+      ctx.gradient[pose][atom] = bad;
+    }
     return;
   }
 
@@ -95,7 +114,12 @@ TMOL_HOST_DEVICE_FUNC void grid_score_atom_body_at(
   Real const frac_y = frac[1];
   Real wz[4];
   Real dwz[4];
-  cubic_bspline_weights_and_derivatives(frac[2], wz, dwz);
+  if constexpr (NeedGrad) {
+    cubic_bspline_weights_and_derivatives(frac[2], wz, dwz);
+  } else {
+    cubic_bspline_weights(frac[2], wz);
+    dwz[0] = dwz[1] = dwz[2] = dwz[3] = Real(0);
+  }
 
   Real const charge = ctx.charges[table][g];
   int const t = int(type);
@@ -248,39 +272,53 @@ TMOL_HOST_DEVICE_FUNC void grid_score_atom_body_at(
 #endif
 
       Real const cz_lin = wz0 * l0 + wz1 * l1 + wz2 * l2 + wz3 * l3;
-      Real const dz_lin_ij = dwz0 * l0 + dwz1 * l1 + dwz2 * l2 + dwz3 * l3;
-
       Real const cz_rep = wz0 * rp0 + wz1 * rp1 + wz2 * rp2 + wz3 * rp3;
-      Real const dz_rep_ij = dwz0 * rp0 + dwz1 * rp1 + dwz2 * rp2 + dwz3 * rp3;
 
-      Real wy_j, dwy_j;
-      cubic_bspline_weight_and_deriv_tap(frac_y, j, wy_j, dwy_j);
-      cy_lin += wy_j * cz_lin;
-      dy_lin += dwy_j * cz_lin;
-      dz_lin += wy_j * dz_lin_ij;
-      cy_rep += wy_j * cz_rep;
-      dy_rep += dwy_j * cz_rep;
-      dz_rep += wy_j * dz_rep_ij;
+      if constexpr (NeedGrad) {
+        Real const dz_lin_ij = dwz0 * l0 + dwz1 * l1 + dwz2 * l2 + dwz3 * l3;
+        Real const dz_rep_ij =
+            dwz0 * rp0 + dwz1 * rp1 + dwz2 * rp2 + dwz3 * rp3;
+        Real wy_j, dwy_j;
+        cubic_bspline_weight_and_deriv_tap(frac_y, j, wy_j, dwy_j);
+        cy_lin += wy_j * cz_lin;
+        dy_lin += dwy_j * cz_lin;
+        dz_lin += wy_j * dz_lin_ij;
+        cy_rep += wy_j * cz_rep;
+        dy_rep += dwy_j * cz_rep;
+        dz_rep += wy_j * dz_rep_ij;
+      } else {
+        Real const wy_j = cubic_bspline_weight_tap(frac_y, j);
+        cy_lin += wy_j * cz_lin;
+        cy_rep += wy_j * cz_rep;
+      }
     }
-    Real wx_i, dwx_i;
-    cubic_bspline_weight_and_deriv_tap(frac_x, i, wx_i, dwx_i);
-    v_lin += wx_i * cy_lin;
-    gx_lin += dwx_i * cy_lin;
-    gy_lin += wx_i * dy_lin;
-    gz_lin += wx_i * dz_lin;
-    v_rep += wx_i * cy_rep;
-    gx_rep += dwx_i * cy_rep;
-    gy_rep += wx_i * dy_rep;
-    gz_rep += wx_i * dz_rep;
+    if constexpr (NeedGrad) {
+      Real wx_i, dwx_i;
+      cubic_bspline_weight_and_deriv_tap(frac_x, i, wx_i, dwx_i);
+      v_lin += wx_i * cy_lin;
+      gx_lin += dwx_i * cy_lin;
+      gy_lin += wx_i * dy_lin;
+      gz_lin += wx_i * dz_lin;
+      v_rep += wx_i * cy_rep;
+      gx_rep += dwx_i * cy_rep;
+      gy_rep += wx_i * dy_rep;
+      gz_rep += wx_i * dz_rep;
+    } else {
+      Real const wx_i = cubic_bspline_weight_tap(frac_x, i);
+      v_lin += wx_i * cy_lin;
+      v_rep += wx_i * cy_rep;
+    }
   }
 
   if constexpr (Ctx::has_scales) {
     if (ctx.scales.rep_scale.size(0) > 0) {
       Real const rep_scale = ctx.scales.rep_scale[t];
       v_rep *= rep_scale;
-      gx_rep *= rep_scale;
-      gy_rep *= rep_scale;
-      gz_rep *= rep_scale;
+      if constexpr (NeedGrad) {
+        gx_rep *= rep_scale;
+        gy_rep *= rep_scale;
+        gz_rep *= rep_scale;
+      }
     }
   }
 
@@ -294,52 +332,65 @@ TMOL_HOST_DEVICE_FUNC void grid_score_atom_body_at(
       Real const u = Real(nx - 1);
       Real const off = p < Real(0) ? p : (p - u);
       penalty += oob * off * off;
-      pgrad0 = Real(2) * oob * off;
-      gx_lin = Real(0);
-      gx_rep = Real(0);
+      if constexpr (NeedGrad) {
+        pgrad0 = Real(2) * oob * off;
+        gx_lin = Real(0);
+        gx_rep = Real(0);
+      }
     }
     if (outside_mask & 2) {
       Real const p = (xyz_o[1] - ctx.origin[1]) / voxel_spacing;
       Real const u = Real(ny - 1);
       Real const off = p < Real(0) ? p : (p - u);
       penalty += oob * off * off;
-      pgrad1 = Real(2) * oob * off;
-      gy_lin = Real(0);
-      gy_rep = Real(0);
+      if constexpr (NeedGrad) {
+        pgrad1 = Real(2) * oob * off;
+        gy_lin = Real(0);
+        gy_rep = Real(0);
+      }
     }
     if (outside_mask & 4) {
       Real const p = (xyz_o[2] - ctx.origin[2]) / voxel_spacing;
       Real const u = Real(nz - 1);
       Real const off = p < Real(0) ? p : (p - u);
       penalty += oob * off * off;
-      pgrad2 = Real(2) * oob * off;
-      gz_lin = Real(0);
-      gz_rep = Real(0);
+      if constexpr (NeedGrad) {
+        pgrad2 = Real(2) * oob * off;
+        gz_lin = Real(0);
+        gz_rep = Real(0);
+      }
     }
   }
 
   // fa_rep is stored transformed (rep^-4 - 1): chain rule via 4 multiplies.
   Real const w1 = ctx.weights[1];
-  Real const scale = Real(1) / voxel_spacing;
   Real const inv_rep = Real(1) / v_rep;
   Real const inv_rep2 = inv_rep * inv_rep;
   Real const inv_rep4 = inv_rep2 * inv_rep2;
-  Real const w1_rep_slope = w1 * Real(-4) * inv_rep4 * inv_rep;
 
   ctx.energy[pose][g] = v_lin + w1 * (inv_rep4 - Real(1)) + penalty;
-  Real3 grad;
-  grad[0] = scale * (gx_lin + w1_rep_slope * gx_rep + pgrad0);
-  grad[1] = scale * (gy_lin + w1_rep_slope * gy_rep + pgrad1);
-  grad[2] = scale * (gz_lin + w1_rep_slope * gz_rep + pgrad2);
-  ctx.gradient[pose][atom] = grad;
+  if constexpr (NeedGrad) {
+    Real const scale = Real(1) / voxel_spacing;
+    Real const w1_rep_slope = w1 * Real(-4) * inv_rep4 * inv_rep;
+    Real3 grad;
+    grad[0] = scale * (gx_lin + w1_rep_slope * gx_rep + pgrad0);
+    grad[1] = scale * (gy_lin + w1_rep_slope * gy_rep + pgrad1);
+    grad[2] = scale * (gz_lin + w1_rep_slope * gz_rep + pgrad2);
+    ctx.gradient[pose][atom] = grad;
+  }
 }
 
-template <tmol::Device D, typename Real, typename Int, typename Ctx>
+template <
+    tmol::Device D,
+    typename Real,
+    typename Int,
+    typename Ctx,
+    bool NeedGrad = true>
 TMOL_HOST_DEVICE_FUNC void grid_score_atom_body(
     TMOL_THREAD Ctx const& ctx, int work) {
   int const pose = work / ctx.n_grid_atoms;
   int const g = work % ctx.n_grid_atoms;
-  grid_score_atom_body_at<D, Real, Int>(ctx, pose, g);
+  grid_score_atom_body_at<D, Real, Int, Ctx, NeedGrad>(ctx, pose, g);
 }
 
 }  // namespace potentials

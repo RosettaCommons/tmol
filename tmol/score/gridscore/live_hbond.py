@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import ClassVar, Sequence
+from typing import Any, ClassVar, Sequence
 
 import torch
 
@@ -24,7 +24,10 @@ from ._common import (
     validate_ligand_coords,
 )
 from ._movable import ligand_variants, live_query_atoms
-from .potentials.compiled import live_hbond as _live_hbond_kernel
+from .potentials.compiled import (
+    live_hbond as _live_hbond_kernel,
+    live_hbond_energy as _live_hbond_energy_kernel,
+)
 
 
 @dataclass(frozen=True)
@@ -58,6 +61,49 @@ class LiveHBondData(LiveData):
     pair_polynomials: torch.Tensor
     global_params: torch.Tensor
     variant_sites: dict = field(default_factory=dict, compare=False, repr=False)
+
+    def _rebuild_cell_lists(self, values: dict[str, Any]) -> None:
+        max_ha_dis = float(values["global_params"][0, 5])
+        (
+            values["cell_origin"],
+            values["cell_dims"],
+            values["receptor_donor_cell_offsets"],
+            values["receptor_donor_cell_indices"],
+            values["receptor_acceptor_cell_offsets"],
+            values["receptor_acceptor_cell_indices"],
+        ) = _hbond_cell_lists(
+            values["receptor_donors"], values["receptor_acceptors"], max_ha_dis
+        )
+
+
+def _hbond_cell_lists(
+    receptor_donors: torch.Tensor,
+    receptor_acceptors: torch.Tensor,
+    max_ha_dis: float,
+) -> tuple[
+    torch.Tensor,
+    torch.Tensor,
+    torch.Tensor,
+    torch.Tensor,
+    torch.Tensor,
+    torch.Tensor,
+]:
+    anchors = torch.cat((receptor_donors[:, 1], receptor_acceptors[:, 0]))
+    cell_origin, cell_dims = cell_grid(anchors, max_ha_dis)
+    donor_offsets, donor_indices = build_cell_list(
+        receptor_donors[:, 1], cell_origin, cell_dims, max_ha_dis
+    )
+    acceptor_offsets, acceptor_indices = build_cell_list(
+        receptor_acceptors[:, 0], cell_origin, cell_dims, max_ha_dis
+    )
+    return (
+        cell_origin.contiguous(),
+        cell_dims.contiguous(),
+        donor_offsets,
+        donor_indices,
+        acceptor_offsets,
+        acceptor_indices,
+    )
 
 
 def _padded_variant_tables(base, variant_sites, width):
@@ -192,14 +238,14 @@ def build_live_hbond_data(
     if not (max_ha_dis > 0):
         raise RuntimeError("hbond max H--A distance must be positive")
 
-    anchors = torch.cat((receptor_donors[:, 1], receptor_acceptors[:, 0]))
-    cell_origin, cell_dims = cell_grid(anchors, max_ha_dis)
-    donor_offsets, donor_cell_indices = build_cell_list(
-        receptor_donors[:, 1], cell_origin, cell_dims, max_ha_dis
-    )
-    acceptor_offsets, acceptor_cell_indices = build_cell_list(
-        receptor_acceptors[:, 0], cell_origin, cell_dims, max_ha_dis
-    )
+    (
+        cell_origin,
+        cell_dims,
+        donor_offsets,
+        donor_cell_indices,
+        acceptor_offsets,
+        acceptor_cell_indices,
+    ) = _hbond_cell_lists(receptor_donors, receptor_acceptors, max_ha_dis)
     base_tables = (
         compact_donors[donor_mine],
         donor_type[donor_mine].to(torch.int64),
@@ -276,11 +322,42 @@ def _live_hbond_op(
     )
 
 
+def _live_hbond_energy_op(
+    data: LiveHBondData, ligand_coords: torch.Tensor
+) -> torch.Tensor:
+    return _live_hbond_energy_kernel(
+        ligand_coords.contiguous(),
+        data.ligand_donor_atoms,
+        data.ligand_donor_types,
+        data.ligand_acceptor_atoms,
+        data.ligand_acceptor_types,
+        data.receptor_donors,
+        data.receptor_donor_types,
+        data.receptor_acceptors,
+        data.receptor_acceptor_types,
+        data.cell_origin,
+        data.cell_dims,
+        data.receptor_donor_cell_offsets,
+        data.receptor_donor_cell_indices,
+        data.receptor_acceptor_cell_offsets,
+        data.receptor_acceptor_cell_indices,
+        data.pair_params,
+        data.pair_polynomials,
+        data.global_params,
+    )
+
+
 def score_ligand_hbond(
     data: LiveHBondData, ligand_coords: torch.Tensor
 ) -> torch.Tensor:
     """Return unweighted live interface hbond energy for every ligand pose."""
-    return live_energy(_live_hbond_op, data, ligand_coords, "hbond")
+    return live_energy(
+        _live_hbond_op,
+        data,
+        ligand_coords,
+        "hbond",
+        energy_op=_live_hbond_energy_op,
+    )
 
 
 def score_ligand_hbond_with_gradients(
