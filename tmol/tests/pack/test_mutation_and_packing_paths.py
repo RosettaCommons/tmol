@@ -381,3 +381,98 @@ def test_build_rotamers_differentiable_autograd_matches_finite_differences(
             2 * eps
         )
     assert analytic_directional == pytest.approx(fd_directional, rel=2e-2, abs=2e-2)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+def test_pack_rotamers_seed_forks_cuda_anneal_device_and_impose_guards(
+    ubq_pdb, default_database
+):
+    from tmol.score import EnergyTensorPlan
+
+    cpu = torch.device("cpu")
+    cuda = torch.device("cuda")
+    pose_cpu = _small_pose(ubq_pdb, end=6)
+    sfxn_cpu = beta2016_score_function(device=cpu)
+    dun_cpu = create_dunbrack_sampler_from_database(default_database, device=cpu)
+    task_cpu = PackerTask(pose_cpu, PackerPalette())
+    task_cpu.restrict_to_repacking()
+    task_cpu.add_conformer_sampler(dun_cpu)
+
+    cuda_rng_before = torch.cuda.get_rng_state(cuda)
+    packed_a = pack_rotamers(
+        pose_cpu, sfxn_cpu, task_cpu, seed=17, anneal_device="cuda"
+    )
+    torch.testing.assert_close(cuda_rng_before, torch.cuda.get_rng_state(cuda))
+    torch.cuda.manual_seed(99999)
+    packed_b = pack_rotamers(
+        pose_cpu, sfxn_cpu, task_cpu, seed=17, anneal_device="cuda"
+    )
+    torch.testing.assert_close(packed_a.coords, packed_b.coords, atol=0.0, rtol=0.0)
+
+    # Guard against malformed bc_assignment shapes on CUDA fast path.
+    pose_cuda = pose_cpu.to(cuda)
+    dun_cuda = create_dunbrack_sampler_from_database(default_database, device=cuda)
+    task_cuda = PackerTask(pose_cuda, PackerPalette())
+    task_cuda.restrict_to_repacking()
+    task_cuda.add_conformer_sampler(dun_cuda)
+    _, rot_cuda = build_rotamers(
+        pose_cuda,
+        SetPackerTask.from_packer_task(task_cuda),
+        pose_cuda.packed_block_types.chem_db,
+    )
+    n_blocks = pose_cuda.block_type_ind.shape[1]
+    for bad_assign in (
+        torch.zeros((1, 0), dtype=torch.int32, device=cuda),
+        torch.zeros((1, 0, 0), dtype=torch.int32, device=cuda),
+    ):
+        assert (
+            _impose_top_rotamer_assignments_cuda_same_types(
+                pose_cuda,
+                rot_cuda,
+                torch.zeros((1, n_blocks), dtype=torch.int64, device=cuda),
+                torch.zeros((1,), dtype=torch.int64, device=cuda),
+                torch.zeros((1, 0), dtype=torch.int64, device=cuda),
+                torch.zeros((0,), dtype=torch.int64, device=cuda),
+                bad_assign,
+            )
+            is None
+        )
+
+    # _BoundTensorOptH handles mixed CUDA/CPU topology fields without dtype promotion.
+    opth_pose = _small_pose(ubq_pdb, end=10)
+    plan = EnergyTensorPlan.from_pose(opth_pose, optimize_hydrogens=True)
+    bound_ref = plan.bind(device=cuda, dtype=torch.float32)
+    opth_state = plan._state["packing"]
+    assert opth_state is not None
+    mixed_state = {
+        **opth_state,
+        "conformers": {
+            **opth_state["conformers"],
+            "rotamer_indices": {
+                **opth_state["conformers"]["rotamer_indices"],
+                "block_ind_for_rot": torch.as_tensor(
+                    opth_state["conformers"]["rotamer_indices"]["block_ind_for_rot"],
+                    device=cuda,
+                ),
+                "coord_offset_for_rot": torch.as_tensor(
+                    opth_state["conformers"]["rotamer_indices"]["coord_offset_for_rot"],
+                    device=cuda,
+                ),
+            },
+        },
+        "topology": {
+            **opth_state["topology"],
+            "destination": torch.as_tensor(
+                opth_state["topology"]["destination"], device=cuda
+            ),
+        },
+    }
+    mixed_plan = EnergyTensorPlan({**plan._state, "packing": mixed_state})
+    mixed_bound = mixed_plan.bind(device=cuda, dtype=torch.float32)
+    coords = opth_pose.coords.to(cuda)
+    torch.testing.assert_close(
+        mixed_bound._opth(coords, seed=13),
+        bound_ref._opth(coords, seed=13),
+        atol=0.0,
+        rtol=0.0,
+    )
