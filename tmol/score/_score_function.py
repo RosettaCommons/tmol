@@ -2508,7 +2508,7 @@ class RotamerScoringModule(_RenderedTerms):
             raise TypeError("rotamer score indices must have dtype int32 or int64")
         if idx.numel() != 0:
             lo, hi = torch.aminmax(idx)
-            if int(lo) < 0 or int(hi) > torch.iinfo(torch.int32).max:
+            if bool((lo < 0) | (hi > torch.iinfo(torch.int32).max)):
                 raise OverflowError(
                     "rotamer score indices exceed the native int32 range"
                 )
