@@ -6,6 +6,7 @@ from collections.abc import Sequence
 import threading
 from typing import Any
 
+import numpy as np
 import torch
 
 from tmol.io.details._tensor_leaf_atoms import _move_tensor_state
@@ -24,6 +25,7 @@ from tmol.score._energy_tensor_plan import (
     _gpu_storage_bytes,
 )
 from tmol.score._score_function import RotamerScoringModule, ScoreFunction
+from tmol.utility._device import _numpy_from_tensors
 from tmol_core.pack.tensor_opth import BaseTensorOptH
 from tmol_core.scoring.tensor_energy import validate_pose_coords
 
@@ -31,11 +33,10 @@ _RNG_TLS = threading.local()
 
 
 def _local_generator(device: torch.device) -> torch.Generator:
-    if not hasattr(_RNG_TLS, "gens"):
-        _RNG_TLS.gens = {}
-    if device not in _RNG_TLS.gens:
-        _RNG_TLS.gens[device] = torch.Generator(device=device)
-    return _RNG_TLS.gens[device]
+    gens = _RNG_TLS.__dict__.setdefault("gens", {})
+    if (gen := gens.get(device)) is None:
+        gens[device] = gen = torch.Generator(device=device)
+    return gen
 
 
 def _phase_seed_tensor(device: torch.device, seeds: Sequence[int]) -> torch.Tensor:
@@ -46,9 +47,8 @@ def _phase_seed_tensor(device: torch.device, seeds: Sequence[int]) -> torch.Tens
             -(1 << 63), None, generator=gen
         )
     # Draw just one row for a broadcast seed, preserving the single-pose RNG stream.
-    shared = len(set(seeds)) == 1
     rows = torch.empty(
-        (1 if shared else len(seeds), 3), dtype=torch.int64, device=device
+        (1 if len(set(seeds)) == 1 else len(seeds), 3), dtype=torch.int64, device=device
     )
     for i in range(len(rows)):
         gen.manual_seed(int(seeds[i]))
@@ -56,12 +56,28 @@ def _phase_seed_tensor(device: torch.device, seeds: Sequence[int]) -> torch.Tens
     return rows[0] if len(seeds) == 1 else rows.expand(len(seeds), 3).contiguous()
 
 
+def _as_tensor(val: Any, **kwargs: Any) -> torch.Tensor:
+    if isinstance(val, np.ndarray) and not val.flags.c_contiguous:
+        val = np.ascontiguousarray(val)
+    return torch.as_tensor(val, **kwargs)
+
+
 class _OptHConformerPlan:
-    def __init__(self, state, device):
+    def __init__(self, state: dict[str, Any], device: torch.device) -> None:
         # Scan generations are host metadata even for CUDA forests.
         state = state.copy()
-        generations = torch.as_tensor(state.pop("generations"), device="cpu")
+        generations = _as_tensor(state.pop("generations"), device="cpu")
         state.pop("rotamer_indices")
+        # Filter chi corrections on CPU when possible to avoid CUDA boolean-mask syncs.
+        corr = {
+            k: state.pop(k)
+            for k in (
+                "correction_valid",
+                "correction_target",
+                "correction_atoms",
+                "chi_intended",
+            )
+        }
         st = _move_tensor_state(state, device)
         self.coordinate_shape = st["coordinate_shape"]
         self._original = KinForest(*st["original_forest"])
@@ -73,21 +89,32 @@ class _OptHConformerPlan:
         self.chi_target, self.chi_initial = st["chi_target"], st["chi_initial"]
         self.copy_target, self.copy_source = st["copy_target"], st["copy_source"]
         self._correction = None
-        sel = st["correction_valid"]
-        target = st["correction_target"][sel]
+        sel = _as_tensor(corr["correction_valid"], dtype=torch.bool)
+        if sel.is_cuda:
+            sel = sel.nonzero(as_tuple=False).squeeze(-1)
+        work = sel.device
+        target = _as_tensor(corr["correction_target"], device=work)[sel]
         if target.numel():
-            r2k = torch.zeros(len(self.dof_source), dtype=torch.long, device=device)
-            r2k[self._conformer_ids] = torch.arange(
-                1, self._conformer_ids.numel() + 1, device=device
+            cids = (
+                self._conformer_ids.to(work)
+                if work.type == "cuda"
+                else _as_tensor(state["conformer_forest"], device="cpu")[1:, 0].long()
             )
+            r2k = torch.zeros(len(self.dof_source), dtype=torch.long, device=work)
+            r2k[cids] = torch.arange(1, cids.numel() + 1, device=work)
             layout = flat_chi_correction(
                 target,
-                r2k[st["correction_atoms"][sel]],
+                r2k[_as_tensor(corr["correction_atoms"], device=work)[sel]],
                 len(r2k),
                 target.new_zeros(1),
-                torch.arange(len(target), device=device, dtype=torch.int32),
+                torch.arange(len(target), device=work, dtype=torch.int32),
             )
-            self._correction = (st["chi_intended"][sel].float()[None], layout)
+            chi = _as_tensor(corr["chi_intended"], device=work)[sel].float()[None]
+            if work != device:
+                zero = layout[0].to(device)
+                layout = (zero, zero, zero, *(t.to(device) for t in layout[3:]))
+                chi = chi.to(device)
+            self._correction = (chi, layout)
 
     def build(self, coords: torch.Tensor) -> torch.Tensor:
         from tmol.kinematics.compiled._compiled_ops import _forward_with_ht_op
@@ -146,18 +173,18 @@ def _export_opth(
     if rotamers.correlated_groups or not torch.equal(types, expected_bt):
         raise ValueError("Tensor OptH requires independent fixed-residue proton groups")
 
-    conformers = conformer_record(
-        pose, task, rotamers, pbt.rotamer_kinforest, copy_counts=torch.clone
-    )
-    scoring = _export_scorer(
-        score.render_rotamer_scoring_module(pose, rotamers, _allow_mps_offload=False),
-        tuple(rotamers.coords.shape),
-        parameters,
-        share_block_types=share_block_types,
-    )
     return {
-        "conformers": conformers,
-        "scoring": scoring,
+        "conformers": conformer_record(
+            pose, task, rotamers, pbt.rotamer_kinforest, copy_counts=torch.clone
+        ),
+        "scoring": _export_scorer(
+            score.render_rotamer_scoring_module(
+                pose, rotamers, _allow_mps_offload=False
+            ),
+            tuple(rotamers.coords.shape),
+            parameters,
+            share_block_types=share_block_types,
+        ),
         "topology": packing_topology(pose),
     }
 
@@ -168,24 +195,30 @@ class _BoundTensorOptH(BaseTensorOptH):
     # Search is discrete. Rebuild the selected hydrogens with gradients enabled.
     _entries = torch.no_grad()(BaseTensorOptH._entries)
 
-    def __init__(self, state, parameters: ScoringTensorParameters) -> None:
+    def __init__(
+        self, state: dict[str, Any], parameters: ScoringTensorParameters
+    ) -> None:
         self.device = device = parameters.device
         self.plat = device.type
-        rot_idx = state["conformers"]["rotamer_indices"]
-        topology = state["topology"]
-        if torch.is_tensor(rot_idx["pose_for_rot"]) and rot_idx["pose_for_rot"].is_cuda:
-            # One host transfer for the integer topology of a device record.
-            fields = {
-                k: rot_idx[k] for k in (*self._layout_fields, "coord_offset_for_rot")
-            }
-            for k in ("destination", "block_for_atom", "atom_in_block"):
-                fields[k] = topology[k]
-            flat = torch.cat([x.reshape(-1) for x in fields.values()]).cpu()
-            chunks = flat.split([x.numel() for x in fields.values()])
-            rot_idx = topology = {
-                k: x.view(fields[k].shape).numpy()
-                for k, x in zip(fields, chunks, strict=True)
-            }
+        rot_idx, topology = state["conformers"]["rotamer_indices"], state["topology"]
+        keys = (
+            *((rot_idx, k) for k in (*self._layout_fields, "coord_offset_for_rot")),
+            *(
+                (topology, k)
+                for k in ("destination", "block_for_atom", "atom_in_block")
+            ),
+        )
+        if cuda_items := [
+            (k, src[k]) for src, k in keys if torch.is_tensor(src[k]) and src[k].is_cuda
+        ]:
+            host = dict(
+                zip(
+                    (k for k, _ in cuda_items),
+                    _numpy_from_tensors(*(t for _, t in cuda_items)),
+                    strict=True,
+                )
+            )
+            rot_idx, topology = {**rot_idx, **host}, {**topology, **host}
         self._prepare_topology(rot_idx, topology, self.plat)
         if self._has_molten_blocks:
             self._layout = torch.as_tensor(self._layout, device=device)
@@ -203,8 +236,7 @@ class _BoundTensorOptH(BaseTensorOptH):
         conf = self.conformers
         tensors = [self._layout, *self._ig, conf._original_ids, conf._conformer_ids]
         if conf._correction is not None:
-            chi, layout = conf._correction
-            tensors.extend((chi, *layout))
+            tensors.extend((conf._correction[0], *conf._correction[1]))
         return self._scorer_bytes + _gpu_storage_bytes(tensors)
 
     def _gather_chosen(
@@ -261,8 +293,11 @@ class _BoundTensorOptH(BaseTensorOptH):
             torch.as_tensor(rot[k], dtype=torch.long, device="cpu")
             for k in cls._layout_fields[:-1]
         ]
-        flat = torch.cat([r.flatten() for r in rows]).to(device)
-        parts = flat.split([r.numel() for r in rows])
+        parts = (
+            torch.cat([r.flatten() for r in rows])
+            .to(device)
+            .split([r.numel() for r in rows])
+        )
         blocks = torch.as_tensor(
             rot["block_ind_for_rot"], dtype=torch.int32, device=device
         )

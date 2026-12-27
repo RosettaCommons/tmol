@@ -9,34 +9,9 @@ namespace pack {
 namespace rotamer {
 namespace dunbrack {
 
-template <Device D>
-struct HostSamplingOperations;
-template <>
-struct HostSamplingOperations<Device::CPU> : kernels::KernelOps<Device::CPU> {
-  template <
-      tmol::portable::scan_type scan_type,
-      typename T,
-      typename Int,
-      typename OP,
-      typename Context>
-  static auto segmented_scan(
-      Context& context,
-      T* src,
-      Int* starts,
-      int n,
-      int n_segments,
-      OP op,
-      T identity) {
-    auto result = OwnedHostTensor<T, 1, Device::CPU>::empty({n});
-    segmented_scan_into<scan_type>(
-        context, src, starts, result.view.data(), n, n_segments, op, identity);
-    return result;
-  }
-};
-
 template <typename Real, typename Int = int32_t>
 using HostDunbrackSampling = NativeDunbrackChiSampler<
-    HostSamplingOperations,
+    kernels::KernelOps,
     Device::CPU,
     Real,
     Int,
@@ -83,7 +58,7 @@ DunbrackSamplingHostLayout<Int> prepare_dunbrack_sampling_layout(
   Int max_chi =
       count == 0
           ? 0
-          : HostSamplingOperations<Device::CPU>::reduce(
+          : kernels::KernelOps<Device::CPU>::reduce(
                 context, chi_counts.data(), count, portable::maximum_t<Int>());
   return {counts, offsets, total, max_chi};
 }

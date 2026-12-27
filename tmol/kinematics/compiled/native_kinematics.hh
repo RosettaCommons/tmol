@@ -14,6 +14,24 @@ using KinTransform = Eigen::Matrix<Real, 4, 4>;
 template <class Real>
 using KinCoord = Eigen::Matrix<Real, 3, 1>;
 
+// Keep the rigid inverse at fixed indices. Dynamic Eigen corner expressions
+// force the CUDA compiler to materialize temporaries in thread-local memory.
+// Preserve the existing 4x4 product and the inverse translation's dot order.
+template <class Real>
+EIGEN_DEVICE_FUNC inline KinTransform<Real> inverse_frame(
+    const KinTransform<Real>& h) {
+  KinTransform<Real> inv;
+#pragma unroll
+  for (int c = 0; c < 3; ++c) {
+#pragma unroll
+    for (int r = 0; r < 3; ++r) inv(r, c) = h(c, r);
+    inv(3, c) = std::fma(
+        -h(3, 2), h(c, 2), std::fma(-h(3, 0), h(c, 0), -h(3, 1) * h(c, 1)));
+  }
+  inv.col(3) << Real(0), Real(0), Real(0), Real(1);
+  return inv;
+}
+
 // All atom indices address the supplied coordinate/forest arrays, including
 // the virtual root at index zero. The caller allocates outputs and transform
 // scratch; both are fully assigned. Transform elements retain Eigen's native
@@ -54,7 +72,13 @@ void inverse_kinematics_native(
     if (doftype[i] == ROOT) {
       dofs[i] = KinDofs<Real>::Constant(0);  // for num deriv check
     } else {
-      lclHT = HTs[i] * common<D, Real, Int>::ht_inv(HTs[parent[i]]);
+      const auto& child_ht = HTs[i];
+      const auto& parent_ht = HTs[parent[i]];
+      if constexpr (D == Device::CUDA) {
+        lclHT = child_ht * inverse_frame(parent_ht);
+      } else {
+        lclHT = child_ht * common<D, Real, Int>::ht_inv(parent_ht);
+      }
 
       if (doftype[i] == JUMP) {
         dofs[i] = common<D, Real, Int>::invJumpTransform(lclHT);

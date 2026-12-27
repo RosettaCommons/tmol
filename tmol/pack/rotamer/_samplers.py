@@ -1,6 +1,5 @@
 """Consolidated PyTorch conformer samplers, kinforest, fingerprint, and group helpers."""
 
-from collections import OrderedDict
 from types import SimpleNamespace
 from typing import Any
 
@@ -10,23 +9,15 @@ import torch
 
 from tmol.chemical import RefinedResidueType
 from tmol.database import ParameterDatabase
-from tmol_core.chemical.patching import PatchedChemicalDatabase
 from tmol.kinematics._kinematics import KinForest
-from tmol_core.pose.builder import _find_conjugated_groups
 from tmol.pose._packed_block_types import PackedBlockTypes
-from tmol_core.pose.pose_stack import PoseStack
-from tmol_core.runtime import get_runtime, to_numpy
-from tmol.score._annotation_cache import (
-    AnnotationKey,
-    _get_or_store_annotation,
-)
+from tmol.score._annotation_cache import AnnotationKey, _get_or_store_annotation
 from tmol.score.dunbrack._params import DunbrackParamResolver
 from tmol.score.na_torsion._params import NaTorsionParams
-from tmol.types._array import NDArray
 from tmol.types._functional import _validate_args
 from tmol.types._torch import Tensor
 from tmol.utility import resolve_device
-from tmol.utility._device import _check_same_device, _dev_tensor
+from tmol.utility._device import _check_same_device, _dev_tensor, _numpy_from_tensors
 from tmol.utility.weak_identity_cache import WeakIdentityLRU
 from tmol_core.kinematics.scan_ordering import (
     repeat_local_kinforest,
@@ -34,14 +25,13 @@ from tmol_core.kinematics.scan_ordering import (
 )
 from tmol_core.pack.chi import DEFAULT_CHI_SAMPLE_LIMIT
 from tmol_core.pack.conjugated import (
+    _lru_cache_on,
     cached_group_sampling_topology,
     group_torsion_nodes,
     register_conjugated_group_sampler,
+    resolve_group_atom,
 )
-from tmol_core.pack.correlation import (
-    _ROTAMER_LAYOUT_FIELDS,
-    collapse_rotamer_layout,
-)
+from tmol_core.pack.correlation import _ROTAMER_LAYOUT_FIELDS, collapse_rotamer_layout
 from tmol_core.pack.dunbrack import (  # noqa: F401
     DUNBRACK_SAMPLING_TABLE_ARGUMENTS,
     DunSamplerPBTCache,
@@ -52,14 +42,14 @@ from tmol_core.pack.dunbrack import (  # noqa: F401
 )
 from tmol_core.pack.fingerprint import (  # noqa: F401
     annotate_residue_type_with_sampler_fingerprints as _annotate_residue_type_with_sampler_fingerprints,  # noqa: E501
-    create_mainchain_fingerprint,
-    create_non_sidechain_fingerprint,
-    prepare_pbt_atom_copy_plan,
+    create_mainchain_fingerprint as _create_mainchain_fingerprint,
+    create_non_sidechain_fingerprint as _create_non_sidechain_fingerprint,
+    prepare_pbt_atom_copy_plan as _find_unique_fingerprints,
 )
-from tmol_core.pack.kinematics import (
+from tmol_core.pack.kinematics import (  # noqa: F401
     annotate_residue_rotamer_kinematics,
     prepare_block_group_rotamer_kinematics,
-    prepare_pbt_rotamer_kinematics,
+    prepare_pbt_rotamer_kinematics as _coalesce_single_residue_kinforests,
 )
 from tmol_core.pack.opth import opth_sampling_proton
 from tmol_core.pack.samplers import (  # noqa: F401
@@ -80,19 +70,20 @@ from tmol_core.pack.sampling_request import (
     build_dunbrack_request,
 )
 from tmol_core.pack.sidechain import sidechain_region
-from tmol_core.pack.task import PackerTask, SetPackerTask
+from tmol_core.pack.task import SetPackerTask
+from tmol_core.pose.builder import _find_conjugated_groups
+from tmol_core.pose.pose_stack import PoseStack
+from tmol_core.runtime import get_runtime, to_numpy
 
 # ---------------------------------------------------------------------------
 # Residue kinforest, BFS sidechain, mainchain fingerprints & DOF copy helpers
 # ---------------------------------------------------------------------------
 
 
-@_validate_args
 def _bfs_sidechain_atoms(restype: RefinedResidueType, sc_roots: list[int]):
     return sidechain_region(restype, sc_roots)[1]
 
 
-@_validate_args
 def _construct_single_residue_kinforest(restype: RefinedResidueType):
     annotate_residue_rotamer_kinematics(
         restype, get_runtime("torch").inverse_kinematics_cpu
@@ -111,54 +102,33 @@ def _construct_block_group_kinforest(
     )
 
 
-@_validate_args
-def _coalesce_single_residue_kinforests(pbt: PackedBlockTypes):
-    prepare_pbt_rotamer_kinematics(pbt)
-
-
-@_validate_args
-def _create_non_sidechain_fingerprint(
-    rt: RefinedResidueType,
-    parents: NDArray[numpy.int32][:],
-    sc_atoms: NDArray[numpy.int32][:],
-    chem_db: PatchedChemicalDatabase,
-):
-    return create_non_sidechain_fingerprint(rt, parents, sc_atoms, chem_db)
-
-
-@_validate_args
-def _create_mainchain_fingerprint(
-    rt: RefinedResidueType, sc_roots: tuple[str, ...], chem_db: PatchedChemicalDatabase
-):
-    return create_mainchain_fingerprint(rt, sc_roots, chem_db)
-
-
-def _find_unique_fingerprints(pbt: PackedBlockTypes):
-    return prepare_pbt_atom_copy_plan(pbt)
-
-
-@_validate_args
-def _copy_dofs_from_orig_to_rotamers_for_sampler(
-    poses: PoseStack,
-    task,
-    sampler_name: str | int,
-    gbt_for_rot: Tensor[torch.int64][:],
-    block_type_ind_for_rot: Tensor[torch.int64][:],
-    conf_inds_for_sampler: Tensor[torch.int64][:],
-    sampler_n_rots_for_gbt: Tensor[torch.int32][:],
-    sampler_gbt_for_rotamer: Tensor[torch.int32][:],
-    n_dof_atoms_offset_for_rot: Tensor[torch.int64][:],
-    orig_dofs_kto: Tensor[torch.float32][:, 9],
-    rot_dofs_kto: Tensor[torch.float32][:, 9],
-) -> None:
+def _mainchain_copy_setup(poses, task, sampler_name, gbt, bt, conf_inds, offset):
     if (
-        conf_inds_for_sampler.numel() == 0
+        conf_inds.numel() == 0
         or poses.packed_block_types.mc_fingerprints.atom_mapping.shape[1] == 0
     ):
-        return
-    from ._build_rotamers import copy_mainchain_dofs, mainchain_copy_metadata
+        return None
+    from ._build_rotamers import mainchain_copy_metadata
 
-    metadata, sampler = mainchain_copy_metadata(
+    return mainchain_copy_metadata(
+        poses, task, sampler_name, gbt, bt, conf_inds, offset
+    )
+
+
+def _copy_dofs_from_orig_to_rotamers_for_sampler(
+    poses,
+    task,
+    sampler_name,
+    gbt_for_rot,
+    block_type_ind_for_rot,
+    conf_inds_for_sampler,
+    sampler_n_rots_for_gbt,
+    sampler_gbt_for_rotamer,
+    n_dof_atoms_offset_for_rot,
+    orig_dofs_kto,
+    rot_dofs_kto,
+) -> None:
+    setup = _mainchain_copy_setup(
         poses,
         task,
         sampler_name,
@@ -167,28 +137,26 @@ def _copy_dofs_from_orig_to_rotamers_for_sampler(
         conf_inds_for_sampler,
         n_dof_atoms_offset_for_rot,
     )
+    if setup is None:
+        return
+    from ._build_rotamers import copy_mainchain_dofs
+
+    metadata, sampler = setup
     copy_mainchain_dofs(*metadata, orig_dofs_kto, rot_dofs_kto, sampler)
 
 
 def _create_dof_inds_to_copy_from_orig_to_rotamers_for_sampler(
-    poses: PoseStack,
-    task: PackerTask,
-    sampler_name: str | int,
-    gbt_for_rot: Tensor[torch.int64][:],
-    block_type_ind_for_rot: Tensor[torch.int64][:],
-    conf_inds_for_sampler: Tensor[torch.int64][:],
-    sampler_n_rots_for_gbt: Tensor[torch.int32][:],
-    sampler_gbt_for_rotamer: Tensor[torch.int32][:],
-    n_dof_atoms_offset_for_rot: Tensor[torch.int64][:],
-) -> tuple[Tensor[torch.int64][:], Tensor[torch.int64][:]]:
-    if conf_inds_for_sampler.numel() == 0:
-        return conf_inds_for_sampler, conf_inds_for_sampler
-    if poses.packed_block_types.mc_fingerprints.atom_mapping.shape[1] == 0:
-        empty = conf_inds_for_sampler[:0]
-        return empty, empty
-    from ._build_rotamers import mainchain_copy_metadata, mainchain_row_indices
-
-    metadata, sampler = mainchain_copy_metadata(
+    poses,
+    task,
+    sampler_name,
+    gbt_for_rot,
+    block_type_ind_for_rot,
+    conf_inds_for_sampler,
+    sampler_n_rots_for_gbt,
+    sampler_gbt_for_rotamer,
+    n_dof_atoms_offset_for_rot,
+):
+    setup = _mainchain_copy_setup(
         poses,
         task,
         sampler_name,
@@ -197,21 +165,29 @@ def _create_dof_inds_to_copy_from_orig_to_rotamers_for_sampler(
         conf_inds_for_sampler,
         n_dof_atoms_offset_for_rot,
     )
-    src, dst = mainchain_row_indices(metadata, sampler, poses.device)
+    if setup is None:
+        empty = (
+            conf_inds_for_sampler
+            if conf_inds_for_sampler.numel() == 0
+            else conf_inds_for_sampler[:0]
+        )
+        return empty, empty
+    from ._build_rotamers import mainchain_row_indices
+
+    src, dst = mainchain_row_indices(*setup, poses.device)
     return dst, src
 
 
-@_validate_args
 def _assign_chi_dofs_from_samples(
-    pbt: PackedBlockTypes,
-    block_type_ind_for_rot: Tensor[torch.int64][:],
-    conf_inds_for_sampler: Tensor[torch.int64][:],
-    sampler_n_rots_for_bt: Tensor[torch.int32][:],
-    sampler_gbt_for_rotamer: Tensor[torch.int32][:],
-    n_dof_atoms_offset_for_rot: Tensor[torch.int64][:],
-    chi_atoms: Tensor[torch.int32][:, :],
-    chi: Tensor[torch.float32][:, :],
-    rot_dofs_kto: Tensor[torch.float32][:, 9],
+    pbt,
+    block_type_ind_for_rot,
+    conf_inds_for_sampler,
+    sampler_n_rots_for_bt,
+    sampler_gbt_for_rotamer,
+    n_dof_atoms_offset_for_rot,
+    chi_atoms,
+    chi,
+    rot_dofs_kto,
 ) -> None:
     assert chi_atoms.shape == chi.shape
     if chi_atoms.numel() == 0:
@@ -235,15 +211,15 @@ def _assign_chi_dofs_from_samples(
 
 
 def _create_full_dof_inds_to_copy_from_orig_to_rotamers_for_include_current_sampler(
-    poses: PoseStack,
-    task: SetPackerTask,
-    gbt_for_rot: Tensor[torch.int64][:],
-    block_type_ind_for_rot: Tensor[torch.int64][:],
-    conf_inds_for_sampler: Tensor[torch.int64][:],
-    sampler_n_rots_for_gbt: Tensor[torch.int32][:],
-    sampler_gbt_for_rotamer: Tensor[torch.int32][:],
-    n_dof_atoms_offset_for_rot: Tensor[torch.int64][:],
-) -> tuple[Tensor[torch.int64][:], Tensor[torch.int64][:]]:
+    poses,
+    task,
+    gbt_for_rot,
+    block_type_ind_for_rot,
+    conf_inds_for_sampler,
+    sampler_n_rots_for_gbt,
+    sampler_gbt_for_rotamer,
+    n_dof_atoms_offset_for_rot,
+):
     if conf_inds_for_sampler.numel() == 0:
         return conf_inds_for_sampler, conf_inds_for_sampler
     from ._build_rotamers import current_conformer_copy_segments
@@ -321,6 +297,14 @@ def _torch_pack_fill_dofs(kind: str, *args) -> None:
 # ---------------------------------------------------------------------------
 
 _sampling_precision_cache = WeakIdentityLRU(capacity=4)
+_DUN_PBT_TENSOR_FIELDS = (
+    "bbdihe_uaids",
+    "chi_defining_atom",
+    "non_dunbrack_sample_counts",
+    "non_dunbrack_samples",
+    "defines_rotamers_for_block_types",
+    "rottable_set_for_bt",
+)
 
 
 @attr.s(auto_attribs=True, eq=False)
@@ -423,14 +407,7 @@ class DunbrackChiSampler(ChiSampler):
                 host,
                 **{
                     n: torch.tensor(getattr(host, n), device=pbt.device)
-                    for n in (
-                        "bbdihe_uaids",
-                        "chi_defining_atom",
-                        "non_dunbrack_sample_counts",
-                        "non_dunbrack_samples",
-                        "defines_rotamers_for_block_types",
-                        "rottable_set_for_bt",
-                    )
+                    for n in _DUN_PBT_TENSOR_FIELDS
                 },
             )
             pbt.dun_sampler_cache, pbt._dun_sampler_host_metadata = cache, host
@@ -466,7 +443,7 @@ class DunbrackChiSampler(ChiSampler):
         configured, task = _sampler_for_task(self, task)
         if configured is not self:
             return configured.sample_chi_for_poses(pose_stack, task)
-        assert self.device == pose_stack.coords.device
+        _check_same_device(("sampler", self.device), ("pose_stack", pose_stack.coords))
         pbt = pose_stack.packed_block_types
         self.annotate_packed_block_types(pbt)
         from tmol_core.pose.query import _measure_torsion_indices
@@ -480,8 +457,8 @@ class DunbrackChiSampler(ChiSampler):
             task,
             pbt._dun_sampler_host_metadata,
             task.conformer_sampler_index[id(self)],
-            to_numpy(pbt.atom_downstream_of_conn),
-            to_numpy=to_numpy,
+            pbt.atom_downstream_of_conn,
+            to_numpy_many=_numpy_from_tensors,
             real_dtype=(
                 numpy.float64
                 if pose_stack.coords.dtype == torch.float64
@@ -500,7 +477,9 @@ class DunbrackChiSampler(ChiSampler):
 
         def dev_arr(v):
             dtype = pose_stack.coords.dtype if v.dtype.kind == "f" else None
-            return _dev_tensor(v, self.device, dtype)
+            return _dev_tensor(
+                v, self.device, dtype, non_blocking=self.device.type == "cuda"
+            )
 
         sampled_chi = self.launch_rotamer_building(
             pose_stack.coords.reshape(-1, 3),
@@ -624,56 +603,8 @@ def create_dunbrack_sampler_from_database(
 
 
 # ---------------------------------------------------------------------------
-# OptHSampler + autograd wrappers
+# OptHSampler & NaChiRotamerSampler
 # ---------------------------------------------------------------------------
-
-
-def _opth_fill_dofs(
-    pose_stack,
-    task,
-    gbt,
-    bt,
-    off,
-    conf_inds,
-    orig_dofs,
-    chi_atoms,
-    chi_vals,
-    conf_dofs,
-    flip_NHQ,
-) -> None:
-    from ._build_rotamers import (
-        _build_ring_chi_phi_c_corrections,
-        _kinforest_device_indices,
-        assign_chi_dofs,
-        copy_current_conformer_dofs,
-        reset_opth_dofs,
-    )
-
-    pbt = pose_stack.packed_block_types
-    copy_current_conformer_dofs(
-        pose_stack, task, gbt, bt, off, conf_inds, orig_dofs, conf_dofs
-    )
-    reset_opth_dofs(
-        bt,
-        off,
-        conf_inds,
-        chi_atoms,
-        pbt.opth_sample_cache,
-        pbt.rotamer_kinforest.dofs_ideal,
-        conf_dofs,
-        flip_NHQ,
-    )
-    if chi_atoms.numel():
-        assign_chi_dofs(
-            bt,
-            off,
-            conf_inds,
-            chi_atoms,
-            chi_vals,
-            _kinforest_device_indices(pbt, conf_dofs.device),
-            _build_ring_chi_phi_c_corrections(pbt).to(dtype=chi_vals.dtype),
-            conf_dofs,
-        )
 
 
 @attr.s(auto_attribs=True, frozen=True)
@@ -724,19 +655,49 @@ class OptHSampler(OptHSamplerBase):
         sample_dict: dict[str, Any],
         conf_dofs_kto: Tensor[torch.float32][:, 9],
     ) -> None:
-        if sampler_gbt_for_rotamer.shape[0] != 0:
-            _opth_fill_dofs(
-                pose_stack,
-                task,
-                gbt_for_conformer,
+        if sampler_gbt_for_rotamer.shape[0] == 0:
+            return
+        from ._build_rotamers import (
+            _build_ring_chi_phi_c_corrections,
+            _kinforest_device_indices,
+            assign_chi_dofs,
+            copy_current_conformer_dofs,
+            reset_opth_dofs,
+        )
+
+        pbt = pose_stack.packed_block_types
+        chi_atoms = sample_dict["chi_defining_atom_for_rotamer"]
+        chi_vals = sample_dict["chi_for_rotamers"]
+        copy_current_conformer_dofs(
+            pose_stack,
+            task,
+            gbt_for_conformer,
+            block_type_ind_for_conformer,
+            n_dof_atoms_offset_for_conformer,
+            conf_inds_for_sampler,
+            orig_dofs_kto,
+            conf_dofs_kto,
+        )
+        reset_opth_dofs(
+            block_type_ind_for_conformer,
+            n_dof_atoms_offset_for_conformer,
+            conf_inds_for_sampler,
+            chi_atoms,
+            pbt.opth_sample_cache,
+            pbt.rotamer_kinforest.dofs_ideal,
+            conf_dofs_kto,
+            self.flip_NHQ,
+        )
+        if chi_atoms.numel():
+            assign_chi_dofs(
                 block_type_ind_for_conformer,
                 n_dof_atoms_offset_for_conformer,
                 conf_inds_for_sampler,
-                orig_dofs_kto,
-                sample_dict["chi_defining_atom_for_rotamer"],
-                sample_dict["chi_for_rotamers"],
+                chi_atoms,
+                chi_vals,
+                _kinforest_device_indices(pbt, conf_dofs_kto.device),
+                _build_ring_chi_phi_c_corrections(pbt).to(dtype=chi_vals.dtype),
                 conf_dofs_kto,
-                self.flip_NHQ,
             )
 
 
@@ -789,6 +750,7 @@ class NaChiRotamerSampler(NaChiSamplerBase):
 # ---------------------------------------------------------------------------
 
 _KINEMATICS_BATCH_ATOMS = 4096
+_CONJUGATED_DEVICE_KINFOREST_CACHE = WeakIdentityLRU(capacity=64)
 
 
 def _add_conjugated_group_sampler(task, pose_stack, sampler=None, exclude=()):
@@ -819,9 +781,10 @@ def _collapse_group_rotamers(pose_stack, rotamer_set, groups):
             collapse,
             rot_map=torch.as_tensor(collapse.rot_map, device=dev),
             **{
-                "compact_"
-                + key: torch.as_tensor(getattr(collapse, "compact_" + key), device=dev)
-                for key in _ROTAMER_LAYOUT_FIELDS
+                f"compact_{k}": torch.as_tensor(
+                    getattr(collapse, f"compact_{k}"), device=dev
+                )
+                for k in _ROTAMER_LAYOUT_FIELDS
             },
         ),
         torch.as_tensor(group, device=dev),
@@ -854,129 +817,193 @@ def _repeated_kinforest(rot_kf, count, device):
     )
 
 
+def _chunked_kinematics(tensor, n_atoms, out_tail, fn):
+    count = tensor.shape[0]
+    if count == 0:
+        return tensor.new_empty((0, *out_tail))
+    chunk = max(1, _KINEMATICS_BATCH_ATOMS // n_atoms)
+    if count > chunk:
+        return torch.cat([fn(tensor[s : s + chunk]) for s in range(0, count, chunk)])
+    return fn(tensor)
+
+
 def _fold_group_conformers(rot_kf, dofs):
     from tmol.kinematics.compiled._compiled_ops import _forward_with_ht_op
 
-    count, n_atoms = dofs.shape[0], dofs.shape[1] - 1
-    if count == 0:
-        return dofs.new_empty((0, n_atoms, 3))
-    chunk = max(1, _KINEMATICS_BATCH_ATOMS // n_atoms)
-    if count > chunk:
-        return torch.cat(
-            [
-                _fold_group_conformers(rot_kf, dofs[s : s + chunk])
-                for s in range(0, count, chunk)
-            ]
-        )
-    nodes, scans, gens = repeat_local_scan_plan(rot_kf, count)
-    coords = _forward_with_ht_op(
-        torch.cat([dofs[0, :1], dofs[:, 1:].reshape(-1, 9)]),
-        torch.tensor(nodes, dtype=torch.int32, device=dofs.device),
-        torch.tensor(scans, dtype=torch.int32, device=dofs.device),
-        torch.tensor(gens, dtype=torch.int32, device="cpu"),
-        _repeated_kinforest(rot_kf, count, dofs.device),
-    )[0]
-    return coords[1:].reshape(count, n_atoms, 3)[
-        :, torch.tensor(numpy.argsort(rot_kf.id), device=dofs.device)
-    ]
+    n_atoms = dofs.shape[1] - 1
+
+    def _run(batch):
+        count = batch.shape[0]
+        nodes, scans, gens = repeat_local_scan_plan(rot_kf, count)
+        coords = _forward_with_ht_op(
+            torch.cat([batch[0, :1], batch[:, 1:].reshape(-1, 9)]),
+            torch.tensor(nodes, dtype=torch.int32, device=batch.device),
+            torch.tensor(scans, dtype=torch.int32, device=batch.device),
+            torch.tensor(gens, dtype=torch.int32, device="cpu"),
+            _repeated_kinforest(rot_kf, count, batch.device),
+        )[0]
+        return coords[1:].reshape(count, n_atoms, 3)[
+            :, torch.tensor(numpy.argsort(rot_kf.id), device=batch.device)
+        ]
+
+    return _chunked_kinematics(dofs, n_atoms, (n_atoms, 3), _run)
 
 
 def _measure_member_dofs(rot_kf, coords):
     from tmol.kinematics.compiled._compiled_ops import _inverse_kin
 
-    count, n_atoms = coords.shape[:2]
-    if count == 0:
-        return coords.new_empty((0, n_atoms, 9))
-    chunk = max(1, _KINEMATICS_BATCH_ATOMS // n_atoms)
-    if count > chunk:
-        return torch.cat(
-            [
-                _measure_member_dofs(rot_kf, coords[s : s + chunk])
-                for s in range(0, count, chunk)
-            ]
+    n_atoms = coords.shape[1]
+
+    def _run(batch):
+        count = batch.shape[0]
+        stack = _repeated_kinforest(rot_kf, count, batch.device)
+        atom_order = torch.tensor(rot_kf.id, dtype=torch.int64, device=batch.device)
+        ordered = torch.cat(
+            [batch.new_zeros((1, 3)), batch[:, atom_order].reshape(-1, 3)]
         )
-    stack = _repeated_kinforest(rot_kf, count, coords.device)
-    atom_order = torch.tensor(rot_kf.id, dtype=torch.int64, device=coords.device)
-    ordered = torch.cat(
-        [coords.new_zeros((1, 3)), coords[:, atom_order].reshape(-1, 3)]
-    )
-    return _inverse_kin(
-        ordered, stack[:, 2], stack[:, 3], stack[:, 4], stack[:, 5], stack[:, 1]
-    )[1:].reshape(count, n_atoms, 9)
+        return _inverse_kin(
+            ordered, stack[:, 2], stack[:, 3], stack[:, 4], stack[:, 5], stack[:, 1]
+        )[1:].reshape(count, n_atoms, 9)
+
+    return _chunked_kinematics(coords, n_atoms, (n_atoms, 9), _run)
 
 
 @attr.s(auto_attribs=True)
 class ConjugatedChiSampler(ConjugatedChiSamplerBase):
     """Jointly sample covalently conjugated side-chain groups."""
 
-    def _group_kinforest(self, pose_stack: PoseStack, group):
+    def _group_kinforest(self, pose_stack: PoseStack, group, *, block_type_tuple=None):
         pbt = pose_stack.packed_block_types
-        key = (
-            tuple(pose_stack.block_type_ind[group.pose, list(group.blocks)].tolist()),
-            group.links,
-        )
-        cache = getattr(pbt, "conjugated_kinforest_cache", None)
-        if cache is None:
-            cache = pbt.conjugated_kinforest_cache = OrderedDict()
-        if key not in cache:
-            topo = cached_group_sampling_topology(pbt, group, key[0])
-            cache[key] = _construct_block_group_kinforest(
+        if block_type_tuple is None:
+            block_type_tuple = tuple(
+                pose_stack.block_type_ind[group.pose, list(group.blocks)].tolist()
+            )
+        key = (block_type_tuple, group.links)
+
+        def build():
+            topo = cached_group_sampling_topology(pbt, group, block_type_tuple)
+            return _construct_block_group_kinforest(
                 topo.block_types,
                 group.links,
                 anchor=0,
                 kinforest_data=(topo.kinforest, topo.offsets),
             )
-            if len(cache) > 32:
-                cache.popitem(last=False)
-        cache.move_to_end(key)
-        return cache[key]
+
+        return _lru_cache_on(pbt, "conjugated_kinforest_cache", key, build)
+
+    @staticmethod
+    def _group_device_kinforest(pbt, key, rot_kf, dev):
+        def build():
+            with torch.inference_mode(False), torch.no_grad():
+                packed = numpy.stack(
+                    [
+                        numpy.concatenate([[-1], rot_kf.id]),
+                        numpy.concatenate([[0], rot_kf.doftype]),
+                        *(
+                            numpy.concatenate([[0], getattr(rot_kf, f) + 1])
+                            for f in ("parent", "frame_x", "frame_y", "frame_z")
+                        ),
+                    ],
+                    axis=0,
+                ).astype(numpy.int32, copy=False)
+                fields = torch.from_numpy(packed).to(dev, non_blocking=True).unbind(0)
+                kinforest = KinForest(*fields)
+                return (kinforest, kinforest.id.to(torch.int64) + 1)
+
+        entry = _CONJUGATED_DEVICE_KINFOREST_CACHE.get_or_create_many(
+            (pbt, rot_kf.id), (key, dev), build
+        )
+        if dev.type == "cuda":
+            stream = torch.cuda.current_stream(dev)
+            kinforest, id_plus1 = entry
+            for field in (*attr.astuple(kinforest, recurse=False), id_plus1):
+                field.record_stream(stream)
+        return entry
+
+    @staticmethod
+    def _gather_group_coords(pose_stack: PoseStack, group, offsets):
+        dev = pose_stack.device
+        total_atoms = int(offsets[-1])
+        if total_atoms == 0:
+            return pose_stack.coords.new_empty((0, 3))
+        blocks_t = torch.tensor(group.blocks, dtype=torch.int64, device=dev)
+        block_starts = pose_stack.block_coord_offset[group.pose, blocks_t].to(
+            torch.int64
+        )
+        block_sizes = torch.tensor(numpy.diff(offsets), dtype=torch.int64, device=dev)
+        offsets_dev = torch.tensor(offsets[:-1], dtype=torch.int64, device=dev)
+        idx = torch.repeat_interleave(
+            block_starts - offsets_dev, block_sizes, output_size=total_atoms
+        ) + torch.arange(total_atoms, dtype=torch.int64, device=dev)
+        return pose_stack.coords[group.pose, idx]
+
+    def _measure_group_angles_device(
+        self, pose_stack: PoseStack, group, columns, group_coords, block_type_tuple
+    ):
+        from tmol.numeric import coord_dihedrals
+
+        with torch.no_grad():
+            dev, pbt = pose_stack.device, pose_stack.packed_block_types
+            topo = cached_group_sampling_topology(pbt, group, block_type_tuple)
+            quads = []
+            for owner, name, _b, _c in columns:
+                atoms = [
+                    resolve_group_atom(
+                        u, owner, topo.block_types, topo.offsets, topo.partners
+                    )
+                    for u in topo.block_types[owner].torsion_to_uaids[name]
+                ]
+                if min(atoms) < 0:
+                    return torch.as_tensor(
+                        self._measure_group_angles(pose_stack, group, columns),
+                        dtype=torch.float32,
+                        device=dev,
+                    )
+                quads.append(atoms)
+            idx = torch.tensor(quads, dtype=torch.int64, device=dev)
+            return coord_dihedrals(
+                *(group_coords[idx[:, k]].to(torch.float64) for k in range(4)),
+                output_dtype=pose_stack.coords.dtype,
+            ).to(torch.float32)
+
+    def _group_coords_with_kinforest(
+        self, pose_stack: PoseStack, group, columns, conformers, block_type_tuple=None
+    ):
+        dev, pbt = pose_stack.device, pose_stack.packed_block_types
+        if block_type_tuple is None:
+            block_type_tuple = tuple(
+                pose_stack.block_type_ind[group.pose, list(group.blocks)].tolist()
+            )
+        rot_kf, offsets = self._group_kinforest(
+            pose_stack, group, block_type_tuple=block_type_tuple
+        )
+        kinforest, id_plus1 = self._group_device_kinforest(
+            pbt, (block_type_tuple, group.links), rot_kf, dev
+        )
+        with torch.no_grad():
+            group_coords = self._gather_group_coords(pose_stack, group, offsets)
+            kf_coords = torch.cat(
+                [group_coords.new_zeros((1, 3)), group_coords], dim=0
+            )[id_plus1]
+            kf_coords[0, :] = 0
+            dofs = kinforest.inverse(kf_coords)
+            stacked = dofs.unsqueeze(0).repeat(conformers.shape[0], 1, 1)
+            nodes = group_torsion_nodes(rot_kf, columns, int(offsets[-1]))
+            if columns:
+                current = self._measure_group_angles_device(
+                    pose_stack, group, columns, group_coords, block_type_tuple
+                )
+                node_t = torch.tensor(nodes, dtype=torch.int64, device=dev)
+                stacked[:, node_t, 3] = dofs[node_t, 3] + (
+                    torch.as_tensor(conformers, dtype=torch.float32, device=dev)
+                    - current
+                )
+        return kinforest, stacked, offsets, rot_kf
 
     def group_coords(self, pose_stack: PoseStack, group, columns, conformers):
-        rot_kf, offsets = self._group_kinforest(pose_stack, group)
-        dev, pbt = pose_stack.device, pose_stack.packed_block_types
-
-        def _t(x):
-            return torch.tensor(numpy.asarray(x, dtype=numpy.int32), device=dev)
-
-        kinforest = KinForest(
-            id=_t(numpy.concatenate([[-1], rot_kf.id])),
-            doftype=_t(numpy.concatenate([[0], rot_kf.doftype])),
-            parent=_t(numpy.concatenate([[0], rot_kf.parent + 1])),
-            frame_x=_t(numpy.concatenate([[0], rot_kf.frame_x + 1])),
-            frame_y=_t(numpy.concatenate([[0], rot_kf.frame_y + 1])),
-            frame_z=_t(numpy.concatenate([[0], rot_kf.frame_z + 1])),
-        )
-        group_coords = torch.cat(
-            [
-                pose_stack.coords[
-                    group.pose,
-                    int(pose_stack.block_coord_offset[group.pose, b]) : int(
-                        pose_stack.block_coord_offset[group.pose, b]
-                    )
-                    + int(pbt.n_atoms[int(pose_stack.block_type_ind[group.pose, b])]),
-                ]
-                for b in group.blocks
-            ],
-            dim=0,
-        )
-        kf_coords = torch.cat(
-            [torch.zeros((1, 3), dtype=torch.float32, device=dev), group_coords]
-        )[kinforest.id.to(torch.int64) + 1]
-        kf_coords[0, :] = 0
-        dofs = kinforest.inverse(kf_coords)
-        stacked = dofs.unsqueeze(0).repeat(conformers.shape[0], 1, 1)
-        nodes = group_torsion_nodes(rot_kf, columns, int(offsets[-1]))
-        if columns:
-            current = torch.as_tensor(
-                self._measure_group_angles(pose_stack, group, columns),
-                dtype=torch.float32,
-                device=dev,
-            )
-            node_t = torch.tensor(nodes, dtype=torch.int64, device=dev)
-            stacked[:, node_t, 3] = dofs[node_t, 3] + (
-                torch.tensor(conformers, dtype=torch.float32, device=dev) - current
-            )
-        return kinforest, stacked, offsets
+        return self._group_coords_with_kinforest(
+            pose_stack, group, columns, conformers
+        )[:3]
 
     def create_samples_for_poses(self, pose_stack: PoseStack, task):
         dev = pose_stack.device
@@ -1005,37 +1032,100 @@ class ConjugatedChiSampler(ConjugatedChiSamplerBase):
         sample_dict,
         conf_dofs_kto,
     ):
-        pbt = pose_stack.packed_block_types
-        conf_indices = conf_inds_for_sampler.cpu().numpy()
-        dof_offsets = n_dof_atoms_offset_for_conformer.cpu().numpy()
-        block_types = pose_stack.block_type_ind.cpu().numpy()
-        if numpy.any((conf_indices < 0) | (conf_indices >= len(dof_offsets))):
-            raise IndexError("conjugated rotamer maps to an invalid global conformer")
-        destinations = dof_offsets[conf_indices] + 1
-        for gi, (group, columns, conformers) in enumerate(sample_dict["groups"]):
-            _, dofs, offsets = self.group_coords(pose_stack, group, columns, conformers)
-            rot_kf, _ = self._group_kinforest(pose_stack, group)
+        groups = sample_dict["groups"]
+        if not groups and conf_inds_for_sampler.numel() == 0:
+            return
+        pbt, dev = pose_stack.packed_block_types, pose_stack.device
+        conf_indices = conf_inds_for_sampler.to(torch.int64)
+        n_total_confs = int(n_dof_atoms_offset_for_conformer.shape[0])
+        if conf_indices.numel() > 0:
+            if n_total_confs == 0:
+                raise IndexError(
+                    "conjugated rotamer maps to an invalid global conformer"
+                )
+            bad_conf = (conf_indices < 0) | (conf_indices >= n_total_confs)
+            destinations = (
+                n_dof_atoms_offset_for_conformer[
+                    conf_indices.clamp(0, n_total_confs - 1)
+                ].to(torch.int64)
+                + 1
+            )
+        else:
+            bad_conf = torch.zeros((), dtype=torch.bool, device=dev)
+            destinations = conf_indices.new_empty((0,))
+
+        # Gather all group block types in one transfer.
+        group_bt_tuples = []
+        if groups:
+            pairs = [(g.pose, b) for g, _, _ in groups for b in g.blocks]
+            p_idx, b_idx = (
+                torch.tensor([x[k] for x in pairs], dtype=torch.int64, device=dev)
+                for k in (0, 1)
+            )
+            bt_flat = pose_stack.block_type_ind[p_idx, b_idx].tolist()
+            cursor = 0
+            for group, _, _ in groups:
+                n_b = len(group.blocks)
+                group_bt_tuples.append(tuple(bt_flat[cursor : cursor + n_b]))
+                cursor += n_b
+
+        group_offsets = [
+            self._group_kinforest(pose_stack, g, block_type_tuple=bt)[1]
+            for (g, _, _), bt in zip(groups, group_bt_tuples)
+        ]
+        n_dof_rows = int(conf_dofs_kto.shape[0])
+        bad_flags = [bad_conf.any()]
+        by_group = [[] for _ in groups]
+        plan_slices = []
+        for pgi, owner, _gbt, first in sample_dict["plan"]:
+            group, _, conformers = groups[pgi]
+            n_conf = len(conformers)
+            lo, hi = int(group_offsets[pgi][owner]), int(group_offsets[pgi][owner + 1])
+            starts = destinations[first : first + n_conf]
+            if starts.shape[0] != n_conf:
+                raise IndexError(
+                    f"conjugated group block {group.blocks[owner]} maps outside the global dof rows"
+                )
+            bad_flags.append(((starts < 1) | (starts + (hi - lo) > n_dof_rows)).any())
+            by_group[pgi].append((owner, lo, hi, starts))
+            plan_slices.append((pgi, owner, lo, hi, starts))
+        if torch.stack(bad_flags).any().item():
+            if bad_conf.any().item():
+                raise IndexError(
+                    "conjugated rotamer maps to an invalid global conformer"
+                )
+            for pgi, owner, lo, hi, starts in plan_slices:
+                if ((starts < 1) | (starts + (hi - lo) > n_dof_rows)).any().item():
+                    raise IndexError(
+                        f"conjugated group block {groups[pgi][0].blocks[owner]} "
+                        "maps outside the global dof rows"
+                    )
+
+        use_fast = type(
+            self
+        ).group_coords is ConjugatedChiSampler.group_coords and "group_coords" not in getattr(
+            self, "__dict__", ()
+        )
+        for gi, ((group, columns, conformers), bt_tuple) in enumerate(
+            zip(groups, group_bt_tuples)
+        ):
+            if use_fast:
+                _, dofs, _, rot_kf = self._group_coords_with_kinforest(
+                    pose_stack, group, columns, conformers, block_type_tuple=bt_tuple
+                )
+            else:
+                _, dofs, _ = self.group_coords(pose_stack, group, columns, conformers)
+                rot_kf, _ = self._group_kinforest(
+                    pose_stack, group, block_type_tuple=bt_tuple
+                )
             folded = _fold_group_conformers(rot_kf, dofs)
-            for pgi, owner, _gbt, first in sample_dict["plan"]:
-                if pgi != gi:
-                    continue
-                block = group.blocks[owner]
-                bt = pbt.active_block_types[int(block_types[group.pose, block])]
+            for owner, lo, hi, starts in by_group[gi]:
+                bt = pbt.active_block_types[int(bt_tuple[owner])]
                 _construct_single_residue_kinforest(bt)
-                lo, hi = int(offsets[owner]), int(offsets[owner + 1])
                 member_dofs = _measure_member_dofs(
                     bt.rotamer_kinforest, folded[:, lo:hi]
                 )
-                starts = destinations[first : first + len(folded)]
-                if len(starts) != len(folded) or numpy.any(
-                    (starts < 1) | (starts + hi - lo > conf_dofs_kto.shape[0])
-                ):
-                    raise IndexError(
-                        f"conjugated group block {block} maps outside the global dof rows"
-                    )
-                rows = torch.tensor(
-                    starts[:, None] + numpy.arange(hi - lo),
-                    dtype=torch.int64,
-                    device=pose_stack.device,
+                rows = starts[:, None] + torch.arange(
+                    hi - lo, dtype=torch.int64, device=dev
                 )
                 conf_dofs_kto[rows] = member_dofs

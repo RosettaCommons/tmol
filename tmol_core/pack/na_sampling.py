@@ -2,9 +2,10 @@
 
 import itertools
 import numpy
-from tmol_core.pack.chi import (
+from tmol_core.pack.chi import (  # noqa: F401 (legacy budget helpers)
     apply_chi_sample_budget,
     chi_depths,
+    _residue_chi_samples,
     expanded_chi_samples,
     sample_rows,
 )
@@ -36,25 +37,11 @@ def annotate_na_sampler_residue(
     chi1 = rt.torsion_to_uaids.get("chi1")
     # the third atom of a torsion is the one whose dof carries it
     p["chi1_atom"] = -1 if chi1 is None else chi1[2][0]
-    # one residue at a time, so the budget is per residue: no grouping, but
-    #    the same limits the rest of the packer applies
-    # Protein/ligand chi must not enlarge this sampler's Cartesian product
-    # or padded tensors. Other samplers own those residues.
-    sampled = list(rt.chi_samples) if p["base"] >= 0 else []
-    if sampled:
-        prepare_kinforest(rt)
-        depths = chi_depths(
-            rt.residue_kinforest_data,
-            [rt.torsion_to_uaids[cs.chi_dihedral][2][0] for cs in sampled],
-        )
-        sampled = list(
-            apply_chi_sample_budget(
-                sampled,
-                depths,
-                expanded_limit,
-                limit,
-            )
-        )
+    # Protein and ligand chi belong to other samplers.
+    samples = rt.chi_samples if p["base"] >= 0 else ()
+    sampled = _residue_chi_samples(
+        rt, samples, prepare_kinforest, expanded_limit, limit
+    )
     p["proton_chi"] = [
         (
             int(samp.chi_dihedral[3:]) - 1,
@@ -89,8 +76,8 @@ def pack_na_sampler_params(params):
         chi_atom[i, 0] = p["chi1_atom"]
         for slot, (_, atom, _) in enumerate(p["proton_chi"]):
             chi_atom[i, slot + 1] = atom
-        for j, combo in enumerate(combos[i]):
-            proton[i, j, : len(combo)] = combo
+        if combos[i]:
+            proton[i, : len(combos[i]), : len(p["proton_chi"])] = combos[i]
 
     return dict(
         base=base.astype(numpy.int64),
@@ -149,25 +136,21 @@ def na_chi_counts(
     max_syn_well,
 ):
     """Count nucleic-acid chi samples per considered block type."""
-    types = numpy.asarray(types, dtype=numpy.int64)
-    base_for_type = numpy.asarray(base_for_type, dtype=numpy.int64)
-    pucker = numpy.asarray(pucker, dtype=numpy.int64)
-    n_combos = numpy.asarray(n_combos, dtype=numpy.int64)
+    types, base_for_type, pucker, n_combos = (
+        numpy.asarray(a, dtype=numpy.int64)
+        for a in (types, base_for_type, pucker, n_combos)
+    )
     active = numpy.asarray(active, dtype=bool)
     well_syn = numpy.asarray(well_syn, dtype=numpy.float32)
     n_steps = int(numpy.asarray(steps).shape[0])
 
-    n = types.shape[0]
-    if n == 0:
-        return numpy.empty(0, dtype=numpy.int64)
-
-    base = base_for_type[types]
-    ok = active & (pucker >= 0) & (base >= 0)
-    counts = numpy.zeros(n, dtype=numpy.int64)
-    if not numpy.any(ok):
+    counts = numpy.zeros(types.shape[0], dtype=numpy.int64)
+    if not counts.size:
         return counts
-
-    idx = numpy.nonzero(ok)[0]
+    base = base_for_type[types]
+    idx = numpy.nonzero(active & (pucker >= 0) & (base >= 0))[0]
+    if not idx.size:
+        return counts
     b = base[idx]
     pk = pucker[idx]
     polymer = b // bases_per_polymer

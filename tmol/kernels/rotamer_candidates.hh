@@ -10,7 +10,7 @@
 #include <tmol/score/backbone_torsion/potentials/backbone_rotamer_kernels.hh>
 #include <tmol/score/common/connected_rotamer_dispatch.hh>
 #include <tmol/score/common/counting.hh>
-#include <tmol/score/common/load_balance.hh>
+#include <tmol/score/common/load_balance_core.hh>
 #include <tmol/score/constraint/potentials/constraint_topology.hh>
 
 namespace tmol::kernels {

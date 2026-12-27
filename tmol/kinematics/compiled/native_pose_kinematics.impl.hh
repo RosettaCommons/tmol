@@ -497,15 +497,7 @@ auto NativeKinForestFromStencil<DeviceDispatch, D, Int, Pack, Context>::
         TView<Int, 1, D> block_type_n_conn,                     // T
         TView<Int, 2, D> block_type_conn_atom                   // T x C
         ) -> std::tuple<Pack<Int, 1, D>, Pack<Int, 1, D>> {
-  int const n_poses = pose_stack_block_type.size(0);
-  int const max_n_blocks = pose_stack_block_type.size(1);
-  int const max_n_atoms_per_block = block_type_parents.size(2);
   int const n_kfo_atoms = kfo_2_orig_mapping.size(0);
-
-  auto block_n_atoms_tp = Pack<Int, 2, D>::zeros({n_poses, max_n_blocks});
-  auto block_kfo_offset_tp = Pack<Int, 2, D>::zeros({n_poses, max_n_blocks});
-  auto block_n_atoms = block_n_atoms_tp.view;
-  auto block_kfo_offset = block_kfo_offset_tp.view;
 
   LAUNCH_BOX_32;
 
@@ -605,71 +597,29 @@ auto NativeKinForestFromStencil<DeviceDispatch, D, Int, Pack, Context>::
   auto child_list_span_t = Pack<Int, 1, D>::zeros({n_kfo_atoms + 1});
   auto n_children_t = Pack<Int, 1, D>::zeros(
       {n_kfo_atoms + 1});  // leave one extra space for scan
-  auto n_jump_children_t = Pack<Int, 1, D>::zeros({n_kfo_atoms + 1});
-  auto n_non_jump_children_t = Pack<Int, 1, D>::zeros({n_kfo_atoms + 1});
-  auto count_n_non_jump_children_t = Pack<Int, 1, D>::zeros({n_kfo_atoms});
-  auto count_jump_children_t = Pack<Int, 1, D>::zeros({n_kfo_atoms});
+  auto inserted_t = Pack<Int, 1, D>::zeros({n_kfo_atoms});
   auto is_atom_jump_t = Pack<bool, 1, D>::zeros({n_kfo_atoms});
 
   auto child_list = child_list_t.view;
   auto child_list_span = child_list_span_t.view;
   auto n_children = n_children_t.view;
-  auto n_jump_children = n_jump_children_t.view;
-  auto n_non_jump_children = n_non_jump_children_t.view;
-  auto count_n_non_jump_children = count_n_non_jump_children_t.view;
-  auto count_jump_children = count_jump_children_t.view;
+  auto inserted = inserted_t.view;
   auto is_atom_jump = is_atom_jump_t.view;
 
   auto count_children_for_parent = ([=] TMOL_DEVICE_FUNC(int i) {
-    // Each atom looks up its parent and atomic-increments its parent's
-    // child count; either recording that it's a jump child or that
-    // it's a non-jump child.
-    // As a knock-on, it also records whether it is a jump atom.
     int const parent = kfo_parent_atoms[i];
-    if (parent == i) {
-      // nothing to be done for the root; also, it doesn't have a valid
-      // entry in the Pose, so, subseqent lookups would fail.
-      return;
-    }
+    if (parent == i) return;
+    accumulate<D, Int>::add(n_children[parent], 1);
     int const pose = kfo_2_orig_mapping[i][0];
     int const block = kfo_2_orig_mapping[i][1];
-    int const atom = kfo_2_orig_mapping[i][2];
-    int const block_type = pose_stack_block_type[pose][block];
-    if (parent == 0) {
-      // This atom's parent is the root and is connected to it by a jump
-      Int one(1);
-      accumulate<D, Int>::add(n_jump_children[parent], one);
-      is_atom_jump[i] = true;
-    } else {
-      int const parent_block = kfo_2_orig_mapping[parent][1];
-      if (parent_block == block) {
-        // Intra-residue connection
-        accumulate<D, Int>::add(n_non_jump_children[parent], 1);
-      } else {
-        // Inter-residue connection, but, is it a jump connetion?
-        int const n_conn = block_type_n_conn[block_type];
-        int const conn_to_parent =
-            pose_stack_block_in_and_first_out[pose][block][0];
-        if (conn_to_parent >= n_conn) {
-          // Jump connection
-          accumulate<D, Int>::add(n_jump_children[parent], 1);
-          is_atom_jump[i] = true;
-        } else {
-          // Non-jump connection
-          accumulate<D, Int>::add(n_non_jump_children[parent], 1);
-        }
-      }
-    }
+    is_atom_jump[i] =
+        parent == 0
+        || (kfo_2_orig_mapping[parent][1] != block
+            && pose_stack_block_in_and_first_out[pose][block][0]
+                   >= block_type_n_conn[pose_stack_block_type[pose][block]]);
   });
   DeviceDispatch<D>::template forall<launch_t>(
       mgr, n_kfo_atoms, count_children_for_parent);
-
-  auto sum_jump_and_non_jump_children = ([=] TMOL_DEVICE_FUNC(int i) {
-    // Now each atom looks at how many jump and non-jump children it has.
-    n_children[i] = n_non_jump_children[i] + n_jump_children[i];
-  });
-  DeviceDispatch<D>::template forall<launch_t>(
-      mgr, n_kfo_atoms, sum_jump_and_non_jump_children);
 
   // Now get the beginning and end indices for the child-list ranges.
   DeviceDispatch<D>::template scan<tmol::portable::scan_type::exclusive>(
@@ -686,19 +636,8 @@ auto NativeKinForestFromStencil<DeviceDispatch, D, Int, Pack, Context>::
       // nothing to be done for the root
       return;
     }
-    bool is_jump = is_atom_jump[i];
-    if (is_jump) {
-      int const jump_offset =
-          accumulate<D, Int>::add(count_jump_children[parent], 1);
-      int const jump_start = child_list_span[parent];
-      child_list[jump_start + jump_offset] = i;
-    } else {
-      int const non_jump_offset =
-          accumulate<D, Int>::add(count_n_non_jump_children[parent], 1);
-      int const non_jump_start =
-          child_list_span[parent] + n_jump_children[parent];
-      child_list[non_jump_start + non_jump_offset] = i;
-    }
+    int const offset = accumulate<D, Int>::add(inserted[parent], 1);
+    child_list[child_list_span[parent] + offset] = i;
   });
   DeviceDispatch<D>::template forall<launch_t>(
       mgr, n_kfo_atoms, fill_child_list);
@@ -2049,14 +1988,12 @@ auto NativeKinForestFromStencil<DeviceDispatch, D, Int, Pack, Context>::
           n_gens_total * n_poses * max_n_edges_per_ff,
           tmol::portable::plus_t<Int>());
   // second scan for backward pass
-  int n_blocks_building_edges_total2 =
-      DeviceDispatch<D>::template scan_and_return_total<
-          tmol::portable::scan_type::exclusive>(
-          mgr,
-          n_blocks_that_build_tsedge_for_gen_bw.data(),
-          block_offset_for_tsedge_for_gen_bw.data(),
-          n_gens_total * n_poses * max_n_edges_per_ff,
-          tmol::portable::plus_t<Int>());
+  DeviceDispatch<D>::template scan<tmol::portable::scan_type::exclusive>(
+      mgr,
+      n_blocks_that_build_tsedge_for_gen_bw.data(),
+      block_offset_for_tsedge_for_gen_bw.data(),
+      n_gens_total * n_poses * max_n_edges_per_ff,
+      tmol::portable::plus_t<Int>());
 
   auto is_scan_path_seg_root_of_scan_path_t = Pack<Int, 1, D>::full(
       {n_blocks_building_edges_total * max_n_scan_path_segs_per_gen}, 0);
@@ -2343,8 +2280,7 @@ auto NativeKinForestFromStencil<DeviceDispatch, D, Int, Pack, Context>::
       nodes_offset_for_scan_path_seg_for_gen.data(),
       n_blocks_building_edges_total * max_n_scan_path_segs_per_gen,
       tmol::portable::plus_t<Int>());
-  int n_nodes_total2 = DeviceDispatch<D>::template scan_and_return_total<
-      tmol::portable::scan_type::exclusive>(
+  DeviceDispatch<D>::template scan<tmol::portable::scan_type::exclusive>(
       mgr,
       n_atoms_for_scan_path_seg_for_gen_bw.data(),
       nodes_offset_for_scan_path_seg_for_gen_bw.data(),
@@ -2358,14 +2294,12 @@ auto NativeKinForestFromStencil<DeviceDispatch, D, Int, Pack, Context>::
           root_scan_path_offset.data(),
           n_blocks_building_edges_total * max_n_scan_path_segs_per_gen,
           tmol::portable::plus_t<Int>());
-  int n_scan_path_roots_total2 =
-      DeviceDispatch<D>::template scan_and_return_total<
-          tmol::portable::scan_type::exclusive>(
-          mgr,
-          is_scan_path_seg_root_of_scan_path_bw.data(),
-          root_scan_path_offset_bw.data(),
-          n_blocks_building_edges_total * max_n_scan_path_segs_per_gen,
-          tmol::portable::plus_t<Int>());
+  DeviceDispatch<D>::template scan<tmol::portable::scan_type::exclusive>(
+      mgr,
+      is_scan_path_seg_root_of_scan_path_bw.data(),
+      root_scan_path_offset_bw.data(),
+      n_blocks_building_edges_total * max_n_scan_path_segs_per_gen,
+      tmol::portable::plus_t<Int>());
 
   DeviceDispatch<D>::template scan<tmol::portable::scan_type::exclusive>(
       mgr,
@@ -2698,17 +2632,19 @@ template <
 auto NativeKinForestFromStencil<DeviceDispatch, D, Int, Pack, Context>::
     create_minimizer_map(
         Context& mgr,
-        TView<Int, 1, D> kinforest_id,  // K
+        TView<Int, 1, D> kinforest_id,       // K
+        TView<Int, 1, D> kinforest_parent,   // K
+        TView<Int, 1, D> kinforest_doftype,  // K
         int64_t max_n_atoms_per_pose_in,
         TView<Int, 2, D> pose_stack_block_coord_offset,
         TView<Int, 2, D> pose_stack_block_type,
         TView<Vec<Int, 2>, 3, D> pose_stack_inter_block_connections,
-        TView<Int, 3, D> pose_stack_block_in_and_first_out,  // P x L x 2
-        TView<Int, 3, D> pose_stack_atom_for_jump,           // P x E x 2
-        TView<Int, 2, D> pose_stack_atom_for_root_jump,      // P x L
-        TView<bool, 2, D> keep_dof_fixed,                    // K x 9
+        TView<Int, 3, D> pose_stack_atom_for_jump,       // P x E x 2
+        TView<Int, 2, D> pose_stack_atom_for_root_jump,  // P x L
+        TView<bool, 2, D> keep_dof_fixed,                // K x 9
+        TView<Int, 1, D> bt_n_atoms,
         TView<Int, 1, D> bt_n_named_torsions,
-        TView<UnresolvedAtomID<Int>, 3, D> bt_uaid_for_torsion,
+        TView<UnresolvedAtomID<Int>, 3, D> bt_torsion_uaids,
         TView<bool, 2, D> bt_named_torsion_is_mc,
         TView<Int, 2, D> bt_which_mcsc_torsion_for_named_torsion,
         TView<Int, 3, D> bt_atom_downstream_of_conn,
@@ -2748,8 +2684,7 @@ auto NativeKinForestFromStencil<DeviceDispatch, D, Int, Pack, Context>::
   int const n_blocks = pose_stack_block_type.size(1);
   int const n_kinforest_atoms = kinforest_id.size(0);
   int const max_n_jumps_per_pose = pose_stack_atom_for_jump.size(1);
-  int const max_n_input_conn_types = bt_uaid_for_torsion.size(1);
-  int const max_n_torsions = bt_uaid_for_torsion.size(2);
+  int const max_n_torsions = bt_torsion_uaids.size(1);
   int const max_n_atoms_per_block = move_atom_dof.size(2);
   using score::common::checked_dispatch_product;
   int const max_n_atoms_per_pose = score::common::checked_dispatch_size(
@@ -2771,50 +2706,29 @@ auto NativeKinForestFromStencil<DeviceDispatch, D, Int, Pack, Context>::
   auto minimizer_map_t = Pack<bool, 2, D>::zeros({n_kinforest_atoms, 9});
   auto minimizer_map = minimizer_map_t.view;
 
-  // Resolve torsions before setting freedom in pose order. Explicit atom
-  // choices override torsions and jumps. Fixed DOFs win during reindexing.
-  auto atom_for_torsion_t =
-      Pack<Int, 4, D>::full({n_poses, n_blocks, max_n_torsions, 2}, -1);
-  auto atom_for_torsion = atom_for_torsion_t.view;
-
-  auto resolve_torsion_location = ([=] TMOL_DEVICE_FUNC(int i) {
-    int const pose = i / (n_blocks * max_n_torsions);
-    i = i - pose * n_blocks * max_n_torsions;
-    int const block = i / max_n_torsions;
-    int const torsion = i % max_n_torsions;
-
-    int const block_type = pose_stack_block_type[pose][block];
-    if (block_type < 0) {
-      return;
+  // Map pose atoms to their KinForest node so each named torsion can check
+  // whether its central bond (uaids 1 and 2) is an actual BOND edge in the
+  // kinematic forest.
+  auto kfo_for_atom_t = Pack<Int, 1, D>::full({n_pose_atoms}, -1);
+  auto kfo_for_atom = kfo_for_atom_t.view;
+  auto fill_kfo_for_atom = ([=] TMOL_DEVICE_FUNC(int i) {
+    if (i > 0) {
+      int const pose_atom = kinforest_id[i];
+      if (pose_atom >= 0 && pose_atom < n_pose_atoms) {
+        kfo_for_atom[pose_atom] = i;
+      }
     }
-    int const n_torsions = bt_n_named_torsions[block_type];
-    if (torsion >= n_torsions) {
-      return;
-    }
-
-    int const in_conn = pose_stack_block_in_and_first_out[pose][block][0];
-    UnresolvedAtomID<Int> uaid =
-        bt_uaid_for_torsion[block_type][in_conn][torsion];
-
-    // Now resolve the atom index for this torsion; given
-    // by the pose-stack-index: this may be an atom on this residue
-    // or on anotehr residue
-    auto resolved_ind = score::common::resolve_local_atom_ind_from_uaid(
-        uaid,
-        block,
-        pose,
-        pose_stack_block_coord_offset,
-        pose_stack_block_type,
-        pose_stack_inter_block_connections,
-        bt_atom_downstream_of_conn);
-    int const tor_atom_block = std::get<0>(resolved_ind);
-    int const tor_atom = std::get<1>(resolved_ind);
-    atom_for_torsion[pose][block][torsion][0] = tor_atom_block;
-    atom_for_torsion[pose][block][torsion][1] = tor_atom;
   });
-
   DeviceDispatch<D>::template forall<launch_t>(
-      mgr, n_torsions_total, resolve_torsion_location);
+      mgr, n_kinforest_atoms, fill_kfo_for_atom);
+
+  // Resolve each named torsion's central bond directly against the KinForest
+  // topology and merge aliased torsions deterministically by MoveMap rule
+  // specificity: (level << 1) | value, where higher level wins and ties
+  // resolve to True. Explicit atom choices override torsions and jumps.
+  // Fixed DOFs win during reindexing.
+  auto torsion_freedom_t = Pack<Int, 1, D>::zeros({n_pose_atoms});
+  auto torsion_freedom = torsion_freedom_t.view;
 
   auto set_torsion_freedom = ([=] TMOL_DEVICE_FUNC(int i) {
     int const pose = i / (n_blocks * max_n_torsions);
@@ -2831,15 +2745,50 @@ auto NativeKinForestFromStencil<DeviceDispatch, D, Int, Pack, Context>::
       return;
     }
 
-    int const tor_atom_block = atom_for_torsion[pose][block][torsion][0];
-    int const tor_atom = atom_for_torsion[pose][block][torsion][1];
-    if (tor_atom_block < 0) {
+    auto resolve_pose_atom = ([&] TMOL_DEVICE_FUNC(int atom_slot) -> int {
+      auto resolved_ind = score::common::resolve_local_atom_ind_from_uaid(
+          bt_torsion_uaids[block_type][torsion][atom_slot],
+          block,
+          pose,
+          pose_stack_block_coord_offset,
+          pose_stack_block_type,
+          pose_stack_inter_block_connections,
+          bt_atom_downstream_of_conn);
+      int const res_block = std::get<0>(resolved_ind);
+      int const res_atom = std::get<1>(resolved_ind);
+      if (res_block < 0 || res_atom < 0) {
+        return -1;
+      }
+      int const block_offset = pose_stack_block_coord_offset[pose][res_block];
+      if (block_offset < 0 || block_offset + res_atom >= max_n_atoms_per_pose) {
+        return -1;
+      }
+      return pose * max_n_atoms_per_pose + block_offset + res_atom;
+    });
+
+    int const pose_atom_b = resolve_pose_atom(1);
+    int const pose_atom_c = resolve_pose_atom(2);
+    if (pose_atom_b < 0 || pose_atom_c < 0) {
+      return;
+    }
+    int const node_b = kfo_for_atom[pose_atom_b];
+    int const node_c = kfo_for_atom[pose_atom_c];
+    if (node_b <= 0 || node_c <= 0) {
       return;
     }
 
-    int const tor_atom_global_index =
-        pose * max_n_atoms_per_pose
-        + pose_stack_block_coord_offset[pose][tor_atom_block] + tor_atom;
+    int tor_atom_global_index = -1;
+    if (kinforest_parent[node_c] == node_b
+        && kinforest_doftype[node_c] == BOND) {
+      tor_atom_global_index = pose_atom_c;
+    } else if (
+        kinforest_parent[node_b] == node_c
+        && kinforest_doftype[node_b] == BOND) {
+      tor_atom_global_index = pose_atom_b;
+    } else {
+      return;
+    }
+
     int const which_mcsc_torsion =
         bt_which_mcsc_torsion_for_named_torsion[block_type][torsion];
 
@@ -2849,31 +2798,40 @@ auto NativeKinForestFromStencil<DeviceDispatch, D, Int, Pack, Context>::
                                             auto const& move_mcs_scs_mask,
                                             auto const& move_mcs_scs,
                                             auto move_all_mcs_scs) {
+      int level;
       bool setting;
       if (move_named_torsion_mask[pose][block][torsion]) {
         // First: Look whether there are instructions specifically for this
         // named torsion
+        level = 5;
         setting = move_named_torsion[pose][block][torsion];
       } else if (move_mcsc_tor_mask[pose][block][which_mcsc_torsion]) {
         // Next: did we have "move mc/sc" instructions for this torsion among
         // the set of mc/sc torsions
+        level = 4;
         setting = move_mcsc_tor[pose][block][which_mcsc_torsion];
       } else if (move_mcs_scs_mask[pose][block]) {
         // Next: look at the "move mcs/scs" directives for this block
+        level = 3;
         setting = move_mcs_scs[pose][block];
+      } else if (move_named_torsions_mask[pose][block]) {
+        // Next: look at the "move named torsions" directive for this block
+        level = 2;
+        setting = move_named_torsions[pose][block];
       } else {
         // Otherwise, fall back on the "global" settings
+        level = 1;
         setting = move_all_mcs_scs || move_all_named_torsions;
       }
 
-      pose_atom_ordered_minimizer_map[tor_atom_global_index][bond_dof_phi_c] =
-          setting;
-      if (non_ideal) {
-        for (int i = 0; i < 3; ++i) {
-          // additionally enable child-phi, theta, and d DOFs for this atom
-          pose_atom_ordered_minimizer_map[tor_atom_global_index][i] = setting;
-        }
+      Int const encoded = (level << 1) | (setting ? 1 : 0);
+#ifdef __CUDA_ARCH__
+      atomicMax(&torsion_freedom[tor_atom_global_index], encoded);
+#else
+      if (encoded > torsion_freedom[tor_atom_global_index]) {
+        torsion_freedom[tor_atom_global_index] = encoded;
       }
+#endif
     });
 
     if (bt_named_torsion_is_mc[block_type][torsion]) {
@@ -2886,6 +2844,22 @@ auto NativeKinForestFromStencil<DeviceDispatch, D, Int, Pack, Context>::
   });
   DeviceDispatch<D>::template forall<launch_t>(
       mgr, n_torsions_total, set_torsion_freedom);
+
+  auto apply_torsion_freedom = ([=] TMOL_DEVICE_FUNC(int atom) {
+    Int const best = torsion_freedom[atom];
+    if (best > 0) {
+      bool const setting = (best & 1) != 0;
+      pose_atom_ordered_minimizer_map[atom][bond_dof_phi_c] = setting;
+      if (non_ideal) {
+        for (int j = 0; j < 3; ++j) {
+          // additionally enable child-phi, theta, and d DOFs for this atom
+          pose_atom_ordered_minimizer_map[atom][j] = setting;
+        }
+      }
+    }
+  });
+  DeviceDispatch<D>::template forall<launch_t>(
+      mgr, n_pose_atoms, apply_torsion_freedom);
 
   auto set_jump_freedom = ([=] TMOL_DEVICE_FUNC(int i) {
     int const pose = i / max_n_jumps_per_pose;
@@ -2951,12 +2925,20 @@ auto NativeKinForestFromStencil<DeviceDispatch, D, Int, Pack, Context>::
     int const block = i / max_n_atoms_per_block;
     int const atom = i % max_n_atoms_per_block;
 
-    for (int dof = 0; dof < 3; ++dof) {
+    int const block_type = pose_stack_block_type[pose][block];
+    if (block_type < 0 || atom >= bt_n_atoms[block_type]) {
+      return;
+    }
+    int const block_offset = pose_stack_block_coord_offset[pose][block];
+    if (block_offset < 0 || block_offset + atom >= max_n_atoms_per_pose) {
+      return;
+    }
+    int const pose_atom = pose * max_n_atoms_per_pose + block_offset + atom;
+
+    for (int dof = 0; dof < bond_dof_n_movable_dofs; ++dof) {
       if (move_atom_dof_mask[pose][block][atom][dof]) {
-        pose_atom_ordered_minimizer_map
-            [pose * max_n_atoms_per_pose
-             + pose_stack_block_coord_offset[pose][block] + atom][dof] =
-                move_atom_dof[pose][block][atom][dof];
+        pose_atom_ordered_minimizer_map[pose_atom][dof] =
+            move_atom_dof[pose][block][atom][dof];
       }
     }
   });

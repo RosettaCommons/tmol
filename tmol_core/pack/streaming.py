@@ -1,11 +1,13 @@
 """Bounded packing policy and the shared native three-pass graph lifecycle.
 
 Execution owns buffer allocation, device queries and native bindings. The driver
-owns replay order and releases each page before requesting the next one. Graph
-inputs and outputs follow the existing native interaction-graph ABI.
+owns replay order and bounds retained topology by one index page. Graph inputs
+and outputs follow the existing native interaction-graph ABI.
 """
 
 import os
+from collections import deque
+from itertools import islice
 
 from tmol_core.runtime import backend_for_device
 
@@ -200,6 +202,13 @@ def build_streaming_interaction_graph(
 
     # Pass one records block topology only. Chunk support is allocated after
     # the sparse block graph is known, avoiding a global n_chunks**2 bitset.
+    # Keep a suffix of topology, never energies. Its total storage is bounded
+    # by one observed index page (and the configured maximum score page).
+    # Copy indices: a slice may pin a larger dispatch or its producer may
+    # refill the same buffer on the next yield.
+    suffix = deque()
+    capacity = used = prefix = 0
+    runtime = backend_for_device(empty_indices.device)
     for _, indices, values in iter_entries(topology_only=True):
         (block_adjacency,) = execution._note_interaction_graph_topology(
             block_ind_for_rot,
@@ -208,6 +217,18 @@ def build_streaming_interaction_graph(
             indices,
             values,
         )
+        size = indices.nbytes
+        capacity = min(max(capacity, size), PACK_FUSED_ROTAMER_SCORE_WINDOW * 3 * 4)
+        if size > capacity or indices.device != empty_values.device:
+            prefix += len(suffix) + 1
+            suffix.clear()
+            used = 0
+        else:
+            while suffix and (used + size > capacity or len(suffix) >= 64):
+                used -= suffix.popleft().nbytes
+                prefix += 1
+            suffix.append(runtime.clone(indices))
+            used += size
         del indices, values
 
     chunk_topology = list(
@@ -220,8 +241,15 @@ def build_streaming_interaction_graph(
     )
     del block_adjacency
 
-    # Pass two records chunk support inside each observed block edge.
-    for _, indices, values in iter_entries(topology_only=True):
+    # Replay only the evicted prefix. Drain the suffix before scoring so the
+    # scratch is not live alongside the final two-body table.
+    def chunk_pages():
+        if prefix:
+            yield from islice(iter_entries(topology_only=True), prefix)
+        while suffix:
+            yield None, suffix.popleft(), empty_values
+
+    for _, indices, values in chunk_pages():
         (chunk_topology[4],) = execution._note_interaction_graph_chunk_topology(
             chunk_size,
             rot_offset_for_block,

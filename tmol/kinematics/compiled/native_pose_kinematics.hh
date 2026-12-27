@@ -228,17 +228,19 @@ struct NativeKinForestFromStencil {
 
   static auto create_minimizer_map(
       Context& mgr,
-      TView<Int, 1, D> kinforest_id,  // K
+      TView<Int, 1, D> kinforest_id,       // K
+      TView<Int, 1, D> kinforest_parent,   // K
+      TView<Int, 1, D> kinforest_doftype,  // K
       int64_t const max_n_atoms_per_pose,
       TView<Int, 2, D> pose_stack_block_coord_offset,
       TView<Int, 2, D> pose_stack_block_type,
       TView<Vec<Int, 2>, 3, D> pose_stack_inter_block_connections,
-      TView<Int, 3, D> pose_stack_block_in_and_first_out,  // P x L x 2
-      TView<Int, 3, D> pose_stack_atom_for_jump,           // P x E x 2
-      TView<Int, 2, D> pose_stack_atom_for_root_jump,      // P x L
-      TView<bool, 2, D> keep_dof_fixed,                    // K x 9
+      TView<Int, 3, D> pose_stack_atom_for_jump,       // P x E x 2
+      TView<Int, 2, D> pose_stack_atom_for_root_jump,  // P x L
+      TView<bool, 2, D> keep_dof_fixed,                // K x 9
+      TView<Int, 1, D> bt_n_atoms,
       TView<Int, 1, D> bt_n_named_torsions,
-      TView<UnresolvedAtomID<Int>, 3, D> bt_uaid_for_torsion,
+      TView<UnresolvedAtomID<Int>, 3, D> bt_torsion_uaids,
       TView<bool, 2, D> bt_named_torsion_is_mc,
       TView<Int, 2, D> bt_which_mcsc_torsion_for_named_torsion,
       TView<Int, 3, D> bt_atom_downstream_of_conn,

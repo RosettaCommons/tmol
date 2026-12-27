@@ -272,15 +272,56 @@ class MoveMap(Generic[ArrayT]):
         max_n_named_torsions,
         max_n_atoms_per_block,
         allocate,
+        *,
+        contiguous=False,
     ):
         self.move_all_jumps = self.move_all_root_jumps = False
         self.move_all_mc = self.move_all_sc = self.move_all_named_torsions = False
         self.non_ideal = False
 
         blocks = (n_poses, max_n_blocks)
-        torsions = (*blocks, max_n_named_torsions)
-        jumps = (*blocks, n_movable_jump_dof_types)
-        atoms = (*blocks, max_n_atoms_per_block, n_movable_bond_dof_types)
+        torsions = (n_poses, max_n_blocks, max_n_named_torsions)
+        jumps = (n_poses, max_n_blocks, n_movable_jump_dof_types)
+        atoms = (
+            n_poses,
+            max_n_blocks,
+            max_n_atoms_per_block,
+            n_movable_bond_dof_types,
+        )
+
+        if contiguous:
+            n_blocks = n_poses * max_n_blocks
+            n_torsions = n_blocks * max_n_named_torsions
+            n_jumps = n_blocks * n_movable_jump_dof_types
+            n_atoms = n_blocks * max_n_atoms_per_block * n_movable_bond_dof_types
+            sizes = (
+                (n_blocks,) * 10 + (n_torsions,) * 6 + (n_jumps,) * 4 + (n_atoms,) * 2
+            )
+            buf = allocate((sum(sizes),))
+            parts = buf.split(sizes)
+            self.move_jumps = parts[0].view(blocks)
+            self.move_jumps_mask = parts[1].view(blocks)
+            self.move_root_jumps = parts[2].view(blocks)
+            self.move_root_jumps_mask = parts[3].view(blocks)
+            self.move_mcs = parts[4].view(blocks)
+            self.move_mcs_mask = parts[5].view(blocks)
+            self.move_scs = parts[6].view(blocks)
+            self.move_scs_mask = parts[7].view(blocks)
+            self.move_named_torsions = parts[8].view(blocks)
+            self.move_named_torsions_mask = parts[9].view(blocks)
+            self.move_mc = parts[10].view(torsions)
+            self.move_mc_mask = parts[11].view(torsions)
+            self.move_sc = parts[12].view(torsions)
+            self.move_sc_mask = parts[13].view(torsions)
+            self.move_named_torsion = parts[14].view(torsions)
+            self.move_named_torsion_mask = parts[15].view(torsions)
+            self.move_jump_dof = parts[16].view(jumps)
+            self.move_jump_dof_mask = parts[17].view(jumps)
+            self.move_root_jump_dof = parts[18].view(jumps)
+            self.move_root_jump_dof_mask = parts[19].view(jumps)
+            self.move_atom_dof = parts[20].view(atoms)
+            self.move_atom_dof_mask = parts[21].view(atoms)
+            return
 
         def pair(shape):
             return allocate(shape), allocate(shape)

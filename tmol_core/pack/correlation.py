@@ -153,34 +153,28 @@ def collapse_group_rotamers(layout, groups):
 
     members = []
     for gi, group in enumerate(groups):
-        counts = [int(n_rots_for_block[group.pose, b]) for b in group.blocks]
-        sampled = [b for b, c in zip(group.blocks, counts) if c > 1]
-        if len(sampled) < 2:
-            continue  # nothing to correlate
-        n_conf = int(n_rots_for_block[group.pose, sampled[0]])
-        if any(int(n_rots_for_block[group.pose, b]) != n_conf for b in sampled):
-            raise ValueError(
-                f"group at anchor {group.anchor} has members with differing "
-                "rotamer counts; they cannot be in lockstep"
-            )
-
-        rep = sampled[0]
-        rep_off = int(rot_offset[group.pose, rep])
-        entry = []
-        for b in sampled:
-            off = int(rot_offset[group.pose, b])
-            entry.append((b, off))
-            idx = numpy.arange(off, off + n_conf, dtype=numpy.int64)
+        # correlation_indices checked disjointness and equal positive counts.
+        if len(group.blocks) < 2:
+            continue
+        rep = group.blocks[0]
+        n_conf = int(n_rots_for_block[group.pose, rep])
+        if n_conf <= 1:
+            continue
+        entry = tuple((b, int(rot_offset[group.pose, b])) for b in group.blocks)
+        local = numpy.arange(n_conf, dtype=numpy.int64)
+        rep_indices = entry[0][1] + local
+        for b, off in entry:
+            idx = off + local
             group_of_rot[idx] = gi
-            conformer_of_rot[idx] = numpy.arange(n_conf, dtype=numpy.int64)
+            conformer_of_rot[idx] = local
             if b == rep:
                 continue
-            rot_map[idx] = numpy.arange(rep_off, rep_off + n_conf, dtype=numpy.int64)
+            rot_map[idx] = rep_indices
             # A real block needs one placeholder. Expand the representative's
             # choice to all members before planning atom copies.
             keep[idx[1:]] = False
             n_rots_for_block[group.pose, b] = 1
-        members.append((group.pose, rep, tuple(entry)))
+        members.append((group.pose, rep, entry))
 
     if not members:
         return None
@@ -201,10 +195,9 @@ def collapse_group_rotamers(layout, groups):
         orig_to_compact[rot_offset.clip(min=0).astype(numpy.int64)],
         rot_offset,
     )
-    compact_rot_offset_for_pose = orig_to_compact[
-        layout.rot_offset_for_pose.astype(numpy.int64)
-    ]
-    stops = layout.rot_offset_for_pose.astype(numpy.int64) + layout.n_rots_for_pose
+    starts = layout.rot_offset_for_pose.astype(numpy.int64)
+    compact_rot_offset_for_pose = orig_to_compact[starts]
+    stops = starts + layout.n_rots_for_pose
     n_rots_for_pose = (orig_to_compact[stops] - compact_rot_offset_for_pose).astype(
         layout.n_rots_for_pose.dtype
     )

@@ -79,16 +79,22 @@ def apply_chi_sample_budget(
     chi retains at least one mean, so its hydrogen is still placed. Library
     multiplicity is explicit; the number of chi cannot predict a library's size.
     """
-    return tuple(
-        cs
-        for _, cs in budgeted_chi_samples(
-            samples,
-            depths,
-            expanded_limit,
-            limit,
-            n_library_chi=n_library_chi,
-            library_size=library_size,
-        )
+    kept = budgeted_chi_samples(
+        samples, depths, expanded_limit, limit, n_library_chi, library_size
+    )
+    return tuple(cs for _, cs in kept)
+
+
+def _residue_chi_samples(
+    rt, samples, prepare_kinforest, expanded_limit, limit, n_library_chi=0
+):
+    if not samples:
+        return samples
+    prepare_kinforest(rt)
+    atoms = [rt.torsion_to_uaids[cs.chi_dihedral][2][0] for cs in samples]
+    depths = chi_depths(rt.residue_kinforest_data, atoms)
+    return apply_chi_sample_budget(
+        samples, depths, expanded_limit, limit, n_library_chi
     )
 
 
@@ -109,35 +115,30 @@ def budgeted_chi_samples(
     indices = [i for i, _, _ in kept]
     samples = [cs for _, cs, _ in kept]
     depths = [d for _, _, d in kept]
-    library = library_size
-    if library * n_conformers(samples, True) <= expanded_limit:
+    if library_size * n_conformers(samples, True) <= expanded_limit:
         return tuple(zip(indices, samples))
 
     samples = [attr.evolve(cs, expansions=()) for cs in samples]
+    # Freeze heavy chi before proton chi, from the tips inward in each pass.
     order = sorted(
-        (i for i, cs in enumerate(samples) if not cs.is_proton),
-        key=lambda i: (depths[i], int(samples[i].chi_dihedral[3:])),
+        range(len(samples)),
+        key=lambda i: (
+            not samples[i].is_proton,
+            depths[i],
+            int(samples[i].chi_dihedral[3:]),
+        ),
         reverse=True,
     )
-    total = library * n_conformers(samples, False)
-    for index in order:
+    total = library_size * n_conformers(samples, False)
+    for i in order:
         if total <= limit:
             break
-        total //= len(samples[index].samples)
-        samples[index] = None
-    # A proton still needs a placement, not every alternative placement.
-    for index in sorted(
-        (i for i, cs in enumerate(samples) if cs is not None and cs.is_proton),
-        key=lambda i: (depths[i], int(samples[i].chi_dihedral[3:])),
-        reverse=True,
-    ):
-        if total <= limit:
-            break
-        total //= len(samples[index].samples)
-        samples[index] = attr.evolve(samples[index], samples=samples[index].samples[:1])
+        cs = samples[i]
+        total //= len(cs.samples)
+        samples[i] = attr.evolve(cs, samples=cs.samples[:1]) if cs.is_proton else None
     if total > limit:
         raise ValueError(
-            f"Sampling budget {limit} cannot fit the required {library} library states"
+            f"Sampling budget {limit} cannot fit the required {library_size} library states"
         )
     return tuple((i, cs) for i, cs in zip(indices, samples) if cs is not None)
 
@@ -172,17 +173,24 @@ def chi_moving_roots(rt, chi_name: str) -> tuple[str, ...]:
     held, turned = uaids[1][0], uaids[2][0]
     if held < 0 or turned < 0:
         return ()
-    moved = {int(j) for i, j in rt.bond_indices if int(i) == turned and int(j) != held}
+    bond_ranges = getattr(rt, "atom_all_bond_ranges", None)
+    all_bonds = getattr(rt, "all_bonds", None)
+    if bond_ranges is not None and all_bonds is not None:
+        start = int(bond_ranges[turned, 0])
+        stop = int(bond_ranges[turned, 1])
+        moved = {
+            nbr for nbr in all_bonds[start:stop, 1].tolist() if nbr >= 0 and nbr != held
+        }
+    else:
+        moved = {j for i, j in rt.bond_indices.tolist() if i == turned and j != held}
     return tuple(rt.atoms[at].name for at in sorted(moved))
 
 
 def sidechain_roots_for_chis(rt, chi_names) -> tuple[str, ...]:
     """Sidechain roots for a sampler that turns the named chis."""
-    roots = {}
-    for chi_name in chi_names:
-        for at in chi_moving_roots(rt, chi_name):
-            roots[at] = None
-    return tuple(roots)
+    return tuple(
+        dict.fromkeys(at for chi in chi_names for at in chi_moving_roots(rt, chi))
+    )
 
 
 def is_fixed_amino_acid(rt) -> bool:
@@ -233,6 +241,14 @@ def chi_moves_fourth_atom(rt, third, fourth):
         node = parent
 
 
+def _local_chi_atoms(rt):
+    for name, uaids in rt.torsion_to_uaids.items():
+        if name.startswith("chi"):
+            four = [int(u[0]) for u in uaids]
+            if not four or min(four) >= 0:
+                yield four
+
+
 def chi4_by_defining_atom(block_types, max_n_atoms):
     """(n_types, max_n_atoms, 4) RTO atom indices of the chi each atom defines.
 
@@ -243,16 +259,9 @@ def chi4_by_defining_atom(block_types, max_n_atoms):
     """
     table = numpy.full((len(block_types), max_n_atoms, 4), -1, dtype=numpy.int32)
     for ti, rt in enumerate(block_types):
-        for name, uaids in rt.torsion_to_uaids.items():
-            if not name.startswith("chi"):
-                continue
-            four = [int(u[0]) for u in uaids]
-            if any(a < 0 for a in four):
-                continue
-            if not chi_moves_fourth_atom(rt, four[2], four[3]):
-                continue
-            table[ti, four[2]] = four
-
+        for four in _local_chi_atoms(rt):
+            if chi_moves_fourth_atom(rt, four[2], four[3]):
+                table[ti, four[2]] = four
     return table
 
 
@@ -268,11 +277,8 @@ def ring_chi_phi_c_corrections(block_types, max_n_atoms):
     corrections = numpy.zeros((len(block_types), max_n_atoms), dtype=numpy.float32)
     for ti, rt in enumerate(block_types):
         ideal = rt.ideal_coords[rt.at_to_icoor_ind]
-        for name, uaids in rt.torsion_to_uaids.items():
-            if not name.startswith("chi"):
-                continue
-            four = [int(u[0]) for u in uaids]
-            if any(a < 0 for a in four) or chi_moves_fourth_atom(rt, four[2], four[3]):
+        for four in _local_chi_atoms(rt):
+            if chi_moves_fourth_atom(rt, four[2], four[3]):
                 continue
             xyz = ideal[four]
             chi_ideal = float(numpy_coord_dihedrals(xyz[0], xyz[1], xyz[2], xyz[3]))

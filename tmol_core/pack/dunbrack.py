@@ -1,26 +1,26 @@
 """Common chemical preparation for library and explicit-chi sampling."""
 
-import attr
-import numpy
 from types import MappingProxyType
 from typing import Generic, Mapping, TypeVar
-from tmol_core.scoring.dunbrack import DUNBRACK_SAMPLING_TABLE_ARGUMENTS  # noqa: F401
+
+import attr
+import numpy
 from tmol_core.geometry import numpy_coord_dihedrals
-from tmol_core.pack.chi import (
+from tmol_core.pack.chi import (  # noqa: F401 (legacy budget helpers)
     apply_chi_sample_budget,
     chi_depths,
+    _residue_chi_samples,
     expanded_chi_samples,
     sidechain_roots_for_chis,
 )
+from tmol_core.scoring.dunbrack import DUNBRACK_SAMPLING_TABLE_ARGUMENTS  # noqa: F401
 
 Array = TypeVar("Array")
 
 
 @attr.s(auto_attribs=True, slots=True, frozen=True)
 class DunSamplerRTCache:
-    """Data to store in RefinedResidueType that will be reused
-    repeatedly in the creation of the DunSamplerPBTCache
-    """
+    """Per-residue Dunbrack sampling metadata reused across PBTs."""
 
     bbdihe_uaids: numpy.ndarray
     chi_defining_atom: numpy.ndarray
@@ -32,9 +32,7 @@ class DunSamplerRTCache:
 
 @attr.s(auto_attribs=True, slots=True, frozen=True)
 class DunSamplerPBTCache(Generic[Array]):
-    """Data needed for chi sampling and for reporting how
-    the chi are to be assigned to atoms
-    """
+    """Packed per-block-type Dunbrack chi sampling and assignment metadata."""
 
     bbdihe_uaids: Array
     chi_defining_atom: Array
@@ -61,16 +59,12 @@ class DunbrackSamplingMetadata:
 
     @classmethod
     def from_database(cls, database):
-        """Snapshot library identities and sizes without fitting coefficients.
-
-        Accept the source Dunbrack library used by ``prepare_dunbrack_tables``.
-        The same validation and shape metadata feed full table preparation.
-        """
+        """Snapshot library identities and sizes without fitting coefficients."""
         from tmol_core.scoring.dunbrack import (
-            prepare_dunbrack_lookup,
             _libraries,
             _library_nchi,
             _library_rotamer_counts,
+            prepare_dunbrack_lookup,
         )
 
         lookup = prepare_dunbrack_lookup(database)
@@ -83,47 +77,24 @@ class DunbrackSamplingMetadata:
         return int(self.library_indices.get(name, -1))
 
     def library_for_type(self, rt) -> int:
-        """Index of the rotamer library this residue type reads, or -1.
-
-        A residue with a library of its own uses it, under its own name: a
-        d-amino acid has a mirrored library, and reading the l one would give
-        it unmirrored rotamers. A noncanonical has none, and borrows whichever
-        its ``dunbrack_reference`` names, if it names one.
-        """
+        """Index of the rotamer library this residue type reads, or -1."""
         index = self.library_index(rt.base_name)
         if index < 0 and rt.dunbrack_reference:
             index = self.library_index(rt.dunbrack_reference)
         return int(index)
 
     def defines_rotamers(self, rt):
-        """Whether a rotamer library reaches this residue type.
-
-        A library resolving answers it for most residues: glycine and alanine
-        have nothing to rotate and no library, and a noncanonical has one only
-        where a reference names it. A residue that samples heavy chi of its
-        own is built from those alone.
-        """
-        if not rt.properties.polymer.is_polymer:
-            return False
-        if rt.properties.polymer.polymer_type != "amino_acid":
+        """Whether a rotamer library or heavy explicit chi reaches this residue type."""
+        poly = rt.properties.polymer
+        if not poly.is_polymer or poly.polymer_type != "amino_acid":
             return False
         if self.library_for_type(rt) >= 0:
             return True
-        # no library, but chi of its own to turn. A proton chi alone is not
-        #    enough: optH samples those, and rotamers varying only hydrogens
-        #    would duplicate its work.
         return any(not cs.is_proton for cs in rt.chi_samples)
 
     def sidechain_roots(self, rt):
-        """The atom chi1 rotates, which is where the sidechain starts.
-
-        Read off the residue rather than named, so a noncanonical whose
-        sidechain does not begin at an atom called CB still transfers its
-        rotamers correctly. Empty for a residue with no chi to rotate.
-        """
+        """Return the atoms where Dunbrack/explicit-chi sampling starts."""
         assert self.defines_rotamers(rt)
-        # Explicit chi can start after an unsampled axis. Copy upstream input
-        # geometry instead of treating the entire chi1 branch as rebuilt.
         if self.library_for_type(rt) < 0:
             return sidechain_roots_for_chis(
                 rt, (cs.chi_dihedral for cs in rt.chi_samples)
@@ -134,60 +105,34 @@ class DunbrackSamplingMetadata:
 def prepare_dunbrack_sampler_residue(  # noqa: C901
     restype, metadata, *, expanded_limit, limit, prepare_kinematics
 ):
-    """Prepare angular samples and ownership using explicit host library metadata.
-
-    The callback annotates the residue with its shared kinematic preparation;
-    it is called only when sampled chi require the mature depth-based budget.
-    """
-    # ok; lets ask the appropriate library what chi it defines samples for
-    # and also incorporate additional chi that the residue type itself
-    # defines its own samples for, as long as this is actually a residue type
-    # that the dunbrack library handles.
-    # Strip away any patches and use the "base name" of the residue type to make
-    # the "which library should I read from?" decision
-
-    # fd  noncanonicals may borrow a canonical's rotamers (sampling only);
-    #     a d-amino acid has a mirrored library of its own, so its own name
-    #     is tried before any reference it carries
+    """Prepare angular samples and ownership using explicit host library metadata."""
     dun_lib_ind = metadata.library_index(restype.base_name)
     borrowed = False
     if dun_lib_ind < 0 and restype.dunbrack_reference:
         dun_lib_ind = metadata.library_index(restype.dunbrack_reference)
         borrowed = dun_lib_ind >= 0
 
-    # n-bb-dihedrals = 2; n-atoms in a dihedral = 4; n-entries in a uaid  = 3
     uaids = numpy.full((2, 4, 3), -1, dtype=numpy.int32)
-    # fd  a borrowed library was fit against an alpha backbone; on any other
-    #     backbone its phi/psi are not this residue's, so they are left
-    #     unresolved and the library is read at neutral phi/psi
+    # Borrowed alpha-backbone libraries use neutral phi/psi on non-alpha backbones.
     if not (borrowed and restype.properties.polymer.backbone_type != "alpha_aa"):
-        if "phi" in restype.torsion_to_uaids:
-            uaids[0] = numpy.array(restype.torsion_to_uaids["phi"], dtype=numpy.int32)
-        if "psi" in restype.torsion_to_uaids:
-            uaids[1] = numpy.array(restype.torsion_to_uaids["psi"], dtype=numpy.int32)
+        for slot, name in enumerate(("phi", "psi")):
+            if name in restype.torsion_to_uaids:
+                uaids[slot] = numpy.array(
+                    restype.torsion_to_uaids[name], dtype=numpy.int32
+                )
 
-    # a residue with no library still builds rotamers if it samples chi of
-    #    its own; the library supplies the leading n_chi and its own
-    #    samples supply the rest, so with no library it supplies them all
     n_chi = metadata.nchi_for_table[dun_lib_ind] if dun_lib_ind >= 0 else 0
     sampled = restype.chi_samples
     if sampled and metadata.defines_rotamers(restype):
-        prepare_kinematics(restype)
-        depths = chi_depths(
-            restype.residue_kinforest_data,
-            [restype.torsion_to_uaids[cs.chi_dihedral][2][0] for cs in sampled],
-        )
-        # Bound supplemental products before native enumeration. The full
-        # library size is a conservative bound on phi/psi-specific coverage;
-        # retain all selected library states even when a budget is smaller.
-        library_size = (
+        lib_size = (
             max(1, metadata.library_sizes[dun_lib_ind]) if dun_lib_ind >= 0 else 1
         )
-        sampled = apply_chi_sample_budget(
+        sampled = _residue_chi_samples(
+            restype,
             sampled,
-            depths,
-            max(1, expanded_limit // library_size),
-            max(1, limit // library_size),
+            prepare_kinematics,
+            max(1, expanded_limit // lib_size),
+            max(1, limit // lib_size),
             n_library_chi=n_chi,
         )
     selected_names = {cs.chi_dihedral for cs in sampled}
@@ -210,57 +155,45 @@ def prepare_dunbrack_sampler_residue(  # noqa: C901
             sampled += (
                 attr.evolve(cs, samples=(numpy.degrees(angle),), expansions=()),
             )
-    if dun_lib_ind >= 0 or restype.chi_samples:
-        n_chi_total = n_chi
-        for rt_chi in restype.chi_samples:
-            chi_name = rt_chi.chi_dihedral
-            assert chi_name[:3] == "chi"
-            chi_ind = int(chi_name[3:])
-            if chi_ind > n_chi_total:
-                n_chi_total = chi_ind
 
-        # Assumption: the Dunbrack library assigns chi for a contiguous
-        # block of chi dihedrals starting with chi1.
-        chi_names = ["chi%d" % (i + 1) for i in range(n_chi)]
-        for chi_name in chi_names:
-            assert chi_name in restype.torsion_to_uaids
+    n_chi_total = max(
+        (int(cs.chi_dihedral[3:]) for cs in restype.chi_samples),
+        default=n_chi,
+    )
+    n_chi_total = max(n_chi_total, n_chi)
+    for cs in restype.chi_samples:
+        assert cs.chi_dihedral.startswith("chi")
+    chi_names = [f"chi{i + 1}" for i in range(n_chi)]
+    for chi_name in chi_names:
+        assert chi_name in restype.torsion_to_uaids
 
-        chi_defining_atom = numpy.full(n_chi_total, -1, dtype=numpy.int32)
-        # The third atom (atom 2) in the chi defines the dihedral; this
-        # atoms needs to be a member of the residue type, and not unresolved
-        chi_defining_atom[:n_chi] = [
-            restype.torsion_to_uaids[chi_name][2][0] for chi_name in chi_names
-        ]
+    chi_defining_atom = numpy.full(n_chi_total, -1, dtype=numpy.int32)
+    chi_defining_atom[:n_chi] = [
+        restype.torsion_to_uaids[name][2][0] for name in chi_names
+    ]
+    non_dun_counts = numpy.zeros((n_chi_total, 2), dtype=numpy.int32)
+    expanded = [expanded_chi_samples(cs) for cs in sampled]
+    non_dun_samples = numpy.zeros(
+        (n_chi_total, 2, max(map(len, expanded), default=0)),
+        dtype=numpy.float32 if dun_lib_ind >= 0 or restype.chi_samples else numpy.int32,
+    )
+    for cs, values in zip(sampled, expanded, strict=True):
+        assert cs.chi_dihedral.startswith("chi")
+        idx = int(cs.chi_dihedral[3:]) - 1
+        chi_defining_atom[idx] = restype.torsion_to_uaids[cs.chi_dihedral][2][0]
+        n = len(cs.samples)
+        non_dun_counts[idx] = n, len(values)
+        non_dun_samples[idx, 0, :n] = numpy.radians(cs.samples)
+        non_dun_samples[idx, 1, : len(values)] = values
 
-        non_dunbrack_sample_counts = numpy.zeros((n_chi_total, 2), dtype=numpy.int32)
-        expanded = [expanded_chi_samples(cs) for cs in sampled]
-        max_chi_samples = max(map(len, expanded), default=0)
-        non_dunbrack_samples = numpy.zeros(
-            (n_chi_total, 2, max_chi_samples), dtype=numpy.float32
-        )
-        for cs, values in zip(sampled, expanded, strict=True):
-            assert cs.chi_dihedral.startswith("chi")
-            index = int(cs.chi_dihedral[3:]) - 1
-            chi_defining_atom[index] = restype.torsion_to_uaids[cs.chi_dihedral][2][0]
-            n = len(cs.samples)
-            non_dunbrack_sample_counts[index] = n, len(values)
-            non_dunbrack_samples[index, 0, :n] = numpy.radians(cs.samples)
-            non_dunbrack_samples[index, 1, : len(values)] = values
-
-    else:
-        chi_defining_atom = numpy.zeros((0,), dtype=numpy.int32)
-        non_dunbrack_sample_counts = numpy.zeros((0, 2), dtype=numpy.int32)
-        non_dunbrack_samples = numpy.zeros((0, 2, 0), dtype=numpy.int32)
-
-    cache = DunSamplerRTCache(
+    return DunSamplerRTCache(
         bbdihe_uaids=uaids,
         chi_defining_atom=chi_defining_atom,
-        non_dunbrack_sample_counts=non_dunbrack_sample_counts,
-        non_dunbrack_samples=non_dunbrack_samples,
+        non_dunbrack_sample_counts=non_dun_counts,
+        non_dunbrack_samples=non_dun_samples,
         rottable_set_for_bt=dun_lib_ind,
         frozen_chi=frozen_chi,
     )
-    return cache
 
 
 def pack_dunbrack_sampler_metadata(block_types, annotations, builds):
@@ -268,24 +201,22 @@ def pack_dunbrack_sampler_metadata(block_types, annotations, builds):
     n_types = len(block_types)
     if len(annotations) != n_types or len(builds) != n_types:
         raise ValueError("Sampling annotations must match the residue type axis")
-    max_n_chi = max((a.chi_defining_atom.shape[0] for a in annotations), default=0)
+    max_chi = max((a.chi_defining_atom.shape[0] for a in annotations), default=0)
     max_samples = max((a.non_dunbrack_samples.shape[2] for a in annotations), default=0)
     uaids = (
         numpy.stack([a.bbdihe_uaids for a in annotations])
         if n_types
         else numpy.empty((0, 2, 4, 3), dtype=numpy.int32)
     )
-    chi_atoms = numpy.full((n_types, max_n_chi), -1, dtype=numpy.int32)
-    counts = numpy.full((n_types, max_n_chi, 2), -1, dtype=numpy.int32)
-    samples = numpy.full((n_types, max_n_chi, 2, max_samples), -1, dtype=numpy.float32)
-    library = numpy.full(n_types, -1, dtype=numpy.int32)
+    chi_atoms = numpy.full((n_types, max_chi), -1, dtype=numpy.int32)
+    counts = numpy.full((n_types, max_chi, 2), -1, dtype=numpy.int32)
+    samples = numpy.full((n_types, max_chi, 2, max_samples), -1, dtype=numpy.float32)
     for i, data in enumerate(annotations):
         chi_atoms[i, : data.chi_defining_atom.shape[0]] = data.chi_defining_atom
-        shape = data.non_dunbrack_sample_counts.shape[0]
-        counts[i, :shape] = data.non_dunbrack_sample_counts
-        library[i] = data.rottable_set_for_bt
-        if shape and data.non_dunbrack_samples.shape[2]:
-            samples[i, :shape, :, : data.non_dunbrack_samples.shape[2]] = (
+        n_rows = data.non_dunbrack_sample_counts.shape[0]
+        counts[i, :n_rows] = data.non_dunbrack_sample_counts
+        if n_rows and data.non_dunbrack_samples.shape[2]:
+            samples[i, :n_rows, :, : data.non_dunbrack_samples.shape[2]] = (
                 data.non_dunbrack_samples
             )
     return DunSamplerPBTCache(
@@ -294,6 +225,6 @@ def pack_dunbrack_sampler_metadata(block_types, annotations, builds):
         counts,
         samples,
         numpy.asarray(builds, dtype=numpy.bool_),
-        library,
+        numpy.array([a.rottable_set_for_bt for a in annotations], dtype=numpy.int32),
         tuple(a.frozen_chi for a in annotations),
     )

@@ -190,27 +190,31 @@ def build_dunbrack_request(
     sampler_index,
     atom_downstream_of_conn,
     *,
-    to_numpy,
+    to_numpy_many,
     real_dtype,
     measure_frozen,
 ):
     """Build a Dunbrack sampling request and fill any frozen input chi torsions."""
     pbt = pose_stack.packed_block_types
+    layout = to_numpy_many(
+        pose_stack.block_type_ind,
+        pose_stack.block_coord_offset,
+        pose_stack.inter_residue_connections,
+        atom_downstream_of_conn,
+        task.cons_bt_pose,
+        task.cons_bt_block,
+        task.cons_bt_block_type,
+        task.cons_bt_which_block_type,
+        task.is_cons_bt_allowed,
+        task.per_block_conformer_sampler_allowed[..., sampler_index],
+        task.per_block_chi_expansion,
+    )
     request = prepare_dunbrack_sampling_request(
         pbt.active_block_types,
         metadata,
-        to_numpy(pose_stack.block_type_ind),
-        to_numpy(pose_stack.block_coord_offset),
-        to_numpy(pose_stack.inter_residue_connections),
-        atom_downstream_of_conn,
+        *layout[:4],
         pose_stack.coords.shape[1],
-        to_numpy(task.cons_bt_pose),
-        to_numpy(task.cons_bt_block),
-        to_numpy(task.cons_bt_block_type),
-        to_numpy(task.cons_bt_which_block_type),
-        to_numpy(task.is_cons_bt_allowed),
-        to_numpy(task.per_block_conformer_sampler_allowed)[..., sampler_index],
-        to_numpy(task.per_block_chi_expansion),
+        *layout[4:],
         real_dtype=real_dtype,
     )
     if request.has_allowed:
