@@ -18,6 +18,8 @@ from tmol_core.chemical.default import (
     default_canonical_ordering,
     default_patched_chemical_database,
 )
+from tmol_core.chemical.restypes import refined_from_raw
+from tmol_core.database.cartbonded import CartBondedDatabase
 from tmol_core.chemical.icoor_tree import _build_atom_tree, _icoor_geometry_from_coords
 from tmol_core.chemical.ideal_coords import _build_coords_from_icoors
 from tmol_core.database.genbonded import GenBondedDatabase
@@ -180,6 +182,28 @@ def test_same_owner_database_edits_invalidate_caches():
     assert after_hier[1:] == [-1] * (len(after_hier) - 1)
 
 
+def test_cartbonded_reordered_palettes_remap_cached_matches():
+    db = CartBondedDatabase.from_file(
+        DATA.parents[1] / "database/default/scoring/cartbonded.yaml"
+    )
+    prep = cartbonded.CartBondedPreparation(db, ())
+    blocks = [
+        refined_from_raw(r)
+        for r in default_patched_chemical_database().residues
+        if r.name in {"ALA", "GLY"}
+    ]
+    assert len(blocks) == 2
+    for palette in (blocks, blocks[::-1]):
+        fast = prep.prepare_packed(palette)
+        reference = prep.prepare_packed(
+            palette, [prep.prepare_block(bt) for bt in palette]
+        )
+        np.testing.assert_array_equal(
+            fast.cartbonded_subgraph_param_indices,
+            reference.cartbonded_subgraph_param_indices,
+        )
+
+
 def test_cartbonded_param_field_inspection_handles_dynamic_records():
     two_atom = SimpleNamespace(atm1="A", atm2="B", x0=1.0, K=1.0, type=0)
     three_atom = SimpleNamespace(atm1="A", atm2="B", atm3="C", x0=1.0, K=1.0, type=1)
@@ -285,17 +309,18 @@ def test_scoring_cleanup_bit_exact_and_cache_regressions():
     offset = genbonded.GenBondedPreparation._calculate_offset(-0.1, -0.1, -0.1, -0.3)
     assert offset == 0.0 and math.copysign(1.0, offset) == -1.0
 
-    # 3a. CartBonded _insert_param_lookup ignores >4-atom rules instead of truncating them.
-    lookup: dict[tuple[int, int, int, int], tuple[str, ...]] = {}
-    parsed = {
-        "A": [
-            (("A", "B", "C", "D", "E"), ("A", "B", "C", "D", "E")),
-            (("A", "B"), ("A", "B")),
-        ]
+    # 3a. Reject oversized and cross-block paths without truncating them. A
+    # forward rule beats the opposite orientation regardless of insertion order.
+    prefix = "UNIQUE_ID:ALA:"
+    keys = [tuple(prefix + a for a in atoms) for atoms in ("ABCDE", "AB", "BA", "BCD")]
+    params = [*keys, (prefix + "A", "CROSS_ID:B")]
+    lookup = cartbonded._local_param_keys(params, prefix)
+    assert lookup == {
+        ("A", "B", None, None): keys[1],
+        ("B", "A", None, None): keys[2],
+        ("B", "C", "D", None): keys[3],
+        ("D", "C", "B", None): keys[3],
     }
-    cartbonded._insert_param_lookup(lookup, parsed, {"A": 0, "B": 1, "C": 2, "D": 3})
-    assert (0, 1, 2, 3) not in lookup
-    assert lookup[(0, 1, -1, -1)] == ("A", "B")
 
     # 3b. CartBondedPreparation.prepare_block works with a subclass overriding
     # _block_subgraphs_data(self, block_type) without use_default kwarg.

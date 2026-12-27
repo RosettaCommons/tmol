@@ -118,32 +118,20 @@ def _encode_type_masks_and_mid_sigs(
     end_bit: dict[int, int],
     mid_type_set: set[int],
 ) -> tuple[list[int], list[int], list[tuple[int, ...]]]:
-    n_types = len(hierarchies)
-    type_end_mask = [0] * n_types
-    mid_sig_map: dict[tuple[int, ...], int] = {}
-    type_mid_sig = [-1] * n_types
-    for t, hier in enumerate(hierarchies):
+    type_end_mask = []
+    mid_sig_map = {}
+    type_mid_sig = []
+    for hier in hierarchies:
         mask = 0
-        mid_sig: list[int] = []
-        for h_idx in hier:
-            bit = end_bit.get(h_idx)
-            if bit is not None:
-                mask |= 1 << bit
-            if h_idx in mid_type_set:
-                mid_sig.append(h_idx)
-        type_end_mask[t] = mask
-        if mid_sig:
-            key = tuple(mid_sig)
-            sig_id = mid_sig_map.get(key)
-            if sig_id is None:
-                sig_id = len(mid_sig_map)
-                mid_sig_map[key] = sig_id
-            type_mid_sig[t] = sig_id
-
-    mid_sigs: list[tuple[int, ...]] = [() for _ in range(len(mid_sig_map))]
-    for sig, sig_id in mid_sig_map.items():
-        mid_sigs[sig_id] = sig
-    return type_end_mask, type_mid_sig, mid_sigs
+        for h in hier:
+            if h in end_bit:
+                mask |= 1 << end_bit[h]
+        type_end_mask.append(mask)
+        sig = tuple(h for h in hier if h in mid_type_set)
+        type_mid_sig.append(
+            mid_sig_map.setdefault(sig, len(mid_sig_map)) if sig else -1
+        )
+    return type_end_mask, type_mid_sig, list(mid_sig_map)
 
 
 def _prune_ordered_rules(
@@ -180,68 +168,50 @@ def _pack_torsion_slot_entries(
     rule_rows: list[list[int]] = []
     dedup_rows: dict[tuple[int, ...], int] = {}
 
-    # Pre-index by (e2, bond_bin) -> {e3: [((b1, b4), rank), ...]} so empty
-    # (m2, bond_bin) slices skip all m3 and end_bit is resolved once per rule.
-    by_e2_bin: dict[tuple[int, int], dict[int, list[tuple[tuple[int, int], int]]]] = {}
+    # Expand only the middle-type signatures that match a rule. Different
+    # bond bins and overlapping hierarchies often select the same rule sets.
+    signatures = {}
+    for i, sig in enumerate(mid_sigs):
+        for t in sig:
+            signatures.setdefault(t, []).append(i)
+    slots = {}
+    groups = {}
     for (e2, e3, bond_bin), rules in mid_pair_rules.items():
-        translated = [
-            ((end_bit[t1], end_bit[t4]), rank) for (t1, t4), rank in rules.items()
-        ]
-        by_e2_bin.setdefault((e2, bond_bin), {})[e3] = translated
+        group = tuple(
+            sorted((rank, end_bit[a], end_bit[b]) for (a, b), rank in rules.items())
+        )
+        group_id = groups.setdefault(group, len(groups))
+        for m2 in signatures.get(e2, ()):
+            for m3 in signatures.get(e3, ()):
+                slots.setdefault((m2, bond_bin, m3), []).append(group_id)
 
-    for m2 in range(n_mid):
-        e2_sig = mid_sigs[m2]
-        m2_base = m2 * n_mid
-        for bond_bin in range(1, _NUM_BOND_BINS + 1):
-            e2_tables = [
-                by_e2_bin[(e2, bond_bin)]
-                for e2 in e2_sig
-                if (e2, bond_bin) in by_e2_bin
-            ]
-            if not e2_tables:
-                continue
-            bin_off = bond_bin - 1
-            for m3 in range(n_mid):
-                best_for_ends: dict[tuple[int, int], int] = {}
-                for e3 in mid_sigs[m3]:
-                    for tbl in e2_tables:
-                        items = tbl.get(e3)
-                        if items is None:
-                            continue
-                        for ends, rank in items:
-                            prev = best_for_ends.get(ends)
-                            if prev is None or rank < prev:
-                                best_for_ends[ends] = rank
-                if not best_for_ends:
-                    continue
-                ordered = sorted(
-                    (rank, b1, b4) for (b1, b4), rank in best_for_ends.items()
-                )
-                pruned = _prune_ordered_rules(ordered, cov_mask)
-                slot = (m2_base + m3) * _NUM_BOND_BINS + bin_off
-                if (
-                    len(pruned) == 1
-                    and cov_mask[pruned[0][1]] == all_types_mask
-                    and cov_mask[pruned[0][2]] == all_types_mask
-                ):
-                    mid_entries[slot] = -(pruned[0][0] + 2)
-                    continue
-
-                packed = tuple((rank << 12) | (b1 << 6) | b4 for rank, b1, b4 in pruned)
+    rule_groups = list(groups)
+    compiled = {}
+    # Preserve native row order: first encounter by m2, bond bin, then m3.
+    for (m2, bond_bin, m3), group_ids in sorted(slots.items()):
+        key = tuple(group_ids)
+        if key not in compiled:
+            ordered = sorted(rule for group in key for rule in rule_groups[group])
+            # Pruning also drops higher ranks for identical end types.
+            pruned = _prune_ordered_rules(ordered, cov_mask)
+            rank, b1, b4 = pruned[0]
+            if len(pruned) == 1 and cov_mask[b1] == cov_mask[b4] == all_types_mask:
+                entry = -(rank + 2)
+            else:
+                packed = tuple((r << 12) | (a << 6) | b for r, a, b in pruned)
                 entry = dedup_rows.get(packed)
                 if entry is None:
-                    start_row = len(rule_rows)
-                    for i in range(0, len(packed), 6):
-                        chunk = list(packed[i : i + 6])
-                        if len(chunk) < 6:
-                            chunk.extend([-1] * (6 - len(chunk)))
-                        rule_rows.append(chunk)
-                    n_rows = len(rule_rows) - start_row
-                    if start_row > _MAX_TABLE_OFFSET or n_rows > _MAX_RULE_COUNT:
+                    start = len(rule_rows)
+                    rows = (len(packed) + 5) // 6
+                    if start > _MAX_TABLE_OFFSET or rows > _MAX_RULE_COUNT:
                         return None
-                    entry = (n_rows << 16) | start_row
-                    dedup_rows[packed] = entry
-                mid_entries[slot] = entry
+                    padded = packed + (-1,) * (-len(packed) % 6)
+                    rule_rows.extend(
+                        list(padded[i : i + 6]) for i in range(0, len(padded), 6)
+                    )
+                    entry = dedup_rows[packed] = (rows << 16) | start
+            compiled[key] = entry
+        mid_entries[(m2 * n_mid + m3) * _NUM_BOND_BINS + bond_bin - 1] = compiled[key]
     return mid_entries, rule_rows
 
 
