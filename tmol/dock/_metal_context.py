@@ -42,50 +42,35 @@ def _has_open_site(pose_stack: PoseStack, block: int, ligand_block: int) -> bool
     return bool((~filled).any())
 
 
-def _bridging_metal_pairs(pose_stack: PoseStack, metal_blocks) -> bool:
-    """Whether two of these metals sit close enough to share one donor.
+def _metal_atom_coords(pose_stack: PoseStack, block: int) -> torch.Tensor:
+    bt = pose_stack.block_type(0, block)
+    start = int(pose_stack.block_coord_offset64[0, block])
+    atoms = [start + bt.atom_to_idx[site.metal_atom] for site in bt.metal_sites]
+    return pose_stack.coords[0, atoms]
 
-    Twice the longest ideal metal-donor bond bounds the metal-metal separation
-    a bridging donor can span.
-    """
+
+def _bridging_metal_pairs(pose_stack: PoseStack, metal_blocks) -> bool:
+    """Whether two metals sit within two ideal metal-donor bond lengths."""
+    if not metal_blocks:
+        return False
     reach = 2.0 * _max_metal_donor_distance()
-    centers = []
-    for block in metal_blocks:
-        index = int(pose_stack.block_type_ind64[0, block])
-        block_type = pose_stack.packed_block_types.active_block_types[index]
-        start = int(pose_stack.block_coord_offset64[0, block])
-        for site in block_type.metal_sites:
-            centers.append(
-                pose_stack.coords[0, start + block_type.atom_to_idx[site.metal_atom]]
-            )
-    for i, first in enumerate(centers):
-        for second in centers[i + 1 :]:
-            if float((first - second).norm()) <= reach:
-                return True
-    return False
+    centers = torch.cat(
+        [_metal_atom_coords(pose_stack, b) for b in metal_blocks], dim=0
+    )
+    if centers.shape[0] < 2:
+        return False
+    dists = (centers[:, None] - centers[None, :]).norm(dim=-1)
+    upper = torch.triu(torch.ones_like(dists, dtype=torch.bool), diagonal=1)
+    return bool((upper & (dists.double() <= reach)).any())
 
 
 def released_ligand(pose_stack: PoseStack, ligand_block: int) -> PoseStack:
-    """``pose_stack`` with the docked ligand's metal bonds opened.
-
-    Docking starts from a free ligand: the search re-forms metal bonds from its
-    own geometry and removes or restores donor hydrogens as coordination
-    changes. A ligand that arrives coordinated may lack atoms of its free form;
-    release it before laying out the gene columns and their reference frame.
-    """
+    """Return ``pose_stack`` with the docked ligand's metal bonds opened."""
     return _without_metal_coordination(pose_stack, [ligand_block])
 
 
 def ligand_donor_patches(pose_stack: PoseStack, ligand_block: int, chemical_db):
-    """Every donor patch the search can give this ligand, enumerated up front.
-
-    A donor is any ligand atom whose type is a metal donor, the same predicate
-    detection applies. Each takes one connection per metal it binds; two only
-    where the pocket holds a metal pair close enough to share it, since the
-    receptor's metals do not move. Applying these to the packed block types
-    builds every reachable bound form at once, so detection never grows them
-    mid-search and a captured graph stays valid.
-    """
+    """Enumerate every metal-donor patch the search can apply to this ligand."""
     from tmol.io.details._canonical_details import _metal_donor_patch
     from tmol_core.ligand._metal_deprotonation import (
         _deprotonating_donors,
@@ -94,11 +79,10 @@ def ligand_donor_patches(pose_stack: PoseStack, ligand_block: int, chemical_db):
 
     atom_types = chemical_db.atom_types
     by_name = {t.name: t for t in atom_types}
-    index = int(pose_stack.block_type_ind64[0, ligand_block])
-    block_type = pose_stack.packed_block_types.active_block_types[index]
+    block_type = pose_stack.block_type(0, ligand_block)
     leaving = _deprotonating_donors(block_type, atom_types)
-    metal_blocks = [b for b in _metal_blocks(pose_stack) if b != ligand_block]
-    max_metals = 2 if _bridging_metal_pairs(pose_stack, metal_blocks) else 1
+    metals = [b for b in _metal_blocks(pose_stack) if b != ligand_block]
+    max_metals = 2 if _bridging_metal_pairs(pose_stack, metals) else 1
     patches = []
     for atom in block_type.atoms[: block_type.n_atoms]:
         donor = by_name.get(atom.atom_type)
@@ -124,25 +108,18 @@ def ligand_donor_patches(pose_stack: PoseStack, ligand_block: int, chemical_db):
 
 
 def ligand_variant_atom_maps(pose_stack: PoseStack, ligand_block: int) -> dict:
-    """``block type index -> [slot] -> that form's local atom``, -1 if absent.
-
-    Slots are the unbound ligand's atoms, which every bound form is a subset of:
-    binding only takes a hydrogen away. Forms are matched by atom name.
-    """
+    """Map ``block_type_index -> [slot] -> local_atom`` (-1 if absent) by atom name."""
     pbt = pose_stack.packed_block_types
-    index = int(pose_stack.block_type_ind64[0, ligand_block])
-    reference = pbt.active_block_types[index]
+    reference = pose_stack.block_type(0, ligand_block)
     slots = [atom.name for atom in reference.atoms[: reference.n_atoms]]
+    slot_set = set(slots)
     base = reference.name.split(":")[0]
     maps = {}
-    for other, block_type in enumerate(pbt.active_block_types):
-        if block_type.name.split(":")[0] != base:
+    for other, bt in enumerate(pbt.active_block_types):
+        if bt.name.split(":")[0] != base:
             continue
-        local = {
-            atom.name: position
-            for position, atom in enumerate(block_type.atoms[: block_type.n_atoms])
-        }
-        if set(local) - set(slots):
+        local = {a.name: i for i, a in enumerate(bt.atoms[: bt.n_atoms])}
+        if set(local) - slot_set:
             continue
         maps[other] = torch.tensor(
             [local.get(name, -1) for name in slots],
@@ -153,11 +130,7 @@ def ligand_variant_atom_maps(pose_stack: PoseStack, ligand_block: int) -> dict:
 
 
 def ligand_metal_atom_types(block_type, chemical_db) -> tuple[str, ...]:
-    """Atom types the ligand's donors take once they bind a metal.
-
-    Binding deprotonates some donors, which retypes them, and a grid built
-    without those types cannot score the bound form.
-    """
+    """Atom types the ligand's deprotonating donors take once they bind a metal."""
     from tmol_core.ligand._metal_deprotonation import (
         _deprotonating_donors,
         _metal_bound_type,
@@ -167,10 +140,8 @@ def ligand_metal_atom_types(block_type, chemical_db) -> tuple[str, ...]:
     return tuple(
         sorted(
             {
-                _metal_bound_type(block_type, atom_types, atom, hydrogen)
-                for atom, hydrogen in _deprotonating_donors(
-                    block_type, atom_types
-                ).items()
+                _metal_bound_type(block_type, atom_types, atom, h)
+                for atom, h in _deprotonating_donors(block_type, atom_types).items()
             }
         )
     )
@@ -184,13 +155,10 @@ def reachable_metal_blocks(
     bbox_padding: float,
     tolerance: float = 0.55,
 ) -> tuple[int, ...]:
-    """Metals with an open site close enough to the search box to be bound.
-
-    The grid confines the ligand to its box, so a metal further from that box
-    than one metal-donor bond can never be coordinated however the search moves
-    the ligand; keeping it would only widen the compacted pose.
-    """
-
+    """Metals with an open site close enough to the search box to be bound."""
+    metals = _metal_blocks(pose_stack)
+    if not metals:
+        return ()
     offset = int(pose_stack.block_coord_offset64[0, ligand_block])
     n_atoms = int(pose_stack.n_ats_per_block[0, ligand_block])
     geometry = compute_grid_geometry(
@@ -205,19 +173,11 @@ def reachable_metal_blocks(
         + geometry.origin.new_tensor(geometry.dims).sub(1) * geometry.voxel_spacing
         + reach
     )
-
     reachable = []
-    for block in _metal_blocks(pose_stack):
+    for block in metals:
         if not _has_open_site(pose_stack, block, ligand_block):
             continue
-        index = int(pose_stack.block_type_ind64[0, block])
-        block_type = pose_stack.packed_block_types.active_block_types[index]
-        start = int(pose_stack.block_coord_offset64[0, block])
-        metal_atoms = [
-            start + block_type.atom_to_idx[site.metal_atom]
-            for site in block_type.metal_sites
-        ]
-        xyz = pose_stack.coords[0, metal_atoms].to(lower.device, torch.float64)
+        xyz = _metal_atom_coords(pose_stack, block).to(lower.device, torch.float64)
         if bool(((xyz >= lower) & (xyz <= upper)).all(dim=1).any()):
             reachable.append(block)
     return tuple(reachable)

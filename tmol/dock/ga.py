@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import logging
 import math
+import numbers
 from dataclasses import dataclass, replace as dataclass_replace, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
@@ -27,21 +28,24 @@ import torch
 
 from tmol.dock.conformer_seed import generate_conformer_library
 from tmol.dock.rotamers import RotamerGeneLibrary, build_rotamer_gene_library
-from tmol.dock.rotamer_packing import pack_candidates
+from tmol.dock.rotamer_packing import _schedule_pair_rows, pack_candidates
 from tmol.dock._diversity import ligand_heavy_atom_rms, select_diverse_low_energy
 from tmol.dock.ligand_aligner import LigandAligner
 from tmol.dock.ligand_dofs import (
     GeneIndex,
     LigandDockingDOFs,
+    LigandVariantDOFs,
+    _docking_torsions_from_coords,
+    _forest_id_to_node,
     _inverse_dofs,
     _local_torsion_atoms,
-    _sidechain_coordinate_indices,
+    _scatter_kin_coords,
+    _sidechain_block_local_atoms,
     _sidechain_coordinate_metadata,
     _sidechain_end_local_atoms,
-    _docking_torsions_from_coords,
     _wrap_angle,
     build_ligand_docking_dofs,
-    LigandVariantDOFs,
+    repeat_docking_dofs,
 )
 from tmol.dock.scoring_backend import (
     ExactBackend,
@@ -64,9 +68,7 @@ from tmol.score.gridscore._movable import (
 )
 
 if TYPE_CHECKING:
-    from tmol.dock.finalization import RefineProtocol
-
-    from tmol.dock.finalization import DockingFinalization
+    from tmol.dock.finalization import DockingFinalization, RefineProtocol
 
 
 logger = logging.getLogger(__name__)
@@ -120,6 +122,55 @@ class GASchedule:
     #: Repulsive-weight ramp; each entry packs at that weight, then minimizes.
     ramp: tuple[float, ...] = field(default=(0.1, 1.0), kw_only=True)
 
+    def __post_init__(self) -> None:
+        for name, positive in (
+            ("generations", False),
+            ("npool", True),
+            ("maxiter", False),
+        ):
+            value = getattr(self, name)
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, numbers.Integral)
+                or (value <= 0 if positive else value < 0)
+            ):
+                kind = "positive" if positive else "non-negative"
+                raise ValueError(f"{name} must be a {kind} int, got {value!r}")
+
+        for name, upper in (
+            ("rmsdthreshold", None),
+            ("pmut", 1.0),
+            ("pack_outer_scale", None),
+            ("pack_inner_scale", None),
+        ):
+            value = getattr(self, name)
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, numbers.Real)
+                or not math.isfinite(value)
+                or value < 0.0
+                or (upper is not None and value > upper)
+            ):
+                if upper is not None:
+                    raise ValueError(f"{name} must be in [0, {upper:g}], got {value!r}")
+                raise ValueError(
+                    f"{name} must be finite and non-negative, got {value!r}"
+                )
+
+        if (
+            not isinstance(self.ramp, (tuple, list))
+            or not self.ramp
+            or any(
+                isinstance(w, bool)
+                or not isinstance(w, numbers.Real)
+                or not math.isfinite(w)
+                for w in self.ramp
+            )
+        ):
+            raise ValueError(
+                f"ramp must be a non-empty sequence of finite weights, got {self.ramp!r}"
+            )
+
     @property
     def pack_outer(self) -> int:
         return max(1, round(PACK_OUTER * self.pack_outer_scale))
@@ -154,6 +205,56 @@ _GENE_INDEX_FIELDS = (
 )
 
 
+def _pdb_info_uniform(pdb_info) -> bool:
+    """True when every pose carries identical PDBInfo metadata."""
+    if pdb_info is None:
+        return True
+    for name in (
+        "residue_labels",
+        "residue_insertion_codes",
+        "chain_labels",
+        "atom_occupancy",
+        "atom_b_factor",
+        "metal_origins",
+        "residue_annotations",
+    ):
+        arr = getattr(pdb_info, name, None)
+        if arr is None or arr.shape[0] <= 1:
+            continue
+        first = arr[:1]
+        equal = (
+            (arr == first) | (numpy.isnan(arr) & numpy.isnan(first))
+            if numpy.issubdtype(arr.dtype, numpy.floating)
+            else arr == first
+        )
+        if not bool(numpy.all(equal)):
+            return False
+    return True
+
+
+def _template_versions(pose_stack: PoseStack) -> tuple:
+    return tuple(
+        getattr(getattr(pose_stack, name), "_version", None)
+        for name in (
+            "block_type_ind",
+            "block_coord_offset",
+            "inter_residue_connections",
+            "chain_id",
+        )
+    )
+
+
+def _gather_variant_rows(
+    mapping: dict[int, torch.Tensor],
+    block_types_list: list[int],
+    present_variants: set[int],
+) -> torch.Tensor:
+    if len(present_variants) == 1:
+        sole = next(iter(present_variants))
+        return mapping[sole].unsqueeze(0).expand(len(block_types_list), -1).clone()
+    return torch.stack([mapping[v] for v in block_types_list], dim=0)
+
+
 @dataclass(frozen=True)
 class LigandGeneLayout:
     """Map ``[pose, jump | ligand chis | receptor chis]`` to coordinates."""
@@ -176,6 +277,10 @@ class LigandGeneLayout:
     sidechain_nodes: torch.Tensor
     sidechain_atom_indices: torch.Tensor
     sidechain_atom_influence: torch.Tensor
+    all_ligand_atoms_present: bool = field(default=False, kw_only=True)
+    uniform_template: bool = field(default=False, kw_only=True)
+    ligand_has_no_connections: bool = field(default=False, kw_only=True)
+    _template_versions: tuple | None = field(default=None, kw_only=True, repr=False)
 
     @property
     def n_ligand_torsions(self) -> int:
@@ -196,7 +301,9 @@ class LigandGeneLayout:
             if group == next_group:
                 next_group += 1
             groups.append(group)
-        return torch.tensor(groups, dtype=torch.int64, device=self.template.device)
+        tensor = torch.tensor(groups, dtype=torch.int64, device=self.template.device)
+        tensor._tmol_n_groups = (getattr(tensor, "_version", None), next_group)
+        return tensor
 
     @classmethod
     def from_pose_stack(
@@ -219,46 +326,68 @@ class LigandGeneLayout:
         cls, pose_stack: PoseStack, variants: LigandVariantDOFs
     ) -> "LigandGeneLayout":
         """Lay out a population whose poses hold different ligand block types."""
-
         docking_dofs = variants.reference
         kin_module = PoseStackKinematicsModule(pose_stack, docking_dofs.fold_forest)
         kmd = kin_module.kmd
         raw_dofs = _inverse_dofs(pose_stack, kin_module)
         minmap = MinimizerMap(pose_stack, kmd, docking_dofs.move_map)
+        id_to_node = _forest_id_to_node(pose_stack, kmd.forest.id)
         index = GeneIndex.build_union(
-            pose_stack, variants, kmd.forest, minmap.dof_mask, raw_dofs.dtype
+            pose_stack,
+            variants,
+            kmd.forest,
+            minmap.dof_mask,
+            raw_dofs.dtype,
+            id_to_node=id_to_node,
         )
 
         pbt = pose_stack.packed_block_types
-        block_types = pose_stack.block_type_ind64[:, docking_dofs.ligand_block]
-        reference_type = variants.reference_block_type
-        reference_bt = pbt.active_block_types[reference_type]
-        heavy_indices = (
-            torch.nonzero(
-                ~pbt.atom_is_hydrogen[reference_type, : reference_bt.n_atoms].bool()
-            )
-            .flatten()
-            .tolist()
-        )
-        heavy_names = [reference_bt.atoms[i].name for i in heavy_indices]
+        block_types_list = pose_stack.block_type_ind64[
+            :, docking_dofs.ligand_block
+        ].tolist()
+        present = set(block_types_list)
+        ref_type = variants.reference_block_type
+        ref_bt = pbt.active_block_types[ref_type]
+        is_h = pbt.host_data.atom_is_hydrogen[ref_type, : ref_bt.n_atoms].astype(bool)
+        heavy_names = [ref_bt.atoms[i].name for i in numpy.flatnonzero(~is_h).tolist()]
         heavy_of = {
-            variant: torch.tensor(
-                [
-                    pbt.active_block_types[variant].atom_to_idx[name]
-                    for name in heavy_names
-                ],
+            v: torch.tensor(
+                [pbt.active_block_types[v].atom_to_idx[n] for n in heavy_names],
                 dtype=torch.int64,
                 device=pose_stack.device,
             )
-            for variant in variants.dofs
+            for v in variants.dofs
         }
-
-        (
-            sidechain_nodes,
-            sidechain_atom_indices,
-            sidechain_atom_influence,
-        ) = _sidechain_coordinate_metadata(pose_stack, docking_dofs, kmd.forest)
-
+        sc_nodes, sc_atoms, sc_influence = _sidechain_coordinate_metadata(
+            pose_stack, docking_dofs, kmd.forest, id_to_node=id_to_node
+        )
+        ligand_local_atoms = _gather_variant_rows(
+            variants.atom_map, block_types_list, present
+        )
+        heavy_local_atoms = _gather_variant_rows(heavy_of, block_types_list, present)
+        all_present = all(
+            all(a >= 0 for a in variants.atom_map_host(v)) for v in present
+        )
+        no_conn = ~(
+            pose_stack.inter_residue_connections64[:, docking_dofs.ligand_block, :, 0]
+            >= 0
+        ).any()
+        uniform_dev = no_conn.new_tensor(True)
+        if pose_stack.n_poses > 1:
+            topo = [
+                pose_stack.block_type_ind64,
+                pose_stack.block_coord_offset64,
+                pose_stack.inter_residue_connections64,
+                pose_stack.chain_id,
+            ]
+            if pose_stack.inter_block_bondsep is not None:
+                topo += [
+                    pose_stack.inter_block_bondsep.near_blocks,
+                    pose_stack.inter_block_bondsep.bondsep,
+                ]
+            for tensor in topo:
+                uniform_dev = uniform_dev & (tensor == tensor[:1]).all()
+        no_conn_host, uniform_dev_host = torch.stack((no_conn, uniform_dev)).tolist()
         return cls(
             template=pose_stack,
             reference=pose_stack,
@@ -266,17 +395,70 @@ class LigandGeneLayout:
             kin_module=kin_module,
             base_raw_dofs=raw_dofs,
             index=index,
-            ligand_local_atoms=torch.stack(
-                [variants.atom_map[int(v)] for v in block_types], dim=0
-            ),
-            heavy_local_atoms=torch.stack(
-                [heavy_of[int(v)] for v in block_types], dim=0
-            ),
+            ligand_local_atoms=ligand_local_atoms,
+            heavy_local_atoms=heavy_local_atoms,
             heavy_atoms_by_type=heavy_of,
             variants=variants,
-            sidechain_nodes=sidechain_nodes,
-            sidechain_atom_indices=sidechain_atom_indices,
-            sidechain_atom_influence=sidechain_atom_influence,
+            sidechain_nodes=sc_nodes,
+            sidechain_atom_indices=sc_atoms,
+            sidechain_atom_influence=sc_influence,
+            all_ligand_atoms_present=all_present,
+            uniform_template=bool(uniform_dev_host)
+            and _pdb_info_uniform(pose_stack.pdb_info),
+            ligand_has_no_connections=bool(no_conn_host),
+            _template_versions=_template_versions(pose_stack),
+        )
+
+    def _same_template_tensor(
+        self, pose_stack: PoseStack, attr_name: str, slot: int
+    ) -> bool:
+        if self._template_versions is None:
+            return False
+        tensor = getattr(pose_stack, attr_name)
+        return (
+            tensor is getattr(self.template, attr_name)
+            and getattr(tensor, "_version", None) == self._template_versions[slot]
+        )
+
+    def _same_template_block_types(self, pose_stack: PoseStack) -> bool:
+        return self._same_template_tensor(pose_stack, "block_type_ind", 0)
+
+    def _same_template_connectivity(self, pose_stack: PoseStack) -> bool:
+        if self._same_template_block_types(pose_stack) and self._same_template_tensor(
+            pose_stack, "inter_residue_connections", 2
+        ):
+            return True
+        return bool(
+            (self.template.block_type_ind64 == pose_stack.block_type_ind64).all()
+            & (
+                self.template.inter_residue_connections64
+                == pose_stack.inter_residue_connections64
+            ).all()
+        )
+
+    def _same_template_topology(self, pose_stack: PoseStack) -> bool:
+        if self._template_versions is None:
+            return False
+        t = self.template
+        return (
+            all(
+                getattr(pose_stack, name) is getattr(t, name)
+                for name in (
+                    "packed_block_types",
+                    "block_type_ind",
+                    "block_coord_offset",
+                    "inter_residue_connections",
+                    "chain_id",
+                    "inter_block_bondsep",
+                    "pdb_info",
+                )
+            )
+            and _template_versions(pose_stack) == self._template_versions
+        )
+
+    def _has_no_ligand_connections(self, pose_stack: PoseStack) -> bool:
+        return self.ligand_has_no_connections and self._same_template_tensor(
+            pose_stack, "inter_residue_connections", 2
         )
 
     def rebound(
@@ -418,32 +600,31 @@ class LigandGeneLayout:
     def pose_stack_from_genes(self, genes: torch.Tensor) -> PoseStack:
         """Rebuild ligand and movable-sidechain coordinates from genes."""
 
-        raw_dofs = self.raw_dofs_from_genes(genes)
+        return self._pose_stack_from_raw_dofs(self.raw_dofs_from_genes(genes))
+
+    def _pose_stack_from_raw_dofs(self, raw_dofs: torch.Tensor) -> PoseStack:
         kin_coords = self.kin_module(raw_dofs)
-        coords = self.template.coords.clone()
-        pose_indices = torch.arange(
-            self.template.n_poses,
-            dtype=torch.int64,
-            device=self.template.device,
-        )
         atom_indices = self.template.block_coord_offset64[
             :, self.docking_dofs.ligand_block, None
         ] + self.ligand_local_atoms.clamp(min=0)
-        present = self.ligand_local_atoms >= 0
-        rows = pose_indices[:, None].expand_as(atom_indices)
-        ligand_xyz = kin_coords[self.ligand_nodes.clamp(min=0)].to(coords.dtype)
-        coords[rows[present], atom_indices[present]] = ligand_xyz[present]
-        if self.sidechain_nodes.shape[1]:
-            rebuilt_sidechains = kin_coords[self.sidechain_nodes].to(coords.dtype)
-            coords[pose_indices[:, None], self.sidechain_atom_indices] = (
-                rebuilt_sidechains
-            )
+        coords = _scatter_kin_coords(
+            self.template.coords,
+            kin_coords,
+            self.ligand_nodes,
+            atom_indices,
+            all_ligand_present=self.all_ligand_atoms_present,
+            present_mask=self.ligand_local_atoms >= 0,
+            sidechain_nodes=self.sidechain_nodes,
+            sidechain_atom_indices=self.sidechain_atom_indices,
+        )
         return attr.evolve(self.template, coords=coords)
 
     def ligand_heavy_coords(self, pose_stack: PoseStack) -> torch.Tensor:
         """Gather ligand heavy atoms as ``[pose, heavy_atom, xyz]``."""
 
         block = self.docking_dofs.ligand_block
+        if self._same_template_block_types(pose_stack):
+            return _gather_block_coords(pose_stack, block, self.heavy_local_atoms)
         indices = torch.stack(
             [
                 self.heavy_atoms_by_type[t]
@@ -451,6 +632,16 @@ class LigandGeneLayout:
             ]
         )
         return _block_heavy_coords(pose_stack, block, indices)
+
+
+def _gather_block_coords(
+    pose_stack: PoseStack, block: int, local_atoms: torch.Tensor
+) -> torch.Tensor:
+    pose_indices = torch.arange(
+        pose_stack.n_poses, dtype=torch.int64, device=pose_stack.device
+    )
+    atom_indices = pose_stack.block_coord_offset64[:, block, None] + local_atoms
+    return pose_stack.coords[pose_indices[:, None], atom_indices]
 
 
 def _block_heavy_coords(
@@ -481,25 +672,19 @@ def _block_heavy_coords(
         ).flatten()
     if heavy_local_atoms.dim() == 1:
         heavy_local_atoms = heavy_local_atoms.expand(pose_stack.n_poses, -1)
-    pose_indices = torch.arange(
-        pose_stack.n_poses, dtype=torch.int64, device=pose_stack.device
-    )
-    atom_indices = pose_stack.block_coord_offset64[:, block, None] + heavy_local_atoms
-    return pose_stack.coords[pose_indices[:, None], atom_indices]
+    return _gather_block_coords(pose_stack, block, heavy_local_atoms)
 
 
-def _has_ring_closed_chi(block_type) -> bool:
-    """True if any sidechain chi's central bond lies in a ring.
-
-    Rotating such a chi would move atoms outside the sidechain, so the torsion
-    has no controller the docking kinematics can expose.
-    """
-    cpu = torch.device("cpu")
-    for torsion_index in block_type.sc_torsions:
-        atoms = _local_torsion_atoms(block_type, int(torsion_index))
-        if _sidechain_end_local_atoms(block_type, atoms, cpu).numel() == 0:
-            return True
-    return False
+def _pocket_chi_axis(block_type):
+    """First chi axis, excluding residues with any ring-closed sidechain chi."""
+    first_axis = None
+    for i in block_type.sc_torsions:
+        atoms = _local_torsion_atoms(block_type, int(i))
+        if not _sidechain_end_local_atoms(block_type, atoms):
+            return None
+        if first_axis is None:
+            first_axis = atoms[1:3]
+    return first_axis
 
 
 #: Smallest ligand semi-axis, so a planar ligand keeps a pocket above its face
@@ -558,61 +743,36 @@ def select_pocket_residues(
     ligand: int | str | torch.Tensor,
     cutoff: float = 4.0,
 ) -> torch.Tensor:
-    """Return sorted polymer residues (block indices) whose sidechain faces the ligand.
-
-    The ligand's heavy atoms define an ellipsoid: its centroid, the principal
-    axes of their covariance, and semi-axes reaching the furthest atom along
-    each. A block is selected when, in any pose, its chi1 axis points inward
-    (the CB end sits at a smaller ellipsoid radius than the CA end) and its CB
-    lies within ``cutoff`` of the ellipsoid surface. Using the ellipsoid rather
-    than the ligand's own atoms keeps the set independent of the crystal frame;
-    using chi1's axis rather than every heavy atom keeps out residues whose
-    backbone passes the site while their sidechain points away.
-
-    Non-polymer blocks, including cofactors and solvent, are excluded. Polymer
-    residues carrying a non-polymer covalent connection (e.g. a disulfide-bonded
-    cysteine) are also excluded, because flexible-sidechain kinematics cannot
-    preserve that bond; passing such a residue explicitly is rejected downstream
-    by ``validated_sidechain_blocks``. Chi-less residues (e.g. ALA, GLY) are
-    excluded as well: they have nothing to move, and so are residues whose
-    sidechain closes a ring onto the backbone (e.g. PRO), whose chis no
-    controller can rotate independently. The returned set is directly usable as
-    flexible ``sidechain_blocks``.
-    """
+    """Return sorted polymer block indices whose sidechain faces the ligand within ``cutoff``."""
     ligand_block = resolve_ligand_block(pose_stack, ligand)
     cutoff = float(cutoff)
-
     center, axes, semi = _ligand_ellipsoid(
         _block_heavy_coords(pose_stack, ligand_block)
     )
 
     blocks: list[int] = []
     chi1_axis: list[tuple[int, int]] = []
-    for block in range(pose_stack.max_n_blocks):
-        if block == ligand_block:
+    pbt = pose_stack.packed_block_types
+    # Topology is discrete. Transfer the extrema once and inspect each type's
+    # chemical graph only once, even when it occurs in hundreds of blocks.
+    types = pose_stack.block_type_ind64
+    low, high = torch.aminmax(types, dim=0)
+    axes_by_type = {}
+    for block, (bt_idx, highest) in enumerate(torch.stack((low, high), dim=1).tolist()):
+        if block == ligand_block or bt_idx < 0:
             continue
-        block_type_indices = pose_stack.block_type_ind64[:, block]
-        if bool(torch.any(block_type_indices < 0)):
-            continue
-        if bool(torch.any(block_type_indices != block_type_indices[0])):
+        if highest != bt_idx:
             raise ValueError(f"all poses must use the same type at block {block}")
-        block_type = pose_stack.packed_block_types.active_block_types[
-            int(block_type_indices[0])
-        ]
-        if not block_type.properties.polymer.is_polymer:
+        block_type = pbt.active_block_types[bt_idx]
+        if not block_type.properties.polymer.is_polymer or has_nonpolymer_connection(
+            pose_stack, block, bt_idx
+        ):
             continue
-        if has_nonpolymer_connection(pose_stack, block, int(block_type_indices[0])):
-            continue
-        if int(block_type.n_sc_torsions) == 0:
-            continue
-        if _has_ring_closed_chi(block_type):
-            continue
-        try:
-            chi1 = _local_torsion_atoms(block_type, int(block_type.sc_torsions[0]))
-        except ValueError:  # chi1 reaching another block has no local axis
-            continue
-        blocks.append(block)
-        chi1_axis.append((chi1[1], chi1[2]))
+        if bt_idx not in axes_by_type:
+            axes_by_type[bt_idx] = _pocket_chi_axis(block_type)
+        if axes_by_type[bt_idx] is not None:
+            blocks.append(block)
+            chi1_axis.append(axes_by_type[bt_idx])
 
     device = pose_stack.device
     if not blocks:
@@ -690,26 +850,15 @@ class DockingResult:
 
 @dataclass(frozen=True)
 class SearchLayout:
-    """Where a backend's search pose keeps what the reference complex moves.
+    """Where a backend's search pose keeps what the reference complex moves."""
 
-    Backends search on different poses: the grid backend on a compact pose of
-    the ligand and the blocks it moves, the exact backend on the whole
-    complex. This is the one mapping between that pose and the reference, so
-    the GA and finalization never assume either layout.
-    """
-
-    #: One-pose search template, as ``ScoringBackend.search_view`` returns it
     pose_stack: PoseStack
-    #: The backend that scores the search pose
     backend: ScoringBackend
-    #: Ligand block in the reference complex
     reference_ligand_block: int
-    #: Ligand block in the search pose
     ligand_block: int
-    #: Flexible sidechain blocks in the search pose, in the backend's order
     sidechain_blocks: tuple[int, ...]
-    #: (search block, reference block, block-local moving atoms) per sidechain
     sidechain_atoms: tuple[tuple[int, int, torch.Tensor], ...]
+    docking_dofs: LigandDockingDOFs | None = field(default=None, kw_only=True)
 
 
 def search_layout(reference_pose_stack: PoseStack, backend: ScoringBackend):
@@ -722,29 +871,19 @@ def search_layout(reference_pose_stack: PoseStack, backend: ScoringBackend):
     sidechain_blocks = tuple(backend.sidechain_blocks)
     if len(search_sidechains) != len(sidechain_blocks):
         raise ValueError("search view does not hold every flexible sidechain")
-    sidechain_atoms = []
+    docking_dofs = None
+    sidechain_atoms: list[tuple[int, int, torch.Tensor]] = []
     if search_sidechains:
         docking_dofs = build_ligand_docking_dofs(
-            search_pose,
-            search_backend.ligand_block,
-            sidechain_blocks=search_sidechains,
+            search_pose, search_backend.ligand_block, sidechain_blocks=search_sidechains
         )
-        _, atom_indices = _sidechain_coordinate_indices(
-            search_pose,
-            docking_dofs,
-            PoseStackKinematicsModule(search_pose, docking_dofs.fold_forest).kmd.forest,
-        )
-        moving = atom_indices[0]
-        for search_block, reference_block in zip(search_sidechains, sidechain_blocks):
-            start = int(search_pose.block_coord_offset64[0, search_block])
-            end = start + search_pose.block_type(0, search_block).n_atoms
-            selected = moving[(moving >= start) & (moving < end)]
-            if selected.numel():
-                sidechain_atoms.append(
-                    (search_block, reference_block, selected - start)
-                )
-        if sum(int(a.numel()) for _, _, a in sidechain_atoms) != int(moving.numel()):
-            raise ValueError("sidechain atom mapping is incomplete")
+        ref_of = dict(zip(search_sidechains, sidechain_blocks))
+        sidechain_atoms = [
+            (search_block, ref_of[search_block], local)
+            for search_block, local in _sidechain_block_local_atoms(
+                search_pose, docking_dofs, search_sidechains, skip_empty=True
+            )
+        ]
     return SearchLayout(
         pose_stack=search_pose,
         backend=search_backend,
@@ -752,6 +891,7 @@ def search_layout(reference_pose_stack: PoseStack, backend: ScoringBackend):
         ligand_block=search_backend.ligand_block,
         sidechain_blocks=tuple(search_sidechains),
         sidechain_atoms=tuple(sidechain_atoms),
+        docking_dofs=docking_dofs,
     )
 
 
@@ -762,38 +902,27 @@ def _place_ligand_in_reference(
     *,
     ligand_atom_map: torch.Tensor | None = None,
 ) -> PoseStack:
-    """Copy the ligand and moved sidechain atoms of each search pose into the
-    matching reference complex.
-
-    ``ligand_atom_map`` is ``[pose, reference atom] -> that pose's own ligand
-    atom``, -1 where its block type has none: a search that coordinated a metal
-    may hand back a conjugate base, which is the reference ligand less a
-    hydrogen. An absent atom keeps its reference coordinate, and finalization's
-    own redetection rebuilds the bound form from the placed complex. Offsets are
-    read per pose, since a pose holding a different ligand form shifts every
-    block after it.
-    """
-
+    """Copy each search pose's ligand and flexible sidechain atoms into the reference."""
     if search_pose_stack.n_poses != reference_pose_stack.n_poses:
         raise ValueError("search and reference pose counts must match")
     ligand_block = layout.reference_ligand_block
     device = reference_pose_stack.device
-    rows = torch.arange(reference_pose_stack.n_poses, device=device)[:, None]
+    n_poses = reference_pose_stack.n_poses
+    rows = torch.arange(n_poses, device=device)[:, None]
     n_atoms = reference_pose_stack.block_type(0, ligand_block).n_atoms
     if ligand_atom_map is None:
         if not bool(
-            torch.all(
+            (
                 reference_pose_stack.block_type_ind64[:, ligand_block]
                 == search_pose_stack.block_type_ind64[:, layout.ligand_block]
-            )
+            ).all()
         ):
             raise ValueError("ligand and reference block types must match")
         local = torch.arange(n_atoms, dtype=torch.int64, device=device).expand(
-            reference_pose_stack.n_poses, -1
+            n_poses, -1
         )
     else:
         local = ligand_atom_map[:, :n_atoms].to(device)
-    present = local >= 0
     target = (
         reference_pose_stack.block_coord_offset64[:, ligand_block, None]
         + torch.arange(n_atoms, dtype=torch.int64, device=device)[None, :]
@@ -803,24 +932,23 @@ def _place_ligand_in_reference(
     ] + local.clamp(min=0)
     coords = reference_pose_stack.coords.clone()
     coords[rows, target] = torch.where(
-        present[..., None], search_pose_stack.coords[rows, source], coords[rows, target]
+        (local >= 0)[..., None],
+        search_pose_stack.coords[rows, source],
+        coords[rows, target],
     )
-    for search_block, reference_block, local_atoms in layout.sidechain_atoms:
+    for search_block, ref_block, local_atoms in layout.sidechain_atoms:
         if not bool(
-            torch.all(
-                reference_pose_stack.block_type_ind64[:, reference_block]
+            (
+                reference_pose_stack.block_type_ind64[:, ref_block]
                 == search_pose_stack.block_type_ind64[:, search_block]
-            )
+            ).all()
         ):
             raise ValueError("sidechain and reference block types must match")
-        local_atoms = local_atoms.to(device)[None, :]
+        la = local_atoms.to(device)[None, :]
         coords[
-            rows,
-            reference_pose_stack.block_coord_offset64[:, reference_block, None]
-            + local_atoms,
+            rows, reference_pose_stack.block_coord_offset64[:, ref_block, None] + la
         ] = search_pose_stack.coords[
-            rows,
-            search_pose_stack.block_coord_offset64[:, search_block, None] + local_atoms,
+            rows, search_pose_stack.block_coord_offset64[:, search_block, None] + la
         ]
     return attr.evolve(reference_pose_stack, coords=coords)
 
@@ -949,7 +1077,45 @@ def _torsion_group_index(
         return torch.arange(n_torsions, dtype=torch.int64, device=device), n_torsions
     if tuple(groups.shape) != (n_torsions,):
         raise ValueError("torsion groups must label every torsion gene column")
-    return groups.to(device=device, dtype=torch.int64), int(groups.max()) + 1
+    cached = getattr(groups, "_tmol_n_groups", None)
+    if cached is not None and cached[0] == getattr(groups, "_version", None):
+        n_groups = cached[1]
+    else:
+        n_groups = int(groups.max()) + 1
+    return groups.to(device=device, dtype=torch.int64), n_groups
+
+
+def _random_quaternions(
+    n: int,
+    *,
+    dtype: torch.dtype,
+    device: torch.device,
+    generator: torch.Generator,
+    w_first: bool = True,
+) -> torch.Tensor:
+    """Shoemake uniform random unit quaternions on SO(3)."""
+    u1, u2, u3 = torch.rand(
+        (n, 3), dtype=dtype, device=device, generator=generator
+    ).unbind(dim=1)
+    u2 = 2 * math.pi * u2
+    u3 = 2 * math.pi * u3
+    a = torch.sqrt(1 - u1) * torch.sin(u2)
+    b = torch.sqrt(1 - u1) * torch.cos(u2)
+    c = torch.sqrt(u1) * torch.sin(u3)
+    d = torch.sqrt(u1) * torch.cos(u3)
+    return torch.stack((d, a, b, c) if w_first else (a, b, c, d), dim=1)
+
+
+def _forced_group_mask(
+    mask: torch.Tensor,
+    force: torch.Tensor,
+    n_forced: int,
+    generator: torch.Generator,
+) -> torch.Tensor:
+    forced_index = torch.randint(
+        n_forced, (mask.shape[0], 1), device=mask.device, generator=generator
+    )
+    return torch.zeros_like(mask).scatter_(1, forced_index, force[:, None])
 
 
 def mutate(
@@ -966,23 +1132,7 @@ def mutate(
     mutable_groups: int | None = None,
     rotamers: "RotamerGeneLibrary | None" = None,
 ) -> torch.Tensor:
-    """Mutate a gene batch with Rosetta's rigid-body-or-chi semantics.
-
-    ``LigandConformer.cc:765-820`` selects rigid-body mutation with probability
-    0.5; otherwise each chi mutates with probability 0.1 and one chi is forced
-    when none was selected. Translation has a uniform radius and chi jitter is
-    uniform in its width. Rotation draws Rosetta's Gaussian quaternion
-    parameter about a random axis and left-composes the perturbation with the
-    parent rotation. The composed orientation is written back as raw ZYX
-    delta-Euler DOFs for forward kinematics.
-
-    ``groups`` labels each torsion column with the unit it mutates in, so a
-    flexible sidechain moves as one rotamer; ``n_ligand_groups`` keeps the
-    forced-mutation fallback on a ligand chi. ``mutable_groups`` bounds which
-    groups may mutate at all, leaving flexible sidechains to the packer as
-    Rosetta does. With ``rotamers``, a selected sidechain group takes a whole
-    Dunbrack rotamer instead of the uniform chi jitter.
-    """
+    """Mutate a gene batch with Rosetta's rigid-body-or-chi semantics."""
     n_genes, n_dof = genes.shape
     device, dtype = genes.device, genes.dtype
     randomize_rt = (
@@ -990,44 +1140,27 @@ def mutate(
     )
     result = genes.clone()
 
-    translation_axis = _unit_vectors(
-        n_genes, dtype=dtype, device=device, generator=generator
-    )
-    translation_length = (
+    t_axis = _unit_vectors(n_genes, dtype=dtype, device=device, generator=generator)
+    t_len = (
         torch.rand((n_genes, 1), dtype=dtype, device=device, generator=generator)
         * translation_width
     )
-    result[:, :3] += randomize_rt[:, None] * translation_axis * translation_length
+    result[:, :3] += randomize_rt[:, None] * t_axis * t_len
 
     if rotation_width > math.pi:
-        random_values = torch.rand(
-            (n_genes, 3), dtype=dtype, device=device, generator=generator
+        q = _random_quaternions(
+            n_genes, dtype=dtype, device=device, generator=generator, w_first=False
         )
-        u1 = random_values[:, 0]
-        u2 = 2 * math.pi * random_values[:, 1]
-        u3 = 2 * math.pi * random_values[:, 2]
-        random_quaternion = torch.stack(
-            (
-                torch.sqrt(1 - u1) * torch.sin(u2),
-                torch.sqrt(1 - u1) * torch.cos(u2),
-                torch.sqrt(u1) * torch.sin(u3),
-                torch.sqrt(u1) * torch.cos(u3),
-            ),
-            dim=1,
+        mutated_rot = _rotation_matrix_to_zyx(
+            _quaternion_rotation_matrix(q).transpose(-1, -2)
         )
-        random_rotation = _quaternion_rotation_matrix(random_quaternion)
-        mutated_rotation = _rotation_matrix_to_zyx(random_rotation.transpose(-1, -2))
     else:
-        rotation_axis = _unit_vectors(
-            n_genes, dtype=dtype, device=device, generator=generator
-        )
+        r_axis = _unit_vectors(n_genes, dtype=dtype, device=device, generator=generator)
         angle = rotation_width * torch.randn(
             (n_genes,), dtype=dtype, device=device, generator=generator
         )
-        mutated_rotation = _apply_rosetta_rotation_mutation(
-            genes[:, 3:6], rotation_axis, angle
-        )
-    result[:, 3:6] = torch.where(randomize_rt[:, None], mutated_rotation, genes[:, 3:6])
+        mutated_rot = _apply_rosetta_rotation_mutation(genes[:, 3:6], r_axis, angle)
+    result[:, 3:6] = torch.where(randomize_rt[:, None], mutated_rot, genes[:, 3:6])
 
     n_torsions = n_dof - 6
     if n_torsions:
@@ -1039,40 +1172,18 @@ def mutate(
         if mutable_groups is not None:
             mutate_group[:, mutable_groups:] = False
         force = ~randomize_rt & ~torch.any(mutate_group, dim=1)
-        # Rosetta forces a ligand chi, never a sidechain, when nothing mutated.
         n_forced = n_groups if n_ligand_groups is None else n_ligand_groups
         if n_forced:
-            forced_index = torch.randint(
-                n_forced, (n_genes, 1), device=device, generator=generator
-            )
-            forced = torch.zeros_like(mutate_group)
-            forced.scatter_(1, forced_index, force[:, None])
-            mutate_group |= forced
+            mutate_group |= _forced_group_mask(mutate_group, force, n_forced, generator)
         mutate_torsion = mutate_group[:, column_group]
-
-        if torsion_width > math.pi:
-            mutated_torsions = (
-                2
-                * math.pi
-                * torch.rand(
-                    (n_genes, n_torsions),
-                    dtype=dtype,
-                    device=device,
-                    generator=generator,
-                )
-            )
-        else:
-            delta = torsion_width * (
-                1
-                - 2
-                * torch.rand(
-                    (n_genes, n_torsions),
-                    dtype=dtype,
-                    device=device,
-                    generator=generator,
-                )
-            )
-            mutated_torsions = genes[:, 6:] + delta
+        u = torch.rand(
+            (n_genes, n_torsions), dtype=dtype, device=device, generator=generator
+        )
+        mutated_torsions = (
+            2 * math.pi * u
+            if torsion_width > math.pi
+            else genes[:, 6:] + torsion_width * (1 - 2 * u)
+        )
         if rotamers is not None and rotamers.n_sidechain_columns:
             mutated_torsions = mutated_torsions.clone()
             mutated_torsions[:, -rotamers.n_sidechain_columns :] = rotamers.draw(
@@ -1090,50 +1201,30 @@ def crossover(
     groups: torch.Tensor | None = None,
     n_ligand_groups: int | None = None,
 ) -> torch.Tensor:
-    """Uniform crossover with rigid body inherited as one indivisible unit.
-
-    Rosetta selects the complete rigid body from one parent, then each chi
-    independently, forcing one partner-2 chi when all independent choices took
-    parent 1 (``LigandConformer.cc:862-897``). ``groups`` makes a flexible
-    sidechain's chis inherit together, so an offspring never mixes two parents'
-    rotamers within one residue.
-    """
+    """Uniform crossover with rigid body inherited as one indivisible unit."""
     if parent1.shape[1] < 6:
         raise ValueError("crossover genes need a six-value rigid body")
     n_genes, n_dof = parent1.shape
-    take_rb_1 = (
-        torch.rand((n_genes, 1), device=parent1.device, generator=generator) < 0.5
-    )
+    device = parent1.device
+    take_rb_1 = torch.rand((n_genes, 1), device=device, generator=generator) < 0.5
     result = torch.empty_like(parent1)
     result[:, :6] = torch.where(take_rb_1, parent1[:, :6], parent2[:, :6])
 
     n_torsions = n_dof - 6
     if n_torsions:
-        column_group, n_groups = _torsion_group_index(
-            groups, n_torsions, parent1.device
-        )
+        column_group, n_groups = _torsion_group_index(groups, n_torsions, device)
         take_group_1 = (
-            torch.rand(
-                (n_genes, n_groups),
-                device=parent1.device,
-                generator=generator,
-            )
-            < 0.5
+            torch.rand((n_genes, n_groups), device=device, generator=generator) < 0.5
         )
-        force_partner2 = torch.all(take_group_1, dim=1)
+        force_p2 = torch.all(take_group_1, dim=1)
         n_forced = n_groups if n_ligand_groups is None else n_ligand_groups
         if n_forced:
-            forced_index = torch.randint(
-                n_forced,
-                (n_genes, 1),
-                device=parent1.device,
-                generator=generator,
+            take_group_1 &= ~_forced_group_mask(
+                take_group_1, force_p2, n_forced, generator
             )
-            forced_partner2 = torch.zeros_like(take_group_1)
-            forced_partner2.scatter_(1, forced_index, force_partner2[:, None])
-            take_group_1 &= ~forced_partner2
-        take_chi_1 = take_group_1[:, column_group]
-        result[:, 6:] = torch.where(take_chi_1, parent1[:, 6:], parent2[:, 6:])
+        result[:, 6:] = torch.where(
+            take_group_1[:, column_group], parent1[:, 6:], parent2[:, 6:]
+        )
     return _canonicalize_genes(result)
 
 
@@ -1217,7 +1308,7 @@ def _ligand_donor_mask(pose_stack: PoseStack, ligand_block: int) -> torch.Tensor
     types = pose_stack.block_type_ind64[:, ligand_block]
     present = sorted(set(types.tolist()))
     width = int(pbt.n_atoms[present].max())
-    rows = torch.zeros((len(present), width), dtype=torch.bool)
+    rows = torch.zeros((len(present), width), dtype=torch.bool, device="cpu")
     for row, index in enumerate(present):
         block_type = pbt.active_block_types[index]
         names = {
@@ -1283,80 +1374,66 @@ def detect_metal_variants(
     tolerance: float = 0.55,
     metal_weight: float = 1.0,
 ) -> tuple[PoseStack, LigandGeneLayout]:
-    """Redeclare the ligand's metal bonds from this pool's own geometry.
-
-    Bonds are both made and dropped, so a donor that has moved off its metal
-    lets go rather than being held by an unbounded harmonic. A block type the
-    search has not reached before is resolved here and added to the layout's
-    columns; the columns themselves never move.
-    """
-
+    """Redeclare the ligand's metal bonds from this pool's geometry."""
     ligand_block = layout.docking_dofs.ligand_block
-    # Redetection may remove or restore donor hydrogens. Each pose therefore
-    # carries its own atom layout, while genes retain the original reference.
-    # Only a pose whose ligand holds a metal bond, or has an atom in a metal's
-    # reach, can come back different; the rest are left as they are.
-    poses = torch.nonzero(
-        _metal_reachable(pose_stack, ligand_block, tolerance)
-    ).squeeze(-1)
-    if poses.numel() == 0:
-        detected = pose_stack
-    else:
-        subset = (
-            pose_stack
-            if poses.numel() == pose_stack.n_poses
-            else select_poses(pose_stack, poses)
-        )
-        protonated = torch.zeros(
-            (subset.n_poses, subset.max_n_blocks),
-            dtype=torch.bool,
-            device=subset.device,
-        )
-        protonated[:, ligand_block] = True
-        redetected = redetect_metal_coordination(
-            subset,
-            tolerance=tolerance,
-            drop_existing=(ligand_block,),
-            only_donor_blocks=(ligand_block,),
-            protonated_donors=protonated,
-        )
-        if redetected is subset:
-            detected = pose_stack
-        elif subset is pose_stack:
-            detected = redetected
-        else:
-            detected = replace_poses(pose_stack, poses, redetected)
-    block_types = detected.block_type_ind64[:, ligand_block]
+    detected = pose_stack
+    if metal_blocks(pose_stack, 0) or not layout._has_no_ligand_connections(pose_stack):
+        poses = torch.nonzero(
+            _metal_reachable(pose_stack, ligand_block, tolerance)
+        ).squeeze(-1)
+        if poses.numel() > 0:
+            subset = (
+                pose_stack
+                if poses.numel() == pose_stack.n_poses
+                else select_poses(pose_stack, poses)
+            )
+            protonated = torch.zeros(
+                (subset.n_poses, subset.max_n_blocks),
+                dtype=torch.bool,
+                device=subset.device,
+            )
+            protonated[:, ligand_block] = True
+            redetected = redetect_metal_coordination(
+                subset,
+                tolerance=tolerance,
+                drop_existing=(ligand_block,),
+                only_donor_blocks=(ligand_block,),
+                protonated_donors=protonated,
+            )
+            if redetected is not subset:
+                detected = (
+                    redetected
+                    if subset is pose_stack
+                    else replace_poses(pose_stack, poses, redetected)
+                )
+
     variants = layout.variants
-    reference_pose = None
-    for index in sorted(set(block_types.tolist()) - set(variants.dofs)):
-        if reference_pose is None:
-            reference_pose = layout._reference_pose(detected)
-        pose = int(torch.nonzero(block_types == index)[0])
-        variants = variants.with_variant(
-            variant_docking_dofs(
-                backend,
-                reference_pose.split(pose),
-                ligand_block,
-                layout.docking_dofs.sidechain_blocks,
-                detected.n_poses,
-            ),
-            index,
-            detected.packed_block_types.active_block_types[index],
-            detected.device,
-        )
+    if not (detected is pose_stack and layout._same_template_block_types(detected)):
+        block_types = detected.block_type_ind64[:, ligand_block]
+        reference_pose = None
+        for index in sorted(set(block_types.tolist()) - set(variants.dofs)):
+            if reference_pose is None:
+                reference_pose = layout._reference_pose(detected)
+            pose = int(torch.nonzero(block_types == index)[0])
+            variants = variants.with_variant(
+                variant_docking_dofs(
+                    backend,
+                    reference_pose.split(pose),
+                    ligand_block,
+                    layout.docking_dofs.sidechain_blocks,
+                    detected.n_poses,
+                ),
+                index,
+                detected.packed_block_types.active_block_types[index],
+                detected.device,
+            )
     if variants is not layout.variants:
         backend.set_ligand_variants(variants, detected)
     backend.apply_pose_variants(detected)
     backend.set_metal_term(detected, metal_weight)
-    if detected is pose_stack:
-        return detected, layout
-    return detected, layout.rebound(detected, variants)
-
-
-def _rep_scale_of(backend: ScoringBackend, scale: float):
-    """Scale the backend's repulsive weight if it supports a packing ramp."""
-    return backend.rep_scale(scale)
+    return detected, (
+        layout if detected is pose_stack else layout.rebound(detected, variants)
+    )
 
 
 #: Poses a table-building scoring call may hold, bounding its memory.
@@ -1368,21 +1445,24 @@ def _table_layout(
     ligand_block: int,
     sidechain_blocks: tuple[int, ...],
     npool: int,
+    *,
+    single_dofs: LigandDockingDOFs | None = None,
+    max_configs: int | None = None,
 ) -> "LigandGeneLayout | None":
-    """A layout several populations wide, for batched rotamer-table scoring.
-
-    The table builder evaluates one whole population per configuration; a
-    wider layout carries several configurations per scoring call.
-    """
+    """A layout several populations wide, for batched rotamer-table scoring."""
     stride = _TABLE_POSE_BUDGET // max(npool, 1)
+    if max_configs is not None:
+        stride = min(stride, max_configs)
     if stride < 2:
         return None
-    wide = repeat_pose_stack(search_pose, stride * npool)
+    if single_dofs is None:
+        single_dofs = build_ligand_docking_dofs(
+            search_pose, ligand_block, sidechain_blocks=sidechain_blocks
+        )
+    wide_n = stride * npool
     return LigandGeneLayout.from_pose_stack(
-        wide,
-        build_ligand_docking_dofs(
-            wide, ligand_block, sidechain_blocks=sidechain_blocks
-        ),
+        repeat_pose_stack(search_pose, wide_n),
+        repeat_docking_dofs(single_dofs, wide_n),
     )
 
 
@@ -1400,22 +1480,12 @@ def optimize_generation(
     ramp: tuple[float, ...] = (1.0,),
     generator: torch.Generator | None = None,
 ) -> GAPool:
-    """Score and locally minimize one whole population as a batch.
-
-    This mirrors the score-then-optimize operation at
-    ``GAOptimizer.cc:195-208`` while delegating the batched objective to the
-    Phase 2 backend. With a rotamer library, each ``ramp`` entry packs the
-    flexible sidechains at that repulsive weight and then minimizes at the
-    full one, as ``GridScorer::optimize`` does.
-    """
-
+    """Optionally pack rotamers along ``ramp``, then locally minimize the population."""
     if rotamers is not None:
         if generator is None:
             raise ValueError("rotamer packing needs a random generator")
         for rep_scale in ramp:
-            with _rep_scale_of(backend, rep_scale):
-                # The library pair table depends only on the rotamers and the
-                # repulsive weight, so it is built once per ramp step.
+            with backend.rep_scale(rep_scale):
                 cached = (
                     None
                     if pack_table_cache is None
@@ -1439,8 +1509,8 @@ def optimize_generation(
                     genes, layout, backend, maxiter=maxiter
                 ).genes
 
-    proposed = layout.pose_stack_from_genes(genes)
     proposed_raw_dofs = layout.raw_dofs_from_genes(genes)
+    proposed = layout._pose_stack_from_raw_dofs(proposed_raw_dofs)
     expected = (genes.shape[0],)
     minimize_result = backend.minimize(
         proposed,
@@ -1465,9 +1535,7 @@ def optimize_generation(
         raise ValueError("minimized genes moved to a different device")
     if minimized_genes.dtype != genes.dtype:
         raise ValueError("minimized genes changed dtype")
-    if not bool(layout.torsion_valid.all()):
-        # A column the pose's own block type does not hold addresses a dead DOF
-        # slot, so its minimized value is meaningless: keep what came in.
+    if not layout.index.all_torsions_valid:
         minimized_genes = torch.cat(
             (
                 minimized_genes[:, :6],
@@ -1475,9 +1543,11 @@ def optimize_generation(
             ),
             dim=1,
         )
-    energies = minimize_result.energies
-    if energies is None:
-        energies = backend.score(minimized)
+    energies = (
+        backend.score(minimized)
+        if minimize_result.energies is None
+        else minimize_result.energies
+    )
     if energies.shape != expected:
         raise ValueError(
             f"backend.score returned {tuple(energies.shape)}; expected {expected}"
@@ -1490,23 +1560,15 @@ def optimize_generation(
     )
 
 
-def update_pool(
+def _update_pool_impl(
     parents: GAPool,
     offspring: GAPool,
     layout: LigandGeneLayout,
     *,
     npool: int,
     rmsdthreshold: float,
-) -> GAPool:
-    """Greedily retain energy-ranked RMS-diverse genes, then fill if needed.
-
-    Rosetta concatenates offspring and parents, sorts by energy, greedily keeps
-    candidates whose heavy-atom RMS is not below the cutoff, and finally fills
-    any missing slots with rejected candidates (``GAOptimizer.cc:268-313``).
-    Consequently ``n_diverse < npool`` documents a filled pool that cannot
-    satisfy the cutoff, matching Rosetta rather than returning a short pool.
-    """
-
+    sync_n_diverse: bool = True,
+) -> tuple[GAPool, torch.Tensor]:
     genes = torch.cat((offspring.genes, parents.genes), dim=0)
     energies = torch.cat((offspring.energies, parents.energies), dim=0)
     # Each pool carries the pose its genes produced, so RMS niching reads those
@@ -1520,42 +1582,73 @@ def update_pool(
     )
     if genes.shape[0] <= npool:
         raise ValueError("combined parent and offspring pools must exceed npool")
-    selected_tensor, n_diverse = select_diverse_low_energy(
+    selected_tensor, n_diverse_tensor = select_diverse_low_energy(
         energies, coords, npool=npool, rmsdthreshold=rmsdthreshold
     )
-    n_diverse = int(n_diverse)
+    n_diverse = int(n_diverse_tensor) if sync_n_diverse else 0
 
-    candidates = PoseStackBuilder.from_poses(
-        [offspring.pose_stack, parents.pose_stack], device=parents.pose_stack.device
-    )
-    # The builder packs coordinates in float32; retain the search precision.
-    width = candidates.coords.shape[1]
-    coords = torch.cat(
-        [
-            torch.nn.functional.pad(p.coords, (0, 0, 0, width - p.coords.shape[1]))
-            for p in (offspring.pose_stack, parents.pose_stack)
-        ]
-    )
-    if candidates.constraint_set is not None or candidates.split_block_mapping:
-        # select_poses intentionally drops constraints and rejects split blocks.
-        selected_pose_stack = PoseStackBuilder.from_poses(
-            [candidates.split(i) for i in selected_tensor.tolist()],
-            device=candidates.device,
-        )
+    off_ps = offspring.pose_stack
+    par_ps = parents.pose_stack
+    if (
+        isinstance(layout, LigandGeneLayout)
+        and layout.uniform_template
+        and off_ps.n_poses == par_ps.n_poses == npool
+        and off_ps.constraint_set is par_ps.constraint_set is None
+        and not off_ps.split_block_mapping
+        and not par_ps.split_block_mapping
+        and off_ps.coords.shape[1] == par_ps.coords.shape[1]
+        and layout._same_template_topology(off_ps)
+        and layout._same_template_topology(par_ps)
+    ):
         selected_pose_stack = attr.evolve(
-            selected_pose_stack, coords=coords[selected_tensor]
+            par_ps,
+            coords=torch.cat((off_ps.coords, par_ps.coords), dim=0)[selected_tensor],
         )
     else:
-        selected_pose_stack = select_poses(
-            attr.evolve(candidates, coords=coords), selected_tensor
+        candidates = PoseStackBuilder.from_poses([off_ps, par_ps], device=par_ps.device)
+        width = candidates.coords.shape[1]
+        padded = torch.cat(
+            [
+                torch.nn.functional.pad(p.coords, (0, 0, 0, width - p.coords.shape[1]))
+                for p in (off_ps, par_ps)
+            ]
         )
-    return GAPool(
-        genes=genes[selected_tensor],
-        pose_stack=selected_pose_stack,
-        energies=energies[selected_tensor],
-        n_diverse=n_diverse,
-        selected_indices=selected_tensor,
+        if candidates.constraint_set is not None or candidates.split_block_mapping:
+            selected_pose_stack = attr.evolve(
+                PoseStackBuilder.from_poses(
+                    [candidates.split(i) for i in selected_tensor.tolist()],
+                    device=candidates.device,
+                ),
+                coords=padded[selected_tensor],
+            )
+        else:
+            selected_pose_stack = select_poses(
+                attr.evolve(candidates, coords=padded), selected_tensor
+            )
+    return (
+        GAPool(
+            genes=genes[selected_tensor],
+            pose_stack=selected_pose_stack,
+            energies=energies[selected_tensor],
+            n_diverse=n_diverse,
+            selected_indices=selected_tensor,
+        ),
+        n_diverse_tensor,
     )
+
+
+def update_pool(
+    parents: GAPool,
+    offspring: GAPool,
+    layout: LigandGeneLayout,
+    *,
+    npool: int,
+    rmsdthreshold: float,
+) -> GAPool:
+    """Greedily retain energy-ranked RMS-diverse genes, then fill from rejected poses."""
+    return _update_pool_impl(
+        parents, offspring, layout, npool=npool, rmsdthreshold=rmsdthreshold
+    )[0]
 
 
 def _initial_genes(
@@ -1564,27 +1657,18 @@ def _initial_genes(
     generator: torch.Generator,
 ) -> torch.Tensor:
     genes = layout.genes_from_pose_stack(layout.template)
-    unit_jitter = (
+    jitter = (
         2
         * torch.rand(
-            genes.shape,
-            dtype=genes.dtype,
-            device=genes.device,
-            generator=generator,
+            genes.shape, dtype=genes.dtype, device=genes.device, generator=generator
         )
         - 1
     )
-    jitter_rows = torch.arange(genes.shape[0], device=genes.device) > 0
+    jitter[0] = 0
     result = genes.clone()
-    result[:, :3] += (
-        jitter_rows[:, None] * unit_jitter[:, :3] * perturbation.translation_angstrom
-    )
-    result[:, 3:6] += (
-        jitter_rows[:, None] * unit_jitter[:, 3:6] * perturbation.rotation_radians
-    )
-    result[:, 6:] += (
-        jitter_rows[:, None] * unit_jitter[:, 6:] * perturbation.torsion_radians
-    )
+    result[:, :3] += jitter[:, :3] * perturbation.translation_angstrom
+    result[:, 3:6] += jitter[:, 3:6] * perturbation.rotation_radians
+    result[:, 6:] += jitter[:, 6:] * perturbation.torsion_radians
     return _canonicalize_genes(result)
 
 
@@ -1595,21 +1679,15 @@ def _normalize_pocket_bounds(
     placement: RandomPlacement,
 ) -> torch.Tensor:
     """Return the reference ligand's pocket box as ``[min/max, xyz]``."""
-
     if pocket_bounds is None:
         heavy = layout.ligand_heavy_coords(layout.template)[0]
-        padding = placement.pocket_padding_angstrom
+        pad = placement.pocket_padding_angstrom
         return torch.stack(
-            (
-                torch.amin(heavy, dim=0) - padding,
-                torch.amax(heavy, dim=0) + padding,
-            ),
-            dim=0,
+            (torch.amin(heavy, dim=0) - pad, torch.amax(heavy, dim=0) + pad)
         )
-    bounds = torch.as_tensor(
+    return torch.as_tensor(
         pocket_bounds, dtype=layout.base_raw_dofs.dtype, device=layout.template.device
     )
-    return bounds
 
 
 def _random_initial_genes(
@@ -1619,64 +1697,33 @@ def _random_initial_genes(
     placement: RandomPlacement,
     generator: torch.Generator,
 ) -> torch.Tensor:
-    """Sample random position, uniform SO(3) orientation, and ligand torsions.
-
-    Position means the ligand heavy-atom centroid.  It is uniform along each
-    axis of the pocket box.  Ligand torsions are uniform on ``(-pi, pi]``;
-    flexible sidechains keep the input conformation.
-    """
-
-    genes = layout.genes_from_pose_stack(layout.template)
+    """Sample random centroid, uniform SO(3) orientation, and ligand torsions."""
+    genes = layout.genes_from_raw_dofs(layout.base_raw_dofs)
     npool = genes.shape[0]
     bounds = _normalize_pocket_bounds(
-        layout,
-        pocket_bounds=pocket_bounds,
-        placement=placement,
+        layout, pocket_bounds=pocket_bounds, placement=placement
     )
     dtype, device = genes.dtype, genes.device
-    unit_position = torch.rand(
-        (npool, 3), dtype=dtype, device=device, generator=generator
-    )
-    target_centroid = bounds[0] + unit_position * (bounds[1] - bounds[0])
+    unit_pos = torch.rand((npool, 3), dtype=dtype, device=device, generator=generator)
+    target_centroid = bounds[0] + unit_pos * (bounds[1] - bounds[0])
     result = genes.clone()
-
-    random_values = torch.rand(
-        (npool, 3), dtype=dtype, device=device, generator=generator
-    )
-    u1, u2, u3 = torch.unbind(random_values, dim=1)
-    u2 = 2 * math.pi * u2
-    u3 = 2 * math.pi * u3
-    quaternion = torch.stack(
-        (
-            torch.sqrt(u1) * torch.cos(u3),
-            torch.sqrt(1 - u1) * torch.sin(u2),
-            torch.sqrt(1 - u1) * torch.cos(u2),
-            torch.sqrt(u1) * torch.sin(u3),
-        ),
-        dim=1,
-    )
+    q = _random_quaternions(npool, dtype=dtype, device=device, generator=generator)
     result[:, 3:6] = _rotation_matrix_to_zyx(
-        _quaternion_rotation_matrix(quaternion).transpose(-1, -2)
+        _quaternion_rotation_matrix(q).transpose(-1, -2)
     )
-    # Only the ligand's own torsions are randomized: flexible sidechains keep
-    # the input receptor conformation and move by rotamer from there.
     n_random = layout.n_ligand_torsions
     if n_random:
         result[:, 6 : 6 + n_random] = (
             2
             * math.pi
             * torch.rand(
-                (npool, n_random),
-                dtype=dtype,
-                device=device,
-                generator=generator,
+                (npool, n_random), dtype=dtype, device=device, generator=generator
             )
             - math.pi
         )
     result = _canonicalize_genes(result)
     oriented = layout.pose_stack_from_genes(result)
-    current_centroid = layout.ligand_heavy_coords(oriented).mean(dim=1)
-    result[:, :3] += target_centroid - current_centroid
+    result[:, :3] += target_centroid - layout.ligand_heavy_coords(oriented).mean(dim=1)
     return result
 
 
@@ -1893,32 +1940,11 @@ def run_docking(
     finalize: bool | "RefineProtocol" = False,
     top_k: int | None = None,
 ) -> DockingResult:
-    """Dock the backend's ligand into the complex ``pose_stack``.
+    """Dock the backend's ligand into ``pose_stack`` with a genetic algorithm.
 
-    ``pose_stack`` is the single-pose complex the backend was built from, with
-    the ligand in any placement. The backend chooses the ligand and which
-    receptor sidechains are flexible; a genetic algorithm (``schedule``) then
-    searches ligand pose, torsions and flexible chis. Flexible sidechain search
-    requires a ``GridBackend``.
-
-    ``initialization`` selects the starting population: ``"random"`` places the
-    ligand randomly (inside ``pocket_bounds`` if given), ``"jitter"`` perturbs
-    the input pose (refinement), ``"conformer"`` seeds torsions from a
-    conformer library of ``ligand_mol2``, ``"aligner"`` uses ``ligand_aligner``.
-
-    ``finalize=True`` uses the refinement protocol matching the backend's mode
-    (``FLEX_REFINE`` when it declares flexible sidechains, else
-    ``RIGID_REFINE``); pass a ``RefineProtocol`` to override it, and ``top_k``
-    to override that protocol's candidate count.
-
-    Without ``finalize`` the result holds the grid-ranked pool. With
-    ``finalize`` set the top candidates are promoted to full complexes,
-    exact-refined, and ranked by exact complex energy. ``best_pose_stack``
-    follows that ranking; the returned energies are the corresponding ``dG``
-    estimates in the same order. ``best_genes`` /
-    ``ranked_genes`` stay the grid-GA genes (Cartesian refinement changes bond
-    lengths that torsion genes cannot represent). The grid-GA output is always
-    available as ``ga_result``.
+    Supports ``"random"``, ``"jitter"``, ``"conformer"``, and ``"aligner"``
+    initialization and optional exact finalization (``finalize=True`` or a
+    ``RefineProtocol``). Flexible sidechain docking requires ``GridBackend``.
     """
 
     if pose_stack.n_poses != 1:
@@ -1942,9 +1968,10 @@ def run_docking(
     compact_sidechains = view.sidechain_blocks
     population = repeat_pose_stack(search_pose, schedule.npool)
     ligand_block = view.ligand_block
-    docking_dofs = build_ligand_docking_dofs(
-        population, ligand_block, sidechain_blocks=compact_sidechains
+    single_dofs = view.docking_dofs or build_ligand_docking_dofs(
+        search_pose, ligand_block, sidechain_blocks=compact_sidechains
     )
+    docking_dofs = repeat_docking_dofs(single_dofs, schedule.npool)
     layout = LigandGeneLayout.from_pose_stack(population, docking_dofs)
     generator = torch.Generator(device=reference.device)
     generator.manual_seed(seed)
@@ -1971,7 +1998,7 @@ def run_docking(
         build_rotamer_gene_library(
             search_pose,
             docking_dofs,
-            layout.genes_from_pose_stack(layout.template)[
+            layout.genes_from_raw_dofs(layout.base_raw_dofs)[
                 0, 6 + layout.n_ligand_torsions :
             ],
             backend.param_db,
@@ -1979,12 +2006,22 @@ def run_docking(
         if compact_sidechains
         else None
     )
-    groups = layout.torsion_groups
-    table_layout = (
-        _table_layout(search_pose, ligand_block, compact_sidechains, schedule.npool)
-        if rotamers
-        else None
-    )
+    groups = layout.torsion_groups if compact_sidechains else None
+    if rotamers:
+        n_rot = [int(v) for v in rotamers.n_rotamers.tolist()]
+        table_layout = _table_layout(
+            search_pose,
+            ligand_block,
+            compact_sidechains,
+            schedule.npool,
+            single_dofs=single_dofs,
+            max_configs=max(
+                1 + sum(n_rot),
+                math.ceil(_schedule_pair_rows(n_rot)[0] / max(schedule.npool, 1)),
+            ),
+        )
+    else:
+        table_layout = None
     generation_kwargs = dict(
         maxiter=schedule.maxiter,
         rotamers=rotamers,
@@ -1996,9 +2033,22 @@ def run_docking(
         generator=generator,
     )
 
+    # For a metal-free, disconnected population no coordinates can change
+    # the detection result. Initialize its backend state once per layout.
+    metal_free_layout = None
+
     def _detected(child_genes, current):
         """Redeclare metal bonds for this pool before it is scored."""
-        if not schedule.detect_metal:
+        nonlocal metal_free_layout
+        if not schedule.detect_metal or (
+            current is metal_free_layout
+            and _template_versions(current.template) == current._template_versions
+        ):
+            return current
+        if not metal_blocks(current.template, 0) and current.ligand_has_no_connections:
+            search_backend.apply_pose_variants(current.template)
+            search_backend.set_metal_term(current.template, schedule.metal_weight)
+            metal_free_layout = current
             return current
         _, rebound = detect_metal_variants(
             current.pose_stack_from_genes(child_genes),
@@ -2012,7 +2062,7 @@ def run_docking(
     layout = _detected(genes, layout)
     pool = optimize_generation(genes, layout, search_backend, **generation_kwargs)
     best_history = [torch.min(pool.energies)]
-    diverse_history: list[int] = []
+    diverse_tensors: list[torch.Tensor] = []
 
     # Rosetta GAOptimizer.cc:104-113.
     for _ in range(schedule.generations):
@@ -2023,40 +2073,32 @@ def run_docking(
             generator=generator,
             groups=groups,
             n_ligand_groups=layout.n_ligand_torsions,
-            # The packer samples sidechains, while crossover can inherit
-            # minimized sidechain conformations from either parent.
             mutable_groups=layout.n_ligand_torsions,
-            valid=layout.torsion_valid,
+            valid=None if layout.index.all_torsions_valid else layout.torsion_valid,
         )
         layout = _detected(child_genes, layout)
         offspring = optimize_generation(
-            child_genes,
-            layout,
-            search_backend,
-            **generation_kwargs,
+            child_genes, layout, search_backend, **generation_kwargs
         )
-        pool = update_pool(
+        pool, n_diverse_t = _update_pool_impl(
             pool,
             offspring,
             layout,
             npool=schedule.npool,
             rmsdthreshold=schedule.rmsdthreshold,
+            sync_n_diverse=False,
         )
-        # Selection can reorder or mix ligand variants. Keep the next batch's
-        # kinematics aligned with the selected topology, in the original frame.
-        if not (
-            torch.equal(
-                layout.template.block_type_ind64, pool.pose_stack.block_type_ind64
-            )
-            and torch.equal(
-                layout.template.inter_residue_connections64,
-                pool.pose_stack.inter_residue_connections64,
-            )
-        ):
+        if not layout._same_template_connectivity(pool.pose_stack):
             layout = layout.rebound(pool.pose_stack)
         search_backend.apply_pose_variants(pool.pose_stack)
         best_history.append(torch.min(pool.energies))
-        diverse_history.append(pool.n_diverse)
+        diverse_tensors.append(n_diverse_t)
+
+    if diverse_tensors:
+        diverse_history = [int(v) for v in torch.stack(diverse_tensors).tolist()]
+        pool = dataclass_replace(pool, n_diverse=diverse_history[-1])
+    else:
+        diverse_history = []
 
     (
         ranked_genes,
@@ -2066,12 +2108,15 @@ def run_docking(
         best_pose_stack,
         best_index,
     ) = _ranked_result(search_pose, pool)
-    pool_ligand_atoms = torch.stack(
-        [
-            layout.variants.atom_map[int(b)]
-            for b in pool.pose_stack.block_type_ind64[:, ligand_block].tolist()
-        ]
-    )
+    if layout._same_template_block_types(pool.pose_stack):
+        pool_ligand_atoms = layout.ligand_local_atoms
+    else:
+        pool_ligand_atoms = torch.stack(
+            [
+                layout.variants.atom_map[int(b)]
+                for b in pool.pose_stack.block_type_ind64[:, ligand_block].tolist()
+            ]
+        )
     best_pose_stack = _place_ligand_in_reference(
         reference,
         best_pose_stack,

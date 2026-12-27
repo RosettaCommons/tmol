@@ -1,56 +1,32 @@
-"""Selection of the movable ligand/sidechain partition of a docking complex.
-
-The partition is a compact PoseStack: the ligand is block 0, followed by the
-flexible sidechains and their immediate peptide neighbors in source order.
-"""
+"""Selection of the movable ligand/sidechain partition of a docking complex."""
 
 from typing import NamedTuple
 
 import attr
 import torch
 
+from tmol_core.pose.block_selection import selection_plan
 from tmol_core.pose.pose_stack import PoseStack
 from tmol.pose import select_blocks
 
 
 def has_nonpolymer_connection(
-    pose_stack: PoseStack,
-    block: int,
-    block_type_index: int,
+    pose_stack: PoseStack, block: int, block_type_index: int
 ) -> bool:
-    """Return True if the block has a realized inter-residue connection that is
-    not one of its polymer (down/up) connections -- e.g. a disulfide.
-
-    Flexible-sidechain docking moves chi through the fold forest, which ignores
-    non-polymer covalent bonds (``tmol_core/kinematics/fold_forest.py``), and the chi
-    controller is built only from the block's intra-block bonds. A disulfide sulfur
-    would therefore rotate independently of its partner, stretching the S-S bond,
-    and the compact-pose partition would either drop the beta2016 disulfide term or
-    still fail to constrain the bond. Such residues must not be freed.
-    """
-
-    pbt = pose_stack.packed_block_types
-    n_conn = int(pbt.n_conn[block_type_index])
-    if n_conn == 0:
-        return False
-    down_conn = int(pbt.down_conn_inds[block_type_index])
-    up_conn = int(pbt.up_conn_inds[block_type_index])
-    partners = pose_stack.inter_residue_connections64[:, block, :n_conn, 0]
-    for conn in range(n_conn):
-        if conn == down_conn or conn == up_conn:
-            continue
-        if bool(torch.any(partners[:, conn] >= 0)):
-            return True
-    return False
+    """Return True if the block has a realized non-polymer connection (e.g. disulfide)."""
+    bt = pose_stack.packed_block_types.active_block_types[block_type_index]
+    other = [
+        i
+        for i in range(bt.n_conn)
+        if i not in (bt.down_connection_ind, bt.up_connection_ind)
+    ]
+    return bool(other) and bool(
+        (pose_stack.inter_residue_connections64[:, block, other, 0] >= 0).any()
+    )
 
 
 def resolve_ligand_block(pose_stack: PoseStack, ligand) -> int:
-    """Block index of the ligand to dock.
-
-    ``ligand`` is a residue name (``"ATP"``, unique in the pose), a block index,
-    or a boolean mask over the atoms of ``pose_stack.coords[0]`` that selects
-    exactly the atoms of one block.
-    """
+    """Block index of the ligand to dock (name3 string, block index, or atom mask)."""
     block_types = pose_stack.block_type_ind64[0]
     if isinstance(ligand, str):
         types = pose_stack.packed_block_types.active_block_types
@@ -60,8 +36,11 @@ def resolve_ligand_block(pose_stack: PoseStack, ligand) -> int:
             if index >= 0 and types[index].name3 == ligand
         ]
     elif isinstance(ligand, int):
-        present = 0 <= ligand < block_types.numel() and block_types[ligand] >= 0
-        blocks = [ligand] if present else []
+        blocks = (
+            [ligand]
+            if 0 <= ligand < block_types.numel() and block_types[ligand] >= 0
+            else []
+        )
     else:
         mask = torch.as_tensor(ligand, dtype=torch.bool, device=pose_stack.device)
         if mask.shape != pose_stack.coords.shape[1:2]:
@@ -79,12 +58,9 @@ def resolve_ligand_block(pose_stack: PoseStack, ligand) -> int:
 
 
 def validated_sidechain_blocks(
-    pose_stack: PoseStack,
-    ligand_block: int,
-    sidechain_blocks,
+    pose_stack: PoseStack, ligand_block: int, sidechain_blocks
 ) -> tuple[int, ...]:
     """Normalize and validate a deterministic set of polymer blocks."""
-
     if isinstance(sidechain_blocks, torch.Tensor):
         values = sidechain_blocks.detach().cpu().tolist()
     else:
@@ -93,44 +69,40 @@ def validated_sidechain_blocks(
         except TypeError as exc:
             raise TypeError("sidechain_blocks must be an iterable of integers") from exc
 
-    blocks = []
     for block in values:
         if block < 0 or block >= pose_stack.max_n_blocks:
             raise ValueError(f"sidechain block {block} is out of range")
         if block == ligand_block:
             raise ValueError("the ligand block cannot be a sidechain block")
-        blocks.append(block)
-    if len(set(blocks)) != len(blocks):
+    if len(set(values)) != len(values):
         raise ValueError("sidechain_blocks must not contain duplicates")
 
-    normalized = tuple(sorted(blocks))
+    normalized = tuple(sorted(values))
+    active = pose_stack.packed_block_types.active_block_types
     for block in normalized:
-        block_type_indices = pose_stack.block_type_ind64[:, block]
-        if bool(torch.any(block_type_indices < 0)):
+        bt_inds = pose_stack.block_type_ind64[:, block]
+        if bool(torch.any(bt_inds < 0)):
             raise ValueError(
                 f"sidechain block {block} is absent from at least one pose"
             )
-        if bool(torch.any(block_type_indices != block_type_indices[0])):
+        if bool(torch.any(bt_inds != bt_inds[0])):
             raise ValueError(
                 f"all poses must use the same type at sidechain block {block}"
             )
-        block_type = pose_stack.packed_block_types.active_block_types[
-            int(block_type_indices[0])
-        ]
-        if not block_type.properties.polymer.is_polymer:
+        type_index = int(bt_inds[0])
+        bt = active[type_index]
+        if not bt.properties.polymer.is_polymer:
+            raise ValueError(f"sidechain block {block} ({bt.name}) is not polymeric")
+        if has_nonpolymer_connection(pose_stack, block, type_index):
             raise ValueError(
-                f"sidechain block {block} ({block_type.name}) is not polymeric"
-            )
-        if has_nonpolymer_connection(pose_stack, block, int(block_type_indices[0])):
-            raise ValueError(
-                f"sidechain block {block} ({block_type.name}) has a non-polymer "
+                f"sidechain block {block} ({bt.name}) has a non-polymer "
                 "covalent connection (e.g. a disulfide); flexible-docking kinematics "
                 "cannot preserve that bond, so such residues must not be selected as "
                 "flexible"
             )
-        if int(block_type.n_sc_torsions) == 0:
+        if int(bt.n_sc_torsions) == 0:
             raise ValueError(
-                f"sidechain block {block} ({block_type.name}) has no sidechain chi "
+                f"sidechain block {block} ({bt.name}) has no sidechain chi "
                 "torsions and cannot be made flexible (nothing to move); do not "
                 "select chi-less residues such as ALA or GLY"
             )
@@ -138,39 +110,29 @@ def validated_sidechain_blocks(
 
 
 def sidechain_context_blocks(
-    pose_stack: PoseStack,
-    ligand_block: int,
-    sidechain_blocks=(),
+    pose_stack: PoseStack, ligand_block: int, sidechain_blocks=()
 ) -> tuple[int, ...]:
-    """Return unique immediate polymer neighbors of selected sidechains.
-
-    Only the residue type's declared lower/upper polymer connections are
-    followed; non-polymeric connections such as disulfides are not peptide
-    context. Selected sidechains and the ligand are never returned.
-    """
-
-    sidechain_blocks = validated_sidechain_blocks(
-        pose_stack, ligand_block, sidechain_blocks
+    """Return unique immediate polymer neighbors of selected sidechains."""
+    return _context_blocks(
+        pose_stack,
+        ligand_block,
+        validated_sidechain_blocks(pose_stack, ligand_block, sidechain_blocks),
     )
+
+
+def _context_blocks(pose_stack, ligand_block, sidechain_blocks):
     if not sidechain_blocks:
         return ()
-
-    pbt = pose_stack.packed_block_types
+    active = pose_stack.packed_block_types.active_block_types
     excluded = {ligand_block, *sidechain_blocks}
     context: set[int] = set()
+    conns = pose_stack.inter_residue_connections64
     for block in sidechain_blocks:
-        block_type_index = int(pose_stack.block_type_ind64[0, block])
-        connection_indices = (
-            int(pbt.down_conn_inds[block_type_index]),
-            int(pbt.up_conn_inds[block_type_index]),
-        )
-        for connection in connection_indices:
-            if connection < 0:
+        bt = active[int(pose_stack.block_type_ind64[0, block])]
+        for conn in (bt.down_connection_ind, bt.up_connection_ind):
+            if conn < 0:
                 continue
-            partners = pose_stack.inter_residue_connections64[:, block, connection, 0]
-            partner_connections = pose_stack.inter_residue_connections64[
-                :, block, connection, 1
-            ]
+            partners, partner_conns = conns[:, block, conn, 0], conns[:, block, conn, 1]
             if bool(torch.any(partners != partners[0])):
                 raise ValueError(
                     "movable grid docking requires identical peptide context "
@@ -179,26 +141,26 @@ def sidechain_context_blocks(
             partner = int(partners[0])
             if partner < 0 or partner in excluded:
                 continue
-            partner_type_indices = pose_stack.block_type_ind64[:, partner]
-            if bool(torch.any(partner_type_indices < 0)):
+            partner_types = pose_stack.block_type_ind64[:, partner]
+            if bool(torch.any(partner_types < 0)):
                 raise ValueError(
                     "a sidechain peptide neighbor is absent from at least one pose"
                 )
-            if bool(torch.any(partner_type_indices != partner_type_indices[0])):
+            if bool(torch.any(partner_types != partner_types[0])):
                 raise ValueError(
                     "all poses must use the same peptide-neighbor block type"
                 )
-            partner_type = pbt.active_block_types[int(partner_type_indices[0])]
-            if not partner_type.properties.polymer.is_polymer:
+            partner_bt = active[int(partner_types[0])]
+            if not partner_bt.properties.polymer.is_polymer:
                 raise ValueError(
                     "a declared polymer connection points to a non-polymer block"
                 )
-            expected_partner_connection = (
-                partner_type.up_connection_ind
-                if connection == int(pbt.down_conn_inds[block_type_index])
-                else partner_type.down_connection_ind
+            expected = (
+                partner_bt.up_connection_ind
+                if conn == bt.down_connection_ind
+                else partner_bt.down_connection_ind
             )
-            if bool(torch.any(partner_connections != expected_partner_connection)):
+            if bool(torch.any(partner_conns != expected)):
                 raise ValueError(
                     "a declared polymer connection is not reciprocally peptide-linked"
                 )
@@ -212,64 +174,43 @@ def movable_block_mapping(
     sidechain_blocks=(),
     extra_blocks=(),
 ) -> tuple[tuple[int, ...], tuple[int, ...], tuple[int, ...]]:
-    """Return compact source order and flexible/context compact indices.
-
-    ``extra_blocks`` are retained as fixed context on top of the peptide
-    neighbours: a receptor metal the ligand may coordinate has to survive
-    compaction, or the bond it forms has no partner.
-    """
-
-    sidechain_blocks = validated_sidechain_blocks(
-        pose_stack, ligand_block, sidechain_blocks
+    """Return compact source order and flexible/context compact indices."""
+    sidechains = validated_sidechain_blocks(pose_stack, ligand_block, sidechain_blocks)
+    context = set(_context_blocks(pose_stack, ligand_block, sidechains))
+    context |= {int(b) for b in extra_blocks} - {ligand_block} - set(sidechains)
+    context_blocks = tuple(sorted(context))
+    source_blocks = (ligand_block,) + tuple(sorted(sidechains + context_blocks))
+    to_compact = {src: i for i, src in enumerate(source_blocks)}
+    return (
+        source_blocks,
+        tuple(to_compact[b] for b in sidechains),
+        tuple(to_compact[b] for b in context_blocks),
     )
-    context_blocks = sidechain_context_blocks(
-        pose_stack, ligand_block, sidechain_blocks
-    )
-    extra_blocks = tuple(
-        sorted({int(b) for b in extra_blocks} - {ligand_block} - set(sidechain_blocks))
-    )
-    context_blocks = tuple(sorted(set(context_blocks) | set(extra_blocks)))
-    receptor_blocks = tuple(sorted(sidechain_blocks + context_blocks))
-    source_blocks = (ligand_block,) + receptor_blocks
-    source_to_compact = {
-        source_block: compact_block
-        for compact_block, source_block in enumerate(source_blocks)
-    }
-    compact_sidechains = tuple(
-        source_to_compact[source_block] for source_block in sidechain_blocks
-    )
-    compact_context = tuple(
-        source_to_compact[source_block] for source_block in context_blocks
-    )
-    return source_blocks, compact_sidechains, compact_context
 
 
 def movable_pose_stack(
     pose_stack: PoseStack, ligand_block: int, sidechain_blocks=(), extra_blocks=()
 ) -> PoseStack:
-    """Compact PoseStack of the ligand (block 0), sidechains and peptide context.
-
-    The ligand receives its own chain id, so it is always an independent
-    kinematic root. With no sidechains this is the ligand alone. A ligand bond
-    is allowed only to a block compaction retains, since a dropped partner
-    would leave it dangling; pass the partner in ``extra_blocks``.
-    """
-
-    sidechain_blocks = validated_sidechain_blocks(
-        pose_stack, ligand_block, sidechain_blocks
-    )
+    """Compact PoseStack of the ligand (block 0), sidechains and peptide context."""
     source_blocks, _, _ = movable_block_mapping(
         pose_stack, ligand_block, sidechain_blocks, extra_blocks
     )
-    partners = pose_stack.inter_residue_connections64[:, ligand_block, :, 0]
+    return _compact_pose(pose_stack, source_blocks)
+
+
+def _check_ligand_bonds(pose_stack, source_blocks):
+    partners = pose_stack.inter_residue_connections64[:, source_blocks[0], :, 0]
     retained = torch.tensor(source_blocks, dtype=partners.dtype, device=partners.device)
     if bool(torch.any((partners >= 0) & ~torch.isin(partners, retained))):
         raise ValueError(
             "grid docking requires every ligand bond to reach a retained block"
         )
+
+
+def _compact_pose(pose_stack, source_blocks):
+    _check_ligand_bonds(pose_stack, source_blocks)
     compact = select_blocks(pose_stack, source_blocks)
     chains = compact.chain_id64.clone()
-    # One past the retained receptor maximum cannot collide with any chain.
     chains[:, 0] = chains[:, 1:].amax(dim=1) + 1 if chains.shape[1] > 1 else 0
     return attr.evolve(compact, chain_id=chains.to(torch.int32), chain_id64=chains)
 
@@ -287,54 +228,53 @@ def movable_atoms(
     pose_stack: PoseStack, ligand_block: int, sidechain_blocks=(), extra_blocks=()
 ) -> MovableAtoms:
     """Compact-pose index of every atom of the ligand, sidechains and context."""
-
     source_blocks, _, _ = movable_block_mapping(
         pose_stack, ligand_block, sidechain_blocks, extra_blocks
     )
-    compact = movable_pose_stack(
-        pose_stack, ligand_block, sidechain_blocks, extra_blocks
+    _check_ligand_bonds(pose_stack, source_blocks)
+    plan = selection_plan(
+        source_blocks,
+        pose_stack.block_type_ind,
+        pose_stack.block_coord_offset,
+        pose_stack.packed_block_types.host_data.n_atoms,
+        pose_stack.inter_residue_connections,
+        split_block_mapping=pose_stack.split_block_mapping,
     )
-    device = pose_stack.device
-    atom_map = torch.full(
-        (pose_stack.coords.shape[1],), -1, dtype=torch.int64, device=device
-    )
-    n_block_atoms = pose_stack.packed_block_types.n_atoms.to(torch.int64)
-    offsets = []
-    for compact_block, block in enumerate(source_blocks):
-        offset = int(compact.block_coord_offset64[0, compact_block])
-        n_atoms = int(n_block_atoms[pose_stack.block_type_ind64[0, block]])
-        start = int(pose_stack.block_coord_offset64[0, block])
-        atom_map[start : start + n_atoms] = (
-            torch.arange(n_atoms, device=device) + offset
-        )
-        offsets.append(offset)
+    slots = torch.as_tensor(plan.source_atoms, device=pose_stack.device)
+    atom_map = slots.new_full((pose_stack.max_n_pose_atoms,), -1)
+    atom_map[slots] = torch.arange(slots.numel(), device=slots.device)
     return MovableAtoms(
-        source_blocks, tuple(offsets), atom_map, compact.max_n_pose_atoms
+        source_blocks, tuple(plan.offsets[0].tolist()), atom_map, slots.numel()
     )
 
 
 def live_query_atoms(
-    pose_stack, ligand_block, sidechain_blocks, extra_blocks, chosen_atoms, label
+    pose_stack,
+    ligand_block,
+    sidechain_blocks,
+    extra_blocks,
+    chosen_atoms,
+    label,
+    moving=None,
 ):
     """Return compact atom indices and the subset queried by a live grid term."""
     if pose_stack.n_poses != 1:
         raise ValueError(f"live {label} construction requires one pose")
     if sidechain_blocks and chosen_atoms is None:
         raise ValueError("sidechain_blocks require the compact movable_atoms")
-    moving = movable_atoms(pose_stack, ligand_block, sidechain_blocks, extra_blocks)
+    if moving is None:
+        moving = movable_atoms(pose_stack, ligand_block, sidechain_blocks, extra_blocks)
     if chosen_atoms is None:
-        is_query = torch.ones(
+        return moving, torch.ones(
             moving.n_atoms, dtype=torch.bool, device=pose_stack.device
         )
-    else:
-        is_query = torch.zeros(
-            moving.n_atoms, dtype=torch.bool, device=pose_stack.device
-        )
-        chosen = torch.as_tensor(
-            list(chosen_atoms), dtype=torch.int64, device=pose_stack.device
-        )
-        is_query[chosen] = True
-
+    is_query = torch.zeros(moving.n_atoms, dtype=torch.bool, device=pose_stack.device)
+    chosen = torch.as_tensor(
+        chosen_atoms if isinstance(chosen_atoms, torch.Tensor) else list(chosen_atoms),
+        dtype=torch.int64,
+        device=pose_stack.device,
+    )
+    is_query[chosen] = True
     return moving, is_query
 
 
@@ -362,14 +302,12 @@ def ligand_variants(pose_stack: PoseStack, ligand_block: int, atom_maps: dict):
 
 def pose_atom_table(pose_stack: PoseStack) -> tuple[torch.Tensor, ...]:
     """``(atom, block, block type, block-local atom)`` of each real atom of pose 0."""
-
     block_types = pose_stack.block_type_ind64[0]
-    blocks = torch.nonzero(block_types >= 0).squeeze(1)
-    counts = pose_stack.packed_block_types.n_atoms.to(torch.int64)[block_types[blocks]]
-    block = blocks.repeat_interleave(counts)
-    first = torch.cumsum(counts, 0) - counts
-    local = torch.arange(
-        int(counts.sum()), device=counts.device
-    ) - first.repeat_interleave(counts)
-    atom = pose_stack.block_coord_offset64[0, block] + local
-    return atom, block, block_types[block], local
+    valid = pose_stack.packed_block_types.atom_is_real[block_types.clamp_min(0)]
+    block, local = (valid & (block_types >= 0)[:, None]).nonzero(as_tuple=True)
+    return (
+        pose_stack.block_coord_offset64[0, block] + local,
+        block,
+        block_types[block],
+        local,
+    )

@@ -5,6 +5,7 @@
 
 #include <tmol/utility/portable/matrix.hh>
 
+#include <tmol/score/gridscore/potentials/grid_interp_point.hh>
 #include <tmol/utility/tensor/TensorAccessor.h>
 #include <tmol/utility/tensor/TensorPack.h>
 #include <tmol/utility/tensor/context_manager.hh>
@@ -21,14 +22,17 @@ template <
     template <tmol::Device> class DeviceOps,
     tmol::Device D,
     typename Real,
-    typename Int>
+    typename Int,
+    typename Storage = Real,
+    bool HasScales = false>
 struct GridInterpDispatch {
   static auto forward_with_derivatives(
       ContextManager& mgr,
-      TView<Real, 4, D> coefficients,
+      TView<Storage, 4, D> coefficients,
       TView<Vec<Real, 3>, 1, D> indices,
       TView<Int, 1, D> grid_indices,
-      Real out_of_bounds_penalty)
+      Real out_of_bounds_penalty,
+      TView<Real, 1, D> scales = {})
       -> std::tuple<
           TPack<Real, 1, D>,
           TPack<Real, 2, D>,

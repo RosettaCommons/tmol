@@ -8,13 +8,13 @@ import attr
 import torch
 
 from tmol.database import ParameterDatabase
-from tmol_core.pose.pose_stack import PoseStack
 from tmol.pose import repeat_pose_stack
 from tmol.score import ScoreFunction, beta2016_score_function
 from tmol.score._score_types import ScoreType
+from tmol_core.pose.pose_stack import PoseStack
 
 from ._common import validate_ligand_coords
-from ._movable import movable_block_mapping, movable_pose_stack
+from ._movable import _compact_pose, movable_block_mapping
 
 _LJLK_ELEC_SCORE_TYPES = (
     ScoreType.fa_ljatr,
@@ -38,23 +38,10 @@ def _intra_score_function(
     whole_movable: bool = False,
     score_function: ScoreFunction | None = None,
 ) -> ScoreFunction:
-    """Build the tmol equivalent of Rosetta GridScorer's ``sf1b_``.
-
-    Rosetta's ligand ``fa_intra_atr_xover4``, ``fa_intra_rep_xover4``,
-    ``fa_intra_sol_xover4``, and ``fa_intra_elec`` map to tmol's ordinary
-    ``fa_ljatr``, ``fa_ljrep``, ``fa_lk``, and ``fa_elec`` score types. Their
-    intra-block branches apply the ligand CP_CROSSOVER_3FULL count-pair rule.
-    Rosetta ``gen_bonded`` maps to ``gen_torsions``; ligand ``cart_bonded`` is
-    represented by tmol's five ``cart_*`` channels for cyclic ligands.
-
-    Rosetta ``GridScorer.cc:338-343`` defines the full one-body terms.
-    """
-
-    beta = score_function or beta2016_score_function(device=device, param_db=param_db)
+    """Build the tmol equivalent of Rosetta GridScorer's ``sf1b_``."""
+    beta = score_function or beta2016_score_function(device=torch.device("cpu"))
     if whole_movable:
-        # Metal coordination is excluded: docking declares and scores the
-        # ligand's bonds through the backend, and counting them here too would
-        # double every site the search forms.
+        # Exclude metal coordination: docking scores ligand-metal sites separately.
         score_types = tuple(
             st for st in beta.all_score_types() if st != ScoreType.metal_coordination
         )
@@ -65,20 +52,17 @@ def _intra_score_function(
 
     result = ScoreFunction(param_db, device=device)
     result.set_options(dict(beta.term_options))
-    for score_type in score_types:
-        result.set_weight(score_type, float(beta.get_weight(score_type)))
+    if score_types:
+        weights = torch.stack([beta.get_weight(st) for st in score_types]).tolist()
+        for score_type, weight in zip(score_types, weights, strict=True):
+            result.set_weight(score_type, weight)
     return result
 
 
 def _ligand_pose_to(
-    pose_stack: PoseStack,
-    device: torch.device,
-    dtype: torch.dtype,
+    pose_stack: PoseStack, device: torch.device, dtype: torch.dtype
 ) -> PoseStack:
     """Move a compact movable PoseStack and rebuild its device-local PBT."""
-
-    # Keep the complete type palette and the compact pose's constraint-free
-    # scoring semantics. PoseStack.to() handles topology and device resolution.
     moved = pose_stack.to(device)
     return attr.evolve(
         moved, coords=moved.coords.to(dtype=dtype).contiguous(), constraint_set=None
@@ -96,12 +80,9 @@ class LiveLigandIntraData:
     context_block_indices: tuple[int, ...] = ()
     _context_indices: torch.Tensor = field(init=False, compare=False, repr=False)
     _weights: torch.Tensor = field(init=False, compare=False, repr=False)
-    # Keep the stack whose topology each cached module reads.
     _scorer_cache: dict[tuple[int, bool], tuple] = field(
         default_factory=dict, compare=False, repr=False
     )
-    #: Per-pose ligand topology to apply to each of those, or None for one
-    #: molecule; set by the backend after each detection.
     _pose_topology: object = field(default=None, compare=False, repr=False)
 
     @torch.inference_mode(False)
@@ -122,7 +103,6 @@ class LiveLigandIntraData:
             for block in self.context_block_indices
         ):
             raise ValueError("context block index is out of range")
-        # Prepare host topology before scoring, including CUDA graph capture.
         object.__setattr__(
             self,
             "_context_indices",
@@ -130,7 +110,6 @@ class LiveLigandIntraData:
                 self.context_block_indices, dtype=torch.int64, device=pose_stack.device
             ),
         )
-        # All rendered modules share these weights, isolated from the score function.
         object.__setattr__(
             self, "_weights", self.score_function.weights_tensor().detach().clone()
         )
@@ -145,8 +124,9 @@ class LiveLigandIntraData:
         order = self.score_function.all_score_types()
         if ScoreType.fa_ljrep in order:
             rep = order.index(ScoreType.fa_ljrep)
-            base = self.score_function.weights_tensor()[rep]
-            self._weights[rep] = base * float(scale)
+            self._weights[rep] = self.score_function.weights_tensor()[rep] * float(
+                scale
+            )
 
     def _topology_fits(self, n_poses: int) -> bool:
         if self._pose_topology is None:
@@ -157,11 +137,9 @@ class LiveLigandIntraData:
     def _apply_topology(self, pose_stack: PoseStack) -> None:
         ref = self.ligand_pose_stack
         types, connections = self._pose_topology or (ref.block_type_ind64, None)
-        rows = types.shape[0]
-        # Broadcast over repeats without allocating a tiled copy. Both integer
-        # widths are used by rendered terms, including captured CUDA kernels.
         if connections is None:
             connections = ref.inter_residue_connections64
+        rows = types.shape[0]
         for dest, source in (
             (pose_stack.block_type_ind64, types),
             (pose_stack.inter_residue_connections64, connections),
@@ -181,7 +159,6 @@ class LiveLigandIntraData:
             "_pose_topology",
             None if block_types is None else (block_types, connections),
         )
-        # Other batch sizes can still be held by captured CUDA graphs.
         for stack, _, _ in self._scorer_cache.values():
             if self._topology_fits(stack.n_poses):
                 self._apply_topology(stack)
@@ -222,29 +199,13 @@ def build_live_ligand_intra_data(
     extra_blocks: tuple[int, ...] = (),
     score_function: ScoreFunction | None = None,
 ) -> LiveLigandIntraData:
-    """Build CPU live scoring data for movable blocks and peptide context.
-
-    Context-only block diagonals are omitted because a context residue's own
-    backbone-dependent one-body terms can require its next, intentionally
-    omitted peptide neighbor. All off-diagonal context interactions remain.
-    """
-
+    """Build live scoring data for movable blocks and peptide context."""
     if reference_pose_stack.n_poses != 1:
         raise ValueError("live ligand-intra construction requires one reference pose")
-
-    ligand_pose_stack = movable_pose_stack(
+    blocks, _, context_block_indices = movable_block_mapping(
         reference_pose_stack, ligand_block, sidechain_blocks, extra_blocks
     )
-    context_block_indices: tuple[int, ...] = ()
-    if sidechain_blocks or extra_blocks:
-        _, _, context_block_indices = movable_block_mapping(
-            reference_pose_stack, ligand_block, sidechain_blocks, extra_blocks
-        )
-    ligand_pose_stack = _ligand_pose_to(
-        ligand_pose_stack,
-        reference_pose_stack.device,
-        reference_pose_stack.coords.dtype,
-    )
+    ligand_pose_stack = _compact_pose(reference_pose_stack, blocks)
     include_cart_bonded = any(
         any(ligand_pose_stack.block_type(0, block).bond_to_ringness.values())
         for block in range(ligand_pose_stack.max_n_blocks)
@@ -298,8 +259,6 @@ def _render_intra(data: LiveLigandIntraData, n_poses: int, block_pairs: bool):
         )
         scorer.weights = data._weights[:, None]
         if mask is not None:
-            # Whole-pose gradients are cheaper than block-pair autograd. Remove
-            # the fixed context energy per term so the ramp also scales it.
             pairs = score.render_block_pair_scoring_module(
                 reference, movable_blocks=mask[:1]
             )
@@ -320,14 +279,12 @@ def _intra_scorer(data, n_poses, *, block_pairs=False):
     cached = data._scorer_cache.get(key)
     if cached is None:
         cached = data._scorer_cache[key] = _render_intra(data, *key)
-    _, scorer, constant = cached
-    return scorer, constant
+    return cached[1], cached[2]
 
 
 def _score_intra(data, coords, *, need_gradient):
     validate_ligand_coords(coords, data.n_ligand_atoms, "intra")
     if not data._weights.numel():
-        # Preserve a coordinate dependency for the differentiable entry point.
         return coords.sum(dim=(1, 2)) * 0, (
             torch.zeros_like(coords) if need_gradient else None
         )
@@ -364,8 +321,24 @@ def score_ligand_intra_with_gradients(
 def _evaluate_ligand_intra(
     data: LiveLigandIntraData, ligand_coords: torch.Tensor, *, need_gradient: bool
 ) -> tuple[torch.Tensor, torch.Tensor | None]:
-    # Keep the differentiable forward's reduction order, including for terms
-    # that need autograd and for callers in inference mode.
+    validate_ligand_coords(ligand_coords, data.n_ligand_atoms, "intra")
+    if not data._weights.numel():
+        zeros = ligand_coords.new_zeros((ligand_coords.shape[0],))
+        return zeros, (torch.zeros_like(ligand_coords) if need_gradient else None)
+
+    # Prefer the native value_and_grad path: it preserves the exact differentiable
+    # reduction order without building an autograd graph or toggling grad mode.
+    in_inference = torch.is_inference_mode_enabled() or ligand_coords.is_inference()
+    if not in_inference:
+        scorer, constant = _intra_scorer(data, ligand_coords.shape[0])
+        coords = ligand_coords.detach().contiguous()
+        direct = scorer.value_and_grad(coords)
+        if direct is not None:
+            energy, gradient = direct
+            if constant is not None:
+                energy = energy - (data._weights * constant).sum()
+            return energy, (gradient if need_gradient else None)
+
     with torch.inference_mode(False), torch.enable_grad():
         coords = ligand_coords.detach()
         if coords.is_inference():

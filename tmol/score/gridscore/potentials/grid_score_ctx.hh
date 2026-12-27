@@ -15,21 +15,47 @@ namespace score {
 namespace gridscore {
 namespace potentials {
 
-// One work item per (pose, grid-scored atom).
-template <template <typename, int> class View, typename Real, typename Int>
+#if !TMOL_PORTABLE_METAL
+template <template <typename, int> class View, typename Real, bool HasScales>
+struct GridScoreScaleFields {};
+
+template <template <typename, int> class View, typename Real>
+struct GridScoreScaleFields<View, Real, true> {
+  View<Real, 1> atr_scale;
+  View<Real, 1> rep_scale;
+  View<Real, 1> sol_scale;
+  View<Real, 1> elec_scale;
+  View<Real, 1> lk_ball_scale;
+};
+#endif
+
+// One work item per (pose, grid-scored atom). Storage defaults to Real for
+// unscaled float/double (and Metal) paths; low-precision paths instantiate
+// with Storage in {float, GridHalf, GridBFloat16, GridFP8E4M3} and
+// HasScales = true.
+template <
+    template <typename, int> class View,
+    typename Real,
+    typename Int,
+    typename Storage = Real,
+    bool HasScales = false>
 struct GridScoreAtomsCtxT {
+  enum { has_scales = HasScales };
+#if !TMOL_PORTABLE_METAL
+  GridScoreScaleFields<View, Real, HasScales> scales;
+#endif
   View<tmol::portable::Vec<Real, 3>, 2> coords;
   View<Int, 1> grid_atoms;
   // [table pose, grid atom]; batch pose p reads row p % rows. Type -1 marks a
   // slot this pose's ligand has no atom for.
   View<Int, 2> atom_types;
   View<Real, 2> charges;
-  View<Real, 4> atr;
-  View<Real, 4> rep;
-  View<Real, 4> sol;
-  View<Real, 4> elec;
+  View<Storage, 4> atr;
+  View<Storage, 4> rep;
+  View<Storage, 4> sol;
+  View<Storage, 4> elec;
   // Heavy-atom part of the gridded LK-ball total; empty when not gridded.
-  View<Real, 4> lk_ball;
+  View<Storage, 4> lk_ball;
   View<Real, 1> origin;
   View<Real, 1> weights;
   View<Real, 2> energy;

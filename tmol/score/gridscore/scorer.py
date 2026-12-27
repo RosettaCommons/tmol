@@ -9,6 +9,7 @@ host synchronisation or host-to-device copy: it can be captured in a CUDA graph.
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 from typing import Sequence
 
 import torch
@@ -16,28 +17,53 @@ import torch
 from tmol.score import ScoreFunction, beta2016_score_function
 from tmol.score._score_types import ScoreType
 
-from ._common import _AnalyticScore
+from ._common import _AnalyticScore, validate_ligand_coords as _validate_ligand_coords
 from .grid import (
     GRID_LK_BALL_FADE,
     GRID_LK_BALL_WATER_DISTANCE,
     GRID_SCORE_TYPES,
     LK_BALL_SCORE_TYPES,
+    LOW_PRECISION_GRID_DTYPES,
     OUT_OF_BOUNDS_PENALTY,
     GridSet,
     ixform_rep,
 )
-from .live_hbond import LiveHBondData, score_ligand_hbond_with_gradients
+from .live_hbond import (
+    LiveHBondData,
+    _live_hbond_energy_op,
+    _live_hbond_op,
+    score_ligand_hbond,
+    score_ligand_hbond_with_gradients,
+)
 from .live_ligand_intra import (
     LiveLigandIntraData,
     _evaluate_ligand_intra,
     _intra_scorer,
 )
-from .live_lk_ball import LiveLKBallData, score_ligand_lk_ball_with_gradients
+from .live_lk_ball import (
+    LiveLKBallData,
+    _live_lk_ball_energy_op,
+    _live_lk_ball_op,
+    score_ligand_lk_ball,
+    score_ligand_lk_ball_with_gradients,
+)
 from .potentials.compiled import (
     grid_score_atoms,
+    grid_score_atoms_energy,
+    grid_score_atoms_energy_scaled,
+    grid_score_atoms_scaled,
     grid_score_waters,
+    grid_score_waters_energy,
+    grid_score_waters_energy_packed,
+    grid_score_waters_energy_scaled,
+    grid_score_waters_packed,
+    grid_score_waters_scaled,
     interpolate_with_derivatives,
+    interpolate_with_derivatives_scaled,
 )
+
+_NULLCONTEXT = nullcontext()
+_REP_WEIGHT_INDEX = GRID_SCORE_TYPES.index(ScoreType.fa_ljrep)
 
 
 class _Interpolation(torch.autograd.Function):
@@ -83,21 +109,7 @@ def interpolate_grid(
 
 
 class GridScorer:
-    """Energy and analytic Cartesian gradient of ligand pose batches.
-
-    Args:
-        grids: Receptor grids (any device/dtype; copied to ``device``/``dtype``).
-        ligand_atom_types: Grid atom type of each grid-scored ligand atom.
-        ligand_charges: Partial charge of each grid-scored ligand atom.
-        device, dtype: Where and in which precision poses are scored.
-        score_function: Source of the term weights (default ``beta2016``).
-        live_hbond, live_lk_ball, live_ligand_intra: Optional live terms.
-        lk_ball_grid: Use the gridded Rosetta LK-ball total (needs
-            ``live_lk_ball`` for the water topology) instead of the exact one.
-        grid_atoms: Indices of the coordinate atoms scored on the grids, when
-            the movable set is larger than the grid-scored set (flexible
-            sidechains); default all atoms.
-    """
+    """Energy and analytic Cartesian gradient of ligand pose batches."""
 
     @torch.inference_mode(False)
     @torch.no_grad()
@@ -112,13 +124,16 @@ class GridScorer:
         live_lk_ball: LiveLKBallData | None = None,
         live_ligand_intra: LiveLigandIntraData | None = None,
         grid_atoms: torch.Tensor | None = None,
+        grid_dtype: torch.dtype | None = None,
         lk_ball_grid: bool = False,
         dtype: torch.dtype | None = None,
         device: torch.device | str | None = None,
     ) -> None:
         device = torch.empty(0, device=device).device
         dtype = torch.get_default_dtype() if dtype is None else dtype
-        self.grids = grids.on(device=device, dtype=dtype)
+        self.grids = grids.on(device=device, dtype=dtype, grid_dtype=grid_dtype)
+        self.grid_dtype = self.grids.fa_atr_coeffs.dtype
+        self._empty_scale = torch.empty(0, dtype=torch.float32, device=device)
         self.live_hbond = live_hbond and live_hbond.to(device, dtype)
         self.live_lk_ball = live_lk_ball and live_lk_ball.to(device, dtype)
         self.live_ligand_intra = live_ligand_intra and live_ligand_intra.to(
@@ -138,23 +153,19 @@ class GridScorer:
             device=device,
         )
         self._charges = ligand_charges.to(device=device, dtype=dtype)
-        # Per-pose overrides, set when a population's poses hold different
-        # ligand block types: [pose, atom] each, present=False zeroing a slot.
-        self._pose_grid_index: torch.Tensor | None = None
-        self._pose_charges: torch.Tensor | None = None
-        self._pose_present: torch.Tensor | None = None
-        #: (movable slot -> this pose's local index, slot is present) for the
-        #: ligand-intra modules, or None while every pose is one molecule.
         self._intra_packing: tuple[torch.Tensor, torch.Tensor] | None = None
         self._grid_atom_index = (
             torch.arange(len(ligand_atom_types), device=device)
             if self._grid_atoms is None
             else self._grid_atoms
         )
-        # Heavy-atom part of the gridded LK-ball total (empty: not gridded).
         gridded_lk = lk_ball_grid and self.grids.lk_ball_enabled
         self._lk_heavy_coeffs = (
             self.grids.lk_ball_coeffs if gridded_lk else self.grids.fa_atr_coeffs[:0]
+        )
+        self._has_grid_waters = bool(
+            self._lk_heavy_coeffs.shape[0]
+            and self.live_lk_ball.ligand_polar_atoms.numel()
         )
 
         sfxn = score_function or beta2016_score_function(device=device)
@@ -167,10 +178,10 @@ class GridScorer:
         self._weights = weights(GRID_SCORE_TYPES)
         self._base_weights = self._weights.clone()
         self._hbond_weight = weights((ScoreType.hbond,))[0]
+        self._hbond_weight_scalar = float(self._hbond_weight)
         self._lk_ball_weights = weights(LK_BALL_SCORE_TYPES)
+        self._lk_ball_weights_114 = self._lk_ball_weights.view(1, 1, 4)
 
-        # Gridded LK-ball folds these weights into the grid, so they cannot be
-        # reweighted at scoring time.
         if (
             lk_ball_grid
             and (self.grids.lk_ball_enabled or self.grids.lk_bridge_enabled)
@@ -188,7 +199,6 @@ class GridScorer:
                     "lk_ball weights must match those used in grid construction"
                 )
 
-        # Movable slot -> its column in the grid-atom tables, -1 if not scored.
         self._grid_slot_of = None
         if lk_ball_grid:
             slot_of = torch.full(
@@ -202,69 +212,146 @@ class GridScorer:
             )
             self._grid_slot_of = slot_of
 
-        # Kernel tables, [table pose, ...]: batch pose p reads row p % rows. One
-        # row while every pose holds the same ligand.
         self._type_table = self._grid_index[None].clone()
         self._charge_table = self._charges[None].clone()
         self._polar_type_table = None
         self._lk_tables = None
         self._refresh_polar_tables()
 
+        def scales(*values):
+            if not self.grids.has_coeff_scales:
+                return ()
+            return tuple(self._empty_scale if t is None else t for t in values)
+
+        self._atom_scales = scales(
+            self.grids.fa_atr_scales,
+            self.grids.fa_rep_scales,
+            self.grids.fa_sol_scales,
+            self.grids.fa_elec_scales,
+            self.grids.lk_ball_scales if self._lk_heavy_coeffs.shape[0] else None,
+        )
+        self._water_scales = scales(
+            self.grids.lk_ball_water_scales, self.grids.lk_bridge_scales
+        )
+        self._can_pack_waters = (
+            self.grids.lk_bridge_enabled
+            and not self._water_scales
+            and self.grid_dtype == torch.float32
+            and device.type == "cuda"
+            and dtype == torch.float32
+        )
+        self._device_index = device.index if device.type == "cuda" else None
         self._mps = self._mps_grid_tensors()
+        self._water_pair_cache = None
+
+    def _packed_waters(self) -> torch.Tensor | None:
+        """Cache an eager FP32 CUDA water/bridge pair on its producing stream."""
+        if (
+            not self._can_pack_waters
+            or torch.compiler.is_compiling()
+            or torch.is_inference_mode_enabled()
+            or torch.cuda.is_current_stream_capturing()
+        ):
+            return None
+        water, bridge = self.grids.lk_ball_water_coeffs, self.grids.lk_bridge_coeffs
+        stream = torch._C._cuda_getCurrentRawStream(self._device_index)
+        cache = self._water_pair_cache
+        if (
+            cache is not None
+            and cache[0] == stream
+            and cache[2] is water
+            and cache[3] is bridge
+            and water.data_ptr() == cache[4]
+            and water._version == cache[5]
+            and water.shape == cache[6]
+            and water.stride() == cache[7]
+            and bridge.data_ptr() == cache[8]
+            and bridge._version == cache[9]
+            and bridge.shape == cache[10]
+            and bridge.stride() == cache[11]
+        ):
+            return cache[1]
+        if (
+            water.numel() * 8 > 256 * 1024**2
+            or water.is_inference()
+            or bridge.is_inference()
+        ):
+            return None
+        if water.shape != bridge.shape or not (
+            water.ndim == 4
+            and water.dtype == torch.float32
+            and bridge.dtype == torch.float32
+            and water.device == self.device
+            and bridge.device == self.device
+            and water.is_contiguous()
+            and bridge.is_contiguous()
+        ):
+            raise ValueError(
+                "water and bridge must be matching contiguous 4D float32 grids on the scoring device"
+            )
+        packed = torch.stack((water, bridge), dim=-1)
+        self._water_pair_cache = (
+            stream,
+            packed,
+            water,
+            bridge,
+            water.data_ptr(),
+            water._version,
+            water.shape,
+            water.stride(),
+            bridge.data_ptr(),
+            bridge._version,
+            bridge.shape,
+            bridge.stride(),
+        )
+        return packed
 
     def _refresh_polar_tables(self) -> None:
-        """Polar types and LK-ball water tables at the grid tables' row count.
-
-        Every table one kernel reads must share its leading dimension. A polar
-        slot is read from the row for that pose, so a pose whose ligand bound a
-        metal takes its own sites, waters and retyped donor.
-        """
+        """Align polar types and LK-ball water tables with the grid tables' row count."""
         if self._grid_slot_of is None:
+            self._has_grid_waters = False
             return
         data = self.live_lk_ball
         rows = self._type_table.shape[0]
         tables = tuple(getattr(data, name) for name in data._water_fields)
         lk_rows = tables[0].shape[0]
+        type_table = self._type_table
         if rows == 1 and lk_rows > 1:
-            # Construction order: the grid tables take their per-pose rows from
-            # set_pose_atom_state, which runs next and refreshes these.
-            return
-        if rows % lk_rows:
+            type_table = type_table.expand(lk_rows, -1)
+        elif rows % lk_rows:
             raise ValueError("LK-ball tables and grid tables disagree on rows")
-        if rows != lk_rows:
+        elif rows != lk_rows:
             spread = torch.arange(rows, device=self.device) % lk_rows
             tables = tuple(t[spread] for t in tables)
-        # Each polar atom's column in the grid-atom tables, then its type there.
         polar = tables[0]
         position = self._grid_slot_of[polar.clamp(min=0)]
-        # No host sync here: this runs inside the captured objective. That
-        # every polar atom is grid-scored is checked when the tables are set.
         real = (polar >= 0) & (position >= 0)
-        types = self._type_table.gather(1, position.clamp(min=0))
+        types = type_table.gather(1, position.clamp(min=0))
         types = torch.where(real, types, types.new_full((), -1))
         if self._polar_type_table is None or self._polar_type_table.shape != (
             types.shape
         ):
             self._polar_type_table = types.contiguous()
             self._lk_tables = tuple(t.clone() for t in tables)
-            return
-        self._polar_type_table.copy_(types)
-        for buffer, t in zip(self._lk_tables, tables):
-            buffer.copy_(t)
+        else:
+            self._polar_type_table.copy_(types)
+            for buffer, t in zip(self._lk_tables, tables):
+                buffer.copy_(t)
+        self._has_grid_waters = bool(
+            self._lk_heavy_coeffs.shape[0] and self._polar_type_table.numel()
+        )
 
     def _mps_grid_tensors(self) -> dict | None:
-        """Metal copies of the per-atom grid kernel's inputs, or None.
-
-        A CPU scorer runs its per-atom grid kernel on the Apple GPU when the
-        Metal offload is enabled (see tmol.score._mps_offload); everything
-        else, and every result handed back, stays on the host. Metal has no
-        float64, so only float32 scorers offload.
-        """
+        """Metal copies of the per-atom grid kernel's inputs, or None."""
         from tmol.score._mps_offload import mps_offload_enabled
 
-        if self.device.type != "cpu" or self._charges.dtype != torch.float32:
-            return None
-        if not mps_offload_enabled():
+        if (
+            self.device.type != "cpu"
+            or self._charges.dtype != torch.float32
+            or self.grid_dtype in LOW_PRECISION_GRID_DTYPES
+            or self.grids.has_coeff_scales
+            or not mps_offload_enabled()
+        ):
             return None
         mps = torch.device("mps")
         grids = self.grids
@@ -275,7 +362,7 @@ class GridScorer:
             "atr": grids.fa_atr_coeffs.to(mps),
             "rep": grids.fa_rep_coeffs.to(mps),
             "sol": grids.fa_sol_coeffs.to(mps),
-            "elec": grids.fa_elec_coeffs[None].to(mps),
+            "elec": grids.fa_elec_coeffs.unsqueeze(0).to(mps),
             "lk": self._lk_heavy_coeffs.to(mps),
             "origin": grids.geometry.origin.to(mps),
             "weights": self._weights.to(mps),
@@ -286,72 +373,13 @@ class GridScorer:
         return self._grid_index.device
 
     def set_rep_scale(self, scale: float) -> None:
-        """Scale the repulsive weight, as Rosetta's packing ramp does.
-
-        Weights are written in place so a captured CUDA graph keeps reading
-        the tensor it was captured with.
-        """
+        """Scale the repulsive weight in place, preserving captured CUDA graph addresses."""
         self._weights.copy_(self._base_weights)
-        self._weights[GRID_SCORE_TYPES.index(ScoreType.fa_ljrep)] *= scale
+        self._weights[_REP_WEIGHT_INDEX] *= scale
         if self._mps is not None:
             self._mps["weights"].copy_(self._weights)
         if self.live_ligand_intra is not None:
             self.live_ligand_intra.set_rep_scale(scale)
-
-    def _grid_channels(self, grid_coords: torch.Tensor):
-        """Per-atom ``fa_atr, fa_rep, fa_sol, fa_elec`` values and gradients.
-
-        Returns ``(values [pose, atom, 4], gradients [pose, atom, 4, 3],
-        penalty [pose, atom], penalty_gradient [pose, atom, 3])`` in Cartesian
-        units, before term weights.
-        """
-        n_poses, n_atoms, _ = grid_coords.shape
-        grids = self.grids
-        indices = grids.geometry.zero_based_index_from_cartesian(
-            grid_coords.reshape(-1, 3)
-        ).contiguous()
-        rows = self._type_table.shape[0]
-        if n_poses % rows:
-            raise ValueError(
-                "grid tables need one row per pool pose, dividing the batch"
-            )
-        table_row = torch.arange(n_poses, device=self.device) % rows
-        atom_type = self._type_table[table_row].reshape(-1)
-        charge = self._charge_table[table_row].reshape(-1)
-        keep = atom_type >= 0
-        atom_type = atom_type.clamp(min=0)
-
-        atr, d_atr, penalty, d_penalty = interpolate_with_derivatives(
-            grids.fa_atr_coeffs, indices, atom_type, OUT_OF_BOUNDS_PENALTY
-        )
-        rep, d_rep, _, _ = interpolate_with_derivatives(
-            grids.fa_rep_coeffs, indices, atom_type, 0.0
-        )
-        sol, d_sol, _, _ = interpolate_with_derivatives(
-            grids.fa_sol_coeffs, indices, atom_type, 0.0
-        )
-        elec, d_elec, _, _ = interpolate_with_derivatives(
-            grids.fa_elec_coeffs[None], indices, torch.zeros_like(atom_type), 0.0
-        )
-        scale = 1.0 / grids.geometry.voxel_spacing
-        values = torch.stack((atr, ixform_rep(rep), sol, charge * elec), dim=1)
-        # fa_rep is stored transformed; chain rule through its inverse.
-        d_rep = d_rep * (-4.0 * rep.pow(-5))[:, None]
-        gradients = torch.stack((d_atr, d_rep, d_sol, charge[:, None] * d_elec), dim=1)
-        # A slot this pose's block type has no atom for scores nothing, whatever
-        # its coordinate: replaced rather than scaled, since a coordinate off
-        # the grid gives a non-finite fa_rep chain rule.
-        zero = values.new_zeros(())
-        values = torch.where(keep[:, None], values, zero)
-        gradients = torch.where(keep[:, None, None], gradients, zero)
-        penalty = torch.where(keep, penalty, zero)
-        d_penalty = torch.where(keep[:, None], d_penalty, zero)
-        return (
-            values.reshape(n_poses, n_atoms, 4),
-            (gradients * scale).reshape(n_poses, n_atoms, 4, 3),
-            penalty.reshape(n_poses, n_atoms),
-            (d_penalty * scale).reshape(n_poses, n_atoms, 3),
-        )
 
     def set_pose_atom_state(
         self,
@@ -359,16 +387,8 @@ class GridScorer:
         charges: torch.Tensor | None = None,
         present: torch.Tensor | None = None,
     ) -> None:
-        """Give each pose its own ``[pose, atom]`` grid types, charges and mask.
-
-        Deprotonating a donor to bind a metal retypes it, shifts its charges and
-        drops a hydrogen, so a population mid-search is not one molecule. Passing
-        ``None`` for ``grid_index`` restores the shared vectors.
-        """
+        """Give each pose its own ``[pose, atom]`` grid types, charges and mask."""
         if grid_index is None:
-            self._pose_grid_index = None
-            self._pose_charges = None
-            self._pose_present = None
             self._set_tables(self._grid_index[None], self._charges[None])
             return
         if charges is None or present is None:
@@ -384,30 +404,15 @@ class GridScorer:
                     f"per-pose {name} must be [pose, {n_atoms}], got "
                     f"{tuple(tensor.shape)}"
                 )
-        # A captured CUDA graph reads these by address, so a new population
-        # writes into the same buffers. Only a changed pose count reallocates,
-        # and that invalidates the capture through its own shape.
         shape = (grid_index.shape[0], n_atoms)
-        if self._pose_grid_index is None or self._pose_grid_index.shape != shape:
-            self._pose_grid_index = torch.empty(
-                shape, dtype=torch.int64, device=self.device
-            )
-            self._pose_charges = torch.empty(
-                shape, dtype=self._charges.dtype, device=self.device
-            )
-            self._pose_present = torch.empty(
-                shape, dtype=torch.bool, device=self.device
-            )
-        self._pose_grid_index.copy_(grid_index)
-        self._pose_charges.copy_(charges)
-        self._pose_present.copy_(present)
+        grid_index = grid_index.to(device=self.device, dtype=torch.int64)
+        charges = charges.to(device=self.device, dtype=self._charges.dtype).expand(
+            shape
+        )
+        present = present.to(device=self.device, dtype=torch.bool).expand(shape)
         self._set_tables(
-            torch.where(
-                self._pose_present,
-                self._pose_grid_index,
-                self._pose_grid_index.new_full((), -1),
-            ),
-            self._pose_charges,
+            torch.where(present, grid_index, grid_index.new_full((), -1)),
+            charges,
         )
 
     def set_intra_topology(
@@ -417,8 +422,7 @@ class GridScorer:
         packed_index: torch.Tensor | None = None,
         present: torch.Tensor | None = None,
     ) -> None:
-        """Give the ligand-intra modules this population's per-pose ligand
-        block types, bonds and slot order. ``None`` restores one molecule."""
+        """Set per-pose ligand-intra block types, bonds and slot order, or reset on ``None``."""
         if self.live_ligand_intra is None:
             return
         self.live_ligand_intra.set_pose_topology(block_types, connections)
@@ -429,7 +433,6 @@ class GridScorer:
             raise ValueError("per-pose intra packing needs a presence mask")
         packed_index = packed_index.to(device=self.device, dtype=torch.int64)
         present = present.to(device=self.device, dtype=torch.bool)
-        # Written in place: a captured graph reads these by address.
         if (
             self._intra_packing is None
             or self._intra_packing[0].shape != packed_index.shape
@@ -440,8 +443,6 @@ class GridScorer:
             self._intra_packing[1].copy_(present)
 
     def _set_tables(self, types: torch.Tensor, charges: torch.Tensor) -> None:
-        """Write the grid kernel tables in place; only a row-count change
-        reallocates, and that changes the batch a capture was taken for."""
         if self._type_table.shape != types.shape:
             self._type_table = types.contiguous().clone()
             self._charge_table = charges.contiguous().clone()
@@ -464,17 +465,58 @@ class GridScorer:
         return coords.index_select(1, self._grid_atoms)
 
     def grid_channels(self, coords: torch.Tensor) -> torch.Tensor:
-        """Weighted ``fa_atr, fa_rep, fa_sol, fa_elec`` per pose, without the
-        out-of-bounds penalty: ``[pose, 4]``."""
+        """Weighted ``fa_atr, fa_rep, fa_sol, fa_elec`` per pose, without OOB penalty."""
         with torch.no_grad():
-            values = self._grid_channels(self._grid_coords(coords.detach()))[0]
-            return (values * self._weights).sum(dim=1)
+            grid_coords = self._grid_coords(coords.detach())
+            n_poses, n_atoms, _ = grid_coords.shape
+            grids = self.grids
+            indices = grids.geometry.zero_based_index_from_cartesian(
+                grid_coords.reshape(-1, 3)
+            ).contiguous()
+            rows = self._type_table.shape[0]
+            if n_poses % rows:
+                raise ValueError(
+                    "grid tables need one row per pool pose, dividing the batch"
+                )
+            table_row = torch.arange(n_poses, device=self.device) % rows
+            atom_type = self._type_table[table_row].reshape(-1)
+            charge = self._charge_table[table_row].reshape(-1)
+            keep = atom_type >= 0
+            atom_type = atom_type.clamp(min=0)
+
+            def interp(coeffs, scales, grid_idx, penalty_val):
+                if scales is not None or coeffs.dtype in LOW_PRECISION_GRID_DTYPES:
+                    return interpolate_with_derivatives_scaled(
+                        coeffs,
+                        self._empty_scale if scales is None else scales,
+                        indices,
+                        grid_idx,
+                        penalty_val,
+                    )[0]
+                return interpolate_with_derivatives(
+                    coeffs, indices, grid_idx, penalty_val
+                )[0]
+
+            atr = interp(
+                grids.fa_atr_coeffs,
+                grids.fa_atr_scales,
+                atom_type,
+                OUT_OF_BOUNDS_PENALTY,
+            )
+            rep = interp(grids.fa_rep_coeffs, grids.fa_rep_scales, atom_type, 0.0)
+            sol = interp(grids.fa_sol_coeffs, grids.fa_sol_scales, atom_type, 0.0)
+            elec = interp(
+                grids.fa_elec_coeffs.unsqueeze(0),
+                grids.fa_elec_scales,
+                torch.zeros_like(atom_type),
+                0.0,
+            )
+            values = torch.stack((atr, ixform_rep(rep), sol, charge * elec), dim=1)
+            values = torch.where(keep[:, None], values, values.new_zeros(()))
+            return (values.reshape(n_poses, n_atoms, 4) * self._weights).sum(dim=1)
 
     def value_and_grad(self, coords: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        """Per-pose energy ``[pose]`` and gradient ``[pose, atom, 3]``, graph-free.
-
-        ``coords`` are the movable ligand (and sidechain) atoms, ``[pose, atom, 3]``.
-        """
+        """Per-pose energy ``[pose]`` and gradient ``[pose, atom, 3]``, graph-free."""
         return self._score(coords, need_gradient=True)
 
     def _score(self, coords: torch.Tensor, *, need_gradient: bool):
@@ -482,12 +524,16 @@ class GridScorer:
             raise TypeError(
                 f"scorer works on {self.device} {self._charges.dtype} coordinates"
             )
-        with torch.no_grad():
+        device_guard = (
+            torch.cuda.device(coords.device)
+            if self._device_index is not None
+            and torch._C._cuda_getDevice() != self._device_index
+            else _NULLCONTEXT
+        )
+        with device_guard, torch.no_grad():
             coords = coords.detach().contiguous()
             grids = self.grids
             if self._mps is not None:
-                # Start the grid kernel on the GPU, score the live terms on the
-                # host while it runs, then collect it.
                 from tmol.score._mps_offload import _commit_mps
 
                 m = self._mps
@@ -510,59 +556,118 @@ class GridScorer:
                 live = self._live_terms(coords, need_gradient)
                 atom_energies, grad = (t.cpu() for t in pending)
             else:
-                atom_energies, grad = grid_score_atoms(
-                    coords,
-                    self._grid_atom_index,
-                    self._type_table,
-                    self._charge_table,
-                    grids.fa_atr_coeffs,
-                    grids.fa_rep_coeffs,
-                    grids.fa_sol_coeffs,
-                    grids.fa_elec_coeffs[None],
-                    self._lk_heavy_coeffs,
-                    grids.geometry.origin,
-                    grids.geometry.voxel_spacing,
-                    self._weights,
-                    OUT_OF_BOUNDS_PENALTY,
-                )
+                if need_gradient:
+                    atom_op = (
+                        grid_score_atoms_scaled
+                        if self._atom_scales
+                        else grid_score_atoms
+                    )
+                    atom_energies, grad = atom_op(
+                        coords,
+                        self._grid_atom_index,
+                        self._type_table,
+                        self._charge_table,
+                        grids.fa_atr_coeffs,
+                        grids.fa_rep_coeffs,
+                        grids.fa_sol_coeffs,
+                        grids.fa_elec_coeffs.unsqueeze(0),
+                        self._lk_heavy_coeffs,
+                        *self._atom_scales,
+                        grids.geometry.origin,
+                        grids.geometry.voxel_spacing,
+                        self._weights,
+                        OUT_OF_BOUNDS_PENALTY,
+                    )
+                else:
+                    atom_op = (
+                        grid_score_atoms_energy_scaled
+                        if self._atom_scales
+                        else grid_score_atoms_energy
+                    )
+                    atom_energies = atom_op(
+                        coords,
+                        self._grid_atom_index,
+                        self._type_table,
+                        self._charge_table,
+                        grids.fa_atr_coeffs,
+                        grids.fa_rep_coeffs,
+                        grids.fa_sol_coeffs,
+                        grids.fa_elec_coeffs.unsqueeze(0),
+                        self._lk_heavy_coeffs,
+                        *self._atom_scales,
+                        grids.geometry.origin,
+                        grids.geometry.voxel_spacing,
+                        self._weights,
+                        OUT_OF_BOUNDS_PENALTY,
+                    )
+                    grad = None
                 live = None
             energies = atom_energies.sum(dim=1)
-            if (
-                self._lk_heavy_coeffs.shape[0]
-                and self.live_lk_ball.ligand_polar_atoms.numel()
-            ):
-                grid_score_waters(
-                    coords,
-                    *self._lk_tables,
-                    self._polar_type_table,
-                    grids.lk_ball_water_coeffs,
-                    grids.lk_bridge_coeffs,
-                    grids.geometry.origin,
-                    grids.geometry.voxel_spacing,
-                    GRID_LK_BALL_WATER_DISTANCE,
-                    GRID_LK_BALL_FADE,
-                    grids.lk_bridge_enabled,
-                    energies,
-                    grad,
-                )
-
-            if live is None:
-                live = self._live_terms(coords, need_gradient)
-            for e, g in live:
-                energies = energies + e
+            if self._has_grid_waters:
+                pair = self._packed_waters()
                 if need_gradient:
-                    grad = grad + g
+                    waters_op = (
+                        grid_score_waters_scaled
+                        if self._water_scales
+                        else (
+                            grid_score_waters
+                            if pair is None
+                            else grid_score_waters_packed
+                        )
+                    )
+                    energies = waters_op(
+                        coords,
+                        *self._lk_tables,
+                        self._polar_type_table,
+                        grids.lk_ball_water_coeffs,
+                        grids.lk_bridge_coeffs,
+                        *self._water_scales,
+                        grids.geometry.origin,
+                        grids.geometry.voxel_spacing,
+                        GRID_LK_BALL_WATER_DISTANCE,
+                        GRID_LK_BALL_FADE,
+                        grids.lk_bridge_enabled,
+                        energies,
+                        grad,
+                        *((pair,) if pair is not None else ()),
+                    )
+                else:
+                    waters_op = (
+                        grid_score_waters_energy_scaled
+                        if self._water_scales
+                        else (
+                            grid_score_waters_energy
+                            if pair is None
+                            else grid_score_waters_energy_packed
+                        )
+                    )
+                    energies = waters_op(
+                        coords,
+                        *self._lk_tables,
+                        self._polar_type_table,
+                        grids.lk_ball_water_coeffs,
+                        grids.lk_bridge_coeffs,
+                        *self._water_scales,
+                        grids.geometry.origin,
+                        grids.geometry.voxel_spacing,
+                        GRID_LK_BALL_WATER_DISTANCE,
+                        GRID_LK_BALL_FADE,
+                        grids.lk_bridge_enabled,
+                        energies,
+                        *((pair,) if pair is not None else ()),
+                    )
+
+            if live is not None:
+                for e, g in live:
+                    energies.add_(e)
+                    if need_gradient:
+                        grad.add_(g)
+            else:
+                self._accumulate_live_terms(coords, energies, grad, need_gradient)
         return energies, grad
 
     def _intra_term(self, coords: torch.Tensor, need_gradient=True):
-        """Ligand-intra energy and gradient, in movable-slot order.
-
-        A pose whose ligand bound a metal may hold a block type with fewer
-        atoms, which numbers the rest differently; the intra modules read a
-        block's atoms at its own local indices, so the slots are gathered into
-        that order and the gradient is taken back out of it. Index arithmetic
-        only, so a captured graph keeps following it.
-        """
+        """Ligand-intra energy and gradient, in movable-slot order."""
         data = self.live_ligand_intra
         if self._intra_packing is None:
             return _evaluate_ligand_intra(data, coords, need_gradient=need_gradient)
@@ -583,15 +688,13 @@ class GridScorer:
         n_poses = coords.shape[0]
         if n_poses % index.shape[0]:
             raise ValueError(
-                "per-pose intra packing needs one row per pool pose, "
-                "dividing the batch"
+                "per-pose intra packing needs one row per pool pose, dividing the batch"
             )
         table_row = torch.arange(n_poses, device=coords.device) % index.shape[0]
         index, present = index[table_row], present[table_row]
-        rows = torch.arange(n_poses, device=coords.device)[:, None]
-        rows = rows.expand_as(index)
+        rows = torch.arange(n_poses, device=coords.device)[:, None].expand_as(index)
         safe = torch.where(present, index, index.new_zeros(()))
-        packed = coords.new_zeros(coords.shape).index_put(
+        packed = coords.new_zeros(coords.shape).index_put_(
             (rows, safe),
             torch.where(present[..., None], coords, coords.new_zeros(())),
             accumulate=True,
@@ -599,47 +702,92 @@ class GridScorer:
         return packed, safe, present
 
     def block_pair_energies(self, coords: torch.Tensor) -> torch.Tensor:
-        """Weighted movable block-pair energies, ``[pose, block, block]``.
-
-        Upper triangle, in compact movable block order, carrying the diagonal
-        at its own weight: a block's internal energy moves with its chis just
-        as its pair energies do. Summing the matrix, less the context-context
-        corner the scorer leaves incomplete, gives this scorer's intra term.
-        """
+        """Weighted movable block-pair energies, ``[pose, block, block]``."""
         data = self.live_ligand_intra
         if data is None:
             raise ValueError("this scorer has no movable-movable term")
-        packed = coords
-        if self._intra_packing is not None:
-            packed = self._packed_intra_coords(coords)[0]
+        packed = (
+            self._packed_intra_coords(coords)[0]
+            if self._intra_packing is not None
+            else coords
+        )
         with torch.no_grad():
             scorer, _ = _intra_scorer(data, packed.shape[0], block_pairs=True)
             return scorer(packed.contiguous())
+
+    def _weighted_lk_grad(self, g: torch.Tensor) -> torch.Tensor:
+        if g.device.type == "cpu":
+            flat = g.view(g.shape[0], 4, -1)
+            if torch.is_autocast_enabled("cpu"):
+                with torch.amp.autocast("cpu", enabled=False):
+                    out = torch.matmul(self._lk_ball_weights_114, flat)
+            else:
+                out = torch.matmul(self._lk_ball_weights_114, flat)
+            return out.view(g.shape[0], g.shape[2], 3)
+        return (g * self._lk_ball_weights[None, :, None, None]).sum(dim=1)
+
+    def _accumulate_live_terms(
+        self,
+        coords: torch.Tensor,
+        energies: torch.Tensor,
+        grad: torch.Tensor | None,
+        need_gradient: bool,
+    ) -> None:
+        if self.live_hbond is not None:
+            _validate_ligand_coords(coords, self.live_hbond.n_ligand_atoms, "hbond")
+            w = self._hbond_weight_scalar
+            if need_gradient:
+                e, g = _live_hbond_op(self.live_hbond, coords)
+                energies.add_(e, alpha=w)
+                grad.add_(g, alpha=w)
+            else:
+                e = _live_hbond_energy_op(self.live_hbond, coords)
+                energies.add_(e, alpha=w)
+        if not self.lk_ball_grid and self.live_lk_ball is not None:
+            _validate_ligand_coords(coords, self.live_lk_ball.n_ligand_atoms, "LK-ball")
+            if need_gradient:
+                e, g = _live_lk_ball_op(self.live_lk_ball, coords)
+            else:
+                e = _live_lk_ball_energy_op(self.live_lk_ball, coords)
+                g = None
+            if self._device_index is None:
+                if torch.is_autocast_enabled("cpu"):
+                    with torch.amp.autocast("cpu", enabled=False):
+                        energies.addmv_(e, self._lk_ball_weights)
+                else:
+                    energies.addmv_(e, self._lk_ball_weights)
+            else:
+                energies.add_((e * self._lk_ball_weights).sum(dim=1))
+            if need_gradient:
+                grad.add_(self._weighted_lk_grad(g))
+        if self.live_ligand_intra is not None:
+            e, g = self._intra_term(coords, need_gradient)
+            energies.add_(e)
+            if need_gradient:
+                grad.add_(g)
 
     def _live_terms(self, coords: torch.Tensor, need_gradient=True) -> list:
         """Weighted (energy, gradient) of each live term, in a fixed order."""
         terms = []
         if self.live_hbond is not None:
-            e, g = score_ligand_hbond_with_gradients(self.live_hbond, coords)
-            terms.append(
-                (
-                    self._hbond_weight * e,
-                    self._hbond_weight * g if need_gradient else None,
-                )
-            )
+            if need_gradient:
+                e, g = score_ligand_hbond_with_gradients(self.live_hbond, coords)
+                terms.append((self._hbond_weight * e, self._hbond_weight * g))
+            else:
+                e = score_ligand_hbond(self.live_hbond, coords)
+                terms.append((self._hbond_weight * e, None))
         if not self.lk_ball_grid and self.live_lk_ball is not None:
-            e, g = score_ligand_lk_ball_with_gradients(self.live_lk_ball, coords)
-            weights = self._lk_ball_weights
-            terms.append(
-                (
-                    (e * weights).sum(dim=1),
+            if need_gradient:
+                e, g = score_ligand_lk_ball_with_gradients(self.live_lk_ball, coords)
+                terms.append(
                     (
-                        (g * weights[None, :, None, None]).sum(dim=1)
-                        if need_gradient
-                        else None
-                    ),
+                        (e * self._lk_ball_weights).sum(dim=1),
+                        self._weighted_lk_grad(g),
+                    )
                 )
-            )
+            else:
+                e = score_ligand_lk_ball(self.live_lk_ball, coords)
+                terms.append(((e * self._lk_ball_weights).sum(dim=1), None))
         if self.live_ligand_intra is not None:
             terms.append(self._intra_term(coords, need_gradient))
         return terms

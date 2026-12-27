@@ -17,23 +17,28 @@ template <
     template <tmol::Device> class DeviceOps,
     tmol::Device D,
     typename Real,
-    typename Int>
-auto GridInterpDispatch<DeviceOps, D, Real, Int>::forward_with_derivatives(
-    ContextManager& mgr,
-    TView<Real, 4, D> coefficients,
-    TView<Vec<Real, 3>, 1, D> indices,
-    TView<Int, 1, D> grid_indices,
-    Real out_of_bounds_penalty)
-    -> std::tuple<
-        TPack<Real, 1, D>,
-        TPack<Real, 2, D>,
-        TPack<Real, 1, D>,
-        TPack<Real, 2, D>> {
+    typename Int,
+    typename Storage,
+    bool HasScales>
+auto GridInterpDispatch<DeviceOps, D, Real, Int, Storage, HasScales>::
+    forward_with_derivatives(
+        ContextManager& mgr,
+        TView<Storage, 4, D> coefficients,
+        TView<Vec<Real, 3>, 1, D> indices,
+        TView<Int, 1, D> grid_indices,
+        Real out_of_bounds_penalty,
+        TView<Real, 1, D> scales)
+        -> std::tuple<
+            TPack<Real, 1, D>,
+            TPack<Real, 2, D>,
+            TPack<Real, 1, D>,
+            TPack<Real, 2, D>> {
   int const n_points = indices.size(0);
   Int const nx = coefficients.size(1);
   Int const ny = coefficients.size(2);
   Int const nz = coefficients.size(3);
   Int const n_grids = coefficients.size(0);
+  bool const has_scales = HasScales && (scales.size(0) > 0);
   auto values_t = TPack<Real, 1, D>::empty({n_points});
   auto derivatives_t = TPack<Real, 2, D>::empty({n_points, 3});
   auto penalties_t = TPack<Real, 1, D>::empty({n_points});
@@ -43,7 +48,7 @@ auto GridInterpDispatch<DeviceOps, D, Real, Int>::forward_with_derivatives(
   auto penalties = penalties_t.view;
   auto penalty_derivatives = penalty_derivatives_t.view;
 
-  LAUNCH_BOX_32;
+  LAUNCH_BOX_128;
   auto interpolate_point = [=] TMOL_DEVICE_FUNC(int point) {
     int const int_dims[3] = {int(nx), int(ny), int(nz)};
     Real const position[3] = {
@@ -63,6 +68,13 @@ auto GridInterpDispatch<DeviceOps, D, Real, Int>::forward_with_derivatives(
     }
     Real value, gradient[3];
     contract_grid<D, Real>(coefficients, grid, stencil, value, gradient);
+    if (HasScales && has_scales) {
+      Real const s = scales[grid];
+      value *= s;
+      gradient[0] *= s;
+      gradient[1] *= s;
+      gradient[2] *= s;
+    }
     values[point] = value;
     penalties[point] = stencil.penalty;
     for (int axis = 0; axis < 3; ++axis) {

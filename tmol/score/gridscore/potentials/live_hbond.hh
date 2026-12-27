@@ -44,6 +44,28 @@ struct LiveHBondDispatch {
       TView<hbond::potentials::HBondPolynomials<double>, 2, D> pair_polynomials,
       TView<hbond::potentials::HBondGlobalParams<Real>, 1, D> global_params)
       -> std::tuple<TPack<Real, 1, D>, TPack<HBVec<Real, 3>, 2, D>>;
+
+  static auto forward_energy(
+      ContextManager& mgr,
+      TView<HBVec<Real, 3>, 2, D> ligand_coords,
+      TView<Int, 3, D> ligand_donor_atoms,
+      TView<Int, 2, D> ligand_donor_types,
+      TView<Int, 3, D> ligand_acceptor_atoms,
+      TView<Int, 2, D> ligand_acceptor_types,
+      TView<HBVec<Real, 3>, 2, D> receptor_donors,
+      TView<Int, 1, D> receptor_donor_types,
+      TView<HBVec<Real, 3>, 2, D> receptor_acceptors,
+      TView<Int, 1, D> receptor_acceptor_types,
+      TView<Real, 1, D> cell_origin,
+      TView<Int, 1, D> cell_dims,
+      TView<Int, 1, D> receptor_donor_cell_offsets,
+      TView<Int, 1, D> receptor_donor_cell_indices,
+      TView<Int, 1, D> receptor_acceptor_cell_offsets,
+      TView<Int, 1, D> receptor_acceptor_cell_indices,
+      TView<hbond::potentials::HBondPairParams<Real>, 2, D> pair_params,
+      TView<hbond::potentials::HBondPolynomials<double>, 2, D> pair_polynomials,
+      TView<hbond::potentials::HBondGlobalParams<Real>, 1, D> global_params)
+      -> TPack<Real, 1, D>;
 };
 
 }  // namespace potentials
