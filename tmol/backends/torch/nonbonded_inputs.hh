@@ -7,6 +7,7 @@
 #include <vector>
 
 #include <tmol/backends/torch/torch_common.hh>
+#include <tmol/backends/torch/torch_dispatch_decls.hh>
 #include <tmol/kernels/nonbonded_tables.hh>
 #include <tmol/score/common/tview_binder.hh>
 #include <tmol/score/hbond/potentials/hbond_ctx_tensor.hh>
@@ -16,14 +17,6 @@
 #include <tmol/score/lk_ball/potentials/params_types.hh>
 
 namespace tmol::torch_bridge {
-
-// This tag is internal. Serialized Torch calls keep the registered operator
-// name.
-enum class WaterScore {
-#define TMOL_WATER_TAG(name, type) name,
-  TMOL_WATER_PAIR_SCORES(TMOL_WATER_TAG)
-#undef TMOL_WATER_TAG
-};
 
 namespace detail {
 

@@ -1,8 +1,14 @@
 """Residue-specific, wildcard and cross-connection atom naming for native terms."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 
 import numpy as np
+
+from tmol_core.weak_identity_cache import WeakIdentityLRU
+from . import _cached_or_build, _cached_or_build_many, _copy_record, _freeze_record
+
+_BLOCK_ATOM_NAMES = WeakIdentityLRU(capacity=1024)
+_PACKED_ATOM_IDS_CACHE = WeakIdentityLRU(capacity=16)
 
 
 class AtomNames:
@@ -18,13 +24,23 @@ class AtomNames:
     def _create_uniq_and_wildcard_names_for_bt(self, block_type):
         names = [atom.name for atom in block_type.atoms]
         return (
-            [
-                self.get_atom_unique_id_name(block_type.base_name, name)
-                for name in names
-            ],
-            [self.get_atom_wildcard_id_name(name) for name in names],
-            [self.get_atom_cross_id_name(name) for name in names],
+            [self.get_atom_unique_id_name(block_type.base_name, n) for n in names],
+            [self.get_atom_wildcard_id_name(n) for n in names],
+            [self.get_atom_cross_id_name(n) for n in names],
         )
+
+
+def _cached_block_atom_names(block_type):
+    def build():
+        prefix = "UNIQUE_ID:" + block_type.base_name + ":"
+        names = tuple(atom.name for atom in block_type.atoms)
+        return (
+            tuple(prefix + name for name in names),
+            tuple("WILDCARD_ID:" + name for name in names),
+            tuple("CROSS_ID:" + name for name in names),
+        )
+
+    return _cached_or_build(_BLOCK_ATOM_NAMES, block_type, (), build)
 
 
 @dataclass
@@ -35,19 +51,34 @@ class AtomIdData:
     atom_unique_id_index: dict
 
 
-def packed_atom_ids(block_types, max_n_atoms=None):
-    block_types = tuple(block_types)
-    if max_n_atoms is None:
-        max_n_atoms = max((bt.n_atoms for bt in block_types), default=0)
+_ATOM_ID_FIELDS = tuple(f.name for f in fields(AtomIdData))
+
+
+def _build_packed_atom_ids(block_types, max_n_atoms):
     tables = [
         np.full((len(block_types), max_n_atoms), -1, dtype=np.int32) for _ in range(3)
     ]
     index = {}
-    naming = AtomNames()
     for i, bt in enumerate(block_types):
-        for table, names in zip(
-            tables, naming._create_uniq_and_wildcard_names_for_bt(bt)
-        ):
-            for j, name in enumerate(names):
-                table[i, j] = index.setdefault(name, len(index))
-    return AtomIdData(*tables, index)
+        for table, names in zip(tables, _cached_block_atom_names(bt)):
+            if names:
+                table[i, : len(names)] = [
+                    index.setdefault(name, len(index)) for name in names
+                ]
+    return _freeze_record(AtomIdData(*tables, index), _ATOM_ID_FIELDS)
+
+
+def packed_atom_ids(block_types, max_n_atoms=None):
+    block_types = tuple(block_types)
+    if max_n_atoms is None:
+        max_n_atoms = max((bt.n_atoms for bt in block_types), default=0)
+
+    def build():
+        return _build_packed_atom_ids(block_types, max_n_atoms)
+
+    data = (
+        _cached_or_build_many(_PACKED_ATOM_IDS_CACHE, block_types, max_n_atoms, build)
+        if block_types
+        else build()
+    )
+    return _copy_record(data, _ATOM_ID_FIELDS)

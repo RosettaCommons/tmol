@@ -1,5 +1,9 @@
 #pragma once
 
+#if !TMOL_PORTABLE_METAL
+#include <type_traits>
+#endif
+
 #include <tmol/utility/portable/math.hh>
 #include <tmol/utility/portable/matrix.hh>
 #include <tmol/utility/portable/metal_view.hh>
@@ -54,6 +58,16 @@ def AH_dist_V(
       dist, AHdist_poly.coeffs, AHdist_poly.range, AHdist_poly.bound);
 }
 
+// An angle with a collapsed arm has no coordinate derivative. Keep the
+// value-only convention and choose the zero derivative at that point.
+template <typename Real>
+def hbond_angle_V_dV(Real3 A, Real3 B, Real3 C) ->
+    typename pt_interior_angle<Real>::V_dV_T {
+  if ((A - B).squaredNorm() == 0 || (C - B).squaredNorm() == 0)
+    return {pt_interior_angle<Real>::V(A, B, C), {}, {}, {}};
+  return pt_interior_angle<Real>::V_dV(A, B, C);
+}
+
 template <typename Real, typename PolyReal>
 def AHD_angle_V_dV(
     Real3 A,
@@ -62,7 +76,7 @@ def AHD_angle_V_dV(
     TMOL_DEVICE_REF(HBondPoly<PolyReal> const) cosAHD_poly)
     -> tuple<Real, Real3, Real3, Real3> {
   // In non-cos space
-  auto AHD = pt_interior_angle<Real>::V_dV(A, H, D);
+  auto AHD = hbond_angle_V_dV(A, H, D);
   auto poly = bound_poly<11, Real, PolyReal, PolyReal>::V_dV(
       AHD.V, cosAHD_poly.coeffs, cosAHD_poly.range, cosAHD_poly.bound);
 
@@ -95,7 +109,10 @@ def _BAH_angle_base_form_V_dV(
   Real3 AH = H - A;
   Real3 BA = A - B;
 
-  auto cosT = cos_interior_angle<Real>::V_dV(AH, BA);
+  // With no direction the cosine is undefined. Use zero in both passes.
+  bool const collapsed = AH.squaredNorm() == 0 || BA.squaredNorm() == 0;
+  auto cosT = collapsed ? typename cos_interior_angle<Real>::V_dV_T{}
+                        : cos_interior_angle<Real>::V_dV(AH, BA);
   auto poly = bound_poly<11, Real, PolyReal, PolyReal>::V_dV(
       cosT.V, cosBAH_poly.coeffs, cosBAH_poly.range, cosBAH_poly.bound);
 
@@ -115,7 +132,9 @@ def _BAH_angle_base_form_V(
   Real3 AH = H - A;
   Real3 BA = A - B;
 
-  Real cosT = cos_interior_angle<Real>::V(AH, BA);
+  Real cosT = AH.squaredNorm() == 0 || BA.squaredNorm() == 0
+                  ? Real(0)
+                  : cos_interior_angle<Real>::V(AH, BA);
   return bound_poly<11, Real, PolyReal, PolyReal>::V(
       cosT, cosBAH_poly.coeffs, cosBAH_poly.range, cosBAH_poly.bound);
 }
@@ -160,15 +179,13 @@ def BAH_angle_V_dV(
     tie(PxH0, dPxH0_dB0, dPxH0_dA, dPxH0_dH) =
         _BAH_angle_base_form_V_dV(B0, A, H, cosBAH_poly);
 
-    Real PxHfade =
-        log(exp(PxH * hb_sp3_softmax_fade) + exp(PxH0 * hb_sp3_softmax_fade))
-        / hb_sp3_softmax_fade;
-    Real dPxHfade_dPxH =
-        exp(PxH * hb_sp3_softmax_fade)
-        / (exp(PxH * hb_sp3_softmax_fade) + exp(PxH0 * hb_sp3_softmax_fade));
-    Real dPxHfade_dPxH0 =
-        exp(PxH0 * hb_sp3_softmax_fade)
-        / (exp(PxH * hb_sp3_softmax_fade) + exp(PxH0 * hb_sp3_softmax_fade));
+    Real const e0 = exp(PxH * hb_sp3_softmax_fade);
+    Real const e1 = exp(PxH0 * hb_sp3_softmax_fade);
+    Real const sum_e = e0 + e1;
+    Real const inv_sum_e = Real(1) / sum_e;
+    Real const PxHfade = log(sum_e) / hb_sp3_softmax_fade;
+    Real const dPxHfade_dPxH = e0 * inv_sum_e;
+    Real const dPxHfade_dPxH0 = e1 * inv_sum_e;
 
     return {
         PxHfade,
@@ -219,77 +236,88 @@ def BAH_angle_V(
 }
 
 template <typename Real>
+TMOL_HOST_DEVICE_FUNC void hbond_sincos(
+    Real x, TMOL_THREAD Real& s, TMOL_THREAD Real& c) {
+#ifdef __CUDA_ARCH__
+  if constexpr (std::is_same_v<Real, float>) {
+    sincosf(x, &s, &c);
+  } else {
+    sincos(x, &s, &c);
+  }
+#else
+  s = tmol::portable::math::sin(x);
+  c = tmol::portable::math::cos(x);
+#endif
+}
+
+template <typename Real>
+TMOL_HOST_DEVICE_FUNC Real hbond_cos(Real x) {
+  return tmol::portable::math::cos(x);
+}
+
+template <typename Real>
 def sp2chi_energy_V_dV(Real ang, Real chi, Real d, Real m, Real l)
     -> tuple<Real, Real, Real> {
   const Real pi = tmol::portable::math::pi<Real>();
+  const Real two_thirds = Real(2) / Real(3);
 
-  using tmol::portable::math::cos;
-  using tmol::portable::math::pow;
-  using tmol::portable::math::sin;
+  Real s2chi, c2chi;
+  hbond_sincos(Real(2) * chi, s2chi, c2chi);
+  Real const H = Real(0.5) * (c2chi + Real(1));
 
-  Real H = 0.5 * (cos(2 * chi) + 1);
+  if (ang > pi * two_thirds) {
+    Real s3a, c3a;
+    hbond_sincos(Real(3) * ang, s3a, c3a);
+    Real const F = d * Real(0.5) * (Real(1) - c3a) - Real(0.5);
+    Real const G = d - Real(0.5);
+    Real const E = H * F + (Real(1) - H) * G;
 
-  if (ang > pi * 2.0 / 3.0) {
-    Real F = d / 2 * cos(3 * (pi - ang)) + d / 2 - 0.5;
-    Real G = d - 0.5;
-    Real E = H * F + (1 - H) * G;
-
-    Real dE_dang = 1.5 * d * sin(3 * ang) * cos(chi) * cos(chi);
-    Real dE_dchi = 0.5 * d * (cos(3 * ang) + 1) * sin(2 * chi);
+    Real const dE_dang = Real(1.5) * d * s3a * H;
+    Real const dE_dchi = Real(0.5) * d * (c3a + Real(1)) * s2chi;
 
     return {E, dE_dang, dE_dchi};
-  } else if (ang >= pi * (2.0 / 3.0 - l)) {
-    Real outer_rise = cos(pi - (pi * 2 / 3 - ang) / l);
+  } else if (ang >= pi * (two_thirds - l)) {
+    Real const inv_l = Real(1) / l;
+    Real su, cu;
+    hbond_sincos((ang - pi * two_thirds) * inv_l, su, cu);
+    Real const outer_rise = -cu;
 
-    Real F = m / 2 * outer_rise + m / 2 - 0.5;
-    Real G = (m - d) / 2 * outer_rise + (m - d) / 2 + d - 0.5;
+    Real const F = m * Real(0.5) * (outer_rise + Real(1)) - Real(0.5);
+    Real const G = (m - d) * Real(0.5) * (outer_rise + Real(1)) + d - Real(0.5);
 
-    Real E = H * F + (1 - H) * G;
+    Real const E = H * F + (Real(1) - H) * G;
 
-    Real dE_dang =
-        0.5 * (-d * sin(chi) * sin(chi) + m) * sin((ang - 2 * pi / 3) / l) / l;
-    Real dE_dchi = 0.5 * d * (cos((ang - 2 * pi / 3) / l) + 1) * sin(2 * chi);
+    Real const dE_dang = Real(0.5) * (-d * (Real(1) - H) + m) * su * inv_l;
+    Real const dE_dchi = Real(0.5) * d * (cu + Real(1)) * s2chi;
 
     return {E, dE_dang, dE_dchi};
   } else {
-    // F = m - 0.5;
-    // G = m - 0.5;
-
-    Real E = m - 0.5;
-    Real dE_dang = 0;
-    Real dE_dchi = 0;
-
-    return {E, dE_dang, dE_dchi};
+    return {m - Real(0.5), Real(0), Real(0)};
   }
 }
 
 template <typename Real>
 def sp2chi_energy_V(Real ang, Real chi, Real d, Real m, Real l) -> Real {
   const Real pi = tmol::portable::math::pi<Real>();
+  const Real two_thirds = Real(2) / Real(3);
 
-  using tmol::portable::math::cos;
-  using tmol::portable::math::pow;
-  using tmol::portable::math::sin;
+  Real const H = Real(0.5) * (hbond_cos(Real(2) * chi) + Real(1));
 
-  Real H = 0.5 * (cos(2 * chi) + 1);
+  if (ang > pi * two_thirds) {
+    Real const F =
+        d * Real(0.5) * (Real(1) - hbond_cos(Real(3) * ang)) - Real(0.5);
+    Real const G = d - Real(0.5);
+    return H * F + (Real(1) - H) * G;
+  } else if (ang >= pi * (two_thirds - l)) {
+    Real const outer_rise = -hbond_cos((ang - pi * two_thirds) / l);
 
-  if (ang > pi * 2.0 / 3.0) {
-    Real F = d / 2 * cos(3 * (pi - ang)) + d / 2 - 0.5;
-    Real G = d - 0.5;
-    return H * F + (1 - H) * G;
-  } else if (ang >= pi * (2.0 / 3.0 - l)) {
-    Real outer_rise = cos(pi - (pi * 2 / 3 - ang) / l);
+    Real const F = m * Real(0.5) * (outer_rise + Real(1)) - Real(0.5);
+    Real const G = (m - d) * Real(0.5) * (outer_rise + Real(1)) + d - Real(0.5);
 
-    Real F = m / 2 * outer_rise + m / 2 - 0.5;
-    Real G = (m - d) / 2 * outer_rise + (m - d) / 2 + d - 0.5;
-
-    return H * F + (1 - H) * G;
+    return H * F + (Real(1) - H) * G;
 
   } else {
-    // F = m - 0.5;
-    // G = m - 0.5;
-
-    return m - 0.5;
+    return m - Real(0.5);
   }
 }
 
@@ -307,13 +335,20 @@ def B0BAH_chi_V_dV(
     // SP-2 Chi Angle
     Real BAH;
     Real3 dBAH_dB, dBAH_dA, dBAH_dH;
-    tie(BAH, dBAH_dB, dBAH_dA, dBAH_dH) =
-        pt_interior_angle<Real>::V_dV(B, A, H).astuple();
+    tie(BAH, dBAH_dB, dBAH_dA, dBAH_dH) = hbond_angle_V_dV(B, A, H).astuple();
 
     Real B0BAH;
     Real3 dB0BAH_dB0, dB0BAH_dB, dB0BAH_dA, dB0BAH_dH;
-    tie(B0BAH, dB0BAH_dB0, dB0BAH_dB, dB0BAH_dA, dB0BAH_dH) =
-        dihedral_angle<Real>::V_dV(B0, B, A, H).astuple();
+    auto const axis = B - A;
+    if ((B0 - B).cross(axis).squaredNorm() == 0
+        || (H - A).cross(axis).squaredNorm() == 0) {
+      // A collapsed plane has a value convention but no torsion gradient.
+      B0BAH = dihedral_angle<Real>::V(B0, B, A, H);
+      dB0BAH_dB0 = dB0BAH_dB = dB0BAH_dA = dB0BAH_dH = Real3{};
+    } else {
+      tie(B0BAH, dB0BAH_dB0, dB0BAH_dB, dB0BAH_dA, dB0BAH_dH) =
+          dihedral_angle<Real>::V_dV(B0, B, A, H).astuple();
+    }
 
     Real E, dE_dBAH, dE_dB0BAH;
     tie(E, dE_dBAH, dE_dB0BAH) = sp2chi_energy_V_dV(
@@ -391,7 +426,7 @@ struct hbond_score {
       TMOL_DEVICE_REF(HBondPairParams<Real> const) pair_params,
       TMOL_DEVICE_REF(HBondPolynomials<PolyReal> const) polynomials,
       HBondGlobalParams<Real> global_params) -> hbond_score_V_dV_t<Real> {
-    Real E = 0.0;
+    Real E = Real(0);
     Real3 dE_dD = {0, 0, 0};
     Real3 dE_dH = {0, 0, 0};
     Real3 dE_dA = {0, 0, 0};
@@ -441,22 +476,23 @@ struct hbond_score {
     dE_dB0 *= ad_weight;
 
     // Truncate and Fade [-0.1,0.1] to [-0.1,0.0]
-    if (E > 0.1) {
-      E = 0;
+    if (E > Real(0.1)) {
+      E = Real(0);
       dE_dD = {0, 0, 0};
       dE_dH = {0, 0, 0};
       dE_dA = {0, 0, 0};
       dE_dB = {0, 0, 0};
       dE_dB0 = {0, 0, 0};
 
-    } else if (E > -0.1) {
-      Real E0 = E;
-      E = (-0.025 + 0.5 * E - 2.5 * E * E);
-      dE_dD *= -5.0 * E0 + 0.5;
-      dE_dH *= -5.0 * E0 + 0.5;
-      dE_dA *= -5.0 * E0 + 0.5;
-      dE_dB *= -5.0 * E0 + 0.5;
-      dE_dB0 *= -5.0 * E0 + 0.5;
+    } else if (E > Real(-0.1)) {
+      Real const E0 = E;
+      Real const fade = Real(-5) * E0 + Real(0.5);
+      E = (Real(-0.025) + Real(0.5) * E - Real(2.5) * E * E);
+      dE_dD *= fade;
+      dE_dH *= fade;
+      dE_dA *= fade;
+      dE_dB *= fade;
+      dE_dB0 *= fade;
     }
 
     return {E, dE_dD, dE_dH, dE_dA, dE_dB, dE_dB0};
@@ -474,7 +510,7 @@ struct hbond_score {
       TMOL_DEVICE_REF(HBondPairParams<Real> const) pair_params,
       TMOL_DEVICE_REF(HBondPolynomials<PolyReal> const) polynomials,
       HBondGlobalParams<Real> global_params) -> Real {
-    Real E = 0.0;
+    Real E = Real(0);
 
     // A-H Distance Component
     E += AH_dist_V(A, H, polynomials.AHdist_poly);
@@ -510,14 +546,235 @@ struct hbond_score {
     E *= ad_weight;
 
     // Truncate and Fade [-0.1,0.1] to [-0.1,0.0]
-    if (E > 0.1) {
-      E = 0;
+    if (E > Real(0.1)) {
+      E = Real(0);
 
-    } else if (E > -0.1) {
-      E = (-0.025 + 0.5 * E - 2.5 * E * E);
+    } else if (E > Real(-0.1)) {
+      E = (Real(-0.025) + Real(0.5) * E - Real(2.5) * E * E);
     }
 
     return E;
+  }
+
+  // Lazy-load energy evaluation: keeps only H, A and at most one auxiliary
+  // coordinate vector (D or B/B0) live at a time.
+  template <typename PolyReal, typename LoadD, typename LoadB, typename LoadB0>
+  static def V_lazy(
+      LoadD load_D,
+      Real3 H,
+      Real3 A,
+      LoadB load_B,
+      LoadB0 load_B0,
+      TMOL_DEVICE_REF(HBondPairParams<Real> const) pair_params,
+      TMOL_DEVICE_REF(HBondPolynomials<PolyReal> const) polynomials,
+      HBondGlobalParams<Real> global_params) -> Real {
+    Real E = AH_dist_V(A, H, polynomials.AHdist_poly);
+    E += AHD_angle_V(A, H, load_D(), polynomials.cosAHD_poly);
+    int const hyb = int(pair_params.acceptor_hybridization);
+    Real3 const B = load_B();
+    if (hyb == AcceptorHybridization::sp2) {
+      E += _BAH_angle_base_form_V(B, A, H, polynomials.cosBAH_poly);
+      Real const BAH = pt_interior_angle<Real>::V(B, A, H);
+      Real const B0BAH = dihedral_angle<Real>::V(load_B0(), B, A, H);
+      E += sp2chi_energy_V(
+          BAH,
+          B0BAH,
+          global_params.hb_sp2_BAH180_rise,
+          global_params.hb_sp2_range_span,
+          global_params.hb_sp2_outer_width);
+    } else if (hyb == AcceptorHybridization::ring) {
+      Real3 const Bm = (B + load_B0()) * Real(0.5);
+      E += _BAH_angle_base_form_V(Bm, A, H, polynomials.cosBAH_poly);
+    } else if (hyb == AcceptorHybridization::sp3) {
+      using tmol::portable::math::exp;
+      using tmol::portable::math::log;
+      Real const fade = global_params.hb_sp3_softmax_fade;
+      Real const PxH = _BAH_angle_base_form_V(B, A, H, polynomials.cosBAH_poly);
+      Real const PxH0 =
+          _BAH_angle_base_form_V(load_B0(), A, H, polynomials.cosBAH_poly);
+      E += log(exp(PxH * fade) + exp(PxH0 * fade)) / fade;
+    } else {
+#if !defined(__CUDACC__) && !TMOL_PORTABLE_METAL
+      throw std::runtime_error("Invalid acceptor_hybridization.");
+#endif
+    }
+    float const ad_weight =
+        pair_params.acceptor_weight * pair_params.donor_weight;
+    E *= ad_weight;
+    if (E > Real(0.1)) {
+      return Real(0);
+    } else if (E > Real(-0.1)) {
+      return Real(-0.025) + Real(0.5) * E - Real(2.5) * E * E;
+    }
+    return E;
+  }
+
+  // Two-phase energy + staged gradient emission: evaluates scalar E first to
+  // skip all gradient work when E > 0.1, then scatters D, B, B0 as each
+  // component completes so only dA and dH remain live across components.
+  template <
+      typename PolyReal,
+      typename LoadD,
+      typename LoadB,
+      typename LoadB0,
+      typename Emit>
+  static def V_dV_emit(
+      LoadD load_D,
+      Real3 H,
+      Real3 A,
+      LoadB load_B,
+      LoadB0 load_B0,
+      TMOL_DEVICE_REF(HBondPairParams<Real> const) pair_params,
+      TMOL_DEVICE_REF(HBondPolynomials<PolyReal> const) polynomials,
+      HBondGlobalParams<Real> global_params,
+      Emit emit) -> Real {
+    int const hyb = int(pair_params.acceptor_hybridization);
+    Real E = AH_dist_V(A, H, polynomials.AHdist_poly);
+    E += AHD_angle_V(A, H, load_D(), polynomials.cosAHD_poly);
+    {
+      Real3 const B = load_B();
+      if (hyb == AcceptorHybridization::sp2) {
+        E += _BAH_angle_base_form_V(B, A, H, polynomials.cosBAH_poly);
+        Real const BAH = pt_interior_angle<Real>::V(B, A, H);
+        Real const B0BAH = dihedral_angle<Real>::V(load_B0(), B, A, H);
+        E += sp2chi_energy_V(
+            BAH,
+            B0BAH,
+            global_params.hb_sp2_BAH180_rise,
+            global_params.hb_sp2_range_span,
+            global_params.hb_sp2_outer_width);
+      } else if (hyb == AcceptorHybridization::ring) {
+        Real3 const Bm = (B + load_B0()) * Real(0.5);
+        E += _BAH_angle_base_form_V(Bm, A, H, polynomials.cosBAH_poly);
+      } else if (hyb == AcceptorHybridization::sp3) {
+        using tmol::portable::math::exp;
+        using tmol::portable::math::log;
+        Real const fade = global_params.hb_sp3_softmax_fade;
+        Real const PxH =
+            _BAH_angle_base_form_V(B, A, H, polynomials.cosBAH_poly);
+        Real const PxH0 =
+            _BAH_angle_base_form_V(load_B0(), A, H, polynomials.cosBAH_poly);
+        E += log(exp(PxH * fade) + exp(PxH0 * fade)) / fade;
+      } else {
+#if !defined(__CUDACC__) && !TMOL_PORTABLE_METAL
+        throw std::runtime_error("Invalid acceptor_hybridization.");
+#endif
+      }
+    }
+
+    float const ad_weight =
+        pair_params.acceptor_weight * pair_params.donor_weight;
+    E *= ad_weight;
+    if (E > Real(0.1)) return Real(0);
+
+    Real fade_deriv = Real(1);
+    Real E_out = E;
+    if (E > Real(-0.1)) {
+      fade_deriv = Real(-5) * E + Real(0.5);
+      E_out = Real(-0.025) + Real(0.5) * E - Real(2.5) * E * E;
+    }
+    Real const grad_scale = Real(ad_weight) * fade_deriv;
+
+    // Component 1: AH distance
+    Real3 dE_dA, dE_dH;
+    {
+      auto const ah = AH_dist_V_dV(A, H, polynomials.AHdist_poly);
+      dE_dA = get<1>(ah);
+      dE_dH = get<2>(ah);
+    }
+
+    // Component 2: AHD angle (scatter D immediately)
+    {
+      auto const ahd = AHD_angle_V_dV(A, H, load_D(), polynomials.cosAHD_poly);
+      dE_dA += get<1>(ahd);
+      dE_dH += get<2>(ahd);
+      emit(0, get<3>(ahd) * grad_scale);
+    }
+
+    // Components 3 & 4: BAH angle and B0BAH chi (scatter B and B0)
+    if (hyb == AcceptorHybridization::sp2) {
+      Real3 const B = load_B();
+      Real3 dE_dB;
+      {
+        auto const bah =
+            _BAH_angle_base_form_V_dV(B, A, H, polynomials.cosBAH_poly);
+        dE_dB = get<1>(bah);
+        dE_dA += get<2>(bah);
+        dE_dH += get<3>(bah);
+      }
+      Real3 const B0 = load_B0();
+      Real const BAH = pt_interior_angle<Real>::V(B, A, H);
+      Real const B0BAH = dihedral_angle<Real>::V(B0, B, A, H);
+      Real dE_dBAH, dE_dB0BAH;
+      {
+        auto const sp2 = sp2chi_energy_V_dV(
+            BAH,
+            B0BAH,
+            global_params.hb_sp2_BAH180_rise,
+            global_params.hb_sp2_range_span,
+            global_params.hb_sp2_outer_width);
+        dE_dBAH = get<1>(sp2);
+        dE_dB0BAH = get<2>(sp2);
+      }
+      if (dE_dBAH != Real(0)) {
+        auto const ang = hbond_angle_V_dV(B, A, H);
+        dE_dB += dE_dBAH * ang.dV_dA;
+        dE_dA += dE_dBAH * ang.dV_dB;
+        dE_dH += dE_dBAH * ang.dV_dC;
+      }
+      if (dE_dB0BAH != Real(0)) {
+        auto const axis = B - A;
+        if ((B0 - B).cross(axis).squaredNorm() != Real(0)
+            && (H - A).cross(axis).squaredNorm() != Real(0)) {
+          auto const tor = dihedral_angle<Real>::V_dV(B0, B, A, H);
+          emit(4, (dE_dB0BAH * grad_scale) * tor.dV_dI);
+          dE_dB += dE_dB0BAH * tor.dV_dJ;
+          dE_dA += dE_dB0BAH * tor.dV_dK;
+          dE_dH += dE_dB0BAH * tor.dV_dL;
+        }
+      }
+      emit(3, dE_dB * grad_scale);
+    } else if (hyb == AcceptorHybridization::ring) {
+      Real3 const Bm = (load_B() + load_B0()) * Real(0.5);
+      auto const bah =
+          _BAH_angle_base_form_V_dV(Bm, A, H, polynomials.cosBAH_poly);
+      Real3 const dBm = get<1>(bah) * (Real(0.5) * grad_scale);
+      emit(3, dBm);
+      emit(4, dBm);
+      dE_dA += get<2>(bah);
+      dE_dH += get<3>(bah);
+    } else if (hyb == AcceptorHybridization::sp3) {
+      using tmol::portable::math::exp;
+      Real const fade = global_params.hb_sp3_softmax_fade;
+      Real3 const B = load_B();
+      Real const PxH = _BAH_angle_base_form_V(B, A, H, polynomials.cosBAH_poly);
+      Real3 const B0 = load_B0();
+      Real const PxH0 =
+          _BAH_angle_base_form_V(B0, A, H, polynomials.cosBAH_poly);
+      Real const e0 = exp(PxH * fade);
+      Real const e1 = exp(PxH0 * fade);
+      Real const inv_sum = Real(1) / (e0 + e1);
+      Real const w0 = e0 * inv_sum;
+      Real const w1 = e1 * inv_sum;
+      {
+        auto const bah =
+            _BAH_angle_base_form_V_dV(B, A, H, polynomials.cosBAH_poly);
+        emit(3, (w0 * grad_scale) * get<1>(bah));
+        dE_dA += w0 * get<2>(bah);
+        dE_dH += w0 * get<3>(bah);
+      }
+      {
+        auto const bah0 =
+            _BAH_angle_base_form_V_dV(B0, A, H, polynomials.cosBAH_poly);
+        emit(4, (w1 * grad_scale) * get<1>(bah0));
+        dE_dA += w1 * get<2>(bah0);
+        dE_dH += w1 * get<3>(bah0);
+      }
+    }
+
+    emit(2, dE_dA * grad_scale);
+    emit(1, dE_dH * grad_scale);
+    return E_out;
   }
 };
 

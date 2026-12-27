@@ -9,8 +9,9 @@ import attr
 import numpy as np
 from cattr import structure
 
-from tmol_core._yaml import _load_yaml
+from ._yaml import _load_yaml
 from .content_hash import _content_hash
+from .mirrored_dunbrack import _LazyMirroredLibraryMixin
 from .library_records import (
     RamaMappingParams,
     OmegaBBDepMappingParams,
@@ -29,7 +30,25 @@ from .metal_coordination import MetalCoordinationDatabase
 from .na_torsion import NaTorsionDatabase
 
 
-def _readonly(arr):
+def _archive_array(data, key, dtype=None):
+    """Freeze an independently decoded NPZ member in owned storage."""
+    arr = np.asarray(data[key], dtype=dtype)
+    if not arr.flags.owndata:
+        # np.load returns a fresh 1-D owner reshaped to the NPY header. Reuse
+        # that allocation only for a full C-order view of the same dtype.
+        owner = arr.base
+        if (
+            isinstance(owner, np.ndarray)
+            and owner.flags.owndata
+            and owner.ndim == 1
+            and arr.flags.c_contiguous
+            and owner.dtype == arr.dtype
+            and owner.size == arr.size > 0
+        ):
+            owner.resize(arr.shape)
+            arr = owner
+        else:
+            arr = arr.copy()
     arr.setflags(write=False)
     return arr
 
@@ -40,9 +59,7 @@ def _load_backbone_tables(path, record_type, array_fields):
             record_type(
                 table_id=str(data[f"t{i}__table_id"]),
                 **{
-                    field: _readonly(
-                        np.asarray(data[f"t{i}__{field}"], dtype=np.float32).copy()
-                    )
+                    field: _archive_array(data, f"t{i}__{field}", dtype=np.float32)
                     for field in array_fields
                 },
                 bbstep=tuple(float(x) for x in data[f"t{i}__bbstep"]),
@@ -50,6 +67,13 @@ def _load_backbone_tables(path, record_type, array_fields):
             )
             for i in range(int(data["__n_tables"]))
         )
+
+
+def _load_backbone_db(cls, path, raw_type, lookup_attr):
+    rows = structure(_load_yaml(path), raw_type)
+    tables = cls.load_tables_from_npz(os.path.splitext(path)[0] + ".npz")
+    db = cls("", getattr(rows, lookup_attr), tables)
+    return attr.evolve(db, uniq_id=db.content_id())
 
 
 @attr.s(auto_attribs=True, frozen=True, slots=True)
@@ -82,11 +106,7 @@ class RamaDatabase:
 
     @classmethod
     def from_file(cls, path):
-        rows = structure(_load_yaml(path), _RamaLookupRaw)
-        stem = os.path.splitext(path)[0]
-        tables = cls.load_tables_from_npz(stem + ".npz")
-        database = cls("", rows.rama_lookup, tables)
-        return attr.evolve(database, uniq_id=database.content_id())
+        return _load_backbone_db(cls, path, _RamaLookupRaw, "rama_lookup")
 
     def content_id(self):
         return _content_hash(self.rama_lookup, self.rama_tables)
@@ -119,11 +139,7 @@ class OmegaBBDepDatabase:
 
     @classmethod
     def from_file(cls, path):
-        rows = structure(_load_yaml(path), _OmegaBBDepLookupRaw)
-        stem = os.path.splitext(path)[0]
-        tables = cls.load_tables_from_npz(stem + ".npz")
-        database = cls("", rows.omega_bbdep_lookup, tables)
-        return attr.evolve(database, uniq_id=database.content_id())
+        return _load_backbone_db(cls, path, _OmegaBBDepLookupRaw, "omega_bbdep_lookup")
 
     def content_id(self):
         return _content_hash(self.bbdep_omega_lookup, self.bbdep_omega_tables)
@@ -170,7 +186,7 @@ class _DunbrackLookupRaw:
 
 
 @attr.s(auto_attribs=True, slots=True, frozen=True)
-class DunbrackRotamerLibrary:
+class DunbrackRotamerLibrary(_LazyMirroredLibraryMixin):
     dun_lookup: Tuple[DunMappingParams, ...]
     rotameric_libraries: Tuple[RotamericAADunbrackLibrary, ...] = ()
     semi_rotameric_libraries: Tuple[SemiRotamericAADunbrackLibrary, ...] = ()
@@ -189,71 +205,41 @@ class DunbrackRotamerLibrary:
         ``rot{i}__...`` / ``semi{i}__...`` prefixes, plus ``__n_rot``
         and ``__n_semi`` counters.
         """
-        rot_data_fields = (
-            "rotamers",
-            "rotamer_probabilities",
-            "rotamer_means",
-            "rotamer_stdvs",
-            "prob_sorted_rot_inds",
-            "backbone_dihedral_start",
-            "backbone_dihedral_step",
-            "rotamer_alias",
-        )
 
-        def _load_rot_data(data, prefix: str) -> RotamericDataForAA:
-            mirror_key = prefix + "data__backbone_is_mirrored"
-            source_key = prefix + "data__backbone_source_start"
-            return RotamericDataForAA(
-                **{
-                    field: _readonly(np.asarray(data[prefix + "data__" + field]).copy())
-                    for field in rot_data_fields
-                },
-                backbone_is_mirrored=(
-                    bool(data[mirror_key]) if mirror_key in data else False
-                ),
-                backbone_source_start=(
-                    _readonly(np.asarray(data[source_key]).copy())
-                    if source_key in data
-                    else None
-                ),
-            )
-
+        required = [
+            f.name for f in attr.fields(RotamericDataForAA) if f.default is attr.NOTHING
+        ]
         with np.load(npz_path, allow_pickle=False) as data:
-            n_rot = int(data["__n_rot"])
-            n_semi = int(data["__n_semi"])
-            rot_libs_out = []
-            for i in range(n_rot):
-                prefix = f"rot{i}__"
-                rot_libs_out.append(
-                    RotamericAADunbrackLibrary(
-                        table_name=str(data[prefix + "table_name"]),
-                        rotameric_data=_load_rot_data(data, prefix),
-                    )
-                )
-            semi_libs_out = []
-            for i in range(n_semi):
-                prefix = f"semi{i}__"
-                semi_libs_out.append(
-                    SemiRotamericAADunbrackLibrary(
-                        table_name=str(data[prefix + "table_name"]),
-                        rotameric_data=_load_rot_data(data, prefix),
-                        non_rot_chi_start=float(data[prefix + "non_rot_chi_start"]),
-                        non_rot_chi_step=float(data[prefix + "non_rot_chi_step"]),
-                        non_rot_chi_period=float(data[prefix + "non_rot_chi_period"]),
-                        rotameric_chi_rotamers=_readonly(
-                            np.asarray(data[prefix + "rotameric_chi_rotamers"]).copy()
-                        ),
-                        nonrotameric_chi_probabilities=_readonly(
-                            np.asarray(
-                                data[prefix + "nonrotameric_chi_probabilities"]
-                            ).copy()
-                        ),
-                        rotamer_boundaries=_readonly(
-                            np.asarray(data[prefix + "rotamer_boundaries"]).copy()
-                        ),
-                    )
-                )
-        return (tuple(rot_libs_out), tuple(semi_libs_out))
+
+            def entries(kind, lib_type):
+                for i in range(int(data[f"__n_{kind}"])):
+                    prefix = f"{kind}{i}__"
+                    name = str(data[prefix + "table_name"])
+                    rot = prefix + "data__"
+                    fields = {key: _archive_array(data, rot + key) for key in required}
+                    if (key := rot + "backbone_is_mirrored") in data:
+                        fields["backbone_is_mirrored"] = bool(data[key])
+                    if (key := rot + "backbone_source_start") in data:
+                        fields["backbone_source_start"] = _archive_array(data, key)
+                    extra = {}
+                    if kind == "semi":
+                        for key in (
+                            "non_rot_chi_start",
+                            "non_rot_chi_step",
+                            "non_rot_chi_period",
+                        ):
+                            extra[key] = float(data[prefix + key])
+                        for key in (
+                            "rotameric_chi_rotamers",
+                            "nonrotameric_chi_probabilities",
+                            "rotamer_boundaries",
+                        ):
+                            extra[key] = _archive_array(data, prefix + key)
+                    yield lib_type(name, RotamericDataForAA(**fields), **extra)
+
+            return tuple(entries("rot", RotamericAADunbrackLibrary)), tuple(
+                entries("semi", SemiRotamericAADunbrackLibrary)
+            )
 
     @classmethod
     def from_file(cls, path):

@@ -32,14 +32,46 @@ class ParameterDatabase:
     @classmethod
     def get_default(cls) -> "ParameterDatabase":
         """Load one read-only database per frontend, even on concurrent first use."""
-        if cls.__dict__.get("_default") is None:
-            with cls._default_lock:
-                if cls.__dict__.get("_default") is None:
-                    cls._default = cls._load_default()
-        return cls._default
+        try:
+            # Each frontend owns its singleton, even when its parent is initialized.
+            if (database := cls.__dict__["_default"]) is not None:
+                return database
+        except KeyError:
+            pass
+        with cls._default_lock:
+            if cls.__dict__.get("_default") is None:
+                cls._default = cls._load_default()
+            return cls._default
 
     scoring: object = attr.ib()
     chemical: PatchedChemicalDatabase = attr.ib()
+
+    def __getstate__(self):
+        state = object.__getstate__(self)
+
+        def strip(d):
+            return {k: v for k, v in d.items() if k != "_default_plan_scorers"}
+
+        if isinstance(state, tuple):
+            dict_state, slot_state = state
+            return (strip(dict_state) if dict_state is not None else None, slot_state)
+        return strip(state) if isinstance(state, dict) else state
+
+    def __setstate__(self, state):
+        if isinstance(state, tuple):
+            dict_state, slot_state = state
+            if dict_state is not None:
+                self.__dict__.update(dict_state)
+            if slot_state is not None:
+                for key, value in slot_state.items():
+                    object.__setattr__(self, key, value)
+        elif isinstance(state, dict):
+            self.__dict__.update(state)
+
+    def __copy__(self):
+        copied = type(self).__new__(type(self))
+        copied.__setstate__(self.__getstate__())
+        return copied
 
     @staticmethod
     def _load_scoring(path):
@@ -64,7 +96,11 @@ class ParameterDatabase:
     def _from_file_with_chemical(cls, path, patched_chemdb):
         """Load scoring tables for an explicitly supplied immutable chemistry."""
         scoring = cls._load_scoring(os.path.join(path, "scoring"))
+        return cls._from_scoring_and_chemical(scoring, patched_chemdb)
 
+    @classmethod
+    def _from_scoring_and_chemical(cls, scoring, patched_chemdb):
+        """Combine scoring tables with immutable chemistry and D-residue mirrors."""
         # a d-amino acid's rotamer statistics are its l form's at negated
         #    torsions; the mirrored libraries are built here rather than stored,
         #    since which residues need them is a property of the chemical database
@@ -144,14 +180,7 @@ class ParameterDatabase:
     def create_stable_subset(
         self, desired_names: list[str], desired_variants: list[str]
     ) -> "ParameterDatabase":
-        """Create a ParameterDatabase representing a subset of the
-        RefinedResidueTypes in this PD's PatchedChemicalDatabase from a list
-        of RRT names and patched with the given variants (identified by their
-        display names) where the order in which RRTs will appear in the subset
-        will be stable over time (as long as this source PCD is only accumulating
-        new RRTs over time and not losing the RRTs that it starts with).
-
-        """
+        """Patch the named base residues in caller order with the selected variants."""
         chem_db = self.chemical
         base_rts = {x.name: x for x in chem_db.residues if x.name == x.base_name}
         try:
@@ -171,11 +200,7 @@ class ParameterDatabase:
             atom_types=chem_db.atom_types,
             residues=unpatched_residue_subset,
             variants=desired_variants,
-            # An alias whose target the subset kept still reads: dropping them
-            # left the atomworks reader unable to resolve MSE to MET while the
-            # default database resolved it, so the two disagreed on the same
-            # file with neither raising. CanonicalOrdering filters again on the
-            # residue types it ends up with.
+            # Keep aliases such as MSE only if their target (MET) survived.
             name3_aliases=tuple(
                 alias
                 for alias in chem_db.name3_aliases

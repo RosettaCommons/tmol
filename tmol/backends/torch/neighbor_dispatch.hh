@@ -6,6 +6,7 @@
 #include <vector>
 
 #include <tmol/backends/torch/torch_common.hh>
+#include <tmol/backends/torch/torch_dispatch_decls.hh>
 #include <tmol/score/common/device_operations.hh>
 #include <tmol/score/common/sphere_overlap.impl.hh>
 
@@ -58,11 +59,12 @@ std::pair<TPack<Real, 2, D>, TPack<Real, 3, D>> compute_rot_and_block_spheres(
     const Tensor& n_atoms_t) {
   int64_t n_rots = coord_offset.size(0);
   int64_t n_poses = first_bt.size(0), max_blocks = first_bt.size(1);
-  auto rs = D == Device::CPU ? TPack<Real, 2, D>::zeros({n_rots, 4})
-                             : TPack<Real, 2, D>::empty({n_rots, 4});
+  constexpr int64_t sphere_cols = 10;
+  auto rs = D == Device::CPU ? TPack<Real, 2, D>::zeros({n_rots, sphere_cols})
+                             : TPack<Real, 2, D>::empty({n_rots, sphere_cols});
   auto bs = D == Device::CPU
-                ? TPack<Real, 3, D>::zeros({n_poses, max_blocks, 4})
-                : TPack<Real, 3, D>::empty({n_poses, max_blocks, 4});
+                ? TPack<Real, 3, D>::zeros({n_poses, max_blocks, sphere_cols})
+                : TPack<Real, 3, D>::empty({n_poses, max_blocks, sphere_cols});
   score::common::sphere_overlap::
       compute_rot_spheres<NeighborOps, D, Real, int32_t>::f(
           mgr,
@@ -123,34 +125,6 @@ TPack<int32_t, 2, D> resolve_rot_dispatch(
 }
 
 }  // namespace detail
-
-template <Device D>
-struct NeighborDispatch {
- private:
-  template <typename Fn>
-  static auto with_real(const Tensor& anchor, const char* name, Fn fn) {
-    if constexpr (D == Device::MPS) {
-      detail::check_mps_f32(anchor, name);
-      return fn(float{});
-    } else {
-      return dispatch_float_ret<D>(anchor, fn);
-    }
-  }
-
- public:
-  // Define these out of class so extern template keeps CUDA kernel
-  // instantiation in the nvcc translation unit, including under GCC.
-  static Tensor build_compact_block_neighbors(
-      const Tensor& rot_coords, const std::vector<Tensor>& a, double reach);
-  static std::vector<Tensor> rotamer_spheres(
-      const Tensor& rot_coords, const std::vector<Tensor>& a);
-  static Tensor rotamer_dispatch_page(
-      const Tensor& block_spheres,
-      const std::vector<Tensor>& a,
-      double reach,
-      int64_t cand_begin,
-      int64_t cand_end);
-};
 
 template <Device D>
 Tensor NeighborDispatch<D>::build_compact_block_neighbors(

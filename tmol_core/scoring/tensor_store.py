@@ -24,7 +24,11 @@ import zstandard
 
 from tmol_core.pack.tensor_opth import pack_rotamer_layouts, validate_seed
 from tmol_core.runtime import Array, Device
-from tmol_core.scoring.tensor_energy import HEADER_LIMIT, tensor_runtime_id
+from tmol_core.scoring.tensor_energy import (
+    HEADER_LIMIT,
+    is_zstd_tensor_record,
+    tensor_runtime_id,
+)
 
 if TYPE_CHECKING:
     from tmol_core.io.methyl_branches import MethylBranch
@@ -32,6 +36,8 @@ if TYPE_CHECKING:
 
 TENSOR_STORE_SCHEMA = "tmol.energy_tensor_store.v2"
 DEFAULT_SQLITE_THRESHOLD = 4096
+_JSON_SCALARS = frozenset((str, int, float, bool, type(None)))
+_dump_row_json = json.JSONEncoder(sort_keys=True, separators=(",", ":")).encode
 
 
 def sha256_file(path: Path) -> str:
@@ -42,24 +48,20 @@ def sha256_file(path: Path) -> str:
 def atomic_json(path: Path, payload: Any) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
-    tmp.write_text(json.dumps(payload, sort_keys=True, separators=(",", ":")))
+    tmp.write_text(_dump_row_json(payload))
     os.replace(tmp, path)
 
 
 def storage_digest(key: str) -> str:
-    return (
-        key
-        if len(key) == 64 and all(c in "0123456789abcdef" for c in key)
-        else hashlib.sha256(key.encode()).hexdigest()
-    )
+    if len(key) == 64 and all(c in "0123456789abcdef" for c in key):
+        return key
+    return hashlib.sha256(key.encode()).hexdigest()
 
 
 def sharded_file(base: Path, digest: str, name: str) -> Path:
     root = base.resolve()
-    flat = base / name
-    if flat.is_file():
-        candidate = flat
-    else:
+    candidate = base / name
+    if not candidate.is_file():
         shard = digest[:2]
         if len(shard) != 2 or shard in (".", "..") or "/" in shard or "\\" in shard:
             raise ValueError("Tensor record path leaves its archive")
@@ -162,19 +164,19 @@ class SqliteRowMap(Mapping[str, dict[str, Any]]):
         self._count = expected_count
         self._max_row_bytes = max_row_bytes
         self._lock = threading.Lock()
-        self._dctx = zstandard.ZstdDecompressor()
         self._conn: sqlite3.Connection | None = self._connect()
         actual = self._conn.execute("SELECT COUNT(*) FROM rows").fetchone()
         if not actual or int(actual[0]) != expected_count:
             self._conn.close()
             raise ValueError("Tensor row SQLite count differs from manifest")
-        self._fetch_row = lru_cache(maxsize=8192)(self._query_row)
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(
             f"{self._db_path.as_uri()}?mode=ro", uri=True, check_same_thread=False
         )
         conn.execute("PRAGMA query_only = ON")
+        self._dctx = zstandard.ZstdDecompressor()
+        self._fetch_row = lru_cache(maxsize=8192)(self._query_row)
         return conn
 
     def _ensure_process_local(self) -> None:
@@ -183,8 +185,6 @@ class SqliteRowMap(Mapping[str, dict[str, Any]]):
             return
         # Never reuse an inherited lock or SQLite connection across os.fork().
         self._lock = threading.Lock()
-        self._dctx = zstandard.ZstdDecompressor()
-        self._fetch_row.cache_clear()
         if self._conn is not None:
             self._conn = self._connect()
         self._pid = pid
@@ -196,14 +196,13 @@ class SqliteRowMap(Mapping[str, dict[str, Any]]):
 
     def _query_row(self, key: str) -> dict[str, Any] | None:
         with self._lock:
-            cur = (
-                self._require_conn()
-                .execute("SELECT payload FROM rows WHERE key = ?", (key,))
-                .fetchone()
-            )
-            if cur is None:
+            conn = self._require_conn()
+            row = conn.execute(
+                "SELECT payload FROM rows WHERE key = ?", (key,)
+            ).fetchone()
+            if row is None:
                 return None
-            raw = cur[0]
+            raw = row[0]
             if not isinstance(raw, (bytes, bytearray, memoryview)):
                 raise ValueError("Corrupt SQLite tensor row payload")
             try:
@@ -255,13 +254,13 @@ class SqliteRowMap(Mapping[str, dict[str, Any]]):
             self._pid = pid
             self._lock = threading.Lock()
             self._conn = None
-            self._fetch_row.cache_clear()
-            return
         with self._lock:
             if self._conn is not None:
                 self._conn.close()
                 self._conn = None
-            self._fetch_row.cache_clear()
+            # An in-flight miss can publish after close. Detach its entire LRU
+            # so subsequent readers always reach the closed-connection check.
+            self._fetch_row = self._query_row
 
 
 def _is_row_file(name: str) -> bool:
@@ -289,10 +288,7 @@ def reusable_sealed_manifest(
         ex = json.loads(mf_path.read_text())
     except (OSError, json.JSONDecodeError):
         return None
-    if not isinstance(ex, dict):
-        return None
-    ps = ex.get("parameters")
-    if not isinstance(ps, Mapping):
+    if not isinstance(ex, dict) or not isinstance(ps := ex.get("parameters"), Mapping):
         return None
     pfile = str(ps.get("file", "parameters.bin"))
     if (
@@ -341,7 +337,7 @@ def write_sqlite_index(
 
     def encoded_rows():
         for key, row in iter_rows:
-            raw = json.dumps(row, sort_keys=True, separators=(",", ":")).encode()
+            raw = _dump_row_json(row).encode()
             if len(raw) > HEADER_LIMIT:
                 raise ValueError(f"SQLite row {key!r} exceeds {HEADER_LIMIT} bytes")
             yield key, str(row.get("id", key)), cctx.compress(raw)
@@ -371,23 +367,19 @@ def extract_loader_keys(
     batch: Any,
     batch_keys: Callable[[Any], Sequence[str]] | str | None,
 ) -> tuple[str, ...]:
-    fields = ("keys", "key", "ids", "id")
     if callable(batch_keys):
         seq = batch_keys(batch)
     else:
+        fields = ("keys", "key", "ids", "id")
+        mapping = isinstance(batch, Mapping)
         name = batch_keys or next(
-            (
-                x
-                for x in fields
-                if (x in batch if isinstance(batch, Mapping) else hasattr(batch, x))
-            ),
-            None,
+            (k for k in fields if (k in batch if mapping else hasattr(batch, k))), None
         )
         if not isinstance(name, str):
             raise TypeError(
                 "Pass batch_keys='<field>' or a callable to prefetch_loader"
             )
-        seq = batch[name] if isinstance(batch, Mapping) else getattr(batch, name)
+        seq = batch[name] if mapping else getattr(batch, name)
     if isinstance(seq, str):
         seq = (seq,)
     return tuple(str(x) for x in seq)
@@ -421,17 +413,28 @@ def _manifest_fields(metadata):
     return _json_fields(fields)
 
 
+def _read_json_object(
+    path: Path, invalid_msg: str, not_dict_msg: str | None = None
+) -> dict[str, Any]:
+    try:
+        saved = json.loads(path.read_text())
+    except json.JSONDecodeError as error:
+        raise ValueError(invalid_msg) from error
+    if not isinstance(saved, dict):
+        raise ValueError(invalid_msg if not_dict_msg is None else not_dict_msg)
+    return saved
+
+
 def _workspace_fields(root, runtime_id):
     """Keep fields added by writers and overrides from the last seal."""
     fields = {}
     for path in (root / "workspace.json", root / "manifest.json"):
         if path.is_file():
-            try:
-                saved = json.loads(path.read_text())
-            except json.JSONDecodeError as error:
-                raise ValueError(f"Invalid JSON in {path.name}") from error
-            if not isinstance(saved, dict):
-                raise ValueError(f"Expected JSON object in {path.name}")
+            saved = _read_json_object(
+                path,
+                f"Invalid JSON in {path.name}",
+                f"Expected JSON object in {path.name}",
+            )
             if saved.get("runtime_id") != runtime_id:
                 raise ValueError(
                     "EnergyTensorStore workspace runtime_id differs from current runtime"
@@ -689,6 +692,18 @@ def _layout_bytes(value):
     return 0 if isinstance(value, int) else value.nbytes
 
 
+def _copy_and_sha256(src: Path, dst: Path) -> tuple[int, str]:
+    """Copy a verified binary shard while computing its byte length and SHA-256."""
+    buf = memoryview(bytearray(1 << 20))
+    hasher = hashlib.sha256()
+    with src.open("rb", buffering=0) as fin, dst.open("wb") as fout:
+        while n := fin.readinto(buf):
+            chunk = buf[:n]
+            fout.write(chunk)
+            hasher.update(chunk)
+        return fout.tell(), hasher.hexdigest()
+
+
 class BaseEnergyTensorStore:
     """Framework-neutral sharded EnergyTensorStore base (LRU + async prefetch)."""
 
@@ -734,12 +749,7 @@ class BaseEnergyTensorStore:
             raise FileNotFoundError(
                 f"Sealed manifest.json missing under {self.root}; call seal()"
             )
-        try:
-            manifest = json.loads(mf_path.read_text())
-        except json.JSONDecodeError as error:
-            raise ValueError("Invalid EnergyTensorStore manifest JSON") from error
-        if not isinstance(manifest, dict):
-            raise ValueError("Invalid EnergyTensorStore manifest JSON")
+        manifest = _read_json_object(mf_path, "Invalid EnergyTensorStore manifest JSON")
         expected_rid = tensor_runtime_id() if runtime_id is None else str(runtime_id)
         if manifest.get("schema") != TENSOR_STORE_SCHEMA:
             raise ValueError("Unsupported EnergyTensorStore schema")
@@ -752,16 +762,15 @@ class BaseEnergyTensorStore:
             raise ValueError("Invalid EnergyTensorStore parameter manifest")
         pfile = str(pspec.get("file", "parameters.bin"))
         ppath = (self.root / pfile).resolve()
-        if ppath.parent != self.root or not matches_file_spec(
-            ppath, pspec, max_bytes=max_parameter_bytes
-        ):
+        if ppath.parent != self.root:
             raise ValueError(f"Shared {pfile} missing, oversized, or checksum differs")
-        params = self._param_cls.load(
+        params = self._param_cls._load_checked(
             ppath,
             expected_rid,
             device=target_dev,
             max_bytes=max_parameter_bytes,
-            _verify_keys=False,
+            verify_keys=False,
+            file_spec=pspec,
         )
         self._prepare_parameters(params, score_dtype)
         if params.nbytes > max_parameter_bytes:
@@ -811,13 +820,11 @@ class BaseEnergyTensorStore:
         self._bind_lock = threading.Lock()
         self._prefetched: OrderedDict[str, tuple[int, Future]] = OrderedDict()
         self._deferred_keys: tuple[str, ...] | None = None
-        self._executor = (
-            ThreadPoolExecutor(
+        self._executor = None
+        if prefetch_workers > 0 and not closed:
+            self._executor = ThreadPoolExecutor(
                 max_workers=prefetch_workers, thread_name_prefix="tmol-energy-store"
             )
-            if prefetch_workers > 0 and not closed
-            else None
-        )
         self._packed_batches = OrderedDict()
         self._packed_bytes = 0
         self._pid = os.getpid()
@@ -880,7 +887,7 @@ class BaseEnergyTensorStore:
         pass
 
     @classmethod
-    def _merge_parameter_shards(cls, root: Path, expected_rid: str) -> Any:
+    def _collect_parameter_shards(cls, root: Path) -> list[Path]:
         # A migrated binary shard takes precedence over its old Torch copy.
         paths: dict[Path, Path] = {}
         for suffix in cls._parameter_suffixes:
@@ -891,11 +898,7 @@ class BaseEnergyTensorStore:
                 paths.setdefault(shard.with_suffix(""), shard)
         if not paths:
             raise FileNotFoundError(f"No parameter shards found under {root}")
-        merged = cls._param_cls(expected_rid)
-        for path in sorted(paths.values()):
-            loaded = cls._param_cls.load(path, expected_rid, device="cpu")
-            merged._tables.update(loaded._tables)
-        return merged
+        return sorted(paths.values())
 
     def __enter__(self) -> Self:
         return self
@@ -938,41 +941,85 @@ class BaseEnergyTensorStore:
         manifest_extra: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Seal prepared records for training, reusing an unchanged index."""
+        return cls._seal(
+            root,
+            sqlite_threshold=sqlite_threshold,
+            runtime_id=runtime_id,
+            manifest_extra=manifest_extra,
+        )
+
+    @classmethod
+    def _seal(
+        cls,
+        root: str | Path,
+        *,
+        sqlite_threshold: int = DEFAULT_SQLITE_THRESHOLD,
+        runtime_id: str | None = None,
+        manifest_extra: Mapping[str, Any] | None = None,
+        _known_shard: tuple[Path, tuple[int, int, int], Any] | None = None,
+    ) -> dict[str, Any]:
         sroot = Path(root).resolve()
         records_dir, rows_dir = sroot / "records", sroot / "rows"
         rid = tensor_runtime_id() if runtime_id is None else str(runtime_id)
         extra = _workspace_fields(sroot, rid)
         extra.update(_manifest_fields(manifest_extra))
-        merged = cls._merge_parameter_shards(sroot, rid)
-        reused = reusable_sealed_manifest(
-            sroot, rid, merged.nbytes, sqlite_threshold, extra
-        )
+        shard_paths = cls._collect_parameter_shards(sroot)
+        sole_bin: Path | None = None
+        merged = None
+        if _known_shard is not None and len(shard_paths) == 1:
+            known_path, known_version, known_params = _known_shard
+            if (
+                shard_paths[0].resolve() == known_path.resolve()
+                and is_zstd_tensor_record(known_path)
+                and known_params.runtime_id == rid
+                and not known_params._derived
+                and _shard_version(known_path) == known_version
+            ):
+                merged = known_params
+                sole_bin = known_path
+        if merged is None:
+            merged = cls._param_cls(rid)
+            for path in shard_paths:
+                loaded = cls._param_cls.load(path, rid, device="cpu")
+                merged._tables.update(loaded._tables)
+            if len(shard_paths) == 1 and is_zstd_tensor_record(shard_paths[0]):
+                sole_bin = shard_paths[0]
+        nbytes = merged.nbytes
+        reused = reusable_sealed_manifest(sroot, rid, nbytes, sqlite_threshold, extra)
         if reused is not None:
             return reused
 
-        by_digest = {
-            p.stem: p
-            for pat in ("*.json", "*/*.json")
-            for p in (rows_dir.glob(pat) if rows_dir.is_dir() else ())
-            if _is_row_file(p.name)
-        }
-        if not (row_files := [by_digest[k] for k in sorted(by_digest)]):
+        row_paths = (p for pat in ("*.json", "*/*.json") for p in rows_dir.glob(pat))
+        by_digest = {p.stem: p for p in row_paths if _is_row_file(p.name)}
+        if not by_digest:
             raise FileNotFoundError(f"No prepared row files found under {rows_dir}")
 
         ppath, tmp_p = sroot / "parameters.bin", sroot / "parameters.bin.tmp"
-        merged.save(tmp_p)
-        _invalidate_seal(sroot)
-        os.replace(tmp_p, ppath)
-        check_sha = len(row_files) <= sqlite_threshold
+        if sole_bin is not None and sole_bin.resolve() == ppath.resolve():
+            _invalidate_seal(sroot)
+            p_bytes, p_sha256 = ppath.stat().st_size, sha256_file(ppath)
+        elif sole_bin is not None:
+            p_bytes, p_sha256 = _copy_and_sha256(sole_bin, tmp_p)
+            _invalidate_seal(sroot)
+            os.replace(tmp_p, ppath)
+        else:
+            param_spec = merged.save(tmp_p)
+            _invalidate_seal(sroot)
+            os.replace(tmp_p, ppath)
+            if isinstance(param_spec, Mapping) and "bytes" in param_spec:
+                p_bytes, p_sha256 = int(param_spec["bytes"]), str(param_spec["sha256"])
+            else:
+                p_bytes, p_sha256 = ppath.stat().st_size, sha256_file(ppath)
+        check_sha = len(by_digest) <= sqlite_threshold
 
         def iter_validated() -> Iterator[tuple[str, dict[str, Any]]]:
             seen: set[str] = set()
-            for rf in row_files:
-                row = _flat_row(json.loads(rf.read_text()))
-                if (ukey := str(row.get("key", rf.stem))) in seen:
+            for digest in sorted(by_digest):
+                row = _flat_row(json.loads(by_digest[digest].read_text()))
+                if (ukey := str(row.get("key", digest))) in seen:
                     raise ValueError(f"Duplicate structure key {ukey!r} while sealing")
                 seen.add(ukey)
-                verify_store_record(records_dir, row, rf.stem, check_sha=check_sha)
+                verify_store_record(records_dir, row, digest, check_sha=check_sha)
                 yield ukey, row
 
         manifest: dict[str, Any] = {
@@ -981,15 +1028,15 @@ class BaseEnergyTensorStore:
             "runtime_id": rid,
             "parameters": {
                 "file": ppath.name,
-                "bytes": ppath.stat().st_size,
-                "nbytes": merged.nbytes,
-                "sha256": sha256_file(ppath),
+                "bytes": p_bytes,
+                "nbytes": nbytes,
+                "sha256": p_sha256,
             },
         }
-        if len(row_files) > sqlite_threshold:
-            manifest["rows_sqlite"] = write_sqlite_index(sroot, iter_validated())
-        else:
+        if check_sha:
             manifest["rows"] = dict(iter_validated())
+        else:
+            manifest["rows_sqlite"] = write_sqlite_index(sroot, iter_validated())
         atomic_json(sroot / "manifest.json", manifest)
         (sroot / ".unsealed").unlink(missing_ok=True)
         return manifest
@@ -1008,7 +1055,12 @@ class BaseEnergyTensorStore:
         seal: bool = True,
         device: Any = None,
     ) -> Path:
-        """Prepare and seal files, using relative paths without extensions as directory keys."""
+        """Prepare and seal files, using relative paths without extensions as directory keys.
+
+        For parallel preparation across workers, pass distinct ``shard_index``
+        values with a shared ``shard_count`` and ``seal=False``, then call
+        ``seal(root)`` once after all workers finish.
+        """
         items = discover_structure_files(files)
         with cls._prepare_shard(
             root, shard_index, shard_count, runtime_id, seal
@@ -1036,7 +1088,12 @@ class BaseEnergyTensorStore:
         overwrite: bool = False,
         seal: bool = True,
     ) -> Path:
-        """Prepare and seal uniquely keyed, unpadded singleton poses."""
+        """Prepare and seal uniquely keyed, unpadded singleton poses.
+
+        For parallel preparation across workers, pass distinct ``shard_index``
+        values with a shared ``shard_count`` and ``seal=False``, then call
+        ``seal(root)`` once after all workers finish.
+        """
         raw = pose_stacks.items() if isinstance(pose_stacks, Mapping) else pose_stacks
         items = [(str(k), pose) for k, pose in raw]
         if not items:
@@ -1069,7 +1126,12 @@ class BaseEnergyTensorStore:
         ) as writer:
             yield writer
         if seal:
-            cls.seal(writer.root, runtime_id=runtime_id)
+            known_shard = (
+                (writer._shard_param_path, writer._saved_version, writer.parameters)
+                if writer._saved_version is not None
+                else None
+            )
+            cls._seal(writer.root, runtime_id=runtime_id, _known_shard=known_shard)
 
     def _reset_after_fork(self, *, closing=False) -> None:
         if self._pid == os.getpid():
@@ -1091,7 +1153,12 @@ class BaseEnergyTensorStore:
     def metadata(self, key: str) -> dict[str, Any]:
         """Return a copy, including nested fields and the record descriptor."""
         self._require_open()
-        return deepcopy(_flat_row(self.rows[key]))
+        row = _flat_row(self.rows[key])
+        memo = {}
+        for field, value in row.items():
+            if type(value) not in _JSON_SCALARS:
+                row[field] = deepcopy(value, memo)
+        return row
 
     def stats(self) -> dict[str, int]:
         self._reset_after_fork()
@@ -1119,10 +1186,9 @@ class BaseEnergyTensorStore:
             self._packed_bytes = self._cached_gpu_bytes = 0
         self._deferred_keys = None
         with self._prefetch_lock:
-            futs = [fut for _, fut in self._prefetched.values()]
-            self._prefetched.clear()
+            pending, self._prefetched = self._prefetched, OrderedDict()
             self._prefetched_bytes = 0
-        for fut in futs:
+        for _, fut in pending.values():
             fut.cancel()
 
     def close(self) -> None:
@@ -1310,12 +1376,12 @@ class BaseEnergyTensorStore:
     def _acquire_batch(self, keys: Sequence[str]) -> dict[str, Any]:
         """Borrow cached plans for scoring without rebuilding their scorers."""
         self._require_open()
-        if not (unique := self._batch_sizes(keys)):
+        if not (sizes := self._batch_sizes(keys)):
             return {}
         with self._bind_lock:
-            staged = {k: self._cache_lookup(k) for k in unique}
-        missing = [k for k, bound in staged.items() if bound is None]
-        self._cache_misses += len(missing)
+            staged = {k: self._cache_lookup(k) for k in sizes}
+            missing = [k for k, plan in staged.items() if plan is None]
+            self._cache_misses += len(missing)
         futures = {}
         if missing:
             with self._prefetch_lock:
@@ -1323,13 +1389,12 @@ class BaseEnergyTensorStore:
                     if (item := self._prefetched.pop(key, None)) is not None:
                         self._prefetched_bytes -= item[0]
                         futures[key] = item[1]
-                hits = len(futures)
+                self._prefetch_hits += len(futures)
                 executor = self._executor
-                if executor is not None and len(missing) - hits > 1:
+                if executor is not None and len(missing) - len(futures) > 1:
                     for k in missing:
                         if k not in futures:
                             futures[k] = executor.submit(self._load_plan_worker, k)
-            self._prefetch_hits += hits
         for k in missing:
             if k in futures:
                 plan, ev = futures[k].result()
@@ -1342,7 +1407,7 @@ class BaseEnergyTensorStore:
                 # close() may have cleared the cache while we waited for I/O.
                 self._require_open()
                 staged[k] = bound = self._bind_plan(k, plan)
-                self._cache_insert(k, bound, unique)
+                self._cache_insert(k, bound, sizes)
         # Submit lookahead after admission so overlapping keys hit the cache.
         if (deferred := self._deferred_keys) is not None:
             self._deferred_keys = None
@@ -1382,9 +1447,9 @@ class BaseEnergyTensorStore:
 
         be = backend_for_array(heavies[0])
         normalized = {k: tuple(p) for k in unique if (p := plans.get(k))}
-        cached = {k: unique[k]._methyl for k in normalized}
-        if not cached:
+        if not normalized:
             return heavies
+        cached = {k: unique[k]._methyl for k in normalized}
         missing = [k for k, v in cached.items() if v is None or v[0] != normalized[k]]
         if missing:
             # Download all uncached mappings together.
@@ -1402,15 +1467,15 @@ class BaseEnergyTensorStore:
                 cached[key] = unique[key]._methyl = (plan, indices)
                 start += len(mapping)
 
-        counts = [len(h) for h in heavies]
-        table = np.concatenate([cached[k][1] for k in keys if k in cached])
-        start = offset = 0
-        for key, count in zip(keys, counts, strict=True):
-            if key in cached:
-                end = start + len(cached[key][1])
-                table[start:end, :4] += offset
-                start = end
-            offset += count
+        counts = list(map(len, heavies))
+        rows = [cached[k][1] for k in keys if k in cached]
+        if len(keys) == 1:
+            table = rows[0]
+        else:
+            table = np.concatenate(rows)
+            offsets = np.cumsum([0, *counts[:-1]], dtype=np.int64)
+            offsets = offsets[[k in cached for k in keys]]
+            table[:, :4] += np.repeat(offsets, list(map(len, rows)))[:, None]
         indices = be.from_numpy(table, device=self.device, dtype=be.idx_dtype)
         coords = be.concatenate(heavies)
         order = be.arange(len(coords), device=self.device, dtype=be.idx_dtype)

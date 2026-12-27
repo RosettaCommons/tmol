@@ -47,37 +47,41 @@ struct build_don_water {
   }
 
   static TMOL_HOST_DEVICE_FUNC dV_t dV(Real3 D, Real3 H, Real dist) {
-    Real dhx = -D[0] + H[0];
-    Real dhx2 = dhx * dhx;
-    Real dhy = -D[1] + H[1];
-    Real dhy2 = dhy * dhy;
-    Real dhz = -D[2] + H[2];
-    Real dhz2 = dhz * dhz;
-    Real dh2 = dhx2 + dhy2 + dhz2;
-    Real dist_norm = dist / tmol::portable::math::sqrt(dh2);
-    Real dist_norm_deriv = dist_norm / dh2;
+    Real3 const delta = H - D;
+    Real const dh2 = delta.squaredNorm();
+    if (dh2 == Real(0)) return {RealMat::Identity(), RealMat::Zero()};
+    return dV_from_frame(delta, dh2, dist / tmol::portable::math::sqrt(dh2));
+  }
 
-    tmol::portable::Mat<Real, 3, 3> dW_dD;
-    dW_dD(0, 0) = dhx2 * dist_norm / dh2 + (1 - dist_norm);
-    dW_dD(0, 1) = dhy * dhx * dist_norm_deriv;
-    dW_dD(0, 2) = dhz * dhx * dist_norm_deriv;
-    dW_dD(1, 0) = dhy * dhx * dist_norm_deriv;
-    dW_dD(1, 1) = dhy2 * dist_norm_deriv + (1 - dist_norm);
-    dW_dD(1, 2) = dhz * dhy * dist_norm_deriv;
-    dW_dD(2, 0) = dhz * dhx * dist_norm_deriv;
-    dW_dD(2, 1) = dhz * dhy * dist_norm_deriv;
-    dW_dD(2, 2) = dhz2 * dist_norm_deriv + (1 - dist_norm);
+  static TMOL_HOST_DEVICE_FUNC dV_t
+  dV_from_frame(Real3 delta, Real dh2, Real dist_norm) {
+    if (dh2 == Real(0)) return {RealMat::Identity(), RealMat::Zero()};
+    Real const dhx = delta[0];
+    Real const dhy = delta[1];
+    Real const dhz = delta[2];
+    Real const inv_dh2 = Real(1) / dh2;
 
-    tmol::portable::Mat<Real, 3, 3> dW_dH;
-    dW_dH(0, 0) = dist_norm - dhx * dist_norm_deriv * dhx;
-    dW_dH(0, 1) = -dhy * dist_norm_deriv * dhx;
-    dW_dH(0, 2) = -dhx * dhz * dist_norm_deriv;
-    dW_dH(1, 0) = -dhx * dist_norm_deriv * dhy;
-    dW_dH(1, 1) = dist_norm - dhy * dist_norm_deriv * dhy;
-    dW_dH(1, 2) = -dhz * dist_norm_deriv * dhy;
-    dW_dH(2, 0) = -dhx * dist_norm_deriv * dhz;
-    dW_dH(2, 1) = -dhy * dist_norm_deriv * dhz;
-    dW_dH(2, 2) = dist_norm - dhz * dist_norm_deriv * dhz;
+    RealMat dW_dH;
+    dW_dH(0, 0) = dist_norm * (Real(1) - dhx * dhx * inv_dh2);
+    dW_dH(0, 1) = -dist_norm * (dhy * dhx * inv_dh2);
+    dW_dH(0, 2) = -dist_norm * (dhx * dhz * inv_dh2);
+    dW_dH(1, 0) = dW_dH(0, 1);
+    dW_dH(1, 1) = dist_norm * (Real(1) - dhy * dhy * inv_dh2);
+    dW_dH(1, 2) = -dist_norm * (dhz * dhy * inv_dh2);
+    dW_dH(2, 0) = dW_dH(0, 2);
+    dW_dH(2, 1) = dW_dH(1, 2);
+    dW_dH(2, 2) = dist_norm * (Real(1) - dhz * dhz * inv_dh2);
+
+    RealMat dW_dD;
+    dW_dD(0, 0) = Real(1) - dW_dH(0, 0);
+    dW_dD(0, 1) = -dW_dH(0, 1);
+    dW_dD(0, 2) = -dW_dH(0, 2);
+    dW_dD(1, 0) = -dW_dH(1, 0);
+    dW_dD(1, 1) = Real(1) - dW_dH(1, 1);
+    dW_dD(1, 2) = -dW_dH(1, 2);
+    dW_dD(2, 0) = -dW_dH(2, 0);
+    dW_dD(2, 1) = -dW_dH(2, 1);
+    dW_dD(2, 2) = Real(1) - dW_dH(2, 2);
 
     return {dW_dD, dW_dH};
   }
@@ -285,20 +289,23 @@ TMOL_DEVICE_FUNC void build_water_for_don(
   int const d = tile.data->don_hvy_inds[donor];
   bonded_atom::BlockCentricAtom<typename Ctx::Inputs::Index> const heavy{
       tile.block_ind, tile.block_type, d};
-  auto H = common::coord_from_shared(tile.data->coords, h);
-  auto D = load_coord(heavy, tile, ctx, tile_start);
-  Real const dist = ctx.global_params[0].lkb_water_dist;
   int const atom = tile.rot_coord_offset + d;
   int const slot = tile.data->which_donH_for_hvy[donor];
   if constexpr (Ctx::backward) {
-    auto dW = build_don_water<Real>::dV(D, H, dist);
-    auto grad = pass.dE_dWxyz[atom][slot];
+    Real const dist = ctx.global_params[0].lkb_water_dist;
+    auto const H = common::coord_from_shared(tile.data->coords, h);
+    auto const D = load_coord(heavy, tile, ctx, tile_start);
+    auto const dW = build_don_water<Real>::dV(D, H, dist);
+    auto const grad = pass.dE_dWxyz[atom][slot];
     accumulate_water_derivative<Dev>(pass.dE_d_pose_coords[atom], dW.dD, grad);
     accumulate_water_derivative<Dev>(
         pass.dE_d_pose_coords[tile.rot_coord_offset + tile_start + h],
         dW.dH,
         grad);
   } else {
+    Real const dist = ctx.global_params[0].lkb_water_dist;
+    auto const H = common::coord_from_shared(tile.data->coords, h);
+    auto const D = load_coord(heavy, tile, ctx, tile_start);
     pass.water_coords[atom][slot] = build_don_water<Real>::V(D, H, dist);
   }
 }
@@ -333,7 +340,10 @@ TMOL_DEVICE_FUNC void build_water_for_acc(
   }
 
   int const i = tile.data->acc_inds[acc_ind];
-  auto Axyz = common::coord_from_shared(tile.data->coords, i);
+  int const atom = tile.rot_coord_offset + tile_start + i;
+  // Donor waters occupy the first slots on a shared heavy atom.
+  int const slot = water_ind + tile.data->acc_n_attached_H[acc_ind];
+  auto const Axyz = common::coord_from_shared(tile.data->coords, i);
   typename Ctx::Inputs::Bonds bonds{
       tile.block_ind,
       tile.block_type,
@@ -346,21 +356,18 @@ TMOL_DEVICE_FUNC void build_water_for_acc(
       ctx.block_type_atoms_forming_chemical_bonds};
   bonded_atom::BlockCentricAtom<Int> A{
       tile.block_ind, tile.block_type, tile_start + i};
-  auto bases = hbond::RotamerCentricAcceptorBases<Int>::for_acceptor(
+  auto const bases = hbond::RotamerCentricAcceptorBases<Int>::for_acceptor(
       A, hyb, bonds, ctx.block_type_atom_is_hydrogen);
 
   // An undefined frame leaves the slot NaN and contributes no derivative.
   if (bases.B.atom == -1 || bases.B0 == bases.B) return;
-  auto Bxyz = load_coord(bases.B, tile, ctx, tile_start);
-  auto B0xyz = load_coord(bases.B0, tile, ctx, tile_start);
+  auto const Bxyz = load_coord(bases.B, tile, ctx, tile_start);
+  auto const B0xyz = load_coord(bases.B0, tile, ctx, tile_start);
   bool const ring = hyb == Hybrid::ring;
-  int const atom = tile.rot_coord_offset + A.atom;
-  // Donor waters occupy the first slots on a shared heavy atom.
-  int const slot = water_ind + tile.data->acc_n_attached_H[acc_ind];
   if constexpr (Ctx::backward) {
-    auto dW = build_acc_water<Real>::dV(
+    auto const dW = build_acc_water<Real>::dV(
         Axyz, Bxyz, B0xyz, params.lkb_water_dist, ang, tor, ring);
-    auto grad = pass.dE_dWxyz[atom][slot];
+    auto const grad = pass.dE_dWxyz[atom][slot];
     // Scatter to the same pose and lockstep copy that load_coord read.
     int const b = rot_coord_offset_for(bases.B, tile, ctx) + bases.B.atom;
     int const b0 = rot_coord_offset_for(bases.B0, tile, ctx) + bases.B0.atom;

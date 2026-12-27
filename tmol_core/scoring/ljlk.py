@@ -102,13 +102,28 @@ def lk_isotropic_coefficients(dgfree, lk_lambda):
     return -dgfree / (2 * 5.56832799683 * lk_lambda), 1 / (lk_lambda * lk_lambda)
 
 
+def pack_ljlk_type_flags(p, *, include_hydrogen=True):
+    """Pack boolean atom-type flags into one exact integer-valued float column."""
+    flags = (
+        p["is_donor"]
+        + 2 * p["is_hydroxyl"]
+        + 4 * p["is_polarh"]
+        + 8 * p["is_acceptor"]
+        + 16 * p["is_carbon_lk"]
+    )
+    if include_hydrogen:
+        flags = flags + 32 * p["is_hydrogen"]
+    return flags
+
+
 def ljlk_type_columns(p, sqrt):
     """Native column order for pre-cast fields on either host or device."""
     return (
         p["lj_radius"],
         sqrt(p["lj_wdepth"]),
-        *(p[name] for name in LJLK_NATIVE_TYPE_FIELDS[2:]),
+        p["lk_volume"],
         *lk_isotropic_coefficients(p["lk_dgfree"], p["lk_lambda"]),
+        pack_ljlk_type_flags(p, include_hydrogen=True),
     )
 
 

@@ -2,19 +2,19 @@ import attr
 import pandas
 import torch
 
-from tmol.types._torch import Tensor
-from tmol.types._tensor import TensorGroup
+from tmol.database.scoring import LJLKDatabase
 from tmol.types._attrs import ValidateAttrs
 from tmol.types._functional import _validate_args
-from tmol.database.scoring import LJLKDatabase
+from tmol.types._tensor import TensorGroup
+from tmol.types._torch import Tensor
 from tmol_core.chemical.patching import PatchedChemicalDatabase
-
-from .._chemical_database import AtomTypeParamResolver
 from tmol_core.scoring.ljlk import (
     LJLK_FIELDS,
     ljlk_type_parameters,
     validate_block_type,
 )
+
+from .._chemical_database import AtomTypeParamResolver
 
 
 @attr.s(auto_attribs=True, slots=True, frozen=True)
@@ -26,8 +26,6 @@ class LJLKGlobalParams(TensorGroup):
     lj_hbond_dis: Tensor[torch.float32][...]
     lj_hbond_hdis: Tensor[torch.float32][...]
     lk_min_dis2sigma: Tensor[torch.float32][...]
-
-    # not clear if this belongs here or in a separate class
     lkb_water_dist: Tensor[torch.float32][...]
     lkb_water_angle_sp2: Tensor[torch.float32][...]
     lkb_water_angle_sp3: Tensor[torch.float32][...]
@@ -44,42 +42,23 @@ class LJLKTypeParams(TensorGroup):
     lk_dgfree: Tensor[torch.float32][...]
     lk_lambda: Tensor[torch.float32][...]
     lk_volume: Tensor[torch.float32][...]
-
-    # Parameters imported from chemical database
     is_acceptor: Tensor[bool][...]
     acceptor_hybridization: Tensor[torch.int][...]
-
     is_donor: Tensor[bool][...]
-
     is_hydroxyl: Tensor[bool][...]
     is_polarh: Tensor[bool][...]
-
     is_hydrogen: Tensor[bool][...]
-
-    # atom types Rosetta flattens LK desolvation for in C-C pairs
     is_carbon_lk: Tensor[bool][...]
 
 
 @attr.s(frozen=True, slots=True, auto_attribs=True)
 class LJLKParamResolver(ValidateAttrs):
-    """Container for global/type/pair parameters, indexed by atom type name.
+    """Container for global/type/pair parameters, indexed by atom type name."""
 
-    Param resolver stores pair parameters for a collection of atom types, using
-    a pandas Index to map from string atom type to a resolver-specific integer type
-    index.
-    """
-
-    # str->int index from atom type name to index within parameter tensors
     atom_type_index: pandas.Index
-
-    # shape [1] global parameters
     global_params: LJLKGlobalParams
-
-    # shape [n] per-type parameters, source params used to calculate pair parameters
     type_params: LJLKTypeParams
-
     device: torch.device
-
     invalid_type_parameters: dict = attr.ib(factory=dict)
 
     def validate_block_type(self, block_type):
@@ -111,11 +90,16 @@ class LJLKParamResolver(ValidateAttrs):
     @classmethod
     def _from_host(cls, atom_types, database, host):
         device = atom_types.device
+        non_blocking = device.type == "cuda"
         global_params = LJLKGlobalParams(
             **{
                 name: torch.tensor(
-                    getattr(database.global_parameters, name), device=device
-                ).reshape(-1)
+                    getattr(database.global_parameters, name),
+                    dtype=torch.float32,
+                    device="cpu",
+                )
+                .reshape(-1)
+                .to(device, non_blocking=non_blocking)
                 for name in attr.fields_dict(LJLKGlobalParams)
             }
         )
@@ -123,8 +107,8 @@ class LJLKParamResolver(ValidateAttrs):
             **attr.asdict(atom_types.params, recurse=False),
             **{
                 name: torch.tensor(
-                    host.values[:, i], dtype=torch.float32, device=device
-                )
+                    host.values[:, i], dtype=torch.float32, device="cpu"
+                ).to(device, non_blocking=non_blocking)
                 for i, name in enumerate(LJLK_FIELDS)
             },
             is_carbon_lk=torch.from_numpy(host.is_carbon_lk).to(device),

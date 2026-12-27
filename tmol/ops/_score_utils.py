@@ -212,15 +212,11 @@ def calculate_block_pair_ddg(
         )
         pose_stack = run_cart_min(pose_stack, sfxn, coord_mask)
 
-    # Expanded masks describe one interface for every pose. Project those
-    # pairs directly so the scorer can omit inactive term matrices.
-    shared = (
-        not memory_efficient
-        and single_block_indices is None
-        and mask.stride(0) == 0
-        and (mask2 is None or mask2.stride(0) == 0)
-    )
-    if shared:
+    # Project a shared interface only once. A single-pose standard scorer can
+    # also project its active lanes without allocating the inactive matrices.
+    shared = mask.stride(0) == 0 and (mask2 is None or mask2.stride(0) == 0)
+    default_reduction = not memory_efficient and single_block_indices is None
+    if shared and default_reduction:
         mask = mask[0]
         if mask2 is not None:
             mask2 = mask2[0]
@@ -229,7 +225,15 @@ def calculate_block_pair_ddg(
     scorer = sfxn.render_block_pair_scoring_module(
         pose_stack, interaction_only=sets_are_disjoint
     )
-    if shared:
+    if default_reduction and (
+        shared
+        or (
+            pose_stack.n_poses == 1
+            and getattr(scorer, "_interaction_lanes", None) is not None
+        )
+    ):
+        if not shared:
+            mask, other_mask = mask[0], other_mask[0]
         pairs = _cross_block_mask(mask, other_mask).nonzero()
         ddg_scores = scorer.score_interactions(
             pose_stack.coords, pairs, sum_terms=False
@@ -281,7 +285,7 @@ def per_residue_block_pair_energies(block_pair_scores: torch.Tensor) -> torch.Te
         Per-residue energies with the same leading dimension(s) as the
         input: ``[n_poses, n_blocks]`` or ``[n_terms, n_poses, n_blocks]``.
     """
-    diag = torch.diagonal(block_pair_scores, dim1=-2, dim2=-1).clone()
+    diag = torch.diagonal(block_pair_scores, dim1=-2, dim2=-1)
     symmetrized = block_pair_scores + block_pair_scores.transpose(-2, -1)
     torch.diagonal(symmetrized, dim1=-2, dim2=-1).zero_()
     return diag + 0.5 * symmetrized.sum(dim=-1)
@@ -591,25 +595,10 @@ def compute_block_adjacency(
         ("block_centroids", block_centroids),
         ("block_furthest_dist", block_furthest_dist),
     )
-    n_poses, n_blocks, _ = block_centroids.shape
-
-    # Pairwise centroid distance [n_poses, n_blocks, n_blocks]
     diff = block_centroids.unsqueeze(2) - block_centroids.unsqueeze(1)
-    centroid_dists = torch.sqrt((diff**2).sum(dim=3))
-
-    # Sum of furthest distances [n_poses, n_blocks, n_blocks]
+    centroid_dists = diff.square_().sum(dim=-1).sqrt_()
     dist_sum = block_furthest_dist.unsqueeze(2) + block_furthest_dist.unsqueeze(1)
-
-    # Adjacent if centroid distance < furthest distance sum + constant
+    # A NaN in either block already makes the comparison false.
     adjacency = centroid_dists < (dist_sum + constant)
-
-    # Exclude self (diagonal)
-    adjacency = adjacency & ~torch.eye(
-        n_blocks, dtype=torch.bool, device=block_centroids.device
-    ).unsqueeze(0)
-
-    # Exclude NaN blocks (padding / zero-atom blocks)
-    has_nan = torch.isnan(block_furthest_dist)  # [n_poses, n_blocks]
-    adjacency = adjacency & ~has_nan.unsqueeze(2) & ~has_nan.unsqueeze(1)
-
+    adjacency.diagonal(dim1=-2, dim2=-1).fill_(False)
     return adjacency

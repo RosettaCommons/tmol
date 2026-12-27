@@ -1,10 +1,7 @@
-// Exact-math CUDA Torch bridge translation unit (compiled WITHOUT
-// --use_fast_math).
-#include <tmol/backends/torch/torch_exact_kernels.hh>
-
-namespace tmol::torch_bridge {
-template struct ExactDispatch<Device::CUDA>;
-}  // namespace tmol::torch_bridge
+// Exact-math CUDA Torch bridge: WholePosePlan CUDA orchestrator (compiled
+// WITHOUT --use_fast_math; calls fast-math nonbonded launchers via
+// PlanNonbondedCuda).
+#include <tmol/kernels/whole_pose_plan.hh>
 
 namespace tmol::kernels {
 void execute_whole_pose_plan_cuda_entry(

@@ -1,5 +1,11 @@
 """Portable score arguments and topology for whole poses and rotamers."""
 
+from __future__ import annotations
+
+from typing import Any
+
+import numpy as np
+
 from tmol_core.scoring.channels import (
     MOVABLE_BLOCK_TERMS,
     NATIVE_SCORES,
@@ -13,6 +19,51 @@ from tmol_core.scoring.na_torsion_params import (
 )
 
 TENSOR_SCORE_SCHEMA = "tmol.tensor-scoring.v2"
+_TABLE_CHUNK = 256 * 1024
+_DEDUP_INLINE_BYTES = 64
+
+
+def _same_table(a: np.ndarray, b: np.ndarray) -> bool:
+    """Compare exact bytes, including NaN payloads and signed zeros."""
+    if a.dtype != b.dtype or a.shape != b.shape:
+        return False
+    if a is b:
+        return True
+    # Bound the comparison buffer for multi-megabyte rotamer tables.
+    left, right = a.ravel().view(np.uint8), b.ravel().view(np.uint8)
+    chunk = _TABLE_CHUNK
+    return all(
+        np.array_equal(left[i : i + chunk], right[i : i + chunk])
+        for i in range(0, left.size, chunk)
+    )
+
+
+def _array_dedup_lookup(
+    small_index: dict[tuple[Any, tuple[int, ...], bytes], Any],
+    large_buckets: dict[tuple[Any, ...], list[tuple[np.ndarray, Any]]],
+    data: np.ndarray,
+    kind: Any,
+) -> tuple[Any | None, tuple[Any, ...], bool]:
+    """Exact byte-identity lookup without hashing multi-megabyte tables."""
+    if data.nbytes <= _DEDUP_INLINE_BYTES:
+        key = (kind, data.shape, data.tobytes())
+        return small_index.get(key), key, True
+    raw = data.ravel().view(np.uint8)
+    mid = (raw.size - 16) // 2
+    bucket_key = (
+        kind,
+        data.shape,
+        raw[:16].tobytes(),
+        raw[mid : mid + 16].tobytes(),
+        raw[-16:].tobytes(),
+    )
+    bucket = large_buckets.get(bucket_key)
+    if bucket is not None:
+        for prev, idx in bucket:
+            if _same_table(data, prev):
+                return idx, bucket_key, False
+    return None, bucket_key, False
+
 
 # Both records start with a presence flag and seven topology arrays, then
 # the native parameter tables and scalar attributes.
@@ -100,8 +151,9 @@ class ScoreRecord:
         self.share_blocks = share_blocks
         # Different term wrappers can refer to the same arrays. Deduplicate
         # them within this pose and keep the short local keys on disk.
-        self._local = type(parameters)(parameters.runtime_id)
-        self._local_keys = {}
+        self._local_small: dict[tuple[Any, tuple[int, ...], bytes], str] = {}
+        self._local_large: dict[tuple[Any, ...], list[tuple[np.ndarray, str]]] = {}
+        self._local_tensors: dict[str, Any] = {}
         self._local_refs = {}
 
     @staticmethod
@@ -122,6 +174,25 @@ class ScoreRecord:
             if key == "na_torsion" and not term["zero"]:
                 _check_na_arguments(len(term["arguments"]))
 
+    def _add_local(self, value) -> str:
+        arr = self.parameters._to_numpy(value)
+        if arr is None:
+            raise ValueError("Unsupported shared scoring tensor")
+        data = np.asarray(arr, order="C")
+        found, dedup_key, is_small = _array_dedup_lookup(
+            self._local_small, self._local_large, data, data.dtype
+        )
+        if found is not None:
+            return found
+        key = str(len(self._local_tensors))
+        owned = data.copy()
+        if is_small:
+            self._local_small[dedup_key] = key
+        else:
+            self._local_large.setdefault(dedup_key, []).append((owned, key))
+        self._local_tensors[key] = self.parameters._table(owned, self.parameters.device)
+        return key
+
     def _encode(self, value, shared=False, *, slot=None):
         if type(value) in (int, float, bool, type(None)):
             return ("scalar", value)
@@ -131,8 +202,7 @@ class ScoreRecord:
         # alive until export finishes so its id cannot be reused.
         if (cached := self._local_refs.get(id(value))) is not None:
             return cached[1]
-        digest = self._local._add(value)
-        key = self._local_keys.setdefault(digest, str(len(self._local_keys)))
+        key = self._add_local(value)
         ref = ("local", key)
         self._local_refs[id(value)] = (value, ref)
         return ref
@@ -153,7 +223,9 @@ class ScoreRecord:
             "cutoff": cutoff,
         }
         if not self.rotamers:
-            entry["n_atoms"] = self._encode(n_atoms, self.share_blocks)
+            entry["n_atoms"] = self._encode(
+                n_atoms, self.share_blocks, slot=("_n_atoms", name)
+            )
         return entry
 
     def finish(self, shape, terms, weights):
@@ -165,8 +237,5 @@ class ScoreRecord:
             "coordinate_shape": tuple(shape),
             "terms": terms,
             "weights": self._encode(weights, True),
-            "tensors": {
-                key: self._local._tables[digest]
-                for digest, key in self._local_keys.items()
-            },
+            "tensors": self._local_tensors,
         }

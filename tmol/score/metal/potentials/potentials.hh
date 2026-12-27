@@ -18,19 +18,31 @@ using namespace tmol::score::common;
 
 using tmol::portable::Vec;
 
+template <tmol::Device D, typename GradReal, typename Real>
+TMOL_DEVICE_FUNC void accumulate_metal_grad(
+    TView<Vec<GradReal, 3>, 2, D> dV_dx, int atom_ind, Vec<Real, 3> const& g) {
+  accumulate<D, Vec<GradReal, 3>>::add(
+      dV_dx[0][atom_ind],
+      Vec<GradReal, 3>{GradReal(g[0]), GradReal(g[1]), GradReal(g[2])});
+}
+
 // Radial and lateral harmonic on one occupied site, plus its well depth.
 // virt_ind < 0 marks an untemplated site, which has no lateral term.
-template <typename Real, tmol::Device D>
+template <
+    typename Real,
+    tmol::Device D,
+    typename EnergyReal = Real,
+    typename GradReal = Real>
 TMOL_DEVICE_FUNC void accumulate_metal_site(
     TView<Vec<Real, 3>, 1, D> coords,
     int metal_ind,
     int virt_ind,
     int donor_ind,
     MetalSiteParams<Real> const& p,
-    TView<Vec<Real, 3>, 2, D> dV_dx,
+    TView<Vec<GradReal, 3>, 2, D> dV_dx,
     bool compute_derivs,
     Real dTdV,
-    Real* V) {
+    EnergyReal* V) {
   Vec<Real, 3> const metal = coords[metal_ind];
   Vec<Real, 3> const delta = coords[donor_ind] - metal;
   Real const r = delta.norm();
@@ -58,40 +70,46 @@ TMOL_DEVICE_FUNC void accumulate_metal_site(
   }
 
   if (V != nullptr) {
-    accumulate<D, Real>::add(*V, score);
+    accumulate<D, EnergyReal>::add(*V, EnergyReal(score) * EnergyReal(dTdV));
   }
   if (compute_derivs) {
-    accumulate<D, Vec<Real, 3>>::add(dV_dx[0][donor_ind], dE_ddelta * dTdV);
-    accumulate<D, Vec<Real, 3>>::add(
-        dV_dx[0][metal_ind], (-dE_ddelta - dE_dray) * dTdV);
+    accumulate_metal_grad<D, GradReal, Real>(
+        dV_dx, donor_ind, dE_ddelta * dTdV);
+    accumulate_metal_grad<D, GradReal, Real>(
+        dV_dx, metal_ind, (-dE_ddelta - dE_dray) * dTdV);
     if (virt_ind >= 0) {
-      accumulate<D, Vec<Real, 3>>::add(dV_dx[0][virt_ind], dE_dray * dTdV);
+      accumulate_metal_grad<D, GradReal, Real>(dV_dx, virt_ind, dE_dray * dTdV);
     }
   }
 }
 
 // Harmonic on one metal-virtual or virtual-virtual separation.
-template <typename Real, tmol::Device D>
+template <
+    typename Real,
+    tmol::Device D,
+    typename EnergyReal = Real,
+    typename GradReal = Real>
 TMOL_DEVICE_FUNC void accumulate_metal_fan_pair(
     TView<Vec<Real, 3>, 1, D> coords,
     int a_ind,
     int b_ind,
     MetalFanParams<Real> const& p,
-    TView<Vec<Real, 3>, 2, D> dV_dx,
+    TView<Vec<GradReal, 3>, 2, D> dV_dx,
     bool compute_derivs,
     Real dTdV,
-    Real* V) {
+    EnergyReal* V) {
   Vec<Real, 3> const sep = coords[a_ind] - coords[b_ind];
   Real const dist = sep.norm();
   Real const k = 1 / (p.sd * p.sd);
   Real const stretch = dist - p.l0;
   if (V != nullptr) {
-    accumulate<D, Real>::add(*V, stretch * stretch * k);
+    accumulate<D, EnergyReal>::add(
+        *V, EnergyReal(stretch * stretch * k) * EnergyReal(dTdV));
   }
   if (compute_derivs && dist > 0) {
     Vec<Real, 3> const dE_da = (2 * stretch * k / dist) * sep;
-    accumulate<D, Vec<Real, 3>>::add(dV_dx[0][a_ind], dE_da * dTdV);
-    accumulate<D, Vec<Real, 3>>::add(dV_dx[0][b_ind], -dE_da * dTdV);
+    accumulate_metal_grad<D, GradReal, Real>(dV_dx, a_ind, dE_da * dTdV);
+    accumulate_metal_grad<D, GradReal, Real>(dV_dx, b_ind, -dE_da * dTdV);
   }
 }
 
@@ -99,7 +117,12 @@ TMOL_DEVICE_FUNC void accumulate_metal_fan_pair(
 // where the metal-donor-metal angle reaches its minimum with both metals at
 // their ideal donor distances d1 and d2; the width maps the angular width onto
 // the separation there.
-template <typename Real, tmol::Device D, typename Int>
+template <
+    typename Real,
+    tmol::Device D,
+    typename Int,
+    typename EnergyReal = Real,
+    typename GradReal = Real>
 TMOL_DEVICE_FUNC void accumulate_metal_bridge(
     TView<Vec<Real, 3>, 1, D> coords,
     Int a_ind,
@@ -107,10 +130,10 @@ TMOL_DEVICE_FUNC void accumulate_metal_bridge(
     Real d1,
     Real d2,
     MetalBridgeParams<Real> const& p,
-    TView<Vec<Real, 3>, 2, D> dV_dx,
+    TView<Vec<GradReal, 3>, 2, D> dV_dx,
     bool compute_derivs,
     Real dTdV,
-    Real* V) {
+    EnergyReal* V) {
   if (p.floor <= 0) {
     return;  // a donor with no floor puts no wall on its metals
   }
@@ -130,12 +153,13 @@ TMOL_DEVICE_FUNC void accumulate_metal_bridge(
   Real const k = 1 / (sd * sd);
   Real const short_by = floor - dist;
   if (V != nullptr) {
-    accumulate<D, Real>::add(*V, short_by * short_by * k);
+    accumulate<D, EnergyReal>::add(
+        *V, EnergyReal(short_by * short_by * k) * EnergyReal(dTdV));
   }
   if (compute_derivs && dist > 0) {
     Vec<Real, 3> const dE_da = (-2 * short_by * k / dist) * sep;
-    accumulate<D, Vec<Real, 3>>::add(dV_dx[0][a_ind], dE_da * dTdV);
-    accumulate<D, Vec<Real, 3>>::add(dV_dx[0][b_ind], -dE_da * dTdV);
+    accumulate_metal_grad<D, GradReal, Real>(dV_dx, a_ind, dE_da * dTdV);
+    accumulate_metal_grad<D, GradReal, Real>(dV_dx, b_ind, -dE_da * dTdV);
   }
 }
 

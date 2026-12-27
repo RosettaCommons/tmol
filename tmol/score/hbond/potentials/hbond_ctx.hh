@@ -174,6 +174,9 @@ struct HBondCtxT {
 #if !TMOL_PORTABLE_METAL
   // Optional device scalar weight for fused multi-term accumulation.
   const Real* score_weight = nullptr;
+  // Optional contiguous [poses, max_n_blocks, 10] sphere+AABB bounds for
+  // early rejection of inter-block pairs farther than max_ha_dis.
+  const Real* block_bounds = nullptr;
 #endif
 };
 

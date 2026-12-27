@@ -1,14 +1,9 @@
 import torch
 
-from tmol_core.geometry import (  # noqa: F401
-    numpy_coord_dihedrals as _numpy_coord_dihedrals,
-)  # noqa: F401
-
 from tmol.types._functional import _validate_args
 from tmol.types._torch import Tensor
 
 Coord64Array = Tensor[torch.double][:, 3]
-Angles = Tensor[float][:]
 
 
 @_validate_args
@@ -45,8 +40,8 @@ def coord_dihedrals(
     #     minus component that aligns with bc
     # w = projection of cd onto plane perpendicular to bc
     #     cd minus component that aligns with bc
-    v = ba - torch.sum(ba * ubc, dim=1).reshape((-1, 1)) * ubc
-    w = cd - torch.sum(cd * ubc, dim=1).reshape((-1, 1)) * ubc
+    v = ba - torch.sum(ba * ubc, dim=1, keepdim=True) * ubc
+    w = cd - torch.sum(cd * ubc, dim=1, keepdim=True) * ubc
 
     # angle between v and w in a plane is the torsion angle
     # v and w may not be normalized but that's fine since tan is y/x

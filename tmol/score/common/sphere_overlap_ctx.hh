@@ -28,6 +28,10 @@ struct BlockSpheresCtxT {
     return block_spheres[pose_ind_for_rot[rot]][block_ind_for_rot[rot]];
   }
 
+  TMOL_HOST_DEVICE_FUNC bool has_aabb() const {
+    return block_spheres.size(2) >= 10;
+  }
+
   template <typename F>
   TMOL_HOST_DEVICE_FUNC void visit_views(F f) {
     f(rot_coords);
@@ -99,6 +103,10 @@ struct RotSpheresCtxT {
   View<Real, 2> rot_spheres;
 
   TMOL_HOST_DEVICE_FUNC auto sphere(int rot) const { return rot_spheres[rot]; }
+
+  TMOL_HOST_DEVICE_FUNC bool has_aabb() const {
+    return rot_spheres.size(1) >= 10;
+  }
 
   template <typename F>
   TMOL_HOST_DEVICE_FUNC void visit_views(F f) {

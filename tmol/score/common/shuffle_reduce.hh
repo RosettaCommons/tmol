@@ -2,7 +2,6 @@
 
 #ifdef __CUDACC__
 #include <cooperative_groups.h>
-#include <moderngpu/operators.hxx>
 #include <tmol/numeric/log2.hh>
 #endif
 

@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+from collections import OrderedDict
 from copy import copy
+import math
 from pathlib import Path
+import threading
 from typing import Any
 
 import numpy as np
@@ -20,46 +23,129 @@ from tmol.score._score_function import (
     _score_module_has_custom_call,
 )
 from tmol.score.common._scoring_module import (
-    _PoseInputs,
-    _RotamerInputs,
-    _reusable_setup,
     TermRotamerScoringModule,
     TermWholePoseScoringModule,
     ZeroTermPoseScoringModule,
+    _PoseInputs,
+    _RotamerInputs,
+    _reusable_setup,
 )
 from tmol.utility import resolve_device
 from tmol_core.pack.tensor_opth import validate_seed
-from tmol_core.scoring.score_record import (
-    ScoreRecord,
-    score_term_class,
-    score_topology,
-)
+from tmol_core.scoring.score_record import ScoreRecord, score_term_class, score_topology
 from tmol_core.scoring.tensor_energy import (
-    BaseEnergyTensorPlan,
-    BaseBoundCoordinates,
-    BaseTensorModule,
-    BaseScoringTensorParameters,
-    decode_tree as _decode_tree,
-    decompress_record_bytes as _decompress_record_bytes,
-    is_zstd_tensor_record,
-    parse_record_header,
     NP_DTYPES,
+    BaseBoundCoordinates,
+    BaseEnergyTensorPlan,
+    BaseScoringTensorParameters,
+    BaseTensorModule,
+    array_sha256_key,
+    decode_tree as _decode_tree,
+    is_zstd_tensor_record,
+    read_record_into as _read_record_into,
     validate_pose_coords,
 )
 
+_ParsedRecord = tuple[Any, list[tuple[int, int, torch.dtype, list[int]]], torch.Tensor]
 _Scalar = int | float | bool | None
+_NP_TORCH_DTYPES = frozenset(getattr(torch, name) for name in NP_DTYPES)
 _dtypes = {name: getattr(torch, name) for name in (*NP_DTYPES, "bfloat16")}
+_DEFAULT_TABLE_LOCK = threading.RLock()
+_DEFAULT_TABLE_CACHE: OrderedDict[
+    tuple[Any, ...], tuple[str, torch.Tensor, torch.Tensor, int]
+] = OrderedDict()
+_DEFAULT_TABLE_CACHE_MAXSIZE = 2048
+_DEFAULT_TABLE_CACHE_MAX_BYTES = 256 * 2**20
+_DEFAULT_TABLE_CACHE_BYTES = 0
+
+
+def _canonical_bytes(t: torch.Tensor) -> torch.Tensor:
+    if t.numel() == 0:
+        return t.new_empty((0,), dtype=torch.uint8)
+    flat = t.reshape(-1)
+    if flat.stride(0) != 1:
+        flat = flat.clone(memory_format=torch.contiguous_format)
+    return flat.view(torch.uint8)
+
+
+def _equal_canonical_bytes(a: torch.Tensor, b: torch.Tensor) -> bool:
+    n = a.numel()
+    if n != b.numel():
+        return False
+    if n == 0 or (a.device == b.device and a.data_ptr() == b.data_ptr()):
+        return True
+    head = n & ~7
+    if (
+        head
+        and (
+            (a.data_ptr() | b.data_ptr() | a.storage_offset() | b.storage_offset()) & 7
+        )
+        == 0
+    ):
+        return torch.equal(a[:head].view(torch.int64), b[:head].view(torch.int64)) and (
+            head == n or torch.equal(a[head:], b[head:])
+        )
+    return torch.equal(a, b)
+
+
+def _same_bytes(
+    a: torch.Tensor, b: torch.Tensor, b_bytes: torch.Tensor | None = None
+) -> bool:
+    return (
+        a.dtype == b.dtype
+        and a.shape == b.shape
+        and (
+            a.numel() == 0
+            or _equal_canonical_bytes(
+                _canonical_bytes(a),
+                _canonical_bytes(b) if b_bytes is None else b_bytes,
+            )
+        )
+    )
+
+
+def _store_default_table_entry(
+    cache_key: tuple[Any, ...],
+    key: str,
+    stored: torch.Tensor,
+    stored_bytes: torch.Tensor,
+) -> None:
+    global _DEFAULT_TABLE_CACHE_BYTES
+    nbytes = int(stored_bytes.numel())
+    if nbytes > _DEFAULT_TABLE_CACHE_MAX_BYTES:
+        return
+    with _DEFAULT_TABLE_LOCK:
+        if (old := _DEFAULT_TABLE_CACHE.pop(cache_key, None)) is not None:
+            _DEFAULT_TABLE_CACHE_BYTES = max(0, _DEFAULT_TABLE_CACHE_BYTES - old[3])
+        while _DEFAULT_TABLE_CACHE and (
+            len(_DEFAULT_TABLE_CACHE) >= _DEFAULT_TABLE_CACHE_MAXSIZE
+            or _DEFAULT_TABLE_CACHE_BYTES + nbytes > _DEFAULT_TABLE_CACHE_MAX_BYTES
+        ):
+            _DEFAULT_TABLE_CACHE_BYTES = max(
+                0,
+                _DEFAULT_TABLE_CACHE_BYTES
+                - _DEFAULT_TABLE_CACHE.popitem(last=False)[1][3],
+            )
+        _DEFAULT_TABLE_CACHE[cache_key] = (key, stored, stored_bytes, nbytes)
+        _DEFAULT_TABLE_CACHE_BYTES += nbytes
 
 
 def _torch_to_numpy(val: Any) -> np.ndarray | None:
-    if isinstance(val, torch.Tensor):
-        if val.requires_grad:
-            raise ValueError("Unsupported or live-gradient tensor in record")
-        kind = str(val.dtype).removeprefix("torch.")
-        if kind not in NP_DTYPES:
-            raise ValueError("Unsupported or live-gradient tensor in record")
-        return val.detach().cpu().contiguous().numpy()
-    return None
+    if not isinstance(val, torch.Tensor):
+        return None
+    if val.requires_grad or val.dtype not in _NP_TORCH_DTYPES:
+        raise ValueError("Unsupported or live-gradient tensor in record")
+    return val.detach().cpu().contiguous().numpy()
+
+
+def _cpu_tensor(val: torch.Tensor) -> torch.Tensor:
+    return val.detach() if val.device.type == "cpu" else val.detach().cpu()
+
+
+def _all_finite_cpu(t: torch.Tensor) -> bool:
+    if t.numel() == 1:
+        return math.isfinite(t.item())
+    return math.isfinite(t.sum().item()) or bool(torch.isfinite(t).all())
 
 
 # Autograd can save views of the record's indices after an inference-only
@@ -69,27 +155,31 @@ def _read_record_host(
     path: Path,
     *,
     spec: dict[str, Any] | None = None,
+    file_spec: Any = None,
     max_bytes: int = 256 * 2**20,
     pin_memory: bool = False,
-) -> tuple[Any, list[tuple[int, int, torch.dtype, list[int]]], torch.Tensor]:
-    data = _decompress_record_bytes(path, spec=spec, max_bytes=max_bytes)
-    tree, raw_checked, start = parse_record_header(data, allowed_dtypes=_dtypes)
-    checked = [(off, sz, _dtypes[kind], sh) for off, sz, kind, sh in raw_checked]
-    raw = np.frombuffer(data, dtype=np.uint8, offset=start)
-    # Typed views need unit byte stride, even for an empty weight vector.
-    host = torch.empty(
-        raw.size,
-        dtype=torch.uint8,
-        device="cpu",
-        pin_memory=pin_memory and raw.size > 0,
+) -> _ParsedRecord:
+    def _alloc(size: int) -> tuple[torch.Tensor, memoryview]:
+        # Typed views need unit byte stride, even for an empty weight vector.
+        host = torch.empty(
+            size, dtype=torch.uint8, device="cpu", pin_memory=pin_memory and size > 0
+        )
+        return host, memoryview(host.numpy())
+
+    tree, raw, host, _, _ = _read_record_into(
+        path,
+        _alloc,
+        spec=spec,
+        file_spec=file_spec,
+        max_bytes=max_bytes,
+        allowed_dtypes=_dtypes,
     )
-    host.numpy()[:] = raw
-    return tree, checked, host
+    return tree, [(o, s, _dtypes[k], sh) for o, s, k, sh in raw], host
 
 
 @_reusable_setup
 def _materialize_record(
-    parsed: tuple[Any, list[tuple[int, int, torch.dtype, list[int]]], torch.Tensor],
+    parsed: _ParsedRecord,
     *,
     device: torch.device,
     non_blocking: bool = False,
@@ -97,7 +187,7 @@ def _materialize_record(
     tree, checked, host = parsed
     target = torch.device(device)
     buf = host.to(target, non_blocking=non_blocking)
-    views = [buf.narrow(0, off, sz).view(dt).reshape(sh) for off, sz, dt, sh in checked]
+    views = [buf.narrow(0, o, s).view(dt).reshape(sh) for o, s, dt, sh in checked]
     return _decode_tree(tree, views), (int(buf.nbytes) if target.type == "cuda" else 0)
 
 
@@ -105,16 +195,13 @@ class ScoringTensorParameters(BaseScoringTensorParameters):
     """Deduplicated global and block-type score tables loaded once per device."""
 
     _backend_name = "torch"
+    _to_numpy = staticmethod(_torch_to_numpy)
 
     @property
     def nbytes(self) -> int:
         return sum(
-            t.numel() * t.element_size()
-            for tm in (self._tables, self._derived)
-            for t in tm.values()
+            t.nbytes for tm in (self._tables, self._derived) for t in tm.values()
         )
-
-    _to_numpy = staticmethod(_torch_to_numpy)
 
     @staticmethod
     def _resolve_device(device):
@@ -130,9 +217,60 @@ class ScoringTensorParameters(BaseScoringTensorParameters):
             raw = torch.from_numpy(np.asarray(raw, order="C"))
         if type(raw) is not torch.Tensor:
             raise ValueError("Corrupt shared scoring tensor")
-        return raw.to(device)
+        return raw if raw.device == device else raw.to(device)
 
     _move = _table
+    _copy_cached_table = staticmethod(_reusable_setup(lambda stored: stored.clone()))
+
+    def _cached_default_table(self, value: Any) -> tuple[str, torch.Tensor] | None:
+        if (
+            not isinstance(value, torch.Tensor)
+            or value.requires_grad
+            or value.is_inference()
+            or self.device.type != "cpu"
+            or value.dtype not in _NP_TORCH_DTYPES
+        ):
+            return None
+        ck = (
+            value.data_ptr(),
+            tuple(value.shape),
+            tuple(value.stride()),
+            value.dtype,
+            value.device,
+        )
+        with _DEFAULT_TABLE_LOCK:
+            if (hit := _DEFAULT_TABLE_CACHE.get(ck)) is not None:
+                _DEFAULT_TABLE_CACHE.move_to_end(ck)
+        t_cpu = _cpu_tensor(value)
+        if hit is not None and _same_bytes(t_cpu, hit[1], hit[2]):
+            return hit[0], hit[1]
+        if (arr := _torch_to_numpy(t_cpu)) is None:
+            return None
+        key = array_sha256_key(arr)
+        stored = self._table(arr.copy(), self.device)
+        _store_default_table_entry(ck, key, stored, _canonical_bytes(stored))
+        return key, stored
+
+    def _same_stored_value(self, value: Any, stored: Any) -> bool | None:
+        if (
+            not isinstance(value, torch.Tensor)
+            or value.requires_grad
+            or not isinstance(stored, torch.Tensor)
+            or stored.device.type != "cpu"
+            or value.dtype not in _NP_TORCH_DTYPES
+        ):
+            return None
+        return _same_bytes(_cpu_tensor(value), stored)
+
+    def _same_stored_table(self, arr: np.ndarray, stored: Any) -> bool:
+        if (
+            isinstance(stored, torch.Tensor)
+            and stored.device.type == "cpu"
+            and arr.flags.writeable
+            and arr.dtype.byteorder in ("=", "|")
+        ):
+            return _same_bytes(torch.from_numpy(np.asarray(arr, order="C")), stored)
+        return super()._same_stored_table(arr, stored)
 
     @_reusable_setup
     def _resolve(self, key: str, dtype: torch.dtype) -> torch.Tensor:
@@ -142,29 +280,38 @@ class ScoringTensorParameters(BaseScoringTensorParameters):
             or (dtype == torch.int32 and table.dtype == torch.int64)
         ):
             return table
-        if key not in self._derived:
-            converted = table.to(dtype)
-            if dtype == torch.int32 and not torch.equal(converted, table):
+        if (conv := self._derived.get(key)) is None:
+            conv = table.to(dtype)
+            if dtype == torch.int32 and not torch.equal(conv, table):
                 raise OverflowError("scoring index exceeds int32")
-            self._derived[key] = converted
-        return self._derived[key]
+            self._derived[key] = conv
+        return conv
 
     @classmethod
-    def _write(cls, target, payload):
+    def _write(cls, target, payload, *, known_keys=None):
         if target.suffix == ".pt" or target.name.endswith(".pt.tmp"):
             payload["tables"] = {
                 k: t.detach().cpu() for k, t in payload["tables"].items()
             }
             return torch.save(payload, target)
-        return super()._write(target, payload)
+        return super()._write(target, payload, known_keys=known_keys)
 
-    @staticmethod
+    @classmethod
     @_reusable_setup
-    def _read(path, max_bytes):
+    def _read(cls, path, max_bytes, file_spec=None):
         if not is_zstd_tensor_record(path):
             return torch.load(path, map_location="cpu", weights_only=True, mmap=True)
-        parsed = _read_record_host(path, max_bytes=max_bytes)
-        return _materialize_record(parsed, device=torch.device("cpu"))[0]
+        return _materialize_record(
+            _read_record_host(path, file_spec=file_spec, max_bytes=max_bytes),
+            device=torch.device("cpu"),
+        )[0]
+
+    @classmethod
+    @_reusable_setup
+    def _read_checked(cls, path, max_bytes, file_spec=None):
+        if file_spec is None or not is_zstd_tensor_record(path):
+            return super()._read_checked(path, max_bytes, file_spec=file_spec)
+        return cls._read(path, max_bytes, file_spec=file_spec)
 
 
 def _export_one_term(term, record):
@@ -174,18 +321,16 @@ def _export_one_term(term, record):
     cls = score_term_class(EnergyTerm, name)
     if type(term) is ZeroTermPoseScoringModule:
         return {"name": name, "zero": True, "shape": term.shape}
-    rotamers = record.rotamers
-    expected_cls = TermRotamerScoringModule if rotamers else TermWholePoseScoringModule
-    if type(term) is not expected_cls:
+    rot = record.rotamers
+    if type(term) is not (
+        TermRotamerScoringModule if rot else TermWholePoseScoringModule
+    ):
         raise ValueError(f"Unsupported scoring module: {type(term).__name__}")
     kernels = cls._prepared_kernels()
-    kernel = kernels.rotamer if rotamers else kernels.pose
-    if (
-        type(term.term_score_poses) is not type(kernel)
-        or term.term_score_poses != kernel
-    ):
+    k = kernels.rotamer if rot else kernels.pose
+    if type(term.term_score_poses) is not type(k) or term.term_score_poses != k:
         raise ValueError(f"Unsupported score kernel: {name}")
-    if rotamers and term.packing_score_iterator != kernels.packing:
+    if rot and term.packing_score_iterator != kernels.packing:
         raise ValueError("Unsupported packing iterator")
     return record.term(
         name,
@@ -193,7 +338,7 @@ def _export_one_term(term, record):
         term.common_parameters,
         term.term_parameters,
         term.block_neighbor_cutoff,
-        None if rotamers else term._neighbor_block_type_n_atoms,
+        None if rot else term._neighbor_block_type_n_atoms,
     )
 
 
@@ -204,10 +349,8 @@ def _export_scorer(
     *,
     share_block_types: bool = False,
 ) -> dict[str, Any]:
-    rotamers = type(scorer) is RotamerScoringModule
+    rot = type(scorer) is RotamerScoringModule
     if getattr(scorer, "movable_blocks", None) is not None:
-        # A mask also controls neighbor selection and the frozen-energy offset.
-        # Copying the per-term arguments alone would change the score.
         raise ValueError(
             "Cannot export a scorer with movable_blocks. Pass an unmasked "
             "ScoreFunction or use the masked scorer directly."
@@ -216,26 +359,20 @@ def _export_scorer(
         type(scorer) not in (WholePoseScoringModule, RotamerScoringModule)
         or _global_score_hooks()
         or scorer.weights.device.type not in ("cpu", "cuda")
-        or len(coordinate_shape) != (2 if rotamers else 3)
+        or len(coordinate_shape) != (2 if rot else 3)
         or coordinate_shape[-1] != 3
         or scorer.weights.requires_grad
     ):
         raise ValueError("Unsupported or trainable scorer for tensor export")
-    record = ScoreRecord(parameters, rotamers=rotamers, share_blocks=share_block_types)
-    terms = [_export_one_term(t, record) for t in scorer.term_modules]
-    return record.finish(coordinate_shape, terms, scorer.weights.detach().flatten())
+    record = ScoreRecord(parameters, rotamers=rot, share_blocks=share_block_types)
+    return record.finish(
+        coordinate_shape,
+        [_export_one_term(t, record) for t in scorer.term_modules],
+        scorer.weights.detach().flatten(),
+    )
 
 
-def _bind_one_term(
-    term: dict[str, Any],
-    *,
-    rotamers: bool,
-    cshape: tuple[int, ...],
-    device: torch.device,
-    dtype: torch.dtype,
-    topology,
-    decode: Any,
-) -> Any:
+def _bind_one_term(term, *, rotamers, cshape, device, dtype, topology, decode):
     name = term["name"]
     if term["zero"]:
         lanes, poses = term["shape"]
@@ -248,16 +385,17 @@ def _bind_one_term(
         raise ValueError("Incompatible common scoring layout")
     args = tuple(decode(p, dtype) for p in term["arguments"])
     if rotamers:
-        family = cls._execution_family
-        # Bonded terms share a layout. Each connection term has its own
-        # identities, fixed by the same archived rotamer order.
-        key = family if family == "bonded" else name
-        if family in ("bonded", "connection") and key not in topology:
-            empty = torch.empty((0, 3), device=device, dtype=dtype)
-            _, *dispatch = cls._native_rotamer(
-                empty, *common, *args, True, topology_only=True
+        fam = cls._execution_family
+        key = fam if fam == "bonded" else name
+        if fam in ("bonded", "connection") and key not in topology:
+            _, *disp = cls._native_rotamer(
+                torch.empty((0, 3), device=device, dtype=dtype),
+                *common,
+                *args,
+                True,
+                topology_only=True,
             )
-            topology[key] = tuple(dispatch)
+            topology[key] = tuple(disp)
         inputs = _RotamerInputs(common, topology.get(key, ()))
     else:
         if common[3].shape[0] != cshape[0]:
@@ -265,8 +403,7 @@ def _bind_one_term(
         inputs = _PoseInputs(common, decode(term["n_atoms"]), *topology)
     mod = cls._bind_prepared(inputs, args, term["cutoff"])
     if not rotamers and cls._execution_family == "dunbrack":
-        # Direct Dunbrack calls use int64 sizes and strides. The fused kernel
-        # uses int32, so share those conversions across poses in the store.
+        # Share int32 Dunbrack sizes/strides across poses in the store.
         mod._plan_parameters = tuple(
             (
                 decode(ref, torch.int32)
@@ -286,6 +423,7 @@ class _BoundWholePoseScorer(WholePoseScoringModule):
     def __init__(self, weights, terms, shape, dtype):
         super().__init__(weights, terms)
         self.coordinate_shape = shape
+        self._expected_coord_shape = torch.Size(shape)
         self._score_dtype = dtype
 
     def _fork(self):
@@ -309,7 +447,21 @@ def _gpu_storage_bytes(tensors, *, borrowed=()):
         return 0
     owned = {t.untyped_storage() for t in tensors}
     owned.difference_update(t.untyped_storage() for t in borrowed)
-    return sum(storage.nbytes() for storage in owned)
+    return sum(s.nbytes() for s in owned)
+
+
+def _bind_pose_topology(terms, decode, dev, derived):
+    from tmol_core.pose.bond_separation import InterBlockBondsep
+
+    ports, conn, sep = score_topology(terms, decode)
+    conns = decode(conn) if conn is not None else None
+    if conns is None and sep:
+        conns = torch.full(
+            (*decode(sep[0]).shape[:2], ports, 2), -1, dtype=torch.int32, device=dev
+        )
+        if derived is not None:
+            derived.append(conns)
+    return conns, InterBlockBondsep(*map(decode, sep)) if sep else None
 
 
 @_reusable_setup
@@ -320,48 +472,42 @@ def _bind_scorer(
     if type(rotamers) is not bool or dtype not in (torch.float32, torch.float64):
         raise ValueError("Invalid tensor scoring kind or dtype")
     ScoreRecord.validate(st, parameters, rotamers=rotamers)
-    device = parameters.device
-    local = {k: t.to(device) for k, t in st["tensors"].items()}
+    dev = parameters.device
+    is_cuda = dev.type == "cuda"
+    local = {k: (t if t.device == dev else t.to(dev)) for k, t in st["tensors"].items()}
     local_f64: dict[str, torch.Tensor] = {}
-    # The record and parameter bundle have separate budgets. Only the tables
-    # this scorer uses matter, even in a store with many different palettes.
-    borrowed = list(local.values())
-    derived = []
+    borrowed = list(local.values()) if is_cuda else None
+    derived = [] if is_cuda else None
+    resolve = parameters._resolve
 
     def decode(val: tuple[str, Any], target=torch.float32) -> torch.Tensor | _Scalar:
         kind, item = val
-        if kind == "local":
-            if target == torch.float64 and local[item].dtype == torch.float32:
-                if item not in local_f64:
-                    local_f64[item] = local[item].double()
-                return local_f64[item]
-            return local[item]
         if kind == "shared":
-            table = parameters._resolve(item, target)
-            borrowed.append(table)
-            return table
+            tbl = resolve(item, target)
+            if borrowed is not None:
+                borrowed.append(tbl)
+            return tbl
+        if kind == "local":
+            t = local[item]
+            if target == torch.float64 and t.dtype == torch.float32:
+                if (t64 := local_f64.get(item)) is None:
+                    t64 = local_f64[item] = t.double()
+                return t64
+            return t
         if kind == "scalar" and type(item) in (int, float, bool, type(None)):
             return item
         raise ValueError("Invalid scoring tensor reference")
 
     cshape = tuple(st["coordinate_shape"])
-    topology = {}
-    if not rotamers:
-        from tmol_core.pose.bond_separation import InterBlockBondsep
-
-        ports, conn, sep = score_topology(st["terms"], decode)
-        conns = decode(conn) if conn is not None else None
-        if conns is None and sep:
-            shape = (*decode(sep[0]).shape[:2], ports, 2)
-            conns = torch.full(shape, -1, dtype=torch.int32, device=device)
-            derived.append(conns)
-        topology = conns, InterBlockBondsep(*map(decode, sep)) if sep else None
+    topology: Any = (
+        {} if rotamers else _bind_pose_topology(st["terms"], decode, dev, derived)
+    )
     mods = [
         _bind_one_term(
             t,
             rotamers=rotamers,
             cshape=cshape,
-            device=device,
+            device=dev,
             dtype=dtype,
             topology=topology,
             decode=decode,
@@ -376,18 +522,25 @@ def _bind_scorer(
     ):
         raise ValueError("Incompatible scoring weights")
     if rotamers:
-        scorer = RotamerScoringModule(w, mods)
-        for dispatch in topology.values():
-            derived.extend(dispatch)
+        scorer: WholePoseScoringModule | RotamerScoringModule = RotamerScoringModule(
+            w, mods
+        )
+        if derived is not None:
+            for disp in topology.values():
+                derived.extend(disp)
     else:
         scorer = _BoundWholePoseScorer(w, mods, cshape, dtype)
         if (plan := scorer._prepare_whole_pose_plan()) is not None:
-            derived.extend(plan._binding_tensors(scorer.weights, dtype))
-    derived.append(scorer.weights)
-    derived.extend(local_f64.values())
-    for mod in mods:
-        if isinstance(mod, ZeroTermPoseScoringModule):
-            derived.extend(mod.buffers())
+            bt = list(plan._binding_tensors(scorer.weights, dtype))
+            if derived is not None:
+                derived.extend(bt)
+    if not is_cuda:
+        return scorer, cshape, 0
+    assert derived is not None and borrowed is not None
+    derived.extend((scorer.weights, *local_f64.values()))
+    for m in mods:
+        if isinstance(m, ZeroTermPoseScoringModule):
+            derived.extend(m.buffers())
     return scorer, cshape, _gpu_storage_bytes(derived, borrowed=borrowed)
 
 
@@ -401,11 +554,11 @@ def _resolve_torch_score_dtype(dtype: torch.dtype | None) -> torch.dtype:
 
 class _BoundCoordinates(BaseBoundCoordinates):
     _float_dtypes = (torch.float32, torch.float64)
-
-    @staticmethod
-    @_reusable_setup
-    def _bind_leaf(state, device):
-        return _TensorLeafPlan(**_move_tensor_state(state, device))
+    _bind_leaf = staticmethod(
+        _reusable_setup(
+            lambda state, dev: _TensorLeafPlan(**_move_tensor_state(state, dev))
+        )
+    )
 
     @staticmethod
     def _bind_opth(state, parameters):
@@ -420,7 +573,8 @@ class _BoundCoordinates(BaseBoundCoordinates):
         return mask
 
     def complete(self, heavy_coords: torch.Tensor) -> torch.Tensor:
-        return self._leaf(self.heavy_coords(heavy_coords).to(torch.float32))
+        h = self.heavy_coords(heavy_coords)
+        return self._leaf(h if h.dtype == torch.float32 else h.to(torch.float32))
 
     def optimize_hydrogens(self, coords: torch.Tensor, seed: int = 0) -> torch.Tensor:
         seed = validate_seed(seed)
@@ -435,7 +589,6 @@ class _BoundCoordinates(BaseBoundCoordinates):
         return res
 
     def _rebuild_selected(self, coords, packed, pullbacks=None):
-
         args = self._leaf.leaf_args
         return _score_bridge("leaf_atoms")(
             coords, [args[0], self._hydrogen_mask, *args[2:], packed]
@@ -448,17 +601,20 @@ class TensorModule(BaseTensorModule):
     _param_cls = ScoringTensorParameters
     _coordinates_cls = _BoundCoordinates
     _prepare_leaf = staticmethod(_TensorLeafPlan.prepare)
+    _default_scorer_dtype = classmethod(
+        lambda cls, backend: str(torch.get_default_dtype())
+    )
+    _prepare_pose = staticmethod(
+        _reusable_setup(lambda pose: pose._snapshot_host_topology(versioned=True))
+    )
+    _host_state = staticmethod(
+        _reusable_setup(lambda state: _move_tensor_state(state, torch.device("cpu")))
+    )
 
-    @staticmethod
+    @classmethod
     @_reusable_setup
-    def _prepare_pose(pose):
-        # PreparedOptHTask tracks in-place edits using tensor version counters.
-        return pose._snapshot_host_topology(versioned=True)
-
-    @staticmethod
-    @_reusable_setup
-    def _host_state(state):
-        return _move_tensor_state(state, torch.device("cpu"))
+    def _build_default_scorer(cls, backend, kind, db, device):
+        return super()._build_default_scorer(backend, kind, db, device)
 
     @staticmethod
     @torch.no_grad()
@@ -474,18 +630,14 @@ class TensorModule(BaseTensorModule):
     def _prepare_scorer(scorer, pose, parameters, *, share_block_types=False):
         if type(scorer) is OffloadedWholePoseScoringModule:
             if any(
-                part.weights.requires_grad or part._has_trainable_term_parameters
-                for part in (scorer.host, scorer.gpu)
-                if part is not None
+                p.weights.requires_grad or p._has_trainable_term_parameters
+                for p in (scorer.host, scorer.gpu)
+                if p is not None
             ):
                 raise ValueError("Cannot export trainable score parameters")
-            # The CPU scorer owns the original term order, weights and topology.
-            # Its fallback check guards against edits visible only on Metal.
             scorer = scorer._cpu_fallback()
         if isinstance(scorer, ScoreFunction):
-            scorer = scorer.render_whole_pose_scoring_module(
-                pose, _allow_mps_offload=False
-            )
+            scorer = scorer._render_whole_pose_for_export(pose)
         elif type(scorer) is WholePoseScoringModule and scorer.movable_blocks is None:
             layout = getattr(scorer, "_rendered_topology", None)
             if layout is None or not layout.matches(pose):
@@ -535,7 +687,7 @@ class EnergyTensorPlan(BaseEnergyTensorPlan):
         max_bytes: int = 256 * 2**20,
         *,
         pin_memory: bool = False,
-    ) -> tuple[Any, list[tuple[int, int, torch.dtype, list[int]]], torch.Tensor]:
+    ) -> _ParsedRecord:
         parsed = _read_record_host(
             Path(root), spec=spec, max_bytes=max_bytes, pin_memory=pin_memory
         )
@@ -547,7 +699,7 @@ class EnergyTensorPlan(BaseEnergyTensorPlan):
     @classmethod
     def _from_host(
         cls,
-        parsed: tuple[Any, list[tuple[int, int, torch.dtype, list[int]]], torch.Tensor],
+        parsed: _ParsedRecord,
         runtime_id: str | None = None,
         *,
         non_blocking: bool = False,
@@ -583,15 +735,19 @@ class EnergyTensorPlan(BaseEnergyTensorPlan):
         dtype: torch.dtype | None = None,
         device: torch.device | str | None = None,
     ) -> BoundEnergyTensors:
-        """Return a reusable scorer on the requested device. Scoring defaults to float64."""
+        """Return a reusable scorer on the requested device.
+
+        Scoring defaults to ``torch.float64``; pass ``dtype=torch.float32`` for
+        single-precision scoring. Pass a shared ``ScoringTensorParameters``
+        already on the target device to avoid copying inline tables per bind.
+        """
         score_dtype = _resolve_torch_score_dtype(dtype)
         params = self._parameters(parameters, device)
-        gpu_bytes = None
-        if params.device.type == "cuda":
-            gpu_bytes = 0
-            if parameters is params and self._state["hydrogen"].device == params.device:
-                gpu_bytes = self._decoded_bytes or 0
-        return self._bind(BoundEnergyTensors, params, score_dtype, gpu_bytes)
+        same = parameters is params and self._state["hydrogen"].device == params.device
+        gpu_b = (
+            None if params.device.type != "cuda" else (self._decoded_bytes or 0) * same
+        )
+        return self._bind(BoundEnergyTensors, params, score_dtype, gpu_b)
 
 
 class _AttachHeavyGrad(torch.autograd.Function):
@@ -601,7 +757,6 @@ class _AttachHeavyGrad(torch.autograd.Function):
     ) -> torch.Tensor:
         ctx.save_for_backward(grad)
         ctx.input_dtype = heavy.dtype
-        # Batch stacking already copies the result into independent storage.
         return energy
 
     @staticmethod
@@ -626,9 +781,9 @@ class BoundEnergyTensors(_BoundCoordinates):
 
     def _score_input(self, heavy, sum_terms):
         track = sum_terms and torch.is_grad_enabled() and heavy.requires_grad
-        # A compact coordinate gradient cannot carry the weight derivative.
-        # Keep the whole computation on the caller's graph for joint training.
-        if track and self.scorer.weights.requires_grad:
+        if (track and self.scorer.weights.requires_grad) or (
+            not track and not heavy.requires_grad
+        ):
             return heavy
         return heavy.detach().requires_grad_(track)
 
@@ -643,17 +798,23 @@ class BoundEnergyTensors(_BoundCoordinates):
     ) -> tuple[torch.Tensor, torch.Tensor | None]:
         if completed is None:
             heavy = self._score_input(heavy, sum_terms)
-            completed = self._leaf(heavy.float(), _check_finite=False)
-            completed = self._apply_opth(completed, seed)
-
-        live = completed.to(self._score_dtype)
+            completed = self._apply_opth(
+                self._leaf(
+                    heavy if heavy.dtype == torch.float32 else heavy.float(),
+                    _check_finite=False,
+                ),
+                seed,
+            )
+        live = (
+            completed
+            if completed.dtype == self._score_dtype
+            else completed.to(self._score_dtype)
+        )
         if live.dtype == heavy.dtype == torch.float64:
             live[0, self.source_heavy_to_packed] = heavy
         energy = self.scorer(live, sum_terms=sum_terms, apply_weights=apply_weights)
         if not heavy.requires_grad or self.scorer.weights.requires_grad:
             return energy, None
-        # WholePosePlan already computes all-atom gradients. Let the leaf
-        # backward accumulate each hydrogen's contribution on its frame.
         (grad,) = torch.autograd.grad(energy, heavy, materialize_grads=True)
         return energy.detach(), grad.detach()
 
@@ -674,16 +835,15 @@ class BoundEnergyTensors(_BoundCoordinates):
         """
         h = self.heavy_coords(heavy_coords)
         e, g = self._score_pose_unchecked(
-            h,
-            validate_seed(seed),
-            sum_terms=sum_terms,
-            apply_weights=apply_weights,
+            h, validate_seed(seed), sum_terms=sum_terms, apply_weights=apply_weights
         )
-        if not bool(
-            torch.isfinite(h).all()
-            & torch.isfinite(e).all()
-            & (True if g is None else torch.isfinite(g).all())
-        ):
+        tensors = (h, e) if g is None else (h, e, g)
+        ok = (
+            all(_all_finite_cpu(t) for t in tensors)
+            if h.device.type == "cpu"
+            else bool(torch.stack([torch.isfinite(t).all() for t in tensors]).all())
+        )
+        if not ok:
             raise ValueError(
                 "Nonfinite coordinates, energy, or gradient in tensor score"
             )

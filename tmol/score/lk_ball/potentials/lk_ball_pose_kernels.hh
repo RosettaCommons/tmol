@@ -37,6 +37,21 @@ struct TilePairModeTag : std::integral_constant<common::TilePairMode, Mode> {
   static constexpr auto index_mode = IndexMode;
 };
 
+#ifdef __NVCC__
+// Named functor deduplicates Intra and InterAndIntra kernels across dense and
+// compact launch paths in .nv_fatbin.
+template <
+    typename Eval,
+    common::TilePairMode Mode,
+    common::TilePairMode IndexMode = Mode>
+struct LKBallModeFunctor {
+  Eval eval;
+  TMOL_DEVICE_FUNC void operator()(int cta) const {
+    eval(cta, TilePairModeTag<Mode, IndexMode>{});
+  }
+};
+#endif
+
 template <
     template <tmol::Device> class DeviceDispatch,
     tmol::Device Dev,
@@ -49,27 +64,28 @@ void launch_lk_ball_pose_pair_workgroups(
   int const n_candidate_pairs = score::common::checked_dispatch_product(
       n_poses, n_pairs, "LK-ball block-pair dispatch");
 #ifdef __NVCC__
-  auto eval_all = ([=] TMOL_DEVICE_FUNC(int cta) {
-    eval(cta, TilePairModeTag<common::TilePairMode::InterAndIntra>{});
-  });
+  using common::TilePairMode;
   // The specialized kernels remove the cold intra/inter instruction path.
   // Use them only once their throughput gain exceeds the extra launch cost.
   constexpr int min_split_workgroups = 1 << 15;
   if (max_n_blocks > 1 && n_candidate_pairs >= min_split_workgroups) {
-    auto eval_interres = ([=] TMOL_DEVICE_FUNC(int cta) {
-      eval(cta, TilePairModeTag<common::TilePairMode::Inter>{});
-    });
-    auto eval_intrares = ([=] TMOL_DEVICE_FUNC(int cta) {
-      eval(cta, TilePairModeTag<common::TilePairMode::Intra>{});
-    });
-    DeviceDispatch<Dev>::template foreach_pose_workgroup<Launch>(
-        mgr, n_poses, n_pairs - max_n_blocks, eval_interres);
-    DeviceDispatch<Dev>::template foreach_pose_workgroup<Launch>(
-        mgr, n_poses, max_n_blocks, eval_intrares);
+    DeviceDispatch<Dev>::template foreach_pose_warp_workgroup<Launch>(
+        mgr,
+        n_poses,
+        n_pairs - max_n_blocks,
+        LKBallModeFunctor<Eval, TilePairMode::Inter>{eval});
+    DeviceDispatch<Dev>::template foreach_pose_warp_workgroup<Launch>(
+        mgr,
+        n_poses,
+        max_n_blocks,
+        LKBallModeFunctor<Eval, TilePairMode::Intra>{eval});
     return;
   }
-  DeviceDispatch<Dev>::template foreach_pose_workgroup<Launch>(
-      mgr, n_poses, n_pairs, eval_all);
+  DeviceDispatch<Dev>::template foreach_pose_warp_workgroup<Launch>(
+      mgr,
+      n_poses,
+      n_pairs,
+      LKBallModeFunctor<Eval, TilePairMode::InterAndIntra>{eval});
 #else
   DeviceDispatch<Dev>::template foreach_pose_workgroup<Launch>(
       mgr, n_poses, n_pairs, eval);
@@ -94,26 +110,29 @@ void launch_lk_ball_compact_pose_pair_workgroups(
   if (split_pairs && max_n_blocks > 1) {
     // Inter pass scans compact neighbor list; intra pass launches directly
     // over n_poses * max_n_blocks. Movable filters disable this split.
-    auto eval_inter = ([=] TMOL_DEVICE_FUNC(int cta) {
-      eval(
-          cta,
-          TilePairModeTag<TilePairMode::Inter, TilePairMode::InterAndIntra>{});
-    });
-    auto eval_intra = ([=] TMOL_DEVICE_FUNC(int cta) {
-      eval(cta, TilePairModeTag<TilePairMode::Intra, TilePairMode::Intra>{});
-    });
     common::sphere_overlap::
         launch_precomputed_block_neighbors<DeviceDispatch, Dev, Launch, Int>(
-            mgr, neighbors, n_poses, max_n_blocks, eval_inter);
-    DeviceDispatch<Dev>::template foreach_pose_workgroup<Launch>(
-        mgr, n_poses, max_n_blocks, eval_intra);
+            mgr,
+            neighbors,
+            n_poses,
+            max_n_blocks,
+            LKBallModeFunctor<
+                Eval,
+                TilePairMode::Inter,
+                TilePairMode::InterAndIntra>{eval});
+    DeviceDispatch<Dev>::template foreach_pose_warp_workgroup<Launch>(
+        mgr,
+        n_poses,
+        max_n_blocks,
+        LKBallModeFunctor<Eval, TilePairMode::Intra>{eval});
   } else {
-    auto eval_all = ([=] TMOL_DEVICE_FUNC(int cta) {
-      eval(cta, TilePairModeTag<TilePairMode::InterAndIntra>{});
-    });
     common::sphere_overlap::
         launch_precomputed_block_neighbors<DeviceDispatch, Dev, Launch, Int>(
-            mgr, neighbors, n_poses, max_n_blocks, eval_all);
+            mgr,
+            neighbors,
+            n_poses,
+            max_n_blocks,
+            LKBallModeFunctor<Eval, TilePairMode::InterAndIntra>{eval});
   }
 }
 #endif
@@ -128,7 +147,9 @@ template <
     class Ctx>
 struct LKBallPoseEvaluator {
   Ctx ctx;
-  using Shared = LKBallSharedMem<typename Ctx::Scalar, Launch>;
+  using WG = common::WarpGroupConfig<Dev, Launch>;
+  LAUNCH_BOX_32_OCC_AS(warp_launch_t, 16);
+  using Shared = LKBallSharedMem<typename Ctx::Scalar, warp_launch_t>;
 #ifdef __NVCC__
   template <typename ModeTag>
   TMOL_DEVICE_FUNC void operator()(int cta, ModeTag pair_mode_tag) const {
@@ -139,7 +160,7 @@ struct LKBallPoseEvaluator {
     constexpr auto pair_mode = common::TilePairMode::InterAndIntra;
     constexpr auto index_mode = pair_mode;
 #endif
-    SHARED_MEMORY Shared shared;
+    SHARED_MEMORY Shared shared[WG::warps];
     evaluate_lk_ball_block<
         Potential,
         Backward,
@@ -147,7 +168,7 @@ struct LKBallPoseEvaluator {
         Dev,
         AccumulateEnergy,
         pair_mode,
-        index_mode>(ctx, shared, cta);
+        index_mode>(ctx, shared[WG::warp_id()], cta, WG::lane());
   }
 };
 
@@ -168,7 +189,18 @@ void lk_ball_pose_native(
     common::sphere_overlap::CpuNeighborShard shard = {}) {
   ctx.n_block_pairs = common::checked_triangular_size(
       ctx.max_n_blocks, true, "LK-ball block-pair dispatch");
-  LAUNCH_BOX_32_OCC(16);
+  // 6 resident CTAs/SM (80 regs/thread) keeps FP32 forward spill-free;
+  // FP32 backward uses 5 CTAs/SM (96 regs/thread) to stay spill-free with
+  // stride-aware water views; FP64 uses 4 CTAs/SM (128 regs/thread).
+  LAUNCH_BOX_128_OCC_AS(f32_fwd_launch_t, 6);
+  LAUNCH_BOX_128_OCC_AS(f32_bwd_launch_t, 5);
+  LAUNCH_BOX_128_OCC_AS(f64_launch_t, 4);
+  using f32_launch_t =
+      std::conditional_t<Backward, f32_bwd_launch_t, f32_fwd_launch_t>;
+  using launch_t = std::conditional_t<
+      (sizeof(typename Ctx::Scalar) > 4),
+      f64_launch_t,
+      f32_launch_t>;
   LKBallPoseEvaluator<
       Potential,
       Backward,
@@ -205,7 +237,7 @@ void lk_ball_pose_native(
       for (int i = cta; i < n_candidates; i += n_workgroups)
         eval(i, TilePairModeTag<common::TilePairMode::InterAndIntra>{});
     };
-    DeviceDispatch<Dev>::template foreach_workgroup<launch_t>(
+    DeviceDispatch<Dev>::template foreach_warp_workgroup<launch_t>(
         mgr, n_workgroups, strided);
   } else {
     launch_lk_ball_pose_pair_workgroups<DeviceDispatch, Dev, launch_t>(
@@ -237,22 +269,20 @@ TMOL_DEVICE_FUNC int changed_occluder(
   if (!common::detail::same_xyz(c.rot_coords[old + j], c.rot_coords[now + j]))
     return j;
   auto const& p = c.block_type_tile_lk_ball_params[type][tile][occ];
-  if (occ < c.block_type_tile_n_polar_atoms[type][tile] || p.is_donor
-      || p.is_acceptor) {
-#ifdef __NVCC__
+  if (occ < c.block_type_tile_n_polar_atoms[type][tile]
+      || (tmol::score::ljlk::potentials::ljlk_flag_bits(p.flags)
+          & (tmol::score::ljlk::potentials::LJLK_FLAG_IS_DONOR
+             | tmol::score::ljlk::potentials::LJLK_FLAG_IS_ACCEPTOR))
+             != 0u) {
     for (int w = 0; w < lk_max_n_water; ++w) {
       auto const& a = c.water_coords[old + j][w];
       auto const& b = c.water_coords[now + j][w];
-      if (!common::detail::same_xyz(a, b) && !(isnan(a[0]) && isnan(b[0])))
+      if (!common::detail::same_xyz(a, b)
+          && !(
+              tmol::portable::math::isnan(a[0])
+              && tmol::portable::math::isnan(b[0])))
         return j;
     }
-#else
-    if (std::memcmp(
-            &c.water_coords[old + j][0],
-            &c.water_coords[now + j][0],
-            lk_max_n_water * 3 * sizeof(typename Ctx::Scalar)))
-      return j;
-#endif
   }
   return -1;
 }
@@ -317,8 +347,6 @@ void lk_ball_eval_rotamer_pair_cpu_cached(
     int const offset2 = ctx.rot_coord_offset[pair.rot2];
     data.r2.rot_coord_offset = offset2;
     data.r2.pose_coords = reinterpret_cast<Real*>(&ctx.rot_coords[offset2]);
-    data.r2.water_coords =
-        reinterpret_cast<Real*>(&ctx.water_coords[offset2][0]);
     data.totals = {};
 
     for (int occ = 0; occ < data.r2.n_occluders; ++occ)
@@ -393,15 +421,24 @@ template <
     class Ctx>
 void lk_ball_rotamer_native(ContextManager& mgr, Ctx ctx) {
   using Real = typename Ctx::Scalar;
-  LAUNCH_BOX_32;
+  // One warp per rotamer pair, four warps per CTA (as in the pose kernels).
+  // 6 resident CTAs/SM (80 regs/thread) keeps every FP32 LK-ball kernel
+  // spill-free while lifting occupancy from 5 to 6 CTAs/SM.
+  LAUNCH_BOX_128_OCC_AS(f32_launch_t, 6);
+  LAUNCH_BOX_128_OCC_AS(f64_launch_t, 4);
+  using launch_t =
+      std::conditional_t<(sizeof(Real) > 4), f64_launch_t, f32_launch_t>;
+  LAUNCH_BOX_32_OCC_AS(warp_launch_t, 16);
+  using WG = common::WarpGroupConfig<D, launch_t>;
+  using Shared = LKBallSharedMem<Real, warp_launch_t>;
   auto evaluate = [ctx] TMOL_DEVICE_FUNC(int cta) {
-    using Shared = LKBallSharedMem<Real, launch_t>;
-    SHARED_MEMORY Shared shared;
-    evaluate_lk_ball_block<Potential, Backward, Ops, D>(ctx, shared, cta);
+    SHARED_MEMORY Shared shared[WG::warps];
+    evaluate_lk_ball_block<Potential, Backward, Ops, D>(
+        ctx, shared[WG::warp_id()], cta, WG::lane());
   };
   int const count = ctx.dispatch_indices.size(1);
   if constexpr (Backward) {
-    Ops<D>::template foreach_workgroup<launch_t>(mgr, count, evaluate);
+    Ops<D>::template foreach_warp_workgroup<launch_t>(mgr, count, evaluate);
   } else {
     bool const wide = ctx.output_block_pair_energies
                       && common::detail::multi_tile_rotamers(ctx);
@@ -423,7 +460,6 @@ void lk_ball_rotamer_native(ContextManager& mgr, Ctx ctx) {
     common::detail::launch_rotamer_pairs<Ops, D, launch_t>(
         mgr, count, wide, evaluate, reuse);
 #else
-    using Shared = LKBallSharedMem<Real, launch_t>;
     using Cache = lk_ball_detail::LKBallRotamerTileCache<Real, Shared>;
     Ops<D>::foreach_independent_range(count, [&](int begin, int end) {
       Cache cache;

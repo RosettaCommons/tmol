@@ -1,8 +1,10 @@
-from tmol_core._yaml import _load_yaml
+import math
+import os
 
 import attr
 import cattr
-import math
+
+from tmol_core._yaml import _load_yaml
 
 
 @attr.s(auto_attribs=True, slots=True, frozen=True)
@@ -53,5 +55,5 @@ class DisulfideDatabase:
     global_parameters: DisulfideGlobalParameters
 
     @classmethod
-    def from_file(cls, path):
+    def from_file(cls, path: str | os.PathLike[str]) -> "DisulfideDatabase":
         return cattr.structure(_load_yaml(path), cls)

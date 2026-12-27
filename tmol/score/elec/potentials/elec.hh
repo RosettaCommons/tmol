@@ -24,8 +24,12 @@ struct ElecPotential {
       Real q2,
       ElecGlobalParams<Real> global) {
     AtomPairResult<Real, channels> pair{};
-    tie(pair.energy[0], pair.derivative[0]) =
-        elec_delec_ddist(dist, q1, q2, Real(separation), global);
+    if constexpr (Derivatives) {
+      tie(pair.energy[0], pair.derivative[0]) =
+          elec_delec_ddist(dist, q1, q2, Real(separation), global);
+    } else {
+      pair.energy[0] = elec(dist, q1, q2, Real(separation), global);
+    }
     return pair;
   }
 };

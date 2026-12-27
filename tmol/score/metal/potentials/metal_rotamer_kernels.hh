@@ -145,15 +145,7 @@ void metal_rotamer_fill_native(
       }
       remaining -= 1;
     }
-    for (int conn1 = 0; conn1 < max_n_conns; conn1++) {
-      if (conn_virt[block_type1][conn1] == NOT_A_SITE) {
-        continue;
-      }
-      int const block_ind2 =
-          pose_stack_inter_block_connections[pose_ind][block_ind1][conn1][0];
-      if (block_ind2 < 0) {
-        continue;
-      }
+    auto place = [&](int block_ind2, int code) {
       int const other_n_rots = n_rots_for_block[pose_ind][block_ind2];
       bool const coupled = common::same_rotamer_group(
           lockstep_group_for_block, pose_ind, block_ind1, block_ind2);
@@ -169,10 +161,22 @@ void metal_rotamer_fill_native(
         dispatch_indices[2][sparse_ind] = metal_first ? rot_ind2 : rot_ind1;
         terms_for_dispatch[0][sparse_ind] = rot_ind1;
         terms_for_dispatch[1][sparse_ind] = rot_ind2;
-        terms_for_dispatch[2][sparse_ind] = conn1;
-        return;
+        terms_for_dispatch[2][sparse_ind] = code;
+        return true;
       }
       remaining -= n_rots2;
+      return false;
+    };
+    for (int conn1 = 0; conn1 < max_n_conns; conn1++) {
+      if (conn_virt[block_type1][conn1] == NOT_A_SITE) {
+        continue;
+      }
+      int const block_ind2 =
+          pose_stack_inter_block_connections[pose_ind][block_ind1][conn1][0];
+      if (block_ind2 < 0) {
+        continue;
+      }
+      if (place(block_ind2, conn1)) return;
     }
     // bridges follow, coded -2 - code: -1 is the fan
     bool placed = false;
@@ -192,29 +196,7 @@ void metal_rotamer_fill_native(
         bridge_internal_metal,
         bridge_internal_d0,
         [&](int code, int other, int, int, int, Real, Real, int) {
-          if (placed) {
-            return;
-          }
-          int const other_n_rots = n_rots_for_block[pose_ind][other];
-          bool const coupled = common::same_rotamer_group(
-              lockstep_group_for_block, pose_ind, block_ind1, other);
-          int const n_rots2 = coupled && other_n_rots > 0 ? 1 : other_n_rots;
-          if (remaining < n_rots2) {
-            int const rot_ind2 =
-                first_rot_for_block[pose_ind][other]
-                + (coupled
-                       ? rot_ind1 - first_rot_for_block[pose_ind][block_ind1]
-                       : remaining);
-            bool const first = block_ind1 < other;
-            dispatch_indices[1][sparse_ind] = first ? rot_ind1 : rot_ind2;
-            dispatch_indices[2][sparse_ind] = first ? rot_ind2 : rot_ind1;
-            terms_for_dispatch[0][sparse_ind] = rot_ind1;
-            terms_for_dispatch[1][sparse_ind] = rot_ind2;
-            terms_for_dispatch[2][sparse_ind] = -2 - code;
-            placed = true;
-            return;
-          }
-          remaining -= n_rots2;
+          if (!placed) placed = place(other, -2 - code);
         });
   });
   DeviceDispatch<D>::template forall<launch_t>(
@@ -267,8 +249,9 @@ void metal_rotamer_score_native(
     int const rot_ind1 = terms_for_dispatch[0][dispatch_ind];
     int const rot_ind2 = terms_for_dispatch[1][dispatch_ind];
     int const block_ind1 = block_ind_for_rot[rot_ind1];
-    if (common::region_is_frozen(
-            movable, pose_stack_inter_block_connections, pose_ind, block_ind1))
+    int const block_ind2 = block_ind_for_rot[rot_ind2];
+    if (movable.size(0) > 0 && movable[pose_ind][block_ind1] == 0
+        && movable[pose_ind][block_ind2] == 0)
       return;
     int const conn1 = terms_for_dispatch[2][dispatch_ind];
     int const block_type1 = block_type_ind_for_rot[rot_ind1];

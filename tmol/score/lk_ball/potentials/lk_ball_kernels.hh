@@ -57,6 +57,10 @@ template <typename Real>
 struct LKBallTile {
   common::AtomPairTile<Real> atoms;
   unsigned char indices[2][lk_tile_size];
+#ifdef __NVCC__
+  static constexpr int kActivePairBuf = 128;
+  unsigned short active_pairs[kActivePairBuf];
+#endif
 };
 
 template <typename Real, class Launch>
@@ -104,6 +108,11 @@ TMOL_DEVICE_FUNC void prepare_lk_ball_pair(
     WorkgroupLane<Dev> lane) {
   common::count_pair::prepare<DeviceDispatch, Dev, nt>(
       ctx, pair, data, shared.m.atoms, lane);
+#ifdef __CUDA_ARCH__
+  if constexpr (Dev == tmol::Device::CUDA && nt == 32) {
+    return;
+  }
+#endif
   data.global_params = ctx.global_params[0];
   data.r1.pose_coords = shared.m.atoms.coords1;
   data.r2.pose_coords = shared.m.atoms.coords2;
@@ -130,9 +139,7 @@ TMOL_DEVICE_FUNC void load_lk_ball_tile(
   res.n_polars = ctx.block_type_tile_n_polar_atoms[res.block_type][tile];
   res.n_occluders = ctx.block_type_tile_n_occluder_atoms[res.block_type][tile];
 
-  // The water and parameter tables already have the tile layout.
-  res.water_coords = reinterpret_cast<TMOL_DEVICE_PTR(Real)>(
-      &ctx.water_coords[res.rot_coord_offset + start][0]);
+  // The parameter table already has the tile layout.
   res.lk_ball_params =
       &ctx.block_type_tile_lk_ball_params[res.block_type][tile][0];
 
@@ -170,11 +177,51 @@ TMOL_DEVICE_FUNC void evaluate_lk_ball_tiles(
     tmol::portable::Vec<Real, 4> weights,
     WorkgroupLane<Dev> lane) {
   prepare_lk_ball_pair<DeviceDispatch, Dev, nt>(ctx, pair, data, shared, lane);
-  auto load_tile = [&](int tile,
+  auto load_tile = [&](int slot,
+                       int tile,
                        int start,
                        int count,
                        TMOL_THREAD LKBallSingleResData<Real>& res,
                        TMOL_SHARED_PTR(int const) conn_ats) {
+#ifdef __CUDA_ARCH__
+    if constexpr (Dev == tmol::Device::CUDA && nt == 32) {
+      res.n_polars = ctx.block_type_tile_n_polar_atoms[res.block_type][tile];
+      res.n_occluders =
+          ctx.block_type_tile_n_occluder_atoms[res.block_type][tile];
+      Real* const coords_dst =
+          slot == 0 ? shared.m.atoms.coords1 : shared.m.atoms.coords2;
+      unsigned char* const inds_dst =
+          slot == 0 ? shared.m.indices[0] : shared.m.indices[1];
+      unsigned char* const pd_dst =
+          slot == 0 ? shared.m.atoms.path_dist1 : shared.m.atoms.path_dist2;
+      common::load_tile_coords<DeviceDispatch, Dev, nt>(
+          coords_dst,
+          ctx.rot_coords,
+          res.rot_coord_offset + start,
+          count,
+          lane);
+      DeviceDispatch<Dev>::template copy_contiguous_data_and_cast<nt, 1>(
+          inds_dst,
+          &ctx.block_type_tile_pol_occ_inds[res.block_type][tile][0],
+          res.n_occluders,
+          lane);
+      int const n_conn = res.n_conn;
+      if (n_conn > 0) {
+        int const bt = res.block_type;
+        DeviceDispatch<Dev>::template for_each_in_workgroup<nt>(
+            [&](int tid) {
+              for (int i = tid; i < count; i += nt) {
+                for (int j = 0; j < n_conn; ++j) {
+                  pd_dst[j * lk_tile_size + i] =
+                      ctx.block_type_path_distance[bt][conn_ats[j]][start + i];
+                }
+              }
+            },
+            lane);
+      }
+      return;
+    }
+#endif
     load_lk_ball_tile<DeviceDispatch, Dev, nt>(
         ctx, tile, start, count, res, conn_ats, lane);
   };
@@ -182,8 +229,165 @@ TMOL_DEVICE_FUNC void evaluate_lk_ball_tiles(
   auto evaluate = [&](TMOL_THREAD LKBallScoringData<Real>& tile,
                       int start1,
                       int start2,
-                      bool intra) {
-    bool const diagonal = intra && start1 == start2;
+                      bool intra,
+                      bool self_tile) {
+    bool const diagonal = intra && self_tile;
+#ifdef __CUDA_ARCH__
+    if constexpr (Dev == tmol::Device::CUDA && nt == 32) {
+      int const n1_pol = tile.r1.n_polars;
+      int const n2_occ = tile.r2.n_occluders;
+      int const n2_pol = diagonal ? 0 : tile.r2.n_polars;
+      int const n1_occ = tile.r1.n_occluders;
+      int const n_first = n1_pol * n2_occ;
+      int const n_total = n_first + n2_pol * n1_occ;
+      if (n_total == 0) return;
+
+      auto load_ind = [&](bool use_first, int idx) -> int {
+        return (use_first || self_tile) ? shared.m.indices[0][idx]
+                                        : shared.m.indices[1][idx];
+      };
+      auto load_xyz = [&](bool use_first, int idx) {
+        return (use_first || self_tile)
+                   ? common::coord_from_shared(shared.m.atoms.coords1, idx)
+                   : common::coord_from_shared(shared.m.atoms.coords2, idx);
+      };
+
+      Real const reach = ctx.global_params[0].distance_threshold;
+      Real const reach2 = reach * reach;
+      constexpr int kBufCap = LKBallTile<Real>::kActivePairBuf;
+
+      DeviceDispatch<Dev>::template for_each_in_workgroup<nt>(
+          [&](int tid) {
+            unsigned const lane_lt_mask = (1u << tid) - 1u;
+            int base = 0;
+            while (base < n_total) {
+              int count = 0;
+              for (; base < n_total && count <= kBufCap - 32; base += 32) {
+                int const idx = base + tid;
+                bool hit = false;
+                unsigned short packed = 0;
+                if (idx < n_total) {
+                  bool const first = idx < n_first;
+                  int const local = first ? idx : (idx - n_first);
+                  int const n_occ = first ? n2_occ : n1_occ;
+                  int const i = local / n_occ;
+                  int const j = local - i * n_occ;
+                  if (!(diagonal && i == j)) {
+                    int const p = load_ind(first, i);
+                    int const o = load_ind(!first, j);
+                    auto const polar_xyz = load_xyz(first, p);
+                    auto const occluder_xyz = load_xyz(!first, o);
+                    if (!((polar_xyz - occluder_xyz).squaredNorm() >= reach2)) {
+                      int const pol_start = first ? start1 : start2;
+                      int const occ_start = first ? start2 : start1;
+                      int const pol_bt =
+                          first ? tile.r1.block_type : tile.r2.block_type;
+                      int separation;
+                      if (intra) {
+                        separation =
+                            ctx.block_type_path_distance[pol_bt][pol_start + p]
+                                                        [occ_start + o];
+                      } else {
+                        struct SepData {
+                          int min_separation;
+                          struct {
+                            int n_conn;
+                          } r1, r2;
+                          unsigned char const* conn_seps;
+                        };
+                        SepData const sep_data{
+                            tile.min_separation,
+                            {tile.r1.n_conn},
+                            {tile.r2.n_conn},
+                            shared.m.atoms.conn_seps};
+                        separation = common::count_pair::interres_separation<
+                            lk_tile_size>(
+                            sep_data,
+                            first ? p : o,
+                            first ? o : p,
+                            shared.m.atoms.path_dist1,
+                            self_tile ? shared.m.atoms.path_dist1
+                                      : shared.m.atoms.path_dist2,
+                            false);
+                      }
+                      if (separation > 3) {
+                        hit = true;
+                        packed = static_cast<unsigned short>(
+                            (i & 31) | ((j & 31) << 5) | (first ? (1 << 10) : 0)
+                            | ((separation == 4) ? (1 << 11) : 0));
+                      }
+                    }
+                  }
+                }
+                unsigned const mask = __ballot_sync(0xffffffffu, hit);
+                if (mask != 0u) {
+                  if (hit) {
+                    shared.m.active_pairs[count + __popc(mask & lane_lt_mask)] =
+                        packed;
+                  }
+                  count += __popc(mask);
+                }
+              }
+              if (count > 0) {
+                __syncwarp();
+                for (int k = tid; k < count; k += 32) {
+                  unsigned short const pkt = shared.m.active_pairs[k];
+                  int const i = int(pkt & 31u);
+                  int const j = int((pkt >> 5) & 31u);
+                  bool const first = ((pkt >> 10) & 1u) != 0u;
+                  int const separation = ((pkt >> 11) & 1u) ? 4 : 5;
+                  int const p = load_ind(first, i);
+                  int const o = load_ind(!first, j);
+                  int const pol_start = first ? start1 : start2;
+                  int const occ_start = first ? start2 : start1;
+                  int const pol_bt =
+                      first ? tile.r1.block_type : tile.r2.block_type;
+                  int const occ_bt =
+                      first ? tile.r2.block_type : tile.r1.block_type;
+                  int const pol_atom = (first ? tile.r1.rot_coord_offset
+                                              : tile.r2.rot_coord_offset)
+                                       + pol_start + p;
+                  int const occ_atom = (first ? tile.r2.rot_coord_offset
+                                              : tile.r1.rot_coord_offset)
+                                       + occ_start + o;
+                  auto const polar_xyz = load_xyz(first, p);
+                  auto const occluder_xyz = load_xyz(!first, o);
+                  auto const polar_params =
+                      ctx.block_type_tile_lk_ball_params[pol_bt]
+                                                        [pol_start
+                                                         / lk_tile_size][i];
+                  auto const occluder_params =
+                      ctx.block_type_tile_lk_ball_params[occ_bt]
+                                                        [occ_start
+                                                         / lk_tile_size][j];
+                  auto const value = lk_ball_atom_pair_direct<
+                      Potential,
+                      lk_max_n_water,
+                      Dev,
+                      Derivatives>(
+                      ctx,
+                      polar_xyz,
+                      occluder_xyz,
+                      pol_atom,
+                      occ_atom,
+                      polar_params,
+                      occluder_params,
+                      ctx.global_params[0],
+                      separation,
+                      weights);
+                  if constexpr (!Derivatives)
+                    tile.add(value);
+                  else if constexpr (AccumulateEnergy)
+                    tile.totals[w_lk_ball] += value;
+                }
+                if (base < n_total) __syncwarp();
+              }
+            }
+          },
+          lane);
+      return;
+    }
+#endif
     auto score = [&](bool first, int i, int j) {
       if (diagonal && i == j) return;
       using Residue =
@@ -230,8 +434,54 @@ TMOL_DEVICE_FUNC void evaluate_lk_ball_tiles(
         },
         lane);
   };
-  common::tile_evaluate_rot_pair<DeviceDispatch, Dev, lk_tile_size, PairMode>(
-      pair, data, shared.m.atoms, load_tile, evaluate, lane);
+  // Single-call tile loop keeps one copy of the heavy pair evaluator per kernel
+  // instead of triplicating across diagonal, off-diagonal intra, and inter.
+  bool const intra = (PairMode == common::TilePairMode::Intra)
+                     || (PairMode == common::TilePairMode::InterAndIntra
+                         && pair.block1 == pair.block2);
+  int const n1 = data.r1.n_atoms;
+  int const n2 = data.r2.n_atoms;
+  for (int i = 0; i < n1; i += lk_tile_size) {
+    DeviceDispatch<Dev>::synchronize_workgroup(lane);
+    load_tile(
+        0,
+        i / lk_tile_size,
+        i,
+        min(int(lk_tile_size), n1 - i),
+        data.r1,
+        shared.m.atoms.conn_ats1);
+    for (int j = intra ? i : 0; j < n2; j += lk_tile_size) {
+      bool const self_tile = intra && j == i;
+      if (self_tile) {
+        DeviceDispatch<Dev>::synchronize_workgroup(lane);
+#ifdef __CUDA_ARCH__
+        data.r2.n_polars = data.r1.n_polars;
+        data.r2.n_occluders = data.r1.n_occluders;
+#else
+        data.r2 = data.r1;
+#endif
+      } else {
+        if (j != 0) DeviceDispatch<Dev>::synchronize_workgroup(lane);
+        load_tile(
+            1,
+            j / lk_tile_size,
+            j,
+            min(int(lk_tile_size), n2 - j),
+            data.r2,
+            shared.m.atoms.conn_ats2);
+        DeviceDispatch<Dev>::synchronize_workgroup(lane);
+      }
+      evaluate(data, i, j, intra, self_tile);
+#ifndef __CUDA_ARCH__
+      if (self_tile && j + lk_tile_size < n2) {
+        data.r2.pose_coords = shared.m.atoms.coords2;
+        data.r2.pol_occ_tile_inds = shared.m.indices[1];
+        data.r2.path_dist = shared.m.atoms.path_dist2;
+      }
+#endif
+    }
+  }
+  DeviceDispatch<Dev>::synchronize_workgroup(lane);
 }
 
 }  // namespace detail

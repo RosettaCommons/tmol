@@ -1,25 +1,39 @@
 #pragma once
 
+#include <tmol/utility/portable/qualifiers.hh>
+
 namespace tmol {
 namespace score {
 namespace ljlk {
 namespace potentials {
 
+enum LJLKTypeFlagBits : unsigned int {
+  LJLK_FLAG_IS_DONOR = 1u << 0,
+  LJLK_FLAG_IS_HYDROXYL = 1u << 1,
+  LJLK_FLAG_IS_POLARH = 1u << 2,
+  LJLK_FLAG_IS_ACCEPTOR = 1u << 3,
+  LJLK_FLAG_IS_CARBON_LK = 1u << 4,
+  LJLK_FLAG_IS_HYDROGEN = 1u << 5,
+};
+
+template <typename Real>
+TMOL_HOST_DEVICE_FUNC unsigned int ljlk_flag_bits(Real flags) {
+  return static_cast<unsigned int>(flags);
+}
+
+template <typename Real>
+TMOL_HOST_DEVICE_FUNC bool ljlk_flag_set(Real flags, unsigned int bit) {
+  return (static_cast<unsigned int>(flags) & bit) != 0u;
+}
+
 template <typename Real>
 struct LJLKTypeParams {
   Real lj_radius;
   Real lj_sqrt_wdepth;
-  Real lk_dgfree;
-  Real lk_lambda;
   Real lk_volume;
-  Real is_donor;
-  Real is_hydroxyl;
-  Real is_polarh;
-  Real is_acceptor;
-  Real is_carbon_lk;
-  Real is_hydrogen;
   Real lk_coeff;
   Real lk_inv_lambda2;
+  Real flags;
 };
 template <typename Real>
 Real tensor_lane(LJLKTypeParams<Real>);

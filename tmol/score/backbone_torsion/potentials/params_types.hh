@@ -1,13 +1,9 @@
 #pragma once
 
-#include <tmol/utility/portable/matrix.hh>
-
 namespace tmol {
 namespace score {
 namespace backbone_torsion {
 namespace potentials {
-
-using tmol::portable::Vec;
 
 template <typename Real>
 struct RamaTableParams {

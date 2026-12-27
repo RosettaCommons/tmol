@@ -2,18 +2,25 @@
 
 from __future__ import annotations
 
-import toolz.functoolz
-import torch
-import os
+from functools import cache
+from pathlib import Path
+from typing import Optional
 
-from tmol_core._exports import lazy_exports as _lazy_exports
+import torch
+
 from tmol.database import ParameterDatabase
 from tmol.utility import resolve_device
-
-from typing import Optional
+from tmol_core._exports import lazy_exports as _lazy_exports
 from tmol_core.scoring.channels import TERM_CLASSES
 
 from ._score_function import ScoreFunction  # noqa: F401
+
+_BETA2016_SFXN = (
+    Path(__file__).resolve().parent.parent
+    / "database"
+    / "score_functions"
+    / "beta2016.sfxn"
+)
 
 
 def _non_memoized_beta2016(
@@ -22,21 +29,15 @@ def _non_memoized_beta2016(
     """Build a beta_nov2016 score function without memoization."""
     if param_db is None:
         param_db = ParameterDatabase.get_default()
-
-    _weights_path = os.path.join(
-        os.path.dirname(__file__),
-        "..",
-        "database",
-        "score_functions",
-        "beta2016.sfxn",
-    )
-    return ScoreFunction.from_sfxn_file(_weights_path, param_db, device=device)
+    return ScoreFunction.from_sfxn_file(_BETA2016_SFXN, param_db, device=device)
 
 
-@toolz.functoolz.memoize
+@cache
 def _memoized_beta2016(device: torch.device) -> "ScoreFunction":
     """Build and cache a score function keyed by device."""
-    return _non_memoized_beta2016(device, None)
+    sfxn = _non_memoized_beta2016(device, None)
+    sfxn.weights_tensor()
+    return sfxn
 
 
 def beta2016_score_function(
@@ -44,51 +45,38 @@ def beta2016_score_function(
     *,
     device: torch.device | None = None,
 ) -> "ScoreFunction":
-    """Return a ScoreFunction implementing the beta_nov2016_cart score function
-    of Rosetta3.
-
-    Note that in Rosetta3, beta_nov2016 and beta_nov2016_cart are identical
-    except for the inclusion of the bond-length, bond-angle, and bond-torsion
-    terms implemented by the CartBonded energy term, and the exclusion
-    of the ProClose energy term (which is not implemented in tmol).
+    """Return a ScoreFunction implementing Rosetta3's ``beta_nov2016_cart``.
 
     Args:
+        param_db: Optional parameter database. When omitted, uses the default
+            parameter database and clones a cached score function per device.
         device: Target torch device. ``None`` uses PyTorch's default device.
-        param_db: Optional parameter database. If omitted, uses the process
-            default parameter database and a memoized score function.
 
     Returns:
-        Configured `ScoreFunction`.
-
-    When `param_db` is provided, this creates a fresh score function
-    (no memoization — caller owns database lifecycle).
-
-    See:
-    https://pubs.acs.org/doi/10.1021/acs.jctc.6b0081 and
-    https://pubs.acs.org/doi/full/10.1021/acs.jctc.7b00125
+        Configured ``ScoreFunction``.
     """
     device = resolve_device(device)
     if param_db is not None:
         return _non_memoized_beta2016(device, param_db)
-    return _memoized_beta2016(device)
+    return _memoized_beta2016(device).clone()
 
 
 __all__ = [
     *sorted(TERM_CLASSES.values()),
-    "TensorModule",
-    "render_leaf_atom_module",
-    "render_opt_h_module",
-    "render_scoring_module",
     "BoundEnergyTensors",
     "EnergyTensorPlan",
     "EnergyTensorStore",
     "ScoreFunction",
     "ScoreTermFactory",
     "ScoringTensorParameters",
+    "TensorModule",
     "beta2016_score_function",
     "constrain_all_ca",
     "constrain_closest_interchain_ca_pair",
     "create_mainchain_coordinate_constraints",
+    "render_leaf_atom_module",
+    "render_opt_h_module",
+    "render_scoring_module",
 ]
 
 

@@ -44,6 +44,12 @@ struct DeviceOperations<tmol::Device::CPU>
   }
 
   template <typename launch_t, typename Func>
+  static void foreach_independent_warp_workgroup(
+      ContextManager& mgr, int n_workgroups, Func f) {
+    foreach_independent_workgroup<launch_t>(mgr, n_workgroups, f);
+  }
+
+  template <typename launch_t, typename Func>
   static void foreach_grouped_workgroup(
       ContextManager& mgr, int n_groups, int workgroups_per_group, Func f) {
     tmol::torch_bridge::TorchParallelScope scope;

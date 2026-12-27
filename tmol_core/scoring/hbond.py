@@ -280,35 +280,44 @@ def prepare_hbond_block(block_type, chemistry, tile_size=32):
     )
 
     n_tiles = (block_type.n_atoms + tile_size - 1) // tile_size
-    tile_ends = numpy.arange(1, n_tiles + 1, dtype=numpy.int32) * tile_size
+    tile_buf = numpy.empty((9, n_tiles, tile_size), dtype=numpy.int32)
+    tile_buf.fill(-1)
+    tile_ends = (
+        None
+        if n_tiles == 1
+        else numpy.arange(1, n_tiles + 1, dtype=numpy.int32) * tile_size
+    )
 
-    def tile(atoms, *columns):
+    def tile(atoms, slot_start, *columns):
         # Sorted atom lists make each tile a contiguous slice of every column.
+        k = atoms.size
+        if n_tiles == 1:
+            if k:
+                tile_buf[slot_start, 0, :k] = atoms
+                for j, column in enumerate(columns, slot_start + 1):
+                    tile_buf[j, 0, :k] = column
+            return numpy.array([k], dtype=numpy.int32)
         sizes = numpy.empty(n_tiles, dtype=numpy.int32)
-        columns = (atoms % tile_size, *columns)
-        fields = [
-            numpy.full((n_tiles, tile_size), -1, dtype=numpy.int32) for _ in columns
-        ]
+        cols = (atoms % tile_size, *columns)
         start = 0
         for i, stop in enumerate(atoms.searchsorted(tile_ends)):
             sizes[i] = stop - start
-            for field, column in zip(fields, columns):
-                field[i, : stop - start] = column[start:stop]
+            for j, column in enumerate(cols, slot_start):
+                tile_buf[j, i, : stop - start] = column[start:stop]
             start = stop
-        return sizes, *fields
+        return sizes
 
-    n_acc, acc, types, hybridization, n_attached = tile(
+    n_acc = tile(
         acceptors,
+        0,
         acc_type[acceptors],
         chemistry.hybridization[atom_type_idx[acceptors]],
         attached[acceptors],
     )
     # A hydrogen may belong to a different tile from its donor. Keep its
     # heavy atom index relative to the residue for water generation.
-    n_h, h, h_donors, h_types, h_ordinals = tile(
-        hydrogens, heavy, don_type[heavy], ordinal
-    )
-    n_don, don = tile(donors)
+    n_h = tile(hydrogens, 4, heavy, don_type[heavy], ordinal)
+    n_don = tile(donors, 8)
     return HBondBlockTypeParams(
         donH_inds=hydrogens,
         don_hvy_inds=donors,
@@ -316,15 +325,15 @@ def prepare_hbond_block(block_type, chemistry, tile_size=32):
         tile_n_donH=n_h,
         tile_n_don_hvy=n_don,
         tile_n_acc=n_acc,
-        tile_donH_inds=h,
-        tile_donH_hvy_inds=h_donors,
-        tile_don_hvy_inds=don,
-        tile_which_donH_of_donH_hvy=h_ordinals,
-        tile_acc_inds=acc,
-        tile_donorH_type=h_types,
-        tile_acceptor_type=types,
-        tile_acceptor_hybridization=hybridization,
-        tile_acceptor_n_attached_H=n_attached,
+        tile_donH_inds=tile_buf[4],
+        tile_donH_hvy_inds=tile_buf[5],
+        tile_don_hvy_inds=tile_buf[8],
+        tile_which_donH_of_donH_hvy=tile_buf[7],
+        tile_acc_inds=tile_buf[0],
+        tile_donorH_type=tile_buf[6],
+        tile_acceptor_type=tile_buf[1],
+        tile_acceptor_hybridization=tile_buf[2],
+        tile_acceptor_n_attached_H=tile_buf[3],
         is_hydrogen=is_hydrogen,
     )
 

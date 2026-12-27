@@ -8,16 +8,23 @@ from contextlib import contextmanager
 from copy import copy
 from functools import cache
 import hashlib
+import io
 import json
 import math
+import os
 from pathlib import Path
+import threading
 from typing import Any, Self, TYPE_CHECKING
 
 import numpy as np
 import zstandard
 
 from tmol_core.runtime import Array, Device, DType
-from tmol_core.scoring.score_record import TENSOR_SCORE_SCHEMA
+from tmol_core.scoring.score_record import (
+    TENSOR_SCORE_SCHEMA,
+    _array_dedup_lookup,
+    _same_table,
+)
 
 if TYPE_CHECKING:
     from tmol_core.pose.pose_stack import PoseStack
@@ -25,8 +32,10 @@ if TYPE_CHECKING:
 TENSOR_MODULE_SCHEMA = "tmol.tensor-module.v1"
 TENSOR_PLAN_SCHEMA = "tmol.energy-tensors.v1"
 ALIGNMENT = 64
+_ZERO_PAD = bytes(ALIGNMENT)
+_ZSTD_MAGIC = b"\x28\xb5\x2f\xfd"
 HEADER_LIMIT = 16 * 2**20
-_TABLE_CHUNK = 256 * 1024
+_MT_ZSTD_THRESHOLD = 2 * 1024 * 1024
 NP_DTYPES: dict[str, np.dtype[Any]] = {
     "bool": np.dtype(np.bool_),
     "uint8": np.dtype(np.uint8),
@@ -45,8 +54,8 @@ def aligned_offset(size: int) -> int:
     return (size + ALIGNMENT - 1) // ALIGNMENT * ALIGNMENT
 
 
-def _record_array(arr: np.ndarray) -> tuple[np.ndarray, str, str]:
-    """Normalize once for both the content key and the on-disk payload."""
+def _record_array_norm(arr: np.ndarray) -> tuple[np.ndarray, str]:
+    """Normalize once to contiguous little-endian layout and record dtype name."""
     # ascontiguousarray would give a scalar and a length-one vector the same key.
     c = np.asarray(arr, order="C")
     if c.dtype.byteorder not in ("=", "<", "|"):
@@ -54,6 +63,12 @@ def _record_array(arr: np.ndarray) -> tuple[np.ndarray, str, str]:
     kind = _DTYPE_TO_NAME.get(c.dtype.newbyteorder("="))
     if kind is None:
         raise ValueError(f"Unsupported tensor record dtype: {arr.dtype}")
+    return c, kind
+
+
+def _record_array(arr: np.ndarray) -> tuple[np.ndarray, str, str]:
+    """Normalize once for both the content key and the on-disk payload."""
+    c, kind = _record_array_norm(arr)
     h = hashlib.sha256(f"torch.{kind}:{c.shape}:".encode())
     if c.nbytes:
         h.update(memoryview(c).cast("B"))
@@ -64,17 +79,7 @@ def array_sha256_key(arr: np.ndarray) -> str:
     return _record_array(arr)[2]
 
 
-def _same_table(a: np.ndarray, b: np.ndarray) -> bool:
-    """Compare exact bytes, including NaN payloads and signed zeros."""
-    if a.dtype != b.dtype or a.shape != b.shape:
-        return False
-    # Bound the comparison buffer for multi-megabyte rotamer tables.
-    left, right = a.ravel().view(np.uint8), b.ravel().view(np.uint8)
-    chunk = _TABLE_CHUNK
-    return all(
-        np.array_equal(left[i : i + chunk], right[i : i + chunk])
-        for i in range(0, left.size, chunk)
-    )
+_DEFAULT_SCORER_LOCK = threading.Lock()
 
 
 @cache
@@ -136,30 +141,50 @@ def tensor_runtime_id() -> str:
     return h.hexdigest()
 
 
-def encode_tensor_record(
+def _encode_tensor_parts(
     state: Any,
     *,
     to_numpy: Callable[[Any], np.ndarray | None] | None = None,
-) -> bytes:
-    indices: dict[str, int] = {}
+    known_keys: Mapping[int, str] | None = None,
+) -> tuple[bytes, bytes, bytes, list[np.ndarray], int]:
+    small_index: dict[tuple[str, tuple[int, ...], bytes], int] = {}
+    large_buckets: dict[tuple[Any, ...], list[tuple[np.ndarray, int]]] = {}
+    key_index: dict[str, int] = {}
     index = []
-    payload = []
+    arrays: list[np.ndarray] = []
     size = 0
 
-    def encode(val: Any) -> Any:
+    def _append_tensor(data: np.ndarray, kind: str) -> int:
         nonlocal size
+        found = len(index)
+        index.append((size, data.shape, kind))
+        arrays.append(data)
+        size += aligned_offset(data.nbytes)
+        return found
+
+    def encode(val: Any) -> Any:
         arr = val if isinstance(val, np.ndarray) else None
         if arr is None and to_numpy is not None:
             arr = to_numpy(val)
         if arr is not None:
-            data, kind, key = _record_array(arr)
-            if key not in indices:
-                indices[key] = len(index)
-                index.append((size, data.shape, kind))
-                padded = aligned_offset(data.nbytes)
-                payload.extend((data, bytes(padded - data.nbytes)))
-                size += padded
-            return {"tensor": indices[key]}
+            data, kind = _record_array_norm(arr)
+            if (
+                known_keys is not None
+                and (prekey := known_keys.get(id(val))) is not None
+            ):
+                if (found := key_index.get(prekey)) is None:
+                    found = key_index[prekey] = _append_tensor(data, kind)
+                return {"tensor": found}
+            found, dedup_key, is_small = _array_dedup_lookup(
+                small_index, large_buckets, data, kind
+            )
+            if found is None:
+                found = _append_tensor(data, kind)
+                if is_small:
+                    small_index[dedup_key] = found
+                else:
+                    large_buckets.setdefault(dedup_key, []).append((data, found))
+            return {"tensor": found}
         if type(val) is dict and all(type(k) is str for k in val):
             return {"dict": {k: encode(v) for k, v in val.items()}}
         if type(val) in (tuple, list):
@@ -174,10 +199,28 @@ def encode_tensor_record(
     hdr = json.dumps([tree, index], separators=(",", ":"), allow_nan=False).encode()
     if len(hdr) > HEADER_LIMIT:
         raise ValueError("Tensor record header exceeds its byte budget")
-    # Join contiguous array buffers directly into the final immutable record.
     prefix = len(hdr).to_bytes(8, "little")
-    padding = bytes(aligned_offset(8 + len(hdr)) - 8 - len(hdr))
-    return b"".join((prefix, hdr, padding, *payload))
+    start = aligned_offset(8 + len(hdr))
+    padding = _ZERO_PAD[: start - 8 - len(hdr)]
+    return prefix, hdr, padding, arrays, start + size
+
+
+def encode_tensor_record(
+    state: Any,
+    *,
+    to_numpy: Callable[[Any], np.ndarray | None] | None = None,
+    known_keys: Mapping[int, str] | None = None,
+) -> bytes:
+    prefix, hdr, padding, arrays, _decoded = _encode_tensor_parts(
+        state, to_numpy=to_numpy, known_keys=known_keys
+    )
+    payload: list[Any] = [prefix, hdr, padding]
+    for data in arrays:
+        payload.append(data)
+        pad = aligned_offset(data.nbytes) - data.nbytes
+        if pad:
+            payload.append(_ZERO_PAD[:pad])
+    return b"".join(payload)
 
 
 def decode_tree(tree: Any, tensors: Sequence[Any]) -> Any:
@@ -197,26 +240,84 @@ def decode_tree(tree: Any, tensors: Sequence[Any]) -> Any:
     raise ValueError("Invalid tensor record tag")
 
 
+class _HashingFileWriter:
+    """Count and SHA-256 hash compressed bytes as zstd flushes to disk."""
+
+    def __init__(self, fh: Any) -> None:
+        self._fh = fh
+        self._hasher = hashlib.sha256()
+        self.written = 0
+
+    def write(self, data: Any) -> int:
+        view = memoryview(data)
+        n = view.nbytes
+        if n:
+            self._fh.write(view)
+            self._hasher.update(view)
+            self.written += n
+        return n
+
+    def flush(self) -> None:
+        self._fh.flush()
+
+    def hexdigest(self) -> str:
+        return self._hasher.hexdigest()
+
+
 def write_tensor_record(
     path: Path,
     state: Any,
     *,
     to_numpy: Callable[[Any], np.ndarray | None] | None = None,
+    known_keys: Mapping[int, str] | None = None,
 ) -> dict[str, Any]:
-    raw = encode_tensor_record(state, to_numpy=to_numpy)
-    comp = zstandard.ZstdCompressor(level=1).compress(raw)
-    path.write_bytes(comp)
+    prefix, hdr, padding, arrays, decoded_bytes = _encode_tensor_parts(
+        state, to_numpy=to_numpy, known_keys=known_keys
+    )
+    threads = min(4, os.cpu_count() or 1) if decoded_bytes >= _MT_ZSTD_THRESHOLD else 0
+    cctx = zstandard.ZstdCompressor(level=1, threads=threads)
+    with path.open("wb") as fh:
+        sink = _HashingFileWriter(fh)
+        with cctx.stream_writer(sink, size=decoded_bytes, closefd=False) as writer:
+            writer.write(prefix)
+            writer.write(hdr)
+            if padding:
+                writer.write(padding)
+            for data in arrays:
+                if data.nbytes:
+                    writer.write(memoryview(data).cast("B"))
+                pad = aligned_offset(data.nbytes) - data.nbytes
+                if pad:
+                    writer.write(_ZERO_PAD[:pad])
     return {
         "file": path.name,
-        "bytes": len(comp),
-        "decoded_bytes": len(raw),
-        "sha256": hashlib.sha256(comp).hexdigest(),
+        "bytes": sink.written,
+        "decoded_bytes": decoded_bytes,
+        "sha256": sink.hexdigest(),
     }
 
 
-def decompress_record_bytes(
-    path: Path, *, spec: dict[str, Any] | None = None, max_bytes: int = 256 * 2**20
-) -> bytes:
+def _read_verified_bytes(
+    path: Path, expected_size: int, expected_sha256: Any, err_msg: str
+) -> tuple[bytes, str]:
+    with path.open("rb") as fh:
+        comp = fh.read(expected_size + 1)
+    digest = hashlib.sha256(comp).hexdigest()
+    if len(comp) != expected_size or digest != expected_sha256:
+        raise ValueError(err_msg)
+    return comp, digest
+
+
+def _read_compressed_record(
+    path: Path,
+    *,
+    spec: dict[str, Any] | None = None,
+    file_spec: Mapping[str, Any] | None = None,
+    max_bytes: int = 256 * 2**20,
+    compute_sha256: bool = False,
+) -> tuple[bytes, int, str | None, Any]:
+    digest: str | None = None
+    want: int | None = None
     if spec is not None:
         req = {"file", "bytes", "decoded_bytes", "sha256"}
         if (
@@ -235,56 +336,78 @@ def decompress_record_bytes(
             raise ValueError("Tensor record path leaves its archive")
         if not (8 <= sd <= max_bytes and 0 < sb <= max_bytes):
             raise ValueError("Tensor record exceeds its byte budget")
-        with resolved.open("rb") as fh:
-            comp = fh.read(sb + 1)
-        if len(comp) != sb or hashlib.sha256(comp).hexdigest() != spec["sha256"]:
-            raise ValueError("Tensor record checksum differs")
-        want: int | None = sd
+        comp, digest = _read_verified_bytes(
+            resolved, sb, spec["sha256"], "Tensor record checksum differs"
+        )
+        want = sd
+    elif file_spec is not None:
+        size = file_spec.get("bytes")
+        err_msg = f"Shared {path.name} missing, oversized, or checksum differs"
+        if (
+            not path.is_file()
+            or type(size) is not int
+            or not 0 < size <= max_bytes
+            or path.stat().st_size != size
+        ):
+            raise ValueError(err_msg)
+        comp, digest = _read_verified_bytes(
+            path, size, file_spec.get("sha256"), err_msg
+        )
     else:
         if not path.is_file():
             raise FileNotFoundError(path)
         if not 0 < path.stat().st_size <= max_bytes:
             raise ValueError("Tensor record exceeds its byte budget")
-        comp, want = path.read_bytes(), None
+        comp = path.read_bytes()
+        if compute_sha256:
+            digest = hashlib.sha256(comp).hexdigest()
     try:
         frame = zstandard.get_frame_parameters(comp)
-        exp = frame.content_size if want is None else want
-        if (
-            not 8 <= exp <= max_bytes
-            or frame.content_size != exp
-            or frame.window_size > max_bytes
-        ):
-            raise ValueError("Tensor record decoded size or window differs")
-        data = zstandard.ZstdDecompressor().decompress(
-            comp, max_output_size=exp, allow_extra_data=False
-        )
     except zstandard.ZstdError as error:
         raise ValueError("Invalid compressed tensor record") from error
-    if len(data) != exp:
-        raise ValueError("Truncated tensor record")
-    return data
+    exp = frame.content_size if want is None else want
+    if (
+        not 8 <= exp <= max_bytes
+        or frame.content_size != exp
+        or frame.window_size > max_bytes
+    ):
+        raise ValueError("Tensor record decoded size or window differs")
+    return comp, exp, digest, frame
 
 
-def parse_record_header(
-    data: bytes, *, allowed_dtypes: Mapping[str, Any] | None = None
-) -> tuple[Any, list[tuple[int, int, str, list[int]]], int]:
+def _read_exact(reader: Any, n: int) -> bytes:
+    if n == 0:
+        return b""
+    chunks = []
+    remaining = n
+    while remaining > 0:
+        chunk = reader.read(remaining)
+        if not chunk:
+            raise ValueError("Truncated tensor record")
+        chunks.append(chunk)
+        remaining -= len(chunk)
+    return chunks[0] if len(chunks) == 1 else b"".join(chunks)
+
+
+def _parse_record_header_bytes(
+    header_bytes: bytes | memoryview,
+    width: int,
+    *,
+    allowed_dtypes: Mapping[str, Any] | None = None,
+) -> tuple[Any, list[tuple[int, int, str, list[int]]]]:
     dtypes = NP_DTYPES if allowed_dtypes is None else allowed_dtypes
-    hlen = int.from_bytes(data[:8], "little")
-    start = aligned_offset(hlen + 8)
-    if hlen > HEADER_LIMIT or start > len(data):
-        raise ValueError("Invalid tensor record header size")
 
     def bad_const(value):
         raise ValueError(value)
 
     try:
-        header = json.loads(data[8 : 8 + hlen], parse_constant=bad_const)
+        header = json.loads(header_bytes, parse_constant=bad_const)
     except ValueError as error:
         raise ValueError("Invalid tensor record header") from error
     if type(header) is not list or len(header) != 2 or type(header[1]) is not list:
         raise ValueError("Invalid tensor record index")
     tree, index = header
-    width, off_acc = len(data) - start, 0
+    off_acc = 0
     checked: list[tuple[int, int, str, list[int]]] = []
     for item in index:
         ok = (
@@ -309,32 +432,113 @@ def parse_record_header(
     if off_acc != width:
         raise ValueError("Tensor record has trailing or missing bytes")
     decode_tree(tree, [None] * len(checked))
-    return tree, checked, start
+    return tree, checked
+
+
+def _verify_single_zstd_frame(comp: bytes, frame: Any) -> None:
+    """Reject truncated frames and any trailing bytes or extra Zstd frames."""
+    n = len(comp)
+    if n < 4 or comp[:4] != _ZSTD_MAGIC:
+        raise ValueError("Invalid compressed tensor record")
+    try:
+        pos = zstandard.frame_header_size(comp)
+    except zstandard.ZstdError as error:
+        raise ValueError("Invalid compressed tensor record") from error
+    while True:
+        if pos + 3 > n:
+            raise ValueError("Invalid compressed tensor record")
+        bh = comp[pos] | (comp[pos + 1] << 8) | (comp[pos + 2] << 16)
+        pos += 3
+        btype = (bh >> 1) & 3
+        if btype == 3:
+            raise ValueError("Invalid compressed tensor record")
+        pos += 1 if btype == 1 else (bh >> 3)
+        if pos > n:
+            raise ValueError("Invalid compressed tensor record")
+        if bh & 1:
+            break
+    if pos + (4 if frame.has_checksum else 0) != n:
+        raise ValueError("Invalid compressed tensor record")
+
+
+def read_record_into(
+    path: Path,
+    alloc_payload: Callable[[int], tuple[Any, memoryview]],
+    *,
+    spec: dict[str, Any] | None = None,
+    file_spec: Mapping[str, Any] | None = None,
+    max_bytes: int = 256 * 2**20,
+    allowed_dtypes: Mapping[str, Any] | None = None,
+    compute_sha256: bool = False,
+) -> tuple[Any, list[tuple[int, int, str, list[int]]], Any, int, str | None]:
+    """Stream-decompress a zstd tensor record directly into caller-owned storage."""
+    comp, exp, digest, frame = _read_compressed_record(
+        path,
+        spec=spec,
+        file_spec=file_spec,
+        max_bytes=max_bytes,
+        compute_sha256=compute_sha256,
+    )
+    _verify_single_zstd_frame(comp, frame)
+    bio = io.BytesIO(comp)
+    try:
+        with zstandard.ZstdDecompressor().stream_reader(
+            bio, read_across_frames=False, closefd=False
+        ) as reader:
+            prefix = _read_exact(reader, 8)
+            hlen = int.from_bytes(prefix, "little")
+            start = aligned_offset(hlen + 8)
+            if hlen > HEADER_LIMIT or start > exp:
+                raise ValueError("Invalid tensor record header size")
+            hdr_and_pad = _read_exact(reader, start - 8)
+            payload_size = exp - start
+            tree, checked = _parse_record_header_bytes(
+                hdr_and_pad[:hlen], payload_size, allowed_dtypes=allowed_dtypes
+            )
+            out_obj, out_mv = alloc_payload(payload_size)
+            pos = 0
+            while pos < payload_size:
+                n = reader.readinto(out_mv[pos:])
+                if not n:
+                    raise ValueError("Truncated tensor record")
+                pos += n
+            if reader.read(1):
+                raise ValueError("Invalid compressed tensor record")
+    except zstandard.ZstdError as error:
+        raise ValueError("Invalid compressed tensor record") from error
+    if bio.tell() != len(comp):
+        raise ValueError("Invalid compressed tensor record")
+    return tree, checked, out_obj, len(comp), digest
 
 
 def read_record_numpy(
     path: Path,
     *,
     spec: dict[str, Any] | None = None,
+    file_spec: Mapping[str, Any] | None = None,
     max_bytes: int = 256 * 2**20,
 ) -> tuple[Any, int]:
-    data = decompress_record_bytes(path, spec=spec, max_bytes=max_bytes)
-    tree, checked, start = parse_record_header(data)
+    def _alloc(size: int) -> tuple[np.ndarray, memoryview]:
+        buf = np.empty(size, dtype=np.uint8)
+        return buf, memoryview(buf)
+
+    tree, checked, buf, _comp_len, _digest = read_record_into(
+        path, _alloc, spec=spec, file_spec=file_spec, max_bytes=max_bytes
+    )
     views = [
         np.frombuffer(
-            data, dtype=NP_DTYPES[kind], count=math.prod(sh), offset=start + off
+            buf, dtype=NP_DTYPES[kind], count=math.prod(sh), offset=off
         ).reshape(sh)
         for off, _sz, kind, sh in checked
     ]
-    return decode_tree(tree, views), len(data) - start
+    return decode_tree(tree, views), int(buf.size)
 
 
 def is_zstd_tensor_record(path: Path) -> bool:
     if not path.is_file():
         return False
     with path.open("rb") as fh:
-        magic = fh.read(4)
-    return magic == b"\x28\xb5\x2f\xfd"
+        return fh.read(4) == _ZSTD_MAGIC
 
 
 class BaseScoringTensorParameters:
@@ -351,6 +555,7 @@ class BaseScoringTensorParameters:
         self._derived = {}
         self._last_key_by_slot = {}
         self._sealed = False
+        self._trust_default_tables = False
 
     def to(self, device: Device) -> Self:
         """Move the parameter bundle and its already prepared device tables."""
@@ -362,8 +567,10 @@ class BaseScoringTensorParameters:
         return res
 
     @classmethod
-    def _write(cls, target, payload):
-        return write_tensor_record(target, payload, to_numpy=cls._to_numpy)
+    def _write(cls, target, payload, *, known_keys=None):
+        return write_tensor_record(
+            target, payload, to_numpy=cls._to_numpy, known_keys=known_keys
+        )
 
     @classmethod
     def _check_instance(cls, parameters: Any) -> None:
@@ -375,14 +582,17 @@ class BaseScoringTensorParameters:
 
     @classmethod
     @contextmanager
-    def _for_plan(cls, shared):
+    def _for_plan(cls, shared, *, trust_default_tables: bool = False):
         """Publish new tables only after the entire plan has been prepared."""
         if shared is None:
-            yield cls()
+            fresh = cls()
+            fresh._trust_default_tables = trust_default_tables
+            yield fresh
             return
         # Look up prior tables without copying the archive or exposing a partial
         # export to another plan that uses the same parameter bundle.
         staged = copy(shared)
+        staged._trust_default_tables = trust_default_tables
         tables, hints = {}, {}
         staged._tables = ChainMap(tables, shared._tables)
         staged._last_key_by_slot = ChainMap(hints, shared._last_key_by_slot)
@@ -390,22 +600,52 @@ class BaseScoringTensorParameters:
         shared._tables.update(tables)
         shared._last_key_by_slot.update(hints)
 
+    def _cached_default_table(self, value):
+        return None
+
+    def _copy_cached_table(self, stored):
+        return stored
+
+    def _same_stored_value(self, value: Any, stored: Any) -> bool | None:
+        return None
+
+    def _same_stored_table(self, arr: np.ndarray, stored: Any) -> bool:
+        return _same_table(arr, self._to_numpy(stored))
+
     def _add(self, value, slot=None):
         if self._sealed:
             raise ValueError("A loaded parameter bundle cannot be extended")
+        slot_checked = False
+        if slot is not None and (key := self._last_key_by_slot.get(slot)) is not None:
+            matched = self._same_stored_value(value, self._tables[key])
+            if matched is True:
+                return key
+            slot_checked = matched is False
+        if self._trust_default_tables:
+            cached = self._cached_default_table(value)
+            if cached is not None:
+                key, stored = cached
+                if key not in self._tables:
+                    self._tables[key] = self._copy_cached_table(stored)
+                if slot is not None:
+                    self._last_key_by_slot[slot] = key
+                return key
         arr = self._to_numpy(value)
         if arr is None:
             raise ValueError("Unsupported shared scoring tensor")
         # Treat the previous table for this term and argument as a hint only.
         # A new pose can use different chemistry or an in-place parameter edit.
-        large = slot is not None and arr.nbytes >= _TABLE_CHUNK
-        if large and (key := self._last_key_by_slot.get(slot)) is not None:
-            if _same_table(arr, self._to_numpy(self._tables[key])):
+        if (
+            not slot_checked
+            and slot is not None
+            and (key := self._last_key_by_slot.get(slot)) is not None
+        ):
+            if self._same_stored_table(arr, self._tables[key]):
                 return key
         key = array_sha256_key(arr)
         if key not in self._tables:
             self._tables[key] = self._table(arr.copy(), self.device)
-        if large:
+        if slot is not None:
             self._last_key_by_slot[slot] = key
         return key
 
@@ -421,6 +661,7 @@ class BaseScoringTensorParameters:
                 "runtime_id": self.runtime_id,
                 "tables": self._tables,
             },
+            known_keys={id(t): k for k, t in self._tables.items()},
         )
 
     @classmethod
@@ -437,6 +678,44 @@ class BaseScoringTensorParameters:
         return res
 
     @classmethod
+    def _read_checked(cls, path, max_bytes, file_spec=None):
+        if file_spec is None:
+            return cls._read(path, max_bytes)
+        if not is_zstd_tensor_record(path):
+            from tmol_core.scoring.tensor_store import matches_file_spec
+
+            if not matches_file_spec(path, file_spec, max_bytes=max_bytes):
+                raise ValueError(
+                    f"Shared {path.name} missing, oversized, or checksum differs"
+                )
+            return cls._read(path, max_bytes)
+        return read_record_numpy(path, file_spec=file_spec, max_bytes=max_bytes)[0]
+
+    @classmethod
+    def _load_checked(
+        cls,
+        path: Path,
+        runtime_id: str | None = None,
+        *,
+        max_bytes: int = 512 * 2**20,
+        device: Device = None,
+        verify_keys: bool = True,
+        file_spec: Mapping[str, Any] | None = None,
+    ) -> Self:
+        rid = tensor_runtime_id() if runtime_id is None else str(runtime_id)
+        target = cls._resolve_device(device)
+        st = cls._read_checked(Path(path), max_bytes, file_spec=file_spec)
+        if (
+            type(st) is not dict
+            or st.get("schema") != TENSOR_SCORE_SCHEMA
+            or st.get("runtime_id") != rid
+            or st.get("kind") != "parameters"
+            or type(st.get("tables")) is not dict
+        ):
+            raise ValueError("Tensor scoring schema, runtime or artifact kind differs")
+        return cls._from_tables(rid, st["tables"], target, verify_keys=verify_keys)
+
+    @classmethod
     def load(
         cls,
         path: str | Path,
@@ -447,18 +726,13 @@ class BaseScoringTensorParameters:
         _verify_keys: bool = True,
     ) -> Self:
         """Load the shared parameter table for plans with the same runtime ID."""
-        rid = tensor_runtime_id() if runtime_id is None else str(runtime_id)
-        target = cls._resolve_device(device)
-        st = cls._read(Path(path), max_bytes)
-        if (
-            type(st) is not dict
-            or st.get("schema") != TENSOR_SCORE_SCHEMA
-            or st.get("runtime_id") != rid
-            or st.get("kind") != "parameters"
-            or type(st.get("tables")) is not dict
-        ):
-            raise ValueError("Tensor scoring schema, runtime or artifact kind differs")
-        return cls._from_tables(rid, st["tables"], target, verify_keys=_verify_keys)
+        return cls._load_checked(
+            Path(path),
+            runtime_id,
+            max_bytes=max_bytes,
+            device=device,
+            verify_keys=_verify_keys,
+        )
 
 
 class _TensorRecord:
@@ -518,6 +792,62 @@ class BaseTensorModule(_TensorRecord):
         return pose._snapshot_host_topology()
 
     @classmethod
+    def _default_scorer_dtype(cls, backend):
+        if backend.name == "jax":
+            import jax
+
+            return "float64" if jax.config.x64_enabled else "float32"
+        return None
+
+    @classmethod
+    def _build_default_scorer(cls, backend, kind, db, device):
+        if kind == "beta2016":
+            return backend.beta2016_score_function(param_db=db, device=device)
+        return backend.opth_score_function(db, device=device)
+
+    @classmethod
+    def _default_scorer(cls, backend, kind, device):
+        """Cache private default score functions on the active default database.
+
+        Storing the cache on ``db`` itself avoids module-level strong references
+        so replacing and dropping the default database allows immediate GC.
+        """
+        db = backend.default_param_db()
+        cache_key = (
+            backend.name,
+            kind,
+            str(device),
+            cls._default_scorer_dtype(backend),
+        )
+        if not hasattr(db, "__dict__"):
+            return cls._build_default_scorer(backend, kind, db, device)
+        with _DEFAULT_SCORER_LOCK:
+            cache = db.__dict__.get("_default_plan_scorers")
+            if (
+                cache is not None
+                and (cached := cache.get(cache_key)) is not None
+                and getattr(cached, "param_db", db) is db
+            ):
+                return cached
+        built = cls._build_default_scorer(backend, kind, db, device)
+        with _DEFAULT_SCORER_LOCK:
+            cache = db.__dict__.get("_default_plan_scorers")
+            if cache is None:
+                cache = {}
+                object.__setattr__(db, "_default_plan_scorers", cache)
+            existing = cache.get(cache_key)
+            if existing is not None and getattr(existing, "param_db", db) is db:
+                return existing
+            cache[cache_key] = built
+            return built
+
+    @classmethod
+    def _scorer_for_db(cls, backend, kind, db, device):
+        if db is None or db is backend.default_param_db():
+            return cls._default_scorer(backend, kind, device)
+        return cls._build_default_scorer(backend, kind, db, device)
+
+    @classmethod
     def _prepare_packing(
         cls, pose, orientation_score, parameters, share_blocks, scorer=None
     ):
@@ -533,9 +863,8 @@ class BaseTensorModule(_TensorRecord):
                     "Pass orientation_score explicitly or keep the ScoreFunction "
                     "alive until the plan is prepared."
                 )
-            orientation_score = backend.opth_score_function(
-                db if db is not None else backend.default_param_db(),
-                device=pose.coords.device,
+            orientation_score = cls._scorer_for_db(
+                backend, "opth", db, pose.coords.device
             )
         return cls._export_opth(
             pose, orientation_score, parameters, share_block_types=share_blocks
@@ -593,12 +922,20 @@ class BaseTensorModule(_TensorRecord):
             runtime_id=parameters.runtime_id,
             tables=parameters._tables,
         )
-        return cls(cls._host_state(state), device=pose.coords.device)
+        return cls._from_state(
+            cls._host_state(state), device=pose.coords.device, verify_keys=False
+        )
 
-    def __init__(self, state, *, device):
+    @classmethod
+    def _from_state(cls, state, *, device, verify_keys: bool = True):
+        obj = cls.__new__(cls)
+        obj._init_from_state(state, device=device, verify_keys=verify_keys)
+        return obj
+
+    def _init_from_state(self, state, *, device, verify_keys: bool = True):
         self._state = state
         parameters = self._param_cls._from_tables(
-            state["runtime_id"], state["tables"], device
+            state["runtime_id"], state["tables"], device, verify_keys=verify_keys
         )
         self.device = parameters.device
         kind = state["kind"]
@@ -611,6 +948,9 @@ class BaseTensorModule(_TensorRecord):
                 self._call = coords.complete
             else:
                 self._call = coords.optimize_hydrogens
+
+    def __init__(self, state, *, device):
+        self._init_from_state(state, device=device, verify_keys=True)
 
     def __call__(self, coords: Array, **kwargs: Any) -> Array:
         """Evaluate this stage with new coordinates."""
@@ -698,6 +1038,8 @@ class BaseEnergyTensorPlan(_TensorRecord):
         atoms in packed order.
         Pass a configured ``ScoreFunction`` as ``scorer`` for the final energy
         or as ``orientation_score`` for OptH. Both default to the same parameter database.
+        Pass ``optimize_hydrogens=False`` to skip OptH export and annealing when
+        leaf-reconstructed hydrogen positions suffice.
         To set the input order, pass integer indices ``source_heavy_to_packed``
         of shape [n_heavy]. Supplying ``parameters`` stores shared tables separately.
         """
@@ -711,17 +1053,21 @@ class BaseEnergyTensorPlan(_TensorRecord):
             and pose_stack.packed_block_types.chem_db
             is backend.default_param_db().chemical
         )
+        default_scorers = scorer is None and orientation_score is None
         if scorer is None:
             # An explicit database keeps the plan independent of edits to
             # the process-wide PyTorch score function.
-            db = getattr(orientation_score, "param_db", None)
-            scorer = backend.beta2016_score_function(
-                param_db=db if db is not None else backend.default_param_db(),
-                device=device,
+            scorer = modules._scorer_for_db(
+                backend,
+                "beta2016",
+                getattr(orientation_score, "param_db", None),
+                device,
             )
         pose_stack = modules._prepare_pose(pose_stack)
         leaf, hydrogen = modules._prepare_leaf(pose_stack, source_heavy_to_packed)
-        with cls._param_cls._for_plan(parameters) as active:
+        with cls._param_cls._for_plan(
+            parameters, trust_default_tables=default_scorers
+        ) as active:
             packing = None
             if optimize_hydrogens:
                 packing = modules._prepare_packing(
@@ -795,7 +1141,9 @@ class BaseEnergyTensorPlan(_TensorRecord):
                 raise ValueError("Plan requires shared ScoringTensorParameters")
             target = self._default_device if device is None else device
             parameters = self._param_cls._from_tables(
-                self._state["runtime_id"], inline, target
+                self._state["runtime_id"],
+                inline,
+                target,
             )
         else:
             self._param_cls._check_instance(parameters)

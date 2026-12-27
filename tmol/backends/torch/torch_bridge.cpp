@@ -6,21 +6,20 @@
 #include <tuple>
 #include <vector>
 
-#include <tmol/backends/torch/torch_exact_kernels.hh>
-#include <tmol/backends/torch/torch_nonbonded_kernels.hh>
+#include <tmol/backends/torch/torch_dispatch_decls.hh>
 #include <tmol/pack/compiled/annealer_policy.hh>
 #include <tmol/score/common/whole_pose_scoring.hh>
 #include <tmol/utility/tensor/autograd_operator.hh>
 #include <tmol/utility/tensor/native_library.hh>
-#ifdef WITH_CUDA
-#include <tmol/utility/tensor/native_cuda.hh>
-#endif
 #ifdef WITH_MPS
 #include <tmol/backends/metal/mps_dispatch.hh>
 #endif
 
 namespace tmol::torch_bridge {
 
+extern template struct ExactDispatch<Device::CPU>;
+extern template struct NonbondedDispatch<Device::CPU>;
+extern template struct NeighborDispatch<Device::CPU>;
 #ifdef WITH_CUDA
 extern template struct ExactDispatch<Device::CUDA>;
 extern template struct NonbondedDispatch<Device::CUDA>;
@@ -76,7 +75,7 @@ class ExactPoseScoreAutograd
   static std::vector<Tensor> forward(
       AutogradContext* ctx,
       Tensor rot_coords,
-      std::vector<Tensor> args,
+      const std::vector<Tensor>& args,
       int64_t op_id,
       bool output_block_pair) {
     auto res = dispatch_device(rot_coords, [&](auto d) {
@@ -133,7 +132,7 @@ class ExactRotamerScoreAutograd
   static std::vector<Tensor> forward(
       AutogradContext* ctx,
       Tensor rot_coords,
-      std::vector<Tensor> args,
+      const std::vector<Tensor>& args,
       int64_t op_id,
       bool output_block_pair,
       bool topology_only) {
@@ -196,7 +195,7 @@ class NaTorsionPoseAutograd
   static std::vector<Tensor> forward(
       AutogradContext* ctx,
       Tensor coords,
-      std::vector<Tensor> args,
+      const std::vector<Tensor>& args,
       double pucker_temperature,
       double bin_blend_sdev) {
     auto res = dispatch_device(coords, [&](auto d) {
@@ -223,12 +222,17 @@ class NaTorsionPoseAutograd
   }
 };
 
-class GetTorsionAngleAutograd
-    : public tmol::native::autograd::Function<GetTorsionAngleAutograd> {
+template <bool Weighted>
+class GetTorsionAngleAutograd : public tmol::native::autograd::Function<
+                                    GetTorsionAngleAutograd<Weighted>> {
  public:
   static Tensor forward(AutogradContext* ctx, Tensor coords) {
     auto res = dispatch_device(
         coords, [&](auto d) { return d.torsion_angle(coords); });
+    if constexpr (!Weighted) {
+      ctx->save_for_backward({res[1].select(0, 0)});
+      return res[0].select(0, 0);
+    }
     ctx->save_for_backward({res[1]});
     return res[0];
   }
@@ -237,6 +241,7 @@ class GetTorsionAngleAutograd
     auto saved = ctx->get_saved_variables();
     auto ingrad = grad_outputs[0];
     while (ingrad.dim() < saved[0].dim()) ingrad = ingrad.unsqueeze(-1);
+    if constexpr (Weighted) return {(saved[0] * ingrad).sum(0)};
     return {saved[0] * ingrad};
   }
 };
@@ -245,7 +250,9 @@ class LeafAtomsAutograd
     : public tmol::native::autograd::Function<LeafAtomsAutograd> {
  public:
   static Tensor forward(
-      AutogradContext* ctx, Tensor orig_coords, std::vector<Tensor> args) {
+      AutogradContext* ctx,
+      Tensor orig_coords,
+      const std::vector<Tensor>& args) {
     auto all = pack_saved({orig_coords}, args);
     Tensor new_coords = dispatch_device(
         orig_coords, [&](auto d) { return d.leaf_atoms(false, all); });
@@ -255,12 +262,9 @@ class LeafAtomsAutograd
 
   static tensor_list backward(AutogradContext* ctx, tensor_list grad_outputs) {
     auto saved = ctx->get_saved_variables();
-    std::vector<Tensor> all;
-    all.reserve(saved.size() + 1);
-    all.insert(all.end(), saved.begin(), saved.end());
-    all.push_back(grad_outputs[0].contiguous());
+    saved.push_back(grad_outputs[0].contiguous());
     Tensor d_orig = dispatch_device(
-        saved[0], [&](auto d) { return d.leaf_atoms(true, all); });
+        saved[0], [&](auto d) { return d.leaf_atoms(true, saved); });
     return {d_orig, Tensor()};
   }
 };
@@ -309,7 +313,7 @@ class NonbondedPoseAutograd
   static std::vector<Tensor> forward(
       AutogradContext* ctx,
       Tensor rot_coords,
-      std::vector<Tensor> args,
+      const std::vector<Tensor>& args,
       int64_t op_id,
       double max_dis,
       bool output_block_pair,
@@ -362,7 +366,7 @@ class NonbondedRotamerAutograd
   static std::vector<Tensor> forward(
       AutogradContext* ctx,
       Tensor rot_coords,
-      std::vector<Tensor> args,
+      const std::vector<Tensor>& args,
       int64_t op_id,
       double max_dis,
       bool output_block_pair) {
@@ -412,7 +416,7 @@ class LJLKElecPoseAutograd
   static std::vector<Tensor> forward(
       AutogradContext* ctx,
       Tensor rot_coords,
-      std::vector<Tensor> args,
+      const std::vector<Tensor>& args,
       Tensor score_weights,
       bool weighted,
       int64_t n_valid_rots) {
@@ -504,7 +508,9 @@ class WaterGenAutograd
     : public tmol::native::autograd::Function<WaterGenAutograd> {
  public:
   static Tensor forward(
-      AutogradContext* ctx, Tensor rot_coords, std::vector<Tensor> args) {
+      AutogradContext* ctx,
+      Tensor rot_coords,
+      const std::vector<Tensor>& args) {
     Tensor waters = dispatch_with_mps(
         rot_coords, [&](auto d) { return d.water_gen_fwd(rot_coords, args); });
     ctx->save_for_backward(pack_saved({rot_coords}, args));
@@ -532,8 +538,8 @@ class LKBallPoseAutograd
       AutogradContext* ctx,
       Tensor rot_coords,
       Tensor water_coords,
-      std::vector<Tensor> args,
-      std::vector<Tensor> water_meta,
+      const std::vector<Tensor>& args,
+      const std::vector<Tensor>& water_meta,
       double max_dis,
       bool output_block_pair,
       bool allow_split_backward) {
@@ -594,7 +600,7 @@ class LKBallRotamerAutograd
       AutogradContext* ctx,
       Tensor rot_coords,
       Tensor water_coords,
-      std::vector<Tensor> args,
+      const std::vector<Tensor>& args,
       double max_dis,
       bool output_block_pair) {
     auto res = dispatch_with_mps(rot_coords, [&](auto d) {
@@ -626,7 +632,10 @@ class LKBallRotamerAutograd
 // Operator entry points
 // ---------------------------------------------------------------------------
 using na_pose_binding = native::AutogradOperator<NaTorsionPoseAutograd>;
-using torsion_angle_binding = native::AutogradOperator<GetTorsionAngleAutograd>;
+using torsion_angle_binding =
+    native::AutogradOperator<GetTorsionAngleAutograd<false>>;
+using weighted_torsion_binding =
+    native::AutogradOperator<GetTorsionAngleAutograd<true>>;
 using leaf_atoms_binding = native::AutogradOperator<LeafAtomsAutograd>;
 using kin_op_binding = native::AutogradOperator<KinematicAutograd>;
 using ljlk_elec_pose_binding = native::AutogradOperator<LJLKElecPoseAutograd>;
@@ -884,7 +893,7 @@ std::vector<Tensor> conformer_op(
 
 std::vector<Tensor> dun_sample_chi_op(
     std::vector<Tensor> args, int64_t max_samples) {
-  TORCH_CHECK(!args.empty(), "kin_stencil requires at least one tensor");
+  TORCH_CHECK(!args.empty(), "dun_sample_chi requires tensor inputs");
   return dispatch_device(
       args[0], [&](auto d) { return d.dun_sample_chi(args, max_samples); });
 }
@@ -893,6 +902,21 @@ std::tuple<Tensor, Tensor> kin_forward_with_ht_op(
     Tensor dofs, Tensor nodes, Tensor scans, Tensor gens, Tensor kintree) {
   auto r = dispatch_device(dofs, [&](auto d) {
     return d.kin_fwd(dofs, nodes, scans, gens, kintree);
+  });
+  return {r[0], r[1]};
+}
+
+std::tuple<Tensor, Tensor> kin_forward_with_ht_batched_op(
+    Tensor dofs,
+    Tensor nodes_0,
+    Tensor scans_0,
+    Tensor gens_0,
+    Tensor kintree,
+    int64_t n_poses,
+    int64_t atoms_per_pose) {
+  auto r = dispatch_device(dofs, [&](auto d) {
+    return d.kin_fwd_batched(
+        dofs, nodes_0, scans_0, gens_0, kintree, n_poses, atoms_per_pose);
   });
   return {r[0], r[1]};
 }
@@ -907,6 +931,30 @@ Tensor kin_deriv_op(
     Tensor kintree) {
   return dispatch_device(hts, [&](auto d) {
     return d.kin_deriv(dVdx, hts, dofs, nodes, scans, gens, kintree);
+  });
+}
+
+Tensor kin_deriv_batched_op(
+    Tensor dVdx,
+    Tensor hts,
+    Tensor dofs,
+    Tensor nodes_0,
+    Tensor scans_0,
+    Tensor gens_0,
+    Tensor kintree,
+    int64_t n_poses,
+    int64_t atoms_per_pose) {
+  return dispatch_device(hts, [&](auto d) {
+    return d.kin_deriv_batched(
+        dVdx,
+        hts,
+        dofs,
+        nodes_0,
+        scans_0,
+        gens_0,
+        kintree,
+        n_poses,
+        atoms_per_pose);
   });
 }
 
@@ -927,6 +975,7 @@ std::vector<Tensor> kin_stencil_op(
 // Keep exact tmol_constraint namespace (tested directly by test_cpp_lib.py).
 TMOL_LIBRARY(tmol_constraint, m) {
   m.def("expand_constraint_candidates", TMOL_FN(&expand_constraint_op));
+  m.def("weighted_torsion", TMOL_FN(&weighted_torsion_binding::call));
   m.def("get_torsion_angle", TMOL_FN(&torsion_angle_binding::call));
 }
 
@@ -970,7 +1019,10 @@ TMOL_LIBRARY(tmol_bridge, m) {
   m.def("dun_sample_chi", TMOL_FN(&dun_sample_chi_op));
   m.def("kin_forward", TMOL_FN(&kin_op_binding::call));
   m.def("kin_forward_with_ht", TMOL_FN(&kin_forward_with_ht_op));
+  m.def(
+      "kin_forward_with_ht_batched", TMOL_FN(&kin_forward_with_ht_batched_op));
   m.def("kin_deriv", TMOL_FN(&kin_deriv_op));
+  m.def("kin_deriv_batched", TMOL_FN(&kin_deriv_batched_op));
   m.def("kin_inverse", TMOL_FN(&kin_inverse_op));
   m.def("kin_stencil", TMOL_FN(&kin_stencil_op));
   m.def("ljlk_elec_pose_score", TMOL_FN(&ljlk_elec_pose_binding::call));
@@ -983,9 +1035,7 @@ TMOL_LIBRARY(tmol_bridge, m) {
   m.def(
       "ljlk_elec_weighted_rotamer_scores",
       TMOL_FN(&ljlk_elec_weighted_rotamer_scores_op));
-  m.def(
-      "hbond_neighbor_reach",
-      TMOL_FN(&score::hbond::potentials::hbond_neighbor_reach));
+  m.def("hbond_neighbor_reach", TMOL_FN(&hbond_neighbor_reach_op));
   m.def("hbond_base_indices", TMOL_FN(&hbond_base_indices_op));
   m.def("water_gen", TMOL_FN(&water_gen_binding::call));
 #define TMOL_REGISTER_WATER_PAIR(name, type)                                  \
@@ -997,136 +1047,11 @@ TMOL_LIBRARY(tmol_bridge, m) {
   TMOL_WATER_PAIR_SCORES(TMOL_REGISTER_WATER_PAIR)
 #undef TMOL_REGISTER_WATER_PAIR
   m.def("pack_build_ig", TMOL_FN(&pack_build_ig_op));
-  m.def("pack_stream_ig", TMOL_FN(&pack_stream_ig_op));
+  m.def(
+      "pack_stream_ig(int op, int chunk_size, Tensor(a!)[] args) -> "
+      "Tensor(a!)[]",
+      TMOL_FN(&pack_stream_ig_op));
   m.def("pack_anneal", TMOL_FN(&pack_anneal_op));
 }
 
 }  // namespace tmol::torch_bridge
-
-// Folded WholePosePlan PyTorch entry point (called directly from
-// tmol/native.cpp).
-namespace tmol::kernels {
-#ifdef WITH_CUDA
-void execute_whole_pose_plan_cuda_entry(
-    void* stream_ptr,
-    TensorSpan a,
-    TensorRef energy_out,
-    const TensorRef* grad_out,
-    TensorRef workspace_ref,
-    uint64_t term_mask,
-    uint64_t flags,
-    double shared_reach,
-    bool precise);
-#endif
-
-std::vector<tmol::native::Tensor> torch_whole_pose_plan_forward(
-    std::vector<tmol::native::Tensor> inputs,
-    int64_t term_mask_i,
-    int64_t flags_i,
-    double shared_reach,
-    bool compute_grad,
-    bool precise) {
-  TORCH_CHECK(inputs.size() >= 11, "WholePosePlan requires >= 11 inputs");
-  std::array<TensorRef, 160> refs{};
-  TORCH_CHECK(inputs.size() <= refs.size(), "WholePosePlan operand overflow");
-  auto const device = inputs[0].device();
-  for (size_t i = 0; i < inputs.size(); ++i) {
-    auto& input = inputs[i];
-    TORCH_CHECK(
-        input.device() == device,
-        "WholePosePlan operands must all live on the same device");
-    if (!input.is_contiguous()) input = input.contiguous();
-    refs[i] = tmol::torch_bridge::to_ref(input);
-  }
-  TensorSpan span{refs.data(), inputs.size()};
-  auto const& coords = inputs[0];
-  auto const& block_type = inputs[4];
-  TORCH_CHECK(coords.dim() == 3, "WholePosePlan coords must be 3D");
-  TORCH_CHECK(block_type.dim() == 2, "WholePosePlan block_type must be 2D");
-  auto st = coords.scalar_type();
-  TORCH_CHECK(
-      st == tmol::native::ScalarType::Float
-          || st == tmol::native::ScalarType::Double,
-      "WholePosePlan requires float32 or float64 coordinates");
-  int64_t const poses = coords.size(0);
-  int64_t const atoms = coords.size(1);
-  int64_t const blocks = block_type.size(1);
-  uint64_t const term_mask = uint64_t(term_mask_i);
-  uint64_t const flags = uint64_t(flags_i);
-  bool const is_cuda = coords.is_cuda();
-  TORCH_CHECK(
-      is_cuda || coords.device().is_cpu(),
-      "WholePosePlan supports CPU and CUDA tensors only");
-  int const bits = st == tmol::native::ScalarType::Double ? 64 : 32;
-
-  uint64_t ws_bytes = whole_pose_plan_workspace_bytes(
-      term_mask,
-      poses,
-      blocks,
-      atoms,
-      plan_layout(span, term_mask, flags).dun_dihedrals,
-      bits,
-      compute_grad,
-      precise);
-
-  auto opts = coords.options();
-  auto energy = tmol::native::empty({poses}, opts);
-  tmol::native::Tensor workspace;
-  TensorRef ws_ref{nullptr, {int64_t(ws_bytes)}, 1, DType::U8};
-  if (is_cuda) {
-    workspace = tmol::native::empty(
-        {int64_t(ws_bytes)}, opts.dtype(tmol::native::ScalarType::Byte));
-    ws_ref.data = workspace.data_ptr();
-  } else {
-    // Reuse caller-thread scratch across score evaluations.
-    thread_local std::vector<uint8_t> host_ws;
-    if (host_ws.size() < ws_bytes) host_ws.resize(ws_bytes);
-    ws_ref.data = host_ws.data();
-  }
-
-  tmol::native::Tensor grad;
-  TensorRef grad_ref{};
-  const TensorRef* grad_ptr = nullptr;
-  if (compute_grad) {
-    grad = tmol::native::empty({poses, atoms, 3}, opts);
-    grad_ref = tmol::torch_bridge::to_ref(grad);
-    grad_ptr = &grad_ref;
-  }
-  TensorRef energy_ref = tmol::torch_bridge::to_ref(energy);
-
-  if (is_cuda) {
-#ifdef WITH_CUDA
-    tmol::native::CUDAGuard guard(coords.device());
-    cudaStream_t stream = tmol::native::current_cuda_stream();
-    execute_whole_pose_plan_cuda_entry(
-        stream,
-        span,
-        energy_ref,
-        grad_ptr,
-        ws_ref,
-        term_mask,
-        flags,
-        shared_reach,
-        precise);
-    C10_CUDA_KERNEL_LAUNCH_CHECK();
-#else
-    TORCH_CHECK(false, "WholePosePlan CUDA requested on CPU-only build");
-#endif
-  } else {
-    tmol::torch_bridge::TorchParallelScope scope;
-    execute_whole_pose_plan<Device::CPU>(
-        nullptr,
-        span,
-        energy_ref,
-        grad_ptr,
-        ws_ref,
-        term_mask,
-        flags,
-        shared_reach,
-        precise);
-  }
-
-  if (compute_grad) return {energy, grad};
-  return {energy};
-}
-}  // namespace tmol::kernels

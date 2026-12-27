@@ -10,7 +10,6 @@ namespace tmol::score::disulfide::potentials {
 template <
     template <tmol::Device> class DeviceDispatch,
     tmol::Device D,
-    typename Real,
     typename Int>
 void disulfide_rotamer_count_native(
     ContextManager& mgr,
@@ -72,7 +71,6 @@ void disulfide_rotamer_count_native(
 template <
     template <tmol::Device> class DeviceDispatch,
     tmol::Device D,
-    typename Real,
     typename Int>
 void disulfide_rotamer_fill_native(
     ContextManager& mgr,
@@ -170,17 +168,25 @@ void disulfide_rotamer_score_native(
     TView<Int, 2, D> conns_for_dispatch_indices,
     TView<Real, 2, D> V,
     TView<Vec<Real, 3>, 2, D> dV_dx,
-    TView<Real, 2, D> dTdV) {
+    TView<Real, 2, D> dTdV,
+    TView<Int, 1, D> block_ind_for_rot = {},
+    TView<Int, 2, D> movable = {}) {
   LAUNCH_BOX_32;
   auto eval_energies = ([=] TMOL_DEVICE_FUNC(int dispatch_ind) {
     int const rot1 = dispatch_indices[1][dispatch_ind];
     int const rot2 = dispatch_indices[2][dispatch_ind];
     if (rot1 < 0 || rot2 < 0) return;
+    if (movable.size(0) > 0 && block_ind_for_rot.size(0) > 0) {
+      int const pose = dispatch_indices[0][dispatch_ind];
+      if (movable[pose][block_ind_for_rot[rot1]] == 0
+          && movable[pose][block_ind_for_rot[rot2]] == 0)
+        return;
+    }
     int const type1 = block_type_ind_for_rot[rot1];
     int const type2 = block_type_ind_for_rot[rot2];
     int const c1 = conns_for_dispatch_indices[0][dispatch_ind];
     int const c2 = conns_for_dispatch_indices[1][dispatch_ind];
-    if (type1 < 0 || type2 < 0 || !disulfide_conns[type2][c2]) return;
+    if (type1 < 0 || type2 < 0 || c2 < 0 || !disulfide_conns[type2][c2]) return;
     accumulate_disulfide<Real, D>(
         rot_coords,
         {type1, c1, rot_coord_offset[rot1]},

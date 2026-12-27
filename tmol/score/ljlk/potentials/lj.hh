@@ -28,23 +28,23 @@ struct vdw {
   };
 
   static def V(Real dist, Real sigma, Real epsilon) -> Real {
-    Real sd = (sigma / dist);
-    Real sd2 = sd * sd;
-    Real sd6 = sd2 * sd2 * sd2;
-    Real sd12 = sd6 * sd6;
-    return epsilon * (sd12 - 2 * sd6);
+    Real const sd = sigma / dist;
+    Real const sd2 = sd * sd;
+    Real const sd6 = sd2 * sd2 * sd2;
+    Real const sd12 = sd6 * sd6;
+    return epsilon * (sd12 - Real(2) * sd6);
   }
 
   static def V_dV(Real dist, Real sigma, Real epsilon) -> dV_t {
-    Real const inv_dist = 1 / dist;
-    Real sd = sigma * inv_dist;
-    Real sd2 = sd * sd;
-    Real sd6 = sd2 * sd2 * sd2;
-    Real sd12 = sd6 * sd6;
+    Real const inv_dist = Real(1) / dist;
+    Real const sd = sigma * inv_dist;
+    Real const sd2 = sd * sd;
+    Real const sd6 = sd2 * sd2 * sd2;
+    Real const sd12 = sd6 * sd6;
 
     return {
-        epsilon * (sd12 - Real(2.0) * sd6),
-        Real(12.0) * epsilon * (sd6 - sd12) * inv_dist};
+        epsilon * (sd12 - Real(2) * sd6),
+        Real(12) * epsilon * (sd6 - sd12) * inv_dist};
   }
 };
 
@@ -63,54 +63,91 @@ struct lj_score {
     }
   };
 
+  // Shared core after connectivity/cutoff screening and sigma/epsilon setup.
+  template <bool Derivatives>
+  static def eval_with_sigma(
+      Real dist,
+      Real weight,
+      Real sigma,
+      Real epsilon,
+      LJGlobalParams<Real> global) -> V_dV_t {
+    Real const cpoly_dmax = global.max_dis;
+    Real const d_lin = sigma * global.lj_dlin_sigma_factor;
+    Real const spline_start = cpoly_dmax - Real(1.5);
+    Real cpoly_dmin = sigma > spline_start ? sigma : spline_start;
+    Real const cpoly_dmin_cap = cpoly_dmax - Real(0.1);
+    if (cpoly_dmin > cpoly_dmin_cap) cpoly_dmin = cpoly_dmin_cap;
+
+    Real lj = Real(0);
+    Real d_lj_d_dist = Real(0);
+
+    if (dist < d_lin) {
+      auto const vdw_at_d_lin = vdw<Real>::V_dV(d_lin, sigma, epsilon);
+      lj = vdw_at_d_lin.V + vdw_at_d_lin.dV_ddist * (dist - d_lin);
+      if constexpr (Derivatives) d_lj_d_dist = vdw_at_d_lin.dV_ddist;
+    } else if (dist < cpoly_dmin) {
+      if constexpr (Derivatives) {
+        auto const vdw_at_dist = vdw<Real>::V_dV(dist, sigma, epsilon);
+        lj = vdw_at_dist.V;
+        d_lj_d_dist = vdw_at_dist.dV_ddist;
+      } else {
+        lj = vdw<Real>::V(dist, sigma, epsilon);
+      }
+    } else {
+      auto const vdw_at_cpoly_dmin =
+          vdw<Real>::V_dV(cpoly_dmin, sigma, epsilon);
+      if constexpr (Derivatives) {
+        tie(lj, d_lj_d_dist) = interpolate_to_zero_V_dV(
+            dist,
+            cpoly_dmin,
+            vdw_at_cpoly_dmin.V,
+            vdw_at_cpoly_dmin.dV_ddist,
+            cpoly_dmax);
+      } else {
+        lj = interpolate_to_zero(
+            dist,
+            cpoly_dmin,
+            vdw_at_cpoly_dmin.V,
+            vdw_at_cpoly_dmin.dV_ddist,
+            cpoly_dmax);
+      }
+    }
+
+    Real Vatr, Vrep;
+    Real d_Vatr_dd = Real(0), d_Vrep_dd = Real(0);
+    if (dist < sigma) {
+      Vatr = -epsilon;
+      Vrep = lj + epsilon;
+      if constexpr (Derivatives) d_Vrep_dd = d_lj_d_dist;
+    } else {
+      Vatr = lj;
+      Vrep = Real(0);
+      if constexpr (Derivatives) d_Vatr_dd = d_lj_d_dist;
+    }
+
+    return {
+        weight * Vatr,
+        weight * Vrep,
+        Derivatives ? weight * d_Vatr_dd : Real(0),
+        Derivatives ? weight * d_Vrep_dd : Real(0)};
+  }
+
   static def V(
       Real dist,
       Real bonded_path_length,
       TMOL_DEVICE_REF(LJLKTypeParams<Real> const) i,
       TMOL_DEVICE_REF(LJLKTypeParams<Real> const) j,
       LJGlobalParams<Real> global) -> tmol::portable::array<Real, 2> {
-    if (bonded_path_length < Real(4)) {
-      return {0.0, 0.0};
+    if (bonded_path_length < Real(4) || dist >= global.max_dis) {
+      return {Real(0), Real(0)};
     }
-    Real cpoly_dmax = global.max_dis;
-    Real spline_start = global.max_dis - Real(1.5);
-
-    if (dist > cpoly_dmax) {
-      return {0.0, 0.0};
-    }
-
-    Real sigma = lj_sigma<Real>(i, j, global);
-    Real epsilon = i.lj_sqrt_wdepth * j.lj_sqrt_wdepth;
-    Real d_lin = sigma * global.lj_dlin_sigma_factor;
-    Real cpoly_dmin =
-        sigma > spline_start
-            ? (sigma > cpoly_dmax - Real(0.1) ? cpoly_dmax - Real(0.1) : sigma)
-            : spline_start;
-
-    Real weight = connectivity_weight<Real, Real>(bonded_path_length);
-    Real Vatr, Vrep;
-    if (dist > cpoly_dmin) {
-      auto vdw_at_cpoly_dmin = vdw<Real>::V_dV(cpoly_dmin, sigma, epsilon);
-      Vatr = interpolate_to_zero(
-          dist,
-          cpoly_dmin,
-          vdw_at_cpoly_dmin.V,
-          vdw_at_cpoly_dmin.dV_ddist,
-          cpoly_dmax);
-    } else if (dist > d_lin) {
-      Vatr = vdw<Real>::V(dist, sigma, epsilon);
-    } else {
-      auto vdw_at_d_lin = vdw<Real>::V_dV(d_lin, sigma, epsilon);
-      Vatr = (vdw_at_d_lin.V + vdw_at_d_lin.dV_ddist * (dist - d_lin));
-    }
-
-    if (dist < sigma) {
-      Vrep = Vatr + epsilon;
-      Vatr = -epsilon;
-    } else {
-      Vrep = 0.0;
-    }
-    return {weight * Vatr, weight * Vrep};
+    auto const r = eval_with_sigma<false>(
+        dist,
+        connectivity_weight<Real, Real>(bonded_path_length),
+        lj_sigma<Real>(i, j, global),
+        i.lj_sqrt_wdepth * j.lj_sqrt_wdepth,
+        global);
+    return {r.Vatr, r.Vrep};
   }
 
   static def V_dV(
@@ -119,65 +156,15 @@ struct lj_score {
       TMOL_DEVICE_REF(LJLKTypeParams<Real> const) i,
       TMOL_DEVICE_REF(LJLKTypeParams<Real> const) j,
       LJGlobalParams<Real> global) -> V_dV_t {
-    if (bonded_path_length < Real(4)) {
-      return {0.0, 0.0, 0.0, 0.0};
+    if (bonded_path_length < Real(4) || dist >= global.max_dis) {
+      return {Real(0), Real(0), Real(0), Real(0)};
     }
-    if (dist >= global.max_dis) {
-      return {0.0, 0.0, 0.0, 0.0};
-    }
-
-    Real sigma = lj_sigma<Real>(i, j, global);
-    Real weight = connectivity_weight<Real, Real>(bonded_path_length);
-    Real epsilon = i.lj_sqrt_wdepth * j.lj_sqrt_wdepth;
-
-    // Real d_lin = sigma * 0.6;
-    Real d_lin = sigma * global.lj_dlin_sigma_factor;
-
-    Real cpoly_dmax = global.max_dis;
-    Real cpoly_dmin = global.max_dis - Real(1.5);
-    if (sigma > cpoly_dmin) cpoly_dmin = sigma;
-
-    if (cpoly_dmin > cpoly_dmax - Real(0.1))
-      cpoly_dmin = cpoly_dmax - Real(0.1);
-
-    Real lj, d_lj_d_dist;
-
-    if (dist < d_lin) {
-      auto vdw_at_d_lin = vdw<Real>::V_dV(d_lin, sigma, epsilon);
-
-      lj = vdw_at_d_lin.V + vdw_at_d_lin.dV_ddist * (dist - d_lin);
-      d_lj_d_dist = vdw_at_d_lin.dV_ddist;
-    } else if (dist < cpoly_dmin) {
-      auto vdw_at_dist = vdw<Real>::V_dV(dist, sigma, epsilon);
-
-      lj = vdw_at_dist.V;
-      d_lj_d_dist = vdw_at_dist.dV_ddist;
-
-    } else {
-      auto vdw_at_cpoly_dmin = vdw<Real>::V_dV(cpoly_dmin, sigma, epsilon);
-      tie(lj, d_lj_d_dist) = interpolate_to_zero_V_dV(
-          dist,
-          cpoly_dmin,
-          vdw_at_cpoly_dmin.V,
-          vdw_at_cpoly_dmin.dV_ddist,
-          cpoly_dmax);
-    }
-
-    Real Vatr, Vrep, d_Vatr_dd, d_Vrep_dd;
-    if (dist < sigma) {
-      Vatr = -epsilon;
-      Vrep = lj + epsilon;
-      d_Vatr_dd = 0.0;
-      d_Vrep_dd = d_lj_d_dist;
-    } else {
-      Vatr = lj;
-      Vrep = 0.0;
-      d_Vatr_dd = d_lj_d_dist;
-      d_Vrep_dd = 0.0;
-    }
-
-    return {
-        weight * Vatr, weight * Vrep, weight * d_Vatr_dd, weight * d_Vrep_dd};
+    return eval_with_sigma<true>(
+        dist,
+        connectivity_weight<Real, Real>(bonded_path_length),
+        lj_sigma<Real>(i, j, global),
+        i.lj_sqrt_wdepth * j.lj_sqrt_wdepth,
+        global);
   }
 };
 

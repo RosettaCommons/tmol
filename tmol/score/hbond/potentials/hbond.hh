@@ -1,17 +1,12 @@
 #pragma once
 
-#include <tmol/utility/portable/array.hh>
 #include <tmol/utility/portable/matrix.hh>
 #include <tmol/utility/portable/metal_view.hh>
 #include <tmol/utility/portable/qualifiers.hh>
 
 #include <tmol/score/common/accumulate.hh>
 #include <tmol/score/common/block_pair.hh>
-#include <tmol/score/common/count_pair.hh>
-#include <tmol/score/common/data_loading.hh>
 #include <tmol/score/common/diamond_macros.hh>
-#include <tmol/score/common/tile_atom_pair_evaluation.hh>
-#include <tmol/score/hbond/potentials/params_types.hh>
 #include <tmol/score/hbond/potentials/potentials.hh>
 
 namespace tmol {
@@ -19,39 +14,7 @@ namespace score {
 namespace hbond {
 namespace potentials {
 
-using tmol::score::common::WorkgroupLane;
-
 using tmol::portable::Vec;
-
-template <typename Real>
-class HBondSingleResData {
- public:
-  int block_type;
-  int rot_coord_offset;
-  int n_atoms;
-  int n_conn;
-  // Coordinates and paths use shared storage. The four metadata rows
-  // already have the tile layout and can be read directly.
-  TMOL_SHARED_PTR(Real) coords;
-  unsigned char n_donH;
-  unsigned char n_acc;
-  TMOL_DEVICE_PTR(int) donH_tile_inds;
-  TMOL_DEVICE_PTR(int) acc_tile_inds;
-  TMOL_DEVICE_PTR(int) donH_type;
-  TMOL_DEVICE_PTR(int) acc_type;
-  TMOL_SHARED_PTR(unsigned char) path_dist;
-};
-
-template <typename Real>
-class HBondScoringData {
- public:
-  HBondSingleResData<Real> r1;
-  HBondSingleResData<Real> r2;
-  int min_separation;
-  TMOL_SHARED_PTR(unsigned char) conn_seps;
-  HBondGlobalParams<Real> global_params;
-  Real total_hbond;
-};
 
 namespace detail {
 
@@ -79,6 +42,112 @@ TMOL_DEVICE_FUNC tmol::portable::Vec<Real, 3> hbond_load_base_coord(
   return {fill, fill, fill};
 }
 
+template <
+    class Score,
+    typename Real,
+    typename LoadD,
+    typename LoadB,
+    typename LoadB0,
+    typename Pair,
+    typename Poly,
+    typename Global>
+TMOL_DEVICE_FUNC auto score_hbond_energy_impl(
+    int,
+    LoadD load_D,
+    Vec<Real, 3> H,
+    Vec<Real, 3> A,
+    LoadB load_B,
+    LoadB0 load_B0,
+    TMOL_DEVICE_REF(Pair const) pair,
+    TMOL_DEVICE_REF(Poly const) poly,
+    Global global_params)
+    -> decltype(Score::V_lazy(
+        load_D, H, A, load_B, load_B0, pair, poly, global_params)) {
+  return Score::V_lazy(
+      load_D, H, A, load_B, load_B0, pair, poly, global_params);
+}
+
+template <
+    class Score,
+    typename Real,
+    typename LoadD,
+    typename LoadB,
+    typename LoadB0,
+    typename Pair,
+    typename Poly,
+    typename Global>
+TMOL_DEVICE_FUNC Real score_hbond_energy_impl(
+    long,
+    LoadD load_D,
+    Vec<Real, 3> H,
+    Vec<Real, 3> A,
+    LoadB load_B,
+    LoadB0 load_B0,
+    TMOL_DEVICE_REF(Pair const) pair,
+    TMOL_DEVICE_REF(Poly const) poly,
+    Global global_params) {
+  return Score::V(
+      load_D(), H, A, load_B(), load_B0(), pair, poly, global_params);
+}
+
+template <
+    class Score,
+    typename Real,
+    typename LoadD,
+    typename LoadB,
+    typename LoadB0,
+    typename Pair,
+    typename Poly,
+    typename Global,
+    typename Emit>
+TMOL_DEVICE_FUNC auto score_hbond_deriv_impl(
+    int,
+    LoadD load_D,
+    Vec<Real, 3> H,
+    Vec<Real, 3> A,
+    LoadB load_B,
+    LoadB0 load_B0,
+    TMOL_DEVICE_REF(Pair const) pair,
+    TMOL_DEVICE_REF(Poly const) poly,
+    Global global_params,
+    Emit emit)
+    -> decltype(Score::V_dV_emit(
+        load_D, H, A, load_B, load_B0, pair, poly, global_params, emit)) {
+  return Score::V_dV_emit(
+      load_D, H, A, load_B, load_B0, pair, poly, global_params, emit);
+}
+
+template <
+    class Score,
+    typename Real,
+    typename LoadD,
+    typename LoadB,
+    typename LoadB0,
+    typename Pair,
+    typename Poly,
+    typename Global,
+    typename Emit>
+TMOL_DEVICE_FUNC Real score_hbond_deriv_impl(
+    long,
+    LoadD load_D,
+    Vec<Real, 3> H,
+    Vec<Real, 3> A,
+    LoadB load_B,
+    LoadB0 load_B0,
+    TMOL_DEVICE_REF(Pair const) pair,
+    TMOL_DEVICE_REF(Poly const) poly,
+    Global global_params,
+    Emit emit) {
+  auto const result = Score::V_dV(
+      load_D(), H, A, load_B(), load_B0(), pair, poly, global_params);
+  emit(0, result.dV_dD);
+  emit(1, result.dV_dH);
+  emit(2, result.dV_dA);
+  emit(3, result.dV_dB);
+  emit(4, result.dV_dB0);
+  return result.V;
+}
+
 // The donor heavy atom D and acceptor bases B and B0 are indexed by
 // global atom number. Skip missing D/B before evaluating derivatives.
 template <
@@ -89,7 +158,6 @@ template <
     typename Real>
 TMOL_DEVICE_FUNC Real score_hbond(
     TMOL_THREAD Ctx const& ctx,
-    TMOL_THREAD HBondGlobalParams<Real> const& params,
     int hydrogen,
     int acceptor,
     Vec<Real, 3> H,
@@ -101,24 +169,32 @@ TMOL_DEVICE_FUNC Real score_hbond(
   int const base = ctx.derived_atom_inds[acceptor][1];
   if (donor < 0 || base < 0) return Real(0);
   int const base0 = ctx.derived_atom_inds[acceptor][2];
-  auto const D = ctx.rot_coords[donor];
-  auto const B = ctx.rot_coords[base];
-  auto const B0 = hbond_load_base_coord<Real>(ctx.rot_coords, base0);
+  auto load_D = [&]() { return ctx.rot_coords[donor]; };
+  auto load_B = [&]() { return ctx.rot_coords[base]; };
+  auto load_B0 = [&]() {
+    return hbond_load_base_coord<Real>(ctx.rot_coords, base0);
+  };
   TMOL_DEVICE_REF(auto const) pair = ctx.pair_params[donor_type][acceptor_type];
   TMOL_DEVICE_REF(auto const)
   poly = ctx.pair_polynomials[donor_type][acceptor_type];
   if constexpr (Mode == PairEvaluationMode::Energy) {
-    return Score::V(D, H, A, B, B0, pair, poly, params);
+    return score_hbond_energy_impl<Score, Real>(
+        0, load_D, H, A, load_B, load_B0, pair, poly, ctx.global_params[0]);
   } else {
-    auto const result = Score::V_dV(D, H, A, B, B0, pair, poly, params);
     using Grad = typename Ctx::Gradient;
     Real const weight = Mode == PairEvaluationMode::Backward
                             ? upstream
                             : hbond_score_weight<Real>(ctx);
-    auto add = [&] TMOL_DEVICE_FUNC(int atom, Vec<Real, 3> grad) {
+    auto emit = [&] TMOL_DEVICE_FUNC(int slot, Vec<Real, 3> grad) {
+      int const atom = slot == 0   ? donor
+                       : slot == 1 ? hydrogen
+                       : slot == 2 ? acceptor
+                       : slot == 3 ? base
+                                   : base0;
       if (atom < 0) return;
+#pragma unroll
       for (int j = 0; j < 3; ++j) {
-        if (grad[j] == 0) continue;
+        if (grad[j] == Real(0)) continue;
         if constexpr (Mode == PairEvaluationMode::Backward) {
           common::accumulate<Dev, Real>::add(
               ctx.dV_dcoords[atom][j], weight * grad[j]);
@@ -128,79 +204,19 @@ TMOL_DEVICE_FUNC Real score_hbond(
         }
       }
     };
-    add(donor, result.dV_dD);
-    add(hydrogen, result.dV_dH);
-    add(acceptor, result.dV_dA);
-    add(base, result.dV_dB);
-    add(base0, result.dV_dB0);
-    return Mode == PairEvaluationMode::Backward ? Real(0) : result.V;
+    Real const E = score_hbond_deriv_impl<Score, Real>(
+        0,
+        load_D,
+        H,
+        A,
+        load_B,
+        load_B0,
+        pair,
+        poly,
+        ctx.global_params[0],
+        emit);
+    return Mode == PairEvaluationMode::Backward ? Real(0) : E;
   }
-}
-
-template <
-    class Score,
-    PairEvaluationMode Mode,
-    template <Device> class Dispatch,
-    Device Dev,
-    int nt,
-    int Tile,
-    typename Ctx,
-    typename Real>
-TMOL_DEVICE_FUNC void eval_hbond_tile(
-    TMOL_THREAD Ctx const& ctx,
-    TMOL_THREAD HBondScoringData<Real>& data,
-    int start1,
-    int start2,
-    bool intra,
-    Real upstream,
-    WorkgroupLane<Dev> lane) {
-  bool const diagonal = intra && start1 == start2;
-  Dispatch<Dev>::template for_each_in_workgroup<nt>(
-      [&](int tid) {
-        common::for_each_directed_pair<nt>(
-            tid,
-            data.r1.n_donH,
-            data.r1.n_acc,
-            diagonal ? 0 : data.r2.n_donH,
-            data.r2.n_acc,
-            [&](bool first, int donor, int acceptor) {
-              using Residue = common::PairInput<
-                  TMOL_THREAD HBondSingleResData<Real> const&>;
-              Residue don = first ? data.r1 : data.r2;
-              Residue acc = first ? data.r2 : data.r1;
-              int const h = don.donH_tile_inds[donor];
-              int const a = acc.acc_tile_inds[acceptor];
-              int const h_atom = (first ? start1 : start2) + h;
-              int const a_atom = (first ? start2 : start1) + a;
-              if (intra) {
-                if (ctx.block_type_path_distance[don.block_type][h_atom][a_atom]
-                    < 5)
-                  return;
-              }
-              auto const H = common::coord_from_shared(don.coords, h);
-              auto const A = common::coord_from_shared(acc.coords, a);
-              if (!within_hbond_cutoff(H, A, data.global_params.max_ha_dis))
-                return;
-              if (!intra) {
-                // Path distances are indexed by atom position in each tile.
-                if (common::count_pair::interres_separation<Tile>(
-                        data, first ? h : a, first ? a : h)
-                    < 5)
-                  return;
-              }
-              data.total_hbond += score_hbond<Score, Mode, Dev>(
-                  ctx,
-                  data.global_params,
-                  don.rot_coord_offset + h_atom,
-                  acc.rot_coord_offset + a_atom,
-                  H,
-                  A,
-                  don.donH_type[donor],
-                  acc.acc_type[acceptor],
-                  upstream);
-            });
-      },
-      lane);
 }
 
 }  // namespace detail

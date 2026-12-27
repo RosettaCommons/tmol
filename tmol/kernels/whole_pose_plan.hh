@@ -11,7 +11,11 @@
 #include <vector>
 
 #include <tmol/kernels/host_parallel.hh>
+#ifdef __CUDACC__
+#include <tmol/kernels/plan_layout.hh>
+#else
 #include <tmol/kernels/plan_nonbonded.hh>
+#endif
 #include <tmol/kernels/registry.hh>
 #include <tmol/kernels/score_bonded.hh>
 
@@ -29,7 +33,6 @@ struct PlanWorkspace {
   size_t neighbor_capacity = 0;
 
   PlanLKBallScratch<Real, AccumReal> lk{};
-  DunbrackScratch<Real> dun{};
 
   PlanWorkspace(
       uint64_t term_mask,
@@ -54,7 +57,9 @@ struct PlanWorkspace {
     if (has_spatial) {
       neighbor_capacity =
           pose_neighbor_capacity(poses, blocks, "WholePosePlan neighbors");
-      spheres = storage.take<Real>(rots * 4);
+      // Store sphere (cx, cy, cz, r) + AABB (min_xyz, max_xyz) = 10
+      // scalars/block.
+      spheres = storage.take<Real>(rots * 10);
       neighbors = storage.take<int32_t>(neighbor_capacity);
     }
     if (term_mask & PLAN_LK_BALL) {
@@ -67,7 +72,8 @@ struct PlanWorkspace {
       check(dun_dihedrals >= 0, "WholePosePlan negative dun_dihedrals");
       score::common::checked_dispatch_product(
           int64_t(rots), dun_dihedrals, "WholePosePlan dunbrack");
-      dun.bind(storage, rots, size_t(dun_dihedrals), deriv);
+      DunbrackWorkspace<Real>::reserve_torsions(
+          storage, rots, size_t(dun_dihedrals), deriv);
     }
   }
 };
@@ -95,6 +101,7 @@ inline uint64_t whole_pose_plan_workspace_bytes(
       });
 }
 
+#ifndef __CUDACC__
 namespace detail {
 
 // The first task owns the already zeroed output. Each other task has a
@@ -172,7 +179,14 @@ void run_cpu_plan(
   // indices in reduction order regardless of which worker finishes first.
   constexpr int max_pair_shards = 8, max_hbond_shards = 4;
   constexpr PlanTermBit bonded[] = {
-      PLAN_CARTBONDED, PLAN_DUNBRACK, PLAN_BACKBONE, PLAN_GENBONDED};
+      PLAN_CARTBONDED,
+      PLAN_DUNBRACK,
+      PLAN_BACKBONE,
+      PLAN_GENBONDED,
+      PLAN_DISULFIDE,
+      PLAN_METAL,
+      PLAN_NA_TORSION,
+      PLAN_CONSTRAINT};
   struct alignas(64) Task {
     PlanTermBit term;
     CpuNeighborShard shard;
@@ -251,6 +265,7 @@ void run_cpu_plan(
 }
 
 }  // namespace detail
+#endif
 
 template <Device D, typename Real, bool Precise>
 void execute_whole_pose_plan_typed(
@@ -379,7 +394,6 @@ void execute_whole_pose_plan_typed(
           deriv,
           e,
           grad_2d,
-          work.dun,
           weights(14, 3));
     if (terms & PLAN_BACKBONE)
       BackboneTorsionKernel::launch<KernelOps, D, Real>(
@@ -400,11 +414,52 @@ void execute_whole_pose_plan_typed(
           e,
           grad_2d,
           weights(19, 1));
+    if (terms & PLAN_DISULFIDE)
+      Disulfide::launch_plan<KernelOps, D, Real>(
+          mgr,
+          h,
+          bind_disulfide_plan_tables<D, Real>(
+              in.tail(h.layout.disulfide), h.atom_downstream),
+          deriv,
+          e,
+          grad_2d,
+          weights(21, 1));
+    if (terms & PLAN_METAL)
+      MetalCoordination::launch_plan<KernelOps, D, Real>(
+          mgr,
+          h,
+          bind_metal_tables<D, Real>(in.tail(h.layout.metal), h.ports),
+          deriv,
+          e,
+          grad_2d,
+          weights(22, 1));
+    if (terms & PLAN_NA_TORSION)
+      NaTorsionKernel::launch_plan<KernelOps, D, Real>(
+          mgr,
+          h,
+          TensorSpan{a.ptr + h.layout.na_torsion, 23},
+          deriv,
+          energy,
+          grad_2d,
+          weights(23, 2));
+    if (terms & PLAN_CONSTRAINT)
+      ConstraintPlanKernel::launch_plan<KernelOps, D, Real>(
+          mgr,
+          h,
+          in.tail(h.layout.constraint),
+          deriv,
+          energy,
+          grad_2d,
+          weights(25, 1));
   };
 
+  bool use_lj = (term_mask & PLAN_LJLK_ELEC) != 0;
+  bool use_hb = (term_mask & PLAN_HBOND) != 0;
+  bool skip_neighbors = has_spatial && h.blocks == 1 && h.movable.size(0) == 0
+                        && !has_lk && !use_hb;
   TView<int32_t, 1, D> neighbors{};
   auto build_neighbors = [&]() {
-    if (!has_spatial) return;
+    if (!has_spatial || skip_neighbors) return;
     neighbors = contiguous_view<int32_t, 1, D>(
         work.neighbors, {int64_t(work.neighbor_capacity)});
     compute_pose_block_neighbors<KernelOps, D, Real>(
@@ -416,29 +471,38 @@ void execute_whole_pose_plan_typed(
         h.type_ind,
         h.type_n_atoms,
         h.block_type,
-        contiguous_view<Real, 3, D>(work.spheres, {h.poses, h.blocks, 4}),
+        contiguous_view<Real, 3, D>(work.spheres, {h.poses, h.blocks, 10}),
         neighbors,
         Real(shared_reach),
         h.movable);
   };
 
 #ifdef __CUDACC__
-  if constexpr (D == Device::CUDA) {
+  static_assert(D == Device::CUDA, "CUDA translation unit executes CUDA plan");
+  {
     auto grad_2d = contiguous_view<Vec<AccumReal, 3>, 2, D>(
         acc_g_ptr, {1, deriv ? h.natoms : 0});
+    const Real* hbond_bounds = (has_spatial && !skip_neighbors && h.blocks > 1)
+                                   ? work.spheres
+                                   : nullptr;
     PlanNonbondedCuda<Real, AccumReal> pairs{
-        h, a, neighbors, lk, acc_e, grad_2d, deriv};
-    bool use_lj = (term_mask & PLAN_LJLK_ELEC) != 0;
-    bool use_hb = (term_mask & PLAN_HBOND) != 0;
+        h, a, neighbors, hbond_bounds, lk, acc_e, grad_2d, deriv};
     bool use_bd =
         (term_mask
-         & (PLAN_CARTBONDED | PLAN_DUNBRACK | PLAN_BACKBONE | PLAN_GENBONDED))
+         & (PLAN_CARTBONDED | PLAN_DUNBRACK | PLAN_BACKBONE | PLAN_GENBONDED
+            | PLAN_DISULFIDE | PLAN_METAL | PLAN_NA_TORSION | PLAN_CONSTRAINT))
         != 0;
     int active_groups = int(has_lk) + int(use_lj) + int(use_hb) + int(use_bd);
     using detail::check_cuda;
-    auto pool = active_groups >= 2
-                    ? detail::CudaWorkerPool::instance().acquire()
-                    : detail::CudaWorkerPool::Lease{};
+    // Small single-pose CUDA graphs spend more time on multi-stream fork/join
+    // events than they recover from overlapping tiny kernels (notably on wide
+    // GPUs). Keep eager launches and larger pose batches multi-stream.
+    bool const capturing = detail::is_stream_capturing(main_stream);
+    bool const allow_multistream =
+        active_groups >= 2
+        && (!capturing || int64_t(h.poses) * h.blocks >= 192);
+    auto pool = allow_multistream ? detail::CudaWorkerPool::instance().acquire()
+                                  : detail::CudaWorkerPool::Lease{};
     if (pool && cudaEventRecord(pool->fork_ev, main_stream) == cudaSuccess) {
       struct ForkJoinGuard {
         cudaStream_t main_s;
@@ -470,17 +534,21 @@ void execute_whole_pose_plan_typed(
       if (has_lk)
         fork(
             1, pool->fork_ev, pool->water_ev, [&] { pairs.generate_waters(); });
-      build_neighbors();
-      if (use_lj || use_hb)
-        check_cuda(cudaEventRecord(pool->nb_ev, main_stream));
-      if (use_lj)
-        fork(0, pool->nb_ev, pool->join_ev[0], [&] { pairs.ljlk_elec(); });
-      if (use_hb)
-        fork(1, pool->nb_ev, pool->join_ev[1], [&] { pairs.hbond(); });
-      if (has_lk) {
-        check_cuda(cudaStreamWaitEvent(main_stream, pool->water_ev, 0));
-        fj.pending[1] = use_hb;
-        pairs.lk_ball(false);
+      if (skip_neighbors) {
+        if (use_lj) pairs.ljlk_elec();
+      } else {
+        build_neighbors();
+        if (use_lj || use_hb)
+          check_cuda(cudaEventRecord(pool->nb_ev, main_stream));
+        if (use_lj)
+          fork(0, pool->nb_ev, pool->join_ev[0], [&] { pairs.ljlk_elec(); });
+        if (use_hb)
+          fork(1, pool->nb_ev, pool->join_ev[1], [&] { pairs.hbond(); });
+        if (has_lk) {
+          check_cuda(cudaStreamWaitEvent(main_stream, pool->water_ev, 0));
+          fj.pending[1] = use_hb;
+          pairs.lk_ball(false);
+        }
       }
       for (int i = 0; i < detail::CudaWorkerPool::kWorkers; ++i) {
         if (fj.pending[i]) {
@@ -495,8 +563,8 @@ void execute_whole_pose_plan_typed(
       if (use_hb) pairs.hbond();
       if (use_bd) run_bonded(term_mask, acc_e, grad_2d);
     }
-  } else
-#endif
+  }
+#else
   {
     build_neighbors();
     detail::run_cpu_plan(
@@ -511,6 +579,7 @@ void execute_whole_pose_plan_typed(
         deriv ? n_lk_w : 0,
         run_bonded);
   }
+#endif
 
   // Step 3: Single fused finalize kernel (energy + ref + offset + grad
   // downcast).

@@ -22,13 +22,14 @@ TMOL_HOST_DEVICE_FUNC auto torsion(
     bool derivatives) -> common::tuple<Real, Vec<Vec<Real, 3>, 4>> {
   using portable::math::cos;
   using portable::math::sin;
-  using Angle = common::dihedral_angle<Real>;
+  using Angle = common::weighted_dihedral<Real>;
   typename Angle::V_dV_T angle;
   if (derivatives)
     angle = Angle::V_dV(a, b, c, d);
   else
-    angle.V = Angle::V(a, b, c, d);
-  Real const theta = angle.V;
+    angle.value = Angle::V(a, b, c, d);
+  if (angle.value.weight == 0) return {};
+  Real const theta = angle.value.angle;
   Real energy, slope;
   if (improper) {
     Real const delta = theta - p[1];
@@ -45,14 +46,8 @@ TMOL_HOST_DEVICE_FUNC auto torsion(
               - 3 * p[2] * sin(3 * theta) - 4 * p[3] * sin(4 * theta);
     }
   }
-  Vec<Vec<Real, 3>, 4> grad{};
-  if (derivatives) {
-    grad[0] = slope * angle.dV_dI;
-    grad[1] = slope * angle.dV_dJ;
-    grad[2] = slope * angle.dV_dK;
-    grad[3] = slope * angle.dV_dL;
-  }
-  return {energy, grad};
+  if (derivatives) return angle.apply(energy, slope);
+  return {angle.value.weight * energy, Vec<Vec<Real, 3>, 4>{}};
 }
 
 }  // namespace tmol::score::genbonded::potentials::detail

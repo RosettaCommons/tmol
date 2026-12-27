@@ -21,6 +21,7 @@ from tmol_core.database.scoring import load_scoring_parameters
 
 __all__ = [
     "CartBondedDatabase",
+    "DisulfideDatabase",
     "DunbrackRotamerLibrary",
     "ElecDatabase",
     "GenBondedDatabase",
@@ -30,6 +31,8 @@ __all__ = [
     "NaTorsionDatabase",
     "OmegaBBDepDatabase",
     "RamaDatabase",
+    "RefDatabase",
+    "ScoringDatabase",
 ]
 
 

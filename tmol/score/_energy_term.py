@@ -65,7 +65,7 @@ class EnergyTerm(ScoreTerm):
         cls._score_ops = _ScoreKernels(
             cls._native_pose,
             cls._native_rotamer,
-            cls._native_packing if cls._native.lockstep else None,
+            cls._native_packing if not cls._native.pair_layout else None,
         )
 
     @classmethod
