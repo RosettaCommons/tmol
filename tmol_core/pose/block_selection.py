@@ -12,16 +12,22 @@ from tmol_core.chemical.constants import MAX_SIG_BOND_SEPARATION
 from tmol_core.io.pdb_info import PDBInfo
 from tmol_core.pose.bond_separation import InterBlockBondsep, compact_dense_bondsep
 from tmol_core.pose.pose_stack import PoseStack
-from tmol_core.runtime import Array, backend_for_array
+from tmol_core.runtime import Array, backend_for_array, to_numpy
 
-_PDB_FIELDS = (
+_PDB_RES_FIELDS = (
     "residue_labels",
     "residue_insertion_codes",
     "chain_labels",
-    "atom_occupancy",
-    "atom_b_factor",
     "metal_origins",
     "residue_annotations",
+)
+_PDB_FIELDS = (*_PDB_RES_FIELDS, "atom_occupancy", "atom_b_factor")
+_POSE_ARRAYS = (
+    "coords",
+    "block_coord_offset",
+    "inter_residue_connections",
+    "block_type_ind",
+    "chain_id",
 )
 
 
@@ -46,7 +52,6 @@ def selection_plan(
     """Plan homogeneous-layout block selection using host integer arrays."""
     if split_block_mapping:
         raise ValueError("selecting blocks does not support split-block metadata")
-    from tmol_core.runtime import to_numpy
 
     keep = to_numpy(blocks, dtype=numpy.int64).reshape(-1)
     block_types = to_numpy(block_types, dtype=numpy.int64)
@@ -83,13 +88,7 @@ def selection_plan(
 def select_pdb_info(pdb, plan):
     by_residue = {
         name: getattr(pdb, name)[:, plan.blocks].copy()
-        for name in (
-            "residue_labels",
-            "residue_insertion_codes",
-            "chain_labels",
-            "metal_origins",
-            "residue_annotations",
-        )
+        for name in _PDB_RES_FIELDS
         if getattr(pdb, name) is not None
     }
     return PDBInfo(
@@ -234,11 +233,7 @@ def repeat_pose_stack(pose_stack: PoseStack, n_poses: int) -> PoseStack:
     ibb = pose_stack._ensure_bondsep()
     return attr.evolve(
         pose_stack,
-        coords=tile(pose_stack.coords),
-        block_coord_offset=tile(pose_stack.block_coord_offset),
-        inter_residue_connections=tile(pose_stack.inter_residue_connections),
-        block_type_ind=tile(pose_stack.block_type_ind),
-        chain_id=tile(pose_stack.chain_id),
+        **{name: tile(getattr(pose_stack, name)) for name in _POSE_ARRAYS},
         inter_block_bondsep=InterBlockBondsep(
             near_blocks=tile(ibb.near_blocks), bondsep=tile(ibb.bondsep)
         ),
@@ -313,16 +308,7 @@ def replace_poses(
     )
     return attr.evolve(
         pose_stack,
-        **{
-            name: merged(name)
-            for name in (
-                "coords",
-                "block_coord_offset",
-                "inter_residue_connections",
-                "block_type_ind",
-                "chain_id",
-            )
-        },
+        **{name: merged(name) for name in _POSE_ARRAYS},
         inter_block_bondsep=InterBlockBondsep(near_blocks=near, bondsep=bsep),
         pdb_info=(
             None

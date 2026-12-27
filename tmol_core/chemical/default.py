@@ -2,14 +2,19 @@
 
 from functools import lru_cache
 
-from . import ChemicalDatabase
+from . import ChemicalDatabase, chemical_directory
 from .patching import PatchedChemicalDatabase
+from tmol_core.database._disk_cache import load_or_build_snapshot
 
 
 @lru_cache(maxsize=1)
 def default_patched_chemical_database():
     """Return the immutable default patched chemical database."""
-    return PatchedChemicalDatabase.from_chem_db(ChemicalDatabase.get_default())
+    return load_or_build_snapshot(
+        "patched-chem",
+        (str(chemical_directory()),),
+        lambda: PatchedChemicalDatabase.from_chem_db(ChemicalDatabase.get_default()),
+    )
 
 
 @lru_cache(maxsize=1)

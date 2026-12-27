@@ -13,7 +13,6 @@ import numpy
 from tmol_core.chemical import (
     ChemicalProperties,
     Connection,
-    Icoor,
     PolymerProperties,
     ProtonationProperties,
     RawResidueType,
@@ -21,20 +20,11 @@ from tmol_core.chemical import (
     UnresolvedAtom,
 )
 from tmol_core.chemical.bond_orders import _bond_type_name
-from tmol_core.chemical.icoor_tree import _icoor_geometry_from_coords
+from tmol_core.ligand._graph_utils import _bond_adjacency, _icoors_from_coords
 from tmol_core.ligand._polymer_profile import PolymerProfile
 
-# non-canonicals with no acceptible sidechain mapping fall back to this AA
-#   for backbone potential mapping
 RAMA_FALLBACK = "ALA"
-
-
-def _adjacency(bonds):
-    adj = {}
-    for bond in bonds:
-        adj.setdefault(bond[0], []).append(bond[1])
-        adj.setdefault(bond[1], []).append(bond[0])
-    return adj
+_adjacency = _bond_adjacency
 
 
 def _dropped_atoms(cap_names, adj, hydrogens):
@@ -48,33 +38,25 @@ def _dropped_atoms(cap_names, adj, hydrogens):
 
 
 def _turnable_bonds(bonds, adj, hydrogens) -> frozenset:
-    """Heavy-atom bonds a torsion may turn, as frozensets of atom names.
-
-    Single, out of any ring, and with a heavy atom on either side to move: a
-    bond to a terminal atom turns nothing that is not a proton chi.
-    """
+    """Return non-ring heavy single bonds with heavy degree > 1 on both ends."""
 
     def heavy_degree(name):
         return sum(1 for n in adj.get(name, ()) if n not in hydrogens)
 
-    turnable = set()
-    for bond in bonds:
-        a, b = bond[0], bond[1]
-        order = _bond_type_name(bond)
-        in_ring = bool(bond[3]) if len(bond) > 3 else False
-        if a in hydrogens or b in hydrogens or order != "SINGLE" or in_ring:
-            continue
-        if heavy_degree(a) > 1 and heavy_degree(b) > 1:
-            turnable.add(frozenset((a, b)))
-    return frozenset(turnable)
+    return frozenset(
+        frozenset((bond[0], bond[1]))
+        for bond in bonds
+        if bond[0] not in hydrogens
+        and bond[1] not in hydrogens
+        and _bond_type_name(bond) == "SINGLE"
+        and not (bool(bond[3]) if len(bond) > 3 else False)
+        and heavy_degree(bond[0]) > 1
+        and heavy_degree(bond[1]) > 1
+    )
 
 
 def _branch_is_sidechain(root, anchor, adj, turnable, backbone) -> bool:
-    """Whether a branch off the backbone has any bond a chi could turn.
-
-    The backbone's own substituents -- a carbonyl oxygen, a methyl on an amide
-    nitrogen -- turn nothing, which is what separates them from a sidechain.
-    """
+    """Return whether a branch off ``anchor`` contains at least one turnable bond."""
     if frozenset((anchor, root)) in turnable:
         return True
     seen = {anchor, root}
@@ -92,18 +74,8 @@ def _branch_is_sidechain(root, anchor, adj, turnable, backbone) -> bool:
 
 
 def _sidechain_roots(profile, bonds, adj, kept, hydrogens):
-    """Heavy atoms hanging off the sidechain root that are not backbone.
-
-    Structural, so no sidechain atom name is assumed; an alpha-disubstituted
-    residue has two and glycine has none. Backbone is not only the mainchain:
-    a nucleotide's sugar hangs off it and is backbone all the same, so the
-    atoms the profile gives backbone types to are excluded too.
-
-    A backbone the profile does not describe names no such atoms, so there a
-    branch is a sidechain only if something along it can be turned.
-    """
+    """Return non-backbone heavy atoms attached to the profile's sidechain roots."""
     mainchain = set(profile.mainchain_atoms) | {n for n, _t in profile.backbone_types}
-    # a backbone with no privileged root may carry a sidechain anywhere along it
     declared = profile.sidechain_root_atoms is not None
     roots = profile.sidechain_root_atoms if declared else profile.mainchain_atoms
     turnable = None if declared else _turnable_bonds(bonds, adj, hydrogens)
@@ -119,14 +91,7 @@ def _sidechain_roots(profile, bonds, adj, kept, hydrogens):
 
 
 def _backbone_hydrogen_names(profile, adj, hydrogens, taken):
-    """Canonical names for hydrogens on the mainchain; sidechain H keep theirs.
-
-    The cartbonded wildcard rows are the terms that span the peptide bond, and
-    they key on atom names, so the amide hydrogen has to be called H (H-N-+C,
-    and the torsions onto the next residue). No wildcard row names an alpha
-    hydrogen, so HA numbering is convention only: it follows the pdb rule that
-    a lone hydrogen is unnumbered and a methylene pair on carbon starts at 2.
-    """
+    """Return canonical names for hydrogens on ``profile.renamed_h_parents``."""
     renames = {}
     for parent in profile.renamed_h_parents:
         attached = sorted(n for n in adj.get(parent, ()) if n in hydrogens)
@@ -146,11 +111,7 @@ def _backbone_hydrogen_names(profile, adj, hydrogens, taken):
 
 
 def _backbone_renames(restype, profile, elements, cap_names):
-    """The atom renames to_polymer_residue_type applies, and the atoms it drops.
-
-    Callers that carry per-atom data alongside the residue (charges, coords)
-    need the same mapping.
-    """
+    """Return ``(hydrogen_renames, dropped_atoms)`` applied by polymer conversion."""
     hydrogens = {n for n, e in elements.items() if e == "H"}
     adj = _adjacency(restype.bonds)
     dropped = _dropped_atoms(cap_names, adj, hydrogens)
@@ -232,13 +193,7 @@ def _sidechain_traversal(profile, adj, roots, kept, hydrogens):
 
 
 def _closes_backbone_ring(b, c, adj, backbone) -> bool:
-    """Whether the b-c bond closes a ring made only of backbone atoms.
-
-    A nucleotide's sugar is such a ring: its bonds cannot be turned one at a
-    time without tearing it open, and the canonical nucleotides declare no chi
-    for them. Proline's ring is not one -- CB, CG and CD are sidechain -- so
-    its ring chi are unaffected.
-    """
+    """Return whether the ``b-c`` bond closes a ring made solely of backbone atoms."""
     if b not in backbone or c not in backbone:
         return False
     seen, queue = {b}, deque([b])
@@ -257,21 +212,10 @@ def _closes_backbone_ring(b, c, adj, backbone) -> bool:
 
 
 def _ring_closure_chi(profile, adj, index, kept, hydrogens):
-    """The last chi of a sidechain that closes back onto the mainchain.
-
-    Proline's chi3 turns CG-CD and is measured into N. No tree rooted on the
-    mainchain reaches that bond as a parent-child edge -- the ring is entered
-    from both ends and it becomes the back edge -- so it is derived here from
-    the order the sidechain was walked in.
-
-    Backbone is not only the mainchain: a nucleotide's sugar ring closes onto
-    atoms the profile types as backbone, and closing onto backbone is not a
-    chi however the ring is entered.
-    """
+    """Return the ring-closure chi tuple for a sidechain closing onto the mainchain."""
     mainchain = set(profile.mainchain_atoms) | {n for n, _t in profile.backbone_types}
 
     def previous(atom):
-        """The sidechain atom walked immediately before this one."""
         before = [
             n
             for n in adj.get(atom, ())
@@ -286,34 +230,16 @@ def _ring_closure_chi(profile, adj, index, kept, hydrogens):
         if not onto:
             continue
         c = previous(atom)
-        if c is None:
-            continue
-        b = previous(c)
-        if b is None:
-            continue
-        closing = [b, c, atom, onto[0]]
-        if len(set(closing)) != 4:
-            continue
-        return (index[atom], closing, "ring_closure")
+        b = previous(c) if c is not None else None
+        if b is not None and len({b, c, atom, onto[0]}) == 4:
+            return (index[atom], [b, c, atom, onto[0]], "ring_closure")
     return None
 
 
 def _chi_torsions(
     profile, restype, adj, kept, hydrogens, roots, rename, elements, borrowed=()
 ):
-    """Sidechain chi, renumbered outward from the root along the longest branch.
-
-    A torsion whose central bond lies wholly on the mainchain is a backbone
-    torsion, not a chi. A proton chi (fourth atom a hydrogen) is only emitted
-    off an O or S: those keep a lone pair when protonated, where an N-H is
-    either a planar amide or a lone-pair-less ammonium.
-
-    ``borrowed`` are the chi a rotamer library defines for this residue, taken
-    from the reference it corresponds to. They lead, in the reference's own
-    order, and whatever the residue turns beyond them follows. A branch point
-    has no local rule to settle it -- hydroxyproline's CG carries both CD and
-    OD1 -- so where a library is borrowed it decides.
-    """
+    """Return ``(torsions, renumbered, proton_chi)`` ordered outward from the backbone."""
     mainchain = set(profile.mainchain_atoms) | {n for n, _ in profile.connections}
     backbone = set(profile.mainchain_atoms) | {n for n, _t in profile.backbone_types}
     index = _sidechain_traversal(profile, adj, roots, kept, hydrogens)
@@ -386,31 +312,20 @@ def _chi_torsions(
 
 
 def _transplantable(profile, ref_icoors, icoor, kept):
-    """Whether the reference residue's own placement of this atom can be used.
-
-    Only where the donor builds the atom against the same three, and in the
-    same order. An icoor is a length, an angle and a dihedral measured in one
-    frame, so taking it into another is not a change of geometry but a
-    different atom position -- and the two trees can be rooted differently, a
-    nucleotide's at its 5' oxygen and this one's at the phosphate before it.
-    """
+    """Return whether ``ref_icoors[icoor.name]`` shares the exact same atom frame."""
     if icoor.name not in profile.transplant_icoors or icoor.name not in ref_icoors:
         return False
     donor = ref_icoors[icoor.name]
     frame = (donor.parent, donor.grand_parent, donor.great_grand_parent)
-    if not all(a in kept for a in frame):
-        return False
-    return frame == (icoor.parent, icoor.grand_parent, icoor.great_grand_parent)
+    return all(a in kept for a in frame) and frame == (
+        icoor.parent,
+        icoor.grand_parent,
+        icoor.great_grand_parent,
+    )
 
 
 def _glycosidic_torsion(profile, adj, elements, kept, chi, renumbered, proton):
-    """The nucleotide's chi, measured the way the torsion tables were built.
-
-    A rotatable-bond search finds the bond to the base but not which four atoms
-    to measure it by, and the tables are calibrated on a particular four. The
-    chi it found is dropped in favour of the derived one, and anything further
-    out renumbered around it.
-    """
+    """Derive a nucleotide's glycosidic chi1 and renumber remaining chis around it."""
     from tmol_core.ligand._polymer_profile import _glycosidic_torsion_atoms
 
     name = profile.glycosidic_torsion
@@ -587,29 +502,10 @@ def _parents(profile, adj, order, hydrogens=frozenset()):
 
 
 def _computed_icoors(order, frames, coords):
-    """Internal coordinates measured off the generated conformer."""
-    index = {name: i for i, name in enumerate(order)}
-    positions = numpy.array([coords[name] for name in order])
-    parent = {i: index[frames[name][0]] for i, name in enumerate(order)}
-    grandparents = {
-        i: (index[frames[name][1]], index[frames[name][2]])
-        for i, name in enumerate(order)
-    }
-    geometry = _icoor_geometry_from_coords(
-        positions, list(range(len(order))), parent, grandparents
-    )
-    return [
-        Icoor(
-            name=name,
-            phi=phi,
-            theta=theta,
-            d=d,
-            parent=frames[name][0],
-            grand_parent=frames[name][1],
-            great_grand_parent=frames[name][2],
-        )
-        for name, (d, theta, phi) in zip(order, geometry.tolist())
-    ]
+    """Build internal coordinates from the generated conformer."""
+    parent = {name: frames[name][0] for name in order}
+    grandparents = {name: (frames[name][1], frames[name][2]) for name in order}
+    return _icoors_from_coords(order, parent, grandparents, coords)
 
 
 def _carboxyl_neighbor(center, adj, elements):
@@ -683,55 +579,29 @@ def _sidechain_chirality(profile, coords, roots, adj, elements):
 def _borrowed_chi(
     name, atoms, bonds, coords, profile, chirality, references, atom_type_index
 ):
-    """The rotamer library this residue takes its chi from, and those chi.
-
-    Decided here rather than after the fact: which torsions the residue calls
-    chi1, chi2 and so on is exactly what corresponding to a library means.
-    """
+    """Return ``(ref_name, borrowed_chi)`` from ``references`` for an amino acid."""
     from tmol_core.ligand._rotamer_reference import (
-        SidechainGraph,
-        _planar_atoms,
+        _build_sidechain_graph,
         _reference_chi_for_graph,
     )
 
-    if not references or atom_type_index is None:
+    if (
+        not references
+        or atom_type_index is None
+        or profile.polymer_type != "amino_acid"
+        or any(atom_type_index.get(a.atom_type) is None for a in atoms)
+    ):
         return None, ()
-    if profile.polymer_type != "amino_acid":
-        return None, ()
-    described = {a.name: atom_type_index.get(a.atom_type) for a in atoms}
-    if any(record is None for record in described.values()):
-        return None, ()
-
-    element = {n: record.element for n, record in described.items()}
-    heavy = {n for n, e in element.items() if e.upper() != "H"}
-    adjacency = {n: set() for n in element}
-    rigid = set()
-    for bond in bonds:
-        first, second = bond[0], bond[1]
-        if first not in adjacency or second not in adjacency:
-            continue
-        adjacency[first].add(second)
-        adjacency[second].add(first)
-        order = _bond_type_name(bond)
-        if order != "SINGLE" and first in heavy and second in heavy:
-            rigid.add(frozenset((first, second)))
-
-    graph = SidechainGraph(
-        name=name,
-        element=element,
-        donor=frozenset(n for n, r in described.items() if r.is_donor),
-        acceptor=frozenset(n for n, r in described.items() if r.is_acceptor),
-        adjacency={
-            n: frozenset(x for x in nbrs if x in heavy)
-            for n, nbrs in adjacency.items()
-            if n in heavy
-        },
-        rigid=frozenset(rigid),
-        planar=_planar_atoms(adjacency, coords),
-        mainchain=tuple(profile.mainchain_atoms),
-        backbone_type=profile.backbone_type,
-        chirality=chirality,
+    graph = _build_sidechain_graph(
+        name,
+        atoms,
+        bonds,
+        profile.mainchain_atoms,
+        profile.backbone_type,
+        chirality,
+        atom_type_index,
         coords=coords,
+        strict_bonds=False,
     )
     return _reference_chi_for_graph(graph, references)
 
@@ -780,6 +650,7 @@ def _to_polymer_residue_type(
         type(a)(
             name=rename(a.name),
             atom_type=retyped.get(rename(a.name), a.atom_type),
+            formal_charge=None if rename(a.name) in retyped else a.formal_charge,
         )
         for a in restype.atoms
         if a.name not in dropped

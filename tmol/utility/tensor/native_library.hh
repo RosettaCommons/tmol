@@ -200,6 +200,7 @@ inline void bind_libraries(py::module_& m) {
   static tmol::native::Register register_##NAME(#NAME, bind_##NAME); \
   static void bind_##NAME(tmol::native::Library& VAR)
 #else
-#define TMOL_FN(...) __VA_ARGS__
+#define TMOL_FN(...) \
+  torch::dispatch(c10::DispatchKey::CompositeExplicitAutograd, __VA_ARGS__)
 #define TMOL_LIBRARY TORCH_LIBRARY
 #endif

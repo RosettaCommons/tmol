@@ -4,12 +4,16 @@ Extends tmol's ParameterDatabase with new residue types and their
 scoring parameters built by the ligand preparation pipeline.
 """
 
+import hashlib
 import logging
 import math
+import pickle
+import sys
 from dataclasses import dataclass, replace
 from itertools import chain, combinations
 from typing import Optional
 
+from attr import evolve
 import numpy as np
 
 from tmol_core.chemical.ideal_coords import full_ideal_coords
@@ -18,6 +22,7 @@ from tmol_core.database.context import ParameterDatabase
 from tmol_core.chemical import (
     AtomType,
     RawResidueType,
+    _l_base_name,
 )
 from tmol_core.database.cartbonded import (
     AngleGroup,
@@ -25,9 +30,23 @@ from tmol_core.database.cartbonded import (
     ConnectionCartRes,
     LengthGroup,
 )
-from tmol_core.io.canonical_ordering import CanonicalOrdering
+from tmol_core.io.canonical_ordering import (
+    CanonicalOrdering,
+    PolymerConnectionIndices,
+)
+from tmol_core.ligand import _metal_deprotonation as _metal_dep
 from tmol_core.ligand._chemistry_tables import _get_hbond_properties
 from tmol_core.ligand._metal_deprotonation import _metal_deprotonation_charges
+from tmol_core.weak_identity_cache import WeakIdentityLRU
+
+_INJECT_ADDITIONS_CACHE = WeakIdentityLRU(capacity=32)
+_TERMINUS_REF_CACHE = WeakIdentityLRU(capacity=16)
+_PRIVATE_CO_CACHE = WeakIdentityLRU(capacity=32)
+_INJECT_UNCHANGED = object()
+_DEFAULT_MMFF94_CHARGES = _metal_dep.mmff94_charges
+_DEFAULT_EEM_PARTIAL_CHARGES = _metal_dep._eem_partial_charges
+_DEFAULT_DEPROTONATED_CHARGES = _metal_dep._deprotonated_charges
+_DEFAULT_METAL_DEPROTONATION_CHARGES = _metal_deprotonation_charges
 
 logger = logging.getLogger(__name__)
 
@@ -127,13 +146,15 @@ def _collect_new_atom_types_from_sources(
     """Collect types once across sources, including atoms introduced by patches."""
     existing = {at.name for at in chem_db.atom_types}
     needed: dict[str, str] = {}
-    hbond_properties = _get_hbond_properties()
 
     for atoms, source in atom_sources:
         for atom in atoms:
             if atom.atom_type not in existing:
                 needed.setdefault(atom.atom_type, source)
 
+    if not needed:
+        return []
+    hbond_properties = _get_hbond_properties()
     result = []
     atom_type_elements = atom_type_elements or {}
     for name in needed:
@@ -150,17 +171,7 @@ def _collect_new_atom_types_from_sources(
             # Legacy params files may omit element declarations. Version-5
             # .tmol files preserve explicit maps and avoid this fallback.
             element = "H" if props.get("is_polarh") or name.startswith("H") else "C"
-        result.append(
-            AtomType(
-                name=name,
-                element=element,
-                is_donor=props.get("is_donor", False),
-                is_acceptor=props.get("is_acceptor", False),
-                is_hydroxyl=props.get("is_hydroxyl", False),
-                is_polarh=props.get("is_polarh", False),
-                acceptor_hybridization=props.get("acceptor_hybridization"),
-            )
-        )
+        result.append(AtomType(name=name, element=element, **props))
     return result
 
 
@@ -251,22 +262,9 @@ def _patched_connection(base, variant, patch):
     return None, None
 
 
-def _terminus_charge_entries(param_db, patched_chemdb, residue_type) -> dict:
-    """``{variant name: {atom: charge}}`` for every variant a residue takes.
-
-    A patch introduces atoms the base residue has no charge for -- the acid's
-    OXT, the ammonium's protons -- so a residue injected without them cannot be
-    scored in any terminal position. Terminal charges are backbone chemistry
-    rather than this residue's, so they are taken from a residue already in the
-    database that the same patch was applied to: the substituted-amine patch
-    finds a proline, the plain one an alanine, with no residue named here.
-
-    The patch's own atoms carry the same names everywhere, since the patch
-    gives them. The connection atom is the exception -- it is the residue's,
-    and a gamma-linked acid calls it CD where an alpha one calls it C -- so it
-    is matched to the reference's by the connection it belongs to.
-    """
-    by_name = {r.name: r for r in patched_chemdb.residues}
+def _terminus_reference_table(param_db, chemdb):
+    """Build (by_name, charges, references) for existing residues in ``chemdb``."""
+    by_name = {r.name: r for r in chemdb.residues}
     charges: dict = {}
     for entry in param_db.scoring.elec.atom_charge_parameters:
         charges.setdefault(str(entry.res), {})[str(entry.atom)] = entry.charge
@@ -276,14 +274,55 @@ def _terminus_charge_entries(param_db, patched_chemdb, residue_type) -> dict:
         base_name, _, suffix = name.partition(":")
         if not suffix or base_name not in by_name or name not in charges:
             continue
-        patch = _applied_patch(patched_chemdb, by_name[base_name], restype)
+        patch = _applied_patch(chemdb, by_name[base_name], restype)
         if patch is not None:
             references.setdefault((suffix, patch.name), name)
+    return by_name, charges, references
+
+
+def _terminus_reference_table_for(param_db, patched_chemdb, new_forms=None):
+    """Return cached base terminus references unless ``patched_chemdb`` adds references."""
+    if patched_chemdb.variants != param_db.chemical.variants:
+        return _terminus_reference_table(param_db, patched_chemdb)
+    if new_forms is None:
+        base_res = param_db.chemical.residues
+        if (
+            len(patched_chemdb.residues) < len(base_res)
+            or patched_chemdb.residues[: len(base_res)] != base_res
+        ):
+            return _terminus_reference_table(param_db, patched_chemdb)
+        new_forms = patched_chemdb.residues[len(base_res) :]
+    table = _TERMINUS_REF_CACHE.get_or_create(
+        param_db,
+        (),
+        lambda: _terminus_reference_table(param_db, param_db.chemical),
+    )
+    _, charges, _ = table
+    if any(r.name in charges for r in new_forms):
+        return _terminus_reference_table(param_db, patched_chemdb)
+    return table
+
+
+def _terminus_charge_entries(
+    param_db, patched_chemdb, residue_type, *, _table=None, _candidates=None
+) -> dict:
+    """``{variant name: {atom: charge}}`` for every variant a residue takes."""
+    if _table is None:
+        by_name, charges, references = _terminus_reference_table_for(
+            param_db, patched_chemdb
+        )
+    else:
+        by_name, charges, references = _table
 
     entries: dict = {}
-    for name, restype in by_name.items():
-        base_name, _, suffix = name.partition(":")
-        if base_name != residue_type.name or not suffix:
+    prefix = f"{residue_type.name}:"
+    candidates = patched_chemdb.residues if _candidates is None else _candidates
+    for restype in candidates:
+        name = restype.name
+        if not name.startswith(prefix):
+            continue
+        suffix = name[len(prefix) :]
+        if not suffix:
             continue
         patch = _applied_patch(patched_chemdb, residue_type, restype)
         if patch is None:
@@ -493,7 +532,69 @@ def _inject_ligand_preparations(
     )
 
 
+def _preparations_digest(preparations: tuple[LigandPreparation, ...]) -> bytes | None:
+    try:
+        return hashlib.sha256(
+            pickle.dumps(preparations, protocol=pickle.HIGHEST_PROTOCOL)
+        ).digest()
+    except Exception:
+        return None
+
+
+def _charge_models_patched() -> bool:
+    if (
+        _metal_dep.mmff94_charges is not _DEFAULT_MMFF94_CHARGES
+        or _metal_dep._eem_partial_charges is not _DEFAULT_EEM_PARTIAL_CHARGES
+        or _metal_dep._deprotonated_charges is not _DEFAULT_DEPROTONATED_CHARGES
+        or _metal_dep._metal_deprotonation_charges
+        is not _DEFAULT_METAL_DEPROTONATION_CHARGES
+        or _metal_deprotonation_charges is not _DEFAULT_METAL_DEPROTONATION_CHARGES
+    ):
+        return True
+    rdkit_backend = sys.modules.get("tmol_core.ligand._rdkit_backend")
+    if rdkit_backend is not None:
+        for attr in (
+            "mmff94_charges",
+            "_mmff94_partial_charges",
+            "_partial_charges",
+            "_eem_partial_charges",
+        ):
+            fn = getattr(rdkit_backend, attr, None)
+            if (
+                getattr(fn, "__module__", None) != "tmol_core.ligand._rdkit_backend"
+                or getattr(fn, "__qualname__", None) != attr
+            ):
+                return True
+    return False
+
+
 def _inject_additions(param_db, preparations, strict_atom_types):
+    if not preparations:
+        return param_db
+    preparations = tuple(preparations)
+    if _charge_models_patched():
+        return _inject_additions_uncached(param_db, preparations, strict_atom_types)
+    digest = _preparations_digest(preparations)
+    if digest is None:
+        return _inject_additions_uncached(param_db, preparations, strict_atom_types)
+    result = _INJECT_ADDITIONS_CACHE.get_or_create(
+        param_db,
+        (digest, bool(strict_atom_types)),
+        lambda: (
+            _INJECT_UNCHANGED
+            if (
+                built := _inject_additions_uncached(
+                    param_db, preparations, strict_atom_types
+                )
+            )
+            is param_db
+            else built
+        ),
+    )
+    return param_db if result is _INJECT_UNCHANGED else result
+
+
+def _inject_additions_uncached(param_db, preparations, strict_atom_types):
     from tmol_core.database.context import _inject_residue_params
 
     if not preparations:
@@ -513,30 +614,37 @@ def _inject_additions(param_db, preparations, strict_atom_types):
             else:
                 known_variants[variant.name] = variant
                 variants.append(variant)
-    old_charges = {
-        (p.res, p.atom): p.charge for p in param_db.scoring.elec.atom_charge_parameters
-    }
     shared_charges = _merge_partial_charges(
         p.variant_partial_charges or {} for p in preparations
     )
-    extra_charges = {
-        name: changed
-        for name, charges in shared_charges.items()
-        if (
-            changed := {
-                a: q for a, q in charges.items() if old_charges.get((name, a)) != q
-            }
+    if shared_charges:
+        old_charges = {
+            (p.res, p.atom): p.charge
+            for p in param_db.scoring.elec.atom_charge_parameters
+        }
+        extra_charges = {
+            name: changed
+            for name, charges in shared_charges.items()
+            if (
+                changed := {
+                    a: q for a, q in charges.items() if old_charges.get((name, a)) != q
+                }
+            )
+        }
+    else:
+        extra_charges = {}
+    if any(p.connection_params for p in preparations):
+        known_connections = set(param_db.scoring.cartbonded.connection_params)
+        connections = tuple(
+            dict.fromkeys(
+                record
+                for prep in preparations
+                for record in prep.connection_params
+                if record not in known_connections
+            )
         )
-    }
-    known_connections = set(param_db.scoring.cartbonded.connection_params)
-    connections = tuple(
-        dict.fromkeys(
-            record
-            for prep in preparations
-            for record in prep.connection_params
-            if record not in known_connections
-        )
-    )
+    else:
+        connections = ()
     additional_cart = {
         name: params
         for name, params in _additional_cartbonded_params(preparations).items()
@@ -597,20 +705,39 @@ def _inject_additions(param_db, preparations, strict_atom_types):
 
 
 def _charges_with_termini(param_db, preps, atom_types) -> dict:
-    """Each preparation's charges, plus the deltas its variants need.
-
-    The variants are read off a patched copy rather than listed, so a patch
-    added to the database is covered without a change here.
-    """
-    patched = param_db.chemical.with_added_residues(
-        [p.residue_type for p in preps],
-        atom_types=atom_types,
-        variants=[v for p in preps for v in p.adds_patches] or None,
-    )
+    """Each preparation's charges, plus the deltas its variants need."""
+    extra_variants = [v for p in preps for v in p.adds_patches]
+    all_variants = (*param_db.chemical.variants, *extra_variants)
+    matchable = [
+        p
+        for p in preps
+        if any(v.applies_to.matches(p.residue_type) for v in all_variants)
+    ]
+    patched = None
+    table = None
+    new_forms: tuple = ()
+    if matchable:
+        patched = param_db.chemical.with_added_residues(
+            [p.residue_type for p in matchable],
+            atom_types=atom_types,
+            variants=extra_variants or None,
+        )
+        new_forms = patched.residues[len(param_db.chemical.residues) :]
+        table = _terminus_reference_table_for(param_db, patched, new_forms=new_forms)
+    matchable_names = {p.residue_type.name for p in matchable}
     charges = {}
     for prep in preps:
         charges[prep.residue_type.name] = prep.partial_charges
-        charges.update(_terminus_charge_entries(param_db, patched, prep.residue_type))
+        if patched is not None and prep.residue_type.name in matchable_names:
+            charges.update(
+                _terminus_charge_entries(
+                    param_db,
+                    patched,
+                    prep.residue_type,
+                    _table=table,
+                    _candidates=new_forms,
+                )
+            )
         charges.update(
             _metal_deprotonation_charges(
                 prep.residue_type, atom_types, prep.partial_charges
@@ -620,8 +747,131 @@ def _charges_with_termini(param_db, preps, atom_types) -> dict:
     return charges
 
 
+def _atom_types_prefix_unchanged(parent_types, child_types) -> bool:
+    """Return whether ``child_types`` preserves every parent atom type unchanged."""
+    if child_types is parent_types:
+        return True
+    n = len(parent_types)
+    if len(child_types) < n or tuple(child_types[:n]) != tuple(parent_types):
+        return False
+    if len(child_types) == n:
+        return True
+    parent_names = {at.name for at in parent_types}
+    return all(at.name not in parent_names for at in child_types[n:])
+
+
+# Values in the first three tables are themselves mutable (lists or dicts).
+_NESTED_ORDERING_TABLES = (
+    "restypes_ordered_atom_names",
+    "restypes_atom_elements",
+    "restypes_atom_index_mapping",
+)
+_ORDERING_TABLES = (
+    *_NESTED_ORDERING_TABLES,
+    "restypes_mainchain_atoms",
+    "restypes_required_mainchain_atoms",
+    "restypes_default_termini_mapping",
+    "termini_patch_added_atoms",
+    "termini_only_atoms",
+    "termini_only_atoms_by_class",
+    "restypes_virtual_atoms",
+)
+
+
+def _clone_canonical_ordering(co: CanonicalOrdering) -> CanonicalOrdering:
+    """Copy all mutable containers before exposing a cached ordering."""
+    tables = {
+        k: getattr(co, k).copy()
+        for k in _ORDERING_TABLES
+        if k not in _NESTED_ORDERING_TABLES
+    }
+    for k in _NESTED_ORDERING_TABLES:
+        tables[k] = {name: value.copy() for name, value in getattr(co, k).items()}
+    return evolve(
+        co,
+        **tables,
+        restype_io_equiv_classes=co.restype_io_equiv_classes.copy(),
+        down_termini_patches=co.down_termini_patches.copy(),
+        up_termini_patches=co.up_termini_patches.copy(),
+        name3_aliases=co.name3_aliases.copy(),
+    )
+
+
+def _private_canonical_ordering(chemdb) -> CanonicalOrdering:
+    """Return a private, unexposed CanonicalOrdering snapshot for ``chemdb``."""
+    return _PRIVATE_CO_CACHE.get_or_create(
+        chemdb,
+        (),
+        lambda: (
+            extended
+            if (extended := _extend_canonical_ordering(chemdb)) is not None
+            else CanonicalOrdering._build_from_chemdb(chemdb)
+        ),
+    )
+
+
+def _extend_canonical_ordering(chemdb) -> CanonicalOrdering | None:
+    """Extend a parent CanonicalOrdering when only new residue classes were appended."""
+    parent_ref = getattr(chemdb, "_parent_db", None)
+    parent = parent_ref() if parent_ref is not None else None
+    prefix_len = getattr(chemdb, "_prefix_len", 0)
+    if (
+        parent is None
+        or prefix_len <= 0
+        or prefix_len != len(parent.residues)
+        or prefix_len > len(chemdb.residues)
+        or chemdb.variants != parent.variants
+        or chemdb.name3_aliases != parent.name3_aliases
+        or not _atom_types_prefix_unchanged(parent.atom_types, chemdb.atom_types)
+    ):
+        return None
+    added = chemdb.residues[prefix_len:]
+
+    parent_co = _private_canonical_ordering(parent)
+    if not added:
+        return parent_co
+
+    # Every eligible class has its own name3 and base. No atom, alias, or
+    # termini table for an existing class needs recomputing.
+    # The termini table has a (base, display) entry for every base × terminal
+    # patch display. One display suffices to detect a collision, even if its
+    # patch added no atoms. With no terminal patches the table is empty.
+    display = next(iter(parent_co.termini_patch_added_atoms), (None, None))[1]
+    if any(
+        rt.name3 != rt.io_equiv_class
+        or rt.name3 in parent_co.restypes_ordered_atom_names
+        or rt.io_equiv_class in parent_co.restypes_mainchain_atoms
+        or (rt.base_name, display) in parent_co.termini_patch_added_atoms
+        or _l_base_name(rt) in ("CYS", "CYD", "HIS", "HIS_D", "HIS_POS")
+        for rt in added
+    ):
+        return None
+
+    delta = CanonicalOrdering._build_from_chemdb(evolve(chemdb, residues=added))
+    classes = [*parent_co.restype_io_equiv_classes, *delta.restype_io_equiv_classes]
+    parent_ports, ports = parent_co.polymer_conn_inds, delta.polymer_conn_inds
+    return evolve(
+        parent_co,
+        **{
+            name: getattr(parent_co, name) | getattr(delta, name)
+            for name in _ORDERING_TABLES
+        },
+        max_n_canonical_atoms=max(
+            parent_co.max_n_canonical_atoms, delta.max_n_canonical_atoms
+        ),
+        restype_io_equiv_classes=classes,
+        name3_aliases={
+            a.name3: a.read_as for a in chemdb.name3_aliases if a.read_as in classes
+        },
+        polymer_conn_inds=PolymerConnectionIndices(
+            parent_ports.down_atom_for_co_restype + ports.down_atom_for_co_restype,
+            parent_ports.up_atom_for_co_restype + ports.up_atom_for_co_restype,
+        ),
+    )
+
+
 def _rebuild_canonical_ordering(
     param_db: ParameterDatabase,
 ) -> CanonicalOrdering:
     """Build a new CanonicalOrdering from a (possibly extended) ParameterDatabase."""
-    return CanonicalOrdering.from_chemdb(param_db.chemical)
+    return _clone_canonical_ordering(_private_canonical_ordering(param_db.chemical))

@@ -133,26 +133,61 @@ def build_split_block_mapping(mapping, block_types, active_block_types):
 
 
 def recombine_fragmented_ligands(
-    structure, sbm, residue_labels, block_types, active_block_types
+    structure,
+    sbm,
+    residue_labels,
+    block_types,
+    active_block_types,
+    *,
+    block_for_atom=None,
+    chain_labels=None,
+    insertion_codes=None,
 ):
     """Restore original author identities on exported fragment atoms."""
     if sbm is None or not sbm.entries:
         return structure
 
     result = structure.copy()
+    pose0_entries = [e for e in sbm.entries if e.pose_ind == 0]
+    if not pose0_entries:
+        return result
+    for attr_name, values in (
+        ("chain_id", [str(e.orig_chain_label) for e in pose0_entries]),
+        (
+            "res_name",
+            [
+                str(active_block_types[e.orig_block_type_ind].name)
+                for e in pose0_entries
+            ],
+        ),
+        ("ins_code", [str(e.orig_ins_code) for e in pose0_entries]),
+    ):
+        arr = getattr(result, attr_name)
+        max_len = max((len(v) for v in values), default=0)
+        if arr.dtype.kind == "U" and max_len > arr.dtype.itemsize // 4:
+            result.set_annotation(attr_name, arr.astype(f"<U{max_len}"))
+    atom_blocks = None if block_for_atom is None else np.asarray(block_for_atom)
 
-    for entry in sbm.entries:
-        if entry.pose_ind != 0:
-            continue
-        pose_res_label = int(residue_labels[entry.pose_ind, entry.block_ind])
-        frag_name = active_block_types[
-            int(block_types[entry.pose_ind, entry.block_ind])
-        ].name
+    for entry in pose0_entries:
         orig_name = active_block_types[entry.orig_block_type_ind].name
-
-        fragment_atoms = (result.res_id == pose_res_label) & (
-            result.res_name == frag_name
-        )
+        if atom_blocks is not None:
+            fragment_atoms = atom_blocks == entry.block_ind
+        else:
+            pose_res_label = int(residue_labels[entry.pose_ind, entry.block_ind])
+            frag_name = active_block_types[
+                int(block_types[entry.pose_ind, entry.block_ind])
+            ].name
+            fragment_atoms = (result.res_id == pose_res_label) & (
+                result.res_name == frag_name
+            )
+            if chain_labels is not None:
+                fragment_atoms &= (
+                    result.chain_id == chain_labels[entry.pose_ind, entry.block_ind]
+                )
+            if insertion_codes is not None:
+                fragment_atoms &= (
+                    result.ins_code == insertion_codes[entry.pose_ind, entry.block_ind]
+                )
         result.res_name[fragment_atoms] = orig_name
         result.res_id[fragment_atoms] = entry.orig_residue_label
         result.chain_id[fragment_atoms] = entry.orig_chain_label
@@ -312,10 +347,13 @@ def unsplit_pose_stack(pose_stack: Any) -> Any:
 def recombine_fragmented_ligands_for_pose(structure: Any, pose_stack: Any) -> Any:
     """Restore original author identities using the pose's split-block map."""
     backend = backend_for_array(pose_stack.block_type_ind)
+    pdb = pose_stack.pdb_info
     return recombine_fragmented_ligands(
         structure,
         pose_stack.split_block_mapping,
-        pose_stack.pdb_info.residue_labels,
+        pdb.residue_labels,
         backend.to_numpy(pose_stack.block_type_ind),
         pose_stack.packed_block_types.active_block_types,
+        chain_labels=None if pdb is None else pdb.chain_labels,
+        insertion_codes=None if pdb is None else pdb.residue_insertion_codes,
     )

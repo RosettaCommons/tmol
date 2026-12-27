@@ -37,10 +37,8 @@ def _ensure_torch_initialized():
         _ensure_compiled_or_jit()
 
 
-# Initialize PyTorch extensions eagerly only when Torch is the active backend
-# so ``TMOL_BACKEND=jax`` stays Torch-free.
-if active_backend() == "torch":
-    _ensure_torch_initialized()
+# Native PyTorch extensions load lazily on first backend/operator access so
+# ``import tmol`` stays fast and ``TMOL_BACKEND=jax`` stays Torch-free.
 
 try:
     __version__ = version("tmol")
@@ -164,14 +162,12 @@ class _TorchBackendView:
     def __getattr__(self, name):
         module_name = _LAZY_ATTRS.get(name)
         if module_name is not None:
-            _ensure_torch_initialized()
             value = getattr(_import_module(module_name), name)
             setattr(self, name, value)
             return value
         if name in globals():
             return globals()[name]
         try:
-            _ensure_torch_initialized()
             return _import_module(f"tmol.{name}")
         except ModuleNotFoundError as exc:
             if exc.name == f"tmol.{name}":

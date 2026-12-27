@@ -50,33 +50,28 @@ _FIELDS = [
 
 from tmol_core.io.atom_array import INFERRED_POLYMER_BOND  # noqa: E402
 
+_RETAINED_ANNOTATIONS = frozenset(
+    (
+        INFERRED_POLYMER_BOND,
+        *"chain_id res_id ins_code res_name hetero atom_name element charge entity_id "
+        "pdbx_formal_charge partial_charge is_polymer chain_type chem_comp_type "
+        "auth_asym_id occupancy b_factor chain_iid transformation_id".split(),
+    )
+)
 
-def _pdb_declared_pairs(array, path, model):
-    """CONECT/LINK endpoints present in the selected conformer, without inference."""
-    serial = {int(value): i for i, value in enumerate(array.atom_id)}
-    file = read_any(path)
-    # Read identities without the Python wrapper's unnecessary element inference.
-    authored = RawPDBFile.get_structure(
-        file, model=model, altloc="all", extra_fields=["atom_id"]
-    )
-    keys = zip(
-        authored.chain_id,
-        authored.res_id.astype(str),
-        authored.ins_code,
-        authored.res_name,
-        authored.atom_name,
-    )
-    # Serial numbers retain identity even when decreasing author IDs are repaired.
-    index = {
-        tuple(str(value).strip() for value in key): serial[int(atom_id)]
-        for atom_id, key in zip(authored.atom_id, keys)
-        if int(atom_id) in serial
-    }
+
+def _residue_positions(array):
+    starts = struc.get_residue_starts(array, add_exclusive_stop=True)
+    return np.repeat(np.arange(len(starts) - 1, dtype=np.int32), np.diff(starts))
+
+
+def _conect_pairs(lines, atom_ids, *, default=None):
+    serial = {int(v): i for i, v in enumerate(atom_ids)}
     pairs = set()
-    for line in file.lines:
+    for line in lines:
         if line.startswith("CONECT"):
             atoms = [
-                serial.get(decode_hybrid36(line[k : k + 5]))
+                serial.get(decode_hybrid36(line[k : k + 5]), default)
                 for k in range(6, 31, 5)
                 if line[k : k + 5].strip()
             ]
@@ -84,27 +79,67 @@ def _pdb_declared_pairs(array, path, model):
                 pairs.update(
                     frozenset((atoms[0], j)) for j in atoms[1:] if j is not None
                 )
-        elif line.startswith("LINK  "):
-            line = line.ljust(80)
-            if {line[59:65].strip(), line[66:72].strip()} - {"", "1555"}:
-                continue
-            atoms = [
-                index.get(
-                    tuple(
-                        value.strip()
-                        for value in (
-                            line[k + 9],
-                            line[k + 10 : k + 14],
-                            line[k + 14],
-                            line[k + 5 : k + 8],
-                            line[k : k + 4],
-                        )
-                    )
+    return pairs
+
+
+def _extract_link_partners(lines):
+    partners = []
+    for line in lines:
+        if not line.startswith("LINK  "):
+            continue
+        padded = line.ljust(80)
+        if {padded[59:65].strip(), padded[66:72].strip()} - {"", "1555"}:
+            continue
+        partners.append(
+            tuple(
+                (
+                    padded[k + 9].strip(),
+                    padded[k + 10 : k + 14].strip(),
+                    padded[k + 14].strip(),
+                    padded[k + 5 : k + 8].strip(),
+                    padded[k : k + 4].strip(),
                 )
                 for k in (12, 42)
-            ]
-            if None not in atoms:
-                pairs.add(frozenset(atoms))
+            )
+        )
+    return partners
+
+
+def _atom_identity_index(
+    chains, res_ids, ins_codes, res_names, atom_names, indices=None
+):
+    index = {}
+    for pos, key in enumerate(
+        zip(chains, res_ids, ins_codes, res_names, atom_names, strict=True)
+    ):
+        val = pos if indices is None else indices[pos]
+        if val is not None:
+            index.setdefault(tuple(str(k).strip() for k in key), val)
+    return index
+
+
+def _pdb_declared_pairs(array, path, model, *, raw_file=None):
+    """CONECT/LINK endpoints present in the selected conformer, without inference."""
+    file = read_any(path) if raw_file is None else raw_file
+    link_partners = _extract_link_partners(file.lines)
+    pairs = _conect_pairs(file.lines, array.atom_id.tolist())
+    if link_partners:
+        serial = {int(v): i for i, v in enumerate(array.atom_id.tolist())}
+        authored = RawPDBFile.get_structure(
+            file, model=model, altloc="all", extra_fields=["atom_id"]
+        )
+        index = _atom_identity_index(
+            authored.chain_id.tolist(),
+            authored.res_id.tolist(),
+            authored.ins_code.tolist(),
+            authored.res_name.tolist(),
+            authored.atom_name.tolist(),
+            [serial.get(aid) for aid in authored.atom_id.tolist()],
+        )
+        for p0, p1 in link_partners:
+            i, j = index.get(p0), index.get(p1)
+            if i is not None and j is not None:
+                pairs.add(frozenset((i, j)))
     return pairs
 
 
@@ -113,9 +148,7 @@ def _with_declared_pdb_bonds(array, declared):
     if not declared:
         return array.bonds
     bonds = array.bonds if array.bonds is not None else struc.BondList(len(array))
-    # AtomWorks 3 preserves unknown orders in its minimal parsing path. Infer
-    # only authored links; intra-residue CONECT orders still need a template.
-    residue = struc.get_all_residue_positions(array)
+    residue = _residue_positions(array)
     with custom_ccd_residues(getattr(array, "_custom_ccd_registry", {})):
         for i, j, kind in bonds.as_array():
             if (
@@ -138,8 +171,6 @@ def _with_declared_pdb_bonds(array, declared):
             (first[0], second[1]),
             (first[1], second[0]),
         ):
-            # LINK can also describe metal contacts or hydrogen bonds. Only
-            # the CCD's polymer ports establish a missing polymer connection.
             bonds.add_bond(
                 i, j, infer_link_order(array, i, j, allow_missing_templates=True)
             )
@@ -147,46 +178,47 @@ def _with_declared_pdb_bonds(array, declared):
 
 
 def _mark_inferred_polymer_bonds(array, declared_pairs):
-    """Tag each unique inferred polymer edge at both endpoints.
-
-    Equal nonempty tags identify the original edge after slicing/reordering.
-    A per-read namespace prevents concatenated independent inputs from matching.
-    Ambiguous ports and supplied connections are never marked as inferred.
-    """
     if array.bonds is None:
         return
-    residue = struc.get_all_residue_positions(array)
+    residue = _residue_positions(array)
     bonds = array.bonds.as_array()
-    i, j, kind = bonds.T
-    crossing = bonds[(residue[i] != residue[j]) & (kind != struc.BondType.COORDINATION)]
-    degree = np.bincount(crossing[:, :2].ravel(), minlength=len(array))
-    ports = {
-        str(name): get_polymerization_atoms(str(name))
-        for name in np.unique(array.res_name)
-    }
+    crossing = (
+        bonds[
+            (residue[bonds[:, 0]] != residue[bonds[:, 1]])
+            & (bonds[:, 2] != struc.BondType.COORDINATION)
+        ]
+        if len(bonds)
+        else bonds
+    )
     tags = np.full(len(array), "", dtype=object)
-    namespace = uuid4().hex
-    for i, j, _ in crossing:
-        first, second = ports[str(array.res_name[i])], ports[str(array.res_name[j])]
-        if (
-            abs(int(residue[i]) - int(residue[j])) == 1
-            and array.chain_id[i] == array.chain_id[j]
-            and degree[i] == degree[j] == 1
-            and frozenset((int(i), int(j))) not in declared_pairs
-            and (array.atom_name[i], array.atom_name[j])
-            in ((first[0], second[1]), (first[1], second[0]))
-        ):
-            tags[[i, j]] = f"{namespace}:{i}:{j}"
+    if len(crossing):
+        degree = np.bincount(crossing[:, :2].ravel(), minlength=len(array))
+        res_names = array.res_name.tolist()
+        atom_names = array.atom_name.tolist()
+        chain_ids = array.chain_id.tolist()
+        res_pos = residue.tolist()
+        ports = {name: get_polymerization_atoms(name) for name in set(res_names)}
+        namespace = uuid4().hex
+        for a, b, _ in crossing.tolist():
+            if (
+                abs(res_pos[a] - res_pos[b]) == 1
+                and chain_ids[a] == chain_ids[b]
+                and degree[a] == 1
+                and degree[b] == 1
+                and (not declared_pairs or frozenset((a, b)) not in declared_pairs)
+            ):
+                first, second = ports[res_names[a]], ports[res_names[b]]
+                if (atom_names[a], atom_names[b]) in (
+                    (first[0], second[1]),
+                    (first[1], second[0]),
+                ):
+                    tags[a] = tags[b] = f"{namespace}:{a}:{b}"
     array.set_annotation(INFERRED_POLYMER_BOND, tags)
 
 
 def _polymer_from_backbone_bonds(array, *, declared_pairs=None):
-    """Mark as polymer the residues a polymer bond joins to a neighbour in their chain.
-
-    A PDB writes a modified residue in a chain as HETATM, as a free ligand (5EMA SEP).
-    """
-    residue_of = struc.get_all_residue_positions(array)
     starts = struc.get_residue_starts(array, add_exclusive_stop=True)
+    residue_of = np.repeat(np.arange(len(starts) - 1, dtype=np.int32), np.diff(starts))
     polymer = ~array.hetero[starts[:-1]]
     anchors = np.flatnonzero(polymer)
     backbone_links = []
@@ -209,13 +241,10 @@ def _polymer_from_backbone_bonds(array, *, declared_pairs=None):
                     declared_pairs is not None
                     and frozenset((int(i), int(j))) not in declared_pairs
                 ):
-                    # The loader bonds adjacent records before HETATM residues
-                    # are restored to their sequence positions. Infer later.
                     array.bonds.remove_bond(int(i), int(j))
                     continue
                 polymer[residue_of[[i, j]]] = True
                 left, right = residue_of[[i, j]]
-                # CCD ports are (leaving, entering): C -> N for a peptide.
                 if joined == (near[1], far[0]):
                     left, right = right, left
                 backbone_links.append((left, right))
@@ -223,12 +252,10 @@ def _polymer_from_backbone_bonds(array, *, declared_pairs=None):
     array.set_annotation("is_polymer", polymer[residue_of])
     if declared_pairs is not None and backbone_links:
         return _rejoin_declared_polymer_residues(array, starts, anchors, backbone_links)
-
     return array
 
 
 def _rejoin_declared_polymer_residues(array, starts, anchors, backbone_links):
-    """Insert linked HETATM residues at their ATOM anchors, preserving their order."""
     from scipy.sparse import coo_matrix
     from scipy.sparse.csgraph import connected_components
 
@@ -265,8 +292,6 @@ def _rejoin_declared_polymer_residues(array, starts, anchors, backbone_links):
                 residue = neighbors.get(residue)
             return path
 
-        # Insert only explicitly connected HETATM residues at their anchors.
-        # Author numbering cannot order a chain whose numbers decrease.
         order = []
         for residue in np.flatnonzero(~movable):
             order.extend(reversed(walk(residue, previous)))
@@ -279,38 +304,23 @@ def _rejoin_declared_polymer_residues(array, starts, anchors, backbone_links):
     return array
 
 
-def _with_pdb_author_chains(array, path, model):
-    """Each atom's chain as its PDB record names it, as ``auth_asym_id``.
-
-    The loader moves a chain's HETATM residues to a new chain (5EMA SEP as PDB).
-    """
-    authored = RawPDBFile.get_structure(
-        read_any(path), model=model, altloc="first", extra_fields=["atom_id"]
-    )
-    chain_of = dict(zip(authored.atom_id.tolist(), authored.chain_id.tolist()))
-    array.set_annotation(
-        "auth_asym_id", np.array([chain_of[i] for i in array.atom_id.tolist()])
-    )
-    return array
-
-
 def _declared_cif_pairs(array, block, bond_types=("covale", "disulf", "metalc")):
-    """Declared atom pairs in the selected conformer, without chemistry inference."""
     struct_conn = category_to_dict(block, "struct_conn")
     alternate_atoms = set()
     if "label_alt_id" in array.get_annotation_categories():
         with_altloc = ~np.isin(array.label_alt_id, (".", "?", " ", ""))
-        fields = (array.chain_id, array.res_id.astype(str), array.res_name)
         alternate_atoms = set(
             zip(
-                *(f[with_altloc] for f in fields),
+                array.chain_id[with_altloc],
+                array.res_id.astype(str)[with_altloc],
+                array.res_name[with_altloc],
                 array.atom_name[with_altloc],
                 strict=True,
             )
         )
     for partner in (1, 2):
-        if f"pdbx_ptnr{partner}_label_alt_id" in struct_conn:
-            # Ignore a row's conformer label only when the atom has no alternates.
+        alt_col = f"pdbx_ptnr{partner}_label_alt_id"
+        if alt_col in struct_conn:
             residue_ids = struct_conn[f"ptnr{partner}_label_seq_id"]
             residue_ids = np.where(
                 residue_ids == ".",
@@ -327,46 +337,33 @@ def _declared_cif_pairs(array, block, bond_types=("covale", "disulf", "metalc"))
             has_alternate = np.array(
                 [atom in alternate_atoms for atom in partner_atoms], dtype=bool
             )
-            alternate_ids = struct_conn[f"pdbx_ptnr{partner}_label_alt_id"]
-            struct_conn[f"pdbx_ptnr{partner}_label_alt_id"] = np.where(
-                has_alternate, alternate_ids, "."
-            )
-    # Only match endpoints: placeholder orders are discarded below. Chemistry
-    # was already parsed; re-inferring it here can lose custom component data.
+            struct_conn[alt_col] = np.where(has_alternate, struct_conn[alt_col], ".")
     if struct_conn:
         struct_conn["pdbx_value_order"] = np.full(
             len(struct_conn["conn_type_id"]), "sing"
         )
     return get_struct_conn_bonds(
-        array,
-        struct_conn,
-        add_bond_types=bond_types,
-        distance_policy="keep",
+        array, struct_conn, add_bond_types=bond_types, distance_policy="keep"
     ).as_array()[:, :2]
 
 
-def _with_metal_coordination(array, block):
-    bonds = array.bonds if array.bonds is not None else struc.BondList(len(array))
-    pairs = _declared_cif_pairs(array, block, ("metalc",))
-    coordination = np.column_stack(
-        (pairs, np.full(len(pairs), struc.BondType.COORDINATION))
-    )
-    return bonds.merge(struc.BondList(len(array), coordination))
-
-
 def _one_disulfide_per_sulfur(array):
-    """The bond table keeping, of the S-S bonds between residues, one per sulfur.
-
-    A deposit can declare one cysteine in two disulfides (6CNB L:51) or a Zn(Cys)4
-    site as a ring of them (5N5Y). The bonds nearest 2.04 A are kept.
-    """
     bonds = array.bonds.as_array()
-    sulfur = np.char.upper(array.element.astype(str)) == "S"
-    residue = struc.get_all_residue_positions(array)
+    if not len(bonds):
+        return array.bonds
+    sulfur = (array.element == "S") | (array.element == "s")
+    if not sulfur.any():
+        return array.bonds
     i, j = bonds[:, 0], bonds[:, 1]
-    rows = np.flatnonzero(sulfur[i] & sulfur[j] & (residue[i] != residue[j]))
-    ends = bonds[rows, :2].ravel()
-    if len(np.unique(ends)) == len(ends):
+    ss_idx = np.flatnonzero(sulfur[i] & sulfur[j])
+    if not len(ss_idx):
+        return array.bonds
+    starts = struc.get_residue_starts(array)
+    rows = ss_idx[
+        np.searchsorted(starts, i[ss_idx], side="right")
+        != np.searchsorted(starts, j[ss_idx], side="right")
+    ]
+    if len(rows) <= 1 or len(np.unique(bonds[rows, :2])) == 2 * len(rows):
         return array.bonds
     length = np.linalg.norm(array.coord[i[rows]] - array.coord[j[rows]], axis=-1)
     bonded, dropped = set(), []
@@ -381,13 +378,8 @@ def _one_disulfide_per_sulfur(array):
     warnings.warn(
         "Dropping disulfides that share a sulfur with one nearer 2.04 A: "
         + ", ".join(
-            "{}:{}-{}:{} ({:.2f} A)".format(
-                array.chain_id[i[rows[k]]],
-                array.res_id[i[rows[k]]],
-                array.chain_id[j[rows[k]]],
-                array.res_id[j[rows[k]]],
-                length[k],
-            )
+            f"{array.chain_id[i[rows[k]]]}:{array.res_id[i[rows[k]]]}-"
+            f"{array.chain_id[j[rows[k]]]}:{array.res_id[j[rows[k]]]} ({length[k]:.2f} A)"
             for k in dropped
         ),
         stacklevel=2,
@@ -396,111 +388,81 @@ def _one_disulfide_per_sulfur(array):
 
 
 def _renumbered_decreasing_chains(array):
-    """(res_id, ins_code, chains): chains whose numbering decreases renumbered 1..N.
-
-    Their insertion codes are cleared; other chains' are load-bearing (antibody CDRs).
-    """
-    res_id = array.res_id.copy()
-    ins_code = array.ins_code.copy()
+    res_id, ins_code = array.res_id.copy(), array.ins_code.copy()
     starts = struc.get_residue_starts(array, add_exclusive_stop=True)
-    chains = []
-    for chain in dict.fromkeys(array.chain_id.tolist()):
-        in_chain = array.chain_id == chain
-        if not (np.diff(res_id[in_chain]) < 0).any():
-            continue
-        number = 0
-        for begin, end in zip(starts[:-1], starts[1:]):
-            if array.chain_id[begin] == chain:
-                number += 1
-                res_id[begin:end] = number
-        ins_code[in_chain] = ""
-        chains.append(str(chain))
-    return res_id, ins_code, chains
-
-
-def _renumber_decreasing_author_ids(array):
-    """Renumber, in file order, any chain whose author numbering decreases.
-
-    AtomWorks refuses such a chain (5XNL numbers its waters backwards).
-    """
-    res_id, ins_code, repaired = _renumbered_decreasing_chains(array)
-    if not repaired:
-        return array
-    warnings.warn(
-        f"Renumbering chain(s) {', '.join(repaired)}: author numbering that decreases "
-        "within a chain is not an ordering that can be relied on downstream.",
-        stacklevel=2,
-    )
-    array = array.copy()
-    array.res_id = res_id
-    array.ins_code = ins_code
-    return array
+    if len(starts) <= 1:
+        return res_id, ins_code, []
+    first = starts[:-1]
+    res_chains, res_ids = array.chain_id[first].tolist(), res_id[first].tolist()
+    last_id: dict[str, int] = {}
+    decreasing_set: set[str] = set()
+    decreasing_order: list[str] = []
+    for chain, rid in zip(res_chains, res_ids):
+        prev = last_id.get(chain)
+        if prev is not None and rid < prev and chain not in decreasing_set:
+            decreasing_set.add(chain)
+            decreasing_order.append(str(chain))
+        last_id[chain] = rid
+    if not decreasing_set:
+        return res_id, ins_code, []
+    counts = dict.fromkeys(decreasing_set, 0)
+    starts_list = starts.tolist()
+    for chain, begin, end in zip(res_chains, starts_list[:-1], starts_list[1:]):
+        if chain in decreasing_set:
+            counts[chain] += 1
+            res_id[begin:end] = counts[chain]
+            ins_code[begin:end] = ""
+    return res_id, ins_code, decreasing_order
 
 
 def _link_bonds(array, lines):
-    """The LINK records as bonds, skipping symmetry mates and links longer than a covalent bond.
-
-    A link to a metal is a coordination bond (1HZY A:401 ZN), as in the mmCIF
-    struct_conn path, whose distance limits these are.
-    """
-    index = {}
-    for i, key in enumerate(
-        zip(
-            array.auth_asym_id,
-            array.res_id,
-            array.ins_code,
-            array.res_name,
-            array.atom_name,
-            strict=True,
-        )
-    ):
-        index.setdefault(tuple(str(k) for k in key), i)
-    elements = np.char.upper(array.element.astype(str))
+    link_partners = _extract_link_partners(lines)
+    if not link_partners:
+        return struc.BondList(len(array))
+    index = _atom_identity_index(
+        array.auth_asym_id.tolist(),
+        array.res_id.tolist(),
+        array.ins_code.tolist(),
+        array.res_name.tolist(),
+        array.atom_name.tolist(),
+    )
+    elements = [e.upper() for e in array.element.tolist()]
     bonds = []
-    for line in lines:
-        if not line.startswith("LINK  "):
-            continue
-        line = line.ljust(80)
-        partners = [
-            (line[at + 9], line[at + 10 : at + 14], line[at + 14])
-            + (line[at + 5 : at + 8], line[at : at + 4])
-            for at in (12, 42)
-        ]
-        i, j = (index.get(tuple(field.strip() for field in p)) for p in partners)
-        mate = {line[59:65].strip(), line[66:72].strip()} - {"", "1555"}
-        if i is None or j is None or mate:
+    for p0, p1 in link_partners:
+        i, j = index.get(p0), index.get(p1)
+        if i is None or j is None:
             continue
         pair = {elements[i], elements[j]}
-        if pair <= set("CHNO"):
-            limit = BOND_DISTANCE_THRESHOLD_CHNO
-        elif pair <= set("CHNOPS"):
-            limit = BOND_DISTANCE_THRESHOLD_CHNOPS
-        else:
-            limit = BOND_DISTANCE_THRESHOLD_OTHER
+        limit = (
+            BOND_DISTANCE_THRESHOLD_CHNO
+            if pair <= set("CHNO")
+            else (
+                BOND_DISTANCE_THRESHOLD_CHNOPS
+                if pair <= set("CHNOPS")
+                else BOND_DISTANCE_THRESHOLD_OTHER
+            )
+        )
         if np.linalg.norm(array.coord[i] - array.coord[j]) <= limit:
-            metal = bool(pair & METAL_ELEMENTS)
-            bond = struc.BondType.COORDINATION if metal else struc.BondType.ANY
-            bonds.append((i, j, bond))
+            bonds.append(
+                (
+                    i,
+                    j,
+                    (
+                        struc.BondType.COORDINATION
+                        if pair & METAL_ELEMENTS
+                        else struc.BondType.ANY
+                    ),
+                )
+            )
     return struc.BondList(len(array), np.array(bonds, dtype=np.int64).reshape(-1, 3))
 
 
 def _stated_hetero_bonds(array, lines):
-    """The bond table plus declared CONECT pairs, removing unstated bonds in shared HETATM names.
-
-    The loader also bonds a HETATM residue by the CCD entry of its name when an ATOM
-    residue shares it (3URI's 65-atom PRO ligand gains 179 bonds).
-    """
-    residue = struc.get_all_residue_positions(array)
+    residue = _residue_positions(array)
     shared = array.hetero & np.isin(array.res_name, array.res_name[~array.hetero])
     bonds = array.bonds.as_array()
     inside = shared[bonds[:, 0]] & (residue[bonds[:, 0]] == residue[bonds[:, 1]])
-    index = {int(i): n for n, i in enumerate(array.atom_id.tolist())}
-    stated = set()
-    for line in lines:
-        if line.startswith("CONECT"):
-            ids = [line[k : k + 5] for k in range(6, 31, 5) if line[k : k + 5].strip()]
-            at = [index.get(decode_hybrid36(i), -1) for i in ids]
-            stated |= {frozenset((at[0], j)) for j in at[1:]}
+    stated = _conect_pairs(lines, array.atom_id.tolist(), default=-1)
     if not inside.any():
         return array.bonds, stated
     kept = [frozenset((int(i), int(j))) in stated for i, j in bonds[inside, :2]]
@@ -510,48 +472,50 @@ def _stated_hetero_bonds(array, lines):
 
 
 def _extends_polymer(array, starts, anchor, residue, step):
-    """Whether *residue* bonds to the polymer atom of its neighbour *anchor*."""
     port = get_polymerization_atoms(str(array.res_name[starts[anchor]]))[step < 0]
     at = starts[anchor] + np.flatnonzero(
         array.atom_name[starts[anchor] : starts[anchor + 1]] == port
     )
     atoms = array.coord[starts[residue] : starts[residue + 1]]
-    distance = np.linalg.norm(atoms[:, None] - array.coord[at], axis=-1)
-    return bool((distance <= BOND_DISTANCE_THRESHOLD_CHNO).any())
+    return bool(
+        (
+            np.linalg.norm(atoms[:, None] - array.coord[at], axis=-1)
+            <= BOND_DISTANCE_THRESHOLD_CHNO
+        ).any()
+    )
 
 
 def _mark_stated_polymer_ports(array, declared_pairs):
-    """Keep supplied ends of complete polymer residues ahead of sequence guesses.
-
-    Missing-backbone fragments need their own chemical definition; an amide cap
-    named as an incomplete amino acid must not become an unconnected free amine.
-    """
     from tmol_core.io.input_termini import EXPLICIT_TERMINI, _with_stated_termini
     from tmol_core.chemical.default import (
         default_patched_chemical_database,
         default_canonical_ordering,
     )
 
-    residue = struc.get_all_residue_positions(array)
+    residue = _residue_positions(array)
     bonds = array.bonds.as_array()
-    inferred = np.array(
-        [
-            residue[i] != residue[j]
-            and frozenset((int(i), int(j))) not in declared_pairs
-            for i, j, _ in bonds
-        ],
-        dtype=bool,
-    )
+    inferred = residue[bonds[:, 0]] != residue[bonds[:, 1]]
+    if declared_pairs and inferred.any():
+        for idx in np.flatnonzero(inferred).tolist():
+            if frozenset((int(bonds[idx, 0]), int(bonds[idx, 1]))) in declared_pairs:
+                inferred[idx] = False
     co = default_canonical_ordering()
-    candidate = array.copy()
-    candidate.bonds = struc.BondList(len(array), bonds[~inferred])
-    marked = _with_stated_termini(candidate, default_patched_chemical_database(), co)
+    cand_bonds = (
+        struc.BondList(len(array), bonds[~inferred]) if inferred.any() else array.bonds
+    )
+    marked = _with_stated_termini(
+        array, default_patched_chemical_database(), co, bonds=cand_bonds
+    )
     if EXPLICIT_TERMINI not in marked.get_annotation_categories():
         return array
     flags = marked.get_annotation(EXPLICIT_TERMINI)
+    if not flags.any():
+        return array
     closed = set()
     starts = struc.get_residue_starts(array, add_exclusive_stop=True)
     for begin, end in zip(starts[:-1], starts[1:]):
+        if not flags[begin]:
+            continue
         name = str(array.res_name[begin])
         required = co.restypes_required_mainchain_atoms.get(name)
         resolved = np.isfinite(array.coord[begin:end]).all(-1)
@@ -572,21 +536,25 @@ def _mark_stated_polymer_ports(array, declared_pairs):
     return array
 
 
-def _read_pdb(path, model):
-    """A PDB's atoms with its LINK records as bonds, HETATM chains in residue-number order.
-
-    The loader moves a chain's HETATM residues off it; those within its ATOM residues
-    (3SVU A:63 NRQ), or bonded at its ends (caps: 1COI A:0 ACE, A:30 NH2), rejoin it.
-    PDB files may list the rest out of order (1HZY A:369 FMT after A:401 ZN).
-    """
+def _read_pdb(path, model, *, raw_file=None):
     from tmol_core.ligand._mol2_names import _disambiguated_atom_names
 
-    lines = _pdb_lines_with_one_alternate(read_any(path).lines, model)
+    raw_file = read_any(path) if raw_file is None else raw_file
+    lines = _pdb_lines_with_one_alternate(raw_file.lines, model)
     text = "\n".join(lines) + "\n"
     array, _ = load_pdb(io.StringIO(text), model=model)
     if array.coord.ndim == 3:
         array = array[0]
-    array = _with_pdb_author_chains(array, io.StringIO(text), model)
+    authored = RawPDBFile.get_structure(
+        read_any(io.StringIO(text)),
+        model=model,
+        altloc="first",
+        extra_fields=["atom_id"],
+    )
+    chain_of = dict(zip(authored.atom_id.tolist(), authored.chain_id.tolist()))
+    array.set_annotation(
+        "auth_asym_id", np.array([chain_of[i] for i in array.atom_id.tolist()])
+    )
     array.bonds, declared_pairs = _stated_hetero_bonds(array, lines)
     links = _link_bonds(array, lines)
     array.bonds = array.bonds.merge(links)
@@ -613,16 +581,14 @@ def _read_pdb(path, model):
     for chain in np.unique(array.chain_id[array.hetero]):
         in_chain = np.flatnonzero(array.chain_id == chain)
         if array.hetero[in_chain].all():
-            by_number = np.argsort(array.res_id[in_chain], kind="stable")
-            order[in_chain] = in_chain[by_number]
-    # PDBbind 10GS: a residue naming atoms alike (a peptidic ligand written as
-    # one) takes the MOL2 reader's names for them
-    starts = struc.get_residue_starts(array, add_exclusive_stop=True)
-    for begin, end in zip(starts[:-1], starts[1:]):
-        names = array.atom_name[begin:end]
+            order[in_chain] = in_chain[
+                np.argsort(array.res_id[in_chain], kind="stable")
+            ]
+    atom_names = array.atom_name.tolist()
+    for begin, end in zip(starts[:-1].tolist(), starts[1:].tolist()):
+        names = atom_names[begin:end]
         if len(set(names)) < len(names):
-            array.atom_name[begin:end] = _disambiguated_atom_names(names.tolist())
-    # PDBbind 1GPK pocket: a blank chain ID is valid in a PDB but names no chain
+            array.atom_name[begin:end] = _disambiguated_atom_names(names)
     blank = array.auth_asym_id == ""
     if blank.any():
         free = next(c for c in ascii_uppercase if c not in array.auth_asym_id)
@@ -635,23 +601,18 @@ def _heavy(array):
 
 
 def _atoms(array):
-    """``(atom name, element)`` of each atom of ``array``."""
     return set(zip(array.atom_name.tolist(), np.char.upper(array.element.astype(str))))
 
 
 def _bond_table(array, rows=slice(None)):
-    """``{atom-name pair: bond type}`` of the bonds ``rows`` of ``array``."""
     names = array.atom_name.astype(str)
-    bonds = array.bonds.as_array()[rows]
-    return {frozenset((names[i], names[j])): int(t) for i, j, t in bonds}
+    return {
+        frozenset((names[i], names[j])): int(t)
+        for i, j, t in array.bonds.as_array()[rows]
+    }
 
 
 def _own_template(residue, entry):
-    """``residue`` as its own component, and whether its heavy atoms are the entry's.
-
-    Then the component is the entry's but for the bonds it states to its hydrogens
-    (1E66 HUX names them apart).
-    """
     from tmol_core.io.assemble import _component_template
 
     template = _component_template(residue)
@@ -679,7 +640,6 @@ def _own_template(residue, entry):
 
 
 def _compatible_bonds(stated, entry):
-    """Explicit bond orders must agree, allowing unknown orders and Kekule equivalents."""
     known = _bond_table(entry)
     if not stated.keys() <= known.keys():
         return False
@@ -699,10 +659,10 @@ def _compatible_bonds(stated, entry):
         molecule = Chem.Mol(reference)
         Chem.Kekulize(molecule, clearAromaticFlags=True)
         index = {name: i for i, name in enumerate(entry.atom_name)}
-        for pair, kind in explicit.items():
-            a, b = pair
-            bond = molecule.GetBondBetweenAtoms(index[a], index[b])
-            bond.SetBondType(BIOTITE_BOND_TYPE_TO_RDKIT[kind][0])
+        for (a, b), kind in explicit.items():
+            molecule.GetBondBetweenAtoms(index[a], index[b]).SetBondType(
+                BIOTITE_BOND_TYPE_TO_RDKIT[kind][0]
+            )
         Chem.SanitizeMol(molecule)
         return all(
             bond.GetBondType() == reference.GetBondWithIdx(bond.GetIdx()).GetBondType()
@@ -713,12 +673,6 @@ def _compatible_bonds(stated, entry):
 
 
 def _own_components(array, names=None):
-    """``array`` and templates of residues whose heavy atoms or bonds the CCD entry of their name lacks.
-
-    PDBbind names ligands with codes of other molecules (3UDH MOL, 3OV1 ACT). ``names``
-    selects the components whose heavy atoms to check (default: hetero residues,
-    hydrogen bonds included); a PDB ligand whose name a polymer uses is renamed (3URI PRO).
-    """
     from tmol_core.io.cif import _component_dictionary_template
 
     bounds = struc.get_residue_starts(array, add_exclusive_stop=True)
@@ -741,7 +695,6 @@ def _own_components(array, names=None):
         template, fits = _own_template(array[bounds[r] : bounds[r + 1]], entry)
         if names is None and name in array.res_name[~array.hetero]:
             if fits:
-                # 3B3S: a free leucine beside the chain's is the CCD's LEU
                 continue
             from tmol_core.ligand._preparation import _unused_ligand_name
 
@@ -753,7 +706,6 @@ def _own_components(array, names=None):
 
 
 def _own_cif_components(block, model):
-    """Templates of the components a CIF bonds in ``chem_comp_bond`` without declaring their atoms."""
     if block is None or "chem_comp_bond" not in block:
         return {}
     bonded = set(block["chem_comp_bond"]["comp_id"].as_array(str))
@@ -768,29 +720,29 @@ def _own_cif_components(block, model):
 
 
 def _parse_repairing_author_numbering(path, config, model, assembly_id):
-    """``parse`` the file, renumbering refused author ids in the asymmetric unit first.
-
-    Also returns the templates of the residues parsed as their own components. An
-    assembly that needs renumbering is refused with AtomWorks' own message.
-    """
     is_pdb = infer_pdb_file_type(path) == "pdb"
+    raw_file = read_any(path) if is_pdb else None
+    pdb_array, templates = (
+        _own_components(_read_pdb(path, model, raw_file=raw_file))
+        if is_pdb
+        else (None, {})
+    )
     try:
         if is_pdb:
-            array, templates = _own_components(_read_pdb(path, model))
             with custom_ccd_residues(templates):
-                return parse_atom_array(array, config=config), templates
+                return parse_atom_array(pdb_array, config=config), templates, raw_file
         result = parse(path, config=config)
         templates = _own_cif_components(result["cif_block"], model)
         if templates:
             with custom_ccd_residues(templates):
                 result = parse(path, config=config)
-        return result, templates
+        return result, templates, None
     except ValueError as refused:
         if assembly_id is not None or "non-decreasing order" not in str(refused):
             raise
         block = None
         if is_pdb:
-            array, templates = _own_components(_read_pdb(path, model))
+            array = pdb_array
         else:
             file = read_any(path)
             block = getattr(file, "block", None)
@@ -799,12 +751,19 @@ def _parse_repairing_author_numbering(path, config, model, assembly_id):
                 **build_ccd_entries_from_cif_block(block, on_mismatch="ignore"),
                 **_own_cif_components(block, model),
             }
-        repaired = _renumber_decreasing_author_ids(array)
-        if repaired is array:
+        res_id, ins_code, repaired = _renumbered_decreasing_chains(array)
+        if not repaired:
             raise
+        warnings.warn(
+            f"Renumbering chain(s) {', '.join(repaired)}: author numbering that decreases "
+            "within a chain is not an ordering that can be relied on downstream.",
+            stacklevel=2,
+        )
+        repaired_array = array.copy()
+        repaired_array.res_id, repaired_array.ins_code = res_id, ins_code
         with custom_ccd_residues(templates):
-            atoms = prepare_atom_array(repaired, config=config, cif_block=block)
-        return {"asym_unit": atoms, "cif_block": block}, templates
+            atoms = prepare_atom_array(repaired_array, config=config, cif_block=block)
+        return {"asym_unit": atoms, "cif_block": block}, templates, raw_file
 
 
 def _read_structure(path, *, model=1, assembly_id=None):
@@ -830,7 +789,7 @@ def _read_structure(path, *, model=1, assembly_id=None):
         long_bond_policy="keep",
         struct_conn_distance_policy="keep",
     )
-    result, templates = _parse_repairing_author_numbering(
+    result, templates, raw_file = _parse_repairing_author_numbering(
         path, config, model, assembly_id
     )
     array = (
@@ -838,13 +797,12 @@ def _read_structure(path, *, model=1, assembly_id=None):
         if assembly_id is None
         else result["assemblies"][assembly_id]
     )
-    # AtomWorks also infers sequential links; restore the supplied ends before
-    # leaving-atom sanitation could consume their hydrogens.
     if "_tmol_closed_polymer_port" in array.get_annotation_categories():
         bonds = array.bonds.as_array()
-        residue = struc.get_all_residue_positions(array)
-        crossing = residue[bonds[:, 0]] != residue[bonds[:, 1]]
-        remove = crossing & array._tmol_closed_polymer_port[bonds[:, :2]].any(axis=1)
+        residue = _residue_positions(array)
+        remove = (residue[bonds[:, 0]] != residue[bonds[:, 1]]) & (
+            array._tmol_closed_polymer_port[bonds[:, :2]].any(axis=1)
+        )
         array.bonds = struc.BondList(array.array_length(), bonds[~remove])
         array.del_annotation("_tmol_closed_polymer_port")
     array._custom_ccd_registry = {
@@ -857,32 +815,41 @@ def _read_structure(path, *, model=1, assembly_id=None):
     if block is None and array.bonds is not None:
         from tmol_core.io.cif import _component_dictionary_template
 
-        # CONECT gives orders only when a compatible component template supplies them.
-        unknown_names = set()
-        heavy = ~np.isin(array.element, ["H", "D"])
-        for name in np.unique(array.res_name):
-            template = _component_dictionary_template(str(name))
-            observed = set(array.atom_name[heavy & (array.res_name == name)])
-            if template is None or not observed <= set(template.atom_name):
-                unknown_names.add(name)
+        observed_by_res: dict[str, set[str]] = {}
+        for rname, aname, elem in zip(
+            array.res_name.tolist(), array.atom_name.tolist(), array.element.tolist()
+        ):
+            if elem not in ("H", "D"):
+                observed_by_res.setdefault(rname, set()).add(aname)
+        unknown_names = {
+            name
+            for name, obs in observed_by_res.items()
+            if (tmpl := _component_dictionary_template(name)) is None
+            or not obs <= set(tmpl.atom_name.tolist())
+        }
         if unknown_names:
-            residue = struc.spread_residue_wise(
-                array, np.arange(struc.get_residue_count(array))
-            )
+            residue = _residue_positions(array)
             bonds = array.bonds.as_array()
             i, j = bonds[:, 0], bonds[:, 1]
-            unknown = np.isin(array.res_name, list(unknown_names))
-            bonds[unknown[i] & (residue[i] == residue[j]), 2] = struc.BondType.ANY
+            bonds[
+                np.isin(array.res_name, list(unknown_names))[i]
+                & (residue[i] == residue[j]),
+                2,
+            ] = struc.BondType.ANY
             array.bonds = struc.BondList(len(array), bonds)
     if array.bonds is not None:
         array.bonds = _one_disulfide_per_sulfur(array)
     if block is None:
-        # A PDB, where the loader has moved off whatever its records called non-polymer.
-        declared = _pdb_declared_pairs(array, path, model)
+        declared = _pdb_declared_pairs(array, path, model, raw_file=raw_file)
         array.bonds = _with_declared_pdb_bonds(array, declared)
         array = _polymer_from_backbone_bonds(array)
     elif assembly_id is None and "struct_conn" in block:
-        array.bonds = _with_metal_coordination(array, block)
+        pairs = _declared_cif_pairs(array, block, ("metalc",))
+        coord_bonds = np.column_stack(
+            (pairs, np.full(len(pairs), struc.BondType.COORDINATION))
+        )
+        base = array.bonds if array.bonds is not None else struc.BondList(len(array))
+        array.bonds = base.merge(struc.BondList(len(array), coord_bonds))
     if assembly_id is None:
         if block is not None:
             declared = {
@@ -892,41 +859,12 @@ def _read_structure(path, *, model=1, assembly_id=None):
         _mark_inferred_polymer_bonds(array, declared)
     if assembly_id is not None:
         array.set_annotation("chain_id", array.chain_iid.copy())
-    # Separate label chains may occupy one author residue site (3BLN MPD/MRD).
     array = _one_residue_per_site(array)
+    cats = array.get_annotation_categories()
     for target, source in _AUTHOR_FIELDS.items():
-        # Assembly expansion owns chain_id: it distinguishes symmetry copies
-        # that share an author chain. Nothing else does, so a file without
-        # one keeps its author chains -- a reader that derives them instead
-        # splits an unrecognised residue into a chain of its own, and every
-        # neighbour then looks like a chain end.
-        if target == "chain_id" and assembly_id is not None:
-            continue
-        if source in array.get_annotation_categories():
+        if not (target == "chain_id" and assembly_id is not None) and source in cats:
             array.set_annotation(target, array.get_annotation(source).copy())
     array.ins_code[np.isin(array.ins_code, (".", "?"))] = ""
-    retained = {
-        INFERRED_POLYMER_BOND,
-        "chain_id",
-        "res_id",
-        "ins_code",
-        "res_name",
-        "hetero",
-        "atom_name",
-        "element",
-        "charge",
-        "entity_id",
-        "pdbx_formal_charge",
-        "partial_charge",
-        "is_polymer",
-        "chain_type",
-        "chem_comp_type",
-        "auth_asym_id",
-        "occupancy",
-        "b_factor",
-        "chain_iid",
-        "transformation_id",
-    }
-    for name in set(array.get_annotation_categories()) - retained:
+    for name in set(array.get_annotation_categories()) - _RETAINED_ANNOTATIONS:
         array.del_annotation(name)
     return array, block

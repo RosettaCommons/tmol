@@ -41,6 +41,8 @@ def _local_identity(restype, charges, bonded):
     for atom in definition["atoms"]:
         if atom["cartbonded_reference"] is None:
             atom.pop("cartbonded_reference")
+        if atom["formal_charge"] is None:
+            atom.pop("formal_charge")
     # Bond tuples are intentionally untyped in RawResidueType, so structuring
     # alone does not cast their NumPy strings. JSON encodes them as strings.
     payload = (

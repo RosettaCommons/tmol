@@ -29,6 +29,7 @@ from tmol_core.chemical.restypes import (  # noqa: F401
 class ResidueTypeSet(_CoreResidueTypeSet):
     """Collection of residue types refined from one chemical database."""
 
+    _tmol_host_only = True
     __default = None
     _copy_derived = False
 

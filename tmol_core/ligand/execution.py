@@ -8,7 +8,7 @@ identities because seeded conformers are cached separately for each executor.
 
 from contextlib import contextmanager
 from contextvars import ContextVar
-from typing import ContextManager, Protocol
+from typing import Protocol
 
 import numpy as np
 
@@ -36,10 +36,6 @@ def current_conformer_execution() -> "ConformerExecution | None":
 
 
 class ConformerExecution(Protocol):
-    def flush_denormals(self) -> ContextManager[None]:
-        """Scope the executor's denormal policy to conformer refinement."""
-        ...
-
     def planar_refine(self, coordinates, pair_targets, max_iters: int) -> np.ndarray:
         """Refine float64 planar coordinates against exact pair distances."""
         ...

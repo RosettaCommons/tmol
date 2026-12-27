@@ -51,7 +51,14 @@ def _ensure_compiled_or_jit() -> bool:
         raise
 
 
-def _load_ops(module_name: str, file: str, sources, ops_name: str):
+def _load_ops(
+    module_name: str,
+    file: str,
+    sources,
+    ops_name: str,
+    *,
+    extra_namespaces: tuple[str, ...] = (),
+):
     """JIT-compile and register torch ops if needed, then return the torch.ops namespace.
 
     In JIT mode, compiles the given sources and registers them as torch ops.
@@ -63,6 +70,8 @@ def _load_ops(module_name: str, file: str, sources, ops_name: str):
         file: Pass ``__file__`` from the calling module.
         sources: Source filenames relative to ``file``'s directory.
         ops_name: The ``torch.ops`` namespace (e.g. ``"tmol_bridge"``).
+        extra_namespaces: Additional ``torch.ops`` namespaces defined by the
+            same compiled unit (e.g. ``("tmol_constraint",)``).
     """
     if _ensure_compiled_or_jit():
         from tmol.utility._cpp_extension import (
@@ -77,6 +86,11 @@ def _load_ops(module_name: str, file: str, sources, ops_name: str):
             _cuda_if_available(_relpaths(file, sources)),
             is_python_module=False,
         )
+        from tmol._cpp_lib import _register_namespace_dispatch
+
+        _register_namespace_dispatch(ops_name)
+        for extra_ns in extra_namespaces:
+            _register_namespace_dispatch(extra_ns)
     import torch
 
     return getattr(torch.ops, ops_name)
@@ -92,11 +106,33 @@ def _load_bridge():
         str(Path(__file__).parent / "backends/torch/_bridge.py"),
         [
             "torch_bridge.cpp",
-            "torch_bridge_exact.cuda.cu",
-            "torch_bridge_nonbonded.cuda.cu",
+            "torch_bridge_cpu_exact_score.cpp",
+            "torch_bridge_cpu_exact_kin.cpp",
+            "torch_bridge_cpu_nb_pair.cpp",
+            "torch_bridge_cpu_nb_fused.cpp",
+            "torch_bridge_plan.cpp",
+            "torch_bridge_exact_pose_fwd.cuda.cu",
+            "torch_bridge_exact_pose_bwd.cuda.cu",
+            "torch_bridge_exact_na_constraint.cuda.cu",
+            "torch_bridge_exact_rot_fwd.cuda.cu",
+            "torch_bridge_exact_rot_bwd.cuda.cu",
+            "torch_bridge_exact_kin.cuda.cu",
+            "torch_bridge_exact_pack.cuda.cu",
+            "torch_bridge_exact_plan.cuda.cu",
+            "torch_bridge_nb_pair_pose_fwd.cuda.cu",
+            "torch_bridge_nb_hbond_pose_fwd.cuda.cu",
+            "torch_bridge_nb_pair_pose_bwd.cuda.cu",
+            "torch_bridge_nb_pair_rot.cuda.cu",
+            "torch_bridge_nb_ljlk_pose.cuda.cu",
+            "torch_bridge_nb_ljlk_rot_plan.cuda.cu",
+            "torch_bridge_nb_lk_ball_pose.cuda.cu",
+            "torch_bridge_nb_lk_ball_rot.cuda.cu",
+            "torch_bridge_nb_lk_ball_plan.cuda.cu",
+            "torch_bridge_nb_hbond_plan.cuda.cu",
             "../cuda/score/common/whole_pose_scoring.cuda.cu",
         ],
         "tmol_bridge",
+        extra_namespaces=("tmol_constraint",),
     )
 
 

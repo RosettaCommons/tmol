@@ -28,6 +28,7 @@ from tmol_core.ligand._atom_typing import (
 )
 from tmol_core.ligand._chemistry_tables import AMIDE_N_TYPES, PLANAR_N_TYPES
 from tmol_core.ligand._chi_topology import _build_chi_topology
+from tmol_core.ligand._graph_utils import _rdkit_bond_type_name
 from tmol_core.chemical.icoor_tree import (
     _build_atom_tree,
     _find_root_atom,
@@ -161,32 +162,7 @@ def _build_residue_type(  # noqa: C901
     frame_excluded_atoms: frozenset[str] = frozenset(),
     protonation: ProtonationProperties | None = None,
 ) -> RawResidueType:
-    """Build a complete RawResidueType from a Chem.Mol.
-
-    Constructs atoms, bonds, internal coordinates, and non-polymer
-    properties suitable for registration in tmol's ChemicalDatabase.
-
-    Atoms with unknown elements (atomic number 0, e.g. metals that
-    lost identity during SMILES roundtrip) are silently dropped.
-
-    Args:
-        mol: An RDKit Mol with 3D coordinates and bonds.
-        res_name: Residue name (e.g. "L_1", "ATP").
-        atom_types: Atom type assignments from assign_tmol_atom_types().
-        atom_aliases: Optional tuple of AtomAlias for CIF name mapping.
-        typing_state: The perception state from the atom type assignment,
-            needed for rotatable bond classification.
-        assign_ring_chis: Keep single bonds inside a non-aromatic ring as chi,
-            the way proline's are. Polymer residues set it; ligands do not.
-        generate_heavy_chi_samples: Emit samples for heavy chi.
-        original_single_bonds: Bonds the source mol2 records as literal single
-            bonds, whose order kekulization must not promote.
-        frame_excluded_atoms: Declared leaving atoms that must not root the
-            construction frame; their retained neighbors are visited first.
-
-    Returns:
-        A fully populated RawResidueType.
-    """
+    """Build a complete RawResidueType from a 3D RDKit Mol."""
     dropped = [at for at in atom_types if at.element == "*"]
     if dropped:
         logger.warning(
@@ -204,36 +180,30 @@ def _build_residue_type(  # noqa: C901
     atom_names = [idx_to_name.get(i) for i in range(mol.GetNumAtoms())]
     atom_type_by_name = {at.atom_name: at.atom_type for at in atom_types}
 
-    atoms = tuple(Atom(name=at.atom_name, atom_type=at.atom_type) for at in atom_types)
+    atoms = tuple(
+        Atom(
+            name=at.atom_name,
+            atom_type=at.atom_type,
+            formal_charge=(
+                int(rd_atom.GetFormalCharge())
+                if (
+                    (rd_atom := mol.GetAtomWithIdx(at.index)).GetFormalCharge() != 0
+                    or rd_atom.GetNumRadicalElectrons() != 0
+                )
+                else None
+            ),
+        )
+        for at in atom_types
+    )
 
     bonds: list[tuple[str, str, str]] = []
     for bond in mol.GetBonds():
-        a = bond.GetBeginAtomIdx()
-        b = bond.GetEndAtomIdx()
-
+        a, b = bond.GetBeginAtomIdx(), bond.GetEndAtomIdx()
         if atom_names[a] is None or atom_names[b] is None:
             continue
-
-        # Preserve definite Kekulé orders, except Rosetta's tagged amide bonds,
-        # whose params representation uses AROMATIC even outside a ring.
-        bt = bond.GetBondType()
-        if bond.HasProp(AMIDE_BOND_PROP):
-            b_type = "AROMATIC"
-        elif bt == Chem.BondType.SINGLE:
-            b_type = "SINGLE"
-        elif bt == Chem.BondType.DOUBLE:
-            b_type = "DOUBLE"
-        elif bt == Chem.BondType.TRIPLE:
-            b_type = "TRIPLE"
-        elif bt == Chem.BondType.AROMATIC or bond.GetIsAromatic():
-            b_type = "AROMATIC"
-        else:
-            b_type = "SINGLE"
-
-        # Planar acyclic resonance (amide / guanidinium) — RDKit reports
-        # the bond as SINGLE because it isn't on a Hückel ring, but the
-        # geometry is planar and the downstream scoring treats this as
-        # an aromatic bond.
+        b_type = (
+            "AROMATIC" if bond.HasProp(AMIDE_BOND_PROP) else _rdkit_bond_type_name(bond)
+        )
         if b_type == "SINGLE" and _is_planar_resonance_bond(
             mol.GetAtomWithIdx(a),
             mol.GetAtomWithIdx(b),
@@ -241,9 +211,6 @@ def _build_residue_type(  # noqa: C901
             atom_type_by_name.get(atom_names[b], ""),
         ):
             b_type = "AROMATIC"
-
-        # 4th field: is_in_ring (for scoring; rings >8 atoms count as
-        # not-in-a-ring, matching Rosetta convention).
         is_in_ring = bond.IsInRing() and not _is_in_large_ring(mol, bond)
         bonds.append((atom_names[a], atom_names[b], b_type, is_in_ring))
 

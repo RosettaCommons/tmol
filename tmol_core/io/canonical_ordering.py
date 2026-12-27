@@ -8,6 +8,9 @@ import numpy
 
 from tmol_core.chemical import _l_base_name
 from tmol_core.chemical.patching import PatchedChemicalDatabase
+from tmol_core.weak_identity_cache import WeakIdentityLRU
+
+_CANONICAL_ORDERING_CACHE = WeakIdentityLRU(capacity=32)
 
 
 def only_coordinates_a_metal(restype) -> bool:
@@ -37,20 +40,14 @@ class ordered_set:
 
 @attr.s(auto_attribs=True, frozen=True, slots=True)
 class PolymerConnectionIndices:
-    """The canonical atom index of each equivalence class's down and up connection.
+    """Canonical atom index of each equivalence class's down and up connection (-1 if absent)."""
 
-    Entries are -1 where the class has no such connection, either because it is
-    not polymeric or because it connects in only one direction, as a cap does.
-    """
-
-    # n-equivalence-class
     down_atom_for_co_restype: Tuple[int, ...]
     up_atom_for_co_restype: Tuple[int, ...]
 
 
 @attr.s(auto_attribs=True, frozen=True, slots=True)
 class CysSpecialCaseIndices:
-    # every equivalence class that forms disulfides, l and d alike
     cys_co_aa_inds: Tuple[int, ...]
     sg_atom_for_co_cys: int
     sg_atoms_for_co_cys: Tuple[int, ...] = ()
@@ -64,43 +61,18 @@ class CysSpecialCaseIndices:
         return dict(zip(self.cys_co_aa_inds, slots))
 
 
-@attr.s(slots=True, frozen=True)
+@attr.s(auto_attribs=True, slots=True, frozen=True)
 class HisSpecialCaseIndices:
-    # every equivalence class of histidine, l and d alike
-    his_co_aa_inds: Tuple[int, ...] = attr.ib()
-    his_ND1_in_co: int = attr.ib()
-    his_NE2_in_co: int = attr.ib()
-    his_HD1_in_co: int = attr.ib()
-    his_HE2_in_co: int = attr.ib()
-    his_HN_in_co: int = attr.ib()
-    his_NH_in_co: int = attr.ib()
-    his_NN_in_co: int = attr.ib()
-    his_CG_in_co: int = attr.ib()
-    atom_inds_by_class: Tuple[Tuple[int, ...], ...] = attr.ib(default=())
-    _hash: int = attr.ib()
-
-    @_hash.default
-    def _init_hash(self):
-        return hash(
-            (
-                self.his_co_aa_inds,
-                self.his_ND1_in_co,
-                self.his_NE2_in_co,
-                self.his_HD1_in_co,
-                self.his_HE2_in_co,
-                self.his_HN_in_co,
-                self.his_NH_in_co,
-                self.his_NN_in_co,
-                self.his_CG_in_co,
-                self.atom_inds_by_class,
-            )
-        )
-
-    def __hash__(self):
-        return self._hash
-
-    def __eq__(self, other):
-        return self._hash == other._hash
+    his_co_aa_inds: Tuple[int, ...]
+    his_ND1_in_co: int
+    his_NE2_in_co: int
+    his_HD1_in_co: int
+    his_HE2_in_co: int
+    his_HN_in_co: int
+    his_NH_in_co: int
+    his_NN_in_co: int
+    his_CG_in_co: int
+    atom_inds_by_class: Tuple[Tuple[int, ...], ...] = ()
 
 
 HIS_ATOMS = ("ND1", "NE2", "HD1", "HE2", "HN", "NH", "NN", "CG")
@@ -124,83 +96,20 @@ def histidine_atom_indices(indices):
 
 @attr.s(auto_attribs=True, frozen=True)
 class CanonicalOrdering:
-    """The canonical ordering class describes the integer ordering
-    of residue types and for atoms within those residue types
-    for the collection of available residue types defined by a
-    PatchedChemicalDatabase.
+    """Integer ordering of residue equivalence classes and canonical atom names.
 
-    The canonical ordering class's purpose is to enable creation of
-    a "canonical form" dictionary that describes a molecular system
-    in the way that tmol expects in order to construct a PoseStack.
+    Describes residue and atom index mappings across all variants of a
+    ``PatchedChemicalDatabase`` so molecular inputs can be converted to
+    canonical form and matched to concrete block types.
 
-    There is no "canonical form" dictionary is simply a dictionary
-    holding the at-least-three-but-as-many-as-eight arguments to
-    tmol.io._pose_stack_construction.pose_stack_from_canonical_form
-    after the first two. That is, it must contain "chain_id",
-    "res_types" and "coords" entries.
-
-    When constructing a PoseStack, there are multiple residue types
-    for each "equivalence class" (think 3-letter code); e.g. for
-    "CYS" there's the standard middle-of-a-polypeptide-chain CYS,
-    the standard middle-of-a-polypeptide-chain disulfide-forming CYS,
-    and then for those two, four variants for the N-, C-, and both-N-
-    and-C terminal forms; eight total options for a single "CYS"
-    three-letter code. tmol collects all of the various forms of
-    a single equivalence class and creates a list of all atom names
-    across all the residue types for it. You can then provide tmol
-    the set of atoms that are present at a given position by giving
-    a non-NaN coordinate for that entry in an
-    [n-poses x max-n-res x max-ats-per-res x 3] tensor of
-    coordinates. Atoms with NaN coordinates are taken as possibly
-    present in the residue type; tmol will decide the best fit
-    for which residue type to use at each position.
-    If an atom is provided to tmol and it is not present for a
-    given residue type, then that residue type will be disqualified
-    from consideration. Thus an important part of telling
-    tmol which atoms are present is mapping from an atom name to
-    an index for that atom. The CanonicalOrdering object is where
-    that mapping is encoded. It also handles the mapping from
-    alternate-atom-name to canonical-form-atom index; e.g. in
-    PDBv2, glycine's two hydrogens were named "HA1" and "HA2",
-    but in PDBv3, they are named "1HA" and "2HA." So that we can
-    parse PDB files written in PDBv2 and PDBv3, we have an idea of
-    an "alias" for an atom; see the restypes_atom_index_mapping
-    data member.
-
-    Four data members are especially useful:
-
-    * ``max_n_canonical_atoms``
-    * ``restype_io_equiv_classes``
-    * ``restypes_ordered_atom_names``
-    * ``restypes_atom_index_mapping``
-
-    The remaining data members are primarily for internal tmol functionality.
-
-    max_n_canonical_atoms: the largest number of distinct atom names among all
-        variants of a single residue type (equivalence class) across all residue types
-
-    restype_io_equiv_classes:
-        essentially the list of 3-letter codes for the residue
-        types that are readable; use the index function
-        (e.g. co.restype_io_equiv_classes.index("TRP"))
-        to obtain the integer meant to represent each restype
-
-    restypes_ordered_atom_names:
-        the ordered list of the names of each atom for every allowed
-        residue type; does not include the alternate names for atoms.
-        Atoms should be given to tmol in this order; e.g. by putting
-        the coordinate of the ith atom in the ith entry of the
-        coordinate tensor (e.g. coords[p, r, i] for pose p, residue r)
-
-    restypes_atom_index_mapping:
-        mapping for each name3 from atom name and atom name alias
-        to the index of that atom for every allowed residue
-        type in the restypes_ordered_atom_names list; this is
-        probably more useful than the restypes_ordered_atom_names
-        list, especially if you are using the PDBv2 naming
-        convention (as Rosetta3 does) instead of the PDBv3
-        convention.
+    Key attributes:
+        max_n_canonical_atoms: Largest canonical atom count across equivalence classes.
+        restype_io_equiv_classes: Ordered residue equivalence class names (3-letter codes).
+        restypes_ordered_atom_names: Ordered canonical atom names per equivalence class.
+        restypes_atom_index_mapping: Atom name (and alias) to canonical index per class.
     """
+
+    _tmol_host_only = True
 
     max_n_canonical_atoms: int
     restype_io_equiv_classes: Tuple[str, ...]
@@ -208,39 +117,21 @@ class CanonicalOrdering:
     restypes_atom_elements: Mapping[str, Mapping[str, str]]
     restypes_atom_index_mapping: Mapping[str, Mapping[str, int]]
     restypes_mainchain_atoms: Mapping[str, Optional[Tuple[str, ...]]]
-
-    ############# tmol internal data members below ############
-
-    # mainchain atoms common to every variant of an equivalence class, i.e. the
-    # ones whose absence cannot be explained by a terminus patch. The DNA 5'
-    # variant drops P, so P is mainchain but not required.
     restypes_required_mainchain_atoms: Mapping[str, Optional[Tuple[str, ...]]]
-
     restypes_default_termini_mapping: Mapping[str, Tuple[Optional[str], Optional[str]]]
 
-    # terminal variant names, in the order they are preferred
     NTERM_VARIANTS = ("nterm", "na5prime")
     CTERM_VARIANTS = ("cterm", "na3prime")
     down_termini_patches: Tuple[str, ...]
     up_termini_patches: Tuple[str, ...]
-    # Added terminal atoms by (base chemistry, patch display name).
     termini_patch_added_atoms: Mapping[Tuple[str, str], Tuple[str, ...]]
-    # Atoms that exist *only* on a terminal variant, by the same key. A patch
-    # that retypes an atom the residue already carries lists it as added -- the
-    # cterm patch re-adds the backbone O alongside OXT -- but that atom is base
-    # chemistry present on every residue, so it is not terminus-only.
     termini_only_atoms: Mapping[Tuple[str, str], Tuple[str, ...]]
-    # The same atoms keyed by io-equivalence class, which is what a consumer
-    # indexing residue types has. Flattening across classes instead would
-    # unroute H1/H2/H3, base atoms of DG/DA/DT and HOH.
     termini_only_atoms_by_class: Mapping[str, Tuple[str, ...]]
     cys_inds: CysSpecialCaseIndices
     his_inds: HisSpecialCaseIndices
     polymer_conn_inds: PolymerConnectionIndices
 
-    # input residue names read as another residue's, from the chemical database
     name3_aliases: Mapping[str, str] = attr.ib(factory=dict, kw_only=True)
-    # atoms that are scoring scaffolding rather than structure, per class
     restypes_virtual_atoms: Mapping[str, FrozenSet[str]] = attr.ib(
         factory=dict, kw_only=True
     )
@@ -253,8 +144,6 @@ class CanonicalOrdering:
         """The residue name to read this input name as."""
         return self.name3_aliases.get(name3, name3)
 
-    # placeholder names an input may use when a histidine's tautomer is not
-    # yet decided; every histidine class needs them, d as well as l
     HIS_TAUTOMER_ATOMS = ["NN", "NH", "HN"]
 
     def restype_index(self, name3: str) -> int:
@@ -281,176 +170,144 @@ class CanonicalOrdering:
     @classmethod
     def _histidine_classes(cls, chemdb: PatchedChemicalDatabase):
         """Equivalence classes whose residues are histidines, l and d alike."""
-        return ordered_set(
-            restype.io_equiv_class
-            for restype in chemdb.residues
-            if _l_base_name(restype) in ("HIS", "HIS_D", "HIS_POS")
-        ).ordered_vals
+        return list(
+            dict.fromkeys(
+                rt.io_equiv_class
+                for rt in chemdb.residues
+                if _l_base_name(rt) in ("HIS", "HIS_D", "HIS_POS")
+            )
+        )
 
     @classmethod
     def from_chemdb(  # noqa: C901
         cls, chemdb: PatchedChemicalDatabase
     ) -> "CanonicalOrdering":
-        restypes = ordered_set(rt.io_equiv_class for rt in chemdb.residues)
-        ordered_restypes = restypes.ordered_vals
-
-        def newset():
-            return ordered_set()
-
-        restypes_all_atom_names = {}
-        restypes_atom_elements = {}
-        elements = {at.name: at.element for at in chemdb.atom_types}
-        restypes_alt_atom_name_mapping = {}
-
-        for restype in chemdb.residues:
-            for at in restype.atoms:
-                restypes_all_atom_names.setdefault(restype.name3, newset()).add(at.name)
-                element = elements[at.atom_type]
-                previous = restypes_atom_elements.setdefault(
-                    restype.name3, dict()
-                ).setdefault(at.name, element)
-                if previous != element:
-                    raise ValueError(
-                        f"Conflicting elements for {restype.name3} atom {at.name}"
-                    )
-            restypes_alt_atom_name_mapping.setdefault(restype.name3, {})
-            for at in restype.atom_aliases:
-                if at.alt_name in restypes_alt_atom_name_mapping[restype.name3]:
-                    assert (
-                        restypes_alt_atom_name_mapping[restype.name3][at.alt_name]
-                        == at.name
-                    )
-                else:
-                    restypes_alt_atom_name_mapping.setdefault(restype.name3, dict())[
-                        at.alt_name
-                    ] = at.name
-
-        # note that extra atoms are internal-use only and do not have "alternate" names
-        extra = cls.extra_atoms(chemdb)
-        for rt_name3, atoms in extra.items():
-            for at in atoms:
-                restypes_all_atom_names.setdefault(rt_name3, newset()).add(at)
-                restypes_atom_elements.setdefault(rt_name3, dict())[at] = (
-                    "H" if at == "HN" else "N"
-                )
-
-        restypes_ordered_atom_names = {
-            name3: ats.ordered_vals for name3, ats in restypes_all_atom_names.items()
-        }
-        restypes_atom_index_mapping = {
-            name3: {at: i for i, at in enumerate(ordered_atoms)}
-            for name3, ordered_atoms in restypes_ordered_atom_names.items()
-        }
-        for name3, mapping in restypes_alt_atom_name_mapping.items():
-            for alt_name, name in mapping.items():
-                restypes_atom_index_mapping[name3][alt_name] = (
-                    restypes_atom_index_mapping[name3][name]
-                )
-
-        max_n_canonical_atoms = max(
-            len(atoms) for _, atoms in restypes_ordered_atom_names.items()
+        return _CANONICAL_ORDERING_CACHE.get_or_create(
+            chemdb, (cls,), lambda: cls._build_from_chemdb(chemdb)
         )
 
-        restypes_mainchain_atoms = {}
-        for restype in chemdb.residues:
-            equiv = restype.io_equiv_class
-            if equiv not in restypes_mainchain_atoms:
-                mc = restype.properties.polymer.mainchain_atoms
-                restypes_mainchain_atoms[equiv] = tuple(mc) if mc else None
-        restypes_required_mainchain_atoms = cls._required_mainchain_atoms(chemdb)
+    @classmethod
+    def _build_from_chemdb(  # noqa: C901
+        cls, chemdb: PatchedChemicalDatabase
+    ) -> "CanonicalOrdering":
+        ordered_restypes = list(
+            dict.fromkeys(rt.io_equiv_class for rt in chemdb.residues)
+        )
+        elements = {at.name: at.element for at in chemdb.atom_types}
+        all_names: dict[str, dict[str, None]] = {}
+        atom_elements: dict[str, dict[str, str]] = {}
+        alt_names: dict[str, dict[str, str]] = {}
+        mainchain, unpatched, last_by_base, virtual_atoms = {}, {}, {}, {}
 
-        default_termini_mapping = cls._default_termini_mapping(chemdb)
-        terminal_patches = {}
+        for rt in chemdb.residues:
+            equiv = rt.io_equiv_class
+            unpatched.setdefault(rt.base_name, rt)
+            last_by_base[rt.base_name] = rt
+            if equiv not in mainchain:
+                mc = rt.properties.polymer.mainchain_atoms
+                mainchain[equiv] = tuple(mc) if mc else None
+            if rt.properties.virtual:
+                virtual_atoms.setdefault(equiv, set()).update(rt.properties.virtual)
+            names_d = all_names.setdefault(rt.name3, {})
+            elem_d = atom_elements.setdefault(rt.name3, {})
+            for at in rt.atoms:
+                names_d[at.name] = None
+                el = elements[at.atom_type]
+                if elem_d.setdefault(at.name, el) != el:
+                    raise ValueError(
+                        f"Conflicting elements for {rt.name3} atom {at.name}"
+                    )
+            alts_d = alt_names.setdefault(rt.name3, {})
+            for at in rt.atom_aliases:
+                if at.alt_name in alts_d:
+                    assert alts_d[at.alt_name] == at.name
+                else:
+                    alts_d[at.alt_name] = at.name
 
-        # we need to know which variants create down- and up termini
-        # so we can build the right termini types
-        down_termini_patches = set([])
-        up_termini_patches = set([])
+        for rt_name3, atoms in cls.extra_atoms(chemdb).items():
+            names_d = all_names.setdefault(rt_name3, {})
+            elem_d = atom_elements.setdefault(rt_name3, {})
+            for at in atoms:
+                names_d[at] = None
+                elem_d[at] = "H" if at == "HN" else "N"
+
+        ordered_atom_names = {k: list(v) for k, v in all_names.items()}
+        atom_index_mapping = {
+            name3: {at: i for i, at in enumerate(atoms)}
+            for name3, atoms in ordered_atom_names.items()
+        }
+        for name3, mapping in alt_names.items():
+            idx_map = atom_index_mapping[name3]
+            for alt_name, name in mapping.items():
+                idx_map[alt_name] = idx_map[name]
+
+        terminal_patches, down_patches, up_patches = {}, set(), set()
         for patch in chemdb.variants:
-            for rm in patch.remove_atoms:
-                if rm == "<{down}>":
-                    down_termini_patches.add(patch.display_name)
-                elif rm == "<{up}>":
-                    up_termini_patches.add(patch.display_name)
-            if "<{down}>" in patch.remove_atoms or "<{up}>" in patch.remove_atoms:
-                terminal_patches.setdefault(patch.display_name, list()).append(patch)
-        termini_patch_added_atoms = {
+            has_down = "<{down}>" in patch.remove_atoms
+            has_up = "<{up}>" in patch.remove_atoms
+            if has_down:
+                down_patches.add(patch.display_name)
+            if has_up:
+                up_patches.add(patch.display_name)
+            if has_down or has_up:
+                terminal_patches.setdefault(patch.display_name, []).append(patch)
+
+        added_atoms = {
             (base, display): tuple(
                 sorted(
                     {
                         atom.name
-                        for patch in patches
-                        if patch.applies_to.matches(rt)
-                        for atom in patch.add_atoms
+                        for p in patches
+                        if p.applies_to.matches(rt)
+                        for atom in p.add_atoms
                     }
                 )
             )
-            for base, rt in {r.base_name: r for r in chemdb.residues}.items()
+            for base, rt in last_by_base.items()
             for display, patches in terminal_patches.items()
         }
-        # patch_residue emits [base, *variants], so a last-wins dict here would
-        # take the deepest variant -- which already carries OXT/H1/H2/H3 -- and
-        # every difference below would come out empty.
-        unpatched = {}
-        for residue in chemdb.residues:
-            unpatched.setdefault(residue.base_name, residue)
         base_atom_names = {
-            base: {atom.name for atom in rt.atoms} for base, rt in unpatched.items()
+            base: {a.name for a in rt.atoms} for base, rt in unpatched.items()
         }
-        termini_only_atoms = {
+        termini_only = {
             key: tuple(sorted(set(added) - base_atom_names[key[0]]))
-            for key, added in termini_patch_added_atoms.items()
+            for key, added in added_atoms.items()
         }
-        equiv_for_base = {}
-        for residue in chemdb.residues:
-            equiv_for_base.setdefault(residue.base_name, residue.io_equiv_class)
-        by_class = {}
-        for (base, _display), atoms in termini_only_atoms.items():
-            equiv = equiv_for_base.get(base)
-            if equiv is not None:
-                by_class.setdefault(equiv, set()).update(atoms)
-        termini_only_atoms_by_class = {
-            equiv: tuple(sorted(atoms)) for equiv, atoms in by_class.items()
-        }
-
-        virtual_atoms = {}
-        for restype in chemdb.residues:
-            virtual_atoms.setdefault(restype.io_equiv_class, set()).update(
-                restype.properties.virtual
-            )
+        by_class: dict[str, set[str]] = {}
+        for (base, _), atoms in termini_only.items():
+            if base in unpatched:
+                by_class.setdefault(unpatched[base].io_equiv_class, set()).update(atoms)
 
         return cls(
-            max_n_canonical_atoms=max_n_canonical_atoms,
+            max_n_canonical_atoms=max(len(a) for a in ordered_atom_names.values()),
             restype_io_equiv_classes=ordered_restypes,
-            restypes_ordered_atom_names=restypes_ordered_atom_names,
-            restypes_atom_elements=dict(restypes_atom_elements),
-            restypes_atom_index_mapping=restypes_atom_index_mapping,
-            restypes_mainchain_atoms=restypes_mainchain_atoms,
-            restypes_required_mainchain_atoms=restypes_required_mainchain_atoms,
-            restypes_default_termini_mapping=default_termini_mapping,
-            down_termini_patches=down_termini_patches,
-            up_termini_patches=up_termini_patches,
-            termini_patch_added_atoms=termini_patch_added_atoms,
-            termini_only_atoms=termini_only_atoms,
-            termini_only_atoms_by_class=termini_only_atoms_by_class,
-            restypes_virtual_atoms={
-                equiv: frozenset(names)
-                for equiv, names in virtual_atoms.items()
-                if names
+            restypes_ordered_atom_names=ordered_atom_names,
+            restypes_atom_elements=atom_elements,
+            restypes_atom_index_mapping=atom_index_mapping,
+            restypes_mainchain_atoms=mainchain,
+            restypes_required_mainchain_atoms=cls._required_mainchain_atoms(chemdb),
+            restypes_default_termini_mapping=cls._default_termini_mapping(chemdb),
+            down_termini_patches=down_patches,
+            up_termini_patches=up_patches,
+            termini_patch_added_atoms=added_atoms,
+            termini_only_atoms=termini_only,
+            termini_only_atoms_by_class={
+                k: tuple(sorted(v)) for k, v in by_class.items()
             },
+            restypes_virtual_atoms={k: frozenset(v) for k, v in virtual_atoms.items()},
             name3_aliases={
-                alias.name3: alias.read_as
-                for alias in chemdb.name3_aliases
-                if alias.read_as in ordered_restypes
+                a.name3: a.read_as
+                for a in chemdb.name3_aliases
+                if a.read_as in ordered_restypes
             },
             cys_inds=cls._init_cys_special_case_indices(
-                chemdb, ordered_restypes, restypes_ordered_atom_names
+                chemdb, ordered_restypes, ordered_atom_names
             ),
             his_inds=cls._init_his_special_case_indices(
-                chemdb, ordered_restypes, restypes_ordered_atom_names
+                chemdb, ordered_restypes, ordered_atom_names
             ),
             polymer_conn_inds=cls._init_polymer_connection_indices(
-                chemdb, ordered_restypes, restypes_atom_index_mapping
+                chemdb, ordered_restypes, atom_index_mapping
             ),
         )
 
@@ -461,18 +318,14 @@ class CanonicalOrdering:
         restype_name3s,
         restypes_atom_index_mapping,
     ):
-        """Where each equivalence class's down and up connections attach.
-
-        Read off the residue types' own connections, so a nucleic acid's P and
-        O3' are found by the same rule that finds a protein's N and C.
-        """
         down = [-1] * len(restype_name3s)
         up = [-1] * len(restype_name3s)
+        equiv_to_ind = {name: i for i, name in enumerate(restype_name3s)}
         for restype in chemdb.residues:
             equiv = restype.io_equiv_class
-            if equiv not in restype_name3s:
+            equiv_ind = equiv_to_ind.get(equiv)
+            if equiv_ind is None:
                 continue
-            equiv_ind = restype_name3s.index(equiv)
             atom_inds = restypes_atom_index_mapping[equiv]
             for conn in restype.connections:
                 target = (
@@ -494,11 +347,6 @@ class CanonicalOrdering:
 
     @classmethod
     def _required_mainchain_atoms(cls, chemdb: PatchedChemicalDatabase):
-        """Mainchain atoms shared by every variant of each equivalence class.
-
-        An atom a terminus patch removes -- the DNA 5' phosphate -- is mainchain
-        but must not be treated as required of an input structure.
-        """
         required = {}
         for restype in chemdb.residues:
             equiv = restype.io_equiv_class
@@ -514,12 +362,6 @@ class CanonicalOrdering:
 
     @classmethod
     def _default_termini_mapping(cls, chemdb: PatchedChemicalDatabase):
-        """The terminal variants each equivalence class takes.
-
-        Read from the variants the database actually carries, so a residue type
-        added to the database is covered without an edit here. An end with no
-        applicable terminal patch is represented by None.
-        """
         suffixes = {}
         for restype in chemdb.residues:
             _, _, tail = restype.name.partition(":")
@@ -527,7 +369,6 @@ class CanonicalOrdering:
                 suffixes.setdefault(restype.io_equiv_class, set()).update(
                     tail.split(":")
                 )
-
         mapping = {}
         for equiv, present in suffixes.items():
             nterm = next((v for v in cls.NTERM_VARIANTS if v in present), None)
@@ -543,11 +384,6 @@ class CanonicalOrdering:
         restype_name3s,
         restypes_ordered_atom_names,
     ):
-        """The equivalence classes of cysteine, l and d alike.
-
-        Taken from the residue types themselves rather than from the presence of
-        an SG atom, which any thiol-bearing noncanonical would also have.
-        """
         cys_classes = [
             name
             for name in restype_name3s
@@ -559,7 +395,6 @@ class CanonicalOrdering:
         ]
         if not cys_classes:
             return CysSpecialCaseIndices(cys_co_aa_inds=(), sg_atom_for_co_cys=-1)
-
         sg_inds = tuple(
             restypes_ordered_atom_names[name].index("SG") for name in cys_classes
         )
@@ -578,15 +413,7 @@ class CanonicalOrdering:
         ]
         if not his_classes:
             return HisSpecialCaseIndices(
-                his_co_aa_inds=(),
-                his_ND1_in_co=-1,
-                his_NE2_in_co=-1,
-                his_HD1_in_co=-1,
-                his_HE2_in_co=-1,
-                his_HN_in_co=-1,
-                his_NH_in_co=-1,
-                his_NN_in_co=-1,
-                his_CG_in_co=-1,
+                his_co_aa_inds=(), **{f"his_{atom}_in_co": -1 for atom in HIS_ATOMS}
             )
         rows = tuple(
             tuple(restypes_ordered_atom_names[name].index(atom) for atom in HIS_ATOMS)
@@ -603,51 +430,23 @@ class CanonicalOrdering:
         src_aa_name3s: Sequence[str],
         src_atom_names_for_name3s: Mapping[str, Sequence[str]],
     ) -> tuple[numpy.ndarray, numpy.ndarray, numpy.ndarray]:
-        src_2_tmol_restype_mapping = numpy.full(
-            (len(src_aa_name3s),),
-            -1,
-            dtype=numpy.int64,
-        )
-
-        # how many atoms does the src format support?
-        # each entry in the src_atom_names_for_name3s should be
-        # the same length, so we will just ask what the length is
-        # of the first name3's atom list
-        src_max_n_ats = (
-            len(src_atom_names_for_name3s[src_aa_name3s[0]])
-            if len(src_aa_name3s)
-            else 0
-        )
-
+        n_src = len(src_aa_name3s)
+        src_max_n_ats = len(src_atom_names_for_name3s[src_aa_name3s[0]]) if n_src else 0
+        src_2_tmol_restype_mapping = numpy.full((n_src,), -1, dtype=numpy.int64)
         src_2_tmol_atom_mapping = numpy.full(
-            (len(src_aa_name3s), src_max_n_ats),
-            -1,
-            dtype=numpy.int64,
+            (n_src, src_max_n_ats), -1, dtype=numpy.int64
         )
-        src_at_is_real = numpy.zeros(
-            (len(src_aa_name3s), src_max_n_ats), dtype=numpy.bool_
-        )
-
+        src_at_is_real = numpy.zeros((n_src, src_max_n_ats), dtype=numpy.bool_)
         for i, i_3lc in enumerate(src_aa_name3s):
             if i_3lc not in self.restype_io_equiv_classes:
-                # Map this RT whenever encountered to a place-holder residue
                 continue
             src_2_tmol_restype_mapping[i] = self.restype_io_equiv_classes.index(i_3lc)
-            src_res_atoms = src_atom_names_for_name3s[i_3lc]
-
-            # restypes_atom_index_mapping supports atom aliasing
-            # which resolves any ambiguity in PDB naming conventions;
             tmol_res_atom_inds = self.restypes_atom_index_mapping[i_3lc]
-            for j, at in enumerate(src_res_atoms):
+            for j, at in enumerate(src_atom_names_for_name3s[i_3lc]):
                 if at == "":
                     continue
                 if at not in tmol_res_atom_inds:
                     raise ValueError(f"error: {i_3lc} atom {at} not in tmol atom set")
                 src_2_tmol_atom_mapping[i, j] = tmol_res_atom_inds[at]
                 src_at_is_real[i, j] = True
-
-        return (
-            src_2_tmol_restype_mapping,
-            src_2_tmol_atom_mapping,
-            src_at_is_real,
-        )
+        return src_2_tmol_restype_mapping, src_2_tmol_atom_mapping, src_at_is_real

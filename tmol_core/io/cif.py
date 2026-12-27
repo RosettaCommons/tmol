@@ -1,17 +1,4 @@
-"""Reading a structure from an mmCIF, with the chemistry it declares.
-
-A structure records only the atoms its density resolved, but it declares the
-whole of every component it names, in ``chem_comp_atom`` and ``chem_comp_bond``.
-The two are different things and downstream code needs both: what the residue
-IS decides its residue type, and what was SEEN decides which of its atoms have
-coordinates.
-
-The reader here resolves them into one AtomArray. Every atom the file declares
-is present; the ones it did not resolve carry NaN coordinates, which is already
-how the rest of tmol marks an atom as absent (see
-``tmol.io._pose_stack_construction``), so pose construction rebuilds them
-through the usual sidechain path rather than through anything new.
-"""
+"""Read mmCIF/PDBx structures with declared component chemistry and unresolved atoms."""
 
 import logging
 
@@ -24,63 +11,36 @@ logger = logging.getLogger(__name__)
 
 _MISSING_CIF_VALUE = ("", ".", "?")
 _SOURCE_FORMAL_CHARGE = "tmol_source_formal_charge"
-# neutral valence of the atoms whose deposited charge their bonds can contradict
 _CHARGE_VALENCE = {"C": 4, "N": 3, "O": 2, "F": 1, "CL": 1, "BR": 1, "I": 1}
-# (fewest, most) bond orders each BondType can stand for, indexed by its value
 _BOND_ORDER_RANGE = (
-    np.array([1, 1, 2, 3, 4, 1, 2, 3, 0, 1]),
-    np.array([3, 1, 2, 3, 4, 1, 2, 3, 0, 2]),
+    np.array([1, 1, 2, 3, 4, 1, 1, 3, 0, 1]),
+    np.array([3, 1, 2, 3, 4, 2, 2, 3, 0, 2]),
+)
+_TEMPLATE_ANNOTATIONS = frozenset(
+    "chain_id res_id ins_code res_name hetero atom_name element charge is_leaving_atom".split()
 )
 
 
 def _component_chemistry_from_cif(cif_path) -> dict:
-    """The complete chemistry a CIF declares for each component it names.
-
-    A structure records only the atoms it resolved, but it declares the whole
-    component in ``chem_comp_atom`` and ``chem_comp_bond`` -- names, elements
-    and bond orders, independent of what the density showed. That declaration
-    is what residue-type generation needs, since a residue built from resolved
-    atoms alone is a different molecule: an unresolved sidechain tip becomes a
-    real methyl once the pipeline protonates it.
-
-    Returns ``{comp_id: AtomArray}`` with no coordinates -- the pipeline
-    generates its own conformer -- and only for components the file bonds:
-    connectivity cannot be guessed, so a multi-atom component with no authored
-    bonds is left out for the caller to resolve another way.
-    """
+    """Return authored component chemistry templates ``{comp_id: AtomArray}`` from a CIF."""
+    from atomworks.io.utils.ccd import build_ccd_entries_from_cif_block
     from atomworks.io.utils.io_utils import read_any
 
-    cif = read_any(cif_path)
     entries: dict[str, struc.AtomArray] = {}
-    for block in cif.values():
-        entries.update(_component_chemistry_from_block(block))
+    for block in read_any(cif_path).values():
+        entries.update(
+            _completion_templates(
+                build_ccd_entries_from_cif_block(block, on_mismatch="ignore")
+            )
+        )
     return entries
 
 
-def _component_chemistry_from_block(block) -> dict:
-    """Read authored chemistry, supplementing name-compatible CCD components."""
-    from atomworks.io.utils.ccd import build_ccd_entries_from_cif_block
-
-    entries = build_ccd_entries_from_cif_block(block, on_mismatch="ignore")
-    return _completion_templates(entries)
-
-
 def _completion_templates(entries):
-    """Normalize owned templates for tmol's author-identifier completion policy."""
+    from tmol_core.chemical.restypes import _get_element_from_atom_name
+
     for array in entries.values():
-        # Preserve the legacy template contract; structure-level metadata is
-        # attached separately before parameter preparation.
-        for name in set(array.get_annotation_categories()) - {
-            "chain_id",
-            "res_id",
-            "ins_code",
-            "res_name",
-            "hetero",
-            "atom_name",
-            "element",
-            "charge",
-            "is_leaving_atom",
-        }:
+        for name in set(array.get_annotation_categories()) - _TEMPLATE_ANNOTATIONS:
             array.del_annotation(name)
         array.coord[:] = np.nan
         array.chain_id[:] = "A"
@@ -88,7 +48,7 @@ def _completion_templates(entries):
         array.hetero[:] = True
         array.element = np.array(
             [
-                str(e) or _element_from_name(str(n))
+                str(e) or _get_element_from_atom_name(str(n))
                 for n, e in zip(array.atom_name, array.element)
             ],
             dtype="U4",
@@ -96,15 +56,7 @@ def _completion_templates(entries):
     return entries
 
 
-def _element_from_name(name: str) -> str:
-    """Element from a PDB atom name, for a file that declares no type_symbol."""
-    from tmol_core.chemical.restypes import _get_element_from_atom_name
-
-    return _get_element_from_atom_name(name)
-
-
 def _component_dictionary_template(res_name: str):
-    """Read complete chemical annotations from the shared component dictionary."""
     from atomworks.io.utils.ccd import atom_array_from_ccd_code
 
     try:
@@ -122,32 +74,9 @@ def _atom_array_from_pdbx(
     model: int = 1,
     assembly_id: str | None = None,
 ):
-    """Read a PDB, CIF, compressed CIF or binary CIF into an AtomArray.
-
-    Preserve supplied names, coordinates, hydrogens and covalent connections.
-    Declared unresolved heavy atoms have NaN coordinates. Chemistry the file
-    leaves out is supplemented from the component dictionary.
-
-    Missing chemical metadata is allowed here. Pose construction uses existing
-    parameters for known residues and requires additional chemistry only when
-    preparing an unknown residue. Pose construction controls hydrogen optimization
-    and whether to trust regenerated ligand hydrogen names.
-    """
+    """Read PDB/CIF/bcif into an AtomArray with declared unresolved heavy atoms at NaN."""
     from tmol_core.io.atomworks_reader import _read_structure
-
-    if assembly_id is not None and (
-        not isinstance(assembly_id, str) or not assembly_id
-    ):
-        raise ValueError("assembly_id must be a nonempty string or None")
-    array, block = _read_structure(cif_path, model=model, assembly_id=assembly_id)
     from tmol_core.io.ccd_compat import _supplement_mixed_name_templates
-
-    _supplement_mixed_name_templates(array, block)
-    array = _with_polymer_entity_flag(array, block)
-    array = _with_component_type_annotation(array, block)
-    templates = _completion_templates(
-        {name: entry.copy() for name, entry in array._custom_ccd_registry.items()}
-    )
     from atomworks.io.utils.ccd import (
         add_annotations_from_ccd,
         custom_ccd_residues,
@@ -155,48 +84,46 @@ def _atom_array_from_pdbx(
     )
     from atomworks.io.utils.link_chemistry import resolve_leaving_atoms
 
+    if assembly_id is not None and (
+        not isinstance(assembly_id, str) or not assembly_id
+    ):
+        raise ValueError("assembly_id must be a nonempty string or None")
+    array, block = _read_structure(cif_path, model=model, assembly_id=assembly_id)
+    _supplement_mixed_name_templates(array, block)
+    array = _with_polymer_entity_flag(array, block)
+    array = _with_component_type_annotation(array, block)
+    templates = _completion_templates(
+        {name: entry.copy() for name, entry in array._custom_ccd_registry.items()}
+    )
     authored_charges = _component_formal_charges(block)
     available_ccds = get_available_ccd_codes("")
     authoritative_charges = set(authored_charges)
     for template in templates.values():
+        keys = [
+            (str(r).strip().upper(), str(a).strip())
+            for r, a in zip(template.res_name, template.atom_name)
+        ]
         charge_specified = np.array(
             [
-                (
-                    str(template.res_name[index]).strip().upper(),
-                    str(template.atom_name[index]).strip(),
-                )
-                in authored_charges
-                or str(template.res_name[index]) in available_ccds
-                for index in range(len(template))
+                key in authored_charges or str(r) in available_ccds
+                for key, r in zip(keys, template.res_name)
             ],
             dtype=bool,
         )
-        template.set_annotation(
-            _FORMAL_CHARGE_SPECIFIED,
-            charge_specified,
-        )
-        authoritative_charges.update(
-            (
-                str(template.res_name[index]).strip().upper(),
-                str(template.atom_name[index]).strip(),
-            )
-            for index in np.flatnonzero(charge_specified)
-        )
+        template.set_annotation(_FORMAL_CHARGE_SPECIFIED, charge_specified)
+        authoritative_charges.update(keys[i] for i in np.flatnonzero(charge_specified))
 
-    # AtomWorks skips sanitation when its own completion is disabled. Repair
-    # the final author-view graph with the same shared attachment chemistry.
     with custom_ccd_residues(array._custom_ccd_registry):
-        # PoseBusters 6TW5 (Cl1-): a PDB states charges in its charge column,
-        # where blank reads as 0
-        stated = np.where(array.charge != 0, array.charge.astype(str), "?")
-        stated = stated if block is None else np.full(len(array), "?")
+        stated = (
+            np.where(array.charge != 0, array.charge.astype(str), "?")
+            if block is None
+            else np.full(len(array), "?")
+        )
         specified = getattr(array, "pdbx_formal_charge", stated)
         charge_specified = ~np.isin(specified, _MISSING_CIF_VALUE)
         for index in np.flatnonzero(charge_specified):
             array.charge[index] = int(specified[index])
         if hasattr(array, "pdbx_formal_charge"):
-            # ``charge`` cannot distinguish an authored zero from its default.
-            # Keep that provenance for fail-closed ligand regeneration checks.
             array.set_annotation(
                 _SOURCE_FORMAL_CHARGE, np.asarray(specified, dtype=str).copy()
             )
@@ -204,13 +131,12 @@ def _atom_array_from_pdbx(
             array.res_name, list(array._custom_ccd_registry)
         )
         if missing.any():
-            supplement = add_annotations_from_ccd(
+            array.charge[missing] = add_annotations_from_ccd(
                 array[missing],
                 annotations=["charge"],
                 overwrite=True,
                 ccd_mirror_path=None,
-            )
-            array.charge[missing] = supplement.charge
+            ).charge
             for index in np.flatnonzero(missing):
                 key = (
                     str(array.res_name[index]).strip().upper(),
@@ -225,10 +151,6 @@ def _atom_array_from_pdbx(
         if hasattr(array, "pdbx_formal_charge"):
             array.del_annotation("pdbx_formal_charge")
         array = _with_unresolved_atoms(array, templates)
-        # Completion uses the unlinked component. At an established link, its
-        # CCD-declared leaving groups must be displaced even if deposited with
-        # coordinates (e.g. the PLM ester in 8TRB). AtomWorks 3 otherwise protects
-        # every finite-coordinate atom by default.
         product, _ = resolve_leaving_atoms(
             array, preserve_atom_mask=np.zeros(len(array), dtype=bool)
         )
@@ -236,14 +158,7 @@ def _atom_array_from_pdbx(
 
 
 def _without_misstated_charges(array, templates):
-    """``array`` with the charges its bonded C, N, O and halogen atoms cannot carry set to 0.
-
-    Off a metal, such a charge leaves too little room for the atom's bonds (1MHK
-    S:13 BR -1 bonded to a uridine C5), or the dictionary does not state it and it
-    is two or more where the bonds need none (7TJM 7:103 GLU OE2 +7) or +1 on an
-    oxygen with fewer than three bonds (3ZLP n:107 GLU OE1, a carboxylate's -1
-    deposited unsigned). The pH then decides the atom.
-    """
+    """Zero formal charges on non-metal-bonded C/N/O/halogens that contradict their bonds."""
     from atomworks.constants import METAL_ELEMENTS
 
     element = np.char.upper(array.element.astype(str))
@@ -268,17 +183,16 @@ def _without_misstated_charges(array, templates):
     )
     for index in np.flatnonzero(unstated):
         name = str(array.res_name[index])
-        template = templates.get(name)
-        if template is None:
-            template = _component_dictionary_template(name)
+        template = templates.get(name) or _component_dictionary_template(name)
         unstated[index] = template is None or charge[index] not in (
             template.charge[template.atom_name == array.atom_name[index]]
         )
     misstated = (valence > 0) & (fewest > 0) & ~by_metal
     misstated &= ((room < valence) & (fewest > room)) | unstated
-    # ligands are prepared by name, so a charge another copy of the atom keeps stays
-    named = np.char.add(np.char.add(array.res_name.astype(str), "/"), array.atom_name)
-    named = np.char.add(np.char.add(named, "/"), charge.astype(str))
+    named = np.char.add(
+        np.char.add(np.char.add(array.res_name.astype(str), "/"), array.atom_name),
+        np.char.add("/", charge.astype(str)),
+    )
     misstated &= ~np.isin(named, named[~misstated & (charge != 0)])
     if misstated.any():
         logger.warning(
@@ -297,7 +211,6 @@ def _without_misstated_charges(array, templates):
 
 
 def _component_formal_charges(block) -> dict[tuple[str, str], int]:
-    """Return formal charges explicitly authored in ``chem_comp_atom``."""
     if (
         block is None
         or "chem_comp_atom" not in block
@@ -317,7 +230,6 @@ def _component_formal_charges(block) -> dict[tuple[str, str], int]:
 
 
 def _with_component_type_annotation(array, block):
-    """Carry declared component types from the already parsed CIF into preparation."""
     if block is None or "chem_comp" not in block:
         return array
     category = block["chem_comp"]
@@ -328,7 +240,7 @@ def _with_component_type_annotation(array, block):
         for name, kind in zip(
             category["id"].as_array(str), category["type"].as_array(str)
         )
-        if str(kind).strip() not in ("", ".", "?")
+        if str(kind).strip() not in _MISSING_CIF_VALUE
     }
     previous = getattr(array, "chem_comp_type", np.full(array.array_length(), ""))
     array.set_annotation(
@@ -344,13 +256,6 @@ def _with_component_type_annotation(array, block):
 
 
 def _with_polymer_entity_flag(atom_array, block):
-    """Mark each atom with whether its entity is a polymer, if the file says.
-
-    ``_entity.type`` is what distinguishes a chain from a ligand, a glycan or a
-    solvent. ``label_seq_id`` is only a proxy for it and a generated file may
-    number a ligand along a sequence it does not belong to, so the entity is
-    read directly.
-    """
     categories = atom_array.get_annotation_categories()
     if block is None:
         if "is_polymer" in categories:
@@ -376,23 +281,18 @@ def _with_polymer_entity_flag(atom_array, block):
 
 
 def _with_unresolved_atoms(atom_array, declared: dict):
-    """``atom_array`` plus the declared atoms it does not resolve, at NaN.
-
-    Declared leaving groups and unobserved carbonyl/phosphoryl substitution branches are
-    absent at their connection sites. Other unresolved atoms retain identity.
-    """
+    """Append declared unresolved heavy atoms at NaN coordinates."""
     boundaries = struc.get_residue_starts(atom_array, add_exclusive_stop=True)
     starts = boundaries[:-1]
     connections = _connection_atoms_by_residue(atom_array, boundaries)
-    templates = dict(declared)
-    chemistry = {}
-    warned: set = set()
-    additions: dict[int, list] = {}
-    # The answer depends only on a residue's name, atoms, their resolution and
-    # its connections, which repeat across a polymer.
-    resolved: dict[tuple, list[str] | None] = {}
-    atom_names = atom_array.atom_name
-    elements = atom_array.element
+    templates, chemistry, warned, additions, resolved = (
+        dict(declared),
+        {},
+        set(),
+        {},
+        {},
+    )
+    atom_names, elements = atom_array.atom_name, atom_array.element
     finite = np.isfinite(atom_array.coord).all(axis=-1)
     for ri, (start, stop) in enumerate(zip(starts, boundaries[1:])):
         res_name = str(atom_array.res_name[start]).strip()
@@ -413,21 +313,15 @@ def _with_unresolved_atoms(atom_array, declared: dict):
             resolved[key] = _unresolved_heavy_atoms(
                 res_name, atom_array[start:stop], template, linked, chemistry, warned
             )
-        missing = resolved[key]
-        if missing:
-            additions[int(start)] = (missing, template)
-    if not additions:
-        return atom_array
-    return _inserted(atom_array, starts, additions)
+        if resolved[key]:
+            additions[int(start)] = (resolved[key], template)
+    return _inserted(atom_array, starts, additions) if additions else atom_array
 
 
 def _unresolved_heavy_atoms(
     res_name: str, residue, template, linked: frozenset, chemistry: dict, warned: set
 ) -> list[str] | None:
-    """Sorted heavy template atoms ``residue`` lacks; ``None`` if taken as resolved.
-    ``chemistry`` caches heavy atoms and leaving groups; ``warned``, reported names."""
     from atomworks.io.utils.link_chemistry import get_leaving_atom_groups
-
     from tmol_core.ligand._input_repair import _get_absent_substitution_leaving_groups
     from tmol_core.ligand._polymer_profile import _completed_connection_atoms
 
@@ -456,8 +350,6 @@ def _unresolved_heavy_atoms(
                 res_name,
             )
         return None
-    # Endpoint valence is meaningful only on the complete component
-    # topology, before unresolved heavy atoms are inserted below.
     ends = _completed_connection_atoms(template, linked)
     missing = set(heavy - present)
     for end in ends or ():
@@ -472,7 +364,6 @@ def _unresolved_heavy_atoms(
 
 
 def _connection_atoms_by_residue(atom_array, boundaries=None) -> dict:
-    """Covalent attachment atoms keyed by contiguous residue instance."""
     if atom_array.bonds is None:
         return {}
     if boundaries is None:
@@ -493,21 +384,11 @@ def _connection_atoms_by_residue(atom_array, boundaries=None) -> dict:
 
 
 def _inserted(atom_array, starts, additions: dict):
-    """``atom_array`` with each residue's missing atoms appended after it.
-
-    Existing bonds are carried across by index, and the added atoms are bonded
-    as the template declares, so the result is bonded throughout rather than
-    only where the density reached.
-    """
     from atomworks.io.utils.atom_array_plus import concatenate_atom_array_plus
 
     boundaries = list(starts) + [atom_array.array_length()]
-
-    # final layout: each residue's own atoms, then the ones it did not resolve
-    pieces = []
+    pieces, added_at, total = [], {}, 0
     remap = np.empty(atom_array.array_length(), dtype=np.uint32)
-    added_at = {}
-    total = 0
     for begin, end in zip(boundaries, boundaries[1:]):
         pieces.append(atom_array[begin:end])
         remap[begin:end] = np.arange(total, total + end - begin, dtype=np.uint32)
@@ -522,7 +403,6 @@ def _inserted(atom_array, starts, additions: dict):
             total += 1
 
     combined = concatenate_atom_array_plus(pieces)
-
     bond_tables = []
     if atom_array.bonds is not None:
         original_bonds = atom_array.bonds.as_array()
@@ -532,15 +412,19 @@ def _inserted(atom_array, starts, additions: dict):
     ends = dict(zip(boundaries[:-1], boundaries[1:]))
     added_bonds = []
     for begin, (missing, template) in additions.items():
-        missing = set(missing)
+        missing_set = set(missing)
         position = {
             str(atom_array.atom_name[old]): remap[old]
             for old in range(begin, ends[begin])
         }
-        position.update({name: added_at[(begin, name)] for name in missing})
+        position.update({name: added_at[(begin, name)] for name in missing_set})
         for i, j, order in template.bonds.as_array():
             a, b = str(template.atom_name[i]), str(template.atom_name[j])
-            if (a in missing or b in missing) and a in position and b in position:
+            if (
+                (a in missing_set or b in missing_set)
+                and a in position
+                and b in position
+            ):
                 added_bonds.append((position[a], position[b], int(order)))
 
     bond_tables.append(np.asarray(added_bonds, dtype=np.uint32).reshape(-1, 3))
@@ -551,7 +435,6 @@ def _inserted(atom_array, starts, additions: dict):
 
 
 def _placeholder_atoms(atom_array, begin, missing, template):
-    """The unresolved atoms of one residue, at NaN, annotated like their residue."""
     positions = {str(n): i for i, n in enumerate(template.atom_name)}
     indices = [positions[n] for n in missing]
     extra = struc.AtomArray(len(missing))

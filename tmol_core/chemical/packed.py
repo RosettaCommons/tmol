@@ -15,6 +15,16 @@ import numpy
 from .constants import MAX_PATHS_FROM_CONNECTION
 
 
+def _joiner(attribute_name, *, dtype=None, sentinel=-1, values_only=False):
+    def method(cls, active_block_types):
+        res = cls._join_block_type_attribute(
+            active_block_types, attribute_name, dtype=dtype, sentinel=sentinel
+        )
+        return res[2] if values_only else res
+
+    return classmethod(method)
+
+
 @dataclass
 class PackedBlockTypesData:
     chem_db: object
@@ -74,159 +84,158 @@ class PackedBlockTypesData:
 
     @classmethod
     def from_restypes(cls, chem_db, active_types, *, min_n_conn=0):
-        active_block_types = tuple(active_types)
-        max_n_atoms = cls.count_max_n_atoms(active_block_types)
-        n_atoms = cls.count_n_atoms(active_block_types)
-        atom_is_real = cls.determine_real_atoms(max_n_atoms, n_atoms)
-        atom_is_hydrogen = cls.determine_h_atoms(
-            chem_db, max_n_atoms, n_atoms, active_block_types
+        bts = tuple(active_types)
+        n, i32 = len(bts), numpy.int32
+        specs = (
+            ("atoms", 0),
+            ("ordered_connection_atoms", min_n_conn),
+            ("bond_indices", 0),
+            ("ordered_torsions", 0),
+            ("mc_torsions", 0),
+            ("sc_torsions", 0),
         )
-        atom_downstream_of_conn = cls.join_atom_downstream_of_conn(active_block_types)
-        atom_paths_from_conn = cls.join_atom_paths_from_conn(active_block_types)
-        n_torsions, torsion_is_real, torsion_uaids = cls.join_torsion_uaids(
-            active_block_types
+        counts_l = [[len(getattr(bt, attr)) for bt in bts] for attr, _ in specs]
+        max_a, max_c, max_b, max_t, max_mc, max_sc = (
+            max(max(c, default=0), floor) for c, (_, floor) in zip(counts_l, specs)
         )
-        is_torsion_mc = cls.join_is_torsion_mcs(active_block_types)
-        n_mc_torsions, mc_torsion_is_real, mc_torsions = cls.join_mc_torsion_inds(
-            active_block_types
-        )
-        n_sc_torsions, sc_torsion_is_real, sc_torsions = cls.join_sc_torsion_inds(
-            active_block_types
-        )
-        which_mcsc_torsions = cls.join_mcsc_torsion_inds(active_block_types)
-        n_bonds, bond_is_real, bond_indices = cls.join_bond_indices(active_block_types)
-        n_conn, conn_is_real, conn_atom = cls.join_conn_indices(active_block_types)
-        down_conn_inds, up_conn_inds = cls.join_polymeric_connections(
-            active_block_types
-        )
-        def_jumpconn_inds = cls.join_default_jump_connection_atom_inds(
-            active_block_types
-        )
+        (
+            n_atoms,
+            n_conn,
+            n_bonds,
+            n_torsions,
+            n_mc_torsions,
+            n_sc_torsions,
+        ) = (numpy.array(c, dtype=i32) for c in counts_l)
+        _, n_conn_l, n_bonds_l, n_tors_l, n_mc_l, n_sc_l = counts_l
 
-        if min_n_conn > conn_atom.shape[1]:
-            extra = min_n_conn - conn_atom.shape[1]
-            conn_atom = numpy.pad(conn_atom, ((0, 0), (0, extra)), constant_values=-1)
-            conn_is_real = numpy.pad(conn_is_real, ((0, 0), (0, extra)))
-            atom_downstream_of_conn = numpy.pad(
-                atom_downstream_of_conn,
-                ((0, 0), (0, extra), (0, 0)),
-                constant_values=-1,
-            )
-            atom_paths_from_conn = numpy.pad(
-                atom_paths_from_conn,
-                ((0, 0), (0, extra), (0, 0), (0, 0)),
-                constant_values=-1,
-            )
+        def _dt(name):
+            return numpy.asarray(getattr(bts[0], name)).dtype if n else i32
+
+        def _mask(width, counts):
+            return numpy.arange(width)[None, :] < counts[:, None]
+
+        adoc = numpy.full((n, max_c, max_a), -1, dtype=i32)
+        apaths = numpy.full((n, max_c, MAX_PATHS_FROM_CONNECTION, 3), -1, dtype=i32)
+        tuaids = numpy.full((n, max_t, 4, 3), -1, dtype=_dt("ordered_torsions"))
+        is_mc = numpy.zeros((n, max_t), dtype=bool)
+        mc_tors = numpy.full((n, max_mc), -1, dtype=_dt("mc_torsions"))
+        sc_tors = numpy.full((n, max_sc), -1, dtype=_dt("sc_torsions"))
+        which_mcsc = numpy.full((n, max_t), -1, dtype=_dt("which_mcsc_torsion"))
+        bond_inds = numpy.full((n, max_b, 2), -1, dtype=i32)
+        conn_atom = numpy.full((n, max_c), -1, dtype=i32)
+        down_inds, up_inds, jump_inds = (numpy.empty(n, dtype=i32) for _ in range(3))
+
+        for i, bt in enumerate(bts):
+            if nc := n_conn_l[i]:
+                d = bt.atom_downstream_of_conn
+                adoc[i, : d.shape[0], : d.shape[1]] = d
+                apaths[i, :nc] = bt.atom_paths_from_conn
+                conn_atom[i, :nc] = bt.ordered_connection_atoms
+            if nt := n_tors_l[i]:
+                tuaids[i, :nt] = bt.ordered_torsions
+                is_mc[i, :nt] = bt.is_torsion_mc
+                which_mcsc[i, :nt] = bt.which_mcsc_torsion
+            if n_mc_l[i]:
+                mc_tors[i, : n_mc_l[i]] = bt.mc_torsions
+            if n_sc_l[i]:
+                sc_tors[i, : n_sc_l[i]] = bt.sc_torsions
+            if n_bonds_l[i]:
+                bond_inds[i, : n_bonds_l[i]] = bt.bond_indices
+            down_inds[i] = bt.down_connection_ind
+            up_inds[i] = bt.up_connection_ind
+            jump_inds[i] = bt.default_jump_connection_atom_index
+
         return cls(
             chem_db=chem_db,
-            active_block_types=active_block_types,
-            max_n_atoms=max_n_atoms,
+            active_block_types=bts,
+            max_n_atoms=max_a,
             n_atoms=n_atoms,
-            atom_is_real=atom_is_real,
-            atom_is_hydrogen=atom_is_hydrogen,
-            atom_downstream_of_conn=atom_downstream_of_conn,
-            atom_paths_from_conn=atom_paths_from_conn,
-            max_n_torsions=torsion_is_real.shape[1],
+            atom_is_real=_mask(max_a, n_atoms),
+            atom_is_hydrogen=cls.determine_h_atoms(chem_db, max_a, n_atoms, bts),
+            atom_downstream_of_conn=adoc,
+            atom_paths_from_conn=apaths,
+            max_n_torsions=max_t,
             n_torsions=n_torsions,
-            torsion_is_real=torsion_is_real,
-            torsion_uaids=torsion_uaids,
-            is_torsion_mc=is_torsion_mc,
+            torsion_is_real=_mask(max_t, n_torsions),
+            torsion_uaids=tuaids,
+            is_torsion_mc=is_mc,
             n_mc_torsions=n_mc_torsions,
-            mc_torsion_is_real=mc_torsion_is_real,
-            mc_torsions=mc_torsions,
+            mc_torsion_is_real=_mask(max_mc, n_mc_torsions),
+            mc_torsions=mc_tors,
             n_sc_torsions=n_sc_torsions,
-            sc_torsion_is_real=sc_torsion_is_real,
-            sc_torsions=sc_torsions,
-            which_mcsc_torsions=which_mcsc_torsions,
-            max_n_bonds=bond_is_real.shape[1],
+            sc_torsion_is_real=_mask(max_sc, n_sc_torsions),
+            sc_torsions=sc_tors,
+            which_mcsc_torsions=which_mcsc,
+            max_n_bonds=max_b,
             n_bonds=n_bonds,
-            bond_is_real=bond_is_real,
-            bond_indices=bond_indices,
-            max_n_conn=conn_is_real.shape[1],
+            bond_is_real=_mask(max_b, n_bonds),
+            bond_indices=bond_inds,
+            max_n_conn=max_c,
             n_conn=n_conn,
-            conn_is_real=conn_is_real,
+            conn_is_real=_mask(max_c, n_conn),
             conn_atom=conn_atom,
-            down_conn_inds=down_conn_inds,
-            up_conn_inds=up_conn_inds,
-            polymeric_conn_inds=numpy.stack([down_conn_inds, up_conn_inds], axis=1),
-            default_jump_connection_atom_inds=def_jumpconn_inds,
+            down_conn_inds=down_inds,
+            up_conn_inds=up_inds,
+            polymeric_conn_inds=numpy.stack([down_inds, up_inds], axis=1),
+            default_jump_connection_atom_inds=jump_inds,
         )
 
     @classmethod
     def count_max_n_atoms(cls, active_block_types):
-        return max((len(restype.atoms) for restype in active_block_types), default=0)
+        return max((len(bt.atoms) for bt in active_block_types), default=0)
 
     @classmethod
     def count_n_atoms(cls, active_block_types):
-        return numpy.array(
-            [len(restype.atoms) for restype in active_block_types],
-            dtype=numpy.int32,
-        )
+        return numpy.array([len(bt.atoms) for bt in active_block_types], numpy.int32)
 
     @classmethod
     def determine_real_atoms(cls, max_n_atoms, n_atoms):
         return numpy.arange(max_n_atoms)[None, :] < n_atoms[:, None]
 
     @classmethod
-    def determine_h_atoms(
-        cls,
-        chem_db,
-        max_n_atoms,
-        n_atoms,
-        active_block_types,
-    ):
-        atype_element = {atype.name: atype.element for atype in chem_db.atom_types}
-        atom_is_hydrogen = [
-            [int(atype_element[atom.atom_type] == "H") for atom in bt.atoms]
-            + [0] * (max_n_atoms - len(bt.atoms))
+    def determine_h_atoms(cls, chem_db, max_n_atoms, n_atoms, active_block_types):
+        n_types = len(active_block_types)
+        if not n_types or not max_n_atoms:
+            return numpy.zeros((n_types, max_n_atoms), dtype=numpy.int32)
+        h_bytes = {
+            at.name: (b"\x01" if at.element == "H" else b"\x00")
+            for at in chem_db.atom_types
+        }
+        rows = [
+            b"".join(h_bytes[a.atom_type] for a in bt.atoms).ljust(max_n_atoms, b"\x00")
             for bt in active_block_types
         ]
-        return numpy.array(atom_is_hydrogen, dtype=numpy.int32).reshape(
-            len(active_block_types), max_n_atoms
+        return (
+            numpy.frombuffer(b"".join(rows), dtype=numpy.uint8)
+            .reshape(n_types, max_n_atoms)
+            .astype(numpy.int32)
         )
 
     @classmethod
     def join_atom_downstream_of_conn(cls, active_block_types):
-        n_restypes = len(active_block_types)
-        max_n_conn = max((len(rt.connections) for rt in active_block_types), default=0)
-        max_n_atoms = max((len(rt.atoms) for rt in active_block_types), default=0)
-        atom_downstream_of_conn = numpy.full(
-            (n_restypes, max_n_conn, max_n_atoms), -1, dtype=numpy.int32
-        )
+        max_c = max((len(rt.connections) for rt in active_block_types), default=0)
+        max_a = max((len(rt.atoms) for rt in active_block_types), default=0)
+        out = numpy.full((len(active_block_types), max_c, max_a), -1, dtype=numpy.int32)
         for i, rt in enumerate(active_block_types):
-            rt_adoc = rt.atom_downstream_of_conn
-            atom_downstream_of_conn[i, : rt_adoc.shape[0], : rt_adoc.shape[1]] = rt_adoc
-        return atom_downstream_of_conn
+            d = rt.atom_downstream_of_conn
+            out[i, : d.shape[0], : d.shape[1]] = d
+        return out
 
     @classmethod
-    def join_atom_paths_from_conn(clas, active_block_types):
-        n_restypes = len(active_block_types)
-        max_n_conn = max((len(bt.connections) for bt in active_block_types), default=0)
-
-        atom_paths_from_conn = numpy.full(
-            (
-                n_restypes,
-                max_n_conn,
-                MAX_PATHS_FROM_CONNECTION,
-                3,
-            ),
+    def join_atom_paths_from_conn(cls, active_block_types):
+        max_c = max((len(bt.connections) for bt in active_block_types), default=0)
+        out = numpy.full(
+            (len(active_block_types), max_c, MAX_PATHS_FROM_CONNECTION, 3),
             -1,
             dtype=numpy.int32,
         )
-
         for i, bt in enumerate(active_block_types):
-            paths = bt.atom_paths_from_conn
-            atom_paths_from_conn[i, : len(bt.connections)] = paths
-
-        return atom_paths_from_conn
+            out[i, : len(bt.connections)] = bt.atom_paths_from_conn
+        return out
 
     @classmethod
     def _join_block_type_attribute(
-        cls,
-        active_block_types,
-        attribute_name,
-        dtype=None,
-        sentinel=-1,
+        cls, active_block_types, attribute_name, dtype=None, sentinel=-1
     ):
         arrays = [
             numpy.asarray(getattr(bt, attribute_name), dtype=dtype)
@@ -241,80 +250,36 @@ class PackedBlockTypesData:
                     (0, 0, *tails.get(attribute_name, ())), dtype=dtype or numpy.int32
                 ),
             )
-        n_elements = numpy.asarray(
-            [array.shape[0] for array in arrays], dtype=numpy.int32
-        )
+        n_el = numpy.asarray([a.shape[0] for a in arrays], dtype=numpy.int32)
         joined = numpy.full(
-            (len(arrays), int(n_elements.max()), *arrays[0].shape[1:]),
+            (len(arrays), int(n_el.max()), *arrays[0].shape[1:]),
             sentinel,
             dtype=arrays[0].dtype,
         )
-        for i, array in enumerate(arrays):
-            joined[i, : array.shape[0]] = array
+        for i, arr in enumerate(arrays):
+            joined[i, : arr.shape[0]] = arr
+        return n_el, numpy.arange(joined.shape[1])[None, :] < n_el[:, None], joined
 
-        real = numpy.arange(joined.shape[1])[None, :] < n_elements[:, None]
-        return n_elements, real, joined
-
-    @classmethod
-    def join_torsion_uaids(cls, active_block_types):
-        # unresolved atom ids are three integers:
-        #  1st integer: an atom index, -1 if the atom is unresolved
-        #  2nd integer: the connection index for this block that the unresolved atom
-        #               is on ther other side of, -1 if
-        #  3rd integer: the number of chemical bonds into the other block that the
-        #               unresolved atom is found.
-        return cls._join_block_type_attribute(active_block_types, "ordered_torsions")
-
-    @classmethod
-    def join_is_torsion_mcs(cls, active_block_types):
-        return cls._join_block_type_attribute(
-            active_block_types,
-            "is_torsion_mc",
-            dtype=bool,
-            sentinel=False,
-        )[2]
-
-    @classmethod
-    def join_mc_torsion_inds(cls, active_block_types):
-        return cls._join_block_type_attribute(active_block_types, "mc_torsions")
-
-    @classmethod
-    def join_sc_torsion_inds(cls, active_block_types):
-        return cls._join_block_type_attribute(active_block_types, "sc_torsions")
-
-    @classmethod
-    def join_mcsc_torsion_inds(cls, active_block_types):
-        # only return the joined tensor of mcsc indices, index 2 of the tuple
-        # returned by join_tensors_and_report_real_entries
-        return cls._join_block_type_attribute(active_block_types, "which_mcsc_torsion")[
-            2
-        ]
-
-    @classmethod
-    def join_bond_indices(cls, active_block_types):
-        return cls._join_block_type_attribute(
-            active_block_types, "bond_indices", dtype=numpy.int32
-        )
-
-    @classmethod
-    def join_conn_indices(cls, active_block_types):
-        return cls._join_block_type_attribute(
-            active_block_types,
-            "ordered_connection_atoms",
-            dtype=numpy.int32,
-        )
+    join_torsion_uaids = _joiner("ordered_torsions")
+    join_is_torsion_mcs = _joiner(
+        "is_torsion_mc", dtype=bool, sentinel=False, values_only=True
+    )
+    join_mc_torsion_inds = _joiner("mc_torsions")
+    join_sc_torsion_inds = _joiner("sc_torsions")
+    join_mcsc_torsion_inds = _joiner("which_mcsc_torsion", values_only=True)
+    join_bond_indices = _joiner("bond_indices", dtype=numpy.int32)
+    join_conn_indices = _joiner("ordered_connection_atoms", dtype=numpy.int32)
 
     @classmethod
     def join_polymeric_connections(cls, active_block_types):
-        down_conn_inds = numpy.array(
-            [bt.down_connection_ind for bt in active_block_types],
-            dtype=numpy.int32,
+        return (
+            numpy.array(
+                [bt.down_connection_ind for bt in active_block_types], numpy.int32
+            ),
+            numpy.array(
+                [bt.up_connection_ind for bt in active_block_types], numpy.int32
+            ),
         )
-        up_conn_inds = numpy.array(
-            [bt.up_connection_ind for bt in active_block_types],
-            dtype=numpy.int32,
-        )
-        return down_conn_inds, up_conn_inds
 
     @classmethod
     def join_default_jump_connection_atom_inds(cls, active_block_types):
@@ -322,6 +287,12 @@ class PackedBlockTypesData:
             [bt.default_jump_connection_atom_index for bt in active_block_types],
             dtype=numpy.int32,
         )
+
+    def _pack_atoms(self, row_fn, dtype, *tail):
+        result = numpy.zeros((self.n_types, self.max_n_atoms, *tail), dtype=dtype)
+        for i, bt in enumerate(self.active_block_types):
+            result[i, : bt.n_atoms] = row_fn(bt)
+        return result
 
     @cached_property
     def atom_names(self):
@@ -333,36 +304,32 @@ class PackedBlockTypesData:
     @cached_property
     def atom_types(self):
         indices = {at.name: i for i, at in enumerate(self.chem_db.atom_types)}
-        result = numpy.zeros((self.n_types, self.max_n_atoms), dtype=numpy.int32)
-        for i, bt in enumerate(self.active_block_types):
-            result[i, : bt.n_atoms] = [indices[a.atom_type] for a in bt.atoms]
-        return result
+        return self._pack_atoms(
+            lambda bt: [indices[a.atom_type] for a in bt.atoms], numpy.int32
+        )
 
     @cached_property
     def atom_elements(self):
         elements = {el.name: i for i, el in enumerate(self.chem_db.element_types)}
         types = {at.name: at.element for at in self.chem_db.atom_types}
-        result = numpy.zeros((self.n_types, self.max_n_atoms), dtype=numpy.int32)
-        for i, bt in enumerate(self.active_block_types):
-            result[i, : bt.n_atoms] = [
-                elements.get(types[a.atom_type], -1) for a in bt.atoms
-            ]
-        return result
+        return self._pack_atoms(
+            lambda bt: [elements.get(types[a.atom_type], -1) for a in bt.atoms],
+            numpy.int32,
+        )
 
     @cached_property
     def atom_is_backbone(self):
-        result = numpy.zeros((self.n_types, self.max_n_atoms), dtype=bool)
-        for i, bt in enumerate(self.active_block_types):
-            mainchain = set(bt.properties.polymer.mainchain_atoms or ())
-            result[i, : bt.n_atoms] = [a.name in mainchain for a in bt.atoms]
-        return result
+        def _row(bt):
+            mc = set(bt.properties.polymer.mainchain_atoms or ())
+            return [a.name in mc for a in bt.atoms]
+
+        return self._pack_atoms(_row, bool)
 
     @cached_property
     def ideal_coords(self):
-        result = numpy.zeros((self.n_types, self.max_n_atoms, 3), dtype=numpy.float32)
-        for i, bt in enumerate(self.active_block_types):
-            result[i, : bt.n_atoms] = bt.ideal_coords[bt.at_to_icoor_ind]
-        return result
+        return self._pack_atoms(
+            lambda bt: bt.ideal_coords[bt.at_to_icoor_ind], numpy.float32, 3
+        )
 
     @cached_property
     def intrares_path_distance(self):
@@ -388,6 +355,22 @@ def _on_device(host_method):
     calculate.__name__ = host_method.__name__
     calculate.__doc__ = host_method.__doc__
     return classmethod(calculate)
+
+
+_DEVICE_METHODS = (
+    "count_n_atoms",
+    "join_atom_downstream_of_conn",
+    "join_atom_paths_from_conn",
+    "join_torsion_uaids",
+    "join_is_torsion_mcs",
+    "join_mc_torsion_inds",
+    "join_sc_torsion_inds",
+    "join_mcsc_torsion_inds",
+    "join_bond_indices",
+    "join_conn_indices",
+    "join_polymeric_connections",
+    "join_default_jump_connection_atom_inds",
+)
 
 
 class PackedBlockTypesDeviceMixin:
@@ -444,23 +427,10 @@ class PackedBlockTypesDeviceMixin:
             device,
         )
 
-    count_n_atoms = _on_device(PackedBlockTypesData.count_n_atoms)
-    join_atom_downstream_of_conn = _on_device(
-        PackedBlockTypesData.join_atom_downstream_of_conn
-    )
-    join_atom_paths_from_conn = _on_device(
-        PackedBlockTypesData.join_atom_paths_from_conn
-    )
-    join_torsion_uaids = _on_device(PackedBlockTypesData.join_torsion_uaids)
-    join_is_torsion_mcs = _on_device(PackedBlockTypesData.join_is_torsion_mcs)
-    join_mc_torsion_inds = _on_device(PackedBlockTypesData.join_mc_torsion_inds)
-    join_sc_torsion_inds = _on_device(PackedBlockTypesData.join_sc_torsion_inds)
-    join_mcsc_torsion_inds = _on_device(PackedBlockTypesData.join_mcsc_torsion_inds)
-    join_bond_indices = _on_device(PackedBlockTypesData.join_bond_indices)
-    join_conn_indices = _on_device(PackedBlockTypesData.join_conn_indices)
-    join_polymeric_connections = _on_device(
-        PackedBlockTypesData.join_polymeric_connections
-    )
-    join_default_jump_connection_atom_inds = _on_device(
-        PackedBlockTypesData.join_default_jump_connection_atom_inds
+
+for _name in _DEVICE_METHODS:
+    setattr(
+        PackedBlockTypesDeviceMixin,
+        _name,
+        _on_device(getattr(PackedBlockTypesData, _name)),
     )

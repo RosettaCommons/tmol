@@ -92,40 +92,92 @@ def _normalized_methyl_volume(x: Array) -> Array:
     return volume
 
 
+def _branch_hydrogens(atom, heavy, nh, adj, is_h):
+    """Return explicit hydrogens, or None for an incompatible bond graph."""
+    if adj is None:
+        return set()
+    neighbors = set()
+    for nb, order in adj.get(atom, ()):
+        if order != 1:
+            return None
+        neighbors.add(nb)
+    hydrogens = {nb for nb in neighbors if is_h[nb]}
+    if neighbors - hydrogens != heavy or len(hydrogens) not in (0, nh):
+        return None
+    for h_idx in hydrogens:
+        h_nbs = adj.get(h_idx, ())
+        if len(h_nbs) != 1 or h_nbs[0][0] != atom:
+            return None
+    return hydrogens
+
+
 def annotate_methyl_source_equivalence(structure):
     """Keep source chemistry exclusions through atom filtering and conversion."""
     if _SOURCE_EQUIVALENT in structure.get_annotation_categories():
         return structure
     structure = structure.copy()
-    allowed = np.zeros(structure.array_length(), dtype=bool)
-    categories = structure.get_annotation_categories()
-    adjacency = None
-    orders = {}
-    if structure.bonds is not None:
-        adjacency = [set() for _ in range(structure.array_length())]
-        for a, b, order in structure.bonds.as_array():
-            a, b = int(a), int(b)
-            adjacency[a].add(b)
-            adjacency[b].add(a)
-            orders[frozenset((a, b))] = int(order)
+    n_atoms = structure.array_length()
+    allowed = np.zeros(n_atoms, dtype=bool)
     starts = struc.get_residue_starts(structure, add_exclusive_stop=True)
-    for start, stop in zip(starts[:-1], starts[1:]):
-        residue = str(structure.res_name[start])
-        if residue not in _DEFINITIONS:
-            continue
-        ids = {str(structure.atom_name[i]): i for i in range(start, stop)}
+    first_res = structure.res_name[starts[:-1]]
+    val_leu_res = np.flatnonzero((first_res == "VAL") | (first_res == "LEU"))
+    if not len(val_leu_res):
+        structure.set_annotation(_SOURCE_EQUIVALENT, allowed)
+        return structure
+    categories = set(structure.get_annotation_categories())
+    starts_list = starts.tolist()
+    val_leu_list = val_leu_res.tolist()
+    adj: dict[int, list[tuple[int, int]]] | None = None
+    if structure.bonds is not None:
+        bond_arr = structure.bonds.as_array()
+        adj = {}
+        if len(bond_arr):
+            is_val_leu = np.zeros(n_atoms, dtype=bool)
+            for r in val_leu_list:
+                is_val_leu[starts_list[r] : starts_list[r + 1]] = True
+            keep = is_val_leu[bond_arr[:, 0]] | is_val_leu[bond_arr[:, 1]]
+            for a, b, order in bond_arr[keep].tolist():
+                adj.setdefault(a, []).append((b, order))
+                adj.setdefault(b, []).append((a, order))
+    aname_arr = structure.atom_name
+    elem_arr = structure.element
+    is_h = ((elem_arr == "H") | (elem_arr == "h")).tolist()
+    has_dt = bool(
+        (
+            (elem_arr == "D")
+            | (elem_arr == "T")
+            | (elem_arr == "d")
+            | (elem_arr == "t")
+        ).any()
+    )
+    isotope_arrs = [
+        arr
+        for k in ("isotope", "isotope_number", "mass_number")
+        if k in categories and np.any((arr := structure.get_annotation(k)) != 0)
+    ]
+    charge_arrs = [
+        arr
+        for k in ("charge", "formal_charge")
+        if k in categories and np.any((arr := structure.get_annotation(k)) != 0)
+    ]
+    nhyd_arr = structure.get_annotation("nhyd") if "nhyd" in categories else None
+    first_res_list = first_res.tolist()
+    for r in val_leu_list:
+        start, stop = starts_list[r], starts_list[r + 1]
+        residue = first_res_list[r]
+        local_names = aname_arr[start:stop].tolist()
+        ids = {name: start + off for off, name in enumerate(local_names)}
         names = _DEFINITIONS[residue]
         if len(ids) != stop - start or any(n not in ids for n in names[:4]):
             continue
-        if any(
-            np.any(structure.get_annotation(k)[start:stop] != 0)
-            for k in ("isotope", "isotope_number", "mass_number")
-            if k in categories
-        ) or np.any(np.isin(structure.element[start:stop], ["D", "T"])):
+        local_elems = elem_arr[start:stop].tolist()
+        if any(np.any(arr[start:stop] != 0) for arr in isotope_arrs) or (
+            has_dt and any(e.upper() in ("D", "T") for e in local_elems)
+        ):
             continue
         center, inward, left, right = (ids[n] for n in names[:4])
         if any(
-            structure.element[i].upper() != "C" for i in (center, inward, left, right)
+            local_elems[i - start].upper() != "C" for i in (center, inward, left, right)
         ):
             continue
         valid = True
@@ -134,31 +186,44 @@ def annotate_methyl_source_equivalence(structure):
             (left, {center}, 3),
             (right, {center}, 3),
         ):
-            if adjacency is None:
-                neighbors = set()
-                hydrogens = set()
-            else:
-                neighbors = adjacency[atom]
-                hydrogens = {
-                    i for i in neighbors if structure.element[i].upper() == "H"
-                }
-                if neighbors - hydrogens != heavy or len(hydrogens) not in (0, nh):
+            hydrogens = _branch_hydrogens(atom, heavy, nh, adj, is_h)
+            if hydrogens is None:
+                valid = False
+                break
+            if charge_arrs:
+                idxs = [atom, *hydrogens]
+                if any(np.any(arr[idxs] != 0) for arr in charge_arrs):
                     valid = False
-                if any(adjacency[i] != {atom} for i in hydrogens):
-                    valid = False
-                if any(orders[frozenset((atom, i))] != 1 for i in neighbors):
-                    valid = False
-            for k in ("charge", "formal_charge"):
-                if k in categories and np.any(
-                    structure.get_annotation(k)[[atom, *hydrogens]] != 0
-                ):
-                    valid = False
-            if "nhyd" in categories and not hydrogens:
-                if structure.get_annotation("nhyd")[atom] != nh:
+            if nhyd_arr is not None and not hydrogens:
+                if nhyd_arr[atom] != nh:
                     valid = False
         allowed[start:stop] = valid
     structure.set_annotation(_SOURCE_EQUIVALENT, allowed)
     return structure
+
+
+def _ideal_methyl_sign(bt, names) -> int:
+    ideal = np.asarray(bt.ideal_coords, dtype=np.float64)[
+        [int(bt.icoors_index[n]) for n in names[:4]]
+    ]
+    volume = float(normalized_methyl_volume_np(ideal))
+    if abs(volume) < _MIN_IDEAL_NORMALIZED_VOLUME:
+        raise ValueError("Native ideal branch convention is degenerate")
+    return 1 if volume > 0 else -1
+
+
+def _methyl_child_hydrogens(center, inward, left, right, h, adj, elements, key_fn=None):
+    if adj[center] != {inward, left, right, h} or adj[h] != {center}:
+        return None
+    child_h = []
+    for branch in (left, right):
+        children = adj[branch] - {center}
+        if len(children) != 3 or any(
+            elements[j] != "H" or adj[j] != {branch} for j in children
+        ):
+            return None
+        child_h.append(sorted(children, key=key_fn))
+    return child_h
 
 
 def methyl_type_tables_np(active_block_types, chem_db, max_n_atoms: int):
@@ -191,19 +256,17 @@ def methyl_type_tables_np(active_block_types, chem_db, max_n_atoms: int):
             neighbors[a].add(b)
             neighbors[b].add(a)
             orders[frozenset((a, b))] = order
-        if neighbors[center] != {inward, left, right, h} or neighbors[h] != {center}:
-            continue
-        child_h = []
-        valid = True
-        for branch in (left, right):
-            children = neighbors[branch] - {center}
-            if len(children) != 3 or any(
-                atom_elements[j] != "H" or neighbors[j] != {branch} for j in children
-            ):
-                valid = False
-                break
-            child_h.append(sorted(children, key=lambda i: bt.atoms[i].name))
-        if not valid:
+        child_h = _methyl_child_hydrogens(
+            center,
+            inward,
+            left,
+            right,
+            h,
+            neighbors,
+            atom_elements,
+            key_fn=lambda i: bt.atoms[i].name,
+        )
+        if child_h is None:
             continue
         relevant_edges = (
             [(center, j) for j in (inward, left, right, h)]
@@ -212,25 +275,17 @@ def methyl_type_tables_np(active_block_types, chem_db, max_n_atoms: int):
         )
         if any(orders[frozenset(e)] != "SINGLE" for e in relevant_edges):
             continue
-        lhs = [left, *child_h[0]]
-        rhs = [right, *child_h[1]]
+        lhs, rhs = [left, *child_h[0]], [right, *child_h[1]]
         if any(
             attr.evolve(bt.atoms[a], name="") != attr.evolve(bt.atoms[b], name="")
             for a, b in zip(lhs, rhs)
-        ):
-            continue
-        if any(
+        ) or any(
             c.atom in {bt.atoms[i].name for i in (center, left, right)}
             for c in bt.connections
         ):
             continue
-        icoor_indices = [int(bt.icoors_index[name]) for name in names[:4]]
-        ideal = np.asarray(bt.ideal_coords, dtype=np.float64)[icoor_indices]
-        volume = float(normalized_methyl_volume_np(ideal))
-        if abs(volume) < _MIN_IDEAL_NORMALIZED_VOLUME:
-            raise ValueError("Native ideal branch convention is degenerate")
         definitions[type_id] = (center, inward, left, right)
-        signs[type_id] = 1 if volume > 0 else -1
+        signs[type_id] = _ideal_methyl_sign(bt, names)
         swaps[type_id, lhs] = rhs
         swaps[type_id, rhs] = lhs
     return definitions, signs, swaps

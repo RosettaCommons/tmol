@@ -216,13 +216,7 @@ def plan_optimized_leaf_dihedrals(
     types = packed_types[pose, block].astype(np.int64)
     if retyped:
         source = map_source_atoms_host(
-            active_block_types,
-            old_types,
-            old_offsets,
-            packed_types,
-            pose,
-            block,
-            atom,
+            active_block_types, old_types, old_offsets, packed_types, pose, block, atom
         )
         has_source = source >= 0
         ref_coords = np.full_like(packed_coords, np.nan)
@@ -230,20 +224,17 @@ def plan_optimized_leaf_dihedrals(
             pose[has_source], source[has_source]
         ]
     else:
-        source = ind
-        has_source = np.ones_like(ind, dtype=bool)
-        ref_coords = old_coords
+        source, has_source, ref_coords = ind, np.ones_like(ind, dtype=bool), old_coords
 
-    displacement = np.linalg.norm(
-        packed_coords[pose, ind] - ref_coords[pose, ind], axis=-1
-    )
-    moved = ~has_source | (displacement > MOVED_TOLERANCE)
+    disp = np.linalg.norm(packed_coords[pose, ind] - ref_coords[pose, ind], axis=-1)
+    moved = ~has_source | (disp > MOVED_TOLERANCE)
     if not flip_NHQ:
         moved &= atom_is_hydrogen[types, atom] != 0
 
     m_pose, m_block, m_atom, m_ind, m_types = (
         x[moved] for x in (pose, block, atom, ind, types)
     )
+    dihedrals = np.full(packed_coords.shape[:2], np.nan, dtype=packed_coords.dtype)
     if len(m_ind):
         from tmol_core.chemical.atom_resolution import resolve_selected_uaids
 
@@ -258,26 +249,20 @@ def plan_optimized_leaf_dihedrals(
         )
         frame = np.where(ok, flat, -1)
         framed = (frame >= 0).all(axis=1)
-        frame_coords = packed_coords[m_pose[:, None], np.maximum(frame, 0)].astype(
-            np.float64
-        )
+        fc = packed_coords[m_pose[:, None], np.maximum(frame, 0)].astype(np.float64)
         measured = numpy_coord_dihedrals(
-            frame_coords[:, 2],
-            frame_coords[:, 1],
-            frame_coords[:, 0],
+            fc[:, 2],
+            fc[:, 1],
+            fc[:, 0],
             packed_coords[m_pose, m_ind].astype(np.float64),
             output_dtype=np.float64,
+        )
+        dihedrals[m_pose[framed], m_ind[framed]] = measured[framed].astype(
+            packed_coords.dtype
         )
     else:
         frame = np.zeros((0, 3), dtype=np.int64)
         framed = np.zeros((0,), dtype=bool)
-        measured = np.zeros((0,), dtype=np.float64)
-
-    dihedrals = np.full(packed_coords.shape[:2], np.nan, dtype=packed_coords.dtype)
-    if len(m_ind):
-        dihedrals[m_pose[framed], m_ind[framed]] = measured[framed].astype(
-            packed_coords.dtype
-        )
 
     return {
         "retyped": retyped,
@@ -300,20 +285,16 @@ def plan_optimized_leaf_dihedrals(
 def iter_leaf_rebuild_waves(
     plan, initial_placed, block_shape, max_n_atoms, *, flip_NHQ
 ):
-    """Yield ``(targets, missing_atoms)`` boolean masks outward from placed atoms.
-
-    Each wave selects moved atoms whose primary construction frame is already
-    placed (or every remaining atom on the final/backup pass), matching both
-    PyTorch and JAX differentiable optH reconstruction.
-    """
-    m_pose = plan["moved_pose"]
-    m_block = plan["moved_block"]
-    m_atom = plan["moved_atom"]
-    m_ind = plan["moved_ind"]
+    """Yield ``(targets, missing_atoms)`` boolean masks outward from placed atoms."""
+    m_pose, m_block, m_atom, m_ind = (
+        plan["moved_pose"],
+        plan["moved_block"],
+        plan["moved_atom"],
+        plan["moved_ind"],
+    )
     if not len(m_ind):
         return
-    frame = plan["frame"]
-    framed = plan["framed"]
+    frame, framed = plan["frame"], plan["framed"]
     placed = np.array(initial_placed, dtype=bool, copy=True)
     placed[m_pose, m_ind] = False
     unbuilt = np.ones(len(m_ind), dtype=bool)
@@ -406,8 +387,6 @@ def measure_opth_dihedrals_pose(
     pose_stack, packed, anc_uaids, downstream, *, flip_NHQ: bool = False
 ):
     """Measure moved-leaf dihedrals between ``pose_stack`` and ``packed`` via ``to_numpy``."""
-    from tmol_core.runtime import to_numpy
-
     pbt = packed.packed_block_types
     return plan_optimized_leaf_dihedrals(
         pbt.active_block_types,

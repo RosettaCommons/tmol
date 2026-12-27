@@ -1,7 +1,6 @@
 """Tensor type attributes for numpy arrays."""
 
 import enum
-
 import typing
 
 import numpy
@@ -37,14 +36,13 @@ class NDArray(_TensorType):
             value = numpy.asarray(value, dtype=cls.dtype)
         elif value.dtype != cls.dtype:
             value = value.astype(cls.dtype, casting=cls.casting.value)
-        if value.shape == () and [d.size for d in cls.shape.dims] == [1]:
+        if value.ndim == 0 and cls._shape_meta()[1]:
             value = value.reshape(1)
 
         cls.validate(value)
-
         return value
 
 
 @_cat_internal.register(numpy.ndarray)
 def _cat_ndarray(first, rest, dim=0, out=None):
-    return numpy.concatenate([first] + list(rest), axis=dim, out=out)
+    return numpy.concatenate([first, *rest], axis=dim, out=out)

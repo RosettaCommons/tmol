@@ -51,12 +51,15 @@ class TorchBackend(Backend):
     stack = staticmethod(lambda arrays, axis=0: torch.stack(list(arrays), dim=axis))
     tile = staticmethod(lambda arr, reps: arr.repeat(*reps))
     repeat_interleave = staticmethod(
-        lambda arr, repeats, axis=None: torch.repeat_interleave(arr, repeats, dim=axis)
+        lambda arr, repeats, axis=None, output_size=None: torch.repeat_interleave(
+            arr, repeats, dim=axis, output_size=output_size
+        )
     )
     broadcast_to = staticmethod(torch.broadcast_to)
     clip_min = staticmethod(lambda arr, minimum: arr.clamp_min(minimum))
     where = staticmethod(torch.where)
     amin = staticmethod(torch.amin)
+    amax = staticmethod(torch.amax)
     cross = staticmethod(torch.linalg.cross)
     vector_norm = staticmethod(lambda x: torch.linalg.vector_norm(x, dim=-1))
     double_precision = staticmethod(nullcontext)
@@ -227,7 +230,7 @@ class TorchBackend(Backend):
     )
     pack_fill_dofs = lazy_method("tmol.pack.rotamer._samplers", "_torch_pack_fill_dofs")
     prepare_ligands_from_smiles = lazy_method(
-        "tmol.ligand._preparation", "_prepare_ligands_from_smiles"
+        "tmol.ligand", "_prepare_ligands_from_smiles"
     )
     apply_torsion_deltas = lazy_method(
         "tmol.kinematics._kinematics", "_apply_torsion_deltas"
@@ -259,18 +262,33 @@ class TorchBackend(Backend):
         verbose,
         optimizer_kwargs=None,
         max_iter=None,
+        optimizer_cls=None,
         **options,
     ):
-        from tmol_core.relax import _resolve_graph_mode
+        from tmol_core.relax import _filter_optimizer_defaults, _resolve_graph_mode
 
         runner = minimizer._minimizer_for(self)
         runner.cuda_graph = _resolve_graph_mode(minimizer.cuda_graph, pose_stack)
-        settings = {"verbose": verbose, **(optimizer_kwargs or {})}
+        if hasattr(runner, "kin_dtype"):
+            if "kin_dtype" in options:
+                runner.kin_dtype = options.pop("kin_dtype")
+            if "movable_blocks" in options:
+                runner.movable_blocks = options.pop("movable_blocks")
+        if options:
+            unknown = ", ".join(repr(k) for k in sorted(options))
+            raise TypeError(
+                f"{type(minimizer).__name__} got unexpected option(s): {unknown}"
+            )
+        default_settings = _filter_optimizer_defaults(
+            optimizer_cls, {"verbose": verbose}
+        )
+        settings = {**default_settings, **(optimizer_kwargs or {})}
         if max_iter is not None:
             settings.setdefault("max_iter", max_iter)
-        return runner(
-            pose_stack, sfxn, *args, verbose=verbose, optimizer_kwargs=settings
-        )
+        call_kwargs = {"verbose": verbose, "optimizer_kwargs": settings}
+        if optimizer_cls is not None:
+            call_kwargs["optimizer_cls"] = optimizer_cls
+        return runner(pose_stack, sfxn, *args, **call_kwargs)
 
 
 register_backend("torch", TorchBackend)

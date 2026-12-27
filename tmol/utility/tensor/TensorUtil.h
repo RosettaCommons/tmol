@@ -172,7 +172,16 @@ auto view_tensor(tmol::native::Tensor input_t) -> tmol::TView<T, N, D, P> {
 
   for (int d = 0; d < N; ++d) {
     sizes[d] = input_t.size(d);
-    strides[d] = input_t.stride(d) / stride_factor;
+    int64_t const stride = input_t.stride(d);
+    TORCH_CHECK(
+        input_t.numel() == 0 || sizes[d] <= 1 || (stride % stride_factor == 0),
+        "view_tensor outer stride at dimension ",
+        d,
+        " (",
+        stride,
+        ") must be divisible by packed element width ",
+        stride_factor);
+    strides[d] = stride / stride_factor;
   }
 
   return tmol::TView<T, N, D, P>(

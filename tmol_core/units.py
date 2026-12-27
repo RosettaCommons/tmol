@@ -1,16 +1,66 @@
 """`pint <pint:index>`-based unit support functions."""
 
 import math
+import numbers
+import threading
 
 from typing import Any, Union, Tuple, NewType
 
-import pint
 import cattr
 
-ureg = pint.UnitRegistry()
-u = ureg.parse_expression
+__all__ = [  # noqa: F822
+    "Angle",
+    "BondAngle",
+    "DihedralAngle",
+    "parse_angle",
+    "pint",
+    "u",
+    "ureg",
+]
+
+_pint = None
+_ureg = None
+_u = None
+_ureg_lock = threading.Lock()
+_LAZY_EXPORTS = ("pint", "u", "ureg")
 _BOND_ANGLE_LIMIT = (0.0, math.pi)
 _DIHEDRAL_ANGLE_LIMIT = (-math.pi, math.pi)
+
+
+def _get_ureg():
+    global _pint, _ureg, _u
+    if _ureg is None:
+        with _ureg_lock:
+            if _ureg is None:
+                import pint as pint_mod
+
+                reg = pint_mod.UnitRegistry()
+                _pint = pint_mod
+                _u = reg.parse_expression
+                _ureg = reg
+    return _ureg
+
+
+def __getattr__(name: str):
+    if name == "ureg":
+        return _get_ureg()
+    if name == "u":
+        _get_ureg()
+        return _u
+    if name == "pint":
+        global _pint
+        if _pint is None:
+            with _ureg_lock:
+                if _pint is None:
+                    import pint as pint_mod
+
+                    _pint = pint_mod
+        return _pint
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def __dir__() -> list[str]:
+    return sorted(set(globals()) | set(_LAZY_EXPORTS))
 
 
 def _simple_angle(angle: str):
@@ -41,14 +91,14 @@ def _parse_angle(
     if isinstance(angle, str):
         val = _simple_angle(angle)
         if val is None:
-            val = ureg.parse_expression(angle)
+            val = _get_ureg().parse_expression(angle)
     else:
         val = angle
 
-    if not isinstance(val, pint.util.Number):
+    if not isinstance(val, (int, float, numbers.Number)):
         # May have parsed to a just a number or a
         # quantity with units, if so convert to radians
-        val.to(ureg.rad)
+        val.to(_get_ureg().rad)
 
     if lim:
         minv, maxv = lim

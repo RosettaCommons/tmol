@@ -1,12 +1,8 @@
-"""Shared structure chemistry and parameter context preparation.
-
-Coordinate storage and canonical conversion are frontend execution boundaries.
-All residue normalization, protonation, chemistry filtering and ligand routing
-retain the mature host policy here.
-"""
+"""Shared structure chemistry and parameter context preparation."""
 
 from __future__ import annotations
 
+from contextvars import ContextVar
 from dataclasses import dataclass
 import logging
 import warnings
@@ -21,11 +17,29 @@ from tmol_core.io.atom_array import (
     is_metal as _is_metal,
     metal_coordination_bond_mask as _metal_coordination_bond_mask,
 )
+from tmol_core.weak_identity_cache import WeakIdentityLRU
 
 logger = logging.getLogger(__name__)
 RESIDUE_ANNOTATIONS = ("hetero", "is_polymer", "chain_type")
 UNKNOWN_RESIDUE_POLICIES = ("drop", "raise")
 _SOLVENT_RESIDUE_NAMES = frozenset({"HOH", "WAT", "DOD"})
+_ION_FOR_ELEMENT: dict[tuple[str, int], str] | None = None
+_ION_ELEMENTS_UPPER: frozenset[str] | None = None
+
+
+def _ion_lookup():
+    global _ION_FOR_ELEMENT, _ION_ELEMENTS_UPPER
+    if _ION_FOR_ELEMENT is None:
+        ion_for_element: dict[tuple[str, int], str] = {}
+        elems: set[str] = set()
+        for ion in _metal_table()["ions"]:
+            element = ion["element"].upper()
+            elems.add(element)
+            ion_for_element.setdefault((element, 0), ion["name3"])
+            ion_for_element[element, ion["oxidation_state"]] = ion["name3"]
+        _ION_FOR_ELEMENT = ion_for_element
+        _ION_ELEMENTS_UPPER = frozenset(elems)
+    return _ION_FOR_ELEMENT, _ION_ELEMENTS_UPPER
 
 
 def _supported_residues(template, co, starts, unknown_residues):
@@ -38,13 +52,16 @@ def _supported_residues(template, co, starts, unknown_residues):
 
     supported = numpy.zeros(len(starts), dtype=bool)
     unknown_by_name: dict[str, list[str]] = {}
-    for i, start in enumerate(starts):
-        name = template.res_name[start]
-        if name in _SOLVENT_RESIDUE_NAMES:
+    res_names = template.res_name[starts].tolist()
+    restype_index = co.restype_index
+    solvent = _SOLVENT_RESIDUE_NAMES
+    for i, name in enumerate(res_names):
+        if name in solvent:
             continue
-        if co.restype_index(name) >= 0:
+        if restype_index(name) >= 0:
             supported[i] = True
             continue
+        start = starts[i]
         insertion = template.ins_code[start].strip()
         label = f"{template.chain_id[start]}:{template.res_id[start]}{insertion}"
         unknown_by_name.setdefault(name, []).append(label)
@@ -78,8 +95,6 @@ def _supported_residues(template, co, starts, unknown_residues):
 
 
 def _without_metal_coordination_bonds(structure):
-    """(structure without its metal coordination bonds, which ligand preparation does
-    not read, {residue name: its atoms with a declared metal bond})."""
     if structure.bonds is None:
         return structure, {}
     bonds, coordination = _metal_coordination_bond_mask(structure)
@@ -101,7 +116,6 @@ def _without_metal_coordination_bonds(structure):
 
 
 def _metal_atom_names(chemdb=None, co=None):
-    """The metal atom of each ion residue class, by name3."""
     if chemdb is not None:
         return {
             r.io_equiv_class: r.metal_sites[0].metal_atom
@@ -118,122 +132,124 @@ def _metal_atom_names(chemdb=None, co=None):
 
 
 def _chelated_metals(template, metal_atom):
-    """{atom: (ion, atom name)} for resolved supported metals bonded only to N/O/S of a
-    component that stays one organic molecule without them (a heme's Fe, not a cluster).
-    """
-    ion_for_element = {}
-    for ion in _metal_table()["ions"]:
-        element = ion["element"].upper()
-        ion_for_element.setdefault((element, 0), ion["name3"])
-        ion_for_element[element, ion["oxidation_state"]] = ion["name3"]
-    elements = numpy.char.upper(template.element.astype(str))
-    charge = getattr(template, "charge", numpy.zeros(len(template), dtype=int))
+    if template.array_length() == 0:
+        return {}
+    ion_for_element, ion_elements = _ion_lookup()
+    elements = [e.upper() for e in template.element.tolist()]
+    if set(elements).isdisjoint(ion_elements):
+        return {}
+    charge = (
+        template.charge.tolist()
+        if "charge" in template.get_annotation_categories()
+        else None
+    )
     starts = biotite.structure.get_residue_starts(template, add_exclusive_stop=True)
-    bonds = template.bonds
-    moved = {}
-    for start, stop in zip(starts[:-1], starts[1:]):
+    bonds, coords, moved = template.bonds, template.coord, {}
+    for start, stop in zip(starts[:-1].tolist(), starts[1:].tolist()):
         if stop - start < 2:
             continue
-        members = set(range(start, stop))
-        metals = [i for i in members if (elements[i], 0) in ion_for_element]
-        rest = members - set(metals)
-        if not metals or "C" not in elements[list(rest)]:
+        metals = [i for i in range(start, stop) if elements[i] in ion_elements]
+        if not metals:
             continue
-        # bonds to other residues are ordinary coordination; within, only N/O/S
-        partners = {i: set(bonds.get_bonds(i)[0].tolist()) & rest for i in metals}
-        if not all(partners.values()):
+        rest = set(range(start, stop)) - set(metals)
+        if not any(elements[i] == "C" for i in rest):
             continue
-        if not all(
-            elements[j] in ("N", "O", "S") for p in partners.values() for j in p
+        partners = [set(bonds.get_bonds(i)[0].tolist()) & rest for i in metals]
+        if not all(partners) or not all(
+            elements[j] in ("N", "O", "S") for p in partners for j in p
         ):
             continue
-        # the remainder must be one molecule
         seen, stack = set(), [min(rest)]
         while stack:
             i = stack.pop()
-            if i in seen:
-                continue
-            seen.add(i)
-            stack.extend(j for j in bonds.get_bonds(i)[0].tolist() if j in rest)
+            if i not in seen:
+                seen.add(i)
+                stack.extend(j for j in bonds.get_bonds(i)[0].tolist() if j in rest)
         if seen != rest:
             continue
         for i in metals:
-            name3 = ion_for_element.get((elements[i], int(charge[i])))
-            if name3 in metal_atom and numpy.isfinite(template.coord[i]).all():
+            name3 = ion_for_element.get(
+                (elements[i], 0 if charge is None else int(charge[i]))
+            )
+            if name3 in metal_atom and numpy.isfinite(coords[i]).all():
                 moved[i] = (name3, metal_atom[name3])
     return moved
 
 
 def _residue_annotations(structure):
-    """Per residue, the input's RESIDUE_ANNOTATIONS as one structured array."""
-    names = [
-        name
-        for name in RESIDUE_ANNOTATIONS
-        if name in structure.get_annotation_categories()
-    ]
+    cats = structure.get_annotation_categories()
+    names = [n for n in RESIDUE_ANNOTATIONS if n in cats]
     if not names:
         return None
     starts = biotite.structure.get_residue_starts(structure)
-    values = [structure.get_annotation(name)[starts] for name in names]
-    # object strings, so poses from different inputs share one dtype
-    values = [v.astype(object) if v.dtype.kind in "US" else v for v in values]
+    values = [
+        v.astype(object) if v.dtype.kind in "US" else v
+        for v in (structure.get_annotation(n)[starts] for n in names)
+    ]
     return numpy.rec.fromarrays(values, names=names).view(numpy.ndarray)
 
 
 def _metal_origins(structure):
-    """Per residue, (res label, ins code, res name, atom name) a metal came from."""
     if METAL_ORIGIN not in structure.get_annotation_categories():
         return None
-    starts = biotite.structure.get_residue_starts(structure)
-    out = numpy.full(len(starts), None, dtype=object)
-    for r, value in enumerate(structure.get_annotation(METAL_ORIGIN)[starts]):
+    vals = structure.get_annotation(METAL_ORIGIN)[
+        biotite.structure.get_residue_starts(structure)
+    ]
+    out = numpy.empty(len(vals), dtype=object)
+    found = False
+    for r, value in enumerate(vals):
         if value:
             res_id, ins, name, atom = str(value).split("\t")
             out[r] = (int(res_id), ins, name, atom)
-    return out if any(o is not None for o in out) else None
+            found = True
+        else:
+            out[r] = None
+    return out if found else None
 
 
 def _with_peptide_tautomers(structure):
-    """Rewrite an inter-residue C=N link whose C carries a single-bonded, uncharged
-    terminal O/S as the amide (C=X, hydrogens on X dropped), as 1MRO's GL3 reads."""
     template = _template_array(structure)
     if template.bonds is None or template.array_length() == 0:
         return structure
     bonds = template.bonds.as_array()
-    elements = numpy.char.upper(template.element.astype(str))
-    residue = biotite.structure.get_residue_positions(
-        template, numpy.arange(template.array_length())
+    double = (
+        bonds[bonds[:, 2] == biotite.structure.BondType.DOUBLE] if len(bonds) else ()
     )
-    double = bonds[:, 2] == biotite.structure.BondType.DOUBLE
+    if not len(double):
+        return structure
+    starts = biotite.structure.get_residue_starts(template)
+    inter = double[
+        numpy.searchsorted(starts, double[:, 0], side="right")
+        != numpy.searchsorted(starts, double[:, 1], side="right")
+    ]
+    if not len(inter):
+        return structure
+    elements = [e.upper() for e in template.element.tolist()]
     charge = (
         template.charge
         if "charge" in template.get_annotation_categories()
         else numpy.zeros(template.array_length(), dtype=int)
     )
-    rewrites, dropped = [], set()
-    for a, b, _ in bonds[double & (residue[bonds[:, 0]] != residue[bonds[:, 1]])]:
-        carbon, nitrogen = (a, b) if elements[a] == "C" else (b, a)
-        if elements[carbon] != "C" or elements[nitrogen] != "N":
+    orders, dropped = {}, set()
+    for a, b, _ in inter:
+        c, n = (a, b) if elements[a] == "C" else (b, a)
+        if elements[c] != "C" or elements[n] != "N":
             continue
-        for x, order in zip(*template.bonds.get_bonds(carbon)):
+        for x, order in zip(*template.bonds.get_bonds(c)):
             if (
-                elements[x] not in ("O", "S")
-                or order != biotite.structure.BondType.SINGLE
-                or charge[x] != 0
+                elements[x] in ("O", "S")
+                and order == biotite.structure.BondType.SINGLE
+                and charge[x] == 0
             ):
-                continue
-            partners = template.bonds.get_bonds(x)[0]
-            hydrogens = [h for h in partners if elements[h] in ("H", "D")]
-            if len(partners) - len(hydrogens) == 1:
-                rewrites.append((carbon, nitrogen, x))
-                dropped.update(hydrogens)
-                break
-    if not rewrites:
+                partners = template.bonds.get_bonds(x)[0]
+                hs = [h for h in partners if elements[h] in ("H", "D")]
+                if len(partners) - len(hs) == 1:
+                    orders[frozenset((c, n))] = biotite.structure.BondType.SINGLE
+                    orders[frozenset((c, x))] = biotite.structure.BondType.DOUBLE
+                    dropped.update(hs)
+                    break
+    if not orders:
         return structure
-    orders = {}
-    for carbon, nitrogen, x in rewrites:
-        orders[frozenset((carbon, nitrogen))] = biotite.structure.BondType.SINGLE
-        orders[frozenset((carbon, x))] = biotite.structure.BondType.DOUBLE
     for row in bonds:
         order = orders.get(frozenset((int(row[0]), int(row[1]))))
         if order is not None:
@@ -242,22 +258,19 @@ def _with_peptide_tautomers(structure):
     structure.bonds = biotite.structure.BondList(template.array_length(), bonds)
     keep = numpy.ones(template.array_length(), dtype=bool)
     keep[list(dropped)] = False
-    if isinstance(structure, biotite.structure.AtomArrayStack):
-        return structure[:, keep]
-    return structure[keep]
+    return structure[..., keep]
 
 
 def _with_input_chemistry_normalized(structure, metal_atom):
-    """Input chemistry as tmol models it: amide peptide links, chelated metals split."""
     from tmol_core.io.methyl_branches import annotate_methyl_source_equivalence
 
-    structure = annotate_methyl_source_equivalence(structure)
-    return _with_chelated_metals_split(_with_peptide_tautomers(structure), metal_atom)
+    return _with_chelated_metals_split(
+        _with_peptide_tautomers(annotate_methyl_source_equivalence(structure)),
+        metal_atom,
+    )
 
 
 def _with_chelated_metals_split(structure, metal_atom):
-    """Move each chelated metal into an ion residue of its own, bonded by coordination;
-    METAL_ORIGIN keeps where it sat, for export to put it back."""
     template = _template_array(structure)
     if template.bonds is None:
         return structure
@@ -268,50 +281,40 @@ def _with_chelated_metals_split(structure, metal_atom):
     structure = structure.copy()
     template = _template_array(structure)
     bonds = template.bonds.as_array()
-    touches = numpy.isin(bonds[:, 0], list(moved)) | numpy.isin(
-        bonds[:, 1], list(moved)
-    )
+    moved_list = list(moved)
+    touches = numpy.isin(bonds[:, 0], moved_list) | numpy.isin(bonds[:, 1], moved_list)
     bonds[touches, 2] = biotite.structure.BondType.COORDINATION
-    bond_list = biotite.structure.BondList(template.array_length(), bonds)
+    structure.bonds = biotite.structure.BondList(template.array_length(), bonds)
 
-    next_id = {}
-    for chain in numpy.unique(structure.chain_id):
-        next_id[chain] = int(structure.res_id[structure.chain_id == chain].max()) + 1
+    next_id = {
+        c: int(structure.res_id[structure.chain_id == c].max()) + 1
+        for c in numpy.unique(structure.chain_id)
+    }
     origin = numpy.full(template.array_length(), "", dtype=object)
     if METAL_ORIGIN in structure.get_annotation_categories():
         origin[:] = structure.get_annotation(METAL_ORIGIN)
     for i, (name3, atom_name) in sorted(moved.items()):
-        origin[i] = "\t".join(
-            str(a[i])
-            for a in (
-                structure.res_id,
-                structure.ins_code,
-                structure.res_name,
-                structure.atom_name,
-            )
+        origin[i] = (
+            f"{structure.res_id[i]}\t{structure.ins_code[i]}\t"
+            f"{structure.res_name[i]}\t{structure.atom_name[i]}"
         )
         chain = structure.chain_id[i]
-        structure.res_name[i] = name3
-        structure.atom_name[i] = atom_name
+        structure.res_name[i], structure.atom_name[i] = name3, atom_name
         structure.res_id[i] = next_id[chain]
         next_id[chain] += 1
         structure.hetero[i] = True
-    structure.bonds = bond_list
     structure.set_annotation(METAL_ORIGIN, origin.astype(str))
     # each ion follows the component it came from, so residues stay contiguous
     order, components = [], set()
     for start, stop in zip(starts[:-1], starts[1:]):
-        members = range(start, stop)
-        order += [i for i in members if i not in moved]
-        order += [i for i in members if i in moved]
-        kept = [i for i in members if i not in moved]
-        if kept and len(kept) < len(members):
+        kept = [i for i in range(start, stop) if i not in moved]
+        split = [i for i in range(start, stop) if i in moved]
+        order.extend(kept)
+        order.extend(split)
+        if kept and split:
             components.add(str(template.res_name[kept[0]]))
     registry = getattr(structure, "_custom_ccd_registry", None)
-    if isinstance(structure, biotite.structure.AtomArrayStack):
-        structure = structure[:, order]
-    else:
-        structure = structure[order]
+    structure = structure[..., order]
     if registry:
         structure._custom_ccd_registry = _without_chelated_metals(
             registry, components, _ion_elements(metal_atom)
@@ -320,7 +323,6 @@ def _with_chelated_metals_split(structure, metal_atom):
 
 
 def _ion_elements(metal_atom):
-    """Elements of the ions a chelated metal can become."""
     return {
         ion["element"].upper()
         for ion in _metal_table()["ions"]
@@ -329,8 +331,6 @@ def _ion_elements(metal_atom):
 
 
 def _without_chelated_metals(registry, components, elements):
-    """Component templates as their split residues are: no metal, and no declared
-    stereo on its partners (a heme pyrrole N is planar without it)."""
     out = dict(registry)
     for name in components:
         template = registry.get(name)
@@ -353,15 +353,8 @@ def _without_chelated_metals(registry, components, elements):
 def _validate_filtered_covalent_partners(
     array, co, atom_res, valid_res, res_names, cut_partners=frozenset()
 ):
-    """Allow sequential backbone gaps, but not a dangling chemical partner.
-
-    This runs only when a non-water residue is removed. Complete structures
-    and ordinary water filtering need no extra bond-table scan.
-    """
     if array.bonds is None:
         return
-    # A residue whose covalent bond ligand preparation already cut, because the
-    # caller passed strict_ligands=False, is a partner it was told to drop.
     removed = ~valid_res & ~numpy.isin(
         res_names, list(_SOLVENT_RESIDUE_NAMES.union(cut_partners))
     )
@@ -441,47 +434,53 @@ def _filter_supported_atoms_and_connectivity(  # noqa: C901
     unknown_residues: str = "drop",
 ):
     template = _template_array(biotite_structure)
-    biotite_residue_starts = biotite.structure.get_residue_starts(template)
+    starts_with_stop = biotite.structure.get_residue_starts(
+        template, add_exclusive_stop=True
+    )
+    biotite_residue_starts = starts_with_stop[:-1]
     valid_res = _supported_residues(
         template, co, biotite_residue_starts, unknown_residues
     )
 
-    # Filter residues missing mainchain atoms required for rotamer building.
-    # Only atoms present in every variant count as required, so an atom a terminus
-    # patch removes (the DNA 5' phosphate) does not disqualify the residue.
-    # Residues with no mainchain definition (non-polymer) are skipped.
     n_missing_mainchain = 0
     if filter_missing_mainchain:
-        atom_names = biotite_structure.atom_name
-        if isinstance(biotite_structure, biotite.structure.AtomArrayStack):
-            coords = biotite_structure.coord  # (n_poses, n_atoms, 3)
-        else:
-            coords = biotite_structure.coord[numpy.newaxis, :]  # (1, n_atoms, 3)
-        residue_ends = numpy.append(
-            biotite_residue_starts[1:], biotite_structure.array_length()
+        atom_names = template.atom_name.tolist()
+        res_names = template.res_name.tolist()
+        all_resolved = (
+            numpy.isfinite(biotite_structure.coord)
+            .all(
+                axis=(
+                    (0, 2)
+                    if isinstance(biotite_structure, biotite.structure.AtomArrayStack)
+                    else 1
+                )
+            )
+            .tolist()
         )
+        starts_list = starts_with_stop.tolist()
+        required_map = co.restypes_required_mainchain_atoms
+        atom_index_map = co.restypes_atom_index_mapping
         for i in range(len(valid_res)):
             if not valid_res[i]:
                 continue
-            start, end = biotite_residue_starts[i], residue_ends[i]
-            res_name3 = biotite_structure.res_name[start]
-            required = co.restypes_required_mainchain_atoms.get(res_name3)
+            start, end = starts_list[i], starts_list[i + 1]
+            res_name3 = res_names[start]
+            required = required_map.get(res_name3)
             if not required:
                 continue
-            mapping = co.restypes_atom_index_mapping[res_name3]
-            resolved = numpy.isfinite(coords[:, start:end, :]).all(axis=(0, 2))
+            mapping = atom_index_map[res_name3]
             present = {
-                mapping[name]
-                for name in atom_names[start:end][resolved]
-                if name in mapping
+                mapping[atom_names[j]]
+                for j in range(start, end)
+                if all_resolved[j] and atom_names[j] in mapping
             }
             missing = {name for name in required if mapping[name] not in present}
             if missing:
                 logger.warning(
                     "Residue %s %s %d is missing mainchain atoms %s; skipping",
-                    biotite_structure.chain_id[start],
+                    template.chain_id[start],
                     res_name3,
-                    biotite_structure.res_id[start],
+                    template.res_id[start],
                     sorted(missing),
                 )
                 valid_res[i] = False
@@ -494,7 +493,10 @@ def _filter_supported_atoms_and_connectivity(  # noqa: C901
             "A PoseStack needs resolved backbones; rebuild them first or pass "
             "complete coordinates."
         )
-    atom_res = biotite.structure.get_all_residue_positions(template)
+    atom_res = numpy.repeat(
+        numpy.arange(len(biotite_residue_starts), dtype=numpy.intp),
+        numpy.diff(starts_with_stop),
+    )
     _validate_filtered_covalent_partners(
         template,
         co,
@@ -522,44 +524,28 @@ def _extract_residue_metadata(
     biotite_structure: biotite.structure.AtomArray | biotite.structure.AtomArrayStack,
     not_connected,
 ):
-    biotite_residue_starts = biotite.structure.get_residue_starts(biotite_structure)
-
-    # Residue labels are not chain identities. Biotite's get_chain_starts also
-    # splits whenever res_id decreases, turning a reversed chain into one chain
-    # per residue. Work at residue granularity and retain explicit symmetry IDs.
-    # Author chain labels can be shared by a polymer and separate ligand
-    # entities. That must not hide the polymer's terminal boundary.
-    keys = ["chain_id"]
-    if "entity_id" in biotite_structure.get_annotation_categories():
-        keys.append("entity_id")
-    if "sym_id" in biotite_structure.get_annotation_categories():
-        keys.append("sym_id")
-    boundaries = numpy.zeros(max(0, len(biotite_residue_starts) - 1), dtype=bool)
+    starts = biotite.structure.get_residue_starts(biotite_structure)
+    # Residue labels are not chain identities; Biotite's get_chain_starts splits
+    # whenever res_id decreases. Retain explicit entity/symmetry IDs.
+    cats = biotite_structure.get_annotation_categories()
+    keys = [k for k in ("chain_id", "entity_id", "sym_id") if k in cats]
+    boundaries = numpy.zeros(max(0, len(starts) - 1), dtype=bool)
     for key in keys:
-        values = biotite_structure.get_annotation(key)[biotite_residue_starts]
-        boundaries |= values[1:] != values[:-1]
-    biotite_chain_id_for_res = numpy.cumsum(numpy.r_[0, boundaries])[
-        : len(biotite_residue_starts)
-    ]
+        vals = biotite_structure.get_annotation(key)[starts]
+        boundaries |= vals[1:] != vals[:-1]
+    chain_id_for_res = numpy.cumsum(numpy.r_[0, boundaries])[: len(starts)]
 
-    if len(biotite_chain_id_for_res) > 1:
-        res_is_disconnected_from_neighbor = (
-            biotite_chain_id_for_res[1:] != biotite_chain_id_for_res[:-1]
-        )
-        not_connected[1:, 0] &= ~res_is_disconnected_from_neighbor
-        not_connected[:-1, 1] &= ~res_is_disconnected_from_neighbor
+    if len(chain_id_for_res) > 1:
+        diff = chain_id_for_res[1:] != chain_id_for_res[:-1]
+        not_connected[1:, 0] &= ~diff
+        not_connected[:-1, 1] &= ~diff
 
-    biotite_chain_labels = biotite_structure.chain_id[biotite_residue_starts]
-    biotite_insertion_codes = biotite_structure.ins_code[biotite_residue_starts]
-    biotite_residue_labels, biotite_residues = biotite.structure.get_residues(
-        biotite_structure
-    )
     return (
-        biotite_chain_id_for_res,
-        biotite_chain_labels,
-        biotite_insertion_codes,
-        biotite_residue_labels,
-        biotite_residues,
+        chain_id_for_res,
+        biotite_structure.chain_id[starts],
+        biotite_structure.ins_code[starts],
+        biotite_structure.res_id[starts],
+        biotite_structure.res_name[starts],
     )
 
 
@@ -666,12 +652,94 @@ def detected_metal_bonds_from_biotite(biotite_structure, co, chemdb):
     return detected_metal_bonds_for_canonical(biotite_structure, co, chemdb, host)
 
 
+def _can_skip_pass2_termini(structure, base_chemdb, new_chemdb, new_co) -> bool:
+    """True when residues appended to ``base_chemdb`` cannot change Pass-1 termini checks."""
+    if new_chemdb is base_chemdb and new_co is None:
+        return True
+    from tmol_core.io.input_termini import _parent_prefix
+
+    cur = new_chemdb
+    while cur is not base_chemdb:
+        parent, _ = _parent_prefix(cur)
+        if parent is None:
+            return False
+        cv, pv = getattr(cur, "variants", None), getattr(parent, "variants", None)
+        if cv is not pv and cv != pv:
+            return False
+        cur = parent
+    tail = new_chemdb.residues[len(base_chemdb.residues) :]
+    base_names = {r.base_name for r in base_chemdb.residues}
+    if any(
+        r.base_name in base_names
+        or any(c.name in ("up", "down") for c in r.connections)
+        for r in tail
+    ):
+        return False
+    base_co = CanonicalOrdering.from_chemdb(base_chemdb)
+    eff_co = new_co if new_co is not None else CanonicalOrdering.from_chemdb(new_chemdb)
+    if (
+        eff_co.up_termini_patches != base_co.up_termini_patches
+        or eff_co.down_termini_patches != base_co.down_termini_patches
+        or {k: v for k, v in eff_co.termini_only_atoms.items() if v}
+        != {k: v for k, v in base_co.termini_only_atoms.items() if v}
+    ):
+        return False
+    if not tail:
+        return True
+    tail_classes = {r.io_equiv_class for r in tail}
+    if not tail_classes.isdisjoint(base_co.restype_io_equiv_classes):
+        return False
+    template = _template_array(structure)
+    elems = template.element
+    is_h = (elems == "H") | (elems == "D") | (elems == "h") | (elems == "d")
+    if is_h.any():
+        tail_res = tail_classes | {
+            a.name3 for a in new_chemdb.name3_aliases if a.read_as in tail_classes
+        }
+        in_tail_h = is_h & numpy.isin(template.res_name, list(tail_res))
+        if in_tail_h.any():
+            if template.bonds is None:
+                return False
+            bonds = template.bonds.as_array()
+            bound = numpy.zeros(template.array_length(), dtype=bool)
+            if len(bonds):
+                bound[bonds[:, :2]] = True
+            if numpy.any(in_tail_h & ~bound):
+                return False
+    return True
+
+
+_BACKBONE_CONNECTIONS = WeakIdentityLRU()
+
+
+def _backbone_connections(chemdb) -> dict[str, tuple[str | None, str | None]]:
+    def _build():
+        backbone: dict[str, tuple[str | None, str | None]] = {}
+        for residue in chemdb.residues:
+            conns = {
+                c.name: c.atom for c in residue.connections if c.name in ("up", "down")
+            }
+            cls = residue.io_equiv_class
+            prev = backbone.get(cls, (None, None))
+            backbone[cls] = (prev[0] or conns.get("up"), prev[1] or conns.get("down"))
+        return backbone, tuple(chemdb.residues)
+
+    backbone, snap = _BACKBONE_CONNECTIONS.get_or_create(chemdb, (), _build)
+    if len(chemdb.residues) != len(snap) or any(
+        a is not b for a, b in zip(chemdb.residues, snap)
+    ):
+        backbone = _build()[0]
+    return backbone
+
+
 def _with_input_hydrogens(
     biotite_structure,
     ph,
     co,
     chemdb,
     find_metal_coordination,
+    *,
+    skip_termini: bool = False,
 ):
     """The input with AtomWorks' protonation of residues lacking hydrogens (only
     ``co``'s if given), seeing detected metal bonds and ``chemdb`` backbone links."""
@@ -688,8 +756,13 @@ def _with_input_hydrogens(
         _with_atomworks_hydrogens,
     )
 
-    biotite_structure = _with_stated_termini(biotite_structure, chemdb, co)
-    _validate_connection_hydrogens(biotite_structure, chemdb)
+    if not skip_termini:
+        biotite_structure = _with_stated_termini(biotite_structure, chemdb, co)
+        _validate_connection_hydrogens(biotite_structure, chemdb)
+    template = _template_array(biotite_structure)
+    categories = template.get_annotation_categories()
+    if PROTONATION_VARIANT in categories:
+        return biotite_structure
     aliases = {a.name3: a.read_as for a in chemdb.name3_aliases}
     names = None
     if co is not None:
@@ -699,38 +772,39 @@ def _with_input_hydrogens(
             default_canonical_ordering().restype_io_equiv_classes
         )
         names |= {alias for alias, name in aliases.items() if name in names}
-    template = _template_array(biotite_structure)
     forms = _database_forms(chemdb)
-    if PROTONATION_VARIANT in template.get_annotation_categories() or (
-        EXPLICIT_TERMINI not in template.get_annotation_categories()
-        and not _residues_lacking_hydrogens(biotite_structure, names, forms)[1].any()
-    ):
-        return biotite_structure
+    lacking_info = None
+    if EXPLICIT_TERMINI not in categories:
+        lacking_info = _residues_lacking_hydrogens(biotite_structure, names, forms)
+        if not lacking_info[1].any():
+            return biotite_structure
     metal_atom = _metal_atom_names(chemdb=chemdb)
-    biotite_structure = _with_input_chemistry_normalized(
-        _normalize_input_identifiers(biotite_structure, aliases), metal_atom
-    )
+    ident_norm = _normalize_input_identifiers(biotite_structure, aliases)
+    split = _with_input_chemistry_normalized(ident_norm, metal_atom)
+    if ident_norm is not biotite_structure or split is not ident_norm:
+        # Only re-scan lacking hydrogens if chemistry/splits actually changed structure
+        if (
+            ident_norm is not biotite_structure
+            or split.array_length() != ident_norm.array_length()
+            or not numpy.array_equal(split.res_name, ident_norm.res_name)
+        ):
+            lacking_info = None
+    biotite_structure = split
     coordination = None
     res_name = _template_array(biotite_structure).res_name
     if find_metal_coordination and numpy.isin(res_name, list(metal_atom)).any():
         coordination = detected_metal_bonds_from_biotite(
             biotite_structure, co or default_canonical_ordering(), chemdb
         )
-    backbone = {}
-    for residue in chemdb.residues:
-        connection = {c.name: c.atom for c in residue.connections}
-        up, down = backbone.get(residue.io_equiv_class, (None, None))
-        backbone[residue.io_equiv_class] = (
-            up or connection.get("up"),
-            down or connection.get("down"),
-        )
+
     return _with_atomworks_hydrogens(
         biotite_structure,
         ph=ph,
         residue_names=names,
         coordination=coordination,
-        backbone=backbone,
+        backbone=_backbone_connections(chemdb),
         forms=forms,
+        _lacking_info=lacking_info,
     )
 
 
@@ -741,6 +815,11 @@ def pose_build_result(pose, details, *, context, return_missing):
     if return_missing or len(details) > 1:
         return pose, details
     return pose
+
+
+_PRE_PROTONATED_INPUT: ContextVar[tuple[object, object, float] | None] = ContextVar(
+    "tmol_pre_protonated_input", default=None
+)
 
 
 def prepare_pose_input(
@@ -757,6 +836,8 @@ def prepare_pose_input(
     **options,
 ):
     """Use the same protonation states for ligand typing and pose construction."""
+    pre_protonated = False
+    base_chemdb = None
     if context is not None:
         if param_db is not None or options.get("ligand_params_files"):
             raise ValueError(
@@ -767,31 +848,53 @@ def prepare_pose_input(
             raise ValueError(
                 "context= already contains prepared ligands; do not also pass prepare_ligands=True."
             )
+        _check_multimodel_stereo(
+            structure, context.parameter_database, default_database()
+        )
     else:
+        token = None
         if prepare_ligands and atom37_coords is None:
             # Keep residue-specific hydrogen assignments. Once a ligand has been
             # registered, the second pass defers to its prepared chemistry.
+            base_chemdb = (param_db or default_database()).chemical
             structure = _with_input_hydrogens(
                 structure,
                 ligand_ph,
                 None,
-                (param_db or default_database()).chemical,
+                base_chemdb,
                 find_metal_coordination,
             )
-        context = build_context(
+            pre_protonated = True
+            token = _PRE_PROTONATED_INPUT.set(
+                (structure, base_chemdb, float(ligand_ph))
+            )
+        try:
+            context = build_context(
+                structure,
+                param_db=param_db,
+                prepare_ligands=prepare_ligands,
+                ligand_ph=ligand_ph,
+                **options,
+            )
+        finally:
+            if token is not None:
+                _PRE_PROTONATED_INPUT.reset(token)
+    if atom37_coords is None and not (
+        pre_protonated and context.parameter_database.chemical is base_chemdb
+    ):
+        skip_termini = pre_protonated and _can_skip_pass2_termini(
             structure,
-            param_db=param_db,
-            prepare_ligands=prepare_ligands,
-            ligand_ph=ligand_ph,
-            **options,
+            base_chemdb,
+            context.parameter_database.chemical,
+            context.canonical_ordering,
         )
-    if atom37_coords is None:
         structure = _with_input_hydrogens(
             structure,
             ligand_ph,
             context.canonical_ordering,
             context.parameter_database.chemical,
             find_metal_coordination,
+            skip_termini=skip_termini,
         )
     return structure, context
 
@@ -804,6 +907,216 @@ class ContextPreparation:
     fragment_definitions: object
     cut_covalent_partners: object
     use_default_context: bool
+
+
+def _check_multimodel_stereo(structure, db, default_db) -> None:
+    if not (
+        isinstance(structure, biotite.structure.AtomArrayStack)
+        and len(structure) > 1
+        and db is not default_db
+    ):
+        return
+    default_bases = {r.base_name for r in default_db.chemical.residues}
+    default_names = {
+        n
+        for r in default_db.chemical.residues
+        for n in (r.base_name, r.io_equiv_class, r.name3)
+        if n
+    }
+    nonstandard = {
+        n
+        for r in db.chemical.residues
+        if r.base_name not in default_bases
+        for n in (r.base_name, r.io_equiv_class, r.name3)
+        if n and n not in default_names
+    }
+    _validate_multimodel_ligand_stereochemistry(
+        structure, nonstandard, chemical=db.chemical
+    )
+
+
+def _residue_with_covalent_neighbors(
+    model, start: int, end: int, internal_bonds, ext_indices, cross_bonds
+):
+    """Build an AtomArray for one residue plus covalently bonded external atoms."""
+    reindexed = internal_bonds.astype(int, copy=True) if len(internal_bonds) else None
+    if reindexed is not None:
+        reindexed[:, :2] -= int(start)
+    if not ext_indices:
+        sub = model[start:end]
+        if reindexed is not None and (
+            sub.bonds is None or len(sub.bonds.as_array()) != len(reindexed)
+        ):
+            sub = sub.copy()
+            sub.bonds = biotite.structure.BondList(len(sub), reindexed)
+        return sub, 0
+    sub = model[
+        numpy.concatenate(
+            [numpy.arange(start, end, dtype=int), numpy.asarray(ext_indices, dtype=int)]
+        )
+    ]
+    ext_pos = {ext_idx: (end - start) + r for r, ext_idx in enumerate(ext_indices)}
+    any_b, single_b = int(biotite.structure.BondType.ANY), int(
+        biotite.structure.BondType.SINGLE
+    )
+    rows = [reindexed] if reindexed is not None else []
+    if cross_bonds:
+        rows.append(
+            numpy.asarray(
+                [
+                    (i - start, ext_pos[e], single_b if bt == any_b else bt)
+                    for i, e, bt in cross_bonds
+                ],
+                dtype=int,
+            )
+        )
+    sub.bonds = biotite.structure.BondList(
+        len(sub), numpy.vstack(rows) if rows else numpy.empty((0, 3), dtype=int)
+    )
+    return sub, len(ext_indices)
+
+
+def _ligand_stereochemistry_signature(residue, res_name: str, n_external: int = 0):
+    """Observed tetrahedral chiral centers and double-bond stereo for one residue."""
+    from rdkit import Chem
+    from tmol_core.ligand._rdkit_mol import (
+        _assign_stereochemistry_from_3d,
+        _rdkit_mol_from_ligand_atom_array,
+    )
+
+    mol = _rdkit_mol_from_ligand_atom_array(
+        residue, res_name=res_name, keep_hydrogens=False
+    )
+    n_internal = mol.GetNumAtoms() - n_external
+    if n_external:
+        for rank in range(n_external):
+            mol.GetAtomWithIdx(n_internal + rank).SetIsotope(200 + rank)
+        _assign_stereochemistry_from_3d(mol)
+    Chem.AssignStereochemistry(mol, cleanIt=True, force=True)
+    return (
+        tuple(
+            (a.GetIdx(), int(a.GetChiralTag()))
+            for a in mol.GetAtoms()
+            if a.GetIdx() < n_internal
+            and a.GetChiralTag() != Chem.ChiralType.CHI_UNSPECIFIED
+        ),
+        tuple(
+            (b.GetIdx(), int(b.GetStereo()), tuple(b.GetStereoAtoms()))
+            for b in mol.GetBonds()
+            if b.GetStereo() != Chem.BondStereo.STEREONONE
+        ),
+    )
+
+
+def _chemical_internal_bonds(template, start: int, end: int, res_name: str, chemical):
+    """Synthesize global-indexed intra-residue bonds from chemical definitions."""
+    empty = numpy.empty((0, 3), dtype=int)
+    if chemical is None:
+        return empty
+    from tmol_core.chemical.bond_orders import _bond_type_name
+
+    atom_to_idx = {
+        str(n).strip(): start + off
+        for off, n in enumerate(template.atom_name[start:end])
+    }
+    candidates = [
+        r for r in chemical.residues if r.name == res_name or r.base_name == res_name
+    ]
+    if not candidates:
+        return empty
+    best = max(
+        candidates,
+        key=lambda r: (r.name == res_name, sum(a.name in atom_to_idx for a in r.atoms)),
+    )
+    bt_enum = biotite.structure.BondType
+    single = int(bt_enum.SINGLE)
+    rows = [
+        (ia, ib, int(getattr(bt_enum, _bond_type_name(bond), single)))
+        for bond in best.bonds
+        if (ia := atom_to_idx.get(bond[0])) is not None
+        and (ib := atom_to_idx.get(bond[1])) is not None
+        and ia != ib
+    ]
+    return numpy.asarray(rows, dtype=int) if rows else empty
+
+
+def _validate_multimodel_ligand_stereochemistry(
+    structure, prepared_names, *, chemical=None
+) -> None:
+    """Require all models in an AtomArrayStack to agree on prepared ligand stereo."""
+    if not prepared_names or len(structure) <= 1:
+        return
+    from atomworks.constants import METAL_ELEMENTS
+
+    template = structure[0]
+    empty = numpy.empty((0, 3), dtype=int)
+    all_bonds = template.bonds.as_array() if template.bonds is not None else empty
+    if not len(all_bonds) and chemical is None:
+        return
+    elements = template.element
+    starts = biotite.structure.get_residue_starts(template, add_exclusive_stop=True)
+    for start, end in zip(starts[:-1], starts[1:]):
+        res_name = str(template.res_name[start])
+        if res_name not in prepared_names:
+            continue
+        if len(all_bonds):
+            a_in = (all_bonds[:, 0] >= start) & (all_bonds[:, 0] < end)
+            b_in = (all_bonds[:, 1] >= start) & (all_bonds[:, 1] < end)
+            internal_bonds, cross_mask = all_bonds[a_in & b_in], a_in ^ b_in
+        else:
+            internal_bonds, cross_mask = empty, ()
+        if chemical is not None:
+            chem_bonds = _chemical_internal_bonds(
+                template, int(start), int(end), res_name, chemical
+            )
+            if len(chem_bonds):
+                seen = {
+                    (min(int(a), int(b)), max(int(a), int(b)))
+                    for a, b, _ in internal_bonds
+                }
+                extra = [
+                    r
+                    for r in chem_bonds
+                    if (min(int(r[0]), int(r[1])), max(int(r[0]), int(r[1])))
+                    not in seen
+                ]
+                if extra:
+                    ex = numpy.asarray(extra, dtype=int)
+                    internal_bonds = (
+                        numpy.vstack([internal_bonds, ex])
+                        if len(internal_bonds)
+                        else ex
+                    )
+        cross_bonds, ext_set = [], set()
+        for a, b, btype in all_bonds[cross_mask] if numpy.any(cross_mask) else ():
+            ia, ie = (int(a), int(b)) if start <= a < end else (int(b), int(a))
+            elem = str(elements[ie]).upper()
+            if elem not in ("H", "D") and elem not in METAL_ELEMENTS:
+                ext_set.add(ie)
+                cross_bonds.append((ia, ie, int(btype)))
+        if not len(internal_bonds) and not cross_bonds:
+            continue
+        ext_indices = sorted(ext_set)
+        ref_res, n_ext = _residue_with_covalent_neighbors(
+            template, start, end, internal_bonds, ext_indices, cross_bonds
+        )
+        ref_sig = _ligand_stereochemistry_signature(ref_res, res_name, n_ext)
+        for model_idx in range(1, len(structure)):
+            model_res, _ = _residue_with_covalent_neighbors(
+                structure[model_idx],
+                start,
+                end,
+                internal_bonds,
+                ext_indices,
+                cross_bonds,
+            )
+            if _ligand_stereochemistry_signature(model_res, res_name, n_ext) != ref_sig:
+                raise ValueError(
+                    "Multi-model AtomArrayStack has inconsistent ligand "
+                    f"stereochemistry for {template.chain_id[start]}:"
+                    f"{template.res_id[start]}{template.ins_code[start]}:{res_name} "
+                    f"between model 0 and model {model_idx}"
+                )
 
 
 def prepare_structure_context(
@@ -841,23 +1154,35 @@ def prepare_structure_context(
             strict_atom_types=strict_atom_types,
         )
     chemical = (db or default_database()).chemical
+    pre = _PRE_PROTONATED_INPUT.get()
+    already_protonated = (
+        pre is not None
+        and pre[0] is structure
+        and pre[1] is chemical
+        and pre[2] == float(ligand_ph)
+    )
     structure = _normalize_input_identifiers(
         structure, {alias.name3: alias.read_as for alias in chemical.name3_aliases}
     )
+    normalized_same = already_protonated and structure is pre[0]
+    default_db = default_database()
+    if not prepare_ligands:
+        structure = _with_chelated_metals_split(
+            structure, _metal_atom_names(chemdb=chemical)
+        )
+        out_db = db or default_db
+        _check_multimodel_stereo(structure, out_db, default_db)
+        return ContextPreparation(structure, out_db, None, (), frozenset(), db is None)
     structure = _with_input_chemistry_normalized(
         structure, _metal_atom_names(chemdb=chemical)
     )
-    if prepare_ligands:
+    if not (normalized_same and structure is pre[0]):
         structure = _with_input_hydrogens(structure, ligand_ph, None, chemical, True)
     structure, coordinating_atoms = _without_metal_coordination_bonds(structure)
-    if not prepare_ligands:
-        return ContextPreparation(
-            structure, db or default_database(), None, (), frozenset(), db is None
-        )
     using_default = db is None
     db, ordering, fragments, cut_partners = ligand_preparer(
-        structure,
-        param_db=db or default_database(),
+        _template_array(structure),
+        param_db=db or default_db,
         ph=ligand_ph,
         strict_atom_types=strict_atom_types,
         params_files=ligand_params_files,
@@ -870,13 +1195,14 @@ def prepare_structure_context(
         coordinating_atoms=coordinating_atoms,
         input_hydrogen_names=ligand_hydrogens != "rebuild",
     )
+    _check_multimodel_stereo(structure, db, default_db)
     return ContextPreparation(
         structure,
         db,
         ordering,
         fragments,
         cut_partners,
-        using_default and db is default_database() and not fragments,
+        using_default and db is default_db and not fragments,
     )
 
 
