@@ -241,10 +241,11 @@ namespace detail {
 
 // Two-pass count-then-fill rotamer dispatch (rot_pair_body<false> followed by
 // rot_pair_body<true>) must evaluate every floating-point predicate identically
-// across passes, even when loop nesting differs or CUDA compiles with
-// --use_fast_math / -fmad=true. Pinning the rounding and FMA order keeps
-// count and fill bit-identical on 1-ULP boundary pairs across CUDA, CPU, and
-// Metal.
+// across passes even when loop nesting differs (nr2 > 32 on CUDA). Under CUDA
+// --use_fast_math / -fmad=true, explicit round-to-nearest intrinsics prevent
+// NVCC from fusing or reordering FMAs differently between passes. On CPU and
+// Metal these lower to ordinary inline arithmetic matching CUDA's non-FMA
+// evaluation order.
 template <typename Real>
 TMOL_HOST_DEVICE_FUNC Real strict_add(Real a, Real b) {
 #ifdef __CUDA_ARCH__
@@ -298,21 +299,9 @@ TMOL_HOST_DEVICE_FUNC Real strict_div(Real a, Real b) {
 }
 
 template <typename Real>
-TMOL_HOST_DEVICE_FUNC Real strict_fma(Real a, Real b, Real c) {
-#ifdef __CUDA_ARCH__
-  if constexpr (sizeof(Real) == sizeof(float)) {
-    return __fmaf_rn(a, b, c);
-  } else {
-    return __fma_rn(a, b, c);
-  }
-#else
-  return tmol::portable::math::fma(a, b, c);
-#endif
-}
-
-template <typename Real>
 TMOL_HOST_DEVICE_FUNC Real strict_sum_sq3(Real a, Real b, Real c) {
-  return strict_fma(c, c, strict_fma(b, b, strict_mul(a, a)));
+  return strict_add(
+      strict_add(strict_mul(a, a), strict_mul(b, b)), strict_mul(c, c));
 }
 
 template <typename Real>
@@ -370,8 +359,9 @@ TMOL_HOST_DEVICE_FUNC bool aabb_gap_within_reach(
   // min_normal. By the Euclidean triangle inequality, adding 2 * min_normal (>
   // sqrt(3) * min_normal) keeps both per-axis and L2 tests conservative across
   // all finite coordinates.
-  Real const axis_tol =
-      detail::strict_fma(reach, slack, detail::strict_mul(Real(2), min_normal));
+  Real const axis_tol = detail::strict_add(
+      detail::strict_mul(reach, slack),
+      detail::strict_mul(Real(2), min_normal));
   if (!(axis_tol < finite_max * Real(0.5))) return true;
   if (gx > axis_tol || gy > axis_tol || gz > axis_tol) return false;
   Real const tol2 = detail::strict_mul(axis_tol, axis_tol);

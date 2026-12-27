@@ -430,33 +430,118 @@ def test_direct_hbond_inference_mode_and_zero_cuda_sync(
                     torch.cuda.set_sync_debug_mode("default")
 
 
-@pytest.mark.parametrize("nr2", [4, 40])
+def _init_boundary_rot_spheres(nr1: int, nr2: int, sphere_cols: int) -> torch.Tensor:
+    rot_spheres = torch.zeros((nr1 + nr2, sphere_cols), dtype=torch.float32)
+    # Keep filler rotamers far away so only placed pairs can interact.
+    rot_spheres[:, 0] = 1000.0
+    rot_spheres[:, 3] = 0.5
+    if sphere_cols == 10:
+        rot_spheres[:, 4:7] = rot_spheres[:, 0:3] - 0.5
+        rot_spheres[:, 7:10] = rot_spheres[:, 0:3] + 0.5
+    # Place an unconditional hit pair at (r1=0, r2=nr1) well separated from
+    # both filler and boundary rotamers so count >= 1 and fill always runs.
+    for idx in (0, nr1):
+        rot_spheres[idx, 0:3] = torch.tensor([-1000.0, 0.0, 0.0], dtype=torch.float32)
+        rot_spheres[idx, 3] = 1.0
+        if sphere_cols == 10:
+            rot_spheres[idx, 4:7] = rot_spheres[idx, 0:3] - 1.0
+            rot_spheres[idx, 7:10] = rot_spheres[idx, 0:3] + 1.0
+    return rot_spheres
+
+
+def _build_sphere_boundary_rot_spheres(
+    nr1: int,
+    nr2: int,
+    sphere_cols: int,
+    boundary_i: tuple[int, ...],
+    boundary_j: tuple[int, ...],
+    p1: list[float],
+    p2: list[float],
+    s1_rad: float,
+    s2_rad: float,
+) -> torch.Tensor:
+    rot_spheres = _init_boundary_rot_spheres(nr1, nr2, sphere_cols)
+    p1_t = torch.tensor(p1, dtype=torch.float32)
+    p2_t = torch.tensor(p2, dtype=torch.float32)
+    for i in boundary_i:
+        rot_spheres[i, 0:3] = p1_t
+        rot_spheres[i, 3] = s1_rad
+        if sphere_cols == 10:
+            rot_spheres[i, 4:7] = -100.0
+            rot_spheres[i, 7:10] = 100.0
+    for j in boundary_j:
+        rot_spheres[nr1 + j, 0:3] = p2_t
+        rot_spheres[nr1 + j, 3] = s2_rad
+        if sphere_cols == 10:
+            rot_spheres[nr1 + j, 4:7] = -100.0
+            rot_spheres[nr1 + j, 7:10] = 100.0
+    return rot_spheres
+
+
+def _build_aabb_boundary_rot_spheres(
+    nr1: int,
+    nr2: int,
+    boundary_i: tuple[int, ...],
+    boundary_j: tuple[int, ...],
+    gap: list[float],
+) -> torch.Tensor:
+    aabb_rot = _init_boundary_rot_spheres(nr1, nr2, 10)
+    gap_t = torch.tensor(gap, dtype=torch.float32)
+    for i in boundary_i:
+        aabb_rot[i, 0:3] = 0.0
+        aabb_rot[i, 3] = 20.0
+        aabb_rot[i, 4:7] = -1.0
+        aabb_rot[i, 7:10] = 0.0
+    for j in boundary_j:
+        aabb_rot[nr1 + j, 0:3] = gap_t
+        aabb_rot[nr1 + j, 3] = 20.0
+        aabb_rot[nr1 + j, 4:7] = gap_t
+        aabb_rot[nr1 + j, 7:10] = gap_t + 1.0
+    return aabb_rot
+
+
+@pytest.mark.parametrize("nr2", [4, 32, 33, 40])
 @pytest.mark.parametrize("sphere_cols", [4, 10])
 def test_rotamer_dispatch_page_count_fill_boundary_consistency(
     torch_device, nr2, sphere_cols
 ):
     # Regression test for 1-ULP FMA-contraction divergence between the count
     # and fill passes of rot_pair_body (notably when nr2 > 32 inverts loop
-    # nesting on CUDA). Both the sphere-overlap and AABB-gap predicates must
-    # emit identical counts and indices across passes, axis permutations, and
-    # devices without leaving unwritten tail slots or writing out of bounds.
+    # nesting on CUDA). Every case includes an unconditional hit pair (0, nr1)
+    # so fill always runs (never short-circuiting on count == 0), and asserts
+    # the exact expected [3, N] pair list on torch_device as well as exact
+    # agreement with CPU.
     bridge = _load_bridge()
     nr1 = 3
     reach = 6.0
+    boundary_i = (1, 2)
+    boundary_j = (1, 2, nr2 - 1)
 
-    # Sphere boundary pair (from 6f8b B=32 fast_relax): in FP32,
-    # fma(dz, dz, fma(dy, dy, dx*dx)) < thr^2 while
-    # fma(dz, dz, fma(dx, dx, dy*dy)) == thr^2.
+    # Sphere boundary pair (from 6f8b B=32 fast_relax): in FP32, non-FMA
+    # ((dx*dx + dy*dy) + dz*dz) equals thr^2 for perms (0, 1, 2) and (1, 0, 2)
+    # (False) and is 1 ULP below thr^2 for perm (2, 1, 0) (True), while CUDA
+    # --use_fast_math FMA contraction disagrees across count vs fill for
+    # (0, 1, 2) and (1, 0, 2).
     s1_xyz = (3.8424301147460938, -7.416165351867676, -23.752689361572266)
     s2_xyz = (10.334053039550781, 4.027215480804443, -18.333492279052734)
     s1_rad, s2_rad = 4.445690631866455, 3.7831478118896484
 
-    # AABB gap boundary pair: in FP32 with reach=6.0,
-    # fma(gz, gz, fma(gy, gy, gx*gx)) > tol2 while
-    # fma(gz, gz, fma(gx, gx, gy*gy)) == tol2.
+    # AABB gap boundary pair: in FP32 with reach=6.0, non-FMA
+    # ((gx*gx + gy*gy) + gz*gz) equals tol2 (True) across all three perms,
+    # while FMA contraction diverges across count vs fill for (0, 1, 2) and
+    # (1, 0, 2).
     aabb_gap = (2.5760629177093506, 1.9307255744934082, 5.06322717666626)
 
-    def _run_case(rot_spheres_cpu, block_spheres_cpu):
+    def _expected_pairs(include_boundary: bool) -> torch.Tensor:
+        pairs = [(0, nr1)]
+        if include_boundary:
+            pairs.extend((i, nr1 + j) for i in boundary_i for j in boundary_j)
+        return torch.tensor(
+            [[0] * len(pairs), [p[0] for p in pairs], [p[1] for p in pairs]],
+            dtype=torch.int32,
+        )
+
+    def _run_case(rot_spheres_cpu, block_spheres_cpu, expected_cpu):
         first_bt_cpu = torch.tensor([[0, 0]], dtype=torch.int32)
         counts_cpu = torch.tensor([[nr1, nr2]], dtype=torch.int32)
         starts_cpu = torch.tensor([[0, nr1]], dtype=torch.int32)
@@ -483,63 +568,33 @@ def test_rotamer_dispatch_page_count_fill_boundary_consistency(
             1,
             2,
         )
-        dev_cpu = dev_pairs.cpu()
-        torch.testing.assert_close(dev_cpu, cpu_pairs, rtol=0, atol=0)
-        if dev_cpu.shape[1] > 0:
-            assert (dev_cpu[0] == 0).all()
-            assert ((dev_cpu[1] >= 0) & (dev_cpu[1] < nr1)).all()
-            assert ((dev_cpu[2] >= nr1) & (dev_cpu[2] < nr1 + nr2)).all()
-            pairs_list = list(zip(dev_cpu[1].tolist(), dev_cpu[2].tolist()))
-            assert pairs_list == sorted(set(pairs_list))
+        torch.testing.assert_close(cpu_pairs, expected_cpu, rtol=0, atol=0)
+        torch.testing.assert_close(dev_pairs.cpu(), expected_cpu, rtol=0, atol=0)
 
-    for perm in ((0, 1, 2), (1, 0, 2), (2, 1, 0)):
+    block_spheres = torch.zeros((1, 2, sphere_cols), dtype=torch.float32)
+    block_spheres[0, :, 3] = 5000.0
+    if sphere_cols == 10:
+        block_spheres[0, :, 4:7] = -5000.0
+        block_spheres[0, :, 7:10] = 5000.0
+
+    for perm, sphere_hit in (((0, 1, 2), False), ((1, 0, 2), False), ((2, 1, 0), True)):
         # 1. Sphere-overlap 1-ULP boundary (with generous AABBs when 10-col).
-        rot_spheres = torch.zeros((nr1 + nr2, sphere_cols), dtype=torch.float32)
-        # Keep filler rotamers far away so only placed pairs are near the cutoff.
-        rot_spheres[:, 0] = 1000.0
-        rot_spheres[:, 3] = 0.5
-        if sphere_cols == 10:
-            rot_spheres[:, 4:7] = rot_spheres[:, 0:3] - 0.5
-            rot_spheres[:, 7:10] = rot_spheres[:, 0:3] + 0.5
-
-        p1 = [s1_xyz[k] for k in perm]
-        p2 = [s2_xyz[k] for k in perm]
-        for i in range(nr1):
-            rot_spheres[i, 0:3] = torch.tensor(p1, dtype=torch.float32)
-            rot_spheres[i, 3] = s1_rad
-            if sphere_cols == 10:
-                rot_spheres[i, 4:7] = -100.0
-                rot_spheres[i, 7:10] = 100.0
-        for j in (0, 1, nr2 - 1):
-            rot_spheres[nr1 + j, 0:3] = torch.tensor(p2, dtype=torch.float32)
-            rot_spheres[nr1 + j, 3] = s2_rad
-            if sphere_cols == 10:
-                rot_spheres[nr1 + j, 4:7] = -100.0
-                rot_spheres[nr1 + j, 7:10] = 100.0
-
-        block_spheres = torch.zeros((1, 2, sphere_cols), dtype=torch.float32)
-        block_spheres[0, :, 3] = 5000.0
-        if sphere_cols == 10:
-            block_spheres[0, :, 4:7] = -5000.0
-            block_spheres[0, :, 7:10] = 5000.0
-        _run_case(rot_spheres, block_spheres)
+        rot_spheres = _build_sphere_boundary_rot_spheres(
+            nr1,
+            nr2,
+            sphere_cols,
+            boundary_i,
+            boundary_j,
+            [s1_xyz[k] for k in perm],
+            [s2_xyz[k] for k in perm],
+            s1_rad,
+            s2_rad,
+        )
+        _run_case(rot_spheres, block_spheres, _expected_pairs(sphere_hit))
 
         # 2. AABB-gap 1-ULP boundary (overlapping spheres, AABB decides).
         if sphere_cols == 10:
-            gap = [aabb_gap[k] for k in perm]
-            aabb_rot = torch.zeros((nr1 + nr2, 10), dtype=torch.float32)
-            aabb_rot[:, 0] = 1000.0
-            aabb_rot[:, 3] = 0.5
-            aabb_rot[:, 4:7] = aabb_rot[:, 0:3] - 0.5
-            aabb_rot[:, 7:10] = aabb_rot[:, 0:3] + 0.5
-            for i in range(nr1):
-                aabb_rot[i, 0:3] = 0.0
-                aabb_rot[i, 3] = 20.0
-                aabb_rot[i, 4:7] = -1.0
-                aabb_rot[i, 7:10] = 0.0
-            for j in (0, 1, nr2 - 1):
-                aabb_rot[nr1 + j, 0:3] = torch.tensor(gap, dtype=torch.float32)
-                aabb_rot[nr1 + j, 3] = 20.0
-                aabb_rot[nr1 + j, 4:7] = torch.tensor(gap, dtype=torch.float32)
-                aabb_rot[nr1 + j, 7:10] = torch.tensor(gap, dtype=torch.float32) + 1.0
-            _run_case(aabb_rot, block_spheres)
+            aabb_rot = _build_aabb_boundary_rot_spheres(
+                nr1, nr2, boundary_i, boundary_j, [aabb_gap[k] for k in perm]
+            )
+            _run_case(aabb_rot, block_spheres, _expected_pairs(True))
