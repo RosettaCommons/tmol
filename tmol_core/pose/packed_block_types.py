@@ -2,6 +2,7 @@
 
 from collections.abc import Sequence
 from functools import cached_property
+import sys
 from typing import Any, ClassVar, Protocol, Self
 
 import attrs
@@ -53,6 +54,55 @@ def _wrap_set(value: ResidueTypeSet | None) -> _ResidueContext | None:
 
 def _wrap_index(value: _ResidueIndex | None) -> _ResidueContext | None:
     return _ResidueContext.wrap(value)
+
+
+def _upload_packed_arrays(
+    b: Backend, arrays: dict[str, numpy.ndarray], dev: Device
+) -> dict[str, Array]:
+    """Transfer same-dtype NumPy tables in one device upload per dtype."""
+    if b.device_kind(dev) == "cpu":
+        return {name: b.from_numpy(arr, device=dev) for name, arr in arrays.items()}
+    groups: dict[numpy.dtype, list[tuple[str, numpy.ndarray]]] = {}
+    for name, arr in arrays.items():
+        np_arr = numpy.asarray(arr, order="C")
+        groups.setdefault(np_arr.dtype, []).append((name, np_arr))
+    result: dict[str, Array] = {}
+    for dt, items in groups.items():
+        if len(items) == 1:
+            name, arr = items[0]
+            result[name] = b.from_numpy(arr, device=dev)
+            continue
+        total = sum(arr.size for _, arr in items)
+        if total == 0:
+            for name, arr in items:
+                result[name] = b.from_numpy(arr, device=dev)
+            continue
+        buf = numpy.empty(total, dtype=dt)
+        slices: list[tuple[str, int, int, tuple[int, ...]]] = []
+        offset = 0
+        for name, arr in items:
+            end = offset + arr.size
+            if arr.size:
+                buf[offset:end] = arr.ravel()
+            slices.append((name, offset, end, arr.shape))
+            offset = end
+        dev_buf = b.from_numpy(buf, device=dev)
+        views = [dev_buf[start:end].reshape(shape) for _, start, end, shape in slices]
+        if b.is_mutable:
+            torch_mod = sys.modules.get("torch") if b.name == "torch" else None
+            if torch_mod is not None and hasattr(torch_mod, "_foreach_copy_"):
+                dsts = [
+                    torch_mod.empty(shape, dtype=dev_buf.dtype, device=dev)
+                    for _, _, _, shape in slices
+                ]
+                torch_mod._foreach_copy_(dsts, views)
+            else:
+                dsts = [b.clone(v) for v in views]
+        else:
+            dsts = views
+        for (name, _, _, _), out in zip(slices, dsts):
+            result[name] = out
+    return result
 
 
 class _HostArray:
@@ -265,14 +315,15 @@ class PackedBlockTypes(PackedBlockTypesDeviceMixin):
         host = PackedBlockTypesData.from_restypes(
             chem_db, active_block_types, min_n_conn=2 if is_jax else 1
         )
-        values: dict[str, Array] = {}
+        raw: dict[str, numpy.ndarray] = {}
         for name in _ARRAY_FIELDS:
             arr = getattr(host, name)
             if is_jax and name == "atom_is_hydrogen":
                 arr = numpy.asarray(arr, dtype=bool)
             elif is_jax and name == "bond_indices":
                 arr = numpy.where(host.bond_is_real[..., None], arr, 0)
-            values[name] = b.from_numpy(arr, device=dev)
+            raw[name] = arr
+        values = _upload_packed_arrays(b, raw, dev)
         return cls(
             chem_db=chem_db,
             restype_set=restype_set,
@@ -413,7 +464,7 @@ class PackedBlockTypes(PackedBlockTypesDeviceMixin):
             },
         )
         for k, v in self.__dict__.items():
-            if k not in new_inst.__dict__:
+            if k not in new_inst.__dict__ and not k.endswith("_host_cache"):
                 setattr(new_inst, k, to_cpu(v))
         return new_inst
 
@@ -438,6 +489,35 @@ register_pytree_class(
 )
 
 
+def _store_host_cache(
+    pbt: PackedBlockTypes,
+    name: str,
+    host: numpy.ndarray,
+    source: Array,
+    b: Backend,
+) -> None:
+    ver = b.array_version(source)
+    if ver is None:
+        return
+    setattr(pbt, f"_{name}_host_cache", (host, source, ver))
+
+
+def _cached_host_array(
+    pbt: PackedBlockTypes, name: str, b: Backend
+) -> numpy.ndarray | None:
+    cached = getattr(pbt, f"_{name}_host_cache", None)
+    if cached is None:
+        return None
+    host, source, ver = cached
+    current = getattr(pbt, name, None)
+    if current is not source:
+        return None
+    cur_ver = b.array_version(current)
+    if cur_ver is None or cur_ver != ver:
+        return None
+    return host
+
+
 def _annotate_once(
     pbt: PackedBlockTypes, name: str, build: Any, dtype_name: str
 ) -> None:
@@ -445,7 +525,10 @@ def _annotate_once(
         return
     b = backend_for_array(pbt.n_atoms)
     dt = b.idx_dtype if dtype_name == "idx" else b.dtype(dtype_name)
-    setattr(pbt, name, b.from_numpy(build(b), device=pbt.device, dtype=dt))
+    host = numpy.asarray(build(b))
+    dev_arr = b.from_numpy(host, device=pbt.device, dtype=dt)
+    setattr(pbt, name, dev_arr)
+    _store_host_cache(pbt, name, host, dev_arr, b)
 
 
 def _annotate_packed_block_types_w_dslf_conn_inds(pbt: PackedBlockTypes) -> None:
@@ -474,14 +557,38 @@ def _annotate_packed_block_types_w_kinematic_conns(pbt: PackedBlockTypes) -> Non
 def _annotate_packed_block_types_w_conjugation_conns(pbt: PackedBlockTypes) -> None:
     if hasattr(pbt, "conjugation_conn"):
         return
-    _annotate_packed_block_types_w_kinematic_conns(pbt)
     from tmol_core.pack.conjugated import conjugation_connections
 
+    b = backend_for_array(pbt.n_atoms)
+    if not hasattr(pbt, "kinematic_conn"):
+        kin_host = numpy.asarray(
+            PackedBlockTypesData.join_kinematic_connections(
+                pbt.active_block_types, pbt.max_n_conn
+            ),
+            dtype=bool,
+        )
+        conj_host = numpy.asarray(
+            conjugation_connections(pbt.active_block_types, kin_host),
+            dtype=bool,
+        )
+        uploaded = _upload_packed_arrays(
+            b,
+            {"kinematic_conn": kin_host, "conjugation_conn": conj_host},
+            pbt.device,
+        )
+        pbt.kinematic_conn = uploaded["kinematic_conn"]
+        pbt.conjugation_conn = uploaded["conjugation_conn"]
+        _store_host_cache(pbt, "kinematic_conn", kin_host, pbt.kinematic_conn, b)
+        _store_host_cache(pbt, "conjugation_conn", conj_host, pbt.conjugation_conn, b)
+        return
+
+    kin_host = _cached_host_array(pbt, "kinematic_conn", b)
+    if kin_host is None:
+        kin_host = numpy.asarray(b.to_numpy(pbt.kinematic_conn), dtype=bool)
+        _store_host_cache(pbt, "kinematic_conn", kin_host, pbt.kinematic_conn, b)
     _annotate_once(
         pbt,
         "conjugation_conn",
-        lambda b: conjugation_connections(
-            pbt.active_block_types, b.to_numpy(pbt.kinematic_conn)
-        ),
+        lambda _b: conjugation_connections(pbt.active_block_types, kin_host),
         "bool",
     )
