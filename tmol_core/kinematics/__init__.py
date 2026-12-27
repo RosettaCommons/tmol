@@ -75,10 +75,13 @@ def _native_int32(value, name, ndim=1):
 
 
 def _parent_is_ordered(parent):
-    return not len(parent) or (
-        parent[0] == 0
-        and np.all((parent[1:] >= 0) & (parent[1:] < np.arange(1, len(parent))))
-    )
+    n = len(parent)
+    if not n:
+        return True
+    if parent[0] != 0:
+        return False
+    p = parent[1:]
+    return bool(np.all((p >= 0) & (p < np.arange(1, n, dtype=np.int32))))
 
 
 def _validate_parent_tree(parent):
@@ -90,7 +93,8 @@ def _validate_parent_tree(parent):
     if parent[0] != 0:
         raise ValueError("node zero must be the virtual root with zero indices")
     # Each node is visited at most once; storage order need not be topological.
-    state = np.zeros(n, dtype=np.uint8)
+    parent_list = parent.tolist()
+    state = bytearray(n)
     state[0] = 2
     for start in range(1, n):
         if state[start] == 2:
@@ -100,10 +104,11 @@ def _validate_parent_tree(parent):
         while state[node] == 0:
             state[node] = 1
             path.append(node)
-            node = int(parent[node])
+            node = parent_list[node]
         if state[node] == 1:
             raise ValueError(f"kinematic parent cycle involving node {node}")
-        state[path] = 2
+        for visited in path:
+            state[visited] = 2
     return False
 
 

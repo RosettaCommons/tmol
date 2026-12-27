@@ -92,10 +92,28 @@ def torsion_deltas(requests, targets, current):
 def collect_torsion_labels(pose_stack, pose, resolve_node, doftype):
     """Collect residue labels and bonded kinforest nodes for one pose."""
     labels, nodes = [], []
+    pdb = getattr(pose_stack, "pdb_info", None)
+    bti_row = None
+    active = None
+    if pdb is not None:
+        bti_row = to_numpy(pose_stack.block_type_ind[pose])
+        active = pose_stack.packed_block_types.active_block_types
+    block_label_cache: dict[int, str] = {}
     for _, block, torsion, name in _torsion_requests(pose_stack, pose, None, None):
         node = resolve_node(pose, block, torsion)
         if is_bonded_node(node, doftype):
-            labels.append(f"{residue_label(pose_stack, pose, block)} {name}")
+            res_lbl = block_label_cache.get(block)
+            if res_lbl is None:
+                if bti_row is not None:
+                    res_lbl = (
+                        f"{pdb.chain_labels[pose, block]} "
+                        f"{int(pdb.residue_labels[pose, block])} "
+                        f"{active[int(bti_row[block])].name3}"
+                    )
+                else:
+                    res_lbl = residue_label(pose_stack, pose, block)
+                block_label_cache[block] = res_lbl
+            labels.append(f"{res_lbl} {name}")
             nodes.append(node)
     return labels, nodes
 
