@@ -4,7 +4,9 @@ from dataclasses import dataclass, replace
 
 import numpy
 
+from tmol_core.io.pdb_writing import default_chain_labels
 from tmol_core.io.split_block_mapping import SplitBlockMapping
+from tmol_core.runtime import to_numpy
 
 
 def is_leading_run(items, of) -> bool:
@@ -95,30 +97,69 @@ def concatenate_split_mapping(packed_block_types, pose_stacks):
     return SplitBlockMapping(entries=tuple(combined_entries))
 
 
+def _pdb_field(pose, name: str):
+    info = getattr(pose, "pdb_info", None)
+    return None if info is None else getattr(info, name)
+
+
+def _default_block_metadata(pose, name: str, max_n_blocks: int) -> numpy.ndarray:
+    """Synthesize standard single-pose PDB metadata for real residues when missing."""
+    bti = getattr(pose, "block_type_ind", None)
+    if bti is not None:
+        bti_np = to_numpy(bti)
+        real = bti_np != -1
+        n_blocks = bti_np.shape[1]
+    else:
+        n_blocks = getattr(pose, "max_n_blocks", max_n_blocks)
+        real = numpy.ones((pose.n_poses, n_blocks), dtype=bool)
+    cid = getattr(pose, "chain_id", None)
+    chain_np = (
+        to_numpy(cid).astype(numpy.int64, copy=False)
+        if cid is not None
+        else numpy.zeros((pose.n_poses, n_blocks), dtype=numpy.int64)
+    )
+    if name == "chain_labels":
+        out = numpy.full((pose.n_poses, n_blocks), "", dtype=object)
+        if numpy.any(real):
+            real_c = chain_np[real]
+            out[real] = default_chain_labels(int(real_c.max()) + 1)[real_c]
+        return out
+    out = numpy.zeros((pose.n_poses, n_blocks), dtype=int)
+    for p_idx in range(pose.n_poses):
+        counts: dict[int, int] = {}
+        for b_idx in numpy.flatnonzero(real[p_idx]):
+            c_idx = int(chain_np[p_idx, b_idx])
+            nxt = counts.get(c_idx, 0) + 1
+            counts[c_idx] = nxt
+            out[p_idx, b_idx] = nxt
+    return out
+
+
 def concatenate_pdb_info(pose_stacks, n_poses, ps_offsets, max_n_blocks):
     """Return common metadata fields, retaining mature padding and optional fields."""
     ps_offsets = numpy.asarray(ps_offsets, dtype=numpy.int64)
     max_n_atoms = max(ps.coords.shape[1] for ps in pose_stacks)
     block_shape, atom_shape = (n_poses, max_n_blocks), (n_poses, max_n_atoms)
-    field_specs = (
-        ("residue_labels", block_shape, 0, int),
-        ("residue_insertion_codes", block_shape, "", object),
-        ("chain_labels", block_shape, "", object),
-        ("atom_occupancy", atom_shape, 1.0, numpy.float32),
-        # Concatenation historically pads B factors with zero, independently
-        # of the default applied when reading atoms with absent B factors.
-        ("atom_b_factor", atom_shape, 0.0, numpy.float32),
-        ("metal_origins", block_shape, None, object),
+    optional_block_specs = (
+        ("residue_labels", 0, int),
+        ("residue_insertion_codes", "", object),
+        ("chain_labels", "", object),
+        ("metal_origins", None, object),
     )
     fields = {
         name: (
-            numpy.full(shape, fill, dtype=dtype)
-            if any(getattr(ps.pdb_info, name) is not None for ps in pose_stacks)
+            numpy.full(block_shape, fill, dtype=dtype)
+            if any(_pdb_field(ps, name) is not None for ps in pose_stacks)
             else None
         )
-        for name, shape, fill, dtype in field_specs
+        for name, fill, dtype in optional_block_specs
     }
-    annotations = [ps.pdb_info.residue_annotations for ps in pose_stacks]
+    # Atom-level metadata is always materialized so PDB export never indexes None.
+    fields["atom_occupancy"] = numpy.full(atom_shape, 1.0, dtype=numpy.float32)
+    # Concatenation historically pads B factors with zero, independently
+    # of the default applied when reading atoms with absent B factors.
+    fields["atom_b_factor"] = numpy.full(atom_shape, 0.0, dtype=numpy.float32)
+    annotations = [_pdb_field(ps, "residue_annotations") for ps in pose_stacks]
     fields["residue_annotations"] = (
         numpy.zeros(block_shape, dtype=annotations[0].dtype)
         if all(a is not None for a in annotations)
@@ -127,13 +168,19 @@ def concatenate_pdb_info(pose_stacks, n_poses, ps_offsets, max_n_blocks):
     )
     for pose, offset in zip(pose_stacks, ps_offsets):
         for name, destination in fields.items():
-            value = getattr(pose.pdb_info, name)
-            if destination is None or value is None:
+            if destination is None:
                 continue
-            width = (
-                pose.coords.shape[1]
-                if name in ("atom_occupancy", "atom_b_factor")
-                else value.shape[1]
-            )
+            value = _pdb_field(pose, name)
+            if value is None:
+                if name in ("chain_labels", "residue_labels"):
+                    value = _default_block_metadata(pose, name, max_n_blocks)
+                else:
+                    continue
+            width = value.shape[1]
+            if width > destination.shape[1]:
+                raise ValueError(
+                    f"pdb_info.{name} width {width} exceeds destination width "
+                    f"{destination.shape[1]}"
+                )
             destination[offset : offset + pose.n_poses, :width] = value
     return fields

@@ -16,23 +16,22 @@ _CARTRES_JSON_CACHE = WeakIdentityLRU(capacity=512)
 
 
 def _len_dict(g: "LengthGroup") -> dict[str, object]:
-    return {"type": g.type, "atm1": g.atm1, "atm2": g.atm2, "x0": g.x0, "K": g.K}
+    return {"K": g.K, "atm1": g.atm1, "atm2": g.atm2, "type": g.type, "x0": g.x0}
 
 
 def _ang_dict(g: "AngleGroup") -> dict[str, object]:
     return {
-        "type": g.type,
+        "K": g.K,
         "atm1": g.atm1,
         "atm2": g.atm2,
         "atm3": g.atm3,
+        "type": g.type,
         "x0": g.x0,
-        "K": g.K,
     }
 
 
 def _tor_dict(g: "TorsionGroup") -> dict[str, object]:
     return {
-        "type": g.type,
         "atm1": g.atm1,
         "atm2": g.atm2,
         "atm3": g.atm3,
@@ -43,6 +42,7 @@ def _tor_dict(g: "TorsionGroup") -> dict[str, object]:
         "phi1": g.phi1,
         "phi2": g.phi2,
         "phi3": g.phi3,
+        "type": g.type,
     }
 
 
@@ -57,7 +57,7 @@ def _cartres_json_bytes(record: "CartRes") -> bytes:
             "length_parameters": [_len_dict(g) for g in record.length_parameters],
             "torsion_parameters": [_tor_dict(g) for g in record.torsion_parameters],
         }
-        return json.dumps(data, sort_keys=True).encode("utf-8")
+        return json.dumps(data).encode("utf-8")
 
     return _CARTRES_JSON_CACHE.get_or_create(record, "cartres", _build)
 
@@ -73,7 +73,7 @@ def _connection_json_bytes(record: "ConnectionCartRes") -> bytes:
             "length_parameters": [_len_dict(g) for g in record.length_parameters],
             "provenance": record.provenance,
         }
-        return json.dumps(data, sort_keys=True).encode("utf-8")
+        return json.dumps(data).encode("utf-8")
 
     return _CARTRES_JSON_CACHE.get_or_create(record, "conn", _build)
 
@@ -202,60 +202,6 @@ class CartBondedDatabase:
             residue_params=cartres_dict,
             database_hash=database_hash,
             connection_params=connections,
-        )
-
-    def _with_updates(
-        self,
-        cartbonded_params: dict[str, CartRes] | None = None,
-        connection_params: Iterable[ConnectionCartRes] | None = None,
-    ) -> "CartBondedDatabase":
-        changed_res = (
-            [
-                (k, v)
-                for k, v in sorted(cartbonded_params.items())
-                if self.residue_params.get(k) != v
-            ]
-            if cartbonded_params
-            else []
-        )
-        added_conns = (
-            tuple(
-                c
-                for c in dict.fromkeys(connection_params)
-                if c not in self.connection_params
-            )
-            if connection_params
-            else ()
-        )
-        if not changed_res and not added_conns:
-            return self
-        new_res_params = (
-            {**self.residue_params, **cartbonded_params}
-            if changed_res
-            else self.residue_params
-        )
-        new_connections = (
-            (*self.connection_params, *added_conns)
-            if added_conns
-            else self.connection_params
-        )
-        digest = hashlib.sha256()
-        digest.update(self.database_hash.encode("ascii"))
-        digest.update(b"\x00res:")
-        for key, record in changed_res:
-            digest.update(json.dumps(key).encode("utf-8"))
-            digest.update(b":")
-            digest.update(_cartres_json_bytes(record))
-            digest.update(b"\x00")
-        if added_conns:
-            digest.update(b"\x00conn:")
-            for record in added_conns:
-                digest.update(_connection_json_bytes(record))
-                digest.update(b"\x00")
-        return type(self)(
-            residue_params=new_res_params,
-            database_hash=digest.hexdigest(),
-            connection_params=new_connections,
         )
 
     @classmethod

@@ -271,10 +271,14 @@ def _inject_residue_params(
 
     new_cart = param_db.scoring.cartbonded
     if cartbonded_params or connection_params:
+        new_res_params = {**new_cart.residue_params, **(cartbonded_params or {})}
+        new_connections = tuple(
+            dict.fromkeys((*new_cart.connection_params, *(connection_params or ())))
+        )
         # Scoring annotations are keyed by this content hash. Carrying the
         # old hash into an extended database can reuse another database's
         # bonded parameters on an already annotated block type or pose.
-        new_cart = new_cart._with_updates(cartbonded_params, connection_params)
+        new_cart = type(new_cart).from_cartres_dict(new_res_params, new_connections)
 
     new_scoring = attr.evolve(
         param_db.scoring,

@@ -11,6 +11,7 @@ from tmol_core.chemical.icoor_tree import (
     _signed_dihedral_angle,
     _vertex_angle,
 )
+from tmol_core.chemical.ideal_coords import _place_atom
 from tmol_core.chemical.restypes import ResidueTypeSet
 from tmol_core.database.mirrored_dunbrack import _PENDING_MIRRORS
 from tmol_core.scoring.cartbonded import CartBondedPreparation
@@ -67,7 +68,8 @@ def test_genbonded_dunbrack_lookup_avoids_eager_mirror_materialization():
 
 def test_cartbonded_and_genbonded_cold_prep_match_reference_paths():
     db = _load_default_param_db()
-    bts = tuple(ResidueTypeSet.from_database(db.chemical).residue_types[:24])
+    all_bts = tuple(ResidueTypeSet.from_database(db.chemical).residue_types)
+    bts = all_bts[:24] + all_bts[-12:]
 
     cprep = CartBondedPreparation(
         db.scoring.cartbonded, db.scoring.genbonded.rosetta_typed
@@ -81,22 +83,75 @@ def test_cartbonded_and_genbonded_cold_prep_match_reference_paths():
     packed_ref = _FallbackCart(
         db.scoring.cartbonded, db.scoring.genbonded.rosetta_typed
     ).prepare_packed(bts)
-    np.testing.assert_array_equal(
-        packed_fast.cartbonded_subgraph_param_indices,
-        packed_ref.cartbonded_subgraph_param_indices,
-    )
-    np.testing.assert_array_equal(
-        packed_fast.cartbonded_params_hash_keys,
-        packed_ref.cartbonded_params_hash_keys,
-    )
-    np.testing.assert_array_equal(
-        packed_fast.cartbonded_params_hash_values,
-        packed_ref.cartbonded_params_hash_values,
-    )
+    for name in (
+        k
+        for k in dir(packed_fast)
+        if not k.startswith("_") and not callable(getattr(packed_fast, k))
+    ):
+        va, vb = getattr(packed_fast, name), getattr(packed_ref, name)
+        if isinstance(va, np.ndarray):
+            assert va.dtype == vb.dtype and va.shape == vb.shape
+            np.testing.assert_array_equal(va, vb)
+        else:
+            assert va == vb
 
     gprep = GenBondedPreparation(db.chemical, db.scoring.genbonded, db.scoring.dun)
-    g_packed = gprep.prepare_packed(bts, max_n_conn=4)
-    assert g_packed.atom_type_hierarchy.shape[0] == len(bts)
+    g_fast = gprep.prepare_packed(bts, max_n_conn=4)
+
+    class _FallbackGen(GenBondedPreparation):
+        def prepare_block(self, block_type):
+            return super().prepare_block(block_type)
+
+    g_ref = _FallbackGen(
+        db.chemical, db.scoring.genbonded, db.scoring.dun
+    ).prepare_packed(bts, max_n_conn=4)
+    for name in (
+        k
+        for k in dir(g_fast)
+        if not k.startswith("_") and not callable(getattr(g_fast, k))
+    ):
+        va, vb = getattr(g_fast, name), getattr(g_ref, name)
+        if isinstance(va, np.ndarray):
+            assert va.dtype == vb.dtype and va.shape == vb.shape
+            np.testing.assert_array_equal(va, vb)
+        else:
+            assert va == vb
+
+
+def test_cartbonded_16bit_id_packing_falls_back_on_sparse_large_ids(monkeypatch):
+    """Sparse atom IDs >= 65535 must bypass 16-bit packing so IDs never wrap/collide."""
+    db = _load_default_param_db()
+    bts = tuple(ResidueTypeSet.from_database(db.chemical).residue_types[:2])
+
+    class _SparseIDCart(CartBondedPreparation):
+        def _reference_params(self, packed_block_types, atom_id_index, named_params):
+            atom_wildcard_ids, atom_cross_ids = super()._reference_params(
+                packed_block_types, atom_id_index, named_params
+            )
+            # Inject a sparse ID >= 65535 that would collide with 0 mod 65536.
+            first_key = next(iter(atom_id_index))
+            atom_id_index[first_key] = 65536
+            atom_wildcard_ids = atom_wildcard_ids.copy()
+            atom_wildcard_ids[atom_wildcard_ids == 0] = 65536
+            return atom_wildcard_ids, atom_cross_ids
+
+    c_guard = _SparseIDCart(db.scoring.cartbonded, db.scoring.genbonded.rosetta_typed)
+    monkeypatch.setattr(c_guard, "_uses_default_preparation", lambda: True)
+    monkeypatch.setattr(
+        c_guard,
+        "_resolve_fast_subgraph_param_indices",
+        lambda *a, **k: (_ for _ in ()).throw(
+            AssertionError("16-bit fast path must be bypassed for ID >= 65535")
+        ),
+    )
+    p_guard = c_guard.prepare_packed(bts)
+
+    c_ref = _SparseIDCart(db.scoring.cartbonded, db.scoring.genbonded.rosetta_typed)
+    p_ref = c_ref.prepare_packed(bts)
+    np.testing.assert_array_equal(
+        p_guard.cartbonded_subgraph_param_indices,
+        p_ref.cartbonded_subgraph_param_indices,
+    )
 
 
 def test_icoor_geometry_matches_numpy_reference_including_edge_cases():
@@ -109,6 +164,51 @@ def test_icoor_geometry_matches_numpy_reference_including_edge_cases():
         math.pi,
         abs_tol=1e-12,
     )
+
+    # Collinear reference chain: degenerate normal must yield phi == 0.0 (never -pi from -0.0).
+    collinear = np.array(
+        [[0.0, -2.0, 0.0], [0.0, -1.0, 0.0], [0.0, 0.0, 0.0], [-1.0, -1.0, 1.0]],
+        dtype=np.float64,
+    )
+    assert (
+        _signed_dihedral_angle(collinear[3], collinear[2], collinear[1], collinear[0])
+        == 0.0
+    )
+    geom_col = _icoor_geometry_from_coords(
+        collinear,
+        [0, 1, 2, 3],
+        {0: 0, 1: 0, 2: 1, 3: 2},
+        {0: (0, 0), 1: (0, 0), 2: (0, 0), 3: (1, 0)},
+    )
+    assert geom_col[3, 2] == 0.0
+    # _place_atom reconstruction parity against the exact NumPy reference dihedral.
+    p_rebuilt = _place_atom(
+        collinear[0].astype(np.float32),
+        collinear[1].astype(np.float32),
+        collinear[2].astype(np.float32),
+        float(geom_col[3, 2]),
+        float(geom_col[3, 1]),
+        float(geom_col[3, 0]),
+    )
+    b1, b2, b3 = (
+        collinear[2] - collinear[3],
+        collinear[1] - collinear[2],
+        collinear[0] - collinear[1],
+    )
+    n1, n2 = np.cross(b1, b2), np.cross(b2, b3)
+    n1 = n1 / (np.linalg.norm(n1) + 1e-12)
+    n2 = n2 / (np.linalg.norm(n2) + 1e-12)
+    m1 = np.cross(n1, b2 / (np.linalg.norm(b2) + 1e-12))
+    ref_phi = -float(np.arctan2(float(np.dot(m1, n2)), float(np.dot(n1, n2))))
+    p_ref = _place_atom(
+        collinear[0].astype(np.float32),
+        collinear[1].astype(np.float32),
+        collinear[2].astype(np.float32),
+        ref_phi,
+        float(geom_col[3, 1]),
+        float(geom_col[3, 0]),
+    )
+    np.testing.assert_allclose(p_rebuilt, p_ref, atol=1e-6)
 
     rng = np.random.default_rng(123)
     coords = rng.normal(size=(40, 3))
@@ -142,3 +242,12 @@ def test_icoor_geometry_matches_numpy_reference_including_edge_cases():
                 _signed_dihedral_angle(a, b, c, d), ref_dih, abs_tol=1e-12
             )
             assert math.isclose(got[pos, 2], -ref_dih, abs_tol=1e-12)
+            rebuilt = _place_atom(
+                d.astype(np.float32),
+                c.astype(np.float32),
+                b.astype(np.float32),
+                float(got[pos, 2]),
+                float(got[pos, 1]),
+                float(got[pos, 0]),
+            )
+            np.testing.assert_allclose(rebuilt, a.astype(np.float32), atol=1e-4)

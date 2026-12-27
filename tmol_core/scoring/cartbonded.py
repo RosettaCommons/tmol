@@ -731,9 +731,27 @@ class CartBondedPreparation(AtomNames, PalettePreparation):
         atom_wildcard_ids, atom_cross_ids = self._reference_params(
             packed_block_types, cbet_atom_unique_id_index, named_params
         )
+        index_vals = cbet_atom_unique_id_index.values()
+        ids_fit_u16 = (
+            (not index_vals or (min(index_vals) >= 0 and max(index_vals) <= 65534))
+            and (
+                atom_unique_ids.size == 0
+                or (
+                    int(atom_unique_ids.min()) >= -1
+                    and int(atom_unique_ids.max()) <= 65534
+                )
+            )
+            and (
+                atom_wildcard_ids.size == 0
+                or (
+                    int(atom_wildcard_ids.min()) >= -1
+                    and int(atom_wildcard_ids.max()) <= 65534
+                )
+            )
+        )
         use_vectorized_spi = (
             use_default
-            and len(cbet_atom_unique_id_index) < 65535
+            and ids_fit_u16
             and subgraphs.ndim == 2
             and subgraphs.shape[1] == 4
             and all(len(key) <= 4 for key in named_params)

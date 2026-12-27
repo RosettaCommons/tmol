@@ -300,8 +300,15 @@ def _validate_rotamer_constraint_identities(
     constrained_pb = np.zeros(pose_types.shape, dtype=bool)
     constrained_pb[ca[:, 0], ca[:, 1]] = True
     keep_c = constrained_pb[rp, rb]
+    orig_c = orig[keep_c]
+    rt_c = rt[keep_c]
     n_types = len(blocks)
-    pair_keys = np.unique(orig[keep_c].astype(np.int64) * n_types + rt[keep_c])
+    if orig_c.size and (
+        np.any((orig_c < 0) | (orig_c >= n_types))
+        or np.any((rt_c < 0) | (rt_c >= n_types))
+    ):
+        raise IndexError("rotamer block type index out of range")
+    pair_keys = np.unique(orig_c.astype(np.int64) * n_types + rt_c)
     for pk in pair_keys.tolist():
         o_i, s_i = divmod(pk, n_types)
         ob, sb = blocks[o_i], blocks[s_i]

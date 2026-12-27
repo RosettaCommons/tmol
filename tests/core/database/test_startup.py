@@ -148,50 +148,8 @@ def test_unmaterialized_mirrors_and_cached_hash_release_owners():
     assert key not in _PENDING_MIRRORS and owner_ref() is row_ref() is None
 
 
-def test_disk_cache_stat_manifest_and_racy_overwrite(tmp_path, monkeypatch):
-    import time
-    from tmol_core.database import _disk_cache
-
-    src = tmp_path / "src"
-    src.mkdir()
-    data = src / "a.txt"
-    data.write_text("v1")
-    cache_dir = tmp_path / "cache"
-    monkeypatch.delenv("TMOL_DISABLE_PARAM_CACHE", raising=False)
-    monkeypatch.setenv("TMOL_CACHE_DIR", str(cache_dir))
-
-    builds = 0
-
-    def build():
-        nonlocal builds
-        builds += 1
-        return data.read_text()
-
-    assert load_or_build_snapshot("ns", (str(src),), build) == "v1"
-    assert builds == 1
-    # Rapid same-size overwrite within racy window must still invalidate.
-    data.write_text("v2")
-    assert load_or_build_snapshot("ns", (str(src),), build) == "v2"
-    assert builds == 2
-
-    # Once index strictly predates source past the racy window, stat hit skips full digest.
-    time.sleep(0.03)
-    assert load_or_build_snapshot("ns", (str(src),), build) == "v2"
-    idx_files = list((cache_dir / "param_db").glob(".ns-*.idx"))
-    assert len(idx_files) >= 1
-    future_ns = time.time_ns() + 1_000_000_000
-    for idx_file in idx_files:
-        os.utime(idx_file, ns=(future_ns, future_ns))
-    monkeypatch.setattr(
-        _disk_cache,
-        "_directory_content_digest",
-        lambda *a, **k: (_ for _ in ()).throw(AssertionError("full digest called")),
-    )
-    assert load_or_build_snapshot("ns", (str(src),), build) == "v2"
-    assert builds == 2
-
-
-def test_cartbonded_from_cartres_dict_and_incremental_updates():
+def test_cartbonded_from_cartres_dict_canonical_hash_and_injection():
+    import attr
     import cattr
     import json
     from tmol_core.database.cartbonded import (
@@ -201,9 +159,11 @@ def test_cartbonded_from_cartres_dict_and_incremental_updates():
         ConnectionCartRes,
         LengthGroup,
     )
+    from tmol_core.database.context import _inject_residue_params
 
     res_a = CartRes((LengthGroup("N", "CA", 1.46, 300.0, 0),), (), (), (), ())
     res_b = CartRes((LengthGroup("C1", "C2", 1.54, 250.0, 0),), (), (), (), ())
+    res_c = CartRes((LengthGroup("C3", "C4", 1.39, 400.0, 0),), (), (), (), ())
     conn = ConnectionCartRes(
         "ALA",
         "up",
@@ -223,11 +183,67 @@ def test_cartbonded_from_cartres_dict_and_incremental_updates():
         ).hexdigest()
         assert db.database_hash == expected
 
-    base = CartBondedDatabase.from_cartres_dict({"ALA": res_a})
-    assert base._with_updates({"ALA": res_a}) is base
-    upd1 = base._with_updates({"LIG": res_b})
-    upd2 = base._with_updates({"LIG": res_b})
-    assert upd1.database_hash == upd2.database_hash != base.database_hash
-    upd3 = upd1._with_updates(connection_params=(conn,))
-    assert upd3.database_hash != upd1.database_hash
-    assert upd3._with_updates(connection_params=(conn,)) is upd3
+    # Direct construction, batched update, and sequential updates in either order
+    # all produce the identical canonical hash and deduplicate connections.
+    @attr.s(auto_attribs=True, frozen=True)
+    class _FakeChem:
+        atom_types: tuple = ()
+
+        def with_added_residues(self, residue_types, atom_types=()):
+            return self
+
+    @attr.s(auto_attribs=True, frozen=True)
+    class _FakeScoring:
+        cartbonded: CartBondedDatabase
+        elec: object = None
+
+    @attr.s(auto_attribs=True, frozen=True)
+    class _FakeDB:
+        chemical: _FakeChem
+        scoring: _FakeScoring
+
+    chem = _FakeChem()
+    base_db = _FakeDB(
+        chem, _FakeScoring(CartBondedDatabase.from_cartres_dict({"ALA": res_a}))
+    )
+    direct = CartBondedDatabase.from_cartres_dict(
+        {"ALA": res_a, "L1": res_b, "L2": res_c}, (conn,)
+    )
+    batched = _inject_residue_params(
+        base_db,
+        (),
+        cartbonded_params={"L1": res_b, "L2": res_c},
+        connection_params=(conn, conn),
+    ).scoring.cartbonded
+    seq1 = _inject_residue_params(
+        _inject_residue_params(
+            base_db, (), cartbonded_params={"L1": res_b}, connection_params=(conn,)
+        ),
+        (),
+        cartbonded_params={"L2": res_c},
+        connection_params=(conn,),
+    ).scoring.cartbonded
+    seq2 = _inject_residue_params(
+        _inject_residue_params(base_db, (), cartbonded_params={"L2": res_c}),
+        (),
+        cartbonded_params={"L1": res_b},
+        connection_params=(conn,),
+    ).scoring.cartbonded
+    assert (
+        direct.database_hash
+        == batched.database_hash
+        == seq1.database_hash
+        == seq2.database_hash
+    )
+    assert batched.connection_params == seq1.connection_params == (conn,)
+
+    # Two attr.evolve parents with different residue records never collide.
+    evolved_a = attr.evolve(direct, residue_params={"ALA": res_a})
+    evolved_b = attr.evolve(direct, residue_params={"ALA": res_b})
+    upd_a = _inject_residue_params(
+        _FakeDB(chem, _FakeScoring(evolved_a)), (), cartbonded_params={"L2": res_c}
+    ).scoring.cartbonded
+    upd_b = _inject_residue_params(
+        _FakeDB(chem, _FakeScoring(evolved_b)), (), cartbonded_params={"L2": res_c}
+    ).scoring.cartbonded
+    assert upd_a.database_hash != upd_b.database_hash

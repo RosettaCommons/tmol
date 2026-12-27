@@ -51,10 +51,9 @@ def _signed_dihedral_angle(
     m1x = n1y * u2z - n1z * u2y
     m1y = n1z * u2x - n1x * u2z
     m1z = n1x * u2y - n1y * u2x
-    return math.atan2(
-        m1x * n2x + m1y * n2y + m1z * n2z,
-        n1x * n2x + n1y * n2y + n1z * n2z,
-    )
+    y = m1x * n2x + m1y * n2y + m1z * n2z
+    x = n1x * n2x + n1y * n2y + n1z * n2z
+    return 0.0 if x == 0.0 and y == 0.0 else math.atan2(y, x)
 
 
 def _icoor_geometry_from_coords(
@@ -83,11 +82,11 @@ def _icoor_geometry_from_coords(
             if position >= 2
             else (math.pi if position else 0.0)
         )
-        phi = (
-            -_signed_dihedral_angle(atom, par, xyz[gp_i], xyz[ggp_i])
-            if position >= 3
-            else 0.0
-        )
+        if position >= 3:
+            dih = _signed_dihedral_angle(atom, par, xyz[gp_i], xyz[ggp_i])
+            phi = 0.0 if dih == 0.0 else -dih
+        else:
+            phi = 0.0
         rows.append((d, theta, phi))
     return np.asarray(rows, dtype=np.float64).reshape(len(order), 3)
 
