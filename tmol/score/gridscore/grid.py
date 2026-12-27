@@ -39,7 +39,10 @@ from ._common import (
     cell_grid,
 )
 from .live_lk_ball import _generate_reference_waters, _rescale_reference_waters
-from .potentials.compiled import build_grid as _build_grid_op
+from .potentials.compiled import (
+    bspline_prefilter_3d_inplace as _bspline_prefilter_3d_inplace,
+    build_grid as _build_grid_op,
+)
 
 DEFAULT_VOXEL_SPACING = 0.25
 DEFAULT_BBOX_PADDING = 4.0
@@ -198,28 +201,27 @@ def _axis_factors(n: int, device: torch.device) -> torch.Tensor:
         return factors
 
 
+def _can_use_native_bspline_prefilter(tensor: torch.Tensor) -> bool:
+    return (
+        tensor.device.type in ("cpu", "cuda")
+        and type(tensor) is torch.Tensor
+        and not torch.compiler.is_compiling()
+        and not torch._is_functional_tensor(tensor)
+    )
+
+
 def _solve_bspline_float64(coefficients: torch.Tensor) -> torch.Tensor:
     """Prefilter an owned FP64 buffer along the three spatial axes."""
-    if (
-        coefficients.is_cuda
-        and coefficients.is_contiguous()
-        and coefficients.dtype == torch.float64
-        and _has_triton_bspline()
-    ):
-        from ._bspline_cuda import _solve_axis
-
-        if coefficients.numel():
-            for axis in (-3, -2, -1):
-                if (n := coefficients.shape[axis]) > 1:
-                    _solve_axis(
-                        coefficients, _axis_factors(n, coefficients.device), axis
-                    )
-        return coefficients
-
     if coefficients.dtype != torch.float64:
         coefficients = coefficients.double()
     if 0 in coefficients.stride():
         coefficients = coefficients.contiguous()
+    if coefficients.is_contiguous() and _can_use_native_bspline_prefilter(coefficients):
+        if coefficients.numel() and any(size > 1 for size in coefficients.shape[-3:]):
+            spatial = coefficients.shape[-3:]
+            _bspline_prefilter_3d_inplace(coefficients.view(-1, *spatial))
+        return coefficients
+
     ndim = coefficients.ndim
     use_gpu_gemm = coefficients.device.type != "cpu"
     for axis in (ndim - 3, ndim - 2, ndim - 1):
@@ -252,21 +254,17 @@ def _spline_coefficients(values: torch.Tensor) -> torch.Tensor:
         raise ValueError("grid values must have at least three dimensions")
     if any(size <= 0 for size in values.shape[-3:]):
         raise ValueError("spatial grid dimensions must be positive")
-    spatial = values.shape[-3:]
-    need_copy = (
-        values.device.type == "cpu"
-        or (values.is_cuda and _has_triton_bspline())
-        or all(size <= 1 for size in spatial)
-        or any(size > _GPU_GEMM_MAX_AXIS for size in spatial)
-    )
-    coefficients = values.detach().to(
+    detached = values.detach()
+    is_native = _can_use_native_bspline_prefilter(detached)
+    coefficients = detached.to(
         dtype=torch.float64,
-        copy=need_copy,
-        memory_format=(
-            torch.contiguous_format if values.is_cuda else torch.preserve_format
-        ),
+        copy=True,
+        memory_format=(torch.contiguous_format if is_native else torch.preserve_format),
     )
-    return _solve_bspline_float64(coefficients).contiguous().to(values.dtype)
+    result = _solve_bspline_float64(coefficients)
+    if result.dtype != values.dtype:
+        return result.to(values.dtype).contiguous()
+    return result.contiguous()
 
 
 @dataclass(frozen=True)
@@ -383,26 +381,9 @@ class GridSet:
             key = (grid.device, grid.dtype, tuple(grid.shape[-3:]))
             pending.setdefault(key, []).append((coeff_name, grid))
 
-        for (device, dtype, spatial), items in pending.items():
-            # Batching all grids into one float64 tensor amortizes Python loop
-            # overhead for CPU Thomas; on GPU, process one grid at a time.
-            if len(items) == 1 or device.type != "cpu":
-                for coeff_name, grid in items:
-                    object.__setattr__(self, coeff_name, _spline_coefficients(grid))
-                continue
-            chunks = [
-                g.detach().to(dtype=torch.float64).reshape(-1, *spatial)
-                for _, g in items
-            ]
-            batched = _solve_bspline_float64(torch.cat(chunks, dim=0)).to(dtype)
-            for (coeff_name, grid), coeff in zip(
-                items,
-                torch.split(batched, [c.shape[0] for c in chunks], dim=0),
-                strict=True,
-            ):
-                object.__setattr__(
-                    self, coeff_name, coeff.reshape(grid.shape).contiguous()
-                )
+        for items in pending.values():
+            for coeff_name, grid in items:
+                object.__setattr__(self, coeff_name, _spline_coefficients(grid))
 
     @property
     def atom_type_to_grid(self) -> dict[str, int]:
@@ -728,21 +709,90 @@ def compute_receptor_grids(
     )
     ljlk_global_params = ljlk_global_params.cpu().contiguous()
     max_dis = max(float(ljlk_global_params[0, 0]), float(elec_global_params[0, 4]))
+    build_lk_ball = lk_ball_weights is not None
+    on = partial(_contiguous_on, device)
+    receptor_coords = on(receptor_coords)
+    receptor_types = on(receptor_types)
+    receptor_charges = on(receptor_charges)
+    if build_lk_ball and receptor_waters is not None:
+        receptor_waters = on(receptor_waters)
+    else:
+        receptor_waters = receptor_coords.new_empty((0, 4, 3), device=device)
+    origin = on(origin)
+    n_receptor = receptor_coords.shape[0] if receptor_coords.ndim == 2 else -1
+    cull_shapes_ok = (
+        receptor_coords.ndim == 2
+        and receptor_coords.shape[1] == 3
+        and receptor_types.ndim == 1
+        and receptor_types.shape[0] == n_receptor
+        and receptor_charges.ndim == 1
+        and receptor_charges.shape[0] == n_receptor
+        and origin.ndim == 1
+        and origin.shape[0] == 3
+        and (
+            not build_lk_ball
+            or (
+                receptor_waters.ndim == 3
+                and receptor_waters.shape[0] in (0, n_receptor)
+            )
+        )
+    )
+    if cull_shapes_ok and math.isfinite(max_dis) and max_dis > 0 and n_receptor > 1:
+        origin_ref = origin.to(dtype=receptor_coords.dtype)
+        spacing_ref = torch.tensor(
+            voxel_spacing, device=device, dtype=receptor_coords.dtype
+        )
+        dims_ref = torch.tensor(
+            [d - 1 for d in dims],
+            device=device,
+            dtype=receptor_coords.dtype,
+        )
+        origin_f64 = origin_ref.to(torch.float64)
+        spacing_f64 = spacing_ref.to(torch.float64)
+        dims_f64 = torch.tensor(
+            [d - 1 for d in dims], device=device, dtype=torch.float64
+        )
+        hi_exact = origin_f64 + dims_f64 * spacing_f64
+        hi_nofma = (origin_ref + dims_ref * spacing_ref).to(torch.float64)
+        box_lo = torch.minimum(origin_f64, torch.minimum(hi_exact, hi_nofma))
+        box_hi = torch.maximum(origin_f64, torch.maximum(hi_exact, hi_nofma))
+        eps = torch.finfo(receptor_coords.dtype).eps
+        coord_ulp = (
+            torch.maximum(box_lo.abs(), box_hi.abs()) + dims_f64 * spacing_f64.abs()
+        ) * (4.0 * eps)
+        margin = max_dis + 1e-3 + coord_ulp
+        valid_bound = (
+            torch.isfinite(box_lo) & torch.isfinite(box_hi) & torch.isfinite(margin)
+        )
+        coords_f64 = receptor_coords.to(torch.float64)
+        in_box = (
+            ~valid_bound
+            | ((coords_f64 >= box_lo - margin) & (coords_f64 <= box_hi + margin))
+        ).all(dim=1)
+        keep_idx = in_box.nonzero(as_tuple=True)[0]
+        if 0 < keep_idx.numel() < receptor_coords.shape[0]:
+            receptor_coords = receptor_coords[keep_idx].contiguous()
+            receptor_types = receptor_types[keep_idx].contiguous()
+            receptor_charges = receptor_charges[keep_idx].contiguous()
+            if build_lk_ball and receptor_waters.shape[0] > 0:
+                receptor_waters = receptor_waters[keep_idx].contiguous()
+        elif keep_idx.numel() == 0:
+            receptor_coords = receptor_coords[:1].contiguous()
+            receptor_types = receptor_types[:1].contiguous()
+            receptor_charges = receptor_charges[:1].contiguous()
+            if build_lk_ball and receptor_waters.shape[0] > 0:
+                receptor_waters = receptor_waters[:1].contiguous()
     cell_origin, cell_dims = cell_grid(receptor_coords, max_dis)
     cell_offsets, cell_indices = build_cell_list(
         receptor_coords, cell_origin, cell_dims, max_dis
     )
-    build_lk_ball = lk_ball_weights is not None
-    if not build_lk_ball or receptor_waters is None:
-        receptor_waters = receptor_coords.new_empty((0, 4, 3), device=device)
     if lk_ball_weights is None:
         lk_ball_weights = torch.zeros(4, dtype=torch.float64, device="cpu")
-    on = partial(_contiguous_on, device)
     grids = _build_grid_op(
-        on(receptor_coords),
-        on(receptor_types),
-        on(receptor_charges),
-        on(receptor_waters),
+        receptor_coords,
+        receptor_types,
+        receptor_charges,
+        receptor_waters,
         on(probe_types),
         on(ljlk_type_params),
         ljlk_global_params,
@@ -752,7 +802,7 @@ def compute_receptor_grids(
         on(cell_indices),
         on(cell_origin),
         on(cell_dims),
-        on(origin),
+        origin,
         torch.tensor(dims, dtype=torch.int64, device="cpu"),
         float(voxel_spacing),
         build_lk_ball,

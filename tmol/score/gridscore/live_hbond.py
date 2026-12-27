@@ -24,7 +24,10 @@ from ._common import (
     validate_ligand_coords,
 )
 from ._movable import ligand_variants, live_query_atoms
-from .potentials.compiled import live_hbond as _live_hbond_kernel
+from .potentials.compiled import (
+    live_hbond as _live_hbond_kernel,
+    live_hbond_energy as _live_hbond_energy_kernel,
+)
 
 
 @dataclass(frozen=True)
@@ -276,11 +279,42 @@ def _live_hbond_op(
     )
 
 
+def _live_hbond_energy_op(
+    data: LiveHBondData, ligand_coords: torch.Tensor
+) -> torch.Tensor:
+    return _live_hbond_energy_kernel(
+        ligand_coords.contiguous(),
+        data.ligand_donor_atoms,
+        data.ligand_donor_types,
+        data.ligand_acceptor_atoms,
+        data.ligand_acceptor_types,
+        data.receptor_donors,
+        data.receptor_donor_types,
+        data.receptor_acceptors,
+        data.receptor_acceptor_types,
+        data.cell_origin,
+        data.cell_dims,
+        data.receptor_donor_cell_offsets,
+        data.receptor_donor_cell_indices,
+        data.receptor_acceptor_cell_offsets,
+        data.receptor_acceptor_cell_indices,
+        data.pair_params,
+        data.pair_polynomials,
+        data.global_params,
+    )
+
+
 def score_ligand_hbond(
     data: LiveHBondData, ligand_coords: torch.Tensor
 ) -> torch.Tensor:
     """Return unweighted live interface hbond energy for every ligand pose."""
-    return live_energy(_live_hbond_op, data, ligand_coords, "hbond")
+    return live_energy(
+        _live_hbond_op,
+        data,
+        ligand_coords,
+        "hbond",
+        energy_op=_live_hbond_energy_op,
+    )
 
 
 def score_ligand_hbond_with_gradients(

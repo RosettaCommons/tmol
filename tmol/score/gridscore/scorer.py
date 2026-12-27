@@ -28,7 +28,13 @@ from .grid import (
     GridSet,
     ixform_rep,
 )
-from .live_hbond import LiveHBondData, _live_hbond_op, score_ligand_hbond_with_gradients
+from .live_hbond import (
+    LiveHBondData,
+    _live_hbond_energy_op,
+    _live_hbond_op,
+    score_ligand_hbond,
+    score_ligand_hbond_with_gradients,
+)
 from .live_ligand_intra import (
     LiveLigandIntraData,
     _evaluate_ligand_intra,
@@ -36,13 +42,20 @@ from .live_ligand_intra import (
 )
 from .live_lk_ball import (
     LiveLKBallData,
+    _live_lk_ball_energy_op,
     _live_lk_ball_op,
+    score_ligand_lk_ball,
     score_ligand_lk_ball_with_gradients,
 )
 from .potentials.compiled import (
     grid_score_atoms,
+    grid_score_atoms_energy,
+    grid_score_atoms_energy_scaled,
     grid_score_atoms_scaled,
     grid_score_waters,
+    grid_score_waters_energy,
+    grid_score_waters_energy_packed,
+    grid_score_waters_energy_scaled,
     grid_score_waters_packed,
     grid_score_waters_scaled,
     interpolate_with_derivatives,
@@ -149,6 +162,10 @@ class GridScorer:
         gridded_lk = lk_ball_grid and self.grids.lk_ball_enabled
         self._lk_heavy_coeffs = (
             self.grids.lk_ball_coeffs if gridded_lk else self.grids.fa_atr_coeffs[:0]
+        )
+        self._has_grid_waters = bool(
+            self._lk_heavy_coeffs.shape[0]
+            and self.live_lk_ball.ligand_polar_atoms.numel()
         )
 
         sfxn = score_function or beta2016_score_function(device=device)
@@ -292,32 +309,37 @@ class GridScorer:
     def _refresh_polar_tables(self) -> None:
         """Align polar types and LK-ball water tables with the grid tables' row count."""
         if self._grid_slot_of is None:
+            self._has_grid_waters = False
             return
         data = self.live_lk_ball
         rows = self._type_table.shape[0]
         tables = tuple(getattr(data, name) for name in data._water_fields)
         lk_rows = tables[0].shape[0]
+        type_table = self._type_table
         if rows == 1 and lk_rows > 1:
-            return
-        if rows % lk_rows:
+            type_table = type_table.expand(lk_rows, -1)
+        elif rows % lk_rows:
             raise ValueError("LK-ball tables and grid tables disagree on rows")
-        if rows != lk_rows:
+        elif rows != lk_rows:
             spread = torch.arange(rows, device=self.device) % lk_rows
             tables = tuple(t[spread] for t in tables)
         polar = tables[0]
         position = self._grid_slot_of[polar.clamp(min=0)]
         real = (polar >= 0) & (position >= 0)
-        types = self._type_table.gather(1, position.clamp(min=0))
+        types = type_table.gather(1, position.clamp(min=0))
         types = torch.where(real, types, types.new_full((), -1))
         if self._polar_type_table is None or self._polar_type_table.shape != (
             types.shape
         ):
             self._polar_type_table = types.contiguous()
             self._lk_tables = tuple(t.clone() for t in tables)
-            return
-        self._polar_type_table.copy_(types)
-        for buffer, t in zip(self._lk_tables, tables):
-            buffer.copy_(t)
+        else:
+            self._polar_type_table.copy_(types)
+            for buffer, t in zip(self._lk_tables, tables):
+                buffer.copy_(t)
+        self._has_grid_waters = bool(
+            self._lk_heavy_coeffs.shape[0] and self._polar_type_table.numel()
+        )
 
     def _mps_grid_tensors(self) -> dict | None:
         """Metal copies of the per-atom grid kernel's inputs, or None."""
@@ -534,55 +556,106 @@ class GridScorer:
                 live = self._live_terms(coords, need_gradient)
                 atom_energies, grad = (t.cpu() for t in pending)
             else:
-                atom_op = (
-                    grid_score_atoms_scaled if self._atom_scales else grid_score_atoms
-                )
-                atom_energies, grad = atom_op(
-                    coords,
-                    self._grid_atom_index,
-                    self._type_table,
-                    self._charge_table,
-                    grids.fa_atr_coeffs,
-                    grids.fa_rep_coeffs,
-                    grids.fa_sol_coeffs,
-                    grids.fa_elec_coeffs.unsqueeze(0),
-                    self._lk_heavy_coeffs,
-                    *self._atom_scales,
-                    grids.geometry.origin,
-                    grids.geometry.voxel_spacing,
-                    self._weights,
-                    OUT_OF_BOUNDS_PENALTY,
-                )
+                if need_gradient:
+                    atom_op = (
+                        grid_score_atoms_scaled
+                        if self._atom_scales
+                        else grid_score_atoms
+                    )
+                    atom_energies, grad = atom_op(
+                        coords,
+                        self._grid_atom_index,
+                        self._type_table,
+                        self._charge_table,
+                        grids.fa_atr_coeffs,
+                        grids.fa_rep_coeffs,
+                        grids.fa_sol_coeffs,
+                        grids.fa_elec_coeffs.unsqueeze(0),
+                        self._lk_heavy_coeffs,
+                        *self._atom_scales,
+                        grids.geometry.origin,
+                        grids.geometry.voxel_spacing,
+                        self._weights,
+                        OUT_OF_BOUNDS_PENALTY,
+                    )
+                else:
+                    atom_op = (
+                        grid_score_atoms_energy_scaled
+                        if self._atom_scales
+                        else grid_score_atoms_energy
+                    )
+                    atom_energies = atom_op(
+                        coords,
+                        self._grid_atom_index,
+                        self._type_table,
+                        self._charge_table,
+                        grids.fa_atr_coeffs,
+                        grids.fa_rep_coeffs,
+                        grids.fa_sol_coeffs,
+                        grids.fa_elec_coeffs.unsqueeze(0),
+                        self._lk_heavy_coeffs,
+                        *self._atom_scales,
+                        grids.geometry.origin,
+                        grids.geometry.voxel_spacing,
+                        self._weights,
+                        OUT_OF_BOUNDS_PENALTY,
+                    )
+                    grad = None
                 live = None
             energies = atom_energies.sum(dim=1)
-            if (
-                self._lk_heavy_coeffs.shape[0]
-                and self.live_lk_ball.ligand_polar_atoms.numel()
-            ):
+            if self._has_grid_waters:
                 pair = self._packed_waters()
-                waters_op = (
-                    grid_score_waters_scaled
-                    if self._water_scales
-                    else (
-                        grid_score_waters if pair is None else grid_score_waters_packed
+                if need_gradient:
+                    waters_op = (
+                        grid_score_waters_scaled
+                        if self._water_scales
+                        else (
+                            grid_score_waters
+                            if pair is None
+                            else grid_score_waters_packed
+                        )
                     )
-                )
-                waters_op(
-                    coords,
-                    *self._lk_tables,
-                    self._polar_type_table,
-                    grids.lk_ball_water_coeffs,
-                    grids.lk_bridge_coeffs,
-                    *self._water_scales,
-                    grids.geometry.origin,
-                    grids.geometry.voxel_spacing,
-                    GRID_LK_BALL_WATER_DISTANCE,
-                    GRID_LK_BALL_FADE,
-                    grids.lk_bridge_enabled,
-                    energies,
-                    grad,
-                    *((pair,) if pair is not None else ()),
-                )
+                    energies = waters_op(
+                        coords,
+                        *self._lk_tables,
+                        self._polar_type_table,
+                        grids.lk_ball_water_coeffs,
+                        grids.lk_bridge_coeffs,
+                        *self._water_scales,
+                        grids.geometry.origin,
+                        grids.geometry.voxel_spacing,
+                        GRID_LK_BALL_WATER_DISTANCE,
+                        GRID_LK_BALL_FADE,
+                        grids.lk_bridge_enabled,
+                        energies,
+                        grad,
+                        *((pair,) if pair is not None else ()),
+                    )
+                else:
+                    waters_op = (
+                        grid_score_waters_energy_scaled
+                        if self._water_scales
+                        else (
+                            grid_score_waters_energy
+                            if pair is None
+                            else grid_score_waters_energy_packed
+                        )
+                    )
+                    energies = waters_op(
+                        coords,
+                        *self._lk_tables,
+                        self._polar_type_table,
+                        grids.lk_ball_water_coeffs,
+                        grids.lk_bridge_coeffs,
+                        *self._water_scales,
+                        grids.geometry.origin,
+                        grids.geometry.voxel_spacing,
+                        GRID_LK_BALL_WATER_DISTANCE,
+                        GRID_LK_BALL_FADE,
+                        grids.lk_bridge_enabled,
+                        energies,
+                        *((pair,) if pair is not None else ()),
+                    )
 
             if live is not None:
                 for e, g in live:
@@ -657,19 +730,26 @@ class GridScorer:
         self,
         coords: torch.Tensor,
         energies: torch.Tensor,
-        grad: torch.Tensor,
+        grad: torch.Tensor | None,
         need_gradient: bool,
     ) -> None:
         if self.live_hbond is not None:
             _validate_ligand_coords(coords, self.live_hbond.n_ligand_atoms, "hbond")
-            e, g = _live_hbond_op(self.live_hbond, coords)
             w = self._hbond_weight_scalar
-            energies.add_(e, alpha=w)
             if need_gradient:
+                e, g = _live_hbond_op(self.live_hbond, coords)
+                energies.add_(e, alpha=w)
                 grad.add_(g, alpha=w)
+            else:
+                e = _live_hbond_energy_op(self.live_hbond, coords)
+                energies.add_(e, alpha=w)
         if not self.lk_ball_grid and self.live_lk_ball is not None:
             _validate_ligand_coords(coords, self.live_lk_ball.n_ligand_atoms, "LK-ball")
-            e, g = _live_lk_ball_op(self.live_lk_ball, coords)
+            if need_gradient:
+                e, g = _live_lk_ball_op(self.live_lk_ball, coords)
+            else:
+                e = _live_lk_ball_energy_op(self.live_lk_ball, coords)
+                g = None
             if self._device_index is None:
                 if torch.is_autocast_enabled("cpu"):
                     with torch.amp.autocast("cpu", enabled=False):
@@ -690,21 +770,24 @@ class GridScorer:
         """Weighted (energy, gradient) of each live term, in a fixed order."""
         terms = []
         if self.live_hbond is not None:
-            e, g = score_ligand_hbond_with_gradients(self.live_hbond, coords)
-            terms.append(
-                (
-                    self._hbond_weight * e,
-                    self._hbond_weight * g if need_gradient else None,
-                )
-            )
+            if need_gradient:
+                e, g = score_ligand_hbond_with_gradients(self.live_hbond, coords)
+                terms.append((self._hbond_weight * e, self._hbond_weight * g))
+            else:
+                e = score_ligand_hbond(self.live_hbond, coords)
+                terms.append((self._hbond_weight * e, None))
         if not self.lk_ball_grid and self.live_lk_ball is not None:
-            e, g = score_ligand_lk_ball_with_gradients(self.live_lk_ball, coords)
-            terms.append(
-                (
-                    (e * self._lk_ball_weights).sum(dim=1),
-                    self._weighted_lk_grad(g) if need_gradient else None,
+            if need_gradient:
+                e, g = score_ligand_lk_ball_with_gradients(self.live_lk_ball, coords)
+                terms.append(
+                    (
+                        (e * self._lk_ball_weights).sum(dim=1),
+                        self._weighted_lk_grad(g),
+                    )
                 )
-            )
+            else:
+                e = score_ligand_lk_ball(self.live_lk_ball, coords)
+                terms.append(((e * self._lk_ball_weights).sum(dim=1), None))
         if self.live_ligand_intra is not None:
             terms.append(self._intra_term(coords, need_gradient))
         return terms

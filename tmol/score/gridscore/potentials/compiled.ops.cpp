@@ -14,6 +14,7 @@
 
 #include <tmol/score/common/counting.hh>
 #include <tmol/score/common/device_operations.hh>
+#include <tmol/score/gridscore/potentials/bspline_prefilter.hh>
 #include <tmol/score/gridscore/potentials/grid_build.hh>
 #include <tmol/score/gridscore/potentials/grid_interp_pose_score.hh>
 #include <tmol/score/gridscore/potentials/grid_score.hh>
@@ -124,6 +125,46 @@ Params host_parameter(TView<Params, 1, tmol::Device::CPU> values) {
 }
 
 }  // namespace
+
+// In-place mirror-boundary cubic B-spline prefilter along the three spatial
+// axes of a contiguous [batch, nx, ny, nz] float64 tensor on CPU or CUDA.
+Tensor bspline_prefilter_3d_inplace(Tensor coefficients) {
+  ScopedCUDAGuard cuda_guard(coefficients);
+  TORCH_CHECK(
+      coefficients.dim() == 4,
+      "bspline_prefilter_3d_inplace expects a 4D [batch, nx, ny, nz] tensor");
+  TORCH_CHECK(
+      coefficients.is_contiguous(),
+      "bspline_prefilter_3d_inplace requires a contiguous tensor");
+  TORCH_CHECK(
+      coefficients.scalar_type() == tmol::native::kFloat64,
+      "bspline_prefilter_3d_inplace requires float64");
+  TORCH_CHECK(
+      coefficients.size(1) > 0 && coefficients.size(2) > 0
+          && coefficients.size(3) > 0,
+      "spatial grid dimensions must be positive");
+  if (coefficients.numel() == 0) return coefficients;
+  auto const dt = coefficients.device().type();
+  if (dt == tmol::native::kCPU) {
+    BSplinePrefilterDispatch<common::DeviceOperations, tmol::Device::CPU>::
+        prefilter_3d_inplace(
+            interpolation_context,
+            view_tensor<double, 4, tmol::Device::CPU>(coefficients));
+  } else if (dt == tmol::native::kCUDA) {
+#ifdef WITH_CUDA
+    BSplinePrefilterDispatch<common::DeviceOperations, tmol::Device::CUDA>::
+        prefilter_3d_inplace(
+            interpolation_context,
+            view_tensor<double, 4, tmol::Device::CUDA>(coefficients));
+#else
+    TORCH_CHECK(false, "CUDA backend not enabled");
+#endif
+  } else {
+    TORCH_CHECK(
+        false, "bspline_prefilter_3d_inplace is supported on CPU and CUDA");
+  }
+  return coefficients;
+}
 
 // Receptor-vs-probe grids for every probe atom type, on the device of the
 // receptor tensors. Outputs are flattened over space: [probe, nx*ny*nz] and
@@ -516,26 +557,25 @@ std::tuple<Tensor, Tensor, Tensor, Tensor> interpolate_with_derivatives(
   return std::make_tuple(values, derivatives, penalties, penalty_derivatives);
 }
 
-std::tuple<Tensor, Tensor> live_hbond(
-    Tensor ligand_coords,
-    Tensor ligand_donor_atoms,
-    Tensor ligand_donor_types,
-    Tensor ligand_acceptor_atoms,
-    Tensor ligand_acceptor_types,
-    Tensor receptor_donors,
-    Tensor receptor_donor_types,
-    Tensor receptor_acceptors,
-    Tensor receptor_acceptor_types,
-    Tensor cell_origin,
-    Tensor cell_dims,
-    Tensor receptor_donor_cell_offsets,
-    Tensor receptor_donor_cell_indices,
-    Tensor receptor_acceptor_cell_offsets,
-    Tensor receptor_acceptor_cell_indices,
-    Tensor pair_params,
-    Tensor pair_polynomials,
-    Tensor global_params) {
-  ScopedCUDAGuard cuda_guard(ligand_coords);
+static void check_live_hbond_inputs(
+    Tensor const& ligand_coords,
+    Tensor const& ligand_donor_atoms,
+    Tensor const& ligand_donor_types,
+    Tensor const& ligand_acceptor_atoms,
+    Tensor const& ligand_acceptor_types,
+    Tensor const& receptor_donors,
+    Tensor const& receptor_donor_types,
+    Tensor const& receptor_acceptors,
+    Tensor const& receptor_acceptor_types,
+    Tensor const& cell_origin,
+    Tensor const& cell_dims,
+    Tensor const& receptor_donor_cell_offsets,
+    Tensor const& receptor_donor_cell_indices,
+    Tensor const& receptor_acceptor_cell_offsets,
+    Tensor const& receptor_acceptor_cell_indices,
+    Tensor const& pair_params,
+    Tensor const& pair_polynomials,
+    Tensor const& global_params) {
   LiveInputs inputs(ligand_coords);
   inputs.real(receptor_donors, "receptor_donors");
   inputs.real(receptor_acceptors, "receptor_acceptors");
@@ -621,6 +661,47 @@ std::tuple<Tensor, Tensor> live_hbond(
           && receptor_acceptor_cell_indices.size(0)
                  == receptor_acceptors.size(0),
       "cell index arrays must contain every receptor site once");
+}
+
+std::tuple<Tensor, Tensor> live_hbond(
+    Tensor ligand_coords,
+    Tensor ligand_donor_atoms,
+    Tensor ligand_donor_types,
+    Tensor ligand_acceptor_atoms,
+    Tensor ligand_acceptor_types,
+    Tensor receptor_donors,
+    Tensor receptor_donor_types,
+    Tensor receptor_acceptors,
+    Tensor receptor_acceptor_types,
+    Tensor cell_origin,
+    Tensor cell_dims,
+    Tensor receptor_donor_cell_offsets,
+    Tensor receptor_donor_cell_indices,
+    Tensor receptor_acceptor_cell_offsets,
+    Tensor receptor_acceptor_cell_indices,
+    Tensor pair_params,
+    Tensor pair_polynomials,
+    Tensor global_params) {
+  ScopedCUDAGuard cuda_guard(ligand_coords);
+  check_live_hbond_inputs(
+      ligand_coords,
+      ligand_donor_atoms,
+      ligand_donor_types,
+      ligand_acceptor_atoms,
+      ligand_acceptor_types,
+      receptor_donors,
+      receptor_donor_types,
+      receptor_acceptors,
+      receptor_acceptor_types,
+      cell_origin,
+      cell_dims,
+      receptor_donor_cell_offsets,
+      receptor_donor_cell_indices,
+      receptor_acceptor_cell_offsets,
+      receptor_acceptor_cell_indices,
+      pair_params,
+      pair_polynomials,
+      global_params);
 
   Tensor energies;
   Tensor gradients;
@@ -656,28 +737,98 @@ std::tuple<Tensor, Tensor> live_hbond(
   return std::make_tuple(energies, gradients);
 }
 
-std::tuple<Tensor, Tensor> live_lk_ball(
+Tensor live_hbond_energy(
     Tensor ligand_coords,
-    Tensor ligand_atom_params,
-    Tensor ligand_heavy_atoms,
-    Tensor ligand_polar_atoms,
-    Tensor ligand_atom_to_polar,
-    Tensor ligand_water_kinds,
-    Tensor ligand_water_atoms,
-    Tensor ligand_water_params,
-    Tensor ligand_water_is_ring,
-    Tensor receptor_coords,
-    Tensor receptor_params,
-    Tensor receptor_waters,
+    Tensor ligand_donor_atoms,
+    Tensor ligand_donor_types,
+    Tensor ligand_acceptor_atoms,
+    Tensor ligand_acceptor_types,
+    Tensor receptor_donors,
+    Tensor receptor_donor_types,
+    Tensor receptor_acceptors,
+    Tensor receptor_acceptor_types,
     Tensor cell_origin,
     Tensor cell_dims,
-    Tensor receptor_cell_offsets,
-    Tensor receptor_cell_indices,
-    Tensor receptor_polar_cell_offsets,
-    Tensor receptor_polar_cell_indices,
-    Tensor global_params,
-    bool use_cell_list) {
+    Tensor receptor_donor_cell_offsets,
+    Tensor receptor_donor_cell_indices,
+    Tensor receptor_acceptor_cell_offsets,
+    Tensor receptor_acceptor_cell_indices,
+    Tensor pair_params,
+    Tensor pair_polynomials,
+    Tensor global_params) {
   ScopedCUDAGuard cuda_guard(ligand_coords);
+  check_live_hbond_inputs(
+      ligand_coords,
+      ligand_donor_atoms,
+      ligand_donor_types,
+      ligand_acceptor_atoms,
+      ligand_acceptor_types,
+      receptor_donors,
+      receptor_donor_types,
+      receptor_acceptors,
+      receptor_acceptor_types,
+      cell_origin,
+      cell_dims,
+      receptor_donor_cell_offsets,
+      receptor_donor_cell_indices,
+      receptor_acceptor_cell_offsets,
+      receptor_acceptor_cell_indices,
+      pair_params,
+      pair_polynomials,
+      global_params);
+
+  Tensor energies;
+  TMOL_DISPATCH_FLOATING_DEVICE(
+      ligand_coords.options(), "live_hbond_energy", ([&] {
+        using Real = scalar_t;
+        constexpr tmol::Device Dev = device_t;
+        auto result =
+            LiveHBondDispatch<common::DeviceOperations, Dev, Real, int64_t>::
+                forward_energy(
+                    interpolation_context,
+                    TCAST(ligand_coords),
+                    TCAST(ligand_donor_atoms),
+                    TCAST(ligand_donor_types),
+                    TCAST(ligand_acceptor_atoms),
+                    TCAST(ligand_acceptor_types),
+                    TCAST(receptor_donors),
+                    TCAST(receptor_donor_types),
+                    TCAST(receptor_acceptors),
+                    TCAST(receptor_acceptor_types),
+                    TCAST(cell_origin),
+                    TCAST(cell_dims),
+                    TCAST(receptor_donor_cell_offsets),
+                    TCAST(receptor_donor_cell_indices),
+                    TCAST(receptor_acceptor_cell_offsets),
+                    TCAST(receptor_acceptor_cell_indices),
+                    TCAST(pair_params),
+                    TCAST(pair_polynomials),
+                    TCAST(global_params));
+        energies = result.tensor;
+      }));
+  return energies;
+}
+
+static void check_live_lk_ball_inputs(
+    Tensor const& ligand_coords,
+    Tensor const& ligand_atom_params,
+    Tensor const& ligand_heavy_atoms,
+    Tensor const& ligand_polar_atoms,
+    Tensor const& ligand_atom_to_polar,
+    Tensor const& ligand_water_kinds,
+    Tensor const& ligand_water_atoms,
+    Tensor const& ligand_water_params,
+    Tensor const& ligand_water_is_ring,
+    Tensor const& receptor_coords,
+    Tensor const& receptor_params,
+    Tensor const& receptor_waters,
+    Tensor const& cell_origin,
+    Tensor const& cell_dims,
+    Tensor const& receptor_cell_offsets,
+    Tensor const& receptor_cell_indices,
+    Tensor const& receptor_polar_cell_offsets,
+    Tensor const& receptor_polar_cell_indices,
+    Tensor const& global_params) {
   LiveInputs inputs(ligand_coords);
   inputs.real(ligand_atom_params, "ligand_atom_params");
   inputs.real(ligand_water_params, "ligand_water_params");
@@ -763,6 +914,50 @@ std::tuple<Tensor, Tensor> live_lk_ball(
           && n_atoms <= std::numeric_limits<int>::max()
           && n_ligand_polar <= std::numeric_limits<int>::max(),
       "live LK-ball dimensions exceed kernel integer range");
+}
+
+std::tuple<Tensor, Tensor> live_lk_ball(
+    Tensor ligand_coords,
+    Tensor ligand_atom_params,
+    Tensor ligand_heavy_atoms,
+    Tensor ligand_polar_atoms,
+    Tensor ligand_atom_to_polar,
+    Tensor ligand_water_kinds,
+    Tensor ligand_water_atoms,
+    Tensor ligand_water_params,
+    Tensor ligand_water_is_ring,
+    Tensor receptor_coords,
+    Tensor receptor_params,
+    Tensor receptor_waters,
+    Tensor cell_origin,
+    Tensor cell_dims,
+    Tensor receptor_cell_offsets,
+    Tensor receptor_cell_indices,
+    Tensor receptor_polar_cell_offsets,
+    Tensor receptor_polar_cell_indices,
+    Tensor global_params,
+    bool use_cell_list) {
+  ScopedCUDAGuard cuda_guard(ligand_coords);
+  check_live_lk_ball_inputs(
+      ligand_coords,
+      ligand_atom_params,
+      ligand_heavy_atoms,
+      ligand_polar_atoms,
+      ligand_atom_to_polar,
+      ligand_water_kinds,
+      ligand_water_atoms,
+      ligand_water_params,
+      ligand_water_is_ring,
+      receptor_coords,
+      receptor_params,
+      receptor_waters,
+      cell_origin,
+      cell_dims,
+      receptor_cell_offsets,
+      receptor_cell_indices,
+      receptor_polar_cell_offsets,
+      receptor_polar_cell_indices,
+      global_params);
 
   Tensor energies;
   Tensor gradients;
@@ -800,6 +995,83 @@ std::tuple<Tensor, Tensor> live_lk_ball(
   return std::make_tuple(energies, gradients);
 }
 
+Tensor live_lk_ball_energy(
+    Tensor ligand_coords,
+    Tensor ligand_atom_params,
+    Tensor ligand_heavy_atoms,
+    Tensor ligand_polar_atoms,
+    Tensor ligand_atom_to_polar,
+    Tensor ligand_water_kinds,
+    Tensor ligand_water_atoms,
+    Tensor ligand_water_params,
+    Tensor ligand_water_is_ring,
+    Tensor receptor_coords,
+    Tensor receptor_params,
+    Tensor receptor_waters,
+    Tensor cell_origin,
+    Tensor cell_dims,
+    Tensor receptor_cell_offsets,
+    Tensor receptor_cell_indices,
+    Tensor receptor_polar_cell_offsets,
+    Tensor receptor_polar_cell_indices,
+    Tensor global_params,
+    bool use_cell_list) {
+  ScopedCUDAGuard cuda_guard(ligand_coords);
+  check_live_lk_ball_inputs(
+      ligand_coords,
+      ligand_atom_params,
+      ligand_heavy_atoms,
+      ligand_polar_atoms,
+      ligand_atom_to_polar,
+      ligand_water_kinds,
+      ligand_water_atoms,
+      ligand_water_params,
+      ligand_water_is_ring,
+      receptor_coords,
+      receptor_params,
+      receptor_waters,
+      cell_origin,
+      cell_dims,
+      receptor_cell_offsets,
+      receptor_cell_indices,
+      receptor_polar_cell_offsets,
+      receptor_polar_cell_indices,
+      global_params);
+
+  Tensor energies;
+  TMOL_DISPATCH_FLOATING_DEVICE(
+      ligand_coords.options(), "live_lk_ball_energy", ([&] {
+        using Real = scalar_t;
+        constexpr tmol::Device Dev = device_t;
+        auto result =
+            LiveLKBallDispatch<common::DeviceOperations, Dev, Real, int64_t>::
+                forward_energy(
+                    interpolation_context,
+                    TCAST(ligand_coords),
+                    TCAST(ligand_atom_params),
+                    TCAST(ligand_heavy_atoms),
+                    TCAST(ligand_polar_atoms),
+                    TCAST(ligand_atom_to_polar),
+                    TCAST(ligand_water_kinds),
+                    TCAST(ligand_water_atoms),
+                    TCAST(ligand_water_params),
+                    TCAST(ligand_water_is_ring),
+                    TCAST(receptor_coords),
+                    TCAST(receptor_params),
+                    TCAST(receptor_waters),
+                    TCAST(cell_origin),
+                    TCAST(cell_dims),
+                    TCAST(receptor_cell_offsets),
+                    TCAST(receptor_cell_indices),
+                    TCAST(receptor_polar_cell_offsets),
+                    TCAST(receptor_polar_cell_indices),
+                    TCAST(global_params),
+                    use_cell_list);
+        energies = result.tensor;
+      }));
+  return energies;
+}
+
 static void check_grid_layout(std::initializer_list<Tensor const*> grids) {
   auto const& first = **grids.begin();
   for (auto grid : grids) {
@@ -823,8 +1095,52 @@ static void check_atom_grid_inputs(
     Tensor const& sol,
     Tensor const& elec,
     Tensor const& lk_ball,
-    bool scaled) {
+    Tensor const& origin,
+    Tensor const& weights,
+    bool scaled,
+    std::initializer_list<Tensor const*> scales = {}) {
   check_grid_layout({&atr, &rep, &sol, &elec, &lk_ball});
+  TORCH_CHECK(
+      coords.dim() == 3 && coords.size(2) == 3 && coords.is_contiguous(),
+      "coords must be a contiguous [n_poses, n_atoms, 3] tensor");
+  TORCH_CHECK(
+      grid_atoms.dim() == 1 && grid_atoms.is_contiguous(),
+      "grid_atoms must be a contiguous 1D tensor");
+  TORCH_CHECK(
+      atom_types.is_contiguous() && charges.is_contiguous(),
+      "atom_types and charges must be contiguous");
+  TORCH_CHECK(
+      origin.dim() == 1 && origin.size(0) == 3 && origin.is_contiguous(),
+      "origin must be a contiguous [3] tensor");
+  TORCH_CHECK(
+      weights.dim() == 1 && weights.size(0) >= 4 && weights.is_contiguous(),
+      "weights must be a contiguous 1D tensor of at least 4 elements");
+  int64_t const n_types = atr.size(0);
+  TORCH_CHECK(
+      n_types > 0 && rep.size(0) == n_types && sol.size(0) == n_types
+          && elec.size(0) == 1
+          && (lk_ball.size(0) == 0 || lk_ball.size(0) == n_types),
+      "atom coefficient grids have incompatible channel counts");
+  auto const dev = coords.device();
+  for (auto input :
+       {&grid_atoms,
+        &atom_types,
+        &charges,
+        &atr,
+        &rep,
+        &sol,
+        &elec,
+        &lk_ball,
+        &origin,
+        &weights}) {
+    TORCH_CHECK(input->device() == dev, "atom grid input device mismatch");
+  }
+  for (auto scale : scales) {
+    if (scale->defined()) {
+      TORCH_CHECK(
+          scale->device() == dev, "atom grid scale tensor device mismatch");
+    }
+  }
   if (scaled) {
     TORCH_CHECK(
         coords.scalar_type() == tmol::native::ScalarType::Float,
@@ -844,6 +1160,13 @@ static void check_atom_grid_inputs(
   TORCH_CHECK(
       atom_types.size(0) > 0 && coords.size(0) % atom_types.size(0) == 0,
       "grid atom tables need one row per pool pose, dividing the batch");
+  constexpr int64_t kMaxInt = std::numeric_limits<int>::max();
+  TORCH_CHECK(
+      coords.size(0) <= kMaxInt && coords.size(1) <= kMaxInt
+          && grid_atoms.size(0) <= kMaxInt && n_types <= kMaxInt
+          && (grid_atoms.size(0) == 0
+              || coords.size(0) <= kMaxInt / grid_atoms.size(0)),
+      "grid_score_atoms dimensions exceed kernel integer range");
 }
 
 static void check_water_grid_inputs(
@@ -856,8 +1179,60 @@ static void check_water_grid_inputs(
     Tensor const& polar_types,
     Tensor const& water_grid,
     Tensor const& bridge_grid,
-    bool scaled) {
+    Tensor const& origin,
+    bool bridge_enabled,
+    Tensor const& energy,
+    Tensor const& gradient,
+    bool scaled,
+    std::initializer_list<Tensor const*> scales = {}) {
   check_grid_layout({&water_grid, &bridge_grid});
+  TORCH_CHECK(
+      coords.dim() == 3 && coords.size(2) == 3 && coords.is_contiguous(),
+      "coords must be a contiguous [n_poses, n_atoms, 3] tensor");
+  TORCH_CHECK(
+      origin.dim() == 1 && origin.size(0) == 3 && origin.is_contiguous(),
+      "origin must be a contiguous [3] tensor");
+  TORCH_CHECK(
+      energy.dim() == 1 && energy.size(0) == coords.size(0)
+          && energy.is_contiguous()
+          && energy.scalar_type() == coords.scalar_type(),
+      "energy must be a contiguous [n_poses] tensor matching coords dtype");
+  if (gradient.defined()) {
+    TORCH_CHECK(
+        gradient.dim() == 3 && gradient.sizes() == coords.sizes()
+            && gradient.is_contiguous()
+            && gradient.scalar_type() == coords.scalar_type(),
+        "gradient must be a contiguous tensor matching coords shape and dtype");
+  }
+  TORCH_CHECK(
+      water_grid.size(0) > 0
+          && (!bridge_enabled || bridge_grid.size(0) == water_grid.size(0)),
+      "water and bridge coefficient grids have incompatible channel counts");
+  auto const dev = coords.device();
+  for (auto input :
+       {&polar_atoms,
+        &water_kinds,
+        &water_atoms,
+        &water_params,
+        &water_is_ring,
+        &polar_types,
+        &water_grid,
+        &bridge_grid,
+        &origin,
+        &energy}) {
+    TORCH_CHECK(input->device() == dev, "water grid input device mismatch");
+    TORCH_CHECK(input->is_contiguous(), "water grid inputs must be contiguous");
+  }
+  if (gradient.defined()) {
+    TORCH_CHECK(
+        gradient.device() == dev, "water grid gradient device mismatch");
+  }
+  for (auto scale : scales) {
+    if (scale->defined()) {
+      TORCH_CHECK(
+          scale->device() == dev, "water grid scale tensor device mismatch");
+    }
+  }
   if (scaled) {
     TORCH_CHECK(
         coords.scalar_type() == tmol::native::ScalarType::Float,
@@ -878,12 +1253,20 @@ static void check_water_grid_inputs(
           && water_atoms.size(0) == n_tables && water_params.size(0) == n_tables
           && water_is_ring.size(0) == n_tables && polar_types.size(1) == n_polar
           && water_kinds.size(1) == n_polar && water_atoms.size(1) == n_polar
-          && water_params.size(1) == n_polar
-          && water_is_ring.size(1) == n_polar,
+          && water_params.size(1) == n_polar && water_is_ring.size(1) == n_polar
+          && water_kinds.size(2) == 4 && water_atoms.size(2) == 4
+          && water_atoms.size(3) == 3 && water_params.size(2) == 4
+          && water_params.size(3) == 3 && water_is_ring.size(2) == 4,
       "grid LK-ball water tables have inconsistent shapes");
   TORCH_CHECK(
       n_tables > 0 && coords.size(0) % n_tables == 0,
       "grid LK-ball tables need one row per pool pose, dividing the batch");
+  constexpr int64_t kMaxInt = std::numeric_limits<int>::max();
+  TORCH_CHECK(
+      coords.size(0) <= kMaxInt && coords.size(1) <= kMaxInt
+          && water_grid.size(0) <= kMaxInt && n_polar <= kMaxInt / 4
+          && (n_polar == 0 || coords.size(0) <= kMaxInt / (n_polar * 4)),
+      "grid_score_waters dimensions exceed kernel integer range");
 }
 
 std::tuple<Tensor, Tensor> grid_score_atoms_scaled(
@@ -916,7 +1299,10 @@ std::tuple<Tensor, Tensor> grid_score_atoms_scaled(
       sol,
       elec,
       lk_ball,
-      true);
+      origin,
+      weights,
+      true,
+      {&atr_scale, &rep_scale, &sol_scale, &elec_scale, &lk_ball_scale});
   Tensor energy, gradient;
   dispatch_grid_device_storage(
       coords.device().type(),
@@ -1003,6 +1389,8 @@ std::tuple<Tensor, Tensor> grid_score_atoms(
       sol,
       elec,
       lk_ball,
+      origin,
+      weights,
       false);
   Tensor energy, gradient;
   TMOL_DISPATCH_FLOATING_DEVICE_MPS(coords.options(), "grid_score_atoms", ([&] {
@@ -1039,6 +1427,162 @@ std::tuple<Tensor, Tensor> grid_score_atoms(
   return {energy, gradient};
 }
 
+Tensor grid_score_atoms_energy_scaled(
+    Tensor coords,
+    Tensor grid_atoms,
+    Tensor atom_types,
+    Tensor charges,
+    Tensor atr,
+    Tensor rep,
+    Tensor sol,
+    Tensor elec,
+    Tensor lk_ball,
+    Tensor atr_scale,
+    Tensor rep_scale,
+    Tensor sol_scale,
+    Tensor elec_scale,
+    Tensor lk_ball_scale,
+    Tensor origin,
+    double voxel_spacing,
+    Tensor weights,
+    double out_of_bounds_penalty) {
+  ScopedCUDAGuard cuda_guard(coords);
+  check_atom_grid_inputs(
+      coords,
+      grid_atoms,
+      atom_types,
+      charges,
+      atr,
+      rep,
+      sol,
+      elec,
+      lk_ball,
+      origin,
+      weights,
+      true,
+      {&atr_scale, &rep_scale, &sol_scale, &elec_scale, &lk_ball_scale});
+  Tensor energy;
+  dispatch_grid_device_storage(
+      coords.device().type(),
+      atr.scalar_type(),
+      [&](auto dev_tag, auto storage_tag) {
+        constexpr tmol::Device Dev = decltype(dev_tag)::value;
+        using S = typename decltype(storage_tag)::type;
+        auto result = GridScoreDispatch<
+            common::DeviceOperations,
+            Dev,
+            float,
+            int64_t,
+            S,
+            true>::
+            atoms_energy(
+                interpolation_context,
+                view_tensor<GridVec<float, 3>, 2, Dev>(coords),
+                view_tensor<int64_t, 1, Dev>(grid_atoms),
+                view_tensor<int64_t, 2, Dev>(atom_types),
+                view_tensor<float, 2, Dev>(charges),
+                view_grid_storage_4d<S, Dev>(atr),
+                view_grid_storage_4d<S, Dev>(rep),
+                view_grid_storage_4d<S, Dev>(sol),
+                view_grid_storage_4d<S, Dev>(elec),
+                view_grid_storage_4d<S, Dev>(lk_ball),
+                view_tensor<float, 1, Dev>(origin),
+                float(voxel_spacing),
+                view_tensor<float, 1, Dev>(weights),
+                float(out_of_bounds_penalty),
+                view_optional_scale_1d<Dev>(atr_scale, atr),
+                view_optional_scale_1d<Dev>(rep_scale, rep),
+                view_optional_scale_1d<Dev>(sol_scale, sol),
+                view_optional_scale_1d<Dev>(elec_scale, elec),
+                view_optional_scale_1d<Dev>(lk_ball_scale, lk_ball));
+        energy = result.tensor;
+      });
+  return energy;
+}
+
+Tensor grid_score_atoms_energy(
+    Tensor coords,
+    Tensor grid_atoms,
+    Tensor atom_types,
+    Tensor charges,
+    Tensor atr,
+    Tensor rep,
+    Tensor sol,
+    Tensor elec,
+    Tensor lk_ball,
+    Tensor origin,
+    double voxel_spacing,
+    Tensor weights,
+    double out_of_bounds_penalty) {
+  if (is_low_precision_grid_dtype(atr.scalar_type())) {
+    return grid_score_atoms_energy_scaled(
+        coords,
+        grid_atoms,
+        atom_types,
+        charges,
+        atr,
+        rep,
+        sol,
+        elec,
+        lk_ball,
+        Tensor(),
+        Tensor(),
+        Tensor(),
+        Tensor(),
+        Tensor(),
+        origin,
+        voxel_spacing,
+        weights,
+        out_of_bounds_penalty);
+  }
+  ScopedCUDAGuard cuda_guard(coords);
+  check_atom_grid_inputs(
+      coords,
+      grid_atoms,
+      atom_types,
+      charges,
+      atr,
+      rep,
+      sol,
+      elec,
+      lk_ball,
+      origin,
+      weights,
+      false);
+  Tensor energy;
+  TMOL_DISPATCH_FLOATING_DEVICE_MPS(
+      coords.options(), "grid_score_atoms_energy", ([&] {
+        using Real = scalar_t;
+        constexpr tmol::Device Dev = device_t;
+        constexpr bool kHasScales =
+            std::is_same_v<Real, float> && Dev != tmol::Device::MPS;
+        auto result = GridScoreDispatch<
+            common::DeviceOperations,
+            Dev,
+            Real,
+            int64_t,
+            Real,
+            kHasScales>::
+            atoms_energy(
+                interpolation_context,
+                TCAST(coords),
+                TCAST(grid_atoms),
+                TCAST(atom_types),
+                TCAST(charges),
+                TCAST(atr),
+                TCAST(rep),
+                TCAST(sol),
+                TCAST(elec),
+                TCAST(lk_ball),
+                TCAST(origin),
+                Real(voxel_spacing),
+                TCAST(weights),
+                Real(out_of_bounds_penalty));
+        energy = result.tensor;
+      }));
+  return energy;
+}
+
 Tensor grid_score_waters_scaled(
     Tensor coords,
     Tensor polar_atoms,
@@ -1069,7 +1613,12 @@ Tensor grid_score_waters_scaled(
       polar_types,
       water_grid,
       bridge_grid,
-      true);
+      origin,
+      bridge_enabled,
+      energy,
+      gradient,
+      true,
+      {&water_scale, &bridge_scale});
   dispatch_grid_device_storage(
       coords.device().type(),
       water_grid.scalar_type(),
@@ -1194,6 +1743,10 @@ Tensor grid_score_waters_packed(
       polar_types,
       water_grid,
       bridge_grid,
+      origin,
+      bridge_enabled,
+      energy,
+      gradient,
       false);
   TMOL_DISPATCH_FLOATING_DEVICE(
       coords.options(), "grid_score_waters", ([&] {
@@ -1267,19 +1820,309 @@ Tensor grid_score_waters(
       Tensor());
 }
 
+Tensor grid_score_waters_energy_scaled(
+    Tensor coords,
+    Tensor polar_atoms,
+    Tensor water_kinds,
+    Tensor water_atoms,
+    Tensor water_params,
+    Tensor water_is_ring,
+    Tensor polar_types,
+    Tensor water_grid,
+    Tensor bridge_grid,
+    Tensor water_scale,
+    Tensor bridge_scale,
+    Tensor origin,
+    double voxel_spacing,
+    double water_distance,
+    double fade,
+    bool bridge_enabled,
+    Tensor energy) {
+  ScopedCUDAGuard cuda_guard(coords);
+  check_water_grid_inputs(
+      coords,
+      polar_atoms,
+      water_kinds,
+      water_atoms,
+      water_params,
+      water_is_ring,
+      polar_types,
+      water_grid,
+      bridge_grid,
+      origin,
+      bridge_enabled,
+      energy,
+      Tensor(),
+      true,
+      {&water_scale, &bridge_scale});
+  dispatch_grid_device_storage(
+      coords.device().type(),
+      water_grid.scalar_type(),
+      [&](auto dev_tag, auto storage_tag) {
+        constexpr tmol::Device Dev = decltype(dev_tag)::value;
+        using S = typename decltype(storage_tag)::type;
+        GridScoreDispatch<
+            common::DeviceOperations,
+            Dev,
+            float,
+            int64_t,
+            S,
+            true>::
+            waters_energy(
+                interpolation_context,
+                view_tensor<GridVec<float, 3>, 2, Dev>(coords),
+                view_tensor<int64_t, 2, Dev>(polar_atoms),
+                view_tensor<int64_t, 3, Dev>(water_kinds),
+                view_tensor<int64_t, 4, Dev>(water_atoms),
+                view_tensor<GridVec<float, 3>, 3, Dev>(water_params),
+                view_tensor<int64_t, 3, Dev>(water_is_ring),
+                view_tensor<int64_t, 2, Dev>(polar_types),
+                view_grid_storage_4d<S, Dev>(water_grid),
+                view_grid_storage_4d<S, Dev>(bridge_grid),
+                view_tensor<float, 1, Dev>(origin),
+                float(voxel_spacing),
+                float(water_distance),
+                float(fade),
+                bridge_enabled,
+                view_tensor<float, 1, Dev>(energy),
+                nullptr,
+                view_optional_scale_1d<Dev>(water_scale, water_grid),
+                view_optional_scale_1d<Dev>(bridge_scale, bridge_grid));
+      });
+  return energy;
+}
+
+Tensor grid_score_waters_energy_packed(
+    Tensor coords,
+    Tensor polar_atoms,
+    Tensor water_kinds,
+    Tensor water_atoms,
+    Tensor water_params,
+    Tensor water_is_ring,
+    Tensor polar_types,
+    Tensor water_grid,
+    Tensor bridge_grid,
+    Tensor origin,
+    double voxel_spacing,
+    double water_distance,
+    double fade,
+    bool bridge_enabled,
+    Tensor energy,
+    Tensor packed) {
+  ScopedCUDAGuard cuda_guard(coords);
+  if (packed.defined()) {
+    TORCH_CHECK(
+        coords.is_cuda() && coords.scalar_type() == tmol::native::kFloat32
+            && packed.scalar_type() == coords.scalar_type() && bridge_enabled,
+        "packed water grids require active float32 CUDA bridge coefficients");
+    for (auto input :
+         {&packed,
+          &polar_atoms,
+          &water_kinds,
+          &water_atoms,
+          &water_params,
+          &water_is_ring,
+          &polar_types,
+          &water_grid,
+          &bridge_grid,
+          &origin,
+          &energy})
+      TORCH_CHECK(
+          input->device() == coords.device(),
+          "packed water input device mismatch");
+    TORCH_CHECK(
+        packed.dim() == 5 && packed.size(4) == 2 && packed.is_contiguous()
+            && (reinterpret_cast<uintptr_t>(packed.data_ptr()) & 7) == 0,
+        "expected an aligned contiguous [types, nx, ny, nz, 2] water grid");
+    TORCH_CHECK(
+        water_grid.dim() == 4 && bridge_grid.sizes() == water_grid.sizes()
+            && water_grid.scalar_type() == coords.scalar_type()
+            && bridge_grid.scalar_type() == coords.scalar_type(),
+        "water and bridge grids must be matching 4D float32 grids");
+    for (int axis = 0; axis < 4; ++axis)
+      TORCH_CHECK(
+          packed.size(axis) == water_grid.size(axis),
+          "packed water dimensions must match");
+  }
+  if (is_low_precision_grid_dtype(water_grid.scalar_type())) {
+    return grid_score_waters_energy_scaled(
+        coords,
+        polar_atoms,
+        water_kinds,
+        water_atoms,
+        water_params,
+        water_is_ring,
+        polar_types,
+        water_grid,
+        bridge_grid,
+        Tensor(),
+        Tensor(),
+        origin,
+        voxel_spacing,
+        water_distance,
+        fade,
+        bridge_enabled,
+        energy);
+  }
+  check_water_grid_inputs(
+      coords,
+      polar_atoms,
+      water_kinds,
+      water_atoms,
+      water_params,
+      water_is_ring,
+      polar_types,
+      water_grid,
+      bridge_grid,
+      origin,
+      bridge_enabled,
+      energy,
+      Tensor(),
+      false);
+  TMOL_DISPATCH_FLOATING_DEVICE(
+      coords.options(), "grid_score_waters_energy", ([&] {
+        using Real = scalar_t;
+        constexpr tmol::Device Dev = device_t;
+        constexpr bool kHasScales = std::is_same_v<Real, float>;
+        GridScoreDispatch<
+            common::DeviceOperations,
+            Dev,
+            Real,
+            int64_t,
+            Real,
+            kHasScales>::
+            waters_energy(
+                interpolation_context,
+                TCAST(coords),
+                TCAST(polar_atoms),
+                TCAST(water_kinds),
+                TCAST(water_atoms),
+                TCAST(water_params),
+                TCAST(water_is_ring),
+                TCAST(polar_types),
+                TCAST(water_grid),
+                TCAST(bridge_grid),
+                TCAST(origin),
+                Real(voxel_spacing),
+                Real(water_distance),
+                Real(fade),
+                bridge_enabled,
+                TCAST(energy),
+                packed.defined() ? packed.data_ptr<float>() : nullptr);
+      }));
+  return energy;
+}
+
+Tensor grid_score_waters_energy(
+    Tensor coords,
+    Tensor polar_atoms,
+    Tensor water_kinds,
+    Tensor water_atoms,
+    Tensor water_params,
+    Tensor water_is_ring,
+    Tensor polar_types,
+    Tensor water_grid,
+    Tensor bridge_grid,
+    Tensor origin,
+    double voxel_spacing,
+    double water_distance,
+    double fade,
+    bool bridge_enabled,
+    Tensor energy) {
+  return grid_score_waters_energy_packed(
+      coords,
+      polar_atoms,
+      water_kinds,
+      water_atoms,
+      water_params,
+      water_is_ring,
+      polar_types,
+      water_grid,
+      bridge_grid,
+      origin,
+      voxel_spacing,
+      water_distance,
+      fade,
+      bridge_enabled,
+      energy,
+      Tensor());
+}
+
 TMOL_LIBRARY(tmol_gridscore, m) {
-  m.def("grid_score_waters_packed", TMOL_FN(&grid_score_waters_packed));
+  m.def(
+      "bspline_prefilter_3d_inplace(Tensor(a!) coefficients) -> Tensor(a!)",
+      TMOL_FN(&bspline_prefilter_3d_inplace));
+  m.def(
+      "grid_score_waters_packed("
+      "Tensor coords, Tensor polar_atoms, Tensor water_kinds, "
+      "Tensor water_atoms, Tensor water_params, Tensor water_is_ring, "
+      "Tensor polar_types, Tensor water_grid, Tensor bridge_grid, "
+      "Tensor origin, float voxel_spacing, float water_distance, "
+      "float fade, bool bridge_enabled, "
+      "Tensor(a!) energy, Tensor(b!) gradient, Tensor packed) -> Tensor(a!)",
+      TMOL_FN(&grid_score_waters_packed));
+  m.def(
+      "grid_score_waters_energy_packed("
+      "Tensor coords, Tensor polar_atoms, Tensor water_kinds, "
+      "Tensor water_atoms, Tensor water_params, Tensor water_is_ring, "
+      "Tensor polar_types, Tensor water_grid, Tensor bridge_grid, "
+      "Tensor origin, float voxel_spacing, float water_distance, "
+      "float fade, bool bridge_enabled, "
+      "Tensor(a!) energy, Tensor packed) -> Tensor(a!)",
+      TMOL_FN(&grid_score_waters_energy_packed));
   m.def("build_grid", TMOL_FN(&build_grid));
   m.def("interpolate_with_derivatives", TMOL_FN(&interpolate_with_derivatives));
   m.def(
       "interpolate_with_derivatives_scaled",
       TMOL_FN(&interpolate_with_derivatives_scaled));
   m.def("live_hbond", TMOL_FN(&live_hbond));
+  m.def("live_hbond_energy", TMOL_FN(&live_hbond_energy));
   m.def("live_lk_ball", TMOL_FN(&live_lk_ball));
+  m.def("live_lk_ball_energy", TMOL_FN(&live_lk_ball_energy));
   m.def("grid_score_atoms", TMOL_FN(&grid_score_atoms));
   m.def("grid_score_atoms_scaled", TMOL_FN(&grid_score_atoms_scaled));
-  m.def("grid_score_waters", TMOL_FN(&grid_score_waters));
-  m.def("grid_score_waters_scaled", TMOL_FN(&grid_score_waters_scaled));
+  m.def("grid_score_atoms_energy", TMOL_FN(&grid_score_atoms_energy));
+  m.def(
+      "grid_score_atoms_energy_scaled",
+      TMOL_FN(&grid_score_atoms_energy_scaled));
+  m.def(
+      "grid_score_waters("
+      "Tensor coords, Tensor polar_atoms, Tensor water_kinds, "
+      "Tensor water_atoms, Tensor water_params, Tensor water_is_ring, "
+      "Tensor polar_types, Tensor water_grid, Tensor bridge_grid, "
+      "Tensor origin, float voxel_spacing, float water_distance, "
+      "float fade, bool bridge_enabled, "
+      "Tensor(a!) energy, Tensor(b!) gradient) -> Tensor(a!)",
+      TMOL_FN(&grid_score_waters));
+  m.def(
+      "grid_score_waters_scaled("
+      "Tensor coords, Tensor polar_atoms, Tensor water_kinds, "
+      "Tensor water_atoms, Tensor water_params, Tensor water_is_ring, "
+      "Tensor polar_types, Tensor water_grid, Tensor bridge_grid, "
+      "Tensor water_scale, Tensor bridge_scale, Tensor origin, "
+      "float voxel_spacing, float water_distance, float fade, "
+      "bool bridge_enabled, "
+      "Tensor(a!) energy, Tensor(b!) gradient) -> Tensor(a!)",
+      TMOL_FN(&grid_score_waters_scaled));
+  m.def(
+      "grid_score_waters_energy("
+      "Tensor coords, Tensor polar_atoms, Tensor water_kinds, "
+      "Tensor water_atoms, Tensor water_params, Tensor water_is_ring, "
+      "Tensor polar_types, Tensor water_grid, Tensor bridge_grid, "
+      "Tensor origin, float voxel_spacing, float water_distance, "
+      "float fade, bool bridge_enabled, "
+      "Tensor(a!) energy) -> Tensor(a!)",
+      TMOL_FN(&grid_score_waters_energy));
+  m.def(
+      "grid_score_waters_energy_scaled("
+      "Tensor coords, Tensor polar_atoms, Tensor water_kinds, "
+      "Tensor water_atoms, Tensor water_params, Tensor water_is_ring, "
+      "Tensor polar_types, Tensor water_grid, Tensor bridge_grid, "
+      "Tensor water_scale, Tensor bridge_scale, Tensor origin, "
+      "float voxel_spacing, float water_distance, float fade, "
+      "bool bridge_enabled, "
+      "Tensor(a!) energy) -> Tensor(a!)",
+      TMOL_FN(&grid_score_waters_energy_scaled));
 }
 
 }  // namespace potentials

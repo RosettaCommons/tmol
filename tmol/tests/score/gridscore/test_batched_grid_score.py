@@ -155,5 +155,5 @@ def test_grid_layout_checked_before_dispatch(torch_device, error):
             1.0,
             True,
             grid.new_zeros(1),
-            x,
+            torch.zeros_like(x),
         )

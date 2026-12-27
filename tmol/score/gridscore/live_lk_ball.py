@@ -35,7 +35,10 @@ from ._common import (
     validate_ligand_coords,
 )
 from ._movable import ligand_variants, live_query_atoms, pose_atom_table
-from .potentials.compiled import live_lk_ball as _live_lk_ball_kernel
+from .potentials.compiled import (
+    live_lk_ball as _live_lk_ball_kernel,
+    live_lk_ball_energy as _live_lk_ball_energy_kernel,
+)
 
 MAX_N_WATER = 4
 
@@ -449,11 +452,47 @@ def _live_lk_ball_op(
     )
 
 
+def _live_lk_ball_energy_op(
+    data: LiveLKBallData,
+    ligand_coords: torch.Tensor,
+    *,
+    use_cell_list: bool = True,
+) -> torch.Tensor:
+    return _live_lk_ball_energy_kernel(
+        ligand_coords.contiguous(),
+        data.ligand_atom_params,
+        data.ligand_heavy_atoms,
+        data.ligand_polar_atoms,
+        data.ligand_atom_to_polar,
+        data.ligand_water_kinds,
+        data.ligand_water_atoms,
+        data.ligand_water_params,
+        data.ligand_water_is_ring,
+        data.receptor_coords,
+        data.receptor_params,
+        data.receptor_waters,
+        data.cell_origin,
+        data.cell_dims,
+        data.receptor_cell_offsets,
+        data.receptor_cell_indices,
+        data.receptor_polar_cell_offsets,
+        data.receptor_polar_cell_indices,
+        data.global_params,
+        use_cell_list,
+    )
+
+
 def score_ligand_lk_ball(
     data: LiveLKBallData, ligand_coords: torch.Tensor
 ) -> torch.Tensor:
     """Return four unweighted live LK-ball channels for each ligand pose."""
-    return live_energy(_live_lk_ball_op, data, ligand_coords, "LK-ball")
+    return live_energy(
+        _live_lk_ball_op,
+        data,
+        ligand_coords,
+        "LK-ball",
+        energy_op=_live_lk_ball_energy_op,
+    )
 
 
 def score_ligand_lk_ball_with_gradients(
