@@ -158,6 +158,8 @@ tmol.database.scoring.CartBondedDatabase.__init__(residue_params: dict[str, Cart
 [classmethod] tmol.database.scoring.CartBondedDatabase.from_cartres_dict(cls, cartres_dict: dict[str, CartRes], connection_params: Iterable[ConnectionCartRes]=()) -> 'CartBondedDatabase'
 [classmethod] tmol.database.scoring.CartBondedDatabase.from_file(cls, path: str | os.PathLike[str], generated: Iterable[str | os.PathLike[str]]=()) -> 'CartBondedDatabase'
 [property] tmol.database.scoring.CartBondedDatabase.hash(self) -> str
+tmol.database.scoring.DisulfideDatabase.__init__(global_parameters: DisulfideGlobalParameters)
+[classmethod] tmol.database.scoring.DisulfideDatabase.from_file(cls, path: str | os.PathLike[str]) -> 'DisulfideDatabase'
 tmol.database.scoring.DunbrackRotamerLibrary.__init__(dun_lookup: Tuple[DunMappingParams, ...], rotameric_libraries: Tuple[RotamericAADunbrackLibrary, ...], semi_rotameric_libraries: Tuple[SemiRotamericAADunbrackLibrary, ...])
 [classmethod] tmol.database.scoring.DunbrackRotamerLibrary.from_file(cls, fname: str, lookup: Optional[str]=None) -> 'DunbrackRotamerLibrary'
 tmol.database.scoring.ElecDatabase.__init__(global_parameters: GlobalParams, atom_cp_reps_parameters: Tuple[CountPairReps, ...], atom_charge_parameters: Tuple[PartialCharges, ...])
@@ -189,6 +191,10 @@ tmol.database.scoring.OmegaBBDepDatabase.content_id(self) -> str
 tmol.database.scoring.RamaDatabase.__init__(uniq_id: str, rama_lookup: Tuple[RamaMappingParams, ...], rama_tables: Tuple[RamaTables, ...])
 tmol.database.scoring.RamaDatabase.content_id(self) -> str
 [classmethod] tmol.database.scoring.RamaDatabase.from_file(cls, fname: str) -> 'RamaDatabase'
+tmol.database.scoring.RefDatabase.__init__(weights: dict[str, float])
+[classmethod] tmol.database.scoring.RefDatabase.from_file(cls, path: str | os.PathLike[str], generated: Iterable[str | os.PathLike[str]]=()) -> 'RefDatabase'
+tmol.database.scoring.ScoringDatabase.__init__(cartbonded: CartBondedDatabase, genbonded: GenBondedDatabase, disulfide: DisulfideDatabase, metal_coordination: MetalCoordinationDatabase, na_torsion: NaTorsionDatabase, dun: DunbrackRotamerLibrary, elec: ElecDatabase, hbond: HBondDatabase, ljlk: LJLKDatabase, omega_bbdep: OmegaBBDepDatabase, rama: RamaDatabase, ref: RefDatabase)
+[classmethod] tmol.database.scoring.ScoringDatabase.from_file(cls, path: str | os.PathLike[str] | None=None) -> 'ScoringDatabase'
 tmol.dock.DockingResult.__init__(best_pose_stack: PoseStack, best_energies: torch.Tensor, best_genes: torch.Tensor, ranked_energies: torch.Tensor, ranked_genes: torch.Tensor, ga_result: GAResult, *, finalization: DockingFinalization | None=None)
 tmol.dock.ExactBackend.__init__(self, ligand_block: int, *, sidechain_blocks: Sequence[int]=(), metal_blocks: Sequence[int]=(), complete_block_types: PackedBlockTypes | None=None, kin_dtype: Optional[torch.dtype]=None, param_db: Optional[ParameterDatabase]=None, value_only_line_search: bool=False) -> None
 tmol.dock.ExactBackend.apply_pose_variants(self, pose_stack: PoseStack) -> None
@@ -554,6 +560,8 @@ tmol_core.database.cartbonded.CartBondedDatabase.__init__(residue_params: dict[s
 [classmethod] tmol_core.database.cartbonded.CartBondedDatabase.from_cartres_dict(cls, cartres_dict: dict[str, CartRes], connection_params: Iterable[ConnectionCartRes]=()) -> 'CartBondedDatabase'
 [classmethod] tmol_core.database.cartbonded.CartBondedDatabase.from_file(cls, path: str | os.PathLike[str], generated: Iterable[str | os.PathLike[str]]=()) -> 'CartBondedDatabase'
 [property] tmol_core.database.cartbonded.CartBondedDatabase.hash(self) -> str
+tmol_core.database.disulfide.DisulfideDatabase.__init__(global_parameters: DisulfideGlobalParameters)
+[classmethod] tmol_core.database.disulfide.DisulfideDatabase.from_file(cls, path: str | os.PathLike[str]) -> 'DisulfideDatabase'
 tmol_core.database.elec.ElecDatabase.__init__(global_parameters: GlobalParams, atom_cp_reps_parameters: Tuple[CountPairReps, ...], atom_charge_parameters: Tuple[PartialCharges, ...])
 [classmethod] tmol_core.database.elec.ElecDatabase.from_file(cls, path: str | os.PathLike[str], generated: Iterable[str | os.PathLike[str]]=()) -> 'ElecDatabase'
 tmol_core.database.genbonded.GenBondedDatabase.__init__(atom_hierarchy: Dict[str, List[str]], rosetta_typed: FrozenSet[str], torsions: Tuple[GenBondedTorsionEntry, ...], impropers: Tuple[GenBondedImproperEntry, ...], coverage: Dict[str, int], multi_max: int)
@@ -577,6 +585,8 @@ tmol_core.database.metal_coordination.MetalCoordinationDatabase.well_depth(self,
 tmol_core.database.metal_coordination.MetalCoordinationDatabase.widths(self, atom_type: str) -> Tuple[float, float]
 tmol_core.database.na_torsion.NaTorsionDatabase.__init__(global_parameters: Dict[str, NaTorsionGlobalParams], backbone_means: Dict[str, Dict[str, Tuple[float, ...]]], sugar_means: Dict[str, Dict[str, Dict[str, Tuple[float, ...]]]], well_energies: Dict[str, NaTorsionWells])
 [classmethod] tmol_core.database.na_torsion.NaTorsionDatabase.from_file(cls, path: str | os.PathLike[str]) -> 'NaTorsionDatabase'
+tmol_core.database.ref.RefDatabase.__init__(weights: dict[str, float])
+[classmethod] tmol_core.database.ref.RefDatabase.from_file(cls, path: str | os.PathLike[str], generated: Iterable[str | os.PathLike[str]]=()) -> 'RefDatabase'
 tmol_core.io.build_context.PoseBuildContext.__init__(parameter_database: Any, packed_block_types: Any, *, canonical_ordering: Any=None, restype_set: Any=None, fragment_definitions: tuple[Any, ...]=(), ligand_names: dict[str, str]=_factory_default, cut_covalent_partners: frozenset[str]=frozenset())
 tmol_core.io.methyl_branches.MethylBranch.__init__(residue: str, packed_indices: tuple[int, int, int, int], desired_sign: int)
 tmol_core.io.methyl_branches.PreparedMethylBranchIndices.__init__(rows: Array, desired_sign: Array, n_heavy: int, *, _plan: tuple[MethylBranch, ...] | None=None, _mapping_ref: weakref.ReferenceType[Array] | None=None, _mapping_version: int | None=None, _packed_signature: tuple[int, ...] | None=None)

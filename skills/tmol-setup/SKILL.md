@@ -1,10 +1,11 @@
 ---
 name: tmol-setup
 description: >
-  Install and verify TMol on CPU or CUDA. Use for wheel selection, source or
-  editable builds, AOT versus JIT extension loading, PyTorch/CUDA compatibility,
-  and import or compiler failures. Do not use for scoring or modeling once an
-  installation already works.
+  Install and verify TMol on CPU or CUDA for PyTorch and JAX. Use for wheel
+  selection, source or editable builds, JAX wheel builds and verification, AOT
+  versus JIT extension loading, PyTorch/CUDA compatibility, and import or
+  compiler failures. Do not use for scoring or modeling once an installation
+  already works.
 allowed-tools: Bash, Read, Write, AskUserQuestion
 license: BSD-3-Clause
 ---

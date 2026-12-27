@@ -12,4 +12,4 @@ protocol for custom minimizers.
    :members:
    :imported-members:
    :show-inheritance:
-   :exclude-members: CartesianRelaxMinimizer, KinematicRelaxMinimizer
+   :exclude-members: CartesianRelaxMinimizer, KinematicRelaxMinimizer, fast_relax

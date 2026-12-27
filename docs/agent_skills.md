@@ -5,9 +5,9 @@ The `skills/` directory contains instructions for coding agents. Each
 
 | Skill | Use it for |
 | --- | --- |
-| `tmol-setup` | Select a wheel or source/JIT install, verify CPU/CUDA support, and diagnose extension loading. |
-| `tmol-score` | Load a structure, render a scorer, inspect terms, compute coordinate gradients, and choose CPU or CUDA execution. |
-| `tmol-pack-relax` | Configure repacking or design, minimize coordinates, and run FastRelax with bounded CPU/GPU memory. |
+| `tmol-setup` | Select a wheel or source/JIT install for PyTorch or JAX, verify CPU/CUDA support, and diagnose extension loading. |
+| `tmol-score` | Load a structure, render a scorer in PyTorch or JAX, inspect terms, compute gradients, precompile `EnergyTensorPlan`/`EnergyTensorStore` batches, and choose CPU or CUDA execution. |
+| `tmol-pack-relax` | Configure repacking or design, reuse `PreparedOptHTask`, dock ligands with `tmol.dock`, minimize coordinates, and run FastRelax with bounded CPU/GPU memory. |
 | `tmol-develop` | Build extensions, run focused CPU/CUDA tests, profile kernels, and prepare a reviewable performance change. |
 
 ## Install or vendor a skill

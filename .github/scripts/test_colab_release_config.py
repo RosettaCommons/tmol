@@ -244,3 +244,49 @@ def test_colab_rejects_old_python_before_install(monkeypatch):
     )
     with pytest.raises(RuntimeError, match="Python 3.12"):
         module.setup_colab([])
+
+
+def test_strip_3dmol_duplicate_mime(monkeypatch):
+    for name in ("nbformat", "nbclient"):
+        if importlib.util.find_spec(name) is None:
+            monkeypatch.setitem(
+                sys.modules, name, SimpleNamespace(NotebookClient=object)
+            )
+    path = ROOT / ".github/scripts/smoke_tutorial_notebooks.py"
+    spec = importlib.util.spec_from_file_location("_test_smoke_notebooks", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    duplicate = {
+        "output_type": "display_data",
+        "data": {
+            "text/html": "<div>viewer</div>",
+            "application/3dmoljs_load.v0": "HEADER DUPLICATE PDB",
+            "text/plain": "<py3Dmol.view>",
+        },
+    }
+    only_3dmol = {
+        "output_type": "display_data",
+        "data": {"application/3dmoljs_load.v0": "KEEP WHEN NO HTML"},
+    }
+    stream = {"output_type": "stream", "name": "stdout", "text": "hello\n"}
+    notebook = SimpleNamespace(
+        cells=[
+            SimpleNamespace(cell_type="markdown", source="# Title"),
+            SimpleNamespace(
+                cell_type="code",
+                source="view()",
+                outputs=[duplicate, only_3dmol, stream],
+            ),
+        ]
+    )
+
+    module._strip_3dmol_duplicate_mime(notebook)
+
+    outputs = notebook.cells[1].outputs
+    assert "application/3dmoljs_load.v0" not in outputs[0]["data"]
+    assert outputs[0]["data"]["text/html"] == "<div>viewer</div>"
+    assert outputs[0]["data"]["text/plain"] == "<py3Dmol.view>"
+    assert outputs[1]["data"] == {"application/3dmoljs_load.v0": "KEEP WHEN NO HTML"}
+    assert outputs[2]["text"] == "hello\n"
