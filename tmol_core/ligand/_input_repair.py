@@ -186,6 +186,8 @@ def _infer_oxyacid_bonds(mol, charges, delocalized_bonds, synthesized=None):
     """
     synthesized = {} if synthesized is None else synthesized
     mol.UpdatePropertyCache(strict=False)
+    if not delocalized_bonds:
+        return
     for center in mol.GetAtoms():
         neighbors = _delocalized_neighbors(mol, center, delocalized_bonds)
         if len(neighbors) < 2 or len({a.GetSymbol() for a in neighbors}) != 1:
@@ -316,9 +318,9 @@ def _misplaced_hydrogens(atom: Chem.Atom, valence: int) -> list[int]:
     allowed = [
         v for v in Chem.GetPeriodicTable().GetValenceList(atom.GetAtomicNum()) if v >= 0
     ]
-    hydrogens = [n.GetIdx() for n in atom.GetNeighbors() if n.GetAtomicNum() == 1]
     if atom.GetFormalCharge() != 0 or not allowed or valence in allowed:
         return []
+    hydrogens = [n.GetIdx() for n in atom.GetNeighbors() if n.GetAtomicNum() == 1]
     k = next((k for k in range(1, len(hydrogens) + 1) if valence - k in allowed), None)
     if k is None:
         return []

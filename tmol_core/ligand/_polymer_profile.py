@@ -314,7 +314,9 @@ def _build_alpha_profile(chemdb) -> PolymerProfile:  # noqa: C901
     )
 
 
-def _cap_polymer_profile(atom_array, connection_atom: str, chemdb) -> PolymerProfile:
+def _cap_polymer_profile(
+    atom_array, connection_atom: str, chemdb, *, graph=None
+) -> PolymerProfile:
     """Build a profile for a terminal cap bonded through ``connection_atom``."""
     alpha = _alpha_profile(chemdb)
     backbone_types = dict(alpha.backbone_types)
@@ -322,7 +324,7 @@ def _cap_polymer_profile(atom_array, connection_atom: str, chemdb) -> PolymerPro
     _down_name, alpha_n = alpha.down
     _up_name, alpha_c = alpha.up
 
-    adj, double, element = _heavy_adjacency(atom_array)
+    adj, double, element = graph if graph is not None else _heavy_adjacency(atom_array)
     attaches_by_nitrogen = element.get(connection_atom) == "N"
 
     # the carbonyl oxygen makes a poor frame reference, so prefer any other
@@ -444,17 +446,17 @@ _HYDROGEN_ELEMENTS = ("H", "D")
 
 def _heavy_adjacency(atom_array):
     """Heavy-atom adjacency, and the heavy neighbours reached by a double bond."""
-    names = {i: str(n) for i, n in enumerate(atom_array.atom_name)}
-    element = {str(n): str(e) for n, e in zip(atom_array.atom_name, atom_array.element)}
+    names = atom_array.atom_name.tolist()
+    element = dict(zip(names, atom_array.element.tolist()))
     adj: dict = {}
     double: dict = {}
-    for i, j, order in atom_array.bonds.as_array():
-        a, b = names[int(i)], names[int(j)]
+    for i, j, order in atom_array.bonds.as_array().tolist():
+        a, b = names[i], names[j]
         if element.get(a) in _HYDROGEN_ELEMENTS or element.get(b) in _HYDROGEN_ELEMENTS:
             continue
         adj.setdefault(a, set()).add(b)
         adj.setdefault(b, set()).add(a)
-        if int(order) == struc.BondType.DOUBLE:
+        if order == struc.BondType.DOUBLE:
             double.setdefault(a, set()).add(b)
             double.setdefault(b, set()).add(a)
     return adj, double, element
@@ -465,10 +467,9 @@ def _has_acyl_double_bond(atom, double, element):
     return any(element[n].strip().upper() in ("O", "S") for n in double.get(atom, ()))
 
 
-def _can_cap_through(atom_array, atom: str) -> bool:
+def _can_cap_through(atom_array, atom: str, double, element) -> bool:
     """Whether a terminating residue's only bond can be a peptide bond: through a carbon
     only with its C=O/C=S (not 5T4J's PLP C4A aldimine); untyped bonds keep the cap."""
-    _adj, double, element = _heavy_adjacency(atom_array)
     if element.get(atom, "").strip().upper() != "C":
         return True
     index = numpy.flatnonzero(atom_array.atom_name == atom)
@@ -501,11 +502,9 @@ def _nitrogen_is_unmodified(adj, element, n_atom: str, ca_atom: str) -> bool:
     return substituent is None or ring in _PROLINE_LIKE_RING_SIZES
 
 
-def _alpha_backbone_atoms(atom_array, connection_atoms=None):
+def _alpha_backbone_atoms(graph, connection_atoms):
     """Return ``(N, CA, C)`` of an unmodified alpha backbone, or None."""
-    if atom_array.bonds is None or atom_array.bonds.get_bond_count() == 0:
-        return None
-    adj, double, element = _heavy_adjacency(atom_array)
+    adj, double, element = graph
 
     for n_atom in sorted(a for a in adj if element.get(a) == "N"):
         for ca_atom in sorted(adj[n_atom]):
@@ -588,9 +587,9 @@ def _nitrogen_has_hydrogen_capacity(atom_array, nitrogen: str) -> Optional[bool]
     )
 
 
-def _chain_end_candidates(atom_array, known: str) -> Optional[list]:
+def _chain_end_candidates(atom_array, known: str, graph=None) -> Optional[list]:
     """Return candidate atoms for the opposite polymer connection, or None if unsupported."""
-    adj, double, element = _heavy_adjacency(atom_array)
+    adj, double, element = graph if graph is not None else _heavy_adjacency(atom_array)
     if element.get(known) == "N":
         candidates = [
             c
@@ -611,36 +610,36 @@ def _chain_end_candidates(atom_array, known: str) -> Optional[list]:
     return [c for c in candidates if c != known]
 
 
-def _far_chain_end(atom_array, known: str) -> Optional[str]:
-    """Return the unique opposite polymer connection atom, or None."""
-    candidates = _chain_end_candidates(atom_array, known)
-    return candidates[0] if candidates is not None and len(candidates) == 1 else None
-
-
 def _completed_connection_atoms(atom_array, connection_atoms):
     """Infer the missing polymer connection atom when only one end is bonded."""
     if not connection_atoms or len(connection_atoms) != 1:
         return connection_atoms
     known = next(iter(connection_atoms))
-    res_name = str(atom_array.res_name[0]) if len(atom_array) else ""
+    graph = _heavy_adjacency(atom_array)
+    return _select_connection_atoms(
+        atom_array,
+        graph,
+        connection_atoms,
+        known,
+        _chain_end_candidates(atom_array, known, graph),
+    )
 
-    far = _far_chain_end(atom_array, known)
-    if far is not None:
-        return frozenset({known, far})
 
-    candidates = _chain_end_candidates(atom_array, known)
-    if candidates is None:
+def _select_connection_atoms(atom_array, graph, connection_atoms, known, candidates):
+    if not candidates:
         return connection_atoms
+    if len(candidates) == 1:
+        return frozenset({known, candidates[0]})
+    res_name = str(atom_array.res_name[0]) if len(atom_array) else ""
     conventional = [
         c
         for c in candidates
-        if _alpha_backbone_atoms(atom_array, frozenset({known, c})) is not None
+        if _alpha_backbone_atoms(graph, frozenset({known, c})) is not None
     ]
     if len(conventional) == 1:
         _warn_terminal_ambiguity(res_name, tuple(sorted(candidates)), conventional[0])
         return frozenset({known, conventional[0]})
-    if len(candidates) > 1:
-        _warn_terminal_ambiguity(res_name, tuple(sorted(candidates)), None)
+    _warn_terminal_ambiguity(res_name, tuple(sorted(candidates)), None)
     return connection_atoms
 
 
@@ -660,11 +659,11 @@ def _warn_terminal_ambiguity(res_name: str, candidates: tuple, chosen: Optional[
     )
 
 
-def _mainchain_path(atom_array, connection_atoms) -> Optional[Tuple[str, ...]]:
+def _mainchain_path(graph, connection_atoms) -> Optional[Tuple[str, ...]]:
     """Shortest bonded heavy-atom path between the backbone's two ends."""
     if not connection_atoms or len(connection_atoms) != 2:
         return None
-    adj, double, element = _heavy_adjacency(atom_array)
+    adj, double, element = graph
     start, end = _orient_connections(sorted(connection_atoms), double, element)
     if start not in adj or end not in adj:
         return None
@@ -813,10 +812,13 @@ def _canonical_alpha_renames(atom_array, connection_atoms=None) -> dict:
     The input names are kept as aliases, so a structure that spells them
     otherwise still resolves onto the renamed atoms.
     """
-    found = _alpha_backbone_atoms(atom_array, connection_atoms)
+    if atom_array.bonds is None:
+        return {}
+    graph = _heavy_adjacency(atom_array)
+    found = _alpha_backbone_atoms(graph, connection_atoms)
     if found is None:
         return {}
-    _adj, double, element = _heavy_adjacency(atom_array)
+    _adj, double, element = graph
     n_atom, ca_atom, c_atom = found
     o_atom = next(
         (o for o in sorted(double.get(c_atom, ())) if element.get(o) == "O"), None
@@ -854,10 +856,13 @@ def _ring_nitrogen_angle_atom(atom_array, connection_atoms=None) -> Optional[str
     own copy of the row instead. None when the row already matches, or when
     there is no ring.
     """
-    found = _alpha_backbone_atoms(atom_array, connection_atoms)
+    if atom_array.bonds is None:
+        return None
+    graph = _heavy_adjacency(atom_array)
+    found = _alpha_backbone_atoms(graph, connection_atoms)
     if found is None:
         return None
-    adj, _double, element = _heavy_adjacency(atom_array)
+    adj, _double, element = graph
     n_atom, ca_atom, _c_atom = found
     substituent, _ring = _ring_substituent_on_nitrogen(adj, element, n_atom, ca_atom)
     if substituent is None or substituent == _CANONICAL_RING_ATOM:
@@ -1029,39 +1034,40 @@ def _profile_for_atom_array(
         chemdb = default_patched_chemical_database()
     # Recognize the nucleotide before sugars (AAB's C1' hydroxyl) and peptide ends
     # (a terminal nucleotide's base amine is not its backbone).
-    kind = _na_backbone_kind(atom_array, connection_atoms)
+    graph = _heavy_adjacency(atom_array)
+    adj, double, element = graph
+    path, ring = _na_sugar_mainchain(adj, element) if connection_atoms else (None, None)
+    kind = _sugar_backbone_kind(adj, element, connection_atoms, path, ring)
     if kind is not None:
         return _na_profile_for_structure(
-            atom_array, connection_atoms, _na_profile(chemdb, kind)
+            adj, element, path, connection_atoms, _na_profile(chemdb, kind)
         )
     # a sugar has no backbone; its attachments carry its topology instead
-    if _is_carbohydrate(atom_array, connection_atoms):
+    if _is_carbohydrate(adj, element, connection_atoms):
         return None
     if connection_atoms and len(connection_atoms) == 1:
         known = next(iter(connection_atoms))
         # nothing to continue the chain with: this residue terminates it
-        if _chain_end_candidates(atom_array, known) == []:
-            if not _can_cap_through(atom_array, known):
+        candidates = _chain_end_candidates(atom_array, known, graph)
+        if candidates == []:
+            if not _can_cap_through(atom_array, known, double, element):
                 return None
-            return _cap_polymer_profile(atom_array, known, chemdb)
-    connection_atoms = _completed_connection_atoms(atom_array, connection_atoms)
-    if _alpha_backbone_atoms(atom_array, connection_atoms) is not None:
+            return _cap_polymer_profile(atom_array, known, chemdb, graph=graph)
+        connection_atoms = _select_connection_atoms(
+            atom_array, graph, connection_atoms, known, candidates
+        )
+    if _alpha_backbone_atoms(graph, connection_atoms) is not None:
         return _alpha_profile(chemdb)
-    path = _mainchain_path(atom_array, connection_atoms)
+    path = _mainchain_path(graph, connection_atoms)
     if path is not None and len(path) >= 3:
-        _adj, _double, element = _heavy_adjacency(atom_array)
         return _generic_polymer_profile(path, element, chemdb)
     return None
 
 
-def _na_profile_for_structure(atom_array, connection_atoms, profile):
+def _na_profile_for_structure(adjacency, elements, path, connection_atoms, profile):
     """Drop a polymer port the structure cannot use: the 5' one of a substituted phosphate
     or 5' oxygen, the 3' one of a 3'-deoxy sugar (DDG, DOC) or substituted 3' oxygen."""
     if profile is None:
-        return profile
-    adjacency, _, elements = _heavy_adjacency(atom_array)
-    path, _ = _na_sugar_mainchain(adjacency, elements)
-    if path is None:
         return profile
     if profile.up is not None and elements.get(path[-1]) != "O":
         # no 3' oxygen: the backbone ends at C3', so nothing may graft one on
@@ -1142,8 +1148,9 @@ def _na_sugar_mainchain(adjacency, element):
     to be worked out.
     """
     # a sugar with its 3' oxygen is preferred over one read without it
+    rings = _five_rings(adjacency, element)
     for require_o3 in (True, False):
-        for ring in _five_rings(adjacency, element):
+        for ring in rings:
             found = _sugar_path(adjacency, element, ring, require_o3)
             if found is not None:
                 return found, tuple(ring)
@@ -1223,9 +1230,8 @@ def _sugar_ring(adjacency, element):
     )
 
 
-def _is_carbohydrate(atom_array, connection_atoms=None) -> bool:
+def _is_carbohydrate(adjacency, element, connection_atoms) -> bool:
     """Return whether ``atom_array`` has a furanose/pyranose ring with an anomeric carbon."""
-    adjacency, _double, element = _heavy_adjacency(atom_array)
     ring = _sugar_ring(adjacency, element)
     if ring is None:
         return False
@@ -1248,7 +1254,12 @@ def _na_backbone_kind(atom_array, connection_atoms) -> Optional[str]:
     if not connection_atoms:
         return None
     adjacency, _double, element = _heavy_adjacency(atom_array)
-    path, ring = _na_sugar_mainchain(adjacency, element)
+    return _sugar_backbone_kind(
+        adjacency, element, connection_atoms, *_na_sugar_mainchain(adjacency, element)
+    )
+
+
+def _sugar_backbone_kind(adjacency, element, connection_atoms, path, ring):
     if path is None or not set(connection_atoms) <= {path[0], path[-1]}:
         return None
     c4, c3 = [atom for atom in path if atom in ring][-2:]

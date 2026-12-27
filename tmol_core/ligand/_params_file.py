@@ -38,9 +38,9 @@ YAML so entries can be copy-pasted between params files and
 ``chemical.yaml`` / ``cartbonded.yaml`` / ``elec.yaml``.
 """
 
-import copy
 import functools
 import logging
+import pickle
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -160,10 +160,7 @@ def _replacement_metadata(chem, elec, cart, residues):
         chem.get("replacement_baselines"), field="chemical.replacement_baselines"
     )
     if replacement_baselines:
-        if (
-            not isinstance(replacement_baselines, dict)
-            or not set(replacement_baselines) <= residue_names
-        ):
+        if not replacement_baselines.keys() <= residue_names:
             raise ValueError("Replacement baselines must name residues in the bundle")
         if len(residue_names) != len(residues):
             raise ValueError("Replacement bundles require unique residue definitions")
@@ -183,9 +180,7 @@ def _replacement_metadata(chem, elec, cart, residues):
         field="cartbonded.replacement_baseline_params",
     )
     for records in (baseline_charges, baseline_cart):
-        if not isinstance(records, dict) or not set(records) <= set(
-            replacement_baselines
-        ):
+        if not records.keys() <= replacement_baselines.keys():
             raise ValueError(
                 "Replacement baseline parameters must name guarded residues"
             )
@@ -260,15 +255,18 @@ def load_params_file(path: str | Path) -> list["LigandPreparation"]:
     cached = _load_params_file_cached(
         str(path), stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size
     )
-    return copy.deepcopy(list(cached))
+    # These bytes only come from our in-process cache of validated YAML records.
+    return pickle.loads(cached)
 
 
 @functools.lru_cache(maxsize=32)
 def _load_params_file_cached(
     path: str, _mtime_ns: int, _ctime_ns: int, _size: int
-) -> tuple["LigandPreparation", ...]:
-    """Load immutable-ish prototypes, invalidating when file metadata changes."""
-    return tuple(_load_params_file_uncached(Path(path)))
+) -> bytes:
+    """Freeze the parsed bundle once so every caller receives independent records."""
+    return pickle.dumps(
+        _load_params_file_uncached(Path(path)), protocol=pickle.HIGHEST_PROTOCOL
+    )
 
 
 def _load_params_file_uncached(path: Path) -> list["LigandPreparation"]:

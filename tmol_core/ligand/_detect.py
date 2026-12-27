@@ -522,17 +522,14 @@ def _oxyacid_aromatic_bonds(mol: Chem.Mol, types: list[str]) -> dict[int, list[i
     return groups
 
 
-def _without_misplaced_mol2_hydrogens(mol2_block: str) -> str:
-    """The block without hydrogens that leave an atom at a valence it cannot take.
+def _misplaced_mol2_hydrogen_ids(mol, rows, declared) -> set[int]:
+    """Tripos IDs of hydrogens that leave an atom at a valence it cannot take.
 
     Bonds are read as written. An O.co2 bond counts 1.5, as one double bond
     shared by the group. Atoms with a declared formal charge, atoms one bond
     past their lowest valence (the onium cations), and atoms with other
     aromatic bonds are left alone (PDBbind 3OPR's sulfinate S-H is removed).
     """
-    mol = _mol2_skeleton(mol2_block)
-    rows = _mol2_atom_rows(mol2_block)
-    declared = _mol2_formal_charges(mol2_block)
     for atom, row in zip(mol.GetAtoms(), rows):
         atom.SetFormalCharge(declared.get(int(row[0]), 0))
     types = [row[5] for row in rows]
@@ -553,7 +550,7 @@ def _without_misplaced_mol2_hydrogens(mol2_block: str) -> str:
         if allowed and valence == min(allowed) + 1:
             continue
         drop.update(int(rows[i][0]) for i in _misplaced_hydrogens(atom, valence))
-    return _drop_mol2_atoms(mol2_block, drop) if drop else mol2_block
+    return drop
 
 
 def _nonstandard_residue_info_from_mol2_block(
@@ -576,11 +573,16 @@ def _nonstandard_residue_info_from_mol2_block(
     """
     if mol2_block.count("@<TRIPOS>MOLECULE") != 1:
         raise ValueError("Expected exactly one MOL2 molecule record")
-    if repair_hydrogens:
-        mol2_block = _without_misplaced_mol2_hydrogens(mol2_block)
     mol = _mol2_skeleton(mol2_block)
-    declared_charges, synthesized_charges = _apply_mol2_metadata(mol, mol2_block)
-    types = [row[5] for row in _mol2_atom_rows(mol2_block)]
+    rows = _mol2_atom_rows(mol2_block)
+    if repair_hydrogens:
+        drop = _misplaced_mol2_hydrogen_ids(mol, rows, _mol2_formal_charges(mol2_block))
+        if drop:
+            mol2_block = _drop_mol2_atoms(mol2_block, drop)
+            mol = _mol2_skeleton(mol2_block)
+            rows = _mol2_atom_rows(mol2_block)
+    declared_charges, _ = _apply_mol2_metadata(mol, mol2_block)
+    types = [row[5] for row in rows]
     oxyacids = _oxyacid_aromatic_bonds(mol, types)
     for atom in mol.GetAtoms():
         # N.4 denotes the cation; its charge stands unless a trusted total overrules it
@@ -662,11 +664,10 @@ def _nonstandard_residue_info_from_mol2_mol(
     _sanitize_tolerant(mol)
     if mol.GetNumConformers() == 0:
         raise ValueError(f"Mol2 input has no 3D coordinates: {source}")
-    disambiguated_names = _apply_disambiguated_mol2_names(mol)
+    atom_names = _apply_disambiguated_mol2_names(mol)
     conf = mol.GetConformer()
     n_atoms = mol.GetNumAtoms()
 
-    atom_names: list[str] = []
     elements: list[str] = []
     coords = np.array(conf.GetPositions(), dtype=np.float64)
     formal_charges = np.empty(n_atoms, dtype=np.int32)
@@ -675,8 +676,7 @@ def _nonstandard_residue_info_from_mol2_mol(
     partial_charges: dict[str, float] = {}
 
     for i, atom in enumerate(mol.GetAtoms()):
-        name = disambiguated_names[i]
-        atom_names.append(name)
+        name = atom_names[i]
         elements.append(atom.GetSymbol())
         formal_charges[i] = atom.GetFormalCharge()
         mol2_type = (
@@ -741,7 +741,7 @@ def _nonstandard_residue_info_from_mol2_mol(
 
     # Map source atom rows to the names retained through preparation.
     original_single_bonds: frozenset[frozenset[str]] = frozenset(
-        frozenset((disambiguated_names[i - 1], disambiguated_names[j - 1]))
+        frozenset((atom_names[i - 1], atom_names[j - 1]))
         for i, j in (tuple(pair) for pair in single_bond_ids)
         if 1 <= i <= n_atoms and 1 <= j <= n_atoms
     )

@@ -125,9 +125,7 @@ def _fragment_atom_tree(  # noqa: C901
     coords: Mapping[str, np.ndarray],
 ) -> tuple[list[str], dict[str, str], dict[str, tuple[str, str]]]:
     adjacency = _bond_adjacency(bonds, atom_names)
-    root = max(
-        atom_names, key=lambda name: (len(adjacency[name]), -atom_names.index(name))
-    )
+    root = max(atom_names, key=lambda name: len(adjacency[name]))
     order: list[str] = []
     parent = {root: root}
     queue = deque([root])
@@ -238,10 +236,6 @@ def _connection_icoor(
     )
 
 
-def _unresolved_atom_name(unresolved) -> str | None:
-    return unresolved.atom
-
-
 def _validate_bonded_cut_layout(
     ligand_name: str,
     adjacency: Mapping[str, Sequence[str]],
@@ -250,33 +244,25 @@ def _validate_bonded_cut_layout(
     """Reject layouts containing bonded terms that span three or more blocks."""
 
     cut_edges = {frozenset(bond[:2]) for bond in cut_bonds}
-    cut_degree = {
-        atom: sum(frozenset((atom, neighbor)) in cut_edges for neighbor in neighbors)
-        for atom, neighbors in adjacency.items()
-    }
-    if any(degree > 1 for degree in cut_degree.values()):
-        raise ValueError(
-            f"{ligand_name}: no atom may participate in more than one fragment "
-            "cut; impropers spanning three blocks are not supported"
-        )
+    cut_partner = {}
+    for atom, neighbors in adjacency.items():
+        for neighbor in neighbors:
+            if frozenset((atom, neighbor)) in cut_edges:
+                if atom in cut_partner:
+                    raise ValueError(
+                        f"{ligand_name}: no atom may participate in more than one fragment "
+                        "cut; impropers spanning three blocks are not supported"
+                    )
+                cut_partner[atom] = neighbor
 
-    def visit(path: tuple[str, ...]) -> None:
-        if len(path) == 4:
-            n_cuts = sum(
-                frozenset((path[i], path[i + 1])) in cut_edges for i in range(3)
-            )
-            if n_cuts > 1:
+    # Once cuts are disjoint, a forbidden torsion must be cut-local-cut.
+    for a, b in cut_partner.items():
+        for c in adjacency[b]:
+            if c != a and c in cut_partner and (d := cut_partner[c]) not in (a, b, c):
                 raise ValueError(
                     f"{ligand_name}: fragment cuts are too close along bonded path "
-                    f"{'-'.join(path)}; torsions spanning three blocks are not supported"
+                    f"{a}-{b}-{c}-{d}; torsions spanning three blocks are not supported"
                 )
-            return
-        for neighbor in adjacency[path[-1]]:
-            if neighbor not in path:
-                visit(path + (neighbor,))
-
-    for atom in adjacency:
-        visit((atom,))
 
 
 def _validate_scoring_cut_layout(restype: RawResidueType, cut_bonds: Sequence[tuple]):
@@ -458,7 +444,7 @@ def _build_ligand_fragment_definition(  # noqa: C901
             torsion
             for torsion in restype.torsions
             if all(
-                _unresolved_atom_name(atom) in name_set
+                atom.atom in name_set
                 for atom in (torsion.a, torsion.b, torsion.c, torsion.d)
             )
         )

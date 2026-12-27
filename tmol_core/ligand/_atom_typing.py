@@ -28,56 +28,12 @@ HYB_SP3 = 3
 HYB_AMIDE = 8
 HYB_AROMATIC = 9
 
-ELEMENT_SYMBOLS = {
-    1: "H",
-    6: "C",
-    7: "N",
-    8: "O",
-    9: "F",
-    15: "P",
-    16: "S",
-    17: "Cl",
-    35: "Br",
-    53: "I",
-}
-
 # Rosetta Types.CONJUGATING_ACLASSES
 _CONJUGATING_ATOM_CLASSES = frozenset(
-    {
-        "CD",
-        "CD1",
-        "CD2",
-        "CR",
-        "CDp",
-        "CRp",
-        "Nad",
-        "Nin",
-        "Nim",
-        "Ngu1",
-        "Ngu2",
-        "NG2",
-        "NG21",
-        "NG22",
-        "Nad3",
-        "Ofu",
-        "OG2",
-        "Ssl",
-        "SG2",
-    }
+    "CD CD1 CD2 CR CDp CRp Nad Nin Nim Ngu1 Ngu2 NG2 NG21 NG22 Nad3 Ofu OG2 Ssl SG2".split()
 )
 
-# Map RDKit HybridizationType enum -> legacy OB integer convention
-# NOTE: Aromatic is handled separately (returns 9) via IsAromatic
-_HYB_MAP = {
-    Chem.HybridizationType.S: 3,
-    Chem.HybridizationType.SP: 1,
-    Chem.HybridizationType.SP2: 2,
-    Chem.HybridizationType.SP3: 3,
-    Chem.HybridizationType.SP3D: 3,
-    Chem.HybridizationType.SP3D2: 3,
-    Chem.HybridizationType.UNSPECIFIED: 3,
-    Chem.HybridizationType.OTHER: 3,
-}
+_HYB_MAP = {Chem.HybridizationType.SP: HYB_SP, Chem.HybridizationType.SP2: HYB_SP2}
 
 
 class AtomTypeAssignment(NamedTuple):
@@ -104,68 +60,23 @@ class RosettaTypingState:
     )
 
 
+# Tripos and GAFF/Rosetta SPECIAL_HYBRIDS grouped by their perceived hybridization.
 _SUBTYPE_HYB_MAP = {
-    # Tripos/mol2
-    "ar": HYB_AROMATIC,
-    "aro": HYB_SP2,
-    "1": HYB_SP,
-    "2": HYB_SP2,
-    "3": HYB_SP3,
-    "4": HYB_SP3,
-    "am": HYB_AMIDE,
-    "pl3": HYB_SP2,
-    "cat": HYB_SP2,
-    "co2": HYB_SP2,
-    "o": HYB_SP2,
-    "o2": 5,
-    "s.o2": 5,
-    # GAFF-like variants from Rosetta SPECIAL_HYBRIDS
-    "c": HYB_SP2,
-    "ca": HYB_AROMATIC,
-    "c1": HYB_SP,
-    "c2": HYB_SP2,
-    "c3": HYB_SP3,
-    "cc": HYB_SP2,
-    "cd": HYB_SP2,
-    "ce": HYB_SP2,
-    "cf": HYB_SP2,
-    "ch": HYB_SP,
-    "cg": HYB_SP,
-    "cp": HYB_SP2,
-    "cx": HYB_SP2,
-    "cy": HYB_SP3,
-    "cz": HYB_SP2,
-    "n": HYB_SP2,
-    "na": HYB_AROMATIC,
-    "nb": HYB_SP2,
-    "nc": HYB_SP2,
-    "nd": HYB_SP2,
-    "ne": HYB_SP2,
-    "nf": HYB_SP2,
-    "no": HYB_SP2,
-    "n1": HYB_SP,
-    "n2": HYB_SP2,
-    "n3": HYB_SP3,
-    "n4": HYB_SP3,
-    "n.4": HYB_SP3,
-    "nh": 0,
-    "os": HYB_SP3,
-    "oh": HYB_SP3,
-    "s": HYB_SP3,
-    "ss": HYB_SP3,
-    "sh": HYB_SP3,
-    "s4": HYB_SP2,
-    "s6": 5,
-    "sy": 5,
+    subtype: code
+    for code, subtypes in (
+        (HYB_AROMATIC, "ar ca na"),
+        (
+            HYB_SP2,
+            "aro 2 pl3 cat co2 o c c2 cc cd ce cf cp cx cz n nb nc nd ne nf no n2 s4",
+        ),
+        (HYB_SP, "1 c1 ch cg n1"),
+        (HYB_SP3, "3 4 c3 cy n3 n4 n.4 os oh s ss sh"),
+        (HYB_AMIDE, "am"),
+        (5, "o2 s.o2 s6 sy"),
+        (0, "nh"),
+    )
+    for subtype in subtypes.split()
 }
-
-
-def _elem_symbol(atomic_num: int) -> str:
-    """Return the element symbol for ``atomic_num``."""
-    sym = ELEMENT_SYMBOLS.get(atomic_num)
-    if sym is not None:
-        return sym
-    return Chem.GetPeriodicTable().GetElementSymbol(atomic_num)
 
 
 _SANITIZE_ERRORS = (
@@ -286,7 +197,7 @@ def _assign_missing_hybridization(  # noqa: C901
         hyb_by_idx[idx] = HYB_SP2 if imp < 10.0 else HYB_SP3
 
 
-def _is_rosetta_aromatic_ring(  # noqa: C901
+def _is_rosetta_aromatic_ring(
     mol: Chem.Mol, ring: tuple[int, ...], hyb_by_idx: dict[int, int]
 ) -> bool:
     """Mirror Rosetta `classify_ring_type` aromatic eligibility."""
@@ -296,39 +207,20 @@ def _is_rosetta_aromatic_ring(  # noqa: C901
     if ring_size > 6:
         return _is_ring_planar(mol, ring)
 
-    is_aro = True
-    nsp2_n = 0
-    nsp3 = 0
-    nsp3_os = 0
-    for idx in ring:
-        atom = mol.GetAtomWithIdx(idx)
-        hyb = hyb_by_idx[idx]
-        z = atom.GetAtomicNum()
-        if hyb == HYB_SP3:
-            nsp3 += 1
-            for bond in atom.GetBonds():
-                order = bond.GetBondTypeAsDouble()
-                if bond.GetIsAromatic() or order in (2.0, 4.0):
-                    continue
-                is_aro = False
-                break
-            if z in (8, 16):
-                nsp3_os += 1
-        elif hyb == HYB_SP2 and z == 7:
-            nsp2_n += 1
-
-        if ring_size == 5:
-            # Rosetta's 5-membered aromatic exception:
-            # one sp3 O/S ring atom or two sp2 nitrogens.
-            is_aro = (nsp3 == nsp3_os) or (nsp2_n == 2)
-
-    # Rosetta's 6-member "aromatic-like" rings are effectively all-sp2.
-    # Keeping this explicit avoids over-assigning aromaticity when RDKit
-    # carries aromatic bond flags on mixed sp2/sp3 fused systems.
-    if ring_size == 6 and nsp3 > 0:
-        return False
-
-    return is_aro
+    if ring_size == 6:
+        return all(hyb_by_idx[i] != HYB_SP3 for i in ring)
+    # Five-membered exception: all sp3 atoms are O/S, or exactly two sp2 N.
+    return (
+        all(
+            hyb_by_idx[i] != HYB_SP3 or mol.GetAtomWithIdx(i).GetAtomicNum() in (8, 16)
+            for i in ring
+        )
+        or sum(
+            hyb_by_idx[i] == HYB_SP2 and mol.GetAtomWithIdx(i).GetAtomicNum() == 7
+            for i in ring
+        )
+        == 2
+    )
 
 
 def _build_rosetta_typing_state(mol: Chem.Mol) -> RosettaTypingState:
@@ -347,7 +239,7 @@ def _build_rosetta_typing_state(mol: Chem.Mol) -> RosettaTypingState:
     # closer to RDKit's canonical SSSR than SymmSSSR's expanded set.
     # Using AtomRings here avoids over-marking aromatic ring membership
     # on bridged/fused systems, which directly affects Nin/Ofu typing.
-    rings = [tuple(int(i) for i in ring) for ring in mol.GetRingInfo().AtomRings()]
+    rings = list(mol.GetRingInfo().AtomRings())
 
     ring_membership_by_idx: dict[int, set[int]] = {}
     atms_strained: set[int] = set()
@@ -361,14 +253,15 @@ def _build_rosetta_typing_state(mol: Chem.Mol) -> RosettaTypingState:
         if _is_rosetta_aromatic_ring(mol, ring, hyb_by_idx):
             atms_aro.update(ring)
 
-    # Fill missing hybs (e.g. nh) after initial ring aromatic assignment.
-    _assign_missing_hybridization(mol, hyb_by_idx, atms_aro)
-
-    # Recompute aromatic atom-set with finalized hyb codes.
-    atms_aro = set()
-    for ring in rings:
-        if _is_rosetta_aromatic_ring(mol, ring, hyb_by_idx):
-            atms_aro.update(ring)
+    # The initial aromatic set informs missing (e.g. nh) hybridizations.
+    if 0 in hyb_by_idx.values():
+        _assign_missing_hybridization(mol, hyb_by_idx, atms_aro)
+        atms_aro = {
+            i
+            for ring in rings
+            if _is_rosetta_aromatic_ring(mol, ring, hyb_by_idx)
+            for i in ring
+        }
 
     return RosettaTypingState(
         source_subtype_by_idx=source_subtype_by_idx,
@@ -392,39 +285,23 @@ def _state_for_atom(
     )
 
 
-def _kekulize_tolerant(mol: Chem.Mol) -> None:
-    """Force Kekulé bond orders and clear aromatic flags, ignoring failures."""
-    try:
-        Chem.Kekulize(mol, clearAromaticFlags=True)
-    except (Chem.rdchem.KekulizeException, Chem.rdchem.AtomKekulizeException):
-        pass
-
-
-def _should_kekulize_for_typing(mol: Chem.Mol) -> bool:
-    """Return whether ``mol`` should use Kekulé rather than aromatic typing."""
-    from tmol_core.ligand._rdkit_mol import _source_carried_kekule
-
-    return _source_carried_kekule(mol)
-
-
 def _prepare_mol_for_typing(mol: Chem.Mol) -> Chem.Mol:
     """Normalize RDKit perception (explicit H, sanitization, rings, stereo)."""
-    mol = _ensure_explicit_hydrogens(mol)
+    from tmol_core.ligand._rdkit_mol import _source_carried_kekule
+
+    if not any(a.GetAtomicNum() == 1 for a in mol.GetAtoms()):
+        mol = Chem.AddHs(mol, addCoords=mol.GetNumConformers() > 0)
     _sanitize_tolerant(mol)
-    if _should_kekulize_for_typing(mol):
-        _kekulize_tolerant(mol)
+    if _source_carried_kekule(mol):
+        try:
+            Chem.Kekulize(mol, clearAromaticFlags=True)
+        except (Chem.rdchem.KekulizeException, Chem.rdchem.AtomKekulizeException):
+            pass
     Chem.GetSSSR(mol)
     if mol.GetNumConformers() > 0:
         Chem.AssignStereochemistryFrom3D(mol)
     else:
         Chem.AssignStereochemistry(mol, cleanIt=True, force=True)
-    return mol
-
-
-def _ensure_explicit_hydrogens(mol: Chem.Mol) -> Chem.Mol:
-    """Add explicit hydrogens if ``mol`` currently has none."""
-    if not any(a.GetAtomicNum() == 1 for a in mol.GetAtoms()):
-        mol = Chem.AddHs(mol, addCoords=mol.GetNumConformers() > 0)
     return mol
 
 
@@ -437,22 +314,15 @@ def _neighbor_counts(
         if idx in state.neighbor_counts_by_idx:
             return state.neighbor_counts_by_idx[idx]
 
-    nC = nH = nO = nN = nS = 0
-    ntot = 0
-    for nbr in atom.GetNeighbors():
-        z = nbr.GetAtomicNum()
-        ntot += 1
-        if z == 1:
-            nH += 1
-        elif z == 6:
-            nC += 1
-        elif z == 7:
-            nN += 1
-        elif z == 8:
-            nO += 1
-        elif z == 16:
-            nS += 1
-    return nC, nH, nO, nN, nS, ntot
+    neighbors = [n.GetAtomicNum() for n in atom.GetNeighbors()]
+    return (
+        neighbors.count(6),
+        neighbors.count(1),
+        neighbors.count(8),
+        neighbors.count(7),
+        neighbors.count(16),
+        len(neighbors),
+    )
 
 
 def _get_hyb(atom: Chem.Atom, state: RosettaTypingState | None = None) -> int:
@@ -552,11 +422,7 @@ def _classify_N_hetero(  # noqa: C901
     state = _state_for_atom(atom, state)
 
     if hyb == 3:
-        if ntot <= 3 and nH >= 1:
-            return "Nam2"
-        if nH >= 1:
-            return "Nam"
-        return "NG3"
+        return _sp3_n_type(nH, ntot)
 
     if hyb in (2, 8, 9):
         if nO >= 2:
@@ -610,6 +476,16 @@ def _n_sp2_context_flags(
     return is_amide, is_guanidinium, nCaro
 
 
+def _sp3_n_type(nH: int, degree: int) -> str:
+    if nH == 0:
+        return "NG3"
+    return "Nam2" if degree <= 3 else "Nam"
+
+
+def _sp2_n_type(nH: int) -> str:
+    return "NG2" if nH == 0 else "NG21" if nH == 1 else "NG22"
+
+
 def _classify_N_sp2(  # noqa: C901
     atom: Chem.Atom, nC: int, nH: int, state: RosettaTypingState | None = None
 ) -> str:
@@ -642,9 +518,7 @@ def _classify_N_sp2(  # noqa: C901
     if nC == 3 and nCaro >= 1:
         return "Nad3"
 
-    if nH == 0:
-        return "NG2"
-    return "NG21" if nH == 1 else "NG22"
+    return _sp2_n_type(nH)
 
 
 def _classify_N(  # noqa: C901
@@ -672,9 +546,7 @@ def _classify_N(  # noqa: C901
         return _classify_N_hetero(atom, hyb, nC, nH, nO, nN, ntot, state)
 
     if hyb == 8:
-        if nC == 3:
-            return "Nad3"
-        return "Nad3" if nH == 0 else "Nad"
+        return "Nad3" if nC == 3 or nH == 0 else "Nad"
 
     if hyb == 2:
         return _classify_N_sp2(atom, nC, nH, state)
@@ -686,14 +558,10 @@ def _classify_N(  # noqa: C901
             return "Nad3"
         if ntot == 2 and nC == 2:
             return "Nim"
-        if nH == 0:
-            return "NG2"
-        return "NG21" if nH == 1 else "NG22"
+        return _sp2_n_type(nH)
 
     if hyb == 3:
-        if nH == 0:
-            return "NG3"
-        return "Nam2" if ntot <= 3 else "Nam"
+        return _sp3_n_type(nH, ntot)
 
     return "NG2"
 
@@ -960,36 +828,15 @@ AMIDE_BOND_PROP = "tmol_rosetta_amide"
 # pairs, a2 a non-ring atom bonded to aromatic ring atom a1 and a3 a further
 # neighbour of a2. A match (with a3 connected on) makes a1-a2 a rotatable pivot.
 SPECIAL_BIARYL_PAIRS = frozenset(
-    {
-        ("CDp", "OG2"),
-        ("CDp", "Oal"),
-        ("CDp", "Oad"),
-        ("NG21", "CR"),
-        ("NG21", "CRp"),
-        ("NG21", "CD"),
-        ("NG21", "CDp"),
-        ("NG21", "CSp"),
-        ("NG21", "CS"),
-        ("NG21", "CS1"),
-        ("NG21", "CS2"),
-        ("NG21", "SG5"),
+    (center, neighbor)
+    for center, neighbors in (
+        ("CDp", "OG2 Oal Oad Nad Nam2 NG2 Nin CR"),
+        ("NG21", "CR CRp CD CDp CSp CS CS1 CS2 SG5"),
         ("Nad", "CDp"),
-        ("CDp", "Nad"),
-        ("CDp", "Nam2"),
-        ("CDp", "NG2"),
-        ("CDp", "Nin"),
-        ("CD1", "CD1"),
-        ("CD1", "CD"),
-        ("CD", "CD"),
-        ("CD", "CD1"),
-        ("CD", "CR"),
-        ("CD1", "CR"),
-        ("CDp", "CR"),
-        ("CD", "F"),
-        ("CD", "Cl"),
-        ("CD", "Br"),
-        ("CD", "I"),
-    }
+        ("CD1", "CD1 CD CR"),
+        ("CD", "CD CD1 CR F Cl Br I"),
+    )
+    for neighbor in neighbors.split()
 )
 
 
@@ -1043,9 +890,9 @@ def _correct_conjugated_single_bond_orders(  # noqa: C901
         mol, type_by_idx, state.atms_aro, state.ring_membership_by_idx
     )
 
-    def _is_aromatic_ring(ring: tuple[int, ...]) -> bool:
-        """Return whether all atoms in a ring are aromatic-classified."""
-        return all(idx in state.atms_aro for idx in ring)
+    puckering = {
+        i for i, ring in enumerate(state.rings) if not state.atms_aro.issuperset(ring)
+    }
 
     def _is_ring_ncnh(i: int, j: int) -> bool:
         """Return whether a bond matches Rosetta's ring(N=C)-N-H exception."""
@@ -1105,22 +952,14 @@ def _correct_conjugated_single_bond_orders(  # noqa: C901
 
         # Rosetta: skip conjugation when the bond belongs to a non-aromatic
         # (puckering/strained) ring.
-        ring_puckering = False
-        for rid in shared_ring_ids:
-            if rid >= len(state.rings):
-                continue
-            if not _is_aromatic_ring(state.rings[rid]):
-                ring_puckering = True
-                break
-        if ring_puckering:
+        if shared_ring_ids & puckering:
             continue
-
-        # Skip bonds in rings larger than 6.
-        min_ring = 100
-        for rid in shared_ring_ids:
-            if rid < len(state.rings):
-                min_ring = min(min_ring, len(state.rings[rid]))
-        if min_ring > 6 and min_ring < 100:
+        # A large ring only blocks conjugation if no smaller ring is shared.
+        min_ring = min(
+            (len(state.rings[i]) for i in shared_ring_ids if i < len(state.rings)),
+            default=100,
+        )
+        if 6 < min_ring < 100:
             continue
 
         # Rosetta biaryl/special pivots: avoid forcing conjugation across
@@ -1151,6 +990,11 @@ _ELEMENT_CLASSIFIERS = {
 }
 
 
+ELEMENT_SYMBOLS = {
+    z: Chem.GetPeriodicTable().GetElementSymbol(z) for z in _ELEMENT_CLASSIFIERS
+}
+
+
 def _assign_tmol_atom_types(
     mol: Chem.Mol, return_state: bool = False
 ) -> "list[AtomTypeAssignment] | tuple[list[AtomTypeAssignment], RosettaTypingState]":
@@ -1158,7 +1002,7 @@ def _assign_tmol_atom_types(
     mol = _prepare_mol_for_typing(mol)
     state = _build_rosetta_typing_state(mol)
 
-    heavy_assignments: list[tuple[int, str, str, int]] = []
+    assignments: list[AtomTypeAssignment] = []
     h_atoms: list[tuple[int, int, str]] = []
     elem_counts: dict[str, int] = {}
 
@@ -1167,9 +1011,10 @@ def _assign_tmol_atom_types(
         z = atom.GetAtomicNum()
         classifier = _ELEMENT_CLASSIFIERS.get(z)
         if classifier is None:
-            supported = ", ".join(sorted(_elem_symbol(k) for k in _ELEMENT_CLASSIFIERS))
+            supported = ", ".join(sorted(ELEMENT_SYMBOLS.values()))
+            symbol = Chem.GetPeriodicTable().GetElementSymbol(z)
             raise ValueError(
-                f"No atom types for element {_elem_symbol(z)} (Z={z}) on atom "
+                f"No atom types for element {symbol} (Z={z}) on atom "
                 f"{idx}; tmol types {supported}"
             )
         atom_type = classifier(atom, mol, state)
@@ -1178,16 +1023,14 @@ def _assign_tmol_atom_types(
             bonded_heavy_idx = nbrs[0].GetIdx() if nbrs else -1
             h_atoms.append((idx, bonded_heavy_idx, atom_type))
         else:
-            elem = _elem_symbol(z)
+            elem = ELEMENT_SYMBOLS[z]
             elem_counts[elem] = elem_counts.get(elem, 0) + 1
-            heavy_assignments.append((idx, f"{elem}{elem_counts[elem]}", atom_type, z))
+            assignments.append(
+                AtomTypeAssignment(f"{elem}{elem_counts[elem]}", atom_type, elem, idx)
+            )
 
-    heavy_elem_by_idx = {idx: _elem_symbol(z) for idx, _, _, z in heavy_assignments}
+    heavy_elem_by_idx = {a.index: a.element for a in assignments}
     h_name_counts: dict[str, int] = {}
-    assignments = [
-        AtomTypeAssignment(name, atype, _elem_symbol(z), idx)
-        for idx, name, atype, z in heavy_assignments
-    ]
     for h_idx, heavy_idx, h_type in h_atoms:
         h_prefix = f"H{heavy_elem_by_idx.get(heavy_idx, '')}"
         h_name_counts[h_prefix] = h_name_counts.get(h_prefix, 0) + 1

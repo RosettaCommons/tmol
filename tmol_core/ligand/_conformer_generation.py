@@ -16,6 +16,7 @@ from __future__ import annotations
 import logging
 import math
 from collections import deque
+from itertools import combinations
 from typing import Optional
 
 import numpy as np
@@ -213,10 +214,6 @@ def _embed_ligand(
         from tmol_core.ligand.execution import current_conformer_execution
 
         execution = current_conformer_execution()
-    if execution is None:
-        from tmol_core.ligand import _numpy_conformer
-
-        execution = _numpy_conformer
     targets = _geometry_targets(
         rd, _double_bond_stereo(smiles, rd), mmff_props=mmff_props
     )
@@ -314,11 +311,7 @@ def _octahedral_angles(
     oh = _oh_neighbors(atom)
     if oh is not None:
         sites = oh
-        trans_pairs = {
-            (min(sites[0], sites[5]), max(sites[0], sites[5])),
-            (min(sites[1], sites[3]), max(sites[1], sites[3])),
-            (min(sites[2], sites[4]), max(sites[2], sites[4])),
-        }
+        trans_sites = ((0, 5), (1, 3), (2, 4))
     else:
         canonical_ranks = Chem.CanonicalRankAtoms(rd, breakTies=False)
         tie_ranks = Chem.CanonicalRankAtoms(rd, breakTies=True)
@@ -343,18 +336,11 @@ def _octahedral_angles(
                 pair_ranks.append((min(ru, rw), max(ru, rw)))
             return (n_short, penalty, tuple(sorted(pair_ranks)))
 
-        best_matching = min(_OCTAHEDRAL_MATCHINGS, key=_matching_cost)
-        trans_pairs = {
-            (min(sites[p], sites[q]), max(sites[p], sites[q])) for p, q in best_matching
-        }
-    angles = []
-    for m in range(len(sites)):
-        for o in range(m + 1, len(sites)):
-            pair = (min(sites[m], sites[o]), max(sites[m], sites[o]))
-            angles.append(
-                (sites[m], v, sites[o], 180.0 if pair in trans_pairs else 90.0)
-            )
-    return angles
+        trans_sites = min(_OCTAHEDRAL_MATCHINGS, key=_matching_cost)
+    return [
+        (sites[i], v, sites[j], 180.0 if (i, j) in trans_sites else 90.0)
+        for i, j in combinations(range(len(sites)), 2)
+    ]
 
 
 def _tb_angles(
@@ -374,9 +360,7 @@ def _tb_angles(
     for x in axial:
         for y in equatorial:
             angles.append((x, v, y, 90.0))
-    for m in range(len(equatorial)):
-        for o in range(m + 1, len(equatorial)):
-            angles.append((equatorial[m], v, equatorial[o], 120.0))
+    angles.extend((a, v, b, 120.0) for a, b in combinations(equatorial, 2))
     return angles
 
 
@@ -414,10 +398,9 @@ def _mmff_bonds_angles(rd: Chem.Mol, props, elements=None):
 
     def _mmff_pairs(_atom, v, nb):
         return [
-            (nb[m], v, nb[o], p[2])
-            for m in range(len(nb))
-            for o in range(m + 1, len(nb))
-            if (p := props.GetMMFFAngleBendParams(rd, nb[m], v, nb[o])) and p[2] > 0
+            (a, v, b, p[2])
+            for a, b in combinations(nb, 2)
+            if (p := props.GetMMFFAngleBendParams(rd, a, v, b)) and p[2] > 0
         ]
 
     return bonds, _collect_angles(rd, elements, _mmff_pairs)
@@ -439,9 +422,7 @@ def _fallback_bonds_angles(rd: Chem.Mol, elements):
 
     def _hyb_pairs(atom, v, nb):
         th = _HYB_ANGLE.get(atom.GetHybridization(), 109.5)
-        return [
-            (nb[m], v, nb[o], th) for m in range(len(nb)) for o in range(m + 1, len(nb))
-        ]
+        return [(a, v, b, th) for a, b in combinations(nb, 2)]
 
     return bonds, _collect_angles(rd, elements, _hyb_pairs, max_pair_degree=4)
 
@@ -887,12 +868,10 @@ def _embed_coordinates(
         execution = _numpy_conformer
     L0, U0 = _bounds_matrix(targets, execution=execution)
     L, U = _smooth_bounds(L0, U0)
-    components = targets["planar_sets"]
     chirals = targets["chirals"]
+    inputs = (L0, U0, L, U, targets["planar_sets"], chirals)
     prepare = getattr(execution, "prepare_parameters", None)
-    prepared = (
-        prepare(L0, U0, L, U, components, chirals) if prepare is not None else None
-    )
+    prepared = prepare(*inputs) if prepare is not None else None
     extra_kwargs = {"parameters": prepared} if prepared is not None else {}
     seeds = np.random.SeedSequence(seed).generate_state(N_RESTART)
     if chirals:
@@ -900,12 +879,7 @@ def _embed_coordinates(
         for s in seeds:
             X = execution.chiral_anneal(
                 _metric_embed(L, U, int(s)),
-                L0,
-                U0,
-                L,
-                U,
-                components,
-                chirals,
+                *inputs,
                 int(s),
                 **extra_kwargs,
             )
@@ -917,6 +891,4 @@ def _embed_coordinates(
         X0 = best[1]
     else:
         X0 = _metric_embed(L, U, int(seeds[0]))
-    return execution.stress_refine(
-        X0, L0, U0, L, U, components, chirals, **extra_kwargs
-    )
+    return execution.stress_refine(X0, *inputs, **extra_kwargs)

@@ -26,32 +26,18 @@ def _bond_adjacency(
     as_set: bool = False,
 ) -> dict:
     """Build an undirected adjacency map from residue bond tuples."""
-    if as_set:
-        if atom_names is None:
-            adj: dict = {}
-            for bond in bonds:
-                a, b = bond[0], bond[1]
-                adj.setdefault(a, set()).add(b)
-                adj.setdefault(b, set()).add(a)
-            return adj
-        adj = {n: set() for n in atom_names}
-        for bond in bonds:
-            a, b = bond[0], bond[1]
-            adj[a].add(b)
-            adj[b].add(a)
-        return adj
-    if atom_names is None:
-        adj = {}
-        for bond in bonds:
-            a, b = bond[0], bond[1]
-            adj.setdefault(a, []).append(b)
-            adj.setdefault(b, []).append(a)
-        return adj
-    adj = {n: [] for n in atom_names}
+    container = set if as_set else list
+    add = set.add if as_set else list.append
+    adj = {} if atom_names is None else {name: container() for name in atom_names}
     for bond in bonds:
         a, b = bond[0], bond[1]
-        adj[a].append(b)
-        adj[b].append(a)
+        if atom_names is None:
+            if a not in adj:
+                adj[a] = container()
+            if b not in adj:
+                adj[b] = container()
+        add(adj[a], b)
+        add(adj[b], a)
     return adj
 
 
