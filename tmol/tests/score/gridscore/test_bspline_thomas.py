@@ -191,3 +191,35 @@ def test_grid_backend_shares_reference_waters_across_grid_and_live(monkeypatch):
         grid_device="cpu",
     )
     assert calls == 1
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+@pytest.mark.parametrize("axis_len", [64, 200])
+def test_bspline_cuda_graph_fallback_survives_many_lengths(monkeypatch, axis_len):
+    monkeypatch.setattr(_grid_mod, "_has_triton_bspline", lambda: False)
+    device = torch.device("cuda", torch.cuda.current_device())
+    gen = torch.Generator(device="cpu").manual_seed(0)
+    x = torch.randn((1, 4, 4, axis_len), generator=gen, dtype=torch.float32).to(device)
+    ref = compute_cubic_bspline_coefficients(x)
+
+    stream = torch.cuda.Stream(device=device)
+    graph = torch.cuda.CUDAGraph()
+    with torch.cuda.stream(stream):
+        _ = compute_cubic_bspline_coefficients(x)
+    torch.cuda.synchronize(device)
+    with torch.cuda.graph(graph, stream=stream):
+        out = compute_cubic_bspline_coefficients(x)
+    torch.cuda.synchronize(device)
+
+    for length in range(201, 465):
+        _ = _grid_mod._thomas_mirror_factors(length, device)
+    for length in range(2, 193):
+        _ = _grid_mod._mirror_spline_inverse_t(length, device)
+    _junk = [
+        torch.full((256,), 999.0, dtype=torch.float64, device=device) for _ in range(32)
+    ]
+    del _junk
+
+    graph.replay()
+    torch.cuda.synchronize(device)
+    torch.testing.assert_close(out, ref, atol=1e-5, rtol=1e-5)

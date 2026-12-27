@@ -206,3 +206,64 @@ def test_cuda_scoring_capture_rejects_hooks_and_trainable_buffers(torch_device, 
     match = "requires_grad=False" if misuse == "trainable_buffer" else "have hooks"
     with pytest.raises(AssertionError, match=match):
         CapturedScoringGraph(torch.nn.Sequential(inner), sample)
+
+
+def test_cuda_scoring_capture_trainable_weights_without_coord_grad(torch_device):
+    module = _ScoringExample(torch_device, torch.float32, trainable=True)
+    sample = torch.randn((3, 5), device=torch_device, dtype=torch.float32)
+    capture = CapturedScoringGraph(module, sample)
+    coords = torch.randn((3, 5), device=torch_device, dtype=torch.float32)
+    actual = capture(coords)
+    expected = coords.square() * module.weight + module.offset
+    torch.testing.assert_close(actual, expected, atol=0, rtol=0)
+    (actual_wgrad,) = torch.autograd.grad(actual.sum(), (module.weight,))
+    (expected_wgrad,) = torch.autograd.grad(expected.sum(), (module.weight,))
+    torch.testing.assert_close(actual_wgrad, expected_wgrad, atol=0, rtol=0)
+
+
+def test_cuda_graph_handles_aliased_views(torch_device):
+    from tmol.score.common._cuda_graph import _InferenceCUDAGraph
+
+    scale = torch.arange(1, 10, device=torch_device, dtype=torch.float32).reshape(3, 3)
+
+    def fn(x):
+        return (x * scale).sum()
+
+    base = torch.arange(9, device=torch_device, dtype=torch.float32).reshape(3, 3)
+    graph = _InferenceCUDAGraph(fn, base)
+    expanded = graph._coords[:1].expand(3, 3)
+    torch.testing.assert_close(graph(expanded), fn(expanded.clone()), atol=0, rtol=0)
+
+    graph2 = _InferenceCUDAGraph(fn, base)
+    with pytest.raises(RuntimeError, match="single memory location"):
+        graph2(graph2._coords.transpose(0, 1))
+
+    class _ScaleModule(torch.nn.Module):
+        def forward(self, x):
+            return (x * scale).sum()
+
+    sample = base.clone().requires_grad_(True)
+    capture = CapturedScoringGraph(_ScaleModule(), sample)
+    exp_view = sample[:1].expand(3, 3)
+    torch.testing.assert_close(capture(exp_view), fn(exp_view.clone()), atol=0, rtol=0)
+    with pytest.raises(RuntimeError, match="single memory location"):
+        capture(sample.transpose(0, 1))
+
+    class _SquareModule(torch.nn.Module):
+        def forward(self, x):
+            return x.square().sum()
+
+    sq_sample = torch.arange(
+        4, device=torch_device, dtype=torch.float32
+    ).requires_grad_(True)
+    sq_cap = CapturedScoringGraph(_SquareModule(), sq_sample)
+    same_view = sq_sample.view_as(sq_sample)
+    out1 = sq_cap(same_view)
+    out2 = sq_cap(same_view)
+    (grad,) = torch.autograd.grad(out1 + out2, (sq_sample,))
+    torch.testing.assert_close(grad, 4.0 * sq_sample.detach(), atol=0, rtol=0)
+
+    neg_graph = _InferenceCUDAGraph(lambda x: x, base)
+    pos_out = neg_graph(base)
+    neg_out = neg_graph(pos_out._neg_view())
+    torch.testing.assert_close(neg_out, -base, atol=0, rtol=0)

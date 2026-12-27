@@ -1,6 +1,10 @@
 from operator import attrgetter
 from typing import TYPE_CHECKING
 
+import numpy
+import torch
+
+from tmol_core.pose.pose_stack import PoseStack
 from tmol_core.scoring.channels import bind_score_term
 from tmol_core.scoring.na_torsion_params import (
     NA_BLOCK_FIELDS,
@@ -12,23 +16,19 @@ from tmol_core.scoring.na_torsion_params import (
 from tmol_core.scoring.na_torsion_reference import na_torsion_scores
 from tmol_core.scoring.na_torsion_topology import prepare_na_torsion_topology
 
+from tmol._load_ext import _load_bridge
+from tmol.chemical import RefinedResidueType
+from tmol.database import ParameterDatabase
+from tmol.pose._packed_block_types import PackedBlockTypes
+from tmol.score.common._scoring_module import _diagonal_rotamer_scores
+from tmol.utility import resolve_device
+
+from .._annotation_cache import AnnotationKey, _get_or_store_annotation
+from .._energy_term import EnergyTerm, _ScoreKernels
+from ._params import NaTorsionParams, _block_type_params
+
 if TYPE_CHECKING:
     from tmol.pack import RotamerSet
-
-import numpy
-import torch
-
-from .._energy_term import EnergyTerm, _ScoreKernels
-from .._annotation_cache import AnnotationKey, _get_or_store_annotation
-
-from tmol._load_ext import _load_bridge
-from tmol.score.common._scoring_module import _diagonal_rotamer_scores
-from tmol.database import ParameterDatabase
-from tmol.chemical import RefinedResidueType
-from tmol.pose._packed_block_types import PackedBlockTypes
-from tmol_core.pose.pose_stack import PoseStack
-from ._params import NaTorsionParams, _block_type_params
-from tmol.utility import resolve_device
 
 _BLOCK_ATTRS = tuple(f"na_torsion_{name}" for name in NA_BLOCK_FIELDS)
 _block_parameters = attrgetter(*_BLOCK_ATTRS)
@@ -51,18 +51,15 @@ class NaTorsionEnergyTerm(EnergyTerm):
         device: torch.device | None = None,
     ):
         device = resolve_device(device)
-        super(NaTorsionEnergyTerm, self).__init__(param_db=param_db, device=device)
+        super().__init__(param_db=param_db, device=device)
         self.params = NaTorsionParams.from_database(param_db.scoring.na_torsion, device)
         self.element_for_atom_type = {
             at.name: at.element for at in param_db.chemical.atom_types
         }
         self.device = device
         self._block_annotation_key = AnnotationKey.from_sources(param_db.chemical)
-        self._packed_annotation_key = AnnotationKey.from_sources(
-            param_db.chemical, settings=(self.device,)
-        )
-        self._pose_annotation_key = AnnotationKey.from_sources(
-            param_db.chemical, settings=(self.device,)
+        self._packed_annotation_key = self._pose_annotation_key = (
+            AnnotationKey.from_sources(param_db.chemical, settings=(self.device,))
         )
 
     def setup_block_type(
@@ -110,32 +107,27 @@ class NaTorsionEnergyTerm(EnergyTerm):
         super().setup_poses(pose_stack)
 
         def build():
-            pbt = pose_stack.packed_block_types
-            bt = pose_stack.block_type_ind64
+            pbt, bt = pose_stack.packed_block_types, pose_stack.block_type_ind64
             has_na = bool(getattr(pbt, "na_torsion_has_any", True)) and bool(
                 (pbt.na_torsion_base[bt.clamp_min(0)] >= 0)[bt >= 0].any()
             )
             if not has_na:
-                shape = pose_stack.block_coord_offset.shape
-                dev = pose_stack.device
-                uaids_shape = pbt.na_torsion_uaids.shape
-                ring_shape = pbt.na_torsion_ring.shape
+                shape, dev = pose_stack.block_coord_offset.shape, pose_stack.device
+                u1, u2 = pbt.na_torsion_uaids.shape[1:3]
+                r1 = pbt.na_torsion_ring.shape[1]
+                neg1 = torch.full(shape, -1, dtype=torch.int64, device=dev)
                 params = (
-                    torch.full(shape, -1, dtype=torch.int64, device=dev),
+                    neg1,
                     torch.zeros(shape, dtype=torch.bool, device=dev),
-                    torch.zeros(
-                        (*shape, uaids_shape[1], uaids_shape[2]),
-                        dtype=torch.int64,
-                        device=dev,
-                    ),
-                    torch.zeros((*shape, uaids_shape[1]), dtype=torch.bool, device=dev),
-                    torch.zeros((*shape, ring_shape[1]), dtype=torch.int64, device=dev),
-                    torch.zeros((*shape, ring_shape[1]), dtype=torch.bool, device=dev),
-                    torch.full(shape, -1, dtype=torch.int64, device=dev),
+                    torch.zeros((*shape, u1, u2), dtype=torch.int64, device=dev),
+                    torch.zeros((*shape, u1), dtype=torch.bool, device=dev),
+                    torch.zeros((*shape, r1), dtype=torch.int64, device=dev),
+                    torch.zeros((*shape, r1), dtype=torch.bool, device=dev),
+                    neg1.clone(),
                 )
                 pose_stack.na_torsion_pose_params = params
                 pose_stack.na_torsion_has_na = False
-                return (params, False)
+                return params, False
             params = _pose_indices(
                 pose_stack.block_type_ind_for_rot,
                 *_block_parameters(pbt),
@@ -146,7 +138,7 @@ class NaTorsionEnergyTerm(EnergyTerm):
             )
             pose_stack.na_torsion_pose_params = params
             pose_stack.na_torsion_has_na = bool(params[1].any())
-            return (params, pose_stack.na_torsion_has_na)
+            return params, pose_stack.na_torsion_has_na
 
         return _get_or_store_annotation(
             pose_stack,
@@ -163,8 +155,7 @@ class NaTorsionEnergyTerm(EnergyTerm):
     def _pose_has_na(self, pose_stack: PoseStack):
         if hasattr(pose_stack, "na_torsion_has_na"):
             return pose_stack.na_torsion_has_na
-        pbt = pose_stack.packed_block_types
-        bt = pose_stack.block_type_ind64
+        pbt, bt = pose_stack.packed_block_types, pose_stack.block_type_ind64
         return bool(
             (pbt.na_torsion_base.to(torch.int64)[bt.clamp_min(0)] >= 0)[bt >= 0].any()
         )
@@ -175,16 +166,13 @@ class NaTorsionEnergyTerm(EnergyTerm):
     def block_pair_score_term_is_invariant_zero_off_diagonal(
         self, pose_stack: PoseStack
     ) -> bool:
-        # The torsions may read atoms from a bonded neighbour, but their energy
-        # is attributed to the nucleotide's diagonal block-pair entry.
         return True
 
     def get_score_term_attributes(
         self, pose_stack: PoseStack
     ) -> list[torch.Tensor | bool]:
-        has_na = self._pose_has_na(pose_stack)
         return [
-            has_na,
+            self._pose_has_na(pose_stack),
             *pose_stack.na_torsion_pose_params,
             *_native_parameters(self.params),
         ]
@@ -240,8 +228,6 @@ def _eval_na_torsion_for_pose(*args):
 
 
 def _pose_indices(*args):
-    # Static topology is prepared once on the host. Coordinate execution stays
-    # on the requested device and uses these immutable index arrays.
     device = args[0].device
     arrays = [a.detach().cpu().numpy() for a in args[:-1]]
     return tuple(
@@ -277,20 +263,15 @@ def _na_scores(
 ):
     """Select the same differentiation path for poses, blocks and rotamers."""
     topology = (base, is_na, torsions, torsion_ok, rings, ring_ok, prev)
-    # Native derivatives cover coordinates only. The last two inputs are scalars.
     if coords.device.type not in ("cpu", "cuda") or any(
         p.requires_grad for p in params[:-2]
     ):
         scores = na_torsion_scores(coords, *topology, *params)
         return (scores.sum(-1) if reduce else scores), None
-
     if reduce:
         return _load_bridge().na_torsion_pose(
             coords, [*topology, *params[:-2]], *params[-2:]
         )
-
-    # Atom and previous-block indices are flat, so a row per entry skips
-    # reduction while preserving derivatives through neighboring residues.
     rows = (t.reshape(base.numel(), 1, *t.shape[base.ndim :]) for t in topology)
     scores = _NativeNaEntryScore.apply(coords, *rows, *params)
     return scores.reshape(2, *base.shape), None
@@ -301,7 +282,6 @@ class _NativeNaEntryScore(torch.autograd.Function):
     def forward(ctx, coords, *args):
         tables, ctx.constants = args[:-2], args[-2:]
         ctx.save_for_backward(coords, *tables)
-        # The unused cotangent input avoids an allocation on the forward path.
         return _load_bridge().na_torsion_native(
             coords, tables, *ctx.constants, coords, False
         )[0]
@@ -310,7 +290,6 @@ class _NativeNaEntryScore(torch.autograd.Function):
     def backward(ctx, grad_output):
         coords, *tables = ctx.saved_tensors
         if torch.is_grad_enabled():
-            # Preserve higher coordinate derivatives through the portable path.
             score = na_torsion_scores(coords, *tables, *ctx.constants).squeeze(-1)
             gradient = torch.autograd.grad(
                 score, coords, grad_output, create_graph=True

@@ -16,7 +16,6 @@ def cell_grid(
     points: torch.Tensor, cell_width: float
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Return the cell-grid origin and dimensions covering ``points``."""
-
     if points.shape[0] == 0:
         return (
             torch.zeros(3, dtype=torch.float64, device=points.device),
@@ -35,13 +34,8 @@ def build_cell_list(
     source_indices: torch.Tensor | None = None,
     label: str = "receptor site",
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """Return CSR ``(offsets, indices)`` binning ``anchors`` into a cell grid.
-
-    ``indices`` are positions in ``anchors`` (or the matching entries of
-    ``source_indices`` when given), ordered cell by cell.
-    """
-
-    n_cells = int(torch.prod(dims))
+    """Return CSR ``(offsets, indices)`` binning ``anchors`` into a cell grid."""
+    n_cells = int(dims.prod())
     if anchors.shape[0] == 0:
         return (
             torch.zeros(n_cells + 1, dtype=torch.int64, device=anchors.device),
@@ -52,17 +46,16 @@ def build_cell_list(
         raise RuntimeError(f"{label} fell outside its cell structure")
     linear = (cells[:, 0] * dims[1] + cells[:, 1]) * dims[2] + cells[:, 2]
     sorted_cells, order = linear.sort(stable=True)
-    boundaries = torch.arange(n_cells + 1, device=anchors.device)
-    offsets = torch.searchsorted(sorted_cells, boundaries)
+    offsets = torch.searchsorted(
+        sorted_cells, torch.arange(n_cells + 1, device=anchors.device)
+    )
     if source_indices is not None:
         order = source_indices[order]
     return offsets.contiguous(), order.to(torch.int64).contiguous()
 
 
 def validate_ligand_coords(
-    ligand_coords: torch.Tensor,
-    n_atoms: int,
-    label: str,
+    ligand_coords: torch.Tensor, n_atoms: int, label: str
 ) -> None:
     """Check the ligand batch shape before launching a live grid term."""
     if ligand_coords.ndim != 3 or ligand_coords.shape[-1] != 3:
@@ -88,7 +81,6 @@ class _AnalyticScore(torch.autograd.Function):
         weights = grad_energy[..., None, None]
         if grad_energy.ndim == 1:
             return gradients * weights, None
-        # Unused LK-ball channels may have undefined derivatives.
         return torch.where(weights != 0, gradients * weights, 0.0).sum(1), None
 
 
@@ -102,22 +94,21 @@ def live_energy(op, data, coords, label):
 class LiveData:
     """Mixin for frozen dataclasses of tensors moved between device and dtype."""
 
-    # Floating fields that stay float64 whatever the scoring dtype.
     _float64_fields: ClassVar[frozenset] = frozenset()
 
     def to(self, device: torch.device | str, dtype: torch.dtype):
         """Copy on ``device`` with coordinates and parameters in ``dtype``."""
         values = {}
-        for field in fields(self):
-            value = getattr(self, field.name)
+        for f in fields(self):
+            value = getattr(self, f.name)
             if isinstance(value, torch.Tensor):
                 target_dtype = (
-                    (torch.float64 if field.name in self._float64_fields else dtype)
+                    (torch.float64 if f.name in self._float64_fields else dtype)
                     if value.is_floating_point()
                     else value.dtype
                 )
                 value = value.to(device=device, dtype=target_dtype).contiguous()
-            values[field.name] = value
+            values[f.name] = value
         return type(self)(**values)
 
     def _pose_tables(self):
@@ -167,15 +158,10 @@ def pad_variant_tables(variants, fills):
 class PackedVariantTables(NamedTuple):
     """Padded ligand rows stacked once per block type, with a device lookup."""
 
-    #: Block type index of each stacked row
     block_types: tuple[int, ...]
-    #: The source rows, compared by identity to detect replaced variants
     rows: tuple[tuple[torch.Tensor, ...], ...]
-    #: Each source tensor's version, None for inference tensors (never reused)
     versions: tuple[tuple[int | None, ...], ...]
-    #: [max block type + 1] stacked row of each block type, -1 when absent
     lookup: torch.Tensor
-    #: One [block type, ...] tensor per table column
     columns: tuple[torch.Tensor, ...]
 
 
@@ -183,11 +169,7 @@ def pack_variant_tables(
     variants: dict[int, tuple[torch.Tensor, ...]],
     cached: PackedVariantTables | None = None,
 ) -> PackedVariantTables:
-    """Stack each column over block types, reusing ``cached`` for the same rows.
-
-    Rows are reused only while every source tensor is the same object at the
-    same version, so in-place edits restack.
-    """
+    """Stack each column over block types, reusing ``cached`` for the same rows."""
     if not variants:
         raise ValueError("variants must be non-empty")
     block_types = tuple(variants)
@@ -200,12 +182,12 @@ def pack_variant_tables(
     if (
         cached is not None
         and cached.block_types == block_types
+        and cached.versions == versions
         and all(
             a is b
             for old, new in zip(cached.rows, rows, strict=True)
             for a, b in zip(old, new, strict=True)
         )
-        and cached.versions == versions
         and all(v is not None for row in versions for v in row)
     ):
         return cached
@@ -259,12 +241,7 @@ def stack_variant_tables(
     packed: PackedVariantTables | None = None,
     validate: bool = True,
 ) -> tuple[torch.Tensor, ...]:
-    """Gather padded ligand rows in pose order, including repeated variants.
-
-    ``block_types`` may be a host sequence or a device tensor. Pass ``packed``
-    to reuse stacked tables and ``validate=False`` when the caller has
-    already checked every block type against these variants.
-    """
+    """Gather padded ligand rows in pose order, including repeated variants."""
     packed = pack_variant_tables(variants, packed)
     if not isinstance(block_types, torch.Tensor):
         block_types = torch.tensor(

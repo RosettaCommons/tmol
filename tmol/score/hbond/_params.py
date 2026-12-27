@@ -1,24 +1,24 @@
-import attr
 from typing import Union
 
+import attr
 import numpy
 import pandas
 import torch
 
-from tmol.types._torch import Tensor
-from tmol.types._tensor import TensorGroup
-from tmol.types._attrs import ValidateAttrs, ConvertAttrs
-from tmol.types._functional import _validate_args
 from tmol.database.scoring import HBondDatabase
 from tmol.score.common._scoring_module import _reusable_setup
-from tmol_core.chemical import ChemicalDatabase
-from tmol_core.chemical.patching import PatchedChemicalDatabase
-
-from .._chemical_database import AcceptorHybridization  # noqa: F401
-from tmol_core.scoring.hbond import hbond_pair_parameters, native_hbond_parameters
+from tmol.types._attrs import ConvertAttrs, ValidateAttrs
+from tmol.types._functional import _validate_args
+from tmol.types._tensor import TensorGroup
+from tmol.types._torch import Tensor
 from tmol.utility import resolve_device
 from tmol.utility._device import _dev_tensor
 from tmol.utility.weak_identity_cache import WeakIdentityLRU
+from tmol_core.chemical import ChemicalDatabase
+from tmol_core.chemical.patching import PatchedChemicalDatabase
+from tmol_core.scoring.hbond import hbond_pair_parameters, native_hbond_parameters
+
+from .._chemical_database import AcceptorHybridization  # noqa: F401
 
 
 @attr.s(auto_attribs=True, slots=True, frozen=True)
@@ -45,7 +45,7 @@ class HBondPairParams(TensorGroup, ValidateAttrs):
             acceptor_weight=torch.full(shape, fill_value, dtype=torch.float),
             acceptor_hybridization=torch.full(
                 shape, numpy.nan_to_num(fill_value), dtype=torch.int32
-            ),  # nan_to_num fill value for integer dtype
+            ),
             AHdist=HBondPolyParams.full(shape, fill_value),
             cosBAH=HBondPolyParams.full(shape, fill_value),
             cosAHD=HBondPolyParams.full(shape, fill_value),
@@ -78,24 +78,13 @@ class HBondParamResolver(_HBondResolver):
 
     donor_type_index: pandas.Index = attr.ib()
     acceptor_type_index: pandas.Index = attr.ib()
-
     pair_params: HBondPairParams = attr.ib()
     device: torch.device = attr.ib()
 
     @classmethod
     def _from_database(cls, chemical_database, hbond_database, device):
         host = hbond_pair_parameters(chemical_database, hbond_database)
-        # MPS polynomial coefficients stay double precision on the host; the
-        # existing compact adapter transports hi/lo float32 words to Metal.
         poly_device = torch.device("cpu") if device.type == "mps" else device
-
-        def polynomial(values):
-            return HBondPolyParams(
-                range=torch.tensor(values[..., :2], device=poly_device),
-                bound=torch.tensor(values[..., 2:4], device=poly_device),
-                coeffs=torch.tensor(values[..., 4:], device=poly_device),
-            )
-
         return cls(
             donor_type_index=pandas.Index(host.donor_names),
             acceptor_type_index=pandas.Index(host.acceptor_names),
@@ -106,8 +95,12 @@ class HBondParamResolver(_HBondResolver):
                     host.acceptor_hybridization, device=device
                 ),
                 **{
-                    kind: polynomial(values)
-                    for kind, values in host.polynomials.items()
+                    kind: HBondPolyParams(
+                        range=torch.tensor(v[..., :2], device=poly_device),
+                        bound=torch.tensor(v[..., 2:4], device=poly_device),
+                        coeffs=torch.tensor(v[..., 4:], device=poly_device),
+                    )
+                    for kind, v in host.polynomials.items()
                 },
             ),
             device=device,
@@ -116,8 +109,6 @@ class HBondParamResolver(_HBondResolver):
 
 def _metal_polynomials(packed):
     """Keep double precision coefficients as hi + lo float32 pairs on Metal."""
-    # tmol::portable::DoubleFloat<float> has the same eight-byte footprint as
-    # a double. Rounding these degree-10 fits to one float can flip their sign.
     hi = packed.float()
     lo = (packed - hi.double()).float()
     return torch.stack((hi, lo), dim=-1).flatten(-2)
@@ -125,24 +116,22 @@ def _metal_polynomials(packed):
 
 @attr.s(auto_attribs=True, frozen=True, slots=True)
 class CompactedHBondDatabase(_HBondResolver):
-    """Store the hbond evaluation parameters in a compact form"""
+    """Store the hbond evaluation parameters in a compact form."""
 
     _from_db_cache = WeakIdentityLRU()
 
     global_param_table: Tensor[torch.float32][:, :]
     pair_param_table: Tensor[torch.float32][:, :, :]
-    # float64 on the host and CUDA; on Metal, which has no float64 tensor,
-    # each coefficient is an unevaluated hi + lo float32 pair and the trailing
-    # dimension is twice as long. Validated loosely for that reason.
+    # float64 on CPU/CUDA; unevaluated hi + lo float32 pairs on Metal.
     pair_poly_table: torch.Tensor
 
     @classmethod
     def _from_database(cls, chemical_database, hbond_database, device):
         host = native_hbond_parameters(chemical_database, hbond_database)
-
         if device.type == "mps":
-            poly = torch.from_numpy(host["pair_poly_table"])
-            host["pair_poly_table"] = _metal_polynomials(poly).numpy()
+            host["pair_poly_table"] = _metal_polynomials(
+                torch.from_numpy(host["pair_poly_table"])
+            ).numpy()
         return cls(
             **{
                 name: torch.nn.Parameter(

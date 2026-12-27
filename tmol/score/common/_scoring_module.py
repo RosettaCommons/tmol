@@ -45,13 +45,15 @@ class _RotamerInputs(NamedTuple):
     dispatch: tuple = ()
 
 
-_unpack_dual = torch.autograd.forward_ad.unpack_dual
+_forward_ad = torch.autograd.forward_ad
+_unpack_dual = _forward_ad.unpack_dual
 _is_functorch_wrapped_tensor = torch._C._functorch.is_functorch_wrapped_tensor
+_peek_functorch = torch._C._functorch.peek_interpreter_stack
 
 
 def _has_forward_ad_or_functorch(tensor: torch.Tensor) -> bool:
-    return (
-        _is_functorch_wrapped_tensor(tensor) or _unpack_dual(tensor).tangent is not None
+    return _is_functorch_wrapped_tensor(tensor) or (
+        _forward_ad._current_level >= 0 and _unpack_dual(tensor).tangent is not None
     )
 
 
@@ -105,25 +107,20 @@ def _diagonal_rotamer_scores(scores, poses, n_poses, output_block_pairs):
 
 
 class ZeroTermPoseScoringModule(torch.nn.Module):
-    """Keep absent terms in channel order without running the native scorer.
-
-    Inference expands a scalar buffer without allocating the output matrix.
-    """
+    """Keep absent terms in channel order without running the native scorer."""
 
     def __init__(self, classname, n_score_types, n_poses, device, max_n_blocks=None):
         super().__init__()
         self.classname = classname
-        shape = [n_score_types, n_poses]
-        if max_n_blocks is not None:
-            shape.extend([max_n_blocks, max_n_blocks])
-        self.shape = tuple(shape)
+        self.shape = (
+            (n_score_types, n_poses)
+            if max_n_blocks is None
+            else (n_score_types, n_poses, max_n_blocks, max_n_blocks)
+        )
         self.register_buffer(
             "_zero_f32", torch.zeros((), dtype=torch.float32, device=device)
         )
-        # MPS has no float64, so the float64 zero lives on the host there. A
-        # float64 pose cannot reach this backend anyway -- the dispatch macros
-        # reject that dtype before any kernel runs -- so the buffer exists only
-        # to keep the dtype switch in forward() total.
+        # MPS has no float64, so keep the float64 zero on CPU to keep forward() total.
         f64_device = torch.device("cpu") if device.type == "mps" else device
         self.register_buffer(
             "_zero_f64", torch.zeros((), dtype=torch.float64, device=f64_device)
@@ -137,16 +134,10 @@ class ZeroTermPoseScoringModule(torch.nn.Module):
 
 
 class TermScoringModule(torch.nn.Module):
-    def __init__(
-        self,
-        classname,
-        term_parameters,
-        term_score_poses,
-    ):
+    def __init__(self, classname, term_parameters, term_score_poses):
         super().__init__()
         self.classname = classname
-        # Give fixed tables local gradient settings. Keep an existing autograd
-        # edge when a caller supplies a trainable tensor.
+        # Give fixed tables local gradient settings; preserve existing autograd edges.
         self.term_parameters = [
             (
                 torch.nn.Parameter(t, requires_grad=False)
@@ -158,9 +149,6 @@ class TermScoringModule(torch.nn.Module):
         self.term_score_poses = term_score_poses
 
     def _build_static_tails(self, block_pair_scoring: bool, dispatch=()) -> None:
-        # Pre-build the non-coordinate argument list used by every forward.
-        # Float64 scoring is mainly used by gradcheck, so defer those copies
-        # until a float64 input actually arrives.
         self._static_tail_f32 = (
             *self.common_parameters,
             *self.term_parameters,
@@ -173,8 +161,6 @@ class TermScoringModule(torch.nn.Module):
     def _static_tail_for_coords(self, coords: torch.Tensor) -> tuple[object, ...]:
         if coords.dtype != torch.float64:
             return self._static_tail_f32
-        # A detached cast would lose the gradient, and a cached one would
-        # keep the pre-update parameter value across training steps.
         if _parameters_changed(self._parameter_versions):
             return _float64_parameters(self._static_tail_f32)
         if self._static_tail_f64 is None:
@@ -193,8 +179,6 @@ class TermPoseScoringModule(TermScoringModule):
         block_pair_scoring=False,
     ):
         super().__init__(classname, term_parameters, term_score_poses)
-
-        # Keep the shared integer topology without wrapping it in Parameters.
         if isinstance(pose_stack, _PoseInputs):
             self.common_parameters, n_atoms = pose_stack.common, pose_stack.n_atoms
         else:
@@ -214,11 +198,7 @@ class TermPoseScoringModule(TermScoringModule):
         self._build_static_tails(block_pair_scoring)
 
     def build_compact_block_neighbors(self, coords, reach, movable_blocks=None):
-        """Build a common compact list of conservative block-neighbor pairs.
-
-        ``movable_blocks`` is an int [n_poses, max_n_blocks] mask; pairs of two
-        frozen blocks are omitted. ``None`` keeps every pair.
-        """
+        """Build a common compact list of conservative block-neighbor pairs."""
         flat = coords.detach().flatten(start_dim=0, end_dim=-2)
         if movable_blocks is None:
             movable_blocks = self._empty_movable_blocks
@@ -241,10 +221,8 @@ class TermPoseScoringModule(TermScoringModule):
                 if shared_block_neighbors is None
                 else shared_block_neighbors
             )
-            scores, _ = self.term_score_poses(flat, *tail, neighbors)
-            return scores
-        scores, _ = self.term_score_poses(flat, *tail)
-        return scores
+            return self.term_score_poses(flat, *tail, neighbors)[0]
+        return self.term_score_poses(flat, *tail)[0]
 
 
 class TermWholePoseScoringModule(TermPoseScoringModule):
@@ -340,7 +318,6 @@ class TermRotamerScoringModule(TermScoringModule):
         packing_score_iterator=None,
     ):
         super().__init__(classname, term_parameters, term_score_poses)
-
         prepared = isinstance(rotamer_set, _RotamerInputs)
         common = (
             rotamer_set.common
@@ -364,11 +341,7 @@ class TermRotamerScoringModule(TermScoringModule):
         self._build_static_tails(True, rotamer_set.dispatch if prepared else ())
 
     def forward(self, coords, shared_dispatch_indices=None):
-        """Return (scores, indices) without creating any sparse tensor.
-
-        scores:  [n_subterms, nnz] float32
-        indices: [3, nnz]          int32  (pose, rot_i, rot_j in global rot numbering)
-        """
+        """Return ``(scores, indices)`` without creating a sparse tensor."""
         flat = coords.flatten(start_dim=0, end_dim=-2)
         tail = self._static_tail_for_coords(coords)
         if self.accepts_shared_dispatch:
@@ -386,15 +359,12 @@ class TermRotamerScoringModule(TermScoringModule):
         if self.packing_score_iterator is None:
             raise NotImplementedError
         flat = coords.flatten(start_dim=0, end_dim=-2)
-        tail = self._static_tail_for_coords(coords)
-        yield from self.packing_score_iterator(flat, *tail, topology_only)
+        yield from self.packing_score_iterator(
+            flat, *self._static_tail_for_coords(coords), topology_only
+        )
 
     def forward_split(self, coords):
         scores, indices = self.forward(coords)
-        # Legacy path: kept for any callers outside RotamerScoringModule.
-        # Prefer forward + caller-side weighting to avoid the torch.stack
-        # memory cost (stacking creates a [n_subterms, n_poses, n_rots, n_rots]
-        # 4D sparse tensor whose index storage is n_subterms x nnz x 4 int32).
         return torch.stack(
             [
                 torch.sparse_coo_tensor(

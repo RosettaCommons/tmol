@@ -891,3 +891,75 @@ def test_cell_list_preserves_site_order_across_empty_bins(torch_device, empty):
     offsets, indices = build_cell_list(sites, origin, dims, 1.0, source)
     assert offsets.tolist() == ([0, 0] if empty else [0, 1, 2, 2, 4])
     assert indices.tolist() == ([] if empty else [19, 7, 11, 3])
+
+
+def test_grid_scorer_cpu_bf16_autocast_and_live_elec_set():
+    from tmol.score.gridscore._movable import resolve_ligand_block
+    from tmol.score.gridscore.live_lk_ball import build_live_lk_ball_data
+
+    pose, database = load_target_pose("cdk2")
+    _setup_scoring_parameters(pose, database)
+    lig_coords, lig_types, lig_charges = ligand_scoring_inputs(pose)
+    lig_block = resolve_ligand_block(pose, LIGAND_RES_NAME)
+    probes = probe_atom_types_from_name3(pose, LIGAND_RES_NAME)
+    grids = build_grid(
+        pose, probes, database, build_lk_ball=False, voxel_spacing=0.5, device="cpu"
+    )
+    lk = build_live_lk_ball_data(pose, lig_block, database)
+    scorer = GridScorer(
+        grids,
+        lig_types,
+        lig_charges,
+        live_lk_ball=lk,
+        lk_ball_grid=False,
+        device="cpu",
+        dtype=torch.float32,
+    )
+    coords = lig_coords.to(torch.float32).unsqueeze(0).contiguous()
+    e_ref, g_ref = scorer.value_and_grad(coords)
+    with torch.amp.autocast("cpu", dtype=torch.bfloat16):
+        e_ac, g_ac = scorer.value_and_grad(coords)
+    torch.testing.assert_close(e_ac, e_ref, atol=0, rtol=0)
+    torch.testing.assert_close(g_ac, g_ref, atol=0, rtol=0)
+
+    scorer.grids.fa_elec_coeffs.set_(torch.zeros_like(scorer.grids.fa_elec_coeffs))
+    e_mut, _ = scorer.value_and_grad(coords)
+    fresh = GridScorer(
+        scorer.grids,
+        lig_types,
+        lig_charges,
+        live_lk_ball=lk,
+        lk_ball_grid=False,
+        device="cpu",
+        dtype=torch.float32,
+    )
+    e_fresh, _ = fresh.value_and_grad(coords)
+    torch.testing.assert_close(e_mut, e_fresh, atol=0, rtol=0)
+
+
+@pytest.mark.parametrize("missing", ["fa_atr", "fa_rep", "fa_sol", "fa_elec"])
+def test_grid_set_rejects_none_base_grid_and_keeps_scorer_helpers_private(missing):
+    from tmol.score.gridscore import scorer as scorer_mod
+
+    assert not hasattr(scorer_mod, "validate_ligand_coords")
+    geom = GridGeometry(
+        origin=torch.zeros(3, dtype=torch.float64),
+        dims=(2, 2, 2),
+        voxel_spacing=0.5,
+        ligand_com=torch.zeros(3, dtype=torch.float64),
+        max_radius=1.0,
+    )
+    fields = {
+        "fa_atr": torch.zeros((1, 2, 2, 2), dtype=torch.float64),
+        "fa_rep": torch.zeros((1, 2, 2, 2), dtype=torch.float64),
+        "fa_sol": torch.zeros((1, 2, 2, 2), dtype=torch.float64),
+        "fa_elec": torch.zeros((2, 2, 2), dtype=torch.float64),
+    }
+    fields[missing] = None
+    with pytest.raises(ValueError, match=missing):
+        GridSet(
+            geometry=geom,
+            atom_type_names=("C",),
+            atom_type_indices=torch.zeros((1,), dtype=torch.int64),
+            **fields,
+        )
