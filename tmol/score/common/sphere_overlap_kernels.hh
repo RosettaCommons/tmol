@@ -237,6 +237,104 @@ TMOL_HOST_DEVICE_FUNC void compute_block_spheres_from_rot_body(
   }
 }
 
+namespace detail {
+
+// Two-pass count-then-fill rotamer dispatch (rot_pair_body<false> followed by
+// rot_pair_body<true>) must evaluate every floating-point predicate identically
+// across passes, even when loop nesting differs or CUDA compiles with
+// --use_fast_math / -fmad=true. Pinning the rounding and FMA order keeps
+// count and fill bit-identical on 1-ULP boundary pairs across CUDA, CPU, and
+// Metal.
+template <typename Real>
+TMOL_HOST_DEVICE_FUNC Real strict_add(Real a, Real b) {
+#ifdef __CUDA_ARCH__
+  if constexpr (sizeof(Real) == sizeof(float)) {
+    return __fadd_rn(a, b);
+  } else {
+    return __dadd_rn(a, b);
+  }
+#else
+  return a + b;
+#endif
+}
+
+template <typename Real>
+TMOL_HOST_DEVICE_FUNC Real strict_sub(Real a, Real b) {
+#ifdef __CUDA_ARCH__
+  if constexpr (sizeof(Real) == sizeof(float)) {
+    return __fsub_rn(a, b);
+  } else {
+    return __dsub_rn(a, b);
+  }
+#else
+  return a - b;
+#endif
+}
+
+template <typename Real>
+TMOL_HOST_DEVICE_FUNC Real strict_mul(Real a, Real b) {
+#ifdef __CUDA_ARCH__
+  if constexpr (sizeof(Real) == sizeof(float)) {
+    return __fmul_rn(a, b);
+  } else {
+    return __dmul_rn(a, b);
+  }
+#else
+  return a * b;
+#endif
+}
+
+template <typename Real>
+TMOL_HOST_DEVICE_FUNC Real strict_div(Real a, Real b) {
+#ifdef __CUDA_ARCH__
+  if constexpr (sizeof(Real) == sizeof(float)) {
+    return __fdiv_rn(a, b);
+  } else {
+    return __ddiv_rn(a, b);
+  }
+#else
+  return a / b;
+#endif
+}
+
+template <typename Real>
+TMOL_HOST_DEVICE_FUNC Real strict_fma(Real a, Real b, Real c) {
+#ifdef __CUDA_ARCH__
+  if constexpr (sizeof(Real) == sizeof(float)) {
+    return __fmaf_rn(a, b, c);
+  } else {
+    return __fma_rn(a, b, c);
+  }
+#else
+  return tmol::portable::math::fma(a, b, c);
+#endif
+}
+
+template <typename Real>
+TMOL_HOST_DEVICE_FUNC Real strict_sum_sq3(Real a, Real b, Real c) {
+  return strict_fma(c, c, strict_fma(b, b, strict_mul(a, a)));
+}
+
+template <typename Real>
+TMOL_HOST_DEVICE_FUNC bool spheres_within_reach(
+    Real x1,
+    Real y1,
+    Real z1,
+    Real rad1,
+    Real x2,
+    Real y2,
+    Real z2,
+    Real rad2,
+    Real reach) {
+  Real const dx = strict_sub(x1, x2);
+  Real const dy = strict_sub(y1, y2);
+  Real const dz = strict_sub(z1, z2);
+  Real const threshold = strict_add(strict_add(rad1, rad2), reach);
+  return strict_sum_sq3(dx, dy, dz) < strict_mul(threshold, threshold);
+}
+
+}  // namespace detail
+
 // Conservative Euclidean gap test between two AABBs for positive reach.
 // Never prunes pairs whose exact gap is strictly below reach, including at
 // FP32/FP64 rounding boundaries, CUDA --use_fast_math flush-to-zero on
@@ -256,14 +354,14 @@ TMOL_HOST_DEVICE_FUNC bool aabb_gap_within_reach(
     Real max2y,
     Real max2z,
     Real reach) {
-  Real const xa = min1x - max2x;
-  Real const xb = min2x - max1x;
+  Real const xa = detail::strict_sub(min1x, max2x);
+  Real const xb = detail::strict_sub(min2x, max1x);
   Real const gx = xa > Real(0) ? xa : (xb > Real(0) ? xb : Real(0));
-  Real const ya = min1y - max2y;
-  Real const yb = min2y - max1y;
+  Real const ya = detail::strict_sub(min1y, max2y);
+  Real const yb = detail::strict_sub(min2y, max1y);
   Real const gy = ya > Real(0) ? ya : (yb > Real(0) ? yb : Real(0));
-  Real const za = min1z - max2z;
-  Real const zb = min2z - max1z;
+  Real const za = detail::strict_sub(min1z, max2z);
+  Real const zb = detail::strict_sub(min2z, max1z);
   Real const gz = za > Real(0) ? za : (zb > Real(0) ? zb : Real(0));
   Real const min_normal = tmol::portable::math::min_normal<Real>();
   Real const finite_max = tmol::portable::math::finite_max<Real>();
@@ -272,17 +370,18 @@ TMOL_HOST_DEVICE_FUNC bool aabb_gap_within_reach(
   // min_normal. By the Euclidean triangle inequality, adding 2 * min_normal (>
   // sqrt(3) * min_normal) keeps both per-axis and L2 tests conservative across
   // all finite coordinates.
-  Real const axis_tol = reach * slack + Real(2) * min_normal;
+  Real const axis_tol =
+      detail::strict_fma(reach, slack, detail::strict_mul(Real(2), min_normal));
   if (!(axis_tol < finite_max * Real(0.5))) return true;
   if (gx > axis_tol || gy > axis_tol || gz > axis_tol) return false;
-  Real const tol2 = axis_tol * axis_tol;
+  Real const tol2 = detail::strict_mul(axis_tol, axis_tol);
   if (tol2 >= min_normal && tol2 < finite_max * Real(0.5)) {
-    return (gx * gx + gy * gy + gz * gz) <= tol2;
+    return detail::strict_sum_sq3(gx, gy, gz) <= tol2;
   }
-  Real const sx = gx / axis_tol;
-  Real const sy = gy / axis_tol;
-  Real const sz = gz / axis_tol;
-  return (sx * sx + sy * sy + sz * sz) <= slack;
+  Real const sx = detail::strict_div(gx, axis_tol);
+  Real const sy = detail::strict_div(gy, axis_tol);
+  Real const sz = detail::strict_div(gz, axis_tol);
+  return detail::strict_sum_sq3(sx, sy, sz) <= slack;
 }
 
 // Whether two rotamers' bounding spheres (and AABBs, when present) reach each
@@ -293,11 +392,18 @@ TMOL_HOST_DEVICE_FUNC bool rot_spheres_overlap_view(
     int rot1,
     int rot2,
     Real reach) {
-  Real const dx = rot_spheres[rot1][0] - rot_spheres[rot2][0];
-  Real const dy = rot_spheres[rot1][1] - rot_spheres[rot2][1];
-  Real const dz = rot_spheres[rot1][2] - rot_spheres[rot2][2];
-  Real const threshold = rot_spheres[rot1][3] + rot_spheres[rot2][3] + reach;
-  if (!(dx * dx + dy * dy + dz * dz < threshold * threshold)) return false;
+  if (!detail::spheres_within_reach(
+          rot_spheres[rot1][0],
+          rot_spheres[rot1][1],
+          rot_spheres[rot1][2],
+          rot_spheres[rot1][3],
+          rot_spheres[rot2][0],
+          rot_spheres[rot2][1],
+          rot_spheres[rot2][2],
+          rot_spheres[rot2][3],
+          reach)) {
+    return false;
+  }
   if (rot_spheres.size(1) >= 10 && reach > Real(0)) {
     return aabb_gap_within_reach(
         rot_spheres[rot1][4],
@@ -410,11 +516,8 @@ TMOL_HOST_DEVICE_FUNC void rot_pair_body(
           Real const rad1 = ctx.rot_spheres[r1][3];
           bool hit = false;
           if (active) {
-            Real const dx = x1 - x2;
-            Real const dy = y1 - y2;
-            Real const dz = z1 - z2;
-            Real const threshold = (rad1 + rad2) + ctx.reach;
-            hit = dx * dx + dy * dy + dz * dz < threshold * threshold;
+            hit = detail::spheres_within_reach(
+                x1, y1, z1, rad1, x2, y2, z2, rad2, ctx.reach);
           }
 #ifdef __CUDA_ARCH__
           if (use_aabb && __any_sync(0xffffffffu, hit)) {
@@ -493,11 +596,8 @@ TMOL_HOST_DEVICE_FUNC void rot_pair_body(
         Real const rad1 = ctx.rot_spheres[r1][3];
         bool hit = false;
         if (active) {
-          Real const dx = x1 - x2;
-          Real const dy = y1 - y2;
-          Real const dz = z1 - z2;
-          Real const threshold = (rad1 + rad2) + ctx.reach;
-          hit = dx * dx + dy * dy + dz * dz < threshold * threshold;
+          hit = detail::spheres_within_reach(
+              x1, y1, z1, rad1, x2, y2, z2, rad2, ctx.reach);
         }
 #ifdef __CUDA_ARCH__
         if (use_aabb && __any_sync(0xffffffffu, hit)) {
@@ -570,11 +670,16 @@ TMOL_HOST_DEVICE_FUNC void rot_pair_body(
           bool hit = false;
           if (j < nr2) {
             int const r2 = off2 + j;
-            Real const dx = x1 - ctx.rot_spheres[r2][0];
-            Real const dy = y1 - ctx.rot_spheres[r2][1];
-            Real const dz = z1 - ctx.rot_spheres[r2][2];
-            Real const threshold = (rad1 + ctx.rot_spheres[r2][3]) + ctx.reach;
-            hit = dx * dx + dy * dy + dz * dz < threshold * threshold;
+            hit = detail::spheres_within_reach(
+                x1,
+                y1,
+                z1,
+                rad1,
+                ctx.rot_spheres[r2][0],
+                ctx.rot_spheres[r2][1],
+                ctx.rot_spheres[r2][2],
+                ctx.rot_spheres[r2][3],
+                ctx.reach);
           }
 #ifdef __CUDA_ARCH__
           if (use_aabb && __any_sync(0xffffffffu, hit)) {
