@@ -33,7 +33,6 @@ struct PlanWorkspace {
   size_t neighbor_capacity = 0;
 
   PlanLKBallScratch<Real, AccumReal> lk{};
-  DunbrackScratch<Real> dun{};
 
   PlanWorkspace(
       uint64_t term_mask,
@@ -73,7 +72,8 @@ struct PlanWorkspace {
       check(dun_dihedrals >= 0, "WholePosePlan negative dun_dihedrals");
       score::common::checked_dispatch_product(
           int64_t(rots), dun_dihedrals, "WholePosePlan dunbrack");
-      dun.bind(storage, rots, size_t(dun_dihedrals), deriv);
+      DunbrackWorkspace<Real>::reserve_torsions(
+          storage, rots, size_t(dun_dihedrals), deriv);
     }
   }
 };
@@ -394,7 +394,6 @@ void execute_whole_pose_plan_typed(
           deriv,
           e,
           grad_2d,
-          work.dun,
           weights(14, 3));
     if (terms & PLAN_BACKBONE)
       BackboneTorsionKernel::launch<KernelOps, D, Real>(
