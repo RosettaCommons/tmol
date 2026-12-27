@@ -4,7 +4,7 @@ from typing import Any, Tuple
 
 import attr
 import cattr
-from tmol_core._yaml import _load_yaml
+from ._yaml import _load_yaml
 
 
 @attr.s(auto_attribs=True, frozen=True, slots=True)

@@ -32,11 +32,16 @@ class ParameterDatabase:
     @classmethod
     def get_default(cls) -> "ParameterDatabase":
         """Load one read-only database per frontend, even on concurrent first use."""
-        if cls.__dict__.get("_default") is None:
-            with cls._default_lock:
-                if cls.__dict__.get("_default") is None:
-                    cls._default = cls._load_default()
-        return cls._default
+        try:
+            # Each frontend owns its singleton, even when its parent is initialized.
+            if (database := cls.__dict__["_default"]) is not None:
+                return database
+        except KeyError:
+            pass
+        with cls._default_lock:
+            if cls.__dict__.get("_default") is None:
+                cls._default = cls._load_default()
+            return cls._default
 
     scoring: object = attr.ib()
     chemical: PatchedChemicalDatabase = attr.ib()
@@ -175,14 +180,7 @@ class ParameterDatabase:
     def create_stable_subset(
         self, desired_names: list[str], desired_variants: list[str]
     ) -> "ParameterDatabase":
-        """Create a ParameterDatabase representing a subset of the
-        RefinedResidueTypes in this PD's PatchedChemicalDatabase from a list
-        of RRT names and patched with the given variants (identified by their
-        display names) where the order in which RRTs will appear in the subset
-        will be stable over time (as long as this source PCD is only accumulating
-        new RRTs over time and not losing the RRTs that it starts with).
-
-        """
+        """Patch the named base residues in caller order with the selected variants."""
         chem_db = self.chemical
         base_rts = {x.name: x for x in chem_db.residues if x.name == x.base_name}
         try:
@@ -202,11 +200,7 @@ class ParameterDatabase:
             atom_types=chem_db.atom_types,
             residues=unpatched_residue_subset,
             variants=desired_variants,
-            # An alias whose target the subset kept still reads: dropping them
-            # left the atomworks reader unable to resolve MSE to MET while the
-            # default database resolved it, so the two disagreed on the same
-            # file with neither raising. CanonicalOrdering filters again on the
-            # residue types it ends up with.
+            # Keep aliases such as MSE only if their target (MET) survived.
             name3_aliases=tuple(
                 alias
                 for alias in chem_db.name3_aliases
