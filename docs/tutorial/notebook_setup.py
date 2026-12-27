@@ -62,7 +62,7 @@ warnings.filterwarnings(
 )
 
 # Keep tutorial code and fixtures matched to the installed release.
-TMOL_RELEASE = "1.1.0"
+TMOL_RELEASE = "1.2.0"
 TUTORIAL_REF = f"v{TMOL_RELEASE}"
 RAW_BASE = f"https://raw.githubusercontent.com/RosettaCommons/tmol/{TUTORIAL_REF}"
 

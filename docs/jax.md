@@ -66,9 +66,9 @@ before starting Python outside the checkout.
 ## Switching between PyTorch and JAX
 
 For JAX alone, use `import tmol_jax as tmol`. To switch frontends, install
-`tmol` and the three JAX wheels from the same checkout. The `tmol` 1.1.0
-wheel on PyPI predates switching and ignores `TMOL_BACKEND=jax`, even if
-`python -m pip check` passes.
+matching versions of `tmol` (1.2.0 or newer) and the three JAX wheels from the
+same release or checkout. The older `tmol` 1.1.0 wheel on PyPI predates
+switching and ignores `TMOL_BACKEND=jax`, even if `python -m pip check` passes.
 
 With both frontends installed, `import tmol` defaults to PyTorch.
 `tmol.available_backends()` checks for the packages without importing them.
