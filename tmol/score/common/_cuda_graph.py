@@ -1,8 +1,10 @@
 """CUDA scoring capture with ownership that follows its pending backwards."""
 
+from collections.abc import Iterator
 from contextlib import contextmanager
 import gc
 import threading
+import traceback
 import warnings
 
 import torch
@@ -138,21 +140,103 @@ def _same_logical_buffer(a: torch.Tensor, b: torch.Tensor) -> bool:
     )
 
 
+@contextmanager
+def _capture_stream(device: torch.device) -> Iterator[torch.cuda.Stream]:
+    """Fork from the caller and join even if warmup or recording fails."""
+    with torch.cuda.device(device):
+        caller = torch.cuda.current_stream()
+        stream = torch.cuda.Stream(device=device)
+        stream.wait_stream(caller)
+        primary_error = None
+        try:
+            with torch.cuda.stream(stream):
+                yield stream
+        except BaseException as error:
+            primary_error = error
+            raise
+        finally:
+            try:
+                caller.wait_stream(stream)
+            except Exception as join_error:
+                if primary_error is None:
+                    raise
+                primary_error.add_note(
+                    f"CUDA caller stream join also failed: {join_error}"
+                )
+            finally:
+                del primary_error  # Do not retain the traceback in its own frame.
+
+
+@contextmanager
+def _record(graph, pool=None, *, capture_error_mode="global"):
+    # torch.cuda.graph drains the entire device and empties both allocators at
+    # entry. Here warmup and recording are ordered on the same private stream.
+    graph.capture_begin(pool=pool, capture_error_mode=capture_error_mode)
+    try:
+        yield
+    except BaseException as error:
+        try:
+            graph.capture_end()
+        except Exception as end_error:
+            error.add_note(f"CUDA capture_end also failed: {end_error}")
+        raise
+    else:
+        graph.capture_end()
+
+
+def _capture_with_oom_retry(record, *args):
+    # Warmup allocations can sit unused in the ordinary allocator while the
+    # graph needs a fresh private pool. Drain caches only after a real OOM.
+    for retry in (False, True):
+        try:
+            return record(*args)
+        except torch.cuda.OutOfMemoryError as error:
+            # Failed frames own graphs and pool tensors, including any saved by
+            # autograd. Drop them before empty_cache, also on a terminal OOM.
+            traceback.clear_frames(error.__traceback__)
+            if retry:
+                raise
+            try:
+                torch.cuda.current_stream().synchronize()
+                torch.cuda.empty_cache()
+            except Exception as recovery_error:
+                error.add_note(f"CUDA OOM recovery also failed: {recovery_error}")
+            else:
+                continue
+            raise
+
+
+def _record_forward(module, coords, pool=None):
+    graph = torch.cuda.CUDAGraph()
+    with _record(graph, pool):
+        output = module(coords)
+    return graph, output
+
+
+def _record_autograd(module, coords, differentiable):
+    pool = torch.cuda.graph_pool_handle()
+    forward, output = _record_forward(module, coords, pool)
+    if not output.requires_grad or not differentiable:
+        return forward, output, None, None, ()
+    grad_output = torch.empty_like(output)
+    backward = torch.cuda.CUDAGraph()
+    with _record(backward, pool):
+        gradients = torch.autograd.grad(
+            output, differentiable, grad_output, allow_unused=True
+        )
+    return forward, output, backward, grad_output, gradients
+
+
 class _InferenceCUDAGraph:
     """Forward-only graph replay with a fixed-address input buffer."""
 
     def __init__(self, module, example_coords):
         self._coords = example_coords.detach().clone()
-        with capture_guard(), torch.cuda.device(example_coords.device):
-            stream = torch.cuda.Stream()
-            stream.wait_stream(torch.cuda.current_stream())
-            with torch.cuda.stream(stream), torch.no_grad():
-                for _ in range(3):
-                    module(self._coords)
-            torch.cuda.current_stream().wait_stream(stream)
-            self._graph = torch.cuda.CUDAGraph()
-            with torch.cuda.graph(self._graph, stream=stream), torch.no_grad():
-                self._output = module(self._coords)
+        with capture_guard(), _capture_stream(example_coords.device), torch.no_grad():
+            module(self._coords)
+            self._graph, self._output = _capture_with_oom_retry(
+                _record_forward, module, self._coords
+            )
 
     def __call__(self, coords: torch.Tensor) -> torch.Tensor:
         _validate_graph_input(coords, self._coords)
@@ -243,46 +327,30 @@ class CapturedScoringGraph(torch.nn.Module):
 
         with (
             capture_guard(),
-            torch.cuda.device(example_coords.device),
+            _capture_stream(example_coords.device),
             torch.enable_grad(),
         ):
-            torch.cuda.synchronize()
-            stream = torch.cuda.Stream(device=example_coords.device)
-            with torch.cuda.stream(stream):
-                for _ in range(3):
-                    output = module(example_coords)
-                    if output.requires_grad and differentiable:
-                        torch.autograd.grad(
-                            output,
-                            differentiable,
-                            torch.empty_like(output),
-                            allow_unused=True,
-                        )
-            torch.cuda.synchronize()
-
-            pool = torch.cuda.graph_pool_handle()
-            self._forward_graph = torch.cuda.CUDAGraph()
-            with torch.cuda.graph(self._forward_graph, pool=pool, stream=stream):
-                self._output = module(example_coords)
-
-            self._backward_graph = None
-            gradients = ()
-            if self._output.requires_grad and differentiable:
-                self._grad_output = torch.empty_like(self._output)
-                self._backward_graph = torch.cuda.CUDAGraph()
-                with torch.cuda.graph(self._backward_graph, pool=pool, stream=stream):
-                    gradients = torch.autograd.grad(
-                        self._output,
-                        differentiable,
-                        self._grad_output,
-                        allow_unused=True,
-                    )
-            gradient_iter = iter(gradients)
-            self._grad_inputs = tuple(
-                next(gradient_iter) if value.requires_grad and gradients else None
-                for value in inputs
+            output = module(example_coords)
+            if output.requires_grad and differentiable:
+                torch.autograd.grad(
+                    output, differentiable, torch.zeros_like(output), allow_unused=True
+                )
+            del output
+            (
+                self._forward_graph,
+                self._output,
+                self._backward_graph,
+                self._grad_output,
+                gradients,
+            ) = _capture_with_oom_retry(
+                _record_autograd, module, example_coords, differentiable
             )
-            self._empty_grads = (None,) * (len(inputs) + 1)
+        gradient_iter = iter(gradients)
+        self._grad_inputs = tuple(
+            next(gradient_iter) if value.requires_grad and gradients else None
+            for value in inputs
+        )
+        self._empty_grads = (None,) * (len(inputs) + 1)
 
     def matches_trainable(self) -> bool:
         return all(p.requires_grad is req for p, req in self._param_trainable)

@@ -4,7 +4,12 @@ import weakref
 import pytest
 import torch
 
-from tmol.score.common._cuda_graph import CapturedScoringGraph
+from tmol.score.common._cuda_graph import (
+    CapturedScoringGraph,
+    _capture_stream,
+    _capture_with_oom_retry,
+    _InferenceCUDAGraph,
+)
 from tmol.tests import requires_cuda
 
 pytestmark = [
@@ -222,8 +227,6 @@ def test_cuda_scoring_capture_trainable_weights_without_coord_grad(torch_device)
 
 
 def test_cuda_graph_handles_aliased_views(torch_device):
-    from tmol.score.common._cuda_graph import _InferenceCUDAGraph
-
     scale = torch.arange(1, 10, device=torch_device, dtype=torch.float32).reshape(3, 3)
 
     def fn(x):
@@ -267,3 +270,195 @@ def test_cuda_graph_handles_aliased_views(torch_device):
     pos_out = neg_graph(base)
     neg_out = neg_graph(pos_out._neg_view())
     torch.testing.assert_close(neg_out, -base, atol=0, rtol=0)
+
+
+@pytest.mark.parametrize("capture", [_InferenceCUDAGraph, CapturedScoringGraph])
+@pytest.mark.parametrize("fail_in", ["warmup", "recording"])
+def test_cuda_scoring_failure_joins_caller(torch_device, capture, fail_in, monkeypatch):
+    caller = torch.cuda.Stream(device=torch_device)
+    streams = []
+    waits = []
+    wait_stream = torch.cuda.Stream.wait_stream
+
+    def track_wait(stream, other):
+        waits.append((stream, other))
+        wait_stream(stream, other)
+
+    monkeypatch.setattr(torch.cuda.Stream, "wait_stream", track_wait)
+
+    class Score(torch.nn.Module):
+        def forward(self, x):
+            streams.append(torch.cuda.current_stream())
+            if torch.cuda.is_current_stream_capturing():
+                raise ValueError("recording failed")
+            torch.cuda._sleep(100_000_000)
+            marker.fill_(17)
+            if fail_in == "warmup":
+                raise ValueError("warmup failed")
+            return x.square()
+
+    with torch.cuda.stream(caller):
+        marker = torch.zeros(1, device=torch_device)
+        sample = torch.zeros_like(marker, requires_grad=True)
+        with pytest.raises(ValueError, match=f"{fail_in} failed"):
+            capture(Score(), sample)
+        assert torch.cuda.current_stream() == caller
+        observed = marker.clone()
+    caller.synchronize()
+    assert len(streams) == (1 if fail_in == "warmup" else 2)
+    assert streams[0] != caller and all(s == streams[0] for s in streams)
+    streams[0].synchronize()  # Finish the write even if the join regressed.
+    assert observed.item() == 17
+    # Graph teardown can itself outlast the queued write on some drivers.
+    assert (streams[0], caller) in waits and (caller, streams[0]) in waits
+
+
+@pytest.mark.parametrize("capture", [_InferenceCUDAGraph, CapturedScoringGraph])
+def test_cuda_scoring_retries_allocator_oom(torch_device, capture, monkeypatch):
+    if torch.cuda.get_allocator_backend() != "native":
+        pytest.skip("Requires the native caching allocator's process memory limit")
+    size = 32 * 1024**2
+    calls = []
+    outputs = []
+    warmup_done = torch.cuda.Event()
+
+    def workspace(x):
+        return x.new_empty(size // x.element_size())[:1].copy_(x)
+
+    class Workspace(torch.autograd.Function):
+        @staticmethod
+        def forward(ctx, x):
+            return workspace(x)
+
+        @staticmethod
+        def backward(ctx, grad):
+            calls.append(("backward", torch.cuda.is_current_stream_capturing()))
+            return workspace(grad)
+
+    class Score(torch.nn.Module):
+        def forward(self, x):
+            recording = torch.cuda.is_current_stream_capturing()
+            calls.append(("forward", recording))
+            y = Workspace.apply(x)
+            if recording:
+                outputs.append(weakref.ref(y))
+            output = workspace(y) if capture is _InferenceCUDAGraph else y
+            if not recording:
+                torch.cuda._sleep(100_000_000)
+                warmup_done.record()
+            return output
+
+    sample = torch.ones(1, device=torch_device, requires_grad=True)
+    torch.cuda.empty_cache()
+    previous = torch.cuda.get_per_process_memory_fraction(torch_device)
+    # The warmup caches two 32 MiB workspaces. A third fits in the new
+    # graph pool, but the fourth requires releasing the cached warmup blocks.
+    total = torch.cuda.get_device_properties(torch_device).total_memory
+    limit = (torch.cuda.memory_reserved(torch_device) + 3 * size + size // 4) / total
+    empty_cache = torch.cuda.empty_cache
+
+    def release_warmup_cache():
+        assert warmup_done.query(), "pending warmup work during OOM recovery"
+        assert outputs[0]() is None, "OOM traceback still owns pool storage"
+        empty_cache()
+
+    try:
+        torch.cuda.set_per_process_memory_fraction(min(previous, limit), torch_device)
+        with monkeypatch.context() as mp:
+            mp.setattr(torch.cuda, "empty_cache", release_warmup_cache)
+            graph = capture(Score(), sample)
+    finally:
+        torch.cuda.set_per_process_memory_fraction(previous, torch_device)
+        torch.cuda.empty_cache()
+    stages = ["forward"] if capture is _InferenceCUDAGraph else ["forward", "backward"]
+    assert calls == [(stage, rec) for rec in (False, True, True) for stage in stages]
+    x = torch.full_like(sample, 7, requires_grad=True)
+    y = graph(x)
+    torch.testing.assert_close(y, x)
+    if capture is CapturedScoringGraph:
+        (grad,) = torch.autograd.grad(y, x, torch.full_like(y, 3))
+        torch.testing.assert_close(grad, torch.full_like(x, 3))
+
+
+@pytest.mark.parametrize("capture", [_InferenceCUDAGraph, CapturedScoringGraph])
+@pytest.mark.parametrize("error", [ValueError, torch.cuda.OutOfMemoryError])
+def test_cuda_scoring_propagates_recording_failure(
+    torch_device, capture, error, monkeypatch
+):
+    calls = []
+    failed_outputs = []
+    capture_end = torch.cuda.CUDAGraph.capture_end
+
+    def failed_end(graph):
+        capture_end(graph)
+        raise RuntimeError("capture_end failed")
+
+    monkeypatch.setattr(torch.cuda.CUDAGraph, "capture_end", failed_end)
+
+    class Score(torch.nn.Module):
+        def forward(self, x):
+            recording = torch.cuda.is_current_stream_capturing()
+            calls.append(recording)
+            y = x.square()
+            if recording:
+                failed_outputs.append(weakref.ref(y))
+                raise error("recording failed")
+            return y
+
+    sample = torch.ones(1, device=torch_device, requires_grad=True)
+    with pytest.raises(error, match="recording failed") as failure:
+        capture(Score(), sample)
+    assert "capture_end failed" in failure.value.__notes__[0]
+    if error is torch.cuda.OutOfMemoryError:
+        assert calls == [False, True, True]
+        assert all(ref() is None for ref in failed_outputs)
+    else:
+        assert calls == [False, True]
+
+
+@pytest.mark.parametrize("fail_at", ["sync", "cache"])
+def test_cuda_scoring_recovery_failure_preserves_oom(monkeypatch, fail_at):
+    oom = torch.cuda.OutOfMemoryError("record failed")
+    calls = []
+
+    def step(name):
+        calls.append(name)
+        if name == "record":
+            raise oom
+        if name == fail_at:
+            raise RuntimeError(f"{name} failed")
+
+    monkeypatch.setattr(torch.cuda.Stream, "synchronize", lambda self: step("sync"))
+    monkeypatch.setattr(torch.cuda, "empty_cache", lambda: step("cache"))
+    with pytest.raises(torch.cuda.OutOfMemoryError) as failure:
+        _capture_with_oom_retry(step, "record")
+    assert failure.value is oom
+    assert f"{fail_at} failed" in oom.__notes__[0]
+    assert calls == ["record", "sync"] + (["cache"] if fail_at == "cache" else [])
+
+
+@pytest.mark.parametrize("body_fails", [False, True])
+def test_cuda_scoring_join_failure_preserves_primary(
+    torch_device, monkeypatch, body_fails
+):
+    caller = torch.cuda.current_stream(torch_device)
+    wait_stream = torch.cuda.Stream.wait_stream
+    join_error = RuntimeError("join failed")
+    body_error = ValueError("body failed")
+
+    def fail_join(stream, other):
+        if stream == caller:
+            raise join_error
+        wait_stream(stream, other)
+
+    monkeypatch.setattr(torch.cuda.Stream, "wait_stream", fail_join)
+    expected = body_error if body_fails else join_error
+    try:
+        raise LookupError("unrelated outer exception")
+    except LookupError:
+        with pytest.raises(type(expected)) as failure, _capture_stream(torch_device):
+            if body_fails:
+                raise body_error
+    assert failure.value is expected
+    if body_fails:
+        assert "join failed" in body_error.__notes__[0]

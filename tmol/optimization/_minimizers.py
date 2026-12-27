@@ -31,6 +31,8 @@ from tmol.score._standard_terms import (
     _eval_residue_energy_for_pose,
 )
 from tmol.score.common._cuda_graph import (
+    _capture_stream,
+    _record,
     capture_guard,
     capture_scoring_graphs,
     replay_scoring_graph,
@@ -455,8 +457,18 @@ class CartesianSfxnNetwork(_ReusableSfxnNetwork):
         self.coord_mask = (
             pose_stack.real_atoms if effective_mask is None else effective_mask.clone()
         )
+
+        def movable_atom_indices():
+            return self.coord_mask.reshape(-1).nonzero(as_tuple=False).squeeze(-1)
+
+        # The default mask follows the pose topology. Repeated constructors on
+        # the same pose can reuse the index tensor without another CUDA nonzero.
         self._coord_flat_idx = (
-            self.coord_mask.reshape(-1).nonzero(as_tuple=False).squeeze(-1)
+            pose_stack._cached(
+                "_cart_movable_atoms", movable_atom_indices, self.coord_mask
+            )
+            if effective_mask is None
+            else movable_atom_indices()
         )
         self._all_coords_movable = (
             self._coord_flat_idx.numel() == self.coord_mask.numel()
@@ -898,23 +910,17 @@ class KinForestSfxnNetwork(_ReusableSfxnNetwork):
             static_in = self.masked_dofs.detach().clone()
             captured_weights = scorer.weights
             captured_state = _scorer_live_state_token(scorer)
-            stream = torch.cuda.Stream(device=static_in.device)
-            stream.wait_stream(torch.cuda.current_stream(static_in.device))
-            with torch.cuda.device(static_in.device), torch.cuda.stream(stream):
-                warm = self._direct_eval_body(static_in, for_graph_capture=True)
-                if warm is None:
+            with _capture_stream(static_in.device):
+                if self._direct_eval_body(static_in, for_graph_capture=True) is None:
                     return False
                 graph = torch.cuda.CUDAGraph()
                 with (
                     capture_guard(),
-                    torch.cuda.graph(
-                        graph, stream=stream, capture_error_mode="thread_local"
-                    ),
+                    _record(graph, capture_error_mode="thread_local"),
                 ):
                     res = self._direct_eval_body(static_in, for_graph_capture=True)
                     assert res is not None
                     static_e, static_g = res
-            torch.cuda.current_stream(static_in.device).wait_stream(stream)
             self._direct_cg = (
                 graph,
                 static_in,
@@ -949,7 +955,6 @@ class KinForestSfxnNetwork(_ReusableSfxnNetwork):
         ):
             self._direct_cg = None
             return None
-        state_token = _scorer_live_state_token(scorer)
         want_graph = (
             self._use_direct_plan_cuda_graph if use_graph is None else use_graph
         )
@@ -964,7 +969,7 @@ class KinForestSfxnNetwork(_ReusableSfxnNetwork):
             if not capturing and want_graph and self._use_direct_plan_cuda_graph:
                 if self._direct_cg is not None and (
                     weights is not self._direct_cg[4]
-                    or state_token != self._direct_cg[5]
+                    or _scorer_live_state_token(scorer) != self._direct_cg[5]
                 ):
                     self._direct_cg = None
                 if self._direct_cg is None:

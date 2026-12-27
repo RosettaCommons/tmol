@@ -249,9 +249,41 @@ __global__ void k_fwd_init_transforms(
     const KinForestParams<Int>* kintree,
     KinTransform<Real>* HTs,
     KinCoord<Real>* xs) {
-  int64_t const i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
-  if (i < num_atoms)
-    init_transform(static_cast<int>(i), dofs, kintree, HTs, xs);
+  // Each warp transposes one tile at the I/O boundary. Keep the external
+  // AoS layout and the per-atom transform arithmetic unchanged. A padded
+  // shared stride avoids a 16-way bank conflict on the column stores.
+  constexpr int kThreads = 256;
+  __shared__ Real tile[kThreads / 32][32 * 17];
+  Real* buf = tile[threadIdx.x / 32];
+  int lane = threadIdx.x % 32;
+  int64_t base = int64_t(blockIdx.x) * kThreads + (threadIdx.x & ~31);
+  if (base >= num_atoms) return;
+#pragma unroll
+  for (int c = 0; c < 9; ++c) {
+    int k = 32 * c + lane;
+    if (base + k / 9 < num_atoms) buf[k] = dofs[base + k / 9].data()[k % 9];
+  }
+  __syncwarp();
+  int64_t i = base + lane;
+  Affine43<Real> ht;
+  if (i < num_atoms) {
+    auto type = static_cast<DOFtype>(kintree[i].doftype);
+    ht = Affine43<Real>::from_dof(type, buf + 9 * lane);
+    if (type == ROOT || kintree[i].parent == i) xs[i] = ht.translation();
+  }
+  __syncwarp();
+  if (i < num_atoms) {
+#pragma unroll
+    for (int c = 0; c < 12; ++c) buf[17 * lane + c] = ht.m[c];
+  }
+  __syncwarp();
+#pragma unroll
+  for (int c = 0; c < 16; ++c) {
+    int k = 32 * c + lane, col = k % 16;
+    if (base + k / 16 < num_atoms)
+      HTs[base + k / 16].data()[col] =
+          col < 12 ? buf[17 * (k / 16) + col] : Real(col == 15);
+  }
 }
 
 template <typename SumReal, typename Int>
