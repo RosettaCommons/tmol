@@ -30,4 +30,4 @@ For methods and benchmarks, see the `TMol manuscript (arXiv:2611.21857) <https:/
    Tutorials <examples_index>
    API reference <api_reference>
    Contributing <contributor_guide>
-   Release notes <release_notes/1.1.0>
+   Release notes <release_notes/index>
