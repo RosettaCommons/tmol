@@ -251,3 +251,86 @@ def test_rotamer_hbond_nan_coord_matches_grad_path(
     torch.testing.assert_close(
         no_grad_values[finite], grad_values[finite], rtol=tol, atol=tol
     )
+
+
+def test_hbond_poly_subnormal_bounds_and_sp2chi_large_phase(
+    ubq_pdb, default_database, torch_device: torch.device
+):
+    """H-bond polynomial evaluation handles subnormal double coeffs/bounds and large sp2chi phases."""
+
+    def _build(dev):
+        pose = pose_stack_from_file(
+            ubq_pdb,
+            device=dev,
+            residue_end=20,
+            optimize_hydrogens=False,
+            missing_density_distance_threshold=0.0,
+        )
+        term = HBondEnergyTerm(param_db=default_database, device=dev)
+        for bt in pose.packed_block_types.active_block_types:
+            term.setup_block_type(bt)
+        term.setup_packed_block_types(pose.packed_block_types)
+        term.setup_poses(pose)
+        return pose, term
+
+    pose_dev, term_dev = _build(torch_device)
+    pose_cpu, term_cpu = _build(torch.device("cpu"))
+
+    # Inject a subnormal float32 value (2^-130) into AHdist polynomial
+    # constant term and shrink hb_sp2_outer_width so sp2chi outer-rise phase is large.
+    with torch.no_grad():
+        for term in (term_dev, term_cpu):
+            term.hb_param_db.pair_poly_table[:, :, 10] = 2.0**-130
+            term.hb_param_db.global_param_table[:, 2] = 1e-4
+
+    scorer_dev = term_dev.render_whole_pose_scoring_module(pose_dev)
+    scorer_cpu = term_cpu.render_whole_pose_scoring_module(pose_cpu)
+
+    c_dev = pose_dev.coords.detach().to(torch.float32).requires_grad_(True)
+    c_cpu = c_dev.detach().cpu().requires_grad_(True)
+
+    with torch.no_grad():
+        e_dev_ng = scorer_dev(c_dev.detach())
+        e_cpu_ng = scorer_cpu(c_cpu.detach())
+    e_dev = scorer_dev(c_dev)
+    (g_dev,) = torch.autograd.grad(e_dev.sum(), c_dev)
+    e_cpu = scorer_cpu(c_cpu)
+    (g_cpu,) = torch.autograd.grad(e_cpu.sum(), c_cpu)
+
+    assert e_cpu.abs().sum() > 0 and g_cpu.abs().sum() > 0
+    torch.testing.assert_close(e_dev_ng.cpu(), e_cpu_ng, rtol=1e-5, atol=1e-5)
+    torch.testing.assert_close(e_dev.cpu(), e_cpu, rtol=1e-5, atol=1e-5)
+    torch.testing.assert_close(g_dev.cpu(), g_cpu, rtol=1e-4, atol=1e-4)
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+def test_hbond_nan_coord_culling_parity(ubq_pdb, default_database, torch_device, dtype):
+    """A block containing a NaN atom is not silently culled by bounding-box checks."""
+
+    def _eval(dev):
+        pose = pose_stack_from_file(
+            ubq_pdb,
+            device=dev,
+            residue_end=10,
+            optimize_hydrogens=False,
+            missing_density_distance_threshold=0.0,
+        )
+        term = HBondEnergyTerm(param_db=default_database, device=dev)
+        for bt in pose.packed_block_types.active_block_types:
+            term.setup_block_type(bt)
+        term.setup_packed_block_types(pose.packed_block_types)
+        term.setup_poses(pose)
+        scorer = term.render_whole_pose_scoring_module(pose)
+        coords = pose.coords.detach().to(dtype).clone()
+        coords[0, 5, 0] = float("nan")
+        with torch.no_grad():
+            e_ng = scorer(coords)
+        c_g = coords.detach().requires_grad_(True)
+        e_g = scorer(c_g)
+        return e_ng.cpu(), e_g.detach().cpu()
+
+    e_dev_ng, e_dev_g = _eval(torch_device)
+    e_cpu_ng, e_cpu_g = _eval(torch.device("cpu"))
+    assert torch.equal(torch.isnan(e_dev_ng), torch.isnan(e_cpu_ng))
+    assert torch.equal(torch.isnan(e_dev_g), torch.isnan(e_cpu_g))
+    assert torch.equal(torch.isnan(e_dev_ng), torch.isnan(e_dev_g))

@@ -50,6 +50,35 @@ TMOL_DEVICE_FUNC bool excluded_contact(
   }
   return false;
 }
+#ifdef __CUDACC__
+// Conservative sphere + AABB block-bounds rejection shared by both warp and
+// scalar CUDA evaluators. Uses `>=` comparisons so NaN bounds never cull a
+// block that may still hold finite atoms (matching the base behavior).
+template <typename Ctx, typename Real>
+TMOL_DEVICE_FUNC bool hbond_block_bounds_contact_possible(
+    Ctx const& ctx, common::BlockPair const& pair, Real raw_max_ha) {
+  if (ctx.block_bounds == nullptr || pair.block1 == pair.block2) return true;
+  Real const max_ha = raw_max_ha < Real(0) ? -raw_max_ha : raw_max_ha;
+  const Real* const b1 =
+      ctx.block_bounds
+      + (int64_t(pair.pose) * ctx.max_n_blocks + pair.block1) * 10;
+  const Real* const b2 =
+      ctx.block_bounds
+      + (int64_t(pair.pose) * ctx.max_n_blocks + pair.block2) * 10;
+  Real const dx = b1[0] - b2[0];
+  Real const dy = b1[1] - b2[1];
+  Real const dz = b1[2] - b2[2];
+  Real const sr = b1[3] + b2[3] + max_ha;
+  if (dx * dx + dy * dy + dz * dz >= sr * sr) return false;
+  Real const xa = b1[4] - b2[7], xb = b2[4] - b1[7];
+  Real const gx = xa > Real(0) ? xa : (xb > Real(0) ? xb : Real(0));
+  Real const ya = b1[5] - b2[8], yb = b2[5] - b1[8];
+  Real const gy = ya > Real(0) ? ya : (yb > Real(0) ? yb : Real(0));
+  Real const za = b1[6] - b2[9], zb = b2[6] - b1[9];
+  Real const gz = za > Real(0) ? za : (zb > Real(0) ? zb : Real(0));
+  return !(gx * gx + gy * gy + gz * gz >= max_ha * max_ha);
+}
+#endif
 }  // namespace detail
 
 // Whole poses and sparse rotamers use the same traversal and reduction order.
@@ -74,34 +103,8 @@ TMOL_DEVICE_FUNC void hbond_evaluate_pair(
 #ifdef __CUDACC__
   if constexpr (Dev == Device::CUDA) {
     static_assert(nt == 32);
-    bool contact_possible = true;
-    if (ctx.block_bounds != nullptr && pair.block1 != pair.block2) {
-      Real const raw_max_ha = ctx.global_params[0].max_ha_dis;
-      Real const max_ha = raw_max_ha < Real(0) ? -raw_max_ha : raw_max_ha;
-      const Real* const b1 =
-          ctx.block_bounds
-          + (int64_t(pair.pose) * ctx.max_n_blocks + pair.block1) * 10;
-      const Real* const b2 =
-          ctx.block_bounds
-          + (int64_t(pair.pose) * ctx.max_n_blocks + pair.block2) * 10;
-      Real const dx = b1[0] - b2[0];
-      Real const dy = b1[1] - b2[1];
-      Real const dz = b1[2] - b2[2];
-      Real const sr = b1[3] + b2[3] + max_ha;
-      if (dx * dx + dy * dy + dz * dz >= sr * sr) {
-        contact_possible = false;
-      } else {
-        Real const xa = b1[4] - b2[7], xb = b2[4] - b1[7];
-        Real const gx = xa > Real(0) ? xa : (xb > Real(0) ? xb : Real(0));
-        Real const ya = b1[5] - b2[8], yb = b2[5] - b1[8];
-        Real const gy = ya > Real(0) ? ya : (yb > Real(0) ? yb : Real(0));
-        Real const za = b1[6] - b2[9], zb = b2[6] - b1[9];
-        Real const gz = za > Real(0) ? za : (zb > Real(0) ? zb : Real(0));
-        if (gx * gx + gy * gy + gz * gz >= max_ha * max_ha)
-          contact_possible = false;
-      }
-    }
-    if (!contact_possible) {
+    if (!detail::hbond_block_bounds_contact_possible(
+            ctx, pair, ctx.global_params[0].max_ha_dis)) {
       if constexpr (Mode != PairEvaluationMode::Backward) {
         if ((threadIdx.x & 31u) == 0) {
           if constexpr (Ctx::is_rotamer)
@@ -214,37 +217,14 @@ TMOL_DEVICE_FUNC void hbond_evaluate_pair_scalar(Ctx const& ctx, int cta) {
   Real const max_ha_dis_sq = max_ha_dis * max_ha_dis;
   bool const intra = pair.block1 == pair.block2;
 
-  if (!intra && ctx.block_bounds != nullptr) {
-    Real const max_ha = max_ha_dis < Real(0) ? -max_ha_dis : max_ha_dis;
-    const Real* const b1 =
-        ctx.block_bounds
-        + (int64_t(pair.pose) * ctx.max_n_blocks + pair.block1) * 10;
-    const Real* const b2 =
-        ctx.block_bounds
-        + (int64_t(pair.pose) * ctx.max_n_blocks + pair.block2) * 10;
-    Real const dx = b1[0] - b2[0];
-    Real const dy = b1[1] - b2[1];
-    Real const dz = b1[2] - b2[2];
-    Real const sr = b1[3] + b2[3] + max_ha;
-    bool contact_possible = (dx * dx + dy * dy + dz * dz < sr * sr);
-    if (contact_possible) {
-      Real const xa = b1[4] - b2[7], xb = b2[4] - b1[7];
-      Real const gx = xa > Real(0) ? xa : (xb > Real(0) ? xb : Real(0));
-      Real const ya = b1[5] - b2[8], yb = b2[5] - b1[8];
-      Real const gy = ya > Real(0) ? ya : (yb > Real(0) ? yb : Real(0));
-      Real const za = b1[6] - b2[9], zb = b2[6] - b1[9];
-      Real const gz = za > Real(0) ? za : (zb > Real(0) ? zb : Real(0));
-      contact_possible = (gx * gx + gy * gy + gz * gz < max_ha * max_ha);
+  if (!detail::hbond_block_bounds_contact_possible(ctx, pair, max_ha_dis)) {
+    if constexpr (Mode != PairEvaluationMode::Backward) {
+      if constexpr (Ctx::is_rotamer)
+        ctx.output[0][cta] = Real(0);
+      else if (ctx.output_block_pair_energies)
+        ctx.output[0][pair.pose][pair.block1][pair.block2] = Real(0);
     }
-    if (!contact_possible) {
-      if constexpr (Mode != PairEvaluationMode::Backward) {
-        if constexpr (Ctx::is_rotamer)
-          ctx.output[0][cta] = Real(0);
-        else if (ctx.output_block_pair_energies)
-          ctx.output[0][pair.pose][pair.block1][pair.block2] = Real(0);
-      }
-      return;
-    }
+    return;
   }
 
   int const off1 = ctx.rot_coord_offset[pair.rot1];

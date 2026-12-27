@@ -35,57 +35,10 @@ TMOL_HOST_DEVICE_FUNC int rotamer_bin(Real chi) {
   return chi < 0 ? 2 : 0;
 }
 
-// Exact FP64 rotamer bin tie-breaker for FP32 chi angles near 0 or +-2pi/3.
-// Avoids libdevice atan2(double, double) in FP32 kernels by classifying
-// (cosine, sine) directly against tan(+-2pi/3) = -+sqrt(3).
-TMOL_HOST_DEVICE_FUNC int rotamer_bin_exact_fp64(
-    Vec<float, 3> const& i,
-    Vec<float, 3> const& j,
-    Vec<float, 3> const& k,
-    Vec<float, 3> const& l) {
-  Vec<double, 3> const I{double(i[0]), double(i[1]), double(i[2])};
-  Vec<double, 3> const J{double(j[0]), double(j[1]), double(j[2])};
-  Vec<double, 3> const K{double(k[0]), double(k[1]), double(k[2])};
-  Vec<double, 3> const L{double(l[0]), double(l[1]), double(l[2])};
-  auto const F = I - J;
-  auto const G = J - K;
-  auto const H = L - K;
-  auto const A = F.cross(G);
-  auto const B = H.cross(G);
-  double const norm_G = G.norm();
-  double sine = (A.dot(H)) * norm_G;
-  if (sine == 0.0) sine = -0.0;
-  double const cosine = A.dot(B);
-  if (tmol::portable::math::isnan(sine) || tmol::portable::math::isnan(cosine))
-    return 0;
-  if (cosine >= 0.0) return sine < 0.0 ? 2 : 0;
-  constexpr double sqrt3 = 1.73205080756887729353;
-  double const thresh = sqrt3 * (-cosine);
-  if (sine > 0.0) return sine < thresh ? 1 : 0;
-  return (-sine) <= thresh ? 1 : 2;
-}
-
 // Emits Blondel/Karplus dihedral gradients one atom at a time without
-// calling atan2 or holding four 3-vectors live simultaneously.
-template <typename Real>
-TMOL_HOST_DEVICE_FUNC Real dihedral_v_fast(
-    Vec<Real, 3> const& I,
-    Vec<Real, 3> const& J,
-    Vec<Real, 3> const& K,
-    Vec<Real, 3> const& L) {
-  auto const F = I - J;
-  auto const G = J - K;
-  auto const H = L - K;
-  auto const A = F.cross(G);
-  auto const B = H.cross(G);
-  Real sine = (A.dot(H)) * G.norm();
-  if (sine == Real(0)) sine = -Real(0);
-  Real const cosine = A.dot(B);
-  if (tmol::portable::math::isnan(sine) || tmol::portable::math::isnan(cosine))
-    return Real(0);
-  return tmol::portable::math::atan2(sine, cosine);
-}
-
+// calling atan2 or holding four 3-vectors live simultaneously, preserving the
+// exact division and scaling order of common::dihedral_angle::V_dV so small
+// non-singular planes remain finite.
 template <typename Real, typename EmitAtom>
 TMOL_HOST_DEVICE_FUNC void dihedral_grad_emit(
     Vec<Real, 3> const& I,
@@ -97,18 +50,19 @@ TMOL_HOST_DEVICE_FUNC void dihedral_grad_emit(
   auto const F = I - J;
   auto const G = J - K;
   auto const H = L - K;
-  auto const cA = F.cross(G);
-  auto const cB = H.cross(G);
+  auto const A = F.cross(G);
+  auto const B = H.cross(G);
   Real const norm_G = G.norm();
-  Real const inv_norm_G = Real(1) / norm_G;
-  auto const A = cA * (Real(1) / cA.dot(cA));
-  auto const B = cB * (Real(1) / cB.dot(cB));
-  Real const fg = F.dot(G) * inv_norm_G;
-  Real const hg = H.dot(G) * inv_norm_G;
-  emit_atom(0, (scale * (-norm_G)) * A);
-  emit_atom(1, (scale * (norm_G + fg)) * A - (scale * hg) * B);
-  emit_atom(2, (scale * (-fg)) * A + (scale * (hg - norm_G)) * B);
-  emit_atom(3, (scale * norm_G) * B);
+  Real const a2 = A.dot(A);
+  Real const b2 = B.dot(B);
+  Real const p = norm_G / a2;
+  Real const q = F.dot(G) / (a2 * norm_G);
+  Real const r = H.dot(G) / (b2 * norm_G);
+  Real const t = norm_G / b2;
+  emit_atom(0, ((-p) * A) * scale);
+  emit_atom(1, (p * A + q * A - r * B) * scale);
+  emit_atom(2, ((-t) * B - q * A + r * B) * scale);
+  emit_atom(3, (t * B) * scale);
 }
 
 template <typename T>

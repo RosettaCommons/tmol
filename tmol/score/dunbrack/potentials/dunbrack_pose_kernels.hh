@@ -270,7 +270,7 @@ void dunbrack_pose(
     auto measure_angle = [&](int index, Real fallback) -> Real {
       Int a0, a1, a2, a3;
       if (!resolve_atoms(index, a0, a1, a2, a3)) return fallback;
-      return dihedral_v_fast<Real>(
+      return dihedral_angle<Real>::V(
           rot_coords[a0], rot_coords[a1], rot_coords[a2], rot_coords[a3]);
     };
     auto emit_dihedral = [&](int term, int index, Real scale) {
@@ -317,7 +317,7 @@ void dunbrack_pose(
       if (base + lane < n_chi) {
         Int a0, a1, a2, a3;
         bool const valid = resolve_atoms(2 + base + lane, a0, a1, a2, a3);
-        Real const chi = valid ? dihedral_v_fast<Real>(
+        Real const chi = valid ? dihedral_angle<Real>::V(
                                      rot_coords[a0],
                                      rot_coords[a1],
                                      rot_coords[a2],
@@ -340,8 +340,13 @@ void dunbrack_pose(
           using tmol::portable::math::abs;
           Real const a = abs(chi);
           if (valid && (a < 1e-5f || abs(a - Real(chi_boundary)) < 1e-5f)) {
-            bin = rotamer_bin_exact_fp64(
-                rot_coords[a0], rot_coords[a1], rot_coords[a2], rot_coords[a3]);
+            auto point = [&](Int atom) {
+              auto v = rot_coords[atom];
+              return Vec<double, 3>{v[0], v[1], v[2]};
+            };
+            bin = rotamer_bin(
+                dihedral_angle<double>::V(
+                    point(a0), point(a1), point(a2), point(a3)));
           }
         }
       }

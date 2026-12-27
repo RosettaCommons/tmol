@@ -35,13 +35,15 @@ template <class Score, PairEvaluationMode Mode, typename Ctx>
 struct HBondPoseScalarEvaluator {
   Ctx ctx;
   TView<int32_t, 1, Device::CUDA> neighbors;
-  int n_candidates;
-  int n_threads;
+  int64_t n_candidates;
+  int64_t n_threads;
   TMOL_DEVICE_FUNC void operator()(int tid) const {
 #ifdef __CUDACC__
-    int const n_neighbors = neighbors[0];
-    int const limit = n_neighbors < n_candidates ? n_neighbors : n_candidates;
-    for (int index = tid; index < limit; index += n_threads) {
+    int64_t const n_neighbors = static_cast<int64_t>(neighbors[0]);
+    int64_t const limit =
+        n_neighbors < n_candidates ? n_neighbors : n_candidates;
+    for (int64_t index = static_cast<int64_t>(tid); index < limit;
+         index += n_threads) {
       hbond_evaluate_pair_scalar<Score, Mode>(ctx, neighbors[index + 1]);
     }
 #else
@@ -63,12 +65,12 @@ void launch_hbond_pose(
       ctx.max_n_blocks, true, "hydrogen-bond block-pair dispatch");
 #ifdef __CUDACC__
   if constexpr (D == Device::CUDA) {
-    if (n_poses * ctx.max_n_blocks >= 2048) {
-      int const n_candidates = neighbors.size(0) - 1;
+    if (int64_t(n_poses) * int64_t(ctx.max_n_blocks) >= 2048) {
+      int64_t const n_candidates = int64_t(neighbors.size(0)) - 1;
       if (n_candidates <= 0) return;
-      constexpr int max_threads = 1 << 17;
-      int const n_threads =
-          n_candidates < max_threads ? n_candidates : max_threads;
+      constexpr int64_t max_threads = 1 << 17;
+      int const n_threads = static_cast<int>(
+          n_candidates < max_threads ? n_candidates : max_threads);
       LAUNCH_BOX_64_OCC_AS(
           e_launch_t, (sizeof(typename Ctx::Scalar) == 4 ? 8 : 6));
       LAUNCH_BOX_64_OCC_AS(
@@ -78,13 +80,13 @@ void launch_hbond_pose(
             mgr,
             n_threads,
             HBondPoseScalarEvaluator<Score, Mode::EnergyAndDerivatives, Ctx>{
-                ctx, neighbors, n_candidates, n_threads});
+                ctx, neighbors, n_candidates, int64_t(n_threads)});
       } else {
         Ops<D>::template forall<e_launch_t>(
             mgr,
             n_threads,
             HBondPoseScalarEvaluator<Score, Mode::Energy, Ctx>{
-                ctx, neighbors, n_candidates, n_threads});
+                ctx, neighbors, n_candidates, int64_t(n_threads)});
       }
       return;
     }

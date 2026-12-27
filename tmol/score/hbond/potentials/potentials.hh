@@ -38,138 +38,13 @@ struct AcceptorHybridization {
   enum { none = 0, sp2 = 1, sp3 = 2, ring = 3 };
 };
 
-#ifdef __CUDA_ARCH__
-TMOL_DEVICE_FUNC void hbond_double_to_df(double x, float& hi, float& lo) {
-  unsigned long long const u =
-      static_cast<unsigned long long>(__double_as_longlong(x));
-  unsigned int const sign = static_cast<unsigned int>(u >> 32) & 0x80000000u;
-  int const exp = static_cast<int>((u >> 52) & 0x7FFu) - 1023;
-  if (exp < -126) {
-    hi = 0.0f;
-    lo = 0.0f;
-    return;
-  }
-  if (exp > 127) {
-    unsigned int const mant = static_cast<unsigned int>((u >> 29) & 0x7FFFFFu);
-    hi = __uint_as_float(sign | 0x7F800000u | mant);
-    lo = 0.0f;
-    return;
-  }
-  unsigned int const mant_hi = static_cast<unsigned int>((u >> 29) & 0x7FFFFFu);
-  hi = __uint_as_float(
-      sign | (static_cast<unsigned int>(exp + 127) << 23) | mant_hi);
-  unsigned int const mant_lo = static_cast<unsigned int>(u & 0x1FFFFFFFu);
-  if (mant_lo == 0u || exp < -74) {
-    lo = 0.0f;
-  } else {
-    float const scale = __uint_as_float(
-        sign | (static_cast<unsigned int>(exp - 52 + 127) << 23));
-    lo = __fmul_rn(__uint2float_rn(mant_lo), scale);
-  }
-}
-
-TMOL_DEVICE_FUNC float hbond_double_to_float(double x) {
-  float hi, lo;
-  hbond_double_to_df(x, hi, lo);
-  return __fadd_rn(hi, lo);
-}
-#endif
-
-template <typename Real, typename PolyReal>
-TMOL_HOST_DEVICE_FUNC Real
-hbond_bound_poly_V(Real x, TMOL_DEVICE_REF(HBondPoly<PolyReal> const) p) {
-#ifdef __CUDA_ARCH__
-  if constexpr (
-      std::is_same_v<Real, float> && std::is_same_v<PolyReal, double>) {
-    if (x < hbond_double_to_float(p.range[0]))
-      return hbond_double_to_float(p.bound[0]);
-    if (x > hbond_double_to_float(p.range[1]))
-      return hbond_double_to_float(p.bound[1]);
-    float v_hi, v_lo;
-    hbond_double_to_df(p.coeffs[0], v_hi, v_lo);
-#pragma unroll
-    for (int i = 1; i < 11; ++i) {
-      float c_hi, c_lo;
-      hbond_double_to_df(p.coeffs[i], c_hi, c_lo);
-      float const prod = __fmul_rn(v_hi, x);
-      float const pe = __fmaf_rn(v_hi, x, -prod);
-      float const s = __fadd_rn(prod, c_hi);
-      float const bb = __fsub_rn(s, prod);
-      float const se =
-          __fadd_rn(__fsub_rn(prod, __fsub_rn(s, bb)), __fsub_rn(c_hi, bb));
-      v_hi = s;
-      v_lo = __fmaf_rn(v_lo, x, __fadd_rn(__fadd_rn(pe, se), c_lo));
-    }
-    return __fadd_rn(v_hi, v_lo);
-  }
-#endif
-  return bound_poly<11, Real, PolyReal, PolyReal>::V(
-      x, p.coeffs, p.range, p.bound);
-}
-
-template <typename Real, typename PolyReal>
-TMOL_HOST_DEVICE_FUNC typename poly<11, Real, PolyReal, PolyReal>::V_dV_T
-hbond_bound_poly_V_dV(Real x, TMOL_DEVICE_REF(HBondPoly<PolyReal> const) p) {
-#ifdef __CUDA_ARCH__
-  if constexpr (
-      std::is_same_v<Real, float> && std::is_same_v<PolyReal, double>) {
-    if (x < hbond_double_to_float(p.range[0]))
-      return {hbond_double_to_float(p.bound[0]), 0.0f};
-    if (x > hbond_double_to_float(p.range[1]))
-      return {hbond_double_to_float(p.bound[1]), 0.0f};
-    float v_hi, v_lo;
-    hbond_double_to_df(p.coeffs[0], v_hi, v_lo);
-    float d_hi = v_hi, d_lo = v_lo;
-#pragma unroll 1
-    for (int i = 1; i < 10; ++i) {
-      float c_hi, c_lo;
-      hbond_double_to_df(p.coeffs[i], c_hi, c_lo);
-      {
-        float const prod = __fmul_rn(v_hi, x);
-        float const pe = __fmaf_rn(v_hi, x, -prod);
-        float const s = __fadd_rn(prod, c_hi);
-        float const bb = __fsub_rn(s, prod);
-        float const se =
-            __fadd_rn(__fsub_rn(prod, __fsub_rn(s, bb)), __fsub_rn(c_hi, bb));
-        v_hi = s;
-        v_lo = __fmaf_rn(v_lo, x, __fadd_rn(__fadd_rn(pe, se), c_lo));
-      }
-      {
-        float const prod = __fmul_rn(d_hi, x);
-        float const pe = __fmaf_rn(d_hi, x, -prod);
-        float const s = __fadd_rn(prod, v_hi);
-        float const bb = __fsub_rn(s, prod);
-        float const se =
-            __fadd_rn(__fsub_rn(prod, __fsub_rn(s, bb)), __fsub_rn(v_hi, bb));
-        d_hi = s;
-        d_lo = __fmaf_rn(d_lo, x, __fadd_rn(__fadd_rn(pe, se), v_lo));
-      }
-    }
-    {
-      float c_hi, c_lo;
-      hbond_double_to_df(p.coeffs[10], c_hi, c_lo);
-      float const prod = __fmul_rn(v_hi, x);
-      float const pe = __fmaf_rn(v_hi, x, -prod);
-      float const s = __fadd_rn(prod, c_hi);
-      float const bb = __fsub_rn(s, prod);
-      float const se =
-          __fadd_rn(__fsub_rn(prod, __fsub_rn(s, bb)), __fsub_rn(c_hi, bb));
-      v_hi = s;
-      v_lo = __fmaf_rn(v_lo, x, __fadd_rn(__fadd_rn(pe, se), c_lo));
-    }
-    return {__fadd_rn(v_hi, v_lo), __fadd_rn(d_hi, d_lo)};
-  }
-#endif
-  return bound_poly<11, Real, PolyReal, PolyReal>::V_dV(
-      x, p.coeffs, p.range, p.bound);
-}
-
 template <typename Real, typename PolyReal>
 def AH_dist_V_dV(
     Real3 A, Real3 H, TMOL_DEVICE_REF(HBondPoly<PolyReal> const) AHdist_poly)
     -> tuple<Real, Real3, Real3> {
   auto dist = distance<Real>::V_dV(A, H);
-  auto poly = hbond_bound_poly_V_dV<Real, PolyReal>(dist.V, AHdist_poly);
+  auto poly = bound_poly<11, Real, PolyReal, PolyReal>::V_dV(
+      dist.V, AHdist_poly.coeffs, AHdist_poly.range, AHdist_poly.bound);
 
   return {poly.V, poly.dV_dX * dist.dV_dA, poly.dV_dX * dist.dV_dB};
 }
@@ -179,7 +54,8 @@ def AH_dist_V(
     Real3 A, Real3 H, TMOL_DEVICE_REF(HBondPoly<PolyReal> const) AHdist_poly)
     -> Real {
   Real dist = distance<Real>::V(A, H);
-  return hbond_bound_poly_V<Real, PolyReal>(dist, AHdist_poly);
+  return bound_poly<11, Real, PolyReal, PolyReal>::V(
+      dist, AHdist_poly.coeffs, AHdist_poly.range, AHdist_poly.bound);
 }
 
 // An angle with a collapsed arm has no coordinate derivative. Keep the
@@ -201,7 +77,8 @@ def AHD_angle_V_dV(
     -> tuple<Real, Real3, Real3, Real3> {
   // In non-cos space
   auto AHD = hbond_angle_V_dV(A, H, D);
-  auto poly = hbond_bound_poly_V_dV<Real, PolyReal>(AHD.V, cosAHD_poly);
+  auto poly = bound_poly<11, Real, PolyReal, PolyReal>::V_dV(
+      AHD.V, cosAHD_poly.coeffs, cosAHD_poly.range, cosAHD_poly.bound);
 
   return {
       poly.V,
@@ -218,7 +95,8 @@ def AHD_angle_V(
     TMOL_DEVICE_REF(HBondPoly<PolyReal> const) cosAHD_poly) -> Real {
   // In non-cos space
   Real AHD = pt_interior_angle<Real>::V(A, H, D);
-  return hbond_bound_poly_V<Real, PolyReal>(AHD, cosAHD_poly);
+  return bound_poly<11, Real, PolyReal, PolyReal>::V(
+      AHD, cosAHD_poly.coeffs, cosAHD_poly.range, cosAHD_poly.bound);
 }
 
 template <typename Real, typename PolyReal>
@@ -235,7 +113,8 @@ def _BAH_angle_base_form_V_dV(
   bool const collapsed = AH.squaredNorm() == 0 || BA.squaredNorm() == 0;
   auto cosT = collapsed ? typename cos_interior_angle<Real>::V_dV_T{}
                         : cos_interior_angle<Real>::V_dV(AH, BA);
-  auto poly = hbond_bound_poly_V_dV<Real, PolyReal>(cosT.V, cosBAH_poly);
+  auto poly = bound_poly<11, Real, PolyReal, PolyReal>::V_dV(
+      cosT.V, cosBAH_poly.coeffs, cosBAH_poly.range, cosBAH_poly.bound);
 
   return {
       poly.V,
@@ -256,7 +135,8 @@ def _BAH_angle_base_form_V(
   Real cosT = AH.squaredNorm() == 0 || BA.squaredNorm() == 0
                   ? Real(0)
                   : cos_interior_angle<Real>::V(AH, BA);
-  return hbond_bound_poly_V<Real, PolyReal>(cosT, cosBAH_poly);
+  return bound_poly<11, Real, PolyReal, PolyReal>::V(
+      cosT, cosBAH_poly.coeffs, cosBAH_poly.range, cosBAH_poly.bound);
 }
 
 template <typename Real, typename Int, typename PolyReal>
@@ -356,95 +236,13 @@ def BAH_angle_V(
 }
 
 template <typename Real>
-TMOL_HOST_DEVICE_FUNC void hbond_sincos(Real x, Real& s, Real& c) {
+TMOL_HOST_DEVICE_FUNC void hbond_sincos(
+    Real x, TMOL_THREAD Real& s, TMOL_THREAD Real& c) {
 #ifdef __CUDA_ARCH__
-  // Cody-Waite range reduction + minimax polynomial on [-pi/4, pi/4].
-  // Avoids libdevice's 40-byte FP64 Payne-Hanek stack array and FP32->FP64
-  // slow-path promotion while achieving < 1 ULP accuracy.
   if constexpr (std::is_same_v<Real, float>) {
-    constexpr float inv_pio2 = 0.63661977236758134f;
-    constexpr float pio2_1 = 1.5707855224609375f;
-    constexpr float pio2_2 = 1.0804334124259185e-5f;
-    constexpr float pio2_3 = 1.2610157e-11f;
-    float const qf = rintf(x * inv_pio2);
-    int const q = __float2int_rn(qf);
-    float r = fmaf(-qf, pio2_1, x);
-    r = fmaf(-qf, pio2_2, r);
-    r = fmaf(-qf, pio2_3, r);
-    float const r2 = r * r;
-    float const sr = fmaf(
-        r * r2,
-        fmaf(
-            r2,
-            fmaf(r2, -1.9515295891e-4f, 8.3321608736e-3f),
-            -1.6666654611e-1f),
-        r);
-    float const cr = fmaf(
-        r2 * r2,
-        fmaf(
-            r2,
-            fmaf(r2, 2.443315711809948e-5f, -1.388731625493765e-3f),
-            4.166664568298827e-2f),
-        fmaf(-0.5f, r2, 1.0f));
-    bool const swap = (q & 1) != 0;
-    float s_out = swap ? cr : sr;
-    float c_out = swap ? -sr : cr;
-    if (q & 2) {
-      s_out = -s_out;
-      c_out = -c_out;
-    }
-    s = s_out;
-    c = c_out;
-    return;
+    sincosf(x, &s, &c);
   } else {
-    constexpr double inv_pio2 = 0.63661977236758134308;
-    constexpr double pio2_1 = 1.57079632673412561417e+00;
-    constexpr double pio2_2 = 6.07710050650619224932e-11;
-    constexpr double pio2_3 = 2.02226624879595063154e-21;
-    double const qf = rint(x * inv_pio2);
-    int const q = static_cast<int>(qf);
-    double r = fma(-qf, pio2_1, x);
-    r = fma(-qf, pio2_2, r);
-    r = fma(-qf, pio2_3, r);
-    double const r2 = r * r;
-    double const sr =
-        fma(r * r2,
-            fma(r2,
-                fma(r2,
-                    fma(r2,
-                        fma(r2,
-                            fma(r2,
-                                1.58969099521155010221e-10,
-                                -2.50507602534068634195e-08),
-                            2.75573137070700676789e-06),
-                        -1.98412698298579493134e-04),
-                    8.33333333332248946124e-03),
-                -1.66666666666666324348e-01),
-            r);
-    double const cr =
-        fma(r2 * r2,
-            fma(r2,
-                fma(r2,
-                    fma(r2,
-                        fma(r2,
-                            fma(r2,
-                                -1.13596475577881948265e-11,
-                                2.08757232129817482790e-09),
-                            -2.75573143513906633035e-07),
-                        2.48015872894767294178e-05),
-                    -1.38888888888741095749e-03),
-                4.16666666666666019037e-02),
-            fma(-0.5, r2, 1.0));
-    bool const swap = (q & 1) != 0;
-    double s_out = swap ? cr : sr;
-    double c_out = swap ? -sr : cr;
-    if (q & 2) {
-      s_out = -s_out;
-      c_out = -c_out;
-    }
-    s = s_out;
-    c = c_out;
-    return;
+    sincos(x, &s, &c);
   }
 #else
   s = tmol::portable::math::sin(x);
@@ -454,13 +252,7 @@ TMOL_HOST_DEVICE_FUNC void hbond_sincos(Real x, Real& s, Real& c) {
 
 template <typename Real>
 TMOL_HOST_DEVICE_FUNC Real hbond_cos(Real x) {
-#ifdef __CUDA_ARCH__
-  Real s, c;
-  hbond_sincos(x, s, c);
-  return c;
-#else
   return tmol::portable::math::cos(x);
-#endif
 }
 
 template <typename Real>
@@ -768,11 +560,11 @@ struct hbond_score {
   // coordinate vector (D or B/B0) live at a time.
   template <typename PolyReal, typename LoadD, typename LoadB, typename LoadB0>
   static def V_lazy(
-      LoadD&& load_D,
+      LoadD load_D,
       Real3 H,
       Real3 A,
-      LoadB&& load_B,
-      LoadB0&& load_B0,
+      LoadB load_B,
+      LoadB0 load_B0,
       TMOL_DEVICE_REF(HBondPairParams<Real> const) pair_params,
       TMOL_DEVICE_REF(HBondPolynomials<PolyReal> const) polynomials,
       HBondGlobalParams<Real> global_params) -> Real {
@@ -827,15 +619,15 @@ struct hbond_score {
       typename LoadB0,
       typename Emit>
   static def V_dV_emit(
-      LoadD&& load_D,
+      LoadD load_D,
       Real3 H,
       Real3 A,
-      LoadB&& load_B,
-      LoadB0&& load_B0,
+      LoadB load_B,
+      LoadB0 load_B0,
       TMOL_DEVICE_REF(HBondPairParams<Real> const) pair_params,
       TMOL_DEVICE_REF(HBondPolynomials<PolyReal> const) polynomials,
       HBondGlobalParams<Real> global_params,
-      Emit&& emit) -> Real {
+      Emit emit) -> Real {
     int const hyb = int(pair_params.acceptor_hybridization);
     Real E = AH_dist_V(A, H, polynomials.AHdist_poly);
     E += AHD_angle_V(A, H, load_D(), polynomials.cosAHD_poly);
