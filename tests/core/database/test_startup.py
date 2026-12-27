@@ -146,3 +146,104 @@ def test_unmaterialized_mirrors_and_cached_hash_release_owners():
     del owner, base, row
     gc.collect()
     assert key not in _PENDING_MIRRORS and owner_ref() is row_ref() is None
+
+
+def test_cartbonded_from_cartres_dict_canonical_hash_and_injection():
+    import attr
+    import cattr
+    import json
+    from tmol_core.database.cartbonded import (
+        AngleGroup,
+        CartBondedDatabase,
+        CartRes,
+        ConnectionCartRes,
+        LengthGroup,
+    )
+    from tmol_core.database.context import _inject_residue_params
+
+    res_a = CartRes((LengthGroup("N", "CA", 1.46, 300.0, 0),), (), (), (), ())
+    res_b = CartRes((LengthGroup("C1", "C2", 1.54, 250.0, 0),), (), (), (), ())
+    res_c = CartRes((LengthGroup("C3", "C4", 1.39, 400.0, 0),), (), (), (), ())
+    conn = ConnectionCartRes(
+        "ALA",
+        "up",
+        "GLY",
+        "down",
+        (LengthGroup("C", "+N", 1.33, 500.0, 0),),
+        (AngleGroup("CA", "C", "+N", 2.0, 80.0, 1),),
+        "test",
+    )
+    for conns in ((), (conn,)):
+        db = CartBondedDatabase.from_cartres_dict({"ALA": res_a}, conns)
+        raw = cattr.unstructure({"ALA": res_a})
+        if conns:
+            raw = {"residue_params": raw, "connection_params": cattr.unstructure(conns)}
+        expected = hashlib.sha256(
+            json.dumps(raw, sort_keys=True).encode("utf-8")
+        ).hexdigest()
+        assert db.database_hash == expected
+
+    # Direct construction, batched update, and sequential updates in either order
+    # all produce the identical canonical hash and deduplicate connections.
+    @attr.s(auto_attribs=True, frozen=True)
+    class _FakeChem:
+        atom_types: tuple = ()
+
+        def with_added_residues(self, residue_types, atom_types=()):
+            return self
+
+    @attr.s(auto_attribs=True, frozen=True)
+    class _FakeScoring:
+        cartbonded: CartBondedDatabase
+        elec: object = None
+
+    @attr.s(auto_attribs=True, frozen=True)
+    class _FakeDB:
+        chemical: _FakeChem
+        scoring: _FakeScoring
+
+    chem = _FakeChem()
+    base_db = _FakeDB(
+        chem, _FakeScoring(CartBondedDatabase.from_cartres_dict({"ALA": res_a}))
+    )
+    direct = CartBondedDatabase.from_cartres_dict(
+        {"ALA": res_a, "L1": res_b, "L2": res_c}, (conn,)
+    )
+    batched = _inject_residue_params(
+        base_db,
+        (),
+        cartbonded_params={"L1": res_b, "L2": res_c},
+        connection_params=(conn, conn),
+    ).scoring.cartbonded
+    seq1 = _inject_residue_params(
+        _inject_residue_params(
+            base_db, (), cartbonded_params={"L1": res_b}, connection_params=(conn,)
+        ),
+        (),
+        cartbonded_params={"L2": res_c},
+        connection_params=(conn,),
+    ).scoring.cartbonded
+    seq2 = _inject_residue_params(
+        _inject_residue_params(base_db, (), cartbonded_params={"L2": res_c}),
+        (),
+        cartbonded_params={"L1": res_b},
+        connection_params=(conn,),
+    ).scoring.cartbonded
+    assert (
+        direct.database_hash
+        == batched.database_hash
+        == seq1.database_hash
+        == seq2.database_hash
+    )
+    assert batched.connection_params == seq1.connection_params == (conn,)
+
+    # Two attr.evolve parents with different residue records never collide.
+    evolved_a = attr.evolve(direct, residue_params={"ALA": res_a})
+    evolved_b = attr.evolve(direct, residue_params={"ALA": res_b})
+    upd_a = _inject_residue_params(
+        _FakeDB(chem, _FakeScoring(evolved_a)), (), cartbonded_params={"L2": res_c}
+    ).scoring.cartbonded
+    upd_b = _inject_residue_params(
+        _FakeDB(chem, _FakeScoring(evolved_b)), (), cartbonded_params={"L2": res_c}
+    ).scoring.cartbonded
+    assert upd_a.database_hash != upd_b.database_hash

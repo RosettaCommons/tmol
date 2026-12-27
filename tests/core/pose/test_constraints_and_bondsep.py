@@ -179,3 +179,252 @@ def test_inter_block_bondsep_negative_indices_and_device_checks():
     )
     with pytest.raises(NotImplementedError):
         mixed_ibb.to(torch.device("cpu"))
+
+
+def test_concatenate_pdb_info_handles_none_fields_and_atom37_b32():
+    """concatenate_pdb_info preserves all-None block fields, fills mixed defaults, validates widths, and exports PDB."""
+    from types import SimpleNamespace
+
+    from tmol_core.io.pdb_writing import structured_atom_records
+    from tmol_core.pose.concatenation import concatenate_pdb_info
+
+    def _make_pose(
+        n_poses,
+        n_blocks,
+        n_atoms,
+        *,
+        pdb_info_none=False,
+        bti=None,
+        chain_id=None,
+        **pdb_fields,
+    ):
+        if pdb_info_none:
+            pdb_info = None
+        else:
+            defaults = {
+                "residue_labels": None,
+                "residue_insertion_codes": None,
+                "chain_labels": None,
+                "atom_occupancy": None,
+                "atom_b_factor": None,
+                "metal_origins": None,
+                "residue_annotations": None,
+            }
+            defaults.update(pdb_fields)
+            pdb_info = SimpleNamespace(**defaults)
+        return SimpleNamespace(
+            n_poses=n_poses,
+            max_n_blocks=n_blocks,
+            block_type_ind=bti,
+            chain_id=chain_id,
+            coords=np.zeros((n_poses, n_atoms, 3), dtype=np.float32),
+            pdb_info=pdb_info,
+        )
+
+    # All-None (including pdb_info=None): optional block fields stay None, atom fields materialized.
+    all_none = concatenate_pdb_info(
+        [_make_pose(2, 3, 6, pdb_info_none=True), _make_pose(1, 4, 8)],
+        n_poses=3,
+        ps_offsets=[0, 2],
+        max_n_blocks=4,
+    )
+    assert all_none["residue_labels"] is None
+    assert all_none["chain_labels"] is None
+    assert all_none["residue_insertion_codes"] is None
+    assert all_none["metal_origins"] is None
+    assert all_none["residue_annotations"] is None
+    np.testing.assert_array_equal(
+        all_none["atom_occupancy"], np.ones((3, 8), dtype=np.float32)
+    )
+    np.testing.assert_array_equal(
+        all_none["atom_b_factor"], np.zeros((3, 8), dtype=np.float32)
+    )
+
+    # Mixed None + populated metadata: real residues get standard defaults ("A"/"B", 1..n_res);
+    # padded blocks stay "" / 0; narrower atom fields copy cleanly without broadcast error.
+    mixed = concatenate_pdb_info(
+        [
+            _make_pose(
+                1,
+                3,
+                3,
+                bti=np.array([[0, 0, -1]], dtype=np.int32),
+                chain_id=np.array([[0, 1, -1]], dtype=np.int32),
+                atom_occupancy=np.array([[0.5, 0.75]], dtype=np.float32),
+            ),
+            _make_pose(
+                1,
+                3,
+                5,
+                bti=np.array([[0, 0, 0]], dtype=np.int32),
+                chain_id=np.array([[0, 0, 1]], dtype=np.int32),
+                residue_labels=np.array([[10, 11, 20]], dtype=int),
+                chain_labels=np.array([["X", "X", "Y"]], dtype=object),
+                atom_b_factor=np.full((1, 5), 12.5, dtype=np.float32),
+            ),
+        ],
+        n_poses=2,
+        ps_offsets=[0, 1],
+        max_n_blocks=3,
+    )
+    assert mixed["residue_labels"].tolist() == [[1, 1, 0], [10, 11, 20]]
+    assert mixed["chain_labels"].tolist() == [["A", "B", ""], ["X", "X", "Y"]]
+    np.testing.assert_array_equal(
+        mixed["atom_occupancy"],
+        np.array([[0.5, 0.75, 1.0, 1.0, 1.0], [1.0] * 5], dtype=np.float32),
+    )
+    np.testing.assert_array_equal(
+        mixed["atom_b_factor"],
+        np.array([[0.0] * 5, [12.5] * 5], dtype=np.float32),
+    )
+
+    with pytest.raises(ValueError, match="width"):
+        concatenate_pdb_info(
+            [_make_pose(1, 2, 3, atom_occupancy=np.ones((1, 4), dtype=np.float32))],
+            n_poses=1,
+            ps_offsets=[0],
+            max_n_blocks=2,
+        )
+
+    torch = pytest.importorskip("torch")
+    from tmol import PoseStackBuilder
+    from tmol.io import pose_stack_from_canonical_aa_atom37
+
+    b_size, length = 32, 4
+    res_types = torch.ones((b_size, length), dtype=torch.int64)
+    chain_iid = torch.zeros((b_size, length), dtype=torch.int64)
+    coords = torch.full((b_size, length, 37, 3), float("nan"), dtype=torch.float32)
+    for i in range(length):
+        x = i * 3.8
+        coords[:, i, 0] = torch.tensor([x, 0.0, 0.0])
+        coords[:, i, 1] = torch.tensor([x + 1.46, 0.0, 0.0])
+        coords[:, i, 2] = torch.tensor([x + 2.0, 1.4, 0.0])
+        coords[:, i, 4] = torch.tensor([x + 2.0, 2.4, 0.0])
+        coords[:, i, 3] = torch.tensor([x + 1.9, -0.7, 1.2])
+    pose_stack = pose_stack_from_canonical_aa_atom37(
+        coords, res_types, chain_iid, optimize_hydrogens=True
+    )
+    assert pose_stack.n_poses == b_size
+    assert pose_stack.pdb_info.residue_labels is None
+
+    # Verify PDB export works both on all-None pose_stack and on mixed concatenation.
+    ps_labeled = pose_stack_from_canonical_aa_atom37(
+        coords[:1], res_types[:1], chain_iid[:1], optimize_hydrogens=False
+    )
+    ps_labeled.pdb_info.chain_labels = np.full((1, length), "Z", dtype=object)
+    ps_labeled.pdb_info.residue_labels = np.arange(10, 10 + length, dtype=int)[None, :]
+    ps_mixed = PoseStackBuilder.from_poses([pose_stack.select_poses([0]), ps_labeled])
+    assert ps_mixed.pdb_info.chain_labels[0].tolist() == ["A"] * length
+    assert ps_mixed.pdb_info.residue_labels[0].tolist() == list(range(1, length + 1))
+    records = structured_atom_records(
+        ps_mixed.packed_block_types.active_block_types,
+        ps_mixed.packed_block_types.n_atoms.cpu().numpy(),
+        ps_mixed.packed_block_types.max_n_atoms,
+        ps_mixed.chain_id.cpu().numpy(),
+        ps_mixed.block_type_ind.cpu().numpy(),
+        ps_mixed.coords.cpu().numpy(),
+        ps_mixed.block_coord_offset.cpu().numpy(),
+        ps_mixed.pdb_info.residue_labels,
+        ps_mixed.pdb_info.residue_insertion_codes,
+        ps_mixed.pdb_info.chain_labels,
+        ps_mixed.pdb_info.atom_occupancy,
+        ps_mixed.pdb_info.atom_b_factor,
+    )
+    assert records.size > 0
+    assert set(records[records["modeli"] == 0]["chain"]) == {"A"}
+    assert set(records[records["modeli"] == 1]["chain"]) == {"Z"}
+    assert set(records[records["modeli"] == 0]["resi"]) == set(range(1, length + 1))
+    assert set(records[records["modeli"] == 1]["resi"]) == set(range(10, 10 + length))
+
+
+def test_prepare_geometric_constraint_groups_rotamer_validation():
+    """Rotamer constraint validation accepts matching atom names, rejects mismatches, and bounds-checks candidates."""
+    from types import SimpleNamespace
+
+    from tmol_core.pose.constraints import prepare_geometric_constraint_groups
+
+    def _bt(name, names):
+        return SimpleNamespace(
+            name=name,
+            n_atoms=len(names),
+            atoms=tuple(SimpleNamespace(name=n) for n in names),
+        )
+
+    blocks = (
+        _bt("A", ("N", "CA", "C")),
+        _bt("B", ("N", "CA", "C", "CB")),
+        _bt("BAD", ("N", "X", "C")),
+    )
+    pose = SimpleNamespace(
+        coords=np.zeros((1, 6, 3), dtype=np.float32),
+        max_n_blocks=2,
+        block_type_ind=np.array([[0, 0]], dtype=np.int32),
+        block_coord_offset=np.array([[0, 3]], dtype=np.int32),
+        packed_block_types=SimpleNamespace(
+            n_atoms=np.array([3, 4, 3], dtype=np.int32),
+            active_block_types=blocks,
+        ),
+    )
+    # Use a native backend array for constraint_params (Torch or JAX).
+    try:
+        import torch
+
+        params_arr = torch.tensor([[3.8, 1.0]], dtype=torch.float32)
+    except ImportError:
+        import jax.numpy as jnp
+
+        params_arr = jnp.asarray([[3.8, 1.0]], dtype=jnp.float32)
+
+    constraints = SimpleNamespace(
+        n_poses=1,
+        constraint_atoms=np.array(
+            [[[0, 0, 1], [0, 1, 1], [-1, -1, -1], [-1, -1, -1]]], dtype=np.int32
+        ),
+        constraint_function_inds=np.array([0], dtype=np.int32),
+        constraint_functions=(harmonic,),
+        constraint_params=params_arr,
+        constraint_num_unique_blocks=np.array([2], dtype=np.int32),
+    )
+    valid_rots = SimpleNamespace(
+        block_type_ind_for_rot=np.array([0, 0, 1, 1, 0, 1], dtype=np.int32),
+        rot_offset_for_block=np.array([[0, 4]], dtype=np.int32),
+        n_rots_for_block=np.array([[4, 2]], dtype=np.int32),
+    )
+    groups, flat_atoms, pose_ind = prepare_geometric_constraint_groups(
+        pose, constraints, rotamers=valid_rots
+    )
+    assert len(groups) == 1
+    np.testing.assert_array_equal(
+        flat_atoms, np.array([[1, 4, -1, -1]], dtype=np.int32)
+    )
+    np.testing.assert_array_equal(pose_ind, np.array([0], dtype=np.int32))
+
+    bad_rots = SimpleNamespace(
+        block_type_ind_for_rot=np.array([0, 2, 0], dtype=np.int32),
+        rot_offset_for_block=np.array([[0, 2]], dtype=np.int32),
+        n_rots_for_block=np.array([[2, 1]], dtype=np.int32),
+    )
+    with pytest.raises(NotImplementedError, match="A -> BAD"):
+        prepare_geometric_constraint_groups(pose, constraints, rotamers=bad_rots)
+
+    # Out-of-range candidate block types must fail loudly with IndexError, never wrap.
+    two_bt_pose = SimpleNamespace(
+        coords=pose.coords,
+        max_n_blocks=2,
+        block_type_ind=np.array([[0, 0]], dtype=np.int32),
+        block_coord_offset=np.array([[0, 3]], dtype=np.int32),
+        packed_block_types=SimpleNamespace(
+            n_atoms=np.array([3, 4], dtype=np.int32),
+            active_block_types=blocks[:2],
+        ),
+    )
+    for bad_cand in (2, -1):
+        oob_rots = SimpleNamespace(
+            block_type_ind_for_rot=np.array([0, bad_cand, 0], dtype=np.int32),
+            rot_offset_for_block=np.array([[0, 2]], dtype=np.int32),
+            n_rots_for_block=np.array([[2, 1]], dtype=np.int32),
+        )
+        with pytest.raises(IndexError):
+            prepare_geometric_constraint_groups(
+                two_bt_pose, constraints, rotamers=oob_rots
+            )

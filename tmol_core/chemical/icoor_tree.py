@@ -7,26 +7,53 @@ from collections.abc import Iterable, Sequence
 import numpy as np
 
 
-def _vertex_angle(a: np.ndarray, b: np.ndarray, c: np.ndarray) -> float:
+def _vertex_angle(a: Sequence[float], b: Sequence[float], c: Sequence[float]) -> float:
     """The angle at vertex ``b``, in radians."""
-    ba, bc = a - b, c - b
-    dot = np.dot(ba, bc)
-    cross = np.linalg.norm(np.cross(ba, bc))
+    bx, by, bz = float(b[0]), float(b[1]), float(b[2])
+    bax, bay, baz = float(a[0]) - bx, float(a[1]) - by, float(a[2]) - bz
+    bcx, bcy, bcz = float(c[0]) - bx, float(c[1]) - by, float(c[2]) - bz
+    dot = bax * bcx + bay * bcy + baz * bcz
+    cx = bay * bcz - baz * bcy
+    cy = baz * bcx - bax * bcz
+    cz = bax * bcy - bay * bcx
+    cross = math.sqrt(cx * cx + cy * cy + cz * cz)
     # Keep the right-angle placeholder for coincident atoms without biasing
     # linear bonds or losing bends whose cosine rounds to -1 in float32.
-    return math.pi / 2 if dot == cross == 0 else math.atan2(cross, dot)
+    return math.pi / 2 if dot == cross == 0.0 else math.atan2(cross, dot)
 
 
 def _signed_dihedral_angle(
-    a: np.ndarray, b: np.ndarray, c: np.ndarray, d: np.ndarray
+    a: Sequence[float],
+    b: Sequence[float],
+    c: Sequence[float],
+    d: Sequence[float],
 ) -> float:
     """The dihedral ``a-b-c-d`` in radians, signed opposite to IUPAC's."""
-    b1, b2, b3 = b - a, c - b, d - c
-    n1, n2 = np.cross(b1, b2), np.cross(b2, b3)
-    n1 = n1 / (np.linalg.norm(n1) + 1e-12)
-    n2 = n2 / (np.linalg.norm(n2) + 1e-12)
-    m1 = np.cross(n1, b2 / (np.linalg.norm(b2) + 1e-12))
-    return float(np.arctan2(float(np.dot(m1, n2)), float(np.dot(n1, n2))))
+    ax, ay, az = float(a[0]), float(a[1]), float(a[2])
+    bx, by, bz = float(b[0]), float(b[1]), float(b[2])
+    cx, cy, cz = float(c[0]), float(c[1]), float(c[2])
+    dx, dy, dz = float(d[0]), float(d[1]), float(d[2])
+    b1x, b1y, b1z = bx - ax, by - ay, bz - az
+    b2x, b2y, b2z = cx - bx, cy - by, cz - bz
+    b3x, b3y, b3z = dx - cx, dy - cy, dz - cz
+    n1x = b1y * b2z - b1z * b2y
+    n1y = b1z * b2x - b1x * b2z
+    n1z = b1x * b2y - b1y * b2x
+    n2x = b2y * b3z - b2z * b3y
+    n2y = b2z * b3x - b2x * b3z
+    n2z = b2x * b3y - b2y * b3x
+    inv1 = 1.0 / (math.sqrt(n1x * n1x + n1y * n1y + n1z * n1z) + 1e-12)
+    inv2 = 1.0 / (math.sqrt(n2x * n2x + n2y * n2y + n2z * n2z) + 1e-12)
+    invb = 1.0 / (math.sqrt(b2x * b2x + b2y * b2y + b2z * b2z) + 1e-12)
+    n1x, n1y, n1z = n1x * inv1, n1y * inv1, n1z * inv1
+    n2x, n2y, n2z = n2x * inv2, n2y * inv2, n2z * inv2
+    u2x, u2y, u2z = b2x * invb, b2y * invb, b2z * invb
+    m1x = n1y * u2z - n1z * u2y
+    m1y = n1z * u2x - n1x * u2z
+    m1z = n1x * u2y - n1y * u2x
+    y = m1x * n2x + m1y * n2y + m1z * n2z
+    x = n1x * n2x + n1y * n2y + n1z * n2z
+    return 0.0 if x == 0.0 and y == 0.0 else math.atan2(y, x)
 
 
 def _icoor_geometry_from_coords(
@@ -37,23 +64,31 @@ def _icoor_geometry_from_coords(
 ) -> np.ndarray:
     """Measure ``(d, theta, phi)`` in tree order. The root is zero, the second
     atom has ``theta = pi``, and dihedrals start at the fourth atom."""
-    geometry = np.zeros((len(order), 3))
+    xyz = np.asarray(coords, dtype=np.float64).tolist()
+    rows = []
     for position, index in enumerate(order):
-        atom, par = coords[index], coords[parent[index]]
-        grandparent, great_grandparent = (coords[i] for i in grandparents[index])
-        d = float(np.linalg.norm(atom - par)) if position >= 1 else 0.0
+        atom = xyz[index]
+        par = xyz[parent[index]]
+        gp_i, ggp_i = grandparents[index]
+        if position >= 1:
+            dx = atom[0] - par[0]
+            dy = atom[1] - par[1]
+            dz = atom[2] - par[2]
+            d = math.sqrt(dx * dx + dy * dy + dz * dz)
+        else:
+            d = 0.0
         theta = (
-            math.pi - _vertex_angle(atom, par, grandparent)
+            math.pi - _vertex_angle(atom, par, xyz[gp_i])
             if position >= 2
             else (math.pi if position else 0.0)
         )
-        phi = (
-            -_signed_dihedral_angle(atom, par, grandparent, great_grandparent)
-            if position >= 3
-            else 0.0
-        )
-        geometry[position] = d, theta, phi
-    return geometry
+        if position >= 3:
+            dih = _signed_dihedral_angle(atom, par, xyz[gp_i], xyz[ggp_i])
+            phi = 0.0 if dih == 0.0 else -dih
+        else:
+            phi = 0.0
+        rows.append((d, theta, phi))
+    return np.asarray(rows, dtype=np.float64).reshape(len(order), 3)
 
 
 def _build_atom_tree(
