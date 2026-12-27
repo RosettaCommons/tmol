@@ -400,3 +400,26 @@ def test_parent_co_mutation_alias_precedence_and_rotamer_graph_dangling_bond() -
     types = {a.name: a for a in param_db.chemical.atom_types}
     with pytest.raises(KeyError, match="ABSENT"):
         _graph_from_residue_type(bad_leu, types)
+
+
+def test_appended_polymer_classes_match_full_ordering():
+    import attr
+    from tmol_core.chemical import Name3Alias
+    from tmol_core.io.canonical_ordering import CanonicalOrdering
+    from tmol_core.ligand._registry import _extend_canonical_ordering
+
+    chemical = _core_param_db().chemical
+    ala = next(r for r in chemical.residues if r.name == "ALA")
+    chemical = attr.evolve(chemical, name3_aliases=(Name3Alias("XAN", "XZ1"),))
+    added = [
+        attr.evolve(ala, name=n, base_name=n, name3=n, io_equiv_class=n)
+        for n in ("XZ1", "XZ2")
+    ]
+    child = chemical.with_added_residues(added)
+    incremental = _extend_canonical_ordering(child)
+    assert incremental == CanonicalOrdering._build_from_chemdb(child)
+    assert incremental.name3_aliases["XAN"] == "XZ1"
+    assert incremental.polymer_conn_inds.up_atom_for_co_restype[-2:] == (
+        incremental.atom_index("XZ1", "C"),
+        incremental.atom_index("XZ2", "C"),
+    )

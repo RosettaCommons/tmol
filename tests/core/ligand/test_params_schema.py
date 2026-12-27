@@ -141,3 +141,15 @@ def test_shared_metadata_without_residue_is_not_silently_dropped(tmp_path, secti
     path.write_text(yaml.safe_dump(payload))
     with pytest.raises(ValueError, match="must define a residue"):
         load_params_file(path)
+
+
+def test_cached_params_isolate_residues_and_charges():
+    path = data_path("protein_ligand_test", "ace.xtal-lig.mmff94.tmol")
+    (first,) = load_params_file(path)
+    (original,) = load_params_file(path)
+    first.residue_type.name = "changed"
+    first.partial_charges.clear()
+    (again,) = load_params_file(path)
+    assert again == original
+    assert again.residue_type.name != "changed"
+    assert again.partial_charges
