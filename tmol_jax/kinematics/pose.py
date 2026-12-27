@@ -23,6 +23,9 @@ from tmol_core.kinematics.scan_ordering import ScanOrdering, ScanPlan
 from tmol_core.kinematics.torsion_updates import (  # noqa: F401
     collect_torsion_labels,
     controlling_node,
+    controlling_node_and_atoms,
+    layer_torsion_deltas,
+    plan_torsion_updates,
     require_bonded_node,
     set_named_torsions,
 )
@@ -421,7 +424,7 @@ class PoseStackKinematics:
 
     def resolve_move_map(self, move_map, *, _return_host=False):
         pose = self._pose
-        host, stencils = _prepare_palette(pose.packed_block_types)
+        host, _ = _prepare_palette(pose.packed_block_types)
         if (
             move_map.n_poses,
             move_map.max_n_blocks,
@@ -438,16 +441,18 @@ class PoseStackKinematics:
         offsets, kinds, conns = self._pose_topology
         mask = NativePosePlanner().create_minimizer_map(
             data[0],
+            data[2],
+            data[1],
             pose.max_n_atoms_per_pose,
             offsets,
             kinds,
             conns,
-            data[12],
             data[14],
             data[15],
             data[13],
+            host.n_atoms,
             host.n_torsions,
-            stencils["uaid_for_torsion_by_inconn"],
+            host.torsion_uaids,
             host.is_torsion_mc,
             host.which_mcsc_torsions,
             host.atom_downstream_of_conn,
@@ -484,8 +489,8 @@ class PoseCoordinates:
         )
 
 
-def _node_resolver(pose_stack, kin):
-    host, stencils = _prepare_palette(pose_stack.packed_block_types)
+def _node_and_atoms_resolver(pose_stack, kin):
+    host, _ = _prepare_palette(pose_stack.packed_block_types)
     ids = kin._host_data[0][1:]
     kfo_for_atom = np.full(
         pose_stack.n_poses * pose_stack.max_n_pose_atoms, -1, np.int32
@@ -493,17 +498,23 @@ def _node_resolver(pose_stack, kin):
     kfo_for_atom[ids] = np.arange(1, len(ids) + 1)
     metadata = (
         np.asarray(pose_stack.block_type_ind),
-        kin._host_data[12],
-        stencils["uaid_for_torsion_by_inconn"],
+        host.torsion_uaids,
         np.asarray(pose_stack.block_coord_offset),
         np.asarray(pose_stack.inter_residue_connections),
         host.atom_downstream_of_conn,
         pose_stack.max_n_pose_atoms,
         kfo_for_atom,
+        kin._host_data[2],
+        kin._host_data[1],
     )
-    return lambda pose, block, torsion: controlling_node(
+    return lambda pose, block, torsion: controlling_node_and_atoms(
         *metadata, pose, block, torsion
     )
+
+
+def _node_resolver(pose_stack, kin):
+    resolve = _node_and_atoms_resolver(pose_stack, kin)
+    return lambda pose, block, torsion: resolve(pose, block, torsion)[0]
 
 
 def torsion_labels(pose_stack, kin_module, pose):
@@ -517,26 +528,37 @@ def torsion_labels(pose_stack, kin_module, pose):
     return labels, jax.device_put(np.asarray(nodes, np.int32), jax.devices("cpu")[0])
 
 
-def _apply_torsion_deltas(pose_stack, requests, deltas, fold_forest=None):
+def _apply_torsion_deltas(
+    pose_stack, requests, deltas, fold_forest=None, *, targets=None
+):
     kin = PoseStackKinematics(pose_stack, fold_forest)
     mapping = kin.bind()
     dofs = mapping.initial_dofs
-    resolve = _node_resolver(pose_stack, kin)
-    nodes, values = [], []
-    doftype = kin.forest._indices.doftype
-    for request, delta in zip(requests, deltas):
-        node = resolve(*request[:3])
-        require_bonded_node(node, doftype, request)
-        nodes.append(node)
-        values.append(delta)
-    if nodes:
-        node_arr = np.asarray(nodes, dtype=np.int32)
-        delta_arr = np.asarray(values, dtype=dofs.dtype)
-        uniq_nodes, inv = np.unique(node_arr, return_inverse=True)
-        accum = np.zeros(uniq_nodes.shape, dtype=dofs.dtype)
-        np.add.at(accum, inv, delta_arr)
-        device = dofs.device
-        dofs = dofs.at[jax.device_put(uniq_nodes, device), BondDOFTypes.phi_c].add(
-            jax.device_put(accum, device)
-        )
-    return pose_stack.replace(coords=mapping(dofs))
+    parents = kin._host_data[2]
+    doftype = kin._host_data[1]
+    nodes, layers = plan_torsion_updates(
+        requests,
+        _node_and_atoms_resolver(pose_stack, kin),
+        parents,
+        doftype,
+    )
+    if len(layers) > 1 and targets is None:
+        raise ValueError("coupled cross-cut torsion updates require target angles")
+
+    current_pose = pose_stack
+    device = dofs.device
+    for layer_idx, layer in enumerate(layers or [[]]):
+        if layer:
+            if layer_idx == 0:
+                layer_deltas = [deltas[i] for i in layer]
+            else:
+                layer_deltas = layer_torsion_deltas(
+                    current_pose, requests, targets, layer
+                )
+            node_arr = np.asarray([nodes[i] for i in layer], dtype=np.int32)
+            delta_arr = np.asarray(layer_deltas, dtype=dofs.dtype)
+            dofs = dofs.at[jax.device_put(node_arr, device), BondDOFTypes.phi_c].add(
+                jax.device_put(delta_arr, device)
+            )
+        current_pose = current_pose.replace(coords=mapping(dofs))
+    return current_pose

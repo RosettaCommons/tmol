@@ -62,12 +62,15 @@ class JaxBackend(Backend):
     )
     tile = staticmethod(jnp.tile)
     repeat_interleave = staticmethod(
-        lambda arr, repeats, axis=None: jnp.repeat(arr, repeats, axis=axis)
+        lambda arr, repeats, axis=None, output_size=None: jnp.repeat(
+            arr, repeats, axis=axis, total_repeat_length=output_size
+        )
     )
     broadcast_to = staticmethod(jnp.broadcast_to)
     clip_min = staticmethod(jnp.maximum)
     where = staticmethod(jnp.where)
     amin = staticmethod(jnp.amin)
+    amax = staticmethod(jnp.amax)
     cross = staticmethod(jnp.cross)
     vector_norm = staticmethod(lambda x: jnp.linalg.norm(x, axis=-1))
     double_precision = staticmethod(jax.enable_x64)

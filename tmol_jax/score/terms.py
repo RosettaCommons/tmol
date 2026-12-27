@@ -249,6 +249,15 @@ class _PairEnergyTerm(_NativeEnergyTerm):
     @classmethod
     def evaluate(cls, term_state, coords, *, neighbors=None):
         provided = cls.score_types_provided()
+        if (
+            neighbors is None
+            and cls._native.family == "hbond"
+            and term_state.reach > hbond_neighbor_reach()
+        ):
+            p = term_state.parameters
+            neighbors = pose_block_neighbors(
+                coords, (p[0], p[3], p[4], p[2], p[8]), term_state.reach
+            )
         values = _pair_energy(
             cls._target,
             coords,
@@ -329,11 +338,16 @@ class HBondEnergyTerm(_PairEnergyTerm):
             bonds = prepare_bond_metadata(pbt)
             params = native_hbond_parameters(database.chemical, database.scoring.hbond)
             pair, poly, glob = hbond_parameter_tables(params)
-            return jax.device_put(
-                (hbond_tables(pbt, hb, bonds), pair, poly.view(np.uint8), glob), device
+            reach = max(hbond_neighbor_reach(), abs(float(glob[0, 5])))
+            return (
+                jax.device_put(
+                    (hbond_tables(pbt, hb, bonds), pair, poly.view(np.uint8), glob),
+                    device,
+                ),
+                reach,
             )
 
-        tables, *params = prepared_palette(
+        (tables, *params), reach = prepared_palette(
             pbt, database, "hbond", build_chem, device=device
         )
         if rotamers is None:
@@ -355,7 +369,7 @@ class HBondEnergyTerm(_PairEnergyTerm):
             },
         )
         layout = (*base, topo.near_blocks, topo.bondsep)
-        return (*layout, *tables, *params, inds, *extra), hbond_neighbor_reach()
+        return (*layout, *tables, *params, inds, *extra), reach
 
 
 water_inputs = attrgetter(

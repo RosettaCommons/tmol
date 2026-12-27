@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 from functools import partial
+import math
 import weakref
 
 import jax
@@ -20,10 +21,14 @@ from tmol_core.scoring.channels import (
 from tmol_core.scoring.plan import (
     PLAN_BITS,
     PLAN_BONDED_BITS,
+    PLAN_CONSTRAINT,
+    PLAN_DISULFIDE,
     PLAN_HAS_OFFSET,
     PLAN_HBOND,
     PLAN_LJLK_ELEC,
     PLAN_LK_BALL,
+    PLAN_METAL,
+    PLAN_NA_TORSION,
     PLAN_SPATIAL,
     PLAN_WEIGHT_NAMES,
     assemble_plan_operands,
@@ -155,6 +160,97 @@ def _prepare_shared_neighbors(pose_stack, entries, fused_state):
     return float(max(reaches)), topology, pose_block_neighbors
 
 
+def _jax_constraint_opcode(fn) -> int | None:
+    from tmol_jax.score.constraint import ConstraintEnergyTerm
+
+    if getattr(fn, "__self__", None) is not ConstraintEnergyTerm:
+        return None
+    func = getattr(fn, "__func__", None)
+    if func is ConstraintEnergyTerm.harmonic.__func__:
+        return 0
+    if func is ConstraintEnergyTerm.harmonic_angle.__func__:
+        return 1
+    if func is ConstraintEnergyTerm.harmonic_coordinate.__func__:
+        return 2
+    if func is ConstraintEnergyTerm.bounded.__func__:
+        return 3
+    if func is ConstraintEnergyTerm.circularharmonic.__func__:
+        return 4
+    if func is ConstraintEnergyTerm.coordinate_flatbottom.__func__:
+        return 5
+    return None
+
+
+def _jax_constraint_payload(state, device):
+    if not state:
+        return None
+    opcodes_parts, poses_parts, atoms_parts, params_parts = [], [], [], []
+    for fn, atom_indices, params, pose_indices in state:
+        op = _jax_constraint_opcode(fn)
+        min_params = getattr(fn, "_tmol_constraint_parameters", 0)
+        if (
+            op is None
+            or isinstance(params, jax.core.Tracer)
+            or params.ndim != 2
+            or params.shape[1] < min_params
+            or not jnp.issubdtype(params.dtype, jnp.floating)
+        ):
+            return None
+        n_rows = int(atom_indices.shape[0])
+        opcodes_parts.append(np.full((n_rows,), op, dtype=np.int32))
+        poses_parts.append(pose_indices.astype(jnp.int32))
+        atoms_parts.append(atom_indices.astype(jnp.int32))
+        params_parts.append(params)
+    opcodes = jax.device_put(np.concatenate(opcodes_parts), device=device)
+    if len(poses_parts) == 1:
+        poses, atoms, params = poses_parts[0], atoms_parts[0], params_parts[0]
+    else:
+        poses = jnp.concatenate(poses_parts, axis=0)
+        atoms = jnp.concatenate(atoms_parts, axis=0)
+        params = jnp.concatenate(params_parts, axis=0)
+    return (opcodes, poses, atoms, params)
+
+
+def _jax_na_torsion_payload(state, device):
+    params, attrs = state.parameters, state.attributes
+    if len(params) != 22:
+        return None
+    pucker_temp = float(attrs["pucker_temperature"])
+    blend_sdev = float(attrs["bin_blend_sdev"])
+    if not (
+        math.isfinite(pucker_temp)
+        and pucker_temp > 0.0
+        and math.isfinite(blend_sdev)
+        and blend_sdev > 0.0
+    ):
+        return None
+    scalar_dtype = np.float64 if jax.config.x64_enabled else np.float32
+    scalars = jax.device_put(
+        np.asarray([pucker_temp, blend_sdev], dtype=scalar_dtype), device=device
+    )
+    return (*params, scalars)
+
+
+def _collect_plan_payloads(term_mask, by_key, fused_state, pre_payloads):
+    payloads = dict(pre_payloads)
+    if term_mask & PLAN_LJLK_ELEC:
+        payloads[PLAN_LJLK_ELEC] = fused_state.parameters[8:]
+    if term_mask & PLAN_LK_BALL:
+        lk_p = by_key["lk_ball"][1].parameters
+        payloads[PLAN_LK_BALL] = (*lk_p[7:25], *lk_p[27:])
+    if term_mask & PLAN_HBOND:
+        payloads[PLAN_HBOND] = by_key["hbond"][1].parameters[9:]
+    for key, bit in PLAN_BONDED_BITS.items():
+        if term_mask & bit:
+            payloads[bit] = by_key[key][1].parameters[4:]
+    if term_mask & PLAN_DISULFIDE:
+        ds_p = by_key["disulfide"][1]
+        payloads[PLAN_DISULFIDE] = (ds_p[5], ds_p[4], ds_p[6])
+    if term_mask & PLAN_METAL:
+        payloads[PLAN_METAL] = tuple(by_key["metal"][1][4:])
+    return payloads
+
+
 def _build_whole_pose_plan(pose_stack, entries, fused_state, mask):
     """Pack eligible stock terms into one multi-stream WholePosePlan descriptor."""
     from tmol_jax.score.terms import _pose_topology
@@ -174,6 +270,22 @@ def _build_whole_pose_plan(pose_stack, entries, fused_state, mask):
     if fused_state is not None:
         by_key.update(dict.fromkeys(FUSED_PAIR_TERMS, (None, fused_state)))
 
+    device = pose_stack.coords.device
+    pre_payloads = {}
+    for key, bit, builder in (
+        ("na_torsion", PLAN_NA_TORSION, _jax_na_torsion_payload),
+        ("constraint", PLAN_CONSTRAINT, _jax_constraint_payload),
+    ):
+        if key not in by_key:
+            continue
+        term, state = by_key[key]
+        built = builder(state, device)
+        if built is None:
+            del by_key[key]
+            extra.append((term, state))
+        else:
+            pre_payloads[bit] = built
+
     term_mask, shared_reach, n_plan = compute_plan_mask_and_reach(
         by_key, lambda key: by_key[key][1].reach
     )
@@ -181,26 +293,14 @@ def _build_whole_pose_plan(pose_stack, entries, fused_state, mask):
     ports = int(pose_stack.inter_residue_connections.shape[2])
     if (
         n_plan == 0
-        or (n_plan == 1 and ref_state is None)
+        or (term_mask & ~PLAN_CONSTRAINT) == 0
         or ports > 12
         or ports != int(pose_stack.packed_block_types.max_n_conn)
     ):
         return None
 
     topo = _pose_topology(pose_stack, spatial=bool(term_mask & PLAN_SPATIAL))
-
-    payloads = {}
-    if term_mask & PLAN_LJLK_ELEC:
-        payloads[PLAN_LJLK_ELEC] = fused_state.parameters[8:]
-    if term_mask & PLAN_LK_BALL:
-        lk_p = by_key["lk_ball"][1].parameters
-        payloads[PLAN_LK_BALL] = (*lk_p[7:25], *lk_p[27:])
-    if term_mask & PLAN_HBOND:
-        payloads[PLAN_HBOND] = by_key["hbond"][1].parameters[9:]
-    for key, bit in PLAN_BONDED_BITS.items():
-        if term_mask & bit:
-            payloads[bit] = by_key[key][1].parameters[4:]
-
+    payloads = _collect_plan_payloads(term_mask, by_key, fused_state, pre_payloads)
     head, tail, flags = assemble_plan_operands(
         header=topo,
         term_mask=term_mask,

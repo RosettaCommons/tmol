@@ -45,9 +45,10 @@ def _armijo_start(searching, alpha0):
 def _armijo_classify(searching, alpha, phi, phi0, derphi0, sigma_inc, sigma_dec):
     s_inc = jnp.asarray(sigma_inc, alpha.dtype)
     s_dec = jnp.asarray(sigma_dec, alpha.dtype)
+    finite_phi = jnp.isfinite(phi)
     delta = phi - phi0
-    linear = delta <= alpha * s_inc * derphi0
-    sufficient = delta <= alpha * s_dec * derphi0
+    linear = finite_phi & (delta <= alpha * s_inc * derphi0)
+    sufficient = finite_phi & (delta <= alpha * s_dec * derphi0)
     took = searching & (linear | sufficient)
     accepted = jnp.where(took, alpha, jnp.zeros_like(alpha))
     phi_accepted = jnp.where(took, phi, phi0)
@@ -82,14 +83,20 @@ def _armijo_update(
     minstep,
 ):
     s_dec = jnp.asarray(sigma_dec, trial.dtype)
-    ms = jnp.asarray(minstep, trial.dtype)
+    ms_raw = jnp.asarray(minstep, trial.dtype)
+    ms = jnp.where(
+        ms_raw > 0, ms_raw, jnp.asarray(jnp.finfo(trial.dtype).tiny, trial.dtype)
+    )
     is_inc = status == 1
     is_bt = status == 2
-    inc_take = is_inc & (phi_trial < phi)
-    armijo = phi_trial - phi0 <= trial * s_dec * derphi0
-    bt_below = is_bt & (~armijo) & (trial < ms)
-    bt_take = is_bt & (armijo | ((trial < ms) & (phi_trial < phi0)))
-    bt_fail = bt_below & (~(phi_trial < phi0))
+    finite_phi_tr = jnp.isfinite(phi_trial)
+    inc_take = is_inc & finite_phi_tr & (phi_trial < phi)
+    armijo = finite_phi_tr & (phi_trial - phi0 <= trial * s_dec * derphi0)
+    below_ms = ~(trial >= ms)
+    bt_below = is_bt & (~armijo) & below_ms
+    bt_improve = finite_phi_tr & (phi_trial < phi0)
+    bt_take = is_bt & (armijo | (below_ms & bt_improve))
+    bt_fail = bt_below & (~bt_improve)
     take = inc_take | bt_take
     next_acc = jnp.where(
         take, trial, jnp.where(bt_fail, jnp.zeros_like(accepted), accepted)
@@ -104,8 +111,15 @@ def _armijo_update(
     return next_acc, next_phi, next_status, bt_fail, active
 
 
+def _safe_step(base, direction, step_per_el):
+    return jnp.where(step_per_el == 0, base, base + direction * step_per_el)
+
+
 def _armijo_finalize(status, derphi0, accepted, start, searching, minstep):
-    ms = jnp.asarray(minstep, accepted.dtype)
+    ms_raw = jnp.asarray(minstep, accepted.dtype)
+    ms = jnp.where(
+        ms_raw > 0, ms_raw, jnp.asarray(jnp.finfo(accepted.dtype).tiny, accepted.dtype)
+    )
     one = jnp.asarray(1.0, accepted.dtype)
     failed = status == 3
     magnitude = jnp.maximum(-derphi0, ms)
@@ -259,8 +273,10 @@ def _update_convergence(
     has_atol,
     has_rtol,
 ):
+    max_g = _pad(jnp.abs(grad), index, shape).max(-1)
+    finite_state = jnp.isfinite(loss) & jnp.isfinite(max_g)
     newly = jnp.zeros_like(converged)
-    small_g = _pad(jnp.abs(grad), index, shape).max(-1) <= gtol if has_gtol else None
+    small_g = max_g <= gtol if has_gtol else None
     if has_gtol:
         newly |= small_g if (not has_atol and not has_rtol) else (needs_reset & small_g)
     dE = jnp.abs(loss - prev_loss)
@@ -268,14 +284,40 @@ def _update_convergence(
     if has_atol:
         small |= dE <= atol
     if has_rtol:
-        small |= (2 * dE / (jnp.abs(loss) + jnp.abs(prev_loss) + 1e-10)) <= rtol
+        dtype = loss.dtype
+        one = jnp.asarray(1.0, dtype)
+        two = jnp.asarray(2.0, dtype)
+        eps = jnp.asarray(1e-10, dtype)
+        abs_loss = jnp.abs(loss)
+        abs_prev = jnp.abs(prev_loss)
+        scale = jnp.maximum(abs_loss, abs_prev)
+        large = scale >= jnp.asarray(0.25, dtype) * jnp.finfo(dtype).max
+        safe_scale = jnp.where(large, scale, one)
+        # Barrier prevents XLA from distributing safe_scale back into an
+        # overflowing unscaled sum on ~1e38 FP32 losses.
+        ratio = jax.lax.optimization_barrier(
+            jnp.minimum(abs_loss, abs_prev) / safe_scale
+        )
+        same_sign = (loss >= jnp.asarray(0.0, dtype)) == (
+            prev_loss >= jnp.asarray(0.0, dtype)
+        )
+        diff_over_scale = jnp.where(same_sign, dE / safe_scale, one + ratio)
+        rdiff_large = (two * diff_over_scale) / (one + ratio + eps / safe_scale)
+        rdiff_small = (two * dE) / (abs_loss + abs_prev + eps)
+        rdiff = jnp.where(large, rdiff_large, rdiff_small)
+        rdiff = jnp.where(
+            jnp.isfinite(loss) & jnp.isfinite(prev_loss),
+            rdiff,
+            jnp.asarray(jnp.nan, dtype),
+        )
+        small |= rdiff <= rtol
     small_steps = jnp.where(
         needs_reset, small_steps, jnp.where(small, small_steps + 1, 0)
     )
     e_conv = small_steps >= patience
     if small_g is not None:
         e_conv &= small_g
-    converged = converged | ((newly | e_conv) & ~stalled)
+    converged = converged | ((newly | e_conv) & finite_state & ~stalled)
     return converged, small_steps, (converged | stalled).sum()
 
 
@@ -533,7 +575,7 @@ def _get_compiled_loop(
                 t / jnp.asarray(0.5, t.dtype), jnp.asarray(1.0, t.dtype)
             )
             a0 = _armijo_start(searching, start_t)
-            xt0 = c.x + d * _per_el(a0)
+            xt0 = _safe_step(c.x, d, _per_el(a0))
             phi0_t, g_t0 = (
                 (eval_val(xt0), c.grad) if value_only_line_search else eval_vg(xt0)
             )
@@ -560,7 +602,7 @@ def _get_compiled_loop(
 
             def ls_body(lc: _LSCarry):
                 ts = _armijo_trial(lc.status, lc.alpha, lc.accepted, 0.5)
-                xtr = c.x + d * _per_el(ts)
+                xtr = _safe_step(c.x, d, _per_el(ts))
                 ptr, gtr = (
                     (eval_val(xtr), lc.grad) if value_only_line_search else eval_vg(xtr)
                 )
@@ -597,13 +639,13 @@ def _get_compiled_loop(
 
             ls = jax.lax.while_loop(lambda lc: jnp.any(lc.active), ls_body, ls0)
             if value_only_line_search:
-                x_new = c.x + d * _per_el(ls.accepted)
+                x_new = _safe_step(c.x, d, _per_el(ls.accepted))
                 _, new_grad = eval_vg(x_new)
                 loss_new, step_evals = ls.phi_acc, ls.evals + jnp.int32(1)
             else:
 
                 def _revert(_):
-                    xa = c.x + d * _per_el(ls.accepted)
+                    xa = _safe_step(c.x, d, _per_el(ls.accepted))
                     lv, gv = eval_vg(xa)
                     return xa, lv, gv
 
@@ -740,6 +782,7 @@ class _Optimizer(SegmentedLBFGSPolicy):
     _zero = _zeros_like = staticmethod(jnp.zeros_like)
     _where = staticmethod(jnp.where)
     _abs = staticmethod(jnp.abs)
+    _isfinite = staticmethod(jnp.isfinite)
     _sign = staticmethod(jnp.sign)
     _any_true = staticmethod(_ArmijoExec.any_true)
     _count_true = staticmethod(lambda v: int(jnp.sum(v).item()))
@@ -781,7 +824,7 @@ class _Optimizer(SegmentedLBFGSPolicy):
         return jnp.full((self._n_segments,), v, x.dtype)
 
     def _update_trial(self, ctx, step):
-        self.x = ctx.x = ctx.x_backup + ctx.d * self._per_element(step)
+        self.x = ctx.x = _safe_step(ctx.x_backup, ctx.d, self._per_element(step))
 
     def _current_gradient(self, _ctx):
         return self.gradient
@@ -976,7 +1019,7 @@ def armijo_minimize(
                 shape=(n_seg, seg_size),
                 dense=dense,
                 can_wrap=can_wrap,
-                minstep=settings["minstep"],
+                minstep=float(settings["minstep"]),
                 has_gradtol=settings["gradtol"] is not None,
                 has_atol=settings["atol"] is not None,
                 has_rtol=settings["rtol"] is not None,

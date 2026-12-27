@@ -91,7 +91,12 @@ def prepare_atom_copy_plan(packed_block_types, samplers):
         packed_block_types,
         samplers,
         packed_block_types.chem_db,
-        keyed_types=(DunbrackChiSampler, NaChiRotamerSampler),
+        keyed_types=(
+            DunbrackChiSampler,
+            OptHSampler,
+            NaChiRotamerSampler,
+            ConjugatedChiSampler,
+        ),
     )
 
 
@@ -247,7 +252,7 @@ class DunbrackChiSampler(ChiSampler):
             metadata,
             sampler_index,
             atom_downstream_of_conn(pbt),
-            to_numpy=np.asarray,
+            to_numpy_many=lambda *arrays: tuple(map(np.asarray, arrays)),
             real_dtype=pose_stack.coords.dtype,
             measure_frozen=_measure_frozen,
         )

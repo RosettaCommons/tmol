@@ -23,8 +23,12 @@ def _norm(value):
     return jnp.where(nz, jnp.sqrt(jnp.where(nz, sq, 1)), 0)
 
 
+def _weighted_torsion(atoms):
+    return coordinate_energy("tmol_constraint_torsion", atoms[:, :4], (), channels=2)
+
+
 def torsion(atoms):
-    return coordinate_energy("tmol_constraint_torsion", atoms[:, :4], ())
+    return _weighted_torsion(atoms)[0]
 
 
 @bind_score_term
@@ -37,7 +41,7 @@ class ConstraintEnergyTerm(EnergyTerm, common.ConstraintFunctions):
         where=jnp.where,
         trunc=jnp.trunc,
         sign=jnp.sign,
-        torsion=torsion,
+        torsion=_weighted_torsion,
         cross=jnp.cross,
         atan2=jnp.arctan2,
     )
