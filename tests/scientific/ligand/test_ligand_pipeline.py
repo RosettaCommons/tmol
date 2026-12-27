@@ -28,6 +28,22 @@ def test_nitric_oxide_is_not_converted_to_nitroxyl(api, device):
         )
 
 
+def test_isolated_radical_is_not_protonated(api, device):
+    from atomworks.io.utils.ccd import atom_array_from_ccd_code
+
+    ligand = atom_array_from_ccd_code("NO", ccd_mirror_path=None)
+    ligand.coord = np.array([[0, 0, 0], [1.15, 0, 0]], dtype=np.float32)
+    ligand.del_annotation("charge")
+    with pytest.raises(LigandPreparationError, match="Open-shell"):
+        api.pose_stack_from_atom_array(
+            ligand,
+            device=device,
+            prepare_ligands=True,
+            ligand_hydrogens="names",
+            optimize_hydrogens=False,
+        )
+
+
 def test_hem_metal_ligand_skipped(cif_155c_with_hem, api, default_database) -> None:
     """HEM contains Fe; metal ligands are unsupported and skipped when lenient."""
     database, _ = api.ligand.prepare_ligands(

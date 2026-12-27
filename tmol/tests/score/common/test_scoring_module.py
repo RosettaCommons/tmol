@@ -75,3 +75,25 @@ def test_custom_scorer_can_enable_grad_in_no_grad(ubq_pdb, torch_device):
         actual = module(coords)
     torch.testing.assert_close(actual, 2 * coords.detach().sum())
     assert coords.requires_grad
+
+
+def test_rotamer_scoring_module_returns_tuple() -> None:
+    from tmol.score.common._scoring_module import (
+        TermRotamerScoringModule,
+        _RotamerInputs,
+    )
+
+    dummy = torch.zeros((1,), dtype=torch.int32)
+    common = (dummy,) * 8
+    rot_inputs = _RotamerInputs(common=common, dispatch=())
+    for accepts_shared in (False, True):
+        module = TermRotamerScoringModule(
+            "test",
+            rot_inputs,
+            [],
+            lambda *args: [torch.zeros((1, 1)), torch.zeros((3, 1), dtype=torch.int64)],
+            None,
+            accepts_shared_dispatch=accepts_shared,
+        )
+        out = module(torch.zeros((1, 1, 3)))
+        assert isinstance(out, tuple) and len(out) == 2

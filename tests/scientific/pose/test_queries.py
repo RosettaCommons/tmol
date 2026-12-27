@@ -6,15 +6,16 @@ import attr
 import numpy
 import pytest
 
-from tmol_core.runtime import get_runtime, to_numpy
 from tmol_core.io.extended import EXTENDED_BACKBONE_TORSIONS
 from tmol_core.pose.query import (
     atom_for_residue_label,
     block_for_residue_label,
+    blocks_for_residue_labels,
     constraint_atoms_for_labels,
     get_named_torsions,
     get_torsion_names,
 )
+from tmol_core.runtime import get_runtime, to_numpy
 
 
 def _with_inserted_residue(pose_stack, pose, block, residue_number, insertion_code):
@@ -32,272 +33,295 @@ def _with_inserted_residue(pose_stack, pose, block, residue_number, insertion_co
     return attr.evolve(pose_stack, pdb_info=pdb_info)
 
 
-def test_get_torsion_names_interior_residue_has_backbone_and_chi(api):
-    """An interior protein residue reports phi, psi, omega and its chi torsions."""
+@pytest.mark.parametrize(
+    ("block", "present", "absent"),
+    [
+        (0, ("psi", "omega"), ("phi",)),
+        (1, ("phi", "psi", "omega", "chi1", "chi2", "chi3", "chi4"), ()),
+        (4, ("phi",), ("psi", "omega")),
+    ],
+    ids=["nterm", "interior_lys", "cterm"],
+)
+def test_get_torsion_names_by_position_and_database_order(api, block, present, absent):
+    """Torsion names reflect terminal patches and follow database order."""
     pose_stack = api.extended_pose_stack_from_sequences("AKLFG")
-    # LYS is block 1: interior, has 4 chi torsions
-    names = get_torsion_names(pose_stack, 0, 1)
-    assert "phi" in names
-    assert "psi" in names
-    assert "omega" in names
-    assert "chi1" in names
-    assert "chi2" in names
-    assert "chi3" in names
-    assert "chi4" in names
-
-
-def test_get_torsion_names_nterm_patch_removes_phi(api):
-    """The N-terminal patch removes phi from the torsion list."""
-    pose_stack = api.extended_pose_stack_from_sequences("AKLFG")
-    names = get_torsion_names(pose_stack, 0, 0)  # ALA:nterm
-    assert "phi" not in names
-    assert "psi" in names
-    assert "omega" in names
-
-
-def test_get_torsion_names_cterm_patch_removes_psi_and_omega(api):
-    """The C-terminal patch removes psi and omega from the torsion list."""
-    pose_stack = api.extended_pose_stack_from_sequences("AKLFG")
-    names = get_torsion_names(pose_stack, 0, 4)  # GLY:cterm
-    assert "phi" in names
-    assert "psi" not in names
-    assert "omega" not in names
+    names = get_torsion_names(pose_stack, 0, block)
+    for name in present:
+        assert name in names
+    for name in absent:
+        assert name not in names
+    bt = pose_stack.packed_block_types.active_block_types[
+        int(pose_stack.block_type_ind64[0, block])
+    ]
+    assert names == [tor.name for tor in bt.torsions]
 
 
 def test_get_torsion_names_padding_block_raises(api):
     """Requesting torsion names for a padding slot (bt_ind == -1) raises ValueError."""
     pose_stack = api.extended_pose_stack_from_sequences(["AA", "A"])
-    # Pose 1 has 1 real block; block index 1 is padding (bt_ind == -1)
     with pytest.raises(ValueError, match="not a real block"):
         get_torsion_names(pose_stack, 1, 1)
 
 
-def test_get_torsion_names_returns_list_in_database_order(api):
-    """Torsion names are returned in the same order as they appear in the block type."""
-    pose_stack = api.extended_pose_stack_from_sequences("AKLFG")
-    pbt = pose_stack.packed_block_types
-    bt_ind = int(pose_stack.block_type_ind64[0, 1])
-    bt = pbt.active_block_types[bt_ind]
-    expected = [tor.name for tor in bt.torsions]
-    assert get_torsion_names(pose_stack, 0, 1) == expected
-
-
-def test_get_named_torsions_scalar_name_returns_float(api):
-    """scalar pose, scalar block, scalar name → bare float."""
+def test_get_named_torsions_return_shapes_and_units(api):
+    """Scalar/list/default queries return expected shapes, ideal angles, and units."""
     pose_stack = api.extended_pose_stack_from_sequences("AKLFG")
     val = get_named_torsions(pose_stack, 0, 1, "chi1")
     assert isinstance(val, float)
 
+    full = get_named_torsions(pose_stack, 0, 1)
+    assert isinstance(full, dict)
+    assert set(full.keys()) == set(get_torsion_names(pose_stack, 0, 1))
+    subset = get_named_torsions(pose_stack, 0, 1, ["phi", "psi"])
+    assert isinstance(subset, dict) and set(subset.keys()) == {"phi", "psi"}
 
-def test_get_named_torsions_no_name_returns_dict(api):
-    """scalar pose, scalar block, name=None → dict keyed by every torsion name."""
-    pose_stack = api.extended_pose_stack_from_sequences("AKLFG")
-    result = get_named_torsions(pose_stack, 0, 1)
-    assert isinstance(result, dict)
-    assert set(result.keys()) == set(get_torsion_names(pose_stack, 0, 1))
+    targets = EXTENDED_BACKBONE_TORSIONS["alpha_aa"]
+    for name, target in targets.items():
+        if name in full and not numpy.isnan(full[name]):
+            delta = (full[name] - target + 180.0) % 360.0 - 180.0
+            assert abs(delta) < 0.01
+
+    psi_deg = get_named_torsions(pose_stack, 0, 1, "psi", degrees=True)
+    psi_default = get_named_torsions(pose_stack, 0, 1, "psi")
+    psi_rad = get_named_torsions(pose_stack, 0, 1, "psi", degrees=False)
+    assert psi_deg == psi_default
+    assert abs(psi_deg) > numpy.pi
+    assert psi_deg == pytest.approx(numpy.degrees(psi_rad), abs=1e-5)
+
+    no_term = api.extended_pose_stack_from_sequences("AKLFG", termini=False)
+    assert "phi" in get_torsion_names(no_term, 0, 0)
+    assert numpy.isnan(get_named_torsions(no_term, 0, 0, "phi"))
+    assert numpy.isnan(get_named_torsions(no_term, 0, 0)["phi"])
 
 
-def test_get_named_torsions_list_of_names_returns_dict(api):
-    """scalar pose, scalar block, list-of-names → dict with only those keys."""
-    pose_stack = api.extended_pose_stack_from_sequences("AKLFG")
-    result = get_named_torsions(pose_stack, 0, 1, ["phi", "psi"])
-    assert isinstance(result, dict)
-    assert set(result.keys()) == {"phi", "psi"}
-
-
-def test_get_named_torsions_non_scalar_poses_returns_list_of_lists(api):
-    """Non-scalar (list) poses argument → list[pose][block] of dicts."""
-    pose_stack = api.extended_pose_stack_from_sequences(["AKLFG", "AKLFG"])
-    result = get_named_torsions(pose_stack, [0, 1], [1, 1])
-    assert isinstance(result, list)
-    assert len(result) == pose_stack.n_poses
-
-
-def test_get_named_torsions_no_args_returns_all_poses_and_blocks(api):
-    """Omitting poses and blocks returns a list[pose][block] covering everything."""
-    pose_stack = api.extended_pose_stack_from_sequences(["AKLFG", "AKLFG"])
-    result = get_named_torsions(pose_stack)
-    assert len(result) == pose_stack.n_poses
-    for pose_row in result:
-        assert len(pose_row) == pose_stack.max_n_blocks
+def test_get_named_torsions_batch_and_padding_behavior(api):
+    """Batch queries zip paired lists, cover all slots by default, and skip implicit padding."""
+    batch = api.extended_pose_stack_from_sequences(["AKLFG", "AKLFG"])
+    all_res = get_named_torsions(batch)
+    assert len(all_res) == batch.n_poses
+    for pose_row in all_res:
+        assert len(pose_row) == batch.max_n_blocks
         assert isinstance(pose_row[0], dict)
 
+    repeated = get_named_torsions(batch, [0, 1], [1, 1])
+    assert isinstance(repeated, list) and len(repeated) == batch.n_poses
+    assert repeated[0][1] and repeated[1][1]
+    assert not repeated[0][2] and not repeated[1][2]
 
-def test_get_named_torsions_ideal_backbone_correct(api):
-    """Backbone torsions of an extended-conformation pose are at their target values."""
-    pose_stack = api.extended_pose_stack_from_sequences("AKLFG")
-    targets = EXTENDED_BACKBONE_TORSIONS["alpha_aa"]
-    # LYS (block 1) is interior; phi, psi, and omega are all resolvable
-    measured = get_named_torsions(pose_stack, 0, 1)
-    for name, target in targets.items():
-        if name in measured and not numpy.isnan(measured[name]):
-            delta = (measured[name] - target + 180.0) % 360.0 - 180.0
-            assert abs(delta) < 0.01, (
-                f"backbone torsion {name!r}: measured {measured[name]:.3f}, "
-                f"expected {target:.3f}"
-            )
+    paired = get_named_torsions(batch, [0, 1], [1, 2])
+    assert isinstance(paired, list) and len(paired) == batch.n_poses
+    assert paired[0][1] and paired[1][2]
+    assert not paired[0][2] and not paired[1][1]
 
-
-def test_get_named_torsions_degrees_default(api):
-    """By default torsion values are returned in degrees."""
-    pose_stack = api.extended_pose_stack_from_sequences("AKLFG")
-    psi_deg = get_named_torsions(pose_stack, 0, 1, "psi")
-    # Extended-conformation psi is close to 135° (protein target), well outside ±π
-    assert abs(psi_deg) > numpy.pi, "expected degrees, got a value in radian range"
+    jagged = api.extended_pose_stack_from_sequences(["AA", "A"])
+    implicit = get_named_torsions(jagged, 1)
+    assert isinstance(implicit, list) and len(implicit[0]) == jagged.max_n_blocks
 
 
-def test_get_named_torsions_radians_consistent_with_degrees(api):
-    """degrees=False and degrees=True report the same dihedral in different units."""
-    pose_stack = api.extended_pose_stack_from_sequences("AKLFG")
-    deg = get_named_torsions(pose_stack, 0, 1, "psi", degrees=True)
-    rad = get_named_torsions(pose_stack, 0, 1, "psi", degrees=False)
-    assert deg == pytest.approx(numpy.degrees(rad), abs=1e-5)
+@pytest.mark.parametrize(
+    ("seqs", "args", "match"),
+    [
+        (["AA", "A"], (1, 1, "phi"), "not a real block"),
+        ("AKLFG", (0, 0, "phi"), "no torsion"),
+        (["AKLFG", "AKLFG"], ([0, 1], [1, 2, 3], "phi"), "same length"),
+    ],
+    ids=["explicit_padding", "unknown_torsion", "mismatched_lengths"],
+)
+def test_get_named_torsions_errors(api, seqs, args, match):
+    pose_stack = api.extended_pose_stack_from_sequences(seqs)
+    with pytest.raises(ValueError, match=match):
+        get_named_torsions(pose_stack, *args)
 
 
-def test_get_named_torsions_nan_for_absent_neighbor(api):
-    """phi on residue 0 is nan when no N-terminal neighbor exists (termini=False)."""
-    pose_stack = api.extended_pose_stack_from_sequences("AKLFG", termini=False)
-    # Without the N-terminal patch, phi is still defined on block 0...
-    assert "phi" in get_torsion_names(pose_stack, 0, 0)
-    # ...but cannot be measured because the preceding residue is absent
-    val = get_named_torsions(pose_stack, 0, 0, "phi")
-    assert numpy.isnan(val)
-
-
-def test_get_named_torsions_dict_nan_for_absent_torsions(api):
-    """In dict mode, torsions crossing absent neighbors appear as nan, not absent."""
-    pose_stack = api.extended_pose_stack_from_sequences("AKLFG", termini=False)
-    result = get_named_torsions(pose_stack, 0, 0)
-    assert "phi" in result
-    assert numpy.isnan(result["phi"])
-
-
-def test_get_named_torsions_padding_block_silently_skipped_when_implicit(api):
-    """Padding blocks are skipped (not an error) when blocks is not explicitly given."""
-    pose_stack = api.extended_pose_stack_from_sequences(["AA", "A"])
-    # Pose 1 has 1 real block; asking for all blocks should skip the padding slot
-    result = get_named_torsions(pose_stack, 1)
-    # The padding block's slot produces an empty dict, not an error
-    assert isinstance(result, list)
-    # The real block has torsion entries; the padding slot dict is empty
-    assert len(result[0]) == pose_stack.max_n_blocks
-
-
-def test_get_named_torsions_explicit_padding_block_raises(api):
-    """Explicitly requesting a padding block raises ValueError."""
-    pose_stack = api.extended_pose_stack_from_sequences(["AA", "A"])
-    with pytest.raises(ValueError, match="not a real block"):
-        get_named_torsions(pose_stack, 1, 1, "phi")
-
-
-def test_get_named_torsions_unknown_torsion_name_raises(api):
-    """Requesting a torsion name absent from the block type raises ValueError."""
-    pose_stack = api.extended_pose_stack_from_sequences("AKLFG")
-    # ALA:nterm has no phi (N-terminal patch removed it)
-    with pytest.raises(ValueError, match="no torsion"):
-        get_named_torsions(pose_stack, 0, 0, "phi")
-
-
-def test_get_named_torsions_mismatched_pose_block_lengths_raises(api):
-    """List poses and blocks of different lengths raise ValueError."""
-    pose_stack = api.extended_pose_stack_from_sequences(["AKLFG", "AKLFG"])
-    with pytest.raises(ValueError, match="same length"):
-        get_named_torsions(pose_stack, [0, 1], [1, 2, 3], "phi")
-
-
-def test_get_named_torsions_paired_lists_are_not_cartesian_product(api):
-    """Same-length poses and blocks lists are zipped (paired), not crossed."""
-    pose_stack = api.extended_pose_stack_from_sequences(["AKLFG", "AKLFG"])
-    # Paired: (pose=0, block=1) and (pose=1, block=2)
-    result = get_named_torsions(pose_stack, [0, 1], [1, 2])
-    # A Cartesian product would have 4 entries in the requests; a paired selection
-    # has 2.  The list-of-lists result should be populated only at (0,1) and (1,2).
-    assert isinstance(result, list)
-    assert len(result) == pose_stack.n_poses
-    # (0,1) and (1,2) are populated; cross-product positions (0,2) and (1,1) are not
-    assert result[0][1]  # (pose 0, block 1) has torsion entries
-    assert result[1][2]  # (pose 1, block 2) has torsion entries
-    assert not result[0][2]  # (pose 0, block 2) is absent from the paired selection
-    assert not result[1][1]  # (pose 1, block 1) is absent from the paired selection
-
-
-def test_block_for_residue_label_finds_correct_block(api):
-    """Chain + residue number (as a string) resolves to the expected block index."""
+def test_block_and_atom_for_residue_label(api):
+    """Chain + residue label lookups resolve blocks, insertion codes, and atom triples."""
     pose_stack = api.extended_pose_stack_from_sequences("AKLFG")
     assert block_for_residue_label(pose_stack, 0, "A", "1") == 0
     assert block_for_residue_label(pose_stack, 0, "A", "2") == 1
     assert block_for_residue_label(pose_stack, 0, "A", "5") == 4
 
-
-def test_block_for_residue_label_malformed_residue_id_raises(api):
-    """A residue id that isn't digits-then-letters raises ValueError."""
-    pose_stack = api.extended_pose_stack_from_sequences("AKLFG")
-    with pytest.raises(ValueError, match="invalid residue id"):
-        block_for_residue_label(pose_stack, 0, "A", "2-3")
-
-
-def test_block_for_residue_label_no_match_raises(api):
-    """An out-of-range residue number raises ValueError."""
-    pose_stack = api.extended_pose_stack_from_sequences("AKLFG")
-    with pytest.raises(ValueError, match="no block found"):
-        block_for_residue_label(pose_stack, 0, "A", "9999")
-
-
-def test_block_for_residue_label_wrong_chain_raises(api):
-    """A chain letter that doesn't exist in the pose raises ValueError."""
-    pose_stack = api.extended_pose_stack_from_sequences("AKLFG")
-    with pytest.raises(ValueError, match="no block found"):
-        block_for_residue_label(pose_stack, 0, "Z", "1")
-
-
-def test_block_for_residue_label_distinguishes_insertion_codes(api):
-    """A plain residue number and its inserted variant resolve to different blocks."""
-    pose_stack = api.extended_pose_stack_from_sequences("AKLFG")
-    pose_stack = _with_inserted_residue(pose_stack, 0, 2, 2, "A")
-
-    plain_block = block_for_residue_label(pose_stack, 0, "A", "2")
-    inserted_block = block_for_residue_label(pose_stack, 0, "A", "2A")
-
-    assert plain_block == 1
-    assert inserted_block == 2
-    assert plain_block != inserted_block
-
-
-def test_atom_for_residue_label_returns_pose_block_atom_triple(api):
-    """The result is the [pose, block, atom] triple for the named atom."""
-    pose_stack = api.extended_pose_stack_from_sequences("AKLFG")
-    block_type = pose_stack.block_type(0, 1)  # LYS
-
     triple = atom_for_residue_label(pose_stack, 0, "A", "2", "CA")
-
-    assert triple.tolist() == [0, 1, block_type.atom_to_idx["CA"]]
-
-
-def test_atom_for_residue_label_tensor_properties(api):
-    """The returned tensor is int32 and lives on the pose stack's device."""
-    pose_stack = api.extended_pose_stack_from_sequences("AKLFG")
-    triple = atom_for_residue_label(pose_stack, 0, "A", "2", "CA")
+    assert triple.tolist() == [0, 1, pose_stack.block_type(0, 1).atom_to_idx["CA"]]
     assert triple.dtype == get_runtime().dtype("int32")
     assert triple.device == pose_stack.device
 
+    inserted = _with_inserted_residue(pose_stack, 0, 2, 2, "A")
+    assert block_for_residue_label(inserted, 0, "A", "2") == 1
+    assert block_for_residue_label(inserted, 0, "A", "2A") == 2
+    assert int(atom_for_residue_label(inserted, 0, "A", "2", "CA")[1]) == 1
+    assert int(atom_for_residue_label(inserted, 0, "A", "2A", "CA")[1]) == 2
 
-def test_atom_for_residue_label_unknown_atom_raises(api):
-    """An atom name absent from the residue type raises ValueError."""
+
+@pytest.mark.parametrize(
+    ("fn", "args", "match"),
+    [
+        (block_for_residue_label, (0, "A", "2-3"), "invalid residue id"),
+        (block_for_residue_label, (0, "A", "9999"), "no block found"),
+        (block_for_residue_label, (0, "Z", "1"), "no block found"),
+        (atom_for_residue_label, (0, "A", "2", "ZZ"), "has no atom"),
+    ],
+    ids=["malformed_id", "missing_res", "wrong_chain", "unknown_atom"],
+)
+def test_residue_label_lookup_errors(api, fn, args, match):
     pose_stack = api.extended_pose_stack_from_sequences("AKLFG")
-    with pytest.raises(ValueError, match="has no atom"):
-        atom_for_residue_label(pose_stack, 0, "A", "2", "ZZ")
+    with pytest.raises(ValueError, match=match):
+        fn(pose_stack, *args)
 
 
-def test_atom_for_residue_label_distinguishes_insertion_codes(api):
-    """Insertion-code resolution applies to the atom lookup too."""
+@pytest.mark.parametrize(
+    ("dtype", "values", "expected"),
+    [
+        (numpy.int32, [1, 3, 99], [0, 2, -1]),
+        (numpy.int64, [2, 5, -1], [1, 4, -1]),
+        (numpy.uint8, [1, 4, 200], [0, 3, -1]),
+        (numpy.uint64, [1, 5, 2**63 + 1], [0, 4, -1]),
+        (numpy.bool_, [False, True], [-1, 0]),
+        (numpy.float16, [1.0, 2.5, 5.0], [0, -1, 4]),
+        (numpy.float32, [-0.0, 1.0, 3.0, numpy.nan], [-1, 0, 2, -1]),
+        (numpy.float64, [2.0, 4.0, numpy.inf], [1, 3, -1]),
+        (numpy.complex64, [1.0 + 0j, 2.0 + 1j, 5.0 - 0.0j], [0, -1, 4]),
+        (numpy.complex128, [3.0 + 0j, 3.0 + 1e-9j], [2, -1]),
+    ],
+)
+def test_blocks_for_residue_labels_numeric_dtypes(api, dtype, values, expected):
+    """Batch residue-label lookup handles signed/unsigned/bool/float/complex exactly."""
     pose_stack = api.extended_pose_stack_from_sequences("AKLFG")
-    pose_stack = _with_inserted_residue(pose_stack, 0, 2, 2, "A")
+    query = numpy.asarray(values, dtype=dtype)
+    actual = blocks_for_residue_labels(pose_stack, 0, "A", query)
+    assert to_numpy(actual).tolist() == expected
+    assert to_numpy(blocks_for_residue_labels(pose_stack, 0, "Z", query)).tolist() == [
+        -1
+    ] * len(expected)
 
-    plain = atom_for_residue_label(pose_stack, 0, "A", "2", "CA")
-    inserted = atom_for_residue_label(pose_stack, 0, "A", "2A", "CA")
 
-    assert int(plain[1]) == 1
-    assert int(inserted[1]) == 2
+def test_blocks_for_residue_labels_extreme_labels_and_bad_dtypes(api):
+    """Exact label matching handles negative/large/unsigned labels and rejects bad dtypes."""
+    pose_stack = api.extended_pose_stack_from_sequences("AKLFG")
+    signed_pose = attr.evolve(
+        pose_stack,
+        pdb_info=attr.evolve(
+            pose_stack.pdb_info,
+            residue_labels=numpy.array([[-5, 0, 1, 200, 10**16]], dtype=numpy.int64),
+        ),
+    )
+    assert to_numpy(
+        blocks_for_residue_labels(
+            signed_pose, 0, "A", numpy.array([False, True], dtype=numpy.bool_)
+        )
+    ).tolist() == [1, 2]
+    assert to_numpy(
+        blocks_for_residue_labels(
+            signed_pose, 0, "A", numpy.array([-5, 0, 1], dtype=numpy.int8)
+        )
+    ).tolist() == [0, 1, 2]
+    assert to_numpy(
+        blocks_for_residue_labels(
+            signed_pose, 0, "A", numpy.array([0, 1, 200], dtype=numpy.uint8)
+        )
+    ).tolist() == [1, 2, 3]
+    assert to_numpy(
+        blocks_for_residue_labels(
+            signed_pose, 0, "A", numpy.array([0, 200, 10**16], dtype=numpy.uint64)
+        )
+    ).tolist() == [1, 3, 4]
+    assert to_numpy(
+        blocks_for_residue_labels(
+            signed_pose,
+            0,
+            "A",
+            numpy.array([-0.0, 1.0, float(10**16)], dtype=numpy.float32),
+        )
+    ).tolist() == [1, 2, -1]
+    assert to_numpy(
+        blocks_for_residue_labels(
+            signed_pose,
+            0,
+            "A",
+            numpy.array([-0.0 + 0j, 200.0 + 0j, 1.0 + 1j], dtype=numpy.complex64),
+        )
+    ).tolist() == [1, 3, -1]
+
+    unsigned_pose = attr.evolve(
+        pose_stack,
+        pdb_info=attr.evolve(
+            pose_stack.pdb_info,
+            residue_labels=numpy.array(
+                [[0, 1, 10, 2**63 + 7, 2**63 + 9]], dtype=numpy.uint64
+            ),
+        ),
+    )
+    assert to_numpy(
+        blocks_for_residue_labels(
+            unsigned_pose, 0, "A", numpy.array([-1, 0, 10], dtype=numpy.int64)
+        )
+    ).tolist() == [-1, 0, 2]
+    assert to_numpy(
+        blocks_for_residue_labels(
+            unsigned_pose,
+            0,
+            "A",
+            numpy.array([0.0, 10.0, float(2**63 + 7)], dtype=numpy.float32),
+        )
+    ).tolist() == [0, 2, -1]
+
+    with pytest.raises(TypeError, match="unsupported residue_numbers dtype"):
+        blocks_for_residue_labels(signed_pose, 0, "A", numpy.array(["1"]))
+
+
+def test_blocks_for_residue_labels_jax_jit_relabel_and_ml_dtypes(backend):
+    """JIT invalidates on in-place PDBInfo edits and matches eager on ml_dtypes."""
+    if backend.framework != "jax":
+        pytest.skip("JAX-specific JIT cache and ml_dtypes checks")
+
+    import jax
+    import jax.numpy as jnp
+    from tmol_core.io.extended import create_pose_stack_from_sequences
+
+    pose_stack = create_pose_stack_from_sequences(["AC"], backend="jax")
+    q = jnp.array([1], dtype=jnp.int32)
+    trace_count = [0]
+
+    @jax.jit
+    def lookup(ps, rn):
+        trace_count[0] += 1
+        return blocks_for_residue_labels(ps, 0, "A", rn)
+
+    assert lookup(pose_stack, q).tolist() == [0]
+    assert lookup(pose_stack, q).tolist() == [0]
+    assert trace_count[0] == 1
+
+    assert lookup.lower(pose_stack, q).compile()(pose_stack, q).tolist() == [0]
+    lowered = lookup.lower(pose_stack, q)
+    pose_stack.pdb_info.residue_labels[0, :] = [2, 1]
+    with pytest.raises((TypeError, ValueError)):
+        lowered.compile()(pose_stack, q)
+    traces_before = trace_count[0]
+    assert lookup(pose_stack, q).tolist() == [1]
+    assert lookup(pose_stack, q).tolist() == [1]
+    assert trace_count[0] == traces_before + 1
+
+    for dtype in (
+        jnp.int4,
+        jnp.uint4,
+        jnp.float8_e4m3fn,
+        jnp.float8_e5m2,
+        jnp.float8_e4m3fnuz,
+    ):
+        qv = jnp.array([1], dtype=dtype)
+        assert blocks_for_residue_labels(pose_stack, 0, "A", qv).tolist() == [1]
+        assert jax.jit(lambda ps, rn: blocks_for_residue_labels(ps, 0, "A", rn))(
+            pose_stack, qv
+        ).tolist() == [1]
+
+    pose_stack.pdb_info.residue_labels = numpy.array(
+        [[17, 4294967297]], dtype=numpy.int64
+    )
+    for dtype in (jnp.int4, jnp.float8_e4m3fn):
+        qv = jnp.array([1], dtype=dtype)
+        assert blocks_for_residue_labels(pose_stack, 0, "A", qv).tolist() == [-1]
+        assert jax.jit(lambda ps, rn: blocks_for_residue_labels(ps, 0, "A", rn))(
+            pose_stack, qv
+        ).tolist() == [-1]
 
 
 def test_constraint_atoms_for_labels_matches_manual_stacking(api):

@@ -268,22 +268,32 @@ def test_count_expanded_rotamers(default_database, torch_device):
     )
 
 
-def test_map_from_rotamer_index_to_brt(torch_device):
-    compiled = get_compiled()
-    n_rotamers_to_build_per_brt_offsets = torch.tensor(
-        [0, 18, 126, 128, 146, 164], dtype=torch.int32, device=torch_device
-    )
-    brt_for_rotamer = torch.zeros((200,), dtype=torch.int32, device=torch_device)
+@pytest.mark.parametrize(
+    "widths", [[18, 108, 2, 18, 18, 36], [0, 18, 0, 515, 1, 0], [0, 0], []]
+)
+def test_map_from_rotamer_index_to_brt(torch_device, widths):
+    sizes = torch.tensor(widths, dtype=torch.int32, device=torch_device)
+    offsets = sizes.cumsum(0, dtype=torch.int32) - sizes
+    owners = sizes.new_full((sum(widths),), -1)
+    get_compiled().map_from_rotamer_index_to_brt(offsets, owners)
+    assert owners.tolist() == [i for i, n in enumerate(widths) for _ in range(n)]
 
-    compiled.map_from_rotamer_index_to_brt(
-        n_rotamers_to_build_per_brt_offsets, brt_for_rotamer
-    )
 
-    brt_for_rotamer_gold = numpy.array(
-        [0] * 18 + [1] * 108 + [2] * 2 + [3] * 18 + [4] * 18 + [5] * 36,
-        dtype=numpy.int32,
+def test_cutoff_counts_every_eligible_prefix(torch_device):
+    # Exclusive prefixes equal to the limit count, even after an earlier
+    # prefix exceeded it. The middle segment is empty.
+    widths = torch.tensor([4, 0, 2], dtype=torch.int32, device=torch_device)
+    rows = torch.arange(3, dtype=torch.int32, device=torch_device)
+    counts = torch.full_like(rows, -1)
+    get_compiled().determine_n_base_rotamers_to_build(
+        torch.full((3,), 0.5, device=torch_device),
+        widths,
+        rows.repeat_interleave(widths),
+        widths.cumsum(0, dtype=torch.int32) - widths,
+        torch.tensor([0.75, -0.25, 0, 0.5, 0.5, 0.25], device=torch_device),
+        counts,
     )
-    numpy.testing.assert_equal(brt_for_rotamer_gold, brt_for_rotamer.cpu())
+    assert counts.tolist() == [3, 0, 2]
 
 
 def test_sample_chi_for_rotamers(default_database, torch_device):
@@ -649,3 +659,23 @@ def test_sampler_equality_requires_a_sampler(dun_sampler):
     assert dun_sampler == DunbrackChiSampler(dun_sampler.dun_param_resolver)
     assert dun_sampler != None  # noqa: E711
     assert dun_sampler != hash(dun_sampler)
+
+
+def test_dunbrack_sampler_rejects_device_mismatch_with_value_error(
+    ubq_pdb, default_database, torch_device
+):
+    if not torch.cuda.is_available():
+        pytest.skip("Requires CUDA for cross-device mismatch")
+    other = (
+        torch.device("cpu") if torch_device.type == "cuda" else torch.device("cuda:0")
+    )
+    pose = no_termini_pose_stack_from_pdb(
+        ubq_pdb, torch_device, residue_start=0, residue_end=6
+    )
+    sampler = create_dunbrack_sampler_from_database(default_database, device=other)
+    task = PackerTask(pose, PackerPalette())
+    task.add_conformer_sampler(sampler)
+    task.restrict_to_repacking()
+    set_task = SetPackerTask.from_packer_task(task)
+    with pytest.raises(ValueError, match="device"):
+        sampler.sample_chi_for_poses(pose, set_task)

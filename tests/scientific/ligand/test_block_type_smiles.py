@@ -1,8 +1,11 @@
 """SMILES from residue types and from PoseStack residues."""
 
+import pickle
+
 import pytest
 from rdkit import Chem
 
+from tmol_core.chemical import Atom
 from tmol_core.io import atom_array_from_file
 from tmol_core.ligand import smiles_from_block_type
 from tests.data import data_path
@@ -82,8 +85,9 @@ def test_atom_map_numbers_block_type_atoms(default_types):
         "C[C@H](N)Cc1ccc([N+](=O)[O-])cc1",
         "C[S@@](=O)c1ccccc1",
         "C[C@]12CC[C@@H]3c4ccc(O)cc4CC[C@H]3[C@@H]1CC[C@@H]2O",
+        "[CH2-][P+](C)(C)C",
     ],
-    ids=["gdp", "retinal", "nitro", "sulfoxide", "estradiol"],
+    ids=["gdp", "retinal", "nitro", "sulfoxide", "estradiol", "ylide"],
 )
 def test_prepared_ligand_round_trips(api, smiles):
     db, _ = api.ligand.prepare_ligand_from_smiles(
@@ -153,3 +157,29 @@ def test_metal_coordination_is_left_out(api, device):
         bonded = [p for p, _ in partners[donor] if p >= 0 and p != zn]
         smiles = api.ligand.smiles_from_pose_stack(pose_stack, 0, donor)
         assert smiles.count("*") == len(bonded)
+
+
+def test_atom_legacy_pickle_formats():
+    # Exact protocol-4 pickle produced by base Atom without formal_charge.
+    legacy_bytes = bytes.fromhex(
+        "80049570000000000000008c12746d6f6c5f636f72652e6368656d6963616c94"
+        "8c0441746f6d9493942981947d94288c046e616d65948c024341948c0961746f"
+        "6d5f74797065948c0443416262948c0e67656e626f6e6465645f74797065944e"
+        "8c1463617274626f6e6465645f7265666572656e6365944e75622e"
+    )
+    loaded = pickle.loads(legacy_bytes)
+    assert loaded == Atom("CA", "CAbb")
+    assert loaded.formal_charge is None
+
+    for legacy_state in (
+        ("CA", "CAbb", None, None),
+        (None, {"name": "CA", "atom_type": "CAbb"}),
+        {"name": "CA", "atom_type": "CAbb"},
+    ):
+        obj = object.__new__(Atom)
+        obj.__setstate__(legacy_state)
+        assert obj == Atom("CA", "CAbb")
+        assert obj.formal_charge is None
+
+    charged = Atom("C1", "C", formal_charge=-1)
+    assert pickle.loads(pickle.dumps(charged)) == charged

@@ -353,3 +353,112 @@ def test_fold_forest_builds_outward_from_a_mid_chain_conjugation():
         numpy.array([7], dtype=numpy.int64),
         numpy.array([edges], dtype=numpy.int64),
     )
+
+
+@pytest.mark.parametrize(
+    "n_blocks,edges,expected_error",
+    [
+        ([1], [[[EdgeType.root_jump, -1, -1, -1]]], "Block 0 unreachable in pose 0"),
+        ([0], [[[EdgeType.root_jump, -1, -1, -1]]], None),
+        (
+            [1],
+            [[[EdgeType.root_jump, -1, 0, -1], [EdgeType.chemical, 0, -1, -1]]],
+            "Cycle detected in pose 0 at block 0",
+        ),
+        (
+            [1],
+            [[[EdgeType.root_jump, -1, 0, -1], [EdgeType.jump, 0, -2, 0]]],
+            "end index -2 out of range",
+        ),
+    ],
+)
+def test_fold_forest_negative_sentinels_and_legacy_mst(n_blocks, edges, expected_error):
+    """Negative edge sentinels never wrap via Python indexing; legacy sparse MSTs rebuild."""
+    import scipy.sparse as sp
+
+    from tmol_core.chemical.default import default_patched_chemical_database
+    from tmol_core.chemical.restypes import ResidueTypeSet
+    from tmol_core.kinematics.chemical import (
+        _annotate_block_type_with_gen_scan_path_segs,
+        _annotate_block_type_with_residue_kinforest_data,
+    )
+    from tmol_core.kinematics.pose import validate_pose_kinematics_inputs
+
+    nb = numpy.array(n_blocks, dtype=numpy.int64)
+    ed = numpy.array(edges, dtype=numpy.int64)
+    if expected_error is None:
+        _validate_fold_forest(nb, ed)
+    else:
+        with pytest.raises(ValueError, match=expected_error):
+            _validate_fold_forest(nb, ed)
+
+    if n_blocks == [1]:
+        with pytest.raises(ValueError, match=expected_error):
+            validate_pose_kinematics_inputs(
+                numpy.array([[0]], dtype=numpy.int32),
+                numpy.array([[0]], dtype=numpy.int32),
+                numpy.full((1, 1, 1, 2), -1, dtype=numpy.int32),
+                ed.astype(numpy.int32),
+                numpy.array([4], dtype=numpy.int32),
+                numpy.array([1], dtype=numpy.int32),
+                numpy.array([[-1, -1]], dtype=numpy.int32),
+                4,
+            )
+
+    if expected_error is None:
+        rts = ResidueTypeSet.from_database(default_patched_chemical_database())
+        bt = next(r for r in rts.residue_types if r.name == "ALA")
+        _annotate_block_type_with_residue_kinforest_data(bt)
+        bt._bond_graph_mst = sp.csr_matrix((bt.n_atoms, bt.n_atoms))
+        _annotate_block_type_with_gen_scan_path_segs(bt)
+        assert isinstance(bt._bond_graph_mst, tuple)
+        assert hasattr(bt, "gen_seg_scan_path_segs")
+
+
+def test_validate_fold_forest_bfs_fallback_still_checks_split_edges():
+    """BFS fallback must still reject unrooted jump starts after finding no cycle."""
+    n_blocks = numpy.array([4], dtype=numpy.int64)
+    edges = numpy.array(
+        [
+            [
+                [EdgeType.root_jump, -1, 0, -1],
+                [EdgeType.polymer, 0, 2, -1],
+                [EdgeType.jump, 1, 3, 0],
+                [EdgeType.polymer, 0, 0, -1],
+            ]
+        ],
+        dtype=numpy.int64,
+    )
+    with pytest.raises(ValueError, match="starts at block 1, which no edge builds"):
+        _validate_fold_forest(n_blocks, edges)
+
+
+def test_fold_forest_from_connectivity_empty_inputs():
+    """Zero-block and all-padding empty-palette poses preserve exact empty shapes."""
+    from tmol_core.kinematics.fold_forest import FoldForest
+
+    empty_blocks = FoldForest.from_connectivity(
+        numpy.zeros((1, 0), dtype=numpy.int32),
+        numpy.full((1, 0, 1, 2), -1, dtype=numpy.int32),
+        numpy.zeros((1, 0), dtype=numpy.int32),
+        numpy.array([-1], dtype=numpy.int32),
+        numpy.array([-1], dtype=numpy.int32),
+        numpy.array([0], dtype=numpy.int32),
+        numpy.zeros((1, 1), dtype=bool),
+    )
+    assert empty_blocks.max_n_edges == 0
+    assert empty_blocks.edges.shape == (1, 0, 4)
+    numpy.testing.assert_array_equal(empty_blocks.n_edges, [0])
+
+    all_padding = FoldForest.from_connectivity(
+        numpy.full((1, 3), -1, dtype=numpy.int32),
+        numpy.full((1, 3, 1, 2), -1, dtype=numpy.int32),
+        numpy.full((1, 3), -1, dtype=numpy.int32),
+        numpy.zeros((0,), dtype=numpy.int32),
+        numpy.zeros((0,), dtype=numpy.int32),
+        numpy.zeros((0,), dtype=numpy.int32),
+        numpy.zeros((0, 1), dtype=bool),
+    )
+    assert all_padding.max_n_edges == 0
+    assert all_padding.edges.shape == (1, 0, 4)
+    numpy.testing.assert_array_equal(all_padding.n_edges, [0])

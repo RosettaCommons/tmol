@@ -9,6 +9,55 @@ from tmol.optimization._lbfgs_armijo import LBFGS_Armijo, _lbfgs_two_loop
 from tmol.tests import requires_cuda
 
 
+@pytest.mark.parametrize("starts", [(0.0,), (0.125,), (0.0, 0.125, -2.5)])
+def test_trial_trajectory_matches_expanded_steps(torch_device, starts):
+    """Compare every trial, including negative curvature and stationary blocks."""
+
+    class ExpandedSteps(LBFGS_Armijo):
+        def _update_trial(self, ctx, step):
+            if len(starts) == 1:
+                torch.add(ctx.x_backup, ctx.d, alpha=float(step.item()), out=ctx.x)
+            else:
+                torch.addcmul(ctx.x_backup, ctx.d, self._per_element(step), out=ctx.x)
+
+        def _steepest_direction(self, d, g):
+            return d.copy_(g).neg_()
+
+    def run(cls):
+        x = torch.nn.Parameter(
+            torch.tensor(
+                starts, device=torch_device, dtype=torch.float64
+            ).repeat_interleave(4)
+        )
+        opt = cls(
+            [x],
+            segment_ids=torch.arange(
+                len(starts), device=torch_device
+            ).repeat_interleave(4),
+            history_size=2,
+            max_iter=10,
+            value_only_line_search=True,
+        )
+        trials = []
+
+        def values():
+            loss = (x.square() - 1).square().view(-1, 4).sum(1)
+            trials.append(loss.detach().clone())
+            return loss
+
+        def closure():
+            opt.zero_grad()
+            loss = values()
+            loss.sum().backward()
+            return loss
+
+        initial = opt.step(closure, values)
+        assert torch.equal(initial, trials[0].sum())
+        return torch.stack(trials), x.detach(), opt.state[x]["n_iter"]
+
+    torch.testing.assert_close(run(LBFGS_Armijo), run(ExpandedSteps), rtol=0, atol=0)
+
+
 def test_dense_segment_layout_helpers(torch_device):
     """Contiguous equal segments need no indexed padding or gathering."""
     x = torch.nn.Parameter(torch.zeros(12, device=torch_device))
@@ -24,7 +73,7 @@ def test_dense_segment_layout_helpers(torch_device):
     torch.testing.assert_close(optimizer._seg_amax(values), expected.amax(-1))
 
     out = torch.empty_like(expected)
-    assert optimizer._pad(values, out=out).data_ptr() == out.data_ptr()
+    assert optimizer._pad(values, out=out) is out
     torch.testing.assert_close(out, expected)
 
 
@@ -38,6 +87,16 @@ def test_contiguous_unequal_segments_use_padding(torch_device):
     assert not optimizer._segments_are_dense
     torch.testing.assert_close(
         optimizer._seg_sum(values), torch.tensor([6.0, 15.0], device=torch_device)
+    )
+    out = torch.empty((2, 4), dtype=x.dtype, device=torch_device)
+    assert optimizer._pad(values, out=out) is out
+    torch.testing.assert_close(
+        out,
+        torch.tensor(
+            [[0.0, 1.0, 2.0, 3.0], [4.0, 5.0, 6.0, 0.0]],
+            dtype=x.dtype,
+            device=torch_device,
+        ),
     )
 
 
@@ -438,3 +497,99 @@ def test_mixed_stack_does_not_change_a_block(torch_device):
         rtol=1e-8,
         atol=1e-9,
     )
+
+
+@requires_cuda
+@pytest.mark.parametrize("fixed_iterations", [False, True])
+def test_device_polling_preserves_segment_state(fixed_iterations):
+    """Mix stationary and backtracking segments across a partial poll window."""
+
+    def run(graph_objective):
+        x = torch.nn.Parameter(
+            torch.tensor([0.0, 0.125, -2.5], device="cuda", dtype=torch.float64)
+        )
+        opt = LBFGS_Armijo(
+            [x],
+            segment_ids=torch.arange(3, device=x.device),
+            history_size=3,
+            max_iter=17,
+            fixed_iterations=fixed_iterations,
+        )
+
+        @torch.no_grad()
+        def closure():
+            delta = x.square() - 1
+            x.grad = 4 * x * delta
+            return delta.square()
+
+        closure._graph_objective = graph_objective
+        opt.step(closure)
+        state = opt.state[x]
+        keys = (
+            "n_iter",
+            "func_evals",
+            "converged",
+            "stalled",
+            "history_count",
+            "history_start",
+            "old_dirs_mat",
+            "old_stps_mat",
+        )
+        return x.detach(), x.grad, {k: state[k] for k in keys}
+
+    torch.testing.assert_close(run(True), run(False), rtol=0, atol=0)
+
+
+def test_segmented_lbfgs_subnormal_rtol_zero_converges(torch_device):
+    """With atol=0.0 and rtol=0.0, FP32 subnormal losses (1e-40) do not prematurely stop."""
+    import types
+
+    p = torch.nn.Parameter(torch.zeros((1,), device=torch_device, dtype=torch.float32))
+    opt = LBFGS_Armijo([p], rtol=0.0, atol=0.0, gradtol=None, patience=1)
+    smallest = float(
+        torch.nextafter(
+            torch.tensor(0.0, dtype=torch.float32),
+            torch.tensor(1.0, dtype=torch.float32),
+        ).item()
+    )
+    ctx = types.SimpleNamespace(
+        loss_vec=torch.tensor([1.0e-40], device=torch_device, dtype=torch.float32),
+        prev_loss_vec=torch.tensor(
+            [1.0e-40 + smallest], device=torch_device, dtype=torch.float32
+        ),
+        flat_grad=torch.tensor([1.0], device=torch_device, dtype=torch.float32),
+        small_steps=torch.zeros((1,), device=torch_device, dtype=torch.int64),
+        converged=torch.zeros((1,), device=torch_device, dtype=torch.bool),
+        stalled=torch.zeros((1,), device=torch_device, dtype=torch.bool),
+        needs_reset=torch.zeros((1,), device=torch_device, dtype=torch.bool),
+        atol=0.0,
+        rtol=0.0,
+        gradtol=None,
+        patience=1,
+    )
+    opt._update_convergence(ctx)
+    assert not bool(ctx.converged.item())
+
+    # End-to-end optimization starting at subnormal loss x^2 = 1e-40 with atol=0.0, rtol=0.0.
+    x = torch.nn.Parameter(
+        torch.tensor([1.0e-20], device=torch_device, dtype=torch.float32)
+    )
+    opt2 = LBFGS_Armijo(
+        [x],
+        segment_ids=torch.zeros(1, dtype=torch.int64, device=torch_device),
+        max_iter=20,
+        rtol=0.0,
+        atol=0.0,
+        gradtol=0.0,
+    )
+
+    @torch.no_grad()
+    def closure():
+        x.grad = 2.0 * x
+        return (x * x).sum()
+
+    opt2.step(closure)
+    state = opt2.state[x]
+    assert bool(state["converged"].item())
+    assert int(state["n_iter"]) < 20
+    assert float(x.item()) == 0.0

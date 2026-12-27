@@ -1,5 +1,7 @@
 """A CPU ScoreFunction offloading its Metal-capable terms matches the host."""
 
+from unittest.mock import patch
+
 import pytest
 import torch
 
@@ -281,8 +283,11 @@ def test_fused_rotamer_pages_bind_the_storage_base(
 
 @pytest.mark.parametrize("radius_scale", [1.0, 1.07])
 def test_rotamer_pair_energies_match_host(
-    offload, default_database, repacking_case, radius_scale
+    offload, default_database, repacking_case, radius_scale, monkeypatch
 ):
+    from tmol.score import _score_function as scoring
+
+    monkeypatch.setattr(scoring, "_PACK_FUSED_ROTAMER_SCORE_WINDOW", 1)
     stack, _, rotamer_set = repacking_case
     sfxn = beta2016_score_function(device=CPU, param_db=default_database)
     sfxn.all_terms()[0].type_params.lj_radius.mul_(radius_scale)
@@ -292,7 +297,9 @@ def test_rotamer_pair_energies_match_host(
     assert isinstance(offloaded, OffloadedRotamerScoringModule)
     with torch.no_grad():
         expected = host(rotamer_set.coords).to_dense()
-        actual = offloaded(rotamer_set.coords).coalesce().to_dense()
+        with patch.object(scoring, "_commit_mps", wraps=scoring._commit_mps) as submit:
+            actual = offloaded(rotamer_set.coords).coalesce().to_dense()
+        assert submit.called
     torch.testing.assert_close(actual, expected, rtol=1e-4, atol=1e-3)
 
     # The packer's graph builder accumulates the reported prefix without

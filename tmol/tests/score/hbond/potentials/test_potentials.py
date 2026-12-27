@@ -426,3 +426,25 @@ def test_sp2_chi_energy_gradcheck(compiled, sp2_params):
             _t(sp2_params["hb_sp2_outer_width"]),
         )
         gradcheck(VectorizedOp(compiled.sp2chi_energy_V_dV), params, eps=1e-2)
+
+
+@pytest.mark.parametrize(
+    "site,coincident", [("H", "A"), ("B", "A"), ("D", "H"), ("B0", "B")]
+)
+def test_collapsed_geometry(compiled, sp2_params, site, coincident):
+    params = hbsc_subset(sp2_params)
+    params[site] = params[coincident]
+    energy, *gradient = compiled.hbond_score_V_dV(**params)
+    assert numpy.isfinite(energy)
+    assert numpy.isfinite(gradient).all()
+    numpy.testing.assert_allclose(numpy.sum(gradient, axis=0), 0, atol=1e-12)
+
+
+def test_collinear_sp2_keeps_radial_force(compiled, sp2_params):
+    params = hbsc_subset(sp2_params)
+    params.update(D=[3, 0, 0], H=[2, 0, 0], A=[0, 0, 0], B=[-1, 0, 0], B0=[-2, 0, 0])
+    energy, *gradient = compiled.hbond_score_V_dV(**params)
+    assert energy < 0
+    assert numpy.isfinite(gradient).all()
+    assert gradient[1][0] != 0
+    numpy.testing.assert_array_equal(numpy.asarray(gradient)[:, 1:], 0)

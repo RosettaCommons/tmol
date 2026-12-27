@@ -1,6 +1,5 @@
 import attr
 import pytest
-import toolz
 import torch
 
 
@@ -35,10 +34,7 @@ def test_tensor_struct(tensor_struct):
 
         # Data structure extra fields are ignored.
         assert (
-            accessor(
-                toolz.merge(attr.asdict(tdata), {"c": torch.full((100,), 2.998e8)})
-            )
-            == asum
+            accessor({**attr.asdict(tdata), "c": torch.full((100,), 2.998e8)}) == asum
         )
 
         # Direct pass of attrs-class raises type error
@@ -51,7 +47,7 @@ def test_tensor_struct(tensor_struct):
 
         # Data structure w/ invalid field type raises error.
         with pytest.raises((RuntimeError, TypeError)):
-            accessor(toolz.merge(tdata, {"b": tdata["b"].to(torch.float)}))
+            accessor({**attr.asdict(tdata), "b": tdata.b.to(torch.float)})
 
         if torch.cuda.is_available():
             cdata = {n: t.to(device="cuda") for n, t in attr.asdict(tdata).items()}

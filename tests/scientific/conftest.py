@@ -108,14 +108,13 @@ def pbt(api, fresh_default_restype_set, device):
 
 
 @pytest.fixture
-def conformer_execution(api):
-    """Supply the selected refinement adapter to direct calls into core chemistry."""
-    from importlib import import_module
+def conformer_execution():
+    """Supply the shared NumPy refinement adapter to direct calls into core chemistry."""
+    from tmol_core.ligand import _numpy_conformer
     from tmol_core.ligand.execution import use_conformer_execution
 
-    executor = import_module(f"{api.__name__}.ligand._conformer_generation")
-    with use_conformer_execution(executor):
-        yield executor
+    with use_conformer_execution(_numpy_conformer):
+        yield _numpy_conformer
 
 
 @pytest.fixture(scope="module")

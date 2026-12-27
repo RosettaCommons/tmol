@@ -4,7 +4,6 @@
 #include <tmol/score/common/device_operations.hh>
 #include <tmol/score/common/launch_box_macros.hh>
 #include <tmol/score/common/sphere_overlap.impl.hh>
-#include <tmol/extern/moderngpu/operators.hxx>
 #include <tmol/tests/score/common/device_operations/test.hh>
 #include <tmol/utility/tensor/context_manager.hh>
 #include <Eigen/Core>
@@ -15,11 +14,7 @@ namespace score {
 namespace common {
 namespace device_operations {
 
-#ifdef __NVCC__
-using launch_t = mgpu::launch_params_t<128, 2>;
-#else
 using launch_t = launch_t_cpu<128, 2>;
-#endif
 
 template <tmol::Device D>
 using DO = tmol::score::common::DeviceOperations<D>;

@@ -151,6 +151,20 @@ def test_sqlite_row_count_and_iteration(tmp_path):
         assert dict(index) == rows
 
 
+def test_sqlite_close_during_read(tmp_path):
+    class RowMap(ts.SqliteRowMap):
+        def _query_row(self, key):
+            row = super()._query_row(key)
+            self.close()  # After releasing the query lock, before LRU insertion.
+            return row
+
+    spec = ts.write_sqlite_index(tmp_path, [("a", {"id": "a"})])
+    with closing(RowMap(tmp_path / spec["file"], expected_count=1)) as rows:
+        assert rows["a"] == {"id": "a"}
+        with pytest.raises(RuntimeError, match="closed"):
+            _ = rows["a"]
+
+
 def test_ragged_layout_cache_does_not_pin_plans():
     class Plan:
         def __init__(self, *counts):
@@ -373,3 +387,218 @@ def test_sharded_file_rejects_archive_escape(tmp_path):
     link.symlink_to(outside)
     with pytest.raises(ValueError, match="leaves its archive"):
         ts.sharded_file(records, "ab" * 32, "linked.bin")
+
+
+def test_tensor_energy_record_parsing_and_corruption_guards(tmp_path):
+    """Compressed tensor records validate specs, frames, headers, and payload bounds."""
+    import hashlib
+    import json
+    import zstandard
+
+    from tmol_core.scoring import tensor_energy as te
+
+    archive = tmp_path / "archive"
+    archive.mkdir()
+    rec = archive / "sample.bin"
+    arrays = {"x": np.arange(6, dtype=np.float32).reshape(2, 3), "i": np.array([1, 2])}
+    meta = te.write_tensor_record(rec, arrays)
+    assert te.is_zstd_tensor_record(rec)
+
+    def _alloc(size: int):
+        buf = np.empty(size, dtype=np.uint8)
+        return buf, memoryview(buf)
+
+    # Valid roundtrips via spec, plain path with compute_sha256, and file_spec.
+    decoded_spec, nbytes_spec = te.read_record_numpy(archive, spec=meta)
+    np.testing.assert_array_equal(decoded_spec["x"], arrays["x"])
+    np.testing.assert_array_equal(decoded_spec["i"], arrays["i"])
+    assert nbytes_spec == (
+        te.aligned_offset(arrays["x"].nbytes) + te.aligned_offset(arrays["i"].nbytes)
+    )
+
+    tree, checked, _buf, comp_len, digest = te.read_record_into(
+        rec, _alloc, compute_sha256=True
+    )
+    assert tree is not None and len(checked) == 2
+    assert comp_len == meta["bytes"] and digest == meta["sha256"]
+
+    decoded_fs, _ = te.read_record_numpy(
+        rec, file_spec={"bytes": meta["bytes"], "sha256": meta["sha256"]}
+    )
+    np.testing.assert_array_equal(decoded_fs["x"], arrays["x"])
+    np.testing.assert_array_equal(decoded_fs["i"], arrays["i"])
+
+    # Checksummed zstd frame also passes single-frame verification end to end.
+    comp = rec.read_bytes()
+    raw_bytes = zstandard.ZstdDecompressor().decompress(comp)
+    cs_rec = archive / "checksummed.bin"
+    cs_rec.write_bytes(
+        zstandard.ZstdCompressor(write_checksum=True).compress(raw_bytes)
+    )
+    decoded_cs, _ = te.read_record_numpy(cs_rec)
+    np.testing.assert_array_equal(decoded_cs["x"], arrays["x"])
+    np.testing.assert_array_equal(decoded_cs["i"], arrays["i"])
+
+    # Bad spec dicts, path escapes, budget violations, checksum mismatches.
+    for bad_spec, match in [
+        ({"file": "sample.bin"}, "specification"),
+        ({**meta, "file": "../sample.bin"}, "specification"),
+        ({**meta, "bytes": 0}, "byte budget"),
+        ({**meta, "decoded_bytes": 4}, "byte budget"),
+        ({**meta, "sha256": "0" * 64}, "checksum differs"),
+    ]:
+        with pytest.raises(ValueError, match=match):
+            te.read_record_numpy(archive, spec=bad_spec)
+
+    # Symlink escaping archive directory stays strictly inside tmp_path.
+    outside = tmp_path / "outside.bin"
+    outside.write_bytes(comp)
+    escape = archive / "escape.bin"
+    escape.symlink_to(outside)
+    with pytest.raises(ValueError, match="leaves its archive"):
+        te.read_record_numpy(archive, spec={**meta, "file": "escape.bin"})
+
+    # file_spec & plain-file guards.
+    with pytest.raises(ValueError, match="missing, oversized, or checksum differs"):
+        te.read_record_numpy(
+            rec, file_spec={"bytes": meta["bytes"] + 1, "sha256": meta["sha256"]}
+        )
+    with pytest.raises(ValueError, match="missing, oversized, or checksum differs"):
+        te.read_record_numpy(
+            rec, file_spec={"bytes": meta["bytes"], "sha256": "f" * 64}
+        )
+    with pytest.raises(FileNotFoundError):
+        te.read_record_numpy(archive / "missing.bin")
+    with pytest.raises(ValueError, match="byte budget"):
+        te.read_record_numpy(rec, max_bytes=1)
+
+    # Corrupt zstd, trailing extra frame, reserved block type, truncated frame.
+    bad_frame_path = archive / "bad_frame.bin"
+    for bad_frame in [
+        b"not-zstd-data",
+        b"bad",
+        comp + comp,
+        comp[:4] + b"\xff",
+        comp[: zstandard.frame_header_size(comp)] + b"\x06\x00\x00",  # btype=3
+        comp[:-2],
+    ]:
+        bad_frame_path.write_bytes(bad_frame)
+        with pytest.raises(ValueError, match="Invalid compressed"):
+            te.read_record_numpy(bad_frame_path)
+
+    # Content-size mismatch (unknown content size / wrong budget).
+    no_size = archive / "nosize.bin"
+    cctx = zstandard.ZstdCompressor()
+    with cctx.stream_writer(no_size.open("wb")) as sw:
+        sw.write(raw_bytes)
+    with pytest.raises(ValueError, match="decoded size or window differs"):
+        te.read_record_numpy(no_size)
+
+    # Header JSON & layout validation guards through public read_record_numpy.
+    bad_hdr_path = archive / "bad_hdr.bin"
+    for bad_hdr, width, match in [
+        (b"{not json", 0, "Invalid tensor record header"),
+        (b"[NaN, []]", 0, "Invalid tensor record header"),
+        (b"{}", 0, "Invalid tensor record index"),
+        (
+            json.dumps([[], [[0, [2], "bad_dtype"]]]).encode(),
+            8,
+            "Invalid tensor record layout",
+        ),
+        (json.dumps([[], [[0, [10], "float32"]]]).encode(), 8, "extends beyond"),
+        (json.dumps([[], [[0, [1], "float32"]]]).encode(), 128, "trailing or missing"),
+    ]:
+        hlen = len(bad_hdr)
+        start = te.aligned_offset(hlen + 8)
+        payload = (
+            hlen.to_bytes(8, "little")
+            + bad_hdr
+            + b"\x00" * (start - 8 - hlen)
+            + b"\x00" * width
+        )
+        bad_hdr_path.write_bytes(cctx.compress(payload))
+        with pytest.raises(ValueError, match=match):
+            te.read_record_numpy(bad_hdr_path)
+
+    # Oversized header inside a valid zstd frame triggers read_record_into guard.
+    bad_rec = archive / "bad_hdr_size.bin"
+    bad_payload = (te.HEADER_LIMIT + 1).to_bytes(8, "little") + b"\x00" * 16
+    bad_rec.write_bytes(cctx.compress(bad_payload))
+    with pytest.raises(ValueError, match="header size"):
+        te.read_record_numpy(bad_rec)
+    assert hashlib.sha256(comp).hexdigest() == meta["sha256"]
+
+
+def test_reusable_sealed_manifest_validation_and_row_layouts(tmp_path):
+    """reusable_sealed_manifest rejects stale/malformed manifests and accepts valid flat/sqlite layouts."""
+    import hashlib
+    import json
+
+    root = tmp_path / "store"
+    root.mkdir()
+    assert ts.reusable_sealed_manifest(root, "rt", 10, 2, {}) is None
+
+    mf_path = root / "manifest.json"
+    mf_path.write_text("{bad json")
+    assert ts.reusable_sealed_manifest(root, "rt", 10, 2, {}) is None
+
+    mf_path.write_text("[]")
+    assert ts.reusable_sealed_manifest(root, "rt", 10, 2, {}) is None
+
+    mf_path.write_text(json.dumps({"parameters": "bad"}))
+    assert ts.reusable_sealed_manifest(root, "rt", 10, 2, {}) is None
+
+    pfile = root / "parameters.bin"
+    pbytes = b"0123456789"
+    pfile.write_bytes(pbytes)
+    pspec = {
+        "bytes": len(pbytes),
+        "sha256": hashlib.sha256(pbytes).hexdigest(),
+        "file": "parameters.bin",
+        "nbytes": 10,
+    }
+    base_mf = {
+        "schema": ts.TENSOR_STORE_SCHEMA,
+        "runtime_id": "rt",
+        "parameters": pspec,
+        "rows": {"k1": {"id": "k1"}},
+    }
+    mf_path.write_text(json.dumps(base_mf))
+    # Missing rows/ directory returns None.
+    assert ts.reusable_sealed_manifest(root, "rt", 10, 2, {}) is None
+
+    rows_dir = root / "rows"
+    rows_dir.mkdir()
+    # Empty rows/ returns None.
+    assert ts.reusable_sealed_manifest(root, "rt", 10, 2, {}) is None
+
+    # Flat row file matches inline manifest when n_rows <= thresh.
+    (rows_dir / "k1.json").write_text('{"id":"k1"}')
+    assert ts.reusable_sealed_manifest(root, "rt", 10, 2, {}) == base_mf
+    # Extra field mismatch invalidates reuse.
+    assert ts.reusable_sealed_manifest(root, "rt", 10, 2, {"tag": "v2"}) is None
+
+    # When n_rows > thresh, sqlite index is checked.
+    shard = rows_dir / "ab"
+    shard.mkdir()
+    (shard / "k2.json").write_text('{"id":"k2"}')
+    (shard / "k3.json").write_text('{"id":"k3"}')
+    sq = ts.write_sqlite_index(
+        root, [("k1", {"id": "k1"}), ("k2", {"id": "k2"}), ("k3", {"id": "k3"})]
+    )
+    sqlite_mf = {**base_mf, "rows_sqlite": sq}
+    sqlite_mf.pop("rows")
+    mf_path.write_text(json.dumps(sqlite_mf))
+    assert ts.reusable_sealed_manifest(root, "rt", 10, 2, {}) == sqlite_mf
+
+    # .unsealed marker invalidates reuse.
+    (root / ".unsealed").touch()
+    assert ts.reusable_sealed_manifest(root, "rt", 10, 2, {}) is None
+
+    # SqliteRowMap process-local reset on PID change (without requiring fork).
+    row_map = ts.SqliteRowMap(root / sq["file"], expected_count=3)
+    assert row_map["k1"] == {"id": "k1"}
+    row_map._pid = -1
+    assert row_map["k2"] == {"id": "k2"}
+    row_map._pid = -1
+    row_map.close()

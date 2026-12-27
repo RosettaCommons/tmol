@@ -47,6 +47,35 @@ def _assert_same(actual, expected, *, atol=1e-10, rtol=0):
         )
 
 
+def test_same_chi_well_in_both_precisions(api, backend, device, default_database):
+    # Rotate Ser chi1 through each boundary. Round the coordinates only once,
+    # so both scorers see the same atoms on the same side of the boundary.
+    angles = np.deg2rad(
+        np.repeat([-120, 0, 120], 7) + np.tile(np.arange(-3, 4), 3) * 1e-6
+    )
+    pose = api.extended_pose_stack_from_sequences(["ASL"] * len(angles), device=device)
+    ser = pose.packed_block_types.active_block_types[int(pose.block_type_ind[0, 1])]
+    indices = [
+        int(pose.block_coord_offset[0, 1]) + ser.atom_to_idx[a]
+        for a in ("N", "CA", "CB", "OG")
+    ]
+    coords = to_numpy(pose.coords).copy()
+    rotation = np.array([[1, 2, 2], [2, 1, -2], [-2, 2, -1]]) / 3
+    for xyz, angle in zip(coords, angles):
+        xyz[indices] = (
+            np.array(
+                [[1, 0, 0], [0, 0, 0], [0, 0, 1], [np.cos(angle), np.sin(angle), 1]]
+            )
+            @ rotation
+        )
+
+    score = backend.term_renderer("dunbrack", default_database, pose)()
+    with backend.double_precision():
+        single = to_numpy(score(backend.array(coords, np.float32)))
+        double = to_numpy(score(backend.array(coords, np.float64)))
+    np.testing.assert_allclose(single, double, rtol=1e-5, atol=1e-4)
+
+
 @pytest.mark.parametrize("kind", ["rotameric", "semirotameric", "empty"])
 @pytest.mark.parametrize("block_pairs", [False, True])
 def test_empty_families_preserve_scores_and_gradients(

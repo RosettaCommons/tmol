@@ -53,6 +53,25 @@ def test_rejects_npool_above_candidate_count(torch_device):
     energies = torch.randn(4, dtype=torch.float32, device=torch_device)
     with pytest.raises(ValueError):
         select_diverse_low_energy(energies, coords, npool=5, rmsdthreshold=1.0)
+    with pytest.raises(ValueError):
+        select_diverse_low_energy(energies, coords, npool=-1, rmsdthreshold=1.0)
+
+
+@pytest.mark.parametrize("n_candidates", [0, 3])
+@pytest.mark.parametrize("threshold", [0.0, 2.0])
+def test_select_diverse_low_energy_zero_npool(n_candidates, threshold, torch_device):
+    energies = torch.arange(n_candidates, dtype=torch.float32, device=torch_device)
+    coords = torch.zeros((n_candidates, 5, 3), dtype=torch.float32, device=torch_device)
+    selected, count = select_diverse_low_energy(
+        energies, coords, npool=0, rmsdthreshold=threshold
+    )
+    assert selected.shape == (0,)
+    assert selected.dtype == torch.int64
+    assert selected.device == torch_device
+    assert count.shape == ()
+    assert count.dtype == torch.int64
+    assert count.device == torch_device
+    assert int(count) == 0
 
 
 @pytest.mark.parametrize("threshold", [0.0, 0.5])
@@ -66,3 +85,24 @@ def test_nonfinite_rms_matches_sequential_eligibility(threshold):
     )
     assert selected.tolist() == [0, 2]
     assert count.item() == 2
+
+
+def test_select_diverse_low_energy_cuda_zero_sync():
+    if not torch.cuda.is_available():
+        pytest.skip("CUDA required")
+    device = torch.device("cuda")
+    torch.manual_seed(7)
+    coords = 2.0 * torch.randn((256, 30, 3), dtype=torch.float32, device=device)
+    energies = torch.randn(256, dtype=torch.float32, device=device)
+    select_diverse_low_energy(energies, coords, npool=128, rmsdthreshold=2.0)
+    torch.cuda.synchronize()
+    try:
+        torch.cuda.set_sync_debug_mode("error")
+        selected, n_diverse = select_diverse_low_energy(
+            energies, coords, npool=128, rmsdthreshold=2.0
+        )
+    finally:
+        torch.cuda.set_sync_debug_mode("default")
+    expected, expected_diverse = _sequential_selection(energies, coords, 128, 2.0)
+    assert int(n_diverse) == expected_diverse
+    torch.testing.assert_close(selected, expected, rtol=0.0, atol=0.0)

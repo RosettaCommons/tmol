@@ -395,3 +395,122 @@ def test_return_annotation():
     assert _convert_args(ret_valid)(1, 2) == 3
     assert _convert_args(ret_none)(1, 2) == 3
     assert _convert_args(ret_invalid)(1, 2) == "3"
+
+
+@pytest.mark.parametrize(
+    "annotation,expected_type,expected_val",
+    [(int | float, int, 3), (float | int, float, 3.0)],
+)
+def test_union_conversion_preserves_member_order(
+    annotation, expected_type, expected_val
+):
+    result = _get_converter(annotation)("3")
+    assert type(result) is expected_type
+    assert result == expected_val
+
+
+@pytest.mark.parametrize(
+    "annotation,value",
+    [
+        (Union[typing.Literal["x"], int], 3),
+        (Union[typing.Callable[[int], float], int], 3),
+        (typing.Any | int, 3),
+        (dict[str, int] | list[int], [2]),
+        (typing.TypedDict("Row", {"id": int}) | int, 3),
+    ],
+)
+def test_union_with_non_isinstance_members_falls_back(annotation, value):
+    _get_validator(annotation)(value)
+    assert _get_converter(annotation)(value) == value
+
+
+def test_generic_tuple_subclass_validation_and_conversion():
+    T = typing.TypeVar("T")
+
+    class GenericTuple(tuple, typing.Generic[T]):
+        pass
+
+    _get_validator(GenericTuple)((1, 2))
+    assert type(_get_converter(GenericTuple)((1, 2))) is tuple
+
+
+@pytest.mark.parametrize("deco", [_validate_args, _convert_args])
+def test_decorator_preserves_signature_and_defaults(deco):
+    import inspect
+
+    def raw(x: int = 1, /, *args: tuple, k: int = 4, **kwargs: dict):
+        return x, args, k, kwargs
+
+    wrapped = deco(raw)
+    assert wrapped(1, 2, 3, k=4, a="z") == (1, (2, 3), 4, {"a": "z"})
+    assert str(inspect.signature(wrapped, follow_wrapped=False)) == str(
+        inspect.signature(raw)
+    )
+    assert inspect.getfullargspec(wrapped).args == ["x"]
+    assert wrapped.__defaults__ == (1,)
+    assert wrapped.__kwdefaults__ == {"k": 4}
+
+    def collision(__tmol_fn: int):
+        return __tmol_fn
+
+    assert deco(collision)(7) == 7
+
+    def shadow_exc(x: int, TypeError=ValueError):
+        return x
+
+    with pytest.raises(TypeError, match="Invalid argument: x"):
+        deco(shadow_exc)(object())
+
+    class StrictMeta(type):
+        def __instancecheck__(cls, _value):
+            raise ValueError("not recognized")
+
+    class Strict(metaclass=StrictMeta):
+        pass
+
+    _get_validator(Strict | int)(3)
+    assert _get_converter(Strict | int)(3) == 3
+
+
+def test_validate_args_revalidates_stateful_default_and_ephemeral_classes_gc():
+    from tmol.types._torch import Tensor
+    from tmol.types._validators import _register_validator
+
+    class StatefulType:
+        pass
+
+    enabled = [True]
+
+    def check(_value):
+        if not enabled[0]:
+            raise TypeError("disabled")
+
+    _register_validator(lambda tp: tp is StatefulType, lambda _tp: check)
+
+    @_validate_args
+    def fn(x: StatefulType = 1):
+        return x
+
+    assert fn() == 1
+    enabled[0] = False
+    with pytest.raises(TypeError, match="Invalid argument: x"):
+        fn()
+
+    class LateRegistered:
+        pass
+
+    @_validate_args
+    def uses_list(values: list[LateRegistered]):
+        return len(values)
+
+    _register_validator(lambda tp: tp is LateRegistered, lambda _tp: lambda _v: None)
+    assert uses_list([1]) == 1
+
+    for op in (
+        lambda i: Tensor[float][i],
+        lambda i: (cls := type(f"DynV{i}", (), {}), _get_validator(cls))[0],
+        lambda i: (cls := type(f"DynC{i}", (), {}), _get_converter(cls))[0],
+    ):
+        refs = [weakref.ref(op(i)) for i in range(501, 1001)]
+        gc.collect()
+        assert sum(r() is not None for r in refs) == 0

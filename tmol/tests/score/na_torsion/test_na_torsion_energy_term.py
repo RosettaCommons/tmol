@@ -1,5 +1,6 @@
 """Torch module, higher-order autograd, and CUDA graph contracts."""
 
+import attr
 import numpy as np
 import pytest
 import torch
@@ -183,3 +184,25 @@ def test_pose_and_rotamer_indices_without_connections(
         assert bool((a[-1] == -1).all())
     assert actual[0][3].tolist() == [[[True, False]]]
     assert actual[1][4].tolist() == [[True, False]]
+
+
+def test_native_torsion_periodic_means_and_strided_coords(dna_pdb, torch_device):
+    """Shifting a bin mean by whole turns preserves its energy and gradient."""
+    term, pose = _term_and_pose(dna_pdb, torch_device)
+    means = term.params.backbone_means.round()
+    term.params = attr.evolve(term.params, backbone_means=means)
+    scorer = term.render_block_pair_scoring_module(pose)
+    coords = pose.coords.double().transpose(-1, -2).contiguous().transpose(-1, -2)
+    coords.requires_grad_(True)
+    assert not coords.is_contiguous()
+
+    def evaluate(module):
+        values = module(coords)
+        return values, torch.autograd.grad(values.sum(), coords)[0]
+
+    expected = evaluate(scorer)
+    # Integer means stay exactly representable in both float32 parameter tables.
+    term.params = attr.evolve(term.params, backbone_means=means + 1440.0)
+    actual = evaluate(term.render_block_pair_scoring_module(pose))
+    for x, y in zip(actual, expected):
+        torch.testing.assert_close(x, y, rtol=1e-12, atol=1e-12)
