@@ -205,11 +205,9 @@ class _TorchRelaxExecution:
             and isinstance(weight, (int, float))
         ):
             val = _coerce_weight_float(weight, sfxn._weights.dtype)
-            if not math.isfinite(val):
-                sfxn.set_weight(channel, weight)
-                self._stage_weights.pop(id(sfxn), None)
-                return
-            if val != 0.0 and not sfxn.score_type_covered_by_contained_term(channel):
+            if not math.isfinite(val) or (
+                val != 0.0 and not sfxn.score_type_covered_by_contained_term(channel)
+            ):
                 sfxn.set_weight(channel, weight)
                 self._stage_weights.pop(id(sfxn), None)
                 return

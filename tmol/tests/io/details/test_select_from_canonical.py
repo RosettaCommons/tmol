@@ -473,6 +473,35 @@ def test_take_block_type_atoms_from_canonical(torch_device, ubq_pdb):
     numpy.testing.assert_array_equal(occupancy[0, 1:][real_atoms[0, 1:]], 0.5)
 
 
+def test_canonical_atom_gather_preserves_strides_and_gradients(torch_device, ubq_pdb):
+    co = _default_canonical_ordering()
+    pbt = _default_packed_block_types(torch_device)
+    cf = _canonical_form_from_pdb(co, ubq_pdb, torch_device, residue_end=4)
+    present = not_any_nancoord(cf.coords)
+    types, _ = _assign(co, pbt, cf, present=present)
+    coords = cf.coords.transpose(2, 3).contiguous().transpose(2, 3).requires_grad_()
+    metadata = numpy.arange(present.numel(), dtype=numpy.float32).reshape(
+        present.shape
+    )[..., ::-1]
+    result, _, real, atom, occ, _ = _take_block_type_atoms_from_canonical(
+        pbt, types, coords, present, metadata
+    )
+    p, b, a = real.nonzero(as_tuple=True)
+    src = (p, b, atom)
+    torch.testing.assert_close(
+        result[p, b, a], coords[src], rtol=0, atol=0, equal_nan=True
+    )
+    expected = torch.zeros_like(coords)
+    expected[src] = 1
+    torch.testing.assert_close(
+        torch.autograd.grad(result.sum(), coords)[0], expected, rtol=0, atol=0
+    )
+    numpy.testing.assert_array_equal(
+        occ[real.cpu().numpy()], metadata[tuple(i.cpu().numpy() for i in src)]
+    )
+    assert not numpy.shares_memory(occ, metadata)
+
+
 def variants_from_yaml(yml_string):
     raw = yaml.safe_load(yml_string)
     raw = _normalize_bond_tuples(raw)

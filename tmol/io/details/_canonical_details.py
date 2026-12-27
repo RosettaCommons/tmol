@@ -21,6 +21,7 @@ from tmol_core.io.canonical_records import (  # noqa: F401
 from tmol.types._array import NDArray
 from tmol.types._functional import _validate_args
 from tmol.types._torch import Tensor
+from tmol.utility._device import _numpy_from_tensors
 from tmol.utility._auto_number import AutoNumber
 from tmol_core.io import canonical as _canonical
 from tmol_core.io import canonical_selection as _sel
@@ -33,7 +34,6 @@ from tmol_core.io.disulfides import (
     resolve_disulfides,
 )
 from tmol_core.io.methyl_branches import (
-    _ORIENTATION_ROUNDOFF_BOUND,
     _normalized_methyl_volume,
     methyl_type_tables_np,
 )
@@ -125,21 +125,18 @@ def _find_cyclic_closures(
         or len(conn.up_atom_for_co_restype) == 0
     ):
         return explicit
-    partners = torch.from_numpy(
-        _sel.canonical_cycles(
-            res_types.to(torch.int64).cpu().numpy(),
-            chain_id.cpu().numpy(),
-            conn.up_atom_for_co_restype,
-            conn.down_atom_for_co_restype,
-            coords.detach().cpu().numpy(),
-            explicit.cpu().numpy(),
-            cutoff_dis,
-        )
-    ).to(device)
-    pose, last = (partners >= 0).nonzero(as_tuple=True)
-    return torch.cat(
-        (explicit, torch.stack((pose, last, partners[pose, last]), dim=1)), dim=0
+    partners = _sel.canonical_cycles(
+        res_types.to(torch.int64).cpu().numpy(),
+        chain_id.cpu().numpy(),
+        conn.up_atom_for_co_restype,
+        conn.down_atom_for_co_restype,
+        coords.detach().cpu().numpy(),
+        explicit.cpu().numpy(),
+        cutoff_dis,
     )
+    pose, last = numpy.nonzero(partners >= 0)
+    found = numpy.column_stack((pose, last, partners[pose, last]))
+    return torch.cat((explicit, torch.as_tensor(found, device=device)), dim=0)
 
 
 @_validate_args
@@ -263,10 +260,6 @@ def _methyl_swap_mask(defining: torch.Tensor, desired: torch.Tensor) -> torch.Te
     else:
         vol_src = vol_src.to(torch.float64)
     volume = _normalized_methyl_volume(vol_src)
-    if bool((volume.abs() <= _ORIENTATION_ROUNDOFF_BOUND).any()):
-        raise ValueError(
-            "Cannot canonically name a planar or numerically unresolved methyl-branch center"
-        )
     return (volume * desired < 0).to(defining.device)
 
 
@@ -391,15 +384,9 @@ def _assign_block_types(
 ) -> Tuple[
     Tensor[torch.int64][:, :], Tensor[torch.int64][:, :, :, 2], InterBlockBondsep
 ]:
-    pbt = packed_block_types
-    _annotate_packed_block_types_w_canonical_res_order(canonical_ordering, pbt)
-    _annotate_packed_block_types_w_dslf_conn_inds(pbt)
-
-    selected, connections = _sel.select_and_wire_canonical_host(
+    return _wire_block_types(
         canonical_ordering,
-        pbt.active_block_types,
-        pbt._canonical_selection_host,
-        pbt._conjugation_metadata,
+        packed_block_types,
         present=atom_is_present.cpu().numpy(),
         chains=chain_id.cpu().numpy(),
         types=res_types.cpu().numpy(),
@@ -411,16 +398,27 @@ def _assign_block_types(
             None if covalent_bonds64 is None else covalent_bonds64.cpu().numpy()
         ),
         metal_rows=metal_connections,
+    )
+
+
+def _wire_block_types(canonical_ordering, pbt, **host_fields):
+    _annotate_packed_block_types_w_canonical_res_order(canonical_ordering, pbt)
+    _annotate_packed_block_types_w_dslf_conn_inds(pbt)
+    selected, connections = _sel.select_and_wire_canonical_host(
+        canonical_ordering,
+        pbt.active_block_types,
+        pbt._canonical_selection_host,
+        pbt._conjugation_metadata,
+        **host_fields,
         max_n_conn=pbt.max_n_conn,
         logger=logger,
         strict_error_cls=RuntimeError,
     )
-    block_type_ind64 = torch.from_numpy(selected.astype(numpy.int64)).to(pbt.device)
-    inter_residue_connections64 = torch.from_numpy(connections.astype(numpy.int64)).to(
-        pbt.device
+    return (
+        torch.as_tensor(selected, dtype=torch.int64, device=pbt.device),
+        torch.as_tensor(connections, dtype=torch.int64, device=pbt.device),
+        InterBlockBondsep.from_pbt(pbt, selected, connections),
     )
-    inter_block_bondsep = InterBlockBondsep.from_pbt(pbt, selected, connections)
-    return (block_type_ind64, inter_residue_connections64, inter_block_bondsep)
 
 
 def _annotate_pbt_w_hydrogen_parents(pbt: PackedBlockTypes):
@@ -466,30 +464,14 @@ def _take_block_type_atoms_from_canonical(
     assert hasattr(pbt, "canonical_ordering_annotation")
     can_ann = pbt.canonical_ordering_annotation
     device = pbt.device
-    n_poses, max_n_blocks = block_types64.shape
-    real_block_types = block_types64 != -1
-    real_atoms = torch.zeros(
-        (n_poses, max_n_blocks, pbt.max_n_atoms), dtype=torch.bool, device=device
-    )
-    real_atoms[real_block_types] = pbt.atom_is_real[block_types64[real_block_types]]
-    canonical_atom_inds = torch.full(
-        (n_poses, max_n_blocks, pbt.max_n_atoms), -1, dtype=torch.int64, device=device
-    )
-    canonical_atom_inds[real_block_types] = can_ann.bt_canonical_atom_ind_map[
-        block_types64[real_block_types]
-    ]
-    nz_p, nz_b, _ = torch.nonzero(real_atoms, as_tuple=True)
-    block_coords = torch.zeros(
-        (n_poses, max_n_blocks, pbt.max_n_atoms, 3), dtype=torch.float32, device=device
-    )
-    missing_atoms = torch.zeros(
-        (n_poses, max_n_blocks, pbt.max_n_atoms), dtype=torch.bool, device=device
-    )
-    real_can_inds = canonical_atom_inds[real_atoms]
-    block_coords[real_atoms] = coords[nz_p, nz_b, real_can_inds]
-    missing_atoms[real_atoms] = torch.logical_not(
-        atom_is_present[nz_p, nz_b, real_can_inds]
-    )
+    real_atoms = (block_types64 != -1).unsqueeze(-1) & pbt.atom_is_real[block_types64]
+    p, b, a = torch.nonzero(real_atoms, as_tuple=True)
+    real_can_inds = can_ann.bt_canonical_atom_ind_map[block_types64[p, b], a]
+    src = (p, b, real_can_inds)
+    block_coords = coords.new_zeros((*real_atoms.shape, 3), device=device)
+    block_coords[p, b, a] = coords[src]
+    missing_atoms = torch.zeros_like(real_atoms)
+    missing_atoms[p, b, a] = ~atom_is_present[src]
 
     _validate_ligand_hydrogens(ligand_hydrogens)
     regen_info = getattr(pbt, "_hydrogens_regenerated_info", None)
@@ -514,26 +496,21 @@ def _take_block_type_atoms_from_canonical(
             )
         missing_atoms |= rebuild
 
-    canonical_atom_occupancy = canonical_atom_b_factor = None
     if atom_occupancy is not None or atom_b_factor is not None:
-        real_n = real_atoms.cpu().numpy()
-        src = (nz_p.cpu().numpy(), nz_b.cpu().numpy(), real_can_inds.cpu().numpy())
+        pose, block, local, atom = _numpy_from_tensors(p, b, a, real_can_inds)
 
-        def block_layout(values):
-            if values is None:
-                return None
-            laid = numpy.zeros(real_n.shape, dtype=numpy.float32)
-            laid[real_n] = values[src]
-            return laid
-
-        canonical_atom_occupancy = block_layout(atom_occupancy)
-        canonical_atom_b_factor = block_layout(atom_b_factor)
+    def block_layout(values):
+        if values is None:
+            return None
+        result = numpy.zeros(real_atoms.shape, dtype=numpy.float32)
+        result[pose, block, local] = values[pose, block, atom]
+        return result
 
     return (
         block_coords,
         missing_atoms,
         real_atoms,
         real_can_inds,
-        canonical_atom_occupancy,
-        canonical_atom_b_factor,
+        block_layout(atom_occupancy),
+        block_layout(atom_b_factor),
     )

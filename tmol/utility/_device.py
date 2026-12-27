@@ -40,6 +40,8 @@ def _numpy_from_tensors(*tensors: torch.Tensor) -> tuple[numpy.ndarray, ...]:
     device = tensors[0].device
     if any(x.device != device for x in tensors):
         raise ValueError("metadata tensors must share a device")
+    if device.type == "cpu":
+        return tuple(x.detach().numpy() for x in tensors)
     cuda = device.type == "cuda"
     host = [x.detach().to("cpu", non_blocking=cuda) for x in tensors]
     if cuda:
