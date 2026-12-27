@@ -475,7 +475,9 @@ template <
     typename Energy2bT,
     typename CurT,
     typename Meta>
-__device__ __forceinline__ Sum total_energy_stride(
+// Full-energy reseeds are infrequent. Share their scan across cooling and
+// final scoring instead of extending the proposal loop's live register set.
+__device__ __noinline__ Sum total_energy_stride(
     AnnealerGraphView<Energy2bT> const& g_ig,
     int n_res,
     int rank,
@@ -609,62 +611,25 @@ __device__ __forceinline__ double evaluate_proposed_move(
                                       g_ig.energy1b + first + local_prev_rot)))
                                : 0.0;
 
-  // Fetch both reverse chunk offsets before following either dependent load.
-  // Within one chunk the old and new rotamers share the same sparse offset.
-  struct PairOffsets {
-    int64_t next, prev;
-    int neighbor_offset;
-  };
-  auto sum_edges = [&](auto same_chunk_tag) {
-    constexpr bool same_chunk = decltype(same_chunk_tag)::value;
-    auto offsets = [&](int64_t edge) {
-      int2 const e = __ldg(g_ig.edge_pack + edge);
-      auto const nb = ig_chunk_pos<ChunkSize>(cur_ptr[e.x], chunk_size);
-      int64_t const base = e.y + int64_t(nb.index) * proposed.count;
-      int64_t const next = __ldg(g_ig.chunk_offsets + base + proposed.index);
-      int64_t const prev =
-          same_chunk ? next : __ldg(g_ig.chunk_offsets + base + previous.index);
-      return PairOffsets{next, prev, nb.offset};
+  // Each chunk-table index fits int32 (validated before launch). Energy
+  // offsets stay int64. Load both sparse offsets before following either.
+  for (int64_t edge = int64_t(row_begin) + tid_lane; edge < row_end;
+       edge += TileSize) {
+    int2 const e = __ldg(g_ig.edge_pack + edge);
+    auto const nb = ig_chunk_pos<ChunkSize>(cur_ptr[e.x], chunk_size);
+    int const base = e.y + nb.index * proposed.count;
+    int64_t const next = __ldg(g_ig.chunk_offsets + (base + proposed.index));
+    int64_t const prev =
+        proposed.index == previous.index
+            ? next
+            : __ldg(g_ig.chunk_offsets + (base + previous.index));
+    auto read = [&](int64_t off, IgChunk rot) -> double {
+      int64_t const entry = ChunkSize
+                                ? int64_t(nb.offset * rot.size + rot.offset)
+                                : int64_t(nb.offset) * rot.size + rot.offset;
+      return off < 0 ? 0.0 : double(load_energy2b(g_ig.energy2b, off + entry));
     };
-    auto add_delta = [&](PairOffsets off) {
-      if constexpr (same_chunk) {
-        if (off.next < 0) return;
-        int64_t const base =
-            off.next + int64_t(off.neighbor_offset) * proposed.size;
-        acc += double(load_energy2b(g_ig.energy2b, base + proposed.offset))
-               - double(load_energy2b(g_ig.energy2b, base + previous.offset));
-      } else {
-        auto read = [&](int64_t offset, IgChunk rot) -> double {
-          return offset < 0
-                     ? 0.0
-                     : double(load_energy2b(
-                           g_ig.energy2b,
-                           offset + int64_t(off.neighbor_offset) * rot.size
-                               + rot.offset));
-        };
-        acc += read(off.next, proposed) - read(off.prev, previous);
-      }
-    };
-    int64_t edge = int64_t(row_begin) + tid_lane;
-    if (row_end - row_begin <= TileSize) {
-      if (edge < row_end) add_delta(offsets(edge));
-    } else {
-      for (; edge < row_end; edge += 2 * TileSize) {
-        auto const first = offsets(edge);
-        if (edge + TileSize < row_end) {
-          auto const second = offsets(edge + TileSize);
-          add_delta(first);
-          add_delta(second);
-        } else {
-          add_delta(first);
-        }
-      }
-    }
-  };
-  if (proposed.index == previous.index) {
-    sum_edges(std::true_type{});
-  } else {
-    sum_edges(std::false_type{});
+    acc += read(next, proposed) - read(prev, previous);
   }
   return tile_sum<TileSize>(g, acc);
 }
@@ -810,6 +775,25 @@ __device__ __forceinline__ MoveProposal sample_quench_proposal(
   return p;
 }
 
+// Keep the rare exact comparison out of the trajectory's register allocation.
+static __device__ __noinline__ bool exact_accept(double z, float u) {
+  return double(u) < exp(z);
+}
+
+// u is in [2^-33, 1], so log(u) is in [-23, 0]. Near a decision
+// boundary, __logf and the rounded float product each err by < 1e-5
+// there. Outside the conservative guard band the sign is unambiguous.
+// Keep the libdevice comparison inside it, including ties at u == 1.
+__device__ __forceinline__ bool accept_move(
+    double delta, double inv_temp, float u) {
+  if (delta <= 0.0) return true;
+  float const z = float(delta) * float(inv_temp);
+  float const d = z - __logf(u);
+  if (d > 0.0001f) return true;
+  if (d < -0.0001f) return false;
+  return exact_accept(delta * inv_temp, u);
+}
+
 template <
     int ChunkSize,
     int TileSize,
@@ -853,10 +837,9 @@ __device__ __forceinline__ void eval_spec_step(
       p.e1b_new,
       chunk_size);
   if (lane == 0) {
-    bool const acc = Metropolis ? (total_delta_e <= 0.0
-                                   || static_cast<double>(p.accept_rand)
-                                          < exp(total_delta_e * inv_temp))
-                                : (total_delta_e < 0.0);
+    bool const acc = Metropolis
+                         ? accept_move(total_delta_e, inv_temp, p.accept_rand)
+                         : (total_delta_e < 0.0);
     out = {total_delta_e, p.res, p.local_new_rot, acc ? 1 : 0};
   }
 }
@@ -916,6 +899,13 @@ __device__ void run_cooling_phase(
   int n_steps = 0;
   int const steps =
       int(n_rotamers * (High ? S::inner_mult_hitemp : S::inner_mult_lotemp));
+  // On short, sparse hot trajectories, a single tile can advance the state
+  // without block-wide proposal arbitration. Preserve the CTA energy tree
+  // and only switch when the 10,000-step recalculation cannot occur.
+  bool const single =
+      High && is_spec
+      && std::is_same_v<Meta, SharedResMeta> && steps <= 9999 / rounds
+      && int64_t(meta.row_end(n_res - 1)) - meta.row_begin(0) <= 8LL * n_res;
   int parity = 0;
 
   for (int i = 0; i < rounds; ++i) {
@@ -923,7 +913,7 @@ __device__ void run_cooling_phase(
     uint64_t const round_base =
         rng_base + static_cast<uint64_t>(i) * static_cast<uint64_t>(steps);
 
-    if constexpr (is_spec) {
+    if (is_spec && !single) {
       // Each lane prepares one state-independent proposal. Rejected lookahead
       // is retried against the new assignment, reusing only its RNG and static
       // graph metadata (never a previous rotamer or an acceptance decision).
@@ -987,7 +977,7 @@ __device__ void run_cooling_phase(
           energy = recompute_energy();
         }
       }
-    } else {
+    } else if (!is_spec || tile_idx == 0) {
       MoveProposal batch{};
       for (int j = 0; j < steps; ++j) {
         int const lane = j & (TileSize - 1);
@@ -1022,11 +1012,7 @@ __device__ void run_cooling_phase(
         float const accept_rand = g.shfl(batch.accept_rand, lane);
         int accept = 0;
         if (tid_lane == 0) {
-          accept = (total_delta_e <= 0.0
-                    || static_cast<double>(accept_rand)
-                           < exp(total_delta_e * inv_temp))
-                       ? 1
-                       : 0;
+          accept = accept_move(total_delta_e, inv_temp, accept_rand);
         }
         if (g.shfl(accept, 0)) {
           g.sync();
@@ -1040,7 +1026,7 @@ __device__ void run_cooling_phase(
             }
           }
         }
-        if (++n_steps >= 10000) {
+        if (!is_spec && ++n_steps >= 10000) {
           n_steps = 0;
           energy = recompute_energy();
         }
