@@ -63,25 +63,32 @@ TMOL_DEVICE_FUNC Real score_hbond(
   int const base = ctx.derived_atom_inds[acceptor][1];
   if (donor < 0 || base < 0) return Real(0);
   int const base0 = ctx.derived_atom_inds[acceptor][2];
-  auto const D = ctx.rot_coords[donor];
-  auto const B = ctx.rot_coords[base];
-  auto const B0 = hbond_load_base_coord<Real>(ctx.rot_coords, base0);
+  auto load_D = [&]() { return ctx.rot_coords[donor]; };
+  auto load_B = [&]() { return ctx.rot_coords[base]; };
+  auto load_B0 = [&]() {
+    return hbond_load_base_coord<Real>(ctx.rot_coords, base0);
+  };
   TMOL_DEVICE_REF(auto const) pair = ctx.pair_params[donor_type][acceptor_type];
   TMOL_DEVICE_REF(auto const)
   poly = ctx.pair_polynomials[donor_type][acceptor_type];
   if constexpr (Mode == PairEvaluationMode::Energy) {
-    return Score::V(D, H, A, B, B0, pair, poly, ctx.global_params[0]);
+    return Score::V_lazy(
+        load_D, H, A, load_B, load_B0, pair, poly, ctx.global_params[0]);
   } else {
-    auto const result =
-        Score::V_dV(D, H, A, B, B0, pair, poly, ctx.global_params[0]);
     using Grad = typename Ctx::Gradient;
     Real const weight = Mode == PairEvaluationMode::Backward
                             ? upstream
                             : hbond_score_weight<Real>(ctx);
-    auto add = [&] TMOL_DEVICE_FUNC(int atom, Vec<Real, 3> grad) {
+    auto emit = [&] TMOL_DEVICE_FUNC(int slot, Vec<Real, 3> grad) {
+      int const atom = slot == 0   ? donor
+                       : slot == 1 ? hydrogen
+                       : slot == 2 ? acceptor
+                       : slot == 3 ? base
+                                   : base0;
       if (atom < 0) return;
+#pragma unroll
       for (int j = 0; j < 3; ++j) {
-        if (grad[j] == 0) continue;
+        if (grad[j] == Real(0)) continue;
         if constexpr (Mode == PairEvaluationMode::Backward) {
           common::accumulate<Dev, Real>::add(
               ctx.dV_dcoords[atom][j], weight * grad[j]);
@@ -91,12 +98,9 @@ TMOL_DEVICE_FUNC Real score_hbond(
         }
       }
     };
-    add(donor, result.dV_dD);
-    add(hydrogen, result.dV_dH);
-    add(acceptor, result.dV_dA);
-    add(base, result.dV_dB);
-    add(base0, result.dV_dB0);
-    return Mode == PairEvaluationMode::Backward ? Real(0) : result.V;
+    Real const E = Score::V_dV_emit(
+        load_D, H, A, load_B, load_B0, pair, poly, ctx.global_params[0], emit);
+    return Mode == PairEvaluationMode::Backward ? Real(0) : E;
   }
 }
 

@@ -35,6 +35,82 @@ TMOL_HOST_DEVICE_FUNC int rotamer_bin(Real chi) {
   return chi < 0 ? 2 : 0;
 }
 
+// Exact FP64 rotamer bin tie-breaker for FP32 chi angles near 0 or +-2pi/3.
+// Avoids libdevice atan2(double, double) in FP32 kernels by classifying
+// (cosine, sine) directly against tan(+-2pi/3) = -+sqrt(3).
+TMOL_HOST_DEVICE_FUNC int rotamer_bin_exact_fp64(
+    Vec<float, 3> const& i,
+    Vec<float, 3> const& j,
+    Vec<float, 3> const& k,
+    Vec<float, 3> const& l) {
+  Vec<double, 3> const I{double(i[0]), double(i[1]), double(i[2])};
+  Vec<double, 3> const J{double(j[0]), double(j[1]), double(j[2])};
+  Vec<double, 3> const K{double(k[0]), double(k[1]), double(k[2])};
+  Vec<double, 3> const L{double(l[0]), double(l[1]), double(l[2])};
+  auto const F = I - J;
+  auto const G = J - K;
+  auto const H = L - K;
+  auto const A = F.cross(G);
+  auto const B = H.cross(G);
+  double const norm_G = G.norm();
+  double sine = (A.dot(H)) * norm_G;
+  if (sine == 0.0) sine = -0.0;
+  double const cosine = A.dot(B);
+  if (tmol::portable::math::isnan(sine) || tmol::portable::math::isnan(cosine))
+    return 0;
+  if (cosine >= 0.0) return sine < 0.0 ? 2 : 0;
+  constexpr double sqrt3 = 1.73205080756887729353;
+  double const thresh = sqrt3 * (-cosine);
+  if (sine > 0.0) return sine < thresh ? 1 : 0;
+  return (-sine) <= thresh ? 1 : 2;
+}
+
+// Emits Blondel/Karplus dihedral gradients one atom at a time without
+// calling atan2 or holding four 3-vectors live simultaneously.
+template <typename Real>
+TMOL_HOST_DEVICE_FUNC Real dihedral_v_fast(
+    Vec<Real, 3> const& I,
+    Vec<Real, 3> const& J,
+    Vec<Real, 3> const& K,
+    Vec<Real, 3> const& L) {
+  auto const F = I - J;
+  auto const G = J - K;
+  auto const H = L - K;
+  auto const A = F.cross(G);
+  auto const B = H.cross(G);
+  Real sine = (A.dot(H)) * G.norm();
+  if (sine == Real(0)) sine = -Real(0);
+  Real const cosine = A.dot(B);
+  if (tmol::portable::math::isnan(sine) || tmol::portable::math::isnan(cosine))
+    return Real(0);
+  return tmol::portable::math::atan2(sine, cosine);
+}
+
+template <typename Real, typename EmitAtom>
+TMOL_HOST_DEVICE_FUNC void dihedral_grad_emit(
+    Vec<Real, 3> const& I,
+    Vec<Real, 3> const& J,
+    Vec<Real, 3> const& K,
+    Vec<Real, 3> const& L,
+    Real scale,
+    EmitAtom&& emit_atom) {
+  auto const F = I - J;
+  auto const G = J - K;
+  auto const H = L - K;
+  auto const cA = F.cross(G);
+  auto const cB = H.cross(G);
+  Real const norm_G = G.norm();
+  Real const inv_norm_G = Real(1) / norm_G;
+  auto const A = cA * (Real(1) / cA.dot(cA));
+  auto const B = cB * (Real(1) / cB.dot(cB));
+  Real const fg = F.dot(G) * inv_norm_G;
+  Real const hg = H.dot(G) * inv_norm_G;
+  emit_atom(0, (scale * (-norm_G)) * A);
+  emit_atom(1, (scale * (norm_G + fg)) * A - (scale * hg) * B);
+  emit_atom(2, (scale * (-fg)) * A + (scale * (hg - norm_G)) * B);
+  emit_atom(3, (scale * norm_G) * B);
+}
+
 template <typename T>
 TMOL_HOST_DEVICE_FUNC T load_ro(T const* ptr) {
 #ifdef __CUDA_ARCH__
@@ -44,12 +120,12 @@ TMOL_HOST_DEVICE_FUNC T load_ro(T const* ptr) {
 #endif
 }
 
-// Separable cubic B-spline basis along one periodic axis.
+// Compact separable cubic B-spline axis (base, f, inv_step) to keep live
+// register pressure low across 2D and 3D evaluations.
 template <typename Real, bool Derivs>
 struct CubicAxis {
   int base;
-  Real w[4];
-  Real dw[4];
+  Real f;
   Real inv_step;
 
   TMOL_HOST_DEVICE_FUNC static CubicAxis make(
@@ -62,24 +138,12 @@ struct CubicAxis {
     a.inv_step = Real(1) / step;
     Real const x = wrap / step;
     int const idx = static_cast<int>(tmol::portable::math::floor(x));
-    Real const f = x - Real(idx);
+    a.f = x - Real(idx);
     a.base = idx - 1;
-    Real const f2 = f * f;
-    a.w[3] = Real(1.0 / 6.0) * f2 * f;
-    a.w[0] = Real(1.0 / 6.0) + Real(0.5) * (f2 - f) - a.w[3];
-    a.w[2] = f + a.w[0] - Real(2.0) * a.w[3];
-    a.w[1] = Real(1.0) - a.w[0] - a.w[2] - a.w[3];
-    if constexpr (Derivs) {
-      a.dw[3] = Real(0.5) * f2;
-      a.dw[0] = (f - Real(0.5)) - a.dw[3];
-      a.dw[2] = Real(1.0) + a.dw[0] - Real(2.0) * a.dw[3];
-      a.dw[1] = -a.dw[0] - a.dw[2] - a.dw[3];
-    }
     return a;
   }
 
-  TMOL_HOST_DEVICE_FUNC void wrapped_offsets(
-      int64_t size, int64_t stride, int64_t out[4]) const {
+  TMOL_HOST_DEVICE_FUNC int wrapped_start(int64_t size) const {
     int const s = static_cast<int>(size);
     int b = base;
     if (b == -1)
@@ -88,10 +152,44 @@ struct CubicAxis {
       b %= s;
       if (b < 0) b += s;
     }
-#pragma unroll
-    for (int t = 0; t < 4; ++t) {
-      out[t] = static_cast<int64_t>(b) * stride;
-      if (++b == s) b = 0;
+    return b;
+  }
+
+  TMOL_HOST_DEVICE_FUNC void weights(
+      Real& w0, Real& w1, Real& w2, Real& w3) const {
+    Real const f2 = f * f;
+    w3 = Real(1.0 / 6.0) * f2 * f;
+    w0 = Real(1.0 / 6.0) + Real(0.5) * (f2 - f) - w3;
+    w2 = f + w0 - Real(2.0) * w3;
+    w1 = Real(1.0) - w0 - w2 - w3;
+  }
+
+  TMOL_HOST_DEVICE_FUNC void dweights(
+      Real& dw0, Real& dw1, Real& dw2, Real& dw3) const {
+    Real const f2 = f * f;
+    dw3 = Real(0.5) * f2;
+    dw0 = (f - Real(0.5)) - dw3;
+    dw2 = Real(1.0) + dw0 - Real(2.0) * dw3;
+    dw1 = -dw0 - dw2 - dw3;
+  }
+
+  TMOL_HOST_DEVICE_FUNC void weight_at(int t, Real& w, Real& dw) const {
+    Real const f2 = f * f;
+    Real const w3 = Real(1.0 / 6.0) * f2 * f;
+    Real const w0 = Real(1.0 / 6.0) + Real(0.5) * (f2 - f) - w3;
+    Real const w2 = f + w0 - Real(2.0) * w3;
+    w = (t == 0)   ? w0
+        : (t == 1) ? (Real(1.0) - w0 - w2 - w3)
+                   : (t == 2 ? w2 : w3);
+    if constexpr (Derivs) {
+      Real const dw3 = Real(0.5) * f2;
+      Real const dw0 = (f - Real(0.5)) - dw3;
+      Real const dw2 = Real(1.0) + dw0 - Real(2.0) * dw3;
+      dw = (t == 0)   ? dw0
+           : (t == 1) ? (-dw0 - dw2 - dw3)
+                      : (t == 2 ? dw2 : dw3);
+    } else {
+      dw = Real(0);
     }
   }
 };
@@ -99,31 +197,51 @@ struct CubicAxis {
 template <typename Real, bool Derivs>
 TMOL_HOST_DEVICE_FUNC void eval_cubic_2d(
     Real const* data,
-    int64_t const off0[4],
-    int64_t const off1[4],
+    int64_t size0,
+    int64_t stride0,
+    int64_t size1,
+    int64_t stride1,
     CubicAxis<Real, Derivs> const& a0,
     CubicAxis<Real, Derivs> const& a1,
     Real& val,
     Real& d0,
     Real& d1) {
+  int const s0 = static_cast<int>(size0);
+  int const s1 = static_cast<int>(size1);
+  int b0 = a0.wrapped_start(size0);
+  int const b1_start = a1.wrapped_start(size1);
+
+  Real w1_0, w1_1, w1_2, w1_3;
+  a1.weights(w1_0, w1_1, w1_2, w1_3);
+  Real dw1_0 = Real(0), dw1_1 = Real(0), dw1_2 = Real(0), dw1_3 = Real(0);
+  if constexpr (Derivs) a1.dweights(dw1_0, dw1_1, dw1_2, dw1_3);
+
   val = Real(0);
   d0 = Real(0);
   d1 = Real(0);
 #pragma unroll
   for (int i = 0; i < 4; ++i) {
-    Real const* row = data + off0[i];
+    Real const* row = data + static_cast<int64_t>(b0) * stride0;
+    if (++b0 == s0) b0 = 0;
+    int b1 = b1_start;
     Real r = Real(0);
     Real dr1 = Real(0);
-#pragma unroll
-    for (int j = 0; j < 4; ++j) {
-      Real const c = load_ro(row + off1[j]);
-      r += a1.w[j] * c;
-      if constexpr (Derivs) dr1 += a1.dw[j] * c;
-    }
-    val += a0.w[i] * r;
+    auto accum_j = [&](Real w1, Real dw1) {
+      Real const c = load_ro(row + static_cast<int64_t>(b1) * stride1);
+      if (++b1 == s1) b1 = 0;
+      r += w1 * c;
+      if constexpr (Derivs) dr1 += dw1 * c;
+    };
+    accum_j(w1_0, dw1_0);
+    accum_j(w1_1, dw1_1);
+    accum_j(w1_2, dw1_2);
+    accum_j(w1_3, dw1_3);
+    Real w0_i, dw0_i;
+    a0.weight_at(i, w0_i, dw0_i);
+    val += w0_i * r;
     if constexpr (Derivs) {
-      d0 += a0.dw[i] * r;
-      d1 += a0.w[i] * dr1;
+      d0 += dw0_i * r;
+      d1 += w0_i * dr1;
     }
   }
   if constexpr (Derivs) {
@@ -135,9 +253,12 @@ TMOL_HOST_DEVICE_FUNC void eval_cubic_2d(
 template <typename Real, bool Derivs>
 TMOL_HOST_DEVICE_FUNC void eval_cubic_3d(
     Real const* data,
-    int64_t const off0[4],
-    int64_t const off1[4],
-    int64_t const off2[4],
+    int64_t size0,
+    int64_t stride0,
+    int64_t size1,
+    int64_t stride1,
+    int64_t size2,
+    int64_t stride2,
     CubicAxis<Real, Derivs> const& a0,
     CubicAxis<Real, Derivs> const& a1,
     CubicAxis<Real, Derivs> const& a2,
@@ -145,38 +266,62 @@ TMOL_HOST_DEVICE_FUNC void eval_cubic_3d(
     Real& d0,
     Real& d1,
     Real& d2) {
+  int const s0 = static_cast<int>(size0);
+  int const s1 = static_cast<int>(size1);
+  int const s2 = static_cast<int>(size2);
+  int b0 = a0.wrapped_start(size0);
+  int const b1_start = a1.wrapped_start(size1);
+  int const b2_start = a2.wrapped_start(size2);
+
+  Real w2_0, w2_1, w2_2, w2_3;
+  a2.weights(w2_0, w2_1, w2_2, w2_3);
+  Real dw2_0 = Real(0), dw2_1 = Real(0), dw2_2 = Real(0), dw2_3 = Real(0);
+  if constexpr (Derivs) a2.dweights(dw2_0, dw2_1, dw2_2, dw2_3);
+
   val = Real(0);
   d0 = Real(0);
   d1 = Real(0);
   d2 = Real(0);
-#pragma unroll
+#pragma unroll 1
   for (int i = 0; i < 4; ++i) {
-    Real const* plane = data + off0[i];
+    Real const* plane = data + static_cast<int64_t>(b0) * stride0;
+    if (++b0 == s0) b0 = 0;
+    int b1 = b1_start;
     Real p = Real(0);
     Real dp1 = Real(0);
     Real dp2 = Real(0);
 #pragma unroll
     for (int j = 0; j < 4; ++j) {
-      Real const* row = plane + off1[j];
+      Real const* row = plane + static_cast<int64_t>(b1) * stride1;
+      if (++b1 == s1) b1 = 0;
+      int b2 = b2_start;
       Real r = Real(0);
       Real dr2 = Real(0);
-#pragma unroll
-      for (int k = 0; k < 4; ++k) {
-        Real const c = load_ro(row + off2[k]);
-        r += a2.w[k] * c;
-        if constexpr (Derivs) dr2 += a2.dw[k] * c;
-      }
-      p += a1.w[j] * r;
+      auto accum_k = [&](Real w2, Real dw2) {
+        Real const c = load_ro(row + static_cast<int64_t>(b2) * stride2);
+        if (++b2 == s2) b2 = 0;
+        r += w2 * c;
+        if constexpr (Derivs) dr2 += dw2 * c;
+      };
+      accum_k(w2_0, dw2_0);
+      accum_k(w2_1, dw2_1);
+      accum_k(w2_2, dw2_2);
+      accum_k(w2_3, dw2_3);
+      Real w1_j, dw1_j;
+      a1.weight_at(j, w1_j, dw1_j);
+      p += w1_j * r;
       if constexpr (Derivs) {
-        dp1 += a1.dw[j] * r;
-        dp2 += a1.w[j] * dr2;
+        dp1 += dw1_j * r;
+        dp2 += w1_j * dr2;
       }
     }
-    val += a0.w[i] * p;
+    Real w0_i, dw0_i;
+    a0.weight_at(i, w0_i, dw0_i);
+    val += w0_i * p;
     if constexpr (Derivs) {
-      d0 += a0.dw[i] * p;
-      d1 += a0.w[i] * dp1;
-      d2 += a0.w[i] * dp2;
+      d0 += dw0_i * p;
+      d1 += w0_i * dp1;
+      d2 += w0_i * dp2;
     }
   }
   if constexpr (Derivs) {
