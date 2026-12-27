@@ -1131,6 +1131,8 @@ def test_segmented_annealer_sort_preserves_tied_survivors():
 def test_topology_replay_snapshots_reused_index_buffer(torch_device):
     metadata = graph_metadata([[3, 3, 3]], torch_device)
     indices, values = score_entries(metadata, [(0, 0, 1), (0, 1, 2)])
+    # Duplicate the penultimate pair, leaving the final (5, 8) chunk absent.
+    indices[:, -1] = indices[:, -2]
     pages = list(indices.split(9, dim=1))
     visits = []
 
@@ -1145,6 +1147,9 @@ def test_topology_replay_snapshots_reused_index_buffer(torch_device):
                 visits[-1] += 1
                 buffer.copy_(page)
                 yield None, buffer, values[:0]
+            # Reuse storage after the last yield. Aliasing would add a spurious
+            # chunk without removing support for any scored entry.
+            buffer[2, -1] = 8
 
     actual = _build_streaming_interaction_graph(Scorer(), values, 2, metadata)
     expected = _build_interaction_graph(False, 2, metadata, indices, values)
@@ -1162,9 +1167,14 @@ def test_single_pose_parallel_accumulation_preserves_entry_order():
     # The serial float32 additions lose the middle term in each triplet.
     v = torch.tensor([1e8, 1.0, -1e8]).repeat_interleave(len(pairs))
     repeats = 2000
-    actual = _build_interaction_graph(
-        False, 2, metadata, i.repeat(1, 3 * repeats), v.repeat(repeats)
-    )
+    previous_threads = torch.get_num_threads()
+    try:
+        torch.set_num_threads(max(2, previous_threads))
+        actual = _build_interaction_graph(
+            False, 2, metadata, i.repeat(1, 3 * repeats), v.repeat(repeats)
+        )
+    finally:
+        torch.set_num_threads(previous_threads)
     expected = _build_interaction_graph(False, 2, metadata, i.repeat(1, 3), v)
     for a, e in zip(actual, expected, strict=True):
         torch.testing.assert_close(a, e, rtol=0, atol=0)

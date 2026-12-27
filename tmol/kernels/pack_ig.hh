@@ -10,6 +10,10 @@
 #include <utility>
 #include <vector>
 
+#ifdef _OPENMP
+#include <omp.h>
+#endif
+
 #include <tmol/kernels/ops.hh>
 #include <tmol/kernels/tensor_ref.hh>
 #include <tmol/pack/compiled/annealer_policy.hh>
@@ -190,6 +194,8 @@ RetainedTopology<D, Int, Pack> compute_retained_topology(
   int64_t poses = n_rots_for_block.size(0);
   int64_t blocks = n_rots_for_block.size(1);
   int64_t rots = pose_for_rot.size(0);
+  int const rots_d =
+      score::common::checked_dispatch_size(rots, "retained rotamers");
   int64_t cells = score::common::checked_dispatch_product(
       poses, blocks, "retained block cells");
 
@@ -216,11 +222,7 @@ RetainedTopology<D, Int, Pack> compute_retained_topology(
       auto stream = detail::tu_cuda_stream();
       detail::require_not_capturing(stream, "retained IG allocation sizes");
       KernelOps<D>::template scan<exclusive>(
-          mgr,
-          keep_rotamer.data(),
-          old_to_new_rot.view.data(),
-          int(rots),
-          plus);
+          mgr, keep_rotamer.data(), old_to_new_rot.view.data(), rots_d, plus);
       KernelOps<D>::template scan<exclusive>(
           mgr,
           keep_block.view.data(),
@@ -250,7 +252,7 @@ RetainedTopology<D, Int, Pack> compute_retained_topology(
 #endif
   {
     n_kept = KernelOps<D>::template scan_and_return_total<exclusive>(
-        mgr, keep_rotamer.data(), old_to_new_rot.view.data(), int(rots), plus);
+        mgr, keep_rotamer.data(), old_to_new_rot.view.data(), rots_d, plus);
     n_molten_64 = KernelOps<D>::template scan_and_return_total<exclusive>(
         mgr,
         keep_block.view.data(),
@@ -339,6 +341,15 @@ RetainedTopology<D, Int, Pack> compute_retained_topology(
 }
 
 namespace detail {
+
+inline int ig_host_threads() {
+  if (tu_host_parallel().fn) return host_parallel_threads();
+#ifdef _OPENMP
+  return omp_get_max_threads();
+#else
+  return 1;
+#endif
+}
 
 // Both complete and streamed graphs store sorted, directed neighbor rows.
 template <Device D, template <typename, size_t, Device> class Pack>
@@ -621,7 +632,7 @@ void accumulate_build_ig_entries(
   };
   if constexpr (D == Device::CPU) {
     int const n_poses = int(counts.size(0));
-    if (n_poses == 1 && n_entries >= 32768) {
+    if (n_poses == 1 && n_entries >= 32768 && detail::ig_host_threads() > 1) {
       // Each directed two-body cell and its transpose have one owner, even
       // for reversed/duplicate entries. Fixed interactions belong to the
       // molten endpoint (or bucket zero for background). Group contiguous
