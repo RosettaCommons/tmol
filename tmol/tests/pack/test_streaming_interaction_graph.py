@@ -65,6 +65,20 @@ def test_streaming_graph_on_cuda_preserves_assignments_and_rng_advancement():
 
 
 @requires_cuda
+def test_empty_single_pose_graph_capture():
+    device = torch.device("cuda")
+    metadata = graph_metadata([[]], device)
+    indices, values = score_entries(metadata, [])
+    expected = _build_interaction_graph(False, 32, metadata, indices, values)
+    capture = torch.cuda.CUDAGraph()
+    with torch.cuda.graph(capture):
+        actual = _build_interaction_graph(False, 32, metadata, indices, values)
+    capture.replay()
+    for a, e in zip(actual, expected, strict=True):
+        torch.testing.assert_close(a, e, rtol=0, atol=0)
+
+
+@requires_cuda
 def test_captured_seeded_annealer_observes_changed_one_body_energies():
     device = torch.device("cuda")
     counts = [[17, 5, 13, 2]]
@@ -1112,3 +1126,55 @@ def test_segmented_annealer_sort_preserves_tied_survivors():
     reference = run(128)
     assert reference.unique(dim=1).size(1) > 1
     assert torch.equal(run(3301)[:, : reference.size(1)], reference)
+
+
+def test_topology_replay_snapshots_reused_index_buffer(torch_device):
+    metadata = graph_metadata([[3, 3, 3]], torch_device)
+    indices, values = score_entries(metadata, [(0, 0, 1), (0, 1, 2)])
+    # Duplicate the penultimate pair, leaving the final (5, 8) chunk absent.
+    indices[:, -1] = indices[:, -2]
+    pages = list(indices.split(9, dim=1))
+    visits = []
+
+    class Scorer:
+        def _iter_weighted_sparse_entries(self, coords, *, topology_only, **kwargs):
+            if not topology_only:
+                yield None, indices, values
+                return
+            visits.append(0)
+            buffer = torch.empty_like(pages[0])
+            for page in pages:
+                visits[-1] += 1
+                buffer.copy_(page)
+                yield None, buffer, values[:0]
+            # Reuse storage after the last yield. Aliasing would add a spurious
+            # chunk without removing support for any scored entry.
+            buffer[2, -1] = 8
+
+    actual = _build_streaming_interaction_graph(Scorer(), values, 2, metadata)
+    expected = _build_interaction_graph(False, 2, metadata, indices, values)
+    assert visits == [3, 2]
+    for a, e in zip(actual, expected, strict=True):
+        torch.testing.assert_close(a, e, rtol=0, atol=0)
+
+
+def test_single_pose_parallel_accumulation_preserves_entry_order():
+    # Self, reversed pair, and fixed endpoints map to three energy tables.
+    metadata = graph_metadata([[2, 1, 2, 1]], torch.device("cpu"))
+    pairs = [(0, 0), (2, 0), (3, 0), (0, 3), (3, 5), (5, 2), (2, 5)]
+    left, right = zip(*pairs)
+    i = torch.tensor([[0] * len(pairs), left, right], dtype=torch.int32)
+    # The serial float32 additions lose the middle term in each triplet.
+    v = torch.tensor([1e8, 1.0, -1e8]).repeat_interleave(len(pairs))
+    repeats = 2000
+    previous_threads = torch.get_num_threads()
+    try:
+        torch.set_num_threads(max(2, previous_threads))
+        actual = _build_interaction_graph(
+            False, 2, metadata, i.repeat(1, 3 * repeats), v.repeat(repeats)
+        )
+    finally:
+        torch.set_num_threads(previous_threads)
+    expected = _build_interaction_graph(False, 2, metadata, i.repeat(1, 3), v)
+    for a, e in zip(actual, expected, strict=True):
+        torch.testing.assert_close(a, e, rtol=0, atol=0)

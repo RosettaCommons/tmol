@@ -8,6 +8,11 @@
 #include <tuple>
 #include <type_traits>
 #include <utility>
+#include <vector>
+
+#ifdef _OPENMP
+#include <omp.h>
+#endif
 
 #include <tmol/kernels/ops.hh>
 #include <tmol/kernels/tensor_ref.hh>
@@ -189,6 +194,8 @@ RetainedTopology<D, Int, Pack> compute_retained_topology(
   int64_t poses = n_rots_for_block.size(0);
   int64_t blocks = n_rots_for_block.size(1);
   int64_t rots = pose_for_rot.size(0);
+  int const rots_d =
+      score::common::checked_dispatch_size(rots, "retained rotamers");
   int64_t cells = score::common::checked_dispatch_product(
       poses, blocks, "retained block cells");
 
@@ -203,25 +210,59 @@ RetainedTopology<D, Int, Pack> compute_retained_topology(
       fixed.view);
 
   auto old_to_new_rot = Pack<int64_t, 1, D>::empty({rots});
-  int64_t n_kept = KernelOps<D>::template scan_and_return_total<
-      tmol::portable::scan_type::exclusive>(
-      mgr,
-      keep_rotamer.data(),
-      old_to_new_rot.view.data(),
-      int(rots),
-      tmol::portable::plus_t<int64_t>());
+  auto block_to_molten = Pack<int64_t, 1, D>::empty({cells});
+  constexpr auto exclusive = tmol::portable::scan_type::exclusive;
+  tmol::portable::plus_t<int64_t> plus;
+  int64_t n_kept = 0, n_molten_64 = 0;
+#ifdef __CUDACC__
+  if constexpr (D == Device::CUDA) {
+    // If both scans are empty, their totals are known and capture needs no
+    // readback. Otherwise read both sizes once on the caller's stream.
+    if (rots || cells) {
+      auto stream = detail::tu_cuda_stream();
+      detail::require_not_capturing(stream, "retained IG allocation sizes");
+      KernelOps<D>::template scan<exclusive>(
+          mgr, keep_rotamer.data(), old_to_new_rot.view.data(), rots_d, plus);
+      KernelOps<D>::template scan<exclusive>(
+          mgr,
+          keep_block.view.data(),
+          block_to_molten.view.data(),
+          int(cells),
+          plus);
+      auto& scratch = KernelOps<D>::scalar_scratch();
+      using Totals = int64_t[2];
+      auto totals = *scratch.template device_slot<Totals>();
+      auto host = *scratch.template host_slot<Totals>();
+      auto rot_scan = old_to_new_rot.view.data(),
+           block_scan = block_to_molten.view.data();
+      auto flags = keep_block.view.data();
+      LAUNCH_BOX_32;
+      KernelOps<D>::template forall<launch_t>(
+          mgr, 1, [=] TMOL_DEVICE_FUNC(int) {
+            totals[0] = rots ? rot_scan[rots - 1] + keep_rotamer[rots - 1] : 0;
+            totals[1] = cells ? block_scan[cells - 1] + flags[cells - 1] : 0;
+          });
+      detail::check_cuda(cudaMemcpyAsync(
+          host, totals, 2 * sizeof(int64_t), cudaMemcpyDeviceToHost, stream));
+      detail::check_cuda(cudaStreamSynchronize(stream));
+      n_kept = host[0];
+      n_molten_64 = host[1];
+    }
+  } else
+#endif
+  {
+    n_kept = KernelOps<D>::template scan_and_return_total<exclusive>(
+        mgr, keep_rotamer.data(), old_to_new_rot.view.data(), rots_d, plus);
+    n_molten_64 = KernelOps<D>::template scan_and_return_total<exclusive>(
+        mgr,
+        keep_block.view.data(),
+        block_to_molten.view.data(),
+        int(cells),
+        plus);
+  }
   auto inv_rot = Pack<int64_t, 1, D>::empty({n_kept});
   launch_ig_invert_rotamers<KernelOps, D>(
       mgr, keep_rotamer, old_to_new_rot.view, inv_rot.view);
-
-  auto block_to_molten = Pack<int64_t, 1, D>::empty({cells});
-  int64_t n_molten_64 = KernelOps<D>::template scan_and_return_total<
-      tmol::portable::scan_type::exclusive>(
-      mgr,
-      keep_block.view.data(),
-      block_to_molten.view.data(),
-      int(cells),
-      tmol::portable::plus_t<int64_t>());
   int n_molten = score::common::checked_dispatch_size(
       n_molten_64, "retained molten blocks");
   auto inv_blk = Pack<int64_t, 1, D>::empty({n_molten});
@@ -301,6 +342,15 @@ RetainedTopology<D, Int, Pack> compute_retained_topology(
 
 namespace detail {
 
+inline int ig_host_threads() {
+  if (tu_host_parallel().fn) return host_parallel_threads();
+#ifdef _OPENMP
+  return omp_get_max_threads();
+#else
+  return 1;
+#endif
+}
+
 // Both complete and streamed graphs store sorted, directed neighbor rows.
 template <Device D, template <typename, size_t, Device> class Pack>
 struct IgNeighbors {
@@ -319,7 +369,8 @@ IgNeighbors<D, Pack> ig_neighbors(
     ContextManager& mgr,
     int cs,
     TView<Int, 2, D> nrm,
-    TView<int32_t, 3, D> adj) {
+    TView<int32_t, 3, D> adj,
+    bool need_chunk_total = true) {
   using namespace pack::compiled;
   int rows = score::common::checked_dispatch_product(
       nrm.size(0), nrm.size(1), "interaction-graph block dispatch");
@@ -340,13 +391,23 @@ IgNeighbors<D, Pack> ig_neighbors(
   launch_ig_fill_neighbors<KernelOps, D>(
       mgr, cs, nrm, adj, nb_row.view, nb_blk.view, n_ch.view);
   auto nb_ch_off = Pack<int64_t, 1, D>::empty({edges});
-  int64_t chunks = KernelOps<D>::template scan_and_return_total<
-      tmol::portable::scan_type::exclusive>(
-      mgr,
-      n_ch.view.data(),
-      nb_ch_off.view.data(),
-      edges,
-      tmol::portable::plus_t<int64_t>());
+  constexpr auto exclusive = tmol::portable::scan_type::exclusive;
+  int64_t chunks = 0;
+  if (need_chunk_total) {
+    chunks = KernelOps<D>::template scan_and_return_total<exclusive>(
+        mgr,
+        n_ch.view.data(),
+        nb_ch_off.view.data(),
+        edges,
+        tmol::portable::plus_t<int64_t>());
+  } else {
+    KernelOps<D>::template scan<exclusive>(
+        mgr,
+        n_ch.view.data(),
+        nb_ch_off.view.data(),
+        edges,
+        tmol::portable::plus_t<int64_t>());
+  }
   return {
       std::move(nb_row),
       std::move(nb_blk),
@@ -571,6 +632,34 @@ void accumulate_build_ig_entries(
   };
   if constexpr (D == Device::CPU) {
     int const n_poses = int(counts.size(0));
+    if (n_poses == 1 && n_entries >= 32768 && detail::ig_host_threads() > 1) {
+      // Each directed two-body cell and its transpose have one owner, even
+      // for reversed/duplicate entries. Fixed interactions belong to the
+      // molten endpoint (or bucket zero for background). Group contiguous
+      // runs, preserving the original addition order within each bucket.
+      constexpr int buckets = 64;
+      std::vector<std::pair<int, int>> runs[buckets];
+      int previous = -1, start = 0;
+      for (int i = 0; i < n_entries; ++i) {
+        int const a = blk_for_rot[sparse_inds[1][i]],
+                  b = blk_for_rot[sparse_inds[2][i]];
+        bool const ka = keep_blk[0][a], kb = keep_blk[0][b];
+        int const owner =
+            (ka ? (kb ? std::min(a, b) : a) : (kb ? b : 0)) % buckets;
+        if (owner != previous) {
+          if (previous >= 0) runs[previous].emplace_back(start, i);
+          start = i;
+          previous = owner;
+        }
+      }
+      runs[previous].emplace_back(start, n_entries);
+      KernelOps<D>::foreach_pose_range(buckets, [&](int begin, int end) {
+        for (int b = begin; b < end; ++b)
+          for (auto [first, last] : runs[b])
+            for (int i = first; i < last; ++i) accum_entry(i);
+      });
+      return;
+    }
     if (n_poses >= 2 && n_entries >= 4096) {
       // Disjoint poses own disjoint bg, e1b, and e2b slices; scanning in entry
       // order per pose preserves exact serial floating-point accumulation.
@@ -769,7 +858,7 @@ StreamNeighborsResult<D, Pack> stream_ig_finalize_neighbors(
     TView<int32_t, 3, D> adj) {
   using namespace pack::compiled;
   auto [nb_row, nb_blk, nb_ch_off, n_ch, chunks] =
-      detail::ig_neighbors<D, Int, Pack>(mgr, cs, nrm, adj);
+      detail::ig_neighbors<D, Int, Pack>(mgr, cs, nrm, adj, false);
   int const edges = int(nb_blk.view.size(0));
   auto n_cw = Pack<int64_t, 1, D>::empty({edges});
   launch_ig_count_chunk_words<KernelOps, D>(mgr, n_ch.view, n_cw.view);
