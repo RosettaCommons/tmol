@@ -1,6 +1,7 @@
 """Torch kinematic datatypes, scan ordering, move maps, modules, and torsion updates."""
 
 from collections import OrderedDict
+from functools import partial
 import attr
 import attrs
 import numpy
@@ -34,6 +35,8 @@ from tmol_core.kinematics.move_map import (  # noqa: F401
 )
 from tmol_core.kinematics.pose import validate_pose_kinematics_inputs
 from tmol_core.kinematics.torsion_updates import (  # noqa: F401
+    _resolve_torsion,
+    _subtree_query,
     collect_torsion_labels,
     controlling_node,
     controlling_node_and_atoms,
@@ -375,6 +378,12 @@ def _tensor_version_or_none(tensor: torch.Tensor) -> int | None:
     return int(tensor._version)
 
 
+def _remember_module_data(cache, key, entry):
+    cache[key] = entry
+    if len(cache) > _KMD_CACHE_MAX_ENTRIES:
+        cache.popitem(last=False)
+
+
 def _get_or_build_kin_module_data(
     pose_stack: PoseStack,
     fold_forest_edges: Tensor[torch.int32][:, :, 4],
@@ -461,27 +470,15 @@ def _get_or_build_kin_module_data(
                 )
             ):
                 layout_cache.move_to_end(layout_key)
-                cache[fast_key] = (
-                    bti,
-                    bti_ver,
-                    bco,
-                    bco_ver,
-                    irc,
-                    irc_ver,
-                    kmd,
-                    kinforest,
-                )
-                if len(cache) > _KMD_CACHE_MAX_ENTRIES:
-                    cache.popitem(last=False)
+                entry = (bti, bti_ver, bco, bco_ver, irc, irc_ver, kmd, kinforest)
+                _remember_module_data(cache, fast_key, entry)
                 return kmd, kinforest
 
     stencils = pbt.gen_seg_scan_path_segs
     n_atoms_cpu, n_conn_cpu, polymeric_conn_cpu, scan_seg_out_cpu = pbt._kin_host_meta
     block_type_cpu = bti.cpu()
     block_coord_offset_cpu = bco.cpu()
-    connections_cpu = (
-        irc.cpu() if irc.dtype == torch.int32 else irc.cpu().to(torch.int32)
-    )
+    connections_cpu = irc.cpu().to(torch.int32)
     validate_pose_kinematics_inputs(
         block_type_cpu.numpy(),
         block_coord_offset_cpu.numpy(),
@@ -575,12 +572,8 @@ def _get_or_build_kin_module_data(
 
     if can_cache:
         entry = (bti, bti_ver, bco, bco_ver, irc, irc_ver, kmd, kinforest)
-        cache[fast_key] = entry
-        if len(cache) > _KMD_CACHE_MAX_ENTRIES:
-            cache.popitem(last=False)
-        layout_cache[layout_key] = entry
-        if len(layout_cache) > _KMD_CACHE_MAX_ENTRIES:
-            layout_cache.popitem(last=False)
+        _remember_module_data(cache, fast_key, entry)
+        _remember_module_data(layout_cache, layout_key, entry)
 
     return kmd, kinforest
 
@@ -612,11 +605,8 @@ class PoseStackKinematicsModule(torch.nn.Module):
 
     def __init__(self, pose_stack: PoseStack, fold_forest: FoldForest):
         super().__init__()
-        edges = fold_forest.edges
         ff_edges_cpu = torch.from_numpy(
-            edges
-            if edges.dtype == numpy.int32 and edges.flags.c_contiguous
-            else numpy.ascontiguousarray(edges, dtype=numpy.int32)
+            numpy.ascontiguousarray(fold_forest.edges, dtype=numpy.int32)
         )
         kmd, kinforest = _get_or_build_kin_module_data(pose_stack, ff_edges_cpu)
         self.kmd = kmd
@@ -799,40 +789,30 @@ def _host_torsion_resolution_views(pose_stack, kmd):
     )
 
 
+def _torsion_resolver(pose_stack, kmd, *, bulk):
+    bti, uaids, offsets, connections, downstream, kfo, parents, doftypes = (
+        _host_torsion_resolution_views(pose_stack, kmd)
+    )
+    atom_metadata = (bti, offsets, connections, downstream, pose_stack.max_n_pose_atoms)
+    resolve = partial(
+        _resolve_torsion,
+        uaids,
+        atom_metadata,
+        kfo,
+        parents,
+        doftypes,
+        below=_subtree_query(parents) if bulk else None,
+    )
+    return resolve, parents, doftypes
+
+
 def torsion_labels(
     pose_stack: PoseStack, kin_module: PoseStackKinematicsModule, pose: int
 ) -> tuple[list[str], torch.Tensor]:
     """Labels and kinforest nodes for the named torsions of one pose driven by a bond phi_c."""
-    (
-        bti,
-        torsion_uaids,
-        offsets,
-        connections,
-        downstream,
-        kfo_for_atom,
-        parents,
-        doftypes,
-    ) = _host_torsion_resolution_views(pose_stack, kin_module.kmd)
-    max_atoms = pose_stack.max_n_pose_atoms
-
+    resolve, _, doftypes = _torsion_resolver(pose_stack, kin_module.kmd, bulk=True)
     labels, nodes = collect_torsion_labels(
-        pose_stack,
-        pose,
-        lambda p, b, t: controlling_node_and_atoms(
-            bti,
-            torsion_uaids,
-            offsets,
-            connections,
-            downstream,
-            max_atoms,
-            kfo_for_atom,
-            parents,
-            doftypes,
-            p,
-            b,
-            t,
-        )[0],
-        doftypes,
+        pose_stack, pose, lambda p, b, t: resolve(p, b, t)[0], doftypes
     )
     return labels, torch.tensor(nodes, dtype=torch.int64)
 
@@ -853,36 +833,11 @@ def _apply_torsion_deltas(
     )
     kincoords[1:] = pose_stack.coords.view(-1, 3)[ids]
     dofs = kmd.forest.inverse(kincoords)
-    (
-        bti,
-        torsion_uaids,
-        offsets,
-        connections,
-        downstream,
-        kfo_for_atom,
-        parents,
-        doftypes,
-    ) = _host_torsion_resolution_views(pose_stack, kmd)
-    max_atoms = pose_stack.max_n_pose_atoms
-    nodes, layers = plan_torsion_updates(
-        requests,
-        lambda p, b, t: controlling_node_and_atoms(
-            bti,
-            torsion_uaids,
-            offsets,
-            connections,
-            downstream,
-            max_atoms,
-            kfo_for_atom,
-            parents,
-            doftypes,
-            p,
-            b,
-            t,
-        ),
-        parents,
-        doftypes,
+    # Amortize the full-forest traversal across a batch of torsions.
+    resolve, parents, doftypes = _torsion_resolver(
+        pose_stack, kmd, bulk=len(requests) >= 48
     )
+    nodes, layers = plan_torsion_updates(requests, resolve, parents, doftypes)
     if len(layers) > 1 and targets is None:
         raise ValueError("coupled cross-cut torsion updates require target angles")
 
