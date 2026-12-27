@@ -24,29 +24,21 @@ _MAX_TABLE_OFFSET = (1 << 16) - 1
 _MAX_RULE_COUNT = (1 << 15) - 1
 
 
-def _u32_to_i32(value: int) -> int:
-    return int(numpy.uint32(value & 0xFFFFFFFF).view(numpy.int32))
-
-
 def _validated_hierarchies(
     gen_database: Any, type_to_idx: dict[str, int]
 ) -> list[tuple[int, ...]] | None:
     """Return encoded hierarchies indexed by type_id, or None if non-canonical."""
-    all_names = list(type_to_idx)
     hierarchies: list[tuple[int, ...]] = []
-    for idx, name in enumerate(all_names):
+    for idx, name in enumerate(type_to_idx):
         if type_to_idx[name] != idx:
             return None
         hier = gen_database.hierarchy_for(name)
         if not hier or hier[0] != name or len(hier) > MAX_COMPACT_HIER_DEPTH:
             return None
-        encoded: list[int] = []
-        for h_name in hier:
-            h_idx = type_to_idx.get(h_name)
-            if h_idx is None:
-                return None
-            encoded.append(h_idx)
-        hierarchies.append(tuple(encoded))
+        encoded = tuple(map(type_to_idx.get, hier))
+        if None in encoded:
+            return None
+        hierarchies.append(encoded)
     return hierarchies
 
 
@@ -65,8 +57,7 @@ def _build_hash_torsion_tables(
             for bond_bin in bins:
                 key = (*encoded, bond_bin)
                 keys.setdefault(key, ranks[entry])
-    scale = 2
-    hash_keys = numpy.full((max(len(keys) * scale, 2), 6), -1, dtype=numpy.int32)
+    hash_keys = numpy.full((max(len(keys) * 2, 2), 6), -1, dtype=numpy.int32)
     for key, rank in keys.items():
         _add_to_hashtable(hash_keys, torsion_values, rank, key, torsion_values[rank])
     return hash_keys, torsion_values
@@ -89,15 +80,10 @@ def _collect_mid_pair_rules(
     mid_type_set: set[int] = set()
     mid_pair_rules: dict[tuple[int, int, int], dict[tuple[int, int], int]] = {}
     n_legacy_keys = 0
-    for (t1, t2, t3, t4), bucket in gen_database._torsion_index.items():
-        i1 = type_to_idx[t1]
-        i2 = type_to_idx[t2]
-        i3 = type_to_idx[t3]
-        i4 = type_to_idx[t4]
-        end_type_set.add(i1)
-        end_type_set.add(i4)
-        mid_type_set.add(i2)
-        mid_type_set.add(i3)
+    for (a, b, c, d), bucket in gen_database._torsion_index.items():
+        i1, i2, i3, i4 = map(type_to_idx.__getitem__, (a, b, c, d))
+        end_type_set.update((i1, i4))
+        mid_type_set.update((i2, i3))
         covered_bins: set[int] = set()
         for _, bins, entry in bucket:
             rank = ranks[entry]
@@ -143,15 +129,12 @@ def _prune_ordered_rules(
     for rank, b1, b4 in ordered:
         c1 = cov_mask[b1]
         c4 = cov_mask[b4]
-        covered = False
         for pc1, pc4 in pruned_cov:
             if (c1 & ~pc1) == 0 and (c4 & ~pc4) == 0:
-                covered = True
                 break
-        if covered:
-            continue
-        pruned.append((rank, b1, b4))
-        pruned_cov.append((c1, c4))
+        else:
+            pruned.append((rank, b1, b4))
+            pruned_cov.append((c1, c4))
     return pruned
 
 
@@ -174,7 +157,7 @@ def _pack_torsion_slot_entries(
     for i, sig in enumerate(mid_sigs):
         for t in sig:
             signatures.setdefault(t, []).append(i)
-    slots = {}
+    slots = [None] * len(mid_entries)
     groups = {}
     for (e2, e3, bond_bin), rules in mid_pair_rules.items():
         group = tuple(
@@ -182,13 +165,21 @@ def _pack_torsion_slot_entries(
         )
         group_id = groups.setdefault(group, len(groups))
         for m2 in signatures.get(e2, ()):
+            start = (m2 * _NUM_BOND_BINS + bond_bin - 1) * n_mid
             for m3 in signatures.get(e3, ()):
-                slots.setdefault((m2, bond_bin, m3), []).append(group_id)
+                slot = start + m3
+                if slots[slot] is None:
+                    slots[slot] = []
+                slots[slot].append(group_id)
 
     rule_groups = list(groups)
     compiled = {}
-    # Preserve native row order: first encounter by m2, bond bin, then m3.
-    for (m2, bond_bin, m3), group_ids in sorted(slots.items()):
+    # Scan in first-encounter order (m2, bond bin, m3), then write in native order.
+    for slot, group_ids in enumerate(slots):
+        if group_ids is None:
+            continue
+        pair, m3 = divmod(slot, n_mid)
+        m2, bin_index = divmod(pair, _NUM_BOND_BINS)
         key = tuple(group_ids)
         if key not in compiled:
             ordered = sorted(rule for group in key for rule in rule_groups[group])
@@ -211,7 +202,7 @@ def _pack_torsion_slot_entries(
                     )
                     entry = dedup_rows[packed] = (rows << 16) | start
             compiled[key] = entry
-        mid_entries[(m2 * n_mid + m3) * _NUM_BOND_BINS + bond_bin - 1] = compiled[key]
+        mid_entries[(m2 * n_mid + m3) * _NUM_BOND_BINS + bin_index] = compiled[key]
     return mid_entries, rule_rows
 
 
@@ -267,19 +258,13 @@ def _build_compact_torsion_keys(
 
     table = numpy.full((total_rows, 6), -1, dtype=numpy.int32)
     table[0] = (COMPACT_TABLE_MAGIC, n_types, n_mid, mid_table_row, rules_row, 0)
-    for t in range(n_types):
-        mask = type_end_mask[t]
-        table[1 + t] = (
-            type_mid_sig[t],
-            _u32_to_i32(mask),
-            _u32_to_i32(mask >> 32),
-            0,
-            0,
-            0,
-        )
-    mid_flat = numpy.full(n_mid_rows * 6, -1, dtype=numpy.int32)
-    mid_flat[:n_slots] = mid_entries
-    table[mid_table_row:rules_row] = mid_flat.reshape(n_mid_rows, 6)
+    masks = numpy.asarray(type_end_mask, dtype=numpy.uint64)
+    types = table[1:mid_table_row]
+    types[:, 0] = type_mid_sig
+    types[:, 1] = masks
+    types[:, 2] = masks >> 32
+    types[:, 3:] = 0
+    table[mid_table_row:rules_row].reshape(-1)[:n_slots] = mid_entries
     if rule_rows:
         table[rules_row:] = numpy.asarray(rule_rows, dtype=numpy.int32)
     return table
@@ -288,55 +273,38 @@ def _build_compact_torsion_keys(
 def _build_hash_improper_tables(
     gen_database: Any, type_to_idx: dict[str, int]
 ) -> tuple[numpy.ndarray, numpy.ndarray]:
-    n_improper_entries = len(gen_database.impropers) * 6
-    if not n_improper_entries:
-        return (
-            numpy.full((2, 5), -1, dtype=numpy.int32),
-            numpy.zeros((1, 5), dtype=numpy.float32),
-        )
-    scale = 2
-    improper_hash_keys, improper_hash_values = _make_hashtable_keys_values(
-        n_improper_entries, scale, key_len=5, value_len=5
+    keys, values = _make_hashtable_keys_values(
+        max(1, len(gen_database.impropers) * 6), 2, key_len=5, value_len=5
     )
-    improper_val_idx = 0
+    index = 0
+    for center, neighbors, entry in _improper_entries(gen_database, type_to_idx):
+        for order in permutations(neighbors):
+            _add_to_hashtable(
+                keys, values, index, (center, *order), (entry.k, entry.delta)
+            )
+            index += 1
+    return keys, values
+
+
+def _improper_entries(gen_database, type_to_idx):
     for entry in gen_database.impropers:
         center, n1, n2, n3 = entry.atoms
-        if any(atom_type not in type_to_idx for atom_type in (center, n1, n2, n3)):
-            continue
-        for neighbors in permutations((n1, n2, n3)):
-            key = (
-                type_to_idx[center],
-                *(type_to_idx[neighbor] for neighbor in neighbors),
-            )
-            values = (entry.k, entry.delta, 0.0, 0.0, 0.0)
-            _add_to_hashtable(
-                improper_hash_keys,
-                improper_hash_values,
-                improper_val_idx,
-                key,
-                values,
-            )
-            improper_val_idx += 1
-    return improper_hash_keys, improper_hash_values
+        if all(t in type_to_idx for t in (center, n1, n2, n3)):
+            yield type_to_idx[center], tuple(
+                map(type_to_idx.__getitem__, (n1, n2, n3))
+            ), entry
 
 
 def _deduplicate_impropers(
     gen_database: Any, type_to_idx: dict[str, int]
 ) -> list[tuple[int, tuple[int, int, int], float, float]]:
-    dedup_entries: list[tuple[int, tuple[int, int, int], float, float]] = []
-    seen_keys: set[tuple[int, tuple[int, int, int]]] = set()
-    for entry in gen_database.impropers:
-        center, n1, n2, n3 = entry.atoms
-        if any(atom_type not in type_to_idx for atom_type in (center, n1, n2, n3)):
-            continue
-        c_idx = type_to_idx[center]
-        nbrs = tuple(sorted((type_to_idx[n1], type_to_idx[n2], type_to_idx[n3])))
-        key = (c_idx, nbrs)
-        if key in seen_keys:
-            continue
-        seen_keys.add(key)
-        dedup_entries.append((c_idx, nbrs, entry.k, entry.delta))
-    return dedup_entries
+    entries = {}
+    for center, neighbors, entry in _improper_entries(gen_database, type_to_idx):
+        entries.setdefault((center, tuple(sorted(neighbors))), entry)
+    return [
+        (center, neighbors, entry.k, entry.delta)
+        for (center, neighbors), entry in entries.items()
+    ]
 
 
 def _pack_improper_center_rules(
@@ -348,35 +316,24 @@ def _pack_improper_center_rules(
     dedup_rule_lists: dict[tuple[tuple[int, int, int, int, int], ...], int] = {}
 
     for tc, hier in enumerate(hierarchies):
-        rules: list[tuple[int, int, int, int, int]] = []
-        for ic, ac in enumerate(hier):
-            for u1, u2, u3, val_idx in rules_by_center_atom.get(ac, ()):
-                rules.append((ic, u1, u2, u3, val_idx))
-        if not rules:
+        rules_key = tuple(
+            (depth, *rule)
+            for depth, atom in enumerate(hier)
+            for rule in rules_by_center_atom.get(atom, ())
+        )
+        if not rules_key:
             continue
-        rules_key = tuple(rules)
         entry = dedup_rule_lists.get(rules_key)
         if entry is None:
             start_row = len(rule_rows)
-            rule_rows.extend(rules)
-            n_rules = len(rules)
+            rule_rows.extend(rules_key)
+            n_rules = len(rules_key)
             if start_row > _MAX_TABLE_OFFSET or n_rules > _MAX_RULE_COUNT:
                 return None
             entry = (n_rules << 16) | start_row
             dedup_rule_lists[rules_key] = entry
         center_entries[tc] = entry
     return center_entries, rule_rows
-
-
-def _pack_depth_words(depths: list[int]) -> tuple[int, int, int, int]:
-    words: list[int] = []
-    for w in range(4):
-        word = 0
-        base = w * 8
-        for k in range(8):
-            word |= (depths[base + k] & 0xF) << (4 * k)
-        words.append(_u32_to_i32(word))
-    return words[0], words[1], words[2], words[3]
 
 
 def _build_compact_improper_tables(
@@ -388,10 +345,7 @@ def _build_compact_improper_tables(
         return None
     dedup_entries = _deduplicate_impropers(gen_database, type_to_idx)
     if not dedup_entries:
-        return (
-            numpy.full((2, 5), -1, dtype=numpy.int32),
-            numpy.zeros((1, 5), dtype=numpy.float32),
-        )
+        return _make_hashtable_keys_values(1, 2, key_len=5, value_len=5)
 
     nbr_types = sorted({u for _, nbrs, _, _ in dedup_entries for u in nbrs})
     if len(nbr_types) > MAX_COMPACT_IMPROPER_NEIGHBORS:
@@ -435,9 +389,11 @@ def _build_compact_improper_tables(
         return None
     table = numpy.full((total_rows, 5), -1, dtype=numpy.int32)
     table[0] = (COMPACT_TABLE_MAGIC, n_types, rules_row, 0, 0)
-    for t in range(n_types):
-        w0, w1, w2, w3 = _pack_depth_words(type_depths[t])
-        table[1 + t] = (w0, w1, w2, w3, center_entries[t])
+    # Each native word stores eight four-bit hierarchy depths, least significant first.
+    depths = numpy.asarray(type_depths, dtype=numpy.uint32).reshape(n_types, 4, 8)
+    shifts = 4 * numpy.arange(8, dtype=numpy.uint32)
+    table[1:rules_row, :4] = numpy.bitwise_or.reduce(depths << shifts, axis=-1)
+    table[1:rules_row, 4] = center_entries
     if rule_rows:
         table[rules_row:] = numpy.asarray(rule_rows, dtype=numpy.int32)
 
@@ -479,14 +435,7 @@ def build_inter_tables(
             gen_database, type_to_idx, ranked, ranks, torsion_values
         )
 
-    compact_impropers = _build_compact_improper_tables(
-        gen_database, type_to_idx, hierarchies
-    )
-    if compact_impropers is not None:
-        improper_keys, improper_values = compact_impropers
-    else:
-        improper_keys, improper_values = _build_hash_improper_tables(
-            gen_database, type_to_idx
-        )
-
-    return torsion_keys, torsion_values, improper_keys, improper_values
+    impropers = _build_compact_improper_tables(gen_database, type_to_idx, hierarchies)
+    if impropers is None:
+        impropers = _build_hash_improper_tables(gen_database, type_to_idx)
+    return torsion_keys, torsion_values, *impropers

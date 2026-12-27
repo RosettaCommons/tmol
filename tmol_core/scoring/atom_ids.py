@@ -55,33 +55,30 @@ _ATOM_ID_FIELDS = tuple(f.name for f in fields(AtomIdData))
 
 
 def _build_packed_atom_ids(block_types, max_n_atoms):
-    n_blocks = len(block_types)
-    u_table = np.full((n_blocks, max_n_atoms), -1, dtype=np.int32)
-    w_table = np.full((n_blocks, max_n_atoms), -1, dtype=np.int32)
-    c_table = np.full((n_blocks, max_n_atoms), -1, dtype=np.int32)
-    index: dict[str, int] = {}
-    setdefault = index.setdefault
+    tables = [
+        np.full((len(block_types), max_n_atoms), -1, dtype=np.int32) for _ in range(3)
+    ]
+    index = {}
     for i, bt in enumerate(block_types):
-        u_names, w_names, c_names = _cached_block_atom_names(bt)
-        if n := len(u_names):
-            u_table[i, :n] = [setdefault(name, len(index)) for name in u_names]
-            w_table[i, :n] = [setdefault(name, len(index)) for name in w_names]
-            c_table[i, :n] = [setdefault(name, len(index)) for name in c_names]
-    return _freeze_record(AtomIdData(u_table, w_table, c_table, index), _ATOM_ID_FIELDS)
+        for table, names in zip(tables, _cached_block_atom_names(bt)):
+            if names:
+                table[i, : len(names)] = [
+                    index.setdefault(name, len(index)) for name in names
+                ]
+    return _freeze_record(AtomIdData(*tables, index), _ATOM_ID_FIELDS)
 
 
 def packed_atom_ids(block_types, max_n_atoms=None):
     block_types = tuple(block_types)
     if max_n_atoms is None:
         max_n_atoms = max((bt.n_atoms for bt in block_types), default=0)
+
+    def build():
+        return _build_packed_atom_ids(block_types, max_n_atoms)
+
     data = (
-        _cached_or_build_many(
-            _PACKED_ATOM_IDS_CACHE,
-            block_types,
-            max_n_atoms,
-            lambda: _build_packed_atom_ids(block_types, max_n_atoms),
-        )
+        _cached_or_build_many(_PACKED_ATOM_IDS_CACHE, block_types, max_n_atoms, build)
         if block_types
-        else _build_packed_atom_ids(block_types, max_n_atoms)
+        else build()
     )
     return _copy_record(data, _ATOM_ID_FIELDS)
