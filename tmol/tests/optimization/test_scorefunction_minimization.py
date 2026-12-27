@@ -211,6 +211,42 @@ def test_kin_network_reset_reuses_topology_and_updates_weights(
     assert not network._reset(sfxn, updated_pose, ff, changed_mm)
 
 
+def test_direct_plan_warmup_fallback_joins_caller(
+    ubq_pdb, default_database, torch_device, monkeypatch
+):
+    if torch_device.type != "cuda":
+        pytest.skip("CUDA graph test")
+
+    pose, _, ff, mm = _kin_network_inputs(ubq_pdb, default_database, torch_device)
+    score = beta2016_score_function(device=torch_device)
+    network = _build_kinforest_network(pose, score, ff, mm, cuda_graph=True)
+    assert network._use_direct_plan_cuda_graph
+    caller = torch.cuda.Stream()
+    caller.wait_stream(torch.cuda.current_stream())
+    warmup = None
+    waits = []
+    wait_stream = torch.cuda.Stream.wait_stream
+
+    def wait(self, other):
+        waits.append((self, other, torch.cuda.current_stream()))
+        return wait_stream(self, other)
+
+    monkeypatch.setattr(torch.cuda.Stream, "wait_stream", wait)
+
+    def unavailable(dofs, *, for_graph_capture):
+        nonlocal warmup
+        warmup = torch.cuda.current_stream()
+        dofs.zero_()
+        return None
+
+    monkeypatch.setattr(network, "_direct_eval_body", unavailable)
+    with torch.cuda.stream(caller):
+        assert not network._enable_direct_plan_cuda_graph(network._plan)
+    assert warmup is not None and warmup != caller
+    assert (caller, warmup, caller) in waits
+    assert network._direct_cg is None
+
+
 def test_kin_network_cuda_graph_matches_eager(ubq_pdb, default_database, torch_device):
     if torch_device.type != "cuda":
         pytest.skip("CUDA graph test")

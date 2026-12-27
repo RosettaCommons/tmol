@@ -1003,6 +1003,12 @@ class LBFGS_Armijo(SegmentedLBFGSPolicy, Optimizer):
         # Only the initial evaluation needs a scalar return for Optimizer.step.
         if ctx.loss_vec is not None:
             ctx.orig_loss = ctx.orig_loss.sum()
+        if ctx.max_iter <= 0:
+            if ctx.fresh_history:
+                # No first iteration will initialize these checkpoint vectors.
+                ctx.d.zero_()
+                ctx.x_backup.copy_(ctx.x.detach())
+            return super()._run_step_loop(ctx, closure, line_search_closure)
         if not self._can_use_cuda_fast_path(ctx) or (
             not self._segments_are_dense
             and not (closure._graph_objective or closure._batched_poll)

@@ -35,6 +35,29 @@ def _direction(grad, Y, S, SY, m: int, history_start: int) -> torch.Tensor:
     return d
 
 
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+@pytest.mark.parametrize(
+    ("poses", "capacity", "width"), [(3, 0, 17), (3, 4, 1025), (65536, 0, 1)]
+)
+def test_empty_history_direction(
+    torch_device: torch.device,
+    dtype: torch.dtype,
+    poses: int,
+    capacity: int,
+    width: int,
+) -> None:
+    """An empty history gives steepest descent even with stale history slots."""
+    grad = torch.arange(-width, (poses - 1) * width, dtype=dtype, device=torch_device)
+    grad = grad.reshape(poses, width)
+    Y = torch.full(
+        (poses, capacity, width), torch.nan, dtype=torch.float64, device=torch_device
+    )
+    S = torch.full_like(Y, torch.nan)
+    SY = Y.new_full((poses, capacity, capacity), torch.nan)
+    d = _direction(grad, Y, S, SY, m=0, history_start=0)
+    torch.testing.assert_close(d, -grad, rtol=0, atol=0)
+
+
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
 @pytest.mark.parametrize(
     ("P", "M_cap", "m", "history_start"),

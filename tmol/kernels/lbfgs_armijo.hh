@@ -1158,7 +1158,8 @@ __global__ __launch_bounds__(kBlockThreads) void k_lbfgs_check_all_done(
 // Compute compact L-BFGS direction -H_k * grad in FP64 scratch for P segments
 // of length N using history depth m <= min(M_cap, 256).
 // Layouts: grad/d_out [P, N], Y/S [P, M_cap, N], SY [P, M_cap, M_cap],
-// q_buf [P, N], small_buf [>= 4 * P * m].
+// q_buf [P, N], small_buf [>= 4 * P * m]. With no history, only grad and
+// d_out are accessed; history and scratch pointers may be null.
 template <Device D, typename Real>
 void lbfgs_direction_native(
     const Real* grad,
@@ -1173,32 +1174,45 @@ void lbfgs_direction_native(
     int N,
     int m,
     int history_start) {
-  if (m <= 0 || P <= 0 || N <= 0) return;
+  if (m < 0 || P <= 0 || N <= 0) return;
+  check(m <= 256 && m <= M_cap, "lbfgs_direction_native: m exceeds capacity");
   check(
-      M_cap > 0 && m <= 256 && m <= M_cap,
-      "lbfgs_direction_native: m exceeds capacity");
-  check(
-      history_start >= 0 && history_start < m,
+      !m || (history_start >= 0 && history_start < m),
       "lbfgs_direction_native: history_start out of range");
   check(
-      grad != nullptr && Y != nullptr && S != nullptr && SY != nullptr
-          && q_buf != nullptr && small_buf != nullptr && d_out != nullptr,
+      grad && d_out && (!m || (Y && S && SY && q_buf && small_buf)),
       "lbfgs_direction_native: null buffer pointer");
   int const pm = score::common::checked_dispatch_product(
       P, m, "lbfgs_direction_native P*m");
-  double* a = small_buf;
-  double* u_phys = a + int64_t(pm);
-  double* Du = u_phys + int64_t(pm);
-  double* vq = Du + int64_t(pm);
 
   if constexpr (D == Device::CUDA) {
 #ifdef __CUDACC__
     using namespace lbfgs_cuda_detail;
-    check(P <= 65535, "lbfgs_direction_native: CUDA gridDim.y exceeds 65535");
     cudaStream_t s = detail::tu_cuda_stream();
     int const n_blocks_n = (N - 1) / kBlockThreads + 1;
-    dim3 const grid_pn(n_blocks_n, P);
 
+    if (!m) {
+      for (int first = 0; first < P;) {
+        int const count = std::min(65535, P - first);
+        int64_t const offset = int64_t(first) * N;
+        k_lbfgs_assemble_d<Real, detail::TuMathTag>
+            <<<dim3(n_blocks_n, count), kBlockThreads, 0, s>>>(
+                grad + offset,
+                q_buf,
+                S,
+                small_buf,
+                d_out + offset,
+                nullptr,
+                count,
+                M_cap,
+                N,
+                m);
+        first += count;
+      }
+      return;
+    }
+    check(P <= 65535, "lbfgs_direction_native: CUDA gridDim.y exceeds 65535");
+    dim3 const grid_pn(n_blocks_n, P);
     launch_direction(
         grad,
         Y,
@@ -1223,6 +1237,17 @@ void lbfgs_direction_native(
     return;
   }
 
+  if (!m) {
+    detail::run_host_parallel(P, 2, [&](int pb, int pe) {
+      for (int64_t i = int64_t(pb) * N; i < int64_t(pe) * N; ++i)
+        d_out[i] = -grad[i];
+    });
+    return;
+  }
+  double* a = small_buf;
+  double* u_phys = a + int64_t(pm);
+  double* Du = u_phys + int64_t(pm);
+  double* vq = Du + int64_t(pm);
   int slots[256];
   for (int i = 0; i < m; ++i) slots[i] = (history_start + i) % m;
   detail::run_host_parallel(P, 2, [&](int pb, int pe) {

@@ -135,3 +135,75 @@ def test_ragged_cuda_graph_matches_padded_trajectory_and_resume(dtype):
             torch.testing.assert_close(
                 opt.state[packed][key], ref.state[dense][key], rtol=0, atol=0
             )
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+def test_ragged_cuda_graph_early_stop_from_zero_iteration_checkpoint(dtype):
+    ids = torch.tensor([1, 0, 1], device="cuda")
+    start = torch.tensor([2.0, 1.0, -1.0], device="cuda", dtype=dtype)
+    curvature = start.new_tensor([2.0, 0.5, 2.0])
+    options = dict(
+        n_segments=3,
+        segment_ids=ids,
+        history_size=3,
+        atol=None,
+        gradtol=0.25,
+        fixed_iterations=False,
+    )
+
+    def run(graph):
+        x = torch.nn.Parameter(start.clone())
+        opt = LBFGS_Armijo([x], max_iter=0, **options)
+        calls = ids.new_zeros(())  # Count actual CUDA evaluations, including replays.
+
+        @torch.no_grad()
+        def closure():
+            calls.add_(1)
+            x.grad = curvature * x
+            terms = 0.5 * x * x.grad
+            return torch.stack((terms[1], terms[0] + terms[2], terms.new_zeros(())))
+
+        closure._graph_objective = graph
+        loss = opt.step(closure)
+        torch.testing.assert_close(loss, start.new_tensor(5.25), rtol=0, atol=0)
+        torch.testing.assert_close(x, start, rtol=0, atol=0)
+        torch.testing.assert_close(x.grad, curvature * start, rtol=0, atol=0)
+        checkpoint = copy.deepcopy(opt.state_dict())
+        state = checkpoint["state"][0]
+        assert state["func_evals"] == calls.item() == 1
+        assert state["n_iter"] == state["history_count"] == state["history_start"] == 0
+        torch.testing.assert_close(state["d"], torch.zeros_like(start), rtol=0, atol=0)
+        torch.testing.assert_close(state["x_backup"], start, rtol=0, atol=0)
+        for key in ("t", "prev_flat_grad", "prev_loss_vec"):
+            assert state[key] is None, key
+        for key in ("converged", "stalled", "needs_reset", "was_reset", "small_steps"):
+            assert not state[key].any(), key
+
+        x = torch.nn.Parameter(x.detach().clone())
+        opt = LBFGS_Armijo([x], **options)
+        opt.load_state_dict(checkpoint)
+        opt.param_groups[0]["max_iter"] = 16
+        closure._graph_owner = opt
+        calls.zero_()
+        opt.step(closure)
+        assert (opt._outer_graph_cache is not None) == graph
+        state = opt.state[x]
+        # Pose 0 freezes at a nonzero gradient on iteration 1. Pose 1 needs
+        # a backtrack and two more iterations. Pose 2 has no variables.
+        torch.testing.assert_close(x, start.new_tensor([0, 0.5, 0]), rtol=0, atol=0)
+        torch.testing.assert_close(x.grad, curvature * x, rtol=0, atol=0)
+        assert state["converged"].all()
+        assert state["n_iter"] == 3
+        assert state["func_evals"] == 1 + 5  # Includes the zero-budget call.
+        assert calls.item() == (1 + 16 if graph else 5)
+
+        # A subsequent zero-budget call must preserve the populated checkpoint.
+        expected = copy.deepcopy(state)
+        expected["func_evals"] += 1
+        opt.param_groups[0]["max_iter"] = 0
+        opt.step(closure)
+        torch.testing.assert_close(state, expected, rtol=0, atol=0)
+        return x, x.grad, {k: state[k] for k in opt._step_fields}
+
+    torch.testing.assert_close(run(True), run(False), rtol=0, atol=0)

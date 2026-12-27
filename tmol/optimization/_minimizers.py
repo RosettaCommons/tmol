@@ -31,6 +31,7 @@ from tmol.score._standard_terms import (
     _eval_residue_energy_for_pose,
 )
 from tmol.score.common._cuda_graph import (
+    _capture_stream,
     _record,
     capture_guard,
     capture_scoring_graphs,
@@ -909,11 +910,8 @@ class KinForestSfxnNetwork(_ReusableSfxnNetwork):
             static_in = self.masked_dofs.detach().clone()
             captured_weights = scorer.weights
             captured_state = _scorer_live_state_token(scorer)
-            stream = torch.cuda.Stream(device=static_in.device)
-            stream.wait_stream(torch.cuda.current_stream(static_in.device))
-            with torch.cuda.device(static_in.device), torch.cuda.stream(stream):
-                warm = self._direct_eval_body(static_in, for_graph_capture=True)
-                if warm is None:
+            with _capture_stream(static_in.device):
+                if self._direct_eval_body(static_in, for_graph_capture=True) is None:
                     return False
                 graph = torch.cuda.CUDAGraph()
                 with (
@@ -923,7 +921,6 @@ class KinForestSfxnNetwork(_ReusableSfxnNetwork):
                     res = self._direct_eval_body(static_in, for_graph_capture=True)
                     assert res is not None
                     static_e, static_g = res
-            torch.cuda.current_stream(static_in.device).wait_stream(stream)
             self._direct_cg = (
                 graph,
                 static_in,
