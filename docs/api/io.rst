@@ -67,4 +67,5 @@ atoms and propagate gradients through the resulting hydrogen positions.
 .. automodule:: tmol.io
    :members:
    :imported-members:
+   :exclude-members: atom_array_from_file, pose_stack_from_atom_array, pose_stack_from_file
    :show-inheritance:
