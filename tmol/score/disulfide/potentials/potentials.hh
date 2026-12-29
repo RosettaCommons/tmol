@@ -12,17 +12,13 @@
 
 #include "params_types.hh"
 
-namespace tmol {
-namespace score {
-namespace disulfide {
-namespace potentials {
+namespace tmol::score::disulfide::potentials {
 
 using namespace tmol::score::common;
 
 template <typename Real>
 struct DihedralScore {
-  Real V;
-  Real dV;
+  Real V, dV;
 };
 
 template <typename Real, int N>
@@ -35,11 +31,10 @@ TMOL_DEVICE_FUNC DihedralScore<Real> dihedral_mixture(
   using std::exp;
   using std::log;
   using std::sin;
-  Real density = exp(Real(-20));
-  Real derivative = 0;
+  Real density = exp(Real(-20)), derivative = 0;
   for (int i = 0; i < N; ++i) {
-    Real delta = angle - mu[i];
-    Real component = exp(logA[i] + kappa[i] * cos(delta));
+    Real const delta = angle - mu[i];
+    Real const component = exp(logA[i] + kappa[i] * cos(delta));
     density += component;
     derivative += component * kappa[i] * sin(delta);
   }
@@ -51,16 +46,16 @@ TMOL_DEVICE_FUNC DihedralScore<Real> ss_dihedral(
     Real angle,
     const DisulfideGlobalParams<Real>& p1,
     const DisulfideGlobalParams<Real>& p2) {
-  // The mixed distribution is symmetric in both chirality order and angle.
-  // Homochiral pairs retain the existing (mirrored for DD) parameter row.
-  bool mixed = p1.chirality != p2.chirality;
-  Real logA[] = {
+  // Mixed distribution is symmetric in chirality order and angle; homochiral
+  // pairs retain their parameter row (mirrored for DD).
+  bool const mixed = p1.chirality != p2.chirality;
+  Real const logA[] = {
       mixed ? p1.dss_mixed_logA1 : p1.dss_logA1,
       mixed ? p1.dss_mixed_logA2 : p1.dss_logA2};
-  Real kappa[] = {
+  Real const kappa[] = {
       mixed ? p1.dss_mixed_kappa1 : p1.dss_kappa1,
       mixed ? p1.dss_mixed_kappa2 : p1.dss_kappa2};
-  Real mu[] = {
+  Real const mu[] = {
       mixed ? p1.dss_mixed_mu1 : p1.dss_mu1,
       mixed ? p1.dss_mixed_mu2 : p1.dss_mu2};
   return dihedral_mixture(angle, logA, kappa, mu);
@@ -69,9 +64,9 @@ TMOL_DEVICE_FUNC DihedralScore<Real> ss_dihedral(
 template <typename Real>
 TMOL_DEVICE_FUNC DihedralScore<Real> cs_dihedral(
     Real angle, const DisulfideGlobalParams<Real>& p) {
-  Real logA[] = {p.dcs_logA1, p.dcs_logA2, p.dcs_logA3};
-  Real kappa[] = {p.dcs_kappa1, p.dcs_kappa2, p.dcs_kappa3};
-  Real mu[] = {p.dcs_mu1, p.dcs_mu2, p.dcs_mu3};
+  Real const logA[] = {p.dcs_logA1, p.dcs_logA2, p.dcs_logA3};
+  Real const kappa[] = {p.dcs_kappa1, p.dcs_kappa2, p.dcs_kappa3};
+  Real const mu[] = {p.dcs_mu1, p.dcs_mu2, p.dcs_mu3};
   return dihedral_mixture(angle, logA, kappa, mu);
 }
 
@@ -109,35 +104,25 @@ TMOL_DEVICE_FUNC void accumulate_disulfide(
   auto const& params2 = params[second.type];
   auto const a = downstream[first.type][first.connection];
   auto const b = downstream[second.type][second.connection];
-  int const A_S_ind = first.offset + a[0];
-  int const A_CB_ind = first.offset + a[1];
-  int const A_CA_ind = first.offset + a[2];
-  int const B_S_ind = second.offset + b[0];
-  int const B_CB_ind = second.offset + b[1];
-  int const B_CA_ind = second.offset + b[2];
+  int const A_S_ind = first.offset + a[0], A_CB_ind = first.offset + a[1],
+            A_CA_ind = first.offset + a[2];
+  int const B_S_ind = second.offset + b[0], B_CB_ind = second.offset + b[1],
+            B_CA_ind = second.offset + b[2];
+  auto const A_CA = coords[A_CA_ind], A_CB = coords[A_CB_ind],
+             A_S = coords[A_S_ind];
+  auto const B_S = coords[B_S_ind], B_CB = coords[B_CB_ind],
+             B_CA = coords[B_CA_ind];
 
-  auto A_CA = coords[A_CA_ind];
-  auto A_CB = coords[A_CB_ind];
-  auto A_S = coords[A_S_ind];
-
-  auto B_S = coords[B_S_ind];
-  auto B_CB = coords[B_CB_ind];
-  auto B_CA = coords[B_CA_ind];
-
-  auto ssdist = distance<Real>::V_dV(A_S, B_S);
-  auto dihed = dihedral_angle<Real>::V_dV(A_CB, A_S, B_S, B_CB);
-  const Real MEST = exp(-20.0);
-
+  auto const ssdist = distance<Real>::V_dV(A_S, B_S);
+  auto const dihed = dihedral_angle<Real>::V_dV(A_CB, A_S, B_S, B_CB);
+  Real const MEST = exp(-20.0);
   Real score = -params1.shift;
 
-  {  // Calculate Distance
-    // Score
-    Real z = (ssdist.V - params1.d_location) / params1.d_scale;
-    Real score_d =
+  {  // Distance
+    Real const z = (ssdist.V - params1.d_location) / params1.d_scale;
+    Real const score_d =
         z * z / 2 - log(std::erfc(-params1.d_shape * z / sqrt(2.0)) + MEST);
     score += params1.wt_len * score_d;
-
-    // Derivatives
     if (compute_derivs) {
       Real dscore_d =
           z / params1.d_scale
@@ -153,35 +138,33 @@ TMOL_DEVICE_FUNC void accumulate_disulfide(
     }
   }
 
-  {  // Calculate Angles
-    // Score
+  {  // Angles
     Real ang_score(0);
 #pragma unroll 1
     for (int side = 0; side < 2; ++side) {
-      auto a = pt_interior_angle<Real>::V_dV(
+      auto const ang = pt_interior_angle<Real>::V_dV(
           side ? B_CB : A_CB, side ? B_S : A_S, side ? A_S : B_S);
-      Real const delta = a.V - params1.a_mu;
+      Real const delta = ang.V - params1.a_mu;
       ang_score +=
           params1.wt_ang * (-params1.a_logA - params1.a_kappa * cos(delta));
       if (compute_derivs) {
         Real const slope = params1.a_kappa * sin(delta) * params1.wt_ang;
         accumulate_disulfide_grad<D>(
-            dV_dx, side ? B_CB_ind : A_CB_ind, slope * a.dV_dA * dTdV);
+            dV_dx, side ? B_CB_ind : A_CB_ind, slope * ang.dV_dA * dTdV);
         accumulate_disulfide_grad<D>(
-            dV_dx, side ? B_S_ind : A_S_ind, slope * a.dV_dB * dTdV);
+            dV_dx, side ? B_S_ind : A_S_ind, slope * ang.dV_dB * dTdV);
         accumulate_disulfide_grad<D>(
-            dV_dx, side ? A_S_ind : B_S_ind, slope * a.dV_dC * dTdV);
+            dV_dx, side ? A_S_ind : B_S_ind, slope * ang.dV_dC * dTdV);
       }
     }
     score += ang_score;
   }
 
-  {  // SS dihed
-    auto ss = ss_dihedral(dihed.V, params1, params2);
+  {  // SS dihedral
+    auto const ss = ss_dihedral(dihed.V, params1, params2);
     score += params1.wt_dih_ss * ss.V;
     if (compute_derivs) {
-      Real dscore_ss = params1.wt_dih_ss * ss.dV;
-
+      Real const dscore_ss = params1.wt_dih_ss * ss.dV;
       accumulate_disulfide_grad<D, GradReal, Real>(
           dV_dx, A_CB_ind, dscore_ss * dihed.dV_dI * dTdV);
       accumulate_disulfide_grad<D, GradReal, Real>(
@@ -196,7 +179,7 @@ TMOL_DEVICE_FUNC void accumulate_disulfide(
   Real cs_score = 0;
 #pragma unroll 1
   for (int side = 0; side < 2; ++side) {
-    auto angle = dihedral_angle<Real>::V_dV(
+    auto const angle = dihedral_angle<Real>::V_dV(
         side ? B_CA : A_CA,
         side ? B_CB : A_CB,
         side ? B_S : A_S,
@@ -219,14 +202,10 @@ TMOL_DEVICE_FUNC void accumulate_disulfide(
   score += cs_score;
 
   if (V != nullptr) {
-    // Atomic even for block-pair scoring: rotamer-pair scoring assigns one
-    // output thread per disulfide connection, and a block type could carry
-    // more than one of them.
+    // Atomic even for block-pair scoring: a block type may carry multiple
+    // disulfide connections mapped to the same output entry.
     accumulate<D, EnergyReal>::add(*V, EnergyReal(score) * EnergyReal(dTdV));
   }
 }
 
-}  // namespace potentials
-}  // namespace disulfide
-}  // namespace score
-}  // namespace tmol
+}  // namespace tmol::score::disulfide::potentials

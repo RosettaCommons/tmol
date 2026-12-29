@@ -141,36 +141,6 @@ struct cos_interior_angle {
 };
 
 template <typename Real>
-struct pt_cos_interior_angle {
-  struct V_dV_T {
-    Real V;
-    Vec<Real, 3> dV_dA;
-    Vec<Real, 3> dV_dB;
-    Vec<Real, 3> dV_dC;
-
-    def astuple() -> auto { return make_tuple(V, dV_dA, dV_dB, dV_dC); }
-  };
-
-  static def V(Real3 A, Real3 B, Real3 C) -> Real {
-    Real3 BA = A - B;
-    Real3 BC = C - B;
-
-    return cos_interior_angle<Real>::V(BA, BC);
-  }
-
-  static def V_dV(Real3 A, Real3 B, Real3 C) -> V_dV_T {
-    Real3 BA = A - B;
-    Real3 BC = C - B;
-    Real V;
-    Real3 dV_dBA, dV_dBC;
-
-    auto angle = cos_interior_angle<Real>::V_dV(BA, BC);
-
-    return {angle.V, angle.dV_dA, -(angle.dV_dA + angle.dV_dB), angle.dV_dB};
-  }
-};
-
-template <typename Real>
 struct dihedral_angle {
   // atan2 retains the small signed sine near planar cis/trans geometries,
   // where acos of a float32 cosine can round a nonzero angle to zero/pi.

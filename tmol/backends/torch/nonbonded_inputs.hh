@@ -18,7 +18,28 @@
 
 namespace tmol::torch_bridge {
 
+using TensorArgs = const std::vector<Tensor>&;
+
 namespace detail {
+
+template <Device D, class Real>
+auto pair_derivatives(bool enabled, int channels, int64_t atoms) {
+  using Buffer = TPack<Vec<Real, 3>, 2, D>;
+  return enabled ? Buffer::zeros({channels, atoms})
+                 : Buffer::empty({channels, 0});
+}
+
+template <Device D, class Real>
+auto pair_derivatives(bool enabled, int channels, const Tensor& coords) {
+  return pair_derivatives<D, Real>(
+      enabled, channels, enabled ? coords.size(0) : 0);
+}
+
+template <Device D, class Real>
+auto pose_scores(int channels, int64_t poses, int64_t blocks, bool pair) {
+  auto width = pair ? blocks : 1;
+  return TPack<Real, 4, D>::zeros({channels, poses, width, width});
+}
 
 // The pose operators have 11 leading tensors. Rotamer operators also
 // include the block neighbors at index 11 before the term-specific inputs.

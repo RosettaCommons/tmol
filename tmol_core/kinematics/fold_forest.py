@@ -38,11 +38,7 @@ def _nonpolymeric_kinematic_mask(up_c, down_c, kinematic_c, n_conn, max_slots):
 
 def _emit_chains(chains, bti_p, chain_id_p, chem_parent):
     """Emit fold-forest edge records for ordered polymer chains."""
-    branch_blocks = (
-        {parent_res for parent_res, _, _ in chem_parent.values()}
-        if chem_parent
-        else None
-    )
+    branch_blocks = {r for r, _, _ in chem_parent.values()} if chem_parent else None
     result = []
     jump_idx = 0
     for ci, (start, end) in enumerate(chains):
@@ -98,15 +94,12 @@ def _chains_from_general_polymer(real_mask, valid_r, valid_s, n_res):
     for r in numpy.flatnonzero(real_mask).tolist():
         if visited[r]:
             continue
-        cycle = []
+        # Unvisited cycles are encountered at their lowest-index residue.
         cur = r
         while not visited[cur]:
             visited[cur] = 1
-            cycle.append(cur)
             cur = poly_succ[cur]
-        n_term = min(cycle)
-        c_term = int(poly_pred_arr[n_term])
-        chains.append((n_term, c_term))
+        chains.append((r, int(poly_pred_arr[r])))
 
     chains.sort(key=lambda c: c[0])
     return chains, poly_succ_arr
@@ -327,9 +320,10 @@ class FoldForest:
             )
         else:
             all_pose_edges = [[] for _ in range(n_poses)]
-        max_n_edges = max((len(e) for e in all_pose_edges), default=1)
+        lengths = list(map(len, all_pose_edges))
+        max_n_edges = max(lengths, default=1)
         edges = numpy.full((n_poses, max_n_edges, 4), -1, dtype=numpy.int64)
-        n_edges = numpy.array([len(row) for row in all_pose_edges], dtype=int)
+        n_edges = numpy.array(lengths, dtype=int)
         for p, row in enumerate(all_pose_edges):
             if row:
                 edges[p, : len(row)] = row
@@ -398,25 +392,17 @@ class FoldForest:
             versions = tuple(map(be.array_version, tensors))
             cached = getattr(pbt, "_fold_forest_connections_torch", None)
             if (
-                None not in versions
-                and cached is not None
-                and all(
+                None in versions
+                or cached is None
+                or not all(
                     t is ct and v == cv
                     for t, v, (ct, cv) in zip(tensors, versions, cached[0])
                 )
             ):
-                down, up, n_conn, flags = cached[1]
-            else:
-                down, up, n_conn, flags = (be.to_numpy(t) for t in tensors)
+                cached = tuple(zip(tensors, versions)), tuple(map(be.to_numpy, tensors))
                 if None not in versions:
-                    object.__setattr__(
-                        pbt,
-                        "_fold_forest_connections_torch",
-                        (
-                            tuple(zip(tensors, versions)),
-                            (down, up, n_conn, flags),
-                        ),
-                    )
+                    object.__setattr__(pbt, "_fold_forest_connections_torch", cached)
+            down, up, n_conn, flags = cached[1]
         else:
             cached = getattr(pbt, "_fold_forest_connections", None)
             if cached is None:

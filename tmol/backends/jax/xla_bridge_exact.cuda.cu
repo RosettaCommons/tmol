@@ -50,25 +50,4 @@ uint64_t tmol_sampling_workspace_bytes(
 
 }  // extern "C"
 
-XLA_FFI_DEFINE_HANDLER_SYMBOL(
-    tmol_sampling_plan,
-    tmol::jax::run_sampling<false>,
-    xla::ffi::Ffi::Bind()
-        .Ctx<xla::ffi::PlatformStream<cudaStream_t>>()
-        .RemainingArgs()
-        .Ret<xla::ffi::AnyBuffer>()
-        .RemainingRets()
-        .Attr<int64_t>("count"),
-    {xla::ffi::Traits::kCmdBufferCompatible});
-
-XLA_FFI_DEFINE_HANDLER_SYMBOL(
-    tmol_sampling_emit,
-    tmol::jax::run_sampling<true>,
-    xla::ffi::Ffi::Bind()
-        .Ctx<xla::ffi::PlatformStream<cudaStream_t>>()
-        .RemainingArgs()
-        .Ret<xla::ffi::AnyBuffer>()
-        .RemainingRets()
-        .Attr<int64_t>("count"),
-    {xla::ffi::Traits::kCmdBufferCompatible});
 #pragma GCC visibility pop

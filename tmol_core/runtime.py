@@ -1,8 +1,6 @@
 """Framework-free Backend base class and runtime registry for tmol_core.
 
-This module imports neither ``torch`` nor ``jax``. Backends register lazily
-on demand, and shared container classes can declare JAX pytree specs here
-without importing JAX.
+Imports neither ``torch`` nor ``jax``; backends and JAX pytree specs bind lazily.
 """
 
 from __future__ import annotations
@@ -15,16 +13,16 @@ import numpy as np
 
 from .backend import active_backend
 
-Array = Any
-Device = Any
-DType = Any
+Array = Device = DType = Any
+_PytreeFn = Callable[..., Any]
+_PytreeSpec = tuple[type, _PytreeFn, _PytreeFn]
+_PytreeHook = Callable[[type, _PytreeFn, _PytreeFn], None]
 
 _LOCK = threading.RLock()
 _FACTORIES: dict[str, Callable[[], Backend]] = {}
 _INSTANCES: dict[str, Backend] = {}
-_PYTREE_SPECS: list[tuple[type, Callable[..., Any], Callable[..., Any]]] = []
-_PYTREE_HOOKS: list[Callable[[type, Callable[..., Any], Callable[..., Any]], None]] = []
-
+_PYTREE_SPECS: list[_PytreeSpec] = []
+_PYTREE_HOOKS: list[_PytreeHook] = []
 _DEFAULT_MODULES = {"torch": "tmol._backend", "jax": "tmol_jax._backend"}
 
 
@@ -103,12 +101,10 @@ def register_backend(name: str, factory: Callable[[], Backend]) -> None:
 def get_runtime(name: str | None = None) -> Backend:
     """Return the adapter for a frontend, importing it only on first use."""
     target = active_backend() if name is None else name
-    runtime = _INSTANCES.get(target)
-    if runtime is not None:
+    if (runtime := _INSTANCES.get(target)) is not None:
         return runtime
     if target not in _FACTORIES:
-        module = _DEFAULT_MODULES.get(target)
-        if module is None:
+        if (module := _DEFAULT_MODULES.get(target)) is None:
             raise ValueError(f"unknown TMol runtime backend: {target!r}")
         import_module(module)
     with _LOCK:
@@ -134,8 +130,7 @@ def backend_name_for_object(obj: Any) -> str | None:
     for attr_name in ("coords", "n_atoms", "device"):
         child = getattr(obj, attr_name, None)
         if child is not None and child is not obj:
-            found = backend_name_for_object(child)
-            if found is not None:
+            if (found := backend_name_for_object(child)) is not None:
                 return found
     return None
 
@@ -144,8 +139,7 @@ def backend_for_array(arr: Any) -> Backend:
     return get_runtime(backend_name_for_object(arr))
 
 
-backend_for_pose = backend_for_array
-backend_for_device = backend_for_array
+backend_for_pose = backend_for_device = backend_for_array
 
 
 def to_numpy(arr: Any, dtype: Any = None) -> np.ndarray:

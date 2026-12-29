@@ -8,35 +8,57 @@ import jax
 import numpy as np
 
 from tmol_core._exports import lazy_exports as _lazy_exports
-from tmol_core.io import structure_context as _structure_context
+from tmol_core.io import (
+    pdb_info as _pdb_info,
+    pdb_writing as _pdb_writing,
+    structure_context as _structure_context,
+)
 from tmol_core.io.build_context import PoseBuildContext
-from tmol_core.runtime import get_runtime
 from tmol_core.io.canonical_ordering import CanonicalOrdering as _CanonicalOrdering
-from tmol_core.io.missing_atoms import prepare_leaf_atom_flags
+from tmol_core.io.missing_atoms import prepare_leaf_atom_flags  # noqa: F401
 from tmol_core.io.optimize_hydrogens import (
     format_missing_heavy_atoms_for_pose,
     remap_atom_mapping,
 )
-from tmol_core.io.pdb_info import (  # noqa: F401
-    DEFAULT_ATOM_B_FACTOR,
-    DEFAULT_ATOM_OCCUPANCY,
-)
 from tmol_core.io.pdb_parsing import parse_pdb
-from tmol_core.io.pdb_writing import (  # noqa: F401
-    dict_atom_records as atom_records_from_pose_stack,
-    write_dict_pdb as write_pose_stack_pdb,
-)
 from tmol_core.io.residue_blocks import prepare_residue_block_coordinates
+from tmol_core.runtime import get_runtime
 from tmol_core.weak_identity_cache import WeakIdentityLRU
 from tmol_jax._ffi import resolve_device as _device
 from tmol_jax.database import ParameterDatabase
 from tmol_jax.io import _SHARED
 from tmol_jax.pose.packed_block_types import PackedBlockTypes
 
-_CONTEXTS = WeakIdentityLRU()
+DEFAULT_ATOM_B_FACTOR = _pdb_info.DEFAULT_ATOM_B_FACTOR
+DEFAULT_ATOM_OCCUPANCY = _pdb_info.DEFAULT_ATOM_OCCUPANCY
+atom_records_from_pose_stack = _pdb_writing.dict_atom_records
+write_pose_stack_pdb = _pdb_writing.write_dict_pdb
 
-AtomArrayBuildContext = PoseBuildContext
-SequenceBuildContext = PoseBuildContext
+_CONTEXTS = WeakIdentityLRU()
+AtomArrayBuildContext = SequenceBuildContext = PoseBuildContext
+
+_BIOTITE_KEYS = ("missing_density_distance_threshold", "unknown_residues")
+_LIGAND_KEYS = (
+    "prepare_ligands ligand_ph strict_atom_types strict_ligands "
+    "ligand_params_files chem_comp_types ligand_seed ligand_hydrogens "
+    "ligand_params_output"
+).split()
+_ATOM37_KEYS = (
+    "unknown_residues optimize_hydrogens optH_minimize "
+    "backprop_compatible_rebuild packer_seed return_context "
+    "find_additional_metal_coordination"
+).split()
+_CANONICAL_OPTIONS = frozenset(
+    (
+        "find_additional_disulfides find_additional_cyclic_closures "
+        "find_additional_metal_coordination protonation_variants metal_sites "
+        "require_all_metal_donors res_not_connected"
+    ).split()
+)
+
+
+def _pick(ns, keys):
+    return {k: ns[k] for k in (keys.split() if isinstance(keys, str) else keys)}
 
 
 class CanonicalOrdering(_CanonicalOrdering):
@@ -50,8 +72,9 @@ def default_canonical_ordering() -> CanonicalOrdering:
 
 @lru_cache(maxsize=8)
 def _default_packed_block_types_for_device(device) -> Any:
-    db = ParameterDatabase.get_default()
-    return PackedBlockTypes.default(db.chemical, device=device)
+    return PackedBlockTypes.default(
+        ParameterDatabase.get_default().chemical, device=device
+    )
 
 
 def default_packed_block_types(device=None) -> Any:
@@ -81,6 +104,7 @@ def pose_stack_from_residue_blocks(
     from tmol_core.pose.builder import PoseStackBuilder
     from tmol_jax.chemical.restypes import _refined_from_raw
     from ._completion import complete_missing_atoms
+    from .pose_stack_construction import _leaf_flags
 
     if context is not None and parameter_database is not None:
         raise ValueError("pass either context or parameter_database")
@@ -88,30 +112,22 @@ def pose_stack_from_residue_blocks(
     if not blocks or not any(blocks):
         raise ValueError("pose batch contains no residues")
     if context is None:
-        parameter_database = parameter_database or ParameterDatabase.get_default()
+        db = parameter_database or ParameterDatabase.get_default()
         names = dict.fromkeys(b.residue_type for pose in blocks for b in pose)
-        available = {rt.name: rt for rt in parameter_database.chemical.residues}
-        unknown = names.keys() - available.keys()
-        if unknown:
+        avail = {rt.name: rt for rt in db.chemical.residues}
+        if unknown := names.keys() - avail.keys():
             raise ValueError(f"unknown residue types: {sorted(unknown)}")
-        types = [_refined_from_raw(available[name]) for name in names]
+        types = [_refined_from_raw(avail[n]) for n in names]
         context = PoseBuildContext(
-            parameter_database,
-            PackedBlockTypes.from_restypes(parameter_database.chemical, types),
+            db, PackedBlockTypes.from_restypes(db.chemical, types)
         )
     pbt = context.packed_block_types
-    complete_missing = build_missing_leaf_atoms or build_missing_context
-    flags = (
-        prepare_leaf_atom_flags(
-            pbt.active_block_types, np.asarray(pbt.atom_is_hydrogen), pbt.max_n_atoms
-        )
-        if complete_missing
-        else None
-    )
+    complete = build_missing_leaf_atoms or build_missing_context
+    flags = _leaf_flags(pbt) if complete else None
     rows, coordinates, availability = prepare_residue_block_coordinates(
         blocks,
         pbt.active_block_types,
-        complete_missing=complete_missing,
+        complete_missing=complete,
         build_missing_context=build_missing_context,
     )
     pose = PoseStackBuilder.from_block_types_and_coords(
@@ -122,32 +138,18 @@ def pose_stack_from_residue_blocks(
         [list(range(1, len(p) + 1)) for p in blocks],
         connections_per_pose=[()] * len(blocks) if connections is None else connections,
     )
-    if complete_missing:
+    if complete:
         pose = complete_missing_atoms(
             pose, availability, flags, build_context=build_missing_context
         )
     return (pose, context) if return_context else pose
 
 
-_CANONICAL_OPTIONS = frozenset(
-    (
-        "find_additional_disulfides",
-        "find_additional_cyclic_closures",
-        "find_additional_metal_coordination",
-        "protonation_variants",
-        "metal_sites",
-        "require_all_metal_donors",
-        "res_not_connected",
-    )
-)
-
-
 def _apply_polymer_breaks(cf, co):
     """Map the public connection mask to open polymer ends in a prepared input."""
     from tmol_core.io.polymer_gaps import filter_disconnected_bonds
 
-    mask = cf.pop("res_not_connected", None)
-    if mask is None:
+    if (mask := cf.pop("res_not_connected", None)) is None:
         return
     mask = np.asarray(mask)
     if mask.dtype != np.bool_ or mask.shape != (*cf["res_types"].shape, 2):
@@ -165,17 +167,17 @@ def _canonical_form_from_plan(plan, coords=None):
         "res_not_connected": "res_gap",
     }
     fields = {
-        aliases.get(name, name): value
-        for name, value in plan.fields.items()
-        if value is not None or name in ("atom_b_factor", "atom_occupancy")
+        aliases.get(k, k): v
+        for k, v in plan.fields.items()
+        if v is not None or k in ("atom_b_factor", "atom_occupancy")
     }
     # Match the int32 residue numbers in PDBInfo without wrapping author IDs.
-    numbers = fields["res_num"].astype(np.int32, copy=False)
-    if not np.array_equal(numbers, fields["res_num"]):
+    nums = fields["res_num"].astype(np.int32, copy=False)
+    if nums is not fields["res_num"] and not np.array_equal(nums, fields["res_num"]):
         raise ValueError("residue numbers must fit in int32")
-    fields["res_num"] = numbers
+    fields["res_num"] = nums
     fields["res_name"] = np.broadcast_to(
-        np.asarray(plan.residue_names, dtype=object), fields["res_types"].shape
+        np.asarray(plan.residue_names, object), fields["res_types"].shape
     ).copy()
     if coords is not None:
         fields["coords"] = coords
@@ -221,11 +223,9 @@ def canonical_form_from_biotite(
         atom37_n_poses=None if atom37_coords is None else atom37_coords.shape[0],
         unknown_residues=unknown_residues,
     )
-    coords = (
-        None
-        if atom37_coords is None
-        else canonical_atom37_coords(plan, co, atom37_coords)
-    )
+    coords = None
+    if atom37_coords is not None:
+        coords = canonical_atom37_coords(plan, co, atom37_coords)
     return _canonical_form_from_plan(plan, coords)
 
 
@@ -241,15 +241,15 @@ def pose_stack_from_biotite(
     from .pose_stack_construction import pose_stack_from_canonical_form
 
     co = canonical_ordering or default_canonical_ordering()
-    canonical = canonical_form_from_biotite(
+    cf = canonical_form_from_biotite(
         atoms,
         canonical_ordering=co,
         missing_density_distance_threshold=missing_density_distance_threshold,
         unknown_residues=unknown_residues,
     )
-    canonical["canonical_ordering"] = co
+    cf["canonical_ordering"] = co
     return pose_stack_from_canonical_form(
-        canonical, packed_block_types or default_packed_block_types(), **kwargs
+        cf, packed_block_types or default_packed_block_types(), **kwargs
     )
 
 
@@ -277,26 +277,34 @@ def pose_stack_from_pdb(
     unknown_residues="drop",
     **kwargs,
 ):
-    from .pose_stack_construction import pose_stack_from_canonical_form
-
-    co = canonical_ordering or default_canonical_ordering()
-    pbt = packed_block_types or default_packed_block_types()
-    return pose_stack_from_canonical_form(
-        dict(
-            canonical_form_from_pdb(
-                pdb_input,
-                co,
-                missing_density_distance_threshold=missing_density_distance_threshold,
-                unknown_residues=unknown_residues,
-            ),
-            canonical_ordering=co,
-        ),
-        pbt,
+    return pose_stack_from_biotite(
+        parse_pdb(pdb_input)["_atom_array"],
+        canonical_ordering=canonical_ordering,
+        packed_block_types=packed_block_types,
+        missing_density_distance_threshold=missing_density_distance_threshold,
+        unknown_residues=unknown_residues,
         **kwargs,
     )
 
 
-def _apply_fragments_and_check_missing(pose, missing, fragment_mapping, backprop):
+def _build_context_pose(cf, context, fragment_mapping, backprop, hydrogens, options):
+    """Build the compact pose and restore fragment bonds before checking missing atoms."""
+    from .pose_stack_construction import (
+        input_packer_atoms,
+        pose_stack_from_canonical_form,
+    )
+
+    pose, extra = pose_stack_from_canonical_form(
+        cf,
+        context.packed_block_types,
+        return_block_has_missing_atoms=True,
+        packer_atoms=input_packer_atoms(context),
+        compact_padding=True,
+        build_missing_context=True,
+        ligand_hydrogens=hydrogens,
+        **options,
+    )
+    missing, backprop = extra["block_has_missing_atoms"], bool(backprop)
     if fragment_mapping is not None:
         from tmol_core.ligand.fragment_imposition import (
             apply_fragment_connections_to_pose,
@@ -307,7 +315,7 @@ def _apply_fragments_and_check_missing(pose, missing, fragment_mapping, backprop
         object.__setattr__(pose, "_canonical_replay", replay)
     if backprop and bool(np.asarray(missing).any()):
         raise ValueError(format_missing_heavy_atoms_for_pose(pose, missing))
-    return pose
+    return pose, extra, backprop
 
 
 def build_context_from_atom_array(
@@ -334,35 +342,27 @@ def build_context_from_atom_array(
             biotite_structure,
             parameter_database=param_db,
             default_database=ParameterDatabase.get_default,
-            prepare_ligands=prepare_ligands,
-            ligand_ph=ligand_ph,
-            strict_atom_types=strict_atom_types,
-            strict_ligands=strict_ligands,
-            ligand_params_files=ligand_params_files,
-            chem_comp_types=chem_comp_types,
-            ligand_seed=ligand_seed,
-            ligand_hydrogens=ligand_hydrogens,
-            ligand_params_output=ligand_params_output,
             ligand_preparer=ligand_preparer,
+            **_pick(locals(), _LIGAND_KEYS),
         )
-        database = prepared.parameter_database
+        db = prepared.parameter_database
 
         def create():
-            ordering = prepared.canonical_ordering or CanonicalOrdering.from_chemdb(
-                database.chemical
+            co = prepared.canonical_ordering or CanonicalOrdering.from_chemdb(
+                db.chemical
             )
-            palette = PackedBlockTypes.default(database.chemical)
+            pbt = PackedBlockTypes.default(db.chemical)
             return PoseBuildContext(
-                parameter_database=database,
-                packed_block_types=palette,
-                restype_set=palette.restype_set,
-                canonical_ordering=ordering,
+                parameter_database=db,
+                packed_block_types=pbt,
+                restype_set=pbt.restype_set,
+                canonical_ordering=co,
                 fragment_definitions=prepared.fragment_definitions,
                 cut_covalent_partners=prepared.cut_covalent_partners,
             )
 
         return (
-            _CONTEXTS.get_or_create(database, (device,), create)
+            _CONTEXTS.get_or_create(db, (device,), create)
             if prepared.use_default_context
             else create()
         )
@@ -397,9 +397,7 @@ def pose_stack_from_atom_array(
     """Build a JAX molecular pose using shared normalization, chemistry and input H."""
     from .pose_stack_construction import (
         complete_input,
-        input_packer_atoms,
         optimize_hydrogens as _optimize_hydrogens,
-        pose_stack_from_canonical_form,
     )
 
     device = get_runtime("jax").same_device(
@@ -417,35 +415,16 @@ def pose_stack_from_atom_array(
             find_metal_coordination=find_additional_metal_coordination,
             device=device,
             param_db=param_db,
-            prepare_ligands=prepare_ligands,
-            ligand_ph=ligand_ph,
-            strict_atom_types=strict_atom_types,
-            strict_ligands=strict_ligands,
-            ligand_params_files=ligand_params_files,
-            chem_comp_types=chem_comp_types,
-            ligand_seed=ligand_seed,
-            ligand_hydrogens=ligand_hydrogens,
-            ligand_params_output=ligand_params_output,
+            **_pick(locals(), _LIGAND_KEYS),
         )
         if atom37_coords is not None:
             from .atom37 import pose_stack_from_atom37_and_topology
 
+            a37 = _pick(locals(), _ATOM37_KEYS)
+            if a37["backprop_compatible_rebuild"] is None:
+                a37["backprop_compatible_rebuild"] = True
             return pose_stack_from_atom37_and_topology(
-                atom37_coords,
-                biotite_structure,
-                context,
-                unknown_residues=unknown_residues,
-                optimize_hydrogens=optimize_hydrogens,
-                optH_minimize=optH_minimize,
-                backprop_compatible_rebuild=(
-                    True
-                    if backprop_compatible_rebuild is None
-                    else backprop_compatible_rebuild
-                ),
-                packer_seed=packer_seed,
-                return_context=return_context,
-                find_additional_metal_coordination=find_additional_metal_coordination,
-                **kwargs,
+                atom37_coords, biotite_structure, context, **a37, **kwargs
             )
         fragment_mapping = None
         if context.fragment_definitions:
@@ -454,33 +433,27 @@ def pose_stack_from_atom_array(
             structure, fragment_mapping = _expand_fragmented_ligands(
                 structure, context.fragment_definitions
             )
+        co = context.canonical_ordering
         cf = canonical_form_from_biotite(
             structure,
-            canonical_ordering=context.canonical_ordering,
-            missing_density_distance_threshold=missing_density_distance_threshold,
-            unknown_residues=unknown_residues,
+            canonical_ordering=co,
             prepare_input=True,
             cut_partners=context.cut_covalent_partners,
+            **_pick(locals(), _BIOTITE_KEYS),
         )
-        cf["canonical_ordering"] = context.canonical_ordering
+        cf["canonical_ordering"] = co
         cf["find_additional_metal_coordination"] = find_additional_metal_coordination
         for name in _CANONICAL_OPTIONS & kwargs.keys():
             cf[name] = kwargs.pop(name)
-        _apply_polymer_breaks(cf, context.canonical_ordering)
+        _apply_polymer_breaks(cf, co)
         return_missing = kwargs.pop("return_block_has_missing_atoms", False)
-        pose, extra = pose_stack_from_canonical_form(
+        pose, extra, use_backprop = _build_context_pose(
             cf,
-            context.packed_block_types,
-            return_block_has_missing_atoms=True,
-            packer_atoms=input_packer_atoms(context),
-            compact_padding=True,
-            build_missing_context=True,
-            ligand_hydrogens=ligand_hydrogens,
-            **kwargs,
-        )
-        use_backprop = bool(backprop_compatible_rebuild)
-        pose = _apply_fragments_and_check_missing(
-            pose, extra["block_has_missing_atoms"], fragment_mapping, use_backprop
+            context,
+            fragment_mapping,
+            backprop_compatible_rebuild,
+            ligand_hydrogens,
+            kwargs,
         )
         if use_backprop and optimize_hydrogens:
             pose, new_for_old = _optimize_hydrogens(
@@ -523,17 +496,10 @@ def pose_stack_from_file(
     """Read molecular files with the common reader and build a JAX pose."""
     from tmol_core.io import structure_io as _structure_io
 
-    return _structure_io.pose_stack_from_file(
-        source,
-        file_format=file_format,
-        model=model,
-        assembly_id=assembly_id,
-        residue_start=residue_start,
-        residue_end=residue_end,
-        device=device,
-        _backend="jax",
-        **kwargs,
+    opts = _pick(
+        locals(), "file_format model assembly_id residue_start residue_end device"
     )
+    return _structure_io.pose_stack_from_file(source, _backend="jax", **opts, **kwargs)
 
 
 def atom_array_from_pose_stack(
@@ -545,13 +511,11 @@ def atom_array_from_pose_stack(
     co=None,
 ):
     """Export atoms, declared bonds, metadata and original ligand/metal identities."""
-    from tmol_core.io.structure_export import (
-        atom_array_from_pose_stack as _core_atom_array_from_pose_stack,
-    )
+    from tmol_core.io import structure_export as _export
 
-    return _core_atom_array_from_pose_stack(
+    return _export.atom_array_from_pose_stack(
         pose_stack,
-        canonical_ordering=co if co is not None else canonical_ordering,
+        canonical_ordering=canonical_ordering if co is None else co,
         merge_fragments=merge_fragments,
         include_virtual_atoms=include_virtual_atoms,
     )
@@ -569,15 +533,8 @@ def extended_pose_stack_from_sequences(
     """Build ideal extended molecules from the mature sequence grammar."""
     from tmol_core.io import extended as _extended
 
-    return _extended.extended_pose_stack_from_sequences(
-        seqs,
-        context=context,
-        param_db=param_db,
-        termini=termini,
-        return_context=return_context,
-        device=device,
-        backend="jax",
-    )
+    opts = _pick(locals(), "context param_db termini return_context device")
+    return _extended.extended_pose_stack_from_sequences(seqs, backend="jax", **opts)
 
 
 def redetect_metal_coordination(
@@ -594,31 +551,27 @@ def redetect_metal_coordination(
     from tmol_core.io.metal_detection import plan_metal_redetection
     from .pose_stack_construction import pose_stack_from_canonical_form
 
-    pbt = pose_stack.packed_block_types
-    plan = plan_metal_redetection(
-        pose_stack,
-        canonical_ordering,
-        protonated_donors=protonated_donors,
-        tolerance=tolerance,
-        only_donor_blocks=only_donor_blocks,
-        drop_existing=drop_existing,
+    opts = _pick(
+        locals(), "protonated_donors tolerance only_donor_blocks drop_existing"
     )
+    plan = plan_metal_redetection(pose_stack, canonical_ordering, **opts)
     if plan is None:
         return pose_stack
     co, sites, rows, cf_coords = plan
-    orig_dtype = pose_stack.coords.dtype
-    atom_arr = atom_array_from_pose_stack(pose_stack, canonical_ordering=co)
-    cf = canonical_form_from_biotite(atom_arr, canonical_ordering=co)
+    cf = canonical_form_from_biotite(
+        atom_array_from_pose_stack(pose_stack, canonical_ordering=co),
+        canonical_ordering=co,
+    )
     cf.update(
         canonical_ordering=co,
         coords=cf_coords,
-        metal_sites=np.asarray(sites, dtype=np.int64),
-        metal_coordination=np.asarray(rows, dtype=np.int64).reshape(-1, 5),
+        metal_sites=np.asarray(sites, np.int64),
+        metal_coordination=np.asarray(rows, np.int64).reshape(-1, 5),
         find_additional_metal_coordination=False,
     )
-    rebuilt = pose_stack_from_canonical_form(cf, pbt)
-    if orig_dtype != rebuilt.coords.dtype:
-        rebuilt = rebuilt.replace(coords=jnp.asarray(rebuilt.coords, dtype=orig_dtype))
+    rebuilt = pose_stack_from_canonical_form(cf, pose_stack.packed_block_types)
+    if (dt := pose_stack.coords.dtype) != rebuilt.coords.dtype:
+        rebuilt = rebuilt.replace(coords=jnp.asarray(rebuilt.coords, dtype=dt))
     return rebuilt
 
 

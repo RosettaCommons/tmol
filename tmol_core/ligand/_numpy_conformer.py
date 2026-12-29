@@ -22,6 +22,7 @@ from tmol_core.ligand._conformer_generation import (
 from tmol_core.optimization.strong_wolfe import lbfgs_minimize
 
 _TWO_PI_OVER_3 = 2.0 * math.pi / 3.0
+_NONFINITE_MSG = "ligand refinement produced nonfinite coordinates"
 
 
 @dataclass(frozen=True)
@@ -47,10 +48,9 @@ class _RefinementScratch:
     __slots__ = ("r2", "r", "tmp", "coeff", "row_sum", "v0")
 
     def __init__(self, n_atoms: int) -> None:
-        self.r2 = np.empty((n_atoms, n_atoms), dtype=np.float64)
-        self.r = np.empty((n_atoms, n_atoms), dtype=np.float64)
-        self.tmp = np.empty((n_atoms, n_atoms), dtype=np.float64)
-        self.coeff = np.empty((n_atoms, n_atoms), dtype=np.float64)
+        self.r2, self.r, self.tmp, self.coeff = (
+            np.empty((n_atoms, n_atoms), dtype=np.float64) for _ in range(4)
+        )
         self.row_sum = np.empty(n_atoms, dtype=np.float64)
         self.v0 = np.empty(3, dtype=np.float64)
 
@@ -63,29 +63,30 @@ def _cross3(a: np.ndarray, b: np.ndarray) -> np.ndarray:
     return out
 
 
+def _sq_sum(arr: np.ndarray) -> float:
+    flat = arr.ravel()
+    return float(np.dot(flat, flat))
+
+
 def _eigh_3x3_smallest(
     cov: np.ndarray, out_vec: np.ndarray
 ) -> tuple[float, np.ndarray]:
     """Smallest eigenvalue and unit eigenvector of a symmetric 3x3 matrix.
 
-    Uses the closed-form Cardano trigonometric formula with Rayleigh-quotient
-    eigenvalue refinement and falls back to ``np.linalg.eigh`` near degeneracies
-    or poor conditioning.
+    Uses closed-form Cardano with Rayleigh-quotient refinement and falls back
+    to ``np.linalg.eigh`` near degeneracies or poor conditioning.
     """
     if not np.isfinite(cov).all():
-        raise FloatingPointError("ligand refinement produced nonfinite coordinates")
+        raise FloatingPointError(_NONFINITE_MSG)
     a00 = float(cov[0, 0])
     a01 = float(cov[0, 1])
     a02 = float(cov[0, 2])
     a11 = float(cov[1, 1])
     a12 = float(cov[1, 2])
     a22 = float(cov[2, 2])
-    max_abs = max(abs(a00), abs(a01), abs(a02), abs(a11), abs(a12), abs(a22))
-    if max_abs <= 1e70:
+    if max(abs(a00), abs(a01), abs(a02), abs(a11), abs(a12), abs(a22)) <= 1e70:
         q = (a00 + a11 + a22) / 3.0
-        b00 = a00 - q
-        b11 = a11 - q
-        b22 = a22 - q
+        b00, b11, b22 = a00 - q, a11 - q, a22 - q
         p2 = (
             b00 * b00
             + b11 * b11
@@ -96,12 +97,8 @@ def _eigh_3x3_smallest(
         if p2 > 1e-26 * scale * scale:
             p = math.sqrt(p2 / 6.0)
             inv_p = 1.0 / p
-            c00 = b00 * inv_p
-            c01 = a01 * inv_p
-            c02 = a02 * inv_p
-            c11 = b11 * inv_p
-            c12 = a12 * inv_p
-            c22 = b22 * inv_p
+            c00, c01, c02 = b00 * inv_p, a01 * inv_p, a02 * inv_p
+            c11, c12, c22 = b11 * inv_p, a12 * inv_p, b22 * inv_p
             r = 0.5 * (
                 c00 * (c11 * c22 - c12 * c12)
                 - c01 * (c01 * c22 - c12 * c02)
@@ -117,13 +114,10 @@ def _eigh_3x3_smallest(
             eig0 = q + 2.0 * p * math.cos(phi + _TWO_PI_OVER_3)
             eig1 = 3.0 * q - eig0 - eig2
             if (eig1 - eig0) > 5e-2 * max(abs(eig2), 1.0):
-                # Two cofactor + Rayleigh-quotient passes eliminate Cardano
-                # cancellation when eig0 is tiny relative to eig2.
+                # Two cofactor + Rayleigh passes eliminate cancellation when eig0 << eig2.
                 n_thresh = 1e-16 * max(eig2 * eig2, 1.0) ** 2
                 for _ in range(2):
-                    m00 = a00 - eig0
-                    m11 = a11 - eig0
-                    m22 = a22 - eig0
+                    m00, m11, m22 = a00 - eig0, a11 - eig0, a22 - eig0
                     c0 = m11 * m22 - a12 * a12
                     c1 = a12 * a02 - a01 * m22
                     c2 = a01 * a12 - m11 * a02
@@ -142,22 +136,22 @@ def _eigh_3x3_smallest(
                     if nmax <= n_thresh:
                         break
                     inv_n = 1.0 / math.sqrt(nmax)
-                    vx *= inv_n
-                    vy *= inv_n
-                    vz *= inv_n
+                    vx, vy, vz = vx * inv_n, vy * inv_n, vz * inv_n
                     eig0 = (
                         vx * (a00 * vx + a01 * vy + a02 * vz)
                         + vy * (a01 * vx + a11 * vy + a12 * vz)
                         + vz * (a02 * vx + a12 * vy + a22 * vz)
                     )
                 else:
-                    out_vec[0] = vx
-                    out_vec[1] = vy
-                    out_vec[2] = vz
+                    out_vec[0], out_vec[1], out_vec[2] = vx, vy, vz
                     return eig0, out_vec
     w, v = np.linalg.eigh(cov)
     out_vec[:] = v[:, 0]
     return float(w[0]), out_vec
+
+
+def _masked_f64(mask: np.ndarray, values: np.ndarray, fill: float) -> np.ndarray:
+    return np.where(mask, values, fill).astype(np.float64, copy=False)
 
 
 def _prepare_dense_parameters(
@@ -168,41 +162,25 @@ def _prepare_dense_parameters(
     exact_mask = offdiag & np.isclose(initial_lower, initial_upper)
     nonexact_mask = offdiag & ~exact_mask
     finite_upper_mask = nonexact_mask & (upper < 1e4)
-
-    exact_float = exact_mask.astype(np.float64)
-    target = np.where(exact_mask, initial_lower, 0.0).astype(np.float64, copy=False)
-    low = np.where(nonexact_mask, lower, 0.0).astype(np.float64, copy=False)
-    high = np.where(finite_upper_mask, upper, 0.0).astype(np.float64, copy=False)
-    lower_inf = np.where(nonexact_mask, lower, -np.inf).astype(np.float64, copy=False)
-    upper_inf = np.where(finite_upper_mask, upper, np.inf).astype(
-        np.float64, copy=False
-    )
-
-    comp_arrays = tuple(
-        (np.asarray(c, dtype=np.intp), 1.0 / len(c)) for c in components if len(c) >= 4
-    )
     chiral = np.array(chirals, dtype=np.float64).reshape(-1, 5)
-    chiral_indices = (
-        chiral[:, 0].astype(np.intp),
-        chiral[:, 1].astype(np.intp),
-        chiral[:, 2].astype(np.intp),
-        chiral[:, 3].astype(np.intp),
-    )
-    chiral_sign = np.ascontiguousarray(chiral[:, 4], dtype=np.float64)
     return _DenseRefinementParameters(
         n_atoms=n_atoms,
         exact_mask=exact_mask,
         nonexact_mask=nonexact_mask,
         finite_upper_mask=finite_upper_mask,
-        exact_float=exact_float,
-        target=target,
-        lower=low,
-        upper=high,
-        lower_inf=lower_inf,
-        upper_inf=upper_inf,
-        components=comp_arrays,
-        chiral_indices=chiral_indices,
-        chiral_sign=chiral_sign,
+        exact_float=exact_mask.astype(np.float64),
+        target=_masked_f64(exact_mask, initial_lower, 0.0),
+        lower=_masked_f64(nonexact_mask, lower, 0.0),
+        upper=_masked_f64(finite_upper_mask, upper, 0.0),
+        lower_inf=_masked_f64(nonexact_mask, lower, -np.inf),
+        upper_inf=_masked_f64(finite_upper_mask, upper, np.inf),
+        components=tuple(
+            (np.asarray(c, dtype=np.intp), 1.0 / len(c))
+            for c in components
+            if len(c) >= 4
+        ),
+        chiral_indices=tuple(chiral[:, k].astype(np.intp) for k in range(4)),
+        chiral_sign=np.ascontiguousarray(chiral[:, 4], dtype=np.float64),
     )
 
 
@@ -220,49 +198,41 @@ def _refinement_value_and_grad(
     n = parameters.n_atoms
     if n == 0:
         return 0.0, np.zeros_like(coordinates)
-
     if scratch is None:
         scratch = _RefinementScratch(n)
 
-    # Center coordinates before the Gram product to keep squared distances well
-    # conditioned in float64 regardless of global translation.
-    centered_coords = coordinates - coordinates.sum(axis=0) * (1.0 / n)
-    sq = np.einsum("ij,ij->i", centered_coords, centered_coords)
+    # Center coordinates before Gram product for translation-invariant float64 conditioning.
+    centered = coordinates - coordinates.sum(axis=0) * (1.0 / n)
+    sq = np.einsum("ij,ij->i", centered, centered)
+    r2, r, tmp, coeff = scratch.r2, scratch.r, scratch.tmp, scratch.coeff
 
-    r2 = scratch.r2
-    r = scratch.r
-    tmp = scratch.tmp
-    coeff = scratch.coeff
-
-    np.matmul(centered_coords, centered_coords.T, out=r2)
-    np.multiply(r2, -2.0, out=r2)
-    np.add(r2, sq[:, None], out=r2)
-    np.add(r2, sq[None, :], out=r2)
-    np.maximum(r2, 1e-12, out=r)
-    np.sqrt(r, out=r)
+    np.matmul(centered, centered.T, out=r2)
+    r2 *= -2.0
+    r2 += sq[:, None]
+    r2 += sq[None, :]
+    np.sqrt(np.maximum(r2, 1e-12, out=r), out=r)
 
     if np.isfinite(coordinates).all():
         # Every undirected pair (i, j) appears twice in the symmetric (n, n) matrix.
         np.subtract(r, parameters.target, out=tmp)
-        np.multiply(tmp, parameters.exact_float, out=tmp)
+        tmp *= parameters.exact_float
         t_flat = tmp.ravel()
         loss_exact = float(np.dot(t_flat, t_flat))
         np.multiply(tmp, 2.0 * W_EXACT, out=coeff)
 
-        np.subtract(parameters.lower_inf, r, out=tmp)
-        np.maximum(tmp, 0.0, out=tmp)
-        loss_lower = float(np.dot(t_flat, t_flat))
-        np.multiply(tmp, -2.0 * W_BOUND, out=tmp)
-        np.add(coeff, tmp, out=coeff)
+        loss_bound = 0.0
+        for lhs, rhs, scale in (
+            (parameters.lower_inf, r, -2.0 * W_BOUND),
+            (r, parameters.upper_inf, 2.0 * W_BOUND),
+        ):
+            np.subtract(lhs, rhs, out=tmp)
+            np.maximum(tmp, 0.0, out=tmp)
+            loss_bound += float(np.dot(t_flat, t_flat))
+            tmp *= scale
+            coeff += tmp
 
-        np.subtract(r, parameters.upper_inf, out=tmp)
-        np.maximum(tmp, 0.0, out=tmp)
-        loss_upper = float(np.dot(t_flat, t_flat))
-        np.multiply(tmp, 2.0 * W_BOUND, out=tmp)
-        np.add(coeff, tmp, out=coeff)
-
-        loss = 0.5 * (W_EXACT * loss_exact + W_BOUND * (loss_lower + loss_upper))
-        np.divide(coeff, r, out=coeff)
+        loss = 0.5 * (W_EXACT * loss_exact + W_BOUND * loss_bound)
+        coeff /= r
         coeff[r2 <= 1e-12] = 0.0
     else:
         exact_diff = np.where(parameters.exact_mask, r - parameters.target, 0.0)
@@ -272,13 +242,9 @@ def _refinement_value_and_grad(
         upper_viol = np.where(
             parameters.finite_upper_mask, np.maximum(r - parameters.upper, 0.0), 0.0
         )
-        ed_flat = exact_diff.ravel()
-        lv_flat = lower_viol.ravel()
-        uv_flat = upper_viol.ravel()
         loss = 0.5 * (
-            W_EXACT * float(np.dot(ed_flat, ed_flat))
-            + W_BOUND
-            * (float(np.dot(lv_flat, lv_flat)) + float(np.dot(uv_flat, uv_flat)))
+            W_EXACT * _sq_sum(exact_diff)
+            + W_BOUND * (_sq_sum(lower_viol) + _sq_sum(upper_viol))
         )
         dL_dr = (2.0 * W_EXACT) * exact_diff + (2.0 * W_BOUND) * (
             upper_viol - lower_viol
@@ -286,43 +252,39 @@ def _refinement_value_and_grad(
         np.copyto(coeff, np.where(r2 > 1e-12, dL_dr / r, 0.0))
 
     np.sum(coeff, axis=1, out=scratch.row_sum)
-    grad = scratch.row_sum[:, None] * centered_coords - coeff @ centered_coords
+    grad = scratch.row_sum[:, None] * centered - coeff @ centered
 
     xyz = coordinates[:, :3]
     if parameters.components:
-        w_plane_2 = 2.0 * W_PLANE
         plane_sum = 0.0
-        v0_buf = scratch.v0
         for comp, inv_len in parameters.components:
             pts = xyz[comp]
             pts = pts - pts.sum(axis=0) * inv_len
-            cov = np.einsum("ki,kj->ij", pts, pts)
-            eig0, v0 = _eigh_3x3_smallest(cov, v0_buf)
+            eig0, v0 = _eigh_3x3_smallest(np.einsum("ki,kj->ij", pts, pts), scratch.v0)
             plane_sum += eig0
-            grad[comp, :3] += w_plane_2 * ((pts @ v0)[:, None] * v0[None, :])
+            grad[comp, :3] += (2.0 * W_PLANE) * ((pts @ v0)[:, None] * v0[None, :])
         loss += W_PLANE * plane_sum
 
     if parameters.chiral_sign.size:
         i0, i1, i2, i3 = parameters.chiral_indices
         origin = xyz[i0]
-        u = xyz[i1] - origin
-        v = xyz[i2] - origin
-        w = xyz[i3] - origin
+        u, v, w = xyz[i1] - origin, xyz[i2] - origin, xyz[i3] - origin
         vxw = _cross3(v, w)
-        volume = np.einsum("ij,ij->i", u, vxw)
-        viol = np.maximum(CHIRAL_MARGIN - parameters.chiral_sign * volume, 0.0)
+        viol = np.maximum(
+            CHIRAL_MARGIN - parameters.chiral_sign * np.einsum("ij,ij->i", u, vxw), 0.0
+        )
         loss += W_CHIRAL * float(np.dot(viol, viol))
         active = np.nonzero(viol > 0.0)[0]
         if active.size:
-            scale = ((-2.0 * W_CHIRAL) * parameters.chiral_sign[active] * viol[active])[
+            scale = (-2.0 * W_CHIRAL * parameters.chiral_sign[active] * viol[active])[
                 :, None
             ]
-            ua = u[active]
-            va = v[active]
-            wa = w[active]
-            gu = scale * vxw[active]
-            gv = scale * _cross3(wa, ua)
-            gw = scale * _cross3(ua, va)
+            ua, va, wa = u[active], v[active], w[active]
+            gu, gv, gw = (
+                scale * vxw[active],
+                scale * _cross3(wa, ua),
+                scale * _cross3(ua, va),
+            )
             g0 = -(gu + gv + gw)
             grad_xyz = grad[:, :3]
             for j, idx in enumerate(active.tolist()):
@@ -332,8 +294,7 @@ def _refinement_value_and_grad(
                 grad_xyz[i0[idx]] += g0[j]
 
     if fourth_dimension is not None and fourth_dimension > 0:
-        c3 = coordinates[:, 3]
-        fw = float(fourth_dimension)
+        c3, fw = coordinates[:, 3], float(fourth_dimension)
         loss += fw * float(np.dot(c3, c3))
         grad[:, 3] += (2.0 * fw) * c3
 
@@ -354,21 +315,22 @@ def _planar_value_and_grad(
     r2 = np.einsum("ij,ij->i", delta, delta)
     r = np.sqrt(np.maximum(r2, 1e-12))
     diff = r - target
-    loss = float(np.dot(diff, diff))
-    coeff = np.where(r2 > 1e-12, (2.0 * diff) / r, 0.0)
-    gd = coeff[:, None] * delta
+    gd = np.where(r2 > 1e-12, (2.0 * diff) / r, 0.0)[:, None] * delta
     np.add.at(grad, pair_i, gd)
     np.add.at(grad, pair_j, -gd)
-    return loss, grad
+    return float(np.dot(diff, diff)), grad
 
 
 @lru_cache(maxsize=8)
 def _packed_rollover_indices(history_size: int) -> np.ndarray:
-    indices: list[int] = []
-    for col_idx in range(1, history_size):
-        src = col_idx * (col_idx + 1) // 2 + 1
-        indices.extend(range(src, src + col_idx))
-    arr = np.asarray(indices, dtype=np.intp)
+    arr = np.asarray(
+        [
+            idx
+            for col in range(1, history_size)
+            for idx in range(col * (col + 1) // 2 + 1, col * (col + 1) // 2 + 1 + col)
+        ],
+        dtype=np.intp,
+    )
     arr.setflags(write=False)
     return arr
 
@@ -380,79 +342,64 @@ class _CompactTwoLoop:
         self._cap = history_size
         self._S = np.empty((history_size, n_vars), dtype=np.float64)
         self._Y = np.empty((history_size, n_vars), dtype=np.float64)
-        # Upper-triangular R packed column-major: column k spans [k(k+1)/2, (k+1)(k+2)/2).
-        # Every prefix _R_packed[:m(m+1)/2] is contiguous, avoiding f2py slice copies.
+        # Upper-triangular R packed column-major so every prefix is contiguous for f2py.
         self._R_packed = np.zeros(
             history_size * (history_size + 1) // 2, dtype=np.float64
         )
         self._D = np.empty(history_size, dtype=np.float64)
         self._shift_src = _packed_rollover_indices(history_size)
-        self._shift_len = int(self._shift_src.size)
         self._m = 0
         self._last_step = None
 
     def _rebuild(self, steps, differences) -> None:
         m = len(steps)
-        self._m = m
-        self._last_step = steps[-1]
-        for idx in range(m):
-            self._S[idx] = steps[idx]
-            self._Y[idx] = differences[idx]
-        S = self._S[:m]
-        Y = self._Y[:m]
-        sy = S @ Y.T
+        self._m, self._last_step = m, steps[-1]
+        self._S[:m], self._Y[:m] = steps, differences
+        sy = self._S[:m] @ self._Y[:m].T
         pos = 0
-        for col_idx in range(m):
-            end = pos + col_idx + 1
-            self._R_packed[pos:end] = sy[: col_idx + 1, col_idx]
-            pos = end
-        self._D[:m] = np.diag(sy)
+        for j in range(m):
+            self._R_packed[pos : pos + j + 1] = sy[: j + 1, j]
+            self._D[j] = sy[j, j]
+            pos += j + 1
 
     def __call__(self, gradient, steps, differences, inverse_curvatures, scale):
         m = len(steps)
         if m == 0:
-            self._m = 0
-            self._last_step = None
+            self._m, self._last_step = 0, None
             return -gradient * float(scale)
         last_step = steps[-1]
         if last_step is not self._last_step or m != self._m:
-            if m == self._m + 1 and self._m < self._cap:
-                k = self._m
-                self._m = m
-                self._last_step = last_step
+            if (m == self._m + 1 and self._m < self._cap) or (
+                m == self._cap and self._m == self._cap
+            ):
+                k = m - 1
+                if m == self._m:
+                    self._S[:k], self._Y[:k], self._D[:k] = (
+                        self._S[1:],
+                        self._Y[1:],
+                        self._D[1:],
+                    )
+                    self._R_packed[: len(self._shift_src)] = self._R_packed[
+                        self._shift_src
+                    ]
+                self._m, self._last_step = m, last_step
                 last_diff = differences[-1]
-                self._S[k] = last_step
-                self._Y[k] = last_diff
+                self._S[k], self._Y[k] = last_step, last_diff
                 col = self._S[:m] @ last_diff
                 start = k * (k + 1) // 2
                 self._R_packed[start : start + m] = col
                 self._D[k] = col[k]
-            elif m == self._cap and self._m == self._cap:
-                k = self._cap - 1
-                self._last_step = last_step
-                last_diff = differences[-1]
-                self._S[:k] = self._S[1:]
-                self._Y[:k] = self._Y[1:]
-                self._R_packed[: self._shift_len] = self._R_packed[self._shift_src]
-                self._D[:k] = self._D[1:]
-                self._S[k] = last_step
-                self._Y[k] = last_diff
-                col = self._S @ last_diff
-                self._R_packed[self._shift_len : self._shift_len + self._cap] = col
-                self._D[k] = col[k]
             else:
                 self._rebuild(steps, differences)
 
-        S = self._S[:m]
-        Y = self._Y[:m]
+        S, Y = self._S[:m], self._Y[:m]
         Rp = self._R_packed[: m * (m + 1) // 2]
-        D = self._D[:m]
         q = -gradient
-        a = S @ q
-        u = blas.dtpsv(m, Rp, a, lower=0, trans=0, overwrite_x=1)
+        u = blas.dtpsv(m, Rp, S @ q, lower=0, trans=0, overwrite_x=1)
         r_tilde = float(scale) * (q - u @ Y)
-        v = D * u - Y @ r_tilde
-        p = blas.dtpsv(m, Rp, v, lower=0, trans=1, overwrite_x=1)
+        p = blas.dtpsv(
+            m, Rp, self._D[:m] * u - Y @ r_tilde, lower=0, trans=1, overwrite_x=1
+        )
         return r_tilde + p @ S
 
 
@@ -474,15 +421,13 @@ def _as_finite_coordinates(coordinates: np.ndarray, *, dtype) -> np.ndarray:
     with np.errstate(over="ignore"):
         output = np.ascontiguousarray(coordinates, dtype=dtype)
     if not np.isfinite(output).all():
-        raise FloatingPointError("ligand refinement produced nonfinite coordinates")
+        raise FloatingPointError(_NONFINITE_MSG)
     return output
 
 
 def _minimize_numpy(value_and_grad, x0: np.ndarray, *, max_iter: int) -> np.ndarray:
     shape = x0.shape
-    flat0 = np.ascontiguousarray(x0, dtype=np.float64).ravel()
-    if not np.isfinite(flat0).all():
-        raise FloatingPointError("ligand refinement produced nonfinite coordinates")
+    flat0 = _as_finite_coordinates(x0, dtype=np.float64).ravel()
     execution = _NumPyLBFGSExecution(history_size=50, n_vars=flat0.size)
 
     def evaluate(flat: np.ndarray) -> tuple[float, np.ndarray]:
@@ -490,13 +435,39 @@ def _minimize_numpy(value_and_grad, x0: np.ndarray, *, max_iter: int) -> np.ndar
         return loss, grad.ravel()
 
     result = lbfgs_minimize(
-        evaluate,
-        flat0,
-        execution,
-        max_iter=max_iter,
-        history_size=50,
+        evaluate, flat0, execution, max_iter=max_iter, history_size=50
     )
     return _as_finite_coordinates(result["x"].reshape(shape), dtype=np.float64)
+
+
+def _refine(
+    coords,
+    L0,
+    U0,
+    L,
+    U,
+    components,
+    chirals,
+    parameters,
+    weights,
+    max_iter,
+    project: bool = False,
+):
+    if parameters is None:
+        parameters = _prepare_dense_parameters(L0, U0, L, U, components, chirals)
+    scratch = _RefinementScratch(parameters.n_atoms)
+    coords = np.ascontiguousarray(coords, dtype=np.float64)
+    for weight in weights:
+        coords = _minimize_numpy(
+            lambda c, w=weight: _refinement_value_and_grad(
+                c, parameters, fourth_dimension=w, scratch=scratch
+            ),
+            coords,
+            max_iter=max_iter,
+        )
+    return _as_finite_coordinates(
+        coords[:, :3] if project else coords, dtype=np.float32
+    )
 
 
 def chiral_anneal(
@@ -511,20 +482,20 @@ def chiral_anneal(
     *,
     parameters: _DenseRefinementParameters | None = None,
 ) -> np.ndarray:
-    if parameters is None:
-        parameters = _prepare_dense_parameters(L0, U0, L, U, components, chirals)
-    scratch = _RefinementScratch(parameters.n_atoms)
     fourth = np.random.default_rng(rng_seed).normal(0, 0.5, (X0.shape[0], 1))
-    coordinates = np.ascontiguousarray(np.hstack((X0, fourth)), dtype=np.float64)
-    for weight in STAGE_A_ANNEAL:
-        coordinates = _minimize_numpy(
-            lambda coords, w=weight: _refinement_value_and_grad(
-                coords, parameters, fourth_dimension=w, scratch=scratch
-            ),
-            coordinates,
-            max_iter=STAGE_A_ITERS,
-        )
-    return _as_finite_coordinates(coordinates[:, :3], dtype=np.float32)
+    return _refine(
+        np.hstack((X0, fourth)),
+        L0,
+        U0,
+        L,
+        U,
+        components,
+        chirals,
+        parameters,
+        STAGE_A_ANNEAL,
+        STAGE_A_ITERS,
+        project=True,
+    )
 
 
 def stress_refine(
@@ -538,15 +509,9 @@ def stress_refine(
     *,
     parameters: _DenseRefinementParameters | None = None,
 ) -> np.ndarray:
-    if parameters is None:
-        parameters = _prepare_dense_parameters(L0, U0, L, U, components, chirals)
-    scratch = _RefinementScratch(parameters.n_atoms)
-    coordinates = _minimize_numpy(
-        lambda coords: _refinement_value_and_grad(coords, parameters, scratch=scratch),
-        np.ascontiguousarray(X0, dtype=np.float64),
-        max_iter=REFINE_ITERS,
+    return _refine(
+        X0, L0, U0, L, U, components, chirals, parameters, (None,), REFINE_ITERS
     )
-    return _as_finite_coordinates(coordinates, dtype=np.float32)
 
 
 def planar_refine(Y0, tp, max_iters) -> np.ndarray:

@@ -1,12 +1,16 @@
 """WholePosePlan native modality coverage, parity, weight ramping, and graph capture."""
 
+from contextlib import contextmanager
+
 import pytest
 import torch
+from torch.autograd import forward_ad as fw_ad
+from torch.testing import assert_close
 
 from tests.data import DATA
 import tmol
 from tmol import ScoreType, pose_stack_from_file
-from tmol.score import beta2016_score_function
+from tmol.score import EnergyTensorPlan, beta2016_score_function
 from tmol.score._score_function import FrozenContextScoringModule
 from tmol.score._standard_terms import ConstraintEnergyTerm
 from tmol_core.scoring.plan import (
@@ -16,107 +20,413 @@ from tmol_core.scoring.plan import (
     PLAN_NA_TORSION,
 )
 
+_HARMONIC_ATOMS = (((0, 0, 1), (0, 1, 1)),)
+_CIRCULAR_SPEC = (
+    ConstraintEnergyTerm.circularharmonic,
+    (((0, 4, 0), (0, 4, 1), (0, 4, 2), (0, 5, 0)),),
+    ((1.0, 0.3, 0.1),),
+)
+_BOUNDED_ATOMS = (
+    ((0, 0, 1), (0, 1, 1)),
+    ((0, 0, 1), (0, 5, 1)),
+    ((0, 0, 1), (0, 15, 1)),
+    ((0, 0, 1), (0, 30, 1)),
+)
+_BOUNDED_PARAMS = (
+    (5.0, 10.0, 0.5, 1.0),
+    (1.0, 25.0, 0.5, 1.0),
+    (1.0, 8.0, 40.0, 1.0),
+    (1.0, 5.0, 0.5, 1.0),
+)
+
+
+def _load_pose(rel_path, device):
+    return pose_stack_from_file(DATA / rel_path, device=device)
+
+
+def _ubq(device):
+    return _load_pose("pdb/1ubq.pdb", device)
+
+
+def _plc(device):
+    return _load_pose("pdb/3plc.pdb", device)
+
+
+def _inner(scorer):
+    return scorer._masked if isinstance(scorer, FrozenContextScoringModule) else scorer
+
 
 def _get_plan(scorer, coords):
-    inner = scorer._masked if isinstance(scorer, FrozenContextScoringModule) else scorer
-    return inner._get_whole_pose_plan(coords)
+    return _inner(scorer)._get_whole_pose_plan(coords)
+
+
+def _assert_plan(scorer, coords, *, mask=None, extra=None, mixed=None):
+    plan = _get_plan(scorer, coords)
+    assert plan is not None
+    if mask is not None:
+        assert plan._term_mask == mask
+    if extra is not None:
+        assert (
+            plan._extra_terms == () if extra == 0 else len(plan._extra_terms) == extra
+        )
+    if mixed is not None:
+        assert plan._mixed_higher_order is mixed
+    return plan
+
+
+@contextmanager
+def _eager_mode(scorer):
+    inner = _inner(scorer)
+    saved = inner._whole_pose_plan, inner._whole_pose_plan_checked
+    inner._whole_pose_plan, inner._whole_pose_plan_checked = None, True
+    try:
+        yield
+    finally:
+        inner._whole_pose_plan, inner._whole_pose_plan_checked = saved
+
+
+@contextmanager
+def _with_weights(sc, weights):
+    old = sc.weights
+    sc.weights = weights
+    try:
+        yield
+    finally:
+        sc.weights = old
+
+
+@contextmanager
+def _dual_weights(sc, w, dw):
+    with fw_ad.dual_level(), _with_weights(sc, fw_ad.make_dual(w, dw)):
+        yield
+
+
+def _detach(tensor, *, requires_grad=False):
+    return tensor.detach().clone().requires_grad_(requires_grad)
+
+
+def _close_e(a, b):
+    assert_close(a, b, rtol=1e-5, atol=1e-4)
+
+
+def _close_g(a, b, atol=5e-4, *, rtol=1e-4):
+    assert_close(a, b, rtol=rtol, atol=atol)
+
+
+def _close_d(a, b):
+    assert_close(a, b, rtol=1e-4, atol=1e-3)
+
+
+def _eval_grad(scorer, coords):
+    c = _detach(coords, requires_grad=True)
+    e = scorer(c)
+    (g,) = torch.autograd.grad(e.sum(), c)
+    return e.detach(), g.detach()
 
 
 def _eval_eager(scorer, coords):
-    inner = scorer._masked if isinstance(scorer, FrozenContextScoringModule) else scorer
-    saved_plan = inner._whole_pose_plan
-    saved_checked = inner._whole_pose_plan_checked
-    inner._whole_pose_plan = None
-    inner._whole_pose_plan_checked = True
-    try:
-        c = coords.detach().clone().requires_grad_(True)
-        e = scorer(c)
-        (g,) = torch.autograd.grad(e.sum(), c)
-        return e.detach(), g.detach()
-    finally:
-        inner._whole_pose_plan = saved_plan
-        inner._whole_pose_plan_checked = saved_checked
+    with _eager_mode(scorer):
+        return _eval_grad(scorer, coords)
+
+
+def _eval_hvp(scorer, coords, tangent, *, eager=False):
+    def run():
+        c = _detach(coords, requires_grad=True)
+        (g,) = torch.autograd.grad(scorer(c).sum(), c, create_graph=True)
+        (hvp,) = torch.autograd.grad(g, c, tangent)
+        return g, hvp
+
+    if eager:
+        with _eager_mode(scorer):
+            return run()
+    return run()
+
+
+def _dot(g, t):
+    return (g * t).sum(dim=(1, 2))
+
+
+def _assert_saved_inplace_error(sc, coords, mutate, *, create_graph=True):
+    c = _detach(coords, requires_grad=True)
+    e = sc(c)
+    mutate()
+    with pytest.raises(RuntimeError, match="modified by an inplace operation"):
+        torch.autograd.grad(e.sum(), c, create_graph=create_graph)
+
+
+def _grad_jvp(scorer, coords, tangent):
+    return torch.func.grad(lambda y: torch.func.jvp(scorer, (y,), (tangent,))[1].sum())(
+        coords
+    )
 
 
 def _assert_parity(e_plan, g_plan, e_ref, g_ref, dtype):
     if dtype == torch.float32:
-        torch.testing.assert_close(e_plan, e_ref, rtol=1e-5, atol=1e-4)
-        torch.testing.assert_close(g_plan, g_ref, rtol=1e-4, atol=5e-4)
+        _close_e(e_plan, e_ref)
+        _close_g(g_plan, g_ref)
     else:
-        torch.testing.assert_close(e_plan, e_ref, rtol=1e-12, atol=1e-11)
-        torch.testing.assert_close(g_plan, g_ref, rtol=1e-12, atol=1e-11)
+        assert_close(e_plan, e_ref, rtol=1e-12, atol=1e-11)
+        assert_close(g_plan, g_ref, rtol=1e-12, atol=1e-11)
 
 
-def _constrained_ubq(device):
-    pose = pose_stack_from_file(DATA / "pdb/1ubq.pdb", device=device)
+def _half_movable(pose, device, enabled=True):
+    if not enabled:
+        return None
+    mb = torch.zeros((1, pose.max_n_blocks), dtype=torch.bool, device=device)
+    mb[0, : pose.max_n_blocks // 2] = True
+    return mb
+
+
+def _unit_tangent(coords, atom_idx=1):
+    t = torch.zeros_like(coords)
+    t[0, atom_idx, 0] = 1.0
+    return t
+
+
+def _require_cuda(device):
+    if device.type != "cuda":
+        pytest.skip("CUDA graph test requires CUDA")
+
+
+def _scalar_ref(value, ref):
+    return torch.tensor(value, dtype=ref.dtype, device=ref.device)
+
+
+def _fd_directional(fn, x, tangent, eps=1e-6):
+    x64, t64 = x.double(), tangent.double()
+    return ((fn(x64 + eps * t64) - fn(x64 - eps * t64)) / (2 * eps)).to(x.dtype)
+
+
+def _assert_jvp(sc, x, tangent, e_ref, expected_d, *, d_rtol=1e-4, d_atol=1e-4):
+    e_jvp, d_jvp = torch.func.jvp(sc, (x,), (tangent,))
+    _close_e(e_jvp, e_ref)
+    _close_g(d_jvp, expected_d, d_atol, rtol=d_rtol)
+    return e_jvp, d_jvp
+
+
+def _assert_vmap_batch(sc, x, delta, *, check_inference=False, **tol):
+    batch = torch.stack((x, x + delta))
+    expected = torch.stack([sc(sample) for sample in batch])
+    assert_close(torch.func.vmap(sc)(batch), expected, **tol)
+    if check_inference:
+        with torch.inference_mode():
+            assert_close(torch.func.vmap(sc)(batch.clone()), expected, **tol)
+
+
+def _sfxn(param_db, device, *weights, beta=False):
+    sf = (
+        beta2016_score_function(param_db=param_db, device=device)
+        if beta
+        else tmol.ScoreFunction(param_db=param_db, device=device)
+    )
+    for score_type, weight in weights:
+        sf.set_weight(score_type, weight)
+    return sf
+
+
+def _render_sfxn(db, dev, pose, *weights, beta=False, **kw):
+    return _sfxn(db, dev, *weights, beta=beta).render_whole_pose_scoring_module(
+        pose, **kw
+    )
+
+
+def _constraint_sfxn(db, dev, *, mixed=False):
+    weights = ((ScoreType.cart_lengths, 0.1),) if mixed else ()
+    return _sfxn(db, dev, *weights, (ScoreType.constraint, 1.0))
+
+
+def _render_constraint(db, dev, pose, *, mixed=False, **kw):
+    return _constraint_sfxn(db, dev, mixed=mixed).render_whole_pose_scoring_module(
+        pose, **kw
+    )
+
+
+def _make_constraint_set(device, specs):
     cs = tmol.ConstraintSet.create_empty(n_poses=1, device=device)
-    cs = cs.add_constraints(
-        ConstraintEnergyTerm.harmonic,
-        torch.tensor([[[0, 0, 1], [0, 10, 1]]], dtype=torch.int32, device=device),
-        torch.tensor([[8.0, 0.5]], dtype=torch.float32, device=device),
+    for fn, atoms, params in specs:
+        a = torch.as_tensor(atoms, dtype=torch.int32, device=device)
+        p = (
+            params
+            if torch.is_tensor(params)
+            else torch.tensor(params, dtype=torch.float32, device=device)
+        )
+        cs = cs.add_constraints(fn, a, p)
+    return cs
+
+
+def _harmonic_cs(device, params):
+    return _make_constraint_set(
+        device, [(ConstraintEnergyTerm.harmonic, _HARMONIC_ATOMS, params)]
     )
-    cs = cs.add_constraints(
-        ConstraintEnergyTerm.harmonic_angle,
-        torch.tensor(
-            [[[0, 1, 1], [0, 2, 1], [0, 3, 1]]], dtype=torch.int32, device=device
+
+
+def _harmonic_ubq(device, params=((1.0, 0.5),)):
+    return _ubq(device).replace(constraint_set=_harmonic_cs(device, params))
+
+
+def _render_harmonic_plan(db, dev, *, mixed=False, params=((1.0, 0.5),)):
+    pose = _harmonic_ubq(dev, params=params)
+    sc = _render_constraint(db, dev, pose, mixed=mixed)
+    return pose, sc, _assert_plan(sc, pose.coords, mixed=mixed)
+
+
+def _constrained_ubq(device, *, include_circular=True, full_bounded=True):
+    pose = _ubq(device)
+    t = pose.coords[0, 1].detach() + torch.tensor([0.5, -0.3, 0.2], device=device)
+    tx, ty, tz = (float(v) for v in t)
+    n, c = (None if full_bounded else 1), ConstraintEnergyTerm
+    specs = [
+        (c.harmonic, (((0, 0, 1), (0, 10, 1)),), ((8.0, 0.5),)),
+        (c.harmonic_angle, (((0, 1, 1), (0, 2, 1), (0, 3, 1)),), ((1.8, 0.2),)),
+        (c.harmonic_coordinate, (((0, 0, 1),),), ((0.2, tx, ty, tz, 0.5),)),
+        (c.bounded, _BOUNDED_ATOMS[:n], _BOUNDED_PARAMS[:n]),
+        (
+            c.coordinate_flatbottom,
+            (((0, 2, 1),), ((0, 3, 1),))[:n],
+            ((tx, ty, tz, 2.0, 0.1), (tx, ty, tz, 2.0, 100.0))[:n],
         ),
-        torch.tensor([[1.8, 0.2]], dtype=torch.float32, device=device),
+    ]
+    if include_circular:
+        specs.insert(4, _CIRCULAR_SPEC)
+    return pose.replace(constraint_set=_make_constraint_set(device, specs))
+
+
+def _harmonic_ad_setup(db, dev, *, mixed):
+    pose = _ubq(dev)
+    p = torch.tensor([[1.0, 0.5]], dtype=torch.float32, device=dev)
+    dp = torch.tensor([[1.0, 0.0]], dtype=torch.float32, device=dev)
+    x = _detach(pose.coords)
+    return pose, p, dp, _constraint_sfxn(db, dev, mixed=mixed), x, _unit_tangent(x)
+
+
+def _render_ad_primal(ad, **kw):
+    pose, p, _, sfxn, _, _ = ad
+    cs = _harmonic_cs(p.device, p)
+    return cs, sfxn.render_whole_pose_scoring_module(
+        pose.replace(constraint_set=cs), **kw
     )
-    target = pose.coords[0, 1].detach() + torch.tensor([0.5, -0.3, 0.2], device=device)
-    cs = cs.add_constraints(
-        ConstraintEnergyTerm.harmonic_coordinate,
-        torch.tensor([[[0, 0, 1]]], dtype=torch.int32, device=device),
-        torch.tensor(
-            [[0.2, target[0].item(), target[1].item(), target[2].item(), 0.5]],
-            dtype=torch.float32,
-            device=device,
-        ),
+
+
+def _render_disulfide(db, dev, *, movable=False):
+    pose = _plc(dev)
+    sc = _render_sfxn(
+        db,
+        dev,
+        pose,
+        (ScoreType.disulfide, 1.0),
+        movable_blocks=_half_movable(pose, dev, movable),
     )
-    cs = cs.add_constraints(
-        ConstraintEnergyTerm.bounded,
-        torch.tensor(
-            [
-                [[0, 0, 1], [0, 1, 1]],
-                [[0, 0, 1], [0, 5, 1]],
-                [[0, 0, 1], [0, 15, 1]],
-                [[0, 0, 1], [0, 30, 1]],
-            ],
-            dtype=torch.int32,
-            device=device,
-        ),
-        torch.tensor(
-            [
-                [5.0, 10.0, 0.5, 1.0],
-                [1.0, 25.0, 0.5, 1.0],
-                [1.0, 8.0, 40.0, 1.0],
-                [1.0, 5.0, 0.5, 1.0],
-            ],
-            dtype=torch.float32,
-            device=device,
-        ),
-    )
-    cs = cs.add_constraints(
-        ConstraintEnergyTerm.circularharmonic,
-        torch.tensor(
-            [[[0, 4, 0], [0, 4, 1], [0, 4, 2], [0, 5, 0]]],
-            dtype=torch.int32,
-            device=device,
-        ),
-        torch.tensor([[1.0, 0.3, 0.1]], dtype=torch.float32, device=device),
-    )
-    cs = cs.add_constraints(
-        ConstraintEnergyTerm.coordinate_flatbottom,
-        torch.tensor([[[0, 2, 1]], [[0, 3, 1]]], dtype=torch.int32, device=device),
-        torch.tensor(
-            [
-                [target[0].item(), target[1].item(), target[2].item(), 2.0, 0.1],
-                [target[0].item(), target[1].item(), target[2].item(), 2.0, 100.0],
-            ],
-            dtype=torch.float32,
-            device=device,
-        ),
-    )
-    return pose.replace(constraint_set=cs)
+    return pose, sc, _detach(pose.coords), _detach(sc.weights)
+
+
+def _assert_weight_forward_ad(sc, x, e_ref):
+    w = _detach(sc.weights)
+    with _dual_weights(sc, w, torch.ones_like(w)):
+        primal, tangent = fw_ad.unpack_dual(sc(x))
+    assert tangent is not None
+    _close_e(primal, e_ref)
+    _close_e(tangent, e_ref)
+
+
+def _check_plan_parity(scorer, coords, dtype=None, *, plan_first=False):
+    dt = coords.dtype if dtype is None else dtype
+    order = (_eval_grad, _eval_eager) if plan_first else (_eval_eager, _eval_grad)
+    a, b = order[0](scorer, coords), order[1](scorer, coords)
+    (e_plan, g_plan), (e_ref, g_ref) = (a, b) if plan_first else (b, a)
+    _assert_parity(e_plan, g_plan, e_ref, g_ref, dt)
+    return e_ref, g_ref
+
+
+def _assert_live_constraint_param_ad(
+    ad,
+    sc,
+    cs,
+    e_ref,
+    g_ref,
+    expected_dp,
+    *,
+    check_scalar=None,
+    check_rev=False,
+    alt_first=False,
+):
+    pose, p, dp, sfxn, x, dx = ad
+    expected_both = expected_dp + _dot(g_ref, dx)
+
+    def score_live(params, coords_in=x):
+        old = cs.constraint_params
+        object.__setattr__(cs, "constraint_params", params)
+        try:
+            return sc(coords_in)
+        finally:
+            object.__setattr__(cs, "constraint_params", old)
+
+    def check_alt():
+        p_alt = torch.tensor([[2.5, 1.25]], dtype=torch.float32, device=x.device)
+        alt_pose = pose.replace(constraint_set=_harmonic_cs(x.device, p_alt))
+        e_alt_ref, _ = _eval_eager(sfxn.render_whole_pose_scoring_module(alt_pose), x)
+        if check_scalar is not None:
+            _close_g(e_alt_ref, _scalar_ref([check_scalar], x), 1e-4)
+        e_live_alt = score_live(p_alt)
+        _close_e(e_live_alt, e_alt_ref)
+        assert not torch.allclose(e_live_alt, e_ref)
+
+    def check_jvp():
+        _assert_jvp(score_live, p, dp, e_ref, expected_dp, d_atol=1e-3)
+
+    (check_alt if alt_first else check_jvp)()
+
+    with fw_ad.dual_level():
+        p_dual = fw_ad.make_dual(p, dp)
+        e_d, t_d = fw_ad.unpack_dual(score_live(p_dual))
+        _, t_both = fw_ad.unpack_dual(score_live(p_dual, fw_ad.make_dual(x, dx)))
+    assert t_d is not None and t_both is not None
+    _close_e(e_d, e_ref)
+    _close_d(t_d, expected_dp)
+    _close_d(t_both, expected_both)
+
+    if check_rev:
+        p_req = _detach(p, requires_grad=True)
+        (g_p,) = torch.autograd.grad(score_live(p_req).sum(), p_req)
+        _close_d((g_p * dp).sum().reshape_as(expected_dp), expected_dp)
+
+    (check_jvp if alt_first else check_alt)()
+
+
+def _dual_unpack(fn, x, tangent):
+    with fw_ad.dual_level():
+        return fw_ad.unpack_dual(fn(fw_ad.make_dual(x, tangent)))
+
+
+def _assert_dual_param_render(ad, *, mb=None, cuda_graph=False, e_ref=None, g_ref=None):
+    pose, p, dp, sfxn, x, dx = ad
+    with fw_ad.dual_level():
+        cs = _harmonic_cs(x.device, fw_ad.make_dual(p, dp))
+        sc = sfxn.render_whole_pose_scoring_module(
+            pose.replace(constraint_set=cs), cuda_graph=cuda_graph, movable_blocks=mb
+        )
+        inner = _inner(sc)
+        if cuda_graph:
+            assert not inner._cuda_graphs
+            want_mode = "both" if cuda_graph is True else cuda_graph
+            assert inner._deferred_cuda_graph_mode == want_mode
+        primal, tangent_p = fw_ad.unpack_dual(sc(x))
+        assert tangent_p is not None
+        if e_ref is not None:
+            _close_e(primal, e_ref)
+        _close_d(tangent_p, _scalar_ref([-22.4356], x))
+        _, tangent_both = fw_ad.unpack_dual(sc(fw_ad.make_dual(x, dx)))
+        assert tangent_both is not None
+        if g_ref is not None:
+            _close_d(tangent_both, tangent_p + _dot(g_ref, dx))
+        if cuda_graph:
+            assert not inner._cuda_graphs
+    return sc, inner, primal, tangent_p, tangent_both
+
+
+def _sin_direction(coords):
+    return torch.sin(
+        torch.arange(coords.numel(), device=coords.device, dtype=coords.dtype)
+    ).reshape_as(coords)
 
 
 @pytest.mark.parametrize(
@@ -125,20 +435,8 @@ def _constrained_ubq(device):
         ("pdb/3plc.pdb", False, True, False, PLAN_DISULFIDE),
         ("pdb/1bna.pdb", False, False, False, PLAN_NA_TORSION),
         ("pdb/3zp8.pdb", False, False, False, PLAN_NA_TORSION),
-        (
-            "metal_fixtures/zn_tetrahedral_3ks3.cif.zst",
-            False,
-            True,
-            True,
-            PLAN_METAL,
-        ),
-        (
-            "metal_fixtures/heme_myoglobin_5yce.cif.zst",
-            False,
-            True,
-            True,
-            PLAN_METAL,
-        ),
+        ("metal_fixtures/zn_tetrahedral_3ks3.cif.zst", False, True, True, PLAN_METAL),
+        ("metal_fixtures/heme_myoglobin_5yce.cif.zst", False, True, True, PLAN_METAL),
         ("pdb/1ubq.pdb", True, False, False, PLAN_CONSTRAINT),
     ],
 )
@@ -152,8 +450,7 @@ def test_whole_pose_plan_modality_parity_and_cuda_graph(
     torch_device,
 ):
     if with_constraints:
-        pose = _constrained_ubq(torch_device)
-        param_db = default_database
+        pose, param_db = _constrained_ubq(torch_device), default_database
     else:
         pose, ctx = pose_stack_from_file(
             DATA / fixture_path,
@@ -163,61 +460,39 @@ def test_whole_pose_plan_modality_parity_and_cuda_graph(
             return_context=True,
         )
         param_db = ctx.parameter_database
-    sfxn = beta2016_score_function(param_db=param_db, device=torch_device)
-    if with_constraints:
-        sfxn.set_weight(ScoreType.constraint, 1.0)
+    extra = ((ScoreType.constraint, 1.0),) if with_constraints else ()
+    sfxn = _sfxn(param_db, torch_device, *extra, beta=True)
 
-    masks = [None]
-    if test_movable:
-        mb = torch.zeros((1, pose.max_n_blocks), dtype=torch.bool, device=torch_device)
-        mb[0, : pose.max_n_blocks // 2] = True
-        masks.append(mb)
-
-    for mb in masks:
+    for mb in (None, _half_movable(pose, torch_device)) if test_movable else (None,):
         scorer = sfxn.render_whole_pose_scoring_module(pose, movable_blocks=mb)
-        plan = _get_plan(scorer, pose.coords)
-        assert plan is not None
-        assert plan._extra_terms == ()
+        plan = _assert_plan(scorer, pose.coords, extra=0)
         assert plan._term_mask & expected_bit
 
         for dtype in (torch.float32, torch.float64):
-            coords = pose.coords.to(dtype=dtype)
-            e_ref, g_ref = _eval_eager(scorer, coords)
-            c_plan = coords.detach().clone().requires_grad_(True)
-            e_plan = scorer(c_plan)
-            (g_plan,) = torch.autograd.grad(e_plan.sum(), c_plan)
-            _assert_parity(e_plan.detach(), g_plan.detach(), e_ref, g_ref, dtype)
+            _check_plan_parity(scorer, pose.coords.to(dtype=dtype), dtype)
 
         if torch_device.type == "cuda":
             assert scorer.enable_plan_cuda_graph(pose.coords) is True
-            c_pg = pose.coords.detach().clone().requires_grad_(True)
-            e_pg = scorer(c_pg)
-            (g_pg,) = torch.autograd.grad(e_pg.sum(), c_pg)
-            e_ref, g_ref = _eval_eager(scorer, pose.coords)
-            _assert_parity(e_pg.detach(), g_pg.detach(), e_ref, g_ref, torch.float32)
-
+            e_ref, g_ref = _check_plan_parity(
+                scorer, pose.coords, torch.float32, plan_first=True
+            )
             scorer_cg = sfxn.render_whole_pose_scoring_module(
                 pose, cuda_graph=True, movable_blocks=mb
             )
-            plan_cg = _get_plan(scorer_cg, pose.coords)
-            assert plan_cg is not None
-            assert len(plan_cg._vg_graphs) == 0
-            c_cg = pose.coords.detach().clone().requires_grad_(True)
-            e_cg = scorer_cg(c_cg)
-            (g_cg,) = torch.autograd.grad(e_cg.sum(), c_cg)
-            _assert_parity(e_cg.detach(), g_cg.detach(), e_ref, g_ref, torch.float32)
+            assert len(_assert_plan(scorer_cg, pose.coords)._vg_graphs) == 0
+            _assert_parity(
+                *_eval_grad(scorer_cg, pose.coords), e_ref, g_ref, torch.float32
+            )
 
 
 def test_whole_pose_plan_constraint_weight_ramp_and_custom_fallback(
     default_database, torch_device
 ):
     pose = _constrained_ubq(torch_device)
-    sfxn = beta2016_score_function(param_db=default_database, device=torch_device)
-    sfxn.set_weight(ScoreType.constraint, 1.0)
+    sfxn = _sfxn(default_database, torch_device, (ScoreType.constraint, 1.0), beta=True)
     sfxn._retain_zero_weight_terms = True
     scorer = sfxn.render_whole_pose_scoring_module(pose)
-    plan = _get_plan(scorer, pose.coords)
-    assert plan is not None and plan._extra_terms == ()
+    _assert_plan(scorer, pose.coords, extra=0)
 
     for w_cst in (1.0, 0.5, 0.0):
         w = scorer.weights.clone()
@@ -227,919 +502,402 @@ def test_whole_pose_plan_constraint_weight_ramp_and_custom_fallback(
                 w[row, 0] = w_cst
             row += term.n_score_types
         scorer.weights = w
-        c = pose.coords.detach().clone().requires_grad_(True)
-        e_p = scorer(c)
-        (g_p,) = torch.autograd.grad(e_p.sum(), c)
-        e_r, g_r = _eval_eager(scorer, pose.coords)
-        _assert_parity(e_p.detach(), g_p.detach(), e_r, g_r, torch.float32)
+        _check_plan_parity(scorer, pose.coords, torch.float32, plan_first=True)
 
-    # Custom Python constraint function falls back to _extra_terms with exact parity.
     def custom_cst(atoms, params):
         return ((atoms[:, 0] - atoms[:, 1]) ** 2).sum(dim=-1) * params[:, 0]
 
-    ubq = pose_stack_from_file(DATA / "pdb/1ubq.pdb", device=torch_device)
-    cs = tmol.ConstraintSet.create_empty(n_poses=1, device=torch_device)
-    cs = cs.add_constraints(
-        custom_cst,
-        torch.tensor([[[0, 0, 1], [0, 1, 1]]], dtype=torch.int32, device=torch_device),
-        torch.tensor([[0.5]], dtype=torch.float32, device=torch_device),
+    p_custom = _ubq(torch_device).replace(
+        constraint_set=_make_constraint_set(
+            torch_device, [(custom_cst, _HARMONIC_ATOMS, ((0.5,),))]
+        )
     )
-    p_custom = ubq.replace(constraint_set=cs)
-    sf_custom = beta2016_score_function(param_db=default_database, device=torch_device)
-    sf_custom.set_weight(ScoreType.constraint, 1.0)
-    sc_custom = sf_custom.render_whole_pose_scoring_module(p_custom)
-    plan_custom = _get_plan(sc_custom, p_custom.coords)
-    assert plan_custom is not None and len(plan_custom._extra_terms) == 1
-    e_r, g_r = _eval_eager(sc_custom, p_custom.coords)
-    c = p_custom.coords.detach().clone().requires_grad_(True)
-    e_p = sc_custom(c)
-    (g_p,) = torch.autograd.grad(e_p.sum(), c)
-    _assert_parity(e_p.detach(), g_p.detach(), e_r, g_r, torch.float32)
+    sc_custom = _render_sfxn(
+        default_database, torch_device, p_custom, (ScoreType.constraint, 1.0), beta=True
+    )
+    _assert_plan(sc_custom, p_custom.coords, extra=1)
+    _check_plan_parity(sc_custom, p_custom.coords, torch.float32)
 
 
 @pytest.mark.parametrize("rswitch", [2.0, 1.2])
 def test_whole_pose_plan_bounded_fp64_cutoff_and_tail(
     rswitch, default_database, torch_device
 ):
-    """FP64 bounded constraints preserve Torch eager's float32 cutoff and rswitch**2."""
-    pose = pose_stack_from_file(DATA / "pdb/1ubq.pdb", device=torch_device)
+    pose = _ubq(torch_device)
     coords = pose.coords.to(dtype=torch.float64).clone()
-    off0 = int(pose.block_coord_offset[0, 0])
-    off1 = int(pose.block_coord_offset[0, 1])
-    off2 = int(pose.block_coord_offset[0, 2])
-    off3 = int(pose.block_coord_offset[0, 3])
-    origin = coords[0, off0 + 1].clone()
-    # ub=1.0, sd=0.3 -> float32(1.0 + 0.5 * 0.3) = 1.149999976 < 1.15 < float64(1.150000006).
-    coords[0, off1 + 1] = origin + torch.tensor(
-        [1.15, 0.0, 0.0], dtype=torch.float64, device=torch_device
+    offs = [int(pose.block_coord_offset[0, i]) for i in range(4)]
+    origin = coords[0, offs[0] + 1].clone()
+    # 1.15 sits between float32/float64 cutoff; 2.5 tests linear tail; 1.08 tests quadratic upper.
+    for off, dx in zip(offs[1:], (1.15, 2.5, 1.08)):
+        coords[0, off + 1] = origin + _scalar_ref([dx, 0.0, 0.0], coords)
+    atoms = tuple(((0, 0, 1), (0, i, 1)) for i in (1, 2, 3))
+    cs = _make_constraint_set(
+        torch_device,
+        [(ConstraintEnergyTerm.bounded, atoms, ((0.5, 1.0, 0.3, rswitch),) * 3)],
     )
-    # Well into linear tail (rswitch=1.2 tests float32 rswitch**2 parity).
-    coords[0, off2 + 1] = origin + torch.tensor(
-        [2.5, 0.0, 0.0], dtype=torch.float64, device=torch_device
+    scorer = _render_constraint(
+        default_database, torch_device, pose.replace(constraint_set=cs)
     )
-    # Inside quadratic upper region.
-    coords[0, off3 + 1] = origin + torch.tensor(
-        [1.08, 0.0, 0.0], dtype=torch.float64, device=torch_device
-    )
-    cs = tmol.ConstraintSet.create_empty(n_poses=1, device=torch_device)
-    cs = cs.add_constraints(
-        ConstraintEnergyTerm.bounded,
-        torch.tensor(
-            [
-                [[0, 0, 1], [0, 1, 1]],
-                [[0, 0, 1], [0, 2, 1]],
-                [[0, 0, 1], [0, 3, 1]],
-            ],
-            dtype=torch.int32,
-            device=torch_device,
-        ),
-        torch.tensor(
-            [
-                [0.5, 1.0, 0.3, rswitch],
-                [0.5, 1.0, 0.3, rswitch],
-                [0.5, 1.0, 0.3, rswitch],
-            ],
-            dtype=torch.float32,
-            device=torch_device,
-        ),
-    )
-    pose = pose.replace(constraint_set=cs)
-    sfxn = tmol.ScoreFunction(param_db=default_database, device=torch_device)
-    sfxn.set_weight(ScoreType.constraint, 1.0)
-    scorer = sfxn.render_whole_pose_scoring_module(pose)
-    plan = _get_plan(scorer, coords)
-    assert plan is not None and plan._term_mask == PLAN_CONSTRAINT
-
-    e_ref, g_ref = _eval_eager(scorer, coords)
-    c = coords.detach().clone().requires_grad_(True)
-    e_plan = scorer(c)
-    (g_plan,) = torch.autograd.grad(e_plan.sum(), c)
-    _assert_parity(e_plan.detach(), g_plan.detach(), e_ref, g_ref, torch.float64)
+    _assert_plan(scorer, coords, mask=PLAN_CONSTRAINT)
+    _check_plan_parity(scorer, coords, torch.float64)
 
 
 def test_whole_pose_plan_na_only_energy_tensor_plan(default_database, torch_device):
-    """NA-only EnergyTensorPlan archive (no connection/spatial tables) binds WholePosePlan."""
-    from tmol.score import EnergyTensorPlan
-
-    pose = pose_stack_from_file(DATA / "pdb/1bna.pdb", device=torch_device)
-    sfxn = tmol.ScoreFunction(param_db=default_database, device=torch_device)
-    sfxn.set_weight(ScoreType.na_torsion, 1.0)
-    sfxn.set_weight(ScoreType.na_torsion_well, 1.0)
-    live = sfxn.render_whole_pose_scoring_module(pose)
-    e_ref, g_ref = _eval_eager(live, pose.coords)
-
+    pose = _load_pose("pdb/1bna.pdb", torch_device)
+    sfxn = _sfxn(
+        default_database,
+        torch_device,
+        (ScoreType.na_torsion, 1.0),
+        (ScoreType.na_torsion_well, 1.0),
+    )
+    e_ref, g_ref = _eval_eager(sfxn.render_whole_pose_scoring_module(pose), pose.coords)
     bound = EnergyTensorPlan.from_pose(
         pose, scorer=sfxn, optimize_hydrogens=False
     ).bind(device=torch_device, dtype=torch.float32)
     plan = bound.scorer._whole_pose_plan
-    assert plan is not None
-    assert plan._term_mask == PLAN_NA_TORSION
-    assert plan._extra_terms == ()
-
+    assert (
+        plan is not None
+        and plan._term_mask == PLAN_NA_TORSION
+        and plan._extra_terms == ()
+    )
     retained = {
         t.untyped_storage()
         for t in plan._binding_tensors(bound.scorer.weights, torch.float32)
     }
     assert plan._tail_f64_overrides
     assert all(t.untyped_storage() in retained for _, t in plan._tail_f64_overrides)
-
-    c = pose.coords.detach().clone().requires_grad_(True)
-    e_plan = bound.scorer(c)
-    (g_plan,) = torch.autograd.grad(e_plan.sum(), c)
-    _assert_parity(e_plan.detach(), g_plan.detach(), e_ref, g_ref, torch.float32)
+    _assert_parity(*_eval_grad(bound.scorer, pose.coords), e_ref, g_ref, torch.float32)
 
 
 def test_whole_pose_plan_higher_order_derivatives_constraint(
     default_database, torch_device
 ):
-    """Stock constraint-only WholePosePlan scorers preserve create_graph=True."""
-    pose_c = pose_stack_from_file(DATA / "pdb/1ubq.pdb", device=torch_device)
-    cs = tmol.ConstraintSet.create_empty(n_poses=1, device=torch_device)
-    cs = cs.add_constraints(
-        ConstraintEnergyTerm.harmonic,
-        torch.tensor([[[0, 0, 1], [0, 10, 1]]], dtype=torch.int32, device=torch_device),
-        torch.tensor([[8.0, 0.5]], dtype=torch.float32, device=torch_device),
-    )
-    cs = cs.add_constraints(
-        ConstraintEnergyTerm.harmonic_angle,
-        torch.tensor(
-            [[[0, 1, 1], [0, 2, 1], [0, 3, 1]]], dtype=torch.int32, device=torch_device
-        ),
-        torch.tensor([[1.8, 0.2]], dtype=torch.float32, device=torch_device),
-    )
-    target = pose_c.coords[0, 1].detach() + torch.tensor(
-        [0.5, -0.3, 0.2], device=torch_device, dtype=pose_c.coords.dtype
-    )
-    cs = cs.add_constraints(
-        ConstraintEnergyTerm.harmonic_coordinate,
-        torch.tensor([[[0, 0, 1]]], dtype=torch.int32, device=torch_device),
-        torch.tensor(
-            [[0.2, float(target[0]), float(target[1]), float(target[2]), 0.5]],
-            dtype=torch.float32,
-            device=torch_device,
-        ),
-    )
-    cs = cs.add_constraints(
-        ConstraintEnergyTerm.bounded,
-        torch.tensor([[[0, 0, 1], [0, 1, 1]]], dtype=torch.int32, device=torch_device),
-        torch.tensor([[5.0, 10.0, 0.5, 1.0]], dtype=torch.float32, device=torch_device),
-    )
-    cs = cs.add_constraints(
-        ConstraintEnergyTerm.coordinate_flatbottom,
-        torch.tensor([[[0, 2, 1]]], dtype=torch.int32, device=torch_device),
-        torch.tensor(
-            [[float(target[0]), float(target[1]), float(target[2]), 2.0, 0.1]],
-            dtype=torch.float32,
-            device=torch_device,
-        ),
-    )
-    pose_c = pose_c.replace(constraint_set=cs)
-    sf_c = tmol.ScoreFunction(param_db=default_database, device=torch_device)
-    sf_c.set_weight(ScoreType.constraint, 1.0)
-    sc_c = sf_c.render_whole_pose_scoring_module(pose_c)
-    plan_c = _get_plan(sc_c, pose_c.coords)
-    assert plan_c is not None and plan_c._term_mask == PLAN_CONSTRAINT
+    pose = _constrained_ubq(torch_device, include_circular=False, full_bounded=False)
+    sc = _render_constraint(default_database, torch_device, pose)
+    _assert_plan(sc, pose.coords, mask=PLAN_CONSTRAINT)
 
-    coords_c = pose_c.coords.to(dtype=torch.float64).detach().requires_grad_(True)
-    direction_c = torch.sin(
-        torch.arange(coords_c.numel(), device=torch_device, dtype=coords_c.dtype)
-    ).reshape_as(coords_c)
-    direction_c = direction_c / direction_c.norm()
-
-    (g_c,) = torch.autograd.grad(sc_c(coords_c).sum(), coords_c, create_graph=True)
-    (hvp_c,) = torch.autograd.grad(g_c, coords_c, direction_c)
-    step = 1e-5
-    _, g_plus = _eval_eager(sc_c, coords_c.detach() + step * direction_c)
-    _, g_minus = _eval_eager(sc_c, coords_c.detach() - step * direction_c)
-    fd_c = (g_plus - g_minus) / (2 * step)
-    torch.testing.assert_close(hvp_c, fd_c, rtol=1e-4, atol=1e-4)
-    assert hvp_c.abs().max() > 0
+    coords = pose.coords.to(dtype=torch.float64).detach()
+    direction = _sin_direction(coords)
+    direction = direction / direction.norm()
+    _, hvp = _eval_hvp(sc, coords, direction)
+    fd = _fd_directional(lambda y: _eval_eager(sc, y)[1], coords, direction, eps=1e-5)
+    _close_g(hvp, fd, 1e-4)
+    assert hvp.abs().max() > 0
 
 
 def test_whole_pose_plan_mixed_constraint_higher_order_derivatives(
     default_database, torch_device
 ):
-    """Mixed WholePosePlan with constraints preserves constraint create_graph=True HVP."""
-    pose = pose_stack_from_file(DATA / "pdb/1ubq.pdb", device=torch_device)
-    cs = tmol.ConstraintSet.create_empty(n_poses=1, device=torch_device)
-    cs = cs.add_constraints(
-        ConstraintEnergyTerm.harmonic,
-        torch.tensor([[[0, 0, 1], [0, 1, 1]]], dtype=torch.int32, device=torch_device),
-        torch.tensor([[1.1, 0.5]], dtype=torch.float32, device=torch_device),
+    pose, sc, plan = _render_harmonic_plan(
+        default_database, torch_device, mixed=True, params=((1.1, 0.5),)
     )
-    pose = pose.replace(constraint_set=cs)
-    sfxn = tmol.ScoreFunction(param_db=default_database, device=torch_device)
-    sfxn.set_weight(ScoreType.cart_lengths, 0.1)
-    sfxn.set_weight(ScoreType.constraint, 1.0)
-    sc = sfxn.render_whole_pose_scoring_module(pose)
-    plan = _get_plan(sc, pose.coords)
-    assert plan is not None
-    assert plan._term_mask & PLAN_CONSTRAINT
-    assert plan._term_mask & ~PLAN_CONSTRAINT
-    assert plan._mixed_higher_order is True
+    assert (plan._term_mask & PLAN_CONSTRAINT) and (plan._term_mask & ~PLAN_CONSTRAINT)
 
-    off0 = int(pose.block_coord_offset[0, 0])
-    coords = pose.coords.detach().clone().requires_grad_(True)
-    tangent = torch.zeros_like(coords)
-    tangent[0, off0 + 1, 0] = 1.0
-
-    (g_plan,) = torch.autograd.grad(sc(coords).sum(), coords, create_graph=True)
+    tangent = _unit_tangent(pose.coords, int(pose.block_coord_offset[0, 0]) + 1)
+    g_plan, hvp_plan = _eval_hvp(sc, pose.coords, tangent)
     assert g_plan.requires_grad
-    (hvp_plan,) = torch.autograd.grad(g_plan, coords, tangent)
+    g_ref, hvp_ref = _eval_hvp(sc, pose.coords, tangent, eager=True)
 
-    inner = sc._masked if isinstance(sc, FrozenContextScoringModule) else sc
-    saved_plan, saved_checked = inner._whole_pose_plan, inner._whole_pose_plan_checked
-    inner._whole_pose_plan, inner._whole_pose_plan_checked = None, True
-    try:
-        c_ref = pose.coords.detach().clone().requires_grad_(True)
-        (g_ref,) = torch.autograd.grad(sc(c_ref).sum(), c_ref, create_graph=True)
-        (hvp_ref,) = torch.autograd.grad(g_ref, c_ref, tangent)
-    finally:
-        inner._whole_pose_plan, inner._whole_pose_plan_checked = (
-            saved_plan,
-            saved_checked,
-        )
-
-    torch.testing.assert_close(g_plan.detach(), g_ref.detach(), rtol=1e-4, atol=5e-4)
-    torch.testing.assert_close(hvp_plan, hvp_ref, rtol=1e-5, atol=1e-5)
-    torch.testing.assert_close(
-        hvp_plan.norm(),
-        torch.tensor(8.13474776, dtype=coords.dtype, device=torch_device),
-        rtol=1e-4,
-        atol=1e-4,
-    )
+    _close_g(g_plan.detach(), g_ref.detach())
+    assert_close(hvp_plan, hvp_ref, rtol=1e-5, atol=1e-5)
+    _close_g(hvp_plan.norm(), _scalar_ref(8.13474776, pose.coords), 1e-4)
 
 
-def test_whole_pose_plan_higher_order_saved_weights_inplace_error(
-    default_database, torch_device
+@pytest.mark.parametrize(
+    "mode,expected_mask,create_graph",
+    [("constraint", PLAN_CONSTRAINT, True), ("disulfide", PLAN_DISULFIDE, False)],
+)
+def test_whole_pose_plan_saved_weights_inplace_error(
+    mode, expected_mask, create_graph, default_database, torch_device
 ):
-    """In-place weight mutation after forward raises on create_graph=True backward."""
-    pose = pose_stack_from_file(DATA / "pdb/1ubq.pdb", device=torch_device)
-    cs = tmol.ConstraintSet.create_empty(n_poses=1, device=torch_device)
-    cs = cs.add_constraints(
-        ConstraintEnergyTerm.harmonic,
-        torch.tensor([[[0, 0, 1], [0, 1, 1]]], dtype=torch.int32, device=torch_device),
-        torch.tensor([[1.1, 0.5]], dtype=torch.float32, device=torch_device),
+    pose, score_type = (
+        (_harmonic_ubq(torch_device, params=((1.1, 0.5),)), ScoreType.constraint)
+        if mode == "constraint"
+        else (_plc(torch_device), ScoreType.disulfide)
     )
-    pose = pose.replace(constraint_set=cs)
-    sfxn = tmol.ScoreFunction(param_db=default_database, device=torch_device)
-    sfxn.set_weight(ScoreType.constraint, 1.0)
-    sc = sfxn.render_whole_pose_scoring_module(pose)
-    plan = _get_plan(sc, pose.coords)
-    assert plan is not None and plan._term_mask == PLAN_CONSTRAINT
-
-    coords = pose.coords.detach().clone().requires_grad_(True)
-    e = sc(coords)
-    sc.weights.mul_(2.0)
-    with pytest.raises(RuntimeError, match="modified by an inplace operation"):
-        torch.autograd.grad(e.sum(), coords, create_graph=True)
-
-
-def _harmonic_ubq(device):
-    pose = pose_stack_from_file(DATA / "pdb/1ubq.pdb", device=device)
-    cs = tmol.ConstraintSet.create_empty(n_poses=1, device=device)
-    cs = cs.add_constraints(
-        ConstraintEnergyTerm.harmonic,
-        torch.tensor([[[0, 0, 1], [0, 1, 1]]], dtype=torch.int32, device=device),
-        torch.tensor([[1.0, 0.5]], dtype=torch.float32, device=device),
+    sc = _render_sfxn(default_database, torch_device, pose, (score_type, 1.0))
+    _assert_plan(sc, pose.coords, mask=expected_mask)
+    _assert_saved_inplace_error(
+        sc, pose.coords, lambda: sc.weights.mul_(2.0), create_graph=create_graph
     )
-    return pose.replace(constraint_set=cs)
 
 
 def test_whole_pose_plan_functorch_jvp_and_jacrev(default_database, torch_device):
-    """Constraint-only and mixed WholePosePlan support torch.func.jvp and jacrev."""
     pose = _harmonic_ubq(torch_device)
-    x = pose.coords.detach().clone()
-    tangent = torch.zeros_like(x)
-    tangent[0, 1, 0] = 1.0
-
-    # Constraint-only scorer
-    sf_c = tmol.ScoreFunction(param_db=default_database, device=torch_device)
-    sf_c.set_weight(ScoreType.constraint, 1.0)
-    sc_c = sf_c.render_whole_pose_scoring_module(pose)
-    plan_c = _get_plan(sc_c, x)
-    assert plan_c is not None and plan_c._term_mask == PLAN_CONSTRAINT
-
-    e_jvp_c, d_jvp_c = torch.func.jvp(sc_c, (x,), (tangent,))
-    e_ref_c, g_ref_c = _eval_eager(sc_c, x)
-    torch.testing.assert_close(e_jvp_c, e_ref_c, rtol=1e-5, atol=1e-4)
-    torch.testing.assert_close(
-        d_jvp_c,
-        torch.tensor([-3.4439628], dtype=x.dtype, device=torch_device),
-        rtol=1e-5,
-        atol=1e-5,
-    )
-    with torch.autograd.forward_ad.dual_level():
-        dual_e = sc_c(torch.autograd.forward_ad.make_dual(x, tangent))
-        _, dual_t = torch.autograd.forward_ad.unpack_dual(dual_e)
-        torch.testing.assert_close(dual_t, d_jvp_c, rtol=1e-5, atol=1e-5)
-
-    jr_c = torch.func.jacrev(sc_c)(x)
-    torch.testing.assert_close(jr_c.squeeze(0), g_ref_c, rtol=1e-4, atol=5e-4)
-
-    # Mixed cart_lengths + constraint scorer
-    sf_m = tmol.ScoreFunction(param_db=default_database, device=torch_device)
-    sf_m.set_weight(ScoreType.cart_lengths, 0.1)
-    sf_m.set_weight(ScoreType.constraint, 1.0)
-    sc_m = sf_m.render_whole_pose_scoring_module(pose)
-    plan_m = _get_plan(sc_m, x)
-    assert plan_m is not None and plan_m._mixed_higher_order is True
-
-    e_jvp_m, d_jvp_m = torch.func.jvp(sc_m, (x,), (tangent,))
-    e_ref_m, g_ref_m = _eval_eager(sc_m, x)
-    torch.testing.assert_close(e_jvp_m, e_ref_m, rtol=1e-5, atol=1e-4)
-    torch.testing.assert_close(
-        d_jvp_m, (g_ref_m * tangent).sum(dim=(1, 2)), rtol=1e-4, atol=5e-4
-    )
-    jr_m = torch.func.jacrev(sc_m)(x)
-    torch.testing.assert_close(jr_m.squeeze(0), g_ref_m, rtol=1e-4, atol=5e-4)
+    x = _detach(pose.coords)
+    tangent = _unit_tangent(x)
+    for mixed in (False, True):
+        sc = _render_constraint(default_database, torch_device, pose, mixed=mixed)
+        _assert_plan(
+            sc,
+            x,
+            mixed=True if mixed else None,
+            mask=None if mixed else PLAN_CONSTRAINT,
+        )
+        e_jvp, d_jvp = torch.func.jvp(sc, (x,), (tangent,))
+        e_ref, g_ref = _eval_eager(sc, x)
+        _close_e(e_jvp, e_ref)
+        if mixed:
+            _close_g(d_jvp, _dot(g_ref, tangent), 5e-4)
+        else:
+            _close_g(d_jvp, _scalar_ref([-3.4439628], x), 1e-5, rtol=1e-5)
+            assert_close(_dual_unpack(sc, x, tangent)[1], d_jvp, rtol=1e-5, atol=1e-5)
+        _close_g(torch.func.jacrev(sc)(x).squeeze(0), g_ref)
 
 
 @pytest.mark.parametrize("mixed", [False, True])
 def test_whole_pose_plan_higher_order_saved_constraint_params_inplace_error(
     mixed, default_database, torch_device
 ):
-    """In-place constraint_params mutation after forward raises on create_graph=True."""
-    pose = _harmonic_ubq(torch_device)
-    sfxn = tmol.ScoreFunction(param_db=default_database, device=torch_device)
-    if mixed:
-        sfxn.set_weight(ScoreType.cart_lengths, 0.1)
-    sfxn.set_weight(ScoreType.constraint, 1.0)
-    sc = sfxn.render_whole_pose_scoring_module(pose)
-    plan = _get_plan(sc, pose.coords)
-    assert plan is not None and plan._mixed_higher_order is mixed
-
-    coords = pose.coords.detach().clone().requires_grad_(True)
-    e = sc(coords)
-    pose.constraint_set.constraint_params[:, 1].mul_(2.0)
-    with pytest.raises(RuntimeError, match="modified by an inplace operation"):
-        torch.autograd.grad(e.sum(), coords, create_graph=True)
+    pose, sc, _ = _render_harmonic_plan(default_database, torch_device, mixed=mixed)
+    _assert_saved_inplace_error(
+        sc, pose.coords, lambda: pose.constraint_set.constraint_params[:, 1].mul_(2.0)
+    )
 
 
 @pytest.mark.parametrize("mixed", [False, True])
 def test_whole_pose_plan_higher_order_coord_hook_fires_once(
     mixed, default_database, torch_device
 ):
-    """Coordinate hooks fire once under create_graph=True and preserve HVP."""
-    pose = _harmonic_ubq(torch_device)
-    sfxn = tmol.ScoreFunction(param_db=default_database, device=torch_device)
-    if mixed:
-        sfxn.set_weight(ScoreType.cart_lengths, 0.1)
-    sfxn.set_weight(ScoreType.constraint, 1.0)
-    sc = sfxn.render_whole_pose_scoring_module(pose)
-    plan = _get_plan(sc, pose.coords)
-    assert plan is not None and plan._mixed_higher_order is mixed
+    pose, sc, _ = _render_harmonic_plan(default_database, torch_device, mixed=mixed)
+    tangent = _unit_tangent(pose.coords)
+    c = _detach(pose.coords, requires_grad=True)
+    calls = [0]
 
-    tangent = torch.zeros_like(pose.coords)
-    tangent[0, 1, 0] = 1.0
+    def hook(grad):
+        calls[0] += 1
+        return 2.0 * grad
 
-    def run_plan_with_hook():
-        c = pose.coords.detach().clone().requires_grad_(True)
-        calls = [0]
+    c.register_hook(hook)
+    (g_plan,) = torch.autograd.grad(sc(c).sum(), c, create_graph=True)
+    first_calls = calls[0]
+    (hvp_plan,) = torch.autograd.grad(g_plan, c, tangent)
+    g_ref, hvp_ref = _eval_hvp(sc, pose.coords, tangent, eager=True)
 
-        def hook(grad):
-            calls[0] += 1
-            return 2.0 * grad
-
-        c.register_hook(hook)
-        e = sc(c)
-        (g,) = torch.autograd.grad(e.sum(), c, create_graph=True)
-        first_calls = calls[0]
-        (hvp,) = torch.autograd.grad(g, c, tangent)
-        return first_calls, calls[0], g.detach(), hvp.detach()
-
-    def run_eager_unhooked():
-        inner = sc._masked if isinstance(sc, FrozenContextScoringModule) else sc
-        sp, sch = inner._whole_pose_plan, inner._whole_pose_plan_checked
-        inner._whole_pose_plan, inner._whole_pose_plan_checked = None, True
-        try:
-            c = pose.coords.detach().clone().requires_grad_(True)
-            e = sc(c)
-            (g,) = torch.autograd.grad(e.sum(), c, create_graph=True)
-            (hvp,) = torch.autograd.grad(g, c, tangent)
-            return g.detach(), hvp.detach()
-        finally:
-            inner._whole_pose_plan, inner._whole_pose_plan_checked = sp, sch
-
-    c1_plan, c2_plan, g_plan, hvp_plan = run_plan_with_hook()
-    g_ref, hvp_ref = run_eager_unhooked()
-    assert c1_plan == 1
-    assert c2_plan == 2
-    torch.testing.assert_close(g_plan, 2.0 * g_ref, rtol=1e-4, atol=5e-4)
-    torch.testing.assert_close(hvp_plan, 4.0 * hvp_ref, rtol=1e-4, atol=5e-4)
+    assert first_calls == 1 and calls[0] == 2
+    _close_g(g_plan.detach(), 2.0 * g_ref.detach())
+    _close_g(hvp_plan.detach(), 4.0 * hvp_ref.detach())
     if not mixed:
-        torch.testing.assert_close(
-            g_plan.norm(),
-            torch.tensor(63.45750, dtype=g_plan.dtype, device=torch_device),
-            rtol=1e-4,
-            atol=1e-4,
-        )
-
-
-def test_whole_pose_plan_saved_weights_inplace_error_disulfide(
-    default_database, torch_device
-):
-    """In-place weight mutation after forward raises on non-constraint WholePosePlan."""
-    pose = pose_stack_from_file(DATA / "pdb/3plc.pdb", device=torch_device)
-    sfxn = tmol.ScoreFunction(param_db=default_database, device=torch_device)
-    sfxn.set_weight(ScoreType.disulfide, 1.0)
-    sc = sfxn.render_whole_pose_scoring_module(pose)
-    plan = _get_plan(sc, pose.coords)
-    assert plan is not None and plan._term_mask == PLAN_DISULFIDE
-
-    coords = pose.coords.detach().clone().requires_grad_(True)
-    e = sc(coords)
-    sc.weights.mul_(2.0)
-    with pytest.raises(RuntimeError, match="modified by an inplace operation"):
-        torch.autograd.grad(e.sum(), coords)
+        _close_g(g_plan.detach().norm(), _scalar_ref(63.45750, g_plan), 1e-4)
 
 
 def test_whole_pose_plan_constraint_ref_functorch(default_database, torch_device):
-    """Constraint + ref WholePosePlan preserves ref energy across functorch transforms."""
     pose = _harmonic_ubq(torch_device)
-    sfxn = tmol.ScoreFunction(param_db=default_database, device=torch_device)
-    sfxn.set_weight(ScoreType.constraint, 1.0)
-    sfxn.set_weight(ScoreType.ref, 1.0)
-    sc = sfxn.render_whole_pose_scoring_module(pose)
-    x = pose.coords.detach().clone()
-    plan = _get_plan(sc, x)
-    assert plan is not None
-    assert plan._term_mask == PLAN_CONSTRAINT
-    assert plan._ref_per_pose is not None
+    sc = _render_sfxn(
+        default_database,
+        torch_device,
+        pose,
+        (ScoreType.constraint, 1.0),
+        (ScoreType.ref, 1.0),
+    )
+    x = _detach(pose.coords)
+    assert _assert_plan(sc, x, mask=PLAN_CONSTRAINT)._ref_per_pose is not None
 
-    tangent = torch.zeros_like(x)
-    tangent[0, 1, 0] = 1.0
-
+    tangent = _unit_tangent(x)
     e_direct = sc(x)
     e_ref, g_ref = _eval_eager(sc, x)
     e_jvp, d_jvp = torch.func.jvp(sc, (x,), (tangent,))
     e_vmap = torch.func.vmap(sc)(x.unsqueeze(0))
-
-    torch.testing.assert_close(e_direct, e_ref, rtol=1e-5, atol=1e-4)
-    torch.testing.assert_close(e_jvp, e_direct, rtol=1e-5, atol=1e-4)
-    torch.testing.assert_close(e_vmap.squeeze(0), e_direct, rtol=1e-5, atol=1e-4)
-    torch.testing.assert_close(
-        d_jvp, (g_ref * tangent).sum(dim=(1, 2)), rtol=1e-4, atol=1e-4
-    )
-
+    _close_e(e_direct, e_ref)
+    _close_e(e_jvp, e_direct)
+    _close_e(e_vmap.squeeze(0), e_direct)
+    _close_g(d_jvp, _dot(g_ref, tangent), 1e-4)
     g_sq = torch.func.grad(lambda y: (sc(y) ** 2).sum())(x)
-    g_sq_dir = (g_sq * tangent).sum()
-    x64 = x.double()
-    t64 = tangent.double()
-    eps = 1e-6
-    fd_sq = ((sc(x64 + eps * t64) ** 2).sum() - (sc(x64 - eps * t64) ** 2).sum()) / (
-        2 * eps
+    _close_d(
+        (g_sq * tangent).sum(),
+        _fd_directional(lambda y: (sc(y) ** 2).sum(), x, tangent),
     )
-    torch.testing.assert_close(g_sq_dir, fd_sq.to(x.dtype), rtol=1e-4, atol=1e-3)
 
 
 def test_whole_pose_plan_circularharmonic_functorch_and_forward_ad(
     default_database, torch_device
 ):
-    """Stock circularharmonic preserves analytical derivatives under jvp/jacrev/forward_ad."""
-    pose = pose_stack_from_file(DATA / "pdb/1ubq.pdb", device=torch_device)
-    cs = tmol.ConstraintSet.create_empty(n_poses=1, device=torch_device)
-    cs = cs.add_constraints(
-        ConstraintEnergyTerm.circularharmonic,
-        torch.tensor(
-            [[[0, 4, 0], [0, 4, 1], [0, 4, 2], [0, 5, 0]]],
-            dtype=torch.int32,
-            device=torch_device,
-        ),
-        torch.tensor([[1.0, 0.3, 0.1]], dtype=torch.float32, device=torch_device),
+    pose = _ubq(torch_device)
+    cs = _make_constraint_set(torch_device, [_CIRCULAR_SPEC])
+    sc = _render_constraint(
+        default_database, torch_device, pose.replace(constraint_set=cs)
     )
-    pose = pose.replace(constraint_set=cs)
-    sfxn = tmol.ScoreFunction(param_db=default_database, device=torch_device)
-    sfxn.set_weight(ScoreType.constraint, 1.0)
-    sc = sfxn.render_whole_pose_scoring_module(pose)
-    x = pose.coords.detach().clone()
-    plan = _get_plan(sc, x)
-    assert plan is not None
-    assert plan._term_mask == PLAN_CONSTRAINT
-    assert plan._tail_f32[-4].tolist() == [4]
+    x = _detach(pose.coords)
+    assert _assert_plan(sc, x, mask=PLAN_CONSTRAINT)._tail_f32[-4].tolist() == [4]
 
-    batch = torch.stack((x, x + 0.02 * x.sin()))
-    expected_batch = torch.stack([sc(c) for c in batch])
-    torch.testing.assert_close(torch.vmap(sc)(batch), expected_batch)
-    with torch.inference_mode():
-        torch.testing.assert_close(torch.vmap(sc)(batch.clone()), expected_batch)
-
-    off4 = int(pose.block_coord_offset[0, 4])
-    tangent = torch.zeros_like(x)
-    tangent[0, off4, 0] = 1.0
-
-    x64 = x.double()
-    t64 = tangent.double()
-    eps = 1e-6
-    fd = (sc(x64 + eps * t64) - sc(x64 - eps * t64)) / (2 * eps)
-    expected = fd.to(x.dtype)
-
+    _assert_vmap_batch(sc, x, 0.02 * x.sin(), check_inference=True)
+    tangent = _unit_tangent(x, int(pose.block_coord_offset[0, 4]))
+    expected = _fd_directional(sc, x, tangent)
     e_jvp, d_jvp = torch.func.jvp(sc, (x,), (tangent,))
-    torch.testing.assert_close(e_jvp, sc(x), rtol=1e-5, atol=1e-4)
-    torch.testing.assert_close(d_jvp, expected, rtol=1e-4, atol=1e-4)
-
-    jr = torch.func.jacrev(sc)(x)
-    d_jr = (jr.squeeze(0) * tangent).sum().unsqueeze(0)
-    torch.testing.assert_close(d_jr, expected, rtol=1e-4, atol=1e-4)
-
-    with torch.autograd.forward_ad.dual_level():
-        dual_e = sc(torch.autograd.forward_ad.make_dual(x, tangent))
-        _, d_fad = torch.autograd.forward_ad.unpack_dual(dual_e)
-    torch.testing.assert_close(d_fad, expected, rtol=1e-4, atol=1e-4)
+    _close_e(e_jvp, sc(x))
+    _close_g(d_jvp, expected, 1e-4)
+    _close_g(
+        (torch.func.jacrev(sc)(x).squeeze(0) * tangent).sum().unsqueeze(0),
+        expected,
+        1e-4,
+    )
+    _close_g(_dual_unpack(sc, x, tangent)[1], expected, 1e-4)
 
 
 def test_whole_pose_plan_mixed_grad_of_jvp_preserves_constraint_curvature(
     default_database, torch_device
 ):
-    """Mixed WholePosePlan preserves harmonic curvature through grad(jvp)."""
-    pose = _harmonic_ubq(torch_device)
-    sfxn = tmol.ScoreFunction(param_db=default_database, device=torch_device)
-    sfxn.set_weight(ScoreType.cart_lengths, 0.1)
-    sfxn.set_weight(ScoreType.constraint, 1.0)
-    sc = sfxn.render_whole_pose_scoring_module(pose)
-    x = pose.coords.detach().clone()
-    plan = _get_plan(sc, x)
-    assert plan is not None and plan._mixed_higher_order is True
-
-    tangent = torch.zeros_like(x)
-    tangent[0, 1, 0] = 1.0
-
-    # Non-zero cart_lengths: jvp matches eager and d/dt matches first-order grad.
-    # Native cart_lengths is first-order only (zero 2nd derivative in autograd/functorch),
-    # so d/dx of jvp preserves harmonic constraint curvature and matches eager mixed HVP.
-    e_jvp, d_jvp = torch.func.jvp(sc, (x,), (tangent,))
+    pose, sc, _ = _render_harmonic_plan(default_database, torch_device, mixed=True)
+    x = _detach(pose.coords)
+    tangent = _unit_tangent(x)
     e_ref, g_ref = _eval_eager(sc, x)
-    torch.testing.assert_close(e_jvp, e_ref, rtol=1e-5, atol=1e-4)
-    torch.testing.assert_close(
-        d_jvp, (g_ref * tangent).sum(dim=(1, 2)), rtol=1e-4, atol=5e-4
+    _assert_jvp(sc, x, tangent, e_ref, _dot(g_ref, tangent), d_atol=5e-4)
+    _close_g(
+        torch.func.grad(lambda tg: torch.func.jvp(sc, (x,), (tg,))[1].sum())(tangent),
+        g_ref,
     )
-    g_dt = torch.func.grad(lambda tg: torch.func.jvp(sc, (x,), (tg,))[1].sum())(tangent)
-    torch.testing.assert_close(g_dt, g_ref, rtol=1e-4, atol=5e-4)
-    hvp_nonzero = torch.func.grad(
-        lambda y: torch.func.jvp(sc, (y,), (tangent,))[1].sum()
-    )(x)
+    hvp_nonzero = _grad_jvp(sc, x, tangent)
+    _, hvp_eager_mixed = _eval_hvp(sc, x, tangent, eager=True)
 
-    inner = sc._masked if isinstance(sc, FrozenContextScoringModule) else sc
-    sp, sch = inner._whole_pose_plan, inner._whole_pose_plan_checked
-    inner._whole_pose_plan, inner._whole_pose_plan_checked = None, True
-    try:
-        c_eager = x.detach().clone().requires_grad_(True)
-        (g_eager,) = torch.autograd.grad(sc(c_eager).sum(), c_eager, create_graph=True)
-        (hvp_eager_mixed,) = torch.autograd.grad(g_eager, c_eager, tangent)
-    finally:
-        inner._whole_pose_plan, inner._whole_pose_plan_checked = sp, sch
-
-    # Zero cart_lengths weight: central difference gives the exact pure harmonic HVP.
     w_zero = sc.weights.clone()
     w_zero[0, 0] = 0.0
     sc.weights = w_zero
-    hvp_zero = torch.func.grad(lambda y: torch.func.jvp(sc, (y,), (tangent,))[1].sum())(
-        x
-    )
-
-    x64 = x.double()
-    t64 = tangent.double()
-    eps = 1e-6
-
-    def grad_at(z):
-        z = z.detach().clone().requires_grad_(True)
-        (g,) = torch.autograd.grad(sc(z).sum(), z)
-        return g
-
-    fd_hvp = ((grad_at(x64 + eps * t64) - grad_at(x64 - eps * t64)) / (2 * eps)).to(
-        x.dtype
-    )
-    torch.testing.assert_close(hvp_nonzero, hvp_eager_mixed, rtol=1e-4, atol=1e-4)
-    torch.testing.assert_close(hvp_nonzero, fd_hvp, rtol=1e-4, atol=1e-4)
-    torch.testing.assert_close(hvp_zero, fd_hvp, rtol=1e-4, atol=1e-4)
-    torch.testing.assert_close(
-        hvp_zero.norm(),
-        torch.tensor(8.4220628, dtype=x.dtype, device=torch_device),
-        rtol=1e-4,
-        atol=1e-4,
-    )
+    hvp_zero = _grad_jvp(sc, x, tangent)
+    fd_hvp = _fd_directional(lambda y: _eval_grad(sc, y)[1], x, tangent)
+    for got, want in (
+        (hvp_nonzero, hvp_eager_mixed),
+        (hvp_nonzero, fd_hvp),
+        (hvp_zero, fd_hvp),
+        (hvp_zero.norm(), _scalar_ref(8.4220628, x)),
+    ):
+        _close_g(got, want, 1e-4)
 
 
 @pytest.mark.parametrize("empty_mode", ["none", "empty"])
 def test_whole_pose_plan_empty_constraints_jacrev(
     empty_mode, default_database, torch_device
 ):
-    """Empty constraint WholePosePlan supports jacrev without _CoordinateIndependentScore."""
-    pose = pose_stack_from_file(DATA / "pdb/1ubq.pdb", device=torch_device)
+    pose = _ubq(torch_device)
     if empty_mode == "empty":
         pose = pose.replace(
             constraint_set=tmol.ConstraintSet.create_empty(
                 n_poses=1, device=torch_device
             )
         )
-    sfxn = tmol.ScoreFunction(param_db=default_database, device=torch_device)
-    sfxn.set_weight(ScoreType.constraint, 1.0)
-    sc = sfxn.render_whole_pose_scoring_module(pose)
-    x = pose.coords.detach().clone()
-    plan = _get_plan(sc, x)
-    assert plan is not None
-    assert plan._term_mask == PLAN_CONSTRAINT
-    assert plan._has_constraints is False
+    sc = _render_constraint(default_database, torch_device, pose)
+    x = _detach(pose.coords)
+    assert _assert_plan(sc, x, mask=PLAN_CONSTRAINT)._has_constraints is False
 
     jr = torch.func.jacrev(sc)(x)
     assert jr.shape == (1, *x.shape)
-    torch.testing.assert_close(jr, torch.zeros_like(jr), rtol=0.0, atol=0.0)
+    assert_close(jr, torch.zeros_like(jr), rtol=0.0, atol=0.0)
 
 
 def test_whole_pose_plan_weight_only_forward_ad(default_database, torch_device):
-    """Weight-only forward-mode AD preserves energy tangents for plan scorers."""
-    pose_h = _harmonic_ubq(torch_device)
-    sf_h = tmol.ScoreFunction(param_db=default_database, device=torch_device)
-    sf_h.set_weight(ScoreType.constraint, 1.0)
-    sc_h = sf_h.render_whole_pose_scoring_module(pose_h)
-    x_h = pose_h.coords.detach().clone()
-    e_h_ref, _ = _eval_eager(sc_h, x_h)
-    w_h = sc_h.weights.detach().clone()
-    with torch.autograd.forward_ad.dual_level():
-        sc_h.weights = torch.autograd.forward_ad.make_dual(w_h, torch.ones_like(w_h))
-        e_h_dual = sc_h(x_h)
-        p_h, t_h = torch.autograd.forward_ad.unpack_dual(e_h_dual)
-    sc_h.weights = w_h
-    torch.testing.assert_close(p_h, e_h_ref, rtol=1e-5, atol=1e-4)
-    torch.testing.assert_close(t_h, e_h_ref, rtol=1e-5, atol=1e-4)
-
-    # Non-constraint plan (disulfide), both full pose and frozen-context movable blocks.
-    pose_d = pose_stack_from_file(DATA / "pdb/3plc.pdb", device=torch_device)
-    sf_d = tmol.ScoreFunction(param_db=default_database, device=torch_device)
-    sf_d.set_weight(ScoreType.disulfide, 1.0)
-    mb = torch.zeros((1, pose_d.max_n_blocks), dtype=torch.bool, device=torch_device)
-    mb[0, : pose_d.max_n_blocks // 2] = True
-    for movable in (None, mb):
-        sc_d = sf_d.render_whole_pose_scoring_module(pose_d, movable_blocks=movable)
-        x_d = pose_d.coords.detach().clone()
-        e_d_ref, _ = _eval_eager(sc_d, x_d)
-        w_d = sc_d.weights.detach().clone()
-        with torch.autograd.forward_ad.dual_level():
-            sc_d.weights = torch.autograd.forward_ad.make_dual(
-                w_d, torch.ones_like(w_d)
-            )
-            e_d_dual = sc_d(x_d)
-            p_d, t_d = torch.autograd.forward_ad.unpack_dual(e_d_dual)
-        sc_d.weights = w_d
-        torch.testing.assert_close(p_d, e_d_ref, rtol=1e-5, atol=1e-4)
-        torch.testing.assert_close(t_d, e_d_ref, rtol=1e-5, atol=1e-4)
+    pose_d = _plc(torch_device)
+    sf_h = _constraint_sfxn(default_database, torch_device)
+    sf_d = _sfxn(default_database, torch_device, (ScoreType.disulfide, 1.0))
+    for pose, sf, movable in (
+        (_harmonic_ubq(torch_device), sf_h, None),
+        (pose_d, sf_d, None),
+        (pose_d, sf_d, _half_movable(pose_d, torch_device)),
+    ):
+        sc = sf.render_whole_pose_scoring_module(pose, movable_blocks=movable)
+        x = _detach(pose.coords)
+        _assert_weight_forward_ad(sc, x, _eval_eager(sc, x)[0])
 
 
 def test_constraint_plan_rejects_changed_coordinate_layout(
     default_database, torch_device
 ):
     pose = _harmonic_ubq(torch_device)
-    score = tmol.ScoreFunction(param_db=default_database, device=torch_device)
-    score.set_weight(ScoreType.constraint, 1.0)
-    scorer = score.render_whole_pose_scoring_module(pose)
-    # An extra atom is safe to allocate but no longer matches the prepared stride.
-    larger = torch.cat((pose.coords, pose.coords[:, :1]), dim=1)
+    scorer = _render_constraint(default_database, torch_device, pose)
     with pytest.raises(ValueError, match="coordinate.*shape"):
-        scorer(larger)
+        scorer(torch.cat((pose.coords, pose.coords[:, :1]), dim=1))
 
 
 def test_mixed_circular_constraint_hvp_matches_eager(default_database, torch_device):
     pose = _constrained_ubq(torch_device)
-    score = tmol.ScoreFunction(param_db=default_database, device=torch_device)
-    score.set_weight(ScoreType.constraint, 1.0)
-    scorer = score.render_whole_pose_scoring_module(pose)
+    scorer = _render_constraint(default_database, torch_device, pose)
     x = pose.coords.double().requires_grad_()
-    direction = torch.sin(
-        torch.arange(x.numel(), device=x.device, dtype=x.dtype)
-    ).reshape_as(x)
+    direction = _sin_direction(x)
     assert 4 in _get_plan(scorer, x)._tail_f32[-4].tolist()
-
-    def hvp():
-        (g,) = torch.autograd.grad(scorer(x).sum(), x, create_graph=True)
-        return torch.autograd.grad(g, x, direction)[0]
-
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(scorer, "_whole_pose_plan", None)
-        patch.setattr(scorer, "_whole_pose_plan_checked", True)
-        reference = hvp()
+    _, reference = _eval_hvp(scorer, x, direction, eager=True)
     assert reference.norm() > 0
-    torch.testing.assert_close(hvp(), reference, rtol=1e-12, atol=1e-11)
-    grad_jvp = torch.func.grad(
-        lambda y: torch.func.jvp(scorer, (y,), (direction,))[1].sum()
-    )
-    torch.testing.assert_close(grad_jvp(x), reference, rtol=1e-12, atol=1e-11)
+    assert_close(_eval_hvp(scorer, x, direction)[1], reference, rtol=1e-12, atol=1e-11)
+    assert_close(_grad_jvp(scorer, x, direction), reference, rtol=1e-12, atol=1e-11)
 
 
 @pytest.mark.parametrize("mixed", [False, True])
 def test_circular_and_harmonic_preserve_harmonic_curvature_and_vmap(
     mixed, default_database, torch_device
 ):
-    """Circular restraint does not suppress harmonic HVP, grad(jvp), or vmap."""
-    pose = _harmonic_ubq(torch_device)
-    cs = pose.constraint_set.add_constraints(
-        ConstraintEnergyTerm.circularharmonic,
-        torch.tensor(
-            [[[0, 4, 0], [0, 4, 1], [0, 4, 2], [0, 5, 0]]],
-            dtype=torch.int32,
-            device=torch_device,
-        ),
-        torch.tensor([[1.0, 0.3, 0.1]], dtype=torch.float32, device=torch_device),
+    pose = _ubq(torch_device)
+    cs = _make_constraint_set(
+        torch_device,
+        [
+            (ConstraintEnergyTerm.harmonic, _HARMONIC_ATOMS, ((1.0, 0.5),)),
+            _CIRCULAR_SPEC,
+        ],
     )
-    pose = pose.replace(constraint_set=cs)
-    sfxn = tmol.ScoreFunction(param_db=default_database, device=torch_device)
-    if mixed:
-        sfxn.set_weight(ScoreType.cart_lengths, 0.1)
-    sfxn.set_weight(ScoreType.constraint, 1.0)
-    sc = sfxn.render_whole_pose_scoring_module(pose)
-    x = pose.coords.detach().clone()
-    tangent = torch.zeros_like(x)
-    tangent[0, 1, 0] = 1.0
-    plan = _get_plan(sc, x)
-    assert plan is not None and plan._mixed_higher_order is mixed
+    sc = _render_constraint(
+        default_database, torch_device, pose.replace(constraint_set=cs), mixed=mixed
+    )
+    x = _detach(pose.coords)
+    tangent = _unit_tangent(x)
+    _assert_plan(sc, x, mixed=mixed)
 
-    c = x.clone().requires_grad_(True)
-    (g,) = torch.autograd.grad(sc(c).sum(), c, create_graph=True)
+    g, hvp = _eval_hvp(sc, x, tangent)
     assert g.requires_grad
-    (hvp,) = torch.autograd.grad(g, c, tangent)
-    hvp_jvp = torch.func.grad(lambda y: torch.func.jvp(sc, (y,), (tangent,))[1].sum())(
-        x
-    )
-
-    expected_norm = torch.tensor(8.4220628, dtype=x.dtype, device=torch_device)
-    torch.testing.assert_close(hvp.norm(), expected_norm, rtol=1e-4, atol=1e-4)
-    torch.testing.assert_close(hvp_jvp, hvp, rtol=1e-4, atol=1e-4)
-
+    _close_g(hvp.norm(), _scalar_ref(8.4220628, x), 1e-4)
+    _close_g(_grad_jvp(sc, x, tangent), hvp, 1e-4)
     if not mixed:
-        batch = torch.stack((x, x + 0.02 * tangent))
-        expected = torch.stack([sc(sample) for sample in batch])
-        torch.testing.assert_close(torch.func.vmap(sc)(batch), expected)
+        _assert_vmap_batch(sc, x, 0.02 * tangent)
 
 
 @pytest.mark.parametrize("mixed", [False, True])
 def test_forward_ad_through_constraint_params(mixed, default_database, torch_device):
-    """Forward-mode AD and jvp through constraint_params preserve exact tangents."""
-    pose = pose_stack_from_file(DATA / "pdb/1ubq.pdb", device=torch_device)
-    atoms = torch.tensor(
-        [[[0, 0, 1], [0, 1, 1]]], dtype=torch.int32, device=torch_device
-    )
-    p = torch.tensor([[1.0, 0.5]], dtype=torch.float32, device=torch_device)
-    dp = torch.tensor([[1.0, 0.0]], dtype=torch.float32, device=torch_device)
-    sfxn = tmol.ScoreFunction(param_db=default_database, device=torch_device)
-    if mixed:
-        sfxn.set_weight(ScoreType.cart_lengths, 0.1)
-    sfxn.set_weight(ScoreType.constraint, 1.0)
-    x = pose.coords.detach().clone()
-    dx = torch.zeros_like(x)
-    dx[0, 1, 0] = 1.0
+    ad = _harmonic_ad_setup(default_database, torch_device, mixed=mixed)
+    _, _, _, _, x, dx = ad
+    _, _, primal, tangent_p, tangent_both = _assert_dual_param_render(ad)
 
-    with torch.autograd.forward_ad.dual_level():
-        p_dual = torch.autograd.forward_ad.make_dual(p, dp)
-        cs = tmol.ConstraintSet.create_empty(
-            n_poses=1, device=torch_device
-        ).add_constraints(ConstraintEnergyTerm.harmonic, atoms, p_dual)
-        sc = sfxn.render_whole_pose_scoring_module(pose.replace(constraint_set=cs))
-        primal, tangent_p = torch.autograd.forward_ad.unpack_dual(sc(x))
-        assert tangent_p is not None
-        torch.testing.assert_close(
-            tangent_p,
-            torch.tensor([-22.4356], dtype=x.dtype, device=torch_device),
-            rtol=1e-4,
-            atol=1e-3,
-        )
-        # Simultaneous dual coordinates and dual constraint_params.
-        _, tangent_both = torch.autograd.forward_ad.unpack_dual(
-            sc(torch.autograd.forward_ad.make_dual(x, dx))
-        )
-        assert tangent_both is not None
-
-    # Compare simultaneous tangent against finite difference wrt x plus tangent_p.
-    cs_primal = tmol.ConstraintSet.create_empty(
-        n_poses=1, device=torch_device
-    ).add_constraints(ConstraintEnergyTerm.harmonic, atoms, p)
-    sc_primal = sfxn.render_whole_pose_scoring_module(
-        pose.replace(constraint_set=cs_primal)
-    )
+    cs_primal, sc_primal = _render_ad_primal(ad)
     e_ref, g_ref = _eval_eager(sc_primal, x)
-    torch.testing.assert_close(primal, e_ref, rtol=1e-5, atol=1e-4)
-    expected_both = tangent_p + (g_ref * dx).sum(dim=(1, 2))
-    torch.testing.assert_close(tangent_both, expected_both, rtol=1e-4, atol=1e-3)
-
-    # Warm the plan with plain constraint_params before live replacement.
-    e_warm = sc_primal(x)
-    torch.testing.assert_close(e_warm, e_ref, rtol=1e-5, atol=1e-4)
+    _close_e(primal, e_ref)
+    _close_d(tangent_both, tangent_p + _dot(g_ref, dx))
+    _close_e(sc_primal(x), e_ref)
     assert sc_primal._whole_pose_plan is not None
-
-    def score_live_params(params, coords_in=x):
-        old = cs_primal.constraint_params
-        object.__setattr__(cs_primal, "constraint_params", params)
-        try:
-            return sc_primal(coords_in)
-        finally:
-            object.__setattr__(cs_primal, "constraint_params", old)
-
-    # 1. torch.func.jvp wrt live constraint_params on a warmed plan.
-    e_jvp, d_jvp = torch.func.jvp(score_live_params, (p,), (dp,))
-    torch.testing.assert_close(e_jvp, e_ref, rtol=1e-5, atol=1e-4)
-    torch.testing.assert_close(d_jvp, tangent_p, rtol=1e-4, atol=1e-3)
-
-    # 2. forward_ad (params alone + simultaneous coords and params) on a warmed plan.
-    with torch.autograd.forward_ad.dual_level():
-        p_live_dual = torch.autograd.forward_ad.make_dual(p, dp)
-        e_lp, t_lp = torch.autograd.forward_ad.unpack_dual(
-            score_live_params(p_live_dual)
-        )
-        _, t_lp_both = torch.autograd.forward_ad.unpack_dual(
-            score_live_params(p_live_dual, torch.autograd.forward_ad.make_dual(x, dx))
-        )
-    assert t_lp is not None and t_lp_both is not None
-    torch.testing.assert_close(e_lp, e_ref, rtol=1e-5, atol=1e-4)
-    torch.testing.assert_close(t_lp, tangent_p, rtol=1e-4, atol=1e-3)
-    torch.testing.assert_close(t_lp_both, expected_both, rtol=1e-4, atol=1e-3)
-
-    # 3. Reverse-mode autograd wrt live constraint_params on a warmed plan.
-    p_req = p.detach().clone().requires_grad_(True)
-    (g_p,) = torch.autograd.grad(score_live_params(p_req).sum(), p_req)
-    torch.testing.assert_close(
-        (g_p * dp).sum().reshape_as(tangent_p), tangent_p, rtol=1e-4, atol=1e-3
+    _assert_live_constraint_param_ad(
+        ad, sc_primal, cs_primal, e_ref, g_ref, tangent_p, check_rev=True
     )
-
-    # 4. Plain non-dual replacement updates live energy rather than using stale baked values.
-    p_alt = torch.tensor([[2.5, 1.25]], dtype=torch.float32, device=torch_device)
-    cs_alt = tmol.ConstraintSet.create_empty(
-        n_poses=1, device=torch_device
-    ).add_constraints(ConstraintEnergyTerm.harmonic, atoms, p_alt)
-    sc_alt = sfxn.render_whole_pose_scoring_module(pose.replace(constraint_set=cs_alt))
-    e_alt_ref, _ = _eval_eager(sc_alt, x)
-    e_live_alt = score_live_params(p_alt)
-    torch.testing.assert_close(e_live_alt, e_alt_ref, rtol=1e-5, atol=1e-4)
-    assert not torch.allclose(e_live_alt, e_ref)
 
 
 @pytest.mark.parametrize("use_movable", [False, True])
 def test_whole_pose_plan_grad_of_weight_jvp_wrt_dw(
     use_movable, default_database, torch_device
 ):
-    """Differentiating JVP(w, dw) wrt dw preserves exact unweighted term energies."""
-    pose = pose_stack_from_file(DATA / "pdb/3plc.pdb", device=torch_device)
-    sfxn = tmol.ScoreFunction(param_db=default_database, device=torch_device)
-    sfxn.set_weight(ScoreType.disulfide, 1.0)
-    mb = None
-    if use_movable:
-        mb = torch.zeros((1, pose.max_n_blocks), dtype=torch.bool, device=torch_device)
-        mb[0, : pose.max_n_blocks // 2] = True
-    sc = sfxn.render_whole_pose_scoring_module(pose, movable_blocks=mb)
-    x = pose.coords.detach().clone()
-    w = sc.weights.detach().clone()
+    _, sc, x, w = _render_disulfide(default_database, torch_device, movable=use_movable)
     dw = torch.ones_like(w)
 
     def score_with_w(weights):
-        old = sc.weights
-        sc.weights = weights
-        try:
+        with _with_weights(sc, weights):
             return sc(x)
-        finally:
-            sc.weights = old
 
     g_dw = torch.func.grad(lambda d: torch.func.jvp(score_with_w, (w,), (d,))[1].sum())(
         dw
     )
-    e_ref, _ = _eval_eager(sc, x)
-    expected = e_ref.reshape_as(dw)
-    torch.testing.assert_close(
-        g_dw,
-        torch.tensor([[-3.25716]], dtype=w.dtype, device=torch_device),
-        rtol=1e-4,
-        atol=1e-4,
-    )
-    torch.testing.assert_close(g_dw, expected, rtol=1e-5, atol=1e-4)
+    expected = _eval_eager(sc, x)[0].reshape_as(dw)
+    _close_g(g_dw, _scalar_ref([[-3.25716]], w), 1e-4)
+    _close_e(g_dw, expected)
 
-    # Raw forward_ad + reverse-mode grad wrt dw.
     dw_req = torch.ones_like(w, requires_grad=True)
-    with torch.autograd.forward_ad.dual_level():
-        sc.weights = torch.autograd.forward_ad.make_dual(w, dw_req)
-        _, t_fad = torch.autograd.forward_ad.unpack_dual(sc(x))
-    sc.weights = w
+    with _dual_weights(sc, w, dw_req):
+        _, t_fad = fw_ad.unpack_dual(sc(x))
     (g_dw_fad,) = torch.autograd.grad(t_fad.sum(), dw_req)
-    torch.testing.assert_close(g_dw_fad, expected, rtol=1e-5, atol=1e-4)
+    _close_e(g_dw_fad, expected)
 
 
 def test_frozen_offset_cache_updates_on_inplace_dual_weight_tangent(
     default_database, torch_device
 ):
-    """FrozenContextScoringModule.offset does not cache stale dual weight tangents."""
-    pose = pose_stack_from_file(DATA / "pdb/3plc.pdb", device=torch_device)
-    sfxn = tmol.ScoreFunction(param_db=default_database, device=torch_device)
-    sfxn.set_weight(ScoreType.disulfide, 1.0)
-    mb = torch.zeros((1, pose.max_n_blocks), dtype=torch.bool, device=torch_device)
-    mb[0, : pose.max_n_blocks // 2] = True
-    sc = sfxn.render_whole_pose_scoring_module(pose, movable_blocks=mb)
-    x = pose.coords.detach().clone()
-    w = sc.weights.detach().clone()
+    _, sc, x, w = _render_disulfide(default_database, torch_device, movable=True)
     dw = torch.ones_like(w)
-
-    with torch.autograd.forward_ad.dual_level():
-        sc.weights = torch.autograd.forward_ad.make_dual(w, dw)
-        _, t1 = torch.autograd.forward_ad.unpack_dual(sc(x))
+    with _dual_weights(sc, w, dw):
+        _, t1 = fw_ad.unpack_dual(sc(x))
         dw.mul_(3.0)
-        _, t2 = torch.autograd.forward_ad.unpack_dual(sc(x))
-    sc.weights = w
+        _, t2 = fw_ad.unpack_dual(sc(x))
     assert t1 is not None and t2 is not None
-    torch.testing.assert_close(t2, 3.0 * t1, rtol=1e-5, atol=1e-5)
+    assert_close(t2, 3.0 * t1, rtol=1e-5, atol=1e-5)
 
 
 @pytest.mark.parametrize("cuda_graph", [True, "forward", "forward_backward"])
@@ -1147,57 +905,30 @@ def test_frozen_offset_cache_updates_on_inplace_dual_weight_tangent(
 def test_cuda_graph_bypasses_for_forward_ad_jvp_and_vmap(
     cuda_graph, use_movable, default_database, torch_device
 ):
-    """Explicit CUDA graphs bypass cleanly for forward_ad, jvp, and vmap."""
-    if torch_device.type != "cuda":
-        pytest.skip("CUDA graph test requires CUDA")
+    _require_cuda(torch_device)
     pose = _harmonic_ubq(torch_device)
-    sfxn = tmol.ScoreFunction(param_db=default_database, device=torch_device)
-    sfxn.set_weight(ScoreType.constraint, 1.0)
-    mb = None
-    if use_movable:
-        mb = torch.zeros((1, pose.max_n_blocks), dtype=torch.bool, device=torch_device)
-        mb[0, : pose.max_n_blocks // 2] = True
-    sc = sfxn.render_whole_pose_scoring_module(
-        pose, cuda_graph=cuda_graph, movable_blocks=mb
+    sc = _render_constraint(
+        default_database,
+        torch_device,
+        pose,
+        cuda_graph=cuda_graph,
+        movable_blocks=_half_movable(pose, torch_device, use_movable),
     )
-    x = pose.coords.detach().clone()
-    tangent = torch.zeros_like(x)
-    tangent[0, 1, 0] = 1.0
+    x = _detach(pose.coords)
+    tangent = _unit_tangent(x)
     e_ref, g_ref = _eval_eager(sc, x)
-    expected_t = (g_ref * tangent).sum(dim=(1, 2))
+    expected_t = _dot(g_ref, tangent)
 
-    # torch.func.jvp
-    e_jvp, d_jvp = torch.func.jvp(sc, (x,), (tangent,))
-    torch.testing.assert_close(e_jvp, e_ref, rtol=1e-5, atol=1e-4)
-    torch.testing.assert_close(d_jvp, expected_t, rtol=1e-4, atol=1e-4)
-
-    # forward_ad with requires_grad=False, requires_grad=True, and under no_grad()
+    _assert_jvp(sc, x, tangent, e_ref, expected_t)
     for req_grad, no_grad in ((False, False), (True, False), (True, True)):
-        ctx = torch.no_grad() if no_grad else torch.enable_grad()
-        with ctx, torch.autograd.forward_ad.dual_level():
-            x_in = x.detach().clone().requires_grad_(req_grad)
-            e_d = sc(torch.autograd.forward_ad.make_dual(x_in, tangent))
-            p_d, t_d = torch.autograd.forward_ad.unpack_dual(e_d)
+        with torch.no_grad() if no_grad else torch.enable_grad():
+            p_d, t_d = _dual_unpack(sc, _detach(x, requires_grad=req_grad), tangent)
         assert t_d is not None
-        torch.testing.assert_close(p_d, e_ref, rtol=1e-5, atol=1e-4)
-        torch.testing.assert_close(t_d, expected_t, rtol=1e-4, atol=1e-4)
+        _close_e(p_d, e_ref)
+        _close_g(t_d, expected_t, 1e-4)
 
-    # forward_ad through weights
-    w = sc.weights.detach().clone()
-    with torch.autograd.forward_ad.dual_level():
-        sc.weights = torch.autograd.forward_ad.make_dual(w, torch.ones_like(w))
-        p_w, t_w = torch.autograd.forward_ad.unpack_dual(sc(x))
-    sc.weights = w
-    assert t_w is not None
-    torch.testing.assert_close(p_w, e_ref, rtol=1e-5, atol=1e-4)
-    torch.testing.assert_close(t_w, e_ref, rtol=1e-5, atol=1e-4)
-
-    # vmap
-    batch = torch.stack((x, x + 0.02 * tangent))
-    expected_batch = torch.stack([sc(sample) for sample in batch])
-    torch.testing.assert_close(
-        torch.func.vmap(sc)(batch), expected_batch, rtol=1e-5, atol=1e-4
-    )
+    _assert_weight_forward_ad(sc, x, e_ref)
+    _assert_vmap_batch(sc, x, 0.02 * tangent, rtol=1e-5, atol=1e-4)
 
 
 @pytest.mark.parametrize("cuda_graph", [True, "forward", "forward_backward"])
@@ -1206,79 +937,22 @@ def test_cuda_graph_bypasses_for_forward_ad_jvp_and_vmap(
 def test_cuda_graph_defers_capture_for_dual_constraint_params(
     cuda_graph, mixed, use_movable, default_database, torch_device
 ):
-    """Rendering with dual constraint_params and cuda_graph defers capture cleanly."""
-    if torch_device.type != "cuda":
-        pytest.skip("CUDA graph test requires CUDA")
-    pose = pose_stack_from_file(DATA / "pdb/1ubq.pdb", device=torch_device)
-    atoms = torch.tensor(
-        [[[0, 0, 1], [0, 1, 1]]], dtype=torch.int32, device=torch_device
+    _require_cuda(torch_device)
+    ad = _harmonic_ad_setup(default_database, torch_device, mixed=mixed)
+    pose, _, _, _, x, _ = ad
+    mb = _half_movable(pose, torch_device, use_movable)
+    e_ref, g_ref = _eval_eager(_render_ad_primal(ad, movable_blocks=mb)[1], x)
+    sc, inner, _, _, _ = _assert_dual_param_render(
+        ad, mb=mb, cuda_graph=cuda_graph, e_ref=e_ref, g_ref=g_ref
     )
-    p = torch.tensor([[1.0, 0.5]], dtype=torch.float32, device=torch_device)
-    dp = torch.tensor([[1.0, 0.0]], dtype=torch.float32, device=torch_device)
-    sfxn = tmol.ScoreFunction(param_db=default_database, device=torch_device)
-    if mixed:
-        sfxn.set_weight(ScoreType.cart_lengths, 0.1)
-    sfxn.set_weight(ScoreType.constraint, 1.0)
-    mb = None
-    if use_movable:
-        mb = torch.zeros((1, pose.max_n_blocks), dtype=torch.bool, device=torch_device)
-        mb[0, : pose.max_n_blocks // 2] = True
-    x = pose.coords.detach().clone()
-    dx = torch.zeros_like(x)
-    dx[0, 1, 0] = 1.0
-
-    cs_ref = tmol.ConstraintSet.create_empty(
-        n_poses=1, device=torch_device
-    ).add_constraints(ConstraintEnergyTerm.harmonic, atoms, p)
-    sc_ref = sfxn.render_whole_pose_scoring_module(
-        pose.replace(constraint_set=cs_ref), movable_blocks=mb
-    )
-    e_ref, g_ref = _eval_eager(sc_ref, x)
-
-    with torch.autograd.forward_ad.dual_level():
-        p_dual = torch.autograd.forward_ad.make_dual(p, dp)
-        cs = tmol.ConstraintSet.create_empty(
-            n_poses=1, device=torch_device
-        ).add_constraints(ConstraintEnergyTerm.harmonic, atoms, p_dual)
-        sc = sfxn.render_whole_pose_scoring_module(
-            pose.replace(constraint_set=cs),
-            cuda_graph=cuda_graph,
-            movable_blocks=mb,
-        )
-        inner = sc._masked if isinstance(sc, FrozenContextScoringModule) else sc
-        assert not inner._cuda_graphs
-        assert inner._deferred_cuda_graph_mode == (
-            "both" if cuda_graph is True else cuda_graph
-        )
-        primal, tangent_p = torch.autograd.forward_ad.unpack_dual(sc(x))
-        assert tangent_p is not None
-        torch.testing.assert_close(primal, e_ref, rtol=1e-5, atol=1e-4)
-        torch.testing.assert_close(
-            tangent_p,
-            torch.tensor([-22.4356], dtype=x.dtype, device=torch_device),
-            rtol=1e-4,
-            atol=1e-3,
-        )
-        _, tangent_both = torch.autograd.forward_ad.unpack_dual(
-            sc(torch.autograd.forward_ad.make_dual(x, dx))
-        )
-        assert tangent_both is not None
-        expected_both = tangent_p + (g_ref * dx).sum(dim=(1, 2))
-        torch.testing.assert_close(tangent_both, expected_both, rtol=1e-4, atol=1e-3)
-        assert not inner._cuda_graphs
-
-    # Once outside dual_level(), plain calls capture lazily and match eager.
-    x_plain = x.detach().clone().requires_grad_(True)
+    x_plain = _detach(x, requires_grad=True)
     e_plain = sc(x_plain)
-    assert inner._deferred_cuda_graph_mode is None
-    assert inner._cuda_graphs
-    torch.testing.assert_close(e_plain, e_ref, rtol=1e-5, atol=1e-4)
+    assert inner._deferred_cuda_graph_mode is None and inner._cuda_graphs
+    _close_e(e_plain, e_ref)
     (g_plain,) = torch.autograd.grad(e_plain.sum(), x_plain)
-    torch.testing.assert_close(g_plain, g_ref, rtol=1e-4, atol=5e-4)
-    # Forward-only plain call also matches eager.
+    _close_g(g_plain, g_ref)
     with torch.no_grad():
-        e_nograd = sc(x)
-    torch.testing.assert_close(e_nograd, e_ref, rtol=1e-5, atol=1e-4)
+        _close_e(sc(x), e_ref)
 
 
 @pytest.mark.parametrize("cuda_graph", [True, "forward", "forward_backward"])
@@ -1286,79 +960,20 @@ def test_cuda_graph_defers_capture_for_dual_constraint_params(
 def test_cuda_graph_bypasses_on_post_capture_constraint_params_replacement(
     cuda_graph, mixed, default_database, torch_device
 ):
-    """Post-capture constraint_params replacement bypasses stale CUDA graph replay."""
-    if torch_device.type != "cuda":
-        pytest.skip("CUDA graph test requires CUDA")
-    pose = pose_stack_from_file(DATA / "pdb/1ubq.pdb", device=torch_device)
-    atoms = torch.tensor(
-        [[[0, 0, 1], [0, 1, 1]]], dtype=torch.int32, device=torch_device
-    )
-    p = torch.tensor([[1.0, 0.5]], dtype=torch.float32, device=torch_device)
-    dp = torch.tensor([[1.0, 0.0]], dtype=torch.float32, device=torch_device)
-    p_alt = torch.tensor([[2.5, 1.25]], dtype=torch.float32, device=torch_device)
-    sfxn = tmol.ScoreFunction(param_db=default_database, device=torch_device)
-    if mixed:
-        sfxn.set_weight(ScoreType.cart_lengths, 0.1)
-    sfxn.set_weight(ScoreType.constraint, 1.0)
-    x = pose.coords.detach().clone()
-    dx = torch.zeros_like(x)
-    dx[0, 1, 0] = 1.0
-
-    cs = tmol.ConstraintSet.create_empty(
-        n_poses=1, device=torch_device
-    ).add_constraints(ConstraintEnergyTerm.harmonic, atoms, p)
-    sc = sfxn.render_whole_pose_scoring_module(
-        pose.replace(constraint_set=cs), cuda_graph=cuda_graph
-    )
-    assert sc._cuda_graphs
-    assert sc._constraint_param_snapshots
+    _require_cuda(torch_device)
+    ad = _harmonic_ad_setup(default_database, torch_device, mixed=mixed)
+    x = ad[4]
+    cs, sc = _render_ad_primal(ad, cuda_graph=cuda_graph)
+    assert sc._cuda_graphs and sc._constraint_param_snapshots
     e_ref, g_ref = _eval_eager(sc, x)
-    # Warm CUDA graph replay with original constraint_params.
-    torch.testing.assert_close(sc(x), e_ref, rtol=1e-5, atol=1e-4)
-
-    cs_alt = tmol.ConstraintSet.create_empty(
-        n_poses=1, device=torch_device
-    ).add_constraints(ConstraintEnergyTerm.harmonic, atoms, p_alt)
-    e_alt_ref, _ = _eval_eager(
-        sfxn.render_whole_pose_scoring_module(pose.replace(constraint_set=cs_alt)), x
+    _close_e(sc(x), e_ref)
+    _assert_live_constraint_param_ad(
+        ad,
+        sc,
+        cs,
+        e_ref,
+        g_ref,
+        _scalar_ref([-22.4356], x),
+        check_scalar=None if mixed else 1.08902,
+        alt_first=True,
     )
-    if not mixed:
-        torch.testing.assert_close(
-            e_alt_ref,
-            torch.tensor([1.08902], dtype=x.dtype, device=torch_device),
-            rtol=1e-4,
-            atol=1e-4,
-        )
-
-    def score_live(params, coords_in=x):
-        old = cs.constraint_params
-        object.__setattr__(cs, "constraint_params", params)
-        try:
-            return sc(coords_in)
-        finally:
-            object.__setattr__(cs, "constraint_params", old)
-
-    expected_dp = torch.tensor([-22.4356], dtype=x.dtype, device=torch_device)
-    expected_both = expected_dp + (g_ref * dx).sum(dim=(1, 2))
-
-    # 1. Plain replacement returns live energy (1.08902 for pure), not stale replay.
-    e_live = score_live(p_alt)
-    torch.testing.assert_close(e_live, e_alt_ref, rtol=1e-5, atol=1e-4)
-    assert not torch.allclose(e_live, e_ref)
-
-    # 2. Raw forward_ad on replaced constraint_params (and simultaneous coords).
-    with torch.autograd.forward_ad.dual_level():
-        p_dual = torch.autograd.forward_ad.make_dual(p, dp)
-        e_d, t_d = torch.autograd.forward_ad.unpack_dual(score_live(p_dual))
-        _, t_both = torch.autograd.forward_ad.unpack_dual(
-            score_live(p_dual, torch.autograd.forward_ad.make_dual(x, dx))
-        )
-    assert t_d is not None and t_both is not None
-    torch.testing.assert_close(e_d, e_ref, rtol=1e-5, atol=1e-4)
-    torch.testing.assert_close(t_d, expected_dp, rtol=1e-4, atol=1e-3)
-    torch.testing.assert_close(t_both, expected_both, rtol=1e-4, atol=1e-3)
-
-    # 3. torch.func.jvp on replaced constraint_params.
-    e_jvp, d_jvp = torch.func.jvp(score_live, (p,), (dp,))
-    torch.testing.assert_close(e_jvp, e_ref, rtol=1e-5, atol=1e-4)
-    torch.testing.assert_close(d_jvp, expected_dp, rtol=1e-4, atol=1e-3)

@@ -1,3 +1,5 @@
+#include <utility>
+
 #include <tmol/utility/tensor/native_library.hh>
 #include <tmol/score/common/whole_pose_scoring.hh>
 
@@ -24,41 +26,53 @@ std::vector<stable::Tensor> exchange_tensors(
   active_exchange->inputs = std::move(inputs);
   return std::move(active_exchange->outputs);
 }
+py::object interop_op(const char* name) {
+  return py::module_::import("torch")
+      .attr("ops")
+      .attr(TMOL_INTEROP_NAMESPACE)
+      .attr(name);
+}
 py::object exchange_python(Exchange& exchange, py::handle inputs) {
   struct Scope {
-    Exchange* previous;
-    explicit Scope(Exchange& value) : previous(active_exchange) {
-      active_exchange = &value;
-    }
-    ~Scope() { active_exchange = previous; }
+    Exchange* prev;
+    explicit Scope(Exchange& v) : prev(std::exchange(active_exchange, &v)) {}
+    ~Scope() { active_exchange = prev; }
   } scope(exchange);
   PYBIND11_CONSTINIT static py::gil_safe_call_once_and_store<py::object>
       storage;
-  auto& op =
-      storage
-          .call_once_and_store_result([] {
-            using Library = stable::detail::StableLibrary;
-            static Library definitions(
-                Library::Kind::DEF,
-                TMOL_INTEROP_NAMESPACE,
-                nullptr,
-                __FILE__,
-                __LINE__);
-            static Library implementations(
-                Library::Kind::IMPL,
-                TMOL_INTEROP_NAMESPACE,
-                "CompositeImplicitAutograd",
-                __FILE__,
-                __LINE__);
-            definitions.def("exchange(Tensor[] inputs) -> Tensor[]");
-            implementations.impl("exchange", TORCH_BOX(&exchange_tensors));
-            return py::module_::import("torch")
-                .attr("ops")
-                .attr(TMOL_INTEROP_NAMESPACE)
-                .attr("exchange");
-          })
-          .get_stored();
+  auto make_op = [] {
+    using L = stable::detail::StableLibrary;
+    static L defs(
+        L::Kind::DEF, TMOL_INTEROP_NAMESPACE, nullptr, __FILE__, __LINE__);
+    static L impls(
+        L::Kind::IMPL,
+        TMOL_INTEROP_NAMESPACE,
+        "CompositeImplicitAutograd",
+        __FILE__,
+        __LINE__);
+    defs.def("exchange(Tensor[] inputs) -> Tensor[]");
+    impls.impl("exchange", TORCH_BOX(&exchange_tensors));
+    return interop_op("exchange");
+  };
+  auto& op = storage.call_once_and_store_result(make_op).get_stored();
   return call_one(op, inputs);
+}
+template <class T>
+decltype(auto) to_py_arg(const T& x) {
+  if constexpr (std::is_same_v<T, Tensor>)
+    return to_python(x);
+  else if constexpr (std::is_same_v<T, IntList>)
+    return py::cast(std::vector<int64_t>(x.begin(), x.end()));
+  else
+    return x;
+}
+bool track_grad(const Tensor& t) {
+  return t.needs_grad && GradMode::is_enabled();
+}
+template <class... Args>
+Tensor call_py(const Tensor& self, const char* method, const Args&... args) {
+  py::gil_scoped_acquire gil;
+  return from_python(to_python(self).attr(method)(to_py_arg(args)...));
 }
 }  // namespace
 stable::Tensor import_tensor_python(py::handle obj) {
@@ -89,10 +103,8 @@ py::tuple to_python_tensors(const std::vector<Tensor>& tensors) {
   }
   if (!pending.empty()) {
     auto objects = exchange_python(exchange, py::tuple());
-    for (size_t j = 0; j < pending.size(); ++j) {
-      size_t i = pending[j];
-      result[i] = objects[py::int_(j)];
-    }
+    for (size_t j = 0; j < pending.size(); ++j)
+      result[pending[j]] = objects[py::int_(j)];
   }
   return result;
 }
@@ -106,10 +118,8 @@ std::vector<Tensor> from_python_tensors(py::handle objects) {
     return result;
   }
   py::list inputs;
-  std::vector<size_t> pending;
-  std::vector<uint8_t> pending_is_neg;
+  std::vector<std::pair<size_t, bool>> pending;
   pending.reserve(result.size());
-  pending_is_neg.reserve(result.size());
   for (size_t i = 0; i < result.size(); ++i) {
     auto object = sequence[i];
     if (object.is_none()) continue;
@@ -117,18 +127,17 @@ std::vector<Tensor> from_python_tensors(py::handle objects) {
     inputs.append(
         neg ? call_one(api.resolve_neg, object)
             : py::reinterpret_borrow<py::object>(object));
-    pending.push_back(i);
-    pending_is_neg.push_back(neg ? 1 : 0);
+    pending.emplace_back(i, neg);
   }
   if (!pending.empty()) {
     Exchange exchange;
     exchange_python(exchange, inputs);
     bool const grad_enabled = GradMode::is_enabled();
     for (size_t j = 0; j < pending.size(); ++j) {
-      size_t i = pending[j];
+      auto [i, neg] = pending[j];
       auto& tensor = result[i];
       tensor = Tensor(std::move(exchange.inputs[j]));
-      if (pending_is_neg[j]) {
+      if (neg) {
         tensor.original = std::make_shared<PythonOwner>();
         own_python(*tensor.original, sequence[i]);
       }
@@ -139,70 +148,41 @@ std::vector<Tensor> from_python_tensors(py::handle objects) {
   return result;
 }
 Tensor Tensor::reshape(IntList shape) const {
-  if (needs_grad && GradMode::is_enabled()) {
-    py::gil_scoped_acquire gil;
-    return from_python(to_python(*this).attr("reshape")(
-        py::cast(std::vector<int64_t>(shape.begin(), shape.end()))));
-  }
+  if (track_grad(*this)) return call_py(*this, "reshape", shape);
   return stable::reshape(handle(), shape);
 }
 Tensor Tensor::narrow(int64_t d, int64_t start, int64_t length) const {
-  if (needs_grad && GradMode::is_enabled()) {
-    py::gil_scoped_acquire gil;
-    return from_python(to_python(*this).attr("narrow")(d, start, length));
-  }
+  if (track_grad(*this)) return call_py(*this, "narrow", d, start, length);
   auto input = handle();
   return stable::narrow(input, d, start, length);
 }
 Tensor Tensor::select(int64_t d, int64_t i) const {
-  if (needs_grad && GradMode::is_enabled()) {
-    py::gil_scoped_acquire gil;
-    return from_python(to_python(*this).attr("select")(d, i));
-  }
+  if (track_grad(*this)) return call_py(*this, "select", d, i);
   return stable::select(handle(), d, i);
 }
 Tensor Tensor::contiguous() const {
-  if (needs_grad && GradMode::is_enabled()) {
-    py::gil_scoped_acquire gil;
-    return from_python(to_python(*this).attr("contiguous")());
-  }
+  if (track_grad(*this)) return call_py(*this, "contiguous");
   return stable::contiguous(handle());
 }
 Tensor Tensor::unsqueeze(int64_t d) const {
-  if (needs_grad && GradMode::is_enabled()) {
-    py::gil_scoped_acquire gil;
-    return from_python(to_python(*this).attr("unsqueeze")(d));
-  }
+  if (track_grad(*this)) return call_py(*this, "unsqueeze", d);
   return stable::unsqueeze(handle(), d);
 }
 Tensor Tensor::squeeze(int64_t d) const {
-  if (needs_grad && GradMode::is_enabled()) {
-    py::gil_scoped_acquire gil;
-    return from_python(to_python(*this).attr("squeeze")(d));
-  }
+  if (track_grad(*this)) return call_py(*this, "squeeze", d);
   return stable::squeeze(handle(), d);
 }
 Tensor Tensor::sum(IntList dims) const {
-  if (needs_grad && GradMode::is_enabled()) {
-    py::gil_scoped_acquire gil;
-    return from_python(to_python(*this).attr("sum")(
-        py::cast(std::vector<int64_t>(dims.begin(), dims.end()))));
-  }
+  if (track_grad(*this)) return call_py(*this, "sum", dims);
   return stable::sum(handle(), dims);
 }
 Tensor Tensor::index_select(int64_t d, const Tensor& index) const {
-  if (needs_grad && GradMode::is_enabled()) {
-    py::gil_scoped_acquire gil;
-    return from_python(
-        to_python(*this).attr("index_select")(d, to_python(index)));
-  }
+  if (track_grad(*this)) return call_py(*this, "index_select", d, index);
   return stable::index_select(handle(), d, index.handle());
 }
 Tensor operator*(const Tensor& a, const Tensor& b) {
-  if ((a.needs_grad || b.needs_grad) && GradMode::is_enabled()) {
-    py::gil_scoped_acquire gil;
-    return from_python(to_python(a).attr("__mul__")(to_python(b)));
-  }
+  if ((a.needs_grad || b.needs_grad) && GradMode::is_enabled())
+    return call_py(a, "__mul__", b);
   std::array<StableIValue, 2> stack{
       stable::detail::from(a.handle()), stable::detail::from(b.handle())};
   STABLE_TORCH_ERROR_CODE_CHECK(torch_call_dispatcher(
@@ -231,8 +211,8 @@ PYBIND11_MODULE(_C, m) {
       .def(
           "__enter__",
           [](ScoreCapture& self) -> ScoreCapture& {
-            self.previous = tmol::native::autograd::score_capture;
-            tmol::native::autograd::score_capture = &self;
+            self.previous =
+                std::exchange(tmol::native::autograd::score_capture, &self);
             return self;
           },
           py::return_value_policy::reference_internal)
@@ -240,23 +220,21 @@ PYBIND11_MODULE(_C, m) {
         tmol::native::autograd::score_capture = self.previous;
       });
   static tmol::native::Library plan_lib(TMOL_INTEROP_NAMESPACE);
-  plan_lib.def(
+  auto bind_plan = [&](const char* name, const char* attr, auto fn) {
+    plan_lib.def(name, fn);
+    m.attr(attr) = tmol::native::interop_op(name);
+  };
+  bind_plan(
       "whole_pose_plan",
+      "_whole_pose_plan",
       TMOL_FN(&tmol::kernels::torch_whole_pose_plan_forward));
-  m.attr("_whole_pose_plan") = py::module_::import("torch")
-                                   .attr("ops")
-                                   .attr(TMOL_INTEROP_NAMESPACE)
-                                   .attr("whole_pose_plan");
 #ifdef WITH_CUDA
   // The dispatcher imports the complete tensor list directly, including on
   // older runtimes without the Python tensor C API.
-  plan_lib.def(
+  bind_plan(
       "score_gradient",
+      "_score_gradient",
       TMOL_FN(&tmol::score::common::accumulate_score_gradients_cuda));
-  m.attr("_score_gradient") = py::module_::import("torch")
-                                  .attr("ops")
-                                  .attr(TMOL_INTEROP_NAMESPACE)
-                                  .attr("score_gradient");
   m.attr("has_cuda") = true;
 #else
   m.attr("has_cuda") = false;

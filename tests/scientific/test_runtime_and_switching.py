@@ -11,6 +11,7 @@ import textwrap
 from types import SimpleNamespace
 
 import numpy as np
+from numpy.testing import assert_allclose, assert_array_equal
 import pytest
 
 from tests.data import DATA
@@ -63,6 +64,30 @@ def _require_tmol_frontend():
     return tmol
 
 
+def _require_both_frontends():
+    tmol = _require_tmol_frontend()
+    pytest.importorskip("jax")
+    return tmol
+
+
+def _device_array(backend, values, dtype=np.float32):
+    return backend.module.device_put(np.asarray(values, dtype=dtype), backend.device)
+
+
+def _i32(backend, values):
+    return _device_array(backend, values, np.int32)
+
+
+def _assert_bad_row_indices(dl, backend, src, n_rows, *, reuse_index=False):
+    for bad in (-1, 3):
+        gather_idx = _i32(backend, [bad])
+        with pytest.raises(ValueError, match="gather index"):
+            dl.dlpack_gather_rows(src, gather_idx)
+        scatter_idx = gather_idx if reuse_index else _i32(backend, [bad])
+        with pytest.raises(ValueError, match="scatter index"):
+            dl.dlpack_scatter_rows(src, scatter_idx, n_rows)
+
+
 def _run_unified_workflow(mod):
     pose = mod.pose_stack_from_file(UBIQUITIN, residue_start=0, residue_end=8)
     sfxn = mod.beta2016_score_function()
@@ -88,25 +113,22 @@ def _run_unified_workflow(mod):
 def test_explicit_frontends_survive_switches():
     from contextvars import copy_context
 
-    tmol = _require_tmol_frontend()
-    pytest.importorskip("jax")
+    tmol = _require_both_frontends()
     from tmol_core.pack.samplers import SidechainSampler
 
-    torch = tmol.get_backend("torch")
-    jax = tmol.get_backend("jax")
-    torch_db = torch.ParameterDatabase
-    torch_store = torch.score.EnergyTensorStore
+    torch_be, jax_be = tmol.get_backend("torch"), tmol.get_backend("jax")
+    torch_db, torch_store = torch_be.ParameterDatabase, torch_be.score.EnergyTensorStore
     with tmol.use_backend("jax") as frontend:
         scoped = copy_context()
-        assert torch.ParameterDatabase is torch_db
-        assert tmol.ParameterDatabase is jax.ParameterDatabase
-        assert torch.score.EnergyTensorStore is torch_store
+        assert torch_be.ParameterDatabase is torch_db
+        assert tmol.ParameterDatabase is jax_be.ParameterDatabase
+        assert torch_be.score.EnergyTensorStore is torch_store
         assert frontend.score.EnergyTensorStore is not torch_store
     assert tmol.ParameterDatabase is torch_db
-    assert scoped.run(lambda: tmol.ParameterDatabase) is jax.ParameterDatabase
-    assert scoped.run(tmol.get_backend) is jax
+    assert scoped.run(lambda: tmol.ParameterDatabase) is jax_be.ParameterDatabase
+    assert scoped.run(tmol.get_backend) is jax_be
 
-    for other, frontend in (("torch", jax), ("jax", torch)):
+    for other, frontend in (("torch", jax_be), ("jax", torch_be)):
         db = frontend.ParameterDatabase.get_default()
         with tmol.use_backend(other):
             for device in (None, "cpu"):
@@ -116,8 +138,7 @@ def test_explicit_frontends_survive_switches():
 
 @pytest.mark.cross_backend
 def test_relax_minimizers_follow_pose_across_backend_switches():
-    tmol = _require_tmol_frontend()
-    pytest.importorskip("jax")
+    tmol = _require_both_frontends()
     minimizers = (
         tmol.CartesianRelaxMinimizer(max_iter=1),
         tmol.KinematicRelaxMinimizer(max_iter=1),
@@ -173,18 +194,16 @@ def test_runtime_backend_switching_and_parity():
             UBIQUITIN, residue_start=0, residue_end=4
         )
         assert tmol_jax.MoveMap.from_pose_stack(j_pose, device=None) is not None
-        assert (
-            tmol_jax.run_cart_min(
-                j_pose, sfxn=jax_sfxn, optimizer_kwargs={"max_iter": 1}
-            ).coords.shape
-            == j_pose.coords.shape
+        min_pose = tmol_jax.run_cart_min(
+            j_pose, sfxn=jax_sfxn, optimizer_kwargs={"max_iter": 1}
         )
+        assert min_pose.coords.shape == j_pose.coords.shape
 
     assert tmol.active_backend() == "torch"
     assert tmol.pose_stack_from_file is not tmol_jax.pose_stack_from_file
-    assert all(np.isfinite(v).all() for v in (*t_vals, *j_vals))
-    np.testing.assert_allclose(j_vals[0], t_vals[0], rtol=1e-4, atol=5e-3)
-    np.testing.assert_allclose(j_vals[2].sum(), t_vals[2].sum(), rtol=5e-2, atol=0.5)
+    assert all(np.isfinite(val).all() for val in (*t_vals, *j_vals))
+    assert_allclose(j_vals[0], t_vals[0], rtol=1e-4, atol=5e-3)
+    assert_allclose(j_vals[2].sum(), t_vals[2].sum(), rtol=5e-2, atol=0.5)
     for vals in (t_vals, j_vals):
         assert float(vals[1].sum()) <= float(vals[0].sum()) + 1e-3
         assert float(vals[2].sum()) <= float(vals[0].sum()) + 1e-3
@@ -283,15 +302,12 @@ def test_native_abi_mismatch_is_explicit(native_runtime, monkeypatch, failure):
     lib = SimpleNamespace()
     plugin = SimpleNamespace(library_path=lambda _: "/unused/plugin.so")
     native_runtime.libraries.cache_clear()
-    monkeypatch.setattr(
-        native_runtime,
-        "import_module",
-        (
-            (lambda _: (_ for _ in ()).throw(ImportError()))
-            if failure == "missing"
-            else (lambda _: plugin)
-        ),
+    loader = (
+        (lambda _: (_ for _ in ()).throw(ImportError()))
+        if failure == "missing"
+        else (lambda _: plugin)
     )
+    monkeypatch.setattr(native_runtime, "import_module", loader)
     monkeypatch.setattr(native_runtime.ctypes, "CDLL", lambda _: lib)
     try:
         if failure == "missing":
@@ -323,48 +339,107 @@ def test_eager_output_layouts_and_channel_weights():
     work = jax.ShapeDtypeStruct((12,), np.uint8)
     shared = _output_metadata((value,), (work,), ((0, 0),))
     separate = _output_metadata((value, work), (), ())
-    assert list(shared[3]) == [0, -1]
-    assert list(shared[4]) == [1, 0]
-    assert list(separate[3]) == [-1, -1]
-    assert list(separate[4]) == [1, 1]
+    assert (list(shared[3]), list(shared[4])) == ([0, -1], [1, 0])
+    assert (list(separate[3]), list(separate[4])) == ([-1, -1], [1, 1])
     with pytest.raises(ValueError, match="one weight"):
         dlpack_combine_channels(np.ones((3, 5), np.float32), (0, 2), (1.0,))
+
+
+@pytest.mark.jax_only
+@pytest.mark.parametrize("width", [0, 3, 17])
+def test_eager_row_addressing(backend, width):
+    from tmol_jax import _dlpack as dl
+
+    src = _device_array(
+        backend, np.arange(3 * width, dtype=np.float32).reshape(3, width)
+    )
+    _assert_bad_row_indices(dl, backend, src, 2)
+    for indices, rows, match in (
+        ([31, 31], 32, "duplicate scatter"),
+        ([32, 32], 33, "duplicate scatter"),
+        ([0], 0, "scatter index out of bounds"),
+        ([32, 32, 33], 33, "scatter index out of bounds"),
+    ):
+        idx = _i32(backend, indices)
+        with pytest.raises(ValueError, match=match):
+            dl.dlpack_scatter_rows(src, idx, rows)
+    scattered = dl.dlpack_scatter_rows(src, _i32(backend, [32, 0, 31]), 33)
+    expected = np.zeros((33, width), np.float32)
+    expected[[32, 0, 31]] = np.asarray(src)
+    assert_array_equal(scattered, expected)
+    repeated = dl.dlpack_gather_rows(src, _i32(backend, [1, 1]))
+    assert_array_equal(repeated, np.repeat(np.asarray(src)[1:2], 2, axis=0))
+
+
+@pytest.mark.jax_only
+def test_eager_ffi_alias_errors(backend):
+    from tmol_jax import _dlpack as dl
+
+    values = np.arange(12, dtype=np.float32).reshape(4, 3)
+    src = _device_array(backend, values)
+    # A size mismatch fails in metadata validation. A matching alias reaches
+    # the inverse kinematics handler, which requires a workspace result.
+    for shape, message in (
+        ((4, 2), "aliased input and output sizes differ"),
+        (values.shape, "incorrect native FFI operand or result count"),
+    ):
+        output = backend.module.ShapeDtypeStruct(shape, values.dtype)
+        with pytest.raises(ValueError, match=message):
+            dl.dlpack_call_ffi(
+                "tmol_inverse_kinematics", (src,), output, copy_aliases={0: 0}
+            )
+        assert_array_equal(src, values)
+
+
+@pytest.mark.jax_only
+def test_eager_candidate_windows(backend):
+    from tmol_jax import _dlpack as dl
+
+    spheres = _device_array(backend, [[0, 0, 0, 1], [4, 0, 0, 1]], np.float32)
+    inputs = (
+        spheres.reshape(1, 2, 4),
+        *(_i32(backend, [row]) for row in ([0, 0], [1, 1], [0, 1])),
+        spheres,
+        _i32(backend, [[-1, -1]]),
+    )
+
+    def candidates(count, reaches):
+        return dl.dlpack_rotamer_candidates(
+            1, inputs, n_outputs=2, iattrs=(1, count, 2), fattrs=reaches
+        )
+
+    # Candidate 1 is the off-diagonal pair. Reset counts between reaches.
+    assert [arr.shape for arr in candidates(0, (3, 1))] == [(3, 0), (3, 0)]
+    far, near = candidates(1, (3, 1))
+    assert_array_equal(far, [[0], [0], [1]])
+    assert near.shape == (3, 0)
+    with pytest.raises(ValueError, match="reach must be finite and nonnegative"):
+        candidates(1, (3, np.nan))
 
 
 @pytest.mark.jax_only
 def test_eager_row_and_channel_operations(backend):
     from tmol_jax import _dlpack as dl
 
-    def array(values, dtype=np.float32):
-        return backend.module.device_put(
-            np.asarray(values, dtype=dtype), backend.device
-        )
-
-    src = array([[1, 2], [3, 4], [5, 6]])
-    idx = array([2, 0], np.int32)
+    src = _device_array(backend, [[1, 2], [3, 4], [5, 6]])
+    idx = _i32(backend, [2, 0])
     rows = dl.dlpack_gather_rows(src, idx, leading_zero=True)
-    np.testing.assert_array_equal(rows, [[0, 0], [5, 6], [1, 2]])
+    assert_array_equal(rows, [[0, 0], [5, 6], [1, 2]])
     scattered = dl.dlpack_scatter_rows(rows, idx, 3, src_offset=1)
-    np.testing.assert_array_equal(scattered, [[1, 2], [0, 0], [5, 6]])
-    for bad in (-1, 3):
-        invalid = array([bad], np.int32)
-        with pytest.raises(ValueError, match="gather index"):
-            dl.dlpack_gather_rows(src, invalid)
-        with pytest.raises(ValueError, match="scatter index"):
-            dl.dlpack_scatter_rows(src, invalid, 3)
-    empty = dl.dlpack_gather_rows(src, array([], np.int32))
+    assert_array_equal(scattered, [[1, 2], [0, 0], [5, 6]])
+    _assert_bad_row_indices(dl, backend, src, 3, reuse_index=True)
+    empty = dl.dlpack_gather_rows(src, _i32(backend, []))
     assert empty.shape == (0, 2) and dl.dlpack_all_finite(empty)
     with backend.module.enable_x64():
-        mixed = (src, empty) * 17 + (array([[1]], np.float64), src)
+        mixed = (src, empty) * 17 + (_device_array(backend, [[1]], np.float64), src)
         assert dl.dlpack_all_finite(*mixed)
         for value in (np.inf, -np.inf, np.nan):
-            bad = array([[0, value]])
+            bad = _device_array(backend, [[0, value]])
             assert not dl.dlpack_all_finite(bad, src)
             assert not dl.dlpack_all_finite(*mixed, bad)
     weighted = dl.dlpack_combine_channels(src, [0, 2], [2, -1])
-    np.testing.assert_array_equal(weighted, [-3, -2])
-    result = dl.dlpack_combine_channels(src, [1], [1], weighted)
-    np.testing.assert_array_equal(result, [0, 2])
+    assert_array_equal(weighted, [-3, -2])
+    assert_array_equal(dl.dlpack_combine_channels(src, [1], [1], weighted), [0, 2])
 
 
 @pytest.mark.parametrize("failure", ["native", "before", "after"])
@@ -447,19 +522,18 @@ def test_cuda_memory_query_and_failure_restore_device(backend, native_runtime):
     native = mol.score_function.jitted_value_and_grad(mol.pose)
     ref = tuple(np.asarray(x) for x in native(mol.pose.coords))
     assert np.linalg.norm(ref[1]) > 0
+    cuda_lib = native_runtime.libraries()["cuda"]
     for bad in (-1, np.iinfo(np.int32).max):
         f, t = ctypes.c_uint64(17), ctypes.c_uint64(29)
         assert (
-            native_runtime.libraries()["cuda"].tmol_cuda_memory_info(
-                int(bad), ctypes.byref(f), ctypes.byref(t)
-            )
+            cuda_lib.tmol_cuda_memory_info(int(bad), ctypes.byref(f), ctypes.byref(t))
             != 0
         )
         assert (f.value, t.value) == (17, 29)
         assert get_dev(ctypes.byref(cur)) == 0 and cur.value == prev.value
-        np.testing.assert_array_equal(fn(vals), expected)
-        for act, r in zip(native(mol.pose.coords), ref):
-            np.testing.assert_allclose(act, r, rtol=3e-6, atol=3e-5)
+        assert_array_equal(fn(vals), expected)
+        for act, ref_arr in zip(native(mol.pose.coords), ref):
+            assert_allclose(act, ref_arr, rtol=3e-6, atol=3e-5)
 
 
 WORKSPACE_CASES = (
@@ -473,47 +547,41 @@ WORKSPACE_CASES = (
     ("ljlk_precise", (2, 3, 17)),
     ("elec", (2, 3)),
     ("inverse_kinematics", (7,)),
-    ("lk_ball", (2, 3, 17)),
-    ("lk_ball_weighted", (2, 3, 17)),
-    ("lk_ball_precise", (2, 3, 17)),
-    ("lk_ball_weighted_precise", (2, 3, 17)),
-    ("hbond", (2, 3, 17)),
-    ("hbond_precise", (2, 3, 17)),
-    ("rotamer_lk_ball", (2, 3, 17)),
-    ("rotamer_hbond", (2, 3, 17)),
+    *(
+        (name, (2, 3, 17))
+        for name in (
+            "lk_ball lk_ball_weighted lk_ball_precise lk_ball_weighted_precise "
+            "hbond hbond_precise rotamer_lk_ball rotamer_hbond"
+        ).split()
+    ),
 )
 
 
 @pytest.mark.parametrize("target,dims", WORKSPACE_CASES)
 @pytest.mark.jax_only
 def test_workspace_query_precision_and_invalid_extents(native_runtime, target, dims):
-    query, name, invalid = (
-        native_runtime._workspace_query(),
-        ("tmol_" + target).encode(),
-        (1 << 64) - 1,
-    )
+    query = native_runtime._workspace_query()
+    name = ("tmol_" + target).encode()
+    invalid = (1 << 64) - 1
 
-    def call(d, b, dv):
-        return query(name, (ctypes.c_int64 * len(d))(*d), len(d), b, dv)
+    def call(extents, bits, device_kind):
+        return query(
+            name,
+            (ctypes.c_int64 * len(extents))(*extents),
+            len(extents),
+            bits,
+            device_kind,
+        )
 
-    for dv in (0, 1):
+    for device_kind in (0, 1):
         for bits in (32, 64):
-            sz = call(dims, bits, dv)
-            if target == "rotamer_hbond":
-                assert sz == 0
-            else:
-                assert 0 < sz < invalid
-            for ax in range(len(dims)):
+            size = call(dims, bits, device_kind)
+            assert size == 0 if target == "rotamer_hbond" else 0 < size < invalid
+            for axis in range(len(dims)):
                 for bad in (-1, 1 << 62):
-                    assert (
-                        call(
-                            [bad if i == ax else v for i, v in enumerate(dims)],
-                            bits,
-                            dv,
-                        )
-                        == invalid
-                    )
-        assert all(call(dims, b, dv) == invalid for b in (0, 16, 128))
+                    corrupted = [bad if i == axis else v for i, v in enumerate(dims)]
+                    assert call(corrupted, bits, device_kind) == invalid
+        assert all(call(dims, bits, device_kind) == invalid for bits in (0, 16, 128))
     assert call(dims, 64, 0) >= call(dims, 32, 0)
 
 
@@ -527,24 +595,22 @@ def test_workspace_sizes_precision_and_overflow(native_runtime):
         ("tmol_hbond", (2, 3, 17)),
     ):
         for bits in (32, 64):
-            old, prec = ws(target, dims, bits), ws(
-                target + "_precise", (2, 3, 17), bits
-            )
+            old = ws(target, dims, bits)
+            prec = ws(target + "_precise", (2, 3, 17), bits)
             assert old[0] == prec[0] and (
                 old == prec if bits == 64 else prec[1] > prec[0]
             )
         with pytest.raises(ValueError, match="workspace layout"):
             ws(target + "_precise", (1 << 20, 1, 1 << 20), 32)
     for target in ("tmol_cartbonded_precise", "tmol_genbonded_precise"):
-        e, d = ws(target, (2, 17), 32)
-        assert d > e > 0 and ws(target, (2, 17), 64) == (0, 0)
+        eager, double_ws = ws(target, (2, 17), 32)
+        assert double_ws > eager > 0 and ws(target, (2, 17), 64) == (0, 0)
         for bad in ((-1, 17), (1 << 62, 17), (1 << 20, 1 << 20)):
             with pytest.raises(ValueError, match="workspace layout"):
                 ws(target, bad, 32)
     assert ws("tmol_backbone_torsion", (2,), 32) == (32, 32)
-    assert ws("tmol_backbone_torsion", (2,), 64) == (0, 0) and ws(
-        "tmol_backbone_torsion", (0,), 32
-    ) == (0, 0)
+    assert ws("tmol_backbone_torsion", (2,), 64) == (0, 0)
+    assert ws("tmol_backbone_torsion", (0,), 32) == (0, 0)
     for target, bad in (
         ("tmol_backbone_torsion", (-1,)),
         ("tmol_backbone_torsion", (1 << 30,)),
@@ -557,9 +623,7 @@ def test_workspace_sizes_precision_and_overflow(native_runtime):
 def test_from_numpy_preserves_scalar_and_reversed_shapes(backend):
     rows = np.arange(6, dtype=np.int32).reshape(2, 3)[::-1]
     for array in (np.array(2, dtype=np.int32), rows, rows[:1], rows[:0]):
-        np.testing.assert_array_equal(
-            backend.numpy(backend.array(array)), array, strict=True
-        )
+        assert_array_equal(backend.numpy(backend.array(array)), array, strict=True)
 
 
 def test_stretch_i32(backend):
@@ -569,35 +633,27 @@ def test_stretch_i32(backend):
 
 
 def test_stretch2_i32(backend):
-    values = np.arange(8, dtype=np.int32).reshape(2, 4)
-    expected = np.array(
+    values = backend.array(np.arange(8, dtype=np.int32).reshape(2, 4))
+    expected = backend.array(
         [[0, 0, 0, 1, 1, 1, 2, 2, 2, 3, 3, 3], [4, 4, 4, 5, 5, 5, 6, 6, 6, 7, 7, 7]],
         np.int32,
     )
-    backend.assert_close(
-        get_runtime().repeat_interleave(backend.array(values), 3, axis=-1),
-        backend.array(expected),
-    )
+    backend.assert_close(get_runtime().repeat_interleave(values, 3, axis=-1), expected)
 
 
 def test_stretch_accepts_scalar_tensor_count(backend):
     count = backend.array(2, np.int32)
     values = backend.array([1, 2], np.int32)
     expected = backend.array([1, 1, 2, 2], np.int32)
-    backend.assert_close(
-        get_runtime().repeat_interleave(values, count, axis=-1), expected
-    )
-    backend.assert_close(
-        get_runtime().repeat_interleave(values[None], count, axis=-1), expected[None]
-    )
+    repeat = get_runtime().repeat_interleave
+    backend.assert_close(repeat(values, count, axis=-1), expected)
+    backend.assert_close(repeat(values[None], count, axis=-1), expected[None])
 
 
 def test_exclusive_cumsum(backend):
     with backend.double_precision():
-        values = backend.array(np.ones(50, np.int64))
-        backend.assert_close(
-            exclusive_cumsum(values), backend.array(np.arange(50, dtype=np.int64))
-        )
+        actual = exclusive_cumsum(backend.array(np.ones(50, np.int64)))
+        backend.assert_close(actual, backend.array(np.arange(50, dtype=np.int64)))
 
 
 @pytest.mark.parametrize("dtype", [np.int32, np.int64])

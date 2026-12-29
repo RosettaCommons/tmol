@@ -132,22 +132,14 @@ def _resolve_torsion(
     *,
     below=None,
 ):
-    block_types, offsets, connections, downstream, max_atoms = atom_metadata
-    block_type = int(block_types[pose, block])
+    block_type = int(atom_metadata[0][pose, block])
     if block_type < 0:
         return -1, None
 
     nodes = []
     for k in range(4):
         atom = resolve_atom_id(
-            pose,
-            block,
-            uaids[block_type, torsion, k],
-            block_types,
-            offsets,
-            connections,
-            downstream,
-            max_atoms,
+            pose, block, uaids[block_type, torsion, k], *atom_metadata
         )
         if atom == -1:
             return -1, None

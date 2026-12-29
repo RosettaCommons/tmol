@@ -5,11 +5,13 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from tmol_core.runtime import to_numpy
+from tmol_core.pack.samplers import FixedAAChiSampler
+from tmol_core.runtime import get_runtime, to_numpy
+
 from .hydrogens import (
     build_small_component,
-    small_component,
     leaf_rebuild_mask,
+    small_component,
     torch_leaf_inputs,
 )
 
@@ -32,8 +34,7 @@ def test_declared_small_component_hydrogens(backend, api, device, smiles):
     moved = build_small_component(pose, shifted, missing)
     backend.assert_close(moved, completed + displacement, rtol=1e-5, atol=2e-5)
     if backend.requested_device != "mps":
-        builder = api.score.render_leaf_atom_module(pose)
-        rebuilt = builder(shifted[:, 0][observed])
+        rebuilt = api.score.render_leaf_atom_module(pose)(shifted[:, 0][observed])
         backend.assert_close(rebuilt, moved, rtol=1e-5, atol=2e-5)
 
 
@@ -72,19 +73,13 @@ def test_terminal_chi_siblings_annotation(canonical_defaults, device, backend):
             found.setdefault(bt.base_name, set()).add(
                 (bt.atoms[x].name, bt.atoms[sibling[x]].name)
             )
-            # still not a leaf: only buildable when the sibling is present
             assert not bt.leaf_atom_ann.is_leaf[x]
     for base_name, pair in expected.items():
         assert pair in found[base_name]
-    # atoms that are true parents (PHE CD1, ARG's chi4 atom CZ) or have no
-    # sibling (MET CE) are never given one; ARG NH1/NH2 are ordinary leaves
-    # (D-amino acids share the chemistry and so get the annotation as well)
     assert set(found) == set(expected) | {"D" + name for name in expected}
 
 
 def _ubq_leaves(backend, pdb, *, first=False):
-    """Expose the input block coordinates and the differentiable leaf operation."""
-    # The cut after MET is a gap, not a C terminus.
     if first and backend.framework == "jax":
         pdb = "".join(
             line for line in pdb.splitlines(True) if line[22:26].strip() == "1"
@@ -132,11 +127,9 @@ def _ubq_leaves(backend, pdb, *, first=False):
         types = pose.block_type_ind
         block, real = pose.expand_coords()
         _, flags = _canonical_metadata(pbt, context.canonical_ordering)
-        rows = np.asarray(types)
-        mask = np.asarray(real)
+        rows, mask = np.asarray(types), np.asarray(real)
 
         def build(coords, targets, *, allow_unresolved=False):
-            # One unpadded pose. Keep host planning outside the coordinate graph.
             available = [[~m[r] for m, r in zip(targets[0], mask[0], strict=True)]]
             unresolved = _input_missing_nonleaf(pose, rows, available, pbt, None, True)
             if allow_unresolved:
@@ -173,53 +166,23 @@ def test_build_missing_leaf_atoms(backend, ubq_pdb):
     )
 
 
-def test_coord_sum_gradcheck(backend, ubq_pdb):
-    case = _ubq_leaves(backend, ubq_pdb, first=True)
-    backend.gradcheck(
-        lambda block: case.build(block, case.targets)[0].sum(),
-        case.block,
-        dtype=np.float32,
-        eps=1e-3,
-        atol=5e-2,
-        rtol=5e-2,
-    )
-
-
-def test_build_missing_hydrogens_and_oxygens_gradcheck(backend, ubq_pdb):
-    case = _ubq_leaves(backend, ubq_pdb[:810], first=True)
-    weights = backend.array([1, 2, 3], np.float32)
-
-    def score(block):
-        return (weights * case.build(block, case.targets)[0]).sum()
-
-    backend.gradcheck(
-        score,
-        case.block,
-        dtype=np.float32,
-        nondet_tol=1e-2,
-        eps=1e-2,
-        atol=1e-2,
-        rtol=1e-2,
-    )
-
-
 def test_build_missing_terminal_chi_atoms_from_sibling(backend, ubq_pdb):
     case = _ubq_leaves(backend, ubq_pdb)
-    targets = (case.sibling >= 0) & case.real & (case.types >= 0)[..., None]
-    assert targets.any()
+    sib_targets = (case.sibling >= 0) & case.real & (case.types >= 0)[..., None]
+    assert sib_targets.any()
     corrupted = to_numpy(case.block).copy()
-    corrupted[targets] = np.nan
-    coords, offsets, _, real, unresolved = case.build(backend.array(corrupted), targets)
+    corrupted[sib_targets] = np.nan
+    s_coords, offsets, _, s_real, unresolved = case.build(
+        backend.array(corrupted), sib_targets
+    )
     assert not unresolved.any()
-    built = to_numpy(coords)[to_numpy(real)]
+    built = to_numpy(s_coords)[to_numpy(s_real)]
     assert not np.isnan(built).any()
     indices = to_numpy(offsets)[..., None] + np.arange(case.pbt.max_n_atoms)
-    # Bond lengths and angles are ideal, while the sibling sets the dihedral.
     error = np.linalg.norm(
-        built[indices[targets]] - to_numpy(case.block)[targets], axis=-1
+        built[indices[sib_targets]] - to_numpy(case.block)[sib_targets], axis=-1
     )
-    assert error.mean() < 0.15
-    assert error.max() < 0.5
+    assert error.mean() < 0.15 and error.max() < 0.5
 
 
 def test_terminal_chi_atom_gradients_flow_to_sibling_and_parents(backend, ubq_pdb):
@@ -227,16 +190,16 @@ def test_terminal_chi_atom_gradients_flow_to_sibling_and_parents(backend, ubq_pd
     p, b, a = np.argwhere(
         (case.sibling >= 0) & case.real & (case.types >= 0)[..., None]
     )[0]
-    targets = np.zeros_like(case.real)
-    targets[p, b, a] = True
-    coords = to_numpy(case.block).copy()
-    coords[targets] = np.nan
+    single = np.zeros_like(case.real)
+    single[p, b, a] = True
+    single_coords = to_numpy(case.block).copy()
+    single_coords[single] = np.nan
 
     def score(block):
-        rebuilt, offsets, *_ = case.build(block, targets)
-        return rebuilt[p, offsets[p, b] + int(a)].sum()
+        rebuilt, off, *_ = case.build(block, single)
+        return rebuilt[p, off[p, b] + int(a)].sum()
 
-    _, grad = backend.scorer_value_and_grad(score, backend.array(coords))
+    _, grad = backend.scorer_value_and_grad(score, backend.array(single_coords))
     bt = case.pbt.active_block_types[case.types[p, b]]
     frame = bt.icoors[bt.icoors_index[bt.atoms[a].name]]
     anchors = [
@@ -245,18 +208,44 @@ def test_terminal_chi_atom_gradients_flow_to_sibling_and_parents(backend, ubq_pd
         case.sibling[p, b, a],
     ]
     assert (np.linalg.norm(grad[p, b, anchors], axis=-1) > 0).all()
-    # The old frame incorrectly also sent gradients to CB.
     other = np.ones(case.pbt.max_n_atoms, bool)
     other[anchors] = False
     assert (grad[p, b, other] == 0).all()
 
 
+def test_terminal_chi_atom_not_built_when_sibling_missing(backend, ubq_pdb):
+    case = _ubq_leaves(backend, ubq_pdb)
+    p, b, a = np.argwhere(
+        (case.sibling >= 0) & case.real & (case.types >= 0)[..., None]
+    )[0]
+    both_missing = np.zeros_like(case.real)
+    both_missing[p, b, [a, case.sibling[p, b, a]]] = True
+    *_, unresolved_both = case.build(case.block, both_missing, allow_unresolved=True)
+    assert unresolved_both[p, b]
+
+
+@pytest.mark.parametrize(
+    "trimmed, weights, grad_kw",
+    [
+        (False, None, dict(eps=1e-3, atol=5e-2, rtol=5e-2)),
+        (True, [1, 2, 3], dict(nondet_tol=1e-2, eps=1e-2, atol=1e-2, rtol=1e-2)),
+    ],
+    ids=["coord_sum", "hydrogens_and_oxygens"],
+)
+def test_leaf_rebuild_gradcheck(backend, ubq_pdb, trimmed, weights, grad_kw):
+    case = _ubq_leaves(backend, ubq_pdb[:810] if trimmed else ubq_pdb, first=True)
+    w = None if weights is None else backend.array(weights, np.float32)
+
+    def fn(block):
+        out = case.build(block, case.targets)[0]
+        return out.sum() if w is None else (w * out).sum()
+
+    backend.gradcheck(fn, case.block, dtype=np.float32, **grad_kw)
+
+
 @pytest.fixture
 def restore_input(backend, ubq_pdb, default_database, device):
     """Replay known input coordinates onto an artificially perturbed packed pose."""
-    from tmol_core.runtime import get_runtime
-    from tmol_core.pack.samplers import FixedAAChiSampler
-
     fields, context = backend.canonical_pdb_input(ubq_pdb)
     pose, maps = backend.canonical_pose(fields, context, return_atom_mapping=True)
     canonical = fields["coords"]
@@ -267,7 +256,7 @@ def restore_input(backend, ubq_pdb, default_database, device):
 
         samplers = (dunbrack, FixedAAChiSampler())
 
-        def placed(block):
+        def placed_atoms(block):
             return _atoms_placed_by_samplers(block, samplers)
 
         def restore(coords, missing):
@@ -289,7 +278,7 @@ def restore_input(backend, ubq_pdb, default_database, device):
 
         context._dunbrack_sampler = dunbrack
         context._na_sampler = None
-        placed = input_packer_atoms(context)
+        placed_atoms = input_packer_atoms(context)
         types = fields["res_types"]
         canonical = backend.array(canonical)
         original = _CoordinateReplay(pose, canonical, context.canonical_ordering, types)
@@ -306,7 +295,7 @@ def restore_input(backend, ubq_pdb, default_database, device):
             fn, state = replay.execution()
             return fn(canonical, state)
 
-    return pose, maps, placed, restore
+    return pose, maps, placed_atoms, restore
 
 
 def test_restore_canonical_input_coords_skips_rebuilt_sidechains(
@@ -350,17 +339,9 @@ def test_restore_canonical_input_coords_unchanged_without_repacked_blocks(
 ):
     pose, maps, _, restore = restore_input
     atoms = maps["ps_atom_mapping"][:, 1]
-    for missing in (None, backend.array(np.zeros(pose.block_type_ind.shape, bool))):
-        restored = restore(pose.coords + 0.5, missing)
-        backend.assert_close(restored[0, atoms], pose.coords[0, atoms])
-
-
-def test_terminal_chi_atom_not_built_when_sibling_missing(backend, ubq_pdb):
-    case = _ubq_leaves(backend, ubq_pdb)
-    p, b, a = np.argwhere(
-        (case.sibling >= 0) & case.real & (case.types >= 0)[..., None]
-    )[0]
-    missing = np.zeros_like(case.real)
-    missing[p, b, [a, case.sibling[p, b, a]]] = True
-    *_, unresolved = case.build(case.block, missing, allow_unresolved=True)
-    assert unresolved[p, b]
+    for empty_missing in (
+        None,
+        backend.array(np.zeros(pose.block_type_ind.shape, bool)),
+    ):
+        unchanged = restore(pose.coords + 0.5, empty_missing)
+        backend.assert_close(unchanged[0, atoms], pose.coords[0, atoms])

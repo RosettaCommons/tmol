@@ -12,50 +12,70 @@ from tmol_core.pose.builder import PoseStackBuilder
 from tmol_core.pose.packed_block_types import PackedBlockTypes
 from tmol_core.runtime import backend_for_array
 
+_ALL = ["ALA:nterm", "GLY", "SER", "VAL:cterm"]
+_SHORT = ["ALA:nterm", "VAL:cterm"]
+_FIELDS = (
+    "coords",
+    "block_coord_offset",
+    "block_type_ind",
+    "chain_id",
+    "inter_residue_connections",
+)
+_eq = np.testing.assert_array_equal
+
+
+def _env():
+    db = default_patched_chemical_database()
+    rts = ResidueTypeSet.from_database(db)
+    return db, rts, {rt.name: rt for rt in rts.residue_types}
+
+
+def _pbt(env, names, dev):
+    db, rts, by = env
+    return PackedBlockTypes.from_restype_list(
+        db, rts, [by[n] for n in names], device=dev
+    )
+
+
+def _torch_devs():
+    torch = pytest.importorskip("torch")
+    devs = [torch.device("cpu")]
+    if torch.cuda.is_available():
+        devs.append(torch.device("cuda"))
+    return torch, devs
+
 
 def _make_pose_stack(device, pbt: PackedBlockTypes, names: list[str], seed: int):
-    pose = PoseStackBuilder.from_block_type_names(pbt, [names], [[len(names)]])
-    rng = np.random.default_rng(seed)
-    coords = rng.standard_normal(pose.coords.shape).astype(np.float32)
-    b = backend_for_array(pbt.n_atoms)
-    return attr.evolve(pose, coords=b.from_numpy(coords, device=device))
+    p = PoseStackBuilder.from_block_type_names(pbt, [names], [[len(names)]])
+    c = np.random.default_rng(seed).standard_normal(p.coords.shape).astype(np.float32)
+    return attr.evolve(
+        p, coords=backend_for_array(pbt.n_atoms).from_numpy(c, device=device)
+    )
 
 
 def _reference_from_poses(poses, pbt: PackedBlockTypes):
     b = backend_for_array(poses[0].coords)
-    n_poses = sum(p.n_poses for p in poses)
-    max_b = max(p.max_n_blocks for p in poses)
-    max_a = max(p.coords.shape[1] for p in poses)
-    max_c = pbt.max_n_conn
-
-    coords = np.zeros((n_poses, max_a, 3), dtype=np.float32)
-    offsets = np.zeros((n_poses, max_b), dtype=np.int32)
-    bti = np.full((n_poses, max_b), -1, dtype=np.int32)
-    chains = np.full((n_poses, max_b), -1, dtype=np.int32)
-    conns = np.full((n_poses, max_b, max_c, 2), -1, dtype=np.int32)
-
-    bt_name_to_idx = {bt.name: i for i, bt in enumerate(pbt.active_block_types)}
+    np_ = sum(p.n_poses for p in poses)
+    mb, ma = max(p.max_n_blocks for p in poses), max(p.coords.shape[1] for p in poses)
+    coords = np.zeros((np_, ma, 3), dtype=np.float32)
+    offs = np.zeros((np_, mb), dtype=np.int32)
+    bti = np.full((np_, mb), -1, dtype=np.int32)
+    chains = np.full((np_, mb), -1, dtype=np.int32)
+    conns = np.full((np_, mb, pbt.max_n_conn, 2), -1, dtype=np.int32)
+    bt_idx = {bt.name: i for i, bt in enumerate(pbt.active_block_types)}
     row = 0
     for p in poses:
-        n = p.n_poses
-        c_np = b.to_numpy(p.coords)
-        coords[row : row + n, : c_np.shape[1], :] = c_np
-        o_np = b.to_numpy(p.block_coord_offset)
-        offsets[row : row + n, : o_np.shape[1]] = o_np
-        ch_np = b.to_numpy(p.chain_id)
-        chains[row : row + n, : ch_np.shape[1]] = ch_np
-        cn_np = b.to_numpy(p.inter_residue_connections)
-        conns[row : row + n, : cn_np.shape[1], : cn_np.shape[2], :] = cn_np
-        t_np = b.to_numpy(p.block_type_ind)
-        remap = np.array(
-            [bt_name_to_idx[bt.name] for bt in p.packed_block_types.active_block_types],
-            dtype=np.int32,
-        )
-        bti[row : row + n, : t_np.shape[1]] = np.where(
-            t_np >= 0, remap[np.maximum(t_np, 0)], -1
-        )
-        row += n
-    return coords, offsets, bti, chains, conns
+        s = slice(row, row + p.n_poses)
+        c, o, t, ch, cn = (b.to_numpy(getattr(p, k)) for k in _FIELDS)
+        coords[s, : c.shape[1], :] = c
+        offs[s, : o.shape[1]] = o
+        chains[s, : ch.shape[1]] = ch
+        conns[s, : cn.shape[1], : cn.shape[2], :] = cn
+        bts = p.packed_block_types.active_block_types
+        remap = np.array([bt_idx[bt.name] for bt in bts], dtype=np.int32)
+        bti[s, : t.shape[1]] = np.where(t >= 0, remap[np.maximum(t, 0)], -1)
+        row += p.n_poses
+    return coords, offs, bti, chains, conns
 
 
 def _backend_cases():
@@ -83,181 +103,107 @@ def _backend_cases():
     ["single", "homogeneous", "het_alternating", "het_irregular", "mixed_pbt"],
 )
 def test_from_poses_fast_paths_match_reference(backend_name, device, pattern):
-    chem_db = default_patched_chemical_database()
-    rts = ResidueTypeSet.from_database(chem_db)
-    by_name = {rt.name: rt for rt in rts.residue_types}
-    all_names = ["ALA:nterm", "GLY", "SER", "VAL:cterm"]
-    all_types = [by_name[n] for n in all_names]
-    pbt_full = PackedBlockTypes.from_restype_list(
-        chem_db, rts, all_types, device=device
-    )
-    pbt_small = PackedBlockTypes.from_restype_list(
-        chem_db,
-        rts,
-        [by_name[n] for n in ["ALA:nterm", "VAL:cterm"]],
-        device=device,
-    )
-
-    short_pose = _make_pose_stack(device, pbt_full, ["ALA:nterm", "VAL:cterm"], seed=1)
-    long_pose = _make_pose_stack(
-        device, pbt_full, ["ALA:nterm", "GLY", "SER", "VAL:cterm"], seed=2
-    )
-    small_pbt_pose = _make_pose_stack(
-        device, pbt_small, ["ALA:nterm", "VAL:cterm"], seed=3
-    )
-
-    if pattern == "single":
-        poses = [short_pose]
-    elif pattern == "homogeneous":
-        poses = [short_pose, short_pose, short_pose, short_pose]
-    elif pattern == "het_alternating":
-        poses = [short_pose, long_pose, short_pose, long_pose, short_pose, long_pose]
-    elif pattern == "het_irregular":
-        poses = [short_pose, short_pose, long_pose, short_pose, long_pose, long_pose]
-    else:
-        poses = [small_pbt_pose, long_pose, small_pbt_pose]
-
+    env = _env()
+    pbt_full, pbt_small = _pbt(env, _ALL, device), _pbt(env, _SHORT, device)
+    sp = _make_pose_stack(device, pbt_full, _SHORT, seed=1)
+    lp = _make_pose_stack(device, pbt_full, _ALL, seed=2)
+    mp = _make_pose_stack(device, pbt_small, _SHORT, seed=3)
+    poses = {
+        "single": [sp],
+        "homogeneous": [sp] * 4,
+        "het_alternating": [sp, lp] * 3,
+        "het_irregular": [sp, sp, lp, sp, lp, lp],
+        "mixed_pbt": [mp, lp, mp],
+    }[pattern]
     batched = PoseStackBuilder.from_poses(poses)
     b = backend_for_array(batched.coords)
-    ref_coords, ref_offsets, ref_bti, ref_chains, ref_conns = _reference_from_poses(
-        poses, batched.packed_block_types
-    )
-
-    np.testing.assert_array_equal(b.to_numpy(batched.coords), ref_coords)
-    np.testing.assert_array_equal(b.to_numpy(batched.block_coord_offset), ref_offsets)
-    np.testing.assert_array_equal(b.to_numpy(batched.block_type_ind), ref_bti)
-    np.testing.assert_array_equal(b.to_numpy(batched.chain_id), ref_chains)
-    np.testing.assert_array_equal(
-        b.to_numpy(batched.inter_residue_connections), ref_conns
-    )
+    refs = _reference_from_poses(poses, batched.packed_block_types)
+    for f, ref in zip(_FIELDS, refs, strict=True):
+        _eq(b.to_numpy(getattr(batched, f)), ref)
     if pattern == "single":
-        assert batched.coords is not short_pose.coords
+        assert batched.coords is not sp.coords
 
 
 def test_from_poses_heterogeneous_torch_autograd():
-    torch = pytest.importorskip("torch")
-    devices = [torch.device("cpu")]
-    if torch.cuda.is_available():
-        devices.append(torch.device("cuda"))
-
-    chem_db = default_patched_chemical_database()
-    rts = ResidueTypeSet.from_database(chem_db)
-    by_name = {rt.name: rt for rt in rts.residue_types}
-    all_types = [by_name[n] for n in ["ALA:nterm", "GLY", "SER", "VAL:cterm"]]
-
-    for dev in devices:
-        pbt = PackedBlockTypes.from_restype_list(chem_db, rts, all_types, device=dev)
-        p1 = _make_pose_stack(dev, pbt, ["ALA:nterm", "VAL:cterm"], seed=11)
-        p2 = _make_pose_stack(
-            dev, pbt, ["ALA:nterm", "GLY", "SER", "VAL:cterm"], seed=12
-        )
-        c1 = p1.coords.detach().clone().requires_grad_(True)
-        c2 = p2.coords.detach().clone().requires_grad_(True)
-        p1g = attr.evolve(p1, coords=c1)
-        p2g = attr.evolve(p2, coords=c2)
-
+    torch, devs = _torch_devs()
+    env = _env()
+    for dev in devs:
+        pbt = _pbt(env, _ALL, dev)
+        p1 = _make_pose_stack(dev, pbt, _SHORT, 11)
+        p2 = _make_pose_stack(dev, pbt, _ALL, 12)
+        c1, c2 = (p.coords.detach().clone().requires_grad_(True) for p in (p1, p2))
+        p1g, p2g = attr.evolve(p1, coords=c1), attr.evolve(p2, coords=c2)
         # Exercises both strided-slice (alternating) and run-coalesced (irregular) paths.
         for batch in ([p1g, p2g, p1g, p2g], [p1g, p1g, p2g, p1g, p2g]):
-            c1.grad = None
-            c2.grad = None
-            out = PoseStackBuilder.from_poses(batch)
-            loss = (out.coords**2).sum()
-            loss.backward()
-            n1 = sum(1 for p in batch if p is p1g)
-            n2 = sum(1 for p in batch if p is p2g)
-            torch.testing.assert_close(c1.grad, 2.0 * n1 * c1.detach())
-            torch.testing.assert_close(c2.grad, 2.0 * n2 * c2.detach())
+            c1.grad = c2.grad = None
+            (PoseStackBuilder.from_poses(batch).coords ** 2).sum().backward()
+            for pose, c in ((p1g, c1), (p2g, c2)):
+                exp = 2.0 * sum(p is pose for p in batch) * c.detach()
+                torch.testing.assert_close(c.grad, exp)
 
 
 def test_live_connectivity_cache_honors_inplace_edits_and_replacement():
     """Live in-place edits and field replacements invalidate host connectivity caches."""
-    torch = pytest.importorskip("torch")
+    torch, devs = _torch_devs()
     from tmol_core.pose.builder import _find_conjugated_groups
     from tmol_core.pose.packed_block_types import (
-        _annotate_packed_block_types_w_conjugation_conns,
-        _annotate_packed_block_types_w_kinematic_conns,
+        _annotate_packed_block_types_w_conjugation_conns as ann_conj,
+        _annotate_packed_block_types_w_kinematic_conns as ann_kin,
     )
     from tmol_core.pose.pose_stack import PoseStack
 
-    devices = [torch.device("cpu")]
-    if torch.cuda.is_available():
-        devices.append(torch.device("cuda"))
+    env = _env()
+    cyd = env[2]["CYD"]
+    slot = cyd.connection_to_cidx["dslf"]
 
-    chem_db = default_patched_chemical_database()
-    rts = ResidueTypeSet.from_database(chem_db)
-    cyd = next(rt for rt in rts.residue_types if rt.name == "CYD")
-    dslf_slot = cyd.connection_to_cidx["dslf"]
-
-    for dev in devices:
-        # 1. In-place mutation of kinematic_conn before conjugation annotation.
-        pbt_inplace = PackedBlockTypes.from_restype_list(
-            chem_db, rts, [cyd], device=dev
-        )
-        _annotate_packed_block_types_w_kinematic_conns(pbt_inplace)
-        assert not bool(pbt_inplace.kinematic_conn[0, dslf_slot])
-        pbt_inplace.kinematic_conn[0, dslf_slot] = True
-        _annotate_packed_block_types_w_conjugation_conns(pbt_inplace)
-        assert bool(pbt_inplace.conjugation_conn[0, dslf_slot])
-
-        # 2. Field replacement of kinematic_conn before conjugation annotation.
-        pbt_replace = PackedBlockTypes.from_restype_list(
-            chem_db, rts, [cyd], device=dev
-        )
-        _annotate_packed_block_types_w_kinematic_conns(pbt_replace)
-        new_kin = pbt_replace.kinematic_conn.clone()
-        new_kin[0, dslf_slot] = True
-        pbt_replace.kinematic_conn = new_kin
-        _annotate_packed_block_types_w_conjugation_conns(pbt_replace)
-        assert bool(pbt_replace.conjugation_conn[0, dslf_slot])
+    for dev in devs:
+        # 1. In-place mutation and 2. Field replacement of kinematic_conn before conjugation.
+        for replace_field in (False, True):
+            pbt = _pbt(env, ["CYD"], dev)
+            ann_kin(pbt)
+            if replace_field:
+                kin = pbt.kinematic_conn.clone()
+                kin[0, slot] = True
+                pbt.kinematic_conn = kin
+            else:
+                assert not bool(pbt.kinematic_conn[0, slot])
+                pbt.kinematic_conn[0, slot] = True
+            ann_conj(pbt)
+            assert bool(pbt.conjugation_conn[0, slot])
 
         # 3. Live in-place edit and replacement of conjugation_conn in _find_conjugated_groups.
-        pbt_groups = PackedBlockTypes.from_restype_list(chem_db, rts, [cyd], device=dev)
-        irc = torch.full(
-            (1, 2, pbt_groups.max_n_conn, 2), -1, dtype=torch.int32, device=dev
-        )
-        irc[0, 0, dslf_slot] = torch.tensor(
-            [1, dslf_slot], dtype=torch.int32, device=dev
-        )
-        irc[0, 1, dslf_slot] = torch.tensor(
-            [0, dslf_slot], dtype=torch.int32, device=dev
-        )
+        pbt = _pbt(env, ["CYD"], dev)
+
+        def t32(v):
+            return torch.tensor(v, dtype=torch.int32, device=dev)
+
+        nc = pbt.max_n_conn
+        irc = torch.full((1, 2, nc, 2), -1, dtype=torch.int32, device=dev)
+        irc[0, 0, slot], irc[0, 1, slot] = t32([1, slot]), t32([0, slot])
         pose = PoseStack._from_layout(
-            packed_block_types=pbt_groups,
+            packed_block_types=pbt,
             coords=torch.zeros(
                 (1, 2 * cyd.n_atoms, 3), dtype=torch.float32, device=dev
             ),
-            block_coord_offset=torch.tensor(
-                [[0, cyd.n_atoms]], dtype=torch.int32, device=dev
-            ),
+            block_coord_offset=t32([[0, cyd.n_atoms]]),
             inter_residue_connections=irc,
             inter_block_bondsep=torch.zeros(
-                (1, 2, 2, pbt_groups.max_n_conn, pbt_groups.max_n_conn),
-                dtype=torch.int32,
-                device=dev,
+                (1, 2, 2, nc, nc), dtype=torch.int32, device=dev
             ),
-            block_type_ind=torch.tensor([[0, 0]], dtype=torch.int32, device=dev),
-            chain_id=torch.tensor([[0, 1]], dtype=torch.int32, device=dev),
+            block_type_ind=t32([[0, 0]]),
+            chain_id=t32([[0, 1]]),
             pdb_info=None,
             constraint_set=None,
             device=dev,
         )
-
-        # Default CYD disulfide port is not kinematic/conjugated -> no conjugated groups.
         assert _find_conjugated_groups(pose) == []
-
-        # Enable conjugation_conn in-place -> immediately reflected.
-        pbt_groups.conjugation_conn[0, dslf_slot] = True
-        groups_enabled = _find_conjugated_groups(pose)
-        assert len(groups_enabled) == 1
-
-        # Disable conjugation_conn via field replacement -> immediately reflected.
-        pbt_groups.conjugation_conn = torch.zeros_like(pbt_groups.conjugation_conn)
+        pbt.conjugation_conn[0, slot] = True
+        assert len(_find_conjugated_groups(pose)) == 1
+        pbt.conjugation_conn = torch.zeros_like(pbt.conjugation_conn)
         assert _find_conjugated_groups(pose) == []
-
-        # Re-enable via field replacement -> immediately reflected.
-        enabled_tensor = torch.zeros_like(pbt_groups.conjugation_conn)
-        enabled_tensor[0, dslf_slot] = True
-        pbt_groups.conjugation_conn = enabled_tensor
+        en = torch.zeros_like(pbt.conjugation_conn)
+        en[0, slot] = True
+        pbt.conjugation_conn = en
         assert len(_find_conjugated_groups(pose)) == 1
 
 
@@ -267,8 +213,7 @@ def test_jax_pbt_construction_does_not_query_cpu_platform(monkeypatch):
     from tmol_core.pose.packed_block_types import _upload_packed_arrays
     from tmol_jax._backend import JaxBackend
 
-    dev = jax.devices()[0]
-    orig_devices = jax.devices
+    dev, orig_devices = jax.devices()[0], jax.devices
 
     def _forbid_cpu_lookup(backend=None):
         if backend == "cpu":
@@ -276,25 +221,14 @@ def test_jax_pbt_construction_does_not_query_cpu_platform(monkeypatch):
         return orig_devices(backend)
 
     monkeypatch.setattr(jax, "devices", _forbid_cpu_lookup)
+    assert _pbt(_env(), _SHORT, dev).n_types == 2
 
-    chem_db = default_patched_chemical_database()
-    rts = ResidueTypeSet.from_database(chem_db)
-    by_name = {rt.name: rt for rt in rts.residue_types}
-    pbt = PackedBlockTypes.from_restype_list(
-        chem_db, rts, [by_name["ALA:nterm"], by_name["VAL:cterm"]], device=dev
-    )
-    assert pbt.n_types == 2
-
-    # Also exercise the non-CPU packed upload branch directly without touching cpu platform.
+    # Exercise the non-CPU packed upload branch directly without touching cpu platform.
     b = JaxBackend()
     monkeypatch.setattr(b, "device_kind", lambda _d: "cuda")
-    uploaded = _upload_packed_arrays(
-        b,
-        {
-            "a": np.array([1, 2], dtype=np.int32),
-            "b": np.array([3, 4, 5], dtype=np.int32),
-        },
-        dev,
+    raw = {"a": [1, 2], "b": [3, 4, 5]}
+    up = _upload_packed_arrays(
+        b, {k: np.array(v, dtype=np.int32) for k, v in raw.items()}, dev
     )
-    np.testing.assert_array_equal(b.to_numpy(uploaded["a"]), [1, 2])
-    np.testing.assert_array_equal(b.to_numpy(uploaded["b"]), [3, 4, 5])
+    for k, v in raw.items():
+        _eq(b.to_numpy(up[k]), v)

@@ -15,10 +15,7 @@ namespace potentials {
 // CUDA kernels use int32_t. Both stage the same two path-distance tables.
 template <typename Real, typename AtomType>
 struct LJLKElecSingleResData {
-  int block_type;
-  int rot_coord_offset;
-  int n_atoms;
-  int n_conn;
+  int block_type, rot_coord_offset, n_atoms, n_conn;
   TMOL_SHARED_PTR(Real) coords;
   TMOL_SHARED_PTR(AtomType) atom_types;
   TMOL_SHARED_PTR(Real) charges;
@@ -38,14 +35,10 @@ struct LJLKElecScoringData {
 
 template <typename Real, int TILE, int MAX_CONN, typename AtomType>
 struct LJLKElecSharedData {
-  Real coords1[TILE * 3];
-  Real coords2[TILE * 3];
-  AtomType atom_types1[TILE];
-  AtomType atom_types2[TILE];
-  Real charges1[TILE];
-  Real charges2[TILE];
-  int conn_ats1[MAX_CONN];
-  int conn_ats2[MAX_CONN];
+  Real coords1[TILE * 3], coords2[TILE * 3];
+  AtomType atom_types1[TILE], atom_types2[TILE];
+  Real charges1[TILE], charges2[TILE];
+  int conn_ats1[MAX_CONN], conn_ats2[MAX_CONN];
   unsigned char ljlk_path_dist1[MAX_CONN * TILE];
   unsigned char ljlk_path_dist2[MAX_CONN * TILE];
   unsigned char elec_path_dist1[MAX_CONN * TILE];
@@ -69,9 +62,7 @@ TMOL_DEVICE_FUNC void prepare_ljlk_elec_pair(
   common::count_pair::prepare<Dispatch, D, nt>(ctx, pair, data, m, lane);
   data.crossover_3full = pair.crossover_3full(ctx);
 #ifdef __CUDA_ARCH__
-  if constexpr (D == tmol::Device::CUDA && nt == 32) {
-    return;
-  }
+  if constexpr (D == tmol::Device::CUDA && nt == 32) return;
 #endif
   data.ljlk_global_params = ctx.ljlk.global_params[0];
   data.elec_global_params = ctx.elec.global_params[0];
@@ -120,9 +111,9 @@ TMOL_DEVICE_FUNC void load_ljlk_elec_tile_direct(
       types_dst[i] = AtomType(ctx.ljlk.atom_types[block_type][atom]);
       charges_dst[i] = ctx.elec.charges[block_type][atom];
       for (int j = 0; j < n_conn; ++j) {
-        int const connection = conn_ats[j];
-        lj_pd_dst[j * TILE + i] = ctx.ljlk.paths[block_type][connection][atom];
-        el_pd_dst[j * TILE + i] = ctx.elec.paths[block_type][connection][atom];
+        int const c = conn_ats[j];
+        lj_pd_dst[j * TILE + i] = ctx.ljlk.paths[block_type][c][atom];
+        el_pd_dst[j * TILE + i] = ctx.elec.paths[block_type][c][atom];
       }
     }
   };
@@ -165,15 +156,14 @@ TMOL_DEVICE_FUNC void load_ljlk_elec_tile(
         res.coords, ctx.rot_coords, res.rot_coord_offset + start, count, lane);
     res.atom_types = &ctx.ljlk.atom_types[res.block_type][start];
     res.charges = &ctx.elec.charges[res.block_type][start];
-    if (res.n_conn == 0) return;
-    for (int i = 0; i < count; ++i) {
+    for (int i = 0; res.n_conn != 0 && i < count; ++i) {
       int const atom = start + i;
       for (int j = 0; j < res.n_conn; ++j) {
-        int const connection = conn_ats[j];
+        int const c = conn_ats[j];
         res.ljlk_path_dist[j * TILE + i] =
-            ctx.ljlk.paths[res.block_type][connection][atom];
+            ctx.ljlk.paths[res.block_type][c][atom];
         res.elec_path_dist[j * TILE + i] =
-            ctx.elec.paths[res.block_type][connection][atom];
+            ctx.elec.paths[res.block_type][c][atom];
       }
     }
   }
@@ -211,20 +201,13 @@ TMOL_DEVICE_FUNC common::AtomPairResult<Real, 4> evaluate_ljlk_elec_pair(
     lj_sep = ctx.ljlk.paths[type][start1 + i][start2 + j];
     elec_sep = ctx.elec.intra_paths[type][start1 + i][start2 + j];
   } else {
-    lj_sep = common::count_pair::interres_separation<Tile>(
-        data,
-        i,
-        j,
-        data.r1.ljlk_path_dist,
-        data.r2.ljlk_path_dist,
-        data.crossover_3full);
-    elec_sep = common::count_pair::interres_separation<Tile>(
-        data,
-        i,
-        j,
-        data.r1.elec_path_dist,
-        data.r2.elec_path_dist,
-        data.crossover_3full);
+    auto inter_sep = [&](TMOL_SHARED_PTR(unsigned char const) p1,
+                         TMOL_SHARED_PTR(unsigned char const) p2) {
+      return common::count_pair::interres_separation<Tile>(
+          data, i, j, p1, p2, data.crossover_3full);
+    };
+    lj_sep = inter_sep(data.r1.ljlk_path_dist, data.r2.ljlk_path_dist);
+    elec_sep = inter_sep(data.r1.elec_path_dist, data.r2.elec_path_dist);
   }
   if (lj_sep < 4 && elec_sep < 4) return {};
 

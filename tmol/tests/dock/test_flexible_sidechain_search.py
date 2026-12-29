@@ -2,34 +2,27 @@
 
 from __future__ import annotations
 
-import time
-
 import pytest
 import torch
 
 from tmol.dock import GASchedule, GridBackend, run_docking, select_pocket_residues
 from tmol.dock.ga import LigandGeneLayout
-from tmol.dock.ligand_dofs import build_ligand_docking_dofs
-from tmol.dock.ligand_dofs import (
-    _block_kinforest_nodes,
-)
+from tmol.dock.ligand_dofs import _block_kinforest_nodes, build_ligand_docking_dofs
 from tmol.dock.scoring_backend import _LightweightGridObjective
 from tmol.score import beta2016_score_function
-from tmol.score.gridscore import GridScorer
-from tmol.score.gridscore.live_hbond import score_ligand_hbond
-from tmol.score.gridscore.live_ligand_intra import (
-    build_live_ligand_intra_data,
-    score_ligand_intra,
-)
 from tmol.score._score_types import ScoreType
-from tmol.tests.dock.test_flexible_sidechain_dofs import (
-    _connected_chi_blocks,
-)
+from tmol.score.gridscore import GridScorer
 from tmol.score.gridscore._movable import (
     movable_block_mapping,
     movable_pose_stack,
     sidechain_context_blocks,
 )
+from tmol.score.gridscore.live_hbond import score_ligand_hbond
+from tmol.score.gridscore.live_ligand_intra import (
+    build_live_ligand_intra_data,
+    score_ligand_intra,
+)
+from tmol.tests.dock.test_flexible_sidechain_dofs import _connected_chi_blocks
 from tmol.tests.ligand.complexes import find_ligand_block, load_target_pose
 
 
@@ -55,17 +48,14 @@ def _movable_layout(reference, ligand_block, sidechain_blocks):
 
 def _exact_movable_oracle(movable, param_db, context_blocks=()):
     sfxn = beta2016_score_function(device=torch.device("cpu"), param_db=param_db)
-    scorer = sfxn.render_block_pair_scoring_module(movable)
-    pairs = scorer(movable.coords)
+    pairs = sfxn.render_block_pair_scoring_module(movable)(movable.coords)
     if context_blocks:
-        context = torch.tensor(context_blocks, dtype=torch.int64)
-        pairs[:, context, context] = 0
+        ctx = torch.tensor(context_blocks, dtype=torch.int64)
+        pairs[:, ctx, ctx] = 0
     return pairs.sum(dim=(1, 2))
 
 
-def test_movable_whole_pose_score_matches_exact_beta2016_fp64(
-    cdk2_pose_and_db,
-):
+def test_movable_whole_pose_score_matches_exact_beta2016_fp64(cdk2_pose_and_db):
     reference, param_db = cdk2_pose_and_db
     ligand_block = find_ligand_block(reference)
     sidechain_blocks = _cdk2_sidechain_blocks(reference, ligand_block)
@@ -79,22 +69,16 @@ def test_movable_whole_pose_score_matches_exact_beta2016_fp64(
     moved = layout.pose_stack_from_genes(genes)
 
     data = build_live_ligand_intra_data(
-        reference,
-        ligand_block,
-        param_db,
-        sidechain_blocks=sidechain_blocks,
+        reference, ligand_block, param_db, sidechain_blocks=sidechain_blocks
     )
     actual = score_ligand_intra(data, moved.coords)
     expected = _exact_movable_oracle(moved, param_db, data.context_block_indices)
-    error = torch.max(torch.abs(actual - expected))
-    print("movable full-beta score max error:", float(error))
+    assert actual.numel() > 0
     torch.testing.assert_close(actual, expected, rtol=0.0, atol=1.0e-4)
 
 
 @pytest.mark.slow
-def test_movable_block_pairs_match_full_connected_complex_fp64(
-    cdk2_pose_and_db,
-):
+def test_movable_block_pairs_match_full_connected_complex_fp64(cdk2_pose_and_db):
     reference, param_db = cdk2_pose_and_db
     ligand_block = find_ligand_block(reference)
     sidechain_blocks = _cdk2_sidechain_blocks(reference, ligand_block)
@@ -110,79 +94,61 @@ def test_movable_block_pairs_match_full_connected_complex_fp64(
     full_pairs = sfxn.render_block_pair_scoring_module(reference)(
         reference.coords, sum_terms=False
     )
-    source_index = torch.tensor(source_blocks, dtype=torch.int64)
-    expected_pairs = full_pairs.index_select(2, source_index).index_select(
-        3, source_index
-    )
+    src = torch.tensor(source_blocks, dtype=torch.int64)
+    expected_pairs = full_pairs.index_select(2, src).index_select(3, src)
 
-    # The block-pair module stores each unordered pair's energy in exactly one
-    # triangle, keyed by (min block index, max block index); the transpose slot
-    # is zero. Compacting moves the ligand from the highest source block index to
-    # block 0, which flips which triangle holds every ligand<->receptor pair, so a
-    # positional comparison must first fold both tensors to a triangle-agnostic
-    # form. The total (sum over both block dims) is unaffected, which is why the
-    # whole-pose score already matches exactly.
+    # Fold both tensors to triangle-agnostic form since compacting moves ligand to block 0.
     compact_sym = compact_pairs + compact_pairs.transpose(2, 3)
     expected_sym = expected_pairs + expected_pairs.transpose(2, 3)
 
-    # Immediate context is present to make selected-residue one-body terms and
-    # every retained pair exact. A context residue's own diagonal may depend on
-    # its next omitted peptide neighbor and is a fixed search constant.
     compare_mask = torch.ones(
         (len(source_blocks), len(source_blocks)), dtype=torch.bool
     )
     for compact_block in compact_context:
         compare_mask[compact_block, compact_block] = False
 
-    # Backbone-dihedral energies (rama/omega/p_aa_pp) are functions of phi/psi/omega
-    # only. Flexible docking moves the ligand rigid body, ligand torsions, and
-    # sidechain chi; the protein BACKBONE is fixed, so these terms are constant
-    # across every pose and are outside the movable module's optimized score set
-    # (which is fa_ljatr/ljrep/lk/elec + gen_torsions + cart_* + live hbond/lk_ball,
-    # plus chi-dependent fa_dun). At the truncated context boundary (a context
-    # residue whose far peptide neighbor is omitted) they take a fixed value that
-    # differs from the full complex by a per-pose constant, which cannot bias search
-    # or dG ranking. Restrict the strict per-pair equality to the score types the
-    # flexible search actually optimizes over.
+    # Restrict strict per-pair equality to score types optimized over flexible search
+    # (backbone-constant rama/omega/p_aa_pp differ by a fixed constant at truncated boundaries).
     score_types = tuple(sfxn.all_score_types())
     backbone_constant = {
         name for name in ("rama", "omega", "p_aa_pp") if hasattr(ScoreType, name)
     }
     term_keep = torch.tensor(
-        [st.name not in backbone_constant for st in score_types],
-        dtype=torch.bool,
+        [st.name not in backbone_constant for st in score_types], dtype=torch.bool
     )
-    actual_selected = compact_sym[term_keep][:, :, compare_mask]
-    expected_selected = expected_sym[term_keep][:, :, compare_mask]
-    error = torch.max(torch.abs(actual_selected - expected_selected))
-    print("connected compact block-pair max error:", float(error))
+    compact_pair = compact_sym[term_keep][:, :, compare_mask]
+    expected_pair = expected_sym[term_keep][:, :, compare_mask]
+    assert compact_pair.numel() > 0
     torch.testing.assert_close(
-        actual_selected, expected_selected, rtol=0.0, atol=1.0e-4
+        compact_pair,
+        expected_pair,
+        rtol=0.0,
+        atol=1.0e-4,
     )
 
-    # Explicit backbone-dependent Dunbrack (HIGH-2): the total rotamer energy
-    # attributed to each flexible residue must land in the correct phi/psi bin,
-    # which the included peptide context provides. Sum the three Dunbrack score
-    # types over each selected block's full symmetrized row so the check is robust
-    # to whether the term is stored on the diagonal or the (i, i-1) edge.
+    # Explicit backbone-dependent Dunbrack: total rotamer energy per flexible block matches.
     dun_types = (
         ScoreType.dunbrack_rot,
         ScoreType.dunbrack_rotdev,
         ScoreType.dunbrack_semirot,
     )
-    dun_index = torch.tensor(
+    dun_idx = torch.tensor(
         [score_types.index(st) for st in dun_types], dtype=torch.int64
     )
-    selected_compact = torch.tensor(compact_sidechains, dtype=torch.int64)
-    compact_dun = compact_sym[dun_index][:, :, selected_compact, :].sum(dim=(0, -1))
-    expected_dun = expected_sym[dun_index][:, :, selected_compact, :].sum(dim=(0, -1))
-    torch.testing.assert_close(compact_dun, expected_dun, rtol=0.0, atol=1.0e-4)
+    sel = torch.tensor(compact_sidechains, dtype=torch.int64)
+    compact_dun = compact_sym[dun_idx][:, :, sel, :].sum(dim=(0, -1))
+    expected_dun = expected_sym[dun_idx][:, :, sel, :].sum(dim=(0, -1))
+    assert compact_dun.numel() > 0
+    torch.testing.assert_close(
+        compact_dun,
+        expected_dun,
+        rtol=0.0,
+        atol=1.0e-4,
+    )
 
 
 @pytest.mark.slow
-def test_flexible_grid_atom_partition_and_score_decomposition_fp64(
-    cdk2_pose_and_db,
-):
+def test_flexible_grid_atom_partition_and_score_decomposition_fp64(cdk2_pose_and_db):
     reference, param_db = cdk2_pose_and_db
     ligand_block = find_ligand_block(reference)
     sidechain_blocks = _cdk2_sidechain_blocks(reference, ligand_block)
@@ -196,37 +162,30 @@ def test_flexible_grid_atom_partition_and_score_decomposition_fp64(
     movable, docking_dofs, layout = _movable_layout(
         reference, ligand_block, sidechain_blocks
     )
-    ligand_n_atoms = movable.block_type(0, 0).n_atoms
     expected_grid_atoms = torch.cat(
         (
-            torch.arange(ligand_n_atoms, dtype=torch.int64),
+            torch.arange(movable.block_type(0, 0).n_atoms, dtype=torch.int64),
             layout.sidechain_atom_indices[0],
         )
     )
     assert torch.equal(backend.grid_atom_indices, expected_grid_atoms)
-    assert backend.live_hbond.n_ligand_atoms == movable.max_n_pose_atoms
-    assert backend.live_lk_ball.n_ligand_atoms == movable.max_n_pose_atoms
-    assert backend.live_ligand_intra.n_ligand_atoms == movable.max_n_pose_atoms
+    for live in (backend.live_hbond, backend.live_lk_ball, backend.live_ligand_intra):
+        assert live.n_ligand_atoms == movable.max_n_pose_atoms
 
-    expected_receptor_heavy = []
     pbt = reference.packed_block_types
     context_blocks = sidechain_context_blocks(reference, ligand_block, sidechain_blocks)
     assert backend.context_blocks == context_blocks
-    excluded_blocks = {
-        ligand_block,
-        *sidechain_blocks,
-        *context_blocks,
-    }
-    for block in range(reference.max_n_blocks):
-        block_type_index = int(reference.block_type_ind64[0, block])
-        if block_type_index < 0 or block in excluded_blocks:
-            continue
-        block_type = pbt.active_block_types[block_type_index]
-        offset = int(reference.block_coord_offset64[0, block])
-        for atom in range(block_type.n_atoms):
-            if int(pbt.hbpbt_params.is_hydrogen[block_type_index, atom]) == 0:
-                expected_receptor_heavy.append(reference.coords[0, offset + atom])
-    expected_receptor_heavy = torch.stack(expected_receptor_heavy)
+    excluded = {ligand_block, *sidechain_blocks, *context_blocks}
+    expected_receptor_heavy = torch.stack(
+        [
+            reference.coords[0, int(reference.block_coord_offset64[0, block]) + atom]
+            for block in range(reference.max_n_blocks)
+            for bti in (int(reference.block_type_ind64[0, block]),)
+            if bti >= 0 and block not in excluded
+            for atom in range(pbt.active_block_types[bti].n_atoms)
+            if int(pbt.hbpbt_params.is_hydrogen[bti, atom]) == 0
+        ]
+    )
     torch.testing.assert_close(
         backend.live_lk_ball.receptor_coords,
         expected_receptor_heavy,
@@ -282,11 +241,7 @@ def test_flexible_grid_atom_partition_and_score_decomposition_fp64(
     )
 
     objective = _LightweightGridObjective(
-        backend.for_ligand_block(0),
-        movable,
-        docking_dofs,
-        torch.float64,
-        None,
+        backend.for_ligand_block(0), movable, docking_dofs, torch.float64, None
     )
     masked = objective.initial_masked_dofs
     _, dof_gradient = objective.energy_and_gradient(masked)
@@ -297,33 +252,20 @@ def test_flexible_grid_atom_partition_and_score_decomposition_fp64(
         movable.block_type(0, mapping.block).n_atoms,
         objective.forest.id,
     )
-    raw_node = block_nodes[0, mapping.raw_atom]
-    flat_key = raw_node * 9 + int(mapping.dof_type)
-    sidechain_column = torch.nonzero(
-        objective.dof_flat_idx == flat_key, as_tuple=False
-    ).flatten()
-    assert sidechain_column.numel() == 1
-    sidechain_column = int(sidechain_column[0])
+    flat_key = block_nodes[0, mapping.raw_atom] * 9 + int(mapping.dof_type)
+    sc_col = torch.nonzero(objective.dof_flat_idx == flat_key, as_tuple=False).flatten()
+    assert sc_col.numel() == 1
+    sc_col = int(sc_col[0])
     step = 1.0e-6
-    plus = masked.clone()
-    minus = masked.clone()
-    plus[sidechain_column] += step
-    minus[sidechain_column] -= step
+    plus, minus = masked.clone(), masked.clone()
+    plus[sc_col] += step
+    minus[sc_col] -= step
     finite = (
         objective.energy_and_gradient(plus)[0][0]
         - objective.energy_and_gradient(minus)[0][0]
     ) / (2.0 * step)
-    error = torch.abs(dof_gradient[sidechain_column] - finite)
-    print(
-        "flexible grid sidechain-DOF analytic/finite/error:",
-        float(dof_gradient[sidechain_column]),
-        float(finite),
-        float(error),
-    )
-    assert torch.abs(dof_gradient[sidechain_column]) > 1.0e-8
-    torch.testing.assert_close(
-        dof_gradient[sidechain_column], finite, rtol=2.0e-4, atol=2.0e-4
-    )
+    assert torch.abs(dof_gradient[sc_col]) > 1.0e-8
+    torch.testing.assert_close(dof_gradient[sc_col], finite, rtol=2.0e-4, atol=2.0e-4)
 
 
 @pytest.mark.slow
@@ -342,123 +284,95 @@ def test_flexible_grid_search_moves_sidechain_and_restores_full_complex(
         flexible_residues=sidechain_blocks,
     )
     cpu_movable, _, _ = _movable_layout(cpu_reference, ligand_block, sidechain_blocks)
-    cpu_energy, cpu_gradient = backend.for_ligand_block(
-        0
-    )._score_ligand_coordinates_with_gradients(cpu_movable.coords)
-    cuda_movable_coords = cpu_movable.coords.to(device="cuda")
-    cuda_energy, cuda_gradient = backend.for_ligand_block(
-        0
-    )._score_ligand_coordinates_with_gradients(cuda_movable_coords)
-    energy_error = torch.max(torch.abs(cuda_energy.cpu() - cpu_energy))
-    gradient_error = torch.max(torch.abs(cuda_gradient.cpu() - cpu_gradient))
-    print(
-        "flexible fp64 CPU/CUDA energy and gradient max errors:",
-        float(energy_error),
-        float(gradient_error),
+    scorer_b = backend.for_ligand_block(0)
+    cpu_energy, cpu_gradient = scorer_b._score_ligand_coordinates_with_gradients(
+        cpu_movable.coords
     )
+    cuda_energy, cuda_gradient = scorer_b._score_ligand_coordinates_with_gradients(
+        cpu_movable.coords.to(device="cuda")
+    )
+    assert cpu_energy.numel() > 0
+    assert cpu_gradient.numel() > 0
     torch.testing.assert_close(cuda_energy.cpu(), cpu_energy, rtol=1.0e-10, atol=1.0e-8)
-    # CUDA vs CPU fp64 gradients differ at the reduction floor (~1e-8); the
-    # gradient accumulates more reduction error than the energy, so use a
-    # slightly looser bound than the energy parity above.
     torch.testing.assert_close(
         cuda_gradient.cpu(), cpu_gradient, rtol=1.0e-6, atol=2.0e-7
     )
 
     reference, _ = load_target_pose(device=torch.device("cuda"))
     movable, _, layout = _movable_layout(reference, ligand_block, sidechain_blocks)
-    native_score = backend.for_ligand_block(0).score(movable)[0]
+    native_score = scorer_b.score(movable)[0]
     torch.cuda.synchronize()
-    started = time.perf_counter()
     result = run_docking(
         reference,
         backend,
         schedule=GASchedule(
-            generations=1,
-            npool=8,
-            rmsdthreshold=0.0,
-            pmut=0.2,
-            maxiter=10,
+            generations=1, npool=8, rmsdthreshold=0.0, pmut=0.2, maxiter=10
         ),
         seed=20260825,
-        # Keep the reference in the initial pool for the comparison to native_score.
         initialization="jitter",
     )
     torch.cuda.synchronize()
-    wall_seconds = time.perf_counter() - started
     assert torch.isfinite(result.best_energies).all()
     assert result.best_energies[0] <= native_score + 1.0e-5
 
-    moved_count = 0
     bad_bonds = 0
-    checked_blocks = (ligand_block,) + sidechain_blocks
-    for source_block in checked_blocks:
-        block_type = reference.block_type(0, source_block)
-        bond_indices = torch.tensor(
-            block_type.bond_indices[::2],
-            dtype=torch.int64,
-            device=reference.device,
+    for source_block in (ligand_block,) + sidechain_blocks:
+        bt = reference.block_type(0, source_block)
+        bonds = torch.tensor(
+            bt.bond_indices[::2], dtype=torch.int64, device=reference.device
         )
-        source_offset = reference.block_coord_offset64[0, source_block]
+        off = reference.block_coord_offset64[0, source_block]
         before = torch.linalg.vector_norm(
-            reference.coords[0, source_offset + bond_indices[:, 0]]
-            - reference.coords[0, source_offset + bond_indices[:, 1]],
+            reference.coords[0, off + bonds[:, 0]]
+            - reference.coords[0, off + bonds[:, 1]],
             dim=1,
         )
         after = torch.linalg.vector_norm(
-            result.best_pose_stack.coords[0, source_offset + bond_indices[:, 0]]
-            - result.best_pose_stack.coords[0, source_offset + bond_indices[:, 1]],
+            result.best_pose_stack.coords[0, off + bonds[:, 0]]
+            - result.best_pose_stack.coords[0, off + bonds[:, 1]],
             dim=1,
         )
         bad_bonds += int(torch.sum(torch.abs(after - before) > 2.0e-4))
 
+    moved_count = 0
     _, compact_sidechains, _ = movable_block_mapping(
         reference, ligand_block, sidechain_blocks
     )
     for compact_block, source_block in zip(compact_sidechains, sidechain_blocks):
         compact_start = int(movable.block_coord_offset64[0, compact_block])
-        block_type = reference.block_type(0, source_block)
+        bt = reference.block_type(0, source_block)
         compact_atoms = layout.sidechain_atom_indices[0]
         local_atoms = (
             compact_atoms[
                 (compact_atoms >= compact_start)
-                & (compact_atoms < compact_start + block_type.n_atoms)
+                & (compact_atoms < compact_start + bt.n_atoms)
             ]
             - compact_start
         )
         source_atoms = reference.block_coord_offset64[0, source_block] + local_atoms
-        displacement = torch.linalg.vector_norm(
+        disp = torch.linalg.vector_norm(
             result.best_pose_stack.coords[0, source_atoms]
             - reference.coords[0, source_atoms],
             dim=1,
         )
-        moved_count += int(torch.sum(displacement > 1.0e-5))
+        moved_count += int(torch.sum(disp > 1.0e-5))
 
-        backbone_local = torch.tensor(
+        bb_local = torch.tensor(
             [
-                atom_index
-                for atom_index, atom in enumerate(block_type.atoms)
+                i
+                for i, atom in enumerate(bt.atoms)
                 if atom.name in {"N", "CA", "C", "O", "OXT"}
             ],
             dtype=torch.int64,
             device=reference.device,
         )
-        backbone_atoms = (
-            reference.block_coord_offset64[0, source_block] + backbone_local
-        )
+        bb_atoms = reference.block_coord_offset64[0, source_block] + bb_local
         torch.testing.assert_close(
-            result.best_pose_stack.coords[0, backbone_atoms],
-            reference.coords[0, backbone_atoms],
+            result.best_pose_stack.coords[0, bb_atoms],
+            reference.coords[0, bb_atoms],
             rtol=0.0,
             atol=0.0,
         )
 
-    print(
-        "flexible cdk2 native/best, moved atoms, bad bonds, wall_s:",
-        float(native_score),
-        float(result.best_energies[0]),
-        moved_count,
-        bad_bonds,
-        wall_seconds,
-    )
     assert moved_count > 0
     assert bad_bonds == 0

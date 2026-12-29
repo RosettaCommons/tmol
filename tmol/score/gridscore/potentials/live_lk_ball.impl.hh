@@ -10,10 +10,7 @@
 #include <tmol/score/lk_ball/potentials/lk_ball.hh>
 #include <tmol/score/lk_ball/potentials/water.hh>
 
-namespace tmol {
-namespace score {
-namespace gridscore {
-namespace potentials {
+namespace tmol::score::gridscore::potentials {
 
 namespace live_lk_ball_detail {
 
@@ -51,18 +48,15 @@ TMOL_HOST_DEVICE_FUNC bool slab_entries(
     TView<Int, 1, D> offsets,
     Int& begin,
     Int& end) {
-  double const cw = static_cast<double>(cutoff);
-  Int const x =
-      static_cast<Int>(std::floor(
-          (static_cast<double>(xyz[0]) - static_cast<double>(origin[0])) / cw))
-      + (slab / 3 - 1);
-  Int const y =
-      static_cast<Int>(std::floor(
-          (static_cast<double>(xyz[1]) - static_cast<double>(origin[1])) / cw))
-      + (slab % 3 - 1);
+  auto cell = [&](int axis) {
+    return static_cast<Int>(std::floor(
+        (static_cast<double>(xyz[axis]) - static_cast<double>(origin[axis]))
+        / static_cast<double>(cutoff)));
+  };
+  Int const x = cell(0) + (slab / 3 - 1);
+  Int const y = cell(1) + (slab % 3 - 1);
   if (x < 0 || x >= dims[0] || y < 0 || y >= dims[1]) return false;
-  Int const z = static_cast<Int>(std::floor(
-      (static_cast<double>(xyz[2]) - static_cast<double>(origin[2])) / cw));
+  Int const z = cell(2);
   if (z < -1 || z > dims[2]) return false;
   Int const xy = (x * dims[1] + y) * dims[2];
   begin = offsets[xy + (z > 0 ? z - 1 : 0)];
@@ -100,22 +94,8 @@ TMOL_HOST_DEVICE_FUNC void store_water(
 template <typename Real, tmol::Device D>
 TMOL_HOST_DEVICE_FUNC void zero_d_water(
     TView<Real, 4, D> const& dlw, int pose, int polar_site, int w) {
-  for (int ch = 0; ch < 3; ++ch) {
-    int const cw = ch * 4 + w;
-    dlw[polar_site][cw][0][pose] = Real(0);
-    dlw[polar_site][cw][1][pose] = Real(0);
-    dlw[polar_site][cw][2][pose] = Real(0);
-  }
-}
-
-template <typename Real, tmol::Device D>
-TMOL_HOST_DEVICE_FUNC LKBVec<Real, 3> load_d_water(
-    TView<Real, 4, D> const& dlw, int pose, int polar_site, int ch, int w) {
-  int const cw = ch * 4 + w;
-  return LKBVec<Real, 3>{
-      dlw[polar_site][cw][0][pose],
-      dlw[polar_site][cw][1][pose],
-      dlw[polar_site][cw][2][pose]};
+  for (int ch = 0; ch < 3; ++ch)
+    store_water(dlw, pose, polar_site, ch * 4 + w, LKBVec<Real, 3>::Zero());
 }
 
 template <tmol::Device D, typename Real>
@@ -141,150 +121,182 @@ TMOL_HOST_DEVICE_FUNC Real lk_bridge_angle_V(Real dist2, Real lkb_water_dist) {
   return lk_ball::potentials::lk_poly_ramp_V(base_delta, ao);
 }
 
+template <typename Real>
+TMOL_HOST_DEVICE_FUNC bool can_bridge(
+    lk_ball::potentials::LKBallTypeParams<Real> const& atom) {
+  using namespace ljlk::potentials;
+  return (ljlk_flag_bits(atom.flags)
+          & (LJLK_FLAG_IS_DONOR | LJLK_FLAG_IS_ACCEPTOR))
+         != 0u;
+}
+
+// One thread accumulates all four score channels for one site and slab.
 template <bool NeedGrad, typename Real, typename Int, tmol::Device D>
-TMOL_HOST_DEVICE_FUNC void accumulate_bridge_pair(
-    int pose,
-    Int polar_site,
-    Int receptor_atom,
-    LKBVec<Real, 3> const& diff,
-    Real dist2,
-    Real lkb_water_dist,
-    Real lk_iso_V,
-    LKBVec<Real, 3> const& d_iso_dL,
-    TView<Real, 4, D> ligand_waters,
-    TView<LKBVec<Real, 3>, 2, D> receptor_waters,
-    TView<Real, 4, D> d_ligand_waters,
-    bool& contributed_bridge,
-    Real& e2,
-    Real& e3,
-    LKBVec<Real, 3>& d2,
-    LKBVec<Real, 3>& d3) {
+struct PairSums {
   using Real3 = LKBVec<Real, 3>;
-  namespace math = tmol::portable::math;
-  (void)diff;
-  (void)d_iso_dL;
-  (void)d_ligand_waters;
-  (void)d2;
-  (void)d3;
-
-  Real angle_V = Real(0);
-  Real angle_dV = Real(0);
-  if constexpr (NeedGrad) {
-    auto const angle =
-        lk_ball::potentials::lk_bridge_angle_V_dV(dist2, lkb_water_dist);
-    if (angle.V == Real(0)) return;
-    angle_V = angle.V;
-    angle_dV = angle.dV;
-  } else {
-    angle_V = lk_bridge_angle_V(dist2, lkb_water_dist);
-    if (angle_V == Real(0)) return;
-  }
-
-  Real const og = lk_ball::potentials::lkball_globals<Real>::overlap_gap_A2();
-  Real const ow = lk_ball::potentials::lkball_globals<Real>::overlap_width_A2();
-  Real b_exp_sum = Real(0);
-  for (int wl = 0; wl < 4; ++wl) {
-    Real3 const WL = load_water(ligand_waters, pose, int(polar_site), wl);
-    if (math::isnan(WL[0])) continue;
-    for (int wr = 0; wr < 4; ++wr) {
-      Real3 const WR = receptor_waters[receptor_atom][wr];
-      if (math::isnan(WR[0])) continue;
-      b_exp_sum += math::fast_exp(-((WL - WR).squaredNorm() - og));
+  Real e0 = Real(0), e1 = Real(0), e2 = Real(0), e3 = Real(0);
+  Real3 d0 = Real3::Zero(), d1 = Real3::Zero();
+  Real3 d2 = Real3::Zero(), d3 = Real3::Zero();
+  bool contributed = false;
+  bool contributed_bridge = false;
+  TMOL_HOST_DEVICE_FUNC Real accumulate_isotropic_pair(
+      lk_ball::potentials::LKBallTypeParams<Real> const& polar,
+      lk_ball::potentials::LKBallTypeParams<Real> const& occluder,
+      lk_ball::potentials::LKBallGlobalParams<Real> const& globals,
+      LKBVec<Real, 3> const& diff,
+      Real dist2,
+      Real cutoff,
+      LKBVec<Real, 3>& d_iso_dL) {
+    using ljlk::potentials::lj_sigma;
+    using ljlk::potentials::lk_isotropic_pair;
+    namespace math = tmol::portable::math;
+    Real const dist = math::sqrt(dist2);
+    Real const sigma = lj_sigma<Real>(polar, occluder, globals);
+    bool const is_cc_pair =
+        ((ljlk::potentials::ljlk_flag_bits(polar.flags)
+          & ljlk::potentials::ljlk_flag_bits(occluder.flags))
+         & ljlk::potentials::LJLK_FLAG_IS_CARBON_LK)
+        != 0u;
+    // Match V/V_dV's rounded distance squared at spline boundaries.
+    auto const lk_iso = lk_isotropic_pair<Real>::template eval<NeedGrad>(
+        dist,
+        dist * dist,
+        Real(5),
+        sigma,
+        polar.lj_radius,
+        occluder.lk_volume,
+        polar.lk_coeff,
+        polar.lk_inv_lambda2,
+        cutoff,
+        is_cc_pair);
+    e0 += lk_iso.V;
+    if constexpr (NeedGrad) {
+      Real3 const d_dist_dL = diff * (Real(1) / dist);
+      d_iso_dL = lk_iso.dV_ddist * d_dist_dL;
+      d0 += d_iso_dL;
     }
+    return lk_iso.V;
   }
-  Real overlap_V = Real(0);
-  Real overlap_dV = Real(0);
-  if constexpr (NeedGrad) {
-    auto const overlap =
-        lk_ball::potentials::lk_exp_ramp_V_dscale(b_exp_sum, ow);
-    if (overlap.V == Real(0)) return;
-    overlap_V = overlap.V;
-    overlap_dV = overlap.dV;
-  } else {
-    overlap_V = lk_ball::potentials::lk_exp_ramp_V(b_exp_sum, ow);
-    if (overlap_V == Real(0)) return;
-  }
+  TMOL_HOST_DEVICE_FUNC void accumulate_bridge_pair(
+      int pose,
+      Int polar_site,
+      Int receptor_atom,
+      LKBVec<Real, 3> const& diff,
+      Real dist2,
+      Real lkb_water_dist,
+      Real lk_iso_V,
+      LKBVec<Real, 3> const& d_iso_dL,
+      TView<Real, 4, D> ligand_waters,
+      TView<LKBVec<Real, 3>, 2, D> receptor_waters,
+      TView<Real, 4, D> d_ligand_waters) {
+    namespace math = tmol::portable::math;
+    (void)diff;
+    (void)d_iso_dL;
+    (void)d_ligand_waters;
 
-  contributed_bridge = true;
-  Real const bridge_V = overlap_V * angle_V;
-  e2 += lk_iso_V * bridge_V;
-  e3 += bridge_V * Real(0.5);
-  if constexpr (NeedGrad) {
-    Real3 const d_bridge_dL = (Real(2) * overlap_V * angle_dV) * diff;
-    d2 += d_iso_dL * bridge_V + lk_iso_V * d_bridge_dL;
-    d3 += d_bridge_dL * Real(0.5);
-    Real const w_dscale = angle_V * overlap_dV;
-    if (w_dscale != Real(0)) {
-      for (int wl = 0; wl < 4; ++wl) {
-        Real3 const WL = load_water(ligand_waters, pose, int(polar_site), wl);
-        if (math::isnan(WL[0])) continue;
-        Real3 dwl = Real3::Zero();
-        for (int wr = 0; wr < 4; ++wr) {
-          Real3 const WR = receptor_waters[receptor_atom][wr];
-          if (math::isnan(WR[0])) continue;
-          Real3 const dw = WL - WR;
-          dwl += math::fast_exp(-(dw.squaredNorm() - og)) * dw;
+    Real angle_V = Real(0);
+    Real angle_dV = Real(0);
+    if constexpr (NeedGrad) {
+      auto const angle =
+          lk_ball::potentials::lk_bridge_angle_V_dV(dist2, lkb_water_dist);
+      if (angle.V == Real(0)) return;
+      angle_V = angle.V;
+      angle_dV = angle.dV;
+    } else {
+      angle_V = lk_bridge_angle_V(dist2, lkb_water_dist);
+      if (angle_V == Real(0)) return;
+    }
+
+    Real const og = lk_ball::potentials::lkball_globals<Real>::overlap_gap_A2();
+    Real const ow =
+        lk_ball::potentials::lkball_globals<Real>::overlap_width_A2();
+    Real b_exp_sum = Real(0);
+    for (int wl = 0; wl < 4; ++wl) {
+      Real3 const WL = load_water(ligand_waters, pose, int(polar_site), wl);
+      if (math::isnan(WL[0])) continue;
+      for (int wr = 0; wr < 4; ++wr) {
+        Real3 const WR = receptor_waters[receptor_atom][wr];
+        if (math::isnan(WR[0])) continue;
+        b_exp_sum += math::fast_exp(-((WL - WR).squaredNorm() - og));
+      }
+    }
+    Real overlap_V = Real(0);
+    Real overlap_dV = Real(0);
+    if constexpr (NeedGrad) {
+      auto const overlap =
+          lk_ball::potentials::lk_exp_ramp_V_dscale(b_exp_sum, ow);
+      if (overlap.V == Real(0)) return;
+      overlap_V = overlap.V;
+      overlap_dV = overlap.dV;
+    } else {
+      overlap_V = lk_ball::potentials::lk_exp_ramp_V(b_exp_sum, ow);
+      if (overlap_V == Real(0)) return;
+    }
+
+    contributed_bridge = true;
+    Real const bridge_V = overlap_V * angle_V;
+    e2 += lk_iso_V * bridge_V;
+    e3 += bridge_V * Real(0.5);
+    if constexpr (NeedGrad) {
+      Real3 const d_bridge_dL = (Real(2) * overlap_V * angle_dV) * diff;
+      d2 += d_iso_dL * bridge_V + lk_iso_V * d_bridge_dL;
+      d3 += d_bridge_dL * Real(0.5);
+      Real const w_dscale = angle_V * overlap_dV;
+      if (w_dscale != Real(0)) {
+        for (int wl = 0; wl < 4; ++wl) {
+          Real3 const WL = load_water(ligand_waters, pose, int(polar_site), wl);
+          if (math::isnan(WL[0])) continue;
+          Real3 dwl = Real3::Zero();
+          for (int wr = 0; wr < 4; ++wr) {
+            Real3 const WR = receptor_waters[receptor_atom][wr];
+            if (math::isnan(WR[0])) continue;
+            Real3 const dw = WL - WR;
+            dwl += math::fast_exp(-(dw.squaredNorm() - og)) * dw;
+          }
+          dwl = w_dscale * dwl;
+          add_d_water<D>(
+              d_ligand_waters, pose, int(polar_site), 1, wl, lk_iso_V * dwl);
+          add_d_water<D>(
+              d_ligand_waters, pose, int(polar_site), 2, wl, Real(0.5) * dwl);
         }
-        dwl = w_dscale * dwl;
-        add_d_water<D>(
-            d_ligand_waters, pose, int(polar_site), 1, wl, lk_iso_V * dwl);
-        add_d_water<D>(
-            d_ligand_waters, pose, int(polar_site), 2, wl, Real(0.5) * dwl);
       }
     }
   }
-}
 
-template <bool NeedGrad, typename Real, typename Int, tmol::Device D>
-TMOL_HOST_DEVICE_FUNC void flush_pair_accumulators(
-    int pose,
-    Int atom,
-    bool contributed,
-    bool contributed_bridge,
-    Real e0,
-    Real e1,
-    Real e2,
-    Real e3,
-    LKBVec<Real, 3> const& d0,
-    LKBVec<Real, 3> const& d1,
-    LKBVec<Real, 3> const& d2,
-    LKBVec<Real, 3> const& d3,
-    TView<Real, 2, D> energies,
-    TView<LKBVec<Real, 3>, 3, D> gradients) {
-  (void)atom;
-  (void)d0;
-  (void)d1;
-  (void)d2;
-  (void)d3;
-  (void)gradients;
-  if (!contributed) return;
-  common::accumulate<D, Real>::add(energies[pose][0], e0);
-  common::accumulate<D, Real>::add(energies[pose][1], e1);
-  if constexpr (NeedGrad) {
-    common::accumulate<D, LKBVec<Real, 3>>::add(gradients[pose][0][atom], d0);
-    common::accumulate<D, LKBVec<Real, 3>>::add(gradients[pose][1][atom], d1);
-  }
-  if (contributed_bridge) {
-    common::accumulate<D, Real>::add(energies[pose][2], e2);
-    common::accumulate<D, Real>::add(energies[pose][3], e3);
+  TMOL_HOST_DEVICE_FUNC void flush(
+      int pose,
+      Int atom,
+      TView<Real, 2, D> energies,
+      TView<LKBVec<Real, 3>, 3, D> gradients) {
+    (void)atom;
+    (void)gradients;
+    if (!contributed) return;
+    common::accumulate<D, Real>::add(energies[pose][0], e0);
+    common::accumulate<D, Real>::add(energies[pose][1], e1);
     if constexpr (NeedGrad) {
-      common::accumulate<D, LKBVec<Real, 3>>::add(gradients[pose][2][atom], d2);
-      common::accumulate<D, LKBVec<Real, 3>>::add(gradients[pose][3][atom], d3);
+      common::accumulate<D, LKBVec<Real, 3>>::add(gradients[pose][0][atom], d0);
+      common::accumulate<D, LKBVec<Real, 3>>::add(gradients[pose][1][atom], d1);
+    }
+    if (contributed_bridge) {
+      common::accumulate<D, Real>::add(energies[pose][2], e2);
+      common::accumulate<D, Real>::add(energies[pose][3], e3);
+      if constexpr (NeedGrad) {
+        common::accumulate<D, LKBVec<Real, 3>>::add(
+            gradients[pose][2][atom], d2);
+        common::accumulate<D, LKBVec<Real, 3>>::add(
+            gradients[pose][3][atom], d3);
+      }
     }
   }
-}
-
+};
+}  // namespace live_lk_ball_detail
 template <
-    bool NeedGrad,
     template <tmol::Device> class DeviceOps,
     tmol::Device D,
     typename Real,
-    typename Int>
-std::conditional_t<
-    NeedGrad,
-    std::tuple<TPack<Real, 2, D>, TPack<LKBVec<Real, 3>, 3, D>>,
-    TPack<Real, 2, D>>
-forward_impl(
+    typename Int,
+    bool NeedGrad>
+auto LiveLKBallDispatch<DeviceOps, D, Real, Int, NeedGrad>::forward(
     ContextManager& mgr,
     TView<LKBVec<Real, 3>, 2, D> ligand_coords,
     TView<lk_ball::potentials::LKBallTypeParams<Real>, 2, D> ligand_atom_params,
@@ -305,7 +317,12 @@ forward_impl(
     TView<Int, 1, D> receptor_polar_cell_offsets,
     TView<Int, 1, D> receptor_polar_cell_indices,
     TView<lk_ball::potentials::LKBallGlobalParams<Real>, 1, D> global_params,
-    bool use_cell_list) {
+    bool use_cell_list)
+    -> std::conditional_t<
+        NeedGrad,
+        std::tuple<TPack<Real, 2, D>, TPack<LKBVec<Real, 3>, 3, D>>,
+        TPack<Real, 2, D>> {
+  using namespace live_lk_ball_detail;
   using lk_ball::potentials::build_acc_water;
   using lk_ball::potentials::build_don_water;
   using lk_ball::potentials::lk_d2_low;
@@ -315,8 +332,6 @@ forward_impl(
   using lk_ball::potentials::LKBallTypeParams;
   using Real3 = LKBVec<Real, 3>;
   using common::accumulate;
-  using ljlk::potentials::lj_sigma;
-  using ljlk::potentials::lk_isotropic_pair;
   namespace math = tmol::portable::math;
 
   int const n_poses = ligand_coords.size(0);
@@ -411,9 +426,9 @@ forward_impl(
         mgr, n_poses, n_ligand_polar * 4, build_waters);
   }
 
+  int const n_slabs = use_cell_list ? 9 : 1;
   // Stage 2a: Polar ligand atoms (desolvated I) vs nearby receptor atoms (J).
   if (n_ligand_polar > 0) {
-    int const n_slabs = use_cell_list ? 9 : 1;
     auto evaluate_polar = [=] TMOL_DEVICE_FUNC(int work) {
       (void)gradients;
       (void)d_ligand_waters;
@@ -459,57 +474,19 @@ forward_impl(
       Real const rw = lkball_globals<Real>::ramp_width_A2();
       auto const lig = ligand_atom_params[table][atom];
 
-      Real e0 = Real(0), e1 = Real(0), e2 = Real(0), e3 = Real(0);
-      Real3 d0 = Real3::Zero(), d1 = Real3::Zero();
-      Real3 d2 = Real3::Zero(), d3 = Real3::Zero();
-      bool contributed = false;
-      bool contributed_bridge = false;
+      PairSums<NeedGrad, Real, Int, D> sums;
 
       auto score_pair = [&] TMOL_DEVICE_FUNC(Int receptor_atom) {
         Real3 const R = receptor_coords[receptor_atom];
         Real3 const diff = L - R;
         Real const dist2 = diff.squaredNorm();
         if (dist2 >= cutoff2) return;
-        contributed = true;
+        sums.contributed = true;
 
         auto const rec = receptor_params[receptor_atom];
-        Real const dist = math::sqrt(dist2);
-        Real const sigma = lj_sigma<Real>(lig, rec, globals);
-        bool const is_cc_pair = ((ljlk::potentials::ljlk_flag_bits(lig.flags)
-                                  & ljlk::potentials::ljlk_flag_bits(rec.flags))
-                                 & ljlk::potentials::LJLK_FLAG_IS_CARBON_LK)
-                                != 0u;
-        Real lk_iso_V = Real(0);
         Real3 d_iso_dL = Real3::Zero();
-        if constexpr (NeedGrad) {
-          Real3 const d_dist_dL = diff * (Real(1) / dist);
-          auto const lk_iso = lk_isotropic_pair<Real>::V_dV(
-              dist,
-              Real(5),
-              sigma,
-              lig.lj_radius,
-              rec.lk_volume,
-              lig.lk_coeff,
-              lig.lk_inv_lambda2,
-              cutoff,
-              is_cc_pair);
-          lk_iso_V = lk_iso.V;
-          d_iso_dL = lk_iso.dV_ddist * d_dist_dL;
-          e0 += lk_iso_V;
-          d0 += d_iso_dL;
-        } else {
-          lk_iso_V = lk_isotropic_pair<Real>::V(
-              dist,
-              Real(5),
-              sigma,
-              lig.lj_radius,
-              rec.lk_volume,
-              lig.lk_coeff,
-              lig.lk_inv_lambda2,
-              cutoff,
-              is_cc_pair);
-          e0 += lk_iso_V;
-        }
+        Real const lk_iso_V = sums.accumulate_isotropic_pair(
+            lig, rec, globals, diff, dist2, cutoff, d_iso_dL);
 
         // Desolvation fraction of ligand polar I by receptor occluder J.
         Real const d2_low = lk_d2_low(rec.lj_radius);
@@ -535,8 +512,8 @@ forward_impl(
         }
         if constexpr (NeedGrad) {
           auto const frac = lk_exp_ramp_V_dscale(exp_sum, rw);
-          e1 += lk_iso_V * frac.V;
-          d1 += d_iso_dL * frac.V;
+          sums.e1 += lk_iso_V * frac.V;
+          sums.d1 += d_iso_dL * frac.V;
           if (frac.dV != Real(0)) {
             Real const scale_w = -lk_iso_V * frac.dV;
             for (int w = 0; w < 4; ++w) {
@@ -566,15 +543,12 @@ forward_impl(
           }
         } else {
           Real const frac_V = lk_exp_ramp_V(exp_sum, rw);
-          e1 += lk_iso_V * frac_V;
+          sums.e1 += lk_iso_V * frac_V;
         }
 
         // Bridge term when receptor atom is polar and base-atom distance fits.
-        if ((ljlk::potentials::ljlk_flag_bits(rec.flags)
-             & (ljlk::potentials::LJLK_FLAG_IS_DONOR
-                | ljlk::potentials::LJLK_FLAG_IS_ACCEPTOR))
-            != 0u) {
-          accumulate_bridge_pair<NeedGrad, Real, Int, D>(
+        if (can_bridge(rec)) {
+          sums.accumulate_bridge_pair(
               pose,
               Int(polar_site),
               receptor_atom,
@@ -585,12 +559,7 @@ forward_impl(
               d_iso_dL,
               ligand_waters,
               receptor_waters,
-              d_ligand_waters,
-              contributed_bridge,
-              e2,
-              e3,
-              d2,
-              d3);
+              d_ligand_waters);
         }
       };
 
@@ -598,21 +567,7 @@ forward_impl(
         score_pair(receptor_cell_indices[entry]);
       }
 
-      flush_pair_accumulators<NeedGrad, Real, Int, D>(
-          pose,
-          atom,
-          contributed,
-          contributed_bridge,
-          e0,
-          e1,
-          e2,
-          e3,
-          d0,
-          d1,
-          d2,
-          d3,
-          energies,
-          gradients);
+      sums.flush(pose, atom, energies, gradients);
     };
     DeviceOps<D>::template forall_grouped<launch_t>(
         mgr, n_poses, n_ligand_polar * n_slabs, evaluate_polar);
@@ -621,7 +576,6 @@ forward_impl(
   // Stage 2b: Heavy ligand atoms (occluder J) vs nearby receptor polar atoms
   // (I).
   if (n_ligand_heavy > 0) {
-    int const n_slabs = use_cell_list ? 9 : 1;
     auto evaluate_heavy = [=] TMOL_DEVICE_FUNC(int work) {
       (void)gradients;
       (void)d_ligand_waters;
@@ -652,18 +606,9 @@ forward_impl(
       Real const rw = lkball_globals<Real>::ramp_width_A2();
       auto const lig = ligand_atom_params[table][atom];
       Real const d2_low = lk_d2_low(lig.lj_radius);
-      bool const lig_can_bridge =
-          (polar_site >= 0)
-          && ((ljlk::potentials::ljlk_flag_bits(lig.flags)
-               & (ljlk::potentials::LJLK_FLAG_IS_DONOR
-                  | ljlk::potentials::LJLK_FLAG_IS_ACCEPTOR))
-              != 0u);
+      bool const lig_can_bridge = polar_site >= 0 && can_bridge(lig);
 
-      Real e0 = Real(0), e1 = Real(0), e2 = Real(0), e3 = Real(0);
-      Real3 d0 = Real3::Zero(), d1 = Real3::Zero();
-      Real3 d2 = Real3::Zero(), d3 = Real3::Zero();
-      bool contributed = false;
-      bool contributed_bridge = false;
+      PairSums<NeedGrad, Real, Int, D> sums;
 
       auto score_pair = [&] TMOL_DEVICE_FUNC(Int receptor_atom) {
         Real3 const R = receptor_coords[receptor_atom];
@@ -688,55 +633,24 @@ forward_impl(
           }
         }
         if (!rec_has_w) return;
-        contributed = true;
+        sums.contributed = true;
 
         auto const rec = receptor_params[receptor_atom];
-        Real const dist = math::sqrt(dist2);
-        Real const sigma = lj_sigma<Real>(rec, lig, globals);
-        bool const is_cc_pair = ((ljlk::potentials::ljlk_flag_bits(rec.flags)
-                                  & ljlk::potentials::ljlk_flag_bits(lig.flags))
-                                 & ljlk::potentials::LJLK_FLAG_IS_CARBON_LK)
-                                != 0u;
-        Real lk_iso_V = Real(0);
         Real3 d_iso_dL = Real3::Zero();
+        Real const lk_iso_V = sums.accumulate_isotropic_pair(
+            rec, lig, globals, diff, dist2, cutoff, d_iso_dL);
         if constexpr (NeedGrad) {
-          Real3 const d_dist_dL = diff * (Real(1) / dist);
-          auto const lk_iso = lk_isotropic_pair<Real>::V_dV(
-              dist,
-              Real(5),
-              sigma,
-              rec.lj_radius,
-              lig.lk_volume,
-              rec.lk_coeff,
-              rec.lk_inv_lambda2,
-              cutoff,
-              is_cc_pair);
-          lk_iso_V = lk_iso.V;
-          d_iso_dL = lk_iso.dV_ddist * d_dist_dL;
-          e0 += lk_iso_V;
-          d0 += d_iso_dL;
           auto const frac = lk_exp_ramp_V_dscale(exp_sum, rw);
-          e1 += lk_iso_V * frac.V;
-          d1 += d_iso_dL * frac.V + (lk_iso_V * frac.dV) * d_J_acc;
+          sums.e1 += lk_iso_V * frac.V;
+          sums.d1 += d_iso_dL * frac.V + (lk_iso_V * frac.dV) * d_J_acc;
         } else {
-          lk_iso_V = lk_isotropic_pair<Real>::V(
-              dist,
-              Real(5),
-              sigma,
-              rec.lj_radius,
-              lig.lk_volume,
-              rec.lk_coeff,
-              rec.lk_inv_lambda2,
-              cutoff,
-              is_cc_pair);
-          e0 += lk_iso_V;
           Real const frac_V = lk_exp_ramp_V(exp_sum, rw);
-          e1 += lk_iso_V * frac_V;
+          sums.e1 += lk_iso_V * frac_V;
         }
 
         // Bridge term when ligand atom is also polar and base distance fits.
         if (lig_can_bridge) {
-          accumulate_bridge_pair<NeedGrad, Real, Int, D>(
+          sums.accumulate_bridge_pair(
               pose,
               polar_site,
               receptor_atom,
@@ -747,12 +661,7 @@ forward_impl(
               d_iso_dL,
               ligand_waters,
               receptor_waters,
-              d_ligand_waters,
-              contributed_bridge,
-              e2,
-              e3,
-              d2,
-              d3);
+              d_ligand_waters);
         }
       };
 
@@ -760,21 +669,7 @@ forward_impl(
         score_pair(receptor_polar_cell_indices[entry]);
       }
 
-      flush_pair_accumulators<NeedGrad, Real, Int, D>(
-          pose,
-          atom,
-          contributed,
-          contributed_bridge,
-          e0,
-          e1,
-          e2,
-          e3,
-          d0,
-          d1,
-          d2,
-          d3,
-          energies,
-          gradients);
+      sums.flush(pose, atom, energies, gradients);
     };
     DeviceOps<D>::template forall_grouped<launch_t>(
         mgr, n_poses, n_ligand_heavy * n_slabs, evaluate_heavy);
@@ -791,16 +686,13 @@ forward_impl(
       Int const kind = ligand_water_kinds[table][polar_site][slot];
       if (kind == 0) return;
 
-      Real3 const dW1 =
-          load_d_water(d_ligand_waters, pose, polar_site, 0, slot);
-      Real3 const dW2 =
-          load_d_water(d_ligand_waters, pose, polar_site, 1, slot);
-      Real3 const dW3 =
-          load_d_water(d_ligand_waters, pose, polar_site, 2, slot);
-      bool const any_grad =
-          (dW1[0] != Real(0) || dW1[1] != Real(0) || dW1[2] != Real(0)
-           || dW2[0] != Real(0) || dW2[1] != Real(0) || dW2[2] != Real(0)
-           || dW3[0] != Real(0) || dW3[1] != Real(0) || dW3[2] != Real(0));
+      Real3 dW[3];
+      bool any_grad = false;
+      for (int ch = 0; ch < 3; ++ch) {
+        dW[ch] = load_water(d_ligand_waters, pose, polar_site, ch * 4 + slot);
+        for (int axis = 0; axis < 3; ++axis)
+          any_grad = any_grad || dW[ch][axis] != Real(0);
+      }
       if (!any_grad) return;
 
       Int const atom0 = ligand_water_atoms[table][polar_site][slot][0];
@@ -810,12 +702,11 @@ forward_impl(
       Real3 const parameters = ligand_water_params[table][polar_site][slot];
       if (kind == 1) {
         auto const dw = build_don_water<Real>::dV(xyz0, xyz1, parameters[0]);
-        accumulate<D, Real3>::add(gradients[pose][1][atom0], dw.dD * dW1);
-        accumulate<D, Real3>::add(gradients[pose][1][atom1], dw.dH * dW1);
-        accumulate<D, Real3>::add(gradients[pose][2][atom0], dw.dD * dW2);
-        accumulate<D, Real3>::add(gradients[pose][2][atom1], dw.dH * dW2);
-        accumulate<D, Real3>::add(gradients[pose][3][atom0], dw.dD * dW3);
-        accumulate<D, Real3>::add(gradients[pose][3][atom1], dw.dH * dW3);
+        for (int ch = 0; ch < 3; ++ch) {
+          auto grad = gradients[pose][ch + 1];
+          accumulate<D, Real3>::add(grad[atom0], dw.dD * dW[ch]);
+          accumulate<D, Real3>::add(grad[atom1], dw.dH * dW[ch]);
+        }
         return;
       }
       Int const atom2 = ligand_water_atoms[table][polar_site][slot][2];
@@ -828,15 +719,12 @@ forward_impl(
           parameters[1],
           parameters[2],
           ligand_water_is_ring[table][polar_site][slot] != 0);
-      accumulate<D, Real3>::add(gradients[pose][1][atom0], dw.dA * dW1);
-      accumulate<D, Real3>::add(gradients[pose][1][atom1], dw.dB * dW1);
-      accumulate<D, Real3>::add(gradients[pose][1][atom2], dw.dB0 * dW1);
-      accumulate<D, Real3>::add(gradients[pose][2][atom0], dw.dA * dW2);
-      accumulate<D, Real3>::add(gradients[pose][2][atom1], dw.dB * dW2);
-      accumulate<D, Real3>::add(gradients[pose][2][atom2], dw.dB0 * dW2);
-      accumulate<D, Real3>::add(gradients[pose][3][atom0], dw.dA * dW3);
-      accumulate<D, Real3>::add(gradients[pose][3][atom1], dw.dB * dW3);
-      accumulate<D, Real3>::add(gradients[pose][3][atom2], dw.dB0 * dW3);
+      for (int ch = 0; ch < 3; ++ch) {
+        auto grad = gradients[pose][ch + 1];
+        accumulate<D, Real3>::add(grad[atom0], dw.dA * dW[ch]);
+        accumulate<D, Real3>::add(grad[atom1], dw.dB * dW[ch]);
+        accumulate<D, Real3>::add(grad[atom2], dw.dB0 * dW[ch]);
+      }
     };
     DeviceOps<D>::template forall_grouped<launch_t>(
         mgr, n_poses, n_ligand_polar * 4, propagate_waters);
@@ -848,112 +736,4 @@ forward_impl(
   }
 }
 
-}  // namespace live_lk_ball_detail
-
-template <
-    template <tmol::Device> class DeviceOps,
-    tmol::Device D,
-    typename Real,
-    typename Int>
-auto LiveLKBallDispatch<DeviceOps, D, Real, Int>::forward(
-    ContextManager& mgr,
-    TView<LKBVec<Real, 3>, 2, D> ligand_coords,
-    TView<lk_ball::potentials::LKBallTypeParams<Real>, 2, D> ligand_atom_params,
-    TView<Int, 2, D> ligand_heavy_atoms,
-    TView<Int, 2, D> ligand_polar_atoms,
-    TView<Int, 2, D> ligand_atom_to_polar,
-    TView<Int, 3, D> ligand_water_kinds,
-    TView<Int, 4, D> ligand_water_atoms,
-    TView<LKBVec<Real, 3>, 3, D> ligand_water_params,
-    TView<Int, 3, D> ligand_water_is_ring,
-    TView<LKBVec<Real, 3>, 1, D> receptor_coords,
-    TView<lk_ball::potentials::LKBallTypeParams<Real>, 1, D> receptor_params,
-    TView<LKBVec<Real, 3>, 2, D> receptor_waters,
-    TView<Real, 1, D> cell_origin,
-    TView<Int, 1, D> cell_dims,
-    TView<Int, 1, D> receptor_cell_offsets,
-    TView<Int, 1, D> receptor_cell_indices,
-    TView<Int, 1, D> receptor_polar_cell_offsets,
-    TView<Int, 1, D> receptor_polar_cell_indices,
-    TView<lk_ball::potentials::LKBallGlobalParams<Real>, 1, D> global_params,
-    bool use_cell_list)
-    -> std::tuple<TPack<Real, 2, D>, TPack<LKBVec<Real, 3>, 3, D>> {
-  return live_lk_ball_detail::forward_impl<true, DeviceOps, D, Real, Int>(
-      mgr,
-      ligand_coords,
-      ligand_atom_params,
-      ligand_heavy_atoms,
-      ligand_polar_atoms,
-      ligand_atom_to_polar,
-      ligand_water_kinds,
-      ligand_water_atoms,
-      ligand_water_params,
-      ligand_water_is_ring,
-      receptor_coords,
-      receptor_params,
-      receptor_waters,
-      cell_origin,
-      cell_dims,
-      receptor_cell_offsets,
-      receptor_cell_indices,
-      receptor_polar_cell_offsets,
-      receptor_polar_cell_indices,
-      global_params,
-      use_cell_list);
-}
-
-template <
-    template <tmol::Device> class DeviceOps,
-    tmol::Device D,
-    typename Real,
-    typename Int>
-auto LiveLKBallDispatch<DeviceOps, D, Real, Int>::forward_energy(
-    ContextManager& mgr,
-    TView<LKBVec<Real, 3>, 2, D> ligand_coords,
-    TView<lk_ball::potentials::LKBallTypeParams<Real>, 2, D> ligand_atom_params,
-    TView<Int, 2, D> ligand_heavy_atoms,
-    TView<Int, 2, D> ligand_polar_atoms,
-    TView<Int, 2, D> ligand_atom_to_polar,
-    TView<Int, 3, D> ligand_water_kinds,
-    TView<Int, 4, D> ligand_water_atoms,
-    TView<LKBVec<Real, 3>, 3, D> ligand_water_params,
-    TView<Int, 3, D> ligand_water_is_ring,
-    TView<LKBVec<Real, 3>, 1, D> receptor_coords,
-    TView<lk_ball::potentials::LKBallTypeParams<Real>, 1, D> receptor_params,
-    TView<LKBVec<Real, 3>, 2, D> receptor_waters,
-    TView<Real, 1, D> cell_origin,
-    TView<Int, 1, D> cell_dims,
-    TView<Int, 1, D> receptor_cell_offsets,
-    TView<Int, 1, D> receptor_cell_indices,
-    TView<Int, 1, D> receptor_polar_cell_offsets,
-    TView<Int, 1, D> receptor_polar_cell_indices,
-    TView<lk_ball::potentials::LKBallGlobalParams<Real>, 1, D> global_params,
-    bool use_cell_list) -> TPack<Real, 2, D> {
-  return live_lk_ball_detail::forward_impl<false, DeviceOps, D, Real, Int>(
-      mgr,
-      ligand_coords,
-      ligand_atom_params,
-      ligand_heavy_atoms,
-      ligand_polar_atoms,
-      ligand_atom_to_polar,
-      ligand_water_kinds,
-      ligand_water_atoms,
-      ligand_water_params,
-      ligand_water_is_ring,
-      receptor_coords,
-      receptor_params,
-      receptor_waters,
-      cell_origin,
-      cell_dims,
-      receptor_cell_offsets,
-      receptor_cell_indices,
-      receptor_polar_cell_offsets,
-      receptor_polar_cell_indices,
-      global_params,
-      use_cell_list);
-}
-
-}  // namespace potentials
-}  // namespace gridscore
-}  // namespace score
-}  // namespace tmol
+}  // namespace tmol::score::gridscore::potentials

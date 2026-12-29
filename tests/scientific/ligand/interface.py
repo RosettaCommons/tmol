@@ -41,34 +41,15 @@ GOLDEN_DDG: dict[str, float] = {
     "vegfr2": 48.350834,
 }
 
-
 # Rows from the rendered beta2016 block-pair scoring module, in order.
-TERM_ORDER = (
-    "fa_ljatr",
-    "fa_ljrep",
-    "fa_lk",
-    "fa_elec",
-    "hbond",
-    "cart_lengths",
-    "cart_angles",
-    "cart_torsions",
-    "cart_impropers",
-    "cart_hxltorsions",
-    "disulfide",
-    "rama",
-    "omega",
-    "dunbrack_rot",
-    "dunbrack_rotdev",
-    "dunbrack_semirot",
-    "lk_ball_iso",
-    "lk_ball",
-    "lk_bridge",
-    "lk_bridge_uncpl",
-    "ref",
-    "gen_torsions",
-    "na_torsion",
-    "na_torsion_well",
-    "metal_coordination",
+TERM_ORDER = tuple(
+    (
+        "fa_ljatr fa_ljrep fa_lk fa_elec hbond "
+        "cart_lengths cart_angles cart_torsions cart_impropers cart_hxltorsions "
+        "disulfide rama omega dunbrack_rot dunbrack_rotdev dunbrack_semirot "
+        "lk_ball_iso lk_ball lk_bridge lk_bridge_uncpl ref gen_torsions "
+        "na_torsion na_torsion_well metal_coordination"
+    ).split()
 )
 
 
@@ -203,28 +184,23 @@ def _load_complex_cif(target: str):
     from biotite.structure.io.pdbx import CIFFile, get_structure
     from tmol_core.io.atomworks_reader import _mark_inferred_polymer_bonds
 
-    cif_path = PLI_DATA_DIR / f"{target}.tmol.nomin.cif.zst"
-    file = CIFFile.read(io.StringIO(read_text(cif_path)))
-    # These exports contain coordinates only: every bond is loader-inferred.
+    text = read_text(PLI_DATA_DIR / f"{target}.tmol.nomin.cif.zst")
+    file = CIFFile.read(io.StringIO(text))
     assert set(file.block) == {"atom_site"}
-    structure = get_structure(file, model=1, include_bonds=True)
-    if isinstance(structure, struc.AtomArrayStack):
-        structure = structure[0]
-    # These exported fixtures reuse blank chain labels when residue numbering
-    # restarts. Biotite's inferred peptide bonds must respect those chain breaks.
-    starts = struc.get_chain_starts(structure, add_exclusive_stop=True)
+    atoms = get_structure(file, model=1, include_bonds=True)
+    if isinstance(atoms, struc.AtomArrayStack):
+        atoms = atoms[0]
+    starts = struc.get_chain_starts(atoms, add_exclusive_stop=True)
     chain = np.repeat(np.arange(len(starts) - 1), np.diff(starts))
-    # Make this legacy export's inferred segments explicit for the AtomArray
-    # input contract; residue-number decreases alone no longer define a chain.
-    structure.chain_id = chain.astype(str)
-    for first, second, _ in structure.bonds.as_array():
-        if chain[first] != chain[second] and {
-            structure.atom_name[first],
-            structure.atom_name[second],
-        } == {"C", "N"}:
-            structure.bonds.remove_bond(int(first), int(second))
-    _mark_inferred_polymer_bonds(structure, set())
-    return structure
+    atoms.chain_id = chain.astype(str)
+    for a, b, _ in atoms.bonds.as_array():
+        if chain[a] != chain[b] and {atoms.atom_name[a], atoms.atom_name[b]} == {
+            "C",
+            "N",
+        }:
+            atoms.bonds.remove_bond(int(a), int(b))
+    _mark_inferred_polymer_bonds(atoms, set())
+    return atoms
 
 
 def load_complex(api, target, device):

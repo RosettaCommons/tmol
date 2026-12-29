@@ -1,90 +1,61 @@
 """Reusing chemical annotations must preserve each rendered scorer."""
 
-import attr
+from attr import evolve
 import numpy as np
 import pytest
 
 from tests.data import DATA
-from . import fresh_pose, pdb_pose, repack_rotamers, switched_modules
 from tmol_core.pack.rotamer_set import ConformerContext
 from tmol_core.runtime import to_numpy
 from tmol_core.scoring.channels import TERM_CHANNELS, TERM_CLASSES
+from . import fresh_pose, pdb_pose, repack_rotamers, switched_modules
 
-_ANNOTATIONS = (
-    "atom_types",
-    "heavy_atom_inds",
-    "atom_unique",
-    "atom_wildcard",
-    "atom_cross",
-    "backbone_torsion_",
-    "ref_weight",
-    "ljlk_",
-    "lk_ball_",
-    "hbbt_",
-    "_atom_type_",
-    "_hbond_",
-    "_backbone_torsion_",
-    "_ref_",
-    "_ljlk_",
-    "_lk_ball_",
+_ANNOTATIONS = tuple(
+    "atom_types heavy_atom_inds atom_unique atom_wildcard atom_cross "
+    "backbone_torsion_ ref_weight ljlk_ lk_ball_ hbbt_ _atom_type_ _hbond_ "
+    "_backbone_torsion_ _ref_ _ljlk_ _lk_ball_".split()
 )
+
+
+def _rev(seq):
+    return tuple(reversed(seq))
 
 
 def _fresh_inputs(pose, rotamers):
     clean = fresh_pose(pose, _ANNOTATIONS)
     if rotamers is not None:
         # Only the palette identity changed. Keep coordinates and all indices.
-        rotamers = attr.evolve(rotamers, context=ConformerContext(clean))
+        rotamers = evolve(rotamers, context=ConformerContext(clean))
     return clean, rotamers
 
 
 def _database_change(database, kind):
-    scoring = database.scoring
-    hb = scoring.hbond
+    sc, hb = database.scoring, database.scoring.hbond
+    if kind == "type_order":
+        ch = database.chemical
+        return evolve(database, chemical=evolve(ch, atom_types=_rev(ch.atom_types)))
     if kind == "table_order":
-        rama = attr.evolve(scoring.rama, rama_tables=scoring.rama.rama_tables[::-1])
-        scoring = attr.evolve(
-            scoring, rama=attr.evolve(rama, uniq_id=rama.content_id())
-        )
+        rama = evolve(sc.rama, rama_tables=sc.rama.rama_tables[::-1])
+        patch = dict(rama=evolve(rama, uniq_id=rama.content_id()))
     elif kind == "ref_weights":
-        weights = {k: v + 1.0 for k, v in scoring.ref.weights.items()}
-        scoring = attr.evolve(scoring, ref=attr.evolve(scoring.ref, weights=weights))
-    elif kind == "type_order":
-        chem = database.chemical
-        return attr.evolve(
-            database,
-            chemical=attr.evolve(chem, atom_types=tuple(reversed(chem.atom_types))),
-        )
+        weights = {k: v + 1.0 for k, v in sc.ref.weights.items()}
+        patch = dict(ref=evolve(sc.ref, weights=weights))
     elif kind == "hbond_family_order":
-        hb = attr.evolve(
-            hb,
-            donor_type_params=tuple(reversed(hb.donor_type_params)),
-            acceptor_type_params=tuple(reversed(hb.acceptor_type_params)),
-            pair_parameters=tuple(reversed(hb.pair_parameters)),
-        )
-        scoring = attr.evolve(scoring, hbond=hb)
+        fields = ("donor_type_params", "acceptor_type_params", "pair_parameters")
+        patch = dict(hbond=evolve(hb, **{k: _rev(getattr(hb, k)) for k in fields}))
     elif kind == "ownership":
-        scoring = attr.evolve(
-            scoring, genbonded=attr.evolve(scoring.genbonded, rosetta_typed=frozenset())
-        )
+        patch = dict(genbonded=evolve(sc.genbonded, rosetta_typed=frozenset()))
     elif kind == "donors":
-        hb = attr.evolve(
-            hb,
-            donor_atom_types=(),
-            donor_type_mapper=hb.donor_type_mapper.iloc[:0].copy(),
-        )
-        scoring = attr.evolve(scoring, hbond=hb)
+        empty = hb.donor_type_mapper.iloc[:0].copy()
+        patch = dict(hbond=evolve(hb, donor_atom_types=(), donor_type_mapper=empty))
     elif kind == "solvation":
         params = tuple(
-            attr.evolve(row, lk_dgfree=1.5 * row.lk_dgfree)
-            for row in scoring.ljlk.atom_type_parameters
+            evolve(r, lk_dgfree=1.5 * r.lk_dgfree) for r in sc.ljlk.atom_type_parameters
         )
-        scoring = attr.evolve(
-            scoring, ljlk=attr.evolve(scoring.ljlk, atom_type_parameters=params)
-        )
+        patch = dict(ljlk=evolve(sc.ljlk, atom_type_parameters=params))
     else:
         raise AssertionError(kind)
-    return attr.evolve(database, scoring=scoring)
+    return evolve(database, scoring=evolve(sc, **patch))
 
 
 def _changes(*, rotamers=False):
@@ -103,8 +74,7 @@ def _changes(*, rotamers=False):
 
 def _assert_matches(actual, expected):
     for value, reference in zip(actual, expected, strict=True):
-        assert value.dtype == reference.dtype
-        assert value.shape == reference.shape
+        assert value.dtype == reference.dtype and value.shape == reference.shape
         if value.dtype.kind in "iu":
             np.testing.assert_array_equal(value, reference)
         else:
@@ -120,7 +90,6 @@ def _check_reuse(
     change,
     changed_first,
     evaluate,
-    *,
     block_pairs=False,
     rotamers=None,
 ):
@@ -133,16 +102,12 @@ def _check_reuse(
             term, databases[state], target, block_pairs=block_pairs, rotamers=conformers
         )
 
-    expected = []
-    for state in (0, 1):
-        render = setup(state, _fresh_inputs(pose, rotamers))
-        expected.append(evaluate(render()))
+    expected = [evaluate(setup(s, _fresh_inputs(pose, rotamers))()) for s in (0, 1)]
     assert np.abs(expected[0][0]).sum() > 0.01
     if change in ("type_order", "table_order", "hbond_family_order"):
         _assert_matches(*expected)
     elif change == "donors" and term == "hbond" and rotamers is None:
-        for value in expected[1]:
-            assert np.count_nonzero(value) == 0
+        assert all(np.count_nonzero(v) == 0 for v in expected[1])
     else:
         assert not np.allclose(expected[0][0], expected[1][0], rtol=1e-5, atol=1e-8)
 
@@ -166,10 +131,8 @@ def test_reused_pose_retains_each_database_energy_and_gradient(
         if block_pairs:
             n = pose.max_n_blocks
             matrix = 0.3 + np.arange(n * n, dtype=np.float32).reshape(n, n) / 100
-            weights = backend.array(
-                np.broadcast_to(matrix, (len(TERM_CHANNELS[term]), 1, n, n)).copy(),
-                np.float64,
-            )
+            shape = (len(TERM_CHANNELS[term]), 1, n, n)
+            weights = backend.array(np.broadcast_to(matrix, shape).copy(), np.float64)
 
         def evaluate(module):
             return backend.scorer_value_and_grad(
@@ -192,10 +155,8 @@ def test_reused_pose_retains_each_database_energy_and_gradient(
 def test_reused_rotamer_pose_retains_each_database(
     api, backend, default_database, device, term, change, changed_first
 ):
-    pose = api.PoseStackBuilder.from_poses(
-        [pdb_pose(backend, DATA / "pdb/1ubq.pdb", (0, n)) for n in (4, 8)],
-        device=device,
-    )
+    poses = [pdb_pose(backend, DATA / "pdb/1ubq.pdb", (0, n)) for n in (4, 8)]
+    pose = api.PoseStackBuilder.from_poses(poses, device=device)
     pose, rotamers = repack_rotamers(api, pose, default_database)
     with backend.double_precision():
         coords = backend.array(to_numpy(rotamers.coords), np.float64)

@@ -2,13 +2,10 @@
 // prep.
 #pragma once
 
-#include <algorithm>
-#include <array>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <optional>
-#include <tuple>
 #include <type_traits>
 
 #include <tmol/kernels/ops.hh>
@@ -84,10 +81,8 @@ void downcast_energy_and_gradient(
   LAUNCH_BOX_128;
   Ops<D>::template forall_independent<launch_t>(
       context, total, [=] TMOL_DEVICE_FUNC(int64_t i) {
-        if (size_t(i) < nenergy)
-          energy[i] = Real(wide[i]);
-        else
-          gradient[i - nenergy] = Real(wide[i]);
+        (size_t(i) < nenergy ? energy[i] : gradient[i - nenergy]) =
+            Real(wide[i]);
       });
 }
 
@@ -204,14 +199,15 @@ struct PreciseWholePoseKernel : KernelBase {
   }
 
   static size_t values(size_t poses, size_t atoms, bool derivative) {
-    auto energy = score::common::checked_dispatch_product(
+    using score::common::checked_dispatch_product;
+    auto energy = checked_dispatch_product(
         poses, Channels, "precise whole-pose energy values");
-    auto grads = derivative ? score::common::checked_dispatch_product(
-                                  energy,
-                                  score::common::checked_dispatch_product(
-                                      atoms, 3, "precise whole-pose atoms"),
-                                  "precise whole-pose gradients")
-                            : 0;
+    int grads = 0;
+    if (derivative) {
+      auto n = checked_dispatch_product(atoms, 3, "precise whole-pose atoms");
+      grads =
+          checked_dispatch_product(energy, n, "precise whole-pose gradients");
+    }
     if (energy > INT32_MAX - grads)
       throw std::length_error("precise whole-pose accumulator exceeds int32");
     return energy + grads;
@@ -222,6 +218,27 @@ struct PreciseWholePoseKernel : KernelBase {
     BaseKernel::template run_pose<Ops, D, Real, std::is_same_v<Real, float>>(k);
   }
 };
+
+namespace detail {
+template <template <Device> class Ops, Device D>
+void zero_first_i32(ContextManager& ctx, int32_t* data) {
+  LAUNCH_BOX_32;
+  Ops<D>::template forall_independent<launch_t>(
+      ctx, 1, [=] TMOL_DEVICE_FUNC(int) { data[0] = 0; });
+}
+
+template <Device D>
+TView<int32_t, 2, D> optional_movable_blocks(
+    Views<D> in, size_t idx, int64_t poses, int64_t blocks) {
+  if (in.size() != idx + 1) return {};
+  auto m = in.template v<int32_t, 2>(idx, {-1, -1});
+  check(
+      (m.size(0) == 0 && m.size(1) == 0)
+          || (m.size(0) == poses && m.size(1) == blocks),
+      "invalid movable_blocks shape");
+  return m;
+}
+}  // namespace detail
 
 template <Device D, typename Real>
 struct WholePoseViews {
@@ -240,50 +257,35 @@ WholePoseViews<D, Real> bind_whole_pose(
     bool req_grad = false,
     bool allow_movable = true) {
   using I = int32_t;
+  using score::common::checked_dispatch_product;
   check(
       k.a.size() == expected || (allow_movable && k.a.size() == expected + 1),
       "whole-pose operand count mismatch");
   Views<D> in{k.a};
   auto coords = in.template v<Vec<Real, 3>, 2>(0, {-1, -1});
-  auto poses = coords.size(0), atoms = coords.size(1);
+  int64_t poses = coords.size(0), atoms = coords.size(1);
   auto block_type = in.template v<I, 2>(3, {poses, -1});
-  auto blocks = block_type.size(1);
-  auto rots = score::common::checked_dispatch_product(
-      poses, blocks, "whole-pose blocks");
-  auto coord_offset = in.template v<I, 1>(1, {rots});
-  auto block_offset = in.template v<I, 2>(2, {poses, blocks});
+  int64_t blocks = block_type.size(1);
+  auto rots = checked_dispatch_product(poses, blocks, "whole-pose blocks");
   auto conns = in.template v<Vec<I, 2>, 3>(4, {poses, blocks, -1});
-  TView<I, 2, D> movable{};
-  if (allow_movable && k.a.size() == expected + 1) {
-    auto m = in.template v<I, 2>(expected, {-1, -1});
-    check(
-        (m.size(0) == 0 && m.size(1) == 0)
-            || (m.size(0) == poses && m.size(1) == blocks),
-        "invalid movable_blocks shape");
-    movable = m;
-  }
+  auto movable = allow_movable ? detail::optional_movable_blocks(
+                                     in, expected, poses, blocks)
+                               : TView<I, 2, D>{};
+  int64_t dims[4] = {channels, poses, atoms, 3};
+  size_t skip = size_t(channels == 1);
   auto dtype = ElemSpec<Real>::dtype;
-  if (channels == 1)
-    require_shape(k.energy, dtype, {poses});
-  else
-    require_shape(k.energy, dtype, {channels, poses});
+  check_ref(k.energy, dtype, dims + skip, 2 - skip);
   check(!req_grad || k.gradient, "kernel requires a derivative output");
-  if (k.gradient) {
-    if (channels == 1)
-      require_shape(*k.gradient, dtype, {poses, atoms, 3});
-    else
-      require_shape(*k.gradient, dtype, {channels, poses, atoms, 3});
-  }
-  auto total_atoms =
-      score::common::checked_dispatch_product(poses, atoms, "whole-pose atoms");
+  if (k.gradient) check_ref(*k.gradient, dtype, dims + skip, 4 - skip);
+  auto total_atoms = checked_dispatch_product(poses, atoms, "whole-pose atoms");
   return {
       poses,
       atoms,
       blocks,
       conns.size(2),
       contiguous_view<Vec<Real, 3>, 1, D>(k.a[0].data, {total_atoms}),
-      coord_offset,
-      block_offset,
+      in(1, {rots}),
+      in(2, {poses, blocks}),
       block_type,
       movable,
       conns};
@@ -293,13 +295,11 @@ inline size_t pose_neighbor_capacity(
     int64_t poses,
     int64_t blocks,
     char const* operation = "native block neighbors") {
-  int const pairs =
-      score::common::checked_triangular_size(blocks, true, operation);
-  int const candidates =
-      score::common::checked_dispatch_product(poses, pairs, operation);
+  using namespace score::common;
+  int const pairs = checked_triangular_size(blocks, true, operation);
+  int const candidates = checked_dispatch_product(poses, pairs, operation);
   // Include the count slot before narrowing the buffer length to int32.
-  return score::common::checked_dispatch_size(
-      int64_t(candidates) + 1, operation);
+  return checked_dispatch_size(int64_t(candidates) + 1, operation);
 }
 
 inline void validate_pose_neighbors(
@@ -323,28 +323,23 @@ void compute_pose_block_neighbors(
     Real reach,
     TView<int32_t, 2, D> movable_blocks = {}) {
   if (block_ind_for_rot.size(0) == 0) {
-    if (neighbors.size(0) > 0) {
-      LAUNCH_BOX_32;
-      auto data = neighbors.data();
-      Ops<D>::template forall_independent<launch_t>(
-          ctx, 1, [=] TMOL_DEVICE_FUNC(int) { data[0] = 0; });
-    }
+    if (neighbors.size(0) > 0)
+      detail::zero_first_i32<Ops, D>(ctx, neighbors.data());
     return;
   }
-  score::common::sphere_overlap::
-      launch_block_spheres<Ops, D, Real, int32_t, true>(
-          ctx,
-          {xyz,
-           rot_coord_offset,
-           block_ind_for_rot,
-           pose_ind_for_rot,
-           block_type_ind_for_rot,
-           block_type_n_atoms,
-           spheres},
-          neighbors.data());
-  score::common::sphere_overlap::
-      detect_compact_block_neighbors<Ops, D, Real, int32_t>::f(
-          ctx, first_rot_block_type, spheres, neighbors, movable_blocks, reach);
+  using namespace score::common::sphere_overlap;
+  launch_block_spheres<Ops, D, Real, int32_t, true>(
+      ctx,
+      {xyz,
+       rot_coord_offset,
+       block_ind_for_rot,
+       pose_ind_for_rot,
+       block_type_ind_for_rot,
+       block_type_n_atoms,
+       spheres},
+      neighbors.data());
+  detect_compact_block_neighbors<Ops, D, Real, int32_t>::f(
+      ctx, first_rot_block_type, spheres, neighbors, movable_blocks, reach);
 }
 
 template <template <Device> class Ops, Device D, typename Real>
@@ -364,8 +359,8 @@ TView<int32_t, 1, D> resolve_pose_neighbors(
     Real reach,
     bool skip_single_block = false) {
   if (shared_neighbors) return ref_view<int32_t, 1, D>(*shared_neighbors);
-  auto poses = first_rot_block_type.size(0),
-       blocks = first_rot_block_type.size(1);
+  int64_t poses = first_rot_block_type.size(0),
+          blocks = first_rot_block_type.size(1);
   if (skip_single_block && blocks <= 1)
     return contiguous_view<int32_t, 1, D>(nullptr, {0});
   auto neighbors = contiguous_view<int32_t, 1, D>(
@@ -390,28 +385,20 @@ struct PoseBlockNeighborsStage : StageBase {
   template <template <Device> class Ops, Device D, typename Real>
   static void run_typed(const StageCtx& s, double reach) {
     using I = int32_t;
+    using score::common::checked_dispatch_product;
     Views<D> in{s.a}, out{s.out};
     auto coords = in.template v<Vec<Real, 3>, 2>(0, {-1, -1});
-    auto poses = coords.size(0), atoms = coords.size(1);
+    int64_t poses = coords.size(0), atoms = coords.size(1);
     auto btype = in.template v<I, 2>(4, {poses, -1});
-    auto blocks = btype.size(1);
-    auto rots = score::common::checked_dispatch_product(
-        poses, blocks, "pose block neighbors");
-    auto natoms = score::common::checked_dispatch_product(
-        poses, atoms, "pose block neighbors");
+    int64_t blocks = btype.size(1);
+    const char* op = "pose block neighbors";
+    auto rots = checked_dispatch_product(poses, blocks, op);
+    auto natoms = checked_dispatch_product(poses, atoms, op);
     auto offset = in.template v<I, 1>(1, {rots});
     auto bind = in.template v<I, 1>(2, {rots});
     auto pind = in.template v<I, 1>(3, {rots});
     auto type_n = in.template v<I, 1>(5, {-1});
-    TView<I, 2, D> movable{};
-    if (s.a.size() == 7) {
-      auto m = in.template v<I, 2>(6, {-1, -1});
-      check(
-          (m.size(0) == 0 && m.size(1) == 0)
-              || (m.size(0) == poses && m.size(1) == blocks),
-          "invalid movable_blocks shape");
-      movable = m;
-    }
+    auto movable = detail::optional_movable_blocks(in, 6, poses, blocks);
     auto neighbors = out.template v<I, 1>(
         0, {int64_t(pose_neighbor_capacity(poses, blocks))});
     auto spheres = out.template v<Real, 3>(1, {poses, blocks, 4});

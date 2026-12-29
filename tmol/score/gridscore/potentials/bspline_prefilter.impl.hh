@@ -11,10 +11,7 @@
 #include <tmol/kernels/ops.hh>
 #endif
 
-namespace tmol {
-namespace score {
-namespace gridscore {
-namespace potentials {
+namespace tmol::score::gridscore::potentials {
 
 namespace bspline_prefilter_detail {
 
@@ -257,24 +254,18 @@ void BSplinePrefilterDispatch<DeviceOps, D>::prefilter_3d_inplace(
       int64_t const needed = (lines - 1) / per_block + 1;
       return static_cast<int>(needed < kMaxGridX ? needed : kMaxGridX);
     };
-    if (nx > 1) {
-      int64_t const stride = ny * nz;
-      int64_t const lines = batch * stride;
+    auto solve_axis = [&](int64_t n, int64_t stride, int64_t lines) {
+      if (n <= 1) return;
       constexpr int threads = 256;
-      int const blocks = capped_blocks(lines, threads);
-      bspline_strided_axis_kernel<<<blocks, threads, 0, stream>>>(
-          ptr, nx, stride, lines);
+      bspline_strided_axis_kernel<<<
+          capped_blocks(lines, threads),
+          threads,
+          0,
+          stream>>>(ptr, n, stride, lines);
       tmol::kernels::detail::check_cuda(cudaGetLastError());
-    }
-    if (ny > 1) {
-      int64_t const stride = nz;
-      int64_t const lines = batch * nx * nz;
-      constexpr int threads = 256;
-      int const blocks = capped_blocks(lines, threads);
-      bspline_strided_axis_kernel<<<blocks, threads, 0, stream>>>(
-          ptr, ny, stride, lines);
-      tmol::kernels::detail::check_cuda(cudaGetLastError());
-    }
+    };
+    solve_axis(nx, ny * nz, batch * ny * nz);
+    solve_axis(ny, nz, batch * nx * nz);
     if (nz > 1) {
       int64_t const lines = batch * nx * ny;
       constexpr int warps = 2;
@@ -289,162 +280,65 @@ void BSplinePrefilterDispatch<DeviceOps, D>::prefilter_3d_inplace(
 #endif
 
   if constexpr (D == tmol::Device::CPU) {
-    constexpr int64_t kMaxRangeChunk = std::numeric_limits<int>::max();
-    // Axis X: parallelize over (batch, y) slices, SIMD-vectorized over z.
-    if (nx > 1) {
-      double s_last, w_last;
-      thomas_last_row(nx, s_last, w_last);
-      int64_t const plane_stride = ny * nz;
-      int64_t const prefix_end =
-          nx - 1 < kThomasFixedPoint ? nx - 1 : kThomasFixedPoint;
-      int64_t const n_slices = batch * ny;
-      for (int64_t chunk_off = 0; chunk_off < n_slices;
-           chunk_off += kMaxRangeChunk) {
-        int const chunk = static_cast<int>(
-            std::min<int64_t>(n_slices - chunk_off, kMaxRangeChunk));
+    auto for_slices = [](int64_t count, auto solve) {
+      constexpr int64_t limit = std::numeric_limits<int>::max();
+      for (int64_t offset = 0; offset < count; offset += limit) {
+        int const chunk = static_cast<int>(std::min(count - offset, limit));
         DeviceOps<tmol::Device::CPU>::foreach_independent_range(
-            chunk, [&](int b, int e) {
-              for (int64_t local = b; local < e; ++local) {
-                int64_t const slice = chunk_off + local;
-                int64_t const c = slice / ny;
-                int64_t const y = slice - c * ny;
-                double* const base = ptr + (c * nx * ny + y) * nz;
-                // Forward sweep.
-                for (int64_t z = 0; z < nz; ++z) {
-                  base[z] *= 1.5;
-                }
-                for (int64_t x = 1; x < prefix_end; ++x) {
-                  double const w = thomas_cp(x);
-                  double const s = 6.0 * w;
-                  double* const cur = base + x * plane_stride;
-                  double const* const prev = cur - plane_stride;
-                  for (int64_t z = 0; z < nz; ++z) {
-                    cur[z] = s * cur[z] - w * prev[z];
-                  }
-                }
-                for (int64_t x = prefix_end; x < nx - 1; ++x) {
-                  double* const cur = base + x * plane_stride;
-                  double const* const prev = cur - plane_stride;
-                  for (int64_t z = 0; z < nz; ++z) {
-                    cur[z] = kThomasSInf * cur[z] - kThomasCpInf * prev[z];
-                  }
-                }
-                {
-                  double* const cur = base + (nx - 1) * plane_stride;
-                  double const* const prev = cur - plane_stride;
-                  for (int64_t z = 0; z < nz; ++z) {
-                    cur[z] = s_last * cur[z] - w_last * prev[z];
-                  }
-                }
-                // Backward sweep.
-                for (int64_t x = nx - 2; x >= prefix_end; --x) {
-                  double* const cur = base + x * plane_stride;
-                  double const* const next = cur + plane_stride;
-                  for (int64_t z = 0; z < nz; ++z) {
-                    cur[z] -= kThomasCpInf * next[z];
-                  }
-                }
-                for (int64_t x = prefix_end - 1; x >= 0; --x) {
-                  double const cp = thomas_cp(x);
-                  double* const cur = base + x * plane_stride;
-                  double const* const next = cur + plane_stride;
-                  for (int64_t z = 0; z < nz; ++z) {
-                    cur[z] -= cp * next[z];
-                  }
-                }
-              }
+            chunk, [&](int begin, int end) {
+              for (int i = begin; i < end; ++i) solve(offset + i);
             });
       }
-    }
-
-    // Axis Y: parallelize over (batch, x) planes, SIMD-vectorized over z.
-    if (ny > 1) {
-      double s_last, w_last;
-      thomas_last_row(ny, s_last, w_last);
-      int64_t const prefix_end =
-          ny - 1 < kThomasFixedPoint ? ny - 1 : kThomasFixedPoint;
-      int64_t const n_planes = batch * nx;
-      for (int64_t chunk_off = 0; chunk_off < n_planes;
-           chunk_off += kMaxRangeChunk) {
-        int const chunk = static_cast<int>(
-            std::min<int64_t>(n_planes - chunk_off, kMaxRangeChunk));
-        DeviceOps<tmol::Device::CPU>::foreach_independent_range(
-            chunk, [&](int b, int e) {
-              for (int64_t local = b; local < e; ++local) {
-                int64_t const plane = chunk_off + local;
-                double* const base = ptr + plane * (ny * nz);
-                // Forward sweep.
-                for (int64_t z = 0; z < nz; ++z) {
-                  base[z] *= 1.5;
-                }
-                for (int64_t y = 1; y < prefix_end; ++y) {
-                  double const w = thomas_cp(y);
-                  double const s = 6.0 * w;
-                  double* const cur = base + y * nz;
-                  double const* const prev = cur - nz;
-                  for (int64_t z = 0; z < nz; ++z) {
-                    cur[z] = s * cur[z] - w * prev[z];
-                  }
-                }
-                for (int64_t y = prefix_end; y < ny - 1; ++y) {
-                  double* const cur = base + y * nz;
-                  double const* const prev = cur - nz;
-                  for (int64_t z = 0; z < nz; ++z) {
-                    cur[z] = kThomasSInf * cur[z] - kThomasCpInf * prev[z];
-                  }
-                }
-                {
-                  double* const cur = base + (ny - 1) * nz;
-                  double const* const prev = cur - nz;
-                  for (int64_t z = 0; z < nz; ++z) {
-                    cur[z] = s_last * cur[z] - w_last * prev[z];
-                  }
-                }
-                // Backward sweep.
-                for (int64_t y = ny - 2; y >= prefix_end; --y) {
-                  double* const cur = base + y * nz;
-                  double const* const next = cur + nz;
-                  for (int64_t z = 0; z < nz; ++z) {
-                    cur[z] -= kThomasCpInf * next[z];
-                  }
-                }
-                for (int64_t y = prefix_end - 1; y >= 0; --y) {
-                  double const cp = thomas_cp(y);
-                  double* const cur = base + y * nz;
-                  double const* const next = cur + nz;
-                  for (int64_t z = 0; z < nz; ++z) {
-                    cur[z] -= cp * next[z];
-                  }
-                }
-              }
-            });
-      }
-    }
-
-    // Axis Z: parallelize over (batch, x) planes; each line is contiguous in
-    // L1.
+    };
+    // X and Y both sweep rows of contiguous Z lanes. Only their starting
+    // offsets and the stride between successive rows differ.
+    auto solve_axis =
+        [&](int64_t n, int64_t stride, int64_t count, auto start) {
+          if (n <= 1) return;
+          double s_last, w_last;
+          thomas_last_row(n, s_last, w_last);
+          int64_t const prefix_end =
+              std::min<int64_t>(n - 1, kThomasFixedPoint);
+          for_slices(count, [&](int64_t slice) {
+            double* const base = ptr + start(slice);
+            auto forward = [&](int64_t i, double s, double w) {
+              double* const cur = base + i * stride;
+              double const* const prev = cur - stride;
+              for (int64_t z = 0; z < nz; ++z)
+                cur[z] = s * cur[z] - w * prev[z];
+            };
+            auto backward = [&](int64_t i, double cp) {
+              double* const cur = base + i * stride;
+              double const* const next = cur + stride;
+              for (int64_t z = 0; z < nz; ++z) cur[z] -= cp * next[z];
+            };
+            for (int64_t z = 0; z < nz; ++z) base[z] *= 1.5;
+            for (int64_t i = 1; i < prefix_end; ++i) {
+              double const w = thomas_cp(i);
+              forward(i, 6.0 * w, w);
+            }
+            for (int64_t i = prefix_end; i < n - 1; ++i)
+              forward(i, kThomasSInf, kThomasCpInf);
+            forward(n - 1, s_last, w_last);
+            for (int64_t i = n - 2; i >= prefix_end; --i)
+              backward(i, kThomasCpInf);
+            for (int64_t i = prefix_end - 1; i >= 0; --i)
+              backward(i, thomas_cp(i));
+          });
+        };
+    solve_axis(nx, ny * nz, batch * ny, [&](int64_t slice) {
+      return ((slice / ny) * nx * ny + slice % ny) * nz;
+    });
+    auto plane_start = [&](int64_t plane) { return plane * (ny * nz); };
+    solve_axis(ny, nz, batch * nx, plane_start);
     if (nz > 1) {
-      int64_t const n_planes = batch * nx;
-      for (int64_t chunk_off = 0; chunk_off < n_planes;
-           chunk_off += kMaxRangeChunk) {
-        int const chunk = static_cast<int>(
-            std::min<int64_t>(n_planes - chunk_off, kMaxRangeChunk));
-        DeviceOps<tmol::Device::CPU>::foreach_independent_range(
-            chunk, [&](int b, int e) {
-              for (int64_t local = b; local < e; ++local) {
-                int64_t const plane = chunk_off + local;
-                double* const plane_base = ptr + plane * (ny * nz);
-                for (int64_t y = 0; y < ny; ++y) {
-                  solve_line_strided(plane_base + y * nz, nz, 1);
-                }
-              }
-            });
-      }
+      for_slices(batch * nx, [&](int64_t plane) {
+        double* const base = ptr + plane_start(plane);
+        for (int64_t y = 0; y < ny; ++y)
+          solve_line_strided(base + y * nz, nz, 1);
+      });
     }
   }
 }
 
-}  // namespace potentials
-}  // namespace gridscore
-}  // namespace score
-}  // namespace tmol
+}  // namespace tmol::score::gridscore::potentials

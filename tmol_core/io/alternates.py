@@ -1,11 +1,9 @@
 """Alternate locations: one per linked group in PDB files, one residue per site."""
 
+from collections import Counter
 import io
 import warnings
-from collections import Counter
 
-import biotite.structure as struc
-import numpy as np
 from atomworks.constants import (
     ALTLOC_DEFAULT_IDS,
     CCD_MIRROR_PATH,
@@ -13,26 +11,36 @@ from atomworks.constants import (
     METAL_ELEMENTS,
 )
 from atomworks.io.utils.ccd import get_atom_names_for_residue
+import biotite.structure as struc
 from biotite.structure.io.pdb import PDBFile
+import numpy as np
 from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import connected_components
 from scipy.spatial import cKDTree
 
 LINK_DISTANCE = 2.2
 OVERLAP_DISTANCE = 1.2
+ION_SITE = 2.0
+
+
+def _is_lettered(altloc_ids):
+    return ~np.isin(altloc_ids, ALTLOC_DEFAULT_IDS)
+
+
+def _residue_ids(arr):
+    return np.unique(
+        np.rec.fromarrays([arr.chain_id, arr.res_id, arr.ins_code]), return_inverse=True
+    )[1]
 
 
 def _select_altlocs(atom_array):
     arr = atom_array
     altloc_ids = arr.altloc_id
-    is_alt = ~np.isin(altloc_ids, ALTLOC_DEFAULT_IDS)
+    is_alt = _is_lettered(altloc_ids)
     if not is_alt.any():
         return atom_array
-    _, res = np.unique(
-        np.rec.fromarrays([arr.chain_id, arr.res_id, arr.ins_code]),
-        return_inverse=True,
-    )
-    _, chain = np.unique(arr.chain_id, return_inverse=True)
+    res = _residue_ids(arr)
+    chain = np.unique(arr.chain_id, return_inverse=True)[1]
     is_heavy = ~np.isin(arr.element, HYDROGEN_LIKE_SYMBOLS)
     heavy = np.flatnonzero(is_heavy & np.isfinite(arr.coord).all(-1))
     defining = is_alt & (is_heavy | ~np.isin(res, res[is_alt & is_heavy]))
@@ -59,8 +67,7 @@ def _select_altlocs(atom_array):
     lacking = np.flatnonzero(defining & (pick[res] == ""))
     if len(lacking):
         options, option = np.unique(
-            np.rec.fromarrays([res[lacking], altloc_ids[lacking]]),
-            return_inverse=True,
+            np.rec.fromarrays([res[lacking], altloc_ids[lacking]]), return_inverse=True
         )
         kept = heavy[~is_alt[heavy] | (altloc_ids[heavy] == pick[res[heavy]])]
         probe = np.isin(lacking, heavy)
@@ -82,23 +89,18 @@ def _select_altlocs(atom_array):
 
 def _one_alternate(atoms):
     atoms = _select_altlocs(atoms)
-    lettered = ~np.isin(atoms.altloc_id, ALTLOC_DEFAULT_IDS)
-    _, residue = np.unique(
-        np.rec.fromarrays([atoms.chain_id, atoms.res_id, atoms.ins_code]),
-        return_inverse=True,
-    )
+    lettered, residue = _is_lettered(atoms.altloc_id), _residue_ids(atoms)
     name = np.full(residue.max() + 1, "", dtype=object)
     name[residue[lettered]] = atoms.res_name[lettered]
     name = name[residue]
+    has_name = name != ""
     keep = np.ones(len(atoms), dtype=bool)
-    for i in np.flatnonzero(~lettered & (name != "") & (atoms.res_name != name)):
-        standard, alternative, _ = get_atom_names_for_residue(
-            name[i], str(CCD_MIRROR_PATH or "")
-        )
+    for i in np.flatnonzero(~lettered & has_name & (atoms.res_name != name)):
+        std, alt, _ = get_atom_names_for_residue(name[i], str(CCD_MIRROR_PATH or ""))
         taken = (atoms.res_name == name) & (atoms.atom_name == atoms.atom_name[i])
         taken &= residue == residue[i]
-        keep[i] = atoms.atom_name[i] in standard | alternative and not taken.any()
-    atoms.res_name[name != ""] = name[name != ""].astype(atoms.res_name.dtype)
+        keep[i] = atoms.atom_name[i] in (std | alt) and not taken.any()
+    atoms.res_name[has_name] = name[has_name].astype(atoms.res_name.dtype)
     return atoms[keep]
 
 
@@ -109,27 +111,26 @@ def _pdb_lines_with_one_alternate(lines, model):
     text = io.StringIO("\n".join(lines))
     atoms = PDBFile.read(text).get_structure(model=model, altloc="all")
     in_model = np.cumsum([line.startswith("MODEL ") for line in lines]).clip(1) == model
-    atoms.set_annotation("line", np.flatnonzero(in_model & atom))
+    model_atom = in_model & atom
+    atoms.set_annotation("line", np.flatnonzero(model_atom))
     kept = _one_alternate(atoms)
-    edited = [
-        None if a else line for line, a in zip(lines, in_model & atom, strict=True)
-    ]
+    edited = [None if a else line for line, a in zip(lines, model_atom, strict=True)]
     for i, name in zip(kept.line, kept.res_name, strict=True):
         edited[i] = f"{lines[i][:17]}{name:>3}{lines[i][20:]}"
-    lettered = ~np.isin(kept.altloc_id, ALTLOC_DEFAULT_IDS)
+    lettered = _is_lettered(kept.altloc_id)
     fields = (kept.chain_id, kept.res_id.astype(str), kept.ins_code, kept.altloc_id)
     letters = set(zip(*(f[lettered] for f in fields), strict=True))
     residues = {letter[:3] for letter in letters}
     for i, line in enumerate(lines):
-        if line.startswith("LINK  "):
-            line = line.ljust(80)
-            partners = [
-                (line[at + 9], line[at + 10 : at + 14].strip())
-                + (line[at + 14].strip(), line[at + 4].strip())
-                for at in (12, 42)
-            ]
-            if any(p[3] and p[:3] in residues and p not in letters for p in partners):
-                edited[i] = None
+        if not line.startswith("LINK  "):
+            continue
+        s = line.ljust(80)
+        partners = [
+            (s[a + 9], s[a + 10 : a + 14].strip(), s[a + 14].strip(), s[a + 4].strip())
+            for a in (12, 42)
+        ]
+        if any(p[3] and p[:3] in residues and p not in letters for p in partners):
+            edited[i] = None
     return [line for line in edited if line is not None]
 
 
@@ -148,8 +149,8 @@ def _records_with_one_alternate(atom_records):
     atoms.set_annotation("record", np.arange(len(atoms)))
     atoms = struc.concatenate(
         [
-            _one_alternate(atoms[indices])
-            for indices in atom_records.groupby("modeli", sort=False).indices.values()
+            _one_alternate(atoms[idx])
+            for idx in atom_records.groupby("modeli", sort=False).indices.values()
         ]
     )
     atoms = atoms[np.argsort(atoms.record)]
@@ -157,15 +158,12 @@ def _records_with_one_alternate(atom_records):
     return kept.reset_index(drop=True)
 
 
-ION_SITE = 2.0
-
-
 def _one_residue_per_site(array):
     residue = struc.get_all_residue_positions(array)
     elements = np.char.upper(array.element.astype(str))
     heavy = ~np.isin(elements, HYDROGEN_LIKE_SYMBOLS) & np.isfinite(array.coord).all(-1)
-    categories = array.get_annotation_categories()
-    polymer = array.is_polymer if "is_polymer" in categories else ~array.hetero
+    cats = array.get_annotation_categories()
+    polymer = array.is_polymer if "is_polymer" in cats else ~array.hetero
     water = np.isin(array.res_name, ("HOH", "DOD", "WAT"))
     site = np.flatnonzero(heavy & ~polymer & ~water)
     if len(site) < 2:
@@ -189,17 +187,12 @@ def _one_residue_per_site(array):
     if not partners:
         return array
     first = struc.get_residue_starts(array)
-    occupancy = array.occupancy if "occupancy" in categories else np.ones(len(array))
-    alt = (
-        array.label_alt_id if "label_alt_id" in categories else np.full(len(array), "")
-    )
-    letter = np.where(np.isin(alt, ALTLOC_DEFAULT_IDS), "", alt)
+    occ = array.occupancy if "occupancy" in cats else np.ones(len(array))
+    alt = array.label_alt_id if "label_alt_id" in cats else np.full(len(array), "")
+    letter = np.where(_is_lettered(alt), alt, "")
     kept, dropped = set(), []
-    # the letter AtomWorks keeps elsewhere, then the more occupied, then file order
-    for r in sorted(
-        partners, key=lambda r: (letter[first[r]], -occupancy[first[r]], r)
-    ):
-        if r in partners and partners[r] & kept:
+    for r in sorted(partners, key=lambda r: (letter[first[r]], -occ[first[r]], r)):
+        if partners[r] & kept:
             dropped.append(r)
         else:
             kept.add(r)

@@ -28,48 +28,20 @@ def _atom_array() -> struc.AtomArray:
     return atoms
 
 
-def _stub_ipython_display(monkeypatch):
+def _stub_display(monkeypatch, viewer=None):
     display = SimpleNamespace(HTML=lambda data: SimpleNamespace(data=data))
     monkeypatch.setitem(sys.modules, "IPython", SimpleNamespace(display=display))
     monkeypatch.setitem(sys.modules, "IPython.display", display)
-
-
-def test_module_import_does_not_require_display_dependencies(monkeypatch):
-    module_path = Path(visualize.__file__)
-    spec = importlib.util.spec_from_file_location(
-        "_tmol_visualize_lazy_test", module_path
+    monkeypatch.setitem(
+        sys.modules,
+        "py3Dmol",
+        SimpleNamespace(view=lambda **kwargs: _Viewer() if viewer is None else viewer),
     )
-    assert spec is not None
-    module = importlib.util.module_from_spec(spec)
-    original_import = builtins.__import__
-
-    def guarded_import(name, *args, **kwargs):
-        if name == "py3Dmol" or name.startswith("IPython"):
-            raise AssertionError(f"optional dependency imported eagerly: {name}")
-        return original_import(name, *args, **kwargs)
-
-    monkeypatch.setattr(builtins, "__import__", guarded_import)
-    assert spec.loader is not None
-    spec.loader.exec_module(module)
-
-
-def test_biotite_atom_array_and_stack_are_written_as_pdb():
-    atoms = _atom_array()
-    pdb_text = visualize._pdb_text(atoms)
-    assert " GLY A   1" in pdb_text
-    assert len(visualize._first_model_atom_serials(pdb_text)) == len(atoms)
-
-    stack = struc.stack([atoms, atoms.copy()])
-    stack_text = visualize._pdb_text(stack)
-    assert "MODEL        1" in stack_text
-    assert "MODEL        2" in stack_text
 
 
 class _Viewer:
     def __init__(self):
-        self.models = []
-        self.styles = []
-        self.added_styles = []
+        self.models, self.styles, self.added_styles = [], [], []
 
     def addModel(self, text, file_format):
         self.models.append((text, file_format))
@@ -93,25 +65,43 @@ class _Viewer:
         return '<div class="mock-py3dmol-viewer"></div>'
 
 
+def test_module_import_does_not_require_display_dependencies(monkeypatch):
+    spec = importlib.util.spec_from_file_location(
+        "_tmol_visualize_lazy_test", Path(visualize.__file__)
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    original_import = builtins.__import__
+
+    def guarded_import(name, *args, **kwargs):
+        if name == "py3Dmol" or name.startswith("IPython"):
+            raise AssertionError(f"optional dependency imported eagerly: {name}")
+        return original_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", guarded_import)
+    spec.loader.exec_module(module)
+
+
+def test_biotite_atom_array_and_stack_are_written_as_pdb():
+    atoms = _atom_array()
+    pdb_text = visualize._pdb_text(atoms)
+    assert " GLY A   1" in pdb_text
+    assert len(visualize._first_model_atom_serials(pdb_text)) == len(atoms)
+    stack_text = visualize._pdb_text(struc.stack([atoms, atoms.copy()]))
+    assert "MODEL        1" in stack_text and "MODEL        2" in stack_text
+
+
 def test_view_highlights_validated_biotite_mask(monkeypatch):
     viewer = _Viewer()
-    monkeypatch.setitem(
-        sys.modules,
-        "py3Dmol",
-        SimpleNamespace(view=lambda **kwargs: viewer),
-    )
-
+    _stub_display(monkeypatch, viewer=viewer)
     result = visualize.view(
         _atom_array(),
         highlighted=numpy.array([False, True, False]),
         show_hover=False,
     )
-
-    assert result is viewer
-    assert viewer.models[0][1] == "pdb"
+    assert result is viewer and viewer.models[0][1] == "pdb"
     selection, style = viewer.added_styles[-1]
-    assert selection == {"serial": [2]}
-    assert set(style) == {"stick", "sphere"}
+    assert selection == {"serial": [2]} and set(style) == {"stick", "sphere"}
 
 
 @pytest.mark.parametrize(
@@ -123,48 +113,33 @@ def test_view_highlights_validated_biotite_mask(monkeypatch):
     ],
 )
 def test_view_rejects_invalid_highlight_masks(monkeypatch, mask, error):
-    monkeypatch.setitem(
-        sys.modules,
-        "py3Dmol",
-        SimpleNamespace(view=lambda **kwargs: _Viewer()),
-    )
+    _stub_display(monkeypatch)
     with pytest.raises(error):
         visualize.view(_atom_array(), highlighted=mask, show_hover=False)
 
 
 def test_switchable_view_escapes_payload_and_uses_unique_ids(monkeypatch):
-    _stub_ipython_display(monkeypatch)
-    monkeypatch.setitem(
-        sys.modules,
-        "py3Dmol",
-        SimpleNamespace(view=lambda **kwargs: _Viewer()),
-    )
+    _stub_display(monkeypatch)
     unsafe = "</script><img src=x onerror=alert(1)>"
     first = visualize.switchable_view({"before": "ATOM\n"}, notes={"before": unsafe})
     second = visualize.switchable_view({"before": "ATOM\n"})
-
-    assert unsafe not in first.data
-    assert "&lt;/script&gt;" in first.data
-    first_match = re.search(r'id="(tmol-switch-[a-f0-9]+)"', first.data)
-    second_match = re.search(r'id="(tmol-switch-[a-f0-9]+)"', second.data)
-    assert first_match is not None
-    assert second_match is not None
-    first_id = first_match.group(1)
-    second_id = second_match.group(1)
-    assert first_id != second_id
-    assert "mock-py3dmol-viewer" in first.data
-    assert "visibility:visible" in first.data
-    assert "window.dispatchEvent(new Event('resize'))" in first.data
+    assert unsafe not in first.data and "&lt;/script&gt;" in first.data
+    m1 = re.search(r'id="(tmol-switch-[a-f0-9]+)"', first.data)
+    m2 = re.search(r'id="(tmol-switch-[a-f0-9]+)"', second.data)
+    assert m1 is not None and m2 is not None and m1.group(1) != m2.group(1)
+    for snippet in (
+        "mock-py3dmol-viewer",
+        "visibility:visible",
+        "window.dispatchEvent(new Event('resize'))",
+    ):
+        assert snippet in first.data
 
 
-def test_selection_gallery_uses_one_switchable_viewer_and_escapes_payload(
-    monkeypatch,
-):
-    _stub_ipython_display(monkeypatch)
+def test_selection_gallery_uses_one_switchable_viewer_and_escapes_payload(monkeypatch):
+    _stub_display(monkeypatch)
     atoms = _atom_array()
-    unsafe_label = "</script><selected>"
-    unsafe_note = "</script><note>"
-    first = visualize.selection_gallery(
+    unsafe_label, unsafe_note = "</script><selected>", "</script><note>"
+    g1 = visualize.selection_gallery(
         atoms,
         {
             unsafe_label: numpy.array([False, True, False]),
@@ -172,25 +147,24 @@ def test_selection_gallery_uses_one_switchable_viewer_and_escapes_payload(
         },
         notes={unsafe_label: unsafe_note},
     )
-    second = visualize.selection_gallery(
+    g2 = visualize.selection_gallery(
         atoms, {"other": numpy.array([True, False, False])}
     )
-
-    assert unsafe_label not in first.data
-    assert unsafe_note not in first.data
-    assert r"\u003c/script\u003e\u003cselected\u003e" in first.data
-    assert r"\u003c/script\u003e\u003cnote\u003e" in first.data
-    assert '"serials": [2]' in first.data
-    assert '"serials": [1, 2, 3]' in first.data
-    assert first.data.count("$3Dmol.createViewer") == 1
-    assert "viewer.zoomTo(selection, 400)" in first.data
-    assert "noteElement.textContent = preset.note" in first.data
-    assert 'button.addEventListener("click"' in first.data
-    first_match = re.search(r'id="(tmol-selection-[a-f0-9]+)"', first.data)
-    second_match = re.search(r'id="(tmol-selection-[a-f0-9]+)"', second.data)
-    assert first_match is not None
-    assert second_match is not None
-    assert first_match.group(1) != second_match.group(1)
+    assert unsafe_label not in g1.data and unsafe_note not in g1.data
+    for snippet in (
+        r"\u003c/script\u003e\u003cselected\u003e",
+        r"\u003c/script\u003e\u003cnote\u003e",
+        '"serials": [2]',
+        '"serials": [1, 2, 3]',
+        "viewer.zoomTo(selection, 400)",
+        "noteElement.textContent = preset.note",
+        'button.addEventListener("click"',
+    ):
+        assert snippet in g1.data
+    assert g1.data.count("$3Dmol.createViewer") == 1
+    gm1 = re.search(r'id="(tmol-selection-[a-f0-9]+)"', g1.data)
+    gm2 = re.search(r'id="(tmol-selection-[a-f0-9]+)"', g2.data)
+    assert gm1 is not None and gm2 is not None and gm1.group(1) != gm2.group(1)
 
 
 def test_query_selection_uses_mask_method_when_available():

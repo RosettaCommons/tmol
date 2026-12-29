@@ -87,17 +87,10 @@ def copy_conformer_rows(
 
 
 _INT64_TABLES = frozenset(
-    (
-        "rotprob_table_sizes",
-        "rotprob_table_strides",
-        "rotmean_table_sizes",
-        "rotmean_table_strides",
-        "semirot_table_sizes",
-        "semirot_table_strides",
-        "n_rotamers_for_tableset",
-        "sorted_rotamer_2_rotamer",
-    )
-)
+    f"{table}_table_{field}"
+    for table in ("rotprob", "rotmean", "semirot")
+    for field in ("sizes", "strides")
+) | {"n_rotamers_for_tableset", "sorted_rotamer_2_rotamer"}
 
 
 def _sampling_array(value, dtype, wide=False):
@@ -129,12 +122,9 @@ class SamplingStorage:
     def host(self, dtype):
         dtype = np.dtype(dtype)
         if dtype not in self._host:
+            db = self.tables.sampling_db
             arrays = tuple(
-                np.ascontiguousarray(
-                    _sampling_array(
-                        self.tables.sampling_db[n], dtype, n in _INT64_TABLES
-                    )
-                )
+                np.ascontiguousarray(_sampling_array(db[n], dtype, n in _INT64_TABLES))
                 for n in _TABLE_ARGUMENTS
             )
             for v in arrays:

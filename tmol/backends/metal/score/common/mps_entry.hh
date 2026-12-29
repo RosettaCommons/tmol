@@ -2,13 +2,8 @@
 
 #include <tmol/native_scores.hh>
 
-// Buffer bindings for a Metal entry point.
-//
-// A context's views arrive as positional untyped buffers (see mps_launch.hh),
-// so every entry spells out the same `device void* bK [[buffer(K)]]` run and
-// gathers it into an array. TMOL_MPS_BIND_<N> is that run for N views and
-// TMOL_MPS_PTRS_<N> the matching initializer; <N> must equal the context's
-// n_views, which the entry static_asserts.
+// BIND_N declares N positional buffers. PTRS_N collects them in visit order.
+// Each entry checks N against its context’s n_views.
 
 #define TMOL_MPS_BIND_1 device void* b1 [[buffer(1)]]
 #define TMOL_MPS_BIND_2 TMOL_MPS_BIND_1, device void* b2 [[buffer(2)]]
@@ -72,12 +67,8 @@
 #define TMOL_MPS_PTRS_29 TMOL_MPS_PTRS_28, b29
 #define TMOL_MPS_PTRS_30 TMOL_MPS_PTRS_29, b30
 
-// The block-pair candidate a list-walking entry scores, read from a compact
-// block-neighbor list ([count, candidate...]; see
-// sphere_overlap::mps_launch_block_neighbors). The grid covers the list's
-// capacity because the count lives on the device; a threadgroup past it
-// returns before touching shared memory or a barrier, so every thread of the
-// group leaves together.
+// The grid covers capacity. Exit uniformly before barriers past the device
+// count in slot zero of [count, candidate...].
 #define TMOL_MPS_BLOCK_NEIGHBOR_CANDIDATE(VAR, NEIGHBORS, CTA) \
   if (int(CTA) >= int((NEIGHBORS)[0])) return;                 \
   int const VAR = int((NEIGHBORS)[int(CTA) + 1])

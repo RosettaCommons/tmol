@@ -1,193 +1,153 @@
 """Terminus patches generated for one nonstandard polymer residue.
 
-The database's termini patches are written for an alpha backbone: they assume
-the residue's only carbonyl is the one the chain leaves through, that the names
-they give the atoms they add are free, and that a chain end is an ammonium and
-a carboxylate. None of that holds generally -- a gamma-linked acid keeps an
-intact alpha carbonyl called O, and an aromatic amine is not basic enough to be
-charged at physiological pH.
-
-A residue whose backbone is not alpha therefore carries its own copies. The
-terminal form is built as a molecule and put through the same steps the residue
-itself went through: Dimorphite decides its protonation, the ligand typer its
-atom types, and MMFF94 its charges. None of those need a conformer, so no
-structure is generated for it.
+Adapt alpha-backbone templates to the residue's available names and terminal
+chemistry. For example, a gamma-linked acid keeps its alpha carbonyl O, and
+an aromatic amine may remain neutral. Dimorphite, ligand typing and MMFF94
+provide protonation, atom types and charges without a conformer.
 """
 
 import logging
 import math
 
 import attr
+from rdkit import Chem
 
 from tmol_core.chemical import Atom, VariantScope
-from tmol_core.chemical.patching import RestypeGraphBuilder, _pattern_namemaps
+from tmol_core.chemical.patching import (
+    RestypeGraphBuilder,
+    _compile_nx_resgraph,
+    _pattern_namemaps,
+)
 from tmol_core.extern.pysmiles import read_smiles
-from tmol_core.ligand._graph_utils import _atom_type_elements, _bond_adjacency
+from tmol_core.ligand import (
+    _atom_typing,
+    _detect,
+    _polymer_profile,
+    _structure_to_smiles,
+)
+from tmol_core.ligand._graph_utils import (
+    _atom_type_elements,
+    _bond_adjacency,
+    _component,
+    _reserve_chi_name,
+    _residue_types,
+)
 from tmol_core.ligand._rdkit_backend import mmff94_charges
 
 logger = logging.getLogger(__name__)
 
 _PLACEHOLDER = "<"
 _PLANAR_ANGLE = 120.0
-
-
-def _renamed(name, renames):
-    """A patch's own atom name, remapped; pattern placeholders pass through."""
-    if not isinstance(name, str) or name.startswith(_PLACEHOLDER):
-        return name
-    return renames.get(name, name)
-
-
-def _free_name(wanted, taken):
-    """``wanted`` if the residue does not use it, else the first free suffix."""
-    if wanted not in taken:
-        return wanted
-    for suffix in range(1, 10):
-        candidate = f"{wanted}{suffix}"
-        if candidate not in taken:
-            return candidate
-    raise ValueError(f"no free name for {wanted}")
+_PLANAR_HYBS = (
+    Chem.rdchem.HybridizationType.SP2,
+    Chem.rdchem.HybridizationType.SP,
+)
 
 
 def _terminus_templates(chemdb, profile):
-    """The database patches this backbone's chain ends are modelled on.
-
-    Which connection a patch acts on is read from the one it removes, so a
-    nucleotide's 5' and 3' ends are found the same way a peptide's two are,
-    without either being named here.
-    """
-    base = profile.terminus_template_backbone
-    grouped: dict = {}
+    base, grouped = profile.terminus_template_backbone, {}
     for variant in chemdb.variants:
-        types = variant.applies_to.backbone_types
-        # a patch scoped to named types is theirs alone (nterm_neutral, built per type)
+        scope = variant.applies_to
         if (
-            types is None
-            or base not in types
-            or variant.applies_to.base_names is not None
+            scope.backbone_types is None
+            or base not in scope.backbone_types
+            or scope.base_names is not None
         ):
             continue
-        removed = " ".join(str(a) for a in variant.remove_atoms)
-        if "{down}" in removed:
-            connection = profile.down
-        elif "{up}" in removed:
-            connection = profile.up
-        else:
-            continue
-        if connection is None:
-            continue
-        grouped.setdefault((variant.display_name, connection), []).append(variant)
+        removed = " ".join(map(str, variant.remove_atoms))
+        conn = (
+            profile.down
+            if "{down}" in removed
+            else profile.up if "{up}" in removed else None
+        )
+        if conn is not None:
+            grouped.setdefault((variant.display_name, conn), []).append(variant)
     return grouped
 
 
-def _added_heavy_elements(template, element_of):
-    """The elements of the heavy atoms a patch template adds."""
-    return {element_of.get(a.atom_type, "") for a in template.add_atoms} - {"", "H"}
+def _added_elements(template, element_of):
+    return [element_of.get(a.atom_type, "") for a in template.add_atoms]
 
 
-def _template_for(residue_type, connection_atom, candidates):
-    """Which of several patches sharing a display name this residue takes.
-
-    They are told apart by their pattern -- an amine's from a substituted
-    amine's. The pattern is not matched here, so they are told apart by the
-    same thing it tests: whether the connection carries a hydrogen.
-    """
-    if len(candidates) == 1:
-        return candidates[0]
-    hydrogens = {a.name for a in residue_type.atoms if a.atom_type.startswith("H")}
-    protonated = any(
-        connection_atom in bond[:2] and set(bond[:2]) & hydrogens
-        for bond in residue_type.bonds
-    )
-    # the patch that removes a hydrogen is the one written for a connection
-    #    that has one; where none is removed, the connection is substituted
-    for candidate in candidates:
-        removes_hydrogen = any(
-            r.strip("<>").startswith("H") for r in candidate.remove_atoms
-        )
-        if removes_hydrogen == protonated:
-            return candidate
-    return candidates[0]
-
-
-def _renumbered_chi(template, chi_taken):
-    """The template's chi, renumbered past the ones this residue already has.
-
-    A generated patch copies its template verbatim, so a residue with more chi
-    than the backbone the template was written for would be given a second
-    torsion under a name it already uses. ``chi_taken`` spans every patch of
-    one residue, because two of them can apply at once.
-    """
-    renumbered = {}
-    for torsion in template.add_torsions:
-        if not torsion.name.startswith("chi"):
-            continue
-        number = 1
-        while f"chi{number}" in chi_taken:
-            number += 1
-        renumbered[torsion.name] = f"chi{number}"
-        chi_taken.add(f"chi{number}")
-    return (
-        tuple(
-            attr.evolve(t, name=renumbered.get(t.name, t.name))
-            for t in template.add_torsions
+def _connection_placeholder(template, add_atoms):
+    added = {a.name for a in add_atoms}
+    return next(
+        (
+            ic.parent
+            for ic in template.icoors
+            if ic.name in added and str(ic.parent).startswith(_PLACEHOLDER)
         ),
-        tuple(
-            attr.evolve(c, chi_dihedral=renumbered.get(c.chi_dihedral, c.chi_dihedral))
-            for c in template.add_chi_samples
-        ),
+        None,
     )
 
 
 def _rename_patch(
-    template,
-    residue_type,
-    renames,
-    name,
-    add_atoms,
-    chemistry,
-    connection_atom,
-    chi_taken,
+    template, residue_type, renames, add_atoms, chemistry, site, chi_taken
 ):
-    """``template`` with its added atoms renamed and scoped to one residue."""
     added_names = {a.name for a in add_atoms}
-    modify_atoms = _retyped_atoms(
-        template, residue_type, chemistry, connection_atom, add_atoms
+    omitted = {a.name for a in template.add_atoms} - added_names
+    site_type = chemistry["site_type"]
+    modify_atoms = list(
+        {
+            a.name: attr.evolve(a, atom_type=site_type) for a in template.modify_atoms
+        }.values()
     )
-    add_torsions, add_chi_samples = _renumbered_chi(template, chi_taken)
+    if (
+        not modify_atoms
+        and _residue_types(residue_type).get(site) != site_type
+        and (ph := _connection_placeholder(template, add_atoms)) is not None
+    ):
+        modify_atoms = [Atom(name=ph, atom_type=site_type)]
+    renumbered = {
+        t.name: _reserve_chi_name(chi_taken)
+        for t in template.add_torsions
+        if t.name.startswith("chi")
+    }
+    planar_theta = (
+        math.radians(180.0 - _PLANAR_ANGLE) if chemistry["site_is_planar"] else None
+    )
+
+    def rn(x):
+        return (
+            renames.get(x, x)
+            if isinstance(x, str) and not x.startswith(_PLACEHOLDER)
+            else x
+        )
+
     return attr.evolve(
         template,
-        name=name,
-        add_torsions=add_torsions,
-        add_chi_samples=add_chi_samples,
-        add_atoms=tuple(
-            attr.evolve(a, name=_renamed(a.name, renames)) for a in add_atoms
+        name=f"{residue_type.name}_{template.name}",
+        add_torsions=tuple(
+            attr.evolve(t, name=renumbered.get(t.name, t.name))
+            for t in template.add_torsions
         ),
+        add_chi_samples=tuple(
+            attr.evolve(c, chi_dihedral=renumbered.get(c.chi_dihedral, c.chi_dihedral))
+            for c in template.add_chi_samples
+        ),
+        add_atoms=tuple(attr.evolve(a, name=rn(a.name)) for a in add_atoms),
         add_atom_aliases=tuple(
-            attr.evolve(a, name=_renamed(a.name, renames))
+            attr.evolve(a, name=rn(a.name))
             for a in template.add_atom_aliases
             if a.name in added_names
         ),
         modify_atoms=tuple(modify_atoms),
         add_bonds=tuple(
-            tuple(_renamed(x, renames) for x in bond)
+            tuple(rn(x) for x in bond)
             for bond in template.add_bonds
             if all(
-                not isinstance(x, str)
-                or x.startswith(_PLACEHOLDER)
-                or x in added_names
-                or x not in {a.name for a in template.add_atoms}
+                not isinstance(x, str) or x.startswith(_PLACEHOLDER) or x not in omitted
                 for x in bond[:2]
             )
         ),
         icoors=tuple(
             attr.evolve(
                 ic,
-                name=_renamed(ic.name, renames),
-                parent=_renamed(ic.parent, renames),
-                grand_parent=_renamed(ic.grand_parent, renames),
-                great_grand_parent=_renamed(ic.great_grand_parent, renames),
-                theta=_terminal_theta(ic.theta, chemistry),
+                name=rn(ic.name),
+                parent=rn(ic.parent),
+                grand_parent=rn(ic.grand_parent),
+                great_grand_parent=rn(ic.great_grand_parent),
+                theta=ic.theta if planar_theta is None else planar_theta,
             )
             for ic in template.icoors
             if ic.name.startswith(_PLACEHOLDER) or ic.name in added_names
@@ -196,350 +156,171 @@ def _rename_patch(
     )
 
 
-def _terminal_theta(theta, chemistry):
-    """The icoor angle at the connection, set by whether it is planar.
-
-    An icoor's theta is the supplement of the bond angle it builds, so a
-    tetrahedral site's 109.5 degrees is stored as 70.5. The database's patches
-    carry the tetrahedral value throughout, which is wrong at a nitrogen that
-    stays planar because it is not basic enough to protonate.
-    """
-    if not chemistry["site_is_planar"]:
-        return theta
-    return math.radians(180.0 - _PLANAR_ANGLE)
-
-
-def _connection_placeholder(template, add_atoms):
-    """How the template's pattern refers to the atom the group hangs off.
-
-    A patch names atoms of the residue by the placeholders its pattern binds,
-    never by their real names, since it has to work on every residue it
-    matches. The connection is whatever the added atoms are built against.
-    """
-    added = {a.name for a in add_atoms}
-    for icoor in template.icoors:
-        if icoor.name in added and str(icoor.parent).startswith(_PLACEHOLDER):
-            return icoor.parent
-    return None
-
-
-def _retyped_atoms(template, residue_type, chemistry, connection_atom, add_atoms):
-    """The connection's type, where the terminal form changes it.
-
-    Nothing further out: a terminal form's typing beyond the site is the
-    residue's own, and the patch has no business restating it.
-    """
-    retyped = {
-        a.name: attr.evolve(a, atom_type=chemistry["site_type"])
-        for a in template.modify_atoms
-    }
-    if retyped:
-        return list(retyped.values())
-
-    current = {a.name: a.atom_type for a in residue_type.atoms}
-    if current.get(connection_atom) == chemistry["site_type"]:
-        return []
-    placeholder = _connection_placeholder(template, add_atoms)
-    if placeholder is None:
-        return []
-    return [Atom(name=placeholder, atom_type=chemistry["site_type"])]
-
-
-def _cap_subtree(profile, root):
-    """The cap atoms hanging off ``root``, including it."""
-    if root is None:
-        return set()
-    by_parent = {}
-    for cap in profile.caps:
-        by_parent.setdefault(cap.bond_to, []).append(cap.name)
-    reached, stack = set(), [root]
-    while stack:
-        name = stack.pop()
-        if name in reached:
-            continue
-        reached.add(name)
-        stack.extend(by_parent.get(name, ()))
-    return reached
-
-
-def _terminal_cap_profile(profile, element_of, template, at_down):
-    """Return ``profile`` with one chain end capped as a terminus instead of a stub."""
-    partner = profile.down_partner if at_down else profile.up_partner
-    if partner is None:
-        return None
-    added = {element_of.get(a.atom_type, "") for a in template.add_atoms}
-    dropped = _cap_subtree(profile, partner)
-    kept = [cap for cap in profile.caps if cap.name not in dropped]
-    heavy = sorted(added - {"H"})
-    if heavy:
-        if len(heavy) != 1:
-            return None
-        stub = next(cap for cap in profile.caps if cap.name == partner)
-        kept.append(attr.evolve(stub, element=heavy[0], bond_order="SINGLE"))
-    return attr.evolve(profile, caps=tuple(kept))
-
-
-def _pattern_binding(chemdb, residue_type, template, element_of=None):
-    """Map template pattern placeholders to residue atom names when uniquely bound."""
-    elements = {a.atom_type: "" for a in residue_type.atoms} | (
-        _atom_type_elements(chemdb) if element_of is None else element_of
-    )
-    patchgraph = read_smiles(
-        template.pattern, explicit_hydrogen=True, do_fill_valence=False
-    )
-    namemaps = _pattern_namemaps(
-        template,
-        RestypeGraphBuilder(elements).from_raw_res(residue_type),
-        patchgraph,
-        residue_type,
-    )
-    return namemaps[0] if len(namemaps) == 1 else None
-
-
-def _atoms_the_patch_strips(template, residue_type, binding, element_of):
-    """Heavy residue atoms removed outright (not replaced by same-element atoms)."""
-    if binding is None:
-        return frozenset()
-    added = _added_heavy_elements(template, element_of)
-    removed = {binding.get(str(a)) for a in template.remove_atoms}
-    types = {a.name: a.atom_type for a in residue_type.atoms}
-    return frozenset(
-        name
-        for name in removed
-        if name in types
-        and element_of.get(types[name], "") not in ("", "H")
-        and element_of.get(types[name], "") not in added
-    )
-
-
-def _terminal_chemistry(
+def _terminal_chemistry(  # noqa: C901
     atom_array,
     residue_type,
     profile,
-    chemdb,
     template,
     connection,
     ph,
     *,
-    element_of=None,
-    binding=None,
+    element_of,
+    binding,
 ):
     """Compute protonation, atom types, and MMFF94 charges of the terminal form."""
-    from rdkit import Chem
-
-    from tmol_core.ligand._atom_typing import (
-        _assign_tmol_atom_types,
-        _sanitize_tolerant,
-    )
-    from tmol_core.ligand._detect import _dimorphite_protonate_smiles
-    from tmol_core.ligand._polymer_profile import _cap_residue
-    from tmol_core.ligand._structure_to_smiles import ligand_smiles_from_atom_array
-
-    if element_of is None:
-        element_of = _atom_type_elements(chemdb)
-    terminal = _terminal_cap_profile(
-        profile, element_of, template, connection == profile.down
-    )
-    if terminal is None:
+    partner = profile.down_partner if connection == profile.down else profile.up_partner
+    if partner is None:
         return None
-    capped, _cap_names = _cap_residue(atom_array, terminal)
-
-    if binding is None:
-        binding = _pattern_binding(chemdb, residue_type, template, element_of)
-    stripped = _atoms_the_patch_strips(template, residue_type, binding, element_of)
-    if stripped:
-        capped = capped[[str(n) not in stripped for n in capped.atom_name]]
-
+    by_parent: dict = {partner: []}
+    for cap in profile.caps:
+        by_parent.setdefault(cap.bond_to, []).append(cap.name)
+        by_parent.setdefault(cap.name, [])
+    dropped = _component(by_parent, partner)
+    kept = [cap for cap in profile.caps if cap.name not in dropped]
+    added_non_h = set(_added_elements(template, element_of)) - {"H"}
+    added_heavy = added_non_h - {""}
+    if added_non_h:
+        if len(added_non_h) != 1:
+            return None
+        stub = next(cap for cap in profile.caps if cap.name == partner)
+        kept.append(
+            attr.evolve(stub, element=next(iter(added_non_h)), bond_order="SINGLE")
+        )
+    capped, _ = _polymer_profile._cap_residue(
+        atom_array, attr.evolve(profile, caps=tuple(kept))
+    )
     site_name = connection[1]
-    placeholder = _connection_placeholder(template, template.add_atoms)
-    if binding is not None and placeholder is not None:
-        site_name = binding.get(str(placeholder), site_name)
+    if binding is not None:
+        types, keep = _residue_types(residue_type), added_heavy | {"", "H"}
+        removed = {binding.get(str(a)) for a in template.remove_atoms}
+        if stripped := {
+            n
+            for n in removed & types.keys()
+            if element_of.get(types[n], "") not in keep
+        }:
+            capped = capped[[str(n) not in stripped for n in capped.atom_name]]
+        if (
+            ph_name := _connection_placeholder(template, template.add_atoms)
+        ) is not None:
+            site_name = binding.get(str(ph_name), site_name)
 
     names = [str(n) for n in capped.atom_name]
     if site_name not in names:
         return None
-    connection_index = names.index(site_name)
-
-    smiles = ligand_smiles_from_atom_array(capped, with_atom_map=True)
-    mol = Chem.MolFromSmiles(_dimorphite_protonate_smiles(smiles, ph=ph))
-    if mol is None:
+    smiles = _structure_to_smiles.ligand_smiles_from_atom_array(
+        capped, with_atom_map=True
+    )
+    if (
+        mol := Chem.MolFromSmiles(_detect._dimorphite_protonate_smiles(smiles, ph=ph))
+    ) is None:
         return None
     mol = Chem.AddHs(mol)
-    _sanitize_tolerant(mol)
+    _atom_typing._sanitize_tolerant(mol)
     # Compute charges before typing, which may rewrite bond orders in place.
-    charges = mmff94_charges(mol)
-    if charges is None:
+    if (charges := mmff94_charges(mol)) is None:
         return None
-    types = _assign_tmol_atom_types(mol)
-
-    by_index = {t.index: t for t in types}
-    site = next(
-        (a for a in mol.GetAtoms() if a.GetAtomMapNum() == connection_index + 1), None
-    )
-    if site is None:
+    by_index = {t.index: t for t in _atom_typing._assign_tmol_atom_types(mol)}
+    target_map = names.index(site_name) + 1
+    if (
+        site := next(
+            (a for a in mol.GetAtoms() if a.GetAtomMapNum() == target_map), None
+        )
+    ) is None:
         return None
     hydrogens = [n for n in site.GetNeighbors() if n.GetAtomicNum() == 1]
-    return {
-        "measured": True,
-        "element_of": element_of,
-        "mainchain": frozenset(profile.mainchain_atoms or ()),
-        "added_elements": _added_heavy_elements(template, element_of),
-        "n_hydrogens": len(hydrogens),
-        "hydrogen_type": (
-            by_index[hydrogens[0].GetIdx()].atom_type if hydrogens else None
-        ),
-        "hydrogen_charge": (charges[hydrogens[0].GetIdx()] if hydrogens else 0.0),
-        "site_type": by_index[site.GetIdx()].atom_type,
-        "site_charge": charges[site.GetIdx()],
-        "site_is_planar": _is_planar(site),
-        "heavy": _terminal_heavy_atoms(
-            site,
-            names,
-            by_index,
-            charges,
-            {a.name for a in residue_type.atoms},
-            atom_array,
-            site_name,
-        ),
-        **_charges_by_atom(mol, names, charges),
-    }
-
-
-def _charges_by_atom(mol, names, charges):
-    """The terminal molecule's charges, keyed by what the residue calls its atoms.
-
-    Its hydrogens were all regenerated, so they have no names of their own and
-    are keyed by the heavy atom they hang off. Hydrogens on one atom are
-    interchangeable, so the order within a parent does not matter.
-    """
+    first_h = hydrogens[0].GetIdx() if hydrogens else None
     heavy_charge, hydrogen_charge = {}, {}
     for atom in mol.GetAtoms():
-        if atom.GetAtomicNum() == 1:
-            parents = [n for n in atom.GetNeighbors() if n.GetAtomicNum() != 1]
-            if not parents:
-                continue
-            source = parents[0].GetAtomMapNum() - 1
-            if 0 <= source < len(names):
-                hydrogen_charge.setdefault(names[source], []).append(
+        is_h = atom.GetAtomicNum() == 1
+        parent = (
+            next((n for n in atom.GetNeighbors() if n.GetAtomicNum() != 1), None)
+            if is_h
+            else atom
+        )
+        if parent is not None and 0 <= (src := parent.GetAtomMapNum() - 1) < len(names):
+            if is_h:
+                hydrogen_charge.setdefault(names[src], []).append(
                     charges[atom.GetIdx()]
                 )
-            continue
-        source = atom.GetAtomMapNum() - 1
-        if 0 <= source < len(names):
-            heavy_charge[names[source]] = charges[atom.GetIdx()]
-    return {"heavy_charge": heavy_charge, "hydrogen_charge_by_parent": hydrogen_charge}
-
-
-def _is_planar(atom):
-    """Whether the atom's geometry is trigonal rather than tetrahedral."""
-    from rdkit import Chem
-
-    return atom.GetHybridization() in (
-        Chem.rdchem.HybridizationType.SP2,
-        Chem.rdchem.HybridizationType.SP,
-    )
-
-
-def _terminal_heavy_atoms(
-    site, names, by_index, charges, base_names, atom_array, site_name
-):
-    """The heavy atoms bonded to the connection, typed and charged.
-
-    ``in_base`` says whether the residue already has the atom: the ones it does
-    not are what the patch adds, and the ones it does may be retyped by having
-    a terminal group next to them.
-    """
+            else:
+                heavy_charge[names[src]] = charges[atom.GetIdx()]
     source_names = list(atom_array.atom_name)
-    neighbors, _ = atom_array.bonds.get_bonds(source_names.index(site_name))
     displaced = {
         str(atom_array.atom_name[i]): str(atom_array.element[i])
-        for i in neighbors
+        for i in atom_array.bonds.get_bonds(source_names.index(site_name))[0]
         if atom_array.element[i] != "H" and atom_array.atom_name[i] not in names
     }
-    out = []
-    for neighbour in site.GetNeighbors():
-        if neighbour.GetAtomicNum() == 1:
+    base_names, heavy = {a.name for a in residue_type.atoms}, []
+    for nbr in site.GetNeighbors():
+        if nbr.GetAtomicNum() == 1 or (typed := by_index.get(nbr.GetIdx())) is None:
             continue
-        source = neighbour.GetAtomMapNum() - 1
+        source, element = nbr.GetAtomMapNum() - 1, nbr.GetSymbol()
         name = names[source] if 0 <= source < len(names) else None
-        typed = by_index.get(neighbour.GetIdx())
-        if typed is None:
-            continue
         input_name = name if name in source_names else None
-        # Capping replaces a terminal leaving atom with a synthetic stub.
-        # Recover its name only when the local chemistry identifies it uniquely.
-        if input_name is None:
-            candidates = [n for n, e in displaced.items() if e == neighbour.GetSymbol()]
-            if len(candidates) == 1:
-                input_name = candidates[0]
-                del displaced[input_name]
-        out.append(
+        if (
+            input_name is None
+            and len(cands := [n for n, e in displaced.items() if e == element]) == 1
+        ):
+            input_name = cands[0]
+            del displaced[input_name]
+        heavy.append(
             {
                 "name": name,
                 "input_name": input_name,
                 "in_base": name in base_names,
-                "element": neighbour.GetSymbol(),
+                "element": element,
                 "atom_type": typed.atom_type,
-                "charge": charges[neighbour.GetIdx()],
+                "charge": charges[nbr.GetIdx()],
             }
         )
-    return out
+    return {
+        "measured": True,
+        "element_of": element_of,
+        "mainchain": frozenset(profile.mainchain_atoms or ()),
+        "added_elements": added_heavy,
+        "n_hydrogens": len(hydrogens),
+        "hydrogen_type": by_index[first_h].atom_type if hydrogens else None,
+        "hydrogen_charge": charges[first_h] if hydrogens else 0.0,
+        "site_type": by_index[site.GetIdx()].atom_type,
+        "site_charge": charges[site.GetIdx()],
+        "site_is_planar": site.GetHybridization() in _PLANAR_HYBS,
+        "heavy": heavy,
+        "heavy_charge": heavy_charge,
+        "hydrogen_charge_by_parent": hydrogen_charge,
+    }
 
 
-def _fallback_chemistry(
-    residue_type, base_charges, template, connection_atom, chemdb, element_of=None
-):
+def _fallback_chemistry(residue_type, base_charges, template, site, element_of):
     """Describe a terminal group from the residue's own atoms when capping fails."""
-    if element_of is None:
-        element_of = _atom_type_elements(chemdb)
-    types = {a.name: a.atom_type for a in residue_type.atoms}
-    added_elements = _added_heavy_elements(template, element_of)
-    neighbours = [
-        other
-        for bond in residue_type.bonds
-        for atom, other in (bond[:2], bond[1::-1])
-        if atom == connection_atom
-    ]
-
-    def like(predicate, candidates):
-        return next(
-            (name for name in candidates if name in types and predicate(types[name])),
-            None,
-        )
-
-    heavy_source = like(lambda t: element_of.get(t, "") in added_elements, neighbours)
-    hydrogen_source = like(lambda t: element_of.get(t, "") == "H", neighbours) or like(
-        lambda t: element_of.get(t, "") == "H", types
+    types, added = _residue_types(residue_type), _added_elements(template, element_of)
+    added_elements = set(added) - {"", "H"}
+    neighbours = _bond_adjacency(residue_type.bonds).get(site, ())
+    elements = {n: element_of.get(t, "") for n, t in types.items()}
+    heavy_src = next((n for n in neighbours if elements.get(n) in added_elements), None)
+    h_src = next((n for n in neighbours if elements.get(n) == "H"), None) or next(
+        (n for n, e in elements.items() if e == "H"), None
     )
-    if (heavy_source is None and added_elements) or (
-        hydrogen_source is None and not added_elements
-    ):
+    if (heavy_src if added_elements else h_src) is None:
         return None
-
-    n_heavy = sum(
-        element_of.get(a.atom_type, "") in added_elements for a in template.add_atoms
-    )
     return {
         "measured": False,
         "element_of": element_of,
         "added_elements": added_elements,
-        "n_hydrogens": sum(
-            element_of.get(a.atom_type, "") == "H" for a in template.add_atoms
-        ),
-        "hydrogen_type": types.get(hydrogen_source),
-        "hydrogen_charge": base_charges.get(hydrogen_source, 0.0),
-        "site_type": types.get(connection_atom),
-        "site_charge": base_charges.get(connection_atom, 0.0),
+        "n_hydrogens": added.count("H"),
+        "hydrogen_type": types.get(h_src),
+        "hydrogen_charge": base_charges.get(h_src, 0.0),
+        "site_type": types.get(site),
+        "site_charge": base_charges.get(site, 0.0),
         "site_is_planar": False,
         "heavy": [
             {
                 "name": None,
                 "in_base": False,
-                "element": element_of.get(types[heavy_source], ""),
-                "atom_type": types[heavy_source],
-                "charge": base_charges.get(heavy_source, 0.0),
+                "element": elements[heavy_src],
+                "atom_type": types[heavy_src],
+                "charge": base_charges.get(heavy_src, 0.0),
             }
-            for _ in range(n_heavy)
+            for _ in range(sum(e in added_elements for e in added))
         ],
     }
 
@@ -550,17 +331,41 @@ def _terminus_patches(
     """Build per-end terminus patches and chemistry records for one polymer residue."""
     if profile.down is None or profile.up is None:
         return []
-
     element_of = _atom_type_elements(chemdb)
     base_names = {a.name for a in residue_type.atoms}
-    added_names = set()
+    added_names, generated, graph = set(), [], None
     chi_taken = {t.name for t in residue_type.torsions}
-    generated = []
     for (display_name, connection), candidates in _terminus_templates(
         chemdb, profile
     ).items():
-        template = _template_for(residue_type, connection[1], candidates)
-        binding = _pattern_binding(chemdb, residue_type, template, element_of)
+        site = connection[1]
+        if len(candidates) == 1:
+            template = candidates[0]
+        else:
+            hs = {a.name for a in residue_type.atoms if a.atom_type.startswith("H")}
+            prot = any(
+                site in b[:2] and not hs.isdisjoint(b[:2]) for b in residue_type.bonds
+            )
+            template = next(
+                (
+                    c
+                    for c in candidates
+                    if any(r.strip("<>").startswith("H") for r in c.remove_atoms)
+                    == prot
+                ),
+                candidates[0],
+            )
+        pattern = read_smiles(
+            template.pattern, explicit_hydrogen=True, do_fill_valence=False
+        )
+        if graph is None:
+            graph = _compile_nx_resgraph(
+                RestypeGraphBuilder(
+                    {a.atom_type: "" for a in residue_type.atoms} | element_of
+                ).from_raw_res(residue_type)
+            )
+        maps = _pattern_namemaps(template, graph, pattern, residue_type)
+        binding = maps[0] if len(maps) == 1 else None
         chemistry = None
         if atom_array is not None:
             try:
@@ -568,7 +373,6 @@ def _terminus_patches(
                     atom_array,
                     residue_type,
                     profile,
-                    chemdb,
                     template,
                     connection,
                     ph,
@@ -584,15 +388,9 @@ def _terminus_patches(
                     display_name,
                     err,
                 )
-
         if chemistry is None:
             chemistry = _fallback_chemistry(
-                residue_type,
-                base_charges or {},
-                template,
-                connection[1],
-                chemdb,
-                element_of=element_of,
+                residue_type, base_charges or {}, template, site, element_of
             )
             if chemistry is None:
                 logger.warning(
@@ -615,197 +413,179 @@ def _terminus_patches(
         add_atoms = _terminal_add_atoms(template, chemistry)
         removed = {(binding or {}).get(str(a)) for a in template.remove_atoms}
         taken = (base_names - removed) | added_names
-        heavy_names = {
-            a.name: e.get("input_name")
-            for a, e in zip(
-                (a for a in add_atoms if not a.atom_type.startswith("H")),
-                _terminal_group_heavy(chemistry, add_atoms),
-            )
-        }
-        reserved = set(heavy_names.values()) - {None}
-        renames = {}
+        heavy = [a for a in add_atoms if not a.atom_type.startswith("H")]
+        heavy_names = (
+            {
+                a.name: e.get("input_name")
+                for a, e in zip(heavy, _terminal_group_heavy(chemistry, heavy))
+            }
+            if heavy
+            else {}
+        )
+        reserved, renames = set(heavy_names.values()) - {None}, {}
         for atom in add_atoms:
             source = heavy_names.get(atom.name)
-            free = (
-                source
-                if source is not None and source not in taken
-                else _free_name(atom.name, taken | reserved)
-            )
+            if source is not None and source not in taken:
+                free = source
+            else:
+                free = (
+                    atom.name
+                    if atom.name not in taken and atom.name not in reserved
+                    else next(
+                        (
+                            c
+                            for s in range(1, 10)
+                            if (c := f"{atom.name}{s}") not in taken
+                            and c not in reserved
+                        ),
+                        None,
+                    )
+                )
+                if free is None:
+                    raise ValueError(f"no free name for {atom.name}")
             taken.add(free)
             added_names.add(free)
             if free != atom.name:
                 renames[atom.name] = free
-        patch = _rename_patch(
-            template,
-            residue_type,
-            renames,
-            f"{residue_type.name}_{template.name}",
-            add_atoms=add_atoms,
-            chemistry=chemistry,
-            connection_atom=connection[1],
-            chi_taken=chi_taken,
+        generated.append(
+            (
+                _rename_patch(
+                    template,
+                    residue_type,
+                    renames,
+                    add_atoms,
+                    chemistry,
+                    site,
+                    chi_taken,
+                ),
+                template,
+                chemistry,
+            )
         )
-        generated.append((patch, template, chemistry))
     return generated
 
 
 def _terminal_group_heavy(chemistry, atoms):
-    """The heavy atoms of the terminal group the patch is responsible for.
-
-    A C-terminus patch removes the carbonyl oxygen it matched and adds both of
-    the acid's, so the atom the residue already had is one of the patch's too.
-    They are told apart from the rest of the connection's neighbours by
-    element, which is what the patch declares.
-    """
-    heavy = [
-        e for e in chemistry["heavy"] if e["element"] in chemistry["added_elements"]
-    ]
-    # For unmatched names, prefer the added atom, then off-backbone atoms:
-    # a terminal group hangs off the mainchain rather than being part of it.
+    """Include replaced atoms such as the C-terminal carbonyl oxygen."""
     mainchain = chemistry.get("mainchain", ())
     heavy = sorted(
-        heavy, key=lambda e: (e["in_base"], e["name"] in mainchain, e["name"] or "")
+        (e for e in chemistry["heavy"] if e["element"] in chemistry["added_elements"]),
+        key=lambda e: (e["in_base"], e["name"] in mainchain, e["name"] or ""),
     )
     names = [a.name for a in atoms if not a.atom_type.startswith("H")]
-    if len(heavy) < len(names):
+    if len(heavy) <= 1 or len(heavy) < len(names):
         return heavy
-    # Preserve exact source/template matches before assigning equivalent atoms.
-    # Otherwise an unknown added oxygen consumes the template's O slot and
-    # forces an internal representative's future OXT to be called O1.
-    remaining, matched = list(heavy), {}
+    n_slots, matched = len(heavy), {}
     for i, name in enumerate(names):
-        entry = next((e for e in remaining if e.get("input_name") == name), None)
-        if entry is not None:
+        if (
+            entry := next((e for e in heavy if e.get("input_name") == name), None)
+        ) is not None:
             matched[i] = entry
-            remaining.remove(entry)
-    ordered = [
-        matched[i] if i in matched else remaining.pop(0) for i in range(len(names))
-    ]
-    return ordered + remaining
+            heavy.remove(entry)
+    remaining = iter(heavy)
+    return [matched[i] if i in matched else next(remaining) for i in range(n_slots)]
 
 
 def _terminal_add_atoms(template, chemistry):
-    """The atoms the patch adds, typed and counted by the terminal molecule.
-
-    The database's patch adds as many hydrogens as an alpha backbone's amide
-    nitrogen takes once protonated. A nitrogen that is not that basic takes
-    fewer, and the terminal molecule says how many.
-    """
-    heavy = [a for a in template.add_atoms if not a.atom_type.startswith("H")]
-    hydrogens = [a for a in template.add_atoms if a.atom_type.startswith("H")]
-
-    spare = _terminal_group_heavy(chemistry, template.add_atoms)
-    out = []
-    for atom, replacement in zip(heavy, spare + [None] * len(heavy)):
-        atom_type = replacement["atom_type"] if replacement else atom.atom_type
-        out.append(attr.evolve(atom, atom_type=atom_type))
-
-    # a hydrogen the patch adds is one the terminal molecule has and the base
-    #    residue does not; how many that is depends on how basic the site is
-    wanted = chemistry["n_hydrogens"]
-    for atom in hydrogens[:wanted]:
-        out.append(
-            attr.evolve(atom, atom_type=chemistry["hydrogen_type"] or atom.atom_type)
-        )
-    return out
+    spare = iter(_terminal_group_heavy(chemistry, template.add_atoms))
+    out, hydrogens = [], []
+    for atom in template.add_atoms:
+        if atom.atom_type.startswith("H"):
+            hydrogens.append(atom)
+        else:
+            rep = next(spare, None)
+            out.append(
+                attr.evolve(atom, atom_type=rep["atom_type"] if rep else atom.atom_type)
+            )
+    return out + [
+        attr.evolve(atom, atom_type=chemistry["hydrogen_type"] or atom.atom_type)
+        for atom in hydrogens[: chemistry["n_hydrogens"]]
+    ]
 
 
-def _with_every_added_atom(delta, variant, patch, chemistry):
-    """Ensure every atom added by ``patch`` has a charge entry in ``delta``."""
-    present = {a.name for a in variant.atoms}
-    by_name = {a.name: a.atom_type for a in variant.atoms}
-    element_of = chemistry["element_of"]
-    neighbours = _bond_adjacency(variant.bonds)
-
-    for atom in patch.add_atoms:
-        if atom.name not in present or atom.name in delta:
-            continue
-        if element_of.get(by_name.get(atom.name, ""), "") == "H":
-            delta[atom.name] = chemistry["hydrogen_charge"]
-            continue
-        parent = next((n for n in neighbours.get(atom.name, ()) if n in delta), None)
-        delta[atom.name] = delta[parent] if parent else chemistry["site_charge"]
-    return delta
-
-
-def _patch_charge_entries(param_db, patched_chemdb, residue_type, generated):
-    """Return ``{variant_name: {atom: charge}}`` for generated terminus patches."""
+def _patches_with_charges(patched_chemdb, residue_type, generated):
+    """Keep only terminal patches with mapped charges, sharing the variant index."""
     by_name = {r.name: r for r in patched_chemdb.residues}
-    entries = {}
+    entries, candidates = {}, []
     for patch, _template, chemistry in generated:
         variant_name = f"{residue_type.name}:{patch.display_name}"
-        if variant_name not in by_name or chemistry is None:
-            continue
-        delta = _computed_delta(by_name[variant_name], patch, chemistry)
+        candidates.append((variant_name, patch))
+        variant = by_name.get(variant_name)
+        delta, nbrs = None, None
+        if variant is not None and chemistry is not None:
+            spare = _terminal_group_heavy(chemistry, patch.add_atoms)
+            hydrogens = {
+                a.name
+                for a in patch.add_atoms
+                if a.atom_type == chemistry["hydrogen_type"]
+            }
+            heavy_names = [a.name for a in patch.add_atoms if a.name not in hydrogens]
+            if spare and len(spare) < len(heavy_names):
+                spare.extend([spare[-1]] * (len(heavy_names) - len(spare)))
+            added_heavy = {n: e["charge"] for n, e in zip(heavy_names, spare)}
+            if not chemistry["measured"]:
+                present = {a.name for a in variant.atoms}
+                delta = {
+                    **{
+                        n: chemistry["hydrogen_charge"]
+                        for n in hydrogens
+                        if n in present
+                    },
+                    **{n: q for n, q in added_heavy.items() if n in present},
+                }
+            else:
+                heavy_charge = {**chemistry["heavy_charge"], **added_heavy}
+                by_parent, el_of = (
+                    chemistry["hydrogen_charge_by_parent"],
+                    chemistry["element_of"],
+                )
+                delta, taken, nbrs = {}, {}, _bond_adjacency(variant.bonds)
+                for atom in variant.atoms:
+                    if atom.name in heavy_charge:
+                        delta[atom.name] = heavy_charge[atom.name]
+                    elif el_of.get(atom.atom_type, atom.atom_type[:1]) == "H":
+                        for parent in nbrs.get(atom.name, ()):
+                            if source := by_parent.get(parent):
+                                if (idx := taken.get(parent, 0)) < len(source):
+                                    delta[atom.name], taken[parent] = (
+                                        source[idx],
+                                        idx + 1,
+                                    )
+                                break
         if delta:
-            entries[variant_name] = _with_every_added_atom(
-                delta, by_name[variant_name], patch, chemistry
-            )
-    return entries
-
-
-def _stretched(entries, wanted):
-    """Extend ``entries`` to ``wanted`` by repeating its last item."""
-    if not entries or len(entries) >= wanted:
-        return entries
-    return [*entries, *([entries[-1]] * (wanted - len(entries)))]
-
-
-def _added_heavy_charges(patch, chemistry):
-    """Return ``(hydrogens_set, {added_heavy_name: charge})`` for a terminus patch."""
-    spare = _terminal_group_heavy(chemistry, patch.add_atoms)
-    hydrogens = {
-        a.name for a in patch.add_atoms if a.atom_type == chemistry["hydrogen_type"]
-    }
-    heavy_names = [a.name for a in patch.add_atoms if a.name not in hydrogens]
-    heavy_charges = {
-        name: entry["charge"]
-        for name, entry in zip(heavy_names, _stretched(spare, len(heavy_names)))
-    }
-    return hydrogens, heavy_charges
-
-
-def _fallback_delta(variant, patch, chemistry):
-    """Charges for the atoms added by the fallback patch."""
-    hydrogens, heavy_charges = _added_heavy_charges(patch, chemistry)
-    present = {a.name for a in variant.atoms}
-    delta = {
-        name: chemistry["hydrogen_charge"] for name in hydrogens if name in present
-    }
-    delta.update({name: q for name, q in heavy_charges.items() if name in present})
-    return delta
-
-
-def _computed_delta(variant, patch, chemistry):
-    """Map the terminal form's charges onto ``variant`` atom names."""
-    if not chemistry["measured"]:
-        return _fallback_delta(variant, patch, chemistry)
-
-    _, added_heavy = _added_heavy_charges(patch, chemistry)
-    heavy_charge = {**chemistry["heavy_charge"], **added_heavy}
-    by_parent = chemistry["hydrogen_charge_by_parent"]
-    delta = {}
-    neighbours = _bond_adjacency(variant.bonds)
-    element_of = chemistry["element_of"]
-    is_hydrogen = {
-        a.name: element_of.get(a.atom_type, a.atom_type[:1]) == "H"
-        for a in variant.atoms
-    }
-
-    taken = {}
-    for atom in variant.atoms:
-        if atom.name in heavy_charge:
-            delta[atom.name] = heavy_charge[atom.name]
+            if not all(atom.name in delta for atom in patch.add_atoms):
+                types, el_of = _residue_types(variant), chemistry["element_of"]
+                nbrs = _bond_adjacency(variant.bonds) if nbrs is None else nbrs
+                for atom in patch.add_atoms:
+                    if atom.name not in types or atom.name in delta:
+                        continue
+                    if el_of.get(types[atom.name], "") == "H":
+                        delta[atom.name] = chemistry["hydrogen_charge"]
+                    else:
+                        parent = next(
+                            (n for n in nbrs.get(atom.name, ()) if n in delta), None
+                        )
+                        delta[atom.name] = (
+                            delta[parent] if parent else chemistry["site_charge"]
+                        )
+            entries[variant_name] = delta
+    # Two templates may target the same variant. Finish mapping before filtering.
+    kept = []
+    for name, patch in candidates:
+        if name in entries:
+            kept.append(patch)
             continue
-        if not is_hydrogen.get(atom.name):
-            continue
-        for parent in neighbours.get(atom.name, ()):
-            source = by_parent.get(parent)
-            if not source:
-                continue
-            index = taken.get(parent, 0)
-            if index < len(source):
-                delta[atom.name] = source[index]
-                taken[parent] = index + 1
-            break
-    return delta
+        reason = (
+            "charges could not be mapped onto it. The terminal molecule did "
+            "not match the patched residue atom for atom"
+            if name in by_name
+            else "applying it produced no variant. Its pattern did not match the "
+            "residue it was generated for"
+        )
+        logger.warning(
+            "%s %s patch: %s, so the residue cannot sit at that end.",
+            residue_type.name,
+            patch.display_name,
+            reason,
+        )
+    return tuple(kept), entries

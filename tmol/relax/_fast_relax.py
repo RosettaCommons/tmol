@@ -159,7 +159,7 @@ class _TorchRelaxExecution:
             if seed is None
             else numpy.random.Generator(numpy.random.PCG64(int(seed) & ((1 << 64) - 1)))
         )
-        self._stage_weights: dict[int, list] = {}
+        self._stage_weights: dict[int, tuple[int, int, dict]] = {}
 
     @staticmethod
     def synchronize(pose):
@@ -169,15 +169,12 @@ class _TorchRelaxExecution:
     def read_initial_weights(sfxn) -> tuple[float, float]:
         st = sfxn._score_type
         if type(sfxn) is ScoreFunction and not sfxn._trainable_weights:
-            weights_cpu = sfxn._weights.detach().cpu()
-            return (
-                float(weights_cpu[st.constraint.value]),
-                float(weights_cpu[st.fa_ljrep.value]),
+            weights = sfxn._weights.detach().cpu()
+            return float(weights[st.constraint.value]), float(
+                weights[st.fa_ljrep.value]
             )
-        return (
-            float(sfxn.get_weight(st.constraint)),
-            float(sfxn.get_weight(st.fa_ljrep)),
-        )
+        get = sfxn.get_weight
+        return float(get(st.constraint)), float(get(st.fa_ljrep))
 
     def init_stage_weights(
         self, sfxn, constraint_weight: float, fa_rep_weight: float
@@ -188,14 +185,14 @@ class _TorchRelaxExecution:
                 return
             st = sfxn._score_type
             dtype = sfxn._weights.dtype
-            self._stage_weights[id(sfxn)] = [
+            self._stage_weights[id(sfxn)] = (
                 w_ver,
                 sfxn._terms_version,
                 {
                     st.constraint: _coerce_weight_float(constraint_weight, dtype),
                     st.fa_ljrep: _coerce_weight_float(fa_rep_weight, dtype),
                 },
-            ]
+            )
 
     def set_stage_weight(self, sfxn, channel, weight: float) -> None:
         if (
@@ -205,33 +202,24 @@ class _TorchRelaxExecution:
             and isinstance(weight, (int, float))
         ):
             val = _coerce_weight_float(weight, sfxn._weights.dtype)
-            if not math.isfinite(val) or (
-                val != 0.0 and not sfxn.score_type_covered_by_contained_term(channel)
+            if (
+                math.isfinite(val)
+                and (val == 0.0 or sfxn.score_type_covered_by_contained_term(channel))
+                and (version := _tensor_version(sfxn._weights)) is not None
             ):
-                sfxn.set_weight(channel, weight)
-                self._stage_weights.pop(id(sfxn), None)
-                return
-            w_ver = _tensor_version(sfxn._weights)
-            if w_ver is not None:
-                entry = self._stage_weights.get(id(sfxn))
-                t_ver = sfxn._terms_version
-                if entry is not None and entry[0] == w_ver and entry[1] == t_ver:
-                    values = entry[2]
-                    if values.get(channel) == val:
-                        return
-                else:
-                    values = {}
-                    entry = [w_ver, t_ver, values]
-                    self._stage_weights[id(sfxn)] = entry
+                key = id(sfxn)
+                entry = self._stage_weights.get(key)
+                current = (version, sfxn._terms_version)
+                values = entry[2] if entry and entry[:2] == current else {}
+                if values.get(channel) == val:
+                    return
                 sfxn._weights[channel.value].fill_(val)
                 sfxn._weights_tensor = None
                 values[channel] = val
-                next_ver = _tensor_version(sfxn._weights)
-                if next_ver is None:
-                    self._stage_weights.pop(id(sfxn), None)
+                if (version := _tensor_version(sfxn._weights)) is None:
+                    self._stage_weights.pop(key, None)
                 else:
-                    entry[0] = next_ver
-                    entry[1] = sfxn._terms_version
+                    self._stage_weights[key] = (version, sfxn._terms_version, values)
                 return
         sfxn.set_weight(channel, weight)
         self._stage_weights.pop(id(sfxn), None)
@@ -292,19 +280,16 @@ class _TorchRelaxExecution:
             wpsm.weights.is_inference() and not torch.is_inference_mode_enabled()
         ):
             return None
-        if release_between_stages:
-            with torch.no_grad():
-                wpsm.weights.copy_(orig_weights)
-            return wpsm(coords)
         with torch.no_grad():
-            saved = wpsm.weights.clone()
+            saved = None if release_between_stages else wpsm.weights.clone()
         try:
             with torch.no_grad():
                 wpsm.weights.copy_(orig_weights)
             return wpsm(coords)
         finally:
-            with torch.no_grad():
-                wpsm.weights.copy_(saved)
+            if saved is not None:
+                with torch.no_grad():
+                    wpsm.weights.copy_(saved)
 
     def pack(self, pose, sfxn, task, verbose):
         if self._rng is None:

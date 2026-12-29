@@ -25,6 +25,19 @@ inline int ceil_div_int(int n, int d) {
   return static_cast<int>((int64_t(n) + int64_t(d) - 1) / int64_t(d));
 }
 
+template <typename Int>
+struct ScanPaths {
+  int nnodes, nscans, num_atoms;
+  const Int* nodes;
+  const Int* scans;
+  __device__ __forceinline__ int stop(int path) const {
+    return path + 1 == nscans ? nnodes : scans[path + 1];
+  }
+  __device__ __forceinline__ bool invalid_range(int start, int end) const {
+    return start < 0 || end <= start || end > nnodes || end - start <= 1;
+  }
+};
+
 struct GenTable {
   int ngens;
   int node_start[kMaxFusedGens + 1];
@@ -38,22 +51,64 @@ struct GenTable {
       scan_start[g] = gens[g].scan_start;
     }
   }
-};
 
-template <typename Int>
-struct ScanPaths {
-  int nnodes, nscans, num_atoms;
-  const Int* nodes;
-  const Int* scans;
-  __device__ int stop(int path) const {
-    return path + 1 == nscans ? nnodes : scans[path + 1];
+  template <typename Int>
+  __device__ __forceinline__ ScanPaths<Int> slice(
+      int gen, int num_atoms, const Int* nodes, const Int* scans) const {
+    int const ns = node_start[gen], ss = scan_start[gen];
+    return {
+        node_start[gen + 1] - ns,
+        scan_start[gen + 1] - ss,
+        num_atoms,
+        nodes + ns,
+        scans + ss};
   }
 };
 
 template <typename Real, typename Int>
 struct ForwardScan : ScanPaths<Int> {
+  using Scalar = Real;
   KinTransform<Real>* HTs;
   KinCoord<Real>* xs;
+  __device__ __forceinline__ bool valid_node(int node) const {
+    return node >= 0 && node < this->num_atoms;
+  }
+  __device__ __forceinline__ bool writable(int node) const {
+    return valid_node(node);
+  }
+  __device__ __forceinline__ Affine43<Real> load_ht(int node) const {
+    return Affine43<Real>::load(HTs[node].data());
+  }
+  __device__ __forceinline__ void store_ht(
+      int node, const Affine43<Real>& v) const {
+    v.store_full(HTs[node].data());
+    xs[node] = v.translation();
+  }
+};
+
+template <typename Real, typename Int>
+struct BatchedForwardScan : ScanPaths<Int> {
+  using Scalar = Real;
+  int pose_base;
+  Affine43<Real>* smem_ht;
+  KinTransform<Real>* HTs;
+  KinCoord<Real>* xs;
+  __device__ __forceinline__ bool valid_node(int node) const {
+    return node >= 0 && node < this->num_atoms;
+  }
+  __device__ __forceinline__ bool writable(int node) const {
+    return node > 0 && node < this->num_atoms;
+  }
+  __device__ __forceinline__ Affine43<Real> load_ht(int node) const {
+    return smem_ht[node];
+  }
+  __device__ __forceinline__ void store_ht(
+      int node, const Affine43<Real>& v) const {
+    smem_ht[node] = v;
+    int const gnode = pose_base + node;
+    v.store_full(HTs[gnode].data());
+    xs[gnode] = v.translation();
+  }
 };
 
 template <typename SumReal, typename Int>
@@ -68,13 +123,12 @@ __device__ __forceinline__ void load_f1f2(
   const SumReal* p = ptr->data();
   if constexpr (std::is_same_v<SumReal, double>) {
     const double2* v = reinterpret_cast<const double2*>(p);
-    double2 d0 = v[0], d1 = v[1], d2 = v[2];
-    out[0] = d0.x;
-    out[1] = d0.y;
-    out[2] = d1.x;
-    out[3] = d1.y;
-    out[4] = d2.x;
-    out[5] = d2.y;
+#pragma unroll
+    for (int i = 0; i < 3; ++i) {
+      double2 d = v[i];
+      out[2 * i] = d.x;
+      out[2 * i + 1] = d.y;
+    }
   } else {
 #pragma unroll
     for (int k = 0; k < 6; ++k) out[k] = p[k];
@@ -87,9 +141,8 @@ __device__ __forceinline__ void store_f1f2(
   SumReal* p = ptr->data();
   if constexpr (std::is_same_v<SumReal, double>) {
     double2* v = reinterpret_cast<double2*>(p);
-    v[0] = make_double2(in[0], in[1]);
-    v[1] = make_double2(in[2], in[3]);
-    v[2] = make_double2(in[4], in[5]);
+#pragma unroll
+    for (int i = 0; i < 3; ++i) v[i] = make_double2(in[2 * i], in[2 * i + 1]);
   } else {
 #pragma unroll
     for (int k = 0; k < 6; ++k) p[k] = in[k];
@@ -97,9 +150,30 @@ __device__ __forceinline__ void store_f1f2(
 }
 
 template <typename SumReal>
+__device__ __forceinline__ void atomic_add_f1f2(
+    Eigen::Matrix<SumReal, 6, 1>* ptr, const SumReal v[6]) {
+  SumReal* dst = ptr->data();
+#pragma unroll
+  for (int c = 0; c < 6; ++c)
+    if (v[c] != SumReal(0)) atomicAdd(&dst[c], v[c]);
+}
+
+template <typename SumReal>
 __device__ __forceinline__ bool f1f2_nonzero(const SumReal v[6]) {
   return v[0] != SumReal(0) || v[1] != SumReal(0) || v[2] != SumReal(0)
          || v[3] != SumReal(0) || v[4] != SumReal(0) || v[5] != SumReal(0);
+}
+
+template <int Count, typename SumReal>
+__device__ __forceinline__ void warp_f1f2_prefix(SumReal v[6], int lane) {
+#pragma unroll
+  for (int offset = 1; offset < Count; offset <<= 1) {
+#pragma unroll
+    for (int c = 0; c < 6; ++c) {
+      SumReal up = __shfl_up_sync(0xffffffff, v[c], offset);
+      if (lane >= offset) v[c] += up;
+    }
+  }
 }
 
 // Inclusive affine prefix in row-vector composition order. Keeping the five
@@ -119,56 +193,44 @@ __device__ __forceinline__ Affine43<Real> warp_affine_prefix(
   return value;
 }
 
-template <typename Real, typename Int>
-__device__ __forceinline__ void scan_path_thread(
-    int path, ForwardScan<Real, Int> p) {
-  int start = p.scans[path];
-  int stop = p.stop(path);
-  if (start < 0 || stop <= start || stop > p.nnodes || stop - start <= 1)
-    return;
+template <typename FwdScan>
+__device__ __forceinline__ void scan_path_thread(int path, FwdScan p) {
+  using Real = typename FwdScan::Scalar;
+  int start = p.scans[path], stop = p.stop(path);
+  if (p.invalid_range(start, stop)) return;
   int root = p.nodes[start];
-  if (root < 0 || root >= p.num_atoms) return;
-  Affine43<Real> acc = Affine43<Real>::load(p.HTs[root].data());
+  if (!p.valid_node(root)) return;
+  Affine43<Real> acc = p.load_ht(root);
   for (int k = start + 1; k < stop; ++k) {
     int node = p.nodes[k];
-    if (node < 0 || node >= p.num_atoms) continue;
-    auto local = Affine43<Real>::load(p.HTs[node].data());
-    acc = Affine43<Real>::compose(local, acc);
-    acc.store_full(p.HTs[node].data());
-    p.xs[node] = acc.translation();
+    if (!p.writable(node)) continue;
+    acc = Affine43<Real>::compose(p.load_ht(node), acc);
+    p.store_ht(node, acc);
   }
 }
 
-template <typename Real, typename Int>
-__device__ __forceinline__ void scan_path_warp(
-    int path, int lane, ForwardScan<Real, Int> p) {
-  int start = p.scans[path];
-  int stop = p.stop(path);
+template <typename FwdScan>
+__device__ __forceinline__ void scan_path_warp(int path, int lane, FwdScan p) {
+  using Real = typename FwdScan::Scalar;
+  int start = p.scans[path], stop = p.stop(path);
   if (start < 0 || stop > p.nnodes || stop <= start) return;
 
   Affine43<Real> carry = Affine43<Real>::identity();
   for (int base = start;; base += 32) {
     int count = min(stop - base, 32);
     int node = (lane < count) ? p.nodes[base + lane] : -1;
-    bool valid = (node >= 0 && node < p.num_atoms);
-    Affine43<Real> value = Affine43<Real>::identity();
-    if (valid) {
-      value = Affine43<Real>::load(p.HTs[node].data());
-    }
-    if (lane == 0 && base != start) {
+    Affine43<Real> value =
+        p.valid_node(node) ? p.load_ht(node) : Affine43<Real>::identity();
+    if (lane == 0 && base != start)
       value = Affine43<Real>::compose(value, carry);
-    }
     value = warp_affine_prefix(value, lane, count);
     // Paths may share their initial atom, which is already in world space.
-    if (valid && (base != start || lane != 0)) {
-      value.store_full(p.HTs[node].data());
-      p.xs[node] = value.translation();
-    }
+    if (p.writable(node) && (base != start || lane != 0))
+      p.store_ht(node, value);
     if (stop - base <= 32) break;
 #pragma unroll
-    for (int i = 0; i < 12; ++i) {
+    for (int i = 0; i < 12; ++i)
       carry.m[i] = __shfl_sync(0xffffffff, value.m[i], 31);
-    }
   }
 }
 
@@ -176,53 +238,31 @@ template <int kBlockThreads, typename Real, typename Int>
 __device__ __forceinline__ void scan_path_cta(
     int path, int tid, ForwardScan<Real, Int> p, Affine43<Real>* smem_warp) {
   constexpr int kWarps = kBlockThreads >> 5;
-  int const start = p.scans[path];
-  int const stop = p.stop(path);
-  int const warp_id = tid >> 5;
-  int const lane = tid & 31;
+  int const start = p.scans[path], stop = p.stop(path);
+  int const warp_id = tid >> 5, lane = tid & 31;
 
   Affine43<Real> carry = Affine43<Real>::identity();
   for (int base = start;;) {
-    int const rem = stop - base;
-    int const tile_count = min(rem, kBlockThreads);
+    int const rem = stop - base, tile_count = min(rem, kBlockThreads);
     int const node = (tid < tile_count) ? p.nodes[base + tid] : -1;
-    bool const valid = (node >= 0 && node < p.num_atoms);
-
-    Affine43<Real> value = Affine43<Real>::identity();
-    if (valid) {
-      value = Affine43<Real>::load(p.HTs[node].data());
-    }
-    if (tid == 0 && base != start) {
+    bool const valid = p.valid_node(node);
+    Affine43<Real> value = valid ? p.load_ht(node) : Affine43<Real>::identity();
+    if (tid == 0 && base != start)
       value = Affine43<Real>::compose(value, carry);
-    }
-
     value = warp_affine_prefix(value, lane, 32);
-
-    if (lane == 31) {
-      smem_warp[warp_id] = value;
-    }
+    if (lane == 31) smem_warp[warp_id] = value;
     __syncthreads();
-
     if (warp_id == 0) {
       Affine43<Real> wt =
           (lane < kWarps) ? smem_warp[lane] : Affine43<Real>::identity();
       wt = warp_affine_prefix(wt, lane, kWarps);
-      if (lane < kWarps) {
-        smem_warp[lane] = wt;
-      }
+      if (lane < kWarps) smem_warp[lane] = wt;
     }
     __syncthreads();
-
-    if (warp_id > 0 && tid < tile_count) {
+    if (warp_id > 0 && tid < tile_count)
       value = Affine43<Real>::compose(value, smem_warp[warp_id - 1]);
-    }
-    if (valid && (base != start || tid != 0)) {
-      value.store_full(p.HTs[node].data());
-      p.xs[node] = value.translation();
-    }
-    if (tid == 0 && rem > kBlockThreads) {
-      carry = smem_warp[kWarps - 1];
-    }
+    if (valid && (base != start || tid != 0)) p.store_ht(node, value);
+    if (tid == 0 && rem > kBlockThreads) carry = smem_warp[kWarps - 1];
     __syncthreads();
     if (rem <= kBlockThreads) break;
     base += kBlockThreads;
@@ -289,10 +329,8 @@ __global__ void k_fwd_init_transforms(
 template <typename SumReal, typename Int>
 __device__ __forceinline__ void scan_path_thread(
     int path, BackwardScan<SumReal, Int> p) {
-  int start = p.scans[path];
-  int stop = p.stop(path);
-  if (start < 0 || stop <= start || stop > p.nnodes || stop - start <= 1)
-    return;
+  int start = p.scans[path], stop = p.stop(path);
+  if (p.invalid_range(start, stop)) return;
 
   int n0 = p.nodes[start];
   SumReal acc[6] = {0, 0, 0, 0, 0, 0};
@@ -321,23 +359,16 @@ __device__ __forceinline__ void scan_path_thread(
 
   if (acc_nz) {
     int last_node = p.nodes[stop - 1];
-    if (last_node >= p.first_atom && last_node < p.num_atoms) {
-      SumReal* dst = p.f1f2s[last_node - p.first_atom].data();
-#pragma unroll
-      for (int c = 0; c < 6; ++c) {
-        if (acc[c] != SumReal(0)) atomicAdd(&dst[c], acc[c]);
-      }
-    }
+    if (last_node >= p.first_atom && last_node < p.num_atoms)
+      atomic_add_f1f2(&p.f1f2s[last_node - p.first_atom], acc);
   }
 }
 
 template <typename SumReal, typename Int>
 __device__ __forceinline__ void scan_path_warp(
     int path, int lane, BackwardScan<SumReal, Int> p) {
-  int start = p.scans[path];
-  int stop = p.stop(path);
-  if (start < 0 || stop <= start || stop > p.nnodes || stop - start <= 1)
-    return;
+  int start = p.scans[path], stop = p.stop(path);
+  if (p.invalid_range(start, stop)) return;
 
   SumReal carry[6] = {0, 0, 0, 0, 0, 0};
   bool carry_nz = false;
@@ -350,42 +381,26 @@ __device__ __forceinline__ void scan_path_warp(
     bool is_last = in_tile && (idx == stop - 1);
 
     SumReal v[6] = {0, 0, 0, 0, 0, 0};
-    if (valid && !is_last) {
-      load_f1f2(&p.f1f2s[node - p.first_atom], v);
-    }
+    if (valid && !is_last) load_f1f2(&p.f1f2s[node - p.first_atom], v);
     bool lane_nz = f1f2_nonzero(v) || (lane == 0 && carry_nz);
     if (__any_sync(0xffffffff, lane_nz)) {
       if (lane == 0 && carry_nz) {
 #pragma unroll
         for (int c = 0; c < 6; ++c) v[c] += carry[c];
       }
-#pragma unroll
-      for (int offset = 1; offset < 32; offset <<= 1) {
-#pragma unroll
-        for (int c = 0; c < 6; ++c) {
-          SumReal up = __shfl_up_sync(0xffffffff, v[c], offset);
-          if (lane >= offset) v[c] += up;
-        }
-      }
+      warp_f1f2_prefix<32>(v, lane);
       if (valid) {
-        if (is_last) {
-          SumReal* dst = p.f1f2s[node - p.first_atom].data();
-#pragma unroll
-          for (int c = 0; c < 6; ++c) {
-            if (v[c] != SumReal(0)) atomicAdd(&dst[c], v[c]);
-          }
-        } else if (idx > start) {
+        if (is_last)
+          atomic_add_f1f2(&p.f1f2s[node - p.first_atom], v);
+        else if (idx > start)
           store_f1f2(&p.f1f2s[node - p.first_atom], v);
-        }
       }
       if (stop - base <= 32) break;
 #pragma unroll
-      for (int c = 0; c < 6; ++c) {
-        carry[c] = __shfl_sync(0xffffffff, v[c], 31);
-      }
+      for (int c = 0; c < 6; ++c) carry[c] = __shfl_sync(0xffffffff, v[c], 31);
       carry_nz = f1f2_nonzero(carry);
-    } else {
-      if (stop - base <= 32) break;
+    } else if (stop - base <= 32) {
+      break;
     }
   }
 }
@@ -394,16 +409,13 @@ template <int kBlockThreads, typename SumReal, typename Int>
 __device__ __forceinline__ void scan_path_cta(
     int path, int tid, BackwardScan<SumReal, Int> p, SumReal* smem_warp) {
   constexpr int kWarps = kBlockThreads >> 5;
-  int const start = p.scans[path];
-  int const stop = p.stop(path);
-  int const warp_id = tid >> 5;
-  int const lane = tid & 31;
+  int const start = p.scans[path], stop = p.stop(path);
+  int const warp_id = tid >> 5, lane = tid & 31;
 
   SumReal carry[6] = {0, 0, 0, 0, 0, 0};
   bool carry_nz = false;
   for (int base = start;;) {
-    int const rem = stop - base;
-    int const tile_count = min(rem, kBlockThreads);
+    int const rem = stop - base, tile_count = min(rem, kBlockThreads);
     bool const in_tile = (tid < tile_count);
     int const idx = in_tile ? (base + tid) : -1;
     int const node = in_tile ? p.nodes[idx] : -1;
@@ -411,76 +423,45 @@ __device__ __forceinline__ void scan_path_cta(
     bool const is_last = in_tile && (idx == stop - 1);
 
     SumReal v[6] = {0, 0, 0, 0, 0, 0};
-    if (valid && !is_last) {
-      load_f1f2(&p.f1f2s[node - p.first_atom], v);
-    }
-    bool const tid_nz = f1f2_nonzero(v) || (tid == 0 && carry_nz);
-    if (!__syncthreads_or(tid_nz)) {
+    if (valid && !is_last) load_f1f2(&p.f1f2s[node - p.first_atom], v);
+    if (!__syncthreads_or(f1f2_nonzero(v) || (tid == 0 && carry_nz))) {
       if (rem <= kBlockThreads) break;
       base += kBlockThreads;
       continue;
     }
-
     if (tid == 0 && carry_nz) {
 #pragma unroll
       for (int c = 0; c < 6; ++c) v[c] += carry[c];
     }
-
-#pragma unroll
-    for (int offset = 1; offset < 32; offset <<= 1) {
-#pragma unroll
-      for (int c = 0; c < 6; ++c) {
-        SumReal up = __shfl_up_sync(0xffffffff, v[c], offset);
-        if (lane >= offset) v[c] += up;
-      }
-    }
-
+    warp_f1f2_prefix<32>(v, lane);
     if (lane == 31) {
 #pragma unroll
       for (int c = 0; c < 6; ++c) smem_warp[warp_id * 6 + c] = v[c];
     }
     __syncthreads();
-
     if (warp_id == 0) {
       SumReal ws[6] = {0, 0, 0, 0, 0, 0};
       if (lane < kWarps) {
 #pragma unroll
         for (int c = 0; c < 6; ++c) ws[c] = smem_warp[lane * 6 + c];
       }
-#pragma unroll
-      for (int offset = 1; offset < kWarps; offset <<= 1) {
-#pragma unroll
-        for (int c = 0; c < 6; ++c) {
-          SumReal up = __shfl_up_sync(0xffffffff, ws[c], offset);
-          if (lane >= offset) ws[c] += up;
-        }
-      }
+      warp_f1f2_prefix<kWarps>(ws, lane);
       if (lane < kWarps) {
 #pragma unroll
         for (int c = 0; c < 6; ++c) smem_warp[lane * 6 + c] = ws[c];
       }
     }
     __syncthreads();
-
     if (warp_id > 0 && tid < tile_count) {
 #pragma unroll
-      for (int c = 0; c < 6; ++c) {
-        v[c] += smem_warp[(warp_id - 1) * 6 + c];
-      }
+      for (int c = 0; c < 6; ++c) v[c] += smem_warp[(warp_id - 1) * 6 + c];
     }
-
     if (valid) {
-      if (is_last) {
-        SumReal* dst = p.f1f2s[node - p.first_atom].data();
-#pragma unroll
-        for (int c = 0; c < 6; ++c) {
-          if (v[c] != SumReal(0)) atomicAdd(&dst[c], v[c]);
-        }
-      } else if (idx > start) {
+      if (is_last)
+        atomic_add_f1f2(&p.f1f2s[node - p.first_atom], v);
+      else if (idx > start)
         store_f1f2(&p.f1f2s[node - p.first_atom], v);
-      }
     }
-
     if (tid == 0 && rem > kBlockThreads) {
 #pragma unroll
       for (int c = 0; c < 6; ++c) carry[c] = smem_warp[(kWarps - 1) * 6 + c];
@@ -515,8 +496,7 @@ __device__ void scan_mixed_paths(Scan p, int first, int count) {
   for (int64_t j = tid; j < count; j += Threads) {
     int path = first + static_cast<int>(j);
     int start = p.scans[path], stop = p.stop(path);
-    if (start < 0 || stop <= start || stop > p.nnodes || stop - start <= 1)
-      continue;
+    if (p.invalid_range(start, stop)) continue;
     if (stop - start > ShortLimit) {
       int tier = stop - start > kMedPathLimit;
       int slot = atomicAdd(&counts[tier], 1);
@@ -538,8 +518,7 @@ template <int Threads, typename Scan>
 __global__ void scan_cta(Scan p) {
   int const path = blockIdx.x;
   int const start = p.scans[path], stop = p.stop(path);
-  if (start < 0 || stop <= start || stop > p.nnodes || stop - start <= 1)
-    return;
+  if (p.invalid_range(start, stop)) return;
   if (stop - start <= 32) {
     if (threadIdx.x < 32) scan_path_warp(path, threadIdx.x, p);
     return;
@@ -598,17 +577,10 @@ __global__ void k_fwd_fused_cta(
   __syncthreads();
 
   for (int gen = 0; gen < table.ngens; ++gen) {
-    int const nodestart = table.node_start[gen];
-    int const scanstart = table.scan_start[gen];
-    int const nnodes = table.node_start[gen + 1] - nodestart;
-    int const nscans = table.scan_start[gen + 1] - scanstart;
-    if (!nscans || !nnodes) continue;
-
-    ForwardScan<Real, Int> p{
-        {nnodes, nscans, num_atoms, nodes + nodestart, scans + scanstart},
-        HTs,
-        xs};
-    scan_mixed_paths<kFusedBlockThreads, kFusedShortPathLimit>(p, 0, nscans);
+    auto sp = table.slice(gen, num_atoms, nodes, scans);
+    if (!sp.nscans || !sp.nnodes) continue;
+    scan_mixed_paths<kFusedBlockThreads, kFusedShortPathLimit>(
+        ForwardScan<Real, Int>{sp, HTs, xs}, 0, sp.nscans);
     __syncthreads();
   }
 }
@@ -721,17 +693,10 @@ __global__ void k_bwd_fused_cta(
   __syncthreads();
 
   for (int gen = 0; gen < table.ngens; ++gen) {
-    int const nodestart = table.node_start[gen];
-    int const scanstart = table.scan_start[gen];
-    int const nnodes = table.node_start[gen + 1] - nodestart;
-    int const nscans = table.scan_start[gen + 1] - scanstart;
-    if (!nscans || !nnodes) continue;
-
-    BackwardScan<SumReal, Int> p{
-        {nnodes, nscans, num_atoms, nodes + nodestart, scans + scanstart},
-        0,
-        f1f2s};
-    scan_mixed_paths<kFusedBlockThreads, kFusedShortPathLimit>(p, 0, nscans);
+    auto sp = table.slice(gen, num_atoms, nodes, scans);
+    if (!sp.nscans || !sp.nnodes) continue;
+    scan_mixed_paths<kFusedBlockThreads, kFusedShortPathLimit>(
+        BackwardScan<SumReal, Int>{sp, 0, f1f2s}, 0, sp.nscans);
     __syncthreads();
   }
 
@@ -757,19 +722,17 @@ void forward_kinematics_cuda_native(
   int const ngens = static_cast<int>(gens.size(0)) - 1;
 
   if (num_atoms <= detail::kMaxFusedAtoms && ngens <= detail::kMaxFusedGens) {
-    detail::GenTable table(gens);
-    nvtx_range_push("dispatch::kin_fwd_fused");
+    NVTXRange _range("dispatch::kin_fwd_fused");
     detail::k_fwd_fused_cta<Real, Int>
         <<<1, detail::kFusedBlockThreads, 0, stream>>>(
             num_atoms,
-            table,
+            detail::GenTable(gens),
             dofs.data(),
             nodes.data(),
             scans.data(),
             kintree.data(),
             HTs.data(),
             xs.data());
-    nvtx_range_pop();
     return;
   }
 
@@ -819,12 +782,11 @@ void kin_derivatives_cuda_native(
   int const ngens = static_cast<int>(gens.size(0)) - 1;
 
   if (num_atoms <= detail::kMaxFusedAtoms && ngens <= detail::kMaxFusedGens) {
-    detail::GenTable table(gens);
-    nvtx_range_push("dispatch::kin_bwd_fused");
+    NVTXRange _range("dispatch::kin_bwd_fused");
     detail::k_bwd_fused_cta<Real, Int, SumReal>
         <<<1, detail::kFusedBlockThreads, 0, stream>>>(
             num_atoms,
-            table,
+            detail::GenTable(gens),
             dVdx.data(),
             hts.data(),
             dofs.data(),
@@ -833,7 +795,6 @@ void kin_derivatives_cuda_native(
             kintree.data(),
             f1f2s.data(),
             dsc_ddofs.data());
-    nvtx_range_pop();
     return;
   }
 
@@ -879,6 +840,19 @@ void kin_derivatives_cuda_native(
 
 namespace detail {
 
+template <typename Scan>
+__device__ __forceinline__ void scan_gen_warp(int lane, Scan p) {
+  if (p.nscans == 1) {
+    scan_path_warp(0, lane, p);
+  } else if (p.nscans > 0) {
+    unsigned int const limit = static_cast<unsigned int>(p.nscans);
+    for (unsigned int path = static_cast<unsigned int>(lane); path < limit;
+         path += 32u)
+      scan_path_thread(static_cast<int>(path), p);
+  }
+  __syncwarp();
+}
+
 template <typename Real, typename Int>
 __global__ void k_fwd_batched_warp(
     int n_poses,
@@ -891,14 +865,13 @@ __global__ void k_fwd_batched_warp(
     KinTransform<Real>* __restrict__ HTs,
     KinCoord<Real>* __restrict__ xs) {
   extern __shared__ __align__(16) unsigned char smem_raw[];
-  int const warp_in_block = threadIdx.x >> 5;
-  int const lane = threadIdx.x & 31;
+  int const warp_in_block = threadIdx.x >> 5, lane = threadIdx.x & 31;
   int const pose = (blockIdx.x * (blockDim.x >> 5)) + warp_in_block;
   if (pose >= n_poses) return;
 
   int const base = pose * atoms_per_pose;
-  Affine43<Real>* smem_ht = reinterpret_cast<Affine43<Real>*>(smem_raw)
-                            + warp_in_block * (atoms_per_pose + 1);
+  auto* smem_ht = reinterpret_cast<Affine43<Real>*>(smem_raw)
+                  + warp_in_block * (atoms_per_pose + 1);
 
   // Materialize local transforms with all lanes active before walking paths.
   // Every pose shares virtual node zero, but only pose zero owns its output.
@@ -915,62 +888,10 @@ __global__ void k_fwd_batched_warp(
   __syncwarp();
 
   for (int gen = 0; gen < table.ngens; ++gen) {
-    int const nodestart = table.node_start[gen];
-    int const scanstart = table.scan_start[gen];
-    int const nnodes = table.node_start[gen + 1] - nodestart;
-    int const nscans = table.scan_start[gen + 1] - scanstart;
-    if (!nscans || !nnodes) continue;
-
-    if (nscans == 1) {
-      int const start = scans_0[scanstart];
-      int const stop = nnodes;
-      if (start >= 0 && stop <= nnodes && stop > start) {
-        Affine43<Real> carry = Affine43<Real>::identity();
-        for (int base_k = start;; base_k += 32) {
-          int const count = min(stop - base_k, 32);
-          int const local_node =
-              (lane < count) ? nodes_0[nodestart + base_k + lane] : -1;
-          bool const valid = (local_node >= 0 && local_node <= atoms_per_pose);
-          Affine43<Real> value = Affine43<Real>::identity();
-          if (valid) value = smem_ht[local_node];
-          if (lane == 0 && base_k != start) {
-            value = Affine43<Real>::compose(value, carry);
-          }
-          value = warp_affine_prefix(value, lane, count);
-          if (valid && local_node > 0 && (base_k != start || lane != 0)) {
-            smem_ht[local_node] = value;
-            int const gnode = base + local_node;
-            value.store_full(HTs[gnode].data());
-            xs[gnode] = value.translation();
-          }
-          if (stop - base_k <= 32) break;
-#pragma unroll
-          for (int c = 0; c < 12; ++c) {
-            carry.m[c] = __shfl_sync(0xffffffff, value.m[c], 31);
-          }
-        }
-      }
-    } else {
-      for (int path = lane; path < nscans; path += 32) {
-        int const start = scans_0[scanstart + path];
-        int const stop =
-            (path + 1 == nscans) ? nnodes : scans_0[scanstart + path + 1];
-        if (start < 0 || stop > nnodes || stop <= start + 1) continue;
-        int const local_root = nodes_0[nodestart + start];
-        if (local_root < 0 || local_root > atoms_per_pose) continue;
-        Affine43<Real> acc = smem_ht[local_root];
-        for (int k = start + 1; k < stop; ++k) {
-          int const local_node = nodes_0[nodestart + k];
-          if (local_node <= 0 || local_node > atoms_per_pose) continue;
-          int const gnode = base + local_node;
-          acc = Affine43<Real>::compose(smem_ht[local_node], acc);
-          smem_ht[local_node] = acc;
-          acc.store_full(HTs[gnode].data());
-          xs[gnode] = acc.translation();
-        }
-      }
-    }
-    __syncwarp();
+    auto sp = table.slice(gen, atoms_per_pose + 1, nodes_0, scans_0);
+    if (!sp.nscans || !sp.nnodes) continue;
+    scan_gen_warp(
+        lane, BatchedForwardScan<Real, Int>{sp, base, smem_ht, HTs, xs});
   }
 }
 
@@ -987,8 +908,7 @@ __global__ void k_bwd_batched_warp(
     const KinForestParams<Int>* __restrict__ kintree,
     KinDofs<Real>* __restrict__ dsc_ddofs) {
   extern __shared__ __align__(16) unsigned char smem_raw[];
-  int const warp_in_block = threadIdx.x >> 5;
-  int const lane = threadIdx.x & 31;
+  int const warp_in_block = threadIdx.x >> 5, lane = threadIdx.x & 31;
   int const pose = (blockIdx.x * (blockDim.x >> 5)) + warp_in_block;
   if (pose >= n_poses) return;
 
@@ -997,43 +917,21 @@ __global__ void k_bwd_batched_warp(
   auto* forces =
       reinterpret_cast<Force*>(smem_raw) + warp_in_block * atoms_per_pose;
 
-  if (pose == 0 && lane == 0) {
-    dsc_ddofs[0] = Vec<Real, 9>::Constant(Real(0));
-  }
+  if (pose == 0 && lane == 0) dsc_ddofs[0] = Vec<Real, 9>::Constant(Real(0));
 
-  for (int a = 1 + lane; a <= atoms_per_pose; a += 32) {
+  for (int a = 1 + lane; a <= atoms_per_pose; a += 32)
     init_f1f2_atom(base + a, dVdx, hts, &forces[a - 1]);
-  }
   __syncwarp();
 
   for (int gen = 0; gen < table.ngens; ++gen) {
-    int const nodestart = table.node_start[gen];
-    int const scanstart = table.scan_start[gen];
-    int const nnodes = table.node_start[gen + 1] - nodestart;
-    int const nscans = table.scan_start[gen + 1] - scanstart;
-    if (!nscans || !nnodes) continue;
-
-    BackwardScan<SumReal, Int> p{
-        {nnodes,
-         nscans,
-         atoms_per_pose + 1,
-         nodes_0 + nodestart,
-         scans_0 + scanstart},
-        1,
-        forces};
-    if (nscans == 1) {
-      scan_path_warp(0, lane, p);
-    } else {
-      for (int path = lane; path < nscans; path += 32)
-        scan_path_thread(path, p);
-    }
-    __syncwarp();
+    auto sp = table.slice(gen, atoms_per_pose + 1, nodes_0, scans_0);
+    if (!sp.nscans || !sp.nnodes) continue;
+    scan_gen_warp(lane, BackwardScan<SumReal, Int>{sp, 1, forces});
   }
 
-  for (int a = 1 + lane; a <= atoms_per_pose; a += 32) {
+  for (int a = 1 + lane; a <= atoms_per_pose; a += 32)
     finalize_deriv_atom(
         base + a, hts, dofs, kintree, &forces[a - 1], dsc_ddofs);
-  }
 }
 
 }  // namespace detail
@@ -1051,25 +949,23 @@ void forward_kinematics_batched_cuda_native(
     TView<KinTransform<Real>, 1, Device::CUDA> HTs,
     TView<KinCoord<Real>, 1, Device::CUDA> xs) {
   if (n_poses <= 0 || atoms_per_pose <= 0) return;
-  detail::GenTable table(gens_0);
   int const warps_per_block = n_poses < 256 ? 1 : 4;
   int const blocks = detail::ceil_div_int(n_poses, warps_per_block);
   size_t const smem_bytes = static_cast<size_t>(warps_per_block)
                             * static_cast<size_t>(atoms_per_pose + 1)
                             * sizeof(Affine43<Real>);
-  nvtx_range_push("dispatch::kin_fwd_batched_warp");
+  NVTXRange _range("dispatch::kin_fwd_batched_warp");
   detail::k_fwd_batched_warp<Real, Int>
       <<<blocks, warps_per_block * 32, smem_bytes, stream>>>(
           n_poses,
           atoms_per_pose,
-          table,
+          detail::GenTable(gens_0),
           dofs.data(),
           nodes_0.data(),
           scans_0.data(),
           kintree.data(),
           HTs.data(),
           xs.data());
-  nvtx_range_pop();
 }
 
 template <class Real, class Int, class SumReal = double>
@@ -1086,18 +982,17 @@ void kin_derivatives_batched_cuda_native(
     TView<KinForestParams<Int>, 1, Device::CUDA> kintree,
     TView<KinDofs<Real>, 1, Device::CUDA> dsc_ddofs) {
   if (n_poses <= 0 || atoms_per_pose <= 0) return;
-  detail::GenTable table(gens_0);
   int const warps_per_block = n_poses < 256 ? 1 : 4;
   int const blocks = detail::ceil_div_int(n_poses, warps_per_block);
   size_t const smem_bytes = static_cast<size_t>(warps_per_block)
                             * static_cast<size_t>(atoms_per_pose) * 6
                             * sizeof(SumReal);
-  nvtx_range_push("dispatch::kin_bwd_batched_warp");
+  NVTXRange _range("dispatch::kin_bwd_batched_warp");
   detail::k_bwd_batched_warp<Real, Int, SumReal>
       <<<blocks, warps_per_block * 32, smem_bytes, stream>>>(
           n_poses,
           atoms_per_pose,
-          table,
+          detail::GenTable(gens_0),
           dVdx.data(),
           hts.data(),
           dofs.data(),
@@ -1105,7 +1000,6 @@ void kin_derivatives_batched_cuda_native(
           scans_0.data(),
           kintree.data(),
           dsc_ddofs.data());
-  nvtx_range_pop();
 }
 
 }  // namespace kinematics

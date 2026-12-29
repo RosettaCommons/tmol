@@ -1,6 +1,6 @@
 """Typed host array transport; scientific algorithms belong to the common core."""
 
-import ctypes
+import ctypes as ct
 from functools import lru_cache
 import math
 
@@ -10,110 +10,97 @@ from tmol_core.array import check_int32
 from tmol_jax.score._native import cfunc
 
 
-class _Array(ctypes.Structure):
+class _Array(ct.Structure):
     _fields_ = [
-        ("data", ctypes.c_void_p),
-        ("shape", ctypes.c_int64 * 5),
-        ("rank", ctypes.c_int32),
-        ("scalar_type", ctypes.c_int32),
+        ("data", ct.c_void_p),
+        ("shape", ct.c_int64 * 5),
+        ("rank", ct.c_int32),
+        ("scalar_type", ct.c_int32),
     ]
 
 
 _SCALARS = {
-    1: (ctypes.c_int32, np.int32),
-    2: (ctypes.c_bool, np.bool_),
-    3: (ctypes.c_float, np.float32),
-    4: (ctypes.c_double, np.float64),
-    5: (ctypes.c_int64, np.int64),
+    1: (ct.c_int32, np.int32),
+    2: (ct.c_bool, np.bool_),
+    3: (ct.c_float, np.float32),
+    4: (ct.c_double, np.float64),
+    5: (ct.c_int64, np.int64),
 }
 
 
 @lru_cache(maxsize=1)
 def _bindings():
-    if cfunc(
-        "cpu", "tmol_kinematic_host_array_size", (), ctypes.c_size_t
-    )() != ctypes.sizeof(_Array):
+    vp, i32, i64, pa = ct.c_void_p, ct.c_int32, ct.c_int64, ct.POINTER(_Array)
+    if cfunc("cpu", "tmol_kinematic_host_array_size", (), ct.c_size_t)() != ct.sizeof(
+        _Array
+    ):
         raise RuntimeError("native host array ABI mismatch")
-    return (
-        cfunc(
-            "cpu",
-            "tmol_kinematic_host_prepare",
-            (
-                ctypes.c_int32,
-                ctypes.POINTER(_Array),
-                ctypes.c_int64,
-                ctypes.POINTER(ctypes.c_int64),
-                ctypes.c_int64,
-                ctypes.POINTER(ctypes.c_void_p),
-                ctypes.c_char_p,
-                ctypes.c_size_t,
-            ),
-            ctypes.c_int,
-        ),
-        cfunc(
-            "cpu",
-            "tmol_kinematic_host_result_count",
-            (ctypes.c_void_p,),
-            ctypes.c_int64,
-        ),
-        cfunc(
-            "cpu",
-            "tmol_kinematic_host_result_array",
-            (ctypes.c_void_p, ctypes.c_int64, ctypes.POINTER(_Array)),
-            ctypes.c_int,
-        ),
-        cfunc("cpu", "tmol_kinematic_host_release", (ctypes.c_void_p,), None),
+    prep = (
+        i32,
+        pa,
+        i64,
+        ct.POINTER(i64),
+        i64,
+        ct.POINTER(vp),
+        ct.c_char_p,
+        ct.c_size_t,
+    )
+    specs = (
+        ("prepare", prep, ct.c_int),
+        ("result_count", (vp,), i64),
+        ("result_array", (vp, i64, pa), ct.c_int),
+        ("release", (vp,), None),
+    )
+    return tuple(
+        cfunc("cpu", f"tmol_kinematic_host_{name}", args, res)
+        for name, args, res in specs
     )
 
 
 def _prepare_array(argument, allow_real, preserve_int64=False):
-    array = np.asarray(argument)
-    if array.dtype.kind == "b":
-        scalar_type = 2
-    elif allow_real and array.dtype in (np.dtype("float32"), np.dtype("float64")):
-        scalar_type = 3 if array.dtype.itemsize == 4 else 4
-    elif preserve_int64 and array.dtype == np.dtype("int64"):
-        scalar_type = 5
-    elif array.dtype.kind in "iu":
-        array, scalar_type = check_int32(array, "native host indices exceed int32"), 1
+    arr = np.asarray(argument)
+    dt = arr.dtype
+    if dt.kind == "b":
+        st = 2
+    elif allow_real and dt in (np.dtype("float32"), np.dtype("float64")):
+        st = 3 if dt.itemsize == 4 else 4
+    elif preserve_int64 and dt == np.dtype("int64"):
+        st = 5
+    elif dt.kind in "iu":
+        arr, st = check_int32(arr, "native host indices exceed int32"), 1
     else:
         raise TypeError("native host arrays require int32, bool, float32 or float64")
-    if not 1 <= array.ndim <= 5:
+    if not 1 <= arr.ndim <= 5:
         raise ValueError("native host metadata requires rank one through five")
-    return np.ascontiguousarray(array), scalar_type
+    return np.ascontiguousarray(arr), st
 
 
 def invoke(operation, *arguments):
     arrays, scalars, records = [], [], []
-    for argument in arguments:
-        if isinstance(argument, (int, bool, np.integer, np.bool_)):
-            value = int(argument)
-            if not -(1 << 63) <= value < (1 << 63):
+    for arg in arguments:
+        if isinstance(arg, (int, bool, np.integer, np.bool_)):
+            val = int(arg)
+            if not -(1 << 63) <= val < (1 << 63):
                 raise OverflowError("native host scalar exceeds int64")
-            scalars.append(value)
+            scalars.append(val)
             continue
-        array, scalar_type = _prepare_array(
-            argument, operation in (11, 12), preserve_int64=operation in (12, 13)
+        arr, st = _prepare_array(
+            arg, operation in (11, 12), preserve_int64=operation in (12, 13)
         )
-        arrays.append(array)
+        arrays.append(arr)
         records.append(
-            _Array(
-                array.ctypes.data,
-                (ctypes.c_int64 * 5)(*array.shape),
-                array.ndim,
-                scalar_type,
-            )
+            _Array(arr.ctypes.data, (ct.c_int64 * 5)(*arr.shape), arr.ndim, st)
         )
     prepare, count, get_array, release = _bindings()
-    result, error = ctypes.c_void_p(), ctypes.create_string_buffer(1024)
+    result, error = ct.c_void_p(), ct.create_string_buffer(1024)
     try:
         if prepare(
             operation,
             (_Array * len(records))(*records),
             len(records),
-            (ctypes.c_int64 * len(scalars))(*scalars),
+            (ct.c_int64 * len(scalars))(*scalars),
             len(scalars),
-            ctypes.byref(result),
+            ct.byref(result),
             error,
             len(error),
         ):
@@ -124,7 +111,7 @@ def invoke(operation, *arguments):
         outputs = []
         for idx in range(size):
             rec = _Array()
-            if get_array(result, idx, ctypes.byref(rec)):
+            if get_array(result, idx, ct.byref(rec)):
                 raise RuntimeError("invalid native host result descriptor")
             if rec.scalar_type not in _SCALARS or not 1 <= rec.rank <= 5:
                 raise RuntimeError("invalid native host result dtype or rank")
@@ -135,19 +122,17 @@ def invoke(operation, *arguments):
             elements = math.prod(shape)
             if elements > (1 << 31) - 1:
                 raise RuntimeError("native host result exceeds int32 indexing")
-            if elements:
-                if not rec.data:
-                    raise RuntimeError("native host result has no data")
-                value = (
-                    np.ctypeslib.as_array(
-                        ctypes.cast(rec.data, ctypes.POINTER(ctype)), shape=(elements,)
-                    )
-                    .copy()
-                    .reshape(shape)
+            if elements and not rec.data:
+                raise RuntimeError("native host result has no data")
+            outputs.append(
+                np.ctypeslib.as_array(
+                    ct.cast(rec.data, ct.POINTER(ctype)), shape=(elements,)
                 )
-            else:
-                value = np.empty(shape, dtype=dtype)
-            outputs.append(value)
+                .copy()
+                .reshape(shape)
+                if elements
+                else np.empty(shape, dtype=dtype)
+            )
         return outputs[0] if operation in (8, 11) else tuple(outputs)
     finally:
         if result.value:

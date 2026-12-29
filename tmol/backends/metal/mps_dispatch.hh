@@ -1,4 +1,3 @@
-// Unified Apple Metal (MPS) dispatch declarations for torch_bridge.cpp.
 #pragma once
 
 #include <cstdint>

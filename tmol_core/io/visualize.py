@@ -19,13 +19,9 @@ if TYPE_CHECKING:
     from biotite.structure import AtomArray, AtomArrayStack
 
     PoseStack = Any
-
     StructureInput = PoseStack | AtomArray | AtomArrayStack | str | PathLike[str]
 else:
-    AtomArray = Any
-    AtomArrayStack = Any
-    PoseStack = Any
-    StructureInput = Any
+    AtomArray = AtomArrayStack = PoseStack = StructureInput = Any
 
 
 def _is_biotite(model: object, *, single: bool = False) -> bool:
@@ -177,22 +173,21 @@ def view(  # noqa: C901
     show_hover: bool = True,
     _pose_to_atom_array: Any = None,
 ) -> Any:
-    """Create a draggable py3Dmol viewer for a molecular structure.
-
-    ``model`` may be a :class:`PoseStack`, a Biotite ``AtomArray`` or
-    ``AtomArrayStack``, PDB text, or a PDB path. ``highlighted`` is an optional
-    boolean mask over the atoms in the first model; highlighted atoms are shown
-    as thicker sticks and spheres. The return value remains a real
-    ``py3Dmol.view`` object for compatibility with existing notebooks.
-    """
+    """Create a draggable py3Dmol viewer for a molecular structure."""
     py3Dmol = _import_py3dmol("view")
     pdb_text = _pdb_text(model, _pose_to_atom_array=_pose_to_atom_array)
     serials = _first_model_atom_serials(pdb_text)
-    highlighted_serials: list[int] = []
-    if highlighted is not None:
-        mask = _boolean_mask(highlighted, len(serials), name="highlighted")
-        highlighted_serials = [s for s, sel in zip(serials, mask) if sel]
-
+    highlighted_serials = (
+        [
+            s
+            for s, sel in zip(
+                serials, _boolean_mask(highlighted, len(serials), name="highlighted")
+            )
+            if sel
+        ]
+        if highlighted is not None
+        else []
+    )
     viewer = py3Dmol.view(width=width, height=height)
     viewer.addModel(pdb_text, "pdb")
     viewer.setBackgroundColor(background_color)
@@ -214,6 +209,7 @@ def view(  # noqa: C901
             {"hetflag": True},
             {"stick": {"colorscheme": "orangeCarbon", "radius": 0.22}},
         )
+
     if highlighted_serials:
         viewer.addStyle(
             {"serial": highlighted_serials},
@@ -228,11 +224,10 @@ def view(  # noqa: C901
     return viewer
 
 
-def _panel_html(viewer, note_html: str, *, panel_id: str = "", visible: bool = False):
-    id_attr = f' id="{panel_id}"' if panel_id else ""
+def _panel_html(viewer, note_html: str, *, visible: bool = False):
     vis = "visible" if visible else "hidden"
     return (
-        f'\n<section{id_attr} class="tmol-switch-panel" '
+        f'\n<section class="tmol-switch-panel" '
         f'style="position:absolute;inset:0;visibility:{vis}">\n'
         f'  <div class="tmol-viewer-note">{note_html}</div>\n'
         f"  {_viewer_html(viewer)}\n</section>"
@@ -332,10 +327,10 @@ def overlay_view(
     if len(labels) < 2:
         raise ValueError("overlay_view compares two or more structures")
 
-    default_palette = ["#2563eb", "#f97316", "#16a34a", "#9333ea", "#dc2626", "#0891b2"]
+    palette = ["#2563eb", "#f97316", "#16a34a", "#9333ea", "#dc2626", "#0891b2"]
     colors = {
-        label: (colors or {}).get(label, default_palette[i % len(default_palette)])
-        for i, label in enumerate(labels)
+        lbl: (colors or {}).get(lbl, palette[i % len(palette)])
+        for i, lbl in enumerate(labels)
     }
     panels, options = _build_structure_panels(
         structures, notes, width, height, _pose_to_atom_array
@@ -361,8 +356,7 @@ def overlay_view(
 
     overlay_index = len(labels)
     overlay_note = " vs. ".join(
-        f'<span style="color:{colors[label]}">{escape(str(label))}</span>'
-        for label in labels
+        f'<span style="color:{colors[lbl]}">{escape(str(lbl))}</span>' for lbl in labels
     )
     panels.append(_panel_html(overlay_viewer, overlay_note))
     options.append((overlay_index, "Both" if len(labels) == 2 else "All"))

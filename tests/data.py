@@ -10,21 +10,12 @@ COMT_MOL2 = DATA / "ligand_test/ligand_ground_truth/mol2/comt_2.mol2"
 
 
 def data_path(*parts: str) -> Path:
-    """Absolute path to a file/dir under ``tmol/tests/data``.
-
-    Anchored to this package's own location, so it is robust to test modules
-    moving between directories (unlike ``Path(__file__).parent.parent / ...``
-    in a test file, which breaks if the file's depth changes).
-    """
+    """Absolute path to a file/dir under ``tmol/tests/data``."""
     return DATA.joinpath(*parts)
 
 
 def read_text(path) -> str:
-    """Read a text fixture, transparently decompressing ``.zst`` files.
-
-    A ``.zst`` path falls back to the plain file when the repository keeps that
-    fixture uncompressed (the tutorials download a few as plain files).
-    """
+    """Read a text fixture, transparently decompressing ``.zst`` files."""
     path = Path(path)
     if path.suffix == ".zst" and not path.exists():
         path = path.with_suffix("")
@@ -43,19 +34,58 @@ def load_structure(directory, name):
     return read(data_path(directory, name), extra_fields=["occupancy", "b_factor"])
 
 
-@pytest.fixture(scope="session")
-def ubq_pdb():
-    return read_text(data_path("pdb", "1ubq.pdb"))
+def _register_fixtures(specs, loader, *, scope="function"):
+    def make(args):
+        def _fixture():
+            return loader(*args)
+
+        return _fixture
+
+    for name, *args in specs:
+        fn = make(args)
+        fn.__name__ = fn.__qualname__ = name
+        globals()[name] = pytest.fixture(scope=scope)(fn)
 
 
-@pytest.fixture(scope="session")
-def disulfide_pdb():
-    return read_text(data_path("pdb", "3plc.pdb"))
+def _load_atom_array(directory, name):
+    from tmol_core.io import atom_array_from_file
+
+    return atom_array_from_file(data_path(directory, name))
 
 
-@pytest.fixture(scope="session")
-def pdb_1r21():
-    return read_text(data_path("pdb", "1R21.pdb"))
+_register_fixtures(
+    (
+        ("ubq_pdb", "pdb", "1ubq.pdb"),
+        ("disulfide_pdb", "pdb", "3plc.pdb"),
+        ("pdb_1r21", "pdb", "1R21.pdb"),
+        ("dna_pdb", "pdb", "1bna.pdb"),
+        ("rna_pdb", "pdb", "3zp8.pdb"),
+        ("protein_dna_pdb", "pdb", "1ysa.pdb"),
+    ),
+    lambda *parts: read_text(data_path(*parts)),
+    scope="session",
+)
+_register_fixtures(
+    (
+        ("biotite_1ubq", "pdb", "1ubq.pdb"),
+        ("biotite_1ubq_err", "pdb", "1ubq_err.pdb"),
+        ("biotite_1ubq_cif", "cif", "1UBQ.cif"),
+        ("biotite_1r21", "pdb", "1R21.pdb"),
+        ("biotite_1bl8", "pdb", "1BL8.pdb"),
+        ("biotite_dna", "pdb", "1bna.pdb"),
+        ("biotite_protein_dna", "pdb", "1ysa.pdb"),
+    ),
+    lambda *parts: load_structure(*parts),
+)
+_register_fixtures(
+    (
+        ("cif_184l_with_i4b", "cif", "184l__1__1.A__1.E.cif"),
+        ("cif_155c_with_hem", "cif", "155c__1__1.A__1.B.cif"),
+        ("cif_1a25_with_pse", "cif", "1a25__1__1.B__1.I.cif"),
+    ),
+    _load_atom_array,
+)
+del _register_fixtures
 
 
 @pytest.fixture
@@ -75,9 +105,8 @@ def pertuzumab_and_nearby_erbb2_pdb_and_segments():
         (2297, 2360),
     )
     pdb = "".join(lines[4278:]) + "".join(
-        "".join(lines[start - 1 : stop - 1]) for start, stop in windows
+        "".join(lines[a - 1 : b - 1]) for a, b in windows
     )
-    # Leave each antigen segment open at both ends, without terminal patches.
     ends = np.cumsum([214 + 222, 3, 3, 3, 15, 7, 8, 6, 9])
     gaps = np.zeros((1, ends[-1], 2), bool)
     gaps[0, ends[:-1], 0] = gaps[0, ends[1:] - 1, 1] = True
@@ -95,93 +124,11 @@ def pertuzumab_pdb():
 
 
 @pytest.fixture(scope="session")
-def dna_pdb():
-    # 1BNA, the Dickerson dodecamer: two DNA chains, no protein.
-    # Waters stripped and hydrogens added by Rosetta.
-    return read_text(data_path("pdb", "1bna.pdb"))
-
-
-@pytest.fixture(scope="session")
-def rna_pdb():
-    # 3ZP8, the full-length hammerhead ribozyme: chain A residues 2-43, a
-    # single 42-nt RNA strand. The 5' GDP cap, the sodium ions, waters, and
-    # chain B (which carries a 2'-O-methyl C and a deoxy C) are stripped.
-    # Hydrogens added by Rosetta.
-    return read_text(data_path("pdb", "3zp8.pdb"))
-
-
-@pytest.fixture(scope="session")
-def protein_dna_pdb():
-    # 1YSA, the GCN4 bZIP dimer bound to DNA: two DNA chains and two protein
-    # chains. Waters stripped and hydrogens added by Rosetta.
-    return read_text(data_path("pdb", "1ysa.pdb"))
-
-
-@pytest.fixture(scope="session")
 def systems_bysize():
+    specs = ((40, "5uoi"), (75, "2mtq"), (150, "5yzf"), (300, "6f8b"), (600, "5m4a"))
     return {
-        40: read_text(data_path("pdb", "bysize_040_res_5uoi.pdb")),
-        75: read_text(data_path("pdb", "bysize_075_res_2mtq.pdb")),
-        150: read_text(data_path("pdb", "bysize_150_res_5yzf.pdb")),
-        300: read_text(data_path("pdb", "bysize_300_res_6f8b.pdb")),
-        600: read_text(data_path("pdb", "bysize_600_res_5m4a.pdb")),
+        n: read_text(data_path("pdb", f"bysize_{n:03d}_res_{p}.pdb")) for n, p in specs
     }
-
-
-@pytest.fixture
-def biotite_1ubq():
-    return load_structure("pdb", "1ubq.pdb")
-
-
-@pytest.fixture
-def biotite_1ubq_err():
-    return load_structure("pdb", "1ubq_err.pdb")
-
-
-@pytest.fixture
-def biotite_1ubq_cif():
-    return load_structure("cif", "1UBQ.cif")
-
-
-@pytest.fixture
-def biotite_1r21():
-    return load_structure("pdb", "1R21.pdb")
-
-
-@pytest.fixture
-def biotite_1bl8():
-    return load_structure("pdb", "1BL8.pdb")
-
-
-@pytest.fixture
-def biotite_dna():
-    return load_structure("pdb", "1bna.pdb")
-
-
-@pytest.fixture
-def biotite_protein_dna():
-    return load_structure("pdb", "1ysa.pdb")
-
-
-@pytest.fixture
-def cif_184l_with_i4b():
-    from tmol_core.io import atom_array_from_file
-
-    return atom_array_from_file(data_path("cif", "184l__1__1.A__1.E.cif"))
-
-
-@pytest.fixture
-def cif_155c_with_hem():
-    from tmol_core.io import atom_array_from_file
-
-    return atom_array_from_file(data_path("cif", "155c__1__1.A__1.B.cif"))
-
-
-@pytest.fixture
-def cif_1a25_with_pse():
-    from tmol_core.io import atom_array_from_file
-
-    return atom_array_from_file(data_path("cif", "1a25__1__1.B__1.I.cif"))
 
 
 def unpack_pdbbind(tmp_path, name):
@@ -189,8 +136,9 @@ def unpack_pdbbind(tmp_path, name):
     import zstandard
 
     path = tmp_path / name.removesuffix(".zst")
-    fixture = data_path("pdbbind_regressions", name)
-    path.write_bytes(zstandard.decompress(fixture.read_bytes()))
+    path.write_bytes(
+        zstandard.decompress(data_path("pdbbind_regressions", name).read_bytes())
+    )
     return path
 
 
@@ -213,9 +161,9 @@ def load_cif_structure(path, **kwargs):
     """First model of a (possibly ``.zst``-compressed) CIF as an ``AtomArray``."""
     import biotite.structure.io.pdbx as pdbx
 
-    cif = pdbx.CIFFile.read(io.StringIO(read_text(path)))
-    structure = pdbx.get_structure(cif, model=1, **kwargs)
-    return structure
+    return pdbx.get_structure(
+        pdbx.CIFFile.read(io.StringIO(read_text(path))), model=1, **kwargs
+    )
 
 
 def term_baseline(term_class, test, *, update=None):

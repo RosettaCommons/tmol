@@ -15,16 +15,9 @@ from tmol_core.runtime import (
     register_pytree_hook,
 )
 from tmol_jax._ffi import resolve_device as _jax_resolve_device
+from tmol_jax.score._native import _NATIVE_DTYPES
 
-_JAX_DTYPES = {
-    "float32": jnp.float32,
-    "float64": jnp.float64,
-    "int32": jnp.int32,
-    "int64": jnp.int64,
-    "int8": jnp.int8,
-    "uint8": jnp.uint8,
-    "bool": jnp.bool_,
-}
+_JAX_DTYPES = {name: getattr(jnp, name) for name in _NATIVE_DTYPES}
 
 
 class JaxBackend(Backend):
@@ -79,12 +72,8 @@ class JaxBackend(Backend):
     sqrt = staticmethod(jnp.sqrt)
     sigmoid = staticmethod(jax.nn.sigmoid)
     softmax = staticmethod(jax.nn.softmax)
-    sum = staticmethod(
-        lambda arr, axis=None: jnp.sum(arr) if axis is None else jnp.sum(arr, axis=axis)
-    )
-    any = staticmethod(
-        lambda arr, axis=None: jnp.any(arr) if axis is None else jnp.any(arr, axis=axis)
-    )
+    sum = staticmethod(lambda arr, axis=None: jnp.sum(arr, axis=axis))
+    any = staticmethod(lambda arr, axis=None: jnp.any(arr, axis=axis))
     isnan = staticmethod(jnp.isnan)
     isfinite = staticmethod(jnp.isfinite)
     argsort = staticmethod(
@@ -101,7 +90,7 @@ class JaxBackend(Backend):
         return 0 if self.is_array(arr) and not self.is_tracer(arr) else None
 
     def device_of(self, arr: Any) -> jax.Device:
-        if isinstance(arr, jax.Array) and not isinstance(arr, jax.core.Tracer):
+        if self.is_array(arr) and not self.is_tracer(arr):
             return arr.device
         return self.resolve_device(None)
 
@@ -143,8 +132,8 @@ class JaxBackend(Backend):
         self, arr: Any, *, device: Any = None, dtype: Any = None
     ) -> jax.Array:
         dev = self.resolve_device(device)
-        if isinstance(arr, (jax.Array, jax.core.Tracer)):
-            out = arr if dtype is None or arr.dtype == dtype else arr.astype(dtype)
+        if self.is_array(arr):
+            out = arr if dtype is None else self.cast(arr, dtype)
             return (
                 out
                 if isinstance(out, jax.core.Tracer) or out.device == dev
@@ -176,11 +165,7 @@ class JaxBackend(Backend):
 
     def arange(self, start, stop=None, *, dtype, device):
         with self.device_scope(device):
-            return (
-                jnp.arange(start, dtype=dtype)
-                if stop is None
-                else jnp.arange(start, stop, dtype=dtype)
-            )
+            return jnp.arange(start, stop, dtype=dtype)
 
     def nonzero_tuple(self, mask: Any) -> tuple[jax.Array, ...]:
         dev = self.device_of(mask)

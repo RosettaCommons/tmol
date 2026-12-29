@@ -18,12 +18,8 @@ def zero_scores(like, shape):
 
 class RenderedScore:
     def __init__(self, executor, arrays, shape, *, cuda_graph=None):
-        self.executor, self.arrays, self.shape, self._cuda_graph = (
-            executor,
-            arrays,
-            shape,
-            cuda_graph,
-        )
+        self.executor, self.arrays = executor, arrays
+        self.shape, self._cuda_graph = shape, cuda_graph
 
     def _apply(self, function, coords):
         if coords.shape != self.shape or not jnp.issubdtype(coords.dtype, jnp.floating):
@@ -118,11 +114,8 @@ class WholePoseScorer(RenderedScore):
         super().__init__(default.executor, default.arrays, default.shape)
         self._default_options = (sum_terms, apply_weights)
         self._render_variant, self._variants = render, {}
-        self.movable_blocks, self.offset, self._reweight = (
-            movable_blocks,
-            offset,
-            reweight,
-        )
+        self.movable_blocks, self.offset = movable_blocks, offset
+        self._reweight = reweight
 
     def with_weights(self, score_function):
         if self._reweight is None:
@@ -146,18 +139,16 @@ class WholePoseScorer(RenderedScore):
 
 def split_pytree_operands(states):
     """Split a pytree into deduplicated dynamic array leaves and static template."""
-    leaves, tree = jax.tree_util.tree_flatten(states)
-    arrays, seen, slots, template = [], {}, [], []
-    for i, leaf in enumerate(leaves):
+    template, tree = jax.tree_util.tree_flatten(states)
+    arrays, seen, slots = [], {}, []
+    for i, leaf in enumerate(template):
         if isinstance(leaf, (jax.Array, np.ndarray)):
             slot = seen.get(id(leaf))
             if slot is None:
                 slot = seen[id(leaf)] = len(arrays)
                 arrays.append(leaf)
             slots.append((i, slot))
-            template.append(None)
-        else:
-            template.append(leaf)
+            template[i] = None
     return tuple(arrays), tree, tuple(slots), tuple(template)
 
 

@@ -1,10 +1,4 @@
-"""Shared segmented optimizer configuration and persistent-state preparation.
-
-Executors own array storage and objective binding. The common policy owns buffer
-shapes, lazy initialization, legacy checkpoint migration and context fields.
-Allocation hooks distinguish real, boolean and index storage; all hooks return
-arrays so immutable executors and stable Torch storage use the same policy.
-"""
+"""Shared segmented optimizer configuration and persistent-state preparation."""
 
 from math import isfinite
 from numbers import Integral, Real
@@ -29,22 +23,18 @@ def validated_repulsive_ramp(schedule) -> tuple[float, ...]:
 
 
 def prepare_segments_host(ids, n_segments=None, *, dtype=np.int32):
-    """Return flattened IDs, segment count, width and optional scatter indices.
-
-    An explicit count preserves empty segments, including trailing frozen poses.
-    Validate before narrowing JAX indices or allocating a count array.
-    """
+    """Return flattened IDs, segment count, width and optional scatter indices."""
     flat = np.asarray(ids).reshape(-1)
     size = flat.size
     is_int = np.issubdtype(flat.dtype, np.integer)
     sorted_flat = is_int and (size <= 1 or not np.any(flat[1:] < flat[:-1]))
     if size:
-        lo = flat[0] if sorted_flat else flat.min()
-        if lo < 0:
+        if (flat[0] if sorted_flat else flat.min()) < 0:
             raise AssertionError("segment_ids must be non-negative")
         required = int(flat[-1] if sorted_flat else flat.max()) + 1
     else:
         required = 0
+
     explicit = n_segments is not None
     if not explicit:
         if not required or required > size:
@@ -52,10 +42,8 @@ def prepare_segments_host(ids, n_segments=None, *, dtype=np.int32):
         n_segments = required
     elif not _is_int(n_segments) or n_segments < 1:
         raise ValueError("n_segments must be a positive integer")
-    else:
-        n_segments = int(n_segments)
-        if required > n_segments:
-            raise ValueError("segment_ids must be smaller than n_segments")
+    elif required > (n_segments := int(n_segments)):
+        raise ValueError("segment_ids must be smaller than n_segments")
 
     max_index = int(np.iinfo(dtype).max)
     if n_segments - 1 > max_index:
@@ -87,10 +75,8 @@ def prepare_segments_host(ids, n_segments=None, *, dtype=np.int32):
     if n_segments * width - 1 > max_index:
         raise OverflowError("padded segment layout exceeds index capacity")
 
-    # Rank within each segment, preserving the original element order.
     ranks = np.arange(size, dtype=dtype)
     if not sorted_flat:
-        # Narrow sort keys allow NumPy's stable radix sort for small batches.
         keys = flat.astype(np.min_scalar_type(required - 1), copy=False)
         out = np.empty(size, dtype=dtype)
         out[np.argsort(keys, kind="stable")] = ranks
@@ -114,7 +100,6 @@ LBFGS_DEFAULTS = dict(
     patience=5,
     value_only_line_search=False,
 )
-
 
 _UNSET = object()
 _MASK_KEYS = ("converged", "stalled", "needs_reset", "was_reset")
@@ -141,8 +126,7 @@ def _scalar_real(value):
         return float(value)
     if getattr(value, "ndim", None) != 0 or not callable(getattr(value, "item", None)):
         return None
-    dtype = getattr(value, "dtype", None)
-    if dtype is not None:
+    if (dtype := getattr(value, "dtype", None)) is not None:
         name = getattr(dtype, "name", "") or str(dtype)
         kind = getattr(dtype, "kind", None)
         if kind is not None:
@@ -171,8 +155,7 @@ def validate_settings(group, value_only_line_search, *, minstep=_UNSET):
     if lr is None or not isfinite(lr) or lr <= 0:
         raise ValueError("lr must be a finite positive number")
     for name in ("rtol", "atol", "gradtol"):
-        value = group[name]
-        if value is not None:
+        if (value := group[name]) is not None:
             scalar = _scalar_real(value)
             if scalar is None or not isfinite(scalar) or scalar < 0:
                 raise ValueError(f"{name} must be None or a finite nonnegative number")
@@ -185,8 +168,7 @@ def validate_settings(group, value_only_line_search, *, minstep=_UNSET):
 
 def warn_small_tolerances(group, threshold):
     for name in ("rtol", "atol"):
-        value = group[name]
-        if value is not None and 0 < value < threshold:
+        if (value := group[name]) is not None and 0 < value < threshold:
             print(f"  WARNING: {name} ({value}) is too low for dtype! ({threshold})")
 
 
@@ -200,7 +182,6 @@ def migrate_settings(group, dtype_tolerance):
 
 
 class SegmentedLBFGSSetup:
-    # Only these fields round-trip between the step context and a checkpoint.
     _step_fields = (
         "d",
         "x_backup",
@@ -227,31 +208,20 @@ class SegmentedLBFGSSetup:
         group = self._setup_group()
         warn_small_tolerances(group, self._dtype_tolerance())
         param = self._setup_parameter()
-
-        # NOTE: LBFGS has only global state, but we register it as state for
-        # the first param, because this helps with casting in load_state_dict
         state = self._setup_state(param)
         state.setdefault("func_evals", 0)
         state.setdefault("n_iter", 0)
 
-        # evaluate initial f(x)
         orig_loss = closure()
-        # The optimizer uses the per-segment tensor below for all line-search
-        # and convergence decisions. Materializing a Python scalar here forces
-        # a device synchronization and is only useful for verbose reporting.
         loss = self._total_loss(orig_loss) if self.verbose else None
         loss_vec = self._last_loss_vec
         state["func_evals"] += 1
-
         x, flat_grad = self._setup_vectors(param)
 
-        # Only iterations after the first can contribute a curvature pair.
         capacity = min(
             group["history_size"], max(1, state["n_iter"] + group["max_iter"] - 1)
         )
-
-        # Preallocate on first call. `d` and `x_backup` must have stable
-        # tensor identity so linefn (defined once in step) can capture them.
+        n_seg = (self._n_segments,)
         is_fresh = state.get("d") is None
         if is_fresh:
             hist_shape = (capacity, self._n_segments, self._segment_size)
@@ -259,25 +229,21 @@ class SegmentedLBFGSSetup:
             state["x_backup"] = self._empty_like(x)
             if not self._segments_are_dense:
                 state["grad_pad"] = self._allocate(hist_shape[1:], x, "real", zero=True)
-            # Unwritten slots read as absent (all-zero), keeping two-loop shape fixed.
             state["old_dirs_mat"] = self._allocate(hist_shape, x, "real", zero=True)
             state["old_stps_mat"] = self._allocate(hist_shape, x, "real", zero=True)
             state["history_start"] = state["history_count"] = 0
             state["x_ref"] = self._clone(x)
             for key in _MASK_KEYS:
-                state[key] = self._allocate((self._n_segments,), x, "bool", zero=True)
-            state["small_steps"] = self._allocate(
-                (self._n_segments,), x, "index", zero=True
-            )
-            state["any_was_reset"] = state["any_needs_reset"] = False
-            state["any_inactive"] = False
+                state[key] = self._allocate(n_seg, x, "bool", zero=True)
+            state["small_steps"] = self._allocate(n_seg, x, "index", zero=True)
+            state["any_was_reset"] = state["any_needs_reset"] = state[
+                "any_inactive"
+            ] = False
         else:
             if capacity > state["old_dirs_mat"].shape[0]:
-                # Unroll ring before appending empty slots for continued/restored runs.
                 from tmol_core.runtime import backend_for_array
 
-                backend = backend_for_array(x)
-                start = state["history_start"]
+                backend, start = backend_for_array(x), state["history_start"]
                 for key in ("old_dirs_mat", "old_stps_mat"):
                     rows = state[key]
                     extra = self._allocate(
@@ -287,18 +253,17 @@ class SegmentedLBFGSSetup:
                         (rows[start:], rows[:start], extra)
                     )
                 state["history_start"] = 0
-            # State loading casts masks/counters to the parameter's floating dtype.
-            if state.get("small_steps") is None:
-                state["small_steps"] = self._allocate(
-                    (self._n_segments,), x, "index", zero=True
-                )
-            else:
-                state["small_steps"] = self._state_cast(state["small_steps"], "index")
+            state["small_steps"] = (
+                self._allocate(n_seg, x, "index", zero=True)
+                if state.get("small_steps") is None
+                else self._state_cast(state["small_steps"], "index")
+            )
             for key in _MASK_KEYS:
                 state[key] = self._state_cast(state[key], "bool")
             state.setdefault("any_was_reset", True)
             state.setdefault("any_needs_reset", False)
             state.setdefault("any_inactive", True)
+
         return SimpleNamespace(
             **{name: state.get(name) for name in self._step_fields},
             **{name: group[name] for name in _GROUP_KEYS},

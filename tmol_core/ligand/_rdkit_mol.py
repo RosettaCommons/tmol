@@ -200,6 +200,11 @@ def _assign_formal_charges_from_valence(mol: Chem.Mol) -> None:
             atom.SetFormalCharge(charge)
 
 
+def _heavy_atom_indices(atom_array: struc.AtomArray) -> list[int]:
+    """Match RDKit's heavy atom order, excluding deuterium (atomic number 1)."""
+    return [i for i, e in enumerate(atom_array.element) if str(e) not in ("H", "D")]
+
+
 def _rdkit_mol_from_ligand_atom_array(
     atom_array: struc.AtomArray,
     *,
@@ -305,12 +310,8 @@ def _rdkit_mol_from_ligand_atom_array(
     if keep_hydrogens:
         arr_indices = list(range(len(atom_array)))
     else:
-        # Deuterium is atomic number 1 to RDKit; treat it as hydrogen here too.
-        heavy_arr_indices = [
-            i for i, e in enumerate(atom_array.element) if str(e) not in ("H", "D")
-        ]
+        arr_indices = _heavy_atom_indices(atom_array)
         mol = _remove_hs_tolerant(_remove_misplaced_hydrogens(mol))
-        arr_indices = heavy_arr_indices
 
     _apply_atom_array_annotations(mol, atom_array, arr_indices)
     mol = _strip_metals(mol)

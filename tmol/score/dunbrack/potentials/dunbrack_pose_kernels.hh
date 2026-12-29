@@ -65,7 +65,9 @@ TMOL_DEVICE_FUNC Vec<Real, 3> dunbrack_weights(
     int block,
     int rotamer) {
   Vec<Real, 3> result;
+#ifdef __CUDACC__
 #pragma unroll
+#endif
   for (int term = 0; term < 3; ++term) {
     if constexpr (!Backward)
       result[term] = fused ? weights[term] : Real(1);
@@ -80,7 +82,7 @@ TMOL_DEVICE_FUNC Vec<Real, 3> dunbrack_weights(
 // All lanes in an active residue pass the same exits. Adjacent padded or
 // frozen residues need not participate in its shuffle.
 template <int Lanes, typename T>
-TMOL_HOST_DEVICE_FUNC T from_lane(T value, int source) {
+TMOL_HOST_DEVICE_FUNC T from_lane(T value, [[maybe_unused]] int source) {
 #ifdef __CUDA_ARCH__
   if constexpr (Lanes == 4)
     return __shfl_sync(0xfu << (threadIdx.x & 28), value, source, 4);
@@ -424,32 +426,23 @@ void dunbrack_pose(
         auto const st0 = rotmean_table_strides[row][0];
         auto const s1 = rotmean_table_sizes[row][1];
         auto const st1 = rotmean_table_strides[row][1];
+        auto lookup = [&](auto const& tables, Real& v, Real& d0, Real& d1) {
+          eval_cubic_2d(
+              tables.data() + row * tables.stride(0),
+              s0,
+              st0,
+              s1,
+              st1,
+              bb0,
+              bb1,
+              v,
+              d0,
+              d1);
+        };
         Real mean_v, mean_d0, mean_d1;
-        eval_cubic_2d(
-            rotameric_mean_tables.data()
-                + row * rotameric_mean_tables.stride(0),
-            s0,
-            st0,
-            s1,
-            st1,
-            bb0,
-            bb1,
-            mean_v,
-            mean_d0,
-            mean_d1);
+        lookup(rotameric_mean_tables, mean_v, mean_d0, mean_d1);
         Real sdev_v, sdev_d0, sdev_d1;
-        eval_cubic_2d(
-            rotameric_sdev_tables.data()
-                + row * rotameric_sdev_tables.stride(0),
-            s0,
-            st0,
-            s1,
-            st1,
-            bb0,
-            bb1,
-            sdev_v,
-            sdev_d0,
-            sdev_d1);
+        lookup(rotameric_sdev_tables, sdev_v, sdev_d0, sdev_d1);
         Real chi;
         if constexpr (lanes == 4) {
           chi = i < 4 ? chi0 : measure_angle(i + 2, Real(0));

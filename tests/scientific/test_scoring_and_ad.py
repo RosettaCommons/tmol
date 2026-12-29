@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-
 import attr
 import numpy as np
+from numpy.testing import assert_allclose, assert_array_equal
 import pytest
 
 from tests.data import DATA
@@ -43,13 +43,54 @@ NONZERO = {
     "disulfide_mixed": ("disulfide", 1e-3, True),
     "metal_site": ("metal_coordination", 1e-4, True),
 }
+_DUN_TERMS = ("dunbrack_rot", "dunbrack_rotdev", "dunbrack_semirot")
+_NA_TERMS = ("na_torsion", "na_torsion_well")
+_METAL_TERMS = ("metal_coordination",)
+_UBQ_PDB = str(DATA / "pdb/1ubq.pdb")
+
+
+def _ubq_pose(backend, residue_end):
+    return backend.api().pose_stack_from_file(
+        _UBQ_PDB, device=backend.device, residue_start=0, residue_end=residue_end
+    )
+
+
+def _beta2016(backend, param_db=None):
+    extra = {} if param_db is None else {"param_db": param_db}
+    return backend.api().beta2016_score_function(device=backend.device, **extra)
+
+
+def _assert_close_3e5(actual, expected):
+    assert_allclose(actual, expected, rtol=3e-5, atol=3e-4)
+
+
+def _assert_weighted(total, grad, weights, vals, grads, v_tol, g_tol=(3e-5, 3e-4)):
+    assert_allclose(
+        total, (weights[:, None] * vals).sum(axis=0), rtol=v_tol[0], atol=v_tol[1]
+    )
+    assert_allclose(
+        grad, np.einsum("c,cpai->pai", weights, grads), rtol=g_tol[0], atol=g_tol[1]
+    )
+
+
+def _assert_all_finite(*arrays):
+    assert all(np.isfinite(arr).all() for arr in arrays)
+
+
+def _assert_pair_close(j_pair, t_pair, v_tol, g_tol):
+    for actual, expected, (rtol, atol) in zip(
+        j_pair, t_pair, (v_tol, g_tol), strict=True
+    ):
+        assert_allclose(
+            np.asarray(actual), expected.detach().cpu().numpy(), rtol=rtol, atol=atol
+        )
 
 
 def test_stock_term_contract(backend):
     """Every registered term must expose the shared native lane order and metadata."""
     from tmol_core.scoring import channels
 
-    api = backend.api()
+    api, is_torch = backend.api(), backend.framework == "torch"
     # The default Torch preset is shared across callers. Use a private scorer.
     score = api.ScoreFunction(
         api.ParameterDatabase.get_default(), device=backend.device
@@ -58,7 +99,7 @@ def test_stock_term_contract(backend):
         score.set_weight(api.ScoreType[lanes[0]], 1.0)
     terms = {term._term_key: term for term in score.all_terms()}
     assert terms.keys() == channels.TERM_CLASSES.keys()
-    if backend.framework == "torch":
+    if is_torch:
         assert set(channels.TERM_CLASSES.values()) <= set(api.score.__all__)
         for name in ("ljlk", "elec", "hbond", "lk_ball", "cartbonded", "genbonded"):
             term = terms[name]
@@ -66,8 +107,7 @@ def test_stock_term_contract(backend):
             assert term.get_atom_wildcard_id_name("CA") == "WILDCARD_ID:CA"
             assert term.get_atom_cross_id_name("CA") == "CROSS_ID:CA"
     for key, term in terms.items():
-        assert type(term).__name__ == channels.TERM_CLASSES[key]
-        assert term._is_stock
+        assert type(term).__name__ == channels.TERM_CLASSES[key] and term._is_stock
         assert term._native is channels.NATIVE_SCORES.get(key)
         assert term.class_name() == channels.term_name(key)
         assert channels.TERM_KEY_BY_NAME[term.class_name()] == key
@@ -75,13 +115,12 @@ def test_stock_term_contract(backend):
             tuple(st.name for st in term.score_types()) == channels.TERM_CHANNELS[key]
         )
         assert term.takes_movable_blocks() == (key in channels.MOVABLE_BLOCK_TERMS)
-        group = (
+        assert term in (
             score.one_body_terms()
             if channels.TERM_N_BODIES[key] == 1
             else score.two_body_terms()
         )
-        assert term in group
-        if backend.framework == "torch":
+        if is_torch:
             creators = api.score.ScoreTermFactory.creator_map
             creator = creators[term.score_types()[0]]
             assert creator.score_types() == term.score_types()
@@ -89,7 +128,7 @@ def test_stock_term_contract(backend):
         spec = channels.NATIVE_SCORES.get(key)
         if spec is None:
             continue
-        if backend.framework == "torch":
+        if is_torch:
             from tmol.score._energy_term import _score_bridge
 
             assert callable(_score_bridge("pose_" + key))
@@ -122,11 +161,9 @@ def test_score_configuration_changes():
     assert score.all_score_types() == [st.rama, st.omega]
     (term,) = score.all_terms()
     score.set_weight(st.omega, 0.0)
-    assert score.all_terms() == [term]
-    assert float(score.get_weight(st.rama)) == 2.0
+    assert score.all_terms() == [term] and float(score.get_weight(st.rama)) == 2.0
     score.set_weight(st.rama, 0.0)
-    assert score.all_score_types() == []
-    assert score.two_body_terms() == []
+    assert score.all_score_types() == [] and score.two_body_terms() == []
 
     score.set_weight(st.fa_ljrep, 1.0)
     score.set_option("soft_rep", True)
@@ -143,12 +180,7 @@ def test_score_configuration_changes():
     assert ljlk_again is ljlk and backbone is not term
     assert score.all_terms() == [ljlk, backbone, ref]
     assert score.all_score_types() == [
-        st.fa_ljatr,
-        st.fa_ljrep,
-        st.fa_lk,
-        st.rama,
-        st.omega,
-        st.ref,
+        st[name] for name in ("fa_ljatr", "fa_ljrep", "fa_lk", "rama", "omega", "ref")
     ]
     assert score.get_sorted_terms([ref, backbone, ljlk]) == (
         score.all_terms(),
@@ -167,25 +199,19 @@ def test_beta2016_all_channels_and_derivatives(backend, name):
     assert len(channels) == 25 and set(channels) == BETA2016_CHANNELS
     coords = backend.coords()
     values, gradients = backend.channel_values_and_gradients(coords)
-    assert (
-        values.shape == (25, len(coords))
-        and np.isfinite(values).all()
-        and np.isfinite(gradients).all()
-    )
+    assert values.shape == (25, len(coords))
+    _assert_all_finite(values, gradients)
     total, gradient = backend.value_and_grad(coords)
-    np.testing.assert_allclose(
-        total, (weights[:, None] * values).sum(axis=0), rtol=3e-6, atol=3e-5
-    )
-    np.testing.assert_allclose(
-        gradient, np.einsum("c,cpai->pai", weights, gradients), rtol=3e-5, atol=3e-5
+    _assert_weighted(
+        total, gradient, weights, values, gradients, (3e-6, 3e-5), (3e-5, 3e-5)
     )
     backend.assert_directional_derivative(
         coords, gradients, seed=910, rtol=2e-3, atol=2e-3
     )
     if name in NONZERO:
-        ch, thresh, check_all = NONZERO[name]
-        v = np.abs(values[channels.index(ch)])
-        assert np.all(v > thresh) if check_all else np.max(v) > thresh
+        channel_name, thresh, check_all = NONZERO[name]
+        abs_vals = np.abs(values[channels.index(channel_name)])
+        assert np.all(abs_vals > thresh) if check_all else np.max(abs_vals) > thresh
 
 
 @pytest.mark.parametrize(
@@ -193,26 +219,14 @@ def test_beta2016_all_channels_and_derivatives(backend, name):
     [
         ("backbone_variants", BACKBONE_CASES["variants"], ("rama", "omega")),
         ("disulfide_ll", DISULFIDE_CASES["ll"], ("disulfide",)),
-        (
-            "dunbrack_l",
-            DUNBRACK_CASES["l_peptide"],
-            ("dunbrack_rot", "dunbrack_rotdev", "dunbrack_semirot"),
-        ),
-        (
-            "dunbrack_d",
-            DUNBRACK_CASES["d_peptide"],
-            ("dunbrack_rot", "dunbrack_rotdev", "dunbrack_semirot"),
-        ),
+        ("dunbrack_l", DUNBRACK_CASES["l_peptide"], _DUN_TERMS),
+        ("dunbrack_d", DUNBRACK_CASES["d_peptide"], _DUN_TERMS),
         ("hbond_ligand", HBOND_CASES["ligand_pair"], ("hbond",)),
         ("hbond_mod_dna", HBOND_CASES["modified_dna"], ("hbond",)),
-        ("metal_bridge", METAL_CASES["bridging_donor"], ("metal_coordination",)),
-        (
-            "metal_cluster_bridge",
-            METAL_CASES["cluster_bridge"],
-            ("metal_coordination",),
-        ),
-        ("na_termini", NA_CASES["termini"], ("na_torsion", "na_torsion_well")),
-        ("na_mixed", NA_CASES["mixed_batch"], ("na_torsion", "na_torsion_well")),
+        ("metal_bridge", METAL_CASES["bridging_donor"], _METAL_TERMS),
+        ("metal_cluster_bridge", METAL_CASES["cluster_bridge"], _METAL_TERMS),
+        ("na_termini", NA_CASES["termini"], _NA_TERMS),
+        ("na_mixed", NA_CASES["mixed_batch"], _NA_TERMS),
     ],
 )
 def test_specialized_term_families_and_ad(backend, family, case, terms):
@@ -220,7 +234,7 @@ def test_specialized_term_families_and_ad(backend, family, case, terms):
     backend.molecule(case, terms=terms)
     coords = backend.coords()
     values, grads = backend.channel_values_and_gradients(coords)
-    assert np.isfinite(values).all() and np.isfinite(grads).all()
+    _assert_all_finite(values, grads)
     backend.assert_directional_derivative(coords, grads, seed=417, rtol=3e-3, atol=3e-3)
 
 
@@ -231,29 +245,28 @@ def test_jax_na_torsion_reference(backend):
     from tmol_core.scoring.na_torsion_params import NA_SCALAR_ATTRIBUTE_FIELDS
     from tmol_core.scoring.na_torsion_reference import na_torsion_scores
 
-    backend.molecule(NA_CASES["mixed_batch"], terms=("na_torsion", "na_torsion_well"))
+    backend.molecule(NA_CASES["mixed_batch"], terms=_NA_TERMS)
     (term,) = backend.score_function.all_terms()
     state = term.setup_for_pose_stack(backend.pose)
     scalars = tuple(float(state.attributes[k]) for k in NA_SCALAR_ATTRIBUTE_FIELDS)
 
-    def reference(x, params):
-        return na_torsion_scores(x.reshape(-1, 3), *params, *scalars).sum()
+    def reference(coords, params):
+        return na_torsion_scores(coords.reshape(-1, 3), *params, *scalars).sum()
 
     energy, grad = jax.jit(jax.value_and_grad(reference))(
         backend.pose.coords, state.parameters
     )
     values, native_grad = backend.value_and_grad(backend.coords())
-    np.testing.assert_allclose(energy, values.sum(), rtol=2e-5, atol=2e-3)
-    np.testing.assert_allclose(grad, native_grad, rtol=5e-4, atol=5e-2)
+    assert_allclose(energy, values.sum(), rtol=2e-5, atol=2e-3)
+    assert_allclose(grad, native_grad, rtol=5e-4, atol=5e-2)
 
 
 def test_constraint_angle_and_input_widths(backend):
     """The middle atom is the vertex. A collapsed arm has zero derivative."""
-    api = backend.api()
-    score = api.ScoreFunction(
-        api.ParameterDatabase.get_default(), device=backend.device
+    api, mod = backend.api(), backend.module
+    score = single_term(
+        api, api.ParameterDatabase.get_default(), backend.device, "constraint"
     )
-    score.set_weight(api.ScoreType.constraint, 1.0)
     (term,) = score.all_terms()
     xyz = np.array(
         [[[0, 1, 0], [0, 0, 0], [1, 0, 0]], [[0, 0, 0], [0, 0, 0], [1, 0, 0]]],
@@ -261,86 +274,82 @@ def test_constraint_angle_and_input_widths(backend):
     )
     params = np.array([[np.pi / 2 - 0.25, 0.5], [0, 1]], np.float32)
     atoms = np.zeros((2, 3, 3), np.int32)
-    mod = backend.module
+    atoms_t, params_t = backend.array(atoms), backend.array(params)
     if backend.framework == "torch":
-        x = mod.tensor(xyz, device=backend.device, requires_grad=True)
-        a = mod.tensor(atoms, device=backend.device)
-        p = mod.tensor(params, device=backend.device)
-        value = term.harmonic_angle(atoms=x, params=p).sum()
-        (grad,) = mod.autograd.grad(value, x)
+        coords_t = mod.tensor(xyz, device=backend.device, requires_grad=True)
+        value = term.harmonic_angle(atoms=coords_t, params=params_t).sum()
+        (grad,) = mod.autograd.grad(value, coords_t)
     else:
-        x, a, p = mod.device_put((xyz, atoms, params), backend.device)
+        coords_t = backend.array(xyz)
         value, grad = mod.jit(
-            mod.value_and_grad(lambda z: term.harmonic_angle(xyz=z, params=p).sum())
-        )(x)
-    np.testing.assert_allclose(backend.numpy(value), 0.25, atol=1e-6)
+            mod.value_and_grad(
+                lambda pos: term.harmonic_angle(xyz=pos, params=params_t).sum()
+            )
+        )(coords_t)
+    assert_allclose(backend.numpy(value), 0.25, atol=1e-6)
     expected = np.zeros_like(xyz)
     expected[0] = [[-2, 0, 0], [2, 2, 0], [0, -2, 0]]
-    np.testing.assert_allclose(backend.numpy(grad), expected, atol=2e-6)
+    assert_allclose(backend.numpy(grad), expected, atol=2e-6)
     cs = api.ConstraintSet.create_empty(device=backend.device)
     with pytest.raises(ValueError, match="required atoms"):
-        cs.add_constraints(term.harmonic_angle, a[:, :2], p)
+        cs.add_constraints(term.harmonic_angle, atoms_t[:, :2], params_t)
     with pytest.raises(ValueError, match="required parameters"):
-        cs.add_constraints(term.harmonic_angle, a, p[:, :1])
+        cs.add_constraints(term.harmonic_angle, atoms_t, params_t[:, :1])
 
 
 def test_movable_blocks_soft_rep_reweight_and_constraints(backend):
     """Test movable_blocks parity, soft_rep, weight updates, constraints, and batching."""
     api = backend.api()
-    pose = api.pose_stack_from_file(
-        str(DATA / "pdb/1ubq.pdb"),
-        device=backend.device,
-        residue_start=0,
-        residue_end=12,
-    )
+    pose = _ubq_pose(backend, 12)
     param_db = api.ParameterDatabase.get_default()
-    sfxn = api.beta2016_score_function(param_db=param_db, device=backend.device)
+
+    def eval_whole(fn):
+        return backend.numpy(fn.render_whole_pose_scoring_module(pose)(pose.coords))
+
+    sfxn = _beta2016(backend, param_db)
     full_v, full_g = backend.score_and_grad(pose, sfxn)
 
     movable = np.zeros(pose.block_type_ind.shape, dtype=bool)
     movable[0, 3:7] = True
-    movable_dev = backend.array(movable)
-    masked = sfxn.render_whole_pose_scoring_module(pose, movable_blocks=movable_dev)
+    masked = sfxn.render_whole_pose_scoring_module(
+        pose, movable_blocks=backend.array(movable)
+    )
     part_v, part_g = backend.scorer_value_and_grad(masked, pose.coords)
-    np.testing.assert_allclose(part_v, full_v, rtol=1e-4, atol=2e-3)
-    bti, off, na = map(
-        backend.numpy,
-        (
+    assert_allclose(part_v, full_v, rtol=1e-4, atol=2e-3)
+    bti, off, na = (
+        backend.numpy(arr)
+        for arr in (
             pose.block_type_ind,
             pose.block_coord_offset,
             pose.packed_block_types.n_atoms,
-        ),
+        )
     )
-    for b in range(3, 7):
-        s = int(off[0, b])
-        np.testing.assert_allclose(
-            part_g[0, s : s + int(na[bti[0, b]])],
-            full_g[0, s : s + int(na[bti[0, b]])],
-            rtol=2e-4,
-            atol=5e-3,
+    for block_idx in range(3, 7):
+        start = int(off[0, block_idx])
+        stop = start + int(na[bti[0, block_idx]])
+        assert_allclose(
+            part_g[0, start:stop], full_g[0, start:stop], rtol=2e-4, atol=5e-3
         )
 
     sfxn.set_weight(api.ScoreType.fa_ljrep, 0.25)
-    rew = backend.numpy(sfxn.render_whole_pose_scoring_module(pose)(pose.coords))
+    rew = eval_whole(sfxn)
     assert np.isfinite(rew).all() and not np.allclose(rew, full_v)
 
     if backend.framework == "jax":
         reweighted = masked.with_weights(sfxn)
-        np.testing.assert_allclose(
+        assert_allclose(
             backend.numpy(reweighted(pose.coords)), rew, rtol=1e-4, atol=2e-3
         )
-        np.testing.assert_allclose(
+        assert_allclose(
             backend.numpy(reweighted(pose.coords, sum_terms=False)).sum(axis=0),
             rew,
             rtol=1e-4,
             atol=2e-3,
         )
 
-    soft = api.beta2016_score_function(param_db=param_db, device=backend.device)
+    soft = _beta2016(backend, param_db)
     soft.set_options({"soft_rep": True})
-    assert np.isfinite(
-        backend.numpy(soft.render_whole_pose_scoring_module(pose)(pose.coords))
-    ).all()
+    _assert_all_finite(eval_whole(soft))
 
     restraint = single_term(api, param_db, backend.device, "constraint")
     (constraint_term,) = restraint.all_terms()
@@ -351,7 +360,7 @@ def test_movable_blocks_soft_rep_reweight_and_constraints(backend):
         backend.array([[[0, 0, 0], [0, 1, 0]]], np.int32),
         backend.array([[2.5, 1.0]], np.float32),
     )
-    combined = api.beta2016_score_function(param_db=param_db, device=backend.device)
+    combined = _beta2016(backend, param_db)
     combined.set_weight(api.ScoreType.constraint, 1.0)
 
     def check_restraint(target, **options):
@@ -359,40 +368,37 @@ def test_movable_blocks_soft_rep_reweight_and_constraints(backend):
         # terms' float32 gradients in a different order on each call.
         energy, grad = backend.score_and_grad(target, restraint, **options)
         total, total_grad = backend.score_and_grad(target, combined, **options)
-        assert np.isfinite(total).all() and np.isfinite(total_grad).all()
-        np.testing.assert_allclose(total, full_v + energy, rtol=3e-5, atol=3e-4)
-        np.testing.assert_allclose(total_grad, full_g + grad, rtol=3e-5, atol=3e-4)
+        _assert_all_finite(total, total_grad)
+        _assert_close_3e5(total, full_v + energy)
+        _assert_close_3e5(total_grad, full_g + grad)
         return energy, grad
 
     cv, cg = check_restraint(pose.replace(constraint_set=cs))
     assert cv[0] > 0
-    np.testing.assert_array_equal(np.flatnonzero(cg[0].any(axis=1)), off[0, :2])
+    assert_array_equal(np.flatnonzero(cg[0].any(axis=1)), off[0, :2])
     if backend.framework == "jax":
         cv_kw, cg_kw = check_restraint(pose, constraint_set=cs)
-        np.testing.assert_allclose(cv_kw, cv, rtol=1e-6, atol=1e-6)
-        np.testing.assert_allclose(cg_kw, cg, rtol=1e-6, atol=1e-6)
-    assert np.isfinite(
+        assert_allclose(cv_kw, cv, rtol=1e-6, atol=1e-6)
+        assert_allclose(cg_kw, cg, rtol=1e-6, atol=1e-6)
+    _assert_all_finite(
         backend.numpy(sfxn.render_block_pair_scoring_module(pose)(pose.coords))
-    ).all()
-    batched = api.PoseStackBuilder.from_poses([pose, pose], device=pose.device)
-    assert (
-        batched.n_poses == 2
-        and batched[0].n_poses == 1
-        and pose.to(backend.device).device == backend.device
     )
+    batched = api.PoseStackBuilder.from_poses([pose, pose], device=pose.device)
+    assert batched.n_poses == 2 and batched[0].n_poses == 1
+    assert pose.to(backend.device).device == backend.device
 
 
 @pytest.mark.parametrize(
     "weights",
     [
-        {
-            "cart_lengths": 0.25,
-            "cart_angles": -0.5,
-            "cart_torsions": 1.5,
-            "cart_impropers": 0.75,
-            "cart_hxltorsions": 2.0,
-        },
-        {"dunbrack_rot": 0.25, "dunbrack_rotdev": -0.5, "dunbrack_semirot": 1.5},
+        dict(
+            cart_lengths=0.25,
+            cart_angles=-0.5,
+            cart_torsions=1.5,
+            cart_impropers=0.75,
+            cart_hxltorsions=2.0,
+        ),
+        dict(dunbrack_rot=0.25, dunbrack_rotdev=-0.5, dunbrack_semirot=1.5),
     ],
     ids=["cartesian", "dunbrack"],
 )
@@ -405,12 +411,10 @@ def test_bonded_channel_weights_and_gradients(backend, weights):
     values, gradients = backend.channel_values_and_gradients(backend.coords())
     for channel in channels:
         score.set_weight(channel, weights[channel.name])
-    w = np.array([weights[c.name] for c in channels])
+    weight_vec = np.array([weights[channel.name] for channel in channels])
     total, gradient = backend.score_and_grad(backend.pose, score)
-    np.testing.assert_allclose(total, w @ values, rtol=3e-5, atol=3e-4)
-    np.testing.assert_allclose(
-        gradient, np.einsum("c,cpai->pai", w, gradients), rtol=3e-5, atol=3e-4
-    )
+    _assert_close_3e5(total, weight_vec @ values)
+    _assert_close_3e5(gradient, np.einsum("c,cpai->pai", weight_vec, gradients))
 
 
 def test_bonded_plan_without_neighbor_tables(backend):
@@ -426,17 +430,16 @@ def test_bonded_plan_without_neighbor_tables(backend):
             without_neighbors, scorer=score, optimize_hydrogens=False
         )
         bound = plan.bind(device=backend.device, dtype=pose.coords.dtype)
-        value = backend.numpy(bound.scorer(pose.coords))
-        np.testing.assert_allclose(value, expected[0], rtol=3e-5, atol=3e-4)
-    for a, e in zip(actual, expected):
-        np.testing.assert_allclose(a, e, rtol=3e-5, atol=3e-4)
+        _assert_close_3e5(backend.numpy(bound.scorer(pose.coords)), expected[0])
+    for actual_arr, expected_arr in zip(actual, expected):
+        _assert_close_3e5(actual_arr, expected_arr)
 
 
 @pytest.mark.jax_only
 def test_jax_fused_weights_across_reductions(backend):
     """Trace a weighted variant from a scorer initially rendered without weights."""
     api = backend.api()
-    pose = api.pose_stack_from_file(str(DATA / "pdb/1ubq.pdb"), residue_end=8)
+    pose = api.pose_stack_from_file(_UBQ_PDB, residue_end=8)
     score = api.ScoreFunction()
     score.set_weight(api.ScoreType.fa_ljrep, 0.4)
     score.set_weight(api.ScoreType.fa_elec, 0.7)
@@ -450,19 +453,11 @@ def test_jax_fused_weights_across_reductions(backend):
         values = np.asarray(scorer(pose.coords))
         weights = np.asarray(score.weights_tensor())
         weighted = backend.module.jit(
-            lambda c: scorer(c, sum_terms=True, apply_weights=True)
+            lambda coords: scorer(coords, sum_terms=True, apply_weights=True)
         )
-        np.testing.assert_allclose(
-            np.asarray(weighted(pose.coords)),
-            weights @ values,
-            rtol=3e-5,
-            atol=3e-4,
-        )
-        np.testing.assert_allclose(
-            np.asarray(scorer(pose.coords, sum_terms=True)),
-            values.sum(0),
-            rtol=3e-5,
-            atol=3e-4,
+        _assert_close_3e5(np.asarray(weighted(pose.coords)), weights @ values)
+        _assert_close_3e5(
+            np.asarray(scorer(pose.coords, sum_terms=True)), values.sum(0)
         )
 
 
@@ -493,20 +488,13 @@ def test_cross_backend_torch_jax_scoring_and_grad_parity(pytestconfig):
         with jax.default_device(j_dev):
             j_pose = tj.pose_stack_from_file(path, optimize_hydrogens=False)
             coords = t_x.detach().cpu().numpy()
-            np.testing.assert_allclose(
-                np.asarray(j_pose.coords), coords, rtol=1e-5, atol=1e-4
-            )
-            j_val, j_grad = (
+            assert_allclose(np.asarray(j_pose.coords), coords, rtol=1e-5, atol=1e-4)
+            j_pair = (
                 tj.beta2016_score_function()
                 .render_whole_pose_scoring_module(j_pose)
                 .value_and_grad()(jax.device_put(coords, j_dev))
             )
-        np.testing.assert_allclose(
-            np.asarray(j_val), t_val.detach().cpu().numpy(), rtol=2e-4, atol=2e-2
-        )
-        np.testing.assert_allclose(
-            np.asarray(j_grad), t_grad.detach().cpu().numpy(), rtol=5e-3, atol=5e-2
-        )
+        _assert_pair_close(j_pair, (t_val, t_grad), (2e-4, 2e-2), (5e-3, 5e-2))
 
 
 @pytest.mark.cross_backend
@@ -550,100 +538,78 @@ def test_cross_backend_conjugate_torsions(fixture, tmp_path, pytestconfig):
     assert grad.abs().max() > 1e-5
     with jax.default_device(j_dev), jax.enable_x64():
         j_xyz, jax_score = prepare(tj, j_dev, ligand_params_files=[bundle])
-        np.testing.assert_allclose(
-            np.asarray(j_xyz), xyz.cpu().numpy(), rtol=1e-5, atol=1e-4
-        )
+        assert_allclose(np.asarray(j_xyz), xyz.cpu().numpy(), rtol=1e-5, atol=1e-4)
         j_value, j_grad = jax_score.value_and_grad()(
             jax.device_put(coords.detach().cpu().numpy(), j_dev)
         )
-    np.testing.assert_allclose(
-        j_value, value.detach().cpu().numpy(), rtol=2e-5, atol=2e-5
-    )
-    np.testing.assert_allclose(j_grad, grad.cpu().numpy(), rtol=2e-5, atol=2e-5)
+    assert_allclose(j_value, value.detach().cpu().numpy(), rtol=2e-5, atol=2e-5)
+    assert_allclose(j_grad, grad.cpu().numpy(), rtol=2e-5, atol=2e-5)
 
 
 def test_redteam_scoring_edges_and_live_weights(backend):
     """Cover single-term plans, float64 coords, zero-movable blocks, and live weight edits."""
-    mod = backend.api()
-    pose = mod.pose_stack_from_file(
-        str(DATA / "pdb/1ubq.pdb"),
-        residue_start=0,
-        residue_end=8,
-        device=backend.device,
-    )
-    for subset in (
-        ("lk_ball",),
-        ("hbond",),
-        ("cart_lengths",),
-        ("dunbrack_rot",),
-        ("rama",),
-        ("ref", "hbond"),
-        ("ref", "cart_lengths"),
-        ("cart_lengths", "rama"),
-        ("gen_torsions", "rama"),
-        ("fa_ljatr", "fa_elec"),
-        ("fa_ljrep", "fa_elec", "ref"),
-    ):
-        backend.molecule(DOMAIN_CASES["mixed_batch"], terms=subset)
+    pose = _ubq_pose(backend, 8)
+    subsets = (
+        "lk_ball|hbond|cart_lengths|dunbrack_rot|rama|ref hbond|ref cart_lengths|"
+        "cart_lengths rama|gen_torsions rama|fa_ljatr fa_elec|fa_ljrep fa_elec ref"
+    ).split("|")
+    for spec in subsets:
+        backend.molecule(DOMAIN_CASES["mixed_batch"], terms=tuple(spec.split()))
         coords = backend.coords()
-        w = np.array(
-            [
-                float(backend.score_function.get_weight(st))
-                for st in backend.score_function.all_score_types()
-            ]
+        score_fn = backend.score_function
+        weights = np.array(
+            [float(score_fn.get_weight(st)) for st in score_fn.all_score_types()]
         )
         vals, grads = backend.channel_values_and_gradients(coords)
         total, grad = backend.value_and_grad(coords)
-        assert np.isfinite(vals).all() and np.isfinite(grads).all()
-        np.testing.assert_allclose(
-            total, (w[:, None] * vals).sum(axis=0), rtol=3e-5, atol=3e-4
-        )
-        np.testing.assert_allclose(
-            grad, np.einsum("c,cpai->pai", w, grads), rtol=3e-5, atol=3e-4
-        )
+        _assert_all_finite(vals, grads)
+        _assert_weighted(total, grad, weights, vals, grads, (3e-5, 3e-4))
 
-    sfxn = mod.beta2016_score_function(device=backend.device)
+    sfxn = _beta2016(backend)
     frozen = backend.array(np.zeros(pose.block_type_ind.shape, dtype=bool))
     for restore in (False, True):
-        v, g = backend.score_and_grad(
+        values, grads = backend.score_and_grad(
             pose, sfxn, movable_blocks=frozen, include_frozen_energy=restore
         )
-        assert np.isfinite(v).all() and np.all(g == 0)
+        assert np.isfinite(values).all() and np.all(grads == 0)
 
     sc = sfxn.render_whole_pose_scoring_module(pose)
     if backend.framework == "torch" or backend.module.config.x64_enabled:
         x64 = backend.array(backend.numpy(pose.coords), dtype=np.float64)
         v64, g64 = backend.scorer_value_and_grad(sc, x64)
-        assert v64.dtype == np.float64 and np.isfinite(v64).all()
-        assert g64.dtype == np.float64 and np.isfinite(g64).all()
+        assert v64.dtype == np.float64 and g64.dtype == np.float64
+        _assert_all_finite(v64, g64)
 
     if backend.framework == "torch":
         torch = backend.module
-        e0 = sc(pose.coords).detach().clone()
-        with torch.no_grad():
-            sc.weights.mul_(2.0)
-        e1 = sc(pose.coords).detach().clone()
-        torch.testing.assert_close(e1, 2.0 * e0, rtol=1e-4, atol=1e-2)
+
+        def check_scale(factor):
+            before = sc(pose.coords).detach().clone()
+            with torch.no_grad():
+                sc.weights.mul_(factor)
+            after = sc(pose.coords).detach().clone()
+            torch.testing.assert_close(after, factor * before, rtol=1e-4, atol=1e-2)
+
+        check_scale(2.0)
         if backend.requested_device == "cuda":
             sc.enable_cuda_graphs(pose.coords, mode="forward")
-            g0 = sc(pose.coords).detach().clone()
-            with torch.no_grad():
-                sc.weights.mul_(0.5)
-            g1 = sc(pose.coords).detach().clone()
-            torch.testing.assert_close(g1, 0.5 * g0, rtol=1e-4, atol=1e-2)
+            check_scale(0.5)
     else:
         e0 = np.asarray(sc(pose.coords))
-        sfxn2 = mod.beta2016_score_function(device=backend.device)
+        sfxn2 = _beta2016(backend)
         for st in sfxn2.all_score_types():
             sfxn2.set_weight(st, 2.0 * float(sfxn2.get_weight(st)))
         sc2 = sc.with_weights(sfxn2)
-        np.testing.assert_allclose(
-            np.asarray(sc2(pose.coords)), 2.0 * e0, rtol=1e-4, atol=1e-2
+        assert_allclose(
+            np.asarray(sc2(pose.coords)),
+            2.0 * e0,
+            rtol=1e-4,
+            atol=1e-2,
         )
-        sfxn_soft = mod.beta2016_score_function(device=backend.device)
+        sfxn_soft = _beta2016(backend)
         sfxn_soft.set_options({"soft_rep": True})
         sc_soft = sc.with_weights(sfxn_soft)
-        assert np.isfinite(np.asarray(sc_soft(pose.coords))).all()
+        _assert_all_finite(np.asarray(sc_soft(pose.coords)))
 
 
 @pytest.mark.jax_only
@@ -660,13 +626,13 @@ def test_jax_compact_objective_keyword_bound_operands(backend):
     selected = jnp.array([0, 4, 9], jnp.int32)
     active = jnp.arange(pose.n_poses, dtype=jnp.int32)
     value, derivative = scorer.compact_objective(reference, selected, active)
-    x = reference.reshape(-1)[selected] + jnp.array(
+    delta = reference.reshape(-1)[selected] + jnp.array(
         [0.01, -0.02, 0.03], dtype=reference.dtype
     )
-    coords = reference.reshape(-1).at[selected].set(x).reshape(reference.shape)
+    coords = reference.reshape(-1).at[selected].set(delta).reshape(reference.shape)
     expected_e, expected_g = scorer.value_and_grad()(coords)
-    actual_e, actual_g = derivative(x)
+    actual_e, actual_g = derivative(delta)
     jax.block_until_ready((actual_e, actual_g))
-    np.testing.assert_allclose(actual_e, expected_e, atol=5e-3)
-    np.testing.assert_allclose(value(x), expected_e, atol=5e-3)
-    np.testing.assert_allclose(actual_g, expected_g.reshape(-1)[selected], atol=0.05)
+    assert_allclose(actual_e, expected_e, atol=5e-3)
+    assert_allclose(value(delta), expected_e, atol=5e-3)
+    assert_allclose(actual_g, expected_g.reshape(-1)[selected], atol=0.05)

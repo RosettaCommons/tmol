@@ -42,9 +42,12 @@ import functools
 import logging
 import pickle
 from pathlib import Path
+import re
 from typing import TYPE_CHECKING, Any
 
+import attr
 import cattr
+from yaml import YAMLError
 
 from tmol_core.database.context import ParameterDatabase
 from tmol_core._yaml import _safe_load
@@ -106,8 +109,9 @@ _CHEMICAL_PROPERTIES_DEFAULTS: dict[str, Any] = {
 }
 
 
-def _mapping_section(value: Any, *, field: str) -> dict[str, Any]:
+def _mapping_section(parent, field: str) -> dict[str, Any]:
     """Validate an optional YAML mapping; omitted/null sections are empty."""
+    value = parent.get(field.rpartition(".")[2])
     if value is None:
         return {}
     if not isinstance(value, dict):
@@ -117,8 +121,9 @@ def _mapping_section(value: Any, *, field: str) -> dict[str, Any]:
     return value
 
 
-def _record_section(value: Any, *, field: str) -> list[dict[str, Any]]:
+def _record_section(parent, field: str) -> list[dict[str, Any]]:
     """Validate an optional YAML record list; omitted/null sections are empty."""
+    value = parent.get(field.rpartition(".")[2])
     if value is None:
         return []
     if not isinstance(value, list) or any(not isinstance(item, dict) for item in value):
@@ -128,19 +133,13 @@ def _record_section(value: Any, *, field: str) -> list[dict[str, Any]]:
 
 def _fill_properties_defaults(props: dict[str, Any]) -> dict[str, Any]:
     """Fill missing fields in a residue ``properties`` dict with defaults."""
-    polymer = {
-        **_POLYMER_PROPERTIES_DEFAULTS,
-        **_mapping_section(props.get("polymer"), field="properties.polymer"),
-    }
-    protonation = {
-        **_PROTONATION_PROPERTIES_DEFAULTS,
-        **_mapping_section(props.get("protonation"), field="properties.protonation"),
-    }
+    polymer = _mapping_section(props, "properties.polymer")
+    protonation = _mapping_section(props, "properties.protonation")
     return {
         **_CHEMICAL_PROPERTIES_DEFAULTS,
         **props,
-        "polymer": polymer,
-        "protonation": protonation,
+        "polymer": {**_POLYMER_PROPERTIES_DEFAULTS, **polymer},
+        "protonation": {**_PROTONATION_PROPERTIES_DEFAULTS, **protonation},
     }
 
 
@@ -156,36 +155,27 @@ def _structure_residue(item: dict[str, Any]) -> RawResidueType:
 def _replacement_metadata(chem, elec, cart, residues):
     """Read guarded metadata separately from ordinary additions."""
     residue_names = {r.name for r in residues}
-    replacement_baselines = _mapping_section(
-        chem.get("replacement_baselines"), field="chemical.replacement_baselines"
-    )
+    replacement_baselines = _mapping_section(chem, "chemical.replacement_baselines")
     if replacement_baselines:
         if not replacement_baselines.keys() <= residue_names:
             raise ValueError("Replacement baselines must name residues in the bundle")
         if len(residue_names) != len(residues):
             raise ValueError("Replacement bundles require unique residue definitions")
-        import re
 
         if any(
             not isinstance(v, str) or not re.fullmatch(r"[0-9a-f]{64}", v)
             for v in replacement_baselines.values()
         ):
             raise ValueError("Invalid replacement baseline_sha256")
-    baseline_charges = _mapping_section(
-        elec.get("replacement_baseline_charges"),
-        field="elec.replacement_baseline_charges",
-    )
-    baseline_cart = _mapping_section(
-        cart.get("replacement_baseline_params"),
-        field="cartbonded.replacement_baseline_params",
-    )
+    baseline_charges = _mapping_section(elec, "elec.replacement_baseline_charges")
+    baseline_cart = _mapping_section(cart, "cartbonded.replacement_baseline_params")
     for records in (baseline_charges, baseline_cart):
         if not records.keys() <= replacement_baselines.keys():
             raise ValueError(
                 "Replacement baseline parameters must name guarded residues"
             )
     if replacement_baselines and not set(replacement_baselines) <= set(
-        _mapping_section(cart.get("residue_params"), field="cartbonded.residue_params")
+        _mapping_section(cart, "cartbonded.residue_params")
     ):
         raise ValueError("Replacement requires an explicit complete bonded record")
     return replacement_baselines, baseline_charges, baseline_cart
@@ -269,13 +259,33 @@ def _load_params_file_cached(
     )
 
 
+def _params_format_hint(path: Path, text: str) -> str:
+    hint = f"{path}: ligand_params_files expects .tmol YAML."
+    if path.suffix.lower() == ".params" or re.search(
+        r"^(?:NAME|IO_STRING|ATOM|BOND)[ \t]+", text, re.MULTILINE
+    ):
+        hint += " Rosetta .params files are unsupported."
+    return hint
+
+
+def _bonded_records(records):
+    return {str(k): cattr.structure(v, CartRes) for k, v in records.items()}
+
+
 def _load_params_file_uncached(path: Path) -> list["LigandPreparation"]:
     from tmol_core.ligand._registry import LigandPreparation, _charges_from_rows
 
-    raw = _safe_load(path.read_text())
+    text = path.read_text()
+    try:
+        raw = _safe_load(text)
+    except YAMLError as exc:
+        raise ValueError(f"{_params_format_hint(path, text)} {exc}") from exc
 
     if not isinstance(raw, dict):
-        raise ValueError(f"Expected mapping at YAML root, got {type(raw).__name__}")
+        raise ValueError(
+            f"{_params_format_hint(path, text)} Expected mapping at YAML root, "
+            f"got {type(raw).__name__}"
+        )
 
     # --- .tmol format version check ---
     file_version = raw.get("version")
@@ -316,11 +326,11 @@ def _load_params_file_uncached(path: Path) -> list["LigandPreparation"]:
             "'cartbonded:' top-level keys."
         )
 
-    chem = _mapping_section(raw.get("chemical"), field="chemical")
-    elec = _mapping_section(raw.get("elec"), field="elec")
-    cart = _mapping_section(raw.get("cartbonded"), field="cartbonded")
+    chem = _mapping_section(raw, "chemical")
+    elec = _mapping_section(raw, "elec")
+    cart = _mapping_section(raw, "cartbonded")
 
-    res_list = _record_section(chem.get("residues"), field="chemical.residues")
+    res_list = _record_section(chem, "chemical.residues")
     residues = [_structure_residue(item) for item in res_list]
     elements = _element_metadata(chem, residues)
 
@@ -333,9 +343,7 @@ def _load_params_file_uncached(path: Path) -> list["LigandPreparation"]:
         chem, elec, cart, residues
     )
     patches = []
-    for item in _record_section(
-        chem.get("adds_patches"), field="chemical.adds_patches"
-    ):
+    for item in _record_section(chem, "chemical.adds_patches"):
         patch = cattr.structure(_fill_patch_defaults(item), VariantType)
         if not residues:
             raise ValueError("A params bundle with patches must define a residue")
@@ -343,38 +351,24 @@ def _load_params_file_uncached(path: Path) -> list["LigandPreparation"]:
 
     connections = tuple(
         cattr.structure(item, ConnectionCartRes)
-        for item in _record_section(
-            cart.get("connection_params"), field="cartbonded.connection_params"
-        )
+        for item in _record_section(cart, "cartbonded.connection_params")
     )
     if connections and not residues:
         raise ValueError("A params bundle with connections must define a residue")
 
-    cb_raw = _mapping_section(
-        cart.get("residue_params"), field="cartbonded.residue_params"
-    )
-    cart_by_res = {
-        str(name): cattr.structure(payload, CartRes) for name, payload in cb_raw.items()
-    }
+    cart_by_res = _bonded_records(_mapping_section(cart, "cartbonded.residue_params"))
     additional_cart = {
         name: params
         for name, params in cart_by_res.items()
         if name not in residue_names
     }
-    additional_cart.update(
-        {
-            str(name): cattr.structure(payload, CartRes)
-            for name, payload in baseline_cart.items()
-        }
-    )
+    additional_cart.update(_bonded_records(baseline_cart))
     if additional_cart and not residues:
         raise ValueError("A params bundle with bonded parameters must define a residue")
 
     charge_rows = (
         cattr.structure(item, PartialCharges)
-        for item in _record_section(
-            elec.get("atom_charge_parameters"), field="elec.atom_charge_parameters"
-        )
+        for item in _record_section(elec, "elec.atom_charge_parameters")
     )
     charges_by_res = _charges_from_rows(
         (pc.res, pc.atom, pc.charge) for pc in charge_rows
@@ -440,19 +434,12 @@ def _fill_patch_defaults(item: dict[str, Any]) -> dict[str, Any]:
     return filled
 
 
-def _empty_cartres() -> CartRes:
-    """Construct an empty ``CartRes`` container.
+_CART_GROUPS = tuple(field.name for field in attr.fields(CartRes))
 
-    Returns:
-        ``CartRes`` with all parameter collections initialized empty.
-    """
-    return CartRes(
-        length_parameters=(),
-        angle_parameters=(),
-        torsion_parameters=(),
-        improper_parameters=(),
-        hxltorsion_parameters=(),
-    )
+
+def _empty_cartres() -> CartRes:
+    """Construct a bonded record with every parameter collection empty."""
+    return CartRes(**dict.fromkeys(_CART_GROUPS, ()))
 
 
 def inject_params_file(

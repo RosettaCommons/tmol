@@ -3,11 +3,12 @@
 import copy
 from dataclasses import dataclass
 import gc
+import math
 from types import SimpleNamespace
 import weakref
 
 import attr
-
+import attrs
 import biotite.structure as struc
 import numpy as np
 import pytest
@@ -18,13 +19,23 @@ from tmol_core.chemical.default import (
     default_canonical_ordering,
     default_patched_chemical_database,
 )
-from tmol_core.chemical.restypes import refined_from_raw
-from tmol_core.database.cartbonded import CartBondedDatabase
 from tmol_core.chemical.icoor_tree import _build_atom_tree, _icoor_geometry_from_coords
 from tmol_core.chemical.ideal_coords import _build_coords_from_icoors
+from tmol_core.chemical.patching import _validate_raw_residue
+from tmol_core.chemical.restypes import refined_from_raw
+from tmol_core.database.cartbonded import CartBondedDatabase
 from tmol_core.database.genbonded import GenBondedDatabase
 from tmol_core.io import methyl_branches, protonation, structure_context
-from tmol_core.scoring import cartbonded, genbonded, tensor_energy
+from tmol_core.io.canonical_ordering import CanonicalOrdering
+from tmol_core.scoring import (
+    _cached_or_build,
+    _cached_or_build_many,
+    cartbonded,
+    dunbrack,
+    genbonded,
+    tensor_energy,
+)
+from tmol_core.weak_identity_cache import WeakIdentityLRU
 
 
 def test_inline_plan_numpy_mutation_rejected():
@@ -39,7 +50,6 @@ def test_inline_plan_numpy_mutation_rejected():
     moved = plan.to("cpu")
     table_key = plan._state["scoring"]["weights"][1]
     plan._state["inline_tables"][table_key].detach().numpy().fill(0)
-
     for candidate in (plan, moved):
         with pytest.raises(ValueError, match="Corrupt shared scoring tensor"):
             candidate.bind()
@@ -66,8 +76,9 @@ def test_collinear_five_atom_icoor_chain_matches_input(xy):
     ancestors = np.array([(parent[i], *grand_parents[i]) for i in order])
     ref = np.array([(x, y, 0.0) for x, y in xy], dtype=np.float32)
     geom = _icoor_geometry_from_coords(ref, order, parent, grand_parents)[:, ::-1]
-    rebuilt = _build_coords_from_icoors(ancestors, geom)
-    np.testing.assert_allclose(rebuilt, ref, atol=1e-6)
+    np.testing.assert_allclose(
+        _build_coords_from_icoors(ancestors, geom), ref, atol=1e-6
+    )
 
 
 @pytest.mark.parametrize(
@@ -87,11 +98,9 @@ def test_streaming_zstd_record_rejects_trailing_and_truncated_bytes(
     compress = zstandard.ZstdCompressor().compress
     valid_frame = compress(raw)
     path = tmp_path / "record.bin"
-
     path.write_bytes(valid_frame)
     decoded, _ = tensor_energy.read_record_numpy(path)
     np.testing.assert_array_equal(decoded["x"], np.arange(10, dtype=np.int32))
-
     path.write_bytes(transform(valid_frame, compress))
     with pytest.raises(ValueError):
         tensor_energy.read_record_numpy(path)
@@ -100,23 +109,17 @@ def test_streaming_zstd_record_rejects_trailing_and_truncated_bytes(
 def test_same_owner_database_edits_invalidate_caches():
     co = copy.copy(default_canonical_ordering())
     db = copy.copy(default_patched_chemical_database())
-    ala_idx = co.restype_index("ALA")
-    res_types = np.array([ala_idx])
-
+    res_types = np.array([co.restype_index("ALA")])
     before_variant = protonation.variant_atoms(co, db, res_types)
-    before_metals = structure_context._metal_atom_names(db)
-    assert len(before_metals) > 0
+    assert len(structure_context._metal_atom_names(db)) > 0
 
     db.residues = tuple(
         r for r in db.residues if r.io_equiv_class != "ALA" and not r.metal_sites
     )
-    after_variant = protonation.variant_atoms(co, db, res_types)
-    after_metals = structure_context._metal_atom_names(db)
-    assert after_variant != before_variant
-    assert after_metals == {}
+    assert protonation.variant_atoms(co, db, res_types) != before_variant
+    assert structure_context._metal_atom_names(db) == {}
 
-    co0 = default_canonical_ordering()
-    db_fresh = default_patched_chemical_database()
+    co0, db_fresh = default_canonical_ordering(), default_patched_chemical_database()
     index = copy.deepcopy(co0.restypes_atom_index_mapping)
     co_mut = attr.evolve(co0, restypes_atom_index_mapping=index)
     query = np.array([co_mut.restype_index("ALA")])
@@ -125,13 +128,7 @@ def test_same_owner_database_edits_invalidate_caches():
     ala_map["N"], ala_map["CA"] = ala_map["CA"], ala_map["N"]
     after_mut = protonation.variant_atoms(co_mut, db_fresh, query)
     assert after_mut[2][int(query[0])][ala_map["H"]] == ala_map["N"]
-    assert after_mut[2] != before_mut[2]
-    assert after_mut[3] != before_mut[3]
-
-    # In-place RawResidueType mutations must immediately reflect in protonation
-    # and metal lookup without stale caching.
-    from tmol_core.chemical.patching import _validate_raw_residue
-    from tmol_core.io.canonical_ordering import CanonicalOrdering
+    assert after_mut[2] != before_mut[2] and after_mut[3] != before_mut[3]
 
     raws = tuple(
         copy.copy(r) for r in db_fresh.residues if r.name in ("TYR", "TYR_DEP")
@@ -165,8 +162,6 @@ def test_same_owner_database_edits_invalidate_caches():
     renamed_metals = structure_context._metal_atom_names(metal_db)
     assert "ZZZ" in renamed_metals and orig_cls not in renamed_metals
 
-    import attrs
-
     raw_gen = GenBondedDatabase.from_file(
         DATA.parents[1] / "database/default/scoring/genbonded.yaml"
     )
@@ -178,8 +173,7 @@ def test_same_owner_database_edits_invalidate_caches():
     before_hier = prep.atom_hierarchy_indices("CS")
     gen_db.atom_hierarchy["CS"] = ["CS"]
     after_hier = prep.atom_hierarchy_indices("CS")
-    assert after_hier != before_hier
-    assert after_hier[1:] == [-1] * (len(after_hier) - 1)
+    assert after_hier != before_hier and after_hier[1:] == [-1] * (len(after_hier) - 1)
 
 
 def test_cartbonded_reordered_palettes_remap_cached_matches():
@@ -205,13 +199,13 @@ def test_cartbonded_reordered_palettes_remap_cached_matches():
 
 
 def test_cartbonded_param_field_inspection_handles_dynamic_records():
-    two_atom = SimpleNamespace(atm1="A", atm2="B", x0=1.0, K=1.0, type=0)
-    three_atom = SimpleNamespace(atm1="A", atm2="B", atm3="C", x0=1.0, K=1.0, type=1)
-    assert cartbonded.CartBondedPreparation.get_formatted_atoms_and_params(
-        None, two_atom
-    ) == (["A", "B"], [0, 1.0, 1.0])
-    assert cartbonded.CartBondedPreparation.get_formatted_atoms_and_params(
-        None, three_atom
+    fmt = cartbonded.CartBondedPreparation.get_formatted_atoms_and_params
+    assert fmt(None, SimpleNamespace(atm1="A", atm2="B", x0=1.0, K=1.0, type=0)) == (
+        ["A", "B"],
+        [0, 1.0, 1.0],
+    )
+    assert fmt(
+        None, SimpleNamespace(atm1="A", atm2="B", atm3="C", x0=1.0, K=1.0, type=1)
     ) == (["A", "B", "C"], [1, 1.0, 1.0])
 
     @dataclass
@@ -221,32 +215,26 @@ def test_cartbonded_param_field_inspection_handles_dynamic_records():
 
     rec_a, rec_b = Record(), Record()
     rec_b.atm3 = "C"
-    assert cartbonded.CartBondedPreparation.get_formatted_atoms_and_params(None, rec_a)[
-        0
-    ] == ["A", "B"]
-    assert cartbonded.CartBondedPreparation.get_formatted_atoms_and_params(None, rec_b)[
-        0
-    ] == ["A", "B", "C"]
 
     class SlottedRecord:
         __slots__ = ("atm1", "atm2", "atm3")
 
         def __init__(self, atm3=None):
-            self.atm1 = "A"
-            self.atm2 = "B"
+            self.atm1, self.atm2 = "A", "B"
             if atm3 is not None:
                 self.atm3 = atm3
 
-    assert cartbonded.CartBondedPreparation.get_formatted_atoms_and_params(
-        None, SlottedRecord()
-    )[0] == ["A", "B"]
-    assert cartbonded.CartBondedPreparation.get_formatted_atoms_and_params(
-        None, SlottedRecord("C")
-    )[0] == ["A", "B", "C"]
+    for obj, expected in (
+        (rec_a, ["A", "B"]),
+        (rec_b, ["A", "B", "C"]),
+        (SlottedRecord(), ["A", "B"]),
+        (SlottedRecord("C"), ["A", "B", "C"]),
+    ):
+        assert fmt(None, obj)[0] == expected
 
     temp_cls = type("TempLengthGroup", (), {"atm1": "A", "atm2": "B"})
     cls_ref = weakref.ref(temp_cls)
-    cartbonded.CartBondedPreparation.get_formatted_atoms_and_params(None, temp_cls())
+    fmt(None, temp_cls())
     del temp_cls
     gc.collect()
     assert cls_ref() is None
@@ -262,22 +250,15 @@ def test_methyl_source_equivalence_bonded_val_chain():
     edges = np.array([[0, 1], [1, 2], [2, 3], [1, 4], [4, 5], [4, 6]])
     edges = (np.arange(n)[:, None, None] * 7 + edges).reshape(-1, 2)
     peptide = np.stack((np.arange(n - 1) * 7 + 2, np.arange(1, n) * 7), axis=-1)
-    edges = np.concatenate((edges, peptide))
+    all_edges = np.concatenate((edges, peptide))
     arr.bonds = struc.BondList(
-        7 * n, np.column_stack((edges, np.ones(len(edges), int)))
+        7 * n, np.column_stack((all_edges, np.ones(len(all_edges), int)))
     )
-
     out = methyl_branches.annotate_methyl_source_equivalence(arr)
     assert bool(out.get_annotation(methyl_branches._SOURCE_EQUIVALENT).all())
 
 
 def test_scoring_cleanup_bit_exact_and_cache_regressions():
-    import math
-
-    from tmol_core.scoring import _cached_or_build, _cached_or_build_many, dunbrack
-    from tmol_core.weak_identity_cache import WeakIdentityLRU
-
-    # 1. Dunbrack semirot periodicity preserves exact (deg * pi) / 180 float32 ULP order.
     sample_libs = tuple(
         SimpleNamespace(non_rot_chi_start=s, non_rot_chi_step=st, non_rot_chi_period=p)
         for s, st, p in (
@@ -288,11 +269,13 @@ def test_scoring_cleanup_bit_exact_and_cache_regressions():
         )
     )
     fake_db = SimpleNamespace(semi_rotameric_libraries=sample_libs)
-    bb_start = np.zeros((len(sample_libs), 2), dtype=np.float32)
-    bb_step = np.full((len(sample_libs), 2), 10.0, dtype=np.float32)
     start, step, period = dunbrack._DunbrackBuilder(
         lambda x: x
-    )._create_semirot_periodicity(fake_db, bb_start, bb_step)
+    )._create_semirot_periodicity(
+        fake_db,
+        np.zeros((len(sample_libs), 2), dtype=np.float32),
+        np.full((len(sample_libs), 2), 10.0, dtype=np.float32),
+    )
     for got, attr_name in (
         (start, "non_rot_chi_start"),
         (step, "non_rot_chi_step"),
@@ -305,25 +288,20 @@ def test_scoring_cleanup_bit_exact_and_cache_regressions():
         ).astype(np.float32)
         np.testing.assert_array_equal(got[:, 2], expected)
 
-    # 2. GenBonded offset preserves exact left-to-right float64 summation order.
     offset = genbonded.GenBondedPreparation._calculate_offset(-0.1, -0.1, -0.1, -0.3)
     assert offset == 0.0 and math.copysign(1.0, offset) == -1.0
 
-    # 3a. Reject oversized and cross-block paths without truncating them. A
-    # forward rule beats the opposite orientation regardless of insertion order.
     prefix = "UNIQUE_ID:ALA:"
     keys = [tuple(prefix + a for a in atoms) for atoms in ("ABCDE", "AB", "BA", "BCD")]
-    params = [*keys, (prefix + "A", "CROSS_ID:B")]
-    lookup = cartbonded._local_param_keys(params, prefix)
-    assert lookup == {
+    assert cartbonded._local_param_keys(
+        [*keys, (prefix + "A", "CROSS_ID:B")], prefix
+    ) == {
         ("A", "B", None, None): keys[1],
         ("B", "A", None, None): keys[2],
         ("B", "C", "D", None): keys[3],
         ("D", "C", "B", None): keys[3],
     }
 
-    # 3b. CartBondedPreparation.prepare_block works with a subclass overriding
-    # _block_subgraphs_data(self, block_type) without use_default kwarg.
     class _SubclassCart(cartbonded.CartBondedPreparation):
         def __init__(self):
             self.cart_database = SimpleNamespace(residue_params={"ALA": object()})
@@ -341,10 +319,10 @@ def test_scoring_cleanup_bit_exact_and_cache_regressions():
         def get_params_for_res(self, res):
             return {}
 
-    ann = _SubclassCart().prepare_block(SimpleNamespace(name="ALA"))
-    assert ann.cartbonded_subgraphs.shape == (0, 4)
+    assert _SubclassCart().prepare_block(
+        SimpleNamespace(name="ALA")
+    ).cartbonded_subgraphs.shape == (0, 4)
 
-    # 4. _cached_or_build* never retries builder() on builder TypeError or non-weakref owners.
     cache = WeakIdentityLRU(capacity=4)
 
     class _WeakOwner:

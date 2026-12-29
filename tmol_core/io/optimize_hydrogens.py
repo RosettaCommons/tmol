@@ -26,13 +26,13 @@ def proton_chi_torsion_mask(active_block_types, max_n_torsions: int) -> np.ndarr
     return table
 
 
-def _pdb_block_label(pdb_info, pi: int, bi: int) -> str:
-    if pdb_info is None or pdb_info.residue_labels is None:
-        return ""
-    return (
-        f" chain={pdb_info.chain_labels[pi][bi]}"
-        f" resid={pdb_info.residue_labels[pi][bi]}"
+def _block_prefix(pi: int, bi: int, bt, pdb_info) -> str:
+    label = (
+        ""
+        if pdb_info is None or pdb_info.residue_labels is None
+        else f" chain={pdb_info.chain_labels[pi][bi]} resid={pdb_info.residue_labels[pi][bi]}"
     )
+    return f"pose={pi} block={bi} bt={bt.name}{label}"
 
 
 def format_missing_block_atoms(
@@ -58,8 +58,7 @@ def format_missing_block_atoms(
         start = int(block_coord_offset[pi, bi])
         missing = np.isnan(coords[pi, start : start + len(bt.atoms)]).any(axis=-1)
         names = [bt.atoms[a].name for a in np.flatnonzero(missing).tolist()]
-        label = _pdb_block_label(pdb_info, pi, bi)
-        bad.append(f"pose={pi} block={bi} bt={bt.name}{label} missing_atoms={names}")
+        bad.append(f"{_block_prefix(pi, bi, bt, pdb_info)} missing_atoms={names}")
     return bad
 
 
@@ -89,29 +88,26 @@ def format_missing_heavy_atoms_error(
     )
 
 
-def format_missing_heavy_atoms_for_pose(pose, block_has_missing_atoms) -> str:
-    """Format missing-heavy-atom diagnostics for a Torch or JAX PoseStack."""
-    return format_missing_heavy_atoms_error(
+def _missing_atom_inputs(pose, block_has_missing_atoms):
+    return (
         pose.packed_block_types.active_block_types,
         to_numpy(pose.block_type_ind),
         to_numpy(pose.block_coord_offset),
         to_numpy(pose.coords),
         to_numpy(block_has_missing_atoms),
-        pdb_info=getattr(pose, "pdb_info", None),
-    )
+    ), getattr(pose, "pdb_info", None)
+
+
+def format_missing_heavy_atoms_for_pose(pose, block_has_missing_atoms) -> str:
+    """Format missing-heavy-atom diagnostics for a Torch or JAX PoseStack."""
+    args, pdb_info = _missing_atom_inputs(pose, block_has_missing_atoms)
+    return format_missing_heavy_atoms_error(*args, pdb_info=pdb_info)
 
 
 def format_missing_ligand_atoms_error(pose, block_has_missing_atoms) -> str | None:
     """Return an error string if any non-polymer block has missing heavy atoms."""
-    bad = format_missing_block_atoms(
-        pose.packed_block_types.active_block_types,
-        to_numpy(pose.block_type_ind),
-        to_numpy(pose.block_coord_offset),
-        to_numpy(pose.coords),
-        to_numpy(block_has_missing_atoms),
-        pdb_info=getattr(pose, "pdb_info", None),
-        skip_polymer=True,
-    )
+    args, pdb_info = _missing_atom_inputs(pose, block_has_missing_atoms)
+    bad = format_missing_block_atoms(*args, pdb_info=pdb_info, skip_polymer=True)
     if not bad:
         return None
     return (
@@ -136,7 +132,7 @@ def format_nan_coords_error(pose, nan_atom_mask) -> str | None:
         pi, at_idx = int(pi), int(at_idx)
         valid_blocks = np.flatnonzero(block_type_ind[pi] >= 0)
         sel = np.flatnonzero(block_coord_offset[pi, valid_blocks] <= at_idx)
-        if sel.size == 0:
+        if not sel.size:
             continue
         bi = int(valid_blocks[sel[-1]])
         offset = at_idx - int(block_coord_offset[pi, bi])
@@ -144,9 +140,8 @@ def format_nan_coords_error(pose, nan_atom_mask) -> str | None:
         atom_name = (
             bt.atoms[offset].name if 0 <= offset < len(bt.atoms) else f"#{offset}"
         )
-        label = _pdb_block_label(pdb_info, pi, bi)
         bad.append(
-            f"pose={pi} block={bi} bt={bt.name}{label} atom={atom_name} "
+            f"{_block_prefix(pi, bi, bt, pdb_info)} atom={atom_name} "
             f"(global_atom_idx={at_idx})"
         )
     tail = f"\n  ... and {len(bad) - 20} more" if len(bad) > 20 else ""
@@ -163,8 +158,10 @@ def real_block_atoms(
     """Return ``(pose, block, atom)`` index arrays for every real atom."""
     safe = np.maximum(block_type_ind, 0)
     n_atoms = np.where(block_type_ind >= 0, n_atoms_per_type[safe], 0)
-    real = np.arange(max_n_atoms) < n_atoms[..., None]
-    return tuple(x.astype(np.int64) for x in np.nonzero(real))
+    return tuple(
+        x.astype(np.int64)
+        for x in np.nonzero(np.arange(max_n_atoms) < n_atoms[..., None])
+    )
 
 
 def map_source_atoms_host(
@@ -286,12 +283,9 @@ def iter_leaf_rebuild_waves(
     plan, initial_placed, block_shape, max_n_atoms, *, flip_NHQ
 ):
     """Yield ``(targets, missing_atoms)`` boolean masks outward from placed atoms."""
-    m_pose, m_block, m_atom, m_ind = (
-        plan["moved_pose"],
-        plan["moved_block"],
-        plan["moved_atom"],
-        plan["moved_ind"],
-    )
+    m_pose, m_block, m_atom, m_ind = [
+        plan[k] for k in ("moved_pose", "moved_block", "moved_atom", "moved_ind")
+    ]
     if not len(m_ind):
         return
     frame, framed = plan["frame"], plan["framed"]
@@ -320,10 +314,8 @@ def iter_leaf_rebuild_waves(
 def build_new_for_old_atom_map(plan, old_coords_shape):
     """Map each input pose atom index to its index in the retyped pose (-1 if gone)."""
     new_for_old = np.full(old_coords_shape[:2], -1, dtype=np.int64)
-    has_source = plan["has_source"]
-    new_for_old[plan["pose"][has_source], plan["source"][has_source]] = plan["ind"][
-        has_source
-    ]
+    src = plan["has_source"]
+    new_for_old[plan["pose"][src], plan["source"][src]] = plan["ind"][src]
     return new_for_old
 
 
@@ -355,13 +347,7 @@ def run_optimize_hydrogens(
     to_device_int64,
     flip_NHQ=False,
 ):
-    """Run the two-phase differentiable optH pipeline shared by Torch and JAX.
-
-    Phase 1 runs discrete optH packing/minimization via ``pack`` and measures
-    moved-leaf dihedrals via ``measure_plan``. Phase 2 scatters retained input
-    atoms (if any residue was retyped) and rebuilds moved leaves wave-by-wave
-    with measured dihedrals while preserving input coordinate gradients.
-    """
+    """Run the two-phase differentiable optH pipeline shared by Torch and JAX."""
     packed = pack(pose_stack)
     plan = measure_plan(pose_stack, packed)
     pbt = packed.packed_block_types
@@ -379,8 +365,9 @@ def run_optimize_hydrogens(
     result = replace_pose(packed if retyped else pose_stack, pose_stack, coords)
     if not retyped:
         return result, None
-    new_for_old = build_new_for_old_atom_map(plan, pose_stack.coords.shape)
-    return result, to_device_int64(new_for_old)
+    return result, to_device_int64(
+        build_new_for_old_atom_map(plan, pose_stack.coords.shape)
+    )
 
 
 def measure_opth_dihedrals_pose(
@@ -412,20 +399,16 @@ def optimize_hydrogens_pose(
     """Backend-agnostic wrapper over :func:`run_optimize_hydrogens`."""
     be, device = pose_stack._backend(), pose_stack.device
 
+    def to_idx(arr):
+        return be.from_numpy(arr, device=device, dtype=be.idx_dtype)
+
     def scatter_retyped(orig, packed, plan):
         src = plan["has_source"]
-        p = be.from_numpy(plan["pose"][src], device=device, dtype=be.idx_dtype)
-        dst = be.from_numpy(plan["ind"][src], device=device, dtype=be.idx_dtype)
-        s = be.from_numpy(plan["source"][src], device=device, dtype=be.idx_dtype)
+        p, dst, s = [to_idx(plan[k][src]) for k in ("pose", "ind", "source")]
         base = be.full(
             packed.coords.shape, float("nan"), dtype=packed.coords.dtype, device=device
         )
         return be.scatter_set(base, (p, dst), orig.coords[p, s])
-
-    def replace_pose(base, orig, coords):
-        return base.replace(
-            coords=coords, pdb_info=orig.pdb_info, constraint_set=orig.constraint_set
-        )
 
     return run_optimize_hydrogens(
         pose_stack,
@@ -434,10 +417,10 @@ def optimize_hydrogens_pose(
         scatter_retyped=scatter_retyped,
         rebuild_wave=rebuild_wave,
         to_numpy=be.to_numpy,
-        replace_pose=replace_pose,
-        to_device_int64=lambda arr: be.from_numpy(
-            arr, device=device, dtype=be.idx_dtype
+        replace_pose=lambda base, orig, coords: base.replace(
+            coords=coords, pdb_info=orig.pdb_info, constraint_set=orig.constraint_set
         ),
+        to_device_int64=to_idx,
         flip_NHQ=flip_NHQ,
     )
 

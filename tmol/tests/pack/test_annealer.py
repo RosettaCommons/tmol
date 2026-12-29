@@ -7,6 +7,21 @@ from tmol.tests import requires_cuda
 
 
 @requires_cuda
+@pytest.mark.parametrize("count", [64, 8192])
+def test_lite_quench_undersized_maximum(count: int) -> None:
+    """Run under memcheck: a stale maximum must not truncate lite scratch."""
+    device = torch.device("cuda")
+    metadata = graph_metadata([[count]], device)
+    graph = staged_graph(metadata, [score_entries(metadata, [])], chunk_size=16)
+    maximum, arrays = _annealing_inputs(graph)
+    inputs = [*arrays, torch.tensor([41, 839, 107], device=device)]
+    expected = _bridge.pack_anneal(maximum, 16, 8, inputs)
+    actual = _bridge.pack_anneal(1, 16, 8, inputs)
+    torch.cuda.synchronize()
+    assert all(torch.equal(x, y) for x, y in zip(expected, actual, strict=True))
+
+
+@requires_cuda
 @pytest.mark.parametrize("width", [16, 32])
 def test_sparse_hot_trajectory_matches_zero_edge_padded_graph(width: int) -> None:
     """Padding the CSR with zero interactions must preserve every seeded finalist."""

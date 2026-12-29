@@ -43,38 +43,73 @@ class _ScoringExample(torch.nn.Module):
         return coords * self.weight - self.offset
 
 
+class _FnModule(torch.nn.Module):
+    def __init__(self, fn):
+        super().__init__()
+        self.fn = fn
+
+    def forward(self, x):
+        return self.fn(x)
+
+
+def _assert_exact(actual, expected):
+    torch.testing.assert_close(actual, expected, atol=0, rtol=0)
+
+
+def _assert_exact_fwd_and_grads(actual, expected, inputs):
+    _assert_exact(actual, expected)
+    _assert_exact(
+        torch.autograd.grad(actual.sum(), inputs),
+        torch.autograd.grad(expected.sum(), inputs),
+    )
+
+
+def _val_and_grads(out, inputs):
+    return out, torch.autograd.grad(out.sum(), inputs)
+
+
+def _make_capture(
+    device,
+    dtype=torch.float32,
+    *,
+    sample_dtype=None,
+    trainable=True,
+    unused_coords=False,
+):
+    module = _ScoringExample(device, dtype, trainable, unused_coords)
+    sample = torch.zeros((3, 5), device=device, dtype=sample_dtype, requires_grad=True)
+    return module, sample, CapturedScoringGraph(module, sample)
+
+
 @pytest.mark.parametrize("trainable,layout", [(False, "strided"), (True, "negative")])
 def test_cuda_scoring_capture_replays_values_and_parameter_gradients(
     torch_device, trainable, layout
 ):
     dtype = torch.float32
-    module = _ScoringExample(torch_device, dtype, trainable)
-    sample = torch.zeros((3, 5), device=torch_device, dtype=dtype, requires_grad=True)
-    capture = CapturedScoringGraph(module, sample)
+    module, _, capture = _make_capture(
+        torch_device, dtype, sample_dtype=dtype, trainable=trainable
+    )
     replays = []
     for shift in (0, -2):
         coords = (
             torch.arange(15, device=torch_device, dtype=dtype).reshape(3, 5) + shift
         ) / 8
-        if layout == "strided":
-            coords = coords.T.contiguous().T
-        elif layout == "negative":
-            coords = torch._neg_view(coords)
+        coords = (
+            coords.T.contiguous().T if layout == "strided" else torch._neg_view(coords)
+        )
         coords = coords.detach().requires_grad_(True)
+        inputs = (coords, module.weight) if trainable else (coords,)
         actual = capture(coords)
         expected = coords.square() * module.weight + module.offset
-        inputs = (coords, module.weight) if trainable else (coords,)
-        actual_grads = torch.autograd.grad(actual.sum(), inputs)
-        expected_grads = torch.autograd.grad(expected.sum(), inputs)
-        replays.append(((actual, actual_grads), (expected, expected_grads)))
+        replays.append(
+            (_val_and_grads(actual, inputs), _val_and_grads(expected, inputs))
+        )
 
     # The second backward must leave the first result and gradients intact.
     for result, reference in replays:
-        torch.testing.assert_close(result, reference, atol=0, rtol=0)
+        _assert_exact(result, reference)
     capture.eval()
-    torch.testing.assert_close(
-        capture(coords), coords * module.weight - module.offset, atol=0, rtol=0
-    )
+    _assert_exact(capture(coords), coords * module.weight - module.offset)
 
 
 def test_cuda_scoring_replays_pending_backwards(torch_device):
@@ -85,28 +120,24 @@ def test_cuda_scoring_replays_pending_backwards(torch_device):
     a, b = capture(x), capture(y)
     # Both backwards need their own coordinates and forward intermediates.
     inputs = (x, y, module.weight)
-    actual = torch.autograd.grad((a + 2 * b).sum(), inputs, retain_graph=True)
-    expected = torch.autograd.grad((module(x) + 2 * module(y)).sum(), inputs)
-    torch.testing.assert_close(actual, expected)
-    torch.testing.assert_close(a, module(x))
-    torch.testing.assert_close(b, module(y))
+    torch.testing.assert_close(
+        torch.autograd.grad((a + 2 * b).sum(), inputs, retain_graph=True),
+        torch.autograd.grad((module(x) + 2 * module(y)).sum(), inputs),
+    )
+    torch.testing.assert_close((a, b), (module(x), module(y)))
     torch.testing.assert_close(
         torch.autograd.grad(b.sum(), y), (2 * y * module.weight,)
     )
 
 
 def test_cuda_scoring_capture_preserves_unused_coordinate_gradients(torch_device):
-    module = _ScoringExample(torch_device, torch.float32, unused_coords=True)
-    sample = torch.zeros((3, 5), device=torch_device, requires_grad=True)
-    capture = CapturedScoringGraph(module, sample)
+    module, sample, capture = _make_capture(torch_device, unused_coords=True)
     coords = torch.ones_like(sample, requires_grad=True)
     coord_grad, weight_grad = torch.autograd.grad(
         capture(coords).sum(), (coords, module.weight), allow_unused=True
     )
     assert coord_grad is None
-    torch.testing.assert_close(
-        weight_grad, torch.full_like(module.weight, 3), atol=0, rtol=0
-    )
+    _assert_exact(weight_grad, torch.full_like(module.weight, 3))
 
 
 def test_cuda_scoring_capture_lives_until_pending_backward_finishes(torch_device):
@@ -114,30 +145,21 @@ def test_cuda_scoring_capture_lives_until_pending_backward_finishes(torch_device
     gc_enabled = gc.isenabled()
     gc.disable()
     try:
-        module = _ScoringExample(torch_device, torch.float64)
-        sample = torch.zeros(
-            (3, 5), device=torch_device, dtype=torch.float64, requires_grad=True
+        module, sample, capture = _make_capture(
+            torch_device, torch.float64, sample_dtype=torch.float64
         )
-        capture = CapturedScoringGraph(module, sample)
-        capture_ref = weakref.ref(capture)
-        module_ref = weakref.ref(module)
+        capture_ref, module_ref = weakref.ref(capture), weakref.ref(module)
         coords = torch.ones_like(sample, requires_grad=True)
         output = capture(coords)
         weight = module.weight
         del capture, module, sample
-        assert capture_ref() is not None
-        assert module_ref() is not None
+        assert capture_ref() is not None and module_ref() is not None
         coord_grad, weight_grad = torch.autograd.grad(output.sum(), (coords, weight))
         del output
-        assert capture_ref() is None
-        assert module_ref() is None
+        assert capture_ref() is None and module_ref() is None
         # Returned gradients own their storage even after the graphs die.
-        torch.testing.assert_close(
-            coord_grad, 2 * weight.expand_as(coords), atol=0, rtol=0
-        )
-        torch.testing.assert_close(
-            weight_grad, torch.full_like(weight, 3), atol=0, rtol=0
-        )
+        _assert_exact(coord_grad, 2 * weight.expand_as(coords))
+        _assert_exact(weight_grad, torch.full_like(weight, 3))
     finally:
         if gc_enabled:
             gc.enable()
@@ -149,9 +171,7 @@ def test_cuda_scoring_capture_preserves_device_and_caller_stream(device_index):
         pytest.skip("Requested CUDA device is unavailable")
     original_device = torch.cuda.current_device()
     device = torch.device("cuda", device_index)
-    module = _ScoringExample(device, torch.float32)
-    sample = torch.zeros((3, 5), device=device, requires_grad=True)
-    capture = CapturedScoringGraph(module, sample)
+    module, sample, capture = _make_capture(device)
     assert torch.cuda.current_device() == original_device
     stream = torch.cuda.Stream(device=device)
     stream.wait_stream(torch.cuda.current_stream(device))
@@ -160,12 +180,8 @@ def test_cuda_scoring_capture_preserves_device_and_caller_stream(device_index):
         score = capture(coords)
         (grad,) = torch.autograd.grad(score.sum(), coords)
     stream.synchronize()
-    torch.testing.assert_close(
-        score, 4 * module.weight.expand_as(coords) + module.offset, atol=0, rtol=0
-    )
-    torch.testing.assert_close(
-        grad, 4 * module.weight.expand_as(coords), atol=0, rtol=0
-    )
+    _assert_exact(score, 4 * module.weight.expand_as(coords) + module.offset)
+    _assert_exact(grad, 4 * module.weight.expand_as(coords))
     assert torch.cuda.current_device() == original_device
 
 
@@ -184,11 +200,7 @@ def test_cuda_scoring_capture_preserves_uncached_autocast(torch_device, dtype):
         with torch.autocast("cuda", dtype=dtype, cache_enabled=False):
             actual = capture(coords)
             expected = torch.nn.functional.linear(coords, module.weight)
-        torch.testing.assert_close(actual, expected, atol=0, rtol=0)
-        actual_grads = torch.autograd.grad(actual.sum(), (coords, module.weight))
-        expected_grads = torch.autograd.grad(expected.sum(), (coords, module.weight))
-        for actual_grad, expected_grad in zip(actual_grads, expected_grads):
-            torch.testing.assert_close(actual_grad, expected_grad, atol=0, rtol=0)
+        _assert_exact_fwd_and_grads(actual, expected, (coords, module.weight))
 
 
 @pytest.mark.parametrize(
@@ -220,10 +232,10 @@ def test_cuda_scoring_capture_trainable_weights_without_coord_grad(torch_device)
     coords = torch.randn((3, 5), device=torch_device, dtype=torch.float32)
     actual = capture(coords)
     expected = coords.square() * module.weight + module.offset
-    torch.testing.assert_close(actual, expected, atol=0, rtol=0)
+    _assert_exact(actual, expected)
     (actual_wgrad,) = torch.autograd.grad(actual.sum(), (module.weight,))
     (expected_wgrad,) = torch.autograd.grad(expected.sum(), (module.weight,))
-    torch.testing.assert_close(actual_wgrad, expected_wgrad, atol=0, rtol=0)
+    _assert_exact(actual_wgrad, expected_wgrad)
 
 
 def test_cuda_graph_handles_aliased_views(torch_device):
@@ -233,51 +245,42 @@ def test_cuda_graph_handles_aliased_views(torch_device):
         return (x * scale).sum()
 
     base = torch.arange(9, device=torch_device, dtype=torch.float32).reshape(3, 3)
+
     graph = _InferenceCUDAGraph(fn, base)
     expanded = graph._coords[:1].expand(3, 3)
-    torch.testing.assert_close(graph(expanded), fn(expanded.clone()), atol=0, rtol=0)
-
+    _assert_exact(graph(expanded), fn(expanded.clone()))
     graph2 = _InferenceCUDAGraph(fn, base)
     with pytest.raises(RuntimeError, match="single memory location"):
         graph2(graph2._coords.transpose(0, 1))
 
-    class _ScaleModule(torch.nn.Module):
-        def forward(self, x):
-            return (x * scale).sum()
-
     sample = base.clone().requires_grad_(True)
-    capture = CapturedScoringGraph(_ScaleModule(), sample)
+    capture = CapturedScoringGraph(_FnModule(fn), sample)
     exp_view = sample[:1].expand(3, 3)
-    torch.testing.assert_close(capture(exp_view), fn(exp_view.clone()), atol=0, rtol=0)
+    _assert_exact(capture(exp_view), fn(exp_view.clone()))
     with pytest.raises(RuntimeError, match="single memory location"):
         capture(sample.transpose(0, 1))
-
-    class _SquareModule(torch.nn.Module):
-        def forward(self, x):
-            return x.square().sum()
 
     sq_sample = torch.arange(
         4, device=torch_device, dtype=torch.float32
     ).requires_grad_(True)
-    sq_cap = CapturedScoringGraph(_SquareModule(), sq_sample)
+    sq_cap = CapturedScoringGraph(_FnModule(lambda x: x.square().sum()), sq_sample)
     same_view = sq_sample.view_as(sq_sample)
     out1 = sq_cap(same_view)
     out2 = sq_cap(same_view)
     (grad,) = torch.autograd.grad(out1 + out2, (sq_sample,))
-    torch.testing.assert_close(grad, 4.0 * sq_sample.detach(), atol=0, rtol=0)
+    _assert_exact(grad, 4.0 * sq_sample.detach())
 
     neg_graph = _InferenceCUDAGraph(lambda x: x, base)
     pos_out = neg_graph(base)
     neg_out = neg_graph(pos_out._neg_view())
-    torch.testing.assert_close(neg_out, -base, atol=0, rtol=0)
+    _assert_exact(neg_out, -base)
 
 
 @pytest.mark.parametrize("capture", [_InferenceCUDAGraph, CapturedScoringGraph])
 @pytest.mark.parametrize("fail_in", ["warmup", "recording"])
 def test_cuda_scoring_failure_joins_caller(torch_device, capture, fail_in, monkeypatch):
     caller = torch.cuda.Stream(device=torch_device)
-    streams = []
-    waits = []
+    streams, waits = [], []
     wait_stream = torch.cuda.Stream.wait_stream
 
     def track_wait(stream, other):
@@ -286,22 +289,21 @@ def test_cuda_scoring_failure_joins_caller(torch_device, capture, fail_in, monke
 
     monkeypatch.setattr(torch.cuda.Stream, "wait_stream", track_wait)
 
-    class Score(torch.nn.Module):
-        def forward(self, x):
-            streams.append(torch.cuda.current_stream())
-            if torch.cuda.is_current_stream_capturing():
-                raise ValueError("recording failed")
-            torch.cuda._sleep(100_000_000)
-            marker.fill_(17)
-            if fail_in == "warmup":
-                raise ValueError("warmup failed")
-            return x.square()
+    def forward(x):
+        streams.append(torch.cuda.current_stream())
+        if torch.cuda.is_current_stream_capturing():
+            raise ValueError("recording failed")
+        torch.cuda._sleep(100_000_000)
+        marker.fill_(17)
+        if fail_in == "warmup":
+            raise ValueError("warmup failed")
+        return x.square()
 
     with torch.cuda.stream(caller):
         marker = torch.zeros(1, device=torch_device)
         sample = torch.zeros_like(marker, requires_grad=True)
         with pytest.raises(ValueError, match=f"{fail_in} failed"):
-            capture(Score(), sample)
+            capture(_FnModule(forward), sample)
         assert torch.cuda.current_stream() == caller
         observed = marker.clone()
     caller.synchronize()
@@ -318,8 +320,7 @@ def test_cuda_scoring_retries_allocator_oom(torch_device, capture, monkeypatch):
     if torch.cuda.get_allocator_backend() != "native":
         pytest.skip("Requires the native caching allocator's process memory limit")
     size = 32 * 1024**2
-    calls = []
-    outputs = []
+    calls, outputs = [], []
     warmup_done = torch.cuda.Event()
 
     def workspace(x):
@@ -335,24 +336,22 @@ def test_cuda_scoring_retries_allocator_oom(torch_device, capture, monkeypatch):
             calls.append(("backward", torch.cuda.is_current_stream_capturing()))
             return workspace(grad)
 
-    class Score(torch.nn.Module):
-        def forward(self, x):
-            recording = torch.cuda.is_current_stream_capturing()
-            calls.append(("forward", recording))
-            y = Workspace.apply(x)
-            if recording:
-                outputs.append(weakref.ref(y))
-            output = workspace(y) if capture is _InferenceCUDAGraph else y
-            if not recording:
-                torch.cuda._sleep(100_000_000)
-                warmup_done.record()
-            return output
+    def forward(x):
+        recording = torch.cuda.is_current_stream_capturing()
+        calls.append(("forward", recording))
+        y = Workspace.apply(x)
+        if recording:
+            outputs.append(weakref.ref(y))
+        output = workspace(y) if capture is _InferenceCUDAGraph else y
+        if not recording:
+            torch.cuda._sleep(100_000_000)
+            warmup_done.record()
+        return output
 
     sample = torch.ones(1, device=torch_device, requires_grad=True)
     torch.cuda.empty_cache()
     previous = torch.cuda.get_per_process_memory_fraction(torch_device)
-    # The warmup caches two 32 MiB workspaces. A third fits in the new
-    # graph pool, but the fourth requires releasing the cached warmup blocks.
+    # Warmup caches two 32 MiB workspaces; a fourth forces releasing warmup blocks.
     total = torch.cuda.get_device_properties(torch_device).total_memory
     limit = (torch.cuda.memory_reserved(torch_device) + 3 * size + size // 4) / total
     empty_cache = torch.cuda.empty_cache
@@ -366,7 +365,7 @@ def test_cuda_scoring_retries_allocator_oom(torch_device, capture, monkeypatch):
         torch.cuda.set_per_process_memory_fraction(min(previous, limit), torch_device)
         with monkeypatch.context() as mp:
             mp.setattr(torch.cuda, "empty_cache", release_warmup_cache)
-            graph = capture(Score(), sample)
+            graph = capture(_FnModule(forward), sample)
     finally:
         torch.cuda.set_per_process_memory_fraction(previous, torch_device)
         torch.cuda.empty_cache()
@@ -385,8 +384,7 @@ def test_cuda_scoring_retries_allocator_oom(torch_device, capture, monkeypatch):
 def test_cuda_scoring_propagates_recording_failure(
     torch_device, capture, error, monkeypatch
 ):
-    calls = []
-    failed_outputs = []
+    calls, failed_outputs = [], []
     capture_end = torch.cuda.CUDAGraph.capture_end
 
     def failed_end(graph):
@@ -395,19 +393,18 @@ def test_cuda_scoring_propagates_recording_failure(
 
     monkeypatch.setattr(torch.cuda.CUDAGraph, "capture_end", failed_end)
 
-    class Score(torch.nn.Module):
-        def forward(self, x):
-            recording = torch.cuda.is_current_stream_capturing()
-            calls.append(recording)
-            y = x.square()
-            if recording:
-                failed_outputs.append(weakref.ref(y))
-                raise error("recording failed")
-            return y
+    def forward(x):
+        recording = torch.cuda.is_current_stream_capturing()
+        calls.append(recording)
+        y = x.square()
+        if recording:
+            failed_outputs.append(weakref.ref(y))
+            raise error("recording failed")
+        return y
 
     sample = torch.ones(1, device=torch_device, requires_grad=True)
     with pytest.raises(error, match="recording failed") as failure:
-        capture(Score(), sample)
+        capture(_FnModule(forward), sample)
     assert "capture_end failed" in failure.value.__notes__[0]
     if error is torch.cuda.OutOfMemoryError:
         assert calls == [False, True, True]
@@ -432,8 +429,7 @@ def test_cuda_scoring_recovery_failure_preserves_oom(monkeypatch, fail_at):
     monkeypatch.setattr(torch.cuda, "empty_cache", lambda: step("cache"))
     with pytest.raises(torch.cuda.OutOfMemoryError) as failure:
         _capture_with_oom_retry(step, "record")
-    assert failure.value is oom
-    assert f"{fail_at} failed" in oom.__notes__[0]
+    assert failure.value is oom and f"{fail_at} failed" in oom.__notes__[0]
     assert calls == ["record", "sync"] + (["cache"] if fail_at == "cache" else [])
 
 
@@ -443,8 +439,7 @@ def test_cuda_scoring_join_failure_preserves_primary(
 ):
     caller = torch.cuda.current_stream(torch_device)
     wait_stream = torch.cuda.Stream.wait_stream
-    join_error = RuntimeError("join failed")
-    body_error = ValueError("body failed")
+    join_error, body_error = RuntimeError("join failed"), ValueError("body failed")
 
     def fail_join(stream, other):
         if stream == caller:

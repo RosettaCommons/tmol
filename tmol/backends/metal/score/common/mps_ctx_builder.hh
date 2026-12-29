@@ -1,11 +1,6 @@
 #pragma once
 
-// Rebuilds a kernel context's views from the buffers bound to a Metal entry.
-//
-// Applied by the context's visit_views, so it sees the fields in the same
-// order the host bound them and in the same order it wrote their shapes into
-// the metadata buffer -- which is why neither side ever repeats the field
-// list.
+// Mirror the host visit order to recover typed views from untyped buffers.
 
 #include <tmol/backends/metal/score/common/mps_float_scalar.hh>
 #include <tmol/backends/metal/score/common/mps_layout.hh>
@@ -24,9 +19,6 @@ struct MpsCtxBuilder {
   device const int64_t* meta;
   thread int* next;
 
-  // The element type and rank of each view come from the view's own type,
-  // which is why the host can bind everything as untyped buffers and why this
-  // has to be a template.
   template <typename T, int N>
   void operator()(thread tmol::portable::MetalView<T, N>& view) const {
     int const i = (*next)++;
@@ -36,8 +28,6 @@ struct MpsCtxBuilder {
   }
 };
 
-// Reads a context's scalars from the metadata slots after the views, in
-// visit_scalars order. Floats travel as bit patterns; see mps_float_scalar.hh.
 struct MpsScalarReader {
   device const int64_t* slots;
   thread int* next;
@@ -49,7 +39,6 @@ struct MpsScalarReader {
   }
 };
 
-// Build a context's views and scalars from the bound buffers and metadata.
 template <typename Ctx>
 Ctx mps_build_ctx(device void* const* ptrs, device const int64_t* meta) {
   Ctx ctx;

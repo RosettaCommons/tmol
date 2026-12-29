@@ -60,9 +60,11 @@ def test_conformer_library_is_deterministic_and_identity_mapped(
     assert library.atom_mapping == repeated.atom_mapping
 
 
+@pytest.mark.parametrize("npool", [3, 6])
 def test_conformer_ga_is_deterministic_and_builds_library_once(
     monkeypatch,
     cdk2_conformer_library,
+    npool,
 ):
     reference, param_db = load_target_pose()
     ligand_block = find_ligand_block(reference)
@@ -75,7 +77,7 @@ def test_conformer_ga_is_deterministic_and_builds_library_once(
     monkeypatch.setattr(ga_module, "generate_conformer_library", cached_library)
     schedule = GASchedule(
         generations=1,
-        npool=3,
+        npool=npool,
         rmsdthreshold=0.0,
         pmut=0.2,
         maxiter=1,

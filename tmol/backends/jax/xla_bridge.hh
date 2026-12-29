@@ -1,5 +1,5 @@
-// Unified XLA FFI bridge over framework-free tmol::kernels TensorRef runners.
 #pragma once
+// Unified XLA FFI bridge over framework-free tmol::kernels TensorRef runners.
 
 #include <tmol/native_scores.hh>
 
@@ -30,164 +30,103 @@
 
 namespace tmol::jax {
 namespace ffi = xla::ffi;
-using kernels::check;
-using kernels::DType;
-using kernels::KernelCtx;
-using kernels::KernelOps;
-using kernels::StageCtx;
-using kernels::TensorRef;
-using kernels::TensorSpan;
+using namespace tmol::kernels;
+
+// Indexed by the eager DLPack ABI code. Keep both directions in sync.
+struct FfiDtype {
+  DType kernel;
+  ffi::DataType xla;
+};
+inline constexpr FfiDtype ffi_dtypes[] = {
+    {DType::F32, ffi::DataType::F32},
+    {DType::F64, ffi::DataType::F64},
+    {DType::I32, ffi::DataType::S32},
+    {DType::I64, ffi::DataType::S64},
+    {DType::I8, ffi::DataType::S8},
+    {DType::U8, ffi::DataType::U8},
+    {DType::Bool, ffi::DataType::PRED}};
 
 inline DType ffi_to_kernel_dtype(ffi::DataType dt) {
-  switch (dt) {
-    case ffi::DataType::F32:
-      return DType::F32;
-    case ffi::DataType::F64:
-      return DType::F64;
-    case ffi::DataType::S32:
-      return DType::I32;
-    case ffi::DataType::S64:
-      return DType::I64;
-    case ffi::DataType::S8:
-      return DType::I8;
-    case ffi::DataType::U8:
-      return DType::U8;
-    case ffi::DataType::PRED:
-      return DType::Bool;
-    default:
-      throw std::invalid_argument("unsupported XLA FFI dtype");
-  }
+  for (auto t : ffi_dtypes)
+    if (t.xla == dt) return t.kernel;
+  throw std::invalid_argument("unsupported XLA FFI dtype");
 }
 
 inline TensorRef ffi_to_tensor_ref(ffi::AnyBuffer b) {
-  TensorRef r{};
-  r.data = b.untyped_data();
   auto dims = b.dimensions();
   check(dims.size() <= 6, "native FFI buffer rank exceeds 6");
-  r.ndim = uint8_t(dims.size());
+  auto dt = ffi_to_kernel_dtype(b.element_type());
+  TensorRef r{b.untyped_data(), {}, uint8_t(dims.size()), dt};
   for (uint8_t i = 0; i < r.ndim; ++i) r.shape[i] = dims[i];
-  r.dtype = ffi_to_kernel_dtype(b.element_type());
   return r;
 }
 
-template <size_t Capacity = 224>
-size_t bind_args(
-    ffi::RemainingArgs args, std::array<TensorRef, Capacity>& dst) {
-  check(args.size() <= Capacity, "native FFI argument count exceeds capacity");
-  for (size_t i = 0; i < args.size(); ++i) {
-    auto v = args.get<ffi::AnyBuffer>(i);
-    check(bool(v), "native FFI expected buffer operand");
-    dst[i] = ffi_to_tensor_ref(*v);
+// Own the references for the duration of one FFI invocation.
+template <size_t Capacity>
+struct BoundBuffers {
+  std::array<TensorRef, Capacity> dst{};
+  size_t count;
+  template <class Buffers>
+  explicit BoundBuffers(Buffers bufs, const TensorRef* first = nullptr)
+      : count(bufs.size() + size_t(first != nullptr)) {
+    constexpr bool in = std::is_same_v<Buffers, ffi::RemainingArgs>;
+    check(
+        count <= Capacity,
+        in ? "native FFI argument count exceeds capacity"
+           : "native FFI result count exceeds capacity");
+    size_t pos = 0;
+    if (first) dst[pos++] = *first;
+    for (size_t i = 0; i < bufs.size(); ++i) {
+      auto v = bufs.template get<ffi::AnyBuffer>(i);
+      check(
+          bool(v),
+          in ? "native FFI expected buffer operand"
+             : "native FFI expected result buffers");
+      if constexpr (in)
+        dst[pos++] = ffi_to_tensor_ref(*v);
+      else
+        dst[pos++] = ffi_to_tensor_ref(**v);
+    }
   }
-  return args.size();
-}
+  operator TensorSpan() const { return {dst.data(), count}; }
+  const TensorRef& operator[](size_t i) const { return dst[i]; }
+  size_t size() const { return count; }
+};
 
-template <size_t Capacity = 32>
-size_t bind_rets(
-    ffi::RemainingRets rets, std::array<TensorRef, Capacity>& dst) {
-  check(rets.size() <= Capacity, "native FFI result count exceeds capacity");
-  for (size_t i = 0; i < rets.size(); ++i) {
-    auto v = rets.get<ffi::AnyBuffer>(i);
-    check(bool(v), "native FFI expected result buffers");
-    dst[i] = ffi_to_tensor_ref(**v);
-  }
-  return rets.size();
-}
-
-#ifdef __CUDACC__
 namespace {
-using kernels::detail::check_cuda;
-
+#ifdef __CUDACC__
+using detail::check_cuda;
+struct ZeroBufs {
+  uint32_t* p[3]{};
+  size_t n[3]{};
+};
 // Clear up to 3 separate XLA allocations in one launch (1 buffer uses memset).
 __global__ __launch_bounds__(256) void zero_native_buffers(
-    uint32_t* a,
-    size_t na,
-    uint32_t* b,
-    size_t nb,
-    uint32_t* c,
-    size_t nc,
-    size_t count) {
+    ZeroBufs b, size_t count) {
   for (size_t i = size_t(blockIdx.x) * blockDim.x + threadIdx.x; i < count;
        i += size_t(gridDim.x) * blockDim.x) {
-    if (i < na) a[i] = 0;
-    if (i < nb) b[i] = 0;
-    if (i < nc) c[i] = 0;
+    if (i < b.n[0]) b.p[0][i] = 0;
+    if (i < b.n[1]) b.p[1][i] = 0;
+    if (i < b.n[2]) b.p[2][i] = 0;
   }
 }
-
-struct XlaPolicy {
-  static constexpr Device device = Device::CUDA;
-  using Context = cudaStream_t;
-  using Scope = kernels::detail::StreamScope;
-
-  static void zero_native(
-      cudaStream_t stream,
-      const TensorRef& energy,
-      const TensorRef* gradient,
-      const TensorRef* workspace,
-      bool ce,
-      bool cg,
-      bool cw) {
-    void* bufs[] = {
-        energy.data,
-        gradient ? gradient->data : nullptr,
-        workspace ? workspace->data : nullptr};
-    size_t bytes[] = {
-        ce ? energy.size_bytes() : 0,
-        cg && gradient ? gradient->size_bytes() : 0,
-        cw && workspace ? workspace->size_bytes() : 0};
-    int present = 0;
-    size_t count = 0;
-    for (int i = 0; i != 3; ++i) {
-      present += bytes[i] != 0;
-      count = std::max(count, bytes[i] / sizeof(uint32_t));
-      check(
-          bytes[i] % sizeof(uint32_t) == 0,
-          "native zero buffer must contain whole words");
-    }
-    if (present < 2) {
-      for (int i = 0; i != 3; ++i)
-        if (bytes[i]) check_cuda(cudaMemsetAsync(bufs[i], 0, bytes[i], stream));
-    } else {
-      int blocks = int(std::min(size_t(1024), (count - 1) / 256 + 1));
-      zero_native_buffers<<<blocks, 256, 0, stream>>>(
-          static_cast<uint32_t*>(bufs[0]),
-          bytes[0] / sizeof(uint32_t),
-          static_cast<uint32_t*>(bufs[1]),
-          bytes[1] / sizeof(uint32_t),
-          static_cast<uint32_t*>(bufs[2]),
-          bytes[2] / sizeof(uint32_t),
-          count);
-    }
-  }
-  static void fill(cudaStream_t stream, const TensorRef& r, int v) {
-    if (auto bytes = r.size_bytes())
-      check_cuda(cudaMemsetAsync(r.data, v, bytes, stream));
-  }
-  static void finish() { check_cuda(cudaGetLastError()); }
-  static ffi::Error kernel_error(const char* msg) {
-    return ffi::Error::Internal(msg);
-  }
-};
-}  // namespace
 #else
-namespace {
 void xla_parallel_chunks(
-    void* raw_pool,
+    void* raw,
     int count,
     int threads,
-    kernels::detail::ParallelRangeBody body,
-    void* body_ctx) {
+    detail::ParallelRangeBody body,
+    void* c) {
   // A nested dispatch must never wait on its own pool.
   static std::mutex parallel_workgroups;
   std::unique_lock<std::mutex> dispatch(parallel_workgroups, std::try_to_lock);
   if (!dispatch.owns_lock()) {
-    body(body_ctx, 0, count);
+    body(c, 0, count);
     return;
   }
-  auto* pool = static_cast<ffi::ThreadPool*>(raw_pool);
-  int chunks = std::min(count, threads);
-  int width = count / chunks, extra = count % chunks;
+  auto* pool = static_cast<ffi::ThreadPool*>(raw);
+  int chunks = std::min(count, threads), width = count / chunks,
+      extra = count % chunks;
   int workers = chunks - 1, scheduled = 0, finished = 0;
   std::mutex mutex;
   std::condition_variable completed;
@@ -199,7 +138,7 @@ void xla_parallel_chunks(
       pool->Schedule([&, begin, end] {
         std::exception_ptr local_error;
         try {
-          body(body_ctx, begin, end);
+          body(c, begin, end);
         } catch (...) {
           local_error = std::current_exception();
         }
@@ -209,7 +148,7 @@ void xla_parallel_chunks(
       });
       begin = end;
     }
-    body(body_ctx, begin, count);
+    body(c, begin, count);
   } catch (...) {
     error = std::current_exception();
   }
@@ -220,286 +159,228 @@ void xla_parallel_chunks(
   if (error) std::rethrow_exception(error);
   if (worker_error) std::rethrow_exception(worker_error);
 }
+#endif
 
 struct XlaPolicy {
+#ifdef __CUDACC__
+  static constexpr Device device = Device::CUDA;
+  using Context = cudaStream_t;
+  using Scope = detail::StreamScope;
+  static void zero_native(
+      Context s, const TensorRef* const (&refs)[3], uint8_t mask) {
+    ZeroBufs zb{};
+    int present = 0;
+    size_t n = 0;
+    for (int i = 0; i != 3; ++i) {
+      if (!refs[i] || !(mask & (1u << i))) continue;
+      size_t b = refs[i]->size_bytes();
+      check(b % 4 == 0, "native zero buffer must contain whole words");
+      zb.p[i] = static_cast<uint32_t*>(refs[i]->data);
+      zb.n[i] = b / 4;
+      present += b != 0;
+      n = std::max(n, zb.n[i]);
+    }
+    if (present < 2) {
+      for (int i = 0; i != 3; ++i)
+        if (zb.n[i]) check_cuda(cudaMemsetAsync(zb.p[i], 0, zb.n[i] * 4, s));
+    } else {
+      int blocks = int(std::min(size_t(1024), (n - 1) / 256 + 1));
+      zero_native_buffers<<<blocks, 256, 0, s>>>(zb, n);
+    }
+  }
+  static void fill(Context s, const TensorRef& r, int v) {
+    if (auto b = r.size_bytes()) check_cuda(cudaMemsetAsync(r.data, v, b, s));
+  }
+  static void finish() { check_cuda(cudaGetLastError()); }
+  static ffi::Error kernel_error(const char* m) {
+    return ffi::Error::Internal(m);
+  }
+#else
   static constexpr Device device = Device::CPU;
   using Context = ffi::ThreadPool;
   struct Scope {
+    using Hook = detail::HostParallelHook;
     ffi::ThreadPool pool;
-    kernels::detail::HostParallelScope hook;
-    static kernels::detail::HostParallelHook bind(ffi::ThreadPool& pool) {
-      int threads = int(pool.num_threads());
-      if (threads <= 1) return kernels::detail::tu_host_parallel();
-      return {xla_parallel_chunks, &pool, threads};
+    detail::HostParallelScope hook;
+    static Hook bind(ffi::ThreadPool& p) {
+      int t = int(p.num_threads());
+      return t <= 1 ? detail::tu_host_parallel()
+                    : Hook{xla_parallel_chunks, &p, t};
     }
     explicit Scope(ffi::ThreadPool p) : pool(p), hook(bind(pool)) {}
   };
   static void zero_native(
-      ffi::ThreadPool pool,
-      const TensorRef& energy,
-      const TensorRef* gradient,
-      const TensorRef* workspace,
-      bool ce,
-      bool cg,
-      bool cw) {
-    if (ce) fill(pool, energy, 0);
-    if (gradient && cg) fill(pool, *gradient, 0);
-    if (workspace && cw) fill(pool, *workspace, 0);
+      Context pool, const TensorRef* const (&refs)[3], uint8_t mask) {
+    for (int i = 0; i < 3; ++i)
+      if (refs[i] && (mask & (1u << i))) fill(pool, *refs[i], 0);
   }
-  static void fill(ffi::ThreadPool, const TensorRef& r, int v) {
-    if (auto bytes = r.size_bytes()) std::memset(r.data, v, bytes);
+  static void fill(Context, const TensorRef& r, int v) {
+    if (auto b = r.size_bytes()) std::memset(r.data, v, b);
   }
   static void finish() {}
-  static ffi::Error kernel_error(const char* msg) {
-    return ffi::Error::InvalidArgument(msg);
+  static ffi::Error kernel_error(const char* m) {
+    return ffi::Error::InvalidArgument(m);
   }
+#endif
 };
 }  // namespace
-#endif
 
-template <typename Fn>
-ffi::Error ffi_call(Fn fn, ffi::Error (*on_error)(const char*) = nullptr) {
+using Ctx = XlaPolicy::Context;
+using Args = ffi::RemainingArgs;
+using Rets = ffi::RemainingRets;
+using RetBuf = ffi::Result<ffi::AnyBuffer>;
+using I64 = int64_t;
+using U64 = uint64_t;
+inline constexpr Device kDev = XlaPolicy::device;
+
+template <class Fn>
+ffi::Error ffi_call(Fn fn, ffi::Error (*on_err)(const char*) = nullptr) {
   try {
     fn();
     return ffi::Error::Success();
-  } catch (const std::exception& error) {
-    return on_error ? on_error(error.what())
-                    : ffi::Error::InvalidArgument(error.what());
+  } catch (const std::exception& e) {
+    return on_err ? on_err(e.what()) : ffi::Error::InvalidArgument(e.what());
   } catch (...) {
     return ffi::Error::Internal("unknown native exception");
   }
 }
 
-template <typename Kernel, typename... Attributes>
-ffi::Error run_kernel(
-    typename XlaPolicy::Context ctx,
-    ffi::RemainingArgs args,
-    ffi::Result<ffi::AnyBuffer> energy_ret,
-    ffi::RemainingRets rets,
-    Attributes... attributes) {
+template <class Fn>
+void with_scope(Ctx ctx, Fn fn) {
+  {
+    XlaPolicy::Scope guard(ctx);
+    fn();
+  }
+  XlaPolicy::finish();
+}
+
+// Native runners may request initialization more than once per FFI call.
+template <class Fn>
+struct InitializeOnce {
+  Fn fn;
+  bool done = false;
+  template <class... A>
+  static void invoke(void* raw, A... a) {
+    auto& s = *static_cast<InitializeOnce*>(raw);
+    if (!s.done) {
+      s.done = true;
+      s.fn(a...);
+    }
+  }
+};
+
+template <class Kernel, class... Attrs>
+ffi::Error run_kernel(Ctx ctx, Args args, RetBuf e_ret, Rets rets, Attrs... a) {
   return ffi_call(
       [&] {
-        std::array<TensorRef, 64> in_bufs{};
-        std::array<TensorRef, 8> out_bufs{};
-        size_t n_in = bind_args(args, in_bufs);
-        size_t n_out = bind_rets(rets, out_bufs);
+        BoundBuffers<64> in(args);
+        BoundBuffers<8> out(rets);
         constexpr size_t extra = Kernel::has_workspace ? 1 : 0;
         check(
-            n_in > 0 && n_out >= extra && n_out <= extra + 1,
+            in.size() > 0 && (out.size() == extra || out.size() == extra + 1),
             "incorrect native FFI operand or result count");
-        TensorRef energy = ffi_to_tensor_ref(*energy_ret);
-        const TensorRef* gradient = n_out > extra ? &out_bufs[0] : nullptr;
-        const TensorRef* workspace =
-            Kernel::has_workspace ? &out_bufs[n_out - 1] : nullptr;
-        auto real = Kernel::real_dispatch ? kernels::require_real(in_bufs[0])
-                                          : DType::F64;
-        struct Prep {
-          typename XlaPolicy::Context ctx;
-          TensorRef energy;
-          const TensorRef* gradient;
-          const TensorRef* workspace;
-          uint8_t mask;
-          bool done = false;
-          static void invoke(void* raw, size_t ws_bytes) {
-            auto& self = *static_cast<Prep*>(raw);
-            if (self.done) return;
-            self.done = true;
-            if (self.workspace)
-              kernels::require_workspace(*self.workspace, ws_bytes);
-            XlaPolicy::zero_native(
-                self.ctx,
-                self.energy,
-                self.gradient,
-                self.workspace,
-                (self.mask & 1) != 0,
-                (self.mask & 2) != 0,
-                (self.mask & 4) != 0);
-          }
-        } prep{
-            ctx,
-            energy,
-            gradient,
-            workspace,
-            Kernel::zero_mask(XlaPolicy::device, real)};
-        KernelCtx kc{
-            TensorSpan{in_bufs.data(), n_in},
-            energy,
-            gradient,
-            workspace,
-            &prep,
-            &Prep::invoke};
-        {
-          typename XlaPolicy::Scope guard(ctx);
+        TensorRef energy = ffi_to_tensor_ref(*e_ret);
+        const TensorRef* grad = out.size() > extra ? &out[0] : nullptr;
+        const TensorRef* ws =
+            Kernel::has_workspace ? &out[out.size() - 1] : nullptr;
+        auto real = Kernel::real_dispatch ? require_real(in[0]) : DType::F64;
+        auto prep = [&](size_t bytes) {
+          if (ws) require_workspace(*ws, bytes);
+          const TensorRef* refs[] = {&energy, grad, ws};
+          XlaPolicy::zero_native(ctx, refs, Kernel::zero_mask(kDev, real));
+        };
+        InitializeOnce<decltype(prep)> init{prep};
+        KernelCtx kc{in, energy, grad, ws, &init, decltype(init)::invoke};
+        with_scope(ctx, [&] {
           if constexpr (Kernel::real_dispatch) {
-            kernels::dispatch_real(real, [&](auto r) {
-              Kernel::template run<KernelOps, XlaPolicy::device, decltype(r)>(
-                  kc, attributes...);
+            dispatch_real(real, [&](auto r) {
+              Kernel::template run<KernelOps, kDev, decltype(r)>(kc, a...);
             });
           } else {
-            Kernel::template run<KernelOps, XlaPolicy::device>(
-                kc, attributes...);
+            Kernel::template run<KernelOps, kDev>(kc, a...);
           }
-        }
-        XlaPolicy::finish();
+        });
       },
       XlaPolicy::kernel_error);
 }
 
-template <typename Stage, typename... Attributes>
+template <class Stage, class... Attrs>
 ffi::Error run_stage(
-    typename XlaPolicy::Context ctx,
-    ffi::RemainingArgs args,
-    ffi::RemainingRets rets,
-    int64_t operation,
-    int64_t extent,
-    int64_t width,
-    Attributes... attributes) {
+    Ctx c, Args args, Rets rets, I64 op, I64 ext, I64 wid, Attrs... a) {
   return ffi_call([&] {
-    std::array<TensorRef, 64> in_bufs{};
-    std::array<TensorRef, 32> out_bufs{};
-    size_t n_in = bind_args(args, in_bufs);
-    size_t n_out = bind_rets(rets, out_bufs);
-    struct Clear {
-      typename XlaPolicy::Context ctx;
-      const TensorRef* out;
-      size_t n_out;
-      int64_t op;
-      bool done = false;
-      static void invoke(void* raw) {
-        auto& self = *static_cast<Clear*>(raw);
-        if (self.done) return;
-        self.done = true;
-        for (size_t i = 0; i < self.n_out; ++i) {
-          const auto& r = self.out[i];
-          bool cuda_f32 =
-              XlaPolicy::device == Device::CUDA && r.dtype == DType::F32;
-          int fill = Stage::fill(self.op, i, cuda_f32);
-          if (fill >= 0 && r.size_bytes()) XlaPolicy::fill(self.ctx, r, fill);
-        }
+    BoundBuffers<64> in(args);
+    BoundBuffers<32> out(rets);
+    auto clear = [&] {
+      for (size_t i = 0; i < out.size(); ++i) {
+        const auto& r = out[i];
+        int f =
+            Stage::fill(op, i, kDev == Device::CUDA && r.dtype == DType::F32);
+        if (f >= 0 && r.size_bytes()) XlaPolicy::fill(c, r, f);
       }
-    } clear{ctx, out_bufs.data(), n_out, operation};
-    StageCtx sc{
-        TensorSpan{in_bufs.data(), n_in},
-        TensorSpan{out_bufs.data(), n_out},
-        operation,
-        extent,
-        width,
-        &clear,
-        &Clear::invoke};
-    {
-      typename XlaPolicy::Scope guard(ctx);
-      Stage::template run<KernelOps, XlaPolicy::device>(sc, attributes...);
-    }
-    XlaPolicy::finish();
+    };
+    InitializeOnce<decltype(clear)> init{clear};
+    StageCtx sc{in, out, op, ext, wid, &init, decltype(init)::invoke};
+    with_scope(c, [&] { Stage::template run<KernelOps, kDev>(sc, a...); });
   });
 }
 
 #ifndef TMOL_JAX_ONLY_NONBONDED
 using Generations = ffi::Span<const int32_t>;
 
-template <bool Derivative>
+template <bool Deriv>
 ffi::Error run_kinematic_scan(
-    typename XlaPolicy::Context ctx,
-    ffi::RemainingArgs args,
-    ffi::Result<ffi::AnyBuffer> result_ret,
-    ffi::RemainingRets rets,
-    Generations generations) {
+    Ctx ctx, Args args, RetBuf ret, Rets rets, Generations gens) {
   return ffi_call([&] {
-    std::array<TensorRef, 16> in_bufs{};
-    std::array<TensorRef, 8> out_bufs{};
-    size_t n_in = bind_args(args, in_bufs);
-    size_t n_out = bind_rets(rets, out_bufs);
-    TensorRef result = ffi_to_tensor_ref(*result_ret);
-    typename XlaPolicy::Scope guard(ctx);
-    kernels::dispatch_real(kernels::require_real(result), [&](auto real) {
-      kernels::
-          execute_kinematic_scan<XlaPolicy::device, decltype(real), Derivative>(
-              TensorSpan{in_bufs.data(), n_in},
-              result,
-              TensorSpan{out_bufs.data(), n_out},
-              generations.begin(),
-              generations.size());
+    BoundBuffers<16> in(args);
+    BoundBuffers<8> out(rets);
+    TensorRef res = ffi_to_tensor_ref(*ret);
+    XlaPolicy::Scope guard(ctx);
+    dispatch_real(require_real(res), [&](auto r) {
+      execute_kinematic_scan<kDev, decltype(r), Deriv>(
+          in, res, out, gens.begin(), gens.size());
     });
   });
 }
 
 inline ffi::Error run_whole_pose_plan_ffi(
-    typename XlaPolicy::Context ctx,
-    ffi::RemainingArgs args,
-    ffi::Result<ffi::AnyBuffer> energy_ret,
-    ffi::RemainingRets rets,
-    int64_t term_mask,
-    int64_t flags,
-    double shared_reach,
-    bool precise) {
+    Ctx c, Args args, RetBuf e_ret, Rets rets, I64 m, I64 f, double d, bool p) {
   return ffi_call([&] {
-    std::array<TensorRef, 224> in_refs{};
-    size_t n_in = bind_args(args, in_refs);
-    check(n_in >= 11, "WholePosePlan operand count out of range");
+    BoundBuffers<224> in(args);
+    check(in.size() >= 11, "WholePosePlan operand count out of range");
     check(
         rets.size() == 1 || rets.size() == 2,
         "WholePosePlan expects [workspace] or [grad, workspace]");
-    TensorRef energy_ref = ffi_to_tensor_ref(*energy_ret);
-    TensorRef grad_ref{};
-    const TensorRef* grad_ptr = nullptr;
-    TensorRef ws_ref{};
-    if (rets.size() == 2) {
-      grad_ref = ffi_to_tensor_ref(**rets.get<ffi::AnyBuffer>(0));
-      grad_ptr = &grad_ref;
-      ws_ref = ffi_to_tensor_ref(**rets.get<ffi::AnyBuffer>(1));
-    } else {
-      ws_ref = ffi_to_tensor_ref(**rets.get<ffi::AnyBuffer>(0));
-    }
-    void* stream_ptr = nullptr;
+    TensorRef en = ffi_to_tensor_ref(*e_ret);
+    BoundBuffers<2> out(rets);
+    void* sp = nullptr;
 #ifdef __CUDACC__
-    stream_ptr = static_cast<void*>(ctx);
+    sp = static_cast<void*>(c);
 #endif
-    {
-      typename XlaPolicy::Scope guard(ctx);
-      kernels::execute_whole_pose_plan<XlaPolicy::device>(
-          stream_ptr,
-          TensorSpan{in_refs.data(), n_in},
-          energy_ref,
-          grad_ptr,
-          ws_ref,
-          uint64_t(term_mask),
-          uint64_t(flags),
-          shared_reach,
-          precise);
-    }
-    XlaPolicy::finish();
+    with_scope(c, [&] {
+      const TensorRef* g = out.size() == 2 ? &out[0] : nullptr;
+      auto& ws = out[out.size() - 1];
+      U64 um = U64(m), uf = U64(f);
+      execute_whole_pose_plan<kDev>(sp, in, en, g, ws, um, uf, d, p);
+    });
   });
 }
 
 #ifdef __CUDACC__
 template <bool Emit>
 ffi::Error run_sampling(
-    cudaStream_t stream,
-    ffi::RemainingArgs args,
-    ffi::Result<ffi::AnyBuffer> first,
-    ffi::RemainingRets rem,
-    int64_t count) {
+    cudaStream_t s, Args args, RetBuf first, Rets rem, I64 count) {
   return ffi_call([&] {
-    XlaPolicy::Scope guard(stream);
-    std::array<TensorRef, 40> in_bufs{};
-    std::array<TensorRef, 8> out_bufs{};
-    size_t n_in = bind_args(args, in_bufs);
-    out_bufs[0] = ffi_to_tensor_ref(*first);
-    std::array<TensorRef, 8> rem_bufs{};
-    size_t n_rem = bind_rets(rem, rem_bufs);
-    check(
-        1 + n_rem <= out_bufs.size(), "sampling result count exceeds capacity");
-    for (size_t i = 0; i < n_rem; ++i) out_bufs[1 + i] = rem_bufs[i];
-    check(n_in > 0, "missing sampling inputs");
-    kernels::dispatch_real(in_bufs[0].dtype, [&](auto real) {
-      kernels::
-          execute_sampling<kernels::SamplingKernelOps, decltype(real), Emit>(
-              stream,
-              TensorSpan{in_bufs.data(), n_in},
-              TensorSpan{out_bufs.data(), 1 + n_rem},
-              count);
+    BoundBuffers<40> in(args);
+    auto head = ffi_to_tensor_ref(*first);
+    check(rem.size() < 8, "sampling result count exceeds capacity");
+    BoundBuffers<8> out(rem, &head);
+    check(in.size() > 0, "missing sampling inputs");
+    with_scope(s, [&] {
+      dispatch_real(in[0].dtype, [&](auto r) {
+        execute_sampling<SamplingKernelOps, decltype(r), Emit>(
+            s, in, out, count);
+      });
     });
-    XlaPolicy::finish();
   });
 }
 #endif
@@ -508,229 +389,207 @@ ffi::Error run_sampling(
 }  // namespace tmol::jax
 
 #ifdef __CUDACC__
-#define TMOL_JAX_CONTEXT xla::ffi::PlatformStream<cudaStream_t>
-#define TMOL_JAX_TRAITS {xla::ffi::Traits::kCmdBufferCompatible}
+#define TMOL_JH(N, FN, BIND)                             \
+  XLA_FFI_DEFINE_HANDLER_SYMBOL(                         \
+      N,                                                 \
+      FN,                                                \
+      xla::ffi::Ffi::Bind()                              \
+          .Ctx<xla::ffi::PlatformStream<cudaStream_t>>() \
+          .RemainingArgs() BIND,                         \
+      {xla::ffi::Traits::kCmdBufferCompatible})
 #else
-#define TMOL_JAX_CONTEXT xla::ffi::ThreadPool
-#define TMOL_JAX_TRAITS \
-  {                     \
-  }
+#define TMOL_JH(N, FN, BIND)     \
+  XLA_FFI_DEFINE_HANDLER_SYMBOL( \
+      N,                         \
+      FN,                        \
+      xla::ffi::Ffi::Bind().Ctx<xla::ffi::ThreadPool>().RemainingArgs() BIND)
 #endif
-
-#define TMOL_JAX_ENERGY(NAME, FN, ATTRS) \
-  XLA_FFI_DEFINE_HANDLER_SYMBOL(         \
-      NAME,                              \
-      FN,                                \
-      xla::ffi::Ffi::Bind()              \
-          .Ctx<TMOL_JAX_CONTEXT>()       \
-          .RemainingArgs()               \
-          .Ret<xla::ffi::AnyBuffer>()    \
-          .RemainingRets() ATTRS,        \
-      TMOL_JAX_TRAITS)
-#define TMOL_JAX_STAGE(NAME, FN, ATTRS)  \
-  XLA_FFI_DEFINE_HANDLER_SYMBOL(         \
-      NAME,                              \
-      FN,                                \
-      xla::ffi::Ffi::Bind()              \
-          .Ctx<TMOL_JAX_CONTEXT>()       \
-          .RemainingArgs()               \
-          .RemainingRets()               \
-          .Attr<int64_t>("operation")    \
-          .Attr<int64_t>("extent")       \
-          .Attr<int64_t>("width") ATTRS, \
-      TMOL_JAX_TRAITS)
-#define TMOL_JAX_KERNEL(NAME, ...) \
-  TMOL_JAX_ENERGY(NAME, (tmol::jax::run_kernel<tmol::kernels::__VA_ARGS__>), )
-#define TMOL_JAX_REACH_KERNEL(NAME, ...)                           \
-  TMOL_JAX_ENERGY(                                                 \
-      NAME,                                                        \
+#define TMOL_JA(T, K) .Attr<T>(K)
+#define TMOL_JE(N, FN, ATTRS) \
+  TMOL_JH(N, FN, .Ret<xla::ffi::AnyBuffer>().RemainingRets() ATTRS)
+#define TMOL_JS(N, FN, ATTRS)                        \
+  TMOL_JH(                                           \
+      N,                                             \
+      FN,                                            \
+      .RemainingRets() TMOL_JA(int64_t, "operation") \
+          TMOL_JA(int64_t, "extent") TMOL_JA(int64_t, "width") ATTRS)
+#define TMOL_JK(N, ...) \
+  TMOL_JE(N, (tmol::jax::run_kernel<tmol::kernels::__VA_ARGS__>), )
+#define TMOL_JKR(N, ...)                                           \
+  TMOL_JE(                                                         \
+      N,                                                           \
       (tmol::jax::run_kernel<tmol::kernels::__VA_ARGS__, double>), \
-      .Attr<double>("reach"))
-#define TMOL_JAX_SIMPLE_STAGE(NAME, ...) \
-  TMOL_JAX_STAGE(NAME, (tmol::jax::run_stage<tmol::kernels::__VA_ARGS__>), )
-#define TMOL_JAX_REACH_STAGE(NAME, ...)                           \
-  TMOL_JAX_STAGE(                                                 \
-      NAME,                                                       \
+      TMOL_JA(double, "reach"))
+#define TMOL_JST(N, ...) \
+  TMOL_JS(N, (tmol::jax::run_stage<tmol::kernels::__VA_ARGS__>), )
+#define TMOL_JSTR(N, ...)                                         \
+  TMOL_JS(                                                        \
+      N,                                                          \
       (tmol::jax::run_stage<tmol::kernels::__VA_ARGS__, double>), \
-      .Attr<double>("reach"))
+      TMOL_JA(double, "reach"))
 
 #pragma GCC visibility push(default)
 #ifndef TMOL_JAX_EXCLUDE_NONBONDED
 // Typed poses and charged rotamers support wide gradient accumulation.
 // The fused traversal supports both and also has an unweighted pose entry.
-#define TMOL_JAX_PAIR_POSE(name, ...)                            \
-  TMOL_JAX_REACH_KERNEL(                                         \
-      tmol_##name, NonbondedKernel<tmol::kernels::__VA_ARGS__>); \
-  TMOL_JAX_REACH_KERNEL(                                         \
-      tmol_##name##_precise,                                     \
-      NonbondedKernel<tmol::kernels::__VA_ARGS__, true>);
-#define TMOL_JAX_PAIR_ROTAMER(name, ...)                                       \
-  TMOL_JAX_REACH_STAGE(                                                        \
-      tmol_rotamer_##name, RotamerNonbondedStage<tmol::kernels::__VA_ARGS__>); \
-  TMOL_JAX_REACH_STAGE(                                                        \
-      tmol_rotamer_##name##_precise,                                           \
+#define TMOL_JPP(n, ...)                                           \
+  TMOL_JKR(tmol_##n, NonbondedKernel<tmol::kernels::__VA_ARGS__>); \
+  TMOL_JKR(                                                        \
+      tmol_##n##_precise, NonbondedKernel<tmol::kernels::__VA_ARGS__, true>);
+#define TMOL_JPR(n, ...)                                                    \
+  TMOL_JSTR(                                                                \
+      tmol_rotamer_##n, RotamerNonbondedStage<tmol::kernels::__VA_ARGS__>); \
+  TMOL_JSTR(                                                                \
+      tmol_rotamer_##n##_precise,                                           \
       RotamerNonbondedStage<tmol::kernels::__VA_ARGS__, true>);
-#define TMOL_JAX_TYPED_PAIR(name, type, id, layout)      \
-  TMOL_JAX_PAIR_POSE(name, AtomPairKernel<type, layout>) \
-  TMOL_JAX_REACH_STAGE(                                  \
-      tmol_rotamer_##name,                               \
-      RotamerNonbondedStage<tmol::kernels::AtomPairKernel<type, layout>>);
-#define TMOL_JAX_CHARGED_PAIR(name, type, id, layout)                \
-  TMOL_JAX_REACH_KERNEL(                                             \
-      tmol_##name,                                                   \
-      NonbondedKernel<tmol::kernels::AtomPairKernel<type, layout>>); \
-  TMOL_JAX_PAIR_ROTAMER(name, AtomPairKernel<type, layout>)
-TMOL_ATOM_PAIR_SCORES(TMOL_JAX_TYPED_PAIR)
-TMOL_CHARGE_PAIR_SCORES(TMOL_JAX_CHARGED_PAIR)
-TMOL_JAX_PAIR_POSE(nonbonded, FusedPairKernel<false>)
-TMOL_JAX_PAIR_POSE(nonbonded_weighted, FusedPairKernel<true>)
-TMOL_JAX_PAIR_ROTAMER(nonbonded_weighted, FusedPairKernel<true>)
-#undef TMOL_JAX_TYPED_PAIR
-#undef TMOL_JAX_CHARGED_PAIR
-#undef TMOL_JAX_PAIR_POSE
-#undef TMOL_JAX_PAIR_ROTAMER
-
-#define TMOL_JAX_WATER_PAIR(name, type)                                       \
-  TMOL_JAX_REACH_KERNEL(tmol_##name, LKBallKernel<type>);                     \
-  TMOL_JAX_REACH_KERNEL(                                                      \
-      tmol_##name##_precise, LKBallKernel<type, false, false, true>);         \
-  TMOL_JAX_REACH_KERNEL(tmol_##name##_weighted, LKBallKernel<type, true>);    \
-  TMOL_JAX_REACH_KERNEL(                                                      \
-      tmol_##name##_weighted_precise, LKBallKernel<type, true, false, true>); \
-  TMOL_JAX_REACH_STAGE(tmol_rotamer_##name, RotamerLKBallStage<type>);
-TMOL_WATER_PAIR_SCORES(TMOL_JAX_WATER_PAIR)
-#undef TMOL_JAX_WATER_PAIR
-#define TMOL_JAX_HBOND(name, type, id)                               \
-  TMOL_JAX_KERNEL(tmol_##name, HBondKernel<type>);                   \
-  TMOL_JAX_KERNEL(                                                   \
-      tmol_##name##_precise, HBondKernel<type, false, false, true>); \
-  TMOL_JAX_REACH_STAGE(tmol_rotamer_##name, RotamerHBondStage<type>);
-TMOL_HBOND_SCORES(TMOL_JAX_HBOND)
-#undef TMOL_JAX_HBOND
-TMOL_JAX_SIMPLE_STAGE(tmol_hbond_base_indices, HBondBaseIndicesStage);
+#define TMOL_JTP(n, t, id, ly)       \
+  TMOL_JPP(n, AtomPairKernel<t, ly>) \
+  TMOL_JSTR(                         \
+      tmol_rotamer_##n,              \
+      RotamerNonbondedStage<tmol::kernels::AtomPairKernel<t, ly>>);
+#define TMOL_JCP(n, t, id, ly)                                               \
+  TMOL_JKR(tmol_##n, NonbondedKernel<tmol::kernels::AtomPairKernel<t, ly>>); \
+  TMOL_JPR(n, AtomPairKernel<t, ly>)
+TMOL_ATOM_PAIR_SCORES(TMOL_JTP)
+TMOL_CHARGE_PAIR_SCORES(TMOL_JCP)
+TMOL_JPP(nonbonded, FusedPairKernel<false>)
+TMOL_JPP(nonbonded_weighted, FusedPairKernel<true>)
+TMOL_JPR(nonbonded_weighted, FusedPairKernel<true>)
+#undef TMOL_JTP
+#undef TMOL_JCP
+#undef TMOL_JPP
+#undef TMOL_JPR
+#define TMOL_JWP(n, t)                                                       \
+  TMOL_JKR(tmol_##n, LKBallKernel<t>);                                       \
+  TMOL_JKR(tmol_##n##_precise, LKBallKernel<t, false, false, true>);         \
+  TMOL_JKR(tmol_##n##_weighted, LKBallKernel<t, true>);                      \
+  TMOL_JKR(tmol_##n##_weighted_precise, LKBallKernel<t, true, false, true>); \
+  TMOL_JSTR(tmol_rotamer_##n, RotamerLKBallStage<t>);
+TMOL_WATER_PAIR_SCORES(TMOL_JWP)
+#undef TMOL_JWP
+#define TMOL_JHB(n, t, id)                                         \
+  TMOL_JK(tmol_##n, HBondKernel<t>);                               \
+  TMOL_JK(tmol_##n##_precise, HBondKernel<t, false, false, true>); \
+  TMOL_JSTR(tmol_rotamer_##n, RotamerHBondStage<t>);
+TMOL_HBOND_SCORES(TMOL_JHB)
+#undef TMOL_JHB
+TMOL_JST(tmol_hbond_base_indices, HBondBaseIndicesStage);
 #endif
 
 #ifndef TMOL_JAX_ONLY_NONBONDED
 extern "C" {
 int tmol_jax_native_abi_version() { return 17; }
 uint64_t tmol_whole_pose_plan_workspace_bytes(
-    uint64_t term_mask,
-    int64_t poses,
-    int64_t blocks,
-    int64_t atoms,
-    int64_t dun_dihedrals,
+    uint64_t m,
+    int64_t p,
+    int64_t b,
+    int64_t a,
+    int64_t d,
     int bits,
-    int deriv,
-    int precise) {
+    int dv,
+    int pr) {
   try {
     return tmol::kernels::whole_pose_plan_workspace_bytes(
-        term_mask,
-        poses,
-        blocks,
-        atoms,
-        dun_dihedrals,
-        bits,
-        deriv != 0,
-        precise != 0);
+        m, p, b, a, d, bits, dv != 0, pr != 0);
   } catch (...) {
     return UINT64_MAX;
   }
 }
 uint64_t tmol_kinematic_scan_workspace_bytes(
-    int64_t count,
-    const int32_t* generations,
-    int64_t generation_count,
-    int bits,
-    int derivative) {
+    int64_t n, const int32_t* g, int64_t ng, int bits, int dv) {
   try {
-    return tmol::kernels::kinematic_workspace_bytes<
-        tmol::jax::XlaPolicy::device>(
-        count, generations, generation_count, bits, derivative);
+    return tmol::kernels::kinematic_workspace_bytes<tmol::jax::kDev>(
+        n, g, ng, bits, dv);
   } catch (...) {
     return UINT64_MAX;
   }
 }
 }  // extern "C"
 
-TMOL_JAX_ENERGY(
-    tmol_forward_kinematics,
-    tmol::jax::run_kinematic_scan<false>,
-    .Attr<tmol::jax::Generations>("generations"));
-TMOL_JAX_ENERGY(
-    tmol_kinematic_vjp,
-    tmol::jax::run_kinematic_scan<true>,
-    .Attr<tmol::jax::Generations>("generations"));
+#ifdef __CUDACC__
+TMOL_JE(
+    tmol_sampling_plan,
+    tmol::jax::run_sampling<false>,
+    TMOL_JA(int64_t, "count"));
+TMOL_JE(
+    tmol_sampling_emit,
+    tmol::jax::run_sampling<true>,
+    TMOL_JA(int64_t, "count"));
+#endif
+#define TMOL_JG TMOL_JA(tmol::jax::Generations, "generations")
+TMOL_JE(tmol_forward_kinematics, tmol::jax::run_kinematic_scan<false>, TMOL_JG);
+TMOL_JE(tmol_kinematic_vjp, tmol::jax::run_kinematic_scan<true>, TMOL_JG);
+#undef TMOL_JG
 
-#define TMOL_JAX_BONDED(name, type, id)                                 \
-  TMOL_JAX_KERNEL(tmol_##name, BondedKernelT<tmol::kernels::type>);     \
-  TMOL_JAX_KERNEL(                                                      \
-      tmol_##name##_precise, PreciseBondedKernel<tmol::kernels::type>); \
-  TMOL_JAX_REACH_STAGE(                                                 \
-      tmol_rotamer_##name, RotamerBondedStage<tmol::kernels::type>);
-TMOL_BONDED_SCORES(TMOL_JAX_BONDED)
-#undef TMOL_JAX_BONDED
+#define TMOL_JBD(n, t, id)                                            \
+  TMOL_JK(tmol_##n, BondedKernelT<tmol::kernels::t>);                 \
+  TMOL_JK(tmol_##n##_precise, PreciseBondedKernel<tmol::kernels::t>); \
+  TMOL_JSTR(tmol_rotamer_##n, RotamerBondedStage<tmol::kernels::t>);
+TMOL_BONDED_SCORES(TMOL_JBD)
+#undef TMOL_JBD
+#define TMOL_JCN(n, t, id, pose)                                               \
+  TMOL_JK(tmol_##pose, ConnectionKernel<tmol::kernels::t>);                    \
+  TMOL_JST(                                                                    \
+      tmol_##n##_rotamer_topology, ConnectionTopologyStage<tmol::kernels::t>); \
+  TMOL_JSTR(tmol_rotamer_##n, RotamerConnectionStage<tmol::kernels::t>);
+TMOL_CONNECTION_SCORES(TMOL_JCN)
+#undef TMOL_JCN
+#define TMOL_JTR_SIMPLE(N, ...) TMOL_JST(N, __VA_ARGS__)
+#define TMOL_JTR_REACH(N, ...) TMOL_JSTR(N, __VA_ARGS__)
+#define TMOL_JTOR(n, t, id, fam, rot, stg)                       \
+  TMOL_JK(tmol_##n, t##Kernel);                                  \
+  TMOL_JK(tmol_##n##_precise, t##PreciseKernel);                 \
+  TMOL_JTR_##stg(tmol_rotamer_##rot, Rotamer##t##StageT<false>); \
+  TMOL_JTR_##stg(tmol_rotamer_##rot##_precise, Rotamer##t##StageT<true>);
+TMOL_TORSION_SCORES(TMOL_JTOR)
+#undef TMOL_JTOR
+#undef TMOL_JTR_SIMPLE
+#undef TMOL_JTR_REACH
 
-#define TMOL_JAX_CONNECTION(name, type, id, pose)                      \
-  TMOL_JAX_KERNEL(tmol_##pose, ConnectionKernel<tmol::kernels::type>); \
-  TMOL_JAX_SIMPLE_STAGE(                                               \
-      tmol_##name##_rotamer_topology,                                  \
-      ConnectionTopologyStage<tmol::kernels::type>);                   \
-  TMOL_JAX_REACH_STAGE(                                                \
-      tmol_rotamer_##name, RotamerConnectionStage<tmol::kernels::type>);
-TMOL_CONNECTION_SCORES(TMOL_JAX_CONNECTION)
-#undef TMOL_JAX_CONNECTION
-
-#define TMOL_JAX_TORSION(name, type, id, family, rotamer, stage) \
-  TMOL_JAX_KERNEL(tmol_##name, type##Kernel);                    \
-  TMOL_JAX_KERNEL(tmol_##name##_precise, type##PreciseKernel);   \
-  TMOL_JAX_##stage##_STAGE(                                      \
-      tmol_rotamer_##rotamer, Rotamer##type##StageT<false>);     \
-  TMOL_JAX_##stage##_STAGE(                                      \
-      tmol_rotamer_##rotamer##_precise, Rotamer##type##StageT<true>);
-TMOL_TORSION_SCORES(TMOL_JAX_TORSION)
-#undef TMOL_JAX_TORSION
-TMOL_JAX_ENERGY(
+#define TMOL_JNA \
+  TMOL_JA(double, "pucker_temperature") TMOL_JA(double, "bin_blend_sdev")
+#define TMOL_JWP_A              \
+  TMOL_JA(int64_t, "term_mask") \
+  TMOL_JA(int64_t, "flags")     \
+  TMOL_JA(double, "shared_reach") TMOL_JA(bool, "precise")
+TMOL_JE(
     tmol_na_torsion,
     (tmol::jax::run_kernel<tmol::kernels::NaTorsionKernel, double, double>),
-    .Attr<double>("pucker_temperature").Attr<double>("bin_blend_sdev"));
-TMOL_JAX_KERNEL(tmol_constraint_torsion, ConstraintTorsionKernel);
-TMOL_JAX_KERNEL(tmol_inverse_kinematics, InverseKinematicsKernel);
-TMOL_JAX_ENERGY(
-    tmol_whole_pose_plan,
-    tmol::jax::run_whole_pose_plan_ffi,
-    .Attr<int64_t>("term_mask")
-        .Attr<int64_t>("flags")
-        .Attr<double>("shared_reach")
-        .Attr<bool>("precise"));
-TMOL_JAX_ENERGY(
+    TMOL_JNA);
+TMOL_JK(tmol_constraint_torsion, ConstraintTorsionKernel);
+TMOL_JK(tmol_inverse_kinematics, InverseKinematicsKernel);
+TMOL_JE(tmol_whole_pose_plan, tmol::jax::run_whole_pose_plan_ffi, TMOL_JWP_A);
+TMOL_JE(
     tmol_copy_conformer_dofs,
     (tmol::jax::run_kernel<tmol::kernels::CopyConformerDofsKernel, int64_t>),
-    .Attr<int64_t>("sampler"));
-TMOL_JAX_KERNEL(tmol_assign_conformer_chi, AssignConformerChiKernel);
-TMOL_JAX_ENERGY(
+    TMOL_JA(int64_t, "sampler"));
+TMOL_JK(tmol_assign_conformer_chi, AssignConformerChiKernel);
+TMOL_JE(
     tmol_copy_conformer_rows,
     (tmol::jax::
          run_kernel<tmol::kernels::CopyConformerRowsKernel, int64_t, int64_t>),
-    .Attr<int64_t>("n_rows").Attr<int64_t>("root_shift"));
-TMOL_JAX_KERNEL(tmol_correct_conformer_chi, CorrectConformerChiKernel);
-TMOL_JAX_STAGE(
+    TMOL_JA(int64_t, "n_rows") TMOL_JA(int64_t, "root_shift"));
+TMOL_JK(tmol_correct_conformer_chi, CorrectConformerChiKernel);
+TMOL_JS(
     tmol_rotamer_na_torsion,
     (tmol::jax::
          run_stage<tmol::kernels::RotamerNaTorsionStage, double, double>),
-    .Attr<double>("pucker_temperature").Attr<double>("bin_blend_sdev"));
-TMOL_JAX_SIMPLE_STAGE(tmol_na_rotamer_topology, NaRotamerTopologyStage);
-TMOL_JAX_SIMPLE_STAGE(tmol_leaf_atoms, LeafAtomStage);
-TMOL_JAX_SIMPLE_STAGE(tmol_histidine, HistidineStage);
-TMOL_JAX_SIMPLE_STAGE(tmol_hydrogen_completion, HydrogenStage);
-TMOL_JAX_REACH_STAGE(tmol_pose_block_neighbors, PoseBlockNeighborsStage);
+    TMOL_JNA);
+TMOL_JST(tmol_na_rotamer_topology, NaRotamerTopologyStage);
+TMOL_JST(tmol_leaf_atoms, LeafAtomStage);
+TMOL_JST(tmol_histidine, HistidineStage);
+TMOL_JST(tmol_hydrogen_completion, HydrogenStage);
+TMOL_JSTR(tmol_pose_block_neighbors, PoseBlockNeighborsStage);
+#undef TMOL_JWP_A
+#undef TMOL_JNA
 #endif
 #pragma GCC visibility pop
 
-#undef TMOL_JAX_REACH_STAGE
-#undef TMOL_JAX_SIMPLE_STAGE
-#undef TMOL_JAX_REACH_KERNEL
-#undef TMOL_JAX_KERNEL
-#undef TMOL_JAX_STAGE
-#undef TMOL_JAX_ENERGY
-#undef TMOL_JAX_TRAITS
-#undef TMOL_JAX_CONTEXT
+#undef TMOL_JSTR
+#undef TMOL_JST
+#undef TMOL_JKR
+#undef TMOL_JK
+#undef TMOL_JS
+#undef TMOL_JE
+#undef TMOL_JH
+#undef TMOL_JA

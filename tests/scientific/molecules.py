@@ -31,20 +31,20 @@ _DATABASE_CACHE = {}
 
 @lru_cache(maxsize=None)
 def _load_tmol_record(filename):
-    record = _load_yaml(DATA / filename)
-    residues = tuple(
-        cattr.structure(raw, RawResidueType)
-        for raw in _normalize_bond_tuples(record["chemical"])["residues"]
+    rec = _load_yaml(DATA / filename)
+    res = tuple(
+        cattr.structure(r, RawResidueType)
+        for r in _normalize_bond_tuples(rec["chemical"])["residues"]
     )
-    charges = tuple(
+    chg = tuple(
         cattr.structure(p, PartialCharges)
-        for p in record["elec"]["atom_charge_parameters"]
+        for p in rec["elec"]["atom_charge_parameters"]
     )
-    bonded = {
-        name: cattr.structure(value, CartRes)
-        for name, value in record["cartbonded"]["residue_params"].items()
+    bnd = {
+        k: cattr.structure(v, CartRes)
+        for k, v in rec["cartbonded"]["residue_params"].items()
     }
-    return residues, charges, bonded
+    return res, chg, bnd
 
 
 @dataclass(frozen=True)
@@ -66,20 +66,19 @@ class MolecularCase:
         bonded = dict(base.scoring.cartbonded.residue_params)
         for filename in self.parameter_files:
             f_res, f_chg, f_bnd = _load_tmol_record(filename)
-            for r in f_res:
-                residues[r.name] = r
+            residues.update((r.name, r) for r in f_res)
             charges.extend(f_chg)
             bonded.update(f_bnd)
+        elec = attrs.evolve(base.scoring.elec, atom_charge_parameters=tuple(charges))
+        scoring = attrs.evolve(
+            base.scoring,
+            elec=elec,
+            cartbonded=CartBondedDatabase.from_cartres_dict(bonded),
+        )
         result = attrs.evolve(
             base,
             chemical=attrs.evolve(base.chemical, residues=tuple(residues.values())),
-            scoring=attrs.evolve(
-                base.scoring,
-                elec=attrs.evolve(
-                    base.scoring.elec, atom_charge_parameters=tuple(charges)
-                ),
-                cartbonded=CartBondedDatabase.from_cartres_dict(bonded),
-            ),
+            scoring=scoring,
         )
         _DATABASE_CACHE[key] = (base, result)
         return result
@@ -93,9 +92,7 @@ class MolecularCase:
             for idx, name in enumerate(sequence):
                 rt = refined_from_raw(types[name])
                 coords = rt.ideal_coords[rt.at_to_icoor_ind].copy()
-                coords += rng.normal(0, 0.025, coords.shape) + np.array(
-                    [3.8 * idx, 0, 0]
-                )
+                coords += rng.normal(0, 0.025, coords.shape) + [3.8 * idx, 0, 0]
                 row.append(
                     (name, tuple(a.name for a in rt.atoms), coords.astype(dtype))
                 )
@@ -114,8 +111,7 @@ class MolecularCase:
                     (i, "up", i + 1, "down") for i in range(begin, begin + length - 1)
                 )
                 begin += length
-            edges.extend(extra)
-            result.append(edges)
+            result.append([*edges, *extra])
         return result
 
 
@@ -152,12 +148,13 @@ class DisulfideCase(MolecularCase):
 
     def blocks(self, database, dtype=np.float32):
         blocks = super().blocks(database, dtype)
-        array = pdbx.get_structure(
+        arr = pdbx.get_structure(
             pdbx.CIFFile.read(DATA / "disulfide/6dmz_3_47_ld.cif"), model=1
         )
+        chains = [arr[arr.chain_id == cid] for cid in ("A", "B")]
         for row in blocks:
             for idx, (name, names, coords) in enumerate(row[:2]):
-                for atom in array[array.chain_id == ("A", "B")[idx]]:
+                for atom in chains[idx]:
                     if atom.atom_name in names:
                         coords[names.index(atom.atom_name)] = atom.coord
                 if (name == "DCYD") != (idx == 1):
@@ -195,9 +192,8 @@ def fragment_fixture():
     cut = frozenset(("C1", "C2"))
     for left, right, *_ in residue.bonds:
         if frozenset((left, right)) != cut:
-            graph[by_name[left], by_name[right]] = graph[
-                by_name[right], by_name[left]
-            ] = True
+            i, j = by_name[left], by_name[right]
+            graph[i, j] = graph[j, i] = True
     count, comps = connected_components(graph, directed=False)
     assert count == 2
     annotated = atoms.copy()
@@ -222,9 +218,8 @@ class HydrogenBondCase(MolecularCase):
             A, B, B0 = (ax[aa.index(a)] for a in self.acceptor)
             u, axis = unit(H - D), unit(B - A)
             side = unit(B0 - A - np.dot(B0 - A, axis) * axis)
-            approach, normal = unit(-0.5 * axis - np.sqrt(0.75) * side), unit(
-                np.cross(axis, side)
-            )
+            approach = unit(-0.5 * axis - np.sqrt(0.75) * side)
+            normal = unit(np.cross(axis, side))
             src = np.stack((approach, normal, np.cross(approach, normal)))
             target = -u
             normal_to = unit(np.cross(target, np.eye(3)[np.argmin(np.abs(u))]))
@@ -260,12 +255,8 @@ class MetalCase(MolecularCase):
         from tmol_core.chemical.metal_donors import _metal_donor_patch
 
         db = super().database(base)
-        return attrs.evolve(
-            db,
-            chemical=db.chemical.with_variants_applied(
-                [_metal_donor_patch(*r) for r in self.donor_patches]
-            ),
-        )
+        patches = [_metal_donor_patch(*r) for r in self.donor_patches]
+        return attrs.evolve(db, chemical=db.chemical.with_variants_applied(patches))
 
     def blocks(self, database, dtype=np.float32):
         blocks = super().blocks(database, dtype)
@@ -274,9 +265,8 @@ class MetalCase(MolecularCase):
             for donor in sorted({e[2] for e in edges}):
                 name, names, coords = row[donor]
                 bt = refined_from_raw(raw[name])
-                atom = bt.connections[
-                    bt.connection_to_cidx[next(e[3] for e in edges if e[2] == donor)]
-                ].atom
+                conn = next(e[3] for e in edges if e[2] == donor)
+                atom = bt.connections[bt.connection_to_cidx[conn]].atom
                 coords -= coords[names.index(atom)].copy()
             for idx, (metal, port, _, _) in enumerate(edges):
                 name, names, coords = row[metal]

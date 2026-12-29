@@ -52,6 +52,43 @@ struct HBondPoseScalarEvaluator {
   }
 };
 
+namespace detail {
+
+template <PairEvaluationMode M, typename L>
+struct ModeLaunch {
+  static constexpr PairEvaluationMode mode = M;
+  using launch = L;
+};
+
+template <bool Backward, typename ELaunch, typename DLaunch, typename Fn>
+void dispatch_hbond_mode(bool accumulate_derivs, Fn&& fn) {
+  using Mode = PairEvaluationMode;
+  if constexpr (Backward)
+    fn(ModeLaunch<Mode::Backward, DLaunch>{});
+  else if (accumulate_derivs)
+    fn(ModeLaunch<Mode::EnergyAndDerivatives, DLaunch>{});
+  else
+    fn(ModeLaunch<Mode::Energy, ELaunch>{});
+}
+
+template <bool Backward, bool F32, typename Fn>
+void dispatch_hbond_scalar(bool accumulate_derivs, Fn&& fn) {
+  LAUNCH_BOX_64_OCC_AS(e_t, (F32 ? 8 : 6));
+  LAUNCH_BOX_64_OCC_AS(d_t, (F32 ? 6 : 4));
+  dispatch_hbond_mode<Backward, e_t, d_t>(accumulate_derivs, fn);
+}
+
+template <bool Backward, Device D, bool F32, typename Fn>
+void dispatch_hbond_warp(bool accumulate_derivs, Fn&& fn) {
+  LAUNCH_BOX_128_OCC_AS(
+      e_t, (D == Device::CUDA ? (F32 ? 5 : 4) : (F32 ? 5 : 3)));
+  LAUNCH_BOX_128_OCC_AS(
+      d_t, (D == Device::CUDA ? (F32 ? 4 : 2) : (F32 ? 5 : 3)));
+  dispatch_hbond_mode<Backward, e_t, d_t>(accumulate_derivs, fn);
+}
+
+}  // namespace detail
+
 template <class Score, template <Device> class Ops, Device D, typename Ctx>
 void launch_hbond_pose(
     ContextManager& mgr,
@@ -59,7 +96,7 @@ void launch_hbond_pose(
     TView<int32_t, 1, D> neighbors,
     bool /*allow_split_pairs*/,
     common::sphere_overlap::CpuNeighborShard shard = {}) {
-  using Mode = PairEvaluationMode;
+  constexpr bool f32 = sizeof(typename Ctx::Scalar) == 4;
   int const n_poses = ctx.rot_offset_for_block.size(0);
   ctx.max_n_upper_triangle_inds = common::checked_triangular_size(
       ctx.max_n_blocks, true, "hydrogen-bond block-pair dispatch");
@@ -71,75 +108,32 @@ void launch_hbond_pose(
       constexpr int64_t max_threads = 1 << 17;
       int const n_threads = static_cast<int>(
           n_candidates < max_threads ? n_candidates : max_threads);
-      LAUNCH_BOX_64_OCC_AS(
-          e_launch_t, (sizeof(typename Ctx::Scalar) == 4 ? 8 : 6));
-      LAUNCH_BOX_64_OCC_AS(
-          d_launch_t, (sizeof(typename Ctx::Scalar) == 4 ? 6 : 4));
-      if (ctx.accumulate_derivs) {
-        Ops<D>::template forall<d_launch_t>(
-            mgr,
-            n_threads,
-            HBondPoseScalarEvaluator<Score, Mode::EnergyAndDerivatives, Ctx>{
-                ctx, neighbors, n_candidates, int64_t(n_threads)});
-      } else {
-        Ops<D>::template forall<e_launch_t>(
-            mgr,
-            n_threads,
-            HBondPoseScalarEvaluator<Score, Mode::Energy, Ctx>{
-                ctx, neighbors, n_candidates, int64_t(n_threads)});
-      }
+      detail::dispatch_hbond_scalar<false, f32>(
+          static_cast<bool>(ctx.accumulate_derivs), [&](auto tag) {
+            using Tag = decltype(tag);
+            Ops<D>::template forall<typename Tag::launch>(
+                mgr,
+                n_threads,
+                HBondPoseScalarEvaluator<Score, Tag::mode, Ctx>{
+                    ctx, neighbors, n_candidates, int64_t(n_threads)});
+          });
       return;
     }
-    LAUNCH_BOX_128_OCC_AS(
-        e_warp_t, (sizeof(typename Ctx::Scalar) == 4 ? 5 : 4));
-    LAUNCH_BOX_128_OCC_AS(
-        d_warp_t, (sizeof(typename Ctx::Scalar) == 4 ? 4 : 2));
-    if (ctx.accumulate_derivs) {
-      common::sphere_overlap::
-          launch_precomputed_block_neighbors<Ops, D, d_warp_t, int32_t>(
-              mgr,
-              neighbors,
-              n_poses,
-              ctx.max_n_blocks,
-              HBondEvaluator<
-                  Score,
-                  Mode::EnergyAndDerivatives,
-                  Ops,
-                  D,
-                  d_warp_t,
-                  Ctx>{ctx},
-              shard);
-    } else {
-      common::sphere_overlap::
-          launch_precomputed_block_neighbors<Ops, D, e_warp_t, int32_t>(
-              mgr,
-              neighbors,
-              n_poses,
-              ctx.max_n_blocks,
-              HBondEvaluator<Score, Mode::Energy, Ops, D, e_warp_t, Ctx>{ctx},
-              shard);
-    }
-  } else
-#endif
-  {
-    LAUNCH_BOX_128_OCC((sizeof(typename Ctx::Scalar) == 4 ? 5 : 3));
-    auto launch = [&](auto eval) {
-      common::sphere_overlap::
-          launch_precomputed_block_neighbors<Ops, D, launch_t, int32_t>(
-              mgr, neighbors, n_poses, ctx.max_n_blocks, eval, shard);
-    };
-    if (ctx.accumulate_derivs)
-      launch(
-          HBondEvaluator<
-              Score,
-              Mode::EnergyAndDerivatives,
-              Ops,
-              D,
-              launch_t,
-              Ctx>{ctx});
-    else
-      launch(HBondEvaluator<Score, Mode::Energy, Ops, D, launch_t, Ctx>{ctx});
   }
+#endif
+  detail::dispatch_hbond_warp<false, D, f32>(
+      static_cast<bool>(ctx.accumulate_derivs), [&](auto tag) {
+        using Tag = decltype(tag);
+        using L = typename Tag::launch;
+        common::sphere_overlap::
+            launch_precomputed_block_neighbors<Ops, D, L, int32_t>(
+                mgr,
+                neighbors,
+                n_poses,
+                ctx.max_n_blocks,
+                HBondEvaluator<Score, Tag::mode, Ops, D, L, Ctx>{ctx},
+                shard);
+      });
 }
 
 template <class Score, PairEvaluationMode Mode, typename Ctx>
@@ -164,83 +158,33 @@ template <
     typename Context,
     typename Ctx>
 void launch_hbond_rotamer(Context& mgr, Ctx ctx) {
-  using Mode = PairEvaluationMode;
+  constexpr bool f32 = sizeof(typename Ctx::Scalar) == 4;
   int const n = ctx.dispatch_indices.size(1);
+  bool accum = false;
+  if constexpr (!Backward) accum = static_cast<bool>(ctx.accumulate_derivs);
 #ifdef __CUDACC__
   if constexpr (D == Device::CUDA) {
     if (n >= 4096) {
-      LAUNCH_BOX_64_OCC_AS(
-          e_launch_t, (sizeof(typename Ctx::Scalar) == 4 ? 8 : 6));
-      LAUNCH_BOX_64_OCC_AS(
-          d_launch_t, (sizeof(typename Ctx::Scalar) == 4 ? 6 : 4));
-      if constexpr (Backward) {
-        Ops<D>::template forall<d_launch_t>(
-            mgr,
-            n,
-            HBondRotamerScalarEvaluator<Score, Mode::Backward, Ctx>{ctx});
-      } else if (ctx.accumulate_derivs) {
-        Ops<D>::template forall<d_launch_t>(
-            mgr,
-            n,
-            HBondRotamerScalarEvaluator<Score, Mode::EnergyAndDerivatives, Ctx>{
-                ctx});
-      } else {
-        Ops<D>::template forall<e_launch_t>(
-            mgr, n, HBondRotamerScalarEvaluator<Score, Mode::Energy, Ctx>{ctx});
-      }
+      detail::dispatch_hbond_scalar<Backward, f32>(accum, [&](auto tag) {
+        using Tag = decltype(tag);
+        Ops<D>::template forall<typename Tag::launch>(
+            mgr, n, HBondRotamerScalarEvaluator<Score, Tag::mode, Ctx>{ctx});
+      });
       return;
     }
-    LAUNCH_BOX_128_OCC_AS(
-        e_warp_t, (sizeof(typename Ctx::Scalar) == 4 ? 5 : 4));
-    LAUNCH_BOX_128_OCC_AS(
-        d_warp_t, (sizeof(typename Ctx::Scalar) == 4 ? 4 : 2));
-    if constexpr (Backward)
-      Ops<D>::template foreach_warp_workgroup<d_warp_t>(
-          mgr,
-          n,
-          HBondEvaluator<Score, Mode::Backward, Ops, D, d_warp_t, Ctx>{ctx});
-    else if (ctx.accumulate_derivs)
-      Ops<D>::template foreach_warp_workgroup<d_warp_t>(
-          mgr,
-          n,
-          HBondEvaluator<
-              Score,
-              Mode::EnergyAndDerivatives,
-              Ops,
-              D,
-              d_warp_t,
-              Ctx>{ctx});
-    else
-      Ops<D>::template foreach_independent_warp_workgroup<e_warp_t>(
-          mgr,
-          n,
-          HBondEvaluator<Score, Mode::Energy, Ops, D, e_warp_t, Ctx>{ctx});
-  } else
-#endif
-  {
-    LAUNCH_BOX_128_OCC((sizeof(typename Ctx::Scalar) == 4 ? 5 : 3));
-    if constexpr (Backward)
-      Ops<D>::template foreach_warp_workgroup<launch_t>(
-          mgr,
-          n,
-          HBondEvaluator<Score, Mode::Backward, Ops, D, launch_t, Ctx>{ctx});
-    else if (ctx.accumulate_derivs)
-      Ops<D>::template foreach_warp_workgroup<launch_t>(
-          mgr,
-          n,
-          HBondEvaluator<
-              Score,
-              Mode::EnergyAndDerivatives,
-              Ops,
-              D,
-              launch_t,
-              Ctx>{ctx});
-    else
-      Ops<D>::template foreach_independent_warp_workgroup<launch_t>(
-          mgr,
-          n,
-          HBondEvaluator<Score, Mode::Energy, Ops, D, launch_t, Ctx>{ctx});
   }
+#endif
+  detail::dispatch_hbond_warp<Backward, D, f32>(accum, [&](auto tag) {
+    using Tag = decltype(tag);
+    using L = typename Tag::launch;
+    if constexpr (Tag::mode == PairEvaluationMode::Energy) {
+      Ops<D>::template foreach_independent_warp_workgroup<L>(
+          mgr, n, HBondEvaluator<Score, Tag::mode, Ops, D, L, Ctx>{ctx});
+    } else {
+      Ops<D>::template foreach_warp_workgroup<L>(
+          mgr, n, HBondEvaluator<Score, Tag::mode, Ops, D, L, Ctx>{ctx});
+    }
+  });
 }
 
 }  // namespace tmol::score::hbond::potentials

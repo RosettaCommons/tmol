@@ -35,117 +35,100 @@ TMOL_HOST_DEVICE_FUNC bool within_hbond_cutoff(
 }
 
 template <typename Real, typename CoordsView>
-TMOL_DEVICE_FUNC tmol::portable::Vec<Real, 3> hbond_load_base_coord(
+TMOL_DEVICE_FUNC Vec<Real, 3> hbond_load_base_coord(
     CoordsView rot_coords, int source) {
   if (source >= 0) return rot_coords[source];
-  Real fill = source == -2 ? Real(0) : tmol::portable::math::quiet_nan<Real>();
+  Real const fill =
+      source == -2 ? Real(0) : tmol::portable::math::quiet_nan<Real>();
   return {fill, fill, fill};
 }
 
 template <
     class Score,
-    typename Real,
-    typename LoadD,
-    typename LoadB,
-    typename LoadB0,
     typename Pair,
     typename Poly,
-    typename Global>
+    typename Global,
+    typename... Head>
 TMOL_DEVICE_FUNC auto score_hbond_energy_impl(
     int,
-    LoadD load_D,
-    Vec<Real, 3> H,
-    Vec<Real, 3> A,
-    LoadB load_B,
-    LoadB0 load_B0,
     TMOL_DEVICE_REF(Pair const) pair,
     TMOL_DEVICE_REF(Poly const) poly,
-    Global global_params)
-    -> decltype(Score::V_lazy(
-        load_D, H, A, load_B, load_B0, pair, poly, global_params)) {
-  return Score::V_lazy(
-      load_D, H, A, load_B, load_B0, pair, poly, global_params);
+    Global global_params,
+    Head... head)
+    -> decltype(Score::V_lazy(head..., pair, poly, global_params)) {
+  return Score::V_lazy(head..., pair, poly, global_params);
 }
 
 template <
     class Score,
-    typename Real,
-    typename LoadD,
-    typename LoadB,
-    typename LoadB0,
     typename Pair,
     typename Poly,
-    typename Global>
+    typename Global,
+    typename LoadD,
+    typename Real,
+    typename LoadB,
+    typename LoadB0>
 TMOL_DEVICE_FUNC Real score_hbond_energy_impl(
     long,
+    TMOL_DEVICE_REF(Pair const) pair,
+    TMOL_DEVICE_REF(Poly const) poly,
+    Global global_params,
     LoadD load_D,
     Vec<Real, 3> H,
     Vec<Real, 3> A,
     LoadB load_B,
-    LoadB0 load_B0,
-    TMOL_DEVICE_REF(Pair const) pair,
-    TMOL_DEVICE_REF(Poly const) poly,
-    Global global_params) {
+    LoadB0 load_B0) {
   return Score::V(
       load_D(), H, A, load_B(), load_B0(), pair, poly, global_params);
 }
 
 template <
     class Score,
-    typename Real,
-    typename LoadD,
-    typename LoadB,
-    typename LoadB0,
     typename Pair,
     typename Poly,
     typename Global,
-    typename Emit>
+    typename Emit,
+    typename... Head>
 TMOL_DEVICE_FUNC auto score_hbond_deriv_impl(
     int,
-    LoadD load_D,
-    Vec<Real, 3> H,
-    Vec<Real, 3> A,
-    LoadB load_B,
-    LoadB0 load_B0,
     TMOL_DEVICE_REF(Pair const) pair,
     TMOL_DEVICE_REF(Poly const) poly,
     Global global_params,
-    Emit emit)
-    -> decltype(Score::V_dV_emit(
-        load_D, H, A, load_B, load_B0, pair, poly, global_params, emit)) {
-  return Score::V_dV_emit(
-      load_D, H, A, load_B, load_B0, pair, poly, global_params, emit);
+    Emit emit,
+    Head... head)
+    -> decltype(Score::V_dV_emit(head..., pair, poly, global_params, emit)) {
+  return Score::V_dV_emit(head..., pair, poly, global_params, emit);
 }
 
 template <
     class Score,
-    typename Real,
-    typename LoadD,
-    typename LoadB,
-    typename LoadB0,
     typename Pair,
     typename Poly,
     typename Global,
-    typename Emit>
+    typename Emit,
+    typename LoadD,
+    typename Real,
+    typename LoadB,
+    typename LoadB0>
 TMOL_DEVICE_FUNC Real score_hbond_deriv_impl(
     long,
+    TMOL_DEVICE_REF(Pair const) pair,
+    TMOL_DEVICE_REF(Poly const) poly,
+    Global global_params,
+    Emit emit,
     LoadD load_D,
     Vec<Real, 3> H,
     Vec<Real, 3> A,
     LoadB load_B,
-    LoadB0 load_B0,
-    TMOL_DEVICE_REF(Pair const) pair,
-    TMOL_DEVICE_REF(Poly const) poly,
-    Global global_params,
-    Emit emit) {
-  auto const result = Score::V_dV(
+    LoadB0 load_B0) {
+  auto const r = Score::V_dV(
       load_D(), H, A, load_B(), load_B0(), pair, poly, global_params);
-  emit(0, result.dV_dD);
-  emit(1, result.dV_dH);
-  emit(2, result.dV_dA);
-  emit(3, result.dV_dB);
-  emit(4, result.dV_dB0);
-  return result.V;
+  emit(0, r.dV_dD);
+  emit(1, r.dV_dH);
+  emit(2, r.dV_dA);
+  emit(3, r.dV_dB);
+  emit(4, r.dV_dB0);
+  return r.V;
 }
 
 // The donor heavy atom D and acceptor bases B and B0 are indexed by
@@ -178,8 +161,8 @@ TMOL_DEVICE_FUNC Real score_hbond(
   TMOL_DEVICE_REF(auto const)
   poly = ctx.pair_polynomials[donor_type][acceptor_type];
   if constexpr (Mode == PairEvaluationMode::Energy) {
-    return score_hbond_energy_impl<Score, Real>(
-        0, load_D, H, A, load_B, load_B0, pair, poly, ctx.global_params[0]);
+    return score_hbond_energy_impl<Score>(
+        0, pair, poly, ctx.global_params[0], load_D, H, A, load_B, load_B0);
   } else {
     using Grad = typename Ctx::Gradient;
     Real const weight = Mode == PairEvaluationMode::Backward
@@ -204,17 +187,17 @@ TMOL_DEVICE_FUNC Real score_hbond(
         }
       }
     };
-    Real const E = score_hbond_deriv_impl<Score, Real>(
+    Real const E = score_hbond_deriv_impl<Score>(
         0,
+        pair,
+        poly,
+        ctx.global_params[0],
+        emit,
         load_D,
         H,
         A,
         load_B,
-        load_B0,
-        pair,
-        poly,
-        ctx.global_params[0],
-        emit);
+        load_B0);
     return Mode == PairEvaluationMode::Backward ? Real(0) : E;
   }
 }

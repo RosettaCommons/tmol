@@ -1,6 +1,6 @@
+#pragma once
 // Lightweight declarations for Torch CPU/CUDA dispatch structs.
 // Keeps kernel headers out of torch_bridge.cpp and enables parallel TUs.
-#pragma once
 
 #include <tmol/native_scores.hh>
 

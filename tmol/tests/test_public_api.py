@@ -122,6 +122,12 @@ def test_public_package_all_is_explicit_and_resolvable(module_name):
     assert_public_exports(import_module(module_name))
 
 
+def test_lazy_database_exports(monkeypatch):
+    database = import_module("tmol.database")
+    monkeypatch.delitem(vars(database), "ChemicalDatabase", raising=False)
+    assert "ChemicalDatabase" in dir(database)
+
+
 def test_chemical_schema_import_preserves_type_identity():
     from tmol.database import chemical
     import tmol_core.chemical as schema
@@ -148,3 +154,66 @@ def test_pose_builder_uses_its_canonical_module():
     ):
         with pytest.raises(ModuleNotFoundError):
             import_module(name)
+
+
+@pytest.mark.parametrize(
+    "package,names",
+    [
+        (
+            "tmol",
+            "EnergyTensorPlan EnergyTensorStore BoundEnergyTensors "
+            "ScoringTensorParameters build_context_from_atom_array",
+        ),
+        ("tmol.database", "ChemicalDatabase ParameterDatabase ScoringDatabase"),
+        ("tmol.score", "ScoreType EnergyTerm calculate_fragment_interactions"),
+        (
+            "tmol.pack",
+            "PackerTask SetPackerTask PackerPalette pack_rotamers "
+            "mutate_residue mutate_to_sequence",
+        ),
+        (
+            "tmol.io",
+            "pose_stack_from_file atom_array_from_file pose_stack_from_atom_array",
+        ),
+        ("tmol.kinematics", "MoveMap FoldForest"),
+    ],
+)
+def test_discoverable_exports(package, names):
+    module = import_module(package)
+    for name in names.split():
+        assert name in module.__all__
+        assert getattr(module, name) is not None
+
+
+@pytest.mark.parametrize(
+    "package,names",
+    [
+        (
+            "pose",
+            "atom_label get_named_torsions get_polymer_type_mask metal_blocks "
+            "residue_label",
+        ),
+        ("kinematics", "set_named_torsions"),
+        ("relax", "RelaxMinimizer"),
+        (
+            "io",
+            "atom37_slot_map_for_ordering atomworks_from_pose_stack "
+            "pose_stack_from_atom37 pose_stack_from_atom37_and_topology "
+            "pose_stack_from_canonical_aa_atom37 prepare_atom37_pose_builder",
+        ),
+    ],
+)
+def test_root_workflow_exports(package, names):
+    import tmol
+
+    module = import_module(f"tmol.{package}")
+    for name in names.split():
+        assert name in tmol.__all__ and name in module.__all__
+        assert getattr(tmol, name) is getattr(module, name)
+
+
+@pytest.mark.parametrize("name", ["BoundEnergyTensors", "TensorModule"])
+def test_tensor_constructor_annotations(name):
+    constructor = getattr(import_module("tmol.score"), name)
+    for parameter in signature(constructor).parameters.values():
+        assert parameter.annotation is not Parameter.empty, parameter.name

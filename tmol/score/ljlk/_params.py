@@ -91,26 +91,22 @@ class LJLKParamResolver(ValidateAttrs):
     def _from_host(cls, atom_types, database, host):
         device = atom_types.device
         non_blocking = device.type == "cuda"
+
+        def floats(values, *, flatten=False):
+            tensor = torch.tensor(values, dtype=torch.float32, device="cpu")
+            if flatten:
+                tensor = tensor.reshape(-1)
+            return tensor.to(device, non_blocking=non_blocking)
+
         global_params = LJLKGlobalParams(
             **{
-                name: torch.tensor(
-                    getattr(database.global_parameters, name),
-                    dtype=torch.float32,
-                    device="cpu",
-                )
-                .reshape(-1)
-                .to(device, non_blocking=non_blocking)
+                name: floats(getattr(database.global_parameters, name), flatten=True)
                 for name in attr.fields_dict(LJLKGlobalParams)
             }
         )
         type_params = LJLKTypeParams(
             **attr.asdict(atom_types.params, recurse=False),
-            **{
-                name: torch.tensor(
-                    host.values[:, i], dtype=torch.float32, device="cpu"
-                ).to(device, non_blocking=non_blocking)
-                for i, name in enumerate(LJLK_FIELDS)
-            },
+            **{name: floats(host.values[:, i]) for i, name in enumerate(LJLK_FIELDS)},
             is_carbon_lk=torch.from_numpy(host.is_carbon_lk).to(device),
         )
         return cls(

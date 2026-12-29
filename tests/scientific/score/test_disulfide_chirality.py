@@ -1,19 +1,11 @@
-"""Independent differentiable reference, including the mixed D/L distribution.
-
-Rosetta reference: FullatomDisulfideParams13 and score_this_disulfide at
-RosettaCommons/rosetta commit de92a3c0dea8a010d372a22025e3e50bd4e2f33f.
-The active frontend differentiates the reference energy independently of
-Rosetta's hand-written derivative and TMol's native geometry helpers.
-
-The fixed fixture goldens use the same published equations and parameter
-transport on a stereochemically valid L-Cys/D-Cys derivative of 6DMZ.
-"""
+"""Independent differentiable reference for disulfide chirality (Rosetta de92a3c0)."""
 
 import math
 
 import biotite.structure as struc
 import biotite.structure.io.pdbx as pdbx
 import numpy as np
+from numpy.testing import assert_allclose
 import pytest
 
 from tests.data import data_path
@@ -31,6 +23,18 @@ HETEROCHIRAL_FIXTURE_GRADIENT = [
 ]
 
 
+def _load_cif(relpath):
+    return pdbx.get_structure(
+        pdbx.CIFFile.read(data_path(relpath)), model=1, include_bonds=True
+    )
+
+
+def _pose_from_array(backend, array):
+    return backend.api().pose_stack_from_atom_array(
+        array, device=backend.device, optimize_hydrogens=False
+    )
+
+
 def scoring_atoms(pose):
     atoms = []
     for i, names in enumerate((("CA", "CB", "SG"), ("SG", "CB", "CA"))):
@@ -41,11 +45,7 @@ def scoring_atoms(pose):
 
 
 def pose_for(backend, pair, reverse=False, mirror=False):
-    array = pdbx.get_structure(
-        pdbx.CIFFile.read(data_path("ncaa_fixtures/6dmz_mod_l.cif")),
-        model=1,
-        include_bonds=True,
-    )
+    array = _load_cif("ncaa_fixtures/6dmz_mod_l.cif")
     residues = [array[array.res_id == r].copy() for r in (3, 47)]
     for i, residue in enumerate(residues):
         residue.res_name[:] = "DCY" if pair[i] == "d" else "CYS"
@@ -54,17 +54,14 @@ def pose_for(backend, pair, reverse=False, mirror=False):
             residue.coord *= -1
     if reverse:
         residues.reverse()
-    pose = backend.api().pose_stack_from_atom_array(
-        struc.concatenate(residues), device=backend.device, optimize_hydrogens=False
-    )
+    pose = _pose_from_array(backend, struc.concatenate(residues))
     return pose, scoring_atoms(pose)
 
 
 def dihedral(xp, a, b, c, d):
     axis = c - b
     axis = axis / xp.linalg.norm(axis)
-    left = a - b
-    right = d - c
+    left, right = a - b, d - c
     left = left - xp.dot(left, axis) * axis
     right = right - xp.dot(right, axis) * axis
     return xp.atan2(xp.dot(xp.linalg.cross(axis, left), right), xp.dot(left, right))
@@ -79,7 +76,6 @@ def reference(backend, coords, pair, params):
     xp = backend.xp
     ca1, cb1, s1, s2, cb2, ca2 = coords
 
-    # Parameter transport uses float32 before the scoring module is cast.
     def p(n):
         return float(np.float32(getattr(params, n)))
 
@@ -88,33 +84,28 @@ def reference(backend, coords, pair, params):
     energy = -p("shift") + p("wt_len") * (
         z**2 / 2 - xp.log(backend.erfc(-p("d_shape") * z / math.sqrt(2)) + floor)
     )
-    for value in (angle(xp, cb1, s1, s2), angle(xp, cb2, s2, s1)):
-        energy = energy + p("wt_ang") * (
-            -p("a_logA") - p("a_kappa") * xp.cos(value - p("a_mu"))
-        )
+    wt_ang, a_log, a_kap, a_mu = (p(k) for k in ("wt_ang", "a_logA", "a_kappa", "a_mu"))
+    for val in (angle(xp, cb1, s1, s2), angle(xp, cb2, s2, s1)):
+        energy = energy + wt_ang * (-a_log - a_kap * xp.cos(val - a_mu))
 
-    def mixture(value, prefix, count, sign=1):
+    def mixture(val, prefix, count, sign=1):
         terms = [
             xp.exp(
                 p(f"{prefix}_logA{i}")
-                + p(f"{prefix}_kappa{i}") * xp.cos(value - sign * p(f"{prefix}_mu{i}"))
+                + p(f"{prefix}_kappa{i}") * xp.cos(val - sign * p(f"{prefix}_mu{i}"))
             )
             for i in range(1, count + 1)
         ]
         return -xp.log(sum(terms) + floor)
 
-    mixed = pair[0] != pair[1]
-    energy = energy + p("wt_dih_ss") * mixture(
-        dihedral(xp, cb1, s1, s2, cb2),
-        "dss_mixed" if mixed else "dss",
-        2,
-        -1 if not mixed and pair[0] == "d" else 1,
-    )
-    for i, value in enumerate(
-        (dihedral(xp, ca1, cb1, s1, s2), dihedral(xp, ca2, cb2, s2, s1))
-    ):
+    dss = "dss_mixed" if pair[0] != pair[1] else "dss"
+    ss_sign = -1 if dss == "dss" and pair[0] == "d" else 1
+    ss_dih = dihedral(xp, cb1, s1, s2, cb2)
+    energy = energy + p("wt_dih_ss") * mixture(ss_dih, dss, 2, ss_sign)
+    dcs = (dihedral(xp, ca1, cb1, s1, s2), dihedral(xp, ca2, cb2, s2, s1))
+    for ch, val in zip(pair, dcs):
         energy = energy + p("wt_dih_cs") * mixture(
-            value, "dcs", 3, -1 if pair[i] == "d" else 1
+            val, "dcs", 3, -1 if ch == "d" else 1
         )
     return energy
 
@@ -126,46 +117,31 @@ def disulfide(api, default_database, device, backend):
 
 
 def _check(actual, expected, tolerance):
-    np.testing.assert_allclose(
+    assert_allclose(
         actual, expected, atol=tolerance, rtol=tolerance, strict=True, equal_nan=False
     )
 
 
 def _energy_and_gradient(backend, score, pose, atoms):
     coords = backend.array(to_numpy(pose.coords), np.float64)
-    whole = score.render_whole_pose_scoring_module(pose)
-    energy, grad = backend.scorer_value_and_grad(whole, coords)
+    energy, grad = backend.scorer_value_and_grad(
+        score.render_whole_pose_scoring_module(pose), coords
+    )
     assert energy.dtype == grad.dtype == np.float64
     return energy.sum(), grad[0, atoms]
 
 
 def test_heterochiral_fixture_matches_rosetta_goldens(backend, disulfide):
-    array = pdbx.get_structure(
-        pdbx.CIFFile.read(data_path("disulfide/6dmz_3_47_ld.cif")),
-        model=1,
-        include_bonds=True,
-    )
-    pose = backend.api().pose_stack_from_atom_array(
-        array, device=backend.device, optimize_hydrogens=False
-    )
-    block_types = [
-        pose.packed_block_types.active_block_types[int(i)]
+    pose = _pose_from_array(backend, _load_cif("disulfide/6dmz_3_47_ld.cif"))
+    active = pose.packed_block_types.active_block_types
+    chiral = [
+        active[int(i)].properties.polymer.sidechain_chirality
         for i in pose.block_type_ind[0]
     ]
-    assert [bt.properties.polymer.sidechain_chirality for bt in block_types] == [
-        "l",
-        "d",
-    ]
-
-    energy, gradient = _energy_and_gradient(
-        backend, disulfide, pose, scoring_atoms(pose)
-    )
-    np.testing.assert_allclose(
-        energy, HETEROCHIRAL_FIXTURE_ENERGY, atol=3e-6, rtol=3e-6
-    )
-    np.testing.assert_allclose(
-        gradient, HETEROCHIRAL_FIXTURE_GRADIENT, atol=6e-5, rtol=4e-5
-    )
+    assert chiral == ["l", "d"]
+    e, g = _energy_and_gradient(backend, disulfide, pose, scoring_atoms(pose))
+    assert_allclose(e, HETEROCHIRAL_FIXTURE_ENERGY, atol=3e-6, rtol=3e-6)
+    assert_allclose(g, HETEROCHIRAL_FIXTURE_GRADIENT, atol=6e-5, rtol=4e-5)
 
 
 @pytest.mark.parametrize("pair", ["ll", "ld", "dd"])
@@ -178,47 +154,36 @@ def test_energy_and_both_native_gradient_paths_match_reference(
     xyz[0, atoms[3]] = xyz[0, atoms[2]] + 2.05 * direction / np.linalg.norm(direction)
     coords = backend.array(xyz)
     params = default_database.scoring.disulfide.global_parameters
-    indices = backend.array(atoms, np.int32)
+    idx = backend.array(atoms, np.int32)
 
-    def evaluate(x):
-        return reference(backend, x[0, indices], pair, params)
-
-    expected, expected_grad = backend.scorer_value_and_grad(evaluate, coords)
-    whole = disulfide.render_whole_pose_scoring_module(pose)
-    actual, grad = backend.scorer_value_and_grad(whole, coords)
-    _check(actual.sum(), expected, 2e-6)
-    _check(grad, expected_grad, 3e-5)
+    exp, exp_g = backend.scorer_value_and_grad(
+        lambda x: reference(backend, x[0, idx], pair, params), coords
+    )
+    act, grad = backend.scorer_value_and_grad(
+        disulfide.render_whole_pose_scoring_module(pose), coords
+    )
+    _check(act.sum(), exp, 2e-6)
+    _check(grad, exp_g, 3e-5)
 
     # Asymmetric weights distinguish the upper triangle in the separate backward kernel.
     blocks = disulfide.render_block_pair_scoring_module(pose)
-    weights = backend.array([[0.0, 0.7], [1.9, 0.0]], np.float32)
-
-    def weighted(x):
-        return (blocks(x) * weights).sum()
-
-    value, grad = backend.scorer_value_and_grad(weighted, coords)
-    _check(value, expected * 0.7, 3e-6)
-    _check(grad, expected_grad * 0.7, 4e-5)
+    w = backend.array([[0.0, 0.7], [1.9, 0.0]], np.float32)
+    val, grad = backend.scorer_value_and_grad(lambda x: (blocks(x) * w).sum(), coords)
+    _check(val, exp * 0.7, 3e-6)
+    _check(grad, exp_g * 0.7, 4e-5)
 
 
 @pytest.mark.parametrize("pair", ["ll", "ld"])
 def test_energy_and_gradient_are_permutation_and_mirror_invariant(
     pair, backend, disulfide
 ):
-    results = []
     mirror_pair = pair.translate(str.maketrans("ld", "dl"))
-    for current, reverse, mirror in (
-        (pair, False, False),
-        (pair, True, False),
-        (mirror_pair, False, True),
-    ):
-        pose, atoms = pose_for(backend, current, reverse, mirror)
-        energy, gradient = _energy_and_gradient(backend, disulfide, pose, atoms)
-        if reverse:
-            gradient = gradient[::-1]
-        if mirror:
-            gradient = -gradient
-        results.append((energy, gradient))
-    for energy, gradient in results[1:]:
-        _check(energy, results[0][0], 3e-5)
-        _check(gradient, results[0][1], 5e-5)
+    cases = ((pair, False, False), (pair, True, False), (mirror_pair, False, True))
+    results = []
+    for current, rev, mir in cases:
+        pose, atoms = pose_for(backend, current, rev, mir)
+        e, g = _energy_and_gradient(backend, disulfide, pose, atoms)
+        results.append((e, -g if mir else (g[::-1] if rev else g)))
+    for e, g in results[1:]:
+        _check(e, results[0][0], 3e-5)
+        _check(g, results[0][1], 5e-5)

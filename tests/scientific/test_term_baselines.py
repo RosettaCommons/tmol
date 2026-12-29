@@ -3,7 +3,6 @@
 from functools import partial
 
 from biotite.structure.io.pdb import PDBFile
-
 import numpy as np
 import pytest
 
@@ -55,73 +54,60 @@ def _prepare(backend, pose, term, score):
     return constrained_pose(backend, pose, score) if term == "constraint" else pose
 
 
-def _whole(score, pose, backend):
-    scorer = score.render_whole_pose_scoring_module(pose)
-    return backend.numpy(scorer(pose.coords, sum_terms=False, apply_weights=False))
-
-
-def _blocks(score, pose, backend):
-    scorer = score.render_block_pair_scoring_module(pose)
-    return backend.numpy(scorer(pose.coords, sum_terms=False, apply_weights=False))
-
-
-def test_whole_pose_scoring_10(api, backend, term, build_pose, score):
-    batch = api.PoseStackBuilder.from_poses([build_pose()] * 10, device=backend.device)
-    np.testing.assert_allclose(
-        term_baseline(TERM_CLASSES[term], "test_whole_pose_scoring_10"),
-        _whole(score, _prepare(backend, batch, term, score), backend),
-        atol=1e-5,
-        rtol=1e-3,
+def _eval(score, pose, backend, *, block_pairs=False):
+    render = (
+        score.render_block_pair_scoring_module
+        if block_pairs
+        else score.render_whole_pose_scoring_module
+    )
+    return backend.numpy(
+        render(pose)(pose.coords, sum_terms=False, apply_weights=False)
     )
 
 
-def test_whole_pose_scoring_jagged(api, backend, term, build_pose, score):
-    batch = api.PoseStackBuilder.from_poses(
-        [build_pose(), build_pose((0, 50)), build_pose((20, 50))], device=backend.device
-    )
-    np.testing.assert_allclose(
-        term_baseline(TERM_CLASSES[term], "test_whole_pose_scoring_jagged"),
-        _whole(score, _prepare(backend, batch, term, score), backend),
-        atol=1e-5,
-        rtol=1e-3,
-    )
+@pytest.mark.parametrize("case", ["whole_10", "whole_jagged", "block_match", "block"])
+def test_term_baselines(api, backend, term, build_pose, score, case):
+    if case == "whole_10":
+        batch = api.PoseStackBuilder.from_poses(
+            [build_pose()] * 10, device=backend.device
+        )
+        actual = _eval(score, _prepare(backend, batch, term, score), backend)
+        expected = term_baseline(TERM_CLASSES[term], "test_whole_pose_scoring_10")
+    elif case == "whole_jagged":
+        batch = api.PoseStackBuilder.from_poses(
+            [build_pose(), build_pose((0, 50)), build_pose((20, 50))],
+            device=backend.device,
+        )
+        actual = _eval(score, _prepare(backend, batch, term, score), backend)
+        expected = term_baseline(TERM_CLASSES[term], "test_whole_pose_scoring_jagged")
+    elif case == "block_match":
+        pose = _prepare(backend, build_pose(), term, score)
+        expected = _eval(score, pose, backend)
+        actual = _eval(score, pose, backend, block_pairs=True).sum((2, 3))
+    else:
+        pose = _prepare(
+            backend, build_pose(*_BASELINE_RANGES.get(term, ((0, 4),))), term, score
+        )
+        actual = _eval(score, pose, backend, block_pairs=True)
+        expected = term_baseline(TERM_CLASSES[term], "test_block_scoring")
+    np.testing.assert_allclose(expected, actual, atol=1e-5, rtol=1e-3)
 
 
-def test_block_scoring_matches_whole_pose_scoring(backend, term, build_pose, score):
-    pose = _prepare(backend, build_pose(), term, score)
-    np.testing.assert_allclose(
-        _whole(score, pose, backend),
-        _blocks(score, pose, backend).sum((2, 3)),
-        atol=1e-5,
-        rtol=1e-3,
-    )
-
-
-def test_block_scoring(backend, term, build_pose, score):
-    pose = _prepare(
-        backend, build_pose(*_BASELINE_RANGES.get(term, ((0, 4),))), term, score
-    )
-    np.testing.assert_allclose(
-        term_baseline(TERM_CLASSES[term], "test_block_scoring"),
-        _blocks(score, pose, backend),
-        atol=1e-5,
-        rtol=1e-3,
-    )
-
-
-def _gradcheck(backend, build_pose, term, score, default_database, *, block_pairs):
+@pytest.mark.parametrize("block_pairs", [False, True], ids=["whole", "block_pair"])
+def test_term_scoring_gradcheck(
+    backend, build_pose, term, score, default_database, block_pairs
+):
     ranges = _BLOCK_RANGES if block_pairs else _GRAD_RANGES
     pose = _prepare(backend, build_pose(*ranges.get(term, ((0, 4),))), term, score)
     scorer = backend.term_renderer(
         term, default_database, pose, block_pairs=block_pairs
     )()
-    # Give each lane its own reproducible weight on both frontends.
     shape = scorer(pose.coords).shape
-    if block_pairs:
-        weights = 0.01 * np.arange(np.prod(shape), dtype=np.float32).reshape(shape)
-    else:
-        weights = np.random.default_rng(0).random(shape, dtype=np.float32)
-    weights = backend.array(weights)
+    weights = backend.array(
+        0.01 * np.arange(np.prod(shape), dtype=np.float32).reshape(shape)
+        if block_pairs
+        else np.random.default_rng(0).random(shape, dtype=np.float32)
+    )
 
     def weighted(coords):
         return (scorer(coords) * weights).sum()
@@ -135,24 +121,17 @@ def _gradcheck(backend, build_pose, term, score, default_database, *, block_pair
         backend.gradcheck(weighted, pose.coords, nondet_tol=tolerance.get(term, 0.0))
 
 
-def test_whole_pose_scoring_gradcheck(
-    backend, build_pose, term, score, default_database
-):
-    _gradcheck(backend, build_pose, term, score, default_database, block_pairs=False)
-
-
-def test_block_scoring_reweighted_gradcheck(
-    backend, build_pose, term, score, default_database
-):
-    _gradcheck(backend, build_pose, term, score, default_database, block_pairs=True)
-
-
 def test_disulfide_scoring(api, default_database, backend, device):
     pose = pdb_pose(backend, DATA / "pdb/6DMZ_A.pdb")
-    score = single_term(api, default_database, device, "cartbonded")
+    actual = _eval(
+        single_term(api, default_database, device, "cartbonded"),
+        pose,
+        backend,
+        block_pairs=True,
+    )
     np.testing.assert_allclose(
         term_baseline("CartBondedEnergyTerm", "test_disulfide_scoring"),
-        _blocks(score, pose, backend),
+        actual,
         atol=5e-5,
         rtol=1e-3,
     )
@@ -161,38 +140,38 @@ def test_disulfide_scoring(api, default_database, backend, device):
 def test_ensure_fail_add_cross_pose_constraint(
     api, default_database, backend, device, ubq_pdb
 ):
-    pose = pdb_pose(backend, ubq_pdb)
-    stack = api.PoseStackBuilder.from_poses([pose] * 10, device=device)
+    stack = api.PoseStackBuilder.from_poses(
+        [pdb_pose(backend, ubq_pdb)] * 10, device=device
+    )
     cs = api.ConstraintSet.create_empty(n_poses=stack.n_poses, device=device)
-    (term,) = single_term(api, default_database, device, "constraint").all_terms()
+    (c_term,) = single_term(api, default_database, device, "constraint").all_terms()
     atoms = [
         [p, p, stack.block_type(p, p).atom_to_idx[name]]
         for p, name in enumerate(("C", "N"))
     ]
     with pytest.raises(ValueError, match="atoms from multiple poses"):
         cs.add_constraints(
-            term.harmonic,
+            c_term.harmonic,
             backend.array([atoms], np.int32),
             backend.array([[1.47, 0.1]], np.float32),
         )
 
 
 def test_constraint_distance_range_score(api, default_database, backend, device):
-    pose = pdb_pose(backend, DATA / "pdb/1ubq.pdb", (0, 10))
-    score = single_term(api, default_database, device, "constraint")
-    (term,) = score.all_terms()
-    cs = api.ConstraintSet.create_empty(n_poses=1, device=device)
-    coords = to_numpy(pose.coords).copy()
-    coords[0, to_numpy(pose.block_coord_offset)[0]] = [[0, 0, r] for r in range(10)]
-    cs = cs.add_constraints(
-        term.bounded,
+    c_score = single_term(api, default_database, device, "constraint")
+    (c_term,) = c_score.all_terms()
+    sub = pdb_pose(backend, DATA / "pdb/1ubq.pdb", (0, 10))
+    coords = to_numpy(sub.coords).copy()
+    coords[0, to_numpy(sub.block_coord_offset)[0]] = [[0, 0, r] for r in range(10)]
+    cs_r = api.ConstraintSet.create_empty(n_poses=1, device=device).add_constraints(
+        c_term.bounded,
         backend.array([[[0, 0, 0], [0, r, 0]] for r in range(10)], np.int32),
         backend.array([[1, 3, 1, 1]] * 10, np.float32),
     )
-    pose = pose.replace(coords=backend.array(coords), constraint_set=cs)
+    sub = sub.replace(coords=backend.array(coords), constraint_set=cs_r)
     np.testing.assert_allclose(
         term_baseline("ConstraintEnergyTerm", "test_constraint_distance_range_score"),
-        _blocks(score, pose, backend),
+        _eval(c_score, sub, backend, block_pairs=True),
         atol=1e-5,
         rtol=1e-3,
     )
@@ -201,10 +180,10 @@ def test_constraint_distance_range_score(api, default_database, backend, device)
 def test_whole_pose_constraints_match_block_pair_sums(
     api, backend, default_database, device, ubq_pdb
 ):
-    score = single_term(api, default_database, device, "constraint")
-    stack = jagged_constraints(api, ubq_pdb, device, score)
-    total, grad = backend.score_and_grad(stack, score)
-    block = score.render_block_pair_scoring_module(stack)(stack.coords)
+    c_score = single_term(api, default_database, device, "constraint")
+    jagged = jagged_constraints(api, ubq_pdb, device, c_score)
+    total, grad = backend.score_and_grad(jagged, c_score)
+    block = c_score.render_block_pair_scoring_module(jagged)(jagged.coords)
     np.testing.assert_allclose(
         total.reshape(-1),
         to_numpy(block).sum((-2, -1)).reshape(-1),
@@ -212,30 +191,32 @@ def test_whole_pose_constraints_match_block_pair_sums(
         atol=1e-4,
     )
     assert float(total[2]) == 0.0
-    assert np.isfinite(grad[~np.isnan(to_numpy(stack.coords))]).all()
+    assert np.isfinite(grad[~np.isnan(to_numpy(jagged.coords))]).all()
 
 
 def test_energy_term_base_write_baseline_smoke(
     api, backend, device, default_database, tmp_path, monkeypatch
 ):
-    pose = pdb_pose(backend, DATA / "pdb/1ubq.pdb")
-    batch = api.PoseStackBuilder.from_poses([pose] * 10, device=device)
-    score = single_term(api, default_database, device, "ref")
-    values = _whole(score, batch, backend)
-    monkeypatch.setattr("tests.data.DATA", tmp_path)
-    stored = term_baseline(
-        "DummyEnergyTerm", "test_whole_pose_scoring_10", update=values
+    batch = api.PoseStackBuilder.from_poses(
+        [pdb_pose(backend, DATA / "pdb/1ubq.pdb")] * 10, device=device
     )
-    np.testing.assert_array_equal(stored, values)
+    values = _eval(single_term(api, default_database, device, "ref"), batch, backend)
+    monkeypatch.setattr("tests.data.DATA", tmp_path)
+    np.testing.assert_array_equal(
+        term_baseline("DummyEnergyTerm", "test_whole_pose_scoring_10", update=values),
+        values,
+    )
 
 
 def test_energy_term_fail(api, backend, device, default_database):
     """The dummy term's jagged baseline is deliberately incorrect."""
     build = partial(pdb_pose, backend, DATA / "pdb/1ubq.pdb")
-    batch = api.PoseStackBuilder.from_poses(
+    jagged_ref = api.PoseStackBuilder.from_poses(
         [build(), build((0, 50)), build((20, 50))], device=device
     )
-    actual = _whole(single_term(api, default_database, device, "ref"), batch, backend)
+    actual = _eval(
+        single_term(api, default_database, device, "ref"), jagged_ref, backend
+    )
     expected = term_baseline("DummyEnergyTerm", "test_whole_pose_scoring_jagged")
     with pytest.raises(AssertionError):
         np.testing.assert_allclose(expected, actual, atol=1e-5, rtol=1e-3)
@@ -250,7 +231,6 @@ def test_energy_term_fail(api, backend, device, default_database):
     ids=["LJLKEnergyTerm-gold0", "ElecEnergyTerm-gold1"],
 )
 def test_water_box_nonbonded_score(backend, api, default_database, pbt, term_key, gold):
-    # Structure readers normally discard waters. Use all 31 explicit HOH blocks.
     atoms = PDBFile.read(DATA / "pdb/water_box.pdb").get_structure(model=1)
     pose = api.PoseStackBuilder.from_block_type_names(pbt, [["HOH"] * 31], [[1] * 31])
     names = [a.name for a in pose.block_type(0, 0).atoms]
@@ -319,7 +299,6 @@ def test_pose_without_disulfides_uses_zero_term(ubiquitin, backend, default_data
     backend.assert_close(
         pairs(pose.coords), backend.array(np.zeros((1, 1, 10, 10), np.float32))
     )
-    # A coordinate-independent term still supports backward on its scalar output.
     if backend.framework == "torch":
         coords = pose.coords.detach().clone().requires_grad_(True)
         whole(coords).sum().backward()

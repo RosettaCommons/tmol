@@ -70,15 +70,7 @@ class CanonicalForm:
 
 
 class CanonicalOrdering(CoreCanonicalOrdering):
-    """Map residue and atom names to indices for structure input and output.
-
-    ``restype_io_equiv_classes`` lists the residue names in index order.
-    Each entry groups variants, such as internal and terminal forms, that
-    share a name. ``restypes_ordered_atom_names[name]`` lists the atom slots
-    across those variants. ``restypes_atom_index_mapping[name]`` also accepts
-    atom name aliases. Use the same ordering for input coordinates and the
-    context that builds the pose.
-    """
+    """Map residue and atom names to canonical indices for structure I/O."""
 
     _tmol_host_only = True
 
@@ -114,13 +106,6 @@ def _default_packed_block_types(device: torch.device) -> PackedBlockTypes:
     return _memoized_packed_block_types(resolve_device(device))
 
 
-# ---- Legacy PDB parsing & writing ----
-
-_atom_record_format = (
-    "ATOM  {atomi:5d} {atomn:^4}{location:^1}{resn:3s} {chain:1}{resi:4d}{insert:1s}   "
-    "{x:8.3f}{y:8.3f}{z:8.3f}{occupancy:6.2f}{b:6.2f}\n"
-)
-
 _PDB_FIELD_SLICES = (
     ("record_name", slice(0, 6), None),
     ("atomi", slice(6, 11), int),
@@ -140,11 +125,11 @@ _PDB_FIELD_SLICES = (
 
 def _parse_pdb(pdb_lines) -> pandas.DataFrame:
     if isinstance(pdb_lines, str):
-        pdb_lines = (
-            open(pdb_lines).readlines()
-            if path.exists(pdb_lines)
-            else pdb_lines.split("\n")
-        )
+        if path.exists(pdb_lines):
+            with open(pdb_lines) as fid:
+                pdb_lines = fid.readlines()
+        else:
+            pdb_lines = pdb_lines.split("\n")
     model_name = ""
     atom_lines, chain_breaks, model_breaks, model_names = [], [], [], []
     for line in pdb_lines:
@@ -187,20 +172,9 @@ def _to_pdb(atom_records):
                     f"PDB format supports single-character chain IDs only, got {chain!r}"
                 )
             out.append(
-                _atom_record_format.format(
-                    atomi=r.atomi,
-                    atomn=_format_atomn(r.atomn),
-                    location=r.location,
-                    resn=r.resn,
-                    chain=chain,
-                    resi=r.resi,
-                    insert=r.insert,
-                    x=r.x,
-                    y=r.y,
-                    z=r.z,
-                    occupancy=r.occupancy,
-                    b=r.b,
-                )
+                f"ATOM  {r.atomi:5d} {_format_atomn(r.atomn):^4}{r.location:^1}"
+                f"{r.resn:3s} {chain:1}{r.resi:4d}{r.insert:1s}   "
+                f"{r.x:8.3f}{r.y:8.3f}{r.z:8.3f}{r.occupancy:6.2f}{r.b:6.2f}\n"
             )
         out.append("TER\nENDMDL\n")
     return "".join(out)
@@ -237,7 +211,7 @@ def _select_atom_records_res_subset(
     starts = [i for i, k in enumerate(keys) if i == 0 or k != keys[i - 1]]
     starts.append(len(keys))
     begin = starts[0 if residue_start is None else residue_start]
-    end = starts[len(starts) - 1 if residue_end is None else residue_end]
+    end = starts[-1 if residue_end is None else residue_end]
     return atom_records.iloc[begin:end]
 
 
@@ -283,12 +257,17 @@ def _canonical_form_from_atom_records(
         if rt >= 0 and (idx := atom_maps[name].get(row.atomn.strip())) is not None:
             coords[m, r, idx] = (row.x, row.y, row.z)
             atom_occupancy[m, r, idx], atom_b_factor[m, r, idx] = row.occupancy, row.b
-    if res_not_connected is not None:
-        assert res_not_connected.shape == (*shape, 2)
+    assert res_not_connected is None or res_not_connected.shape == (*shape, 2)
+    chain_id_t = torch.tensor(chain_id, dtype=torch.int32, device=device)
+    del chain_id
+    res_types_t = torch.tensor(res_types, dtype=torch.int32, device=device)
+    del res_types
+    coords_t = torch.tensor(coords, dtype=torch.float32, device=device)
+    del coords
     return CanonicalForm(
-        chain_id=torch.tensor(chain_id, dtype=torch.int32, device=device),
-        res_types=torch.tensor(res_types, dtype=torch.int32, device=device),
-        coords=torch.tensor(coords, dtype=torch.float32, device=device),
+        chain_id=chain_id_t,
+        res_types=res_types_t,
+        coords=coords_t,
         res_labels=res_labels,
         residue_insertion_codes=res_ins_codes,
         chain_labels=chain_labels,
@@ -317,14 +296,21 @@ def _atom_records_from_pose_stack(
     pose_stack: PoseStack, merge_fragments: bool = True
 ) -> numpy.ndarray:
     pbt, info = pose_stack.packed_block_types, pose_stack.pdb_info
+    n_atoms, chain_id64, block_type_ind64, coords, offsets = _numpy_from_tensors(
+        pbt.n_atoms,
+        pose_stack.chain_id64,
+        pose_stack.block_type_ind64,
+        pose_stack.coords,
+        pose_stack.block_coord_offset,
+    )
     return structured_atom_records(
         pbt.active_block_types,
-        pbt.n_atoms.detach().cpu().numpy(),
+        n_atoms,
         pbt.max_n_atoms,
-        pose_stack.chain_id64.detach().cpu().numpy(),
-        pose_stack.block_type_ind64.detach().cpu().numpy(),
-        pose_stack.coords.detach().cpu().numpy(),
-        pose_stack.block_coord_offset.detach().cpu().numpy(),
+        chain_id64,
+        block_type_ind64,
+        coords,
+        offsets,
         info.residue_labels,
         info.residue_insertion_codes,
         info.chain_labels,
@@ -335,15 +321,11 @@ def _atom_records_from_pose_stack(
     )
 
 
-# ---- Chain deduction & PoseStack deconstruction ----
-
-
 def _declared_connections(co: CanonicalOrdering, pose_stack: PoseStack):
-    pbt = pose_stack.packed_block_types
+    block_types = pose_stack.packed_block_types.active_block_types
     bt_inds, irc = _numpy_from_tensors(
         pose_stack.block_type_ind64, pose_stack.inter_residue_connections64
     )
-    block_types = pbt.active_block_types
 
     def atom_slot(bt, conn):
         return co.restypes_atom_index_mapping[bt.io_equiv_class][
@@ -387,10 +369,8 @@ def _declared_connections(co: CanonicalOrdering, pose_stack: PoseStack):
 
 def _conn_partners(pose_stack, types, conn_table):
     conn = conn_table[types]
-    has_conn = (types != -1) & (conn != -1)
-    p, r = torch.nonzero(has_conn, as_tuple=True)
-    partner = pose_stack.inter_residue_connections[p, r, conn[p, r].long(), 0].long()
-    return p, r, partner
+    p, r = torch.nonzero((types != -1) & (conn != -1), as_tuple=True)
+    return p, r, pose_stack.inter_residue_connections[p, r, conn[p, r].long(), 0].long()
 
 
 def _canonical_form_from_pose_stack(
@@ -402,10 +382,9 @@ def _canonical_form_from_pose_stack(
 
     pbt, co = pose_stack.packed_block_types, canonical_ordering
     _annotate_packed_block_types_w_canonical_res_order(co, pbt)
-    can_ann = pbt.canonical_ordering_annotation
-    device = pose_stack.device
+    can_ann, device = pbt.canonical_ordering_annotation, pose_stack.device
     n_poses, max_n_res = pose_stack.n_poses, pose_stack.max_n_blocks
-    max_can = co.max_n_canonical_atoms
+    shape = (n_poses, max_n_res, co.max_n_canonical_atoms)
 
     types = pose_stack.block_type_ind.long()
     real = types != -1
@@ -413,12 +392,9 @@ def _canonical_form_from_pose_stack(
         real, can_ann.bt_ind_to_canonical_io_equiv_class_ind[types], -1
     )
     p, r, a = torch.nonzero(real[..., None] & pbt.atom_is_real[types], as_tuple=True)
-    canonical_atom = can_ann.bt_canonical_atom_ind_map[types[p, r], a]
-    idx = (p, r, canonical_atom)
-    flat = pose_stack.block_coord_offset[p, r] + a
-    shape = (n_poses, max_n_res, max_can)
+    idx = (p, r, can_ann.bt_canonical_atom_ind_map[types[p, r], a])
     cf_coords = torch.full((*shape, 3), torch.nan, dtype=torch.float32, device=device)
-    cf_coords[idx] = pose_stack.coords[p, flat]
+    cf_coords[idx] = pose_stack.coords[p, pose_stack.block_coord_offset[p, r] + a]
     real_atoms, *host_idx = _numpy_from_tensors(pose_stack.real_atoms, *idx)
 
     def expand(values, fill):
@@ -426,10 +402,10 @@ def _canonical_form_from_pose_stack(
         out[tuple(host_idx)] = values[real_atoms]
         return out
 
-    dp, dr, dpartner = _conn_partners(pose_stack, types, pbt.canonical_dslf_conn_ind)
-    drows = torch.stack((dp, dr, dpartner), dim=1)
+    drows = torch.stack(
+        _conn_partners(pose_stack, types, pbt.canonical_dslf_conn_ind), dim=1
+    )
     disulfides = drows[drows[:, 1] < drows[:, 2]]
-
     up_p, up_r, up_partner = _conn_partners(pose_stack, types, pbt.up_conn_inds)
     is_closure = (up_partner != -1) & (up_partner != up_r + 1)
     cyclic_bonds = torch.stack(
@@ -444,42 +420,34 @@ def _canonical_form_from_pose_stack(
         assert chain_id.shape == (n_poses, max_n_res)
 
     step = chain_id[:, :-1] != chain_id[:, 1:]
-    is_first = torch.empty_like(types, dtype=torch.bool)
-    is_last = torch.empty_like(is_first)
-    is_first[:, 1:], is_first[:, 0] = step, chain_id[:, 0] != -1
-    is_last[:, :-1], is_last[:, -1] = step, chain_id[:, -1] != -1
+    is_first = torch.cat((chain_id[:, :1] != -1, step), dim=1)
+    is_last = torch.cat((step, chain_id[:, -1:] != -1), dim=1)
     res_not_connected = torch.zeros(
         (n_poses, max_n_res, 2), dtype=torch.bool, device=device
     )
     dn_p, dn_r, dn_partner = _conn_partners(pose_stack, types, pbt.down_conn_inds)
-    for axis, (cp, cr, partner, is_edge, delta) in enumerate(
-        (
-            (dn_p, dn_r, dn_partner, is_first, -1),
-            (up_p, up_r, up_partner, is_last, 1),
-        )
-    ):
-        res_not_connected[cp, cr, axis] = is_edge[cp, cr] | (partner != cr + delta)
+    res_not_connected[dn_p, dn_r, 0] = is_first[dn_p, dn_r] | (dn_partner != dn_r - 1)
+    res_not_connected[up_p, up_r, 1] = is_last[up_p, up_r] | (up_partner != up_r + 1)
 
     metal_sites, metal_coordination, covalent_bonds = _declared_connections(
         co, pose_stack
     )
+    info = pose_stack.pdb_info
     return CanonicalForm(
         chain_id=chain_id,
         res_types=cf_res_types.to(torch.int32),
         coords=cf_coords,
-        res_labels=pose_stack.pdb_info.residue_labels,
-        residue_insertion_codes=pose_stack.pdb_info.residue_insertion_codes,
-        chain_labels=pose_stack.pdb_info.chain_labels,
-        atom_occupancy=expand(
-            pose_stack.pdb_info.atom_occupancy, DEFAULT_ATOM_OCCUPANCY
-        ),
-        atom_b_factor=expand(pose_stack.pdb_info.atom_b_factor, DEFAULT_ATOM_B_FACTOR),
+        res_labels=info.residue_labels,
+        residue_insertion_codes=info.residue_insertion_codes,
+        chain_labels=info.chain_labels,
+        atom_occupancy=expand(info.atom_occupancy, DEFAULT_ATOM_OCCUPANCY),
+        atom_b_factor=expand(info.atom_b_factor, DEFAULT_ATOM_B_FACTOR),
         res_not_connected=res_not_connected,
         disulfides=disulfides,
         cyclic_bonds=cyclic_bonds,
         covalent_bonds=covalent_bonds,
         metal_sites=metal_sites,
         metal_coordination=metal_coordination,
-        metal_origins=pose_stack.pdb_info.metal_origins,
-        residue_annotations=pose_stack.pdb_info.residue_annotations,
+        metal_origins=info.metal_origins,
+        residue_annotations=info.residue_annotations,
     )

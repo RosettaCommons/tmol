@@ -2,13 +2,46 @@
 
 from __future__ import annotations
 
+import tracemalloc
+from types import SimpleNamespace
+
 import attr
 import numpy as np
 import pytest
 
-from tmol_core.pose.bond_separation import InterBlockBondsep
-from tmol_core.pose.constraints import ConstraintSet, ConstraintTopology
+from tmol_core.chemical.constants import MAX_SIG_BOND_SEPARATION as CAP
+from tmol_core.io.pdb_writing import structured_atom_records
+import tmol_core.pose.bond_separation as bs_mod
+from tmol_core.pose.bond_separation import (
+    InterBlockBondsep,
+    _linear_chain_bondsep,
+    bondseparation_from_graph,
+)
+from tmol_core.pose.concatenation import concatenate_pdb_info
+from tmol_core.pose.constraints import (
+    ConstraintSet,
+    ConstraintTopology,
+    prepare_geometric_constraint_groups,
+)
 from tmol_core.scoring.constraints import harmonic
+
+
+def _reference_bondseparation_from_graph(counts, intra_separation, connections):
+    """Force the general _shortest_shells path by bypassing _linear_chain_bondsep."""
+    orig = bs_mod._linear_chain_bondsep
+    bs_mod._linear_chain_bondsep = lambda *a, **kw: None
+    try:
+        return bs_mod.bondseparation_from_graph(counts, intra_separation, connections)
+    finally:
+        bs_mod._linear_chain_bondsep = orig
+
+
+def _assert_matches_reference(counts, intra, conns):
+    got = bondseparation_from_graph(counts, intra, conns)
+    ref = _reference_bondseparation_from_graph(counts, intra, conns)
+    np.testing.assert_array_equal(got.near_blocks, ref.near_blocks, strict=True)
+    np.testing.assert_array_equal(got.bondsep, ref.bondsep, strict=True)
+    return got
 
 
 def test_constraint_topology_take_poses_empty_and_selection():
@@ -19,8 +52,7 @@ def test_constraint_topology_take_poses_empty_and_selection():
     assert repeats == 1
 
     empty_sel, empty_rows = topo.take_poses(np.array([1, 1], dtype=np.int64))
-    assert empty_sel.n_poses == 2
-    assert empty_rows.size == 0
+    assert empty_sel.n_poses == 2 and empty_rows.size == 0
 
     reordered, rows = topo.take_poses(np.array([2, 0], dtype=np.int64))
     assert reordered.n_poses == 2
@@ -28,8 +60,6 @@ def test_constraint_topology_take_poses_empty_and_selection():
     np.testing.assert_array_equal(reordered.constraint_atoms[:, 0, 0], np.array([0, 1]))
 
     # Sparse topology with huge n_poses must not allocate O(n_poses) arrays.
-    import tracemalloc
-
     huge = ConstraintTopology(
         n_poses=100_000_000,
         constraint_function_inds=np.array([0], dtype=np.int32),
@@ -43,9 +73,8 @@ def test_constraint_topology_take_poses_empty_and_selection():
     sub, sub_rows = huge.take_poses([42, 99_999_999])
     _, peak = tracemalloc.get_traced_memory()
     tracemalloc.stop()
-    assert sub.n_poses == 2
+    assert sub.n_poses == 2 and peak < 1_000_000
     np.testing.assert_array_equal(sub_rows, np.array([0], dtype=np.int64))
-    assert peak < 1_000_000
 
 
 def test_constraint_set_torch_clones_autograd_and_device_checks():
@@ -68,30 +97,27 @@ def test_constraint_set_torch_clones_autograd_and_device_checks():
         harmonic, atoms, grad_params
     )
     empty_pose = cs_grad.split(1)
-    assert empty_pose.constraint_params.shape == (0, 2)
-    assert empty_pose.constraint_params.requires_grad
+    assert (
+        empty_pose.constraint_params.shape == (0, 2)
+        and empty_pose.constraint_params.requires_grad
+    )
     empty_pose.constraint_params.sum().backward()
     assert grad_params.grad is not None
 
     empty_two = ConstraintSet.create_empty(2, device=dev)
-    sliced = empty_two._take_poses(np.array([0, 1], dtype=np.int64))
-    assert sliced.constraint_params.shape == (0, 0)
-    assert sliced.constraint_params.dtype == torch.float32
-    assert not sliced.constraint_params.requires_grad
-
-    # Unconstrained slice from trainable / float64 params still yields detached float32 (0, 0).
-    unconstrained = cs_grad._take_poses(np.array([1, 1], dtype=np.int64))
-    assert unconstrained.constraint_params.shape == (0, 0)
-    assert unconstrained.constraint_params.dtype == torch.float32
-    assert not unconstrained.constraint_params.requires_grad
-
     cs_f64 = attr.evolve(
         cs_grad, constraint_params=cs_grad.constraint_params.to(torch.float64)
     )
-    unconstrained_f64 = cs_f64._take_poses(np.array([1, 1], dtype=np.int64))
-    assert unconstrained_f64.constraint_params.shape == (0, 0)
-    assert unconstrained_f64.constraint_params.dtype == torch.float32
-    assert not unconstrained_f64.constraint_params.requires_grad
+    # Empty or unconstrained slices (including trainable / float64) yield detached float32 (0, 0).
+    for src, idx in (
+        (empty_two, [0, 1]),
+        (cs_grad, [1, 1]),
+        (cs_f64, [1, 1]),
+    ):
+        sliced = src._take_poses(np.array(idx, dtype=np.int64))
+        assert sliced.constraint_params.shape == (0, 0)
+        assert sliced.constraint_params.dtype == torch.float32
+        assert not sliced.constraint_params.requires_grad
 
     mixed_cs = attr.evolve(
         empty_two,
@@ -106,10 +132,10 @@ def test_constraint_set_jax_empty_slice_is_float32():
     jax = pytest.importorskip("jax")
     jnp = pytest.importorskip("jax.numpy")
     dev = jax.devices("cpu")[0]
-    atoms = jnp.asarray([[[0, 0, 1], [0, 1, 1]]], dtype=jnp.int32)
-    params = jnp.asarray([[3.5, 1.0]], dtype=jnp.float32)
     cs = ConstraintSet.create_empty(2, device=dev).add_constraints(
-        harmonic, atoms, params
+        harmonic,
+        jnp.asarray([[[0, 0, 1], [0, 1, 1]]], dtype=jnp.int32),
+        jnp.asarray([[3.5, 1.0]], dtype=jnp.float32),
     )
     if jax.config.jax_enable_x64:
         cs = attr.evolve(cs, constraint_params=cs.constraint_params.astype(jnp.float64))
@@ -152,14 +178,7 @@ def test_inter_block_bondsep_negative_indices_and_device_checks():
         def to(self, *args, **kwargs):
             raise AssertionError("non-CPU indices must not be moved to CPU")
 
-        def __ge__(self, other):
-            return self
-
-        def __add__(self, other):
-            return self
-
-        def where(self, cond, other):
-            return self
+        __ge__ = __add__ = where = lambda self, *_: self  # noqa: E731
 
     with pytest.raises(TypeError):
         ibb.take_poses(_NonCpuIndex())
@@ -183,10 +202,15 @@ def test_inter_block_bondsep_negative_indices_and_device_checks():
 
 def test_concatenate_pdb_info_handles_none_fields_and_atom37_b32():
     """concatenate_pdb_info preserves all-None block fields, fills mixed defaults, validates widths, and exports PDB."""
-    from types import SimpleNamespace
-
-    from tmol_core.io.pdb_writing import structured_atom_records
-    from tmol_core.pose.concatenation import concatenate_pdb_info
+    _NONE_FIELDS = (
+        "residue_labels",
+        "residue_insertion_codes",
+        "chain_labels",
+        "atom_occupancy",
+        "atom_b_factor",
+        "metal_origins",
+        "residue_annotations",
+    )
 
     def _make_pose(
         n_poses,
@@ -198,20 +222,11 @@ def test_concatenate_pdb_info_handles_none_fields_and_atom37_b32():
         chain_id=None,
         **pdb_fields,
     ):
-        if pdb_info_none:
-            pdb_info = None
-        else:
-            defaults = {
-                "residue_labels": None,
-                "residue_insertion_codes": None,
-                "chain_labels": None,
-                "atom_occupancy": None,
-                "atom_b_factor": None,
-                "metal_origins": None,
-                "residue_annotations": None,
-            }
-            defaults.update(pdb_fields)
-            pdb_info = SimpleNamespace(**defaults)
+        pdb_info = (
+            None
+            if pdb_info_none
+            else SimpleNamespace(**({k: None for k in _NONE_FIELDS} | pdb_fields))
+        )
         return SimpleNamespace(
             n_poses=n_poses,
             max_n_blocks=n_blocks,
@@ -221,18 +236,20 @@ def test_concatenate_pdb_info_handles_none_fields_and_atom37_b32():
             pdb_info=pdb_info,
         )
 
-    # All-None (including pdb_info=None): optional block fields stay None, atom fields materialized.
     all_none = concatenate_pdb_info(
         [_make_pose(2, 3, 6, pdb_info_none=True), _make_pose(1, 4, 8)],
         n_poses=3,
         ps_offsets=[0, 2],
         max_n_blocks=4,
     )
-    assert all_none["residue_labels"] is None
-    assert all_none["chain_labels"] is None
-    assert all_none["residue_insertion_codes"] is None
-    assert all_none["metal_origins"] is None
-    assert all_none["residue_annotations"] is None
+    for k in (
+        "residue_labels",
+        "chain_labels",
+        "residue_insertion_codes",
+        "metal_origins",
+        "residue_annotations",
+    ):
+        assert all_none[k] is None
     np.testing.assert_array_equal(
         all_none["atom_occupancy"], np.ones((3, 8), dtype=np.float32)
     )
@@ -240,8 +257,6 @@ def test_concatenate_pdb_info_handles_none_fields_and_atom37_b32():
         all_none["atom_b_factor"], np.zeros((3, 8), dtype=np.float32)
     )
 
-    # Mixed None + populated metadata: real residues get standard defaults ("A"/"B", 1..n_res);
-    # padded blocks stay "" / 0; narrower atom fields copy cleanly without broadcast error.
     mixed = concatenate_pdb_info(
         [
             _make_pose(
@@ -294,20 +309,22 @@ def test_concatenate_pdb_info_handles_none_fields_and_atom37_b32():
     res_types = torch.ones((b_size, length), dtype=torch.int64)
     chain_iid = torch.zeros((b_size, length), dtype=torch.int64)
     coords = torch.full((b_size, length, 37, 3), float("nan"), dtype=torch.float32)
+    bb_offsets = (
+        (0, (0.0, 0.0, 0.0)),
+        (1, (1.46, 0.0, 0.0)),
+        (2, (2.0, 1.4, 0.0)),
+        (4, (2.0, 2.4, 0.0)),
+        (3, (1.9, -0.7, 1.2)),
+    )
     for i in range(length):
         x = i * 3.8
-        coords[:, i, 0] = torch.tensor([x, 0.0, 0.0])
-        coords[:, i, 1] = torch.tensor([x + 1.46, 0.0, 0.0])
-        coords[:, i, 2] = torch.tensor([x + 2.0, 1.4, 0.0])
-        coords[:, i, 4] = torch.tensor([x + 2.0, 2.4, 0.0])
-        coords[:, i, 3] = torch.tensor([x + 1.9, -0.7, 1.2])
+        for slot, (dx, dy, dz) in bb_offsets:
+            coords[:, i, slot] = torch.tensor([x + dx, dy, dz])
     pose_stack = pose_stack_from_canonical_aa_atom37(
         coords, res_types, chain_iid, optimize_hydrogens=True
     )
-    assert pose_stack.n_poses == b_size
-    assert pose_stack.pdb_info.residue_labels is None
+    assert pose_stack.n_poses == b_size and pose_stack.pdb_info.residue_labels is None
 
-    # Verify PDB export works both on all-None pose_stack and on mixed concatenation.
     ps_labeled = pose_stack_from_canonical_aa_atom37(
         coords[:1], res_types[:1], chain_iid[:1], optimize_hydrogens=False
     )
@@ -339,9 +356,6 @@ def test_concatenate_pdb_info_handles_none_fields_and_atom37_b32():
 
 def test_prepare_geometric_constraint_groups_rotamer_validation():
     """Rotamer constraint validation accepts matching atom names, rejects mismatches, and bounds-checks candidates."""
-    from types import SimpleNamespace
-
-    from tmol_core.pose.constraints import prepare_geometric_constraint_groups
 
     def _bt(name, names):
         return SimpleNamespace(
@@ -350,22 +364,31 @@ def test_prepare_geometric_constraint_groups_rotamer_validation():
             atoms=tuple(SimpleNamespace(name=n) for n in names),
         )
 
+    def _pose(bts):
+        return SimpleNamespace(
+            coords=np.zeros((1, 6, 3), dtype=np.float32),
+            max_n_blocks=2,
+            block_type_ind=np.array([[0, 0]], dtype=np.int32),
+            block_coord_offset=np.array([[0, 3]], dtype=np.int32),
+            packed_block_types=SimpleNamespace(
+                n_atoms=np.array([b.n_atoms for b in bts], dtype=np.int32),
+                active_block_types=bts,
+            ),
+        )
+
+    def _rots(bti, offsets, counts):
+        return SimpleNamespace(
+            block_type_ind_for_rot=np.array(bti, dtype=np.int32),
+            rot_offset_for_block=np.array([offsets], dtype=np.int32),
+            n_rots_for_block=np.array([counts], dtype=np.int32),
+        )
+
     blocks = (
         _bt("A", ("N", "CA", "C")),
         _bt("B", ("N", "CA", "C", "CB")),
         _bt("BAD", ("N", "X", "C")),
     )
-    pose = SimpleNamespace(
-        coords=np.zeros((1, 6, 3), dtype=np.float32),
-        max_n_blocks=2,
-        block_type_ind=np.array([[0, 0]], dtype=np.int32),
-        block_coord_offset=np.array([[0, 3]], dtype=np.int32),
-        packed_block_types=SimpleNamespace(
-            n_atoms=np.array([3, 4, 3], dtype=np.int32),
-            active_block_types=blocks,
-        ),
-    )
-    # Use a native backend array for constraint_params (Torch or JAX).
+    pose = _pose(blocks)
     try:
         import torch
 
@@ -385,13 +408,8 @@ def test_prepare_geometric_constraint_groups_rotamer_validation():
         constraint_params=params_arr,
         constraint_num_unique_blocks=np.array([2], dtype=np.int32),
     )
-    valid_rots = SimpleNamespace(
-        block_type_ind_for_rot=np.array([0, 0, 1, 1, 0, 1], dtype=np.int32),
-        rot_offset_for_block=np.array([[0, 4]], dtype=np.int32),
-        n_rots_for_block=np.array([[4, 2]], dtype=np.int32),
-    )
     groups, flat_atoms, pose_ind = prepare_geometric_constraint_groups(
-        pose, constraints, rotamers=valid_rots
+        pose, constraints, rotamers=_rots([0, 0, 1, 1, 0, 1], [0, 4], [4, 2])
     )
     assert len(groups) == 1
     np.testing.assert_array_equal(
@@ -399,32 +417,171 @@ def test_prepare_geometric_constraint_groups_rotamer_validation():
     )
     np.testing.assert_array_equal(pose_ind, np.array([0], dtype=np.int32))
 
-    bad_rots = SimpleNamespace(
-        block_type_ind_for_rot=np.array([0, 2, 0], dtype=np.int32),
-        rot_offset_for_block=np.array([[0, 2]], dtype=np.int32),
-        n_rots_for_block=np.array([[2, 1]], dtype=np.int32),
-    )
     with pytest.raises(NotImplementedError, match="A -> BAD"):
-        prepare_geometric_constraint_groups(pose, constraints, rotamers=bad_rots)
-
-    # Out-of-range candidate block types must fail loudly with IndexError, never wrap.
-    two_bt_pose = SimpleNamespace(
-        coords=pose.coords,
-        max_n_blocks=2,
-        block_type_ind=np.array([[0, 0]], dtype=np.int32),
-        block_coord_offset=np.array([[0, 3]], dtype=np.int32),
-        packed_block_types=SimpleNamespace(
-            n_atoms=np.array([3, 4], dtype=np.int32),
-            active_block_types=blocks[:2],
-        ),
-    )
-    for bad_cand in (2, -1):
-        oob_rots = SimpleNamespace(
-            block_type_ind_for_rot=np.array([0, bad_cand, 0], dtype=np.int32),
-            rot_offset_for_block=np.array([[0, 2]], dtype=np.int32),
-            n_rots_for_block=np.array([[2, 1]], dtype=np.int32),
+        prepare_geometric_constraint_groups(
+            pose, constraints, rotamers=_rots([0, 2, 0], [0, 2], [2, 1])
         )
+
+    two_bt_pose = _pose(blocks[:2])
+    for bad_cand in (2, -1):
         with pytest.raises(IndexError):
             prepare_geometric_constraint_groups(
-                two_bt_pose, constraints, rotamers=oob_rots
+                two_bt_pose,
+                constraints,
+                rotamers=_rots([0, bad_cand, 0], [0, 2], [2, 1]),
             )
+
+
+def _make_bondsep_topology(case):
+    P, B, C = 3, 12, 3
+    counts = np.full((P, B), 2, dtype=np.int32)
+    counts[:, [0, -1]] = 1
+    intra = np.full((P, B, C, C), CAP, dtype=np.int32)
+    for p in range(P):
+        for b in range(B):
+            n_c = counts[p, b]
+            intra[p, b, :n_c, :n_c] = 2 + (p % 2)
+            intra[p, b, np.arange(n_c), np.arange(n_c)] = 0
+    conns = np.full((P, B, C, 2), -1, dtype=np.int32)
+
+    def link(b1, c1, b2, c2):
+        conns[:, b1, c1] = (b2, c2)
+        conns[:, b2, c2] = (b1, c1)
+
+    def link_linear(blocks):
+        for b in blocks:
+            link(b, 0 if b == blocks[0] else 1, b + 1, 0)
+
+    if case == "linear_protein":
+        link_linear(range(B - 1))
+        return counts, intra, conns, True
+    if case == "multichain_padded_and_ligands":
+        counts[:, [4, 5, 8, 9]] = 1
+        counts[:, 10:] = 0
+        intra[:] = CAP
+        for b in range(B):
+            n_c = counts[0, b]
+            intra[:, b, :n_c, :n_c] = 2
+            intra[:, b, np.arange(n_c), np.arange(n_c)] = 0
+        link_linear((0, 1, 2, 3))
+        link_linear((5, 6, 7))
+        return counts, intra, conns, True
+    if case == "zero_intra_max_hop5":
+        counts[:, :] = 3
+        intra[:, :, :3, :3] = [[0, 0, 2], [0, 0, 1], [2, 1, 0]]
+        for b in range(B - 1):
+            link(b, 1, b + 1, 0)
+        return counts, intra, conns, True
+    if case == "disulfide_nonlocal":
+        counts[:, [2, 8]] = 3
+        intra[:, [2, 8], :3, :3] = [[0, 2, 4], [2, 0, 4], [4, 4, 0]]
+        link_linear(range(B - 1))
+        link(2, 2, 8, 2)
+        return counts, intra, conns, False
+    if case == "adjacent_double_bond":
+        counts[:, 3:5] = 3
+        intra[:, 3:5, :3, :3] = [[0, 2, 1], [2, 0, 1], [1, 1, 0]]
+        link_linear(range(B - 1))
+        link(3, 2, 4, 2)
+        return counts, intra, conns, False
+    if case == "cyclic_peptide":
+        counts[:, :] = 2
+        intra[:, :, :2, :2] = [[0, 2], [2, 0]]
+        for b in range(B):
+            link(b, 1, (b + 1) % B, 0)
+        return counts, intra, conns, False
+    counts[:, [1, 5, 9, 11]] = 3
+    intra[:, [1, 5, 9, 11], :3, :3] = [[0, 2, 3], [2, 0, 3], [3, 3, 0]]
+    link_linear(range(B - 2))
+    for blk, slot in ((1, 0), (5, 1), (9, 2)):
+        link(blk, 2, 11, slot)
+    return counts, intra, conns, False
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "linear_protein",
+        "multichain_padded_and_ligands",
+        "zero_intra_max_hop5",
+        "disulfide_nonlocal",
+        "adjacent_double_bond",
+        "cyclic_peptide",
+        "metal_conjugate",
+    ],
+)
+def test_bondseparation_linear_fast_path_matches_shortest_shells(case):
+    """Linear fast path and fallback match _shortest_shells across topologies."""
+    counts, intra, conns, expect_fast = _make_bondsep_topology(case)
+    assert (_linear_chain_bondsep(counts, intra, conns) is not None) == expect_fast
+    _assert_matches_reference(counts, intra, conns)
+
+
+@pytest.mark.parametrize(
+    "dtype, val, check_cap",
+    [
+        (np.float64, np.nan, True),
+        (np.float64, np.inf, True),
+        (np.float64, -np.inf, True),
+        (np.int64, 2**32, False),
+        (np.int64, 2**31, False),
+        (np.uint64, 2**32, False),
+        (np.float64, float(2**31), False),
+        (np.float64, 1e12, False),
+        (np.float32, np.float32(2**31), False),
+    ],
+)
+def test_bondseparation_nonfinite_and_oob_intrablock_fall_back(dtype, val, check_cap):
+    """Non-finite and out-of-int32-range intra_separation bypass fast path cleanly."""
+    counts = np.array([[2, 2]], dtype=np.int32)
+    intra = np.array([[[[0, val], [val, 0]], [[0, val], [val, 0]]]], dtype=dtype)
+    conns = np.array([[[[-1, -1], [1, 0]], [[0, 1], [-1, -1]]]], dtype=np.int32)
+    assert _linear_chain_bondsep(counts, intra, conns) is None
+    got = _assert_matches_reference(counts, intra, conns)
+    if check_cap:
+        self_slot = int(np.flatnonzero(got.near_blocks[0, 0, :, 0] == 0)[0])
+        assert int(got.bondsep[0, 0, self_slot, 0, 1]) == CAP
+        assert int(got.bondsep[0, 0, self_slot, 1, 0]) == CAP
+
+
+def test_bondseparation_malformed_intra_shape_raises_value_error():
+    bad_intra = np.zeros((1, 1, 1, 1), dtype=np.int32)
+    bad_conns = np.full((1, 1, 2, 2), -1, dtype=np.int32)
+    assert (
+        _linear_chain_bondsep(np.array([[2]], dtype=np.int32), bad_intra, bad_conns)
+        is None
+    )
+    with pytest.raises(ValueError):
+        bondseparation_from_graph(np.array([[2]], dtype=np.int32), bad_intra, bad_conns)
+
+
+def test_bondseparation_uint64_connections_and_empty_fast_path_guards():
+    u64_conns = np.array([[[[1, 0]], [[0, 0]]]], dtype=np.uint64)
+    c1 = np.array([[1, 1]], dtype=np.int32)
+    i1 = np.zeros((1, 2, 1, 1), dtype=np.int32)
+    assert _linear_chain_bondsep(c1, i1, u64_conns) is None
+    with pytest.raises(IndexError):
+        bondseparation_from_graph(c1, i1, u64_conns)
+
+    for shape in ((0, 2), (2, 0)):
+        assert (
+            _linear_chain_bondsep(
+                np.zeros(shape, dtype=np.int32),
+                np.zeros((*shape, 2, 2), dtype=np.int32),
+                np.full((*shape, 2, 2), -1, dtype=np.int32),
+            )
+            is None
+        )
+
+
+def test_bondseparation_timedelta_and_ndarray_subclass_guards():
+    counts = np.array([[2, 2]], dtype=np.int32)
+    intra = np.array([[[[0, 2], [2, 0]], [[0, 2], [2, 0]]]], dtype=np.int32)
+    conns = np.array([[[[-1, -1], [1, 0]], [[0, 1], [-1, -1]]]], dtype=np.int32)
+    for c_in, i_in in (
+        (counts, intra.astype("timedelta64[D]")),
+        (counts.astype("timedelta64[D]"), intra),
+        (counts, np.ma.array(intra, mask=False)),
+    ):
+        assert _linear_chain_bondsep(c_in, i_in, conns) is None
+        _assert_matches_reference(c_in, i_in, conns)

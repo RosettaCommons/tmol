@@ -441,6 +441,47 @@ TMOL_HOST_DEVICE_FUNC bool rot_pair_candidate_blocks(
          && ctx.pose_stack_block_type[pose][b2] >= 0;
 }
 
+template <typename Real>
+struct RotamerBounds {
+  Real minx, miny, minz, maxx, maxy, maxz;
+
+  template <typename Ctx>
+  TMOL_HOST_DEVICE_FUNC void load(TMOL_THREAD Ctx const& ctx, int r) {
+    minx = ctx.rot_spheres[r][4];
+    miny = ctx.rot_spheres[r][5];
+    minz = ctx.rot_spheres[r][6];
+    maxx = ctx.rot_spheres[r][7];
+    maxy = ctx.rot_spheres[r][8];
+    maxz = ctx.rot_spheres[r][9];
+  }
+
+  TMOL_HOST_DEVICE_FUNC bool within(
+      TMOL_THREAD RotamerBounds const& b, Real reach) const {
+    return aabb_gap_within_reach(
+        minx,
+        miny,
+        minz,
+        maxx,
+        maxy,
+        maxz,
+        b.minx,
+        b.miny,
+        b.minz,
+        b.maxx,
+        b.maxy,
+        b.maxz,
+        reach);
+  }
+};
+
+TMOL_HOST_DEVICE_FUNC bool any_sphere_hit(bool hit) {
+#ifdef __CUDA_ARCH__
+  return __any_sync(0xffffffffu, hit);
+#else
+  return hit;
+#endif
+}
+
 // Both passes visit pairs in row-major order. On CUDA a warp owns a block
 // pair. Each ballot gives the tile count and the exclusive rank of each hit,
 // so the fill pass needs no atomics and emits exactly the scalar ordering.
@@ -484,27 +525,20 @@ TMOL_HOST_DEVICE_FUNC void rot_pair_body(
     }
   } else {
     bool const use_aabb = ctx.rot_spheres.size(1) >= 10 && ctx.reach > Real(0);
-    if constexpr (!Fill) {
+    if (!Fill || nr2 <= width) {
+      int const base_out = Fill ? ctx.pair_offsets[candidate] : 0;
       for (int64_t begin = 0; begin < nr2; begin += width) {
         int const j = int(begin) + lane;
         bool const active = j < nr2;
         Real x2 = Real(0), y2 = Real(0), z2 = Real(0), rad2 = Real(0);
-        Real min2x = Real(0), min2y = Real(0), min2z = Real(0);
-        Real max2x = Real(0), max2y = Real(0), max2z = Real(0);
+        RotamerBounds<Real> right{};
         if (active) {
           int const r2 = off2 + j;
           x2 = ctx.rot_spheres[r2][0];
           y2 = ctx.rot_spheres[r2][1];
           z2 = ctx.rot_spheres[r2][2];
           rad2 = ctx.rot_spheres[r2][3];
-          if (use_aabb) {
-            min2x = ctx.rot_spheres[r2][4];
-            min2y = ctx.rot_spheres[r2][5];
-            min2z = ctx.rot_spheres[r2][6];
-            max2x = ctx.rot_spheres[r2][7];
-            max2y = ctx.rot_spheres[r2][8];
-            max2z = ctx.rot_spheres[r2][9];
-          }
+          if (use_aabb) right.load(ctx, r2);
         }
         for (int i = 0; i < nr1; ++i) {
           int const r1 = off1 + i;
@@ -517,142 +551,34 @@ TMOL_HOST_DEVICE_FUNC void rot_pair_body(
             hit = detail::spheres_within_reach(
                 x1, y1, z1, rad1, x2, y2, z2, rad2, ctx.reach);
           }
+          if (use_aabb && any_sphere_hit(hit)) {
+            RotamerBounds<Real> left;
+            left.load(ctx, r1);
+            if (hit) hit = left.within(right, ctx.reach);
+          }
 #ifdef __CUDA_ARCH__
-          if (use_aabb && __any_sync(0xffffffffu, hit)) {
-            Real const min1x = ctx.rot_spheres[r1][4];
-            Real const min1y = ctx.rot_spheres[r1][5];
-            Real const min1z = ctx.rot_spheres[r1][6];
-            Real const max1x = ctx.rot_spheres[r1][7];
-            Real const max1y = ctx.rot_spheres[r1][8];
-            Real const max1z = ctx.rot_spheres[r1][9];
+          unsigned const mask = __ballot_sync(0xffffffffu, hit);
+          int const hits = __popc(mask);
+#else
+          int const hits = hit;
+#endif
+          if constexpr (Fill) {
             if (hit) {
-              hit = aabb_gap_within_reach(
-                  min1x,
-                  min1y,
-                  min1z,
-                  max1x,
-                  max1y,
-                  max1z,
-                  min2x,
-                  min2y,
-                  min2z,
-                  max2x,
-                  max2y,
-                  max2z,
-                  ctx.reach);
+#ifdef __CUDA_ARCH__
+              int const rank = __popc(mask & ((1u << lane) - 1));
+#else
+              int const rank = 0;
+#endif
+              int const out = base_out + int(count) + rank;
+              ctx.indices[0][out] = pose;
+              ctx.indices[1][out] = r1;
+              ctx.indices[2][out] = off2 + j;
             }
           }
-          count += __popc(__ballot_sync(0xffffffffu, hit));
-#else
-          if (hit && use_aabb) {
-            hit = aabb_gap_within_reach(
-                ctx.rot_spheres[r1][4],
-                ctx.rot_spheres[r1][5],
-                ctx.rot_spheres[r1][6],
-                ctx.rot_spheres[r1][7],
-                ctx.rot_spheres[r1][8],
-                ctx.rot_spheres[r1][9],
-                min2x,
-                min2y,
-                min2z,
-                max2x,
-                max2y,
-                max2z,
-                ctx.reach);
-          }
-          count += hit;
-#endif
+          count += hits;
         }
       }
-    } else if (nr2 <= width) {
-      int const j = lane;
-      bool const active = j < nr2;
-      Real x2 = Real(0), y2 = Real(0), z2 = Real(0), rad2 = Real(0);
-      Real min2x = Real(0), min2y = Real(0), min2z = Real(0);
-      Real max2x = Real(0), max2y = Real(0), max2z = Real(0);
-      if (active) {
-        int const r2 = off2 + j;
-        x2 = ctx.rot_spheres[r2][0];
-        y2 = ctx.rot_spheres[r2][1];
-        z2 = ctx.rot_spheres[r2][2];
-        rad2 = ctx.rot_spheres[r2][3];
-        if (use_aabb) {
-          min2x = ctx.rot_spheres[r2][4];
-          min2y = ctx.rot_spheres[r2][5];
-          min2z = ctx.rot_spheres[r2][6];
-          max2x = ctx.rot_spheres[r2][7];
-          max2y = ctx.rot_spheres[r2][8];
-          max2z = ctx.rot_spheres[r2][9];
-        }
-      }
-      int const base_out = ctx.pair_offsets[candidate];
-      for (int i = 0; i < nr1; ++i) {
-        int const r1 = off1 + i;
-        Real const x1 = ctx.rot_spheres[r1][0];
-        Real const y1 = ctx.rot_spheres[r1][1];
-        Real const z1 = ctx.rot_spheres[r1][2];
-        Real const rad1 = ctx.rot_spheres[r1][3];
-        bool hit = false;
-        if (active) {
-          hit = detail::spheres_within_reach(
-              x1, y1, z1, rad1, x2, y2, z2, rad2, ctx.reach);
-        }
-#ifdef __CUDA_ARCH__
-        if (use_aabb && __any_sync(0xffffffffu, hit)) {
-          Real const min1x = ctx.rot_spheres[r1][4];
-          Real const min1y = ctx.rot_spheres[r1][5];
-          Real const min1z = ctx.rot_spheres[r1][6];
-          Real const max1x = ctx.rot_spheres[r1][7];
-          Real const max1y = ctx.rot_spheres[r1][8];
-          Real const max1z = ctx.rot_spheres[r1][9];
-          if (hit) {
-            hit = aabb_gap_within_reach(
-                min1x,
-                min1y,
-                min1z,
-                max1x,
-                max1y,
-                max1z,
-                min2x,
-                min2y,
-                min2z,
-                max2x,
-                max2y,
-                max2z,
-                ctx.reach);
-          }
-        }
-        unsigned const mask = __ballot_sync(0xffffffffu, hit);
-        int const rank = __popc(mask & ((1u << lane) - 1));
-        int const hits = __popc(mask);
-#else
-        if (hit && use_aabb) {
-          hit = aabb_gap_within_reach(
-              ctx.rot_spheres[r1][4],
-              ctx.rot_spheres[r1][5],
-              ctx.rot_spheres[r1][6],
-              ctx.rot_spheres[r1][7],
-              ctx.rot_spheres[r1][8],
-              ctx.rot_spheres[r1][9],
-              min2x,
-              min2y,
-              min2z,
-              max2x,
-              max2y,
-              max2z,
-              ctx.reach);
-        }
-        int const rank = 0, hits = hit;
-#endif
-        if (hit) {
-          int const out = base_out + int(count) + rank;
-          ctx.indices[0][out] = pose;
-          ctx.indices[1][out] = r1;
-          ctx.indices[2][out] = off2 + j;
-        }
-        count += hits;
-      }
-    } else {
+    } else if constexpr (Fill) {
       int const base_out = ctx.pair_offsets[candidate];
       for (int i = 0; i < nr1; ++i) {
         int const r1 = off1 + i;
@@ -661,8 +587,7 @@ TMOL_HOST_DEVICE_FUNC void rot_pair_body(
         Real const z1 = ctx.rot_spheres[r1][2];
         Real const rad1 = ctx.rot_spheres[r1][3];
         bool loaded_aabb1 = false;
-        Real min1x = Real(0), min1y = Real(0), min1z = Real(0);
-        Real max1x = Real(0), max1y = Real(0), max1z = Real(0);
+        RotamerBounds<Real> left{};
         for (int64_t begin = 0; begin < nr2; begin += width) {
           int const j = int(begin) + lane;
           bool hit = false;
@@ -679,65 +604,22 @@ TMOL_HOST_DEVICE_FUNC void rot_pair_body(
                 ctx.rot_spheres[r2][3],
                 ctx.reach);
           }
-#ifdef __CUDA_ARCH__
-          if (use_aabb && __any_sync(0xffffffffu, hit)) {
+          if (use_aabb && any_sphere_hit(hit)) {
             if (!loaded_aabb1) {
-              min1x = ctx.rot_spheres[r1][4];
-              min1y = ctx.rot_spheres[r1][5];
-              min1z = ctx.rot_spheres[r1][6];
-              max1x = ctx.rot_spheres[r1][7];
-              max1y = ctx.rot_spheres[r1][8];
-              max1z = ctx.rot_spheres[r1][9];
+              left.load(ctx, r1);
               loaded_aabb1 = true;
             }
             if (hit) {
-              int const r2 = off2 + j;
-              hit = aabb_gap_within_reach(
-                  min1x,
-                  min1y,
-                  min1z,
-                  max1x,
-                  max1y,
-                  max1z,
-                  ctx.rot_spheres[r2][4],
-                  ctx.rot_spheres[r2][5],
-                  ctx.rot_spheres[r2][6],
-                  ctx.rot_spheres[r2][7],
-                  ctx.rot_spheres[r2][8],
-                  ctx.rot_spheres[r2][9],
-                  ctx.reach);
+              RotamerBounds<Real> right;
+              right.load(ctx, off2 + j);
+              hit = left.within(right, ctx.reach);
             }
           }
+#ifdef __CUDA_ARCH__
           unsigned const mask = __ballot_sync(0xffffffffu, hit);
           int const rank = __popc(mask & ((1u << lane) - 1));
           int const hits = __popc(mask);
 #else
-          if (hit && use_aabb) {
-            if (!loaded_aabb1) {
-              min1x = ctx.rot_spheres[r1][4];
-              min1y = ctx.rot_spheres[r1][5];
-              min1z = ctx.rot_spheres[r1][6];
-              max1x = ctx.rot_spheres[r1][7];
-              max1y = ctx.rot_spheres[r1][8];
-              max1z = ctx.rot_spheres[r1][9];
-              loaded_aabb1 = true;
-            }
-            int const r2 = off2 + j;
-            hit = aabb_gap_within_reach(
-                min1x,
-                min1y,
-                min1z,
-                max1x,
-                max1y,
-                max1z,
-                ctx.rot_spheres[r2][4],
-                ctx.rot_spheres[r2][5],
-                ctx.rot_spheres[r2][6],
-                ctx.rot_spheres[r2][7],
-                ctx.rot_spheres[r2][8],
-                ctx.rot_spheres[r2][9],
-                ctx.reach);
-          }
           int const rank = 0, hits = hit;
 #endif
           if (hit) {

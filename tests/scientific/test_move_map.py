@@ -15,6 +15,7 @@ from tmol_core.runtime import get_runtime, to_numpy
 
 # Chi torsions for the internal QIFVKT fragment.
 _QIFVKT = ["CB CG CD", "CB CG1", "CB CG", "CB", "CB CG CD CE", "CB OG1"]
+_eq = np.testing.assert_array_equal
 
 
 @pytest.fixture(scope="module")
@@ -73,35 +74,22 @@ def doftype(request):
 
 @pytest.mark.parametrize("via_helper", [False, True])
 def test_movemap_construction_layout(api, pose, via_helper):
+    p = pose
+    b, nt = (p.n_poses, p.max_n_blocks), p.packed_block_types.max_n_torsions
+    t = (*b, nt)
     mm = (
-        api.MoveMap.from_pose_stack(pose)
+        api.MoveMap.from_pose_stack(p)
         if via_helper
-        else api.MoveMap(
-            pose.n_poses,
-            pose.max_n_blocks,
-            pose.packed_block_types.max_n_torsions,
-            pose.max_n_block_atoms,
-            device=pose.device,
-        )
+        else api.MoveMap(*b, nt, p.max_n_block_atoms, device=p.device)
     )
-    blocks = (pose.n_poses, pose.max_n_blocks)
-    torsions = (*blocks, pose.packed_block_types.max_n_torsions)
-    assert mm.max_n_atoms_per_block == pose.max_n_block_atoms
-    assert mm.move_all_jumps is False
-    assert mm.move_all_mc is False
-    assert mm.move_all_sc is False
-    assert mm.move_all_named_torsions is False
-
+    assert mm.max_n_atoms_per_block == p.max_n_block_atoms
+    for f in ("jumps", "mc", "sc", "named_torsions"):
+        assert getattr(mm, f"move_all_{f}") is False
     for name, shape in (
-        ("jumps", blocks),
-        ("mcs", blocks),
-        ("scs", blocks),
-        ("named_torsions", blocks),
-        ("mc", torsions),
-        ("sc", torsions),
-        ("named_torsion", torsions),
-        ("jump_dof", (*blocks, n_movable_jump_dof_types)),
-        ("atom_dof", (*blocks, pose.max_n_block_atoms, n_movable_bond_dof_types)),
+        *((k, b) for k in ("jumps", "mcs", "scs", "named_torsions")),
+        *((k, t) for k in ("mc", "sc", "named_torsion")),
+        ("jump_dof", (*b, n_movable_jump_dof_types)),
+        ("atom_dof", (*b, p.max_n_block_atoms, n_movable_bond_dof_types)),
     ):
         assert getattr(mm, f"move_{name}").shape == shape
         assert getattr(mm, f"move_{name}_mask").shape == shape
@@ -109,52 +97,49 @@ def test_movemap_construction_layout(api, pose, via_helper):
 
 def _check_selection(mm, field, setter, expected, *indices):
     """Check all entries of the original arrays, including unselected positions."""
-    values = getattr(mm, "move_" + field)
-    mask = getattr(mm, "move_" + field + "_mask")
-    assert not to_numpy(values).any()
-    assert not to_numpy(mask).any()
-    # Use the same host indices for NumPy maps and device-backed tensor maps.
-    if not isinstance(values, np.ndarray):
-        runtime = get_runtime()
+    vals, mask = getattr(mm, "move_" + field), getattr(mm, "move_" + field + "_mask")
+    assert not to_numpy(vals).any() and not to_numpy(mask).any()
+    if not isinstance(vals, np.ndarray):
+        rt = get_runtime()
         indices = tuple(
-            runtime.from_numpy(i, device="cpu") if isinstance(i, np.ndarray) else i
+            rt.from_numpy(i, device="cpu") if isinstance(i, np.ndarray) else i
             for i in indices
         )
     setter(*indices)
-    np.testing.assert_array_equal(to_numpy(values), expected, strict=True)
-    np.testing.assert_array_equal(to_numpy(mask), expected, strict=True)
+    _eq(to_numpy(vals), expected, strict=True)
+    _eq(to_numpy(mask), expected, strict=True)
+
+
+def _check_block_mode(mm, field, setter_name, shape, mode):
+    exp, z = np.zeros(shape, bool), len(shape) == 3
+    if mode == "outer_masks":
+        pm = np.array([False, True])
+        bm = np.array([False, True, True, True, False, False])
+        exp, args = pm[:, None] & bm, (pm, bm)
+    elif mode == "int":
+        idx = (1, 4, 1) if z else (1, 4)
+        exp[idx], args = True, idx
+    elif mode == "mask_single":
+        exp[(1, 4, 3) if z else (1, 4)], args = True, (exp,)
+    else:
+        s0, s1 = (
+            ((slice(1, 3), 4), (slice(2, 4), 2))
+            if mode == "mask_ranges"
+            else ((slice(None, 4), 3), (slice(1, 5), 2))
+        )
+        exp[(0, *s0) if z else (0, s0[0])] = True
+        exp[(1, *s1) if z else (1, s1[0])] = True
+        args = (exp,) if mode == "mask_ranges" else tuple(np.nonzero(exp))
+    _check_selection(mm, field, getattr(mm, setter_name), exp, *args)
 
 
 @pytest.mark.parametrize(
     "mode", ["int", "mask_single", "mask_ranges", "outer_masks", "indices"]
 )
 def test_set_move_all_doftypes_for_block(mm, doftype, mode):
-    expected = np.zeros((2, 6), bool)
-    if mode == "int":
-        expected[1, 4] = True
-        args = (1, 4)
-    elif mode == "mask_single":
-        expected[1, 4] = True
-        args = (expected,)
-    elif mode == "mask_ranges":
-        expected[0, 1:3] = expected[1, 2:4] = True
-        args = (expected,)
-    elif mode == "outer_masks":
-        poses_mask = np.array([False, True])
-        blocks_mask = np.array([False, True, True, True, False, False])
-        expected = poses_mask[:, None] & blocks_mask
-        args = (poses_mask, blocks_mask)
-    else:
-        expected[0, :4] = expected[1, 1:5] = True
-        args = tuple(np.nonzero(expected))
     name = "named_torsions" if doftype == "named_torsion" else doftype + "_tors"
-    _check_selection(
-        mm,
-        doftype + "s",
-        getattr(mm, f"set_move_all_{name}_for_blocks"),
-        expected,
-        *args,
-    )
+    fn = f"set_move_all_{name}_for_blocks"
+    _check_block_mode(mm, doftype + "s", fn, (2, 6), mode)
 
 
 @pytest.mark.parametrize(
@@ -171,36 +156,11 @@ def test_set_move_all_doftypes_for_block(mm, doftype, mode):
 def test_set_move_particular_doftypes_for_block(
     api, poses, device, doftype, jagged, mode
 ):
-    target_pose = poses(api, device, jagged=jagged)
-    target_mm = api.MoveMap.from_pose_stack(target_pose)
-    expected = np.zeros(
-        (
-            target_pose.n_poses,
-            target_pose.max_n_blocks,
-            target_pose.packed_block_types.max_n_torsions,
-        ),
-        bool,
-    )
-    if mode == "int":
-        expected[1, 4, 1] = True
-        args = (1, 4, 1)
-    elif mode == "mask_single":
-        expected[1, 4, 3] = True
-        args = (expected,)
-    elif mode == "mask_ranges":
-        expected[0, 1:3, 4] = expected[1, 2:4, 2] = True
-        args = (expected,)
-    else:
-        expected[0, :4, 3] = expected[1, 1:5, 2] = True
-        args = tuple(np.nonzero(expected))
+    p = poses(api, device, jagged=jagged)
+    shape = (p.n_poses, p.max_n_blocks, p.packed_block_types.max_n_torsions)
     name = "named_torsion" if doftype == "named_torsion" else doftype + "_tor"
-    _check_selection(
-        target_mm,
-        doftype,
-        getattr(target_mm, f"set_move_{name}_for_blocks"),
-        expected,
-        *args,
-    )
+    fn = f"set_move_{name}_for_blocks"
+    _check_block_mode(api.MoveMap.from_pose_stack(p), doftype, fn, shape, mode)
 
 
 @pytest.mark.parametrize(
@@ -216,20 +176,8 @@ def test_set_move_particular_doftypes_for_block(
             (1, 0, 0),
             False,
         ),
-        (
-            "atom_dof",
-            "set_move_atom_dof_for_blocks",
-            "atom_dof",
-            (1, 0, 2, 3),
-            False,
-        ),
-        (
-            "atom_dof",
-            "set_move_atom_dof_for_blocks",
-            "atom_dof",
-            (1, 0, 2, 3),
-            True,
-        ),
+        ("atom_dof", "set_move_atom_dof_for_blocks", "atom_dof", (1, 0, 2, 3), False),
+        ("atom_dof", "set_move_atom_dof_for_blocks", "atom_dof", (1, 0, 2, 3), True),
     ],
 )
 def test_set_move_jump_and_atom_dofs(
@@ -240,28 +188,26 @@ def test_set_move_jump_and_atom_dofs(
         "jump_dof": (2, 6, n_movable_jump_dof_types),
         "atom_dof": (2, 6, pose.max_n_block_atoms, n_movable_bond_dof_types),
     }
-    expected = np.zeros(shapes[shape_kind], bool)
-    expected[idx] = True
+    exp = np.zeros(shapes[shape_kind], bool)
+    exp[idx] = True
     setter = getattr(mm, setter_name)
-    _check_selection(mm, field, setter, expected, *((expected,) if as_mask else idx))
+    _check_selection(mm, field, setter, exp, *((exp,) if as_mask else idx))
     if field == "jumps":
         setter(*idx, False)
-        assert not mm.move_jumps[idx]
-        assert mm.move_jumps_mask[idx]
+        assert not mm.move_jumps[idx] and mm.move_jumps_mask[idx]
 
 
 def _check_torsions_by_atom(backend, pose, edges, moves, count, expected):
     mask, atoms, _, _ = backend.minimizer_map(pose, edges, moves)
     assert mask.sum() == count
-    offsets = to_numpy(pose.block_coord_offset)
-    types = to_numpy(pose.block_type_ind)
+    offsets, types = to_numpy(pose.block_coord_offset), to_numpy(pose.block_type_ind)
     lengths = to_numpy(pose.n_res_per_pose)
     names = [[[] for _ in row] for row in types]
     for index in atoms[mask[:, BondDOFTypes.phi_c]]:
         i, atom = divmod(index, pose.max_n_pose_atoms)
         j = np.searchsorted(offsets[i, : lengths[i]], atom, side="right") - 1
-        block = pose.packed_block_types.active_block_types[types[i, j]]
-        names[i][j].append(block.atoms[atom - offsets[i, j]].name)
+        bt = pose.packed_block_types.active_block_types[types[i, j]]
+        names[i][j].append(bt.atoms[atom - offsets[i, j]].name)
     assert [[" ".join(block) for block in row] for row in names] == expected
 
 
@@ -287,22 +233,19 @@ def test_minimizermap_2_sixres_ubq_jumps(
     mm.move_all_jumps = mm.move_all_named_torsions = True
     mm.move_all_root_jumps = move_root_jumps
     mask, atoms, jumps, roots = backend.minimizer_map(pose, ff_2ubq_6res_H, mm)
-    expected = np.full((2, 6, 2), -1)
-    expected[:, 0] = [(4, 1), (1, 1)]
-    np.testing.assert_array_equal(jumps, expected)
-    np.testing.assert_array_equal(
-        roots, [[-1, 1, -1, -1, -1, -1], [-1, -1, -1, -1, 1, -1]]
-    )
+    exp = np.full((2, 6, 2), -1)
+    exp[:, 0] = [(4, 1), (1, 1)]
+    _eq(jumps, exp)
+    _eq(roots, [[-1, 1, -1, -1, -1, -1], [-1, -1, -1, -1, 1, -1]])
     # Each pose has 14 chi, 14 backbone and six DOFs per movable jump.
     assert mask.sum() == 2 * (14 + 14 + 6 + 6 * move_root_jumps)
-    offsets = to_numpy(pose.block_coord_offset)
-    types = to_numpy(pose.block_type_ind)
+    off, types = to_numpy(pose.block_coord_offset), to_numpy(pose.block_type_ind)
+    bts, stride = pose.packed_block_types.active_block_types, pose.max_n_pose_atoms
     for i, (jump, root) in enumerate(((4, 1), (1, 4))):
         for j, enabled in ((jump, True), (root, move_root_jumps)):
-            block = pose.packed_block_types.active_block_types[types[i, j]]
-            ca = i * pose.max_n_pose_atoms + offsets[i, j] + block.atom_to_idx["CA"]
+            ca = i * stride + off[i, j] + bts[types[i, j]].atom_to_idx["CA"]
             (node,) = np.flatnonzero(atoms == ca)
-            np.testing.assert_array_equal(mask[node, :6], enabled)
+            _eq(mask[node, :6], enabled)
 
 
 @pytest.mark.parametrize(
@@ -329,29 +272,23 @@ def test_minimizermap_2_sixres_ubq_jumps(
 def test_minimizermap_jagged_465_ubq(
     backend, jagged_pose, jagged_mm, ff_3_jagged_ubq_465res_H, flags, count, expected
 ):
+    ff = ff_3_jagged_ubq_465res_H
     for flag in flags:
         setattr(jagged_mm, flag, True)
     if expected is None:
-        mask, *_ = backend.minimizer_map(
-            jagged_pose, ff_3_jagged_ubq_465res_H, jagged_mm
-        )
-        assert mask.sum() == count
+        assert backend.minimizer_map(jagged_pose, ff, jagged_mm)[0].sum() == count
     else:
-        _check_torsions_by_atom(
-            backend, jagged_pose, ff_3_jagged_ubq_465res_H, jagged_mm, count, expected
-        )
+        _check_torsions_by_atom(backend, jagged_pose, ff, jagged_mm, count, expected)
 
 
 def test_minimizermap_named_torsions_for_blocks(backend, api, pose, mm, ff_2ubq_6res_H):
     mm.set_move_all_named_torsions_for_blocks(0, 2, True)
     mask_named, *_ = backend.minimizer_map(pose, ff_2ubq_6res_H, mm)
     assert mask_named.sum() > 0
-
     mm_mc_sc = api.MoveMap.from_pose_stack(pose)
     mm_mc_sc.set_move_all_mc_tors_for_blocks(0, 2, True)
     mm_mc_sc.set_move_all_sc_tors_for_blocks(0, 2, True)
-    mask_mc_sc, *_ = backend.minimizer_map(pose, ff_2ubq_6res_H, mm_mc_sc)
-    np.testing.assert_array_equal(mask_named, mask_mc_sc)
+    _eq(mask_named, backend.minimizer_map(pose, ff_2ubq_6res_H, mm_mc_sc)[0])
 
 
 def test_minimizermap_atom_dof_slice_respects_block_atom_count(
@@ -364,25 +301,13 @@ def test_minimizermap_atom_dof_slice_respects_block_atom_count(
         device=device,
         optimize_hydrogens=False,
     )
-    edges = ff_2ubq_6res_H[:1]
     mm = api.MoveMap.from_pose_stack(pose)
     mm.set_move_atom_dof_for_blocks(0, 2, slice(None), BondDOFTypes.phi_c, True)
-    mask, atoms, _, _ = backend.minimizer_map(pose, edges, mm)
-
-    offsets = to_numpy(pose.block_coord_offset)
-    types = to_numpy(pose.block_type_ind)
-    block2 = pose.packed_block_types.active_block_types[types[0, 2]]
-    block3 = pose.packed_block_types.active_block_types[types[0, 3]]
-    b2_start = int(offsets[0, 2])
-    b2_stop = b2_start + len(block2.atoms)
-    b3_start = int(offsets[0, 3])
-    b3_stop = b3_start + len(block3.atoms)
-    assert len(block2.atoms) == 19
-    assert pose.max_n_block_atoms > len(block2.atoms)
-
-    enabled = np.sort(atoms[mask[:, BondDOFTypes.phi_c]])
-    np.testing.assert_array_equal(enabled, np.arange(b2_start, b2_stop))
-    assert mask.sum() == len(block2.atoms)
-    b3_nodes = (atoms >= b3_start) & (atoms < b3_stop)
-    assert b3_nodes.sum() == len(block3.atoms)
-    assert not mask[b3_nodes].any()
+    mask, atoms, _, _ = backend.minimizer_map(pose, ff_2ubq_6res_H[:1], mm)
+    off, types = to_numpy(pose.block_coord_offset)[0], to_numpy(pose.block_type_ind)[0]
+    b2, b3 = (pose.packed_block_types.active_block_types[types[j]] for j in (2, 3))
+    s2, s3, n2, n3 = int(off[2]), int(off[3]), len(b2.atoms), len(b3.atoms)
+    assert n2 == 19 and pose.max_n_block_atoms > n2 and mask.sum() == n2
+    _eq(np.sort(atoms[mask[:, BondDOFTypes.phi_c]]), np.arange(s2, s2 + n2))
+    b3_nodes = (atoms >= s3) & (atoms < s3 + n3)
+    assert b3_nodes.sum() == n3 and not mask[b3_nodes].any()

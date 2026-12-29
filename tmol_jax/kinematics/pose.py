@@ -118,39 +118,29 @@ class KinematicForest:
         scan_ordering=None,
         _prevalidated=False,
     ):
+        fields = parent, frame_x, frame_y, frame_z, doftype
         if _prevalidated:
-            indices = KinematicForestIndices(
-                *(
-                    np.asarray(v, dtype=np.int32)
-                    for v in (parent, frame_x, frame_y, frame_z, doftype)
-                )
-            )
+            indices = KinematicForestIndices(*(np.asarray(v, np.int32) for v in fields))
         else:
-            indices = prepare_kinematic_forest(
-                parent, frame_x, frame_y, frame_z, doftype
-            )
+            indices = prepare_kinematic_forest(*fields)
             if scan_ordering is not None:
                 from tmol_core.kinematics.scan_ordering import validate_scan_plan
 
-                scan_ordering = ScanOrdering(
-                    *(
-                        validate_scan_plan(
-                            indices.parent,
-                            plan.nodes,
-                            plan.scans,
-                            plan.gens,
-                            reverse=rev,
-                        )
-                        for plan, rev in (
-                            (scan_ordering.forward, False),
-                            (scan_ordering.backward, True),
-                        )
+                def validate(plan, reverse):
+                    return validate_scan_plan(
+                        indices.parent,
+                        plan.nodes,
+                        plan.scans,
+                        plan.gens,
+                        reverse=reverse,
                     )
+
+                scan_ordering = ScanOrdering(
+                    validate(scan_ordering.forward, False),
+                    validate(scan_ordering.backward, True),
                 )
-        arrays = tuple(
-            jax.device_put(getattr(indices, n), device)
-            for n in ("parent", "frame_x", "frame_y", "frame_z", "doftype")
-        )
+        fields = (*self._host_frames(indices), indices.doftype)
+        arrays = jax.device_put(fields, device)
         for name, val in (
             ("_indices", indices),
             ("_arrays", arrays),
@@ -164,25 +154,20 @@ class KinematicForest:
             from tmol_core.kinematics.scan_ordering import prepare_scan_ordering
 
             idx, dev = self._indices, self.device
-            tree = np.column_stack(
-                (
-                    np.arange(self.n_nodes, dtype=np.int32),
-                    idx.doftype,
-                    idx.parent,
-                    idx.frame_x,
-                    idx.frame_y,
-                    idx.frame_z,
-                )
-            )
+            nodes = np.arange(self.n_nodes, dtype=np.int32)
+            tree = np.column_stack((nodes, idx.doftype, *self._host_frames(idx)))
             ordering = self._ordering or prepare_scan_ordering(idx.parent)
-            plans = tuple(
-                (jax.device_put(p.nodes, dev), jax.device_put(p.scans, dev), p.gens)
-                for p in (ordering.forward, ordering.backward)
+            fwd, bwd = ordering.forward, ordering.backward
+            tree, forward, backward = jax.device_put(
+                (tree, (fwd.nodes, fwd.scans), (bwd.nodes, bwd.scans)), dev
             )
-            object.__setattr__(
-                self, "_device_binding", (jax.device_put(tree, dev), *plans)
-            )
+            binding = tree, (*forward, fwd.gens), (*backward, bwd.gens)
+            object.__setattr__(self, "_device_binding", binding)
         return self._device_binding
+
+    @staticmethod
+    def _host_frames(idx):
+        return idx.parent, idx.frame_x, idx.frame_y, idx.frame_z
 
     @property
     def n_nodes(self):
@@ -263,14 +248,9 @@ class KinematicCoordinates:
         ):
             object.__setattr__(result, name, val)
         for i, name in enumerate(("_forward", "_backward")):
-            object.__setattr__(
-                result,
-                name,
-                (
-                    *children[3 + 2 * i : 5 + 2 * i],
-                    np.asarray(generations[i], dtype=np.int32).reshape(-1, 2),
-                ),
-            )
+            start = 3 + 2 * i
+            gens = np.asarray(generations[i], dtype=np.int32).reshape(-1, 2)
+            object.__setattr__(result, name, (*children[start : start + 2], gens))
         return result
 
 
@@ -388,9 +368,9 @@ class PoseStackKinematics:
                 "atom_for_jump",
                 "atom_for_root_jump",
             ),
-            (ids, *values[12:]),
+            jax.device_put((ids, *values[12:]), pose.device),
         ):
-            object.__setattr__(self, name, jax.device_put(arr, pose.device))
+            object.__setattr__(self, name, arr)
 
     def _coordinates(self, coords):
         dtype = getattr(coords, "dtype", None)
@@ -402,7 +382,9 @@ class PoseStackKinematics:
         return jax.device_put(coords, self.forest.device)
 
     def inverse(self, coords=None):
-        coords = self._coordinates(coords)
+        return self._inverse(self._coordinates(coords))
+
+    def _inverse(self, coords):
         root = jnp.zeros((1, 3), dtype=coords.dtype, device=self.forest.device)
         return self.forest.inverse(
             jnp.concatenate((root, coords.reshape((-1, 3))[self.atom_ids[1:]]), axis=0)
@@ -419,7 +401,7 @@ class PoseStackKinematics:
                 raise ValueError("enable JAX float64 before using float64 kinematics")
             kin_coords = coords.astype(dtype)
         return PoseCoordinates(
-            self.forest.bind(self.inverse(kin_coords)), self.atom_ids[1:], coords
+            self.forest.bind(self._inverse(kin_coords)), self.atom_ids[1:], coords
         )
 
     def resolve_move_map(self, move_map, *, _return_host=False):
@@ -438,15 +420,12 @@ class PoseStackKinematics:
         ):
             raise ValueError("MoveMap dimensions must match the prepared pose")
         data = self._host_data
-        offsets, kinds, conns = self._pose_topology
         mask = NativePosePlanner().create_minimizer_map(
             data[0],
             data[2],
             data[1],
             pose.max_n_atoms_per_pose,
-            offsets,
-            kinds,
-            conns,
+            *self._pose_topology,
             data[14],
             data[15],
             data[13],
@@ -512,17 +491,13 @@ def _node_and_atoms_resolver(pose_stack, kin):
     )
 
 
-def _node_resolver(pose_stack, kin):
-    resolve = _node_and_atoms_resolver(pose_stack, kin)
-    return lambda pose, block, torsion: resolve(pose, block, torsion)[0]
-
-
 def torsion_labels(pose_stack, kin_module, pose):
     """Author residue labels and forest nodes for bonded named torsions."""
+    resolve = _node_and_atoms_resolver(pose_stack, kin_module)
     labels, nodes = collect_torsion_labels(
         pose_stack,
         pose,
-        _node_resolver(pose_stack, kin_module),
+        lambda pose, block, torsion: resolve(pose, block, torsion)[0],
         kin_module.forest._indices.doftype,
     )
     return labels, jax.device_put(np.asarray(nodes, np.int32), jax.devices("cpu")[0])
@@ -555,10 +530,13 @@ def _apply_torsion_deltas(
                 layer_deltas = layer_torsion_deltas(
                     current_pose, requests, targets, layer
                 )
-            node_arr = np.asarray([nodes[i] for i in layer], dtype=np.int32)
-            delta_arr = np.asarray(layer_deltas, dtype=dofs.dtype)
-            dofs = dofs.at[jax.device_put(node_arr, device), BondDOFTypes.phi_c].add(
-                jax.device_put(delta_arr, device)
+            indices, updates = jax.device_put(
+                (
+                    np.asarray([nodes[i] for i in layer], np.int32),
+                    np.asarray(layer_deltas, dofs.dtype),
+                ),
+                device,
             )
+            dofs = dofs.at[indices, BondDOFTypes.phi_c].add(updates)
         current_pose = current_pose.replace(coords=mapping(dofs))
     return current_pose

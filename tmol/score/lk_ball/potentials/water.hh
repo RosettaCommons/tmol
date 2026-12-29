@@ -291,10 +291,10 @@ TMOL_DEVICE_FUNC void build_water_for_don(
       tile.block_ind, tile.block_type, d};
   int const atom = tile.rot_coord_offset + d;
   int const slot = tile.data->which_donH_for_hvy[donor];
+  Real const dist = ctx.global_params[0].lkb_water_dist;
+  auto const H = common::coord_from_shared(tile.data->coords, h);
+  auto const D = load_coord(heavy, tile, ctx, tile_start);
   if constexpr (Ctx::backward) {
-    Real const dist = ctx.global_params[0].lkb_water_dist;
-    auto const H = common::coord_from_shared(tile.data->coords, h);
-    auto const D = load_coord(heavy, tile, ctx, tile_start);
     auto const dW = build_don_water<Real>::dV(D, H, dist);
     auto const grad = pass.dE_dWxyz[atom][slot];
     accumulate_water_derivative<Dev>(pass.dE_d_pose_coords[atom], dW.dD, grad);
@@ -303,9 +303,6 @@ TMOL_DEVICE_FUNC void build_water_for_don(
         dW.dH,
         grad);
   } else {
-    Real const dist = ctx.global_params[0].lkb_water_dist;
-    auto const H = common::coord_from_shared(tile.data->coords, h);
-    auto const D = load_coord(heavy, tile, ctx, tile_start);
     pass.water_coords[atom][slot] = build_don_water<Real>::V(D, H, dist);
   }
 }

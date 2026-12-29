@@ -22,6 +22,7 @@ from tmol_core.runtime import (
 )
 
 MAX_N_ATOMS = 4
+_INT32_MAX = np.iinfo(np.int32).max
 TOPOLOGY_ARRAYS = (
     "constraint_function_inds",
     "constraint_atoms",
@@ -54,9 +55,8 @@ class ConstraintTopology:
     constraint_unique_blocks: np.ndarray
 
     def __post_init__(self):
-        if (
-            not isinstance(self.n_poses, (int, np.integer))
-            or not 0 <= self.n_poses <= np.iinfo(np.int32).max
+        if not isinstance(self.n_poses, (int, np.integer)) or not (
+            0 <= self.n_poses <= _INT32_MAX
         ):
             raise ValueError("n_poses must be a nonnegative int32 count")
 
@@ -83,7 +83,7 @@ class ConstraintTopology:
             )
         if atoms.dtype not in (np.int32, np.int64):
             raise TypeError("atom_indices must contain 32- or 64-bit integers")
-        if np.any(atoms < 0) or np.any(atoms > np.iinfo(np.int32).max):
+        if np.any(atoms < 0) or np.any(atoms > _INT32_MAX):
             raise ValueError(
                 "input pose/block/atom indices must be nonnegative int32 values"
             )
@@ -101,8 +101,7 @@ class ConstraintTopology:
                 "One or more constraints contains atoms from multiple poses"
             )
         blocks = atoms[:, :, 1]
-        changed = blocks != np.roll(blocks, 1, axis=1)
-        changed[:, 0] = False
+        changed = blocks != blocks[:, :1]
         second = blocks[np.arange(len(atoms)), np.argmax(changed, axis=1)]
         unique = np.stack((atoms[:, 0, 0], blocks[:, 0], second), axis=1)
         padded = np.full((len(atoms), MAX_N_ATOMS, 3), -1, np.int32)
@@ -145,10 +144,8 @@ class ConstraintTopology:
                 total = int(counts.sum())
                 if not total:
                     return ConstraintTopology.empty(n_out), np.empty(0, dtype=np.int64)
-                within = np.arange(total, dtype=np.int64) - np.repeat(
-                    np.cumsum(counts) - counts, counts
-                )
-                all_rows = order[np.repeat(starts, counts) + within]
+                shifts = starts - (np.cumsum(counts) - counts)
+                all_rows = order[np.arange(total) + np.repeat(shifts, counts)]
         else:
             cache: dict[int, np.ndarray] = {}
             chunks = []
@@ -158,14 +155,13 @@ class ConstraintTopology:
                     cache[key] = np.flatnonzero(np.any(c_poses == key, axis=1))
                 chunks.append(cache[key])
             counts = np.asarray([c.size for c in chunks], dtype=np.int64)
-            all_rows = np.concatenate(chunks) if chunks else np.empty(0, dtype=np.int64)
+            all_rows = np.concatenate(chunks)
         if not all_rows.size:
             return ConstraintTopology.empty(n_out), np.empty(0, dtype=np.int64)
         arrays = {k: v[all_rows] for k, v in self.arrays().items()}
         new_pose = np.repeat(np.arange(n_out, dtype=np.int32), counts)
         poses = arrays["constraint_atoms"][:, :, 0]
-        mask = poses != -1
-        poses[mask] = np.broadcast_to(new_pose[:, None], poses.shape)[mask]
+        np.copyto(poses, new_pose[:, None], where=poses != -1)
         arrays["constraint_unique_blocks"][:, 0] = new_pose
         return ConstraintTopology(n_out, **arrays), all_rows
 
@@ -229,38 +225,34 @@ def merge_constraint_functions(registries):
 
 
 def _validate_rotamer_constraint_identities(
-    atoms, actual, pose_types, rotamers, blocks
+    atoms, active_indices, pose_types, rotamers, blocks
 ):
     """Validate that constrained atoms keep their names across candidate rotamers."""
     rot_types = to_numpy(rotamers.block_type_ind_for_rot)
     offs = to_numpy(rotamers.rot_offset_for_block)
     cnts = to_numpy(rotamers.n_rots_for_block)
-    if not rot_types.size:
-        return
-    valid = cnts > 0
-    if not np.any(valid):
-        return
-    valid_p, valid_b = np.nonzero(valid)
-    valid_offs = offs[valid]
-    valid_ends = valid_offs + cnts[valid]
-    order = np.argsort(valid_offs, kind="mergesort")
-    sorted_offs = valid_offs[order]
-    sorted_ends = valid_ends[order]
-    if (
-        sorted_offs[0] < 0
-        or sorted_ends[-1] > rot_types.size
-        or (sorted_offs.size > 1 and np.any(sorted_ends[:-1] > sorted_offs[1:]))
-    ):
+
+    def validate_ranges():
         from tmol_core.pack.pose_imposition import validate_constraint_identities
 
         validate_constraint_identities(
-            atoms,
-            pose_types,
-            rot_types,
-            blocks,
-            rotamer_ranges=(offs, cnts),
+            atoms, pose_types, rot_types, blocks, rotamer_ranges=(offs, cnts)
         )
+
+    valid = cnts > 0
+    if not rot_types.size or not np.any(valid):
         return
+    valid_p, valid_b = np.nonzero(valid)
+    starts = offs[valid]
+    order = np.argsort(starts, kind="mergesort")
+    sorted_offs = starts[order]
+    sorted_ends = (starts + cnts[valid])[order]
+    if (
+        sorted_offs[0] < 0
+        or sorted_ends[-1] > rot_types.size
+        or np.any(sorted_ends[:-1] > sorted_offs[1:])
+    ):
+        return validate_ranges()
 
     # Lossless run-length compression of candidate block types per (pose, block).
     change = np.empty(rot_types.size, dtype=bool)
@@ -270,43 +262,32 @@ def _validate_rotamer_constraint_identities(
     run_idx = np.flatnonzero(change)
     slots = np.searchsorted(sorted_offs, run_idx, side="right") - 1
     in_range = (slots >= 0) & (run_idx < sorted_ends[np.maximum(slots, 0)])
-    if not np.any(in_range):
-        return
-    run_idx = run_idx[in_range]
     orig_slots = order[slots[in_range]]
-    rp = valid_p[orig_slots]
-    rb = valid_b[orig_slots]
-    rt = rot_types[run_idx]
-    orig = pose_types[rp, rb]
+    rp, rb = valid_p[orig_slots], valid_b[orig_slots]
+    rt, orig = rot_types[run_idx[in_range]], pose_types[rp, rb]
     diff = rt != orig
     if not np.any(diff):
         return
-    rp, rb, rt, orig = rp[diff], rb[diff], rt[diff], orig[diff]
-
-    act_atoms = atoms[actual]
-    has_diff = np.zeros(pose_types.shape, dtype=bool)
-    has_diff[rp, rb] = True
-    c_mask = has_diff[act_atoms[:, 0], act_atoms[:, 1]]
-    if not np.any(c_mask):
+    # Compare only candidate types at constrained sites. Reuse the site mask
+    # to restrict the atom-name checks to sites whose types actually change.
+    p, b, a = active_indices
+    sites = np.zeros(pose_types.shape, dtype=bool)
+    sites[p, b] = True
+    diff &= sites[rp, rb]
+    if not np.any(diff):
         return
-    ca = act_atoms[c_mask]
-    c_orig = pose_types[ca[:, 0], ca[:, 1]]
-    c_atom = ca[:, 2]
+    orig_c, rt_c = orig[diff], rt[diff]
+    sites.fill(False)
+    sites[rp[diff], rb[diff]] = True
+    changed = sites[p, b]
+    c_orig, c_atom = pose_types[p[changed], b[changed]], a[changed]
     atom_stride = int(c_atom.max()) + 1
     orig_atoms: dict[int, list[int]] = {}
     for key in np.unique(c_orig.astype(np.int64) * atom_stride + c_atom).tolist():
         o_i, a_i = divmod(key, atom_stride)
         orig_atoms.setdefault(o_i, []).append(a_i)
-    constrained_pb = np.zeros(pose_types.shape, dtype=bool)
-    constrained_pb[ca[:, 0], ca[:, 1]] = True
-    keep_c = constrained_pb[rp, rb]
-    orig_c = orig[keep_c]
-    rt_c = rt[keep_c]
     n_types = len(blocks)
-    if orig_c.size and (
-        np.any((orig_c < 0) | (orig_c >= n_types))
-        or np.any((rt_c < 0) | (rt_c >= n_types))
-    ):
+    if np.any((orig_c < 0) | (orig_c >= n_types) | (rt_c < 0) | (rt_c >= n_types)):
         raise IndexError("rotamer block type index out of range")
     pair_keys = np.unique(orig_c.astype(np.int64) * n_types + rt_c)
     for pk in pair_keys.tolist():
@@ -315,18 +296,7 @@ def _validate_rotamer_constraint_identities(
         sb_n = sb.n_atoms
         for a_i in orig_atoms[o_i]:
             if a_i >= sb_n or ob.atoms[a_i].name != sb.atoms[a_i].name:
-                from tmol_core.pack.pose_imposition import (
-                    validate_constraint_identities,
-                )
-
-                validate_constraint_identities(
-                    atoms,
-                    pose_types,
-                    rot_types,
-                    blocks,
-                    rotamer_ranges=(offs, cnts),
-                )
-                return
+                return validate_ranges()
 
 
 def prepare_geometric_constraint_groups(pose, constraints, *, rotamers=None):
@@ -356,10 +326,11 @@ def prepare_geometric_constraint_groups(pose, constraints, *, rotamers=None):
     actual = atoms[..., 0] >= 0
     if not np.all(actual[:, 0]) or np.any(atoms[~actual] != -1):
         raise ValueError("constraint atoms contain invalid padding")
-    p, b, a = atoms[..., 0], atoms[..., 1], atoms[..., 2]
+    p = atoms[..., 0]
     if np.any(actual & (p != p[:, :1])):
         raise ValueError("a constraint cannot contain atoms from multiple poses")
-    p_act, b_act, a_act = p[actual], b[actual], a[actual]
+    active_indices = atoms[actual].T
+    p_act, b_act, a_act = active_indices
     if (
         np.any(p_act >= n_poses)
         or np.any(b_act < 0)
@@ -379,7 +350,7 @@ def prepare_geometric_constraint_groups(pose, constraints, *, rotamers=None):
             )
         _validate_rotamer_constraint_identities(
             atoms,
-            actual,
+            active_indices,
             pose_types,
             rotamers,
             pose.packed_block_types.active_block_types,
@@ -430,9 +401,7 @@ class ConstraintSet:
         object.__setattr__(self, "device", dev)
 
     def _backend(self) -> Backend:
-        return get_runtime(
-            backend_name_for_object(self.constraint_atoms) or self._default_backend
-        )
+        return self._class_backend(self.constraint_atoms)
 
     @classmethod
     def _class_backend(cls, hint: Any = None) -> Backend:
@@ -489,8 +458,7 @@ class ConstraintSet:
                     else b.pad(p, ((0, 0), (0, width - p.shape[1])))
                 )
                 for p in params_list
-            ],
-            axis=0,
+            ]
         )
 
     @classmethod
@@ -682,10 +650,7 @@ class ConstraintSet:
                 None if pose_stack_offset is None else b.to_numpy(pose_stack_offset)
             ),
         )
-        params = cls._concat_params(
-            [cs.constraint_params for cs in present],
-            dev,
-        )
+        params = cls._concat_params([cs.constraint_params for cs in present], dev)
         return cls._from_topology(topology, params, functions, dev)
 
     def clone(self) -> ConstraintSet:

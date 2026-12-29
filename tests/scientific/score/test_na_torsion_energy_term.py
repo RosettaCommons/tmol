@@ -15,19 +15,29 @@ from tmol_core.scoring.na_torsion_reference import (
 )
 from . import pdb_pose, single_term, sugar_pucker_cycle
 
+_eq = np.testing.assert_array_equal
+
 
 @pytest.fixture
 def score(api, default_database, device):
     return single_term(api, default_database, device, "na_torsion")
 
 
-def _scorer(score, pose, per_block):
-    render = (
-        score.render_block_pair_scoring_module
+def _pose(backend, request, fixture):
+    return pdb_pose(backend, request.getfixturevalue(fixture))
+
+
+def _scorer(score, pose, per_block=False):
+    name = (
+        "render_block_pair_scoring_module"
         if per_block
-        else score.render_whole_pose_scoring_module
+        else "render_whole_pose_scoring_module"
     )
-    return render(pose).unweighted_scores
+    return getattr(score, name)(pose).unweighted_scores
+
+
+def _close(a, b, **kw):
+    np.testing.assert_allclose(a, b, equal_nan=False, **kw)
 
 
 @pytest.mark.parametrize("amplitude", [0.15, 0.35])
@@ -35,15 +45,14 @@ def _scorer(score, pose, per_block):
 def test_pucker_slots_in_scoring_and_sampling(backend, amplitude, temperature):
     from tmol_core.pack.na_sampling import na_sampling_pucker
 
-    xyz, expected = sugar_pucker_cycle(amplitude)
+    xyz, exp = sugar_pucker_cycle(amplitude)
     rings = np.arange(xyz.size // 3).reshape(-1, 5)
     # At low temperature some rotations have numerically zero weight.
     with np.errstate(over="raise", invalid="raise"):
-        sampled = na_sampling_pucker(xyz.reshape(-1, 3), rings, rings >= 0, temperature)
-    np.testing.assert_array_equal(sampled, expected)
-    weights = to_numpy(pucker_weights(backend.array(xyz, np.float32), temperature))
-    np.testing.assert_allclose(weights.sum(-1), 1, atol=2e-6)
-    np.testing.assert_array_equal(weights.argmax(-1), expected)
+        _eq(na_sampling_pucker(xyz.reshape(-1, 3), rings, rings >= 0, temperature), exp)
+    w = to_numpy(pucker_weights(backend.array(xyz, np.float32), temperature))
+    np.testing.assert_allclose(w.sum(-1), 1, atol=2e-6)
+    _eq(w.argmax(-1), exp)
 
 
 @pytest.mark.parametrize(
@@ -57,54 +66,38 @@ def test_all_na_block_types_are_scoreable(
     fixture, names, n_scored, request, backend, score
 ):
     """Loss of P at the 5' terminus removes alpha and beta only."""
-    pose = pdb_pose(backend, request.getfixturevalue(fixture))
-    score.render_whole_pose_scoring_module(pose)
-    bases, _ = backend.na_torsion_inputs(score, pose)
-    scoreable = {
-        bt.name
-        for bt, base in zip(
-            pose.packed_block_types.active_block_types, bases, strict=True
-        )
-        if base >= 0
-    }
-    for base in names:
-        for suffix in ("", ":na5prime", ":na3prime", ":na5prime:na3prime"):
-            assert base + suffix in scoreable
-    types = to_numpy(pose.block_type_ind)[0]
-    assert (bases[types[types >= 0]] >= 0).sum() == n_scored
+    p = _pose(backend, request, fixture)
+    score.render_whole_pose_scoring_module(p)
+    bases, _ = backend.na_torsion_inputs(score, p)
+    bts = p.packed_block_types.active_block_types
+    ok = {bt.name for bt, b in zip(bts, bases, strict=True) if b >= 0}
+    sufs = ("", ":na5prime", ":na3prime", ":na5prime:na3prime")
+    assert all(b + s in ok for b in names for s in sufs)
+    t = to_numpy(p.block_type_ind)[0]
+    assert (bases[t[t >= 0]] >= 0).sum() == n_scored
 
 
 @pytest.mark.parametrize("fixture", ["dna_pdb", "rna_pdb"])
 def test_scores_na_and_ignores_protein(fixture, request, ubq_pdb, backend, score):
-    def values(pdb):
-        pose = pdb_pose(backend, pdb)
-        return to_numpy(
-            score.render_whole_pose_scoring_module(pose).unweighted_scores(pose.coords)
-        )
+    def vals(pdb):
+        p = pdb_pose(backend, pdb)
+        return to_numpy(_scorer(score, p)(p.coords))
 
-    na = values(request.getfixturevalue(fixture))
-    assert na.shape == (2, 1)
-    assert np.isfinite(na).all() and (na > 0).all()
-    assert values(ubq_pdb).sum() == 0.0
+    na = vals(request.getfixturevalue(fixture))
+    assert na.shape == (2, 1) and np.isfinite(na).all() and (na > 0).all()
+    assert vals(ubq_pdb).sum() == 0.0
 
 
 @pytest.mark.parametrize("fixture", ["dna_pdb", "rna_pdb"])
 @pytest.mark.parametrize("n_poses", [1, 3, 7])
 def test_stacked_poses_scale_linearly(n_poses, fixture, request, backend, api, score):
     """The pose and block axes must stay separate when resolving atom indices."""
-    pose = pdb_pose(backend, request.getfixturevalue(fixture))
-    one = score.render_whole_pose_scoring_module(pose).unweighted_scores(pose.coords)
-    batch = api.PoseStackBuilder.from_poses([pose] * n_poses, device=backend.device)
-    scores = score.render_whole_pose_scoring_module(batch).unweighted_scores(
-        batch.coords
-    )
-    assert scores.shape == (2, n_poses)
-    np.testing.assert_allclose(
-        to_numpy(scores),
-        to_numpy(one).repeat(n_poses, axis=1),
-        rtol=1e-5,
-        equal_nan=False,
-    )
+    p = _pose(backend, request, fixture)
+    one = _scorer(score, p)(p.coords)
+    batch = api.PoseStackBuilder.from_poses([p] * n_poses, device=backend.device)
+    sc = _scorer(score, batch)(batch.coords)
+    assert sc.shape == (2, n_poses)
+    _close(to_numpy(sc), to_numpy(one).repeat(n_poses, axis=1), rtol=1e-5)
 
 
 @pytest.mark.parametrize("fixture", ["dna_pdb", "rna_pdb", "protein_dna_pdb"])
@@ -114,9 +107,9 @@ def test_native_scores_and_gradients_match_reference(
     n_poses, fixture, per_block, request, backend, api, score
 ):
     """Use distinct upstream weights to check cross-block and cross-pose indexing."""
-    one = pdb_pose(backend, request.getfixturevalue(fixture))
-    pose = api.PoseStackBuilder.from_poses([one] * n_poses, device=backend.device)
-    _assert_native_gradients(backend, score, pose, per_block)
+    one = _pose(backend, request, fixture)
+    p = api.PoseStackBuilder.from_poses([one] * n_poses, device=backend.device)
+    _assert_native_gradients(backend, score, p, per_block)
 
 
 @pytest.mark.parametrize("per_block", [False, True])
@@ -126,192 +119,160 @@ def test_native_scores_and_gradients_match_reference(
 def test_narrow_bins_match_reference(
     dna_pdb, api, backend, default_database, settings, per_block
 ):
-    scoring = default_database.scoring
-    na = scoring.na_torsion
-    globals_ = {
-        key: attr.evolve(params, **settings)
-        for key, params in na.global_parameters.items()
-    }
-    na = attr.evolve(na, global_parameters=globals_)
-    db = attr.evolve(default_database, scoring=attr.evolve(scoring, na_torsion=na))
-    score = single_term(api, db, backend.device, "na_torsion")
-    _assert_native_gradients(backend, score, pdb_pose(backend, dna_pdb), per_block)
+    ev, sc = attr.evolve, default_database.scoring
+    na = sc.na_torsion
+    gp = {k: ev(v, **settings) for k, v in na.global_parameters.items()}
+    db = ev(default_database, scoring=ev(sc, na_torsion=ev(na, global_parameters=gp)))
+    term = single_term(api, db, backend.device, "na_torsion")
+    _assert_native_gradients(backend, term, pdb_pose(backend, dna_pdb), per_block)
 
 
 def _assert_native_gradients(backend, score, pose, per_block):
-    n_poses = pose.n_poses
     native = _scorer(score, pose, per_block)
-    _, parameters = backend.na_torsion_inputs(score, pose)
+    _, params = backend.na_torsion_inputs(score, pose)
+    calc = backend.compile_reference(na_torsion_scores)
 
-    calculate = backend.compile_reference(na_torsion_scores)
+    def ref(x):
+        v = calc(x.reshape(-1, 3), *params)
+        return v if per_block else v.sum(-1)
 
-    def reference(coords):
-        values = calculate(coords.reshape(-1, 3), *parameters)
-        return values if per_block else values.sum(-1)
-
-    n = pose.max_n_blocks
-    shape = (2, n_poses, n) if per_block else (2, n_poses)
-    xp = backend.xp
-    weights = xp.linspace(
-        -1.2, 0.7, int(np.prod(shape)), device=backend.device, dtype=pose.coords.dtype
-    ).reshape(shape)
-    expected, ref_grad = backend.scorer_value_and_grad(
-        reference, pose.coords, weights=weights
-    )
+    n, xp, dev = pose.max_n_blocks, backend.xp, backend.device
+    sh = (2, pose.n_poses, n) if per_block else (2, pose.n_poses)
+    w = xp.linspace(
+        -1.2, 0.7, int(np.prod(sh)), device=dev, dtype=pose.coords.dtype
+    ).reshape(sh)
+    exp, ref_g = backend.scorer_value_and_grad(ref, pose.coords, weights=w)
     if per_block:
-        weights = weights[..., None] * xp.eye(
-            n, device=backend.device, dtype=weights.dtype
-        )
-    actual, grad = backend.scorer_value_and_grad(native, pose.coords, weights=weights)
+        w = w[..., None] * xp.eye(n, device=dev, dtype=w.dtype)
+    act, grad = backend.scorer_value_and_grad(native, pose.coords, weights=w)
     if per_block:
-        diagonal = np.diagonal(actual, axis1=-2, axis2=-1)
-        np.testing.assert_allclose(
-            actual,
-            diagonal[..., None] * np.eye(n),
-            rtol=1.3e-6,
-            atol=1e-5,
-            equal_nan=False,
-        )
-        actual = diagonal
-    np.testing.assert_allclose(actual, expected, rtol=2e-5, atol=2e-3, equal_nan=False)
-    np.testing.assert_allclose(grad, ref_grad, rtol=5e-4, atol=5e-2, equal_nan=False)
+        diag = np.diagonal(act, axis1=-2, axis2=-1)
+        _close(act, diag[..., None] * np.eye(n), rtol=1.3e-6, atol=1e-5)
+        act = diag
+    _close(act, exp, rtol=2e-5, atol=2e-3)
+    _close(grad, ref_g, rtol=5e-4, atol=5e-2)
 
 
 def test_chi_gradient_across_zero(dna_pdb, backend, score):
     """Move the base through zero degrees without moving the sugar ring."""
-    pose = pdb_pose(backend, dna_pdb)
-    native = _scorer(score, pose, False)
-    _, params = backend.na_torsion_inputs(score, pose)
+    p = pdb_pose(backend, dna_pdb)
+    native = _scorer(score, p)
+    _, params = backend.na_torsion_inputs(score, p)
     _, _, indices, valid, *_ = params
     assert valid[0, 0, CHI]
     atoms = to_numpy(indices)[0, 0, CHI]
-    xyz = to_numpy(pose.coords).astype(np.float64)
+    xyz = to_numpy(p.coords).astype(np.float64)
     a, b, c, _ = xyz[0, atoms]
     xyz[0, atoms[3]] = c + (a - b)
-    normal = np.cross(c - b, a - b)
-    direction = np.zeros_like(xyz)
-    direction[0, atoms[3]] = normal / np.linalg.norm(normal)
+    nrm = np.cross(c - b, a - b)
+    d = np.zeros_like(xyz)
+    d[0, atoms[3]] = nrm / np.linalg.norm(nrm)
 
     with backend.double_precision():
-        coords, delta = backend.array(xyz), backend.array(direction)
-        calculate = backend.compile_reference(na_torsion_scores)
+        x, dx = backend.array(xyz), backend.array(d)
+        calc = backend.compile_reference(na_torsion_scores)
 
-        def reference(x):
-            return calculate(x.reshape(-1, 3), *params).sum(-1)
+        def ref(coords):
+            return calc(coords.reshape(-1, 3), *params).sum(-1)
 
-        np.testing.assert_allclose(
-            to_numpy(native(coords)),
-            to_numpy(reference(coords)),
-            rtol=2e-5,
-            atol=2e-3,
-            equal_nan=False,
-        )
+        _close(to_numpy(native(x)), to_numpy(ref(x)), rtol=2e-5, atol=2e-3)
         # Check each score channel separately so errors cannot cancel.
-        for scorer in (native, reference):
-            for channel in range(2):
-
-                def energy(step):
-                    return scorer(coords + step * delta)[channel, 0]
-
-                backend.gradcheck(energy, 0.0, eps=1e-5, atol=1e-4, rtol=1e-4)
+        for fn in (native, ref):
+            for ch in (0, 1):
+                backend.gradcheck(
+                    lambda s, f=fn, c=ch: f(x + s * dx)[c, 0],
+                    0.0,
+                    eps=1e-5,
+                    atol=1e-4,
+                    rtol=1e-4,
+                )
 
 
 @pytest.mark.parametrize("per_block", [False, True])
 def test_native_degenerate_dihedral_has_finite_subgradient(
     dna_pdb, backend, score, per_block
 ):
-    pose = pdb_pose(backend, dna_pdb)
-    scorer = _scorer(score, pose, per_block)
-    _, (_, _, indices, valid, *_) = backend.na_torsion_inputs(score, pose)
-    atoms = to_numpy(indices)[to_numpy(valid)][0]
-    coords = to_numpy(pose.coords).copy()
-    coords.reshape(-1, 3)[atoms] = [[0, 0, 0], [1, 0, 0], [2, 0, 0], [3, 0, 0]]
-    values, grad = backend.scorer_value_and_grad(scorer, backend.array(coords))
-    assert np.isfinite(values).all() and np.isfinite(grad).all()
+    p = pdb_pose(backend, dna_pdb)
+    sc = _scorer(score, p, per_block)
+    _, (_, _, idx, val, *_) = backend.na_torsion_inputs(score, p)
+    x = to_numpy(p.coords).copy()
+    x.reshape(-1, 3)[to_numpy(idx)[to_numpy(val)][0]] = np.c_[
+        np.arange(4), np.zeros((4, 2))
+    ]
+    vals, grad = backend.scorer_value_and_grad(sc, backend.array(x))
+    assert np.isfinite(vals).all() and np.isfinite(grad).all()
 
 
 @pytest.mark.parametrize("fixture", ["dna_pdb", "rna_pdb"])
 def test_subterms_sum_to_the_totals(fixture, request, backend, score):
-    pose = pdb_pose(backend, request.getfixturevalue(fixture))
-    scorer = score.render_whole_pose_scoring_module(pose)
-    _, params = backend.na_torsion_inputs(score, pose)
-    base, mask, *tables, w_bb, w_chi, w_sugar, temperature, sdev = params
-    bb, chi, sugar, well = backend.compile_reference(na_torsion_subterms)(
-        pose.coords.reshape(-1, 3), base, mask, *tables, temperature, sdev
+    p = _pose(backend, request, fixture)
+    tot = to_numpy(_scorer(score, p)(p.coords))
+    _, params = backend.na_torsion_inputs(score, p)
+    base, mask, *tbl, w_bb, w_chi, w_sug, temp, sdev = params
+    bb, chi, sug, well = backend.compile_reference(na_torsion_subterms)(
+        p.coords.reshape(-1, 3), base, mask, *tbl, temp, sdev
     )
     poly = to_numpy(base).clip(min=0) // N_BASE_PER_POLYMER
-    harmonic = w_bb[poly] * bb + w_chi[poly] * chi + w_sugar[poly] * sugar
-    total = to_numpy(scorer.unweighted_scores(pose.coords))
-    for row, combined in enumerate((harmonic, well)):
-        np.testing.assert_allclose(
-            to_numpy(combined)[to_numpy(mask)].sum(),
-            total[row, 0],
-            rtol=1e-5,
-            equal_nan=False,
-        )
-    for sub in (bb, chi, sugar, well):
-        assert (to_numpy(sub) > 0).any()
+    harm = w_bb[poly] * bb + w_chi[poly] * chi + w_sug[poly] * sug
+    m = to_numpy(mask)
+    for r, comb in enumerate((harm, well)):
+        _close(to_numpy(comb)[m].sum(), tot[r, 0], rtol=1e-5)
+    assert all((to_numpy(s) > 0).any() for s in (bb, chi, sug, well))
 
 
 def test_rotamer_energies_match_the_pose_energies(protein_dna_pdb, backend, api, score):
     """Include-current rotamers retain torsions reaching into neighboring blocks."""
-    pose = pdb_pose(backend, protein_dna_pdb)
-    task = PackerTask(pose, PackerPalette())
+    p = pdb_pose(backend, protein_dna_pdb)
+    task = PackerTask(p, PackerPalette())
     task.restrict_to_repacking()
     task.add_conformer_sampler(api.pack.IncludeCurrentSampler())
-    pose, rotamers = api.pack.build_rotamers(
-        pose, SetPackerTask.from_packer_task(task), pose.packed_block_types.chem_db
-    )
-    scorer = score.render_rotamer_scoring_module(pose, rotamers)
-    values, (p, i, j) = backend.sparse_scores(scorer, rotamers.coords)
-    per_block = to_numpy(score.render_block_pair_scoring_module(pose)(pose.coords))
-    poses = to_numpy(rotamers.pose_for_rot)
-    blocks = to_numpy(rotamers.block_ind_for_rot)
-    per_rot = np.zeros(len(poses), dtype=values.dtype)
-    diagonal = (i == j) & (p == poses[i])
-    np.add.at(per_rot, i[diagonal], values[diagonal])
-    expected = per_block[poses, blocks, blocks]
-    dna = expected > 0
+    st = SetPackerTask.from_packer_task(task)
+    p, rots = api.pack.build_rotamers(p, st, p.packed_block_types.chem_db)
+    mod = score.render_rotamer_scoring_module(p, rots)
+    vals, (pi, i, j) = backend.sparse_scores(mod, rots.coords)
+    pb = to_numpy(score.render_block_pair_scoring_module(p)(p.coords))
+    ps, bs = to_numpy(rots.pose_for_rot), to_numpy(rots.block_ind_for_rot)
+    per_rot, diag = np.zeros(len(ps), dtype=vals.dtype), (i == j) & (pi == ps[i])
+    np.add.at(per_rot, i[diag], vals[diag])
+    exp = pb[ps, bs, bs]
+    dna = exp > 0
     assert dna.any()
-    np.testing.assert_allclose(
-        per_rot[dna], expected[dna], rtol=1e-3, atol=1e-3, equal_nan=False
-    )
+    _close(per_rot[dna], exp[dna], rtol=1e-3, atol=1e-3)
 
 
 @pytest.mark.parametrize("delta", [-180.0, -179.9, 0.0, 179.9, 180.0, 360.0])
 def test_wrap_degrees_range(backend, delta):
-    angle = _wrap_degrees(backend.array(delta, np.float32))
-    assert -180.0 <= float(angle) < 180.0
+    assert -180.0 <= float(_wrap_degrees(backend.array(delta, np.float32))) < 180.0
 
 
 def test_interaction_only_omits_diagonal_na_torsions(
     dna_pdb, backend, default_database, score
 ):
-    pose = pdb_pose(backend, dna_pdb)
+    p = pdb_pose(backend, dna_pdb)
     if backend.framework == "torch":
         from tests.scientific.execution import setup_torch_term
         from tmol.score.common._scoring_module import ZeroTermPoseScoringModule
 
-        term = setup_torch_term("NaTorsionEnergyTerm", default_database, pose)
-        module = term.render_block_pair_scoring_module(pose, interaction_only=True)
-        assert isinstance(module, ZeroTermPoseScoringModule)
-        values = module(pose.coords)
+        term = setup_torch_term("NaTorsionEnergyTerm", default_database, p)
+        mod = term.render_block_pair_scoring_module(p, interaction_only=True)
+        assert isinstance(mod, ZeroTermPoseScoringModule)
+        vals = mod(p.coords)
     else:
-        module = score.render_block_pair_scoring_module(pose, interaction_only=True)
-        values = module.unweighted_scores(pose.coords)
-    assert values.shape == (2, pose.n_poses, pose.max_n_blocks, pose.max_n_blocks)
-    assert not np.count_nonzero(to_numpy(values))
+        mod = score.render_block_pair_scoring_module(p, interaction_only=True)
+        vals = mod.unweighted_scores(p.coords)
+    assert vals.shape == (2, p.n_poses, p.max_n_blocks, p.max_n_blocks)
+    assert not np.count_nonzero(to_numpy(vals))
 
 
 @pytest.mark.parametrize("fixture", ["dna_pdb", "rna_pdb"])
 def test_gradcheck(fixture, request, backend, default_database):
-    pose = pdb_pose(backend, request.getfixturevalue(fixture))
-    module = backend.term_renderer("na_torsion", default_database, pose)()
+    p = _pose(backend, request, fixture)
+    mod = backend.term_renderer("na_torsion", default_database, p)()
     with backend.double_precision():
-        coords = backend.array(to_numpy(pose.coords), np.float64)
-
-        def score_head(head):
-            return module(backend.xp.concatenate((head, coords[:, 40:]), axis=1)).sum()
+        x = backend.array(to_numpy(p.coords), np.float64)
 
         # High curvature requires a small step. Check all 120 components.
-        backend.gradcheck(score_head, coords[:, :40], eps=1e-6, atol=1e-4, rtol=1e-3)
+        def fn(h):
+            return mod(backend.xp.concatenate((h, x[:, 40:]), axis=1)).sum()
+
+        backend.gradcheck(fn, x[:, :40], eps=1e-6, atol=1e-4, rtol=1e-3)

@@ -9,8 +9,8 @@ as guarded replacements.
 """
 
 from dataclasses import dataclass, replace
-from itertools import combinations
 from graphlib import TopologicalSorter
+from itertools import combinations
 import json
 import math
 
@@ -29,8 +29,13 @@ from tmol_core.database.cartbonded import (
 from tmol_core.ligand import _connection_params as connection
 from tmol_core.ligand._atom_typing import _assign_tmol_atom_types
 from tmol_core.ligand._conjugation_patches import CONNECTION_PREFIX
+from tmol_core.ligand._connection_params import _hydrogens
 from tmol_core.ligand._graph_utils import _atom_type_elements
-from tmol_core.ligand._parameter_replacements import _baseline_charges, _local_identity
+from tmol_core.ligand._parameter_replacements import (
+    _atom_charge_index,
+    _baseline_charges,
+    _local_identity,
+)
 from tmol_core.ligand._residue_builder import _is_planar_resonance_bond
 
 
@@ -56,63 +61,26 @@ class ConjugateContextConflict(ValueError):
 
 
 def _disconnected_model(model):
-    array = model.atom_array.copy()
-    molecule = Chem.RWMol(model.molecule)
-    # Explicit bond orders let detached aromatic nitrogens recover their H.
+    array, molecule = model.atom_array.copy(), Chem.RWMol(model.molecule)
     Chem.Kekulize(molecule, clearAromaticFlags=True)
     mapping = {int(i): j for j, i in enumerate(model.source_atom_indices) if i >= 0}
     for a, b, _ in model.connections:
-        array.bonds.remove_bond(mapping[a], mapping[b])
-        molecule.RemoveBond(mapping[a], mapping[b])
-        # Detached comparison fragments complete the endpoints' open valences.
-        for index in (mapping[a], mapping[b]):
+        ia, ib = mapping[a], mapping[b]
+        array.bonds.remove_bond(ia, ib)
+        molecule.RemoveBond(ia, ib)
+        for index in (ia, ib):
             atom = molecule.GetAtomWithIdx(index)
-            atom.SetNoImplicit(False)
-            # Isolated halides are MMFF-typable; hydrogen halides are not.
-            if atom.GetDegree() == 0 and atom.GetAtomicNum() in (9, 17, 35, 53):
+            halide = atom.GetDegree() == 0 and atom.GetAtomicNum() in (9, 17, 35, 53)
+            atom.SetNoImplicit(halide)
+            if halide:
                 atom.SetFormalCharge(-1)
                 atom.SetNumExplicitHs(0)
-                atom.SetNoImplicit(True)
     Chem.SanitizeMol(molecule)
     return replace(model, atom_array=array, molecule=molecule.GetMol())
 
 
-def _hydrogens(mol, index):
-    return sorted(
-        n.GetIdx()
-        for n in mol.GetAtomWithIdx(index).GetNeighbors()
-        if n.GetAtomicNum() == 1
-    )
-
-
-def _atomic_state(atom):
-    return (
-        atom.GetFormalCharge(),
-        str(atom.GetHybridization()),
-        atom.GetIsAromatic(),
-        tuple(sorted(str(b.GetBondType()) for b in atom.GetBonds())),
-    )
-
-
-def _typing(mol):
-    # The classifier may update perception; retain the force-field molecule.
-    return {a.index: a.atom_type for a in _assign_tmol_atom_types(Chem.Mol(mol))}
-
-
-def _equivalent_hydrogens(mol, props, indices):
-    # Generated H atoms have no persistent names. Matching them by a parent
-    # is justified only when that parent's H atoms have equivalent parameters.
-    states = {
-        (props.GetMMFFAtomType(i), round(props.GetMMFFPartialCharge(i), 12))
-        for i in indices
-    }
-    if len(states) > 1:
-        raise ValueError("Conjugate reference hydrogens are not parameter-equivalent")
-
-
-def _reference_mapping(
-    mol, props, heavy_map, before, mapping, restype, neighbors, elements
-):
+def _reference_mapping(after, before, mapping, restype, neighbors, elements):
+    mol, props, heavy_map = after
     free_mol, free_props, free_heavy = before
     to_source = {v: k for k, v in heavy_map.items()}
     free_mapping, removed = {}, {}
@@ -120,16 +88,26 @@ def _reference_mapping(
     for name, index in mapping.items():
         if mol.GetAtomWithIdx(index).GetAtomicNum() == 1:
             continue
-        other = free_heavy[to_source[index]]
-        free_mapping[name] = other
+        other = free_mapping[name] = free_heavy[to_source[index]]
         full_h, free_h = _hydrogens(mol, index), _hydrogens(free_mol, other)
-        _equivalent_hydrogens(mol, props, full_h)
-        _equivalent_hydrogens(free_mol, free_props, free_h)
-        names = sorted(n for n in neighbors[name] if atom_elements[n] == "H")
+        if any(
+            len(
+                {
+                    (pr.GetMMFFAtomType(i), round(pr.GetMMFFPartialCharge(i), 12))
+                    for i in hs
+                }
+            )
+            > 1
+            for pr, hs in ((props, full_h), (free_props, free_h))
+        ):
+            raise ValueError(
+                "Conjugate reference hydrogens are not parameter-equivalent"
+            )
         if len(free_h) < len(full_h):
             raise ValueError(
                 f"Conjugate chemistry adds hydrogens at {restype.name},{name}"
             )
+        names = sorted(n for n in neighbors[name] if atom_elements[n] == "H")
         if len(names) == len(full_h):
             free_mapping.update(zip(names, free_h))
         removed[name] = sum(
@@ -155,12 +133,10 @@ def _correct_bonds(rt, mol, mapping, typing, roots):
             bonds.append((first, second, order, *flags))
             continue
         i, j = mapping[first], mapping[second]
-        bond = mol.GetBondBetweenAtoms(i, j)
-        order = _order_name(order)
+        bond, order = mol.GetBondBetweenAtoms(i, j), _order_name(order)
         target = order if bond.GetIsAromatic() else str(bond.GetBondType())
         # Recheck acyclic resonance at the attachment and at previously
-        # delocalized bonds. A change to the lookup order alone must not
-        # change the physical atom types.
+        # delocalized bonds without letting lookup order change physical types.
         attachment = order == "SINGLE" and (first in roots or second in roots)
         if (
             target == "SINGLE"
@@ -177,59 +153,53 @@ def _correct_bonds(rt, mol, mapping, typing, roots):
 
 
 def _correct_atoms(
-    mol,
-    free_mol,
-    typing,
-    free_typing,
-    mapping,
-    free_mapping,
-    rt,
-    neighbors,
-    rosetta,
-    *,
-    preserve_conjugate_types,
-    roots,
-    bond_changes,
+    mols, typings, maps, rt, neighbors, rosetta, roots, bond_changes, preserve
 ):
-    original_types = {a.name: a.atom_type for a in rt.atoms}
-    changed = {
-        name
-        for name, i in mapping.items()
-        if name in free_mapping
-        and (
+    mol, free_mol = mols
+    typing, free_typing = typings
+    mapping, free_mapping = maps
+    orig = {a.name: a.atom_type for a in rt.atoms}
+
+    def state_diff(i, j):
+        s0, s1 = (
             (
-                original_types[name] not in rosetta
-                and typing[i] != free_typing[free_mapping[name]]
+                a.GetFormalCharge(),
+                str(a.GetHybridization()),
+                a.GetIsAromatic(),
+                tuple(sorted(str(b.GetBondType()) for b in a.GetBonds())),
             )
-            or _atomic_state(mol.GetAtomWithIdx(i))
-            != _atomic_state(free_mol.GetAtomWithIdx(free_mapping[name]))
+            for a in (mol.GetAtomWithIdx(i), free_mol.GetAtomWithIdx(j))
         )
-    }
-    # Every torsion involving a changed central atom has its endpoints within
-    # two bonds. Include H neighbors so amide impropers can match HN.
-    local = roots | changed | bond_changes
+        return s0 != s1
+
+    local = (
+        roots
+        | bond_changes
+        | {
+            name
+            for name, i in mapping.items()
+            if (j := free_mapping.get(name)) is not None
+            and (
+                (orig[name] not in rosetta and typing[i] != free_typing[j])
+                or state_diff(i, j)
+            )
+        }
+    )
+    # Every torsion involving a changed central atom has endpoints within 2 bonds.
     for _ in range(2):
         local |= {n for name in tuple(local) for n in neighbors[name]}
     atoms = []
     for atom in rt.atoms:
-        if atom.name not in local or atom.name not in mapping:
+        name = atom.name
+        if name not in local or name not in mapping:
             atoms.append(atom)
             continue
-        i, j = mapping[atom.name], free_mapping.get(atom.name)
-        # Conjugation patches already select the database's physical type for
-        # their attachment atom. The connected model supplies its generic
-        # torsion reference without replacing that explicit Rosetta choice.
-        physical = atom.atom_type
+        i, j, physical = mapping[name], free_mapping.get(name), atom.atom_type
         if (
-            atom.name in bond_changes
-            or (atom.name in roots and not preserve_conjugate_types)
+            name in bond_changes
+            or (name in roots and not preserve)
             or physical not in rosetta
-            or (
-                atom.name not in roots
-                and j is not None
-                and _atomic_state(mol.GetAtomWithIdx(i))
-                != _atomic_state(free_mol.GetAtomWithIdx(j))
-            )
+            or (name not in roots and j is not None and state_diff(i, j))
         ):
             physical = typing[i]
         atoms.append(
@@ -242,46 +212,49 @@ def _correct_atoms(
     return tuple(atoms)
 
 
+_BONDED_FIELDS = (
+    ("length_parameters", 2),
+    ("angle_parameters", 3),
+    ("torsion_parameters", 4),
+    ("hxltorsion_parameters", 4),
+    ("improper_parameters", 4),
+)
+
+
 def _correct_bonded(
-    mol,
-    props,
-    before,
-    mapping,
-    free_mapping,
-    rt,
-    atoms,
-    neighbors,
-    baseline,
-    rosetta,
-    *,
-    parameter_source,
-    bond_changes,
+    after, before, maps, rt, atoms, neighbors, baseline, rosetta, source, bond_changes
 ):
+    mol, props, _ = after
     free_mol, free_props, _ = before
-    conversion = connection.MMFF_HARMONIC_CONVERSION
+    mapping, free_mapping = maps
+    use_harmonic = source == "mmff94-harmonic"
     changed = {2: {}, 3: {}}
-    paths = (
-        (name, other)
-        for name, adjacent in neighbors.items()
-        for other in adjacent
-        if name < other
+    bond_paths = ((a, b) for a, adj in neighbors.items() for b in adj if a < b)
+    angle_paths = (
+        (a, c, b) for c, adj in neighbors.items() for a, b in combinations(adj, 2)
     )
-    angles = (
-        (a, center, b)
-        for center, adjacent in neighbors.items()
-        for a, b in combinations(adjacent, 2)
-    )
-    for size, source, method, rowtype in (
-        (2, paths, "GetMMFFBondStretchParams", LengthGroup),
-        (3, angles, "GetMMFFAngleBendParams", AngleGroup),
+    for size, paths, method, rowtype, default_k in (
+        (
+            2,
+            bond_paths,
+            "GetMMFFBondStretchParams",
+            LengthGroup,
+            connection.GENERATED_LENGTH_K,
+        ),
+        (
+            3,
+            angle_paths,
+            "GetMMFFAngleBendParams",
+            AngleGroup,
+            connection.GENERATED_ANGLE_K,
+        ),
     ):
-        for path in source:
+        get_full, get_free = getattr(props, method), getattr(free_props, method)
+        for path in paths:
             if any(n not in mapping or n not in free_mapping for n in path):
                 continue
-            full = getattr(props, method)(mol, *(mapping[n] for n in path))
-            free = getattr(free_props, method)(
-                free_mol, *(free_mapping[n] for n in path)
-            )
+            full = get_full(mol, *(mapping[n] for n in path))
+            free = get_free(free_mol, *(free_mapping[n] for n in path))
             if full is None or free is None:
                 raise ValueError(f"Missing local MMFF parameter for {rt.name},{path}")
             if full != free or bond_changes.intersection(path):
@@ -289,38 +262,32 @@ def _correct_bonded(
                     *path,
                     x0=full[2] if size == 2 else math.radians(full[2]),
                     K=(
-                        conversion * full[1]
-                        if parameter_source == "mmff94-harmonic"
-                        else (
-                            connection.GENERATED_LENGTH_K
-                            if size == 2
-                            else connection.GENERATED_ANGLE_K
-                        )
+                        connection.MMFF_HARMONIC_CONVERSION * full[1]
+                        if use_harmonic
+                        else default_k
                     ),
                 )
-    present = {a.name for a in atoms}
     physical = {a.name: a.atom_type for a in atoms}
-    old_types = {a.name: a.atom_type for a in rt.atoms}
     transferred = {
-        n for n in present if old_types[n] in rosetta and physical[n] not in rosetta
+        a.name
+        for a in rt.atoms
+        if a.atom_type in rosetta and physical[a.name] not in rosetta
     }
     fields = {}
-    for field, size in (
-        ("length_parameters", 2),
-        ("angle_parameters", 3),
-        ("torsion_parameters", 4),
-        ("hxltorsion_parameters", 4),
-        ("improper_parameters", 4),
-    ):
+    for field, size in _BONDED_FIELDS:
         retained = []
         for row in getattr(baseline, field):
             path = tuple(getattr(row, f"atm{i}") for i in range(1, size + 1))
-            if any(not n.startswith("+") and n not in present for n in path):
-                continue
-            if size < 4 and min(path, path[::-1]) in changed[size]:
-                continue
-            ownership = path[2:3] if field == "improper_parameters" else path[1:3]
-            if size == 4 and transferred.intersection(ownership):
+            if (
+                any(not n.startswith("+") and n not in physical for n in path)
+                or (size < 4 and min(path, path[::-1]) in changed[size])
+                or (
+                    size == 4
+                    and transferred.intersection(
+                        path[2:3] if field == "improper_parameters" else path[1:3]
+                    )
+                )
+            ):
                 continue
             retained.append(row)
         if size < 4:
@@ -330,80 +297,61 @@ def _correct_bonded(
 
 
 def _correct_icoors(rt, mol, props, mapping, neighbors, atoms, bonded, baseline):
-    """Use local atom targets and residue-local connection frames for construction.
-
-    Partner-specific bond geometry belongs to connection-pair records. Group
-    packing measures those bonds from the pose, not the virtual port coordinates.
-    """
-    previous_lengths = set(baseline.length_parameters)
-    previous_angles = set(baseline.angle_parameters)
+    """Use local atom targets and residue-local connection frames for construction."""
+    prev_len, prev_ang = set(baseline.length_parameters), set(baseline.angle_parameters)
     lengths = {
         frozenset((r.atm1, r.atm2)): r.x0
         for r in bonded.length_parameters
-        if r not in previous_lengths
+        if r not in prev_len
     }
     angles = {
         min((r.atm1, r.atm2, r.atm3), (r.atm3, r.atm2, r.atm1)): r.x0
         for r in bonded.angle_parameters
-        if r not in previous_angles
+        if r not in prev_ang
     }
     icoors = {ic.name: ic for ic in rt.icoors}
-    chemical_type = {a.name: a.genbonded_type or a.atom_type for a in atoms}
+    chem_type = {a.name: a.genbonded_type or a.atom_type for a in atoms}
     for ic in rt.icoors:
-        values = {}
-        length = lengths.get(frozenset((ic.name, ic.parent)))
-        if length is not None:
-            values["d"] = length
+        vals = {}
+        if (length := lengths.get(frozenset((ic.name, ic.parent)))) is not None:
+            vals["d"] = length
         key = (ic.name, ic.parent, ic.grand_parent)
-        angle = angles.get(min(key, key[::-1]))
-        if angle is not None:
-            values["theta"] = math.pi - angle
-        if values:
-            icoors[ic.name] = attr.evolve(ic, **values)
+        if (angle := angles.get(min(key, key[::-1]))) is not None:
+            vals["theta"] = math.pi - angle
+        if vals:
+            icoors[ic.name] = attr.evolve(ic, **vals)
+
+    def is_h(name):
+        return mol.GetAtomWithIdx(mapping[name]).GetAtomicNum() == 1
+
     for conn in rt.connections:
         if not conn.name.startswith(CONNECTION_PREFIX):
             continue
-        root = mapping[conn.atom]
-        ic = icoors[conn.name]
-        heavy = [
-            n
-            for n in neighbors[conn.atom]
-            if mol.GetAtomWithIdx(mapping[n]).GetAtomicNum() > 1
-        ]
+        root, ic = mapping[conn.atom], icoors[conn.name]
+        heavy = [n for n in neighbors[conn.atom] if not is_h(n)]
+        hydrogens = [n for n in neighbors[conn.atom] if is_h(n)]
         grand = ic.grand_parent if ic.grand_parent in heavy else next(iter(heavy), None)
+        is_nad = chem_type[conn.atom] == "Nad"
         if grand is None:
-            if chemical_type[conn.atom] != "Nad":
-                # A terminal one-heavy-atom component gets its hydrogen plane
-                # from the partner, like a one-heavy-atom polymer cap.
-                if len(neighbors[conn.atom]) == 1:
-                    hydrogen = neighbors[conn.atom][0]
-                    icoors[hydrogen] = attr.evolve(
-                        icoors[hydrogen],
-                        grand_parent=conn.name,
-                        great_grand_parent=conn.atom,
-                        theta=ic.theta,
-                    )
-                continue
-            raise ValueError(
-                f"No heavy attachment construction frame at {rt.name},{conn.name}"
-            )
-        hydrogens = [
-            n
-            for n in neighbors[conn.atom]
-            if mol.GetAtomWithIdx(mapping[n]).GetAtomicNum() == 1
-        ]
-        if grand != ic.grand_parent or (
-            chemical_type[conn.atom] == "Nad" and ic.great_grand_parent in hydrogens
-        ):
-            # Keep the template's attachment direction while replacing an H
-            # frame dependency with a stable heavy neighbor.
+            if is_nad:
+                raise ValueError(
+                    f"No heavy attachment construction frame at {rt.name},{conn.name}"
+                )
+            if len(neighbors[conn.atom]) == 1:
+                h = neighbors[conn.atom][0]
+                icoors[h] = attr.evolve(
+                    icoors[h],
+                    grand_parent=conn.name,
+                    great_grand_parent=conn.atom,
+                    theta=ic.theta,
+                )
+            continue
+        if grand != ic.grand_parent or (is_nad and ic.great_grand_parent in hydrogens):
             great = next(
                 (
                     n
                     for n in neighbors[grand]
-                    if n != conn.atom
-                    and n in mapping
-                    and mol.GetAtomWithIdx(mapping[n]).GetAtomicNum() > 1
+                    if n != conn.atom and n in mapping and not is_h(n)
                 ),
                 None,
             )
@@ -413,57 +361,39 @@ def _correct_icoors(rt, mol, props, mapping, neighbors, atoms, bonded, baseline)
                 )
             xyz = full_ideal_coords(rt)
             frame = _frame_from_coords(xyz[great], xyz[grand], xyz[conn.atom])
-            vector = xyz[conn.name] - xyz[conn.atom]
-            phi = math.atan2(
-                -float(vector @ frame[:3, 0]), float(vector @ frame[:3, 1])
-            )
+            vec = xyz[conn.name] - xyz[conn.atom]
+            phi = math.atan2(-float(vec @ frame[:3, 0]), float(vec @ frame[:3, 1]))
             ic = attr.evolve(ic, grand_parent=grand, great_grand_parent=great, phi=phi)
         icoors[conn.name] = ic
-        # A one-H amide must use the actual partner connection as its plane
-        # reference. A frame on the old amine's sidechain cannot enforce this.
-        if chemical_type[conn.atom] == "Nad":
-            if len(hydrogens) == 1 and len(heavy) == 1:
-                name = hydrogens[0]
-                bond = props.GetMMFFBondStretchParams(mol, root, mapping[name])
-                angle = props.GetMMFFAngleBendParams(
-                    mol, mapping[grand], root, mapping[name]
-                )
-                icoors[name] = attr.evolve(
-                    icoors[name],
-                    parent=conn.atom,
-                    grand_parent=grand,
-                    great_grand_parent=conn.name,
-                    phi=math.pi,
-                    theta=math.pi - math.radians(angle[2]),
-                    d=bond[2],
-                )
-    # The original first three coordinates define the rigid frame. Reorder the
-    # remaining construction dependencies so a connection can precede its H.
+        if is_nad and len(hydrogens) == 1 and len(heavy) == 1:
+            name = hydrogens[0]
+            bond = props.GetMMFFBondStretchParams(mol, root, mapping[name])
+            angle = props.GetMMFFAngleBendParams(
+                mol, mapping[grand], root, mapping[name]
+            )
+            icoors[name] = attr.evolve(
+                icoors[name],
+                parent=conn.atom,
+                grand_parent=grand,
+                great_grand_parent=conn.name,
+                phi=math.pi,
+                theta=math.pi - math.radians(angle[2]),
+                d=bond[2],
+            )
     anchors = {ic.name for ic in rt.icoors[:3]}
-    graph = {
-        name: {ic.parent, ic.grand_parent, ic.great_grand_parent} - anchors
-        for name, ic in icoors.items()
-        if name not in anchors
-    }
-    order = list(TopologicalSorter(graph).static_order())
+    order = TopologicalSorter(
+        {
+            n: {ic.parent, ic.grand_parent, ic.great_grand_parent} - anchors
+            for n, ic in icoors.items()
+            if n not in anchors
+        }
+    ).static_order()
     return tuple(icoors[ic.name] for ic in rt.icoors[:3]) + tuple(
-        icoors[name] for name in order
+        icoors[n] for n in order
     )
 
 
-def _corrected_residue_names(connection_params):
-    previously_corrected = set()
-    for record in connection_params:
-        try:
-            metadata = json.loads(record.provenance)
-        except (ValueError, TypeError):
-            continue
-        if isinstance(metadata, dict) and "local_conjugate" in metadata:
-            previously_corrected.update((record.block_type1, record.block_type2))
-    return previously_corrected
-
-
-def _generate_conjugate_parameters(
+def _generate_conjugate_parameters(  # noqa: C901
     atom_array,
     parameter_database,
     *,
@@ -488,119 +418,114 @@ def _generate_conjugate_parameters(
     existing = tuple(existing)
     protected = {name for r in existing for name in (r.block_type1, r.block_type2)}
     elements = _atom_type_elements(parameter_database.chemical)
-    charge_index = {
-        (p.res, p.atom): p.charge
-        for p in parameter_database.scoring.elec.atom_charge_parameters
-    }
+    charge_index = _atom_charge_index(parameter_database)
     rosetta = parameter_database.scoring.genbonded.rosetta_typed
-    rows = {}
-    previously_corrected = _corrected_residue_names(
-        parameter_database.scoring.cartbonded.connection_params
-    )
+    records = parameter_database.scoring.cartbonded.residue_params
+    rows, previously_corrected = {}, set()
+    for record in parameter_database.scoring.cartbonded.connection_params:
+        try:
+            metadata = json.loads(record.provenance)
+        except (ValueError, TypeError):
+            continue
+        if isinstance(metadata, dict) and "local_conjugate" in metadata:
+            previously_corrected.update((record.block_type1, record.block_type2))
 
     def consume(model, mol, props, heavy_map, candidates, mappings, adjacency):
-        candidates = {
-            ri: [rt for rt in types if rt.name not in protected]
+        targets = [
+            (ri, rt)
             for ri, types in candidates.items()
-        }
-        if not any(candidates.values()):
+            for rt in types
+            if rt.name not in protected
+        ]
+        if not targets:
             return
+        after = (mol, props, heavy_map)
         before = connection._parameterized_model(_disconnected_model(model), ph)
         free_mol, free_props, free_heavy = before
-        typing, free_typing = _typing(mol), _typing(free_mol)
-        cap_delta = 0.0
-        for local, source in (
-            enumerate(model.source_atom_indices) if charge_delta else ()
-        ):
-            if source >= 0:
-                continue
-            i, j = heavy_map[local], free_heavy[local]
-            cap_delta += props.GetMMFFPartialCharge(
-                i
-            ) - free_props.GetMMFFPartialCharge(j)
-            cap_delta += sum(props.GetMMFFPartialCharge(h) for h in _hydrogens(mol, i))
-            cap_delta -= sum(
-                free_props.GetMMFFPartialCharge(h) for h in _hydrogens(free_mol, j)
-            )
-        if abs(cap_delta) > 1e-8:
-            raise ValueError(
-                "Local conjugate charge correction changes artificial cap charges"
-            )
-        for ri, types in candidates.items():
-            for rt in types:
-                if rt.name in previously_corrected:
-                    raise ValueError(
-                        f"Conjugate parameters already corrected for {rt.name}; "
-                        "generate from the uncorrected baseline"
-                    )
-                mapping, neighbors = mappings[ri, rt.name], adjacency[rt.name]
-                free_mapping, removed = _reference_mapping(
-                    mol, props, heavy_map, before, mapping, rt, neighbors, elements
+        typings = tuple(
+            {a.index: a.atom_type for a in _assign_tmol_atom_types(Chem.Mol(m))}
+            for m in (mol, free_mol)
+        )
+        if charge_delta:
+            cap_delta = sum(
+                props.GetMMFFPartialCharge(i)
+                - free_props.GetMMFFPartialCharge(j)
+                + sum(props.GetMMFFPartialCharge(h) for h in _hydrogens(mol, i))
+                - sum(
+                    free_props.GetMMFFPartialCharge(h) for h in _hydrogens(free_mol, j)
                 )
-                baseline_charges = _baseline_charges(charge_index, rt)
-                charges = baseline_charges.copy() if charge_delta else baseline_charges
-                for name, i in mapping.items() if charge_delta else ():
-                    if name not in free_mapping:
-                        continue
-                    delta = (
-                        props.GetMMFFPartialCharge(i)
-                        - free_props.GetMMFFPartialCharge(free_mapping[name])
-                        - removed.get(name, 0.0)
-                    )
-                    if abs(delta) > 1e-12:
+                for local, source in enumerate(model.source_atom_indices)
+                if source < 0
+                for i, j in ((heavy_map[local], free_heavy[local]),)
+            )
+            if abs(cap_delta) > 1e-8:
+                raise ValueError(
+                    "Local conjugate charge correction changes artificial cap charges"
+                )
+        for ri, rt in targets:
+            if rt.name in previously_corrected:
+                raise ValueError(
+                    f"Conjugate parameters already corrected for {rt.name}; "
+                    "generate from the uncorrected baseline"
+                )
+            mapping, neighbors = mappings[ri, rt.name], adjacency[rt.name]
+            free_mapping, removed = _reference_mapping(
+                after, before, mapping, rt, neighbors, elements
+            )
+            base_q = _baseline_charges(charge_index, rt)
+            charges = base_q.copy() if charge_delta else base_q
+            if charge_delta:
+                for name, i in mapping.items():
+                    if (j := free_mapping.get(name)) is not None and abs(
+                        delta := (
+                            props.GetMMFFPartialCharge(i)
+                            - free_props.GetMMFFPartialCharge(j)
+                            - removed.get(name, 0.0)
+                        )
+                    ) > 1e-12:
                         charges[name] += delta
-                roots = {
-                    c.atom
-                    for c in rt.connections
-                    if c.name.startswith(CONNECTION_PREFIX)
-                }
-                bonds, bond_changes = _correct_bonds(rt, mol, mapping, typing, roots)
-                atoms = _correct_atoms(
-                    mol,
-                    free_mol,
-                    typing,
-                    free_typing,
-                    mapping,
-                    free_mapping,
-                    rt,
-                    neighbors,
-                    rosetta,
-                    preserve_conjugate_types=not charge_delta,
-                    roots=roots,
-                    bond_changes=bond_changes,
-                )
-                records = parameter_database.scoring.cartbonded.residue_params
-                baseline = records.get(rt.name, records.get(rt.base_name))
-                if baseline is None:
-                    raise ValueError(
-                        f"Missing baseline bonded parameters for {rt.name}"
-                    )
-                bonded = _correct_bonded(
-                    mol,
-                    props,
-                    before,
-                    mapping,
-                    free_mapping,
-                    rt,
-                    atoms,
-                    neighbors,
-                    baseline,
-                    rosetta,
-                    parameter_source=parameter_source,
-                    bond_changes=bond_changes,
-                )
-                icoors = _correct_icoors(
-                    rt, mol, props, mapping, neighbors, atoms, bonded, baseline
-                )
-                row = LocalConjugateParameters(
-                    attr.evolve(rt, atoms=atoms, bonds=bonds, icoors=icoors),
-                    charges,
-                    bonded,
-                    _local_identity(rt, baseline_charges, baseline),
-                )
-                if rt.name in rows and rows[rt.name] != row:
-                    raise ConjugateContextConflict(rt.name)
-                rows[rt.name] = row
+            roots = {
+                c.atom for c in rt.connections if c.name.startswith(CONNECTION_PREFIX)
+            }
+            bonds, bchg = _correct_bonds(rt, mol, mapping, typings[0], roots)
+            maps = (mapping, free_mapping)
+            atoms = _correct_atoms(
+                (mol, free_mol),
+                typings,
+                maps,
+                rt,
+                neighbors,
+                rosetta,
+                roots,
+                bchg,
+                not charge_delta,
+            )
+            if (baseline := records.get(rt.name, records.get(rt.base_name))) is None:
+                raise ValueError(f"Missing baseline bonded parameters for {rt.name}")
+            bonded = _correct_bonded(
+                after,
+                before,
+                maps,
+                rt,
+                atoms,
+                neighbors,
+                baseline,
+                rosetta,
+                parameter_source,
+                bchg,
+            )
+            icoors = _correct_icoors(
+                rt, mol, props, mapping, neighbors, atoms, bonded, baseline
+            )
+            row = LocalConjugateParameters(
+                attr.evolve(rt, atoms=atoms, bonds=bonds, icoors=icoors),
+                charges,
+                bonded,
+                _local_identity(rt, base_q, baseline),
+            )
+            if rt.name in rows and rows[rt.name] != row:
+                raise ConjugateContextConflict(rt.name)
+            rows[rt.name] = row
 
     connections = connection._generate_conjugate_connection_params(
         atom_array,
@@ -611,31 +536,25 @@ def _generate_conjugate_parameters(
         existing=existing,
         _models=_models,
     )
-    result = ConjugateParameters(
-        tuple(rows[name] for name in sorted(rows)),
-        (),
-        charge_model=(
-            "curated-baseline-plus-mmff94-delta-v1"
-            if charge_delta
-            else "conserved-patched-residue-v1"
-        ),
+    charge_model = (
+        "curated-baseline-plus-mmff94-delta-v1"
+        if charge_delta
+        else "conserved-patched-residue-v1"
     )
     annotated = []
     for record in connections:
-        baselines = {
-            name: rows[name].baseline_sha256
-            for name in (record.block_type1, record.block_type2)
-            if name in rows
-        }
-        if not baselines:
-            annotated.append(record)
-            continue
-        metadata = json.loads(record.provenance)
-        metadata["local_conjugate"] = {
-            "charge_model": result.charge_model,
-            "baseline_sha256": baselines,
-        }
-        annotated.append(
-            attr.evolve(record, provenance=json.dumps(metadata, sort_keys=True))
-        )
-    return replace(result, connections=tuple(annotated))
+        if baselines := {
+            n: rows[n].baseline_sha256
+            for n in (record.block_type1, record.block_type2)
+            if n in rows
+        }:
+            meta = json.loads(record.provenance)
+            meta["local_conjugate"] = {
+                "charge_model": charge_model,
+                "baseline_sha256": baselines,
+            }
+            record = attr.evolve(record, provenance=json.dumps(meta, sort_keys=True))
+        annotated.append(record)
+    return ConjugateParameters(
+        tuple(rows[name] for name in sorted(rows)), tuple(annotated), charge_model
+    )

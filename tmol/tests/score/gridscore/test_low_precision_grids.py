@@ -4,40 +4,32 @@ from __future__ import annotations
 
 import pytest
 import torch
+from torch.testing import assert_close
 
-from tmol.score.gridscore import GridScorer, GridSet, build_grid
-from tmol.score.gridscore.grid import (
-    LOW_PRECISION_GRID_DTYPES,
-    probe_atom_types_from_name3,
-)
-from tmol.score.gridscore.live_lk_ball import build_live_lk_ball_data
-from tmol.score.gridscore.potentials.compiled import (
-    interpolate_with_derivatives,
-    interpolate_with_derivatives_scaled,
-)
 from tests.scientific.ligand.interface import LIGAND_RES_NAME
-from tmol.tests.ligand.complexes import (
-    find_ligand_block,
-    ligand_scoring_inputs,
-    load_target_pose,
-)
+from tmol.score.gridscore import GridScorer, GridSet, build_grid, grid as _grid_mod
+from tmol.score.gridscore.live_lk_ball import build_live_lk_ball_data
+from tmol.score.gridscore.potentials import compiled as _compiled
+from tmol.tests.ligand import complexes as _cplx
+
+_COEFF_FIELDS = "fa_atr fa_rep fa_sol fa_elec lk_ball lk_ball_water lk_bridge".split()
+
+
+def _scorer(grids, types, charges, device, **kw):
+    return GridScorer(grids, types, charges, dtype=torch.float32, device=device, **kw)
 
 
 @pytest.fixture(scope="module")
 def cdk2_lk_grids_and_ligand():
-    pose_stack, param_db = load_target_pose()
-    probe_names = probe_atom_types_from_name3(pose_stack, LIGAND_RES_NAME)
+    pose_stack, param_db = _cplx.load_target_pose()
+    probe = _grid_mod.probe_atom_types_from_name3(pose_stack, LIGAND_RES_NAME)
     grids = build_grid(
-        pose_stack,
-        probe_names,
-        param_db,
-        ligand_name3=LIGAND_RES_NAME,
-        build_lk_ball=True,
+        pose_stack, probe, param_db, ligand_name3=LIGAND_RES_NAME, build_lk_ball=True
     )
-    live_lk_ball = build_live_lk_ball_data(
-        pose_stack, find_ligand_block(pose_stack), param_db
+    live_lk = build_live_lk_ball_data(
+        pose_stack, _cplx.find_ligand_block(pose_stack), param_db
     )
-    return grids, ligand_scoring_inputs(pose_stack), live_lk_ball
+    return grids, _cplx.ligand_scoring_inputs(pose_stack), live_lk
 
 
 @pytest.mark.parametrize(
@@ -49,105 +41,56 @@ def cdk2_lk_grids_and_ligand():
     ),
 )
 def test_low_precision_grid_scoring_and_gradients(
-    cdk2_lk_grids_and_ligand,
-    torch_device,
-    grid_dtype,
-    expected_ratio,
-    max_energy_err,
+    cdk2_lk_grids_and_ligand, torch_device, grid_dtype, expected_ratio, max_energy_err
 ):
-    cpu_grids, (base_coords, atom_types, base_charges), live_lk_ball = (
-        cdk2_lk_grids_and_ligand
-    )
-    coords = base_coords.to(device=torch_device, dtype=torch.float32)
+    cpu_grids, (base_coords, types, base_charges), live_lk = cdk2_lk_grids_and_ligand
+    f32 = dict(device=torch_device, dtype=torch.float32)
     shifts = torch.tensor(
-        [[0.0, 0.0, 0.0], [0.07, -0.09, 0.11], [-0.11, 0.06, -0.04]],
-        device=torch_device,
-        dtype=torch.float32,
+        [[0.0, 0.0, 0.0], [0.07, -0.09, 0.11], [-0.11, 0.06, -0.04]], **f32
     )
-    pose_coords = (coords.unsqueeze(0) + shifts.unsqueeze(1)).contiguous()
-    charges = base_charges.to(device=torch_device, dtype=torch.float32)
+    poses = (base_coords.to(**f32).unsqueeze(0) + shifts.unsqueeze(1)).contiguous()
+    charges = base_charges.to(**f32)
+    lk = dict(live_lk_ball=live_lk, lk_ball_grid=True)
 
-    ref_scorer = GridScorer(
-        cpu_grids,
-        atom_types,
-        charges,
-        live_lk_ball=live_lk_ball,
-        lk_ball_grid=True,
-        dtype=torch.float32,
-        device=torch_device,
-    )
-    lp_scorer = GridScorer(
-        cpu_grids,
-        atom_types,
-        charges,
-        live_lk_ball=live_lk_ball,
-        lk_ball_grid=True,
-        dtype=torch.float32,
-        grid_dtype=grid_dtype,
-        device=torch_device,
-    )
-
-    # Storage dtype and memory footprint checks.
-    assert lp_scorer.grids.fa_atr_coeffs.dtype == grid_dtype
-    assert lp_scorer.grids.fa_rep_coeffs.dtype == grid_dtype
-    assert lp_scorer.grids.fa_sol_coeffs.dtype == grid_dtype
-    assert lp_scorer.grids.fa_elec_coeffs.dtype == grid_dtype
-    assert lp_scorer.grids.lk_ball_coeffs.dtype == grid_dtype
-    assert lp_scorer.grids.lk_ball_water_coeffs.dtype == grid_dtype
-    assert lp_scorer.grids.lk_bridge_coeffs.dtype == grid_dtype
+    ref = _scorer(cpu_grids, types, charges, torch_device, **lk)
+    lp = _scorer(cpu_grids, types, charges, torch_device, grid_dtype=grid_dtype, **lk)
+    for name in _COEFF_FIELDS:
+        assert getattr(lp.grids, f"{name}_coeffs").dtype == grid_dtype
     if grid_dtype == torch.float8_e4m3fn:
-        assert lp_scorer.grids.has_coeff_scales
-    ratio = ref_scorer.grids.coeff_nbytes / lp_scorer.grids.coeff_nbytes
-    assert ratio > expected_ratio * 0.98
+        assert lp.grids.has_coeff_scales
+    assert ref.grids.coeff_nbytes / lp.grids.coeff_nbytes > expected_ratio * 0.98
 
-    ref_e, ref_g = ref_scorer.value_and_grad(pose_coords)
-    lp_e, lp_g = lp_scorer.value_and_grad(pose_coords)
-
-    assert lp_e.dtype == torch.float32
-    assert lp_g.dtype == torch.float32
-    assert torch.isfinite(lp_e).all()
-    assert torch.isfinite(lp_g).all()
+    ref_e, ref_g = ref.value_and_grad(poses)
+    lp_e, lp_g = lp.value_and_grad(poses)
+    assert lp_e.dtype == lp_g.dtype == torch.float32
+    assert torch.isfinite(lp_e).all() and torch.isfinite(lp_g).all()
     assert float((lp_e - ref_e).abs().max()) < max_energy_err
 
     # grid_channels() uses the same quantized grids and matches atom-only score.
-    lp_atom_scorer = GridScorer(
-        cpu_grids,
-        atom_types,
-        charges,
-        dtype=torch.float32,
-        grid_dtype=grid_dtype,
-        device=torch_device,
-    )
-    atom_e, _ = lp_atom_scorer.value_and_grad(pose_coords)
-    chan_e = lp_atom_scorer.grid_channels(pose_coords).sum(dim=1)
-    torch.testing.assert_close(atom_e, chan_e, rtol=1.0e-5, atol=1.0e-5)
+    atom_s = _scorer(cpu_grids, types, charges, torch_device, grid_dtype=grid_dtype)
+    atom_e, _ = atom_s.value_and_grad(poses)
+    chan_e = atom_s.grid_channels(poses).sum(dim=1)
+    assert_close(atom_e, chan_e, rtol=1e-5, atol=1e-5)
 
-    # Analytic gradient of the low-precision spline must match central finite
-    # differences of the exact same low-precision energy surface.
-    eps = 1.0e-3
-    probe_pose = pose_coords[:1]
-    _, analytic_g = lp_scorer.value_and_grad(probe_pose)
-    for atom_idx in (0, min(5, probe_pose.shape[1] - 1), probe_pose.shape[1] - 1):
+    # Analytic gradient matches central finite differences of the low-precision surface.
+    eps, probe = 1.0e-3, poses[:1]
+    _, analytic_g = lp.value_and_grad(probe)
+    for i in (0, min(5, probe.shape[1] - 1), probe.shape[1] - 1):
         for axis in range(3):
-            plus = probe_pose.clone()
-            minus = probe_pose.clone()
-            plus[0, atom_idx, axis] += eps
-            minus[0, atom_idx, axis] -= eps
-            e_plus, _ = lp_scorer.value_and_grad(plus)
-            e_minus, _ = lp_scorer.value_and_grad(minus)
-            fd = (e_plus[0] - e_minus[0]) / (2.0 * eps)
-            torch.testing.assert_close(
-                analytic_g[0, atom_idx, axis], fd, rtol=2.0e-2, atol=2.0e-2
+            plus, minus = probe.clone(), probe.clone()
+            plus[0, i, axis] += eps
+            minus[0, i, axis] -= eps
+            fd = (lp.value_and_grad(plus)[0][0] - lp.value_and_grad(minus)[0][0]) / (
+                2.0 * eps
             )
+            assert_close(analytic_g[0, i, axis], fd, rtol=2.0e-2, atol=2.0e-2)
 
 
-@pytest.mark.parametrize("grid_dtype", LOW_PRECISION_GRID_DTYPES)
+@pytest.mark.parametrize("grid_dtype", _grid_mod.LOW_PRECISION_GRID_DTYPES)
 def test_low_precision_cpu_cuda_parity_and_serialization(
     cdk2_lk_grids_and_ligand, tmp_path, grid_dtype
 ):
-    cpu_grids, (base_coords, atom_types, base_charges), live_lk_ball = (
-        cdk2_lk_grids_and_ligand
-    )
+    cpu_grids, (base_coords, types, base_charges), live_lk = cdk2_lk_grids_and_ligand
     quantized = cpu_grids.to("cpu", dtype=torch.float32, grid_dtype=grid_dtype)
     path = tmp_path / f"grids_{str(grid_dtype).split('.')[-1]}.pt"
     quantized.save(path)
@@ -155,49 +98,32 @@ def test_low_precision_cpu_cuda_parity_and_serialization(
     assert reloaded.fa_atr_coeffs.dtype == grid_dtype
     if grid_dtype == torch.float8_e4m3fn:
         assert reloaded.has_coeff_scales
-        torch.testing.assert_close(reloaded.fa_atr_scales, quantized.fa_atr_scales)
+        assert_close(reloaded.fa_atr_scales, quantized.fa_atr_scales)
 
     pose_cpu = base_coords.unsqueeze(0).to(device="cpu", dtype=torch.float32)
     charges_cpu = base_charges.to(device="cpu", dtype=torch.float32)
-    cpu_scorer = GridScorer(
-        reloaded,
-        atom_types,
-        charges_cpu,
-        live_lk_ball=live_lk_ball,
-        lk_ball_grid=True,
-        dtype=torch.float32,
-        grid_dtype=grid_dtype,
-        device="cpu",
+    lk = dict(live_lk_ball=live_lk, lk_ball_grid=True, grid_dtype=grid_dtype)
+    cpu_e, cpu_g = _scorer(reloaded, types, charges_cpu, "cpu", **lk).value_and_grad(
+        pose_cpu
     )
-    cpu_e, cpu_g = cpu_scorer.value_and_grad(pose_cpu)
 
     # Also test direct interpolate_with_derivatives(_scaled) op.
     idx = reloaded.geometry.zero_based_index_from_cartesian(pose_cpu[0]).contiguous()
     gidx = torch.zeros(idx.shape[0], dtype=torch.int64)
     if reloaded.fa_atr_scales is not None:
-        v_cpu, dv_cpu, _, _ = interpolate_with_derivatives_scaled(
+        v_cpu, dv_cpu, _, _ = _compiled.interpolate_with_derivatives_scaled(
             reloaded.fa_atr_coeffs, reloaded.fa_atr_scales, idx, gidx, 0.0
         )
     else:
-        v_cpu, dv_cpu, _, _ = interpolate_with_derivatives(
+        v_cpu, dv_cpu, _, _ = _compiled.interpolate_with_derivatives(
             reloaded.fa_atr_coeffs, idx, gidx, 0.0
         )
     assert torch.isfinite(v_cpu).all() and torch.isfinite(dv_cpu).all()
 
     if torch.cuda.is_available():
-        gpu_scorer = GridScorer(
-            reloaded,
-            atom_types,
-            charges_cpu,
-            live_lk_ball=live_lk_ball,
-            lk_ball_grid=True,
-            dtype=torch.float32,
-            grid_dtype=grid_dtype,
-            device="cuda",
-        )
-        gpu_e, gpu_g = gpu_scorer.value_and_grad(pose_cpu.cuda())
-        torch.testing.assert_close(gpu_e.cpu(), cpu_e, rtol=1.0e-5, atol=1.0e-5)
-        torch.testing.assert_close(gpu_g.cpu(), cpu_g, rtol=1.0e-5, atol=1.0e-5)
+        gpu_s = _scorer(reloaded, types, charges_cpu, "cuda", **lk)
+        gpu_e, gpu_g = gpu_s.value_and_grad(pose_cpu.cuda())
+        assert_close((gpu_e.cpu(), gpu_g.cpu()), (cpu_e, cpu_g), rtol=1e-5, atol=1e-5)
 
 
 def test_low_precision_grid_dtype_validation(cdk2_lk_grids_and_ligand):
@@ -210,8 +136,7 @@ def test_low_precision_grid_dtype_validation(cdk2_lk_grids_and_ligand):
 
 @pytest.mark.parametrize("offset,nz", [(0, 8), (1, 8), (1, 5), (1, 2), (1, 1)])
 def test_fp8_row_taps_match_decoded_grid(torch_device, offset, nz):
-    # Odd rows and a one-byte storage offset force unaligned loads. Sample
-    # both mirror planes, interior runs, and a clamped point outside the grid.
+    # Odd rows and a one-byte storage offset force unaligned loads across mirror planes.
     raw = torch.arange(2 * 3 * 4 * nz + offset, device=torch_device)
     packed = ((raw % 37 - 18).float() / 64).to(torch.float8_e4m3fn)
     grids = packed[offset:].view(2, 3, 4, nz)
@@ -219,9 +144,10 @@ def test_fp8_row_taps_match_decoded_grid(torch_device, offset, nz):
     xyz = torch.stack((z.new_full(z.shape, 1.25), z.new_full(z.shape, 1.75), z), 1)
     channels = torch.arange(z.numel(), device=torch_device) % 2
     scales = torch.tensor([0.5, 2.0], device=torch_device)
-    actual = interpolate_with_derivatives_scaled(grids, scales, xyz, channels, 1.0)
-    expected = interpolate_with_derivatives(
+    actual = _compiled.interpolate_with_derivatives_scaled(
+        grids, scales, xyz, channels, 1.0
+    )
+    expected = _compiled.interpolate_with_derivatives(
         grids.float() * scales[:, None, None, None], xyz, channels, 1.0
     )
-    for low_precision, decoded in zip(actual, expected, strict=True):
-        torch.testing.assert_close(low_precision, decoded, atol=0, rtol=0)
+    assert_close(actual, expected, atol=0, rtol=0)

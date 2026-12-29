@@ -26,11 +26,9 @@ def only_coordinates_a_metal(restype) -> bool:
 
 class ordered_set:
     def __init__(self, input_values=None):
-        self.ordered_vals = []
-        self.unordered_vals = set([])
-        if input_values is not None:
-            for val in input_values:
-                self.add(val)
+        self.ordered_vals, self.unordered_vals = [], set()
+        for val in () if input_values is None else input_values:
+            self.add(val)
 
     def add(self, val):
         if val not in self.unordered_vals:
@@ -243,8 +241,10 @@ class CanonicalOrdering:
 
         terminal_patches, down_patches, up_patches = {}, set(), set()
         for patch in chemdb.variants:
-            has_down = "<{down}>" in patch.remove_atoms
-            has_up = "<{up}>" in patch.remove_atoms
+            has_down, has_up = (
+                "<{down}>" in patch.remove_atoms,
+                "<{up}>" in patch.remove_atoms,
+            )
             if has_down:
                 down_patches.add(patch.display_name)
             if has_up:

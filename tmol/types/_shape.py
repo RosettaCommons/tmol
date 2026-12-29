@@ -114,16 +114,10 @@ class Shape:
             shape = tuple(shape)
         n = len(shape)
         has_ellipsis, min_ndim, fixed = _compile_shape_spec(self.dims)
-        if has_ellipsis:
-            if n < min_ndim:
-                raise ValueError(
-                    f"Fewer than expected dims in shape. "
-                    f"expected: {self!s} received: {list(shape)}"
-                )
-        elif n != min_ndim:
+        if n < min_ndim or (not has_ellipsis and n > min_ndim):
             msg = (
                 "No implied broadcast to shape."
-                if (n > min_ndim or min_ndim - n == 1)
+                if not has_ellipsis and n >= min_ndim - 1
                 else "Fewer than expected dims in shape."
             )
             raise ValueError(f"{msg} expected: {self!s} received: {list(shape)}")

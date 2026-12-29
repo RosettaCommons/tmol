@@ -119,17 +119,21 @@ def create_mainchain_coordinate_constraints(
     return cs.add_constraints(coordinate_flatbottom, atoms, params)
 
 
-__all__ = [
-    "ConstraintSet",
-    "ConstraintEnergyTerm",
-    "constrain_all_ca",
-    "constrain_closest_interchain_ca_pair",
-    "create_mainchain_coordinate_constraints",
+_NATIVE_CONSTRAINT_NAMES = (
     "harmonic",
     "harmonic_angle",
     "harmonic_coordinate",
     "bounded",
     "circularharmonic",
     "coordinate_flatbottom",
+)
+
+__all__ = [
+    "ConstraintSet",
+    "ConstraintEnergyTerm",
+    "constrain_all_ca",
+    "constrain_closest_interchain_ca_pair",
+    "create_mainchain_coordinate_constraints",
+    *_NATIVE_CONSTRAINT_NAMES,
     "torsion",
 ]

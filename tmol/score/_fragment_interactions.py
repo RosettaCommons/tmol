@@ -44,14 +44,10 @@ def _fragment_mapping_data(
         return cached
     plan = fragment_mapping_plan(mapping, pose_stack.n_poses, pose_stack.max_n_blocks)
     data = _FragmentMappingData(
-        source_mapping=mapping,
-        fragment_records=plan.fragment_records,
-        record_linear_indices=torch.tensor(
-            plan.record_linear_indices, dtype=torch.int64, device=dev
-        ),
-        fragment_block_indices=torch.tensor(
-            plan.fragment_block_indices, dtype=torch.int64, device=dev
-        ),
+        mapping,
+        plan.fragment_records,
+        torch.tensor(plan.record_linear_indices, dtype=torch.int64, device=dev),
+        torch.tensor(plan.fragment_block_indices, dtype=torch.int64, device=dev),
     )
     pose_stack._fragment_interaction_mapping_data = data
     return data
@@ -72,7 +68,7 @@ def _sum_fragment_partner_scores(
             .unsqueeze(-1)
             .expand(n_terms, n_poses, n_frags)
         )
-    chunk_size = fragments_per_chunk(
+    chunk = fragments_per_chunk(
         n_terms,
         n_poses,
         n_blocks,
@@ -80,11 +76,16 @@ def _sum_fragment_partner_scores(
         max_workspace_bytes,
     )
     partner_w = partner_mask.to(dtype=block_pair_scores.dtype)
-    partials = []
-    for idx in fragment_block_indices.split(chunk_size):
-        sel = torch.index_select(block_pair_scores, 2, idx)
-        sel.add_(torch.index_select(block_pair_scores, 3, idx).transpose(-1, -2))
-        partials.append(torch.einsum("tpfb,pb->tpf", sel, partner_w))
+    partials = [
+        torch.einsum(
+            "tpfb,pb->tpf",
+            torch.index_select(block_pair_scores, 2, idx).add_(
+                torch.index_select(block_pair_scores, 3, idx).transpose(-1, -2)
+            ),
+            partner_w,
+        )
+        for idx in fragment_block_indices.split(chunk)
+    ]
     return partials[0] if len(partials) == 1 else torch.cat(partials, dim=2)
 
 
@@ -96,15 +97,10 @@ def calculate_fragment_interactions(
     mapping: SplitBlockMapping | _LegacyFragmentMapping | None = None,
     sum_terms: bool = False,
 ) -> FragmentInteractionScores:
-    """Score each ligand fragment against the blocks selected by ``partner_mask``.
+    """Score each ligand fragment against blocks selected by ``partner_mask``.
 
-    Use the pose's parameter database for ``sfxn``. The boolean mask must
-    match ``pose_stack.block_type_ind`` in shape and device and exclude all
-    ligand fragments. Each pose must have the same fragment layout.
-
-    The result's ``mapping`` identifies the fragment columns of ``scores``.
-    Scores have shape ``[term, pose, fragment]``, or ``[pose, fragment]``
-    with ``sum_terms=True``.
+    Returns ``scores`` with shape ``[term, pose, fragment]`` (or ``[pose, fragment]``
+    when ``sum_terms=True``) and matching fragment ``mapping`` metadata.
     """
     _, data = validate_fragment_interaction_request(
         pose_stack,

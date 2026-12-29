@@ -13,13 +13,15 @@ _NONE_TYPE = type(None)
 
 
 def _is_isinstance_safe(tp) -> bool:
-    if tp is Any or not isinstance(tp, type) or is_typeddict(tp):
-        return False
-    if getattr(tp, "_is_protocol", False) and not getattr(
-        tp, "_is_runtime_protocol", False
-    ):
-        return False
-    return True
+    return (
+        tp is not Any
+        and isinstance(tp, type)
+        and not is_typeddict(tp)
+        and (
+            not getattr(tp, "_is_protocol", False)
+            or getattr(tp, "_is_runtime_protocol", False)
+        )
+    )
 
 
 def _matches_any_type(value, fast_types) -> bool:
@@ -41,14 +43,6 @@ def _is_tuple_type(tp):
     )
 
 
-def _is_list_type(tp):
-    return get_origin(tp) is list
-
-
-def _is_sequence_type(tp):
-    return get_origin(tp) is Sequence
-
-
 def _is_union_type(tp):
     return get_origin(tp) in (Union, UnionType)
 
@@ -58,11 +52,9 @@ def _get_validator(type_annotation):
     """Return the registered runtime validator for a type annotation."""
     with _registry_lock:
         snapshot = tuple(_validators)
-
     for pred, factory in snapshot:
         if pred(type_annotation):
             return factory(type_annotation)
-
     return _validate_isinstance(type_annotation)
 
 
@@ -78,14 +70,17 @@ def _validate_isinstance(type_annotation):
     return validate
 
 
+def _wrap_index_error(annotation, index, msg):
+    return f"Failed to validate {annotation}: {index}th argument error: {msg}"
+
+
 def _validate_homogeneous(annotation, container, elem_annotation, wrap_index=False):
     gen = _registry_generation
     elem_val = _get_validator(elem_annotation)
     elem_type = getattr(elem_val, "_isinstance_type", None)
-
     if elem_type is not None:
 
-        def validate(value):
+        def validate_fast(value):
             if _registry_generation != gen:
                 return _get_validator(annotation)(value)
             if not isinstance(value, container):
@@ -93,14 +88,11 @@ def _validate_homogeneous(annotation, container, elem_annotation, wrap_index=Fal
             for i, v in enumerate(value):
                 if not isinstance(v, elem_type):
                     msg = f"expected {elem_type}, received {type(v)!r}"
-                    if wrap_index:
-                        msg = (
-                            f"Failed to validate {annotation}: "
-                            f"{i}th argument error: {msg}"
-                        )
-                    raise TypeError(msg)
+                    raise TypeError(
+                        _wrap_index_error(annotation, i, msg) if wrap_index else msg
+                    )
 
-        return validate
+        return validate_fast
 
     def validate(value):
         if _registry_generation != gen:
@@ -112,9 +104,7 @@ def _validate_homogeneous(annotation, container, elem_annotation, wrap_index=Fal
                 elem_val(v)
             except TypeError as err:
                 if wrap_index:
-                    raise TypeError(
-                        f"Failed to validate {annotation}: {i}th argument error: {err}"
-                    ) from err
+                    raise TypeError(_wrap_index_error(annotation, i, err)) from err
                 raise
 
     return validate
@@ -144,34 +134,29 @@ def _validate_tuple(tup):
     return validate
 
 
-def _validate_list(lst):
-    args = get_args(lst)
-    if not args:
-        return _validate_isinstance(list)
-    return _validate_homogeneous(lst, list, args[0], wrap_index=True)
+def _container_validator(container, *, wrap_index=False):
+    def factory(annotation):
+        args = get_args(annotation)
+        return (
+            _validate_homogeneous(annotation, container, args[0], wrap_index=wrap_index)
+            if args
+            else _validate_isinstance(container)
+        )
 
-
-def _validate_sequence(annotation):
-    args = get_args(annotation)
-    if not args:
-        return _validate_isinstance(Sequence)
-    return _validate_homogeneous(annotation, Sequence, args[0])
+    return factory
 
 
 def _split_union_members(args):
-    allow_none = False
-    fast_types = []
-    custom = []
+    allow_none, fast_types, custom = False, [], []
     for ut in args:
         if ut is _NONE_TYPE:
             allow_none = True
+            continue
+        val = _get_validator(ut)
+        if (inst_type := getattr(val, "_isinstance_type", None)) is not None:
+            fast_types.append(inst_type)
         else:
-            val = _get_validator(ut)
-            inst_type = getattr(val, "_isinstance_type", None)
-            if inst_type is not None:
-                fast_types.append(inst_type)
-            else:
-                custom.append(val)
+            custom.append(val)
     return allow_none, tuple(fast_types), tuple(custom)
 
 
@@ -180,19 +165,6 @@ def _validate_union(union):
     assert args
     gen = _registry_generation
     allow_none, fast_types, custom = _split_union_members(args)
-
-    if not custom:
-
-        def validate(value):
-            if _registry_generation != gen:
-                return _get_validator(union)(value)
-            if (allow_none and value is None) or (
-                fast_types and _matches_any_type(value, fast_types)
-            ):
-                return
-            raise TypeError(f"expected {union}, received {type(value)!r}")
-
-        return validate
 
     def validate(value):
         if _registry_generation != gen:
@@ -220,7 +192,10 @@ def _register_validator(type_predicate, validator):
         _registry_generation += 1
 
 
-_register_validator(_is_tuple_type, _validate_tuple)
-_register_validator(_is_list_type, _validate_list)
-_register_validator(_is_sequence_type, _validate_sequence)
-_register_validator(_is_union_type, _validate_union)
+for _pred, _factory in (
+    (_is_tuple_type, _validate_tuple),
+    (lambda tp: get_origin(tp) is list, _container_validator(list, wrap_index=True)),
+    (lambda tp: get_origin(tp) is Sequence, _container_validator(Sequence)),
+    (_is_union_type, _validate_union),
+):
+    _register_validator(_pred, _factory)

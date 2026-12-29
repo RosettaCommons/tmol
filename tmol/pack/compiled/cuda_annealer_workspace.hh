@@ -30,7 +30,7 @@ struct CudaAnnealerWorkspace : AnnealerWorkspace<Device::CUDA> {
       sorted_fullquench_traj;
   // Per-pose compact rotamer list for lite quench. Full quench uses a
   // stateless warp-parallel Feistel bijection with zero global order buffer.
-  TView<int32_t, 2, D> lite_rotamers;
+  TView<int32_t, 1, D> lite_rotamers;
   TView<int32_t, 1, D> lite_counts;
   TView<int32_t, 1, D> reverse_offsets;
   TView<int32_t, 2, D> edge_pack;
@@ -41,15 +41,15 @@ struct CudaAnnealerWorkspace : AnnealerWorkspace<Device::CUDA> {
   CudaAnnealerWorkspace(
       int64_t poses,
       int64_t residues,
-      int64_t rotamers,
+      int64_t total_rotamers,
       int64_t edges,
       void* storage = nullptr,
       int64_t storage_bytes = -1,
       int high = AnnealerTrajectoryCounts::default_high)
       : AnnealerWorkspace(storage), counts(high) {
-    if (poses < 0 || residues < 0 || rotamers < 0 || edges < 0
+    if (poses < 0 || residues < 0 || total_rotamers < 0 || edges < 0
         || poses > INT32_MAX / (int64_t(32) * counts.low)
-        || residues > INT32_MAX || rotamers > INT32_MAX / 2
+        || residues > INT32_MAX || total_rotamers > INT32_MAX
         || (residues && poses > INT32_MAX / residues))
       throw std::invalid_argument(
           "CUDA annealer dimensions exceed dispatch capacity");
@@ -65,9 +65,10 @@ struct CudaAnnealerWorkspace : AnnealerWorkspace<Device::CUDA> {
     scores_lotemp = take<float, 2>({poses, l});
     sorted_lotemp_traj = take<int32_t, 2>({poses, l});
     sorted_fullquench_traj = take<int32_t, 2>({poses, q});
-    int64_t const lite =
-        rotamers / FunnelSchedule::quench_lite_stride + residues;
-    lite_rotamers = take<int32_t, 2>({poses, lite});
+    // Each residue adds at most one rounding slot to the packed prefix.
+    lite_rotamers = take<int32_t, 1>(
+        {poses * residues
+         + total_rotamers / FunnelSchedule::quench_lite_stride});
     lite_counts = take<int32_t, 1>({poses});
     reverse_offsets = take<int32_t, 1>({0});
     edge_pack = take<int32_t, 2>({edges, 2});

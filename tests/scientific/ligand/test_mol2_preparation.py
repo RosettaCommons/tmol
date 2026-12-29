@@ -5,9 +5,62 @@ import pytest
 from rdkit import Chem
 
 from tests.data import COMT_MOL2, DATA
+from tmol_core.ligand import load_params_file
 from tmol_core.ligand._detect import _nonstandard_residue_info_from_mol2_block
 from tmol_core.ligand._rdkit_mol import _ligand_atom_array_to_rdkit_mol
 from tmol_core.runtime import to_numpy
+
+_INLINE_MOL2 = {
+    "ammonia": (
+        "incomplete_hydrogens.mol2",
+        "@<TRIPOS>MOLECULE\nammonia\n1 0 0 0 0\nSMALL\nUSER_CHARGES\n"
+        "@<TRIPOS>ATOM\n1 N 1.0 2.0 3.0 N.3 1 LIG 0.0\n"
+        "@<TRIPOS>UNITY_ATOM_ATTR\n1 1\ncharge 0\n",
+    ),
+    "carbonate": (
+        "delocalized_carbonate.mol2",
+        "@<TRIPOS>MOLECULE\ncarbonate\n4 3 0 0 0\nSMALL\nNO_CHARGES\n"
+        "@<TRIPOS>ATOM\n1 C 0 0 0 C.2 1 CO3\n2 O1 1.25 0 0 O.co2 1 CO3\n"
+        "3 O2 -0.625 1.083 0 O.co2 1 CO3\n4 O3 -0.625 -1.083 0 O.co2 1 CO3\n"
+        "@<TRIPOS>UNITY_ATOM_ATTR\n3 1\ncharge -1\n4 1\ncharge -1\n"
+        "@<TRIPOS>BOND\n1 1 2 ar\n2 1 3 ar\n3 1 4 ar\n",
+    ),
+    "phosphate": (
+        "delocalized_phosphate.mol2",
+        "@<TRIPOS>MOLECULE\nethylphosphate\n7 6 0 0 0\nSMALL\nNO_CHARGES\n"
+        "@<TRIPOS>ATOM\n1 C1 -3 0 0 C.3 1 LIG\n2 C2 -1.5 0 0 C.3 1 LIG\n"
+        "3 O -0.5 1 0 O.3 1 LIG\n4 P 1 1 0 P.3 1 LIG\n"
+        "5 O1 1.5 2.4 0 O.co2 1 LIG\n6 O2 1.5 0 1 O.co2 1 LIG\n"
+        "7 O3 1.5 0 -1 O.co2 1 LIG\n"
+        "@<TRIPOS>UNITY_ATOM_ATTR\n6 1\ncharge -1\n7 1\ncharge -1\n"
+        "@<TRIPOS>BOND\n1 1 2 1\n2 2 3 1\n3 3 4 1\n4 4 5 ar\n5 4 6 ar\n6 4 7 ar\n",
+    ),
+}
+
+
+def _block0(pose):
+    return pose.packed_block_types.active_block_types[int(pose.block_type_ind[0, 0])]
+
+
+def _charges(database, res_name):
+    return {
+        row.atom: row.charge
+        for row in database.scoring.elec.atom_charge_parameters
+        if row.res == res_name
+    }
+
+
+def _amide_mol2(tmp_path, *, cn=5.02, oxygen="-0.61 1.06"):
+    path = tmp_path / "amide.mol2"
+    path.write_text(
+        "@<TRIPOS>MOLECULE\nformamide\n6 5 0 0 0\nSMALL\nUSER_CHARGES\n"
+        "@<TRIPOS>ATOM\n"
+        f"1 C 0 0 0 C.2 1 LIG 0.4\n2 O {oxygen} 0 O.2 1 LIG -0.4\n"
+        f"3 H -0.55 -0.95 0 H 1 LIG 0\n4 N {cn} 0 0 N.am 1 LIG -0.6\n"
+        f"5 H1 {cn + 0.5} 0.87 0 H 1 LIG 0.3\n6 H2 {cn + 0.5} -0.87 0 H 1 LIG 0.3\n"
+        "@<TRIPOS>BOND\n1 1 2 2\n2 1 3 1\n3 1 4 am\n4 4 5 1\n5 4 6 1\n"
+    )
+    return path
 
 
 @pytest.mark.parametrize("code", ["3djf", "1tou", "4yt6"])
@@ -22,10 +75,10 @@ def test_prepared_charge_recovers_source_resonance_and_scores(
         iter(Chem.SDMolSupplier(str(path.with_suffix(".sdf")), removeHs=False))
     )
 
-    def resonance(molecule):
+    def resonance(mol):
         return {
             Chem.MolToSmiles(form, isomericSmiles=False)
-            for form in Chem.ResonanceMolSupplier(Chem.RemoveHs(molecule))
+            for form in Chem.ResonanceMolSupplier(Chem.RemoveHs(mol))
         }
 
     assert resonance(actual) & resonance(reference)
@@ -45,11 +98,10 @@ def test_prepared_charge_recovers_source_resonance_and_scores(
         info.coords, [[float(v) for v in row[2:5]] for row in atoms], atol=1e-5
     )
     assert {
-        frozenset((bond.GetBeginAtomIdx(), bond.GetEndAtomIdx()))
-        for bond in actual.GetBonds()
+        frozenset((b.GetBeginAtomIdx(), b.GetEndAtomIdx())) for b in actual.GetBonds()
     } == {frozenset((int(row[1]) - 1, int(row[2]) - 1)) for row in bonds}
-    assert actual.GetNumAtoms() == len(atoms)  # Includes every supplied hydrogen.
-    assert not any(atom.GetNumRadicalElectrons() for atom in actual.GetAtoms())
+    assert actual.GetNumAtoms() == len(atoms)
+    assert not any(a.GetNumRadicalElectrons() for a in actual.GetAtoms())
     database, _ = api.ligand.prepare_ligand_from_mol2(path, res_name="LIG", mode="keep")
     pose = api.pose_stack_from_atom_array(
         info.atom_array,
@@ -58,11 +110,9 @@ def test_prepared_charge_recovers_source_resonance_and_scores(
         optimize_hydrogens=False,
         ligand_hydrogens="input",
     )
-    block = pose.packed_block_types.active_block_types[int(pose.block_type_ind[0, 0])]
+    block = _block0(pose)
     np.testing.assert_allclose(
-        backend.numpy(pose.coords)[
-            0, [block.atom_to_idx[name] for name in info.atom_names]
-        ],
+        backend.numpy(pose.coords)[0, [block.atom_to_idx[n] for n in info.atom_names]],
         info.coords,
         atol=1e-5,
     )
@@ -76,35 +126,12 @@ def test_prepared_charge_recovers_source_resonance_and_scores(
 def test_prepare_ligand_from_mol2_registers_residue(
     api, backend, fixture, device, tmp_path
 ):
-    path = DATA / "protein_ligand_test" / f"{fixture}.lig.mol2"
-    if fixture == "ammonia":
-        path = tmp_path / "incomplete_hydrogens.mol2"
-        path.write_text(
-            "@<TRIPOS>MOLECULE\nammonia\n1 0 0 0 0\nSMALL\nUSER_CHARGES\n"
-            "@<TRIPOS>ATOM\n1 N 1.0 2.0 3.0 N.3 1 LIG 0.0\n"
-            "@<TRIPOS>UNITY_ATOM_ATTR\n1 1\ncharge 0\n"
-        )
-    if fixture == "carbonate":
-        path = tmp_path / "delocalized_carbonate.mol2"
-        path.write_text(
-            "@<TRIPOS>MOLECULE\ncarbonate\n4 3 0 0 0\nSMALL\nNO_CHARGES\n"
-            "@<TRIPOS>ATOM\n1 C 0 0 0 C.2 1 CO3\n2 O1 1.25 0 0 O.co2 1 CO3\n"
-            "3 O2 -0.625 1.083 0 O.co2 1 CO3\n4 O3 -0.625 -1.083 0 O.co2 1 CO3\n"
-            "@<TRIPOS>UNITY_ATOM_ATTR\n3 1\ncharge -1\n4 1\ncharge -1\n"
-            "@<TRIPOS>BOND\n1 1 2 ar\n2 1 3 ar\n3 1 4 ar\n"
-        )
-    if fixture == "phosphate":
-        path = tmp_path / "delocalized_phosphate.mol2"
-        path.write_text(
-            "@<TRIPOS>MOLECULE\nethylphosphate\n7 6 0 0 0\nSMALL\nNO_CHARGES\n"
-            "@<TRIPOS>ATOM\n1 C1 -3 0 0 C.3 1 LIG\n2 C2 -1.5 0 0 C.3 1 LIG\n"
-            "3 O -0.5 1 0 O.3 1 LIG\n4 P 1 1 0 P.3 1 LIG\n"
-            "5 O1 1.5 2.4 0 O.co2 1 LIG\n6 O2 1.5 0 1 O.co2 1 LIG\n"
-            "7 O3 1.5 0 -1 O.co2 1 LIG\n"
-            "@<TRIPOS>UNITY_ATOM_ATTR\n6 1\ncharge -1\n7 1\ncharge -1\n"
-            "@<TRIPOS>BOND\n1 1 2 1\n2 2 3 1\n3 3 4 1\n"
-            "4 4 5 ar\n5 4 6 ar\n6 4 7 ar\n"
-        )
+    if fixture in _INLINE_MOL2:
+        fname, content = _INLINE_MOL2[fixture]
+        path = tmp_path / fname
+        path.write_text(content)
+    else:
+        path = DATA / "protein_ligand_test" / f"{fixture}.lig.mol2"
     if fixture == "er_agonist":
         lines = path.read_text().splitlines()
         renamed = iter(("long_carbon_label", "long_carbon_label", "long_carbon_label2"))
@@ -118,24 +145,26 @@ def test_prepare_ligand_from_mol2_registers_residue(
                 and len(fields) >= 6
                 and fields[5].startswith("C.")
             ):
-                replacement = next(renamed, None)
-                if replacement is not None:
-                    fields[1] = replacement
+                rep = next(renamed, None)
+                if rep is not None:
+                    fields[1] = rep
                     lines[i] = " ".join(fields)
         path = tmp_path / "colliding_names.mol2"
         path.write_text("\n".join(lines) + "\n")
+
     info = api.ligand.nonstandard_residue_info_from_mol2(path, res_name="LG1")
     if fixture == "phosphate":
         assert info.atom_array.charge.sum() == -2
-        phosphorus = int((info.atom_array.element == "P").nonzero()[0][0])
-        _, orders = info.atom_array.bonds.get_bonds(phosphorus)
+        p_idx = int((info.atom_array.element == "P").nonzero()[0][0])
+        _, orders = info.atom_array.bonds.get_bonds(p_idx)
         assert sorted(orders) == [1, 1, 1, 2]
-    if fixture == "carbonate":
+    elif fixture == "carbonate":
         assert info.atom_array.charge.tolist() == [0, 0, -1, -1]
         assert sorted(info.atom_array.bonds.as_array()[:, 2]) == [1, 1, 2]
-    if fixture == "na":
+    elif fixture == "na":
         assert info.atom_array.charge[info.atom_array.atom_name == "NH2"] == 1
         assert info.atom_array.charge.sum() == 0
+
     param_db, ordering = api.ligand.prepare_ligand_from_mol2(
         path, res_name="LG1", seed=17
     )
@@ -143,27 +172,17 @@ def test_prepare_ligand_from_mol2_registers_residue(
     names = set(ordering.restypes_ordered_atom_names["LG1"])
     assert set(info.atom_array.atom_name[info.atom_array.element != "H"]) <= names
     if not info.protonate:
-        charges = {
-            p.atom: p.charge
-            for p in param_db.scoring.elec.atom_charge_parameters
-            if p.res == "LG1"
-        }
+        charges = _charges(param_db, "LG1")
         for atom in info.atom_array[info.atom_array.element != "H"]:
             assert charges[atom.atom_name] == info.partial_charges[atom.atom_name]
     pose = api.pose_stack_from_atom_array(
-        info.atom_array,
-        device=device,
-        param_db=param_db,
-        optimize_hydrogens=False,
+        info.atom_array, device=device, param_db=param_db, optimize_hydrogens=False
     )
     if fixture == "ammonia":
-        bt = pose.packed_block_types.active_block_types[int(pose.block_type_ind[0, 0])]
+        bt = _block0(pose)
         nitrogen = pose.coords[0, bt.atom_to_idx["N"]]
         np.testing.assert_array_equal(backend.numpy(nitrogen), [1, 2, 3])
-        hydrogen = pose.coords[
-            0, [i for i, atom in enumerate(bt.atoms) if atom.name != "N"]
-        ]
-        # Ammonia (pKa 9.25) is ammonium at pH 7.4.
+        hydrogen = pose.coords[0, [i for i, a in enumerate(bt.atoms) if a.name != "N"]]
         assert hydrogen.shape == (4, 3)
         lengths = np.linalg.norm(backend.numpy(hydrogen - nitrogen), axis=-1)
         assert np.all((lengths > 0.9) & (lengths < 1.2))
@@ -172,8 +191,6 @@ def test_prepare_ligand_from_mol2_registers_residue(
     api.ligand.write_params_from_mol2(path, output, res_name="LG1", seed=17)
     assert output.is_file()
     if fixture == "na":
-        # Inferred guanidinium charge may repair this old Tripos file, but a
-        # contradictory explicitly declared charge must not be overwritten.
         contradictory = tmp_path / "declared_neutral_guanidinium.mol2"
         contradictory.write_text(
             path.read_text() + "\n@<TRIPOS>UNITY_ATOM_ATTR\n23 1\ncharge 0\n"
@@ -188,12 +205,11 @@ def test_partially_protonated_atom_array_builds_complete_ligand(
     source = api.ligand.nonstandard_residue_info_from_mol2(
         DATA / "protein_ligand_test" / "ace.lig.mol2", res_name="LG1"
     ).atom_array
-    hydrogen_indices = np.flatnonzero(source.element == "H")
-    assert len(hydrogen_indices) > 1
-    partial = source[np.arange(len(source)) != hydrogen_indices[0]]
+    h_idx = np.flatnonzero(source.element == "H")
+    assert len(h_idx) > 1
+    partial = source[np.arange(len(source)) != h_idx[0]]
     partial_hydrogens = int(np.count_nonzero(partial.element == "H"))
-
-    pose, context = api.pose_stack_from_atom_array(
+    pose, ctx = api.pose_stack_from_atom_array(
         partial,
         device=device,
         prepare_ligands=True,
@@ -203,21 +219,38 @@ def test_partially_protonated_atom_array_builds_complete_ligand(
         optimize_hydrogens=False,
     )
     residue = next(
-        residue
-        for residue in context.parameter_database.chemical.residues
-        if residue.name == "LG1"
+        r for r in ctx.parameter_database.chemical.residues if r.name == "LG1"
     )
-    elements = {
-        atom_type.name: atom_type.element
-        for atom_type in context.parameter_database.chemical.atom_types
-    }
-    prepared_hydrogens = sum(elements[atom.atom_type] == "H" for atom in residue.atoms)
-    assert prepared_hydrogens > partial_hydrogens
+    elems = {t.name: t.element for t in ctx.parameter_database.chemical.atom_types}
+    assert sum(elems[a.atom_type] == "H" for a in residue.atoms) > partial_hydrogens
     assert np.isfinite(to_numpy(pose.coords)[to_numpy(pose.real_atoms)]).all()
-    block_type = pose.packed_block_types.active_block_types[
-        int(pose.block_type_ind[0, 0])
-    ]
-    assert block_type.n_atoms == len(residue.atoms)
+    assert _block0(pose).n_atoms == len(residue.atoms)
+
+
+def test_localized_mol2_oxyanions_survive_fallback_reader(api, backend, device):
+    """PDBbind 1AKW's FMN needs both the correct ring and its stated O.co2 charges."""
+    fmn = api.ligand.nonstandard_residue_info_from_mol2(
+        DATA / "sweep_regressions" / "localized_oxyacid_1akw.mol2", res_name="FMN"
+    ).atom_array
+    assert fmn.charge.sum() == -2
+    assert fmn.charge[fmn.atom_name == "O1P"].tolist() == [0]
+    assert fmn.charge[fmn.atom_name == "O2P"].tolist() == [-1]
+    assert fmn.charge[fmn.atom_name == "O3P"].tolist() == [-1]
+    fmn_pose, fmn_ctx = api.pose_stack_from_atom_array(
+        fmn,
+        device=device,
+        prepare_ligands=True,
+        return_context=True,
+        optimize_hydrogens=False,
+    )
+    bt = _block0(fmn_pose)
+    heavy = fmn[fmn.element != "H"]
+    np.testing.assert_allclose(
+        backend.numpy(fmn_pose.coords[0, [bt.atom_to_idx[n] for n in heavy.atom_name]]),
+        heavy.coord,
+        atol=1e-5,
+    )
+    backend.assert_ligand_minimizes(fmn_pose, fmn_ctx.parameter_database)
 
 
 @pytest.mark.parametrize(
@@ -230,16 +263,12 @@ def test_neutralized_mol2_protonation_workflow(
     api, backend, smiles, expected_charge, device, tmp_path
 ):
     from atomworks.io.files import CIFWriteConfig, atom_array_to_file
-    from tmol_core.ligand import load_params_file
     from tmol_core.ligand._rdkit_backend import smiles_to_charged_mol2
 
-    # Reproduce neutralized phosphate inputs, including the EOP chemistry in
-    # 2FZC; this is not the unavailable original PDBbind addH MOL2 file.
     path = tmp_path / "neutralized_addH.mol2"
     path.write_text(smiles_to_charged_mol2(smiles, seed=17).mol2)
     source = api.ligand.nonstandard_residue_info_from_mol2(path, res_name="L_1")
-    assert not source.protonate  # Auto preserves complete, prepared input.
-    assert source.atom_array.charge.sum() == 0
+    assert not source.protonate and source.atom_array.charge.sum() == 0
     assert sum(source.partial_charges.values()) == pytest.approx(0, abs=2e-4)
     heavy = source.atom_array[source.atom_array.element != "H"]
     cif_path = tmp_path / "neutralized.cif"
@@ -248,9 +277,7 @@ def test_neutralized_mol2_protonation_workflow(
         cif_path,
         config=CIFWriteConfig(ccd_entries={"L_1": source.atom_array}),
     )
-    cif_database, _ = api.ligand.prepare_ligand_from_cif(
-        cif_path, res_name="L_1", seed=17
-    )
+    cif_db, _ = api.ligand.prepare_ligand_from_cif(cif_path, res_name="L_1", seed=17)
 
     damaged = tmp_path / "untrusted_addH.mol2"
     lines = path.read_text().splitlines()
@@ -260,64 +287,52 @@ def test_neutralized_mol2_protonation_workflow(
         ValueError, match='mode="keep".*authoritative partial charges.*mode="auto"'
     ):
         api.ligand.prepare_ligand_from_mol2(damaged, mode="keep")
+
+    phosphate_oxygens = set()
+    for idx in (source.atom_array.element == "P").nonzero()[0]:
+        neighbors, _ = source.atom_array.bonds.get_bonds(idx)
+        phosphate_oxygens.update(
+            source.atom_array.atom_name[i]
+            for i in neighbors
+            if source.atom_array.element[i] == "O"
+        )
+    heavy_names = set(heavy.atom_name)
     for input_path, options, charge in (
         (path, {"mode": "auto"}, 0),
         (path, {"mode": "keep"}, 0),
         (path, {"mode": "regenerate"}, expected_charge),
         (damaged, {}, expected_charge),
     ):
-        database, _ = api.ligand.prepare_ligand_from_mol2(
+        db, _ = api.ligand.prepare_ligand_from_mol2(
             input_path, res_name="L_1", seed=17, **options
         )
-        charges = {
-            row.atom: row.charge
-            for row in database.scoring.elec.atom_charge_parameters
-            if row.res == "L_1"
-        }
+        charges = _charges(db, "L_1")
         assert sum(charges.values()) == pytest.approx(charge, abs=2e-4)
         if options.get("mode") == "regenerate":
-            assert charges == {
-                row.atom: row.charge
-                for row in cif_database.scoring.elec.atom_charge_parameters
-                if row.res == "L_1"
-            }
-            assert next(
-                r for r in database.chemical.residues if r.name == "L_1"
-            ) == next(r for r in cif_database.chemical.residues if r.name == "L_1")
+            assert charges == _charges(cif_db, "L_1")
+            assert next(r for r in db.chemical.residues if r.name == "L_1") == next(
+                r for r in cif_db.chemical.residues if r.name == "L_1"
+            )
         if charge == 0:
             assert sorted(charges.values()) == sorted(source.partial_charges.values())
             for name in heavy.atom_name:
                 assert charges[name] == source.partial_charges[name]
-        # Generated ligand types rebuild source H by default, including names
-        # that now belong to a different hydrogen after protonation.
         pose = api.pose_stack_from_atom_array(
-            source.atom_array,
-            device=device,
-            param_db=database,
-            optimize_hydrogens=False,
+            source.atom_array, device=device, param_db=db, optimize_hydrogens=False
         )
-        bt = pose.packed_block_types.active_block_types[int(pose.block_type_ind[0, 0])]
+        bt = _block0(pose)
         assert bt.n_atoms == len(source.atom_names) + charge
-        phosphate_oxygens = set()
-        for index in (source.atom_array.element == "P").nonzero()[0]:
-            neighbors, _ = source.atom_array.bonds.get_bonds(index)
-            phosphate_oxygens.update(
-                source.atom_array.atom_name[i]
-                for i in neighbors
-                if source.atom_array.element[i] == "O"
-            )
-        heavy_names = set(heavy.atom_name)
         phosphate_h = sum(
             (a in phosphate_oxygens and b not in heavy_names)
             or (b in phosphate_oxygens and a not in heavy_names)
             for a, b, *_ in bt.bonds
         )
         assert phosphate_h == (0 if charge else -expected_charge)
-        observed = pose.coords[0, [bt.atom_to_idx[name] for name in heavy.atom_name]]
+        obs = pose.coords[0, [bt.atom_to_idx[n] for n in heavy.atom_name]]
         np.testing.assert_allclose(
-            backend.numpy(observed), heavy.coord, atol=0, rtol=0, equal_nan=False
+            backend.numpy(obs), heavy.coord, atol=0, rtol=0, equal_nan=False
         )
-        backend.assert_ligand_minimizes(pose, database)
+        backend.assert_ligand_minimizes(pose, db)
         output = tmp_path / "ligand.tmol"
         api.ligand.write_params_from_mol2(
             input_path, output, res_name="L_1", seed=17, **options
@@ -325,20 +340,6 @@ def test_neutralized_mol2_protonation_workflow(
         loaded = load_params_file(output)[0]
         assert loaded.partial_charges == charges
         assert set(loaded.partial_charges) == {atom.name for atom in bt.atoms}
-
-
-def _amide_mol2(tmp_path, *, cn=5.02, oxygen="-0.61 1.06"):
-    """Translate the terminal NH2 as a group to keep both N-H lengths intact."""
-    path = tmp_path / "amide.mol2"
-    path.write_text(
-        "@<TRIPOS>MOLECULE\nformamide\n6 5 0 0 0\nSMALL\nUSER_CHARGES\n"
-        "@<TRIPOS>ATOM\n"
-        f"1 C 0 0 0 C.2 1 LIG 0.4\n2 O {oxygen} 0 O.2 1 LIG -0.4\n"
-        f"3 H -0.55 -0.95 0 H 1 LIG 0\n4 N {cn} 0 0 N.am 1 LIG -0.6\n"
-        f"5 H1 {cn + 0.5} 0.87 0 H 1 LIG 0.3\n6 H2 {cn + 0.5} -0.87 0 H 1 LIG 0.3\n"
-        "@<TRIPOS>BOND\n1 1 2 2\n2 1 3 1\n3 1 4 am\n4 4 5 1\n5 4 6 1\n"
-    )
-    return path
 
 
 @pytest.mark.parametrize("charge", ["0.77", "1.4"])
@@ -349,11 +350,9 @@ def test_mol2_incompatible_charge_total(api, tmp_path, charge):
     assert source.protonate and source.partial_charges is None
     with pytest.raises(ValueError, match="formal charge"):
         api.ligand.prepare_ligand_from_mol2(path, mode="keep")
-    database, _ = api.ligand.prepare_ligand_from_mol2(path, res_name="LIG", seed=17)
+    db, _ = api.ligand.prepare_ligand_from_mol2(path, res_name="LIG", seed=17)
     charges = [
-        row.charge
-        for row in database.scoring.elec.atom_charge_parameters
-        if row.res == "LIG"
+        row.charge for row in db.scoring.elec.atom_charge_parameters if row.res == "LIG"
     ]
     assert charges and sum(charges) == pytest.approx(0, abs=1e-3)
 
@@ -373,25 +372,24 @@ def test_invalid_reference_cannot_be_registered_or_saved(
     path = _amide_mol2(tmp_path, **distortion)
     output = path.with_suffix(".tmol")
     options = dict(res_name="LIG", mode=mode, geometry="keep")
-    message = rf'amide\.mol2.*LIG.*{error}.*geometry="optimize"'
-    with pytest.raises(ValueError, match=message):
+    msg = rf'amide\.mol2.*LIG.*{error}.*geometry="optimize"'
+    with pytest.raises(ValueError, match=msg):
         api.ligand.prepare_ligand_from_mol2(path, **options)
-    with pytest.raises(ValueError, match=message):
+    with pytest.raises(ValueError, match=msg):
         api.ligand.write_params_from_mol2(path, output, **options)
     assert not output.exists()
 
 
 @pytest.mark.parametrize("mode", ["keep", "auto", "regenerate"])
 def test_geometry_is_independent_of_charge_selection(api, tmp_path, mode):
-    from tmol_core.ligand import load_params_file
-
     path = _amide_mol2(tmp_path, cn=1.65)
     source = api.ligand.nonstandard_residue_info_from_mol2(path, res_name="LIG")
     output = path.with_suffix(".tmol")
-    options = dict(res_name="LIG", mode=mode, seed=17)
     charges = []
     for geometry, expected in (("keep", 1.65), ("optimize", 1.36)):
-        api.ligand.write_params_from_mol2(path, output, geometry=geometry, **options)
+        api.ligand.write_params_from_mol2(
+            path, output, res_name="LIG", mode=mode, seed=17, geometry=geometry
+        )
         prep = load_params_file(output)[0]
         (length,) = (
             p.x0
@@ -412,8 +410,9 @@ def test_default_geometry_relaxes_stretched_bonds(fixture, a, b):
     from rdkit.Chem import rdMolTransforms
     from tmol_core.ligand._preparation import prepare_single_ligand
 
-    path = COMT_MOL2.with_name(f"{fixture}.mol2")
-    source = _nonstandard_residue_info_from_mol2_block(path.read_text(), res_name="LIG")
+    source = _nonstandard_residue_info_from_mol2_block(
+        COMT_MOL2.with_name(f"{fixture}.mol2").read_text(), res_name="LIG"
+    )
 
     def lengths():
         prep = prepare_single_ligand(source, name_source=source)
@@ -427,12 +426,25 @@ def test_default_geometry_relaxes_stretched_bonds(fixture, a, b):
     mol = _ligand_atom_array_to_rdkit_mol(source, keep_hydrogens=True)
     conf = mol.GetConformer()
     i, j = source.atom_names.index(a), source.atom_names.index(b)
-    length = rdMolTransforms.GetBondLength(conf, i, j)
-    rdMolTransforms.SetBondLength(conf, i, j, length + 3.5)
+    rdMolTransforms.SetBondLength(
+        conf, i, j, rdMolTransforms.GetBondLength(conf, i, j) + 3.5
+    )
     source.atom_array.coord[:] = conf.GetPositions()
     initial = source.atom_array.coord.copy()
     assert lengths() == pytest.approx(reference, abs=0.1)
     np.testing.assert_array_equal(source.atom_array.coord, initial)
+
+
+@pytest.mark.parametrize("option", ["mode", "geometry"])
+def test_invalid_mol2_options_fail_before_io(api, tmp_path, option):
+    missing = tmp_path / "missing.mol2"
+    out = missing.with_suffix(".tmol")
+    msg = f"MOL2 {option}.*unknown"
+    with pytest.raises(ValueError, match=msg):
+        api.ligand.prepare_ligand_from_mol2(missing, **{option: "unknown"})
+    with pytest.raises(ValueError, match=msg):
+        api.ligand.write_params_from_mol2(missing, out, **{option: "unknown"})
+    assert not out.exists()
 
 
 def test_prepare_single_ligand_rejects_none_geometry(api, tmp_path):
@@ -441,38 +453,6 @@ def test_prepare_single_ligand_rejects_none_geometry(api, tmp_path):
     )
     with pytest.raises(ValueError, match='geometry.*"optimize" or "keep".*None'):
         api.ligand.prepare_single_ligand(source, geometry=None)
-
-
-@pytest.mark.parametrize("option", ["mode", "geometry"])
-def test_invalid_mol2_options_fail_before_io(api, tmp_path, option):
-    path = tmp_path / "missing.mol2"
-    output = path.with_suffix(".tmol")
-    invalid = {option: "unknown"}
-    message = f"MOL2 {option}.*unknown"
-    with pytest.raises(ValueError, match=message):
-        api.ligand.prepare_ligand_from_mol2(path, **invalid)
-    with pytest.raises(ValueError, match=message):
-        api.ligand.write_params_from_mol2(path, output, **invalid)
-    assert not output.exists()
-
-
-def test_keep_geometry_with_missing_hydrogens(api, tmp_path):
-    path = tmp_path / "amine.mol2"
-    path.write_text(
-        "@<TRIPOS>MOLECULE\namine\n2 1 0 0 0\nSMALL\nNO_CHARGES\n"
-        "@<TRIPOS>ATOM\n1 N 1.7 0 0 N.3 1 LIG\n2 C 0 0 0 C.3 1 LIG\n"
-        "@<TRIPOS>BOND\n1 1 2 1\n"
-    )
-    database, _ = api.ligand.prepare_ligand_from_mol2(
-        path, res_name="LIG", geometry="keep", seed=17
-    )
-    params = database.scoring.cartbonded.residue_params["LIG"]
-    assert len(params.length_parameters) == 7
-    for bond in params.length_parameters:
-        if {bond.atm1, bond.atm2} == {"C", "N"}:
-            assert bond.x0 == pytest.approx(1.7)
-        else:
-            assert 0.9 < bond.x0 < 1.2
 
 
 def test_nonfinite_reference_rejected_before_coordinate_math(api, tmp_path):
@@ -489,41 +469,23 @@ def test_nonfinite_reference_rejected_before_coordinate_math(api, tmp_path):
         api.ligand.prepare_single_ligand(source)
 
 
-def test_prepared_reference_is_separate_from_starting_pose(
-    api, backend, device, tmp_path
-):
-    from tmol_core.ligand import load_params_file
-
-    path = _amide_mol2(tmp_path)
-    source = api.ligand.nonstandard_residue_info_from_mol2(path, res_name="LIG")
-    options = dict(res_name="LIG")
-    database, _ = api.ligand.prepare_ligand_from_mol2(path, **options)
-    params = database.scoring.cartbonded.residue_params["LIG"]
-    output = path.with_suffix(".tmol")
-    api.ligand.write_params_from_mol2(path, output, **options)
-    loaded = load_params_file(output)[0]
-    assert loaded.cartbonded_params == params
-    assert loaded.partial_charges == source.partial_charges
-    (length,) = (
-        p.x0 for p in params.length_parameters if {p.atm1, p.atm2} == {"C", "N"}
+def test_keep_geometry_with_missing_hydrogens(api, tmp_path):
+    amine = tmp_path / "amine.mol2"
+    amine.write_text(
+        "@<TRIPOS>MOLECULE\namine\n2 1 0 0 0\nSMALL\nNO_CHARGES\n"
+        "@<TRIPOS>ATOM\n1 N 1.7 0 0 N.3 1 LIG\n2 C 0 0 0 C.3 1 LIG\n"
+        "@<TRIPOS>BOND\n1 1 2 1\n"
     )
-    assert 1.2 < length < 1.5
-
-    pose = api.pose_stack_from_atom_array(
-        source.atom_array,
-        device=device,
-        param_db=database,
-        optimize_hydrogens=False,
-        ligand_hydrogens="input",
+    db, _ = api.ligand.prepare_ligand_from_mol2(
+        amine, res_name="LIG", geometry="keep", seed=17
     )
-    block = pose.packed_block_types.active_block_types[int(pose.block_type_ind[0, 0])]
-    c, n = (block.atom_to_idx[name] for name in ("C", "N"))
-    xyz = backend.numpy(pose.coords[0])
-    assert np.linalg.norm(xyz[c] - xyz[n]) == pytest.approx(5.02)
-    sfxn = api.beta2016_score_function(database, device=device)
-    relaxed = api.run_cart_min(pose, sfxn, optimizer_kwargs={"max_iter": 50})
-    xyz = backend.numpy(relaxed.coords[0])
-    assert np.linalg.norm(xyz[c] - xyz[n]) == pytest.approx(length, abs=0.1)
+    params = db.scoring.cartbonded.residue_params["LIG"]
+    assert len(params.length_parameters) == 7
+    for bond in params.length_parameters:
+        if {bond.atm1, bond.atm2} == {"C", "N"}:
+            assert bond.x0 == pytest.approx(1.7)
+        else:
+            assert 0.9 < bond.x0 < 1.2
 
 
 def test_mol2_rejects_undefined_bonds_and_unparameterized_chemistry(api, tmp_path):
@@ -532,54 +494,60 @@ def test_mol2_rejects_undefined_bonds_and_unparameterized_chemistry(api, tmp_pat
         "@<TRIPOS>MOLECULE\nmethane\n1 0 0 0 0\nSMALL\nUSER_CHARGES\n"
         "@<TRIPOS>ATOM\n1 C 0.0 0.0 0.0 C.3 1 LIG 0.0\n"
     )
-    for operation in (
-        lambda: api.ligand.prepare_ligand_from_mol2(methane),
-        lambda: api.ligand.write_params_from_mol2(methane, tmp_path / "methane.tmol"),
-    ):
-        with pytest.raises(ValueError, match="no CS4 atom type"):
-            operation()
-    for fixture, message in (
-        ("fxa", "Undefined MOL2 bond order 'un'"),
-        ("parp", "do not define a sanitizable chemical graph"),
-    ):
-        path = DATA / "protein_ligand_test" / f"{fixture}.lig.mol2"
-        with pytest.raises(ValueError, match=message):
+    bad_inputs = [
+        (methane, "no CS4 atom type"),
+        (
+            DATA / "protein_ligand_test" / "fxa.lig.mol2",
+            "Undefined MOL2 bond order 'un'",
+        ),
+        (
+            DATA / "protein_ligand_test" / "parp.lig.mol2",
+            "do not define a sanitizable chemical graph",
+        ),
+    ]
+    for path, msg in bad_inputs:
+        with pytest.raises(ValueError, match=msg):
             api.ligand.prepare_ligand_from_mol2(path)
-        with pytest.raises(ValueError, match=message):
-            api.ligand.write_params_from_mol2(path, tmp_path / "ligand.tmol")
+        with pytest.raises(ValueError, match=msg):
+            api.ligand.write_params_from_mol2(path, tmp_path / "bad.tmol")
 
 
 def test_write_params_from_mol2_both_formats(api, tmp_path) -> None:
-
-    rosetta = tmp_path / "lig.params"
-    api.ligand.write_params_from_mol2(str(COMT_MOL2), str(rosetta), res_name="LG1")
-    assert rosetta.exists() and rosetta.stat().st_size > 0
-
-    tmol_out = tmp_path / "lig.tmol"
-    api.ligand.write_params_from_mol2(str(COMT_MOL2), str(tmol_out), res_name="LG1")
-    assert tmol_out.exists() and tmol_out.stat().st_size > 0
+    for ext in ("params", "tmol"):
+        dest = tmp_path / f"lig.{ext}"
+        api.ligand.write_params_from_mol2(str(COMT_MOL2), str(dest), res_name="LG1")
+        assert dest.exists() and dest.stat().st_size > 0
 
 
-def test_localized_mol2_oxyanions_survive_fallback_reader(api, backend, device):
-    """PDBbind 1AKW's FMN needs both the correct ring and its stated O.co2 charges."""
-
-    path = DATA / "sweep_regressions" / "localized_oxyacid_1akw.mol2"
-    source = api.ligand.nonstandard_residue_info_from_mol2(
-        path, res_name="FMN"
-    ).atom_array
-    assert source.charge.sum() == -2
-    assert source.charge[source.atom_name == "O1P"].tolist() == [0]
-    assert source.charge[source.atom_name == "O2P"].tolist() == [-1]
-    assert source.charge[source.atom_name == "O3P"].tolist() == [-1]
-    pose, context = api.pose_stack_from_atom_array(
-        source,
-        device=device,
-        prepare_ligands=True,
-        return_context=True,
-        optimize_hydrogens=False,
+def test_prepared_reference_is_separate_from_starting_pose(
+    api, backend, device, tmp_path
+):
+    amide = _amide_mol2(tmp_path)
+    amide_src = api.ligand.nonstandard_residue_info_from_mol2(amide, res_name="LIG")
+    amide_db, _ = api.ligand.prepare_ligand_from_mol2(amide, res_name="LIG")
+    amide_params = amide_db.scoring.cartbonded.residue_params["LIG"]
+    amide_out = amide.with_suffix(".tmol")
+    api.ligand.write_params_from_mol2(amide, amide_out, res_name="LIG")
+    loaded = load_params_file(amide_out)[0]
+    assert loaded.cartbonded_params == amide_params
+    assert loaded.partial_charges == amide_src.partial_charges
+    (length,) = (
+        p.x0 for p in amide_params.length_parameters if {p.atm1, p.atm2} == {"C", "N"}
     )
-    block = pose.packed_block_types.active_block_types[int(pose.block_type_ind[0, 0])]
-    heavy = source[source.element != "H"]
-    coords = pose.coords[0, [block.atom_to_idx[name] for name in heavy.atom_name]]
-    np.testing.assert_allclose(backend.numpy(coords), heavy.coord, atol=1e-5)
-    backend.assert_ligand_minimizes(pose, context.parameter_database)
+    assert 1.2 < length < 1.5
+    pose = api.pose_stack_from_atom_array(
+        amide_src.atom_array,
+        device=device,
+        param_db=amide_db,
+        optimize_hydrogens=False,
+        ligand_hydrogens="input",
+    )
+    bt = _block0(pose)
+    c, n = bt.atom_to_idx["C"], bt.atom_to_idx["N"]
+    assert np.linalg.norm(
+        backend.numpy(pose.coords[0])[c] - backend.numpy(pose.coords[0])[n]
+    ) == pytest.approx(5.02)
+    sfxn = api.beta2016_score_function(amide_db, device=device)
+    relaxed = api.run_cart_min(pose, sfxn, optimizer_kwargs={"max_iter": 50})
+    r_xyz = backend.numpy(relaxed.coords[0])
+    assert np.linalg.norm(r_xyz[c] - r_xyz[n]) == pytest.approx(length, abs=0.1)

@@ -11,7 +11,7 @@ import numpy
 from tmol_core.chemical.constants import MAX_SIG_BOND_SEPARATION
 from tmol_core.io.pdb_info import PDBInfo
 from tmol_core.pose.bond_separation import InterBlockBondsep, compact_dense_bondsep
-from tmol_core.pose.pose_stack import PoseStack
+from tmol_core.pose.pose_stack import PoseStack, _CORE_ARRAYS
 from tmol_core.runtime import Array, backend_for_array, to_numpy
 
 _PDB_RES_FIELDS = (
@@ -22,13 +22,7 @@ _PDB_RES_FIELDS = (
     "residue_annotations",
 )
 _PDB_FIELDS = (*_PDB_RES_FIELDS, "atom_occupancy", "atom_b_factor")
-_POSE_ARRAYS = (
-    "coords",
-    "block_coord_offset",
-    "inter_residue_connections",
-    "block_type_ind",
-    "chain_id",
-)
+_POSE_ARRAYS = (*_CORE_ARRAYS, "chain_id")
 
 
 @dataclass(frozen=True)
@@ -220,23 +214,19 @@ def repeat_pose_stack(pose_stack: PoseStack, n_poses: int) -> PoseStack:
     def tile(a):
         return b.tile(a, (n_poses,) + (1,) * (a.ndim - 1))
 
-    cs = (
-        None
-        if pose_stack.constraint_set is None
-        else type(pose_stack.constraint_set).concatenate(
-            [pose_stack.constraint_set] * n_poses,
+    cs = pose_stack.constraint_set
+    if cs is not None:
+        cs = type(cs).concatenate(
+            [cs] * n_poses,
             from_multiple_pose_stacks=True,
             n_poses=n_poses,
             pose_stack_offset=numpy.arange(n_poses, dtype=numpy.int64),
         )
-    )
     ibb = pose_stack._ensure_bondsep()
     return attr.evolve(
         pose_stack,
         **{name: tile(getattr(pose_stack, name)) for name in _POSE_ARRAYS},
-        inter_block_bondsep=InterBlockBondsep(
-            near_blocks=tile(ibb.near_blocks), bondsep=tile(ibb.bondsep)
-        ),
+        inter_block_bondsep=ibb._map(tile),
         pdb_info=(
             None
             if pose_stack.pdb_info is None

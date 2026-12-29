@@ -3,10 +3,7 @@
 #include <tmol/utility/tensor/TensorAccessor.h>
 #include <tmol/utility/tensor/context_manager.hh>
 
-namespace tmol {
-namespace score {
-namespace gridscore {
-namespace potentials {
+namespace tmol::score::gridscore::potentials {
 
 // In-place mirror-boundary cubic B-spline prefilter along the three spatial
 // axes of a contiguous [batch, nx, ny, nz] float64 tensor.
@@ -16,7 +13,4 @@ struct BSplinePrefilterDispatch {
       ContextManager& mgr, TView<double, 4, D> data);
 };
 
-}  // namespace potentials
-}  // namespace gridscore
-}  // namespace score
-}  // namespace tmol
+}  // namespace tmol::score::gridscore::potentials

@@ -25,7 +25,7 @@ _STREAM_GUARD = threading.Lock()
 
 
 def _get_exec_streams(device: torch.device, count: int) -> list[torch.cuda.Stream]:
-    idx = 0 if device.index is None else int(device.index)
+    idx = device.index or 0
     with _STREAM_GUARD:
         pool = _exec_streams.setdefault(idx, [])
         while len(pool) < count:
@@ -46,7 +46,7 @@ def _pose_streams(
 def _get_prefetch_stream(
     device: torch.device,
 ) -> tuple[torch.cuda.Stream, threading.Lock]:
-    idx = 0 if device.index is None else int(device.index)
+    idx = device.index or 0
     with _STREAM_GUARD:
         if idx not in _prefetch_streams:
             _prefetch_streams[idx] = (
@@ -68,7 +68,7 @@ class EnergyTensorStore(BaseEnergyTensorStore):
     _resolve_score_dtype = staticmethod(_resolve_torch_score_dtype)
 
     def _init_backend_streams(self) -> None:
-        if self.prefetch_workers > 0 and self.device.type == "cuda":
+        if self.prefetch_workers > 0 and self._is_gpu_device():
             self._prefetch_stream, self._stream_lock = _get_prefetch_stream(self.device)
         else:
             self._prefetch_stream, self._stream_lock = None, threading.Lock()
@@ -82,7 +82,7 @@ class EnergyTensorStore(BaseEnergyTensorStore):
                 parameters._resolve(key, score_dtype)
 
     def _load_plan_worker(self, key: str) -> tuple[EnergyTensorPlan, Any]:
-        row, pin = self.rows[key], self.device.type == "cuda"
+        row, pin = self.rows[key], self._is_gpu_device()
         parsed = EnergyTensorPlan._load_host(
             self._record_dir(key, row),
             row["record"],
@@ -90,25 +90,21 @@ class EnergyTensorStore(BaseEnergyTensorStore):
             max_bytes=self.max_batch_bytes,
             pin_memory=pin,
         )
-        if pin and self._prefetch_stream is not None:
-            with (
-                self._stream_lock,
-                torch.cuda.device(self.device),
-                torch.cuda.stream(self._prefetch_stream),
-            ):
-                plan = EnergyTensorPlan._from_host(
-                    parsed, self.runtime_id, non_blocking=True, device=self.device
-                )
-                ev = torch.cuda.Event()
-                ev.record(self._prefetch_stream)
-            # All the record's tensors are views into one CUDA allocation.
-            return plan, (ev, plan._state["leaf"]["source"])
-        return (
-            EnergyTensorPlan._from_host(
-                parsed, self.runtime_id, non_blocking=False, device=self.device
-            ),
-            None,
-        )
+        stream = self._prefetch_stream if pin else None
+        from_host = EnergyTensorPlan._from_host
+        if stream is None:
+            return from_host(parsed, self.runtime_id, device=self.device), None
+        with (
+            self._stream_lock,
+            torch.cuda.device(self.device),
+            torch.cuda.stream(stream),
+        ):
+            plan = from_host(
+                parsed, self.runtime_id, non_blocking=True, device=self.device
+            )
+            ev = stream.record_event()
+        # All the record's tensors are views into one CUDA allocation.
+        return plan, (ev, plan._state["leaf"]["source"])
 
     def _wait_worker_event(
         self, pending: tuple[torch.cuda.Event, torch.Tensor]
@@ -139,7 +135,7 @@ class EnergyTensorStore(BaseEnergyTensorStore):
         apply_weights: bool,
     ) -> list[tuple[torch.Tensor, torch.Tensor | None]]:
         parallel = (
-            self.device.type == "cuda"
+            self._is_gpu_device()
             and sum_terms
             and len(keys) > 1
             and not torch.cuda.is_current_stream_capturing()

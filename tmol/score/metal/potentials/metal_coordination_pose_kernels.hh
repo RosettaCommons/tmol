@@ -192,6 +192,40 @@ TMOL_DEVICE_FUNC Bridge<Int, Real, D> bridge_from_code(
 }
 
 template <
+    typename Real,
+    tmol::Device D,
+    typename EnergyReal,
+    typename GradReal,
+    typename Int>
+TMOL_DEVICE_FUNC void accumulate_fan(
+    TView<Vec<Real, 3>, 1, D> coords,
+    Int offset,
+    int type,
+    TView<Vec<Int, 2>, 2, D> atoms,
+    TView<MetalFanParams<Real>, 2, D> params,
+    TView<Vec<GradReal, 3>, 2, D> gradient,
+    bool deriv,
+    Real weight,
+    EnergyReal* energy,
+    int count,
+    int lane = 0,
+    int lanes = 1) {
+  for (int i = lane; i < count; i += lanes) {
+    auto const pair = atoms[type][i];
+    if (pair[0] < 0) break;
+    accumulate_metal_fan_pair<Real, D, EnergyReal, GradReal>(
+        coords,
+        offset + pair[0],
+        offset + pair[1],
+        params[type][i],
+        gradient,
+        deriv,
+        weight,
+        energy);
+  }
+}
+
+template <
     bool Backward,
     template <tmol::Device> class DeviceDispatch,
     tmol::Device D,
@@ -270,21 +304,19 @@ void metal_coordination_pose(
     if (block1_movable) {
       auto const fan = output_for(block_ind1, block_ind1);
       if (fan.weight != 0) {
-        for (int i = lane; i < max_n_fan; i += lanes) {
-          Vec<Int, 2> const pair = fan_atoms[block_type1][i];
-          if (pair[0] < 0) {
-            break;
-          }
-          accumulate_metal_fan_pair<Real, D, EnergyReal, GradReal>(
-              rot_coords,
-              offset1 + pair[0],
-              offset1 + pair[1],
-              fan_params[block_type1][i],
-              dV_dx,
-              Backward || compute_derivs,
-              Real(fan.weight),
-              fan.energy);
-        }
+        accumulate_fan<Real, D>(
+            rot_coords,
+            offset1,
+            block_type1,
+            fan_atoms,
+            fan_params,
+            dV_dx,
+            Backward || compute_derivs,
+            Real(fan.weight),
+            fan.energy,
+            max_n_fan,
+            lane,
+            lanes);
       }
     }
 

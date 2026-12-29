@@ -2,6 +2,20 @@
 #include <tmol/score/metal/potentials/metal_coordination_pose_kernels.hh>
 #include <tmol/score/common/rotamer_correlation.hh>
 namespace tmol::score::metal::potentials {
+
+// Skip absent ports before loading the partner from the pose topology.
+template <typename Int, tmol::Device D>
+TMOL_DEVICE_FUNC int site_partner(
+    TView<Int, 2, D> virt,
+    TView<Vec<Int, 2>, 3, D> connections,
+    int pose,
+    int block,
+    int type,
+    int port) {
+  return virt[type][port] == NOT_A_SITE ? -1
+                                        : connections[pose][block][port][0];
+}
+
 // Caller-owned sparse fan/site/bridge entries with explicit chemical identity.
 // Counts and score/gradient storage start at zero; offsets are exclusive.
 // The adapter checks dispatch extents and preserves each connection-specific
@@ -40,24 +54,23 @@ void metal_rotamer_count_native(
       return;
     }
     int64_t n_energies = fan_atoms[block_type][0][0] >= 0 ? 1 : 0;
-    for (int conn = 0; conn < max_n_conns; conn++) {
-      if (conn_virt[block_type][conn] == NOT_A_SITE) {
-        continue;
-      }
-      int const other_block =
-          pose_stack_inter_block_connections[pose_ind][block_ind][conn][0];
-      if (other_block < 0) {
-        continue;
-      }
-      Int const other_n_rots = n_rots_for_block[pose_ind][other_block];
-      n_energies += other_n_rots > 0
-                            && common::same_rotamer_group(
-                                lockstep_group_for_block,
-                                pose_ind,
-                                block_ind,
-                                other_block)
-                        ? 1
-                        : other_n_rots;
+    auto count_partner = [&](int other) {
+      Int const count = n_rots_for_block[pose_ind][other];
+      bool const coupled =
+          count > 0
+          && common::same_rotamer_group(
+              lockstep_group_for_block, pose_ind, block_ind, other);
+      n_energies += coupled ? 1 : count;
+    };
+    for (int conn = 0; conn < max_n_conns; ++conn) {
+      int other = site_partner(
+          conn_virt,
+          pose_stack_inter_block_connections,
+          pose_ind,
+          block_ind,
+          block_type,
+          conn);
+      if (other >= 0) count_partner(other);
     }
     for_each_bridge<Int, Real, D>(
         pose_ind,
@@ -75,13 +88,7 @@ void metal_rotamer_count_native(
         bridge_internal_metal,
         bridge_internal_d0,
         [&](int, int other, int, int, int, Real, Real, int) {
-          Int const other_n_rots = n_rots_for_block[pose_ind][other];
-          n_energies +=
-              other_n_rots > 0
-                      && common::same_rotamer_group(
-                          lockstep_group_for_block, pose_ind, block_ind, other)
-                  ? 1
-                  : other_n_rots;
+          count_partner(other);
         });
     n_energies_for_rot[rot_ind] = n_energies;
   });
@@ -133,17 +140,18 @@ void metal_rotamer_fill_native(
     int const sparse_ind = n_energies_for_rot_offset[rot_ind1] + local_ind;
     dispatch_indices[0][sparse_ind] = pose_ind;
 
+    auto emit = [&](int rot_ind2, int code, bool metal_first) {
+      // Canonical pair order for dispatch, chemical order for scoring.
+      dispatch_indices[1][sparse_ind] = metal_first ? rot_ind1 : rot_ind2;
+      dispatch_indices[2][sparse_ind] = metal_first ? rot_ind2 : rot_ind1;
+      terms_for_dispatch[0][sparse_ind] = rot_ind1;
+      terms_for_dispatch[1][sparse_ind] = rot_ind2;
+      terms_for_dispatch[2][sparse_ind] = code;
+    };
     int remaining = local_ind;
     if (fan_atoms[block_type1][0][0] >= 0) {
-      if (remaining == 0) {
-        dispatch_indices[1][sparse_ind] = rot_ind1;
-        dispatch_indices[2][sparse_ind] = rot_ind1;
-        terms_for_dispatch[0][sparse_ind] = rot_ind1;
-        terms_for_dispatch[1][sparse_ind] = rot_ind1;
-        terms_for_dispatch[2][sparse_ind] = -1;
-        return;
-      }
-      remaining -= 1;
+      if (remaining == 0) return emit(rot_ind1, -1, true);
+      --remaining;
     }
     auto place = [&](int block_ind2, int code) {
       int const other_n_rots = n_rots_for_block[pose_ind][block_ind2];
@@ -155,30 +163,23 @@ void metal_rotamer_fill_native(
             first_rot_for_block[pose_ind][block_ind2]
             + (coupled ? rot_ind1 - first_rot_for_block[pose_ind][block_ind1]
                        : remaining);
-        // lower block first, as the other pair terms report it
-        bool const metal_first = block_ind1 < block_ind2;
-        dispatch_indices[1][sparse_ind] = metal_first ? rot_ind1 : rot_ind2;
-        dispatch_indices[2][sparse_ind] = metal_first ? rot_ind2 : rot_ind1;
-        terms_for_dispatch[0][sparse_ind] = rot_ind1;
-        terms_for_dispatch[1][sparse_ind] = rot_ind2;
-        terms_for_dispatch[2][sparse_ind] = code;
+        emit(rot_ind2, code, block_ind1 < block_ind2);
         return true;
       }
       remaining -= n_rots2;
       return false;
     };
-    for (int conn1 = 0; conn1 < max_n_conns; conn1++) {
-      if (conn_virt[block_type1][conn1] == NOT_A_SITE) {
-        continue;
-      }
-      int const block_ind2 =
-          pose_stack_inter_block_connections[pose_ind][block_ind1][conn1][0];
-      if (block_ind2 < 0) {
-        continue;
-      }
-      if (place(block_ind2, conn1)) return;
+    for (int conn = 0; conn < max_n_conns; ++conn) {
+      int other = site_partner(
+          conn_virt,
+          pose_stack_inter_block_connections,
+          pose_ind,
+          block_ind1,
+          block_type1,
+          conn);
+      if (other >= 0 && place(other, conn)) return;
     }
-    // bridges follow, coded -2 - code: -1 is the fan
+    // -1 denotes a fan. Bridge codes start at -2.
     bool placed = false;
     for_each_bridge<Int, Real, D>(
         pose_ind,
@@ -294,21 +295,17 @@ void metal_rotamer_score_native(
     }
 
     if (conn1 < 0) {
-      for (int i = 0; i < max_n_fan; i++) {
-        Vec<Int, 2> const pair = fan_atoms[block_type1][i];
-        if (pair[0] < 0) {
-          break;
-        }
-        accumulate_metal_fan_pair<Real, D>(
-            rot_coords,
-            offset1 + pair[0],
-            offset1 + pair[1],
-            fan_params[block_type1][i],
-            dV_dx,
-            Backward || compute_derivs,
-            weight,
-            V_out);
-      }
+      accumulate_fan<Real, D>(
+          rot_coords,
+          offset1,
+          block_type1,
+          fan_atoms,
+          fan_params,
+          dV_dx,
+          Backward || compute_derivs,
+          weight,
+          V_out,
+          max_n_fan);
       return;
     }
 

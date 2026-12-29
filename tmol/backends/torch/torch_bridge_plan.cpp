@@ -11,16 +11,8 @@
 
 namespace tmol::kernels {
 #ifdef WITH_CUDA
-void execute_whole_pose_plan_cuda_entry(
-    void* stream_ptr,
-    TensorSpan a,
-    TensorRef energy_out,
-    const TensorRef* grad_out,
-    TensorRef workspace_ref,
-    uint64_t term_mask,
-    uint64_t flags,
-    double shared_reach,
-    bool precise);
+decltype(execute_whole_pose_plan<Device::CPU>)
+    execute_whole_pose_plan_cuda_entry;
 #endif
 
 std::vector<tmol::native::Tensor> torch_whole_pose_plan_forward(
@@ -98,11 +90,8 @@ std::vector<tmol::native::Tensor> torch_whole_pose_plan_forward(
   }
   TensorRef energy_ref = tmol::torch_bridge::to_ref(energy);
 
-  if (is_cuda) {
-#ifdef WITH_CUDA
-    tmol::native::CUDAGuard guard(coords.device());
-    cudaStream_t stream = tmol::native::current_cuda_stream();
-    execute_whole_pose_plan_cuda_entry(
+  auto run = [&](auto execute, void* stream) {
+    execute(
         stream,
         span,
         energy_ref,
@@ -112,22 +101,19 @@ std::vector<tmol::native::Tensor> torch_whole_pose_plan_forward(
         flags,
         shared_reach,
         precise);
+  };
+  if (is_cuda) {
+#ifdef WITH_CUDA
+    tmol::native::CUDAGuard guard(coords.device());
+    run(execute_whole_pose_plan_cuda_entry,
+        tmol::native::current_cuda_stream());
     C10_CUDA_KERNEL_LAUNCH_CHECK();
 #else
     TORCH_CHECK(false, "WholePosePlan CUDA requested on CPU-only build");
 #endif
   } else {
     tmol::torch_bridge::TorchParallelScope scope;
-    execute_whole_pose_plan<Device::CPU>(
-        nullptr,
-        span,
-        energy_ref,
-        grad_ptr,
-        ws_ref,
-        term_mask,
-        flags,
-        shared_reach,
-        precise);
+    run(execute_whole_pose_plan<Device::CPU>, nullptr);
   }
 
   if (compute_grad) return {energy, grad};

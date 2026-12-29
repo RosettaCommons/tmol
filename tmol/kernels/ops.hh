@@ -1,56 +1,92 @@
-// Framework-free CPU/CUDA DeviceDispatch ops and graph-safe CUDA stream pool.
 #pragma once
+// Framework-free CPU/CUDA DeviceDispatch ops and graph-safe CUDA stream pool.
 
 #include <algorithm>
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
-#include <cstdlib>
 #include <memory>
 #include <mutex>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 
 #include <tmol/kernels/host_parallel.hh>
+#include <tmol/score/common/accumulate.hh>
 #include <tmol/score/common/counting.hh>
 #include <tmol/score/common/launch_box_macros.hh>
-#include <tmol/score/common/accumulate.hh>
 #include <tmol/score/common/load_balance_core.hh>
 #include <tmol/score/common/segmented_scan_workspace.hh>
 #include <tmol/score/common/workgroup_lane.hh>
 #include <tmol/utility/portable/device.hh>
+#include <tmol/utility/portable/qualifiers.hh>
 #include <tmol/utility/portable/reduce_ops.hh>
 #include <tmol/utility/tensor/context_manager.hh>
 
 #ifdef __CUDACC__
 #include <cooperative_groups.h>
-#include <cuda_runtime_api.h>
 #include <cub/block/block_reduce.cuh>
 #include <cub/device/device_reduce.cuh>
 #include <cub/device/device_scan.cuh>
 #include <cub/device/device_segmented_sort.cuh>
-#include <tmol/score/common/segmented_scan_cuda.cuh>
+#include <cuda/functional>
+#include <cuda_runtime_api.h>
 #include <iterator>
-#include <type_traits>
+#include <tmol/score/common/segmented_scan_cuda.cuh>
 #endif
 
 namespace tmol::kernels {
+
+#define TMOL_OPS_FWD(N, T)            \
+  template <class L, class F>         \
+  static void N(Ctx& c, int n, F f) { \
+    T<L>(c, n, f);                    \
+  }
+#define TMOL_OPS_FWD2(N, T)                  \
+  template <class L, class F>                \
+  static void N(Ctx& c, int a, int b, F f) { \
+    T<L>(c, a, b, f);                        \
+  }
+#define TMOL_OPS_POSE(N, T)                        \
+  template <class L, class F>                      \
+  static void N(Ctx& c, int p, int g, F f) {       \
+    T<L>(c, chk_prod(p, g, "CUDA workgroups"), f); \
+  }
+#define TMOL_SEG_ARGS(TC, IC, W) \
+  Ctx &, TC *src, IC *starts, T *dst, int n, int segs, Op op, T id, SegWs<T> W
+
+namespace detail {
+template <class Derived, Device D>
+struct KernelOpsBase {
+  using Ctx = ContextManager;
+  using ScanType = tmol::portable::scan_type;
+  template <Device LD = D>
+  using Lane = score::common::WorkgroupLane<LD>;
+  template <class T>
+  using SegWs = score::common::SegmentedScanWorkspace<T, D>;
+  static int chk_prod(int64_t a, int64_t b, const char* msg) {
+    return score::common::checked_dispatch_product(a, b, msg);
+  }
+  TMOL_OPS_FWD2(
+      foreach_grouped_workgroup, Derived::template foreach_pose_workgroup)
+};
+}  // namespace detail
 
 template <Device D>
 struct KernelOps;
 
 template <>
-struct KernelOps<Device::CPU> {
-  static void store_idempotent(int32_t& t, int32_t v) {
-    __atomic_store_n(&t, v, __ATOMIC_RELAXED);
+struct KernelOps<Device::CPU>
+    : detail::KernelOpsBase<KernelOps<Device::CPU>, Device::CPU> {
+  template <class I, class V, std::enable_if_t<std::is_integral_v<I>, int> = 0>
+  static void store_idempotent(I& t, V v) {
+    __atomic_store_n(&t, static_cast<I>(v), __ATOMIC_RELAXED);
   }
-  static void store_idempotent(int64_t& t, int64_t v) {
-    __atomic_store_n(&t, v, __ATOMIC_RELAXED);
+  static uint32_t fetch_bitwise_or(int32_t& t, int32_t v) {
+    return static_cast<uint32_t>(__atomic_fetch_or(&t, v, __ATOMIC_RELAXED));
   }
-  static void bitwise_or(int32_t& t, int32_t v) {
-    __atomic_fetch_or(&t, v, __ATOMIC_RELAXED);
-  }
-
-  template <typename F>
+  static void bitwise_or(int32_t& t, int32_t v) { fetch_bitwise_or(t, v); }
+  template <class F>
   static void foreach_pose_range(int poses, F f) {
     if (poses <= 0) return;
     if (detail::tu_host_parallel().fn) {
@@ -66,64 +102,34 @@ struct KernelOps<Device::CPU> {
 #endif
     f(0, poses);
   }
-
-  template <typename Launch, typename F>
-  static void foreach_pose_workgroup(
-      ContextManager&, int poses, int groups, F f) {
-    (void)score::common::checked_dispatch_product(
-        poses, groups, "CPU workgroups");
-    if (poses <= 0 || groups <= 0) return;
-    if (detail::tu_host_parallel().fn) {
-      detail::run_host_parallel(poses, 2, [&](int b, int e) {
-        for (int p = b; p < e; ++p)
-          for (int g = 0; g < groups; ++g) f(p * groups + g);
-      });
-      return;
-    }
-#ifdef _OPENMP
-#pragma omp parallel for schedule(static) if (poses > 1)
-#endif
-    for (int p = 0; p < poses; ++p) {
-      int base = p * groups;
-      for (int g = 0; g < groups; ++g) f(base + g);
-    }
+  template <class L, class F>
+  static void foreach_pose_workgroup(Ctx&, int poses, int g, F f) {
+    (void)chk_prod(poses, g, "CPU workgroups");
+    if (poses <= 0 || g <= 0) return;
+    foreach_pose_range(poses, [&](int b, int e) {
+      for (int p = b; p < e; ++p)
+        for (int j = 0; j < g; ++j) f(p * g + j);
+    });
   }
-  template <typename Launch, typename F>
-  static void foreach_grouped_workgroup(
-      ContextManager& ctx, int groups, int size, F f) {
-    foreach_pose_workgroup<Launch>(ctx, groups, size, f);
-  }
-  template <typename Launch, typename F>
-  static void forall_grouped(ContextManager& ctx, int groups, int items, F f) {
-    foreach_pose_workgroup<Launch>(ctx, groups, items, f);
-  }
-  template <typename Launch, typename F>
-  static void foreach_workgroup(ContextManager&, int n, F f) {
+  template <class L, class F>
+  static void forall(Ctx&, int n, F f) {
     for (int i = 0; i < n; ++i) f(i);
   }
-  template <typename Launch, typename F>
-  static void foreach_warp_workgroup(ContextManager& ctx, int n, F f) {
-    foreach_workgroup<Launch>(ctx, n, f);
-  }
-  template <typename Launch, typename F>
-  static void foreach_pose_warp_workgroup(
-      ContextManager& ctx, int poses, int groups, F f) {
-    foreach_pose_workgroup<Launch>(ctx, poses, groups, f);
-  }
-  template <typename F>
+  TMOL_OPS_FWD2(forall_grouped, foreach_pose_workgroup)
+  TMOL_OPS_FWD2(foreach_pose_warp_workgroup, foreach_pose_workgroup)
+  TMOL_OPS_FWD(foreach_workgroup, forall)
+  TMOL_OPS_FWD(foreach_warp_workgroup, forall)
+
+  template <class F>
   static void foreach_independent_range(int n, F run) {
-    // Adjacent rotamer pairs have different costs. Only independent
-    // workgroups may change order without changing sums.
+    // Only independent workgroups may change order without changing sums.
     constexpr int grain = 128;
     if (detail::tu_host_parallel().fn) {
       std::atomic<int64_t> next{0};
       detail::run_host_parallel(n, 2 * grain, [&](int, int) {
-        for (;;) {
-          int64_t const begin =
-              next.fetch_add(grain, std::memory_order_relaxed);
-          if (begin >= n) break;
-          run(int(begin), int(std::min<int64_t>(n, begin + grain)));
-        }
+        for (int64_t b;
+             (b = next.fetch_add(grain, std::memory_order_relaxed)) < n;)
+          run(int(b), int(std::min<int64_t>(n, b + grain)));
       });
       return;
     }
@@ -133,23 +139,16 @@ struct KernelOps<Device::CPU> {
     for (int64_t i = 0; i < n; i += grain)
       run(int(i), int(std::min<int64_t>(n, i + grain)));
   }
-  template <typename Launch, typename F>
-  static void foreach_independent_workgroup(ContextManager&, int n, F f) {
-    foreach_independent_range(n, [&](int begin, int end) {
-      for (int i = begin; i < end; ++i) f(i);
+  template <class L, class F>
+  static void foreach_independent_workgroup(Ctx&, int n, F f) {
+    foreach_independent_range(n, [&](int b, int e) {
+      for (int i = b; i < e; ++i) f(i);
     });
   }
-  template <typename Launch, typename F>
-  static void foreach_independent_warp_workgroup(
-      ContextManager& ctx, int n, F f) {
-    foreach_independent_workgroup<Launch>(ctx, n, f);
-  }
-  template <typename Launch, typename F>
-  static void forall(ContextManager&, int n, F f) {
-    for (int i = 0; i < n; ++i) f(i);
-  }
-  template <typename Launch, typename F>
-  static void forall_independent(ContextManager&, int n, F f) {
+  TMOL_OPS_FWD(
+      foreach_independent_warp_workgroup, foreach_independent_workgroup)
+  template <class L, class F>
+  static void forall_independent(Ctx&, int n, F f) {
     if (detail::tu_host_parallel().fn) {
       detail::run_host_parallel(n, 4096, [&](int b, int e) {
         for (int i = b; i < e; ++i) f(i);
@@ -161,143 +160,92 @@ struct KernelOps<Device::CPU> {
 #endif
     for (int i = 0; i < n; ++i) f(i);
   }
-  template <int N, int Width, typename T, Device LaneD = Device::CPU>
+  template <int N, int W, class T, Device LD = Device::CPU>
   static void copy_contiguous_data(
-      T* __restrict__ dst,
-      T* __restrict__ src,
-      int n,
-      score::common::WorkgroupLane<LaneD> = {}) {
-    for (int i = 0; i < n; ++i) dst[i] = src[i];
+      T* __restrict__ d, T* __restrict__ s, int n, Lane<LD> = {}) {
+    for (int i = 0; i < n; ++i) d[i] = s[i];
   }
-  template <
-      int N,
-      int Width,
-      typename T,
-      typename U,
-      Device LaneD = Device::CPU>
+  template <int N, int W, class T, class U, Device LD = Device::CPU>
   static void copy_contiguous_data_and_cast(
-      T* __restrict__ dst,
-      const U* __restrict__ src,
-      int n,
-      score::common::WorkgroupLane<LaneD> = {}) {
-    for (int i = 0; i < n; ++i) dst[i] = static_cast<T>(src[i]);
+      T* __restrict__ d, const U* __restrict__ s, int n, Lane<LD> = {}) {
+    for (int i = 0; i < n; ++i) d[i] = static_cast<T>(s[i]);
   }
-  template <int N, typename F, Device LaneD = Device::CPU>
-  static void for_each_in_workgroup(
-      F f, score::common::WorkgroupLane<LaneD> = {}) {
+  template <int N, class F, Device LD = Device::CPU>
+  static void for_each_in_workgroup(F f, Lane<LD> = {}) {
     for (int i = 0; i < N; ++i) f(i);
   }
-  template <
-      int N,
-      typename T,
-      typename Shared,
-      typename Op,
-      Device LaneD = Device::CPU>
-  static T reduce_in_workgroup(
-      T v, Shared&, Op, score::common::WorkgroupLane<LaneD> = {}) {
+  template <int N, class T, class S, class Op, Device LD = Device::CPU>
+  static T reduce_in_workgroup(T v, S&, Op, Lane<LD> = {}) {
     return v;
   }
-  template <int N, typename T, typename Op, Device LaneD = Device::CPU>
-  static T shuffle_reduce_in_workgroup(
-      T v, Op, score::common::WorkgroupLane<LaneD> = {}) {
-    return v;
+#define TMOL_CPU_SHUF(NAME)                                    \
+  template <int N, class T, class Op, Device LD = Device::CPU> \
+  static T NAME(T v, Op, Lane<LD> = {}) {                      \
+    return v;                                                  \
   }
-  template <int N, typename T, typename Op, Device LaneD = Device::CPU>
-  static T shuffle_reduce_and_broadcast_in_workgroup(
-      T v, Op, score::common::WorkgroupLane<LaneD> = {}) {
-    return v;
-  }
-  template <Device LaneD = Device::CPU>
-  static void synchronize_workgroup(score::common::WorkgroupLane<LaneD> = {}) {}
+  TMOL_CPU_SHUF(shuffle_reduce_in_workgroup)
+  TMOL_CPU_SHUF(shuffle_reduce_and_broadcast_in_workgroup)
+#undef TMOL_CPU_SHUF
+  template <Device LD = Device::CPU>
+  static void synchronize_workgroup(Lane<LD> = {}) {}
+  static void synchronize_device() {}
 
-  template <tmol::portable::scan_type Scan, typename T, typename Op>
-  static T scan_and_return_total(
-      ContextManager&, const T* src, T* dst, int n, Op op) {
+  template <ScanType Scan, class T, class Op>
+  static T scan_and_return_total(Ctx&, const T* src, T* dst, int n, Op op) {
     if (n <= 0) return T{};
+    constexpr bool excl = (Scan == ScanType::exclusive);
     T acc = src[0];
-    if constexpr (Scan == tmol::portable::scan_type::exclusive) {
-      dst[0] = T{};
-      for (int i = 1; i < n; ++i) {
-        T v = src[i];
-        dst[i] = acc;
-        acc = op(acc, v);
-      }
-    } else {
-      dst[0] = acc;
-      for (int i = 1; i < n; ++i) {
-        acc = op(acc, src[i]);
-        dst[i] = acc;
-      }
+    dst[0] = excl ? T{} : acc;
+    for (int i = 1; i < n; ++i) {
+      T v = src[i], next = op(acc, v);
+      dst[i] = excl ? acc : next;
+      acc = next;
     }
     return acc;
   }
-
-  template <typename Int, typename F>
-  static void foreach_combination_triple(
-      ContextManager&, Int dim1, Int dim2, Int dim3, F f) {
-    for (Int i = 0; i < dim1; ++i)
-      for (Int j = 0; j < dim2; ++j)
-        for (Int k = 0; k < dim3; ++k) f(i, j, k);
+  template <ScanType Scan, class T, class Op>
+  static void scan(Ctx& c, const T* src, T* dst, int n, Op op) {
+    (void)scan_and_return_total<Scan>(c, src, dst, n, op);
   }
-
-  template <typename T, typename Int, typename Comp>
+  template <class Int, class F>
+  static void foreach_combination_triple(Ctx&, Int d1, Int d2, Int d3, F f) {
+    for (Int i = 0; i < d1; ++i)
+      for (Int j = 0; j < d2; ++j)
+        for (Int k = 0; k < d3; ++k) f(i, j, k);
+  }
+  template <class T, class Int, class Comp>
   static void segmented_sort(
-      ContextManager&,
-      T* keys,
-      int n,
-      const Int* starts,
-      int n_segs,
-      Comp comp) {
+      Ctx&, T* keys, int n, const Int* starts, int n_segs, Comp c) {
     if (n <= 1) return;
-    for (int i = 0; i < n_segs; ++i) {
-      int const start = int(starts[i]);
-      int const end = i + 1 < n_segs ? int(starts[i + 1]) : n;
-      std::sort(keys + start, keys + end, comp);
-    }
+    for (int i = 0; i < n_segs; ++i)
+      std::sort(
+          keys + int(starts[i]),
+          keys + (i + 1 < n_segs ? int(starts[i + 1]) : n),
+          c);
   }
-
-  static void synchronize_device() {}
-
-  template <typename T, typename Op>
-  static T reduce(ContextManager&, const T* src, int n, Op op) {
+  template <class T, class Op>
+  static T reduce(Ctx&, const T* src, int n, Op op) {
     if (n <= 0) return T{};
     T acc = src[0];
     for (int i = 1; i < n; ++i) acc = op(acc, src[i]);
     return acc;
   }
-
-  template <typename Offset, typename Int>
-  static void load_balance_into(
-      ContextManager&, int total, const Offset* offsets, int gens, Int* out) {
-    score::common::load_balancing_search_into_cpu(total, offsets, gens, out);
+  template <class Offset, class Int>
+  static void load_balance_into(Ctx&, int n, const Offset* off, int g, Int* o) {
+    score::common::load_balancing_search_into_cpu(n, off, g, o);
   }
-
-  template <tmol::portable::scan_type Scan, typename T, typename Op>
-  static void scan(ContextManager& ctx, const T* src, T* dst, int n, Op op) {
-    (void)scan_and_return_total<Scan>(ctx, src, dst, n, op);
-  }
-
-  template <tmol::portable::scan_type Scan, typename T, typename I, typename Op>
-  static void segmented_scan_into(
-      ContextManager&,
-      const T* src,
-      const I* starts,
-      T* dst,
-      int count,
-      int segments,
-      Op op,
-      T id,
-      score::common::SegmentedScanWorkspace<T, Device::CPU> = {}) {
+  template <ScanType Scan, class T, class I, class Op>
+  static void segmented_scan_into(TMOL_SEG_ARGS(const T, const I, = {})) {
     T acc = id;
     int seg = 0;
-    for (int i = 0; i < count; ++i) {
+    for (int i = 0; i < n; ++i) {
       T v = src[i];
-      while (seg < segments && i == int(starts[seg])) {
+      while (seg < segs && i == int(starts[seg])) {
         acc = id;
         ++seg;
       }
       T next = op(acc, v);
-      dst[i] = (Scan == tmol::portable::scan_type::exclusive) ? acc : next;
+      dst[i] = (Scan == ScanType::exclusive) ? acc : next;
       acc = next;
     }
   }
@@ -306,59 +254,53 @@ struct KernelOps<Device::CPU> {
 #ifdef __CUDACC__
 namespace detail {
 inline constexpr int kMaxDevices = 32;
-
 inline void check_cuda(cudaError_t status) {
   if (status != cudaSuccess)
     throw std::runtime_error(cudaGetErrorString(status));
 }
-
+inline int current_device() {
+  int d = -1;
+  return cudaGetDevice(&d) == cudaSuccess && d >= 0 && d < kMaxDevices ? d : -1;
+}
 inline bool is_stream_capturing(cudaStream_t stream) {
-  cudaStreamCaptureStatus status = cudaStreamCaptureStatusNone;
-  cudaError_t err = cudaStreamIsCapturing(stream, &status);
+  cudaStreamCaptureStatus st = cudaStreamCaptureStatusNone;
+  cudaError_t err = cudaStreamIsCapturing(stream, &st);
   if (err == cudaErrorStreamCaptureImplicit) {
     (void)cudaGetLastError();
     return true;
   }
-  return err == cudaSuccess && status != cudaStreamCaptureStatusNone;
+  return err == cudaSuccess && st != cudaStreamCaptureStatusNone;
 }
-
-inline void require_not_capturing(cudaStream_t stream, const char* op_name) {
-  if (is_stream_capturing(stream)) {
+inline void require_not_capturing(cudaStream_t stream, const char* op) {
+  if (is_stream_capturing(stream))
     throw std::runtime_error(
-        std::string(op_name)
+        std::string(op)
         + " performs a host synchronization and cannot run during CUDA Graph capture");
-  }
 }
-
 struct RelaxedCaptureModeGuard {
   cudaStreamCaptureMode mode = cudaStreamCaptureModeRelaxed;
-  bool exchanged = false;
-  RelaxedCaptureModeGuard() {
-    exchanged = (cudaThreadExchangeStreamCaptureMode(&mode) == cudaSuccess);
-  }
+  bool exchanged = cudaThreadExchangeStreamCaptureMode(&mode) == cudaSuccess;
+  RelaxedCaptureModeGuard() = default;
   ~RelaxedCaptureModeGuard() {
     if (exchanged) (void)cudaThreadExchangeStreamCaptureMode(&mode);
   }
   RelaxedCaptureModeGuard(const RelaxedCaptureModeGuard&) = delete;
   RelaxedCaptureModeGuard& operator=(const RelaxedCaptureModeGuard&) = delete;
 };
-
 inline cudaStream_t& tu_cuda_stream() {
   thread_local cudaStream_t s = nullptr;
   return s;
 }
-
 struct StreamScope {
   cudaStream_t prev;
-  explicit StreamScope(cudaStream_t next) : prev(tu_cuda_stream()) {
-    tu_cuda_stream() = next;
+  explicit StreamScope(cudaStream_t s) : prev(tu_cuda_stream()) {
+    tu_cuda_stream() = s;
   }
   ~StreamScope() { tu_cuda_stream() = prev; }
 };
 
 // Isolate __global__ template mangling between --use_fast_math nonbonded TUs
-// and exact-math TUs so link-time COMDAT merging cannot bleed fast-math codegen
-// into exact-math kernels (or vice versa).
+// and exact-math TUs so link-time COMDAT merging cannot mix math modes.
 #if defined(TMOL_FAST_MATH_TU) || defined(TMOL_JAX_ONLY_NONBONDED) \
     || defined(__FAST_MATH__)
 struct TuMathTagFast {};
@@ -368,23 +310,21 @@ struct TuMathTagExact {};
 using TuMathTag = TuMathTagExact;
 #endif
 
-template <typename Launch, typename MathTag, typename F>
+template <class L, class MathTag, class F>
 __global__ __launch_bounds__(
-    Launch::sm_ptx::nt, Launch::sm_ptx::occ) void kernel_workgroups(F f) {
+    L::sm_ptx::nt, L::sm_ptx::occ) void kernel_workgroups(F f) {
   f(blockIdx.x);
 }
-template <typename Launch, typename MathTag, typename F>
+template <class L, class MathTag, class F>
 __global__ __launch_bounds__(
-    Launch::sm_ptx::nt,
-    Launch::sm_ptx::occ) void kernel_warp_workgroups(int count, F f) {
-  constexpr int warps = Launch::sm_ptx::nt / 32;
-  int const wg = blockIdx.x * warps + int(threadIdx.x >> 5);
+    L::sm_ptx::nt, L::sm_ptx::occ) void kernel_warp_workgroups(int count, F f) {
+  constexpr int warps = L::sm_ptx::nt / 32;
+  const int wg = blockIdx.x * warps + int(threadIdx.x >> 5);
   if (wg < count) f(wg);
 }
-template <typename Launch, typename MathTag, typename F>
+template <class L, class MathTag, class F>
 __global__ __launch_bounds__(
-    Launch::sm_ptx::nt,
-    Launch::sm_ptx::occ) void kernel_independent(int count, F f) {
+    L::sm_ptx::nt, L::sm_ptx::occ) void kernel_independent(int count, F f) {
   int i = blockIdx.x * blockDim.x + threadIdx.x;
   if (i < count) f(i);
 }
@@ -392,23 +332,18 @@ __global__ __launch_bounds__(
 // Per-device checkout/return worker stream pool safe under concurrent threads,
 // multi-stream execution, and CUDA Graph / XLA Command Buffer capture.
 struct CudaWorkerPool {
-  static constexpr int kWorkers = 3;
+  static constexpr int kWorkers = 3, kFork = 3, kNb = 4, kWater = 5,
+                       kEvents = 6;
   struct Entry {
     int dev = -1;
     Entry* next = nullptr;
     cudaStream_t streams[kWorkers] = {};
-    cudaEvent_t fork_ev = nullptr;
-    cudaEvent_t nb_ev = nullptr;
-    cudaEvent_t water_ev = nullptr;
-    cudaEvent_t join_ev[kWorkers] = {};
+    cudaEvent_t ev[kEvents] = {};
     ~Entry() {
-      for (int i = 0; i < kWorkers; ++i) {
-        if (join_ev[i]) cudaEventDestroy(join_ev[i]);
-        if (streams[i]) cudaStreamDestroy(streams[i]);
-      }
-      if (water_ev) cudaEventDestroy(water_ev);
-      if (nb_ev) cudaEventDestroy(nb_ev);
-      if (fork_ev) cudaEventDestroy(fork_ev);
+      for (auto e : ev)
+        if (e) cudaEventDestroy(e);
+      for (auto s : streams)
+        if (s) cudaStreamDestroy(s);
     }
   };
   struct Recycle {
@@ -421,23 +356,17 @@ struct CudaWorkerPool {
   };
   using Lease = std::unique_ptr<Entry, Recycle>;
   std::mutex mu;
-  // Returning a lease must not allocate, including during stack unwinding.
   Entry* free_lists[kMaxDevices] = {};
-
   static CudaWorkerPool& instance() {
-    static CudaWorkerPool* pool = new CudaWorkerPool();
+    static auto* pool = new CudaWorkerPool();
     return *pool;
   }
-
-  // Reuse an idle stream group on the current device when possible.
   Lease acquire() {
-    int dev = 0;
-    if (cudaGetDevice(&dev) != cudaSuccess || dev < 0 || dev >= kMaxDevices)
-      return {};
+    int dev = current_device();
+    if (dev < 0) return {};
     {
       std::lock_guard<std::mutex> lock(mu);
-      auto& head = free_lists[dev];
-      if (head) {
+      if (auto*& head = free_lists[dev]) {
         Entry* e = head;
         head = e->next;
         return Lease(e, Recycle{this});
@@ -445,244 +374,156 @@ struct CudaWorkerPool {
     }
     auto e = std::make_unique<Entry>();
     e->dev = dev;
-    cudaStreamCaptureMode mode = cudaStreamCaptureModeRelaxed;
-    bool exchanged =
-        (cudaThreadExchangeStreamCaptureMode(&mode) == cudaSuccess);
-    auto restore = [&]() {
-      if (exchanged) cudaThreadExchangeStreamCaptureMode(&mode);
-    };
-    if (cudaEventCreateWithFlags(&e->fork_ev, cudaEventDisableTiming)
-            != cudaSuccess
-        || cudaEventCreateWithFlags(&e->nb_ev, cudaEventDisableTiming)
-               != cudaSuccess
-        || cudaEventCreateWithFlags(&e->water_ev, cudaEventDisableTiming)
-               != cudaSuccess) {
-      restore();
-      return {};
-    }
-    for (int i = 0; i < kWorkers; ++i) {
-      if (cudaStreamCreateWithFlags(&e->streams[i], cudaStreamNonBlocking)
-              != cudaSuccess
-          || cudaEventCreateWithFlags(&e->join_ev[i], cudaEventDisableTiming)
-                 != cudaSuccess) {
-        restore();
+    RelaxedCaptureModeGuard guard;
+    for (auto& ev : e->ev)
+      if (cudaEventCreateWithFlags(&ev, cudaEventDisableTiming) != cudaSuccess)
         return {};
-      }
-    }
-    restore();
+    for (auto& s : e->streams)
+      if (cudaStreamCreateWithFlags(&s, cudaStreamNonBlocking) != cudaSuccess)
+        return {};
     return Lease(e.release(), Recycle{this});
   }
 };
 
-// Private per-device CUDA memory pool for stream-ordered CUB scratch.
-// Retaining up to 64 MiB avoids returning small temporary workspaces to the OS
-// driver on every cudaFreeAsync, while leaving the process default pool
-// untouched.
+// Private per-device CUDA memory pool (64 MiB retention) for CUB scratch.
 struct CudaTempMemPool {
   std::mutex mu;
   cudaMemPool_t pools[kMaxDevices] = {};
   std::atomic<bool> ready[kMaxDevices] = {};
-
   static CudaTempMemPool& instance() {
-    static CudaTempMemPool* p = new CudaTempMemPool();
+    static auto* p = new CudaTempMemPool();
     return *p;
   }
-
   cudaMemPool_t get(int dev) {
     if (dev < 0 || dev >= kMaxDevices) return nullptr;
     if (ready[dev].load(std::memory_order_acquire)) return pools[dev];
     std::lock_guard<std::mutex> lock(mu);
     if (ready[dev].load(std::memory_order_relaxed)) return pools[dev];
-    int supported = 0;
-    if (cudaDeviceGetAttribute(&supported, cudaDevAttrMemoryPoolsSupported, dev)
-            == cudaSuccess
-        && supported) {
-      RelaxedCaptureModeGuard capture_guard;
-      cudaMemPoolProps props{};
-      props.allocType = cudaMemAllocationTypePinned;
-      props.handleTypes = cudaMemHandleTypeNone;
-      props.location.type = cudaMemLocationTypeDevice;
-      props.location.id = dev;
+    auto ok = [](cudaError_t e) {
+      if (e != cudaSuccess) (void)cudaGetLastError();
+      return e == cudaSuccess;
+    };
+    int sup = 0;
+    if (ok(cudaDeviceGetAttribute(&sup, cudaDevAttrMemoryPoolsSupported, dev))
+        && sup) {
+      RelaxedCaptureModeGuard guard;
+      cudaMemPoolProps props{
+          cudaMemAllocationTypePinned,
+          cudaMemHandleTypeNone,
+          {cudaMemLocationTypeDevice, dev}};
       cudaMemPool_t pool = nullptr;
-      if (cudaMemPoolCreate(&pool, &props) == cudaSuccess) {
-        uint64_t threshold = uint64_t(64) << 20;
-        (void)cudaMemPoolSetAttribute(
-            pool, cudaMemPoolAttrReleaseThreshold, &threshold);
+      if (ok(cudaMemPoolCreate(&pool, &props))) {
+        uint64_t thr = uint64_t(64) << 20;
+        ok(cudaMemPoolSetAttribute(
+            pool, cudaMemPoolAttrReleaseThreshold, &thr));
         pools[dev] = pool;
-      } else {
-        (void)cudaGetLastError();
       }
-    } else {
-      (void)cudaGetLastError();
     }
     ready[dev].store(true, std::memory_order_release);
     return pools[dev];
   }
 };
 
-// Stream-ordered RAII scratch buffer (cold CUDA-Graph capture safe).
-// Uses caller-provided scratch when large enough, a private per-device pool
-// outside graph capture, and default cudaMallocAsync/cudaFreeAsync during
-// CUDA Graph capture (recording graph-private MemAlloc/MemFree nodes).
+// Stream-ordered RAII scratch buffer (CUDA-Graph capture safe).
 struct StreamTempBuffer {
   void* ptr = nullptr;
   cudaStream_t stream = nullptr;
-  bool owned = false;
-  StreamTempBuffer(
-      size_t bytes,
-      cudaStream_t s,
-      void* external_ptr = nullptr,
-      size_t external_bytes = 0)
-      : stream(s) {
-    if (bytes == 0) return;
-    if (external_ptr && external_bytes >= bytes) {
-      ptr = external_ptr;
-      return;
-    }
-    bool const capturing = detail::is_stream_capturing(stream);
-    int dev = -1;
-    cudaMemPool_t pool = (!capturing && cudaGetDevice(&dev) == cudaSuccess)
-                             ? CudaTempMemPool::instance().get(dev)
-                             : nullptr;
-    if (pool) {
-      if (cudaMallocFromPoolAsync(&ptr, bytes, pool, stream) != cudaSuccess)
-        throw std::bad_alloc();
-    } else {
-      if (cudaMallocAsync(&ptr, bytes, stream) != cudaSuccess)
-        throw std::bad_alloc();
-    }
-    owned = true;
+  StreamTempBuffer(size_t bytes, cudaStream_t s) : stream(s) {
+    if (!bytes) return;
+    int dev = is_stream_capturing(stream) ? -1 : current_device();
+    auto pool = dev >= 0 ? CudaTempMemPool::instance().get(dev) : nullptr;
+    auto err = pool ? cudaMallocFromPoolAsync(&ptr, bytes, pool, stream)
+                    : cudaMallocAsync(&ptr, bytes, stream);
+    if (err != cudaSuccess) throw std::bad_alloc();
   }
   ~StreamTempBuffer() {
-    if (owned && ptr) (void)cudaFreeAsync(ptr, stream);
+    if (ptr) (void)cudaFreeAsync(ptr, stream);
   }
   StreamTempBuffer(const StreamTempBuffer&) = delete;
   StreamTempBuffer& operator=(const StreamTempBuffer&) = delete;
 };
 
-template <typename Int>
-struct SegmentEndIterator {
+template <class F>
+void run_cub_temp(cudaStream_t stream, F&& fn) {
+  size_t bytes = 0;
+  check_cuda(fn(nullptr, bytes));
+  StreamTempBuffer tmp(bytes, stream);
+  check_cuda(fn(tmp.ptr, bytes));
+}
+template <class T, class Fn>
+struct IndexIter {
   using iterator_category = std::random_access_iterator_tag;
-  using value_type = Int;
+  using value_type = T;
   using difference_type = std::ptrdiff_t;
-  using pointer = const Int*;
-  using reference = Int;
-
+  using pointer = const T*;
+  using reference = T;
+  Fn fn;
+  int pos = 0;
+  TMOL_HOST_DEVICE_FUNC T operator[](difference_type i) const {
+    return fn(pos + int(i));
+  }
+  TMOL_HOST_DEVICE_FUNC T operator*() const { return fn(pos); }
+  TMOL_HOST_DEVICE_FUNC IndexIter& operator+=(difference_type n) {
+    pos += int(n);
+    return *this;
+  }
+  TMOL_HOST_DEVICE_FUNC IndexIter operator+(difference_type n) const {
+    return {fn, pos + int(n)};
+  }
+  TMOL_HOST_DEVICE_FUNC IndexIter operator-(difference_type n) const {
+    return {fn, pos - int(n)};
+  }
+  TMOL_HOST_DEVICE_FUNC IndexIter& operator-=(difference_type n) {
+    pos -= int(n);
+    return *this;
+  }
+  TMOL_HOST_DEVICE_FUNC difference_type operator-(const IndexIter& o) const {
+    return difference_type(pos) - difference_type(o.pos);
+  }
+};
+template <class Int>
+struct SegmentEndFn {
   const Int* starts;
-  int n_segs;
-  int count;
-  int offset = 0;
-
-  __host__ __device__ __forceinline__ Int operator[](difference_type i) const {
-    int const idx = offset + static_cast<int>(i);
-    return (idx + 1 < n_segs) ? starts[idx + 1] : static_cast<Int>(count);
-  }
-  __host__ __device__ __forceinline__ Int operator*() const {
-    return (*this)[0];
-  }
-  __host__ __device__ __forceinline__ SegmentEndIterator
-  operator+(difference_type n) const {
-    return {starts, n_segs, count, offset + static_cast<int>(n)};
-  }
-  __host__ __device__ __forceinline__ SegmentEndIterator& operator+=(
-      difference_type n) {
-    offset += static_cast<int>(n);
-    return *this;
-  }
-  __host__ __device__ __forceinline__ SegmentEndIterator
-  operator-(difference_type n) const {
-    return {starts, n_segs, count, offset - static_cast<int>(n)};
-  }
-  __host__ __device__ __forceinline__ SegmentEndIterator& operator-=(
-      difference_type n) {
-    offset -= static_cast<int>(n);
-    return *this;
-  }
-  __host__ __device__ __forceinline__ difference_type
-  operator-(const SegmentEndIterator& other) const {
-    return static_cast<difference_type>(offset)
-           - static_cast<difference_type>(other.offset);
+  int n_segs, count;
+  TMOL_HOST_DEVICE_FUNC Int operator()(int i) const {
+    return i + 1 < n_segs ? starts[i + 1] : static_cast<Int>(count);
   }
 };
-
-template <typename T>
-struct OptionalAcc {
-  T val;
-  bool has;
-};
-
-template <typename T>
-struct WrapOptionalIterator {
-  using iterator_category = std::random_access_iterator_tag;
-  using value_type = OptionalAcc<T>;
-  using difference_type = std::ptrdiff_t;
-  using pointer = const OptionalAcc<T>*;
-  using reference = OptionalAcc<T>;
-
-  const T* ptr;
-  __host__ __device__ __forceinline__ OptionalAcc<T> operator[](
-      difference_type i) const {
-    return {ptr[i], true};
-  }
-  __host__ __device__ __forceinline__ OptionalAcc<T> operator*() const {
-    return {*ptr, true};
-  }
-  __host__ __device__ __forceinline__ WrapOptionalIterator
-  operator+(difference_type n) const {
-    return {ptr + n};
-  }
-  __host__ __device__ __forceinline__ WrapOptionalIterator& operator+=(
-      difference_type n) {
-    ptr += n;
-    return *this;
-  }
-  __host__ __device__ __forceinline__ WrapOptionalIterator
-  operator-(difference_type n) const {
-    return {ptr - n};
-  }
-  __host__ __device__ __forceinline__ WrapOptionalIterator& operator-=(
-      difference_type n) {
-    ptr -= n;
-    return *this;
-  }
-  __host__ __device__ __forceinline__ difference_type
-  operator-(const WrapOptionalIterator& other) const {
-    return ptr - other.ptr;
-  }
-};
-
-template <typename T, typename Op>
-struct OptionalAccOp {
+template <class T, class Op>
+struct OptReduce {
+  struct Acc {
+    T val;
+    bool has;
+  };
+  struct Wrap {
+    const T* p;
+    TMOL_HOST_DEVICE_FUNC Acc operator()(int i) const { return {p[i], true}; }
+  };
   Op op;
-  __host__ __device__ __forceinline__ OptionalAcc<T> operator()(
-      const OptionalAcc<T>& a, const OptionalAcc<T>& b) const {
-    if (!a.has) return b;
-    if (!b.has) return a;
-    return {op(a.val, b.val), true};
+  TMOL_HOST_DEVICE_FUNC Acc operator()(const Acc& a, const Acc& b) const {
+    return !a.has ? b : (!b.has ? a : Acc{op(a.val, b.val), true});
   }
 };
-
-template <typename T, typename Op>
+template <class T, class Op>
 __global__ void k_combine_exclusive_scan_total(
-    const T* __restrict__ last_dst,
-    const T* __restrict__ saved_last_src,
-    T* __restrict__ out_total,
+    const T* __restrict__ d,
+    const T* __restrict__ s,
+    T* __restrict__ o,
     int n,
     Op op) {
-  *out_total = (n == 1) ? *saved_last_src : op(*last_dst, *saved_last_src);
+  *o = (n == 1) ? *s : op(*d, *s);
 }
-
-template <typename T, typename Int, typename Comp>
+template <class T, class Int, class Comp>
 __global__ void k_segmented_sort_generic(
     T* __restrict__ keys,
     int n,
     const Int* __restrict__ starts,
     int n_segs,
     Comp comp) {
-  int const seg = blockIdx.x * blockDim.x + threadIdx.x;
+  int seg = blockIdx.x * blockDim.x + threadIdx.x;
   if (seg >= n_segs) return;
-  int const begin = static_cast<int>(starts[seg]);
-  int const end = (seg + 1 < n_segs) ? static_cast<int>(starts[seg + 1]) : n;
+  int begin = int(starts[seg]);
+  int end = (seg + 1 < n_segs) ? int(starts[seg + 1]) : n;
   for (int i = begin + 1; i < end; ++i) {
     T key = keys[i];
     int j = i - 1;
@@ -696,440 +537,319 @@ __global__ void k_segmented_sort_generic(
 }  // namespace detail
 
 template <>
-struct KernelOps<Device::CUDA> {
-  __device__ static void store_idempotent(int32_t& t, int32_t v) {
-    atomicExch(&t, v);
+struct KernelOps<Device::CUDA>
+    : detail::KernelOpsBase<KernelOps<Device::CUDA>, Device::CUDA> {
+  using Tag = detail::TuMathTag;
+  static cudaStream_t stream() { return detail::tu_cuda_stream(); }
+  template <int N>
+  __device__ __forceinline__ static int lane_tid() {
+    return (N == 32) ? int(threadIdx.x & 31u) : int(threadIdx.x);
   }
-  __device__ static void store_idempotent(int64_t& t, int64_t v) {
-    atomicExch(
-        reinterpret_cast<unsigned long long*>(&t),
-        static_cast<unsigned long long>(v));
+  template <class I, class V, std::enable_if_t<std::is_integral_v<I>, int> = 0>
+  __device__ static void store_idempotent(I& t, V v) {
+    if constexpr (sizeof(I) == 8)
+      atomicExch(
+          reinterpret_cast<unsigned long long*>(&t),
+          static_cast<unsigned long long>(v));
+    else
+      atomicExch(&t, static_cast<I>(v));
+  }
+  __device__ static uint32_t fetch_bitwise_or(int32_t& t, int32_t v) {
+    return atomicOr(reinterpret_cast<unsigned int*>(&t), unsigned(v));
   }
   __device__ static void bitwise_or(int32_t& t, int32_t v) {
-    atomicOr(reinterpret_cast<unsigned int*>(&t), unsigned(v));
+    fetch_bitwise_or(t, v);
   }
-  template <typename Launch, typename F>
-  static void foreach_pose_workgroup(
-      ContextManager& ctx, int poses, int groups, F f) {
-    int n = score::common::checked_dispatch_product(
-        poses, groups, "CUDA workgroups");
-    foreach_workgroup<Launch>(ctx, n, f);
-  }
-  template <typename Launch, typename F>
-  static void foreach_grouped_workgroup(
-      ContextManager& ctx, int groups, int size, F f) {
-    foreach_pose_workgroup<Launch>(ctx, groups, size, f);
-  }
-  template <typename Launch, typename F>
-  static void forall_grouped(ContextManager&, int poses, int groups, F f) {
-    int n =
-        score::common::checked_dispatch_product(poses, groups, "CUDA grouped");
-    constexpr int nt = Launch::sm_ptx::nt;
-    if (n > 0)
-      detail::kernel_independent<Launch, detail::TuMathTag>
-          <<<(n - 1) / nt + 1, nt, 0, detail::tu_cuda_stream()>>>(n, f);
-  }
-  template <typename Launch, typename F>
-  static void foreach_workgroup(ContextManager&, int n, F f) {
+  template <class L, class F>
+  static void foreach_workgroup(Ctx&, int n, F f) {
     if (n < 0) throw std::invalid_argument("negative CUDA workgroup count");
     if (n > 0)
-      detail::kernel_workgroups<Launch, detail::TuMathTag>
-          <<<n, Launch::sm_ptx::nt, 0, detail::tu_cuda_stream()>>>(f);
+      detail::kernel_workgroups<L, Tag><<<n, L::sm_ptx::nt, 0, stream()>>>(f);
   }
-  template <typename Launch, typename F>
-  static void foreach_warp_workgroup(ContextManager&, int n, F f) {
+  template <class L, class F>
+  static void forall_grouped(Ctx&, int poses, int groups, F f) {
+    int n = chk_prod(poses, groups, "CUDA grouped");
+    constexpr int nt = L::sm_ptx::nt;
+    if (n > 0)
+      detail::kernel_independent<L, Tag>
+          <<<(n - 1) / nt + 1, nt, 0, stream()>>>(n, f);
+  }
+  template <class L, class F>
+  static void foreach_warp_workgroup(Ctx&, int n, F f) {
     if (n < 0) throw std::invalid_argument("negative CUDA workgroup count");
     if (n <= 0) return;
-    constexpr int nt = Launch::sm_ptx::nt;
+    constexpr int nt = L::sm_ptx::nt, warps = nt / 32;
     static_assert(nt >= 32 && (nt % 32) == 0);
-    constexpr int warps = nt / 32;
-    if constexpr (warps == 1) {
-      detail::kernel_workgroups<Launch, detail::TuMathTag>
-          <<<n, nt, 0, detail::tu_cuda_stream()>>>(f);
-    } else {
-      int const ctas = (n + warps - 1) / warps;
-      detail::kernel_warp_workgroups<Launch, detail::TuMathTag>
-          <<<ctas, nt, 0, detail::tu_cuda_stream()>>>(n, f);
-    }
+    if constexpr (warps == 1)
+      detail::kernel_workgroups<L, Tag><<<n, nt, 0, stream()>>>(f);
+    else
+      detail::kernel_warp_workgroups<L, Tag>
+          <<<(n - 1) / warps + 1, nt, 0, stream()>>>(n, f);
   }
-  template <typename Launch, typename F>
-  static void foreach_pose_warp_workgroup(
-      ContextManager& ctx, int poses, int groups, F f) {
-    int n = score::common::checked_dispatch_product(
-        poses, groups, "CUDA workgroups");
-    foreach_warp_workgroup<Launch>(ctx, n, f);
+  TMOL_OPS_POSE(foreach_pose_workgroup, foreach_workgroup)
+  TMOL_OPS_POSE(foreach_pose_warp_workgroup, foreach_warp_workgroup)
+  TMOL_OPS_FWD(foreach_independent_workgroup, foreach_workgroup)
+  TMOL_OPS_FWD(foreach_independent_warp_workgroup, foreach_warp_workgroup)
+  template <class L, class F>
+  static void forall(Ctx& c, int n, F f) {
+    forall_grouped<L>(c, n, 1, f);
   }
-  template <typename Launch, typename F>
-  static void foreach_independent_workgroup(ContextManager& ctx, int n, F f) {
-    foreach_workgroup<Launch>(ctx, n, f);
-  }
-  // One independent workgroup per warp, packed into Launch-sized CTAs.
-  template <typename Launch, typename F>
-  static void foreach_independent_warp_workgroup(
-      ContextManager& ctx, int n, F f) {
-    foreach_warp_workgroup<Launch>(ctx, n, f);
-  }
-  template <typename Launch, typename F>
-  static void forall(ContextManager& ctx, int n, F f) {
-    forall_grouped<Launch>(ctx, n, 1, f);
-  }
-  template <typename Launch, typename F>
-  static void forall_independent(ContextManager& ctx, int n, F f) {
-    forall<Launch>(ctx, n, f);
-  }
-  template <int N, int Width, typename T, Device LaneD = Device::CUDA>
+  TMOL_OPS_FWD(forall_independent, forall)
+
+  template <int N, int W, class T, Device LD = Device::CUDA>
   __device__ static void copy_contiguous_data(
-      T* __restrict__ dst,
-      T* __restrict__ src,
-      int n,
-      score::common::WorkgroupLane<LaneD> = {}) {
-    int const tid = (N == 32) ? int(threadIdx.x & 31u) : int(threadIdx.x);
-    for (int i = tid; i < n; i += N) dst[i] = src[i];
+      T* __restrict__ d, T* __restrict__ s, int n, Lane<LD> = {}) {
+    for (int i = lane_tid<N>(); i < n; i += N) d[i] = s[i];
   }
-  template <
-      int N,
-      int Width,
-      typename T,
-      typename U,
-      Device LaneD = Device::CUDA>
+  template <int N, int W, class T, class U, Device LD = Device::CUDA>
   __device__ static void copy_contiguous_data_and_cast(
-      T* __restrict__ dst,
-      const U* __restrict__ src,
-      int n,
-      score::common::WorkgroupLane<LaneD> = {}) {
-    int const tid = (N == 32) ? int(threadIdx.x & 31u) : int(threadIdx.x);
-    for (int i = tid; i < n; i += N) dst[i] = static_cast<T>(src[i]);
+      T* __restrict__ d, const U* __restrict__ s, int n, Lane<LD> = {}) {
+    for (int i = lane_tid<N>(); i < n; i += N) d[i] = static_cast<T>(s[i]);
   }
-  template <int N, typename F, Device LaneD = Device::CUDA>
-  __device__ static void for_each_in_workgroup(
-      F f, score::common::WorkgroupLane<LaneD> = {}) {
-    int const tid = (N == 32) ? int(threadIdx.x & 31u) : int(threadIdx.x);
+  template <int N, class F, Device LD = Device::CUDA>
+  __device__ static void for_each_in_workgroup(F f, Lane<LD> = {}) {
+    const int tid = lane_tid<N>();
     f(tid);
   }
-  template <
-      int N,
-      typename T,
-      typename Shared,
-      typename Op,
-      Device LaneD = Device::CUDA>
-  __device__ static T reduce_in_workgroup(
-      T v, Shared& s, Op op, score::common::WorkgroupLane<LaneD> = {}) {
+  template <int N, class T, class S, class Op, Device LD = Device::CUDA>
+  __device__ static T reduce_in_workgroup(T v, S& s, Op op, Lane<LD> = {}) {
     if constexpr (N == 32 && std::is_arithmetic_v<T>) {
 #pragma unroll
-      for (int offset = 16; offset > 0; offset >>= 1) {
-        v = op(v, __shfl_down_sync(0xffffffffu, v, offset));
-      }
+      for (int off = 16; off > 0; off >>= 1)
+        v = op(v, __shfl_down_sync(0xffffffffu, v, off));
       return __shfl_sync(0xffffffffu, v, 0);
     } else {
-      T const agg = cub::BlockReduce<T, N>(s.reduce.temp).Reduce(v, op);
+      const T agg = cub::BlockReduce<T, N>(s.reduce.temp).Reduce(v, op);
       if constexpr (N == 32) {
         return __shfl_sync(0xffffffffu, agg, 0);
       } else {
         if (threadIdx.x == 0) s.reduce.broadcast = agg;
         __syncthreads();
-        T const out = s.reduce.broadcast;
+        T out = s.reduce.broadcast;
         __syncthreads();
         return out;
       }
     }
   }
-  template <Device LaneD = Device::CUDA>
-  __device__ static void synchronize_workgroup(
-      score::common::WorkgroupLane<LaneD> lane = {}) {
-    if constexpr (LaneD == Device::CUDA) {
+  template <Device LD = Device::CUDA>
+  __device__ static void synchronize_workgroup(Lane<LD> lane = {}) {
+    if constexpr (LD == Device::CUDA)
       if (lane.warp_scoped) {
         __syncwarp();
         return;
       }
-    }
     __syncthreads();
   }
-  template <int N, typename T, typename Op, Device LaneD = Device::CUDA>
-  __device__ static T shuffle_reduce_in_workgroup(
-      T v, Op op, score::common::WorkgroupLane<LaneD> = {}) {
-    static_assert(N <= 32);
-    auto group = cooperative_groups::coalesced_threads();
-    return score::common::reduce<Device::CUDA, T>::reduce_to_head(group, v, op);
+#define TMOL_CU_SHUF(NAME, METHOD)                                   \
+  template <int N, class T, class Op, Device LD = Device::CUDA>      \
+  __device__ static T NAME(T v, Op op, Lane<LD> = {}) {              \
+    static_assert(N <= 32);                                          \
+    auto g = cooperative_groups::coalesced_threads();                \
+    return score::common::reduce<Device::CUDA, T>::METHOD(g, v, op); \
   }
-  template <int N, typename T, typename Op, Device LaneD = Device::CUDA>
-  __device__ static T shuffle_reduce_and_broadcast_in_workgroup(
-      T v, Op op, score::common::WorkgroupLane<LaneD> = {}) {
-    static_assert(N <= 32);
-    auto group = cooperative_groups::coalesced_threads();
-    return score::common::reduce<Device::CUDA, T>::reduce_to_all(group, v, op);
-  }
+  TMOL_CU_SHUF(shuffle_reduce_in_workgroup, reduce_to_head)
+  TMOL_CU_SHUF(shuffle_reduce_and_broadcast_in_workgroup, reduce_to_all)
+#undef TMOL_CU_SHUF
 
   struct ScalarD2HScratch {
-    static constexpr size_t kSlotBytes = 32;
-    static constexpr size_t kBytes = 64;
+    static constexpr size_t kSlotBytes = 32, kBytes = 64;
     void* dev_buf[detail::kMaxDevices] = {};
     void* host_buf = nullptr;
     ~ScalarD2HScratch() {
-      int prev_dev = -1;
-      bool got_prev = (cudaGetDevice(&prev_dev) == cudaSuccess);
-      for (int d = 0; d < detail::kMaxDevices; ++d) {
-        if (dev_buf[d]) {
-          if (cudaSetDevice(d) == cudaSuccess) cudaFree(dev_buf[d]);
-          dev_buf[d] = nullptr;
-        }
-      }
-      if (got_prev && prev_dev >= 0) cudaSetDevice(prev_dev);
-      if (host_buf) {
-        cudaFreeHost(host_buf);
-        host_buf = nullptr;
-      }
+      int prev = -1;
+      bool got = cudaGetDevice(&prev) == cudaSuccess;
+      for (int d = 0; d < detail::kMaxDevices; ++d)
+        if (dev_buf[d] && cudaSetDevice(d) == cudaSuccess) cudaFree(dev_buf[d]);
+      if (got && prev >= 0) cudaSetDevice(prev);
+      if (host_buf) cudaFreeHost(host_buf);
     }
-    template <typename T>
+    template <class T>
+    static T* slot(void*& buf, bool host, int idx) {
+      static_assert(sizeof(T) <= kSlotBytes);
+      if (!buf) {
+        detail::RelaxedCaptureModeGuard guard;
+        auto err =
+            host ? cudaMallocHost(&buf, kBytes) : cudaMalloc(&buf, kBytes);
+        if (err != cudaSuccess) throw std::bad_alloc();
+      }
+      return reinterpret_cast<T*>(static_cast<char*>(buf) + idx * kSlotBytes);
+    }
+    template <class T>
     T* device_slot(int idx = 0) {
-      static_assert(sizeof(T) <= kSlotBytes);
-      int dev = 0;
-      if (cudaGetDevice(&dev) != cudaSuccess || dev < 0
-          || dev >= detail::kMaxDevices)
+      int d = detail::current_device();
+      if (d < 0)
         throw std::runtime_error("Invalid CUDA device for scalar staging");
-      if (!dev_buf[dev]) {
-        detail::RelaxedCaptureModeGuard capture_guard;
-        if (cudaMalloc(&dev_buf[dev], kBytes) != cudaSuccess)
-          throw std::bad_alloc();
-      }
-      return reinterpret_cast<T*>(
-          static_cast<unsigned char*>(dev_buf[dev]) + idx * kSlotBytes);
+      return slot<T>(dev_buf[d], false, idx);
     }
-    template <typename T>
+    template <class T>
     T* host_slot(int idx = 0) {
-      static_assert(sizeof(T) <= kSlotBytes);
-      if (!host_buf) {
-        detail::RelaxedCaptureModeGuard capture_guard;
-        if (cudaMallocHost(&host_buf, kBytes) != cudaSuccess)
-          throw std::bad_alloc();
-      }
-      return reinterpret_cast<T*>(
-          static_cast<unsigned char*>(host_buf) + idx * kSlotBytes);
+      return slot<T>(host_buf, true, idx);
     }
   };
-
   static ScalarD2HScratch& scalar_scratch() {
     thread_local ScalarD2HScratch s;
     return s;
   }
+  template <class T>
+  static void copy_scalar_to_host(cudaStream_t s, T* host, const T* dev) {
+    detail::check_cuda(
+        cudaMemcpyAsync(host, dev, sizeof(T), cudaMemcpyDeviceToHost, s));
+    detail::check_cuda(cudaStreamSynchronize(s));
+  }
 
-  template <tmol::portable::scan_type Scan, typename T, typename Op>
+  template <ScanType Scan, class T, class Op>
   static void scan_on_stream(
-      cudaStream_t stream, const T* src, T* dst, int n, Op op) {
+      cudaStream_t s, const T* src, T* dst, int n, Op op) {
     if (n <= 0) return;
-    size_t temp_bytes = 0;
-    auto dispatch = [&](void* temp) {
-      if constexpr (Scan == tmol::portable::scan_type::inclusive) {
-        if constexpr (std::is_same_v<Op, tmol::portable::plus_t<T>>) {
-          detail::check_cuda(
-              cub::DeviceScan::InclusiveSum(
-                  temp, temp_bytes, src, dst, n, stream));
-        } else {
-          detail::check_cuda(
-              cub::DeviceScan::InclusiveScan(
-                  temp, temp_bytes, src, dst, op, n, stream));
-        }
+    detail::run_cub_temp(s, [&](void* tmp, size_t& b) {
+      using S = cub::DeviceScan;
+      constexpr bool sum = std::is_same_v<Op, tmol::portable::plus_t<T>>;
+      if constexpr (Scan == ScanType::inclusive) {
+        if constexpr (sum)
+          return S::InclusiveSum(tmp, b, src, dst, n, s);
+        else
+          return S::InclusiveScan(tmp, b, src, dst, op, n, s);
       } else {
-        if constexpr (std::is_same_v<Op, tmol::portable::plus_t<T>>) {
-          detail::check_cuda(
-              cub::DeviceScan::ExclusiveSum(
-                  temp, temp_bytes, src, dst, n, stream));
-        } else {
-          detail::check_cuda(
-              cub::DeviceScan::ExclusiveScan(
-                  temp, temp_bytes, src, dst, op, T{}, n, stream));
+        if constexpr (sum)
+          return S::ExclusiveSum(tmp, b, src, dst, n, s);
+#if defined(__NVCC__) && __CUDACC_VER_MAJOR__ == 12
+        else if constexpr (__nv_is_extended_device_lambda_closure_type(Op)) {
+          auto fn = cuda::proclaim_return_type<T>(op);
+          return S::ExclusiveScan(tmp, b, src, dst, fn, T{}, n, s);
         }
+#endif
+        else
+          return S::ExclusiveScan(tmp, b, src, dst, op, T{}, n, s);
       }
-    };
-    dispatch(nullptr);
-    detail::StreamTempBuffer tmp(temp_bytes, stream);
-    dispatch(tmp.ptr);
-  }
-
-  template <tmol::portable::scan_type Scan, typename T, typename Op>
-  static T scan_and_return_total(
-      ContextManager&, const T* src, T* dst, int n, Op op) {
-    static_assert(sizeof(T) <= 16);
-    if (n <= 0) return T{};
-    cudaStream_t stream = detail::tu_cuda_stream();
-    detail::require_not_capturing(stream, "KernelOps::scan_and_return_total");
-    auto& scratch = scalar_scratch();
-    if constexpr (Scan == tmol::portable::scan_type::inclusive) {
-      scan_on_stream<Scan>(stream, src, dst, n, op);
-      T* host = scratch.template host_slot<T>(0);
-      detail::check_cuda(cudaMemcpyAsync(
-          host, dst + (n - 1), sizeof(T), cudaMemcpyDeviceToHost, stream));
-      detail::check_cuda(cudaStreamSynchronize(stream));
-      return *host;
-    } else {
-      T* dev_total = scratch.template device_slot<T>(0);
-      T* dev_saved_src = scratch.template device_slot<T>(1);
-      T* host_total = scratch.template host_slot<T>(0);
-      detail::check_cuda(cudaMemcpyAsync(
-          dev_saved_src,
-          src + (n - 1),
-          sizeof(T),
-          cudaMemcpyDeviceToDevice,
-          stream));
-      scan_on_stream<Scan>(stream, src, dst, n, op);
-      detail::k_combine_exclusive_scan_total<T, Op>
-          <<<1, 1, 0, stream>>>(dst + (n - 1), dev_saved_src, dev_total, n, op);
-      detail::check_cuda(cudaMemcpyAsync(
-          host_total, dev_total, sizeof(T), cudaMemcpyDeviceToHost, stream));
-      detail::check_cuda(cudaStreamSynchronize(stream));
-      return *host_total;
-    }
-  }
-
-  template <typename T, typename Op>
-  static T reduce(ContextManager&, const T* src, int n, Op op) {
-    static_assert(sizeof(T) <= 16);
-    if (n <= 0) return T{};
-    cudaStream_t stream = detail::tu_cuda_stream();
-    detail::require_not_capturing(stream, "KernelOps::reduce");
-    auto& scratch = scalar_scratch();
-    size_t temp_bytes = 0;
-    if constexpr (
-        std::is_same_v<Op, tmol::portable::plus_t<T>>
-        || std::is_same_v<Op, tmol::portable::maximum_t<T>>
-        || std::is_same_v<Op, tmol::portable::minimum_t<T>>) {
-      T* device = scratch.template device_slot<T>();
-      T* host = scratch.template host_slot<T>(0);
-      auto dispatch = [&](void* temp) {
-        if constexpr (std::is_same_v<Op, tmol::portable::plus_t<T>>) {
-          detail::check_cuda(
-              cub::DeviceReduce::Sum(temp, temp_bytes, src, device, n, stream));
-        } else if constexpr (std::is_same_v<Op, tmol::portable::maximum_t<T>>) {
-          detail::check_cuda(
-              cub::DeviceReduce::Max(temp, temp_bytes, src, device, n, stream));
-        } else {
-          detail::check_cuda(
-              cub::DeviceReduce::Min(temp, temp_bytes, src, device, n, stream));
-        }
-      };
-      dispatch(nullptr);
-      detail::StreamTempBuffer tmp(temp_bytes, stream);
-      dispatch(tmp.ptr);
-      detail::check_cuda(cudaMemcpyAsync(
-          host, device, sizeof(T), cudaMemcpyDeviceToHost, stream));
-      detail::check_cuda(cudaStreamSynchronize(stream));
-      return *host;
-    } else {
-      using Acc = detail::OptionalAcc<T>;
-      detail::WrapOptionalIterator<T> it{src};
-      Acc* device = scratch.template device_slot<Acc>();
-      Acc* host = reinterpret_cast<Acc*>(scratch.template host_slot<char>(0));
-      detail::OptionalAccOp<T, Op> acc_op{op};
-      Acc init{T{}, false};
-      detail::check_cuda(
-          cub::DeviceReduce::Reduce(
-              nullptr, temp_bytes, it, device, n, acc_op, init, stream));
-      detail::StreamTempBuffer tmp(temp_bytes, stream);
-      detail::check_cuda(
-          cub::DeviceReduce::Reduce(
-              tmp.ptr, temp_bytes, it, device, n, acc_op, init, stream));
-      detail::check_cuda(cudaMemcpyAsync(
-          host, device, sizeof(Acc), cudaMemcpyDeviceToHost, stream));
-      detail::check_cuda(cudaStreamSynchronize(stream));
-      return host->val;
-    }
-  }
-
-  static int load_balance_spacing() { return 1; }
-
-  template <typename Offset, typename Int>
-  static void load_balance_into(
-      ContextManager&, int total, const Offset* offsets, int gens, Int* out) {
-    if (total <= 0) return;
-    score::common::load_balancing_search_into_cuda_stream(
-        total, offsets, gens, out, detail::tu_cuda_stream());
-  }
-
-  template <tmol::portable::scan_type Scan, typename T, typename Op>
-  static void scan(ContextManager&, const T* src, T* dst, int n, Op op) {
-    scan_on_stream<Scan>(detail::tu_cuda_stream(), src, dst, n, op);
-  }
-
-  template <tmol::portable::scan_type Scan, typename T, typename I, typename Op>
-  static void segmented_scan_into(
-      ContextManager&,
-      T* src,
-      I* starts,
-      T* dst,
-      int count,
-      int segments,
-      Op op,
-      T id,
-      score::common::SegmentedScanWorkspace<T, Device::CUDA> ws) {
-    score::common::segmented_scan_into_cuda<Scan>(
-        detail::tu_cuda_stream(),
-        src,
-        starts,
-        dst,
-        count,
-        segments,
-        op,
-        id,
-        ws);
-  }
-  template <typename Int, typename F>
-  static void foreach_combination_triple(
-      ContextManager& ctx, Int dim1, Int dim2, Int dim3, F f) {
-    int const dim23 = score::common::checked_dispatch_product(
-        dim2, dim3, "CUDA combination dispatch");
-    int const n_items = score::common::checked_dispatch_product(
-        dim1, dim23, "CUDA combination dispatch");
-    LAUNCH_BOX_128;
-    forall<launch_t>(ctx, n_items, [=] __device__(int index) {
-      int i = index / dim23;
-      index %= dim23;
-      f(Int(i), Int(index / dim3), Int(index % dim3));
     });
   }
-
-  template <typename T, typename Int, typename Comp>
+  template <ScanType Scan, class T, class Op>
+  static void scan(Ctx&, const T* src, T* dst, int n, Op op) {
+    scan_on_stream<Scan>(stream(), src, dst, n, op);
+  }
+  template <ScanType Scan, class T, class Op>
+  static T scan_and_return_total(Ctx&, const T* src, T* dst, int n, Op op) {
+    static_assert(sizeof(T) <= 16);
+    if (n <= 0) return T{};
+    cudaStream_t s = stream();
+    detail::require_not_capturing(s, "KernelOps::scan_and_return_total");
+    auto& sc = scalar_scratch();
+    T* host = sc.template host_slot<T>(0);
+    if constexpr (Scan == ScanType::inclusive) {
+      scan_on_stream<Scan>(s, src, dst, n, op);
+      copy_scalar_to_host(s, host, dst + (n - 1));
+    } else {
+      T *dt = sc.template device_slot<T>(0),
+        *ds = sc.template device_slot<T>(1);
+      detail::check_cuda(cudaMemcpyAsync(
+          ds, src + n - 1, sizeof(T), cudaMemcpyDeviceToDevice, s));
+      scan_on_stream<Scan>(s, src, dst, n, op);
+      detail::k_combine_exclusive_scan_total<T, Op>
+          <<<1, 1, 0, s>>>(dst + n - 1, ds, dt, n, op);
+      copy_scalar_to_host(s, host, dt);
+    }
+    return *host;
+  }
+  template <class T, class Op>
+  static T reduce(Ctx&, const T* src, int n, Op op) {
+    static_assert(sizeof(T) <= 16);
+    if (n <= 0) return T{};
+    cudaStream_t s = stream();
+    detail::require_not_capturing(s, "KernelOps::reduce");
+    constexpr bool sum = std::is_same_v<Op, tmol::portable::plus_t<T>>;
+    constexpr bool max_op = std::is_same_v<Op, tmol::portable::maximum_t<T>>;
+    constexpr bool direct =
+        sum || max_op || std::is_same_v<Op, tmol::portable::minimum_t<T>>;
+    using Opt = detail::OptReduce<T, Op>;
+    using Acc = std::conditional_t<direct, T, typename Opt::Acc>;
+    auto& sc = scalar_scratch();
+    Acc *dev = sc.template device_slot<Acc>(),
+        *host = sc.template host_slot<Acc>();
+    detail::run_cub_temp(s, [&](void* tmp, size_t& b) {
+      using R = cub::DeviceReduce;
+      if constexpr (sum)
+        return R::Sum(tmp, b, src, dev, n, s);
+      else if constexpr (max_op)
+        return R::Max(tmp, b, src, dev, n, s);
+      else if constexpr (direct)
+        return R::Min(tmp, b, src, dev, n, s);
+      else {
+        detail::IndexIter<Acc, typename Opt::Wrap> it{{src}};
+        return R::Reduce(tmp, b, it, dev, n, Opt{op}, Acc{T{}, false}, s);
+      }
+    });
+    copy_scalar_to_host(s, host, dev);
+    if constexpr (direct)
+      return *host;
+    else
+      return host->val;
+  }
+  static int load_balance_spacing() { return 1; }
+  template <class Offset, class Int>
+  static void load_balance_into(Ctx&, int n, const Offset* off, int g, Int* o) {
+    if (n > 0)
+      score::common::load_balancing_search_into_cuda_stream(
+          n, off, g, o, stream());
+  }
+  template <ScanType Scan, class T, class I, class Op>
+  static void segmented_scan_into(TMOL_SEG_ARGS(T, I, ws)) {
+    score::common::segmented_scan_into_cuda<Scan>(
+        stream(), src, starts, dst, n, segs, op, id, ws);
+  }
+  template <class Int, class F>
+  static void foreach_combination_triple(
+      Ctx& ctx, Int d1, Int d2, Int d3, F f) {
+    int d23 = chk_prod(d2, d3, "CUDA combination dispatch");
+    int n = chk_prod(d1, d23, "CUDA combination dispatch");
+    LAUNCH_BOX_128;
+    forall<launch_t>(ctx, n, [=] __device__(int idx) {
+      int i = idx / d23;
+      idx %= d23;
+      f(Int(i), Int(idx / d3), Int(idx % d3));
+    });
+  }
+  template <class T, class Int, class Comp>
   static void segmented_sort(
-      ContextManager&, T* keys, int n, Int* starts, int n_segs, Comp comp) {
+      Ctx&, T* keys, int n, const Int* starts, int n_segs, Comp comp) {
     if (n <= 1 || n_segs <= 0) return;
-    cudaStream_t stream = detail::tu_cuda_stream();
+    cudaStream_t s = stream();
     if constexpr (
         std::is_arithmetic_v<T>
         && std::is_same_v<Comp, tmol::portable::less_t<T>>) {
-      detail::SegmentEndIterator<Int> end_it{starts, n_segs, n, 0};
-      size_t const alt_bytes = (size_t(n) * sizeof(T) + 255) & ~size_t(255);
-      size_t temp_bytes = 0;
-      cub::DoubleBuffer<T> d_keys(keys, nullptr);
-      detail::check_cuda(
-          cub::DeviceSegmentedSort::SortKeys(
-              nullptr, temp_bytes, d_keys, n, n_segs, starts, end_it, stream));
-      detail::StreamTempBuffer buf(alt_bytes + temp_bytes, stream);
-      T* alt = static_cast<T*>(buf.ptr);
-      void* temp = static_cast<unsigned char*>(buf.ptr) + alt_bytes;
-      d_keys = cub::DoubleBuffer<T>(keys, alt);
-      detail::check_cuda(
-          cub::DeviceSegmentedSort::SortKeys(
-              temp, temp_bytes, d_keys, n, n_segs, starts, end_it, stream));
-      if (d_keys.Current() != keys) {
+      detail::IndexIter<Int, detail::SegmentEndFn<Int>> end_it{
+          {starts, n_segs, n}};
+      size_t nb = size_t(n) * sizeof(T), alt = (nb + 255) & ~size_t(255),
+             bytes = 0;
+      cub::DoubleBuffer<T> dk(keys, nullptr);
+      auto sort = [&](void* tmp) {
+        detail::check_cuda(
+            cub::DeviceSegmentedSort::SortKeys(
+                tmp, bytes, dk, n, n_segs, starts, end_it, s));
+      };
+      sort(nullptr);
+      detail::StreamTempBuffer buf(alt + bytes, s);
+      dk = cub::DoubleBuffer<T>(keys, static_cast<T*>(buf.ptr));
+      sort(static_cast<char*>(buf.ptr) + alt);
+      if (dk.Current() != keys)
         detail::check_cuda(cudaMemcpyAsync(
-            keys,
-            d_keys.Current(),
-            size_t(n) * sizeof(T),
-            cudaMemcpyDeviceToDevice,
-            stream));
-      }
+            keys, dk.Current(), nb, cudaMemcpyDeviceToDevice, s));
     } else {
-      constexpr int kThreads = 128;
-      int const blocks = (n_segs + kThreads - 1) / kThreads;
+      constexpr int kT = 128;
       detail::k_segmented_sort_generic<T, Int, Comp>
-          <<<blocks, kThreads, 0, stream>>>(keys, n, starts, n_segs, comp);
+          <<<(n_segs - 1) / kT + 1, kT, 0, s>>>(keys, n, starts, n_segs, comp);
     }
   }
-
   static void synchronize_device() {
-    cudaStream_t stream = detail::tu_cuda_stream();
-    detail::require_not_capturing(stream, "KernelOps::synchronize_device");
-    detail::check_cuda(cudaStreamSynchronize(stream));
+    cudaStream_t s = stream();
+    detail::require_not_capturing(s, "KernelOps::synchronize_device");
+    detail::check_cuda(cudaStreamSynchronize(s));
   }
 };
 #endif
+
+#undef TMOL_SEG_ARGS
+#undef TMOL_OPS_POSE
+#undef TMOL_OPS_FWD2
+#undef TMOL_OPS_FWD
 
 }  // namespace tmol::kernels

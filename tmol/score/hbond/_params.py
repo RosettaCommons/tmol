@@ -76,15 +76,15 @@ class _HBondResolver(ValidateAttrs):
 class HBondParamResolver(_HBondResolver):
     _from_db_cache = WeakIdentityLRU()
 
-    donor_type_index: pandas.Index = attr.ib()
-    acceptor_type_index: pandas.Index = attr.ib()
-    pair_params: HBondPairParams = attr.ib()
-    device: torch.device = attr.ib()
+    donor_type_index: pandas.Index
+    acceptor_type_index: pandas.Index
+    pair_params: HBondPairParams
+    device: torch.device
 
     @classmethod
     def _from_database(cls, chemical_database, hbond_database, device):
         host = hbond_pair_parameters(chemical_database, hbond_database)
-        poly_device = torch.device("cpu") if device.type == "mps" else device
+        p_dev = torch.device("cpu") if device.type == "mps" else device
         return cls(
             donor_type_index=pandas.Index(host.donor_names),
             acceptor_type_index=pandas.Index(host.acceptor_names),
@@ -95,12 +95,12 @@ class HBondParamResolver(_HBondResolver):
                     host.acceptor_hybridization, device=device
                 ),
                 **{
-                    kind: HBondPolyParams(
-                        range=torch.tensor(v[..., :2], device=poly_device),
-                        bound=torch.tensor(v[..., 2:4], device=poly_device),
-                        coeffs=torch.tensor(v[..., 4:], device=poly_device),
+                    k: HBondPolyParams(
+                        range=torch.tensor(v[..., :2], device=p_dev),
+                        bound=torch.tensor(v[..., 2:4], device=p_dev),
+                        coeffs=torch.tensor(v[..., 4:], device=p_dev),
                     )
-                    for kind, v in host.polynomials.items()
+                    for k, v in host.polynomials.items()
                 },
             ),
             device=device,
@@ -110,8 +110,7 @@ class HBondParamResolver(_HBondResolver):
 def _metal_polynomials(packed):
     """Keep double precision coefficients as hi + lo float32 pairs on Metal."""
     hi = packed.float()
-    lo = (packed - hi.double()).float()
-    return torch.stack((hi, lo), dim=-1).flatten(-2)
+    return torch.stack((hi, (packed - hi.double()).float()), dim=-1).flatten(-2)
 
 
 @attr.s(auto_attribs=True, frozen=True, slots=True)
@@ -134,9 +133,7 @@ class CompactedHBondDatabase(_HBondResolver):
             ).numpy()
         return cls(
             **{
-                name: torch.nn.Parameter(
-                    _dev_tensor(value, device), requires_grad=False
-                )
-                for name, value in host.items()
+                k: torch.nn.Parameter(_dev_tensor(v, device), requires_grad=False)
+                for k, v in host.items()
             }
         )

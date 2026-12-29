@@ -4,15 +4,14 @@
 
 #include <tmol/utility/portable/matrix.hh>
 
+#include <tmol/score/common/tview_binder.hh>
+#include <tmol/score/gridscore/potentials/grid_score_ctx.hh>
 #include <tmol/score/gridscore/potentials/grid_interp_point.hh>
 #include <tmol/utility/tensor/TensorAccessor.h>
 #include <tmol/utility/tensor/TensorPack.h>
 #include <tmol/utility/tensor/context_manager.hh>
 
-namespace tmol {
-namespace score {
-namespace gridscore {
-namespace potentials {
+namespace tmol::score::gridscore::potentials {
 
 template <typename Real, int N>
 using GridVec = tmol::portable::Vec<Real, N>;
@@ -27,57 +26,27 @@ template <
     typename Real,
     typename Int,
     typename Storage = Real,
-    bool HasScales = false>
+    bool HasScales = false,
+    bool NeedGrad = true>
 struct GridScoreDispatch {
+  static constexpr bool computes_gradient = NeedGrad;
+  // With NeedGrad=false, omit gradient allocation and derivative contractions.
   // Weighted fa_atr / fa_rep / fa_sol / fa_elec (+ the heavy-atom part of the
   // gridded LK-ball total when ``lk_ball`` is non-empty) and the out-of-bounds
   // penalty of every grid-scored atom: (energy [pose, grid atom], gradient
   // [pose, atom]) in Cartesian units; atoms off the grid get zero gradient.
   // One work item per (pose, grid atom), each with its own outputs.
-  static auto atoms(
-      ContextManager& mgr,
-      TView<GridVec<Real, 3>, 2, D> coords,
-      TView<Int, 1, D> grid_atoms,
-      TView<Int, 2, D> atom_types,
-      TView<Real, 2, D> charges,
-      TView<Storage, 4, D> atr,
-      TView<Storage, 4, D> rep,
-      TView<Storage, 4, D> sol,
-      TView<Storage, 4, D> elec,
-      TView<Storage, 4, D> lk_ball,
-      TView<Real, 1, D> origin,
-      Real voxel_spacing,
-      TView<Real, 1, D> weights,
-      Real out_of_bounds_penalty,
-      TView<Real, 1, D> atr_scale = {},
-      TView<Real, 1, D> rep_scale = {},
-      TView<Real, 1, D> sol_scale = {},
-      TView<Real, 1, D> elec_scale = {},
-      TView<Real, 1, D> lk_ball_scale = {})
-      -> std::tuple<TPack<Real, 2, D>, TPack<GridVec<Real, 3>, 2, D>>;
-
-  // Energy-only per-atom grid scoring: skips spline derivative contractions
-  // and does not allocate or write coordinate gradients.
-  static auto atoms_energy(
-      ContextManager& mgr,
-      TView<GridVec<Real, 3>, 2, D> coords,
-      TView<Int, 1, D> grid_atoms,
-      TView<Int, 2, D> atom_types,
-      TView<Real, 2, D> charges,
-      TView<Storage, 4, D> atr,
-      TView<Storage, 4, D> rep,
-      TView<Storage, 4, D> sol,
-      TView<Storage, 4, D> elec,
-      TView<Storage, 4, D> lk_ball,
-      TView<Real, 1, D> origin,
-      Real voxel_spacing,
-      TView<Real, 1, D> weights,
-      Real out_of_bounds_penalty,
-      TView<Real, 1, D> atr_scale = {},
-      TView<Real, 1, D> rep_scale = {},
-      TView<Real, 1, D> sol_scale = {},
-      TView<Real, 1, D> elec_scale = {},
-      TView<Real, 1, D> lk_ball_scale = {}) -> TPack<Real, 2, D>;
+  using CtxT = GridScoreAtomsCtxT<
+      common::TViewBinder<D>::template View,
+      Real,
+      Int,
+      Storage,
+      HasScales>;
+  using AtomResult = std::conditional_t<
+      NeedGrad,
+      std::tuple<TPack<Real, 2, D>, TPack<GridVec<Real, 3>, 2, D>>,
+      TPack<Real, 2, D>>;
+  static AtomResult atoms(ContextManager& mgr, CtxT ctx);
 
   // Rosetta's gridded LK-ball water terms: builds each polar atom's waters,
   // samples the water and bridge grids there, takes the softmax / softmin
@@ -105,32 +74,6 @@ struct GridScoreDispatch {
       float const* packed = nullptr,
       TView<Real, 1, D> water_scale = {},
       TView<Real, 1, D> bridge_scale = {});
-
-  // Energy-only gridded LK-ball water terms: skips spline derivatives and
-  // water-frame chain rule, adding only to ``energy`` in place.
-  static void waters_energy(
-      ContextManager& mgr,
-      TView<GridVec<Real, 3>, 2, D> coords,
-      TView<Int, 2, D> polar_atoms,
-      TView<Int, 3, D> water_kinds,
-      TView<Int, 4, D> water_atoms,
-      TView<GridVec<Real, 3>, 3, D> water_params,
-      TView<Int, 3, D> water_is_ring,
-      TView<Int, 2, D> polar_types,
-      TView<Storage, 4, D> water_grid,
-      TView<Storage, 4, D> bridge_grid,
-      TView<Real, 1, D> origin,
-      Real voxel_spacing,
-      Real water_distance,
-      Real fade,
-      bool bridge_enabled,
-      TView<Real, 1, D> energy,
-      float const* packed = nullptr,
-      TView<Real, 1, D> water_scale = {},
-      TView<Real, 1, D> bridge_scale = {});
 };
 
-}  // namespace potentials
-}  // namespace gridscore
-}  // namespace score
-}  // namespace tmol
+}  // namespace tmol::score::gridscore::potentials

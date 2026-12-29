@@ -34,15 +34,13 @@ def register_annotation_hooks(
 
 
 def _annotation_cache_size() -> int:
-    raw = os.environ.get("TMOL_ANNOTATION_CACHE_SIZE")
-    if raw is None:
+    if (raw := os.environ.get("TMOL_ANNOTATION_CACHE_SIZE")) is None:
         return _DEFAULT_ANNOTATION_CACHE_SIZE
     try:
-        size = int(raw)
+        if (size := int(raw)) > 0:
+            return size
     except ValueError:
-        size = 0
-    if size > 0:
-        return size
+        pass
     logging.getLogger(__name__).warning(
         "Ignoring TMOL_ANNOTATION_CACHE_SIZE=%r: expected a positive integer; using %d",
         raw,
@@ -66,15 +64,12 @@ class AnnotationKey:
 
     @classmethod
     def from_sources(cls, *sources, settings=()):
-        norm = _CUDA_HOOKS.get("normalize_setting")
-        if norm is not None:
+        if (norm := _CUDA_HOOKS.get("normalize_setting")) is not None:
             settings = tuple(norm(v) for v in settings)
         return cls(tuple(weakref.ref(s) for s in sources), tuple(settings))
 
     def matches(self, other):
-        if self is other:
-            return True
-        return (
+        return self is other or (
             isinstance(other, AnnotationKey)
             and self.settings == other.settings
             and len(self.sources) == len(other.sources)
@@ -128,13 +123,11 @@ class _AnnotationLRU:
                 for name, value in entry.attributes:
                     setattr(restore_owner, name, value)
                 for target_ref, name, value in entry.bindings:
-                    target = target_ref()
-                    if target is not None:
+                    if (target := target_ref()) is not None:
                         setattr(target, name, value)
         return entry.value
 
     def latest(self, key=None):
-        """Read the active entry without restoring fields or changing LRU order."""
         with self._lock:
             entry = next(reversed(self._entries.values()), None)
         if entry is None or (key is not None and not key.matches(entry.key)):
@@ -238,9 +231,12 @@ def _store_annotation(
         if not isinstance(cache, _AnnotationLRU):
             cache = _AnnotationLRU(capacity=capacity)
             setattr(owner, attribute, cache)
-    attrs = tuple((n, getattr(owner, n)) for n in fields)
-    weak_binds = tuple((weakref.ref(t), n, getattr(t, n)) for t, n in bindings)
-    return cache.store(key, value, attrs, weak_binds)
+    return cache.store(
+        key,
+        value,
+        tuple((n, getattr(owner, n)) for n in fields),
+        tuple((weakref.ref(t), n, getattr(t, n)) for t, n in bindings),
+    )
 
 
 def _latest_annotation(owner, attribute, key=None):
@@ -258,23 +254,15 @@ class PreparationCache:
     """Bounded owner-local annotations for immutable source snapshots."""
 
     def __init__(self, max_entries=32):
-        if (
-            isinstance(max_entries, bool)
-            or not isinstance(max_entries, Integral)
-            or max_entries <= 0
-        ):
-            raise (
-                TypeError
-                if isinstance(max_entries, bool)
-                or not isinstance(max_entries, Integral)
-                else ValueError
-            )("max_entries must be a positive integer")
+        if isinstance(max_entries, bool) or not isinstance(max_entries, Integral):
+            raise TypeError("max_entries must be a positive integer")
+        if max_entries <= 0:
+            raise ValueError("max_entries must be a positive integer")
         self._max_entries = int(max_entries)
         self._entries: dict = {}
 
     def get_or_create(self, name, key, prepare):
-        old = self._entries.get(name)
-        if old is not None and old[0].matches(key):
+        if (old := self._entries.get(name)) is not None and old[0].matches(key):
             return old[1]
         value = prepare()
         if name not in self._entries and len(self._entries) == self._max_entries:
@@ -283,7 +271,6 @@ class PreparationCache:
         return value
 
     def copy(self):
-        """Share prepared values while keeping future updates and evictions local."""
         other = type(self)(self._max_entries)
         other._entries = self._entries.copy()
         return other
@@ -313,6 +300,14 @@ def arrays_equal(backend, left: tuple, right: tuple) -> bool:
     return True if eq is None else bool(backend.to_numpy(eq))
 
 
+def _pose_topology_arrays(pose_stack):
+    return (
+        pose_stack.block_type_ind,
+        pose_stack.block_coord_offset,
+        pose_stack.inter_residue_connections,
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class PoseTopologySignature:
     """Cached versioned topology snapshot for fast pose-reuse checks."""
@@ -332,14 +327,7 @@ class PoseTopologySignature:
     @classmethod
     def from_pose(cls, pose_stack, *, allow_unversioned: bool = False):
         ver = pose_stack._backend().array_version
-        arrays = tuple(
-            (arr, ver(arr))
-            for arr in (
-                pose_stack.block_type_ind,
-                pose_stack.block_coord_offset,
-                pose_stack.inter_residue_connections,
-            )
-        )
+        arrays = tuple((arr, ver(arr)) for arr in _pose_topology_arrays(pose_stack))
         cid = getattr(pose_stack, "_chain_id", None)
         cid_entry = None if cid is None else (cid, ver(cid))
         if not allow_unversioned and (
@@ -358,11 +346,7 @@ class PoseTopologySignature:
         )
 
     def matches(
-        self,
-        pose_stack,
-        *,
-        check_values: bool = False,
-        check_metadata: bool = True,
+        self, pose_stack, *, check_values: bool = False, check_metadata: bool = True
     ) -> bool:
         if check_metadata and (
             pose_stack.packed_block_types is not self.packed_block_types
@@ -373,28 +357,26 @@ class PoseTopologySignature:
             return False
         backend = pose_stack._backend()
         ver = backend.array_version
-        current = (
-            pose_stack.block_type_ind,
-            pose_stack.block_coord_offset,
-            pose_stack.inter_residue_connections,
-        )
-        if any(ver(old) != old_v for old, old_v in self.arrays):
-            return False
         cur_cid = getattr(pose_stack, "_chain_id", None)
-        if (self.chain_id is None) != (cur_cid is None):
+        cid_entry = self.chain_id
+        if (cid_entry is None) != (cur_cid is None):
             return False
-        cid_same_ref = True
-        if self.chain_id is not None:
-            old_cid, old_cid_v = self.chain_id
-            if ver(old_cid) != old_cid_v:
+        saved = self.arrays
+        current = _pose_topology_arrays(pose_stack)
+        if cid_entry is not None and ver(cid_entry[0]) != cid_entry[1]:
+            return False
+        for old, old_v in saved:
+            if ver(old) != old_v:
                 return False
-            cid_same_ref = cur_cid is old_cid and old_cid_v is not None
         if (
-            all(
-                cur is old and old_v is not None
-                for (old, old_v), cur in zip(self.arrays, current)
+            (
+                cid_entry is None
+                or (cur_cid is cid_entry[0] and cid_entry[1] is not None)
             )
-            and cid_same_ref
+            and all(
+                cur is old and old_v is not None
+                for (old, old_v), cur in zip(saved, current)
+            )
             and (
                 not check_metadata
                 or pose_stack.inter_block_bondsep is self.inter_block_bondsep
@@ -403,12 +385,10 @@ class PoseTopologySignature:
             return True
         if not check_values:
             return False
-        old_arrs = tuple(old for old, _ in self.arrays)
-        cur_arrs = current
-        if self.chain_id is not None:
-            old_arrs = (*old_arrs, self.chain_id[0])
-            cur_arrs = (*cur_arrs, cur_cid)
-        return arrays_equal(backend, old_arrs, cur_arrs)
+        if cid_entry is not None:
+            saved = (*saved, cid_entry)
+            current = (*current, cur_cid)
+        return arrays_equal(backend, tuple(old for old, _ in saved), current)
 
 
 @dataclass(frozen=True, slots=True)

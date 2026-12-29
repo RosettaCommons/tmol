@@ -95,6 +95,19 @@ def validate_atom37_shape(coords):
         )
 
 
+def _guard_invalid(runtime, coords, bad, result, on_eager):
+    if runtime.is_tracer(coords):
+        return runtime.where(bad.any(), numpy.nan, result)
+    if bool(bad.any()):
+        on_eager()
+    return result
+
+
+def _format_details(details, total: int, limit: int = 20) -> str:
+    tail = f"; ... and {total - limit} more" if total > limit else ""
+    return "; ".join(details) + tail
+
+
 def validate_mainchain_coords(coords, entries):
     """Report absent atoms eagerly and mark invalid traced coordinates as missing."""
     if not entries:
@@ -104,11 +117,13 @@ def validate_mainchain_coords(coords, entries):
     residues, atoms, _ = zip(*entries)
     indices = tuple(runtime.from_numpy(i, device=device) for i in (residues, atoms))
     absent = ~runtime.isfinite(coords[:, indices[0], indices[1]]).all(-1)
-    if runtime.is_tracer(coords):
-        return runtime.where(absent.any(), numpy.nan, coords)
-    if bool(absent.any()):
-        raise_missing_mainchain_coords(absent, entries)
-    return coords
+    return _guard_invalid(
+        runtime,
+        coords,
+        absent,
+        coords,
+        lambda: raise_missing_mainchain_coords(absent, entries),
+    )
 
 
 def canonical_atom37_coords(plan, co, coords):
@@ -137,16 +152,17 @@ def canonical_atom37_coords(plan, co, coords):
         runtime.from_numpy(index, device=device) for index in routing
     )
     source = coords[:, tokens, slots]
-    finite = runtime.isfinite(source)
-    missing = runtime.isnan(source)
+    finite, missing = runtime.isfinite(source), runtime.isnan(source)
     malformed = ~(finite.all(-1) | missing.all(-1))
-    result = runtime.scatter_set(base, (slice(None), residues, atoms), source)
-    if runtime.is_tracer(coords):
-        result = runtime.where(malformed.any(), numpy.nan, result)
-    elif bool(malformed.any()):
-        raise_malformed_atom37_triplets(
+    result = _guard_invalid(
+        runtime,
+        coords,
+        malformed,
+        runtime.scatter_set(base, (slice(None), residues, atoms), source),
+        lambda: raise_malformed_atom37_triplets(
             malformed, (~(finite | missing)).any(-1), routing
-        )
+        ),
+    )
     return validate_mainchain_coords(
         result, required_mainchain_entries(plan.structure, co)
     )
@@ -203,11 +219,9 @@ def raise_malformed_atom37_triplets(malformed, has_infinity, routing):
         f"({'contains infinity' if inf else 'partial NaN'})"
         for pose, token, slot, inf in zip(poses[:20], tokens, slots, infinite)
     ]
-    tail = f"; ... and {len(poses) - 20} more" if len(poses) > 20 else ""
     raise Atom37MappingError(
         "Malformed mapped Atom37 coordinate triplet(s): "
-        + "; ".join(details)
-        + tail
+        + _format_details(details, len(poses))
         + ". Each mapped triplet must be wholly finite or exactly "
         "[NaN, NaN, NaN] for a missing atom."
     )
@@ -220,12 +234,10 @@ def raise_missing_mainchain_coords(absent, required_mainchain_entries):
         f"pose={pose} residue={required_mainchain_entries[entry][2]}"
         for entry, pose in zip(entries[:20], poses)
     ]
-    tail = f"; ... and {len(entries) - 20} more" if len(entries) > 20 else ""
     raise Atom37MappingError(
         "Required mainchain coordinates are missing from both usable "
         "Atom37/Biotite coordinate sources: "
-        + "; ".join(missing)
-        + tail
+        + _format_details(missing, len(entries))
         + ". Supply a wholly finite mapped Atom37 triplet or, for an unmapped "
         "atom, a finite Biotite reference coordinate. Mapped all-NaN triplets "
         "are missing and never fall back to the reference."
@@ -233,13 +245,7 @@ def raise_missing_mainchain_coords(absent, required_mainchain_entries):
 
 
 def prepare_atom37_routing(res_types, slot_map, n_slots, canonical_ordering):
-    """Resolve static Atom37 topology without reading coordinates or frameworks.
-
-    Residue indices are ``[pose, token]``, with -1 for padding. The integer
-    ``[residue_type, slot]`` map uses -1 for absent slots. Each supplied atom
-    must have one source slot; multiple slots targeting one atom are ambiguous.
-    The returned paired indices can be placed on any execution device.
-    """
+    """Resolve static Atom37 topology without reading coordinates or frameworks."""
     if slot_map is None:
         from tmol_core.io.atomworks_encoding import ATOMWORKS_ATOM37_NAMES
 
@@ -253,8 +259,7 @@ def prepare_atom37_routing(res_types, slot_map, n_slots, canonical_ordering):
         raise TypeError("res_types and slot_map must have integer dtypes")
     if n_slots < 0 or slot_map.shape[1] < n_slots:
         raise ValueError(
-            f"slot map covers {slot_map.shape[1]} slots but coordinates supply "
-            f"{n_slots}"
+            f"slot map covers {slot_map.shape[1]} slots but coordinates supply {n_slots}"
         )
     classes = canonical_ordering.restype_io_equiv_classes
     real = res_types >= 0
@@ -272,7 +277,7 @@ def prepare_atom37_routing(res_types, slot_map, n_slots, canonical_ordering):
         raise ValueError("slot_map contains an index outside the canonical atom range")
     unroutable = used[~(rows >= 0).any(axis=1)]
     if unroutable.size:
-        named = ", ".join(classes[index] for index in unroutable[:8])
+        named = ", ".join(classes[i] for i in unroutable[:8])
         raise ValueError(
             f"the slot map routes no atom of residue type(s) {named}, so their "
             "coordinates cannot come from atom37_coords. Supply a slot_map that "
@@ -281,8 +286,6 @@ def prepare_atom37_routing(res_types, slot_map, n_slots, canonical_ordering):
     ordered = numpy.sort(rows, axis=1)
     if numpy.any((ordered[:, 1:] >= 0) & (ordered[:, 1:] == ordered[:, :-1])):
         raise ValueError("Multiple Atom37 slots route to the same canonical atom")
-    # Index only real rows, including the empty/all-padding case. No placeholder
-    # residue or canonical atom is needed for padding.
     pose, token = numpy.nonzero(real)
     canonical = slot_map[res_types[real], :n_slots]
     row, slot = numpy.nonzero(canonical >= 0)

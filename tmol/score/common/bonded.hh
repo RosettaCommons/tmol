@@ -355,48 +355,27 @@ void bonded_pose(
   bool const pairs = Backward || block_pairs;
   if (pairs) weights = {};
   bool const deriv = compute_derivs && !pairs;
+  auto launch = [&](auto derivatives) {
+    detail::launch_bonded_pose<Backward, decltype(derivatives)::value, Ops>(
+        mgr,
+        coords,
+        offsets,
+        first_rot,
+        first_type,
+        connections,
+        tables,
+        values,
+        gradient,
+        pairs,
+        weights,
+        movable);
+  };
   if constexpr (Backward) {
-    detail::launch_bonded_pose<true, true, Ops>(
-        mgr,
-        coords,
-        offsets,
-        first_rot,
-        first_type,
-        connections,
-        tables,
-        values,
-        gradient,
-        pairs,
-        weights,
-        movable);
+    launch(std::true_type{});
   } else if (deriv) {
-    detail::launch_bonded_pose<false, true, Ops>(
-        mgr,
-        coords,
-        offsets,
-        first_rot,
-        first_type,
-        connections,
-        tables,
-        values,
-        gradient,
-        pairs,
-        weights,
-        movable);
+    launch(std::true_type{});
   } else {
-    detail::launch_bonded_pose<false, false, Ops>(
-        mgr,
-        coords,
-        offsets,
-        first_rot,
-        first_type,
-        connections,
-        tables,
-        values,
-        gradient,
-        pairs,
-        weights,
-        movable);
+    launch(std::false_type{});
   }
 }
 
@@ -551,54 +530,29 @@ void bonded_rotamer(
     }
   }
 #endif
+  auto launch = [&](auto derivatives) {
+    detail::launch_bonded_rotamer<Backward, decltype(derivatives)::value, Ops>(
+        mgr,
+        coords,
+        offsets,
+        blocks,
+        poses,
+        types,
+        connections,
+        tables,
+        owners,
+        indices,
+        values,
+        gradient,
+        block_pairs,
+        movable);
+  };
   if constexpr (Backward) {
-    detail::launch_bonded_rotamer<true, true, Ops>(
-        mgr,
-        coords,
-        offsets,
-        blocks,
-        poses,
-        types,
-        connections,
-        tables,
-        owners,
-        indices,
-        values,
-        gradient,
-        block_pairs,
-        movable);
+    launch(std::true_type{});
   } else if (compute_derivs) {
-    detail::launch_bonded_rotamer<false, true, Ops>(
-        mgr,
-        coords,
-        offsets,
-        blocks,
-        poses,
-        types,
-        connections,
-        tables,
-        owners,
-        indices,
-        values,
-        gradient,
-        block_pairs,
-        movable);
+    launch(std::true_type{});
   } else {
-    detail::launch_bonded_rotamer<false, false, Ops>(
-        mgr,
-        coords,
-        offsets,
-        blocks,
-        poses,
-        types,
-        connections,
-        tables,
-        owners,
-        indices,
-        values,
-        gradient,
-        block_pairs,
-        movable);
+    launch(std::false_type{});
   }
 }
 

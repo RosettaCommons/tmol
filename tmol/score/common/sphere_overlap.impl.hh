@@ -253,20 +253,35 @@ struct rot_neighbor_indices_from_block_neighbors {
     // rotamers. Small tables cannot set the per-candidate overflow flag.
     // The sum across candidates still needs its independent int64 check.
     auto const n_rotamers = rot_spheres.size(0);
+    auto total_t = pair_counts_t.tensor.sum(tmol::native::ScalarType::Long);
+    bool candidate_overflow = false;
     if (n_rotamers != 0
-        && n_rotamers > std::numeric_limits<Int>::max() / n_rotamers
-        && pair_count_overflow_t.tensor.template item<int64_t>() != 0) {
-      throw std::overflow_error(
-          "rotamer block-pair dispatch exceeds the signed 32-bit native "
-          "dispatch limit (2147483647)");
+        && n_rotamers > std::numeric_limits<Int>::max() / n_rotamers) {
+      if constexpr (D == tmol::Device::CUDA) {
+        // Mark an invalid sum on-stream so only the checked total crosses
+        // the device boundary. An overflowing candidate has no stored count.
+        LAUNCH_BOX_32;
+        auto total_ptr = total_t.template data_ptr<int64_t>();
+        auto overflow = ctx.pair_count_overflow;
+        auto check = [=] TMOL_DEVICE_FUNC(int) {
+          if (overflow[0]) *total_ptr = -1;
+        };
+        DeviceDispatch<D>::template forall_independent<launch_t>(mgr, 1, check);
+      } else {
+        candidate_overflow =
+            pair_count_overflow_t.tensor.template item<int64_t>() != 0;
+      }
     }
+    int64_t const total_64 = total_t.template item<int64_t>();
     if constexpr (D != tmol::Device::MPS) {
       pair_count_overflow_t = TPack<int64_t, 1, D>{};
       ctx.pair_count_overflow = {};
     }
-    int64_t const total_64 =
-        pair_counts_t.tensor.sum(tmol::native::ScalarType::Long)
-            .template item<int64_t>();
+    if (candidate_overflow || total_64 < 0) {
+      throw std::overflow_error(
+          "rotamer block-pair dispatch exceeds the signed 32-bit native "
+          "dispatch limit (2147483647)");
+    }
     int const total =
         common::checked_dispatch_size(total_64, "rotamer block-pair dispatch");
 

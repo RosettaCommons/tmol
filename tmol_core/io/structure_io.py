@@ -14,7 +14,10 @@ import numpy
 from biotite.structure.io.pdb import PDBFile
 from biotite.structure.io.pdbx import CIFCategory, CIFFile
 
-from tmol_core.io.atom_array import FORMAL_CHARGE_SPECIFIED
+from tmol_core.io.atom_array import (
+    FORMAL_CHARGE_SPECIFIED,
+    template_array as _template_array,
+)
 
 StructureFormat = Literal["pdb", "cif", "mol2", "sdf"]
 READ_FORMATS = ("pdb", "cif", "mol2", "sdf")
@@ -81,17 +84,23 @@ def _read_contents(source) -> Union[str, bytes]:
     return contents
 
 
+def _try_decode(contents: Union[str, bytes]) -> tuple[Union[str, bytes], bool]:
+    if not isinstance(contents, bytes):
+        return contents, False
+    try:
+        return contents.decode(), False
+    except UnicodeDecodeError:
+        return contents, True
+
+
 def _infer_format(source) -> str:
     if isinstance(source, (str, Path)) and not _is_text(source):
         fmt = _format_from_extension(source)
         if fmt is not None:
             return fmt
-    contents = _read_contents(source)
-    if isinstance(contents, bytes):
-        try:
-            contents = contents.decode()
-        except UnicodeDecodeError:
-            return "cif"
+    contents, binary = _try_decode(_read_contents(source))
+    if binary:
+        return "cif"
     fmt = _format_from_contents(contents)
     if fmt is None:
         raise ValueError(
@@ -120,15 +129,6 @@ def atom_array_from_file(
     Declared unresolved heavy atoms have NaN coordinates. Chemistry the file
     leaves out is supplemented from the component dictionary; a MOL2/SDF
     molecule is registered as its own component.
-
-    Args:
-        source: A path, the file's text, or a stream. CIF paths may be gzip or
-            Zstandard compressed, or binary CIF.
-        file_format: One of "pdb", "cif", "mol2", "sdf". Inferred from the
-            extension, or else the contents, when None.
-        model: Model to read from a PDB/CIF.
-        assembly_id: Biological assembly to build from a CIF.
-        res_name: Component code for a MOL2/SDF molecule; the file's when None.
     """
     fmt = file_format or _infer_format(source)
     _validate_format(fmt, READ_FORMATS)
@@ -139,21 +139,11 @@ def atom_array_from_file(
     ):
         return _atom_array_from_path(Path(source), fmt, model, assembly_id, res_name)
     # the readers dispatch on extension, so contents without one go via a file
-    contents = _read_contents(source)
-    binary = isinstance(contents, bytes)
-    if binary:
-        try:
-            contents = contents.decode()
-            binary = False
-        except UnicodeDecodeError:
-            pass
+    contents, binary = _try_decode(_read_contents(source))
     suffix = ".bcif" if binary else _EXTENSION_FOR_FORMAT[fmt]
     with tempfile.TemporaryDirectory() as scratch:
         path = Path(scratch) / f"input{suffix}"
-        if binary:
-            path.write_bytes(contents)
-        else:
-            path.write_text(contents)
+        path.write_bytes(contents) if binary else path.write_text(contents)
         return _atom_array_from_path(path, fmt, model, assembly_id, res_name)
 
 
@@ -203,14 +193,11 @@ def _cif_text(atom_array) -> str:
 
 
 def _write_explicit_formal_charges(block, atom_array):
-    model = (
-        atom_array[0] if isinstance(atom_array, struc.AtomArrayStack) else atom_array
-    )
-    categories = model.get_annotation_categories()
-    if "charge" not in categories or "atom_site" not in block or not len(model):
+    model = _template_array(atom_array)
+    cats = model.get_annotation_categories()
+    if "charge" not in cats or "atom_site" not in block or not len(model):
         return
-    n_atoms = len(model)
-    site = block["atom_site"]
+    n_atoms, site = len(model), block["atom_site"]
     n_rows = len(site["label_atom_id"])
     if n_rows % n_atoms != 0:
         return
@@ -218,13 +205,13 @@ def _write_explicit_formal_charges(block, atom_array):
     known = (
         numpy.asarray(model.get_annotation(FORMAL_CHARGE_SPECIFIED), dtype=bool)
         | (charges != 0)
-        if FORMAL_CHARGE_SPECIFIED in categories
+        if FORMAL_CHARGE_SPECIFIED in cats
         else numpy.ones(n_atoms, dtype=bool)
     )
     formatted = numpy.array(
         [
-            "?" if not is_known else (f"{q:+d}" if q != 0 else "0")
-            for q, is_known in zip(charges.tolist(), known.tolist())
+            "?" if not k else (f"{q:+d}" if q != 0 else "0")
+            for q, k in zip(charges.tolist(), known.tolist())
         ],
         dtype=str,
     )
@@ -242,9 +229,7 @@ _ORDER_FOR_BOND_TYPE = {
 
 
 def _declare_links_without_valence(block, atom_array):
-    model = (
-        atom_array[0] if isinstance(atom_array, struc.AtomArrayStack) else atom_array
-    )
+    model = _template_array(atom_array)
     if model.bonds is None:
         return
     bonds = model.bonds.as_array()
@@ -260,32 +245,32 @@ def _declare_links_without_valence(block, atom_array):
     ]
     if not len(links):
         return
-    site = block["atom_site"]
-    n = len(model)
+    site, n = block["atom_site"], len(model)
     atom_fields = {
-        "label_asym_id": site["label_asym_id"].as_array(str)[:n],
-        "label_comp_id": site["label_comp_id"].as_array(str)[:n],
-        "label_seq_id": site["label_seq_id"].as_array(str)[:n],
-        "label_atom_id": site["label_atom_id"].as_array(str)[:n],
+        k: site[k].as_array(str)[:n]
+        for k in ("label_asym_id", "label_comp_id", "label_seq_id", "label_atom_id")
     }
     ins_code = site["pdbx_PDB_ins_code"].as_array(str)[:n]
 
     def partner(p, atom):
-        fields = {f"ptnr{p}_{f}": v[atom] for f, v in atom_fields.items()}
-        fields[f"pdbx_ptnr{p}_PDB_ins_code"] = ins_code[atom]
-        return fields
+        return {
+            **{f"ptnr{p}_{f}": v[atom] for f, v in atom_fields.items()},
+            f"pdbx_ptnr{p}_PDB_ins_code": ins_code[atom],
+        }
 
     def endpoint(row, p):
-        return tuple(
-            row[f"ptnr{p}_{f}"]
-            for f in ("label_asym_id", "label_seq_id", "label_atom_id")
-        ) + (row[f"pdbx_ptnr{p}_PDB_ins_code"],)
+        return (
+            row[f"ptnr{p}_label_asym_id"],
+            row[f"ptnr{p}_label_seq_id"],
+            row[f"ptnr{p}_label_atom_id"],
+            row[f"pdbx_ptnr{p}_PDB_ins_code"],
+        )
 
     rows = []
     if "struct_conn" in block:
         existing = block["struct_conn"]
-        columns = {c: existing[c].as_array(str) for c in existing}
-        rows = [dict(zip(columns, values)) for values in zip(*columns.values())]
+        cols = {c: existing[c].as_array(str) for c in existing}
+        rows = [dict(zip(cols, values)) for values in zip(*cols.values())]
     declared = {frozenset((endpoint(r, "1"), endpoint(r, "2"))) for r in rows}
     for a, b, bond_type in links:
         row = {
@@ -318,8 +303,7 @@ def _number_label_seq_ids(block):
         entity_col = site["label_entity_id"].as_array(str)
         entities = set(entity_col[numpy.isin(asym, list(chains))])
         chains.update(asym[numpy.isin(entity_col, list(entities))])
-    label = {}
-    count = dict.fromkeys(chains, 0)
+    label, count = {}, dict.fromkeys(chains, 0)
     for key in zip(asym, seq, ins):
         if key[0] in chains and key[1] not in _MISSING_CIF_VALUE and key not in label:
             count[key[0]] += 1
@@ -328,17 +312,15 @@ def _number_label_seq_ids(block):
         [label.get(k, k[1]) for k in zip(asym, seq, ins)]
     )
     if entities and "entity_poly_seq" in block:
-        poly_seq = block["entity_poly_seq"]
-        poly_entity = poly_seq["entity_id"].as_array(str)
-        poly_num = poly_seq["num"].as_array(str)
-        entity_count = dict.fromkeys(entities, 0)
+        poly_seq, ec = block["entity_poly_seq"], dict.fromkeys(entities, 0)
         new_nums = []
-        for ent, num in zip(poly_entity, poly_num):
-            if ent in entity_count:
-                entity_count[ent] += 1
-                new_nums.append(str(entity_count[ent]))
-            else:
-                new_nums.append(num)
+        for ent, num in zip(
+            poly_seq["entity_id"].as_array(str), poly_seq["num"].as_array(str)
+        ):
+            if ent in ec:
+                ec[ent] += 1
+                num = str(ec[ent])
+            new_nums.append(num)
         poly_seq["num"] = numpy.array(new_nums)
     if "struct_conn" not in block:
         return

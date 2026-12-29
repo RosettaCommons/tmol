@@ -13,18 +13,19 @@ from tmol.io.details._missing_atoms import (
 from tmol.numeric import coord_dihedrals
 from tmol.pack._pack_rotamers import _build_missing_sidechains
 
+_close = torch.testing.assert_close
+
 
 def _atoms_named(pose, res_name, atom_name):
     """(pose, block, block atom, pose atom) of each atom_name in a res_name block."""
     pbt = pose.packed_block_types
-    rows = []
-    for b, t in enumerate(pose.block_type_ind[0].tolist()):
-        if t < 0:
-            continue
-        bt = pbt.active_block_types[t]
-        if bt.base_name == res_name and atom_name in bt.atom_to_idx:
-            a = bt.atom_to_idx[atom_name]
-            rows.append((0, b, a, int(pose.block_coord_offset[0, b]) + a))
+    rows = [
+        (0, b, a, int(pose.block_coord_offset[0, b]) + a)
+        for b, t in enumerate(pose.block_type_ind[0].tolist())
+        if t >= 0
+        and (bt := pbt.active_block_types[t]).base_name == res_name
+        and (a := bt.atom_to_idx.get(atom_name)) is not None
+    ]
     return torch.tensor(rows, dtype=torch.int64, device=pose.device).unbind(1)
 
 
@@ -38,22 +39,43 @@ def _is_hydrogen(pose):
 
 def _primary_frame_dihedral(pose, coords, p, b, a, i):
     uaids = pose.packed_block_types.build_missing_leaf_atom_icoor_ann.anc_uaids
-    types = pose.block_type_ind64[p, b]
-    frame = [_resolve_uaids(pose, p, b, uaids[types, a, k]) for k in range(3)]
-    coords = coords.double()
-    return coord_dihedrals(
-        coords[p, frame[2]], coords[p, frame[1]], coords[p, frame[0]], coords[p, i]
-    ).float()
+    types, c = pose.block_type_ind64[p, b], coords.double()
+    f0, f1, f2 = (_resolve_uaids(pose, p, b, uaids[types, a, k]) for k in range(3))
+    return coord_dihedrals(c[p, f2], c[p, f1], c[p, f0], c[p, i]).float()
+
+
+def _pose(atoms, device):
+    return pose_stack_from_atom_array(atoms, device=device, optimize_hydrogens=False)
+
+
+def _with_grad_coords(pose):
+    coords = pose.coords.detach().clone().requires_grad_(True)
+    out = copy.copy(pose)
+    out.coords = coords
+    return out, coords
+
+
+def _pack(pose, sfxn, *, flip_NHQ, **kw):
+    mask = torch.zeros_like(pose.block_type_ind64, dtype=torch.bool)
+    return _build_missing_sidechains(
+        pose, sfxn, None, mask, has_missing_atoms=False, seed=0, flip_NHQ=flip_NHQ, **kw
+    )
+
+
+def _assert_grad_parent(opt_c, c, moved_i, old_i, par_i, thr, allow_unused=False):
+    moved = (opt_c[0, moved_i] - c[0, old_i]).norm(dim=-1) > thr
+    assert torch.any(moved)
+    (grad,) = torch.autograd.grad(
+        opt_c[0, moved_i[moved]].sum(), c, allow_unused=allow_unused
+    )
+    assert torch.count_nonzero(grad[0, old_i[moved]]) == 0
+    assert torch.all(grad[0, par_i[moved]].abs().sum(-1) > 0)
 
 
 def test_dihedrals_replace_stored_phi(biotite_1ubq, torch_device):
-    pose = pose_stack_from_atom_array(
-        biotite_1ubq, device=torch_device, optimize_hydrogens=False
-    )
+    pose = _pose(biotite_1ubq, torch_device)
     p, b, a, i = _atoms_named(pose, "SER", "HG")
-    pbt = pose.packed_block_types
-
-    coords = pose.coords.clone()
+    pbt, coords = pose.packed_block_types, pose.coords.clone()
     coords[p, i] = torch.nan
     targets = torch.zeros(
         (*pose.block_type_ind.shape, pbt.max_n_atoms),
@@ -76,21 +98,19 @@ def test_dihedrals_replace_stored_phi(biotite_1ubq, torch_device):
 
     default = build()
     unchanged = torch.full_like(coords[..., 0], torch.nan)
-    torch.testing.assert_close(build(unchanged), default)
+    _close(build(unchanged), default)
 
     wanted = torch.linspace(-3.0, 3.0, i.shape[0], device=torch_device)
     dihedrals = unchanged.clone()
     dihedrals[p, i] = wanted
     built = build(dihedrals)
-    torch.testing.assert_close(
-        _primary_frame_dihedral(pose, built, p, b, a, i), wanted, atol=1e-4, rtol=0
-    )
-    # every other atom is copied, and the bond to the parent keeps its length
+    _close(_primary_frame_dihedral(pose, built, p, b, a, i), wanted, atol=1e-4, rtol=0)
+    # Every other atom is copied, and the bond to the parent keeps its length.
     others = torch.ones_like(built[..., 0], dtype=torch.bool)
     others[p, i] = False
-    torch.testing.assert_close(built[others], default[others], equal_nan=True)
+    _close(built[others], default[others], equal_nan=True)
     og = _atoms_named(pose, "SER", "OG")[3]
-    torch.testing.assert_close(
+    _close(
         (built[p, i] - built[p, og]).norm(dim=-1),
         (default[p, i] - default[p, og]).norm(dim=-1),
     )
@@ -99,92 +119,44 @@ def test_dihedrals_replace_stored_phi(biotite_1ubq, torch_device):
 def test_optimized_hydrogens_match_packing_and_carry_gradients(
     biotite_1ubq, torch_device
 ):
-    pose = pose_stack_from_atom_array(
-        biotite_1ubq, device=torch_device, optimize_hydrogens=False
+    pose, sfxn = _pose(biotite_1ubq, torch_device), beta2016_score_function(
+        device=torch_device
     )
-    sfxn = beta2016_score_function(device=torch_device)
-    packed = _build_missing_sidechains(
-        pose,
-        sfxn,
-        None,
-        torch.zeros_like(pose.block_type_ind64, dtype=torch.bool),
-        optimize_hydrogens=True,
-        has_missing_atoms=False,
-        seed=0,
-        flip_NHQ=False,
-    )
-
-    coords = pose.coords.detach().clone().requires_grad_(True)
-    pose = copy.copy(pose)
-    pose.coords = coords
-    optimized, layout = _optimize_hydrogens(pose, sfxn, seed=0)
+    packed = _pack(pose, sfxn, flip_NHQ=False, optimize_hydrogens=True)
+    pose, coords = _with_grad_coords(pose)
+    opt, layout = _optimize_hydrogens(pose, sfxn, seed=0)
     assert layout is None
 
-    real = optimized.real_atoms
-    torch.testing.assert_close(
-        optimized.coords[real], packed.coords[real], atol=1e-3, rtol=0
-    )
-    # no NHQ flips: types (so histidine tautomers) and every heavy atom stay put
-    torch.testing.assert_close(optimized.block_type_ind, pose.block_type_ind)
-    is_h = _is_hydrogen(optimized)
-    torch.testing.assert_close(
-        optimized.coords[real][~is_h], coords.detach()[real][~is_h], rtol=0, atol=0
-    )
-
-    # a hydroxyl hydrogen optH turned follows the atoms it is built from
-    hg = _atoms_named(optimized, "SER", "HG")[3]
-    og = _atoms_named(optimized, "SER", "OG")[3]
-    turned = (optimized.coords[0, hg] - coords[0, hg]).norm(dim=-1) > 1e-3
-    assert torch.any(turned)
-    (grad,) = torch.autograd.grad(
-        optimized.coords[0, hg[turned]].sum(), coords, allow_unused=True
-    )
-    assert torch.count_nonzero(grad[0, hg[turned]]) == 0
-    assert torch.all(grad[0, og[turned]].abs().sum(-1) > 0)
+    real, is_h = opt.real_atoms, _is_hydrogen(opt)
+    _close(opt.coords[real], packed.coords[real], atol=1e-3, rtol=0)
+    # No NHQ flips: types (histidine tautomers) and every heavy atom stay put.
+    _close(opt.block_type_ind, pose.block_type_ind)
+    _close(opt.coords[real][~is_h], coords.detach()[real][~is_h], rtol=0, atol=0)
+    # A hydroxyl hydrogen optH turned follows the atoms it is built from.
+    hg, og = _atoms_named(opt, "SER", "HG")[3], _atoms_named(opt, "SER", "OG")[3]
+    _assert_grad_parent(opt.coords, coords, hg, hg, og, 1e-3, allow_unused=True)
 
 
 def test_optimized_flips_match_packing_and_carry_gradients(biotite_1ubq, torch_device):
-    pose = pose_stack_from_atom_array(
-        his68_as_his_d(biotite_1ubq),
-        device=torch_device,
-        optimize_hydrogens=False,
-    )
+    pose = _pose(his68_as_his_d(biotite_1ubq), torch_device)
     sfxn = beta2016_score_function(device=torch_device)
-    packed = _build_missing_sidechains(
-        pose,
-        sfxn,
-        None,
-        torch.zeros_like(pose.block_type_ind64, dtype=torch.bool),
-        has_missing_atoms=False,
-        seed=0,
-        flip_NHQ=True,
+    packed = _pack(pose, sfxn, flip_NHQ=True)
+    given, coords = _with_grad_coords(pose)
+    opt, new_for_old = _optimize_hydrogens(given, sfxn, seed=0, flip_NHQ=True)
+
+    # His68 changed tautomer, so the layout is the packed pose's.
+    _close(opt.block_type_ind, packed.block_type_ind)
+    assert not torch.equal(opt.block_type_ind, pose.block_type_ind)
+    real = opt.real_atoms
+    _close(opt.coords[real], packed.coords[real], atol=1e-3, rtol=0)
+    # A flipped amide oxygen follows the atoms it is built from.
+    old_od1, old_cg = (
+        _atoms_named(pose, "ASN", "OD1")[3],
+        _atoms_named(pose, "ASN", "CG")[3],
     )
-
-    coords = pose.coords.detach().clone().requires_grad_(True)
-    given = copy.copy(pose)
-    given.coords = coords
-    optimized, new_for_old = _optimize_hydrogens(given, sfxn, seed=0, flip_NHQ=True)
-
-    # His68 changed tautomer, so the layout is the packed pose's
-    torch.testing.assert_close(optimized.block_type_ind, packed.block_type_ind)
-    assert not torch.equal(optimized.block_type_ind, pose.block_type_ind)
-    real = optimized.real_atoms
-    torch.testing.assert_close(
-        optimized.coords[real], packed.coords[real], atol=1e-3, rtol=0
-    )
-
-    # a flipped amide oxygen follows the atoms it is built from
-    old_od1 = _atoms_named(pose, "ASN", "OD1")[3]
-    old_cg = _atoms_named(pose, "ASN", "CG")[3]
     od1, cg = new_for_old[0, old_od1], new_for_old[0, old_cg]
-    torch.testing.assert_close(
-        optimized.coords[0, cg], coords.detach()[0, old_cg], rtol=0, atol=0
-    )
-    flipped = (optimized.coords[0, od1] - coords[0, old_od1]).norm(dim=-1) > 0.5
-    assert torch.any(flipped)
-    (grad,) = torch.autograd.grad(optimized.coords[0, od1[flipped]].sum(), coords)
-    assert torch.count_nonzero(grad[0, old_od1[flipped]]) == 0
-    assert torch.all(grad[0, old_cg[flipped]].abs().sum(-1) > 0)
+    _close(opt.coords[0, cg], coords.detach()[0, old_cg], rtol=0, atol=0)
+    _assert_grad_parent(opt.coords, coords, od1, old_od1, old_cg, 0.5)
 
 
 def test_build_optimizes_hydrogens_differentiably(biotite_1ubq, torch_device):
@@ -193,16 +165,15 @@ def test_build_optimizes_hydrogens_differentiably(biotite_1ubq, torch_device):
         _pose_stack_from_canonical_form_and_context,
     )
 
-    context = build_context_from_atom_array(biotite_1ubq, device=torch_device)
+    ctx = build_context_from_atom_array(biotite_1ubq, device=torch_device)
     cf = canonical_form_from_biotite(
-        biotite_1ubq, device=torch_device, canonical_ordering=context.canonical_ordering
+        biotite_1ubq, device=torch_device, canonical_ordering=ctx.canonical_ordering
     )
     coords = cf.coords.clone().requires_grad_(True)
     cf.coords = coords
-
     pose, details = _pose_stack_from_canonical_form_and_context(
         cf,
-        context,
+        ctx,
         optimize_hydrogens=True,
         atom37_coords=None,
         backprop_compatible_rebuild=True,
@@ -213,26 +184,19 @@ def test_build_optimizes_hydrogens_differentiably(biotite_1ubq, torch_device):
     pose.coords[pose.real_atoms].sum().backward()
     assert torch.count_nonzero(coords.grad) > 0
 
-    # the mapping points each input atom at the pose atom it became
-    can = details["can_atom_mapping"]
-    ps = details["ps_atom_mapping"]
-    source = cf.coords[can[:, 0], can[:, 1], can[:, 2]]
-    given = torch.isfinite(source).all(-1)
-    moved = (pose.coords[ps[:, 0], ps[:, 1]] - source).norm(dim=-1) > 1e-3
+    # Mapping points each input atom at the pose atom it became.
+    can, ps = details["can_atom_mapping"], details["ps_atom_mapping"]
+    src = cf.coords[can[:, 0], can[:, 1], can[:, 2]]
+    given = torch.isfinite(src).all(-1)
+    moved = (pose.coords[ps[:, 0], ps[:, 1]] - src).norm(dim=-1) > 1e-3
     assert torch.count_nonzero(given & ~moved) > 0.9 * torch.count_nonzero(given)
 
 
 def test_minimized_hydrogens_lower_the_energy_and_keep_gradients(
     biotite_1ubq, torch_device
 ):
-    pose = pose_stack_from_atom_array(
-        biotite_1ubq, device=torch_device, optimize_hydrogens=False
-    )
+    pose, coords = _with_grad_coords(_pose(biotite_1ubq, torch_device))
     sfxn = beta2016_score_function(device=torch_device)
-    coords = pose.coords.detach().clone().requires_grad_(True)
-    pose = copy.copy(pose)
-    pose.coords = coords
-
     sampled, _ = _optimize_hydrogens(pose, sfxn, seed=0)
     minimized, _ = _optimize_hydrogens(pose, sfxn, seed=0, minimize=True)
 
@@ -240,15 +204,10 @@ def test_minimized_hydrogens_lower_the_energy_and_keep_gradients(
         return sfxn.render_whole_pose_scoring_module(p)(p.coords.detach()).sum()
 
     assert energy(minimized) < energy(sampled)
-    torch.testing.assert_close(minimized.block_type_ind, sampled.block_type_ind)
-    real = minimized.real_atoms
-    is_h = _is_hydrogen(minimized)
+    _close(minimized.block_type_ind, sampled.block_type_ind)
+    real, is_h = minimized.real_atoms, _is_hydrogen(minimized)
     shift = (minimized.coords[real] - sampled.coords[real]).norm(dim=-1)
     assert torch.any(shift[is_h] > 1e-2)
-    torch.testing.assert_close(
-        minimized.coords[real][~is_h], sampled.coords[real][~is_h]
-    )
-
+    _close(minimized.coords[real][~is_h], sampled.coords[real][~is_h])
     minimized.coords[real].sum().backward()
-    assert torch.isfinite(coords.grad).all()
-    assert torch.count_nonzero(coords.grad) > 0
+    assert torch.isfinite(coords.grad).all() and torch.count_nonzero(coords.grad) > 0

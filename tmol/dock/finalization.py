@@ -3,10 +3,9 @@
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass, field
+from dataclasses import KW_ONLY, dataclass
 
 import attr
-import numpy
 import torch
 
 from tmol.dock.ga import (
@@ -17,7 +16,9 @@ from tmol.dock.ga import (
 )
 from tmol.dock.scoring_backend import ScoringBackend
 from tmol.dock.ligand_dofs import (
+    _local_atom_offsets,
     _sidechain_block_local_atoms,
+    _validated_block_types,
     build_ligand_docking_dofs,
     per_pose_fold_forest_and_move_map,
 )
@@ -38,7 +39,6 @@ from tmol.pose._constraint_set import ConstraintSet
 from tmol_core.pose.pose_stack import PoseStack
 from tmol_core.pose.builder import PoseStackBuilder
 from tmol.pose import repeat_pose_stack, select_blocks, select_poses
-from tmol.database import ParameterDatabase
 from tmol.score import beta2016_score_function
 from tmol.score._standard_terms import ConstraintEnergyTerm
 from tmol.score._score_types import ScoreType
@@ -49,36 +49,19 @@ logger = logging.getLogger(__name__)
 
 @dataclass(frozen=True)
 class RefineProtocol:
-    """Exact-stage refinement, in the vocabulary of Rosetta's relax scripts.
-
-    ``steps`` are ``fast_relax`` schedule entries: each repacks the movable
-    sidechains at ``fa_rep_pack_frac`` and minimizes at ``fa_rep_min_frac``,
-    one entry per Rosetta ``ramp_repack_min`` line. ``cycles`` is its
-    ``repeat``, and the best-scoring state across cycles is kept.
-
-    ``sidechains`` chooses what moves: ``"backend"`` takes the set the backend
-    declared, ``()`` holds the receptor rigid, and an explicit sequence of
-    block indices overrides both -- the relax stage need not use the same
-    freedom the search did. ``space`` selects Cartesian or torsion minimization;
-    both spaces support repacking. Hydrogen optimization and
-    neighboring-backbone motion are not implemented and are rejected explicitly.
-    """
+    """Exact-stage refinement schedule (``fast_relax`` steps, space, and sidechains)."""
 
     steps: tuple[dict[str, float], ...]
-    cycles: int = field(default=1, kw_only=True)
-    max_iter: int = field(default=50, kw_only=True)
-    top_k: int = field(default=20, kw_only=True)
-    space: str = field(default="cartesian", kw_only=True)
-    opt_h: bool = field(default=False, kw_only=True)
-    backbone_neighbors: int = field(default=0, kw_only=True)
-    sidechains: str | tuple[int, ...] = field(default="backend", kw_only=True)
-    #: Rebuild the movable sidechains from the rotamer library at each step;
-    #: off leaves them at the conformation the search produced.
-    repack: bool = field(default=False, kw_only=True)
-    #: Redeclare metal coordination from each promoted candidate's own
-    #: coordinates before refining it, so a ligand that reached an open site
-    #: coordinates it.
-    redetect_metal: bool = field(default=True, kw_only=True)
+    _: KW_ONLY
+    cycles: int = 1
+    max_iter: int = 50
+    top_k: int = 20
+    space: str = "cartesian"
+    opt_h: bool = False
+    backbone_neighbors: int = 0
+    sidechains: str | tuple[int, ...] = "backend"
+    repack: bool = False
+    redetect_metal: bool = True
 
     def __post_init__(self):
         if self.space not in ("cartesian", "torsion"):
@@ -104,8 +87,6 @@ class RefineProtocol:
         )
 
 
-# Rosetta dockrigid: the default FastRelax script, torsion space, no receptor
-# sidechain repacking because its movemap frees none.
 RIGID_REFINE = RefineProtocol(
     steps=(
         {"fa_rep_pack_frac": 0.02, "fa_rep_min_frac": 0.02, "min_rtol": 0.01},
@@ -117,7 +98,6 @@ RIGID_REFINE = RefineProtocol(
     sidechains=(),
 )
 
-# Cartesian sidechain refinement: one ramp_repack_min at full fa_rep.
 FLEX_REFINE = RefineProtocol(
     steps=({"fa_rep_pack_frac": 1.0, "fa_rep_min_frac": 1.0, "min_rtol": 1e-5},),
     cycles=1,
@@ -130,10 +110,8 @@ FLEX_REFINE = RefineProtocol(
 class DockingFinalization:
     """Exact-refined candidates and their RosettaVS ranking components.
 
-    Candidate tensors have shape ``[1, top_k]`` and are sorted by the selected
-    metric (exact complex energy by default, Rosetta's ``top_pose_metric="score"``)
-    for the single input ligand. ``pose_stack`` uses
-    the same candidate order.
+    Candidate tensors have shape ``[1, top_k]`` sorted by the selected metric;
+    ``pose_stack`` uses the same candidate order.
     """
 
     pose_stack: PoseStack
@@ -148,6 +126,16 @@ class DockingFinalization:
     dG: torch.Tensor
 
 
+def _exact_score_function(device, param_db):
+    return beta2016_score_function(device=device, param_db=param_db)
+
+
+def _ligand_is_connected(pose_stack: PoseStack, ligand_block: int) -> bool:
+    return bool(
+        (pose_stack.inter_residue_connections64[:, ligand_block, :, 0] >= 0).any()
+    )
+
+
 def _score_pose_stack(pose_stack: PoseStack, sfxn) -> torch.Tensor:
     scorer = sfxn.render_whole_pose_scoring_module(pose_stack)
     with torch.no_grad():
@@ -158,33 +146,23 @@ def _soft_hard_refine(
     promoted, minimize, *, param_db, device, exact_sfxn, schedule, cycles
 ):
     """Run soft-to-hard cycles, accepting each pose's best exact-energy state."""
-    # Resolve an explicit database so each ramp stage gets an independent ScoreFunction.
-    if param_db is None:
-        param_db = ParameterDatabase.get_default()
     base_fa_ljrep = float(exact_sfxn.get_weight(ScoreType.fa_ljrep))
     step_sfxns = []
     for rep_mult, tol, max_iter in schedule:
-        sfxn = beta2016_score_function(device=device, param_db=param_db)
+        sfxn = _exact_score_function(device, param_db)
         sfxn.set_weight(ScoreType.fa_ljrep, base_fa_ljrep * float(rep_mult))
         step_sfxns.append((sfxn, tol, max_iter))
     exact_scorer = exact_sfxn.render_whole_pose_scoring_module(promoted)
-
-    def exact_energy(pose):
-        with torch.no_grad():
-            return exact_scorer(pose.coords)
-
     best_coords = promoted.coords.clone()
-    best_energy = exact_energy(promoted)
-    best_energy = torch.where(
-        torch.isfinite(best_energy),
-        best_energy,
-        torch.full_like(best_energy, float("inf")),
-    )
+    with torch.no_grad():
+        best_energy = exact_scorer(promoted.coords)
+    best_energy = torch.where(torch.isfinite(best_energy), best_energy, float("inf"))
     current = promoted
     for _ in range(cycles):
         for step_sfxn, tol, max_iter in step_sfxns:
             current = minimize(current, step_sfxn, tol, max_iter)
-        energy = exact_energy(current)
+        with torch.no_grad():
+            energy = exact_scorer(current.coords)
         improved = torch.isfinite(energy) & (energy < best_energy)
         best_coords = torch.where(improved[:, None, None], current.coords, best_coords)
         best_energy = torch.where(improved, energy, best_energy)
@@ -193,21 +171,21 @@ def _soft_hard_refine(
 
 
 def _ligand_atom_indices(pose_stack: PoseStack, ligand_block: int) -> torch.Tensor:
-    bt_inds = pose_stack.block_type_ind64[:, ligand_block]
-    if bool((bt_inds < 0).any()):
-        raise ValueError("ligand block is absent from at least one pose")
-    if not bool((bt_inds == bt_inds[0]).all()):
-        raise ValueError("finalization requires one homogeneous ligand type")
+    bt_inds = _validated_block_types(
+        pose_stack,
+        ligand_block,
+        "ligand block is absent from at least one pose",
+        "finalization requires one homogeneous ligand type",
+    )
     n_atoms = pose_stack.packed_block_types.active_block_types[int(bt_inds[0])].n_atoms
-    local = torch.arange(n_atoms, dtype=torch.int64, device=pose_stack.device)
-    return pose_stack.block_coord_offset64[:, ligand_block, None] + local
+    return _local_atom_offsets(pose_stack, ligand_block, n_atoms=n_atoms)
 
 
 def _ligand_atom_mask(pose_stack: PoseStack, ligand_block: int) -> torch.Tensor:
     """[pose, atom] mask of the ligand block across possibly heterogeneous forms."""
-    bt_inds = pose_stack.block_type_ind64[:, ligand_block]
-    if bool((bt_inds < 0).any()):
-        raise ValueError("ligand block is absent from at least one pose")
+    bt_inds = _validated_block_types(
+        pose_stack, ligand_block, "ligand block is absent from at least one pose"
+    )
     start = pose_stack.block_coord_offset64[:, ligand_block, None]
     end = start + pose_stack.packed_block_types.n_atoms[bt_inds, None]
     atoms = torch.arange(pose_stack.coords.shape[1], device=pose_stack.device)
@@ -230,9 +208,7 @@ def _reordered_poses(pose_stack: PoseStack, order: torch.Tensor) -> PoseStack:
 
 
 def _free_ligand_pose_stack(pose_stack: PoseStack, ligand_block: int) -> PoseStack:
-    if not bool(
-        (pose_stack.inter_residue_connections64[:, ligand_block, :, 0] >= 0).any()
-    ):
+    if not _ligand_is_connected(pose_stack, ligand_block):
         return movable_pose_stack(pose_stack, ligand_block)
     return _stack_poses(
         [
@@ -280,11 +256,9 @@ def _refinement_sidechain_atoms(reference, ligand_block, blocks):
 
 
 def _mapped_atom_indices(
-    pose_stack: PoseStack,
-    block_local_atoms: tuple[tuple[int, torch.Tensor], ...],
+    pose_stack: PoseStack, block_local_atoms: tuple[tuple[int, torch.Tensor], ...]
 ) -> torch.Tensor:
     """Return per-pose absolute atom indices for block-local atom selections."""
-
     return torch.cat(
         [
             pose_stack.block_coord_offset64[:, block, None]
@@ -295,34 +269,38 @@ def _mapped_atom_indices(
     )
 
 
+def _receptor_blocks(pose_stack, ligand_block):
+    return [
+        b
+        for b in torch.nonzero(pose_stack.block_type_ind64[0] >= 0).flatten().tolist()
+        if b != ligand_block
+    ]
+
+
 def _receptor_only_pose_stack(pose_stack: PoseStack, ligand_block: int) -> PoseStack:
     """Delete one disconnected ligand block while preserving receptor topology."""
-
-    if bool(
-        torch.any(pose_stack.inter_residue_connections64[:, ligand_block, :, 0] >= 0)
-    ):
+    if _ligand_is_connected(pose_stack, ligand_block):
         raise ValueError("the finalized ligand must be disconnected from the receptor")
-    real_blocks = torch.nonzero(pose_stack.block_type_ind64[0] >= 0).flatten().tolist()
-    return select_blocks(pose_stack, [b for b in real_blocks if b != ligand_block])
+    return select_blocks(pose_stack, _receptor_blocks(pose_stack, ligand_block))
 
 
 def _with_coordinate_constraints(pose_stack: PoseStack) -> PoseStack:
     """Constrain every ligand atom to its current coordinate with sigma 1 A."""
-
     n_poses, n_atoms = pose_stack.coords.shape[:2]
-    pose = torch.arange(n_poses, device=pose_stack.device)[:, None].expand(-1, n_atoms)
-    atom = torch.arange(n_atoms, device=pose_stack.device)[None, :].expand(n_poses, -1)
-    block = torch.zeros_like(atom)
+    dev = pose_stack.device
+    pose = torch.arange(n_poses, device=dev)[:, None].expand(-1, n_atoms)
+    atom = torch.arange(n_atoms, device=dev)[None, :].expand(n_poses, -1)
     constraint_atoms = (
-        torch.stack((pose, block, atom), dim=2).reshape(-1, 1, 3).to(torch.int32)
+        torch.stack((pose, torch.zeros_like(atom), atom), dim=2)
+        .reshape(-1, 1, 3)
+        .to(torch.int32)
     )
-    params = torch.zeros(
-        (n_poses * n_atoms, 5), dtype=torch.float32, device=pose_stack.device
-    )
+    params = torch.zeros((n_poses * n_atoms, 5), dtype=torch.float32, device=dev)
     params[:, 1:4] = pose_stack.coords.reshape(-1, 3)
     params[:, 4] = 1.0
-    constraints = ConstraintSet.create_empty(device=pose_stack.device, n_poses=n_poses)
-    constraints = constraints.add_constraints(
+    constraints = ConstraintSet.create_empty(
+        device=dev, n_poses=n_poses
+    ).add_constraints(
         ConstraintEnergyTerm.harmonic_coordinate, constraint_atoms, params
     )
     return attr.evolve(pose_stack, constraint_set=constraints)
@@ -337,11 +315,17 @@ def count_non_proton_ligand_chis(pose_stack: PoseStack, ligand_block: int) -> in
     nchi = 0
     for torsion_index in range(block_type.n_torsions):
         atoms = block_type.ordered_torsions[torsion_index, :, 0]
-        if numpy.any(atoms < 0):
+        if (atoms < 0).any():
             raise ValueError("ligand chi atoms must be local to the ligand block")
-        if not (bool(is_h[int(atoms[0])]) or bool(is_h[int(atoms[3])])):
-            nchi += 1
-    return nchi
+        nchi += not (bool(is_h[int(atoms[0])]) or bool(is_h[int(atoms[3])]))
+    return int(nchi)
+
+
+def _restore_fixed_atoms(pose, coord_mask, reference_coords):
+    return attr.evolve(
+        pose,
+        coords=torch.where(coord_mask.unsqueeze(-1), pose.coords, reference_coords),
+    )
 
 
 def _refine_cartesian(
@@ -353,7 +337,7 @@ def _refine_cartesian(
 def _refine_packed(
     promoted, exact_sfxn, coord_mask, protocol, pack_blocks, *, ligand_block=None
 ):
-    """Run FastRelax ramp_repack_min while keeping atoms outside ``coord_mask`` fixed."""
+    """Run FastRelax ramp_repack_min with atoms outside ``coord_mask`` fixed."""
     minimizer = (
         CartesianRelaxMinimizer(
             CartesianMoveMap(coord_mask=coord_mask), max_iter=protocol.max_iter
@@ -366,12 +350,7 @@ def _refine_packed(
 
     class PreserveFixedAtoms:
         def __call__(self, pose, sfxn, *, verbose=False, rtol=None):
-            pose = attr.evolve(
-                pose,
-                coords=torch.where(
-                    coord_mask.unsqueeze(-1), pose.coords, promoted.coords
-                ),
-            )
+            pose = _restore_fixed_atoms(pose, coord_mask, promoted.coords)
             if ligand_block is None:
                 return minimizer(pose, sfxn, verbose=verbose, rtol=rtol)
             forest, moves = per_pose_fold_forest_and_move_map(
@@ -383,26 +362,21 @@ def _refine_packed(
             refined = minimizer(
                 pose, sfxn, forest, moves, optimizer_kwargs=options, verbose=verbose
             )
-            return attr.evolve(
-                refined,
-                coords=torch.where(
-                    coord_mask.unsqueeze(-1), refined.coords, pose.coords
-                ),
-            )
+            return _restore_fixed_atoms(refined, coord_mask, pose.coords)
 
         def release_retained_state(self):
             minimizer.release_retained_state()
 
-    operations = refine_task_operations(
-        promoted, exact_sfxn, pack_blocks, protocol.repack
-    )
     refined = fast_relax(
         promoted,
         exact_sfxn,
         minimizer=PreserveFixedAtoms(),
         num_repeats=protocol.cycles,
         schedule=list(protocol.steps),
-        task_operations=operations or None,
+        task_operations=refine_task_operations(
+            promoted, exact_sfxn, pack_blocks, protocol.repack
+        )
+        or None,
     )
     return refined, _score_pose_stack(refined, exact_sfxn)
 
@@ -429,13 +403,7 @@ def refine_task_operations(pose_stack, sfxn, pack_blocks, repack):
 
 
 def _refine_torsion(
-    promoted,
-    exact_sfxn,
-    param_db,
-    ligand_block,
-    coord_mask,
-    protocol,
-    sidechain_blocks,
+    promoted, exact_sfxn, param_db, ligand_block, coord_mask, protocol, sidechain_blocks
 ):
     """Torsion refinement, optionally packing sidechains at each ramp step."""
     if protocol.repack:
@@ -482,10 +450,7 @@ def _refine_torsion(
         cycles=protocol.cycles,
     )
     refined = cartesian(promoted, exact_sfxn, coord_mask, optimizer_kwargs=cart_kwargs)
-    refined = attr.evolve(
-        refined,
-        coords=torch.where(coord_mask.unsqueeze(-1), refined.coords, reference_coords),
-    )
+    refined = _restore_fixed_atoms(refined, coord_mask, reference_coords)
     return refined, _score_pose_stack(refined, exact_sfxn)
 
 
@@ -493,23 +458,25 @@ def _free_state_energies(
     refined, reference, exact_sfxn, param_db, ligand_block, block_local_atoms
 ):
     """Energies of the relaxed free ligand and of the (flex-relaxed) receptor."""
-    # Constraint weights belong to the minimizer, not the memoized exact scorer.
-    if param_db is None:
-        param_db = ParameterDatabase.get_default()
-    constrained_sfxn = beta2016_score_function(device=refined.device, param_db=param_db)
+    constrained_sfxn = _exact_score_function(refined.device, param_db)
     constrained_sfxn.set_weight(ScoreType.constraint, 1.0)
-    relaxed_ligand = run_cart_min(
-        _with_coordinate_constraints(_free_ligand_pose_stack(refined, ligand_block)),
-        constrained_sfxn,
-        optimizer_kwargs={"max_iter": 30},
+    free_ligand_energy = _score_pose_stack(
+        run_cart_min(
+            _with_coordinate_constraints(
+                _free_ligand_pose_stack(refined, ligand_block)
+            ),
+            constrained_sfxn,
+            optimizer_kwargs={"max_iter": 30},
+        ),
+        exact_sfxn,
     )
-    free_ligand_energy = _score_pose_stack(relaxed_ligand, exact_sfxn)
 
     receptor = _receptor_only_pose_stack(reference, ligand_block)
     if block_local_atoms:
-        kept = torch.nonzero(reference.block_type_ind64[0] >= 0).flatten().tolist()
-        kept = [block for block in kept if block != ligand_block]
-        receptor_block = {source: index for index, source in enumerate(kept)}
+        receptor_block = {
+            source: index
+            for index, source in enumerate(_receptor_blocks(reference, ligand_block))
+        }
         mask = torch.zeros(
             receptor.coords.shape[:2], dtype=torch.bool, device=receptor.device
         )
@@ -522,10 +489,7 @@ def _free_state_energies(
             True,
         )
         receptor = run_cart_min(
-            receptor,
-            exact_sfxn,
-            coord_mask=mask,
-            optimizer_kwargs={"max_iter": 50},
+            receptor, exact_sfxn, coord_mask=mask, optimizer_kwargs={"max_iter": 50}
         )
     return free_ligand_energy, _score_pose_stack(receptor, exact_sfxn)[0]
 
@@ -539,14 +503,7 @@ def finalize_ga_docking(
     top_k: int | None = None,
     top_pose_metric: str = "score",
 ) -> DockingFinalization:
-    """Refine the top candidates and rank them by dG or exact complex score.
-
-    ``refine`` defaults to the protocol matching the backend's mode:
-    :data:`FLEX_REFINE` when it declares flexible sidechains, else
-    :data:`RIGID_REFINE`. ``top_k`` overrides the protocol's own count.
-    ``top_pose_metric`` selects ``"dG"`` (``dH + 0.4*nchi``) or ``"score"``.
-    """
-
+    """Refine the top candidates and rank them by dG or exact complex score."""
     if reference_pose_stack.n_poses != 1:
         raise ValueError("finalization requires one reference pose")
     if top_pose_metric not in ("dG", "score"):
@@ -579,10 +536,10 @@ def _finalize_promoted(
 ) -> DockingFinalization:
     """Refine complexes laid out as the reference, score dH and dG, and rank them."""
     ligand_block = backend.ligand_block
-    sidechain_blocks = (
-        tuple(backend.sidechain_blocks)
+    sidechain_blocks = tuple(
+        backend.sidechain_blocks
         if refine.sidechains == "backend"
-        else tuple(refine.sidechains)
+        else refine.sidechains
     )
     block_local_atoms = (
         _sidechain_block_atoms(layout)
@@ -595,30 +552,20 @@ def _finalize_promoted(
         try:
             promoted = redetect_metal_coordination(promoted)
         except Exception as error:
-            # A complex that cannot be rebuilt from its canonical form keeps the
-            # coordination it was built with; losing the candidate is worse.
             logger.warning("metal coordination not redetected: %s", error)
-    exact_sfxn = beta2016_score_function(
-        device=promoted.device, param_db=backend.param_db
-    )
+    exact_sfxn = _exact_score_function(promoted.device, backend.param_db)
     pre_refine = _score_pose_stack(promoted, exact_sfxn)
     coord_mask = _ligand_atom_mask(promoted, ligand_block)
     if block_local_atoms:
         coord_mask.scatter_(1, _mapped_atom_indices(promoted, block_local_atoms), True)
-    if refine.space == "cartesian":
-        refined, complex_energy = _refine_cartesian(
-            promoted, exact_sfxn, backend.param_db, coord_mask, refine, sidechain_blocks
+    args = (coord_mask, refine, sidechain_blocks)
+    refined, complex_energy = (
+        _refine_cartesian(promoted, exact_sfxn, backend.param_db, *args)
+        if refine.space == "cartesian"
+        else _refine_torsion(
+            promoted, exact_sfxn, backend.param_db, ligand_block, *args
         )
-    else:
-        refined, complex_energy = _refine_torsion(
-            promoted,
-            exact_sfxn,
-            backend.param_db,
-            ligand_block,
-            coord_mask,
-            refine,
-            sidechain_blocks,
-        )
+    )
     free_ligand_energy, free_receptor_energy = _free_state_energies(
         refined,
         reference_pose_stack,
@@ -628,11 +575,9 @@ def _finalize_promoted(
         block_local_atoms,
     )
     free_receptor_energies = free_receptor_energy.expand_as(complex_energy)
-
-    nchi_value = count_non_proton_ligand_chis(reference_pose_stack, ligand_block)
     nchi = torch.full(
         complex_energy.shape,
-        nchi_value,
+        count_non_proton_ligand_chis(reference_pose_stack, ligand_block),
         dtype=torch.int64,
         device=promoted.device,
     )
@@ -641,33 +586,24 @@ def _finalize_promoted(
     dG = dH + TdS
 
     n_poses = promoted.n_poses
-    sort_key = dG if top_pose_metric == "dG" else complex_energy
-    sort_order = torch.argsort(sort_key.reshape(1, n_poses), dim=1)
-
-    def rank(values: torch.Tensor) -> torch.Tensor:
-        matrix = values.reshape(1, n_poses)
-        return matrix.gather(1, sort_order)
-
-    ranked_genes = genes.gather(
-        1, sort_order[:, :, None].expand(-1, -1, genes.shape[2])
+    order = torch.argsort(
+        (dG if top_pose_metric == "dG" else complex_energy).reshape(1, n_poses), dim=1
     )
-    ranked_pose_stack = _reordered_poses(refined, sort_order.reshape(-1))
+    vals = (
+        pre_refine,
+        complex_energy,
+        free_ligand_energy,
+        free_receptor_energies,
+        nchi,
+        dH,
+        TdS,
+        dG,
+    )
     return DockingFinalization(
-        pose_stack=ranked_pose_stack,
-        genes=ranked_genes,
-        pre_refine_energies=rank(pre_refine),
-        complex_energies=rank(complex_energy),
-        free_ligand_energies=rank(free_ligand_energy),
-        free_receptor_energies=rank(free_receptor_energies),
-        nchi=rank(nchi),
-        dH=rank(dH),
-        TdS=rank(TdS),
-        dG=rank(dG),
+        _reordered_poses(refined, order.reshape(-1)),
+        genes.gather(1, order[:, :, None].expand(-1, -1, genes.shape[2])),
+        *[v.reshape(1, n_poses).gather(1, order) for v in vals],
     )
 
 
-__all__ = [
-    "DockingFinalization",
-    "count_non_proton_ligand_chis",
-    "finalize_ga_docking",
-]
+__all__ = ["DockingFinalization", "count_non_proton_ligand_chis", "finalize_ga_docking"]

@@ -2,13 +2,19 @@
 
 from collections import Counter
 from contextlib import closing
+import hashlib
+import json
+import os
+import signal
 from types import SimpleNamespace
 from weakref import ref
 
 import numpy as np
 import pytest
+import zstandard
 
 from tmol_core.pack.tensor_opth import opth_atom_layout, validate_seed
+from tmol_core.scoring import tensor_energy as te
 from tmol_core.scoring import tensor_store as ts
 
 
@@ -39,8 +45,7 @@ def test_overlapping_prefetch():
         with pytest.raises(ValueError, match="max_batch_bytes"):
             store.acquire_batch(["aa", "bb", "cc"])
         assert len(store.acquire_batch(["aa", "bb", "aa"])) == 2
-        assert store.loads == {"aa": 1, "bb": 1}
-        assert store._prefetched_bytes == 0
+        assert store.loads == {"aa": 1, "bb": 1} and store._prefetched_bytes == 0
 
 
 def test_eviction_during_acquisition_keeps_returned_plans_independent():
@@ -59,20 +64,17 @@ def test_eviction_during_acquisition_keeps_returned_plans_independent():
 
 @pytest.mark.parametrize("budget,cache", [(1, 0), (2, 2)])
 def test_fast_prefetch_keeps_current_batch(budget, cache):
-    # Wait for the worker so the next request can race ahead of consumption.
     with _Store(budget, cache_bytes=cache) as store:
 
         def loader():
             yield {"ids": ["aa"]}
             store._prefetched["aa"][1].result()
-            # A cache hit for aa must not put it ahead of bb in the result.
             yield {"ids": ["bb", "aa"] if cache else ["bb"]}
 
         for batch in store.prefetch_loader(loader()):
             keys = batch["ids"]
             assert list(store.acquire_batch(keys)) == keys
-        assert store.loads == {"aa": 1, "bb": 1}
-        assert store._prefetch_hits == 2
+        assert store.loads == {"aa": 1, "bb": 1} and store._prefetch_hits == 2
 
 
 def test_abandoned_iterator_and_invalid_batches_do_not_poison_next_read():
@@ -110,7 +112,7 @@ def test_bulk_preparation_rejects_ambiguous_keys_before_writing(tmp_path):
 
 def test_bulk_preparation_uses_structure_extensions_and_relative_keys(tmp_path):
     subdir = tmp_path / "set.1"
-    subdir.mkdir()
+    subdir.mkdir(parents=True)
     names = ("a.ent", "b.v2.pdb.gz", "c.cif.gzip", "d.mmcif.zst", "e.bcif")
     files = [subdir / name for name in names]
     for path in [*files, subdir / "readme.gz", subdir / "extra.mol2"]:
@@ -155,14 +157,31 @@ def test_sqlite_close_during_read(tmp_path):
     class RowMap(ts.SqliteRowMap):
         def _query_row(self, key):
             row = super()._query_row(key)
-            self.close()  # After releasing the query lock, before LRU insertion.
+            self.close()
             return row
 
     spec = ts.write_sqlite_index(tmp_path, [("a", {"id": "a"})])
-    with closing(RowMap(tmp_path / spec["file"], expected_count=1)) as rows:
-        assert rows["a"] == {"id": "a"}
+    with closing(RowMap(tmp_path / spec["file"], expected_count=1)) as rmap:
+        assert rmap["a"] == {"id": "a"}
         with pytest.raises(RuntimeError, match="closed"):
-            _ = rows["a"]
+            _ = rmap["a"]
+
+
+def test_sqlite_row_map_rejects_oversized_compressed_payload(tmp_path):
+    spec = ts.write_sqlite_index(tmp_path, [("large", {"a": "x" * 65536})])
+    with closing(
+        ts.SqliteRowMap(tmp_path / spec["file"], expected_count=1, max_row_bytes=4096)
+    ) as rmap:
+        with pytest.raises(ValueError, match="exceeds limit"):
+            _ = rmap["large"]
+
+
+def test_sqlite_index_rejects_unreadable_rows_before_replacement(tmp_path, monkeypatch):
+    monkeypatch.setattr(ts, "HEADER_LIMIT", 16)
+    spec = ts.write_sqlite_index(tmp_path, [("ok", {"a": "x" * 8})])
+    with pytest.raises(ValueError, match="large.*16 bytes"):
+        ts.write_sqlite_index(tmp_path, [("large", {"a": "x" * 9})])
+    assert ts.matches_file_spec(tmp_path / spec["file"], spec)
 
 
 def test_ragged_layout_cache_does_not_pin_plans():
@@ -175,9 +194,7 @@ def test_ragged_layout_cache_does_not_pin_plans():
                 "block_ind_for_rot": np.repeat(np.arange(len(counts)), counts),
             }
 
-    def build(data, device):
-        return data
-
+    build = lambda data, _device: data  # noqa: E731
     with _Store(1, cache_bytes=1) as store:
         a, b = Plan(1, 2, 3), Plan(2, 1)
         packed = store._pack_batch(build, [a, b])
@@ -191,7 +208,6 @@ def test_ragged_layout_cache_does_not_pin_plans():
         assert store._pack_batch(build, [b, a]) is not packed
         assert store._pack_batch(build, [a, b]) is not packed
 
-        # A newly acquired plan takes priority over cached batch layouts.
         store.prefetch(["aa"])
         store.acquire_batch(["aa"])
         assert store.stats()["cached_gpu_bytes"] == 1
@@ -231,6 +247,14 @@ def test_opth_selection_in_pose_order():
         opth_atom_layout(rot, [0, 1, 4, 5, 6, 7], topo)
 
 
+def test_validate_seed_rejects_non_int_and_out_of_range():
+    for good in (-(1 << 63), -1, 0, 42, (1 << 64) - 1, np.int64(7), np.uint64(9)):
+        assert validate_seed(good) == int(good)
+    for bad in (True, False, 1.5, "42", b"42", None, -(1 << 63) - 1, 1 << 64, 1 << 100):
+        with pytest.raises(ValueError, match="seed"):
+            validate_seed(bad)
+
+
 def test_legacy_nested_metadata_cannot_override_record():
     with _Store(1) as store:
         store.rows["aa"].update(n_heavy=4, metadata={"n_heavy": 8, "tag": "abc"})
@@ -241,89 +265,49 @@ def test_legacy_nested_metadata_cannot_override_record():
 def test_metadata_edits_do_not_change_cached_rows():
     with _Store(1) as store:
         store.rows["aa"]["tags"] = ["train"]
-        row = store.metadata("aa")
-        row["tags"].append("local")
-        row["record"]["decoded_bytes"] = 2
+        row2 = store.metadata("aa")
+        row2["tags"].append("local")
+        row2["record"]["decoded_bytes"] = 2
         assert store.metadata("aa")["tags"] == ["train"]
         store.prefetch(["aa"])
         assert list(store.acquire_batch(["aa"])) == ["aa"]
 
 
-def test_validate_seed_rejects_non_int_and_out_of_range():
-    for good in (-(1 << 63), -1, 0, 42, (1 << 64) - 1, np.int64(7), np.uint64(9)):
-        assert validate_seed(good) == int(good)
-    for bad in (
-        True,
-        False,
-        1.5,
-        "42",
-        b"42",
-        None,
-        -(1 << 63) - 1,
-        1 << 64,
-        1 << 100,
-    ):
-        with pytest.raises(ValueError, match="seed"):
-            validate_seed(bad)
-
-
 def test_closed_store_rejects_operations():
-    store = _Store(1, cache_bytes=1)
-    store.prefetch(["aa"])
-    assert list(store.acquire_batch(["aa"])) == ["aa"]
-    store.close()
-    store.close()  # idempotent
-    with pytest.raises(RuntimeError, match="closed"):
-        store.prefetch(["aa"])
-    with pytest.raises(RuntimeError, match="closed"):
-        store.acquire_batch(["aa"])
-    with pytest.raises(RuntimeError, match="closed"):
-        store.metadata("aa")
-    with pytest.raises(RuntimeError, match="closed"):
-        _ = store["aa"]
-    with pytest.raises(RuntimeError, match="closed"):
-        _ = "aa" in store
+    closed = _Store(1, cache_bytes=1)
+    closed.prefetch(["aa"])
+    assert list(closed.acquire_batch(["aa"])) == ["aa"]
+    closed.close()
+    closed.close()  # idempotent
+    for op in (
+        lambda: closed.prefetch(["aa"]),
+        lambda: closed.acquire_batch(["aa"]),
+        lambda: closed.metadata("aa"),
+        lambda: closed["aa"],
+        lambda: "aa" in closed,
+    ):
+        with pytest.raises(RuntimeError, match="closed"):
+            op()
 
 
 def test_close_during_load_keeps_cache_empty():
-    store = _Store(1, cache_bytes=1)
+    closing_store = _Store(1, cache_bytes=1)
 
-    def load(key):
-        # Close after decoding but before the reader takes the binding lock.
-        plan, _ = store._load_plan_worker(key)
-        store.close()
+    def load_then_close(key):
+        plan, _ = closing_store._load_plan_worker(key)
+        closing_store.close()
         return plan
 
-    store._load_sync = load
+    closing_store._load_sync = load_then_close
     with pytest.raises(RuntimeError, match="closed"):
-        store.acquire_batch(["aa"])
-    assert store.stats()["cached_entries"] == 0
-
-
-def test_sqlite_row_map_rejects_oversized_compressed_payload(tmp_path):
-    spec = ts.write_sqlite_index(tmp_path, [("large", {"a": "x" * 65536})])
-    db = tmp_path / spec["file"]
-    with closing(ts.SqliteRowMap(db, expected_count=1, max_row_bytes=4096)) as rows:
-        with pytest.raises(ValueError, match="exceeds limit"):
-            _ = rows["large"]
-
-
-def test_sqlite_index_rejects_unreadable_rows_before_replacement(tmp_path, monkeypatch):
-    # The compact JSON {"a":"xxxxxxxx"} fits the limit exactly.
-    monkeypatch.setattr(ts, "HEADER_LIMIT", 16)
-    spec = ts.write_sqlite_index(tmp_path, [("ok", {"a": "x" * 8})])
-    with pytest.raises(ValueError, match="large.*16 bytes"):
-        ts.write_sqlite_index(tmp_path, [("large", {"a": "x" * 9})])
-    assert ts.matches_file_spec(tmp_path / spec["file"], spec)
+        closing_store.acquire_batch(["aa"])
+    assert closing_store.stats()["cached_entries"] == 0
 
 
 @pytest.mark.filterwarnings(
     "ignore:This process.*multi-threaded.*fork:DeprecationWarning"
 )
 def test_store_and_sqlite_row_map_reset_after_fork(tmp_path):
-    import os
-    import signal
-
     if not hasattr(os, "fork"):
         pytest.skip("os.fork is unavailable on this platform")
 
@@ -353,21 +337,18 @@ def test_store_and_sqlite_row_map_reset_after_fork(tmp_path):
         store.prefetch(["bb"])
 
         def read():
-            # A cache hit must also reset the child's SQLite connection.
             assert store.rows["aa"] is not cached
             assert store.stats()["cached_entries"] == 0
             assert sorted(store.rows) == ["aa", "bb", "cc"]
             assert store["bb"] == "bb"
             store.prefetch(["cc"])
-            assert store["cc"] == "cc"
-            assert store.metadata("cc")["key"] == "cc"
+            assert store["cc"] == "cc" and store.metadata("cc")["key"] == "cc"
             store.close()
 
         in_child(read)
         in_child(store.close)
         assert store.rows["aa"] is cached
-        assert store["bb"] == "bb"
-        assert store["cc"] == "cc"
+        assert store["bb"] == "bb" and store["cc"] == "cc"
 
 
 def test_sharded_file_rejects_archive_escape(tmp_path):
@@ -375,28 +356,21 @@ def test_sharded_file_rejects_archive_escape(tmp_path):
     records.mkdir()
     outside = tmp_path / "outside.bin"
     outside.write_bytes(b"outside")
-    with pytest.raises(ValueError, match="leaves its archive"):
-        ts.sharded_file(records, "..", "outside.bin")
-    with pytest.raises(ValueError, match="leaves its archive"):
-        ts.sharded_file(records, "ab" * 32, "../outside.bin")
-    with pytest.raises(ValueError, match="leaves its archive"):
-        ts.sharded_file(records, "ab" * 32, "../../outside.bin")
     shard = records / "ab"
     shard.mkdir()
-    link = shard / "linked.bin"
-    link.symlink_to(outside)
-    with pytest.raises(ValueError, match="leaves its archive"):
-        ts.sharded_file(records, "ab" * 32, "linked.bin")
+    (shard / "linked.bin").symlink_to(outside)
+    for digest, rel in (
+        ("..", "outside.bin"),
+        ("ab" * 32, "../outside.bin"),
+        ("ab" * 32, "../../outside.bin"),
+        ("ab" * 32, "linked.bin"),
+    ):
+        with pytest.raises(ValueError, match="leaves its archive"):
+            ts.sharded_file(records, digest, rel)
 
 
 def test_tensor_energy_record_parsing_and_corruption_guards(tmp_path):
     """Compressed tensor records validate specs, frames, headers, and payload bounds."""
-    import hashlib
-    import json
-    import zstandard
-
-    from tmol_core.scoring import tensor_energy as te
-
     archive = tmp_path / "archive"
     archive.mkdir()
     rec = archive / "sample.bin"
@@ -408,10 +382,12 @@ def test_tensor_energy_record_parsing_and_corruption_guards(tmp_path):
         buf = np.empty(size, dtype=np.uint8)
         return buf, memoryview(buf)
 
-    # Valid roundtrips via spec, plain path with compute_sha256, and file_spec.
+    def _check_arrays(decoded):
+        np.testing.assert_array_equal(decoded["x"], arrays["x"])
+        np.testing.assert_array_equal(decoded["i"], arrays["i"])
+
     decoded_spec, nbytes_spec = te.read_record_numpy(archive, spec=meta)
-    np.testing.assert_array_equal(decoded_spec["x"], arrays["x"])
-    np.testing.assert_array_equal(decoded_spec["i"], arrays["i"])
+    _check_arrays(decoded_spec)
     assert nbytes_spec == (
         te.aligned_offset(arrays["x"].nbytes) + te.aligned_offset(arrays["i"].nbytes)
     )
@@ -425,10 +401,8 @@ def test_tensor_energy_record_parsing_and_corruption_guards(tmp_path):
     decoded_fs, _ = te.read_record_numpy(
         rec, file_spec={"bytes": meta["bytes"], "sha256": meta["sha256"]}
     )
-    np.testing.assert_array_equal(decoded_fs["x"], arrays["x"])
-    np.testing.assert_array_equal(decoded_fs["i"], arrays["i"])
+    _check_arrays(decoded_fs)
 
-    # Checksummed zstd frame also passes single-frame verification end to end.
     comp = rec.read_bytes()
     raw_bytes = zstandard.ZstdDecompressor().decompress(comp)
     cs_rec = archive / "checksummed.bin"
@@ -436,57 +410,46 @@ def test_tensor_energy_record_parsing_and_corruption_guards(tmp_path):
         zstandard.ZstdCompressor(write_checksum=True).compress(raw_bytes)
     )
     decoded_cs, _ = te.read_record_numpy(cs_rec)
-    np.testing.assert_array_equal(decoded_cs["x"], arrays["x"])
-    np.testing.assert_array_equal(decoded_cs["i"], arrays["i"])
+    _check_arrays(decoded_cs)
 
-    # Bad spec dicts, path escapes, budget violations, checksum mismatches.
-    for bad_spec, match in [
+    outside = tmp_path / "outside.bin"
+    outside.write_bytes(comp)
+    (archive / "escape.bin").symlink_to(outside)
+    for bad_spec, match in (
         ({"file": "sample.bin"}, "specification"),
         ({**meta, "file": "../sample.bin"}, "specification"),
         ({**meta, "bytes": 0}, "byte budget"),
         ({**meta, "decoded_bytes": 4}, "byte budget"),
         ({**meta, "sha256": "0" * 64}, "checksum differs"),
-    ]:
+        ({**meta, "file": "escape.bin"}, "leaves its archive"),
+    ):
         with pytest.raises(ValueError, match=match):
             te.read_record_numpy(archive, spec=bad_spec)
 
-    # Symlink escaping archive directory stays strictly inside tmp_path.
-    outside = tmp_path / "outside.bin"
-    outside.write_bytes(comp)
-    escape = archive / "escape.bin"
-    escape.symlink_to(outside)
-    with pytest.raises(ValueError, match="leaves its archive"):
-        te.read_record_numpy(archive, spec={**meta, "file": "escape.bin"})
-
-    # file_spec & plain-file guards.
-    with pytest.raises(ValueError, match="missing, oversized, or checksum differs"):
-        te.read_record_numpy(
-            rec, file_spec={"bytes": meta["bytes"] + 1, "sha256": meta["sha256"]}
-        )
-    with pytest.raises(ValueError, match="missing, oversized, or checksum differs"):
-        te.read_record_numpy(
-            rec, file_spec={"bytes": meta["bytes"], "sha256": "f" * 64}
-        )
+    for bad_fs in (
+        {"bytes": meta["bytes"] + 1, "sha256": meta["sha256"]},
+        {"bytes": meta["bytes"], "sha256": "f" * 64},
+    ):
+        with pytest.raises(ValueError, match="missing, oversized, or checksum differs"):
+            te.read_record_numpy(rec, file_spec=bad_fs)
     with pytest.raises(FileNotFoundError):
         te.read_record_numpy(archive / "missing.bin")
     with pytest.raises(ValueError, match="byte budget"):
         te.read_record_numpy(rec, max_bytes=1)
 
-    # Corrupt zstd, trailing extra frame, reserved block type, truncated frame.
     bad_frame_path = archive / "bad_frame.bin"
-    for bad_frame in [
+    for bad_frame in (
         b"not-zstd-data",
         b"bad",
         comp + comp,
         comp[:4] + b"\xff",
-        comp[: zstandard.frame_header_size(comp)] + b"\x06\x00\x00",  # btype=3
+        comp[: zstandard.frame_header_size(comp)] + b"\x06\x00\x00",
         comp[:-2],
-    ]:
+    ):
         bad_frame_path.write_bytes(bad_frame)
         with pytest.raises(ValueError, match="Invalid compressed"):
             te.read_record_numpy(bad_frame_path)
 
-    # Content-size mismatch (unknown content size / wrong budget).
     no_size = archive / "nosize.bin"
     cctx = zstandard.ZstdCompressor()
     with cctx.stream_writer(no_size.open("wb")) as sw:
@@ -494,9 +457,8 @@ def test_tensor_energy_record_parsing_and_corruption_guards(tmp_path):
     with pytest.raises(ValueError, match="decoded size or window differs"):
         te.read_record_numpy(no_size)
 
-    # Header JSON & layout validation guards through public read_record_numpy.
     bad_hdr_path = archive / "bad_hdr.bin"
-    for bad_hdr, width, match in [
+    for bad_hdr, width, match in (
         (b"{not json", 0, "Invalid tensor record header"),
         (b"[NaN, []]", 0, "Invalid tensor record header"),
         (b"{}", 0, "Invalid tensor record index"),
@@ -506,8 +468,12 @@ def test_tensor_energy_record_parsing_and_corruption_guards(tmp_path):
             "Invalid tensor record layout",
         ),
         (json.dumps([[], [[0, [10], "float32"]]]).encode(), 8, "extends beyond"),
-        (json.dumps([[], [[0, [1], "float32"]]]).encode(), 128, "trailing or missing"),
-    ]:
+        (
+            json.dumps([[], [[0, [1], "float32"]]]).encode(),
+            128,
+            "trailing or missing",
+        ),
+    ):
         hlen = len(bad_hdr)
         start = te.aligned_offset(hlen + 8)
         payload = (
@@ -520,10 +486,10 @@ def test_tensor_energy_record_parsing_and_corruption_guards(tmp_path):
         with pytest.raises(ValueError, match=match):
             te.read_record_numpy(bad_hdr_path)
 
-    # Oversized header inside a valid zstd frame triggers read_record_into guard.
     bad_rec = archive / "bad_hdr_size.bin"
-    bad_payload = (te.HEADER_LIMIT + 1).to_bytes(8, "little") + b"\x00" * 16
-    bad_rec.write_bytes(cctx.compress(bad_payload))
+    bad_rec.write_bytes(
+        cctx.compress((te.HEADER_LIMIT + 1).to_bytes(8, "little") + b"\x00" * 16)
+    )
     with pytest.raises(ValueError, match="header size"):
         te.read_record_numpy(bad_rec)
     assert hashlib.sha256(comp).hexdigest() == meta["sha256"]
@@ -531,54 +497,38 @@ def test_tensor_energy_record_parsing_and_corruption_guards(tmp_path):
 
 def test_reusable_sealed_manifest_validation_and_row_layouts(tmp_path):
     """reusable_sealed_manifest rejects stale/malformed manifests and accepts valid flat/sqlite layouts."""
-    import hashlib
-    import json
-
     root = tmp_path / "store"
     root.mkdir()
-    assert ts.reusable_sealed_manifest(root, "rt", 10, 2, {}) is None
-
     mf_path = root / "manifest.json"
-    mf_path.write_text("{bad json")
     assert ts.reusable_sealed_manifest(root, "rt", 10, 2, {}) is None
+    for bad_text in ("{bad json", "[]", json.dumps({"parameters": "bad"})):
+        mf_path.write_text(bad_text)
+        assert ts.reusable_sealed_manifest(root, "rt", 10, 2, {}) is None
 
-    mf_path.write_text("[]")
-    assert ts.reusable_sealed_manifest(root, "rt", 10, 2, {}) is None
-
-    mf_path.write_text(json.dumps({"parameters": "bad"}))
-    assert ts.reusable_sealed_manifest(root, "rt", 10, 2, {}) is None
-
-    pfile = root / "parameters.bin"
     pbytes = b"0123456789"
-    pfile.write_bytes(pbytes)
-    pspec = {
-        "bytes": len(pbytes),
-        "sha256": hashlib.sha256(pbytes).hexdigest(),
-        "file": "parameters.bin",
-        "nbytes": 10,
-    }
+    (root / "parameters.bin").write_bytes(pbytes)
     base_mf = {
         "schema": ts.TENSOR_STORE_SCHEMA,
         "runtime_id": "rt",
-        "parameters": pspec,
+        "parameters": {
+            "bytes": len(pbytes),
+            "sha256": hashlib.sha256(pbytes).hexdigest(),
+            "file": "parameters.bin",
+            "nbytes": 10,
+        },
         "rows": {"k1": {"id": "k1"}},
     }
     mf_path.write_text(json.dumps(base_mf))
-    # Missing rows/ directory returns None.
     assert ts.reusable_sealed_manifest(root, "rt", 10, 2, {}) is None
 
     rows_dir = root / "rows"
     rows_dir.mkdir()
-    # Empty rows/ returns None.
     assert ts.reusable_sealed_manifest(root, "rt", 10, 2, {}) is None
 
-    # Flat row file matches inline manifest when n_rows <= thresh.
     (rows_dir / "k1.json").write_text('{"id":"k1"}')
     assert ts.reusable_sealed_manifest(root, "rt", 10, 2, {}) == base_mf
-    # Extra field mismatch invalidates reuse.
     assert ts.reusable_sealed_manifest(root, "rt", 10, 2, {"tag": "v2"}) is None
 
-    # When n_rows > thresh, sqlite index is checked.
     shard = rows_dir / "ab"
     shard.mkdir()
     (shard / "k2.json").write_text('{"id":"k2"}')
@@ -586,16 +536,13 @@ def test_reusable_sealed_manifest_validation_and_row_layouts(tmp_path):
     sq = ts.write_sqlite_index(
         root, [("k1", {"id": "k1"}), ("k2", {"id": "k2"}), ("k3", {"id": "k3"})]
     )
-    sqlite_mf = {**base_mf, "rows_sqlite": sq}
-    sqlite_mf.pop("rows")
+    sqlite_mf = {k: v for k, v in base_mf.items() if k != "rows"} | {"rows_sqlite": sq}
     mf_path.write_text(json.dumps(sqlite_mf))
     assert ts.reusable_sealed_manifest(root, "rt", 10, 2, {}) == sqlite_mf
 
-    # .unsealed marker invalidates reuse.
     (root / ".unsealed").touch()
     assert ts.reusable_sealed_manifest(root, "rt", 10, 2, {}) is None
 
-    # SqliteRowMap process-local reset on PID change (without requiring fork).
     row_map = ts.SqliteRowMap(root / sq["file"], expected_count=3)
     assert row_map["k1"] == {"id": "k1"}
     row_map._pid = -1

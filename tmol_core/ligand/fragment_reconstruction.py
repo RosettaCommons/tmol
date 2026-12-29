@@ -1,6 +1,7 @@
 """Shared fragment reconstruction plans; coordinates stay in their runtime."""
 
 from dataclasses import dataclass
+
 import numpy as np
 
 from tmol_core.runtime import to_numpy
@@ -19,38 +20,48 @@ def _common_pdb(pdb_info):
 
 def _unsplit_group_entries(sbm):
     """Return (groups, split_block_set, entry_lookup) from a SplitBlockMapping."""
-    groups = {}
-    split_block_set = {}
+    groups, split_block_set = {}, {}
     for e in sbm.entries:
         groups.setdefault((e.pose_ind, e.group_ind), []).append(e)
         split_block_set.setdefault(e.pose_ind, set()).add(e.block_ind)
-    for key in groups:
-        groups[key].sort(key=lambda e: e.block_ind)
-    entry_lookup = {(e.pose_ind, e.block_ind): e for e in sbm.entries}
-    return groups, split_block_set, entry_lookup
+    for entries in groups.values():
+        entries.sort(key=lambda e: e.block_ind)
+    return groups, split_block_set, {(e.pose_ind, e.block_ind): e for e in sbm.entries}
+
+
+def _unsplit_pose_layout(pose_stack, split_block_set, entry_lookup):
+    """Build per-pose new block sequences and old-to-new block index maps in one pass."""
+    bti = _host_attr(pose_stack, "block_type_ind64", "block_type_ind")
+    per_pose, old_to_new = [], []
+    for p in range(len(bti)):
+        seen, blocks, mapping = set(), [], {}
+        split_p = split_block_set.get(p, ())
+        for b in range(int(bti.shape[1])):
+            bt = int(bti[p, b])
+            if bt < 0:
+                continue
+            if b not in split_p:
+                mapping[b] = len(blocks)
+                blocks.append((bt, "orig", b))
+            elif (gkey := (p, (e := entry_lookup[p, b]).group_ind)) not in seen:
+                seen.add(gkey)
+                mapping[b] = len(blocks)
+                blocks.append((e.orig_block_type_ind, "group", gkey))
+            else:
+                mapping[b] = -1
+        per_pose.append(blocks)
+        old_to_new.append(mapping)
+    return per_pose, old_to_new
 
 
 def _unsplit_per_pose_blocks(pose_stack, split_block_set, entry_lookup):
     """Build per-pose new block sequence (bt_ind, kind, src) for unsplitting."""
-    bti = _host_attr(pose_stack, "block_type_ind64", "block_type_ind")
-    n_poses, old_max = len(bti), int(bti.shape[1])
-    per_pose = []
-    for p in range(n_poses):
-        seen, blocks = set(), []
-        for b in range(old_max):
-            bt = int(bti[p, b].item())
-            if bt < 0:
-                continue
-            if b not in split_block_set.get(p, ()):
-                blocks.append((bt, "orig", b))
-            else:
-                e = entry_lookup[(p, b)]
-                gkey = (p, e.group_ind)
-                if gkey not in seen:
-                    seen.add(gkey)
-                    blocks.append((e.orig_block_type_ind, "group", gkey))
-        per_pose.append(blocks)
-    return per_pose
+    return _unsplit_pose_layout(pose_stack, split_block_set, entry_lookup)[0]
+
+
+def _unsplit_old_to_new(per_pose_blocks, pose_stack, split_block_set, entry_lookup):
+    """Build per-pose mapping from old block indices to new (or -1 if absorbed)."""
+    return _unsplit_pose_layout(pose_stack, split_block_set, entry_lookup)[1]
 
 
 def _unsplit_build_coords(
@@ -64,32 +75,6 @@ def _unsplit_build_coords(
     coords = to_numpy(pose_stack.coords)
     out = coords[np.arange(n_poses)[:, None], np.maximum(indices, 0)]
     return np.where((indices >= 0)[..., None], out, 0), new_bco_np
-
-
-def _unsplit_old_to_new(per_pose_blocks, pose_stack, split_block_set, entry_lookup):
-    """Build per-pose mapping from old block indices to new (or -1 if absorbed)."""
-    bti = _host_attr(pose_stack, "block_type_ind64", "block_type_ind")
-    old_max = int(bti.shape[1])
-    old_to_new = []
-    for p, blocks in enumerate(per_pose_blocks):  # noqa: B007
-        seen, m, idx = set(), {}, 0
-        for b in range(old_max):
-            if int(bti[p, b].item()) < 0:
-                continue
-            if b not in split_block_set.get(p, ()):
-                m[b] = idx
-                idx += 1
-            else:
-                e = entry_lookup[(p, b)]
-                gkey = (p, e.group_ind)
-                if gkey not in seen:
-                    seen.add(gkey)
-                    m[b] = idx
-                    idx += 1
-                else:
-                    m[b] = -1
-        old_to_new.append(m)
-    return old_to_new
 
 
 def _unsplit_connections(
@@ -107,31 +92,25 @@ def _unsplit_connections(
         pose_stack, "inter_residue_connections64", "inter_residue_connections"
     )
     bti = _host_attr(pose_stack, "block_type_ind64", "block_type_ind")
-    max_n_conn = int(old_irc.shape[2])
-    out = np.full((n_poses, new_max_n_blocks, max_n_conn, 2), -1, dtype=np.int64)
-    for p in range(n_poses):
-        m = old_to_new[p]
+    out = np.full(
+        (n_poses, new_max_n_blocks, int(old_irc.shape[2]), 2), -1, dtype=np.int64
+    )
+    for p, m in enumerate(old_to_new):
+        split_p = split_block_set.get(p, ())
         for old_b, new_b in m.items():
             if new_b < 0:
                 continue
-            if old_b in split_block_set[p]:
-                e = entry_lookup[(p, old_b)]
-                n_conn = len(pbt.active_block_types[e.orig_block_type_ind].connections)
-            else:
-                n_conn = len(
-                    pbt.active_block_types[int(bti[p, old_b].item())].connections
-                )
-            for c in range(n_conn):
-                partner = old_irc[p, old_b, c]
-                pb = int(partner[0].item())
-                if pb == -1 or (
-                    old_b in split_block_set[p] and pb in split_block_set[p]
-                ):
+            bt = (
+                entry_lookup[p, old_b].orig_block_type_ind
+                if old_b in split_p
+                else int(bti[p, old_b])
+            )
+            for c in range(len(pbt.active_block_types[bt].connections)):
+                pb = int(old_irc[p, old_b, c, 0])
+                if pb == -1 or (old_b in split_p and pb in split_p):
                     continue
-                pc = int(partner[1].item())
-                npb = m.get(pb, -1)
-                if npb >= 0:
-                    out[p, new_b, c] = (npb, pc)
+                if (npb := m.get(pb, -1)) >= 0:
+                    out[p, new_b, c] = (npb, int(old_irc[p, old_b, c, 1]))
     return out
 
 
@@ -148,58 +127,62 @@ def _unsplit_chain_and_pdb(
 ):
     """Build new chain_id tensor and PDBInfo for the unsplit pose."""
     from tmol_core.io.pdb_info import (
-        PDBInfo,
-        DEFAULT_ATOM_OCCUPANCY,
         DEFAULT_ATOM_B_FACTOR,
+        DEFAULT_ATOM_OCCUPANCY,
+        PDBInfo,
     )
 
     old_pdb = _common_pdb(pose_stack.pdb_info)
-    old_bco = to_numpy(pose_stack.block_coord_offset)
-    n_atoms_arr = to_numpy(pbt.n_atoms)
-    new_bco_np = to_numpy(new_bco_np)
-    chain_np = np.full((n_poses, new_max_n_blocks), -1, dtype=np.int32)
-    res_labels = np.zeros((n_poses, new_max_n_blocks), dtype=int)
-    ins_codes = np.full((n_poses, new_max_n_blocks), "", dtype=object)
-    chain_labels = np.full((n_poses, new_max_n_blocks), "", dtype=object)
+    old_bco, n_atoms_arr, new_bco_np = (
+        to_numpy(pose_stack.block_coord_offset),
+        to_numpy(pbt.n_atoms),
+        to_numpy(new_bco_np),
+    )
+    shape = (n_poses, new_max_n_blocks)
+    chain_np = np.full(shape, -1, dtype=np.int32)
+    res_labels = np.zeros(shape, dtype=int)
+    ins_codes = np.full(shape, "", dtype=object)
+    chain_labels = np.full(shape, "", dtype=object)
     occ = np.full((n_poses, new_max_n_atoms), DEFAULT_ATOM_OCCUPANCY, dtype=np.float32)
     bf = np.full((n_poses, new_max_n_atoms), DEFAULT_ATOM_B_FACTOR, dtype=np.float32)
     origins = (
-        None
-        if old_pdb.metal_origins is None
-        else np.full((n_poses, new_max_n_blocks), None, dtype=object)
+        None if old_pdb.metal_origins is None else np.full(shape, None, dtype=object)
     )
     annotations = (
         None
         if old_pdb.residue_annotations is None
-        else np.zeros((n_poses, new_max_n_blocks), old_pdb.residue_annotations.dtype)
+        else np.zeros(shape, old_pdb.residue_annotations.dtype)
     )
-    old_chain = to_numpy(pose_stack.chain_id)
+    block_fields = [
+        (dst, src)
+        for dst, src in (
+            (chain_np, to_numpy(pose_stack.chain_id)),
+            (res_labels, old_pdb.residue_labels),
+            (ins_codes, old_pdb.residue_insertion_codes),
+            (chain_labels, old_pdb.chain_labels),
+            (origins, old_pdb.metal_origins),
+            (annotations, old_pdb.residue_annotations),
+        )
+        if dst is not None
+    ]
+    atom_fields = ((occ, old_pdb.atom_occupancy), (bf, old_pdb.atom_b_factor))
+
     for p, (blocks, m) in enumerate(zip(per_pose_blocks, old_to_new)):
         for old_b, new_b in m.items():
-            if new_b < 0:
-                continue
-            chain_np[p, new_b] = old_chain[p, old_b]
-            res_labels[p, new_b] = old_pdb.residue_labels[p, old_b]
-            ins_codes[p, new_b] = old_pdb.residue_insertion_codes[p, old_b]
-            chain_labels[p, new_b] = old_pdb.chain_labels[p, old_b]
-            if origins is not None:
-                origins[p, new_b] = old_pdb.metal_origins[p, old_b]
-            if annotations is not None:
-                annotations[p, new_b] = old_pdb.residue_annotations[p, old_b]
+            if new_b >= 0:
+                for dst, src_arr in block_fields:
+                    dst[p, new_b] = src_arr[p, old_b]
         for new_b, (bt_idx, kind, src) in enumerate(blocks):
             if kind != "orig":
                 continue
-            new_off = int(new_bco_np[p, new_b])
-            n_at = int(n_atoms_arr[bt_idx].item())
-            old_off = int(old_bco[p, src])
-            occ[p, new_off : new_off + n_at] = old_pdb.atom_occupancy[
-                p, old_off : old_off + n_at
-            ]
-            bf[p, new_off : new_off + n_at] = old_pdb.atom_b_factor[
-                p, old_off : old_off + n_at
-            ]
-    new_chain_id = chain_np
-    new_pdb = PDBInfo(
+            no, oo, na = (
+                int(new_bco_np[p, new_b]),
+                int(old_bco[p, src]),
+                int(n_atoms_arr[bt_idx]),
+            )
+            for dst, old in atom_fields:
+                dst[p, no : no + na] = old[p, oo : oo + na]
+    return chain_np, PDBInfo(
         residue_labels=res_labels,
         residue_insertion_codes=ins_codes,
         chain_labels=chain_labels,
@@ -208,25 +191,26 @@ def _unsplit_chain_and_pdb(
         metal_origins=origins,
         residue_annotations=annotations,
     )
-    return new_chain_id, new_pdb
 
 
 def coordinate_sources(blocks_by_pose, pbt, groups, pose, offsets, capacity):
     """Plan a gather; the last fragment owns duplicate atoms as in mature TMol."""
-    n_atoms_arr = to_numpy(pbt.n_atoms)
-    bco = to_numpy(pose.block_coord_offset)
-    offsets = to_numpy(offsets)
+    n_atoms_arr, bco, offsets = (
+        to_numpy(pbt.n_atoms),
+        to_numpy(pose.block_coord_offset),
+        to_numpy(offsets),
+    )
     source = np.full((len(blocks_by_pose), capacity), -1, np.int64)
     for p, blocks in enumerate(blocks_by_pose):
         for b, (bt, kind, src) in enumerate(blocks):
-            offset = int(offsets[p, b])
+            off = int(offsets[p, b])
             if kind == "orig":
                 n = int(n_atoms_arr[bt])
-                source[p, offset : offset + n] = bco[p, src] + np.arange(n)
+                source[p, off : off + n] = bco[p, src] + np.arange(n)
             else:
                 for entry in groups[src]:
                     atoms = entry.split_to_orig_atom_inds
-                    source[p, offset + atoms] = bco[p, entry.block_ind] + np.arange(
+                    source[p, off + atoms] = bco[p, entry.block_ind] + np.arange(
                         len(atoms)
                     )
     return source
@@ -246,9 +230,8 @@ class ReconstructionPlan:
 def reconstruction_plan(pose, pbt, mapping):
     """Prepare shared block layout, atom gather, connections and host metadata."""
     groups, split_blocks, lookup = _unsplit_group_entries(mapping)
-    blocks = _unsplit_per_pose_blocks(pose, split_blocks, lookup)
-    poses = len(blocks)
-    width = max(map(len, blocks), default=0)
+    blocks, old_to_new = _unsplit_pose_layout(pose, split_blocks, lookup)
+    poses, width = len(blocks), max(map(len, blocks), default=0)
     n_atoms_arr = to_numpy(pbt.n_atoms)
     types = np.full((poses, width), -1, np.int32)
     counts = np.zeros_like(types)
@@ -259,15 +242,13 @@ def reconstruction_plan(pose, pbt, mapping):
     offsets = np.cumsum(counts, axis=1, dtype=np.int32) - counts
     capacity = int(counts.sum(axis=1).max(initial=0))
     source = coordinate_sources(blocks, pbt, groups, pose, offsets, capacity)
-    old_to_new = _unsplit_old_to_new(blocks, pose, split_blocks, lookup)
     connections = _unsplit_connections(
         pose, pbt, poses, width, split_blocks, lookup, old_to_new, None
     )
     chains, metadata = _unsplit_chain_and_pdb(
         pose, old_to_new, pbt, blocks, offsets, poses, width, capacity, None
     )
-    # Restore author identity for the reconstructed original, while the private
-    # metadata helper retains its historical survivor-block behavior.
+    # Restore author identity for reconstructed originals; keep survivor-block behavior in helper.
     for p, row in enumerate(blocks):
         for b, (_, kind, src) in enumerate(row):
             if kind == "group":
@@ -275,14 +256,14 @@ def reconstruction_plan(pose, pbt, mapping):
                 metadata.residue_labels[p, b] = first.orig_residue_label
                 metadata.chain_labels[p, b] = first.orig_chain_label
                 metadata.residue_insertion_codes[p, b] = first.orig_ins_code
-    # Per-atom observations follow the same physical atoms as coordinates.
     old_pdb = _common_pdb(pose.pdb_info)
+    gather = None
     for name in ("atom_occupancy", "atom_b_factor"):
-        old = getattr(old_pdb, name)
-        if old is not None:
-            out = getattr(metadata, name)
-            p, a = np.nonzero(source >= 0)
-            out[p, a] = old[p, source[p, a]]
+        if (old := getattr(old_pdb, name)) is not None:
+            if gather is None:
+                gather = np.nonzero(source >= 0)
+            getattr(metadata, name)[gather] = old[gather[0], source[gather]]
+    del gather
     destinations = {}
     for p, row in enumerate(blocks):
         for b, (bt, kind, src) in enumerate(row):
@@ -312,12 +293,11 @@ def remap_constraints(topology, destinations):
     p, b, a = atoms[valid].T
     mapped = np.empty((len(p), 2), np.int32)
     for row, (pose, block, atom) in enumerate(zip(p, b, a)):
-        new_block, atom_map = destinations[pose, block]
-        mapped[row] = new_block, atom_map[atom]
+        nb, amap = destinations[pose, block]
+        mapped[row] = nb, amap[atom]
     atoms[valid, 1:] = mapped
     if np.any(atoms[valid] < 0):
         raise ValueError("constraint atom absent from reconstructed molecule")
-    # Reuse the common topology constructor to derive unique-block contracts.
     for arity in range(1, 5):
         rows = np.flatnonzero(valid.sum(axis=1) == arity)
         if not len(rows):

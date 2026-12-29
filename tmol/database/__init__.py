@@ -30,6 +30,10 @@ _COMPAT_EXPORTS = {
 }
 
 
+def __dir__() -> list[str]:
+    return sorted(set(globals()) | set(__all__))
+
+
 def __getattr__(name: str):
     target = _COMPAT_EXPORTS.get(name)
     if target is None:
@@ -64,4 +68,4 @@ class ParameterDatabase(_ParameterDatabase):
         return cls._from_scoring_and_chemical(scoring, patched_chemdb)
 
 
-__all__ = []
+__all__ = ["ChemicalDatabase", "ParameterDatabase", "ScoringDatabase"]

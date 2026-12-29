@@ -60,6 +60,16 @@ def _neighbors(restype):
     return {name: sorted(adjacent) for name, adjacent in adj.items()}
 
 
+def _hydrogens(mol, index):
+    indices = [
+        n.GetIdx()
+        for n in mol.GetAtomWithIdx(index).GetNeighbors()
+        if n.GetAtomicNum() == 1
+    ]
+    indices.sort()
+    return indices
+
+
 def _residue_mapping(model, mol, heavy_map, locals_, restype, elements, neighbors):
     """Map source heavy atoms and equivalent hydrogens by their bonded parent."""
     aliases = {a.alt_name: a.name for a in restype.atom_aliases}
@@ -73,11 +83,7 @@ def _residue_mapping(model, mol, heavy_map, locals_, restype, elements, neighbor
     atom_elements = {a.name: elements[a.atom_type] for a in restype.atoms}
     for name, index in list(result.items()):
         hydrogens = [n for n in neighbors[name] if atom_elements[n] == "H"]
-        generated = sorted(
-            n.GetIdx()
-            for n in mol.GetAtomWithIdx(index).GetNeighbors()
-            if n.GetAtomicNum() == 1
-        )
+        generated = _hydrogens(mol, index)
         # Terminal variants may differ at distant backbone atoms. Do not map
         # incompatible H sets; a requested attachment path must still match.
         if len(hydrogens) == len(generated):

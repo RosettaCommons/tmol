@@ -1,12 +1,4 @@
-"""Build tmol RawResidueType definitions from RDKit molecules.
-
-Converts a Chem.Mol with assigned atom types into a complete RawResidueType
-suitable for registration in tmol's ChemicalDatabase. Handles atom tree
-construction, internal coordinate computation, rotatable bond detection,
-and non-polymer property assignment.
-
-The atom tree and internal coordinates come from :mod:`tmol_core.chemical.icoor_tree`.
-"""
+"""Build tmol RawResidueType definitions from RDKit molecules."""
 
 import logging
 
@@ -21,6 +13,11 @@ from tmol_core.chemical import (
     ProtonationProperties,
     RawResidueType,
 )
+from tmol_core.chemical.icoor_tree import (
+    _build_atom_tree,
+    _find_root_atom,
+    _icoor_geometry_from_coords,
+)
 from tmol_core.ligand._atom_typing import (
     AMIDE_BOND_PROP,
     AtomTypeAssignment,
@@ -29,26 +26,13 @@ from tmol_core.ligand._atom_typing import (
 from tmol_core.ligand._chemistry_tables import AMIDE_N_TYPES, PLANAR_N_TYPES
 from tmol_core.ligand._chi_topology import _build_chi_topology
 from tmol_core.ligand._graph_utils import _rdkit_bond_type_name
-from tmol_core.chemical.icoor_tree import (
-    _build_atom_tree,
-    _find_root_atom,
-    _icoor_geometry_from_coords,
-)
 
 logger = logging.getLogger(__name__)
 
-
-def _mol_coords(mol: Chem.Mol) -> np.ndarray:
-    """Return an (N, 3) float array of 3D coordinates from mol's first conformer.
-
-    If the mol has no conformer (e.g. a SMILES-only unit-test input),
-    return zeros -- the caller's icoor geometry will be degenerate but the
-    atom tree and topology outputs still build correctly.
-    """
-    n = mol.GetNumAtoms()
-    if mol.GetNumConformers() == 0:
-        return np.zeros((n, 3), dtype=float)
-    return np.array(mol.GetConformer().GetPositions(), dtype=float)
+# Rosetta convention: rings larger than 8 atoms are treated as non-cyclic for is_in_ring.
+_MAX_RING_SIZE_TREATED_AS_RING = 8
+_NON_POLYMER = PolymerProperties(False, None, None, None, "NA", ())
+_NEUTRAL_PROTONATION = ProtonationProperties((), "neutral", 7)
 
 
 def _fragment_joins(
@@ -59,14 +43,7 @@ def _fragment_joins(
     unusable: set[int],
     res_name: str,
 ) -> list[tuple[int, int]]:
-    """Atom-tree edges from the root's fragment to each unbonded fragment of mol.
-
-    A component may be several molecules, such as a counter-ion beside its
-    partner. The tree reaches each further fragment by one edge between the
-    closest pair of heavy atoms, so its atoms get internal coordinates; the edge
-    is not a bond. Fragments of dropped atoms only are left out, as those atoms
-    are.
-    """
+    """Atom-tree edges from the root's fragment to each unbonded fragment of mol."""
     fragments = [set(f) for f in Chem.GetMolFrags(mol)]
     placed = next(f for f in fragments if root in f)
     pending = [f for f in fragments if f is not placed and f - unusable]
@@ -76,8 +53,7 @@ def _fragment_joins(
 
     joins = []
     while pending:
-        here = candidates(placed)
-        best = None
+        here, best = candidates(placed), None
         for fragment in pending:
             there = candidates(fragment)
             if not len(there):
@@ -97,56 +73,31 @@ def _fragment_joins(
     return joins
 
 
-# Rosetta convention: rings larger than this are treated as
-# non-cyclic for the purposes of the bond's is_in_ring flag.
-_MAX_RING_SIZE_TREATED_AS_RING = 8
-
-
-def _is_in_large_ring(mol: Chem.Mol, bond: Chem.Bond) -> bool:
-    """True if every cycle this bond participates in is >8 atoms."""
-    if not bond.IsInRing():
-        return False
-    ri = mol.GetRingInfo()
-    a, b = bond.GetBeginAtomIdx(), bond.GetEndAtomIdx()
-    for ring in ri.AtomRings():
-        if a in ring and b in ring and len(ring) <= _MAX_RING_SIZE_TREATED_AS_RING:
-            return False
-    return True
-
-
 def _is_planar_resonance_bond(
     atom_a: Chem.Atom, atom_b: Chem.Atom, type_a: str, type_b: str
 ) -> bool:
-    """True iff this N-C bond is the planar partner in an acyclic
-    resonance group — i.e. the amide N-C(=O) or the guanidinium N-C(N)(N)
-    bond, but NOT other N-C connections incident to the same N.
-
-    Reuses the atom-type classifier's existing detection: ``Nad`` /
-    ``Nad3`` mark amide nitrogens and ``Ngu1`` / ``Ngu2`` mark
-    guanidinium nitrogens. We only upgrade the specific N-C bond whose
-    C is the resonance partner (a carbonyl C for amide; a multi-N C for
-    guanidinium); methylene tethers etc. stay SINGLE.
-    """
+    """True iff this N-C bond is the planar amide or guanidinium resonance bond."""
     if type_a in PLANAR_N_TYPES and atom_b.GetAtomicNum() == 6:
         n_atom, c_atom, n_type = atom_a, atom_b, type_a
     elif type_b in PLANAR_N_TYPES and atom_a.GetAtomicNum() == 6:
         n_atom, c_atom, n_type = atom_b, atom_a, type_b
     else:
         return False
-
-    other_neighbors = (
-        nbr for nbr in c_atom.GetNeighbors() if nbr.GetIdx() != n_atom.GetIdx()
-    )
+    nid = n_atom.GetIdx()
     if n_type in AMIDE_N_TYPES:
-        # C must have a C=O carbonyl on its other side.
         return any(
             b.GetBondType() == Chem.BondType.DOUBLE
             and b.GetOtherAtom(c_atom).GetAtomicNum() == 8
             for b in c_atom.GetBonds()
-            if b.GetOtherAtom(c_atom).GetIdx() != n_atom.GetIdx()
+            if b.GetOtherAtomIdx(c_atom.GetIdx()) != nid
         )
-    # guanidinium: C must have ≥2 other N neighbors.
-    return sum(1 for nbr in other_neighbors if nbr.GetAtomicNum() == 7) >= 2
+    return (
+        sum(
+            nbr.GetIdx() != nid and nbr.GetAtomicNum() == 7
+            for nbr in c_atom.GetNeighbors()
+        )
+        >= 2
+    )
 
 
 def _build_residue_type(  # noqa: C901
@@ -164,6 +115,7 @@ def _build_residue_type(  # noqa: C901
 ) -> RawResidueType:
     """Build a complete RawResidueType from a 3D RDKit Mol."""
     dropped = [at for at in atom_types if at.element == "*"]
+    keep_indices = None
     if dropped:
         logger.warning(
             "%s: dropping %d atom(s) with unknown element: %s",
@@ -171,32 +123,26 @@ def _build_residue_type(  # noqa: C901
             len(dropped),
             ", ".join(at.atom_name for at in dropped),
         )
-        keep_indices = {at.index for at in atom_types if at.element != "*"}
         atom_types = [at for at in atom_types if at.element != "*"]
-    else:
-        keep_indices = None
+        keep_indices = {at.index for at in atom_types}
 
+    n_mol = mol.GetNumAtoms()
     idx_to_name = {at.index: at.atom_name for at in atom_types}
-    atom_names = [idx_to_name.get(i) for i in range(mol.GetNumAtoms())]
-    atom_type_by_name = {at.atom_name: at.atom_type for at in atom_types}
+    atom_names = [idx_to_name.get(i) for i in range(n_mol)]
+    atype_by_idx = {at.index: at.atom_type for at in atom_types}
+
+    def _charge(idx: int) -> int | None:
+        a = mol.GetAtomWithIdx(idx)
+        q = int(a.GetFormalCharge())
+        return q if q or a.GetNumRadicalElectrons() else None
 
     atoms = tuple(
-        Atom(
-            name=at.atom_name,
-            atom_type=at.atom_type,
-            formal_charge=(
-                int(rd_atom.GetFormalCharge())
-                if (
-                    (rd_atom := mol.GetAtomWithIdx(at.index)).GetFormalCharge() != 0
-                    or rd_atom.GetNumRadicalElectrons() != 0
-                )
-                else None
-            ),
-        )
+        Atom(at.atom_name, at.atom_type, formal_charge=_charge(at.index))
         for at in atom_types
     )
 
-    bonds: list[tuple[str, str, str]] = []
+    small_rings = None
+    bonds = []
     for bond in mol.GetBonds():
         a, b = bond.GetBeginAtomIdx(), bond.GetEndAtomIdx()
         if atom_names[a] is None or atom_names[b] is None:
@@ -207,59 +153,65 @@ def _build_residue_type(  # noqa: C901
         if b_type == "SINGLE" and _is_planar_resonance_bond(
             mol.GetAtomWithIdx(a),
             mol.GetAtomWithIdx(b),
-            atom_type_by_name.get(atom_names[a], ""),
-            atom_type_by_name.get(atom_names[b], ""),
+            atype_by_idx.get(a, ""),
+            atype_by_idx.get(b, ""),
         ):
             b_type = "AROMATIC"
-        is_in_ring = bond.IsInRing() and not _is_in_large_ring(mol, bond)
-        bonds.append((atom_names[a], atom_names[b], b_type, is_in_ring))
+        if bond.IsInRing():
+            if small_rings is None:
+                small_rings = [
+                    set(r)
+                    for r in mol.GetRingInfo().AtomRings()
+                    if len(r) <= _MAX_RING_SIZE_TREATED_AS_RING
+                ]
+            in_ring = any(a in r and b in r for r in small_rings)
+        else:
+            in_ring = False
+        bonds.append((atom_names[a], atom_names[b], b_type, in_ring))
+    del small_rings
 
-    coords = _mol_coords(mol)
-    dropped_indices = (
-        (set(range(mol.GetNumAtoms())) - keep_indices) if keep_indices else None
+    coords = (
+        np.array(mol.GetConformer().GetPositions(), dtype=float)
+        if mol.GetNumConformers()
+        else np.zeros((n_mol, 3), dtype=float)
     )
+    dropped_indices = set(range(n_mol)) - keep_indices if keep_indices else set()
     frame_excluded = {
         i for i, name in enumerate(atom_names) if name in frame_excluded_atoms
     }
     mol_bonds = [(b.GetBeginAtomIdx(), b.GetEndAtomIdx()) for b in mol.GetBonds()]
     is_heavy = [a.GetAtomicNum() != 1 for a in mol.GetAtoms()]
-    unusable = (dropped_indices or set()) | frame_excluded
+    unusable = dropped_indices | frame_excluded
     nbr_idx = _find_root_atom(coords, mol_bonds, is_heavy, unusable)
     joins = _fragment_joins(mol, coords, is_heavy, nbr_idx, unusable, res_name)
     order, parent, grandparents = _build_atom_tree(
-        mol.GetNumAtoms(), mol_bonds + joins, is_heavy, nbr_idx, frame_excluded
+        n_mol, mol_bonds + joins, is_heavy, nbr_idx, frame_excluded
     )
     if keep_indices is not None:
         order = [i for i in order if i in keep_indices]
 
     valid_set = set(order)
     for idx in order:
-        if parent[idx] not in valid_set:
-            parent[idx] = idx
+        p = parent[idx] = parent[idx] if parent[idx] in valid_set else idx
         gp, ggp = grandparents[idx]
-        if gp not in valid_set:
-            gp = parent[idx]
-        if ggp not in valid_set:
-            ggp = gp
-        grandparents[idx] = (gp, ggp)
+        gp = gp if gp in valid_set else p
+        grandparents[idx] = (gp, ggp if ggp in valid_set else gp)
 
-    geometry = _icoor_geometry_from_coords(coords, order, parent, grandparents)
-    icoors = [
+    icoors = tuple(
         Icoor(
-            name=atom_names[idx],
-            phi=phi,
-            theta=theta,
-            d=d,
-            parent=atom_names[parent[idx]],
-            grand_parent=atom_names[grandparents[idx][0]],
-            great_grand_parent=atom_names[grandparents[idx][1]],
+            atom_names[idx],
+            phi,
+            theta,
+            d,
+            atom_names[parent[idx]],
+            atom_names[grandparents[idx][0]],
+            atom_names[grandparents[idx][1]],
         )
-        for idx, (d, theta, phi) in zip(order, geometry.tolist())
-    ]
-
-    # Rotatable-bond (CHI / PROTON_CHI) topology, classified against the
-    # perception state atom typing already built.
-    atype_by_idx = {at.index: at.atom_type for at in atom_types}
+        for idx, (d, theta, phi) in zip(
+            order,
+            _icoor_geometry_from_coords(coords, order, parent, grandparents).tolist(),
+        )
+    )
     torsions, chi_samples = _build_chi_topology(
         mol,
         order,
@@ -274,23 +226,9 @@ def _build_residue_type(  # noqa: C901
         logger=logger,
     )
     properties = ChemicalProperties(
-        is_canonical=False,
-        polymer=PolymerProperties(
-            is_polymer=False,
-            polymer_type=None,
-            backbone_type=None,
-            mainchain_atoms=None,
-            sidechain_chirality="NA",
-            termini_variants=(),
-        ),
-        chemical_modifications=(),
-        connectivity=(),
-        protonation=protonation or ProtonationProperties((), "neutral", 7),
-        virtual=(),
+        False, _NON_POLYMER, (), (), protonation or _NEUTRAL_PROTONATION, ()
     )
-
-    # ':' separates patch names in a type name; the input name lives on in
-    #    name3 and io_equiv_class
+    # ':' separates patch names in a type name; input name lives in name3 and io_equiv_class.
     type_name = res_name.replace(":", "_")
     return RawResidueType(
         name=type_name,
@@ -302,11 +240,9 @@ def _build_residue_type(  # noqa: C901
         bonds=tuple(bonds),
         connections=(),
         torsions=torsions,
-        icoors=tuple(icoors),
+        icoors=icoors,
         properties=properties,
         chi_samples=chi_samples,
         default_jump_connection_atom=atom_names[nbr_idx],
-        # generated hydrogen names need not match the input's, so pose build
-        # rebuilds them unless the caller names them after the input's
         hydrogens_regenerated=True,
     )

@@ -11,6 +11,7 @@ import torch
 from tmol.pack.rotamer._build_rotamers import _annotate_everything
 from tmol.pack.rotamer._samplers import OptHSampler
 from tmol.score.common._scoring_module import _reusable_setup
+from tmol.utility._device import _numpy_from_tensors
 from tmol.utility.weak_identity_cache import (
     _cuda_devices,
     _record_cuda_readiness,
@@ -30,14 +31,11 @@ def _is_seq(val: Any) -> bool:
 
 
 def _clone_val(val: Any) -> Any:
-    if val is None:
-        return None
     if isinstance(val, InterBlockBondsep):
         return InterBlockBondsep(
-            near_blocks=_clone_val(val.near_blocks),
-            bondsep=_clone_val(val.bondsep),
+            near_blocks=_clone_val(val.near_blocks), bondsep=_clone_val(val.bondsep)
         )
-    return val.detach().clone()
+    return None if val is None else val.detach().clone()
 
 
 def _tracked_tensors(obj: Any) -> tuple[torch.Tensor, ...] | None:
@@ -54,12 +52,7 @@ def _require_tensors_equal(
     cuda_checks: list[tuple[str, torch.Tensor]] = []
     for name, actual, expected, dtype in checks:
         a_t, e_t = _tracked_tensors(actual), _tracked_tensors(expected)
-        if (
-            a_t is None
-            or e_t is None
-            or isinstance(actual, InterBlockBondsep)
-            != isinstance(expected, InterBlockBondsep)
-        ):
+        if a_t is None or e_t is None or len(a_t) != len(e_t):
             raise ValueError(f"{prefix}: {name}")
         for a, e in zip(a_t, e_t, strict=True):
             if (
@@ -68,9 +61,10 @@ def _require_tensors_equal(
                 or a.dtype != (e.dtype if dtype is None else dtype)
             ):
                 raise ValueError(f"{prefix}: {name}")
+            equal = (a == e).all()
             if a.device.type == "cuda":
-                cuda_checks.append((name, (a == e).all()))
-            elif not bool((a == e).all()):
+                cuda_checks.append((name, equal))
+            elif not equal:
                 raise ValueError(f"{prefix}: {name}")
     if cuda_checks:
         results = torch.stack([ok for _, ok in cuda_checks]).cpu().tolist()
@@ -102,37 +96,21 @@ def _live_cache_value(
 
 
 class PreparedOptHTask:
-    """Prepare fixed-chemistry OptH once, then pack fresh coordinates normally.
-
-    Retains topology annotations for repeated ``pack_rotamers`` calls on a live
-    ``PoseStack`` (including ``flip_NHQ=True`` and custom score functions). For
-    heavy-atom-only differentiable scoring or batched dataset training, prefer
-    ``EnergyTensorPlan`` or ``EnergyTensorStore``.
-    """
+    """Prepare fixed-chemistry OptH once, then pack fresh coordinates normally."""
 
     _pose_fields = ("block_coord_offset", "block_type_ind", "inter_residue_connections")
-    _residue_fields = frozenset(
-        (
-            "rotamer_kinforest",
-            "opth_sampler_cache",
-            "_opth_sampler_key",
-            "_mc_fingerprint_annotations",
-            "mc_fingerprints",
-            "_mc_sampler_labels",
-            "_mc_sampler_aliases",
-        )
+    _common_fields = frozenset(
+        {"rotamer_kinforest", "_opth_sampler_key", "mc_fingerprints"}
     )
-    _packed_fields = frozenset(
-        (
-            "rotamer_kinforest",
-            "opth_sample_cache",
-            "_opth_sampler_host_cache",
-            "_opth_sampler_key",
-            "mc_fingerprints",
-        )
-    )
+    _residue_fields = _common_fields | {
+        "opth_sampler_cache",
+        "_mc_fingerprint_annotations",
+        "_mc_sampler_labels",
+        "_mc_sampler_aliases",
+    }
+    _packed_fields = _common_fields | {"opth_sample_cache", "_opth_sampler_host_cache"}
     _required_snapshot_keys = frozenset(
-        (
+        {
             "protocol",
             "packed_block_types",
             "topology",
@@ -141,7 +119,7 @@ class PreparedOptHTask:
             "flip_NHQ",
             "sampler_id",
             "annotations",
-        )
+        }
     )
 
     device: torch.device
@@ -187,15 +165,13 @@ class PreparedOptHTask:
                 n: _clone_val(t) for n, t in self._topology_by_name.items()
             }
             self._bondsep_snapshot = _clone_val(sep)
-        self._shape = tuple(pose_stack.coords.shape)
-        self.device = pose_stack.device
+        self._shape, self.device = tuple(pose_stack.coords.shape), pose_stack.device
         self._expected_derived: dict[str, Any] = {}
         self._verified_derived: dict[
             str, tuple[tuple[torch.Tensor, ...], tuple[int, ...]]
         ] = {}
         self._check_derived_caches(pose_stack)
-        self._sampler = OptHSampler(flip_NHQ=flip_NHQ)
-        self._flip_NHQ = flip_NHQ
+        self._sampler, self._flip_NHQ = OptHSampler(flip_NHQ=flip_NHQ), flip_NHQ
         if state is not None:
             self._validate_state(pose_stack, state, flip_NHQ)
         had_bti64 = "block_type_ind64" in self._verified_derived
@@ -209,8 +185,7 @@ class PreparedOptHTask:
         task.restrict_to_repacking()
         task.add_conformer_sampler_by_block_mask(self._sampler, enabled)
         task.disable_packing_by_block_mask((types >= 0) & ~enabled)
-        self.enabled = bool(enabled.any())
-        self._unprepared_task = task
+        self.enabled, self._unprepared_task = bool(enabled.any()), task
         self._task = SetPackerTask.from_packer_task(task)
         if state is None:
             _annotate_everything(
@@ -267,8 +242,9 @@ class PreparedOptHTask:
         if name == "chain_id":
             from tmol_core.io.chain_deduction import chain_indices, connection_masks
 
-            bti = topo["block_type_ind"].detach().cpu().numpy()
-            irc = topo["inter_residue_connections"].detach().cpu().numpy()
+            bti, irc = _numpy_from_tensors(
+                topo["block_type_ind"], topo["inter_residue_connections"]
+            )
             derived = chain_indices(
                 bti,
                 irc,
@@ -296,46 +272,30 @@ class PreparedOptHTask:
         """Reject in-place mutations to cached int64, chain_id or bondsep views."""
         backend = pose_stack._backend()
         i64, topo = pose_stack._i64_cache, pose_stack._topo_cache
-        bti, irc = pose_stack.block_type_ind, pose_stack.inter_residue_connections
-
-        def live(cache: Mapping[str, Any], key: str, *srcs: Any) -> Any:
-            return _live_cache_value(cache, key, backend, *srcs)
-
-        derived_chain = (
-            None
-            if pose_stack._chain_id is not None
-            else live(pose_stack._rot_cache, "_derived_chain_id", bti, irc)
-        )
-        chain_src = (
-            derived_chain if pose_stack._chain_id is None else pose_stack._chain_id
-        )
-        sep = pose_stack.inter_block_bondsep
-        entries = (
-            *(
-                (f"{f}64", live(c, f"{f}64", getattr(pose_stack, f)))
-                for f, c in (
-                    ("block_coord_offset", i64),
-                    ("block_type_ind", i64),
-                    ("inter_residue_connections", topo),
-                )
-            ),
-            ("chain_id", derived_chain),
-            (
-                "chain_id64",
-                None if chain_src is None else live(i64, "chain_id64", chain_src),
-            ),
-            (
-                "inter_block_bondsep",
-                (
-                    None
-                    if isinstance(sep, InterBlockBondsep)
-                    else live(topo, "_sparse_bondsep", sep)
-                ),
-            ),
-        )
+        entries = {
+            f"{field}64": _live_cache_value(
+                cache, f"{field}64", backend, getattr(pose_stack, field)
+            )
+            for field, cache in zip(self._pose_fields, (i64, i64, topo), strict=True)
+        }
+        chain = pose_stack._chain_id
+        if chain is None:
+            chain = entries["chain_id"] = _live_cache_value(
+                pose_stack._rot_cache,
+                "_derived_chain_id",
+                backend,
+                pose_stack.block_type_ind,
+                pose_stack.inter_residue_connections,
+            )
+        if chain is not None:
+            entries["chain_id64"] = _live_cache_value(i64, "chain_id64", backend, chain)
+        if not isinstance(sep := pose_stack.inter_block_bondsep, InterBlockBondsep):
+            entries["inter_block_bondsep"] = _live_cache_value(
+                topo, "_sparse_bondsep", backend, sep
+            )
         checks: list[tuple[str, Any, Any, torch.dtype | None]] = []
-        to_record: list[tuple[str, tuple[torch.Tensor, ...], tuple[int, ...]]] = []
-        for name, cached in entries:
+        to_record = {}
+        for name, cached in entries.items():
             if cached is None:
                 continue
             if (actual := _tracked_tensors(cached)) is None:
@@ -352,11 +312,10 @@ class PreparedOptHTask:
                 continue
             checks.append((name, cached, *self._expected_derived_value(name)))
             if None not in versions:
-                to_record.append((name, actual, versions))
+                to_record[name] = actual, versions
         if checks:
             _require_tensors_equal(checks, "Prepared OptH topology changed")
-            for name, actual, versions in to_record:
-                self._verified_derived[name] = (actual, versions)
+            self._verified_derived.update(to_record)
 
     def _check_topology_versions(self) -> None:
         for name, tensor, version in self._all_versions:
@@ -407,15 +366,11 @@ class PreparedOptHTask:
         actual_chain, expected_chain = pose_stack._chain_id, topology["chain_id"]
         if (expected_chain is None) != (actual_chain is None):
             raise ValueError(f"{prefix}: chain_id")
-        checks: list[tuple[str, Any, Any, torch.dtype | None]] = [
-            *((n, getattr(pose_stack, n), topology[n], None) for n in cls._pose_fields),
-            (
-                "inter_block_bondsep",
-                pose_stack.inter_block_bondsep,
-                state["bondsep"],
-                None,
-            ),
+        checks = [
+            (n, getattr(pose_stack, n), topology[n], None) for n in cls._pose_fields
         ]
+        sep = pose_stack.inter_block_bondsep
+        checks.append(("inter_block_bondsep", sep, state["bondsep"], None))
         if expected_chain is not None:
             checks.append(("chain_id", actual_chain, expected_chain, None))
         _require_tensors_equal(checks, prefix)

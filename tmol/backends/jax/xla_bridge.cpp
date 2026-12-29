@@ -118,24 +118,19 @@ uint64_t tmol_workspace_bytes(
 #undef TMOL_PRECISE_SIZE
           if (eq("tmol_inverse_kinematics", 1))
             return InverseKinematicsKernel::workspace_bytes<Real>(a);
-#define TMOL_WATER_PAIR_SIZE(name, type)                              \
-  if (eq("tmol_" #name, 3))                                           \
-    return LKBallWorkspace<Real, false, false, false>(a, b, c, deriv) \
-        .storage.size_bytes();                                        \
-  if (eq("tmol_" #name "_weighted", 3))                               \
-    return LKBallWorkspace<Real, true, false, false>(a, b, c, deriv)  \
-        .storage.size_bytes();                                        \
-  if (eq("tmol_" #name "_precise", 3))                                \
-    return LKBallWorkspace<Real, false, false, f32>(a, b, c, deriv)   \
-        .storage.size_bytes();                                        \
-  if (eq("tmol_" #name "_weighted_precise", 3))                       \
-    return LKBallWorkspace<Real, true, false, f32>(a, b, c, deriv)    \
-        .storage.size_bytes();                                        \
-  if (eq("tmol_rotamer_" #name, 3))                                   \
-    return LKBallWorkspace<Real, false, true, false>(a, b, c, deriv)  \
+#define TMOL_WATER_SIZE(key, weighted, rotamer, precise)                     \
+  if (eq(key, 3))                                                            \
+    return LKBallWorkspace<Real, weighted, rotamer, precise>(a, b, c, deriv) \
         .storage.size_bytes();
+#define TMOL_WATER_PAIR_SIZE(name, type)                               \
+  TMOL_WATER_SIZE("tmol_" #name, false, false, false)                  \
+  TMOL_WATER_SIZE("tmol_" #name "_weighted", true, false, false)       \
+  TMOL_WATER_SIZE("tmol_" #name "_precise", false, false, f32)         \
+  TMOL_WATER_SIZE("tmol_" #name "_weighted_precise", true, false, f32) \
+  TMOL_WATER_SIZE("tmol_rotamer_" #name, false, true, false)
           TMOL_WATER_PAIR_SCORES(TMOL_WATER_PAIR_SIZE)
 #undef TMOL_WATER_PAIR_SIZE
+#undef TMOL_WATER_SIZE
 #define TMOL_HBOND_SIZE(name, type, id)                                \
   if (eq("tmol_" #name, 3))                                            \
     return HBondWorkspace<Real, false, false>(a, b, c, nullptr, deriv) \

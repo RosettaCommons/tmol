@@ -17,13 +17,13 @@ BIOTITE_INPUTS = pytest.mark.parametrize(
 
 
 def _atom_keys(records):
-    """Resolve aliases to the same canonical atom name before comparing records."""
     co = default_canonical_ordering()
     for chain, number, residue, name in records:
         indices = co.restypes_atom_index_mapping[residue]
         assert name in indices, (residue, name)
-        canonical = co.restypes_ordered_atom_names[residue][indices[name]]
-        yield chain, int(number), residue, canonical
+        yield chain, int(number), residue, co.restypes_ordered_atom_names[residue][
+            indices[name]
+        ]
 
 
 def _atoms(structure):

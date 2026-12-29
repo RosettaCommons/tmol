@@ -264,13 +264,11 @@ class TensorGroup:
             self, **{name: v for (name, _, _), v in zip(fields_info, values)}
         )
 
-    @property
-    def _pure_tensor(self):
-        return type(self)._group_meta()[1]
-
-    def _check_pure_tensor(self):
-        if not type(self)._group_meta()[1]:
+    def _tensor_fields(self):
+        fields_info, is_pure, _ = type(self)._group_meta()
+        if not is_pure:
             raise TypeError("All fields must be TensorType or TensorGroup.")
+        return fields_info
 
     @classmethod
     def _field_getters(cls):
@@ -283,19 +281,16 @@ class TensorGroup:
         return getters
 
     def __getitem__(self, idx):
-        fields_info, is_pure, _ = type(self)._group_meta()
-        if not is_pure:
-            raise TypeError("All fields must be TensorType or TensorGroup.")
-        return self._rebuild([getter(self)[idx] for _, getter, _ in fields_info])
+        return self._rebuild(
+            [getter(self)[idx] for _, getter, _ in self._tensor_fields()]
+        )
 
     def __setitem__(self, idx, value):
         for getter in type(self)._field_getters():
             getter(self)[idx] = getter(value)
 
     def reshape(self, *shape):
-        fields_info, is_pure, _ = type(self)._group_meta()
-        if not is_pure:
-            raise TypeError("All fields must be TensorType or TensorGroup.")
+        fields_info = self._tensor_fields()
         if len(shape) == 1 and isinstance(shape[0], collections.abc.Sequence):
             shape = tuple(shape[0])
         return self._rebuild(
@@ -371,13 +366,9 @@ class TensorGroup:
         If all subtensors already have the correct dtype and device then
         ``self`` is returned.
         """
-        fields_info, is_pure, _ = type(self)._group_meta()
-        if not is_pure:
-            raise TypeError("All fields must be TensorType or TensorGroup.")
-
         changed = False
         values = []
-        for _, getter, _ in fields_info:
+        for _, getter, _ in self._tensor_fields():
             val = getter(self)
             new_val = val.to(*args, **kwargs)
             if new_val is not val:

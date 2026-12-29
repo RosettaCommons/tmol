@@ -45,7 +45,6 @@ def _selected_pair_scores(values, indices, selected, *, block_shape, sum_terms):
 
 
 def _current_indices(pose, types):
-    # A fixed pose has exactly one conformer per real block.
     real = types >= 0
     p, b = np.nonzero(real)
     origins = ConformerOrigins(
@@ -53,25 +52,16 @@ def _current_indices(pose, types):
     )
     if rotamer_pair_bound(origins.n_rots_for_pose) > np.iinfo(np.int32).max:
         raise OverflowError("dense block-pair count exceeds native int32 capacity")
+    n_atoms = pose.coords.shape[1]
     host = origins.host_indices(
         block_type_ind_for_rot=types[p, b],
-        coord_offset_for_rot=np.asarray(pose.block_coord_offset)[p, b]
-        + p * pose.coords.shape[1],
-        pose_ind_for_atom=np.repeat(np.arange(types.shape[0]), pose.coords.shape[1]),
+        coord_offset_for_rot=np.asarray(pose.block_coord_offset)[p, b] + p * n_atoms,
+        pose_ind_for_atom=np.repeat(np.arange(types.shape[0]), n_atoms),
     )
-    return dict(
+    return {
         **jax.device_put(host, pose.device),
-        max_n_rots_per_pose=int(origins.n_rots_for_pose.max(initial=0)),
-    )
-
-
-def _current_conformers(pose, types):
-    return RotamerSet(
-        **pose._cached("current_indices", lambda: _current_indices(pose, types)),
-        coords=pose.coords.reshape(-1, 3),
-        first_rot_block_type=pose.block_type_ind,
-        context=ConformerContext(pose),
-    )
+        "max_n_rots_per_pose": int(origins.n_rots_for_pose.max(initial=0)),
+    }
 
 
 def _spatial_pairs(types, mask, partner, fragments):
@@ -91,7 +81,17 @@ def _spatial_pairs(types, mask, partner, fragments):
         elif movable is None:
             i, j = np.triu_indices(len(blocks))
         else:
-            i, j = _movable_pairs(movable[p, blocks])
+            # Upper-triangular: all partners for movable blocks, movable only for frozen.
+            m = movable[p, blocks]
+            b = np.arange(len(m))
+            active = b[m]
+            first = exclusive_cumsum(m.astype(np.intp))
+            sizes = np.where(m, len(b) - b, len(active) - first)
+            i = np.repeat(b, sizes)
+            j = np.arange(i.size) + (np.where(m, b, first) - exclusive_cumsum(sizes))[i]
+            frozen = ~m[i]
+            j[frozen] = active[j[frozen]]
+            del m, b, active, first, sizes, frozen
         pairs = np.empty((3, i.size), np.int32)
         pairs[0], pairs[1], pairs[2] = p, i, j
         pairs[1:] += offset
@@ -100,22 +100,6 @@ def _spatial_pairs(types, mask, partner, fragments):
     if len(rows) == 1:
         return rows[0]
     return np.concatenate(rows, axis=1) if rows else np.empty((3, 0), np.int32)
-
-
-def _movable_pairs(movable):
-    # Upper-triangular rows include all partners for a movable block,
-    # and only movable partners for a frozen block.
-    blocks = np.arange(len(movable))
-    active = blocks[movable]
-    first = exclusive_cumsum(movable.astype(np.intp))
-    sizes = np.where(movable, len(blocks) - blocks, len(active) - first)
-    i = np.repeat(blocks, sizes)
-    # Map each flat position into either all blocks or the active subset.
-    starts = np.where(movable, blocks, first)
-    j = np.arange(i.size) + (starts - exclusive_cumsum(sizes))[i]
-    frozen = ~movable[i]
-    j[frozen] = active[j[frozen]]
-    return i, j
 
 
 class BlockPairScorer:
@@ -132,14 +116,19 @@ class BlockPairScorer:
         _fragment_blocks=(),
     ):
         pose = pose._snapshot_host_topology()
-        self.shape, self.block_shape, self.interaction_only = (
-            pose.coords.shape,
-            pose.block_type_ind.shape,
-            interaction_only,
-        )
+        self.shape = pose.coords.shape
+        self.block_shape = pose.block_type_ind.shape
+        self.interaction_only = interaction_only
         with jax.default_device(pose.device):
             types = np.asarray(pose.block_type_ind)
-            rotamers = _current_conformers(pose, types)
+            rotamers = RotamerSet(
+                **pose._cached(
+                    "current_indices", lambda: _current_indices(pose, types)
+                ),
+                coords=pose.coords.reshape(-1, 3),
+                first_rot_block_type=pose.block_type_ind,
+                context=ConformerContext(pose),
+            )
             mask = normalized_movable_blocks(
                 pose, movable_blocks, collapse_all_movable=True
             )

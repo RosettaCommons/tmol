@@ -10,128 +10,122 @@ from tmol_core.io.structure_export import _renumbered_for_cif
 
 
 def _residues(ids, chains, ins=None):
-    array = biotite.structure.AtomArray(len(ids))
-    array.res_id = numpy.array(ids)
-    array.chain_id = numpy.array(chains)
-    array.res_name = numpy.array(["ALA"] * len(ids))
-    array.atom_name = numpy.array(["CA"] * len(ids))
+    arr = biotite.structure.AtomArray(len(ids))
+    arr.res_id, arr.chain_id = numpy.array(ids), numpy.array(chains)
+    arr.res_name = numpy.array(["ALA"] * len(ids))
+    arr.atom_name = numpy.array(["CA"] * len(ids))
     if ins is not None:
-        array.ins_code = numpy.array(ins)
-    return array
+        arr.ins_code = numpy.array(ins)
+    return arr
+
+
+def _ala_dimer_setup():
+    from tmol_core.chemical.default import default_patched_chemical_database
+    from tmol_core.chemical.restypes import ResidueTypeSet
+
+    chem_db = default_patched_chemical_database()
+    by_name = {r.name: r for r in ResidueTypeSet.from_database(chem_db).residue_types}
+    ala, gly = by_name["ALA"], by_name["GLY"]
+    n, names = ala.n_atoms, [a.name for a in ala.atoms]
+    s = biotite.structure.AtomArray(2 * n)
+    s.atom_name = numpy.array(names + names)
+    blk = numpy.array([0] * n + [1] * n, dtype=numpy.int64)
+    conn = {c.name: i for i, c in enumerate(ala.connections)}
+    return chem_db, ala, gly, s, blk, conn["up"], conn["down"]
+
+
+def _linked_irc(n_blocks, n_conn, up, down):
+    irc = numpy.full((1, n_blocks, n_conn, 2), -1, dtype=numpy.int64)
+    irc[0, 0, up], irc[0, 1, down] = [1, down], [0, up]
+    return irc
+
+
+def _make_pose(bt_ind, irc, types, max_n, chem_db):
+    from types import SimpleNamespace
+
+    pbt = SimpleNamespace(active_block_types=types, max_n_atoms=max_n, chem_db=chem_db)
+    return SimpleNamespace(
+        block_type_ind64=numpy.array(bt_ind, dtype=numpy.int64),
+        inter_residue_connections64=irc,
+        packed_block_types=pbt,
+    )
+
+
+def _dup_atoms(names, elems, coords):
+    n = len(names)
+    arr = biotite.structure.AtomArray(n)
+    arr.chain_id, arr.res_id = numpy.array(["A"] * n), numpy.array([1] * n)
+    arr.res_name = numpy.array(["ALA"] * n)
+    arr.atom_name, arr.element = numpy.array(names), numpy.array(elems)
+    arr.coord = numpy.array(coords, dtype=numpy.float32)
+    arr.bonds = biotite.structure.BondList(n)
+    return arr
 
 
 def test_cif_export_keeps_numbering_it_can_carry():
-    array = _residues(
-        [-3, -2, 0, 5, 5, 6, 101], ["A"] * 7, ["", "", "", "", "A", "", ""]
-    )
+    arr = _residues([-3, -2, 0, 5, 5, 6, 101], ["A"] * 7, ["", "", "", "", "A", "", ""])
     with warnings.catch_warnings():
         warnings.simplefilter("error")
-        assert _renumbered_for_cif(array) is array
+        assert _renumbered_for_cif(arr) is arr
 
 
 def test_cif_export_shifts_a_chain_numbered_through_minus_one():
-    array = _residues([-3, -1, 0, 1, 7], ["A", "A", "A", "A", "B"])
+    arr = _residues([-3, -1, 0, 1, 7], ["A", "A", "A", "A", "B"])
     with pytest.warns(UserWarning, match="chain A .* residue id of -1"):
-        out = _renumbered_for_cif(array)
+        out = _renumbered_for_cif(arr)
     assert out.res_id.tolist() == [1, 3, 4, 5, 7]
 
 
 def test_cif_export_renumbers_a_chain_whose_numbering_decreases():
-    array = _residues([10, 11, 11, 5, 3], ["A"] * 5, ["", "", "B", "", ""])
+    arr = _residues([10, 11, 11, 5, 3], ["A"] * 5, ["", "", "B", "", ""])
     with pytest.warns(UserWarning, match="chain A .* decreases"):
-        out = _renumbered_for_cif(array)
+        out = _renumbered_for_cif(arr)
     assert out.res_id.tolist() == [1, 2, 3, 4, 5]
     assert out.ins_code.tolist() == [""] * 5
 
 
 def test_export_bond_order_mutation_row_order_and_duplicate_h_termini():
     """Exported bonds preserve block-by-block order, reflect mutations, and termini guard duplicate H."""
-    from types import SimpleNamespace
-
-    from tmol_core.chemical.default import default_patched_chemical_database
-    from tmol_core.chemical.restypes import ResidueTypeSet
     from tmol_core.io.input_termini import _with_stated_termini
     from tmol_core.io.structure_export import _bonds_from_pose_stack
 
-    chem_db = default_patched_chemical_database()
-    rts = ResidueTypeSet.from_database(chem_db)
-    ala = next(r for r in rts.residue_types if r.name == "ALA")
+    chem_db, ala, _, s, blk, up, down = _ala_dimer_setup()
     n = ala.n_atoms
-    names = [a.name for a in ala.atoms]
-    structure = biotite.structure.AtomArray(2 * n)
-    structure.atom_name = numpy.array(names + names)
-    block_for_atom = numpy.array([0] * n + [1] * n, dtype=numpy.int64)
-
-    up_idx = next(i for i, c in enumerate(ala.connections) if c.name == "up")
-    down_idx = next(i for i, c in enumerate(ala.connections) if c.name == "down")
-    irc = numpy.full((1, 2, len(ala.connections), 2), -1, dtype=numpy.int64)
-    irc[0, 0, up_idx] = [1, down_idx]
-    irc[0, 1, down_idx] = [0, up_idx]
-    pose_stack = SimpleNamespace(
-        block_type_ind64=numpy.array([[0, 0]], dtype=numpy.int64),
-        inter_residue_connections64=irc,
-        packed_block_types=SimpleNamespace(
-            active_block_types=[ala], max_n_atoms=n, chem_db=chem_db
-        ),
+    pose = _make_pose(
+        [[0, 0]], _linked_irc(2, len(ala.connections), up, down), [ala], n, chem_db
     )
 
-    bonds1 = _bonds_from_pose_stack(pose_stack, structure, block_for_atom).as_array()
-    # Peptide bond between block 0 C and block 1 N appears between block 0 and block 1 intra bonds.
-    c0 = ala.atom_to_idx["C"]
-    n1 = n + ala.atom_to_idx["N"]
-    pep_rows = numpy.flatnonzero((bonds1[:, 0] == c0) & (bonds1[:, 1] == n1))
-    assert pep_rows.tolist() == [len(bonds1) // 2]
-    assert (bonds1[: pep_rows[0], :2] < n).all()
-    assert (bonds1[pep_rows[0] + 1 :, :2] >= n).all()
+    b1 = _bonds_from_pose_stack(pose, s, blk).as_array()
+    # Peptide bond between block 0 C and block 1 N sits between intra-block bonds.
+    c0, n1 = ala.atom_to_idx["C"], n + ala.atom_to_idx["N"]
+    pep = numpy.flatnonzero((b1[:, 0] == c0) & (b1[:, 1] == n1))
+    assert pep.tolist() == [len(b1) // 2]
+    assert (b1[: pep[0], :2] < n).all() and (b1[pep[0] + 1 :, :2] >= n).all()
 
-    orig_orders = ala.io_bond_orders
+    orig = ala.io_bond_orders
     try:
         ala.io_bond_orders = tuple(
-            (a, b, "TRIPLE") if {a, b} == {"C", "O"} else (a, b, o)
-            for a, b, o in orig_orders
+            (a, b, "TRIPLE") if {a, b} == {"C", "O"} else (a, b, o) for a, b, o in orig
         )
-        if not any({a, b} == {"C", "O"} for a, b, _ in orig_orders):
-            ala.io_bond_orders = (*orig_orders, ("C", "O", "TRIPLE"))
-        bonds2 = _bonds_from_pose_stack(
-            pose_stack, structure, block_for_atom
-        ).as_array()
+        if not any({a, b} == {"C", "O"} for a, b, _ in orig):
+            ala.io_bond_orders = (*orig, ("C", "O", "TRIPLE"))
+        b2 = _bonds_from_pose_stack(pose, s, blk).as_array()
     finally:
-        ala.io_bond_orders = orig_orders
-    assert int(biotite.structure.BondType.TRIPLE) not in bonds1[:, 2]
-    assert int(biotite.structure.BondType.TRIPLE) in bonds2[:, 2]
+        ala.io_bond_orders = orig
+    triple = int(biotite.structure.BondType.TRIPLE)
+    assert triple not in b1[:, 2] and triple in b2[:, 2]
 
-    # Duplicate unbound hydrogen names attach only the selected (last) occurrence
-    # and preserve first-occurrence atom-name iteration order.
-    dup = biotite.structure.AtomArray(3)
-    dup.chain_id = numpy.array(["A", "A", "A"])
-    dup.res_id = numpy.array([1, 1, 1])
-    dup.res_name = numpy.array(["ALA", "ALA", "ALA"])
-    dup.atom_name = numpy.array(["CA", "HA", "HA"])
-    dup.element = numpy.array(["C", "H", "H"])
-    dup.coord = numpy.array(
-        [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], dtype=numpy.float32
+    # Duplicate unbound H names attach only the last occurrence in first-occurrence order.
+    dup = _dup_atoms(
+        ["CA", "HA", "HA"], ["C", "H", "H"], [[0, 0, 0], [1, 0, 0], [0, 1, 0]]
     )
-    dup.bonds = biotite.structure.BondList(3)
-    out = _with_stated_termini(dup, chem_db)
-    assert out.bonds.as_array().tolist() == [[0, 2, 1]]
+    assert _with_stated_termini(dup, chem_db).bonds.as_array().tolist() == [[0, 2, 1]]
 
-    dup_ord = biotite.structure.AtomArray(5)
-    dup_ord.chain_id = numpy.array(["A"] * 5)
-    dup_ord.res_id = numpy.array([1] * 5)
-    dup_ord.res_name = numpy.array(["ALA"] * 5)
-    dup_ord.atom_name = numpy.array(["CA", "CB", "HB2", "HA", "HB2"])
-    dup_ord.element = numpy.array(["C", "C", "H", "H", "H"])
-    dup_ord.coord = numpy.array(
-        [
-            [0.0, 0.0, 0.0],
-            [1.5, 0.0, 0.0],
-            [2.5, 0.0, 0.0],
-            [0.0, 1.0, 0.0],
-            [1.5, 1.0, 0.0],
-        ],
-        dtype=numpy.float32,
+    dup_ord = _dup_atoms(
+        ["CA", "CB", "HB2", "HA", "HB2"],
+        ["C", "C", "H", "H", "H"],
+        [[0, 0, 0], [1.5, 0, 0], [2.5, 0, 0], [0, 1, 0], [1.5, 1, 0]],
     )
-    dup_ord.bonds = biotite.structure.BondList(5)
     assert _with_stated_termini(dup_ord, chem_db).bonds.as_array().tolist() == [
         [1, 4, 1],
         [0, 3, 1],
@@ -140,87 +134,56 @@ def test_export_bond_order_mutation_row_order_and_duplicate_h_termini():
 
 def test_structure_export_bond_edge_cases_and_aromatic_matching():
     """Cover heterogeneous pose rejection, extra-bond fallback, and aromatic matching."""
+    import copy
     from types import SimpleNamespace
 
-    from tmol_core.chemical.default import default_patched_chemical_database
-    from tmol_core.chemical.restypes import ResidueTypeSet
     from tmol_core.io.structure_export import (
         _bonds_from_pose_stack,
         _has_perfect_matching,
         _solve_aromatic_charges,
     )
 
-    chem_db = default_patched_chemical_database()
-    rts = ResidueTypeSet.from_database(chem_db)
-    ala = next(r for r in rts.residue_types if r.name == "ALA")
-    gly = next(r for r in rts.residue_types if r.name == "GLY")
+    chem_db, ala, gly, s, blk, up, down = _ala_dimer_setup()
     n = ala.n_atoms
-    names = [a.name for a in ala.atoms]
-    structure = biotite.structure.AtomArray(2 * n)
-    structure.atom_name = numpy.array(names + names)
-    block_for_atom = numpy.array([0] * n + [1] * n, dtype=numpy.int64)
-
-    up_idx = next(i for i, c in enumerate(ala.connections) if c.name == "up")
-    down_idx = next(i for i, c in enumerate(ala.connections) if c.name == "down")
     irc_diff = numpy.full((2, 2, len(ala.connections), 2), -1, dtype=numpy.int64)
-    hetero_pose = SimpleNamespace(
-        block_type_ind64=numpy.array([[0, 0], [0, 1]], dtype=numpy.int64),
-        inter_residue_connections64=irc_diff,
-        packed_block_types=SimpleNamespace(
-            active_block_types=[ala, gly], max_n_atoms=n, chem_db=chem_db
-        ),
-    )
+    hetero = _make_pose([[0, 0], [0, 1]], irc_diff, [ala, gly], n, chem_db)
     with pytest.raises(ValueError, match="cannot share one bond table"):
-        _bonds_from_pose_stack(hetero_pose, structure, block_for_atom)
+        _bonds_from_pose_stack(hetero, s, blk)
 
     # Extra io_bond_orders outside bt.bonds exercises the has_any_extra fallback path,
     # including padding blocks, inter-residue connections, and filtered atoms.
-    import copy
-
-    irc = numpy.full((1, 3, len(ala.connections), 2), -1, dtype=numpy.int64)
-    irc[0, 0, up_idx] = [1, down_idx]
-    irc[0, 1, down_idx] = [0, up_idx]
-    pose_base = SimpleNamespace(
-        block_type_ind64=numpy.array([[0, 0, -1]], dtype=numpy.int64),
-        inter_residue_connections64=irc,
-        packed_block_types=SimpleNamespace(
-            active_block_types=[ala], max_n_atoms=n, chem_db=chem_db
-        ),
-    )
-    # Drop last atom of block 1 so missing-atom filtering is also exercised.
-    sub_struct = structure[:-1]
-    sub_blocks = block_for_atom[:-1]
-    base_bonds = _bonds_from_pose_stack(pose_base, sub_struct, sub_blocks).as_array()
-
-    ala_extra = copy.copy(ala)
-    ala_extra.io_bond_orders = (
+    irc = _linked_irc(3, len(ala.connections), up, down)
+    sub_s, sub_b = s[:-1], blk[:-1]
+    base_set = {
+        tuple(r)
+        for r in _bonds_from_pose_stack(
+            _make_pose([[0, 0, -1]], irc, [ala], n, chem_db), sub_s, sub_b
+        )
+        .as_array()
+        .tolist()
+    }
+    ala_ex = copy.copy(ala)
+    ala_ex.io_bond_orders = (
         *ala.io_bond_orders,
         ("N", "O", "DOUBLE"),
         ("N", "EXTRA", "DOUBLE"),
     )
-    pose_extra = SimpleNamespace(
-        block_type_ind64=numpy.array([[0, 0, -1]], dtype=numpy.int64),
-        inter_residue_connections64=irc,
-        packed_block_types=SimpleNamespace(
-            active_block_types=[ala_extra], max_n_atoms=n, chem_db=chem_db
-        ),
-    )
-    extra_bonds = _bonds_from_pose_stack(pose_extra, sub_struct, sub_blocks).as_array()
+    extra_set = {
+        tuple(r)
+        for r in _bonds_from_pose_stack(
+            _make_pose([[0, 0, -1]], irc, [ala_ex], n, chem_db), sub_s, sub_b
+        )
+        .as_array()
+        .tolist()
+    }
+
     single = int(biotite.structure.BondType.SINGLE)
     double = int(biotite.structure.BondType.DOUBLE)
-    n_idx, c_idx, o_idx = (
-        ala.atom_to_idx["N"],
-        ala.atom_to_idx["C"],
-        ala.atom_to_idx["O"],
-    )
-    base_set = {tuple(row) for row in base_bonds.tolist()}
-    extra_set = {tuple(row) for row in extra_bonds.tolist()}
-    assert (c_idx, n + n_idx, single) in base_set
+    ni, ci, oi = (ala.atom_to_idx[k] for k in ("N", "C", "O"))
+    assert (ci, n + ni, single) in base_set
     assert all(max(i, j) < 2 * n - 1 for i, j, _ in extra_set)
-    assert extra_set == base_set | {
-        (min(n_idx, o_idx), max(n_idx, o_idx), double),
-        (n + min(n_idx, o_idx), n + max(n_idx, o_idx), double),
-    }
+    lo, hi = min(ni, oi), max(ni, oi)
+    assert extra_set == base_set | {(lo, hi, double), (n + lo, n + hi, double)}
 
     # _has_perfect_matching backtracking (unmatchable even graph & isolated node).
     assert not _has_perfect_matching({0, 1, 2, 3}, {0: {1}, 1: {0}, 2: set(), 3: set()})
@@ -231,37 +194,24 @@ def test_structure_export_bond_edge_cases_and_aromatic_matching():
         {0, 1, 2, 3}, {0: {1, 2}, 1: {0, 3}, 2: {0, 3}, 3: {1, 2}}
     )
 
-    # _solve_aromatic_charges handles unknown elements, explicit formal_charge,
-    # and both anionic (-1) and cationic (+1) charge assignments.
+    # _solve_aromatic_charges: unknown elements, explicit formal_charge, +/-1 charges.
     atypes = {
-        "X_UNK": SimpleNamespace(element="XX"),
-        "N_POS": SimpleNamespace(element="N"),
-        "N_AR": SimpleNamespace(element="N"),
-        "C_AR": SimpleNamespace(element="C"),
+        k: SimpleNamespace(element=v)
+        for k, v in (("X_UNK", "XX"), ("N_POS", "N"), ("N_AR", "N"), ("C_AR", "C"))
     }
-    bt_explicit = SimpleNamespace(
-        atoms=[
-            SimpleNamespace(atom_type="X_UNK", formal_charge=None),
-            SimpleNamespace(atom_type="N_POS", formal_charge=1),
-            SimpleNamespace(atom_type="C_AR", formal_charge=None),
-        ]
-    )
-    charges = [0, 0, 0]
-    _solve_aromatic_charges(
-        bt_explicit, atypes, {0: {1}, 1: {0, 2}, 2: {1}}, [0, 1, 2], charges
-    )
-    assert charges == [0, 0, 0]
 
-    bt_pair = SimpleNamespace(
-        atoms=[
-            SimpleNamespace(atom_type="N_AR", formal_charge=None),
-            SimpleNamespace(atom_type="C_AR", formal_charge=None),
-        ]
-    )
-    charges_neg = [0, 0]
-    _solve_aromatic_charges(bt_pair, atypes, {0: {1}, 1: {0}}, [1, 3], charges_neg)
-    assert charges_neg == [-1, 0]
+    def mk_bt(*specs):
+        return SimpleNamespace(
+            atoms=[SimpleNamespace(atom_type=t, formal_charge=q) for t, q in specs]
+        )
 
-    charges_pos = [0, 0]
-    _solve_aromatic_charges(bt_pair, atypes, {0: {1}, 1: {0}}, [2, 2], charges_pos)
-    assert charges_pos == [1, 0]
+    q3 = [0, 0, 0]
+    bt_exp = mk_bt(("X_UNK", None), ("N_POS", 1), ("C_AR", None))
+    _solve_aromatic_charges(bt_exp, atypes, {0: {1}, 1: {0, 2}, 2: {1}}, [0, 1, 2], q3)
+    assert q3 == [0, 0, 0]
+
+    bt_pair = mk_bt(("N_AR", None), ("C_AR", None))
+    for degs, exp in (([1, 3], [-1, 0]), ([2, 2], [1, 0])):
+        q2 = [0, 0]
+        _solve_aromatic_charges(bt_pair, atypes, {0: {1}, 1: {0}}, degs, q2)
+        assert q2 == exp

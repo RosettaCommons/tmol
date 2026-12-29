@@ -20,7 +20,11 @@ from atomworks.io.utils.link_chemistry import get_leaving_atom_groups
 
 from tmol_core.chemical.icoor_tree import _signed_dihedral_angle, _vertex_angle
 from tmol_core.chemical.ideal_coords import full_ideal_coords
-from tmol_core.ligand._graph_utils import _atom_type_elements, _bond_adjacency
+from tmol_core.ligand._graph_utils import (
+    _atom_type_elements,
+    _bond_adjacency,
+    _reserve_chi_name,
+)
 from tmol_core.ligand._input_repair import _get_absent_substitution_leaving_groups
 from tmol_core.chemical.constants import CONJUGATION_PREFIX as CONNECTION_PREFIX
 from tmol_core.chemical import (
@@ -50,15 +54,23 @@ def _element_for_atom(residue_type, chemdb):
     return {atom.name: element.get(atom.atom_type) for atom in residue_type.atoms}
 
 
+def _hydrogen_lookup(residue_type, chemdb):
+    element = _element_for_atom(residue_type, chemdb)
+    neighbors = _bond_adjacency(residue_type.bonds)
+
+    def bonded(atom):
+        return sorted(n for n in neighbors.get(atom, ()) if element.get(n) == "H")
+
+    return bonded
+
+
 def _hydrogens_on(residue_type, atom: str, chemdb):
     """The hydrogens bonded to ``atom``, by name."""
-    element = _element_for_atom(residue_type, chemdb)
-    return sorted(
-        other
-        for first, second, *_ in residue_type.bonds
-        for this, other in ((first, second), (second, first))
-        if this == atom and element.get(other) == "H"
-    )
+    return _hydrogen_lookup(residue_type, chemdb)(atom)
+
+
+def _references(ic):
+    return ic.parent, ic.grand_parent, ic.great_grand_parent
 
 
 def _leaves_excluding(residue_type, removed):
@@ -67,25 +79,13 @@ def _leaves_excluding(residue_type, removed):
         ref
         for icoor in residue_type.icoors
         if icoor.name not in removed
-        for ref in (icoor.parent, icoor.grand_parent, icoor.great_grand_parent)
+        for ref in _references(icoor)
     }
     return {a.name for a in residue_type.atoms if a.name not in removed} - referenced
 
 
-def _leaving_atoms(residue_type, atom: str, chemdb, n_leaving: int = 1):
-    """The hydrogens the bond displaces, or None where the site has none.
-
-    Preparation fills the free valence a covalent bond left behind, so whatever
-    the site is -- a hydroxyl oxygen, an anomeric carbon -- the atom in the
-    bond's way is a hydrogen. How many go depends on what the bond makes of the
-    site: acylating a lysine gives an amide, which keeps one of the amine's
-    three hydrogens, where etherifying a hydroxyl displaces its only one.
-
-    They are peeled from the tip: each hydrogen taken is one nothing still
-    present is built from, since lysine's three are placed one against the next
-    and taking the first would leave the others with no frame.
-    """
-    candidates = _hydrogens_on(residue_type, atom, chemdb)
+def _peel_hydrogens(residue_type, candidates, n_leaving):
+    """Remove leaves first so surviving hydrogens retain their coordinate frames."""
     if not candidates:
         return None
     removed = []
@@ -161,30 +161,35 @@ def _database_leaving_atoms(restype, atom, element, present):
     """Heavy atoms bonded only to ``atom`` in ``restype`` that are not ``present``."""
     heavy = {a.name for a in restype.atoms if element[a.atom_type] != "H"}
     neighbors = _bond_adjacency(restype.bonds, as_set=True)
-    if atom not in neighbors:
-        return frozenset()
     return frozenset(
         n
-        for n in neighbors[atom] & heavy
+        for n in neighbors.get(atom, set()) & heavy
         if n not in present and neighbors[n] & heavy == {atom}
     )
 
 
 def _displaced_atoms(residue_type, atom, chemdb, n_hydrogens, heavy_leaving=()):
-    present = _hydrogens_on(residue_type, atom, chemdb)
+    bonded = _hydrogen_lookup(residue_type, chemdb)
+    present = bonded(atom)
     n_leaving = 1 if n_hydrogens is None else len(present) - n_hydrogens
     if n_leaving < 0:
         raise ValueError(f"Attachment adds hydrogens at {residue_type.name}.{atom}")
-    removed = list(_leaving_atoms(residue_type, atom, chemdb, n_leaving) or ())
-    heavy = set(heavy_leaving) & {a.name for a in residue_type.atoms}
+    removed = list(_peel_hydrogens(residue_type, present, n_leaving) or ())
+    heavy = set(heavy_leaving)
+    if heavy:
+        heavy.intersection_update(a.name for a in residue_type.atoms)
     for name in sorted(heavy):
         removed.append(name)
-        removed.extend(_hydrogens_on(residue_type, name, chemdb))
+        removed.extend(bonded(name))
     return tuple(dict.fromkeys(removed))
 
 
 def _icoor_for(residue_type, name):
     return next((ic for ic in residue_type.icoors if ic.name == name), None)
+
+
+def _noncollinear(xyz, center, a, b):
+    return np.linalg.norm(np.cross(xyz[a] - xyz[center], xyz[b] - xyz[center])) > 1e-6
 
 
 def _open_valence_frame(residue_type, atom, chemdb, distance, geometry=None):
@@ -202,15 +207,7 @@ def _open_valence_frame(residue_type, atom, chemdb, distance, geometry=None):
         plane_refs = sorted(
             n for n in adj.get(gp, ()) if n != atom and element[n] != "H"
         )
-        ggp = next(
-            (
-                n
-                for n in plane_refs
-                if np.linalg.norm(np.cross(xyz[atom] - xyz[gp], xyz[n] - xyz[gp]))
-                > 1e-6
-            ),
-            None,
-        )
+        ggp = next((n for n in plane_refs if _noncollinear(xyz, gp, atom, n)), None)
         if gp == parent and ggp is not None:
             return Icoor(
                 name=_connection_name(atom),
@@ -260,32 +257,19 @@ def _linkage_torsion(name, frame, atom, chi_name, across_connection=False):
     A ring bond cannot turn independently to reposition its attachment. At
     such sites, sample the new bond instead. The group packer owns this chi.
     """
-    if across_connection:
-        # At an anomeric/ring carbon the departing H's axis is a ring bond.
-        # Move the attached group about the new bond, preserving the ring.
-        torsion = Torsion(
-            name=chi_name,
-            a=UnresolvedAtom(atom=frame.grand_parent),
-            b=UnresolvedAtom(atom=atom),
-            c=UnresolvedAtom(connection=name, bond_sep_from_conn=0),
-            d=UnresolvedAtom(connection=name, bond_sep_from_conn=1),
-        )
-    else:
-        torsion = Torsion(
-            name=chi_name,
-            a=UnresolvedAtom(atom=frame.great_grand_parent),
-            b=UnresolvedAtom(atom=frame.grand_parent),
-            c=UnresolvedAtom(atom=atom),
-            d=UnresolvedAtom(connection=name, bond_sep_from_conn=0),
-        )
+    # At an anomeric/ring carbon the departing H's axis is a ring bond.
+    # Move the attached group about the new bond, preserving the ring.
+    local = (frame.grand_parent, atom)
+    if not across_connection:
+        local = (frame.great_grand_parent, *local)
+    path = [UnresolvedAtom(atom=n) for n in local]
+    path.extend(
+        UnresolvedAtom(connection=name, bond_sep_from_conn=i)
+        for i in range(4 - len(local))
+    )
     return (
-        torsion,
-        ChiSamples(
-            chi_dihedral=chi_name,
-            samples=LINKAGE_SAMPLES,
-            expansions=(),
-            is_proton=False,
-        ),
+        Torsion(chi_name, *path),
+        ChiSamples(chi_name, LINKAGE_SAMPLES, (), is_proton=False),
     )
 
 
@@ -301,7 +285,7 @@ def _retained_atom_frames(residue_type, gone, chemdb):
             ic.name in gone
             or ic.parent in gone
             or index < 3
-            or not {ic.parent, ic.grand_parent, ic.great_grand_parent} & gone
+            or gone.isdisjoint(_references(ic))
         ):
             continue
         if xyz is None:
@@ -324,9 +308,7 @@ def _retained_atom_frames(residue_type, gone, chemdb):
                 (a, b)
                 for a in heavy
                 for b in heavy
-                if a != b
-                and np.linalg.norm(np.cross(xyz[a] - xyz[parent], xyz[b] - xyz[parent]))
-                > 1e-6
+                if a != b and _noncollinear(xyz, parent, a, b)
             ),
             None,
         )
@@ -354,7 +336,24 @@ def _retained_atom_frames(residue_type, gone, chemdb):
     return tuple(replacements)
 
 
-def _conjugation_patch(
+def _frame_variant(frame, name, reference):
+    return IcoorVariant(
+        name=name,
+        phi=frame.phi,
+        theta=frame.theta,
+        d=frame.d,
+        parent=reference(frame.parent),
+        grand_parent=reference(frame.grand_parent),
+        great_grand_parent=reference(frame.great_grand_parent),
+    )
+
+
+def _conjugation_patch(residue_type, atom: str, chemdb, *args, **kwargs):
+    patch, _ = _patch_and_displaced_atoms(residue_type, atom, chemdb, *args, **kwargs)
+    return patch
+
+
+def _patch_and_displaced_atoms(
     residue_type,
     atom: str,
     chemdb,
@@ -381,28 +380,24 @@ def _conjugation_patch(
         residue_type, atom, chemdb, n_hydrogens, heavy_leaving
     )
     if not leaving_all and n_hydrogens is None:
-        return None
+        return None, leaving_all
     # Inherit a departing atom's frame whose references remain after removal.
     # Hydrogens may themselves be framed on other departing hydrogens.
     gone = set(leaving_all)
 
-    def _survives(name):
-        ic = _icoor_for(residue_type, name)
-        return ic is not None and not (
-            {ic.parent, ic.grand_parent, ic.great_grand_parent} & gone
-        )
-
-    leaving = next(
-        (name for name in reversed(leaving_all) if _survives(name)),
-        leaving_all[-1] if leaving_all else None,
-    )
-    frame = (
-        _icoor_for(residue_type, leaving)
-        if leaving is not None
-        else _open_valence_frame(residue_type, atom, chemdb, distance, open_geometry)
-    )
+    if leaving_all:
+        for leaving in reversed(leaving_all):
+            frame = _icoor_for(residue_type, leaving)
+            if frame is not None and gone.isdisjoint(_references(frame)):
+                break
+        else:
+            leaving = leaving_all[-1]
+            frame = _icoor_for(residue_type, leaving)
+    else:
+        leaving = None
+        frame = _open_valence_frame(residue_type, atom, chemdb, distance, open_geometry)
     if frame is None:
-        return None
+        return None, leaving_all
 
     name = _connection_name(atom)
     # a hydroxyl that loses its proton to a bond is an ether; the database
@@ -412,22 +407,10 @@ def _conjugation_patch(
     becomes = conjugated.get(current)
     modify_atoms = (Atom(name=f"<{atom}>", atom_type=becomes),) if becomes else ()
     # Inherit a departing atom's frame, or supply an open-valence frame.
-    icoors = (
-        (
-            IcoorVariant(name=name, source=f"<{leaving}>", d=distance)
-            if leaving is not None
-            else IcoorVariant(
-                name=name,
-                phi=frame.phi,
-                theta=frame.theta,
-                d=frame.d,
-                parent=f"<{frame.parent}>",
-                grand_parent=f"<{frame.grand_parent}>",
-                great_grand_parent=f"<{frame.great_grand_parent}>",
-            )
-        ),
-    )
-    if leaving is not None:
+    if leaving is None:
+        icoors = (_frame_variant(frame, name, "<{}>".format),)
+    else:
+        icoors = (IcoorVariant(name=name, source=f"<{leaving}>", d=distance),)
         # The connection lies on the departing atom's ray. With that ray's
         # origin as grandparent, replacing the dihedral reference preserves geometry.
         icoors += tuple(
@@ -485,7 +468,7 @@ def _conjugation_patch(
                 )
                 torsions, chi_samples = (torsion,), (sample,)
 
-    return VariantType(
+    patch = VariantType(
         name=f"{CONNECTION_PREFIX}{residue_type.base_name}_{atom}",
         display_name=name,
         pattern="",
@@ -500,47 +483,35 @@ def _conjugation_patch(
         add_chi_samples=chi_samples,
         applies_to=VariantScope(base_names=(residue_type.base_name,)),
     )
+    return patch, leaving_all
 
 
-def _conjugation_patches(
-    residue_type,
-    atoms,
-    chemdb,
-    distances=None,
-    hydrogens=None,
-    bond_types=None,
-    heavy_leaving=None,
-    open_geometries=None,
-):
+def _conjugation_patches(prep, atoms, chemdb, lengths, site_data):
     """One patch per attachment site, using the supplied bonded hydrogen count.
 
     Each site's torsion gets a chi number past every one the residue already
     uses, and past the other sites': two patches can apply at once, and a
     number claimed twice would name one torsion twice.
     """
-    distances = distances or {}
+    residue_type = prep.residue_type
+    base_charges = prep.partial_charges or {}
     taken = {torsion.name for torsion in residue_type.torsions}
-    patches = []
+    patches, charges = [], {}
     for atom in sorted(atoms):
-        number = 1
-        while f"chi{number}" in taken:
-            number += 1
-        chi_name = f"chi{number}"
-        taken.add(chi_name)
-        patch = _conjugation_patch(
+        # Distances use the generated variant name, chemistry its source class.
+        patch, displaced = _patch_and_displaced_atoms(
             residue_type,
             atom,
             chemdb,
-            distances.get(atom),
-            chi_name,
-            (hydrogens or {}).get(atom),
-            (bond_types or {}).get(atom, "SINGLE"),
-            (heavy_leaving or {}).get(atom, ()),
-            (open_geometries or {}).get(atom),
+            lengths.get((residue_type.name, atom)),
+            _reserve_chi_name(taken),
+            **site_data(residue_type.io_equiv_class, atom),
         )
         if patch is not None:
             patches.append(patch)
-    return tuple(patches)
+        if delta := _attachment_charge(atom, displaced, base_charges):
+            charges[f"{residue_type.name}:{_connection_name(atom)}"] = delta
+    return tuple(patches), charges
 
 
 def _combined_terminal_conjugation_patch(
@@ -572,12 +543,14 @@ def _combined_terminal_conjugation_patch(
     target = targets[0]
     old_atoms = {atom.name: atom for atom in residue_type.atoms}
     new_atoms = {atom.name: atom for atom in target.atoms}
-    old_connections = {conn.name: conn for conn in residue_type.connections}
-    new_connections = {conn.name: conn for conn in target.connections}
+    old_connections = {conn.name for conn in residue_type.connections}
+    new_connections = {conn.name for conn in target.connections}
     retained = old_atoms.keys() & new_atoms.keys()
-    old_bonds = {bond for bond in residue_type.bonds if set(bond[:2]) <= retained}
-    new_bonds = {bond for bond in target.bonds if set(bond[:2]) <= retained}
-    if old_bonds != new_bonds:
+
+    def retained_bonds(residue):
+        return {bond for bond in residue.bonds if set(bond[:2]) <= retained}
+
+    if retained_bonds(residue_type) != retained_bonds(target):
         raise ValueError(
             f"Terminal conjugation changes retained bonds in {residue_type.name}"
         )
@@ -587,17 +560,12 @@ def _combined_terminal_conjugation_patch(
     def reference(name):
         return f"<{name}>" if name in old_atoms or name in old_connections else name
 
+    def additions(new, old):
+        return tuple(item for item in new if item not in old)
+
     old_icoors = {icoor.name: icoor for icoor in residue_type.icoors}
     icoors = tuple(
-        IcoorVariant(
-            name=reference(icoor.name),
-            phi=icoor.phi,
-            theta=icoor.theta,
-            d=icoor.d,
-            parent=reference(icoor.parent),
-            grand_parent=reference(icoor.grand_parent),
-            great_grand_parent=reference(icoor.great_grand_parent),
-        )
+        _frame_variant(icoor, reference(icoor.name), reference)
         for icoor in target.icoors
         if icoor != old_icoors.get(icoor.name)
     )
@@ -609,7 +577,7 @@ def _combined_terminal_conjugation_patch(
             reference(name)
             for name in (
                 *sorted(old_atoms.keys() - new_atoms.keys()),
-                *sorted(old_connections.keys() - new_connections.keys()),
+                *sorted(old_connections - new_connections),
             )
         ),
         add_atoms=tuple(atom for atom in target.atoms if atom.name in added),
@@ -634,53 +602,17 @@ def _combined_terminal_conjugation_patch(
             if first in added or second in added
         ),
         icoors=icoors,
-        add_torsions=tuple(
-            torsion
-            for torsion in target.torsions
-            if torsion not in residue_type.torsions
-        ),
-        add_chi_samples=tuple(
-            sample
-            for sample in target.chi_samples
-            if sample not in residue_type.chi_samples
-        ),
+        add_torsions=additions(target.torsions, residue_type.torsions),
+        add_chi_samples=additions(target.chi_samples, residue_type.chi_samples),
         applies_to=VariantScope(base_names=(residue_type.base_name,)),
     )
 
 
-def _conjugation_charge_entries(
-    residue_type, atoms, chemdb, base_charges, hydrogens=None, heavy_leaving=None
-):
-    """``{variant name: {atom: charge}}`` for a residue's conjugation patches.
-
-    The attachment atom takes the charge of every atom that left, so the
-    residue keeps the net charge it had. Nothing else moves: every other atom
-    falls back to the unpatched entry, and only one atom per patch needs one.
-
-    A generated component's charges do not sum to an integer to begin with --
-    they are MMFF94's -- and conserving the total keeps it that way rather than
-    imposing a round number the chemistry does not have.
-    """
-    entries = {}
-    for atom in sorted(atoms):
-        leaving = _displaced_atoms(
-            residue_type,
-            atom,
-            chemdb,
-            (hydrogens or {}).get(atom),
-            (heavy_leaving or {}).get(atom, ()),
-        )
-        if not leaving:
-            continue
-        if atom not in base_charges or any(
-            name not in base_charges for name in leaving
-        ):
-            continue
-        variant = f"{residue_type.name}:{_connection_name(atom)}"
-        entries[variant] = {
-            atom: base_charges[atom] + sum(base_charges[n] for n in leaving)
-        }
-    return entries
+def _attachment_charge(atom, leaving, base_charges):
+    """Transfer departing atoms' charges to the attachment without rounding."""
+    if not leaving or any(name not in base_charges for name in (atom, *leaving)):
+        return {}
+    return {atom: base_charges[atom] + sum(base_charges[n] for n in leaving)}
 
 
 def _charges_for_database_residue(param_db, res_name):

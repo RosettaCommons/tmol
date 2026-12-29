@@ -1,7 +1,6 @@
 #pragma once
 
-// Metal keeps trajectory state on the GPU and ranks each round on the host.
-// The three rounds use the same survivor counts as CUDA.
+// Metal keeps trajectory state on device and ranks each round on the host.
 
 #include <tmol/pack/compiled/annealer_policy.hh>
 #include <tmol/pack/compiled/interaction_graph_layout.hh>
@@ -23,16 +22,12 @@
 #include <utility>
 #include <vector>
 
-namespace tmol {
-namespace pack {
-namespace compiled {
+namespace tmol::pack::compiled {
 
 template <typename Real, typename Int, tmol::Device D>
 using AnnealerCtx =
     AnnealerCtxT<tmol::score::common::TViewBinder<D>::template View, Real, Int>;
 
-// Rank each pose's trajectories by score, best first, and return the ranking
-// as [n_poses, n_out] source indices for the next round.
 inline TPack<int32_t, 2, tmol::Device::CPU> rank_trajectories(
     TPack<float, 3, tmol::Device::CPU> const& scores_cpu,
     int n_traj,
@@ -42,69 +37,44 @@ inline TPack<int32_t, 2, tmol::Device::CPU> rank_trajectories(
   int const n_poses = scores.size(0);
   auto ranking_t =
       TPack<int32_t, 2, tmol::Device::CPU>::zeros({n_poses, n_out});
-  auto ranking = ranking_t.view;
 
   std::vector<int> order(n_traj);
   for (int pose = 0; pose < n_poses; ++pose) {
     std::iota(order.begin(), order.end(), 0);
-    // Stable, so equal scores keep trajectory order and the ranking is
-    // reproducible run to run.
+    // Keep trajectory order for equal scores.
     std::stable_sort(order.begin(), order.end(), [&](int a, int b) {
       return scores[pose][a] < scores[pose][b];
     });
-    for (int k = 0; k < n_out; ++k) {
-      // Survivor k / expansions seeds `expansions` trajectories each.
-      ranking[pose][k] = int32_t(order[k / expansions]);
-    }
+    for (int k = 0; k < n_out; ++k)
+      ranking_t.view[pose][k] = order[k / expansions];
   }
   return ranking_t;
 }
 
-// The graph is fixed for the whole run, so resolve the transposed chunk-table
-// offsets once per edge rather than binary-searching a neighbour row for
-// every proposal in every trajectory. CUDA does this in a kernel; the
-// neighbour arrays are small beside the energy tables, so doing it on the
-// host costs one round trip per packing call and keeps the device side to a
-// single entry point.
+// Resolve transposed chunk offsets once per edge for all trajectories.
 inline TPack<int64_t, 1, tmol::Device::CPU> build_reverse_chunk_offsets(
-    TView<int64_t, 1, tmol::Device::CPU> neighbor_row_offsets,
-    TView<int32_t, 1, tmol::Device::CPU> neighbor_blocks,
-    TView<int64_t, 1, tmol::Device::CPU> neighbor_chunk_offset_offsets,
+    TView<int64_t, 1, tmol::Device::CPU> rows,
+    TView<int32_t, 1, tmol::Device::CPU> blocks,
+    TView<int64_t, 1, tmol::Device::CPU> chunks,
     int n_poses,
     int max_n_res) {
-  int64_t const n_edges = neighbor_blocks.size(0);
+  int64_t const n_edges = blocks.size(0);
   auto reverse_t = TPack<int64_t, 1, tmol::Device::CPU>::zeros({n_edges});
-  auto reverse = reverse_t.view;
 
   for (int pose = 0; pose < n_poses; ++pose) {
     for (int block = 0; block < max_n_res; ++block) {
       int const row = pose * max_n_res + block;
-      for (int64_t edge = neighbor_row_offsets[row];
-           edge < neighbor_row_offsets[row + 1];
-           ++edge) {
-        int64_t const back = ig_find_edge(
-            neighbor_row_offsets,
-            neighbor_blocks,
-            pose * max_n_res + neighbor_blocks[edge],
-            block);
-        reverse[edge] = neighbor_chunk_offset_offsets[back];
+      for (int64_t edge = rows[row]; edge < rows[row + 1]; ++edge) {
+        int64_t const back =
+            ig_find_edge(rows, blocks, pose * max_n_res + blocks[edge], block);
+        reverse_t.view[edge] = chunks[back];
       }
     }
   }
   return reverse_t;
 }
 
-// Drive the funnel.
-//
-// Unlike the CPU and CUDA backends this takes tensors rather than views: the
-// host has to read the scores between rounds to rank them, and an MPS
-// tensor's data pointer is an opaque buffer handle, not host-addressable
-// memory. Only a tensor can cross the device boundary, so the Metal annealer
-// is reached through its own entry point instead of AnnealerDispatch.
-//
-// Returns [n_poses, 1] scores and [n_poses, 1, max_n_res] assignments -- the
-// same shape the CPU backend returns, which is what
-// impose_top_rotamer_assignments consumes.
+// MPS pointers are opaque handles. Transfer tensors for host ranking.
 inline std::tuple<tmol::native::Tensor, tmol::native::Tensor> anneal_mps(
     int64_t max_n_rotamers_per_pose,
     tmol::native::Tensor pose_n_res,
@@ -151,8 +121,6 @@ inline std::tuple<tmol::native::Tensor, tmol::native::Tensor> anneal_mps(
     throw std::invalid_argument("Metal annealer schedule exceeds int32");
   }
 
-  // The transposed chunk-offset table, built once on the host from the
-  // neighbour arrays. They are small beside the energy tables.
   TPack<int64_t, 1, Cpu> const row_offsets_cpu(
       neighbor_row_offsets.to(cpu_device));
   TPack<int32_t, 1, Cpu> const blocks_cpu(neighbor_blocks.to(cpu_device));
@@ -166,14 +134,12 @@ inline std::tuple<tmol::native::Tensor, tmol::native::Tensor> anneal_mps(
       max_n_res);
   TPack<int64_t, 1, Dev> const reverse_dev(reverse_cpu.tensor.to(device));
 
-  // Per-trajectory state, allocated once at the widest round. A round narrower
-  // than that launches fewer units and leaves the tail untouched; the views
-  // carry their own strides, so indexing does not depend on the width in use.
+  // Allocate once at the widest round.
   auto scores_t = TPack<float, 3, Dev>::zeros({2, n_poses, n_traj_max});
-  auto current_t =
-      TPack<int32_t, 3, Dev>::empty({n_poses, n_traj_max, max_n_res});
-  auto best_t = TPack<int32_t, 3, Dev>::zeros({n_poses, n_traj_max, max_n_res});
-  auto seed_t = TPack<int32_t, 3, Dev>::zeros({n_poses, n_traj_max, max_n_res});
+  using Assignments = TPack<int32_t, 3, Dev>;
+  auto current_t = Assignments::empty({n_poses, n_traj_max, max_n_res});
+  auto best_t = Assignments::zeros({n_poses, n_traj_max, max_n_res});
+  auto seed_t = Assignments::zeros({n_poses, n_traj_max, max_n_res});
   TPack<int32_t, 2, Dev> round_ranking;
 
   // Each (phase, trajectory) has a distinct stream under the same seed.
@@ -211,9 +177,6 @@ inline std::tuple<tmol::native::Tensor, tmol::native::Tensor> anneal_mps(
       kAnnealPhaseHitemp,
       round_ranking.view};
 
-  // Keep the full set of trajectories in flight, but bound the work in
-  // each Metal command buffer. Long, uninterrupted sweeps can time out on
-  // slower GPUs. A blocking score read commits each slice before the next.
   auto run_round = [&] {
     // Cap each trajectory at 16K steps. Scale down for wider rounds.
     constexpr int64_t width = AnnealerTrajectoryCounts::default_high;
@@ -253,10 +216,8 @@ inline std::tuple<tmol::native::Tensor, tmol::native::Tensor> anneal_mps(
     ctx.seed_assignments = seed_t.view;
   };
 
-  // Start at high temperature, then expand the best quarter.
   run_and_seed(n_lotemp, S::lotemp_expansions);
 
-  // Run at low temperature and keep the best quarter.
   ctx.phase = kAnnealPhaseLotemp;
   ctx.n_traj = n_lotemp;
   ctx.n_outer_iterations = S::outer_lotemp;
@@ -265,15 +226,12 @@ inline std::tuple<tmol::native::Tensor, tmol::native::Tensor> anneal_mps(
   ctx.low_temp = S::low_temp_later;
   run_and_seed(n_quench, 1);
 
-  // Quench the remaining trajectories.
   ctx.phase = kAnnealPhaseQuench;
   ctx.n_traj = n_quench;
   ctx.n_outer_iterations = 1;
   ctx.n_inner_iterations = max_n_rotamers;
   auto const final_scores_cpu = run_round();
 
-  // Keep the best quenched trajectory per pose, in the shape the CPU backend
-  // returns.
   TPack<int32_t, 3, Cpu> const final_best_cpu(best_t.tensor.to(cpu_device));
   auto out_scores = TPack<float, 2, Cpu>::zeros({n_poses, 1});
   auto out_assignments = TPack<int32_t, 3, Cpu>::zeros({n_poses, 1, max_n_res});
@@ -294,6 +252,4 @@ inline std::tuple<tmol::native::Tensor, tmol::native::Tensor> anneal_mps(
   return {out_scores.tensor.to(device), out_assignments.tensor.to(device)};
 }
 
-}  // namespace compiled
-}  // namespace pack
-}  // namespace tmol
+}  // namespace tmol::pack::compiled

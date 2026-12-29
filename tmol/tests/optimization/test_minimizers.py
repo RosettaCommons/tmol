@@ -2,25 +2,46 @@ import os
 import subprocess
 import sys
 
-import torch
-import pytest
 import attrs
+import pytest
+import torch
 
+from tmol import (
+    FoldForest,
+    MoveMap,
+    PoseStack,
+    PoseStackBuilder,
+    beta2016_score_function,
+    extended_pose_stack_from_sequences,
+    pose_stack_from_file,
+    run_cart_min,
+    run_kin_min,
+)
+from tmol.kinematics._kinematics import (
+    JumpDOFTypes,
+    NodeType,
+    PoseStackKinematicsModule,
+)
+from tmol.optimization import KinForestSfxnNetwork
 from tmol.optimization._lbfgs_armijo import LBFGS_Armijo
 from tmol.optimization._minimizers import (
     CartesianMinimizer,
-    _build_kinforest_network,
+    CartesianSfxnNetwork,
     KinematicMinimizer,
     _ReusableLBFGSFactory,
+    _build_kinforest_network,
     _run_min,
 )
-from tmol import (
-    PoseStack,
-    run_kin_min,
-    beta2016_score_function,
-    FoldForest,
-    MoveMap,
-)
+from tmol.score._mps_offload import OffloadPlan, OffloadedWholePoseScoringModule
+
+
+def _jagged_kin_inputs(pose_stack, ff_edges, device, *, move_jumps=True):
+    ff = FoldForest.from_edges(ff_edges)
+    sfxn = beta2016_score_function(device=device)
+    mm = MoveMap.from_pose_stack(pose_stack)
+    mm.move_all_jumps = move_jumps
+    mm.move_all_named_torsions = True
+    return ff, sfxn, mm
 
 
 @pytest.mark.parametrize("per_pose", [False, True])
@@ -69,11 +90,9 @@ def test_build_kinforest_sfxn_network_smoke(
     torch_device,
 ):
     pose_stack = jagged_stack_of_465_res_ubqs
-    ff = FoldForest.from_edges(ff_3_jagged_ubq_465res_H)
-    sfxn = beta2016_score_function(device=torch_device)
-    mm = MoveMap.from_pose_stack(pose_stack)
-    mm.move_all_jumps = True
-    mm.move_all_named_torsions = True
+    ff, sfxn, mm = _jagged_kin_inputs(
+        pose_stack, ff_3_jagged_ubq_465res_H, torch_device
+    )
 
     kf_sfxn_net = _build_kinforest_network(pose_stack, sfxn, ff, mm)
     # Reset a jagged network with different fixed DOFs and padding. Direct
@@ -103,6 +122,22 @@ def test_build_kinforest_sfxn_network_smoke(
     torch.testing.assert_close(kf_sfxn_net._work_dofs, kf_sfxn_net.full_dofs)
 
 
+def _assert_minimizer_reuses_compatible_network(
+    minimizer, pose_stack, sfxn, *extra_args, **tol
+):
+    kwargs = {"max_iter": 3, "gradtol": 0.0, "atol": 0.0, "rtol": 0.0}
+    first = minimizer(pose_stack, sfxn, *extra_args, optimizer_kwargs=kwargs)
+    network, optimizer = minimizer.network, minimizer.optimizer
+    assert network is not None and optimizer is not None
+    second_input = attrs.evolve(pose_stack, coords=pose_stack.coords.clone())
+    second = minimizer(second_input, sfxn, *extra_args, optimizer_kwargs=kwargs)
+
+    assert minimizer.network is network
+    assert minimizer.optimizer is optimizer
+    assert minimizer.last_optimizer_reused
+    torch.testing.assert_close(second.coords, first.coords, **tol)
+
+
 def test_cartesian_minimizer_reuses_compatible_network(
     jagged_stack_of_465_res_ubqs: PoseStack,
     torch_device,
@@ -114,20 +149,22 @@ def test_cartesian_minimizer_reuses_compatible_network(
     )
     sfxn = beta2016_score_function(device=torch_device)
     minimizer = CartesianMinimizer(cuda_graph=torch_device.type == "cuda")
-    kwargs = {"max_iter": 3, "gradtol": 0.0, "atol": 0.0, "rtol": 0.0}
+    _assert_minimizer_reuses_compatible_network(minimizer, pose_stack, sfxn)
 
-    first = minimizer(pose_stack, sfxn, optimizer_kwargs=kwargs)
-    network = minimizer.network
-    optimizer = minimizer.optimizer
-    assert network is not None
-    assert optimizer is not None
-    second_input = attrs.evolve(pose_stack, coords=pose_stack.coords.clone())
-    second = minimizer(second_input, sfxn, optimizer_kwargs=kwargs)
 
-    assert minimizer.network is network
-    assert minimizer.optimizer is optimizer
-    assert minimizer.last_optimizer_reused
-    torch.testing.assert_close(second.coords, first.coords)
+def test_kinematic_minimizer_reuses_compatible_network(
+    jagged_stack_of_465_res_ubqs: PoseStack,
+    ff_3_jagged_ubq_465res_H: torch.Tensor,
+    torch_device,
+):
+    pose_stack = jagged_stack_of_465_res_ubqs
+    ff, sfxn, mm = _jagged_kin_inputs(
+        pose_stack, ff_3_jagged_ubq_465res_H, torch_device
+    )
+    minimizer = KinematicMinimizer(cuda_graph=torch_device.type == "cuda")
+    _assert_minimizer_reuses_compatible_network(
+        minimizer, pose_stack, sfxn, ff, mm, atol=1e-4, rtol=1e-4
+    )
 
 
 def test_run_kin_min_torch_lbfgs(
@@ -136,14 +173,10 @@ def test_run_kin_min_torch_lbfgs(
     torch_device,
 ):
     pose_stack = jagged_stack_of_465_res_ubqs
-    ff = FoldForest.from_edges(ff_3_jagged_ubq_465res_H)
-    sfxn = beta2016_score_function(device=torch_device)
-    mm = MoveMap.from_pose_stack(pose_stack)
-    mm.move_all_jumps = True
-    mm.move_all_named_torsions = True
-
+    ff, sfxn, mm = _jagged_kin_inputs(
+        pose_stack, ff_3_jagged_ubq_465res_H, torch_device
+    )
     wpsm = sfxn.render_whole_pose_scoring_module(pose_stack)
-
     start_score = wpsm(pose_stack.coords)
     minimized_pose_stack = run_kin_min(
         pose_stack,
@@ -153,37 +186,7 @@ def test_run_kin_min_torch_lbfgs(
         optimizer_cls=torch.optim.LBFGS,
         optimizer_kwargs={"lr": 1, "max_iter": 200, "line_search_fn": "strong_wolfe"},
     )
-    end_score = wpsm(minimized_pose_stack.coords)
-
-    assert torch.all(end_score < start_score)
-
-
-def test_kinematic_minimizer_reuses_compatible_network(
-    jagged_stack_of_465_res_ubqs: PoseStack,
-    ff_3_jagged_ubq_465res_H: torch.Tensor,
-    torch_device,
-):
-    pose_stack = jagged_stack_of_465_res_ubqs
-    ff = FoldForest.from_edges(ff_3_jagged_ubq_465res_H)
-    sfxn = beta2016_score_function(device=torch_device)
-    mm = MoveMap.from_pose_stack(pose_stack)
-    mm.move_all_jumps = True
-    mm.move_all_named_torsions = True
-    minimizer = KinematicMinimizer(cuda_graph=torch_device.type == "cuda")
-    kwargs = {"max_iter": 3, "gradtol": 0.0, "atol": 0.0, "rtol": 0.0}
-
-    first = minimizer(pose_stack, sfxn, ff, mm, optimizer_kwargs=kwargs)
-    network = minimizer.network
-    optimizer = minimizer.optimizer
-    assert network is not None
-    assert optimizer is not None
-    second_input = attrs.evolve(pose_stack, coords=pose_stack.coords.clone())
-    second = minimizer(second_input, sfxn, ff, mm, optimizer_kwargs=kwargs)
-
-    assert minimizer.network is network
-    assert minimizer.optimizer is optimizer
-    assert minimizer.last_optimizer_reused
-    torch.testing.assert_close(second.coords, first.coords, atol=1e-4, rtol=1e-4)
+    assert torch.all(wpsm(minimized_pose_stack.coords) < start_score)
 
 
 class _SegmentedRosenbrock(torch.nn.Module):
@@ -313,33 +316,25 @@ def test_run_kin_min_inherits_pose_coord_dtype(
     ff_3_jagged_ubq_465res_H,
     torch_device,
 ):
-    from tmol import run_kin_min
-    from tmol.optimization._minimizers import KinematicMinimizer
-
     pose64 = attrs.evolve(
         jagged_stack_of_465_res_ubqs,
         coords=jagged_stack_of_465_res_ubqs.coords.double(),
     )
-    ff = FoldForest.from_edges(ff_3_jagged_ubq_465res_H)
-    sfxn = beta2016_score_function(device=torch_device)
-    mm = MoveMap.from_pose_stack(pose64)
-    mm.move_all_named_torsions = True
+    ff, sfxn, mm = _jagged_kin_inputs(
+        pose64, ff_3_jagged_ubq_465res_H, torch_device, move_jumps=False
+    )
 
     out = run_kin_min(pose64, sfxn, ff, mm, optimizer_kwargs={"max_iter": 3})
-    assert out.coords.dtype == torch.float64
-    assert torch.isfinite(out.coords).all()
+    assert out.coords.dtype == torch.float64 and torch.isfinite(out.coords).all()
 
     minimizer = KinematicMinimizer(cuda_graph=torch_device.type == "cuda")
     out2 = minimizer(pose64, sfxn, ff, mm, optimizer_kwargs={"max_iter": 3})
     assert minimizer.network.kin_dtype == torch.float64
-    assert out2.coords.dtype == torch.float64
-    assert torch.isfinite(out2.coords).all()
+    assert out2.coords.dtype == torch.float64 and torch.isfinite(out2.coords).all()
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
-def test_zero_dof_minimization_skips_cuda_graph_capture(ubq_pdb):
-    from tmol import pose_stack_from_file, run_cart_min, run_kin_min
-
+def test_zero_dof_minimization_skips_cuda_graph_capture(ubq_pdb, monkeypatch):
     device = torch.device("cuda")
     pose = pose_stack_from_file(ubq_pdb, device=device, residue_end=15)
     sfxn = beta2016_score_function(device=device)
@@ -355,12 +350,9 @@ def test_zero_dof_minimization_skips_cuda_graph_capture(ubq_pdb):
         captures += 1
         return orig_begin(self, *args, **kwargs)
 
-    torch.cuda.CUDAGraph.capture_begin = counted_begin
-    try:
-        kin_out = run_kin_min(pose, sfxn, ff, empty_mm, cuda_graph=True)
-        cart_out = run_cart_min(pose, sfxn, coord_mask=empty_mask, cuda_graph=True)
-    finally:
-        torch.cuda.CUDAGraph.capture_begin = orig_begin
+    monkeypatch.setattr(torch.cuda.CUDAGraph, "capture_begin", counted_begin)
+    kin_out = run_kin_min(pose, sfxn, ff, empty_mm, cuda_graph=True)
+    cart_out = run_cart_min(pose, sfxn, coord_mask=empty_mask, cuda_graph=True)
 
     assert captures == 0
     torch.testing.assert_close(kin_out.coords, pose.coords, atol=0, rtol=0)
@@ -386,10 +378,9 @@ def test_cpu_minimization_without_cuda_devices(ubq_pdb):
         "assert torch.isfinite(kin_out.coords).all()\n"
         "assert torch.isfinite(cart_out.coords).all()\n"
     )
-    env = {**os.environ, "CUDA_VISIBLE_DEVICES": "-1"}
     proc = subprocess.run(
         [sys.executable, "-c", code, str(ubq_pdb)],
-        env=env,
+        env={**os.environ, "CUDA_VISIBLE_DEVICES": "-1"},
         capture_output=True,
         text=True,
     )
@@ -397,9 +388,6 @@ def test_cpu_minimization_without_cuda_devices(ubq_pdb):
 
 
 def test_minimization_with_offloaded_whole_pose_scorer(ubq_pdb, monkeypatch):
-    from tmol import pose_stack_from_file, run_cart_min, run_kin_min
-    from tmol.score._mps_offload import OffloadedWholePoseScoringModule, OffloadPlan
-
     device = torch.device("cpu")
     pose = pose_stack_from_file(ubq_pdb, device=device, residue_end=15)
     pose64 = attrs.evolve(pose, coords=pose.coords.double())
@@ -432,18 +420,9 @@ def test_minimization_with_offloaded_whole_pose_scorer(ubq_pdb, monkeypatch):
 
 
 def test_kinforest_default_dof_mask_includes_rbdel_gamma(torch_device):
-    from tmol import extended_pose_stack_from_sequences
-    from tmol.kinematics._kinematics import (
-        JumpDOFTypes,
-        NodeType,
-        PoseStackKinematicsModule,
-    )
-    from tmol.optimization import KinForestSfxnNetwork
-
     pose = extended_pose_stack_from_sequences(["ACDE"], device=torch_device)
     sfxn = beta2016_score_function(device=torch_device)
-    ff = FoldForest.reasonable_fold_forest(pose)
-    km = PoseStackKinematicsModule(pose, ff)
+    km = PoseStackKinematicsModule(pose, FoldForest.reasonable_fold_forest(pose))
     net = KinForestSfxnNetwork(pose, sfxn, km, dof_mask=None)
     jump_rows = net.dof_mask[km.kmd.forest.doftype == NodeType.jump]
     assert jump_rows.shape[0] > 0
@@ -451,9 +430,6 @@ def test_kinforest_default_dof_mask_includes_rbdel_gamma(torch_device):
 
 
 def test_cart_min_explicit_coord_mask_excludes_nan_padding(torch_device):
-    from tmol import PoseStackBuilder, extended_pose_stack_from_sequences
-    from tmol.optimization._minimizers import CartesianSfxnNetwork
-
     p1 = extended_pose_stack_from_sequences(["ACDE"], device=torch_device)
     p2 = extended_pose_stack_from_sequences(["AG"], device=torch_device)
     pm = PoseStackBuilder.from_poses([p1, p2], device=torch_device)
@@ -469,8 +445,7 @@ def test_cart_min_explicit_coord_mask_excludes_nan_padding(torch_device):
     assert torch.isfinite(net.masked_coords).all()
 
     net_real = CartesianSfxnNetwork(sfxn, pm, coord_mask=pm.real_atoms)
-    e_all = net()
-    e_real = net_real()
+    e_all, e_real = net(), net_real()
     torch.testing.assert_close(e_all, e_real, atol=0, rtol=0)
     e_all.sum().backward()
     e_real.sum().backward()
@@ -504,13 +479,11 @@ def test_cart_min_explicit_coord_mask_excludes_nan_padding(torch_device):
 
 @pytest.mark.parametrize("per_pose", [False, True])
 def test_run_min_zero_dofs_and_empty_pose_stack(per_pose, torch_device):
-    from tmol import extended_pose_stack_from_sequences, run_cart_min
-    from tmol.optimization._minimizers import CartesianSfxnNetwork
-
     pose = extended_pose_stack_from_sequences(["ACDE"], device=torch_device)
     sfxn = beta2016_score_function(device=torch_device)
-    empty_mask = torch.zeros_like(pose.real_atoms)
-    net_zero = CartesianSfxnNetwork(sfxn, pose, coord_mask=empty_mask)
+    net_zero = CartesianSfxnNetwork(
+        sfxn, pose, coord_mask=torch.zeros_like(pose.real_atoms)
+    )
     out_zero = _run_min(net_zero, per_pose=per_pose, optimizer_kwargs={"max_iter": 3})
     assert torch.equal(out_zero.coords, pose.coords)
 
@@ -521,8 +494,6 @@ def test_run_min_zero_dofs_and_empty_pose_stack(per_pose, torch_device):
 
 
 def test_reusable_minimizer_active_to_frozen_clears_optimizer(torch_device):
-    from tmol import extended_pose_stack_from_sequences
-
     pose = extended_pose_stack_from_sequences(["ACDE"], device=torch_device)
     sfxn = beta2016_score_function(device=torch_device)
     minimizer = CartesianMinimizer()
@@ -530,8 +501,12 @@ def test_reusable_minimizer_active_to_frozen_clears_optimizer(torch_device):
     minimizer(pose, sfxn, optimizer_kwargs={"max_iter": 2})
     assert minimizer.optimizer is not None
 
-    empty_mask = torch.zeros_like(pose.real_atoms)
-    out = minimizer(pose, sfxn, coord_mask=empty_mask, optimizer_kwargs={"max_iter": 2})
+    out = minimizer(
+        pose,
+        sfxn,
+        coord_mask=torch.zeros_like(pose.real_atoms),
+        optimizer_kwargs={"max_iter": 2},
+    )
     assert torch.equal(out.coords, pose.coords)
     assert minimizer.optimizer is None
     assert minimizer._lbfgs_factory.optimizer is None

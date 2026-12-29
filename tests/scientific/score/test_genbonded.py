@@ -18,6 +18,8 @@ from tmol_core.scoring.genbonded import GenBondedPreparation, GenBondedPackedDat
 from . import pdb_pose, perturb_coords, repack_rotamers, scaled_genbonded, single_term
 
 _CONFORMER_SEED = 20250828
+_AMIDE_REFS = {"NZ": "Nad", "CE": "CS2", "HZ1": "HN"}
+_SINGLE, _AROMATIC = BondType.SINGLE, BondType.AROMATIC
 
 NCAA_FIXTURES = {
     "alpha_aa": "collagen_hyp_1bkv",
@@ -25,6 +27,33 @@ NCAA_FIXTURES = {
     "dna": "na_dna_5mc_1d17",
     "nonstandard_na": "na_dna_ttd_1ttd",
 }
+
+
+def _render_genbonded(api, database, device, pose):
+    return single_term(
+        api, database, device, "genbonded"
+    ).render_whole_pose_scoring_module(pose)
+
+
+def _genbonded(backend, database, pose, **kwargs):
+    return backend.term_renderer("genbonded", database, pose, **kwargs)()
+
+
+def _assert_close(actual, expected, *, rtol=2e-6, atol=2e-5):
+    np.testing.assert_allclose(
+        actual, expected, rtol=rtol, atol=atol, equal_nan=False, strict=True
+    )
+
+
+def _check_axis(backend, score, coords, gradient, atom, axis, eps, rtol, atol):
+    shift = np.zeros(coords.shape, dtype=np.float64)
+    shift[0, atom, axis] = eps
+    delta = backend.array(shift)
+    numeric = float((score(coords + delta) - score(coords - delta)).sum()) / (2 * eps)
+    assert numeric == pytest.approx(gradient[0, atom, axis], abs=atol, rel=rtol), (
+        atom,
+        axis,
+    )
 
 
 def test_canonical_protein_scores_no_gen_torsions(ubq_pdb, default_database, backend):
@@ -41,17 +70,6 @@ def test_canonical_protein_scores_no_gen_torsions(ubq_pdb, default_database, bac
         np.testing.assert_array_equal(grad, 0)
 
 
-def _check_axis(backend, score, coords, gradient, atom, axis, eps, rtol, atol):
-    shift = np.zeros(coords.shape, dtype=np.float64)
-    shift[0, atom, axis] = eps
-    delta = backend.array(shift)
-    numeric = float((score(coords + delta) - score(coords - delta)).sum()) / (2 * eps)
-    assert numeric == pytest.approx(gradient[0, atom, axis], abs=atol, rel=rtol), (
-        atom,
-        axis,
-    )
-
-
 @pytest.mark.parametrize("backbone_class", sorted(NCAA_FIXTURES))
 def test_gradcheck_on_noncanonical_backbones(
     api, backend, device, default_database, backbone_class
@@ -63,9 +81,7 @@ def test_gradcheck_on_noncanonical_backbones(
     pose = api.pose_stack_from_atom_array(
         structure, device=device, param_db=database, optimize_hydrogens=False
     )
-    score = single_term(
-        api, database, device, "genbonded"
-    ).render_whole_pose_scoring_module(pose)
+    score = _render_genbonded(api, database, device, pose)
     with backend.double_precision():
         coords = backend.array(to_numpy(pose.coords), np.float64)
         values, grad = backend.scorer_value_and_grad(score, coords)
@@ -88,9 +104,7 @@ def test_gen_torsions_gradient_is_consistent_through_an_sp_centre(api, backend, 
         return_context=True,
         optimize_hydrogens=False,
     )
-    score = single_term(
-        api, context.parameter_database, device, "genbonded"
-    ).render_whole_pose_scoring_module(pose)
+    score = _render_genbonded(api, context.parameter_database, device, pose)
     with backend.double_precision():
         coords = backend.array(to_numpy(pose.coords), np.float64)
         _, grad = backend.scorer_value_and_grad(score, coords)
@@ -109,41 +123,34 @@ def _attached_amide(api, default_database, device, generic_center, references):
     database, _ = api.ligand.prepare_ligands(
         array, param_db=default_database, seed=_CONFORMER_SEED
     )
-    changed = []
-    for rt in database.chemical.residues:
+    nz_type = "Nad" if generic_center else "Nbb"
+
+    def update_rt(rt):
         if rt.base_name != "LYS" or not any(c.atom == "NZ" for c in rt.connections):
-            changed.append(rt)
-            continue
+            return rt
         atoms = tuple(
             attr.evolve(
                 a,
-                atom_type=(
-                    ("Nad" if generic_center else "Nbb")
-                    if a.name == "NZ"
-                    else a.atom_type
-                ),
-                genbonded_type=(
-                    {"NZ": "Nad", "CE": "CS2", "HZ1": "HN"}.get(a.name)
-                    if references
-                    else None
-                ),
+                atom_type=nz_type if a.name == "NZ" else a.atom_type,
+                genbonded_type=_AMIDE_REFS.get(a.name) if references else None,
             )
             for a in rt.atoms
         )
-        changed.append(attr.evolve(rt, atoms=atoms))
+        return attr.evolve(rt, atoms=atoms)
+
     gen = database.scoring.genbonded
+    impropers = tuple(
+        p for p in gen.impropers if p.atoms == ("Nad", "CDp", "CS2", "HN")
+    )
     database = attr.evolve(
         database,
-        chemical=attr.evolve(database.chemical, residues=tuple(changed)),
+        chemical=attr.evolve(
+            database.chemical,
+            residues=tuple(update_rt(rt) for rt in database.chemical.residues),
+        ),
         scoring=attr.evolve(
             database.scoring,
-            genbonded=attr.evolve(
-                gen,
-                torsions=(),
-                impropers=tuple(
-                    p for p in gen.impropers if p.atoms == ("Nad", "CDp", "CS2", "HN")
-                ),
-            ),
+            genbonded=attr.evolve(gen, torsions=(), impropers=impropers),
         ),
     )
     pose = api.pose_stack_from_atom_array(
@@ -181,12 +188,6 @@ def _plane_angle(xp, a, b, c, d):
     return xp.acos((first * second).sum(-1) / denom)
 
 
-def _assert_close(actual, expected, *, rtol=2e-6):
-    np.testing.assert_allclose(
-        actual, expected, rtol=rtol, atol=2e-5, equal_nan=False, strict=True
-    )
-
-
 @pytest.mark.parametrize("generic_center", [False, True])
 @pytest.mark.parametrize("references", [False, True])
 @pytest.mark.parametrize("block_pairs", [False, True])
@@ -196,17 +197,15 @@ def test_attached_amide_reference_energy_and_gradient(
     pose, database = _attached_amide(
         api, default_database, device, generic_center, references
     )
-    module = backend.term_renderer(
-        "genbonded", database, pose, block_pairs=block_pairs
-    )()
+    module = _genbonded(backend, database, pose, block_pairs=block_pairs)
     first, second, atoms = _attachment(pose)
     offsets = to_numpy(pose.block_coord_offset[0])
     local, remote = int(offsets[first]), int(offsets[second])
     hydrogen = local + atoms[3]
-    coords = to_numpy(pose.coords).astype(np.float64)
-    coords[0, hydrogen] += [0.4, -0.3, 0.2]
+    coords_np = to_numpy(pose.coords).astype(np.float64)
+    coords_np[0, hydrogen] += [0.4, -0.3, 0.2]
     with backend.double_precision():
-        coords = backend.array(coords)
+        coords = backend.array(coords_np)
         n = pose.max_n_blocks
         # Asymmetric weights exercise the block-pair backward path.
         weights = (
@@ -234,9 +233,7 @@ def test_attached_amide_reference_energy_and_gradient(
             )
 
         expected, ref_grad = backend.scorer_value_and_grad(reference, coords)
-        np.testing.assert_allclose(
-            total, expected, rtol=1e-7, atol=1e-7, strict=True, equal_nan=False
-        )
+        _assert_close(total, expected, rtol=1e-7, atol=1e-7)
         _assert_close(gradient, ref_grad)
         for axis in range(3):
             _check_axis(
@@ -256,13 +253,13 @@ def test_rotamer_attachment_improper_reference(
     pose, rotamers = api.pack.build_rotamers(
         pose, SetPackerTask.from_packer_task(task), database.chemical
     )
-    module = backend.term_renderer("genbonded", database, pose, rotamers=rotamers)()
+    module = _genbonded(backend, database, pose, rotamers=rotamers)
     first, second, atoms = _attachment(pose)
     blocks = to_numpy(rotamers.block_ind_for_rot)
     offsets = to_numpy(rotamers.coord_offset_for_rot)
 
-    def cross(indices):
-        return (blocks[indices[1]] == first) & (blocks[indices[2]] == second)
+    def cross(idx):
+        return (blocks[idx[1]] == first) & (blocks[idx[2]] == second)
 
     def pair_weights(indices, shape):
         mask = cross(indices)
@@ -281,12 +278,11 @@ def test_rotamer_attachment_improper_reference(
         local, remote = (
             backend.array(offsets[row[mask]], np.int64) for row in indices[1:3]
         )
-
-        def reference(x):
-            return int(generic_center) * _improper(backend.xp, x, local, remote, atoms)
-
         expected, ref_grad = backend.scorer_value_and_grad(
-            reference, coords, weights=backend.array(weights[0, mask], np.float64)
+            lambda x: int(generic_center)
+            * _improper(backend.xp, x, local, remote, atoms),
+            coords,
+            weights=backend.array(weights[0, mask], np.float64),
         )
         _assert_close(values[0, mask], expected)
         _assert_close(grad, ref_grad)
@@ -295,14 +291,7 @@ def test_rotamer_attachment_improper_reference(
 def _check_scaled(first, second, factor):
     assert np.abs(first[0]).sum() > 1
     for actual, expected in zip(second, first, strict=True):
-        np.testing.assert_allclose(
-            actual,
-            expected * factor,
-            rtol=1e-6,
-            atol=1e-6,
-            strict=True,
-            equal_nan=False,
-        )
+        _assert_close(actual, expected * factor, rtol=1e-6, atol=1e-6)
 
 
 def test_rotamer_database_scaling_and_module_snapshot(
@@ -312,9 +301,9 @@ def test_rotamer_database_scaling_and_module_snapshot(
     pose, rotamers = repack_rotamers(api, pose, default_database, budget=None)
     assert int(to_numpy(rotamers.n_rots_for_block).min()) > 1
     modules = [
-        backend.term_renderer(
-            "genbonded", scaled_genbonded(default_database, f), pose, rotamers=rotamers
-        )()
+        _genbonded(
+            backend, scaled_genbonded(default_database, f), pose, rotamers=rotamers
+        )
         for f in (1.0, 2.0)
     ]
 
@@ -355,8 +344,7 @@ def test_database_scaling_on_reused_pose(
             0.2 + np.arange(np.prod(shape), dtype=np.float32).reshape(shape), np.float64
         )
         outputs = [
-            backend.scorer_value_and_grad(module, coords, weights=weights)
-            for module in modules
+            backend.scorer_value_and_grad(m, coords, weights=weights) for m in modules
         ]
         _check_scaled(*outputs, factors[1] / factors[0])
         # Each term must retain its snapshot after rendering the other database.
@@ -364,14 +352,7 @@ def test_database_scaling_on_reused_pose(
             renders, modules, outputs, strict=True
         ):
             for scorer in (render(), module):
-                np.testing.assert_allclose(
-                    to_numpy(scorer(coords)),
-                    expected,
-                    rtol=1e-7,
-                    atol=1e-7,
-                    strict=True,
-                    equal_nan=False,
-                )
+                _assert_close(to_numpy(scorer(coords)), expected, rtol=1e-7, atol=1e-7)
 
 
 @pytest.mark.parametrize("reference", ["missing_type", "HN", "C*", ""])
@@ -428,31 +409,17 @@ def _without_local_paths(backend, database, pose, module, coords, ports, monkeyp
         return packed
 
     monkeypatch.setattr(GenBondedPreparation, "prepare_packed", without_paths)
-    baseline = backend.term_renderer(
-        "genbonded", attr.evolve(database), pose, block_pairs=True
-    )()
+    baseline = _genbonded(backend, attr.evolve(database), pose, block_pairs=True)
     return backend.scorer_value_and_grad(baseline, coords)
 
 
 @pytest.mark.parametrize(
     "fixture,residue,starts,axis,order",
     [
-        ("nglycan_tree_1ax2", "ASN", ("CB", "OD1"), ("CG", "ND2"), BondType.AROMATIC),
-        (
-            "oglycan_sia_1g1s",
-            "THR",
-            ("CA", "CG2", "HB"),
-            ("CB", "OG1"),
-            BondType.SINGLE,
-        ),
-        ("lys_biotin_1bdo", "LYS", ("CD", "HE2", "HE3"), ("CE", "NZ"), BondType.SINGLE),
-        (
-            "peptide_inhibitor_7zv5",
-            "CYS",
-            ("CA", "HB2", "HB3"),
-            ("CB", "SG"),
-            BondType.SINGLE,
-        ),
+        ("nglycan_tree_1ax2", "ASN", ("CB", "OD1"), ("CG", "ND2"), _AROMATIC),
+        ("oglycan_sia_1g1s", "THR", ("CA", "CG2", "HB"), ("CB", "OG1"), _SINGLE),
+        ("lys_biotin_1bdo", "LYS", ("CD", "HE2", "HE3"), ("CE", "NZ"), _SINGLE),
+        ("peptide_inhibitor_7zv5", "CYS", ("CA", "HB2", "HB3"), ("CB", "SG"), _SINGLE),
     ],
 )
 def test_conjugate_torsions(
@@ -468,7 +435,7 @@ def test_conjugate_torsions(
         return_context=True,
     )
     database = ctx.parameter_database
-    module = backend.term_renderer("genbonded", database, pose, block_pairs=True)()
+    module = _genbonded(backend, database, pose, block_pairs=True)
     indices = to_numpy(pose.block_type_ind)[0]
     types = [pose.packed_block_types.active_block_types[i] for i in indices]
     offsets = to_numpy(pose.block_coord_offset)[0]

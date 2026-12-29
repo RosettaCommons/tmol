@@ -29,11 +29,7 @@ from tmol_core.pack.streaming import (
 )
 from tmol_core.pose.builder import PoseStackBuilder
 from tmol_jax._compilation import jit_without_autotuning
-from tmol_jax._dlpack import (
-    dlpack_anneal,
-    dlpack_gather_rows,
-    dlpack_scatter_rows,
-)
+from tmol_jax._dlpack import dlpack_anneal, dlpack_gather_rows, dlpack_scatter_rows
 from tmol_jax._ffi import encode_i64, read_i64, resolve_device, validate_positive_int32
 from tmol_jax.score._native import cfunc
 from .graph import (
@@ -114,6 +110,17 @@ def _validate_graph_args(arguments, chunk_size, platform, label, *extra):
     return int(chunk_size)
 
 
+def _anneal_cpu_assignments(arguments, chunk_size, rng, trajectories):
+    words = rng.randint(0, 1 << 32, 2, dtype=np.uint64)
+    _, assignments = anneal_cpu(
+        *arguments,
+        chunk_size=chunk_size,
+        seed=(int(words[0]) << 32) | int(words[1]),
+        n_trajectories=trajectories,
+    )
+    return assignments
+
+
 def anneal_cpu(
     *arguments, chunk_size, seed, n_trajectories=DEFAULT_ANNEAL_TRAJECTORIES
 ):
@@ -189,19 +196,16 @@ class PoseImpositionPlan:
             )
         if rotamer_coords.dtype not in (jnp.float32, jnp.float64):
             raise TypeError("pose imposition requires float32/64 coordinates")
-        if (
-            not isinstance(rotamer_coords, jax.core.Tracer)
-            and rotamer_coords.device != self.source.device
-        ):
+        shape = self.pose.coords.shape
+        if isinstance(rotamer_coords, jax.core.Tracer):
+            return _gather_coordinates(
+                rotamer_coords, self.source, self.target, shape=shape
+            )
+        if rotamer_coords.device != self.source.device:
             raise ValueError("imposition coordinates and plan must share a device")
-        if not isinstance(rotamer_coords, jax.core.Tracer):
-            gathered = dlpack_gather_rows(rotamer_coords, self.source)
-            shape = self.pose.coords.shape
-            return dlpack_scatter_rows(
-                gathered, self.target, shape[0] * shape[1]
-            ).reshape(shape)
-        return _gather_coordinates(
-            rotamer_coords, self.source, self.target, shape=self.pose.coords.shape
+        gathered = dlpack_gather_rows(rotamer_coords, self.source)
+        return dlpack_scatter_rows(gathered, self.target, shape[0] * shape[1]).reshape(
+            shape
         )
 
     def apply(self, rotamer_coords):
@@ -221,9 +225,8 @@ def prepare_pose_imposition(pose, rotamers, retained, assignments):
     if (
         assignments.dtype != jnp.int32
         or assignments.ndim != 3
-        or assignments.shape[0] != p
+        or assignments.shape[::2] != (p, m)
         or assignments.shape[1] < 1
-        or assignments.shape[2] != m
     ):
         raise ValueError(
             "assignments must be int32[poses, trajectories, molten_blocks]"
@@ -233,56 +236,46 @@ def prepare_pose_imposition(pose, rotamers, retained, assignments):
         for x in (*retained.values(), assignments, rotamers.coords)
     ):
         raise ValueError("pose imposition arrays must share the pose device")
-    (
-        orig_types_h,
-        orig_offsets_h,
-        n_atoms_h,
-        rot_types_h,
-        rot_offsets_h,
-        choices_h,
-        counts_h,
-        pose_counts_h,
-        ret_offsets_h,
-        fixed_h,
-        inv_rot_h,
-    ) = jax.device_get(
-        (
-            pose.block_type_ind,
-            pose.block_coord_offset,
-            pose.packed_block_types.n_atoms,
-            rotamers.block_type_ind_for_rot,
-            rotamers.coord_offset_for_rot,
-            assignments[:, 0, :],
-            retained["block_rotamer_counts"],
-            retained["block_pose_counts"],
-            retained["block_rotamer_offsets"],
-            retained["fixed"],
-            retained["inverse_rotamers"],
-        )
+    keys = (
+        "block_rotamer_counts",
+        "block_pose_counts",
+        "block_rotamer_offsets",
+        "fixed",
+        "inverse_rotamers",
     )
-    orig_types_np = np.asarray(orig_types_h, dtype=np.int64)
-    choices_np = np.asarray(choices_h, dtype=np.int32)
-    counts_np = np.asarray(counts_h, dtype=np.int64)
-    pose_counts_np = np.asarray(pose_counts_h, dtype=np.int64)
-    real_m = np.arange(m)[None, :] < pose_counts_np[:, None]
+    # Transfer all discrete choices in one batch, leaving energy tables on device.
+    original = (
+        pose.block_type_ind,
+        pose.block_coord_offset,
+        pose.packed_block_types.n_atoms,
+    )
+    rot = rotamers.block_type_ind_for_rot, rotamers.coord_offset_for_rot
+    original, rot, choices_np, kept = jax.device_get(
+        (original, rot, assignments[:, 0, :], {key: retained[key] for key in keys})
+    )
+    orig_types_np = np.asarray(original[0], dtype=np.int64)
+    choices_np = np.asarray(choices_np, dtype=np.int32)
+    counts_np = np.asarray(kept["block_rotamer_counts"], dtype=np.int64)
+    pose_counts_np = np.asarray(kept["block_pose_counts"], dtype=np.int64)
+    real_m = np.arange(m) < pose_counts_np[:, None]
     if np.any(real_m & ((choices_np < 0) | (choices_np >= counts_np))):
         raise ValueError("assignment exceeds a block's retained conformer count")
     selected_np = select_pose_rotamers(
         orig_types_np,
-        read_i64(fixed_h).reshape(p, b),
+        read_i64(kept["fixed"]).reshape(p, b),
         pose_counts_np,
-        np.asarray(ret_offsets_h, dtype=np.int64),
-        read_i64(inv_rot_h).reshape(-1),
+        np.asarray(kept["block_rotamer_offsets"], dtype=np.int64),
+        read_i64(kept["inverse_rotamers"]).reshape(-1),
         choices_np,
         collapse=retained.get("group_collapse"),
     )
     _, types_np, offsets_np, src_np, dst_np, capacity, compact = plan_pose_imposition(
         orig_types_np,
         selected_np,
-        np.asarray(rot_types_h, dtype=np.int64),
-        np.asarray(n_atoms_h, dtype=np.int32),
-        np.asarray(rot_offsets_h, dtype=np.int32),
-        np.asarray(orig_offsets_h, dtype=np.int32),
+        rot[0],
+        original[2],
+        rot[1],
+        original[1],
         pose.coords.shape[1],
         rotamers.coords.shape[0],
     )
@@ -292,9 +285,7 @@ def prepare_pose_imposition(pose, rotamers, retained, assignments):
     )
     result = build_imposition_pose(
         pose,
-        np.asarray(orig_types_h),
-        np.asarray(orig_offsets_h),
-        np.asarray(n_atoms_h),
+        *map(np.asarray, original),
         types_np,
         offsets_np,
         capacity,
@@ -375,18 +366,18 @@ def _pack_rotamers(
         raise TypeError("discrete packing requires eager coordinates and choices")
     if pose_stack.coords.dtype != np.float32:
         raise TypeError("native packing search requires float32 coordinates")
-    if anneal_device is None:
+    device = anneal_device
+    device_error = "annealing supports native CPU and CUDA devices"
+    if device is None:
         device = pose_stack.device
-    elif isinstance(anneal_device, str):
-        if anneal_device.partition(":")[0] not in ("cpu", "cuda", "gpu"):
-            raise ValueError("annealing supports native CPU and CUDA devices")
-        device = resolve_device(anneal_device)
-    elif isinstance(anneal_device, jax.Device):
-        device = anneal_device
-    else:
+    elif isinstance(device, str):
+        if device.partition(":")[0] not in ("cpu", "cuda", "gpu"):
+            raise ValueError(device_error)
+        device = resolve_device(device)
+    elif not isinstance(device, jax.Device):
         raise TypeError("anneal_device must be a JAX device or a device string")
     if device.platform not in ("cpu", "gpu"):
-        raise ValueError("annealing supports native CPU and CUDA devices")
+        raise ValueError(device_error)
     if seed_state is None:
         seed_state = _new_seed_stream(device, seed)
     task._validate_pose(pose_stack)
@@ -428,12 +419,8 @@ def _pack_rotamers(
     if device != pose.device:
         arguments = jax.device_put(arguments, device)
     if device.platform == "cpu":
-        words = seed_state.randint(0, 1 << 32, 2, dtype=np.uint64)
-        _, assignments = anneal_cpu(
-            *arguments,
-            chunk_size=chunk_size,
-            seed=(int(words[0]) << 32) | int(words[1]),
-            n_trajectories=n_anneal_trajectories,
+        assignments = _anneal_cpu_assignments(
+            arguments, chunk_size, seed_state, n_anneal_trajectories
         )
     else:
         counts = graph["retained"]["rotamer_pose_counts"]

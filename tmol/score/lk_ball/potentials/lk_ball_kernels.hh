@@ -58,6 +58,8 @@ struct LKBallTile {
   common::AtomPairTile<Real> atoms;
   unsigned char indices[2][lk_tile_size];
 #ifdef __NVCC__
+  static_assert(lk_max_n_water <= 8, "water_masks requires <= 8 water sites");
+  unsigned char water_masks[lk_tile_size][2];
   static constexpr int kActivePairBuf = 128;
   unsigned short active_pairs[kActivePairBuf];
 #endif
@@ -82,13 +84,8 @@ TMOL_HOST_DEVICE_FUNC bool load_lk_ball_pair(
         cta, ctx.max_n_blocks, ctx.n_block_pairs);
     int const b1 = common::get<1>(indices);
     int const b2 = common::get<2>(indices);
-    if constexpr (PairMode != IndexMode) {
-      if constexpr (PairMode == common::TilePairMode::Inter) {
-        if (b1 == b2) return false;
-      } else {
-        if (b1 != b2) return false;
-      }
-    }
+    if constexpr (PairMode != IndexMode)
+      if ((b1 == b2) == (PairMode == common::TilePairMode::Inter)) return false;
     return pair.load_pose(ctx, common::get<0>(indices), b1, b2);
   }
 }
@@ -200,10 +197,27 @@ TMOL_DEVICE_FUNC void evaluate_lk_ball_tiles(
           res.rot_coord_offset + start,
           count,
           lane);
-      DeviceDispatch<Dev>::template copy_contiguous_data_and_cast<nt, 1>(
-          inds_dst,
-          &ctx.block_type_tile_pol_occ_inds[res.block_type][tile][0],
-          res.n_occluders,
+      DeviceDispatch<Dev>::template for_each_in_workgroup<nt>(
+          [&](int tid) {
+            if (tid >= res.n_occluders) return;
+            int const atom =
+                ctx.block_type_tile_pol_occ_inds[res.block_type][tile][tid];
+            inds_dst[tid] = atom;
+            if constexpr (!Derivatives) {
+              // Only donor heavy atoms and acceptors occupy the polar prefix.
+              unsigned mask = 0;
+              if (tid < res.n_polars) {
+                int const index = res.rot_coord_offset + start + atom;
+#pragma unroll
+                for (int w = 0; w < lk_max_n_water; ++w) {
+                  if (!tmol::portable::math::isnan(
+                          ctx.water_coords[index][w][0]))
+                    mask |= 1u << w;
+                }
+              }
+              shared.m.water_masks[tid][slot] = mask;
+            }
+          },
           lane);
       int const n_conn = res.n_conn;
       if (n_conn > 0) {
@@ -222,6 +236,7 @@ TMOL_DEVICE_FUNC void evaluate_lk_ball_tiles(
       return;
     }
 #endif
+    (void)slot;
     load_lk_ball_tile<DeviceDispatch, Dev, nt>(
         ctx, tile, start, count, res, conn_ats, lane);
   };
@@ -360,6 +375,11 @@ TMOL_DEVICE_FUNC void evaluate_lk_ball_tiles(
                       ctx.block_type_tile_lk_ball_params[occ_bt]
                                                         [occ_start
                                                          / lk_tile_size][j];
+                  int pol_mask = -1, occ_mask = -1;
+                  if constexpr (!Derivatives) {
+                    pol_mask = shared.m.water_masks[i][!first && !self_tile];
+                    occ_mask = shared.m.water_masks[j][first && !self_tile];
+                  }
                   auto const value = lk_ball_atom_pair_direct<
                       Potential,
                       lk_max_n_water,
@@ -374,7 +394,9 @@ TMOL_DEVICE_FUNC void evaluate_lk_ball_tiles(
                       occluder_params,
                       ctx.global_params[0],
                       separation,
-                      weights);
+                      weights,
+                      pol_mask,
+                      occ_mask);
                   if constexpr (!Derivatives)
                     tile.add(value);
                   else if constexpr (AccumulateEnergy)

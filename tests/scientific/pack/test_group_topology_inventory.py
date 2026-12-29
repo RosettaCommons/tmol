@@ -15,49 +15,60 @@ from tmol_core.pack.samplers import ConjugatedChiSamplerBase
 from tmol_core.pose.builder import _find_conjugated_groups, _lockstep_group_for_block
 from tmol_core.runtime import to_numpy
 
+_NS = SimpleNamespace
+_eq = np.testing.assert_array_equal
+
+
+def _group(pose=0, conn=0):
+    return ConjugatedGroup(pose, (0, 1), ((0, conn, 1, 0),))
+
+
+def _uaids(start):
+    return [(i, -1, -1) for i in range(start, start + 4)]
+
+
+def _i32(backend, values):
+    return backend.array(values, np.int32)
+
+
+def _assert_lockstep(pose, rots, backend, expected):
+    actual = _lockstep_group_for_block(pose, rots)
+    assert actual.device == backend.device
+    _eq(to_numpy(actual), expected, strict=True)
+
 
 def _pose_graph(n_blocks, conjugations, other_bonds, polymers, backend):
-    edges = [(a, b, True) for a, b in conjugations] + [
-        (a, b, False) for a, b in other_bonds
-    ]
-    degree = [0] * n_blocks
-    ports = []
-    for a, b, conjugated in edges:
-        ac = degree[a]
-        degree[a] += 1
-        bc = degree[b]
-        degree[b] += 1
-        ports.append((a, ac, b, bc, conjugated))
-    n_conn = [n + int(b in polymers) for b, n in enumerate(degree)]
+    edges = [(*e, True) for e in conjugations] + [(*e, False) for e in other_bonds]
+    deg, ports = [0] * n_blocks, []
+    for a, b, is_conj in edges:
+        ac = deg[a]
+        deg[a] += 1
+        bc = deg[b]
+        deg[b] += 1
+        ports.append((a, ac, b, bc, is_conj))
+    n_conn = [n + int(b in polymers) for b, n in enumerate(deg)]
     width = max(n_conn)
-    connections = np.full((2, n_blocks, width, 2), -1, dtype=np.int32)
-    conjugated = np.zeros((n_blocks, width), dtype=bool)
-    for a, ac, b, bc, is_conjugated in ports:
-        connections[:, a, ac] = b, bc
-        connections[:, b, bc] = a, ac
-        conjugated[a, ac] = conjugated[b, bc] = is_conjugated
-    pbt = SimpleNamespace(
-        active_block_types=[
-            SimpleNamespace(
-                properties=SimpleNamespace(
-                    polymer=SimpleNamespace(is_polymer=b in polymers)
-                )
-            )
-            for b in range(n_blocks)
-        ],
-        conjugation_conn=backend.array(conjugated),
-        n_conn=backend.array(n_conn),
-        up_conn_inds=backend.array(
-            [degree[b] if b in polymers else -1 for b in range(n_blocks)]
-        ),
-        down_conn_inds=backend.array([-1] * n_blocks),
+    conns = np.full((2, n_blocks, width, 2), -1, dtype=np.int32)
+    conj = np.zeros((n_blocks, width), dtype=bool)
+    for a, ac, b, bc, is_conj in ports:
+        conns[:, a, ac], conns[:, b, bc] = (b, bc), (a, ac)
+        conj[a, ac] = conj[b, bc] = is_conj
+    arr, rng = backend.array, range(n_blocks)
+    up = [deg[b] if b in polymers else -1 for b in rng]
+    bts = [_NS(properties=_NS(polymer=_NS(is_polymer=b in polymers))) for b in rng]
+    pbt = _NS(
+        active_block_types=bts,
+        conjugation_conn=arr(conj),
+        n_conn=arr(n_conn),
+        up_conn_inds=arr(up),
+        down_conn_inds=arr([-1] * n_blocks),
     )
-    pose = SimpleNamespace(
+    pose = _NS(
         packed_block_types=pbt,
         n_poses=2,
         max_n_blocks=n_blocks,
-        block_type_ind=backend.array([list(range(n_blocks))] * 2),
-        inter_residue_connections=backend.array(connections),
+        block_type_ind=arr([list(range(n_blocks))] * 2),
+        inter_residue_connections=arr(conns),
     )
     return pose, ports
 
@@ -80,152 +91,105 @@ def test_group_records_all_internal_and_external_bonds(
     pose, ports = _pose_graph(n_blocks, conjugations, other, polymers, backend)
     groups = _find_conjugated_groups(pose)
     assert len(groups) == 2
-    for pose_index, group in enumerate(groups):
-        assert group.pose == pose_index
+    for pose_index, g in enumerate(groups):
+        assert g.pose == pose_index
         internal, external = set(), set()
         for a, ac, b, bc, _ in ports:
-            if a in group.blocks and b in group.blocks:
+            if a in g.blocks and b in g.blocks:
                 internal.add(tuple(sorted(((a, ac), (b, bc)))))
-            elif a in group.blocks:
-                external.add((a, ac, b, bc))
-            elif b in group.blocks:
-                external.add((b, bc, a, ac))
-        actual = {
-            tuple(sorted(((group.blocks[a], ac), (group.blocks[b], bc))))
-            for a, ac, b, bc in group.links
-        }
-        assert actual == internal
-        assert len(group.links) == len(internal)
-        assert {
-            (group.blocks[a], ac, b, bc) for a, ac, b, bc in group.external_links
-        } == external
+            elif a in g.blocks or b in g.blocks:
+                external.add((a, ac, b, bc) if a in g.blocks else (b, bc, a, ac))
+        gb = g.blocks
+        actual = {tuple(sorted(((gb[a], ac), (gb[b], bc)))) for a, ac, b, bc in g.links}
+        assert actual == internal and len(g.links) == len(internal)
+        ext = {(gb[a], ac, b, bc) for a, ac, b, bc in g.external_links}
+        assert ext == external
 
 
 def test_anchor_library_keeps_identical_block_numbers_in_different_poses(
     backend, monkeypatch
 ):
-    monkeypatch.setattr(
-        ConjugatedChiSamplerBase,
-        "_group_topology",
-        lambda *args: SimpleNamespace(
-            block_types=[
-                SimpleNamespace(
-                    torsion_to_uaids={
-                        "chi1": [(0, -1, -1), (1, -1, -1), (2, -1, -1), (3, -1, -1)]
-                    }
-                )
-            ],
-            movable_axes={frozenset((1, 2)): 2},
-        ),
+    arr = backend.array
+    topo = _NS(
+        block_types=[_NS(torsion_to_uaids={"chi1": _uaids(0)})],
+        movable_axes={frozenset((1, 2)): 2},
     )
+    monkeypatch.setattr(ConjugatedChiSamplerBase, "_group_topology", lambda *_: topo)
 
     class Library:
-        def sample_chi_for_poses(self, pose, library_task):
+        def sample_chi_for_poses(self, pose, lib_task):
             # An observer must never see the caller's task temporarily changed.
-            np.testing.assert_array_equal(
-                to_numpy(allowed), original_allowed, strict=True
-            )
-            selected = library_task.per_block_conformer_sampler_allowed[:, :, 0]
-            np.testing.assert_array_equal(
-                to_numpy(selected), [[True, False], [True, False]]
-            )
-            return (
-                None,
-                backend.array([0, 1]),
-                backend.array([[2], [3]]),
-                backend.array([[0.25], [1.25]], np.float32),
-            )
+            _eq(to_numpy(allowed), orig_allowed, strict=True)
+            got = to_numpy(lib_task.per_block_conformer_sampler_allowed[:, :, 0])
+            _eq(got, [[True, False], [True, False]])
+            return None, arr([0, 1]), arr([[2], [3]]), arr([[0.25], [1.25]], np.float32)
 
-    library = Library()
-    sampler = ConjugatedChiSamplerBase(library_sampler=library)
-    allowed = backend.array([[[False], [True]], [[False], [True]]])
-    original_allowed = to_numpy(allowed).copy()
-    task = SimpleNamespace(
-        conformer_sampler_index={id(library): 0},
+    lib = Library()
+    allowed = arr([[[False], [True]], [[False], [True]]])
+    orig_allowed = to_numpy(allowed).copy()
+    task = _NS(
+        conformer_sampler_index={id(lib): 0},
         per_block_conformer_sampler_allowed=allowed,
-        cons_bt_pose=backend.array([0, 1]),
-        cons_bt_block=backend.array([0, 0]),
-        cons_bt_block_type=backend.array([0, 1]),
+        cons_bt_pose=arr([0, 1]),
+        cons_bt_block=arr([0, 0]),
+        cons_bt_block_type=arr([0, 1]),
     )
-    pose = SimpleNamespace(block_type_ind=backend.array([[0, 2], [1, 2]]))
-    groups = [ConjugatedGroup(p, (0, 1), ((0, 0, 1, 0),)) for p in range(2)]
-    result = sampler.anchor_library_chi(pose, task, groups)
-    assert set(result) == {(0, 0), (1, 0)}
-    np.testing.assert_array_equal(result[(0, 0)][1], [[0.25]])
-    np.testing.assert_array_equal(result[(1, 0)][1], [[1.25]])
-    np.testing.assert_array_equal(to_numpy(allowed), original_allowed, strict=True)
+    pose = _NS(block_type_ind=arr([[0, 2], [1, 2]]))
+    res = ConjugatedChiSamplerBase(library_sampler=lib).anchor_library_chi(
+        pose, task, [_group(0), _group(1)]
+    )
+    assert set(res) == {(0, 0), (1, 0)}
+    _eq(res[(0, 0)][1], [[0.25]])
+    _eq(res[(1, 0)][1], [[1.25]])
+    _eq(to_numpy(allowed), orig_allowed, strict=True)
 
 
 def test_constrained_library_projection_preserves_first_distinct_states(
     backend, monkeypatch
 ):
-
-    anchor = SimpleNamespace(
-        chi_samples=(),
-        torsion_to_uaids={
-            "chi1": [(0, -1, -1), (1, -1, -1), (2, -1, -1), (3, -1, -1)],
-            "chi2": [(1, -1, -1), (2, -1, -1), (3, -1, -1), (4, -1, -1)],
-        },
-    )
-    child = SimpleNamespace(chi_samples=())
-    pose = SimpleNamespace(
-        packed_block_types=SimpleNamespace(active_block_types=[anchor, child]),
+    uaids = {"chi1": _uaids(0), "chi2": _uaids(1)}
+    anchor = _NS(chi_samples=(), torsion_to_uaids=uaids)
+    child = _NS(chi_samples=())
+    pose = _NS(
+        packed_block_types=_NS(active_block_types=[anchor, child]),
         block_type_ind=backend.array([[0, 1]]),
     )
-    group = ConjugatedGroup(0, (0, 1), ((0, 0, 1, 0),))
-    topology = GroupSamplingTopology(
+    group = _group()
+    topo = GroupSamplingTopology(
         [anchor, child],
         np.array([0, 5, 6]),
         {},
-        SimpleNamespace(bfto_2_orig=np.arange(6), preds=np.arange(6) - 1),
+        _NS(bfto_2_orig=np.arange(6), preds=np.arange(6) - 1),
         {frozenset((1, 2)): 2},
     )
     monkeypatch.setattr(
         ConjugatedChiSamplerBase, "_find_groups", lambda self, pose: [group]
     )
-    monkeypatch.setattr(
-        ConjugatedChiSamplerBase, "_group_topology", lambda *args: topology
-    )
-    library = {
-        (0, 0): (
-            np.tile([2, 3], (4, 1)),
-            np.array([[2.0, 1.0], [1.0, 1.0], [2.0, 2.0], [1.0, 2.0]]),
-        )
-    }
+    monkeypatch.setattr(ConjugatedChiSamplerBase, "_group_topology", lambda *_: topo)
+    angles = np.array([[2.0, 1.0], [1.0, 1.0], [2.0, 2.0], [1.0, 2.0]])
+    lib = {(0, 0): (np.tile([2, 3], (4, 1)), angles)}
     sampler = ConjugatedChiSamplerBase(library_sampler=object(), include_current=False)
-    _, columns, conformers = sampler.group_conformers(pose, library, (4, 4))[0]
-    assert columns == [(0, "chi1", 1, 2)]
-    np.testing.assert_array_equal(conformers, [[2.0], [1.0]])
+    _, cols, confs = sampler.group_conformers(pose, lib, (4, 4))[0]
+    assert cols == [(0, "chi1", 1, 2)]
+    _eq(confs, [[2.0], [1.0]])
     with pytest.raises(ValueError, match="required 2 library states"):
-        sampler.group_conformers(pose, library, (2, 2))
+        sampler.group_conformers(pose, lib, (2, 2))
 
 
 def test_lockstep_rejects_mismatched_counts_before_native_scoring(backend):
-    group = ConjugatedGroup(0, (0, 1), ((0, 0, 1, 0),))
-    rotamers = SimpleNamespace(
-        n_rots_for_block=backend.array([[3, 2]]),
-        correlated_groups=(group,),
-    )
+    rots = _NS(n_rots_for_block=backend.array([[3, 2]]), correlated_groups=(_group(),))
     with pytest.raises(ValueError, match="differing rotamer counts"):
-        _lockstep_group_for_block(None, rotamers)
-    rotamers.n_rots_for_block = backend.array([[3, 3]])
-    result = _lockstep_group_for_block(None, rotamers)
-    assert result.device == backend.device
-    np.testing.assert_array_equal(
-        to_numpy(result), np.zeros((1, 2), np.int32), strict=True
-    )
+        _lockstep_group_for_block(None, rots)
+    rots.n_rots_for_block = backend.array([[3, 3]])
+    _assert_lockstep(None, rots, backend, np.zeros((1, 2), np.int32))
 
 
 @pytest.mark.parametrize("counts", [[[3, 3]], [[3, 2]]])
 def test_independent_samples_on_connected_blocks_are_not_correlated(backend, counts):
     pose, _ = _pose_graph(2, [(0, 1)], [], {0}, backend)
     assert _find_conjugated_groups(pose)
-    rots = SimpleNamespace(n_rots_for_block=backend.array(counts * 2))
-    actual = _lockstep_group_for_block(pose, rots)
-    assert actual.device == backend.device
-    np.testing.assert_array_equal(
-        to_numpy(actual), np.full((2, 2), -1, np.int32), strict=True
-    )
+    rots = _NS(n_rots_for_block=backend.array(counts * 2))
+    _assert_lockstep(pose, rots, backend, np.full((2, 2), -1, np.int32))
 
 
 @pytest.mark.parametrize(
@@ -239,34 +203,27 @@ def test_explicit_correlation_rejects_invalid_members(backend, pose, blocks):
 
 def test_single_state_groups_cannot_overlap(backend):
     counts = backend.array(np.ones((1, 3), np.int64))
+    groups = (CorrelatedBlockGroup(0, (0, 1)), CorrelatedBlockGroup(0, (1, 2)))
     with pytest.raises(ValueError, match="multiple correlated groups"):
-        _correlation_indices(
-            counts, (CorrelatedBlockGroup(0, (0, 1)), CorrelatedBlockGroup(0, (1, 2)))
-        )
+        _correlation_indices(counts, groups)
 
 
 @pytest.mark.parametrize("extra_counts", [[1, 1], [0, 1]])
 def test_late_independent_sampler_cannot_extend_correlated_members(
     backend, extra_counts
 ):
-    def tensor(x):
-        return backend.array(x, np.int32)
-
-    task = SimpleNamespace(cons_bt_pose=tensor([0, 0]), cons_bt_block=tensor([0, 1]))
-    correlated = (
-        tensor([3, 3]),
-        tensor([0, 0, 0, 1, 1, 1]),
-        {"correlated_gbts": ((0, 1),)},
-    )
-    extra = (tensor(extra_counts), tensor([]), {})
+    task = _NS(cons_bt_pose=_i32(backend, [0, 0]), cons_bt_block=_i32(backend, [0, 1]))
+    c0, c1 = _i32(backend, [3, 3]), _i32(backend, [0, 0, 0, 1, 1, 1])
+    corr = (c0, c1, {"correlated_gbts": ((0, 1),)})
+    extra = (_i32(backend, extra_counts), _i32(backend, []), {})
     with pytest.raises(ValueError, match="Independent or overlapping samplers"):
-        correlated_groups_from_sample_dicts(task, [correlated, extra])
-    groups = correlated_groups_from_sample_dicts(task, [correlated])
+        correlated_groups_from_sample_dicts(task, [corr, extra])
+    groups = correlated_groups_from_sample_dicts(task, [corr])
     assert [(g.pose, g.blocks) for g in groups] == [(0, (0, 1))]
 
 
 def test_kinforest_cache_is_scoped_to_packed_block_types(monkeypatch, backend, device):
-    calls = []
+    calls, patch = [], monkeypatch.setattr
 
     def construct(types, links, anchor=0, kinforest_data=None):
         calls.append(links)
@@ -275,74 +232,67 @@ def test_kinforest_cache_is_scoped_to_packed_block_types(monkeypatch, backend, d
     if backend.framework == "torch":
         from tmol.pack.rotamer import _samplers as ops
 
-        monkeypatch.setattr(ops, "_construct_block_group_kinforest", construct)
-        monkeypatch.setattr(
-            ops,
-            "cached_group_sampling_topology",
-            lambda pbt, group, types: SimpleNamespace(
+        def topo(pbt, group, types):
+            return _NS(
                 block_types=pbt.active_block_types, kinforest=object(), offsets=object()
-            ),
-        )
+            )
+
+        patch(ops, "_construct_block_group_kinforest", construct)
+        patch(ops, "cached_group_sampling_topology", topo)
         lookup = ops.ConjugatedChiSampler()._group_kinforest
         cache_name = "conjugated_kinforest_cache"
     else:
-        from tmol_jax.pack import samplers as ops
         from functools import partial
+        from tmol_jax.pack import samplers as ops
 
-        monkeypatch.setattr(ops, "prepare_block_group_kinematics", construct)
-        monkeypatch.setattr(ops, "_group_geom", lambda *args: object())
+        patch(ops, "prepare_block_group_kinematics", construct)
+        patch(ops, "_group_geom", lambda *_: object())
         lookup = partial(ops.ConjugatedChiSampler()._group_geometry, count=1)
         cache_name = "_group_geometry"
 
-    group = ConjugatedGroup(0, (0, 1), ((0, 0, 1, 0),))
+    group = _group()
     poses = [
-        SimpleNamespace(
-            packed_block_types=SimpleNamespace(active_block_types=[object(), object()]),
+        _NS(
+            packed_block_types=_NS(active_block_types=[object(), object()]),
             block_type_ind=backend.array([[0, 1]]),
             device=device,
         )
         for _ in range(2)
     ]
     first = lookup(poses[0], group)
-    assert lookup(poses[0], group) is first
-    assert lookup(poses[1], group) is not first
+    assert lookup(poses[0], group) is first and lookup(poses[1], group) is not first
     assert len(calls) == 2
     for conn in range(33):
-        lookup(poses[0], ConjugatedGroup(0, (0, 1), ((0, conn, 1, 0),)))
+        lookup(poses[0], _group(conn=conn))
     assert len(getattr(poses[0].packed_block_types, cache_name)) == 32
     assert lookup(poses[0], group) is not first
 
 
 def test_group_collapse_accepts_exclusive_end_offset(backend, device):
-    def tensor(values):
-        return backend.array(values, np.int32)
-
-    rots = SimpleNamespace(
+    rots = _NS(
         device=device,
         coords=backend.array(np.zeros((4, 3), np.float32)),
-        correlated_groups=[ConjugatedGroup(0, (0, 1), ((0, 0, 1, 0),))],
-        block_ind_for_rot=tensor([0, 0, 1, 1]),
-        n_rots_for_block=tensor([[2, 2, 0]]),
-        rot_offset_for_block=tensor([[0, 2, 4]]),
-        rot_offset_for_pose=tensor([0]),
-        n_rots_for_pose=tensor([4]),
-        pose_for_rot=tensor([0, 0, 0, 0]),
-        block_type_ind_for_rot=tensor([0, 0, 1, 1]),
+        correlated_groups=[_group()],
+        block_ind_for_rot=_i32(backend, [0, 0, 1, 1]),
+        n_rots_for_block=_i32(backend, [[2, 2, 0]]),
+        rot_offset_for_block=_i32(backend, [[0, 2, 4]]),
+        rot_offset_for_pose=_i32(backend, [0]),
+        n_rots_for_pose=_i32(backend, [4]),
+        pose_for_rot=_i32(backend, [0, 0, 0, 0]),
+        block_type_ind_for_rot=_i32(backend, [0, 0, 1, 1]),
     )
     if backend.framework == "torch":
         from tmol.pack.rotamer._samplers import _collapse_group_rotamers
 
-        collapse, _, _ = _collapse_group_rotamers(None, rots, rots.correlated_groups)
-        offsets = collapse.compact_rot_offset_for_block
-        counts = collapse.compact_n_rots_for_block
-        totals = collapse.compact_n_rots_for_pose
+        c, _, _ = _collapse_group_rotamers(None, rots, rots.correlated_groups)
+        attrs = ("rot_offset_for_block", "n_rots_for_block", "n_rots_for_pose")
+        actuals = tuple(getattr(c, "compact_" + k) for k in attrs)
     else:
         from tmol_jax.pack.graph import _collapse_for_graph
 
-        layout, *_ = _collapse_for_graph(
-            rots, rots.coords[:1, 0], tensor([[0], [0], [0]])
-        )
+        zeros = _i32(backend, [[0], [0], [0]])
+        layout, *_ = _collapse_for_graph(rots, rots.coords[:1, 0], zeros)
         totals, _, counts, offsets, *_ = layout
-    backend.assert_close(offsets, tensor([[0, 2, 3]]))
-    backend.assert_close(counts, tensor([[2, 1, 0]]))
-    backend.assert_close(totals, tensor([3]))
+        actuals = (offsets, counts, totals)
+    for act, exp in zip(actuals, ([[0, 2, 3]], [[2, 1, 0]], [3])):
+        backend.assert_close(act, _i32(backend, exp))

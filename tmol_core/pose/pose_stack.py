@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from operator import attrgetter
 from typing import Any, TYPE_CHECKING
 
 import attr
@@ -52,10 +53,12 @@ def _i64_prop(src_attr: str, cache_attr: str = "_i64_cache") -> property:
 
 def _rot_prop(key: str, fn: Any, *src_attrs: str) -> property:
     def getter(self: PoseStack) -> Array:
-        b = self._backend()
-        return self._cached(
-            key, lambda: fn(self, b), *(getattr(self, a) for a in src_attrs)
-        )
+        def build():
+            return fn(self, self._backend())
+
+        if not src_attrs:
+            return self._cached(key, build)
+        return self._cached(key, build, *(getattr(self, a) for a in src_attrs))
 
     return property(getter)
 
@@ -261,12 +264,11 @@ class PoseStack:
     # ---------- Lazy rotamer-view attributes ----------
 
     def _pose_inds(self) -> Array:
-        return self._cached(
-            "_pose_inds",
-            lambda: self._backend().arange(
-                self.n_poses, dtype=self._backend().dtype("int32"), device=self.device
-            ),
-        )
+        def build():
+            b = self._backend()
+            return b.arange(self.n_poses, dtype=b.dtype("int32"), device=self.device)
+
+        return self._cached("_pose_inds", build)
 
     block_ind_for_rot = _rot_prop(
         "block_ind_for_rot",
@@ -326,9 +328,7 @@ class PoseStack:
     def __len__(self) -> int:
         return int(self.coords.shape[0])
 
-    n_poses = property(
-        lambda self: int(self.coords.shape[0]), doc="Poses in the batch."
-    )
+    n_poses = property(__len__, doc="Poses in the batch.")
     max_n_blocks = property(
         lambda self: int(self.block_coord_offset.shape[1]),
         doc="Padded number of blocks per pose.",
@@ -516,15 +516,12 @@ class PoseStack:
         if indices.ndim != 1:
             raise IndexError("pose selection must be one dimensional")
         is_int = isinstance(selection, (int, np.integer))
-        idx: Any = (
-            selection
-            if isinstance(selection, slice)
-            else (
-                slice(int(indices[0]), int(indices[0]) + 1)
-                if is_int
-                else b.from_numpy(indices, device=self.device, dtype=b.idx_dtype)
-            )
-        )
+        idx: Any = selection
+        if is_int:
+            start = int(indices[0])
+            idx = slice(start, start + 1)
+        elif not isinstance(selection, slice):
+            idx = b.from_numpy(indices, device=self.device, dtype=b.idx_dtype)
         clone_slice = b.is_mutable and copy and isinstance(idx, slice)
 
         def take(a):
@@ -539,21 +536,15 @@ class PoseStack:
             lambda x: x.take_poses(idx).clone() if clone_slice else x.take_poses(idx),
             take,
         )
-        constraints = (
-            None
-            if self.constraint_set is None
-            else (
-                self.constraint_set.split(int(indices[0]))
-                if is_int
-                else self.constraint_set._take_poses(indices)
-            )
-        )
 
-        def sel_meta(obj):
+        def sel_meta(obj, *, constraints=False):
             if obj is None:
                 return None
-            return obj.split(int(indices[0])) if is_int else obj.take(indices)
+            if is_int:
+                return obj.split(int(indices[0]))
+            return obj._take_poses(indices) if constraints else obj.take(indices)
 
+        constraints = sel_meta(self.constraint_set, constraints=True)
         return attr.evolve(
             self,
             **{k: take(getattr(self, k)) for k in _CORE_ARRAYS},
@@ -612,15 +603,17 @@ class _PDBInfoAux:
 
 
 _PYTREE_LEAF_FIELDS = (
-    ("packed_block_types", "packed_block_types"),
-    ("coords", "coords"),
-    ("block_coord_offset", "block_coord_offset"),
-    ("inter_residue_connections", "inter_residue_connections"),
-    ("inter_block_bondsep", "inter_block_bondsep"),
-    ("block_type_ind", "block_type_ind"),
-    ("_chain_id", "chain_id"),
-    ("constraint_set", "constraint_set"),
+    "packed_block_types",
+    "coords",
+    "block_coord_offset",
+    "inter_residue_connections",
+    "inter_block_bondsep",
+    "block_type_ind",
+    "_chain_id",
+    "constraint_set",
 )
+_pose_leaves = attrgetter(*_PYTREE_LEAF_FIELDS)
+_layout_keys = tuple(name.lstrip("_") for name in _PYTREE_LEAF_FIELDS)
 
 
 def _flatten_pose_stack(p: PoseStack):
@@ -630,7 +623,7 @@ def _flatten_pose_stack(p: PoseStack):
         else None
     )
     return (
-        tuple(getattr(p, attr_name) for attr_name, _ in _PYTREE_LEAF_FIELDS),
+        _pose_leaves(p),
         (
             type(p),
             pdb_aux if pdb_aux is not None else _PDBInfoAux(p.pdb_info),
@@ -641,7 +634,7 @@ def _flatten_pose_stack(p: PoseStack):
 
 def _unflatten_pose_stack(aux, c):
     pose = aux[0]._from_layout(
-        **{kw: val for (_, kw), val in zip(_PYTREE_LEAF_FIELDS, c)},
+        **dict(zip(_layout_keys, c)),
         pdb_info=aux[1].pdb_info,
         split_block_mapping=aux[2],
     )

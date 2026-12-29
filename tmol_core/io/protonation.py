@@ -15,6 +15,29 @@ logger = logging.getLogger(__name__)
 _VARIANT_ATOMS_CACHE = WeakIdentityLRU()
 
 
+def _res_snapshot(r):
+    return (
+        r,
+        r.name,
+        r.base_name,
+        r.io_equiv_class,
+        r.properties.protonation.protonation_state,
+        r.properties.polymer.sidechain_chirality,
+        r.metal_sites,
+        r.atoms,
+        r.bonds,
+        r.connections,
+    )
+
+
+def _map_variant_sets(mapping, ctor, keys=None):
+    return {
+        c: {v: ctor(s) for v, s in mapping[c].items()}
+        for c in (mapping if keys is None else keys)
+        if c in mapping
+    }
+
+
 def _build_all_variant_atoms(canonical_ordering, chemical_db):
     classes = canonical_ordering.restype_io_equiv_classes
     wanted = {cls: idx for idx, cls in enumerate(classes)}
@@ -22,42 +45,24 @@ def _build_all_variant_atoms(canonical_ordering, chemical_db):
     at_snap = tuple(chemical_db.atom_types)
     elem_of = {at.name: at.element for at in at_snap}
     donor_types = frozenset(at.name for at in at_snap if at.is_metal_donor)
-    hydrogens: dict[int, dict[int, frozenset[int]]] = {}
-    donates: dict[int, dict[int, frozenset[int]]] = {}
     parent: dict[int, dict[int, int]] = {}
     linked: dict[int, set[int]] = {}
     h_mut: dict[int, dict[int, set[int]]] = {}
     d_mut: dict[int, dict[int, set[int]]] = {}
-    res_snap = tuple(
-        (
-            r,
-            r.name,
-            r.base_name,
-            r.io_equiv_class,
-            r.properties.protonation.protonation_state,
-            r.properties.polymer.sidechain_chirality,
-            r.metal_sites,
-            r.atoms,
-            r.bonds,
-            r.connections,
-        )
-        for r in chemical_db.residues
-    )
+    res_snap = tuple(_res_snapshot(r) for r in chemical_db.residues)
     for res, _, _, cls_name, *_ in res_snap:
-        c = wanted.get(cls_name)
-        if c is None:
+        if (c := wanted.get(cls_name)) is None:
             continue
         v = _special_case_variant_index(res)
         index = atom_index_map[cls_name]
-        l_set = linked.setdefault(c, set())
+        c_linked = linked.setdefault(c, set())
         for x in res.connections:
             idx = index.get(x.atom)
             if idx is not None:
-                l_set.add(idx)
+                c_linked.add(idx)
         element: dict[str, str] = {}
-        h_set = None
-        d_set = None
         collect_h = v <= DEPROTONATED_VAR_IND
+        h_set = d_set = None
         for a in res.atoms:
             aname = a.name
             idx = index.get(aname)
@@ -80,17 +85,10 @@ def _build_all_variant_atoms(canonical_ordering, chemical_db):
         for bond in res.bonds:
             a, b = bond[0], bond[1]
             ea, eb = element.get(a), element.get(b)
-            if ea == "H":
-                if eb is not None and eb != "H":
-                    p_map[index[a]] = index[b]
-            elif eb == "H" and ea is not None:
+            if ea == "H" and eb is not None and eb != "H":
+                p_map[index[a]] = index[b]
+            elif eb == "H" and ea is not None and ea != "H":
                 p_map[index[b]] = index[a]
-    hydrogens = {
-        c: {v: frozenset(s) for v, s in forms.items()} for c, forms in h_mut.items()
-    }
-    donates = {
-        c: {v: frozenset(s) for v, s in forms.items()} for c, forms in d_mut.items()
-    }
     map_snap = {
         cls: dict(atom_index_map[cls]) for cls in classes if cls in atom_index_map
     }
@@ -102,8 +100,8 @@ def _build_all_variant_atoms(canonical_ordering, chemical_db):
         for s in res_snap
     )
     return (
-        hydrogens,
-        donates,
+        _map_variant_sets(h_mut, frozenset),
+        _map_variant_sets(d_mut, frozenset),
         parent,
         {c: frozenset(s) for c, s in linked.items()},
         res_snap,
@@ -133,63 +131,52 @@ def _variant_atoms_entry(canonical_ordering, chemical_db, present):
         )
         and len(residues) == len(res_snap)
         and all(
-            r is r0
-            and r.name == name0
-            and r.base_name == base0
-            and r.io_equiv_class == cls0
-            and r.properties.protonation.protonation_state == pstate0
-            and r.properties.polymer.sidechain_chirality == chir0
-            and r.metal_sites is sites0
-            and r.atoms is atoms0
-            and r.bonds is bonds0
-            and r.connections is conns0
+            r is sr
+            and r.name == sname
+            and r.base_name == sbname
+            and r.io_equiv_class == sio
+            and r.properties.protonation.protonation_state == sprot
+            and r.properties.polymer.sidechain_chirality == schir
+            and r.metal_sites is smet
+            and r.atoms is sat
+            and r.bonds is sbnd
+            and r.connections is scon
             for r, (
-                r0,
-                name0,
-                base0,
-                cls0,
-                pstate0,
-                chir0,
-                sites0,
-                atoms0,
-                bonds0,
-                conns0,
+                sr,
+                sname,
+                sbname,
+                sio,
+                sprot,
+                schir,
+                smet,
+                sat,
+                sbnd,
+                scon,
             ) in zip(residues, res_snap)
         )
         and all(
             atom_index_map.get(classes[c]) == map_snap.get(classes[c]) for c in present
         )
     )
-    if not valid:
-        entry = _build_all_variant_atoms(canonical_ordering, chemical_db)
-    return entry
+    return entry if valid else _build_all_variant_atoms(canonical_ordering, chemical_db)
 
 
 def variant_atoms(canonical_ordering, chemical_db, res_types):
-    """Per present class and variant: hydrogen and metal-donor canonical atoms.
-
-    Also each hydrogen's heavy parent and the connection atoms, per class.
-    """
+    """Per present class and variant: hydrogen and metal-donor canonical atoms."""
     present = {int(c) for c in numpy.unique(res_types[res_types >= 0]).tolist()}
     all_h, all_d, all_p, all_l = _variant_atoms_entry(
         canonical_ordering, chemical_db, present
     )[:4]
-    hydrogens = {
-        c: {v: set(s) for v, s in all_h[c].items()} for c in present if c in all_h
-    }
-    donates = {
-        c: {v: set(s) for v, s in all_d[c].items()} for c in present if c in all_d
-    }
-    parent = {c: dict(all_p.get(c, {})) for c in present}
-    linked = {c: set(all_l[c]) for c in present if c in all_l}
-    return hydrogens, donates, parent, linked
+    return (
+        _map_variant_sets(all_h, set, present),
+        _map_variant_sets(all_d, set, present),
+        {c: dict(all_p.get(c, {})) for c in present},
+        {c: set(all_l[c]) for c in present if c in all_l},
+    )
 
 
 def neutral_terminus_patches(canonical_ordering, chemical_db, res_types, variants):
-    """The neutral amino terminus, for each base type of a class a residue asks it of.
-
-    The database's patch applies to no type, so its forms exist only where needed.
-    """
+    """The neutral amino terminus, for each base type of a class a residue asks it of."""
     asked = numpy.unique(
         res_types[(res_types >= 0) & (variants >= NEUTRAL_TERMINUS_VAR_BASE)]
     ).tolist()
@@ -217,11 +204,7 @@ def select_protonation_variants_host(
     metal_assignments=(),
     extra_bonds=None,
 ):
-    """Framework-neutral host protonation & metal-donor variant selection.
-
-    Returns an int32 NumPy array matching ``variants.shape``. Mirrors TMol 1.1.0
-    including ``AtomType.deprotonates_donors`` gating for metal-bound donors.
-    """
+    """Framework-neutral host protonation & metal-donor variant selection."""
     rt = numpy.asarray(res_types)
     out = numpy.asarray(variants, dtype=numpy.int32).copy()
     present = numpy.asarray(atom_is_present, dtype=bool)
@@ -232,24 +215,18 @@ def select_protonation_variants_host(
     )[:4]
 
     covalent = set()
-    if extra_bonds is not None:
-        bonds_np = numpy.asarray(extra_bonds)
-        if bonds_np.size > 0:
-            for p, r1, a1, r2, a2 in bonds_np.tolist():
-                covalent.add((int(p), int(r1), int(a1)))
-                covalent.add((int(p), int(r2), int(a2)))
+    if extra_bonds is not None and (bonds_np := numpy.asarray(extra_bonds)).size > 0:
+        for p, r1, a1, r2, a2 in bonds_np.tolist():
+            p_i = int(p)
+            covalent.add((p_i, int(r1), int(a1)))
+            covalent.add((p_i, int(r2), int(a2)))
 
     has_h = numpy.zeros(rt.shape, dtype=bool)
     for cls in present_cls:
         forms = all_h.get(cls)
-        if not forms:
-            continue
-        all_h_idx = sorted(set().union(*forms.values()))
-        if not all_h_idx:
+        if not forms or not (all_h_idx := sorted(set().union(*forms.values()))):
             continue
         in_cls = rt == cls
-        if not in_cls.any():
-            continue
         cls_has_h = present[:, :, all_h_idx].any(axis=-1)
         has_h |= in_cls & cls_has_h
         if DEPROTONATED_VAR_IND not in forms:
@@ -264,36 +241,34 @@ def select_protonation_variants_host(
         ]
         if not titr or not expects:
             continue
-        p_cls = all_p.get(cls, {})
-        l_cls = all_l.get(cls, ())
+        p_cls, l_cls = all_p.get(cls, {}), all_l.get(cls, ())
         titr_parents = sorted({p_cls[h] for h in titr if h in p_cls})
-        common = frozenset.intersection(*forms.values())
-        shared_h = sorted(h for h in common if p_cls.get(h) not in l_cls)
-        protected = numpy.zeros(rt.shape, dtype=bool)
-        if covalent and titr_parents:
-            parent_set = set(titr_parents)
-            for p, r, a in covalent:
-                if a in parent_set and 0 <= p < rt.shape[0] and 0 <= r < rt.shape[1]:
-                    protected[p, r] = True
-        parent_present = (
-            present[:, :, titr_parents].all(axis=-1)
-            if titr_parents
-            else numpy.ones(rt.shape, dtype=bool)
-        )
-        shared_present = (
-            present[:, :, shared_h].all(axis=-1)
-            if shared_h
-            else numpy.ones(rt.shape, dtype=bool)
+        shared_h = sorted(
+            h
+            for h in frozenset.intersection(*forms.values())
+            if p_cls.get(h) not in l_cls
         )
         move = (
             in_cls
             & numpy.isin(out, expects)
             & cls_has_h
             & ~present[:, :, titr].any(axis=-1)
-            & parent_present
-            & shared_present
-            & ~protected
         )
+        if titr_parents:
+            move &= present[:, :, titr_parents].all(axis=-1)
+            if covalent:
+                parent_set = set(titr_parents)
+                cov = numpy.zeros(rt.shape, dtype=bool)
+                for p, r, a in covalent:
+                    if (
+                        a in parent_set
+                        and 0 <= p < rt.shape[0]
+                        and 0 <= r < rt.shape[1]
+                    ):
+                        cov[p, r] = True
+                move &= ~cov
+        if shared_h:
+            move &= present[:, :, shared_h].all(axis=-1)
         out[move] = DEPROTONATED_VAR_IND
 
     if not metal_assignments:
@@ -311,29 +286,24 @@ def _apply_metal_donor_variants(
         for t in chemical_db.atom_types
         if t.is_metal and t.deprotonates_donors
     }
-    required = {}
-    strips = {}
+    required: dict[tuple[int, int], set[int]] = {}
+    strips: dict[tuple[int, int], bool] = {}
     for (pose, _), got in metal_assignments:
-        metal = (got.element.upper(), got.oxidation_state)
+        can_strip = (got.element.upper(), got.oxidation_state) in deprotonating
         for res, atom in got.donor_atoms:
             if not bool(has_h[pose, res]):
                 required.setdefault((pose, res), set()).add(atom)
-                strips[(pose, res)] = (
-                    strips.get((pose, res), False) or metal in deprotonating
-                )
+                strips[(pose, res)] = strips.get((pose, res), False) or can_strip
     for (pose, res), atoms in required.items():
-        cls = int(rt[pose, res])
-        current = int(out[pose, res])
+        cls, current = int(rt[pose, res]), int(out[pose, res])
         class_donors = donates.get(cls, {})
-        class_hydrogens = hydrogens.get(cls, {})
         if current in class_donors and atoms <= class_donors[current]:
             continue
         options = sorted(v for v, can in class_donors.items() if atoms <= can)
-        if not strips[(pose, res)] and current in class_hydrogens:
-            n_current = len(class_hydrogens[current])
-            options = [
-                v for v in options if len(class_hydrogens.get(v, ())) >= n_current
-            ]
+        class_h = hydrogens.get(cls, {})
+        if not strips[(pose, res)] and current in class_h:
+            n_cur = len(class_h[current])
+            options = [v for v in options if len(class_h.get(v, ())) >= n_cur]
         if not options:
             logger.warning(
                 "%s %d coordinates through atoms no form open to its metal can donate",

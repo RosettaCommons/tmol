@@ -83,9 +83,7 @@ class SidechainGraph:
         return frozenset(self.mainchain)
 
     def sidechain_neighbours(self, atom):
-        return frozenset(
-            n for n in self.adjacency.get(atom, ()) if n not in self.mainchain_set
-        )
+        return frozenset(self.adjacency.get(atom, ())).difference(self.mainchain)
 
     def attachments(self):
         """Mainchain atoms carrying a sidechain, in sequence order."""
@@ -100,6 +98,7 @@ class SidechainGraph:
 
     def bridges_backbone(self):
         """Return whether any sidechain component touches more than one mainchain atom."""
+        mainchain = self.mainchain_set
         seen = set()
         for attachment in self.attachments():
             for start in self.sidechain_neighbours(attachment):
@@ -110,7 +109,7 @@ class SidechainGraph:
                 while stack:
                     node = stack.pop()
                     for nbr in self.adjacency.get(node, ()):
-                        if nbr in self.mainchain_set:
+                        if nbr in mainchain:
                             touching.add(nbr)
                         elif nbr not in component:
                             component.add(nbr)
@@ -168,25 +167,24 @@ def _longest_chi(graph: SidechainGraph) -> int:
     mainchain = graph.mainchain_set
     best = 0
 
-    def walk(path):
+    def walk(path, turns):
         nonlocal best
-        turns = sum(
-            1
-            for i in range(len(path) - 2)
-            if frozenset((path[i], path[i + 1])) not in graph.rigid
-            and not _degenerate_turn(graph, path[i], path[i + 1])
-        )
-        if turns > best:
-            best = turns
-        if len(path) > 2 and path[-1] in mainchain:
-            return
+        if len(path) > 2:
+            previous, atom = path[-3], path[-2]
+            if frozenset((previous, atom)) not in graph.rigid and not _degenerate_turn(
+                graph, previous, atom
+            ):
+                turns += 1
+                best = max(best, turns)
+            if path[-1] in mainchain:
+                return
         for nbr in sorted(graph.adjacency.get(path[-1], ())):
             if nbr not in path:
-                walk(path + [nbr])
+                walk(path + [nbr], turns)
 
     for attachment in graph.attachments():
         for start in sorted(graph.sidechain_neighbours(attachment)):
-            walk([attachment, start])
+            walk([attachment, start], 0)
     return best
 
 
@@ -209,18 +207,26 @@ def _character(graph, atom) -> tuple:
     return (atom in graph.donor, atom in graph.acceptor, graph.element[atom])
 
 
+def _sidechain_edges(graph, roots):
+    """Yield each new sidechain atom and its parent in breadth-first order."""
+    queue = deque(roots)
+    seen = set(queue)
+    seen.update(graph.mainchain)
+    while queue:
+        node = queue.popleft()
+        for nbr in sorted(graph.adjacency.get(node, ())):
+            if nbr not in seen:
+                seen.add(nbr)
+                queue.append(nbr)
+                yield nbr, node
+
+
 def _distances(graph, path) -> dict:
     """Return shortest bond distances from the sidechain root to all sidechain atoms."""
     root = path[1] if len(path) > 1 else path[0]
     distance = {root: 0}
-    queue = deque([root])
-    while queue:
-        node = queue.popleft()
-        for nbr in sorted(graph.adjacency.get(node, ())):
-            if nbr in distance or nbr in graph.mainchain_set:
-                continue
-            distance[nbr] = distance[node] + 1
-            queue.append(nbr)
+    for atom, parent in _sidechain_edges(graph, (root,)):
+        distance[atom] = distance[parent] + 1
     return distance
 
 
@@ -242,18 +248,6 @@ def _embed(graph, path, reference, horizon):
     used = set(forward.values())
     ref_graph = reference.graph
 
-    order = []
-    seen = set(forward)
-    queue = deque(forward)
-    while queue:
-        node = queue.popleft()
-        for nbr in sorted(ref_graph.adjacency.get(node, ())):
-            if nbr in seen or nbr in ref_graph.mainchain_set:
-                continue
-            seen.add(nbr)
-            order.append((nbr, node))
-            queue.append(nbr)
-
     def consistent(ref_atom, atom):
         nbrs = graph.adjacency.get(atom, ())
         return all(
@@ -269,36 +263,26 @@ def _embed(graph, path, reference, horizon):
         theirs = _parity(ref_graph, ref_atom, placed)
         return mine is None or theirs is None or mine * theirs > 0
 
-    def extend(index):
-        if index == len(order):
-            return dict(forward)
-        ref_atom, ref_from = order[index]
+    if any(not handed(reference.path[pos], path[pos]) for pos in range(horizon + 1)):
+        return None
+
+    # Unmatched atoms may always be skipped, so the first consistent placement
+    # never needs backtracking. Snapshot the traversal before growing forward.
+    for ref_atom, ref_from in list(_sidechain_edges(ref_graph, forward)):
         anchor = forward.get(ref_from)
-        candidates = (
-            sorted(n for n in graph.adjacency.get(anchor, ()) if n not in used)
-            if anchor is not None
-            else []
-        )
-        for atom in candidates:
+        if anchor is None:
+            continue
+        for atom in sorted(n for n in graph.adjacency.get(anchor, ()) if n not in used):
             if not consistent(ref_atom, atom):
                 continue
             forward[ref_atom] = atom
-            used.add(atom)
             if handed(ref_atom, atom) and all(
                 handed(r, forward[r]) for r in forward if r in ref_graph.adjacency
             ):
-                found = extend(index + 1)
-                if found is not None:
-                    del forward[ref_atom]
-                    used.discard(atom)
-                    return found
+                used.add(atom)
+                break
             del forward[ref_atom]
-            used.discard(atom)
-        return extend(index + 1)
-
-    if any(not handed(reference.path[pos], path[pos]) for pos in range(horizon + 1)):
-        return None
-    return extend(0)
+    return forward
 
 
 def _substitution_cost(graph, mine, reference, theirs) -> float:
@@ -351,10 +335,11 @@ def _reference_cost(graph: SidechainGraph, reference: ReferenceProfile):
         raise ReferenceRefused(
             f"chirality {graph.chirality} against {reference.graph.chirality}"
         )
-    if graph.bridges_backbone() != reference.graph.bridges_backbone():
+    bridges = graph.bridges_backbone()
+    if bridges != reference.graph.bridges_backbone():
         raise ReferenceRefused(
             "sidechain rejoins the backbone "
-            + ("only here" if graph.bridges_backbone() else "only in the reference")
+            + ("only here" if bridges else "only in the reference")
         )
 
     declared = _longest_chi(graph)

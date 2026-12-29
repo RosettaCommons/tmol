@@ -20,29 +20,37 @@ FIXTURES = {
     "oglycan": "oglycan_sia_1g1s",
     "nglycan": "nglycan_tree_1ax2",
 }
+_AA_NAMES = dict(
+    enumerate(("N", "CA", "C", "O", "CB", "CG", "CD", "CE", "NZ", "OXT"), 1)
+)
+
+
+def _ligand_pose(atom_array, device, seed):
+    return get_backend().pose_stack_from_atom_array(
+        atom_array,
+        device=device,
+        prepare_ligands=True,
+        ligand_seed=seed,
+        optimize_hydrogens=False,
+        return_context=True,
+    )
 
 
 def group_pose(stem, device):
-    aa = atom_array_from_file(data_path("covalent_fixtures", stem + ".cif"))
-    return get_backend().pose_stack_from_atom_array(
-        aa,
-        device=device,
-        prepare_ligands=True,
-        ligand_seed=17,
-        optimize_hydrogens=False,
-        return_context=True,
+    return _ligand_pose(
+        atom_array_from_file(data_path("covalent_fixtures", stem + ".cif")), device, 17
     )
 
 
 def group_task(pose, param_db, *, sampler=None):
     runtime = backend_for_pose(pose)
     task = PackerTask(pose, PackerPalette())
-    library = (
+    lib = (
         runtime.dunbrack_sampler(param_db, device=pose.device)
         if sampler is None
         else sampler.library_sampler
     )
-    task.add_conformer_sampler(library)
+    task.add_conformer_sampler(lib)
     task.add_conformer_sampler(FixedAAChiSampler())
     sampler = runtime.add_conjugated_group_sampler(task, pose, sampler=sampler)
     task.restrict_to_repacking()
@@ -50,25 +58,27 @@ def group_task(pose, param_db, *, sampler=None):
 
 
 def group_counts(rotamers, group):
-    counts = to_numpy(rotamers.n_rots_for_block)[group.pose]
-    return counts[list(group.blocks)].tolist()
+    return to_numpy(rotamers.n_rots_for_block)[group.pose][list(group.blocks)].tolist()
 
 
 def linkage_lengths(pose, groups):
     """Length of every bond joining two blocks of a group."""
     coords = to_numpy(pose.coords[0])
 
-    def atom(block, connection):
+    def atom(block, conn):
         bt = pose.block_type(0, block)
-        offset = int(pose.block_coord_offset[0, block])
-        return coords[offset + int(bt.ordered_connection_atoms[connection])]
+        return coords[
+            int(pose.block_coord_offset[0, block])
+            + int(bt.ordered_connection_atoms[conn])
+        ]
 
-    lengths = {}
-    for group in groups:
-        for i, a, j, b in group.links:
-            parent, child = group.blocks[i], group.blocks[j]
-            lengths[parent, child] = np.linalg.norm(atom(parent, a) - atom(child, b))
-    return lengths
+    return {
+        (g.blocks[i], g.blocks[j]): np.linalg.norm(
+            atom(g.blocks[i], a) - atom(g.blocks[j], b)
+        )
+        for g in groups
+        for i, a, j, b in g.links
+    }
 
 
 def crosslinked_lysines(topology):
@@ -77,103 +87,80 @@ def crosslinked_lysines(topology):
     linker = (
         "[OH:5][C:1](=[O:2])[CH:3]([CH2:9][CH2:10][CH3:11])[CH2:4][C:6](=[O:7])[OH:8]"
     )
-    aa_names = {
-        1: "N",
-        2: "CA",
-        3: "C",
-        4: "O",
-        5: "CB",
-        6: "CG",
-        7: "CD",
-        8: "CE",
-        9: "NZ",
-        10: "OXT",
-    }
     parts = [("LYS", lys), ("SUC", linker), ("LYS", lys)]
     if topology == "external":
         parts += [("ALA", ala), ("ALA", ala)]
-    molecule = None
-    for residue, (name, smiles) in enumerate(parts):
-        part = Chem.MolFromSmiles(smiles)
-        for atom in part.GetAtoms():
-            atom.SetIntProp("residue", residue)
-            atom.SetProp(
+    mol = None
+    for res, (name, smi) in enumerate(parts):
+        part = Chem.MolFromSmiles(smi)
+        for a in part.GetAtoms():
+            a.SetIntProp("residue", res)
+            a.SetProp(
                 "name",
                 (
-                    aa_names[atom.GetAtomMapNum()]
-                    if name != "SUC"
-                    else f"X{atom.GetAtomMapNum()}"
+                    f"X{a.GetAtomMapNum()}"
+                    if name == "SUC"
+                    else _AA_NAMES[a.GetAtomMapNum()]
                 ),
             )
-        molecule = part if molecule is None else Chem.CombineMols(molecule, part)
-    rw = Chem.RWMol(molecule)
+        mol = part if mol is None else Chem.CombineMols(mol, part)
+    rw = Chem.RWMol(mol)
 
-    def atom_index(residue, atom_map):
+    def idx(res, amap):
         return next(
             a.GetIdx()
             for a in rw.GetAtoms()
-            if a.GetIntProp("residue") == residue and a.GetAtomMapNum() == atom_map
+            if a.GetIntProp("residue") == res and a.GetAtomMapNum() == amap
         )
 
-    def amide(carboxyl_residue, carbon, leaving, nitrogen_residue, nitrogen):
-        c = atom_index(carboxyl_residue, carbon)
-        n = atom_index(nitrogen_residue, nitrogen)
+    amides = [(1, 1, 5, 0, 9), (1, 6, 8, 2, 9)]
+    if topology == "cycle":
+        amides.append((0, 3, 10, 2, 1))
+    elif topology == "external":
+        amides.extend(((3, 3, 10, 0, 1), (4, 3, 10, 2, 1)))
+    for c_res, carbon, leaving, n_res, nitrogen in amides:
+        c, n = idx(c_res, carbon), idx(n_res, nitrogen)
         rw.AddBond(c, n, Chem.BondType.SINGLE)
         rw.GetAtomWithIdx(n).SetNumExplicitHs(1)
-        rw.RemoveAtom(atom_index(carboxyl_residue, leaving))
+        rw.RemoveAtom(idx(c_res, leaving))
 
-    amide(1, 1, 5, 0, 9)
-    amide(1, 6, 8, 2, 9)
-    if topology == "cycle":
-        amide(0, 3, 10, 2, 1)
-    elif topology == "external":
-        amide(3, 3, 10, 0, 1)
-        amide(4, 3, 10, 2, 1)
-    molecule = rw.GetMol()
-    Chem.SanitizeMol(molecule)
-    full = Chem.AddHs(molecule)
+    mol = rw.GetMol()
+    Chem.SanitizeMol(mol)
+    full = Chem.AddHs(mol)
     params = AllChem.ETKDGv3()
     params.randomSeed = 503
     assert AllChem.EmbedMolecule(full, params) == 0
     AllChem.MMFFOptimizeMolecule(full, maxIters=500)
-    n = molecule.GetNumAtoms()
+
+    atoms = list(mol.GetAtoms())
+    n = len(atoms)
     arr = AtomArray(n)
     arr.coord = full.GetConformer().GetPositions()[:n]
-    arr.element = np.array([a.GetSymbol() for a in molecule.GetAtoms()])
-    arr.atom_name = np.array([a.GetProp("name") for a in molecule.GetAtoms()])
-    residues = np.array([a.GetIntProp("residue") for a in molecule.GetAtoms()])
-    arr.res_name = np.array([parts[r][0] for r in residues])
-    numbering = (
+    arr.element = np.array([a.GetSymbol() for a in atoms])
+    arr.atom_name = np.array([a.GetProp("name") for a in atoms])
+    res_ids = np.array([a.GetIntProp("residue") for a in atoms])
+    arr.res_name = np.array([parts[r][0] for r in res_ids])
+    num = (
         {0: 2, 1: 1, 2: 2, 3: 1, 4: 1}
         if topology == "external"
         else {0: 1, 1: 1, 2: 2 if topology == "cycle" else 1}
     )
-    arr.res_id = np.array([numbering[r] for r in residues])
-    # Explicit peptide links determine polymer continuity; separate chain IDs
-    # prevent tmol from inferring an extra bond between free lysines.
     chains = {0: "A", 1: "L", 2: "A" if topology == "cycle" else "B", 3: "A", 4: "B"}
-    arr.chain_id = np.array([chains[r] for r in residues])
+    arr.res_id = np.array([num[r] for r in res_ids])
+    arr.chain_id = np.array([chains[r] for r in res_ids])
     arr.hetero = arr.res_name == "SUC"
     arr.set_annotation("is_polymer", ~arr.hetero)
     arr.set_annotation(
         "chem_comp_type", np.where(arr.hetero, "NON-POLYMER", "L-PEPTIDE LINKING")
     )
-    arr.set_annotation(
-        "charge", np.array([a.GetFormalCharge() for a in molecule.GetAtoms()])
-    )
-    arr.bonds = BondList(
-        n,
-        np.array(
-            [
-                (b.GetBeginAtomIdx(), b.GetEndAtomIdx(), int(b.GetBondTypeAsDouble()))
-                for b in molecule.GetBonds()
-            ]
-        ),
-    )
-    # Place polymer neighbors in sequence order, retaining atom-level bonds.
+    arr.set_annotation("charge", np.array([a.GetFormalCharge() for a in atoms]))
+    bond_rows = [
+        (b.GetBeginAtomIdx(), b.GetEndAtomIdx(), int(b.GetBondTypeAsDouble()))
+        for b in mol.GetBonds()
+    ]
+    arr.bonds = BondList(n, np.array(bond_rows))
     order = [3, 0, 4, 2, 1] if topology == "external" else [0, 2, 1]
-    indices = np.concatenate([np.flatnonzero(residues == r) for r in order])
-    return arr[indices]
+    return arr[np.concatenate([np.flatnonzero(res_ids == r) for r in order])]
 
 
 def pose_bonds(pose):
@@ -188,28 +175,20 @@ def pose_bonds(pose):
             tuple(sorted((starts[owner] + int(a), starts[owner] + int(b))))
             for a, b in bt.bond_indices
         )
-        for conn, (partner, partner_conn) in enumerate(
+        for conn, (partner, pconn) in enumerate(
             pose.inter_residue_connections[0, owner].tolist()
         ):
-            if partner < 0:
-                continue
-            a = starts[owner] + int(bt.ordered_connection_atoms[conn])
-            b = starts[partner] + int(
-                types[partner].ordered_connection_atoms[partner_conn]
-            )
-            bonds.add(tuple(sorted((a, b))))
+            if partner >= 0:
+                a = starts[owner] + int(bt.ordered_connection_atoms[conn])
+                b = starts[partner] + int(
+                    types[partner].ordered_connection_atoms[pconn]
+                )
+                bonds.add(tuple(sorted((a, b))))
     return bonds
 
 
 def linked_pose(topology, device):
-    return get_backend().pose_stack_from_atom_array(
-        crosslinked_lysines(topology),
-        device=device,
-        prepare_ligands=True,
-        optimize_hydrogens=False,
-        ligand_seed=503,
-        return_context=True,
-    )
+    return _ligand_pose(crosslinked_lysines(topology), device, 503)
 
 
 def masked_task(pose, context, mode, fixed_owners):
@@ -233,8 +212,9 @@ def block_atoms(pose, block):
 def conformer_coords(pose, rotamers, group, counts):
     """Expand single-state members alongside the sampled group members."""
     coords = np.repeat(to_numpy(pose.coords), max(counts), axis=0)
-    samples = to_numpy(rotamers.coords)
-    offsets = to_numpy(rotamers.coord_offset_for_rot)
+    samples, offsets = to_numpy(rotamers.coords), to_numpy(
+        rotamers.coord_offset_for_rot
+    )
     for block, count in zip(group.blocks, counts, strict=True):
         atoms = block_atoms(pose, block)
         first = int(rotamers.rot_offset_for_block[0, block])
@@ -260,11 +240,11 @@ def assert_geometry(pose, coordinates, owners=None):
     source = to_numpy(pose.coords[0], float)
     coordinates = to_numpy(coordinates, float)
     bonds = pose_bonds(pose)
-    focus = set(range(len(source)))
-    if owners is not None:
-        focus = {
-            i for block in owners for i in range(len(source))[block_atoms(pose, block)]
-        }
+    focus = (
+        set(range(len(source)))
+        if owners is None
+        else {i for b in owners for i in range(len(source))[block_atoms(pose, b)]}
+    )
     pairs = np.array(sorted((a, b) for a, b in bonds if a in focus or b in focus))
 
     def lengths(xyz):
@@ -273,21 +253,22 @@ def assert_geometry(pose, coordinates, owners=None):
         )
 
     assert_preserved(lengths(coordinates), lengths(source))
+
     neighbors = [set() for _ in range(len(source))]
     for a, b in bonds:
         neighbors[a].add(b)
         neighbors[b].add(a)
     triples = np.array(
         [
-            (a, center, b)
-            for center, near in enumerate(neighbors)
+            (a, c, b)
+            for c, near in enumerate(neighbors)
             for a, b in itertools.combinations(sorted(near), 2)
-            if center in focus or a in focus or b in focus
+            if c in focus or a in focus or b in focus
         ]
     )
 
     def cosines(xyz):
-        a, c, b = (xyz[..., idx, :] for idx in triples.T)
+        a, c, b = (xyz[..., i, :] for i in triples.T)
         ac, bc = a - c, b - c
         return (ac * bc).sum(axis=-1) / (
             np.linalg.norm(ac, axis=-1) * np.linalg.norm(bc, axis=-1)
@@ -297,14 +278,14 @@ def assert_geometry(pose, coordinates, owners=None):
     tetra = np.array(
         [
             sorted(near)
-            for center, near in enumerate(neighbors)
-            if len(near) == 4 and (center in focus or near & focus)
+            for c, near in enumerate(neighbors)
+            if len(near) == 4 and (c in focus or near & focus)
         ]
     )
     if len(tetra):
 
         def volumes(xyz):
-            a, b, c, d = (xyz[..., idx, :] for idx in tetra.T)
+            a, b, c, d = (xyz[..., i, :] for i in tetra.T)
             return ((a - d) * np.cross(b - d, c - d)).sum(axis=-1)
 
         expected = volumes(source)

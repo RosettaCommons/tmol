@@ -47,11 +47,7 @@ def _greedy_diverse_mask(too_close: torch.Tensor) -> torch.Tensor:
 
 
 def select_diverse_low_energy(
-    energies: torch.Tensor,
-    coords: torch.Tensor,
-    *,
-    npool: int,
-    rmsdthreshold: float,
+    energies: torch.Tensor, coords: torch.Tensor, *, npool: int, rmsdthreshold: float
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Select energy-ranked RMS niches, then fill from rejected candidates."""
     n_candidates = energies.shape[0]

@@ -1,6 +1,6 @@
+#pragma once
 // Framework-free TensorRef runners for conformer DOFs, IO, Armijo, kinematics,
 // Dunbrack sampling, B-spline fitting, and shared workspace size dispatch.
-#pragma once
 
 #include <cstdio>
 #include <cstring>
@@ -33,40 +33,46 @@ TMOL_KERNEL_ELEM(
 // ---------------------------------------------------------------------------
 // Conformer DOF kernels (hot GPU build_rotamers)
 // ---------------------------------------------------------------------------
-template <Device D, typename Real>
-TView<Real, 2, D> bind_aliased_dofs(
-    const KernelCtx& k, size_t count, int64_t width = 9) {
-  check(
-      k.a.size() == count && !k.gradient, "incorrect conformer DOF arguments");
-  auto in0 = Views<D>{k.a}.template v<Real, 2>(0, {-1, width});
-  require_shape(k.energy, ElemSpec<Real>::dtype, {in0.size(0), in0.size(1)});
-  check(
-      k.energy.data == k.a[0].data,
-      "conformer kernel requires an aliased DOF result");
-  return ref_view<Real, 2, D>(k.energy);
+template <typename T>
+inline void require_aligned(const void* p, const char* msg) {
+  check(reinterpret_cast<uintptr_t>(p) % alignof(T) == 0, msg);
 }
 
-struct CopyConformerDofsKernel : KernelBase {
+struct ConformerKernelBase : KernelBase {
   static constexpr uint8_t zero_mask(Device, DType) { return 0; }
+
+  template <Device D, typename Real>
+  static auto bind_aliased(const KernelCtx& k, size_t n, int64_t width = 9) {
+    check(k.a.size() == n && !k.gradient, "incorrect conformer DOF arguments");
+    auto in0 = Views<D>{k.a}.template v<Real, 2>(0, {-1, width});
+    require_shape(k.energy, ElemSpec<Real>::dtype, {in0.size(0), in0.size(1)});
+    check(
+        k.energy.data == k.a[0].data,
+        "conformer kernel requires an aliased DOF result");
+    return ref_view<Real, 2, D>(k.energy);
+  }
+};
+
+struct CopyConformerDofsKernel : ConformerKernelBase {
   template <
       template <Device> class Ops,
       Device D,
-      typename Real,
-      typename I = int32_t>
+      class Real,
+      class I = int32_t>
   static void run(const KernelCtx& k, int64_t sampler) {
-    auto out = bind_aliased_dofs<D, Real>(k, 10);
+    using namespace pack::rotamer;
+    auto out = bind_aliased<D, Real>(k, 10);
     Views<D> in{k.a};
     auto a1 = in.template v<Real, 2>(1, {-1, 9});
     auto a2 = in.template v<I, 1>(2, {-1});
-    auto rows = a2.size(0);
     auto a6 = in.template v<I, 1>(6, {-1});
-    auto types = a6.size(0);
+    auto rows = a2.size(0), types = a6.size(0);
     auto a7 = in.template v<I, 2>(7, {types, -1});
     auto a8 = in.template v<I, 4>(8, {-1, -1, types, a7.size(1)});
     check(
         sampler >= 0 && sampler < a8.size(0),
         "conformer sampler index out of range");
-    pack::rotamer::MainchainDofCopy<TViewBinder<D>::template View, Real, I> c{
+    MainchainDofCopy<TViewBinder<D>::template View, Real, I> c{
         a2,
         in(3, {rows}),
         in(4, {rows}),
@@ -80,88 +86,83 @@ struct CopyConformerDofsKernel : KernelBase {
         int(sampler)};
     k.prepare();
     ContextManager ctx;
-    pack::rotamer::launch_copy_mainchain_dofs<Ops, D, Real>(ctx, c);
+    launch_copy_mainchain_dofs<Ops, D, Real>(ctx, c);
   }
 };
 
-struct AssignConformerChiKernel : KernelBase {
-  static constexpr uint8_t zero_mask(Device, DType) { return 0; }
+template <bool Correct>
+struct ChiConformerKernel : ConformerKernelBase {
   template <
       template <Device> class Ops,
       Device D,
-      typename Real,
-      typename I = int32_t>
+      class Real,
+      class I = int32_t>
   static void run(const KernelCtx& k) {
-    auto out = bind_aliased_dofs<D, Real>(k, 8);
+    using namespace pack::rotamer;
+    constexpr size_t off = Correct ? 1 : 0;
+    auto out = bind_aliased<D, Real>(k, 8 + off);
     Views<D> in{k.a};
     auto a1 = in.template v<Real, 2>(1, {-1, -1});
-    auto a2 = in.template v<I, 1>(2, {-1});
-    auto a6 = in.template v<I, 2>(6, {-1, -1});
-    pack::rotamer::ChiDofAssignment<TViewBinder<D>::template View, Real, I> c{
-        a2,
-        in(3, {a2.size(0)}),
-        in(4, {a1.size(0)}),
-        in(5, {a1.size(0), a1.size(1)}),
-        a1,
-        a6,
-        in(7, {a6.size(0), a6.size(1)}),
-        out};
-    k.prepare();
-    ContextManager ctx;
-    pack::rotamer::launch_assign_chi_dofs<Ops, D, Real>(ctx, c);
+    auto ar = in.template v<I, 1>(2 + off, {-1});
+    auto nr = a1.size(0), nc = a1.size(1), r = ar.size(0);
+    auto bind_tail = [&](auto at, size_t off_idx) {
+      return in(off_idx, {at.size(0), at.size(1)});
+    };
+    if constexpr (Correct) {
+      auto at = in.template v<I, 3>(7, {-1, -1, 4});
+      ChiDofCorrection<TViewBinder<D>::template View, Real, I> c{
+          ar,
+          in(4, {r}),
+          in(5, {nr}),
+          in(6, {nr, nc}),
+          a1,
+          in(2, {-1, 3}),
+          at,
+          bind_tail(at, 8),
+          out};
+      k.prepare();
+      ContextManager ctx;
+      launch_correct_chi_dofs<Ops, D, Real>(ctx, c);
+    } else {
+      auto at = in.template v<I, 2>(6, {-1, -1});
+      ChiDofAssignment<TViewBinder<D>::template View, Real, I> c{
+          ar,
+          in(3, {r}),
+          in(4, {nr}),
+          in(5, {nr, nc}),
+          a1,
+          at,
+          bind_tail(at, 7),
+          out};
+      k.prepare();
+      ContextManager ctx;
+      launch_assign_chi_dofs<Ops, D, Real>(ctx, c);
+    }
   }
 };
+using AssignConformerChiKernel = ChiConformerKernel<false>;
+using CorrectConformerChiKernel = ChiConformerKernel<true>;
 
-struct CopyConformerRowsKernel : KernelBase {
-  static constexpr uint8_t zero_mask(Device, DType) { return 0; }
+struct CopyConformerRowsKernel : ConformerKernelBase {
   template <
       template <Device> class Ops,
       Device D,
-      typename Real,
-      typename I = int32_t>
+      class Real,
+      class I = int32_t>
   static void run(const KernelCtx& k, int64_t n_rows, int64_t root_shift) {
-    auto out = bind_aliased_dofs<D, Real>(k, 5, -1);
+    using namespace pack::rotamer;
+    auto out = bind_aliased<D, Real>(k, 5, -1);
     Views<D> in{k.a};
     auto a2 = in.template v<I, 1>(2, {-1});
     auto n = a2.size(0);
     check(
         root_shift >= 0 && root_shift <= 1 && (n_rows <= 0 || n > 0),
         "invalid conformer row-copy layout");
-    pack::rotamer::ConformerRowCopy<TViewBinder<D>::template View, Real, I> c{
+    ConformerRowCopy<TViewBinder<D>::template View, Real, I> c{
         a2, in(3, {n}), in(4, {n + 1}), in(1, {-1, out.size(1)}), out};
     k.prepare();
     ContextManager ctx;
-    pack::rotamer::launch_copy_conformer_rows<Ops, D>(
-        ctx, c, n_rows, int(root_shift));
-  }
-};
-
-struct CorrectConformerChiKernel : KernelBase {
-  static constexpr uint8_t zero_mask(Device, DType) { return 0; }
-  template <
-      template <Device> class Ops,
-      Device D,
-      typename Real,
-      typename I = int32_t>
-  static void run(const KernelCtx& k) {
-    auto out = bind_aliased_dofs<D, Real>(k, 9);
-    Views<D> in{k.a};
-    auto a1 = in.template v<Real, 2>(1, {-1, -1});
-    auto a3 = in.template v<I, 1>(3, {-1});
-    auto a7 = in.template v<I, 3>(7, {-1, -1, 4});
-    pack::rotamer::ChiDofCorrection<TViewBinder<D>::template View, Real, I> c{
-        a3,
-        in(4, {a3.size(0)}),
-        in(5, {a1.size(0)}),
-        in(6, {a1.size(0), a1.size(1)}),
-        a1,
-        in(2, {-1, 3}),
-        a7,
-        in(8, {a7.size(0), a7.size(1)}),
-        out};
-    k.prepare();
-    ContextManager ctx;
-    pack::rotamer::launch_correct_chi_dofs<Ops, D, Real>(ctx, c);
+    launch_copy_conformer_rows<Ops, D>(ctx, c, n_rows, int(root_shift));
   }
 };
 
@@ -169,59 +170,60 @@ struct CorrectConformerChiKernel : KernelBase {
 // IO stages (leaf atoms, histidine tautomerization, hydrogen completion)
 // ---------------------------------------------------------------------------
 struct LeafAtomStage : StageBase {
-  template <template <Device> class Ops, Device D, typename Real, bool Bwd>
-  static void run_typed(const StageCtx& s) {
-    using I = int32_t;
-    using V = Vec<Real, 3>;
-    Views<D> in{s.a}, out{s.out};
-    auto a0 = in.template v<V, 2>(0, {-1, -1});
-    auto poses = a0.size(0), atoms = a0.size(1);
-    auto a1 = in.template v<bool, 3>(1, {poses, -1, -1});
-    auto blocks = a1.size(1), w = a1.size(2);
-    auto a5 = in.template v<Vec<I, 2>, 3>(5, {poses, blocks, -1});
-    auto ports = a5.size(2);
-    auto a6 = in.template v<I, 1>(6, {-1});
-    auto types = a6.size(0);
-    auto a12 = in.template v<Real, 2>(12, {-1, -1});
-    check(
-        (a12.size(0) == 0 && a12.size(1) == 0)
-            || (a12.size(0) == poses && a12.size(1) == atoms),
-        "leaf atom dihedrals require shape (0, 0) or (poses, atoms)");
-    // Optional selected coordinates precede the backward cotangent.
-    bool const has_selection = s.a.size() == 14 + Bwd;
-    io::details::compiled::LeafAtomContext<Real, I, D> c{
-        a0,
-        a1,
-        in(2, {poses, atoms}),
-        in(3, {poses, blocks}),
-        in(4, {poses, blocks}),
-        a5,
-        a6,
-        in(7, {types, ports, w}),
-        in(8, {types, w, 3}),
-        in(9, {types, w, 3}),
-        in(10, {types, w, 3}),
-        in(11, {types, w, 3}),
-        a12,
-        has_selection ? in.template v<V, 2>(13, {poses, atoms})
-                      : TView<V, 2, D>{}};
-    auto src = Bwd ? in.template v<V, 2>(s.a.size() - 1, {poses, atoms}) : a0;
-    auto dst = out.template v<V, 2>(0, {poses, atoms});
-    s.clear();
-    ContextManager mgr;
-    io::details::compiled::launch_pose_leaf_atoms<Bwd, Ops, D, Real, I>(
-        mgr, c, src, dst);
-  }
   template <template <Device> class Ops, Device D>
   static void run(const StageCtx& s) {
     check(
         (s.op == 0 || s.op == 1)
-            && (s.a.size() == 13 + s.op || s.a.size() == 14 + s.op)
+            && (s.a.size() == 13 + size_t(s.op)
+                || s.a.size() == 14 + size_t(s.op))
             && s.out.size() == 1,
         "invalid leaf atom execution stage");
     dispatch_real_bool(
-        require_real(s.a[0]), s.op != 0, [&](auto real, auto backward) {
-          run_typed<Ops, D, decltype(real), decltype(backward)::value>(s);
+        require_real(s.a[0]), s.op != 0, [&](auto rtag, auto btag) {
+          using Real = decltype(rtag);
+          constexpr bool Bwd = decltype(btag)::value;
+          using I = int32_t;
+          using V = Vec<Real, 3>;
+          using namespace io::details::compiled;
+          Views<D> in{s.a}, out{s.out};
+          auto a0 = in.template v<V, 2>(0, {-1, -1});
+          auto poses = a0.size(0), atoms = a0.size(1);
+          auto a1 = in.template v<bool, 3>(1, {poses, -1, -1});
+          auto blocks = a1.size(1), w = a1.size(2);
+          auto a5 = in.template v<Vec<I, 2>, 3>(5, {poses, blocks, -1});
+          auto ports = a5.size(2);
+          auto a6 = in.template v<I, 1>(6, {-1});
+          auto types = a6.size(0);
+          auto a12 = in.template v<Real, 2>(12, {-1, -1});
+          check(
+              (a12.size(0) == 0 && a12.size(1) == 0)
+                  || (a12.size(0) == poses && a12.size(1) == atoms),
+              "leaf atom dihedrals require shape (0, 0) or (poses, atoms)");
+          // Optional selected coordinates precede the backward cotangent.
+          bool const has_sel = s.a.size() == 14 + Bwd;
+          auto sel = has_sel ? in.template v<V, 2>(13, {poses, atoms})
+                             : TView<V, 2, D>{};
+          LeafAtomContext<Real, I, D> c{
+              a0,
+              a1,
+              in(2, {poses, atoms}),
+              in(3, {poses, blocks}),
+              in(4, {poses, blocks}),
+              a5,
+              a6,
+              in(7, {types, ports, w}),
+              in(8, {types, w, 3}),
+              in(9, {types, w, 3}),
+              in(10, {types, w, 3}),
+              in(11, {types, w, 3}),
+              a12,
+              sel};
+          auto src =
+              Bwd ? in.template v<V, 2>(s.a.size() - 1, {poses, atoms}) : a0;
+          auto dst = out.template v<V, 2>(0, {poses, atoms});
+          s.clear();
+          ContextManager mgr;
+          launch_pose_leaf_atoms<Bwd, Ops, D, Real, I>(mgr, c, src, dst);
         });
   }
 };
@@ -231,16 +233,15 @@ struct HistidineStage : StageBase {
   template <template <Device> class Ops, Device D, typename Real>
   static void run_typed(const StageCtx& s) {
     using I = int32_t;
+    using namespace io::details::compiled;
     Views<D> in{s.a}, out{s.out};
     auto a0 = in.template v<Vec<Real, 3>, 3>(0, {-1, -1, -1});
     auto p = a0.size(0), r = a0.size(1), n = a0.size(2);
     auto src = in.template v<I, 2>(2, {p, r});
     auto a3 = in.template v<int64_t, 1>(3, {-1});
-    auto a6 = in.template v<
-        io::details::compiled::HisAtomIndsInCanonicalOrdering<I>,
-        1>(6, {-1});
+    auto a6 = in.template v<HisAtomIndsInCanonicalOrdering<I>, 1>(6, {-1});
     check(a6.size(0) >= 1, "histidine atom table cannot be empty");
-    io::details::compiled::HisTautContext<Real, I, D> c{
+    HisTautContext<Real, I, D> c{
         a0,
         in(1, {p, r}),
         out(0, {p, r}),
@@ -250,9 +251,8 @@ struct HistidineStage : StageBase {
         a6,
         out(1, {p, r, n}),
         out(2, {p, r})};
-    int rows = score::common::checked_dispatch_product(p, r, "histidine rows");
-    int atoms =
-        score::common::checked_dispatch_product(rows, n, "histidine remapping");
+    int rows = score::common::checked_dispatch_product(p, r, "his rows");
+    int atoms = score::common::checked_dispatch_product(rows, n, "his map");
     s.clear();
     ContextManager mgr;
     LAUNCH_BOX_128;
@@ -264,7 +264,7 @@ struct HistidineStage : StageBase {
             c.his_remapping_dst_index[idx / (r * n)][(idx / n) % r][idx % n] =
                 idx % n;
         });
-    io::details::compiled::launch_resolve_his_taut<Ops, D, Real, I>(mgr, c);
+    launch_resolve_his_taut<Ops, D, Real, I>(mgr, c);
   }
   template <template <Device> class Ops, Device D>
   static void run(const StageCtx& s) {
@@ -283,71 +283,51 @@ struct HydrogenStage : StageBase {
       int Mode,
       template <Device> class Ops,
       Device D,
-      typename Real,
-      typename I>
-  static void launch_mode(const StageCtx& s) {
+      class Real,
+      class I>
+  static void launch_completion(const StageCtx& s) {
     using V = Vec<Real, 3>;
     using namespace io::details::compiled;
     Views<D> in{s.a}, out{s.out};
-    ContextManager mgr;
-    if constexpr (Mode == 3) {
-      double tol = bitcast_double(s.extent);
-      check(
-          std::isfinite(tol) && tol >= 0,
-          "invalid hydrogen parent distance tolerance");
-      auto a0 = in.template v<V, 3>(0, {-1, -1, -1});
-      auto p = a0.size(0), r = a0.size(1), n = a0.size(2);
-      auto a3 = in.template v<int64_t, 2>(3, {-1, n});
-      HydrogenInputContext<Real, I, D> c{
-          in(1, {p, r}),
-          a0,
-          in(2, {p, r, n}),
-          a3,
-          in(4, {a3.size(0), n}),
-          Real(tol),
-          out(0, {p, r, n})};
-      s.clear();
-      launch_hydrogen_input<Ops, D>(mgr, c);
-    } else {
-      auto a0 = in.template v<V, 2>(0, {-1, -1});
-      auto p = a0.size(0), n = a0.size(1);
-      auto a1 = in.template v<I, 2>(1, {p, -1});
-      auto r = a1.size(1);
-      auto a3 = in.template v<Vec<I, 2>, 3>(3, {p, r, -1});
-      auto a4 = in.template v<I, 2>(4, {-1, a3.size(2)});
-      auto t = a4.size(0);
-      auto a5 = in.template v<bool, 3>(5, {p, r, -1});
-      auto w = a5.size(2);
-      HydrogenCompletionContext<Real, I, D> c{
-          a0,
-          a1,
-          in(2, {p, r}),
-          a3,
-          a4,
-          a5,
-          in(6, {t, w}),
-          in(7, {t, w}),
-          in(8, {t, w, 3}),
-          in(9, {t, w}),
-          in(10, {t, w}),
-          in(11, {t, w, 3}),
-          in(12, {t, w})};
-      auto o0 = out.template v<V, 2>(0, {p, n});
-      TView<V, 2, D> weights, dir, wout;
-      TView<Real, 2, D> ddir, dout;
-      if constexpr (Mode > 0) {
-        weights = in(13, {p, n});
-        dout = out(1, {t, w});
-      }
-      if constexpr (Mode == 2) {
-        dir = in(14, {p, n});
-        ddir = in(15, {t, w});
-        wout = out(2, {p, n});
-      }
-      s.clear();
-      launch_hydrogen_completion<Mode, Ops, D>(
-          mgr, c, weights, dir, ddir, o0, dout, wout);
+    auto a0 = in.template v<V, 2>(0, {-1, -1});
+    auto p = a0.size(0), n = a0.size(1);
+    auto a1 = in.template v<I, 2>(1, {p, -1});
+    auto r = a1.size(1);
+    auto a3 = in.template v<Vec<I, 2>, 3>(3, {p, r, -1});
+    auto a4 = in.template v<I, 2>(4, {-1, a3.size(2)});
+    auto t = a4.size(0);
+    auto a5 = in.template v<bool, 3>(5, {p, r, -1});
+    auto w = a5.size(2);
+    HydrogenCompletionContext<Real, I, D> c{
+        a0,
+        a1,
+        in(2, {p, r}),
+        a3,
+        a4,
+        a5,
+        in(6, {t, w}),
+        in(7, {t, w}),
+        in(8, {t, w, 3}),
+        in(9, {t, w}),
+        in(10, {t, w}),
+        in(11, {t, w, 3}),
+        in(12, {t, w})};
+    auto o0 = out.template v<V, 2>(0, {p, n});
+    TView<V, 2, D> weights, dir, wout;
+    TView<Real, 2, D> ddir, dout;
+    if constexpr (Mode > 0) {
+      weights = in(13, {p, n});
+      dout = out(1, {t, w});
     }
+    if constexpr (Mode == 2) {
+      dir = in(14, {p, n});
+      ddir = in(15, {t, w});
+      wout = out(2, {p, n});
+    }
+    s.clear();
+    ContextManager mgr;
+    launch_hydrogen_completion<Mode, Ops, D>(
+        mgr, c, weights, dir, ddir, o0, dout, wout);
   }
   template <template <Device> class Ops, Device D, typename I = int32_t>
   static void run(const StageCtx& s) {
@@ -358,19 +338,33 @@ struct HydrogenStage : StageBase {
         "invalid hydrogen execution stage");
     dispatch_real(require_real(s.a[0]), [&](auto real) {
       using Real = decltype(real);
-      switch (s.op) {
-        case 0:
-          launch_mode<0, Ops, D, Real, I>(s);
-          break;
-        case 1:
-          launch_mode<1, Ops, D, Real, I>(s);
-          break;
-        case 2:
-          launch_mode<2, Ops, D, Real, I>(s);
-          break;
-        case 3:
-          launch_mode<3, Ops, D, Real, I>(s);
-          break;
+      if (s.op == 3) {
+        using namespace io::details::compiled;
+        double tol = bitcast_double(s.extent);
+        check(
+            std::isfinite(tol) && tol >= 0,
+            "invalid hydrogen parent distance tolerance");
+        Views<D> in{s.a}, out{s.out};
+        auto a0 = in.template v<Vec<Real, 3>, 3>(0, {-1, -1, -1});
+        auto p = a0.size(0), r = a0.size(1), n = a0.size(2);
+        auto a3 = in.template v<int64_t, 2>(3, {-1, n});
+        HydrogenInputContext<Real, I, D> c{
+            in(1, {p, r}),
+            a0,
+            in(2, {p, r, n}),
+            a3,
+            in(4, {a3.size(0), n}),
+            Real(tol),
+            out(0, {p, r, n})};
+        s.clear();
+        ContextManager mgr;
+        launch_hydrogen_input<Ops, D>(mgr, c);
+      } else if (s.op == 0) {
+        launch_completion<0, Ops, D, Real, I>(s);
+      } else if (s.op == 1) {
+        launch_completion<1, Ops, D, Real, I>(s);
+      } else {
+        launch_completion<2, Ops, D, Real, I>(s);
       }
     });
   }
@@ -379,114 +373,92 @@ struct HydrogenStage : StageBase {
 // ---------------------------------------------------------------------------
 // Armijo segmented line-search stage
 // ---------------------------------------------------------------------------
+template <class T, Device D, size_t... K>
+auto span_views_1d(TensorSpan sp, size_t off, std::index_sequence<K...>) {
+  return std::make_tuple(ref_view<T, 1, D>(sp[off + K])...);
+}
+
 struct ArmijoStage : StageBase {
   static int fill(int64_t, size_t, bool) { return -1; }
-  template <template <Device> class Ops, Device D, typename Real, typename Int>
-  static void run_typed(const StageCtx& s, double first, double second) {
-    using namespace tmol::optimization;
-    auto rd = ElemSpec<Real>::dtype, id = ElemSpec<Int>::dtype,
-         bd = DType::Bool;
-    auto n = s.a[1].shape[0];
-    auto iv = [&](const TensorRef& b) {
-      require_shape(b, id, {n});
-      return ref_view<Int, 1, D>(b);
-    };
-    auto rv = [&](const TensorRef& b) {
-      require_shape(b, rd, {n});
-      return ref_view<Real, 1, D>(b);
-    };
-    auto bv = [&](const TensorRef& b) {
-      require_shape(b, bd, {n});
-      return ref_view<bool, 1, D>(b);
-    };
-    ContextManager ctx;
-    switch (s.op) {
-      case 0: {
-        auto a0 = bv(s.a[0]), o0_ok = a0;
-        auto a1 = rv(s.a[1]), o0 = rv(s.out[0]);
-        (void)o0_ok;
-        s.clear();
-        launch_armijo_start<Ops, D, Real>(ctx, a0, a1, o0);
-        break;
-      }
-      case 1: {
-        auto a0 = bv(s.a[0]);
-        auto a1 = rv(s.a[1]), a2 = rv(s.a[2]), a3 = rv(s.a[3]), a4 = rv(s.a[4]);
-        auto o0 = rv(s.out[0]), o1 = rv(s.out[1]);
-        auto o2 = iv(s.out[2]);
-        auto o3 = bv(s.out[3]);
-        s.clear();
-        launch_armijo_classify<Ops, D, Real>(
-            ctx, a0, a1, a2, a3, a4, Real(first), Real(second), o0, o1, o2, o3);
-        break;
-      }
-      case 2: {
-        auto a0 = iv(s.a[0]);
-        auto a1 = rv(s.a[1]), a2 = rv(s.a[2]), o0 = rv(s.out[0]);
-        s.clear();
-        launch_armijo_trial<Ops, D, Real>(ctx, a0, a1, a2, Real(first), o0);
-        break;
-      }
-      case 3: {
-        auto a0 = iv(s.a[0]);
-        auto a1 = rv(s.a[1]), a2 = rv(s.a[2]), a3 = rv(s.a[3]), a4 = rv(s.a[4]),
-             a5 = rv(s.a[5]), a6 = rv(s.a[6]), a7 = rv(s.a[7]);
-        auto o0 = rv(s.out[0]), o1 = rv(s.out[1]);
-        auto o2 = iv(s.out[2]);
-        auto o3 = bv(s.out[3]), o4 = bv(s.out[4]);
-        s.clear();
-        launch_armijo_update<Ops, D, Real>(
-            ctx,
-            a0,
-            a1,
-            a2,
-            a3,
-            a4,
-            a5,
-            a6,
-            a7,
-            Real(first),
-            Real(second),
-            o0,
-            o1,
-            o2,
-            o3,
-            o4);
-        break;
-      }
-      case 4: {
-        auto a0 = iv(s.a[0]);
-        auto a1 = rv(s.a[1]), a2 = rv(s.a[2]), a3 = rv(s.a[3]);
-        auto a4 = bv(s.a[4]);
-        auto o0 = rv(s.out[0]);
-        auto o1 = bv(s.out[1]);
-        s.clear();
-        launch_armijo_finalize<Ops, D, Real>(
-            ctx, a0, a1, a2, a3, a4, Real(first), o0, o1);
-        break;
-      }
-    }
-  }
   template <template <Device> class Ops, Device D>
   static void run(const StageCtx& s, double first, double second) {
-    constexpr size_t nin[] = {2, 5, 3, 8, 5}, nout[] = {1, 4, 1, 5, 2};
+    constexpr const char* in_sig[] = {
+        "br", "brrrr", "irr", "irrrrrrr", "irrrb"};
+    constexpr const char* out_sig[] = {"r", "rrib", "r", "rribb", "rb"};
     check(
-        s.op >= 0 && s.op < 5 && s.a.size() == nin[s.op]
-            && s.out.size() == nout[s.op] && s.extent == 0 && s.width == 0
-            && std::isfinite(first) && std::isfinite(second),
+        s.op >= 0 && s.op < 5 && s.a.size() == std::strlen(in_sig[s.op])
+            && s.out.size() == std::strlen(out_sig[s.op]) && s.extent == 0
+            && s.width == 0 && std::isfinite(first) && std::isfinite(second),
         "invalid Armijo transition operands");
     auto real = require_real(s.a[1], "Armijo transition requires float32/64");
-    auto itype = s.op == 1   ? s.out[2].dtype
-                 : s.op >= 2 ? s.a[0].dtype
-                             : DType::I32;
+    auto itype =
+        s.op == 1 ? s.out[2].dtype : (s.op >= 2 ? s.a[0].dtype : DType::I32);
     check(
         itype == DType::I32 || itype == DType::I64,
         "Armijo status requires int32/64");
     require_shape(s.a[1], real, {-1});
     dispatch_real_bool(real, itype == DType::I64, [&](auto rtag, auto wide) {
+      using namespace tmol::optimization;
       using Real = decltype(rtag);
       using Int = std::conditional_t<decltype(wide)::value, int64_t, int32_t>;
-      run_typed<Ops, D, Real, Int>(s, first, second);
+      auto n = s.a[1].shape[0];
+      auto check_span = [&](TensorSpan sp, const char* sig) {
+        for (size_t i = 0; sig[i]; ++i) {
+          DType dt = sig[i] == 'r'
+                         ? ElemSpec<Real>::dtype
+                         : (sig[i] == 'i' ? ElemSpec<Int>::dtype : DType::Bool);
+          require_shape(sp[i], dt, {n});
+        }
+      };
+      check_span(s.a, in_sig[s.op]);
+      check_span(s.out, out_sig[s.op]);
+      s.clear();
+      auto r = [&](int k) { return ref_view<Real, 1, D>(s.a[k]); };
+      auto i = [&](int k) { return ref_view<Int, 1, D>(s.a[k]); };
+      auto b = [&](int k) { return ref_view<bool, 1, D>(s.a[k]); };
+      auto ro = [&](int k) { return ref_view<Real, 1, D>(s.out[k]); };
+      auto io = [&](int k) { return ref_view<Int, 1, D>(s.out[k]); };
+      auto bo = [&](int k) { return ref_view<bool, 1, D>(s.out[k]); };
+      ContextManager ctx;
+      if (s.op == 0)
+        launch_armijo_start<Ops, D, Real>(ctx, b(0), r(1), ro(0));
+      else if (s.op == 1)
+        std::apply(
+            [&](auto... x) {
+              launch_armijo_classify<Ops, D, Real>(
+                  ctx,
+                  b(0),
+                  x...,
+                  Real(first),
+                  Real(second),
+                  ro(0),
+                  ro(1),
+                  io(2),
+                  bo(3));
+            },
+            span_views_1d<Real, D>(s.a, 1, std::make_index_sequence<4>{}));
+      else if (s.op == 2)
+        launch_armijo_trial<Ops, D, Real>(
+            ctx, i(0), r(1), r(2), Real(first), ro(0));
+      else if (s.op == 3)
+        std::apply(
+            [&](auto... x) {
+              launch_armijo_update<Ops, D, Real>(
+                  ctx,
+                  i(0),
+                  x...,
+                  Real(first),
+                  Real(second),
+                  ro(0),
+                  ro(1),
+                  io(2),
+                  bo(3),
+                  bo(4));
+            },
+            span_views_1d<Real, D>(s.a, 1, std::make_index_sequence<7>{}));
+      else
+        launch_armijo_finalize<Ops, D, Real>(
+            ctx, i(0), r(1), r(2), r(3), b(4), Real(first), ro(0), bo(1));
     });
   }
 };
@@ -514,9 +486,8 @@ struct KinematicWorkspace {
   using Sum = Eigen::Matrix<SumReal, 6, 1>;
   PackedWorkspace storage;
   Sum* forces = nullptr;
-  KinematicWorkspace(int64_t nodes, HostGenerations gens, void* data = nullptr)
+  KinematicWorkspace(int64_t nodes, HostGenerations, void* data = nullptr)
       : storage(data) {
-    (void)gens;
     check(
         nodes >= 0 && nodes <= INT32_MAX, "kinematic node count exceeds int32");
     if constexpr (Derivative) forces = storage.take<Sum>(nodes);
@@ -531,10 +502,10 @@ void execute_kinematic_scan(
     const int32_t* gen_ptr,
     size_t gen_len) {
   using I = int32_t;
-  using Transform = kinematics::KinTransform<Real>;
-  using Dofs = kinematics::KinDofs<Real>;
-  using Coord = kinematics::KinCoord<Real>;
-  using Forest = kinematics::KinForestParams<I>;
+  using namespace kinematics;
+  using Transform = KinTransform<Real>;
+  using Dofs = KinDofs<Real>;
+  using Coord = KinCoord<Real>;
   using Work = KinematicWorkspace<D, Real, Derivative>;
   constexpr size_t off = Derivative ? 2 : 0;
   check(
@@ -555,12 +526,9 @@ void execute_kinematic_scan(
   auto workspace = out[Derivative ? 0 : 1];
   Work work(count, gens, workspace.data);
   require_shape(workspace, DType::U8, {int64_t(work.storage.size_bytes())});
-  check(
-      !workspace.size_bytes()
-          || reinterpret_cast<uintptr_t>(workspace.data)
-                     % alignof(typename Work::Sum)
-                 == 0,
-      "kinematic workspace is misaligned");
+  if (workspace.size_bytes())
+    require_aligned<typename Work::Sum>(
+        workspace.data, "kinematic workspace is misaligned");
   auto transforms = Derivative ? args[1] : out[0];
   require_shape(transforms, real, {count, 16});
   if constexpr (Derivative) {
@@ -570,51 +538,43 @@ void execute_kinematic_scan(
     require_shape(result, real, {count, 3});
   }
   if (!count) return;
-  check(
-      reinterpret_cast<uintptr_t>(transforms.data) % alignof(Transform) == 0,
-      "kinematic transform buffer is misaligned");
+  require_aligned<Transform>(
+      transforms.data, "kinematic transform buffer is misaligned");
   auto dofs = ref_view<Dofs, 1, D>(args[off]);
-  auto tree = ref_view<Forest, 1, D>(args[off + 1]);
+  auto tree = ref_view<KinForestParams<I>, 1, D>(args[off + 1]);
   auto nodes = ref_view<I, 1, D>(args[off + 2]);
   auto scans = ref_view<I, 1, D>(args[off + 3]);
   auto hts = ref_view<Transform, 1, D>(transforms);
-  if constexpr (D == Device::CUDA) {
+  auto coord = ref_view<Coord, 1, D>(Derivative ? args[0] : result);
+  auto run_scan = [&](auto fwd, auto bwd) {
+    if constexpr (Derivative) {
+      auto f = contiguous_view<typename Work::Sum, 1, D>(work.forces, {count});
+      auto out_dofs = ref_view<Dofs, 1, D>(result);
+      bwd(coord, hts, dofs, nodes, scans, gens, tree, f, out_dofs);
+    } else {
+      fwd(dofs, nodes, scans, gens, tree, hts, coord);
+    }
+  };
 #ifdef __CUDACC__
-    cudaStream_t stream = detail::tu_cuda_stream();
-    if constexpr (Derivative) {
-      auto forces =
-          contiguous_view<typename Work::Sum, 1, D>(work.forces, {count});
-      auto dx = ref_view<Coord, 1, D>(args[0]);
-      auto ddofs = ref_view<Dofs, 1, D>(result);
-      kinematics::kin_derivatives_cuda_native<Real, I, typename Work::SumReal>(
-          stream, dx, hts, dofs, nodes, scans, gens, tree, forces, ddofs);
-    } else {
-      auto xyz = ref_view<Coord, 1, D>(result);
-      kinematics::forward_kinematics_cuda_native<Real, I>(
-          stream, dofs, nodes, scans, gens, tree, hts, xyz);
-    }
-    detail::check_cuda(cudaGetLastError());
-#else
-    throw std::runtime_error("CUDA kinematic scan compiled without CUDA");
-#endif
-  } else {
-#ifndef __CUDACC__
-    if constexpr (Derivative) {
-      auto forces =
-          contiguous_view<typename Work::Sum, 1, D>(work.forces, {count});
-      auto dx = ref_view<Coord, 1, D>(args[0]);
-      auto ddofs = ref_view<Dofs, 1, D>(result);
-      kinematics::kin_derivatives_cpu_native<Real, I>(
-          dx, hts, dofs, nodes, scans, gens, tree, forces, ddofs);
-    } else {
-      auto xyz = ref_view<Coord, 1, D>(result);
-      kinematics::forward_kinematics_cpu_native<Real, I>(
-          dofs, nodes, scans, gens, tree, hts, xyz);
-    }
-#else
+  if constexpr (D != Device::CUDA)
     throw std::runtime_error("CPU kinematic scan called from CUDA TU");
-#endif
+  else {
+    auto s = detail::tu_cuda_stream();
+    run_scan(
+        [&](auto... x) { forward_kinematics_cuda_native<Real, I>(s, x...); },
+        [&](auto... x) {
+          kin_derivatives_cuda_native<Real, I, typename Work::SumReal>(s, x...);
+        });
+    detail::check_cuda(cudaGetLastError());
   }
+#else
+  if constexpr (D == Device::CUDA)
+    throw std::runtime_error("CUDA kinematic scan compiled without CUDA");
+  else
+    run_scan(
+        [](auto... x) { forward_kinematics_cpu_native<Real, I>(x...); },
+        [](auto... x) { kin_derivatives_cpu_native<Real, I>(x...); });
+#endif
 }
 
 template <Device D>
@@ -629,14 +589,11 @@ inline uint64_t kinematic_workspace_bytes(
         || (bits != 32 && bits != 64) || (derivative != 0 && derivative != 1))
       return UINT64_MAX;
     auto gens = generation_view(generations, size_t(generation_count) * 2);
-    return dispatch_real_bool(
-        bits == 32 ? DType::F32 : DType::F64,
-        derivative != 0,
-        [&](auto real, auto deriv) -> uint64_t {
-          return KinematicWorkspace<D, decltype(real), decltype(deriv)::value>(
-                     count, gens)
-              .storage.size_bytes();
-        });
+    auto dt = bits == 32 ? DType::F32 : DType::F64;
+    return dispatch_real_bool(dt, derivative != 0, [&](auto r, auto b) {
+      using WS = KinematicWorkspace<D, decltype(r), decltype(b)::value>;
+      return uint64_t(WS(count, gens).storage.size_bytes());
+    });
   } catch (...) {
     return UINT64_MAX;
   }
@@ -658,36 +615,27 @@ struct InverseKinematicsKernel : KernelBase {
   template <template <Device> class Ops, Device D, typename Real>
   static void run(const KernelCtx& k) {
     using I = int32_t;
-    using Transform = kinematics::KinTransform<Real>;
+    using namespace kinematics;
+    using Transform = KinTransform<Real>;
     check(
         k.a.size() == 6 && !k.gradient,
         "inverse kinematics expects coordinates and five forest arrays");
     auto dt = ElemSpec<Real>::dtype;
     require_shape(k.a[0], dt, {-1, 3});
-    auto count = k.a[0].shape[0];
+    auto n = k.a[0].shape[0];
     Views<D> in{k.a};
-    auto a1 = in.template v<I, 1>(1, {count});
-    auto a2 = in.template v<I, 1>(2, {count});
-    auto a3 = in.template v<I, 1>(3, {count});
-    auto a4 = in.template v<I, 1>(4, {count});
-    auto a5 = in.template v<I, 1>(5, {count});
-    require_shape(k.energy, dt, {count, 9});
-    k.prepare(workspace_bytes<Real>(count));
-    check(
-        reinterpret_cast<uintptr_t>(k.workspace->data) % alignof(Transform)
-            == 0,
-        "kinematic transform workspace is misaligned");
+    auto iv = [&](size_t j) { return in.template v<I, 1>(j, {n}); };
+    auto a1 = iv(1), a2 = iv(2), a3 = iv(3), a4 = iv(4), a5 = iv(5);
+    require_shape(k.energy, dt, {n, 9});
+    k.prepare(workspace_bytes<Real>(n));
+    require_aligned<Transform>(
+        k.workspace->data, "kinematic transform workspace is misaligned");
     ContextManager ctx;
-    kinematics::inverse_kinematics_native<Ops, D, Real, I>(
-        ctx,
-        ref_view<kinematics::KinCoord<Real>, 1, D>(k.a[0]),
-        a1,
-        a2,
-        a3,
-        a4,
-        a5,
-        contiguous_view<Transform, 1, D>(k.workspace->data, {count}),
-        ref_view<kinematics::KinDofs<Real>, 1, D>(k.energy));
+    auto coords = ref_view<KinCoord<Real>, 1, D>(k.a[0]);
+    auto ws = contiguous_view<Transform, 1, D>(k.workspace->data, {n});
+    auto dofs = ref_view<KinDofs<Real>, 1, D>(k.energy);
+    inverse_kinematics_native<Ops, D, Real, I>(
+        ctx, coords, a1, a2, a3, a4, a5, ws, dofs);
   }
 };
 
@@ -698,23 +646,34 @@ struct InverseKinematicsKernel : KernelBase {
 template <typename T, size_t N, Device D>
 struct SamplingExternalPack {};
 
+template <typename T>
+using ScanWS = score::common::SegmentedScanWorkspace<T, Device::CUDA>;
+
+template <typename T>
+inline TView<T, 1, Device::CUDA> cuda_vec1(T* ptr, int64_t n) {
+  return contiguous_view<T, 1, Device::CUDA>(ptr, {n});
+}
+
+template <typename Real, size_t... K>
+auto make_sampling_inputs(Views<Device::CUDA> in, std::index_sequence<K...>) {
+  return pack::rotamer::dunbrack::
+      DunbrackSamplingInputs<Real, int32_t, Device::CUDA>{in(K)...};
+}
+
 template <typename Real>
 auto bind_sampling_inputs(TensorSpan a) {
-  Views<Device::CUDA> in{a};
-  pack::rotamer::dunbrack::DunbrackSamplingInputs<Real, int32_t, Device::CUDA>
-      res{in(0),  in(1),  in(2),  in(3),  in(4),  in(5),  in(6),
-          in(7),  in(8),  in(9),  in(10), in(11), in(12), in(13),
-          in(14), in(15), in(16), in(17), in(18), in(19), in(20),
-          in(21), in(22), in(23), in(24), in(25), in(26)};
-  auto count = res.nchi_for_buildable_restype.size(0);
+  auto res = make_sampling_inputs<Real>(
+      Views<Device::CUDA>{a}, std::make_index_sequence<27>{});
+  auto n = res.nchi_for_buildable_restype.size(0);
+  for (int64_t sz :
+       {res.bubl_and_rottable_set_for_buildable_restype.size(0),
+        res.prob_cumsum_limit_for_buildable_restype.size(0),
+        res.chi_expansion_for_buildable_restype.size(0),
+        res.non_dunbrack_expansion_for_buildable_restype.size(0),
+        res.non_dunbrack_expansion_counts_for_buildable_restype.size(0)})
+    check(sz == n, "sampling request extents differ");
   check(
-      res.bubl_and_rottable_set_for_buildable_restype.size(0) == count
-          && res.bubl_and_rottable_set_for_buildable_restype.size(1) == 2
-          && res.prob_cumsum_limit_for_buildable_restype.size(0) == count
-          && res.chi_expansion_for_buildable_restype.size(0) == count
-          && res.non_dunbrack_expansion_for_buildable_restype.size(0) == count
-          && res.non_dunbrack_expansion_counts_for_buildable_restype.size(0)
-                 == count
+      res.bubl_and_rottable_set_for_buildable_restype.size(1) == 2
           && res.ndihe_for_res.size(0) == res.dihedral_offset_for_res.size(0),
       "sampling request extents differ");
   return res;
@@ -724,8 +683,8 @@ template <typename Real>
 struct SamplingWorkspace {
   PackedWorkspace storage;
   using I = int32_t;
-  score::common::SegmentedScanWorkspace<I, Device::CUDA> integer_scan;
-  score::common::SegmentedScanWorkspace<Real, Device::CUDA> real_scan;
+  ScanWS<I> integer_scan;
+  ScanWS<Real> real_scan;
   I *starts, *boundaries, *identities, *keep, *prefix;
   Real *probability, *probability_prefix;
 
@@ -738,28 +697,23 @@ struct SamplingWorkspace {
         "sampling workspace extent exceeds int32");
     auto sizes = portable::scan_workspace_sizes<int>(
         count + std::max<int64_t>(segments, 1), 128, 2);
-    auto one = [&](auto* ptr, int n) {
-      return contiguous_view<
-          std::remove_pointer_t<decltype(ptr)>,
-          1,
-          Device::CUDA>(ptr, {n});
+    auto take_scan = [&](auto tag) {
+      using T = decltype(tag);
+      return ScanWS<T>{
+          cuda_vec1(storage.take<T>(sizes[1]), sizes[1]),
+          cuda_vec1(storage.take<I>(sizes[1]), sizes[1]),
+          cuda_vec1(storage.take<I>(sizes[2]), sizes[2])};
     };
     starts = storage.take<I>(1);
     boundaries = storage.take<I>(count);
-    integer_scan = {
-        one(storage.take<I>(sizes[1]), sizes[1]),
-        one(storage.take<I>(sizes[1]), sizes[1]),
-        one(storage.take<I>(sizes[2]), sizes[2])};
+    integer_scan = take_scan(I{});
     if (!emit) {
       identities = storage.take<I>(count);
       keep = storage.take<I>(count);
       prefix = storage.take<I>(count);
       probability = storage.take<Real>(count);
       probability_prefix = storage.take<Real>(count);
-      real_scan = {
-          one(storage.take<Real>(sizes[1]), sizes[1]),
-          one(storage.take<I>(sizes[1]), sizes[1]),
-          one(storage.take<I>(sizes[2]), sizes[2])};
+      real_scan = take_scan(Real{});
     }
   }
 };
@@ -767,7 +721,7 @@ struct SamplingWorkspace {
 struct SamplingContext : ContextManager {
   cudaStream_t stream;
   int32_t* starts;
-  score::common::SegmentedScanWorkspace<int32_t, Device::CUDA> scan_workspace;
+  ScanWS<int32_t> scan_workspace;
   template <typename Real>
   SamplingContext(cudaStream_t s, SamplingWorkspace<Real>& work)
       : stream(s), starts(work.starts), scan_workspace(work.integer_scan) {
@@ -793,18 +747,10 @@ struct SamplingKernelOps : KernelOps<D> {
   }
   template <portable::scan_type Scan, typename Op>
   static void scan(
-      SamplingContext& ctx, int32_t* src, int32_t* dst, int count, Op op) {
+      SamplingContext& ctx, int32_t* src, int32_t* dst, int n, Op op) {
     static_assert(Scan == portable::scan_type::inclusive);
     segmented_scan_into<Scan>(
-        ctx,
-        src,
-        ctx.starts,
-        dst,
-        count,
-        1,
-        op,
-        int32_t(0),
-        ctx.scan_workspace);
+        ctx, src, ctx.starts, dst, n, 1, op, 0, ctx.scan_workspace);
   }
 };
 
@@ -813,7 +759,8 @@ void execute_sampling(
     cudaStream_t stream, TensorSpan a, TensorSpan out, int64_t count) {
   using I = int32_t;
   constexpr auto D = Device::CUDA;
-  using Sampler = pack::rotamer::dunbrack::NativeDunbrackChiSampler<
+  using namespace pack::rotamer::dunbrack;
+  using Sampler = NativeDunbrackChiSampler<
       Ops,
       D,
       Real,
@@ -835,10 +782,7 @@ void execute_sampling(
   auto workspace = out[out.size() - 1];
   SamplingWorkspace<Real> work(count, nr, Emit, workspace.data);
   require_workspace(workspace, work.storage.size_bytes());
-  auto one = [&](auto* p) {
-    return contiguous_view<std::remove_pointer_t<decltype(p)>, 1, D>(
-        p, {count});
-  };
+  auto one = [&](auto* p) { return cuda_vec1(p, count); };
   if constexpr (Emit) {
     auto offsets = av.template v<I, 1>(31, {nr});
     auto brt = ov.template v<I, 1>(0, {count});
@@ -885,28 +829,33 @@ struct HostArray {
 
 template <typename T>
 struct HostElement;
-#define TMOL_HOST_ELEM(T, Code, Lanes)                          \
+#define TMOL_HOST_ELEM(T, Code, Lanes, Scalar)                  \
   template <>                                                   \
   struct HostElement<T> {                                       \
     static constexpr int32_t scalar_type = Code, lanes = Lanes; \
+    static constexpr bool is_scalar = Scalar;                   \
   }
-TMOL_HOST_ELEM(int32_t, 1, 1);
-TMOL_HOST_ELEM(bool, 2, 1);
-TMOL_HOST_ELEM(float, 3, 1);
-TMOL_HOST_ELEM(double, 4, 1);
-TMOL_HOST_ELEM(int64_t, 5, 1);
-TMOL_HOST_ELEM(UnresolvedAtomID<int32_t>, 1, 3);
+TMOL_HOST_ELEM(int32_t, 1, 1, true);
+TMOL_HOST_ELEM(bool, 2, 1, true);
+TMOL_HOST_ELEM(float, 3, 1, true);
+TMOL_HOST_ELEM(double, 4, 1, true);
+TMOL_HOST_ELEM(int64_t, 5, 1, true);
+TMOL_HOST_ELEM(UnresolvedAtomID<int32_t>, 1, 3, false);
 #undef TMOL_HOST_ELEM
 template <typename T, int N>
 struct HostElement<Vec<T, N>> {
-  static_assert(sizeof(Vec<T, N>) == N * sizeof(T));
+  static_assert(
+      HostElement<T>::is_scalar && sizeof(Vec<T, N>) == N * sizeof(T));
   static constexpr int32_t scalar_type = HostElement<T>::scalar_type, lanes = N;
+  static constexpr bool is_scalar = false;
 };
 template <typename T, int N, int Options, int MaxRows>
 struct HostElement<Eigen::Matrix<T, N, 1, Options, MaxRows, 1>> {
   static_assert(
-      sizeof(Eigen::Matrix<T, N, 1, Options, MaxRows, 1>) == N * sizeof(T));
+      HostElement<T>::is_scalar
+      && sizeof(Eigen::Matrix<T, N, 1, Options, MaxRows, 1>) == N * sizeof(T));
   static constexpr int32_t scalar_type = HostElement<T>::scalar_type, lanes = N;
+  static constexpr bool is_scalar = false;
 };
 
 inline size_t host_array_size(const HostArray& a) {
@@ -1043,9 +992,14 @@ void invoke_host(
   out.capture(std::apply([&](auto... v) { return op(ctx, v...); }, args));
 }
 
+template <typename T>
+using Host1D = OwnedHostTensor<T, 1, Device::CPU>;
+template <typename T, size_t N = 1>
+using CpuView = TView<T, N, Device::CPU>;
+
 inline auto annealing_phase_seeds(ContextManager&, int64_t seed, int64_t call) {
   check(call >= 0, "annealing seed call must be nonnegative");
-  auto res = OwnedHostTensor<int64_t, 1, Device::CPU>::empty({3});
+  auto res = Host1D<int64_t>::empty({3});
   for (uint64_t phase = 0; phase < 3; ++phase) {
     auto w =
         portable::Philox4x32_10(uint64_t(seed), phase, uint64_t(call)).next4();
@@ -1058,12 +1012,13 @@ inline auto annealing_phase_seeds(ContextManager&, int64_t seed, int64_t call) {
 template <typename Real>
 auto host_inverse_kinematics(
     ContextManager& ctx,
-    TView<kinematics::KinCoord<Real>, 1, Device::CPU> coords,
-    TView<int32_t, 1, Device::CPU> parent,
-    TView<int32_t, 1, Device::CPU> fx,
-    TView<int32_t, 1, Device::CPU> fy,
-    TView<int32_t, 1, Device::CPU> fz,
-    TView<int32_t, 1, Device::CPU> kinds) {
+    CpuView<kinematics::KinCoord<Real>> coords,
+    CpuView<int32_t> parent,
+    CpuView<int32_t> fx,
+    CpuView<int32_t> fy,
+    CpuView<int32_t> fz,
+    CpuView<int32_t> kinds) {
+  using namespace kinematics;
   auto n = coords.size(0);
   for (auto idx : {parent, fx, fy, fz, kinds})
     check(idx.size(0) == n, "inverse forest and coordinate extents differ");
@@ -1072,38 +1027,32 @@ auto host_inverse_kinematics(
       check(idx[i] >= 0 && idx[i] < n, "inverse forest index is out of bounds");
     check(kinds[i] >= 0 && kinds[i] <= 2, "invalid inverse forest node type");
   }
-  using T = kinematics::KinTransform<Real>;
-  using Dofs = kinematics::KinDofs<Real>;
-  auto scratch = OwnedHostTensor<T, 1, Device::CPU>::full({n}, T::Zero());
-  auto res = OwnedHostTensor<Dofs, 1, Device::CPU>::full({n}, Dofs::Zero());
-  kinematics::inverse_kinematics_native<
-      kinematics::HostPoseOperations,
-      Device::CPU,
-      Real,
-      int32_t>(ctx, coords, parent, fx, fy, fz, kinds, scratch.view, res.view);
+  using T = KinTransform<Real>;
+  using Dofs = KinDofs<Real>;
+  auto scratch = Host1D<T>::full({n}, T::Zero());
+  auto res = Host1D<Dofs>::full({n}, Dofs::Zero());
+  inverse_kinematics_native<HostPoseOperations, Device::CPU, Real, int32_t>(
+      ctx, coords, parent, fx, fy, fz, kinds, scratch.view, res.view);
   return res;
 }
 
 inline auto sampling_host_layout(
     ContextManager&,
-    TView<int32_t, 2, Device::CPU> types,
-    TView<int64_t, 1, Device::CPU> lib_counts,
-    TView<int32_t, 1, Device::CPU> chi_counts) {
+    CpuView<int32_t, 2> types,
+    CpuView<int64_t> lib_counts,
+    CpuView<int32_t> chi_counts) {
   auto l = pack::rotamer::dunbrack::prepare_dunbrack_sampling_layout(
       types, lib_counts, chi_counts);
-  auto dims = OwnedHostTensor<int32_t, 1, Device::CPU>::empty({2});
+  auto dims = Host1D<int32_t>::empty({2});
   dims.view[0] = l.n_possible_rotamers;
   dims.view[1] = l.max_n_chi;
   return std::make_tuple(l.possible_counts, l.possible_offsets, dims);
 }
 
 inline auto sampling_host_offsets(
-    ContextManager& ctx,
-    TView<int32_t, 1, Device::CPU> counts,
-    int64_t budget) {
-  auto offsets =
-      OwnedHostTensor<int32_t, 1, Device::CPU>::empty({counts.size(0)});
-  auto total = OwnedHostTensor<int32_t, 1, Device::CPU>::empty({1});
+    ContextManager& ctx, CpuView<int32_t> counts, int64_t budget) {
+  auto offsets = Host1D<int32_t>::empty({counts.size(0)});
+  auto total = Host1D<int32_t>::empty({1});
   total.view[0] = pack::rotamer::dunbrack::HostDunbrackSampling<
       float>::checked_sample_offsets(ctx, counts, offsets.view, budget);
   return std::make_tuple(offsets, total);

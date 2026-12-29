@@ -7,7 +7,7 @@ from typing import Any
 
 import numpy as np
 
-from tmol_core.chemical.restypes import _three2one
+from tmol_core.chemical.restypes import _ONE_LETTER_CODE
 from tmol_core.io.canonical_selection import (
     canonical_chain_endings,
     canonical_connection_errors,
@@ -34,6 +34,7 @@ from tmol_core.pose.packed_block_types import (
     _annotate_packed_block_types_w_conjugation_conns,
     _annotate_packed_block_types_w_dslf_conn_inds,
     _cached_host_array,
+    _host_annotation,
     _store_host_cache,
 )
 from tmol_core.pose.pose_stack import PoseStack
@@ -97,43 +98,32 @@ def _pad_stack_mutable(
         if fill == 0
         else b.full(shape, fill, dtype=dtype, device=device)
     )
-    converted: list[Array] = []
+    runs: list[tuple[tuple[int, ...], list[Array]]] = []
     by_tail: dict[tuple[int, ...], list[tuple[int, Array]]] = {}
-    row = 0
     all_unit = True
-    for a in values:
+    for row, a in enumerate(values):
         arr = _as_device_dtype(b, a, dtype, device)
-        converted.append(arr)
-        n = arr.shape[0]
-        if n != 1:
+        size = arr.shape
+        tail = size[1:]
+        if not runs or runs[-1][0] != tail:
+            runs.append((tail, []))
+        runs[-1][1].append(arr)
+        if size[0] != 1:
             all_unit = False
-        by_tail.setdefault(arr.shape[1:], []).append((row, arr))
-        row += n
+        elif all_unit:
+            by_tail.setdefault(tail, []).append((row, arr))
     if (
         all_unit
-        and len(by_tail) < len(converted)
+        and len(by_tail) < len(values)
         and _try_strided_tail_copy(b, out, by_tail)
     ):
         return out
     row = 0
-    run_start = 0
-    run_tail: tuple[int, ...] | None = None
-    run_arrs: list[Array] = []
-    for arr in converted:
-        t_shape = arr.shape[1:]
-        if run_tail is not None and t_shape != run_tail:
-            stacked = (
-                run_arrs[0] if len(run_arrs) == 1 else b.concatenate(run_arrs, axis=0)
-            )
-            out[(slice(run_start, row), *(slice(0, d) for d in run_tail))] = stacked
-            run_start = row
-            run_arrs = []
-        run_tail = t_shape
-        run_arrs.append(arr)
-        row += arr.shape[0]
-    if run_arrs and run_tail is not None:
-        stacked = run_arrs[0] if len(run_arrs) == 1 else b.concatenate(run_arrs, axis=0)
-        out[(slice(run_start, row), *(slice(0, d) for d in run_tail))] = stacked
+    for tail, arrs in runs:
+        stacked = arrs[0] if len(arrs) == 1 else b.concatenate(arrs, axis=0)
+        end = row + stacked.shape[0]
+        out[(slice(row, end), *(slice(0, d) for d in tail))] = stacked
+        row = end
     return out
 
 
@@ -200,11 +190,6 @@ def _find_conjugated_groups(pose_stack: PoseStack) -> list[ConjugatedGroup]:
     if conj_host is not None:
         if not bool(np.any(conj_host)):
             return []
-        n_conn_host = (
-            pbt.host_data.n_conn
-            if isinstance(pbt, PackedBlockTypes)
-            else b.to_numpy(pbt.n_conn)
-        )
     else:
         if not bool(b.any(pbt.conjugation_conn)):
             _store_host_cache(
@@ -217,11 +202,11 @@ def _find_conjugated_groups(pose_stack: PoseStack) -> list[ConjugatedGroup]:
             return []
         conj_host = np.asarray(b.to_numpy(pbt.conjugation_conn), dtype=bool)
         _store_host_cache(pbt, "conjugation_conn", conj_host, pbt.conjugation_conn, b)
-        n_conn_host = (
-            pbt.host_data.n_conn
-            if isinstance(pbt, PackedBlockTypes)
-            else b.to_numpy(pbt.n_conn)
-        )
+    n_conn_host = (
+        pbt.host_data.n_conn
+        if isinstance(pbt, PackedBlockTypes)
+        else b.to_numpy(pbt.n_conn)
+    )
     return find_conjugated_groups(
         b.to_numpy(pose_stack.block_type_ind),
         b.to_numpy(pose_stack.inter_residue_connections),
@@ -329,35 +314,27 @@ class PoseStackBuilder:
                         continue
                     pid = id(p_pbt)
                     if pid not in remap_cache:
-                        if is_leading_run(
-                            p_pbt.active_block_types, pbt.active_block_types
-                        ):
-                            remap_cache[pid] = None
-                        else:
-                            remap_cache[pid] = b.from_numpy(
-                                pbt.inds_for_restypes(p_pbt.active_block_types).astype(
-                                    np.int32
-                                ),
+                        types = p_pbt.active_block_types
+                        remap_cache[pid] = (
+                            None
+                            if is_leading_run(types, pbt.active_block_types)
+                            else b.from_numpy(
+                                pbt.inds_for_restypes(types).astype(np.int32),
                                 device=dev,
                                 dtype=i32,
                             )
-                    m = remap_cache[pid]
-                    if m is None:
-                        remapped.append(bti)
-                    else:
-                        remapped.append(
-                            b.where(
-                                bti >= 0,
-                                m[b.cast(b.clip_min(bti, 0), b.idx_dtype)],
-                                -1,
-                            )
                         )
+                    m = remap_cache[pid]
+                    if m is not None:
+                        safe = b.cast(b.clip_min(bti, 0), b.idx_dtype)
+                        bti = b.where(bti >= 0, m[safe], -1)
+                    remapped.append(bti)
 
-            present_cs = [
-                p.constraint_set for p in poses if p.constraint_set is not None
-            ]
-            cs = (
-                type(present_cs[0]).concatenate(
+            cs = next(
+                (p.constraint_set for p in poses if p.constraint_set is not None), None
+            )
+            if cs is not None:
+                cs = type(cs).concatenate(
                     [
                         None if p.constraint_set is None else p.constraint_set.to(dev)
                         for p in poses
@@ -366,9 +343,6 @@ class PoseStackBuilder:
                     n_poses=n_poses,
                     pose_stack_offset=layout.pose_offsets,
                 )
-                if present_cs
-                else None
-            )
 
             def _pad(values, shape, *, fill=0, dtype=i32):
                 return _pad_stack_arrays(
@@ -413,12 +387,15 @@ class PoseStackBuilder:
         b, dev = backend_for_array(pbt.n_atoms), pbt.device
         trimmed, named_conns = find_connections_in_sequences(sequences)
 
+        active = pbt.active_block_types
         by_name: dict[str, int] = {}
-        for i, bt in enumerate(pbt.active_block_types):
-            one = _three2one(bt.name)
-            if one and one not in by_name:
-                by_name[one] = i
-        by_name.update({bt.name: i for i, bt in enumerate(pbt.active_block_types)})
+        one_letter = _ONE_LETTER_CODE.get
+        for i, bt in enumerate(active):
+            name = bt.name
+            one = one_letter(name)
+            if one:
+                by_name.setdefault(one, i)
+            by_name[name] = i  # Explicit names always override one-letter aliases.
 
         counts = [len(row) for row in trimmed]
         if not counts or not max(counts):
@@ -442,8 +419,7 @@ class PoseStackBuilder:
 
         chains = chain_ids_from_lengths(counts, max_n_res, chain_lengths)
         polymer_flags = np.array(
-            [bt.properties.polymer.is_polymer for bt in pbt.active_block_types],
-            dtype=bool,
+            [bt.properties.polymer.is_polymer for bt in active], dtype=bool
         )
         broken_np = np.zeros((n_poses, max_n_res, 2), dtype=bool)
         empty3 = np.empty((0, 3), dtype=np.int64)
@@ -459,16 +435,7 @@ class PoseStackBuilder:
             broken_np,
         )
         _annotate_packed_block_types_w_dslf_conn_inds(pbt)
-        dslf_conn_host = _cached_host_array(pbt, "canonical_dslf_conn_ind", b)
-        if dslf_conn_host is None:
-            dslf_conn_host = b.to_numpy(pbt.canonical_dslf_conn_ind)
-            _store_host_cache(
-                pbt,
-                "canonical_dslf_conn_ind",
-                dslf_conn_host,
-                pbt.canonical_dslf_conn_ind,
-                b,
-            )
+        dslf_conn_host = _host_annotation(pbt, "canonical_dslf_conn_ind", b)
         conns_np, status_np = canonical_wiring(
             kinds.astype(np.int64),
             polymeric_np,
@@ -490,9 +457,7 @@ class PoseStackBuilder:
             )
         conns = conns_np.astype(np.int32, copy=False)
         for pi, edges in enumerate(
-            resolve_connection_pairs(
-                pbt.active_block_types, sequences, kinds, named_conns
-            )
+            resolve_connection_pairs(active, sequences, kinds, named_conns)
         ):
             for left, lc, right, rc in edges:
                 connect_residues(conns, pi, left, right, lc, rc)

@@ -1,6 +1,7 @@
 """Shared atom-tree scan planning and validated native scan metadata."""
 
 from dataclasses import dataclass
+from itertools import pairwise
 import numpy
 
 from . import _native_int32, _validate_parent_tree
@@ -21,35 +22,6 @@ def _build_csr_children(parents):
     children = idx[non_root]
     order = numpy.argsort(parents[children], kind="stable")
     return starts, ends, children[order].tolist()
-
-
-def _get_children(parents):
-    nelts = int(parents.shape[0])
-    idx = numpy.arange(nelts, dtype=numpy.int32)
-    assert bool(
-        numpy.all(parents <= idx)
-    ), "Invalid kinematic tree ordering, parent index >= child index."
-
-    starts, ends, flat_children = _build_csr_children(parents)
-    parents_list = parents.tolist()
-    child_list_span = numpy.empty((nelts, 2), dtype=numpy.int32)
-    child_list_span[:, 0] = starts
-    child_list_span[:, 1] = ends
-
-    n_desc = [1] * nelts
-    for i in range(nelts - 1, 0, -1):
-        p = parents_list[i]
-        if p != i:
-            n_desc[p] += n_desc[i]
-
-    child_list = numpy.full(nelts, -1, dtype=numpy.int32)
-    if flat_children:
-        child_list[: len(flat_children)] = flat_children
-    return (
-        numpy.asarray(n_desc, dtype=numpy.int32),
-        child_list_span,
-        child_list,
-    )
 
 
 def _get_scans(parents, roots):
@@ -149,15 +121,11 @@ def _reverse_plan(nodes, scans, gens):
     gens_r[1:, 0] = n_nodes - gens[:-1, 0][::-1]
     gens_r[1:, 1] = n_scans - gens[:-1, 1][::-1]
     scans_r = numpy.zeros_like(scans)
-    gr = gens_r.tolist()
-    for i in range(len(gr) - 1):
-        start, stop = gr[i][1], gr[i + 1][1]
-        if start == stop:
-            continue
-        count = gr[i + 1][0] - gr[i][0]
-        offsets = count - scans[(n_scans - stop) : (n_scans - start)][::-1]
-        scans_r[start] = 0
-        scans_r[start + 1 : stop] = offsets[:-1]
+    for (nb, start), (ne, stop) in pairwise(gens_r.tolist()):
+        if stop - start > 1:
+            scans_r[start + 1 : stop] = (ne - nb) - scans[
+                n_scans - stop + 1 : n_scans - start
+            ][::-1]
     return nodes_r, scans_r, gens_r
 
 
@@ -212,7 +180,7 @@ def validate_scan_plan(parent, nodes, scans, gens, *, reverse=False):
         raise ValueError("gens offsets must be monotonic")
     if numpy.any(nodes < 0) or numpy.any(nodes >= len(parent)):
         raise ValueError("scan node index is outside the forest")
-    for (nb, sb), (ne, se) in zip(gens[:-1].tolist(), gens[1:].tolist()):
+    for (nb, sb), (ne, se) in pairwise(gens.tolist()):
         starts = scans[sb:se]
         if nb == ne and sb == se:
             continue
@@ -234,7 +202,7 @@ def _validate_scan_edges(parent, nodes, scans, gens):
     visited_count = int(bool(len(parent)))
     if len(parent):
         visited[0] = True
-    for (nb, sb), (ne, se) in zip(gens[:-1].tolist(), gens[1:].tolist()):
+    for (nb, sb), (ne, se) in pairwise(gens.tolist()):
         if nb == ne:
             continue
         paths, starts = nodes[nb:ne], scans[sb:se]
@@ -332,11 +300,10 @@ def repeat_local_kinforest(rot_kf, count):
 
 def repeat_local_scan_plan(rot_kf, count):
     """Repeat the generation-major forward scan plan for independent trees."""
-    n_atoms = len(rot_kf.id)
-    offsets = numpy.arange(count, dtype=numpy.int32)[:, None] * n_atoms
     copy_idx = numpy.arange(count, dtype=numpy.int32)[:, None]
+    offsets = copy_idx * len(rot_kf.id)
     node_parts, scan_parts = [], []
-    for (n0, s0), (n1, s1) in zip(rot_kf.gens[:-1].tolist(), rot_kf.gens[1:].tolist()):
+    for (n0, s0), (n1, s1) in pairwise(rot_kf.gens.tolist()):
         nodes = rot_kf.nodes[n0:n1]
         node_parts.append((nodes + numpy.where(nodes > 0, offsets, 0)).ravel())
         scan_parts.append((rot_kf.scans[s0:s1] + copy_idx * (n1 - n0)).ravel())

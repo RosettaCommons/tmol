@@ -157,11 +157,7 @@ def extended_torsion_requests(active_types, block_type_ind):
 
 
 def chain_separation_shifts(active_types, block_type_ind, offsets, chain_ids, coords):
-    """Pose/atom-index/x-shift updates that separate chains by six Angstroms.
-
-    Shifts are host scalars, as in the mature builder; coordinate addition stays
-    in the frontend so existing coordinate derivatives are preserved.
-    """
+    """Pose/atom-index/x-shift updates that separate chains by six Angstroms."""
     shifts = []
     for pose in range(block_type_ind.shape[0]):
         atoms_for_chain = {}
@@ -171,8 +167,7 @@ def chain_separation_shifts(active_types, block_type_ind, offsets, chain_ids, co
                 continue
             offset = int(offsets[pose, block])
             n_atoms = active_types[bt_ind].n_atoms
-            chain = int(chain_ids[pose, block])
-            atoms_for_chain.setdefault(chain, []).append(
+            atoms_for_chain.setdefault(int(chain_ids[pose, block]), []).append(
                 numpy.arange(offset, offset + n_atoms)
             )
         if len(atoms_for_chain) < 2:
@@ -202,16 +197,18 @@ def resolve_sequence_request(
         raise ValueError("pass either context= or param_db=, not both")
     tokens, chain_lengths = _tokenize_sequences(seqs)
     if context is not None:
-        param_db = context.parameter_database
-        restype_set = context.restype_set
-        ligand_names = context.ligand_names
+        param_db, restype_set, ligand_names = (
+            context.parameter_database,
+            context.restype_set,
+            context.ligand_names,
+        )
     else:
         smiles = _smiles_in_tokens(tokens)
-        if smiles:
-            param_db, ligand_names = prepare_smiles(smiles, param_db=param_db)
-        else:
-            param_db = param_db or default_param_db
-            ligand_names = {}
+        param_db, ligand_names = (
+            prepare_smiles(smiles, param_db=param_db)
+            if smiles
+            else (param_db or default_param_db, {})
+        )
         restype_set = restype_set_for_db(param_db)
     names, chain_lengths = _resolve_block_type_names(
         tokens, chain_lengths, restype_set, ligand_names, termini
@@ -248,7 +245,7 @@ def create_pose_stack_from_sequences(
     from tmol_core.pose.builder import PoseStackBuilder
     from tmol_core.runtime import backend_name_for_object, get_runtime
 
-    be_name = (
+    be = get_runtime(
         backend
         or backend_name_for_object(packed_block_types)
         or (
@@ -258,7 +255,6 @@ def create_pose_stack_from_sequences(
         )
         or backend_name_for_object(device)
     )
-    be = get_runtime(be_name)
     ctx_dev = (
         None
         if context is None
@@ -282,14 +278,15 @@ def create_pose_stack_from_sequences(
     )
     canonical_ordering = context.canonical_ordering if context is not None else None
     if packed_block_types is None:
-        if context is not None:
-            packed_block_types = context.packed_block_types
-        else:
-            packed_block_types = be.packed_block_types_for_db(
+        packed_block_types = (
+            context.packed_block_types
+            if context is not None
+            else be.packed_block_types_for_db(
                 restype_set,
                 device=device,
                 default_db=(restype_set.chem_db is default_db.chemical),
             )
+        )
     with be.device_scope(device):
         pose_stack = PoseStackBuilder.from_block_type_names(
             packed_block_types, names, chain_lengths
@@ -334,12 +331,9 @@ def extended_pose_stack_from_sequences(
     types = pose_stack.packed_block_types.active_block_types
     kinds = be.to_numpy(pose_stack.block_type_ind)
     offsets = be.to_numpy(pose_stack.block_coord_offset)
+    conns = be.to_numpy(pose_stack.inter_residue_connections)
     coords_np = ideal_chained_coords(
-        types,
-        kinds,
-        offsets,
-        be.to_numpy(pose_stack.inter_residue_connections),
-        pose_stack.coords.shape,
+        types, kinds, offsets, conns, pose_stack.coords.shape
     )
     pose_stack = pose_stack.replace(
         coords=be.from_numpy(
@@ -362,8 +356,8 @@ def extended_pose_stack_from_sequences(
         shift_xyz = numpy.zeros(pose_stack.coords.shape, dtype=numpy.float32)
         for pose, indices, shift in shifts:
             shift_xyz[pose, indices, 0] += shift
-        shift_dev = be.from_numpy(
+        delta = be.from_numpy(
             shift_xyz, device=pose_stack.device, dtype=pose_stack.coords.dtype
         )
-        pose_stack = pose_stack.replace(coords=pose_stack.coords + shift_dev)
+        pose_stack = pose_stack.replace(coords=pose_stack.coords + delta)
     return (pose_stack, build_context) if return_context else pose_stack

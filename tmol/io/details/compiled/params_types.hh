@@ -15,21 +15,11 @@ namespace compiled {
 
 template <typename Int>
 struct HisAtomIndsInCanonicalOrdering {
-  Int his_ND1_in_co;
-  Int his_NE2_in_co;
-  Int his_HD1_in_co;
-  Int his_HE2_in_co;
-  Int his_HN_in_co;
-  Int his_NH_in_co;
-  Int his_NN_in_co;
-  Int his_CG_in_co;
+  Int his_ND1_in_co, his_NE2_in_co, his_HD1_in_co, his_HE2_in_co;
+  Int his_HN_in_co, his_NH_in_co, his_NN_in_co, his_CG_in_co;
 };
 
-// What decision have we made for a particular
-// histidine about its tautomerization state?
-// This enum must match the ordering of entries in
-// HisTautomerResolution from the file
-// tmol/io/details/his_taut_resolution.py
+// Keep state order synchronized with tmol/io/details/his_taut_resolution.py.
 enum HisTautomerResolution {
   his_taut_missing_atoms = 0,
   his_taut_HD1,

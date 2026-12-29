@@ -35,7 +35,6 @@ def _as_host_i32(x):
 def _export_term_numpy(  # noqa: C901
     term: Any,
     pose_stack: Any,
-    *,
     rotamers: RotamerSet | None,
     record: ScoreRecord,
     common,
@@ -129,7 +128,7 @@ def _export_term_numpy(  # noqa: C901
             conns,
             _as_host_i32(atom_downstream_of_conn(pbt)),
             *map(np.ascontiguousarray, tables.scoring_db.values()),
-            *(_as_host_i32(v) for v in blocks.values()),
+            *map(_as_host_i32, blocks.values()),
         )
     elif key == "na_torsion":
         if rotamers is None:
@@ -216,14 +215,7 @@ def _export_sfxn_numpy(
         w = [float(sfxn.get_weight(st)) for st in term.score_types_provided()]
         if any(w):
             terms.append(
-                _export_term_numpy(
-                    term,
-                    pose_stack,
-                    rotamers=rotamers,
-                    record=record,
-                    common=common,
-                    topology=topology,
-                )
+                _export_term_numpy(term, pose_stack, rotamers, record, common, topology)
             )
             weights.extend(w)
     shape = (pose_stack if rotamers is None else rotamers).coords.shape

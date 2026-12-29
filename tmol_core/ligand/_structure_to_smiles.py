@@ -27,7 +27,10 @@ import logging
 from biotite.structure import AtomArray
 from rdkit import Chem
 from tmol_core.ligand._input_repair import _correct_carboxylate_bond_orders
-from tmol_core.ligand._rdkit_mol import _rdkit_mol_from_ligand_atom_array
+from tmol_core.ligand._rdkit_mol import (
+    _heavy_atom_indices,
+    _rdkit_mol_from_ligand_atom_array,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -51,11 +54,7 @@ def _mol_to_smiles(mol: Chem.Mol) -> str | None:
 def _tag_source_atom_map(mol: Chem.Mol, atom_array: AtomArray) -> None:
     """Tag each heavy atom with map number = source index + 1 (rides the SMILES
     through the mol2 pipeline for atom naming). No-op if counts disagree."""
-    # RDKit reports deuterium as atomic number 1, so counting it as heavy here
-    # makes the two sides disagree and silently drops the map numbers.
-    source_heavy = [
-        i for i, e in enumerate(atom_array.element) if str(e) not in ("H", "D")
-    ]
+    source_heavy = _heavy_atom_indices(atom_array)
     mol_heavy = [atom.GetIdx() for atom in mol.GetAtoms() if atom.GetAtomicNum() != 1]
     if len(mol_heavy) != len(source_heavy):
         return
@@ -103,43 +102,31 @@ def ligand_smiles_from_atom_array(
             "geometry is intentionally disabled."
         )
 
-    # Build from the explicit bonds
-    #  -> then apply geometry bond-order corrections for common "mistakes"
-    def _attempt(repair_chemistry: bool) -> str | None:
-        mol = _rdkit_mol_from_ligand_atom_array(
-            atom_array,
-            res_name=res_name or "ligand",
-            repair_chemistry=repair_chemistry,
-            keep_hydrogens=keep_hydrogens,
-        )
-        mol = _correct_carboxylate_bond_orders(mol)
-        if with_atom_map:
-            _tag_source_atom_map(mol, atom_array)
-        return _mol_to_smiles(mol)
-
-    # Pass 1: try to convert exactly
-    # If Pass 1 fails, make Pass 2: apply rules to recover
-    smiles = None
-    try:
-        smiles = _attempt(repair_chemistry=False)
-    except Exception:
-        logger.debug(
-            "SMILES derivation (no repair) failed for %s", res_name, exc_info=True
-        )
-
-    if not smiles:
+    # Preserve input chemistry whenever the unmodified conversion succeeds.
+    for repair in (False, True):
         try:
-            smiles = _attempt(repair_chemistry=True)
-        except Exception as err:
-            logger.debug(
-                "SMILES derivation (repair) failed for %s", res_name, exc_info=True
+            mol = _rdkit_mol_from_ligand_atom_array(
+                atom_array,
+                res_name=res_name or "ligand",
+                repair_chemistry=repair,
+                keep_hydrogens=keep_hydrogens,
             )
-            raise ValueError(
-                f"Could not derive a SMILES for ligand {label} from its bond table."
-            ) from err
-
-    if not smiles:
-        raise ValueError(
-            f"Could not derive a SMILES for ligand {label} from its bond table."
-        )
-    return smiles
+            mol = _correct_carboxylate_bond_orders(mol)
+            if with_atom_map:
+                _tag_source_atom_map(mol, atom_array)
+            smiles = _mol_to_smiles(mol)
+        except Exception as err:
+            mode = "repair" if repair else "no repair"
+            logger.debug(
+                f"SMILES derivation ({mode}) failed for %s", res_name, exc_info=True
+            )
+            if repair:
+                raise ValueError(
+                    f"Could not derive a SMILES for ligand {label} from its bond table."
+                ) from err
+        else:
+            if smiles:
+                return smiles
+    raise ValueError(
+        f"Could not derive a SMILES for ligand {label} from its bond table."
+    )

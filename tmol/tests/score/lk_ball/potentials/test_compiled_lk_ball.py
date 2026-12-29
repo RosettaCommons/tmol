@@ -2,10 +2,66 @@ import pytest
 import math
 import torch
 import torch.autograd
+
 from tmol_core.units import _parse_angle
+
 import numpy
+
 from tmol.tests import gradcheck
 from tmol.score._chemical_database import AtomTypeParamResolver
+
+_D = torch.DoubleTensor
+_NAN_WATER = _D([math.nan, math.nan, math.nan])
+assert_close = torch.testing.assert_close
+
+
+def _scalar(val):
+    return _D([val]).reshape(())
+
+
+def _deg(*angles):
+    return _D([_parse_angle(f"{a} deg") for a in angles])
+
+
+def _acceptor_waters(A, B, B0, dist, angle, torsions, extra=()):
+    from ._compiled import BuildAcceptorWater
+
+    return torch.stack(
+        [BuildAcceptorWater.apply(A, B, B0, dist, angle, t) for t in torsions]
+        + list(extra)
+    )
+
+
+def _gp_waters(gp, kind, A, B, B0, extra=()):
+    return _acceptor_waters(
+        A,
+        B,
+        B0,
+        gp.lkb_water_dist,
+        getattr(gp, f"lkb_water_angle_{kind}"),
+        getattr(gp, f"lkb_water_tors_{kind}"),
+        extra,
+    )
+
+
+def _req(*tensors):
+    return tuple(t.requires_grad_(True) for t in tensors)
+
+
+def _gradcheck_fraction(WI, coords_J, radius, **kwargs):
+    from ._compiled import LKFraction
+
+    gradcheck(lambda W, J: LKFraction.apply(W, J, radius), _req(WI, coords_J), **kwargs)
+
+
+def _gradcheck_bridge(coords_I, coords_J, WI, WJ, dist, *, eps):
+    from ._compiled import LKBridgeFraction
+
+    gradcheck(
+        lambda I, J, W_I, W_J: LKBridgeFraction.apply(I, J, W_I, W_J, dist),
+        _req(coords_I, coords_J, WI, WJ),
+        eps=eps,
+    )
 
 
 @pytest.fixture
@@ -18,293 +74,150 @@ def atype_params(default_database):
 def test_build_acc_waters():
     from ._compiled import BuildAcceptorWater
 
-    tensor = torch.DoubleTensor
-
-    ## test 1: acceptor water generation + derivatives
-    A = tensor((-6.071, -0.619, -3.193))
-    B = tensor((-5.250, -1.595, -2.543))
-    B0 = tensor((-5.489, 0.060, -3.542))
-
-    dist = 2.65
-    angle = _parse_angle("109.0 deg")
-    torsions = tensor([_parse_angle(f"{a} deg") for a in (120.0, 240.0)])
-
-    waters_ref = tensor(
+    A = _D((-6.071, -0.619, -3.193))
+    B = _D((-5.250, -1.595, -2.543))
+    B0 = _D((-5.489, 0.060, -3.542))
+    dist, angle = 2.65, _parse_angle("109.0 deg")
+    waters_ref = _D(
         [[-7.42086525, -1.79165583, -5.14882262], [-7.75428876, 0.40906314, -1.4232189]]
     )
 
-    for torsion, water_ref in zip(torsions, waters_ref):
-        water = BuildAcceptorWater.apply(A, B, B0, dist, angle, torsion)
-        torch.testing.assert_close(water, water_ref)
-
+    for torsion, water_ref in zip(_deg(120.0, 240.0), waters_ref):
+        assert_close(
+            BuildAcceptorWater.apply(A, B, B0, dist, angle, torsion), water_ref
+        )
         gradcheck(
             lambda A, B, B0: BuildAcceptorWater.apply(A, B, B0, dist, angle, torsion),
-            (A.requires_grad_(True), B.requires_grad_(True), B0.requires_grad_(True)),
+            _req(A, B, B0),
         )
 
 
 def test_build_don_water():
     from ._compiled import BuildDonorWater
 
-    tensor = torch.DoubleTensor
-
-    ## test 2: donor water generation + derivatives
-    D = tensor((-6.007, 4.706, -0.074))
-    H = tensor((-6.747, 4.361, 0.549))
-
-    dist = 2.65
-
+    D, H, dist = _D((-6.007, 4.706, -0.074)), _D((-6.747, 4.361, 0.549)), 2.65
     assert not any(t.requires_grad for t in (D, H))
-
-    waters = BuildDonorWater.apply(D, H, dist)
-    waters_ref = tensor([-7.91642236, 3.81579633, 1.5335272])
-    torch.testing.assert_close(waters, waters_ref)
-
-    gradcheck(
-        lambda D, H: BuildDonorWater.apply(D, H, dist),
-        (D.requires_grad_(True), H.requires_grad_(True)),
+    assert_close(
+        BuildDonorWater.apply(D, H, dist), _D([-7.91642236, 3.81579633, 1.5335272])
     )
+    gradcheck(lambda D, H: BuildDonorWater.apply(D, H, dist), _req(D, H))
 
 
 def test_lk_fraction():
-    from ._compiled import LKFraction, BuildAcceptorWater
+    from ._compiled import LKFraction
 
-    tensor = torch.DoubleTensor
-    coords_I = dict(  # noqa
-        A=tensor((0.0, 0.0, 0.0)),
-        B=tensor((0.0, 0.0, -1.0)),
-        B0=tensor((1.0, 0.0, 0.0)),
+    dist, angle = _scalar(2.65), _scalar(_parse_angle("109.0 deg"))
+    WI = _acceptor_waters(
+        _D((0.0, 0.0, 0.0)),
+        _D((0.0, 0.0, -1.0)),
+        _D((1.0, 0.0, 0.0)),
+        dist,
+        angle,
+        _deg(120.0, 240.0),
     )
-    dist = tensor([2.65]).reshape(())
-    angle = tensor([_parse_angle("109.0 deg")]).reshape(())
-    torsions = tensor([_parse_angle(f"{a} deg") for a in (120.0, 240.0)])
-
-    WI = torch.stack(
-        [
-            BuildAcceptorWater.apply(
-                coords_I["A"], coords_I["B"], coords_I["B0"], dist, angle, torsion
-            )
-            for torsion in torsions
-        ]
+    coords_J = _D((-2.5, 0.1, 2.5))
+    assert float(LKFraction.apply(WI, coords_J, _scalar(1.8))) == pytest.approx(
+        0.65, abs=0.01
     )
-
-    coords_J = tensor((-2.5, 0.1, 2.5))
-    lj_radius_j = tensor([1.8]).reshape(())
-    lkfrac = LKFraction.apply(WI, coords_J, lj_radius_j)
-
-    assert float(lkfrac) == pytest.approx(0.65, abs=0.01)
-
-    gradcheck(
-        lambda WI, coords_J: LKFraction.apply(WI, coords_J, dist),
-        (WI.requires_grad_(True), coords_J.requires_grad_(True)),
-    )
+    _gradcheck_fraction(WI, coords_J, dist)
 
 
 def test_lk_bridge_fraction():
-    from ._compiled import LKBridgeFraction, BuildAcceptorWater
+    from ._compiled import LKBridgeFraction
 
-    tensor = torch.DoubleTensor
-
-    dist = tensor([2.65]).reshape(())
-    angle = tensor([_parse_angle("109.0 deg")]).reshape(())
-
-    coords_I = dict(  # noqa
-        A=tensor((0.0, 3.0, 3.0)), B=tensor((0.0, 3.0, 4.0)), B0=tensor((1.0, 0.0, 0.0))
+    dist, angle = _scalar(2.65), _scalar(_parse_angle("109.0 deg"))
+    A_I, A_J = _D((0.0, 3.0, 3.0)), _D((0.0, 0.0, 0.0))
+    WI = _acceptor_waters(
+        A_I, _D((0.0, 3.0, 4.0)), _D((1.0, 0.0, 0.0)), dist, angle, _deg(60.0, 300.0)
     )
-
-    torsions = tensor([_parse_angle(f"{a} deg") for a in (60.0, 300.0)])
-    WI = torch.stack(
-        [
-            BuildAcceptorWater.apply(
-                coords_I["A"], coords_I["B"], coords_I["B0"], dist, angle, torsion
-            )
-            for torsion in torsions
-        ]
+    WJ = _acceptor_waters(
+        A_J, _D((0.0, 0.0, -1.0)), _D((1.0, 0.0, 0.0)), dist, angle, _deg(120.0, 240.0)
     )
-
-    coords_J = dict(
-        A=tensor((0.0, 0.0, 0.0)),
-        B=tensor((0.0, 0.0, -1.0)),
-        B0=tensor((1.0, 0.0, 0.0)),
+    assert float(LKBridgeFraction.apply(A_I, A_J, WI, WJ, dist)) == pytest.approx(
+        0.025, abs=0.001
     )
-
-    torsions = tensor([_parse_angle(f"{a} deg") for a in (120.0, 240.0)])
-    WJ = torch.stack(
-        [
-            BuildAcceptorWater.apply(
-                coords_J["A"], coords_J["B"], coords_J["B0"], dist, angle, torsion
-            )
-            for torsion in torsions
-        ]
-    )
-
-    lkbr_frac = LKBridgeFraction.apply(coords_I["A"], coords_J["A"], WI, WJ, dist)
-    assert float(lkbr_frac) == pytest.approx(0.025, abs=0.001)
-
-    gradcheck(
-        lambda coords_I, coords_J, WI, WJ: LKBridgeFraction.apply(
-            coords_I, coords_J, WI, WJ, dist
-        ),
-        (
-            coords_I["A"].requires_grad_(True),
-            coords_J["A"].requires_grad_(True),
-            WI.requires_grad_(True),
-            WJ.requires_grad_(True),
-        ),
-        eps=1e-4,
-    )
+    _gradcheck_bridge(A_I, A_J, WI, WJ, dist, eps=1e-4)
 
 
 def test_lk_bridge_fraction_overlapping_waters():
-    # Regression test: when the two atoms' waters strongly overlap, the
-    # water-overlap term wted_d2_delta goes negative and overlapfrac is
-    # clamped to 1. The forward V() must apply the same clamp that the
-    # analytic dV() assumes; otherwise the water-frame derivative is dropped
-    # for strongly-bridged acceptors/donors (up to ~0.16 kcal/mol/A on 1ubq).
+    # Regression test: forward V() must clamp overlapfrac to 1 when wted_d2_delta < 0,
+    # matching the analytic dV() assumption for strongly-bridged acceptors/donors.
     from ._compiled import LKBridgeFraction
 
-    tensor = torch.DoubleTensor
-
-    dist = tensor([2.65]).reshape(())
-
-    # Two acceptors ~4.33 A apart so the base-angle fraction is near its peak
-    # and sensitive to I/J motion.
-    coords_I = tensor((0.0, 0.0, 0.0))
-    coords_J = tensor((4.32664, 0.0, 0.0))
-
-    # Near-coincident waters => strong overlap => wted_d2_delta < 0.
-    WI = tensor([[0.00, 0.00, 0.00], [0.10, 0.00, 0.00]])
-    WJ = tensor([[0.05, 0.05, 0.00], [0.00, 0.10, 0.05]])
-
-    # Confirm we are actually in the clamped (strong-overlap) regime.
-    frac = LKBridgeFraction.apply(coords_I, coords_J, WI, WJ, dist)
-    assert float(frac) == pytest.approx(1.0, abs=1e-3)
-
-    gradcheck(
-        lambda I, J, WI, WJ: LKBridgeFraction.apply(I, J, WI, WJ, dist),
-        (
-            coords_I.requires_grad_(True),
-            coords_J.requires_grad_(True),
-            WI.requires_grad_(True),
-            WJ.requires_grad_(True),
-        ),
-        eps=1e-4,
-    )
+    dist = _scalar(2.65)
+    coords_I, coords_J = _D((0.0, 0.0, 0.0)), _D((4.32664, 0.0, 0.0))
+    WI = _D([[0.00, 0.00, 0.00], [0.10, 0.00, 0.00]])
+    WJ = _D([[0.05, 0.05, 0.00], [0.00, 0.10, 0.05]])
+    assert float(
+        LKBridgeFraction.apply(coords_I, coords_J, WI, WJ, dist)
+    ) == pytest.approx(1.0, abs=1e-3)
+    _gradcheck_bridge(coords_I, coords_J, WI, WJ, dist, eps=1e-4)
 
 
 def test_lk_ball_skips_sparse_nan_waters(ljlk_params, atype_params):
     from ._compiled import LKBallScore
 
-    tensor = torch.DoubleTensor
-    nan_water = tensor([math.nan, math.nan, math.nan])
-    water_i = tensor([0.0, 0.0, 0.0])
-    water_j = tensor([0.1, 0.1, 0.0])
-
-    sparse_waters_i = torch.stack([nan_water, water_i])
-    sparse_waters_j = torch.stack([nan_water, water_j])
-    packed_waters_i = torch.stack([water_i, nan_water])
-    packed_waters_j = torch.stack([water_j, nan_water])
-
-    score = LKBallScore(ljlk_params, atype_params)
-    bonded_path_length = tensor([5.0])[()]
+    water_i, water_j = _D([0.0, 0.0, 0.0]), _D([0.1, 0.1, 0.0])
+    score, bpl = LKBallScore(ljlk_params, atype_params), _scalar(5.0)
 
     def score_and_coord_grads(waters_i, waters_j):
-        coord_i = tensor([0.0, 0.0, 0.0]).requires_grad_(True)
-        coord_j = tensor([4.32664, 0.0, 0.0]).requires_grad_(True)
-        energies = score.apply(
-            coord_i,
-            coord_j,
-            waters_i,
-            waters_j,
-            bonded_path_length,
-            "OOC",
-            "OOC",
+        coord_i = _D([0.0, 0.0, 0.0]).requires_grad_(True)
+        coord_j = _D([4.32664, 0.0, 0.0]).requires_grad_(True)
+        energies = score.apply(coord_i, coord_j, waters_i, waters_j, bpl, "OOC", "OOC")
+        return energies, torch.autograd.grad(energies.sum(), (coord_i, coord_j))
+
+    sparse_e, sparse_g = score_and_coord_grads(
+        torch.stack([_NAN_WATER, water_i]), torch.stack([_NAN_WATER, water_j])
+    )
+    packed_e, packed_g = score_and_coord_grads(
+        torch.stack([water_i, _NAN_WATER]), torch.stack([water_j, _NAN_WATER])
+    )
+    assert torch.any(sparse_e != 0)
+    assert_close(sparse_e, packed_e)
+    assert_close(sparse_g, packed_g)
+
+    no_waters = torch.stack([_NAN_WATER, _NAN_WATER])
+    zero_e, zero_g = score_and_coord_grads(no_waters, no_waters)
+    assert_close(zero_e, torch.zeros_like(zero_e))
+    for grad in zero_g:
+        assert_close(grad, torch.zeros_like(grad))
+
+
+def _lkball_checker(ljlk_params, atype_params):
+    from ._compiled import LKBallScore
+
+    op, bpl = LKBallScore(ljlk_params, atype_params), _scalar(5.0)
+    water_dist = ljlk_params.global_params.lkb_water_dist
+
+    def check(c_i, c_j, w_i, w_j, at_i, at_j):
+        if w_j is None:
+            w_j = torch.full_like(w_i, math.nan)
+        aidx_j = ljlk_params.atom_type_index.get_loc(at_j)
+        score = op.apply(c_i, c_j, w_i, w_j, bpl, at_i, at_j)
+        _gradcheck_fraction(
+            w_i, c_j, ljlk_params.type_params[aidx_j].lj_radius, eps=2e-3
         )
-        grads = torch.autograd.grad(energies.sum(), (coord_i, coord_j))
-        return energies, grads
+        _gradcheck_bridge(c_i, c_j, w_i, w_j, water_dist, eps=2e-3)
+        gradcheck(
+            lambda I, J, W_I, W_J: op.apply(I, J, W_I, W_J, bpl, at_i, at_j),
+            (
+                c_i.requires_grad_(True),
+                c_j.requires_grad_(False),
+                w_i.requires_grad_(False),
+                w_j.requires_grad_(False),
+            ),
+            eps=2e-4,
+        )
+        return score
 
-    sparse_energies, sparse_grads = score_and_coord_grads(
-        sparse_waters_i, sparse_waters_j
-    )
-    packed_energies, packed_grads = score_and_coord_grads(
-        packed_waters_i, packed_waters_j
-    )
-
-    assert torch.any(sparse_energies != 0)
-    torch.testing.assert_close(sparse_energies, packed_energies)
-    torch.testing.assert_close(sparse_grads, packed_grads)
-
-    no_waters = torch.stack([nan_water, nan_water])
-    no_water_energies, no_water_grads = score_and_coord_grads(no_waters, no_waters)
-    torch.testing.assert_close(no_water_energies, torch.zeros_like(no_water_energies))
-    for grad in no_water_grads:
-        torch.testing.assert_close(grad, torch.zeros_like(grad))
-
-
-def lkball_score_and_gradcheck(
-    ljlk_params,
-    atype_params,
-    coords_I,
-    coords_J,
-    WI,
-    WJ,
-    bonded_path_length,
-    at_i,
-    at_j,
-):
-    from ._compiled import LKBallScore, LKFraction, LKBridgeFraction
-
-    aidx_j = ljlk_params.atom_type_index.get_loc(at_j)
-
-    op = LKBallScore(ljlk_params, atype_params)
-
-    score = op.apply(coords_I, coords_J, WI, WJ, bonded_path_length, at_i, at_j)
-
-    gradcheck(
-        lambda WI, coords_J: LKFraction.apply(
-            WI, coords_J, ljlk_params.type_params[aidx_j].lj_radius
-        ),
-        (WI.requires_grad_(True), coords_J.requires_grad_(True)),
-        eps=2e-3,
-    )
-
-    gradcheck(
-        lambda coords_I, coords_J, WI, WJ: LKBridgeFraction.apply(
-            coords_I, coords_J, WI, WJ, ljlk_params.global_params.lkb_water_dist
-        ),
-        (
-            coords_I.requires_grad_(True),
-            coords_J.requires_grad_(True),
-            WI.requires_grad_(True),
-            WJ.requires_grad_(True),
-        ),
-        eps=2e-3,
-    )
-
-    gradcheck(
-        lambda coords_I, coords_J, WI, WJ: op.apply(
-            coords_I, coords_J, WI, WJ, bonded_path_length, at_i, at_j
-        ),
-        (
-            coords_I.requires_grad_(True),
-            coords_J.requires_grad_(False),
-            WI.requires_grad_(False),
-            WJ.requires_grad_(False),
-        ),
-        eps=2e-4,
-    )
-
-    return score
+    return check
 
 
 def test_lk_ball_donor_donor_spotcheck(ljlk_params, atype_params):
     from ._compiled import BuildDonorWater
 
     dist = ljlk_params.global_params.lkb_water_dist
-
-    tensor = torch.DoubleTensor
-
-    coords = tensor(
+    coords = _D(
         [
             [-6.007, 4.706, -0.074],
             [-6.747, 4.361, 0.549],
@@ -316,56 +229,23 @@ def test_lk_ball_donor_donor_spotcheck(ljlk_params, atype_params):
             [-10.429, 5.372, -1.610],
         ]
     )
-
-    atom_types = ["Nlys", "Hpol", "Hpol", "Hpol", "Nlys", "Hpol", "Hpol", "Hpol"]
-
-    coord_i = coords[0]
-    at_i = atom_types[0]
-    waters_i = torch.stack(
-        [BuildDonorWater.apply(coords[0], H_c, dist) for H_c in coords[[1, 2, 3]]]
-    )
-
-    coord_j = coords[4]
-    at_j = atom_types[4]
-    waters_j = torch.stack(
-        [BuildDonorWater.apply(coords[4], H_c, dist) for H_c in coords[[5, 6, 7]]]
-    )
-
-    bonded_path_length = tensor([5.0])[()]
-
-    i_by_j = lkball_score_and_gradcheck(
-        ljlk_params,
-        atype_params,
-        coord_i,
-        coord_j,
-        waters_i,
-        waters_j,
-        bonded_path_length,
-        at_i,
-        at_j,
-    )
-    j_by_i = lkball_score_and_gradcheck(
-        ljlk_params,
-        atype_params,
-        coord_j,
-        coord_i,
-        waters_j,
-        waters_i,
-        bonded_path_length,
-        at_i,
-        at_j,
-    )
-
-    torch.testing.assert_close(
-        i_by_j + j_by_i, tensor([0.3355, 0.0, 0.2649, 0.7896]), atol=1e-4, rtol=1e-4
+    waters_i, waters_j = [
+        torch.stack(
+            [BuildDonorWater.apply(coords[i], h, dist) for h in coords[i + 1 : i + 4]]
+        )
+        for i in (0, 4)
+    ]
+    coord_i, coord_j = coords[0], coords[4]
+    check = _lkball_checker(ljlk_params, atype_params)
+    i_by_j = check(coord_i, coord_j, waters_i, waters_j, "Nlys", "Nlys")
+    j_by_i = check(coord_j, coord_i, waters_j, waters_i, "Nlys", "Nlys")
+    assert_close(
+        i_by_j + j_by_i, _D([0.3355, 0.0, 0.2649, 0.7896]), atol=1e-4, rtol=1e-4
     )
 
 
 def test_lk_ball_sp2_nonpolar_spotcheck(ljlk_params, atype_params):
-    from ._compiled import BuildAcceptorWater
-
-    tensor = torch.DoubleTensor
-    coords = tensor(
+    coords = _D(
         [
             [-5.282, -0.190, -0.858],
             [-6.520, 0.686, -0.931],
@@ -373,54 +253,21 @@ def test_lk_ball_sp2_nonpolar_spotcheck(ljlk_params, atype_params):
             [-6.932, 4.109, -5.683],
         ]
     )
-    atom_types = ["CH2", "COO", "OOC", "CH3"]
-
-    # sp2 acceptor coord
-    sp2_at = atom_types[2]
-    sp2_c = coords[2]
-    sp2_waters = torch.stack(
-        [
-            BuildAcceptorWater.apply(
-                coords[2],
-                coords[1],
-                coords[0],
-                ljlk_params.global_params.lkb_water_dist,
-                ljlk_params.global_params.lkb_water_angle_sp2,
-                torsion,
-            )
-            for torsion in ljlk_params.global_params.lkb_water_tors_sp2
-        ]
+    sp2_w = _gp_waters(
+        ljlk_params.global_params, "sp2", coords[2], coords[1], coords[0]
     )
-
-    # nonpolar coord
-    nonpolar_at = atom_types[3]
-    nonpolar_c = coords[3]
-    nonpolar_waters = torch.full_like(sp2_waters, math.nan)
-
-    bonded_path_length = tensor([5.0])[()]
-
-    i_by_j = lkball_score_and_gradcheck(
-        ljlk_params,
-        atype_params,
-        sp2_c,
-        nonpolar_c,
-        sp2_waters,
-        nonpolar_waters,
-        bonded_path_length,
-        sp2_at,
-        nonpolar_at,
+    check = _lkball_checker(ljlk_params, atype_params)
+    assert_close(
+        check(coords[2], coords[3], sp2_w, None, "OOC", "CH3"),
+        _D([0.14107985, 0.04765878, 0.0, 0.0]),
     )
-
-    torch.testing.assert_close(i_by_j, tensor([0.14107985, 0.04765878, 0.0, 0.0]))
 
 
 def test_lk_ball_sp3_ring_spotcheck(ljlk_params, atype_params):
-    from ._compiled import BuildAcceptorWater, BuildDonorWater
+    from ._compiled import BuildDonorWater
 
-    tensor = torch.DoubleTensor
-
-    # test 3: ring acceptor--sp3 acceptor
-    coords = tensor(
+    gp = ljlk_params.global_params
+    coords = _D(
         [
             [-5.250, -1.595, -2.543],  # SER CB
             [-6.071, -0.619, -3.193],  # SER OG
@@ -431,128 +278,33 @@ def test_lk_ball_sp3_ring_spotcheck(ljlk_params, atype_params):
         ]
     )
     atom_types = ["CH2", "OH", "Hpol", "CH0", "NhisDDepro", "Caro"]
-
-    sp3_at = atom_types[1]
-    sp3_c = coords[1]
-    sp3_waters = torch.stack(
-        [
-            BuildAcceptorWater.apply(
-                coords[1],
-                coords[0],
-                coords[2],
-                ljlk_params.global_params.lkb_water_dist,
-                ljlk_params.global_params.lkb_water_angle_sp3,
-                torsion,
-            )
-            for torsion in ljlk_params.global_params.lkb_water_tors_sp3
-        ]
-        + [
-            BuildDonorWater.apply(
-                coords[1], coords[2], ljlk_params.global_params.lkb_water_dist
-            )
-        ]
+    don_w = BuildDonorWater.apply(coords[1], coords[2], gp.lkb_water_dist)
+    sp3_w = _gp_waters(gp, "sp3", coords[1], coords[0], coords[2], [don_w])
+    ring_w = _gp_waters(
+        gp,
+        "ring",
+        coords[4],
+        0.5 * (coords[3] + coords[5]),
+        coords[5],
+        [_NAN_WATER] * 2,
     )
+    assert ring_w.shape == sp3_w.shape
 
-    ring_at = atom_types[4]
-    ring_c = coords[4]
-    ring_waters = torch.stack(
-        # Hacky, expand ring water shape
-        [
-            BuildAcceptorWater.apply(
-                coords[4],
-                0.5 * (coords[3] + coords[5]),
-                coords[5],
-                ljlk_params.global_params.lkb_water_dist,
-                ljlk_params.global_params.lkb_water_angle_ring,
-                torsion,
-            )
-            for torsion in ljlk_params.global_params.lkb_water_tors_ring
-        ]
-        + [
-            tensor([math.nan, math.nan, math.nan]),
-            tensor([math.nan, math.nan, math.nan]),
-        ]
-    )
-
-    assert ring_waters.shape == sp3_waters.shape
-    bonded_path_length = tensor([5.0])[()]
-
-    # Acceptor/Acceptor pair
-    sp3_by_ring = lkball_score_and_gradcheck(
-        ljlk_params,
-        atype_params,
-        sp3_c,
-        ring_c,
-        sp3_waters,
-        ring_waters,
-        bonded_path_length,
-        sp3_at,
-        ring_at,
-    )
-    ring_by_sp3 = lkball_score_and_gradcheck(
-        ljlk_params,
-        atype_params,
-        ring_c,
-        sp3_c,
-        ring_waters,
-        sp3_waters,
-        bonded_path_length,
-        ring_at,
-        sp3_at,
-    )
-
+    sp3_c, ring_c = coords[1], coords[4]
+    check = _lkball_checker(ljlk_params, atype_params)
+    sp3_by_ring = check(sp3_c, ring_c, sp3_w, ring_w, "OH", "NhisDDepro")
+    ring_by_sp3 = check(ring_c, sp3_c, ring_w, sp3_w, "NhisDDepro", "OH")
     scores = numpy.array(
         [i + j for i, j in zip(sp3_by_ring.detach(), ring_by_sp3.detach())]
     )
-    scores_ref = numpy.array([0.09018922, 0.0901892, 0.0441963, 0.4900393])
-    assert scores == pytest.approx(scores_ref, abs=1e-4)
-
-    sp3_by_nonpolar = lkball_score_and_gradcheck(
-        ljlk_params,
-        atype_params,
-        sp3_c,
-        coords[3],
-        sp3_waters,
-        torch.full_like(sp3_waters, math.nan),
-        bonded_path_length,
-        sp3_at,
-        atom_types[3],
+    assert scores == pytest.approx(
+        numpy.array([0.09018922, 0.0901892, 0.0441963, 0.4900393]), abs=1e-4
     )
 
-    torch.testing.assert_close(
-        sp3_by_nonpolar, tensor([0.00385956, 0.0001626, 0.0, 0.0]), atol=1e-4, rtol=1e-4
-    )
-
-    sp3_by_nonpolar = lkball_score_and_gradcheck(
-        ljlk_params,
-        atype_params,
-        sp3_c,
-        coords[5],
-        sp3_waters,
-        torch.full_like(sp3_waters, math.nan),
-        bonded_path_length,
-        sp3_at,
-        atom_types[5],
-    )
-
-    torch.testing.assert_close(
-        sp3_by_nonpolar, tensor([0.00369549, 0.0028072, 0.0, 0.0]), atol=1e-4, rtol=1e-4
-    )
-
-    ring_by_nonpolar = lkball_score_and_gradcheck(
-        ljlk_params,
-        atype_params,
-        ring_c,
-        coords[0],
-        ring_waters,
-        torch.full_like(ring_waters, math.nan),
-        bonded_path_length,
-        ring_at,
-        atom_types[0],
-    )
-    torch.testing.assert_close(
-        ring_by_nonpolar,
-        tensor([0.01360676, 0.0135272, 0.0, 0.0]),
-        atol=1e-4,
-        rtol=1e-4,
-    )
+    for c_i, w_i, at_i, j, expected in (
+        (sp3_c, sp3_w, "OH", 3, [0.00385956, 0.0001626, 0.0, 0.0]),
+        (sp3_c, sp3_w, "OH", 5, [0.00369549, 0.0028072, 0.0, 0.0]),
+        (ring_c, ring_w, "NhisDDepro", 0, [0.01360676, 0.0135272, 0.0, 0.0]),
+    ):
+        score = check(c_i, coords[j], w_i, None, at_i, atom_types[j])
+        assert_close(score, _D(expected), atol=1e-4, rtol=1e-4)

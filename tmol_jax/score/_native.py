@@ -3,6 +3,7 @@
 import ctypes
 from functools import lru_cache
 from importlib import import_module
+import math
 import threading
 from typing import NamedTuple
 
@@ -10,7 +11,11 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
+from tmol_core.scoring.na_torsion_params import NA_SCALAR_ATTRIBUTE_FIELDS
+
 ABI_VERSION = 17
+# Native DLPack code order matches ffi_dtypes in xla_bridge.hh.
+_NATIVE_DTYPES = ("float32", "float64", "int32", "int64", "int8", "uint8", "bool")
 
 
 @lru_cache(maxsize=1)
@@ -120,6 +125,10 @@ def fixed_params(params, dtype):
     return jax.lax.stop_gradient(cast_float_params(params, dtype))
 
 
+def _workspace_spec(size):
+    return jax.ShapeDtypeStruct((int(size),), np.uint8)
+
+
 def coordinate_energy(
     target,
     coords,
@@ -148,18 +157,17 @@ def coordinate_energy(
                 if isinstance(workspace_bytes, tuple)
                 else workspace_bytes
             )
-            results += (jax.ShapeDtypeStruct((size,), np.uint8),)
+            results += (_workspace_spec(size),)
         outputs = ffi_call(target, results if len(results) > 1 else shape)(
             x, *args, **(attributes or {})
         )
-        if derivative:
-            return outputs[0], outputs[1]
-        return outputs[0] if len(results) > 1 else outputs
+        if len(results) == 1:
+            return outputs, None
+        return outputs[0], outputs[1] if derivative else None
 
     @jax.custom_jvp
     def energy(x, *args):
-        result = evaluate(x, args, always_gradient)
-        return result[0] if always_gradient else result
+        return evaluate(x, args, always_gradient)[0]
 
     @energy.defjvp
     def energy_jvp(primals, tangents):
@@ -279,50 +287,46 @@ def atom_downstream_of_conn(pbt):
     )
 
 
-@lru_cache(maxsize=1)
+_I64_PTR = ctypes.POINTER(ctypes.c_int64)
+_INT, _U64 = ctypes.c_int, ctypes.c_uint64
+_ERROR_BUFFER = (ctypes.c_char_p, ctypes.c_size_t)
+_HOST_SIGNATURES = {
+    "workspace_bytes": ((ctypes.c_char_p, _I64_PTR, _INT, _INT, _INT), _U64),
+    "whole_pose_plan_workspace_bytes": (
+        (_U64,) + (ctypes.c_int64,) * 4 + (_INT,) * 3,
+        _U64,
+    ),
+    "bspline_coefficients": (
+        (ctypes.c_void_p, _INT, _INT, _I64_PTR, *_ERROR_BUFFER),
+        _INT,
+    ),
+    "hbond_neighbor_reach": ((), ctypes.c_double),
+}
+
+
+@lru_cache(maxsize=None)
+def _host_function(name):
+    return cfunc("cpu", f"tmol_{name}", *_HOST_SIGNATURES[name])
+
+
 def _workspace_query():
-    return cfunc(
-        "cpu",
-        "tmol_workspace_bytes",
-        (
-            ctypes.c_char_p,
-            ctypes.POINTER(ctypes.c_int64),
-            ctypes.c_int,
-            ctypes.c_int,
-            ctypes.c_int,
-        ),
-        ctypes.c_uint64,
-    )
+    return _host_function("workspace_bytes")
+
+
+def _workspace_sizes(query, args, error, *tail):
+    sizes = tuple(query(*args, derivative, *tail) for derivative in (0, 1))
+    if max(sizes) == (1 << 64) - 1:
+        raise ValueError(error)
+    return sizes
 
 
 @lru_cache(maxsize=None)
 def workspace_sizes(target, dimensions, bits):
     """Query the native ABI's exact value/derivative workspace sizes on the host."""
-    query = _workspace_query()
-    key = target.encode("ascii")
     dims = (ctypes.c_int64 * len(dimensions))(*dimensions)
-    sizes = tuple(query(key, dims, len(dimensions), bits, d) for d in (0, 1))
-    if max(sizes) == (1 << 64) - 1:
-        raise ValueError(f"invalid native workspace layout for {target}")
-    return sizes
-
-
-@lru_cache(maxsize=1)
-def _plan_workspace_query():
-    return cfunc(
-        "cpu",
-        "tmol_whole_pose_plan_workspace_bytes",
-        (
-            ctypes.c_uint64,
-            ctypes.c_int64,
-            ctypes.c_int64,
-            ctypes.c_int64,
-            ctypes.c_int64,
-            ctypes.c_int,
-            ctypes.c_int,
-            ctypes.c_int,
-        ),
-        ctypes.c_uint64,
+    args = target.encode("ascii"), dims, len(dimensions), bits
+    return _workspace_sizes(
+        _workspace_query(), args, f"invalid native workspace layout for {target}"
     )
 
 
@@ -331,36 +335,27 @@ def whole_pose_plan_workspace_sizes(
     term_mask, poses, blocks, atoms, dun_dihedrals, bits, precise
 ):
     """Query exact forward and forward+gradient workspace sizes for WholePosePlan."""
-    query = _plan_workspace_query()
-    sizes = tuple(
-        int(
-            query(
-                int(term_mask),
-                int(poses),
-                int(blocks),
-                int(atoms),
-                int(dun_dihedrals),
-                int(bits),
-                d,
-                int(bool(precise)),
-            )
-        )
-        for d in (0, 1)
+    query = _host_function("whole_pose_plan_workspace_bytes")
+    args = tuple(map(int, (term_mask, poses, blocks, atoms, dun_dihedrals, bits)))
+    return _workspace_sizes(
+        query, args, "invalid native WholePosePlan workspace layout", int(bool(precise))
     )
-    if max(sizes) == (1 << 64) - 1:
-        raise ValueError("invalid native WholePosePlan workspace layout")
-    return sizes
+
+
+def _jax_na_torsion_payload(state, device, dtype=None):
+    params, attrs = state.parameters, state.attributes
+    if len(params) != 22:
+        return None
+    values = [float(attrs[k]) for k in NA_SCALAR_ATTRIBUTE_FIELDS]
+    if not all(math.isfinite(v) and v > 0 for v in values):
+        return None
+    if dtype is None:
+        dtype = np.float64 if jax.config.x64_enabled else np.float32
+    return (*params, jax.device_put(np.asarray(values, dtype=dtype), device))
 
 
 def whole_pose_plan_energy(
-    coords,
-    weights,
-    parameters,
-    *,
-    term_mask,
-    flags,
-    shared_reach,
-    precise,
+    coords, weights, parameters, *, term_mask, flags, shared_reach, precise
 ):
     """Evaluate all fused stock whole-pose terms in one native multi-stream call."""
     attributes, sizes = whole_pose_plan_options(
@@ -408,27 +403,10 @@ def whole_pose_plan_options(
 
 @lru_cache(maxsize=1)
 def hbond_neighbor_reach():
-    return float(cfunc("cpu", "tmol_hbond_neighbor_reach", (), ctypes.c_double)())
+    return float(_host_function("hbond_neighbor_reach")())
 
 
 _BSPLINE_TLS = threading.local()
-
-
-@lru_cache(maxsize=1)
-def _bspline_fit_fn():
-    return cfunc(
-        "cpu",
-        "tmol_bspline_coefficients",
-        (
-            ctypes.c_void_p,
-            ctypes.c_int,
-            ctypes.c_int,
-            ctypes.POINTER(ctypes.c_int64),
-            ctypes.c_char_p,
-            ctypes.c_size_t,
-        ),
-        ctypes.c_int,
-    )
 
 
 def fit_bspline_coefficients(values):
@@ -445,7 +423,7 @@ def fit_bspline_coefficients(values):
     output = np.array(values, order="C", copy=True)
     for i, size in enumerate(output.shape):
         shape[i] = size
-    status = _bspline_fit_fn()(
+    status = _host_function("bspline_coefficients")(
         output.ctypes.data,
         output.dtype.itemsize * 8,
         output.ndim,

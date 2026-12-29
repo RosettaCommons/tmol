@@ -1,7 +1,11 @@
+import math
+
+import numpy
 import pytest
 from yaml import safe_load
-from tmol_core.data import chemical_directory
+
 from tmol_core.chemical import _is_metal_cluster, _metal_table
+from tmol_core.data import chemical_directory
 
 # The supported set, chosen against PDB entry counts. Asserted exactly so that
 # adding or dropping an ion is a deliberate edit and not a drift.
@@ -23,19 +27,71 @@ EXPECTED_METALS = {
     ("Hg", 2),
 }
 
+_ATOMIC_NUMBERS = {
+    "Na": 11,
+    "Mg": 12,
+    "K": 19,
+    "Ca": 20,
+    "Mn": 25,
+    "Fe": 26,
+    "Co": 27,
+    "Ni": 28,
+    "Cu": 29,
+    "Zn": 30,
+    "Cd": 48,
+    "Hg": 80,
+}
 
-def metal_types(db):
+
+def _metal_types(db):
     return [at for at in db.chemical.atom_types if at.is_metal]
 
 
+def _donor_names(db):
+    return {at.name for at in db.chemical.atom_types if at.is_metal_donor}
+
+
+def _generated_ion_names():
+    return {
+        f"{i['name3']}_{g}" for i in _metal_table()["ions"] for g in i["geometries"]
+    }
+
+
+def _generated_cluster_names():
+    with open(chemical_directory() / "metal_clusters.yaml") as infile:
+        return {r["name"] for r in safe_load(infile)["residues"]}
+
+
+def _pairwise_angles(vectors):
+    return sorted(
+        math.degrees(
+            math.acos(
+                max(
+                    -1.0,
+                    min(
+                        1.0,
+                        numpy.dot(vectors[i], vectors[j])
+                        / (
+                            numpy.linalg.norm(vectors[i])
+                            * numpy.linalg.norm(vectors[j])
+                        ),
+                    ),
+                )
+            )
+        )
+        for i in range(len(vectors))
+        for j in range(i + 1, len(vectors))
+    )
+
+
 def test_metal_atom_types_present(default_database):
-    found = {(at.element, at.oxidation_state) for at in metal_types(default_database)}
+    found = {(at.element, at.oxidation_state) for at in _metal_types(default_database)}
     assert found == EXPECTED_METALS
 
 
 def test_metal_atom_types_are_fully_specified(default_database):
     elements = {el.name for el in default_database.chemical.element_types}
-    for at in metal_types(default_database):
+    for at in _metal_types(default_database):
         assert at.oxidation_state is not None, f"{at.name} has no oxidation state"
         assert at.oxidation_state > 0, f"{at.name} has a non-positive oxidation state"
         assert at.element in elements, f"{at.name} has an unknown element"
@@ -50,29 +106,11 @@ def test_only_metals_carry_an_oxidation_state(default_database):
 
 
 def test_metal_elements_have_correct_atomic_numbers(default_database):
-    expected = {
-        "Na": 11,
-        "Mg": 12,
-        "K": 19,
-        "Ca": 20,
-        "Mn": 25,
-        "Fe": 26,
-        "Co": 27,
-        "Ni": 28,
-        "Cu": 29,
-        "Zn": 30,
-        "Cd": 48,
-        "Hg": 80,
-    }
     elements = {
         el.name: el.atomic_number for el in default_database.chemical.element_types
     }
-    for name, number in expected.items():
+    for name, number in _ATOMIC_NUMBERS.items():
         assert elements[name] == number
-
-
-def donor_names(db):
-    return {at.name for at in db.chemical.atom_types if at.is_metal_donor}
 
 
 def test_sulfur_donates_to_metals_without_accepting_hydrogen_bonds(default_database):
@@ -116,7 +154,7 @@ def test_sulfur_donates_to_metals_without_accepting_hydrogen_bonds(default_datab
     ],
 )
 def test_metal_donor_atom_types(default_database, atom_type, donates):
-    assert (atom_type in donor_names(default_database)) == donates
+    assert (atom_type in _donor_names(default_database)) == donates
 
 
 def test_metal_donors_are_plausible_elements(default_database):
@@ -136,27 +174,10 @@ def test_metals_are_not_donors(default_database):
             assert not at.is_metal_donor, f"{at.name} cannot coordinate itself"
 
 
-def pairwise_angles(vectors):
-    import math
-
-    import numpy
-
-    out = []
-    for i in range(len(vectors)):
-        for j in range(i + 1, len(vectors)):
-            cos = numpy.dot(vectors[i], vectors[j]) / (
-                numpy.linalg.norm(vectors[i]) * numpy.linalg.norm(vectors[j])
-            )
-            out.append(math.degrees(math.acos(max(-1.0, min(1.0, cos)))))
-    return sorted(out)
-
-
 def test_metal_ion_ideal_coords_rebuild_their_polyhedra(default_restype_set):
     """Each templated metal type's icoors rebuild its geometry's vertices (theta is the
     supplement of the bond angle), compared as pairwise angles since the fan may rotate.
     """
-    import numpy
-
     vertices = {g["name"]: g["vertices"] for g in _metal_table()["geometries"]}
     checked = 0
     for restype in default_restype_set.residue_types:
@@ -176,17 +197,17 @@ def test_metal_ion_ideal_coords_rebuild_their_polyhedra(default_restype_set):
         assert all(
             length == pytest.approx(lengths[0], abs=1e-3) for length in lengths
         ), f"{restype.name}: sites sit at different distances"
-        assert pairwise_angles(built) == pytest.approx(
-            pairwise_angles(target), abs=1e-2
+        assert _pairwise_angles(built) == pytest.approx(
+            _pairwise_angles(target), abs=1e-2
         ), f"{restype.name}: rebuilt geometry does not match its vertices"
         checked += 1
     assert checked, "no templated metal types were checked"
 
 
 def test_metal_ion_block_types_are_loaded(default_database):
-    metal_names = {at.name for at in metal_types(default_database)}
+    metal_names = {at.name for at in _metal_types(default_database)}
     by_name = {r.name: r for r in default_database.chemical.residues}
-    ions = generated_ion_names()
+    ions = _generated_ion_names()
     generated = [r for r in default_database.chemical.residues if r.name in ions]
     assert generated, "no generated metal ion residue types were loaded"
 
@@ -211,22 +232,10 @@ def test_metal_ion_block_types_are_loaded(default_database):
     assert "CA_irregular" in by_name
 
 
-def generated_ion_names():
-    return {
-        f"{i['name3']}_{g}" for i in _metal_table()["ions"] for g in i["geometries"]
-    }
-
-
-def generated_cluster_names():
-    path = chemical_directory() / "metal_clusters.yaml"
-    with open(path) as infile:
-        return {r["name"] for r in safe_load(infile)["residues"]}
-
-
 def test_metal_cluster_block_types_are_loaded(default_database):
     # each metal's own atoms and its free sites together fill its geometry
-    metal_names = {at.name for at in metal_types(default_database)}
-    names = generated_cluster_names()
+    metal_names = {at.name for at in _metal_types(default_database)}
+    names = _generated_cluster_names()
     clusters = [r for r in default_database.chemical.residues if r.name in names]
     assert {"SF4", "FES", "F3S"} <= {r.name for r in clusters}
     for res in clusters:
@@ -261,7 +270,7 @@ def test_every_metal_atom_has_its_nominal_elec_charge(default_database):
 
 def test_existing_residues_declare_no_metal_sites(default_database):
     # only the generated ion and cluster types may declare sites
-    generated = generated_ion_names() | generated_cluster_names()
+    generated = _generated_ion_names() | _generated_cluster_names()
     for res in default_database.chemical.residues:
         if res.name in generated:
             continue

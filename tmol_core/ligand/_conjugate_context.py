@@ -8,7 +8,10 @@ import attr
 from tmol_core.database.context import _inject_residue_params
 from tmol_core.ligand._conjugate_model import _iter_capped_conjugate_models
 from tmol_core.ligand._conjugation_patches import CONNECTION_PREFIX
-from tmol_core.ligand._parameter_replacements import _baseline_charges
+from tmol_core.ligand._parameter_replacements import (
+    _atom_charge_index,
+    _baseline_charges,
+)
 
 from tmol_core.io.canonical import CONTEXT_PREFIX
 
@@ -68,10 +71,7 @@ def _contextual_conjugate_types(atom_array, parameter_database, residue_name):
     ambiguous = {key: contexts[key]}
     chem = parameter_database.chemical
     existing = {rt.name for rt in chem.residues}
-    charge_index = {
-        (p.res, p.atom): p.charge
-        for p in parameter_database.scoring.elec.atom_charge_parameters
-    }
+    charge_index = _atom_charge_index(parameter_database)
     cart = parameter_database.scoring.cartbonded.residue_params
     added, charges, bonded = [], {}, {}
     for rt in chem.residues:
