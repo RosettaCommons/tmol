@@ -296,7 +296,15 @@ def bondseparation_from_graph(counts, intra_separation, connections):
     r_idx = np.repeat(np.arange(n_rows, dtype=np.int64), bc2)
     c1, c2 = np.divmod(_row_offsets(r_idx, bc2), bc[r_idx])
     first = node_start[r_idx]
-    i_w = intra.reshape(n_rows, n_c, n_c)[r_idx, c1, c2].astype(np.int32)
+    raw_w = intra.reshape(n_rows, n_c, n_c)[r_idx, c1, c2]
+    if raw_w.dtype.kind == "f":
+        i_w = np.where(
+            np.isfinite(raw_w) & (raw_w > -1),
+            np.minimum(raw_w, MAX_SIG_BOND_SEPARATION),
+            -1,
+        ).astype(np.int32)
+    else:
+        i_w = raw_w.astype(np.int32)
 
     fc = conns.reshape(n_rows, n_c, 2)
     e_row, c_from = np.nonzero(fc[..., 0] != -1)

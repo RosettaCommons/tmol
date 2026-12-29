@@ -21,6 +21,7 @@ jobs:
   build-wheel:
     name: ${{ inputs.label }}
     runs-on: macos-15
+    timeout-minutes: 45
     env:
       MACOSX_DEPLOYMENT_TARGET: "14.0"
     steps:
@@ -91,3 +92,4 @@ jobs:
         with:
           name: wheel-${{ env.PYTHON_TAG }}-cpu-arm64
           path: dist/*.whl
+          if-no-files-found: error

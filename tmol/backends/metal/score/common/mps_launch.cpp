@@ -145,7 +145,10 @@ void mps_launch(
   };
   bind(TMOL_META_BUFFER_INDEX, meta_mps, "binding metadata");
   for (size_t i = 0; i < n_views; ++i)
-    bind(TMOL_FIRST_VIEW_BUFFER_INDEX + i, wrappers[i], "binding a view");
+    bind(
+        static_cast<unsigned>(TMOL_FIRST_VIEW_BUFFER_INDEX + i),
+        wrappers[i],
+        "binding a view");
 
   uint64_t const total = uint64_t(n_items);
   uint64_t const group = uint64_t(threadgroup_size);

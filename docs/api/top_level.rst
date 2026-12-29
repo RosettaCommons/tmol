@@ -32,6 +32,7 @@ Core objects
    PatchedChemicalDatabase
    PoseStack
    PoseStackBuilder
+   RelaxMinimizer
    ScoreFunction
    ScoreType
 
@@ -104,5 +105,5 @@ Reference
    :members:
    :imported-members:
    :inherited-members: Enum, int, Generic
-   :exclude-members: native_arguments, scoring_sources, configured_terms, update_term_membership
+   :exclude-members: native_arguments, scoring_sources, configured_terms, update_term_membership, BoundEnergyTensors, EnergyTensorPlan, EnergyTensorStore, ScoringTensorParameters
    :show-inheritance:

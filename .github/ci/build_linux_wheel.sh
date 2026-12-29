@@ -37,6 +37,7 @@ else
   # Bound Ninja parallelism as well as threads per nvcc invocation.
   CMAKE_BUILD_PARALLEL_LEVEL=4 python -m pip wheel "packages/cu${cuda_version%%.*}" \
     --no-build-isolation --no-deps -w dist \
+    -Cbuild.verbose=true \
     -Ccmake.define.CMAKE_CUDA_ARCHITECTURES=all \
     -Ccmake.define.CMAKE_CUDA_FLAGS=--compress-mode=size \
     -Ccmake.define.TMOL_NVCC_THREADS=1
