@@ -430,8 +430,12 @@ if(TMOL_HAS_CUDA)
     set(${output} ${${output}} ${sources} PARENT_SCOPE)
   endfunction()
 
+  set(_plan_bridge exact_plan)
+  if(TMOL_PLAN_CUDA_LIBRARY)
+    set(_plan_bridge "")
+  endif()
   tmol_bridge_sources(_C_SOURCES exact_score
-    exact_pose_fwd exact_pose_bwd exact_rot_fwd exact_rot_bwd exact_plan exact_na_constraint)
+    exact_pose_fwd exact_pose_bwd exact_rot_fwd exact_rot_bwd ${_plan_bridge} exact_na_constraint)
   tmol_bridge_sources(_C_CUDA_NONBONDED_SOURCES pair
     nb_pair_pose_fwd nb_pair_pose_bwd nb_pair_rot nb_hbond_pose_fwd nb_hbond_plan)
   tmol_bridge_sources(_C_CUDA_NONBONDED_SOURCES ljlk nb_ljlk_pose nb_ljlk_rot_plan)
@@ -455,6 +459,22 @@ if(TMOL_HAS_CUDA)
 endif()
 
 pybind11_add_module(_C MODULE ${_C_SOURCES})
+
+# Developer-only linkage to a matching standalone build. Leave release
+# builds self-contained until the native packages have been qualified.
+foreach(device CPU CUDA)
+  set(TMOL_PLAN_${device}_LIBRARY "" CACHE FILEPATH "Private ${device} plan library")
+  if(TMOL_PLAN_${device}_LIBRARY)
+    if(device STREQUAL "CUDA" AND NOT TMOL_HAS_CUDA)
+      message(FATAL_ERROR "TMOL_PLAN_CUDA_LIBRARY requires a CUDA build")
+    endif()
+    set_property(SOURCE tmol/backends/torch/torch_bridge_plan.cpp
+      APPEND PROPERTY COMPILE_DEFINITIONS TMOL_SHARED_PLAN_${device})
+    target_link_libraries(_C PRIVATE "${TMOL_PLAN_${device}_LIBRARY}")
+    get_filename_component(plan_dir "${TMOL_PLAN_${device}_LIBRARY}" DIRECTORY)
+    set_property(TARGET _C APPEND PROPERTY INSTALL_RPATH "${plan_dir}")
+  endif()
+endforeach()
 
 # The same registry supplies Torch, Metal and the standalone JAX wheel.
 set(_TMOL_GENERATED "${CMAKE_BINARY_DIR}/generated")

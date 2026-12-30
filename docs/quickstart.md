@@ -42,7 +42,15 @@ for term, values in zip(sfxn.all_score_types(), contributions):
 The contributions already include the score-function weights. They sum to the
 total. See {ref}`score terms <glossary-score-function>` for what each measures.
 
-To differentiate the score with respect to atom coordinates:
+For a first coordinate derivative, Torch and JAX share the same call.
+The first array contains one energy per pose. The second has the shape,
+device and dtype of the coordinates and differentiates the sum of energies.
+
+```python
+energies, gradient = tmol.score_and_grad(scorer, pose.coords)
+```
+
+For a custom loss or gradients through upstream Torch operations, use autograd.
 
 ```python
 coords = pose.coords.detach().clone().requires_grad_(True)

@@ -842,6 +842,23 @@ def test_packed_block_annotation_reuse_survives_option_changes(
     assert p2.packed_block_types.ref_weights is overridden
 
 
+@pytest.mark.parametrize("context", [torch.no_grad, torch.inference_mode])
+def test_score_and_grad_autograd_fallback(context, ubq_pdb, monkeypatch):
+    dev = torch.device("cpu")
+    pose = _ubq(ubq_pdb, dev, 8)
+    scorer = tmol.beta2016_score_function(device=dev).render_whole_pose_scoring_module(
+        pose
+    )
+    expected = _score_and_grad(scorer, pose.coords)
+    monkeypatch.setattr(scorer, "value_and_grad", lambda x: None)
+    with context():
+        coords = pose.coords.clone()
+        energy, grad = tmol.score_and_grad(scorer, coords)
+        assert not coords.requires_grad and not energy.requires_grad
+        assert_close(energy, expected[0])
+        assert_close(grad, expected[1])
+
+
 def test_no_grad_scoring_detaches_coordinates():
     class Rec(torch.nn.Module):
         def forward(self, c):

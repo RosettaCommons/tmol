@@ -12,7 +12,6 @@ native="$work/native-dist"
 case "$device" in
   cpu)
     python -m venv "$work/env"
-    set --
     builder=$py
     workers=2
     jax_spec=${JAX_SPEC:-jax>=0.11.2}
@@ -36,7 +35,6 @@ case "$device" in
     native=${JAX_CUDA_DIST:-jax-cuda-dist}
     "$builder" -m venv "$work/env"
     "$builder" -m pip install 'jax>=0.11.2'
-    set -- --cuda --cuda-architectures native
     major=$(nvcc --version | sed -n 's/.*release \([0-9][0-9]*\)\..*/\1/p' | head -1)
     case "$major" in
       12|13) jax_spec="jax[cuda$major]>=0.11.2" ;;
@@ -49,12 +47,22 @@ esac
 "$py" -m pip install --upgrade pip
 "$py" -m pip install pytest pytest-cov pytest-xdist 'pytest-benchmark>=5.3.1' 'ipython>=8.0' "$jax_spec"
 "$builder" -m pip install build 'setuptools>=77' wheel
-"$builder" scripts/build_packages.py jax-native --outdir "$native" "$@"
-"$builder" scripts/check_native_abi.py "$native"/tmol_jax_native-*.whl
-"$py" -m pip install "$dist"/tmol_core-*.whl "$dist"/tmol_jax-*.whl "$native"/tmol_jax_native-*.whl
+"$builder" scripts/build_packages.py jax-native --outdir "$native"
+adapters=("$native"/tmol_jax_native-*.whl)
+manifest_args=()
+if [[ $device == cuda ]]; then
+  "$builder" scripts/build_packages.py "jax-native-cu$major" --outdir "$native" \
+    --cuda-architectures native
+  plugin=("$native"/tmol_jax_native_cu"$major"-*.whl)
+  adapters+=("${plugin[@]}")
+  manifest_args+=(--cuda-wheel "${plugin[@]}")
+fi
+"$builder" scripts/check_native_abi.py "${adapters[@]}"
+"$py" -m pip install "$dist"/tmol_core-*.whl "$dist"/tmol_jax-*.whl "${adapters[@]}"
+"$py" -m pip check
 "$builder" scripts/jax_release_manifest.py --revision "$(git rev-parse HEAD)" \
   --core-wheel "$dist"/tmol_core-*.whl --wheel "$dist"/tmol_jax-*.whl \
-  --native-wheel "$native"/tmol_jax_native-*.whl --output "$work/release.json"
+  --native-wheel "$native"/tmol_jax_native-*.whl "${manifest_args[@]}" --output "$work/release.json"
 
 # Only expose test modules, data and reference tables.
 destination="$work/source"

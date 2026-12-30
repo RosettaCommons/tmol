@@ -1772,6 +1772,42 @@ class WholePoseScoringModule(_WholePoseValueAndGrad, _RenderedTerms):
         )
 
 
+def score_and_grad(
+    scorer: (
+        WholePoseScoringModule
+        | FrozenContextScoringModule
+        | _mps.OffloadedWholePoseScoringModule
+    ),
+    coords: torch.Tensor,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Return one energy per pose and the gradient of their sum w.r.t. coords.
+
+    Reuse a rendered whole-pose scorer for the same topology. For gradients
+    through other inputs or higher derivatives use the scorer with autograd.
+    """
+    if torch.is_inference_mode_enabled():
+        with torch.inference_mode(False):
+            return _score_and_grad(
+                scorer, coords.clone() if coords.is_inference() else coords
+            )
+    return _score_and_grad(scorer, coords)
+
+
+def _score_and_grad(scorer, coords):
+    if (result := scorer.value_and_grad(coords)) is not None:
+        return result
+    # Some terms only support the ordinary differentiable forward path.
+    with torch.enable_grad():
+        x = (
+            coords.clone() if coords.is_inference() else coords.detach()
+        ).requires_grad_()
+        energy = scorer(x)
+        grad = None
+        if energy.requires_grad:
+            (grad,) = torch.autograd.grad(energy.sum(), x, allow_unused=True)
+        return energy.detach(), torch.zeros_like(x) if grad is None else grad
+
+
 class _DefaultWholePoseScoringModule(torch.nn.Module):
     """Graph-capturable default reduction without retaining the enclosing scorer."""
 

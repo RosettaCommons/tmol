@@ -6,9 +6,11 @@ import hashlib
 from importlib.metadata import version
 import json
 from pathlib import Path
+import re
 import shlex
 import shutil
 import subprocess
+import tomllib
 
 import jax
 from setuptools import Extension, setup
@@ -17,6 +19,10 @@ from setuptools.command.build_ext import build_ext
 # Older XLA runtimes can reject handlers built with newer jaxlib FFI headers.
 # A minimum version specifier cannot include a local build suffix.
 JAXLIB_VERSION = version("jaxlib").partition("+")[0]
+PROJECT = tomllib.loads(Path("pyproject.toml").read_text())["project"]["name"]
+MODULE = PROJECT.replace("-", "_")
+CUDA_MAJOR = PROJECT.partition("-cu")[2]
+VERSION = Path("VERSION").read_text().strip()
 
 
 class NativeBuildExt(build_ext):
@@ -28,7 +34,16 @@ class NativeBuildExt(build_ext):
         output = Path(self.get_ext_fullpath(extension.name)).resolve()
         output.parent.mkdir(parents=True, exist_ok=True)
         flags = ["-std=c++17", "-O3", "-DNDEBUG"]
+        target = "CUDA" if cuda else "CPU"
+        library = os.environ.get(f"TMOL_PLAN_{target}_LIBRARY")
+        if library:
+            library = Path(library).resolve(strict=True)
+            flags.append("-DTMOL_SHARED_PLAN")
         if cuda:
+            if CUDA_MAJOR:
+                nvcc = subprocess.check_output([*compiler, "--version"], text=True)
+                if not re.search(rf"release {CUDA_MAJOR}\.", nvcc):
+                    raise RuntimeError(f"{PROJECT} requires CUDA {CUDA_MAJOR} nvcc")
             flags += [
                 "--expt-relaxed-constexpr",
                 "--extended-lambda",
@@ -93,6 +108,12 @@ class NativeBuildExt(build_ext):
             else compiler
         )
         command = [*link_compiler, "-shared", *objects, "-o", str(output)]
+        if library:
+            command.append(str(library))
+            if cuda:
+                command.extend(["-Xlinker", f"-rpath={library.parent}"])
+            else:
+                command.append(f"-Wl,-rpath,{library.parent}")
         if not cuda:
             command.insert(1, "-pthread")
         subprocess.run(command, check=True)
@@ -112,11 +133,16 @@ class NativeBuildExt(build_ext):
         )
 
 
-extensions = [Extension("tmol_jax_native._tmol_cpu", ["xla_bridge.cpp"])]
-if os.environ.get("TMOL_JAX_NATIVE_CUDA", "0") == "1":
+extensions = []
+dependencies = ["jax>=0.11.2", f"jaxlib>={JAXLIB_VERSION}"]
+if CUDA_MAJOR:
+    dependencies.append(f"tmol-jax-native=={VERSION}")
+else:
+    extensions.append(Extension(f"{MODULE}._tmol_cpu", ["xla_bridge.cpp"]))
+if CUDA_MAJOR or os.environ.get("TMOL_JAX_NATIVE_CUDA", "0") == "1":
     extensions.append(
         Extension(
-            "tmol_jax_native._tmol_cuda",
+            f"{MODULE}._tmol_cuda",
             ["xla_bridge_exact.cuda.cu", "xla_bridge_nonbonded.cuda.cu"],
         )
     )
@@ -124,9 +150,5 @@ if os.environ.get("TMOL_JAX_NATIVE_CUDA", "0") == "1":
 setup(
     ext_modules=extensions,
     cmdclass={"build_ext": NativeBuildExt},
-    install_requires=[
-        "jax>=0.11.2",
-        f"jaxlib>={JAXLIB_VERSION}",
-        f"tmol-jax=={Path('VERSION').read_text().strip()}",
-    ],
+    install_requires=dependencies,
 )

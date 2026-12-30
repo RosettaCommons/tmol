@@ -1,0 +1,200 @@
+#include "plan.h"
+
+#include <cstdio>
+#include <iterator>
+#include <memory>
+#include <tmol/kernels/plan_adapter.hh>
+#include <tmol/kernels/whole_pose_plan.hh>
+
+using namespace tmol::kernels;
+
+struct TmolPlan {
+  std::vector<TensorRef> refs;
+  uint64_t terms, flags;
+  double reach;
+  bool precise;
+  size_t scratch;
+  TensorSpan inputs() const { return {refs.data(), refs.size()}; }
+};
+
+namespace {
+#ifdef __CUDACC__
+constexpr Device target = Device::CUDA;
+#else
+constexpr Device target = Device::CPU;
+#endif
+
+template <class F>
+int boundary(char* error, size_t capacity, F fn) noexcept {
+  auto fail = [&](const char* msg) {
+    if (error && capacity) std::snprintf(error, capacity, "%s", msg);
+    return 1;
+  };
+  try {
+    fn();
+    return 0;
+  } catch (const std::exception& e) {
+    return fail(e.what());
+  } catch (...) {
+    return fail("unknown native scoring error");
+  }
+}
+
+TensorRef view(const TmolBuffer& b) {
+  TensorRef ref{};
+  check(b.rank <= std::size(ref.shape), "invalid tensor rank");
+  ref.data = b.data;
+  ref.dtype = static_cast<DType>(b.dtype);
+  ref.ndim = b.rank;
+  std::copy_n(b.shape, b.rank, ref.shape);
+  check(
+      ref.size_bytes() <= b.bytes && (b.data || !ref.size_bytes()),
+      "invalid buffer extent");
+  check(uintptr_t(b.data) % dtype_bytes(ref.dtype) == 0, "unaligned buffer");
+  return ref;
+}
+void execute(const PlanInvocation& call) {
+#ifdef __CUDACC__
+  check(!call.host.fn, "CPU callback supplied to CUDA library");
+#else
+  check(!call.stream, "CUDA stream supplied to CPU library");
+  detail::HostParallelScope scope(call.host);
+#endif
+  execute_whole_pose_plan<target>(
+      call.stream,
+      call.inputs,
+      call.energy,
+      call.gradient,
+      call.scratch,
+      call.terms,
+      call.flags,
+      call.reach,
+      call.precise);
+#ifdef __CUDACC__
+  auto status = cudaGetLastError();
+  check(status == cudaSuccess, cudaGetErrorString(status));
+#endif
+}
+}  // namespace
+
+namespace tmol::kernels {
+#ifdef __CUDACC__
+int tmol_cuda_plan_v1(
+#else
+int tmol_cpu_plan_v1(
+#endif
+    const PlanInvocation* call, char* error, size_t capacity) {
+  return boundary(error, capacity, [&] {
+    check(call, "missing plan invocation");
+    execute(*call);
+  });
+}
+}  // namespace tmol::kernels
+
+int tmol_plan_prepare(
+    uint32_t abi,
+    const TmolBuffer* inputs,
+    size_t count,
+    uint64_t terms,
+    uint64_t flags,
+    double reach,
+    int precise,
+    TmolPlan** out,
+    size_t* scratch,
+    char* error,
+    size_t capacity) {
+  return boundary(error, capacity, [&] {
+    check(abi == TMOL_PLAN_ABI, "incompatible plan ABI");
+    check(
+        out && scratch && inputs && count >= 11 && count <= 224,
+        "invalid operands");
+    check(
+        terms < (PLAN_CONSTRAINT << 1) && flags < (PLAN_HAS_DOWNSTREAM << 1),
+        "unknown plan mask");
+    auto plan = std::make_unique<TmolPlan>();
+    plan->refs.reserve(count);
+#ifdef __CUDACC__
+    int device;
+    auto status = cudaGetDevice(&device);
+    check(status == cudaSuccess, cudaGetErrorString(status));
+#endif
+    for (size_t i = 0; i < count; ++i) {
+      auto input = view(inputs[i]);
+#ifdef __CUDACC__
+      // Check placement once. The repeated call stays capture-safe.
+      if (input.size_bytes()) {
+        cudaPointerAttributes attributes{};
+        status = cudaPointerGetAttributes(&attributes, input.data);
+        check(status == cudaSuccess, cudaGetErrorString(status));
+        check(
+            attributes.type == cudaMemoryTypeDevice
+                && attributes.device == device,
+            "expected device memory on the current GPU");
+      }
+#endif
+      plan->refs.push_back(input);
+    }
+    plan->terms = terms;
+    plan->flags = flags;
+    plan->reach = reach;
+    plan->precise = precise != 0;
+    auto span = plan->inputs();
+    auto dtype = span[0].dtype;
+    check(
+        dtype == DType::F32 || dtype == DType::F64, "invalid coordinate dtype");
+    auto layout = plan_layout(span, terms, flags);
+    if (dtype == DType::F32)
+      bind_plan_header<target, float>(span, terms, flags);
+    else
+      bind_plan_header<target, double>(span, terms, flags);
+    plan->scratch = whole_pose_plan_workspace_bytes(
+        terms,
+        span[0].shape[0],
+        span[4].shape[1],
+        span[0].shape[1],
+        layout.dun_dihedrals,
+        dtype == DType::F32 ? 32 : 64,
+        true,
+        plan->precise);
+    *scratch = plan->scratch;
+    *out = plan.release();
+  });
+}
+
+int tmol_plan_run(
+    TmolPlan* plan,
+    TmolExecutor executor,
+    TmolBuffer coords,
+    TmolBuffer energy,
+    const TmolBuffer* gradient,
+    void* scratch,
+    size_t bytes,
+    char* error,
+    size_t capacity) {
+  return boundary(error, capacity, [&] {
+    check(
+        plan && scratch && bytes >= plan->scratch && bytes <= INT64_MAX,
+        "invalid plan or insufficient scratch");
+    const auto& original = plan->refs[0];
+    auto x = view(coords);
+    require_shape(x, original.dtype, {original.shape[0], original.shape[1], 3});
+    auto e = view(energy);
+    TensorRef g{};
+    if (gradient) g = view(*gradient);
+    plan->refs[0].data = x.data;
+    TensorRef work{scratch, {int64_t(bytes)}, 1, DType::U8};
+    execute(
+        {plan->inputs(),
+         e,
+         gradient ? &g : nullptr,
+         work,
+         plan->terms,
+         plan->flags,
+         plan->reach,
+         plan->precise,
+         executor.stream,
+         {executor.parallel, executor.context, executor.threads}});
+  });
+}
+
+void tmol_plan_destroy(TmolPlan* plan) { delete plan; }

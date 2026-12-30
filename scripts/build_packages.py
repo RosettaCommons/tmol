@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build the shared core, JAX packages or development tables from this checkout."""
+"""Build TMol component wheels or development tables from this checkout."""
 
 import argparse
 import hashlib
@@ -44,7 +44,7 @@ def source_identity(root, revision=None):
     if revision is not None and revision != actual:
         raise ValueError("source revision disagrees with the checkout")
     # Check all tracked changes, but only new files under build inputs.
-    inputs = ("tmol", "tmol_core", "tmol_jax", "scripts", "packages")
+    inputs = ("tmol", "tmol_core", "tmol_jax", "scripts", "packages", "native")
     dirty = git("status", "--porcelain", "--untracked-files=no") or git(
         "ls-files", "--others", "--exclude-standard", "--", *inputs
     )
@@ -272,13 +272,30 @@ def stage_native_licenses(root, stage):
     )
 
 
-def stage_native(root, stage, source_revision=None):
+def stage_native(root, stage, source_revision=None, *, cuda_major=None):
     package = root / "packages/jax-native"
     for name in ("pyproject.toml", "setup.py", "NOTICE"):
         shutil.copyfile(package / name, stage / name)
     shutil.copyfile(root / "LICENSE", stage / "LICENSE")
     shutil.copyfile(root / "tmol/backends/README.md", stage / "README.md")
-    copy_sources(package / "tmol_jax_native", stage / "tmol_jax_native", ".py")
+    module = "tmol_jax_native"
+    if cuda_major is None:
+        copy_sources(package / module, stage / module, ".py")
+    else:
+        if cuda_major not in ("12", "13"):
+            raise ValueError(f"unsupported CUDA major {cuda_major}")
+        module = f"tmol_jax_native_cu{cuda_major}"
+        metadata = stage / "pyproject.toml"
+        metadata.write_text(
+            metadata.read_text()
+            .replace("tmol-jax-native", module.replace("_", "-"))
+            .replace("tmol_jax_native", module)
+            .replace("CPU and optional CUDA", f"CUDA {cuda_major}")
+        )
+        (stage / module).mkdir()
+        (stage / module / "__init__.py").write_text(
+            f'"""TMol XLA bindings for CUDA {cuda_major}."""\n'
+        )
     copy_sources(root / "tmol/backends/jax", stage, ".cpp", ".cu", ".hh")
     stage_native_headers(root, stage)
     subprocess.run(
@@ -286,7 +303,7 @@ def stage_native(root, stage, source_revision=None):
         cwd=root,
         check=True,
     )
-    stamp_package(root, stage, "tmol_jax_native", source_revision, sources=stage)
+    stamp_package(root, stage, module, source_revision, sources=stage)
     stage_native_licenses(root, stage)
     (stage / "MANIFEST.in").write_text(
         "include VERSION *.hh *.cu *.cpp\nrecursive-include include *\n"
@@ -296,7 +313,8 @@ def stage_native(root, stage, source_revision=None):
 def build_native(args):
     with tempfile.TemporaryDirectory(prefix="tmol-jax-native-") as temporary:
         stage = Path(temporary)
-        stage_native(ROOT, stage, args.source_revision)
+        major = args.target.partition("-cu")[2] or None
+        stage_native(ROOT, stage, args.source_revision, cuda_major=major)
         environment = os.environ.copy()
         environment["TMOL_JAX_NATIVE_CUDA"] = "1" if args.cuda else "0"
         if args.cuda_architectures:
@@ -304,11 +322,67 @@ def build_native(args):
         build_stage(stage, args.outdir, no_isolation=True, env=environment)
 
 
+_COMPONENTS = ("torch-alias", "native", "native-cu12", "native-cu13")
+_CUDA_ADAPTERS = ("jax-native-cu12", "jax-native-cu13")
+
+
+def stage_component(root, stage, target, revision=None):
+    """Stage a file-free forwarding wheel or one independent native library."""
+    if target not in _COMPONENTS:
+        raise ValueError(f"unknown component {target}")
+    version = tomllib.loads((root / "pyproject.toml").read_text())["project"]["version"]
+    alias = target == "torch-alias"
+    template = root / "packages" / ("torch" if alias else "native")
+    metadata = (
+        (template / "pyproject.toml.in").read_text().replace("@VERSION@", version)
+    )
+    shutil.copyfile(root / "LICENSE", stage / "LICENSE")
+    if not alias:
+        name = f"tmol-{target}"
+        major = target.partition("-cu")[2]
+        metadata = (
+            metadata.replace("@NAME@", name)
+            .replace("@MODULE@", name.replace("-", "_"))
+            .replace("@CUDA@", "ON" if major else "OFF")
+            .replace("@MAJOR@", major)
+        )
+        copy_sources(
+            root / "native", stage / "native", ".h", ".cpp", ".cu", "CMakeLists.txt"
+        )
+        stage_native_headers(root, stage)
+        stage_native_licenses(root, stage)
+        shutil.copyfile(template / "NOTICE", stage / "NOTICE")
+        stamp_package(root, stage, ".", revision, sources=stage)
+    (stage / "pyproject.toml").write_text(metadata)
+
+
+def build_component(args):
+    with tempfile.TemporaryDirectory(prefix="tmol-component-") as temporary:
+        stage = Path(temporary)
+        stage_component(ROOT, stage, args.target, args.source_revision)
+        env = os.environ.copy()
+        if args.cuda_architectures:
+            env["CMAKE_ARGS"] = (
+                env.get("CMAKE_ARGS", "")
+                + f" -DCMAKE_CUDA_ARCHITECTURES={args.cuda_architectures}"
+            )
+        build_stage(stage, args.outdir, no_isolation=args.no_isolation, env=env)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "target",
-        choices=("core", "jax", "jax-python", "jax-native", "export", "check-export"),
+        choices=(
+            *_COMPONENTS,
+            *_CUDA_ADAPTERS,
+            "core",
+            "jax",
+            "jax-python",
+            "jax-native",
+            "export",
+            "check-export",
+        ),
         help=(
             "jax builds all three packages. Use jax-python or jax-native "
             "for a split build. Use export to write development tables or "
@@ -332,8 +406,17 @@ def main():
     native = args.target in ("jax", "jax-native")
     if args.cuda and not native:
         parser.error("--cuda requires jax or jax-native")
-    if args.cuda_architectures and not args.cuda:
-        parser.error("--cuda-architectures requires --cuda")
+    if args.target.startswith("native-cu") or args.target in _CUDA_ADAPTERS:
+        if not args.cuda_architectures:
+            parser.error("CUDA component builds require explicit --cuda-architectures")
+    elif args.cuda_architectures and not args.cuda:
+        parser.error("--cuda-architectures requires --cuda or a native-cu target")
+    if args.target in _COMPONENTS:
+        build_component(args)
+        return
+    if args.target in _CUDA_ADAPTERS:
+        build_native(args)
+        return
 
     source = ROOT / "tmol/database/default"
     if args.target == "export":

@@ -41,6 +41,22 @@ compiled kernels in `tmol-jax-native`. For CUDA, add `--cuda` to the build
 command and install the matching JAX CUDA extra, such as `jax[cuda13]`.
 To target specific GPUs, pass `--cuda-architectures "80;90"` with `--cuda`.
 
+For a wheelhouse with separate GPU packages, build the three CPU wheels
+first, then run one matching CUDA build per toolkit. The following example
+uses CUDA 12 and targets an SM 86 GPU. Use a fresh environment and a
+wheelhouse containing just one TMol version.
+
+```sh
+python scripts/build_packages.py jax-native-cu12 --cuda-architectures 86 --outdir dist/jax
+python -m pip install --find-links dist/jax "tmol-jax[cu12]"
+```
+
+For CUDA 13 replace `cu12` with `cu13` in both commands.
+Each extra selects JAX's matching
+CUDA packages and one TMol CUDA adapter. A combined development build with
+`--cuda` already contains its adapter. Installing a second adapter raises
+an error. These builds are local until the wheels are published.
+
 For source development with the native plugin already installed, you can
 refresh the tables separately.
 
@@ -113,8 +129,11 @@ pose = tmol.pose_stack_from_file("input.pdb", device="cpu")
 sfxn = tmol.beta2016_score_function(device="cpu")
 scorer = sfxn.render_whole_pose_scoring_module(pose)
 
-# Concrete calls use the cached JIT-compiled executor automatically.
+# Both frontends use the same molecular API.
 energies = scorer(pose.coords)
+energies, grad = tmol.score_and_grad(scorer, pose.coords)
+
+# The existing JAX callable also uses the cached compiled executor.
 value_and_grad = scorer.value_and_grad()
 energies, grad = value_and_grad(pose.coords)
 
