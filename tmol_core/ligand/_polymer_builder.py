@@ -1,8 +1,8 @@
 """Replace molecular caps with polymer connections and rebuild the atom tree."""
 
-import attr
 from collections import deque
 
+import attr
 import numpy
 
 from tmol_core.chemical import (
@@ -22,29 +22,33 @@ RAMA_FALLBACK = "ALA"
 _adjacency = _bond_adjacency
 
 
+def _make_torsion(name, specs, *, allow_connections: bool = False) -> Torsion:
+    def ua(s):
+        if allow_connections and ":" in s:
+            conn, sep = s.split(":")
+            return UnresolvedAtom(connection=conn, bond_sep_from_conn=int(sep))
+        return UnresolvedAtom(atom=s)
+
+    return Torsion(name, *(ua(s) for s in specs))
+
+
 def _turnable_bonds(bonds, adj, hydrogens) -> frozenset:
-    """Return non-ring heavy single bonds with heavy degree > 1 on both ends."""
-
-    def heavy_degree(name):
-        return sum(1 for n in adj.get(name, ()) if n not in hydrogens)
-
+    hdeg = {a: sum(n not in hydrogens for n in ns) for a, ns in adj.items()}
     return frozenset(
-        frozenset((bond[0], bond[1]))
-        for bond in bonds
-        if bond[0] not in hydrogens
-        and bond[1] not in hydrogens
-        and _bond_type_name(bond) == "SINGLE"
-        and not (len(bond) > 3 and bond[3])
-        and heavy_degree(bond[0]) > 1
-        and heavy_degree(bond[1]) > 1
+        frozenset(b[:2])
+        for b in bonds
+        if all(x not in hydrogens and hdeg.get(x, 0) > 1 for x in b[:2])
+        and _bond_type_name(b) == "SINGLE"
+        and not (len(b) > 3 and b[3])
     )
 
 
-def _tree_edges(adj, start, seen, allowed):
-    queue = deque([start])
+def _tree_edges(adj, starts, seen, allowed, *, sort=False):
+    queue = deque(starts)
     while queue:
         node = queue.popleft()
-        for nbr in adj.get(node, ()):
+        nbrs = sorted(adj.get(node, ())) if sort else adj.get(node, ())
+        for nbr in nbrs:
             if nbr not in seen and allowed(node, nbr):
                 yield node, nbr
                 seen.add(nbr)
@@ -60,6 +64,13 @@ def _sidechain_roots(profile, bonds, adj, kept, hydrogens):
     declared = profile.sidechain_root_atoms is not None
     roots = profile.sidechain_root_atoms if declared else profile.mainchain_atoms
     turnable = None if declared else _turnable_bonds(bonds, adj, hydrogens)
+
+    def has_turnable(root, n):
+        return frozenset((root, n)) in turnable or any(
+            frozenset(e) in turnable
+            for e in _tree_edges(adj, (n,), {root, n}, lambda _, x: x not in mainchain)
+        )
+
     return [
         n
         for root in roots
@@ -67,14 +78,7 @@ def _sidechain_roots(profile, bonds, adj, kept, hydrogens):
         if n in kept
         and n not in hydrogens
         and n not in mainchain
-        and (
-            declared
-            or frozenset((root, n)) in turnable
-            or any(
-                frozenset(e) in turnable
-                for e in _tree_edges(adj, n, {root, n}, lambda _, x: x not in mainchain)
-            )
-        )
+        and (declared or has_turnable(root, n))
     ]
 
 
@@ -83,13 +87,9 @@ def _backbone_hydrogen_names(profile, adj, hydrogens, taken):
     for parent in profile.renamed_h_parents:
         if not (attached := sorted(n for n in adj.get(parent, ()) if n in hydrogens)):
             continue
-        suffix = parent[1:]
-        start = 2 if parent[0] == "C" and len(attached) == 2 else 1
-        names = (
-            [f"H{suffix}"]
-            if len(attached) == 1
-            else [f"H{suffix}{start + i}" for i in range(len(attached))]
-        )
+        suf, k = parent[1:], len(attached)
+        start = 2 if parent[0] == "C" and k == 2 else 1
+        names = [f"H{suf}"] if k == 1 else [f"H{suf}{start + i}" for i in range(k)]
         if clash := sorted(set(names) & (taken - set(attached))):
             raise ValueError(f"backbone hydrogen name(s) {clash} already in use")
         renames.update(zip(attached, names))
@@ -117,18 +117,16 @@ def _sidechain_traversal(profile, adj, roots, kept, hydrogens):
         return [n for n in sorted(adj.get(node, ())) if n in eligible and n not in seen]
 
     def depth(node, seen):
-        seen = seen | {node}
-        return 1 + max((depth(c, seen) for c in children(node, seen)), default=0)
+        nxt = seen | {node}
+        return 1 + max((depth(c, nxt) for c in children(node, nxt)), default=0)
 
     index = {}
 
     def walk(node):
         index[node] = len(index)
-        for child in sorted(
-            children(node, index), key=lambda n: (-depth(n, {node}), n)
-        ):
-            if child not in index:
-                walk(child)
+        for c in sorted(children(node, index), key=lambda n: (-depth(n, {node}), n)):
+            if c not in index:
+                walk(c)
 
     for root in roots:
         if root not in index:
@@ -136,11 +134,11 @@ def _sidechain_traversal(profile, adj, roots, kept, hydrogens):
     return index
 
 
-def _earlier_neighbors(adj, atom, position, limit):
+def _earlier(adj, atom, position, limit):
     return [n for n in adj.get(atom, ()) if position.get(n, limit) < limit]
 
 
-def _chi_torsions(
+def _chi_torsions(  # noqa: C901
     profile, restype, adj, kept, hydrogens, roots, rename, elements, borrowed=()
 ):
     mainchain = set(profile.mainchain_atoms) | {n for n, _ in profile.connections}
@@ -153,22 +151,17 @@ def _chi_torsions(
             continue
         atoms = [rename(a) for a in raw]
         b, c = atoms[1], atoms[2]
+        in_ring = {b, c} <= backbone and any(
+            n == c
+            for _, n in _tree_edges(
+                adj, (b,), {b} - {c}, lambda a, n: n in backbone and (a, n) != (b, c)
+            )
+        )
         if (
             {b, c} <= mainchain
             or (b in mainchain and c not in roots)
             or (c in mainchain and b not in roots)
-            or (
-                {b, c} <= backbone
-                and any(
-                    n == c
-                    for _, n in _tree_edges(
-                        adj,
-                        b,
-                        {b} - {c},
-                        lambda a, n: n in backbone and (a, n) != (b, c),
-                    )
-                )
-            )
+            or in_ring
         ):
             continue
         if index.get(b, -1) > index.get(c, -1):
@@ -181,19 +174,16 @@ def _chi_torsions(
 
     if profile.polymer_type == "amino_acid":
 
-        def prev_in_chain(x):
-            return max(
-                _earlier_neighbors(adj, x, index, index.get(x, -1)),
-                key=index.__getitem__,
-                default=None,
-            )
+        def prev(x):
+            es = _earlier(adj, x, index, index.get(x, -1))
+            return max(es, key=index.__getitem__, default=None)
 
         for atom in sorted(index, key=index.__getitem__, reverse=True):
             onto = sorted(n for n in adj.get(atom, ()) if n in backbone and n in kept)
             if atom in hydrogens or atom not in kept or not onto:
                 continue
-            c = prev_in_chain(atom)
-            b = prev_in_chain(c) if c is not None else None
+            c = prev(atom)
+            b = prev(c) if c is not None else None
             if b is not None and len({b, c, atom, onto[0]}) == 4:
                 if all({c, atom} != set(a[1:3]) for _, a, _ in candidates):
                     candidates.append(
@@ -201,17 +191,17 @@ def _chi_torsions(
                     )
                 break
 
-    candidates.sort(key=lambda entry: (entry[0], entry[1]))
+    candidates.sort(key=lambda e: (e[0], e[1]))
     lent = {frozenset(atoms[1:3]) for atoms in borrowed}
-    ordered = [(list(atoms), None) for atoms in borrowed] + [
-        (a, name) for _, a, name in candidates if frozenset(a[1:3]) not in lent
+    ordered = [(list(a), None) for a in borrowed] + [
+        (a, nm) for _, a, nm in candidates if frozenset(a[1:3]) not in lent
     ]
     torsions, renumbered, proton = [], {}, set()
     for n, (atoms, old_name) in enumerate(ordered, start=1):
         name = f"chi{n}"
         if old_name is not None:
             renumbered[old_name] = name
-        torsions.append(Torsion(name, *(UnresolvedAtom(atom=a) for a in atoms)))
+        torsions.append(_make_torsion(name, atoms))
         if atoms[3] in hydrogens:
             proton.add(name)
     return torsions, renumbered, proton
@@ -229,7 +219,7 @@ def _glycosidic_torsion(profile, adj, elements, kept, chi, renumbered, proton):
     kept_chi = [t for t in chi if {t.b.atom, t.c.atom} != bond]
     renamed = {t.name: f"chi{i}" for i, t in enumerate(kept_chi, start=2)}
     return (
-        (Torsion(name, *(UnresolvedAtom(atom=a) for a in atoms)),),
+        (_make_torsion(name, atoms),),
         [attr.evolve(t, name=renamed[t.name]) for t in kept_chi],
         {old: renamed[new] for old, new in renumbered.items() if new in renamed},
         {renamed[n] for n in proton if n in renamed},
@@ -238,32 +228,27 @@ def _glycosidic_torsion(profile, adj, elements, kept, chi, renumbered, proton):
 
 def _icoor_mainchain(profile, present):
     """Root at the profile atom so terminal patches cannot orphan the tree."""
-    mainchain = [a for a in profile.mainchain_atoms if a in present]
+    mc = [a for a in profile.mainchain_atoms if a in present]
     root = profile.icoor_root
-    if root is None or root not in mainchain or not (start := mainchain.index(root)):
-        return mainchain
-    return mainchain[start:] + mainchain[start - 1 :: -1]
+    if root is None or root not in mc or not (start := mc.index(root)):
+        return mc
+    return mc[start:] + mc[start - 1 :: -1]
 
 
 def _icoor_order(profile, roots, adj, kept, hydrogens):
-    """Traversal order: mainchain, up, O, sidechain, its H, CA-H, down, N-H."""
     down_name, down_atom = profile.down or (None, None)
     up_name, _ = profile.up or (None, None)
-    mainchain = _icoor_mainchain(profile, kept)
-    placed = set(mainchain) | set(roots)
-    order = [*mainchain, *([up_name] if up_name else ())]
-    for add_starts, starts in ((False, mainchain), (True, roots)):
+    mc = _icoor_mainchain(profile, kept)
+    placed, order = set(mc) | set(roots), [*mc, *([up_name] if up_name else ())]
+    heavy_kept = kept - hydrogens
+
+    def ok(_, x):
+        return x in heavy_kept
+
+    for add_starts, starts in ((False, mc), (True, roots)):
         if add_starts:
             order.extend(starts)
-        queue = deque(starts)
-        while queue:
-            for nbr in sorted(adj.get(queue.popleft(), ())):
-                if nbr in kept and nbr not in placed and nbr not in hydrogens:
-                    placed.add(nbr)
-                    order.append(nbr)
-                    queue.append(nbr)
-        del queue
-    del placed
+        order.extend(n for _, n in _tree_edges(adj, starts, placed, ok, sort=True))
 
     def h_on(names):
         return dict.fromkeys(
@@ -273,14 +258,11 @@ def _icoor_order(profile, roots, adj, kept, hydrogens):
             if n in hydrogens and n in kept
         )
 
+    mc_set = set(mc)
     order.extend(
-        h_on(
-            a
-            for i in range(len(mainchain), len(order))
-            if (a := order[i]) in kept and a not in hydrogens and a not in mainchain
-        )
+        h_on(a for a in order[len(mc) :] if a in heavy_kept and a not in mc_set)
     )
-    order.extend(h_on(a for a in mainchain if a != down_atom))
+    order.extend(h_on(a for a in mc if a != down_atom))
     if down_name:
         order.extend((down_name, *h_on((down_atom,))))
     if missing := kept - set(order):
@@ -289,33 +271,27 @@ def _icoor_order(profile, roots, adj, kept, hydrogens):
 
 
 def _parents(profile, adj, order, hydrogens=frozenset()):
-    """(parent, grand_parent, great_grand_parent) for each entry in order."""
-    mainchain = _icoor_mainchain(profile, set(order))
+    mc = _icoor_mainchain(profile, set(order))
     pos = {name: i for i, name in enumerate(order)}
-    parent = {**dict(profile.connections), mainchain[0]: mainchain[0]}
+    parent = {**dict(profile.connections), mc[0]: mc[0]}
     for name in order:
         if name not in parent:
-            parent[name] = min(
-                _earlier_neighbors(adj, name, pos, pos[name]), key=pos.__getitem__
-            )
+            parent[name] = min(_earlier(adj, name, pos, pos[name]), key=pos.__getitem__)
 
     def sibling(name, par, exclude, heavy_only=False):
-        return min(
-            (
-                n
-                for n in _earlier_neighbors(adj, par, pos, pos[name])
-                if n not in exclude and (not heavy_only or n not in hydrogens)
-            ),
-            key=pos.__getitem__,
-            default=None,
+        cands = (
+            n
+            for n in _earlier(adj, par, pos, pos[name])
+            if n not in exclude and (not heavy_only or n not in hydrogens)
         )
+        return min(cands, key=pos.__getitem__, default=None)
 
     result = {}
     for name in order:
         par = parent[name]
-        if name == mainchain[0]:
-            gp = mainchain[1] if len(mainchain) > 1 else par
-            result[name] = (par, gp, mainchain[2] if len(mainchain) > 2 else gp)
+        if name == mc[0]:
+            gp = mc[1] if len(mc) > 1 else par
+            result[name] = (par, gp, mc[2] if len(mc) > 2 else gp)
             continue
         gp = parent.get(par, par)
         if gp in (par, name):
@@ -324,17 +300,13 @@ def _parents(profile, adj, order, hydrogens=frozenset()):
         if name in hydrogens:
             ggp = sibling(name, par, {name, gp}, heavy_only=True) or ggp
         if ggp in (name, par, gp):
-            ggp = (
-                sibling(name, par, {name, par, gp})
-                or sibling(name, gp, {name, par, gp})
-                or ggp
-            )
+            ex = {name, par, gp}
+            ggp = sibling(name, par, ex) or sibling(name, gp, ex) or ggp
         result[name] = (par, gp, ggp)
     return result
 
 
 def _computed_icoors(order, frames, coords):
-    """Build internal coordinates from the generated conformer."""
     return _icoors_from_coords(
         order,
         {n: frames[n][0] for n in order},
@@ -346,50 +318,38 @@ def _computed_icoors(order, frames, coords):
 def _sidechain_chirality(profile, coords, roots, adj, elements):
     if profile.polymer_type != "amino_acid":
         return "NA"
-    mainchain = tuple(profile.mainchain_atoms)
-    carries = [
-        i for i, a in enumerate(mainchain) if roots and roots[0] in adj.get(a, ())
-    ]
+    mc = tuple(profile.mainchain_atoms)
+    carries = [i for i, a in enumerate(mc) if roots and roots[0] in adj.get(a, ())]
     if (
         len(roots) != 1
-        or len(mainchain) < 3
+        or len(mc) < 3
         or len(carries) != 1
-        or not 0 < (index := carries[0]) < len(mainchain) - 1
+        or not 0 < carries[0] < len(mc) - 1
     ):
         return "achiral"
-    stereocenter, amine = mainchain[index], mainchain[index - 1]
-    carboxyls = [
+    idx = carries[0]
+    ctr, amine = mc[idx], mc[idx - 1]
+    heavy = {n for n, e in elements.items() if e != "H"}
+    co = [
         nbr
-        for nbr in adj.get(stereocenter, ())
+        for nbr in adj.get(ctr, ())
         if elements.get(nbr) == "C"
         and any(
-            elements.get(o) == "O"
-            and sum(elements.get(x) not in (None, "H") for x in adj.get(o, ())) == 1
+            elements.get(o) == "O" and sum(x in heavy for x in adj.get(o, ())) == 1
             for o in adj.get(nbr, ())
         )
     ]
-    if len(carboxyls) != 1:
-        forward, tip = mainchain[index + 1], roots[0]
+    if len(co) != 1:
+        fwd, tip = mc[idx + 1], roots[0]
     else:
-        forward = carboxyls[0]
-        rest = [
-            n
-            for n in adj.get(stereocenter, ())
-            if n not in (amine, forward) and elements.get(n) not in (None, "H")
-        ]
+        fwd = co[0]
+        rest = [n for n in adj.get(ctr, ()) if n not in (amine, fwd) and n in heavy]
         if len(rest) != 1:
             return "achiral"
         tip = rest[0]
-    center = coords[stereocenter]
-    return (
-        "l"
-        if numpy.dot(
-            numpy.cross(coords[amine] - center, coords[forward] - center),
-            coords[tip] - center,
-        )
-        > 0
-        else "d"
-    )
+    c = coords[ctr]
+    v = numpy.dot(numpy.cross(coords[amine] - c, coords[fwd] - c), coords[tip] - c)
+    return "l" if v > 0 else "d"
 
 
 def _to_polymer_residue_type(
@@ -404,89 +364,81 @@ def _to_polymer_residue_type(
 ) -> tuple[RawResidueType, dict]:
     """Replace caps with polymer connections and return the type and atom renames."""
     hydrogens = {n for n, e in elements.items() if e == "H"}
-    raw_adj = _adjacency(restype.bonds)
-    caps = set(cap_names.values())
+    raw_adj, caps = _adjacency(restype.bonds), set(cap_names.values())
     dropped = caps | {n for cap in caps for n in raw_adj.get(cap, ()) if n in hydrogens}
     kept = {a.name for a in restype.atoms if a.name not in dropped}
     hydrogens -= dropped
     renames = _backbone_hydrogen_names(profile, raw_adj, hydrogens, kept)
 
-    def rename(name: str) -> str:
+    def rename(name):
         return renames.get(name, name)
 
     coords = {
         **{rename(k): v for k, v in coords.items() if k not in dropped},
         **{name: coords[cap_names[cap]] for name, cap in profile.connection_partners},
     }
-    kept = {rename(n) for n in kept}
-    hydrogens = {rename(n) for n in hydrogens}
+    kept, hydrogens = {rename(n) for n in kept}, {rename(n) for n in hydrogens}
 
-    def retained_bonds(records):
+    def retained(recs):
         return tuple(
-            (rename(a), rename(b), *fields)
-            for a, b, *fields in records
+            (rename(a), rename(b), *f)
+            for a, b, *f in recs
             if a not in dropped and b not in dropped
         )
 
-    bonds = retained_bonds(restype.bonds)
+    bonds = retained(restype.bonds)
     adj = _adjacency(bonds)
     retyped = _backbone_atom_types(profile, adj, hydrogens, kept)
     atoms = tuple(
         type(a)(
-            name=(name := rename(a.name)),
-            atom_type=retyped.get(name, a.atom_type),
-            formal_charge=None if name in retyped else a.formal_charge,
+            (nm := rename(a.name)),
+            retyped.get(nm, a.atom_type),
+            formal_charge=None if nm in retyped else a.formal_charge,
         )
         for a in restype.atoms
         if a.name not in dropped
     )
-    connections = tuple(
-        Connection(name=name, atom=atom, type=profile.connection_bond_type)
-        for name, atom in profile.connections
+    conns = tuple(
+        Connection(n, a, profile.connection_bond_type) for n, a in profile.connections
     )
-    for conn_name, conn_atom in profile.connections:
-        adj.setdefault(conn_atom, []).append(conn_name)
-        adj[conn_name] = [conn_atom]
+    for cn, ca in profile.connections:
+        adj.setdefault(ca, []).append(cn)
+        adj[cn] = [ca]
 
     roots = _sidechain_roots(profile, restype.bonds, adj, kept, hydrogens)
     chirality = _sidechain_chirality(profile, coords, roots, adj, elements)
-    dunbrack_reference, borrowed = None, ()
+    dunbrack_ref, borrowed = None, ()
     if (
         rotamer_references
         and atom_type_index is not None
         and profile.polymer_type == "amino_acid"
-        and not any(atom_type_index.get(a.atom_type) is None for a in atoms)
+        and all(atom_type_index.get(a.atom_type) is not None for a in atoms)
     ):
-        from tmol_core.ligand._rotamer_reference import (
-            _build_sidechain_graph,
-            _reference_chi_for_graph,
-        )
+        from tmol_core.ligand import _rotamer_reference as rot_ref
 
-        dunbrack_reference, borrowed = _reference_chi_for_graph(
-            _build_sidechain_graph(
-                restype.name,
-                atoms,
-                bonds,
-                profile.mainchain_atoms,
-                profile.backbone_type,
-                chirality,
-                atom_type_index,
-                coords=coords,
-                strict_bonds=False,
-            ),
-            rotamer_references,
+        g = rot_ref._build_sidechain_graph(
+            restype.name,
+            atoms,
+            bonds,
+            profile.mainchain_atoms,
+            profile.backbone_type,
+            chirality,
+            atom_type_index,
+            coords=coords,
+            strict_bonds=False,
         )
+        dunbrack_ref, borrowed = rot_ref._reference_chi_for_graph(g, rotamer_references)
     order = _icoor_order(profile, roots, adj, kept, hydrogens)
     icoors = _computed_icoors(order, _parents(profile, adj, order, hydrogens), coords)
-    ref_icoors = {ic.name: ic for ic in reference.icoors} if reference else {}
+    ref_ic = {ic.name: ic for ic in reference.icoors} if reference else {}
     icoors = tuple(
         (
             d
             if ic.name in profile.transplant_icoors
-            and (d := ref_icoors.get(ic.name)) is not None
-            and (frame := (d.parent, d.grand_parent, d.great_grand_parent))
+            and (d := ref_ic.get(ic.name)) is not None
+            and (f := (d.parent, d.grand_parent, d.great_grand_parent))
             == (ic.parent, ic.grand_parent, ic.great_grand_parent)
-            and kept.issuperset(frame)
+            and kept.issuperset(f)
             else ic
         )
         for ic in icoors
@@ -497,30 +449,14 @@ def _to_polymer_residue_type(
     glycosidic, chi, renumbered, proton = _glycosidic_torsion(
         profile, adj, elements, kept, chi, renumbered, proton
     )
-    mainchain_torsions = tuple(
-        Torsion(
-            name,
-            *(
-                (
-                    UnresolvedAtom(
-                        connection=s.split(":")[0],
-                        bond_sep_from_conn=int(s.split(":")[1]),
-                    )
-                    if ":" in s
-                    else UnresolvedAtom(atom=s)
-                )
-                for s in specs
-            ),
-        )
-        for name, specs in profile.mainchain_torsions
+    mc_tors = tuple(
+        _make_torsion(n, specs, allow_connections=True)
+        for n, specs in profile.mainchain_torsions
         if all(":" in s or s in kept for s in specs)
     )
     chi_samples = tuple(
         type(s)(
-            renumbered[s.chi_dihedral],
-            s.samples,
-            s.expansions,
-            renumbered[s.chi_dihedral] in proton,
+            (new := renumbered[s.chi_dihedral]), s.samples, s.expansions, new in proton
         )
         for s in restype.chi_samples
         if s.chi_dihedral in renumbered
@@ -531,6 +467,15 @@ def _to_polymer_residue_type(
         if profile.polymer_type == "nucleic_acid"
         else mc[1 if len(mc) > 1 else 0]
     )
+    poly_p = PolymerProperties(
+        True, profile.polymer_type, profile.backbone_type, tuple(mc), chirality, ()
+    )
+    props = ChemicalProperties(
+        False, poly_p, (), (), ProtonationProperties((), "neutral", pH=7), ()
+    )
+    rama = (
+        (dunbrack_ref or RAMA_FALLBACK) if profile.backbone_type == "alpha_aa" else None
+    )
     polymer = RawResidueType(
         restype.name,
         restype.base_name,
@@ -539,34 +484,16 @@ def _to_polymer_residue_type(
         atoms,
         restype.atom_aliases,
         bonds,
-        connections,
-        mainchain_torsions + glycosidic + tuple(chi),
+        conns,
+        mc_tors + glycosidic + tuple(chi),
         icoors,
-        ChemicalProperties(
-            False,
-            PolymerProperties(
-                True,
-                profile.polymer_type,
-                profile.backbone_type,
-                tuple(mc),
-                chirality,
-                (),
-            ),
-            (),
-            (),
-            ProtonationProperties((), "neutral", pH=7),
-            (),
-        ),
+        props,
         chi_samples,
         jump_atom,
         hydrogens_regenerated=restype.hydrogens_regenerated,
-        dunbrack_reference=dunbrack_reference,
-        rama_reference=(
-            (dunbrack_reference or RAMA_FALLBACK)
-            if profile.backbone_type == "alpha_aa"
-            else None
-        ),
-        io_bond_orders=retained_bonds(restype.io_bond_orders),
+        dunbrack_reference=dunbrack_ref,
+        rama_reference=rama,
+        io_bond_orders=retained(restype.io_bond_orders),
     )
     return polymer, renames
 
@@ -585,14 +512,10 @@ def _add_capped_junction_parameters(
         if references.get(atom, atom) == role:
             continue
         stub = getattr(profile, connection + "_partner")
-        cross = {
-            stub: "+" + partner_role,
-            **{
-                cap.name: "+CA" if cap.element == "C" else "+O"
-                for cap in profile.caps
-                if cap.bond_to == stub and cap.element in ("C", "O")
-            },
-        }
+        cross = {stub: "+" + partner_role}
+        for cap in profile.caps:
+            if cap.bond_to == stub and cap.element in ("C", "O"):
+                cross[cap.name] = "+CA" if cap.element == "C" else "+O"
         for b in capped_params.length_parameters:
             nbr = b.atm2 if b.atm1 == stub else b.atm1 if b.atm2 == stub else None
             if elements.get(nbr) == "H":

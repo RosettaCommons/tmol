@@ -63,11 +63,11 @@ __device__ __forceinline__ void warp_clear_history(
     int lane,
     int i,
     int history,
-    Strided<int32_t, 2> hist_state,
+    Strided<int32_t, 2> hs,
     Real* __restrict__ rho_i,
     int64_t rho_s1) {
   if (is_ring) {
-    if (lane == 0) hist_state.at(1, i) = 0;
+    if (lane == 0) hs.at(1, i) = 0;
   } else if (lane < history) {
     rho_i[lane * rho_s1] = Real(0);
   }
@@ -76,8 +76,8 @@ __device__ __forceinline__ void warp_clear_history(
 template <bool IsMax, typename Real>
 __device__ __forceinline__ Real warp_reduce(Real v) {
 #pragma unroll
-  for (int offset = 16; offset > 0; offset >>= 1) {
-    Real const o = __shfl_down_sync(0xffffffffu, v, offset);
+  for (int off = 16; off > 0; off >>= 1) {
+    Real const o = __shfl_down_sync(0xffffffffu, v, off);
     if constexpr (IsMax)
       v = o > v ? o : v;
     else
@@ -140,27 +140,26 @@ __launch_bounds__(kLbfgsMaxBlockThreads) void lbfgs_direction_warp_kernel(
   Real* __restrict__ const tx_i = trial_x.row(i);
   Real* __restrict__ const alpha_i = alpha.row(i);
 
+  uint32_t const n_dofs_u = static_cast<uint32_t>(n_dofs);
   Real a_lane = Real(0);
   bool any_rho = false;
-
-  // Small poses keep each lane's direction in registers. Larger poses
-  // borrow trial zero as scratch, so emit that trial last.
   Real g_reg[K ? K : 1], x_reg[K ? K : 1], d_reg[K ? K : 1];
+
 // Expand at the use site to preserve restrict aliasing in the scratch path.
-#define TMOL_DIRECTION_DO(BODY)                     \
-  if constexpr (K > 0) {                            \
-    _Pragma("unroll") for (int c = 0; c < K; ++c) { \
-      int const k = lane + c * 32;                  \
-      if (k < n_dofs) {                             \
-        Real& d = d_reg[c];                         \
-        BODY;                                       \
-      }                                             \
-    }                                               \
-  } else {                                          \
-    for (int k = lane; k < n_dofs; k += 32) {       \
-      Real& d = tx_i[k * trial_x.s2];               \
-      BODY;                                         \
-    }                                               \
+#define TMOL_DOF_LOOP(...)                                                   \
+  if constexpr (K > 0) {                                                     \
+    _Pragma("unroll") for (int c = 0; c < K; ++c) {                          \
+      int const k = lane + c * 32;                                           \
+      if (k < n_dofs) {                                                      \
+        Real& d = d_reg[c];                                                  \
+        __VA_ARGS__;                                                         \
+      }                                                                      \
+    }                                                                        \
+  } else {                                                                   \
+    for (uint32_t k = static_cast<uint32_t>(lane); k < n_dofs_u; k += 32u) { \
+      Real& d = tx_i[k * trial_x.s2];                                        \
+      __VA_ARGS__;                                                           \
+    }                                                                        \
   }
 
   if constexpr (K > 0) {
@@ -173,9 +172,10 @@ __launch_bounds__(kLbfgsMaxBlockThreads) void lbfgs_direction_warp_kernel(
       d_reg[c] = g_reg[c];
     }
   } else {
-    for (int k = lane; k < n_dofs; k += 32)
+    for (uint32_t k = static_cast<uint32_t>(lane); k < n_dofs_u; k += 32u)
       tx_i[k * trial_x.s2] = g_i[k * g.s1];
   }
+
   for (int step = 1; step <= len; ++step) {
     int slot = head - step;
     if (slot < 0) slot += history;
@@ -185,20 +185,19 @@ __launch_bounds__(kLbfgsMaxBlockThreads) void lbfgs_direction_warp_kernel(
       Real const* __restrict__ const s_slot = s_i + slot * s_hist.s1;
       Real const* __restrict__ const y_slot = y_i + slot * y_hist.s1;
       Real acc = Real(0);
-      TMOL_DIRECTION_DO(acc += s_slot[k * s_hist.s2] * d)
+      TMOL_DOF_LOOP(acc += s_slot[k * s_hist.s2] * d)
       Real const a_s = rho_s * warp_reduce<false>(acc);
       if (lane == slot) a_lane = a_s;
-      TMOL_DIRECTION_DO(d -= a_s * y_slot[k * y_hist.s2])
+      TMOL_DOF_LOOP(d -= a_s * y_slot[k * y_hist.s2])
     }
   }
-
   if constexpr (K > 0) {
 #pragma unroll
     for (int c = 0; c < K; ++c) d_reg[c] *= gamma_i;
   } else {
-    for (int k = lane; k < n_dofs; k += 32) tx_i[k * trial_x.s2] *= gamma_i;
+    for (uint32_t k = static_cast<uint32_t>(lane); k < n_dofs_u; k += 32u)
+      tx_i[k * trial_x.s2] *= gamma_i;
   }
-
   for (int step = len; step >= 1; --step) {
     int slot = head - step;
     if (slot < 0) slot += history;
@@ -207,42 +206,42 @@ __launch_bounds__(kLbfgsMaxBlockThreads) void lbfgs_direction_warp_kernel(
       Real const* __restrict__ const s_slot = s_i + slot * s_hist.s1;
       Real const* __restrict__ const y_slot = y_i + slot * y_hist.s1;
       Real acc = Real(0);
-      TMOL_DIRECTION_DO(acc += y_slot[k * y_hist.s2] * d)
+      TMOL_DOF_LOOP(acc += y_slot[k * y_hist.s2] * d)
       Real const b = rho_s * warp_reduce<false>(acc);
       Real const diff = __shfl_sync(0xffffffffu, a_lane, slot) - b;
-      TMOL_DIRECTION_DO(d += s_slot[k * s_hist.s2] * diff)
+      TMOL_DOF_LOOP(d += s_slot[k * s_hist.s2] * diff)
     }
   }
-#undef TMOL_DIRECTION_DO
+#undef TMOL_DOF_LOOP
 
-#define TMOL_DIRECTION_G_DO(BODY)                   \
-  if constexpr (K > 0) {                            \
-    _Pragma("unroll") for (int c = 0; c < K; ++c) { \
-      Real& d = d_reg[c];                           \
-      Real const gk = g_reg[c];                     \
-      BODY;                                         \
-    }                                               \
-  } else {                                          \
-    for (int k = lane; k < n_dofs; k += 32) {       \
-      Real& d = tx_i[k * trial_x.s2];               \
-      Real const gk = g_i[k * g.s1];                \
-      BODY;                                         \
-    }                                               \
+#define TMOL_G_LOOP(...)                                                     \
+  if constexpr (K > 0) {                                                     \
+    _Pragma("unroll") for (int c = 0; c < K; ++c) {                          \
+      Real& d = d_reg[c];                                                    \
+      Real const gk = g_reg[c];                                              \
+      __VA_ARGS__;                                                           \
+    }                                                                        \
+  } else {                                                                   \
+    for (uint32_t k = static_cast<uint32_t>(lane); k < n_dofs_u; k += 32u) { \
+      Real& d = tx_i[k * trial_x.s2];                                        \
+      Real const gk = g_i[k * g.s1];                                         \
+      __VA_ARGS__;                                                           \
+    }                                                                        \
   }
   Real gdv_acc = Real(0), local_gmax = Real(1);
-  TMOL_DIRECTION_G_DO(
+  TMOL_G_LOOP(
       Real const dk = -d; d = dk; gdv_acc += gk * dk;
       Real const ag = std::abs(gk);
       if (ag > local_gmax) local_gmax = ag)
   Real gdv = warp_reduce<false>(gdv_acc);
   if (gdv >= Real(0)) {
     gdv_acc = Real(0);
-    TMOL_DIRECTION_G_DO(Real const dk = -gk; d = dk; gdv_acc += gk * dk)
+    TMOL_G_LOOP(Real const dk = -gk; d = dk; gdv_acc += gk * dk)
     gdv = warp_reduce<false>(gdv_acc);
     any_rho = false;
     warp_clear_history(is_ring, lane, i, history, hist_state, rho_i, rho.s1);
   }
-#undef TMOL_DIRECTION_G_DO
+#undef TMOL_G_LOOP
 
   Real const gmax = warp_reduce<true>(local_gmax);
   Real const scale = (!any_rho) ? (shrink[i] / gmax) : Real(1);
@@ -262,7 +261,7 @@ __launch_bounds__(kLbfgsMaxBlockThreads) void lbfgs_direction_warp_kernel(
       Real const step = scale_pow2_neg(scale, t);
       if (lane == 0) alpha_i[t * alpha.s1] = step;
       Real* __restrict__ const tx_t = tx_i + t * trial_x.s1;
-      for (int k = lane; k < n_dofs; k += 32)
+      for (uint32_t k = static_cast<uint32_t>(lane); k < n_dofs_u; k += 32u)
         tx_t[k * trial_x.s2] = x_i[k * x.s1] + step * tx_i[k * trial_x.s2];
     }
   }
@@ -323,7 +322,6 @@ __launch_bounds__(kLbfgsMaxBlockThreads) void lbfgs_update_warp_kernel(
 
   int const slot =
       (Ring && history > 0) ? ring_slot(int(hist_state.at(0, i)), history) : 0;
-
   Real* __restrict__ const x_i = x.row(i);
   Real* __restrict__ const g_i = g.row(i);
   Real const* __restrict__ const tx_first = trial_x.row(i) + first * trial_x.s1;
@@ -333,10 +331,10 @@ __launch_bounds__(kLbfgsMaxBlockThreads) void lbfgs_update_warp_kernel(
   Real* __restrict__ const s_slot = Ring ? (s_i + slot * s_hist.s1) : nullptr;
   Real* __restrict__ const y_slot = Ring ? (y_i + slot * y_hist.s1) : nullptr;
 
+  uint32_t const n_dofs_u = n_dofs > 0 ? static_cast<uint32_t>(n_dofs) : 0u;
   Real sy_acc = Real(0), ss_acc = Real(0), yy_acc = Real(0);
-  for (int k = lane; k < n_dofs; k += 32) {
-    Real const tx = tx_first[k * trial_x.s2];
-    Real const tg = tg_first[k * trial_g.s2];
+  for (uint32_t k = static_cast<uint32_t>(lane); k < n_dofs_u; k += 32u) {
+    Real const tx = tx_first[k * trial_x.s2], tg = tg_first[k * trial_g.s2];
     Real const s = tx - x_i[k * x.s1], y = tg - g_i[k * g.s1];
     x_i[k * x.s1] = tx;
     g_i[k * g.s1] = tg;
@@ -360,10 +358,8 @@ __launch_bounds__(kLbfgsMaxBlockThreads) void lbfgs_update_warp_kernel(
     }
   }
 
-  Real const sy = warp_reduce<false>(sy_acc);
-  Real const ss = warp_reduce<false>(ss_acc);
-  Real const yy = warp_reduce<false>(yy_acc);
-
+  Real const sy = warp_reduce<false>(sy_acc), ss = warp_reduce<false>(ss_acc),
+             yy = warp_reduce<false>(yy_acc);
   bool const useful = sy > Real(1e-10) * std::sqrt(ss) * std::sqrt(yy);
   Real const rho_val =
       useful ? Real(1) / (sy > Real(1e-30) ? sy : Real(1e-30)) : Real(0);
@@ -393,7 +389,7 @@ __launch_bounds__(kLbfgsMaxBlockThreads) void lbfgs_update_warp_kernel(
     if (useful) gamma[i] = sy / (yy > Real(1e-30) ? yy : Real(1e-30));
     Real const new_f = tf_i[first * trial_f.s1];
     int64_t const next_small =
-        std::abs(new_f - f[i]) <= atol ? (small[i] + 1) : 0;
+        std::abs(new_f - f[i]) <= atol ? detail::saturating_inc(small[i]) : 0;
     small[i] = next_small;
     f[i] = new_f;
     if (next_small >= patience) active[i] = false;
@@ -411,49 +407,43 @@ struct LbfgsBackend<score::common::DeviceOperations, Device::CUDA, Real> {
   static void launch(
       ContextManager&,
       char const*,
-      LbfgsLaunch<Real> config,
+      LbfgsLaunch<Real> cfg,
       TView<Real, 2, Device::CUDA> x,
       Views... views) {
-    int const n_poses = int(x.size(0)), n_dofs = int(x.size(1));
-    int const history = int(config.history), n_trials = int(config.n_trials);
-    if (n_poses <= 0 || (Step == LbfgsStep::Direction && n_trials <= 0)) return;
-    int const warps =
-        n_poses <= 256 ? 1 : (n_poses <= 1024 ? 2 : kLbfgsMaxWarpsPerBlock);
+    int const np = int(x.size(0)), nd = int(x.size(1)), h = int(cfg.history),
+              nt = int(cfg.n_trials);
+    if (np <= 0 || (Step == LbfgsStep::Direction && nt <= 0)) return;
+    int const warps = np <= 256 ? 1 : (np <= 1024 ? 2 : kLbfgsMaxWarpsPerBlock);
     int const threads = warps * 32;
-    unsigned int const n_blocks =
-        static_cast<unsigned int>((int64_t(n_poses) + warps - 1) / warps);
+    auto const nb =
+        static_cast<unsigned int>((int64_t(np) + warps - 1) / warps);
     cudaStream_t stream = tmol::native::current_cuda_stream();
     if constexpr (Step == LbfgsStep::Direction) {
 // CUDA 12.4 cannot expand captured heterogeneous views in a lambda.
-#define TMOL_LAUNCH_DIRECTION(K)                                          \
-  lbfgs_direction_warp_kernel<Real, K><<<n_blocks, threads, 0, stream>>>( \
-      make_strided(x),                                                    \
-      make_strided(views)...,                                             \
-      n_poses,                                                            \
-      n_dofs,                                                             \
-      history,                                                            \
-      n_trials)
-      if (n_dofs <= 32)
-        TMOL_LAUNCH_DIRECTION(1);
-      else if (n_dofs <= 64)
-        TMOL_LAUNCH_DIRECTION(2);
-      else if (n_dofs <= 128)
-        TMOL_LAUNCH_DIRECTION(4);
+#define LAUNCH_DIR(K)                                               \
+  lbfgs_direction_warp_kernel<Real, K><<<nb, threads, 0, stream>>>( \
+      make_strided(x), make_strided(views)..., np, nd, h, nt)
+      if (nd <= 32)
+        LAUNCH_DIR(1);
+      else if (nd <= 64)
+        LAUNCH_DIR(2);
+      else if (nd <= 128)
+        LAUNCH_DIR(4);
       else
-        TMOL_LAUNCH_DIRECTION(0);
-#undef TMOL_LAUNCH_DIRECTION
+        LAUNCH_DIR(0);
+#undef LAUNCH_DIR
     } else {
       lbfgs_update_warp_kernel<Real, Step == LbfgsStep::UpdateRing>
-          <<<n_blocks, threads, 0, stream>>>(
+          <<<nb, threads, 0, stream>>>(
               make_strided(x),
               make_strided(views)...,
-              config.c1,
-              config.atol,
-              config.patience,
-              n_poses,
-              n_dofs,
-              history,
-              n_trials);
+              cfg.c1,
+              cfg.atol,
+              cfg.patience,
+              np,
+              nd,
+              h,
+              nt);
     }
     C10_CUDA_KERNEL_LAUNCH_CHECK();
   }
@@ -496,19 +486,16 @@ DiversityDispatch<Device::CUDA>::greedy_diverse_mask(
   int64_t const n = too_close.size(0);
   if (n == 0) return TPack<bool, 1, Device::CUDA>::empty({0});
   auto kept = TPack<bool, 1, Device::CUDA>::empty({n});
-  bool const use_shared = n <= 32768;
-  std::optional<TPack<uint8_t, 1, Device::CUDA>> rejected;
-  if (!use_shared)
-    rejected.emplace(TPack<uint8_t, 1, Device::CUDA>::empty({n}));
+  bool const smem = n <= 32768;
+  std::optional<TPack<uint8_t, 1, Device::CUDA>> rej;
+  if (!smem) rej.emplace(TPack<uint8_t, 1, Device::CUDA>::empty({n}));
+  auto stream = tmol::native::current_cuda_stream();
   greedy_diverse_mask_kernel<<<
       1,
       n <= 256 ? 256 : 1024,
-      use_shared ? size_t(n) : 0,
-      tmol::native::current_cuda_stream()>>>(
-      too_close.data(),
-      kept.view.data(),
-      use_shared ? nullptr : rejected->view.data(),
-      n);
+      smem ? size_t(n) : 0,
+      stream>>>(
+      too_close.data(), kept.view.data(), smem ? nullptr : rej->view.data(), n);
   C10_CUDA_KERNEL_LAUNCH_CHECK();
   return kept;
 }

@@ -15,8 +15,13 @@ _lj_terms = pytest.mark.parametrize(
 )
 
 
-def _residue(restypes, name):
-    return next(rt for rt in restypes.residue_types if rt.name == name)
+def _assert_term_error(backend, term, db, pose, msg, exc=ValueError):
+    with pytest.raises(exc, match=msg):
+        backend.prepare_term(term, db)(pose)
+
+
+def _residue(rts, name):
+    return next(rt for rt in rts.residue_types if rt.name == name)
 
 
 @pytest.fixture
@@ -29,54 +34,52 @@ def ala_pose(api, device, fresh_default_restype_set, ala):
     return _pose(api, device, fresh_default_restype_set, [ala])
 
 
-def _packed(api, device, restypes, blocks):
-    return api.PackedBlockTypes.from_restype_list(
-        restypes.chem_db, restypes, blocks, device=device
-    )
+def _packed(api, dev, rts, blocks):
+    return api.PackedBlockTypes.from_restype_list(rts.chem_db, rts, blocks, device=dev)
 
 
-def _pose(api, device, restypes, blocks):
-    packed = _packed(api, device, restypes, blocks)
+def _pose(api, dev, rts, blocks):
+    packed = _packed(api, dev, rts, blocks)
     names = [bt.name for bt in blocks]
     return api.PoseStackBuilder.from_block_type_names(
         packed, [names], [[1] * len(names)]
     )
 
 
-def _with_scoring(database, **terms):
-    return attr.evolve(database, scoring=attr.evolve(database.scoring, **terms))
-
-
-def _with_charges(database, rows):
-    elec = attr.evolve(database.scoring.elec, atom_charge_parameters=tuple(rows))
-    return _with_scoring(database, elec=elec)
-
-
-def _without_ala(database):
-    return tuple(
-        row
-        for row in database.scoring.elec.atom_charge_parameters
-        if row.res.partition(":")[0] != "ALA"
+def _with_scoring(db, term, **kw):
+    return attr.evolve(
+        db,
+        scoring=attr.evolve(
+            db.scoring, **{term: attr.evolve(getattr(db.scoring, term), **kw)}
+        ),
     )
 
 
-def _with_ljlk(database, rows):
-    ljlk = attr.evolve(database.scoring.ljlk, atom_type_parameters=tuple(rows))
-    return _with_scoring(database, ljlk=ljlk)
+def _with_charges(db, rows):
+    return _with_scoring(db, "elec", atom_charge_parameters=tuple(rows))
 
 
-def _without_type(database, name):
-    rows = database.scoring.ljlk.atom_type_parameters
-    return _with_ljlk(database, (row for row in rows if row.name != name))
+def _without_ala(db):
+    return tuple(
+        r
+        for r in db.scoring.elec.atom_charge_parameters
+        if r.res.partition(":")[0] != "ALA"
+    )
 
 
-def _with_hbond(database, **fields):
-    return _with_scoring(database, hbond=attr.evolve(database.scoring.hbond, **fields))
+def _with_ljlk(db, rows):
+    return _with_scoring(db, "ljlk", atom_type_parameters=tuple(rows))
+
+
+def _without_type(db, name):
+    return _with_ljlk(
+        db, (r for r in db.scoring.ljlk.atom_type_parameters if r.name != name)
+    )
 
 
 def test_missing_residue_charges_raise(backend, default_database, ala):
-    missing = _with_charges(default_database, _without_ala(default_database))
-    charges = backend.charge_lookup(missing.scoring.elec)
+    db = _with_charges(default_database, _without_ala(default_database))
+    charges = backend.charge_lookup(db.scoring.elec)
     with pytest.raises(KeyError, match="Elec charge for atom ALA,N not found"):
         charges(ala)
 
@@ -84,29 +87,28 @@ def test_missing_residue_charges_raise(backend, default_database, ala):
 def test_reused_packed_set_does_not_hide_missing_charges(
     backend, default_database, ala_pose
 ):
-    missing = _with_charges(default_database, _without_ala(default_database))
+    miss = _with_charges(default_database, _without_ala(default_database))
     valid = backend.prepare_term("elec", default_database)
     valid(ala_pose)
-    expected = backend.numpy(ala_pose.packed_block_types.elec_partial_charge).copy()
-    with pytest.raises(KeyError, match="ALA,N not found"):
-        backend.prepare_term("elec", missing)(ala_pose)
+    exp = backend.numpy(ala_pose.packed_block_types.elec_partial_charge).copy()
+    _assert_term_error(backend, "elec", miss, ala_pose, "ALA,N not found", KeyError)
     valid(ala_pose)
     assert_array_equal(
-        backend.numpy(ala_pose.packed_block_types.elec_partial_charge), expected
+        backend.numpy(ala_pose.packed_block_types.elec_partial_charge), exp
     )
 
 
 def test_explicit_zero_charges_and_unused_bad_rows_allowed(
     backend, default_database, ala
 ):
-    zero_rows = (
+    rows = (
         *_without_ala(default_database),
-        *(PartialCharges("ALA", atom.name, 0.0) for atom in ala.atoms),
+        *(PartialCharges("ALA", a.name, 0.0) for a in ala.atoms),
         PartialCharges("UNUSED", "X", float("nan")),
     )
-    elec = _with_charges(default_database, zero_rows).scoring.elec
+    elec = _with_charges(default_database, rows).scoring.elec
     assert_array_equal(
-        backend.charge_lookup(elec)(ala), np.zeros(len(ala.atoms), dtype=np.float32)
+        backend.charge_lookup(elec)(ala), np.zeros(len(ala.atoms), np.float32)
     )
 
 
@@ -114,13 +116,12 @@ def test_default_water_uses_beta_nov16_partial_charges(
     backend, default_database, fresh_default_restype_set
 ):
     elec = default_database.scoring.elec
-    water = _residue(fresh_default_restype_set, "HOH")
-    assert {
-        row.atom: row.charge for row in elec.atom_charge_parameters if row.res == "HOH"
-    } == {"O": -0.2896, "H1": 0.1448, "H2": 0.1448}
+    wat = _residue(fresh_default_restype_set, "HOH")
+    qs = {r.atom: r.charge for r in elec.atom_charge_parameters if r.res == "HOH"}
+    assert qs == {"O": -0.2896, "H1": 0.1448, "H2": 0.1448}
     assert_array_equal(
-        backend.charge_lookup(elec)(water),
-        np.array([-0.2896, 0.1448, 0.1448], dtype=np.float32),
+        backend.charge_lookup(elec)(wat),
+        np.array([-0.2896, 0.1448, 0.1448], np.float32),
     )
 
 
@@ -128,16 +129,16 @@ def test_elec_param_resolver_w_missing_cp_rep_exception_handling(
     backend, default_database, fresh_default_restype_set
 ):
     elec = default_database.scoring.elec
-    cp_rows = elec.atom_cp_reps_parameters
-    cp_block = _residue(fresh_default_restype_set, cp_rows[0].res)
-    filtered = tuple(
-        row for row in cp_rows if row.res.partition(":")[0] != cp_block.name
+    rows = elec.atom_cp_reps_parameters
+    blk = _residue(fresh_default_restype_set, rows[0].res)
+    mod = attr.evolve(
+        elec,
+        atom_cp_reps_parameters=tuple(
+            r for r in rows if r.res.partition(":")[0] != blk.name
+        ),
     )
     assert_array_equal(
-        backend.count_pair_reps(
-            attr.evolve(elec, atom_cp_reps_parameters=filtered), cp_block
-        ),
-        np.arange(len(cp_block.atoms), dtype=np.int32),
+        backend.count_pair_reps(mod, blk), np.arange(len(blk.atoms), dtype=np.int32)
     )
 
 
@@ -145,14 +146,15 @@ def test_elec_param_resolver_w_bad_cp_rep_exception_handling(
     backend, default_database, fresh_default_restype_set
 ):
     elec = default_database.scoring.elec
-    cp_rows = elec.atom_cp_reps_parameters
-    cp_block = _residue(fresh_default_restype_set, cp_rows[0].res)
-    assert "XX" not in cp_block.atom_to_idx
-    bad_cp = CountPairReps(res=cp_block.name, atm_inner="XX", atm_outer="C")
-    modified = attr.evolve(elec, atom_cp_reps_parameters=(bad_cp, *cp_rows))
+    rows = elec.atom_cp_reps_parameters
+    blk = _residue(fresh_default_restype_set, rows[0].res)
+    assert "XX" not in blk.atom_to_idx
+    mod = attr.evolve(
+        elec, atom_cp_reps_parameters=(CountPairReps(blk.name, "XX", "C"), *rows)
+    )
     with pytest.raises(KeyError) as err:
-        backend.count_pair_reps(modified, cp_block)
-    assert str(err.value) == f"'Invalid elec cp mapping: {cp_block.name} C->XX'"
+        backend.count_pair_reps(mod, blk)
+    assert str(err.value) == f"'Invalid elec cp mapping: {blk.name} C->XX'"
 
 
 def test_elec_param_resolver_w_missing_partial_charge_exception_handling(
@@ -160,11 +162,11 @@ def test_elec_param_resolver_w_missing_partial_charge_exception_handling(
 ):
     elec = default_database.scoring.elec
     first = elec.atom_charge_parameters[0]
-    block = _residue(fresh_default_restype_set, first.res)
-    modified = attr.evolve(elec, atom_charge_parameters=elec.atom_charge_parameters[1:])
-    charges = backend.charge_lookup(modified)
+    blk = _residue(fresh_default_restype_set, first.res)
+    mod = attr.evolve(elec, atom_charge_parameters=elec.atom_charge_parameters[1:])
+    charges = backend.charge_lookup(mod)
     with pytest.raises(KeyError) as err:
-        charges(block)
+        charges(blk)
     assert (
         str(err.value) == f"'Elec charge for atom {first.res},{first.atom} not found'"
     )
@@ -174,15 +176,15 @@ def test_missing_applicable_charge_raises_instead_of_nan(
     backend, default_database, ala
 ):
     rows = tuple(
-        row
-        for row in default_database.scoring.elec.atom_charge_parameters
-        if not (row.res == "ALA" and row.atom == "CB")
+        r
+        for r in default_database.scoring.elec.atom_charge_parameters
+        if not (r.res == "ALA" and r.atom == "CB")
     ) + (
         PartialCharges("ALA:nterm", "CB", 0.2),
     )
-    lookup = backend.charge_lookup(_with_charges(default_database, rows).scoring.elec)
+    lk = backend.charge_lookup(_with_charges(default_database, rows).scoring.elec)
     with pytest.raises(KeyError, match="Elec charge for atom ALA,CB not found"):
-        lookup(ala)
+        lk(ala)
 
 
 @pytest.mark.parametrize("charge", [float("nan"), float("inf"), -float("inf"), 1e100])
@@ -198,48 +200,44 @@ def test_used_nonfinite_charge_rejected(backend, default_database, ala_pose, cha
 
 @pytest.mark.jax_only
 def test_ljlk_tables_use_32_bit_indices(backend, default_database, ala_pose):
-    state = backend.prepare_term("ljlk", default_database)(ala_pose)
-    assert all(p.dtype != np.int64 for p in state.parameters)
+    st = backend.prepare_term("ljlk", default_database)(ala_pose)
+    assert all(p.dtype != np.int64 for p in st.parameters)
 
 
 def test_exact_combined_variant_charge_precedes_single_patch(
     backend, default_database, fresh_default_restype_set, ala
 ):
-    combined = next(
+    comb = next(
         rt
         for rt in fresh_default_restype_set.residue_types
         if rt.base_name == "ALA" and set(rt.name.split(":")[1:]) == {"nterm", "cterm"}
     )
-    extended = attr.evolve(combined, name=combined.name + ":other")
-    base_elec = default_database.scoring.elec
-    kept_charges = tuple(
-        row
-        for row in base_elec.atom_charge_parameters
-        if not (row.res.startswith("ALA") and row.atom == "CB")
+    ext = attr.evolve(comb, name=comb.name + ":other")
+    base = default_database.scoring.elec
+    kept = tuple(
+        r
+        for r in base.atom_charge_parameters
+        if not (r.res.startswith("ALA") and r.atom == "CB")
+    )
+    add_q = (
+        PartialCharges("ALA", "CB", 0.1),
+        PartialCharges("ALA:nterm", "CB", 0.2),
+        PartialCharges(comb.name, "CB", 0.7),
+    )
+    add_cp = (
+        CountPairReps("ALA:nterm", "CB", "CA"),
+        CountPairReps(comb.name, "CB", "N"),
     )
     elec = attr.evolve(
-        base_elec,
-        atom_charge_parameters=kept_charges
-        + (
-            PartialCharges("ALA", "CB", 0.1),
-            PartialCharges("ALA:nterm", "CB", 0.2),
-            PartialCharges(combined.name, "CB", 0.7),
-        ),
-        atom_cp_reps_parameters=base_elec.atom_cp_reps_parameters
-        + (
-            CountPairReps("ALA:nterm", "CB", "CA"),
-            CountPairReps(combined.name, "CB", "N"),
-        ),
+        base,
+        atom_charge_parameters=kept + add_q,
+        atom_cp_reps_parameters=base.atom_cp_reps_parameters + add_cp,
     )
-    lookup = backend.charge_lookup(elec)
-    for rt, expected, rep in (
-        (combined, 0.7, "N"),
-        (extended, 0.2, "CA"),
-        (ala, 0.1, "CB"),
-    ):
-        cb_idx = rt.atom_to_idx["CB"]
-        assert lookup(rt)[cb_idx] == np.float32(expected)
-        assert backend.count_pair_reps(elec, rt)[cb_idx] == rt.atom_to_idx[rep]
+    lk = backend.charge_lookup(elec)
+    for rt, exp, rep in ((comb, 0.7, "N"), (ext, 0.2, "CA"), (ala, 0.1, "CB")):
+        cb = rt.atom_to_idx["CB"]
+        assert lk(rt)[cb] == np.float32(exp)
+        assert backend.count_pair_reps(elec, rt)[cb] == rt.atom_to_idx[rep]
 
 
 @_lj_terms
@@ -254,17 +252,21 @@ def test_exact_combined_variant_charge_precedes_single_patch(
 def test_used_incomplete_ljlk_type_rejected(
     backend, default_database, ala_pose, term, defect, field
 ):
-    bad_val = {"nan": float("nan"), "inf": float("inf"), "float32_overflow": 1e100}.get(
+    bad = {"nan": float("nan"), "inf": float("inf"), "float32_overflow": 1e100}.get(
         defect
     )
     rows = [
-        attr.evolve(row, **{field: bad_val}) if row.name == "CH3" else row
-        for row in default_database.scoring.ljlk.atom_type_parameters
-        if not (row.name == "CH3" and defect == "missing")
+        attr.evolve(r, **{field: bad}) if r.name == "CH3" else r
+        for r in default_database.scoring.ljlk.atom_type_parameters
+        if not (r.name == "CH3" and defect == "missing")
     ]
-    database = _with_ljlk(default_database, rows)
-    with pytest.raises(ValueError, match=f"ALA.*CB.*CH3.*{field}"):
-        backend.prepare_term(term, database)(ala_pose)
+    _assert_term_error(
+        backend,
+        term,
+        _with_ljlk(default_database, rows),
+        ala_pose,
+        f"ALA.*CB.*CH3.*{field}",
+    )
 
 
 @_lj_terms
@@ -278,9 +280,9 @@ def test_reused_packed_set_does_not_hide_incomplete_ljlk_type(
     backend, default_database, ala_pose, term
 ):
     backend.prepare_term(term, default_database)(ala_pose)
-    incomplete = _without_type(default_database, "CH3")
-    with pytest.raises(ValueError, match="ALA.*CB.*CH3"):
-        backend.prepare_term(term, incomplete)(ala_pose)
+    _assert_term_error(
+        backend, term, _without_type(default_database, "CH3"), ala_pose, "ALA.*CB.*CH3"
+    )
     backend.prepare_term(term, default_database)(ala_pose)
 
 
@@ -288,32 +290,31 @@ def test_reused_packed_set_does_not_hide_incomplete_ljlk_type(
 def test_unused_incomplete_ljlk_type_allowed(
     api, backend, device, default_database, fresh_default_restype_set, ala, term
 ):
-    vrt = _residue(fresh_default_restype_set, "VRT")
-    arg = _residue(fresh_default_restype_set, "ARG")
-    pose = _pose(api, device, fresh_default_restype_set, [ala, vrt])
-    prepare = backend.prepare_term(term, _without_type(default_database, "CH2"))
-    prepare(pose)
-    packed = _packed(api, device, fresh_default_restype_set, [ala, vrt, arg])
+    rts = fresh_default_restype_set
+    vrt, arg = _residue(rts, "VRT"), _residue(rts, "ARG")
+    pose = _pose(api, device, rts, [ala, vrt])
+    prep = backend.prepare_term(term, _without_type(default_database, "CH2"))
+    prep(pose)
+    packed = _packed(api, device, rts, [ala, vrt, arg])
     with_arg = pose.replace(packed_block_types=packed)
     with pytest.raises(ValueError, match="ARG.*CB.*CH2.*lj_radius"):
-        prepare(with_arg)
-    prepare(pose)
+        prep(with_arg)
+    prep(pose)
 
 
-def _hbond_annotations(backend, database, pbt, *, pack):
+def _hbond_annotations(backend, db, pbt, *, pack):
     if backend.framework == "jax":
         from tmol_jax.score.terms import prepare_hbond_metadata
 
-        return prepare_hbond_metadata(pbt, database)
+        return prepare_hbond_metadata(pbt, db)
 
     from tmol.score.hbond._hbond_dependent_term import HBondDependentTerm
 
-    term = HBondDependentTerm(database, device=backend.device)
-    blocks = []
-    for block in pbt.active_block_types:
-        term.setup_block_type(block)
-        assert hasattr(block, "hbbt_params")
-        blocks.append(block.hbbt_params)
+    term, blocks = HBondDependentTerm(db, device=backend.device), []
+    for b in pbt.active_block_types:
+        term.setup_block_type(b)
+        assert hasattr(b, "hbbt_params")
+        blocks.append(b.hbbt_params)
     if not pack:
         return blocks, None
     term.setup_packed_block_types(pbt)
@@ -325,40 +326,40 @@ def test_hbond_annotations(backend, default_database, pbt, stage):
     blocks, packed = _hbond_annotations(
         backend, default_database, pbt, pack=stage != "blocks"
     )
-    for block, params in zip(pbt.active_block_types, blocks, strict=True):
-        assert params.is_hydrogen.shape == (block.n_atoms,)
+    for b, ps in zip(pbt.active_block_types, blocks, strict=True):
+        assert ps.is_hydrogen.shape == (b.n_atoms,)
     if stage == "blocks":
         return
     if stage == "reuse":
         again, cached = _hbond_annotations(backend, default_database, pbt, pack=True)
-        assert all(prev is curr for prev, curr in zip(blocks, again, strict=True))
-        assert all(cached[field] is value for field, value in packed.items())
-    for field, values in packed.items():
-        for row, block in zip(to_numpy(values), blocks, strict=True):
-            expected = getattr(block, field)
-            assert_equal(row[: len(expected)], expected)
+        assert all(p is c for p, c in zip(blocks, again, strict=True))
+        assert all(cached[f] is v for f, v in packed.items())
+    for f, vals in packed.items():
+        for row, b in zip(to_numpy(vals), blocks, strict=True):
+            exp = getattr(b, f)
+            assert_equal(row[: len(exp)], exp)
 
 
 def test_serine_hbond_tiles(backend, default_database, fresh_default_restype_set, api):
     ser = _residue(fresh_default_restype_set, "SER")
     pbt = _packed(api, backend.device, fresh_default_restype_set, [ser])
-    (params,), _ = _hbond_annotations(backend, default_database, pbt, pack=False)
-    for counts in (params.tile_n_donH, params.tile_n_don_hvy, params.tile_n_acc):
-        assert_equal(np.array([2], dtype=np.int32), counts)
+    (ps,), _ = _hbond_annotations(backend, default_database, pbt, pack=False)
+    for cnt in (ps.tile_n_donH, ps.tile_n_don_hvy, ps.tile_n_acc):
+        assert_equal(np.array([2], np.int32), cnt)
 
-    def tile(first, second):
-        expected = np.full((1, 32), -1, dtype=np.int32)
-        expected[0, :2] = first, second
-        return expected
+    def tile(a, b):
+        exp = np.full((1, 32), -1, np.int32)
+        exp[0, :2] = a, b
+        return exp
 
-    atom = ser.atom_to_idx
-    donors = tile(atom["N"], atom["OG"])
-    assert_equal(tile(atom["H"], atom["HG"]), params.tile_donH_inds)
-    assert_equal(donors, params.tile_don_hvy_inds)
-    assert_equal(donors, params.tile_donH_hvy_inds)
-    assert_equal(tile(0, 0), params.tile_which_donH_of_donH_hvy)
-    assert_equal(tile(atom["O"], atom["OG"]), params.tile_acc_inds)
-    assert_equal(tile(0, 1), params.tile_acceptor_n_attached_H)
+    at = ser.atom_to_idx
+    dons = tile(at["N"], at["OG"])
+    assert_equal(tile(at["H"], at["HG"]), ps.tile_donH_inds)
+    assert_equal(dons, ps.tile_don_hvy_inds)
+    assert_equal(dons, ps.tile_donH_hvy_inds)
+    assert_equal(tile(0, 0), ps.tile_which_donH_of_donH_hvy)
+    assert_equal(tile(at["O"], at["OG"]), ps.tile_acc_inds)
+    assert_equal(tile(0, 1), ps.tile_acceptor_n_attached_H)
 
 
 @pytest.mark.parametrize(
@@ -371,12 +372,13 @@ def test_nonfinite_referenced_polynomial_rejected(
     hb = default_database.scoring.hbond
     name = hb.pair_parameters[0].AHdist
     polys = tuple(
-        attr.evolve(poly, **{field: value}) if poly.name == name else poly
-        for poly in hb.polynomial_parameters
+        attr.evolve(p, **{field: value}) if p.name == name else p
+        for p in hb.polynomial_parameters
     )
-    bad = _with_hbond(default_database, polynomial_parameters=polys)
-    with pytest.raises(ValueError, match=f"HBond polynomial.*{name}.*non-finite"):
-        backend.prepare_term("hbond", bad)(ala_pose)
+    bad = _with_scoring(default_database, "hbond", polynomial_parameters=polys)
+    _assert_term_error(
+        backend, "hbond", bad, ala_pose, f"HBond polynomial.*{name}.*non-finite"
+    )
 
 
 @pytest.mark.parametrize("kind", ["donor", "acceptor"])
@@ -386,11 +388,14 @@ def test_nonfinite_family_weight_rejected(
 ):
     key = kind + "_type_params"
     rows = getattr(default_database.scoring.hbond, key)
-    bad = _with_hbond(
-        default_database, **{key: (attr.evolve(rows[0], weight=value), *rows[1:])}
+    bad = _with_scoring(
+        default_database,
+        "hbond",
+        **{key: (attr.evolve(rows[0], weight=value), *rows[1:])},
     )
-    with pytest.raises(ValueError, match=f"HBond {kind}.*{rows[0].name}.*non-finite"):
-        backend.prepare_term("hbond", bad)(ala_pose)
+    _assert_term_error(
+        backend, "hbond", bad, ala_pose, f"HBond {kind}.*{rows[0].name}.*non-finite"
+    )
 
 
 @pytest.mark.parametrize("kind", ["donor_type", "acceptor_type", "AHdist"])
@@ -398,79 +403,65 @@ def test_unknown_pair_reference_is_actionable(
     backend, default_database, ala_pose, kind
 ):
     pairs = default_database.scoring.hbond.pair_parameters
-    bad = _with_hbond(
+    bad = _with_scoring(
         default_database,
+        "hbond",
         pair_parameters=(attr.evolve(pairs[0], **{kind: "UNREGISTERED"}), *pairs[1:]),
     )
-    with pytest.raises(ValueError, match="HBond.*UNREGISTERED"):
-        backend.prepare_term("hbond", bad)(ala_pose)
+    _assert_term_error(backend, "hbond", bad, ala_pose, "HBond.*UNREGISTERED")
 
 
-def _pair_parameters(backend, chemical, hb):
+def _pair_parameters(backend, chem, hb):
     if backend.framework == "jax":
         from tmol_core.scoring.hbond import hbond_pair_parameters
 
-        params = hbond_pair_parameters(chemical, hb)
-        return params.donor_names, params.acceptor_names, params.polynomials
+        ps = hbond_pair_parameters(chem, hb)
+        return ps.donor_names, ps.acceptor_names, ps.polynomials
     from tmol.score.hbond._params import HBondParamResolver
 
-    result = HBondParamResolver.from_database(chemical, hb, backend.device)
-    polynomials = {
-        kind: np.concatenate(
-            [to_numpy(x) for x in (poly.range, poly.bound, poly.coeffs)], axis=-1
-        )
-        for kind in ("AHdist", "cosBAH", "cosAHD")
-        for poly in (getattr(result.pair_params, kind),)
+    res = HBondParamResolver.from_database(chem, hb, backend.device)
+    polys = {
+        k: np.concatenate([to_numpy(x) for x in (p.range, p.bound, p.coeffs)], axis=-1)
+        for k in ("AHdist", "cosBAH", "cosAHD")
+        for p in (getattr(res.pair_params, k),)
     }
-    return (
-        tuple(result.donor_type_index),
-        tuple(result.acceptor_type_index),
-        polynomials,
-    )
+    return tuple(res.donor_type_index), tuple(res.acceptor_type_index), polys
 
 
-def _compact_parameters(backend, chemical, hb):
+def _compact_parameters(backend, chem, hb):
     if backend.framework == "jax":
         from tmol_core.scoring.hbond import native_hbond_parameters
 
-        tables = native_hbond_parameters(chemical, hb)
-        return tables["pair_poly_table"], tables["global_param_table"]
+        t = native_hbond_parameters(chem, hb)
+        return t["pair_poly_table"], t["global_param_table"]
     from tmol.score.hbond._params import CompactedHBondDatabase
 
-    tables = CompactedHBondDatabase.from_database(chemical, hb, backend.device)
-    return to_numpy(tables.pair_poly_table), to_numpy(tables.global_param_table)
+    t = CompactedHBondDatabase.from_database(chem, hb, backend.device)
+    return to_numpy(t.pair_poly_table), to_numpy(t.global_param_table)
 
 
 def test_default_water_uses_beta_nov16_ljlk_parameters(default_database):
-    params = {
-        row.name: row for row in default_database.scoring.ljlk.atom_type_parameters
-    }
-    owat, hwat = params["Owat"], params["Hwat"]
-    assert (owat.lj_radius, owat.lj_wdepth, owat.lk_dgfree) == (
-        1.542743,
-        0.161947,
-        -4.5480,
-    )
-    assert (hwat.lj_radius, hwat.lj_wdepth) == (0.901681, 0.01)
+    ps = {r.name: r for r in default_database.scoring.ljlk.atom_type_parameters}
+    ow, hw = ps["Owat"], ps["Hwat"]
+    assert (ow.lj_radius, ow.lj_wdepth, ow.lk_dgfree) == (1.542743, 0.161947, -4.5480)
+    assert (hw.lj_radius, hw.lj_wdepth) == (0.901681, 0.01)
 
 
 def test_score_function_registers_hbond_term(default_database, api, device, backend):
-    sfxn = api.ScoreFunction(default_database, device=device)
-    sfxn.set_weight(api.ScoreType.hbond, 1.0)
-    assert len(sfxn.all_terms()) == 1
-    assert isinstance(sfxn.all_terms()[0], backend.term_classes().HBondEnergyTerm)
+    sf = api.ScoreFunction(default_database, device=device)
+    sf.set_weight(api.ScoreType.hbond, 1.0)
+    assert len(sf.all_terms()) == 1
+    assert isinstance(sf.all_terms()[0], backend.term_classes().HBondEnergyTerm)
 
 
 def test_default_hbond_database_covers_every_declared_pair(default_database):
-    hbdb = default_database.scoring.hbond
-    listed = {(p.donor_type, p.acceptor_type) for p in hbdb.pair_parameters}
-    missing = [
-        (d.name, a.name)
-        for d in hbdb.donor_type_params
-        for a in hbdb.acceptor_type_params
-        if (d.name, a.name) not in listed
+    hb = default_database.scoring.hbond
+    listed = {(p.donor_type, p.acceptor_type) for p in hb.pair_parameters}
+    ds, acs = [d.name for d in hb.donor_type_params], [
+        a.name for a in hb.acceptor_type_params
     ]
-    assert not missing, f"pairs with no polynomials: {missing}"
+    miss = [(d, a) for d in ds for a in acs if (d, a) not in listed]
+    assert not miss, f"pairs with no polynomials: {miss}"
 
 
 def test_default_hbond_polynomials_are_finite(default_database, backend):
@@ -481,31 +472,30 @@ def test_default_hbond_polynomials_are_finite(default_database, backend):
 
 
 def test_unknown_atom_type_sentinel(default_database, backend):
+    chem, lj = default_database.chemical, default_database.scoring.ljlk
     if backend.framework == "torch":
         from tmol.score.ljlk._params import LJLKParamResolver
 
-        resolver = LJLKParamResolver.from_database(
-            default_database.chemical, default_database.scoring.ljlk, backend.device
-        )
-        assert resolver.atom_type_index.isna()[-1]
-        radius = resolver.type_params.lj_radius[-1].cpu().item()
+        res = LJLKParamResolver.from_database(chem, lj, backend.device)
+        assert res.atom_type_index.isna()[-1]
+        rad = res.type_params.lj_radius[-1].cpu().item()
     else:
         from tmol_core.scoring.atom_types import atom_type_parameters
         from tmol_core.scoring.ljlk import ljlk_type_parameters
 
-        names, flags = atom_type_parameters(default_database.chemical.atom_types)
-        table = ljlk_type_parameters(names, default_database.scoring.ljlk)
-        assert table.names[-1] is None
-        radius = table.fields(flags)["lj_radius"][-1]
-    assert np.isnan(radius)
+        names, flags = atom_type_parameters(chem.atom_types)
+        tab = ljlk_type_parameters(names, lj)
+        assert tab.names[-1] is None
+        rad = tab.fields(flags)["lj_radius"][-1]
+    assert np.isnan(rad)
 
 
 def test_an_acceptor_without_a_base_has_finite_gradients(backend, api, device):
-    structure = api.atom_array_from_file(
+    st = api.atom_array_from_file(
         data_path("sweep_regressions", "oxygen_acceptor_1mbo.cif.zst")
     )
     pose, ctx = api.pose_stack_from_atom_array(
-        structure,
+        st,
         device=device,
         prepare_ligands=True,
         ligand_seed=0,
@@ -515,11 +505,11 @@ def test_an_acceptor_without_a_base_has_finite_gradients(backend, api, device):
     assert any(
         bt.name.startswith("OXY") for bt in pose.packed_block_types.active_block_types
     )
-    sfxn = api.ScoreFunction(ctx.parameter_database, device=device)
-    sfxn.set_weight(api.ScoreType.hbond, 1.0)
-    _, grad = backend.score_and_grad(pose, sfxn)
+    sf = api.ScoreFunction(ctx.parameter_database, device=device)
+    sf.set_weight(api.ScoreType.hbond, 1.0)
+    _, grad = backend.score_and_grad(pose, sf)
     assert np.isfinite(grad).all()
-    assert np.isfinite(to_numpy(api.run_cart_min(pose, sfxn).coords)).all()
+    assert np.isfinite(to_numpy(api.run_cart_min(pose, sf).coords)).all()
 
 
 @pytest.mark.parametrize(
@@ -529,46 +519,47 @@ def test_an_acceptor_without_a_base_has_finite_gradients(backend, api, device):
 )
 def test_missing_declared_pair_rejected(default_database, backend, resolver):
     hb = default_database.scoring.hbond
-    missing = hb.pair_parameters[0]
-    hb = attr.evolve(hb, pair_parameters=hb.pair_parameters[1:])
-    match = f"Missing HBond pair.*{missing.donor_type}.*{missing.acceptor_type}"
-    with pytest.raises(ValueError, match=match):
-        resolver(backend, default_database.chemical, hb)
+    m = hb.pair_parameters[0]
+    mod = attr.evolve(hb, pair_parameters=hb.pair_parameters[1:])
+    with pytest.raises(
+        ValueError, match=f"Missing HBond pair.*{m.donor_type}.*{m.acceptor_type}"
+    ):
+        resolver(backend, default_database.chemical, mod)
 
 
-def _empty_hbond_family(default_database, empty):
-    hb = default_database.scoring.hbond
-    fields = dict(pair_parameters=(), polynomial_parameters=())
-    for kind in (["donor", "acceptor"] if empty == "both" else [empty]):
-        fields[kind + "_type_params"] = ()
-        fields[kind + "_atom_types"] = ()
-        fields[kind + "_type_mapper"] = (
-            getattr(hb, kind + "_type_mapper").iloc[:0].copy()
-        )
-    return attr.evolve(hb, **fields)
+def _empty_hbond_family(db, empty):
+    hb = db.scoring.hbond
+    fs = dict(pair_parameters=(), polynomial_parameters=())
+    for k in (["donor", "acceptor"] if empty == "both" else [empty]):
+        fs[k + "_type_params"] = fs[k + "_atom_types"] = ()
+        fs[k + "_type_mapper"] = getattr(hb, k + "_type_mapper").iloc[:0].copy()
+    return attr.evolve(hb, **fs)
 
 
 @pytest.mark.parametrize("empty", ["donor", "acceptor", "both"])
 def test_empty_hbond_family_does_not_require_polynomials(
     default_database, backend, empty
 ):
-    empty_hb = _empty_hbond_family(default_database, empty)
-    _, _, polys = _pair_parameters(backend, default_database.chemical, empty_hb)
+    ehb, chem = _empty_hbond_family(default_database, empty), default_database.chemical
+    _, _, polys = _pair_parameters(backend, chem, ehb)
     assert polys["AHdist"][..., 4:].size == 0
-    poly, params = _compact_parameters(backend, default_database.chemical, empty_hb)
-    assert poly.size == 0 and np.isfinite(params).all()
+    poly, ps = _compact_parameters(backend, chem, ehb)
+    assert poly.size == 0 and np.isfinite(ps).all()
 
 
 @pytest.mark.parametrize("empty", ["donor", "acceptor", "both"])
 def test_empty_hbond_family_scores_zero(default_database, backend, ubiquitin, empty):
-    database = _with_scoring(
-        default_database, hbond=_empty_hbond_family(default_database, empty)
+    db = attr.evolve(
+        default_database,
+        scoring=attr.evolve(
+            default_database.scoring, hbond=_empty_hbond_family(default_database, empty)
+        ),
     )
     pose = ubiquitin()
-    energy, grad = backend.scorer_value_and_grad(
-        backend.term_renderer("hbond", database, pose)(), pose.coords
+    e, g = backend.scorer_value_and_grad(
+        backend.term_renderer("hbond", db, pose)(), pose.coords
     )
-    assert np.count_nonzero(energy) == 0 and np.count_nonzero(grad) == 0
+    assert np.count_nonzero(e) == 0 and np.count_nonzero(g) == 0
 
 
 def test_last_pair_and_polynomial_definition_wins(default_database, backend):
@@ -585,10 +576,8 @@ def test_last_pair_and_polynomial_definition_wins(default_database, backend):
             rep,
         ),
     )
-    donors, acceptors, polys = _pair_parameters(backend, default_database.chemical, hb)
-    row = polys["AHdist"][
-        donors.index(first.donor_type), acceptors.index(first.acceptor_type)
-    ]
+    ds, acs, polys = _pair_parameters(backend, default_database.chemical, hb)
+    row = polys["AHdist"][ds.index(first.donor_type), acs.index(first.acceptor_type)]
     assert row[-1] == rep.c_0
     assert_array_equal(row[:2], [rep.xmin, rep.xmax])
 
@@ -604,11 +593,9 @@ def test_last_pair_and_polynomial_definition_wins(default_database, backend):
 def test_used_unregistered_chemical_type_rejected(
     default_database, backend, ala, ala_pose, term
 ):
-    chemical = default_database.chemical
-    atoms = tuple(a for a in chemical.atom_types if a.name != "CH3")
-    database = attr.evolve(
-        default_database, chemical=attr.evolve(chemical, atom_types=atoms)
-    )
+    chem = default_database.chemical
+    atoms = tuple(a for a in chem.atom_types if a.name != "CH3")
+    db = attr.evolve(default_database, chemical=attr.evolve(chem, atom_types=atoms))
     with pytest.raises(ValueError, match="ALA.*CB.*CH3"):
         if backend.framework == "torch":
             from tmol.score._atom_type_dependent_term import AtomTypeDependentTerm
@@ -618,7 +605,7 @@ def test_used_unregistered_chemical_type_rejected(
                 if term == "base"
                 else getattr(backend.term_classes(), TERM_CLASSES[term])
             )
-            cls(database, device=backend.device).setup_block_type(ala)
+            cls(db, device=backend.device).setup_block_type(ala)
         elif term == "base":
             from tmol_core.scoring.atom_types import (
                 atom_type_parameters,
@@ -628,14 +615,14 @@ def test_used_unregistered_chemical_type_rejected(
             names, _ = atom_type_parameters(atoms)
             block_type_indices(names, ala)
         else:
-            backend.prepare_term(term, database)(ala_pose)
+            backend.prepare_term(term, db)(ala_pose)
 
 
 @pytest.mark.parametrize("requires_grad", [False, True])
 def test_pose_total_matches_precise_sum_of_block_pairs(
     api, backend, device, requires_grad
 ):
-    pose, context = api.pose_stack_from_file(
+    pose, ctx = api.pose_stack_from_file(
         data_path("covalent_fixtures", "nglycan_tree_1ax2.cif"),
         device=device,
         prepare_ligands=True,
@@ -643,43 +630,42 @@ def test_pose_total_matches_precise_sum_of_block_pairs(
         optimize_hydrogens=False,
         return_context=True,
     )
-    database, is_torch = context.parameter_database, backend.framework == "torch"
-    if is_torch:
+    db, is_t = ctx.parameter_database, backend.framework == "torch"
+    if is_t:
         from tests.scientific.execution import setup_torch_term
 
-        term = setup_torch_term("LJLKEnergyTerm", database, pose)
-        whole = term.render_whole_pose_scoring_module(pose)
-        pairs = term.render_block_pair_scoring_module(pose)
+        tm = setup_torch_term("LJLKEnergyTerm", db, pose)
+        whole, pairs = tm.render_whole_pose_scoring_module(
+            pose
+        ), tm.render_block_pair_scoring_module(pose)
     else:
-        whole = backend.term_renderer("ljlk", database, pose)()
-        pairs = backend.term_renderer("ljlk", database, pose, block_pairs=True)()
+        whole = backend.term_renderer("ljlk", db, pose)()
+        pairs = backend.term_renderer("ljlk", db, pose, block_pairs=True)()
 
-    def score(module, coords):
-        if not is_torch and requires_grad:
-            return backend.module.vjp(module, coords)[0]
-        return module(coords)
+    def score(mod, c):
+        return backend.module.vjp(mod, c)[0] if not is_t and requires_grad else mod(c)
 
     cuda = backend.requested_device == "cuda"
     with backend.double_precision():
-        for dtype in ([np.float32, np.float64] if cuda else [np.float32]):
-            coords = (
+        for dt in ([np.float32, np.float64] if cuda else [np.float32]):
+            c = (
                 pose.coords
-                if dtype == np.float32
-                else backend.array(to_numpy(pose.coords), dtype)
+                if dt == np.float32
+                else backend.array(to_numpy(pose.coords), dt)
             )
-            if is_torch:
-                coords = coords.detach().requires_grad_(requires_grad)
-            blocks = score(pairs, coords)
-            expected = (
-                blocks.double().sum(dim=(-1, -2))
-                if is_torch
-                else blocks.sum(axis=(-1, -2), dtype=np.float64)
+            if is_t:
+                c = c.detach().requires_grad_(requires_grad)
+            blks = score(pairs, c)
+            exp = (
+                blks.double().sum(dim=(-1, -2))
+                if is_t
+                else blks.sum(axis=(-1, -2), dtype=np.float64)
             )
-            actual = score(whole, coords)
-            rtol = 1e-5 if cuda and dtype == np.float32 else np.finfo(np.float32).eps
-            if is_torch:
+            act = score(whole, c)
+            rtol = 1e-5 if cuda and dt == np.float32 else np.finfo(np.float32).eps
+            if is_t:
                 backend.module.testing.assert_close(
-                    actual, expected, rtol=rtol, atol=0, check_dtype=False
+                    act, exp, rtol=rtol, atol=0, check_dtype=False
                 )
             else:
-                backend.assert_close(actual.astype(np.float64), expected, rtol=rtol)
+                backend.assert_close(act.astype(np.float64), exp, rtol=rtol)

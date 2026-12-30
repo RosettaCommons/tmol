@@ -4,18 +4,31 @@ import pytest
 from tmol.numeric._bspline import BSplineInterpolation
 
 
+def _ricker_grid(*half_widths):
+    ndim = len(half_widths)
+    r2 = sum(
+        torch.arange(-w, w + 1, dtype=torch.float).reshape(
+            tuple(-1 if i == j else 1 for j in range(ndim))
+        )
+        ** 2
+        for i, w in enumerate(half_widths)
+    )
+    return ((1 - r2) * torch.exp(-0.5 * r2)).type(torch.float)
+
+
+def _assert_bspline_interpolates(half_widths, coords, expected=None):
+    grid = _ricker_grid(*half_widths)
+    interp = BSplineInterpolation.from_coordinates(grid).interpolate(
+        torch.tensor(coords, dtype=torch.float)
+    )
+    if expected is None:
+        expected = grid[tuple(int(v.item()) for v in coords)]
+    numpy.testing.assert_allclose(interp, expected, atol=1e-5)
+
+
 @pytest.mark.parametrize("input", [torch.tensor([2.0, 5.0]), torch.tensor([3.0, 4.0])])
 def test_2d_bspline(input):
-    x = torch.arange(-5, 6, dtype=torch.float).unsqueeze(1)
-    y = torch.arange(-5, 6, dtype=torch.float).unsqueeze(0)
-    z = (1 - x * x - y * y) * torch.exp(-0.5 * (x * x + y * y))
-    z = z.type(torch.float)
-
-    zspline = BSplineInterpolation.from_coordinates(z)
-    zint = zspline.interpolate(torch.tensor(input, dtype=torch.float))
-
-    zgold = z[int(input[0].item()), int(input[1].item())]
-    numpy.testing.assert_allclose(zint, zgold, atol=1e-5)
+    _assert_bspline_interpolates((5, 5), input)
 
 
 @pytest.mark.parametrize(
@@ -23,14 +36,7 @@ def test_2d_bspline(input):
     [(torch.tensor([3.125, 4.5]), -0.406765), (torch.tensor([3.25, 4.75]), -0.414712)],
 )
 def test_2d_bspline_off_grid(input, expected):
-    x = torch.arange(-5, 6, dtype=torch.float).unsqueeze(1)
-    y = torch.arange(-5, 6, dtype=torch.float).unsqueeze(0)
-    z = (1 - x * x - y * y) * torch.exp(-0.5 * (x * x + y * y))
-    z = z.type(torch.float)
-
-    zspline = BSplineInterpolation.from_coordinates(z)
-    zint = zspline.interpolate(torch.tensor(input, dtype=torch.float))
-    numpy.testing.assert_allclose(zint, expected, atol=1e-5)
+    _assert_bspline_interpolates((5, 5), input, expected)
 
 
 @pytest.mark.parametrize(
@@ -43,88 +49,30 @@ def test_2d_bspline_off_grid(input, expected):
     ],
 )
 def test_2d_bspline_off_grid_at_edges(input, expected):
-    x = torch.arange(-3, 4, dtype=torch.float).unsqueeze(1)
-    y = torch.arange(-3, 4, dtype=torch.float).unsqueeze(0)
-    z = (1 - x * x - y * y) * torch.exp(-0.5 * (x * x + y * y))
-    z = z.type(torch.float)
-
-    zspline = BSplineInterpolation.from_coordinates(z)
-    zint = zspline.interpolate(torch.tensor(input, dtype=torch.float))
-    numpy.testing.assert_allclose(zint, expected, atol=1e-5)
+    _assert_bspline_interpolates((3, 3), input, expected)
 
 
 @pytest.mark.parametrize("input", [torch.tensor([2.0, 5.0]), torch.tensor([3.0, 4.0])])
 def test_2d_bspline_not_square(input):
-    # 2d
-    x = torch.arange(-5, 6, dtype=torch.float).unsqueeze(1)
-    y = torch.arange(-8, 9, dtype=torch.float).unsqueeze(0)
-    z = (1 - x * x - y * y) * torch.exp(-0.5 * (x * x + y * y))
-    z = z.type(torch.float)
-
-    zspline = BSplineInterpolation.from_coordinates(z)
-    zint = zspline.interpolate(torch.tensor(input, dtype=torch.float))
-
-    zgold = z[int(input[0].item()), int(input[1].item())]
-    numpy.testing.assert_allclose(zint, zgold, atol=1e-5)
+    _assert_bspline_interpolates((5, 8), input)
 
 
 @pytest.mark.parametrize(
     "input", [torch.tensor([2.0, 3.0, 5.0]), torch.tensor([3.0, 4.0, 1.0])]
 )
 def test_3d_bspline(input):
-    # 3d
-    x = torch.arange(-5, 6, dtype=torch.float).reshape(-1, 1, 1)
-    y = torch.arange(-5, 6, dtype=torch.float).reshape(1, -1, 1)
-    z = torch.arange(-5, 6, dtype=torch.float).reshape(1, 1, -1)
-    w = (1 - x * x - y * y - z * z) * torch.exp(-0.5 * (x * x + y * y + z * z))
-    w = w.type(torch.float)
-
-    wspline = BSplineInterpolation.from_coordinates(w)
-    wint = wspline.interpolate(torch.tensor(input, dtype=torch.float))
-
-    wgold = w[int(input[0].item()), int(input[1].item()), int(input[2].item())]
-    numpy.testing.assert_allclose(wint, wgold, atol=1e-5)
+    _assert_bspline_interpolates((5, 5, 5), input)
 
 
 @pytest.mark.parametrize(
     "input", [torch.tensor([2.0, 3.0, 5.0]), torch.tensor([3.0, 4.0, 1.0])]
 )
 def test_3d_bspline_not_square(input):
-    # 3d
-    x = torch.arange(-4, 5, dtype=torch.float).reshape(-1, 1, 1)
-    y = torch.arange(-5, 6, dtype=torch.float).reshape(1, -1, 1)
-    z = torch.arange(-6, 7, dtype=torch.float).reshape(1, 1, -1)
-    w = (1 - x * x - y * y - z * z) * torch.exp(-0.5 * (x * x + y * y + z * z))
-    w = w.type(torch.float)
-
-    wspline = BSplineInterpolation.from_coordinates(w)
-    wint = wspline.interpolate(torch.tensor(input, dtype=torch.float))
-
-    wgold = w[int(input[0].item()), int(input[1].item()), int(input[2].item())]
-    numpy.testing.assert_allclose(wint, wgold, atol=1e-5)
+    _assert_bspline_interpolates((4, 5, 6), input)
 
 
 @pytest.mark.parametrize(
     "input", [torch.tensor([2.0, 3.0, 5.0, 7.0]), torch.tensor([3.0, 4.0, 1.0, 7.0])]
 )
 def test_4d_bspline(input):
-    # 3d
-    x = torch.arange(-5, 6, dtype=torch.float).reshape(-1, 1, 1, 1)
-    y = torch.arange(-5, 6, dtype=torch.float).reshape(1, -1, 1, 1)
-    z = torch.arange(-5, 6, dtype=torch.float).reshape(1, 1, -1, 1)
-    w = torch.arange(-5, 6, dtype=torch.float).reshape(1, 1, 1, -1)
-    u = (1 - x * x - y * y - z * z - w * w) * torch.exp(
-        -0.5 * (x * x + y * y + z * z + w * w)
-    )
-    u = u.type(torch.float)
-
-    uspline = BSplineInterpolation.from_coordinates(u)
-    uint = uspline.interpolate(torch.tensor(input, dtype=torch.float))
-
-    ugold = u[
-        int(input[0].item()),
-        int(input[1].item()),
-        int(input[2].item()),
-        int(input[3].item()),
-    ]
-    numpy.testing.assert_allclose(uint, ugold, atol=1e-5)
+    _assert_bspline_interpolates((5, 5, 5, 5), input)

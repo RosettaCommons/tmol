@@ -29,10 +29,18 @@ using tmol::score::ljlk::potentials::LJLKTypeParams;
 // 2^63 is exact in IEEE-754 double; any value >= 2^63 exceeds INT64_MAX >= dim.
 constexpr double kTwoTo63 = 9223372036854775808.0;
 
+template <typename R>
+TMOL_HOST_DEVICE_FUNC constexpr R inf_v() {
+  return std::numeric_limits<R>::infinity();
+}
+
 template <typename T>
 struct V3 {
   T x, y, z;
-
+  template <typename Row>
+  TMOL_HOST_DEVICE_FUNC static V3 load(Row const& r) {
+    return {r[0], r[1], r[2]};
+  }
   TMOL_HOST_DEVICE_FUNC V3 operator-(V3 o) const {
     return {x - o.x, y - o.y, z - o.z};
   }
@@ -47,8 +55,7 @@ struct V3 {
 };
 
 template <typename Real>
-TMOL_HOST_DEVICE_FUNC double cell_coord_floor(
-    Real coord, Real origin, Real width) {
+TMOL_HOST_DEVICE_FUNC double cell_floor(Real coord, Real origin, Real width) {
   return std::floor(
       (static_cast<double>(coord) - static_cast<double>(origin))
       / static_cast<double>(width));
@@ -77,20 +84,18 @@ TMOL_HOST_DEVICE_FUNC Real clamp_box(Real d, Real hi) {
 }
 
 template <typename Real>
-TMOL_HOST_DEVICE_FUNC Real
-ramp_fraction(Real delta, Real width, Real inv_width) {
+TMOL_HOST_DEVICE_FUNC Real ramp_fraction(Real delta, Real width, Real inv_w) {
   if (delta < Real(0)) return Real(1);
   if (delta >= width) return Real(0);
-  Real const scaled = delta * inv_width;
-  Real const shoulder = Real(1) - scaled * scaled;
-  return shoulder * shoulder;
+  Real const s = delta * inv_w, sh = Real(1) - s * s;
+  return sh * sh;
 }
 
 template <typename Real>
 TMOL_HOST_DEVICE_FUNC Real lk_d2_low(Real lj_radius) {
-  constexpr Real ramp_width = 3.709;
-  Real const r = Real(1.4) + lj_radius;
-  return std::max(Real(0), r * r - ramp_width);
+  constexpr Real w = 3.709;
+  Real const r = Real(1.4) + lj_radius, d2 = r * r - w;
+  return d2 > Real(0) ? d2 : Real(0);
 }
 
 template <typename Real>
@@ -104,6 +109,11 @@ TMOL_HOST_DEVICE_FUNC Real
 rec_desolv_term(Real dist, Real inv_dist, LJLKTypeParams<Real> const& rec) {
   return rec.lk_coeff * (inv_dist * inv_dist)
          * lk_gaussian(dist, rec.lj_radius, rec.lk_inv_lambda2);
+}
+
+template <typename Real>
+TMOL_HOST_DEVICE_FUNC bool has_lk(Real coeff, Real vol) {
+  return coeff != Real(0) || vol != Real(0);
 }
 
 template <typename Real>
@@ -124,12 +134,10 @@ TMOL_HOST_DEVICE_FUNC void dist_and_inv_dist(
   }
 }
 
-// Both the hard and bridge fractions use the nearest receptor water.
-// Only water slots marked finite in `mask` are visited.
 template <tmol::Device D, typename Real>
 TMOL_HOST_DEVICE_FUNC Real nearest_water_d2_masked(
     TView<Real, 3, D> const& waters, int64_t slot, uint8_t mask, V3<Real> v) {
-  Real best = std::numeric_limits<Real>::infinity();
+  Real best = inf_v<Real>();
 #ifdef __CUDA_ARCH__
 #pragma unroll
 #endif
@@ -145,38 +153,33 @@ TMOL_HOST_DEVICE_FUNC Real nearest_water_d2_masked(
 
 template <typename Real>
 TMOL_HOST_DEVICE_FUNC Real directional_lk(
-    Real distance,
-    LJLKTypeParams<Real> const& desolvated,
-    LJLKTypeParams<Real> const& occluding,
-    LJGlobalParams<Real> const& global) {
+    Real d,
+    LJLKTypeParams<Real> const& a,
+    LJLKTypeParams<Real> const& b,
+    LJGlobalParams<Real> const& g) {
   using namespace tmol::score::ljlk::potentials;
-  Real const sigma = lj_sigma<Real>(desolvated, occluding, global);
-  bool const carbon =
-      ((ljlk_flag_bits(desolvated.flags) & ljlk_flag_bits(occluding.flags))
-       & LJLK_FLAG_IS_CARBON_LK)
-      != 0u;
+  Real const sigma = lj_sigma<Real>(a, b, g);
+  bool const cc = (ljlk_flag_bits(a.flags) & ljlk_flag_bits(b.flags)
+                   & LJLK_FLAG_IS_CARBON_LK)
+                  != 0u;
   return lk_isotropic_pair<Real>::V(
-      distance,
+      d,
       Real(5),
       sigma,
-      desolvated.lj_radius,
-      occluding.lk_volume,
-      desolvated.lk_coeff,
-      desolvated.lk_inv_lambda2,
-      global.max_dis,
-      carbon);
+      a.lj_radius,
+      b.lk_volume,
+      a.lk_coeff,
+      a.lk_inv_lambda2,
+      g.max_dis,
+      cc);
 }
 
-// Cubic Hermite polynomial on s = (dmax - dist) / span in [0, 1], fading to 0
-// with zero slope at s == 0 (dist == dmax). Factored around s to avoid
-// catastrophic cancellation near the cutoff and halve knot storage.
+// Cubic Hermite polynomial on s = (dmax - dist) / span in [0, 1], zero at s=0.
 template <typename Real>
 struct CubicPoly {
   Real p0, k1;
-
-  TMOL_HOST_DEVICE_FUNC static CubicPoly to_zero(
-      Real p0, Real dpdx0, Real span) {
-    Real const dp0 = dpdx0 * span;
+  TMOL_HOST_DEVICE_FUNC static CubicPoly to_zero(Real p0, Real dp, Real span) {
+    Real const dp0 = dp * span;
     return {p0, Real(2) * p0 + dp0};
   }
   TMOL_HOST_DEVICE_FUNC Real eval_from_end(Real s) const {
@@ -191,10 +194,9 @@ struct CubicPoly {
 template <typename Real>
 struct ClosePoly {
   Real c0, c2, c3;
-
   TMOL_HOST_DEVICE_FUNC static ClosePoly from_endpoints(
-      Real p0, Real p1, Real dpdx1, Real span) {
-    Real const dp1 = dpdx1 * span;
+      Real p0, Real p1, Real dp, Real span) {
+    Real const dp1 = dp * span;
     return {
         p0,
         -dp1 - Real(3) * p0 + Real(3) * p1,
@@ -205,28 +207,19 @@ struct ClosePoly {
   }
 };
 
-// Compact per-probe metadata read from L1 cache instead of consuming per-thread
-// registers across the entire tile.
 template <typename Real>
 struct ProbeInfo {
   Real lj_radius, lk_coeff, lk_inv_lambda2, lk_volume, d2_low, is_polar;
 };
-template <typename Real>
-auto tensor_lane(ProbeInfo<Real>) -> Real;
 
-// Exact LJ + isotropic LK spline parameters per (receptor type, probe).
 template <typename Real>
 struct IsoKnots {
-  Real sigma, epsilon;
-  Real d_lin, lj_lin_v, lj_lin_dv;
-  Real cpoly_dmin, lj_inv_far;
+  Real sigma, epsilon, d_lin, lj_lin_v, lj_lin_dv, cpoly_dmin, lj_inv_far;
   CubicPoly<Real> lj_far;
   Real lk_low, lk_high, lk_inv_close;
   CubicPoly<Real> fwd_far;
   ClosePoly<Real> fwd_close;
 };
-template <typename Real>
-auto tensor_lane(IsoKnots<Real>) -> Real;
 
 template <typename Real>
 struct FullKnots : IsoKnots<Real> {
@@ -234,23 +227,43 @@ struct FullKnots : IsoKnots<Real> {
   ClosePoly<Real> rev_close;
   Real water_term, bridge_term;
 };
-template <typename Real>
-auto tensor_lane(FullKnots<Real>) -> Real;
 
 template <typename Real>
 struct FarIsoKnots {
   CubicPoly<Real> lj_far, fwd_far;
 };
-template <typename Real>
-auto tensor_lane(FarIsoKnots<Real>) -> Real;
 
 template <typename Real>
 struct FarFullKnots : FarIsoKnots<Real> {
   CubicPoly<Real> rev_far;
   Real water_term, bridge_term;
 };
+
+template <typename T>
+struct GridRecordLane {};
 template <typename Real>
-auto tensor_lane(FarFullKnots<Real>) -> Real;
+struct GridRecordLane<ProbeInfo<Real>> {
+  using type = Real;
+};
+template <typename Real>
+struct GridRecordLane<IsoKnots<Real>> {
+  using type = Real;
+};
+template <typename Real>
+struct GridRecordLane<FullKnots<Real>> {
+  using type = Real;
+};
+template <typename Real>
+struct GridRecordLane<FarIsoKnots<Real>> {
+  using type = Real;
+};
+template <typename Real>
+struct GridRecordLane<FarFullKnots<Real>> {
+  using type = Real;
+};
+template <typename T>
+auto tensor_lane(T&&) ->
+    typename GridRecordLane<std::remove_reference_t<T>>::type;
 
 template <bool BuildLKBall, typename Real>
 using Knots = std::conditional_t<BuildLKBall, FullKnots<Real>, IsoKnots<Real>>;
@@ -258,13 +271,9 @@ template <bool BuildLKBall, typename Real>
 using FarKnots =
     std::conditional_t<BuildLKBall, FarFullKnots<Real>, FarIsoKnots<Real>>;
 
-template <typename Real>
-struct IsoSums {
-  Real atr, rep, sol;
-};
-template <typename Real>
-struct FullSums : IsoSums<Real> {
-  Real ball, water, bridge;
+template <bool BuildLKBall, typename Real>
+struct VoxelSums {
+  Real ch[BuildLKBall ? 6 : 3];
 };
 
 template <tmol::Device D, typename Real, typename Int>
@@ -283,12 +292,8 @@ struct CellGrid {
   TView<Int, 1, D> dims;
 
   TMOL_HOST_DEVICE_FUNC bool bounds(
-      bool has_cell_width,
-      int64_t n_indices,
-      int64_t& dx,
-      int64_t& dy,
-      int64_t& dz) const {
-    if (!has_cell_width || n_indices <= 0) return false;
+      bool has_w, int64_t n_idx, int64_t& dx, int64_t& dy, int64_t& dz) const {
+    if (!has_w || n_idx <= 0) return false;
     dx = dims[0];
     dy = dims[1];
     dz = dims[2];
@@ -303,12 +308,34 @@ struct GridParams {
   LJGlobalParams<Real> lj;
   ElecGlobalParams<Real> elec;
   GridBuildLKWeights<Real> lk_weights;
+  TMOL_HOST_DEVICE_FUNC bool has_bridge() const {
+    return lk_weights.bridge != Real(0)
+           || lk_weights.bridge_uncoupled != Real(0);
+  }
 };
+
+template <typename Real>
+TMOL_HOST_DEVICE_FUNC Real grid_rep(Real rep) {
+  return rep == Real(0) ? Real(1)
+                        : Real(1) / std::sqrt(std::sqrt(rep + Real(1)));
+}
 
 template <tmol::Device D, typename Real>
 struct GridOutputs {
   TView<Real, 2, D> atr, rep, sol, lk_ball, lk_water, lk_bridge;
   TView<Real, 1, D> elec;
+
+  template <bool BuildLKBall, typename Int, typename Get>
+  TMOL_HOST_DEVICE_FUNC void store(Int probe, Int vox, Get const& get) const {
+    atr[probe][vox] = get(0);
+    rep[probe][vox] = grid_rep(get(1));
+    sol[probe][vox] = get(2);
+    if constexpr (BuildLKBall) {
+      lk_ball[probe][vox] = get(3);
+      lk_water[probe][vox] = get(4);
+      lk_bridge[probe][vox] = get(5);
+    }
+  }
 };
 
 template <typename Real>
@@ -366,25 +393,22 @@ TMOL_HOST_DEVICE_FUNC PairDistance<Real> score_distance(
 template <typename Real>
 struct FarSpline {
   Real s2, one_minus_s;
-
-  TMOL_HOST_DEVICE_FUNC Real eval(CubicPoly<Real> const& poly) const {
-    return poly.eval_pre(s2, one_minus_s);
+  TMOL_HOST_DEVICE_FUNC Real eval(CubicPoly<Real> const& p) const {
+    return p.eval_pre(s2, one_minus_s);
   }
 };
 
 template <typename Real>
 struct WaterContact {
-  Real d2, water, bridge;
-
+  Real d2 = inf_v<Real>(), water = Real(0), bridge = Real(0);
   TMOL_HOST_DEVICE_FUNC bool has_water() const { return std::isfinite(d2); }
-
   TMOL_HOST_DEVICE_FUNC void set_fractions(
-      bool polar, bool rec_has_lk, bool bridge_active, Real dist2, Real low) {
+      bool polar, bool rec_lk, bool bridge_on, Real dist2, Real low) {
     constexpr Real width = 3.709, overlap = 2.6;
     if (!polar) return;
-    if (rec_has_lk)
+    if (rec_lk)
       water = ramp_fraction<Real>(dist2 - low, width, Real(1) / width);
-    if (has_water() && bridge_active)
+    if (has_water() && bridge_on)
       bridge = ramp_fraction<Real>(d2 - Real(0.5), overlap, Real(1) / overlap);
   }
 };
@@ -394,13 +418,17 @@ struct PairEval {
   Real dist, inv_dist;
   FarSpline<Real> spline;
   bool far;
+  TMOL_HOST_DEVICE_FUNC static PairEval make(
+      Real d, Real inv_d, Real max_dis, Real lk_far) {
+    bool const f = d > lk_far;
+    Real const s = f ? (max_dis - d) * (Real(1) / Real(1.5)) : Real(0);
+    return {d, inv_d, {s * s, Real(1) - s}, f};
+  }
 };
-
-template <typename Real>
-TMOL_HOST_DEVICE_FUNC Real grid_rep(Real rep) {
-  return rep == Real(0) ? Real(1)
-                        : Real(1) / std::sqrt(std::sqrt(rep + Real(1)));
-}
+static_assert(
+    !enable_tensor_view<PairEval<float>>::enabled
+        && !enable_tensor_view<PairEval<double>>::enabled,
+    "PairEval must not opt into enable_tensor_view");
 
 template <typename Real, typename K>
 TMOL_HOST_DEVICE_FUNC void accumulate_lj(
@@ -410,24 +438,22 @@ TMOL_HOST_DEVICE_FUNC void accumulate_lj(
     Real lk_far,
     Real& atr,
     Real& rep) {
-  Real v_atr;
+  Real v;
   if (ev.dist > k.cpoly_dmin) {
-    v_atr = k.cpoly_dmin == lk_far
-                ? ev.spline.eval(k.lj_far)
-                : k.lj_far.eval_from_end((max_dis - ev.dist) * k.lj_inv_far);
+    v = k.cpoly_dmin == lk_far
+            ? ev.spline.eval(k.lj_far)
+            : k.lj_far.eval_from_end((max_dis - ev.dist) * k.lj_inv_far);
   } else if (ev.dist > k.d_lin && ev.dist > Real(0)) {
-    Real const sd = k.sigma * ev.inv_dist;
-    Real const sd2 = sd * sd;
-    Real const sd6 = sd2 * sd2 * sd2;
-    v_atr = k.epsilon * (sd6 * sd6 - Real(2) * sd6);
+    Real const sd = k.sigma * ev.inv_dist, sd2 = sd * sd, sd6 = sd2 * sd2 * sd2;
+    v = k.epsilon * (sd6 * sd6 - Real(2) * sd6);
   } else {
-    v_atr = k.lj_lin_v + k.lj_lin_dv * (ev.dist - k.d_lin);
+    v = k.lj_lin_v + k.lj_lin_dv * (ev.dist - k.d_lin);
   }
   if (ev.dist < k.sigma) {
-    rep += v_atr + k.epsilon;
+    rep += v + k.epsilon;
     atr -= k.epsilon;
   } else {
-    atr += v_atr;
+    atr += v;
   }
 }
 
@@ -466,11 +492,11 @@ TMOL_HOST_DEVICE_FUNC Solvation<Real> solvation(
         v.forward += term;
     }
     if (pi.lk_volume != Real(0)) {
-      Real const term = pi.lk_volume * rec_desolv();
+      Real const t = pi.lk_volume * rec_desolv();
       if constexpr (Full)
-        v.reverse = term;
+        v.reverse = t;
       else
-        v.forward += term;
+        v.forward += t;
     }
   } else if (ev.dist > k.lk_low) {
     Real const t = (ev.dist - k.lk_low) * k.lk_inv_close;
@@ -483,13 +509,29 @@ TMOL_HOST_DEVICE_FUNC Solvation<Real> solvation(
   return v;
 }
 
+template <bool Deriv, typename Real>
+TMOL_HOST_DEVICE_FUNC auto eval_desolv(
+    Real d, LJLKTypeParams<Real> const& i, LJLKTypeParams<Real> const& j) {
+  using F = tmol::score::ljlk::potentials::f_desolv<Real>;
+  bool const ok = d != Real(0) && std::isfinite(d) && i.lk_coeff != Real(0)
+                  && j.lk_volume != Real(0);
+  if constexpr (Deriv)
+    return ok ? F::V_dV_precomputed(
+                    d, i.lj_radius, i.lk_coeff, i.lk_inv_lambda2, j.lk_volume)
+              : typename F::V_dV_t{Real(0), Real(0)};
+  else
+    return ok ? F::V_precomputed(
+                    d, i.lj_radius, i.lk_coeff, i.lk_inv_lambda2, j.lk_volume)
+              : Real(0);
+}
+
 template <typename Real, typename K>
 TMOL_HOST_DEVICE_FUNC void accumulate_ball(
     K const& k,
-    GridBuildLKWeights<Real> const& weights,
+    GridBuildLKWeights<Real> const& w,
     Solvation<Real> v,
-    bool is_polar,
-    WaterContact<Real> const& contact,
+    bool polar,
+    WaterContact<Real> const& c,
     Real d2_low,
     Real& sol,
     Real& ball,
@@ -497,17 +539,30 @@ TMOL_HOST_DEVICE_FUNC void accumulate_ball(
     Real& bridge) {
   sol += v.forward + v.reverse;
   constexpr Real width = 3.709;
-  if (contact.has_water() && v.reverse != Real(0)) {
+  if (c.has_water() && v.reverse != Real(0)) {
     Real const hard =
-        ramp_fraction<Real>(contact.d2 - d2_low, width, Real(1) / width);
-    ball += (weights.ball * hard + weights.iso) * v.reverse;
+        ramp_fraction<Real>(c.d2 - d2_low, width, Real(1) / width);
+    ball += (w.ball * hard + w.iso) * v.reverse;
   }
-  if (is_polar) {
-    ball += weights.iso * v.forward;
-    if (contact.water != Real(0)) water += k.water_term * contact.water;
-    if (contact.bridge != Real(0)) bridge += k.bridge_term * contact.bridge;
+  if (polar) {
+    ball += w.iso * v.forward;
+    if (c.water != Real(0)) water += k.water_term * c.water;
+    if (c.bridge != Real(0)) bridge += k.bridge_term * c.bridge;
   }
 }
+
+template <tmol::Device D, typename Real, typename Int>
+struct BuildInputs {
+  SortedAtoms<D, Real, Int> atoms;
+  TView<ProbeInfo<Real>, 1, D> probe_info;
+  TView<LJLKTypeParams<Real>, 1, D> type_params;
+  GridParams<Real> params;
+  CellGrid<D, Real, Int> cells;
+  GridOutputs<D, Real> out;
+  TView<Real, 1, D> origin;
+  Int n_x, n_y, n_z;
+  Real voxel_spacing;
+};
 
 #ifdef __CUDACC__
 
@@ -520,26 +575,17 @@ struct CudaGridGeom {
   Real voxel_spacing;
   int tile_stride;
 
-  TMOL_HOST_DEVICE_FUNC V3<Int> block_xyz(Int block_idx) const {
+  TMOL_HOST_DEVICE_FUNC V3<Int> block_xyz(Int b) const {
     return {
-        (block_idx / (tiles_y * tiles_z)) * 4,
-        ((block_idx / tiles_z) % tiles_y) * 4,
-        (block_idx % tiles_z) * 4};
+        (b / (tiles_y * tiles_z)) * 4,
+        ((b / tiles_z) % tiles_y) * 4,
+        (b % tiles_z) * 4};
   }
 };
 
-// Spatial 4x4x4 voxel-block CUDA kernel:
-// 1. All 64 threads cooperatively scan the block's neighbor cells once and
-//    compact atoms within max_dis of the block bounding box into shared memory.
-// 2. Per-voxel distance pre-culling uses block-relative FP32 coordinates before
-//    exact FP64 evaluation, avoiding slow FP64 ops on rejected atoms.
-// 3. All 32 lanes of a warp visit the same compacted atom simultaneously, so
-//    receptor metadata, waters, and transposed knots[rtype][probe] broadcast
-//    from L1 cache with zero divergence across rtype.
-// 4. Dynamic shared-memory per-probe accumulators sized to the active probe
-//    count eliminate FP64 register spills while keeping smem compact.
-// 5. A dedicated far-region (dist > lk_far) loop reads compact FarKnots (32 B
-//    iso / 64 B full) to handle the ~58% outer shell with 2 FMAs per cubic.
+// 4x4x4 voxel-block CUDA kernel: cooperatively compacts block-neighbor atoms
+// into smem, pre-culls in block-relative FP32, accumulates per-probe channels
+// in dynamic smem, and uses compact FarKnots for dist > lk_far.
 template <
     bool BuildLKBall,
     typename Real,
@@ -558,6 +604,7 @@ __global__ void grid_build_cuda_kernel(
     CellGrid<tmol::Device::CUDA, Real, Int> cells,
     CudaGridGeom<Real, Int> geom,
     GridOutputs<tmol::Device::CUDA, Real> out) {
+  constexpr auto kDev = tmol::Device::CUDA;
   constexpr int kBlockThreads = 64, kSmemCap = 96;
 
   __shared__ Real smem_x[kSmemCap], smem_y[kSmemCap], smem_z[kSmemCap];
@@ -600,17 +647,16 @@ __global__ void grid_build_cuda_kernel(
         geom.origin[1] + geom.voxel_spacing * y1,
         geom.origin[2] + geom.voxel_spacing * z1};
   };
-  V3<Real> const b1 = block_b1();
-  V3<Real> const bhi_init = b1 - b0;
+  V3<Real> const b1 = block_b1(), bhi_init = b1 - b0;
 
   Real const max_dis = params.lj.max_dis > params.elec.max_dis
                            ? params.lj.max_dis
                            : params.elec.max_dis;
-  bool const has_cell_width = max_dis > Real(0) && std::isfinite(max_dis);
+  bool const has_w = max_dis > Real(0) && std::isfinite(max_dis);
   Real elec_sum = Real(0);
 
-  auto acc = [&](int chan, int p) -> Real& {
-    return dyn_acc[(chan * geom.tile_stride + p) * kBlockThreads + tid];
+  auto acc = [&](int ch, int p) -> Real& {
+    return dyn_acc[(ch * geom.tile_stride + p) * kBlockThreads + tid];
   };
 
   uint32_t tile_polar_mask = 0u;
@@ -637,16 +683,15 @@ __global__ void grid_build_cuda_kernel(
   bool const f32_cull_ok = std::isfinite(max_dis_pad2);
   Real const box_margin = max_dis + static_cast<Real>(f32_pad);
 
-  // Compute uniform neighbor cell bounds for the entire 4x4x4 voxel block.
   int64_t i0 = 0, i1 = -1, j0 = 0, j1 = -1, k0 = 0, k1 = -1;
   int64_t dx = 0, dy = 0, dz = 0;
-  if (cells.bounds(has_cell_width, atoms.coords.size(0), dx, dy, dz)) {
-    i0 = clamp_cell_lo(cell_coord_floor(b0.x, cells.origin[0], max_dis), dx);
-    i1 = clamp_cell_hi(cell_coord_floor(b1.x, cells.origin[0], max_dis), dx);
-    j0 = clamp_cell_lo(cell_coord_floor(b0.y, cells.origin[1], max_dis), dy);
-    j1 = clamp_cell_hi(cell_coord_floor(b1.y, cells.origin[1], max_dis), dy);
-    k0 = clamp_cell_lo(cell_coord_floor(b0.z, cells.origin[2], max_dis), dz);
-    k1 = clamp_cell_hi(cell_coord_floor(b1.z, cells.origin[2], max_dis), dz);
+  if (cells.bounds(has_w, atoms.coords.size(0), dx, dy, dz)) {
+    i0 = clamp_cell_lo(cell_floor(b0.x, cells.origin[0], max_dis), dx);
+    i1 = clamp_cell_hi(cell_floor(b1.x, cells.origin[0], max_dis), dx);
+    j0 = clamp_cell_lo(cell_floor(b0.y, cells.origin[1], max_dis), dy);
+    j1 = clamp_cell_hi(cell_floor(b1.y, cells.origin[1], max_dis), dy);
+    k0 = clamp_cell_lo(cell_floor(b0.z, cells.origin[2], max_dis), dz);
+    k1 = clamp_cell_hi(cell_floor(b1.z, cells.origin[2], max_dis), dz);
   }
 
   if (i0 <= i1 && j0 <= j1 && k0 <= k1) {
@@ -672,8 +717,8 @@ __global__ void grid_build_cuda_kernel(
         int64_t const slot = base + tid;
         base += kBlockThreads;
         bool keep = false;
-        V3<Real> a{Real(0), Real(0), Real(0)};
-        V3<float> rf{0.0f, 0.0f, 0.0f};
+        V3<Real> a{};
+        V3<float> rf{};
         if (slot < stop) {
           a = {
               atoms.coords[slot][0],
@@ -718,10 +763,10 @@ __global__ void grid_build_cuda_kernel(
           smem_ry[dst] = rf.y;
           smem_rz[dst] = rf.z;
           smem_q[dst] = atoms.charges[slot];
-          int64_t const rtype64 = atoms.types[slot];
-          smem_rtype[dst] = (rtype64 >= 0 && rtype64 < type_params.size(0)
-                             && rtype64 <= std::numeric_limits<int32_t>::max())
-                                ? static_cast<int32_t>(rtype64)
+          int64_t const rt = atoms.types[slot];
+          smem_rtype[dst] = (rt >= 0 && rt < type_params.size(0)
+                             && rt <= std::numeric_limits<int32_t>::max())
+                                ? static_cast<int32_t>(rt)
                                 : -1;
           if constexpr (BuildLKBall) {
             smem_slot[dst] = static_cast<int32_t>(slot);
@@ -737,7 +782,6 @@ __global__ void grid_build_cuda_kernel(
       int const cstep = geom.tile_stride * kBlockThreads;
       Cutoffs<Real> const cuts{params.lj.max_dis, params.elec.max_dis};
       Real const lk_far = params.lj.max_dis - Real(1.5);
-      constexpr Real inv_lk_far = Real(1) / Real(1.5);
       for (int a = 0; a < buf_count; ++a) {
         float const fdist2 = ((v - b0).template cast<float>()
                               - V3<float>{smem_rx[a], smem_ry[a], smem_rz[a]})
@@ -752,7 +796,7 @@ __global__ void grid_build_cuda_kernel(
         if (pass) {
           V3<Real> const d = v - V3<Real>{smem_x[a], smem_y[a], smem_z[a]};
           dist2 = d.dot();
-          pair = score_distance<tmol::Device::CUDA>(
+          pair = score_distance<kDev>(
               d, dist2, cuts, params.elec, first == 0, smem_q[a], elec_sum);
         }
         if (!__any_sync(0xffffffffu, pair.score_lj)) continue;
@@ -763,33 +807,27 @@ __global__ void grid_build_cuda_kernel(
         bool const rec_has_lk =
             receptor.lk_coeff != Real(0) || receptor.lk_volume != Real(0);
 
-        WaterContact<Real> contact{
-            std::numeric_limits<Real>::infinity(), Real(0), Real(0)};
+        WaterContact<Real> contact{inf_v<Real>(), Real(0), Real(0)};
         if constexpr (BuildLKBall) {
           uint8_t const wmask = smem_wmask[a];
           if (wmask != 0 && pair.score_lj)
-            contact.d2 = nearest_water_d2_masked<tmol::Device::CUDA, Real>(
+            contact.d2 = nearest_water_d2_masked<kDev, Real>(
                 atoms.waters, smem_slot[a], wmask, v);
         }
         if (!pair.score_lj) continue;
 
         bool const in_far = pair.dist > lk_far;
         Real const s_far =
-            in_far ? (params.lj.max_dis - pair.dist) * inv_lk_far : Real(0);
+            in_far ? (params.lj.max_dis - pair.dist) * (Real(1) / Real(1.5))
+                   : Real(0);
         FarSpline<Real> const spline{s_far * s_far, Real(1) - s_far};
 
         if constexpr (BuildLKBall) {
           bool const tile_has_polar = (tile_polar_mask != 0u);
-          bool const bridge_active =
-              params.lk_weights.bridge != Real(0)
-              || params.lk_weights.bridge_uncoupled != Real(0);
+          bool const bridge_active = params.has_bridge();
           Real rec_d2_low = Real(0);
-          if (tile_has_polar && rec_has_lk) {
-            constexpr Real ramp_width = 3.709;
-            Real const rr = Real(1.4) + receptor.lj_radius;
-            rec_d2_low =
-                rr * rr > ramp_width ? (rr * rr - ramp_width) : Real(0);
-          }
+          if (tile_has_polar && rec_has_lk)
+            rec_d2_low = lk_d2_low(receptor.lj_radius);
           contact.set_fractions(
               tile_has_polar, rec_has_lk, bridge_active, dist2, rec_d2_low);
         }
@@ -831,9 +869,8 @@ __global__ void grid_build_cuda_kernel(
 
         PairEval<Real> const ev{pair.dist, pair.inv_dist, spline, in_far};
         bool rec_desolv_ready = false, has_cached_exp = false;
-        Real rec_desolv_unit = Real(0);
-        Real cached_rad = Real(0), cached_inv_l2 = Real(0),
-             cached_exp = Real(0);
+        Real rec_desolv_unit = Real(0), cached_rad = Real(0),
+             cached_inv_l2 = Real(0), cached_exp = Real(0);
         auto get_rec_desolv = [&]() -> Real {
           if (!rec_desolv_ready) {
             rec_desolv_ready = true;
@@ -894,7 +931,6 @@ __global__ void grid_build_cuda_kernel(
   }
 
   if (!active) return;
-
   V3<Int> const o = geom.block_xyz(static_cast<Int>(blockIdx.x));
   Int const ox = o.x + (tid >> 4), oy = o.y + ((tid >> 2) & 3),
             oz = o.z + (tid & 3);
@@ -941,65 +977,52 @@ TPack<Knots<BuildLKBall, Real>, 2, D> prepare_knots(
   auto knots_t = TPack<KnotsT, 2, D>::empty({n_types, n_probes});
   auto knots = knots_t.view;
   auto prepare = [=] TMOL_DEVICE_FUNC(int item) {
-    (void)heavy_water;
-    (void)water_water;
-    (void)lk_weights;
+    ((void)heavy_water, (void)water_water, (void)lk_weights);
     using namespace tmol::score::ljlk::potentials;
-    Int const t = item / n_probes, p = item % n_probes;
-    Int const pt = probe_types[p];
+    Int const t = item / n_probes, p = item % n_probes, pt = probe_types[p];
     if (pt < 0 || pt >= n_types) {
       knots[t][p] = KnotsT{};
       return;
     }
     auto const a = type_params[pt], b = type_params[t];
-    Real const cpoly_dmax = lj_global.max_dis;
-    Real const spline_start = cpoly_dmax - Real(1.5);
+    Real const dmax = lj_global.max_dis, spline_start = dmax - Real(1.5);
     Real const sigma = lj_sigma<Real>(a, b, lj_global);
     Real const epsilon = a.lj_sqrt_wdepth * b.lj_sqrt_wdepth;
     Real const d_lin = sigma * lj_global.lj_dlin_sigma_factor;
     Real const cpoly_dmin =
         sigma > spline_start
-            ? (sigma > cpoly_dmax - Real(0.1) ? cpoly_dmax - Real(0.1) : sigma)
+            ? (sigma > dmax - Real(0.1) ? dmax - Real(0.1) : sigma)
             : spline_start;
     auto eval_vdw = [&](Real d) -> typename vdw<Real>::dV_t {
       return d != Real(0) ? vdw<Real>::V_dV(d, sigma, epsilon)
                           : typename vdw<Real>::dV_t{Real(0), Real(0)};
     };
     auto const vdw_far = eval_vdw(cpoly_dmin), vdw_lin = eval_vdw(d_lin);
-    Real const lj_far_span = cpoly_dmax - cpoly_dmin;
+    Real const lj_far_span = dmax - cpoly_dmin;
     Real const lj_inv_far =
         lj_far_span > Real(0) ? Real(1) / lj_far_span : Real(0);
 
-    bool const carbon_pair = (ljlk_flag_bits(a.flags) & ljlk_flag_bits(b.flags)
-                              & LJLK_FLAG_IS_CARBON_LK)
-                             != 0u;
-    lk_close_range<Real> const close(sigma, carbon_pair);
+    bool const carbon = (ljlk_flag_bits(a.flags) & ljlk_flag_bits(b.flags)
+                         & LJLK_FLAG_IS_CARBON_LK)
+                        != 0u;
+    lk_close_range<Real> const close(sigma, carbon);
     Real const close_span = close.upper - close.lower;
     Real const lk_inv_close =
         close_span > Real(0) ? Real(1) / close_span : Real(0);
 
-    using F = f_desolv<Real>;
-    auto valid_f = [](Real d, auto const& i, auto const& j) {
-      return d != Real(0) && std::isfinite(d) && i.lk_coeff != Real(0)
-             && j.lk_volume != Real(0);
+    Real const f_min_ab = eval_desolv<false>(close.minimum, a, b),
+               f_min_ba = eval_desolv<false>(close.minimum, b, a);
+    auto const f_near_ab = eval_desolv<true>(close.upper, a, b),
+               f_near_ba = eval_desolv<true>(close.upper, b, a),
+               f_far_ab = eval_desolv<true>(spline_start, a, b),
+               f_far_ba = eval_desolv<true>(spline_start, b, a);
+    auto to_far = [](Real v, Real dv) {
+      return CubicPoly<Real>::to_zero(v, dv, Real(1.5));
     };
-    auto eval_v = [&](Real d, auto const& i, auto const& j) -> Real {
-      if (!valid_f(d, i, j)) return Real(0);
-      return F::V_precomputed(
-          d, i.lj_radius, i.lk_coeff, i.lk_inv_lambda2, j.lk_volume);
+    auto to_close = [&](Real p0, Real p1, Real dv) {
+      return ClosePoly<Real>::from_endpoints(p0, p1, dv, close_span);
     };
-    auto eval_vdv = [&](Real d, auto const& i, auto const& j) {
-      if (!valid_f(d, i, j)) return typename F::V_dV_t{Real(0), Real(0)};
-      return F::V_dV_precomputed(
-          d, i.lj_radius, i.lk_coeff, i.lk_inv_lambda2, j.lk_volume);
-    };
-
-    Real const f_min_ab = eval_v(close.minimum, a, b);
-    Real const f_min_ba = eval_v(close.minimum, b, a);
-    auto const f_near_ab = eval_vdv(close.upper, a, b);
-    auto const f_near_ba = eval_vdv(close.upper, b, a);
-    auto const f_far_ab = eval_vdv(spline_start, a, b);
-    auto const f_far_ba = eval_vdv(spline_start, b, a);
+    auto mix = [](Real ab, Real ba) { return BuildLKBall ? ab : ab + ba; };
 
     KnotsT pk{};
     static_cast<IsoKnots<Real>&>(pk) = {
@@ -1014,33 +1037,22 @@ TPack<Knots<BuildLKBall, Real>, 2, D> prepare_knots(
         close.lower,
         close.upper,
         lk_inv_close,
-        {},
-        {}};
+        to_far(
+            mix(f_far_ab.V, f_far_ba.V),
+            mix(f_far_ab.dV_ddist, f_far_ba.dV_ddist)),
+        to_close(
+            mix(f_min_ab, f_min_ba),
+            mix(f_near_ab.V, f_near_ba.V),
+            mix(f_near_ab.dV_ddist, f_near_ba.dV_ddist))};
     if constexpr (BuildLKBall) {
-      pk.fwd_far =
-          CubicPoly<Real>::to_zero(f_far_ab.V, f_far_ab.dV_ddist, Real(1.5));
-      pk.rev_far =
-          CubicPoly<Real>::to_zero(f_far_ba.V, f_far_ba.dV_ddist, Real(1.5));
-      pk.fwd_close = ClosePoly<Real>::from_endpoints(
-          f_min_ab, f_near_ab.V, f_near_ab.dV_ddist, close_span);
-      pk.rev_close = ClosePoly<Real>::from_endpoints(
-          f_min_ba, f_near_ba.V, f_near_ba.dV_ddist, close_span);
+      pk.rev_far = to_far(f_far_ba.V, f_far_ba.dV_ddist);
+      pk.rev_close = to_close(f_min_ba, f_near_ba.V, f_near_ba.dV_ddist);
       pk.water_term =
           lk_weights.ball * directional_lk(heavy_water, a, b, lj_global);
       pk.bridge_term = lk_weights.bridge
                            * (directional_lk(water_water, a, b, lj_global)
                               + directional_lk(water_water, b, a, lj_global))
                        + lk_weights.bridge_uncoupled;
-    } else {
-      pk.fwd_far = CubicPoly<Real>::to_zero(
-          f_far_ab.V + f_far_ba.V,
-          f_far_ab.dV_ddist + f_far_ba.dV_ddist,
-          Real(1.5));
-      pk.fwd_close = ClosePoly<Real>::from_endpoints(
-          f_min_ab + f_min_ba,
-          f_near_ab.V + f_near_ba.V,
-          f_near_ab.dV_ddist + f_near_ba.dV_ddist,
-          close_span);
     }
     knots[t][p] = pk;
   };
@@ -1065,25 +1077,239 @@ prepare_far_knots(ContextManager& mgr, TView<KnotsT, 2, D> knots, Real lk_far) {
   auto far_knots = far_knots_t.view;
   auto far_simple = far_simple_t.view;
   auto compute = [=] TMOL_DEVICE_FUNC(int t) {
-    uint8_t ok = (lk_far > Real(0)) ? uint8_t(1) : uint8_t(0);
+    uint8_t ok = lk_far > Real(0) ? uint8_t(1) : uint8_t(0);
     for (Int p = 0; p < n_probes; ++p) {
       auto const& k = knots[t][p];
       if (!(k.cpoly_dmin == lk_far && k.sigma <= lk_far)) ok = 0;
-      FarKnotsT fk{};
-      fk.lj_far = k.lj_far;
-      fk.fwd_far = k.fwd_far;
-      if constexpr (BuildLKBall) {
-        fk.rev_far = k.rev_far;
-        fk.water_term = k.water_term;
-        fk.bridge_term = k.bridge_term;
-      }
-      far_knots[t][p] = fk;
+      auto& fk = far_knots[t][p];
+      if constexpr (BuildLKBall)
+        fk = {{k.lj_far, k.fwd_far}, k.rev_far, k.water_term, k.bridge_term};
+      else
+        fk = {k.lj_far, k.fwd_far};
     }
     far_simple[t] = ok;
   };
   DeviceOps<D>::template forall_independent<launch_t>(
       mgr, common::checked_dispatch_size(n_types, "grid far simple"), compute);
   return {std::move(far_knots_t), std::move(far_simple_t)};
+}
+
+template <
+    bool BuildLKBall,
+    template <tmol::Device> class DeviceOps,
+    typename Real,
+    typename Int,
+    typename KnotsT>
+void build_cpu(
+    BuildInputs<tmol::Device::CPU, Real, Int> const& in,
+    TView<KnotsT, 2, tmol::Device::CPU> knots) {
+  constexpr auto kCpu = tmol::Device::CPU;
+  auto const& atoms = in.atoms;
+  auto const& probe_info = in.probe_info;
+  auto const& type_params = in.type_params;
+  auto const& params = in.params;
+  auto const& cells = in.cells;
+  auto const& out = in.out;
+  Int const n_x = in.n_x, n_y = in.n_y, n_z = in.n_z;
+  Real const spacing = in.voxel_spacing;
+  Int const n_probes = probe_info.size(0), n_types = type_params.size(0);
+  int64_t const n_indices = atoms.coords.size(0);
+  Real const max_dis = std::max(params.lj.max_dis, params.elec.max_dis);
+  bool const has_w = max_dis > Real(0) && std::isfinite(max_dis);
+  Real const max_dis2 = has_w ? max_dis * max_dis : Real(-1);
+  Cutoffs<Real> const cuts{params.lj.max_dis, params.elec.max_dis};
+  Real const lk_far = params.lj.max_dis - Real(1.5);
+
+  bool any_polar = false;
+  if constexpr (BuildLKBall)
+    for (Int p = 0; p < n_probes && !any_polar; ++p)
+      any_polar = probe_info[p].is_polar != Real(0);
+  bool const bridge_on = BuildLKBall && params.has_bridge();
+
+  V3<Real> const g0 = V3<Real>::load(in.origin);
+  Real const vz_end = g0.z + spacing * (n_z - 1), inv_sp = Real(1) / spacing;
+  int64_t cdx = 0, cdy = 0, cdz = 0, k0 = 0, k1 = -1;
+  if (cells.bounds(has_w, n_indices, cdx, cdy, cdz)) {
+    k0 = clamp_cell_lo(cell_floor(g0.z, cells.origin[2], max_dis), cdz);
+    k1 = clamp_cell_hi(cell_floor(vz_end, cells.origin[2], max_dis), cdz);
+  }
+
+  using SumsT = VoxelSums<BuildLKBall, Real>;
+  Real const z_mag = std::max(std::abs(g0.z), std::abs(vz_end));
+  Real const z_ulp = std::abs(std::nextafter(z_mag, inf_v<Real>()) - z_mag);
+  Real const d2_ulp = std::nextafter(max_dis2, inf_v<Real>()) - max_dis2;
+
+  auto z_bounds = [&](Real dxy2, Real az, Int& lo, Int& hi) -> bool {
+    if (dxy2 > max_dis2) return false;
+    Real const pad =
+        std::sqrt(std::max(Real(0), max_dis2 - dxy2) + Real(2) * d2_ulp)
+        + Real(2) * z_ulp;
+    if (!std::isfinite(pad)) return true;
+    if (az + pad < g0.z || az - pad > vz_end) return false;
+    if (!std::isfinite(inv_sp)) return true;
+    Real const lf = std::floor((az - pad - g0.z) * inv_sp) - Real(1);
+    Real const hf = std::ceil((az + pad - g0.z) * inv_sp) + Real(1);
+    if (!std::isfinite(lf) || !std::isfinite(hf)) return true;
+    if (hf < Real(0) || lf >= static_cast<Real>(n_z)) return false;
+    lo = lf > Real(0) ? static_cast<Int>(lf) : Int(0);
+    hi = hf < static_cast<Real>(n_z - 1) ? static_cast<Int>(hf) : (n_z - 1);
+    return true;
+  };
+
+  DeviceOps<kCpu>::foreach_independent_range(int(n_x * n_y), [&](int b, int e) {
+    std::vector<SumsT> col_sums(static_cast<size_t>(n_probes * n_z));
+    std::vector<Real> col_elec(static_cast<size_t>(n_z));
+    constexpr int kZChunk = 64;
+    Int hit_z[kZChunk];
+    PairEval<Real> hits[kZChunk];
+    WaterContact<Real> hit_ct[kZChunk];
+    Real hit_desolv[kZChunk], cached_pexp[kZChunk];
+
+    for (int col = b; col < e; ++col) {
+      Int const x = col / n_y, y = col - x * n_y;
+      Real const vx = g0.x + spacing * x, vy = g0.y + spacing * y;
+      std::fill(col_sums.begin(), col_sums.end(), SumsT{});
+      std::fill(col_elec.begin(), col_elec.end(), Real(0));
+
+      auto process_slot = [&](int64_t slot) {
+        V3<Real> const a = V3<Real>::load(atoms.coords[slot]);
+        Real const dx = vx - a.x, dy = vy - a.y, dxy2 = dx * dx + dy * dy;
+        Int z_lo = 0, z_hi = n_z - 1;
+        if (std::isfinite(dxy2) ? !z_bounds(dxy2, a.z, z_lo, z_hi)
+                                : (!std::isfinite(dx) || !std::isfinite(dy)))
+          return;
+
+        Real const q = atoms.charges[slot];
+        Int const rt = atoms.types[slot];
+        bool const ok_rt = rt >= 0 && rt < n_types;
+        auto const rec = ok_rt ? type_params[rt] : LJLKTypeParams<Real>{};
+        bool const rec_lk = ok_rt && has_lk(rec.lk_coeff, rec.lk_volume);
+        Real const rec_d2_low = BuildLKBall && any_polar && rec_lk
+                                    ? lk_d2_low(rec.lj_radius)
+                                    : Real(0);
+        uint8_t const wmask =
+            BuildLKBall && ok_rt ? atoms.water_mask[slot] : uint8_t(0);
+
+        for (Int zb = z_lo; zb <= z_hi; zb += kZChunk) {
+          Int const ze = std::min<Int>(zb + kZChunk - 1, z_hi);
+          int n_hits = 0;
+          bool any_desolv = false;
+          for (Int z = zb; z <= ze; ++z) {
+            Real const vz = g0.z + spacing * z, dz = vz - a.z,
+                       d2 = dxy2 + dz * dz;
+            auto const p = score_distance<kCpu>(
+                {dx, dy, dz}, d2, cuts, params.elec, true, q, col_elec[z]);
+            if (!p.score_lj || !ok_rt) continue;
+            int const h = n_hits++;
+            hit_z[h] = z;
+            hits[h] = PairEval<Real>::make(
+                p.dist, p.inv_dist, params.lj.max_dis, lk_far);
+            if (!hits[h].far && rec_lk && rec.lk_coeff != Real(0))
+              any_desolv = true;
+            if constexpr (BuildLKBall) {
+              auto& ct = hit_ct[h];
+              ct = {};
+              if (wmask != 0)
+                ct.d2 = nearest_water_d2_masked<kCpu, Real>(
+                    atoms.waters, slot, wmask, {vx, vy, vz});
+              ct.set_fractions(any_polar, rec_lk, bridge_on, d2, rec_d2_low);
+            }
+          }
+          if (n_hits == 0) continue;
+
+          for (int h = 0; h < n_hits; ++h)
+            hit_desolv[h] =
+                (any_desolv && !hits[h].far && hits[h].dist > Real(0))
+                    ? rec_desolv_term(hits[h].dist, hits[h].inv_dist, rec)
+                    : Real(0);
+
+          bool has_pexp = false;
+          Real c_rad = Real(0), c_l2 = Real(0);
+          for (Int p = 0; p < n_probes; ++p) {
+            auto const& k = knots[rt][p];
+            auto const pi = probe_info[p];
+            SumsT* const ps = col_sums.data() + p * n_z;
+            bool ready =
+                has_pexp && pi.lj_radius == c_rad && pi.lk_inv_lambda2 == c_l2;
+            auto get_pexp = [&](int h) {
+              if (!ready) {
+                for (int hh = 0; hh < n_hits; ++hh)
+                  if (!hits[hh].far)
+                    cached_pexp[hh] = lk_gaussian(
+                        hits[hh].dist, pi.lj_radius, pi.lk_inv_lambda2);
+                c_rad = pi.lj_radius;
+                c_l2 = pi.lk_inv_lambda2;
+                has_pexp = ready = true;
+              }
+              return cached_pexp[h];
+            };
+
+            bool const pol = pi.is_polar != Real(0);
+            bool const probe_lk = rec_lk && has_lk(pi.lk_coeff, pi.lk_volume);
+            for (int h = 0; h < n_hits; ++h) {
+              Real* const c = ps[hit_z[h]].ch;
+              auto const& ev = hits[h];
+              accumulate_lj(k, ev, params.lj.max_dis, lk_far, c[0], c[1]);
+              if (probe_lk) {
+                auto const sv = solvation<BuildLKBall>(
+                    k,
+                    pi,
+                    rec.lk_volume,
+                    ev,
+                    [&](Real, Real) { return get_pexp(h); },
+                    [&] { return hit_desolv[h]; });
+                if constexpr (BuildLKBall)
+                  accumulate_ball(
+                      k,
+                      params.lk_weights,
+                      sv,
+                      pol,
+                      hit_ct[h],
+                      pi.d2_low,
+                      c[2],
+                      c[3],
+                      c[4],
+                      c[5]);
+                else
+                  c[2] += sv.forward;
+              } else if constexpr (BuildLKBall) {
+                if (hit_ct[h].bridge != Real(0) && pol)
+                  c[5] += k.bridge_term * hit_ct[h].bridge;
+              }
+            }
+          }
+        }
+      };
+
+      if (k0 <= k1) {
+        double const fx = cell_floor(vx, cells.origin[0], max_dis),
+                     fy = cell_floor(vy, cells.origin[1], max_dis);
+        if (std::isfinite(fx) && std::isfinite(fy)) {
+          int64_t const i0 = clamp_cell_lo(fx, cdx),
+                        i1 = clamp_cell_hi(fx, cdx),
+                        j0 = clamp_cell_lo(fy, cdy),
+                        j1 = clamp_cell_hi(fy, cdy);
+          for (int64_t i = i0; i <= i1; ++i)
+            for (int64_t j = j0; j <= j1; ++j) {
+              int64_t const row = (i * cdy + j) * cdz,
+                            s0 = cells.offsets[row + k0],
+                            s1 = cells.offsets[row + k1 + 1];
+              if (s0 >= 0 && s1 >= s0 && s1 <= n_indices)
+                for (int64_t slot = s0; slot < s1; ++slot) process_slot(slot);
+            }
+        }
+      }
+
+      Int const base_v = (x * n_y + y) * n_z;
+      for (Int z = 0; z < n_z; ++z) out.elec[base_v + z] = col_elec[z];
+      for (Int p = 0; p < n_probes; ++p) {
+        SumsT* const ps = col_sums.data() + p * n_z;
+        for (Int z = 0; z < n_z; ++z)
+          out.template store<BuildLKBall>(
+              p, base_v + z, [&](int c) { return ps[z].ch[c]; });
+      }
+    }
+  });
 }
 
 }  // namespace grid_build_detail
@@ -1127,10 +1353,8 @@ void GridBuildDispatch<DeviceOps, D, Real, Int>::build(
   Int const n_probes = probe_types.size(0);
   Int const n_indices = cell_indices.size(0);
   Int const n_types = type_params.size(0);
-
   LAUNCH_BOX_128;
 
-  // Compact per-probe metadata table.
   auto probe_info_t = TPack<ProbeInfo<Real>, 1, D>::empty({n_probes});
   auto probe_info = probe_info_t.view;
   auto prep_probes = [=] TMOL_DEVICE_FUNC(int p) {
@@ -1155,9 +1379,6 @@ void GridBuildDispatch<DeviceOps, D, Real, Int>::build(
   DeviceOps<D>::template forall_independent<launch_t>(
       mgr, common::checked_dispatch_size(n_probes, "grid probes"), prep_probes);
 
-  // Reorder receptor atom arrays into contiguous CSR cell order and precompute
-  // finite-water slot bitmasks so inner loops avoid indirect gathers and skip
-  // receptor_waters reads for nonpolar atoms.
   int const n_indices_dispatch =
       n_indices > 0
           ? common::checked_dispatch_size(n_indices, "grid cell atoms")
@@ -1193,14 +1414,12 @@ void GridBuildDispatch<DeviceOps, D, Real, Int>::build(
       if (build_lk_ball) {
         uint8_t mask = 0;
         for (int w = 0; w < 4; ++w) {
-          V3<Real> const p{
-              receptor_waters[atom][w][0],
-              receptor_waters[atom][w][1],
-              receptor_waters[atom][w][2]};
-          atoms.waters[slot][w][0] = p.x;
-          atoms.waters[slot][w][1] = p.y;
-          atoms.waters[slot][w][2] = p.z;
-          if (p.isfinite()) mask |= static_cast<uint8_t>(1u << w);
+          V3<Real> const wt = V3<Real>::load(receptor_waters[atom][w]);
+          auto dst_w = atoms.waters[slot][w];
+          dst_w[0] = wt.x;
+          dst_w[1] = wt.y;
+          dst_w[2] = wt.z;
+          if (wt.isfinite()) mask |= static_cast<uint8_t>(1u << w);
         }
         atoms.water_mask[slot] = mask;
       }
@@ -1209,359 +1428,70 @@ void GridBuildDispatch<DeviceOps, D, Real, Int>::build(
         mgr, n_indices_dispatch, reorder_atoms);
   }
 
-  CellGrid<D, Real, Int> const cells{cell_offsets, cell_origin, cell_dims};
-  GridParams<Real> const params{lj_global, elec_global, lk_weights};
-  GridOutputs<D, Real> const out{
-      atr, rep, sol, lk_ball, lk_water, lk_bridge, elec};
+  BuildInputs<D, Real, Int> const in{
+      atoms,
+      probe_info,
+      type_params,
+      {lj_global, elec_global, lk_weights},
+      {cell_offsets, cell_origin, cell_dims},
+      {atr, rep, sol, lk_ball, lk_water, lk_bridge, elec},
+      grid_origin,
+      n_x,
+      n_y,
+      n_z,
+      voxel_spacing};
 
   auto run_tiles = [&](auto lk_ball_tag) {
     constexpr bool BuildLKBall = decltype(lk_ball_tag)::value;
     auto knots_t = prepare_knots<BuildLKBall, DeviceOps, D, Real, Int>(
         mgr, probe_types, type_params, lj_global, lk_weights);
-    auto knots = knots_t.view;
     if (n_x <= 0 || n_y <= 0 || n_z <= 0 || n_probes <= 0) return;
 #ifdef __CUDACC__
     if constexpr (D == tmol::Device::CUDA) {
       auto far = prepare_far_knots<BuildLKBall, DeviceOps, D, Real, Int>(
-          mgr, knots, lj_global.max_dis - Real(1.5));
+          mgr, knots_t.view, lj_global.max_dis - Real(1.5));
       constexpr int kTileSize = BuildLKBall ? 13 : 16;
-      Int const tiles_x = (n_x + 3) / 4, tiles_y = (n_y + 3) / 4;
-      Int const tiles_z = (n_z + 3) / 4;
+      Int const tx = (n_x + 3) / 4, ty = (n_y + 3) / 4, tz = (n_z + 3) / 4;
       Int const n_tiles = (n_probes + kTileSize - 1) / kTileSize;
       int const tile_stride =
           static_cast<int>(n_probes < kTileSize ? n_probes : Int(kTileSize));
-      size_t const dyn_smem_bytes =
+      size_t const dyn_smem =
           static_cast<size_t>((BuildLKBall ? 6 : 3) * tile_stride) * 64
           * sizeof(Real);
       unsigned int const grid_x =
           static_cast<unsigned int>(common::checked_dispatch_size(
-              static_cast<int64_t>(tiles_x) * tiles_y * tiles_z,
-              "grid voxel tiles"));
+              static_cast<int64_t>(tx) * ty * tz, "grid voxel tiles"));
       auto stream_scope = DeviceOps<tmol::Device::CUDA>::torch_stream();
       cudaStream_t stream = tmol::kernels::detail::tu_cuda_stream();
       constexpr Int kMaxGridY = 65535;
-      for (Int tile_base = 0; tile_base < n_tiles; tile_base += kMaxGridY) {
+      for (Int tb = 0; tb < n_tiles; tb += kMaxGridY) {
         dim3 const grid(
             grid_x,
-            static_cast<unsigned int>(
-                std::min<Int>(n_tiles - tile_base, kMaxGridY)),
+            static_cast<unsigned int>(std::min<Int>(n_tiles - tb, kMaxGridY)),
             1u);
         CudaGridGeom<Real, Int> const geom{
-            grid_origin,
-            n_x,
-            n_y,
-            n_z,
-            tiles_y,
-            tiles_z,
-            tile_base,
-            voxel_spacing,
-            tile_stride};
+            grid_origin, n_x, n_y, n_z, ty, tz, tb, voxel_spacing, tile_stride};
         grid_build_cuda_kernel<BuildLKBall, Real, Int, kTileSize>
-            <<<grid, 64, dyn_smem_bytes, stream>>>(
-                atoms,
-                probe_info,
-                type_params,
-                knots,
+            <<<grid, 64, dyn_smem, stream>>>(
+                in.atoms,
+                in.probe_info,
+                in.type_params,
+                knots_t.view,
                 far.first.view,
                 far.second.view,
-                params,
-                cells,
+                in.params,
+                in.cells,
                 geom,
-                out);
+                in.out);
         tmol::kernels::detail::check_cuda(cudaGetLastError());
       }
       return;
     }
 #endif
-
-    if constexpr (D == tmol::Device::CPU) {
-      Real const max_dis = std::max(lj_global.max_dis, elec_global.max_dis);
-      bool const has_cell_width = max_dis > Real(0) && std::isfinite(max_dis);
-      Real const max_dis2 = has_cell_width ? max_dis * max_dis : Real(-1);
-      Cutoffs<Real> const cuts{lj_global.max_dis, elec_global.max_dis};
-      Real const lk_far = lj_global.max_dis - Real(1.5);
-      Real const inv_lk_far = Real(1) / Real(1.5);
-
-      bool any_polar = false;
-      if constexpr (BuildLKBall) {
-        for (Int p = 0; p < n_probes && !any_polar; ++p)
-          any_polar = probe_info[p].is_polar != Real(0);
-      }
-      bool const bridge_active = BuildLKBall
-                                 && (lk_weights.bridge != Real(0)
-                                     || lk_weights.bridge_uncoupled != Real(0));
-
-      int64_t cdx = 0, cdy = 0, cdz = 0;
-      int64_t k0 = 0, k1 = -1;
-      if (cells.bounds(has_cell_width, n_indices, cdx, cdy, cdz)) {
-        k0 = clamp_cell_lo(
-            cell_coord_floor(grid_origin[2], cell_origin[2], max_dis), cdz);
-        k1 = clamp_cell_hi(
-            cell_coord_floor(
-                static_cast<Real>(grid_origin[2] + voxel_spacing * (n_z - 1)),
-                cell_origin[2],
-                max_dis),
-            cdz);
-      }
-
-      using SumsT =
-          std::conditional_t<BuildLKBall, FullSums<Real>, IsoSums<Real>>;
-      Real const inv_spacing = Real(1) / voxel_spacing;
-      bool const has_inv_spacing = std::isfinite(inv_spacing);
-      Real const gx0 = grid_origin[0], gy0 = grid_origin[1];
-      Real const gz0 = grid_origin[2];
-      Real const vz_end = gz0 + voxel_spacing * (n_z - 1);
-      Real const z_max_mag = std::max(std::abs(gz0), std::abs(vz_end));
-      Real const z_ulp = std::abs(
-          std::nextafter(z_max_mag, std::numeric_limits<Real>::infinity())
-          - z_max_mag);
-      Real const max_dis2_ulp =
-          std::nextafter(max_dis2, std::numeric_limits<Real>::infinity())
-          - max_dis2;
-
-      DeviceOps<tmol::Device::CPU>::foreach_independent_range(
-          static_cast<int>(n_x * n_y), [&](int b, int e) {
-            std::vector<SumsT> col_sums(static_cast<size_t>(n_probes * n_z));
-            std::vector<Real> col_elec(static_cast<size_t>(n_z));
-
-            constexpr int kZChunk = 64;
-            Int hit_z[kZChunk];
-            PairEval<Real> hits[kZChunk];
-            WaterContact<Real> hit_contacts[kZChunk];
-            Real hit_rec_desolv[kZChunk], cached_pexp[kZChunk];
-
-            for (int col = b; col < e; ++col) {
-              Int const x = col / n_y, y = col - x * n_y;
-              Real const vx = gx0 + voxel_spacing * x;
-              Real const vy = gy0 + voxel_spacing * y;
-
-              std::fill(col_sums.begin(), col_sums.end(), SumsT{});
-              std::fill(col_elec.begin(), col_elec.end(), Real(0));
-
-              auto process_slot = [&](int64_t slot) {
-                Real const ax = atoms.coords[slot][0];
-                Real const ay = atoms.coords[slot][1];
-                Real const az = atoms.coords[slot][2];
-                Real const dx = vx - ax, dy_r = vy - ay;
-                Real const dxy2 = dx * dx + dy_r * dy_r;
-
-                Int z_lo = 0, z_hi = n_z - 1;
-                if (std::isfinite(dxy2)) {
-                  if (dxy2 > max_dis2) return;
-                  Real const rem2 = std::max(Real(0), max_dis2 - dxy2)
-                                    + Real(2) * max_dis2_ulp;
-                  Real const dz_pad = std::sqrt(rem2) + Real(2) * z_ulp;
-                  if (std::isfinite(dz_pad)) {
-                    if (az + dz_pad < gz0 || az - dz_pad > vz_end) return;
-                    if (has_inv_spacing) {
-                      Real const lo_f =
-                          std::floor((az - dz_pad - gz0) * inv_spacing)
-                          - Real(1);
-                      Real const hi_f =
-                          std::ceil((az + dz_pad - gz0) * inv_spacing)
-                          + Real(1);
-                      if (std::isfinite(lo_f) && std::isfinite(hi_f)) {
-                        if (hi_f < Real(0) || lo_f >= static_cast<Real>(n_z))
-                          return;
-                        z_lo = lo_f > Real(0) ? static_cast<Int>(lo_f) : Int(0);
-                        z_hi = hi_f < static_cast<Real>(n_z - 1)
-                                   ? static_cast<Int>(hi_f)
-                                   : (n_z - 1);
-                      }
-                    }
-                  }
-                } else if (!std::isfinite(dx) || !std::isfinite(dy_r)) {
-                  return;
-                }
-
-                Real const q = atoms.charges[slot];
-                Int const rtype = atoms.types[slot];
-                bool const valid_rtype = (rtype >= 0 && rtype < n_types);
-                LJLKTypeParams<Real> receptor{};
-                bool rec_has_lk = false;
-                Real rec_d2_low = Real(0);
-                uint8_t wmask = 0;
-                if (valid_rtype) {
-                  receptor = type_params[rtype];
-                  rec_has_lk = receptor.lk_coeff != Real(0)
-                               || receptor.lk_volume != Real(0);
-                  if constexpr (BuildLKBall) {
-                    wmask = atoms.water_mask[slot];
-                    if (any_polar && rec_has_lk)
-                      rec_d2_low = lk_d2_low(receptor.lj_radius);
-                  }
-                }
-
-                for (Int zb = z_lo; zb <= z_hi; zb += kZChunk) {
-                  Int const ze = std::min<Int>(zb + kZChunk - 1, z_hi);
-                  int n_hits = 0;
-                  bool any_need_rec_desolv = false;
-                  for (Int z = zb; z <= ze; ++z) {
-                    Real const vz = gz0 + voxel_spacing * z;
-                    Real const dz_r = vz - az;
-                    Real const dist2 = dxy2 + dz_r * dz_r;
-                    auto const [dist, inv_dist, score_lj] = score_distance<D>(
-                        {dx, dy_r, dz_r},
-                        dist2,
-                        cuts,
-                        elec_global,
-                        true,
-                        q,
-                        col_elec[z]);
-                    if (!score_lj || !valid_rtype) continue;
-                    int const h = n_hits++;
-                    hit_z[h] = z;
-                    auto& ev = hits[h];
-                    ev = {dist, inv_dist, {}, dist > lk_far};
-                    if (ev.far) {
-                      Real const s = (lj_global.max_dis - dist) * inv_lk_far;
-                      ev.spline = {s * s, Real(1) - s};
-                    } else if (rec_has_lk && receptor.lk_coeff != Real(0)) {
-                      any_need_rec_desolv = true;
-                    }
-                    if constexpr (BuildLKBall) {
-                      auto& contact = hit_contacts[h];
-                      contact = {
-                          std::numeric_limits<Real>::infinity(),
-                          Real(0),
-                          Real(0)};
-                      if (wmask != 0)
-                        contact.d2 = nearest_water_d2_masked<D, Real>(
-                            atoms.waters, slot, wmask, {vx, vy, vz});
-                      contact.set_fractions(
-                          any_polar,
-                          rec_has_lk,
-                          bridge_active,
-                          dist2,
-                          rec_d2_low);
-                    }
-                  }
-
-                  if (n_hits == 0) continue;
-
-                  if (any_need_rec_desolv) {
-                    for (int h = 0; h < n_hits; ++h)
-                      hit_rec_desolv[h] =
-                          (!hits[h].far && hits[h].dist > Real(0))
-                              ? rec_desolv_term(
-                                    hits[h].dist, hits[h].inv_dist, receptor)
-                              : Real(0);
-                  } else {
-                    std::fill_n(hit_rec_desolv, n_hits, Real(0));
-                  }
-
-                  bool has_cached_pexp = false;
-                  Real cached_rad = Real(0), cached_inv_l2 = Real(0);
-
-                  for (Int p = 0; p < n_probes; ++p) {
-                    auto const& k = knots[rtype][p];
-                    auto const pi = probe_info[p];
-                    SumsT* const p_sums = col_sums.data() + p * n_z;
-                    bool const probe_has_lk =
-                        rec_has_lk
-                        && (pi.lk_coeff != Real(0) || pi.lk_volume != Real(0));
-                    bool pexp_ready = has_cached_pexp
-                                      && pi.lj_radius == cached_rad
-                                      && pi.lk_inv_lambda2 == cached_inv_l2;
-
-                    auto prepare_probe_exp = [&] {
-                      if (!pexp_ready) {
-                        for (int hh = 0; hh < n_hits; ++hh) {
-                          if (!hits[hh].far)
-                            cached_pexp[hh] = lk_gaussian(
-                                hits[hh].dist, pi.lj_radius, pi.lk_inv_lambda2);
-                        }
-                        cached_rad = pi.lj_radius;
-                        cached_inv_l2 = pi.lk_inv_lambda2;
-                        has_cached_pexp = pexp_ready = true;
-                      }
-                    };
-
-                    for (int h = 0; h < n_hits; ++h) {
-                      auto const& ev = hits[h];
-                      auto& sums = p_sums[hit_z[h]];
-                      accumulate_lj(
-                          k, ev, lj_global.max_dis, lk_far, sums.atr, sums.rep);
-                      if (probe_has_lk) {
-                        auto const sv = solvation<BuildLKBall>(
-                            k,
-                            pi,
-                            receptor.lk_volume,
-                            ev,
-                            [&](Real, Real) {
-                              prepare_probe_exp();
-                              return cached_pexp[h];
-                            },
-                            [&] { return hit_rec_desolv[h]; });
-                        if constexpr (BuildLKBall)
-                          accumulate_ball(
-                              k,
-                              lk_weights,
-                              sv,
-                              pi.is_polar != Real(0),
-                              hit_contacts[h],
-                              pi.d2_low,
-                              sums.sol,
-                              sums.ball,
-                              sums.water,
-                              sums.bridge);
-                        else
-                          sums.sol += sv.forward;
-                      } else if constexpr (BuildLKBall) {
-                        if (hit_contacts[h].bridge != Real(0)
-                            && pi.is_polar != Real(0))
-                          sums.bridge += k.bridge_term * hit_contacts[h].bridge;
-                      }
-                    }
-                  }
-                }
-              };
-              if (k0 <= k1) {
-                double const fx = cell_coord_floor(vx, cell_origin[0], max_dis);
-                double const fy = cell_coord_floor(vy, cell_origin[1], max_dis);
-                if (std::isfinite(fx) && std::isfinite(fy)) {
-                  int64_t const i0 = clamp_cell_lo(fx, cdx);
-                  int64_t const i1 = clamp_cell_hi(fx, cdx);
-                  int64_t const j0 = clamp_cell_lo(fy, cdy);
-                  int64_t const j1 = clamp_cell_hi(fy, cdy);
-                  for (int64_t i = i0; i <= i1; ++i) {
-                    for (int64_t j = j0; j <= j1; ++j) {
-                      int64_t const row = (i * cdy + j) * cdz;
-                      int64_t const start = cell_offsets[row + k0];
-                      int64_t const stop = cell_offsets[row + k1 + 1];
-                      if (start < 0 || stop < start || stop > n_indices)
-                        continue;
-                      for (int64_t slot = start; slot < stop; ++slot)
-                        process_slot(slot);
-                    }
-                  }
-                }
-              }
-
-              Int const base_voxel = (x * n_y + y) * n_z;
-              for (Int z = 0; z < n_z; ++z) elec[base_voxel + z] = col_elec[z];
-              for (Int p = 0; p < n_probes; ++p) {
-                SumsT const* const p_sums = col_sums.data() + p * n_z;
-                for (Int z = 0; z < n_z; ++z) {
-                  Int const voxel = base_voxel + z;
-                  atr[p][voxel] = p_sums[z].atr;
-                  rep[p][voxel] = grid_rep(p_sums[z].rep);
-                  sol[p][voxel] = p_sums[z].sol;
-                  if constexpr (BuildLKBall) {
-                    lk_ball[p][voxel] = p_sums[z].ball;
-                    lk_water[p][voxel] = p_sums[z].water;
-                    lk_bridge[p][voxel] = p_sums[z].bridge;
-                  }
-                }
-              }
-            }
-          });
-    }
+    if constexpr (D == tmol::Device::CPU)
+      build_cpu<BuildLKBall, DeviceOps>(in, knots_t.view);
   };
-  if (build_lk_ball)
-    run_tiles(std::true_type{});
-  else
-    run_tiles(std::false_type{});
+  build_lk_ball ? run_tiles(std::true_type{}) : run_tiles(std::false_type{});
 }
 
 }  // namespace tmol::score::gridscore::potentials

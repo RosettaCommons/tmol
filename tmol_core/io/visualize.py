@@ -1,8 +1,4 @@
-"""Small, notebook-friendly visualization helpers for molecular structures.
-
-Optional display dependencies are imported only when a helper is called, so
-importing :mod:`tmol_core.io.visualize` does not require IPython or py3Dmol.
-"""
+"""Small, notebook-friendly visualization helpers for molecular structures."""
 
 from __future__ import annotations
 
@@ -51,33 +47,22 @@ def _biotite_to_pdb_string(model: AtomArray | AtomArrayStack) -> str:
         return file_from_atom_array(model, file_format="pdb")
 
 
-def _default_pose_to_atom_array(model):
-    from tmol_core.pose.pose_stack import PoseStack
-
-    if not isinstance(model, PoseStack):
-        return NotImplemented
-    from tmol_core.io.structure_export import atom_array_from_pose_stack
-
-    return atom_array_from_pose_stack(model)
-
-
 def _pdb_text(model: StructureInput, *, _pose_to_atom_array=None) -> str:
     if isinstance(model, PathLike):
         return Path(model).read_text()
     if isinstance(model, str):
-        candidate = Path(model)
-        if "\n" not in model and candidate.exists():
-            return candidate.read_text()
-        return model
+        p = Path(model)
+        return p.read_text() if "\n" not in model and p.exists() else model
     if _is_biotite(model):
         return _biotite_to_pdb_string(model)
-    converter = (
-        _default_pose_to_atom_array
-        if _pose_to_atom_array is None
-        else _pose_to_atom_array
-    )
-    atom_array = converter(model)
-    if atom_array is not NotImplemented:
+    if _pose_to_atom_array is None:
+        from tmol_core.pose.pose_stack import PoseStack
+
+        if isinstance(model, PoseStack):
+            from tmol_core.io.structure_export import atom_array_from_pose_stack
+
+            return _biotite_to_pdb_string(atom_array_from_pose_stack(model))
+    elif (atom_array := _pose_to_atom_array(model)) is not NotImplemented:
         return _biotite_to_pdb_string(atom_array)
     raise TypeError(
         "Expected a PoseStack, Biotite AtomArray/AtomArrayStack, PDB text, "
@@ -103,10 +88,10 @@ def _first_model_atom_serials(pdb_text: str) -> list[int]:
 
 
 def _boolean_mask(mask: object, expected_length: int, *, name: str) -> list[bool]:
-    if hasattr(mask, "detach"):
-        mask = mask.detach().cpu().numpy()
     import numpy
 
+    if hasattr(mask, "detach"):
+        mask = mask.detach().cpu().numpy()
     values = numpy.asarray(mask)
     if values.ndim != 1:
         raise ValueError(f"{name} must be one-dimensional")
@@ -119,15 +104,19 @@ def _boolean_mask(mask: object, expected_length: int, *, name: str) -> list[bool
     return values.tolist()
 
 
+_SAFE_JSON_TABLE = str.maketrans(
+    {
+        "&": r"\u0026",
+        "<": r"\u003c",
+        ">": r"\u003e",
+        "\u2028": r"\u2028",
+        "\u2029": r"\u2029",
+    }
+)
+
+
 def _safe_json(payload: object) -> str:
-    return (
-        json.dumps(payload, ensure_ascii=False)
-        .replace("&", r"\u0026")
-        .replace("<", r"\u003c")
-        .replace(">", r"\u003e")
-        .replace("\u2028", r"\u2028")
-        .replace("\u2029", r"\u2029")
-    )
+    return json.dumps(payload, ensure_ascii=False).translate(_SAFE_JSON_TABLE)
 
 
 def _display_html(html: str):
@@ -140,13 +129,6 @@ def _display_html(html: str):
     return HTML(html)
 
 
-def _viewer_html(viewer: object) -> str:
-    make_html = getattr(viewer, "_make_html", None)
-    if not callable(make_html):
-        raise RuntimeError("The installed py3Dmol version cannot render HTML")
-    return str(make_html())
-
-
 def _add_hover_labels(viewer) -> None:
     hover_in = (
         "function(atom,viewer){if(!atom.label){atom.label=viewer.addLabel("
@@ -157,7 +139,7 @@ def _add_hover_labels(viewer) -> None:
     viewer.setHoverable({}, True, hover_in, hover_out)
 
 
-def view(  # noqa: C901
+def view(
     model: StructureInput,
     *,
     width: int = 720,
@@ -176,18 +158,11 @@ def view(  # noqa: C901
     """Create a draggable py3Dmol viewer for a molecular structure."""
     py3Dmol = _import_py3dmol("view")
     pdb_text = _pdb_text(model, _pose_to_atom_array=_pose_to_atom_array)
-    serials = _first_model_atom_serials(pdb_text)
-    highlighted_serials = (
-        [
-            s
-            for s, sel in zip(
-                serials, _boolean_mask(highlighted, len(serials), name="highlighted")
-            )
-            if sel
-        ]
-        if highlighted is not None
-        else []
-    )
+    highlighted_serials = []
+    if highlighted is not None:
+        serials = _first_model_atom_serials(pdb_text)
+        mask = _boolean_mask(highlighted, len(serials), name="highlighted")
+        highlighted_serials = [s for s, sel in zip(serials, mask) if sel]
     viewer = py3Dmol.view(width=width, height=height)
     viewer.addModel(pdb_text, "pdb")
     viewer.setBackgroundColor(background_color)
@@ -198,8 +173,7 @@ def view(  # noqa: C901
         viewer.setStyle({}, {"cartoon": {"color": cartoon_color}})
         if show_sidechains:
             viewer.addStyle(
-                {"not": {"hetflag": True}},
-                {"stick": {"radius": 0.08, "opacity": 0.55}},
+                {"not": {"hetflag": True}}, {"stick": {"radius": 0.08, "opacity": 0.55}}
             )
     else:
         raise ValueError("style must be either 'cartoon' or 'stick'")
@@ -209,7 +183,6 @@ def view(  # noqa: C901
             {"hetflag": True},
             {"stick": {"colorscheme": "orangeCarbon", "radius": 0.22}},
         )
-
     if highlighted_serials:
         viewer.addStyle(
             {"serial": highlighted_serials},
@@ -224,56 +197,77 @@ def view(  # noqa: C901
     return viewer
 
 
-def _panel_html(viewer, note_html: str, *, visible: bool = False):
+def _panel_html(viewer: Any, note_html: str, *, visible: bool = False) -> str:
+    make_html = getattr(viewer, "_make_html", None)
+    if not callable(make_html):
+        raise RuntimeError("The installed py3Dmol version cannot render HTML")
     vis = "visible" if visible else "hidden"
     return (
-        f'\n<section class="tmol-switch-panel" '
-        f'style="position:absolute;inset:0;visibility:{vis}">\n'
+        f'\n<section class="tmol-switch-panel" style="position:absolute;inset:0;visibility:{vis}">\n'
         f'  <div class="tmol-viewer-note">{note_html}</div>\n'
-        f"  {_viewer_html(viewer)}\n</section>"
+        f"  {make_html()}\n</section>"
     )
-
-
-def _build_structure_panels(
-    structures, notes, width, height, _pose_to_atom_array, *, first_visible=False
-):
-    notes = notes or {}
-    panels, options = [], []
-    for index, (label, model) in enumerate(structures.items()):
-        viewer = view(
-            model, width=width, height=height, _pose_to_atom_array=_pose_to_atom_array
-        )
-        options.append((index, label))
-        panels.append(
-            _panel_html(
-                viewer,
-                escape(str(notes.get(label, ""))),
-                visible=first_visible and index == 0,
-            )
-        )
-    return panels, options
 
 
 def _render_panel_switcher(
     prefix: str,
     select_label: str,
-    options: list[tuple[int, str]],
-    panels: list[str],
+    structures: Mapping[str, StructureInput],
+    notes: Mapping[str, str] | None,
     *,
-    default_index: int,
     width: int,
     height: int,
+    _pose_to_atom_array: Any,
+    extra_builder: Any = None,
+    overlay_labels: list[str] | None = None,
+    default: str = "both",
+    first_visible: bool = False,
 ):
+    notes = notes or {}
+    view_kw = dict(width=width, height=height, _pose_to_atom_array=_pose_to_atom_array)
+    panels, option_entries = [], []
+    for i, (lbl, model) in enumerate(structures.items()):
+        viewer = view(model, **view_kw)
+        option_entries.append((i, lbl))
+        panels.append(
+            _panel_html(
+                viewer,
+                escape(str(notes.get(lbl, ""))),
+                visible=first_visible and i == 0,
+            )
+        )
+    if extra_builder is not None:
+        extra_lbl, extra_viewer, extra_note = extra_builder()
+        panels.append(_panel_html(extra_viewer, extra_note))
+        option_entries.append(
+            (
+                (
+                    len(overlay_labels)
+                    if overlay_labels is not None
+                    else len(option_entries)
+                ),
+                extra_lbl,
+            )
+        )
+
+    if overlay_labels is None:
+        default_index = 0
+    elif default not in ("both", *overlay_labels):
+        raise ValueError(f"default must be 'both' or one of {overlay_labels!r}")
+    else:
+        default_index = (
+            len(overlay_labels) if default == "both" else overlay_labels.index(default)
+        )
+
     root_id = f"{prefix}-{uuid4().hex}"
     select_id = f"{root_id}-select"
-    option_html = "".join(
-        f'<option value="{i}"{" selected" if i == default_index else ""}>'
-        f"{escape(str(lbl))}</option>"
-        for i, lbl in options
+    options = "".join(
+        f'<option value="{idx}"{" selected" if idx == default_index else ""}>{escape(str(lbl))}</option>'
+        for idx, lbl in option_entries
     )
     html = (
         f'\n<div class="tmol-switchable-view" id="{root_id}" style="max-width:{width}px">\n'
-        f'  <label>{select_label}: <select id="{select_id}">{option_html}</select></label>\n'
+        f'  <label>{select_label}: <select id="{select_id}">{options}</select></label>\n'
         f'  <div style="position:relative;width:100%;height:{height + 32}px">{"".join(panels)}</div>\n'
         f"</div>\n<script>(() => {{\n"
         f"  const root = document.getElementById({json.dumps(root_id)});\n"
@@ -297,17 +291,15 @@ def switchable_view(
     """Return HTML that switches one 3Dmol viewer among labeled structures."""
     if not structures:
         raise ValueError("structures must contain at least one labeled structure")
-    panels, options = _build_structure_panels(
-        structures, notes, width, height, _pose_to_atom_array, first_visible=True
-    )
     return _render_panel_switcher(
         "tmol-switch",
         "Structure",
-        options,
-        panels,
-        default_index=0,
+        structures,
+        notes,
         width=width,
         height=height,
+        _pose_to_atom_array=_pose_to_atom_array,
+        first_visible=True,
     )
 
 
@@ -327,55 +319,49 @@ def overlay_view(
     if len(labels) < 2:
         raise ValueError("overlay_view compares two or more structures")
 
-    palette = ["#2563eb", "#f97316", "#16a34a", "#9333ea", "#dc2626", "#0891b2"]
-    colors = {
+    palette = ("#2563eb", "#f97316", "#16a34a", "#9333ea", "#dc2626", "#0891b2")
+    cmap = {
         lbl: (colors or {}).get(lbl, palette[i % len(palette)])
         for i, lbl in enumerate(labels)
     }
-    panels, options = _build_structure_panels(
-        structures, notes, width, height, _pose_to_atom_array
-    )
 
-    overlay_viewer = py3Dmol.view(width=width, height=height)
-    overlay_viewer.setBackgroundColor("white")
-    for index, label in enumerate(labels):
-        pdb_text = _pdb_text(structures[label], _pose_to_atom_array=_pose_to_atom_array)
-        color = colors[label]
-        overlay_viewer.addModel(pdb_text, "pdb")
-        overlay_viewer.setStyle({"model": index}, {"cartoon": {"color": color}})
-        overlay_viewer.addStyle(
-            {"model": index, "not": {"hetflag": True}},
-            {"stick": {"color": color, "radius": 0.08, "opacity": 0.6}},
+    def _build_overlay():
+        ov = py3Dmol.view(width=width, height=height)
+        ov.setBackgroundColor("white")
+        for idx, label in enumerate(labels):
+            color = cmap[label]
+            ov.addModel(
+                _pdb_text(structures[label], _pose_to_atom_array=_pose_to_atom_array),
+                "pdb",
+            )
+            ov.setStyle({"model": idx}, {"cartoon": {"color": color}})
+            ov.addStyle(
+                {"model": idx, "not": {"hetflag": True}},
+                {"stick": {"color": color, "radius": 0.08, "opacity": 0.6}},
+            )
+            ov.setStyle(
+                {"model": idx, "hetflag": True},
+                {"stick": {"color": color, "radius": 0.22}},
+            )
+        _add_hover_labels(ov)
+        ov.zoomTo()
+        note = " vs. ".join(
+            f'<span style="color:{cmap[lbl]}">{escape(str(lbl))}</span>'
+            for lbl in labels
         )
-        overlay_viewer.setStyle(
-            {"model": index, "hetflag": True},
-            {"stick": {"color": color, "radius": 0.22}},
-        )
-    _add_hover_labels(overlay_viewer)
-    overlay_viewer.zoomTo()
-
-    overlay_index = len(labels)
-    overlay_note = " vs. ".join(
-        f'<span style="color:{colors[lbl]}">{escape(str(lbl))}</span>' for lbl in labels
-    )
-    panels.append(_panel_html(overlay_viewer, overlay_note))
-    options.append((overlay_index, "Both" if len(labels) == 2 else "All"))
-
-    if default == "both":
-        default_index = overlay_index
-    elif default in labels:
-        default_index = labels.index(default)
-    else:
-        raise ValueError(f"default must be 'both' or one of {labels!r}")
+        return ("Both" if len(labels) == 2 else "All", ov, note)
 
     return _render_panel_switcher(
         "tmol-overlay",
         "Show",
-        options,
-        panels,
-        default_index=default_index,
+        structures,
+        notes,
         width=width,
         height=height,
+        _pose_to_atom_array=_pose_to_atom_array,
+        extra_builder=_build_overlay,
+        overlay_labels=labels,
+        default=default,
     )
 
 
@@ -419,24 +405,20 @@ def selection_gallery(
 
     gallery = [
         {
-            "label": str(label),
+            "label": (lbl := str(label)),
             "note": str(notes.get(label, "")),
             "serials": [
                 s
-                for s, sel in zip(
-                    serials, _selection_mask(atom_array, selection, str(label))
-                )
+                for s, sel in zip(serials, _selection_mask(atom_array, spec, lbl))
                 if sel
             ],
         }
-        for label, selection in selections.items()
+        for label, spec in selections.items()
     ]
 
     root_id = f"tmol-selection-{uuid4().hex}"
     controls_id, note_id, viewer_id = (
-        f"{root_id}-controls",
-        f"{root_id}-note",
-        f"{root_id}-viewer",
+        f"{root_id}-{k}" for k in ("controls", "note", "viewer")
     )
     html = f"""
 <script src="https://cdn.jsdelivr.net/npm/3dmol@2.4.2/build/3Dmol-min.js"></script>
@@ -454,9 +436,7 @@ def selection_gallery(
   <div class="tmol-selection-hint">pick a selection · drag to rotate · scroll to zoom · click a highlighted atom to label it</div>
 </div>
 <script>(() => {{
-  const controls = document.getElementById({json.dumps(controls_id)});
-  const noteElement = document.getElementById({json.dumps(note_id)});
-  const viewerElement = document.getElementById({json.dumps(viewer_id)});
+  const controls = document.getElementById({json.dumps(controls_id)}), noteElement = document.getElementById({json.dumps(note_id)}), viewerElement = document.getElementById({json.dumps(viewer_id)});
   const pdb = {_safe_json(pdb_text)}, presets = {_safe_json(gallery)}, highlightColor = {_safe_json(highlight_color)};
   function initialize() {{
     if (!window.$3Dmol) {{ window.setTimeout(initialize, 50); return; }}
@@ -469,10 +449,8 @@ def selection_gallery(
       controls.appendChild(button); return button;
     }});
     function apply(index) {{
-      const preset = presets[index];
-      const selection = preset.serials.length ? {{serial: preset.serials}} : {{}};
-      viewer.removeAllLabels();
-      viewer.setStyle({{}}, {{cartoon: {{color: "lightgrey", opacity: 0.55}}}});
+      const preset = presets[index], selection = preset.serials.length ? {{serial: preset.serials}} : {{}};
+      viewer.removeAllLabels(); viewer.setStyle({{}}, {{cartoon: {{color: "lightgrey", opacity: 0.55}}}});
       if (preset.serials.length) {{
         viewer.addStyle(selection, {{stick: {{color: highlightColor, radius: 0.18}}, sphere: {{color: highlightColor, radius: 0.35}}, cartoon: {{color: highlightColor}}}});
         viewer.setClickable(selection, true, (atom) => {{
@@ -481,8 +459,7 @@ def selection_gallery(
         }});
       }}
       buttons.forEach((b, i) => {{ const active = i === index; b.className = active ? "active" : ""; b.style.backgroundColor = active ? highlightColor : ""; b.style.borderColor = active ? highlightColor : ""; }});
-      noteElement.textContent = preset.note;
-      viewer.zoomTo(selection, 400); viewer.render();
+      noteElement.textContent = preset.note; viewer.zoomTo(selection, 400); viewer.render();
     }}
     apply(0);
   }}

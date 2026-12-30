@@ -29,14 +29,13 @@ class AtomTypeDependentTerm(EnergyTerm, AtomNames):
             param_db.chemical, device=torch.device("cpu")
         )
         super().__init__(param_db=param_db, device=device)
-        self.atom_type_resolver = resolver
-        self.atom_type_index = resolver.index
+        self.atom_type_resolver, self.atom_type_index = resolver, resolver.index
         self.np_is_hydrogen = resolver.params.is_hydrogen.cpu().numpy()
         self.np_is_heavyatom = numpy.logical_not(self.np_is_hydrogen)
         self.device = device
         self._atom_type_key = AnnotationKey.from_sources(param_db.chemical)
         self._packed_atom_type_key = AnnotationKey.from_sources(
-            param_db.chemical, settings=(self.device,)
+            param_db.chemical, settings=(device,)
         )
 
     def setup_block_type(
@@ -69,14 +68,13 @@ class AtomTypeDependentTerm(EnergyTerm, AtomNames):
         self, packed_block_types: PackedBlockTypes
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         super().setup_packed_block_types(packed_block_types)
+        pbt = packed_block_types
         cached = _cached_annotation(
-            packed_block_types, "_atom_type_annotation", self._packed_atom_type_key
+            pbt, "_atom_type_annotation", self._packed_atom_type_key
         )
         if cached is not None:
             return cached
-        pbt = packed_block_types
-        # Subclasses return their own annotations from setup_block_type.
-        # Resolve the shared atom data directly, once per residue.
+        # Resolve shared atom data directly; subclasses override setup_block_type.
         blocks = [
             AtomTypeDependentTerm.setup_block_type(self, bt)
             for bt in pbt.active_block_types
@@ -87,20 +85,19 @@ class AtomTypeDependentTerm(EnergyTerm, AtomNames):
             (pbt.n_types, n_heavy.max(initial=0)), -1, dtype=numpy.int32
         )
         for i, (indices, heavy) in enumerate(blocks):
-            atom_types[i, : len(indices)] = indices
-            heavy_arr[i, : len(heavy)] = heavy
+            atom_types[i, : len(indices)], heavy_arr[i, : len(heavy)] = indices, heavy
         host_ids = packed_atom_ids(pbt.active_block_types, pbt.max_n_atoms)
-
-        def t(a):
-            return torch.as_tensor(a, device=self.device)
-
+        arrays = {
+            "atom_types": atom_types,
+            "n_heavy_atoms": n_heavy,
+            "heavy_atom_inds": heavy_arr,
+            **{
+                k: getattr(host_ids, k)
+                for k in ("atom_unique_ids", "atom_wildcard_ids", "atom_cross_ids")
+            },
+        }
         vals = {
-            "atom_types": t(atom_types),
-            "n_heavy_atoms": t(n_heavy),
-            "heavy_atom_inds": t(heavy_arr),
-            "atom_unique_ids": t(host_ids.atom_unique_ids),
-            "atom_wildcard_ids": t(host_ids.atom_wildcard_ids),
-            "atom_cross_ids": t(host_ids.atom_cross_ids),
+            **{k: torch.as_tensor(v, device=self.device) for k, v in arrays.items()},
             "atom_unique_id_index": host_ids.atom_unique_id_index,
             "atom_unique_id_data": host_ids,
         }

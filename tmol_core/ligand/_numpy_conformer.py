@@ -9,6 +9,7 @@ import math
 import numpy as np
 from scipy.linalg import blas
 
+from tmol_core.chemical.ideal_coords import _cross3
 from tmol_core.ligand._conformer_generation import (
     CHIRAL_MARGIN,
     REFINE_ITERS,
@@ -55,17 +56,15 @@ class _RefinementScratch:
         self.v0 = np.empty(3, dtype=np.float64)
 
 
-def _cross3(a: np.ndarray, b: np.ndarray) -> np.ndarray:
-    out = np.empty_like(a)
-    out[:, 0] = a[:, 1] * b[:, 2] - a[:, 2] * b[:, 1]
-    out[:, 1] = a[:, 2] * b[:, 0] - a[:, 0] * b[:, 2]
-    out[:, 2] = a[:, 0] * b[:, 1] - a[:, 1] * b[:, 0]
-    return out
-
-
 def _sq_sum(arr: np.ndarray) -> float:
     flat = arr.ravel()
     return float(np.dot(flat, flat))
+
+
+def _eigh_fallback(cov: np.ndarray, out_vec: np.ndarray) -> tuple[float, np.ndarray]:
+    w, v = np.linalg.eigh(cov)
+    out_vec[:] = v[:, 0]
+    return float(w[0]), out_vec
 
 
 def _eigh_3x3_smallest(
@@ -78,76 +77,55 @@ def _eigh_3x3_smallest(
     """
     if not np.isfinite(cov).all():
         raise FloatingPointError(_NONFINITE_MSG)
-    a00 = float(cov[0, 0])
-    a01 = float(cov[0, 1])
-    a02 = float(cov[0, 2])
-    a11 = float(cov[1, 1])
-    a12 = float(cov[1, 2])
-    a22 = float(cov[2, 2])
-    if max(abs(a00), abs(a01), abs(a02), abs(a11), abs(a12), abs(a22)) <= 1e70:
-        q = (a00 + a11 + a22) / 3.0
-        b00, b11, b22 = a00 - q, a11 - q, a22 - q
-        p2 = (
-            b00 * b00
-            + b11 * b11
-            + b22 * b22
-            + 2.0 * (a01 * a01 + a02 * a02 + a12 * a12)
+    a00, a01, a02 = float(cov[0, 0]), float(cov[0, 1]), float(cov[0, 2])
+    a11, a12, a22 = float(cov[1, 1]), float(cov[1, 2]), float(cov[2, 2])
+    if max(abs(x) for x in (a00, a01, a02, a11, a12, a22)) > 1e70:
+        return _eigh_fallback(cov, out_vec)
+    q = (a00 + a11 + a22) / 3.0
+    b00, b11, b22 = a00 - q, a11 - q, a22 - q
+    p2 = b00 * b00 + b11 * b11 + b22 * b22 + 2.0 * (a01 * a01 + a02 * a02 + a12 * a12)
+    scale = max(abs(q), 1.0)
+    if p2 <= 1e-26 * scale * scale:
+        return _eigh_fallback(cov, out_vec)
+
+    p = math.sqrt(p2 / 6.0)
+    inv_p = 1.0 / p
+    c00, c01, c02 = b00 * inv_p, a01 * inv_p, a02 * inv_p
+    c11, c12, c22 = b11 * inv_p, a12 * inv_p, b22 * inv_p
+    det = (
+        c00 * (c11 * c22 - c12 * c12)
+        - c01 * (c01 * c22 - c12 * c02)
+        + c02 * (c01 * c12 - c11 * c02)
+    )
+    phi = math.acos(max(-1.0, min(1.0, 0.5 * det))) / 3.0
+    eig2 = q + 2.0 * p * math.cos(phi)
+    eig0 = q + 2.0 * p * math.cos(phi + _TWO_PI_OVER_3)
+    eig1 = 3.0 * q - eig0 - eig2
+    if (eig1 - eig0) <= 5e-2 * max(abs(eig2), 1.0):
+        return _eigh_fallback(cov, out_vec)
+
+    # Two cofactor + Rayleigh passes eliminate cancellation when eig0 << eig2.
+    n_thresh = 1e-16 * max(eig2 * eig2, 1.0) ** 2
+    for _ in range(2):
+        m00, m11, m22 = a00 - eig0, a11 - eig0, a22 - eig0
+        c0, c1, c2 = m11 * m22 - a12 * a12, a12 * a02 - a01 * m22, a01 * a12 - m11 * a02
+        c3, c4, c5 = m22 * m00 - a02 * a02, a02 * a01 - a12 * m00, m00 * m11 - a01 * a01
+        vx, vy, vz = max(
+            ((c0, c1, c2), (c1, c3, c4), (c2, c4, c5)),
+            key=lambda row: row[0] * row[0] + row[1] * row[1] + row[2] * row[2],
         )
-        scale = max(abs(q), 1.0)
-        if p2 > 1e-26 * scale * scale:
-            p = math.sqrt(p2 / 6.0)
-            inv_p = 1.0 / p
-            c00, c01, c02 = b00 * inv_p, a01 * inv_p, a02 * inv_p
-            c11, c12, c22 = b11 * inv_p, a12 * inv_p, b22 * inv_p
-            r = 0.5 * (
-                c00 * (c11 * c22 - c12 * c12)
-                - c01 * (c01 * c22 - c12 * c02)
-                + c02 * (c01 * c12 - c11 * c02)
-            )
-            if r <= -1.0:
-                phi = math.pi / 3.0
-            elif r >= 1.0:
-                phi = 0.0
-            else:
-                phi = math.acos(r) / 3.0
-            eig2 = q + 2.0 * p * math.cos(phi)
-            eig0 = q + 2.0 * p * math.cos(phi + _TWO_PI_OVER_3)
-            eig1 = 3.0 * q - eig0 - eig2
-            if (eig1 - eig0) > 5e-2 * max(abs(eig2), 1.0):
-                # Two cofactor + Rayleigh passes eliminate cancellation when eig0 << eig2.
-                n_thresh = 1e-16 * max(eig2 * eig2, 1.0) ** 2
-                for _ in range(2):
-                    m00, m11, m22 = a00 - eig0, a11 - eig0, a22 - eig0
-                    c0 = m11 * m22 - a12 * a12
-                    c1 = a12 * a02 - a01 * m22
-                    c2 = a01 * a12 - m11 * a02
-                    c3 = m22 * m00 - a02 * a02
-                    c4 = a02 * a01 - a12 * m00
-                    c5 = m00 * m11 - a01 * a01
-                    n0 = c0 * c0 + c1 * c1 + c2 * c2
-                    n1 = c1 * c1 + c3 * c3 + c4 * c4
-                    n2 = c2 * c2 + c4 * c4 + c5 * c5
-                    if n0 >= n1 and n0 >= n2:
-                        vx, vy, vz, nmax = c0, c1, c2, n0
-                    elif n1 >= n2:
-                        vx, vy, vz, nmax = c1, c3, c4, n1
-                    else:
-                        vx, vy, vz, nmax = c2, c4, c5, n2
-                    if nmax <= n_thresh:
-                        break
-                    inv_n = 1.0 / math.sqrt(nmax)
-                    vx, vy, vz = vx * inv_n, vy * inv_n, vz * inv_n
-                    eig0 = (
-                        vx * (a00 * vx + a01 * vy + a02 * vz)
-                        + vy * (a01 * vx + a11 * vy + a12 * vz)
-                        + vz * (a02 * vx + a12 * vy + a22 * vz)
-                    )
-                else:
-                    out_vec[0], out_vec[1], out_vec[2] = vx, vy, vz
-                    return eig0, out_vec
-    w, v = np.linalg.eigh(cov)
-    out_vec[:] = v[:, 0]
-    return float(w[0]), out_vec
+        nmax = vx * vx + vy * vy + vz * vz
+        if nmax <= n_thresh:
+            return _eigh_fallback(cov, out_vec)
+        inv_n = 1.0 / math.sqrt(nmax)
+        vx, vy, vz = vx * inv_n, vy * inv_n, vz * inv_n
+        eig0 = (
+            vx * (a00 * vx + a01 * vy + a02 * vz)
+            + vy * (a01 * vx + a11 * vy + a12 * vz)
+            + vz * (a02 * vx + a12 * vy + a22 * vz)
+        )
+    out_vec[0], out_vec[1], out_vec[2] = vx, vy, vz
+    return eig0, out_vec
 
 
 def _masked_f64(mask: np.ndarray, values: np.ndarray, fill: float) -> np.ndarray:
@@ -216,8 +194,7 @@ def _refinement_value_and_grad(
         # Every undirected pair (i, j) appears twice in the symmetric (n, n) matrix.
         np.subtract(r, parameters.target, out=tmp)
         tmp *= parameters.exact_float
-        t_flat = tmp.ravel()
-        loss_exact = float(np.dot(t_flat, t_flat))
+        loss_exact = _sq_sum(tmp)
         np.multiply(tmp, 2.0 * W_EXACT, out=coeff)
 
         loss_bound = 0.0
@@ -227,11 +204,9 @@ def _refinement_value_and_grad(
         ):
             np.subtract(lhs, rhs, out=tmp)
             np.maximum(tmp, 0.0, out=tmp)
-            loss_bound += float(np.dot(t_flat, t_flat))
+            loss_bound += _sq_sum(tmp)
             tmp *= scale
             coeff += tmp
-
-        loss = 0.5 * (W_EXACT * loss_exact + W_BOUND * loss_bound)
         coeff /= r
         coeff[r2 <= 1e-12] = 0.0
     else:
@@ -242,15 +217,14 @@ def _refinement_value_and_grad(
         upper_viol = np.where(
             parameters.finite_upper_mask, np.maximum(r - parameters.upper, 0.0), 0.0
         )
-        loss = 0.5 * (
-            W_EXACT * _sq_sum(exact_diff)
-            + W_BOUND * (_sq_sum(lower_viol) + _sq_sum(upper_viol))
-        )
+        loss_exact = _sq_sum(exact_diff)
+        loss_bound = _sq_sum(lower_viol) + _sq_sum(upper_viol)
         dL_dr = (2.0 * W_EXACT) * exact_diff + (2.0 * W_BOUND) * (
             upper_viol - lower_viol
         )
         np.copyto(coeff, np.where(r2 > 1e-12, dL_dr / r, 0.0))
 
+    loss = 0.5 * (W_EXACT * loss_exact + W_BOUND * loss_bound)
     np.sum(coeff, axis=1, out=scratch.row_sum)
     grad = scratch.row_sum[:, None] * centered - coeff @ centered
 
@@ -325,9 +299,9 @@ def _planar_value_and_grad(
 def _packed_rollover_indices(history_size: int) -> np.ndarray:
     arr = np.asarray(
         [
-            idx
+            col * (col + 1) // 2 + 1 + row
             for col in range(1, history_size)
-            for idx in range(col * (col + 1) // 2 + 1, col * (col + 1) // 2 + 1 + col)
+            for row in range(col)
         ],
         dtype=np.intp,
     )
@@ -397,9 +371,8 @@ class _CompactTwoLoop:
         q = -gradient
         u = blas.dtpsv(m, Rp, S @ q, lower=0, trans=0, overwrite_x=1)
         r_tilde = float(scale) * (q - u @ Y)
-        p = blas.dtpsv(
-            m, Rp, self._D[:m] * u - Y @ r_tilde, lower=0, trans=1, overwrite_x=1
-        )
+        rhs = self._D[:m] * u - Y @ r_tilde
+        p = blas.dtpsv(m, Rp, rhs, lower=0, trans=1, overwrite_x=1)
         return r_tilde + p @ S
 
 
@@ -442,19 +415,12 @@ def _minimize_numpy(value_and_grad, x0: np.ndarray, *, max_iter: int) -> np.ndar
 
 def _refine(
     coords,
-    L0,
-    U0,
-    L,
-    U,
-    components,
-    chirals,
-    parameters,
+    parameters: _DenseRefinementParameters,
     weights,
-    max_iter,
+    max_iter: int,
+    *,
     project: bool = False,
-):
-    if parameters is None:
-        parameters = _prepare_dense_parameters(L0, U0, L, U, components, chirals)
+) -> np.ndarray:
     scratch = _RefinementScratch(parameters.n_atoms)
     coords = np.ascontiguousarray(coords, dtype=np.float64)
     for weight in weights:
@@ -483,19 +449,13 @@ def chiral_anneal(
     parameters: _DenseRefinementParameters | None = None,
 ) -> np.ndarray:
     fourth = np.random.default_rng(rng_seed).normal(0, 0.5, (X0.shape[0], 1))
-    return _refine(
-        np.hstack((X0, fourth)),
-        L0,
-        U0,
-        L,
-        U,
-        components,
-        chirals,
-        parameters,
-        STAGE_A_ANNEAL,
-        STAGE_A_ITERS,
-        project=True,
+    coords = np.hstack((X0, fourth))
+    params = (
+        _prepare_dense_parameters(L0, U0, L, U, components, chirals)
+        if parameters is None
+        else parameters
     )
+    return _refine(coords, params, STAGE_A_ANNEAL, STAGE_A_ITERS, project=True)
 
 
 def stress_refine(
@@ -509,9 +469,12 @@ def stress_refine(
     *,
     parameters: _DenseRefinementParameters | None = None,
 ) -> np.ndarray:
-    return _refine(
-        X0, L0, U0, L, U, components, chirals, parameters, (None,), REFINE_ITERS
+    params = (
+        _prepare_dense_parameters(L0, U0, L, U, components, chirals)
+        if parameters is None
+        else parameters
     )
+    return _refine(X0, params, (None,), REFINE_ITERS)
 
 
 def planar_refine(Y0, tp, max_iters) -> np.ndarray:

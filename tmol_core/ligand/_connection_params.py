@@ -1,8 +1,7 @@
 """Harmonic attachment parameters derived from complete capped chemistry.
 
-Ideal targets come from the ordinary conformer generator; Cartesian stiffness
-uses the ordinary ligand constants. Targets must not inherit conformer strain.
-The alternate MMFF harmonic source is retained for private diagnostic consumers.
+Ideal targets come from the conformer generator with ordinary ligand Cartesian
+stiffness; the alternate MMFF harmonic source is retained for diagnostics.
 """
 
 import json
@@ -14,25 +13,44 @@ import numpy as np
 from rdkit import Chem, rdBase
 from rdkit.Chem import AllChem
 
-from tmol_core.database.cartbonded import ConnectionCartRes, LengthGroup, AngleGroup
+from tmol_core.database.cartbonded import AngleGroup, ConnectionCartRes, LengthGroup
 from tmol_core.database.content_hash import _content_hash
 from tmol_core.ligand._conjugate_model import _iter_capped_conjugate_models
 from tmol_core.ligand._conjugation_patches import CONNECTION_PREFIX
 from tmol_core.ligand._conformer_generation import _mmff_bonds_angles
 from tmol_core.ligand._graph_utils import _atom_type_elements, _bond_adjacency
-from tmol_core.ligand._registry import GENERATED_LENGTH_K, GENERATED_ANGLE_K
+from tmol_core.ligand._rdkit_mol import _TETRAHEDRAL_TAGS
+from tmol_core.ligand._registry import GENERATED_ANGLE_K, GENERATED_LENGTH_K
 
-# RDKit MMFF/Params.h, MDYNE_A_TO_KCAL_MOL. At equilibrium the bond and
-# radian-angle Hessians are this factor times MMFF kb and ka, respectively.
+# RDKit MMFF/Params.h, MDYNE_A_TO_KCAL_MOL: equilibrium bond/angle Hessians.
 MMFF_HARMONIC_CONVERSION = 143.9325
+
+_PARAMETER_SOURCES = ("generator-ideals", "mmff94-harmonic")
+_IDENTITY_ANNOTATIONS = (
+    "res_name",
+    "atom_name",
+    "element",
+    "charge",
+    "tmol_aromatic",
+    "tmol_source_subtype",
+)
+
+
+def _validate_parameter_source(parameter_source: str) -> None:
+    if parameter_source not in _PARAMETER_SOURCES:
+        raise ValueError(f"Unknown conjugate parameter source: {parameter_source}")
+
+
+def _canonical_path(path: tuple) -> tuple:
+    return min(path, path[::-1])
 
 
 def _protonated_model(model, ph):
     mol = Chem.Mol(model.molecule)
     if mol.GetNumAtoms() != len(model.atom_array):
         raise ValueError("Conjugate conversion changed the heavy-atom inventory")
-    for i, atom in enumerate(mol.GetAtoms()):
-        atom.SetAtomMapNum(i + 1)
+    for idx, atom in enumerate(mol.GetAtoms()):
+        atom.SetAtomMapNum(idx + 1)
     protonated = protonate_at_ph(mol, ph)
     if protonated is None:
         raise ValueError("Conjugate protonation produced no chemical state")
@@ -61,13 +79,11 @@ def _neighbors(restype):
 
 
 def _hydrogens(mol, index):
-    indices = [
+    return sorted(
         n.GetIdx()
         for n in mol.GetAtomWithIdx(index).GetNeighbors()
         if n.GetAtomicNum() == 1
-    ]
-    indices.sort()
-    return indices
+    )
 
 
 def _residue_mapping(model, mol, heavy_map, locals_, restype, elements, neighbors):
@@ -84,21 +100,44 @@ def _residue_mapping(model, mol, heavy_map, locals_, restype, elements, neighbor
     for name, index in list(result.items()):
         hydrogens = [n for n in neighbors[name] if atom_elements[n] == "H"]
         generated = _hydrogens(mol, index)
-        # Terminal variants may differ at distant backbone atoms. Do not map
-        # incompatible H sets; a requested attachment path must still match.
+        # Terminal variants may differ at distant backbone atoms; skip mismatched H sets.
         if len(hydrogens) == len(generated):
             result.update(zip(hydrogens, generated))
     return result
 
 
+def _attachment_target(mol, props, ideals, atoms, kind):
+    is_bond = kind == "bond"
+    if ideals is None:
+        method = "GetMMFFBondStretchParams" if is_bond else "GetMMFFAngleBendParams"
+        values = getattr(props, method)(mol, *atoms)
+        if values is None:
+            raise ValueError(f"Missing MMFF94 attachment {kind} parameter")
+        target, stiffness = values[2], MMFF_HARMONIC_CONVERSION * values[1]
+    else:
+        target = ideals[0 if is_bond else 1].get(_canonical_path(atoms))
+        if target is None:
+            raise ValueError(f"Missing conformer-generator attachment {kind} target")
+        stiffness = GENERATED_LENGTH_K if is_bond else GENERATED_ANGLE_K
+    if is_bond:
+        if not math.isfinite(target) or target <= 0:
+            raise ValueError("Generated attachment bond has degenerate geometry")
+        return target, stiffness
+    angle = math.radians(target)
+    if not math.isfinite(angle) or not 0 < angle <= math.pi:
+        raise ValueError("Generated attachment angle has invalid ideal geometry")
+    return angle, stiffness
+
+
 def _connection_record(mol, props, first, second, maps, names, adjacency, ideals=None):
+    pair = (first, second)
     connections = [
         next(c for c in rt.connections if c.name == name)
-        for rt, name in zip((first, second), names)
+        for rt, name in zip(pair, names)
     ]
     roots = [c.atom for c in connections]
     try:
-        indices = [mapping[root] for mapping, root in zip(maps, roots)]
+        indices = tuple(mapping[root] for mapping, root in zip(maps, roots))
         neighbors = [adj[root] for adj, root in zip(adjacency, roots)]
         for side in (0, 1):
             expected = {maps[side][n] for n in neighbors[side]} | {indices[1 - side]}
@@ -106,32 +145,28 @@ def _connection_record(mol, props, first, second, maps, names, adjacency, ideals
                 n.GetIdx() for n in mol.GetAtomWithIdx(indices[side]).GetNeighbors()
             }
             extra = actual - expected
-            polymer_ports = [
-                connection
-                for connection in (first, second)[side].connections
-                if connection.atom == roots[side]
-                and connection.name in ("up", "down")
-                and connection.name != names[side]
-            ]
-            # An internal N attachment's capped chemical model includes the
-            # incoming carbonyl. That atom belongs to a third block in the pose,
-            # so it cannot become an angle in this two-block connection record.
-            # Keep it for protonation/typing, but accept only unmapped synthetic
-            # cap neighbors accounted for by another polymer port at this atom.
-            allowed_cap_neighbors = len(extra) <= len(
-                polymer_ports
-            ) and extra.isdisjoint(maps[side].values())
-            if expected - actual or (extra and not allowed_cap_neighbors):
+            # Accept only unmapped cap neighbors from another polymer port on this atom.
+            ports = sum(
+                c.atom == roots[side]
+                and c.name in ("up", "down")
+                and c.name != names[side]
+                for c in pair[side].connections
+            )
+            if expected - actual or (
+                extra
+                and not (len(extra) <= ports and extra.isdisjoint(maps[side].values()))
+            ):
                 raise ValueError(
-                    "Attachment neighborhood differs from its patched residue type, or an angle spans three blocks"
+                    "Attachment neighborhood differs from its patched residue type, "
+                    "or an angle spans three blocks"
                 )
     except KeyError as err:
         raise ValueError(
             "Attachment atom/hydrogen mapping differs from its patched residue type"
         ) from err
+
     bond_type = str(mol.GetBondBetweenAtoms(*indices).GetBondType())
-    # Polymer ports use AROMATIC for the partial-double peptide convention,
-    # whereas RDKit represents both amide and ester attachments as SINGLE.
+    # Polymer ports use AROMATIC for partial-double peptides; RDKit uses SINGLE.
     if any(
         c.type != bond_type
         and not (
@@ -142,49 +177,18 @@ def _connection_record(mol, props, first, second, maps, names, adjacency, ideals
         raise ValueError(
             "Attachment bond order differs from its patched connection type"
         )
-    if ideals is None:
-        bond = props.GetMMFFBondStretchParams(mol, *indices)
-        if bond is None:
-            raise ValueError("Missing MMFF94 attachment bond parameter")
-        length, length_k = bond[2], MMFF_HARMONIC_CONVERSION * bond[1]
-    else:
-        length = ideals[0].get(tuple(sorted(indices)))
-        if length is None:
-            raise ValueError("Missing conformer-generator attachment bond target")
-        length_k = GENERATED_LENGTH_K
-    if not math.isfinite(length) or length <= 0:
-        raise ValueError("Generated attachment bond has degenerate geometry")
+
+    length, length_k = _attachment_target(mol, props, ideals, indices, "bond")
     lengths = (LengthGroup(roots[0], "+" + roots[1], x0=length, K=length_k),)
     angles = []
     for side in (0, 1):
-        for neighbor in neighbors[side]:
-            if ideals is None:
-                values = props.GetMMFFAngleBendParams(
-                    mol, maps[side][neighbor], indices[side], indices[1 - side]
-                )
-                if values is None:
-                    raise ValueError("Missing MMFF94 attachment angle parameter")
-                angle, angle_k = (
-                    math.radians(values[2]),
-                    MMFF_HARMONIC_CONVERSION * values[1],
-                )
-            else:
-                outer = sorted((maps[side][neighbor], indices[1 - side]))
-                target = ideals[1].get((outer[0], indices[side], outer[1]))
-                if target is None:
-                    raise ValueError(
-                        "Missing conformer-generator attachment angle target"
-                    )
-                angle = math.radians(target)
-                angle_k = GENERATED_ANGLE_K
-            if not math.isfinite(angle) or not 0 < angle <= math.pi:
-                raise ValueError(
-                    "Generated attachment angle has invalid ideal geometry"
-                )
-            prefix, far = ("", "+") if side == 0 else ("+", "")
+        prefix, far = ("", "+") if side == 0 else ("+", "")
+        for nbr in neighbors[side]:
+            triple = (maps[side][nbr], indices[side], indices[1 - side])
+            angle, angle_k = _attachment_target(mol, props, ideals, triple, "angle")
             angles.append(
                 AngleGroup(
-                    prefix + neighbor,
+                    prefix + nbr,
                     prefix + roots[side],
                     far + roots[1 - side],
                     x0=angle,
@@ -204,14 +208,13 @@ def _model_members(model, candidates_by_site):
         if source >= 0:
             source_local[int(source)] = local
             locals_by_residue.setdefault(
-                int(model.source_residue_indices[local]), list()
+                int(model.source_residue_indices[local]), []
             ).append(local)
     sites, links = {}, []
     for (a, b, _), names in zip(model.connections, model.connection_names, strict=True):
         pair = []
         for source, name in zip((a, b), names):
-            local = source_local[source]
-            ri = int(model.source_residue_indices[local])
+            ri = int(model.source_residue_indices[source_local[source]])
             sites.setdefault(ri, set()).add(name)
             pair.append((ri, name))
         links.append(pair)
@@ -221,9 +224,10 @@ def _model_members(model, candidates_by_site):
             str(model.atom_array.res_name[locals_by_residue[ri][0]]),
             frozenset(n for n in names if n.startswith(CONNECTION_PREFIX)),
         )
-        matching = candidates_by_site.get(key, ())
         candidates[ri] = [
-            rt for rt in matching if names <= {c.name for c in rt.connections}
+            rt
+            for rt in candidates_by_site.get(key, ())
+            if names <= {c.name for c in rt.connections}
         ]
     contexts = _model_attachment_contexts(model)
     for ri, types in candidates.items():
@@ -241,10 +245,7 @@ def _named_chirality(atom, named):
     tag = atom.GetChiralTag()
     if tag == Chem.ChiralType.CHI_UNSPECIFIED:
         return 0
-    if tag not in (
-        Chem.ChiralType.CHI_TETRAHEDRAL_CW,
-        Chem.ChiralType.CHI_TETRAHEDRAL_CCW,
-    ):
+    if tag not in _TETRAHEDRAL_TAGS:
         raise ValueError("Unsupported non-tetrahedral conjugate stereochemistry")
     neighbors = [
         (
@@ -261,31 +262,45 @@ def _named_chirality(atom, named):
 
 
 def _context_signature(model, mol, props, heavy_map, locals_):
-    # Preserve named chemistry and typing; charges are checked on the actual
-    # local records, since the conserved-charge model does not use MMFF charges.
     named = {heavy_map[i]: str(model.atom_array.atom_name[i]) for i in locals_}
-    atoms = []
-    for index, name in named.items():
-        atom = mol.GetAtomWithIdx(index)
-        atoms.append(
+    rows = []
+    for idx, name in named.items():
+        atom = mol.GetAtomWithIdx(idx)
+        bonds = tuple(
+            sorted(
+                (named[o], str(b.GetBondType()))
+                for b in atom.GetBonds()
+                if (o := b.GetOtherAtomIdx(idx)) in named
+            )
+        )
+        n_h = sum(n.GetAtomicNum() == 1 for n in atom.GetNeighbors())
+        rows.append(
             (
                 name,
                 atom.GetAtomicNum(),
                 atom.GetIsotope(),
                 atom.GetFormalCharge(),
                 _named_chirality(atom, named),
-                props.GetMMFFAtomType(index),
-                sum(n.GetAtomicNum() == 1 for n in atom.GetNeighbors()),
-                tuple(
-                    sorted(
-                        (named[b.GetOtherAtomIdx(index)], str(b.GetBondType()))
-                        for b in atom.GetBonds()
-                        if b.GetOtherAtomIdx(index) in named
-                    )
-                ),
+                props.GetMMFFAtomType(idx),
+                n_h,
+                bonds,
             )
         )
-    return tuple(sorted(atoms))
+    return tuple(sorted(rows))
+
+
+def _check_context_signature(contexts, identity, signature, instance):
+    previous, previous_instance = contexts.setdefault(identity, (signature, instance))
+    if previous == signature:
+        return
+    old = {row[0]: row[1:] for row in previous}
+    new = {row[0]: row[1:] for row in signature}
+    changed = sorted(n for n in old.keys() | new.keys() if old.get(n) != new.get(n))
+    raise ValueError(
+        f"Incompatible conjugate chemistry shares residue identity {identity}: "
+        f"{previous_instance} and {instance} differ at {', '.join(changed)}. "
+        "Correct the source stereochemistry/chemistry or supply distinct residue identities."
+    )
 
 
 def _model_records(
@@ -315,51 +330,27 @@ def _model_records(
     if not pairs:
         return
     mol, props, heavy_map = _parameterized_model(model, ph)
-    mappings = {}
+    mappings, arr = {}, model.atom_array
     for ri, types in candidates.items():
-        signature = _context_signature(
-            model, mol, props, heavy_map, locals_by_residue[ri]
-        )
+        first_idx = locals_by_residue[ri][0]
         identity = (
             types[0].base_name,
             tuple(sorted(sites[ri])),
             types[0].conjugation_context,
         )
-        first = locals_by_residue[ri][0]
-        instance = (
-            f"{model.atom_array.chain_id[first]}:"
-            f"{model.atom_array.res_id[first]}{model.atom_array.ins_code[first]}"
+        instance = f"{arr.chain_id[first_idx]}:{arr.res_id[first_idx]}{arr.ins_code[first_idx]}"
+        _check_context_signature(
+            contexts,
+            identity,
+            _context_signature(model, mol, props, heavy_map, locals_by_residue[ri]),
+            instance,
         )
-        if identity in contexts:
-            previous, previous_instance = contexts[identity]
-            if previous != signature:
-                old, new = (
-                    {row[0]: row[1:] for row in previous},
-                    {row[0]: row[1:] for row in signature},
-                )
-                changed = sorted(
-                    name
-                    for name in old.keys() | new.keys()
-                    if old.get(name) != new.get(name)
-                )
-                raise ValueError(
-                    f"Incompatible conjugate chemistry shares residue identity {identity}: "
-                    f"{previous_instance} and {instance} differ at {', '.join(changed)}. "
-                    "Correct the source stereochemistry/chemistry or supply distinct residue identities."
-                )
-        else:
-            contexts[identity] = signature, instance
         for rt in types:
             if rt.name not in adjacency:
                 adjacency[rt.name] = _neighbors(rt)
+            adj = adjacency[rt.name]
             mappings[ri, rt.name] = _residue_mapping(
-                model,
-                mol,
-                heavy_map,
-                locals_by_residue[ri],
-                rt,
-                elements,
-                adjacency[rt.name],
+                model, mol, heavy_map, locals_by_residue[ri], rt, elements, adj
             )
     if consumer is not None:
         consumer(model, mol, props, heavy_map, candidates, mappings, adjacency)
@@ -367,8 +358,8 @@ def _model_records(
     if parameter_source == "generator-ideals":
         bonds, angles = _mmff_bonds_angles(mol, props)
         ideals = (
-            {tuple(sorted((i, j))): value for i, j, value in bonds},
-            {(min(i, k), j, max(i, k)): value for i, j, k, value in angles},
+            {_canonical_path((i, j)): value for i, j, value in bonds},
+            {_canonical_path((i, j, k)): value for i, j, k, value in angles},
         )
     unmapped = Chem.Mol(mol)
     for atom in unmapped.GetAtoms():
@@ -379,40 +370,37 @@ def _model_records(
         maps = (mappings[ra, first.name], mappings[rb, second.name])
         if (first.name, ca) > (second.name, cb):
             rts, names, maps = rts[::-1], names[::-1], maps[::-1]
-        record = _connection_record(
-            mol, props, *rts, maps, names, [adjacency[rt.name] for rt in rts], ideals
+        yield (
+            _connection_record(
+                mol,
+                props,
+                *rts,
+                maps,
+                names,
+                [adjacency[rt.name] for rt in rts],
+                ideals,
+            ),
+            chemical_smiles,
         )
-        yield record, chemical_smiles
 
 
 def _model_identity(model):
-    # Include every chemistry annotation consumed by the RDKit converter,
-    # plus names and relative residue/cap identity used to map parameter rows.
-    # Coordinates are discarded after observing stereochemistry. Chain numbers
-    # and PDB metadata do not affect the generator's chemical assignments.
+    # Include chemistry annotations plus names and relative residue/cap identity.
     array = model.atom_array
-    arrays = {
-        name: array.get_annotation(name)
-        for name in (
-            "res_name",
-            "atom_name",
-            "element",
-            "charge",
-            "tmol_aromatic",
-            "tmol_source_subtype",
-        )
-        if name in array.get_annotation_categories()
-    }
-    arrays["bonds"] = array.bonds.as_array()
-    arrays["source"] = model.source_atom_indices >= 0
-    arrays["residue"] = np.unique(model.source_residue_indices, return_inverse=True)[1]
+    categories = array.get_annotation_categories()
+    items = [
+        (name, array.get_annotation(name))
+        for name in _IDENTITY_ANNOTATIONS
+        if name in categories
+    ] + [
+        ("bonds", array.bonds.as_array()),
+        ("source", model.source_atom_indices >= 0),
+        ("residue", np.unique(model.source_residue_indices, return_inverse=True)[1]),
+    ]
     return _content_hash(
         (
             Chem.MolToSmiles(model.molecule),
-            tuple(
-                (name, str(values.dtype), values.shape, values.tobytes())
-                for name, values in arrays.items()
-            ),
+            tuple((n, str(v.dtype), v.shape, v.tobytes()) for n, v in items),
         )
     )
 
@@ -428,31 +416,18 @@ def _generate_conjugate_connection_params(
     _model_consumer=None,
     _models=None,
 ):
-    """Generate complete two-block bond/angle records for prepared attachments.
-
-    Exact patched names remain separate, including terminal combinations. A
-    repeated residue/site identity with incompatible chemistry raises;
-    this function does not rename input residues or invent context selection.
-    Existing non-conjugation connections are not assigned new records. Pairs
-    covered by ``existing`` records retain those parameters without regeneration.
-    The default source reuses the conformer generator's ideal bond/angle
-    targets and the ordinary ligand Cartesian constants, without embedding or
-    minimizing a whole conjugate. These targets are independent of ``seed``.
-    ``mmff94-harmonic`` is a private diagnostic alternative.
-    """
+    """Generate complete two-block bond/angle records for prepared attachments."""
     if not math.isfinite(ph):
         raise ValueError("Conjugate protonation pH must be finite")
-    if parameter_source not in ("generator-ideals", "mmff94-harmonic"):
-        raise ValueError(f"Unknown conjugate parameter source: {parameter_source}")
+    _validate_parameter_source(parameter_source)
     chem = parameter_database.chemical
     candidates, adjacency = {}, {}
     for rt in chem.residues:
         sites = frozenset(
             c.name for c in rt.connections if c.name.startswith(CONNECTION_PREFIX)
         )
-        candidates.setdefault((rt.base_name, sites), list()).append(rt)
-        if rt.io_equiv_class != rt.base_name:
-            candidates.setdefault((rt.io_equiv_class, sites), list()).append(rt)
+        for base in dict.fromkeys((rt.base_name, rt.io_equiv_class)):
+            candidates.setdefault((base, sites), []).append(rt)
     if not any(sites for _, sites in candidates):
         return ()
     for alias in chem.name3_aliases:
@@ -460,15 +435,15 @@ def _generate_conjugate_connection_params(
             if base == alias.read_as:
                 candidates.setdefault((alias.name3, sites), types)
     elements = _atom_type_elements(chem)
-    records, contexts, provenance = {}, {}, {}
+    records, contexts, provenance, seen = {}, {}, {}, set()
     existing = frozenset(
         frozenset(((r.block_type1, r.connection1), (r.block_type2, r.connection2)))
         for r in existing
     )
-    seen = set()
-    for model in (
+    models = (
         _iter_capped_conjugate_models(atom_array, chem) if _models is None else _models
-    ):
+    )
+    for model in models:
         identity = _model_identity(model)
         if identity in seen:
             continue
@@ -495,47 +470,42 @@ def _generate_conjugate_connection_params(
                 )
             records[key] = record
             provenance.setdefault(key, set()).add(smiles)
-        # Repeated groups need parameterization once per call, without keeping
-        # molecules alive or growing a cross-pose/global chemistry cache.
         if len(seen) == 128:
             seen.clear()
         seen.add(identity)
 
     if not records:
         return ()
-    protonation = {
-        "engine": "atomworks Dimorphite-DL",
-        "selection": "first ordered variant",
-        "pka_precision": 0.1,
-        "max_variants": 128,
-        "rules_sha256": _content_hash(site_rules()),
+    base_meta = {
+        **(
+            {
+                "method": "tmol-generator-ideals-cartbonded-v1",
+                "geometry_source": "_conformer_generation._mmff_bonds_angles",
+                "length_K": GENERATED_LENGTH_K,
+                "angle_K": GENERATED_ANGLE_K,
+            }
+            if parameter_source == "generator-ideals"
+            else {
+                "method": "tmol-mmff94-harmonic-v1",
+                "approximation": "equilibrium curvature; no anharmonic or stretch-bend terms",
+            }
+        ),
+        "rdkit": rdBase.rdkitVersion,
+        "ph": ph,
+        "protonation": {
+            "engine": "atomworks Dimorphite-DL",
+            "selection": "first ordered variant",
+            "pka_precision": 0.1,
+            "max_variants": 128,
+            "rules_sha256": _content_hash(site_rules()),
+        },
+        "model": "complete conjugate with polymer caps",
     }
-
-    if parameter_source == "generator-ideals":
-        method = {
-            "method": "tmol-generator-ideals-cartbonded-v1",
-            "geometry_source": "_conformer_generation._mmff_bonds_angles",
-            "length_K": GENERATED_LENGTH_K,
-            "angle_K": GENERATED_ANGLE_K,
-        }
-    else:
-        method = {
-            "method": "tmol-mmff94-harmonic-v1",
-            "approximation": "equilibrium curvature; no anharmonic or stretch-bend terms",
-        }
     return tuple(
         evolve(
             records[key],
             provenance=json.dumps(
-                {
-                    **method,
-                    "rdkit": rdBase.rdkitVersion,
-                    "ph": ph,
-                    "protonation": protonation,
-                    "model": "complete conjugate with polymer caps",
-                    "capped_smiles": sorted(provenance[key]),
-                },
-                sort_keys=True,
+                {**base_meta, "capped_smiles": sorted(provenance[key])}, sort_keys=True
             ),
         )
         for key in sorted(records)

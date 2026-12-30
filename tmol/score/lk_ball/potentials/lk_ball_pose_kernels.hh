@@ -59,34 +59,27 @@ template <
     typename Eval>
 void launch_lk_ball_pose_pair_workgroups(
     ContextManager& mgr, int n_poses, int max_n_blocks, Eval eval) {
-  int const n_pairs = score::common::checked_triangular_size(
+  int const n_pairs = common::checked_triangular_size(
       max_n_blocks, true, "LK-ball block-pair dispatch");
-  int const n_candidate_pairs = score::common::checked_dispatch_product(
+  int const n_candidates = common::checked_dispatch_product(
       n_poses, n_pairs, "LK-ball block-pair dispatch");
 #ifdef __NVCC__
   using common::TilePairMode;
-  // The specialized kernels remove the cold intra/inter instruction path.
-  // Use them only once their throughput gain exceeds the extra launch cost.
-  constexpr int min_split_workgroups = 1 << 15;
-  if (max_n_blocks > 1 && n_candidate_pairs >= min_split_workgroups) {
+  auto launch = [&](int per_pose, auto mode_tag) {
     DeviceDispatch<Dev>::template foreach_pose_warp_workgroup<Launch>(
         mgr,
         n_poses,
-        n_pairs - max_n_blocks,
-        LKBallModeFunctor<Eval, TilePairMode::Inter>{eval});
-    DeviceDispatch<Dev>::template foreach_pose_warp_workgroup<Launch>(
-        mgr,
-        n_poses,
-        max_n_blocks,
-        LKBallModeFunctor<Eval, TilePairMode::Intra>{eval});
+        per_pose,
+        LKBallModeFunctor<Eval, decltype(mode_tag)::value>{eval});
+  };
+  if (max_n_blocks > 1 && n_candidates >= (1 << 15)) {
+    launch(n_pairs - max_n_blocks, TilePairModeTag<TilePairMode::Inter>{});
+    launch(max_n_blocks, TilePairModeTag<TilePairMode::Intra>{});
     return;
   }
-  DeviceDispatch<Dev>::template foreach_pose_warp_workgroup<Launch>(
-      mgr,
-      n_poses,
-      n_pairs,
-      LKBallModeFunctor<Eval, TilePairMode::InterAndIntra>{eval});
+  launch(n_pairs, TilePairModeTag<TilePairMode::InterAndIntra>{});
 #else
+  (void)n_candidates;
   DeviceDispatch<Dev>::template foreach_pose_workgroup<Launch>(
       mgr, n_poses, n_pairs, eval);
 #endif
@@ -107,32 +100,24 @@ void launch_lk_ball_compact_pose_pair_workgroups(
     Eval eval,
     bool split_pairs) {
   using common::TilePairMode;
-  if (split_pairs && max_n_blocks > 1) {
-    // Inter pass scans compact neighbor list; intra pass launches directly
-    // over n_poses * max_n_blocks. Movable filters disable this split.
+  auto launch = [&](auto functor) {
     common::sphere_overlap::
         launch_precomputed_block_neighbors<DeviceDispatch, Dev, Launch, Int>(
-            mgr,
-            neighbors,
-            n_poses,
-            max_n_blocks,
-            LKBallModeFunctor<
-                Eval,
-                TilePairMode::Inter,
-                TilePairMode::InterAndIntra>{eval});
+            mgr, neighbors, n_poses, max_n_blocks, functor);
+  };
+  if (split_pairs && max_n_blocks > 1) {
+    launch(
+        LKBallModeFunctor<
+            Eval,
+            TilePairMode::Inter,
+            TilePairMode::InterAndIntra>{eval});
     DeviceDispatch<Dev>::template foreach_pose_warp_workgroup<Launch>(
         mgr,
         n_poses,
         max_n_blocks,
         LKBallModeFunctor<Eval, TilePairMode::Intra>{eval});
   } else {
-    common::sphere_overlap::
-        launch_precomputed_block_neighbors<DeviceDispatch, Dev, Launch, Int>(
-            mgr,
-            neighbors,
-            n_poses,
-            max_n_blocks,
-            LKBallModeFunctor<Eval, TilePairMode::InterAndIntra>{eval});
+    launch(LKBallModeFunctor<Eval, TilePairMode::InterAndIntra>{eval});
   }
 }
 #endif
@@ -155,11 +140,6 @@ struct LKBallPoseEvaluator {
   TMOL_DEVICE_FUNC void operator()(int cta, ModeTag pair_mode_tag) const {
     constexpr auto pair_mode = decltype(pair_mode_tag)::value;
     constexpr auto index_mode = decltype(pair_mode_tag)::index_mode;
-#else
-  void operator()(int cta) const {
-    constexpr auto pair_mode = common::TilePairMode::InterAndIntra;
-    constexpr auto index_mode = pair_mode;
-#endif
     SHARED_MEMORY Shared shared[WG::warps];
     evaluate_lk_ball_block<
         Potential,
@@ -170,6 +150,20 @@ struct LKBallPoseEvaluator {
         pair_mode,
         index_mode>(ctx, shared[WG::warp_id()], cta, WG::lane());
   }
+  TMOL_DEVICE_FUNC void operator()(int cta) const {
+    (*this)(cta, TilePairModeTag<common::TilePairMode::InterAndIntra>{});
+  }
+#else
+  void operator()(int cta) const {
+    SHARED_MEMORY Shared shared[WG::warps];
+    evaluate_lk_ball_block<
+        Potential,
+        Backward,
+        DeviceDispatch,
+        Dev,
+        AccumulateEnergy>(ctx, shared[WG::warp_id()], cta, WG::lane());
+  }
+#endif
 };
 
 template <
@@ -189,6 +183,7 @@ void lk_ball_pose_native(
     common::sphere_overlap::CpuNeighborShard shard = {}) {
   ctx.n_block_pairs = common::checked_triangular_size(
       ctx.max_n_blocks, true, "LK-ball block-pair dispatch");
+  int const max_n_blocks = static_cast<int>(ctx.max_n_blocks);
   // 6 resident CTAs/SM (80 regs/thread) keeps FP32 forward spill-free;
   // FP32 backward uses 5 CTAs/SM (96 regs/thread) to stay spill-free with
   // stride-aware water views; FP64 uses 4 CTAs/SM (128 regs/thread).
@@ -201,15 +196,15 @@ void lk_ball_pose_native(
       (sizeof(typename Ctx::Scalar) > 4),
       f64_launch_t,
       f32_launch_t>;
-  LKBallPoseEvaluator<
+  using Eval = LKBallPoseEvaluator<
       Potential,
       Backward,
       DeviceDispatch,
       Dev,
       launch_t,
       AccumulateEnergy,
-      Ctx>
-      eval{ctx};
+      Ctx>;
+  Eval eval{ctx};
   bool const use_compact = compact_neighbors.size(0) > 0;
 #ifdef __NVCC__
   if (use_compact) {
@@ -218,39 +213,41 @@ void lk_ball_pose_native(
     constexpr bool precise =
         AccumulateEnergy
         && !std::is_same_v<typename Ctx::Gradient, typename Ctx::Scalar>;
-    constexpr int min_split_workgroups = 1 << 15;
     bool const split =
         allow_split_pairs && (Backward || !ctx.output_block_pair_energies)
-        && (precise || compact_neighbors.size(0) - 1 >= min_split_workgroups);
+        && (precise || compact_neighbors.size(0) - 1 >= (1 << 15));
     launch_lk_ball_compact_pose_pair_workgroups<
         DeviceDispatch,
         Dev,
         launch_t,
-        Int>(mgr, compact_neighbors, n_poses, ctx.max_n_blocks, eval, split);
+        Int>(mgr, compact_neighbors, n_poses, max_n_blocks, eval, split);
   } else if constexpr (Backward) {
     int const n_candidates = common::checked_dispatch_product(
-        n_poses, ctx.n_block_pairs, "LK-ball derivative block-pair dispatch");
+        n_poses, ctx.n_block_pairs, "LK-ball block-pair dispatch");
     constexpr int max_workgroups = 1 << 14;
     int const n_workgroups =
         n_candidates < max_workgroups ? n_candidates : max_workgroups;
     auto strided = [=] TMOL_DEVICE_FUNC(int cta) {
-      for (int i = cta; i < n_candidates; i += n_workgroups)
+      for (int i = cta; i < n_candidates;) {
         eval(i, TilePairModeTag<common::TilePairMode::InterAndIntra>{});
+        if (n_candidates - i <= n_workgroups) break;
+        i += n_workgroups;
+      }
     };
     DeviceDispatch<Dev>::template foreach_warp_workgroup<launch_t>(
         mgr, n_workgroups, strided);
   } else {
     launch_lk_ball_pose_pair_workgroups<DeviceDispatch, Dev, launch_t>(
-        mgr, n_poses, ctx.max_n_blocks, eval);
+        mgr, n_poses, max_n_blocks, eval);
   }
 #else
   if (use_compact) {
     common::sphere_overlap::
         launch_precomputed_block_neighbors<DeviceDispatch, Dev, launch_t, Int>(
-            mgr, compact_neighbors, n_poses, ctx.max_n_blocks, eval, shard);
+            mgr, compact_neighbors, n_poses, max_n_blocks, eval, shard);
   } else {
     launch_lk_ball_pose_pair_workgroups<DeviceDispatch, Dev, launch_t>(
-        mgr, n_poses, ctx.max_n_blocks, eval);
+        mgr, n_poses, max_n_blocks, eval);
   }
 #endif
 }
@@ -396,13 +393,12 @@ void lk_ball_eval_rotamer_pair_cpu_cached(
         data.add(value);
       });
 
-  auto const& totals = data.totals;
   for (int term = 0; term < n_lk_ball_score_types; ++term) {
     if (ctx.output_block_pair_energies)
-      ctx.output[term][cta] = totals[term];
+      ctx.output[term][cta] = data.totals[term];
     else
       accumulate<tmol::Device::CPU, typename Ctx::Energy>::add(
-          ctx.output[term][pair.pose], totals[term]);
+          ctx.output[term][pair.pose], data.totals[term]);
   }
 }
 
@@ -428,14 +424,9 @@ void lk_ball_rotamer_native(ContextManager& mgr, Ctx ctx) {
   LAUNCH_BOX_128_OCC_AS(f64_launch_t, 4);
   using launch_t =
       std::conditional_t<(sizeof(Real) > 4), f64_launch_t, f32_launch_t>;
-  LAUNCH_BOX_32_OCC_AS(warp_launch_t, 16);
-  using WG = common::WarpGroupConfig<D, launch_t>;
-  using Shared = LKBallSharedMem<Real, warp_launch_t>;
-  auto evaluate = [ctx] TMOL_DEVICE_FUNC(int cta) {
-    SHARED_MEMORY Shared shared[WG::warps];
-    evaluate_lk_ball_block<Potential, Backward, Ops, D>(
-        ctx, shared[WG::warp_id()], cta, WG::lane());
-  };
+  using Eval =
+      LKBallPoseEvaluator<Potential, Backward, Ops, D, launch_t, false, Ctx>;
+  Eval evaluate{ctx};
   int const count = ctx.dispatch_indices.size(1);
   if constexpr (Backward) {
     Ops<D>::template foreach_warp_workgroup<launch_t>(mgr, count, evaluate);
@@ -460,7 +451,8 @@ void lk_ball_rotamer_native(ContextManager& mgr, Ctx ctx) {
     common::detail::launch_rotamer_pairs<Ops, D, launch_t>(
         mgr, count, wide, evaluate, reuse);
 #else
-    using Cache = lk_ball_detail::LKBallRotamerTileCache<Real, Shared>;
+    using Cache =
+        lk_ball_detail::LKBallRotamerTileCache<Real, typename Eval::Shared>;
     Ops<D>::foreach_independent_range(count, [&](int begin, int end) {
       Cache cache;
       for (int i = begin; i < end; ++i)

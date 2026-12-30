@@ -15,6 +15,10 @@ from tmol.score._standard_terms import _hbond_reach_for_table
 from tmol.tests.score.hbond.test_hbond_energy_term import _current_rotamers
 
 
+def _int32_tensor(vals, device=None):
+    return torch.tensor(vals, dtype=torch.int32, device=device)
+
+
 def _pair_list(pairs):
     return list(zip(pairs[1].cpu().tolist(), pairs[2].cpu().tolist()))
 
@@ -32,11 +36,14 @@ def test_cpu_compact_neighbors_preserve_chunk_and_pose_boundaries(dtype, shape):
     coords = one_pose.expand(n_poses, -1, -1).contiguous()
     types = torch.zeros(shape, dtype=torch.int32)
     types.reshape(-1)[::13] = -1
-    offsets = torch.arange(n_poses * n_blocks, dtype=torch.int32)
-    block_ids = torch.arange(n_blocks, dtype=torch.int32).repeat(n_poses)
-    pose_ids = torch.arange(n_poses, dtype=torch.int32).repeat_interleave(n_blocks)
-    rotamer_types = torch.zeros(n_poses * n_blocks, dtype=torch.int32)
-    atom_counts = torch.ones(1, dtype=torch.int32)
+    base_args = (
+        torch.arange(n_poses * n_blocks, dtype=torch.int32),
+        types,
+        torch.arange(n_blocks, dtype=torch.int32).repeat(n_poses),
+        torch.arange(n_poses, dtype=torch.int32).repeat_interleave(n_blocks),
+        torch.zeros(n_poses * n_blocks, dtype=torch.int32),
+        torch.ones(1, dtype=torch.int32),
+    )
     left, right = torch.triu_indices(n_blocks, n_blocks)
     within_reach = (coords[:, left] - coords[:, right]).square().sum(-1) < 36
     valid = (types[:, left] >= 0) & (types[:, right] >= 0) & within_reach
@@ -47,15 +54,7 @@ def test_cpu_compact_neighbors_preserve_chunk_and_pose_boundaries(dtype, shape):
             torch.set_num_threads(threads)
             (neighbors,) = _load_bridge().build_compact_block_neighbors(
                 coords.reshape(-1, 3),
-                [
-                    offsets,
-                    types,
-                    block_ids,
-                    pose_ids,
-                    rotamer_types,
-                    atom_counts,
-                    torch.empty((0, 0), dtype=torch.int32),
-                ],
+                [*base_args, torch.empty((0, 0), dtype=torch.int32)],
                 6.0,
             )
             assert int(neighbors[0]) == expected.numel()
@@ -67,33 +66,28 @@ def test_cpu_compact_neighbors_preserve_chunk_and_pose_boundaries(dtype, shape):
 
 
 def test_compact_neighbors_use_block_mapping_and_radii(torch_device):
-    # Block centers are 0, 4, 9 and radii are 1. With reach 3, only (0, 1)
-    # overlaps off the diagonal. The distance for (1, 2) is exactly the cutoff.
-    def i32(vals):
-        return torch.tensor(vals, dtype=torch.int32, device=torch_device)
-
+    # Centers 0, 4, 9 and radii 1 with reach 3: only (0, 1) overlaps off-diagonal.
     coords = torch.zeros((6, 3), device=torch_device)
     coords[:, 0] = coords.new_tensor([8, 10, -1, 1, 3, 5])
-    (neighbors,) = _load_bridge().build_compact_block_neighbors(
-        coords,
-        [
-            i32([0, 2, 4]),
-            i32([[0, 0, 0]]),
-            i32([2, 0, 1]),
-            i32([0, 0, 0]),
-            i32([0, 0, 0]),
-            i32([2]),
-            i32([[1, 1, 1]]),
-        ],
-        3.0,
-    )
+    args = [
+        _int32_tensor(v, torch_device)
+        for v in (
+            [0, 2, 4],
+            [[0, 0, 0]],
+            [2, 0, 1],
+            [0, 0, 0],
+            [0, 0, 0],
+            [2],
+            [[1, 1, 1]],
+        )
+    ]
+    (neighbors,) = _load_bridge().build_compact_block_neighbors(coords, args, 3.0)
     count, *candidates = neighbors.cpu().tolist()
     assert sorted(candidates[:count]) == [0, 1, 3, 5]
 
 
 def test_neighbor_ops_reject_missing_inputs():
-    bridge = _load_bridge()
-    coords = torch.empty((0, 3))
+    bridge, coords = _load_bridge(), torch.empty((0, 3))
     cases = [
         ("rotamer_spheres expects", lambda: bridge.rotamer_spheres(coords, [])),
         (
@@ -116,95 +110,68 @@ def test_neighbor_ops_reject_missing_inputs():
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
 def test_rotamer_spheres_aabb_pruning_and_edge_cases(torch_device, dtype):
     bridge = _load_bridge()
+    n_atoms, groups = _int32_tensor([2], torch_device), _int32_tensor(
+        [[-1, -1]], torch_device
+    )
 
-    def i32(vals):
-        return torch.tensor(vals, dtype=torch.int32, device=torch_device)
-
-    def f_tensor(vals):
+    def _float_tensor(vals):
         return torch.tensor(vals, dtype=dtype, device=torch_device)
-
-    n_atoms, groups = i32([2]), i32([[-1, -1]])
 
     def _build_two_block(xyz, counts_per_block=(1, 1)):
         n_rot = sum(counts_per_block)
-        offsets = i32([2 * k for k in range(n_rot)])
-        first_bt = i32([[0, 0]])
-        rot_bt = i32([0] * n_rot)
-        counts = i32([list(counts_per_block)])
-        starts = i32([[0, counts_per_block[0]]])
+        offsets = _int32_tensor([2 * k for k in range(n_rot)], torch_device)
+        first_bt = _int32_tensor([[0, 0]], torch_device)
+        rot_bt = _int32_tensor([0] * n_rot, torch_device)
+        counts = _int32_tensor([list(counts_per_block)], torch_device)
+        starts = _int32_tensor([[0, counts_per_block[0]]], torch_device)
         rs, bs = bridge.rotamer_spheres(
             xyz, [offsets, first_bt, rot_bt, counts, starts, n_atoms]
         )
         return rs, bs, [first_bt, counts, starts, rs, groups]
 
-    # Block 0 rot 0: [-5, 0, 0] and [5, 0, 0] -> sphere center (0, 0, 0) r=5, AABB x=[-5, 5], y=[0, 0].
-    # Block 1 rot 1: [9, 4, 0] and [9, 14, 0] -> sphere center (9, 9, 0) r=5, dist=12.73 < 13 (spheres overlap),
-    #   AABB x=[9, 9], y=[4, 14] -> gap to rot 0 is (4, 4, 0) -> dist 5.66 > 3.0 (AABB prunes).
-    # Block 1 rot 2: [7, 1, 0] and [7, 11, 0] -> AABB gap to rot 0 is (2, 1, 0) -> dist 2.24 < 3.0 (kept).
-    coords = f_tensor(
-        [
-            [-5.0, 0.0, 0.0],
-            [5.0, 0.0, 0.0],
-            [9.0, 4.0, 0.0],
-            [9.0, 14.0, 0.0],
-            [7.0, 1.0, 0.0],
-            [7.0, 11.0, 0.0],
-        ]
+    # Rot 0 vs rot 1 overlaps spheres but AABB gap 5.66 > 3.0 (pruned); rot 2 gap 2.24 (kept).
+    coords = _float_tensor(
+        [[-5, 0, 0], [5, 0, 0], [9, 4, 0], [9, 14, 0], [7, 1, 0], [7, 11, 0]]
     )
     rot_spheres, block_spheres, dispatch_args = _build_two_block(coords, (1, 2))
-    assert rot_spheres.shape == (3, 10)
-    assert block_spheres.shape == (1, 2, 10)
-    pairs = bridge.rotamer_dispatch_page(block_spheres, dispatch_args, 3.0, 0, 3)
-    assert _pair_list(pairs) == [(0, 0), (0, 2), (1, 1), (2, 2)]
+    assert rot_spheres.shape == (3, 10) and block_spheres.shape == (1, 2, 10)
+    assert _pair_list(
+        bridge.rotamer_dispatch_page(block_spheres, dispatch_args, 3.0, 0, 3)
+    ) == [(0, 0), (0, 2), (1, 1), (2, 2)]
+    assert (
+        bridge.rotamer_dispatch_page(block_spheres, dispatch_args, 0.0, 0, 3).shape[0]
+        == 3
+    )
 
-    # Zero reach disables AABB gap pruning and stays finite-safe.
-    zero_pairs = bridge.rotamer_dispatch_page(block_spheres, dispatch_args, 0.0, 0, 3)
-    assert zero_pairs.shape[0] == 3
-
-    # Edge cases: tiny reach underflow, summation order, strict-cutoff FP32 rounding, subnormal reach^2.
+    # Edge cases: tiny reach underflow, summation order, FP32 rounding, subnormal reach^2.
     edge_cases = [
         (
-            [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 0.0], [1.0, 0.0, 0.0]],
+            [[0, 0, 0], [1, 0, 0], [0, 0, 0], [1, 0, 0]],
             1e-25,
             [(0, 0), (0, 1), (1, 1)],
             True,
         ),
         (
-            [
-                [-0.18388794, 0.0, 0.0],
-                [0.0, 0.0, 0.0],
-                [5.9999995, 0.0, 0.0],
-                [10.95639, 0.0, 0.0],
-            ],
+            [[-0.18388794, 0, 0], [0, 0, 0], [5.9999995, 0, 0], [10.95639, 0, 0]],
             6.0,
             [(0, 1)],
             False,
         ),
         (
-            [
-                [2.0**-24, 0.0, 0.0],
-                [2.0**-24, 1.0, 0.0],
-                [6.0, 0.0, 0.0],
-                [6.0, 1.0, 0.0],
-            ],
+            [[2.0**-24, 0, 0], [2.0**-24, 1, 0], [6, 0, 0], [6, 1, 0]],
             6.0,
             [(0, 1)],
             False,
         ),
         (
-            [
-                [0.0, 0.0, 0.0],
-                [0.0, 1.0, 0.0],
-                [3.8e-23, 0.0, 0.0],
-                [3.8e-23, 1.0, 0.0],
-            ],
+            [[0, 0, 0], [0, 1, 0], [3.8e-23, 0, 0], [3.8e-23, 1, 0]],
             4.0e-23,
             [(0, 1)],
             False,
         ),
     ]
     for pts, reach, expected, exact in edge_cases:
-        _, bs, args = _build_two_block(f_tensor(pts))
+        _, bs, args = _build_two_block(_float_tensor(pts))
         got = _pair_list(bridge.rotamer_dispatch_page(bs, args, reach, 0, 3))
         if exact:
             assert got == expected
@@ -212,15 +179,17 @@ def test_rotamer_spheres_aabb_pruning_and_edge_cases(torch_device, dtype):
             for item in expected:
                 assert item in got
 
-    # Subnormal coordinates under CUDA --use_fast_math flush-to-zero must stay
-    # conservative across 4-col and 10-col block/rotamer bound combinations.
-    t_first_bt, t_counts, t_starts = i32([[0, 0]]), i32([[1, 1]]), i32([[0, 1]])
-    t_offsets, t_rot_bt = i32([0, 2]), i32([0, 0])
+    # Subnormal coords under CUDA FTZ stay conservative across 4/10-col combinations.
+    t_first_bt = _int32_tensor([[0, 0]], torch_device)
+    t_counts = _int32_tensor([[1, 1]], torch_device)
+    t_starts = _int32_tensor([[0, 1]], torch_device)
+    t_offsets = _int32_tensor([0, 2], torch_device)
+    t_rot_bt = _int32_tensor([0, 0], torch_device)
     tiny = torch.finfo(dtype).tiny
     for sign in (1.0, -1.0):
         x0, x1 = sign * 0.75 * tiny, sign * 1.5 * tiny
         f_rs, f_bs = bridge.rotamer_spheres(
-            f_tensor([[x0, 0.0, 0.0], [x0, 1.0, 0.0], [x1, 0.0, 0.0], [x1, 1.0, 0.0]]),
+            _float_tensor([[x0, 0, 0], [x0, 1, 0], [x1, 0, 0], [x1, 1, 0]]),
             [t_offsets, t_first_bt, t_rot_bt, t_counts, t_starts, n_atoms],
         )
         for bs_in, rs_in in (
@@ -242,32 +211,36 @@ def test_rotamer_spheres_aabb_pruning_and_edge_cases(torch_device, dtype):
     nan_coords = coords.clone()
     nan_coords[2, 0] = float("nan")
     _, nan_bs, nan_args = _build_two_block(nan_coords, (1, 2))
-    nan_pairs = bridge.rotamer_dispatch_page(nan_bs, nan_args, 3.0, 0, 3)
-    assert (0, 0) in _pair_list(nan_pairs)
+    assert (0, 0) in _pair_list(
+        bridge.rotamer_dispatch_page(nan_bs, nan_args, 3.0, 0, 3)
+    )
 
 
 @pytest.mark.parametrize("xmax", [8.0, -8.0])
 def test_custom_hbond_cutoff_matches_pose_rotamer_and_export(
     xmax, default_database, torch_device
 ):
-    new_polys = []
-    for p in default_database.scoring.hbond.polynomial_parameters:
-        if p.dimension == "hbgd_AHdist":
-            d = {f.name: getattr(p, f.name) for f in attr.fields(type(p))}
-            d.update(xmin=-20.0, xmax=xmax, min_val=-10.0, max_val=-10.0, c_0=-10.0)
-            for k in range(1, 11):
-                d[f"c_{k}"] = 0.0
-            new_polys.append(type(p)(**d))
-        else:
-            new_polys.append(p)
-    hb_db = attr.evolve(
-        default_database.scoring.hbond, polynomial_parameters=tuple(new_polys)
+    zero_coeffs = {f"c_{k}": 0.0 for k in range(1, 11)}
+    new_polys = tuple(
+        (
+            attr.evolve(
+                p,
+                xmin=-20.0,
+                xmax=xmax,
+                min_val=-10.0,
+                max_val=-10.0,
+                c_0=-10.0,
+                **zero_coeffs,
+            )
+            if p.dimension == "hbgd_AHdist"
+            else p
+        )
+        for p in default_database.scoring.hbond.polynomial_parameters
     )
+    hb_db = attr.evolve(default_database.scoring.hbond, polynomial_parameters=new_polys)
     custom_db = attr.evolve(
-        default_database,
-        scoring=attr.evolve(default_database.scoring, hbond=hb_db),
+        default_database, scoring=attr.evolve(default_database.scoring, hbond=hb_db)
     )
-
     pose = pose_stack_from_file(
         data_path("pdb", "1ubq.pdb"),
         device=torch_device,
@@ -275,19 +248,17 @@ def test_custom_hbond_cutoff_matches_pose_rotamer_and_export(
         optimize_hydrogens=False,
         missing_density_distance_threshold=0.0,
     )
-    pose64 = attr.evolve(pose, coords=pose.coords.double())
-    pose64, rotamers, term = _current_rotamers(pose64, custom_db)
+    pose64, rotamers, term = _current_rotamers(
+        attr.evolve(pose, coords=pose.coords.double()), custom_db
+    )
     rotamers = attr.evolve(rotamers, coords=rotamers.coords.double())
-
     direct_pose = float(
         term.render_whole_pose_scoring_module(pose64)(pose64.coords).sum()
     )
-
     sfn = ScoreFunction(custom_db, device=torch_device)
     sfn.set_weight(ScoreType.hbond, 1.0)
     wp = sfn.render_whole_pose_scoring_module(pose64)
     wp_score = float(wp(pose64.coords).sum())
-
     rs = sfn.render_rotamer_scoring_module(pose64, rotamers)
     rot_score = float(rs(rotamers.coords).coalesce().values().sum())
 
@@ -296,33 +267,25 @@ def test_custom_hbond_cutoff_matches_pose_rotamer_and_export(
     exported_rs = _export_scorer(rs, rotamers.coords.shape, params)
     bound_params = params.to(torch_device)
 
-    def _with_legacy_cutoff(exported):
-        return {**exported, "terms": [{**t, "cutoff": 5.5} for t in exported["terms"]]}
-
-    def _bind(exported):
+    def _bind(exported, legacy=False):
+        if legacy:
+            exported = {
+                **exported,
+                "terms": [{**t, "cutoff": 5.5} for t in exported["terms"]],
+            }
         rebound, _, _ = _bind_scorer(exported, bound_params, dtype=torch.float64)
         return rebound
-
-    rebound_wp_score = float(_bind(exported_wp)(pose64.coords).sum())
-    rebound_rot_score = float(
-        _bind(exported_rs)(rotamers.coords).coalesce().values().sum()
-    )
-    rebound_legacy_wp_score = float(
-        _bind(_with_legacy_cutoff(exported_wp))(pose64.coords).sum()
-    )
-    rebound_legacy_rs = _bind(_with_legacy_cutoff(exported_rs))
-    legacy_rot_table = rebound_legacy_rs(rotamers.coords).coalesce()
-    legacy_pairs = set(_pair_list(legacy_rot_table.indices()))
-    assert (11, 14) in legacy_pairs
 
     scores = [
         wp_score,
         rot_score,
-        rebound_wp_score,
-        rebound_rot_score,
-        rebound_legacy_wp_score,
-        float(legacy_rot_table.values().sum()),
+        float(_bind(exported_wp)(pose64.coords).sum()),
+        float(_bind(exported_rs)(rotamers.coords).coalesce().values().sum()),
+        float(_bind(exported_wp, legacy=True)(pose64.coords).sum()),
     ]
+    legacy_rot_table = _bind(exported_rs, legacy=True)(rotamers.coords).coalesce()
+    assert (11, 14) in set(_pair_list(legacy_rot_table.indices()))
+    scores.append(float(legacy_rot_table.values().sum()))
     for val in scores:
         assert val == pytest.approx(direct_pose, rel=1e-12, abs=1e-10)
 
@@ -340,31 +303,25 @@ def test_direct_hbond_inference_mode_and_zero_cuda_sync(
     coords = pose.coords.to(dtype)
     expected = module(coords)
     common = (coords.reshape(-1, 3), *module.common_parameters)
-    call = term.get_pose_score_term_function()
+    call, nb = term.get_pose_score_term_function(), module._empty_block_neighbors
     pose_args = (pose, pose.packed_block_types.hbpbt_params)
     attr_args = term.get_score_term_attributes(pose)
-    nb = module._empty_block_neighbors
 
-    # Both direct call forms work inside torch.inference_mode() and match module.
     with torch.inference_mode():
         inf_attrs = term.get_score_term_attributes(pose)
         for attrs in (pose_args, attr_args, inf_attrs):
             scores, _ = call(*common, *attrs, False, nb)
             torch.testing.assert_close(scores, expected)
-
         # In-place cutoff edit inside inference_mode invalidates the reach cache.
         assert _hbond_reach_for_table(inf_attrs[20]) == pytest.approx(5.5)
         inf_attrs[20][0, 5] = 8.0
         assert _hbond_reach_for_table(inf_attrs[20]) == pytest.approx(8.0)
-
-        # Even a caller-constructed inference tensor must not cache stale reach.
         raw_inf_glob = inf_attrs[20].clone()
         assert raw_inf_glob.is_inference()
         assert _hbond_reach_for_table(raw_inf_glob) == pytest.approx(8.0)
         raw_inf_glob[0, 5] = 9.5
         assert _hbond_reach_for_table(raw_inf_glob) == pytest.approx(9.5)
 
-    # Warmed direct calls under no_grad and inference_mode perform zero CUDA syncs.
     if torch_device.type == "cuda":
         for ctx in (torch.no_grad, torch.inference_mode):
             with ctx():
@@ -381,23 +338,13 @@ def test_direct_hbond_inference_mode_and_zero_cuda_sync(
                     torch.cuda.set_sync_debug_mode("default")
 
 
-def _init_boundary_rot_spheres(nr1: int, nr2: int, sphere_cols: int) -> torch.Tensor:
-    rot_spheres = torch.zeros((nr1 + nr2, sphere_cols), dtype=torch.float32)
-    # Keep filler rotamers far away so only placed pairs can interact.
-    rot_spheres[:, 0] = 1000.0
-    rot_spheres[:, 3] = 0.5
-    if sphere_cols == 10:
-        rot_spheres[:, 4:7] = rot_spheres[:, 0:3] - 0.5
-        rot_spheres[:, 7:10] = rot_spheres[:, 0:3] + 0.5
-    # Place an unconditional hit pair at (r1=0, r2=nr1) well separated from
-    # both filler and boundary rotamers so count >= 1 and fill always runs.
-    for idx in (0, nr1):
-        rot_spheres[idx, 0:3] = torch.tensor([-1000.0, 0.0, 0.0], dtype=torch.float32)
-        rot_spheres[idx, 3] = 1.0
-        if sphere_cols == 10:
-            rot_spheres[idx, 4:7] = rot_spheres[idx, 0:3] - 1.0
-            rot_spheres[idx, 7:10] = rot_spheres[idx, 0:3] + 1.0
-    return rot_spheres
+def _set_sphere_rows(rot_spheres, idxs, center, radius, aabb=None):
+    c_t = torch.tensor(center, dtype=torch.float32)
+    for idx in idxs:
+        rot_spheres[idx, 0:3], rot_spheres[idx, 3] = c_t, radius
+        if rot_spheres.shape[1] == 10:
+            lo, hi = (c_t - radius, c_t + radius) if aabb is None else aabb
+            rot_spheres[idx, 4:7], rot_spheres[idx, 7:10] = lo, hi
 
 
 def _build_boundary_rot_spheres(
@@ -406,26 +353,22 @@ def _build_boundary_rot_spheres(
     sphere_cols: int,
     boundary_i: tuple[int, ...],
     boundary_j: tuple[int, ...],
-    *,
     p1: list[float],
     p2: list[float],
     r1: float,
     r2: float,
-    aabb1: tuple[float, float] | tuple[torch.Tensor, torch.Tensor] = (-100.0, 100.0),
-    aabb2: tuple[float, float] | tuple[torch.Tensor, torch.Tensor] = (-100.0, 100.0),
+    aabb1=(-100.0, 100.0),
+    aabb2=(-100.0, 100.0),
 ) -> torch.Tensor:
-    rot_spheres = _init_boundary_rot_spheres(nr1, nr2, sphere_cols)
-    for idxs, p, r, (lo, hi) in (
-        (boundary_i, p1, r1, aabb1),
-        ([nr1 + j for j in boundary_j], p2, r2, aabb2),
-    ):
-        p_t = torch.tensor(p, dtype=torch.float32)
-        for idx in idxs:
-            rot_spheres[idx, 0:3] = p_t
-            rot_spheres[idx, 3] = r
-            if sphere_cols == 10:
-                rot_spheres[idx, 4:7] = lo
-                rot_spheres[idx, 7:10] = hi
+    rot_spheres = torch.zeros((nr1 + nr2, sphere_cols), dtype=torch.float32)
+    rot_spheres[:, 0], rot_spheres[:, 3] = 1000.0, 0.5
+    if sphere_cols == 10:
+        rot_spheres[:, 4:7] = rot_spheres[:, 0:3] - 0.5
+        rot_spheres[:, 7:10] = rot_spheres[:, 0:3] + 0.5
+    # Unconditional hit pair (0, nr1) ensures fill always runs.
+    _set_sphere_rows(rot_spheres, (0, nr1), [-1000.0, 0.0, 0.0], 1.0)
+    _set_sphere_rows(rot_spheres, boundary_i, p1, r1, aabb1)
+    _set_sphere_rows(rot_spheres, [nr1 + j for j in boundary_j], p2, r2, aabb2)
     return rot_spheres
 
 
@@ -434,50 +377,37 @@ def _build_boundary_rot_spheres(
 def test_rotamer_dispatch_page_count_fill_boundary_consistency(
     torch_device, nr2, sphere_cols
 ):
-    # Regression test for 1-ULP FMA-contraction divergence between the count
-    # and fill passes of rot_pair_body (notably when nr2 > 32 inverts loop
-    # nesting on CUDA). Every case includes an unconditional hit pair (0, nr1)
-    # so fill always runs (never short-circuiting on count == 0), and asserts
-    # the exact expected [3, N] pair list on torch_device as well as exact
-    # agreement with CPU.
-    bridge = _load_bridge()
-    nr1, reach = 3, 6.0
+    # Regression test for 1-ULP FMA-contraction divergence between count and fill.
+    bridge, nr1, reach = _load_bridge(), 3, 6.0
     boundary_i, boundary_j = (1, 2), (1, 2, nr2 - 1)
-
-    # Sphere boundary pair (from 6f8b B=32 fast_relax): in FP32, non-FMA
-    # ((dx*dx + dy*dy) + dz*dz) equals thr^2 for perms (0, 1, 2) and (1, 0, 2)
-    # (False) and is 1 ULP below thr^2 for perm (2, 1, 0) (True).
     s1_xyz = (3.8424301147460938, -7.416165351867676, -23.752689361572266)
     s2_xyz = (10.334053039550781, 4.027215480804443, -18.333492279052734)
     s1_rad, s2_rad = 4.445690631866455, 3.7831478118896484
-
-    # AABB gap boundary pair: in FP32 with reach=6.0, non-FMA equals tol2 (True).
     aabb_gap = (2.5760629177093506, 1.9307255744934082, 5.06322717666626)
 
     def _expected_pairs(include_boundary: bool) -> torch.Tensor:
         pairs = [(0, nr1)]
         if include_boundary:
             pairs.extend((i, nr1 + j) for i in boundary_i for j in boundary_j)
-        return torch.tensor(
-            [[0] * len(pairs), [p[0] for p in pairs], [p[1] for p in pairs]],
-            dtype=torch.int32,
+        return _int32_tensor(
+            [[0] * len(pairs), [p[0] for p in pairs], [p[1] for p in pairs]]
         )
 
     meta_cpu = [
-        torch.tensor(v, dtype=torch.int32)
-        for v in ([[0, 0]], [[nr1, nr2]], [[0, nr1]], [[-1, -1]])
+        _int32_tensor(v) for v in ([[0, 0]], [[nr1, nr2]], [[0, nr1]], [[-1, -1]])
     ]
     meta_dev = [t.to(torch_device) for t in meta_cpu]
 
-    def _run_case(rot_spheres_cpu, block_spheres_cpu, expected_cpu):
-        # Candidate 1 is the single off-diagonal block pair (0, 1).
-        cpu_args = [*meta_cpu[:3], rot_spheres_cpu, meta_cpu[3]]
-        dev_args = [*meta_dev[:3], rot_spheres_cpu.to(torch_device), meta_dev[3]]
+    def _run_case(rot_cpu, block_cpu, expected_cpu):
         cpu_pairs = bridge.rotamer_dispatch_page(
-            block_spheres_cpu, cpu_args, reach, 1, 2
+            block_cpu, [*meta_cpu[:3], rot_cpu, meta_cpu[3]], reach, 1, 2
         )
         dev_pairs = bridge.rotamer_dispatch_page(
-            block_spheres_cpu.to(torch_device), dev_args, reach, 1, 2
+            block_cpu.to(torch_device),
+            [*meta_dev[:3], rot_cpu.to(torch_device), meta_dev[3]],
+            reach,
+            1,
+            2,
         )
         torch.testing.assert_close(cpu_pairs, expected_cpu, rtol=0, atol=0)
         torch.testing.assert_close(dev_pairs.cpu(), expected_cpu, rtol=0, atol=0)
@@ -485,36 +415,28 @@ def test_rotamer_dispatch_page_count_fill_boundary_consistency(
     block_spheres = torch.zeros((1, 2, sphere_cols), dtype=torch.float32)
     block_spheres[0, :, 3] = 5000.0
     if sphere_cols == 10:
-        block_spheres[0, :, 4:7] = -5000.0
-        block_spheres[0, :, 7:10] = 5000.0
+        block_spheres[0, :, 4:7], block_spheres[0, :, 7:10] = -5000.0, 5000.0
 
     for perm, sphere_hit in (((0, 1, 2), False), ((1, 0, 2), False), ((2, 1, 0), True)):
-        rot_spheres = _build_boundary_rot_spheres(
-            nr1,
-            nr2,
-            sphere_cols,
-            boundary_i,
-            boundary_j,
-            p1=[s1_xyz[k] for k in perm],
-            p2=[s2_xyz[k] for k in perm],
-            r1=s1_rad,
-            r2=s2_rad,
+        p1, p2 = [s1_xyz[k] for k in perm], [s2_xyz[k] for k in perm]
+        rot = _build_boundary_rot_spheres(
+            nr1, nr2, sphere_cols, boundary_i, boundary_j, p1, p2, s1_rad, s2_rad
         )
-        _run_case(rot_spheres, block_spheres, _expected_pairs(sphere_hit))
-
+        _run_case(rot, block_spheres, _expected_pairs(sphere_hit))
         if sphere_cols == 10:
-            gap_t = torch.tensor([aabb_gap[k] for k in perm], dtype=torch.float32)
+            gap = [aabb_gap[k] for k in perm]
+            gap_t = torch.tensor(gap, dtype=torch.float32)
             aabb_rot = _build_boundary_rot_spheres(
                 nr1,
                 nr2,
                 10,
                 boundary_i,
                 boundary_j,
-                p1=[0.0, 0.0, 0.0],
-                p2=[aabb_gap[k] for k in perm],
-                r1=20.0,
-                r2=20.0,
-                aabb1=(-1.0, 0.0),
-                aabb2=(gap_t, gap_t + 1.0),
+                [0.0, 0.0, 0.0],
+                gap,
+                20.0,
+                20.0,
+                (-1.0, 0.0),
+                (gap_t, gap_t + 1.0),
             )
             _run_case(aabb_rot, block_spheres, _expected_pairs(True))

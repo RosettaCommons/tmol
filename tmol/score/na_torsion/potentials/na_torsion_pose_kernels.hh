@@ -35,6 +35,8 @@ constexpr int CHI = 9;
 template <typename Real>
 using Vec3 = tmol::portable::Vec<Real, 3>;
 
+namespace math = tmol::portable::math;
+
 // Preserve the three-product sum without a leading +0 (signed zero).
 template <typename Real>
 TMOL_HOST_DEVICE_FUNC Real dot(Vec3<Real> a, Vec3<Real> b) {
@@ -43,7 +45,7 @@ TMOL_HOST_DEVICE_FUNC Real dot(Vec3<Real> a, Vec3<Real> b) {
 
 template <typename Real>
 TMOL_HOST_DEVICE_FUNC Real norm(Vec3<Real> value) {
-  return tmol::portable::math::sqrt(dot(value, value));
+  return math::sqrt(dot(value, value));
 }
 
 template <typename Real>
@@ -70,7 +72,7 @@ TMOL_HOST_DEVICE_FUNC Vec3<Real> load_coord(Real const* coords, int64_t atom) {
 
 template <typename Real>
 TMOL_NA_GEOMETRY Real mod360(Real angle) {
-  angle = tmol::portable::math::fmod(angle, Real(360));
+  angle = math::fmod(angle, Real(360));
   return angle < Real(0) ? angle + Real(360) : angle;
 }
 
@@ -90,7 +92,7 @@ TMOL_HOST_DEVICE_FUNC Real wrap_degrees(Real angle) {
 
 template <typename Real>
 TMOL_HOST_DEVICE_FUNC Real sigmoid(Real value) {
-  return Real(1) / (Real(1) + tmol::portable::math::exp(-value));
+  return Real(1) / (Real(1) + math::exp(-value));
 }
 
 template <typename Real>
@@ -101,10 +103,8 @@ dihedral_degrees(Vec3<Real> p0, Vec3<Real> p1, Vec3<Real> p2, Vec3<Real> p3) {
   Vec3<Real> b2 = p3 - p2;
   Vec3<Real> v = b0 - b1 * dot(b0, b1);
   Vec3<Real> w = b2 - b1 * dot(b2, b1);
-  Real y = dot(b1.cross(v), w);
-  Real x = dot(v, w);
-  Real const angle =
-      tmol::portable::math::atan2(y, x) * Real(180.0 / 3.14159265358979323846);
+  Real const angle = math::atan2(dot(b1.cross(v), w), dot(v, w))
+                     * Real(180.0 / 3.14159265358979323846);
   return angle < Real(0) ? angle + Real(360) : angle;
 }
 
@@ -115,8 +115,9 @@ TMOL_NA_GEOMETRY Real torsion_angle(
     bool const* torsion_ok,
     int flat_block,
     int torsion) {
-  if (!torsion_ok[flat_block * N_TORSION + torsion]) return Real(0);
-  int offset = (flat_block * N_TORSION + torsion) * 4;
+  int64_t const flat_torsion = int64_t(flat_block) * N_TORSION + torsion;
+  if (!torsion_ok[flat_torsion]) return Real(0);
+  int64_t const offset = flat_torsion * 4;
   return dihedral_degrees(
       load_coord(coords, torsion_indices[offset]),
       load_coord(coords, torsion_indices[offset + 1]),
@@ -141,7 +142,7 @@ TMOL_HOST_DEVICE_FUNC bool load_ring(
   bool any_ring_atom = false;
   TMOL_NA_UNROLL
   for (int atom = 0; atom < 5; ++atom) {
-    int offset = flat_block * 5 + atom;
+    int64_t const offset = int64_t(flat_block) * 5 + atom;
     ring[atom] = ring_ok[offset] ? load_coord(coords, ring_indices[offset])
                                  : Vec3<Real>{};
     any_ring_atom |= ring_ok[offset];
@@ -161,43 +162,36 @@ TMOL_HOST_DEVICE_FUNC void pucker_weights(
   // A missing ring has zero pucker, not uniform rotation weights.
   if (!load_ring(coords, ring_indices, ring_ok, flat_block, ring)) {
     TMOL_NA_UNROLL
-    for (int slot_ind = 0; slot_ind < N_PUCKER; ++slot_ind) {
+    for (int slot_ind = 0; slot_ind < N_PUCKER; ++slot_ind)
       pucker[slot_ind] = Real(0);
-    }
     return;
   }
 
-  Real plane[5];
-  Real exxo[5];
-  Real min_plane = Real(1e20);
+  Real plane[5], exxo[5], min_plane = Real(1e20);
   TMOL_NA_UNROLL
-  for (int rotation = 0; rotation < 5; ++rotation) {
-    Vec3<Real> a0 = ring[rotation];
-    Vec3<Real> a1 = ring[(rotation + 1) % 5];
-    Vec3<Real> a2 = ring[(rotation + 2) % 5];
-    Vec3<Real> a3 = ring[(rotation + 3) % 5];
-    Vec3<Real> a4 = ring[(rotation + 4) % 5];
-    Vec3<Real> normal = unit((a1 - a0).cross(a2 - a1));
-    plane[rotation] = tmol::portable::math::abs(dot(normal, unit(a3 - a2)));
-    exxo[rotation] = dot(normal, unit(a4 - (a3 + a0) * Real(0.5)));
-    min_plane = plane[rotation] < min_plane ? plane[rotation] : min_plane;
+  for (int r = 0; r < 5; ++r) {
+    Vec3<Real> const a0 = ring[r], a1 = ring[(r + 1) % 5],
+                     a2 = ring[(r + 2) % 5], a3 = ring[(r + 3) % 5],
+                     a4 = ring[(r + 4) % 5];
+    Vec3<Real> const n = unit((a1 - a0).cross(a2 - a1));
+    plane[r] = math::abs(dot(n, unit(a3 - a2)));
+    exxo[r] = dot(n, unit(a4 - (a3 + a0) * Real(0.5)));
+    min_plane = plane[r] < min_plane ? plane[r] : min_plane;
   }
 
-  Real rotation_weight[5];
-  Real weight_sum = Real(0);
+  Real rotation_weight[5], weight_sum = Real(0);
   TMOL_NA_UNROLL
-  for (int rotation = 0; rotation < 5; ++rotation) {
-    rotation_weight[rotation] =
-        tmol::portable::math::exp(-(plane[rotation] - min_plane) / temperature);
-    weight_sum += rotation_weight[rotation];
+  for (int r = 0; r < 5; ++r) {
+    rotation_weight[r] = math::exp(-(plane[r] - min_plane) / temperature);
+    weight_sum += rotation_weight[r];
   }
 
   TMOL_NA_UNROLL
-  for (int rotation = 0; rotation < 5; ++rotation) {
-    Real weight = rotation_weight[rotation] / weight_sum;
-    Real endo = sigmoid(Real(-2) * exxo[rotation] / temperature);
-    pucker[pucker_slot(rotation, false)] = weight * endo;
-    pucker[pucker_slot(rotation, true)] = weight * (Real(1) - endo);
+  for (int r = 0; r < 5; ++r) {
+    Real const weight = rotation_weight[r] / weight_sum;
+    Real const endo = sigmoid(Real(-2) * exxo[r] / temperature);
+    pucker[pucker_slot(r, false)] = weight * endo;
+    pucker[pucker_slot(r, true)] = weight * (Real(1) - endo);
   }
 }
 
@@ -214,8 +208,7 @@ TMOL_HOST_DEVICE_FUNC void score_triple_bin(
     Real bb_sdev,
     Real& energy,
     Real& d_angle) {
-  Real dev[3];
-  Real min_sq = Real(180 * 180);
+  Real dev[3], min_sq = Real(180 * 180);
   TMOL_NA_UNROLL
   for (int bin = 0; bin < 3; ++bin) {
     dev[bin] = wrap_degrees(angle - means[bin]);
@@ -225,8 +218,8 @@ TMOL_HOST_DEVICE_FUNC void score_triple_bin(
   Real total = Real(0);
   TMOL_NA_UNROLL
   for (int bin = 0; bin < 3; ++bin) {
-    weights[bin] = tmol::portable::math::exp(
-        -(weights[bin] - min_sq) / (Real(2) * sdev * sdev));
+    weights[bin] =
+        math::exp(-(weights[bin] - min_sq) / (Real(2) * sdev * sdev));
     total += weights[bin];
   }
   Real mean_log_deriv = Real(0);
@@ -256,9 +249,8 @@ TMOL_HOST_DEVICE_FUNC Real
 bi_bii_weight_deriv(Real epsilon, Real zeta, Real& weight) {
   constexpr Real rad = Real(3.14159265358979323846 / 180.0);
   Real delta = wrap_degrees(epsilon - zeta) * rad;
-  weight = sigmoid(Real(-40) * tmol::portable::math::sin(delta));
-  return weight * (Real(1) - weight) * Real(-40)
-         * tmol::portable::math::cos(delta) * rad;
+  weight = sigmoid(Real(-40) * math::sin(delta));
+  return weight * (Real(1) - weight) * Real(-40) * math::cos(delta) * rad;
 }
 
 template <typename Real>
@@ -306,6 +298,14 @@ TMOL_HOST_DEVICE_FUNC DihedralDeriv<Real> dihedral_deriv(
   return result;
 }
 
+template <tmol::Device D, typename GradReal, typename Real>
+TMOL_HOST_DEVICE_FUNC void accumulate_vec3(GradReal* dst, Vec3<Real> v) {
+  TMOL_NA_UNROLL
+  for (int axis = 0; axis < 3; ++axis)
+    tmol::score::common::accumulate<D, GradReal>::add(
+        dst[axis], GradReal(v[axis]));
+}
+
 template <
     typename Real,
     tmol::Device D,
@@ -322,9 +322,10 @@ TMOL_NA_GEOMETRY void add_torsion_gradient(
     Real well_deriv,
     int n_atoms,
     GradReal* derivatives) {
-  if (!torsion_ok[flat_block * N_TORSION + torsion]) return;
+  int64_t const flat_torsion = int64_t(flat_block) * N_TORSION + torsion;
+  if (!torsion_ok[flat_torsion]) return;
   if constexpr (Combined) harmonic_deriv += well_deriv;
-  int offset = (flat_block * N_TORSION + torsion) * 4;
+  int64_t const offset = flat_torsion * 4;
   int64_t atom[4];
   Vec3<Real> xyz[4];
   TMOL_NA_UNROLL
@@ -344,7 +345,7 @@ TMOL_NA_GEOMETRY void add_torsion_gradient(
       TMOL_NA_UNROLL
       for (int axis = 0; axis < 3; ++axis)
         tmol::score::common::accumulate<D, GradReal>::add(
-            derivatives[score * n_atoms * 3 + coord + axis],
+            derivatives[int64_t(score) * n_atoms * 3 + coord + axis],
             GradReal(scale * d[axis]));
     }
   }
@@ -371,59 +372,49 @@ TMOL_HOST_DEVICE_FUNC void add_pucker_gradient(
 
   Real mean_coeff[2] = {Real(0), Real(0)};
   TMOL_NA_UNROLL
-  for (int slot = 0; slot < N_PUCKER; ++slot) {
-    TMOL_NA_UNROLL
-    for (int score = 0; score < 2; ++score) {
-      mean_coeff[score] += pucker[slot] * d_energy_dpucker[score][slot];
-    }
-  }
+  for (int slot = 0; slot < N_PUCKER; ++slot) TMOL_NA_UNROLL
+  for (int score = 0; score < 2; ++score)
+    mean_coeff[score] += pucker[slot] * d_energy_dpucker[score][slot];
 
   Vec3<Real> ring_gradient[2][5]{};
 
   TMOL_NA_UNROLL
-  for (int rotation = 0; rotation < 5; ++rotation) {
-    Real endo = pucker[pucker_slot(rotation, false)];
-    Real exo = pucker[pucker_slot(rotation, true)];
-    Real weight = endo + exo;
+  for (int r = 0; r < 5; ++r) {
+    Real const endo = pucker[pucker_slot(r, false)];
+    Real const weight = endo + pucker[pucker_slot(r, true)];
     // At low temperature a rotation can underflow to zero in both slots.
     if (weight == Real(0)) continue;
 
-    int i0 = rotation;
-    int i1 = (rotation + 1) % 5;
-    int i2 = (rotation + 2) % 5;
-    int i3 = (rotation + 3) % 5;
-    int i4 = (rotation + 4) % 5;
-    Vec3<Real> u = ring[i1] - ring[i0];
-    Vec3<Real> v = ring[i2] - ring[i1];
-    Vec3<Real> c = u.cross(v);
-    Vec3<Real> n = unit(c);
-    Vec3<Real> edge = ring[i3] - ring[i2];
-    Vec3<Real> m = unit(edge);
-    Real q = dot(n, m);
-    Vec3<Real> apex = ring[i4] - (ring[i3] + ring[i0]) * Real(0.5);
-    Vec3<Real> h = unit(apex);
-    Real p_endo = endo / weight;
+    int const i0 = r, i1 = (r + 1) % 5, i2 = (r + 2) % 5, i3 = (r + 3) % 5,
+              i4 = (r + 4) % 5;
+    Vec3<Real> const u = ring[i1] - ring[i0], v = ring[i2] - ring[i1];
+    Vec3<Real> const c = u.cross(v), n = unit(c);
+    Vec3<Real> const edge = ring[i3] - ring[i2], m = unit(edge);
+    Real const q = dot(n, m);
+    Vec3<Real> const apex = ring[i4] - (ring[i3] + ring[i0]) * Real(0.5);
+    Vec3<Real> const h = unit(apex);
+    Real const p_endo = endo / weight;
 
     TMOL_NA_UNROLL
     for (int score = 0; score < 2; ++score) {
-      Real endo_coeff = d_energy_dpucker[score][pucker_slot(rotation, false)];
-      Real exo_coeff = d_energy_dpucker[score][pucker_slot(rotation, true)];
-      Real coeff = p_endo * endo_coeff + (Real(1) - p_endo) * exo_coeff;
-      Real d_plane = -weight * (coeff - mean_coeff[score]) / temperature;
-      Real d_exxo = weight * (endo_coeff - exo_coeff) * p_endo
-                    * (Real(1) - p_endo) * Real(-2) / temperature;
-      Real abs_deriv =
+      Real const endo_c = d_energy_dpucker[score][pucker_slot(r, false)];
+      Real const exo_c = d_energy_dpucker[score][pucker_slot(r, true)];
+      Real const coeff = p_endo * endo_c + (Real(1) - p_endo) * exo_c;
+      Real const d_plane = -weight * (coeff - mean_coeff[score]) / temperature;
+      Real const d_exxo = weight * (endo_c - exo_c) * p_endo
+                          * (Real(1) - p_endo) * Real(-2) / temperature;
+      Real const abs_deriv =
           q > Real(0) ? Real(1) : (q < Real(0) ? Real(-1) : Real(0));
-      Real d_q = d_plane * abs_deriv;
+      Real const d_q = d_plane * abs_deriv;
 
-      Vec3<Real> d_n = m * d_q + h * d_exxo;
-      Vec3<Real> d_m = n * d_q;
-      Vec3<Real> d_h = n * d_exxo;
-      Vec3<Real> d_c = reverse_unit(c, n, d_n);
-      Vec3<Real> d_u = v.cross(d_c);
-      Vec3<Real> d_v = d_c.cross(u);
-      Vec3<Real> d_edge = reverse_unit(edge, m, d_m);
-      Vec3<Real> d_apex = reverse_unit(apex, h, d_h);
+      Vec3<Real> const d_n = m * d_q + h * d_exxo;
+      Vec3<Real> const d_m = n * d_q;
+      Vec3<Real> const d_h = n * d_exxo;
+      Vec3<Real> const d_c = reverse_unit(c, n, d_n);
+      Vec3<Real> const d_u = v.cross(d_c);
+      Vec3<Real> const d_v = d_c.cross(u);
+      Vec3<Real> const d_edge = reverse_unit(edge, m, d_m);
+      Vec3<Real> const d_apex = reverse_unit(apex, h, d_h);
 
       ring_gradient[score][i0] -= d_u + d_apex * Real(0.5);
       ring_gradient[score][i1] += d_u - d_v;
@@ -435,18 +426,15 @@ TMOL_HOST_DEVICE_FUNC void add_pucker_gradient(
 
   TMOL_NA_UNROLL
   for (int atom = 0; atom < 5; ++atom) {
-    int offset = flat_block * 5 + atom;
+    int64_t const offset = int64_t(flat_block) * 5 + atom;
     if (!ring_ok[offset]) continue;
-    int64_t coord = ring_indices[offset] * 3;
+    int64_t const coord = int64_t(ring_indices[offset]) * 3;
     TMOL_NA_UNROLL
-    for (int score = 0; score < 2; ++score) {
-      GradReal* out =
-          derivatives + (Combined ? 0 : score * n_atoms * 3) + coord;
-      TMOL_NA_UNROLL
-      for (int axis = 0; axis < 3; ++axis)
-        tmol::score::common::accumulate<D, GradReal>::add(
-            out[axis], GradReal(ring_gradient[score][atom][axis]));
-    }
+    for (int score = 0; score < 2; ++score)
+      accumulate_vec3<D>(
+          derivatives + (Combined ? int64_t(0) : int64_t(score) * n_atoms * 3)
+              + coord,
+          ring_gradient[score][atom]);
   }
 }
 
@@ -510,12 +498,12 @@ TMOL_HOST_DEVICE_FUNC void na_torsion_block(
       bin_blend_sdev = plan_scalars[1];
     }
   }
-  int n_blocks = n_poses * max_n_blocks;
+  int64_t const n_blocks = int64_t(n_poses) * max_n_blocks;
   if (flat_block >= n_blocks || !is_na[flat_block]) return;
 
   int pose = flat_block / max_n_blocks;
   int base_ind = int(base[flat_block]);
-  int polymer = base_ind / (n_bases / 2);
+  int64_t const polymer = base_ind / (n_bases / 2);
   Real torsion[N_TORSION];
   TMOL_NA_UNROLL
   for (int tor = 0; tor < N_TORSION; ++tor) {
@@ -536,6 +524,9 @@ TMOL_HOST_DEVICE_FUNC void na_torsion_block(
   Real chi_weight = weight_chi[polymer];
   Real sugar_weight = weight_sugar[polymer];
 
+  auto tor_ok = [&](int block, int tor) {
+    return torsion_ok[int64_t(block) * N_TORSION + tor];
+  };
   Real alpha_w[3], alpha_dw[3], gamma_w[3], gamma_dw[3];
   auto score_bin = [&](int tor, Real* weights, Real* derivs) {
     score_triple_bin(
@@ -544,7 +535,7 @@ TMOL_HOST_DEVICE_FUNC void na_torsion_block(
         bin_blend_sdev,
         weights,
         derivs,
-        torsion_ok[flat_block * N_TORSION + tor],
+        tor_ok(flat_block, tor),
         bb_weight,
         sdev_bb[tor],
         energy[0],
@@ -553,16 +544,15 @@ TMOL_HOST_DEVICE_FUNC void na_torsion_block(
   score_bin(ALPHA, alpha_w, alpha_dw);
   score_bin(GAMMA, gamma_w, gamma_dw);
 
-  bool both = torsion_ok[flat_block * N_TORSION + EPSILON]
-              && torsion_ok[flat_block * N_TORSION + ZETA];
+  bool const both = tor_ok(flat_block, EPSILON) && tor_ok(flat_block, ZETA);
   Real w_bi;
-  Real dw_bi = bi_bii_weight_deriv(torsion[EPSILON], torsion[ZETA], w_bi);
+  Real const dw_bi = bi_bii_weight_deriv(torsion[EPSILON], torsion[ZETA], w_bi);
   if (both) {
     Real weight_derivative = Real(0);
     for (int tor = EPSILON; tor <= ZETA; ++tor) {
-      Real dev_bi = wrap_degrees(torsion[tor] - means[tor * 3]);
-      Real dev_bii = wrap_degrees(torsion[tor] - means[tor * 3 + 1]);
-      Real inv_var = Real(1) / (sdev_bb[tor] * sdev_bb[tor]);
+      Real const dev_bi = wrap_degrees(torsion[tor] - means[tor * 3]);
+      Real const dev_bii = wrap_degrees(torsion[tor] - means[tor * 3 + 1]);
+      Real const inv_var = Real(1) / (sdev_bb[tor] * sdev_bb[tor]);
       energy[0] +=
           bb_weight
           * (w_bi * dev_bi * dev_bi + (Real(1) - w_bi) * dev_bii * dev_bii)
@@ -576,22 +566,20 @@ TMOL_HOST_DEVICE_FUNC void na_torsion_block(
     d_angle[0][ZETA] -= bb_weight * weight_derivative * dw_bi;
   }
 
-  int prev_block = int(prev[flat_block]);
-  bool prev_ok = prev_block >= 0 && torsion_ok[prev_block * N_TORSION + EPSILON]
-                 && torsion_ok[prev_block * N_TORSION + ZETA];
-  Real prev_w_bi = Real(1);
-  Real prev_dw_bi = Real(0);
+  int const prev_block = int(prev[flat_block]);
+  bool const prev_ok = prev_block >= 0 && tor_ok(prev_block, EPSILON)
+                       && tor_ok(prev_block, ZETA);
+  Real prev_w_bi = Real(1), prev_dw_bi = Real(0);
   if (prev_ok) {
-    Real prev_epsilon =
-        torsion_angle(coords, torsion_indices, torsion_ok, prev_block, EPSILON);
-    Real prev_zeta =
-        torsion_angle(coords, torsion_indices, torsion_ok, prev_block, ZETA);
-    prev_dw_bi = bi_bii_weight_deriv(prev_epsilon, prev_zeta, prev_w_bi);
+    prev_dw_bi = bi_bii_weight_deriv(
+        torsion_angle(coords, torsion_indices, torsion_ok, prev_block, EPSILON),
+        torsion_angle(coords, torsion_indices, torsion_ok, prev_block, ZETA),
+        prev_w_bi);
   }
-  if (torsion_ok[flat_block * N_TORSION + BETA]) {
-    Real dev_bi = wrap_degrees(torsion[BETA] - means[BETA * 3]);
-    Real dev_bii = wrap_degrees(torsion[BETA] - means[BETA * 3 + 1]);
-    Real inv_var = Real(1) / (sdev_bb[BETA] * sdev_bb[BETA]);
+  if (tor_ok(flat_block, BETA)) {
+    Real const dev_bi = wrap_degrees(torsion[BETA] - means[BETA * 3]);
+    Real const dev_bii = wrap_degrees(torsion[BETA] - means[BETA * 3 + 1]);
+    Real const inv_var = Real(1) / (sdev_bb[BETA] * sdev_bb[BETA]);
     energy[0] += bb_weight
                  * (prev_w_bi * dev_bi * dev_bi
                     + (Real(1) - prev_w_bi) * dev_bii * dev_bii)
@@ -600,23 +588,24 @@ TMOL_HOST_DEVICE_FUNC void na_torsion_block(
                         * (prev_w_bi * dev_bi + (Real(1) - prev_w_bi) * dev_bii)
                         * inv_var;
     if (prev_ok) {
-      Real through_weight = bb_weight * (dev_bi * dev_bi - dev_bii * dev_bii)
-                            * inv_var * prev_dw_bi;
+      Real const through_weight = bb_weight
+                                  * (dev_bi * dev_bi - dev_bii * dev_bii)
+                                  * inv_var * prev_dw_bi;
       d_prev[0][0] += through_weight;
       d_prev[0][1] -= through_weight;
     }
   }
 
   Real w_syn;
-  Real dw_syn = syn_weight_deriv(torsion[CHI], w_syn);
-  if (torsion_ok[flat_block * N_TORSION + CHI]) {
-    Real dev_syn = wrap_degrees(torsion[CHI] - Real(50));
-    Real inv_var = Real(1) / (sdev_chi[polymer] * sdev_chi[polymer]);
+  Real const dw_syn = syn_weight_deriv(torsion[CHI], w_syn);
+  if (tor_ok(flat_block, CHI)) {
+    Real const dev_syn = wrap_degrees(torsion[CHI] - Real(50));
+    Real const inv_var = Real(1) / (sdev_chi[polymer] * sdev_chi[polymer]);
     TMOL_NA_UNROLL
     for (int puck = 0; puck < N_PUCKER; ++puck) {
-      Real dev =
-          wrap_degrees(torsion[CHI] - chi_means[base_ind * N_PUCKER + puck]);
-      Real coeff =
+      Real const dev = wrap_degrees(
+          torsion[CHI] - chi_means[int64_t(base_ind) * N_PUCKER + puck]);
+      Real const coeff =
           ((Real(1) - w_syn) * dev * dev + w_syn * dev_syn * dev_syn) * inv_var;
       energy[0] += chi_weight * pucker[puck] * coeff;
       d_pucker[0][puck] += chi_weight * coeff;
@@ -629,14 +618,15 @@ TMOL_HOST_DEVICE_FUNC void na_torsion_block(
   }
 
   constexpr int sugar_torsion[4] = {DELTA, 6, 7, 8};
-  Real sugar_inv_var = Real(1) / (sdev_sugar[polymer] * sdev_sugar[polymer]);
+  Real const sugar_inv_var =
+      Real(1) / (sdev_sugar[polymer] * sdev_sugar[polymer]);
   TMOL_NA_UNROLL
   for (int slot = 0; slot < 4; ++slot) {
-    int tor = sugar_torsion[slot];
-    if (!torsion_ok[flat_block * N_TORSION + tor]) continue;
+    int const tor = sugar_torsion[slot];
+    if (!tor_ok(flat_block, tor)) continue;
     TMOL_NA_UNROLL
     for (int puck = 0; puck < N_PUCKER; ++puck) {
-      Real dev = wrap_degrees(
+      Real const dev = wrap_degrees(
           torsion[tor] - sugar_means[(polymer * N_PUCKER + puck) * 4 + slot]);
       energy[0] += sugar_weight * pucker[puck] * dev * dev * sugar_inv_var;
       d_pucker[0][puck] += sugar_weight * dev * dev * sugar_inv_var;
@@ -647,76 +637,68 @@ TMOL_HOST_DEVICE_FUNC void na_torsion_block(
 
   TMOL_NA_UNROLL
   for (int puck = 0; puck < N_PUCKER; ++puck) {
-    Real well = well_pucker[polymer * N_PUCKER + puck];
+    Real const well = well_pucker[polymer * N_PUCKER + puck];
     energy[1] += pucker[puck] * well;
     d_pucker[1][puck] += well;
   }
 
-  bool alpha_gamma_ok = torsion_ok[flat_block * N_TORSION + ALPHA]
-                        && torsion_ok[flat_block * N_TORSION + GAMMA];
-  if (alpha_gamma_ok) {
+  if (tor_ok(flat_block, ALPHA) && tor_ok(flat_block, GAMMA)) {
     TMOL_NA_UNROLL
-    for (int a = 0; a < 3; ++a) {
-      TMOL_NA_UNROLL
-      for (int g = 0; g < 3; ++g) {
-        Real table = well_alpha_gamma[(polymer * 3 + a) * 3 + g];
-        energy[1] += alpha_w[a] * table * gamma_w[g];
-        d_angle[1][ALPHA] += alpha_dw[a] * table * gamma_w[g];
-        d_angle[1][GAMMA] += alpha_w[a] * table * gamma_dw[g];
-      }
+    for (int a = 0; a < 3; ++a) TMOL_NA_UNROLL
+    for (int g = 0; g < 3; ++g) {
+      Real const table = well_alpha_gamma[(polymer * 3 + a) * 3 + g];
+      energy[1] += alpha_w[a] * table * gamma_w[g];
+      d_angle[1][ALPHA] += alpha_dw[a] * table * gamma_w[g];
+      d_angle[1][GAMMA] += alpha_w[a] * table * gamma_dw[g];
     }
   }
 
   if (both) {
     Real north = Real(0);
     TMOL_NA_UNROLL
-    for (int puck = 0; puck < N_PUCKER; ++puck) {
+    for (int puck = 0; puck < N_PUCKER; ++puck)
       if (is_north[puck]) north += pucker[puck];
-    }
-    Real ns[2] = {north, Real(1) - north};
-    Real state_value[2] = {Real(0), Real(0)};
-    Real weight_derivative = Real(0);
+    Real const ns[2] = {north, Real(1) - north};
+    Real state_value[2] = {Real(0), Real(0)}, weight_derivative = Real(0);
     TMOL_NA_UNROLL
     for (int state = 0; state < 2; ++state) {
-      Real bi = well_bibii_pucker[(polymer * 2) * 2 + state];
-      Real bii = well_bibii_pucker[(polymer * 2 + 1) * 2 + state];
+      Real const bi = well_bibii_pucker[(polymer * 2) * 2 + state];
+      Real const bii = well_bibii_pucker[(polymer * 2 + 1) * 2 + state];
       state_value[state] = w_bi * bi + (Real(1) - w_bi) * bii;
       energy[1] += ns[state] * state_value[state];
       weight_derivative += ns[state] * (bi - bii);
     }
     TMOL_NA_UNROLL
-    for (int puck = 0; puck < N_PUCKER; ++puck) {
-      if (is_north[puck]) {
-        d_pucker[1][puck] += state_value[0] - state_value[1];
-      }
-    }
+    for (int puck = 0; puck < N_PUCKER; ++puck)
+      if (is_north[puck]) d_pucker[1][puck] += state_value[0] - state_value[1];
     d_angle[1][EPSILON] += weight_derivative * dw_bi;
     d_angle[1][ZETA] -= weight_derivative * dw_bi;
   }
 
-  if (prev_ok && torsion_ok[flat_block * N_TORSION + ALPHA]) {
+  if (prev_ok && tor_ok(flat_block, ALPHA)) {
     Real prev_weight_derivative = Real(0);
     TMOL_NA_UNROLL
     for (int a = 0; a < 3; ++a) {
-      Real bi = well_alphanext_bibii[(polymer * 3 + a) * 2];
-      Real bii = well_alphanext_bibii[(polymer * 3 + a) * 2 + 1];
-      Real state_value = prev_w_bi * bi + (Real(1) - prev_w_bi) * bii;
+      Real const bi = well_alphanext_bibii[(polymer * 3 + a) * 2];
+      Real const bii = well_alphanext_bibii[(polymer * 3 + a) * 2 + 1];
+      Real const state_value = prev_w_bi * bi + (Real(1) - prev_w_bi) * bii;
       energy[1] += alpha_w[a] * state_value;
       d_angle[1][ALPHA] += alpha_dw[a] * state_value;
       prev_weight_derivative += alpha_w[a] * (bi - bii);
     }
-    Real through_weight = prev_weight_derivative * prev_dw_bi;
+    Real const through_weight = prev_weight_derivative * prev_dw_bi;
     d_prev[1][0] += through_weight;
     d_prev[1][1] -= through_weight;
   }
 
-  if (torsion_ok[flat_block * N_TORSION + CHI]) {
+  if (tor_ok(flat_block, CHI)) {
     Real chi_weight_derivative = Real(0);
     TMOL_NA_UNROLL
     for (int puck = 0; puck < N_PUCKER; ++puck) {
-      Real anti = well_chi_syn[puck * n_bases + base_ind];
-      Real syn = well_chi_syn[(N_PUCKER + puck) * n_bases + base_ind];
-      Real state_value = (Real(1) - w_syn) * anti + w_syn * syn;
+      Real const anti = well_chi_syn[int64_t(puck) * n_bases + base_ind];
+      Real const syn =
+          well_chi_syn[int64_t(N_PUCKER + puck) * n_bases + base_ind];
+      Real const state_value = (Real(1) - w_syn) * anti + w_syn * syn;
       energy[1] += pucker[puck] * state_value;
       d_pucker[1][puck] += state_value;
       chi_weight_derivative += pucker[puck] * (syn - anti);
@@ -725,16 +707,16 @@ TMOL_HOST_DEVICE_FUNC void na_torsion_block(
   }
 
   if (output) {
+    using AccE = tmol::score::common::accumulate<D, EnergyReal>;
     if constexpr (PlanMode) {
-      tmol::score::common::accumulate<D, EnergyReal>::add(
-          *(output + pose),
+      AccE::add(
+          output[pose],
           EnergyReal(entry_weights[0]) * EnergyReal(energy[0])
               + EnergyReal(entry_weights[1]) * EnergyReal(energy[1]));
     } else {
-      tmol::score::common::accumulate<D, EnergyReal>::add(
-          *(output + pose), EnergyReal(energy[0]));
-      tmol::score::common::accumulate<D, EnergyReal>::add(
-          *(output + n_poses + pose), EnergyReal(energy[1]));
+      AccE::add(output[pose], EnergyReal(energy[0]));
+      AccE::add(
+          output[static_cast<int64_t>(n_poses) + pose], EnergyReal(energy[1]));
     }
   }
   if constexpr (!ComputeDerivatives) return;
@@ -800,7 +782,7 @@ TMOL_HOST_DEVICE_FUNC void na_torsion_weighted_derivative(
     int n_poses,
     int n_atoms,
     Real* grad_coords) {
-  int n_values = n_atoms * 3;
+  int64_t const n_values = int64_t(n_atoms) * 3;
   if (index >= n_values) return;
   int atom = index / 3;
   int atoms_per_pose = n_atoms / n_poses;

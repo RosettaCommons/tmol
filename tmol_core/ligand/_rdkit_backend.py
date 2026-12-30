@@ -24,12 +24,9 @@ logger = logging.getLogger(__name__)
 
 MINIMIZE_STEPS = 400
 
-_UNSET = object()
-_CACHE_MISS = object()
+_UNSET, _CACHE_MISS = object(), object()
 _LAST_FF_CONVERGED = threading.local()
-_NET_CHARGE_TOLERANCE = 1e-3
-_MOL2_MOLECULE_NAME = "*****"
-_MOL2_SUBSTRUCTURE = "UNL1"
+_NET_CHARGE_TOLERANCE, _MOL2_MOLECULE_NAME, _MOL2_SUBSTRUCTURE = 1e-3, "*****", "UNL1"
 
 
 @dataclass(frozen=True)
@@ -71,12 +68,11 @@ def _forcefield_minimize(mol: Chem.Mol, *, steps: int, mmff_props=_UNSET) -> boo
     )
     ff = AllChem.MMFFGetMoleculeForceField(mol, props) if props is not None else None
     if props is None:
+        n_atoms = mol.GetNumAtoms()
         untyped = {
-            i
-            for i in range(mol.GetNumAtoms())
-            if AllChem.GetUFFVdWParams(mol, i, i) is None
+            i for i in range(n_atoms) if AllChem.GetUFFVdWParams(mol, i, i) is None
         }
-        if len(untyped) < mol.GetNumAtoms():
+        if len(untyped) < n_atoms:
             try:
                 ff = AllChem.UFFGetMoleculeForceField(mol)
             except RuntimeError:
@@ -88,16 +84,15 @@ def _forcefield_minimize(mol: Chem.Mol, *, steps: int, mmff_props=_UNSET) -> boo
                 sorted(i + 1 for i in untyped),
             )
         centers |= untyped
-        del untyped
     del props
     if ff is None:
         raise ValueError("no force field could minimize the ligand")
-    held = set(centers)
-    for c in centers:
-        held.update(n.GetIdx() for n in mol.GetAtomWithIdx(c).GetNeighbors())
-    for i in held:
+    for i in {
+        idx
+        for c in centers
+        for idx in (c, *(n.GetIdx() for n in mol.GetAtomWithIdx(c).GetNeighbors()))
+    }:
         ff.AddFixedPoint(i)
-    del held
     ff.Initialize()
     return ff.Minimize(maxIts=steps) == 0
 
@@ -174,26 +169,22 @@ def _attach_conformer(mol: Chem.Mol, coords) -> None:
     mol.AddConformer(conformer, assignId=True)
 
 
+def _resolve_exec(exe):
+    return current_conformer_execution() if exe is None else exe
+
+
 def _generate_coordinates(
     smiles: str, seed: Optional[int], conformer_execution=None
 ) -> np.ndarray:
     """Embedded and force-field cleaned coordinates in _smiles_to_mol atom order."""
-    execution = (
-        current_conformer_execution()
-        if conformer_execution is None
-        else conformer_execution
-    )
-    mol = _smiles_to_mol(smiles)
-    mmff_props = AllChem.MMFFGetMoleculeProperties(mol, mmffVariant="MMFF94")
-    _cache_mmff94_charges(smiles, mol, mmff_props)
+    exe, mol = _resolve_exec(conformer_execution), _smiles_to_mol(smiles)
+    props = AllChem.MMFFGetMoleculeProperties(mol, mmffVariant="MMFF94")
+    _cache_mmff94_charges(smiles, mol, props)
     _attach_conformer(
-        mol,
-        _embed_ligand(
-            mol, smiles, seed=seed, execution=execution, mmff_props=mmff_props
-        ),
+        mol, _embed_ligand(mol, smiles, seed=seed, execution=exe, mmff_props=props)
     )
     _LAST_FF_CONVERGED.value = _forcefield_minimize(
-        mol, steps=MINIMIZE_STEPS, mmff_props=mmff_props
+        mol, steps=MINIMIZE_STEPS, mmff_props=props
     )
     positions = mol.GetConformer().GetPositions()
     positions.setflags(write=False)
@@ -202,15 +193,9 @@ def _generate_coordinates(
 
 def _conformer(smiles: str, seed: Optional[int], conformer_execution=None) -> Chem.Mol:
     """The molecule of smiles carrying one generated conformer."""
-    execution = (
-        current_conformer_execution()
-        if conformer_execution is None
-        else conformer_execution
-    )
-    mol = _smiles_to_mol(smiles)
-    coords, converged = (
-        _uncached_coordinates if seed is None else _seeded_coordinates_cached
-    )(smiles, seed, execution)
+    exe, mol = _resolve_exec(conformer_execution), _smiles_to_mol(smiles)
+    fn = _uncached_coordinates if seed is None else _seeded_coordinates_cached
+    coords, converged = fn(smiles, seed, exe)
     _attach_conformer(mol, coords)
     mol.SetBoolProp("_tmol_ff_converged", converged)
     return mol
@@ -341,33 +326,25 @@ def _is_oxyanion_center(atom: Chem.Atom) -> bool:
 def _is_amide_bond(bond: Chem.Bond, oxo=(8, 16)) -> bool:
     if bond.GetBondType() != BondType.SINGLE or bond.GetIsAromatic():
         return False
-    begin, end = bond.GetBeginAtom(), bond.GetEndAtom()
-    if {begin.GetAtomicNum(), end.GetAtomicNum()} != {6, 7}:
+    a, b = bond.GetBeginAtom(), bond.GetEndAtom()
+    if {a.GetAtomicNum(), b.GetAtomicNum()} != {6, 7}:
         return False
-    carbon = begin if begin.GetAtomicNum() == 6 else end
+    c = a if a.GetAtomicNum() == 6 else b
     return any(
-        b.GetBondType() == BondType.DOUBLE
-        and b.GetOtherAtom(carbon).GetAtomicNum() in oxo
-        for b in carbon.GetBonds()
+        bd.GetBondType() == BondType.DOUBLE and bd.GetOtherAtom(c).GetAtomicNum() in oxo
+        for bd in c.GetBonds()
     )
 
 
-def _has_bond(atom: Chem.Atom, bond_type) -> bool:
-    return any(
-        b.GetBondType() == bond_type and not b.GetIsAromatic() for b in atom.GetBonds()
-    )
-
-
-def _double_bond_neighbors(atom: Chem.Atom):
-    for b in atom.GetBonds():
-        if b.GetBondType() == BondType.DOUBLE and not b.GetIsAromatic():
-            yield b.GetOtherAtom(atom)
-
-
-def _double_bond_partner(atom: Chem.Atom, element: int) -> Optional[Chem.Atom]:
-    return next(
-        (n for n in _double_bond_neighbors(atom) if n.GetAtomicNum() == element), None
-    )
+def _bonds_of(
+    atom: Chem.Atom, bond_type, elems=None, *, non_aromatic: bool = True
+) -> list[Chem.Atom]:
+    out = [
+        b.GetOtherAtom(atom)
+        for b in atom.GetBonds()
+        if b.GetBondType() == bond_type and not (non_aromatic and b.GetIsAromatic())
+    ]
+    return out if elems is None else [a for a in out if a.GetAtomicNum() in elems]
 
 
 _HYBRIDIZATION_SUFFIX = {
@@ -380,105 +357,89 @@ _HYBRIDIZATION_SUFFIX = {
 def _sybyl_atom_type(atom: Chem.Atom) -> str:  # noqa: C901
     """Tripos atom type from RDKit perception (aromaticity, hybridization, groups)."""
     z = atom.GetAtomicNum()
-    if z == 1:
-        return "H"
-    if z == 15:
-        return "P.3"
+    if z in (1, 15):
+        return "H" if z == 1 else "P.3"
     if z == 6:
         if atom.GetIsAromatic():
             return "C.ar"
-        nitrogens = [n for n in atom.GetNeighbors() if n.GetAtomicNum() == 7]
+        ns = [n for n in atom.GetNeighbors() if n.GetAtomicNum() == 7]
         if (
-            len(nitrogens) == 3
+            len(ns) == 3
             and atom.GetDegree() == 3
-            and any(n.GetFormalCharge() > 0 for n in nitrogens)
+            and any(n.GetFormalCharge() > 0 for n in ns)
         ):
             return "C.cat"
         return "C." + _HYBRIDIZATION_SUFFIX.get(atom.GetHybridization(), "3")
     if z == 7:
         if atom.GetIsAromatic():
             return "N.ar"
-        if _has_bond(atom, BondType.TRIPLE):
+        if _bonds_of(atom, BondType.TRIPLE):
             return "N.1"
+        deg, nbs = atom.GetDegree(), atom.GetNeighbors()
+        dbl = _bonds_of(atom, BondType.DOUBLE)
 
-        def unsaturated(a):
+        def unsat(a):
             return a.GetIsAromatic() or any(
                 b.GetBondType() in (BondType.DOUBLE, BondType.TRIPLE)
                 for b in a.GetBonds()
             )
 
-        if atom.GetFormalCharge() > 0 and atom.GetDegree() == 4:
-            heavy = [n for n in atom.GetNeighbors() if n.GetAtomicNum() > 1]
+        if atom.GetFormalCharge() > 0 and deg == 4:
+            heavy = [n for n in nbs if n.GetAtomicNum() > 1]
             if any(n.GetAtomicNum() == 8 for n in heavy):
                 return "N.3"
-            return "N.pl3" if any(map(unsaturated, heavy)) else "N.4"
+            return "N.pl3" if any(map(unsat, heavy)) else "N.4"
         if any(_is_amide_bond(b) for b in atom.GetBonds()):
             return "N.am"
-        if atom.GetDegree() == 3:
-            if (
-                any(
-                    b.GetBondType() == BondType.SINGLE
-                    and b.GetOtherAtom(atom).GetAtomicNum() == 8
-                    for b in atom.GetBonds()
-                )
-                and _double_bond_partner(atom, 8) is None
+        if deg == 3:
+            if _bonds_of(atom, BondType.SINGLE, (8,), non_aromatic=False) and not any(
+                a.GetAtomicNum() == 8 for a in dbl
             ):
                 return "N.3"
-            if (iminium := _double_bond_partner(atom, 6)) is not None:
+            if c := next((a for a in dbl if a.GetAtomicNum() == 6), None):
                 is_guan = (
-                    not iminium.IsInRing()
-                    and sum(n.GetAtomicNum() == 7 for n in iminium.GetNeighbors()) == 3
+                    not c.IsInRing()
+                    and sum(n.GetAtomicNum() == 7 for n in c.GetNeighbors()) == 3
                 )
                 return "N.pl3" if is_guan else "N.2"
-            if _has_bond(atom, BondType.DOUBLE) or any(
-                n.GetAtomicNum() in (6, 7) and unsaturated(n)
-                for n in atom.GetNeighbors()
-            ):
+            if dbl or any(n.GetAtomicNum() in (6, 7) and unsat(n) for n in nbs):
                 return "N.pl3"
             return "N.3"
-        return "N.2" if _has_bond(atom, BondType.DOUBLE) else "N.3"
+        return "N.2" if dbl else "N.3"
     if z == 8:
         if atom.GetIsAromatic():
             return "O.2"
+        nbs = atom.GetNeighbors()
         if atom.GetDegree() == 1:
-            center = atom.GetNeighbors()[0]
-            if (center.GetAtomicNum() == 6 and _is_oxyanion_center(center)) or (
-                atom.GetFormalCharge() < 0
-                and not (
-                    center.GetAtomicNum() == 6
-                    and not center.GetIsAromatic()
-                    and center.GetHybridization() == Chem.HybridizationType.SP3
-                )
+            c = nbs[0]
+            sp3_c = (
+                c.GetAtomicNum() == 6
+                and not c.GetIsAromatic()
+                and c.GetHybridization() == Chem.HybridizationType.SP3
+            )
+            if (c.GetAtomicNum() == 6 and _is_oxyanion_center(c)) or (
+                atom.GetFormalCharge() < 0 and not sp3_c
             ):
                 return "O.co2"
-        if _has_bond(atom, BondType.DOUBLE):
+        if _bonds_of(atom, BondType.DOUBLE):
             return "O.2"
-        neighbors = atom.GetNeighbors()
         is_enol = not any(
             n.GetIsAromatic()
-            or (n.GetAtomicNum() == 6 and _double_bond_partner(n, 8) is not None)
-            for n in neighbors
+            or (n.GetAtomicNum() == 6 and _bonds_of(n, BondType.DOUBLE, (8,)))
+            for n in nbs
         ) and any(
-            other.GetAtomicNum() in (6, 7)
-            for n in neighbors
-            if n.GetAtomicNum() in (6, 7)
-            for other in _double_bond_neighbors(n)
+            n.GetAtomicNum() in (6, 7) and _bonds_of(n, BondType.DOUBLE, (6, 7))
+            for n in nbs
         )
         return "O.2" if is_enol else "O.3"
     if z == 16:
-        terminal = _terminal_oxygens(atom)
-        if any(o.GetFormalCharge() < 0 for o in terminal):
+        if any(o.GetFormalCharge() < 0 for o in _terminal_oxygens(atom)):
             return "S.3"
-        mol = atom.GetOwningMol()
-        n_oxo = sum(
-            mol.GetBondBetweenAtoms(atom.GetIdx(), o.GetIdx()).GetBondType()
-            == BondType.DOUBLE
-            for o in terminal
-        )
-        if n_oxo >= 1:
+        dbl_all = _bonds_of(atom, BondType.DOUBLE, non_aromatic=False)
+        if n_oxo := sum(a.GetAtomicNum() == 8 and a.GetDegree() == 1 for a in dbl_all):
             return "S.O" if n_oxo == 1 else "S.O2"
         return (
-            "S.2" if atom.GetIsAromatic() or _has_bond(atom, BondType.DOUBLE) else "S.3"
+            "S.2" if atom.GetIsAromatic() or _bonds_of(atom, BondType.DOUBLE) else "S.3"
         )
     return atom.GetSymbol()
 
@@ -487,33 +448,31 @@ def _sybyl_bond_type(bond: Chem.Bond) -> str:
     """Tripos bond type: ar for aromatic and oxyanion bonds, am for amides, else order."""
     if bond.GetIsAromatic():
         return "ar"
-    begin, end = bond.GetBeginAtom(), bond.GetEndAtom()
-    for center, other in ((begin, end), (end, begin)):
-        if (
-            other.GetAtomicNum() == 8
-            and other.GetDegree() == 1
-            and center.GetAtomicNum() == 6
-            and _is_oxyanion_center(center)
-        ):
-            return "ar"
-    if _is_amide_bond(bond, oxo=(8,)):
-        if (begin if begin.GetAtomicNum() == 7 else end).GetFormalCharge() == 0:
-            return "am"
+    a, b = bond.GetBeginAtom(), bond.GetEndAtom()
+    if any(
+        o.GetAtomicNum() == 8
+        and o.GetDegree() == 1
+        and c.GetAtomicNum() == 6
+        and _is_oxyanion_center(c)
+        for c, o in ((a, b), (b, a))
+    ):
+        return "ar"
+    if (
+        _is_amide_bond(bond, oxo=(8,))
+        and (a if a.GetAtomicNum() == 7 else b).GetFormalCharge() == 0
+    ):
+        return "am"
     return {BondType.DOUBLE: "2", BondType.TRIPLE: "3"}.get(bond.GetBondType(), "1")
 
 
 def _write_mol2(mol: Chem.Mol, charges, charge_type: str) -> str:
     """Tripos mol2 text for mol's first conformer with the given partial charges."""
-    positions = mol.GetConformer().GetPositions()
-    counts: dict[str, int] = {}
+    positions, counts = mol.GetConformer().GetPositions(), {}
     lines = [
-        "@<TRIPOS>MOLECULE",
-        _MOL2_MOLECULE_NAME,
-        f" {mol.GetNumAtoms()} {mol.GetNumBonds()} 0 0 0",
-        "SMALL",
+        f"@<TRIPOS>MOLECULE\n{_MOL2_MOLECULE_NAME}\n"
+        f" {mol.GetNumAtoms()} {mol.GetNumBonds()} 0 0 0\nSMALL",
         charge_type,
-        "",
-        "@<TRIPOS>ATOM",
+        "\n@<TRIPOS>ATOM",
     ]
     for atom, (x, y, z), q in zip(mol.GetAtoms(), positions, charges):
         sym = atom.GetSymbol()
@@ -525,8 +484,9 @@ def _write_mol2(mol: Chem.Mol, charges, charge_type: str) -> str:
         )
     if charged := [a for a in mol.GetAtoms() if a.GetFormalCharge() != 0]:
         lines.append("@<TRIPOS>UNITY_ATOM_ATTR")
-        for atom in charged:
-            lines.extend((f"{atom.GetIdx() + 1} 1", f"charge {atom.GetFormalCharge()}"))
+        lines.extend(
+            f"{a.GetIdx() + 1} 1\ncharge {a.GetFormalCharge()}" for a in charged
+        )
     lines.append("@<TRIPOS>BOND")
     lines.extend(
         f"{b.GetIdx() + 1:6d}{b.GetBeginAtomIdx() + 1:6d}"

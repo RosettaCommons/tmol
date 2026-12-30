@@ -59,12 +59,8 @@ def _completion_templates(entries):
     for array in entries.values():
         for name in set(array.get_annotation_categories()) - _TEMPLATE_ANNOTATIONS:
             array.del_annotation(name)
-        array.coord[:], array.chain_id[:], array.res_id[:], array.hetero[:] = (
-            np.nan,
-            "A",
-            1,
-            True,
-        )
+        array.coord[:] = np.nan
+        array.chain_id[:], array.res_id[:], array.hetero[:] = "A", 1, True
         array.element = np.array(
             [
                 str(e) or _get_element_from_atom_name(str(n))
@@ -96,21 +92,17 @@ def _atom_array_from_pdbx(cif_path, *, model: int = 1, assembly_id: str | None =
     from tmol_core.io.atomworks_reader import _read_structure
     from tmol_core.io.ccd_compat import _supplement_mixed_name_templates
 
-    if assembly_id is not None and (
-        not isinstance(assembly_id, str) or not assembly_id
-    ):
+    if assembly_id is not None and not (isinstance(assembly_id, str) and assembly_id):
         raise ValueError("assembly_id must be a nonempty string or None")
     array, block = _read_structure(cif_path, model=model, assembly_id=assembly_id)
     _supplement_mixed_name_templates(array, block)
     array = _with_component_type_annotation(
         _with_polymer_entity_flag(array, block), block
     )
-    templates = _completion_templates(
-        {k: v.copy() for k, v in array._custom_ccd_registry.items()}
-    )
+    reg = array._custom_ccd_registry
+    templates = _completion_templates({k: v.copy() for k, v in reg.items()})
     authored = _component_formal_charges(block)
-    avail = get_available_ccd_codes("")
-    auth_charges = set(authored)
+    avail, auth_charges = get_available_ccd_codes(""), set(authored)
     for tmpl in templates.values():
         keys = [_charge_key(r, a) for r, a in zip(tmpl.res_name, tmpl.atom_name)]
         spec = np.array(
@@ -118,23 +110,24 @@ def _atom_array_from_pdbx(cif_path, *, model: int = 1, assembly_id: str | None =
             dtype=bool,
         )
         tmpl.set_annotation(_FORMAL_CHARGE_SPECIFIED, spec)
-        auth_charges.update(keys[i] for i in np.flatnonzero(spec))
+        auth_charges.update(k for k, ok in zip(keys, spec) if ok)
 
-    with custom_ccd_residues(array._custom_ccd_registry):
-        stated = (
-            np.where(array.charge != 0, array.charge.astype(str), "?")
-            if block is None
-            else np.full(len(array), "?")
-        )
-        specified = getattr(array, "pdbx_formal_charge", stated)
+    with custom_ccd_residues(reg):
+        has_pdbx = hasattr(array, "pdbx_formal_charge")
+        if has_pdbx:
+            specified = array.pdbx_formal_charge
+        elif block is None:
+            specified = np.where(array.charge != 0, array.charge.astype(str), "?")
+        else:
+            specified = np.full(len(array), "?")
         cspec = ~np.isin(specified, _MISSING_CIF_VALUE)
         for idx in np.flatnonzero(cspec):
             array.charge[idx] = int(specified[idx])
-        if hasattr(array, "pdbx_formal_charge"):
+        if has_pdbx:
             array.set_annotation(
                 _SOURCE_FORMAL_CHARGE, np.asarray(specified, dtype=str).copy()
             )
-        missing = ~cspec & np.isin(array.res_name, list(array._custom_ccd_registry))
+        missing = ~cspec & np.isin(array.res_name, list(reg))
         if missing.any():
             array.charge[missing] = add_annotations_from_ccd(
                 array[missing],
@@ -149,7 +142,7 @@ def _atom_array_from_pdbx(cif_path, *, model: int = 1, assembly_id: str | None =
                 elif key in auth_charges:
                     cspec[idx] = True
         array.set_annotation(_FORMAL_CHARGE_SPECIFIED, cspec)
-        if hasattr(array, "pdbx_formal_charge"):
+        if has_pdbx:
             array.del_annotation("pdbx_formal_charge")
         array = _with_unresolved_atoms(array, templates)
         product, _ = resolve_leaving_atoms(
@@ -237,8 +230,7 @@ def _component_formal_charges(block) -> dict[tuple[str, str], int]:
 
 
 def _with_component_type_annotation(array, block):
-    cols = _cif_columns(block, "chem_comp", "id", "type")
-    if cols is None:
+    if (cols := _cif_columns(block, "chem_comp", "id", "type")) is None:
         return array
     decl = {
         str(n).strip().upper(): str(k).strip().upper()
@@ -263,8 +255,10 @@ def _with_polymer_entity_flag(atom_array, block):
                 "tmol_polymer_entity", atom_array.is_polymer.copy()
             )
         return atom_array
-    cols = _cif_columns(block, "entity", "id", "type") if "entity_id" in cats else None
-    if cols is None:
+    if (
+        "entity_id" not in cats
+        or (cols := _cif_columns(block, "entity", "id", "type")) is None
+    ):
         return atom_array
     poly = sorted(
         {str(i).strip() for i, t in zip(*cols) if str(t).strip().lower() == "polymer"}
@@ -289,8 +283,7 @@ def _with_unresolved_atoms(atom_array, declared: dict):
         rn = str(atom_array.res_name[s]).strip()
         if rn not in templates:
             templates[rn] = _component_dictionary_template(rn)
-        tmpl = templates[rn]
-        if tmpl is None:
+        if (tmpl := templates[rn]) is None:
             continue
         linked = frozenset(conns.get(ri, ()))
         key = (
@@ -411,8 +404,7 @@ def _inserted(atom_array, starts, additions: dict):
         pos = {
             str(atom_array.atom_name[i]): remap[i] for i in range(begin, ends[begin])
         }
-        for n in mset:
-            pos[n] = added_at[(begin, n)]
+        pos.update((n, added_at[(begin, n)]) for n in mset)
         for i, j, order in tmpl.bonds.as_array():
             a, b = str(tmpl.atom_name[i]), str(tmpl.atom_name[j])
             if (a in mset or b in mset) and a in pos and b in pos:

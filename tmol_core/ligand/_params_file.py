@@ -1,47 +1,15 @@
 """tmol YAML params file format for ligand residue types.
 
-Provides load/write/inject functions for a unified YAML format that
-bundles residue type definitions, cartbonded parameters, and electrostatic
-charges in a single file.  The top-level shape mirrors ``ParameterDatabase``:
-
-    version: "2.0"
-    chemical:
-      residues:
-        - name: LIG
-          base_name: LIG
-          atoms: [...]
-          bonds: [...]
-          icoors: [...]
-          properties: {...}
-          # atom_aliases / chi_samples / default_jump_connection_atom optional
-      # Patches for the residue and any canonical attachment partners.
-      adds_patches:
-        - name: LIG_CarboxyTerminus
-          display_name: cterm
-          applies_to: { base_names: [LIG] }
-          ...
-    elec:
-      atom_charge_parameters:
-        - {res: LIG, atom: C1, charge: 0.123}
-    cartbonded:
-      residue_params:
-        LIG:
-          length_parameters: [...]
-          angle_parameters: [...]
-          torsion_parameters: [...]
-          improper_parameters: [...]
-          hxltorsion_parameters: []
-      connection_params: []  # optional complete ConnectionCartRes records
-
-Each subsection's schema matches the corresponding canonical database
-YAML so entries can be copy-pasted between params files and
-``chemical.yaml`` / ``cartbonded.yaml`` / ``elec.yaml``.
+Provides load/inject functions for the nested ``.tmol`` YAML format bundling
+``chemical`` (residues, patches, optional replacement/element metadata),
+``elec`` (atom charge records), and ``cartbonded`` (residue and connection
+bonded records) to mirror ``ParameterDatabase``.
 """
 
 import functools
 import logging
-import pickle
 from pathlib import Path
+import pickle
 import re
 from typing import TYPE_CHECKING, Any
 
@@ -49,16 +17,12 @@ import attr
 import cattr
 from yaml import YAMLError
 
-from tmol_core.database.context import ParameterDatabase
 from tmol_core._yaml import _safe_load
-from tmol_core.chemical import (
-    RawResidueType,
-    VariantType,
-    _normalize_bond_tuples,
-)
+from tmol_core.chemical import RawResidueType, VariantType, _normalize_bond_tuples
 from tmol_core.chemical.bond_orders import _order_name
 from tmol_core.chemical.constants import CONJUGATION_PREFIX
 from tmol_core.database.cartbonded import CartRes, ConnectionCartRes
+from tmol_core.database.context import ParameterDatabase
 from tmol_core.database.elec import PartialCharges
 from tmol_core.ligand._chemistry_tables import PLANAR_N_TYPES
 
@@ -67,25 +31,15 @@ logger = logging.getLogger(__name__)
 if TYPE_CHECKING:
     from tmol_core.ligand._registry import LigandPreparation
 
-
-# Current .tmol format version. Bump the major version on breaking schema
-# changes; bump the minor version on backward-compatible additions. Writers
-# always emit this version: until the format settles at 1.0, tracking a
-# per-feature minimum version costs more than it buys. Every file is checked
-# on load.
 TMOL_FORMAT_VERSION: str = "5.2"
-
+_SUPPORTED_MAJORS = frozenset(("1", "2", "3", "4", "5"))
 
 _RAW_RESIDUE_DEFAULTS: dict[str, Any] = {
     "atom_aliases": [],
     "chi_samples": [],
     "default_jump_connection_atom": "",
-    # The ligand pipeline writes empty `torsions` (gen_bonded handles
-    # ligand torsions); supply a default so files written without the
-    # key still load via cattr.
     "torsions": [],
 }
-
 _POLYMER_PROPERTIES_DEFAULTS: dict[str, Any] = {
     "is_polymer": False,
     "polymer_type": None,
@@ -94,19 +48,29 @@ _POLYMER_PROPERTIES_DEFAULTS: dict[str, Any] = {
     "sidechain_chirality": "",
     "termini_variants": [],
 }
-
 _PROTONATION_PROPERTIES_DEFAULTS: dict[str, Any] = {
     "protonated_atoms": [],
     "protonation_state": "neutral",
     "pH": 7,
 }
-
 _CHEMICAL_PROPERTIES_DEFAULTS: dict[str, Any] = {
     "is_canonical": False,
     "chemical_modifications": [],
     "connectivity": [],
     "virtual": [],
 }
+_VARIANT_LIST_FIELDS = (
+    "remove_atoms",
+    "add_atoms",
+    "add_atom_aliases",
+    "modify_atoms",
+    "add_connections",
+    "add_bonds",
+    "icoors",
+    "add_torsions",
+    "add_chi_samples",
+)
+_CART_GROUPS = tuple(field.name for field in attr.fields(CartRes))
 
 
 def _mapping_section(parent, field: str) -> dict[str, Any]:
@@ -131,16 +95,9 @@ def _record_section(parent, field: str) -> list[dict[str, Any]]:
     return value
 
 
-def _fill_properties_defaults(props: dict[str, Any]) -> dict[str, Any]:
-    """Fill missing fields in a residue ``properties`` dict with defaults."""
-    polymer = _mapping_section(props, "properties.polymer")
-    protonation = _mapping_section(props, "properties.protonation")
-    return {
-        **_CHEMICAL_PROPERTIES_DEFAULTS,
-        **props,
-        "polymer": {**_POLYMER_PROPERTIES_DEFAULTS, **polymer},
-        "protonation": {**_PROTONATION_PROPERTIES_DEFAULTS, **protonation},
-    }
+def _require_residues(residues, present, section: str) -> None:
+    if present and not residues:
+        raise ValueError(f"A params bundle with {section} must define a residue")
 
 
 def _structure_residue(item: dict[str, Any]) -> RawResidueType:
@@ -148,55 +105,64 @@ def _structure_residue(item: dict[str, Any]) -> RawResidueType:
     populated = {**_RAW_RESIDUE_DEFAULTS, **item}
     _normalize_bond_tuples([populated])
     if "properties" in populated:
-        populated["properties"] = _fill_properties_defaults(populated["properties"])
+        props = populated["properties"]
+        polymer = _mapping_section(props, "properties.polymer")
+        protonation = _mapping_section(props, "properties.protonation")
+        populated["properties"] = {
+            **_CHEMICAL_PROPERTIES_DEFAULTS,
+            **props,
+            "polymer": {**_POLYMER_PROPERTIES_DEFAULTS, **polymer},
+            "protonation": {**_PROTONATION_PROPERTIES_DEFAULTS, **protonation},
+        }
     return cattr.structure(populated, RawResidueType)
 
 
+def _fill_patch_defaults(item: dict[str, Any]) -> dict[str, Any]:
+    """Fill a patch record's optional collections so a terse file still loads."""
+    filled = {**{k: [] for k in _VARIANT_LIST_FIELDS}, "applies_to": {}, **item}
+    filled["add_bonds"] = [list(b) for b in filled["add_bonds"]]
+    return filled
+
+
+def _empty_cartres() -> CartRes:
+    """Construct a bonded record with every parameter collection empty."""
+    return CartRes(**dict.fromkeys(_CART_GROUPS, ()))
+
+
+def _bonded_records(records):
+    return {str(k): cattr.structure(v, CartRes) for k, v in records.items()}
+
+
 def _replacement_metadata(chem, elec, cart, residues):
-    """Read guarded metadata separately from ordinary additions."""
+    """Read guarded replacement metadata separately from ordinary additions."""
     residue_names = {r.name for r in residues}
-    replacement_baselines = _mapping_section(chem, "chemical.replacement_baselines")
-    if replacement_baselines:
-        if not replacement_baselines.keys() <= residue_names:
+    baselines = _mapping_section(chem, "chemical.replacement_baselines")
+    if baselines:
+        if not baselines.keys() <= residue_names:
             raise ValueError("Replacement baselines must name residues in the bundle")
         if len(residue_names) != len(residues):
             raise ValueError("Replacement bundles require unique residue definitions")
-
         if any(
             not isinstance(v, str) or not re.fullmatch(r"[0-9a-f]{64}", v)
-            for v in replacement_baselines.values()
+            for v in baselines.values()
         ):
             raise ValueError("Invalid replacement baseline_sha256")
     baseline_charges = _mapping_section(elec, "elec.replacement_baseline_charges")
     baseline_cart = _mapping_section(cart, "cartbonded.replacement_baseline_params")
     for records in (baseline_charges, baseline_cart):
-        if not records.keys() <= replacement_baselines.keys():
+        if not records.keys() <= baselines.keys():
             raise ValueError(
                 "Replacement baseline parameters must name guarded residues"
             )
-    if replacement_baselines and not set(replacement_baselines) <= set(
+    if baselines and not set(baselines) <= set(
         _mapping_section(cart, "cartbonded.residue_params")
     ):
         raise ValueError("Replacement requires an explicit complete bonded record")
-    return replacement_baselines, baseline_charges, baseline_cart
-
-
-def _element_metadata(chem, residues):
-    from tmol_core.ligand._registry import _validate_atom_type_elements
-
-    elements = chem.get("atom_type_elements")
-    if elements is not None:
-        elements = _validate_atom_type_elements(elements)
-
-    if elements and not residues:
-        raise ValueError(
-            "A params bundle with atom_type_elements must define a residue"
-        )
-    return elements
+    return baselines, baseline_charges, baseline_cart
 
 
 def _warn_legacy_conjugate_bonds(path, residues):
-    """Old and new bundles share a schema. Check the saved lookup types."""
+    """Warn once when a saved conjugate stores a planar amide/resonance root as SINGLE."""
     for rt in residues:
         roots = {
             c.atom for c in rt.connections if c.name.startswith(CONJUGATION_PREFIX)
@@ -226,26 +192,57 @@ def _warn_legacy_conjugate_bonds(path, residues):
                 return
 
 
+def _params_format_hint(path: Path, text: str) -> str:
+    hint = f"{path}: ligand_params_files expects .tmol YAML."
+    if path.suffix.lower() == ".params" or re.search(
+        r"^(?:NAME|IO_STRING|ATOM|BOND)[ \t]+", text, re.MULTILINE
+    ):
+        hint += " Rosetta .params files are unsupported."
+    return hint
+
+
+def _validate_version_and_schema(path: Path, raw: dict[str, Any]) -> None:
+    file_version = raw.get("version")
+    if file_version is None:
+        raise ValueError(
+            f"{path}: no 'version' field found for .tmol file. "
+            f"Current format version is {TMOL_FORMAT_VERSION}. "
+            "Regenerate the file with the current version."
+        )
+    file_version = str(file_version)
+    if file_version.split(".")[0] not in _SUPPORTED_MAJORS:
+        raise ValueError(
+            f"{path}: .tmol format version {file_version} is incompatible "
+            f"with the current format version {TMOL_FORMAT_VERSION}. "
+            "Regenerate the file with the current writer."
+        )
+    if file_version != TMOL_FORMAT_VERSION:
+        logger.info(
+            "%s: .tmol format version %s differs from current %s (supported compatibility version)",
+            path,
+            file_version,
+            TMOL_FORMAT_VERSION,
+        )
+    if "chemical" not in raw and raw.keys() & {
+        "residues",
+        "residue_params",
+        "atom_charge_parameters",
+    }:
+        raise ValueError(
+            f"{path}: top-level keys 'residues'/'residue_params'/'atom_charge_parameters' "
+            "indicate the deprecated flat schema. Migrate to the nested schema with "
+            "'chemical:', 'elec:', and 'cartbonded:' top-level keys."
+        )
+
+
 def load_params_file(path: str | Path) -> list["LigandPreparation"]:
-    """Load a tmol params YAML file as a list of ``LigandPreparation``.
-
-    The returned list is the same abstraction the AtomArray pipeline
-    produces (see :func:`tmol_core.ligand.prepare_single_ligand`), so the
-    caller can pass it directly to
-    ``tmol_core.ligand._registry._inject_ligand_preparations`` regardless
-    of which input form (file or AtomArray) it came from.
-
-    The ``.tmol`` schema is the nested
-    ``chemical:`` / ``elec:`` / ``cartbonded:`` shape — files using the
-    legacy flat schema (top-level ``residues:`` etc.) raise a
-    ``ValueError`` pointing at the migration.
-    """
+    """Load a tmol params YAML file as a list of ``LigandPreparation``."""
     path = Path(path).resolve()
     stat = path.stat()
     cached = _load_params_file_cached(
         str(path), stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size
     )
-    # These bytes only come from our in-process cache of validated YAML records.
+    # Bytes come only from our in-process cache of validated YAML records.
     return pickle.loads(cached)
 
 
@@ -259,102 +256,55 @@ def _load_params_file_cached(
     )
 
 
-def _params_format_hint(path: Path, text: str) -> str:
-    hint = f"{path}: ligand_params_files expects .tmol YAML."
-    if path.suffix.lower() == ".params" or re.search(
-        r"^(?:NAME|IO_STRING|ATOM|BOND)[ \t]+", text, re.MULTILINE
-    ):
-        hint += " Rosetta .params files are unsupported."
-    return hint
-
-
-def _bonded_records(records):
-    return {str(k): cattr.structure(v, CartRes) for k, v in records.items()}
-
-
 def _load_params_file_uncached(path: Path) -> list["LigandPreparation"]:
-    from tmol_core.ligand._registry import LigandPreparation, _charges_from_rows
+    from tmol_core.ligand._registry import (
+        LigandPreparation,
+        _charges_from_rows,
+        _validate_atom_type_elements,
+    )
 
     text = path.read_text()
     try:
         raw = _safe_load(text)
     except YAMLError as exc:
         raise ValueError(f"{_params_format_hint(path, text)} {exc}") from exc
-
     if not isinstance(raw, dict):
         raise ValueError(
             f"{_params_format_hint(path, text)} Expected mapping at YAML root, "
             f"got {type(raw).__name__}"
         )
-
-    # --- .tmol format version check ---
-    file_version = raw.get("version")
-    if file_version is None:
-        raise ValueError(
-            f"{path}: no 'version' field found for .tmol file. "
-            f"Current format version is {TMOL_FORMAT_VERSION}. "
-            f"Regenerate the file with the current version."
-        )
-    file_version = str(file_version)
-    # Read legacy single-residue bundles as well as complete conjugates. The
-    # majors below are the ones this reader understands; writers always stamp
-    # the current version rather than the lowest that describes the file, so
-    # there is no per-feature minimum to enforce here.
-    file_major = file_version.split(".")[0]
-    if file_major not in {"1", "2", "3", "4", "5"}:
-        raise ValueError(
-            f"{path}: .tmol format version {file_version} is incompatible "
-            f"with the current format version {TMOL_FORMAT_VERSION}. "
-            f"Regenerate the file with the current writer."
-        )
-    if file_version != TMOL_FORMAT_VERSION:
-        logger.info(
-            "%s: .tmol format version %s differs from current %s "
-            "(supported compatibility version)",
-            path,
-            file_version,
-            TMOL_FORMAT_VERSION,
-        )
-
-    if "chemical" not in raw and (
-        "residues" in raw or "residue_params" in raw or "atom_charge_parameters" in raw
-    ):
-        raise ValueError(
-            f"{path}: top-level keys 'residues'/'residue_params'/"
-            "'atom_charge_parameters' indicate the deprecated flat schema. "
-            "Migrate to the nested schema with 'chemical:', 'elec:', and "
-            "'cartbonded:' top-level keys."
-        )
+    _validate_version_and_schema(path, raw)
 
     chem = _mapping_section(raw, "chemical")
     elec = _mapping_section(raw, "elec")
     cart = _mapping_section(raw, "cartbonded")
 
-    res_list = _record_section(chem, "chemical.residues")
-    residues = [_structure_residue(item) for item in res_list]
-    elements = _element_metadata(chem, residues)
+    residues = [
+        _structure_residue(item) for item in _record_section(chem, "chemical.residues")
+    ]
+    elements = chem.get("atom_type_elements")
+    if elements is not None:
+        elements = _validate_atom_type_elements(elements)
+    _require_residues(residues, elements, "atom_type_elements")
 
-    # Bundle-wide additions need not target a residue defined in this file:
-    # a glycan, for example, brings a patch for its canonical ASN partner.
-    # Carry patches once, in file order. Assigning them to individual residue
-    # owners would reorder patches when a bundle's residue order changes.
     residue_names = {r.name for r in residues}
     replacement_baselines, baseline_charges, baseline_cart = _replacement_metadata(
         chem, elec, cart, residues
     )
-    patches = []
+
+    # Carry bundle-wide patches once in file order rather than splitting per owner.
+    patches_list = []
     for item in _record_section(chem, "chemical.adds_patches"):
         patch = cattr.structure(_fill_patch_defaults(item), VariantType)
-        if not residues:
-            raise ValueError("A params bundle with patches must define a residue")
-        patches.append(patch)
+        _require_residues(residues, True, "patches")
+        patches_list.append(patch)
+    patches = tuple(patches_list)
 
     connections = tuple(
         cattr.structure(item, ConnectionCartRes)
         for item in _record_section(cart, "cartbonded.connection_params")
     )
-    if connections and not residues:
-        raise ValueError("A params bundle with connections must define a residue")
+    _require_residues(residues, connections, "connections")
 
     cart_by_res = _bonded_records(_mapping_section(cart, "cartbonded.residue_params"))
     additional_cart = {
@@ -363,8 +313,7 @@ def _load_params_file_uncached(path: Path) -> list["LigandPreparation"]:
         if name not in residue_names
     }
     additional_cart.update(_bonded_records(baseline_cart))
-    if additional_cart and not residues:
-        raise ValueError("A params bundle with bonded parameters must define a residue")
+    _require_residues(residues, additional_cart, "bonded parameters")
 
     charge_rows = (
         cattr.structure(item, PartialCharges)
@@ -378,10 +327,9 @@ def _load_params_file_uncached(path: Path) -> list["LigandPreparation"]:
     if baseline_charges:
         variant_charges_by_res[residues[0].name] = baseline_charges
     for name, atom_charges in charges_by_res.items():
-        base_name = name.partition(":")[0]
         if name not in residue_names:
-            if not residues:
-                raise ValueError("A params bundle with charges must define a residue")
+            _require_residues(residues, True, "charges")
+            base_name = name.partition(":")[0]
             owner = base_name if base_name in residue_names else residues[0].name
             variant_charges_by_res.setdefault(owner, {})[name] = atom_charges
 
@@ -394,66 +342,24 @@ def _load_params_file_uncached(path: Path) -> list["LigandPreparation"]:
                 rt.name,
                 path,
             )
+        is_first = not preps
         preps.append(
             LigandPreparation(
                 residue_type=rt,
                 partial_charges=charges,
                 cartbonded_params=cart_by_res.get(rt.name, _empty_cartres()),
-                atom_type_elements=(elements or None) if not preps else None,
-                adds_patches=tuple(patches) if not preps else (),
+                atom_type_elements=(elements or None) if is_first else None,
+                adds_patches=patches if is_first else (),
                 variant_partial_charges=variant_charges_by_res.get(rt.name),
-                connection_params=connections if not preps else (),
+                connection_params=connections if is_first else (),
                 additional_cartbonded_params=(
-                    (additional_cart or None) if not preps else None
+                    (additional_cart or None) if is_first else None
                 ),
                 baseline_sha256=replacement_baselines.get(rt.name),
             )
         )
     _warn_legacy_conjugate_bonds(path, residues)
     return preps
-
-
-_VARIANT_DEFAULTS: dict[str, Any] = {
-    "remove_atoms": [],
-    "add_atoms": [],
-    "add_atom_aliases": [],
-    "modify_atoms": [],
-    "add_connections": [],
-    "add_bonds": [],
-    "icoors": [],
-    "add_torsions": [],
-    "add_chi_samples": [],
-    "applies_to": {},
-}
-
-
-def _fill_patch_defaults(item: dict[str, Any]) -> dict[str, Any]:
-    """Fill a patch record's optional collections so a terse file still loads."""
-    filled = {**_VARIANT_DEFAULTS, **item}
-    filled["add_bonds"] = [list(b) for b in filled["add_bonds"]]
-    return filled
-
-
-_CART_GROUPS = tuple(field.name for field in attr.fields(CartRes))
-
-
-def _empty_cartres() -> CartRes:
-    """Construct a bonded record with every parameter collection empty."""
-    return CartRes(**dict.fromkeys(_CART_GROUPS, ()))
-
-
-def inject_params_file(
-    param_db: ParameterDatabase,
-    path: str | Path,
-    *,
-    strict_atom_types: bool = False,
-) -> ParameterDatabase:
-    """Load a single ``.tmol`` file and inject it into a ParameterDatabase."""
-    from tmol_core.ligand._registry import _inject_ligand_preparations
-
-    return _inject_ligand_preparations(
-        param_db, load_params_file(path), strict_atom_types=strict_atom_types
-    )
 
 
 def _load_params_files(paths):
@@ -463,6 +369,16 @@ def _load_params_files(paths):
         for path in dict.fromkeys(Path(p) for p in paths)
         for prep in load_params_file(path)
     ]
+
+
+def inject_params_file(
+    param_db: ParameterDatabase,
+    path: str | Path,
+    *,
+    strict_atom_types: bool = False,
+) -> ParameterDatabase:
+    """Load a single ``.tmol`` file and inject it into a ParameterDatabase."""
+    return inject_params_files(param_db, [path], strict_atom_types=strict_atom_types)
 
 
 def inject_params_files(

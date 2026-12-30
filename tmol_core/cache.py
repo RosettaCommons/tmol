@@ -144,7 +144,7 @@ class _AnnotationLRU:
         )
         return self._publish(key, value, attributes, bindings, readiness)
 
-    def _publish(self, key, value, attributes, bindings, readiness):
+    def _publish(self, key, value, attributes, bindings, readiness=()):
         entry = _AnnotationEntry(key, value, attributes, bindings, readiness)
         with self._lock:
             self._invalidate_matching(key)
@@ -164,6 +164,12 @@ class _AnnotationLRU:
             else:
                 self._invalidate_matching(key)
 
+    @staticmethod
+    def _has_cuda_payload(cuda_devs, value, attributes, bindings) -> bool:
+        return cuda_devs is not None and bool(
+            cuda_devs((value, attributes, tuple(v for _, _, v in bindings)))
+        )
+
     def snapshot_host(self):
         cuda_devs = _CUDA_HOOKS.get("cuda_devices")
         with self._lock:
@@ -176,8 +182,9 @@ class _AnnotationLRU:
             bindings = tuple(
                 (t, n, v) for ref, n, v in entry.bindings if (t := ref()) is not None
             )
-            payload = (entry.value, entry.attributes, tuple(v for _, _, v in bindings))
-            if entry.readiness or (cuda_devs is not None and cuda_devs(payload)):
+            if entry.readiness or self._has_cuda_payload(
+                cuda_devs, entry.value, entry.attributes, bindings
+            ):
                 raise ValueError("Only host annotations can be archived")
             result.append(
                 (sources, entry.key.settings, entry.value, entry.attributes, bindings)
@@ -189,16 +196,13 @@ class _AnnotationLRU:
             raise ValueError("Restore host annotations into a fresh cache")
         cuda_devs = _CUDA_HOOKS.get("cuda_devices")
         for sources, settings, value, attributes, bindings in snapshot:
-            if cuda_devs is not None and cuda_devs(
-                (value, attributes, tuple(v for _, _, v in bindings))
-            ):
+            if self._has_cuda_payload(cuda_devs, value, attributes, bindings):
                 raise ValueError("Only host annotations can be restored")
             self._publish(
                 AnnotationKey.from_sources(*sources, settings=settings),
                 value,
                 attributes,
                 tuple((weakref.ref(t), n, v) for t, n, v in bindings),
-                (),
             )
 
     def _invalidate_matching(self, key):
@@ -216,11 +220,9 @@ class _AnnotationLRU:
 
 def _cached_annotation(owner, attribute, key):
     cache = getattr(owner, attribute, None)
-    return (
-        cache.get(key, restore_owner=owner)
-        if isinstance(cache, _AnnotationLRU)
-        else None
-    )
+    if isinstance(cache, _AnnotationLRU):
+        return cache.get(key, restore_owner=owner)
+    return None
 
 
 def _store_annotation(
@@ -357,8 +359,7 @@ class PoseTopologySignature:
             return False
         backend = pose_stack._backend()
         ver = backend.array_version
-        cur_cid = getattr(pose_stack, "_chain_id", None)
-        cid_entry = self.chain_id
+        cur_cid, cid_entry = getattr(pose_stack, "_chain_id", None), self.chain_id
         if (cid_entry is None) != (cur_cid is None):
             return False
         saved = self.arrays
@@ -386,8 +387,7 @@ class PoseTopologySignature:
         if not check_values:
             return False
         if cid_entry is not None:
-            saved = (*saved, cid_entry)
-            current = (*current, cur_cid)
+            saved, current = (*saved, cid_entry), (*current, cur_cid)
         return arrays_equal(backend, tuple(old for old, _ in saved), current)
 
 
@@ -406,10 +406,8 @@ class MoveMapSignature:
         items = []
         for f in attrs.fields(type(move_map)):
             val = getattr(move_map, f.name)
-            if backend.is_array(val):
-                items.append((f.name, True, val, ver(val)))
-            else:
-                items.append((f.name, False, val, None))
+            is_arr = bool(backend.is_array(val))
+            items.append((f.name, is_arr, val, ver(val) if is_arr else None))
         return cls(move_map, tuple(items))
 
     def matches_fast(self, move_map, backend) -> bool:

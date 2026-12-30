@@ -20,6 +20,8 @@ from tmol_core.io.canonical_atom_mapping import (
     map_neutral_terminal_hydrogens,
 )
 
+_CO = default_canonical_ordering()
+
 
 def _reference_map_atoms(co, atom_res_inds, res_names, atom_names, elements):
     mapping_by_res = co.restypes_atom_index_mapping
@@ -47,13 +49,9 @@ def _assert_tuple_equal(got, expected):
 
 
 def _assert_map_result(got, mask, inds, res):
+    exp_res = res if isinstance(res, np.ndarray) else np.asarray(res, dtype=np.int64)
     _assert_tuple_equal(
-        got,
-        (
-            np.asarray(mask, dtype=bool),
-            np.asarray(inds, dtype=np.int64),
-            res if isinstance(res, np.ndarray) else np.asarray(res, dtype=np.int64),
-        ),
+        got, (np.asarray(mask, dtype=bool), np.asarray(inds, dtype=np.int64), exp_res)
     )
 
 
@@ -118,7 +116,7 @@ def _neutral_h_args(
     mask=None,
     copy_valid=True,
 ):
-    count = len(res_ids)
+    n = len(res_ids)
     valid = (
         valid_inds.copy()
         if copy_valid and isinstance(valid_inds, np.ndarray)
@@ -126,71 +124,48 @@ def _neutral_h_args(
     )
     return (
         _as_array(res_ids, np.int64),
-        np.full(count, "ALA", dtype="U4") if res_names is None else res_names,
+        np.full(n, "ALA", dtype="U4") if res_names is None else res_names,
         _as_array(atoms, "U4"),
         (
-            np.full(count, NEUTRAL_TERMINUS_VAR_BASE, dtype=np.int64)
+            np.full(n, NEUTRAL_TERMINUS_VAR_BASE, dtype=np.int64)
             if variants is None
             else variants
         ),
-        np.ones(count, dtype=bool) if mask is None else mask,
+        np.ones(n, dtype=bool) if mask is None else mask,
         valid,
     )
 
 
-def _assert_neutral_h(
-    co,
-    res_ids,
-    atoms,
-    valid_inds,
-    expected,
-    *,
-    res_names=None,
-    variants=None,
-    mask=None,
-):
+def _assert_neutral_h(co, res_ids, atoms, valid_inds, expected, **kwargs):
     got = map_neutral_terminal_hydrogens(
-        co,
-        *_neutral_h_args(
-            res_ids,
-            atoms,
-            valid_inds,
-            res_names=res_names,
-            variants=variants,
-            mask=mask,
-        ),
+        co, *_neutral_h_args(res_ids, atoms, valid_inds, **kwargs)
     )
     assert_array_equal(got, np.asarray(expected, dtype=np.int64), strict=True)
 
 
 def test_map_atoms_to_canonical_matches_reference_on_multichain_and_long_names():
-    co = default_canonical_ordering()
     aas = ["ALA", "ARG", "CYS", "GLY", "HIS", "PRO", "TRP"]
     rows = []
     for res_idx in range(60):
-        aa = aas[res_idx % len(aas)]
-        seen_idx = set()
-        for atom_name, idx in co.restypes_atom_index_mapping[aa].items():
+        aa, seen_idx = aas[res_idx % len(aas)], set()
+        for atom_name, idx in _CO.restypes_atom_index_mapping[aa].items():
             if idx not in seen_idx:
                 seen_idx.add(idx)
                 elem = "H" if atom_name.startswith("H") else atom_name[0]
                 rows.append((res_idx, aa, atom_name, elem))
         rows.append((res_idx, aa, "H_EXTRA", "H"))
 
-    res_inds, res_names, atom_names, elements = zip(*rows)
-    args = (
-        np.array(res_inds, dtype=np.intp),
-        np.array(res_names, dtype="U5"),
-        np.array(atom_names, dtype="U8"),
-        np.array(elements, dtype="U2"),
+    args = tuple(
+        np.array(col, dtype=dt)
+        for col, dt in zip(zip(*rows), (np.intp, "U5", "U8", "U2"))
     )
     _assert_tuple_equal(
-        map_atoms_to_canonical(co, *args), _reference_map_atoms(co, *args)
+        map_atoms_to_canonical(_CO, *args), _reference_map_atoms(_CO, *args)
     )
 
     # Empty input preserves dtypes and shapes.
     e_mask, e_inds, e_res = map_atoms_to_canonical(
-        co, *(np.zeros(0, dtype=dtype) for dtype in (np.int32, "U3", "U4", "U2"))
+        _CO, *(np.zeros(0, dtype=dtype) for dtype in (np.int32, "U3", "U4", "U2"))
     )
     assert e_mask.shape == e_inds.shape == e_res.shape == (0,)
     assert (e_mask.dtype, e_inds.dtype, e_res.dtype) == (bool, np.int64, np.int32)
@@ -199,17 +174,14 @@ def test_map_atoms_to_canonical_matches_reference_on_multichain_and_long_names()
     custom_co = _fake_co(
         {"LIG_LONG_NAME": {"ATOM_LONG_01": 0, "ATOM_LONG_02": 1, "C_α": 2}}
     )
+    custom_args = (
+        np.array([0, 0, 0, 0], dtype=np.int64),
+        np.array(["LIG_LONG_NAME"] * 4),
+        np.array(["ATOM_LONG_01", "ATOM_LONG_02", "C_α", "H_DROP"]),
+        np.array(["C", "N", "C", "H"]),
+    )
     _assert_maps_to(
-        custom_co,
-        (
-            np.array([0, 0, 0, 0], dtype=np.int64),
-            np.array(["LIG_LONG_NAME"] * 4),
-            np.array(["ATOM_LONG_01", "ATOM_LONG_02", "C_α", "H_DROP"]),
-            np.array(["C", "N", "C", "H"]),
-        ),
-        [True, True, True, False],
-        [0, 1, 2],
-        [0, 0, 0],
+        custom_co, custom_args, [True, True, True, False], [0, 1, 2], [0] * 3
     )
 
 
@@ -239,7 +211,6 @@ def test_map_atoms_to_canonical_matches_reference_on_multichain_and_long_names()
 def test_map_atoms_to_canonical_errors_and_precedence(
     res_inds, atom_names, elements, match
 ):
-    co = default_canonical_ordering()
     args = (
         np.array(res_inds, dtype=np.int64),
         np.array(["ALA"] * len(res_inds)),
@@ -247,39 +218,35 @@ def test_map_atoms_to_canonical_errors_and_precedence(
         np.array(elements),
     )
     with pytest.raises(ValueError, match=match):
-        map_atoms_to_canonical(co, *args)
+        map_atoms_to_canonical(_CO, *args)
 
 
 @pytest.mark.parametrize("sorted_residues", [True, False])
 def test_map_neutral_terminal_hydrogens_matches_semantics(sorted_residues):
-    co = default_canonical_ordering()
-    h_idx, h1_idx = _ala_indices(co, "H", "H1")
-    atom_res_inds = np.array([0, 0, 0, 1, 1, 1, 2, 2, 3, 3], dtype=np.int64)
-    res_names = np.array(["ALA"] * 10, dtype="U5")
-    atom_names = np.array(
-        ["H_BAD", "N", "H", "N", "H", "H1", "N", "H", "N", "H"], dtype="U6"
+    h_idx, h1_idx = _ala_indices(_CO, "H", "H1")
+    arrs = (
+        np.array([0, 0, 0, 1, 1, 1, 2, 2, 3, 3], dtype=np.int64),
+        np.array(["ALA"] * 10, dtype="U5"),
+        np.array(["H_BAD", "N", "H", "N", "H", "H1", "N", "H", "N", "H"], dtype="U6"),
+        np.array(
+            [NEUTRAL_TERMINUS_VAR_BASE] * 6 + [0, 0] + [NEUTRAL_TERMINUS_VAR_BASE] * 2,
+            dtype=np.int64,
+        ),
+        np.array(["H", "N", "H", "N", "H", "H", "N", "H", "N", "H"], dtype="U2"),
     )
-    variants = np.array(
-        [NEUTRAL_TERMINUS_VAR_BASE] * 6 + [0, 0] + [NEUTRAL_TERMINUS_VAR_BASE] * 2,
-        dtype=np.int64,
-    )
-    elements = np.array(["H", "N", "H", "N", "H", "H", "N", "H", "N", "H"], dtype="U2")
-
     if not sorted_residues:
         perm = np.array([8, 9, 0, 1, 2, 6, 7, 3, 4, 5])
-        atom_res_inds, res_names, atom_names, variants, elements = (
-            arr[perm]
-            for arr in (atom_res_inds, res_names, atom_names, variants, elements)
-        )
-
+        arrs = tuple(a[perm] for a in arrs)
+    atom_res_inds, res_names, atom_names, variants, elements = arrs
     mask, valid_inds, valid_res = map_atoms_to_canonical(
-        co, atom_res_inds, res_names, atom_names, elements
+        _CO, atom_res_inds, res_names, atom_names, elements
     )
     got = map_neutral_terminal_hydrogens(
-        co, atom_res_inds, res_names, atom_names, variants, mask, valid_inds.copy()
+        _CO, atom_res_inds, res_names, atom_names, variants, mask, valid_inds.copy()
     )
-    h_positions = np.flatnonzero(atom_names[mask] == "H")
-    by_res = {int(valid_res[pos]): int(got[pos]) for pos in h_positions}
+    by_res = {
+        int(valid_res[p]): int(got[p]) for p in np.flatnonzero(atom_names[mask] == "H")
+    }
     assert by_res == {0: h1_idx, 1: h_idx, 2: h_idx, 3: h1_idx}
 
 
@@ -301,39 +268,37 @@ def test_map_atoms_to_canonical_inner_dict_mutation_not_stale():
         map_atoms_to_canonical(co, *args)
 
     res_inds, res_names, _, elements = args
-    _assert_maps_to(
-        co,
-        (res_inds, res_names, np.array(["N", "CB"], dtype="U4"), elements),
-        [True, True],
-        [0, 3],
-        [0, 0],
-    )
+    cb_args = (res_inds, res_names, np.array(["N", "CB"], dtype="U4"), elements)
+    _assert_maps_to(co, cb_args, [True, True], [0, 3], [0, 0])
 
 
 def test_map_neutral_terminal_hydrogens_broadcast_variants():
     """Scalar and length-1 broadcast variants remap all matching neutral H atoms."""
-    co = default_canonical_ordering()
-    n_idx, h1_idx = _ala_indices(co, "N", "H1")
+    n_idx, h1_idx = _ala_indices(_CO, "N", "H1")
     args = _ala_arrays([4, 4, 7, 7], ["N", "H", "N", "H"], ["N", "H", "N", "H"])
     atom_res_inds, res_names, atom_names, _ = args
-    mask, valid_inds, _ = map_atoms_to_canonical(co, *args)
+    mask, valid_inds, _ = map_atoms_to_canonical(_CO, *args)
     expected = [n_idx, h1_idx, n_idx, h1_idx]
-    for variants in (
+    for v in (
         np.array([NEUTRAL_TERMINUS_VAR_BASE], dtype=np.int64),
         np.int64(NEUTRAL_TERMINUS_VAR_BASE),
     ):
-        got = map_neutral_terminal_hydrogens(
-            co, atom_res_inds, res_names, atom_names, variants, mask, valid_inds.copy()
+        _assert_neutral_h(
+            _CO,
+            atom_res_inds,
+            atom_names,
+            valid_inds,
+            expected,
+            res_names=res_names,
+            variants=v,
+            mask=mask,
         )
-        assert_array_equal(got, np.array(expected, dtype=np.int64), strict=True)
 
 
 def test_map_atoms_to_canonical_uint64_and_large_sparse_residue_indices():
     """uint64 and sparse residue indices > 2**63 work without promotion or overflow."""
-    co = default_canonical_ordering()
-    ca_idx, n_idx = _ala_indices(co, "CA", "N")
+    ca_idx, n_idx = _ala_indices(_CO, "CA", "N")
     big = np.uint64(2**63 + 17)
-
     for res_inds, atoms, elems, exp_inds in (
         (np.array([0, 1], dtype=np.uint64), ["CA", "CA"], ["C", "C"], [ca_idx, ca_idx]),
         (
@@ -350,17 +315,16 @@ def test_map_atoms_to_canonical_uint64_and_large_sparse_residue_indices():
         ),
     ):
         _assert_maps_to(
-            co,
+            _CO,
             _ala_arrays(res_inds, atoms, elems),
             [True] * len(atoms),
             exp_inds,
             res_inds,
         )
-
     u64_sparse = np.array([np.uint64(0), big, big], dtype=np.uint64)
     dup_args = _ala_arrays(u64_sparse, ["CA", "N", "N"], ["C", "N", "N"])
     with pytest.raises(ValueError, match=f"residue index {int(big)}"):
-        map_atoms_to_canonical(co, *dup_args)
+        map_atoms_to_canonical(_CO, *dup_args)
 
 
 @pytest.mark.parametrize(
@@ -377,7 +341,6 @@ def test_map_atoms_to_canonical_mismatched_array_lengths_match_baseline(
     res_inds, res_names, atom_names, atom_dtype, elements, expected
 ):
     """Mismatched input lengths follow baseline zip() length semantics."""
-    co = default_canonical_ordering()
     args = (
         np.array(res_inds, dtype=np.int64),
         np.array(res_names, dtype="U4"),
@@ -386,34 +349,31 @@ def test_map_atoms_to_canonical_mismatched_array_lengths_match_baseline(
     )
     if expected is IndexError:
         with pytest.raises(IndexError):
-            map_atoms_to_canonical(co, *args)
+            map_atoms_to_canonical(_CO, *args)
     else:
         exp_mask, exp_atoms, exp_res = expected
-        _assert_maps_to(co, args, exp_mask, _ala_indices(co, *exp_atoms), exp_res)
+        _assert_maps_to(_CO, args, exp_mask, _ala_indices(_CO, *exp_atoms), exp_res)
 
 
 def test_map_atoms_to_canonical_numpy_string_dtype():
     """NumPy 2 StringDType arrays for atom_names / res_names match Unicode behavior."""
-    co = default_canonical_ordering()
     str_dt = np.dtypes.StringDType()
     res_inds, res_names_u, atom_names_u, elements = _ala_arrays(
         [0, 0, 0, 0], ["N", "CA", "C", "O"], ["N", "C", "C", "O"]
     )
-    ref = map_atoms_to_canonical(co, res_inds, res_names_u, atom_names_u, elements)
+    ref = map_atoms_to_canonical(_CO, res_inds, res_names_u, atom_names_u, elements)
     atom_names_s = np.array(["N", "CA", "C", "O"], dtype=str_dt)
-    res_names_s = np.array(["ALA"] * 4, dtype=str_dt)
-    for res_arr in (res_names_u, res_names_s):
+    for res_arr in (res_names_u, np.array(["ALA"] * 4, dtype=str_dt)):
         _assert_tuple_equal(
-            map_atoms_to_canonical(co, res_inds, res_arr, atom_names_s, elements), ref
+            map_atoms_to_canonical(_CO, res_inds, res_arr, atom_names_s, elements), ref
         )
 
 
 def test_map_neutral_terminal_hydrogens_string_residue_ids():
     """Unsorted string residue IDs preserve exact types without int() coercion."""
-    co = default_canonical_ordering()
-    valid_inds = np.array(_ala_indices(co, "H", "H1", "N"), dtype=np.int64)
+    valid_inds = np.array(_ala_indices(_CO, "H", "H1", "N"), dtype=np.int64)
     _assert_neutral_h(
-        co,
+        _CO,
         np.array(["2", "2", "1"], dtype="U4"),
         ["H", "H1", "N"],
         valid_inds,
@@ -430,7 +390,6 @@ def test_map_atoms_to_canonical_large_custom_restype_table_bounds_memory():
     res_names = np.array([f"R{i:04d}" for i in range(n_res)], dtype="U6")
     atom_names = np.array([f"A{i:04d}" for i in range(n_res)], dtype="U6")
     elements = np.full(n_res, "C", dtype="U2")
-
     co = _fake_co(mapping_by_res)
     assert _build_call_lut(mapping_by_res, res_names.tolist()) is None
     _assert_bounded_map(
@@ -444,14 +403,13 @@ def test_map_atoms_to_canonical_large_custom_restype_table_bounds_memory():
 
 def test_map_atoms_to_canonical_masked_array_matches_baseline():
     """MaskedArray inputs must honor masks via baseline fallback, not raw data."""
-    co = default_canonical_ordering()
     res_inds, res_names, masked_atom, heavy_elem = _ala_arrays(
         [0], np.ma.array(["CA"], mask=[True]), ["C"]
     )
     with pytest.raises(ValueError, match="ALA at residue index 0: None"):
-        map_atoms_to_canonical(co, res_inds, res_names, masked_atom, heavy_elem)
+        map_atoms_to_canonical(_CO, res_inds, res_names, masked_atom, heavy_elem)
     _assert_maps_to(
-        co,
+        _CO,
         (res_inds, res_names, masked_atom, np.array(["H"], dtype="U2")),
         [False],
         [],
@@ -464,7 +422,6 @@ def test_map_atoms_to_canonical_long_and_nul_keys_fallback_safely():
     long_key = "X" * 1024
     co_long = _fake_co({"ALA": {"CA": 0, long_key: 1}})
     assert _build_call_lut(co_long.restypes_atom_index_mapping, ["ALA"]) is None
-
     n_atoms = 10_000
     res_inds = np.arange(n_atoms, dtype=np.int64)
     _assert_bounded_map(
@@ -476,13 +433,10 @@ def test_map_atoms_to_canonical_long_and_nul_keys_fallback_safely():
         res_inds,
         5_000_000,
     )
-    _assert_maps_to(
-        co_long,
-        _ala_arrays([0, 1], np.array(["CA", long_key], dtype="U1024"), ["C", "C"]),
-        [True, True],
-        [0, 1],
-        [0, 1],
+    long_args = _ala_arrays(
+        [0, 1], np.array(["CA", long_key], dtype="U1024"), ["C", "C"]
     )
+    _assert_maps_to(co_long, long_args, [True, True], [0, 1], [0, 1])
 
     co_nul = _fake_co({"ALA": {"CA\x00": 0}})
     assert _build_call_lut(co_nul.restypes_atom_index_mapping, ["ALA"]) is None
@@ -493,26 +447,22 @@ def test_map_atoms_to_canonical_long_and_nul_keys_fallback_safely():
 
 def test_map_atoms_to_canonical_wide_elements_bypass_fast_path(monkeypatch):
     """Wide Unicode elements fall back before any codepoint scan on ordinary mappings."""
-    co = default_canonical_ordering()
     count = 128
     wide_elems = np.full(count, "C", dtype="U4096")
     assert not cam._is_native_valid_unicode(
         wide_elems, max_itemsize=cam._MAX_FAST_U_ITEMSIZE
     )
-
-    called = []
-    orig_baseline = cam._map_atoms_to_canonical_baseline
+    called, orig_baseline = [], cam._map_atoms_to_canonical_baseline
     monkeypatch.setattr(
         cam,
         "_map_atoms_to_canonical_baseline",
-        lambda *args, **kwargs: (called.append(True), orig_baseline(*args, **kwargs))[
-            1
-        ],
+        lambda *a, **k: (called.append(True), orig_baseline(*a, **k))[1],
     )
-    wide_args = _repeated_ala(count, elements=wide_elems)
-    (ca_idx,) = _ala_indices(co, "CA")
+    wide_args, (ca_idx,) = _repeated_ala(count, elements=wide_elems), _ala_indices(
+        _CO, "CA"
+    )
     _assert_maps_to(
-        co,
+        _CO,
         wide_args,
         np.ones(count, dtype=bool),
         np.full(count, ca_idx, dtype=np.int64),
@@ -523,8 +473,7 @@ def test_map_atoms_to_canonical_wide_elements_bypass_fast_path(monkeypatch):
 
 def test_map_neutral_terminal_hydrogens_masked_stringdtype_and_structured():
     """MaskedArray, StringDType(na_object=None), and structured res IDs use baseline."""
-    co = default_canonical_ordering()
-    h_idx, h1_idx, n_idx = _ala_indices(co, "H", "H1", "N")
+    h_idx, h1_idx, n_idx = _ala_indices(_CO, "H", "H1", "N")
     res_names = np.array(["ALA"] * 3, dtype="U4")
     variants = np.full(3, NEUTRAL_TERMINUS_VAR_BASE, dtype=np.int64)
     mask = np.array([True, True, True], dtype=bool)
@@ -551,7 +500,7 @@ def test_map_neutral_terminal_hydrogens_masked_stringdtype_and_structured():
         ),
     ):
         _assert_neutral_h(
-            co,
+            _CO,
             res_ids,
             atoms,
             inds,
@@ -601,38 +550,35 @@ def test_map_atoms_to_canonical_custom_mapping_bool_and_150k_dict():
 
 def test_map_atoms_and_neutral_h_strict_ndarray_timedelta_and_list_variants():
     """chararray, timedelta64, U1024 neutral-H, and list variants match baseline."""
-    co = default_canonical_ordering()
-    ca_idx, h_idx, h1_idx, n_idx = _ala_indices(co, "CA", "H", "H1", "N")
-
+    ca_idx, h_idx, h1_idx, n_idx = _ala_indices(_CO, "CA", "H", "H1", "N")
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", DeprecationWarning)
         char_res = np.char.array(["ALA ", "ALA"])
-        char_at = np.char.array(["CA", "N"])
-        char_nh_at = np.char.array(["H ", "N"])
+        char_at, char_nh_at = np.char.array(["CA", "N"]), np.char.array(["H ", "N"])
 
     char_args = _ala_arrays([0, 0], char_at, ["C", "N"], res_names=char_res)
     with pytest.raises(ValueError, match="ALA  at residue index 0: CA"):
-        map_atoms_to_canonical(co, *char_args)
-
-    _assert_neutral_h(co, [0, 0], char_nh_at, [h_idx, n_idx], [h1_idx, n_idx])
+        map_atoms_to_canonical(_CO, *char_args)
+    _assert_neutral_h(_CO, [0, 0], char_nh_at, [h_idx, n_idx], [h1_idx, n_idx])
 
     td_res = np.array([0, 1], dtype="timedelta64[D]")
     _assert_maps_to(
-        co,
+        _CO,
         _ala_arrays(td_res, ["CA", "CA"], ["C", "C"]),
         [True, True],
-        [ca_idx, ca_idx],
+        [ca_idx] * 2,
         td_res,
     )
 
     n_atoms = 10_000
-    wide_at = np.full(n_atoms, "N", dtype="U1024")
-    wide_at[0] = "H"
-    wide_inds = np.full(n_atoms, n_idx, dtype=np.int64)
-    wide_inds[0] = h_idx
+    wide_at, wide_inds = np.full(n_atoms, "N", dtype="U1024"), np.full(
+        n_atoms, n_idx, dtype=np.int64
+    )
+    wide_at[0], wide_inds[0] = "H", h_idx
     got_wide, peak = _measure_peak(
         lambda: map_neutral_terminal_hydrogens(
-            co, *_neutral_h_args(np.arange(n_atoms, dtype=np.int64), wide_at, wide_inds)
+            _CO,
+            *_neutral_h_args(np.arange(n_atoms, dtype=np.int64), wide_at, wide_inds),
         )
     )
     assert int(got_wide[0]) == h1_idx and peak < 5_000_000
@@ -641,7 +587,7 @@ def test_map_atoms_and_neutral_h_strict_ndarray_timedelta_and_list_variants():
         [0], ["H"], [h_idx], variants=[NEUTRAL_TERMINUS_VAR_BASE]
     )
     with pytest.raises(TypeError):
-        map_neutral_terminal_hydrogens(co, *list_var_args)
+        map_neutral_terminal_hydrogens(_CO, *list_var_args)
 
     overlay_names = np.array([67], dtype="<u4").view(np.dtype((">U1", [("x", "<u4")])))
     co_overlay = _fake_co({"A": {"C": 7}})
@@ -655,8 +601,9 @@ def test_map_atoms_and_neutral_h_strict_ndarray_timedelta_and_list_variants():
         tmp.flush()
         mm1, mm2 = mmap.mmap(tmp.fileno(), 0), mmap.mmap(tmp.fileno(), 0)
         try:
-            x = np.frombuffer(mm1, dtype=np.int64)
-            y = np.frombuffer(mm2, dtype=np.int64)
+            x, y = np.frombuffer(mm1, dtype=np.int64), np.frombuffer(
+                mm2, dtype=np.int64
+            )
             res = map_neutral_terminal_hydrogens(
                 co_alias,
                 *_neutral_h_args(

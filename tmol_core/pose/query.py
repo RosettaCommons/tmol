@@ -37,22 +37,15 @@ def torsion_requests(
 ):  # noqa: C901
     """Expand a selection into ``(pose, block, torsion index, name)`` tuples."""
     bti = to_numpy(block_type_ind)
-    n_poses, max_n_blocks = bti.shape
-    pl = _as_list(poses, range(n_poses))
-    bl = _as_list(blocks, range(max_n_blocks))
+    n_poses, n_blocks = bti.shape
+    pl, bl = _as_list(poses, range(n_poses)), _as_list(blocks, range(n_blocks))
     nl = None if names is None else _as_list(names, ())
-    paired = (
-        poses is not None
-        and blocks is not None
-        and not _is_scalar(poses)
-        and not _is_scalar(blocks)
+    paired = not (
+        poses is None or blocks is None or _is_scalar(poses) or _is_scalar(blocks)
     )
-    if paired:
-        if len(pl) != len(bl):
-            raise ValueError("poses and blocks must be the same length")
-        pairs = list(zip(pl, bl))
-    else:
-        pairs = [(p, b) for p in pl for b in bl]
+    if paired and len(pl) != len(bl):
+        raise ValueError("poses and blocks must be the same length")
+    pairs = list(zip(pl, bl)) if paired else [(p, b) for p in pl for b in bl]
     if not pairs:
         return []
     paired_names = nl is not None and len(nl) == len(pairs) > 1
@@ -65,22 +58,20 @@ def torsion_requests(
         bt_inds = bti[p, b].tolist() if paired else bti[np.ix_(p, b)].ravel().tolist()
 
     requests, cache_bt = [], {}
-    append = requests.append
     for i, ((pose, block), bt_ind) in enumerate(zip(pairs, bt_inds)):
         if bt_ind == -1:
             if blocks is None:
                 continue
             raise ValueError(f"block {block} of pose {pose} is not a real block")
-        if bt_ind not in cache_bt:
+        if (entry := cache_bt.get(bt_ind)) is None:
             bt = active_types[bt_ind]
             inds = getattr(bt, "torsion_to_tidx", None)
             if inds is None:
-                inds = {tor.name: j for j, tor in enumerate(bt.torsions)}
-            cache_bt[bt_ind] = (inds, tuple(inds.items()))
-        tor_inds, all_tors = cache_bt[bt_ind]
+                inds = {t.name: j for j, t in enumerate(bt.torsions)}
+            entry = cache_bt[bt_ind] = (inds, tuple(inds.items()))
+        tor_inds, all_tors = entry
         if nl is None:
-            for name, tidx in all_tors:
-                append((pose, block, tidx, name))
+            requests.extend((pose, block, tidx, name) for name, tidx in all_tors)
             continue
         for name in (nl[i],) if paired_names else nl:
             if (tidx := tor_inds.get(name)) is None:
@@ -89,7 +80,7 @@ def torsion_requests(
                 raise ValueError(
                     f"block type {active_types[bt_ind].name} has no torsion {name!r}"
                 )
-            append((pose, block, tidx, name))
+            requests.append((pose, block, tidx, name))
     return requests
 
 
@@ -114,13 +105,7 @@ def format_named_torsions(requests, values, shape, poses, blocks, names):
 
 
 def named_torsions_from_pose(
-    pose_stack,
-    block_type_ind_host,
-    poses,
-    blocks,
-    names,
-    degrees: bool,
-    measure_fn,
+    pose_stack, block_type_ind_host, poses, blocks, names, degrees: bool, measure_fn
 ):
     bts = pose_stack.packed_block_types.active_block_types
     reqs = torsion_requests(bts, block_type_ind_host, poses, blocks, names)
@@ -131,8 +116,7 @@ def named_torsions_from_pose(
 
 
 def _type_row(types: Array, pose_index: int, be=None) -> np.ndarray:
-    be = backend_for_array(types) if be is None else be
-    return be.to_numpy(types[pose_index])
+    return (backend_for_array(types) if be is None else be).to_numpy(types[pose_index])
 
 
 def _bti_row(types: Array, pose_index: int, be) -> np.ndarray:
@@ -143,16 +127,24 @@ def _bti_row(types: Array, pose_index: int, be) -> np.ndarray:
     )
 
 
+def _idx_array(arr: Any, dev: Any, be: Any) -> Array:
+    return be.from_numpy(np.asarray(arr, np.int32), device=dev, dtype=be.idx_dtype)
+
+
 def get_sequence(pose_stack: PoseStack, pose: int = 0) -> str:
     """One-letter sequence of one pose's real (non-padding) blocks."""
     bts = pose_stack.packed_block_types.active_block_types
-    row = _type_row(pose_stack.block_type_ind, pose).tolist()
-    return "".join(_three2one(bts[i].name3) or "X" for i in row if i >= 0)
+    return "".join(
+        _three2one(bts[i].name3) or "X"
+        for i in _type_row(pose_stack.block_type_ind, pose).tolist()
+        if i >= 0
+    )
 
 
-def _type_mask(pose_stack: PoseStack, flags: Sequence[bool]) -> Array:
+def _type_mask(pose_stack: PoseStack, pred) -> Array:
     bti = pose_stack.block_type_ind
     be = backend_for_array(bti)
+    flags = [pred(bt) for bt in pose_stack.packed_block_types.active_block_types]
     tbl = be.from_numpy(
         np.asarray(flags, bool), device=pose_stack.device, dtype=be.dtype("bool")
     )
@@ -161,15 +153,13 @@ def _type_mask(pose_stack: PoseStack, flags: Sequence[bool]) -> Array:
 
 def get_ligand_mask(pose_stack: PoseStack) -> Array:
     """Boolean mask shaped ``[n_poses, max_n_blocks]`` for non-polymer blocks."""
-    bts = pose_stack.packed_block_types.active_block_types
-    return _type_mask(pose_stack, [not bt.properties.polymer.is_polymer for bt in bts])
+    return _type_mask(pose_stack, lambda bt: not bt.properties.polymer.is_polymer)
 
 
 def get_polymer_type_mask(pose_stack: PoseStack, polymer_type: str | None) -> Array:
     """Boolean mask shaped ``[n_poses, max_n_blocks]`` matching ``polymer_type``."""
-    bts = pose_stack.packed_block_types.active_block_types
     return _type_mask(
-        pose_stack, [bt.properties.polymer.polymer_type == polymer_type for bt in bts]
+        pose_stack, lambda bt: bt.properties.polymer.polymer_type == polymer_type
     )
 
 
@@ -178,8 +168,11 @@ def metal_blocks(pose_stack: PoseStack, pose: int) -> list[int]:
     bts = pose_stack.packed_block_types.active_block_types
     if not any(bt.metal_sites for bt in bts):
         return []
-    row = _type_row(pose_stack.block_type_ind, pose)
-    return [b for b, i in enumerate(row) if i >= 0 and bts[int(i)].metal_sites]
+    return [
+        b
+        for b, i in enumerate(_type_row(pose_stack.block_type_ind, pose))
+        if i >= 0 and bts[int(i)].metal_sites
+    ]
 
 
 def residue_label(pose_stack: PoseStack, pose: int, block: int) -> str:
@@ -200,12 +193,16 @@ def atom_label(pose_stack: PoseStack, pose: int, atom: int) -> str:
     )
 
 
-def _selection_range(field, numbers, codes=None):
-    """Match an inclusive pose range or an author residue range with insertions."""
+def _selection_range(field, numbers, codes=None, *, chains=False):
+    """Match a pose range, chain set, or author residue range with insertions."""
     negate, spec = field.startswith("~"), field.removeprefix("~")
     if spec == "*":
-        return np.full(numbers.shape, not negate, dtype=bool)
-    if codes is None:
+        return np.full(numbers.shape, not negate, bool)
+    if chains:
+        if not spec.isascii() or not spec.isalnum():
+            raise ValueError(f"invalid chains field: {field!r}")
+        sel = numbers == spec if len(spec) == 1 else np.isin(numbers, list(spec))
+    elif codes is None:
         lo, dash, hi = spec.partition("-")
         hi = hi if dash else lo
         if not lo.isdecimal() or not hi.isdecimal():
@@ -223,37 +220,15 @@ def _selection_range(field, numbers, codes=None):
     return ~sel if negate else sel
 
 
-def _selection_chains(field: str, labels: np.ndarray) -> np.ndarray:
-    neg, spec = field.startswith("~"), field.removeprefix("~")
-    if spec == "*":
-        return np.full(labels.shape, not neg, dtype=bool)
-    if not spec.isascii() or not spec.isalnum():
-        raise ValueError(f"invalid chains field: {field!r}")
-    sel = labels == spec if len(spec) == 1 else np.isin(labels, list(spec))
-    return ~sel if neg else sel
-
-
 def select_blocks_from_pose_stack(
     pose_stack: PoseStack, selection_string: str
 ) -> Array:
-    """Select real blocks by pose index, PDB chain and author residue number.
-
-    Each clause is ``[poses,chains,residues]``. Join clauses with commas for
-    their union. In any field, ``*`` means all and ``~`` negates a selection.
-    Pose indices start at zero. Pose and residue ranges include both ends.
-
-    For example, ``[0,AB,5],[1,~C,10-20]`` selects residue 5 on chains A
-    and B of pose 0 and residues 10 through 20 outside chain C of pose 1.
-    A bare residue number excludes insertions. The range ``12-12B`` includes
-    12, 12A and 12B, while ``12-13`` includes all insertions between 12 and 13.
-
-    The Boolean result has shape ``[n_poses, max_n_blocks]`` on the pose device.
-    """
+    """Select real blocks by ``[poses,chains,residues]`` clauses (comma-unioned, ``*``/``~``)."""
     stripped = selection_string.strip()
     if not _SELECTION_STRING.fullmatch(stripped):
         raise ValueError(f"invalid selection string: {selection_string!r}")
     pdb = pose_stack.pdb_info
-    mask = np.zeros((pose_stack.n_poses, pose_stack.max_n_blocks), dtype=bool)
+    mask = np.zeros((pose_stack.n_poses, pose_stack.max_n_blocks), bool)
     for clause in _SELECTION_CLAUSE.findall(stripped):
         if len(fields := clause.split(",")) != 3:
             raise ValueError(
@@ -266,12 +241,11 @@ def select_blocks_from_pose_stack(
             rows = _selection_range(poses, np.arange(pose_stack.n_poses))
             if not rows.any():
                 continue
-        mask[rows] |= _selection_chains(chains, pdb.chain_labels[rows]) & (
-            _selection_range(
-                residues, pdb.residue_labels[rows], pdb.residue_insertion_codes[rows]
-            )
+        mask[rows] |= _selection_range(
+            chains, pdb.chain_labels[rows], chains=True
+        ) & _selection_range(
+            residues, pdb.residue_labels[rows], pdb.residue_insertion_codes[rows]
         )
-    # PDB labels live on the host. Exclude padding on device to avoid a readback.
     types = pose_stack.block_type_ind
     return backend_for_array(types).from_numpy(mask, device=pose_stack.device) & (
         types >= 0
@@ -280,18 +254,19 @@ def select_blocks_from_pose_stack(
 
 def _num_info(dt: np.dtype, kind: str):
     """Return integer (``'i'``) or floating (``'f'``) info for NumPy and ml_dtypes."""
-    if dt.kind in ("i", "u") if kind == "i" else dt.kind == "f":
+    fn = "iinfo" if kind == "i" else "finfo"
+    if dt.kind in ("iu" if kind == "i" else "f"):
         try:
-            return (np.iinfo if kind == "i" else np.finfo)(dt)
+            return getattr(np, fn)(dt)
         except ValueError:
             pass
     if dt.kind == "V" or (kind == "f" and dt.kind == "f"):
         try:
             import ml_dtypes
 
-            return (ml_dtypes.iinfo if kind == "i" else ml_dtypes.finfo)(dt)
+            return getattr(ml_dtypes, fn)(dt)
         except (ImportError, ValueError, TypeError):
-            return None
+            pass
     return None
 
 
@@ -301,7 +276,7 @@ def _float_neg_zero_spec(float_dtype: np.dtype):
     if width not in (1, 2, 4, 8):
         raise TypeError(f"unsupported floating dtype width: {float_dtype}")
     udt = np.dtype(f"u{width}")
-    pz, nz = np.asarray(0.0, dtype=float_dtype), np.asarray(-0.0, dtype=float_dtype)
+    pz, nz = np.asarray(0.0, float_dtype), np.asarray(-0.0, float_dtype)
     pz_b, nz_b = udt.type(pz.view(udt).item()), udt.type(nz.view(udt).item())
     return udt, pz_b, nz_b, bool(nz_b != pz_b and np.isfinite(nz.astype(np.float64)))
 
@@ -326,21 +301,42 @@ def _canonical_float_bits(arr: Any, finfo, dt: np.dtype | None = None, is_jax=Fa
     return xp.where(bits == nz_b, pz_b, bits) if has_nz else bits
 
 
-def _exact_float_cast(raw: np.ndarray, float_dtype: np.dtype, finfo):
-    """Cast integer labels to float_dtype and flag exact round-trip entries."""
+def _exact_float_cast(raw: np.ndarray, qdt: np.dtype):
+    """Resolve real float info for ``qdt`` and return exact-cast mask and cast array."""
+    fdt = np.empty((), dtype=qdt).real.dtype if qdt.kind == "c" else qdt
+    if (finfo := _num_info(fdt, "f")) is None:
+        raise TypeError(f"unsupported residue_numbers dtype: {qdt}")
     f64_raw = raw.astype(np.float64)
     in_f = (f64_raw >= float(finfo.min)) & (f64_raw <= float(finfo.max))
-    cast_f = np.where(in_f, raw, 0).astype(float_dtype)
+    cast_f = np.where(in_f, raw, 0).astype(fdt)
     f64 = cast_f.astype(np.float64)
     rt_dt = np.uint64 if raw.dtype.kind == "u" else np.int64
     b = np.iinfo(rt_dt)
     in_b = in_f & np.isfinite(f64) & (f64 >= float(b.min)) & (f64 < float(b.max + 1))
-    return in_b & (np.where(in_b, f64, 0.0).astype(rt_dt) == raw), cast_f
+    exact = in_b & (np.where(in_b, f64, 0.0).astype(rt_dt) == raw)
+    return exact, cast_f, fdt, finfo
 
 
-def _real_float_dtype(dt: np.dtype):
-    rdt = np.empty((), dtype=dt).real.dtype if dt.kind == "c" else dt
-    return rdt, _num_info(rdt, "f")
+def _exact_raw_cast(raw: np.ndarray, qdt: np.dtype):
+    """Cast integer host labels into ``qdt`` (or real float dtype) with an exactness mask."""
+    if qdt.kind == "b":
+        exact = (raw == 0) | (raw == 1)
+        return exact, np.where(exact, raw, 0).astype(np.bool_), None
+    if (ii := _num_info(qdt, "i")) is not None:
+        lo, hi, rk = int(ii.min), int(ii.max), raw.dtype.kind
+        if rk == "u":
+            exact = (
+                np.zeros(raw.shape, bool)
+                if hi < 0
+                else (raw >= np.uint64(max(0, lo))) & (raw <= np.uint64(hi))
+            )
+        elif rk == "i":
+            exact = (raw >= max(lo, -(1 << 63))) & (raw <= min(hi, (1 << 63) - 1))
+        else:
+            exact = np.ones(raw.shape, bool)
+        return exact, np.where(exact, raw, 0).astype(qdt), None
+    exact, cast_f, fdt, fi = _exact_float_cast(raw, qdt)
+    return exact, cast_f, (fdt, fi)
 
 
 def _exact_label_equal(raw: np.ndarray, q: np.ndarray) -> np.ndarray:
@@ -355,26 +351,18 @@ def _exact_label_equal(raw: np.ndarray, q: np.ndarray) -> np.ndarray:
             u, s = (a, b) if a.dtype.kind == "u" else (b, a)
             return (s >= 0) & (u == np.where(s >= 0, s, 0).astype(np.uint64))
         return a == b
-    fdt, fi = _real_float_dtype(qdt)
-    if fi is not None:
-        exact, cast_f = _exact_float_cast(raw, fdt, fi)
-        q_re = q.real if qdt.kind == "c" else q
-        eq = exact & (
-            _canonical_float_bits(cast_f, fi) == _canonical_float_bits(q_re, fi)
-        )
-        if qdt.kind == "c":
-            eq &= _canonical_float_bits(q.imag, fi) == _float_neg_zero_spec(fdt)[1]
-        return eq
-    raise TypeError(f"unsupported residue_numbers dtype: {qdt}")
+    exact, cast_f, fdt, fi = _exact_float_cast(raw, qdt)
+    q_re = q.real if qdt.kind == "c" else q
+    eq = exact & (_canonical_float_bits(cast_f, fi) == _canonical_float_bits(q_re, fi))
+    if qdt.kind == "c":
+        eq &= _canonical_float_bits(q.imag, fi) == _float_neg_zero_spec(fdt)[1]
+    return eq
 
 
 def _traced_first_match(matches: Array, n_blocks: int, dev, be) -> Array:
-    def to_i(x):
-        return be.from_numpy(np.asarray(x, np.int32), device=dev, dtype=be.idx_dtype)
-
-    sent = to_i(n_blocks)
-    first = be.amin(be.where(matches, to_i(np.arange(n_blocks)), sent), -1)
-    return be.where(first < sent, first, to_i(-1))
+    sent, iota = _idx_array(n_blocks, dev, be), _idx_array(np.arange(n_blocks), dev, be)
+    first = be.amin(be.where(matches, iota, sent), -1)
+    return be.where(first < sent, first, _idx_array(-1, dev, be))
 
 
 def _block_for_residue_label(
@@ -414,11 +402,7 @@ def _block_for_residue_label(
 def block_for_residue_label(
     pose_stack: PoseStack, pose_index: int, chain: str, residue_id: str
 ) -> int:
-    """Block index of one ``(chain, author residue label)``.
-
-    Requires a concrete ``pose_stack.block_type_ind``; use
-    :func:`blocks_for_residue_labels` for traced poses inside ``jax.jit``.
-    """
+    """Block index of one ``(chain, author residue label)``."""
     return _block_for_residue_label(pose_stack, pose_index, chain, residue_id)
 
 
@@ -433,55 +417,31 @@ def blocks_for_residue_labels(
     traced, n_blk = be.is_tracer(residue_numbers), int(types.shape[1])
     if traced:
         q = be.from_numpy(residue_numbers, device=dev)
+    elif be.name == "jax":
+        q = np.asarray(residue_numbers)
     else:
-        q = (
-            np.asarray(residue_numbers)
-            if be.name == "jax"
-            else be.to_numpy(residue_numbers)
-        )
+        q = be.to_numpy(residue_numbers)
     if not traced and not be.is_tracer(types):
         m = (
             (_bti_row(types, pose_index, be) >= 0)
             & _exact_label_equal(raw, q[..., None])
             & chain_mask
         )
-        blks = np.where(m.any(axis=-1), m.argmax(axis=-1), -1)
-        return be.from_numpy(blks, device=dev, dtype=be.idx_dtype)
-    if n_blk == 0:
         return be.from_numpy(
-            np.full(q.shape, -1, np.int32), device=dev, dtype=be.idx_dtype
+            np.where(m.any(-1), m.argmax(-1), -1), device=dev, dtype=be.idx_dtype
         )
+    if not n_blk:
+        return _idx_array(np.full(q.shape, -1, np.int32), dev, be)
     real = types[pose_index] >= 0
     if not traced:
         hm = chain_mask & _exact_label_equal(raw, q[..., None])
         return _traced_first_match(real & be.from_numpy(hm, device=dev), n_blk, dev, be)
-
     qdt = np.dtype(q.dtype)
-    fdt, fi = _real_float_dtype(qdt)
-    if qdt.kind == "b":
-        exact = (raw == 0) | (raw == 1)
-        safe = np.where(exact, raw, 0).astype(np.bool_)
-    elif (ii := _num_info(qdt, "i")) is not None:
-        lo, hi = int(ii.min), int(ii.max)
-        if raw.dtype.kind == "u":
-            exact = (
-                np.zeros(raw.shape, bool)
-                if hi < 0
-                else (raw >= np.uint64(max(0, lo))) & (raw <= np.uint64(hi))
-            )
-        elif raw.dtype.kind == "i":
-            if lo >= 0:
-                nn = raw >= 0
-                exact = nn if hi >= np.iinfo(np.int64).max else nn & (raw <= hi)
-            else:
-                exact = (raw >= lo) & (raw <= hi)
-        else:
-            exact = np.ones(raw.shape, bool)
-        safe = np.where(exact, raw, 0).astype(qdt)
-    elif fi is not None:
-        exact, cast_f = _exact_float_cast(raw, fdt, fi)
+    exact, safe, fspec = _exact_raw_cast(raw, qdt)
+    if fspec is not None:
+        fdt, fi = fspec
         if be.name == "jax":
-            safe = _canonical_float_bits(np.where(exact, cast_f, np.zeros((), fdt)), fi)
+            safe = _canonical_float_bits(np.where(exact, safe, np.zeros((), fdt)), fi)
             if qdt.kind == "c":
                 import jax.numpy as jnp
 
@@ -493,36 +453,38 @@ def blocks_for_residue_labels(
             else:
                 q = _canonical_float_bits(q, fi, fdt, True)
         else:
-            vals = cast_f.astype(qdt) if qdt.kind == "c" else cast_f
-            safe = np.where(exact, vals, np.zeros((), dtype=qdt))
-    else:
-        raise TypeError(f"unsupported residue_numbers dtype: {qdt}")
-    m = (
-        real
-        & be.from_numpy(chain_mask & exact, device=dev)
-        & (be.from_numpy(safe, device=dev) == q[..., None])
-    )
+            vals = safe.astype(qdt) if qdt.kind == "c" else safe
+            safe = np.where(exact, vals, np.zeros((), qdt))
+    cm = be.from_numpy(chain_mask & exact, device=dev)
+    m = real & cm & (be.from_numpy(safe, device=dev) == q[..., None])
     return _traced_first_match(m, n_blk, dev, be)
 
 
-def _atom_triple_np(ps, bti, pi, cid, rid, aid):
-    blk = _block_for_residue_label(ps, pi, cid, rid, bti_row=bti[pi])
-    bt = ps.packed_block_types.active_block_types[int(bti[pi, blk])]
-    if aid not in bt.atom_to_idx:
-        raise ValueError(
-            f"residue type {bt.name} (chain {cid!r} residue {rid!r} in pose {pi}) has no atom {aid!r}"
-        )
-    return np.array([pi, blk, bt.atom_to_idx[aid]], dtype=np.int32)
+def _atom_triples(
+    pose_stack: PoseStack, atoms: Sequence[tuple[int, str, str, str]], single=False
+) -> Array:
+    be = backend_for_array(pose_stack.block_type_ind)
+    bti = be.to_numpy(pose_stack.block_type_ind)
+
+    def _one(pi, cid, rid, aid):
+        blk = _block_for_residue_label(pose_stack, pi, cid, rid, bti_row=bti[pi])
+        bt = pose_stack.packed_block_types.active_block_types[int(bti[pi, blk])]
+        if aid not in bt.atom_to_idx:
+            raise ValueError(
+                f"residue type {bt.name} (chain {cid!r} residue {rid!r} in pose {pi}) has no atom {aid!r}"
+            )
+        return np.array([pi, blk, bt.atom_to_idx[aid]], np.int32)
+
+    arr = np.stack([_one(*lbl) for lbl in atoms])
+    out = arr[0] if single else arr
+    return be.from_numpy(out, device=pose_stack.device, dtype=be.dtype("int32"))
 
 
 def atom_for_residue_label(
     pose_stack: PoseStack, pose_ind: int, chain_id: str, res_id: str, atom_id: str
 ) -> Array:
     """``[pose, block, atom]`` triple for one atom addressed in PDB space."""
-    be = backend_for_array(pose_stack.block_type_ind)
-    bti = be.to_numpy(pose_stack.block_type_ind)
-    t = _atom_triple_np(pose_stack, bti, pose_ind, chain_id, res_id, atom_id)
-    return be.from_numpy(t, device=pose_stack.device, dtype=be.dtype("int32"))
+    return _atom_triples(pose_stack, ((pose_ind, chain_id, res_id, atom_id),), True)
 
 
 def constraint_atoms_for_labels(
@@ -531,10 +493,7 @@ def constraint_atoms_for_labels(
     """``[len(atoms), 3]`` int32 atom indices for one constraint in PDB space."""
     if not 1 <= len(atoms) <= 4:
         raise ValueError(f"atoms must specify 1 to 4 atoms, got {len(atoms)}")
-    be = backend_for_array(pose_stack.block_type_ind)
-    bti = be.to_numpy(pose_stack.block_type_ind)
-    idx = np.stack([_atom_triple_np(pose_stack, bti, *lbl) for lbl in atoms])
-    return be.from_numpy(idx, device=pose_stack.device, dtype=be.dtype("int32"))
+    return _atom_triples(pose_stack, atoms)
 
 
 def get_torsion_names(pose_stack: PoseStack, pose: int, block: int) -> list[str]:
@@ -565,18 +524,19 @@ def _torsion_requests(
     return torsion_requests(bts, pose_stack.block_type_ind, poses, blocks, names)
 
 
-def _resolve_uaid(pose_stack: PoseStack, pose: int, block: int, uaid: Any) -> int:
-    """Flat ``(pose, atom)`` coordinate index for a uaid, or ``-1``."""
-    ps = pose_stack
-    return resolve_atom_id(
-        pose,
-        block,
-        uaid,
+def _topo(ps: PoseStack):
+    return (
         ps.block_type_ind,
         ps.block_coord_offset,
         ps.inter_residue_connections,
         ps.packed_block_types.atom_downstream_of_conn,
-        ps.max_n_pose_atoms,
+    )
+
+
+def _resolve_uaid(pose_stack: PoseStack, pose: int, block: int, uaid: Any) -> int:
+    """Flat ``(pose, atom)`` coordinate index for a uaid, or ``-1``."""
+    return resolve_atom_id(
+        pose, block, uaid, *_topo(pose_stack), pose_stack.max_n_pose_atoms
     )
 
 
@@ -584,16 +544,13 @@ def _measure_torsions(
     ps: PoseStack, requests: Sequence[Any], degrees: bool
 ) -> np.ndarray:
     if not requests:
-        return np.empty(0, dtype=np.float64)
-    be, pbt = backend_for_array(ps.coords), ps.packed_block_types
+        return np.empty(0, np.float64)
+    be, bts = (
+        backend_for_array(ps.coords),
+        ps.packed_block_types.active_block_types,
+    )
     inds = torsion_atom_indices(
-        pbt.active_block_types,
-        requests,
-        be.to_numpy(ps.block_type_ind),
-        be.to_numpy(ps.block_coord_offset),
-        be.to_numpy(ps.inter_residue_connections),
-        be.to_numpy(pbt.atom_downstream_of_conn),
-        ps.max_n_pose_atoms,
+        bts, requests, *map(be.to_numpy, _topo(ps)), ps.max_n_pose_atoms
     )
     return _measure_torsion_indices(ps, inds, degrees)
 

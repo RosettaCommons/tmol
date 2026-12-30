@@ -38,20 +38,12 @@ from .live_lk_ball import (
     _lk_ball_term,
     _rescale_reference_waters,
 )
-from .potentials.compiled import (
-    bspline_prefilter_3d_inplace as _bspline_prefilter_3d_inplace,
-    build_grid as _build_grid_op,
-)
+from .potentials import compiled as _ops
 
-DEFAULT_VOXEL_SPACING = 0.25
-DEFAULT_BBOX_PADDING = 4.0
-_SERIALIZATION_VERSION = 3
-OUT_OF_BOUNDS_PENALTY = 50.0
-GRID_LK_BALL_WATER_DISTANCE = 2.65
-GRID_LK_BALL_FADE = 1.0
-_FP8_E4M3_MAX = 448.0
-_FP16_MAX = 65504.0
-_GPU_GEMM_MAX_AXIS = 192
+DEFAULT_VOXEL_SPACING, DEFAULT_BBOX_PADDING = 0.25, 4.0
+_SERIALIZATION_VERSION, OUT_OF_BOUNDS_PENALTY = 3, 50.0
+GRID_LK_BALL_WATER_DISTANCE, GRID_LK_BALL_FADE = 2.65, 1.0
+_FP8_E4M3_MAX, _FP16_MAX, _GPU_GEMM_MAX_AXIS = 448.0, 65504.0, 192
 LOW_PRECISION_GRID_DTYPES = (torch.float16, torch.bfloat16, torch.float8_e4m3fn)
 SUPPORTED_GRID_DTYPES = (torch.float32, torch.float64, *LOW_PRECISION_GRID_DTYPES)
 _BASE_GRID_NAMES = ("fa_atr", "fa_rep", "fa_sol", "fa_elec")
@@ -59,26 +51,22 @@ _LK_GRID_NAMES = ("lk_ball", "lk_ball_water", "lk_bridge")
 _ALL_GRID_NAMES = _BASE_GRID_NAMES + _LK_GRID_NAMES
 _SPLINE_PAIRS = tuple((f"{n}_coeffs", f"{n}_scales") for n in _ALL_GRID_NAMES)
 _SPLINE_FIELDS = tuple(k for p in _SPLINE_PAIRS for k in p)
-GRID_SCORE_TYPES = (
-    ScoreType.fa_ljatr,
-    ScoreType.fa_ljrep,
-    ScoreType.fa_lk,
-    ScoreType.fa_elec,
+GRID_SCORE_TYPES = tuple(
+    ScoreType[n] for n in "fa_ljatr fa_ljrep fa_lk fa_elec".split()
 )
-LK_BALL_SCORE_TYPES = (
-    ScoreType.lk_ball_iso,
-    ScoreType.lk_ball,
-    ScoreType.lk_bridge,
-    ScoreType.lk_bridge_uncpl,
+LK_BALL_SCORE_TYPES = tuple(
+    ScoreType[n] for n in "lk_ball_iso lk_ball lk_bridge lk_bridge_uncpl".split()
 )
 LIVE_SCORE_TYPES = (ScoreType.hbond,) + LK_BALL_SCORE_TYPES
-
-
-def _cast_grid(tensor, device, dtype):
-    return tensor.to(device=device, dtype=dtype).contiguous()
-
-
 _QUANT_MAX = {torch.float16: _FP16_MAX, torch.float8_e4m3fn: _FP8_E4M3_MAX}
+
+
+def _cast_grid(t, dev, dt):
+    return t.to(device=dev, dtype=dt).contiguous()
+
+
+def _scale_shape(t):
+    return (-1, 1, 1, 1) if t.dim() == 4 else (1, 1, 1)
 
 
 def _quantize_grid_coefficients(
@@ -89,39 +77,35 @@ def _quantize_grid_coefficients(
     target_dtype: torch.dtype,
 ) -> tuple[torch.Tensor | None, torch.Tensor | None]:
     """Convert spline coefficients to ``target_dtype`` with per-grid scales for FP8."""
-    if coefficients is None:
+    c = coefficients
+    if c is None:
         return None, None
-    if coefficients.dtype == target_dtype and target_dtype in LOW_PRECISION_GRID_DTYPES:
+    if c.dtype == target_dtype and target_dtype in LOW_PRECISION_GRID_DTYPES:
         sc = (
             None
             if existing_scales is None
             else _cast_grid(existing_scales, device, torch.float32)
         )
-        return coefficients.to(device=device).contiguous(), sc
-    src = coefficients
+        return c.to(device=device).contiguous(), sc
     if existing_scales is not None:
-        sh = (-1, 1, 1, 1) if src.dim() == 4 else (1, 1, 1)
-        src = src.float() * existing_scales.to(
-            device=src.device, dtype=torch.float32
-        ).reshape(sh)
+        c = c.float() * existing_scales.to(
+            device=c.device, dtype=torch.float32
+        ).reshape(_scale_shape(c))
     if target_dtype in (torch.float32, torch.float64):
-        return _cast_grid(src, device, target_dtype), None
-    f32 = src.float()
+        return _cast_grid(c, device, target_dtype), None
+    c = c.float()
     if target_dtype == torch.bfloat16 or (
         target_dtype == torch.float16
-        and (not f32.numel() or float(f32.abs().max()) <= _FP16_MAX)
+        and (not c.numel() or float(c.abs().max()) <= _FP16_MAX)
     ):
-        return _cast_grid(f32, device, target_dtype), None
+        return _cast_grid(c, device, target_dtype), None
     if (max_v := _QUANT_MAX.get(target_dtype)) is None:
         raise ValueError(f"unsupported grid_dtype: {target_dtype}")
-    if f32.dim() not in (3, 4):
-        raise ValueError(f"expected 3D or 4D grid coefficients, got {f32.dim()}D")
-    sh = (-1, 1, 1, 1) if f32.dim() == 4 else (1, 1, 1)
-    ma = (
-        f32.abs().amax(dim=(1, 2, 3)) if f32.dim() == 4 else f32.abs().amax().reshape(1)
-    )
+    if c.dim() not in (3, 4):
+        raise ValueError(f"expected 3D or 4D grid coefficients, got {c.dim()}D")
+    ma = c.abs().amax(dim=(1, 2, 3)) if c.dim() == 4 else c.abs().amax().reshape(1)
     sc = torch.where(ma > 0, ma / max_v, torch.ones_like(ma))
-    q = (f32 / sc.reshape(sh)).clamp(-max_v, max_v)
+    q = (c / sc.reshape(_scale_shape(c))).clamp(-max_v, max_v)
     return _cast_grid(q, device, target_dtype), sc.to(device).contiguous()
 
 
@@ -187,26 +171,24 @@ def _solve_mirror_axis(coefficients, axis):
 
 
 def _solve_bspline_float64(coefficients: torch.Tensor) -> torch.Tensor:
-    if coefficients.dtype != torch.float64:
-        coefficients = coefficients.double()
-    if 0 in coefficients.stride():
-        coefficients = coefficients.contiguous()
-    if coefficients.is_contiguous() and _can_use_native_bspline_prefilter(coefficients):
-        sp = coefficients.shape[-3:]
-        if coefficients.numel() and any(d > 1 for d in sp):
-            _bspline_prefilter_3d_inplace(coefficients.view(-1, *sp))
-        return coefficients
-    gpu_gemm = coefficients.device.type != "cpu"
-    for ax in range(coefficients.ndim - 3, coefficients.ndim):
-        n = coefficients.shape[ax]
-        if n <= 1:
+    c = coefficients.double() if coefficients.dtype != torch.float64 else coefficients
+    if 0 in c.stride():
+        c = c.contiguous()
+    if c.is_contiguous() and _can_use_native_bspline_prefilter(c):
+        sp = c.shape[-3:]
+        if c.numel() and any(d > 1 for d in sp):
+            _ops.bspline_prefilter_3d_inplace(c.view(-1, *sp))
+        return c
+    gpu = c.device.type != "cpu"
+    for ax in range(c.ndim - 3, c.ndim):
+        if (n := c.shape[ax]) <= 1:
             continue
-        if gpu_gemm and n <= _GPU_GEMM_MAX_AXIS:
-            inv_t = _mirror_spline_inverse_t(n, coefficients.device)
-            coefficients = (coefficients.movedim(ax, -1) @ inv_t).movedim(-1, ax)
+        if gpu and n <= _GPU_GEMM_MAX_AXIS:
+            inv_t = _mirror_spline_inverse_t(n, c.device)
+            c = (c.movedim(ax, -1) @ inv_t).movedim(-1, ax)
         else:
-            _solve_mirror_axis(coefficients, ax)
-    return coefficients
+            _solve_mirror_axis(c, ax)
+    return c
 
 
 def _check_grid_shape(values: torch.Tensor) -> None:
@@ -220,11 +202,8 @@ def compute_cubic_bspline_coefficients(values: torch.Tensor) -> torch.Tensor:
     """Compute separable cubic B-spline coefficients with mirror boundaries."""
     _check_grid_shape(values)
     det = values.detach()
-    fmt = (
-        torch.contiguous_format
-        if _can_use_native_bspline_prefilter(det)
-        else torch.preserve_format
-    )
+    native = _can_use_native_bspline_prefilter(det)
+    fmt = torch.contiguous_format if native else torch.preserve_format
     c = det.to(dtype=torch.float64, copy=True, memory_format=fmt)
     return _solve_bspline_float64(c).to(values.dtype).contiguous()
 
@@ -249,8 +228,9 @@ class GridGeometry:
         self, index: Sequence[int] | torch.Tensor
     ) -> torch.Tensor:
         """Return the Cartesian position of a zero-based ``(x, y, z)`` node."""
-        return self.origin + self.voxel_spacing * torch.as_tensor(
-            index, dtype=self.origin.dtype, device=self.origin.device
+        o = self.origin
+        return o + self.voxel_spacing * torch.as_tensor(
+            index, dtype=o.dtype, device=o.device
         )
 
     def zero_based_index_from_cartesian(self, xyz: torch.Tensor) -> torch.Tensor:
@@ -310,13 +290,11 @@ class GridSet:
     def __post_init__(self):
         if self.atom_type_indices.shape != (len(self.atom_type_names),):
             raise ValueError("atom_type_indices must have one entry per grid type")
-        lk = [getattr(self, n) is not None for n in _LK_GRID_NAMES]
-        if any(lk) and not all(lk):
+        if len({getattr(self, n) is None for n in _LK_GRID_NAMES}) > 1:
             raise ValueError("all three LK-ball grid families must be present together")
         pending = {}
         for name in _ALL_GRID_NAMES:
-            g, cn = getattr(self, name), f"{name}_coeffs"
-            c = getattr(self, cn)
+            g, c = getattr(self, name), getattr(self, cn := f"{name}_coeffs")
             if g is None:
                 if name in _BASE_GRID_NAMES:
                     raise ValueError(f"{name} must not be None")
@@ -356,22 +334,20 @@ class GridSet:
         st = torch.load(
             Path(path), map_location=resolve_device(device), weights_only=True
         )
-        if st.get("version") != _SERIALIZATION_VERSION:
-            raise ValueError(
-                f"unsupported grid serialization version: {st.get('version')}"
-            )
+        if (ver := st.get("version")) != _SERIALIZATION_VERSION:
+            raise ValueError(f"unsupported grid serialization version: {ver}")
         names = tuple(st["atom_type_names"])
         if st["atom_type_to_grid"] != {n: i for i, n in enumerate(names)}:
             raise ValueError("serialized atom_type_to_grid is inconsistent")
+        opt = {k: st.get(k) for k in ("lk_ball_weights", *_SPLINE_FIELDS)}
         return cls(
             geometry=GridGeometry.from_dict(st["geometry"]),
             atom_type_names=names,
             atom_type_indices=st["atom_type_indices"],
             lk_ball_enabled=bool(st.get("lk_ball_enabled", False)),
             lk_bridge_enabled=bool(st.get("lk_bridge_enabled", False)),
-            lk_ball_weights=st.get("lk_ball_weights"),
             **{n: st[n] for n in _ALL_GRID_NAMES},
-            **{n: st.get(n) for n in _SPLINE_FIELDS},
+            **opt,
         )
 
     @property
@@ -394,13 +370,12 @@ class GridSet:
         device: str | torch.device | None = None,
     ) -> "GridSet":
         """Cache ``to(device, dtype, grid_dtype=...)`` per target."""
-        cache = self.__dict__.setdefault("_device_copies", {})
+        cache_ = self.__dict__.setdefault("_device_copies", {})
         dev = resolve_device(device)
         dt = torch.get_default_dtype() if dtype is None else dtype
-        key = (dev, dt, grid_dtype)
-        if key not in cache:
-            cache[key] = self.to(dev, dt, grid_dtype=grid_dtype)
-        return cache[key]
+        if (key := (dev, dt, grid_dtype)) not in cache_:
+            cache_[key] = self.to(dev, dt, grid_dtype=grid_dtype)
+        return cache_[key]
 
     def to(
         self,
@@ -410,48 +385,42 @@ class GridSet:
         grid_dtype: torch.dtype | None = None,
     ) -> "GridSet":
         """Return a copy of this grid set on ``device`` for interpolation."""
-        dev = torch.device(device)
-        if grid_dtype is not None and grid_dtype not in SUPPORTED_GRID_DTYPES:
+        dev, gd = torch.device(device), grid_dtype
+        if gd is not None and gd not in SUPPORTED_GRID_DTYPES:
             raise ValueError(
-                f"grid_dtype must be one of {SUPPORTED_GRID_DTYPES}, got {grid_dtype}"
+                f"grid_dtype must be one of {SUPPORTED_GRID_DTYPES}, got {gd}"
             )
         comp = self.geometry.origin.dtype if dtype is None else dtype
-        if grid_dtype in LOW_PRECISION_GRID_DTYPES and comp != torch.float32:
+        if gd in LOW_PRECISION_GRID_DTYPES and comp != torch.float32:
             raise ValueError(
-                f"low-precision grid_dtype={grid_dtype} requires float32 compute dtype, got {comp}"
+                f"low-precision grid_dtype={gd} requires float32 compute dtype, got {comp}"
             )
-        if grid_dtype is None:
-            grid_dtype = (
-                self.fa_atr_coeffs.dtype
-                if comp == torch.float32
-                and self.fa_atr_coeffs is not None
-                and self.fa_atr_coeffs.dtype in LOW_PRECISION_GRID_DTYPES
-                else comp
-            )
+        if gd is None:
+            ac = self.fa_atr_coeffs
+            if (
+                comp == torch.float32
+                and ac is not None
+                and ac.dtype in LOW_PRECISION_GRID_DTYPES
+            ):
+                gd = ac.dtype
+            else:
+                gd = comp
 
-        def move(value: torch.Tensor | None) -> torch.Tensor | None:
-            if value is None:
+        def move(v):
+            if v is None:
                 return None
-            return value.to(
-                device=dev,
-                dtype=dtype if value.dtype.is_floating_point else value.dtype,
-            )
+            if v.dtype.is_floating_point:
+                return v.to(device=dev, dtype=dtype)
+            return v.to(device=dev, dtype=v.dtype)
 
-        moved = {}
-        for cn, sn in _SPLINE_PAIRS:
-            moved[cn], moved[sn] = _quantize_grid_coefficients(
-                getattr(self, cn),
-                getattr(self, sn),
-                device=dev,
-                target_dtype=grid_dtype,
-            )
-        return replace(
-            self,
-            geometry=self.geometry._map_tensors(move),
-            atom_type_indices=move(self.atom_type_indices),
-            lk_ball_weights=move(self.lk_ball_weights),
-            **moved,
-        )
+        q = partial(_quantize_grid_coefficients, device=dev, target_dtype=gd)
+        kw = {}
+        for c_name, s_name in _SPLINE_PAIRS:
+            kw[c_name], kw[s_name] = q(getattr(self, c_name), getattr(self, s_name))
+        kw["geometry"] = self.geometry._map_tensors(move)
+        kw["atom_type_indices"] = move(self.atom_type_indices)
+        kw["lk_ball_weights"] = move(self.lk_ball_weights)
+        return replace(self, **kw)
 
 
 def _score_weights(sfxn, score_types, device, dtype):
@@ -482,12 +451,12 @@ def probe_atom_types_from_name3(
     pose_stack: PoseStack, ligand_name3: str = "LG1"
 ) -> tuple[str, ...]:
     """Return the sorted unique chemical atom types in matching ligand blocks."""
-    pbt = pose_stack.packed_block_types
+    bts = pose_stack.packed_block_types.active_block_types
     names = {
         a.atom_type
         for i in pose_stack.block_type_ind.reshape(-1).tolist()
-        if i >= 0 and pbt.active_block_types[i].name3 == ligand_name3
-        for a in pbt.active_block_types[i].atoms
+        if i >= 0 and bts[i].name3 == ligand_name3
+        for a in bts[i].atoms
     }
     if not names:
         raise ValueError(f"no ligand block type with name3={ligand_name3!r}")
@@ -506,10 +475,9 @@ def _setup_scoring_parameters(
 def _pack_parameter_tensors(
     ljlk_term: LJLKEnergyTerm, elec_term: ElecEnergyTerm
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    tp = [getattr(ljlk_term.type_params, k) for k in LJLK_GRID_TYPE_FIELDS]
     return (
-        torch.stack(
-            [getattr(ljlk_term.type_params, k) for k in LJLK_GRID_TYPE_FIELDS], dim=1
-        ).double(),
+        torch.stack(tp, dim=1).double(),
         torch.stack(ljlk_global_columns(ljlk_term.global_params), dim=1).double(),
         torch.stack(elec_global_columns(elec_term.global_params)).double(),
     )
@@ -525,22 +493,21 @@ def _extract_ligand_and_receptor_atoms(
     bts = pose_stack.block_type_ind64[0]
     real, safe = bts >= 0, bts.clamp(min=0)
     atom_real = pbt.atom_is_real[safe]
-    is_lig_bt = torch.tensor(
-        [bt.name3 == ligand_name3 for bt in pbt.active_block_types],
-        dtype=torch.bool,
-        device=dev,
-    )
-    is_lig = real & is_lig_bt[safe]
+    lig_bt = [bt.name3 == ligand_name3 for bt in pbt.active_block_types]
+    is_lig = real & torch.tensor(lig_bt, dtype=torch.bool, device=dev)[safe]
     is_rec = real & ~is_lig
     if excluded_receptor_blocks:
         is_rec[list(excluded_receptor_blocks)] = False
     offs, c = pose_stack.block_coord_offset64[0], pose_stack.coords[0]
-    lb, la = (atom_real & is_lig[:, None]).nonzero(as_tuple=True)
-    if not lb.numel():
-        raise ValueError(f"no ligand block with name3={ligand_name3!r} in pose")
-    rb, ra = (atom_real & is_rec[:, None]).nonzero(as_tuple=True)
-    if not rb.numel():
-        raise ValueError("pose contains no receptor atoms")
+
+    def select(mask, msg):
+        b, a = (atom_real & mask[:, None]).nonzero(as_tuple=True)
+        if not b.numel():
+            raise ValueError(msg)
+        return b, a
+
+    lb, la = select(is_lig, f"no ligand block with name3={ligand_name3!r} in pose")
+    rb, ra = select(is_rec, "pose contains no receptor atoms")
     rt, rslots = safe[rb], offs[rb] + ra
 
     def f64(t):
@@ -557,13 +524,15 @@ def _extract_ligand_and_receptor_atoms(
 
 def _cull_receptor(rc, rt, rq, rw, origin, dims, sp, max_dis, build_lk):
     n = rc.shape[0] if rc.ndim == 2 else -1
-    ok = (
+    if not (
         rc.shape == (n, 3)
         and rt.shape == rq.shape == (n,)
         and origin.shape == (3,)
         and (not build_lk or (rw.ndim == 3 and rw.shape[0] in (0, n)))
-    )
-    if not (ok and math.isfinite(max_dis) and max_dis > 0 and n > 1):
+        and math.isfinite(max_dis)
+        and max_dis > 0
+        and n > 1
+    ):
         return None
     dt, dev = rc.dtype, rc.device
     o_ref, sp_ref = origin.to(dtype=dt), torch.tensor(sp, dtype=dt, device=dev)
@@ -572,17 +541,14 @@ def _cull_receptor(rc, rt, rq, rw, origin, dims, sp, max_dis, build_lk):
     hi_ex, hi_nf = o64 + d64 * sp64, (o_ref + d64.to(dt) * sp_ref).to(torch.float64)
     lo = torch.minimum(o64, torch.minimum(hi_ex, hi_nf))
     hi = torch.maximum(o64, torch.maximum(hi_ex, hi_nf))
-    ulp = (torch.maximum(lo.abs(), hi.abs()) + d64 * sp64.abs()) * (
-        4.0 * torch.finfo(dt).eps
+    eps4 = 4.0 * torch.finfo(dt).eps
+    margin = (
+        max_dis + 1e-3 + (torch.maximum(lo.abs(), hi.abs()) + d64 * sp64.abs()) * eps4
     )
-    margin = max_dis + 1e-3 + ulp
     valid = torch.isfinite(lo) & torch.isfinite(hi) & torch.isfinite(margin)
     c64 = rc.to(torch.float64)
-    keep_i = (
-        ((~valid) | ((c64 >= lo - margin) & (c64 <= hi + margin)))
-        .all(dim=1)
-        .nonzero(as_tuple=True)[0]
-    )
+    in_box = (~valid) | ((c64 >= lo - margin) & (c64 <= hi + margin))
+    keep_i = in_box.all(dim=1).nonzero(as_tuple=True)[0]
     return (keep_i if keep_i.numel() else slice(1)) if keep_i.numel() < n else None
 
 
@@ -604,73 +570,50 @@ def compute_receptor_grids(
 ) -> list[torch.Tensor]:
     """Receptor-vs-probe grids on ``device``: ``[fa_atr, fa_rep, fa_sol, fa_elec]`` (+ LK-ball)."""
     dev = torch.device(device)
+    on = partial(_contiguous_on, dev)
     fmap = dict(zip(LJLK_GRID_TYPE_FIELDS, ljlk_type_params.unbind(1), strict=True))
     fmap["is_hydrogen"] = torch.zeros_like(fmap["lj_radius"])
-    ljlk_type_params = torch.stack(ljlk_type_columns(fmap, torch.sqrt), dim=1)
-    elec_global_params = torch.from_numpy(
-        native_elec_global_parameters(
-            elec_global_params.cpu(),
-            dtype=np.float32 if receptor_coords.dtype == torch.float32 else np.float64,
-        )
+    lj_t = torch.stack(ljlk_type_columns(fmap, torch.sqrt), dim=1)
+    edtype = np.float32 if receptor_coords.dtype == torch.float32 else np.float64
+    el_g = torch.from_numpy(
+        native_elec_global_parameters(elec_global_params.cpu(), dtype=edtype)
     )
-    ljlk_global_params = ljlk_global_params.cpu().contiguous()
-    max_dis = max(float(ljlk_global_params[0, 0]), float(elec_global_params[0, 4]))
+    lj_g = ljlk_global_params.cpu().contiguous()
+    max_dis = max(float(lj_g[0, 0]), float(el_g[0, 4]))
     build_lk = lk_ball_weights is not None
-    on = partial(_contiguous_on, dev)
-    receptor_coords = on(receptor_coords)
-    receptor_types = on(receptor_types)
-    receptor_charges = on(receptor_charges)
-    origin = on(origin)
-    receptor_waters = (
-        on(receptor_waters)
-        if build_lk and receptor_waters is not None
-        else receptor_coords.new_empty((0, 4, 3), device=dev)
-    )
-    keep = _cull_receptor(
-        receptor_coords,
-        receptor_types,
-        receptor_charges,
-        receptor_waters,
-        origin,
-        dims,
-        voxel_spacing,
-        max_dis,
-        build_lk,
-    )
+    rec = [on(t) for t in (receptor_coords, receptor_types, receptor_charges)]
+    orig = on(origin)
+    has_rw = build_lk and receptor_waters is not None
+    rw = on(receptor_waters) if has_rw else rec[0].new_empty((0, 4, 3), device=dev)
+    keep = _cull_receptor(*rec, rw, orig, dims, voxel_spacing, max_dis, build_lk)
     if keep is not None:
-        receptor_coords = receptor_coords[keep].contiguous()
-        receptor_types = receptor_types[keep].contiguous()
-        receptor_charges = receptor_charges[keep].contiguous()
-        if build_lk and receptor_waters.shape[0] > 0:
-            receptor_waters = receptor_waters[keep].contiguous()
-    co, cd = cell_grid(receptor_coords, max_dis)
-    cl_off, cl_idx = build_cell_list(receptor_coords, co, cd, max_dis)
-    lk_ball_weights = (
+        rec = [t[keep].contiguous() for t in rec]
+        if build_lk and rw.shape[0] > 0:
+            rw = rw[keep].contiguous()
+    co, cd = cell_grid(rec[0], max_dis)
+    cl_off, cl_idx = build_cell_list(rec[0], co, cd, max_dis)
+    lkw = (
         torch.zeros(4, dtype=torch.float64, device="cpu")
         if lk_ball_weights is None
         else lk_ball_weights.cpu().contiguous()
     )
-    grids = _build_grid_op(
-        receptor_coords,
-        receptor_types,
-        receptor_charges,
-        receptor_waters,
+    grids = _ops.build_grid(
+        *rec,
+        rw,
         on(probe_types),
-        on(ljlk_type_params),
-        ljlk_global_params,
-        elec_global_params,
-        lk_ball_weights,
+        on(lj_t),
+        lj_g,
+        el_g,
+        lkw,
         *map(on, (cl_off, cl_idx, co, cd)),
-        origin,
+        orig,
         torch.tensor(dims, dtype=torch.int64, device="cpu"),
         float(voxel_spacing),
         build_lk,
     )
+    del rec, rw, cl_off, cl_idx, co, cd, lj_t, lj_g, el_g, lkw, orig
     typed = (probe_types.shape[0], *dims)
-    return [
-        g.view(s)
-        for g, s in zip(grids, (typed, typed, typed, tuple(dims), typed, typed, typed))
-    ]
+    return [g.view(tuple(dims) if i == 3 else typed) for i, g in enumerate(grids)]
 
 
 def build_grid(
@@ -694,8 +637,7 @@ def build_grid(
         raise ValueError("excluded_receptor_blocks must not contain duplicates")
     if any(b < 0 or b >= pose_stack.max_n_blocks for b in excluded_receptor_blocks):
         raise ValueError("excluded receptor block is out of range")
-    names = tuple(sorted(set(probe_atom_types)))
-    if not names:
+    if not (names := tuple(sorted(set(probe_atom_types)))):
         raise ValueError("at least one probe atom type is required")
 
     terms = None if _shared is None else (_shared.ljlk_term, _shared.elec_term)
@@ -711,45 +653,33 @@ def build_grid(
     ref_w = lkw = None
     if build_lk_ball:
         lkt: LKBallEnergyTerm = _lk_ball_term(_shared, pose_stack, param_db)
+        wd = GRID_LK_BALL_WATER_DISTANCE
         if _shared is not None:
-            bw = _get_shared(
+            raw = _get_shared(
                 _shared, "reference_waters", _generate_reference_waters, pose_stack, lkt
             )
-            ref_w = _rescale_reference_waters(
-                pose_stack, bw, lkt, GRID_LK_BALL_WATER_DISTANCE
-            )
+            ref_w = _rescale_reference_waters(pose_stack, raw, lkt, wd)
         else:
-            ref_w = _generate_reference_waters(
-                pose_stack, lkt, water_distance=GRID_LK_BALL_WATER_DISTANCE
-            )
+            ref_w = _generate_reference_waters(pose_stack, lkt, water_distance=wd)
         sfxn = score_function or beta2016_score_function(device=torch.device("cpu"))
         lkw = _score_weights(sfxn, LK_BALL_SCORE_TYPES, "cpu", torch.float64)
 
-    lc, rc, rt, rq, rw = _extract_ligand_and_receptor_atoms(
+    lc, *rec, rw = _extract_ligand_and_receptor_atoms(
         pose_stack, ligand_name3, ref_w, tuple(excluded_receptor_blocks)
     )
     geom = compute_grid_geometry(lc, voxel_spacing, bbox_padding)
-    params = _pack_parameter_tensors(*terms)
     dev = resolve_device(device)
+    gcfg = (geom.origin, geom.dims, geom.voxel_spacing)
+    p = _pack_parameter_tensors(*terms)
     grids = compute_receptor_grids(
-        rc,
-        rt,
-        rq,
-        pidx,
-        geom.origin,
-        geom.dims,
-        geom.voxel_spacing,
-        *params,
-        receptor_waters=rw,
-        lk_ball_weights=lkw,
-        device=dev,
+        *rec, pidx, *gcfg, *p, receptor_waters=rw, lk_ball_weights=lkw, device=dev
     )
     gnames = _ALL_GRID_NAMES if build_lk_ball else _BASE_GRID_NAMES
     on = partial(_contiguous_on, dev)
     return GridSet(
-        geometry=geom._map_tensors(on),
-        atom_type_names=names,
-        atom_type_indices=on(pidx),
+        geom._map_tensors(on),
+        names,
+        on(pidx),
         **dict(zip(gnames, grids[: len(gnames)], strict=True)),
         lk_ball_enabled=build_lk_ball and bool(torch.any(lkw != 0)),
         lk_bridge_enabled=build_lk_ball and bool(torch.any(lkw[2:] != 0)),

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 
 #include <tmol/dock/lbfgs_compiled.hh>
 #include <tmol/score/common/counting.hh>
@@ -12,6 +13,10 @@ namespace tmol::dock {
 
 namespace detail {
 using score::common::checked_dispatch_size;
+
+TMOL_HOST_DEVICE_FUNC int64_t saturating_inc(int64_t v) {
+  return v < INT64_MAX ? v + 1 : v;
+}
 
 template <typename Real, tmol::Device D>
 TMOL_DEVICE_FUNC inline void clear_lbfgs_history(
@@ -235,7 +240,8 @@ struct LbfgsBackend {
           if (useful) gamma[i] = sy / std::max(yy, Real(1e-30));
 
           Real const new_f = trial_f[i][first];
-          small[i] = std::abs(new_f - fi) <= atol ? small[i] + 1 : 0;
+          small[i] =
+              std::abs(new_f - fi) <= atol ? saturating_inc(small[i]) : 0;
           for (int k = 0; k < n_dofs; ++k) {
             x[i][k] = trial_x[i][first][k];
             g[i][k] = trial_g[i][first][k];

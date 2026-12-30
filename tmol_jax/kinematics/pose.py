@@ -33,26 +33,36 @@ from tmol_jax._host import invoke
 from tmol_jax.types import pytree_dataclass
 from ._native import forward_coordinates, inverse_coordinates
 
-_OPERATIONS = {
-    "get_children": 2,
-    "create_minimizer_map": 8,
-    "assemble_pose": 10,
-    "inverse_kinematics": 11,
-}
-
-_STENCIL_FIELDS = (
-    "jump_atom",
-    "parents",
-    "dof_type",
-    "n_gens",
-    "scan_path_seg_that_builds_output_conn",
-    "nodes_for_gen",
-    "n_scan_path_segs",
-    "scan_path_seg_starts",
-    "scan_path_seg_is_real",
-    "scan_path_seg_is_inter_block",
-    "scan_path_seg_lengths",
+_OPERATIONS = dict(
+    get_children=2, create_minimizer_map=8, assemble_pose=10, inverse_kinematics=11
 )
+_STENCIL_FIELDS = tuple(
+    "jump_atom parents dof_type n_gens scan_path_seg_that_builds_output_conn "
+    "nodes_for_gen n_scan_path_segs scan_path_seg_starts scan_path_seg_is_real "
+    "scan_path_seg_is_inter_block scan_path_seg_lengths".split()
+)
+_HOST_ASM_FIELDS = (
+    "n_atoms",
+    "atom_is_real",
+    "n_conn",
+    "conn_atom",
+    "polymeric_conn_inds",
+)
+_HOST_MM_FIELDS = tuple(
+    "n_atoms n_torsions torsion_uaids is_torsion_mc which_mcsc_torsions "
+    "atom_downstream_of_conn".split()
+)
+_FOREST_ATTRS = ("_indices", "_arrays", "_ordering", "_device_binding")
+_COORD_ATTRS = ("initial_dofs", "_reference_angles", "_tree", "_forward", "_backward")
+_POSE_KIN_ATTRS = tuple(
+    "forest _pose _host_data _pose_topology atom_ids block_in_and_first_out "
+    "keep_atom_fixed atom_for_jump atom_for_root_jump".split()
+)
+
+
+def _set_attrs(obj, names, values):
+    for name, val in zip(names, values, strict=True):
+        object.__setattr__(obj, name, val)
 
 
 class NativePosePlanner:
@@ -60,10 +70,9 @@ class NativePosePlanner:
 
     def __getattr__(self, name):
         try:
-            operation = _OPERATIONS[name]
+            return partial(invoke, _OPERATIONS[name])
         except KeyError as error:
             raise AttributeError(name) from error
-        return partial(invoke, operation)
 
 
 class MoveMap(CoreMoveMap):
@@ -126,28 +135,17 @@ class KinematicForest:
             if scan_ordering is not None:
                 from tmol_core.kinematics.scan_ordering import validate_scan_plan
 
-                def validate(plan, reverse):
+                def _val(plan, rev):
                     return validate_scan_plan(
-                        indices.parent,
-                        plan.nodes,
-                        plan.scans,
-                        plan.gens,
-                        reverse=reverse,
+                        indices.parent, plan.nodes, plan.scans, plan.gens, reverse=rev
                     )
 
                 scan_ordering = ScanOrdering(
-                    validate(scan_ordering.forward, False),
-                    validate(scan_ordering.backward, True),
+                    _val(scan_ordering.forward, False),
+                    _val(scan_ordering.backward, True),
                 )
-        fields = (*self._host_frames(indices), indices.doftype)
-        arrays = jax.device_put(fields, device)
-        for name, val in (
-            ("_indices", indices),
-            ("_arrays", arrays),
-            ("_ordering", scan_ordering),
-            ("_device_binding", None),
-        ):
-            object.__setattr__(self, name, val)
+        arrays = jax.device_put((*self._host_frames(indices), indices.doftype), device)
+        _set_attrs(self, _FOREST_ATTRS, (indices, arrays, scan_ordering, None))
 
     def _cached_binding_arrays(self):
         if self._device_binding is None:
@@ -206,14 +204,12 @@ class KinematicCoordinates:
         if not is_jax and ref_dev.dtype != ref.dtype:
             raise ValueError("enable JAX float64 before binding float64 DOFs")
         tree_dev, fwd, bwd = forest._cached_binding_arrays()
-        for name, val in (
-            ("initial_dofs", ref_dev[:, :n_movable_jump_dof_types]),
-            ("_reference_angles", ref_dev[:, n_movable_jump_dof_types:]),
-            ("_tree", tree_dev),
-            ("_forward", fwd),
-            ("_backward", bwd),
-        ):
-            object.__setattr__(self, name, val)
+        split = n_movable_jump_dof_types
+        _set_attrs(
+            self,
+            _COORD_ATTRS,
+            (ref_dev[:, :split], ref_dev[:, split:], tree_dev, fwd, bwd),
+        )
 
     def __call__(self, dofs):
         dofs = jnp.asarray(dofs)
@@ -221,36 +217,30 @@ class KinematicCoordinates:
             raise ValueError("movable DOFs must have shape (nodes, 6)")
         if dofs.dtype != self.initial_dofs.dtype:
             raise TypeError("movable DOF dtype must match the bound initialization")
-        return forward_coordinates(
-            jnp.concatenate((dofs, self._reference_angles), axis=1),
-            self._tree,
-            self._forward,
-            self._backward,
-        )
+        full = jnp.concatenate((dofs, self._reference_angles), axis=1)
+        return forward_coordinates(full, self._tree, self._forward, self._backward)
 
     def tree_flatten(self):
         gens = tuple(
             tuple(map(tuple, p[2].tolist())) for p in (self._forward, self._backward)
         )
-        return (
+        children = (
             self.initial_dofs,
             self._reference_angles,
             self._tree,
             *self._forward[:2],
             *self._backward[:2],
-        ), gens
+        )
+        return children, gens
 
     @classmethod
     def tree_unflatten(cls, generations, children):
         result = object.__new__(cls)
-        for name, val in zip(
-            ("initial_dofs", "_reference_angles", "_tree"), children[:3]
-        ):
-            object.__setattr__(result, name, val)
-        for i, name in enumerate(("_forward", "_backward")):
-            start = 3 + 2 * i
-            gens = np.asarray(generations[i], dtype=np.int32).reshape(-1, 2)
-            object.__setattr__(result, name, (*children[start : start + 2], gens))
+        plans = (
+            (*children[3:5], np.asarray(generations[0], np.int32).reshape(-1, 2)),
+            (*children[5:7], np.asarray(generations[1], np.int32).reshape(-1, 2)),
+        )
+        _set_attrs(result, _COORD_ATTRS, (*children[:3], *plans))
         return result
 
 
@@ -277,15 +267,13 @@ def _prepare_pose(pose, fold_forest):
     from tmol_core.kinematics.pose import validate_pose_kinematics_inputs
 
     host, stencils = _prepare_palette(pose.packed_block_types)
-    offsets, kinds, conns, edges = map(
-        np.asarray,
-        (
-            pose.block_coord_offset,
-            pose.block_type_ind,
-            pose.inter_residue_connections,
-            fold_forest.edges,
-        ),
+    raw = (
+        pose.block_coord_offset,
+        pose.block_type_ind,
+        pose.inter_residue_connections,
+        fold_forest.edges,
     )
+    offsets, kinds, conns, edges = map(np.asarray, raw)
     validate_pose_kinematics_inputs(
         kinds,
         offsets,
@@ -296,25 +284,12 @@ def _prepare_pose(pose, fold_forest):
         host.polymeric_conn_inds,
         pose.max_n_atoms_per_pose,
     )
-    values = NativePosePlanner().assemble_pose(
-        pose.max_n_atoms_per_pose,
-        offsets,
-        kinds,
-        conns,
-        edges,
-        host.n_atoms,
-        host.atom_is_real,
-        host.n_conn,
-        host.conn_atom,
-        host.polymeric_conn_inds,
-        *(stencils[n] for n in _STENCIL_FIELDS),
-        edges,
-        kinds,
-        conns,
-        stencils["scan_path_seg_that_builds_output_conn"],
-        host.polymeric_conn_inds,
-        host.n_conn,
-    )
+    head = (pose.max_n_atoms_per_pose, offsets, kinds, conns, edges)
+    host_args = tuple(getattr(host, n) for n in _HOST_ASM_FIELDS)
+    sten_args = tuple(stencils[n] for n in _STENCIL_FIELDS)
+    seg_out = stencils["scan_path_seg_that_builds_output_conn"]
+    tail = (edges, kinds, conns, seg_out, host.polymeric_conn_inds, host.n_conn)
+    values = NativePosePlanner().assemble_pose(*head, *host_args, *sten_args, *tail)
     return values, (offsets, kinds, conns)
 
 
@@ -333,44 +308,30 @@ class PoseStackKinematics:
     _pose_topology: tuple = field(repr=False)
 
     def __init__(self, pose, fold_forest=None):
-        if (
-            pose.coords.ndim != 3
-            or pose.coords.shape[0] != pose.n_poses
-            or pose.coords.shape[2] != 3
-        ):
+        c = pose.coords
+        if c.ndim != 3 or c.shape[0] != pose.n_poses or c.shape[2] != 3:
             raise ValueError("pose coordinates must have shape (poses, atoms, 3)")
         if fold_forest is None:
             fold_forest = FoldForest.reasonable_fold_forest(pose)
         values, pose_topology = _prepare_pose(pose, fold_forest)
-        ids, kinds, parent, frame_x, frame_y, frame_z = values[:6]
+        ids, kinds, parent, fx, fy, fz = values[:6]
+        ordering = ScanOrdering(ScanPlan(*values[6:9]), ScanPlan(*values[9:12]))
         forest = KinematicForest(
             parent,
-            frame_x,
-            frame_y,
-            frame_z,
+            fx,
+            fy,
+            fz,
             kinds,
             device=pose.device,
-            scan_ordering=ScanOrdering(ScanPlan(*values[6:9]), ScanPlan(*values[9:12])),
+            scan_ordering=ordering,
             _prevalidated=True,
         )
-        for name, val in (
-            ("forest", forest),
-            ("_pose", pose),
-            ("_host_data", values),
-            ("_pose_topology", pose_topology),
-        ):
-            object.__setattr__(self, name, val)
-        for name, arr in zip(
-            (
-                "atom_ids",
-                "block_in_and_first_out",
-                "keep_atom_fixed",
-                "atom_for_jump",
-                "atom_for_root_jump",
-            ),
-            jax.device_put((ids, *values[12:]), pose.device),
-        ):
-            object.__setattr__(self, name, arr)
+        dev_arrays = jax.device_put((ids, *values[12:]), pose.device)
+        _set_attrs(
+            self,
+            _POSE_KIN_ATTRS,
+            (forest, pose, values, pose_topology, *dev_arrays),
+        )
 
     def _coordinates(self, coords):
         dtype = getattr(coords, "dtype", None)
@@ -386,9 +347,8 @@ class PoseStackKinematics:
 
     def _inverse(self, coords):
         root = jnp.zeros((1, 3), dtype=coords.dtype, device=self.forest.device)
-        return self.forest.inverse(
-            jnp.concatenate((root, coords.reshape((-1, 3))[self.atom_ids[1:]]), axis=0)
-        )
+        flat = coords.reshape((-1, 3))[self.atom_ids[1:]]
+        return self.forest.inverse(jnp.concatenate((root, flat), axis=0))
 
     def bind(self, coords=None, *, kin_dtype=None):
         coords = self._coordinates(coords)
@@ -407,43 +367,30 @@ class PoseStackKinematics:
     def resolve_move_map(self, move_map, *, _return_host=False):
         pose = self._pose
         host, _ = _prepare_palette(pose.packed_block_types)
-        if (
+        mm_dims = (
             move_map.n_poses,
             move_map.max_n_blocks,
             move_map.max_n_named_torsions,
             move_map.max_n_atoms_per_block,
-        ) != (
+        )
+        pose_dims = (
             pose.n_poses,
             pose.max_n_blocks,
             host.max_n_torsions,
             pose.max_n_atoms_per_block,
-        ):
+        )
+        if mm_dims != pose_dims:
             raise ValueError("MoveMap dimensions must match the prepared pose")
-        data = self._host_data
+        d = self._host_data
+        head = (d[0], d[2], d[1], pose.max_n_atoms_per_pose, *self._pose_topology)
+        tail = (d[14], d[15], d[13], *(getattr(host, n) for n in _HOST_MM_FIELDS))
         mask = NativePosePlanner().create_minimizer_map(
-            data[0],
-            data[2],
-            data[1],
-            pose.max_n_atoms_per_pose,
-            *self._pose_topology,
-            data[14],
-            data[15],
-            data[13],
-            host.n_atoms,
-            host.n_torsions,
-            host.torsion_uaids,
-            host.is_torsion_mc,
-            host.which_mcsc_torsions,
-            host.atom_downstream_of_conn,
-            *move_map.native_arguments,
+            *head, *tail, *move_map.native_arguments
         )
         if mask[:, 6:].any():
             raise ValueError("reference rotations cannot be movable DOFs")
-        return (
-            mask[:, :6]
-            if _return_host
-            else jax.device_put(mask[:, :6], self.forest.device)
-        )
+        res = mask[:, :6]
+        return res if _return_host else jax.device_put(res, self.forest.device)
 
 
 @pytree_dataclass
@@ -459,35 +406,31 @@ class PoseCoordinates:
         return self._mapping.initial_dofs
 
     def __call__(self, dofs):
-        coordinates = self._mapping(dofs)
+        coords, ref = self._mapping(dofs), self._coordinates
         return (
-            self._coordinates.reshape((-1, 3))
+            ref.reshape((-1, 3))
             .at[self._atom_ids]
-            .set(coordinates[1:].astype(self._coordinates.dtype))
-            .reshape(self._coordinates.shape)
+            .set(coords[1:].astype(ref.dtype))
+            .reshape(ref.shape)
         )
 
 
 def _node_and_atoms_resolver(pose_stack, kin):
     host, _ = _prepare_palette(pose_stack.packed_block_types)
-    ids = kin._host_data[0][1:]
-    kfo_for_atom = np.full(
-        pose_stack.n_poses * pose_stack.max_n_pose_atoms, -1, np.int32
-    )
-    kfo_for_atom[ids] = np.arange(1, len(ids) + 1)
-    metadata = (
+    ids, max_at = kin._host_data[0][1:], pose_stack.max_n_pose_atoms
+    kfo = np.full(pose_stack.n_poses * max_at, -1, np.int32)
+    kfo[ids] = np.arange(1, len(ids) + 1)
+    return partial(
+        controlling_node_and_atoms,
         np.asarray(pose_stack.block_type_ind),
         host.torsion_uaids,
         np.asarray(pose_stack.block_coord_offset),
         np.asarray(pose_stack.inter_residue_connections),
         host.atom_downstream_of_conn,
-        pose_stack.max_n_pose_atoms,
-        kfo_for_atom,
+        max_at,
+        kfo,
         kin._host_data[2],
         kin._host_data[1],
-    )
-    return lambda pose, block, torsion: controlling_node_and_atoms(
-        *metadata, pose, block, torsion
     )
 
 
@@ -497,7 +440,7 @@ def torsion_labels(pose_stack, kin_module, pose):
     labels, nodes = collect_torsion_labels(
         pose_stack,
         pose,
-        lambda pose, block, torsion: resolve(pose, block, torsion)[0],
+        lambda p, b, t: resolve(p, b, t)[0],
         kin_module.forest._indices.doftype,
     )
     return labels, jax.device_put(np.asarray(nodes, np.int32), jax.devices("cpu")[0])
@@ -508,35 +451,27 @@ def _apply_torsion_deltas(
 ):
     kin = PoseStackKinematics(pose_stack, fold_forest)
     mapping = kin.bind()
-    dofs = mapping.initial_dofs
-    parents = kin._host_data[2]
-    doftype = kin._host_data[1]
+    dofs, parents, doftype = mapping.initial_dofs, kin._host_data[2], kin._host_data[1]
     nodes, layers = plan_torsion_updates(
-        requests,
-        _node_and_atoms_resolver(pose_stack, kin),
-        parents,
-        doftype,
+        requests, _node_and_atoms_resolver(pose_stack, kin), parents, doftype
     )
     if len(layers) > 1 and targets is None:
         raise ValueError("coupled cross-cut torsion updates require target angles")
-
-    current_pose = pose_stack
-    device = dofs.device
-    for layer_idx, layer in enumerate(layers or [[]]):
+    cur, dev = pose_stack, dofs.device
+    for idx, layer in enumerate(layers or [[]]):
         if layer:
-            if layer_idx == 0:
-                layer_deltas = [deltas[i] for i in layer]
-            else:
-                layer_deltas = layer_torsion_deltas(
-                    current_pose, requests, targets, layer
-                )
-            indices, updates = jax.device_put(
+            ld = (
+                [deltas[i] for i in layer]
+                if idx == 0
+                else layer_torsion_deltas(cur, requests, targets, layer)
+            )
+            n_idx, updates = jax.device_put(
                 (
                     np.asarray([nodes[i] for i in layer], np.int32),
-                    np.asarray(layer_deltas, dofs.dtype),
+                    np.asarray(ld, dofs.dtype),
                 ),
-                device,
+                dev,
             )
-            dofs = dofs.at[indices, BondDOFTypes.phi_c].add(updates)
-        current_pose = current_pose.replace(coords=mapping(dofs))
-    return current_pose
+            dofs = dofs.at[n_idx, BondDOFTypes.phi_c].add(updates)
+        cur = cur.replace(coords=mapping(dofs))
+    return cur

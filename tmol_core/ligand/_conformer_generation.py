@@ -21,22 +21,11 @@ from scipy.linalg import eigh as _scipy_eigh
 from tmol_core.ligand._atom_typing import _assign_tmol_atom_types
 
 RDLogger.DisableLog("rdApp.*")
-
 logger = logging.getLogger(__name__)
 
-
-# Stress-refine weights: exact (bond/angle/ring) distances tethered hard; bracket
-# and vdW bounds are softer hinges (there are O(N^2) of them).
-W_EXACT = 50.0
-W_BOUND = 2.0
-W_PLANE = 10.0
-W_CHIRAL = 30.0
-CHIRAL_MARGIN = 4.0  # target |chiral volume|; drives centers firmly pyramidal so
-# the force-field cleanup cannot flip a near-planar stereocenter.
-REFINE_ITERS = 200
-STAGE_A_ITERS = 15  # LBFGS iters per 4D anneal level
-STAGE_A_ANNEAL = (0.0, 0.5, 5.0, 50.0)  # 4th-dimension penalty ramp
-N_RESTART = 5  # max random stage-A restarts; stop on all chiral signs correct
+W_EXACT, W_BOUND, W_PLANE, W_CHIRAL = 50.0, 2.0, 10.0, 30.0
+CHIRAL_MARGIN, REFINE_ITERS, STAGE_A_ITERS, N_RESTART = 4.0, 200, 15, 5
+STAGE_A_ANNEAL = (0.0, 0.5, 5.0, 50.0)
 
 _ELECTRONEGATIVITY = dict(
     zip(
@@ -45,60 +34,55 @@ _ELECTRONEGATIVITY = dict(
     )
 )
 _BOND_ORDER_SHORTENING = {1.0: 0.0, 1.5: 0.13, 2.0: 0.18, 3.0: 0.32}
-_HYB = Chem.HybridizationType
+_HYB, _CT = Chem.HybridizationType, Chem.ChiralType
 _HYB_ANGLE = {_HYB.SP: 180.0, _HYB.SP2: 120.0, _HYB.SP3: 109.5}
-_TB_SITES = tuple(
-    tuple(map(int, r))
-    for r in (
-        "01234 01324 01243 01342 01423 01432 04123 04132 10234 10243 "
-        "10324 10342 10423 10432 12034 12043 12304 12340 12403 12430"
-    ).split()
-)
-_OH_SITES = tuple(
-    tuple(map(int, r))
-    for r in (
-        "012345 014325 012354 012435 012534 012453 012543 013245 013254 014235 "
-        "015234 014253 015243 013425 013524 015324 014523 015423 013452 013542 "
-        "014352 015342 014532 015432 023451 023541 024351 025341 024531 025431"
-    ).split()
-)
 _UNSET = object()
 _Matching = tuple[tuple[int, int], ...]
 _OH1_PAIRING: _Matching = ((0, 5), (1, 3), (2, 4))
+
+
+def _site_rows(text: str) -> tuple[tuple[int, ...], ...]:
+    return tuple(tuple(map(int, r)) for r in text.split())
+
+
+_TB_SITES = _site_rows(
+    "01234 01324 01243 01342 01423 01432 04123 04132 10234 10243 "
+    "10324 10342 10423 10432 12034 12043 12304 12340 12403 12430"
+)
+_OH_SITES = _site_rows(
+    "012345 014325 012354 012435 012534 012453 012543 013245 013254 014235 "
+    "015234 014253 015243 013425 013524 015324 014523 015423 013452 013542 "
+    "014352 015342 014532 015432 023451 023541 024351 025341 024531 025431"
+)
+_OH_OTHER = {
+    tuple(sorted(tuple(sorted((r[i], r[j]))) for i, j in _OH1_PAIRING))
+    for r in _OH_SITES
+}
 _OCTAHEDRAL_MATCHINGS: tuple[_Matching, ...] = (
     _OH1_PAIRING,
-    *sorted(
-        {
-            tuple(sorted(tuple(sorted((r[i], r[j]))) for i, j in _OH1_PAIRING))
-            for r in _OH_SITES
-        }
-        - {_OH1_PAIRING}
-    ),
+    *sorted(_OH_OTHER - {_OH1_PAIRING}),
 )
+_TB_INV = tuple(tuple(r.index(i) for i in range(5)) for r in _TB_SITES)
 _COORD_SPECS = MappingProxyType(
     {
-        Chem.ChiralType.CHI_TRIGONALBIPYRAMIDAL: (
-            tuple(tuple(r.index(i) for i in range(5)) for r in _TB_SITES),
-            "trigonal-bipyramidal",
-        ),
-        Chem.ChiralType.CHI_OCTAHEDRAL: (_OH_SITES, "octahedral"),
+        _CT.CHI_TRIGONALBIPYRAMIDAL: (_TB_INV, "trigonal-bipyramidal"),
+        _CT.CHI_OCTAHEDRAL: (_OH_SITES, "octahedral"),
     }
 )
 
 
 def _ordered_neighbors(atom: Chem.Atom, tag) -> tuple[int, ...] | None:
-    orders, geometry = _COORD_SPECS[tag]
-    if (
-        atom.GetDegree() != len(orders[0])
-        or atom.GetChiralTag() != tag
-        or not atom.HasProp("_chiralPermutation")
-        or not (perm := atom.GetIntProp("_chiralPermutation"))
+    orders, geom = _COORD_SPECS[tag]
+    if atom.GetDegree() != len(orders[0]) or atom.GetChiralTag() != tag:
+        return None
+    if not atom.HasProp("_chiralPermutation") or not (
+        perm := atom.GetIntProp("_chiralPermutation")
     ):
         return None
     if not 1 <= perm <= len(orders):
-        raise ValueError(f"Invalid {geometry} stereo permutation {perm}")
+        raise ValueError(f"Invalid {geom} stereo permutation {perm}")
     nbrs = [n.GetIdx() for n in atom.GetNeighbors()]
-    return tuple(nbrs[idx] for idx in orders[perm - 1])
+    return tuple(nbrs[i] for i in orders[perm - 1])
 
 
 def _embed_ligand(
@@ -111,37 +95,32 @@ def _embed_ligand(
 ):
     """Return distance-geometry coordinates for rd in an (n, 3) array."""
     if execution is None:
+        from tmol_core.ligand import _numpy_conformer
         from tmol_core.ligand.execution import current_conformer_execution
 
-        if (execution := current_conformer_execution()) is None:
-            from tmol_core.ligand import _numpy_conformer
-
+        execution = current_conformer_execution()
+        if execution is None:
             execution = _numpy_conformer
     targets = _geometry_targets(
         rd, _double_bond_stereo(smiles, rd), mmff_props=mmff_props
     )
     L0, U0 = _bounds_matrix(targets, execution=execution)
     L, U = _smooth_bounds(L0, U0)
-    inputs = (L0, U0, L, U, targets["planar_sets"], (chirals := targets["chirals"]))
+    chirals = targets["chirals"]
+    inputs = (L0, U0, L, U, targets["planar_sets"], chirals)
     prepare = getattr(execution, "prepare_parameters", None)
-    extra = (
-        {"parameters": p}
-        if prepare is not None and (p := prepare(*inputs)) is not None
-        else {}
-    )
-    seeds = np.random.SeedSequence(seed).generate_state(N_RESTART)
+    p = None if prepare is None else prepare(*inputs)
+    extra = {} if p is None else {"parameters": p}
+    seeds = [int(s) for s in np.random.SeedSequence(seed).generate_state(N_RESTART)]
     if not chirals:
-        return execution.stress_refine(
-            _metric_embed(L, U, int(seeds[0])), *inputs, **extra
-        )
+        return execution.stress_refine(_metric_embed(L, U, seeds[0]), *inputs, **extra)
     ch = np.array(chirals, float).reshape(-1, 5)
     c, signs, best = ch[:, :4].astype(int), np.sign(ch[:, 4]), (-1, None)
-    for s in map(int, seeds):
+    for s in seeds:
         X = execution.chiral_anneal(_metric_embed(L, U, s), *inputs, s, **extra)
+        a0 = X[c[:, 0]]
         v = np.einsum(
-            "ij,ij->i",
-            X[c[:, 1]] - X[c[:, 0]],
-            np.cross(X[c[:, 2]] - X[c[:, 0]], X[c[:, 3]] - X[c[:, 0]]),
+            "ij,ij->i", X[c[:, 1]] - a0, np.cross(X[c[:, 2]] - a0, X[c[:, 3]] - a0)
         )
         if (n_ok := int(np.sum(np.sign(v) == signs))) > best[0]:
             best = (n_ok, X)
@@ -158,17 +137,15 @@ def _ideal_13_distance(r12: float, r23: float, theta0_deg: float) -> float:
 
 def _chiral_volume_targets(rd: Chem.Mol):
     """Signed chiral-volume targets (c0,c1,c2,c3,sign), read off rd."""
-    ct = Chem.ChiralType
-    tag4 = {ct.CHI_TETRAHEDRAL_CW: 1.0, ct.CHI_TETRAHEDRAL_CCW: -1.0}
-    out = []
+    tag4, out = {_CT.CHI_TETRAHEDRAL_CW: 1.0, _CT.CHI_TETRAHEDRAL_CCW: -1.0}, []
     for a in rd.GetAtoms():
         tag = a.GetChiralTag()
-        if tag == ct.CHI_TRIGONALBIPYRAMIDAL and (tb := _ordered_neighbors(a, tag)):
+        if tag == _CT.CHI_TRIGONALBIPYRAMIDAL and (tb := _ordered_neighbors(a, tag)):
             out.extend(
                 (*q, s)
                 for q, s in zip(combinations(tb, 4), (-1.0, -1.0, 1.0, -1.0, -1.0))
             )
-        elif tag == ct.CHI_OCTAHEDRAL and (oh := _ordered_neighbors(a, tag)):
+        elif tag == _CT.CHI_OCTAHEDRAL and (oh := _ordered_neighbors(a, tag)):
             out.extend(
                 (oh[0], oh[i], oh[j], oh[5], -1.0)
                 for i, j in ((1, 2), (2, 3), (3, 4), (4, 1))
@@ -185,12 +162,11 @@ def _chiral_volume_targets(rd: Chem.Mol):
 def _octahedral_angles(
     rd: Chem.Mol, atom: Chem.Atom, neighbors: list[int]
 ) -> list[tuple[int, int, int, float]]:
-    """Ideal 90/180 deg octahedral angles, honoring declared OH1..OH30 stereo and
-    avoiding trans pairings across short (<=4 bond) chelate bridges otherwise."""
+    """Ideal 90/180 deg octahedral angles; avoid trans across <=4-bond chelates."""
     v = atom.GetIdx()
-    sites = _ordered_neighbors(atom, Chem.ChiralType.CHI_OCTAHEDRAL)
+    sites = _ordered_neighbors(atom, _CT.CHI_OCTAHEDRAL)
     if sites is not None:
-        trans_sites = _OCTAHEDRAL_MATCHINGS[0]
+        trans = _OCTAHEDRAL_MATCHINGS[0]
     else:
         canon = Chem.CanonicalRankAtoms(rd, breakTies=False)
         ties = Chem.CanonicalRankAtoms(rd, breakTies=True)
@@ -204,57 +180,48 @@ def _octahedral_angles(
             visited, queue = blocked | {start}, deque([(start, 0)])
             while queue:
                 node, dist = queue.popleft()
-                nxt_d = dist + 1
+                nd = dist + 1
                 for nbr in rd.GetAtomWithIdx(node).GetNeighbors():
                     nxt = nbr.GetIdx()
                     if nxt in nb_set and nxt != start:
-                        pair = (min(start, nxt), max(start, nxt))
-                        short[pair] = min(short.get(pair, nxt_d), nxt_d)
+                        pair = (start, nxt) if start < nxt else (nxt, start)
+                        short[pair] = min(short.get(pair, nd), nd)
                     if nxt not in visited:
                         visited.add(nxt)
-                        if nxt_d < 4:
-                            queue.append((nxt, nxt_d))
-            del visited, queue
-        del nb_set, blocked
+                        if nd < 4:
+                            queue.append((nxt, nd))
 
-        def cost(matching: _Matching) -> tuple[int, int, _Matching]:
-            n_short = penalty = 0
-            canon_pairs = []
-            for p, q in matching:
+        def cost(m: _Matching):
+            n_short = pen = 0
+            pairs = []
+            for p, q in m:
                 u, w = sites[p], sites[q]
                 if (d := short.get((u, w) if u < w else (w, u))) is not None:
-                    n_short += 1
-                    penalty += 5 - d
+                    n_short, pen = n_short + 1, pen + 5 - d
                 cu, cw = canon[u], canon[w]
-                canon_pairs.append((cu, cw) if cu < cw else (cw, cu))
-            canon_pairs.sort()
-            return (n_short, penalty, tuple(canon_pairs))
+                pairs.append((cu, cw) if cu < cw else (cw, cu))
+            return (n_short, pen, tuple(sorted(pairs)))
 
-        trans_sites = min(_OCTAHEDRAL_MATCHINGS, key=cost)
+        trans = min(_OCTAHEDRAL_MATCHINGS, key=cost)
     return [
-        (sites[i], v, sites[j], 180.0 if (i, j) in trans_sites else 90.0)
+        (sites[i], v, sites[j], 180.0 if (i, j) in trans else 90.0)
         for i, j in combinations(range(len(sites)), 2)
     ]
 
 
 def _bonds_angles(rd, elements, props=_UNSET):  # noqa: C901
     pt = Chem.GetPeriodicTable() if props is _UNSET else None
-    bonds = []
-    for bond in rd.GetBonds():
-        i, j = bond.GetBeginAtomIdx(), bond.GetEndAtomIdx()
+    bonds, angles = [], []
+    for b in rd.GetBonds():
+        i, j = b.GetBeginAtomIdx(), b.GetEndAtomIdx()
         if props is _UNSET:
-            length = (
-                pt.GetRcovalent(elements[i])
-                + pt.GetRcovalent(elements[j])
-                - _BOND_ORDER_SHORTENING.get(bond.GetBondTypeAsDouble(), 0.0)
-            )
-        elif params := props.GetMMFFBondStretchParams(rd, i, j):
-            length = params[2]
+            sh = _BOND_ORDER_SHORTENING.get(b.GetBondTypeAsDouble(), 0.0)
+            d = pt.GetRcovalent(elements[i]) + pt.GetRcovalent(elements[j]) - sh
+        elif p := props.GetMMFFBondStretchParams(rd, i, j):
+            d = p[2]
         else:
             continue
-        bonds.append((i, j, length))
-
-    angles = []
+        bonds.append((i, j, d))
     for atom in rd.GetAtoms():
         if (deg := atom.GetDegree()) < 2:
             continue
@@ -263,21 +230,15 @@ def _bonds_angles(rd, elements, props=_UNSET):  # noqa: C901
             angles.extend(_octahedral_angles(rd, atom, nb))
         elif deg == 5:
             if (
-                tb := _ordered_neighbors(atom, Chem.ChiralType.CHI_TRIGONALBIPYRAMIDAL)
+                tb := _ordered_neighbors(atom, _CT.CHI_TRIGONALBIPYRAMIDAL)
             ) is not None:
-                axial, eq = (tb[0], tb[4]), tb[1:4]
+                ax, eq = (tb[0], tb[4]), tb[1:4]
             else:
-                ordered = sorted(
-                    nb, key=lambda k: -_ELECTRONEGATIVITY.get(elements[k], 2.5)
-                )
-                axial, eq = ordered[:2], ordered[2:]
-            angles.extend(
-                [
-                    (axial[0], v, axial[1], 180.0),
-                    *((x, v, y, 90.0) for x, y in product(axial, eq)),
-                    *((a, v, b, 120.0) for a, b in combinations(eq, 2)),
-                ]
-            )
+                nb = sorted(nb, key=lambda k: -_ELECTRONEGATIVITY.get(elements[k], 2.5))
+                ax, eq = nb[:2], nb[2:]
+            angles.append((ax[0], v, ax[1], 180.0))
+            angles.extend((x, v, y, 90.0) for x, y in product(ax, eq))
+            angles.extend((a, v, b, 120.0) for a, b in combinations(eq, 2))
         elif props is not _UNSET:
             angles.extend(
                 (a, v, b, p[2])
@@ -291,55 +252,49 @@ def _bonds_angles(rd, elements, props=_UNSET):  # noqa: C901
 
 
 def _mmff_bonds_angles(rd: Chem.Mol, props, elements=None):
-    return _bonds_angles(
-        rd,
-        [a.GetAtomicNum() for a in rd.GetAtoms()] if elements is None else elements,
-        props,
-    )
+    els = [a.GetAtomicNum() for a in rd.GetAtoms()] if elements is None else elements
+    return _bonds_angles(rd, els, props)
 
 
-def _planar_systems(rd: Chem.Mol, bonds):  # noqa: C901
-    """Fused planar atom sets: joined by an aromatic bond or a small (<=7) all-sp2
-    ring. Returns (components, components extended with first-shell neighbors)."""
+def _planar_systems(rd: Chem.Mol, bonds):
+    """Fused planar atom sets and their first-shell-neighbor extensions."""
     connected, planar = UnionFind(), set()
-    for b in rd.GetBonds():
-        if b.GetIsAromatic():
-            pair = (b.GetBeginAtomIdx(), b.GetEndAtomIdx())
-            connected.union(*pair)
-            planar.update(pair)
+    seeds = [
+        (b.GetBeginAtomIdx(), b.GetEndAtomIdx())
+        for b in rd.GetBonds()
+        if b.GetIsAromatic()
+    ]
     for ring in rd.GetRingInfo().AtomRings():
         if len(ring) <= 7 and all(
             (at := rd.GetAtomWithIdx(a)).GetIsAromatic()
             or at.GetHybridization() == _HYB.SP2
             for a in ring
         ):
-            connected.union(*ring)
-            planar.update(ring)
+            seeds.append(ring)
+    for grp in seeds:
+        connected.union(*grp)
+        planar.update(grp)
     groups: dict[int, list] = {}
     for a in planar:
         groups.setdefault(connected[a], []).append(a)
-    components = [tuple(sorted(v)) for v in groups.values() if len(v) >= 3]
+    comps = [tuple(sorted(v)) for v in groups.values() if len(v) >= 3]
     nbr = [set() for _ in range(rd.GetNumAtoms())]
     for i, j, _ in bonds:
         nbr[i].add(j)
         nbr[j].add(i)
-    return components, [
-        tuple(sorted(set(c).union(*(nbr[a] for a in c)))) for c in components
-    ]
+    return comps, [tuple(sorted(set(c).union(*(nbr[a] for a in c)))) for c in comps]
 
 
 def _prefix_matches(candidate: Chem.Mol, target: Chem.Mol) -> bool:
-    return (
-        candidate.GetNumAtoms() <= target.GetNumAtoms()
-        and all(
-            a.GetAtomicNum() == b.GetAtomicNum()
-            for a, b in zip(candidate.GetAtoms(), target.GetAtoms())
-        )
-        and all(
-            target.GetBondBetweenAtoms(b.GetBeginAtomIdx(), b.GetEndAtomIdx())
-            is not None
-            for b in candidate.GetBonds()
-        )
+    if candidate.GetNumAtoms() > target.GetNumAtoms():
+        return False
+    same_el = all(
+        a.GetAtomicNum() == b.GetAtomicNum()
+        for a, b in zip(candidate.GetAtoms(), target.GetAtoms())
+    )
+    return same_el and all(
+        target.GetBondBetweenAtoms(b.GetBeginAtomIdx(), b.GetEndAtomIdx()) is not None
+        for b in candidate.GetBonds()
     )
 
 
@@ -353,15 +308,15 @@ def _substituents(mol: Chem.Mol, center: int, other: int) -> list[int]:
 
 def _double_bond_stereo(smiles: str, rd: Chem.Mol) -> dict:  # noqa: C901
     """Cis/trans the SMILES declares mapped into ``rd``'s atom order."""
-    if (source := Chem.MolFromSmiles(smiles, sanitize=False)) is None:
+    if (src := Chem.MolFromSmiles(smiles, sanitize=False)) is None:
         return {}
-    Chem.SetBondStereoFromDirections(source)
-    if _prefix_matches(source, rd):
-        src_to_rd = {k: k for k in range(source.GetNumAtoms())}
-    elif any(a.GetAtomicNum() == 1 for a in source.GetAtoms()):
-        for atom in source.GetAtoms():
-            atom.SetIntProp("_src_idx", atom.GetIdx())
-        stripped = Chem.Mol(source)
+    Chem.SetBondStereoFromDirections(src)
+    if _prefix_matches(src, rd):
+        s2r = {k: k for k in range(src.GetNumAtoms())}
+    elif any(a.GetAtomicNum() == 1 for a in src.GetAtoms()):
+        for a in src.GetAtoms():
+            a.SetIntProp("_src_idx", a.GetIdx())
+        stripped = Chem.Mol(src)
         try:
             Chem.SanitizeMol(stripped)
             stripped = Chem.RemoveHs(stripped)
@@ -369,58 +324,46 @@ def _double_bond_stereo(smiles: str, rd: Chem.Mol) -> dict:  # noqa: C901
             return {}
         if not _prefix_matches(stripped, rd):
             return {}
-        src_to_rd = {a.GetIntProp("_src_idx"): a.GetIdx() for a in stripped.GetAtoms()}
+        s2r = {a.GetIntProp("_src_idx"): a.GetIdx() for a in stripped.GetAtoms()}
     else:
         return {}
 
     def resolve(end: int, other: int, ref: int) -> tuple[int | None, bool]:
-        if ref in src_to_rd:
-            return src_to_rd[ref], False
-        mapped = [
-            src_to_rd[k] for k in _substituents(source, end, other) if k in src_to_rd
-        ]
+        if ref in s2r:
+            return s2r[ref], False
+        mapped = [s2r[k] for k in _substituents(src, end, other) if k in s2r]
         if len(mapped) == 1:
             return mapped[0], True
-        subs = _substituents(rd, src_to_rd[end], src_to_rd[other])
+        subs = _substituents(rd, s2r[end], s2r[other])
         return (subs[0] if len(subs) == 1 else None), False
 
-    out = {}
-    for bond in source.GetBonds():
-        stereo = bond.GetStereo()
+    cis_tag, trans_tag = Chem.BondStereo.STEREOCIS, Chem.BondStereo.STEREOTRANS
+    out, get_bond = {}, rd.GetBondBetweenAtoms
+    for bond in src.GetBonds():
+        st = bond.GetStereo()
         i, j = bond.GetBeginAtomIdx(), bond.GetEndAtomIdx()
-        if (
-            stereo not in (Chem.BondStereo.STEREOCIS, Chem.BondStereo.STEREOTRANS)
-            or i not in src_to_rd
-            or j not in src_to_rd
-            or rd.GetBondBetweenAtoms(rd_i := src_to_rd[i], rd_j := src_to_rd[j])
-            is None
-        ):
+        if st not in (cis_tag, trans_tag) or i not in s2r or j not in s2r:
+            continue
+        ri, rj = s2r[i], s2r[j]
+        if get_bond(ri, rj) is None:
             continue
         a, d = bond.GetStereoAtoms()
-        rd_a, flip_a = resolve(i, j, a)
-        rd_d, flip_d = resolve(j, i, d)
-        if None not in (rd_a, rd_d) and None not in (
-            rd.GetBondBetweenAtoms(rd_i, rd_a),
-            rd.GetBondBetweenAtoms(rd_j, rd_d),
-        ):
-            out[(rd_i, rd_j)] = (
-                rd_a,
-                rd_d,
-                (stereo == Chem.BondStereo.STEREOCIS) ^ flip_a ^ flip_d,
-            )
+        ra, fa = resolve(i, j, a)
+        rd_, fd = resolve(j, i, d)
+        if None not in (ra, rd_) and None not in (get_bond(ri, ra), get_bond(rj, rd_)):
+            out[(ri, rj)] = (ra, rd_, (st == cis_tag) ^ fa ^ fd)
     return out
 
 
 def _double_bond_torsions(rd: Chem.Mol, stereo: dict):  # noqa: C901
-    ring_info = rd.GetRingInfo()
-    atom_rings = bond_rings = None
+    ring_info, atom_rings, bond_rings = rd.GetRingInfo(), None, None
 
     def bulk(x, center):
-        atom = rd.GetAtomWithIdx(x)
+        at = rd.GetAtomWithIdx(x)
         heavy = sum(
-            n.GetIdx() != center and n.GetAtomicNum() > 1 for n in atom.GetNeighbors()
+            n.GetIdx() != center and n.GetAtomicNum() > 1 for n in at.GetNeighbors()
         )
-        return (atom.GetAtomicNum() > 1, heavy, atom.GetAtomicNum(), -x)
+        return (at.GetAtomicNum() > 1, heavy, at.GetAtomicNum(), -x)
 
     out = []
     for bond in rd.GetBonds():
@@ -428,41 +371,33 @@ def _double_bond_torsions(rd: Chem.Mol, stereo: dict):  # noqa: C901
             continue
         if atom_rings is None:
             atom_rings, bond_rings = ring_info.AtomRings(), ring_info.BondRings()
-        containing = [r for r, bs in zip(atom_rings, bond_rings) if bond.GetIdx() in bs]
-        if any(len(r) <= 7 for r in containing):
+        cont = [r for r, bs in zip(atom_rings, bond_rings) if bond.GetIdx() in bs]
+        if any(len(r) <= 7 for r in cont):
             continue
         i, j = bond.GetBeginAtomIdx(), bond.GetEndAtomIdx()
         left, right = _substituents(rd, i, j), _substituents(rd, j, i)
         if len(left) not in (1, 2) or len(right) not in (1, 2):
             continue
         if (i, j) in stereo:
-            ref_a, ref_d, ref_cis = stereo[(i, j)]
+            ra, rd_, rcis = stereo[(i, j)]
         elif (j, i) in stereo:
-            ref_d, ref_a, ref_cis = stereo[(j, i)]
+            rd_, ra, rcis = stereo[(j, i)]
         else:
-            ring = min(containing, key=len, default=())
-            ring_pair = None
+            ring, rp = min(cont, key=len, default=()), None
             if 3 <= len(ring) <= 9 and i in ring and j in ring:
-                pos, n_r = ring.index(i), len(ring)
-                ring_pair = next(
-                    (
-                        (ring[(pos - s) % n_r], ring[(pos + 2 * s) % n_r])
-                        for s in (1, -1)
-                        if ring[(pos + s) % n_r] == j
-                    ),
-                    None,
-                )
-            if ring_pair is not None and ring_pair[0] in left and ring_pair[1] in right:
-                ref_a, ref_d, ref_cis = *ring_pair, True
+                pos, nr = ring.index(i), len(ring)
+                for s in (1, -1):
+                    if ring[(pos + s) % nr] == j:
+                        rp = (ring[(pos - s) % nr], ring[(pos + 2 * s) % nr])
+                        break
+            if rp is not None and rp[0] in left and rp[1] in right:
+                ra, rd_, rcis = *rp, True
             else:
-                ref_a, ref_d, ref_cis = (
-                    max(left, key=lambda x: bulk(x, i)),
-                    max(right, key=lambda x: bulk(x, j)),
-                    False,
-                )
-        if ref_a in left and ref_d in right:
+                ra = max(left, key=lambda x: bulk(x, i))
+                rd_, rcis = max(right, key=lambda x: bulk(x, j)), False
+        if ra in left and rd_ in right:
             out.extend(
-                (a, i, j, d, ref_cis ^ (a != ref_a) ^ (d != ref_d))
+                (a, i, j, d, rcis ^ (a != ra) ^ (d != rd_))
                 for a, d in product(left, right)
             )
     return out
@@ -471,29 +406,29 @@ def _double_bond_torsions(rd: Chem.Mol, stereo: dict):  # noqa: C901
 def _geometry_targets(
     rd: Chem.Mol, double_bond_stereo: Optional[dict] = None, *, mmff_props=_UNSET
 ) -> dict:
-    elements = [a.GetAtomicNum() for a in rd.GetAtoms()]
+    els = [a.GetAtomicNum() for a in rd.GetAtoms()]
     props = (
         AllChem.MMFFGetMoleculeProperties(rd, mmffVariant="MMFF94")
         if mmff_props is _UNSET
         else mmff_props
     )
-    bonds, angles = _bonds_angles(rd, elements, props if props is not None else _UNSET)
-    components, sets = _planar_systems(rd, bonds)
-    double_bonds = _double_bond_torsions(rd, double_bond_stereo or {})
+    bonds, angles = _bonds_angles(rd, els, _UNSET if props is None else props)
+    comps, sets = _planar_systems(rd, bonds)
+    dbonds = _double_bond_torsions(rd, double_bond_stereo or {})
     flat: dict[tuple, set] = {}
-    for a, i, j, d, _ in double_bonds:
+    for a, i, j, d, _ in dbonds:
         flat.setdefault((i, j), {i, j}).update((a, d))
-    typed_mol = Chem.Mol(rd)
+    typed = Chem.Mol(rd)
     try:
-        _assign_tmol_atom_types(typed_mol)
+        _assign_tmol_atom_types(typed)
     except ValueError:
-        typed_mol = None
-    if typed_mol is not None:
+        typed = None
+    if typed is not None:
+        bt_s, bt_d = Chem.BondType.SINGLE, Chem.BondType.DOUBLE
         for b in rd.GetBonds():
             if (
-                b.GetBondType() == Chem.BondType.SINGLE
-                and typed_mol.GetBondWithIdx(b.GetIdx()).GetBondType()
-                == Chem.BondType.DOUBLE
+                b.GetBondType() == bt_s
+                and typed.GetBondWithIdx(b.GetIdx()).GetBondType() == bt_d
             ):
                 i, j = b.GetBeginAtomIdx(), b.GetEndAtomIdx()
                 flat.setdefault((i, j), {i, j}).update(
@@ -503,37 +438,33 @@ def _geometry_targets(
                 )
     sets.extend(tuple(sorted(x)) for x in flat.values())
     pt = Chem.GetPeriodicTable()
-    return dict(
-        n=rd.GetNumAtoms(),
-        elements=elements,
-        vdw=[pt.GetRvdw(z) for z in elements],
-        bonds=bonds,
-        angles=angles,
-        planar_components=components,
-        planar_sets=sets,
-        chirals=_chiral_volume_targets(rd),
-        double_bonds=double_bonds,
-    )
+    return {
+        "n": rd.GetNumAtoms(),
+        "elements": els,
+        "vdw": [pt.GetRvdw(z) for z in els],
+        "bonds": bonds,
+        "angles": angles,
+        "planar_components": comps,
+        "planar_sets": sets,
+        "chirals": _chiral_volume_targets(rd),
+        "double_bonds": dbonds,
+    }
 
 
 def _bounds_matrix(targets: dict, *, execution):  # noqa: C901
-    n = targets["n"]
-    vdw = np.array(targets["vdw"], float)
-    L = vdw[:, None] + vdw[None, :]
-    U = np.full((n, n), 1e5)
-    np.fill_diagonal(L, 0.0)
-    np.fill_diagonal(U, 0.0)
+    n, vdw = targets["n"], np.array(targets["vdw"], float)
+    L, U = vdw[:, None] + vdw[None, :], np.full((n, n), 1e5)
+    L[np.diag_indices(n)] = U[np.diag_indices(n)] = 0.0
     exact = np.zeros((n, n), bool)
 
     def fix(i, j, d):
         L[i, j] = L[j, i] = U[i, j] = U[j, i] = d
         exact[i, j] = exact[j, i] = True
 
-    r0 = {}
+    r0, ang = {}, {}
     for i, j, d in targets["bonds"]:
         r0[(i, j)] = r0[(j, i)] = d
         fix(i, j, d)
-    ang = {}
     for i, v, j, th0 in targets["angles"]:
         ang[min(i, j), v, max(i, j)] = th0
         if not exact[i, j]:
@@ -564,14 +495,13 @@ def _bounds_matrix(targets: dict, *, execution):  # noqa: C901
         for k, j in combinations(range(m), 2):
             fix(comp[k], comp[j], float(np.linalg.norm(Yc[k] - Yc[j])))
     for a, i, j, d, is_cis in targets.get("double_bonds", ()):
-        key_a, key_d = (min(a, j), i, max(a, j)), (min(i, d), j, max(i, d))
-        if not exact[a, d] and key_a in ang and key_d in ang:
-            r_ai, r_ij, r_jd = r0[a, i], r0[i, j], r0[j, d]
-            t1, t2 = math.radians(ang[key_a]), math.radians(ang[key_d])
-            ax, ay = r_ai * math.cos(t1), r_ai * math.sin(t1)
-            dx = r_ij - r_jd * math.cos(t2)
-            dy = r_jd * math.sin(t2) * (1.0 if is_cis else -1.0)
-            fix(a, d, math.hypot(dx - ax, dy - ay))
+        ka, kd = (min(a, j), i, max(a, j)), (min(i, d), j, max(i, d))
+        if not exact[a, d] and ka in ang and kd in ang:
+            rai, rij, rjd = r0[a, i], r0[i, j], r0[j, d]
+            t1, t2 = math.radians(ang[ka]), math.radians(ang[kd])
+            dx = rij - rjd * math.cos(t2) - rai * math.cos(t1)
+            dy = rjd * math.sin(t2) * (1.0 if is_cis else -1.0) - rai * math.sin(t1)
+            fix(a, d, math.hypot(dx, dy))
     return np.minimum(L, U), U
 
 
@@ -594,13 +524,11 @@ def _metric_embed(L, U, seed: int) -> np.ndarray:
     if n == 0:
         return np.zeros((0, 3), dtype=np.float64)
     rng = np.random.default_rng(seed)
-    D = np.zeros((n, n))
-    iu = np.triu_indices(n, 1)
+    D, iu = np.zeros((n, n)), np.triu_indices(n, 1)
     D[iu] = rng.uniform(L[iu], U[iu])
-    D = D + D.T
-    D2 = D * D
-    row_mean = D2.mean(axis=1)
-    G = -0.5 * (D2 - row_mean[:, None] - row_mean[None, :] + row_mean.mean())
+    D2 = (D + D.T) ** 2
+    rm = D2.mean(axis=1)
+    G = -0.5 * (D2 - rm[:, None] - rm[None, :] + rm.mean())
     k = min(3, n)
     w, V = _scipy_eigh(G, subset_by_index=[n - k, n - 1], check_finite=False)
     coords = V[:, ::-1] * np.sqrt(np.clip(w[::-1], 0.0, None))

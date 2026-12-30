@@ -14,10 +14,7 @@ from tmol.types._functional import _validate_args
 from tmol.types._torch import Tensor
 from tmol.utility._device import _numpy_from_tensors
 from tmol_core.io import missing_atoms as _common
-from tmol_core.io.context import (
-    build_missing_by_context,
-    context_frame_xyz,
-)
+from tmol_core.io.context import build_missing_by_context, context_frame_xyz
 from tmol_core.io.optimize_hydrogens import (
     measure_opth_dihedrals_pose,
     minimize_proton_chis_pose,
@@ -52,20 +49,14 @@ class _HydrogenGradient(torch.autograd.Function):
 
     @staticmethod
     @torch.autograd.function.once_differentiable
-    def backward(ctx, coordinate_direction, distance_direction):
+    def backward(ctx, coord_dir, dist_dir):
         weights, *inputs = ctx.saved_tensors
-        coord_dir = (
-            torch.zeros_like(inputs[0])
-            if coordinate_direction is None
-            else coordinate_direction.contiguous()
-        )
-        dist_dir = (
-            torch.zeros_like(inputs[10])
-            if distance_direction is None
-            else distance_direction.contiguous()
+        c_dir, d_dir = (
+            torch.zeros_like(ref) if g is None else g.contiguous()
+            for g, ref in ((coord_dir, inputs[0]), (dist_dir, inputs[10]))
         )
         coords, dist, grad_weights = _load_bridge().io_op(
-            1, [*inputs, weights, coord_dir, dist_dir], 0.0, 2
+            1, [*inputs, weights, c_dir, d_dir], 0.0, 2
         )
         return (grad_weights, *_sparse_h_grad(coords, dist))
 
@@ -86,44 +77,30 @@ def _build_missing_by_context(
     out = pose_coords.clone()
 
     def place(build):
-        local = {a: out[build.pose, build.s + a] for a in build.known_atoms}
-        local.update({n: out[build.pose, g] for n, g in build.node_global.items()})
+        local = {
+            **{a: out[build.pose, build.s + a] for a in build.known_atoms},
+            **{n: out[build.pose, g] for n, g in build.node_global.items()},
+        }
         for st in build.steps:
             off = build.chosen.get(st.axis, 0.0) if st.axis is not None else 0.0
-            local[st.atom] = context_frame_xyz(
+            xyz = context_frame_xyz(
                 local, st.refs, st.dist, st.theta, st.phi + off, torch
             )
-            out[build.pose, build.s + st.atom] = local[st.atom]
+            out[build.pose, build.s + st.atom] = local[st.atom] = xyz
         return {
             st.atom: local[st.atom].detach().cpu().double().numpy()
             for st in build.steps
         }
 
-    (
-        conn_atom_np,
-        missing_np,
-        targets_np,
-        offsets_np,
-        block_types_np,
-        connections_np,
-    ) = _numpy_from_tensors(
-        pbt.conn_atom,
-        missing,
-        targets,
-        offsets,
-        block_types,
-        connections,
+    conn_np, *rest_np = _numpy_from_tensors(
+        pbt.conn_atom, missing, targets, offsets, block_types, connections
     )
     built = build_missing_by_context(
         pbt.active_block_types,
         pbt.chem_db.atom_types,
-        conn_atom_np,
+        conn_np,
         pose_coords.detach().cpu().double().numpy(),
-        missing_np,
-        targets_np,
-        offsets_np,
-        block_types_np,
-        connections_np,
+        *rest_np,
         place,
         heavy_only,
     )
@@ -160,11 +137,12 @@ def _annotate_packed_block_types_atom_is_leaf_atom(pbt: PackedBlockTypes):
         pbt.active_block_types, pbt.host_data.atom_is_hydrogen, pbt.max_n_atoms
     )
     pbt._leaf_atom_flags_host = flags
-    names = ("is_leaf_atom", "terminal_chi_sibling", "conformer_types")
-    if flags.has_conformer_frames:
-        names += ("conformer_atoms",)
-    arrays = {name: getattr(flags, name) for name in names}
-    for name, value in _pack_numpy_to_device(arrays, pbt.device).items():
+    names = ("is_leaf_atom", "terminal_chi_sibling", "conformer_types") + (
+        ("conformer_atoms",) if flags.has_conformer_frames else ()
+    )
+    for name, value in _pack_numpy_to_device(
+        {name: getattr(flags, name) for name in names}, pbt.device
+    ).items():
         setattr(pbt, name, value)
     pbt.has_conformer_frames = flags.has_conformer_frames
 
@@ -188,24 +166,23 @@ def _ensure_completion_tables(pbt: PackedBlockTypes):
 def _build_coords_from_icoors(
     pbt, coords, targets, missing, offsets, block_types, connections, dihedrals=None
 ):
-    ann = pbt.build_missing_leaf_atom_icoor_ann
-    return _load_bridge().leaf_atoms(
-        coords,
-        [
-            targets,
-            missing,
-            offsets,
-            block_types,
-            connections,
-            pbt.n_atoms,
-            pbt.atom_downstream_of_conn,
-            ann.anc_uaids,
-            ann.geom,
-            ann.anc_uaids_backup,
-            ann.geom_backup,
-            (coords.new_empty((0, 0)) if dihedrals is None else dihedrals).detach(),
-        ],
-    )
+    a = pbt.build_missing_leaf_atom_icoor_ann
+    dih = (coords.new_empty((0, 0)) if dihedrals is None else dihedrals).detach()
+    args = [
+        targets,
+        missing,
+        offsets,
+        block_types,
+        connections,
+        pbt.n_atoms,
+        pbt.atom_downstream_of_conn,
+        a.anc_uaids,
+        a.geom,
+        a.anc_uaids_backup,
+        a.geom_backup,
+        dih,
+    ]
+    return _load_bridge().leaf_atoms(coords, args)
 
 
 def _apply_h_geometric_completion(
@@ -216,11 +193,12 @@ def _apply_h_geometric_completion(
     block_types,
     connections,
 ):
+    dev = pose_coords.device
     if not getattr(pbt, "has_h_geometric_completion", True) or (
-        pose_coords.device.type == "cpu" and not block_leaf_atom_is_missing.any()
+        dev.type == "cpu" and not block_leaf_atom_is_missing.any()
     ):
         return pose_coords
-    ann = pbt.h_completion_ann
+    a = pbt.h_completion_ann
     inputs = [
         pose_coords,
         block_types,
@@ -228,17 +206,17 @@ def _apply_h_geometric_completion(
         connections,
         pbt.conn_atom,
         block_leaf_atom_is_missing,
-        ann.eligible,
-        ann.parent,
-        ann.neigh,
-        ann.n_neigh,
-        ann.dist.to(pose_coords.dtype),
-        ann.par_conn,
-        ann.n_par_conn,
+        a.eligible,
+        a.parent,
+        a.neigh,
+        a.n_neigh,
+        a.dist.to(pose_coords.dtype),
+        a.par_conn,
+        a.n_par_conn,
     ]
-    if pose_coords.device.type == "mps":
+    if dev.type == "mps":
         inputs = [x.cpu() for x in inputs]
-    return complete_hydrogens(*inputs).to(pose_coords.device)
+    return complete_hydrogens(*inputs).to(dev)
 
 
 def _resolve_conformer_rebuildable(
@@ -250,23 +228,17 @@ def _resolve_conformer_rebuildable(
     packer_atoms,
     selected_host: Optional[numpy.ndarray],
 ):
-    check = pbt.has_conformer_frames
-    if (
-        check
-        and selected_host is not None
-        and (flags_host := getattr(pbt, "_leaf_atom_flags_host", None)) is not None
-    ):
-        check = bool(
-            numpy.any(
-                (selected_host >= 0)
-                & flags_host.conformer_types[numpy.maximum(selected_host, 0)]
-            )
+    if not pbt.has_conformer_frames or (
+        selected_host is not None
+        and (fh := getattr(pbt, "_leaf_atom_flags_host", None)) is not None
+        and not numpy.any(
+            (selected_host >= 0) & fh.conformer_types[numpy.maximum(selected_host, 0)]
         )
-    if not check:
+    ):
         return None, None, targets
 
-    conformer_blocks = (block_types64 >= 0) & pbt.conformer_types[bt_clamped]
-    rebuildable = pbt.conformer_atoms[bt_clamped]
+    conf_u = ((block_types64 >= 0) & pbt.conformer_types[bt_clamped]).unsqueeze(-1)
+    reb = pbt.conformer_atoms[bt_clamped]
     if packer_atoms is not None:
         from tmol_core.pack.input_completion import packer_atom_table
 
@@ -275,12 +247,9 @@ def _resolve_conformer_rebuildable(
             if selected_host is not None
             else torch.unique(block_types64[block_types64 >= 0])
         ).tolist()
-        table = torch.from_numpy(packer_atom_table(pbt, types, packer_atoms))
-        rebuildable = rebuildable & ~table.to(block_types64.device)[bt_clamped]
-    targets = targets | (
-        conformer_blocks.unsqueeze(-1) & block_atom_missing & rebuildable
-    )
-    return conformer_blocks, rebuildable, targets
+        tbl = torch.from_numpy(packer_atom_table(pbt, types, packer_atoms))
+        reb = reb & ~tbl.to(block_types64.device)[bt_clamped]
+    return conf_u, reb, targets | (conf_u & block_atom_missing & reb)
 
 
 @_validate_args
@@ -296,162 +265,109 @@ def _build_missing_leaf_atoms(
     *,
     _selected_host: Optional[numpy.ndarray] = None,
 ):
-    pbt, device = packed_block_types, packed_block_types.device
+    pbt, dev = packed_block_types, packed_block_types.device
+    bti64, real = block_types64, real_block_atoms
     _annotate_packed_block_types_atom_is_leaf_atom(pbt)
     _ensure_completion_tables(pbt)
 
-    real_blocks = block_types64 != -1
-    bt_clamped = block_types64.clamp_min(0)
-    n_atoms = torch.where(real_blocks, pbt.n_atoms[bt_clamped], 0)
-    ends = torch.cumsum(n_atoms, dim=1, dtype=torch.int32)
-    block_coord_offset, counts = ends - n_atoms, ends[:, -1, None]
+    real_b, bt_c = bti64 != -1, bti64.clamp_min(0)
+    n_at = torch.where(real_b, pbt.n_atoms[bt_c], 0)
+    ends = torch.cumsum(n_at, dim=1, dtype=torch.int32)
+    b_off, counts = ends - n_at, ends[:, -1, None]
     if _selected_host is not None:
-        n_atoms_host = numpy.where(
+        nh = numpy.where(
             _selected_host >= 0,
             pbt.host_data.n_atoms[numpy.maximum(_selected_host, 0)],
             0,
         )
-        max_n_pose_atoms = (
-            int(n_atoms_host.sum(axis=1).max()) if n_atoms_host.size else 0
-        )
+        max_pa = int(nh.sum(axis=1).max()) if nh.size else 0
     else:
-        max_n_pose_atoms = int(counts.max()) if counts.numel() else 0
-    pose_at_is_real = torch.arange(max_n_pose_atoms, device=device) < counts
-    block_at_is_leaf = real_blocks.unsqueeze(-1) & pbt.is_leaf_atom[bt_clamped]
-    sibling = pbt.terminal_chi_sibling[bt_clamped]
-    present = real_block_atoms & ~block_atom_missing
-    terminal_chi_buildable = (
+        max_pa = int(counts.max()) if counts.numel() else 0
+    pose_real = torch.arange(max_pa, device=dev) < counts
+    is_leaf = real_b.unsqueeze(-1) & pbt.is_leaf_atom[bt_c]
+    sib = pbt.terminal_chi_sibling[bt_c]
+    tchi = (
         block_atom_missing
-        & real_block_atoms
-        & (sibling >= 0)
-        & (block_types64 >= 0).unsqueeze(-1)
-        & torch.gather(present, 2, sibling.clamp_min(0))
+        & real
+        & (sib >= 0)
+        & (bti64 >= 0).unsqueeze(-1)
+        & torch.gather(real & ~block_atom_missing, 2, sib.clamp_min(0))
     )
-    block_leaf_missing = (
-        block_at_is_leaf & block_atom_missing
-    ) | terminal_chi_buildable
-    n_poses = block_types64.shape[0]
-    atom_offsets = torch.arange(pbt.max_n_atoms, dtype=torch.int64, device=device)
+    leaf_miss = (is_leaf & block_atom_missing) | tchi
+    n_p = bti64.shape[0]
+    a_off = torch.arange(pbt.max_n_atoms, dtype=torch.int64, device=dev)
     flat_dst = torch.where(
-        real_block_atoms,
-        block_coord_offset.to(torch.int64).unsqueeze(-1) + atom_offsets,
-        max_n_pose_atoms,
-    ).reshape(n_poses, -1)
+        real, b_off.to(torch.int64).unsqueeze(-1) + a_off, max_pa
+    ).reshape(n_p, -1)
 
-    def pose_mask(block_mask):
-        return torch.zeros(
-            (n_poses, max_n_pose_atoms + 1), dtype=torch.bool, device=device
-        ).scatter_(1, flat_dst, block_mask.reshape(n_poses, -1))[:, :max_n_pose_atoms]
+    def pose_mask(bm):
+        return torch.zeros((n_p, max_pa + 1), dtype=torch.bool, device=dev).scatter_(
+            1, flat_dst, bm.reshape(n_p, -1)
+        )[:, :max_pa]
 
-    pose_missing = pose_mask(block_atom_missing)
-    block_has_missing_atoms = torch.any(
-        block_atom_missing & ~(block_at_is_leaf | terminal_chi_buildable), dim=2
+    pose_miss = pose_mask(block_atom_missing)
+    has_miss = torch.any(block_atom_missing & ~(is_leaf | tchi), dim=2)
+    bti32 = bti64.to(torch.int32)
+    common = (b_off, bti32, inter_residue_connections)
+
+    conf_u, reb, targets = _resolve_conformer_rebuildable(
+        pbt, bti64, bt_c, block_atom_missing, leaf_miss, packer_atoms, _selected_host
     )
-    block_types = block_types64.to(torch.int32)
-    common = (block_coord_offset, block_types, inter_residue_connections)
-
-    conformer_blocks, rebuildable, targets = _resolve_conformer_rebuildable(
-        pbt,
-        block_types64,
-        bt_clamped,
-        block_atom_missing,
-        block_leaf_missing,
-        packer_atoms,
-        _selected_host,
-    )
-
-    pose_coords = block_coords.new_zeros((n_poses, max_n_pose_atoms + 1, 3)).scatter(
-        1,
-        flat_dst.unsqueeze(-1).expand(-1, -1, 3),
-        block_coords.reshape(n_poses, -1, 3),
-    )[:, :max_n_pose_atoms]
-    if conformer_blocks is not None:
-        context = (
-            conformer_blocks.unsqueeze(-1)
-            & block_atom_missing
-            & rebuildable
-            & (pbt.atom_is_hydrogen[bt_clamped] == 0)
-            & real_block_atoms
+    pose_coords = block_coords.new_zeros((n_p, max_pa + 1, 3)).scatter(
+        1, flat_dst.unsqueeze(-1).expand(-1, -1, 3), block_coords.reshape(n_p, -1, 3)
+    )[:, :max_pa]
+    if conf_u is not None:
+        ctx = (
+            conf_u & block_atom_missing & reb & (pbt.atom_is_hydrogen[bt_c] == 0) & real
         )
-        if torch.any(context):
-            pose_coords, pose_built = _build_missing_by_context(
-                pbt,
-                pose_coords,
-                pose_missing,
-                pose_mask(context),
-                *common,
-                heavy_only=True,
+        if torch.any(ctx):
+            pose_coords, p_built = _build_missing_by_context(
+                pbt, pose_coords, pose_miss, pose_mask(ctx), *common, heavy_only=True
             )
-            block_built = torch.zeros_like(block_atom_missing)
-            block_built[real_block_atoms] = pose_built[pose_at_is_real]
-            pose_missing = pose_missing & ~pose_built
-            block_atom_missing = block_atom_missing & ~block_built
-            targets = targets & ~block_built
+            b_built = torch.zeros_like(block_atom_missing)
+            b_built[real] = p_built[pose_real]
+            pose_miss = pose_miss & ~p_built
+            block_atom_missing = block_atom_missing & ~b_built
+            targets = targets & ~b_built
 
     pose_coords = _build_coords_from_icoors(
-        pbt, pose_coords, targets, pose_missing, *common
+        pbt, pose_coords, targets, pose_miss, *common
     )
-    if conformer_blocks is not None and torch.any(
-        conformer_blocks.unsqueeze(-1) & block_atom_missing
-    ):
-        remaining = block_atom_missing.clone()
+    if conf_u is not None and torch.any(conf_u & block_atom_missing):
+        rem, mp = block_atom_missing.clone(), torch.isnan(pose_coords).any(dim=-1)
         while True:
-            missing_pose = torch.isnan(pose_coords).any(dim=-1)
-            remaining[real_block_atoms] = missing_pose[pose_at_is_real]
-            targets = (
-                remaining
-                & conformer_blocks.unsqueeze(-1)
-                & real_block_atoms
-                & rebuildable
-            )
+            rem[real] = mp[pose_real]
+            targets = rem & conf_u & real & reb
             if not torch.any(targets):
                 break
-            built = _build_coords_from_icoors(
-                pbt, pose_coords, targets, missing_pose, *common
-            )
-            if torch.equal(torch.isnan(built).any(dim=-1), missing_pose):
+            built = _build_coords_from_icoors(pbt, pose_coords, targets, mp, *common)
+            new_mp = torch.isnan(built).any(dim=-1)
+            if torch.equal(new_mp, mp):
                 built, _ = _build_missing_by_context(
-                    pbt,
-                    built,
-                    missing_pose,
-                    pose_mask(targets),
-                    *common,
-                    heavy_only=False,
+                    pbt, built, mp, pose_mask(targets), *common, heavy_only=False
                 )
-                if torch.equal(torch.isnan(built).any(dim=-1), missing_pose):
+                new_mp = torch.isnan(built).any(dim=-1)
+                if torch.equal(new_mp, mp):
                     break
-            pose_coords = built
-        block_atom_missing = remaining
+            pose_coords, mp = built, new_mp
+        block_atom_missing = rem
 
-    if conformer_blocks is not None or fail_on_missing_nonleaf_atoms:
-        missing_nonleaf = (
-            block_atom_missing
-            & ~pbt.is_leaf_atom[bt_clamped]
-            & ~terminal_chi_buildable
-            & real_block_atoms
-        )
-        if conformer_blocks is not None:
-            block_has_missing_atoms = torch.any(missing_nonleaf, dim=-1)
-        if fail_on_missing_nonleaf_atoms and torch.any(block_has_missing_atoms):
+    if conf_u is not None or fail_on_missing_nonleaf_atoms:
+        miss_nl = block_atom_missing & ~pbt.is_leaf_atom[bt_c] & ~tchi & real
+        if conf_u is not None:
+            has_miss = torch.any(miss_nl, dim=-1)
+        if fail_on_missing_nonleaf_atoms and torch.any(has_miss):
             raise ValueError(
                 "\n".join(
                     f"Error: missing non-leaf atom {bt.atoms[ai].name} on residue {bi} "
                     f"{bt.name} on pose {pi} real res? True"
-                    for pi, bi, ai in torch.nonzero(missing_nonleaf).cpu().tolist()
-                    for bt in (pbt.active_block_types[int(block_types[pi, bi])],)
+                    for pi, bi, ai in torch.nonzero(miss_nl).cpu().tolist()
+                    for bt in (pbt.active_block_types[int(bti32[pi, bi])],)
                 )
             )
 
-    pose_coords = _apply_h_geometric_completion(
-        pbt, pose_coords, block_leaf_missing, *common
-    )
-    return (
-        pose_coords,
-        block_coord_offset,
-        real_block_atoms,
-        pose_at_is_real,
-        block_has_missing_atoms,
-    )
+    pose_coords = _apply_h_geometric_completion(pbt, pose_coords, leaf_miss, *common)
+    return pose_coords, b_off, real, pose_real, has_miss
 
 
 def _optimize_hydrogens(
@@ -463,7 +379,7 @@ def _optimize_hydrogens(
 ):
     from tmol.pack._pack_rotamers import _build_missing_sidechains
 
-    device, dihedrals_dev = pose_stack.device, [None]
+    dev, dih_dev = pose_stack.device, None
 
     def pack(pose):
         with torch.no_grad():
@@ -480,29 +396,28 @@ def _optimize_hydrogens(
             return _minimize_proton_chis(packed, sfxn) if minimize else packed
 
     def rebuild_wave(packed, coords, targets, missing_atoms, dihedrals):
-        if dihedrals_dev[0] is None:
-            dihedrals_dev[0] = torch.as_tensor(
-                dihedrals, dtype=coords.dtype, device=device
-            )
+        nonlocal dih_dev
+        if dih_dev is None:
+            dih_dev = torch.as_tensor(dihedrals, dtype=coords.dtype, device=dev)
         return _build_coords_from_icoors(
             packed.packed_block_types,
             coords,
-            torch.as_tensor(targets, dtype=torch.bool, device=device),
-            torch.as_tensor(missing_atoms, dtype=torch.bool, device=device),
+            torch.as_tensor(targets, dtype=torch.bool, device=dev),
+            torch.as_tensor(missing_atoms, dtype=torch.bool, device=dev),
             packed.block_coord_offset,
             packed.block_type_ind,
             packed.inter_residue_connections,
-            dihedrals=dihedrals_dev[0],
+            dihedrals=dih_dev,
         )
 
     return optimize_hydrogens_pose(
         pose_stack,
         pack=pack,
-        measure_plan=lambda orig, packed: measure_opth_dihedrals_pose(
+        measure_plan=lambda orig, pk: measure_opth_dihedrals_pose(
             orig,
-            packed,
-            packed.packed_block_types.build_missing_leaf_atom_icoor_ann.anc_uaids,
-            packed.packed_block_types.atom_downstream_of_conn,
+            pk,
+            pk.packed_block_types.build_missing_leaf_atom_icoor_ann.anc_uaids,
+            pk.packed_block_types.atom_downstream_of_conn,
             flip_NHQ=flip_NHQ,
         ),
         rebuild_wave=rebuild_wave,
@@ -515,58 +430,51 @@ def _minimize_proton_chis(pose_stack: PoseStack, sfxn) -> PoseStack:
     from tmol.optimization._minimizers import run_kin_min
 
     with torch.enable_grad():
-        minimized = minimize_proton_chis_pose(
+        out = minimize_proton_chis_pose(
             pose_stack, sfxn, move_map_cls=MoveMap, run_kin_min=run_kin_min
         )
-    if minimized is not pose_stack:
-        minimized.coords = minimized.coords.detach()
-    return minimized
+    if out is not pose_stack:
+        out.coords = out.coords.detach()
+    return out
 
 
 def _block_atoms(pose: PoseStack):
     pbt, bti = pose.packed_block_types, pose.block_type_ind64
-    n_atoms = torch.where(bti >= 0, pbt.n_atoms[bti.clamp_min(0)], 0)
+    n_at = torch.where(bti >= 0, pbt.n_atoms[bti.clamp_min(0)], 0)
     return torch.nonzero(
-        torch.arange(pbt.max_n_atoms, device=pose.device) < n_atoms.unsqueeze(-1),
+        torch.arange(pbt.max_n_atoms, device=pose.device) < n_at.unsqueeze(-1),
         as_tuple=True,
     )
 
 
 def _resolve_uaids(pose: PoseStack, pose_ind, block_ind, uaids):
-    pbt, device = pose.packed_block_types, pose.device
+    pbt, dev = pose.packed_block_types, pose.device
     p, b, u = (
-        torch.as_tensor(x, dtype=torch.int64, device=device)
+        torch.as_tensor(x, dtype=torch.int64, device=dev)
         for x in (pose_ind, block_ind, uaids)
     )
     atom, conn, sep = u.unbind(-1)
-    bti, conns, downstream = (
-        pose.block_type_ind64,
-        pose.inter_residue_connections64,
-        pbt.atom_downstream_of_conn,
-    )
+    bti, conns = pose.block_type_ind64, pose.inter_residue_connections64
+    ds = pbt.atom_downstream_of_conn
     real = bti[p, b] >= 0
-    if conns.shape[2] and downstream.shape[1] and downstream.shape[2]:
-        conn_c = conn.clamp(0, conns.shape[2] - 1)
-        is_inter = (atom == -1) & (conn == conn_c)
-        ob, oc = conns[p, b, conn_c].unbind(-1)
-        ob_safe = ob.clamp_min(0)
-        tbt = bti[p, ob_safe]
-        oc_c, sep_c = oc.clamp(0, downstream.shape[1] - 1), sep.clamp(
-            0, downstream.shape[2] - 1
-        )
-        loc_inter = downstream[tbt.clamp_min(0), oc_c, sep_c]
-        inter_ok = (
+    if conns.shape[2] and ds.shape[1] and ds.shape[2]:
+        cc = conn.clamp(0, conns.shape[2] - 1)
+        is_inter = (atom == -1) & (conn == cc)
+        ob, oc = conns[p, b, cc].unbind(-1)
+        ob_s = ob.clamp_min(0)
+        tbt = bti[p, ob_s]
+        oc_c, sep_c = oc.clamp(0, ds.shape[1] - 1), sep.clamp(0, ds.shape[2] - 1)
+        loc_i = ds[tbt.clamp_min(0), oc_c, sep_c]
+        i_ok = (
             is_inter
             & (ob >= 0)
             & (oc == oc_c)
             & (sep == sep_c)
             & (tbt >= 0)
-            & (loc_inter >= 0)
+            & (loc_i >= 0)
         )
-        target_b, local_a = torch.where(is_inter, ob_safe, b), torch.where(
-            is_inter, loc_inter, atom
-        )
-        ok = real & (inter_ok | (atom >= 0))
+        tb, la = torch.where(is_inter, ob_s, b), torch.where(is_inter, loc_i, atom)
+        ok = real & (i_ok | (atom >= 0))
     else:
-        target_b, local_a, ok = b, atom, real & (atom >= 0)
-    return torch.where(ok, pose.block_coord_offset64[p, target_b] + local_a, -1)
+        tb, la, ok = b, atom, real & (atom >= 0)
+    return torch.where(ok, pose.block_coord_offset64[p, tb] + la, -1)

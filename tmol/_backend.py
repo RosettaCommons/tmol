@@ -11,13 +11,7 @@ import torch
 from tmol_core.runtime import Backend, lazy_method, register_backend
 
 _TORCH_DTYPES = {
-    "float32": torch.float32,
-    "float64": torch.float64,
-    "int32": torch.int32,
-    "int64": torch.int64,
-    "int8": torch.int8,
-    "uint8": torch.uint8,
-    "bool": torch.bool,
+    k: getattr(torch, k) for k in "float32 float64 int32 int64 int8 uint8 bool".split()
 }
 
 
@@ -31,11 +25,6 @@ class TorchBackend(Backend):
     _score_type_module = "tmol.score._score_types"
     _param_db_module = "tmol.database"
     _restype_set_module = "tmol.chemical"
-
-    def resolve_device(self, device: Any = None) -> torch.device:
-        if device is None:
-            return torch.device("cpu")
-        return device if isinstance(device, torch.device) else torch.device(device)
 
     device_of = staticmethod(lambda arr: arr.device)
     device_scope = staticmethod(lambda device: nullcontext())
@@ -55,27 +44,16 @@ class TorchBackend(Backend):
             arr, repeats, dim=axis, output_size=output_size
         )
     )
-    broadcast_to = staticmethod(torch.broadcast_to)
     clip_min = staticmethod(lambda arr, minimum: arr.clamp_min(minimum))
-    where = staticmethod(torch.where)
-    amin = staticmethod(torch.amin)
-    amax = staticmethod(torch.amax)
     cross = staticmethod(torch.linalg.cross)
     vector_norm = staticmethod(lambda x: torch.linalg.vector_norm(x, dim=-1))
     double_precision = staticmethod(nullcontext)
-    atan2 = staticmethod(torch.atan2)
-    sin = staticmethod(torch.sin)
-    sqrt = staticmethod(torch.sqrt)
-    sigmoid = staticmethod(torch.sigmoid)
-    softmax = staticmethod(torch.softmax)
     sum = staticmethod(
         lambda arr, axis=None: arr.sum() if axis is None else arr.sum(dim=axis)
     )
     any = staticmethod(
         lambda arr, axis=None: arr.any() if axis is None else arr.any(dim=axis)
     )
-    isnan = staticmethod(torch.isnan)
-    isfinite = staticmethod(torch.isfinite)
     argsort = staticmethod(
         lambda arr, axis=-1, *, stable=True: torch.argsort(arr, dim=axis, stable=stable)
     )
@@ -84,14 +62,16 @@ class TorchBackend(Backend):
             arr, indices.to(torch.int64), dim=axis
         )
     )
-    nonzero_flat = staticmethod(
-        lambda mask: mask.reshape(-1).nonzero(as_tuple=False).squeeze(-1)
-    )
+    nonzero_flat = staticmethod(lambda mask: mask.reshape(-1).nonzero().squeeze(-1))
     nonzero_tuple = staticmethod(lambda mask: torch.nonzero(mask, as_tuple=True))
     cumsum = staticmethod(lambda arr, axis=0: torch.cumsum(arr, dim=axis))
 
+    def resolve_device(self, device: Any = None) -> torch.device:
+        if device is None:
+            return torch.device("cpu")
+        return device if isinstance(device, torch.device) else torch.device(device)
+
     def array_version(self, arr: Any) -> int | None:
-        """Only regular Torch tensors track in-place writes."""
         return arr._version if self.is_array(arr) and not arr.is_inference() else None
 
     def device_kind(self, device: Any) -> str:
@@ -101,12 +81,10 @@ class TorchBackend(Backend):
         return torch.is_grad_enabled() and any(a.requires_grad for a in arrays)
 
     def available_cuda_memory(self, device: torch.device) -> int:
-        """Include reusable blocks already held by the caching allocator."""
         free, _ = torch.cuda.mem_get_info(device)
-        cached = torch.cuda.memory_reserved(device) - torch.cuda.memory_allocated(
-            device
+        return free + (
+            torch.cuda.memory_reserved(device) - torch.cuda.memory_allocated(device)
         )
-        return free + cached
 
     def synchronize(self, device: Any = None) -> None:
         from tmol.utility._device import _synchronize_device
@@ -118,9 +96,7 @@ class TorchBackend(Backend):
     ) -> torch.Tensor:
         dev = self.resolve_device(device)
         if isinstance(arr, torch.Tensor):
-            return arr.to(device=dev, dtype=dtype or arr.dtype)
-        # ascontiguousarray promotes scalars to vectors. Even a C-contiguous
-        # view can have a negative stride on an empty or singleton axis.
+            return arr.to(device=dev, dtype=dtype if dtype is not None else arr.dtype)
         np_arr = np.asarray(arr, order="C")
         if not np_arr.flags.writeable or min(np_arr.strides, default=0) < 0:
             np_arr = np_arr.copy()
@@ -131,7 +107,7 @@ class TorchBackend(Backend):
                 device=dev,
             )
         t = torch.from_numpy(np_arr)
-        return t.to(device=dev, dtype=dtype or t.dtype)
+        return t.to(device=dev, dtype=dtype if dtype is not None else t.dtype)
 
     def to_numpy(self, arr: Any) -> np.ndarray:
         return (
@@ -158,12 +134,8 @@ class TorchBackend(Backend):
         return torch.empty(shape, dtype=dtype, device=self.resolve_device(device))
 
     def arange(self, start, stop=None, *, dtype, device):
-        dev = self.resolve_device(device)
-        return (
-            torch.arange(start, dtype=dtype, device=dev)
-            if stop is None
-            else torch.arange(start, stop, dtype=dtype, device=dev)
-        )
+        bounds = (start,) if stop is None else (start, stop)
+        return torch.arange(*bounds, dtype=dtype, device=self.resolve_device(device))
 
     def pad(self, arr: torch.Tensor, pad_width: Any, value: Any = 0) -> torch.Tensor:
         flat = [int(x) for pair in reversed(pad_width) for x in pair]
@@ -175,13 +147,8 @@ class TorchBackend(Backend):
         return out
 
     def scatter_add(self, arr: torch.Tensor, indices: Any, values: Any) -> torch.Tensor:
-        out = arr.clone()
-        out.index_put_(
-            indices if isinstance(indices, tuple) else (indices,),
-            values,
-            accumulate=True,
-        )
-        return out
+        idx = indices if isinstance(indices, tuple) else (indices,)
+        return arr.clone().index_put_(idx, values, accumulate=True)
 
     def coord_dihedrals(self, p0, p1, p2, p3, *, output_dtype=None):
         from tmol.numeric import coord_dihedrals
@@ -219,35 +186,6 @@ class TorchBackend(Backend):
 
         return CanonicalOrdering
 
-    same_device = lazy_method("tmol.utility._device", "_check_same_device")
-    beta2016_score_function = lazy_method("tmol.score", "beta2016_score_function")
-    pack_rotamers = lazy_method("tmol.pack._pack_rotamers", "pack_rotamers")
-    dunbrack_sampler = lazy_method(
-        "tmol.pack.rotamer._samplers", "create_dunbrack_sampler_from_database"
-    )
-    add_conjugated_group_sampler = lazy_method(
-        "tmol.pack.rotamer._samplers", "_add_conjugated_group_sampler"
-    )
-    pack_fill_dofs = lazy_method("tmol.pack.rotamer._samplers", "_torch_pack_fill_dofs")
-    prepare_ligands_from_smiles = lazy_method(
-        "tmol.ligand", "_prepare_ligands_from_smiles"
-    )
-    apply_torsion_deltas = lazy_method(
-        "tmol.kinematics._kinematics", "_apply_torsion_deltas"
-    )
-    pose_stack_from_atom_array = lazy_method(
-        "tmol.io._pose_stack_from_biotite", "pose_stack_from_atom_array"
-    )
-    canonical_ordering_default = lazy_method(
-        "tmol.io._canonical", "_default_canonical_ordering"
-    )
-    create_cartesian_minimizer = lazy_method(
-        "tmol.optimization._minimizers", "CartesianMinimizer"
-    )
-    create_kinematic_minimizer = lazy_method(
-        "tmol.optimization._minimizers", "KinematicMinimizer"
-    )
-
     def move_map_from_pose(self, pose):
         from tmol.kinematics._kinematics import MoveMap
 
@@ -270,25 +208,51 @@ class TorchBackend(Backend):
         runner = minimizer._minimizer_for(self)
         runner.cuda_graph = _resolve_graph_mode(minimizer.cuda_graph, pose_stack)
         if hasattr(runner, "kin_dtype"):
-            if "kin_dtype" in options:
-                runner.kin_dtype = options.pop("kin_dtype")
-            if "movable_blocks" in options:
-                runner.movable_blocks = options.pop("movable_blocks")
+            for key in ("kin_dtype", "movable_blocks"):
+                if key in options:
+                    setattr(runner, key, options.pop(key))
         if options:
-            unknown = ", ".join(repr(k) for k in sorted(options))
+            bad = ", ".join(repr(k) for k in sorted(options))
             raise TypeError(
-                f"{type(minimizer).__name__} got unexpected option(s): {unknown}"
+                f"{type(minimizer).__name__} got unexpected option(s): {bad}"
             )
-        default_settings = _filter_optimizer_defaults(
-            optimizer_cls, {"verbose": verbose}
-        )
-        settings = {**default_settings, **(optimizer_kwargs or {})}
+        settings = {
+            **_filter_optimizer_defaults(optimizer_cls, {"verbose": verbose}),
+            **(optimizer_kwargs or {}),
+        }
         if max_iter is not None:
             settings.setdefault("max_iter", max_iter)
-        call_kwargs = {"verbose": verbose, "optimizer_kwargs": settings}
-        if optimizer_cls is not None:
-            call_kwargs["optimizer_cls"] = optimizer_cls
-        return runner(pose_stack, sfxn, *args, **call_kwargs)
+        extra = {"optimizer_cls": optimizer_cls} if optimizer_cls is not None else {}
+        return runner(
+            pose_stack, sfxn, *args, verbose=verbose, optimizer_kwargs=settings, **extra
+        )
 
 
+def _bind_torch_backend(cls: type[TorchBackend]) -> None:
+    passthrough = (
+        "broadcast_to where amin amax atan2 sin sqrt sigmoid softmax isnan isfinite"
+    )
+    for name in passthrough.split():
+        setattr(cls, name, staticmethod(getattr(torch, name)))
+    lazy = {
+        "same_device": "utility._device._check_same_device",
+        "beta2016_score_function": "score.beta2016_score_function",
+        "pack_rotamers": "pack._pack_rotamers.pack_rotamers",
+        "dunbrack_sampler": "pack.rotamer._samplers.create_dunbrack_sampler_from_database",
+        "add_conjugated_group_sampler": "pack.rotamer._samplers._add_conjugated_group_sampler",
+        "pack_fill_dofs": "pack.rotamer._samplers._torch_pack_fill_dofs",
+        "prepare_ligands_from_smiles": "ligand._prepare_ligands_from_smiles",
+        "apply_torsion_deltas": "kinematics._kinematics._apply_torsion_deltas",
+        "pose_stack_from_atom_array": "io._pose_stack_from_biotite.pose_stack_from_atom_array",
+        "canonical_ordering_default": "io._canonical._default_canonical_ordering",
+        "create_cartesian_minimizer": "optimization._minimizers.CartesianMinimizer",
+        "create_kinematic_minimizer": "optimization._minimizers.KinematicMinimizer",
+    }
+    for name, path in lazy.items():
+        mod, _, attr = path.rpartition(".")
+        setattr(cls, name, lazy_method(f"tmol.{mod}", attr))
+
+
+_bind_torch_backend(TorchBackend)
+del _bind_torch_backend
 register_backend("torch", TorchBackend)

@@ -17,21 +17,15 @@ def required_mainchain_entries(
     co: CanonicalOrdering,
 ) -> tuple[tuple[int, int, str], ...]:
     """Describe canonical mainchain atoms required for pose construction."""
-    starts = biotite.structure.get_residue_starts(biotite_structure)
-    residue_names = biotite.structure.get_residues(biotite_structure)[1]
+    bs = biotite_structure
+    starts = biotite.structure.get_residue_starts(bs)
+    residue_names = biotite.structure.get_residues(bs)[1]
     entries = []
-    for residue, (start, residue_name) in enumerate(zip(starts, residue_names)):
-        required = co.restypes_required_mainchain_atoms.get(residue_name) or ()
-        mapping = co.restypes_atom_index_mapping[residue_name]
-        label = (
-            f"{residue_name} {biotite_structure.chain_id[start]}:"
-            f"{biotite_structure.res_id[start]}"
-            f"{biotite_structure.ins_code[start]}"
-        )
-        entries.extend(
-            (residue, mapping[atom_name], f"{label}/{atom_name}")
-            for atom_name in required
-        )
+    for res, (s, rname) in enumerate(zip(starts, residue_names)):
+        required = co.restypes_required_mainchain_atoms.get(rname) or ()
+        mapping = co.restypes_atom_index_mapping[rname]
+        label = f"{rname} {bs.chain_id[s]}:{bs.res_id[s]}{bs.ins_code[s]}"
+        entries.extend((res, mapping[aname], f"{label}/{aname}") for aname in required)
     return tuple(entries)
 
 
@@ -43,24 +37,21 @@ def atom37_mapping(
     max_n_tokens: int | None = None,
 ) -> tuple[numpy.ndarray, numpy.ndarray, numpy.ndarray, numpy.ndarray]:
     """Validate and return source/target indices for Atom37 routing."""
-    categories = set(biotite_structure.get_annotation_categories())
-    missing = {"token_id", "atom37_slot"} - categories
-    if missing:
+    bs, names = biotite_structure, ("token_id", "atom37_slot")
+    if missing := set(names) - set(bs.get_annotation_categories()):
         raise Atom37MappingError(
             "atom37 coordinate routing requires integer Biotite annotation(s): "
             + ", ".join(sorted(missing))
         )
-
-    token_id = numpy.asarray(biotite_structure.token_id)
-    slot = numpy.asarray(biotite_structure.atom37_slot)
-    for name, arr in (("token_id", token_id), ("atom37_slot", slot)):
+    raw = [numpy.asarray(getattr(bs, n)) for n in names]
+    for name, arr in zip(names, raw):
         if not numpy.issubdtype(arr.dtype, numpy.integer):
             raise Atom37MappingError(
                 f"Biotite {name} annotation must have an integer dtype"
             )
-
-    token_id = token_id.astype(numpy.int64, copy=False)[valid_atom_mask]
-    slot = slot.astype(numpy.int64, copy=False)[valid_atom_mask]
+    token_id, slot = (
+        arr.astype(numpy.int64, copy=False)[valid_atom_mask] for arr in raw
+    )
     mapped = (token_id >= 0) & (slot >= 0)
     if not numpy.any(mapped):
         raise Atom37MappingError("No supported Biotite atoms map to atom37_coords")
@@ -73,8 +64,8 @@ def atom37_mapping(
         raise Atom37MappingError(
             f"token_id {int(m_tok.max())} exceeds atom37_coords token count {max_n_tokens}"
         )
-    source_pairs = numpy.column_stack((m_tok, m_slot))
-    if numpy.unique(source_pairs, axis=0).shape[0] != source_pairs.shape[0]:
+    pairs = numpy.column_stack((m_tok, m_slot))
+    if numpy.unique(pairs, axis=0).shape[0] != pairs.shape[0]:
         raise Atom37MappingError(
             "Each mapped Biotite atom must use a unique (token_id, atom37_slot) pair"
         )
@@ -90,16 +81,15 @@ def validate_atom37_shape(coords):
     """Check the common Atom37 coordinate layout before preparing topology."""
     if coords.ndim != 4 or coords.shape[-2:] != (37, 3):
         raise ValueError(
-            "atom37_coords must have shape [n_poses, n_tokens, 37, 3]"
-            f", got {tuple(coords.shape)}"
+            f"atom37_coords must have shape [n_poses, n_tokens, 37, 3], got {tuple(coords.shape)}"
         )
 
 
-def _guard_invalid(runtime, coords, bad, result, on_eager):
+def _guard_invalid(runtime, coords, bad, result, on_eager, *args):
     if runtime.is_tracer(coords):
         return runtime.where(bad.any(), numpy.nan, result)
     if bool(bad.any()):
-        on_eager()
+        on_eager(*args)
     return result
 
 
@@ -112,85 +102,60 @@ def validate_mainchain_coords(coords, entries):
     """Report absent atoms eagerly and mark invalid traced coordinates as missing."""
     if not entries:
         return coords
-    runtime = backend_for_array(coords)
-    device = runtime.device_of(coords)
+    rt = backend_for_array(coords)
+    dev = rt.device_of(coords)
     residues, atoms, _ = zip(*entries)
-    indices = tuple(runtime.from_numpy(i, device=device) for i in (residues, atoms))
-    absent = ~runtime.isfinite(coords[:, indices[0], indices[1]]).all(-1)
+    res_i, atm_i = (rt.from_numpy(i, device=dev) for i in (residues, atoms))
+    absent = ~rt.isfinite(coords[:, res_i, atm_i]).all(-1)
     return _guard_invalid(
-        runtime,
-        coords,
-        absent,
-        coords,
-        lambda: raise_missing_mainchain_coords(absent, entries),
+        rt, coords, absent, coords, raise_missing_mainchain_coords, absent, entries
     )
 
 
 def canonical_atom37_coords(plan, co, coords):
-    """Overlay mapped triplets on a Biotite reference in canonical atom order.
-
-    All-NaN mapped triplets stay missing. Only unmapped atoms use the reference.
-    """
+    """Overlay mapped triplets on a Biotite reference in canonical atom order."""
     from .canonical_atom_array import canonical_reference_coords
 
-    runtime = backend_for_array(coords)
-    device = runtime.device_of(coords)
-    mapping = (plan.valid_atom_mask, plan.valid_res_inds, plan.valid_atom_inds)
-    routing = atom37_mapping(plan.structure, *mapping, coords.shape[1])
+    rt, bs = backend_for_array(coords), plan.structure
+    dev, count = rt.device_of(coords), coords.shape[0]
+    mp = (plan.valid_atom_mask, plan.valid_res_inds, plan.valid_atom_inds)
+    routing = atom37_mapping(bs, *mp, coords.shape[1])
     ref = canonical_reference_coords(
-        plan.structure, len(plan.residue_names), co.max_n_canonical_atoms, *mapping
+        bs, len(plan.residue_names), co.max_n_canonical_atoms, *mp
     )
-    count = coords.shape[0]
     if len(ref) not in (1, count):
         raise ValueError(
             f"Biotite structure has {len(ref)} poses but atom37_coords has {count}"
         )
-    base = runtime.broadcast_to(
-        runtime.from_numpy(ref, device=device), (count, *ref.shape[1:])
-    )
-    tokens, slots, residues, atoms = (
-        runtime.from_numpy(index, device=device) for index in routing
-    )
-    source = coords[:, tokens, slots]
-    finite, missing = runtime.isfinite(source), runtime.isnan(source)
-    malformed = ~(finite.all(-1) | missing.all(-1))
-    result = _guard_invalid(
-        runtime,
+    base = rt.broadcast_to(rt.from_numpy(ref, device=dev), (count, *ref.shape[1:]))
+    toks, slots, res, atms = (rt.from_numpy(i, device=dev) for i in routing)
+    src = coords[:, toks, slots]
+    fin, miss = rt.isfinite(src), rt.isnan(src)
+    bad = ~(fin.all(-1) | miss.all(-1))
+    res_c = _guard_invalid(
+        rt,
         coords,
-        malformed,
-        runtime.scatter_set(base, (slice(None), residues, atoms), source),
-        lambda: raise_malformed_atom37_triplets(
-            malformed, (~(finite | missing)).any(-1), routing
-        ),
+        bad,
+        rt.scatter_set(base, (slice(None), res, atms), src),
+        lambda: raise_malformed_atom37_triplets(bad, (~(fin | miss)).any(-1), routing),
     )
-    return validate_mainchain_coords(
-        result, required_mainchain_entries(plan.structure, co)
-    )
+    return validate_mainchain_coords(res_c, required_mainchain_entries(bs, co))
 
 
 def atom37_slot_map_for_ordering(canonical_ordering, atom_names_by_slot):
     """Build residue-specific canonical atom indices, preserving terminal policy."""
-    n_slots = max((len(names) for names in atom_names_by_slot.values()), default=0)
-    slot_map = numpy.full(
-        (canonical_ordering.n_restype_io_equiv_classes, n_slots),
-        -1,
-        dtype=numpy.int64,
-    )
-    for restype_index, name3 in enumerate(canonical_ordering.restype_io_equiv_classes):
-        names = atom_names_by_slot.get(name3)
-        if names is None:
+    co = canonical_ordering
+    n_slots = max((len(n) for n in atom_names_by_slot.values()), default=0)
+    slot_map = numpy.full((co.n_restype_io_equiv_classes, n_slots), -1, numpy.int64)
+    for ri, name3 in enumerate(co.restype_io_equiv_classes):
+        if (names := atom_names_by_slot.get(name3)) is None:
             continue
-        # Per residue type, not pooled: H1, H2 and H3 are terminus-only on an
-        # amino acid but ordinary base atoms of DG, DA, DT and water, and a
-        # pooled set would leave those unrouted and silently rebuilt.
-        terminus_atoms = canonical_ordering.termini_only_atoms_by_class.get(name3, ())
-        atom_index = canonical_ordering.restypes_atom_index_mapping[name3]
-        for slot, atom_name in enumerate(names):
-            if not atom_name or atom_name in terminus_atoms:
-                continue
-            canonical_atom = atom_index.get(atom_name)
-            if canonical_atom is not None:
-                slot_map[restype_index, slot] = canonical_atom
+        # Per residue class: H1/H2/H3 are terminus-only on amino acids but base atoms on NA/water.
+        term = co.termini_only_atoms_by_class.get(name3, ())
+        atom_idx = co.restypes_atom_index_mapping[name3]
+        for slot, aname in enumerate(names):
+            if aname and aname not in term and (ca := atom_idx.get(aname)) is not None:
+                slot_map[ri, slot] = ca
     return slot_map
 
 
@@ -207,17 +172,16 @@ def raise_malformed_atom37_triplets(malformed, has_infinity, routing):
     """Report source token and slot for at most 20 invalid coordinate triplets."""
     malformed = to_numpy(malformed)
     if isinstance(routing, Atom37Routing):
-        poses, tokens, slots = (
-            indices[malformed] for indices in routing.source_indices
-        )
+        poses, tokens, slots = (i[malformed] for i in routing.source_indices)
     else:
         poses, atoms = numpy.nonzero(malformed)
-        tokens, slots = (to_numpy(indices)[atoms] for indices in routing[:2])
-    infinite = to_numpy(has_infinity)[malformed]
+        tokens, slots = (to_numpy(i)[atoms] for i in routing[:2])
     details = [
-        f"pose={pose} token_id={token} atom37_slot={slot} "
+        f"pose={p} token_id={t} atom37_slot={s} "
         f"({'contains infinity' if inf else 'partial NaN'})"
-        for pose, token, slot, inf in zip(poses[:20], tokens, slots, infinite)
+        for p, t, s, inf in zip(
+            poses[:20], tokens, slots, to_numpy(has_infinity)[malformed]
+        )
     ]
     raise Atom37MappingError(
         "Malformed mapped Atom37 coordinate triplet(s): "
@@ -246,12 +210,11 @@ def raise_missing_mainchain_coords(absent, required_mainchain_entries):
 
 def prepare_atom37_routing(res_types, slot_map, n_slots, canonical_ordering):
     """Resolve static Atom37 topology without reading coordinates or frameworks."""
+    co = canonical_ordering
     if slot_map is None:
         from tmol_core.io.atomworks_encoding import ATOMWORKS_ATOM37_NAMES
 
-        slot_map = atom37_slot_map_for_ordering(
-            canonical_ordering, ATOMWORKS_ATOM37_NAMES
-        )
+        slot_map = atom37_slot_map_for_ordering(co, ATOMWORKS_ATOM37_NAMES)
     res_types, slot_map = numpy.asarray(res_types), numpy.asarray(slot_map)
     if res_types.ndim != 2 or slot_map.ndim != 2:
         raise ValueError("res_types and slot_map must both be two-dimensional")
@@ -261,17 +224,15 @@ def prepare_atom37_routing(res_types, slot_map, n_slots, canonical_ordering):
         raise ValueError(
             f"slot map covers {slot_map.shape[1]} slots but coordinates supply {n_slots}"
         )
-    classes = canonical_ordering.restype_io_equiv_classes
-    real = res_types >= 0
+    classes, real = co.restype_io_equiv_classes, res_types >= 0
     if numpy.any(res_types < -1) or numpy.any(
         res_types[real] >= min(len(classes), slot_map.shape[0])
     ):
         raise ValueError("res_types contains an index outside the canonical slot map")
     used = numpy.unique(res_types[real])
     rows = slot_map[used, :n_slots]
-    width = canonical_ordering.max_n_canonical_atoms
     lengths = numpy.asarray(
-        [len(canonical_ordering.restypes_ordered_atom_names[classes[i]]) for i in used]
+        [len(co.restypes_ordered_atom_names[classes[i]]) for i in used]
     )
     if numpy.any(rows < -1) or numpy.any(rows >= lengths[:, None]):
         raise ValueError("slot_map contains an index outside the canonical atom range")
@@ -287,21 +248,15 @@ def prepare_atom37_routing(res_types, slot_map, n_slots, canonical_ordering):
     if numpy.any((ordered[:, 1:] >= 0) & (ordered[:, 1:] == ordered[:, :-1])):
         raise ValueError("Multiple Atom37 slots route to the same canonical atom")
     pose, token = numpy.nonzero(real)
-    canonical = slot_map[res_types[real], :n_slots]
-    row, slot = numpy.nonzero(canonical >= 0)
-    source = (pose[row], token[row], slot)
-    target = (source[0], source[1], canonical[row, slot].astype(numpy.int64))
-    return Atom37Routing(source, target, (*res_types.shape, width))
+    can = slot_map[res_types[real], :n_slots]
+    row, slot = numpy.nonzero(can >= 0)
+    src = (pose[row], token[row], slot)
+    dst = (src[0], src[1], can[row, slot].astype(numpy.int64))
+    return Atom37Routing(src, dst, (*res_types.shape, co.max_n_canonical_atoms))
 
 
 _BOND_TEMPLATE_FIELDS = frozenset(
-    {
-        "disulfides",
-        "cyclic_bonds",
-        "covalent_bonds",
-        "metal_coordination",
-        "metal_sites",
-    }
+    "disulfides cyclic_bonds covalent_bonds metal_coordination metal_sites".split()
 )
 
 
@@ -341,15 +296,14 @@ def prepare_atom37_biotite_topology(
         unknown_residues=unknown_residues,
     )
     filtered = plan.structure
-    routing = atom37_mapping(
-        filtered, plan.valid_atom_mask, plan.valid_res_inds, plan.valid_atom_inds
-    )
     return Atom37BiotiteTopology(
-        plan=plan,
-        routing=routing,
-        fragment_mapping=mapping,
-        required_mainchain_entries=required_mainchain_entries(filtered, co),
-        has_metals=bool(is_metal(filtered).any()),
+        plan,
+        atom37_mapping(
+            filtered, plan.valid_atom_mask, plan.valid_res_inds, plan.valid_atom_inds
+        ),
+        mapping,
+        required_mainchain_entries(filtered, co),
+        bool(is_metal(filtered).any()),
     )
 
 
@@ -368,35 +322,26 @@ def has_ambiguous_his_template(plan, canonical_ordering) -> bool:
         if len(indices) == 1
         else numpy.clip(res_types, 0, len(indices) - 1)
     )
-    ambiguous_atoms = numpy.maximum(indices[rows], 0)
+    selected = numpy.take_along_axis(
+        coords, numpy.maximum(indices[rows], 0)[..., None], axis=2
+    )
     is_his = numpy.isin(res_types, his_inds.his_co_aa_inds)
-    selected = numpy.take_along_axis(coords, ambiguous_atoms[..., None], axis=2)
     return bool(numpy.any(is_his[..., None] & numpy.isfinite(selected).all(axis=-1)))
 
 
 def expand_host_canonical_template(template: dict, count: int) -> dict:
     """Replicate a single-pose host canonical dict template to ``count`` poses."""
-    template_poses = template["coords"].shape[0]
-    expanded = {}
+    n0, expanded = template["coords"].shape[0], {}
     for name, value in template.items():
-        if (
-            name in _BOND_TEMPLATE_FIELDS
-            and value is not None
-            and count != template_poses
-        ):
+        if name in _BOND_TEMPLATE_FIELDS and value is not None and count != n0:
             arr = numpy.asarray(value)
-            repeated = numpy.tile(arr, (count, 1))
-            if repeated.shape[0]:
-                repeated[:, 0] = numpy.repeat(numpy.arange(count), arr.shape[0])
-            expanded[name] = repeated
-        elif (
-            isinstance(value, numpy.ndarray)
-            and value.ndim
-            and value.shape[0] == template_poses
-        ):
-            expanded[name] = numpy.broadcast_to(value, (count, *value.shape[1:])).copy()
-        else:
-            expanded[name] = value
+            rep = numpy.tile(arr, (count, 1))
+            if rep.shape[0]:
+                rep[:, 0] = numpy.repeat(numpy.arange(count), arr.shape[0])
+            value = rep
+        elif isinstance(value, numpy.ndarray) and value.ndim and value.shape[0] == n0:
+            value = numpy.broadcast_to(value, (count, *value.shape[1:])).copy()
+        expanded[name] = value
     return expanded
 
 
@@ -404,23 +349,22 @@ def canonical_atom_indices(
     types, offsets, mapping, methyl_perms, canonical_types=None, *, atom_counts=None
 ):
     """Match packed atoms to their named sources, including renamed VAL/LEU branches."""
-    # Advanced indexing makes a private table, leaving cached type metadata intact.
     mapped = mapping[types]
-    for (p, b), permutation in methyl_perms.items():
-        mapped[p, b, : len(permutation)] = mapped[p, b, permutation]
+    for (p, b), perm in methyl_perms.items():
+        mapped[p, b, : len(perm)] = mapped[p, b, perm]
     valid = (types[..., None] >= 0) & (mapped >= 0)
     if atom_counts is not None:
         valid &= numpy.arange(mapped.shape[-1]) < atom_counts[types, None]
     p, b, atom = numpy.nonzero(valid)
     residue = b
     if canonical_types is not None:
-        # Replay reads the original input, which can still contain padding.
         source = numpy.zeros_like(types)
         source[types >= 0] = numpy.nonzero(canonical_types >= 0)[1]
         residue = source[p, b]
-    canonical = numpy.array((p, residue, mapped[p, b, atom]), dtype=numpy.int32)
-    packed = numpy.array((p, b, atom, offsets[p, b] + atom), dtype=numpy.int32)
-    return canonical, packed
+    return (
+        numpy.array((p, residue, mapped[p, b, atom]), numpy.int32),
+        numpy.array((p, b, atom, offsets[p, b] + atom), numpy.int32),
+    )
 
 
 def build_atom37_replay_indices(
@@ -459,14 +403,13 @@ def build_atom37_frozen_indices(
     old_types, packed_types, old_offsets, packed_offsets, old_bts, packed_bts, frozen
 ):
     """Build host (pose, old_atom, packed_atom) indices for frozen blocks."""
-    rows, source, target = [], [], []
+    rows, src, dst = [], [], []
     for p, b in zip(*numpy.nonzero(numpy.asarray(frozen))):
-        before = old_bts[int(old_types[p, b])]
-        after = packed_bts[int(packed_types[p, b])]
-        if before.name != after.name:
+        b0, b1 = old_bts[int(old_types[p, b])], packed_bts[int(packed_types[p, b])]
+        if b0.name != b1.name:
             raise ValueError("input packing changed a frozen residue identity")
-        count = len(before.atoms)
-        rows.extend([p] * count)
-        source.extend(old_offsets[p, b] + numpy.arange(count))
-        target.extend(packed_offsets[p, b] + numpy.arange(count))
-    return numpy.asarray((rows, source, target), numpy.int32)
+        ar = numpy.arange(n := len(b0.atoms))
+        rows.extend([p] * n)
+        src.extend(old_offsets[p, b] + ar)
+        dst.extend(packed_offsets[p, b] + ar)
+    return numpy.asarray((rows, src, dst), numpy.int32)

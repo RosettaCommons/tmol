@@ -25,238 +25,210 @@ from tmol.score.common._scoring_module import (
 )
 
 
-def _separate_unweighted_scores(scorer, coords):
-    return torch.cat([term(coords) for term in scorer.term_modules], dim=0)
+def _separate_unweighted(sc, c):
+    return torch.cat([t(c) for t in sc.term_modules], dim=0)
 
 
-def _leaf(coords, *, requires_grad=True):
-    return coords.detach().clone().requires_grad_(requires_grad)
+def _leaf(c, *, req=True):
+    return c.detach().clone().requires_grad_(req)
 
 
-def _grad(output, inputs, *args, **kwargs):
-    return torch.autograd.grad(output, inputs, *args, **kwargs)[0]
+def _grad(out, inp, *a, **kw):
+    return torch.autograd.grad(out, inp, *a, **kw)[0]
 
 
-def _sum_grad(output, inputs, **kwargs):
-    return _grad(output.sum(), inputs, **kwargs)
+def _grad_sum(out, inp, **kw):
+    return torch.autograd.grad(out.sum(), inp, **kw)[0]
 
 
-def _score_and_grad(fn, coords, *, sum_score=False, clone=True):
-    c = _leaf(coords) if clone else coords.detach().requires_grad_(True)
-    score = fn(c).sum() if sum_score else fn(c)
-    return score, _sum_grad(score, c)
+def _score_and_grad(fn, c, *, sum_s=False, clone=True):
+    x = _leaf(c) if clone else c.detach().requires_grad_(True)
+    s = fn(x).sum() if sum_s else fn(x)
+    return s, _grad(s, x) if sum_s else _grad_sum(s, x)
 
 
-def _assert_raises_cases(fn, cases):
+def _raises(fn, cases):
     for exc, msg, bad in cases:
         with pytest.raises(exc, match=msg):
             fn(bad)
 
 
-def _ubq(ubq_pdb, device, end=None):
-    return pdb_fragment(tmol, ubq_pdb, device, end)
+def _ubq(pdb, dev, end=None):
+    return pdb_fragment(tmol, pdb, dev, end)
 
 
-def _tensor(values, device="cpu", dtype=None):
-    return torch.tensor(values, dtype=dtype, device=device)
+def _tensor(vals, dev="cpu", dtype=None):
+    return torch.tensor(vals, dtype=dtype, device=dev)
 
 
-def _linspace_like(tensor, start, end):
-    return torch.linspace(
-        start, end, tensor.numel(), device=tensor.device, dtype=tensor.dtype
-    ).reshape_as(tensor)
+def _linspace_like(t, a, b):
+    return torch.linspace(a, b, t.numel(), device=t.device, dtype=t.dtype).reshape_as(t)
 
 
-def _assert_sg_close(actual, expected, *, s_tol=(1e-5, 1e-3), g_tol=(1e-4, 1e-3)):
-    assert_close(actual[0], expected[0], rtol=s_tol[0], atol=s_tol[1])
-    assert_close(actual[1], expected[1], rtol=g_tol[0], atol=g_tol[1])
+def _assert_score_and_grad_close(act, exp, *, st=(1e-5, 1e-3), gt=(1e-4, 1e-3)):
+    assert_close(act[0], exp[0], rtol=st[0], atol=st[1])
+    assert_close(act[1], exp[1], rtol=gt[0], atol=gt[1])
 
 
-def _weighted_from_unweighted(scorer, coords):
-    return (scorer.unweighted_scores(coords) * scorer.weights).sum(0)
+def _weighted_unweighted(sc, c):
+    return (sc.unweighted_scores(c) * sc.weights).sum(0)
 
 
-def _require_openmp():
+def _req_omp():
     if "parallel backend: OpenMP" not in torch.__config__.parallel_info():
         pytest.skip("torch is not using an OpenMP runtime")
 
 
-def _run_python(code, **kwargs):
-    proc = subprocess.run(
-        [sys.executable, "-c", code], capture_output=True, text=True, **kwargs
+def _run_py(code, **kw):
+    p = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, **kw
     )
-    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert p.returncode == 0, p.stdout + p.stderr
 
 
 @contextmanager
 def _restore_threads():
-    original = torch.get_num_threads()
+    orig = torch.get_num_threads()
     try:
         yield
     finally:
-        torch.set_num_threads(original)
+        torch.set_num_threads(orig)
 
 
-def _seq_pose(seq, device="cpu"):
-    return tmol.extended_pose_stack_from_sequences(seq, device=device)
+def _seq_pose(seq, dev="cpu"):
+    return tmol.extended_pose_stack_from_sequences(seq, device=dev)
 
 
-def _stack(poses, device):
-    return PoseStackBuilder.from_poses(poses, device=device)
+def _stack(poses, dev):
+    return PoseStackBuilder.from_poses(poses, device=dev)
 
 
-def _evolve_pbt(pose, device, block_types=None):
+def _evolve_pbt(pose, dev, bts=None):
     pbt = pose.packed_block_types
-    bts = list(pbt.active_block_types if block_types is None else block_types)
-    cloned = tmol.PackedBlockTypes.from_restype_list(
-        pbt.chem_db, pbt.restype_set, bts, device=device
+    bts = list(pbt.active_block_types if bts is None else bts)
+    cl = tmol.PackedBlockTypes.from_restype_list(
+        pbt.chem_db, pbt.restype_set, bts, device=dev
     )
-    return attr.evolve(pose, packed_block_types=cloned)
+    return attr.evolve(pose, packed_block_types=cl)
 
 
-def _require_device(device, kind, reason):
-    if device.type != kind:
+def _req_dev(dev, kind, reason):
+    if dev.type != kind:
         pytest.skip(reason)
 
 
-def _score_function(param_db, device, *weights, cls=ScoreFunction):
-    sfxn = cls(param_db, device=device)
-    for entry in weights:
-        st, w = entry if isinstance(entry, tuple) else (entry, 1.0)
-        sfxn.set_weight(ScoreType[st] if isinstance(st, str) else st, w)
-    return sfxn
+def _score_fn(db, dev, *weights, cls=ScoreFunction):
+    sf = cls(db, device=dev)
+    for e in weights:
+        st, w = e if isinstance(e, tuple) else (e, 1.0)
+        sf.set_weight(ScoreType[st] if isinstance(st, str) else st, w)
+    return sf
 
 
-def _beta2016(device, param_db=None, *, memoized=True):
+def _beta2016(dev, db=None, *, memoized=True):
     fn = tmol.beta2016_score_function if memoized else tmol.score._non_memoized_beta2016
-    return (
-        fn(device=device) if param_db is None else fn(device=device, param_db=param_db)
+    return fn(device=dev) if db is None else fn(device=dev, param_db=db)
+
+
+def _render(sf, pose, **kw):
+    return sf.render_whole_pose_scoring_module(pose, **kw)
+
+
+def _render_beta2016(pose, *, dev=None, db=None, memoized=True, **kw):
+    return _render(
+        _beta2016(pose.device if dev is None else dev, db, memoized=memoized),
+        pose,
+        **kw,
     )
 
 
-def _render(sfxn, pose, **kw):
-    return sfxn.render_whole_pose_scoring_module(pose, **kw)
+def _score_wp(sf, pose, c=None):
+    return _render(sf, pose)(pose.coords if c is None else c)
 
 
-def _render_beta2016(pose, *, device=None, param_db=None, memoized=True, **kw):
-    sf = _beta2016(
-        pose.device if device is None else device, param_db, memoized=memoized
-    )
-    return _render(sf, pose, **kw)
+def _load(path, dev, **kw):
+    return tmol.pose_stack_from_file(path, device=dev, optimize_hydrogens=False, **kw)
 
 
-def _score_whole_pose(sfxn, pose, coords=None):
-    return _render(sfxn, pose)(pose.coords if coords is None else coords)
+def _sized(sys_sz, n, dev):
+    return _load(sys_sz[n], dev, missing_density_distance_threshold=0.0)
 
 
-def _load_pose(path, device, **kwargs):
-    return tmol.pose_stack_from_file(
-        path, device=device, optimize_hydrogens=False, **kwargs
-    )
+def _term(mods, name):
+    return next(t for t in mods if t.classname == name)
 
 
-def _load_sized(systems_bysize, size, device):
-    return _load_pose(
-        systems_bysize[size], device, missing_density_distance_threshold=0.0
-    )
+def _check_sep_w(sc, c, *, sep_first=False):
+    def sep(x):
+        return (_separate_unweighted(sc, x) * sc.weights).sum(dim=0)
 
-
-def _term_by_name(modules, name):
-    return next(t for t in modules if t.classname == name)
-
-
-def _assert_matches_separate_weighted(scorer, coords, *, separate_first=False):
-    def sep(c):
-        return (_separate_unweighted_scores(scorer, c) * scorer.weights).sum(dim=0)
-
-    fns = (sep, scorer) if separate_first else (scorer, sep)
-    c0, c1 = _leaf(coords), _leaf(coords)
+    fns = (sep, sc) if sep_first else (sc, sep)
+    c0, c1 = _leaf(c), _leaf(c)
     s0, s1 = fns[0](c0), fns[1](c1)
-    g0, g1 = _sum_grad(s0, c0), _sum_grad(s1, c1)
-    actual, sep_out = (
-        ((c1, s1, g1), (s0, g0)) if separate_first else ((c0, s0, g0), (s1, g1))
-    )
-    _assert_sg_close(actual[1:], sep_out, s_tol=(3e-5, 2e-3), g_tol=(5e-5, 5e-5))
-    return actual
+    g0, g1 = _grad_sum(s0, c0), _grad_sum(s1, c1)
+    act, exp = ((c1, s1, g1), (s0, g0)) if sep_first else ((c0, s0, g0), (s1, g1))
+    _assert_score_and_grad_close(act[1:], exp, st=(3e-5, 2e-3), gt=(5e-5, 5e-5))
+    return act
 
 
-class _QuadraticTerm(torch.nn.Module):
+class _QuadTerm(torch.nn.Module):
     def __init__(self, scale, *, trainable=False, constant=False, record=False):
         super().__init__()
         self.scale = torch.nn.Parameter(torch.tensor(scale)) if trainable else scale
         self.constant, self.record, self.calls = constant, record, []
 
-    def forward(self, coords):
+    def forward(self, c):
         if self.record:
-            info = (
+            row = (
                 threading.get_ident(),
                 torch.is_grad_enabled(),
                 torch.is_inference_mode_enabled(),
             )
-            self.calls.append(info)
+            self.calls.append(row)
         if self.constant:
-            return torch.ones((1, 1), dtype=coords.dtype, device=coords.device)
-        return (self.scale * coords.square().sum()).reshape(1, 1)
+            return torch.ones((1, 1), dtype=c.dtype, device=c.device)
+        return (self.scale * c.square().sum()).reshape(1, 1)
 
 
-def _rot_scorer(weights, terms, device="cpu"):
-    w = weights if torch.is_tensor(weights) else _tensor(weights, device)
-    return sf_mod.RotamerScoringModule(w, terms)
+def _rot_sc(w, terms, dev="cpu", *, cls=sf_mod.RotamerScoringModule):
+    return cls(w if torch.is_tensor(w) else _tensor(w, dev), terms)
 
 
-def _bp_scorer(weights, terms, device="cpu"):
-    w = weights if torch.is_tensor(weights) else _tensor(weights, device)
-    return sf_mod.BlockPairScoringModule(w, terms)
-
-
-def _quad_scorer(scales, *, extra=(), **kw):
-    terms = [_QuadraticTerm(s, **kw) for s in scales] + list(extra)
+def _quad_sc(scales, *, extra=(), **kw):
+    terms = [_QuadTerm(s, **kw) for s in scales] + list(extra)
     return sf_mod.WholePoseScoringModule(torch.ones(len(terms)), terms), terms
 
 
 class _SparseTerm(torch.nn.Module):
-    def __init__(
-        self,
-        scores=None,
-        indices=None,
-        *,
-        n_poses=1,
-        n_rots=3,
-        include_n_score_types=False,
-        barrier=None,
-        **attrs,
-    ):
+    def __init__(self, scores=None, indices=None, **kw):
         super().__init__()
-        self.scores, self.indices, self.n_poses = scores, indices, n_poses
-        self.n_rots, self.barrier = n_rots, barrier
-        if include_n_score_types:
+        self.scores, self.indices = scores, indices
+        self.n_poses, self.n_rots = kw.pop("n_poses", 1), kw.pop("n_rots", 3)
+        self.barrier = kw.pop("barrier", None)
+        if kw.pop("include_n_score_types", False):
             self.n_score_types = scores.shape[0]
-        self.__dict__.update(attrs)
+        self.__dict__.update(kw)
 
-    def forward(self, coords: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    def forward(self, c: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         if self.barrier is not None:
             self.barrier.wait()
-        vals = coords.reshape(1, 1) if self.scores is None else self.scores * coords
-        idx = (
-            torch.zeros((3, 1), dtype=torch.int32)
-            if self.indices is None
-            else self.indices
-        )
-        return vals, idx
+        vals = c.reshape(1, 1) if self.scores is None else self.scores * c
+        idx = self.indices
+        return vals, torch.zeros((3, 1), dtype=torch.int32) if idx is None else idx
 
 
-def _consume_packing_pages(scorer, topology_only, *, expected_shape=None):
-    n_pages = 0
-    pages = scorer._iter_weighted_sparse_entries(
-        torch.zeros((1, 3)), retain_shared_dispatch=False, topology_only=topology_only
+def _consume_pages(sc, topo, *, shape=None):
+    n = 0
+    pages = sc._iter_weighted_sparse_entries(
+        torch.zeros((1, 3)), retain_shared_dispatch=False, topology_only=topo
     )
-    for _, indices, values in pages:
-        if expected_shape is not None:
-            assert indices.shape == expected_shape
-        assert values.numel() == (0 if topology_only else 2)
-        n_pages += 1
-        del indices, values
-    return n_pages
+    for _, idx, vals in pages:
+        if shape is not None:
+            assert idx.shape == shape
+        assert vals.numel() == (0 if topo else 2)
+        n += 1
+        del idx, vals
+    return n
 
 
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
@@ -264,19 +236,19 @@ def test_direct_hbond_and_lk_ball_calls_match_rendered_terms(
     ubq_pdb, default_database, torch_device, dtype
 ):
     pose = _ubq(ubq_pdb, torch_device, 10)
-    score = _score_function(default_database, torch_device, "hbond", "lk_ball")
-    score.pre_work_initialization(pose)
-    pbt, coords = pose.packed_block_types, pose.coords.to(dtype)
-    for term in score.all_terms():
+    sf = _score_fn(default_database, torch_device, "hbond", "lk_ball")
+    sf.pre_work_initialization(pose)
+    pbt, c = pose.packed_block_types, pose.coords.to(dtype)
+    for term in sf.all_terms():
         mod = _render(term, pose)
-        common = (coords.reshape(-1, 3), *mod.common_parameters)
+        common = (c.reshape(-1, 3), *mod.common_parameters)
         args = (pose, pbt.hbpbt_params)
         if term.class_name() == "LKBall":
             args = (*args, pbt.lk_ball_params)
-        call, expected = term.get_pose_score_term_function(), mod(coords)
+        call, exp = term.get_pose_score_term_function(), mod(c)
         for attrs in (args, term.get_score_term_attributes(pose)):
             scores, _ = call(*common, *attrs, False, mod._empty_block_neighbors)
-            assert_close(scores, expected)
+            assert_close(scores, exp)
 
 
 def test_custom_hbond_pose_call_is_preserved(ubq_pdb, default_database, torch_device):
@@ -289,21 +261,21 @@ def test_custom_hbond_pose_call_is_preserved(ubq_pdb, default_database, torch_de
     terms = [
         cls(default_database, device=torch_device) for cls in (HBondEnergyTerm, Shifted)
     ]
-    for term in terms:
-        term.setup_packed_block_types(pose.packed_block_types)
-        term.setup_poses(pose)
-    expected, actual = (_render(t, pose)(pose.coords) for t in terms)
-    assert_close(actual, expected + 7)
+    for t in terms:
+        t.setup_packed_block_types(pose.packed_block_types)
+        t.setup_poses(pose)
+    exp, act = (_render(t, pose)(pose.coords) for t in terms)
+    assert_close(act, exp + 7)
 
 
 def test_rendered_pair_tables_are_independent(ubq_pdb, default_database, torch_device):
     pose = _ubq(ubq_pdb, torch_device, 10)
-    score = _score_function(
+    sf = _score_fn(
         default_database, torch_device, "fa_ljatr", "fa_elec", "hbond", "lk_ball"
     )
-    score.pre_work_initialization(pose)
-    for term in score.all_terms():
-        a, b = _render(term, pose), _render(term, pose)
+    sf.pre_work_initialization(pose)
+    for t in sf.all_terms():
+        a, b = _render(t, pose), _render(t, pose)
         for x, y in zip(a.term_parameters, b.term_parameters, strict=True):
             if isinstance(x, torch.Tensor) and x.is_floating_point():
                 assert_close(x, y, equal_nan=True)
@@ -312,60 +284,57 @@ def test_rendered_pair_tables_are_independent(ubq_pdb, default_database, torch_d
 
 def test_shared_block_neighbors_preserve_scores_and_gradients(ubq_pdb, torch_device):
     pose = _ubq(ubq_pdb, torch_device)
-    scorer = _render_beta2016(pose, device=torch_device)
-    legacy = _score_and_grad(
-        lambda c: _separate_unweighted_scores(scorer, c), pose.coords
-    )
+    sc = _render_beta2016(pose, dev=torch_device)
+    legacy = _score_and_grad(lambda x: _separate_unweighted(sc, x), pose.coords)
     c = _leaf(pose.coords)
-    nbrs = scorer._build_shared_block_neighbors(c)
+    nbrs = sc._build_shared_block_neighbors(c)
     assert nbrs is not None and nbrs.dtype == torch.int32 and nbrs.ndim == 1
     assert 0 <= int(nbrs[0]) < nbrs.numel()
-    scores = scorer.unweighted_scores(c)
-    assert_close((scores, _sum_grad(scores, c)), legacy, atol=1e-5, rtol=1e-5)
+    s = sc.unweighted_scores(c)
+    assert_close((s, _grad_sum(s, c)), legacy, atol=1e-5, rtol=1e-5)
 
 
-def _check_compact_specialization_subsets(
-    ubq_pdb, torch_device, term_name, dtype, *, weighted=False
-):
-    _require_device(torch_device, "cuda", "CUDA compact interaction specialization")
-    repeats = 8 if term_name == "LKBall" else 32
-    single, short = _ubq(ubq_pdb, torch_device), _ubq(ubq_pdb, torch_device, 10)
-    pose = _stack([single, short] * repeats, torch_device)
-    scorer = _render_beta2016(pose, device=torch_device, memoized=False)
-    coords = pose.coords.to(dtype).detach().requires_grad_(True)
-    neighbors = scorer._build_shared_block_neighbors(coords)
-    assert neighbors.numel() - 1 >= 32768
-    subset = neighbors[1 : int(neighbors[0]) + 1 : 4].flip(0).clone()
-    neighbors[0], neighbors[1 : subset.numel() + 1] = subset.numel(), subset
-    compact = neighbors[: subset.numel() + 1].clone()
-    assert compact.numel() - 1 < 32768
+def _check_compact_subsets(ubq_pdb, dev, name, dtype, *, weighted=False):
+    _req_dev(dev, "cuda", "CUDA compact interaction specialization")
+    reps = 8 if name == "LKBall" else 32
+    s1, s2 = _ubq(ubq_pdb, dev), _ubq(ubq_pdb, dev, 10)
+    pose = _stack([s1, s2] * reps, dev)
+    sc = _render_beta2016(pose, dev=dev, memoized=False)
+    c = pose.coords.to(dtype).detach().requires_grad_(True)
+    nbrs = sc._build_shared_block_neighbors(c)
+    assert nbrs.numel() - 1 >= 32768
+    sub = nbrs[1 : int(nbrs[0]) + 1 : 4].flip(0).clone()
+    nbrs[0], nbrs[1 : sub.numel() + 1] = sub.numel(), sub
+    comp = nbrs[: sub.numel() + 1].clone()
+    assert comp.numel() - 1 < 32768
     tol = 1e-10 if dtype == torch.float64 else 1e-5
-    if term_name == "fused":
-        term = scorer._execution_modules[scorer._fused_ljlk_elec_module_index]
-        assert term.n_valid_rots == 32 * (single.max_n_blocks + short.max_n_blocks)
+    if name == "fused":
+        term = sc._execution_modules[sc._fused_ljlk_elec_module_index]
+        assert term.n_valid_rots == 32 * (s1.max_n_blocks + s2.max_n_blocks)
         assert term.n_valid_rots < pose.block_type_ind.numel()
-        w = (_tensor([0.7, -0.2, 0.0, 1.3], torch_device, dtype),) if weighted else ()
-        grad_modes = (False, True)
+        w = (_tensor([0.7, -0.2, 0.0, 1.3], dev, dtype),) if weighted else ()
+        modes = (False, True)
     else:
-        term = _term_by_name(scorer.term_modules, term_name)
-        flag = (
-            "_lk_ball_allow_split_backward"
-            if term_name == "LKBall"
-            else "_hbond_allow_split_pairs"
+        term = _term(sc.term_modules, name)
+        assert getattr(
+            pose,
+            (
+                "_lk_ball_allow_split_backward"
+                if name == "LKBall"
+                else "_hbond_allow_split_pairs"
+            ),
         )
-        assert getattr(pose, flag)
-        w, grad_modes = (), (True,)
-
-    for grad in grad_modes:
-        coords.requires_grad_(grad)
+        w, modes = (), (True,)
+    for grad in modes:
+        c.requires_grad_(grad)
         with torch.set_grad_enabled(grad):
-            exp = term(coords, compact, *w)
-            exp_g = _grad(exp, coords, _linspace_like(exp, -1, 2)) if grad else None
-            act = term(coords, neighbors, *w)
-            act_g = _grad(act, coords, _linspace_like(act, -1, 2)) if grad else None
+            exp = term(c, comp, *w)
+            eg = _grad(exp, c, _linspace_like(exp, -1, 2)) if grad else None
+            act = term(c, nbrs, *w)
+            ag = _grad(act, c, _linspace_like(act, -1, 2)) if grad else None
         assert_close(act, exp, atol=tol, rtol=tol)
         if grad:
-            assert_close(act_g, exp_g, atol=tol, rtol=tol)
+            assert_close(ag, eg, atol=tol, rtol=tol)
 
 
 @pytest.mark.parametrize(
@@ -375,9 +344,7 @@ def _check_compact_specialization_subsets(
 def test_fused_compact_specialization_preserves_subsets(
     ubq_pdb, torch_device, dtype, weighted
 ):
-    _check_compact_specialization_subsets(
-        ubq_pdb, torch_device, "fused", dtype, weighted=weighted
-    )
+    _check_compact_subsets(ubq_pdb, torch_device, "fused", dtype, weighted=weighted)
 
 
 @pytest.mark.parametrize(
@@ -392,33 +359,33 @@ def test_fused_compact_specialization_preserves_subsets(
 def test_cpu_compact_neighbors_preserve_pose_accumulation_order(
     ubq_pdb, dtype, reverse_neighbors, strided_neighbors
 ):
-    device = torch.device("cpu")
-    short, longer = _ubq(ubq_pdb, device, 3), _ubq(ubq_pdb, device, 5)
-    pose = _stack([short, longer, longer, short], device)
-    scorer = _render_beta2016(pose, device=device, memoized=False)
-    pair_terms = [
+    dev = torch.device("cpu")
+    a, b = _ubq(ubq_pdb, dev, 3), _ubq(ubq_pdb, dev, 5)
+    pose = _stack([a, b, b, a], dev)
+    sc = _render_beta2016(pose, dev=dev, memoized=False)
+    pair = [
         t
-        for t in scorer.term_modules
+        for t in sc.term_modules
         if getattr(t, "block_neighbor_cutoff", None) is not None
     ]
 
-    def evaluate(threads):
+    def run(threads):
         torch.set_num_threads(threads)
-        coords = pose.coords.to(dtype=dtype).detach().requires_grad_(True)
-        nbrs = scorer._build_shared_block_neighbors(coords)
+        c = pose.coords.to(dtype=dtype).detach().requires_grad_(True)
+        n = sc._build_shared_block_neighbors(c)
         if reverse_neighbors:
-            count = int(nbrs[0])
-            nbrs[1 : count + 1] = nbrs[1 : count + 1].flip(0)
+            k = int(n[0])
+            n[1 : k + 1] = n[1 : k + 1].flip(0)
         if strided_neighbors:
-            storage = nbrs.new_empty(nbrs.numel() * 2)
-            storage[::2] = nbrs
-            nbrs = storage[::2]
-        scores = torch.cat([term(coords, nbrs) for term in pair_terms])
-        upstream = torch.tensor([0.5, -2.0, 0.0, 3.0], dtype=dtype).expand_as(scores)
-        return scores, _grad(scores, coords, upstream)
+            buf = n.new_empty(n.numel() * 2)
+            buf[::2] = n
+            n = buf[::2]
+        s = torch.cat([t(c, n) for t in pair])
+        up = torch.tensor([0.5, -2.0, 0.0, 3.0], dtype=dtype).expand_as(s)
+        return s, _grad(s, c, up)
 
     with _restore_threads():
-        serial, parallel = evaluate(1), evaluate(4)
+        serial, parallel = run(1), run(4)
     assert_close(parallel, serial, rtol=0, atol=0)
 
 
@@ -427,32 +394,27 @@ def test_cpu_compact_neighbors_preserve_pose_accumulation_order(
 def test_compact_specialization_preserves_subsets(
     ubq_pdb, torch_device, dtype, term_name
 ):
-    _check_compact_specialization_subsets(ubq_pdb, torch_device, term_name, dtype)
+    _check_compact_subsets(ubq_pdb, torch_device, term_name, dtype)
 
 
 def test_shared_block_neighbors_follow_active_terms(
     ubq_pdb, default_database, torch_device
 ):
     pose = _ubq(ubq_pdb, torch_device, 4)
-    sfxn = _score_function(default_database, torch_device, "fa_ljatr")
-    for elec_weight, expected_count, expect_fused in (
-        (None, 1, False),
-        (1.0, 2, True),
-        (0.0, 1, False),
-    ):
-        if elec_weight is not None:
-            sfxn.set_weight(ScoreType.fa_elec, elec_weight)
-        scorer = _render(sfxn, pose)
-        assert len(scorer._shared_neighbor_term_indices) == expected_count
-        nbrs = scorer._build_shared_block_neighbors(pose.coords)
-        if expect_fused:
+    sf = _score_fn(default_database, torch_device, "fa_ljatr")
+    for ew, cnt, fused in ((None, 1, False), (1.0, 2, True), (0.0, 1, False)):
+        if ew is not None:
+            sf.set_weight(ScoreType.fa_elec, ew)
+        sc = _render(sf, pose)
+        assert len(sc._shared_neighbor_term_indices) == cnt
+        nbrs = sc._build_shared_block_neighbors(pose.coords)
+        if fused:
             assert (
-                nbrs is not None
-                and scorer._execution_modules[0].classname == "LJLK+Elec"
+                nbrs is not None and sc._execution_modules[0].classname == "LJLK+Elec"
             )
         else:
             assert nbrs is None
-            assert all(t.classname != "LJLK+Elec" for t in scorer._execution_modules)
+            assert all(t.classname != "LJLK+Elec" for t in sc._execution_modules)
 
 
 def test_fused_pair_respects_hooks_added_after_rendering(
@@ -460,27 +422,24 @@ def test_fused_pair_respects_hooks_added_after_rendering(
 ):
     monkeypatch.setenv("TMOL_MPS_OFFLOAD", "0")
     pose = _ubq(ubq_pdb, torch_device, 4)
-    sf = _score_function(
-        default_database, torch_device, ("fa_ljatr", 0.5), ("fa_elec", 0.75)
+    sc = _render(
+        _score_fn(default_database, torch_device, ("fa_ljatr", 0.5), ("fa_elec", 0.75)),
+        pose,
     )
-    scorer = _render(sf, pose)
-    coords = pose.coords.detach().requires_grad_()
-    before, tol = scorer(coords), dict(atol=2e-5, rtol=2e-5)
+    c = pose.coords.detach().requires_grad_()
+    before, tol = sc(c), dict(atol=2e-5, rtol=2e-5)
 
-    def shift(module, inputs, output):
-        return output + 7 + inputs[0][:, 0, 0]
-
-    for term, weight in zip(scorer.term_modules, (0.5, 0.75), strict=True):
-        with term.register_forward_hook(shift):
+    for term, w in zip(sc.term_modules, (0.5, 0.75), strict=True):
+        with term.register_forward_hook(lambda m, inp, out: out + 7 + inp[0][:, 0, 0]):
             with pytest.raises(ValueError, match="hooks"):
-                scorer._graph_capturable_module(coords)
-            expected = before + weight * (7 + coords[:, 0, 0])
-            actual, lanes = scorer(coords), scorer(coords, sum_terms=False)
-            assert_close(actual, expected, **tol)
-            assert_close(lanes.sum(0), expected, **tol)
-            grad = _sum_grad(actual - expected, coords, retain_graph=True)
-            assert_close(grad, torch.zeros_like(grad), atol=3e-5, rtol=0)
-    assert_close(scorer(coords), before)
+                sc._graph_capturable_module(c)
+            exp = before + w * (7 + c[:, 0, 0])
+            act, lanes = sc(c), sc(c, sum_terms=False)
+            assert_close(act, exp, **tol)
+            assert_close(lanes.sum(0), exp, **tol)
+            g = _grad_sum(act - exp, c, retain_graph=True)
+            assert_close(g, torch.zeros_like(g), atol=3e-5, rtol=0)
+    assert_close(sc(c), before)
 
 
 def test_custom_kernel_keeps_its_gradient_and_stays_on_host(
@@ -490,9 +449,9 @@ def test_custom_kernel_keeps_its_gradient_and_stays_on_host(
         def get_pose_score_term_function(self):
             native = super().get_pose_score_term_function()
 
-            def shifted(coords, *args):
-                energy, deriv = native(coords, *args)
-                return energy + 7 + coords[0, 0], deriv
+            def shifted(c, *args):
+                e, d = native(c, *args)
+                return e + 7 + c[0, 0], d
 
             return shifted
 
@@ -504,17 +463,17 @@ def test_custom_kernel_keeps_its_gradient_and_stays_on_host(
 
     monkeypatch.setenv("TMOL_MPS_OFFLOAD", "0")
     pose = _ubq(ubq_pdb, torch_device, 4)
-    coords = pose.coords.double().requires_grad_()
-    weights = (("fa_ljatr", 0.5), ("fa_elec", 0.75))
-    original = _score_function(default_database, torch_device, *weights)
-    custom = _score_function(default_database, torch_device, *weights, cls=CustomScore)
+    c = pose.coords.double().requires_grad_()
+    ws = (("fa_ljatr", 0.5), ("fa_elec", 0.75))
+    orig = _score_fn(default_database, torch_device, *ws)
+    custom = _score_fn(default_database, torch_device, *ws, cls=CustomScore)
     assert OffloadPlan.for_terms(
         custom.all_terms(), WHOLE_POSE_SCORE_TYPES
     ).host_indices == (1,)
-    expected = _score_whole_pose(original, pose, coords) + 0.75 * (7 + coords[:, 0, 0])
-    actual = _score_whole_pose(custom, pose, coords)
-    assert_close(actual, expected)
-    diff = _sum_grad(actual - expected, coords)
+    exp = _score_wp(orig, pose, c) + 0.75 * (7 + c[:, 0, 0])
+    act = _score_wp(custom, pose, c)
+    assert_close(act, exp)
+    diff = _grad_sum(act - exp, c)
     assert_close(diff, torch.zeros_like(diff))
 
 
@@ -522,99 +481,91 @@ def test_fused_ljlk_elec_preserves_term_lanes_weights_and_gradients(
     ubq_pdb, torch_device
 ):
     pose = _ubq(ubq_pdb, torch_device, 4)
-    fused = _render_beta2016(pose, device=torch_device)
+    fused = _render_beta2016(pose, dev=torch_device)
     assert [t.classname for t in fused.term_modules][:2] == ["LJLK", "Elec"]
     assert fused._execution_modules[0].classname == "LJLK+Elec"
     tol = dict(atol=2e-5, rtol=2e-5)
-    sep_coords, fused_coords = _leaf(pose.coords), _leaf(pose.coords)
-    sep_lanes = _separate_unweighted_scores(fused, sep_coords)
-    lanes = fused(fused_coords, sum_terms=False, apply_weights=False)
-    assert_close(lanes, sep_lanes, **tol)
-    sep_grad = _sum_grad(sep_lanes, sep_coords)
-    grad = _sum_grad(lanes, fused_coords)
-    assert_close(grad, sep_grad, atol=3e-5, rtol=3e-5)
+    sc_in, fc_in = _leaf(pose.coords), _leaf(pose.coords)
+    sep_l = _separate_unweighted(fused, sc_in)
+    lanes = fused(fc_in, sum_terms=False, apply_weights=False)
+    assert_close(lanes, sep_l, **tol)
+    sep_g = _grad_sum(sep_l, sc_in)
+    assert_close(_grad_sum(lanes, fc_in), sep_g, atol=3e-5, rtol=3e-5)
     with torch.no_grad():
-        for name, val in {
-            "fa_ljatr": 0.25,
-            "fa_ljrep": -0.5,
-            "fa_lk": 1.25,
-            "fa_elec": 0.0,
-        }.items():
-            fused.weights[ScoreType[name].value] = val
-    w_lanes = fused(pose.coords, sum_terms=False, apply_weights=True)
-    assert_close(w_lanes, lanes.detach() * fused.weights, **tol)
-    assert_close(fused(pose.coords), w_lanes.sum(dim=0), **tol)
+        for k, v in (
+            ("fa_ljatr", 0.25),
+            ("fa_ljrep", -0.5),
+            ("fa_lk", 1.25),
+            ("fa_elec", 0.0),
+        ):
+            fused.weights[ScoreType[k].value] = v
+    wl = fused(pose.coords, sum_terms=False, apply_weights=True)
+    assert_close(wl, lanes.detach() * fused.weights, **tol)
+    assert_close(fused(pose.coords), wl.sum(dim=0), **tol)
     fused.weights.requires_grad_(True)
     fused(pose.coords.detach()).sum().backward()
     assert fused.weights.grad is not None and torch.isfinite(fused.weights.grad).all()
     assert torch.count_nonzero(fused.weights.grad[:4]) != 0
-    captured = fused._graph_capturable_module(pose.coords)
-    assert_close(
-        _sum_grad(captured(pose.coords), fused.weights), fused.weights.grad, **tol
-    )
+    cap = fused._graph_capturable_module(pose.coords)
+    assert_close(_grad_sum(cap(pose.coords), fused.weights), fused.weights.grad, **tol)
 
 
 def test_cpu_fused_shard_planner_preserves_fallbacks(
     ubq_pdb, default_database, torch_device, monkeypatch
 ):
-    _require_device(torch_device, "cpu", "CPU execution-planner check")
+    _req_dev(torch_device, "cpu", "CPU execution-planner check")
     pose = _ubq(ubq_pdb, torch_device, 4)
     not_darwin = sf_mod.sys.platform != "darwin"
 
-    def render(p, threads):
-        monkeypatch.setattr(torch, "get_num_threads", lambda: threads)
-        return _render_beta2016(p, device=torch_device, param_db=default_database)
+    def render(p, th):
+        monkeypatch.setattr(torch, "get_num_threads", lambda: th)
+        return _render_beta2016(p, dev=torch_device, db=default_database)
 
-    rendered = {}
-    for threads, shards, exp_ng in ((4, 2, True), (16, 8, False), (2, 2, None)):
-        mod = render(pose, threads)
-        assert mod._execution_modules[0].classname == "LJLK+Elec"
-        assert mod._cpu_pair_shards == shards
-        if exp_ng is not None:
-            can_fuse = mod._can_use_weighted_fused_default
-            assert can_fuse(pose.coords.detach()) is exp_ng
-            assert can_fuse(pose.coords.detach().requires_grad_(True)) == not_darwin
-        rendered[threads] = mod
+    mods = {}
+    for th, shards, ng in ((4, 2, True), (16, 8, False), (2, 2, None)):
+        m = render(pose, th)
+        assert m._execution_modules[0].classname == "LJLK+Elec"
+        assert m._cpu_pair_shards == shards
+        if ng is not None:
+            can = m._can_use_weighted_fused_default
+            assert can(pose.coords.detach()) is ng
+            assert can(pose.coords.detach().requires_grad_(True)) == not_darwin
+        mods[th] = m
 
     monkeypatch.setattr(torch, "get_num_threads", lambda: 4)
-    fused = rendered[4]
-    fc, fs, fg = _assert_matches_separate_weighted(
-        fused, pose.coords, separate_first=True
-    )
+    fused = mods[4]
+    fc, fs, fg = _check_sep_w(fused, pose.coords, sep_first=True)
     rep = fused(fc)
-    assert_close((rep, _sum_grad(rep, fc)), (fs, fg), atol=0, rtol=0)
-
+    assert_close((rep, _grad_sum(rep, fc)), (fs, fg), atol=0, rtol=0)
     batch = _stack([pose, pose], torch_device)
     batched = render(batch, 4)
     assert batched._execution_modules[0].classname == "LJLK+Elec"
-    _assert_matches_separate_weighted(batched, batch.coords)
+    _check_sep_w(batched, batch.coords)
 
 
 def test_cpu_sharding_covers_every_pair_list_term(
     ubq_pdb, default_database, torch_device, monkeypatch
 ):
-    _require_device(torch_device, "cpu", "CPU execution-planner check")
+    _req_dev(torch_device, "cpu", "CPU execution-planner check")
     pose = _ubq(ubq_pdb, torch_device)
     monkeypatch.setattr(torch, "get_num_threads", lambda: 8)
-    scorer = _render_beta2016(pose, device=torch_device, param_db=default_database)
-    sharded = {
-        scorer._execution_modules[i].classname for i in scorer._cpu_sharded_term_indices
-    }
+    sc = _render_beta2016(pose, dev=torch_device, db=default_database)
+    sharded = {sc._execution_modules[i].classname for i in sc._cpu_sharded_term_indices}
     unsharded = sf_mod._UNSHARDED_PAIR_TERMS
     assert {"LJLK+Elec", "HBond", "LKBall"} - unsharded <= sharded
     assert not sharded & unsharded
-    _assert_matches_separate_weighted(scorer, pose.coords)
+    _check_sep_w(sc, pose.coords)
 
 
 def test_cpu_score_workers_share_the_thread_budget():
-    _require_openmp()
+    _req_omp()
     assert sf_mod._openmp_runtime() is not None
     with _restore_threads():
         torch.set_num_threads(4)
-        executor = sf_mod._cpu_score_term_executor(2)
-        worker_threads = set(executor.map(lambda _: torch.get_num_threads(), range(8)))
-        expected = 2 if sf_mod._CAP_CPU_SCORE_WORKER_THREADS else 4
-        assert worker_threads == {expected} and torch.get_num_threads() == 4
+        ex = sf_mod._cpu_score_term_executor(2)
+        wt = set(ex.map(lambda _: torch.get_num_threads(), range(8)))
+        exp = 2 if sf_mod._CAP_CPU_SCORE_WORKER_THREADS else 4
+        assert wt == {exp} and torch.get_num_threads() == 4
 
 
 _BOUND_WORKER_AFFINITY_SCRIPT = """import os
@@ -635,12 +586,12 @@ for share_threads in (True, False):
 def test_cpu_score_workers_escape_openmp_binding():
     if not hasattr(os, "sched_setaffinity"):
         pytest.skip("thread affinity is not settable on this platform")
-    _require_openmp()
+    _req_omp()
     if len(os.sched_getaffinity(0)) < 2:
         pytest.skip("binding is only observable with two or more CPUs")
     env = dict(os.environ, OMP_PROC_BIND="close", OMP_PLACES="cores")
     env.pop("OMP_NUM_THREADS", None)
-    _run_python(_BOUND_WORKER_AFFINITY_SCRIPT, env=env)
+    _run_py(_BOUND_WORKER_AFFINITY_SCRIPT, env=env)
 
 
 def test_weighted_fused_score_adaptive_dispatch():
@@ -651,7 +602,7 @@ def test_weighted_fused_score_cuda_adaptive_dispatch():
     if not torch.cuda.is_available():
         pytest.skip("CUDA is not available")
     dev = torch.device("cuda")
-    for shape, needs_grad, expected in (
+    for shape, ng, exp in (
         ((1, 14_999, 3), None, False),
         ((1, 15_000, 3), None, True),
         ((32, 1_999, 3), None, False),
@@ -659,10 +610,10 @@ def test_weighted_fused_score_cuda_adaptive_dispatch():
         ((29, 730, 3), True, False),
         ((30, 730, 3), True, True),
     ):
-        kw = {} if needs_grad is None else {"needs_gradient": needs_grad}
+        kw = {} if ng is None else {"needs_gradient": ng}
         assert (
             sf_mod._use_weighted_fused_score(torch.zeros(shape, device=dev), **kw)
-            is expected
+            is exp
         )
 
 
@@ -671,8 +622,9 @@ def test_weighted_fused_score_cuda_adaptive_dispatch():
     [((1, 65_536), "at most 65,535 blocks"), ((2, 46_341), "exceeds int32 capacity")],
 )
 def test_compact_block_neighbor_capacity_checks(shape, message):
-    ef = torch.empty((0, 3), dtype=torch.float32)
-    ei = torch.empty((0,), dtype=torch.int32)
+    ef, ei = torch.empty((0, 3), dtype=torch.float32), torch.empty(
+        (0,), dtype=torch.int32
+    )
     args = [
         ei,
         torch.empty(shape, dtype=torch.int32),
@@ -686,19 +638,20 @@ def test_compact_block_neighbor_capacity_checks(shape, message):
 def test_large_cpu_spatial_neighbor_build_is_deterministic(
     systems_bysize, default_database, torch_device
 ):
-    _require_device(torch_device, "cpu", "CPU compact-list determinism check")
-    pose = _load_sized(systems_bysize, 300, torch_device)
-    scorer = _render_beta2016(pose, device=torch_device, param_db=default_database)
+    _req_dev(torch_device, "cpu", "CPU compact-list determinism check")
+    pose = _sized(systems_bysize, 300, torch_device)
+    sc = _render_beta2016(pose, dev=torch_device, db=default_database)
     with _restore_threads():
         torch.set_num_threads(1)
-        serial = scorer._build_shared_block_neighbors(pose.coords)
+        serial = sc._build_shared_block_neighbors(pose.coords)
         torch.set_num_threads(4)
-        p1 = scorer._build_shared_block_neighbors(pose.coords)
-        p2 = scorer._build_shared_block_neighbors(pose.coords)
+        p1, p2 = sc._build_shared_block_neighbors(
+            pose.coords
+        ), sc._build_shared_block_neighbors(pose.coords)
     assert serial is not None and serial.numel() == int(serial[0]) + 1
     assert torch.equal(p1, serial) and torch.equal(p2, serial)
-    expected = _separate_unweighted_scores(scorer, pose.coords)
-    assert_close(scorer.unweighted_scores(pose.coords), expected, atol=1e-5, rtol=1e-5)
+    exp = _separate_unweighted(sc, pose.coords)
+    assert_close(sc.unweighted_scores(pose.coords), exp, atol=1e-5, rtol=1e-5)
 
 
 @pytest.mark.parametrize("inference_indices", [False, True])
@@ -706,17 +659,17 @@ def test_block_pair_gradients_after_inference_setup(
     default_database, torch_device, inference_indices
 ):
     pose, other = (_seq_pose(s, torch_device) for s in ("LSVA", "ISVA"))
-    render = _score_function(
+    render = _score_fn(
         default_database, torch_device, "fa_elec"
     ).render_block_pair_scoring_module
     with torch.inference_mode():
-        source = pose.clone() if inference_indices else pose.replace()
-        scorer = render(source)
-        scorer(pose.coords)
+        src = pose.clone() if inference_indices else pose.replace()
+        sc = render(src)
+        sc(pose.coords)
         if inference_indices:
-            source.block_type_ind.copy_(other.block_type_ind)
+            src.block_type_ind.copy_(other.block_type_ind)
     assert_close(
-        _score_and_grad(scorer, pose.coords, clone=False),
+        _score_and_grad(sc, pose.coords, clone=False),
         _score_and_grad(render(pose), pose.coords, clone=False),
     )
 
@@ -724,19 +677,19 @@ def test_block_pair_gradients_after_inference_setup(
 @pytest.mark.parametrize("evaluate", [torch.no_grad, torch.inference_mode])
 def test_weight_updates_after_inference(default_database, torch_device, evaluate):
     with evaluate():
-        score = _score_function(default_database, torch_device, "fa_ljatr")
-        score.weights_tensor()
-    weight = torch.tensor(2.0, device=torch_device, requires_grad=True)
-    score.set_weight(ScoreType.fa_ljrep, weight)
+        sf = _score_fn(default_database, torch_device, "fa_ljatr")
+        sf.weights_tensor()
+    w = torch.tensor(2.0, device=torch_device, requires_grad=True)
+    sf.set_weight(ScoreType.fa_ljrep, w)
     with evaluate():
-        assert not score.weights_tensor().requires_grad
+        assert not sf.weights_tensor().requires_grad
     for _ in range(2):
-        weights = score.weights_tensor()
-        assert weights.tolist() == [1.0, 2.0, 0.0]
-        assert _sum_grad(weights, weight).item() == 1.0
-    score.set_weight(ScoreType.fa_ljrep, 3.0)
-    assert not score.weights_tensor().requires_grad
-    assert score.weights_tensor().tolist() == [1.0, 3.0, 0.0]
+        wt = sf.weights_tensor()
+        assert wt.tolist() == [1.0, 2.0, 0.0]
+        assert _grad_sum(wt, w).item() == 1.0
+    sf.set_weight(ScoreType.fa_ljrep, 3.0)
+    assert not sf.weights_tensor().requires_grad
+    assert sf.weights_tensor().tolist() == [1.0, 3.0, 0.0]
 
 
 @pytest.mark.parametrize("apply_weights", [True, False])
@@ -745,48 +698,51 @@ def test_block_pair_score_interactions_matches_full_matrix(
     ubq_pdb, default_database, torch_device, apply_weights, requires_grad
 ):
     pose = _ubq(ubq_pdb, torch_device, 6)
-    scorer = _beta2016(torch_device, default_database).render_block_pair_scoring_module(
+    sc = _beta2016(torch_device, default_database).render_block_pair_scoring_module(
         pose
     )
     pairs = _tensor([[0, 1], [1, 3], [2, 5]], torch_device, torch.int64)
     kw, tol = dict(sum_terms=False, apply_weights=apply_weights), dict(
         atol=1e-5, rtol=1e-5
     )
-
-    coords_ref = _leaf(pose.coords, requires_grad=requires_grad)
-    coords_sub = _leaf(pose.coords, requires_grad=requires_grad)
-    expected = scorer(coords_ref, **kw)[..., pairs[:, 0], pairs[:, 1]].sum(dim=2)
-    actual = scorer.score_interactions(coords_sub, pairs, **kw)
-    assert_close(actual, expected, **tol)
-    owners = (t for t in scorer.term_modules for _ in range(t.n_score_types))
+    c_ref, c_sub = _leaf(pose.coords, req=requires_grad), _leaf(
+        pose.coords, req=requires_grad
+    )
+    exp = sc(c_ref, **kw)[..., pairs[:, 0], pairs[:, 1]].sum(dim=2)
+    act = sc.score_interactions(c_sub, pairs, **kw)
+    assert_close(act, exp, **tol)
+    owners = (t for t in sc.term_modules for _ in range(t.n_score_types))
     lanes = [
         i for i, o in enumerate(owners) if not isinstance(o, ZeroTermPoseScoringModule)
     ]
-    scorer._interaction_lanes = torch.tensor(lanes, device=torch_device)
-    coords_fast = _leaf(pose.coords, requires_grad=requires_grad)
-    fast = scorer.score_interactions(coords_fast, pairs, **kw)
-    assert_close(fast, expected, **tol)
+    sc._interaction_lanes = torch.tensor(lanes, device=torch_device)
+    c_fast = _leaf(pose.coords, req=requires_grad)
+    fast = sc.score_interactions(c_fast, pairs, **kw)
+    assert_close(fast, exp, **tol)
     if requires_grad:
-        g_ref = _sum_grad(expected, coords_ref)
-        g_sub = _sum_grad(actual, coords_sub)
-        g_fast = _sum_grad(fast, coords_fast)
-        assert_close(g_sub, g_ref, **tol)
-        assert_close(g_fast, g_ref, **tol)
-    summed = scorer.score_interactions(
-        pose.coords, pairs, sum_terms=True, apply_weights=apply_weights
+        gr = _grad_sum(exp, c_ref)
+        g_sub = _grad_sum(act, c_sub)
+        g_fast = _grad_sum(fast, c_fast)
+        assert_close(g_sub, gr, **tol)
+        assert_close(g_fast, gr, **tol)
+    assert_close(
+        sc.score_interactions(
+            pose.coords, pairs, sum_terms=True, apply_weights=apply_weights
+        ),
+        exp.sum(dim=0),
+        **tol,
     )
-    assert_close(summed, expected.sum(dim=0), **tol)
     z3 = torch.zeros((3,), dtype=torch.int64, device=torch_device)
-    _assert_raises_cases(
-        lambda bad: scorer.score_interactions(pose.coords, bad),
+    _raises(
+        lambda b: sc.score_interactions(pose.coords, b),
         ((ValueError, "shape", z3), (TypeError, "integer dtype", pairs.float())),
     )
 
 
 def test_score_function_resolves_unindexed_cuda(default_database, torch_device):
-    _require_device(torch_device, "cuda", "Requires CUDA")
-    sfxn = ScoreFunction(default_database, device=torch.device("cuda"))
-    assert sfxn.device == torch_device and sfxn._weights.device == torch_device
+    _req_dev(torch_device, "cuda", "Requires CUDA")
+    sf = ScoreFunction(default_database, device=torch.device("cuda"))
+    assert sf.device == torch_device and sf._weights.device == torch_device
 
 
 @pytest.mark.parametrize("device_index", [0, 1])
@@ -797,31 +753,29 @@ def test_cuda_term_gradients_accept_strided_lane_weights(ubq_pdb, device_index):
     with torch.cuda.device(dev):
         one = _ubq(ubq_pdb, dev, 4)
         pose = _stack([one, one], dev)
-        scorer = _render_beta2016(pose, device=dev, memoized=False)
+        sc = _render_beta2016(pose, dev=dev, memoized=False)
         s0, s1 = torch.cuda.default_stream(dev), torch.cuda.Stream(device=dev)
         s1.wait_stream(s0)
         tested = set()
-        for term in scorer.term_modules:
-            ref_c = _leaf(pose.coords)
-            ref_s = term(ref_c)
-            if not ref_s.requires_grad:
+        for t in sc.term_modules:
+            rc = _leaf(pose.coords)
+            rs = t(rc)
+            if not rs.requires_grad:
                 continue
-            vals = _linspace_like(ref_s, -1, 1)
-            expected = _grad(ref_s, ref_c, vals, allow_unused=True)
-            if expected is None:
+            vals = _linspace_like(rs, -1, 1)
+            exp = _grad(rs, rc, vals, allow_unused=True)
+            if exp is None:
                 continue
-            for stride, stream in ((1, s0), (2, s1), (3, s1)):
-                with torch.cuda.stream(stream):
+            for st, stm in ((1, s0), (2, s1), (3, s1)):
+                with torch.cuda.stream(stm):
                     c = _leaf(pose.coords)
-                    backing = vals.new_empty(vals.numel() * stride)
-                    backing[::stride] = vals.flatten()
-                    actual = _grad(
-                        term(c), c, backing[::stride].view_as(ref_s), allow_unused=True
-                    )
-                stream.synchronize()
-                assert actual is not None
-                assert_close(actual, expected, rtol=5e-5, atol=5e-5)
-            tested.add(ref_s.shape[0])
+                    buf = vals.new_empty(vals.numel() * st)
+                    buf[::st] = vals.flatten()
+                    act = _grad(t(c), c, buf[::st].view_as(rs), allow_unused=True)
+                stm.synchronize()
+                assert act is not None
+                assert_close(act, exp, rtol=5e-5, atol=5e-5)
+            tested.add(rs.shape[0])
         assert tested == {1, 2, 3, 4, 5}
     assert torch.cuda.current_device() == orig_dev
 
@@ -830,24 +784,24 @@ def test_packed_block_setup_is_reused_and_cross_score_function_safe(
     ubq_pdb, default_database, torch_device, monkeypatch
 ):
     pose = _ubq(ubq_pdb, torch_device, 4)
-    sfxn = _score_function(default_database, torch_device, "ref")
-    term = sfxn.all_terms()[0]
-    original, set_up = term.setup_block_type, set()
+    sf = _score_fn(default_database, torch_device, "ref")
+    term = sf.all_terms()[0]
+    orig, seen = term.setup_block_type, set()
 
-    def recorded(block_type):
-        set_up.add(id(block_type))
-        return original(block_type)
+    def rec(bt):
+        seen.add(id(bt))
+        return orig(bt)
 
-    monkeypatch.setattr(term, "setup_block_type", recorded)
+    monkeypatch.setattr(term, "setup_block_type", rec)
     all_bts = {id(bt) for bt in pose.packed_block_types.active_block_types}
-    sfxn.pre_work_initialization(pose)
-    assert set_up == all_bts
-    set_up.clear()
-    sfxn.pre_work_initialization(pose)
-    assert set_up == set()
-    _score_function(default_database, torch_device, "ref").pre_work_initialization(pose)
-    sfxn.pre_work_initialization(pose)
-    assert set_up == all_bts
+    sf.pre_work_initialization(pose)
+    assert seen == all_bts
+    seen.clear()
+    sf.pre_work_initialization(pose)
+    assert seen == set()
+    _score_fn(default_database, torch_device, "ref").pre_work_initialization(pose)
+    sf.pre_work_initialization(pose)
+    assert seen == all_bts
 
 
 def test_packed_block_setup_reuses_annotations_for_identical_types(
@@ -857,30 +811,30 @@ def test_packed_block_setup_reuses_annotations_for_identical_types(
     poses = [_evolve_pbt(pose, torch_device) for _ in range(2)]
     pbts = [p.packed_block_types for p in poses]
     pbts[0].unrelated_annotation = object()
-    sf = _score_function(default_database, torch_device, "ref")
+    sf = _score_fn(default_database, torch_device, "ref")
     sf.pre_work_initialization(poses[0])
-    first_weights = pbts[0].ref_weights
+    w0 = pbts[0].ref_weights
     sf.pre_work_initialization(poses[1])
-    assert pbts[1].ref_weights is first_weights
+    assert pbts[1].ref_weights is w0
     assert pbts[1]._ref_annotation is pbts[0]._ref_annotation
     assert not hasattr(pbts[1], "unrelated_annotation")
     rev = _evolve_pbt(
         pose, torch_device, reversed(pose.packed_block_types.active_block_types)
     )
     sf.pre_work_initialization(rev)
-    assert rev.packed_block_types.ref_weights is not first_weights
+    assert rev.packed_block_types.ref_weights is not w0
 
 
 def test_packed_block_annotation_reuse_survives_option_changes(
     ubq_pdb, default_database, torch_device
 ):
     pose = _ubq(ubq_pdb, torch_device, 4)
-    sf = _score_function(default_database, torch_device, "ref")
+    sf = _score_fn(default_database, torch_device, "ref")
     p1 = _evolve_pbt(pose, torch_device)
     sf.pre_work_initialization(p1)
-    override = dict(default_database.scoring.ref.weights)
-    override[pose.packed_block_types.active_block_types[0].base_name] = 123.0
-    sf.set_option("ref_weights", override)
+    ovr = dict(default_database.scoring.ref.weights)
+    ovr[pose.packed_block_types.active_block_types[0].base_name] = 123.0
+    sf.set_option("ref_weights", ovr)
     sf.pre_work_initialization(p1)
     overridden = p1.packed_block_types.ref_weights
     p2 = _evolve_pbt(pose, torch_device)
@@ -889,105 +843,100 @@ def test_packed_block_annotation_reuse_survives_option_changes(
 
 
 def test_no_grad_scoring_detaches_coordinates():
-    class RecordingTerm(torch.nn.Module):
-        def forward(self, coords):
-            self.input_requires_grad = coords.requires_grad
-            return coords.sum().reshape(1, 1)
+    class Rec(torch.nn.Module):
+        def forward(self, c):
+            self.req = c.requires_grad
+            return c.sum().reshape(1, 1)
 
-    term = RecordingTerm()
-    scorer = sf_mod.WholePoseScoringModule(torch.ones(1), [term])
-    coords = torch.ones(1, requires_grad=True)
-    scorer(coords)
-    assert term.input_requires_grad
+    t = Rec()
+    sc = sf_mod.WholePoseScoringModule(torch.ones(1), [t])
+    c = torch.ones(1, requires_grad=True)
+    sc(c)
+    assert t.req
     with torch.no_grad():
-        scorer(coords)
-    assert not term.input_requires_grad
+        sc(c)
+    assert not t.req
 
 
 def test_coordinate_independent_score_preserves_its_own_gradient():
-    coords = torch.ones(3, requires_grad=True)
-    score = torch.ones(2, requires_grad=True)
+    c, s = torch.ones(3, requires_grad=True), torch.ones(2, requires_grad=True)
     cg, sg = torch.autograd.grad(
-        _coordinate_independent_score(coords, score).sum(),
-        (coords, score),
-        allow_unused=True,
+        _coordinate_independent_score(c, s).sum(), (c, s), allow_unused=True
     )
     assert cg is None
-    assert_close(sg, torch.ones_like(score))
+    assert_close(sg, torch.ones_like(s))
 
 
 def test_cpu_whole_pose_terms_run_concurrently_and_preserve_modes(monkeypatch):
     monkeypatch.setattr(sf_mod, "_CPU_PARALLEL_SCORE_BACKWARD_MIN_COORD_ELEMENTS", 0)
     monkeypatch.setattr(torch, "get_num_threads", lambda: 4)
-    scorer, terms = _quad_scorer(
+    sc, terms = _quad_sc(
         (1.0, 2.0, 3.0, 4.0),
-        extra=(_QuadraticTerm(0.0, constant=True, record=True),),
+        extra=(_QuadTerm(0.0, constant=True, record=True),),
         record=True,
     )
-    coords = torch.arange(3.0, requires_grad=True)
-    score = scorer(coords)
-    score.backward(retain_graph=True)
-    assert_close(score, torch.tensor([51.0]))
-    assert_close(coords.grad, 20 * coords.detach())
-    coords.grad = None
-    score.backward()
-    assert_close(coords.grad, 20 * coords.detach())
+    c = torch.arange(3.0, requires_grad=True)
+    s = sc(c)
+    s.backward(retain_graph=True)
+    assert_close(s, torch.tensor([51.0]))
+    assert_close(c.grad, 20 * c.detach())
+    c.grad = None
+    s.backward()
+    assert_close(c.grad, 20 * c.detach())
 
-    def check_calls(pred):
-        assert all(pred(c) for t in terms for c in t.calls)
+    def check(pred):
+        assert all(pred(x) for t in terms for x in t.calls)
         for t in terms:
             t.calls.clear()
 
-    main_tid = threading.get_ident()
-    check_calls(lambda c: c[0] != main_tid and c[1:] == (True, False))
+    tid = threading.get_ident()
+    check(lambda x: x[0] != tid and x[1:] == (True, False))
     with torch.inference_mode():
-        scorer(coords)
-    check_calls(lambda c: c[1:] == (False, True))
-    scorer._cpu_term_workers = 0
-    scorer(coords)
-    check_calls(lambda c: c[0] == main_tid)
+        sc(c)
+    check(lambda x: x[1:] == (False, True))
+    sc._cpu_term_workers = 0
+    sc(c)
+    check(lambda x: x[0] == tid)
 
 
 def test_cpu_whole_pose_preserves_trainable_term_gradients(monkeypatch):
     monkeypatch.setattr(torch, "get_num_threads", lambda: 2)
-    scorer, terms = _quad_scorer((2.0, 3.0), trainable=True)
-    coords = torch.arange(3.0, requires_grad=True)
-    scorer(coords).backward()
-    assert_close(coords.grad, 10 * coords.detach())
-    for term in terms:
-        assert_close(term.scale.grad, coords.detach().square().sum())
+    sc, terms = _quad_sc((2.0, 3.0), trainable=True)
+    c = torch.arange(3.0, requires_grad=True)
+    sc(c).backward()
+    assert_close(c.grad, 10 * c.detach())
+    for t in terms:
+        assert_close(t.scale.grad, c.detach().square().sum())
 
 
 def test_trainable_reference_after_double_precision_inference(monkeypatch):
     monkeypatch.setenv("TMOL_MPS_OFFLOAD", "0")
     monkeypatch.setattr(torch, "get_num_threads", lambda: 2)
     pose = _seq_pose("LSVA")
-    scorer = _render_beta2016(pose)
-    coords = pose.coords.double().requires_grad_()
+    sc = _render_beta2016(pose)
+    c = pose.coords.double().requires_grad_()
     with torch.inference_mode():
-        initial = scorer(coords)
-    param = (
-        _term_by_name(scorer.term_modules, "Ref").term_parameters[1].requires_grad_()
-    )
-    assert_close(_sum_grad(scorer(coords), param), torch.ones_like(param))
+        init = sc(c)
+    p = _term(sc.term_modules, "Ref").term_parameters[1].requires_grad_()
+    assert_close(_grad_sum(sc(c), p), torch.ones_like(p))
     with torch.no_grad():
-        param.add_(2)
-        assert_close(scorer(coords), initial + 2)
-    param.requires_grad_(False)
-    assert_close(scorer(coords), initial + 2)
+        p.add_(2)
+        assert_close(sc(c), init + 2)
+    p.requires_grad_(False)
+    assert_close(sc(c), init + 2)
 
 
 def test_native_plan_detects_edits_to_strided_coords(monkeypatch, default_database):
     monkeypatch.setenv("TMOL_MPS_OFFLOAD", "0")
     pose = _seq_pose("LSVA")
-    scorer = _render(_score_function(default_database, pose.device, "hbond"), pose)
+    sc = _render(_score_fn(default_database, pose.device, "hbond"), pose)
     x = pose.coords.transpose(1, 2).contiguous().transpose(1, 2).requires_grad_()
     assert not x.is_contiguous()
-    total = scorer(x).sum()
+    tot = sc(x).sum()
     with torch.no_grad():
         x.add_(1)
     with pytest.raises(RuntimeError, match="modified by an inplace"):
-        total.backward()
+        tot.backward()
 
 
 @pytest.mark.parametrize(
@@ -998,40 +947,38 @@ def test_cpu_plan_shards_preserve_scores_and_gradients(
 ):
     monkeypatch.setenv("TMOL_MPS_OFFLOAD", "0")
     dev = torch.device("cpu")
-    pose = _load_pose(ubq_pdb, dev, residue_end=end)
-    movable = None
+    pose = _load(ubq_pdb, dev, residue_end=end)
+    mov = None
     if mode == "bonded":
-        score = _score_function(
-            default_database, dev, "cart_lengths", "dunbrack_rot", "rama"
-        )
+        sf = _score_fn(default_database, dev, "cart_lengths", "dunbrack_rot", "rama")
     else:
-        score = _beta2016(dev, default_database)
+        sf = _beta2016(dev, default_database)
         if mode == "frozen":
-            movable = torch.zeros_like(pose.block_type_ind, dtype=torch.bool)
-    scorer = _render(score, pose, movable_blocks=movable)
+            mov = torch.zeros_like(pose.block_type_ind, dtype=torch.bool)
+    sc = _render(sf, pose, movable_blocks=mov)
 
-    def evaluate():
-        return scorer(pose.coords), *scorer.value_and_grad(pose.coords)
+    def run():
+        return sc(pose.coords), *sc.value_and_grad(pose.coords)
 
     with _restore_threads():
         torch.set_num_threads(1)
-        serial = evaluate()
+        serial = run()
         torch.set_num_threads(4)
-        parallel = evaluate()
-        assert_close(evaluate(), parallel, atol=0, rtol=0)
+        parallel = run()
+        assert_close(run(), parallel, atol=0, rtol=0)
     assert_close(parallel, serial, atol=3e-5, rtol=3e-5)
 
 
 def test_cpu_parallel_whole_pose_gradient_matches_serial_order(
     ubq_pdb, default_database, torch_device, monkeypatch
 ):
-    _require_device(torch_device, "cpu", "CPU term-parallel scoring test")
+    _req_dev(torch_device, "cpu", "CPU term-parallel scoring test")
     monkeypatch.setattr(sf_mod, "_CPU_PARALLEL_SCORE_BACKWARD_MIN_COORD_ELEMENTS", 0)
     pose = _ubq(ubq_pdb, torch_device, 10)
-    scorer = _render_beta2016(pose, device=torch_device, param_db=default_database)
-    parallel = _score_and_grad(scorer, pose.coords)
-    scorer._cpu_term_workers = 0
-    assert_close(parallel, _score_and_grad(scorer, pose.coords), atol=5e-6, rtol=1e-6)
+    sc = _render_beta2016(pose, dev=torch_device, db=default_database)
+    par = _score_and_grad(sc, pose.coords)
+    sc._cpu_term_workers = 0
+    assert_close(par, _score_and_grad(sc, pose.coords), atol=5e-6, rtol=1e-6)
 
 
 @pytest.mark.parametrize(
@@ -1044,53 +991,51 @@ def test_cpu_parallel_whole_pose_supports_second_coordinate_derivatives(
     monkeypatch.setattr(
         sf_mod, "_CPU_PARALLEL_SCORE_BACKWARD_MIN_COORD_ELEMENTS", backward_threshold
     )
-    scorer, _ = _quad_scorer((1.0, 2.0, 3.0, 4.0))
-    coords = torch.arange(3.0, requires_grad=True)
-    gradient = _sum_grad(scorer(coords), coords, create_graph=True)
-    assert_close(gradient, 20 * coords.detach())
-    assert_close(_sum_grad(gradient, coords), torch.full_like(coords, 20))
+    sc, _ = _quad_sc((1.0, 2.0, 3.0, 4.0))
+    c = torch.arange(3.0, requires_grad=True)
+    g = _grad_sum(sc(c), c, create_graph=True)
+    assert_close(g, 20 * c.detach())
+    assert_close(_grad_sum(g, c), torch.full_like(c, 20))
 
 
 def test_rotamer_scores_call_hooked_terms():
     kw = dict(n_rots=1, n_score_types=1, packing_score_iterator=None)
-    term = _SparseTerm(**kw)
-    scorer = _rot_scorer([1.0, 2.0], [_SparseTerm(**kw), term])
-    coords = torch.tensor([3.0], requires_grad=True)
-    with term.register_forward_hook(lambda m, args, out: (2 * out[0], out[1])):
-        score = scorer(coords).to_dense().sum()
-        assert score.item() == 15 and _grad(score, coords).item() == 5
+    t = _SparseTerm(**kw)
+    sc = _rot_sc([1.0, 2.0], [_SparseTerm(**kw), t])
+    c = torch.tensor([3.0], requires_grad=True)
+    with t.register_forward_hook(lambda m, args, out: (2 * out[0], out[1])):
+        s = sc(c).to_dense().sum()
+        assert s.item() == 15 and _grad(s, c).item() == 5
         with torch.no_grad():
-            assert scorer.forward_sparse_entries(coords)[1].sum() == 15
-            pages = scorer._iter_weighted_sparse_entries(
-                coords, retain_shared_dispatch=False
-            )
+            assert sc.forward_sparse_entries(c)[1].sum() == 15
+            pages = sc._iter_weighted_sparse_entries(c, retain_shared_dispatch=False)
             assert sum(v.sum() for _, _, v in pages) == 15
-    assert scorer(coords).to_dense().sum() == 9
+    assert sc(c).to_dense().sum() == 9
 
 
 def test_rotamer_scorer_combines_identical_sparse_layouts(torch_device, monkeypatch):
     monkeypatch.setattr(sf_mod, "_CUDA_ROTAMER_LAYOUT_DEDUP_MIN_BYTES", 0)
     dev = torch_device
-    shared = _tensor([[0, 0], [0, 1], [1, 0]], dev, torch.int32)
-    distinct = _tensor([[0, 0], [0, 2], [2, 1]], dev, torch.int32)
+    sh = _tensor([[0, 0], [0, 1], [1, 0]], dev, torch.int32)
+    di = _tensor([[0, 0], [0, 2], [2, 1]], dev, torch.int32)
     terms = [
         _SparseTerm(_tensor(v, dev), idx)
         for v, idx in (
-            ([[1.0, 2.0]], shared),
-            ([[3.0, 4.0]], shared.clone()),
-            ([[5.0, 6.0]], distinct),
+            ([[1.0, 2.0]], sh),
+            ([[3.0, 4.0]], sh.clone()),
+            ([[5.0, 6.0]], di),
         )
     ]
-    scorer = _rot_scorer([1.0, 2.0, 4.0], terms, dev)
-    coords = torch.ones((), device=dev, requires_grad=True)
-    scores = scorer(coords)
-    dense = scores.to_dense()
-    assert scores._nnz() == 4
+    sc = _rot_sc([1.0, 2.0, 4.0], terms, dev)
+    c = torch.ones((), device=dev, requires_grad=True)
+    s = sc(c)
+    dense = s.to_dense()
+    assert s._nnz() == 4
     assert_close(
         dense, _tensor([[[0.0, 7.0, 20.0], [10.0, 0.0, 0.0], [0.0, 24.0, 0.0]]], dev)
     )
     dense.sum().backward()
-    assert_close(coords.grad, _tensor(61.0, dev))
+    assert_close(c.grad, _tensor(61.0, dev))
 
 
 def test_rotamer_weighted_reduction_preserves_layout_values_and_gradients(
@@ -1098,8 +1043,8 @@ def test_rotamer_weighted_reduction_preserves_layout_values_and_gradients(
 ):
     monkeypatch.setattr(sf_mod, "_CUDA_ROTAMER_LAYOUT_DEDUP_MIN_BYTES", 0)
     dev = torch_device
-    shared = _tensor([[0, 0, 0], [0, 0, 1], [0, 1, 2]], dev, torch.int32)
-    distinct = _tensor([[0, 0], [1, 2], [0, 1]], dev, torch.int32)
+    sh = _tensor([[0, 0, 0], [0, 0, 1], [0, 1, 2]], dev, torch.int32)
+    di = _tensor([[0, 0], [1, 2], [0, 1]], dev, torch.int32)
     lanes = [
         _tensor(v, dev)
         for v in (
@@ -1110,14 +1055,14 @@ def test_rotamer_weighted_reduction_preserves_layout_values_and_gradients(
     ]
     w = _tensor([0.0, 2.0, -1.0, 0.0, 4.0, -3.0, 0.5], dev)
     terms = [
-        _SparseTerm(lane, idx, include_n_score_types=True)
-        for lane, idx in zip(lanes, (shared, shared.clone(), distinct))
+        _SparseTerm(ln, i, include_n_score_types=True)
+        for ln, i in zip(lanes, (sh, sh.clone(), di))
     ]
-    scorer = _rot_scorer(w, terms)
-    scorer.weights.requires_grad_(True)
-    coords = torch.tensor(1.25, device=dev, requires_grad=True)
-    indices, values = scorer.forward_sparse_entries(coords)
-    rw, rc = _leaf(w), _leaf(coords)
+    sc = _rot_sc(w, terms)
+    sc.weights.requires_grad_(True)
+    c = torch.tensor(1.25, device=dev, requires_grad=True)
+    idx, vals = sc.forward_sparse_entries(c)
+    rw, rc = _leaf(w), _leaf(c)
     ref_v = torch.cat(
         (
             (rw[:3, None] * lanes[0] * rc).sum(0)
@@ -1125,68 +1070,68 @@ def test_rotamer_weighted_reduction_preserves_layout_values_and_gradients(
             (rw[5:, None] * lanes[2] * rc).sum(0),
         )
     )
-    up = _linspace_like(values, 0.25, 1.25)
-    ag = torch.autograd.grad((values * up).sum(), (coords, scorer.weights))
+    up = _linspace_like(vals, 0.25, 1.25)
+    ag = torch.autograd.grad((vals * up).sum(), (c, sc.weights))
     rg = torch.autograd.grad((ref_v * up).sum(), (rc, rw))
-    assert torch.equal(indices, torch.cat((shared, distinct), dim=1))
-    assert_close((values, ag[0], ag[1].reshape(-1)), (ref_v, *rg))
+    assert torch.equal(idx, torch.cat((sh, di), dim=1))
+    assert_close((vals, ag[0], ag[1].reshape(-1)), (ref_v, *rg))
 
 
 def test_weighted_score_sum_has_output_sized_cuda_peak_growth(torch_device):
-    _require_device(torch_device, "cuda", "CUDA allocation accounting test")
-    weights = torch.tensor([0.0, 2.0, -1.0, 0.5], device=torch_device)
-    ms = []
+    _req_dev(torch_device, "cuda", "CUDA allocation accounting test")
+    w, ms = _tensor([0.0, 2.0, -1.0, 0.5], torch_device), []
     for n in (1024 * 1024, 4 * 1024 * 1024):
-        scores = torch.ones((4, n), device=torch_device)
-        sf_mod._weighted_score_sum(weights, scores)
+        s = torch.ones((4, n), device=torch_device)
+        sf_mod._weighted_score_sum(w, s)
         torch.cuda.synchronize(torch_device)
         torch.cuda.reset_peak_memory_stats(torch_device)
         base = torch.cuda.memory_allocated(torch_device)
-        res = sf_mod._weighted_score_sum(weights, scores)
+        res = sf_mod._weighted_score_sum(w, s)
         torch.cuda.synchronize(torch_device)
         ms.append((torch.cuda.max_memory_allocated(torch_device) - base, res.nbytes))
         assert_close(res, torch.full_like(res, 1.5))
-        del res, scores
+        del res, s
     assert (ms[1][0] - ms[0][0]) <= (ms[1][1] - ms[0][1]) + 8 * 1024 * 1024
 
 
 def test_rotamer_scorer_raw_entries_keep_int32_and_uncoalesced_duplicates():
-    def make_term(pairs, vals):
-        idx = torch.tensor([[0] * len(pairs), *zip(*pairs)], dtype=torch.int32)
-        return _SparseTerm(torch.tensor([vals]), idx, n_rots=2)
+    def mk(ps, vs):
+        idx = torch.tensor([[0] * len(ps), *zip(*ps)], dtype=torch.int32)
+        return _SparseTerm(torch.tensor([vs]), idx, n_rots=2)
 
-    terms = [make_term([(0, 0), (0, 1)], [4.0, 5.0]), make_term([(0, 1)], [7.0])]
-    scorer = _rot_scorer([2.0, 3.0], terms)
-    indices, values = scorer.forward_sparse_entries(torch.ones(()))
-    assert indices.dtype == torch.int32 and indices.shape == (3, 3)
-    assert torch.equal(indices[:, 1], indices[:, 2])
-    assert_close(values, torch.tensor([8.0, 10.0, 21.0]))
+    sc = _rot_sc([2.0, 3.0], [mk([(0, 0), (0, 1)], [4.0, 5.0]), mk([(0, 1)], [7.0])])
+    idx, vals = sc.forward_sparse_entries(torch.ones(()))
+    assert idx.dtype == torch.int32 and idx.shape == (3, 3)
+    assert torch.equal(idx[:, 1], idx[:, 2])
+    assert_close(vals, torch.tensor([8.0, 10.0, 21.0]))
 
 
 def test_cpu_rotamer_scorer_coalesces_subset_layouts(monkeypatch):
     monkeypatch.setattr(sf_mod, "_CPU_ROTAMER_SORTED_LAYOUT_MIN_NNZ", 0)
-    complete = torch.tensor([[0, 0, 0], [2, 0, 1], [2, 0, 1]], dtype=torch.int32)
-    terms = [
-        _SparseTerm(torch.tensor([[1.0, 2.0, 3.0]]), complete),
-        _SparseTerm(torch.tensor([[4.0, 5.0]]), complete[:, [0, 2]]),
-    ]
-    scorer = _rot_scorer([1.0, 2.0], terms)
-    coords = torch.ones((), requires_grad=True)
-    scores = scorer(coords)
-    assert scores.is_coalesced()
+    full = torch.tensor([[0, 0, 0], [2, 0, 1], [2, 0, 1]], dtype=torch.int32)
+    sc = _rot_sc(
+        [1.0, 2.0],
+        [
+            _SparseTerm(torch.tensor([[1.0, 2.0, 3.0]]), full),
+            _SparseTerm(torch.tensor([[4.0, 5.0]]), full[:, [0, 2]]),
+        ],
+    )
+    c = torch.ones((), requires_grad=True)
+    s = sc(c)
+    assert s.is_coalesced()
     assert_close(
-        scores.to_dense(),
+        s.to_dense(),
         torch.tensor([[[2.0, 0.0, 0.0], [0.0, 13.0, 0.0], [0.0, 0.0, 9.0]]]),
     )
-    scores.values().sum().backward()
-    assert_close(coords.grad, torch.tensor(24.0))
+    s.values().sum().backward()
+    assert_close(c.grad, torch.tensor(24.0))
 
 
 def test_rotamer_scorer_reuses_only_exact_cutoff_dispatch_on_cpu(monkeypatch):
     monkeypatch.setattr(sf_mod, "_cpu_score_term_worker_count", lambda *_: 1)
-    indices = torch.tensor([[0], [0], [0]], dtype=torch.int32)
-    producer = _SparseTerm(
-        indices=indices,
+    idx = torch.tensor([[0], [0], [0]], dtype=torch.int32)
+    prod = _SparseTerm(
+        indices=idx,
         n_rots=1,
         block_neighbor_cutoff=6.0,
         rotamer_dispatch_key="sphere_overlap",
@@ -1204,31 +1149,28 @@ def test_rotamer_scorer_reuses_only_exact_cutoff_dispatch_on_cpu(monkeypatch):
             super().__init__()
             self.block_neighbor_cutoff = cutoff
 
-        def forward(self, coords, shared_dispatch=None):
-            self.received = shared_dispatch
-            return coords.reshape(1, 1), (
-                indices.clone() if shared_dispatch is None else shared_dispatch
-            )
+        def forward(self, c, sd=None):
+            self.received = sd
+            return c.reshape(1, 1), (idx.clone() if sd is None else sd)
 
-    matching, changed = Consumer(6.0), Consumer(6.5)
-    scorer = _rot_scorer(torch.ones(3), [producer, matching, changed])
-    scores = scorer(torch.ones(()))
-    assert matching.received is indices and changed.received is None
-    assert_close(scores.to_dense(), torch.tensor([[[3.0]]]))
+    m, ch = Consumer(6.0), Consumer(6.5)
+    s = _rot_sc(torch.ones(3), [prod, m, ch])(torch.ones(()))
+    assert m.received is idx and ch.received is None
+    assert_close(s.to_dense(), torch.tensor([[[3.0]]]))
 
 
 def test_rotamer_superset_dispatch_policy():
-    compatible = sf_mod._rotamer_dispatch_cutoff_compatible
-    assert compatible("cpu", 6.0, 6.0) and not compatible("cpu", 6.0, 5.5)
-    assert compatible("cuda", 6.0, 5.5) and not compatible("cuda", 5.5, 6.0)
+    ok = sf_mod._rotamer_dispatch_cutoff_compatible
+    assert ok("cpu", 6.0, 6.0) and not ok("cpu", 6.0, 5.5)
+    assert ok("cuda", 6.0, 5.5) and not ok("cuda", 5.5, 6.0)
 
 
 def test_cpu_rotamer_terms_run_concurrently(monkeypatch):
-    barrier = threading.Barrier(2, timeout=2)
+    bar = threading.Barrier(2, timeout=2)
     monkeypatch.setattr(torch, "get_num_threads", lambda: 2)
-    terms = [_SparseTerm(n_rots=1, barrier=barrier) for _ in range(2)]
-    scorer = _rot_scorer(torch.ones(2), terms)
-    assert_close(scorer(torch.ones(())).to_dense(), torch.tensor([[[2.0]]]))
+    terms = [_SparseTerm(n_rots=1, barrier=bar) for _ in range(2)]
+    sc = _rot_sc(torch.ones(2), terms)
+    assert_close(sc(torch.ones(())).to_dense(), torch.tensor([[[2.0]]]))
 
 
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
@@ -1241,231 +1183,226 @@ def test_nonbonded_nonfinite_coords_and_waters_preserve_parity(
         ("lk_ball", ("lk_ball", "lk_ball_iso", "lk_bridge", "lk_bridge_uncpl")),
     )
 
-    def _setup(dev, score_types):
-        pose = _load_pose(ubq_pdb, dev, residue_end=6)
-        sf = _score_function(default_database, dev, *score_types)
-        return _render(sf, pose), pose.coords.detach().clone().to(dtype)
+    def setup(dev, sts):
+        p = _load(ubq_pdb, dev, residue_end=6)
+        return _render(
+            _score_fn(default_database, dev, *sts), p
+        ), p.coords.detach().clone().to(dtype)
 
-    def eval_whole_pose(dev, score_types, mode):
-        scorer, coords = _setup(dev, score_types)
-        coords[0, 4 if mode == "nan" else [4, 24], 0] = float(
+    def eval_wp(dev, sts, mode):
+        sc, c = setup(dev, sts)
+        c[0, 4 if mode == "nan" else [4, 24], 0] = float(
             "nan" if mode == "nan" else "inf"
         )
-        e, g = scorer.value_and_grad(coords, use_graph=False)
+        e, g = sc.value_and_grad(c, use_graph=False)
         return e.detach().cpu(), g.detach().cpu()
 
-    def _mask_eq(a, b, *, finite=True, nan=True):
-        assert (not finite or torch.equal(a.isfinite(), b.isfinite())) and (
+    def mask_eq(a, b, *, fin=True, nan=True):
+        assert (not fin or torch.equal(a.isfinite(), b.isfinite())) and (
             not nan or torch.equal(a.isnan(), b.isnan())
         )
 
-    for name, score_types in groups:
+    for name, sts in groups:
         for mode in ("nan", "same_sign_inf"):
-            energy, grad = eval_whole_pose(torch_device, score_types, mode)
-            ref_e, ref_g = eval_whole_pose(torch.device("cpu"), score_types, mode)
-            assert (mode != "nan" and name != "ljlk_elec") or bool(energy.isnan().any())
-            assert bool((~grad.isfinite()).any())
-            _mask_eq(energy, ref_e, finite=False)
-            _mask_eq(grad, ref_g)
+            e, g = eval_wp(torch_device, sts, mode)
+            re, rg = eval_wp(torch.device("cpu"), sts, mode)
+            assert (mode != "nan" and name != "ljlk_elec") or bool(e.isnan().any())
+            assert bool((~g.isfinite()).any())
+            mask_eq(e, re, fin=False)
+            mask_eq(g, rg)
 
-    def eval_lk_ball_direct(dev, mode):
-        scorer, coords = _setup(dev, groups[1][1])
-        term = scorer.term_modules[0]
-        base = (coords.reshape(-1, 3), *term.common_parameters)
-        params = [
+    def eval_lkb(dev, mode):
+        sc, c = setup(dev, groups[1][1])
+        t = sc.term_modules[0]
+        base = (c.reshape(-1, 3), *t.common_parameters)
+        ps = [
             p.to(dtype) if isinstance(p, torch.Tensor) and p.is_floating_point() else p
-            for p in term.term_parameters
+            for p in t.term_parameters
         ]
         with torch.no_grad():
-            waters = op.water_gen(
-                base[0], _water_inputs(base, params, params[29])
-            ).clone()
+            w = op.water_gen(base[0], _water_inputs(base, ps, ps[29])).clone()
         if mode == "inf_water":
-            has_w0 = waters[:, 0, 0].isfinite()
-            waters[has_w0, 2, :], waters[has_w0, 2, 0] = 0.0, float("inf")
+            m = w[:, 0, 0].isfinite()
+            w[m, 2, :], w[m, 2, 0] = 0.0, float("inf")
         else:
-            coords[0, [0, 6], 0] = float("inf")
-        coords.requires_grad_(True)
-        waters.requires_grad_(True)
-        args = _lk_ball_args(
-            (coords.reshape(-1, 3), *term.common_parameters), params, False
-        )
+            c[0, [0, 6], 0] = float("inf")
+        c.requires_grad_(True)
+        w.requires_grad_(True)
+        args = _lk_ball_args((c.reshape(-1, 3), *t.common_parameters), ps, False)
         lk, _ = LKBallEnergyTerm._score_ops.pose(
-            *args,
-            term._empty_block_neighbors,
-            waters=waters,
-            water_meta=(),
-            split_pairs=params[30],
+            *args, t._empty_block_neighbors, waters=w, water_meta=(), split_pairs=ps[30]
         )
-        dx, dw = torch.autograd.grad(lk.sum(), (coords, waters))
-        return tuple(t.detach().cpu() for t in (lk, dx, dw))
+        dx, dw = torch.autograd.grad(lk.sum(), (c, w))
+        return tuple(x.detach().cpu() for x in (lk, dx, dw))
 
     for mode in ("inf_water", "same_sign_inf"):
-        lk, dx, dw = eval_lk_ball_direct(torch_device, mode)
-        ref_lk, ref_dx, ref_dw = eval_lk_ball_direct(torch.device("cpu"), mode)
+        lk, dx, dw = eval_lkb(torch_device, mode)
+        rlk, rdx, rdw = eval_lkb(torch.device("cpu"), mode)
         assert bool(lk.isfinite().all()) and int((~dx.isfinite()).sum()) > 0
         assert mode != "inf_water" or int((~dw.isfinite()).sum()) > 0
-        _mask_eq(lk, ref_lk, finite=False)
-        _mask_eq(dx, ref_dx)
-        _mask_eq(dw, ref_dw, nan=False)
+        mask_eq(lk, rlk, fin=False)
+        mask_eq(dx, rdx)
+        mask_eq(dw, rdw, nan=False)
 
 
 def test_cuda_graphed_protein_score_matches_eager(ubq_pdb, torch_device):
-    _require_device(torch_device, "cuda", "CUDA graph test")
+    _req_dev(torch_device, "cuda", "CUDA graph test")
     pose = _ubq(ubq_pdb, torch_device, 10)
-    sfxn = _beta2016(torch_device, memoized=False)
+    sf = _beta2016(torch_device, memoized=False)
     gc.collect()
-    graphed, eager = _render(sfxn, pose, cuda_graph=True), _render(sfxn, pose)
-    c, lanes_kw = pose.coords, dict(sum_terms=False, apply_weights=False)
-    expected, expected_terms = _score_and_grad(eager, c), eager(c, **lanes_kw)
-    assert graphed._cuda_forward_graph_uses_fused_execution
-    assert graphed._cuda_forward_graph_uses_weighted_fusion
-    gc_in = _leaf(c)
-    g_score = graphed(gc_in)
-    _assert_sg_close((g_score, _sum_grad(g_score, gc_in)), expected)
-    retained = g_score.detach().clone()
-    graphed(_leaf(c))
-    assert_close(g_score, retained)
-    assert_close(graphed(c, **lanes_kw), expected_terms)
+    gr, eager = _render(sf, pose, cuda_graph=True), _render(sf, pose)
+    c, lkw = pose.coords, dict(sum_terms=False, apply_weights=False)
+    exp, exp_t = _score_and_grad(eager, c), eager(c, **lkw)
+    assert gr._cuda_forward_graph_uses_fused_execution
+    assert gr._cuda_forward_graph_uses_weighted_fusion
+    gi = _leaf(c)
+    gs = gr(gi)
+    _assert_score_and_grad_close((gs, _grad_sum(gs, gi)), exp)
+    ret = gs.detach().clone()
+    gr(_leaf(c))
+    assert_close(gs, ret)
+    assert_close(gr(c, **lkw), exp_t)
     with torch.no_grad():
         eager.weights.copy_(_linspace_like(eager.weights, 0.0, 1.0))
-        graphed.weights.copy_(eager.weights)
+        gr.weights.copy_(eager.weights)
     exp_rw = _score_and_grad(eager, c)
-    _assert_sg_close(_score_and_grad(graphed, c), exp_rw)
-    moved = c.detach().clone()
-    moved[0, 0, 0] += 0.1
-    assert_close(graphed(moved), eager(moved), rtol=1e-5, atol=1e-3)
-    bad = (
-        (ValueError, "must have shape", moved[0]),
-        (TypeError, "must have dtype", moved.double()),
-        (ValueError, "must be on", moved.cpu()),
+    _assert_score_and_grad_close(_score_and_grad(gr, c), exp_rw)
+    mv = c.detach().clone()
+    mv[0, 0, 0] += 0.1
+    assert_close(gr(mv), eager(mv), rtol=1e-5, atol=1e-3)
+    _raises(
+        gr,
+        (
+            (ValueError, "must have shape", mv[0]),
+            (TypeError, "must have dtype", mv.double()),
+            (ValueError, "must be on", mv.cpu()),
+        ),
     )
-    _assert_raises_cases(graphed, bad)
-    pending, scorer_ref = graphed(gc_in), weakref.ref(graphed)
-    del graphed
-    assert scorer_ref() is None
-    assert_close(_sum_grad(pending, gc_in), exp_rw[1], rtol=1e-4, atol=1e-3)
+    pend, ref = gr(gi), weakref.ref(gr)
+    del gr
+    assert ref() is None
+    assert_close(_grad_sum(pend, gi), exp_rw[1], rtol=1e-4, atol=1e-3)
 
 
 def test_large_cuda_pose_score_matches_serial_terms_on_caller_stream(
     systems_bysize, torch_device
 ):
-    _require_device(torch_device, "cuda", "Requires CUDA")
-    pose = _load_sized(systems_bysize, 600, torch_device)
-    scorer = _render_beta2016(pose, device=torch_device)
-    coords, stream, tol = (
+    _req_dev(torch_device, "cuda", "Requires CUDA")
+    pose = _sized(systems_bysize, 600, torch_device)
+    sc = _render_beta2016(pose, dev=torch_device)
+    c, stm, tol = (
         pose.coords.detach().clone(),
         torch.cuda.Stream(),
         dict(rtol=5e-5, atol=1e-2),
     )
 
-    def _run_on_stream(axis, delta, *, clone=False):
-        with torch.inference_mode(), torch.cuda.stream(stream):
-            coords[0, 0, axis] += delta
-            exp = (_separate_unweighted_scores(scorer, coords) * scorer.weights).sum(
-                dim=0
-            )
-            act = scorer(coords).clone() if clone else scorer(coords)
-        stream.synchronize()
+    def run(ax, d, *, clone=False):
+        with torch.inference_mode(), torch.cuda.stream(stm):
+            c[0, 0, ax] += d
+            exp = (_separate_unweighted(sc, c) * sc.weights).sum(dim=0)
+            act = sc(c).clone() if clone else sc(c)
+        stm.synchronize()
         assert_close(act, exp, **tol)
         return exp
 
-    expected = _run_on_stream(0, 0.125)
-    assert scorer._whole_pose_plan is not None or scorer._cuda_term_streams is not None
-    scorer.enable_cuda_graphs(coords, mode="forward")
-    assert scorer._whole_pose_plan is not None or scorer._cuda_term_streams is not None
-    assert_close(scorer(coords), expected, **tol)
-    _run_on_stream(1, -0.25, clone=True)
+    exp = run(0, 0.125)
+    assert sc._whole_pose_plan is not None or sc._cuda_term_streams is not None
+    sc.enable_cuda_graphs(c, mode="forward")
+    assert sc._whole_pose_plan is not None or sc._cuda_term_streams is not None
+    assert_close(sc(c), exp, **tol)
+    run(1, -0.25, clone=True)
 
 
 def test_large_cuda_compact_scores_match_block_pair_reference(
     systems_bysize, default_database, torch_device
 ):
-    _require_device(torch_device, "cuda", "Requires CUDA")
-    single = _load_sized(systems_bysize, 300, torch_device)
-    pose = _stack([single] * 8, torch_device)
-    sfxn = _beta2016(torch_device, default_database)
-    whole_sc, block_sc = _render(sfxn, pose), sfxn.render_block_pair_scoring_module(
-        pose
-    )
+    _req_dev(torch_device, "cuda", "Requires CUDA")
+    pose = _stack([_sized(systems_bysize, 300, torch_device)] * 8, torch_device)
+    sf = _beta2016(torch_device, default_database)
+    wsc, bsc = _render(sf, pose), sf.render_block_pair_scoring_module(pose)
     kw = dict(sum_terms=False, apply_weights=False)
     with torch.inference_mode():
-        compact, block_pairs = whole_sc(pose.coords, **kw), block_sc(pose.coords, **kw)
-    assert_close(compact, block_pairs.sum(dim=(2, 3)), rtol=1e-5, atol=3e-3)
-    stream = torch.cuda.Stream()
-    with torch.cuda.stream(stream):
-        whole = _score_and_grad(whole_sc, pose.coords, sum_score=True)
-    stream.synchronize()
-    block = _score_and_grad(block_sc, pose.coords, sum_score=True)
-    tol = dict(s_tol=(1e-5, 1e-2), g_tol=(2e-3, 2e-3))
-    _assert_sg_close(whole, block, **tol)
-    whole_sc.enable_cuda_graphs(_leaf(pose.coords), mode="both")
-    assert whole_sc._cuda_forward_graph_uses_fused_execution
-    assert whole_sc._cuda_forward_graph_uses_weighted_fusion
-    _assert_sg_close(
-        _score_and_grad(whole_sc, pose.coords, sum_score=True), whole, **tol
+        comp, bp = wsc(pose.coords, **kw), bsc(pose.coords, **kw)
+    assert_close(comp, bp.sum(dim=(2, 3)), rtol=1e-5, atol=3e-3)
+    stm = torch.cuda.Stream()
+    with torch.cuda.stream(stm):
+        whole = _score_and_grad(wsc, pose.coords, sum_s=True)
+    stm.synchronize()
+    blk = _score_and_grad(bsc, pose.coords, sum_s=True)
+    tol = dict(st=(1e-5, 1e-2), gt=(2e-3, 2e-3))
+    _assert_score_and_grad_close(whole, blk, **tol)
+    wsc.enable_cuda_graphs(_leaf(pose.coords), mode="both")
+    assert wsc._cuda_forward_graph_uses_fused_execution
+    assert wsc._cuda_forward_graph_uses_weighted_fusion
+    _assert_score_and_grad_close(
+        _score_and_grad(wsc, pose.coords, sum_s=True), whole, **tol
     )
 
 
 def test_block_pair_reduction_includes_hooked_zero_terms():
     class Term(torch.nn.Module):
-        def forward(self, coords):
-            return coords.view(1, 1, 1, 1)
+        def forward(self, c):
+            return c.view(1, 1, 1, 1)
 
-    coords = torch.tensor([3.0], requires_grad=True)
-    zero = ZeroTermPoseScoringModule("zero", 1, 1, coords.device, 1)
-    scorer = _bp_scorer([1.0, 2.0], [Term(), zero])
-    with zero.register_forward_hook(lambda m, args, out: out + 2 * args[0]):
-        score = scorer(coords)
-        assert_close(score, scorer(coords, sum_terms=False).sum(0))
-        assert score.item() == 15 and _sum_grad(score, coords).item() == 5
+    c = torch.tensor([3.0], requires_grad=True)
+    z = ZeroTermPoseScoringModule("zero", 1, 1, c.device, 1)
+    sc = _rot_sc([1.0, 2.0], [Term(), z], cls=sf_mod.BlockPairScoringModule)
+    with z.register_forward_hook(lambda m, args, out: out + 2 * args[0]):
+        s = sc(c)
+        assert_close(s, sc(c, sum_terms=False).sum(0))
+        assert s.item() == 15 and _grad_sum(s, c).item() == 5
 
 
 def test_block_pair_scoring_supports_only_invariant_zero_terms(torch_device):
-    zero = ZeroTermPoseScoringModule("zero", 2, 3, torch_device, 4)
-    scorer = _bp_scorer(torch.ones(2, device=torch_device), [zero])
-    coords = torch.zeros((3, 1, 3), device=torch_device, requires_grad=True)
-    scores = scorer(coords)
-    assert scores.shape == (3, 4, 4) and torch.count_nonzero(scores) == 0
-    scores.sum().backward()
+    z = ZeroTermPoseScoringModule("zero", 2, 3, torch_device, 4)
+    sc = _rot_sc(
+        torch.ones(2, device=torch_device), [z], cls=sf_mod.BlockPairScoringModule
+    )
+    c = torch.zeros((3, 1, 3), device=torch_device, requires_grad=True)
+    s = sc(c)
+    assert s.shape == (3, 4, 4) and torch.count_nonzero(s) == 0
+    s.sum().backward()
 
 
 def test_cpu_block_pair_terms_parallelize_only_forward(monkeypatch):
-    barrier = threading.Barrier(2, timeout=2)
+    bar = threading.Barrier(2, timeout=2)
 
-    class RecordingTerm(torch.nn.Module):
+    class Rec(torch.nn.Module):
         def __init__(self, scale):
             super().__init__()
-            self.scale, self.parallel, self.thread_ids = scale, True, []
+            self.scale, self.parallel, self.tids = scale, True, []
 
-        def forward(self, coords):
-            self.thread_ids.append(threading.get_ident())
+        def forward(self, c):
+            self.tids.append(threading.get_ident())
             if self.parallel:
-                barrier.wait()
-            return (self.scale * coords.sum()).expand(1, 1, 2, 2)
+                bar.wait()
+            return (self.scale * c.sum()).expand(1, 1, 2, 2)
 
     monkeypatch.setattr(torch, "get_num_threads", lambda: 2)
-    terms = [RecordingTerm(1.0), RecordingTerm(2.0)]
-    zero = ZeroTermPoseScoringModule("zero", 1, 1, torch.device("cpu"), 2)
-    scorer = _bp_scorer([1.0, 7.0, 1.0], [terms[0], zero, terms[1]])
-    raw_kw = {"sum_terms": False, "apply_weights": False}
-    for kw, post, expected in (
+    ts = [Rec(1.0), Rec(2.0)]
+    z = ZeroTermPoseScoringModule("zero", 1, 1, torch.device("cpu"), 2)
+    sc = _rot_sc([1.0, 7.0, 1.0], [ts[0], z, ts[1]], cls=sf_mod.BlockPairScoringModule)
+    for kw, post, exp in (
         ({}, lambda s: s, torch.full((1, 2, 2), 9.0)),
-        (raw_kw, lambda s: s[:, 0, 0, 0], torch.tensor([3.0, 0.0, 6.0])),
+        (
+            {"sum_terms": False, "apply_weights": False},
+            lambda s: s[:, 0, 0, 0],
+            torch.tensor([3.0, 0.0, 6.0]),
+        ),
     ):
-        for t in terms:
-            t.thread_ids.clear()
+        for t in ts:
+            t.tids.clear()
         with torch.no_grad():
-            out = scorer(torch.ones((1, 1, 3)), **kw)
-        assert_close(post(out), expected)
-        assert all(t.thread_ids[0] != threading.get_ident() for t in terms)
-    coords = torch.ones((1, 1, 3), requires_grad=True)
-    for t in terms:
+            out = sc(torch.ones((1, 1, 3)), **kw)
+        assert_close(post(out), exp)
+        assert all(t.tids[0] != threading.get_ident() for t in ts)
+    c = torch.ones((1, 1, 3), requires_grad=True)
+    for t in ts:
         t.parallel = False
-        t.thread_ids.clear()
-    scorer(coords).sum().backward()
-    assert_close(coords.grad, torch.full_like(coords, 12.0))
-    assert all(t.thread_ids == [threading.get_ident()] for t in terms)
+        t.tids.clear()
+    sc(c).sum().backward()
+    assert_close(c.grad, torch.full_like(c, 12.0))
+    assert all(t.tids == [threading.get_ident()] for t in ts)
 
 
 @pytest.mark.parametrize("topology_only", [False, True])
@@ -1473,91 +1410,83 @@ def test_packing_releases_previous_page_before_allocating_next(
     monkeypatch, topology_only
 ):
     kw = dict(n_rots=4, rotamer_dispatch_key="sphere_overlap")
-    ljlk = _SparseTerm(
-        classname="LJLK", n_score_types=3, block_neighbor_cutoff=6.0, **kw
-    )
-    elec = _SparseTerm(
-        classname="Elec", n_score_types=1, block_neighbor_cutoff=5.5, **kw
-    )
-    fused = sf_mod._FusedLJLKAndElecRotamerModule(ljlk, elec)
-    scorer = _rot_scorer(torch.ones(4), [ljlk, elec])
-    scorer._fused_ljlk_elec = fused
-    scorer._fused_ljlk_elec_index = scorer._fused_ljlk_elec_weight_offset = 0
+    lj = _SparseTerm(classname="LJLK", n_score_types=3, block_neighbor_cutoff=6.0, **kw)
+    el = _SparseTerm(classname="Elec", n_score_types=1, block_neighbor_cutoff=5.5, **kw)
+    fused = sf_mod._FusedLJLKAndElecRotamerModule(lj, el)
+    sc = _rot_sc(torch.ones(4), [lj, el])
+    sc._fused_ljlk_elec = fused
+    sc._fused_ljlk_elec_index = sc._fused_ljlk_elec_weight_offset = 0
     monkeypatch.setattr(fused, "_native_arguments", lambda _: ())
     monkeypatch.setattr(sf_mod, "_PACK_FUSED_ROTAMER_SCORE_WINDOW", 2)
-    live_layouts, live_scores = [], []
+    l_lay, l_sc = [], []
 
     def dispatches(_):
         for _ in range(3):
-            assert all(ref() is None for ref in live_layouts + live_scores)
-            indices = torch.zeros((3, 4), dtype=torch.int32)
-            live_layouts.append(weakref.ref(indices))
-            yield indices
-            del indices
+            assert all(r() is None for r in l_lay + l_sc)
+            idx = torch.zeros((3, 4), dtype=torch.int32)
+            l_lay.append(weakref.ref(idx))
+            yield idx
+            del idx
 
     def score(*args):
-        assert not topology_only and all(ref() is None for ref in live_scores)
-        indices = args[-1]
-        scores = torch.ones((1, indices.shape[1]))
-        live_scores.append(weakref.ref(scores))
-        return scores, indices, torch.empty(0)
+        assert not topology_only and all(r() is None for r in l_sc)
+        idx = args[-1]
+        s = torch.ones((1, idx.shape[1]))
+        l_sc.append(weakref.ref(s))
+        return s, idx, torch.empty(0)
 
     monkeypatch.setattr(fused, "iter_packing_dispatches", dispatches)
     monkeypatch.setattr(_load_bridge(), "ljlk_elec_weighted_rotamer_scores", score)
     with torch.no_grad():
-        n_pages = _consume_packing_pages(scorer, topology_only, expected_shape=(3, 2))
-    assert n_pages == 6 and all(ref() is None for ref in live_layouts + live_scores)
+        n = _consume_pages(sc, topology_only, shape=(3, 2))
+    assert n == 6 and all(r() is None for r in l_lay + l_sc)
 
 
 @pytest.mark.parametrize("topology_only", [False, True])
 def test_packing_releases_term_iterator_pages(topology_only):
-    live_pages = []
+    live = []
 
     class Term(torch.nn.Module):
         n_score_types, packing_score_iterator = 1, True
 
-        def iter_packing_entries(self, coords, *, topology_only):
+        def iter_packing_entries(self, c, *, topology_only):
             for _ in range(3):
-                assert all(ref() is None for ref in live_pages)
-                indices = torch.zeros((3, 2), dtype=torch.int32)
-                scores = None if topology_only else torch.ones((1, 2))
-                live_pages.append(weakref.ref(indices))
-                if scores is not None:
-                    live_pages.append(weakref.ref(scores))
-                yield scores, indices
-                del scores, indices
+                assert all(r() is None for r in live)
+                idx = torch.zeros((3, 2), dtype=torch.int32)
+                s = None if topology_only else torch.ones((1, 2))
+                live.append(weakref.ref(idx))
+                if s is not None:
+                    live.append(weakref.ref(s))
+                yield s, idx
+                del s, idx
 
-    scorer = _rot_scorer(torch.ones(1), [Term()])
-    assert _consume_packing_pages(scorer, topology_only) == 3
-    assert all(ref() is None for ref in live_pages)
+    scorer = _rot_sc(torch.ones(1), [Term()])
+    assert _consume_pages(scorer, topology_only) == 3
+    assert all(r() is None for r in live)
 
 
 @pytest.mark.parametrize("layout", ["dense", "strided", "negative"])
 def test_whole_pose_gradient_accumulation(ubq_pdb, torch_device, layout):
     pose = _stack([_ubq(ubq_pdb, torch_device, n) for n in (4, 6)], torch_device)
-    scorer = _render_beta2016(pose, device=torch_device)
-    if scorer._native_score_capture is None:
+    sc = _render_beta2016(pose, dev=torch_device)
+    if sc._native_score_capture is None:
         pytest.skip("Requires stable native operators")
-    coords = pose.coords.detach().clone()
+    c = pose.coords.detach().clone()
     if layout == "strided":
-        coords = torch.stack((coords, coords), dim=1)[:, 0]
-    coords.requires_grad_()
+        c = torch.stack((c, c), dim=1)[:, 0]
+    c.requires_grad_()
     if layout == "negative":
-        coords = torch._neg_view(coords)
+        c = torch._neg_view(c)
     with torch.autograd.graph.saved_tensors_hooks(lambda t: t.clone(), lambda t: t):
-        actual, expected = scorer._score_with_gradients(
-            coords
-        ), _weighted_from_unweighted(scorer, coords)
-        actual.mul_(1.25)
-        expected.mul_(1.25)
-        upstream = torch.tensor([0.25, -0.75], device=torch_device, requires_grad=True)
-        ga = _grad(actual, coords, upstream, create_graph=True, retain_graph=True)
-        ge = _grad(expected, coords, upstream, create_graph=True)
-        _assert_sg_close((actual, ga), (expected, ge))
-        assert_close(
-            _grad(ga.sum(), upstream), _grad(ge.sum(), upstream), atol=1e-3, rtol=1e-4
-        )
-        assert_close(_grad(actual, coords, upstream.detach()), ge, atol=1e-3, rtol=1e-4)
+        act, exp = sc._score_with_gradients(c), _weighted_unweighted(sc, c)
+        act.mul_(1.25)
+        exp.mul_(1.25)
+        up = torch.tensor([0.25, -0.75], device=torch_device, requires_grad=True)
+        ga = _grad(act, c, up, create_graph=True, retain_graph=True)
+        ge = _grad(exp, c, up, create_graph=True)
+        _assert_score_and_grad_close((act, ga), (exp, ge))
+        assert_close(_grad_sum(ga, up), _grad_sum(ge, up), atol=1e-3, rtol=1e-4)
+        assert_close(_grad(act, c, up.detach()), ge, atol=1e-3, rtol=1e-4)
 
 
 @pytest.mark.parametrize("term_name", ["CartBonded", "HBond", "Disulfide"])
@@ -1566,28 +1495,25 @@ def test_whole_pose_accumulation_preserves_term_hooks(
 ):
     monkeypatch.setattr(torch, "get_num_threads", lambda: 1)
     pose = _ubq(ubq_pdb, torch_device, 4)
-    scorer = _render_beta2016(pose, device=torch_device)
-    if scorer._native_score_capture is None:
+    sc = _render_beta2016(pose, dev=torch_device)
+    if sc._native_score_capture is None:
         pytest.skip("Requires stable native operators")
-    term = _term_by_name(scorer._execution_modules, term_name)
+    t = _term(sc._execution_modules, term_name)
     if term_name != "Disulfide":
-        assert sf_mod._can_capture_score_term(term)
-    coords, nested = _leaf(pose.coords), _render_beta2016(pose, device=torch_device)
-    pre = term.register_forward_pre_hook(lambda m, args: (args[0] * 1.001,))
-    post = term.register_forward_hook(
+        assert sf_mod._can_capture_score_term(t)
+    c, nested = _leaf(pose.coords), _render_beta2016(pose, dev=torch_device)
+    pre = t.register_forward_pre_hook(lambda m, args: (args[0] * 1.001,))
+    post = t.register_forward_hook(
         lambda m, args, out: out.square() + nested._score_with_gradients(args[0])
     )
     with pre, post:
-        assert not sf_mod._can_capture_score_term(term)
-        actual = scorer._score_with_gradients(coords)
-        expected = _weighted_from_unweighted(scorer, coords)
-        assert_close(actual, expected)
-        assert_close(_sum_grad(actual, coords), _sum_grad(expected, coords))
-    pose_ref = (
-        _term_by_name(scorer.term_modules, "Ref").term_parameters[1].requires_grad_()
-    )
-    actual, expected = scorer(coords), _weighted_from_unweighted(scorer, coords)
-    assert_close(_sum_grad(actual, pose_ref), _sum_grad(expected, pose_ref))
+        assert not sf_mod._can_capture_score_term(t)
+        act, exp = sc._score_with_gradients(c), _weighted_unweighted(sc, c)
+        assert_close(act, exp)
+        assert_close(_grad_sum(act, c), _grad_sum(exp, c))
+    pref = _term(sc.term_modules, "Ref").term_parameters[1].requires_grad_()
+    act, exp = sc(c), _weighted_unweighted(sc, c)
+    assert_close(_grad_sum(act, pref), _grad_sum(exp, pref))
 
 
 def test_default_float64_keeps_weights_and_ljlk_global_params_float32(
@@ -1596,23 +1522,23 @@ def test_default_float64_keeps_weights_and_ljlk_global_params_float32(
     prev = torch.get_default_dtype()
     torch.set_default_dtype(torch.float64)
     try:
-        pose = _load_pose(ubq_pdb, torch_device, residue_end=10)
-        sfxn = _beta2016(torch_device, default_database, memoized=False)
-        assert sfxn._weights.dtype == torch.float32
-        by_cls = {type(t).__name__: t for t in sfxn.all_terms()}
+        pose = _load(ubq_pdb, torch_device, residue_end=10)
+        sf = _beta2016(torch_device, default_database, memoized=False)
+        assert sf._weights.dtype == torch.float32
+        by = {type(t).__name__: t for t in sf.all_terms()}
         for gp in (
-            by_cls["LKBallEnergyTerm"].ljlk_param_resolver.global_params,
-            by_cls["DisulfideEnergyTerm"].global_params,
+            by["LKBallEnergyTerm"].ljlk_param_resolver.global_params,
+            by["DisulfideEnergyTerm"].global_params,
         ):
-            for field in attr.fields(type(gp)):
-                assert getattr(gp, field.name).dtype == torch.float32, field.name
-        energy, grad = _score_and_grad(_render(sfxn, pose), pose.coords)
-        assert energy.dtype == torch.float32 and grad.dtype == torch.float32
-        assert torch.isfinite(energy).all() and torch.isfinite(grad).all()
-        bp_e = sfxn.render_block_pair_scoring_module(pose)(pose.coords)
-        assert bp_e.dtype == torch.float32 and torch.isfinite(bp_e).all()
+            for f in attr.fields(type(gp)):
+                assert getattr(gp, f.name).dtype == torch.float32, f.name
+        e, g = _score_and_grad(_render(sf, pose), pose.coords)
+        assert e.dtype == torch.float32 and g.dtype == torch.float32
+        assert torch.isfinite(e).all() and torch.isfinite(g).all()
+        be = sf.render_block_pair_scoring_module(pose)(pose.coords)
+        assert be.dtype == torch.float32 and torch.isfinite(be).all()
         assert torch.isfinite(
-            tmol.pack_rotamers(pose, sfxn, PreparedOptHTask(pose), seed=1).coords
+            tmol.pack_rotamers(pose, sf, PreparedOptHTask(pose), seed=1).coords
         ).all()
     finally:
         torch.set_default_dtype(prev)
@@ -1622,50 +1548,45 @@ def test_default_float64_keeps_weights_and_ljlk_global_params_float32(
 def test_scoring_modules_validate_coords_shape_dtype_and_device(
     ubq_pdb, torch_device, kind
 ):
-    pose, sfxn, mask = _ubq(ubq_pdb, torch_device, 4), _beta2016(torch_device), None
+    pose, sf, mask = _ubq(ubq_pdb, torch_device, 4), _beta2016(torch_device), None
     if kind == "block_pair":
-        scorer = sfxn.render_block_pair_scoring_module(pose)
+        sc = sf.render_block_pair_scoring_module(pose)
     else:
         if kind == "frozen_context":
             mask = torch.zeros_like(pose.block_type_ind, dtype=torch.bool)
             mask[:, 1] = True
-        scorer = _render(sfxn, pose, movable_blocks=mask)
+        sc = _render(sf, pose, movable_blocks=mask)
     c = pose.coords
-    s_msg = "expected floating coordinates with shape"
-    t_msg = "expected torch.Tensor coordinates"
-    bad_shapes = (c.reshape(-1, 3), c.repeat(2, 1, 1), c[:, :-1, :], c[..., :2])
-    bad_dtypes = (
-        c.int(),
-        torch.zeros_like(c, dtype=torch.bool),
-        c.half(),
-        c.bfloat16(),
+    sm, tm = (
+        "expected floating coordinates with shape",
+        "expected torch.Tensor coordinates",
     )
-    both = (scorer, scorer.unweighted_scores)
-    meta = torch.empty(c.shape, dtype=c.dtype, device="meta")
-    for exc, msg, fns, inputs in (
-        (ValueError, s_msg, both, bad_shapes),
-        (ValueError, s_msg, (scorer,), bad_dtypes),
-        (TypeError, t_msg, both, ([], c.tolist())),
-        (ValueError, "expected coordinates on device", (scorer,), (meta,)),
+    bad_sh = (c.reshape(-1, 3), c.repeat(2, 1, 1), c[:, :-1, :], c[..., :2])
+    bad_dt = (c.int(), torch.zeros_like(c, dtype=torch.bool), c.half(), c.bfloat16())
+    both, meta = (sc, sc.unweighted_scores), torch.empty(
+        c.shape, dtype=c.dtype, device="meta"
+    )
+    for exc, msg, fns, ins in (
+        (ValueError, sm, both, bad_sh),
+        (ValueError, sm, (sc,), bad_dt),
+        (TypeError, tm, both, ([], c.tolist())),
+        (ValueError, "expected coordinates on device", (sc,), (meta,)),
     ):
         for fn in fns:
-            _assert_raises_cases(fn, ((exc, msg, bad) for bad in inputs))
+            _raises(fn, ((exc, msg, b) for b in ins))
     if kind == "block_pair":
         pairs = _tensor([[0, 1]], torch_device, torch.int64)
-        with pytest.raises(ValueError, match=s_msg):
-            scorer.score_interactions(c[:, :-1, :], pairs)
+        with pytest.raises(ValueError, match=sm):
+            sc.score_interactions(c[:, :-1, :], pairs)
         return
-    _assert_raises_cases(
-        scorer.value_and_grad,
-        ((ValueError, s_msg, c[:, :-1, :]), (TypeError, t_msg, [])),
-    )
+    _raises(sc.value_and_grad, ((ValueError, sm, c[:, :-1, :]), (TypeError, tm, [])))
     if torch_device.type == "cuda":
         for mode in ("forward", "forward_backward"):
-            gr = _render(sfxn, pose, cuda_graph=mode, movable_blocks=mask)
+            gr = _render(sf, pose, cuda_graph=mode, movable_blocks=mask)
             for fn in (gr, gr.value_and_grad):
-                with pytest.raises(TypeError, match=t_msg):
+                with pytest.raises(TypeError, match=tm):
                     fn([])
-            with torch.no_grad(), pytest.raises(TypeError, match=t_msg):
+            with torch.no_grad(), pytest.raises(TypeError, match=tm):
                 gr([])
             for dt in (torch.float16, torch.bfloat16):
                 bad = c.to(dt).requires_grad_(mode == "forward_backward")
@@ -1679,123 +1600,115 @@ def test_missing_ligand_param_db_keyerror_includes_hint(
     ubq_pdb, default_database, torch_device
 ):
     pose = _ubq(ubq_pdb, torch_device, 3)
-    sfxn = _score_function(default_database, torch_device, "fa_ljatr")
-    term = sfxn.all_terms()[0]
+    sf = _score_fn(default_database, torch_device, "fa_ljatr")
+    t = sf.all_terms()[0]
 
-    def _raise(key):
-        term.setup_poses = lambda _p: (_ for _ in ()).throw(KeyError(key))
+    def run(key):
+        t.setup_poses = lambda _p: (_ for _ in ()).throw(KeyError(key))
         with pytest.raises(KeyError) as info:
-            _render(sfxn, pose)
+            _render(sf, pose)
         return info.value
 
-    err = _raise("LIG_ATOM_TYPE")
+    err = run("LIG_ATOM_TYPE")
     assert "LIG_ATOM_TYPE" in str(err) and "param_db=context.parameter_database" in str(
         err
     )
-    assert _raise("already mentions param_db=custom").args == (
+    assert run("already mentions param_db=custom").args == (
         "already mentions param_db=custom",
     )
 
 
 def test_ref_only_score_function_autograd_and_cart_min(default_database, torch_device):
     pose = _seq_pose(["ACDE"], torch_device)
-    sf_ref = _score_function(default_database, torch_device, "ref")
-    for scorer in (
-        _render(sf_ref, pose),
-        sf_ref.render_block_pair_scoring_module(pose),
-    ):
-        _, grad = _score_and_grad(scorer, pose.coords)
-        assert grad.shape == pose.coords.shape and grad.dtype == pose.coords.dtype
-        assert_close(grad, torch.zeros_like(pose.coords))
+    sf = _score_fn(default_database, torch_device, "ref")
+    for sc in (_render(sf, pose), sf.render_block_pair_scoring_module(pose)):
+        _, g = _score_and_grad(sc, pose.coords)
+        assert g.shape == pose.coords.shape and g.dtype == pose.coords.dtype
+        assert_close(g, torch.zeros_like(pose.coords))
     assert_close(
-        tmol.run_cart_min(pose, sf_ref, optimizer_kwargs={"max_iter": 3}).coords,
+        tmol.run_cart_min(pose, sf, optimizer_kwargs={"max_iter": 3}).coords,
         pose.coords,
     )
 
 
 def test_beta2016_score_function_returns_isolated_clones(ubq_pdb, torch_device):
+    def gw(s, k):
+        return float(s.get_weight(ScoreType[k]))
+
     sf1, sf2 = _beta2016(torch_device), _beta2016(torch_device)
     assert sf1 is not sf2
-    orig_rep = float(sf1.get_weight(ScoreType.fa_ljrep))
-    assert orig_rep > 0.0 and float(sf1.get_weight(ScoreType.constraint)) == 0.0
+    orig_rep = gw(sf1, "fa_ljrep")
+    assert orig_rep > 0.0 and gw(sf1, "constraint") == 0.0
     sf1.set_weight(ScoreType.fa_ljrep, 0.0)
     sf1.set_weight(ScoreType.constraint, 1.0)
     sf3 = _beta2016(torch_device)
     assert sf3 is not sf1
     for sf in (sf2, sf3):
-        assert float(sf.get_weight(ScoreType.fa_ljrep)) == pytest.approx(orig_rep)
-        assert float(sf.get_weight(ScoreType.constraint)) == 0.0
+        assert gw(sf, "fa_ljrep") == pytest.approx(orig_rep)
+        assert gw(sf, "constraint") == 0.0
     with torch.inference_mode():
         sf_inf = _beta2016(torch_device)
     sf_inf.set_weight(ScoreType.fa_ljatr, 2.0)
-    assert float(sf_inf.get_weight(ScoreType.fa_ljatr)) == pytest.approx(2.0)
+    assert gw(sf_inf, "fa_ljatr") == pytest.approx(2.0)
     pose = _ubq(ubq_pdb, torch_device, 4)
     assert torch.isfinite(_score_and_grad(_render(sf_inf, pose), pose.coords)[1]).all()
-    sf_mut, sf_ref = _beta2016(torch_device), _beta2016(torch_device)
-    ref_mut, ref_clean = (
+    sf_m, sf_r = _beta2016(torch_device), _beta2016(torch_device)
+    rm, rc = (
         next(t for t in sf.all_terms() if isinstance(t, tmol.score.RefEnergyTerm))
-        for sf in (sf_mut, sf_ref)
+        for sf in (sf_m, sf_r)
     )
-    assert ref_mut.ref_weights is not ref_clean.ref_weights
-    assert ref_mut.ref_weights is not sf_ref.param_db.scoring.ref.weights
-    e_base, orig_met = _score_whole_pose(sf_ref, pose), ref_mut.ref_weights["MET"]
-    ref_mut.ref_weights["MET"] = orig_met + 10.0
-    assert ref_clean.ref_weights["MET"] == orig_met
-    assert sf_ref.param_db.scoring.ref.weights["MET"] == orig_met
-    assert_close(
-        _score_whole_pose(sf_mut, pose),
-        e_base + 10.0 * sf_mut.get_weight(ScoreType.ref),
-    )
-    for sf in (sf_ref, _beta2016(torch_device)):
-        assert_close(_score_whole_pose(sf, pose), e_base, atol=0.0, rtol=0.0)
+    assert rm.ref_weights is not rc.ref_weights
+    assert rm.ref_weights is not sf_r.param_db.scoring.ref.weights
+    eb, om = _score_wp(sf_r, pose), rm.ref_weights["MET"]
+    rm.ref_weights["MET"] = om + 10.0
+    assert rc.ref_weights["MET"] == om
+    assert sf_r.param_db.scoring.ref.weights["MET"] == om
+    assert_close(_score_wp(sf_m, pose), eb + 10.0 * sf_m.get_weight(ScoreType.ref))
+    for sf in (sf_r, _beta2016(torch_device)):
+        assert_close(_score_wp(sf, pose), eb, atol=0.0, rtol=0.0)
 
 
 @pytest.mark.parametrize("first_is_edited", [True, False])
 def test_direct_term_options_mutation_isolated_across_render_orders(
     ubq_pdb, default_database, torch_device, first_is_edited
 ):
-    pose = _load_pose(ubq_pdb, torch_device, residue_end=5)
-    coords = pose.coords * 0.78
-    hard_sf, soft_sf = (_beta2016(torch_device, default_database) for _ in range(2))
-    soft_sf.set_option("soft_rep", True)
-    hard_ref, soft_ref = (
-        _score_whole_pose(sf, pose, coords) for sf in (hard_sf, soft_sf)
-    )
-    assert abs(float(soft_ref) - float(hard_ref)) > 1.0
+    pose = _load(ubq_pdb, torch_device, residue_end=5)
+    c = pose.coords * 0.78
+    hsf, ssf = (_beta2016(torch_device, default_database) for _ in range(2))
+    ssf.set_option("soft_rep", True)
+    href, sref = (_score_wp(sf, pose, c) for sf in (hsf, ssf))
+    assert abs(float(sref) - float(href)) > 1.0
     tmol.score._memoized_beta2016.cache_clear()
-    edited, clean = _beta2016(torch_device), _beta2016(torch_device)
-    edited.term_options["soft_rep"] = True
-    order = (edited, clean) if first_is_edited else (clean, edited)
-    scores = {sf: _score_whole_pose(sf, pose, coords) for sf in order}
-    assert_close(scores[edited], soft_ref)
-    assert_close(scores[clean], hard_ref)
-    assert_close(_render_beta2016(pose, device=torch_device)(coords), hard_ref)
-    cloned_soft = edited.clone()
-    edited.term_options.clear()
-    assert_close(_score_whole_pose(edited, pose, coords), hard_ref)
-    assert_close(_score_whole_pose(cloned_soft, pose, coords), soft_ref)
+    ed, cl = _beta2016(torch_device), _beta2016(torch_device)
+    ed.term_options["soft_rep"] = True
+    scores = {
+        sf: _score_wp(sf, pose, c) for sf in ((ed, cl) if first_is_edited else (cl, ed))
+    }
+    assert_close(scores[ed], sref)
+    assert_close(scores[cl], href)
+    assert_close(_render_beta2016(pose, dev=torch_device)(c), href)
+    cloned = ed.clone()
+    ed.term_options.clear()
+    assert_close(_score_wp(ed, pose, c), href)
+    assert_close(_score_wp(cloned, pose, c), sref)
 
 
 def test_rendered_lj_table_mutation_isolated_across_factory_calls(
     ubq_pdb, torch_device
 ):
-    pose = _load_pose(ubq_pdb, torch_device, residue_end=5)
+    pose = _load(ubq_pdb, torch_device, residue_end=5)
     tmol.score._memoized_beta2016.cache_clear()
-    sf_a, sf_b = _beta2016(torch_device), _beta2016(torch_device)
-    mod_a, mod_b = (_render(sf, pose) for sf in (sf_a, sf_b))
-    lj_idx = sf_a.all_score_types().index(ScoreType.fa_ljatr)
+    sfa, sfb = _beta2016(torch_device), _beta2016(torch_device)
+    ma, mb = (_render(sf, pose) for sf in (sfa, sfb))
+    lj_i = sfa.all_score_types().index(ScoreType.fa_ljatr)
 
-    def find_pair(name, pred):
+    def find(nm, fn):
         return tuple(
-            next(
-                p
-                for p in _term_by_name(m.term_modules, name).term_parameters
-                if pred(p)
-            )
-            for m in (mod_a, mod_b)
+            next(p for p in _term(m.term_modules, nm).term_parameters if fn(p))
+            for m in (ma, mb)
         )
 
-    wa, wb = find_pair(
+    wa, wb = find(
         "LJLK",
         lambda a: torch.is_tensor(a)
         and a.is_floating_point()
@@ -1804,30 +1717,30 @@ def test_rendered_lj_table_mutation_isolated_across_factory_calls(
     )
     assert wa.data_ptr() != wb.data_ptr()
 
-    def lj_val(mod, c):
-        return mod(c, False, False)[lj_idx]
+    def ljv(m, x):
+        return m(x, False, False)[lj_i]
 
     c64 = pose.coords.double()
-    orig64 = lj_val(mod_b, c64).clone()
-    _ = lj_val(mod_a, c64)
-    v_before = wb._version
+    o64 = ljv(mb, c64).clone()
+    _ = ljv(ma, c64)
+    vb = wb._version
     with torch.no_grad():
         wa[:, 1].zero_()
-    assert wb._version == v_before
-    for mod, c, want, kw in (
-        (mod_a, pose.coords, torch.zeros_like(orig64.float()), {}),
-        (mod_a, c64, torch.zeros_like(orig64), {}),
-        (mod_b, c64, orig64, {}),
-        (mod_b, pose.coords, orig64.float(), {"atol": 1e-4, "rtol": 1e-4}),
+    assert wb._version == vb
+    for m, x, want, kw in (
+        (ma, pose.coords, torch.zeros_like(o64.float()), {}),
+        (ma, c64, torch.zeros_like(o64), {}),
+        (mb, c64, o64, {}),
+        (mb, pose.coords, o64.float(), {"atol": 1e-4, "rtol": 1e-4}),
     ):
-        assert_close(lj_val(mod, c), want, **kw)
-    assert_close(lj_val(_render_beta2016(pose, device=torch_device), c64), orig64)
-    dp_a, dp_b = find_pair(
+        assert_close(ljv(m, x), want, **kw)
+    assert_close(ljv(_render_beta2016(pose, dev=torch_device), c64), o64)
+    da, db = find(
         "Dunbrack",
         lambda a: isinstance(a, torch.nn.Parameter) and a.is_floating_point(),
     )
-    dp_a.requires_grad_(True)
-    assert not dp_b.requires_grad
+    da.requires_grad_(True)
+    assert not db.requires_grad
 
 
 def test_score_function_clone_preserves_slotted_and_unhashable_custom_terms(
@@ -1850,19 +1763,19 @@ def test_score_function_clone_preserves_slotted_and_unhashable_custom_terms(
         def __eq__(self, other):
             return type(self) is type(other) and self.scale == other.scale
 
-    pose = _load_pose(ubq_pdb, torch_device, residue_end=5)
+    pose = _load(ubq_pdb, torch_device, residue_end=5)
     for cls in (SlottedHBond, ByValueHBond):
 
         class CustomSF(ScoreFunction):
             def _create_term_for_score_type(self, st):
                 return cls(self.param_db, device=self.device, scale=2.5)
 
-        cloned = _score_function(
+        cloned = _score_fn(
             default_database, torch_device, "hbond", cls=CustomSF
         ).clone()
-        term = cloned.all_terms()[0]
-        assert isinstance(term, cls) and term.scale == 2.5
-        assert torch.isfinite(_score_whole_pose(cloned, pose)).all()
+        t = cloned.all_terms()[0]
+        assert isinstance(t, cls) and t.scale == 2.5
+        assert torch.isfinite(_score_wp(cloned, pose)).all()
 
 
 def test_invalid_coordinates_never_reach_native_scoring():
@@ -1875,4 +1788,4 @@ def test_invalid_coordinates_never_reach_native_scoring():
         "    for bad in (pose.coords[:, :5], pose.coords.int(), pose.coords.to('meta')):\n"
         "        with pytest.raises(ValueError, match='coordinates'): sc(bad)\n"
     )
-    _run_python(code, check=False, timeout=60)
+    _run_py(code, check=False, timeout=60)

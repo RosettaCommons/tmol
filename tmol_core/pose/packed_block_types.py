@@ -61,39 +61,29 @@ def _upload_packed_arrays(
 ) -> dict[str, Array]:
     """Transfer same-dtype NumPy tables in one device upload per dtype."""
     if b.device_kind(dev) == "cpu":
-        return {name: b.from_numpy(arr, device=dev) for name, arr in arrays.items()}
+        return {k: b.from_numpy(a, device=dev) for k, a in arrays.items()}
     groups: dict[numpy.dtype, list[tuple[str, numpy.ndarray]]] = {}
-    for name, arr in arrays.items():
-        np_arr = numpy.asarray(arr, order="C")
-        groups.setdefault(np_arr.dtype, []).append((name, np_arr))
+    for k, a in arrays.items():
+        c = numpy.asarray(a, order="C")
+        groups.setdefault(c.dtype, []).append((k, c))
     result: dict[str, Array] = {}
+    t = sys.modules.get("torch") if b.is_mutable and b.name == "torch" else None
+    has_foreach = t is not None and hasattr(t, "_foreach_copy_")
     for dt, items in groups.items():
-        if len(items) == 1 or not any(arr.size for _, arr in items):
-            for name, arr in items:
-                result[name] = b.from_numpy(arr, device=dev)
+        if len(items) == 1 or not any(a.size for _, a in items):
+            result.update((k, b.from_numpy(a, device=dev)) for k, a in items)
             continue
-        buf = numpy.concatenate([arr.ravel() for _, arr in items], dtype=dt)
-        dev_buf = b.from_numpy(buf, device=dev)
-        views = []
-        offset = 0
-        for _, arr in items:
-            end = offset + arr.size
-            views.append(dev_buf[offset:end].reshape(arr.shape))
-            offset = end
-        if b.is_mutable:
-            torch_mod = sys.modules.get("torch") if b.name == "torch" else None
-            if torch_mod is not None and hasattr(torch_mod, "_foreach_copy_"):
-                dsts = [
-                    torch_mod.empty(arr.shape, dtype=dev_buf.dtype, device=dev)
-                    for _, arr in items
-                ]
-                torch_mod._foreach_copy_(dsts, views)
-            else:
-                dsts = [b.clone(v) for v in views]
+        buf = b.from_numpy(
+            numpy.concatenate([a.ravel() for _, a in items], dtype=dt), device=dev
+        )
+        off = 0
+        views = [buf[off : (off := off + a.size)].reshape(a.shape) for _, a in items]
+        if has_foreach:
+            dsts = [t.empty(a.shape, dtype=buf.dtype, device=dev) for _, a in items]
+            t._foreach_copy_(dsts, views)
         else:
-            dsts = views
-        for (name, _), out in zip(items, dsts):
-            result[name] = out
+            dsts = [b.clone(v) for v in views] if b.is_mutable else views
+        result.update(zip((k for k, _ in items), dsts))
     return result
 
 
@@ -114,13 +104,8 @@ class _HostArray:
 
 
 _META_FIELDS = (
-    "chem_db",
-    "active_block_types",
-    "max_n_atoms",
-    "max_n_torsions",
-    "max_n_bonds",
-    "max_n_conn",
-)
+    "chem_db active_block_types max_n_atoms max_n_torsions max_n_bonds max_n_conn"
+).split()
 
 
 @attrs.define(slots=False)
@@ -179,9 +164,7 @@ class PackedBlockTypes(PackedBlockTypesDeviceMixin):
         )
 
     def _backend(self) -> Backend:
-        return get_runtime(
-            backend_name_for_object(self.n_atoms) or self._default_backend
-        )
+        return self._class_backend(self.n_atoms)
 
     @classmethod
     def _class_backend(cls, hint: Any = None) -> Backend:
@@ -209,10 +192,9 @@ class PackedBlockTypes(PackedBlockTypesDeviceMixin):
 
     def _ensure_host_data(self) -> PackedBlockTypesData:
         if self._host_data is None:
+            min_c = 2 if self._backend().name == "jax" else 1
             self._host_data = PackedBlockTypesData.from_restypes(
-                self.chem_db,
-                self.active_block_types,
-                min_n_conn=2 if self._backend().name == "jax" else 1,
+                self.chem_db, self.active_block_types, min_n_conn=min_c
             )
         return self._host_data
 
@@ -261,21 +243,18 @@ class PackedBlockTypes(PackedBlockTypesDeviceMixin):
         device: Device | None = None,
     ) -> Self:
         """Pack residue types in the given order, independent of later list edits."""
-        limit = MAX_N_CONN
-        overfull = [
+        if overfull := [
             f"{bt.name} ({len(bt.connections)})"
             for bt in active_block_types
-            if len(bt.connections) > limit
-        ]
-        if overfull:
+            if len(bt.connections) > MAX_N_CONN
+        ]:
             raise ValueError(
-                f"Residue types exceed the {limit} connections the scoring kernels hold per block: {', '.join(overfull)}"
+                f"Residue types exceed the {MAX_N_CONN} connections the scoring kernels hold per block: {', '.join(overfull)}"
             )
         if not active_block_types:
             raise ValueError("Cannot pack an empty residue-type palette")
         b = cls._class_backend(device)
-        dev = b.resolve_device(device)
-        is_jax = b.name == "jax"
+        dev, is_jax = b.resolve_device(device), b.name == "jax"
         host = PackedBlockTypesData.from_restypes(
             chem_db, active_block_types, min_n_conn=2 if is_jax else 1
         )
@@ -285,19 +264,14 @@ class PackedBlockTypes(PackedBlockTypesDeviceMixin):
             raw["bond_indices"] = numpy.where(
                 host.bond_is_real[..., None], host.bond_indices, 0
             )
-        values = _upload_packed_arrays(b, raw, dev)
         return cls(
             chem_db=chem_db,
             restype_set=restype_set,
-            active_block_types=host.active_block_types,
             restype_index=None,
-            max_n_atoms=host.max_n_atoms,
-            max_n_bonds=host.max_n_bonds,
-            max_n_conn=host.max_n_conn,
-            max_n_torsions=host.max_n_torsions,
             device=dev,
             _host_data=host,
-            **values,
+            **{k: getattr(host, k) for k in _META_FIELDS[1:]},
+            **_upload_packed_arrays(b, raw, dev),
         )
 
     @classmethod
@@ -319,22 +293,17 @@ class PackedBlockTypes(PackedBlockTypesDeviceMixin):
 
         if chem_db is None:
             chem_db = cls._class_backend(device).default_param_db().chemical
-        # Contexts need the full set, including metal-only types outside the
-        # default palette. Refine each residue once for both views, preserving
-        # already-refined inputs verbatim.
-        raw_residues = chem_db.residues
-        if any(isinstance(r, RefinedResidueType) for r in raw_residues):
+        raw = chem_db.residues
+        if any(isinstance(r, RefinedResidueType) for r in raw):
             refined = [
                 r if isinstance(r, RefinedResidueType) else cached_refined_from_raw(r)
-                for r in raw_residues
+                for r in raw
             ]
         else:
-            refined = _cached_refined_from_raw_batch(raw_residues)
-        restypes = ResidueTypeSet.from_restype_list(chem_db, refined)
-        active = tuple(
-            r for r in restypes.residue_types if not only_coordinates_a_metal(r)
-        )
-        return cls.from_restype_list(chem_db, restypes, active, device=device)
+            refined = _cached_refined_from_raw_batch(raw)
+        rts = ResidueTypeSet.from_restype_list(chem_db, refined)
+        active = tuple(r for r in rts.residue_types if not only_coordinates_a_metal(r))
+        return cls.from_restype_list(chem_db, rts, active, device=device)
 
     @classmethod
     def _backend_and_device(
@@ -350,10 +319,8 @@ class PackedBlockTypes(PackedBlockTypesDeviceMixin):
         cls, max_n_atoms: int, n_atoms: Array, *, device: Device | None = None
     ) -> Array:
         b, dev = cls._backend_and_device(device, n_atoms)
-        return (
-            b.arange(max_n_atoms, dtype=b.dtype("int32"), device=dev)[None, :]
-            < n_atoms[:, None]
-        )
+        idx = b.arange(max_n_atoms, dtype=b.dtype("int32"), device=dev)
+        return idx[None, :] < n_atoms[:, None]
 
     @classmethod
     def determine_h_atoms(
@@ -366,13 +333,10 @@ class PackedBlockTypes(PackedBlockTypesDeviceMixin):
         device: Device | None = None,
     ) -> Array:
         b, dev = cls._backend_and_device(device, n_atoms)
-        return b.from_numpy(
-            PackedBlockTypesData.determine_h_atoms(
-                chem_db, max_n_atoms, b.to_numpy(n_atoms), active_block_types
-            ),
-            device=dev,
-            dtype=b.dtype("int32"),
+        host = PackedBlockTypesData.determine_h_atoms(
+            chem_db, max_n_atoms, b.to_numpy(n_atoms), active_block_types
         )
+        return b.from_numpy(host, device=dev, dtype=b.dtype("int32"))
 
     @classmethod
     def _to_device(cls, value: Any, device: Device) -> Any:
@@ -390,8 +354,7 @@ class PackedBlockTypes(PackedBlockTypesDeviceMixin):
 
     @cached_property
     def _name_to_ind(self):
-        # Keep ordinary lookups independent of pandas. Explicit indexes and
-        # ambiguous names need the original Index.get_indexer semantics.
+        # Keep ordinary lookups independent of pandas; preserve explicit/duplicate Index semantics.
         if self._restype_index is not None:
             return None
         index = {rt.name: i for i, rt in enumerate(self.active_block_types)}
@@ -399,11 +362,11 @@ class PackedBlockTypes(PackedBlockTypesDeviceMixin):
 
     def inds_for_restypes(self, res_types: Sequence[Any]) -> numpy.ndarray:
         """Look up each name in the packed index, returning -1 for absent types."""
-        by_name = self._name_to_ind
-        if by_name is None:
+        if (by_name := self._name_to_ind) is None:
             return self.restype_index.get_indexer([rt.name for rt in res_types])
-        lookup = by_name.get
-        return numpy.array([lookup(rt.name, -1) for rt in res_types], dtype=numpy.int64)
+        return numpy.array(
+            [by_name.get(rt.name, -1) for rt in res_types], dtype=numpy.int64
+        )
 
     def cpu(self) -> Self:
         """Transfer palette arrays to CPU while preserving chemistry context."""
@@ -415,15 +378,12 @@ class PackedBlockTypes(PackedBlockTypesDeviceMixin):
                 return b.to_device(v, cpu_dev)
             return v.cpu() if hasattr(v, "cpu") else v
 
-        new_inst = attrs.evolve(
-            self,
-            device=cpu_dev,
-            **{
-                f.alias: to_cpu(getattr(self, f.name))
-                for f in attrs.fields(type(self))
-                if f.name != "device"
-            },
-        )
+        fields = {
+            f.alias: to_cpu(getattr(self, f.name))
+            for f in attrs.fields(type(self))
+            if f.name != "device"
+        }
+        new_inst = attrs.evolve(self, device=cpu_dev, **fields)
         for k, v in self.__dict__.items():
             if k not in new_inst.__dict__ and not k.endswith("_host_cache"):
                 setattr(new_inst, k, to_cpu(v))
@@ -465,31 +425,22 @@ def _store_host_cache(
     source: Array,
     b: Backend,
 ) -> None:
-    ver = b.array_version(source)
-    if ver is None:
-        return
-    setattr(pbt, f"_{name}_host_cache", (host, source, ver))
+    if (ver := b.array_version(source)) is not None:
+        setattr(pbt, f"_{name}_host_cache", (host, source, ver))
 
 
 def _cached_host_array(
     pbt: PackedBlockTypes, name: str, b: Backend
 ) -> numpy.ndarray | None:
     cached = getattr(pbt, f"_{name}_host_cache", None)
-    if cached is None:
+    if cached is None or (cur := getattr(pbt, name, None)) is not cached[1]:
         return None
-    host, source, ver = cached
-    current = getattr(pbt, name, None)
-    if current is not source:
-        return None
-    cur_ver = b.array_version(current)
-    if cur_ver is None or cur_ver != ver:
-        return None
-    return host
+    cur_ver = b.array_version(cur)
+    return cached[0] if cur_ver is not None and cur_ver == cached[2] else None
 
 
 def _host_annotation(pbt, name, b, *, dtype=None):
-    host = _cached_host_array(pbt, name, b)
-    if host is None:
+    if (host := _cached_host_array(pbt, name, b)) is None:
         source = getattr(pbt, name)
         host = b.to_numpy(source)
         if dtype is not None:
@@ -505,7 +456,7 @@ def _annotate_once(
         return
     b = backend_for_array(pbt.n_atoms)
     dt = b.idx_dtype if dtype_name == "idx" else b.dtype(dtype_name)
-    host = numpy.asarray(build(b))
+    host = numpy.asarray(build())
     dev_arr = b.from_numpy(host, device=pbt.device, dtype=dt)
     setattr(pbt, name, dev_arr)
     _store_host_cache(pbt, name, host, dev_arr, b)
@@ -515,7 +466,7 @@ def _annotate_packed_block_types_w_dslf_conn_inds(pbt: PackedBlockTypes) -> None
     _annotate_once(
         pbt,
         "canonical_dslf_conn_ind",
-        lambda _b: numpy.array(
+        lambda: numpy.array(
             [bt.connection_to_cidx.get("dslf", -1) for bt in pbt.active_block_types],
             dtype=numpy.int64,
         ),
@@ -523,15 +474,17 @@ def _annotate_packed_block_types_w_dslf_conn_inds(pbt: PackedBlockTypes) -> None
     )
 
 
-def _annotate_packed_block_types_w_kinematic_conns(pbt: PackedBlockTypes) -> None:
-    _annotate_once(
-        pbt,
-        "kinematic_conn",
-        lambda _b: PackedBlockTypesData.join_kinematic_connections(
+def _kinematic_host(pbt: PackedBlockTypes) -> numpy.ndarray:
+    return numpy.asarray(
+        PackedBlockTypesData.join_kinematic_connections(
             pbt.active_block_types, pbt.max_n_conn
         ),
-        "bool",
+        bool,
     )
+
+
+def _annotate_packed_block_types_w_kinematic_conns(pbt: PackedBlockTypes) -> None:
+    _annotate_once(pbt, "kinematic_conn", lambda: _kinematic_host(pbt), "bool")
 
 
 def _annotate_packed_block_types_w_conjugation_conns(pbt: PackedBlockTypes) -> None:
@@ -539,28 +492,19 @@ def _annotate_packed_block_types_w_conjugation_conns(pbt: PackedBlockTypes) -> N
         return
     from tmol_core.pack.conjugated import conjugation_connections
 
-    b = backend_for_array(pbt.n_atoms)
-    if not hasattr(pbt, "kinematic_conn"):
-        kin_host = numpy.asarray(
-            PackedBlockTypesData.join_kinematic_connections(
-                pbt.active_block_types, pbt.max_n_conn
-            ),
-            dtype=bool,
-        )
-        conj_host = numpy.asarray(
-            conjugation_connections(pbt.active_block_types, kin_host),
-            dtype=bool,
-        )
-        arrays = {"kinematic_conn": kin_host, "conjugation_conn": conj_host}
-        for name, arr in _upload_packed_arrays(b, arrays, pbt.device).items():
-            setattr(pbt, name, arr)
-            _store_host_cache(pbt, name, arrays[name], arr, b)
-        return
-
-    kin_host = _host_annotation(pbt, "kinematic_conn", b, dtype=bool)
-    _annotate_once(
-        pbt,
-        "conjugation_conn",
-        lambda _b: conjugation_connections(pbt.active_block_types, kin_host),
-        "bool",
+    b, has_kin = backend_for_array(pbt.n_atoms), hasattr(pbt, "kinematic_conn")
+    kin = (
+        _host_annotation(pbt, "kinematic_conn", b, dtype=bool)
+        if has_kin
+        else _kinematic_host(pbt)
     )
+    arrays = {
+        "conjugation_conn": numpy.asarray(
+            conjugation_connections(pbt.active_block_types, kin), bool
+        )
+    }
+    if not has_kin:
+        arrays["kinematic_conn"] = kin
+    for name, arr in _upload_packed_arrays(b, arrays, pbt.device).items():
+        setattr(pbt, name, arr)
+        _store_host_cache(pbt, name, arrays[name], arr, b)

@@ -2,7 +2,6 @@
 
 from collections import OrderedDict
 from functools import partial
-from operator import attrgetter as _attrgetter
 import attr
 import attrs
 import numpy
@@ -48,24 +47,28 @@ from tmol_core.kinematics.torsion_updates import (  # noqa: F401
 )
 
 _FOREST_FIELDS = ("parent", "frame_x", "frame_y", "frame_z", "doftype")
-_PBT_ASM = _attrgetter(
-    *"n_atoms atom_is_real n_conn conn_atom polymeric_conn_inds".split()
-)
-_STENCIL_ASM = _attrgetter(
-    *"jump_atom parents dof_type n_gens scan_path_seg_that_builds_output_conn "
+_PBT_ASM = tuple("n_atoms atom_is_real n_conn conn_atom polymeric_conn_inds".split())
+_STENCIL_ASM = tuple(
+    "jump_atom parents dof_type n_gens scan_path_seg_that_builds_output_conn "
     "nodes_for_gen n_scan_path_segs scan_path_seg_starts scan_path_seg_is_real "
     "scan_path_seg_is_inter_block scan_path_seg_lengths".split()
 )
-_PBT_MM = _attrgetter(
-    *"n_atoms n_torsions torsion_uaids is_torsion_mc "
-    "which_mcsc_torsions atom_downstream_of_conn".split()
+_PBT_MM = tuple(
+    "n_atoms n_torsions torsion_uaids is_torsion_mc which_mcsc_torsions "
+    "atom_downstream_of_conn".split()
 )
-_POSE_MM = _attrgetter(
-    *"max_n_pose_atoms block_coord_offset block_type_ind inter_residue_connections".split()
+_POSE_MM = tuple(
+    "max_n_pose_atoms block_coord_offset block_type_ind inter_residue_connections".split()
 )
-_KMD_MM = _attrgetter(
-    *"pose_stack_atom_for_jump pose_stack_atom_for_root_jump keep_atom_fixed".split()
+_KMD_MM = tuple(
+    "pose_stack_atom_for_jump pose_stack_atom_for_root_jump keep_atom_fixed".split()
 )
+
+
+def _attrs(obj, names):
+    return tuple(getattr(obj, n) for n in names)
+
+
 CoordArray = Tensor[torch.double][:, 3]
 
 
@@ -93,28 +96,27 @@ class KinForest(TensorGroup, ConvertAttrs):
         """Return nine internal coordinates per node from Cartesian positions in tree order."""
         from tmol.kinematics.compiled._compiled_ops import _inverse_kin
 
-        return _inverse_kin(coords, *(getattr(self, n) for n in _FOREST_FIELDS))
+        return _inverse_kin(
+            coords, self.parent, self.frame_x, self.frame_y, self.frame_z, self.doftype
+        )
 
     def to_host_indices(self):
         """Snapshot and validate native indices outside tensor execution."""
         return prepare_kinematic_forest(
-            *(getattr(self, n).detach().cpu().numpy() for n in _FOREST_FIELDS)
+            *(t.detach().cpu().numpy() for t in _attrs(self, _FOREST_FIELDS))
         )
 
     @classmethod
     def from_host_indices(cls, id, indices, device=None):
         """Create a Torch forest from common host metadata and target atom IDs."""
-        idx = prepare_kinematic_forest(*(getattr(indices, n) for n in _FOREST_FIELDS))
+        idx = prepare_kinematic_forest(*_attrs(indices, _FOREST_FIELDS))
         if id.dtype != torch.int32 or id.ndim != 1 or len(id) != idx.n_nodes:
             raise ValueError("id must be an int32 vector with one entry per node")
         dev = id.device if device is None else device
-        return cls(
-            id=id.to(dev),
-            **{
-                n: torch.from_numpy(getattr(idx, n).copy()).to(dev)
-                for n in _FOREST_FIELDS
-            },
-        )
+        cols = {
+            n: torch.from_numpy(getattr(idx, n).copy()).to(dev) for n in _FOREST_FIELDS
+        }
+        return cls(id=id.to(dev), **cols)
 
     @classmethod
     @_convert_args
@@ -128,12 +130,8 @@ class KinForest(TensorGroup, ConvertAttrs):
         frame_z: int,
     ):
         """Construct a single node from element values."""
-        return cls(
-            *(
-                torch.Tensor([v])
-                for v in (id, doftype, parent, frame_x, frame_y, frame_z)
-            )
-        )
+        vals = (id, doftype, parent, frame_x, frame_y, frame_z)
+        return cls(*(torch.Tensor([v]) for v in vals))
 
     @classmethod
     def root_node(cls):
@@ -191,38 +189,6 @@ class KinDOF(TensorGroup, ConvertAttrs):
         return KinDOF(raw=self.raw.clone())
 
 
-def _empty_like_np(arr: numpy.ndarray, device: torch.device) -> torch.Tensor:
-    return torch.empty(arr.shape, dtype=torch.from_numpy(arr).dtype, device=device)
-
-
-def _upload_packed_arrays(arrays: dict[str, numpy.ndarray], device: torch.device):
-    """Move a dict of NumPy arrays to ``device`` using one CUDA allocation per dtype."""
-    if device.type != "cuda":
-        return {
-            k: (
-                _empty_like_np(a, device)
-                if a.size == 0
-                else torch.from_numpy(a).to(device)
-            )
-            for k, a in arrays.items()
-        }
-    out, groups = {}, {}
-    for k, a in arrays.items():
-        if a.size == 0:
-            out[k] = _empty_like_np(a, device)
-        else:
-            groups.setdefault(a.dtype, []).append((k, a))
-    for items in groups.values():
-        dt = torch.from_numpy(items[0][1]).dtype
-        flat = torch.empty(sum(a.size for _, a in items), dtype=dt, device=device)
-        off = 0
-        for k, a in items:
-            end = off + a.size
-            flat[off:end].copy_(torch.from_numpy(a.ravel()))
-            out[k], off = flat[off:end].view(a.shape), end
-    return out
-
-
 @attrs.define
 class PBTGenerationalSegScanPathSegs:
     jump_atom: NDArray[numpy.int64][:]
@@ -243,7 +209,38 @@ class PBTGenerationalSegScanPathSegs:
 
     @classmethod
     def from_numpy(cls, arrays, device):
-        return cls(**_upload_packed_arrays(arrays, torch.device(device)))
+        dev = torch.device(device)
+        if dev.type != "cuda":
+            return cls(
+                **{
+                    k: (
+                        torch.empty(
+                            a.shape, dtype=torch.from_numpy(a).dtype, device=dev
+                        )
+                        if not a.size
+                        else torch.from_numpy(a).to(dev)
+                    )
+                    for k, a in arrays.items()
+                }
+            )
+        out = {
+            k: torch.empty(a.shape, dtype=torch.from_numpy(a).dtype, device=dev)
+            for k, a in arrays.items()
+            if not a.size
+        }
+        groups: dict[numpy.dtype, list[tuple[str, numpy.ndarray]]] = {}
+        for k, a in arrays.items():
+            if a.size:
+                groups.setdefault(a.dtype, []).append((k, a))
+        for items in groups.values():
+            dt = torch.from_numpy(items[0][1]).dtype
+            flat = torch.empty(sum(a.size for _, a in items), dtype=dt, device=dev)
+            off = 0
+            for k, a in items:
+                end = off + a.size
+                flat[off:end].copy_(torch.from_numpy(a.ravel()))
+                out[k], off = flat[off:end].view(a.shape), end
+        return cls(**out)
 
     @classmethod
     def empty(
@@ -288,11 +285,8 @@ class KinForestScanOrdering(ValidateAttrs):
     def for_kinforest(cls, kinforest):
         """Calculate and cache refold ordering over ``kinforest``."""
         if not hasattr(kinforest, cls.kinforest_cache_key):
-            object.__setattr__(
-                kinforest,
-                cls.kinforest_cache_key,
-                cls.calculate_from_kinforest(kinforest),
-            )
+            val = cls.calculate_from_kinforest(kinforest)
+            object.__setattr__(kinforest, cls.kinforest_cache_key, val)
         return getattr(kinforest, cls.kinforest_cache_key)
 
     @classmethod
@@ -305,13 +299,12 @@ class KinForestScanOrdering(ValidateAttrs):
         except AssertionError:
             ord_ = _core_scan_ordering.prepare_scan_ordering(parent)
 
-        def to_t(a):
-            return torch.from_numpy(a if a.flags.writeable else a.copy())
-
         def plan(p):
-            return KinForestScanData(
-                to_t(p.nodes).to(dev), to_t(p.scans).to(dev), to_t(p.gens)
+            n, s, g = (
+                torch.from_numpy(a if a.flags.writeable else a.copy())
+                for a in (p.nodes, p.scans, p.gens)
             )
+            return KinForestScanData(n.to(dev), s.to(dev), g)
 
         return cls(plan(ord_.forward), plan(ord_.backward))
 
@@ -374,11 +367,7 @@ def _get_or_build_kin_module_data(
         ff = ff.cpu().to(torch.int32)
     ff_np = ff.numpy()
     esig = (ff_np.shape, ff_np.tobytes())
-    bti, bco, irc = (
-        pose_stack.block_type_ind,
-        pose_stack.block_coord_offset,
-        pose_stack.inter_residue_connections,
-    )
+    max_at, bco, bti, irc = _attrs(pose_stack, _POSE_MM)
     vers = (_tver(bti), _tver(bco), _tver(irc))
     can_cache = None not in vers
     for name in ("_kmd_cache", "_kmd_by_layout"):
@@ -387,69 +376,47 @@ def _get_or_build_kin_module_data(
     cache, lcache = pbt._kmd_cache, pbt._kmd_by_layout
 
     if can_cache:
-        base = (dev, pose_stack.max_n_pose_atoms)
+        base = (dev, max_at)
+        hdr = (bti, vers[0], bco, vers[1], irc, vers[2])
         fkey = (*base, id(bti), vers[0], id(bco), vers[1], id(irc), vers[2], esig)
         if (hit := cache.get(fkey)) is not None:
-            if isinstance(hit, tuple) and len(hit) == 8:
-                hbti, hbti_v, hbco, hbco_v, hirc, hirc_v, kmd, kf = hit
-                if (
-                    hbti is bti
-                    and hbco is bco
-                    and hirc is irc
-                    and _kmd_fresh(hbti, hbti_v, hbco, hbco_v, hirc, hirc_v)
-                ):
-                    cache.move_to_end(fkey)
-                    return kmd, kf
+            if (
+                isinstance(hit, tuple)
+                and len(hit) == 8
+                and all(x is y for x, y in zip(hit[:6:2], (bti, bco, irc)))
+                and _kmd_fresh(*hit[:6])
+            ):
+                cache.move_to_end(fkey)
+                return hit[6], hit[7]
             del cache[fkey]
         lkey = (*base, bti.shape, bco.shape, irc.shape, esig)
         if (hit := lcache.get(lkey)) is not None:
-            if isinstance(hit, tuple) and len(hit) == 8:
-                hbti, hbti_v, hbco, hbco_v, hirc, hirc_v, kmd, kf = hit
-                if _kmd_fresh(hbti, hbti_v, hbco, hbco_v, hirc, hirc_v) and bool(
-                    (hbti == bti).all()
-                    & (hbco == bco).all()
-                    & (True if hirc is irc else (hirc == irc).all())
-                ):
-                    lcache.move_to_end(lkey)
-                    _remember_kmd(
-                        cache,
-                        fkey,
-                        (bti, vers[0], bco, vers[1], irc, vers[2], kmd, kf),
-                    )
-                    return kmd, kf
-            else:
+            if not (isinstance(hit, tuple) and len(hit) == 8):
                 del lcache[lkey]
+            elif _kmd_fresh(*hit[:6]) and bool(
+                (hit[0] == bti).all()
+                & (hit[2] == bco).all()
+                & (True if hit[4] is irc else (hit[4] == irc).all())
+            ):
+                lcache.move_to_end(lkey)
+                _remember_kmd(cache, fkey, (*hdr, *hit[6:]))
+                return hit[6], hit[7]
 
     n_at_c, n_cn_c, poly_c, seg_c = pbt._kin_host_meta
     bt_c, bco_c, cn_c = bti.cpu(), bco.cpu(), irc.cpu().to(torch.int32)
     validate_pose_kinematics_inputs(
-        bt_c.numpy(),
-        bco_c.numpy(),
-        cn_c.numpy(),
+        *(t.numpy() for t in (bt_c, bco_c, cn_c)),
         ff_np,
-        n_at_c.numpy(),
-        n_cn_c.numpy(),
-        poly_c.numpy(),
-        pose_stack.max_n_pose_atoms,
+        *(t.numpy() for t in (n_at_c, n_cn_c, poly_c)),
+        max_at,
     )
     del bco_c
     from tmol.kinematics.compiled._compiled_ops import _assemble_pose
 
-    a = _assemble_pose(
-        pose_stack.max_n_pose_atoms,
-        bco,
-        bti,
-        irc,
-        fold_forest_edges.to(dev),
-        *_PBT_ASM(pbt),
-        *_STENCIL_ASM(pbt.gen_seg_scan_path_segs),
-        ff,
-        bt_c,
-        cn_c,
-        seg_c,
-        poly_c,
-        n_cn_c,
-    )
+    segs = pbt.gen_seg_scan_path_segs
+    p_args = (max_at, bco, bti, irc, fold_forest_edges.to(dev), *_attrs(pbt, _PBT_ASM))
+    s_args = (*_attrs(segs, _STENCIL_ASM), ff, bt_c, cn_c, seg_c, poly_c)
+    a = _assemble_pose(*p_args, *s_args, n_cn_c)
     gfw, gbw = a[8], a[11]
     if gfw.device.type == "cuda":
         gc = torch.cat((gfw, gbw), dim=0).cpu()
@@ -463,7 +430,7 @@ def _get_or_build_kin_module_data(
     kf = torch.stack(a[:6], dim=1)
     del a
     if can_cache:
-        entry = (bti, vers[0], bco, vers[1], irc, vers[2], kmd, kf)
+        entry = (*hdr, kmd, kf)
         _remember_kmd(cache, fkey, entry)
         _remember_kmd(lcache, lkey, entry)
     return kmd, kf
@@ -515,14 +482,7 @@ class PoseStackKinematicsModule(torch.nn.Module):
 
 
 class MoveMap(CoreMoveMap[torch.Tensor]):
-    """Select which torsions and jumps can move during minimization.
-
-    Start with ``MoveMap.from_pose_stack(pose)``. To enable backbone
-    torsions, call ``set_move_all_mc_tors_for_blocks(0, 2)`` for block 2 of
-    pose 0 or pass a boolean ``[pose, block]`` mask as the only argument.
-    Separate index tensors select paired entries. Pass ``value=False`` to
-    fix selected entries even when a broader setting allows movement.
-    """
+    """Select which torsions and jumps can move during minimization."""
 
     __slots__ = ()
 
@@ -552,14 +512,9 @@ class MoveMap(CoreMoveMap[torch.Tensor]):
         device: torch.device | None = None,
     ) -> None:
         dev = resolve_device(device)
-        self._initialize(
-            n_poses,
-            max_n_blocks,
-            max_n_named_torsions,
-            max_n_atoms_per_block,
-            lambda shape: torch.zeros(shape, dtype=torch.bool, device=dev),
-            contiguous=(dev.type == "cuda"),
-        )
+        dims = (n_poses, max_n_blocks, max_n_named_torsions, max_n_atoms_per_block)
+        zeros = partial(torch.zeros, dtype=torch.bool, device=dev)
+        self._initialize(*dims, zeros, contiguous=(dev.type == "cuda"))
 
     _is_boolean_selection = staticmethod(
         lambda v: isinstance(v, torch.Tensor) and v.dtype == torch.bool
@@ -579,41 +534,31 @@ class MinimizerMap:
     ) -> None:
         from tmol.kinematics.compiled._compiled_ops import _minimizer_map_from_movemap
 
-        f = kmd.forest
+        f, pbt = kmd.forest, pose_stack.packed_block_types
         self.dof_mask = _minimizer_map_from_movemap(
             f.id,
             f.parent,
             f.doftype,
-            *_POSE_MM(pose_stack),
-            *_KMD_MM(kmd),
-            *_PBT_MM(pose_stack.packed_block_types),
+            *_attrs(pose_stack, _POSE_MM),
+            *_attrs(kmd, _KMD_MM),
+            *_attrs(pbt, _PBT_MM),
             *mm.native_arguments,
         )
 
 
 def _torsion_resolver(pose_stack, kmd, *, bulk):
     pbt, f = pose_stack.packed_block_types, kmd.forest
+    max_at, offsets, bti, conns = _attrs(pose_stack, _POSE_MM)
     bti, uaids, offsets, conns, downstream = _numpy_from_tensors(
-        pose_stack.block_type_ind,
-        pbt.torsion_uaids,
-        pose_stack.block_coord_offset,
-        pose_stack.inter_residue_connections,
-        pbt.atom_downstream_of_conn,
+        bti, pbt.torsion_uaids, offsets, conns, pbt.atom_downstream_of_conn
     )
     ids_np, parents, doftypes = _numpy_from_tensors(f.id[1:], f.parent, f.doftype)
-    kfo = numpy.full(
-        pose_stack.n_poses * pose_stack.max_n_pose_atoms, -1, dtype=numpy.int64
-    )
+    kfo = numpy.full(pose_stack.n_poses * max_at, -1, dtype=numpy.int64)
     kfo[ids_np] = numpy.arange(1, len(ids_np) + 1, dtype=numpy.int64)
-    meta = (bti, offsets, conns, downstream, pose_stack.max_n_pose_atoms)
+    meta = (bti, offsets, conns, downstream, max_at)
+    below = _subtree_query(parents) if bulk else None
     resolve = partial(
-        _resolve_torsion,
-        uaids,
-        meta,
-        kfo,
-        parents,
-        doftypes,
-        below=_subtree_query(parents) if bulk else None,
+        _resolve_torsion, uaids, meta, kfo, parents, doftypes, below=below
     )
     return resolve, parents, doftypes
 
@@ -633,21 +578,17 @@ def _apply_torsion_deltas(
     pose_stack, requests, deltas, fold_forest=None, *, targets=None
 ):
     """Apply a set of torsion deltas to a PoseStack using inverse kinematics."""
-    ff = (
-        FoldForest.reasonable_fold_forest(pose_stack)
-        if fold_forest is None
-        else fold_forest
-    )
-    km = PoseStackKinematicsModule(pose_stack, ff)
+    if fold_forest is None:
+        fold_forest = FoldForest.reasonable_fold_forest(pose_stack)
+    km = PoseStackKinematicsModule(pose_stack, fold_forest)
     kmd, dev = km.kmd, pose_stack.device
     ids = kmd.forest.id[1:].to(torch.int64)
     kc = pose_stack.coords.new_zeros((kmd.forest.id.shape[0], 3))
     kc[1:] = pose_stack.coords.view(-1, 3)[ids]
     dofs = kmd.forest.inverse(kc)
     del kc
-    resolve, parents, doftypes = _torsion_resolver(
-        pose_stack, kmd, bulk=len(requests) >= 48
-    )
+    bulk = len(requests) >= 48
+    resolve, parents, doftypes = _torsion_resolver(pose_stack, kmd, bulk=bulk)
     nodes, layers = plan_torsion_updates(requests, resolve, parents, doftypes)
     if len(layers) > 1 and targets is None:
         raise ValueError("coupled cross-cut torsion updates require target angles")
@@ -659,11 +600,11 @@ def _apply_torsion_deltas(
                 if idx == 0
                 else layer_torsion_deltas(cur, requests, targets, layer)
             )
-            dofs[:, BondDOFTypes.phi_c].index_add_(
-                0,
-                torch.tensor([nodes[i] for i in layer], dtype=torch.int64, device=dev),
-                torch.as_tensor(ld, dtype=dofs.dtype, device=dev),
+            n_idx = torch.tensor(
+                [nodes[i] for i in layer], dtype=torch.int64, device=dev
             )
+            upd = torch.as_tensor(ld, dtype=dofs.dtype, device=dev)
+            dofs[:, BondDOFTypes.phi_c].index_add_(0, n_idx, upd)
         flat = cur.coords.reshape(-1, 3).clone()
         flat[ids] = km(dofs)[1:].to(flat.dtype)
         cur = attrs.evolve(cur, coords=flat.view(cur.coords.shape))

@@ -121,7 +121,7 @@ def _angle(a: np.ndarray, b: np.ndarray, c: np.ndarray) -> float:
     )
 
 
-def _fragment_atom_tree(  # noqa: C901
+def _fragment_atom_tree(
     atom_names: Sequence[str],
     bonds: Sequence[tuple],
     coords: Mapping[str, np.ndarray],
@@ -139,67 +139,54 @@ def _fragment_atom_tree(  # noqa: C901
         raise ValueError("fragment atoms must form one connected component")
 
     pos, n_order, grandparents = {n: i for i, n in enumerate(order)}, len(order), {}
+
+    def first_earlier(cands, exclude, limit, fallback):
+        return next(
+            (n for n in cands if n not in exclude and pos.get(n, n_order) < limit),
+            fallback,
+        )
+
     for name in order:
-        par = parent[name]
+        par, limit = parent[name], pos[name]
         gp = parent.get(par, par)
         if name != root and gp == par:
-            gp = next(
-                (
-                    n
-                    for n in adjacency[par]
-                    if n != name and pos.get(n, n_order) < pos[name]
-                ),
-                gp,
-            )
+            gp = first_earlier(adjacency[par], (name,), limit, gp)
         ggp = parent.get(gp, gp)
         if name != root and ggp in (name, par, gp):
-            ggp = next(
-                (
-                    n
-                    for n in (*adjacency[par], *adjacency.get(gp, ()))
-                    if n not in (name, par, gp) and pos.get(n, n_order) < pos[name]
-                ),
-                ggp,
-            )
+            cands = (*adjacency[par], *adjacency.get(gp, ()))
+            ggp = first_earlier(cands, (name, par, gp), limit, ggp)
         grandparents[name] = (gp, ggp)
     return order, parent, grandparents
 
 
-def _atom_icoors(
-    order: Sequence[str],
-    parent: Mapping[str, str],
-    grandparents: Mapping[str, tuple[str, str]],
-    coords: Mapping[str, np.ndarray],
-) -> list[Icoor]:
-    result: list[Icoor] = []
-    for i, name in enumerate(order):
-        par, (gp, ggp) = parent[name], grandparents[name]
-        result.append(
-            Icoor(
-                name,
-                (
-                    -_signed_dihedral_angle(
-                        coords[name], coords[par], coords[gp], coords[ggp]
-                    )
-                    if i >= 3
-                    else 0.0
-                ),
-                (
-                    0.0
-                    if i == 0
-                    else (
-                        math.pi
-                        if i == 1
-                        else math.pi - _angle(coords[name], coords[par], coords[gp])
-                    )
-                ),
-                0.0 if i == 0 else float(np.linalg.norm(coords[name] - coords[par])),
-                par,
-                gp,
-                ggp,
-            )
+def _point_icoor(
+    name, target, par, gp, ggp, coords, *, dihedral=True, theta=None, dist=None
+) -> Icoor:
+    p_pos = coords[par]
+    phi = (
+        -_signed_dihedral_angle(target, p_pos, coords[gp], coords[ggp])
+        if dihedral
+        else 0.0
+    )
+    ang = math.pi - _angle(target, p_pos, coords[gp]) if theta is None else theta
+    length = float(np.linalg.norm(target - p_pos)) if dist is None else dist
+    return Icoor(name, phi, ang, length, par, gp, ggp)
+
+
+def _atom_icoors(order, parent, grandparents, coords) -> list[Icoor]:
+    return [
+        _point_icoor(
+            name,
+            coords[name],
+            parent[name],
+            *grandparents[name],
+            coords,
+            dihedral=i >= 3,
+            theta=0.0 if i == 0 else (math.pi if i == 1 else None),
+            dist=0.0 if i == 0 else None,
         )
-    return result
+        for i, name in enumerate(order)
+    ]
 
 
 def _validate_bonded_cut_layout(
@@ -210,7 +197,7 @@ def _validate_bonded_cut_layout(
     """Reject layouts containing bonded terms that span three or more blocks."""
     cut_edges = {frozenset(bond[:2]) for bond in cut_bonds}
     cut_atoms = set().union(*cut_edges)
-    cut_partner = {}
+    cut_partner: dict[str, str] = {}
     for atom, neighbors in adjacency.items():
         if atom not in cut_atoms:
             continue
@@ -270,13 +257,11 @@ def _build_ligand_fragment_definition(  # noqa: C901
             f"positive {FRAGMENT_ID_ANNOTATION}; found 0 for {zeros}"
         )
 
-    source_name_to_id = dict(
-        zip(map(str, source_atom_array.atom_name), map(int, source_ids))
+    snames = list(map(str, source_atom_array.atom_name))
+    source_name_to_id = dict(zip(snames, map(int, source_ids)))
+    source_elements = dict(
+        zip(snames, np.char.upper(source_atom_array.element.astype(str)).tolist())
     )
-    source_elements = {
-        str(n): str(el).upper()
-        for n, el in zip(source_atom_array.atom_name, source_atom_array.element)
-    }
     atom_names = [a.name for a in restype.atoms]
     adjacency = _bond_adjacency(restype.bonds, atom_names)
     atom_to_fragment = {
@@ -286,11 +271,11 @@ def _build_ligand_fragment_definition(  # noqa: C901
     while unresolved:
         progressed = False
         for name in tuple(unresolved):
-            nbr_ids = {
+            nbrs = {
                 atom_to_fragment[n] for n in adjacency[name] if n in atom_to_fragment
             }
-            if len(nbr_ids) == 1:
-                atom_to_fragment[name] = nbr_ids.pop()
+            if len(nbrs) == 1:
+                atom_to_fragment[name] = nbrs.pop()
                 unresolved.remove(name)
                 progressed = True
         if not progressed:
@@ -311,17 +296,14 @@ def _build_ligand_fragment_definition(  # noqa: C901
     _validate_bonded_cut_layout(restype.name, adjacency, cut_bonds)
     _validate_scoring_cut_layout(restype, cut_bonds)
 
-    conns_by_frag: dict[int, list[FragmentConnection]] = {
-        fid: [] for fid in fragment_ids
-    }
+    conns_by_frag: dict[int, list[FragmentConnection]] = {f: [] for f in fragment_ids}
     directed_connections: list[FragmentConnection] = []
     for cut_idx, bond in enumerate(cut_bonds, start=1):
         a, b = bond[:2]
         fa, fb = atom_to_fragment[a], atom_to_fragment[b]
         na, nb = f"conn_{cut_idx}_{fa}_to_{fb}", f"conn_{cut_idx}_{fb}_to_{fa}"
-        in_ring, order = bool(bond[3]) if len(bond) > 3 else False, _bond_type_name(
-            bond
-        )
+        in_ring = bool(bond[3]) if len(bond) > 3 else False
+        order = _bond_type_name(bond)
         for conn in (
             FragmentConnection(fa, fb, na, nb, a, b, order, in_ring),
             FragmentConnection(fb, fa, nb, na, b, a, order, in_ring),
@@ -329,31 +311,29 @@ def _build_ligand_fragment_definition(  # noqa: C901
             conns_by_frag[conn.fragment_id].append(conn)
             directed_connections.append(conn)
 
-    coords = _full_ideal_coords(restype)
-    type_elements = (
-        {} if preparation.atom_type_elements is None else preparation.atom_type_elements
-    )
+    coords, type_els = _full_ideal_coords(restype), preparation.atom_type_elements or {}
     fragment_preparations: list[LigandPreparation] = []
     for fid in fragment_ids:
+        fname = f"{restype.name}.{fid}"
         atoms = tuple(a for a in restype.atoms if atom_to_fragment[a.name] == fid)
         names = [a.name for a in atoms]
         name_set = set(names)
-        local_bonds = tuple(
-            b for b in restype.bonds if b[0] in name_set and b[1] in name_set
-        )
+
+        def in_frag(bs):
+            return tuple(b for b in bs if b[0] in name_set and b[1] in name_set)
+
+        local_bonds = in_frag(restype.bonds)
         try:
-            order, parent, grandparents = _fragment_atom_tree(
-                names, local_bonds, coords
-            )
+            order, parent, gp_map = _fragment_atom_tree(names, local_bonds, coords)
         except ValueError as err:
             raise ValueError(
-                f"{restype.name}.{fid}: fragment must be one connected component"
+                f"{fname}: fragment must be one connected component"
             ) from err
 
         n_heavy = sum(
             (
                 source_elements.get(a.name)
-                or type_elements.get(a.atom_type)
+                or type_els.get(a.atom_type)
                 or a.atom_type[:1]
             ).upper()
             != "H"
@@ -361,86 +341,64 @@ def _build_ligand_fragment_definition(  # noqa: C901
         )
         if n_heavy < MIN_FRAGMENT_HEAVY_ATOMS:
             raise ValueError(
-                f"{restype.name}.{fid}: fragments require at least "
-                f"{MIN_FRAGMENT_HEAVY_ATOMS} heavy atoms; found {n_heavy}"
+                f"{fname}: fragments require at least {MIN_FRAGMENT_HEAVY_ATOMS} "
+                f"heavy atoms; found {n_heavy}"
             )
         if len(frag_conns := conns_by_frag[fid]) > MAX_FRAGMENT_CONNECTIONS:
             raise ValueError(
-                f"{restype.name}.{fid}: at most {MAX_FRAGMENT_CONNECTIONS} "
+                f"{fname}: at most {MAX_FRAGMENT_CONNECTIONS} "
                 "inter-block connections are supported"
             )
 
-        icoors = _atom_icoors(order, parent, grandparents, coords)
+        icoors = _atom_icoors(order, parent, gp_map, coords)
         if frag_conns:
             local_adj = _bond_adjacency(local_bonds, names)
-            for conn in frag_conns:
-                if not local_adj[p := conn.atom_name]:
+            for c in frag_conns:
+                if not local_adj[p := c.atom_name]:
                     raise ValueError(f"connection atom {p} has no local frame atom")
                 gp = min(local_adj[p])
-                ggp_cands = [n for n in local_adj[gp] if n != p] or [
+                ggp = [n for n in local_adj[gp] if n != p] or [
                     n for n in names if n not in (p, gp)
                 ]
-                if not ggp_cands:
+                if not ggp:
                     raise ValueError(
                         f"connection at {p} lacks a third local frame atom"
                     )
-                ggp = min(ggp_cands)
-                del ggp_cands
-                remote = coords[conn.partner_atom_name]
+                tpos = coords[c.partner_atom_name]
                 icoors.append(
-                    Icoor(
-                        conn.connection_name,
-                        -_signed_dihedral_angle(
-                            remote, coords[p], coords[gp], coords[ggp]
-                        ),
-                        math.pi - _angle(remote, coords[p], coords[gp]),
-                        float(np.linalg.norm(remote - coords[p])),
-                        p,
-                        gp,
-                        ggp,
-                    )
+                    _point_icoor(c.connection_name, tpos, p, gp, min(ggp), coords)
                 )
-            del local_adj
 
         torsions = tuple(
             t
             for t in restype.torsions
             if all(a.atom in name_set for a in (t.a, t.b, t.c, t.d))
         )
-        torsion_names, fname = {t.name for t in torsions}, f"{restype.name}.{fid}"
+        tnames = {t.name for t in torsions}
+        rt = RawResidueType(
+            fname,
+            restype.name,
+            fname,
+            fname,
+            atoms,
+            tuple(al for al in restype.atom_aliases if al.name in name_set),
+            local_bonds,
+            tuple(
+                Connection(c.connection_name, c.atom_name, c.bond_type, c.in_ring)
+                for c in frag_conns
+            ),
+            torsions,
+            tuple(icoors),
+            restype.properties,
+            tuple(s for s in restype.chi_samples if s.chi_dihedral in tnames),
+            order[0],
+            hydrogens_regenerated=False,
+            io_bond_orders=in_frag(restype.io_bond_orders),
+            is_ligand_fragment=True,
+        )
         fragment_preparations.append(
             LigandPreparation(
-                RawResidueType(
-                    fname,
-                    restype.name,
-                    fname,
-                    fname,
-                    atoms,
-                    tuple(al for al in restype.atom_aliases if al.name in name_set),
-                    local_bonds,
-                    tuple(
-                        Connection(
-                            c.connection_name, c.atom_name, c.bond_type, c.in_ring
-                        )
-                        for c in frag_conns
-                    ),
-                    torsions,
-                    tuple(icoors),
-                    restype.properties,
-                    tuple(
-                        s
-                        for s in restype.chi_samples
-                        if s.chi_dihedral in torsion_names
-                    ),
-                    order[0],
-                    hydrogens_regenerated=False,
-                    io_bond_orders=tuple(
-                        b
-                        for b in restype.io_bond_orders
-                        if b[0] in name_set and b[1] in name_set
-                    ),
-                    is_ligand_fragment=True,
-                ),
+                rt,
                 {n: q for n, q in preparation.partial_charges.items() if n in name_set},
                 preparation.cartbonded_params,
                 preparation.atom_type_elements,
@@ -481,10 +439,9 @@ def _expand_fragmented_ligands(  # noqa: C901
         start, end = int(start), int(end)
         ligand_name = str(rep.res_name[start])
         if (definition := definition_by_name.get(ligand_name)) is None:
-            inds = range(start, end)
-            atom_order.extend(inds)
-            output_names.extend(str(rep.res_name[i]) for i in inds)
-            output_res_ids.extend(int(rep.res_id[i]) for i in inds)
+            atom_order.extend(range(start, end))
+            output_names.extend(map(str, rep.res_name[start:end]))
+            output_res_ids.extend(map(int, rep.res_id[start:end]))
             block_idx += 1
             continue
 
@@ -504,6 +461,11 @@ def _expand_fragmented_ligands(  # noqa: C901
             local_ids.append(fid)
 
         block_for_frag: dict[int, int] = {}
+        meta = (
+            int(rep.res_id[start]),
+            str(rep.chain_id[start]),
+            str(rep.ins_code[start]),
+        )
         for fid in definition.fragment_ids:
             selected = [start + i for i, v in enumerate(local_ids) if v == fid]
             if not selected:
@@ -515,26 +477,26 @@ def _expand_fragmented_ligands(  # noqa: C901
             syn_id, next_res_id = next_res_id, next_res_id + 1
             output_res_ids.extend([syn_id] * len(selected))
             block_for_frag[fid] = block_idx
+            anames = tuple(str(rep.atom_name[i]) for i in selected)
             block_records.append(
                 LigandFragmentBlockMapping(
                     0,
                     ligand_name,
-                    int(rep.res_id[start]),
+                    meta[0],
                     syn_id,
-                    str(rep.chain_id[start]),
-                    str(rep.ins_code[start]),
+                    meta[1],
+                    meta[2],
                     fid,
                     block_idx,
-                    tuple(str(rep.atom_name[i]) for i in selected),
+                    anames,
                 )
             )
             block_idx += 1
 
         seen_pairs: set[frozenset[str]] = set()
         for c in definition.connections:
-            if (
-                key := frozenset((c.connection_name, c.partner_connection_name))
-            ) not in seen_pairs:
+            key = frozenset((c.connection_name, c.partner_connection_name))
+            if key not in seen_pairs:
                 seen_pairs.add(key)
                 connection_pairs.append(
                     (

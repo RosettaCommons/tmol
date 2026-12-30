@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <limits>
 #include <type_traits>
 #include <tmol/score/common/accumulate.hh>
 #include <tmol/score/common/connection.hh>
@@ -13,6 +14,12 @@
 #include <tmol/utility/portable/reduce_ops.hh>
 #include <tmol/utility/tensor/TensorAccessor.h>
 #include <tmol/utility/tensor/context_manager.hh>
+
+#ifdef __CUDACC__
+#define TMOL_BONDED_UNROLL _Pragma("unroll")
+#else
+#define TMOL_BONDED_UNROLL
+#endif
 
 namespace tmol::score::common {
 
@@ -64,7 +71,7 @@ struct BondedOutput {
 
   TMOL_DEVICE_FUNC void add_score(int ch, Real val) {
     if constexpr (!Backward) {
-#pragma unroll
+      TMOL_BONDED_UNROLL
       for (int c = 0; c < Channels; ++c) {
         if (ch == c) scores[c] += val;
       }
@@ -80,14 +87,35 @@ struct BondedOutput {
     add_score(ch, common::get<0>(result));
     if constexpr (!derivatives) return;
     auto dst = gradient[weights.size(0) ? 0 : ch];
-#pragma unroll
+    TMOL_BONDED_UNROLL
     for (int i = 0; i < N; ++i) {
       auto const derivative = common::get<1>(result)[i] * w;
-#pragma unroll
+      TMOL_BONDED_UNROLL
       for (int axis = 0; axis < 3; ++axis)
         common::accumulate<D, Grad>::add(
             dst[atoms[i]][axis], Grad(derivative[axis]));
     }
+  }
+
+  template <int nt, template <Device> class Ops, typename Shared>
+#ifdef __NVCC__
+  __forceinline__
+#endif
+      TMOL_DEVICE_FUNC Vec<Real, Channels> reduce_channels(
+          Shared& shared, WorkgroupLane<D> lane) const {
+    Vec<Real, Channels> sums;
+    TMOL_BONDED_UNROLL
+    for (int ch = 0; ch < Channels; ++ch) {
+#ifdef __CUDA_ARCH__
+      if (!__any_sync(0xffffffffu, scores[ch] != Real(0))) {
+        sums[ch] = Real(0);
+        continue;
+      }
+#endif
+      sums[ch] = Ops<D>::template reduce_in_workgroup<nt>(
+          scores[ch], shared, portable::plus_t<Real>(), lane);
+    }
+    return sums;
   }
 
   template <template <Device> class Ops>
@@ -104,28 +132,17 @@ struct BondedOutput {
     } shared;
 #endif
     auto write = [&](int tid) {
-      Vec<Real, Channels> sums;
-#pragma unroll
-      for (int ch = 0; ch < Channels; ++ch) {
-#ifdef __CUDA_ARCH__
-        if (!__any_sync(0xffffffffu, scores[ch] != Real(0))) {
-          sums[ch] = Real(0);
-          continue;
-        }
-#endif
-        sums[ch] = Ops<D>::template reduce_in_workgroup<nt>(
-            scores[ch], shared, portable::plus_t<Real>(), lane);
-      }
+      auto const sums = reduce_channels<nt, Ops>(shared, lane);
       if (tid != 0) return;
       if (weights.size(0)) {
         Energy total = Energy(sums[0]) * Energy(weights[0]);
-#pragma unroll
+        TMOL_BONDED_UNROLL
         for (int ch = 1; ch < Channels; ++ch)
           total += Energy(sums[ch]) * Energy(weights[ch]);
         if (total != 0) common::accumulate<D, Energy>::add(*slot, total);
       } else {
         // Distinct connections can write the same block pair.
-#pragma unroll
+        TMOL_BONDED_UNROLL
         for (int ch = 0; ch < Channels; ++ch)
           if (sums[ch] != 0)
             common::accumulate<D, Energy>::add(
@@ -181,6 +198,51 @@ struct has_cuda_connection_cache<
     T,
     std::void_t<typename T::CudaConnectionCache>> : std::true_type {};
 
+template <typename Tables, typename Int, Device D, typename Index>
+#ifdef __NVCC__
+__forceinline__
+#endif
+    TMOL_DEVICE_FUNC bool load_bonded_rotamer_entry(
+        TView<Int, 1, D> const& offsets,
+        TView<Int, 1, D> const& blocks,
+        TView<Int, 1, D> const& poses,
+        TView<Int, 1, D> const& types,
+        TView<Vec<Int, 2>, 3, D> const& connections,
+        TView<Int, 1, D> const& owners,
+        TView<Int, 2, D> const& indices,
+        TView<Int, 2, D> const& movable,
+        int ports,
+        Index entry,
+        BondedBlock& a,
+        BondedBlock& b) {
+  int const owner = owners[entry];
+  uint32_t const slots = uint32_t(ports) + 1u;
+  int const i = int(uint32_t(owner) / slots);
+  int const conn = int(uint32_t(owner) % slots);
+  if (movable.size(0)
+      && bonded_pair_is_frozen<Tables>(
+          movable, connections, poses[i], blocks[i], blocks[indices[2][entry]]))
+    return false;
+  a = {types[i], conn == ports ? -1 : conn, offsets[i]};
+  b = {};
+  if (conn != ports) {
+    // Respect the selected lockstep partner from sparse dispatch.
+    int const j = indices[2][entry];
+    b = {types[j], connections[poses[i]][blocks[i]][conn][1], offsets[j]};
+  }
+  return true;
+}
+
+template <bool Backward, typename Launch>
+void dispatch_deriv_flag(bool deriv, Launch&& launch) {
+  if constexpr (Backward)
+    launch(std::true_type{});
+  else if (deriv)
+    launch(std::true_type{});
+  else
+    launch(std::false_type{});
+}
+
 template <
     bool Backward,
     bool Derivatives,
@@ -203,14 +265,12 @@ void launch_bonded_pose(
     TView<Vec<Grad, 3>, 2, D> gradient,
     bool pairs,
     TView<Real, 1, D> weights,
-    TView<Int, 2, D> movable) {
-  int const ports = connections.size(2);
-  int const n_poses = first_rot.size(0);
-  int const n_blocks = first_rot.size(1);
-  int const groups =
-      checked_dispatch_product(n_blocks, ports + 1, "bonded pose groups");
-  int const block_count =
-      checked_dispatch_product(n_poses, n_blocks, "bonded pose blocks");
+    TView<Int, 2, D> movable,
+    int n_poses,
+    [[maybe_unused]] int n_blocks,
+    int ports,
+    int groups,
+    [[maybe_unused]] int block_count) {
   LAUNCH_BOX_128_OCC_AS(pose_launch_t, 5);
   using WG = WarpGroupConfig<D, pose_launch_t>;
   constexpr bool kDerivs = Backward || Derivatives;
@@ -254,7 +314,7 @@ void launch_bonded_pose(
         WG::lane());
   };
   Ops<D>::template foreach_pose_warp_workgroup<pose_launch_t>(
-      mgr, first_rot.size(0), groups, score);
+      mgr, n_poses, groups, score);
 }
 
 template <
@@ -279,15 +339,16 @@ void launch_bonded_rotamer(
     TView<Real, 2, D> values,
     TView<Vec<Real, 3>, 2, D> gradient,
     bool block_pairs,
-    TView<Int, 2, D> movable) {
-  int const ports = connections.size(2);
+    TView<Int, 2, D> movable,
+    int ports) {
   LAUNCH_BOX_128_OCC(5);
   using WG = WarpGroupConfig<D, launch_t>;
   constexpr bool kDerivs = Backward || Derivatives;
   auto score = [=] TMOL_DEVICE_FUNC(int entry) {
     int const owner = owners[entry];
-    int const i = owner / (ports + 1);
-    int const conn = owner % (ports + 1);
+    uint32_t const slots = uint32_t(ports) + 1u;
+    int const i = int(uint32_t(owner) / slots);
+    int const conn = int(uint32_t(owner) % slots);
     if (movable.size(0)
         && bonded_pair_is_frozen<Tables>(
             movable,
@@ -315,12 +376,14 @@ void launch_bonded_rotamer(
         {},
         WG::lane());
   };
+  int const n_entries =
+      checked_dispatch_size(indices.size(1), "bonded rotamer dispatch");
+  if (!n_entries) return;
   if (!Backward && block_pairs)
     Ops<D>::template foreach_independent_warp_workgroup<launch_t>(
-        mgr, indices.size(1), score);
+        mgr, n_entries, score);
   else
-    Ops<D>::template foreach_warp_workgroup<launch_t>(
-        mgr, indices.size(1), score);
+    Ops<D>::template foreach_warp_workgroup<launch_t>(mgr, n_entries, score);
 }
 
 }  // namespace detail
@@ -348,35 +411,47 @@ void bonded_pose(
     TView<Energy, 4, D> values,
     TView<Vec<Grad, 3>, 2, D> gradient,
     TView<Real, 1, D> weights = {}) {
-  int const ports = connections.size(2);
-  int const groups = checked_dispatch_product(
-      first_rot.size(1), int64_t(ports) + 1, "bonded per-pose dispatch");
-  if (!groups || !first_rot.size(0)) return;
+  int64_t const ports_64 = connections.size(2);
+  int64_t const n_poses_64 = first_rot.size(0);
+  int64_t const n_blocks_64 = first_rot.size(1);
+  if (ports_64 < 0) checked_dispatch_size(ports_64, "bonded per-pose dispatch");
+  int groups = 0;
+  if (n_blocks_64 != 0) {
+    if (ports_64 == std::numeric_limits<int64_t>::max()) {
+      checked_dispatch_size(ports_64, "bonded per-pose dispatch");
+    }
+    groups = checked_dispatch_product(
+        n_blocks_64, ports_64 + 1, "bonded per-pose dispatch");
+  }
+  if (!groups || !n_poses_64) return;
+  int const block_count =
+      checked_dispatch_product(n_poses_64, n_blocks_64, "bonded pose blocks");
+  int const n_poses = int(n_poses_64);
+  int const n_blocks = int(n_blocks_64);
+  int const ports = int(ports_64);
   bool const pairs = Backward || block_pairs;
   if (pairs) weights = {};
-  bool const deriv = compute_derivs && !pairs;
-  auto launch = [&](auto derivatives) {
-    detail::launch_bonded_pose<Backward, decltype(derivatives)::value, Ops>(
-        mgr,
-        coords,
-        offsets,
-        first_rot,
-        first_type,
-        connections,
-        tables,
-        values,
-        gradient,
-        pairs,
-        weights,
-        movable);
-  };
-  if constexpr (Backward) {
-    launch(std::true_type{});
-  } else if (deriv) {
-    launch(std::true_type{});
-  } else {
-    launch(std::false_type{});
-  }
+  detail::dispatch_deriv_flag<Backward>(
+      compute_derivs && !pairs, [&](auto derivatives) {
+        detail::launch_bonded_pose<Backward, decltype(derivatives)::value, Ops>(
+            mgr,
+            coords,
+            offsets,
+            first_rot,
+            first_type,
+            connections,
+            tables,
+            values,
+            gradient,
+            pairs,
+            weights,
+            movable,
+            n_poses,
+            n_blocks,
+            ports,
+            groups,
+            block_count);
+      });
 }
 
 // Entries are (pose, rotamer, partner). Forward writes per-entry or
@@ -405,16 +480,26 @@ void bonded_rotamer(
     bool block_pairs,
     bool compute_derivs,
     TView<Int, 2, D> movable = {}) {
-  int const ports = connections.size(2);
-  if (!indices.size(1)) return;
+  int64_t const ports_64 = connections.size(2);
+  if (ports_64 < 0 || ports_64 >= std::numeric_limits<int>::max()) {
+    checked_dispatch_size(
+        ports_64 == std::numeric_limits<int>::max() ? ports_64 + 1 : ports_64,
+        "bonded rotamer dispatch");
+  }
+  int const n_entries =
+      checked_dispatch_size(indices.size(1), "bonded rotamer dispatch");
+  if (!n_entries) return;
+  int const ports = int(ports_64);
+  using ScoreOut =
+      detail::BondedOutput<false, false, Tables::channels, D, Real, Real, Real>;
+#ifdef __NVCC__
   // One warp per entry, four warps per CTA (as in bonded_pose).
   LAUNCH_BOX_128_OCC(5);
   using WG = WarpGroupConfig<D, launch_t>;
-#ifdef __NVCC__
   if constexpr (
       !Backward && D == Device::CUDA
       && detail::has_cuda_connection_cache<Tables>::value) {
-    int64_t const total = indices.size(1);
+    int64_t const total = n_entries;
     if (block_pairs && !compute_derivs && total >= 16384) {
       int64_t const chunk_size = total < 65536 ? 8 : 32;
       int const n_chunks = int((total + chunk_size - 1) / chunk_size);
@@ -423,10 +508,7 @@ void bonded_rotamer(
         auto& cache = caches[WG::warp_id()];
         int const tid = int(threadIdx.x & 31u);
         if (tid == 0) {
-          cache.type1 = -1;
-          cache.conn1 = -1;
-          cache.type2 = -1;
-          cache.conn2 = -1;
+          cache.type1 = cache.conn1 = cache.type2 = cache.conn2 = -1;
           cache.count = 0;
         }
         __syncwarp();
@@ -434,42 +516,27 @@ void bonded_rotamer(
         int64_t const end =
             begin + chunk_size < total ? begin + chunk_size : total;
         for (int64_t entry = begin; entry < end; ++entry) {
-          int const owner = owners[entry];
-          int const i = owner / (ports + 1);
-          int const conn = owner % (ports + 1);
-          if (movable.size(0)
-              && detail::bonded_pair_is_frozen<Tables>(
-                  movable,
+          BondedBlock a, b;
+          if (!detail::load_bonded_rotamer_entry<Tables>(
+                  offsets,
+                  blocks,
+                  poses,
+                  types,
                   connections,
-                  poses[i],
-                  blocks[i],
-                  blocks[indices[2][entry]]))
+                  owners,
+                  indices,
+                  movable,
+                  ports,
+                  entry,
+                  a,
+                  b))
             continue;
-          BondedBlock a{types[i], conn == ports ? -1 : conn, offsets[i]};
-          BondedBlock b{};
-          if (conn != ports) {
-            int const j = indices[2][entry];
-            b = {
-                types[j],
-                connections[poses[i]][blocks[i]][conn][1],
-                offsets[j]};
-          }
-          detail::
-              BondedOutput<false, false, Tables::channels, D, Real, Real, Real>
-                  out{&values[0][entry], values.stride(0), gradient, {}};
+          ScoreOut out{&values[0][entry], values.stride(0), gradient, {}};
           tables.template evaluate_cuda_cached<32>(
               tid, coords, a, b, out, cache);
           int shared = 0;
-          Vec<Real, Tables::channels> sums;
-#pragma unroll
-          for (int ch = 0; ch < Tables::channels; ++ch) {
-            if (!__any_sync(0xffffffffu, out.scores[ch] != Real(0))) {
-              sums[ch] = Real(0);
-              continue;
-            }
-            sums[ch] = Ops<D>::template reduce_in_workgroup<32>(
-                out.scores[ch], shared, portable::plus_t<Real>(), WG::lane());
-          }
+          auto const sums =
+              out.template reduce_channels<32, Ops>(shared, WG::lane());
           if (tid == 0) {
 #pragma unroll
             for (int ch = 0; ch < Tables::channels; ++ch)
@@ -487,50 +554,35 @@ void bonded_rotamer(
       !Backward && D == Device::CPU
       && detail::has_cpu_connection_cache<Tables>::value) {
     if (block_pairs && !compute_derivs) {
-      Ops<D>::foreach_independent_range(
-          indices.size(1), [&](int begin, int end) {
-            typename Tables::ConnectionCache cache;
-            for (int entry = begin; entry < end; ++entry) {
-              int const owner = owners[entry];
-              int const i = owner / (ports + 1);
-              int const conn = owner % (ports + 1);
-              if (movable.size(0)
-                  && detail::bonded_pair_is_frozen<Tables>(
-                      movable,
-                      connections,
-                      poses[i],
-                      blocks[i],
-                      blocks[indices[2][entry]]))
-                continue;
-              BondedBlock a{types[i], conn == ports ? -1 : conn, offsets[i]};
-              BondedBlock b{};
-              if (conn != ports) {
-                int const j = indices[2][entry];
-                b = {
-                    types[j],
-                    connections[poses[i]][blocks[i]][conn][1],
-                    offsets[j]};
-              }
-              detail::BondedOutput<
-                  false,
-                  false,
-                  Tables::channels,
-                  D,
-                  Real,
-                  Real,
-                  Real>
-                  out{&values[0][entry], values.stride(0), gradient, {}};
-              tables.evaluate_cpu_cached(coords, a, b, out, cache);
-              for (int ch = 0; ch < Tables::channels; ++ch) {
-                if (out.scores[ch] != 0) values[ch][entry] += out.scores[ch];
-              }
-            }
-          });
+      Ops<D>::foreach_independent_range(n_entries, [&](int begin, int end) {
+        typename Tables::ConnectionCache cache;
+        for (int entry = begin; entry < end; ++entry) {
+          BondedBlock a, b;
+          if (!detail::load_bonded_rotamer_entry<Tables>(
+                  offsets,
+                  blocks,
+                  poses,
+                  types,
+                  connections,
+                  owners,
+                  indices,
+                  movable,
+                  ports,
+                  entry,
+                  a,
+                  b))
+            continue;
+          ScoreOut out{&values[0][entry], values.stride(0), gradient, {}};
+          tables.evaluate_cpu_cached(coords, a, b, out, cache);
+          for (int ch = 0; ch < Tables::channels; ++ch)
+            if (out.scores[ch] != 0) values[ch][entry] += out.scores[ch];
+        }
+      });
       return;
     }
   }
 #endif
-  auto launch = [&](auto derivatives) {
+  detail::dispatch_deriv_flag<Backward>(compute_derivs, [&](auto derivatives) {
     detail::launch_bonded_rotamer<Backward, decltype(derivatives)::value, Ops>(
         mgr,
         coords,
@@ -545,15 +597,11 @@ void bonded_rotamer(
         values,
         gradient,
         block_pairs,
-        movable);
-  };
-  if constexpr (Backward) {
-    launch(std::true_type{});
-  } else if (compute_derivs) {
-    launch(std::true_type{});
-  } else {
-    launch(std::false_type{});
-  }
+        movable,
+        ports);
+  });
 }
 
 }  // namespace tmol::score::common
+
+#undef TMOL_BONDED_UNROLL

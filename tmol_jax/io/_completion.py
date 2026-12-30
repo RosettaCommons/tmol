@@ -31,9 +31,6 @@ _block_layout = attrgetter(
 _hydrogen_indices = attrgetter("parent", "neigh", "n_neigh", "par_conn", "n_par_conn")
 
 
-# ---- Native geometric hydrogen completion (custom_vjp with 1st & 2nd derivs) ----
-
-
 @partial(jax.jit, static_argnames=("mode",))
 def _stage(coords, distances, metadata, weights=None, directions=(), *, mode=0):
     xyz = _S(coords.shape, coords.dtype)
@@ -101,9 +98,8 @@ def execution_metadata(pose, rebuilt):
 def reorient_rebuilt_hydrogens(pose, rebuilt, coords):
     host = _completion_info(pose.packed_block_types)
     types = np.asarray(pose.block_type_ind)
-    if not np.any(
-        host.eligible[np.maximum(types, 0)] & (types >= 0)[..., None] & rebuilt
-    ):
+    elig = host.eligible[np.maximum(types, 0)] & (types >= 0)[..., None] & rebuilt
+    if not np.any(elig):
         return coords
     return complete_hydrogens(coords, *execution_metadata(pose, rebuilt))
 
@@ -116,15 +112,13 @@ def _iter_blocks(available, offsets):
 
 
 def _missing_blocks(available, offsets, shape, *, coords=None):
-    """Pad ragged atom masks, optionally unpacking the corresponding coordinates."""
     missing = np.ones(shape, bool)
     blocks = None if coords is None else np.zeros((*shape, 3), coords.dtype)
-    if coords is not None:
-        coords = np.asarray(coords)
+    host = None if coords is None else np.asarray(coords)
     for p, r, mask, sl in _iter_blocks(available, offsets):
         missing[p, r, : len(mask)] = ~mask
         if blocks is not None:
-            blocks[p, r, : len(mask)] = coords[p, sl]
+            blocks[p, r, : len(mask)] = host[p, sl]
     return missing, blocks
 
 
@@ -134,10 +128,7 @@ def apply_input_policy(pose, available, mode):
     gen, is_h = _palette_metadata(
         pbt,
         "_hydrogen_input_metadata",
-        lambda blks, h, _: (
-            np.asarray([bool(t.hydrogens_regenerated) for t in blks]),
-            h,
-        ),
+        lambda bs, h, _: (np.asarray([bool(t.hydrogens_regenerated) for t in bs]), h),
     )
     if not np.any(gen[np.maximum(types, 0)] & (types >= 0)):
         return available
@@ -151,30 +142,21 @@ def apply_input_policy(pose, available, mode):
             parents, dists = _ma.prepare_hydrogen_parents(
                 pbt.active_block_types, is_h, pbt.max_n_atoms
             )
-            cached = key, jax.device_put(
-                (_wide(parents), dists.astype(bcoords.dtype)), pose.device
-            )
+            val = (_wide(parents), dists.astype(bcoords.dtype))
+            cached = (key, jax.device_put(val, pose.device))
             object.__setattr__(pbt, "_hydrogen_parent_execution", cached)
-        args = jax.device_put(
-            (bcoords, pose.block_type_ind, missing, *cached[1]), pose.device
-        )
+        raw = (bcoords, pose.block_type_ind, missing, *cached[1])
+        args = jax.device_put(raw, pose.device)
         retained = np.asarray(
             retained_hydrogens(*args, tolerance=_ma.BONDED_H_TOLERANCE)
         )
-
-    def keep(p, r, mask):
-        kind = types[p, r]
-        regen = gen[kind] & is_h[kind, : len(mask)]
-        if retained is not None:
-            regen &= ~retained[p, r, : len(mask)]
-        return mask & ~regen
-
+    drop = gen[types][..., None] & is_h[types]
+    if retained is not None:
+        drop &= ~retained
     return [
-        [keep(p, r, m) for r, m in enumerate(row)] for p, row in enumerate(available)
+        [m & ~drop[p, r, : len(m)] for r, m in enumerate(row)]
+        for p, row in enumerate(available)
     ]
-
-
-# ---- Metal virtual placement & palette growth ----
 
 
 @_jit
@@ -184,36 +166,32 @@ def execute_metal_placement(coords, rows, offset_bytes, wide):
         offsets = jax.lax.bitcast_convert_type(offset_bytes, jnp.float64)
         widened = (parent.astype(jnp.float64) + offsets).astype(coords.dtype)
         ordinary = parent + offsets.astype(coords.dtype)
-    return coords.at[rows[:, 0], rows[:, 1]].set(
-        jnp.where(wide[:, None], widened, ordinary)
-    )
+    placed = jnp.where(wide[:, None], widened, ordinary)
+    return coords.at[rows[:, 0], rows[:, 1]].set(placed)
 
 
 def prepare_metal_completion(pose, available, assignments, *, return_plan=False):
-    def _ret(p, a, d):
-        return (p, a, d) if return_plan else (p, a)
-
-    if not assignments:
-        return _ret(pose, available, None)
-    pbt = pose.packed_block_types
-    types, offs = map(np.asarray, (pose.block_type_ind, pose.block_coord_offset))
-    missing, _ = _missing_blocks(available, offs, (*types.shape, pbt.max_n_atoms))
-    blks = pbt.active_block_types
-    places = list(_md.metal_virtual_placements(blks, types, missing, assignments))
-    if not places:
-        return _ret(pose, available, None)
-    rows, shifts, wide = [], [], []
-    updated = [[m.copy() for m in row] for row in available]
-    for p, r, atom, metal, shift, widened in places:
-        rows.append((p, offs[p, r] + atom, offs[p, r] + metal))
-        shifts.append(shift)
-        wide.append(widened)
-        updated[p][r][atom] = True
-    shifts = np.asarray(shifts, np.float64).view(np.uint8).reshape((-1, 3, 8))
-    raw = (np.asarray(rows, np.int32), shifts, np.asarray(wide, bool))
-    data = jax.device_put(raw, pose.device)
-    placed = pose.replace(coords=execute_metal_placement(pose.coords, *data))
-    return _ret(placed, updated, data)
+    data = None
+    if assignments:
+        pbt = pose.packed_block_types
+        types, offs = map(np.asarray, (pose.block_type_ind, pose.block_coord_offset))
+        missing, _ = _missing_blocks(available, offs, (*types.shape, pbt.max_n_atoms))
+        blks = pbt.active_block_types
+        places = list(_md.metal_virtual_placements(blks, types, missing, assignments))
+        if places:
+            rows, shifts, wide = [], [], []
+            updated = [[m.copy() for m in row] for row in available]
+            for p, r, atom, metal, shift, widened in places:
+                rows.append((p, offs[p, r] + atom, offs[p, r] + metal))
+                shifts.append(shift)
+                wide.append(widened)
+                updated[p][r][atom] = True
+            shifts = np.asarray(shifts, np.float64).view(np.uint8).reshape((-1, 3, 8))
+            raw = (np.asarray(rows, np.int32), shifts, np.asarray(wide, bool))
+            data = jax.device_put(raw, pose.device)
+            pose = pose.replace(coords=execute_metal_placement(pose.coords, *data))
+            available = updated
+    return (pose, available, data) if return_plan else (pose, available)
 
 
 def grow_palette(pbt, co, patches, metal_classes):
@@ -221,8 +199,8 @@ def grow_palette(pbt, co, patches, metal_classes):
     from tmol_jax.pose.packed_block_types import PackedBlockTypes
 
     root = getattr(pbt, "_donor_patch_root", pbt)
-    newest = getattr(root, "_donor_patch_newest", root)
-    if newest.n_atoms.device != pbt.n_atoms.device:
+    newest, dev = getattr(root, "_donor_patch_newest", root), pbt.n_atoms.device
+    if newest.n_atoms.device != dev:
         newest = pbt
     mset = set(metal_classes)
     if not patches and mset <= {t.io_equiv_class for t in pbt.active_block_types}:
@@ -238,14 +216,11 @@ def grow_palette(pbt, co, patches, metal_classes):
     refined = tuple(newest.active_block_types) + tuple(
         _refined_from_raw(t) for t in chem.residues if t.name not in existing
     )
-    with jax.default_device(pbt.n_atoms.device):
+    with jax.default_device(dev):
         expanded = PackedBlockTypes.from_restypes(chem, refined)
     object.__setattr__(expanded, "_donor_patch_root", root)
     object.__setattr__(root, "_donor_patch_newest", expanded)
     return expanded
-
-
-# ---- Variant resolution & canonical selection ----
 
 
 def _rows(cf, name, width, shape, endpoints):
@@ -264,10 +239,10 @@ def _rows(cf, name, width, shape, endpoints):
 
 
 def resolve_input_variants(co, pbt, cf, types, coords, present, bonds):
-    dev = pbt.n_atoms.device
+    dev, g = pbt.n_atoms.device, cf.get
     disulfides = _rows(cf, "disulfides", 3, types.shape, (1, 2))
     declared, required = _md.declared_metal_sites(
-        cf.get("metal_sites"), cf.get("metal_coordination")
+        g("metal_sites"), g("metal_coordination")
     )
 
     def _resolve_his(obs, t, v, pres, hrows):
@@ -283,14 +258,14 @@ def resolve_input_variants(co, pbt, cf, types, coords, present, bonds):
         coords,
         present,
         disulfides=disulfides if "disulfides" in cf else None,
-        find_additional_disulfides=cf.get("find_additional_disulfides", True),
-        explicit_protonation=cf.get("protonation_variants"),
+        find_additional_disulfides=g("find_additional_disulfides", True),
+        explicit_protonation=g("protonation_variants"),
         declared_metal_sites=declared,
         required_metal_donors=required,
-        find_additional_metal_coordination=cf.get(
+        find_additional_metal_coordination=g(
             "find_additional_metal_coordination", True
         ),
-        require_all_metal_donors=cf.get("require_all_metal_donors", False),
+        require_all_metal_donors=g("require_all_metal_donors", False),
         extra_bonds=bonds,
         grow_palette=lambda cur, patches, mcls: grow_palette(cur, co, patches, mcls),
         resolve_histidine=_resolve_his,
@@ -353,9 +328,6 @@ def select_and_connect(co, pbt, cf, types, chains, coords, present, gaps):
     return selected, conns, coords, present, pbt, assigns
 
 
-# ---- Context-dependent & leaf-atom missing-atom completion ----
-
-
 def _plan(b):
     steps = tuple(
         (int(s.atom), s.refs, s.dist, s.theta, s.phi + b.chosen.get(s.axis, 0.0))
@@ -368,11 +340,9 @@ def _plan(b):
 def _apply_plan(coords, plan, xp, *, in_place):
     pose, start, known, nodes, steps = plan
     local = {a: coords[pose, start + a] for a in known}
-    for node, idx in nodes:
-        local[node] = coords[pose, idx]
+    local.update((node, coords[pose, idx]) for node, idx in nodes)
     for atom, refs, dist, theta, phi in steps:
-        pt = _ctx.context_frame_xyz(local, refs, dist, theta, phi, xp)
-        local[atom] = pt
+        local[atom] = pt = _ctx.context_frame_xyz(local, refs, dist, theta, phi, xp)
         if in_place:
             coords[pose, start + atom] = pt
         else:
@@ -388,16 +358,13 @@ def execute_context_plan(coords, plans):
 
 
 def prepare_context_completion(pose, missing, targets, *, heavy_only=True):
-    pbt = pose.packed_block_types
-    chost, plans = np.array(pose.coords, copy=True), []
+    pbt, chost, plans = pose.packed_block_types, np.array(pose.coords, copy=True), []
 
     def place(build):
-        plan = _plan(build)
-        plans.append(plan)
+        plans.append(plan := _plan(build))
         _apply_plan(chost, plan, np, in_place=True)
-        return {
-            a: chost[build.pose, build.s + a].astype(np.float64) for a in build.built
-        }
+        p, s = build.pose, build.s
+        return {a: chost[p, s + a].astype(np.float64) for a in build.built}
 
     hd = getattr(pbt, "_host_data", None)
     conn_atoms = np.asarray(pbt.conn_atoms) if hd is None else hd.conn_atom
@@ -423,14 +390,9 @@ def leaf_icoor_and_downstream(pbt):
 
 def leaf_execution_metadata(pose, missing, flat_missing):
     pbt, dt = pose.packed_block_types, pose.coords.dtype
-    info, downstream = leaf_icoor_and_downstream(pbt)
-    geom = (
-        info.anc_uaids,
-        info.geom.astype(dt),
-        info.anc_uaids_backup,
-        info.geom_backup.astype(dt),
-    )
-    return (missing, flat_missing, *_block_layout(pose), pbt.n_atoms, downstream, *geom)
+    i, down = leaf_icoor_and_downstream(pbt)
+    g = (i.anc_uaids, i.geom.astype(dt), i.anc_uaids_backup, i.geom_backup.astype(dt))
+    return (missing, flat_missing, *_block_layout(pose), pbt.n_atoms, down, *g)
 
 
 def _device_leaf_metadata(pose, missing, flat_missing, device):
@@ -470,11 +432,10 @@ def complete_missing_atoms(
     if all(mask.all() for row in available for mask in row):
         return (pose, ()) if return_plan else pose
     plans, pbt = (), pose.packed_block_types
-    missing = np.zeros((*pose.block_type_ind.shape, pbt.max_n_atoms), bool)
-    flat_miss = np.zeros(pose.coords.shape[:2], bool)
-    reserved = np.zeros_like(flat_miss)
-    targets = np.zeros_like(flat_miss) if build_context else None
     offs, types = map(np.asarray, (pose.block_coord_offset, pose.block_type_ind))
+    missing = np.zeros((*types.shape, pbt.max_n_atoms), bool)
+    flat_miss, reserved = np.zeros((2, *pose.coords.shape[:2]), bool)
+    targets = np.zeros_like(flat_miss) if build_context else None
     for p, r, mask, sl in _iter_blocks(available, offs):
         absent, kind = ~mask, types[p, r]
         missing[p, r, : len(mask)] = flat_miss[p, sl] = absent
@@ -488,18 +449,16 @@ def complete_missing_atoms(
             if flags.has_conformer_frames:
                 elig |= flags.conformer_atoms[kind, : len(mask)]
             targets[p, sl] = absent & elig & ~reserved[p, sl]
-    has_res = reserved.any()
-    if has_res:
+    if has_res := reserved.any():
         res_dev = jax.device_put(reserved, pose.device)[..., None]
         pose = pose.replace(coords=jnp.where(res_dev, jnp.nan, pose.coords))
     if build_context and targets.any():
         coords, built, plans = prepare_context_completion(pose, flat_miss, targets)
-        pose = pose.replace(coords=coords)
-        flat_miss &= ~built
-        for p, r, mask, sl in _iter_blocks(available, offs):
-            missing[p, r, : len(mask)] &= ~built[p, sl]
+        pose, flat_miss = pose.replace(coords=coords), flat_miss & ~built
         if not flat_miss.any():
             return (pose, plans) if return_plan else pose
+        for p, r, mask, sl in _iter_blocks(available, offs):
+            missing[p, r, : len(mask)] &= ~built[p, sl]
     pending = reserved.copy() if has_res else reserved
     if has_res:
         for p, r, mask, sl in _iter_blocks(available, offs):
@@ -523,9 +482,6 @@ def complete_missing_atoms(
         )
     res = pose.replace(coords=coords)
     return (res, plans) if return_plan else res
-
-
-# ---- Metadata transport ----
 
 
 @attrs.frozen
@@ -597,13 +553,11 @@ def canonical_metadata_for_pose(
             for b, kind in enumerate(row):
                 # Permuted blocks have their own columns. Others share by type.
                 key = (p, b) if methyl_perms and (p, b) in methyl_perms else kind
-                if key not in cols:
+                if (col := cols.get(key)) is None:
                     mp = atom_indices[kind]
-                    if isinstance(key, tuple):
-                        mp = mp[methyl_perms[key]]
+                    mp = mp[methyl_perms[key]] if isinstance(key, tuple) else mp
                     atoms = np.flatnonzero(mp >= 0)
-                    cols[key] = atoms, mp[atoms]
-                atoms, idx = cols[key]
-                target[p, offs[p, b] + atoms] = src[p, order[p, b], idx]
+                    cols[key] = col = (atoms, mp[atoms])
+                target[p, offs[p, b] + col[0]] = src[p, order[p, b], col[1]]
         setattr(info, field, target)
     return info

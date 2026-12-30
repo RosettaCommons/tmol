@@ -62,66 +62,42 @@ from tmol_jax.score.constraint import torsion
 from tmol_jax.score.terms import _prepare_dunbrack_snapshot
 from ._native import SamplingStorage, sample_chi
 
+_LIMIT = DEFAULT_CHI_SAMPLE_LIMIT
+_EXPANDED_LIMIT = DEFAULT_CHI_SAMPLE_EXPANDED_LIMIT
 _SAMPLING_STORAGE = WeakIdentityLRU(capacity=8)
 _DUNBRACK_META = WeakIdentityLRU(capacity=8)
 
 
+def _inverse_kin():
+    return NativePosePlanner().inverse_kinematics
+
+
 def annotate_residue_kinematics(restype):
-    return annotate_residue_rotamer_kinematics(
-        restype, NativePosePlanner().inverse_kinematics
-    )
+    return annotate_residue_rotamer_kinematics(restype, _inverse_kin())
 
 
 def prepare_rotamer_kinematics(packed_block_types):
     return prepare_pbt_rotamer_kinematics(
-        packed_block_types, inverse_kinematics=NativePosePlanner().inverse_kinematics
+        packed_block_types, inverse_kinematics=_inverse_kin()
     )
 
 
 def prepare_block_group_kinematics(block_types, links, *, anchor=0):
     return prepare_block_group_rotamer_kinematics(
-        block_types,
-        links,
-        anchor=anchor,
-        inverse_kinematics=NativePosePlanner().inverse_kinematics,
+        block_types, links, anchor=anchor, inverse_kinematics=_inverse_kin()
     )
 
 
 def prepare_atom_copy_plan(packed_block_types, samplers):
+    keyed = (
+        DunbrackChiSampler,
+        OptHSampler,
+        NaChiRotamerSampler,
+        ConjugatedChiSampler,
+    )
     return prepare_sampler_fingerprints(
-        packed_block_types,
-        samplers,
-        packed_block_types.chem_db,
-        keyed_types=(
-            DunbrackChiSampler,
-            OptHSampler,
-            NaChiRotamerSampler,
-            ConjugatedChiSampler,
-        ),
+        packed_block_types, samplers, packed_block_types.chem_db, keyed_types=keyed
     )
-
-
-def _sampling_result(request, defining, counts, identities, chi):
-    # The request already owns host row indices. Upload only the merged rows.
-    selected = request.bbt_to_gbt
-    rows = np.asarray(identities)
-    types = request.block_type_ind_for_bbt[rows]
-    out_counts = np.zeros(request.n_gbt, dtype=np.int32)
-    out_counts[selected] = np.asarray(counts)
-    result = jax.device_put(
-        (
-            out_counts,
-            selected[rows].astype(np.int32, copy=False),
-            defining[types].astype(np.int32, copy=False),
-        ),
-        chi.device,
-    )
-    padding = request.max_n_chi - chi.shape[1]
-    if padding > 0:
-        chi = jax.device_put(
-            np.pad(np.asarray(chi), ((0, 0), (0, padding))), chi.device
-        )
-    return (*result, chi)
 
 
 class DunbrackChiSampler(ChiSampler):
@@ -130,24 +106,17 @@ class DunbrackChiSampler(ChiSampler):
     _cast_chi_to_coords_dtype = False
     samples_after_other_samplers = False
 
-    def __init__(
-        self,
-        tables,
-        *,
-        expanded_limit=DEFAULT_CHI_SAMPLE_LIMIT,
-        limit=DEFAULT_CHI_SAMPLE_LIMIT,
-    ):
+    def __init__(self, tables, *, expanded_limit=_LIMIT, limit=_LIMIT):
         self._initialize(expanded_limit=expanded_limit, limit=limit)
         self._tables = copy.deepcopy(tables).freeze_arrays()
+        t = self._tables
         self.metadata = DunbrackSamplingMetadata(
-            self._tables.all_table_indices,
-            self._tables.scoring_db_aux["nchi_for_table_set"],
-            self._tables.sampling_db["n_rotamers_for_tableset"],
+            t.all_table_indices,
+            t.scoring_db_aux["nchi_for_table_set"],
+            t.sampling_db["n_rotamers_for_tableset"],
         )
 
-    def _initialize(
-        self, *, expanded_limit=DEFAULT_CHI_SAMPLE_LIMIT, limit=DEFAULT_CHI_SAMPLE_LIMIT
-    ):
+    def _initialize(self, *, expanded_limit=_LIMIT, limit=_LIMIT):
         self._tables = self._pending_library = self._snapshot_hash = None
         self._parameter_database = self._native_storage = None
         self._metadata_cache = PreparationCache()
@@ -161,13 +130,13 @@ class DunbrackChiSampler(ChiSampler):
         raw = parameter_database.scoring.dunbrack
         if is_deeply_immutable(raw):
             library = raw
-            sampler.metadata = _DUNBRACK_META.get_or_create(
+            meta = _DUNBRACK_META.get_or_create(
                 raw, (), lambda: DunbrackSamplingMetadata.from_database(raw)
             )
         else:
             library = copy.deepcopy(raw)
-            sampler.metadata = DunbrackSamplingMetadata.from_database(library)
-        sampler._snapshot_hash = _content_hash(library)
+            meta = DunbrackSamplingMetadata.from_database(library)
+        sampler.metadata, sampler._snapshot_hash = meta, _content_hash(library)
         sampler._pending_library = library
         sampler._parameter_database = parameter_database
         return sampler
@@ -224,58 +193,60 @@ class DunbrackChiSampler(ChiSampler):
         )
 
     def sample_chi_for_poses(self, pose_stack, task):
-        _, task, sampler_index = _selection_inputs(
+        _, task, sampler_idx = _selection_inputs(
             self, pose_stack, task, check_database=True
         )
-        pbt, device = pose_stack.packed_block_types, pose_stack.coords.device
+        pbt, dev = pose_stack.packed_block_types, pose_stack.coords.device
+        dt, flat_coords = pose_stack.coords.dtype, pose_stack.coords.reshape(-1, 3)
         configured = self
         if task.chi_sample_budget is not None:
             configured = copy.copy(self)
             configured.expanded_limit, configured.limit = task.chi_sample_budget
         metadata = configured.annotate_packed_block_types(pbt)
 
-        def _measure_frozen(indices):
-            measured = np.full(len(indices), np.nan, dtype=pose_stack.coords.dtype)
+        def measure_frozen(indices):
+            measured = np.full(len(indices), np.nan, dtype=dt)
             valid = np.all(indices >= 0, axis=1)
             if np.any(valid):
-                atoms = pose_stack.coords.reshape(-1, 3)[
-                    jax.device_put(indices[valid], device)
-                ]
+                atoms = flat_coords[jax.device_put(indices[valid], dev)]
                 measured[valid] = np.asarray(torsion(atoms)).reshape(-1)
             return measured
 
-        request = build_dunbrack_request(
+        req = build_dunbrack_request(
             pose_stack,
             task,
             metadata,
-            sampler_index,
+            sampler_idx,
             atom_downstream_of_conn(pbt),
-            to_numpy_many=lambda *arrays: tuple(map(np.asarray, arrays)),
-            real_dtype=pose_stack.coords.dtype,
-            measure_frozen=_measure_frozen,
+            to_numpy_many=lambda *arrs: tuple(map(np.asarray, arrs)),
+            real_dtype=dt,
+            measure_frozen=measure_frozen,
         )
-        with jax.default_device(device):
-            if not len(request.bbt_to_gbt):
-                shape = (0, request.max_n_chi)
-                return (
-                    jnp.zeros(request.n_gbt, dtype=jnp.int32),
-                    jnp.zeros(0, dtype=jnp.int32),
-                    jnp.zeros(shape, dtype=jnp.int32),
-                    jnp.zeros(shape, dtype=pose_stack.coords.dtype),
-                )
+        with jax.default_device(dev):
+            if not len(req.bbt_to_gbt):
+                shp, z, i32 = (0, req.max_n_chi), jnp.zeros, jnp.int32
+                return z(req.n_gbt, i32), z(0, i32), z(shp, i32), z(shp, dt)
             if self._native_storage is None:
                 self._native_storage = _SAMPLING_STORAGE.get_or_create(
                     self.tables, (), lambda: SamplingStorage(self.tables)
                 )
+            max_s = max(task.chi_sample_budget or (0,))
+            stor = self._native_storage
             counts, _, identities, chi = sample_chi(
-                self._native_storage,
-                pose_stack.coords.reshape(-1, 3),
-                *request.kernel_args,
-                max_samples_per_restype=max(task.chi_sample_budget or (0,)),
+                stor, flat_coords, *req.kernel_args, max_samples_per_restype=max_s
             )
-            return _sampling_result(
-                request, metadata.chi_defining_atom, counts, identities, chi
-            )
+            # The request owns host row indices; upload only the merged rows.
+            sel, rows = req.bbt_to_gbt, np.asarray(identities)
+            out_counts = np.zeros(req.n_gbt, np.int32)
+            out_counts[sel] = np.asarray(counts)
+            gbt = sel[rows].astype(np.int32, copy=False)
+            btypes = req.block_type_ind_for_bbt[rows]
+            defining = metadata.chi_defining_atom[btypes].astype(np.int32, copy=False)
+            res = jax.device_put((out_counts, gbt, defining), chi.device)
+            if (pad := req.max_n_chi - chi.shape[1]) > 0:
+                padded = np.pad(np.asarray(chi), ((0, 0), (0, pad)))
+                chi = jax.device_put(padded, chi.device)
+            return (*res, chi)
 
 
 @attr.s(auto_attribs=True, frozen=True)
@@ -289,9 +260,9 @@ class NaChiRotamerSampler(NaChiSamplerBase):
     def __attrs_post_init__(self):
         super().__attrs_post_init__()
         copied = copy.deepcopy(self.params)
-        for value in copied.values():
-            if isinstance(value, np.ndarray):
-                value.setflags(write=False)
+        for v in copied.values():
+            if isinstance(v, np.ndarray):
+                v.setflags(write=False)
         object.__setattr__(self, "params", copied)
         object.__setattr__(
             self, "element_for_atom_type", dict(self.element_for_atom_type)
@@ -304,8 +275,8 @@ class NaChiRotamerSampler(NaChiSamplerBase):
         *,
         chi_sample_level=0,
         sample_syn=True,
-        expanded_limit=DEFAULT_CHI_SAMPLE_EXPANDED_LIMIT,
-        limit=DEFAULT_CHI_SAMPLE_LIMIT,
+        expanded_limit=_EXPANDED_LIMIT,
+        limit=_LIMIT,
     ):
         sampler = cls(
             prepare_na_torsion_parameters(parameter_database.scoring.na_torsion),
@@ -323,16 +294,11 @@ def _group_geom(tree, count, device):
     from .rotamers import ConformerGeometry
 
     nodes, scans, gens = repeat_local_scan_plan(tree, count)
-    return ConformerGeometry(
-        SimpleNamespace(
-            total=len(tree.id) * count,
-            forest=repeat_local_kinforest(tree, count).T,
-            nodes=nodes,
-            scans=scans,
-            gens=gens,
-        ),
-        device,
+    forest = repeat_local_kinforest(tree, count).T
+    lay = SimpleNamespace(
+        total=len(tree.id) * count, forest=forest, nodes=nodes, scans=scans, gens=gens
     )
+    return ConformerGeometry(lay, device)
 
 
 @attr.s(auto_attribs=True)
@@ -344,48 +310,44 @@ class ConjugatedChiSampler(ConjugatedChiSamplerBase):
         types = tuple(int(pose.block_type_ind[group.pose, b]) for b in group.blocks)
 
         def build():
-            tree, offsets = prepare_block_group_kinematics(
+            tree, offs = prepare_block_group_kinematics(
                 [pbt.active_block_types[i] for i in types], group.links
             )
-            one = _group_geom(tree, 1, pose.device)
-            return tree, offsets, one, _group_geom(tree, count, pose.device)
+            dev = pose.device
+            return tree, offs, _group_geom(tree, 1, dev), _group_geom(tree, count, dev)
 
-        key = (types, group.links, count, pose.device)
-        return _lru_cache_on(pbt, "_group_geometry", key, build)
+        return _lru_cache_on(
+            pbt, "_group_geometry", (types, group.links, count, pose.device), build
+        )
 
     def group_coordinates(self, pose, group, columns, conformers):
         sizes = [pose.block_type(group.pose, b).n_atoms for b in group.blocks]
-        n_atoms = sum(sizes)
+        n_atoms, dt, dev = sum(sizes), pose.coords.dtype, pose.device
         chunk = max(1, 4096 // n_atoms)
         if len(conformers) > chunk:
-            return jnp.concatenate(
-                [
-                    self.group_coordinates(
-                        pose, group, columns, conformers[i : i + chunk]
-                    )
-                    for i in range(0, len(conformers), chunk)
-                ]
-            )
+            parts = [
+                self.group_coordinates(pose, group, columns, conformers[i : i + chunk])
+                for i in range(0, len(conformers), chunk)
+            ]
+            return jnp.concatenate(parts)
         if not len(conformers):
-            return jnp.empty((0, n_atoms, 3), pose.coords.dtype, device=pose.device)
+            return jnp.empty((0, n_atoms, 3), dt, device=dev)
         tree, offsets, one, many = self._group_geometry(pose, group, len(conformers))
-
-        def block_coords(b, size):
-            start = int(pose.block_coord_offset[group.pose, b])
-            return pose.coords[group.pose, start : start + size]
-
-        coordinates = jnp.concatenate(
-            [block_coords(b, size) for b, size in zip(group.blocks, sizes)]
+        p_coords = pose.coords[group.pose]
+        blk_offs = np.asarray(pose.block_coord_offset[group.pose])
+        coords = jnp.concatenate(
+            [
+                p_coords[(o := int(blk_offs[b])) : o + sz]
+                for b, sz in zip(group.blocks, sizes)
+            ]
         )
-        current = self._measure_group_angles(pose, group, columns).astype(
-            pose.coords.dtype
-        )
+        current = self._measure_group_angles(pose, group, columns).astype(dt)
         nodes = group_torsion_nodes(tree, columns, int(offsets[-1]))
-        with jax.default_device(pose.device):
-            dofs = one.inverse(coordinates)
+        with jax.default_device(dev):
+            dofs = one.inverse(coords)
             stacked = jnp.broadcast_to(dofs, (len(conformers),) + dofs.shape)
             stacked = stacked.at[:, nodes, 3].set(
-                dofs[nodes, 3] + (jnp.asarray(conformers, pose.coords.dtype) - current)
+                dofs[nodes, 3] + (jnp.asarray(conformers, dt) - current)
             )
             flat = jnp.concatenate((dofs[:1], stacked[:, 1:].reshape(-1, 9)))
             return many.forward(flat).reshape(len(conformers), n_atoms, 3)
@@ -396,19 +358,17 @@ class ConjugatedChiSampler(ConjugatedChiSamplerBase):
         )
         folded = [self.group_coordinates(pose, *entry) for entry in groups]
         pieces = []
-        for gi, owner, _gbt, _first in rows:
-            offsets = plans[gi].topology.offsets
-            pieces.append(
-                folded[gi][:, offsets[owner] : offsets[owner + 1]].reshape(-1, 3)
-            )
+        for gi, ow, _, _ in rows:
+            offs = plans[gi].topology.offsets
+            pieces.append(folded[gi][:, offs[ow] : offs[ow + 1]].reshape(-1, 3))
         with jax.default_device(pose.device):
-            coordinates = (
+            coords = (
                 jnp.concatenate(pieces)
                 if pieces
                 else jnp.empty((0, 3), pose.coords.dtype)
             )
         counts, choices = jax.device_put((counts, choices), pose.device)
-        payload = dict(conformer_coordinates=coordinates, correlated_gbts=correlated)
+        payload = {"conformer_coordinates": coords, "correlated_gbts": correlated}
         return counts, choices, payload
 
 
@@ -420,9 +380,9 @@ def add_conjugated_group_sampler(task, sampler=None, exclude=()):
         pose.block_type_ind.shape,
         sampler=sampler,
         exclude=exclude,
-        make_sampler=lambda library: ConjugatedChiSampler(library_sampler=library),
+        make_sampler=lambda lib: ConjugatedChiSampler(library_sampler=lib),
         mask_to_device=lambda arr: arr,
-        is_passthrough_sampler=lambda other: type(other)
+        is_passthrough_sampler=lambda s: type(s)
         in (FallbackSampler, IncludeCurrentSampler),
         library_predicate=lambda s: isinstance(s, DunbrackChiSampler),
     )

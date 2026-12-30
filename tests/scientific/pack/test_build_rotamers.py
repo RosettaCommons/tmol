@@ -19,7 +19,7 @@ from tmol_core.pack.conformer_layout import prepare_conformer_layout
 from tmol_core.pack.fingerprint import (
     AtomFingerprint,
     MCFingerprint,
-    annotate_residue_type_with_sampler_fingerprints,
+    annotate_residue_type_with_sampler_fingerprints as annotate_fps,
     create_mainchain_fingerprint,
     create_non_sidechain_fingerprint,
     prepare_pbt_atom_copy_plan,
@@ -35,12 +35,13 @@ CANONICAL = (
 ).split()
 
 
+def _dun(db, dev):
+    return get_runtime().dunbrack_sampler(db, device=dev)
+
+
 @pytest.fixture
 def samplers(default_database, device):
-    return (
-        get_runtime().dunbrack_sampler(default_database, device=device),
-        FixedAAChiSampler(),
-    )
+    return (_dun(default_database, device), FixedAAChiSampler())
 
 
 def rotamer_task(poses, samplers, *, repack=True, masks=None, fixed=None):
@@ -69,9 +70,7 @@ def annotate(backend, default_database, samplers):
             from tmol_jax.pack.samplers import annotate_residue_kinematics
 
             annotate_residue_kinematics(rt)
-            annotate_residue_type_with_sampler_fingerprints(
-                rt, samplers, default_database.chemical
-            )
+            annotate_fps(rt, samplers, default_database.chemical)
 
     return prepare
 
@@ -104,14 +103,14 @@ def test_annotate_restypes_and_kinematics(
     fresh_default_restype_set, annotate, residue_ops, via
 ):
     fn = annotate if via == "annotate" else residue_ops.annotate
+    arr_fields = ("nodes", "scans", "gens", "n_scans_per_gen", "dofs_ideal")
     for rt in fresh_default_restype_set.residue_types:
         fn(rt)
-        forest = rt.rotamer_kinforest
-        for field in ("nodes", "scans", "gens", "n_scans_per_gen", "dofs_ideal"):
-            assert isinstance(getattr(forest, field), np.ndarray)
-        assert forest.dofs_ideal.shape == (rt.n_atoms, 9)
-        for field in ("kinforest_idx", *FOREST_FIELDS):
-            col = getattr(forest, field)
+        f = rt.rotamer_kinforest
+        assert all(isinstance(getattr(f, k), np.ndarray) for k in arr_fields)
+        assert f.dofs_ideal.shape == (rt.n_atoms, 9)
+        for k in ("kinforest_idx", *FOREST_FIELDS):
+            col = getattr(f, k)
             assert isinstance(col, np.ndarray) and col.shape == (rt.n_atoms,)
 
 
@@ -126,45 +125,46 @@ def packed_types(
     samplers,
 ):
     def build(names, *, fixed_only=False):
-        types = fresh_default_restype_set
-        residues = [types.restype_map[name][0] for name in names]
-        chemical = default_database.chemical
-        pbt = api.PackedBlockTypes.from_restype_list(
-            chemical, types, residues, device=device
-        )
+        rts, chem = fresh_default_restype_set, default_database.chemical
+        res = [rts.restype_map[n][0] for n in names]
+        pbt = api.PackedBlockTypes.from_restype_list(chem, rts, res, device=device)
         if not fixed_only:
-            for rt in residues:
+            for rt in res:
                 annotate(rt)
+        sel = (FixedAAChiSampler(),) if fixed_only else samplers
         if backend.framework == "torch":
-            from tmol.pack.rotamer import _build_rotamers as builder
+            from tmol.pack.rotamer import _build_rotamers as b
 
             if fixed_only:
-                builder._annotate_everything(chemical, (FixedAAChiSampler(),), pbt)
+                b._annotate_everything(chem, sel, pbt)
             else:
-                builder._annotate_packed_block_types(pbt)
+                b._annotate_packed_block_types(pbt)
         else:
             api.pack.prepare_rotamer_kinematics(pbt)
-            api.pack.prepare_atom_copy_plan(
-                pbt, (FixedAAChiSampler(),) if fixed_only else samplers
-            )
+            api.pack.prepare_atom_copy_plan(pbt, sel)
         return pbt
 
     return build
 
 
-def _stack(api, poses, device):
-    return api.PoseStackBuilder.from_poses(poses, device=device)
+def _stack(api, poses, dev):
+    return api.PoseStackBuilder.from_poses(poses, device=dev)
 
 
 def _build(api, poses, task, db):
     return api.pack.build_rotamers(poses, task, db.chemical)
 
 
+def _np(obj, names):
+    return tuple(to_numpy(getattr(obj, k)) for k in names.split())
+
+
 def conformer_geometry(pbt, indices, offsets):
     from tmol_jax.pack.rotamers import ConformerGeometry
 
+    nat = to_numpy(pbt.n_atoms)
     lay = prepare_conformer_layout(
-        pbt.rotamer_kinforest, pbt.max_n_atoms, to_numpy(pbt.n_atoms), indices, offsets
+        pbt.rotamer_kinforest, pbt.max_n_atoms, nat, indices, offsets
     )
     assert lay.forest.flags.c_contiguous
     return ConformerGeometry(lay, pbt.device)
@@ -180,9 +180,8 @@ def test_construct_scans_for_rotamers(mixed, packed_types, backend):
         from tmol_core.array import host_offsets
 
         cnts = pbt.n_atoms[backend.array(inds, np.int64)]
-        nodes, scans, gens = _construct_scans_for_conformers(
-            pbt, inds, cnts, host_offsets(to_numpy(cnts))
-        )
+        offs = host_offsets(to_numpy(cnts))
+        nodes, scans, gens = _construct_scans_for_conformers(pbt, inds, cnts, offs)
     else:
         nodes, scans, gens = map(to_numpy, conformer_geometry(pbt, inds, None).plans[0])
 
@@ -202,11 +201,9 @@ def test_construct_scans_for_rotamers(mixed, packed_types, backend):
     assert_array_equal(f.gens[0] + 2 * f.gens[inds[1]], gens)
 
 
-def _assert_valid_rot_types(pose, r):
-    np.testing.assert_array_less(
-        to_numpy(r.block_type_ind_for_rot),
-        len(pose.packed_block_types.active_block_types),
-    )
+def _valid_types(pose, r):
+    n = len(pose.packed_block_types.active_block_types)
+    np.testing.assert_array_less(to_numpy(r.block_type_ind_for_rot), n)
 
 
 def check_forest(backend, pbt, indices, offsets, *, host_counts=False):
@@ -218,14 +215,8 @@ def check_forest(backend, pbt, indices, offsets, *, host_counts=False):
         )
 
         cnts = backend.array([rt.n_atoms for rt in res], np.int32)
-        f = build_kf(
-            pbt,
-            inds,
-            int(cnts.sum()),
-            cnts.cpu() if host_counts else cnts,
-            offs,
-            backend.device,
-        )
+        c = cnts.cpu() if host_counts else cnts
+        f = build_kf(pbt, inds, int(cnts.sum()), c, offs, backend.device)
         fs = [getattr(f, k) for k in FOREST_FIELDS]
         assert all(x.is_contiguous() for x in fs)
     else:
@@ -233,7 +224,7 @@ def check_forest(backend, pbt, indices, offsets, *, host_counts=False):
 
     for k, got in zip(FOREST_FIELDS, fs, strict=True):
         exp, st = [np.array([-1 if k == "id" else 0], np.int32)], 1
-        for rt, off in zip(res, offs):
+        for rt, off in zip(res, offs[: len(res)], strict=True):
             v = getattr(rt.rotamer_kinforest, k).copy()
             if k == "id":
                 v += off
@@ -253,8 +244,8 @@ def test_construct_kinforest_for_rotamers(backend, packed_types, padded):
     leu = pbt.active_block_types[0]
     check_forest(backend, pbt, [0], [0 if padded else 1])
     assert leu.n_atoms == pbt.max_n_atoms
-    off = pbt.max_n_atoms if padded else leu.n_atoms
-    check_forest(backend, pbt, [0, 0], [0, off], host_counts=True)
+    offs = [0, pbt.max_n_atoms if padded else leu.n_atoms]
+    check_forest(backend, pbt, [0, 0], offs, host_counts=True)
 
 
 @pytest.mark.parametrize("indices", [[], [2, 1, 0, 1, 2]])
@@ -281,9 +272,7 @@ def test_build_rotamers_smoke(
 @pytest.fixture
 def repacked_ubiquitin(api, ubiquitin, samplers, default_database):
     poses = ubiquitin(75)
-    return api.pack.build_rotamers(
-        poses, rotamer_task(poses, samplers), default_database.chemical
-    )
+    return _build(api, poses, rotamer_task(poses, samplers), default_database)
 
 
 def test_write_rotamers_pdb(repacked_ubiquitin):
@@ -291,18 +280,18 @@ def test_write_rotamers_pdb(repacked_ubiquitin):
     pbt = poses.packed_block_types
     models = r.to_atom_array(pbt).get_annotation("model")
     assert len(np.unique(models)) == r.n_rotamers_total
-    assert_array_equal(
-        np.bincount(models), to_numpy(pbt.n_atoms)[to_numpy(r.block_type_ind_for_rot)]
-    )
+    exp = to_numpy(pbt.n_atoms)[to_numpy(r.block_type_ind_for_rot)]
+    assert_array_equal(np.bincount(models), exp)
 
 
 def test_build_some_rotamers(repacked_ubiquitin):
     poses, r = repacked_ubiquitin
     atoms = r.to_atom_array(poses.packed_block_types)
+    lines = data_path("gold_repack_1ubq_rotamers.pdb").read_text().splitlines()
     gold = np.array(
         [
-            (float(s[30:38]), float(s[38:46]), float(s[46:54]))
-            for s in data_path("gold_repack_1ubq_rotamers.pdb").read_text().splitlines()
+            [float(s[i : i + 8]) for i in (30, 38, 46)]
+            for s in lines
             if s.startswith("ATOM")
         ]
     )
@@ -313,7 +302,7 @@ def test_build_some_rotamers(repacked_ubiquitin):
 def test_build_lots_of_rotamers(api, ubiquitin, device, default_database, samplers):
     poses = _stack(api, [ubiquitin(76)] * 2, device)
     poses, r = _build(api, poses, rotamer_task(poses, samplers), default_database)
-    _assert_valid_rot_types(poses, r)
+    _valid_types(poses, r)
     coords = to_numpy(r.coords)
     assert len(coords) > 0 and len(coords) % 2 == 0
     np.testing.assert_almost_equal(*np.split(coords, 2), decimal=4)
@@ -328,26 +317,21 @@ def test_batched_repacking(
     if fix_blocks:
         fixed[0, :4] = fixed[0, 7:13] = fixed[0, 15:19] = fixed[0, 20:28] = True
         fixed[1, [18, 31, 52]] = True
-    fx = backend.array(fixed) if fix_blocks else None
-    poses, r = _build(
-        api, poses, rotamer_task(poses, samplers, fixed=fx), default_database
+    task = rotamer_task(
+        poses, samplers, fixed=backend.array(fixed) if fix_blocks else None
     )
+    poses, r = _build(api, poses, task, default_database)
     assert r.n_rots_for_pose.shape == (6,) and np.all(to_numpy(r.n_rots_for_pose) > 0)
     if fix_blocks:
         p, blk = np.nonzero(fixed)
         assert_array_equal(to_numpy(r.n_rots_for_block)[fixed], 1)
         rot = to_numpy(r.rot_offset_for_block)[fixed]
-        p_r, b_r, kinds, offs = (
-            to_numpy(getattr(r, k))
-            for k in (
-                "pose_for_rot",
-                "block_ind_for_rot",
-                "block_type_ind_for_rot",
-                "coord_offset_for_rot",
-            )
+        keys = (
+            "pose_for_rot block_ind_for_rot block_type_ind_for_rot coord_offset_for_rot"
         )
-        assert_array_equal(p_r[rot], p)
-        assert_array_equal(b_r[rot], blk)
+        pr, br, kinds, offs = _np(r, keys)
+        assert_array_equal(pr[rot], p)
+        assert_array_equal(br[rot], blk)
         assert_array_equal(kinds[rot], to_numpy(poses.block_type_ind)[fixed])
         cnts = to_numpy(poses.packed_block_types.n_atoms)[kinds[rot]]
         sts = to_numpy(poses.block_coord_offset64)[fixed]
@@ -372,15 +356,13 @@ def test_hbond_rotamer_scores_match_block_pairs(
     )
     pose = _stack(api, [part] * 2, device)
     pose, r = _build(api, pose, rotamer_task(pose, samplers), default_database)
-    _assert_valid_rot_types(pose, r)
-    vals, (owners, left, right) = backend.single_channel_rotamer_scores(
-        "hbond", default_database, pose, r
-    )
+    _valid_types(pose, r)
+    fn = backend.single_channel_rotamer_scores
+    vals, (owners, left, right) = fn("hbond", default_database, pose, r)
     score = backend.term_renderer("hbond", default_database, pose, block_pairs=True)()
     coords = to_numpy(pose.coords).copy()
-    rc, ps, bs, offs = (
-        to_numpy(getattr(r, k))
-        for k in ("coords", "pose_for_rot", "block_ind_for_rot", "coord_offset_for_rot")
+    rc, ps, bs, offs = _np(
+        r, "coords pose_for_rot block_ind_for_rot coord_offset_for_rot"
     )
     sts = to_numpy(pose.block_coord_offset)
     cnts = to_numpy(pose.packed_block_types.n_atoms)[to_numpy(pose.block_type_ind)]
@@ -408,65 +390,55 @@ def test_hbond_rotamer_scores_match_block_pairs(
 @pytest.fixture(params=[False, True])
 def ownership(request, backend, api, ubq_pdb, default_database, device):
     """Compare each sampler on fresh chemistry before sharing the same pose."""
-    resolver = backend.dunbrack_tables(default_database)
-    mapping = resolver.all_table_indices.copy()
+    res = backend.dunbrack_tables(default_database)
+    mp = res.all_table_indices.copy()
     if backend.framework == "torch":
-        mapping.loc["XIL"] = mapping.loc["ILE"]
+        mp.loc["XIL"] = mp.loc["ILE"]
     else:
-        mapping["XIL"] = mapping["ILE"]
-    pair = (
-        api.pack.DunbrackChiSampler(attr.evolve(resolver, all_table_indices=mapping)),
-        api.pack.DunbrackChiSampler(resolver),
-    )
+        mp["XIL"] = mp["ILE"]
+    dun = api.pack.DunbrackChiSampler
+    pair = (dun(attr.evolve(res, all_table_indices=mp)), dun(res))
     if request.param:
         pair = pair[::-1]
 
-    def build(pose, selected, masks=None):
-        if masks is not None:
-            masks = [*masks, None]
-        task = rotamer_task(pose, (*selected, FixedAAChiSampler()), masks=masks)
-        _, rotamers = api.pack.build_rotamers(pose, task, default_database.chemical)
-        results = []
+    def build(pose, sel, masks=None):
+        ms = None if masks is None else [*masks, None]
+        task = rotamer_task(pose, (*sel, FixedAAChiSampler()), masks=ms)
+        _, rots = _build(api, pose, task, default_database)
         types = to_numpy(pose.block_type_ind)
-        for p, block in np.argwhere(np.isin(types, target_types(pose))):
-            bt = pose.packed_block_types.active_block_types[types[p, block]]
-            first = int(rotamers.rot_offset_for_block[p, block])
-            n = int(rotamers.n_rots_for_block[p, block])
-            starts = rotamers.coord_offset_for_rot[first : first + n]
-            results.append(
-                rotamers.coords[starts[:, None] + backend.xp.arange(bt.n_atoms)]
-            )
-        return results
+        out = []
+        for p, blk in np.argwhere(np.isin(types, target_types(pose))):
+            bt = pose.packed_block_types.active_block_types[types[p, blk]]
+            st = int(rots.rot_offset_for_block[p, blk])
+            n = int(rots.n_rots_for_block[p, blk])
+            offs = rots.coord_offset_for_rot[st : st + n]
+            out.append(rots.coords[offs[:, None] + backend.xp.arange(bt.n_atoms)])
+        return out
 
-    expected = []
-    for s in pair:
-        fresh, _ = own_chi_pose(ubq_pdb, device, gapped=True)
-        expected.append(build(fresh, [s])[0])
-    assert all(len(c) > 0 for c in expected)
-    return pair, build, expected
+    exp = [build(own_chi_pose(ubq_pdb, device, gapped=True)[0], [s])[0] for s in pair]
+    assert all(len(c) > 0 for c in exp)
+    return pair, build, exp
 
 
 def test_sampler_switch_preserves_fresh_copy_geometry(
     ownership, ubq_pdb, device, backend
 ):
-    pair, build, expected = ownership
+    pair, build, exp = ownership
     shared, _ = own_chi_pose(ubq_pdb, device, gapped=True)
-    for index in (0, 1, 0, 1):
-        backend.assert_close(
-            build(shared, [pair[index]])[0], expected[index], rtol=0, atol=2e-5
-        )
+    for i in (0, 1, 0, 1):
+        backend.assert_close(build(shared, [pair[i]])[0], exp[i], rtol=0, atol=2e-5)
 
 
 def test_same_sampler_class_can_have_different_ownership_in_one_task(
     ownership, ubq_pdb, device, backend
 ):
-    pair, build, expected = ownership
+    pair, build, exp = ownership
     shared2, _ = own_chi_pose(ubq_pdb, device, gapped=True, n_poses=2)
     first = np.zeros(shared2.block_type_ind.shape, dtype=bool)
     first[0] = True
-    actual = build(shared2, pair, [backend.array(first), backend.array(~first)])
-    for got, want in zip(actual, expected, strict=True):
-        backend.assert_close(got, want, rtol=0, atol=2e-5)
+    got = build(shared2, pair, [backend.array(first), backend.array(~first)])
+    for a, b in zip(got, exp, strict=True):
+        backend.assert_close(a, b, rtol=0, atol=2e-5)
 
 
 def test_copy_source_is_union_of_nonnested_regions(device, backend):
@@ -474,14 +446,12 @@ def test_copy_source_is_union_of_nonnested_regions(device, backend):
         from tmol.pack.rotamer._samplers import _find_unique_fingerprints as pack
     else:
         pack = prepare_pbt_atom_copy_plan
-
     toks = [AtomFingerprint(0, i, 0, 6) for i in range(3)]
 
     def fp(ats):
         sel = tuple(toks[i] for i in ats)
-        return MCFingerprint(
-            np.array(ats, dtype=np.int32), sel, sel, {toks[i]: i for i in ats}
-        )
+        m = {toks[i]: i for i in ats}
+        return MCFingerprint(np.array(ats, np.int32), sel, sel, m)
 
     rt = SimpleNamespace(
         mc_fingerprints={"left": fp([0, 1]), "right": fp([0, 2])},
@@ -498,35 +468,30 @@ def test_copy_source_is_union_of_nonnested_regions(device, backend):
 def test_new_equivalent_instances_reuse_tensors_without_retaining_old_samplers(
     ubq_pdb, default_database, device, backend, api
 ):
-    pose, _ = own_chi_pose(ubq_pdb, device, gapped=True)
-    pbt = pose.packed_block_types
+    pbt = own_chi_pose(ubq_pdb, device, gapped=True)[0].packed_block_types
+    is_torch = backend.framework == "torch"
 
     def ann(cur):
-        if backend.framework == "torch":
+        if is_torch:
             from tmol.pack.rotamer._build_rotamers import _annotate_everything
 
             _annotate_everything(default_database.chemical, cur, pbt)
         else:
             api.pack.prepare_atom_copy_plan(pbt, cur)
 
-    def ptr(a):
-        return (
-            a.data_ptr() if backend.framework == "torch" else a.unsafe_buffer_pointer()
-        )
-
+    fields = ("atom_mapping", "source_atom_mapping", "source_fingerprint")
     refs, ptrs = [], None
     for _ in range(12):
-        cur = (
-            get_runtime().dunbrack_sampler(default_database, device=device),
-            FixedAAChiSampler(),
-        )
+        cur = (_dun(default_database, device), FixedAAChiSampler())
         refs.extend(weakref.ref(s) for s in cur)
         ann(cur)
         cached = pbt.mc_fingerprints
-        obs = tuple(
-            ptr(getattr(cached, n))
-            for n in ("atom_mapping", "source_atom_mapping", "source_fingerprint")
+        pfn = (
+            (lambda a: a.data_ptr())
+            if is_torch
+            else (lambda a: a.unsafe_buffer_pointer())
         )
+        obs = tuple(pfn(getattr(cached, n)) for n in fields)
         if ptrs is not None:
             assert obs == ptrs
         ptrs = obs
@@ -543,37 +508,30 @@ def test_fingerprint_chemical_identity_and_source_expiry(
     ubq_pdb, default_database, device, residue_ops, samplers
 ):
     pose2, _ = own_chi_pose(ubq_pdb, device, gapped=True)
-    rt = next(
-        bt
-        for bt in pose2.packed_block_types.active_block_types
-        if bt.base_name == "XIL"
-    )
+    bts = pose2.packed_block_types.active_block_types
+    rt = next(b for b in bts if b.base_name == "XIL")
     residue_ops.annotate(rt)
     s, chem = samplers[0], default_database.chemical
     ca_t = rt.atoms[rt.atom_to_idx["CA"]].atom_type
-    chg = attr.evolve(
-        chem,
-        atom_types=tuple(
-            attr.evolve(at, element="N") if at.name == ca_t else at
-            for at in chem.atom_types
-        ),
-    )
+    ats_mod = [
+        attr.evolve(a, element="N") if a.name == ca_t else a for a in chem.atom_types
+    ]
+    chg = attr.evolve(chem, atom_types=tuple(ats_mod))
     obs, objs = [], []
     for db in (chem, chg, chem):
-        annotate_residue_type_with_sampler_fingerprints(rt, (s,), db)
+        annotate_fps(rt, (s,), db)
         cached = rt.mc_fingerprints[s.sampler_name()]
-        ats, fps, _ = residue_ops.mainchain(
-            rt, s.first_sc_atoms_for_residue_type(rt), db
-        )
+        roots = s.first_sc_atoms_for_residue_type(rt)
+        ats, fps, _ = residue_ops.mainchain(rt, roots, db)
         assert_array_equal(cached.mc_ats, ats)
         assert cached.fingerprint == tuple(sorted(fps))
         obs.append(cached.fingerprint)
         objs.append(cached)
     assert objs[0] is objs[2] and objs[0] is not objs[1]
-    assert obs[0] != obs[1] and obs[0] == obs[2]
+    assert obs[0] == obs[2] and obs[0] != obs[1]
     priv = attr.evolve(chem)
     ref = weakref.ref(priv)
-    annotate_residue_type_with_sampler_fingerprints(rt, (s,), priv)
+    annotate_fps(rt, (s,), priv)
     del priv
     gc.collect()
     assert ref() is None
@@ -586,33 +544,28 @@ def test_sampler_without_any_buildable_types_needs_no_copy_plan(
     res = backend.dunbrack_tables(default_database)
     emp = res.all_table_indices.iloc[:0].copy() if backend.framework == "torch" else {}
     s = api.pack.DunbrackChiSampler(attr.evolve(res, all_table_indices=emp))
-    assert not any(
-        s.defines_rotamers_for_residue_type(bt)
-        for bt in pose.packed_block_types.active_block_types
-    )
+    bts = pose.packed_block_types.active_block_types
+    assert not any(s.defines_rotamers_for_residue_type(bt) for bt in bts)
     _, r = _build(api, pose, rotamer_task(pose, [s]), default_database)
-    assert (
-        np.isfinite(to_numpy(r.coords)).all()
-        and (to_numpy(r.n_rots_for_block) == 1).all()
-    )
+    assert np.isfinite(to_numpy(r.coords)).all()
+    assert (to_numpy(r.n_rots_for_block) == 1).all()
 
 
-_LEU_FPS = tuple(
-    AtomFingerprint(*t)
-    for t in (
-        (0, 0, 0, 7), (1, 0, 0, 6), (2, 0, 0, 6),
-        (2, 1, 0, 8), (0, 1, 0, 1), (1, 1, 1, 1),
-    )
-)  # fmt: skip
+_LEU_TUPLES = (
+    (0, 0, 0, 7),
+    (1, 0, 0, 6),
+    (2, 0, 0, 6),
+    (2, 1, 0, 8),
+    (0, 1, 0, 1),
+    (1, 1, 1, 1),
+)
+_LEU_FPS = tuple(AtomFingerprint(*t) for t in _LEU_TUPLES)
 
 
-def _assert_leucine_fingerprints(leu_rt, non_sc_ats, fingerprints):
-    gold = np.array(
-        sorted(leu_rt.atom_to_idx[a] for a in ("N", "CA", "C", "HA", "H", "O")),
-        np.int32,
-    )
-    np.testing.assert_equal(gold, non_sc_ats)
-    assert fingerprints == _LEU_FPS
+def _leu_ok(rt, non_sc, fps):
+    idx = sorted(rt.atom_to_idx[a] for a in ("N", "CA", "C", "HA", "H", "O"))
+    np.testing.assert_equal(np.array(idx, np.int32), non_sc)
+    assert fps == _LEU_FPS
 
 
 @pytest.fixture
@@ -623,16 +576,15 @@ def leucine(fresh_default_restype_set, residue_ops):
 
 
 def test_identify_sidechain_atoms_from_roots(leucine, residue_ops):
-    def atoms_fn(*roots):
+    def atoms(*roots):
         return residue_ops.sidechain(leucine, [leucine.atom_to_idx[r] for r in roots])
 
-    sel = atoms_fn("CB")
+    sel = atoms("CB")
     for roots in (("CB", "CG", "CB"), ("CG", "CB", "CD1")):
-        assert_array_equal(atoms_fn(*roots), sel)
+        assert_array_equal(atoms(*roots), sel)
     names = np.array([at.name for at in leucine.atoms])
-    assert set(names[sel != 0]) == set(
-        "CB HB2 HB3 CG HG CD1 HD11 HD12 HD13 CD2 HD21 HD22 HD23".split()
-    )
+    exp = "CB HB2 HB3 CG HG CD1 HD11 HD12 HD13 CD2 HD21 HD22 HD23".split()
+    assert set(names[sel != 0]) == set(exp)
 
 
 def test_create_non_sidechain_fingerprint(leucine, residue_ops, default_database):
@@ -643,31 +595,28 @@ def test_create_non_sidechain_fingerprint(leucine, residue_ops, default_database
     ats, fps, _ = residue_ops.non_sidechain(
         leucine, par, sel, default_database.chemical
     )
-    _assert_leucine_fingerprints(leucine, ats, fps)
+    _leu_ok(leucine, ats, fps)
 
 
 def test_create_non_sc_fingerprint_smoke(
     fresh_default_restype_set, residue_ops, default_database
 ):
+    chem = default_database.chemical
     for aa in CANONICAL:
         rt = fresh_default_restype_set.restype_map[aa][0]
         residue_ops.annotate(rt)
-        residue_ops.mainchain(
-            rt, ("HA3" if rt.name == "GLY" else "CB",), default_database.chemical
-        )
+        residue_ops.mainchain(rt, ("HA3" if rt.name == "GLY" else "CB",), chem)
 
 
 def test_annotate_rt_w_mainchain_fingerprint(leucine, samplers, default_database):
     dun = samplers[0]
-    annotate_residue_type_with_sampler_fingerprints(
-        leucine, [dun], default_database.chemical
-    )
+    annotate_fps(leucine, [dun], default_database.chemical)
     assert (
         hasattr(leucine, "mc_fingerprints")
         and dun.sampler_name() in leucine.mc_fingerprints
     )
     mc_fp = leucine.mc_fingerprints[dun.sampler_name()]
-    _assert_leucine_fingerprints(leucine, mc_fp.mc_ats, mc_fp.mc_at_fingerprints)
+    _leu_ok(leucine, mc_fp.mc_ats, mc_fp.mc_at_fingerprints)
     assert mc_fp.fingerprint == (
         AtomFingerprint(0, 0, 0, 7),
         AtomFingerprint(0, 1, 0, 1),
@@ -684,39 +633,36 @@ def test_single_atom_plp_backbone_preserves_chirality(
     from tests.core.io.atomworks import hydrogens_on
     from tmol_core.ligand._polymer_profile import _cap_polymer_profile
     from tmol_core.ligand._preparation import _prepare_polymer_residue
-    from tmol_core.ligand._registry import (
-        _inject_ligand_preparations,
-        _rebuild_canonical_ordering,
-    )
+    from tmol_core.ligand import _registry as reg
 
-    arr = api.atom_array_from_file(
-        data_path("atomworks_regressions", "plp_cap_5t4j.cif.zst")
-    )
+    path = data_path("atomworks_regressions", "plp_cap_5t4j.cif.zst")
+    arr = api.atom_array_from_file(path)
     src = arr[arr.res_name == "PLP"]
     assert "O4A" not in set(src.atom_name)
+    prof = _cap_polymer_profile(src, "C4A", default_database.chemical)
+    co = reg._rebuild_canonical_ordering(default_database)
     prep = _prepare_polymer_residue(
         src,
-        _rebuild_canonical_ordering(default_database),
+        co,
         default_database,
         connection_atoms={"C4A"},
-        profile=_cap_polymer_profile(src, "C4A", default_database.chemical),
+        profile=prof,
         conformer_execution=conformer_execution,
         seed=20260909,
     )
-    chem = _inject_ligand_preparations(default_database, [prep]).chemical
+    chem = reg._inject_ligand_preparations(default_database, [prep]).chemical
     rts = api.chemical.ResidueTypeSet.from_database(chem).residue_types
     plp = next(rt for rt in rts if rt.name == "PLP")
     assert plp.properties.polymer.mainchain_atoms == ("C4A",)
     residue_ops.annotate(plp)
     orig = residue_ops.mainchain(plp, (), chem)[1]
-    assert len(set(orig)) == plp.n_atoms
     mc_h = hydrogens_on(plp, "C4A")
-    assert len(mc_h) == 2
+    assert len(set(orig)) == plp.n_atoms and len(mc_h) == 2
     assert {orig[plp.atom_to_idx[n]].chirality for n in mc_h} == {1, 2}
     with monkeypatch.context() as patch:
         patch.setattr(plp, "ideal_coords", plp.ideal_coords * [-1, 1, 1])
         mir = residue_ops.mainchain(plp, (), chem)[1]
-    for a, b in zip(orig, mir):
+    for a, b in zip(orig, mir, strict=True):
         assert b.chirality == (
             3 - a.chirality if a.chirality in (1, 2) else a.chirality
         )
@@ -725,26 +671,24 @@ def test_single_atom_plp_backbone_preserves_chirality(
 def test_merge_fingerprints(
     api, device, default_database, fresh_default_restype_set, samplers, residue_ops
 ):
-    rts, nms = fresh_default_restype_set, CANONICAL.copy()
+    rts, chem, nms = (
+        fresh_default_restype_set,
+        default_database.chemical,
+        CANONICAL.copy(),
+    )
     nms.insert(nms.index("HIS") + 1, "HIS_D")
     res = [next(rt for rt in rts.residue_types if rt.name == aa) for aa in nms]
     for rt in res:
         residue_ops.annotate(rt)
-        annotate_residue_type_with_sampler_fingerprints(
-            rt, samplers, default_database.chemical
-        )
-    pbt = api.PackedBlockTypes.from_restype_list(
-        default_database.chemical, rts, res, device=device
-    )
+        annotate_fps(rt, samplers, chem)
+    pbt = api.PackedBlockTypes.from_restype_list(chem, rts, res, device=device)
     residue_ops.merge(pbt)
     pkd = pbt.mc_fingerprints
     residue_ops.merge(pbt)
     assert pbt.mc_fingerprints is pkd and pkd.atom_mapping.shape == (2, 3, 21, 6)
     dun, fixed = samplers
     assert all(s.sampler_name() in pkd.sampler_mapping for s in samplers)
-    mp, src, fps = map(
-        to_numpy, (pkd.atom_mapping, pkd.source_atom_mapping, pkd.source_fingerprint)
-    )
+    mp, src, fps = _np(pkd, "atom_mapping source_atom_mapping source_fingerprint")
     ats = {"PRO": ["N", "CA", "HA", "C", "O"], "GLY": ["N", "H", "CA", "C", "O"]}
     for i, orig in enumerate(res):
         exp = ats.get(orig.name, ["N", "H", "CA", "HA", "C", "O"])
@@ -770,7 +714,5 @@ def test_merge_fingerprints(
 )
 def test_sweep_entry_builds_with_opth(fixture, api, device):
     arr = api.atom_array_from_file(data_path("sweep_regressions", f"{fixture}.cif.zst"))
-    ps = api.pose_stack_from_atom_array(
-        arr, device=device, prepare_ligands=True, optimize_hydrogens=True
-    )
-    assert np.isfinite(to_numpy(ps.coords)).all()
+    kw = dict(device=device, prepare_ligands=True, optimize_hydrogens=True)
+    assert np.isfinite(to_numpy(api.pose_stack_from_atom_array(arr, **kw).coords)).all()

@@ -16,10 +16,7 @@ class EdgeType(enum.IntEnum):
     chemical = enum.auto()
 
 
-_POLYMER = int(EdgeType.polymer)
-_JUMP = int(EdgeType.jump)
-_ROOT_JUMP = int(EdgeType.root_jump)
-_CHEMICAL = int(EdgeType.chemical)
+_POLYMER, _JUMP, _ROOT_JUMP, _CHEMICAL = map(int, EdgeType)
 
 
 def _nonpolymeric_kinematic_mask(up_c, down_c, kinematic_c, n_conn, max_slots):
@@ -39,15 +36,13 @@ def _nonpolymeric_kinematic_mask(up_c, down_c, kinematic_c, n_conn, max_slots):
 def _emit_chains(chains, bti_p, chain_id_p, chem_parent):
     """Emit fold-forest edge records for ordered polymer chains."""
     branch_blocks = {r for r, _, _ in chem_parent.values()} if chem_parent else None
-    result = []
-    jump_idx = 0
+    result, jump_idx = [], 0
     for ci, (start, end) in enumerate(chains):
         if chem_parent and ci in chem_parent:
             parent_res, parent_conn, entry = chem_parent[ci]
             result.append([_CHEMICAL, parent_res, entry, parent_conn])
         else:
-            entry = start
-            prev = start - 1
+            entry, prev = start, start - 1
             if prev >= 0 and bti_p[prev] >= 0 and chain_id_p[prev] == chain_id_p[start]:
                 result.append([_JUMP, prev, start, jump_idx])
                 jump_idx += 1
@@ -94,7 +89,6 @@ def _chains_from_general_polymer(real_mask, valid_r, valid_s, n_res):
     for r in numpy.flatnonzero(real_mask).tolist():
         if visited[r]:
             continue
-        # Unvisited cycles are encountered at their lowest-index residue.
         cur = r
         while not visited[cur]:
             visited[cur] = 1
@@ -106,28 +100,12 @@ def _chains_from_general_polymer(real_mask, valid_r, valid_s, n_res):
 
 
 def _build_pose_fold_forest(
-    bti_p,
-    irc_p,
-    up_c,
-    down_c,
-    kinematic_c,
-    n_conn,
-    chain_id_p,
-    *,
-    nonpoly_kin=None,
+    bti_p, irc_p, up_c, down_c, kinematic_c, n_conn, chain_id_p, *, nonpoly_kin=None
 ):
-    """Build fold forest edges for a single pose from its chemical connectivity.
+    """Build ``[type, start, end, jump_idx]`` fold-forest edges for a single pose.
 
-    Backbone (up/down) connections give a disjoint union of simple paths
-    (linear chains) and simple cycles (C->N cyclisation). Every other
-    kinematic connection is a chemical bond joining two such chains and
-    becomes a chemical edge; non-kinematic bonds (disulfides, metal-ligand
-    bonds) are left to close on their own.
-
-    Cyclic polymers are broken at the bond entering the lowest-index residue;
-    that bond is dropped so the result remains a valid spanning forest.
-
-    Returns a list of ``[type, start, end, jump_idx]`` integer lists.
+    Backbone up/down bonds form paths and cycles (broken at the lowest-index
+    residue); remaining kinematic bonds become chemical edges.
     """
     if not (bti_p >= 0).any():
         return []
@@ -144,12 +122,7 @@ def _build_pose_fold_forest(
 
 
 def _chemical_spanning_forest(
-    chains,
-    poly_succ_arr,
-    irc_p,
-    real_mask,
-    nonpoly_kin,
-    bt_safe,
+    chains, poly_succ_arr, irc_p, real_mask, nonpoly_kin, bt_safe
 ):
     """Which chemical bond, if any, builds each polymer chain.
 
@@ -157,8 +130,7 @@ def _chemical_spanning_forest(
     spanned breadth-first from each component's lowest-index chain. Returns a
     map from chain index to ``(parent_res, parent_conn, child_res)``.
     """
-    c_lim = nonpoly_kin.shape[1]
-    partners = irc_p[:, :c_lim, 0]
+    partners = irc_p[:, : nonpoly_kin.shape[1], 0]
     cand = real_mask[:, None] & nonpoly_kin[bt_safe] & (partners >= 0)
     if not cand.any():
         return {}
@@ -168,12 +140,9 @@ def _chemical_spanning_forest(
     valid_p = real_mask[ps]
     if not valid_p.any():
         return {}
-    rs = rs[valid_p].tolist()
-    cs = cs[valid_p].tolist()
-    ps = ps[valid_p].tolist()
+    rs, cs, ps = rs[valid_p].tolist(), cs[valid_p].tolist(), ps[valid_p].tolist()
 
-    n_res = len(real_mask)
-    chain_of = [-1] * n_res
+    chain_of = [-1] * len(real_mask)
     if poly_succ_arr is None:
         for ci, (start, end) in enumerate(chains):
             chain_of[start : end + 1] = [ci] * (end - start + 1)
@@ -191,13 +160,11 @@ def _chemical_spanning_forest(
     for r, c, partner in zip(rs, cs, ps):
         incident[chain_of[r]].append((r, c, partner))
 
-    chem_parent = {}
-    seen = bytearray(len(chains))
+    chem_parent, seen = {}, bytearray(len(chains))
     for ci in range(len(chains)):
         if seen[ci]:
             continue
-        seen[ci] = 1
-        queue = [ci]
+        seen[ci], queue = 1, [ci]
         for cur in queue:
             for r, c, partner in incident[cur]:
                 child = chain_of[partner]
@@ -217,12 +184,9 @@ def _batch_pose_edges(
     real_mask = bti >= 0
     bt_safe = numpy.where(real_mask, bti, 0)
     uc_r = up_c[bt_safe]
+    p_idx, r_idx = numpy.arange(n_poses)[:, None], numpy.arange(n_res)[None, :]
     uc_safe = numpy.maximum(uc_r, 0)
-
-    p_idx = numpy.arange(n_poses)[:, None]
-    r_idx = numpy.arange(n_res)[None, :]
-    succ_raw = irc[p_idx, r_idx, uc_safe, 0]
-    succ_cs = irc[p_idx, r_idx, uc_safe, 1]
+    succ_raw, succ_cs = irc[p_idx, r_idx, uc_safe, 0], irc[p_idx, r_idx, uc_safe, 1]
     s_safe = numpy.maximum(succ_raw, 0)
     dc_s = down_c[bt_safe[p_idx, s_safe]]
 
@@ -237,8 +201,7 @@ def _batch_pose_edges(
 
     has_pred = numpy.zeros((n_poses, n_res), dtype=bool)
     has_pred[:, 1:] = valid[:, :-1]
-    start_mask = real_mask & ~has_pred
-    end_mask = real_mask & ~valid
+    start_mask, end_mask = real_mask & ~has_pred, real_mask & ~valid
 
     if nonpoly_kin is None:
         nonpoly_kin = _nonpolymeric_kinematic_mask(
@@ -260,12 +223,7 @@ def _batch_pose_edges(
             )
         chem_parent = (
             _chemical_spanning_forest(
-                chains,
-                poly_succ_arr,
-                irc[p],
-                real_mask[p],
-                nonpoly_kin,
-                bt_safe[p],
+                chains, poly_succ_arr, irc[p], real_mask[p], nonpoly_kin, bt_safe[p]
             )
             if has_nonpoly
             else {}
@@ -314,12 +272,11 @@ class FoldForest:
             irc = numpy.full((*bti.shape, 1, 2), -1, dtype=irc.dtype)
 
         n_poses, n_res = bti.shape
-        if n_res and (bti >= 0).any():
-            all_pose_edges = _batch_pose_edges(
-                bti, irc, chain_id, up_c, down_c, kinematic_c, n_conn
-            )
-        else:
-            all_pose_edges = [[] for _ in range(n_poses)]
+        all_pose_edges = (
+            _batch_pose_edges(bti, irc, chain_id, up_c, down_c, kinematic_c, n_conn)
+            if n_res and (bti >= 0).any()
+            else [[] for _ in range(n_poses)]
+        )
         lengths = list(map(len, all_pose_edges))
         max_n_edges = max(lengths, default=1)
         edges = numpy.full((n_poses, max_n_edges, 4), -1, dtype=numpy.int64)
@@ -346,28 +303,7 @@ class FoldForest:
 
         be = backend_for_array(pose_stack.block_type_ind)
         block_types = be.to_numpy(pose_stack.block_type_ind)
-        if chain_id is None:
-            if be.name == "torch":
-                chain_id_arr = be.to_numpy(pose_stack.chain_id)
-            else:
-                info = getattr(pose_stack, "pdb_info", None)
-                if info is not None and len(info.chain_labels) == len(block_types):
-                    chain_id_arr = numpy.full(block_types.shape, None, dtype=object)
-                    for pose, labels in enumerate(info.chain_labels):
-                        real = numpy.flatnonzero(block_types[pose] >= 0)
-                        needed = int(real[-1]) + 1 if len(real) else 0
-                        if len(labels) < needed or len(labels) > block_types.shape[1]:
-                            raise ValueError(
-                                "pose chain metadata does not match its block layout"
-                            )
-                        chain_id_arr[pose, : len(labels)] = labels
-                elif getattr(pose_stack, "_chain_id", None) is not None:
-                    chain_id_arr = be.to_numpy(pose_stack._chain_id)
-                else:
-                    raise ValueError(
-                        "chain_id is required when pose chain metadata is absent"
-                    )
-        else:
+        if chain_id is not None:
             chain_id_arr = (
                 be.to_numpy(chain_id)
                 if be.is_array(chain_id)
@@ -375,6 +311,24 @@ class FoldForest:
             )
             if chain_id_arr.shape != block_types.shape:
                 raise ValueError("chain_id must have shape (poses, blocks)")
+        elif be.name == "torch":
+            chain_id_arr = be.to_numpy(pose_stack.chain_id)
+        elif (info := getattr(pose_stack, "pdb_info", None)) is not None and len(
+            info.chain_labels
+        ) == len(block_types):
+            chain_id_arr = numpy.full(block_types.shape, None, dtype=object)
+            for pose, labels in enumerate(info.chain_labels):
+                real = numpy.flatnonzero(block_types[pose] >= 0)
+                needed = int(real[-1]) + 1 if len(real) else 0
+                if len(labels) < needed or len(labels) > block_types.shape[1]:
+                    raise ValueError(
+                        "pose chain metadata does not match its block layout"
+                    )
+                chain_id_arr[pose, : len(labels)] = labels
+        elif (pose_cid := getattr(pose_stack, "_chain_id", None)) is not None:
+            chain_id_arr = be.to_numpy(pose_cid)
+        else:
+            raise ValueError("chain_id is required when pose chain metadata is absent")
         if be.name != "torch" and any(
             label is None for label in chain_id_arr[block_types >= 0]
         ):
@@ -406,11 +360,12 @@ class FoldForest:
         else:
             cached = getattr(pbt, "_fold_forest_connections", None)
             if cached is None:
-                host = getattr(pbt, "_host_data", None)
-                if host is not None:
-                    down = host.down_conn_inds
-                    up = host.up_conn_inds
-                    n_conn = host.n_conn
+                if (host := getattr(pbt, "_host_data", None)) is not None:
+                    down, up, n_conn = (
+                        host.down_conn_inds,
+                        host.up_conn_inds,
+                        host.n_conn,
+                    )
                 else:
                     down, up = PackedBlockTypesData.join_polymeric_connections(
                         pbt.active_block_types

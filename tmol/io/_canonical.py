@@ -145,11 +145,8 @@ def _parse_pdb(pdb_lines) -> pandas.DataFrame:
             model_breaks.append(False)
             model_names.append(model_name)
     entries = numpy.empty(len(atom_lines), dtype=atom_record_dtype)
-    if atom_lines:
-        for field, sl, conv in _PDB_FIELD_SLICES:
-            entries[field] = [
-                s[sl] if conv is None else conv(s[sl]) for s in atom_lines
-            ]
+    for field, sl, conv in _PDB_FIELD_SLICES:
+        entries[field] = [s[sl] if conv is None else conv(s[sl]) for s in atom_lines]
     c_brk = numpy.array(chain_breaks, dtype=bool)
     c_brk[:-1][entries["chain"][:-1] != entries["chain"][1:]] = True
     m_brk = numpy.array(model_breaks, dtype=bool)
@@ -239,21 +236,17 @@ def _canonical_form_from_atom_records(
     chain_labels = numpy.full(shape, "", dtype=object)
     atom_occupancy = numpy.ones(atom_shape, dtype=numpy.float32)
     atom_b_factor = numpy.zeros(atom_shape, dtype=numpy.float32)
-    types = {
-        name: i for i, name in enumerate(canonical_ordering.restype_io_equiv_classes)
-    }
-    atom_maps = canonical_ordering.restypes_atom_index_mapping
+    co = canonical_ordering
+    rt_map = {n: i for i, n in enumerate(co.restype_io_equiv_classes)}
+    atom_maps = co.restypes_atom_index_mapping
     for row in rows:
         m = models[row.modeli]
         r = residues[m][row.chain, row.resi, row.insert]
-        name = canonical_ordering.resolve_name3(row.resn)
-        rt = types.get(name, -1)
+        name = co.resolve_name3(row.resn)
+        rt = rt_map.get(name, -1)
         res_types[m, r], chain_id[m, r] = rt, chains[m][row.chaini]
-        chain_labels[m, r], res_labels[m, r], res_ins_codes[m, r] = (
-            row.chain,
-            row.resi,
-            row.insert,
-        )
+        chain_labels[m, r] = row.chain
+        res_labels[m, r], res_ins_codes[m, r] = row.resi, row.insert
         if rt >= 0 and (idx := atom_maps[name].get(row.atomn.strip())) is not None:
             coords[m, r, idx] = (row.x, row.y, row.z)
             atom_occupancy[m, r, idx], atom_b_factor[m, r, idx] = row.occupancy, row.b
@@ -296,7 +289,7 @@ def _atom_records_from_pose_stack(
     pose_stack: PoseStack, merge_fragments: bool = True
 ) -> numpy.ndarray:
     pbt, info = pose_stack.packed_block_types, pose_stack.pdb_info
-    n_atoms, chain_id64, block_type_ind64, coords, offsets = _numpy_from_tensors(
+    n_atoms, *pose_np = _numpy_from_tensors(
         pbt.n_atoms,
         pose_stack.chain_id64,
         pose_stack.block_type_ind64,
@@ -307,10 +300,7 @@ def _atom_records_from_pose_stack(
         pbt.active_block_types,
         n_atoms,
         pbt.max_n_atoms,
-        chain_id64,
-        block_type_ind64,
-        coords,
-        offsets,
+        *pose_np,
         info.residue_labels,
         info.residue_insertion_codes,
         info.chain_labels,
@@ -357,12 +347,9 @@ def _declared_connections(co: CanonicalOrdering, pose_stack: PoseStack):
                 endpoints = atom_slot(bt, conn), atom_slot(other, p_conn)
                 bonds.append((pose, res, endpoints[0], int(partner), endpoints[1]))
 
+    dev = pose_stack.device
     return tuple(
-        (
-            torch.tensor(rows, dtype=torch.int64, device=pose_stack.device)
-            if rows
-            else None
-        )
+        torch.tensor(rows, dtype=torch.int64, device=dev) if rows else None
         for rows in (sites, coordination, bonds)
     )
 
@@ -407,10 +394,8 @@ def _canonical_form_from_pose_stack(
     )
     disulfides = drows[drows[:, 1] < drows[:, 2]]
     up_p, up_r, up_partner = _conn_partners(pose_stack, types, pbt.up_conn_inds)
-    is_closure = (up_partner != -1) & (up_partner != up_r + 1)
-    cyclic_bonds = torch.stack(
-        (up_p[is_closure], up_r[is_closure], up_partner[is_closure]), dim=1
-    )
+    urows = torch.stack((up_p, up_r, up_partner), dim=1)
+    cyclic_bonds = urows[(up_partner != -1) & (up_partner != up_r + 1)]
 
     if chain_id is None:
         chain_id = torch.tensor(

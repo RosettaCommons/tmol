@@ -215,3 +215,184 @@ def test_structure_export_bond_edge_cases_and_aromatic_matching():
         q2 = [0, 0]
         _solve_aromatic_charges(bt_pair, atypes, {0: {1}, 1: {0}}, degs, q2)
         assert q2 == exp
+
+
+def test_with_metals_rejoined_preserves_multi_metal_sites_and_bonds():
+    """Rejoining 2+ metals to the same component preserves all metals, order, and bonds."""
+    from tmol_core.io.structure_export import _with_metals_rejoined
+
+    single = int(biotite.structure.BondType.SINGLE)
+    coord = int(biotite.structure.BondType.COORDINATION)
+
+    # Chain A: HIS 10 + bridging ligand LIG 200 + 3 split FE ions (blocks 2, 3, 4).
+    # Chain B: CYS 5 + ligand ZNL 300 + intervening ASP 6 + 2 split ZN ions (blocks 8, 9)
+    #          + unmatched MG ion (block 10).
+    specs = [
+        ("A", 10, "", "HIS", "NE2", "N", False, 0),
+        ("A", 200, "", "LIG", "C1", "C", True, 1),
+        ("A", 200, "", "LIG", "O1", "O", True, 1),
+        ("A", 200, "", "LIG", "O2", "O", True, 1),
+        ("A", 201, "", "FE", "FE", "FE", True, 2),
+        ("A", 202, "", "FE", "FE", "FE", True, 3),
+        ("A", 203, "", "FE", "FE", "FE", True, 4),
+        ("B", 5, "", "CYS", "SG", "S", False, 5),
+        ("B", 300, "A", "ZNL", "C1", "C", True, 6),
+        ("B", 300, "A", "ZNL", "S1", "S", True, 6),
+        ("B", 300, "A", "ZNL", "S2", "S", True, 6),
+        ("B", 6, "", "ASP", "OD1", "O", False, 7),
+        ("B", 301, "", "ZN", "ZN", "ZN", True, 8),
+        ("B", 302, "", "ZN", "ZN", "ZN", True, 9),
+        ("B", 303, "", "MG", "MG", "MG", True, 10),
+    ]
+    n = len(specs)
+    arr = biotite.structure.AtomArray(n)
+    arr.chain_id = numpy.array([s[0] for s in specs])
+    arr.res_id = numpy.array([s[1] for s in specs])
+    arr.ins_code = numpy.array([s[2] for s in specs])
+    arr.res_name = numpy.array([s[3] for s in specs])
+    arr.atom_name = numpy.array([s[4] for s in specs])
+    arr.element = numpy.array([s[5] for s in specs])
+    arr.hetero = numpy.array([s[6] for s in specs], dtype=bool)
+    arr.coord = numpy.arange(3 * n, dtype=numpy.float32).reshape(n, 3)
+    bfa = numpy.array([s[7] for s in specs], dtype=numpy.int64)
+
+    bond_rows = [
+        (1, 2, single),  # LIG C1-O1
+        (1, 3, single),  # LIG C1-O2
+        (2, 4, coord),  # O1-FE1 (becomes SINGLE)
+        (3, 4, coord),  # O2-FE1 (becomes SINGLE)
+        (3, 5, coord),  # O2-FE2 (becomes SINGLE)
+        (2, 6, coord),  # O1-FE3 (becomes SINGLE)
+        (4, 5, coord),  # FE1-FE2 inside LIG (becomes SINGLE)
+        (0, 4, coord),  # HIS:NE2-FE1 (stays COORDINATION)
+        (0, 5, coord),  # HIS:NE2-FE2 (stays COORDINATION)
+        (8, 9, single),  # ZNL C1-S1
+        (8, 10, single),  # ZNL C1-S2
+        (9, 12, coord),  # S1-ZN1 (becomes SINGLE)
+        (10, 13, coord),  # S2-ZN2 (becomes SINGLE)
+        (12, 13, coord),  # ZN1-ZN2 inside ZNL (becomes SINGLE)
+        (7, 12, coord),  # CYS:SG-ZN1 (stays COORDINATION)
+        (11, 13, coord),  # ASP:OD1-ZN2 (stays COORDINATION)
+    ]
+    arr.bonds = biotite.structure.BondList(n, numpy.array(bond_rows, dtype=numpy.int64))
+
+    origins = numpy.array(
+        [
+            None,
+            None,
+            (200, "", "LIG", "FE1"),
+            (200, "", "LIG", "FE2"),
+            (200, "", "LIG", "FE3"),
+            None,
+            None,
+            None,
+            (300, "A", "ZNL", "ZN1"),
+            (300, "A", "ZNL", "ZN2"),
+            (999, "", "ABSENT", "MG1"),
+        ],
+        dtype=object,
+    )
+
+    out, out_bfa = _with_metals_rejoined(arr.copy(), bfa, origins)
+    assert out.array_length() == n
+    assert out_bfa.tolist() == [0, 1, 1, 1, 2, 3, 4, 5, 6, 6, 6, 8, 9, 7, 10]
+    assert list(
+        zip(
+            out.chain_id.tolist(),
+            out.res_id.tolist(),
+            out.ins_code.tolist(),
+            out.res_name.tolist(),
+            out.atom_name.tolist(),
+            out.hetero.tolist(),
+        )
+    ) == [
+        ("A", 10, "", "HIS", "NE2", False),
+        ("A", 200, "", "LIG", "C1", True),
+        ("A", 200, "", "LIG", "O1", True),
+        ("A", 200, "", "LIG", "O2", True),
+        ("A", 200, "", "LIG", "FE1", True),
+        ("A", 200, "", "LIG", "FE2", True),
+        ("A", 200, "", "LIG", "FE3", True),
+        ("B", 5, "", "CYS", "SG", False),
+        ("B", 300, "A", "ZNL", "C1", True),
+        ("B", 300, "A", "ZNL", "S1", True),
+        ("B", 300, "A", "ZNL", "S2", True),
+        ("B", 300, "A", "ZNL", "ZN1", True),
+        ("B", 300, "A", "ZNL", "ZN2", True),
+        ("B", 6, "", "ASP", "OD1", False),
+        ("B", 303, "", "MG", "MG", True),
+    ]
+
+    def key(i):
+        return (out.chain_id[i], int(out.res_id[i]), out.res_name[i], out.atom_name[i])
+
+    got_bonds = {
+        (frozenset((key(i), key(j))), int(t)) for i, j, t in out.bonds.as_array()
+    }
+    assert len(got_bonds) == len(bond_rows)
+    for a, b, exp_t in (
+        (("A", 200, "LIG", "O1"), ("A", 200, "LIG", "FE1"), single),
+        (("A", 200, "LIG", "O2"), ("A", 200, "LIG", "FE2"), single),
+        (("A", 200, "LIG", "O1"), ("A", 200, "LIG", "FE3"), single),
+        (("A", 200, "LIG", "FE1"), ("A", 200, "LIG", "FE2"), single),
+        (("A", 10, "HIS", "NE2"), ("A", 200, "LIG", "FE1"), coord),
+        (("A", 10, "HIS", "NE2"), ("A", 200, "LIG", "FE2"), coord),
+        (("B", 300, "ZNL", "S1"), ("B", 300, "ZNL", "ZN1"), single),
+        (("B", 300, "ZNL", "S2"), ("B", 300, "ZNL", "ZN2"), single),
+        (("B", 300, "ZNL", "ZN1"), ("B", 300, "ZNL", "ZN2"), single),
+        (("B", 5, "CYS", "SG"), ("B", 300, "ZNL", "ZN1"), coord),
+        (("B", 6, "ASP", "OD1"), ("B", 300, "ZNL", "ZN2"), coord),
+    ):
+        assert (frozenset((a, b)), exp_t) in got_bonds
+
+    # Multi-pose AtomArrayStack preserves all atoms and exact per-pose coordinates.
+    stack = biotite.structure.stack([arr.copy(), arr.copy()])
+    stack.coord[1] += 100.0
+    out_stack, out_stack_bfa = _with_metals_rejoined(stack, bfa, origins)
+    expected_order = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 13, 11, 14]
+    assert out_stack.array_length() == n
+    assert out_stack_bfa.tolist() == out_bfa.tolist()
+    numpy.testing.assert_array_equal(out_stack.coord[0], arr.coord[expected_order])
+    numpy.testing.assert_array_equal(
+        out_stack.coord[1], arr.coord[expected_order] + 100.0
+    )
+
+    # Malformed origins (present or absent) after valid origins raise ValueError before mutation.
+    for bad_origin in (
+        (999, "", "ABSENT"),
+        (1, 2, 3),
+        42,
+        "abcd",
+        ("bad-id", "", "LIG", "FE2"),
+        ("A", "bad-id", "", "FE2"),
+    ):
+        for bad_origins in (
+            numpy.array([*origins.tolist(), bad_origin], dtype=object),
+            numpy.array(
+                [origins[0], origins[1], origins[2], bad_origin, *origins[4:].tolist()],
+                dtype=object,
+            ),
+        ):
+            arr_untouched = arr.copy()
+            with pytest.raises(ValueError):
+                _with_metals_rejoined(arr_untouched, bfa, bad_origins)
+            assert arr_untouched.res_id.tolist() == arr.res_id.tolist()
+            assert arr_untouched.res_name.tolist() == arr.res_name.tolist()
+            assert arr_untouched.atom_name.tolist() == arr.atom_name.tolist()
+            assert arr_untouched.ins_code.tolist() == arr.ins_code.tolist()
+            assert arr_untouched.hetero.tolist() == arr.hetero.tolist()
+            numpy.testing.assert_array_equal(
+                arr_untouched.bonds.as_array(), arr.bonds.as_array()
+            )
+
+    # structure.bonds is None rejoins metals cleanly without AttributeError or partial mutation.
+    arr_no_bonds = arr.copy()
+    arr_no_bonds.bonds = None
+    out_nb, out_nb_bfa = _with_metals_rejoined(arr_no_bonds, bfa, origins)
+    assert out_nb.bonds is None
+    assert out_nb.array_length() == n
+    assert out_nb_bfa.tolist() == out_bfa.tolist()
+    assert out_nb.res_id.tolist() == out.res_id.tolist()
+    assert out_nb.res_name.tolist() == out.res_name.tolist()
+    assert out_nb.atom_name.tolist() == out.atom_name.tolist()
+    assert out_nb.hetero.tolist() == out.hetero.tolist()

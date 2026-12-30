@@ -4,10 +4,10 @@ import dataclasses
 
 import cattr
 import numpy as np
-from numpy.testing import assert_array_equal
 import pytest
 from attrs import evolve
 from networkx.algorithms import isomorphism as iso
+from numpy.testing import assert_array_equal
 
 import tmol_core.chemical as ch
 import tmol_core.chemical.atom_resolution as ar
@@ -273,7 +273,6 @@ def test_raw_residue_validation_diagnostics():
         '    atom "up" of (N, CA, C, up) is not a declared connection',
         residues=(bad_tor,),
     )
-
     ala = _legacy_residue("ALA")
     bad_conn = evolve(
         ala,
@@ -288,7 +287,6 @@ def test_raw_residue_validation_diagnostics():
         '    connection "up" with undeclared atom "CX"',
         residues=(bad_conn,),
     )
-
     errs = {"CB": {"name": "CX"}, "HB2": {"grand_parent": "CY"}}
     bad_ic = evolve(
         ala, icoors=tuple(evolve(i, **errs.get(i.name, {})) for i in ala.icoors)
@@ -317,36 +315,32 @@ def test_patch_vf2_tie_break_and_compiled_pattern_immutability():
     )
     gly_r = evolve(gly, bonds=tuple(reversed(gly.bonds)), icoors=ics)
     ca_mod = (evolve(_atom(gly, "CA"), name="<C1>"),)
-    rg_nx = pm.RestypeGraphBuilder(
-        {a.name: a.element for a in db.atom_types}
-    ).from_raw_res(gly_r)
+    el_map = {a.name: a.element for a in db.atom_types}
+    rg_nx = pm.RestypeGraphBuilder(el_map).from_raw_res(gly_r)
 
-    def _m(x, y):
+    def _node_match(x, y):
         return "element" not in y or "element" not in x or x["element"] == y["element"]
 
-    def _pg(v):
-        return _res(
-            _patched(db, residues=(gly_r,), variants=(v,)).residues,
-            f"GLY:{v.display_name}",
-        )
+    def _patch_gly(v):
+        res = _patched(db, residues=(gly_r,), variants=(v,)).residues
+        return _res(res, f"GLY:{v.display_name}")
 
+    attrs = ("d", "parent", "grand_parent", "great_grand_parent")
+    ua = tuple(ch.UnresolvedAtom(atom=a) for a in ("<H1>", "<C1>", "C", "O"))
     for pat in ("[H]C", "C[H]"):
         pg = read_smiles(pat, explicit_hydrogen=True, do_fill_valence=False)
-        first = next(
-            iso.GraphMatcher(rg_nx, pg, node_match=_m).subgraph_monomorphisms_iter()
-        )
+        matcher = iso.GraphMatcher(rg_nx, pg, node_match=_node_match)
+        first = next(matcher.subgraph_monomorphisms_iter())
         eh = next(a for a, n in first.items() if pg.nodes[n]["name"] == "H1")
         eic = next(ic for ic in gly_r.icoors if ic.name == eh)
 
-        p1 = _pg(
+        p1 = _patch_gly(
             _vt("stripH", "stripH", pat, remove_atoms=("<H1>",), modify_atoms=ca_mod)
         )
-        assert [
-            a.name for a in gly_r.atoms if a.name not in {x.name for x in p1.atoms}
-        ] == [eh]
+        kept = {x.name for x in p1.atoms}
+        assert [a.name for a in gly_r.atoms if a.name not in kept] == [eh]
 
-        ua = tuple(ch.UnresolvedAtom(atom=a) for a in ("<H1>", "<C1>", "C", "O"))
-        p2 = _pg(
+        p2 = _patch_gly(
             _vt(
                 "addTor",
                 "addTor",
@@ -358,7 +352,7 @@ def test_patch_vf2_tie_break_and_compiled_pattern_immutability():
         t = next(t for t in p2.torsions if t.name == "test_tor")
         assert [t.a.atom, t.b.atom, t.c.atom, t.d.atom] == [eh, "CA", "C", "O"]
 
-        p3 = _pg(
+        p3 = _patch_gly(
             _vt(
                 "addConn",
                 "addConn",
@@ -368,7 +362,6 @@ def test_patch_vf2_tie_break_and_compiled_pattern_immutability():
             )
         )
         ic_s = next(ic for ic in p3.icoors if ic.name == "side")
-        attrs = ("d", "parent", "grand_parent", "great_grand_parent")
         assert tuple(getattr(ic_s, k) for k in attrs) == tuple(
             getattr(eic, k) for k in attrs
         )
@@ -403,7 +396,7 @@ def test_patch_same_name_scoped_variants_and_retype_icoor_order():
     db = ch.ChemicalDatabase.get_default()
     gly, ala = _res(db.residues, "GLY"), _res(db.residues, "ALA")
 
-    def _sc(r, disp):
+    def _scoped(r, disp):
         return _vt(
             "same_name",
             disp,
@@ -412,7 +405,7 @@ def test_patch_same_name_scoped_variants_and_retype_icoor_order():
             applies_to=ch.VariantScope(base_names=(r.name,)),
         )
 
-    vg, va = _sc(gly, "G_ONLY"), _sc(ala, "A_ONLY")
+    vg, va = _scoped(gly, "G_ONLY"), _scoped(ala, "A_ONLY")
     nms = {
         r.name for r in _patched(db, residues=(gly, ala), variants=(vg, va)).residues
     }
@@ -423,12 +416,10 @@ def test_patch_same_name_scoped_variants_and_retype_icoor_order():
     ics[1] = evolve(ics[1], grand_parent="N", great_grand_parent="N")
     oi, ui = (next(i for i, ic in enumerate(ics) if ic.name == k) for k in ("O", "up"))
     ics[ui], ics[oi] = ics[oi], ics[ui]
-    p_ala = _res(
-        _patched(
-            db, residues=(evolve(ala, icoors=tuple(ics)),), variants=(va,)
-        ).residues,
-        "ALA:A_ONLY",
+    patched_ala = _patched(
+        db, residues=(evolve(ala, icoors=tuple(ics)),), variants=(va,)
     )
+    p_ala = _res(patched_ala.residues, "ALA:A_ONLY")
     pos = {ic.name: i for i, ic in enumerate(p_ala.icoors)}
     assert pos["up"] < pos["O"]
 
@@ -455,8 +446,9 @@ def test_ideal_coords_bit_exact_and_restypes_unshared_derived():
     )
     rt0 = rm.refined_from_raw(evolve(gly, torsions=(), properties=nmc))
     assert rt0.n_torsions == 0 and rt0.is_torsion_mc.shape == (0,)
+    gly_nmc = evolve(gly, properties=nmc)
     with pytest.raises(TypeError):
-        rm.refined_from_raw(evolve(gly, properties=nmc))
+        rm.refined_from_raw(gly_nmc)
 
     anc_l = _i32([[0, 0, 0], [0, 0, 0], [1, 0, 0], [2, 1, 0], [3, 2, 1], [4, 3, 2]])
     g_l = np.array(
@@ -475,8 +467,7 @@ def test_ideal_coords_bit_exact_and_restypes_unshared_derived():
         ic_mod._build_coords_sequential(anc_l, g_l),
     )
 
-    rts1 = rm.ResidueTypeSet.from_database(pdb)
-    rts2 = rm.ResidueTypeSet.from_database(pdb)
+    rts1, rts2 = (rm.ResidueTypeSet.from_database(pdb) for _ in range(2))
     rt1, rt2 = rts1.residue_types[0], rts2.residue_types[0]
     for f in (
         "coord_dtype",
@@ -553,31 +544,25 @@ def test_chemical_regressions_validation_cache_uaid_and_path_distance(monkeypatc
         np.zeros((2, 2, 3), np.int32),
         ala.n_atoms + lys.n_atoms,
     )
-    i_neg = ar.torsion_atom_indices(
-        [ala, lys],
-        [(0, 0, -1, "ala_last"), (0, 1, 0, "lys0"), (0, 1, -1, "lys_last")],
-        *m_args,
+
+    def _torsions(specs):
+        return ar.torsion_atom_indices([ala, lys], specs, *m_args)
+
+    i_neg = _torsions(
+        [(0, 0, -1, "ala_last"), (0, 1, 0, "lys0"), (0, 1, -1, "lys_last")]
     )
-    i_pos = ar.torsion_atom_indices(
-        [ala, lys],
+    i_pos = _torsions(
         [
             (0, 0, len(ala.torsions) - 1, "ala_last"),
             (0, 1, 0, "lys0"),
             (0, 1, len(lys.torsions) - 1, "lys_last"),
-        ],
-        *m_args,
+        ]
     )
     assert_array_equal(i_neg, i_pos)
     assert not np.all(i_neg[0] == -1)
     with pytest.raises(IndexError):
-        ar.torsion_atom_indices(
-            [ala, lys],
-            [
-                (0, 0, len(ala.torsions), "ala_oob"),
-                (0, 1, 0, "lys0"),
-                (0, 1, 1, "lys1"),
-            ],
-            *m_args,
+        _torsions(
+            [(0, 0, len(ala.torsions), "ala_oob"), (0, 1, 0, "lys0"), (0, 1, 1, "lys1")]
         )
 
     ref_db = evolve(pdb, residues=tuple(rts.residue_types[:2]))

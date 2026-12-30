@@ -1,7 +1,4 @@
-"""Detect nonstandard residues using input sequence and component annotations.
-
-Classification is independent of the bundled Chemical Component Dictionary.
-"""
+"""Detect nonstandard residues using input sequence and component annotations."""
 
 import logging
 from pathlib import Path
@@ -18,22 +15,10 @@ from rdkit.Chem import RWMol
 
 from tmol_core.chemical import ProtonationProperties
 from tmol_core.io.canonical_ordering import CanonicalOrdering
+from tmol_core.ligand import _input_repair as _ir, _mol2_reader as _m2r
 from tmol_core.ligand._graph_utils import _HYDROGEN_ELEMENTS
-from tmol_core.ligand._input_repair import (
-    _fit_missing_coordinates,
-    _infer_oxyacid_bonds,
-    _misplaced_hydrogens,
-    _normalize_radical_oxygens,
-)
+from tmol_core.ligand._input_repair import _fit_missing_coordinates
 from tmol_core.ligand._mol2_names import _apply_disambiguated_mol2_names
-from tmol_core.ligand._mol2_reader import (
-    _drop_mol2_atoms,
-    _iter_mol2_records,
-    _kekulize_with_charges,
-    _mol2_atom_rows,
-    _mol2_formal_charges,
-    _mol2_skeleton,
-)
 from tmol_core.ligand._rdkit_backend import (
     _source_atom_order_from_mapped_smiles,
     smiles_to_charged_mol2,
@@ -80,91 +65,227 @@ class NonStandardResidueInfo:
 
 
 def _ff_minimization_fingerprint(atom_array: struc.AtomArray) -> tuple:
-    """Compact chemistry and coordinate fingerprint for FF minimization reuse."""
     cats, bonds = atom_array.get_annotation_categories(), atom_array.bonds
-
-    def ann(name, dtype):
-        return (
-            np.ascontiguousarray(atom_array.get_annotation(name), dtype=dtype).tobytes()
-            if name in cats
-            else b""
-        )
-
+    coords = np.round(np.asarray(atom_array.coord, dtype=np.float64), 4) + 0.0
+    ann = atom_array.get_annotation
     return (
-        np.ascontiguousarray(
-            np.round(np.asarray(atom_array.coord, dtype=np.float64), 4) + 0.0,
-            dtype=np.float64,
-        ).tobytes(),
+        np.ascontiguousarray(coords, dtype=np.float64).tobytes(),
         tuple(map(str, atom_array.element)),
         bonds.as_array().tobytes() if bonds is not None else b"",
-        ann("charge", np.int64),
-        ann("tmol_aromatic", bool),
         *(
-            tuple(map(str, atom_array.get_annotation(n))) if n in cats else ()
+            np.ascontiguousarray(ann(n), dtype=dt).tobytes() if n in cats else b""
+            for n, dt in (("charge", np.int64), ("tmol_aromatic", bool))
+        ),
+        *(
+            tuple(map(str, ann(n))) if n in cats else ()
             for n in ("tmol_subtype", "tmol_source_subtype")
         ),
+    )
+
+
+def _ccd_reg(arr):
+    return getattr(arr, "_custom_ccd_registry", None)
+
+
+def _lookup_custom_ccd_template(reg, name: str):
+    if not reg:
+        return None
+    if name in reg:
+        return reg[name]
+    if not isinstance(name, str):
+        return None
+    norm = name.strip().upper()
+    matches = [k for k in reg if isinstance(k, str) and k.strip().upper() == norm]
+    if len(matches) > 1:
+        keys = ", ".join(map(repr, sorted(matches)))
+        raise ValueError(
+            f"Ambiguous custom CCD template lookup for {name!r}: matched {keys}"
+        )
+    return reg[matches[0]] if matches else None
+
+
+def _lookup_custom_ccd_templates(names, *registries):
+    regs = [r for r in registries if r]
+    if not regs or not len(names):
+        return None
+    spellings = sorted({str(n) for n in names})
+    resolved = [
+        next(
+            (t for r in regs if (t := _lookup_custom_ccd_template(r, s)) is not None),
+            None,
+        )
+        for s in spellings
+    ]
+    if any(t is not resolved[0] for t in resolved[1:]):
+        joined = ", ".join(map(repr, spellings))
+        raise ValueError(
+            f"Conflicting custom CCD templates for residue spellings {joined}"
+        )
+    return resolved[0]
+
+
+def _norm_element(el) -> str:
+    s = str(el).strip().capitalize()
+    return "H" if s in ("D", "T") else s
+
+
+def _match_atom_indices(
+    src_names, dst_names, src_elements=None, dst_elements=None
+) -> list[int | None]:
+    raw, dst_list = list(map(str, src_names)), list(map(str, dst_names))
+    use_elem = src_elements is not None and dst_elements is not None
+    src_el = [_norm_element(e) for e in src_elements] if use_elem else None
+    dst_el = [_norm_element(e) for e in dst_elements] if use_elem else None
+
+    def grouped(names, elems, *, strip=False, skip=()):
+        out_map: dict[object, list[int]] = {}
+        for idx, name in enumerate(names):
+            if idx not in skip:
+                nm = name.strip() if strip else name
+                out_map.setdefault((nm, elems[idx]) if use_elem else nm, []).append(idx)
+        return out_map
+
+    src_exact, dst_exact = grouped(raw, src_el), grouped(dst_list, dst_el)
+    out: list[int | None] = [None] * len(raw)
+    claimed: set[int] = set()
+    for key, sids in src_exact.items():
+        if len(sids) == 1 and len(dids := dst_exact.get(key, ())) == 1:
+            out[sids[0]] = dids[0]
+            claimed.add(dids[0])
+
+    unclaimed = grouped(dst_list, dst_el, strip=True, skip=claimed)
+    pending: dict[int, list[int]] = {}
+    for i, n in enumerate(raw):
+        if out[i] is not None:
+            continue
+        k = (n.strip(), src_el[i]) if use_elem else n.strip()
+        if not (matches := unclaimed.get(k)):
+            continue
+        if len(matches) == 1:
+            pending.setdefault(matches[0], []).append(i)
+        elif len(uniq := sorted({dst_list[j] for j in matches})) > 1:
+            raise ValueError(
+                f"Ambiguous atom name {n!r}: matched {', '.join(map(repr, uniq))}"
+            )
+    for dst_j, sids in pending.items():
+        if len(sids) == 1:
+            out[sids[0]] = dst_j
+    return out
+
+
+def _match_atoms(src: struc.AtomArray, dst: struc.AtomArray) -> list[int | None]:
+    return _match_atom_indices(src.atom_name, dst.atom_name, src.element, dst.element)
+
+
+def _match_atom_names(
+    src_names, dst_names, src_elements=None, dst_elements=None
+) -> list[str | None]:
+    dst_list = list(map(str, dst_names))
+    return [
+        None if j is None else dst_list[j]
+        for j in _match_atom_indices(src_names, dst_list, src_elements, dst_elements)
+    ]
+
+
+def _int_charge(atom_array: struc.AtomArray, idx: int = 0) -> int | None:
+    if "charge" not in atom_array.get_annotation_categories():
+        return None
+    val = atom_array.charge[idx]
+    if isinstance(val, (float, np.floating)) and not np.isfinite(val):
+        return None
+    try:
+        return int(val)
+    except (TypeError, ValueError):
+        return None
+
+
+def _leaving_atom_mask(tpl: struc.AtomArray) -> np.ndarray:
+    raw = np.asarray(tpl.get_annotation("is_leaving_atom"))
+    if raw.ndim != 1:
+        raise ValueError(
+            f"is_leaving_atom annotation must be 1D, got shape {raw.shape}"
+        )
+    if raw.dtype == np.bool_:
+        return raw
+    if raw.dtype.kind in ("i", "u") and ((raw == 0) | (raw == 1)).all():
+        return raw.astype(bool)
+    raise ValueError(
+        "is_leaving_atom annotation must contain boolean or 0/1 integer values, "
+        f"got dtype {raw.dtype}"
     )
 
 
 def _residue_chemistry_problem(
     atom_array: struc.AtomArray, residue: struc.AtomArray, *, covalently_linked: bool
 ) -> Optional[str]:
+    if not len(residue) or (
+        covalently_linked and len({str(n) for n in residue.res_name}) <= 1
+    ):
+        return None
+    raw = str(residue.res_name[0])
+    name = raw.strip()
+    tpl = _lookup_custom_ccd_templates(
+        residue.res_name, _ccd_reg(atom_array), _ccd_reg(residue)
+    )
     if covalently_linked:
         return None
-    raw_name = str(residue.res_name[0])
-    name = raw_name.strip()
     if len(residue) == 1:
-        cats = frozenset(residue.get_annotation_categories())
+        cats, get = residue.get_annotation_categories(), residue.get_annotation
 
         def _charge() -> int:
-            return int(residue.charge[0]) if "charge" in cats else 0
+            return 0 if (q := _int_charge(residue)) is None else q
 
         src = (
-            str(residue.get_annotation(_SOURCE_FORMAL_CHARGE_ANNOTATION)[0]).strip()
+            str(get(_SOURCE_FORMAL_CHARGE_ANNOTATION)[0]).strip()
             if _SOURCE_FORMAL_CHARGE_ANNOTATION in cats
             else ""
         )
-        atom_name = str(residue.atom_name[0]).strip()
+        aname = str(residue.atom_name[0]).strip()
         el = str(residue.element[0]).strip().capitalize()
-        specified = (
-            bool(residue.get_annotation(_FORMAL_CHARGE_SPECIFIED_ANNOTATION)[0])
+        spec = (
+            bool(get(_FORMAL_CHARGE_SPECIFIED_ANNOTATION)[0])
             if _FORMAL_CHARGE_SPECIFIED_ANNOTATION in cats
             else src not in ("", ".", "?") or _charge() != 0
         )
-        if not specified:
+        if not spec:
             return (
-                f"{name}: formal charge is unspecified for isolated {el} atom "
-                f"{atom_name}; no bond or hydrogen valence can establish its charge. "
-                "Supply _atom_site.pdbx_formal_charge or _chem_comp_atom.charge, use a "
+                f"{name}: formal charge is unspecified for isolated {el} atom {aname}; "
+                "no bond or hydrogen valence can establish its charge. Supply "
+                "_atom_site.pdbx_formal_charge or _chem_comp_atom.charge, use a "
                 "CCD component code, or load its prepared .tmol parameters"
             )
         if el in _HALOGEN_ELEMENTS and _charge() == 0:
-            src_q = int(src) if src.lstrip("+-").isdigit() else 0
-            tpl = getattr(atom_array, "_custom_ccd_registry", {}).get(name.upper())
+            try:
+                src_q = int(src)
+            except ValueError:
+                src_q = 0
+            ccd_q = (
+                _int_charge(tpl, int(sel[0]))
+                if tpl is not None
+                and len(sel := np.flatnonzero(tpl.atom_name.astype(str) == aname)) == 1
+                else None
+            )
             note = (
                 f", while the CCD component definition declares {ccd_q}"
-                if tpl is not None
-                and len(sel := np.flatnonzero(tpl.atom_name.astype(str) == atom_name))
-                == 1
-                and (ccd_q := int(tpl.charge[sel[0]])) != src_q
+                if ccd_q is not None and ccd_q != src_q
                 else ""
             )
             return (
-                f"{name}: source explicitly declares formal charge {src_q} "
-                f"for isolated {el}{note}. Neutral monatomic {el} "
-                "cannot be safely regenerated as an aqueous ligand because closed-shell "
-                "preparation may create HCl-like hydrogen-halide chemistry. Correct the "
-                "source formal charge, supply explicit HCl/hydrogen-halide chemistry, "
-                "provide prepared parameters with params_files, or skip the residue with "
-                "strict_ligands=False."
+                f"{name}: source explicitly declares formal charge {src_q} for isolated "
+                f"{el}{note}. Neutral monatomic {el} cannot be safely regenerated as an "
+                "aqueous ligand because closed-shell preparation may create HCl-like "
+                "hydrogen-halide chemistry. Correct the source formal charge, supply "
+                "explicit HCl/hydrogen-halide chemistry, provide prepared parameters "
+                "with params_files, or skip the residue with strict_ligands=False."
             )
-    if (tpl := getattr(residue, "_custom_ccd_registry", {}).get(raw_name)) is None:
+    if tpl is None:
         return None
     req = ~np.isin(tpl.element, ("H", "D", "T"))
     if "is_leaving_atom" in tpl.get_annotation_categories():
-        req &= ~tpl.is_leaving_atom
-    if missing := set(tpl.atom_name[req]) - set(residue.atom_name):
-        return f"{raw_name}: missing declared heavy atoms: {', '.join(sorted(missing))}"
+        req &= ~_leaving_atom_mask(tpl)
+    present = {j for j in _match_atoms(residue, tpl) if j is not None}
+    if miss := {str(tpl.atom_name[j]) for j in np.flatnonzero(req) if j not in present}:
+        return f"{raw}: missing declared heavy atoms: {', '.join(sorted(miss))}"
     return None
 
 
@@ -174,16 +295,46 @@ _RDKIT_TO_BIOTITE_BOND = {
 }
 
 
+class _ComponentTypeMap(dict):
+    __slots__ = ("_fallback",)
+
+    def __init__(self, exact: dict, fallback: dict) -> None:
+        super().__init__(exact)
+        self._fallback = fallback
+
+
+class _AmbiguousType(tuple):
+    pass
+
+
+def _raise_ctype_conflict(name: str, values) -> None:
+    raise ValueError(
+        f"Conflicting explicit chem_comp_type values for {name}: "
+        f"{', '.join(map(repr, values))}"
+    )
+
+
 def _get_chem_comp_type(
     res_name: str, chem_comp_types: Optional[dict] = None
 ) -> Optional[str]:
-    """Return the declared ``_chem_comp.type`` for ``res_name``, or None."""
-    declared = chem_comp_types.get(res_name.upper()) if chem_comp_types else None
+    if not chem_comp_types:
+        return None
+    table = (
+        chem_comp_types
+        if isinstance(chem_comp_types, _ComponentTypeMap)
+        else _normalize_explicit_component_types(chem_comp_types)
+    )
+    raw = str(res_name)
+    if raw in table:
+        declared = table[raw]
+    else:
+        norm = raw.strip().upper()
+        if isinstance(declared := table._fallback.get(norm), _AmbiguousType):
+            _raise_ctype_conflict(norm, declared)
     return declared.upper() if declared else None
 
 
 def _chem_comp_types_from_cif(cif_path) -> dict:
-    """Read ``_chem_comp.type`` for every component declared in ``cif_path``."""
     from atomworks.io.utils.io_utils import read_any
 
     types = {}
@@ -198,7 +349,6 @@ def _chem_comp_types_from_cif(cif_path) -> dict:
 
 
 def _strip_metals(mol: Chem.Mol) -> Chem.Mol:
-    """Remove metal atoms from an RDKit Mol."""
     metals = [
         a.GetIdx() for a in mol.GetAtoms() if a.GetSymbol().upper() in METAL_ELEMENTS
     ]
@@ -211,67 +361,49 @@ def _strip_metals(mol: Chem.Mol) -> Chem.Mol:
 
 
 def _rdkit_bond_to_biotite_type(bond: Chem.Bond) -> int:
-    """Map an RDKit bond to a Biotite ``BondType`` integer."""
-    btype = bond.GetBondType()
+    bt, cbt, sbt = bond.GetBondType(), Chem.BondType, struc.BondType
     if bond.GetIsAromatic():
-        if btype == Chem.BondType.SINGLE:
-            return int(struc.BondType.AROMATIC_SINGLE)
-        if btype == Chem.BondType.DOUBLE:
-            return int(struc.BondType.AROMATIC_DOUBLE)
-        return int(struc.BondType.AROMATIC)
-    return _RDKIT_TO_BIOTITE_BOND.get(btype, int(struc.BondType.ANY))
+        aro = {cbt.SINGLE: sbt.AROMATIC_SINGLE, cbt.DOUBLE: sbt.AROMATIC_DOUBLE}
+        return int(aro.get(bt, sbt.AROMATIC))
+    return _RDKIT_TO_BIOTITE_BOND.get(bt, int(sbt.ANY))
 
 
 def _infer_res_name_from_mol2(mol: Chem.Mol, fallback: str) -> str:
-    """Best-effort residue-name extraction from a Mol2-loaded RDKit Mol."""
-    return next(
-        (
-            subst
-            for atom in mol.GetAtoms()
-            if atom.HasProp("_TriposSubstName")
-            and (subst := atom.GetProp("_TriposSubstName").strip())
-        ),
-        fallback,
-    )
+    for a in mol.GetAtoms():
+        if a.HasProp("_TriposSubstName") and (
+            s := a.GetProp("_TriposSubstName").strip()
+        ):
+            return s
+    return fallback
 
 
 def _source_subtype_from_mol2_atom_type(mol2_type: str) -> str:
-    """Return the subtype suffix from Tripos atom type (e.g. ``C.ar`` -> ``ar``)."""
     parts = (mol2_type or "").split(".", 2)
     return parts[1] if len(parts) > 1 and parts[1] else "?"
 
 
 def _mol2_charge_model_from_text(mol2_text: str) -> str:
-    """Return the Tripos charge model from mol2 text (e.g. ``GASTEIGER``)."""
-    remaining = 0
-    for line in mol2_text.splitlines():
-        if not (stripped := line.strip()):
-            continue
-        if stripped.startswith("@<TRIPOS>MOLECULE"):
-            remaining = 4  # name, counts, molecule type, charge model
-        elif remaining:
-            if stripped.startswith("@<TRIPOS>"):
-                break
-            remaining -= 1
-            if not remaining:
-                return stripped.upper()
+    lines = [s for line in mol2_text.splitlines() if (s := line.strip())]
+    for i, s in enumerate(lines):
+        if s.startswith("@<TRIPOS>MOLECULE"):
+            tail = lines[i + 1 : i + 5]
+            if len(tail) == 4 and not any(t.startswith("@<TRIPOS>") for t in tail):
+                return tail[3].upper()
+            break
     return ""
 
 
 def _mol2_single_bond_ids(mol2_text: str) -> frozenset[frozenset[int]]:
-    """Literal single bonds, expressed as 1-based atom-row indices."""
     atom_ids, pairs = {}, []
-    for section, fields in _iter_mol2_records(mol2_text):
+    for section, fields in _m2r._iter_mol2_records(mol2_text):
         if section == "@<TRIPOS>ATOM":
             atom_ids[int(fields[0])] = len(atom_ids) + 1
         elif section == "@<TRIPOS>BOND" and len(fields) >= 4 and fields[3] == "1":
             try:
                 pairs.append((int(fields[1]), int(fields[2])))
             except ValueError:
-                continue
-    if atom_ids and (
-        missing := sorted({a for pair in pairs for a in pair} - set(atom_ids))
-    ):
+                pass
+    if atom_ids and (missing := sorted({a for p in pairs for a in p} - set(atom_ids))):
         raise ValueError(
             f"MOL2 bond records reference undeclared atom IDs {missing}; Tripos "
             "IDs need not be consecutive, so an unmatched ID is not an index"
@@ -288,11 +420,9 @@ _PREPARED_CHARGE_MODELS = frozenset(
 
 
 def _integer_charge(q: float) -> int | None:
-    return (
-        round(q)
-        if np.isfinite(q) and abs(q - round(q)) <= _MOL2_CHARGE_TOLERANCE
-        else None
-    )
+    if not np.isfinite(q):
+        return None
+    return r if abs(q - (r := round(q))) <= _MOL2_CHARGE_TOLERANCE else None
 
 
 def _charge_model_is_authoritative(model: str) -> bool:
@@ -303,37 +433,36 @@ def _charge_model_is_authoritative(model: str) -> bool:
 def _apply_mol2_metadata(mol, text):
     """Keep declared and synthesized charges separate to detect chemistry rewrites."""
     indices, declared, deloc, coords, atom_id = {}, {}, set(), [], None
-    for section, fields in _iter_mol2_records(text):
+    for section, f in _m2r._iter_mol2_records(text):
         if section == "@<TRIPOS>ATOM":
-            if (aid := int(fields[0])) in indices:
-                raise ValueError(f"Duplicate MOL2 atom ID {fields[0]}")
+            if (aid := int(f[0])) in indices:
+                raise ValueError(f"Duplicate MOL2 atom ID {f[0]}")
             idx = indices[aid] = len(indices)
             atom = mol.GetAtomWithIdx(idx)
-            coords.append([float(v) for v in fields[2:5]])
-            atom.SetProp("_TriposAtomName", fields[1])
-            atom.SetProp("_TriposAtomType", fields[5])
-            if len(fields) >= 9:
-                atom.SetDoubleProp("_TriposPartialCharge", float(fields[8]))
+            coords.append([float(v) for v in f[2:5]])
+            atom.SetProp("_TriposAtomName", f[1])
+            atom.SetProp("_TriposAtomType", f[5])
+            if len(f) >= 9:
+                atom.SetDoubleProp("_TriposPartialCharge", float(f[8]))
         elif section == "@<TRIPOS>BOND":
-            if fields[3] not in ("1", "2", "3", "4", "ar", "am"):
+            if f[3] not in ("1", "2", "3", "4", "ar", "am"):
                 raise ValueError(
-                    f"Undefined MOL2 bond order {fields[3]!r} between atom IDs "
-                    f"{fields[1]} and {fields[2]}; supply explicit chemical bond orders"
+                    f"Undefined MOL2 bond order {f[3]!r} between atom IDs "
+                    f"{f[1]} and {f[2]}; supply explicit chemical bond orders"
                 )
-            if fields[3] == "ar":
-                deloc.add(frozenset((indices[int(fields[1])], indices[int(fields[2])])))
+            if f[3] == "ar":
+                deloc.add(frozenset((indices[int(f[1])], indices[int(f[2])])))
         elif section == "@<TRIPOS>UNITY_ATOM_ATTR":
-            if fields[0] == "charge":
-                idx, charge = indices[atom_id], int(fields[1])
+            if f[0] == "charge":
+                idx, charge = indices[atom_id], int(f[1])
                 mol.GetAtomWithIdx(idx).SetFormalCharge(charge)
                 declared[idx] = charge
-            elif fields[0].isdigit():
-                atom_id = int(fields[0])
+            elif f[0].isdigit():
+                atom_id = int(f[0])
 
     mol.GetConformer().SetPositions(np.asarray(coords, dtype=np.float64))
-    del coords
     synthesized: dict = {}
-    _infer_oxyacid_bonds(mol, declared, deloc, synthesized)
+    _ir._infer_oxyacid_bonds(mol, declared, deloc, synthesized)
     for atom in mol.GetAtoms():
         if (
             (idx := atom.GetIdx()) not in declared
@@ -348,8 +477,7 @@ def _apply_mol2_metadata(mol, text):
 
 
 def nonstandard_residue_info_from_mol2(
-    mol2_path: str | Path,
-    res_name: str | None = None,
+    mol2_path: str | Path, res_name: str | None = None
 ) -> NonStandardResidueInfo:
     """Read a MOL2 ligand preserving Tripos aromaticity, subtypes and partial charges."""
     try:
@@ -372,12 +500,13 @@ def _nonstandard_residue_info_from_file(
         _normalize_non_ring_aromatic_bonds,
     )
 
-    mol = next(iter(Chem.SDMolSupplier(str(path), sanitize=False, removeHs=False)))
-    if mol is None:
+    sup = Chem.SDMolSupplier(str(path), sanitize=False, removeHs=False)
+    if (mol := next(iter(sup), None)) is None:
         raise ValueError(f"{path}: no readable molecule")
-    explicit_h = any(a.GetAtomicNum() == 1 for a in mol.GetAtoms())
+    atoms = list(mol.GetAtoms())
+    explicit_h = any(a.GetAtomicNum() == 1 for a in atoms)
     _normalize_non_ring_aromatic_bonds(mol)
-    for a in mol.GetAtoms():
+    for a in atoms:
         a.SetNoImplicit(explicit_h)
     mol.UpdatePropertyCache(strict=False)
     fix_charge_based_on_valence(mol)
@@ -399,24 +528,23 @@ def _oxyacid_aromatic_bonds(mol: Chem.Mol, types: list[str]) -> dict[int, list[i
 
 
 def _nonstandard_residue_info_from_mol2_block(  # noqa: C901
-    mol2_block: str,
-    res_name: str | None = None,
-    *,
-    repair_hydrogens: bool = True,
+    mol2_block: str, res_name: str | None = None, *, repair_hydrogens: bool = True
 ) -> NonStandardResidueInfo:
     """Read one MOL2 block. Disable hydrogen repair to retain generated atom order."""
     if mol2_block.count("@<TRIPOS>MOLECULE") != 1:
         raise ValueError("Expected exactly one MOL2 molecule record")
-    mol, rows = _mol2_skeleton(mol2_block), _mol2_atom_rows(mol2_block)
-    types = [r[5] for r in rows]
+
+    def parse(block: str):
+        m, r = _m2r._mol2_skeleton(block), _m2r._mol2_atom_rows(block)
+        return m, r, [row[5] for row in r]
+
+    mol, rows, types = parse(mol2_block)
     if repair_hydrogens:
-        declared_pre = _mol2_formal_charges(mol2_block)
-        for atom, row in zip(mol.GetAtoms(), rows):
-            atom.SetFormalCharge(declared_pre.get(int(row[0]), 0))
-        table = Chem.GetPeriodicTable()
+        pre, table = _m2r._mol2_formal_charges(mol2_block), Chem.GetPeriodicTable()
         oxy = {b for bs in _oxyacid_aromatic_bonds(mol, types).values() for b in bs}
         drop = set()
-        for atom in mol.GetAtoms():
+        for atom, row in zip(mol.GetAtoms(), rows):
+            atom.SetFormalCharge(pre.get(int(row[0]), 0))
             bonds = atom.GetBonds()
             if atom.GetAtomicNum() == 1 or any(
                 b.GetBondType() == Chem.BondType.AROMATIC and b.GetIdx() not in oxy
@@ -426,25 +554,26 @@ def _nonstandard_residue_info_from_mol2_block(  # noqa: C901
             val = int(round(sum(b.GetBondTypeAsDouble() for b in bonds)))
             allowed = [v for v in table.GetValenceList(atom.GetAtomicNum()) if v >= 0]
             if not (allowed and val == min(allowed) + 1):
-                drop.update(int(rows[i][0]) for i in _misplaced_hydrogens(atom, val))
+                drop.update(
+                    int(rows[i][0]) for i in _ir._misplaced_hydrogens(atom, val)
+                )
         if drop:
-            mol2_block = _drop_mol2_atoms(mol2_block, drop)
-            mol, rows = _mol2_skeleton(mol2_block), _mol2_atom_rows(mol2_block)
-            types = [r[5] for r in rows]
+            mol2_block = _m2r._drop_mol2_atoms(mol2_block, drop)
+            mol, rows, types = parse(mol2_block)
     declared, _ = _apply_mol2_metadata(mol, mol2_block)
-    oxyacids = _oxyacid_aromatic_bonds(mol, types)
+    oxyacids, atoms = _oxyacid_aromatic_bonds(mol, types), list(mol.GetAtoms())
     for idx, atom_type in enumerate(types):
         if atom_type == "N.4" and idx not in declared:
-            mol.GetAtomWithIdx(idx).SetFormalCharge(1)
+            atoms[idx].SetFormalCharge(1)
     prepared_net = None
     if _charge_model_is_authoritative(_mol2_charge_model_from_text(mol2_block)) and all(
-        a.HasProp("_TriposPartialCharge") for a in mol.GetAtoms()
+        a.HasProp("_TriposPartialCharge") for a in atoms
     ):
-        charges = [a.GetDoubleProp("_TriposPartialCharge") for a in mol.GetAtoms()]
+        charges = [a.GetDoubleProp("_TriposPartialCharge") for a in atoms]
         if (prepared_net := _integer_charge(sum(charges))) is not None:
-            for atom, q in zip(mol.GetAtoms(), charges):
+            for idx, (atom, q) in enumerate(zip(atoms, charges)):
                 if (
-                    (idx := atom.GetIdx()) not in declared
+                    idx not in declared
                     and atom.GetSymbol().upper() in METAL_ELEMENTS
                     and (charge := _integer_charge(q))
                 ):
@@ -453,7 +582,7 @@ def _nonstandard_residue_info_from_mol2_block(  # noqa: C901
     invalid = "MOL2 atom and bond types do not define a sanitizable chemical graph"
     correction = "supply corrected aromatic bond orders and protonation"
     try:
-        _kekulize_with_charges(mol, declared, prepared_net)
+        _m2r._kekulize_with_charges(mol, declared, prepared_net)
     except ValueError as error:
         raise ValueError(f"{invalid} ({error}); {correction}") from error
     for center, bonds in oxyacids.items():
@@ -490,76 +619,73 @@ def _nonstandard_residue_info_from_mol2_mol(
     if mol.GetNumConformers() == 0:
         raise ValueError(f"Mol2 input has no 3D coordinates: {source}")
     atom_names = _apply_disambiguated_mol2_names(mol)
-    n, coords = mol.GetNumAtoms(), mol.GetConformer().GetPositions()
-    elements, partial_charges = [], {}
-    formal, aromatic, subtypes = (
-        np.empty(n, dtype=np.int32),
-        np.empty(n, dtype=bool),
-        np.empty(n, dtype="U8"),
-    )
-    for i, a in enumerate(mol.GetAtoms()):
-        elements.append(a.GetSymbol())
-        formal[i] = a.GetFormalCharge()
-        sub = _source_subtype_from_mol2_atom_type(
-            a.GetProp("_TriposAtomType") if a.HasProp("_TriposAtomType") else ""
+    n, atoms = mol.GetNumAtoms(), list(mol.GetAtoms())
+    coords = mol.GetConformer().GetPositions()
+    elements = [a.GetSymbol() for a in atoms]
+    formal = np.fromiter((a.GetFormalCharge() for a in atoms), np.int32, n)
+    raw_sub = [
+        (
+            _source_subtype_from_mol2_atom_type(a.GetProp("_TriposAtomType"))
+            if a.HasProp("_TriposAtomType")
+            else "?"
         )
-        subtypes[i], aromatic[i] = sub, sub == "ar" or a.GetIsAromatic()
-        if a.HasProp("_TriposPartialCharge"):
-            partial_charges[atom_names[i]] = float(a.GetProp("_TriposPartialCharge"))
-
-    if res_name is None:
-        res_name = _infer_res_name_from_mol2(mol, fallback="L_1")
-    atom_array = struc.AtomArray(n)
-    atom_array.coord = coords
-    atom_array.atom_name = np.array(atom_names, dtype=str)
-    atom_array.element = np.array(elements, dtype="U4")
-    atom_array.res_name = np.full(n, res_name, dtype=f"U{max(1, len(res_name))}")
-    atom_array.chain_id = np.full(n, "A", dtype="U4")
-    atom_array.res_id = np.ones(n, dtype=np.int32)
-    atom_array.hetero = np.ones(n, dtype=bool)
-    atom_array.set_annotation("charge", formal)
-    atom_array.set_annotation("tmol_aromatic", aromatic)
-    atom_array.set_annotation("tmol_source_subtype", subtypes)
+        for a in atoms
+    ]
+    aromatic = np.fromiter(
+        (s == "ar" or a.GetIsAromatic() for s, a in zip(raw_sub, atoms)), bool, n
+    )
+    partial_charges = {
+        nm: a.GetDoubleProp("_TriposPartialCharge")
+        for nm, a in zip(atom_names, atoms)
+        if a.HasProp("_TriposPartialCharge")
+    }
+    res_name = _infer_res_name_from_mol2(mol, "L_1") if res_name is None else res_name
+    arr = struc.AtomArray(n)
+    arr.coord, arr.atom_name = coords, np.array(atom_names, dtype=str)
+    arr.element = np.array(elements, dtype="U4")
+    arr.res_name = np.full(n, res_name, dtype=f"U{max(1, len(res_name))}")
+    arr.chain_id = np.full(n, "A", dtype="U4")
+    arr.res_id, arr.hetero = np.ones(n, dtype=np.int32), np.ones(n, dtype=bool)
+    arr.set_annotation("charge", formal)
+    arr.set_annotation("tmol_aromatic", aromatic)
+    arr.set_annotation("tmol_source_subtype", np.array(raw_sub, dtype="U8"))
 
     kekule = Chem.Mol(mol)
     try:
         Chem.Kekulize(kekule, clearAromaticFlags=False)
     except Chem.KekulizeException:
         kekule = mol
-    atom_array.bonds = struc.BondList(
-        n,
-        np.asarray(
-            [
-                (b.GetBeginAtomIdx(), b.GetEndAtomIdx(), _rdkit_bond_to_biotite_type(b))
-                for b in kekule.GetBonds()
-            ],
-            dtype=np.int32,
-        ).reshape(-1, 3),
-    )
-    del kekule
+    bl = [
+        (b.GetBeginAtomIdx(), b.GetEndAtomIdx(), _rdkit_bond_to_biotite_type(b))
+        for b in kekule.GetBonds()
+    ]
+    arr.bonds = struc.BondList(n, np.asarray(bl, dtype=np.int32).reshape(-1, 3))
     complete = Chem.Mol(mol)
     for a in complete.GetAtoms():
         a.SetNoImplicit(False)
     complete.UpdatePropertyCache(strict=False)
-    use_input = not any(
+    ok_h = not any(
         a.GetNumImplicitHs() or a.GetNumRadicalElectrons() for a in complete.GetAtoms()
-    ) and prepared_net in (0, Chem.GetFormalCharge(mol))
-    del complete
+    )
+    use_input = ok_h and prepared_net in (0, Chem.GetFormalCharge(mol))
+    orig_single = (
+        frozenset(
+            frozenset((atom_names[i - 1], atom_names[j - 1]))
+            for i, j in single_bond_ids
+            if 1 <= i <= n and 1 <= j <= n
+        )
+        or None
+    )
     return NonStandardResidueInfo(
         res_name,
         "UNKNOWN",
         tuple(atom_names),
         tuple(elements),
         coords,
-        atom_array,
+        arr,
         partial_charges=partial_charges if use_input else None,
         protonate=not use_input,
-        original_single_bonds=frozenset(
-            frozenset((atom_names[i - 1], atom_names[j - 1]))
-            for i, j in single_bond_ids
-            if 1 <= i <= n and 1 <= j <= n
-        )
-        or None,
+        original_single_bonds=orig_single,
         source_atom_order=tuple(i for i, e in enumerate(elements) if e != "H"),
     )
 
@@ -568,7 +694,7 @@ def _normalize_radical_oxygens_in_smiles(smiles: str) -> str:
     """Convert bare radical oxygens (``[O]``) to anions and reject other radicals."""
     if (mol := Chem.MolFromSmiles(smiles)) is None:
         return smiles
-    fixed = _normalize_radical_oxygens(mol)
+    fixed = _ir._normalize_radical_oxygens(mol)
     if any(a.GetNumRadicalElectrons() for a in fixed.GetAtoms()):
         raise ValueError("Open-shell ligands are unsupported")
     return smiles if fixed is mol else Chem.MolToSmiles(fixed)
@@ -597,32 +723,28 @@ def nonstandard_residue_info_from_smiles_via_mol2(
     protonate: bool = True,
     conformer_execution: ConformerExecution | None = None,
 ) -> NonStandardResidueInfo:
-    """Build ``NonStandardResidueInfo`` from ``smiles`` via the charged-mol2 pipeline.
-
-    Raises:
-        ValueError: If no charged mol2 can be built for ``smiles``.
-    """
+    """Build ``NonStandardResidueInfo`` from ``smiles`` via the charged-mol2 pipeline."""
     smiles = _normalize_radical_oxygens_in_smiles(smiles)
-    prep_smiles = _dimorphite_protonate_smiles(smiles, ph) if protonate else smiles
-    source_order = _source_atom_order_from_mapped_smiles(prep_smiles)
-    generated = smiles_to_charged_mol2(
-        prep_smiles, seed=seed, conformer_execution=conformer_execution
+    prep = _dimorphite_protonate_smiles(smiles, ph) if protonate else smiles
+    order = _source_atom_order_from_mapped_smiles(prep)
+    gen = smiles_to_charged_mol2(
+        prep, seed=seed, conformer_execution=conformer_execution
     )
     info = _nonstandard_residue_info_from_mol2_block(
-        generated.mol2, res_name=res_name, repair_hydrogens=False
+        gen.mol2, res_name=res_name, repair_hydrogens=False
     )
     info.atom_array.set_annotation(
-        "charge", np.array(generated.formal_charges, dtype=np.int8)
+        "charge", np.array(gen.formal_charges, dtype=np.int8)
     )
     result = attr.evolve(
         info,
-        source_atom_order=source_order,
+        source_atom_order=order,
         protonation=ProtonationProperties(
             (), "neutral", pH=float(ph), method="dimorphite" if protonate else "input"
         ),
-        partial_charges=dict(zip(info.atom_array.atom_name, generated.partial_charges)),
+        partial_charges=dict(zip(info.atom_array.atom_name, gen.partial_charges)),
     )
-    if generated.ff_converged:
+    if gen.ff_converged:
         object.__setattr__(
             result,
             "_ff_minimized_fingerprint",
@@ -631,11 +753,28 @@ def nonstandard_residue_info_from_smiles_via_mol2(
     return result
 
 
+def _normalize_explicit_component_types(explicit) -> _ComponentTypeMap:
+    exact, grouped = {}, {}
+    for k, v in ({} if explicit is None else explicit).items():
+        val = v.strip().upper() if isinstance(v, str) else v
+        exact[k] = val
+        if isinstance(k, str) and val not in (
+            vals := grouped.setdefault(k.strip().upper(), [])
+        ):
+            vals.append(val)
+    fallback = {
+        norm: vals[0] if len(vals) == 1 else _AmbiguousType(sorted(vals, key=str))
+        for norm, vals in grouped.items()
+    }
+    return _ComponentTypeMap(exact, fallback)
+
+
 def _component_types_from_annotations(atom_array, explicit=None):
     """Reject conflicting component types unless an explicit mapping overrides them."""
-    result = dict(explicit or {})
-    if "chem_comp_type" not in atom_array.get_annotation_categories() or not len(
-        atom_array
+    result = _normalize_explicit_component_types(explicit)
+    if (
+        not len(atom_array)
+        or "chem_comp_type" not in atom_array.get_annotation_categories()
     ):
         return result
     names = atom_array.res_name.astype(str)
@@ -646,14 +785,13 @@ def _component_types_from_annotations(atom_array, explicit=None):
         set(zip(names[starts].tolist(), values[starts].tolist()))
     ):
         name, value = name.strip().upper(), value.strip().upper()
-        if not value or value in {".", "?", "UNKNOWN"} or name in result:
+        if not value or value in {".", "?", "UNKNOWN"} or name in result._fallback:
             continue
-        if (previous := declared.setdefault(name, value)) != value:
+        if (prev := declared.setdefault(name, value)) != value:
             raise ValueError(
-                f"Conflicting chem_comp_type annotations for {name}: "
-                f"{previous!r} and {value!r}"
+                f"Conflicting chem_comp_type annotations for {name}: {prev!r} and {value!r}"
             )
-    return {**declared, **result}
+    return _ComponentTypeMap({**declared, **result}, {**declared, **result._fallback})
 
 
 def _heavy_atom_counts(atom_array, starts):
@@ -667,54 +805,59 @@ def _detect_nonstandard_residues(
 ) -> list[NonStandardResidueInfo]:
     """Return one representative per unknown residue name in input order."""
     chem_comp_types = _component_types_from_annotations(atom_array, chem_comp_types)
-    known_names = set(canonical_ordering.restype_io_equiv_classes) | SKIP_RESIDUES
-    boundaries = struc.get_residue_starts(atom_array, add_exclusive_stop=True)
-    residue_starts = boundaries[:-1]
-    unknown, residue_names = {}, atom_array.res_name
-    for i, start in enumerate(residue_starts):
-        raw_name = residue_names[start]
-        if (name := raw_name.strip()) not in known_names:
-            first_name, copies = unknown.setdefault(name, (raw_name, []))
-            if raw_name == first_name:
+    known = set(canonical_ordering.restype_io_equiv_classes) | SKIP_RESIDUES
+    bounds = struc.get_residue_starts(atom_array, add_exclusive_stop=True)
+    starts, unknown, rnames = bounds[:-1], {}, atom_array.res_name
+    for i, (start, stop) in enumerate(zip(starts, bounds[1:])):
+        raw = str(rnames[start])
+        if (name := raw.strip()) not in known:
+            first, copies, spellings = unknown.setdefault(name, (raw, [], set()))
+            spellings.update(map(str, rnames[start:stop]))
+            if raw == first:
                 copies.append(i)
     if not unknown:
         return []
-    heavy_counts = _heavy_atom_counts(atom_array, residue_starts)
+    resolved_types = {}
+    for res_name, (_, _, spellings) in unknown.items():
+        ctypes = {
+            _get_chem_comp_type(r, chem_comp_types) or "UNKNOWN"
+            for r in sorted(spellings)
+        }
+        if len(ctypes) > 1:
+            _raise_ctype_conflict(res_name.upper(), sorted(ctypes, key=str))
+        resolved_types[res_name] = next(iter(ctypes))
+    heavy = _heavy_atom_counts(atom_array, starts)
     polymer_names = _polymer_entity_residues(atom_array)
     partners_by_name = _cross_residue_partners(atom_array, by_name=True)
     results: list[NonStandardResidueInfo] = []
-    for res_name, (_, copies) in unknown.items():
+    for res_name, (_, copies, spellings) in unknown.items():
         partners = partners_by_name.get(res_name, {})
-        connections = frozenset(partners)
+        conns, linked = frozenset(partners), bool(partners)
         sub = _select_copy(
-            atom_array,
-            boundaries,
-            np.asarray(copies),
-            connections,
-            heavy_counts,
-            residue_starts[copies[0]],
+            atom_array, bounds, np.asarray(copies), conns, heavy, starts[copies[0]]
         )
-        component_type = _get_chem_comp_type(res_name, chem_comp_types) or "UNKNOWN"
-        linked = bool(connections)
-        in_polymer = None if polymer_names is None else res_name in polymer_names
+        if len(spellings) > 1:
+            _lookup_custom_ccd_templates(spellings, _ccd_reg(atom_array), _ccd_reg(sub))
+        ctype = resolved_types[res_name]
+        in_poly = None if polymer_names is None else res_name in polymer_names
         logger.info(
             "Detected non-standard residue %s (declared type: %s, polymer entity: %s, %d atoms)",
             res_name,
-            component_type,
-            "unstated" if in_polymer is None else in_polymer,
+            ctype,
+            "unstated" if in_poly is None else in_poly,
             len(sub),
         )
         results.append(
             NonStandardResidueInfo(
                 res_name,
-                component_type,
+                ctype,
                 tuple(sub.atom_name),
                 tuple(sub.element),
                 sub.coord.copy(),
                 sub,
                 covalently_linked=linked,
-                connection_atom_names=connections,
-                in_polymer_entity=in_polymer,
+                connection_atom_names=conns,
+                in_polymer_entity=in_poly,
                 connection_partners={a: frozenset(s) for a, s in partners.items()},
                 chemistry_problem=_residue_chemistry_problem(
                     atom_array, sub, covalently_linked=linked
@@ -724,104 +867,224 @@ def _detect_nonstandard_residues(
     return results
 
 
+def _copy_registry(dst: struc.AtomArray, reg) -> None:
+    if reg is not None and (
+        not hasattr(dst, "_custom_ccd_registry") or dst._custom_ccd_registry is reg
+    ):
+        dst._custom_ccd_registry = dict(reg)
+
+
 def _representative_instance(
     atom_array, residue_starts, start, connection_atoms=(), heavy_counts=None
 ):
-    boundaries = np.append(residue_starts, atom_array.array_length())
+    rs, bounds = residue_starts, np.append(residue_starts, atom_array.array_length())
     counts = (
-        _heavy_atom_counts(atom_array, residue_starts)
-        if heavy_counts is None
-        else heavy_counts
+        _heavy_atom_counts(atom_array, rs) if heavy_counts is None else heavy_counts
     )
-    copies = np.flatnonzero(
-        atom_array.res_name[residue_starts] == atom_array.res_name[start]
-    )
-    return _select_copy(atom_array, boundaries, copies, connection_atoms, counts, start)
+    copies = np.flatnonzero(atom_array.res_name[rs] == atom_array.res_name[start])
+    return _select_copy(atom_array, bounds, copies, connection_atoms, counts, start)
 
 
 def _select_copy(atom_array, boundaries, copies, connection_atoms, heavy_counts, start):
     """Prefer all connection atoms, then heavy-atom count, then resolved geometry."""
-    wanted = set(connection_atoms)
-    fallback, best_count = None, -1
-    for i in copies[np.lexsort((copies, -heavy_counts[copies]))]:
-        if fallback is not None and heavy_counts[i] < best_count:
+    wanted, chosen, fallback, best = set(connection_atoms), None, None, -1
+    hc = heavy_counts
+    order = copies if len(copies) == 1 else copies[np.lexsort((copies, -hc[copies]))]
+    for i in order:
+        if fallback is not None and hc[i] < best:
             break
-        candidate = atom_array[boundaries[i] : boundaries[i + 1]]
-        if wanted and not wanted <= set(candidate.atom_name):
+        cand = atom_array[boundaries[i] : boundaries[i + 1]]
+        if wanted and not wanted <= set(cand.atom_name):
             continue
-        if np.isfinite(candidate.coord).all():
-            return candidate.copy()
+        if len(copies) == 1 or np.isfinite(cand.coord).all():
+            chosen = cand
+            break
         if fallback is None:
-            fallback, best_count = candidate, heavy_counts[i]
-    if fallback is not None:
-        return fallback.copy()
-    return atom_array[
-        start : boundaries[1:][np.searchsorted(boundaries[:-1], start)]
-    ].copy()
+            fallback, best = cand, hc[i]
+    if (chosen := chosen if chosen is not None else fallback) is None:
+        stop = boundaries[1:][np.searchsorted(boundaries[:-1], start)]
+        chosen = atom_array[start:stop]
+    out = chosen.copy()
+    _copy_registry(out, _ccd_reg(atom_array))
+    return out
+
+
+def _has_bonds(arr: struc.AtomArray) -> bool:
+    return arr.bonds is not None and bool(arr.bonds.get_bond_count())
+
+
+def _atom_bond_graph(
+    topo: struc.AtomArray, dst: struc.AtomArray | None = None
+) -> nx.Graph:
+    n = len(topo if dst is None else dst)
+    graph = nx.Graph()
+    graph.add_nodes_from(range(n))
+    if _has_bonds(topo):
+        idx = range(n) if dst is None or dst is topo else _match_atoms(topo, dst)
+        graph.add_edges_from(
+            (a, b)
+            for i, j, _ in topo.bonds.as_array()
+            if (a := idx[i]) is not None
+            and (b := idx[j]) is not None
+            and a < n
+            and b < n
+        )
+    return graph
+
+
+def _elements_compatible(src: struc.AtomArray, ref: struc.AtomArray) -> bool:
+    matched = _match_atoms(src, ref)
+    claimed = {j for j in matched if j is not None}
+    exact_el: dict[str, set[str]] = {}
+    stripped_el: dict[str, set[str]] = {}
+    for j, (rn, re) in enumerate(zip(ref.atom_name, ref.element)):
+        s, el = str(rn), _norm_element(re)
+        exact_el.setdefault(s, set()).add(el)
+        if j not in claimed:
+            stripped_el.setdefault(s.strip(), set()).add(el)
+    for i, j in enumerate(matched):
+        s, el = str(src.atom_name[i]), _norm_element(src.element[i])
+        allowed = (
+            exact_el.get(s)
+            if s in exact_el
+            else (stripped_el.get(s.strip()) if j is None else None)
+        )
+        if allowed is not None and el not in allowed:
+            return False
+    return True
+
+
+def _topology_compatible(src, ref, *, require_ref_bonds: bool = True) -> bool:
+    if not _elements_compatible(src, ref):
+        return False
+    if not _has_bonds(src):
+        return True
+    if not _has_bonds(ref):
+        return not require_ref_bonds
+    g_ref = _atom_bond_graph(ref)
+    return all(g_ref.has_edge(u, v) for u, v in _atom_bond_graph(src, ref).edges())
+
+
+def _compatible_bundled(code: str, comp, atom_array, ccd):
+    try:
+        bundled = ccd.atom_array_from_bundled_ccd_code(
+            code.upper(), ccd_mirror_path=None
+        )
+    except (ValueError, KeyError):
+        return None
+    if _topology_compatible(comp, bundled) and _topology_compatible(
+        atom_array, bundled
+    ):
+        return bundled
+    return None
+
+
+def _matched_finite_coords(mapping, coords) -> dict[int, np.ndarray]:
+    return {
+        j: c for j, c in zip(mapping, coords) if j is not None and np.isfinite(c).all()
+    }
+
+
+def _fill_template_from_bundled(comp, bundled, atom_array, missing) -> None:
+    ref = _matched_finite_coords(range(len(bundled)), bundled.coord)
+    comp_to_b = _match_atoms(comp, bundled)
+    miss_idx = np.flatnonzero(missing)
+    if not (fillable := {comp_to_b[i] for i in miss_idx if comp_to_b[i] in ref}):
+        return
+    obs_to_b = {j for j in _match_atoms(atom_array, bundled) if j is not None}
+    obs_ref = _matched_finite_coords(comp_to_b, comp.coord)
+    if not (obs_ref.keys() & obs_to_b):
+        placed = ref
+    else:
+        g_comp = _atom_bond_graph(
+            comp if _has_bonds(comp) else bundled, bundled
+        ).subgraph({j for j in comp_to_b if j in ref})
+        placed = {}
+        for grp in nx.connected_components(g_comp.subgraph(fillable)):
+            if (fit := _fit_missing_coordinates(g_comp, grp, ref, obs_ref)) is not None:
+                placed.update(fit)
+    for i in miss_idx:
+        if comp_to_b[i] in placed:
+            comp.coord[i] = placed[comp_to_b[i]]
+
+
+def _fit_from_component(comp, atom_array, unresolved):
+    return _fit_missing_coordinates(
+        _atom_bond_graph(comp if _has_bonds(comp) else atom_array, atom_array),
+        {int(i) for i in np.flatnonzero(unresolved)},
+        _matched_finite_coords(_match_atoms(comp, atom_array), comp.coord),
+        _matched_finite_coords(range(len(atom_array)), atom_array.coord),
+    )
 
 
 def _with_resolved_coordinates(atom_array, res_name: str):
-    """Fit missing coordinates on a copy using custom CCD before bundled CCD."""
-    unresolved = np.isnan(atom_array.coord).any(axis=-1)
+    unresolved = ~np.isfinite(atom_array.coord).all(axis=-1)
     if not unresolved.any():
         return atom_array
     if unresolved.all():
         return None
-    template = getattr(atom_array, "_custom_ccd_registry", {}).get(res_name.upper())
-    from atomworks.io.utils.ccd import atom_array_from_ccd_code, custom_ccd_residues
+    reg, raw_names = _ccd_reg(atom_array), {str(n) for n in atom_array.res_name}
+    same_code = bool(raw_names) and {n.strip().upper() for n in raw_names} == {
+        res_name.strip().upper()
+    }
+    if len(raw_names) > 1 and not same_code:
+        _lookup_custom_ccd_templates(raw_names, reg)
+    tpl = _lookup_custom_ccd_templates(raw_names if same_code else (res_name,), reg)
+    from atomworks.io.utils import ccd
 
-    try:
-        with custom_ccd_residues({res_name: template} if template is not None else {}):
-            component = atom_array_from_ccd_code(res_name, ccd_mirror_path=None)
-    except (ValueError, KeyError):
-        return None
-
-    names = atom_array.atom_name
-    graph = nx.Graph()
-    graph.add_nodes_from(names)
-    topology = component if component.bonds is not None else atom_array
-    if topology.bonds is not None:
-        top_names = topology.atom_name
-        graph.add_edges_from(
-            (a, b)
-            for i, j, _ in topology.bonds.as_array()
-            if (a := top_names[i]) in graph and (b := top_names[j]) in graph
+    code = res_name.strip() or res_name
+    if tpl is not None:
+        comp = tpl.copy()
+        if not _elements_compatible(atom_array, comp):
+            return None
+        bundled, missing = None, ~np.isfinite(comp.coord).all(axis=-1)
+        if missing.any() and (
+            bundled := _compatible_bundled(code, comp, atom_array, ccd)
+        ):
+            _fill_template_from_bundled(comp, bundled, atom_array, missing)
+        placed = (
+            _fit_from_component(comp, atom_array, unresolved)
+            if _topology_compatible(atom_array, comp, require_ref_bonds=False)
+            else None
         )
-    placed = _fit_missing_coordinates(
-        graph,
-        set(names[unresolved]),
-        {
-            n: xyz
-            for n, xyz in zip(component.atom_name, component.coord)
-            if np.isfinite(xyz).all()
-        },
-        dict(zip(names[~unresolved], atom_array.coord[~unresolved])),
-    )
+        if placed is None:
+            if not missing.any():
+                bundled = _compatible_bundled(code, comp, atom_array, ccd)
+            if bundled is not None:
+                placed = _fit_from_component(bundled, atom_array, unresolved)
+    else:
+        try:
+            comp = ccd.atom_array_from_ccd_code(code, ccd_mirror_path=None)
+        except (ValueError, KeyError):
+            return None
+        placed = (
+            _fit_from_component(comp, atom_array, unresolved)
+            if _topology_compatible(atom_array, comp)
+            else None
+        )
     if placed is None:
         return None
     filled = atom_array.copy()
-    filled.coord[unresolved] = [placed[n] for n in names[unresolved]]
+    for i in np.flatnonzero(unresolved):
+        filled.coord[i] = placed[int(i)]
+    _copy_registry(filled, reg)
     return filled
 
 
 def _is_polymer_linking_component_type(component_type: Optional[str]) -> bool:
-    """Check for a polymer-linking or saccharide component type."""
     return bool(component_type) and (
         "LINKING" in component_type or "SACCHARIDE" in component_type
     )
 
 
 def _polymer_entity_residues(atom_array: struc.AtomArray) -> Optional[frozenset[str]]:
-    """Return residue names belonging to a polymer entity, or None if unstated."""
-    categories = atom_array.get_annotation_categories()
+    cats = atom_array.get_annotation_categories()
     names = atom_array.res_name.astype(str)
-    for annotation in ("tmol_polymer_entity", "is_polymer"):
-        if annotation in categories:
-            return frozenset(
-                str(n).strip()
-                for n in names[atom_array.get_annotation(annotation).astype(bool)]
-            )
-    if "label_seq_id" not in categories:
+    for ann in ("tmol_polymer_entity", "is_polymer"):
+        if ann in cats:
+            mask = atom_array.get_annotation(ann).astype(bool)
+            return frozenset(str(n).strip() for n in names[mask])
+    if "label_seq_id" not in cats:
         return None
     mask = np.char.strip(atom_array.get_annotation("label_seq_id").astype(str)) != "."
     return frozenset(str(n).strip() for n in names[mask]) or None
@@ -830,33 +1093,24 @@ def _polymer_entity_residues(atom_array: struc.AtomArray) -> Optional[frozenset[
 def _cross_residue_partners(
     atom_array: struc.AtomArray, *, by_name: bool = False
 ) -> dict:
-    if atom_array.bonds is None or atom_array.bonds.get_bond_count() == 0:
+    if not _has_bonds(atom_array):
         return {}
-    chain_ids = getattr(atom_array, "chain_id", None)
-    res_ids, res_names, atom_names = (
-        atom_array.res_id,
-        atom_array.res_name,
-        atom_array.atom_name,
-    )
-    a_idx, b_idx, _ = atom_array.bonds.as_array().T
-    spans = res_ids[a_idx] != res_ids[b_idx]
-    for values in (res_names, atom_array.ins_code, chain_ids):
-        if values is not None:
-            spans |= values[a_idx] != values[b_idx]
+    cids = getattr(atom_array, "chain_id", None)
+    rids, rnames, anames = atom_array.res_id, atom_array.res_name, atom_array.atom_name
+    ai, bi, _ = atom_array.bonds.as_array().T
+    spans = rids[ai] != rids[bi]
+    for vals in (rnames, atom_array.ins_code, cids):
+        if vals is not None:
+            spans |= vals[ai] != vals[bi]
     partners = {}
-    for a, b in zip(a_idx[spans], b_idx[spans]):
-        a, b = int(a), int(b)
-        left = (res_names[a].strip(), str(atom_names[a]).strip())
-        right = (res_names[b].strip(), str(atom_names[b]).strip())
-        for idx, (residue, atom), other in ((a, left, right), (b, right, left)):
+    for a, b in zip(ai[spans].tolist(), bi[spans].tolist()):
+        left = (rnames[a].strip(), str(anames[a]).strip())
+        right = (rnames[b].strip(), str(anames[b]).strip())
+        for idx, (res, atom), other in ((a, left, right), (b, right, left)):
             key = (
-                residue
+                res
                 if by_name
-                else (
-                    None if chain_ids is None else chain_ids[idx],
-                    res_ids[idx],
-                    residue,
-                )
+                else (None if cids is None else cids[idx], rids[idx], res)
             )
             partners.setdefault(key, {}).setdefault(atom, set()).add(other)
     return partners
@@ -865,16 +1119,14 @@ def _cross_residue_partners(
 def _cross_residue_bond_atoms(
     atom_array: struc.AtomArray,
 ) -> tuple[dict[tuple, frozenset[str]], dict[tuple, dict[str, frozenset[tuple]]]]:
-    """Return linked atoms by residue and partners by residue and atom."""
-    partners = _cross_residue_partners(atom_array)
+    p = _cross_residue_partners(atom_array)
     return (
-        {k: frozenset(v) for k, v in partners.items()},
-        {k: {a: frozenset(s) for a, s in v.items()} for k, v in partners.items()},
+        {k: frozenset(v) for k, v in p.items()},
+        {k: {a: frozenset(s) for a, s in v.items()} for k, v in p.items()},
     )
 
 
 def _residue_names_with_cross_residue_bonds(
     atom_array: struc.AtomArray,
 ) -> frozenset[str]:
-    """Names of the residues that have at least one bond to a different residue."""
     return frozenset(_cross_residue_partners(atom_array, by_name=True))
