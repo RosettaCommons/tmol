@@ -31,8 +31,68 @@ def test_shared_molecular_calls(pytestconfig):
         ]
 
     _, torch, _, _, jax, _ = both_backends(pytestconfig.getoption("backend"))
-    for name in ("beta2016_score_function", "score_and_grad", "pose_stack_from_file"):
+    for name in (
+        "beta2016_score_function",
+        "score_and_grad",
+        "pose_stack_from_file",
+        "atom37_slot_map_for_ordering",
+        "calculate_fragment_interactions",
+        "get_named_torsions",
+        "set_named_torsions",
+        "fast_relax",
+    ):
         assert parameters(torch, name) == parameters(jax, name), name
+
+    # Bind portable calls while preserving framework-specific options and
+    # historical positional forms for existing callers.
+    calls = [
+        (
+            "pose_stack_from_atom37",
+            4,
+            (
+                "slot_map",
+                "res_not_connected",
+                "optimize_hydrogens",
+                "backprop_compatible_rebuild",
+            ),
+        ),
+        ("prepare_atom37_pose_builder", 2, ("unknown_residues",)),
+        (
+            "pack_rotamers",
+            3,
+            ("seed", "anneal_device", "n_anneal_trajectories", "verbose"),
+        ),
+        (
+            "run_cart_min",
+            1,
+            ("sfxn", "coord_mask", "optimizer_kwargs", "verbose", "cuda_graph"),
+        ),
+        (
+            "run_kin_min",
+            1,
+            (
+                "sfxn",
+                "fold_forest",
+                "move_map",
+                "kin_dtype",
+                "movable_blocks",
+                "optimizer_kwargs",
+                "verbose",
+                "cuda_graph",
+            ),
+        ),
+    ]
+    for api in (torch, jax):
+        for name, positional, keywords in calls:
+            signature(getattr(api, name)).bind(
+                *([None] * positional), **dict.fromkeys(keywords)
+            )
+        signature(api.ScoreFunction.render_whole_pose_scoring_module).bind(
+            None, None, movable_blocks=None, include_frozen_energy=True
+        )
+        signature(api.ScoreFunction.render_rotamer_scoring_module).bind(
+            None, None, None
+        )
 
 
 @pytest.mark.parametrize(

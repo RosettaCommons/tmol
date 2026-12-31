@@ -20,14 +20,21 @@ if [ "$(uname -m)" = aarch64 ]; then
   uv pip install --no-build-isolation \
     'biotraj @ git+https://github.com/biotite-dev/biotraj.git@v1.2.2'
 fi
-uv pip install 'cmake>=3.18,<4' 'scikit-build-core>=0.10' ninja \
+uv pip install 'cmake>=3.24,<4' 'scikit-build-core>=0.12' ninja \
   'packaging>=24.2' 'pybind11>=2.12' build 'setuptools>=77' wheel
 
 core_dist=$(mktemp -d)
 trap 'rm -rf "${core_dist}"' EXIT
 python scripts/build_packages.py core --no-isolation --outdir "${core_dist}"
 
-cmake_args=(-Ccmake.define.TMOL_ENABLE_CUDA=OFF)
+runtime_dir=${RUNNER_TEMP:-"$core_dist"}/linked-cpu
+python scripts/build_packages.py native --no-isolation --outdir "$runtime_dir"
+uv pip install --no-deps "$runtime_dir"/tmol_native-*.whl
+library=$(python -c 'from importlib.metadata import distribution
+d = distribution("tmol-native")
+lib, = [d.locate_file(p) for p in d.files if p.name.startswith("libtmol_plan.")]
+print(lib)')
+cmake_args=(-Ccmake.define.TMOL_ENABLE_CUDA=OFF "-Ccmake.define.TMOL_PLAN_CPU_LIBRARY=$library")
 if command -v ccache >/dev/null; then
   ccache --max-size="${CCACHE_MAXSIZE:-750M}"
   ccache --zero-stats

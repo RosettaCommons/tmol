@@ -1,0 +1,1 @@
+| Reopen an existing `EnergyTensorPlan` or `EnergyTensorStore` from the previous table layout | Rebuild plans from the original inputs and write stores to a new directory | The shared scoring tables change the runtime ID, even for unchanged molecules and weights. Keep the old environment to read older records. |

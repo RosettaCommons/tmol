@@ -8,6 +8,15 @@ kernels are shared with PyTorch through [`tmol-core`](shared_core.md) and
 
 ## Install
 
+For **1.3 candidate wheels**, choose `tmol-jax`, `"tmol-jax[cu12]"` or
+`"tmol-jax[cu13]"` from the [installation matrix](installation.md#choosing-a-frontend-in-1-3).
+The CUDA extras select JAX's matching GPU dependencies and the native CPU
+and GPU adapters. PyTorch is optional. The
+[shared wheel build](user_guide/development.md#testing-shared-runtime-wheels)
+reproduces this layout locally.
+
+### Source build with embedded kernels
+
 Build from the repository root with Python 3.12+ and a C++17 compiler.
 The core wheel contains the default chemistry, weights and portable arrays.
 Building and running the JAX frontend requires no PyTorch installation.
@@ -81,7 +90,7 @@ Run `unset TMOL_JAX_DATABASE` before restarting Python to restore the core defau
 ## Switching between PyTorch and JAX
 
 For JAX alone, use `import tmol_jax as tmol`. To switch frontends, install
-matching versions of `tmol` (1.2.0 or newer) and the three JAX wheels from the
+matching versions of `tmol` (1.2.0 or newer) and the JAX packages from the
 same release or checkout. The older `tmol` 1.1.0 wheel on PyPI predates
 switching and ignores `TMOL_BACKEND=jax`, even if `python -m pip check` passes.
 

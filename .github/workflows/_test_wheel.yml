@@ -61,6 +61,19 @@ jobs:
           github-token: ${{ github.token }}
       - uses: actions/download-artifact@v7
         with:
+          name: wheel-runtime-${{ inputs.local-tag }}-${{ inputs.arch }}
+          path: wheels
+          run-id: ${{ inputs.candidate-run-id || github.run_id }}
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@v7
+        if: inputs.local-tag != 'cpu'
+        with:
+          name: wheel-runtime-cpu-${{ inputs.arch }}
+          path: base-wheel
+          run-id: ${{ inputs.candidate-run-id || github.run_id }}
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@v7
+        with:
           name: core-dist
           path: core-dist
           run-id: ${{ inputs.candidate-run-id || github.run_id }}
@@ -70,23 +83,35 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           python -m pip install auditwheel
-          auditwheel show wheels/*.whl
+          for wheel in wheels/*.whl; do auditwheel show "$wheel"; done
       - name: Install via pip and score with native extensions
         env:
           DEFAULT_TORCH: ${{ inputs.default-torch }}
         shell: bash
         run: |
           args=()
+          profiles=(both)
           if [ "$DEFAULT_TORCH" = true ]; then
             args+=(--default-torch)
+            profiles=(legacy)
+          elif [ "${{ inputs.python-tag }}" = 312 ] && [ "${{ inputs.torch-package-version }}" = 2.11.0 ]; then
+            profiles=(torch jax both)
           fi
+          wheel=(wheels/tmol-*.whl)
           if [ "${{ inputs.local-tag }}" != cpu ]; then
-            args+=(--base-wheel base-wheel/*.whl)
+            args+=(--base-wheel base-wheel/tmol-*.whl)
+            wheel=(wheels/tmol_ops_*.whl)
           fi
-          python scripts/test_package_install.py --wheel wheels/*.whl \
-            --core-wheel core-dist/tmol_core-*.whl \
-            --torch-version '${{ inputs.torch-package-version }}' \
-            --torch-index '${{ inputs.torch-index-url }}' "${args[@]}"
+          for profile in "${profiles[@]}"; do
+            upgrade=()
+            if [[ "$profile" = both && "${{ inputs.local-tag }}" = cpu && "${{ inputs.python-tag }}" = 312 && "${{ inputs.arch }}" = x86_64 && "${{ inputs.torch-package-version }}" = 2.11.0 ]]; then
+              upgrade=(--upgrade-from 1.2.0)
+            fi
+            python scripts/test_package_install.py --profile "$profile" --wheel "${wheel[@]}" \
+              --core-wheel core-dist/tmol_core-*.whl \
+              --torch-version '${{ inputs.torch-package-version }}' \
+              --torch-index '${{ inputs.torch-index-url }}' "${args[@]}" "${upgrade[@]}"
+          done
 
       - name: Check glibc 2.28 container install
         if: inputs.portability
@@ -102,13 +127,11 @@ jobs:
               /tmp/smoke/bin/pip install --upgrade pip
               /tmp/smoke/bin/pip install "torch==${{ inputs.torch-package-version }}" \
                 --index-url "${{ inputs.torch-index-url }}"
-              /tmp/smoke/bin/pip install /core-dist/tmol_core-*.whl
-              if compgen -G "/base-wheel/*.whl" >/dev/null; then
-                /tmp/smoke/bin/pip install /base-wheel/*.whl
-              fi
-              /tmp/smoke/bin/pip install /wheels/*.whl
+              shopt -s nullglob
+              /tmp/smoke/bin/pip install /core-dist/*.whl /base-wheel/*.whl /wheels/*.whl
               /tmp/smoke/bin/python -I /repair_metadata.py
               /tmp/smoke/bin/pip check
               cd /tmp
               /tmp/smoke/bin/python -c "from tmol._cpp_lib import _ensure_loaded; _ensure_loaded()"
+              JAX_PLATFORMS=cpu /tmp/smoke/bin/python -c "import tmol_jax_native; print(tmol_jax_native.build_info())"
             '

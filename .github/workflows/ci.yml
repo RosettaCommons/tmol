@@ -174,7 +174,7 @@ jobs:
           CPU_PYTEST_WORKERS: ${{ matrix.test_workers }}
         run: .github/ci/run_cpu_tests.sh
 
-      - name: Compare embedded PyTorch and linked JAX on CPU
+      - name: Compare PyTorch and JAX using the same installed CPU runtime
         if: matrix.platform == 'linux-x86_64'
         env:
           JAX_ENABLE_X64: "true"
@@ -182,10 +182,8 @@ jobs:
         run: |
           source .venv/bin/activate
           uv pip install 'jax>=0.11.2'
-          # The standalone JAX lane exercises its regular embedded build.
           out="$RUNNER_TEMP/linked-cpu"
           python scripts/build_packages.py jax-python --no-isolation --outdir "$out"
-          python scripts/build_packages.py native --no-isolation --outdir "$out"
           python scripts/build_linked.py jax cpu --runtime-dir "$out" --outdir "$out"
           uv pip install "$out"/*.whl
           uv pip check

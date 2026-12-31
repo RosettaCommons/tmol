@@ -1,7 +1,8 @@
 # TMol native execution backends
 
 `tmol-jax-native` supplies CPU and optional CUDA libraries for the JAX frontend.
-Install the same version of `tmol-core`, `tmol-jax` and `tmol-jax-native`.
+Install `tmol-jax` with the desired CUDA extra or no extra for CPU. It
+selects matching core, adapter and runtime distributions automatically.
 See the [JAX installation guide](https://rosettacommons.github.io/tmol/latest/jax.html#install)
 for build instructions.
 

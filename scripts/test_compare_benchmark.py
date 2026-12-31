@@ -266,3 +266,24 @@ def test_empty_benchmark_results_are_not_success(
     manifest = json.loads((output / "manifest.json").read_text())
     assert "No benchmark samples" in manifest["failure"]
     assert not (output / "comparison.txt").exists()
+
+
+def test_runtime_promotion_checks_latency_memory_and_missing_cases(tmp_path):
+    from check_runtime_benchmarks import compare as compare_runtime
+
+    def run(index, latency, memory):
+        path = tmp_path / str(index)
+        path.write_text(
+            f"torch-cuda batch=8 energy median_ms={latency} extra_peak_bytes={memory}\n"
+        )
+        return path
+
+    baseline = [run(i, 1, 100) for i in range(3)]
+    candidate = [run(i, 1.01, 100) for i in range(3, 6)]
+    candidate[0] = run(6, 2, 200)
+    assert compare_runtime(baseline, candidate, 5) == []
+    candidate[1] = run(7, 1.15, 140)
+    assert len(compare_runtime(baseline, candidate, 5)) == 2
+    candidate[2].write_text("torch-cuda batch=8 energy median_ms=1\n")
+    with pytest.raises(ValueError, match="same backend"):
+        compare_runtime(baseline, candidate, 5)

@@ -220,8 +220,8 @@ build, pass the absolute path to the matching library as the CMake cache
 variable `TMOL_PLAN_CPU_LIBRARY` or `TMOL_PLAN_CUDA_LIBRARY` for Torch,
 and as the corresponding environment variable for the JAX native build.
 The adapter passes its current executor or stream into the same scoring
-implementation as the standalone client. These experimental adapters have
-local runtime search paths. Keep them out of release artifacts. Unset the
+implementation as the standalone client. Absolute library paths are for
+local builds only. Use relative paths for release wheels. Unset the
 variables and clear the corresponding CMake cache entries for ordinary
 builds. Verify the loaded library paths and compare
 `scripts/benchmark_scoring.py --shared-api` with the original build using
@@ -229,7 +229,9 @@ the same saved reference and thread settings.
 
 ### Testing shared runtime wheels
 
-Build private candidates in a fresh directory with the native build
+The 1.3 release workflow builds one runtime per platform and target, then
+links both frameworks and every Python version to those same wheels.
+The runtime ABI is private to the release. Build candidates in a fresh directory with the native build
 dependencies installed. The CPU example needs pip, build, packaging,
 setuptools, wheel, scikit-build-core, CMake, Ninja, pybind11 and the
 headers for the requested frameworks. Skip the unused frontend command
@@ -259,12 +261,19 @@ version and staged source hashes. Each adapter declares exact dependencies
 and searches for its runtime relative to its installed location. Install
 the matching local files in a clean environment with suitable framework
 builds, then check both scores and gradients from outside the checkout.
-Keep these candidates separate from the usual embedded builds, which
-use the same distribution names. Linked adapters share whole-pose scoring,
-its first coordinate derivative, leaf-atom placement, histidine resolution,
-hydrogen completion and the general forward and backward kinematic scans.
-The specialized batched CUDA path, packing and individual score terms
-still compile into the adapters.
+Keep these candidates separate from embedded source builds, which use the
+same distribution names. Linked adapters share whole-pose scoring, workspace
+sizing, first coordinate derivatives, leaf-atom placement, histidine resolution,
+hydrogen completion, general and batched kinematic scans, inverse kinematics,
+conformer updates and nucleic acid rotamer topology. Individual score terms
+and parts of packing still compile into the adapters.
+
+Release builders pass `--repair` to `build_linked.py`. Repair excludes
+the runtime library, then checks the adapter's imports and relative search
+path. Install tests verify the actual loaded paths, gradients, both import
+orders and removal of either frontend. Use `publish.yml` in validation-only
+mode before release. It checks all 52 wheels and three source distributions
+before publication. PyPI credentials need access to every distribution.
 
 ### Regenerating portable tables
 
@@ -289,35 +298,37 @@ matching the target and specify `--cuda-architectures`. Build a single
 `jax-native` CPU wheel for both GPU profiles. Install only one CUDA major
 in a given environment.
 
-The experimental `native`, `native-cu12` and `native-cu13` targets build
-platform wheels containing only the whole-pose library, provenance and
-license files. Default adapter builds still embed their kernels. The
-publication workflow does not distribute these pilot wheels.
+The `native`, `native-cu12` and `native-cu13` targets build platform
+wheels containing the runtime, provenance and license files. The release
+workflow links against these wheels. Direct source builds can still embed
+kernels for development and performance comparisons.
 
 ## Releasing
 
 Versioned wheel and sdist publication happens from `v*` tags. The tag version
 must match `[project].version` in `pyproject.toml`.
 
-`scripts/release_matrix.py` defines 21 native wheels: 9 CPU/API wheels and 12 CUDA
-operator wheels across Python 3.12–3.14 and supported platforms. CUDA builds
-use a toolkit floor of 12.8 or 13.0, independent of the build-time Torch minor.
-The source build also produces one platform-independent `tmol-core` wheel
-and its source distribution. All install checks and publication use the same
-core wheel. Recovery requires the original run's `core-dist`, `sdist` and
-native wheel artifacts. Keep the root, CUDA and JAX versions and dependency
-pins in sync; the core package takes its version from the root project.
+`scripts/release_matrix.py` defines 21 Torch and 21 JAX adapter wheels
+across Python 3.12–3.14, seven Python-independent runtime wheels and
+three pure Python wheels. Source distributions cover `tmol`, `tmol-core`
+and `tmol-jax`. CUDA builds use toolkit 12.8 or 13.0. Recovery requires
+the original run's `core-dist`, `sdist`, runtime and adapter artifacts.
+Keep the root, CUDA and JAX versions and dependency pins in sync.
+The core, alias and runtime packages take their version from the root.
+Include the saved-plan migration in the tagged 1.3.0 release notes.
 
 CI audits native wheels for unstable PyTorch C++ imports and tests the **same
 binary** against PyTorch 2.11 and 2.14 where CUDA availability permits. It also
 checks native scoring/gradients, actual pip resolution through staging indexes,
 source metadata, wheel contents, and RECORD hashes before publication.
 
-The `PYPI_API_TOKEN` repository secret must cover `tmol-core`, `tmol-ops-cu12`,
-`tmol-ops-cu13` and `tmol`, including permission to create any new project
-on its first upload. The workflow publishes the core and both CUDA distributions
-before `tmol` so all pinned dependencies are available. For JAX packages,
-follow the [source build instructions](../jax.md).
+The `PYPI_API_TOKEN` repository secret needs permission to upload to all
+12 projects, including permission to create new projects on first upload.
+Publication starts with `tmol-core` and the three `tmol-native` distributions.
+Next come `tmol-jax-native`, its two CUDA adapters, and the two `tmol-ops`
+CUDA packages. Finally the workflow publishes `tmol-jax`, `tmol` and the
+`tmol-torch` alias. Verify public wheel availability and run the installed
+CPU smoke tests after publication.
 
 ## Code style
 

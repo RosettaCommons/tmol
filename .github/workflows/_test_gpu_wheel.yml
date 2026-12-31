@@ -38,6 +38,19 @@ jobs:
           github-token: ${{ github.token }}
       - uses: actions/download-artifact@v7
         with:
+          pattern: wheel-runtime-cu*-x86_64
+          merge-multiple: true
+          path: wheels
+          run-id: ${{ inputs.candidate-run-id || github.run_id }}
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@v7
+        with:
+          name: wheel-runtime-cpu-x86_64
+          path: base-wheel
+          run-id: ${{ inputs.candidate-run-id || github.run_id }}
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@v7
+        with:
           name: core-dist
           path: core-dist
           run-id: ${{ inputs.candidate-run-id || github.run_id }}

@@ -194,32 +194,6 @@ std::pair<Tensor, TensorRef> alloc_kin_ws(
       TensorRef{reinterpret_cast<void*>(addr), {int64_t(wb)}, 1, DType::U8}};
 }
 
-#ifdef __CUDACC__
-inline auto checked_batched_generations(
-    const Tensor& g,
-    const Tensor& n,
-    const Tensor& s,
-    const Tensor& kt,
-    int64_t count) {
-  TORCH_CHECK(
-      kt.is_cuda() && kt.scalar_type() == ST::Int && kt.dim() == 2
-          && kt.size(0) == count && kt.size(1) == 6,
-      "kintree must be CUDA int32 with shape (count, 6)");
-  TORCH_CHECK(
-      g.device().is_cpu() && g.scalar_type() == ST::Int && g.dim() == 2
-          && g.size(1) == 2 && g.size(0) >= 1
-          && g.size(0) - 1 <= kinematics::detail::kMaxFusedGens,
-      "gens_0 must be a CPU int32 generation table with a sentinel");
-  auto view =
-      kernels::generation_view(g.const_data_ptr<int32_t>(), size_t(g.numel()));
-  auto last = view[view.size(0) - 1];
-  TORCH_CHECK(
-      last.node_start <= n.size(0) && last.scan_start <= s.size(0),
-      "gens_0 offsets exceed nodes_0 or scans_0");
-  return view;
-}
-#endif
-
 // Check non-host inputs before TensorRef drops their device metadata.
 template <class... Inputs>
 const Tensor& check_kin_devs(const Tensor& anchor, const Inputs&... inputs) {
@@ -265,65 +239,43 @@ auto kin_scan(
              scans = ensure_contig(s.scans), gens = ensure_contig(s.gens),
              kintree = ensure_contig(s.kintree);
       int64_t count = (Deriv ? dVdx : dofs).size(0);
-#ifdef __CUDACC__
-      kernels::HostGenerations gens_v;
       if constexpr (Batched) {
-        if constexpr (Deriv)
-          TORCH_CHECK(dofs.size(0) == count, "dofs and dVdx counts must match");
         TORCH_CHECK(
-            np > 0 && ap > 0 && count == 1 + np * ap,
+            np > 0 && np <= INT32_MAX && ap > 0 && ap <= INT32_MAX
+                && count == 1 + np * ap,
             name,
             ": count != 1 + n_poses * atoms_per_pose");
-        constexpr int lim = Deriv || std::is_same_v<Real, float> ? 128 : 64;
         TORCH_CHECK(
-            ap <= lim, name, ": atoms_per_pose exceeds shared memory limit");
-        gens_v =
-            checked_batched_generations(gens, nodes, scans, kintree, count);
+            gens.device().is_cpu() && gens.scalar_type() == ST::Int
+                && gens.dim() == 2 && gens.size(1) == 2,
+            "gens_0 must be a CPU int32 generation table with a sentinel");
       }
-#endif
       auto opts = dofs.options();
       auto out = tmol::native::empty({count, Deriv ? 9 : 3}, opts);
       if constexpr (!Deriv) hts = tmol::native::empty({count, 4, 4}, opts);
-      if constexpr (!Batched) {
-        auto [ws_raw, ws] = alloc_kin_ws<D, Real, Deriv>(opts, count, gens);
-        auto hr = to_ref(hts.reshape({count, 16}));
-        TensorRef in[] = {
-            Deriv ? to_ref(dVdx) : TensorRef{},
-            hr,
-            to_ref(dofs),
-            to_ref(kintree),
-            to_ref(nodes),
-            to_ref(scans)};
-        TensorRef aux[] = {hr, ws};
-        TensorSpan ins{in + (Deriv ? 0 : 2), Deriv ? 6 : 4};
-        TensorSpan outs{aux + (Deriv ? 1 : 0), Deriv ? 1 : 2};
-        auto* gp = gens.const_data_ptr<int32_t>();
-        auto& fn = kernels::run_scan<D, Real, Deriv>;
-        fn(ins, to_ref(out), outs, gp, size_t(gens.numel()));
-      }
-#ifdef __CUDACC__
-      else {
-        using namespace kinematics;
-        auto st = kernels::detail::tu_cuda_stream();
-        auto tr = tv<KinTransform<Real>, 1, D>(hts.reshape({count, 16}));
-        auto dv = tv<KinDofs<Real>, 1, D>(dofs);
-        auto nv = tv<int32_t, 1, D>(nodes), sv = tv<int32_t, 1, D>(scans);
-        auto kt =
-            kernels::ref_view<KinForestParams<int32_t>, 1, D>(to_ref(kintree));
-        int npi = int(np), api = int(ap);
-        if constexpr (Deriv) {
-          auto& fn = kin_derivatives_batched_cuda_native<Real, int32_t, double>;
-          auto gx = tv<KinCoord<Real>, 1, D>(dVdx);
-          auto gd = tv<KinDofs<Real>, 1, D>(out);
-          fn(st, npi, api, gx, tr, dv, nv, sv, gens_v, kt, gd);
-        } else {
-          auto& fn = forward_kinematics_batched_cuda_native<Real, int32_t>;
-          auto oc = tv<KinCoord<Real>, 1, D>(out);
-          fn(st, npi, api, dv, nv, sv, gens_v, kt, tr, oc);
-        }
-        kernels::detail::check_cuda(cudaGetLastError());
-      }
-#endif
+      Tensor ws_raw;
+      TensorRef ws{};
+      if constexpr (!Batched)
+        std::tie(ws_raw, ws) = alloc_kin_ws<D, Real, Deriv>(opts, count, gens);
+      auto hr = to_ref(hts.reshape({count, 16}));
+      TensorRef in[] = {
+          Deriv ? to_ref(dVdx) : TensorRef{},
+          hr,
+          to_ref(dofs),
+          to_ref(kintree),
+          to_ref(nodes),
+          to_ref(scans)};
+      TensorRef aux[] = {hr, ws};
+      TensorSpan ins{in + (Deriv ? 0 : 2), Deriv ? 6 : 4};
+      TensorSpan outs{aux + (Deriv ? 1 : 0), Deriv ? 1 : 2};
+      kernels::run_scan<D, Real, Deriv>(
+          ins,
+          to_ref(out),
+          outs,
+          gens.const_data_ptr<int32_t>(),
+          size_t(gens.numel()),
+          Batched ? int(np) : 0,
+          Batched ? int(ap) : 0);
       if constexpr (Deriv)
         return out;
       else
@@ -340,20 +292,13 @@ void ExactDispatch<D>::conformer_inplace(
     const std::vector<Tensor>& args,
     int64_t i0,
     int64_t i1) {
-  dispatch_float_dev<D>(t, [&](auto r) {
-    using Real = decltype(r);
+  with_device_guard<D>(t, [&] {
     using namespace kernels;
+    TORCH_CHECK(op >= 0 && op <= 3, "invalid conformer_inplace op");
     auto a = contig_vec(args);
     std::array<TensorRef, 10> refs;
     KernelCtx ctx{stage_refs(a, refs, t), refs[0]};
-    auto run = [&](auto k, auto... x) {
-      decltype(k)::template run<KernelOps, D, Real, int64_t>(ctx, x...);
-    };
-    if (op == 0) return run(CopyConformerDofsKernel{}, i0);
-    if (op == 1) return run(AssignConformerChiKernel{});
-    if (op == 2) return run(CopyConformerRowsKernel{}, i0, i1);
-    if (op == 3) return run(CorrectConformerChiKernel{});
-    TORCH_CHECK(false, "invalid conformer_inplace op");
+    run_packing<D, int64_t>(ctx, static_cast<PackingOp>(op), i0, i1);
   });
 }
 
@@ -366,23 +311,16 @@ Tensor ExactDispatch<D>::kin_inv(
     const Tensor& fz,
     const Tensor& dt) {
   kin_detail::check_kin_devs(c, p, fx, fy, fz, dt);
-  return dispatch_float_ret<D>(c, [&](auto r) {
-    using Real = decltype(r);
-    using namespace kinematics;
-    Tensor cc = ensure_contig(c), pc = ensure_contig(p),
-           fxc = ensure_contig(fx), fyc = ensure_contig(fy),
-           fzc = ensure_contig(fz), dtc = ensure_contig(dt);
-    int64_t n = cc.size(0);
-    auto opts = cc.options();
-    auto hts = tmol::native::empty({n, 4, 4}, opts);
-    auto dofs = tmol::native::empty({n, 9}, opts);
-    auto iv = [](const Tensor& t) { return tv<int32_t, 1, D>(t); };
-    ContextManager mgr;
-    auto kv = tv<KinCoord<Real>, 1, D>(cc);
-    auto dv = tv<KinDofs<Real>, 1, D>(dofs);
-    auto th = tv<KinTransform<Real>, 1, D>(hts.reshape({n, 16}));
-    auto& fn = inverse_kinematics_native<KernelOps, D, Real, int32_t>;
-    fn(mgr, kv, iv(pc), iv(fxc), iv(fyc), iv(fzc), iv(dtc), th, dv);
+  return with_device_ret<D>(c, [&] {
+    auto a = contig_vec({c, p, fx, fy, fz, dt});
+    auto n = c.size(0);
+    auto hts = tmol::native::empty({n, 4, 4}, c.options());
+    auto dofs = tmol::native::empty({n, 9}, c.options());
+    std::array<TensorRef, 6> refs;
+    auto scratch = to_ref(hts);
+    kernels::run_packing<D>(
+        {stage_refs(a, refs), to_ref(dofs), nullptr, &scratch},
+        kernels::PackingOp::Inverse);
     return dofs;
   });
 }

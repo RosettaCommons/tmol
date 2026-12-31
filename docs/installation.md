@@ -1,34 +1,46 @@
 # Installation
 
-For JAX alone or alongside PyTorch, follow the [JAX source build guide](jax.md#install).
-Both frontends use the same version of `tmol-core`.
+In TMol 1.x, `python -m pip install tmol` installs PyTorch support.
+`tmol[cu12]` and `tmol[cu13]` keep their existing meaning. For host
+preparation alone, install `tmol-core` and [use the core directly](shared_core.md#using-the-core-without-a-frontend).
 
-For PyTorch, choose the wheel for your device and install it in a virtual
-environment:
+## Choosing a frontend in 1.3
 
-| Use | Install |
-| --- | --- |
-| CPU, including Apple Silicon | `python -m pip install tmol` |
-| GPU with CUDA 12-enabled PyTorch | `python -m pip install "tmol[cu12]"` |
-| GPU with CUDA 13-enabled PyTorch | `python -m pip install "tmol[cu13]"` |
+These are **candidate wheel** commands. Before publication use a matching
+candidate index or the [source build](jax.md#install). Install into a fresh
+virtual environment. For PyTorch GPU support first install a compatible
+PyTorch build and match the extra to its CUDA major.
 
-`tmol` contains the Python API, data, and CPU kernels. The GPU extras add
-`tmol-ops-cu12` or `tmol-ops-cu13` at the **same version** as the base package.
-GPU installations also support CPU execution. You do not need a separate TMol
-wheel for each PyTorch minor version or CUDA minor version.
+| Target | PyTorch | JAX | Both |
+| --- | --- | --- | --- |
+| CPU | `python -m pip install tmol-torch` | `python -m pip install tmol-jax` | `python -m pip install tmol-torch tmol-jax` |
+| CUDA 12 | `python -m pip install "tmol-torch[cu12]"` | `python -m pip install "tmol-jax[cu12]"` | `python -m pip install "tmol-torch[cu12]" "tmol-jax[cu12]"` |
+| CUDA 13 | `python -m pip install "tmol-torch[cu13]"` | `python -m pip install "tmol-jax[cu13]"` | `python -m pip install "tmol-torch[cu13]" "tmol-jax[cu13]"` |
+
+Use `import tmol` for PyTorch and `import tmol_jax as tmol` for JAX.
+`tmol-torch` is an alias with no Python modules. Both frontends pull in
+matching versions of the core and shared runtime automatically. CUDA
+extras include CPU execution. Use one CUDA major per environment. Install
+or upgrade both frontends together and run `python -m pip check`.
+
+**Upgrading saved data** requires recreating each `EnergyTensorPlan` and
+writing each `EnergyTensorStore` into a new directory. The runtime ID now
+includes portable scoring tables, even if your molecules and weights did
+not change. Keep the old environment to read older stores.
 
 Ligand preparation and noncanonical residue parameterization need no extra
 packages.
 
 ## Requirements
 
-- Python 3.12–3.14 and PyTorch 2.11 or newer.
+- Python 3.12–3.14. The PyTorch frontend requires PyTorch 2.11 or newer.
+  The JAX frontend requires JAX 0.11.2 or newer and a compatible jaxlib.
 - AtomWorks 3.1.2 or newer with Biotite 2.0.0 and NumPy 2.1 or newer.
 - Linux `x86_64` or `aarch64` with glibc 2.28 or newer, or Apple Silicon with
   macOS 14 or newer. Native Windows and Intel Mac wheels are not provided;
   Windows users can use Linux through WSL2.
 - For GPU execution: Linux, an NVIDIA GPU with compute capability 7.5 or newer,
-  CUDA-enabled PyTorch, and a compatible NVIDIA driver. See
+  a CUDA build of the selected framework and a compatible NVIDIA driver. See
   [driver compatibility](#cuda-driver-errors).
 
 For Python 3.11, TMol 0.3.0 remains available with AtomWorks 3.0 and Biotite 1.6.

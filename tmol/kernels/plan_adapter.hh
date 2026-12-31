@@ -4,6 +4,10 @@
 
 #include <tmol/kernels/host_parallel.hh>
 #include <tmol/kernels/tensor_ref.hh>
+#include <tmol/kernels/plan_layout.hh>
+#if !defined(TMOL_SHARED_PLAN) && !defined(TMOL_SHARED_PLAN_CPU)
+#include <tmol/kernels/whole_pose_plan.hh>
+#endif
 
 namespace tmol::kernels {
 struct PlanInvocation {
@@ -19,10 +23,39 @@ struct PlanInvocation {
 };
 
 extern "C" {
+using WorkspaceEntry =
+    uint64_t(uint64_t, int64_t, int64_t, int64_t, int64_t, int, bool, bool);
+__attribute__((visibility("default"))) WorkspaceEntry tmol_cpu_workspace_v1;
+__attribute__((visibility("default"))) WorkspaceEntry tmol_cuda_workspace_v1;
 __attribute__((visibility("default"))) int tmol_cpu_plan_v1(
     const PlanInvocation*, char*, size_t);
 __attribute__((visibility("default"))) int tmol_cuda_plan_v1(
     const PlanInvocation*, char*, size_t);
+}
+
+// Size the caller-owned buffers with the same layout as the executor.
+inline uint64_t plan_workspace(
+    uint64_t terms,
+    int64_t poses,
+    int64_t blocks,
+    int64_t atoms,
+    int64_t dihedrals,
+    int bits,
+    bool deriv,
+    bool precise) {
+#if defined(TMOL_SHARED_PLAN) || defined(TMOL_SHARED_PLAN_CPU)
+#ifdef __CUDACC__
+  auto query = tmol_cuda_workspace_v1;
+#else
+  auto query = tmol_cpu_workspace_v1;
+#endif
+  auto n = query(terms, poses, blocks, atoms, dihedrals, bits, deriv, precise);
+  check(n != UINT64_MAX, "invalid whole-pose workspace request");
+  return n;
+#else
+  return whole_pose_plan_workspace_bytes(
+      terms, poses, blocks, atoms, dihedrals, bits, deriv, precise);
+#endif
 }
 
 template <Device D>

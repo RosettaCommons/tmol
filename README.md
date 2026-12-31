@@ -36,19 +36,24 @@ in your browser without installing anything.
 
 ### Install
 
-Requires **Python 3.12–3.14** and **PyTorch 2.11+**. For GPU use, install
-[CUDA-enabled PyTorch](https://pytorch.org/get-started/locally/) first and
-match the extra below to your `torch.version.cuda` major version:
+Use Python 3.12–3.14. In TMol 1.x, `python -m pip install tmol` installs
+the PyTorch frontend. Its `cu12` and `cu13` extras continue to work.
 
-| Target | Command |
-| --- | --- |
-| CPU (including Apple silicon Metal offload) | `pip install tmol` |
-| NVIDIA GPU (CUDA 12 PyTorch) | `pip install "tmol[cu12]"` |
-| NVIDIA GPU (CUDA 13 PyTorch) | `pip install "tmol[cu13]"` |
+**TMol 1.3 wheel candidates** add explicit frontend names. Until publication,
+use the [JAX source instructions](https://rosettacommons.github.io/tmol/latest/jax.html#install)
+or a matching candidate index. Run `python -m pip install` with the packages in one cell.
 
-GPU extras include CPU support and require a compatible NVIDIA driver.
-For **JAX** (or switching between PyTorch and JAX from the same checkout), see the
-[JAX build guide](https://rosettacommons.github.io/tmol/latest/jax.html#install).
+| Target | PyTorch | JAX | Both |
+| --- | --- | --- | --- |
+| CPU | `tmol-torch` | `tmol-jax` | `tmol-torch tmol-jax` |
+| CUDA 12 | `"tmol-torch[cu12]"` | `"tmol-jax[cu12]"` | `"tmol-torch[cu12]" "tmol-jax[cu12]"` |
+| CUDA 13 | `"tmol-torch[cu13]"` | `"tmol-jax[cu13]"` | `"tmol-torch[cu13]" "tmol-jax[cu13]"` |
+
+Use `tmol-core` alone for host preparation without either framework.
+The PyTorch CPU wheel includes Apple silicon Metal offload. GPU extras
+include CPU support and need a compatible NVIDIA driver. For PyTorch GPU
+use, install [CUDA-enabled PyTorch](https://pytorch.org/get-started/locally/)
+2.11+ first and match the extra to `torch.version.cuda`.
 See [installation and troubleshooting](https://rosettacommons.github.io/tmol/latest/installation.html)
 for supported platforms, CPU-only PyTorch, and source builds.
 

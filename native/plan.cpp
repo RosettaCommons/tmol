@@ -92,6 +92,28 @@ void execute_stage(StageExecutor executor, F fn) {
 
 namespace tmol::kernels {
 #ifdef __CUDACC__
+uint64_t tmol_cuda_workspace_v1(
+#else
+uint64_t tmol_cpu_workspace_v1(
+#endif
+    uint64_t terms,
+    int64_t poses,
+    int64_t blocks,
+    int64_t atoms,
+    int64_t dihedrals,
+    int bits,
+    bool deriv,
+    bool precise) {
+  // Match the XLA workspace ABI. Valid sizes are bounded by INT64_MAX.
+  uint64_t bytes;
+  auto failed = boundary(nullptr, 0, [&] {
+    bytes = whole_pose_plan_workspace_bytes(
+        terms, poses, blocks, atoms, dihedrals, bits, deriv, precise);
+  });
+  return failed ? UINT64_MAX : bytes;
+}
+
+#ifdef __CUDACC__
 int tmol_cuda_structure_v1(
 #else
 int tmol_cpu_structure_v1(
@@ -113,8 +135,36 @@ int tmol_cpu_structure_v1(
           return HydrogenStage::run<KernelOps, target>(*ctx);
         case StructureOp::Hydrogen64:
           return HydrogenStage::run<KernelOps, target, int64_t>(*ctx);
+        case StructureOp::NaTopology:
+          return NaRotamerTopologyStage::run<KernelOps, target>(*ctx);
+        case StructureOp::NaTopology64:
+          return NaRotamerTopologyStage::run<KernelOps, target, int64_t>(*ctx);
       }
       throw std::invalid_argument("unknown structure stage");
+    });
+  });
+}
+
+#ifdef __CUDACC__
+int tmol_cuda_packing_v1(
+#else
+int tmol_cpu_packing_v1(
+#endif
+    StageExecutor executor,
+    const PackingInvocation* call,
+    char* error,
+    size_t capacity) {
+  return boundary(error, capacity, [&] {
+    check(call && call->context, "missing packing stage");
+    execute_stage(executor, [&] {
+      dispatch_real_bool(
+          require_real(call->context->a[0]),
+          call->wide,
+          [&](auto r, auto wide) {
+            using Index =
+                std::conditional_t<decltype(wide)::value, int64_t, int32_t>;
+            execute_packing<target, Index, decltype(r)>(*call);
+          });
     });
   });
 }
@@ -143,7 +193,9 @@ int tmol_cpu_scan_v1(
                 scan->result,
                 scan->outputs,
                 scan->generations,
-                scan->count);
+                scan->count,
+                scan->poses,
+                scan->atoms_per_pose);
           });
     });
   });

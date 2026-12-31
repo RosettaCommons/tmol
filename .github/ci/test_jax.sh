@@ -46,16 +46,20 @@ esac
 
 "$py" -m pip install --upgrade pip
 "$py" -m pip install pytest pytest-cov pytest-xdist 'pytest-benchmark>=5.3.1' 'ipython>=8.0' "$jax_spec"
-"$builder" -m pip install build 'setuptools>=77' wheel
-"$builder" scripts/build_packages.py jax-native --outdir "$native"
-adapters=("$native"/tmol_jax_native-*.whl)
-manifest_args=()
+"$builder" -m pip install build 'setuptools>=77' wheel 'scikit-build-core>=0.12' 'cmake>=3.24,<4' ninja
+# The GPU allocation already built both runtimes for the Torch tests.
+if [[ $device == cpu ]]; then
+  "$builder" scripts/build_packages.py native --outdir "$native"
+fi
+"$builder" scripts/build_linked.py jax cpu --runtime-dir "$native" --outdir "$native"
+adapters=("$native"/tmol_jax_native-*.whl "$native"/tmol_native-*.whl)
+manifest_args=(--runtime-wheel "$native"/tmol_native-*.whl)
 if [[ $device == cuda ]]; then
-  "$builder" scripts/build_packages.py "jax-native-cu$major" --outdir "$native" \
-    --cuda-architectures native
+  "$builder" scripts/build_linked.py jax "cu$major" --runtime-dir "$native" \
+    --outdir "$native" --cuda-architectures "${TMOL_CI_CUDA_ARCHITECTURES:-native}"
   plugin=("$native"/tmol_jax_native_cu"$major"-*.whl)
-  adapters+=("${plugin[@]}")
-  manifest_args+=(--cuda-wheel "${plugin[@]}")
+  adapters+=("${plugin[@]}" "$native"/tmol_native_cu"$major"-*.whl)
+  manifest_args+=(--cuda-wheel "${plugin[@]}" --runtime-wheel "$native"/tmol_native_cu"$major"-*.whl)
 fi
 "$builder" scripts/check_native_abi.py "${adapters[@]}"
 "$py" -m pip install "$dist"/tmol_core-*.whl "$dist"/tmol_jax-*.whl "${adapters[@]}"
@@ -80,7 +84,7 @@ version=$("$py" -I -c 'from importlib.metadata import version; print(version("tm
     --benchmark-disable --durations=25 --backend "jax-$device" -ra tests
   "$py" -I "$root/scripts/smoke_installed_jax.py" \
     --pdb tmol/tests/data/pdb/1ubq.pdb --version "$version" \
-    --device "$device" --expect-no-torch --manifest "$work/release.json"
+    --device "$device" --expect-no-torch --shared --manifest "$work/release.json"
 )
 
 # Remap installed wheel paths only after the isolated tests have finished.

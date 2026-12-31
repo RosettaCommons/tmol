@@ -18,6 +18,25 @@ under `dev/benchmark/`.
 
 ## Compare Torch and JAX
 
+For release qualification, build embedded and linked adapters from the
+same revision with the same compiler, architecture list and framework
+versions. Use a reserved device, identical thread counts and the same
+saved coordinates. Alternate builds in separate processes at least three
+times. Save each run of `benchmark_scoring.py --shared-api` to a separate
+log. Choose a tolerance from repeat measurements of the control before
+running the comparison. For example, with a 5% noise allowance, run
+
+```bash
+python scripts/check_runtime_benchmarks.py --reference embedded-*.log \
+    --candidate linked-*.log --tolerance-percent 5
+```
+
+Run this separately for each frontend and device. It fails on unmatched
+cases or increases in median latency or reported peak memory beyond the
+allowance. Inspect every slowdown and rerun outliers before promoting a
+target. Include CUDA graph replay and the separate preparation, packing,
+minimization and FastRelax benchmarks in the qualification run.
+
 From the checkout root, use each frontend's Python environment on the same
 device. The first run saves a single pose's coordinates, energy and gradient.
 The second scores those coordinates and checks every batch member against

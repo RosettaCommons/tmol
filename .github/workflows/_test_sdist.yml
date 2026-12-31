@@ -49,14 +49,29 @@ jobs:
         if: inputs.candidate-run-id == ''
         run: |
           python -m build --sdist --no-isolation --skip-dependency-check --outdir dist
-          python scripts/build_packages.py core --no-isolation --outdir core-dist
+          python scripts/build_packages.py jax-python --no-isolation --outdir core-dist
+          python scripts/build_packages.py torch-alias --no-isolation --outdir core-dist
       - name: Validate source metadata
         env:
           SOURCE_REVISION: ${{ inputs.source-revision || github.sha }}
         run: |
           python scripts/check_pure_artifacts.py core-dist/tmol_core-*.whl core-dist/tmol_core-*.tar.gz \
             --revision "$SOURCE_REVISION"
+          python scripts/check_pure_artifacts.py core-dist/tmol_jax-*.whl core-dist/tmol_jax-*.tar.gz \
+            --revision "$SOURCE_REVISION"
           python scripts/validate_pypi_sdist.py dist/*.tar.gz
+      - name: Load core data in a framework-free environment
+        run: |
+          python -m venv "$RUNNER_TEMP/core"
+          "$RUNNER_TEMP/core/bin/python" -m pip install core-dist/tmol_core-*.whl
+          "$RUNNER_TEMP/core/bin/python" -m pip check
+          "$RUNNER_TEMP/core/bin/python" -I - <<'PY'
+          from importlib.util import find_spec
+          from tmol_core.database import ParameterDatabase
+          assert all(find_spec(name) is None for name in ("torch", "jax", "tmol", "tmol_jax"))
+          db = ParameterDatabase.get_default()
+          assert db.chemical.residues and db.scoring.rama.rama_tables
+          PY
       - name: Resolve, build, install and score from the source index
         run: |
           python scripts/test_package_install.py --sdist dist/*.tar.gz \
@@ -65,7 +80,10 @@ jobs:
         if: inputs.candidate-run-id == ''
         with:
           name: core-dist
-          path: core-dist/tmol_core-*
+          path: |
+            core-dist/*.whl
+            core-dist/tmol_core-*.tar.gz
+            core-dist/tmol_jax-*.tar.gz
       - uses: actions/upload-artifact@v6
         if: inputs.candidate-run-id == ''
         with:

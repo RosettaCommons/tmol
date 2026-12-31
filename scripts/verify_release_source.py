@@ -13,7 +13,7 @@ import re
 import subprocess
 import tomllib
 
-from release_matrix import linux_wheel_rows, macos_wheel_rows
+from release_matrix import candidate_artifacts
 
 
 def validate_candidate_run(run, artifacts, jobs, *, tag, sha, expected_names):
@@ -111,6 +111,10 @@ def main():
         for path in (
             "pyproject.toml",
             "packages/core/pyproject.toml",
+            "packages/jax/pyproject.toml",
+            "packages/jax-native/pyproject.toml",
+            "packages/native/pyproject.toml.in",
+            "packages/torch/pyproject.toml.in",
             "packages/cu12/pyproject.toml",
             "packages/cu13/pyproject.toml",
             "scripts/release_matrix.py",
@@ -127,12 +131,8 @@ def main():
         run = api(base)
         artifacts = api(f"{base}/artifacts?per_page=100", "artifacts")
         jobs = api(f"{base}/jobs?per_page=100", "jobs")
-        expected_names = {
-            f"wheel-cp{row['python-tag']}-{row['local-tag']}-{row['arch']}"
-            for row in linux_wheel_rows() + macos_wheel_rows()
-        } | {"sdist", "core-dist"}
         validate_candidate_run(
-            run, artifacts, jobs, tag=tag, sha=sha, expected_names=expected_names
+            run, artifacts, jobs, tag=tag, sha=sha, expected_names=candidate_artifacts()
         )
     print(f"Verified {tag} at {sha}; candidate run: {source_run or 'current run'}")
     with open(os.environ["GITHUB_OUTPUT"], "a") as stream:

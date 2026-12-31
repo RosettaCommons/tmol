@@ -12,10 +12,73 @@ import tomllib
 import zipfile
 
 import pytest
-from release_artifacts import validate_wheel, write_index
+from packaging.requirements import Requirement
+from check_loaded_runtime import check_loaded, verify_installed_libraries
+from release_artifacts import check_links, validate_wheel, write_index
 from staging_index import serve
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+@pytest.mark.parametrize("target", ["cpu", "cu12", "cu13"])
+def test_loaded_runtime_is_unique_and_owned_by_the_right_package(
+    tmp_path, monkeypatch, target
+):
+    class Installed:
+        def locate_file(self, name):
+            return tmp_path / name
+
+    monkeypatch.setattr("check_loaded_runtime.distribution", lambda name: Installed())
+    suffix = "" if target == "cpu" else "_" + target
+    ext = "dylib" if sys.platform == "darwin" else "so"
+    cpu = tmp_path / "tmol_native" / f"libtmol_plan.{ext}"
+    library = tmp_path / f"tmol_native{suffix}" / f"libtmol_plan{suffix}.{ext}"
+    check_loaded(target, [cpu, library, library])
+    check_loaded("cpu", [cpu, library], cuda_target=target)
+    for bad in (
+        [],
+        [cpu, library, tmp_path / ".dylibs" / library.name],
+        [library, tmp_path / "libtmol_plan_cu99.so"],
+    ):
+        with pytest.raises(RuntimeError, match="expected shared"):
+            check_loaded(target, bad)
+
+
+def test_release_requires_one_matching_backend_per_extra():
+    alias = [
+        Requirement(r)
+        for r in (
+            "tmol==1.3.0",
+            "tmol[cu12]==1.3.0; extra == 'cu12'",
+            "tmol[cu13]==1.3.0; extra == 'cu13'",
+        )
+    ]
+    check_links("tmol-torch", "1.3.0", alias)
+    for broken in (
+        alias[:-1],
+        [alias[0], alias[1], alias[1]],
+        [*alias, Requirement("jax")],
+        [Requirement("tmol==1.2.0"), *alias[1:]],
+    ):
+        with pytest.raises(ValueError):
+            check_links("tmol-torch", "1.3.0", broken)
+    with pytest.raises(ValueError, match="must not depend"):
+        check_links("tmol-native-cu13", "1.3.0", [Requirement("torch")])
+
+
+def test_installed_binary_matches_repaired_artifact(tmp_path, monkeypatch):
+    class Installed:
+        def locate_file(self, name):
+            return tmp_path / name
+
+    monkeypatch.setattr("check_loaded_runtime.distribution", lambda name: Installed())
+    candidate = wheel(tmp_path)
+    with zipfile.ZipFile(candidate) as archive:
+        library = Path(archive.extract("tmol/_C.so", tmp_path))
+    verify_installed_libraries(candidate)
+    library.write_bytes(b"stale")
+    with pytest.raises(ValueError, match="differs"):
+        verify_installed_libraries(candidate)
 
 
 def wheel(
@@ -39,9 +102,13 @@ def wheel(
             + (f"Requires-Dist: torch{torch}\n" if name.startswith("tmol") else "")
             + (
                 f"Requires-Dist: tmol=={version}\n"
+                f"Requires-Dist: tmol-native-{name.split('_')[-1]}=={version}\n"
                 if name.startswith("tmol_ops")
-                else ""
+                else f"Requires-Dist: tmol-core=={version}\n"
+                f'Requires-Dist: tmol-ops-cu12=={version}; extra == "cu12"\n'
+                f'Requires-Dist: tmol-ops-cu13=={version}; extra == "cu13"\n'
             )
+            + f"Requires-Dist: tmol-native=={version}\n"
             + "\nFixture\n"
         )
         .replace("\n", newline)

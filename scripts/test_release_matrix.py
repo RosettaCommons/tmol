@@ -15,6 +15,7 @@ from release_matrix import (
     gpu_wheel_rows,
     linux_wheel_rows,
     macos_wheel_rows,
+    runtime_rows as native_rows,
     test_wheel_rows as runtime_rows,
 )
 
@@ -27,7 +28,8 @@ def test_release_matrix_is_complete_and_unique():
     assert len(cpu_wheel_rows()) == 6
     assert len(macos_wheel_rows()) == 3
     assert len(smoke_linux) == len(release_gpu) + len(cpu_wheel_rows())
-    assert len(expected_wheel_keys()) == 21
+    assert len(expected_wheel_keys()) == 52
+    assert len(native_rows()) == 7
     assert len(
         {(row["python-tag"], row["local-tag"], row["arch"]) for row in smoke_linux}
     ) == len(smoke_linux)
@@ -46,6 +48,7 @@ def test_matrix_cli_emits_workflow_json():
     script = Path(__file__).with_name("release_matrix.py")
     for name, expected_count in {
         "gpu": len(gpu_wheel_rows()),
+        "runtime": 7,
         "linux-cpu": len(cpu_wheel_rows()),
         "macos": len(macos_wheel_rows()),
         "linux": len(linux_wheel_rows()),
@@ -61,34 +64,25 @@ def test_matrix_cli_emits_workflow_json():
 @pytest.mark.parametrize(
     "missing_wheel, error",
     [
-        ("tmol_ops_cu13-*-cp314-cp314-*x86_64.whl", "cu13:cp314:x86_64"),
+        ("tmol_jax_native_cu12-*-cp313-cp313-*aarch64.whl", "tmol-jax-native-cu12"),
+        ("tmol_native_cu13-*-py3-none-*x86_64.whl", "tmol-native-cu13"),
+        ("tmol_torch-*.whl", "tmol-torch"),
+        ("tmol_ops_cu13-*-cp314-cp314-*x86_64.whl", "tmol-ops-cu13"),
         (
             "tmol-*-cp312-cp312-manylinux_2_28_x86_64.whl",
-            "cpu:cp312:x86_64",
+            "cp312-cp312-manylinux_2_28_x86_64",
         ),
         (
             "tmol-*-cp314-cp314-macosx_14_0_arm64.whl",
-            "cpu:cp314:arm64",
+            "cp314-cp314-macosx_14_0_arm64",
         ),
     ],
 )
 def test_manifest_validator_accepts_only_the_complete_matrix(
     tmp_path: Path, missing_wheel: str, error: str
 ):
-    platform_for_arch = {
-        "x86_64": "manylinux_2_28_x86_64",
-        "aarch64": "manylinux_2_28_aarch64",
-        "arm64": "macosx_14_0_arm64",
-    }
-    for key in expected_wheel_keys():
-        local, python_tag, arch = key.split(":")
-        (
-            tmp_path
-            / (
-                f"{'tmol' if local == 'cpu' else 'tmol_ops_' + local}-9.9.9-{python_tag}-{python_tag}-"
-                f"{platform_for_arch[arch]}.whl"
-            )
-        ).touch()
+    for name, tag in expected_wheel_keys():
+        (tmp_path / f"{name.replace('-', '_')}-9.9.9-{tag}.whl").touch()
 
     command = [
         sys.executable,

@@ -44,44 +44,20 @@ jobs:
             'cmake>=3.24,<4' 'scikit-build-core>=0.10' ninja \
             'packaging>=24.2' 'pybind11>=2.12' delocate
 
-      - name: Build CPU-only wheel
+      - uses: actions/download-artifact@v7
+        with:
+          name: wheel-runtime-cpu-arm64
+          path: runtimes
+      - name: Build and verify both repaired adapters
         env:
-          MAX_JOBS: 2
+          CMAKE_BUILD_PARALLEL_LEVEL: "2"
         run: |
-          python -m pip wheel . --no-build-isolation --no-deps -w dist \
-            -Ccmake.define.TMOL_ENABLE_CUDA=OFF
-
-      - name: Validate and repair native dependencies
-        run: |
-          export DYLD_LIBRARY_PATH
-          DYLD_LIBRARY_PATH=$(python -c \
-            'from pathlib import Path; import torch; print(Path(torch.__file__).parent / "lib")')
-          mkdir repaired
-          delocate-wheel \
-            --check-archs \
-            --require-archs arm64 \
-            --exclude libtorch \
-            --exclude libc10 \
-            --exclude libshm \
-            --exclude libomp \
-            --wheel-dir repaired \
-            dist/*.whl
-          rm dist/*.whl
-          mv repaired/*.whl dist/
-
-      - name: Validate CPU wheel and stable native ABI
-        run: |
-          set -- dist/*.whl
-          test "$#" -eq 1
-          wheel="$1"
-          wheel_name=$(basename "$wheel")
-          case "$wheel_name" in
-            tmol-*-macosx_14_0_arm64.whl) ;;
-            *)
-              echo "Unexpected Apple Silicon wheel tag: $wheel_name"
-              exit 1
-              ;;
-          esac
+          python -m pip install 'jax>=0.11.2' 'setuptools>=77' wheel
+          for frontend in torch jax; do
+            python scripts/build_linked.py "$frontend" cpu --runtime-dir runtimes --repair --outdir dist
+          done
+          set -- dist/*-macosx_14_0_arm64.whl
+          test "$#" -eq 2
           python scripts/check_native_abi.py dist/*.whl
           python_tag=$(python -c \
             'import sys; print(f"cp{sys.version_info.major}{sys.version_info.minor}")')

@@ -1,8 +1,11 @@
-name: Build Linux wheel
+name: Build shared runtime or Linux adapters
 
 on:
   workflow_call:
     inputs:
+      runtime-only:
+        type: boolean
+        default: false
       source-ref:
         type: string
         default: ""
@@ -36,12 +39,36 @@ on:
 jobs:
   build-wheel:
     runs-on: ${{ inputs.runs-on }}
-    timeout-minutes: 90
+    timeout-minutes: 150
     name: ${{ inputs.label }}
     steps:
       - uses: actions/checkout@v5
         with:
           ref: ${{ inputs.source-ref }}
+
+      - uses: actions/download-artifact@v7
+        if: ${{ !inputs.runtime-only }}
+        with:
+          name: wheel-runtime-cpu-${{ inputs.arch }}
+          path: runtimes
+      - uses: actions/download-artifact@v7
+        if: ${{ !inputs.runtime-only && inputs.local-tag != 'cpu' }}
+        with:
+          name: wheel-runtime-${{ inputs.local-tag }}-${{ inputs.arch }}
+          path: runtimes
+      - uses: actions/setup-python@v6
+        if: runner.os == 'macOS'
+        with:
+          python-version: "3.12"
+      - name: Build Apple Silicon runtime
+        if: runner.os == 'macOS'
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "14.0"
+        run: |
+          python -m pip install build 'scikit-build-core>=0.12' 'cmake>=3.24,<4' ninja delocate
+          python scripts/build_packages.py native --no-isolation --outdir raw
+          delocate-wheel --check-archs --require-archs arm64 --wheel-dir dist raw/*.whl
+          python scripts/check_native_abi.py dist/*.whl
 
       - name: Reserve swap for full-architecture CUDA builds
         if: inputs.cuda-version != ''
@@ -52,20 +79,22 @@ jobs:
           sudo swapon /mnt/tmol-build.swap
 
       - name: Build and audit manylinux wheel
+        if: runner.os == 'Linux'
         env:
           ARCH: ${{ inputs.arch }}
           PYTHON_TAG: ${{ inputs.python-tag }}
           TORCH_VERSION: ${{ inputs.torch-package-version }}
           TORCH_INDEX: ${{ inputs.torch-index-url }}
           CUDA_VERSION: ${{ inputs.cuda-version }}
+          MODE: ${{ inputs.runtime-only && 'runtime' || 'adapters' }}
         run: |
           test "$(uname -m)" = "$ARCH"
           docker run --rm -v "$GITHUB_WORKSPACE:/workspace" -w /workspace \
             "quay.io/pypa/manylinux_2_28_$ARCH" bash .github/ci/build_linux_wheel.sh \
-            "$PYTHON_TAG" "$TORCH_VERSION" "$TORCH_INDEX" "$CUDA_VERSION"
+            "$PYTHON_TAG" "$TORCH_VERSION" "$TORCH_INDEX" "$CUDA_VERSION" "$MODE"
 
       - uses: actions/upload-artifact@v6
         with:
-          name: wheel-cp${{ inputs.python-tag }}-${{ inputs.local-tag }}-${{ inputs.arch }}
+          name: wheel-${{ inputs.runtime-only && 'runtime' || format('cp{0}', inputs.python-tag) }}-${{ inputs.local-tag }}-${{ inputs.arch }}
           path: dist/*.whl
           if-no-files-found: error

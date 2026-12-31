@@ -5,6 +5,13 @@ structure I/O, and native C++/CUDA kernels across the PyTorch (`tmol`) and JAX
 (`tmol_jax`) frontends via `tmol_core` and shared headers under `tmol/`. Neither
 `tmol-core` nor `tmol-jax` requires PyTorch at runtime.
 
+The 1.3 wheel layout separates portable data in `tmol-core` from native
+execution in `tmol-native` and a matching CUDA runtime when requested.
+The [release adapters](user_guide/development.md#testing-shared-runtime-wheels)
+load the same native libraries in a dual install. Some operations still
+compile shared headers into each adapter. Custom C++ and CUDA callers can
+execute prepared plans through the same-revision private interface.
+
 | Layer | Shared (`tmol_core` + native C++/CUDA headers) | Frontend (`tmol` / `tmol_jax`) |
 | --- | --- | --- |
 | Backend | `tmol_core.backend` registry (`TMOL_BACKEND`, `set_backend`, `use_backend`) | Lazy namespace dispatch |

@@ -12,6 +12,7 @@ on:
       - CMakeLists.txt
       - pyproject.toml
       - packages/**
+      - native/**
       - tmol/**
       - tmol_core/**
       - tmol_jax/**
@@ -28,6 +29,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
+      runtime: ${{ steps.matrix.outputs.runtime }}
       linux-cpu: ${{ steps.matrix.outputs.linux-cpu }}
       gpu: ${{ steps.matrix.outputs.gpu }}
       macos: ${{ steps.matrix.outputs.macos }}
@@ -39,7 +41,7 @@ jobs:
         run: |
           args=()
           if [ "${{ github.event_name }}" = pull_request ]; then args+=(--smoke); fi
-          for matrix in linux-cpu gpu macos; do
+          for matrix in runtime linux-cpu gpu macos; do
             echo "$matrix=$(python scripts/release_matrix.py "$matrix" "${args[@]}")" >> "$GITHUB_OUTPUT"
           done
           python - "${args[@]}" <<'PY' >> "$GITHUB_OUTPUT"
@@ -62,9 +64,27 @@ jobs:
   test-sdist:
     uses: ./.github/workflows/_test_sdist.yml
 
-  build-cpu:
+  build-runtimes:
     name: ${{ matrix.label }}
     needs: matrix
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.matrix.outputs.runtime) }}
+    uses: ./.github/workflows/_build_wheel.yml
+    with:
+      runtime-only: true
+      runs-on: ${{ matrix.runs-on }}
+      label: ${{ matrix.label }}
+      arch: ${{ matrix.arch }}
+      python-tag: ${{ matrix.python-tag }}
+      local-tag: ${{ matrix.local-tag }}
+      torch-package-version: ${{ matrix.torch-package-version }}
+      torch-index-url: ${{ matrix.torch-index-url }}
+      cuda-version: ${{ matrix.cuda-version }}
+
+  build-cpu:
+    name: ${{ matrix.label }}
+    needs: [matrix, build-runtimes]
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.matrix.outputs.linux-cpu) }}
@@ -81,7 +101,7 @@ jobs:
 
   build-gpu:
     name: ${{ matrix.label }}
-    needs: matrix
+    needs: [matrix, build-runtimes]
     strategy:
       fail-fast: false
       max-parallel: 7
@@ -99,7 +119,7 @@ jobs:
 
   build-macos:
     name: ${{ matrix.label }}
-    needs: matrix
+    needs: [matrix, build-runtimes]
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.matrix.outputs.macos) }}
