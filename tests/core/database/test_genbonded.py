@@ -8,7 +8,8 @@ import cattr
 import numpy as np
 import pytest
 
-from tests.data import DATA, data_path
+from tests.data import data_path
+from tmol_core.data import scoring_directory
 from tmol_core.chemical import Atom
 from tmol_core.chemical.default import default_patched_chemical_database
 from tmol_core.chemical.restypes import RefinedResidueType, refined_from_raw
@@ -74,9 +75,7 @@ def chemistry():
 
 @pytest.fixture(scope="module")
 def database():
-    return GenBondedDatabase.from_file(
-        DATA.parents[1] / "database/default/scoring/genbonded.yaml"
-    )
+    return GenBondedDatabase.from_file(scoring_directory() / "genbonded.yaml")
 
 
 @pytest.fixture

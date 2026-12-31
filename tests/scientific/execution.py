@@ -4,7 +4,6 @@ import os
 from contextlib import nullcontext
 from functools import cache, partial
 from io import StringIO as _StringIO
-from pathlib import Path as _Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -654,13 +653,11 @@ class Execution:
     def score_from_file(self, name, database):
         """Load a weight file from the selected frontend's installed data."""
         if self._is_torch:
-            import tmol.database
-
-            root = _Path(tmol.database.__file__).parent
+            from tmol_core.data import default_directory
         else:
             from tmol_jax.database import default_directory
 
-            root = default_directory()
+        root = default_directory()
         return self.api().ScoreFunction.from_sfxn_file(
             root / "score_functions" / f"{name}.sfxn", database, device=self.device
         )

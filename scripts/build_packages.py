@@ -92,7 +92,8 @@ def build_pure(name, prepare_data, outdir, *, no_isolation=False, source_revisio
         copy_sources(
             ROOT / package, directory, ".py", "NOTICE", "LICENSE.md", "PYTORCH_LICENSE"
         )
-        prepare_data(directory)
+        if prepare_data is not None:
+            prepare_data(directory)
         for filename in ("pyproject.toml", "README.md"):
             shutil.copyfile(ROOT / "packages" / name / filename, stage / filename)
         shutil.copyfile(ROOT / "LICENSE", stage / "LICENSE")
@@ -120,6 +121,12 @@ def build_stage(stage, outdir, *, no_isolation=False, env=None):
 
 
 def export_parameters(source, destination):
+    """Include just the portable, framework-free inputs in the core wheel."""
+    copy_sources(source, destination, ".yaml", ".sfxn", ".npz")
+
+
+def convert_legacy(source, destination):
+    """Regenerate portable archives using the historical Torch readers."""
     import attr
     import numpy as np
     import yaml
@@ -132,7 +139,8 @@ def export_parameters(source, destination):
 
     # Parameter tables and their legacy deserializers must belong to the same
     # checkout; an installed tmol with the same version is not sufficient.
-    loader_root = source.parent.resolve() / "scoring"
+    legacy = ROOT / "tmol/database/default/scoring"
+    loader_root = ROOT / "tmol/database/scoring"
     for loader in (RamaDatabase, OmegaBBDepDatabase, DunbrackRotamerLibrary):
         module = Path(inspect.getfile(loader)).resolve()
         if not module.is_relative_to(loader_root):
@@ -140,17 +148,12 @@ def export_parameters(source, destination):
                 f"Parameter loader {module} does not belong to {loader_root}"
             )
 
-    copy_sources(
-        source.parent / "score_functions",
-        destination / "score_functions",
-        ".sfxn",
-    )
-    copy_sources(source, destination, ".yaml")
+    copy_sources(source, destination, ".yaml", ".sfxn")
     for name, cls, field, values in (
         ("rama", RamaDatabase, "rama_tables", ("table",)),
         ("omega_bbdep", OmegaBBDepDatabase, "bbdep_omega_tables", ("mu", "sigma")),
     ):
-        database = cls.from_file(str(source / "scoring" / f"{name}.zip"))
+        database = cls.from_file(str(legacy / f"{name}.zip"))
         tables = getattr(database, field)
         # The serialized database is authoritative: its lookup includes
         # generated variant mappings absent from the historical YAML source.
@@ -171,7 +174,7 @@ def export_parameters(source, destination):
             for field in ("table_id", "bbstep", "bbstart", *values):
                 arrays[f"t{i}__{field}"] = np.asarray(getattr(table, field))
         np.savez_compressed(destination / "scoring" / f"{name}.npz", **arrays)
-    library = DunbrackRotamerLibrary.from_file(str(source / "scoring/dunbrack.bin"))
+    library = DunbrackRotamerLibrary.from_file(str(legacy / "dunbrack.bin"))
     arrays = {
         "__n_rot": np.array(len(library.rotameric_libraries), dtype=np.int32),
         "__n_semi": np.array(len(library.semi_rotameric_libraries), dtype=np.int32),
@@ -382,6 +385,7 @@ def main():
             "jax-native",
             "export",
             "check-export",
+            "convert-legacy",
         ),
         help=(
             "jax builds all three packages. Use jax-python or jax-native "
@@ -418,7 +422,10 @@ def main():
         build_native(args)
         return
 
-    source = ROOT / "tmol/database/default"
+    source = ROOT / "tmol_core/default"
+    if args.target == "convert-legacy":
+        convert_legacy(source, args.outdir.resolve())
+        return
     if args.target == "export":
         export_parameters(source, args.outdir.resolve())
         return
@@ -438,10 +445,7 @@ def main():
         return
 
     def core_data(directory):
-        copy_sources(source / "chemical", directory / "default/chemical", ".yaml")
-
-    def jax_data(directory):
-        export_parameters(source, directory / "database/default")
+        export_parameters(source, directory / "default")
 
     options = dict(
         outdir=args.outdir,
@@ -451,7 +455,7 @@ def main():
     if args.target != "jax-native":
         build_pure("core", core_data, **options)
     if args.target in ("jax", "jax-python"):
-        build_pure("jax", jax_data, **options)
+        build_pure("jax", None, **options)
     if native:
         build_native(args)
 

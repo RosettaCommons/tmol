@@ -120,7 +120,7 @@ def _mirror_elec_entries(entries: list[dict], l_name: str) -> list[dict]:
 def _main() -> None:
     pjoin = os.path.join
     parser = argparse.ArgumentParser()
-    parser.add_argument("--db_dir", default="tmol/database/default")
+    parser.add_argument("--db_dir", default="tmol_core/default")
     args = parser.parse_args()
 
     chem_dir, sc_dir = pjoin(args.db_dir, "chemical"), pjoin(args.db_dir, "scoring")

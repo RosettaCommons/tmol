@@ -1,7 +1,6 @@
 """Immutable chemistry/parameter context and shared extension semantics.
 
-Coordinate frameworks supply only the scoring table loader and library storage
-adapter. Chemistry patching, subset identity and parameter invalidation live here.
+Core loads NumPy tables. Adapters can specialize storage and materialization.
 """
 
 from __future__ import annotations
@@ -26,7 +25,7 @@ class ParameterDatabase:
     :func:`_inject_residue_params` which returns a **new** database.
     """
 
-    _dunbrack_attribute = "dun"
+    _dunbrack_attribute = "dunbrack"
     _default_lock = Lock()
 
     @classmethod
@@ -73,17 +72,26 @@ class ParameterDatabase:
         copied.__setstate__(self.__getstate__())
         return copied
 
-    @staticmethod
-    def _load_scoring(path):
-        raise NotImplementedError(
-            "a scoring database loader must be supplied by the adapter"
+    @classmethod
+    def _load_default(cls):
+        from tmol_core.chemical.default import default_patched_chemical_database
+        from tmol_core.data import default_directory
+
+        return cls._from_file_with_chemical(
+            default_directory(), default_patched_chemical_database()
         )
 
     @staticmethod
+    def _load_scoring(path):
+        from .numpy_libraries import NumPyScoringDatabase
+
+        return NumPyScoringDatabase.from_file(path)
+
+    @staticmethod
     def _with_mirrored_libraries(libraries, d_names):
-        raise NotImplementedError(
-            "D-residue rotamer library materialization is not configured"
-        )
+        from .mirrored_dunbrack import _with_mirrored_libraries
+
+        return _with_mirrored_libraries(libraries, d_names)
 
     @classmethod
     def from_file(cls, path: str) -> "ParameterDatabase":

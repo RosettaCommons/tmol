@@ -184,9 +184,6 @@ jobs:
           uv pip install 'jax>=0.11.2'
           python scripts/build_packages.py jax --no-isolation --outdir .venv/jax-dist
           uv pip install .venv/jax-dist/*.whl
-          # Source imports need the tables from the installed wheel.
-          TMOL_JAX_DATABASE=$(python -I -c 'from tmol_jax.database import default_directory; print(default_directory())')
-          export TMOL_JAX_DATABASE
           python -m pytest -v tests/scientific --backend torch-cpu,jax-cpu -m cross_backend
 
       - uses: actions/upload-artifact@v6
@@ -268,16 +265,11 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
-      - name: Export canonical data and build wheel and sdist
+      - name: Build core and JAX wheels and sdists without Torch
         run: |
           python -m venv .jax-export
           .jax-export/bin/python -m pip install --upgrade pip
-          .jax-export/bin/python -m pip install \
-            --index-url https://download.pytorch.org/whl/cpu torch
-          .jax-export/bin/python -m pip install \
-            attrs biotite==2.0.0 cattrs decorator networkx numpy packaging \
-            'pandas>=2.2' 'pint>=0.23' pyyaml scipy 'toolz>=0.12' \
-            typing_inspect build
+          .jax-export/bin/python -m pip install packaging build
           PYTHONPATH="$PWD" .jax-export/bin/python scripts/build_packages.py jax-python \
             --outdir jax-dist
           .jax-export/bin/python scripts/check_pure_artifacts.py \
@@ -292,6 +284,7 @@ jobs:
             --wheel-dir jax-rebuilt jax-dist/tmol_core-*.tar.gz jax-dist/tmol_jax-*.tar.gz
           .jax-sdist/bin/python -m pip install jax-rebuilt/tmol_core-*.whl
           .jax-sdist/bin/python -I - <<'PY'
+          import sys
           from importlib.util import find_spec
 
           assert find_spec("torch") is None
@@ -299,6 +292,9 @@ jobs:
           from tmol_core.chemical import ChemicalDatabase
           from tmol_core.chemical.patching import PatchedChemicalDatabase
           assert PatchedChemicalDatabase.from_chem_db(ChemicalDatabase.get_default()).residues
+          from tmol_core.database import ParameterDatabase
+          assert ParameterDatabase.get_default().scoring.dun.rotameric_libraries
+          assert not {"torch", "jax"}.intersection(sys.modules)
           PY
           .jax-export/bin/python scripts/check_pure_artifacts.py \
             jax-rebuilt/tmol_jax-*.whl jax-dist/tmol_jax-*.tar.gz

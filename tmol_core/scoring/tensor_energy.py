@@ -85,13 +85,10 @@ _DEFAULT_SCORER_LOCK = threading.Lock()
 @cache
 def tensor_runtime_id() -> str:
     """Backend-independent SHA-256 of shared chemistry, scoring, and database tables."""
-    from importlib.util import find_spec
-
-    from tmol_core.data import chemical_directory
+    from tmol_core.data import default_directory
 
     core_root = Path(__file__).resolve().parents[1]
-    repo_root = core_root.parent
-    h = hashlib.sha256(b"tmol.tensor-runtime.shared.v2\0")
+    h = hashlib.sha256(b"tmol.tensor-runtime.shared.v3\0")
     for sub in ("chemical", "scoring", "pack", "database"):
         folder = core_root / sub
         if folder.is_dir():
@@ -111,33 +108,12 @@ def tensor_runtime_id() -> str:
         if p.is_file():
             rel = p.relative_to(core_root).as_posix().encode()
             h.update(rel + b"\0" + p.read_bytes() + b"\0")
-    # The wheel ships these tables under tmol_core/default/chemical.
-    # Hash the same logical paths when running directly from a checkout.
-    for p in sorted(chemical_directory().glob("*.yaml")):
-        rel = f"default/chemical/{p.name}".encode()
-        h.update(rel + b"\0" + p.read_bytes() + b"\0")
-    db_candidates = [
-        repo_root / "tmol" / "database" / "default",
-        repo_root / "tmol_jax" / "database" / "default",
-    ]
-    for pkg_name in ("tmol", "tmol_jax"):
-        spec = find_spec(pkg_name)
-        if spec is not None and spec.origin is not None:
-            db_candidates.append(
-                Path(spec.origin).resolve().parent / "database" / "default"
-            )
-    for db_candidate in db_candidates:
-        if (db_candidate / "scoring" / "cartbonded.yaml").is_file():
-            for p in sorted(x for x in db_candidate.rglob("*.yaml") if x.is_file()):
-                rel_p = p.relative_to(db_candidate)
-                if rel_p.parts[0] != "chemical" and p.name not in (
-                    "rama.yaml",
-                    "omega_bbdep.yaml",
-                ):
-                    h.update(
-                        b"db/" + rel_p.as_posix().encode() + b"\0" + p.read_bytes()
-                    )
-            break
+    # The same portable inputs are installed for every frontend combination.
+    root = default_directory()
+    for p in sorted(root.rglob("*")):
+        if p.suffix in (".yaml", ".sfxn", ".npz") and p.is_file():
+            rel = p.relative_to(root).as_posix().encode()
+            h.update(b"default/" + rel + b"\0" + p.read_bytes() + b"\0")
     return h.hexdigest()
 
 

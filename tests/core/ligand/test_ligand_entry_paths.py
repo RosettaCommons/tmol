@@ -17,6 +17,7 @@ from tmol_core.chemical.ideal_coords import full_ideal_coords
 from tmol_core.database.context import ParameterDatabase
 from tmol_core.database.scoring import load_scoring_parameters
 from tmol_core.io.canonical_ordering import CanonicalOrdering
+from tmol_core.data import scoring_directory
 from tmol_core.ligand import (
     _numpy_conformer as nc,
     load_params_file,
@@ -68,7 +69,7 @@ def _core_param_db():
         ref: object
 
     params = load_scoring_parameters(
-        str(Path("tmol/database/default/scoring")),
+        str(scoring_directory()),
         dun_loader=lambda _: None,
         rama_loader=lambda _: None,
         omega_loader=lambda _: None,

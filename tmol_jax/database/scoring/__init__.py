@@ -27,12 +27,12 @@ from tmol_core.database.ref import RefDatabase
 
 @attr.s(auto_attribs=True, slots=True, frozen=True)
 class ScoringDatabase(NumPyScoringDatabase):
-    """Shared NumPy scoring parameters with the JAX package's default location."""
+    """Shared NumPy scoring parameters with a JAX-specific path override."""
 
     @classmethod
     def from_file(cls, path: Optional[str] = None) -> "ScoringDatabase":
-        if path is None:
-            path = os.path.join(os.path.dirname(__file__), "..", "default", "scoring")
+        if path is None and "TMOL_JAX_DATABASE" in os.environ:
+            path = os.path.join(os.environ["TMOL_JAX_DATABASE"], "scoring")
         return super().from_file(path)
 
 

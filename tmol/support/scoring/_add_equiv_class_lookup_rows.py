@@ -45,11 +45,13 @@ def _add_rows(lookup, chemdb, make_row):
 
 def _main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--db_dir", default="tmol/database/default")
+    parser.add_argument("--db_dir", default=None)
     args = parser.parse_args()
 
-    chemdb = ChemicalDatabase.from_file(os.path.join(args.db_dir, "chemical"))
-    scoring_dir = os.path.join(args.db_dir, "scoring")
+    chemdb = ChemicalDatabase.from_file(
+        os.path.join(args.db_dir or "tmol_core/default", "chemical")
+    )
+    scoring_dir = os.path.join(args.db_dir or "tmol/database/default", "scoring")
     specs = (
         ("rama", RamaDatabase, "rama_tables", ("table",), "rama_lookup"),
         (

@@ -38,4 +38,8 @@ version = {file = "VERSION"}
 include = ["tmol_core*"]
 
 [tool.setuptools.package-data]
-tmol_core = ["NOTICE", "optimization/PYTORCH_LICENSE", "default/chemical/*.yaml", "extern/pysmiles/LICENSE.md"]
+tmol_core = [
+    "NOTICE", "optimization/PYTORCH_LICENSE", "extern/pysmiles/LICENSE.md",
+    "default/chemical/*.yaml", "default/scoring/*.yaml", "default/scoring/*.npz",
+    "default/score_functions/*.sfxn",
+]

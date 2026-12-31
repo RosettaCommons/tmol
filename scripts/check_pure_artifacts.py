@@ -16,12 +16,17 @@ _REQUIRED = {
         "chemical/patching.py",
         "default/chemical/chemical.yaml",
         "default/chemical/metals.yaml",
+        "default/scoring/dunbrack.npz",
+        "default/scoring/rama.npz",
+        "default/scoring/omega_bbdep.npz",
+        "default/scoring/dunbrack.yaml",
+        "default/scoring/rama.yaml",
+        "default/scoring/omega_bbdep.yaml",
+        "default/score_functions/beta2016.sfxn",
+        "default/score_functions/beta_soft.sfxn",
         "extern/pysmiles/LICENSE.md",
     },
-    "tmol-jax": {
-        "database/default/chemical/chemical.yaml",
-        "database/default/scoring/dunbrack.npz",
-    },
+    "tmol-jax": {"database/__init__.py", "score/__init__.py"},
 }
 
 
@@ -59,6 +64,8 @@ def check_pure(wheel, sdist, *, revision=None):
     }
     with ZipFile(wheel) as archive:
         names = set(archive.namelist())
+        if any(path.startswith("tmol_jax/database/default/") for path in names):
+            raise ValueError(f"{wheel} embeds core-owned parameter tables")
         info = f"{package}-{version}.dist-info"
         metadata = BytesParser().parsebytes(archive.read(f"{info}/METADATA"))
         check_dependencies(name, version, metadata.get_all("Requires-Dist", []))

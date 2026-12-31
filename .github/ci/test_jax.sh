@@ -66,13 +66,10 @@ fi
 
 # Only expose test modules, data and reference tables.
 destination="$work/source"
-mkdir -p "${destination}/tests" "${destination}/tmol/tests" \
-  "${destination}/tmol/database/default"
+mkdir -p "${destination}/tests" "${destination}/tmol/tests"
 cp conftest.py "${destination}/"
 cp -R tests/*.py tests/core tests/scientific "${destination}/tests/"
 cp -R tmol/tests/data "${destination}/tmol/tests/"
-cp -R tmol/database/default/scoring "${destination}/tmol/database/default/"
-cp -R tmol/database/score_functions "${destination}/tmol/database/"
 
 export JAX_ENABLE_X64=true
 version=$("$py" -I -c 'from importlib.metadata import version; print(version("tmol-jax"))')
