@@ -227,6 +227,56 @@ builds. Verify the loaded library paths and compare
 `scripts/benchmark_scoring.py --shared-api` with the original build using
 the same saved reference and thread settings.
 
+### Testing shared runtime wheels
+
+Build private candidates in a fresh directory with the native build
+dependencies installed. The CPU example needs pip, build, packaging,
+setuptools, wheel, scikit-build-core, CMake, Ninja, pybind11 and the
+headers for the requested frameworks. Skip the unused frontend command
+when testing just one framework.
+
+```bash
+out=dist/linked
+python scripts/build_packages.py native --outdir "$out"
+python scripts/build_packages.py jax-python --outdir "$out"
+python scripts/build_linked.py torch cpu --runtime-dir "$out" --outdir "$out"
+python scripts/build_linked.py jax cpu --runtime-dir "$out" --outdir "$out"
+```
+
+For CUDA, keep the CPU wheels and add the matching CUDA ones. This
+example uses CUDA 12 and a single SM 86 GPU. Substitute `cu13` for a
+CUDA 13 toolkit. Match the architecture list across all three builds.
+
+```bash
+python scripts/build_packages.py native-cu12 --cuda-architectures 86 --outdir "$out"
+python scripts/build_linked.py torch cu12 --cuda-architectures 86 --runtime-dir "$out" --outdir "$out"
+python scripts/build_linked.py jax cu12 --cuda-architectures 86 --runtime-dir "$out" --outdir "$out"
+```
+
+Use only a trusted wheelhouse. The builder checks the runtime's platform,
+version and staged source hashes. Each adapter declares exact dependencies
+and searches for its runtime relative to its installed location. Install
+the matching local files in a clean environment with suitable framework
+builds, then check both scores and gradients from outside the checkout.
+Keep these candidates separate from the usual embedded builds, which
+use the same distribution names. Linked adapters share whole-pose scoring,
+its first coordinate derivative, leaf-atom placement, histidine resolution,
+hydrogen completion and the general forward and backward kinematic scans.
+The specialized batched CUDA path, packing and individual score terms
+still compile into the adapters.
+
+### Regenerating portable tables
+
+The default YAML, weights and NPZ arrays live under `tmol_core/default`.
+The historical Torch archives are source inputs for the conversion
+check. With a matching Torch checkout installed, reproduce the portable
+tables and compare all files before committing changes.
+
+```bash
+python scripts/build_packages.py convert-legacy --outdir build/converted
+python scripts/build_packages.py check-export --outdir build/converted
+```
+
 ### Local component wheels
 
 Run `python scripts/build_packages.py torch-alias` to build a metadata-only

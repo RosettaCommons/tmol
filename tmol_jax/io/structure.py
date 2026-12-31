@@ -435,13 +435,13 @@ def pose_stack_from_atom_array(
 
 def pose_stack_from_file(
     source,
-    *,
-    device=None,
     file_format=None,
+    *,
     model=1,
     assembly_id=None,
     residue_start=None,
     residue_end=None,
+    device=None,
     **kwargs,
 ):
     """Read molecular files with the common reader and build a JAX pose."""

@@ -8,7 +8,32 @@ from typing import get_type_hints
 import pytest
 
 from tmol_core import relax
+from tmol_core.data import default_directory
 from . import assert_public_exports
+
+
+def test_default_score_parameters(api, device):
+    database = api.ParameterDatabase.get_default()
+    assert api.ScoreFunction(device=device).param_db is database
+    path = default_directory() / "score_functions" / "beta2016.sfxn"
+    score = api.ScoreFunction.from_sfxn_file(path, device=device)
+    assert score.param_db is database
+    assert score.get_weight(api.ScoreType.fa_ljatr) == 1
+
+
+@pytest.mark.cross_backend
+def test_shared_molecular_calls():
+    from tmol_core.backend import get_backend
+
+    def parameters(api, name):
+        return [
+            (p.name, p.kind, p.default)
+            for p in signature(getattr(api, name)).parameters.values()
+        ]
+
+    torch, jax = (get_backend(name) for name in ("torch", "jax"))
+    for name in ("beta2016_score_function", "score_and_grad", "pose_stack_from_file"):
+        assert parameters(torch, name) == parameters(jax, name), name
 
 
 @pytest.mark.parametrize(

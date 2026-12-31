@@ -100,7 +100,7 @@ class RamaDatabase:
         """Load rama energy tables from a numpy ``.npz`` archive.
 
         Uses the flat per-table layout written by
-        ``scripts/build_packages.py export``.
+        ``scripts/build_packages.py convert-legacy``.
         """
         return _load_backbone_tables(npz_path, RamaTables, ("table",))
 
@@ -201,7 +201,7 @@ class DunbrackRotamerLibrary(_LazyMirroredLibraryMixin):
         """Load the Dunbrack rotamer libraries from a numpy ``.npz``.
 
         The archive layout matches the one written by
-        ``scripts/build_packages.py export`` -- flat arrays keyed by
+        ``scripts/build_packages.py convert-legacy`` -- flat arrays keyed by
         ``rot{i}__...`` / ``semi{i}__...`` prefixes, plus ``__n_rot``
         and ``__n_semi`` counters.
         """
@@ -296,7 +296,6 @@ class NumPyScoringDatabase:
 
     @classmethod
     def _read(cls, path):
-
         parameters = load_scoring_parameters(
             path,
             dun_loader=lambda root: DunbrackRotamerLibrary.from_file(

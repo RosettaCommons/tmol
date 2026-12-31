@@ -26,6 +26,21 @@ def _same_coords(a, b):
     assert_allclose(to_numpy(a.coords), to_numpy(b.coords), equal_nan=False, **_CLOSE)
 
 
+def test_atom37_builder_structure_keyword(residue, api):
+    atoms, _, context = residue
+    assert callable(
+        api.prepare_atom37_pose_builder(biotite_structure=atoms, context=context)
+    )
+
+
+@pytest.mark.jax_only
+def test_atom37_legacy_structure_keyword(residue, api):
+    atoms, _, context = residue
+    assert callable(api.prepare_atom37_pose_builder(structure=atoms, context=context))
+    with pytest.raises(TypeError, match="only one"):
+        api.prepare_atom37_pose_builder(atoms, context, structure=atoms)
+
+
 def _prep(api, atoms, dev):
     ctx = api.io.build_context_from_atom_array(atoms, device=dev)
     return ctx, api.io.prepare_atom37_pose_builder(atoms, ctx)

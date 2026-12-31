@@ -6,5 +6,5 @@ rotamer packing and FastRelax. The frontend requires matching versions of
 `cu13` extras add the matching CUDA adapter and JAX dependencies.
 
 Follow the [JAX guide](https://rosettacommons.github.io/tmol/latest/jax.html#install)
-to build all three wheels and score a structure. Exporting the parameter tables
-requires PyTorch. The installed JAX packages run without it.
+to build all three wheels and score a structure. Core supplies the default
+tables. Both building and running the JAX packages work without PyTorch.

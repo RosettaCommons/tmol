@@ -467,6 +467,10 @@ pybind11_add_module(_C MODULE ${_C_SOURCES})
 # Linked wheels resolve their sibling runtime after installation. Keep
 # developer builds able to point directly at an out-of-tree CMake build.
 option(TMOL_PLAN_WHEEL "Locate plan libraries in sibling wheels" OFF)
+if(TMOL_PLAN_WHEEL AND (NOT TMOL_PLAN_CPU_LIBRARY OR
+    (TMOL_HAS_CUDA AND NOT TMOL_PLAN_CUDA_LIBRARY)))
+  message(FATAL_ERROR "Linked wheels require a plan library for each enabled device")
+endif()
 foreach(device CPU CUDA)
   set(TMOL_PLAN_${device}_LIBRARY "" CACHE FILEPATH "Private ${device} plan library")
   if(TMOL_PLAN_${device}_LIBRARY)

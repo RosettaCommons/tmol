@@ -2,6 +2,7 @@
 """Build a private adapter wheel against matching, locally built TMol runtimes."""
 
 import argparse
+from email.parser import BytesParser
 import json
 import os
 from pathlib import Path
@@ -12,8 +13,9 @@ import tempfile
 import tomllib
 from zipfile import ZipFile
 
+from packaging.requirements import Requirement
 from packaging.tags import sys_tags
-from packaging.utils import parse_wheel_filename
+from packaging.utils import canonicalize_name, parse_wheel_filename
 from packaging.version import Version
 
 from build_packages import ROOT, stage_component, stage_native
@@ -38,7 +40,8 @@ def runtime_library(directory, target, version, work, revision):
 
     reference = work / f"reference{suffix}"
     reference.mkdir()
-    stage_component(ROOT, reference, module[5:].replace("_", "-"), revision)
+    component = "native" if target == "cpu" else f"native-{target}"
+    stage_component(ROOT, reference, component, revision)
     expected = json.loads((reference / "source.json").read_text())
     ext = "dylib" if sys.platform == "darwin" else "so"
     library = work / module / f"libtmol_plan{suffix}.{ext}"
@@ -82,6 +85,43 @@ def stage_torch(stage, target, version, libraries):
         )
 
 
+def check_adapter(wheel, libraries):
+    """Reject missing runtime pins, embedded kernels and build-tree search paths."""
+    mac = sys.platform == "darwin"
+    origin = "@loader_path" if mac else "$ORIGIN"
+    with ZipFile(wheel) as archive, tempfile.TemporaryDirectory() as tmp:
+        (metadata,) = [
+            p for p in archive.namelist() if p.endswith(".dist-info/METADATA")
+        ]
+        info = BytesParser().parsebytes(archive.read(metadata))
+        dependencies = {
+            canonicalize_name(req.name): str(req.specifier)
+            for req in map(Requirement, info.get_all("Requires-Dist", []))
+            if not req.marker
+        }
+        (module,) = [
+            p
+            for p in archive.namelist()
+            if p.endswith(".so") and Path(p).name.startswith(("_C.", "_tmol_"))
+        ]
+        binary = Path(tmp) / Path(module).name
+        binary.write_bytes(archive.read(module))
+        inspect = ["otool", "-l"] if mac else ["readelf", "-d"]
+        nm = ["nm", "-u"] if mac else ["nm", "-D", "-u"]
+        paths = subprocess.check_output([*inspect, binary], text=True)
+        imports = subprocess.check_output([*nm, binary], text=True)
+        for device, lib in libraries.items():
+            package = lib.parent.name
+            if dependencies.get(canonicalize_name(package)) != f"=={info['Version']}":
+                raise ValueError(f"{wheel} must pin {package} to its version")
+            if f"{origin}/../{package}" not in paths or str(lib.parent) in paths:
+                raise ValueError(f"{module} cannot locate the installed {package}")
+            for operation in ("plan", "structure", "scan"):
+                symbol = f"tmol_{device.lower()}_{operation}_v1"
+                if symbol not in imports:
+                    raise ValueError(f"{module} does not import {symbol}")
+
+
 def build_linked(args, work):
     version = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["version"]
     major = args.target.removeprefix("cu") if args.target != "cpu" else None
@@ -108,7 +148,7 @@ def build_linked(args, work):
         "--no-build-isolation",
         "--no-deps",
         "--wheel-dir",
-        str(args.outdir.resolve()),
+        str(work / "wheel"),
     ]
     if args.frontend == "jax":
         stage_native(ROOT, stage, args.source_revision, cuda_major=major)
@@ -127,6 +167,10 @@ def build_linked(args, work):
         for device, library in libraries.items():
             command.append(f"-Ccmake.define.TMOL_PLAN_{device}_LIBRARY={library}")
     subprocess.run([*command, str(stage)], env=env, check=True)
+    (wheel,) = (work / "wheel").glob("*.whl")
+    check_adapter(wheel, libraries)
+    args.outdir.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(wheel, args.outdir / wheel.name)
 
 
 def main():
@@ -141,7 +185,9 @@ def main():
     parser.add_argument("--cuda-architectures")
     args = parser.parse_args()
     if bool(args.cuda_architectures) != (args.target != "cpu"):
-        parser.error("Supply --cuda-architectures only and always for CUDA")
+        parser.error(
+            "CUDA builds require --cuda-architectures. Omit it for CPU builds."
+        )
     with tempfile.TemporaryDirectory(prefix="tmol-linked-") as directory:
         build_linked(args, Path(directory).resolve())
 
