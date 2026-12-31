@@ -7,8 +7,8 @@ weight sets. Load the host records with
 `from tmol_core.database import ParameterDatabase` and
 `parameters = ParameterDatabase.get_default()`.
 
-For molecular scoring, install [TMol for PyTorch](https://pypi.org/project/tmol/)
-or [build the JAX frontend](https://rosettacommons.github.io/tmol/latest/jax.html#install).
-Both frontends require the same version of `tmol-core`.
+For molecular scoring, install `tmol-torch`, `tmol-jax` or both from the
+same release. See the [installation guide](https://rosettacommons.github.io/tmol/latest/installation.html)
+for CPU and CUDA options.
 
 [Shared core and scoring guide](https://rosettacommons.github.io/tmol/latest/shared_core.html)

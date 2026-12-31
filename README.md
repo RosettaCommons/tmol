@@ -36,15 +36,15 @@ in your browser without installing anything.
 
 ### Install
 
-Use Python 3.12–3.14 in a fresh environment. **On PyPI today**, install
-PyTorch support with `python -m pip install tmol`. For NVIDIA GPUs, install
+Use Python 3.12–3.14 in a fresh environment. For **PyTorch**, run
+`python -m pip install tmol`. For NVIDIA GPUs, install
 [CUDA-enabled PyTorch](https://pytorch.org/get-started/locally/) first and use
 `python -m pip install "tmol[cu12]"` or `python -m pip install "tmol[cu13]"`
-to match `torch.version.cuda`. These commands also work in 1.3.
+to match `torch.version.cuda`. These commands work with 1.2 on PyPI and 1.3.
 
-**TMol 1.3 candidates** add explicit frontend names. Until publication,
-use a matching candidate index or [build JAX from this checkout](docs/jax.md#install).
-Append one cell to `python -m pip install`. JAX alone does not require PyTorch.
+**TMol 1.3** adds explicit frontend names. Before publication, use a
+matching candidate index or [build JAX from source](https://rosettacommons.github.io/tmol/latest/jax.html#install).
+Run `python -m pip install` with the packages in one cell. JAX alone works without PyTorch.
 
 | Target | PyTorch | JAX | Both |
 | --- | --- | --- | --- |
@@ -52,11 +52,11 @@ Append one cell to `python -m pip install`. JAX alone does not require PyTorch.
 | CUDA 12 | `"tmol-torch[cu12]"` | `"tmol-jax[cu12]"` | `"tmol-torch[cu12]" "tmol-jax[cu12]"` |
 | CUDA 13 | `"tmol-torch[cu13]"` | `"tmol-jax[cu13]"` | `"tmol-torch[cu13]" "tmol-jax[cu13]"` |
 
-For [host preparation](docs/shared_core.md#using-the-core-without-a-frontend)
+For [host preparation](https://rosettacommons.github.io/tmol/latest/shared_core.html#using-the-core-without-a-frontend)
 without either framework, use `python -m pip install tmol-core`. The 1.3
 wheels select the shared runtime automatically. GPU extras include CPU
 support and need a compatible NVIDIA driver. The PyTorch CPU wheel supports
-Metal offload on Apple silicon. See [installation](docs/installation.md)
+Metal offload on Apple silicon. See [installation](https://rosettacommons.github.io/tmol/latest/installation.html)
 for platform requirements, CPU-only PyTorch and verification.
 
 ### Score a protein
@@ -98,7 +98,7 @@ for scoring model predictions.
 | Side-chain packing, minimization, and FastRelax | `pack_rotamers`, `run_cart_min`, `run_kin_min`, `fast_relax` | [Packing](https://rosettacommons.github.io/tmol/latest/workflows/packing.html) · [Optimization](https://rosettacommons.github.io/tmol/latest/user_guide/optimization.html) |
 | Ligand docking (rigid or flexible pocket, PyTorch) | `GridBackend` + `run_docking` | [Ligand docking](https://rosettacommons.github.io/tmol/latest/workflows/ligand_docking.html) |
 | Torch-free JAX or dual-install switching | `import tmol_jax as tmol` / `with tmol.use_backend("jax"):` | [JAX frontend](https://rosettacommons.github.io/tmol/latest/jax.html) |
-| C++ or CUDA execution on prepared inputs | Private native API, built from the same revision | [Standalone example](docs/user_guide/development.md#standalone-whole-pose-pilot) |
+| C++ or CUDA execution on prepared inputs | Private native API, built from the same revision | [Standalone example](https://rosettacommons.github.io/tmol/latest/user_guide/development.html#standalone-whole-pose-pilot) |
 
 ## Development
 

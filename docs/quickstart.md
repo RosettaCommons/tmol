@@ -43,20 +43,21 @@ for term, values in zip(sfxn.all_score_types(), contributions):
 The contributions already include the score-function weights. They sum to the
 total. See {ref}`score terms <glossary-score-function>` for what each measures.
 
-For a first coordinate derivative, Torch and JAX share the same call.
-The first array contains one energy per pose. The second has the shape,
-device and dtype of the coordinates and differentiates the sum of energies.
-
-```python
-energies, gradient = tmol.score_and_grad(scorer, pose.coords)
-```
-
-For a custom loss or gradients through upstream Torch operations, use autograd.
+Use PyTorch autograd to differentiate the sum of energies with respect to
+coordinates. This also works for a custom loss and upstream Torch operations.
 
 ```python
 coords = pose.coords.detach().clone().requires_grad_(True)
 scorer(coords).sum().backward()
 print(coords.grad.shape)  # [n_poses, n_atoms, 3]
+```
+
+In **TMol 1.3**, PyTorch and JAX also share a shortcut for the same
+derivative. It returns one energy per pose and a gradient with the
+shape, device and dtype of the coordinates.
+
+```python
+energies, gradient = tmol.score_and_grad(scorer, pose.coords)
 ```
 
 ## Minimize coordinates
