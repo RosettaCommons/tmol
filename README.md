@@ -36,15 +36,21 @@ in your browser without installing anything.
 
 ### Install
 
-Use Python 3.12–3.14 in a fresh environment. For **PyTorch**, run
-`python -m pip install tmol`. For NVIDIA GPUs, install
-[CUDA-enabled PyTorch](https://pytorch.org/get-started/locally/) first and use
-`python -m pip install "tmol[cu12]"` or `python -m pip install "tmol[cu13]"`
-to match `torch.version.cuda`. These commands work with 1.2 on PyPI and 1.3.
+Use Python 3.12–3.14 in a fresh environment. Both `pip install` and
+`uv pip install` work.
 
-**TMol 1.3** adds explicit frontend names. Before publication, use a
-matching candidate index or [build JAX from source](https://rosettacommons.github.io/tmol/latest/jax.html#install).
-Run `python -m pip install` with the packages in one cell. JAX alone works without PyTorch.
+- `pip install tmol` installs the **PyTorch backend only**.
+- `pip install tmol-core` provides [host preparation](https://rosettacommons.github.io/tmol/latest/shared_core.html#using-the-core-without-a-frontend)
+  without PyTorch or JAX.
+
+For PyTorch on NVIDIA GPUs, install [CUDA-enabled PyTorch](https://pytorch.org/get-started/locally/)
+first, then run `pip install "tmol[cu12]"` or `pip install "tmol[cu13]"`
+to match `torch.version.cuda`.
+
+**TMol 1.3** adds `tmol-torch` as an alias for `tmol` and `tmol-jax` for JAX
+without PyTorch. For both on CPU, run `pip install tmol-torch tmol-jax`.
+Until 1.3 is published, use a matching candidate index or
+[build JAX from source](https://rosettacommons.github.io/tmol/latest/jax.html#install).
 
 | Target | PyTorch | JAX | Both |
 | --- | --- | --- | --- |
@@ -52,12 +58,10 @@ Run `python -m pip install` with the packages in one cell. JAX alone works witho
 | CUDA 12 | `"tmol-torch[cu12]"` | `"tmol-jax[cu12]"` | `"tmol-torch[cu12]" "tmol-jax[cu12]"` |
 | CUDA 13 | `"tmol-torch[cu13]"` | `"tmol-jax[cu13]"` | `"tmol-torch[cu13]" "tmol-jax[cu13]"` |
 
-For [host preparation](https://rosettacommons.github.io/tmol/latest/shared_core.html#using-the-core-without-a-frontend)
-without either framework, use `python -m pip install tmol-core`. The 1.3
-wheels select the shared runtime automatically. GPU extras include CPU
-support and need a compatible NVIDIA driver. The PyTorch CPU wheel supports
-Metal offload on Apple silicon. See [installation](https://rosettacommons.github.io/tmol/latest/installation.html)
-for platform requirements, CPU-only PyTorch and verification.
+GPU extras include CPU support and require a compatible NVIDIA driver.
+The 1.3 wheels select the shared runtime automatically. See the
+[installation guide](https://rosettacommons.github.io/tmol/latest/installation.html)
+for platform requirements and verification.
 
 ### Score a protein
 
