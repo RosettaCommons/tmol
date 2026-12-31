@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from operator import attrgetter, methodcaller as _methodcaller
+from operator import attrgetter, index as _index, methodcaller as _methodcaller
 from typing import Any, TYPE_CHECKING
 
 import attr
@@ -29,26 +29,22 @@ if TYPE_CHECKING:
 
 _TOPOLOGY_ARRAYS = ("block_coord_offset", "inter_residue_connections", "block_type_ind")
 _CORE_ARRAYS = ("coords", *_TOPOLOGY_ARRAYS)
+_MUTABLE_SHARED_TOPO_ARRAYS = ("coords", "block_coord_offset", "block_type_ind")
 _WIDE_KEYS = (*_TOPOLOGY_ARRAYS, "chain_id")
 _PDB_SNAP_KEYS = ("chain_labels", "residue_labels", "residue_insertion_codes")
-
-
-def _cast_i64(b: Backend, src: Array) -> Array:
-    with b.double_precision():
-        return b.cast(src, b.dtype("int64"))
 
 
 def _i64_prop(src_attr: str, cache_attr: str = "_i64_cache") -> property:
     key = f"{src_attr}64"
 
-    def get(self: PoseStack) -> Array:
-        src = getattr(self, src_attr)
-        return self._cached(
-            key,
-            lambda: _cast_i64(self._backend(), src),
-            src,
-            cache=getattr(self, cache_attr),
-        )
+    def get(s: PoseStack) -> Array:
+        src, b = getattr(s, src_attr), s._backend()
+
+        def cast() -> Array:
+            with b.double_precision():
+                return b.cast(src, b.dtype("int64"))
+
+        return s._cached(key, cast, src, cache=getattr(s, cache_attr))
 
     return property(get)
 
@@ -56,7 +52,9 @@ def _i64_prop(src_attr: str, cache_attr: str = "_i64_cache") -> property:
 def _rot_prop(key: str, fn: Any, *src_attrs: str) -> property:
     return property(
         lambda s: s._cached(
-            key, lambda: fn(s, s._backend()), *(getattr(s, a) for a in src_attrs)
+            key,
+            lambda: fn(s, s._backend(), s.block_coord_offset),
+            *(getattr(s, a) for a in src_attrs),
         )
     )
 
@@ -123,7 +121,7 @@ class PoseStack:
                     if k == "inter_residue_connections"
                     else self._i64_cache
                 )
-                src = getattr(self, "_chain_id" if k == "chain_id" else k)
+                src = self._chain_id if k == "chain_id" else getattr(self, k)
                 self._cached(f"{k}64", lambda v=v: v, src, cache=c)
                 setattr(self, f"_{k}64", None)
 
@@ -132,13 +130,11 @@ class PoseStack:
 
     def _arange(self, n: int, dtype: Any = None) -> Array:
         b = self._backend()
-        dt = b.dtype("int32") if dtype is None else dtype
-        return b.arange(n, dtype=dt, device=self.device)
+        return b.arange(n, dtype=dtype or b.dtype("int32"), device=self.device)
 
     def _full(self, shape: tuple[int, ...], val: int, dtype: Any = None) -> Array:
         b = self._backend()
-        dt = b.dtype("int32") if dtype is None else dtype
-        return b.full(shape, val, dtype=dt, device=self.device)
+        return b.full(shape, val, dtype=dtype or b.dtype("int32"), device=self.device)
 
     block_coord_offset64 = _i64_prop("block_coord_offset")
     inter_residue_connections64 = _i64_prop("inter_residue_connections", "_topo_cache")
@@ -240,46 +236,37 @@ class PoseStack:
 
     block_ind_for_rot = _rot_prop(
         "block_ind_for_rot",
-        lambda s, b: b.tile(
-            s._arange(s.max_n_blocks, s.block_coord_offset.dtype), (s.n_poses,)
-        ),
+        lambda s, b, o: b.tile(s._arange(s.max_n_blocks, o.dtype), (s.n_poses,)),
     )
     pose_ind_for_rot = _rot_prop(
         "pose_ind_for_rot",
-        lambda s, b: b.broadcast_to(
-            s._pose_inds()[:, None], s.block_coord_offset.shape
-        ).reshape(-1),
+        lambda s, b, o: b.broadcast_to(s._pose_inds()[:, None], o.shape).reshape(-1),
     )
     block_type_ind_for_rot = property(lambda self: self.block_type_ind.reshape(-1))
     rot_offset_for_block = _rot_prop(
         "rot_offset_for_block",
-        lambda s, _: s._arange(s.n_poses * s.max_n_blocks).reshape(
-            s.block_coord_offset.shape
-        ),
+        lambda s, _, o: s._arange(s.n_poses * s.max_n_blocks).reshape(o.shape),
     )
     first_rot_for_block = rot_offset_for_block
     first_rot_block_type = property(lambda self: self.block_type_ind)
     n_rots_for_pose = _rot_prop(
         "n_rots_for_pose",
-        lambda s, b: b.broadcast_to(s._full((1,), s.max_n_blocks), (s.n_poses,)),
+        lambda s, b, _: b.broadcast_to(s._full((1,), s.max_n_blocks), (s.n_poses,)),
     )
     rot_offset_for_pose = _rot_prop(
-        "rot_offset_for_pose", lambda s, _: s.n_rots_for_pose * s._pose_inds()
+        "rot_offset_for_pose", lambda s, _, __: s.n_rots_for_pose * s._pose_inds()
     )
     n_rots_for_block = _rot_prop(
-        "n_rots_for_block",
-        lambda s, _: s._full(s.block_coord_offset.shape, 1, s.block_coord_offset.dtype),
+        "n_rots_for_block", lambda s, _, o: s._full(o.shape, 1, o.dtype)
     )
     rot_coord_offset = _rot_prop(
         "rot_coord_offset",
-        lambda s, _: (
-            s.block_coord_offset + (s.coords.shape[1] * s._pose_inds())[:, None]
-        ).reshape(-1),
+        lambda s, _, o: (o + (s.coords.shape[1] * s._pose_inds())[:, None]).reshape(-1),
         "block_coord_offset",
     )
     pose_ind_for_atom = _rot_prop(
         "pose_ind_for_atom",
-        lambda s, b: b.repeat_interleave(s._pose_inds(), s.max_n_pose_atoms),
+        lambda s, b, _: b.repeat_interleave(s._pose_inds(), s.max_n_pose_atoms),
     )
 
     # ---------- Dimensions & queries ----------
@@ -405,11 +392,10 @@ class PoseStack:
         b = self._backend()
         if not b.is_mutable:
             return self
-        keys = _CORE_ARRAYS[:2] + _CORE_ARRAYS[3:] if share_topology else _CORE_ARRAYS
         out = self._evolve_arrays(
             lambda x: b.clone(b.detach(x)),
             _methodcaller("clone"),
-            keys=keys,
+            keys=_MUTABLE_SHARED_TOPO_ARRAYS if share_topology else _CORE_ARRAYS,
             include_ibb=not share_topology,
         )
         if share_topology:
@@ -441,7 +427,9 @@ class PoseStack:
         if is_int:
             i0 = int(indices[0])
             idx: Any = slice(i0, i0 + 1)
-        elif isinstance(selection, slice):
+        elif isinstance(selection, slice) and (
+            selection.step is None or _index(selection.step) > 0
+        ):
             idx = selection
         else:
             idx = b.from_numpy(indices, device=self.device, dtype=b.idx_dtype)
@@ -504,8 +492,7 @@ class _PDBInfoAux:
 
 _PYTREE_LEAF_FIELDS = (
     "packed_block_types",
-    "coords",
-    *_TOPOLOGY_ARRAYS[:2],
+    *_CORE_ARRAYS[:3],
     "inter_block_bondsep",
     "block_type_ind",
     "_chain_id",

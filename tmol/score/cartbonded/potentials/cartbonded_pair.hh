@@ -48,6 +48,7 @@ TMOL_DEVICE_FUNC int hash_lookup_4(
 template <Device D, typename Real, typename Output>
 TMOL_DEVICE_FUNC void emit_atom_grad(
     Output& out, int channel, Real w, int atom, Vec<Real, 3> const& grad) {
+  if (w == Real(0)) return;
   using Grad = std::remove_reference_t<decltype(out.gradient[0][0][0])>;
   auto dst = out.gradient[out.weights.size(0) ? 0 : channel];
 #pragma unroll

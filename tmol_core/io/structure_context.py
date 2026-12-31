@@ -5,6 +5,7 @@ from __future__ import annotations
 from contextvars import ContextVar
 from dataclasses import dataclass
 import logging
+from types import SimpleNamespace as _SimpleNamespace
 import warnings
 
 import biotite.structure as struc
@@ -30,8 +31,7 @@ _ION_ELEMENTS_UPPER: frozenset[str] | None = None
 def _ion_lookup():
     global _ION_FOR_ELEMENT, _ION_ELEMENTS_UPPER
     if _ION_FOR_ELEMENT is None:
-        by_el: dict[tuple[str, int], str] = {}
-        elems: set[str] = set()
+        by_el, elems = {}, set()
         for ion in _metal_table()["ions"]:
             el = ion["element"].upper()
             elems.add(el)
@@ -53,30 +53,61 @@ def _empty_bonds() -> np.ndarray:
     return np.empty((0, 3), dtype=int)
 
 
+def _validate_1d_annotations(structure) -> None:
+    n = structure.array_length()
+    per_cats = (
+        structure.get_per_stack_annotation_categories()
+        if callable(getattr(type(structure), "get_per_stack_annotation", None))
+        else ()
+    )
+    exp = (structure.stack_depth(), n) if per_cats else ()
+    for k in ("res_name", "element"):
+        chk = [(structure.get_annotation(k), (n,))] if _has_ann(structure, k) else []
+        if k in per_cats:
+            chk.append((structure.get_per_stack_annotation(k), exp))
+        for a, want in chk:
+            if getattr(a, "shape", None) != want:
+                raise ValueError(f"1D {k} required: {getattr(a, 'shape', type(a))}")
+
+
+def _validated_template(structure):
+    _validate_1d_annotations(structure)
+    return _template_array(structure)
+
+
+def _name3_aliases(chemdb) -> dict[str, str]:
+    return {a.name3: a.read_as for a in chemdb.name3_aliases}
+
+
+def _apply_stated_termini(structure, chemdb, co):
+    _validate_1d_annotations(structure)
+    from . import input_termini as term
+
+    structure = term._with_stated_termini(structure, chemdb, co)
+    term._validate_connection_hydrogens(structure, chemdb)
+    return structure
+
+
 def _ion_elements(metal_atom):
+    ions = _metal_table()["ions"]
     return list(
-        dict.fromkeys(
-            ion["element"].upper()
-            for ion in _metal_table()["ions"]
-            if ion["name3"] in metal_atom
-        )
+        dict.fromkeys(i["element"].upper() for i in ions if i["name3"] in metal_atom)
     )
 
 
 def _supported_residues(tmpl, co, starts, unknown_residues):
     """Return one mask per topology and report omitted residues once per input."""
+    _validate_1d_annotations(tmpl)
     if unknown_residues not in UNKNOWN_RESIDUE_POLICIES:
         raise ValueError(
             f"unknown_residues must be one of {UNKNOWN_RESIDUE_POLICIES}, "
             f"got {unknown_residues!r}"
         )
-    supported = np.zeros(len(starts), dtype=bool)
-    unknown: dict[str, list[str]] = {}
-    rt_idx = co.restype_index
+    supported, unknown = np.zeros(len(starts), dtype=bool), {}
     for i, name in enumerate(tmpl.res_name[starts].tolist()):
         if name in _SOLVENT_RESIDUE_NAMES:
             continue
-        if rt_idx(name) >= 0:
+        if co.restype_index(name) >= 0:
             supported[i] = True
         else:
             s = starts[i]
@@ -103,21 +134,21 @@ def _supported_residues(tmpl, co, starts, unknown_residues):
     )
     if not supported.any():
         raise ValueError(
-            f"No supported residues remain after omitting unrecognized residues: "
+            "No supported residues remain after omitting unrecognized residues: "
             f"{summary}."
         )
     return supported
 
 
 def _without_metal_coordination_bonds(structure):
+    _validate_1d_annotations(structure)
     if structure.bonds is None:
         return structure, {}
     bonds, coord = _metal_coordination_bond_mask(structure)
     if not coord.any():
         return structure, {}
     tmpl = _template_array(structure)
-    metal = _is_metal(tmpl)
-    bound: dict[str, set[str]] = {}
+    metal, bound = _is_metal(tmpl), {}
     for i in bonds[coord, :2].ravel():
         if not metal[i]:
             bound.setdefault(str(tmpl.res_name[i]), set()).add(str(tmpl.atom_name[i]))
@@ -143,6 +174,7 @@ def _metal_atom_names(chemdb=None, co=None):
 
 
 def _chelated_metals(tmpl, metal_atom):
+    _validate_1d_annotations(tmpl)
     if tmpl.array_length() == 0:
         return {}
     by_el, ion_els = _ion_lookup()
@@ -150,9 +182,9 @@ def _chelated_metals(tmpl, metal_atom):
     if ion_els.isdisjoint(els):
         return {}
     q = tmpl.charge.tolist() if _has_ann(tmpl, "charge") else None
-    starts = struc.get_residue_starts(tmpl, add_exclusive_stop=True).tolist()
+    slist = struc.get_residue_starts(tmpl, add_exclusive_stop=True).tolist()
     bonds, coords, moved = tmpl.bonds, tmpl.coord, {}
-    for a, b in zip(starts[:-1], starts[1:]):
+    for a, b in zip(slist[:-1], slist[1:]):
         if b - a < 2 or not (ms := [i for i in range(a, b) if els[i] in ion_els]):
             continue
         rest = set(range(a, b))
@@ -178,8 +210,7 @@ def _chelated_metals(tmpl, metal_atom):
 
 def _residue_annotations(structure):
     cats = structure.get_annotation_categories()
-    names = [n for n in RESIDUE_ANNOTATIONS if n in cats]
-    if not names:
+    if not (names := [n for n in RESIDUE_ANNOTATIONS if n in cats]):
         return None
     starts = struc.get_residue_starts(structure)
     vals = [
@@ -193,32 +224,34 @@ def _metal_origins(structure):
     if not _has_ann(structure, METAL_ORIGIN):
         return None
     vals = structure.get_annotation(METAL_ORIGIN)[struc.get_residue_starts(structure)]
-    out, found = np.empty(len(vals), dtype=object), False
-    for r, v in enumerate(vals):
+    if not any(vals):
+        return None
+    out = np.empty(len(vals), dtype=object)
+    for i, v in enumerate(vals):
         if v:
-            rid, ins, name, atom = str(v).split("\t")
-            out[r], found = (int(rid), ins, name, atom), True
-        else:
-            out[r] = None
-    return out if found else None
+            idx, ch, res, atom = str(v).split("\t")
+            out[i] = (int(idx), ch, res, atom)
+    return out
 
 
 def _with_peptide_tautomers(structure):
-    tmpl = _template_array(structure)
-    n_at = tmpl.array_length()
-    if tmpl.bonds is None or n_at == 0:
+    tmpl = _validated_template(structure)
+    n_at, bt = tmpl.array_length(), struc.BondType
+    if tmpl.bonds is None or not n_at or not len(bonds := tmpl.bonds.as_array()):
         return structure
-    bt, bonds = struc.BondType, tmpl.bonds.as_array()
-    dbl = bonds[bonds[:, 2] == bt.DOUBLE] if len(bonds) else ()
+    dbl = bonds[bonds[:, 2] == bt.DOUBLE]
     if not len(dbl):
         return structure
-    starts = struc.get_residue_starts(tmpl)
-    inter = dbl[
-        np.searchsorted(starts, dbl[:, 0], side="right")
-        != np.searchsorted(starts, dbl[:, 1], side="right")
-    ]
-    if not len(inter):
+    rstarts = struc.get_residue_starts(tmpl)
+    r0 = np.searchsorted(rstarts, dbl[:, 0], side="right")
+    r1 = np.searchsorted(rstarts, dbl[:, 1], side="right")
+    del rstarts
+    diff = r0 != r1
+    del r0, r1
+    if not diff.any():
         return structure
+    inter = dbl[diff]
+    del dbl, diff
     els = [e.upper() for e in tmpl.element.tolist()]
     q = tmpl.charge if _has_ann(tmpl, "charge") else np.zeros(n_at, dtype=int)
     orders, dropped = {}, set()
@@ -248,21 +281,19 @@ def _with_peptide_tautomers(structure):
 
 
 def _with_input_chemistry_normalized(structure, metal_atom):
+    _validate_1d_annotations(structure)
     from tmol_core.io.methyl_branches import annotate_methyl_source_equivalence
 
-    return _with_chelated_metals_split(
-        _with_peptide_tautomers(annotate_methyl_source_equivalence(structure)),
-        metal_atom,
-    )
+    norm = _with_peptide_tautomers(annotate_methyl_source_equivalence(structure))
+    return _with_chelated_metals_split(norm, metal_atom)
 
 
 def _with_chelated_metals_split(structure, metal_atom):
-    tmpl = _template_array(structure)
+    tmpl = _validated_template(structure)
     if tmpl.bonds is None or not (moved := _chelated_metals(tmpl, metal_atom)):
         return structure
     starts = struc.get_residue_starts(tmpl, add_exclusive_stop=True)
     structure = structure.copy()
-    tmpl = _template_array(structure)
     n_at, bonds, mlist = tmpl.array_length(), tmpl.bonds.as_array(), list(moved)
     touches = np.isin(bonds[:, 0], mlist) | np.isin(bonds[:, 1], mlist)
     bonds[touches, 2] = struc.BondType.COORDINATION
@@ -275,14 +306,11 @@ def _with_chelated_metals_split(structure, metal_atom):
     if _has_ann(structure, METAL_ORIGIN):
         origin[:] = structure.get_annotation(METAL_ORIGIN)
     for i, (n3, aname) in sorted(moved.items()):
-        origin[i] = (
-            f"{structure.res_id[i]}\t{structure.ins_code[i]}\t"
-            f"{structure.res_name[i]}\t{structure.atom_name[i]}"
-        )
-        ch = structure.chain_id[i]
+        ch, rid, ic = structure.chain_id[i], structure.res_id[i], structure.ins_code[i]
+        origin[i] = f"{rid}\t{ic}\t{structure.res_name[i]}\t{structure.atom_name[i]}"
         structure.res_name[i], structure.atom_name[i] = n3, aname
-        structure.res_id[i], next_id[ch] = next_id[ch], next_id[ch] + 1
         structure.hetero[i] = True
+        structure.res_id[i], next_id[ch] = next_id[ch], next_id[ch] + 1
     structure.set_annotation(METAL_ORIGIN, origin.astype(str))
     # Each ion follows its source component so residues stay contiguous.
     order, comps = [], set()
@@ -299,16 +327,13 @@ def _with_chelated_metals_split(structure, metal_atom):
     if reg:
         out, els = dict(reg), _ion_elements(metal_atom)
         for name in comps:
-            if (t := reg.get(name)) is None or not (
-                m := np.isin(_upper_el(t), els)
-            ).any():
-                continue
-            t = t.copy()
-            if _has_ann(t, "stereo"):
-                for i in np.flatnonzero(m):
-                    for j in t.bonds.get_bonds(i)[0]:
-                        t.stereo[j] = "N"
-            out[name] = t[~m]
+            t = reg.get(name)
+            if t is not None and (m := np.isin(_upper_el(t), els)).any():
+                t = t.copy()
+                if _has_ann(t, "stereo"):
+                    for i in np.flatnonzero(m):
+                        t.stereo[t.bonds.get_bonds(i)[0]] = "N"
+                out[name] = t[~m]
         structure._custom_ccd_registry = out
     return structure
 
@@ -321,14 +346,12 @@ def _validate_filtered_covalent_partners(
     removed = ~valid_res & ~np.isin(res_names, [*_SOLVENT_RESIDUE_NAMES, *cut_partners])
     if not np.any(removed) or not len(bonds := arr.bonds.as_array()):
         return
-    ends = atom_res[bonds[:, :2]]
-    crosses = (removed[ends[:, 0]] & valid_res[ends[:, 1]]) | (
-        removed[ends[:, 1]] & valid_res[ends[:, 0]]
-    )
+    r0, r1 = atom_res[bonds[:, 0]], atom_res[bonds[:, 1]]
+    crosses = (removed[r0] & valid_res[r1]) | (removed[r1] & valid_res[r0])
     t_idx = {n: i for i, n in enumerate(co.restype_io_equiv_classes)}
-    up = co.polymer_conn_inds.up_atom_for_co_restype
-    down = co.polymer_conn_inds.down_atom_for_co_restype
-    idx_map = co.restypes_atom_index_mapping
+    pc = co.polymer_conn_inds
+    up, down = pc.up_atom_for_co_restype, pc.down_atom_for_co_restype
+    idx_map, coord_bt = co.restypes_atom_index_mapping, struc.BondType.COORDINATION
 
     def fills(i, rt, rn, role):
         return (
@@ -337,13 +360,6 @@ def _validate_filtered_covalent_partners(
             and a == role[rt]
         )
 
-    def lbl(i):
-        return (
-            f"{arr.res_name[i]} {arr.chain_id[i]}:"
-            f"{arr.res_id[i]}{arr.ins_code[i]}/{arr.atom_name[i]}"
-        )
-
-    coord_bt = struc.BondType.COORDINATION
     for a, b, order in bonds[crosses]:
         if order == coord_bt:
             continue
@@ -352,23 +368,22 @@ def _validate_filtered_covalent_partners(
             a, b, ra, rb = b, a, rb, ra
         na, nb = arr.res_name[a], arr.res_name[b]
         ta, tb = t_idx.get(na), t_idx.get(nb)
-        if (
-            rb == ra + 1
-            and arr.chain_id[a] == arr.chain_id[b]
-            and (
-                (fills(a, ta, na, up) and fills(b, tb, nb, down))
-                or (
-                    fills(a, ta, na, down)
-                    and fills(b, tb, nb, up)
-                    and (arr.res_id[a], arr.ins_code[a])
-                    > (arr.res_id[b], arr.ins_code[b])
-                )
-            )
-        ):
-            continue
+        if rb == ra + 1 and arr.chain_id[a] == arr.chain_id[b]:
+            if fills(a, ta, na, up) and fills(b, tb, nb, down):
+                continue
+            if (
+                fills(a, ta, na, down)
+                and fills(b, tb, nb, up)
+                and (arr.res_id[a], arr.ins_code[a]) > (arr.res_id[b], arr.ins_code[b])
+            ):
+                continue
+        la, lb = (
+            f"{arr.res_name[i]} {arr.chain_id[i]}:{arr.res_id[i]}{arr.ins_code[i]}/{arr.atom_name[i]}"
+            for i in (a, b)
+        )
         raise ValueError(
             "Cannot discard an incomplete or unsupported residue while retaining "
-            f"its covalent partner: declared bond {lbl(a)} -- {lbl(b)} would be lost. "
+            f"its covalent partner: declared bond {la} -- {lb} would be lost. "
             "Supply the required backbone coordinates/chemical definition, or "
             "explicitly select a complete covalent component before construction."
         )
@@ -382,7 +397,7 @@ def _filter_supported_atoms_and_connectivity(  # noqa: C901
     cut_partners: frozenset[str] = frozenset(),
     unknown_residues: str = "drop",
 ):
-    tmpl = _template_array(biotite_structure)
+    tmpl = _validated_template(biotite_structure)
     sws = struc.get_residue_starts(tmpl, add_exclusive_stop=True)
     starts = sws[:-1]
     valid = _supported_residues(tmpl, co, starts, unknown_residues)
@@ -391,28 +406,18 @@ def _filter_supported_atoms_and_connectivity(  # noqa: C901
         anames, rnames = tmpl.atom_name.tolist(), tmpl.res_name.tolist()
         ax = (0, 2) if isinstance(biotite_structure, struc.AtomArrayStack) else 1
         ok = np.isfinite(biotite_structure.coord).all(axis=ax).tolist()
-        slist = sws.tolist()
-        req_map, idx_map = (
-            co.restypes_required_mainchain_atoms,
-            co.restypes_atom_index_mapping,
-        )
+        slist, req_map = sws.tolist(), co.restypes_required_mainchain_atoms
+        idx_map = co.restypes_atom_index_mapping
         for i in np.flatnonzero(valid).tolist():
             a, b = slist[i], slist[i + 1]
-            rn = rnames[a]
-            if not (req := req_map.get(rn)):
+            if not (req := req_map.get(rn := rnames[a])):
                 continue
             m = idx_map[rn]
             got = {m[anames[j]] for j in range(a, b) if ok[j] and anames[j] in m}
             if miss := {n for n in req if m[n] not in got}:
-                logger.warning(
-                    "Residue %s %s %d is missing mainchain atoms %s; skipping",
-                    tmpl.chain_id[a],
-                    rn,
-                    tmpl.res_id[a],
-                    sorted(miss),
-                )
-                valid[i] = False
-                n_miss += 1
+                msg = "Residue %s %s %d is missing mainchain atoms %s; skipping"
+                logger.warning(msg, tmpl.chain_id[a], rn, tmpl.res_id[a], sorted(miss))
+                valid[i], n_miss = False, n_miss + 1
     if n_miss and not valid.any():
         raise ValueError(
             f"No residue remains: {n_miss} polymer residues lack mainchain atoms "
@@ -429,31 +434,32 @@ def _filter_supported_atoms_and_connectivity(  # noqa: C901
     return biotite_structure[..., valid[atom_res]], ~np.column_stack((lo, hi))
 
 
-def _extract_residue_metadata(
-    biotite_structure: struc.AtomArray | struc.AtomArrayStack, not_connected
-):
-    starts = struc.get_residue_starts(biotite_structure)
-    cats = biotite_structure.get_annotation_categories()
+def _chain_boundaries(structure, starts) -> np.ndarray:
+    cats = structure.get_annotation_categories()
     bounds = np.zeros(len(starts), dtype=bool)
     for k in ("chain_id", "entity_id", "sym_id"):
         if k in cats:
-            v = biotite_structure.get_annotation(k)[starts]
+            v = structure.get_annotation(k)[starts]
             bounds[1:] |= v[1:] != v[:-1]
+    return bounds
+
+
+def _extract_residue_metadata(
+    biotite_structure: struc.AtomArray | struc.AtomArrayStack, not_connected
+):
+    _validate_1d_annotations(biotite_structure)
+    starts = struc.get_residue_starts(biotite_structure)
+    bounds = _chain_boundaries(biotite_structure, starts)
     if len(starts) > 1:
-        same = ~bounds[1:]
-        not_connected[1:, 0] &= same
-        not_connected[:-1, 1] &= same
-    return (
-        np.cumsum(bounds),
-        biotite_structure.chain_id[starts],
-        biotite_structure.ins_code[starts],
-        biotite_structure.res_id[starts],
-        biotite_structure.res_name[starts],
-    )
+        not_connected[1:, 0] &= ~bounds[1:]
+        not_connected[:-1, 1] &= ~bounds[1:]
+    fields = ("chain_id", "ins_code", "res_id", "res_name")
+    return np.cumsum(bounds), *(getattr(biotite_structure, k)[starts] for k in fields)
 
 
 def _normalize_input_identifiers(biotite_structure, name3_aliases):
     """Resolve residue aliases and AtomWorks assembly instances without mutation."""
+    _validate_1d_annotations(biotite_structure)
     chains = (
         biotite_structure.chain_iid
         if _has_ann(biotite_structure, "chain_iid")
@@ -475,6 +481,7 @@ def _normalize_input_identifiers(biotite_structure, name3_aliases):
 
 def with_supplied_terminal_chemistry(structure, chemical_database, co):
     """Annotate complete supplied termini without generating or protonating atoms."""
+    _validate_1d_annotations(structure)
     from . import input_termini as term, protonation_input as prot
 
     if isinstance(structure, struc.AtomArrayStack):
@@ -483,44 +490,37 @@ def with_supplied_terminal_chemistry(structure, chemical_database, co):
             lambda m: with_supplied_terminal_chemistry(m, chemical_database, co),
             "Supplied terminal chemistry differs between models of this stack",
         )
-    structure = term._with_stated_termini(structure, chemical_database, co)
-    term._validate_connection_hydrogens(structure, chemical_database)
-    if (
-        _has_ann(structure, prot.PROTONATION_VARIANT)
-        or not _has_ann(structure, term.EXPLICIT_TERMINI)
-        or not np.any(structure.get_annotation(term.EXPLICIT_TERMINI) & 1)
+    structure = _apply_stated_termini(structure, chemical_database, co)
+    if _has_ann(structure, prot.PROTONATION_VARIANT) or not (
+        _has_ann(structure, term.EXPLICIT_TERMINI)
+        and np.any(structure.get_annotation(term.EXPLICIT_TERMINI) & 1)
     ):
         return structure
     forms = prot._database_forms(chemical_database)
     starts, lacking = prot._residues_lacking_hydrogens(
         structure, co.restype_io_equiv_classes, forms
     )
-    return prot._with_terminal_variants(
-        structure, prot._stated_terminal_variants(structure, starts, lacking, forms)
-    )
+    variants = prot._stated_terminal_variants(structure, starts, lacking, forms)
+    return prot._with_terminal_variants(structure, variants)
 
 
 def detected_metal_bonds_from_biotite(biotite_structure, co, chemdb):
     """Detect metal coordination bonds using the shared host canonical plan."""
-    from types import SimpleNamespace
+    tmpl = _validated_template(biotite_structure)
     from tmol_core.io.canonical_atom_array import prepare_canonical_atom_array
 
-    tmpl = _template_array(biotite_structure)
-    known = np.isin(tmpl.res_name, [*co.restype_io_equiv_classes, *co.name3_aliases])
-    f = prepare_canonical_atom_array(
-        biotite_structure if known.all() else tmpl[known], co, chemical_database=chemdb
-    ).fields
-    host = SimpleNamespace(
-        res_types=f["res_types"],
-        coords=f["coords"],
-        chain_labels=f["chain_labels"],
-        res_labels=f["res_labels"],
-        residue_insertion_codes=f["residue_insertion_codes"],
-        metal_sites=f.get("metal_sites"),
-        metal_coordination=f.get("metal_coordination"),
-        disulfides=f.get("disulfides"),
+    known = np.isin(
+        tmpl.res_name,
+        [*co.restype_io_equiv_classes, *getattr(co, "name3_aliases", ())],
     )
-    return detected_metal_bonds_for_canonical(biotite_structure, co, chemdb, host)
+    src = biotite_structure if known.all() else tmpl[known]
+    f = prepare_canonical_atom_array(src, co, chemical_database=chemdb).fields
+    keys = (
+        "res_types coords chain_labels res_labels residue_insertion_codes "
+        "metal_sites metal_coordination disulfides"
+    ).split()
+    cf = _SimpleNamespace(**{k: f.get(k) for k in keys})
+    return detected_metal_bonds_for_canonical(biotite_structure, co, chemdb, cf)
 
 
 def _can_skip_pass2_termini(structure, base_chemdb, new_chemdb, new_co) -> bool:
@@ -532,11 +532,8 @@ def _can_skip_pass2_termini(structure, base_chemdb, new_chemdb, new_co) -> bool:
     cur = new_chemdb
     while cur is not base_chemdb:
         parent, _ = _parent_prefix(cur)
-        if parent is None or (
-            (cv := getattr(cur, "variants", None))
-            is not (pv := getattr(parent, "variants", None))
-            and cv != pv
-        ):
+        cv, pv = getattr(cur, "variants", None), getattr(parent, "variants", None)
+        if parent is None or (cv is not pv and cv != pv):
             return False
         cur = parent
     tail = new_chemdb.residues[len(base_chemdb.residues) :]
@@ -561,25 +558,26 @@ def _can_skip_pass2_termini(structure, base_chemdb, new_chemdb, new_co) -> bool:
     tcls = {r.io_equiv_class for r in tail}
     if not tcls.isdisjoint(bco.restype_io_equiv_classes):
         return False
-    tmpl = _template_array(structure)
+    tmpl = _validated_template(structure)
     if not (is_h := _is_h_element(tmpl.element)).any():
         return True
-    tres = set(tcls)
-    tres.update(a.name3 for a in new_chemdb.name3_aliases if a.read_as in tcls)
+    tres = tcls | {a.name3 for a in new_chemdb.name3_aliases if a.read_as in tcls}
     if not (in_h := is_h & np.isin(tmpl.res_name, list(tres))).any():
         return True
-    if tmpl.bonds is None:
+    if tmpl.bonds is None or not len(bonds := tmpl.bonds.as_array()):
         return False
     bound = np.zeros(tmpl.array_length(), dtype=bool)
-    if len(bonds := tmpl.bonds.as_array()):
-        bound[bonds[:, :2]] = True
-    return not np.any(in_h & ~bound)
+    bound[bonds[:, 0]] = True
+    bound[bonds[:, 1]] = True
+    return bool(bound[in_h].all())
 
 
 _BACKBONE_CONNECTIONS = WeakIdentityLRU()
 
 
 def _backbone_connections(chemdb) -> dict[str, tuple[str | None, str | None]]:
+    from tmol_core.io.input_termini import _seq_same
+
     def _build():
         bb: dict[str, tuple[str | None, str | None]] = {}
         for r in chemdb.residues:
@@ -589,11 +587,7 @@ def _backbone_connections(chemdb) -> dict[str, tuple[str | None, str | None]]:
         return bb, tuple(chemdb.residues)
 
     bb, snap = _BACKBONE_CONNECTIONS.get_or_create(chemdb, (), _build)
-    if len(chemdb.residues) != len(snap) or any(
-        a is not b for a, b in zip(chemdb.residues, snap)
-    ):
-        return _build()[0]
-    return bb
+    return bb if _seq_same(chemdb.residues, snap) else _build()[0]
 
 
 def _with_input_hydrogens(
@@ -606,23 +600,21 @@ def _with_input_hydrogens(
     skip_termini: bool = False,
 ):
     """Protonate residues lacking hydrogens using AtomWorks with metal/backbone links."""
+    _validate_1d_annotations(biotite_structure)
     from tmol_core.chemical.default import default_canonical_ordering
     from . import input_termini as term, protonation_input as prot
 
     if not skip_termini:
-        biotite_structure = term._with_stated_termini(biotite_structure, chemdb, co)
-        term._validate_connection_hydrogens(biotite_structure, chemdb)
+        biotite_structure = _apply_stated_termini(biotite_structure, chemdb, co)
     cats = _template_array(biotite_structure).get_annotation_categories()
     if prot.PROTONATION_VARIANT in cats:
         return biotite_structure
-    aliases = {a.name3: a.read_as for a in chemdb.name3_aliases}
-    names = None
+    aliases, names = _name3_aliases(chemdb), None
     if co is not None:
         # Custom residue parameters already define their hydrogen chemistry.
-        names = set(co.restype_io_equiv_classes) & set(
-            default_canonical_ordering().restype_io_equiv_classes
-        )
-        names = names | {a for a, n in aliases.items() if n in names}
+        def_cls = set(default_canonical_ordering().restype_io_equiv_classes)
+        names = set(co.restype_io_equiv_classes) & def_cls
+        names |= {a for a, n in aliases.items() if n in names}
     forms, lacking = prot._database_forms(chemdb), None
     if term.EXPLICIT_TERMINI not in cats:
         lacking = prot._residues_lacking_hydrogens(biotite_structure, names, forms)
@@ -632,11 +624,7 @@ def _with_input_hydrogens(
     norm = _normalize_input_identifiers(biotite_structure, aliases)
     split = _with_input_chemistry_normalized(norm, metals)
     if norm is not biotite_structure or (
-        split is not norm
-        and (
-            split.array_length() != norm.array_length()
-            or not np.array_equal(split.res_name, norm.res_name)
-        )
+        split is not norm and not np.array_equal(split.res_name, norm.res_name)
     ):
         lacking = None
     coord = None
@@ -665,9 +653,7 @@ def pose_build_result(pose, details, *, context, return_missing):
     return (pose, details) if return_missing or len(details) > 1 else pose
 
 
-_PRE_PROTONATED_INPUT: ContextVar[tuple[object, object, float] | None] = ContextVar(
-    "tmol_pre_protonated_input", default=None
-)
+_PRE_PROTONATED_INPUT = ContextVar("tmol_pre_protonated_input", default=None)
 
 
 def prepare_pose_input(
@@ -684,6 +670,7 @@ def prepare_pose_input(
     **options,
 ):
     """Use the same protonation states for ligand typing and pose construction."""
+    _validate_1d_annotations(structure)
     pre_prot, base_chem = False, None
     if context is not None:
         if param_db is not None or options.get("ligand_params_files"):
@@ -721,16 +708,10 @@ def prepare_pose_input(
                 _PRE_PROTONATED_INPUT.reset(token)
     chem = context.parameter_database.chemical
     if atom37_coords is None and not (pre_prot and chem is base_chem):
-        skip = pre_prot and _can_skip_pass2_termini(
-            structure, base_chem, chem, context.canonical_ordering
-        )
+        co = context.canonical_ordering
+        skip = pre_prot and _can_skip_pass2_termini(structure, base_chem, chem, co)
         structure = _with_input_hydrogens(
-            structure,
-            ligand_ph,
-            context.canonical_ordering,
-            chem,
-            find_metal_coordination,
-            skip_termini=skip,
+            structure, ligand_ph, co, chem, find_metal_coordination, skip_termini=skip
         )
     return structure, context
 
@@ -989,7 +970,7 @@ def detected_metal_bonds_for_canonical(structure, co, chemdb, cf):
     from tmol_core.io.disulfides import prepare_disulfide_search, resolve_disulfides
     from tmol_core.io.metal_detection import declared_metal_sites, find_metal_geometries
 
-    tmpl = _template_array(structure)
+    tmpl = _validated_template(structure)
     if not (cf.res_types >= 0).all():
         return None
     decl, req = declared_metal_sites(cf.metal_sites, cf.metal_coordination)

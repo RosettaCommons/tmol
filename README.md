@@ -42,9 +42,9 @@ match the extra below to your `torch.version.cuda` major version:
 
 | Target | Command |
 | --- | --- |
-| CPU (including Apple silicon Metal offload) | `python -m pip install tmol` |
-| NVIDIA GPU (CUDA 12 PyTorch) | `python -m pip install "tmol[cu12]"` |
-| NVIDIA GPU (CUDA 13 PyTorch) | `python -m pip install "tmol[cu13]"` |
+| CPU (including Apple silicon Metal offload) | `pip install tmol` |
+| NVIDIA GPU (CUDA 12 PyTorch) | `pip install "tmol[cu12]"` |
+| NVIDIA GPU (CUDA 13 PyTorch) | `pip install "tmol[cu13]"` |
 
 GPU extras include CPU support and require a compatible NVIDIA driver.
 For **JAX** (or switching between PyTorch and JAX from the same checkout), see the

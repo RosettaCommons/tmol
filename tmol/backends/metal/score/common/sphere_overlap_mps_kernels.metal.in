@@ -47,6 +47,7 @@ kernel void compute_block_spheres_f32(
   // the lane handle carries it for the primitives that do need scratch.
   threadgroup float reduce_scratch[1];
   SpheresCtx ctx = tmol::score::common::mps_build_ctx<SpheresCtx>(ptrs, meta);
+  if (int(cta) >= int(ctx.block_ind_for_rot.size(0))) return;
   Lane lane(tid, n_threads, reduce_scratch);
   compute_sphere_body<DeviceOperations, tmol::Device::MPS, float, launch_t>(
       ctx, int(cta), lane);
@@ -75,7 +76,9 @@ kernel void detect_block_neighbor_list_f32(
       reinterpret_cast<device metal::atomic_int*>(&ctx.neighbor_indices[0]),
       1,
       metal::memory_order_relaxed);
-  ctx.neighbor_indices[slot + 1] = int32_t(index);
+  if (slot >= 0 && int64_t(slot) + 1 < ctx.neighbor_indices.size(0)) {
+    ctx.neighbor_indices[int64_t(slot) + 1] = int32_t(index);
+  }
 }
 
 // ---------------------------------------------------------------------------

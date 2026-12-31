@@ -18,11 +18,33 @@ from tmol.score.common._scoring_module import (
 
 _CAPTURE_LOCK = threading.RLock()
 _CAPTURE_STATE = threading.local()
+_CUDA_EMPTY_CACHE_SLACK_BYTES = 2 * 1024**3
 
 
 def in_capture_guard() -> bool:
     """Return whether the current thread is inside ``capture_guard()``."""
     return getattr(_CAPTURE_STATE, "depth", 0) > 0
+
+
+def _trim_cuda_cache(device: torch.device) -> None:
+    """Trim excessive allocator slack without racing a TMol capture."""
+    if device.type != "cuda" or in_capture_guard() or not torch.cuda.is_available():
+        return
+    if not _CAPTURE_LOCK.acquire(blocking=False):
+        return
+    try:
+        with torch.cuda.device(device):
+            if torch.cuda.is_current_stream_capturing():
+                return
+            # Read both counters from one snapshot, even if other threads are allocating.
+            stats = torch.cuda.memory_stats(device)
+            slack = stats.get("reserved_bytes.all.current", 0) - stats.get(
+                "allocated_bytes.all.current", 0
+            )
+            if slack >= _CUDA_EMPTY_CACHE_SLACK_BYTES:
+                torch.cuda.empty_cache()
+    finally:
+        _CAPTURE_LOCK.release()
 
 
 @contextmanager

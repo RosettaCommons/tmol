@@ -5,10 +5,12 @@ Concrete preparation pipeline; ``tmol_core.ligand.__init__`` re-exports the publ
 
 from collections import OrderedDict
 from collections.abc import Callable
+from copy import deepcopy
 from dataclasses import replace
 import hashlib
 import itertools
 import logging
+import math
 import sys
 import threading
 from typing import Optional
@@ -18,6 +20,7 @@ import biotite.structure as struc
 import numpy as np
 from atomworks.constants import METAL_ELEMENTS
 from rdkit import Chem
+from rdkit.Chem import AllChem
 
 from tmol_core.chemical import AtomAlias
 from tmol_core.chemical.constants import CONJUGATION_PREFIX
@@ -25,6 +28,7 @@ from tmol_core.chemical.default import default_patched_chemical_database
 from tmol_core.chemical.ideal_coords import full_ideal_coords
 from tmol_core.database.context import ParameterDatabase
 from tmol_core.io import protonation_input as _pi
+from tmol_core.io.extended import _rigid_transform
 from tmol_core.io.protonation_input import PROTONATION_VARIANT
 from tmol_core.io.canonical_ordering import CanonicalOrdering
 from tmol_core.ligand import (
@@ -65,6 +69,10 @@ _LIGAND_PREP_CACHE: OrderedDict[tuple, LigandPreparation] = OrderedDict()
 _LIGAND_PREP_CACHE_LOCK = threading.RLock()
 _LAST_SEEDED_COORD_GEN = 0
 _METAL_ELEMENTS = tuple(METAL_ELEMENTS)
+_COUNTERION_ELEMENTS = frozenset(("F", "CL", "BR", "I", "LI", "NA", "K", "RB", "CS"))
+_MAX_INPUT_FRAGMENT_SEPARATION = 6.0
+_MMFF_STRETCH_DELTA = 0.08
+_MMFF_CONSTRAINT_K = 20000.0
 _BOND_ORDER_NAMES = frozenset(("SINGLE", "DOUBLE", "TRIPLE", "AROMATIC"))
 _BOND_ORDERS = {
     struc.BondType.SINGLE: Chem.BondType.SINGLE,
@@ -84,6 +92,10 @@ class LigandPreparationError(RuntimeError):
     or fails preparation, instead of silently dropping it. Pass
     ``strict_ligands=False`` to downgrade these failures to warnings.
     """
+
+
+class _DisconnectedLigandError(LigandPreparationError, ValueError):
+    """Invalid single-residue input, also catchable as a preparation failure."""
 
 
 def _require_param_db(param_db):
@@ -322,6 +334,195 @@ def _name_hydrogens(prot, atom_types, name_source, input_hydrogen_names):
     return _rename_atoms(atom_types, renamed), False
 
 
+def _repair_mmff_stretched_bonds(mol: Chem.Mol, res_name: str) -> None:
+    """Re-minimize bonds stretched by MMFF94 empirical sp3 fallback parameters."""
+    if mol.GetNumConformers() == 0:
+        return
+    props = AllChem.MMFFGetMoleculeProperties(mol, mmffVariant="MMFF94")
+    if props is None:
+        return
+    pos = mol.GetConformer().GetPositions()
+    stretched = []
+    for bond in mol.GetBonds():
+        i, j = bond.GetBeginAtomIdx(), bond.GetEndAtomIdx()
+        if (
+            mol.GetAtomWithIdx(i).GetAtomicNum() == 1
+            or mol.GetAtomWithIdx(j).GetAtomicNum() == 1
+        ):
+            continue
+        bp_m = props.GetMMFFBondStretchParams(mol, i, j)
+        # RDKit reports full MMFF coverage even for empirical rules. Its
+        # C-C fallback has this (kb, r0) pair for both bond classes, unlike
+        # tabulated stretches (e.g. peroxide O-O and oxaziridine N-O).
+        if bp_m is not None and not (
+            mol.GetAtomWithIdx(i).GetAtomicNum()
+            == mol.GetAtomWithIdx(j).GetAtomicNum()
+            == 6
+            and bp_m[2] == 1.54
+            and math.isclose(bp_m[1], 3.40384690518)
+        ):
+            continue
+        bp_u = AllChem.GetUFFBondStretchParams(mol, i, j)
+        if bp_u is None:
+            continue
+        r_uff = bp_u[1]
+        if (bp_m is None or bp_m[2] - r_uff > _MMFF_STRETCH_DELTA) and (
+            np.linalg.norm(pos[i] - pos[j]) - r_uff > _MMFF_STRETCH_DELTA
+        ):
+            stretched.append((i, j, r_uff))
+    if not stretched:
+        return
+    relaxed = Chem.Mol(mol)
+    ff = AllChem.MMFFGetMoleculeForceField(relaxed, props)
+    if ff is None:
+        return
+    centers = {a.GetIdx() for a in relaxed.GetAtoms() if a.GetDegree() in (5, 6)}
+    for idx in {
+        k
+        for c in centers
+        for k in (c, *(n.GetIdx() for n in relaxed.GetAtomWithIdx(c).GetNeighbors()))
+    }:
+        ff.AddFixedPoint(idx)
+    for i, j, r_uff in stretched:
+        ff.MMFFAddDistanceConstraint(i, j, False, r_uff, r_uff, _MMFF_CONSTRAINT_K)
+    ff.Initialize()
+    ff.Minimize(maxIts=_rdkit_backend.MINIMIZE_STEPS)
+    new_pos = relaxed.GetConformer().GetPositions()
+    if np.isfinite(new_pos).all():
+        mol.GetConformer().SetPositions(new_pos)
+        logger.info(
+            "%s: repaired %d MMFF94-stretched reference bond(s)",
+            res_name,
+            len(stretched),
+        )
+
+
+def _chiral_heavy_triples(
+    mol: Chem.Mol, atom_types: list[AtomTypeAssignment], specified: np.ndarray | None
+) -> dict[str, tuple[str, str, str]]:
+    """Map assigned tetrahedral stereocenters to three sorted heavy neighbors."""
+    name_by_idx = {at.index: at.atom_name for at in atom_types}
+    triples: dict[str, tuple[str, str, str]] = {}
+    for idx, _tag in Chem.FindMolChiralCenters(mol, includeUnassigned=False):
+        if specified is not None and not specified[idx]:
+            continue
+        atom = mol.GetAtomWithIdx(idx)
+        if atom.GetDegree() != 4 or idx not in name_by_idx:
+            continue
+        heavy = sorted(
+            name_by_idx[n.GetIdx()]
+            for n in atom.GetNeighbors()
+            if n.GetAtomicNum() != 1 and n.GetIdx() in name_by_idx
+        )
+        if len(heavy) >= 3:
+            triples[name_by_idx[idx]] = (heavy[0], heavy[1], heavy[2])
+    return triples
+
+
+def _validate_disconnected_fragments(
+    mol: Chem.Mol, res_name: str
+) -> tuple[tuple[int, ...], ...]:
+    """Reject multi-fragment organic salts and standalone counterions."""
+    frags = Chem.GetMolFrags(mol)
+    if len(frags) <= 1:
+        return frags
+    organic_frags = sum(
+        1 for f in frags if any(mol.GetAtomWithIdx(i).GetAtomicNum() == 6 for i in f)
+    )
+    has_metal = any(
+        mol.GetAtomWithIdx(i).GetSymbol().upper() in _METAL_ELEMENTS
+        for f in frags
+        for i in f
+    )
+    has_counterion = any(
+        len(
+            heavy := [
+                mol.GetAtomWithIdx(i).GetSymbol().upper()
+                for i in f
+                if mol.GetAtomWithIdx(i).GetAtomicNum() != 1
+            ]
+        )
+        == 1
+        and heavy[0] in _COUNTERION_ELEMENTS
+        for f in frags
+    )
+    charges = [sum(mol.GetAtomWithIdx(i).GetFormalCharge() for i in f) for f in frags]
+    salt = min(charges) < 0 < max(charges)
+    if ((organic_frags >= 2 or salt) and not has_metal) or has_counterion:
+        raise _DisconnectedLigandError(
+            f"{res_name}: disconnected multi-fragment ligand ({len(frags)} unbonded "
+            "components) cannot be prepared as a single residue. Split salts or "
+            "counterions into separate residues."
+        )
+    return frags
+
+
+def _restore_fragment_offsets(
+    mol: Chem.Mol,
+    atom_types: list[AtomTypeAssignment],
+    frags: tuple[tuple[int, ...], ...],
+    source: NonStandardResidueInfo,
+    res_name: str,
+    *,
+    align: bool,
+) -> None:
+    """Validate input inter-fragment separation and restore relative centroids."""
+    src_coords = {
+        str(n): np.asarray(c, dtype=float)
+        for n, c in zip(source.atom_array.atom_name, source.atom_array.coord)
+        if np.isfinite(c).all()
+    }
+    name_by_idx = {at.index: at.atom_name for at in atom_types}
+    heavy_indices = [
+        [
+            i
+            for i in f
+            if mol.GetAtomWithIdx(i).GetAtomicNum() != 1
+            and name_by_idx.get(i) in src_coords
+        ]
+        for f in frags
+    ]
+    frag_src = [
+        np.array([src_coords[name_by_idx[i]] for i in indices])
+        for indices in heavy_indices
+    ]
+    if any(len(c) == 0 for c in frag_src):
+        return
+    # Minimum spanning distance across fragments in input 3D coordinates.
+    placed = [0]
+    pending = list(range(1, len(frags)))
+    max_link = 0.0
+    while pending:
+        best_d, best_k = float("inf"), pending[0]
+        here = np.concatenate([frag_src[p] for p in placed], axis=0)
+        for k in pending:
+            d = float(
+                np.linalg.norm(
+                    here[:, None, :] - frag_src[k][None, :, :], axis=-1
+                ).min()
+            )
+            if d < best_d:
+                best_d, best_k = d, k
+        max_link = max(max_link, best_d)
+        placed.append(best_k)
+        pending.remove(best_k)
+    if max_link > _MAX_INPUT_FRAGMENT_SEPARATION:
+        raise _DisconnectedLigandError(
+            f"{res_name}: disconnected fragments are separated by {max_link:.2f} Å "
+            f"(limit {_MAX_INPUT_FRAGMENT_SEPARATION:.1f} Å). Split unbonded "
+            "components into separate residues."
+        )
+    if not align or mol.GetNumConformers() == 0:
+        return
+    pos = np.array(mol.GetConformer().GetPositions(), dtype=float)
+    primary = max(range(len(frags)), key=lambda k: len(heavy_indices[k]))
+    rot, trans = _rigid_transform(frag_src[primary], pos[heavy_indices[primary]])
+    for f, heavy, src_xyz in zip(frags, heavy_indices, frag_src):
+        target = rot @ src_xyz.mean(axis=0) + trans
+        pos[list(f)] += target - pos[heavy].mean(axis=0)
+    mol.GetConformer().SetPositions(pos)
+
+
 def prepare_single_ligand(
     ligand_info: NonStandardResidueInfo,
     name_source: Optional[NonStandardResidueInfo] = None,
@@ -358,6 +559,7 @@ def prepare_single_ligand(
         )
     prot = _ligand_atom_array_to_rdkit_mol(ligand_info, keep_hydrogens=True)
     _atom_typing._sanitize_tolerant(prot)
+    frags = _validate_disconnected_fragments(prot, res_name)
     if geometry == "optimize":
         fp = _detect._ff_minimization_fingerprint(ligand_info.atom_array)
         if getattr(ligand_info, "_ff_minimized_fingerprint", None) != fp:
@@ -369,6 +571,7 @@ def prepare_single_ligand(
             if not np.isfinite(pos).all():
                 raise ValueError(f"{res_name}: nonfinite optimized coordinates")
             prot.GetConformer().SetPositions(pos)
+        _repair_mmff_stretched_bonds(prot, res_name)
         for applied in _generated_geometry._correct_generated_geometry(prot):
             logger.info("%s: %s", res_name, applied)
 
@@ -396,6 +599,15 @@ def prepare_single_ligand(
     atom_types, kept_src_h = _name_hydrogens(
         prot, atom_types, name_source, input_hydrogen_names
     )
+    if len(frags) > 1:
+        _restore_fragment_offsets(
+            prot,
+            atom_types,
+            frags,
+            source,
+            res_name,
+            align=geometry == "optimize",
+        )
     if geometry == "keep" and source is not ligand_info:
         _generated_geometry._restore_input_geometry(
             prot, atom_types, source.atom_array, keep_hydrogens=kept_src_h
@@ -436,7 +648,12 @@ def prepare_single_ligand(
             radii[an] = tbl.GetRcovalent(at.element)
     if miss := sorted(rt_names - charges.keys()):
         raise RuntimeError(f"{res_name}: missing partial charges for atoms: {miss}")
-    cart = _build_cartbonded_params(restype, coords=coords, covalent_radii=radii)
+    chiral_atoms = _chiral_heavy_triples(
+        prot, atom_types, getattr(ligand_info.atom_array, "tmol_input_chiral", None)
+    )
+    cart = _build_cartbonded_params(
+        restype, coords=coords, covalent_radii=radii, chiral_atoms=chiral_atoms
+    )
     return LigandPreparation(restype, charges, cart, at_els)
 
 
@@ -554,7 +771,16 @@ def _prepare_polymer_residue(
         for n, q in prep.partial_charges.items()
         if (rn := renamed.get(n, n)) in kept
     }
-    cart = _build_cartbonded_params(rt)
+    chiral_atoms = {
+        ctr: (a, b, c)
+        for imp in prep.cartbonded_params.improper_parameters
+        if imp.k1 != 0.0
+        and (ctr := renamed.get(imp.atm3, imp.atm3)) in kept
+        and (a := renamed.get(imp.atm1, imp.atm1)) in kept
+        and (b := renamed.get(imp.atm2, imp.atm2)) in kept
+        and (c := renamed.get(imp.atm4, imp.atm4)) in kept
+    }
+    cart = _build_cartbonded_params(rt, chiral_atoms=chiral_atoms)
     ring_atom = (
         None
         if profile.name == "cap"
@@ -646,6 +872,45 @@ def _ligand_prep_cache_allowed():
     return True
 
 
+def _input_stereo_smiles(smiles: str, array: struc.AtomArray) -> str:
+    """Exclude tags invented by hydrogen placement on a flat or unresolved site."""
+    stereo = getattr(array, "tmol_sdf_stereo", None)
+    if "@" not in smiles and stereo is None:
+        return smiles
+    mol = Chem.MolFromSmiles(smiles)
+    if mol is None:
+        return smiles
+    changed, declared = False, {}
+    for atom in mol.GetAtoms():
+        index = atom.GetAtomMapNum() - 1
+        if index < 0:
+            continue
+        if stereo is not None and stereo[index] in ("R", "S"):
+            declared[atom.GetIdx()] = stereo[index]
+            atom.SetChiralTag(Chem.ChiralType.CHI_TETRAHEDRAL_CW)
+        elif atom.GetChiralTag() != Chem.ChiralType.CHI_UNSPECIFIED:
+            neighbors = [
+                n.GetAtomMapNum() - 1 for n in atom.GetNeighbors() if n.GetAtomMapNum()
+            ]
+            vectors = array.coord[neighbors] - array.coord[index]
+            placed = vectors[np.isfinite(vectors).all(axis=1)]
+            if len(placed) < 3 or np.linalg.matrix_rank(placed, tol=1e-4) < 3:
+                atom.SetChiralTag(Chem.ChiralType.CHI_UNSPECIFIED)
+                changed = True
+    if declared:
+        # Atom maps affect CIP priorities. Determine parity without them.
+        probe = Chem.Mol(mol)
+        for atom in probe.GetAtoms():
+            atom.SetAtomMapNum(0)
+        labels = dict(Chem.FindMolChiralCenters(probe, force=True))
+        for i, expected in declared.items():
+            if i not in labels:
+                mol.GetAtomWithIdx(i).SetChiralTag(Chem.ChiralType.CHI_UNSPECIFIED)
+            elif labels[i] != expected:
+                mol.GetAtomWithIdx(i).InvertChirality()
+    return Chem.MolToSmiles(mol) if changed or declared else smiles
+
+
 def _prepare_ligand_via_smiles(
     ligand_info,
     *,
@@ -666,6 +931,8 @@ def _prepare_ligand_via_smiles(
         with_atom_map=True,
         keep_hydrogens=not protonate and not lig.covalently_linked,
     )
+    smiles = _input_stereo_smiles(smiles, arr)
+    # Even with observed coordinates, the SMILES route embeds a new conformer.
     cache_key = path = cached = None
     if _cacheable_seed(seed) and _ligand_prep_cache_allowed():
         ex = (
@@ -674,7 +941,11 @@ def _prepare_ligand_via_smiles(
             else conformer_execution
         )
         c = arr.coord
-        ckey = (c.dtype.str, c.shape, c.tobytes()) if geometry == "keep" else None
+        ckey = (
+            (c.dtype.str, c.shape, c.tobytes())
+            if (geometry == "keep" or "." in smiles)
+            else None
+        )
         bbytes = None if arr.bonds is None else arr.bonds.as_array().tobytes()
         cache_key = (
             smiles,
@@ -696,7 +967,8 @@ def _prepare_ligand_via_smiles(
         with _LIGAND_PREP_CACHE_LOCK:
             if (cached := _LIGAND_PREP_CACHE.get(cache_key)) is not None:
                 _LIGAND_PREP_CACHE.move_to_end(cache_key)
-                return cached
+        if cached is not None:
+            return deepcopy(cached)
         if not _LAST_SEEDED_COORD_GEN and (ex is None or ex is _numpy_conformer):
             path = _cache_path(cache_key[:-1])
             cached = _load(path)
@@ -717,6 +989,8 @@ def _prepare_ligand_via_smiles(
                 generate_heavy_chi_samples=generate_heavy_chi_samples,
                 input_hydrogen_names=input_hydrogen_names,
             )
+    except _DisconnectedLigandError:
+        raise
     except Exception as err:
         raise ValueError(
             f"{lig.res_name}: failed to prepare ligand via SMILES {smiles!r}: {err}"
@@ -739,6 +1013,7 @@ def _prepare_ligand_via_smiles(
             _LIGAND_PREP_CACHE.move_to_end(cache_key)
             while len(_LIGAND_PREP_CACHE) > _LIGAND_PREP_CACHE_MAXSIZE:
                 _LIGAND_PREP_CACHE.popitem(last=False)
+        return deepcopy(prep)
     return prep
 
 
@@ -1607,6 +1882,19 @@ def prepare_ligand_from_smiles(
 def _prepare_smiles(
     smiles, res_name, ph, protonate, seed, conformer_execution, **options
 ):
+    if "." in smiles:
+        parsed = Chem.MolFromSmiles(smiles)
+        label = res_name or "ligand"
+        if (
+            parsed is not None
+            and len(_validate_disconnected_fragments(parsed, label)) > 1
+            and "name_source" not in options
+        ):
+            raise ValueError(
+                f"{label}: disconnected multi-fragment SMILES {smiles!r} cannot be "
+                "prepared as a single residue. Split salts or counterions into "
+                "separate residues."
+            )
     path = None
     ex = (
         current_conformer_execution()

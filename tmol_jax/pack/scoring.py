@@ -23,7 +23,7 @@ from tmol_jax.score import _native as _nat, terms as _T
 from tmol_jax.score._execution import restore_pytree_operands, split_pytree_operands
 from tmol_jax.score.score_types import ScoreType
 
-_S = jax.ShapeDtypeStruct
+_S, _put = jax.ShapeDtypeStruct, jax.device_put
 _call, _cands = _dl.dlpack_call_ffi, _dl.dlpack_rotamer_candidates
 _PAIR_TYPES = tuple(ScoreType[n] for n in FUSED_PAIR_CHANNEL_NAMES)
 _ONE_BODY_TYPES = frozenset(ScoreType[n] for n in ONE_BODY_CHANNEL_NAMES)
@@ -80,12 +80,10 @@ def nonbonded_candidate_groups(
     count=None,
     spheres_cache=None,
 ):
-    sp, st = (
-        precompute_rotamer_spheres(rotamers, packed_block_types, coords=coords)
-        if spheres_cache is None
-        else spheres_cache
-    )
-    return _candidate_groups(rotamers, reaches, sp, st, begin, count)
+    if spheres_cache is None:
+        spheres_cache = precompute_rotamer_spheres(rotamers, packed_block_types, coords)
+    spheres, sites = spheres_cache
+    return _candidate_groups(rotamers, reaches, spheres, sites, begin, count)
 
 
 def _full_candidates(scorer, coords, reaches):
@@ -173,21 +171,24 @@ class _SparseScore(NamedTuple):
             return t, _nat.workspace_sizes(t, dims, nb * 8)
         return t, (coords.size * nb, 0) if self.always_gradient else None
 
-    def _operands(self, coords, indices):
-        return (coords, *_nat.cast_float_params(self.parameters, coords.dtype), indices)
-
-    def eager(self, coords, indices, waters=None):
-        ops = self._operands(coords, indices)
-        if self.uses_waters and waters is not None:
-            # Streaming pages can share the waters generated for all conformers.
-            ops += (waters,)
-            t, scr, op = self.target, (_nat._workspace_spec(0),), 3
+    def eager(self, coords, indices=None, waters=None):
+        t = self.target
+        if indices is None:
+            z = _put(np.zeros((3, 0), np.int32), coords.device)
+            shp, op, extra = (coords.shape[0], 4, 3), 2, (z,)
+            scr = (_nat._workspace_spec(0),)
         else:
-            t, ws = self.target_and_workspace(coords)
-            scr, op = () if ws is None else (_nat._workspace_spec(ws[0]),), 0
-        out = _S((self.channels, indices.shape[1]), coords.dtype)
+            shp = (self.channels, indices.shape[1])
+            if self.uses_waters and waters is not None:
+                # Streaming pages can share the waters generated for all conformers.
+                scr, op, extra = (_nat._workspace_spec(0),), 3, (indices, waters)
+            else:
+                t, ws = self.target_and_workspace(coords)
+                scr = () if ws is None else (_nat._workspace_spec(ws[0]),)
+                op, extra = 0, (indices,)
+        ops = (coords, *_nat.cast_float_params(self.parameters, coords.dtype), *extra)
         attrs = _ffi_attrs(op, reach=float(self.reach))
-        return _call(t, ops, out, scratch=scr, attrs=attrs)
+        return _call(t, ops, _S(shp, coords.dtype), scratch=scr, attrs=attrs)
 
 
 def _sparse_values(coords, state, indices):
@@ -211,17 +212,15 @@ def _bind_native_rotamer_term(
     if fam == "connection":
         par = (*rotamer_head(rot), *params, *_rot_sites(rot), types, cnts)
         cpar, n_rot = _nat.cast_float_params(par, coords.dtype), par[0].shape[0]
-        tgt, wshp = f"tmol_{term._term_key}_rotamer_topology", _ffi.wide_shape(n_rot)
-        cc = _call(tgt, (coords, *cpar, grps), wshp, attrs=_ffi_attrs())
+        tgt, a0 = f"tmol_{term._term_key}_rotamer_topology", _ffi_attrs()
+        cc = _call(tgt, (coords, *cpar, grps), _ffi.wide_shape(n_rot), attrs=a0)
         host = _ffi.read_i64(cc).reshape(-1)
         tot, big = int(host.sum()), int(host.max(initial=0))
-        ext = n_rot * big
-        if max(tot, big, ext) > _I32_MAX:
+        if max(tot, big, ext := n_rot * big) > _I32_MAX:
             msg = "connection candidate dispatch exceeds native int32 capacity"
             raise OverflowError(msg)
-        c_offs = jax.device_put(
-            _ffi.encode_i64(np.cumsum(host, dtype=np.int64) - host), coords.device
-        )
+        offs64 = _ffi.encode_i64(np.cumsum(host, dtype=np.int64) - host)
+        c_offs = _put(offs64, coords.device)
         shps = (_ffi.i32_shape(3, tot), _ffi.i32_shape(term._native.identities, tot))
         attrs = _ffi_attrs(1, extent=big, width=ext)
         inds, ids = _call(tgt, (coords, *cpar, cc, c_offs, grps), shps, attrs=attrs)
@@ -238,8 +237,8 @@ def _bind_native_rotamer_term(
             c_in = (*_rot_sites(rot), types, cnts, grps, conns, offs)
             bcands = _cands(2, c_in, n_outputs=2)
         owners, inds = bcands
-        head = (rot.coord_offset_for_rot, *_rot_sites(rot))
-        args = (*head, *params, types, owners, *mov)
+        off = rot.coord_offset_for_rot
+        args = (off, *_rot_sites(rot), *params, types, owners, *mov)
     else:
         lay = (cnts, rot.first_rot_block_type, params[0], params[5], offs, grps)
         _, inds = _cands(3, lay, n_outputs=2)
@@ -293,13 +292,10 @@ def _prepare_na_torsion(pose, rotamers, term):
     meta, tabs = _T.na_packed_state(pose.packed_block_types, term.param_db, pose.device)
     poses, blks, types = _rot_id(rotamers)
     head = (types, poses, blks, *rotamer_head(rotamers), pose.inter_residue_connections)
-    r = types.shape[0]
-    shps = tuple(
-        _ffi.wide_shape(r, *s) if w else _S((r, *s), np.bool_) for w, *s in _NA_SPEC
-    )
-    b, prv, is_na, tor, _, tok, rng, rok = _call(
-        "tmol_na_rotamer_topology", (*head, *meta), shps, attrs=_ffi_attrs()
-    )
+    r, ws = types.shape[0], _ffi.wide_shape
+    shps = tuple(ws(r, *s) if w else _S((r, *s), np.bool_) for w, *s in _NA_SPEC)
+    out = _call("tmol_na_rotamer_topology", (*head, *meta), shps, attrs=_ffi_attrs())
+    b, prv, is_na, tor, _, tok, rng, rok = out
     par = (b, is_na, tor, tok, rng, rok, prv, *tabs.parameters)
     return par, tuple(tabs.attributes.items()), poses
 
@@ -326,7 +322,7 @@ def sparse_constraint_scores(coords, state, parameters=None):
 
 def _residue_state(values, types, poses, device):
     diag = _diagonal_indices(np.asarray(poses), np)
-    return jax.device_put((values[None, np.asarray(types)], diag), device)
+    return _put((values[None, np.asarray(types)], diag), device)
 
 
 def _residue_values(coords, state):
@@ -334,7 +330,7 @@ def _residue_values(coords, state):
 
 
 def _prepare_rotamer_term(pose, rot, term, fixed_pose, fused, w_fused, mov, bcands):
-    gpu = pose.device.platform == "gpu"
+    dev, gpu = pose.device, pose.device.platform == "gpu"
     if term._native and term._native.pair_layout:
         if w_fused is not None:
             s = _T.prepare_nonbonded(pose, fused, rotamers=rot)
@@ -347,21 +343,19 @@ def _prepare_rotamer_term(pose, rot, term, fixed_pose, fused, w_fused, mov, bcan
     fam = term._execution_family
     if fam in ("bonded", "connection", "backbone_torsion", "dunbrack"):
         kw = {}
-        if fam in ("bonded", "connection"):
-            kw["include_empty"] = not fixed_pose
-        elif fam == "dunbrack":
+        if fam == "dunbrack":
             kw["additional_block_types"] = (rot.block_type_ind_for_rot,)
+        elif fam in ("bonded", "connection"):
+            kw["include_empty"] = not fixed_pose
         if not (tabs := term.setup_for_pose_stack(pose, **kw)):
             return None, None, bcands
         par = tabs[3:] if fam == "connection" else tabs.parameters[3:]
-        args = (rot, term, fam, par, gpu, rot.coords, bcands, mov)
-        return _bind_native_rotamer_term(*args)
+        a = (rot, term, fam, par, gpu, rot.coords, bcands, mov)
+        return _bind_native_rotamer_term(*a)
     if fam == "na_torsion":
         return sparse_na_torsion_scores, _prepare_na_torsion(pose, rot, term), bcands
     if fam == "constraint":
-        cs = pose.constraint_set or ConstraintSet.create_empty(
-            pose.n_poses, device=pose.device
-        )
+        cs = pose.constraint_set or ConstraintSet.create_empty(pose.n_poses, device=dev)
         if not isinstance(cs, ConstraintSet):
             raise TypeError("sparse constraints require a JAX ConstraintSet")
         prepare_geometric_constraint_groups(pose, cs, rotamers=rot)
@@ -370,16 +364,15 @@ def _prepare_rotamer_term(pose, rot, term, fixed_pose, fused, w_fused, mov, bcan
         args = (cs.constraint_atoms, *blks, *lay, rot.group_for_block)
         _, srcs, atoms, inds = _cands(4, args, n_outputs=4)
         fns = np.asarray(cs.constraint_function_inds)[np.asarray(srcs)]
-        dev = pose.device
         grps = tuple(
-            (fn, jnp.asarray(np.flatnonzero(fns == i), jnp.int32, device=dev))
+            (fn, jnp.asarray(row, jnp.int32, device=dev))
             for i, fn in enumerate(cs.constraint_functions)
-            if np.any(fns == i)
+            if (row := np.flatnonzero(fns == i)).size
         )
         st = ((grps, srcs, atoms, cs.constraint_params), inds.T)
         return sparse_constraint_scores, st, bcands
     vals = term.block_type_values(pose.packed_block_types)
-    st = _residue_state(vals, rot.block_type_ind_for_rot, rot.pose_for_rot, pose.device)
+    st = _residue_state(vals, rot.block_type_ind_for_rot, rot.pose_for_rot, dev)
     return _residue_values, st, bcands
 
 
@@ -391,30 +384,22 @@ def _eval_entry_raw_eager(coords, evaluate, state, cand=None, diag_cache=None):
     if evaluate not in (sparse_dunbrack_scores, sparse_na_torsion_scores):
         return evaluate(coords, state)
     is_dun = evaluate is sparse_dunbrack_scores
-    poses = state[1] if is_dun else state[2]
-    inds = None if diag_cache is None else diag_cache.get("idx")
-    if inds is None:
-        inds = jax.device_put(_diagonal_indices(np.asarray(poses), np), poses.device)
+    params, poses = state[0], state[1 if is_dun else 2]
+    if diag_cache is None or (inds := diag_cache.get("idx")) is None:
+        inds = _put(_diagonal_indices(np.asarray(poses), np), poses.device)
         if diag_cache is not None:
             diag_cache["idx"] = inds
+    if is_dun and not params:
+        return jnp.zeros((3, poses.shape[0]), coords.dtype), inds
+    n = params[0].shape[0]
     if is_dun:
-        params, _, precise = state
-        if not params:
-            return jnp.zeros((3, poses.shape[0]), coords.dtype), inds
-        t, ws = _dunbrack_target_ws(coords, params, precise)
-        scr = (_nat._workspace_spec(ws[0]), _ffi.i32_shape(3, params[0].shape[0]))
-        ch, attrs = 3, _ffi_attrs()
+        t, ws = _dunbrack_target_ws(coords, params, state[2])
+        ch, scr, attrs = 3, (_nat._workspace_spec(ws[0]), _ffi.i32_shape(3, n)), {}
     else:
-        params, items, _ = state
-        t, ch, scr, attrs = "tmol_rotamer_na_torsion", 2, (), _ffi_attrs(**dict(items))
+        t, ch, scr, attrs = "tmol_rotamer_na_torsion", 2, (), dict(state[1])
+    at = _ffi_attrs(**attrs)
     ops = (coords, *_nat.cast_float_params(params, coords.dtype))
-    out = _S((ch, params[0].shape[0]), coords.dtype)
-    return _call(t, ops, out, scratch=scr, attrs=attrs), inds
-
-
-_packing_entry_indices = _jit(
-    lambda ev, arrs, coords: ev(coords, arrs, (None,))[1], static_argnames=("ev",)
-)
+    return _call(t, ops, _S((ch, n), coords.dtype), scratch=scr, attrs=at), inds
 
 
 class _ScoreEntry(NamedTuple):
@@ -460,10 +445,8 @@ def _weighted_entries(x, entries, candidates, diag_cache):
         else:
             vals_list[idx] = e.combine(vals, vals_list[idx])
         del vals  # Release the raw channels before allocating the next term.
-    if not vals_list:
-        return _empty_entries(x)
-    if len(vals_list) == 1:
-        return vals_list[0], inds_list[0]
+    if len(vals_list) <= 1:
+        return (vals_list[0], inds_list[0]) if vals_list else _empty_entries(x)
     return _dl.dlpack_stream_ig(8, (*vals_list, *inds_list), n_outputs=2)
 
 
@@ -523,10 +506,10 @@ class RotamerScorer:
         self.entries, self._reaches = _bind_entries(entries, shared)
         self._diag_cache = {}
 
-    @cached_property
-    def _compiled_full(self):
-        return self._compiled_evaluator(self.entries)
-
+    _eager_sum = property(lambda self: self.sum_terms and self.apply_weights)
+    _compiled_full = cached_property(
+        lambda self: self._compiled_evaluator(self.entries)
+    )
     _evaluate = property(lambda self: self._compiled_full[0])
     _arrays = property(lambda self: self._compiled_full[1])
 
@@ -544,13 +527,12 @@ class RotamerScorer:
         self._cached_candidates = None
         if cached is not None and cached[0] is coords:
             cands = cached[1]
-        elif self._reaches:
-            cands = _full_candidates(self, coords, self._reaches)
         else:
-            cands = ()
+            r = self._reaches
+            cands = _full_candidates(self, coords, r) if r else ()
         opts = dict(candidates=cands, expected_shape=self.shape)
         has_c = any(e.evaluate is sparse_constraint_scores for e in self.entries)
-        if self.sum_terms and self.apply_weights and not has_c:
+        if self._eager_sum and not has_c:
 
             def run(x):
                 if isinstance(x, jax.core.Tracer):
@@ -568,20 +550,19 @@ class RotamerScorer:
         w = (None,) * len(entries)
         if self.apply_weights:
             host_w = tuple(np.asarray(e.weights, self._weight_dtype) for e in entries)
-            w = jax.device_put(host_w, self.rotamers.device)
+            w = _put(host_w, self.rotamers.device)
         states = tuple(e.state for e in entries)
         arrs, tree, pos, tmpl = split_pytree_operands((states, w))
         fn = _compiled_page_execution if paged else _compiled_rotamer_execution
-        ex = tuple(
-            (
-                e.channels,
-                e.evaluate,
-                0 if paged and e.candidate is not None else e.candidate,
-            )
-            for e in entries
-        )
-        m = (self.score_types, tree, tmpl, pos, self.sum_terms, self._merge_pairs)
-        return fn(ex, *m), arrs
+        st = self.score_types
+        n_ch = None if self.sum_terms else len(st)
+
+        def _ex(e):
+            lanes = () if self.sum_terms else tuple(st.index(c) for c in e.channels)
+            return lanes, e.evaluate, (0 if paged and e.candidate else e.candidate)
+
+        ex = tuple(_ex(e) for e in entries)
+        return fn(ex, n_ch, tree, tmpl, pos, self._merge_pairs), arrs
 
     @cached_property
     def _packing_executions(self):
@@ -608,10 +589,10 @@ class RotamerScorer:
         if self.rotamers.correlated_groups:
             raise ValueError("correlated packing requires the complete score table")
         count = block_pair_count(*self.rotamers.n_rots_for_block.shape)
-        eager_dl, spatial, seen = self.sum_terms and self.apply_weights, {}, set()
-        empty = None
-        if topology_only:
-            empty = jnp.empty(0, coords.dtype, device=coords.device)
+        spatial, seen = {}, set()
+        empty = (
+            jnp.empty(0, coords.dtype, device=coords.device) if topology_only else None
+        )
         for idx_e, e in enumerate(self.entries):
             if e.candidate is not None:
                 spatial.setdefault(self._reaches[e.candidate], []).append((idx_e, e))
@@ -619,14 +600,12 @@ class RotamerScorer:
             if topology_only:
                 if e.channels[0] in _ONE_BODY_TYPES:
                     continue
-                if (inds := e.indices) is None:
-                    ex = self._packing_executions[idx_e]
-                    inds = _packing_entry_indices(*ex, coords)
+                inds = e.state[1]
                 if deduplicate_topology and id(inds) in seen:
                     continue
                 seen.add(id(inds))
                 vals = empty
-            elif eager_dl and e.evaluate is not sparse_constraint_scores:
+            elif self._eager_sum and e.evaluate is not sparse_constraint_scores:
                 args = (coords, e.evaluate, e.state, None, self._diag_cache)
                 raw, inds = _eval_entry_raw_eager(*args)
                 vals = e.combine(raw)
@@ -644,49 +623,37 @@ class RotamerScorer:
 
     def _iter_spatial_pages(self, coords, spatial, win, spheres, empty, dedup):
         count, bp_win, sc_win = win
-        topo_only, eager_dl = empty is not None, self.sum_terms and self.apply_weights
+        topo_only, eager_dl, r = empty is not None, self._eager_sum, self.rotamers
         if spheres is None:
-            r, pbt = self.rotamers, self.packed_block_types
-            spheres = precompute_rotamer_spheres(r, pbt, coords)
+            spheres = precompute_rotamer_spheres(r, self.packed_block_types, coords)
         sp, st = spheres
         sp_iter = ((max(spatial), (None,)),) if topo_only and dedup else spatial.items()
         waters = None
         if eager_dl and not topo_only:
             states = (e.state for g in spatial.values() for _, e in g)
             if (wst := next((s for s in states if s.uses_waters), None)) is not None:
-                z = jax.device_put(np.zeros((3, 0), np.int32), coords.device)
-                out = _S((coords.shape[0], 4, 3), coords.dtype)
-                scr = (_S((0,), np.uint8),)
-                attrs = _ffi_attrs(2, reach=float(wst.reach))
-                waters = _call(
-                    wst.target,
-                    wst._operands(coords, z),
-                    out,
-                    scratch=scr,
-                    attrs=attrs,
-                )
+                waters = wst.eager(coords)
         for reach, group in sp_iter:
             for begin, sz in packing_windows(count, bp_win):
-                (inds,) = _candidate_groups(self.rotamers, (reach,), sp, st, begin, sz)
+                (inds,) = _candidate_groups(r, (reach,), sp, st, begin, sz)
                 for start, psz in packing_windows(inds.shape[1], sc_win):
                     # Keep variable-size slices out of the XLA compilation cache.
-                    if psz == inds.shape[1]:
-                        page = inds
-                    else:
+                    page = inds
+                    if psz != inds.shape[1]:
                         page = _cands(5, (inds,), n_outputs=1, iattrs=(start, psz))[0]
                     if topo_only:
                         for _ in range(1 if self.sum_terms else len(group)):
                             yield empty, page
-                    elif eager_dl or self.sum_terms:
+                    elif self.sum_terms:
                         total = None
                         for idx_e, e in group:
                             if eager_dl:
-                                vals = e.state.eager(coords, page, waters)
-                                total = e.combine(vals, total)
+                                ev = e.state.eager
+                                total = e.combine(ev(coords, page, waters), total)
                             else:
                                 vals = self._eval_paged(idx_e, coords, page)[0]
                                 total = vals if total is None else total + vals
-                            del vals
+                                del vals
                         yield total, page
                         del total
                     else:
@@ -706,13 +673,13 @@ def _check_score_input(x, expected_shape):
 
 
 @lru_cache(maxsize=8)
-def _compiled_rotamer_execution(entries, channels, tree, tmpl, pos, sum_terms, merge):
+def _compiled_rotamer_execution(entries, n_ch, tree, tmpl, pos, merge):
     @partial(_jit, static_argnames=("expected_shape",))
     def score(x, arrays, candidates, expected_shape=None):
         _check_score_input(x, expected_shape)
         states, e_weights = restore_pytree_operands(tree, pos, tmpl, arrays)
         all_v, all_i, merged = [], [], {}
-        for (prov, ev, cand), st, w in zip(entries, states, e_weights):
+        for (lanes, ev, cand), st, w in zip(entries, states, e_weights):
             ids = None if cand is None else candidates[cand]
             vals, ids = ev(x, st) if ids is None else (ev(x, st, ids), ids)
             if w is not None:
@@ -722,20 +689,19 @@ def _compiled_rotamer_execution(entries, channels, tree, tmpl, pos, sum_terms, m
                 if merge:
                     merged[id(ids)] = slot
                 all_i.append(ids)
-                shp = (len(channels), vals.shape[1])
-                all_v.append(0 if sum_terms else jnp.zeros(shp, x.dtype))
-            if sum_terms:
+                all_v.append(
+                    0 if n_ch is None else jnp.zeros((n_ch, vals.shape[1]), x.dtype)
+                )
+            if n_ch is None:
                 all_v[slot] += vals.sum(axis=0)
             else:
-                lanes = jnp.asarray([channels.index(st) for st in prov])
-                all_v[slot] = all_v[slot].at[lanes].set(vals, unique_indices=True)
+                lanes_a = jnp.asarray(lanes)
+                all_v[slot] = all_v[slot].at[lanes_a].set(vals, unique_indices=True)
         if not any(v.shape[-1] for v in all_v):
-            return _empty_entries(x, None if sum_terms else channels)
+            return _empty_entries(x, None if n_ch is None else range(n_ch))
         return jnp.concatenate(all_v, axis=-1), jnp.concatenate(all_i, axis=1)
 
     return score
 
 
-_compiled_page_execution = lru_cache(maxsize=128)(
-    _compiled_rotamer_execution.__wrapped__
-)
+_compiled_page_execution = lru_cache(128)(_compiled_rotamer_execution.__wrapped__)

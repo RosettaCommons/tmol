@@ -27,8 +27,7 @@ def libraries():
         return {}
     loaded = {}
     for platform in ("cpu", "cuda"):
-        path = package.library_path(platform)
-        if path is None:
+        if (path := package.library_path(platform)) is None:
             continue
         library = ctypes.CDLL(str(path))
         try:
@@ -38,8 +37,7 @@ def libraries():
                 "tmol-jax-native has no ABI marker; rebuild it"
             ) from error
         marker.argtypes, marker.restype = [], ctypes.c_int
-        version = marker()
-        if version != ABI_VERSION:
+        if (version := marker()) != ABI_VERSION:
             raise RuntimeError(
                 f"tmol-jax-native ABI mismatch for {platform}: expected {ABI_VERSION}, "
                 f"got {version}. Rebuild and reinstall all three JAX wheels together."
@@ -50,8 +48,7 @@ def libraries():
 
 def native_symbol(platform, symbol, *, missing_message=None):
     """Report missing libraries and symbols consistently across native callers."""
-    library = libraries().get(platform)
-    if library is None:
+    if (library := libraries().get(platform)) is None:
         raise RuntimeError(
             missing_message or f"{symbol} requires tmol-jax-native {platform} support"
         )
@@ -72,8 +69,7 @@ def cfunc(platform, symbol, argtypes, restype, *, missing_message=None):
 
 @lru_cache(maxsize=None)
 def register(target):
-    platforms = tuple(libraries())
-    if not platforms:
+    if not (platforms := tuple(libraries())):
         raise RuntimeError(
             f"{target} requires tmol-jax-native; build and install the native adapter"
         )
@@ -148,22 +144,23 @@ def coordinate_energy(
     shape = jax.ShapeDtypeStruct(prefix + coords.shape[:1], coords.dtype)
 
     def evaluate(x, args, derivative):
-        results = (shape,)
+        res = (shape,)
         if derivative:
-            results += (jax.ShapeDtypeStruct(prefix + x.shape, x.dtype),)
+            res += (jax.ShapeDtypeStruct(prefix + x.shape, x.dtype),)
         if workspace_bytes is not None:
-            size = (
-                workspace_bytes[derivative]
-                if isinstance(workspace_bytes, tuple)
-                else workspace_bytes
+            res += (
+                _workspace_spec(
+                    workspace_bytes[derivative]
+                    if isinstance(workspace_bytes, tuple)
+                    else workspace_bytes
+                ),
             )
-            results += (_workspace_spec(size),)
-        outputs = ffi_call(target, results if len(results) > 1 else shape)(
+        out = ffi_call(target, res if len(res) > 1 else shape)(
             x, *args, **(attributes or {})
         )
-        if len(results) == 1:
-            return outputs, None
-        return outputs[0], outputs[1] if derivative else None
+        if len(res) == 1:
+            return out, None
+        return out[0], out[1] if derivative else None
 
     @jax.custom_jvp
     def energy(x, *args):
@@ -196,13 +193,11 @@ def precise_coordinate_energy(
         workspace_target = target
         if precise_dimensions is not None:
             dimensions = precise_dimensions
-    sizes = (
-        workspace_sizes(
+    sizes = None
+    if dimensions is not None:
+        sizes = workspace_sizes(
             workspace_target or target, dimensions, coords.dtype.itemsize * 8
         )
-        if dimensions is not None
-        else None
-    )
     return coordinate_energy(
         target,
         coords,
@@ -226,16 +221,12 @@ def _pose_arguments(pose):
     first = np.where(
         bti >= 0, np.arange(poses * blocks, dtype=np.int32).reshape(poses, blocks), -1
     )
-    offsets = np.asarray(pose.block_coord_offset) + (
-        np.arange(poses, dtype=np.int32)[:, None] * pose.coords.shape[1]
-    )
+    off = (
+        np.asarray(pose.block_coord_offset)
+        + np.arange(poses, dtype=np.int32)[:, None] * pose.coords.shape[1]
+    ).reshape(-1)
     return jax.device_put(
-        (
-            offsets.reshape(-1),
-            first,
-            pose.block_type_ind,
-            pose.inter_residue_connections,
-        ),
+        (off, first, pose.block_type_ind, pose.inter_residue_connections),
         device=pose.coords.device,
     )
 
@@ -248,17 +239,18 @@ def _pad_axis1(arr, width, fill=-1):
     return np.pad(arr, pad, constant_values=fill)
 
 
+def _padded_conn_table(pbt, join_name):
+    from tmol_core.chemical.packed import PackedBlockTypesData
+
+    table = getattr(PackedBlockTypesData, join_name)(pbt.active_block_types)
+    return _pad_axis1(table, pbt.max_n_conn)
+
+
 def bonded_pose_arguments(pose, pbt):
     """Runtime layout and common connection paths for whole-pose kernels."""
-    paths = pbt.atom_paths_from_conn
-    if paths is None:
-        from tmol_core.chemical.packed import PackedBlockTypesData
-
+    if (paths := pbt.atom_paths_from_conn) is None:
         paths = jax.device_put(
-            _pad_axis1(
-                PackedBlockTypesData.join_atom_paths_from_conn(pbt.active_block_types),
-                pbt.max_n_conn,
-            ),
+            _padded_conn_table(pbt, "join_atom_paths_from_conn"),
             device=pose.coords.device,
         )
     return (*pose_arguments(pose), paths)
@@ -273,17 +265,13 @@ def atom_downstream_of_conn(pbt):
         and host.atom_downstream_of_conn.shape[1] == pbt.max_n_conn
     ):
         return host.atom_downstream_of_conn
-    from tmol_core.chemical.packed import PackedBlockTypesData
     from tmol_jax.score.energy_term import prepared_palette
 
     return prepared_palette(
         pbt,
         pbt.chem_db,
         "downstream",
-        lambda: _pad_axis1(
-            PackedBlockTypesData.join_atom_downstream_of_conn(pbt.active_block_types),
-            pbt.max_n_conn,
-        ),
+        lambda: _padded_conn_table(pbt, "join_atom_downstream_of_conn"),
     )
 
 
@@ -379,17 +367,15 @@ def whole_pose_plan_options(
     if dtype not in (jnp.float32, jnp.float64):
         raise TypeError("WholePosePlan requires float32 or float64 coordinates")
     use_precise = bool(precise and dtype == jnp.float32)
-    dun_dihedrals = (
-        int(parameters[plan_dunbrack_dihedrals_index(term_mask, flags)].shape[1])
-        if term_mask & PLAN_DUNBRACK
-        else 0
-    )
+    dun = 0
+    if term_mask & PLAN_DUNBRACK:
+        dun = int(parameters[plan_dunbrack_dihedrals_index(term_mask, flags)].shape[1])
     sizes = whole_pose_plan_workspace_sizes(
         term_mask,
         shape[0],
         int(parameters[2].shape[1]),
         shape[1],
-        dun_dihedrals,
+        dun,
         dtype.itemsize * 8,
         use_precise,
     )
@@ -412,27 +398,26 @@ _BSPLINE_TLS = threading.local()
 def fit_bspline_coefficients(values):
     """Fit shared periodic cubic coefficients during host parameter setup."""
     values = np.asarray(values)
-    if values.dtype not in (np.dtype("float32"), np.dtype("float64")):
+    if values.dtype not in (np.float32, np.float64):
         raise TypeError("spline values must be float32 or float64")
-    if values.ndim not in (2, 3, 4) or any(size == 0 for size in values.shape):
+    if values.ndim not in (2, 3, 4) or not values.size:
         raise ValueError("spline tables require 2-4 nonempty dimensions")
-    shape = getattr(_BSPLINE_TLS, "shape", None)
-    if shape is None:
+    if (shape := getattr(_BSPLINE_TLS, "shape", None)) is None:
         shape = _BSPLINE_TLS.shape = (ctypes.c_int64 * 4)()
         _BSPLINE_TLS.error = ctypes.create_string_buffer(256)
     output = np.array(values, order="C", copy=True)
-    for i, size in enumerate(output.shape):
-        shape[i] = size
+    shape[: output.ndim] = output.shape
+    err = _BSPLINE_TLS.error
     status = _host_function("bspline_coefficients")(
         output.ctypes.data,
         output.dtype.itemsize * 8,
         output.ndim,
         shape,
-        _BSPLINE_TLS.error,
-        len(_BSPLINE_TLS.error),
+        err,
+        len(err),
     )
     if status:
-        raise ValueError(_BSPLINE_TLS.error.value.decode("utf-8", errors="replace"))
+        raise ValueError(err.value.decode("utf-8", errors="replace"))
     return output
 
 

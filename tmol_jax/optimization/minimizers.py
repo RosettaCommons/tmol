@@ -14,21 +14,12 @@ from tmol_jax._compilation import jit_without_autotuning as _jit
 from .armijo import armijo_minimize
 
 DEFAULT_REPULSIVE_RAMP = _os.DEFAULT_REPULSIVE_RAMP
-_SW_OPT_KEYS = tuple(
-    "max_iter history_size max_eval tolerance_grad tolerance_change "
-    "relative_loss_tolerance line_search_max_iter c1 c2 accepted_step".split()
-)
-_SW_OUT_KEYS = tuple("x grad n_iter fun initial_fun converged status".split())
-_EMPTY_SEG_KEYS = tuple(
-    "x initial_fun fun grad n_iter func_evals converged stalled".split()
-)
-_RELAX_MIN_KEYS = tuple(
-    "max_iter history gtol ftol line_search_max_iter verbose return_result "
-    "constraint_set".split()
-)
-_STAGE_KEYS = tuple(
-    "cycle ramp_index repulsive_fraction scaled_fun full_fun n_iter converged status".split()
-)
+_put, _i32 = jax.device_put, np.int32
+_SW_OUT_KEYS = "x grad n_iter fun initial_fun converged status".split()
+_EMPTY_SEG_KEYS = "x initial_fun fun grad n_iter func_evals converged stalled".split()
+_STAGE_KEYS = (
+    "cycle ramp_index repulsive_fraction scaled_fun full_fun n_iter converged status"
+).split()
 
 
 class JaxStrongWolfeExecution:
@@ -55,9 +46,8 @@ def _append_history(hist, step, diff, inv, count):
     cnt = jnp.asarray(count, jnp.int32)
     return jax.lax.cond(
         cnt < hist[0].shape[0],
-        lambda v: tuple(o.at[cnt].set(n) for o, n in zip(v, adds)),
-        lambda v: tuple(jnp.concatenate((o[1:], n[None]), 0) for o, n in zip(v, adds)),
-        hist,
+        lambda: tuple(o.at[cnt].set(n) for o, n in zip(hist, adds)),
+        lambda: tuple(jnp.concatenate((o[1:], n[None])) for o, n in zip(hist, adds)),
     )
 
 
@@ -100,10 +90,8 @@ class JaxLBFGSExecution(JaxStrongWolfeExecution):
     def two_loop(self, gradient, steps, differences, rho, scale):
         hist = (self.steps, self.differences, self.rho)
         if steps and steps[-1] is not self.last_step:
-            hist = _append_history(
-                hist, steps[-1], differences[-1], rho[-1], self.count
-            )
-            self.steps, self.differences, self.rho = hist
+            args = (steps[-1], differences[-1], rho[-1], self.count)
+            hist = self.steps, self.differences, self.rho = _append_history(hist, *args)
             self.count, self.last_step = len(steps), steps[-1]
         return _direction(gradient, hist, scale, self.count)
 
@@ -152,14 +140,20 @@ def lbfgs_minimize(
         mg = float(jnp.max(jnp.abs(g)))
         print(f"  iter {it:4d}  E={v:12.4f}  max_grad={mg:10.4e}")
 
-    sw_head = (max_iter, history, float("inf"), gtol, None)
-    sw_tail = (ftol, line_search_max_iter, c1, c2, report if verbose else None)
-    sw_kw = dict(zip(_SW_OPT_KEYS, (*sw_head, *sw_tail)))
     res = _sw.lbfgs_minimize(
         lambda y: first.pop() if first else masked(y),
         x,
         JaxLBFGSExecution(x, history),
-        **sw_kw,
+        max_iter=max_iter,
+        history_size=history,
+        max_eval=float("inf"),
+        tolerance_grad=gtol,
+        tolerance_change=None,
+        relative_loss_tolerance=ftol,
+        line_search_max_iter=line_search_max_iter,
+        c1=c1,
+        c2=c2,
+        accepted_step=report if verbose else None,
     )
     g_conv = float(jnp.max(jnp.abs(res["grad"]))) <= gtol
     r_conv = res["reason"] == "relative_loss_tolerance"
@@ -191,7 +185,7 @@ def _check_custom_result(result, selected_shape, initial):
         val = jnp.asarray(result[name])
         if val.shape:
             raise ValueError(f"optimizer {name} must be a scalar")
-        checked[name] = val if val.device == dev else jax.device_put(val, dev)
+        checked[name] = val if val.device == dev else _put(val, dev)
     for name in ("x", "grad"):
         val = result[name]
         if not isinstance(val, jax.Array):
@@ -207,15 +201,14 @@ def _check_custom_result(result, selected_shape, initial):
 
 
 def _prepare_minimization(
-    pose_stack, sfxn, cset, cuda_graph=None, opt="armijo", mov=None, rendered=None
+    pose_stack, sfxn, cset, cuda_graph=None, opt="armijo", mov=None, scorer=None
 ):
     if cuda_graph is not None and not isinstance(cuda_graph, bool):
         raise TypeError("cuda_graph must be True, False or None")
     if cuda_graph is not None and opt != "armijo":
         if cuda_graph:
-            raise NotImplementedError(
-                "explicit CUDA graph mode requires Armijo execution"
-            )
+            msg = "explicit CUDA graph mode requires Armijo execution"
+            raise NotImplementedError(msg)
         cuda_graph = None
     coords = jnp.asarray(pose_stack.coords)
     if cuda_graph and coords.device.platform != "gpu":
@@ -224,10 +217,8 @@ def _prepare_minimization(
         raise TypeError("pose coordinates must be floating point")
     if not bool(jnp.isfinite(coords).all()):
         raise ValueError("pose coordinates must be finite")
-    terms = getattr(sfxn, "terms", ())
-    if any(getattr(t, "use_neighbor_list", False) for t in terms):
+    if any(getattr(t, "use_neighbor_list", False) for t in getattr(sfxn, "terms", ())):
         raise ValueError("minimization requires a dense score function")
-    scorer = rendered
     if scorer is None:
         from tmol_jax.score.score_function import ScoreFunction
 
@@ -237,8 +228,8 @@ def _prepare_minimization(
         kw = {"constraint_set": cset}
         if mov is not None:
             kw["movable_blocks"] = mov
-        stock = ScoreFunction.render_whole_pose_scoring_module
-        if getattr(render, "__func__", None) is stock:
+        sf_render = ScoreFunction.render_whole_pose_scoring_module
+        if getattr(render, "__func__", None) is sf_render:
             kw.update(_check_finite=False, _precise_gradient=True)
         elif mov is not None:
             from inspect import signature
@@ -277,9 +268,7 @@ def _minimize_segmented(c_scorer, energy, initial, mask, pose_ids, opts, cmap, o
     active, ids = np.unique(poses, return_inverse=True)
     dev = initial.device
     with jax.default_device(dev):
-        sel_dev, act_dev = jax.device_put(
-            (selected.astype(np.int32), active.astype(np.int32)), dev
-        )
+        sel_dev, act_dev = _put((selected.astype(_i32), active.astype(_i32)), dev)
 
         def expand(vals):
             return flat.at[sel_dev].set(vals).reshape(shape)
@@ -392,10 +381,9 @@ def run_cart_min(
     sfxn = _resolve_score_function(score_function, sfxn)
     if sfxn is None:
         raise TypeError("run_cart_min() missing required argument: 'score_function'")
-    if coord_mask is not None:
-        if move_mask is not None:
-            raise TypeError("supply only one of move_mask and coord_mask")
-        move_mask = coord_mask
+    if coord_mask is not None and move_mask is not None:
+        raise TypeError("supply only one of move_mask and coord_mask")
+    move_mask = move_mask if coord_mask is None else coord_mask
     mask = _coordinate_mask(pose_stack, move_mask)
     mov = mask.any(axis=-1) if move_mask is not None else None
     prep = (pose_stack, sfxn, constraint_set, cuda_graph, optimizer)
@@ -403,14 +391,14 @@ def run_cart_min(
     shape = coords.shape
     opts_a = (max_iter, history, gtol, ftol, line_search_max_iter)
     opts = (opts_a, (verbose, optimizer, optimizer_kwargs, return_result))
-    pids = np.repeat(np.arange(shape[0], dtype=np.int32), shape[1] * shape[2])
+    pids = np.repeat(np.arange(shape[0], dtype=_i32), shape[1] * shape[2])
     init, fmask = coords.reshape(-1), mask.reshape(-1)
     args = (pose_stack, scorer, lambda flat: flat.reshape(shape), init, fmask, pids)
-
-    def fin(x):
-        return jnp.where(mask, x.reshape(shape).astype(coords.dtype), coords)
-
-    return _run_pose_min(*args, opts, fin)
+    return _run_pose_min(
+        *args,
+        opts,
+        lambda x: jnp.where(mask, x.reshape(shape).astype(coords.dtype), coords),
+    )
 
 
 def run_kin_min(
@@ -437,8 +425,10 @@ def run_kin_min(
     """Minimize selected internal DOFs through shared native molecular kinematics."""
     sfxn = _resolve_score_function(score_function, sfxn)
     if sfxn is None or fold_forest is None or move_map is None:
-        msg = "run_kin_min() requires pose_stack, score_function/sfxn, fold_forest, and move_map"
-        raise TypeError(msg)
+        raise TypeError(
+            "run_kin_min() requires pose_stack, score_function/sfxn, "
+            "fold_forest, and move_map"
+        )
     from tmol_jax.kinematics import PoseStackKinematics
 
     prep = (pose_stack, sfxn, constraint_set, cuda_graph, optimizer, movable_blocks)
@@ -446,7 +436,7 @@ def run_kin_min(
     kin = PoseStackKinematics(pose_stack, fold_forest)
     mapping = kin.bind(coords, kin_dtype=kin_dtype)
     mask_host = kin.resolve_move_map(move_map, _return_host=True)
-    mask = jax.device_put(mask_host, mapping.initial_dofs.device)
+    mask = _put(mask_host, mapping.initial_dofs.device)
     init, mov = mapping.initial_dofs, bool(mask_host.any())
 
     def cfn(flat):
@@ -454,9 +444,8 @@ def run_kin_min(
 
     opts_a = (max_iter, history, gtol, ftol, line_search_max_iter)
     opts = (opts_a, (verbose, optimizer, optimizer_kwargs, return_result))
-    pids = np.repeat(
-        kin._host_data[0] // pose_stack.max_n_atoms_per_pose, init.shape[-1]
-    )
+    mp = pose_stack.max_n_atoms_per_pose
+    pids = np.repeat(kin._host_data[0] // mp, init.shape[-1])
     args = (pose_stack, scorer, cfn, init.reshape(-1), mask_host.reshape(-1), pids)
     fin = (lambda x: cfn(x).astype(coords.dtype)) if mov else (lambda _: coords)
     return _run_pose_min(*args, opts, fin, mapping if mov else None, mov)
@@ -481,7 +470,9 @@ def run_cart_relax(
     return_result: bool = False,
 ):
     """Run no-pack Cartesian minimization across an LJ-repulsive ramp."""
-    from tmol_jax.score.constraint import create_mainchain_coordinate_constraints
+    from tmol_jax.score.constraint import (
+        create_mainchain_coordinate_constraints as _mk_mc,
+    )
     from tmol_jax.score.score_types import ScoreType
 
     if not isinstance(n_cycles, int) or isinstance(n_cycles, bool) or n_cycles < 1:
@@ -499,9 +490,7 @@ def run_cart_relax(
         if any(not math.isfinite(v) or v < 0 for v in (constraint_k, constraint_tol)):
             msg = "constraint_k and constraint_tol must be finite and nonnegative"
             raise ValueError(msg)
-        cset = create_mainchain_coordinate_constraints(
-            pose_stack, k=constraint_k, tol=constraint_tol
-        )
+        cset = _mk_mc(pose_stack, k=constraint_k, tol=constraint_tol)
         if working.get_weight(ScoreType.constraint) == 0.0:
             working.set_weight(ScoreType.constraint, 1.0)
     mov = None if move_mask is None else _coordinate_mask(pose_stack, move_mask).any(-1)
@@ -516,10 +505,18 @@ def run_cart_relax(
     current = best = pose_stack
     initial_e = best_e = full_energy(pose_stack)
     best_stage, stages = -1, []
-    mv = (max_iter, history, gtol, ftol, line_search_max_iter, verbose, True, cset)
-    min_kw = dict(zip(_RELAX_MIN_KEYS, mv))
+    min_kw = dict(
+        max_iter=max_iter,
+        history=history,
+        gtol=gtol,
+        ftol=ftol,
+        line_search_max_iter=line_search_max_iter,
+        verbose=verbose,
+        return_result=True,
+        constraint_set=cset,
+    )
     for cycle in range(n_cycles):
-        for ramp_idx, frac in enumerate(ramp):
+        for ri, frac in enumerate(ramp):
             working.set_weight(ScoreType.fa_ljrep, frac * full_rep)
             scorer = full_scorer if frac == 1.0 else None
             if scorer is None and hasattr(full_scorer, "with_weights"):
@@ -538,16 +535,7 @@ def run_cart_relax(
                     status = "stalled"
                 else:
                     status = "max_iter"
-            row = (
-                cycle,
-                ramp_idx,
-                frac,
-                rfun,
-                cand_e,
-                int(res["n_iter"]),
-                conv,
-                status,
-            )
+            row = (cycle, ri, frac, rfun, cand_e, int(res["n_iter"]), conv, status)
             stages.append(dict(zip(_STAGE_KEYS, row)))
             if cand_e < best_e:
                 best, best_e, best_stage = current, cand_e, len(stages) - 1

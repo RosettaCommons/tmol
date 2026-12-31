@@ -47,17 +47,17 @@ def _sum_cross_block_scores(
     memory_efficient: bool = False,
 ) -> Tensor[torch.float32][:, :]:
     """Sum both orientations selected by two ``[n_poses, n_blocks]`` block masks."""
-    cross_mask = _cross_block_mask(mask, other_mask)
+    cross = _cross_block_mask(mask, other_mask)
     n_terms, n_poses = block_pair_scores.shape[:2]
 
     if not memory_efficient:
-        if cross_mask.shape[0] == 1:
-            return block_pair_scores[..., cross_mask[0]].sum(dim=-1)
-        selected = block_pair_scores[:, cross_mask]
-        counts = cross_mask.sum(dim=(1, 2)).tolist()
+        if cross.shape[0] == 1:
+            return block_pair_scores[..., cross[0]].sum(dim=-1)
+        selected = block_pair_scores[:, cross]
+        counts = cross.sum(dim=(1, 2)).tolist()
         if min(counts) != max(counts):
             return torch.stack(
-                [part.sum(dim=1) for part in selected.split(counts, dim=1)], dim=1
+                [p.sum(dim=1) for p in selected.split(counts, dim=1)], dim=1
             )
         return selected.reshape(n_terms, n_poses, -1).sum(dim=2)
 
@@ -66,9 +66,9 @@ def _sum_cross_block_scores(
         >= _EINSUM_MIN_BYTES
     ):
         return torch.einsum(
-            "tpij,pij->tp", block_pair_scores, cross_mask.to(block_pair_scores.dtype)
+            "tpij,pij->tp", block_pair_scores, cross.to(block_pair_scores.dtype)
         )
-    return block_pair_scores.masked_fill(~cross_mask.unsqueeze(0), 0).sum(dim=(2, 3))
+    return block_pair_scores.masked_fill(~cross.unsqueeze(0), 0).sum(dim=(2, 3))
 
 
 def _sum_single_block_cross_scores(
@@ -82,19 +82,16 @@ def _sum_single_block_cross_scores(
     n_terms, n_poses, n_blocks, _ = block_pair_scores.shape
     idx = block_indices.reshape(1, n_poses, 1, 1)
     rows = block_pair_scores.gather(2, idx.expand(n_terms, -1, 1, n_blocks)).squeeze(2)
-    columns = block_pair_scores.gather(3, idx.expand(n_terms, -1, n_blocks, 1)).squeeze(
-        3
-    )
+    cols = block_pair_scores.gather(3, idx.expand(n_terms, -1, n_blocks, 1)).squeeze(3)
     if sets_are_disjoint:
-        return rows.add_(columns).mul_(other_mask.unsqueeze(0)).sum(dim=2)
-
-    diagonal = rows.gather(
-        2, block_indices[None, :, None].expand(n_terms, -1, 1)
-    ).squeeze(2)
-    cross_scores = rows.add_(columns).mul_(other_mask.unsqueeze(0)).sum(dim=2)
-    diagonal_selected = other_mask.gather(1, block_indices[:, None]).squeeze(1)
+        return rows.add_(cols).mul_(other_mask.unsqueeze(0)).sum(dim=2)
+    diag = rows.gather(2, block_indices[None, :, None].expand(n_terms, -1, 1)).squeeze(
+        2
+    )
+    cross = rows.add_(cols).mul_(other_mask.unsqueeze(0)).sum(dim=2)
     # Subtract the duplicate diagonal contribution when a block is in both sets.
-    return cross_scores - diagonal * diagonal_selected.unsqueeze(0)
+    diag_sel = other_mask.gather(1, block_indices[:, None]).squeeze(1)
+    return cross - diag * diag_sel.unsqueeze(0)
 
 
 def calculate_block_pair_ddg(
@@ -162,19 +159,16 @@ def calculate_block_pair_ddg(
     default_reduction = not memory_efficient and single_block_indices is None
     if shared and default_reduction:
         mask = mask[0]
-        if mask2 is not None:
-            mask2 = mask2[0]
-    other_mask = mask2 if mask2 is not None else ~mask
+        mask2 = None if mask2 is None else mask2[0]
+    other_mask = ~mask if mask2 is None else mask2
     sets_are_disjoint = mask2 is None or not bool((mask & other_mask).any())
     scorer = sfxn.render_block_pair_scoring_module(
         pose_stack, interaction_only=sets_are_disjoint
     )
     if default_reduction and (
         shared
-        or (
-            pose_stack.n_poses == 1
-            and getattr(scorer, "_interaction_lanes", None) is not None
-        )
+        or pose_stack.n_poses == 1
+        and getattr(scorer, "_interaction_lanes", None) is not None
     ):
         if not shared:
             mask, other_mask = mask[0], other_mask[0]
@@ -264,25 +258,19 @@ def _compact_atom_layout(
 
     def _build():
         n_poses, max_n_atoms, _ = pose_stack.coords.shape
-        atom_index = (
-            torch.arange(max_n_atoms, device=pose_stack.device)
-            .expand(n_poses, -1)
-            .contiguous()
-        )
+        atom_idx = torch.arange(max_n_atoms, device=pose_stack.device)
+        atom_idx = atom_idx.expand(n_poses, -1).contiguous()
         # Replace zero-padded block offsets with an end sentinel so rows are sorted.
-        block_starts = pose_stack.block_coord_offset64.masked_fill(
+        starts = pose_stack.block_coord_offset64.masked_fill(
             pose_stack.block_type_ind64 < 0, max_n_atoms
         )
-        block_for_atom = (
-            torch.searchsorted(block_starts.contiguous(), atom_index, right=True)
-            .sub_(1)
-            .clamp_(0, pose_stack.max_n_blocks - 1)
-        )
-        real_atoms = pose_stack.real_atoms
-        atom_in_block = atom_index.sub(
-            pose_stack.block_coord_offset64.gather(1, block_for_atom)
-        ).masked_fill_(~real_atoms, 0)
-        return (block_for_atom, atom_in_block, real_atoms)
+        block = torch.searchsorted(starts.contiguous(), atom_idx, right=True)
+        block = block.sub_(1).clamp_(0, pose_stack.max_n_blocks - 1)
+        real = pose_stack.real_atoms
+        local = atom_idx.sub(
+            pose_stack.block_coord_offset64.gather(1, block)
+        ).masked_fill_(~real, 0)
+        return (block, local, real)
 
     return _cached_attr(pose_stack, "_score_utils_compact_atom_layout", _build)
 
@@ -304,18 +292,13 @@ def _sidechain_atom_mask_for_block_type(
     return _cached_attr(pbt, "_sidechain_atom_mask", _build)
 
 
-def build_sidechain_coord_mask(
-    pose_stack: PoseStack,
-) -> Tensor[torch.bool][:, :]:
+def build_sidechain_coord_mask(pose_stack: PoseStack) -> Tensor[torch.bool][:, :]:
     """Select side-chain atoms (all real atoms for non-polymers) in each pose."""
 
     def _build():
-        block_for_atom, atom_in_block, real_atoms = _compact_atom_layout(pose_stack)
-        bt = pose_stack.block_type_ind64.gather(1, block_for_atom).clamp_min(0)
-        return (
-            _sidechain_atom_mask_for_block_type(pose_stack)[bt, atom_in_block]
-            & real_atoms
-        )
+        block, atom, real = _compact_atom_layout(pose_stack)
+        bt = pose_stack.block_type_ind64.gather(1, block).clamp_min(0)
+        return _sidechain_atom_mask_for_block_type(pose_stack)[bt, atom] & real
 
     return _cached_attr(pose_stack, "_score_utils_sidechain_coord_mask", _build)
 
@@ -349,37 +332,33 @@ def build_coord_mask_for_mask_and_interacting_atoms(
     coord_mask = res_mask_to_coord_mask(pose_stack, mask)
     if interaction_distance < 0:
         return coord_mask
-
-    n_masked_atoms = coord_mask.sum(dim=1)
-    max_n_masked_atoms = int(n_masked_atoms.max().item())
-    if max_n_masked_atoms == 0:
+    n_masked = coord_mask.sum(dim=1)
+    if (max_masked := int(n_masked.max().item())) == 0:
         return coord_mask
 
     coords = pose_stack.coords
-    n_poses, max_n_atoms, coordinate_dim = coords.shape
+    n_poses, max_n_atoms, dim = coords.shape
     selected = coords[coord_mask]
-    slots = torch.arange(max_n_masked_atoms, device=coords.device)
-    valid = slots < n_masked_atoms[:, None]
-    starts = n_masked_atoms.cumsum(0) - n_masked_atoms
+    slots = torch.arange(max_masked, device=coords.device)
+    valid = slots < n_masked[:, None]
+    starts = n_masked.cumsum(0) - n_masked
     masked_coords = selected[
         (starts[:, None] + slots).clamp_max_(selected.shape[0] - 1)
     ]
 
-    bytes_per_pose = (
-        max_n_atoms * max_n_masked_atoms * (coordinate_dim + 1) * coords.element_size()
-    )
+    bytes_per_pose = max_n_atoms * max_masked * (dim + 1) * coords.element_size()
     poses_per_chunk = max(1, max_workspace_bytes // bytes_per_pose)
-    nearby_atoms = torch.empty_like(coord_mask)
+    nearby = torch.empty_like(coord_mask)
     cutoff_sq = interaction_distance * interaction_distance
-    for first_pose in range(0, n_poses, poses_per_chunk):
-        batch = slice(first_pose, first_pose + poses_per_chunk)
+    for first in range(0, n_poses, poses_per_chunk):
+        batch = slice(first, first + poses_per_chunk)
         sq_dist = (
             (coords[batch, :, None] - masked_coords[batch, None]).square_().sum(dim=-1)
         )
         sq_dist.masked_fill_(~valid[batch, None], float("inf"))
-        nearby_atoms[batch] = sq_dist.amin(dim=-1) <= cutoff_sq
+        nearby[batch] = sq_dist.amin(dim=-1) <= cutoff_sq
 
-    return coord_mask | (nearby_atoms & build_sidechain_coord_mask(pose_stack))
+    return coord_mask | (nearby & build_sidechain_coord_mask(pose_stack))
 
 
 def _build_coord_mask_for_mask_and_nearby_blocks(
@@ -402,13 +381,13 @@ def compute_block_adjacency(
         ("block_centroids", block_centroids),
         ("block_furthest_dist", block_furthest_dist),
     )
-    centroid_dists = (
+    dists = (
         (block_centroids.unsqueeze(2) - block_centroids.unsqueeze(1))
         .square_()
         .sum(dim=-1)
         .sqrt_()
     )
     dist_sum = block_furthest_dist.unsqueeze(2) + block_furthest_dist.unsqueeze(1)
-    adjacency = centroid_dists < (dist_sum + constant)
+    adjacency = dists < (dist_sum + constant)
     adjacency.diagonal(dim1=-2, dim2=-1).fill_(False)
     return adjacency

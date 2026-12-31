@@ -12,22 +12,23 @@
 
 namespace tmol::score::common::sphere_overlap {
 struct RotamerPairWindow {
-  int max_n_blocks, block_pairs_per_pose, candidate_begin, n_candidates;
+  int max_n_blocks;
+  int64_t block_pairs_per_pose, candidate_begin;
+  int n_candidates;
 };
 inline RotamerPairWindow rotamer_pair_window(
     int n_poses, int max_n_blocks, int64_t begin = 0, int64_t count = -1) {
-  int const per_pose = checked_triangular_size(
+  int64_t const per_pose = checked_triangular_size_64(
       max_n_blocks, true, "rotamer block-pair dispatch candidates per pose");
-  int const total = checked_dispatch_product(
+  int64_t const total = checked_count_product(
       n_poses, per_pose, "rotamer block-pair dispatch candidates");
-  if (count < 0) count = int64_t(total) - begin;
-  // Subtraction avoids overflow when an untrusted window has huge bounds.
-  if (begin < 0 || begin > total || count < 0 || count > total - begin)
+  if (begin < 0 || begin > total || count > total - begin)
     throw std::out_of_range("rotamer block-pair dispatch window is invalid");
+  if (count < 0) count = total - begin;
   return {
       max_n_blocks,
       per_pose,
-      int(begin),
+      begin,
       checked_dispatch_size(count, "rotamer block-pair dispatch window")};
 }
 

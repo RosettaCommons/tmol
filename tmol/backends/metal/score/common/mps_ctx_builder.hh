@@ -33,6 +33,7 @@ struct MpsScalarReader {
   thread int* next;
 
   void operator()(thread int& value) const { value = int(slots[(*next)++]); }
+  void operator()(thread int64_t& value) const { value = slots[(*next)++]; }
   void operator()(thread bool& value) const { value = slots[(*next)++] != 0; }
   void operator()(thread float& value) const {
     value = tmol_unpack_float(slots[(*next)++]);

@@ -12,11 +12,11 @@ from types import MappingProxyType
 from typing import Optional
 
 import numpy as np
-from atomworks.constants import METAL_ELEMENTS
 from networkx.utils import UnionFind
 from rdkit import Chem, RDLogger
 from rdkit.Chem import AllChem
 from scipy.linalg import eigh as _scipy_eigh
+from scipy.sparse.csgraph import floyd_warshall
 
 from tmol_core.ligand._atom_typing import _assign_tmol_atom_types
 
@@ -168,6 +168,10 @@ def _octahedral_angles(
     if sites is not None:
         trans = _OCTAHEDRAL_MATCHINGS[0]
     else:
+        # AtomWorks can initialize optional ML backends on import. Only this
+        # untagged metal geometry needs its element table.
+        from atomworks.constants import METAL_ELEMENTS
+
         canon = Chem.CanonicalRankAtoms(rd, breakTies=False)
         ties = Chem.CanonicalRankAtoms(rd, breakTies=True)
         sites = tuple(sorted(neighbors, key=lambda idx: (canon[idx], ties[idx])))
@@ -505,15 +509,66 @@ def _bounds_matrix(targets: dict, *, execution):  # noqa: C901
     return np.minimum(L, U), U
 
 
-def _smooth_bounds(L, U, lower_passes: int = 2):
-    L, U = L.copy(), U.copy()
-    for k in range(len(U)):
-        np.minimum(U, U[:, k, None] + U[None, k, :], out=U)
+def _smooth_lower(L, U, lower_passes: int) -> None:
+    # With nonnegative U, no update can exceed the initial maximum of L.
+    # Thus only columns j with U[k,j] < max(L) can improve a nonnegative L.
+    if not np.signbit(L).any() and np.isfinite(L).all():
+        near = U < L.max()
+        np.fill_diagonal(near, False)
+        if np.count_nonzero(near) < near.size // 4 and np.array_equal(L, L.T):
+            neighbors = [np.flatnonzero(row) for row in near]
+            for _ in range(lower_passes):
+                changed = False
+                for k, js in enumerate(neighbors):
+                    # Symmetry makes the j=k update a no-op. Snapshot this
+                    # pivot before either write, including overlapping pairs.
+                    cand = L[k] - U[k, js, None]
+                    rows = L[js]
+                    if np.any(cand > rows):
+                        L[js] = np.maximum(rows, cand)
+                        L[:, js] = np.maximum(L[:, js], cand.T)
+                        changed = True
+                if not changed:
+                    break
+            return
+    _smooth_lower_dense(L, U, lower_passes)
+
+
+def _smooth_lower_dense(L, U, lower_passes: int) -> None:
+    cand = np.empty(L.shape, dtype=np.result_type(L, U))
     for _ in range(lower_passes):
         for k in range(len(U)):
-            cand = L[:, k, None] - U[k, None, :]
+            np.subtract(L[:, k, None], U[k, None, :], out=cand)
             np.maximum(L, cand, out=L)
             np.maximum(L, cand.T, out=L)
+
+
+def _smooth_bounds(L, U, lower_passes: int = 2):
+    L, U = L.copy(), U.copy()
+    if (
+        len(U) >= 64
+        and U.dtype == np.float64
+        and L.dtype == np.float64
+        and not U.diagonal().any()
+        and np.count_nonzero(U == 0.0) == len(U)
+        and not np.signbit(U).any()
+        and np.isfinite(U).all()
+    ):
+        # Every pair already costs at most cap, so a path containing an edge
+        # of weight cap cannot improve it. Mask explicitly to preserve tiny
+        # positive edges. csgraph treats real zero edges as missing.
+        cap = U.max()
+        U = floyd_warshall(np.ma.array(U, mask=U == cap), directed=True, overwrite=True)
+        np.minimum(U, cap, out=U)
+        if lower_passes:
+            _smooth_lower(L, U, lower_passes)
+    else:
+        tmp = np.empty_like(U)
+        for k in range(len(U)):
+            np.add(U[:, k, None], U[None, k, :], out=tmp)
+            np.minimum(U, tmp, out=U)
+        if lower_passes:
+            _smooth_lower_dense(L, U, lower_passes)
     np.fill_diagonal(L, 0.0)
     np.minimum(L, U, out=L)
     return L, U

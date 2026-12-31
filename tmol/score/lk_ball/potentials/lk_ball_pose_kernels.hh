@@ -8,6 +8,9 @@
 #include <tmol/score/lk_ball/potentials/lk_ball_kernels.hh>
 #include <cstring>
 #include <type_traits>
+#if !defined(__NVCC__) && !TMOL_PORTABLE_METAL
+#include <vector>
+#endif
 
 // Complete pose execution of the common LK-ball physics. Bindings supply
 // current-coordinate neighbors, zeroed outputs and coordinate/water gradients.
@@ -284,7 +287,80 @@ TMOL_DEVICE_FUNC int changed_occluder(
   return -1;
 }
 
-#ifndef __NVCC__
+#if !defined(__NVCC__) && !TMOL_PORTABLE_METAL
+// Per scoring call: an exclusion bound for each direction and the mask for
+// the common consecutive-rotamer transition. No state survives a call.
+template <typename Real>
+struct RotamerBounds {
+  struct Box {
+    Vec<Real, 3> lo{}, hi{};
+    bool empty = true;
+
+    void include(Vec<Real, 3> xyz) {
+      if (empty) {
+        lo = hi = xyz;
+        empty = false;
+      } else {
+        for (int k = 0; k < 3; ++k) {
+          if (xyz[k] < lo[k]) lo[k] = xyz[k];
+          if (xyz[k] > hi[k]) hi[k] = xyz[k];
+        }
+      }
+    }
+
+    bool outside(Box const& other, Real cutoff2) const {
+      if (empty || other.empty) return true;
+      Vec<Real, 3> gap;
+      for (int k = 0; k < 3; ++k)
+        gap[k] = lo[k] > other.hi[k]   ? lo[k] - other.hi[k]
+                 : other.lo[k] > hi[k] ? other.lo[k] - hi[k]
+                                       : Real(0);
+      return gap.squaredNorm() >= cutoff2;
+    }
+  } polar, occ;
+  bool finite = true;
+  unsigned adjacent = 0;
+};
+
+template <typename Ctx>
+auto rotamer_bounds(Ctx const& c, int count) {
+  using Real = typename Ctx::Scalar;
+  std::vector<RotamerBounds<Real>> result;
+  int const n = c.rot_coord_offset.size(0);
+  if (!c.output_block_pair_energies || n == 0 || count / n < 2) return result;
+  result.resize(n);
+  for (int r = 0; r < n; ++r) {
+    int const t = c.block_type_ind_for_rot[r];
+    if (t < 0 || c.block_type_n_atoms[t] > lk_tile_size
+        || c.rot_coord_offset[r] < 0)
+      continue;
+    auto& b = result[r];
+    bool const same = r && t == c.block_type_ind_for_rot[r - 1]
+                      && c.block_ind_for_rot[r] == c.block_ind_for_rot[r - 1]
+                      && c.rot_coord_offset[r - 1] >= 0;
+    for (int j = 0; j < c.block_type_tile_n_occluder_atoms[t][0]; ++j) {
+      if (same
+          && changed_occluder(
+                 c, t, c.rot_coord_offset[r - 1], c.rot_coord_offset[r], j)
+                 < 0)
+        b.adjacent |= 1u << j;
+      int const atom =
+          c.rot_coord_offset[r] + c.block_type_tile_pol_occ_inds[t][0][j];
+      auto xyz = c.rot_coords[atom];
+      for (int k = 0; k < 3; ++k)
+        b.finite &= tmol::portable::math::isfinite(xyz[k]);
+      b.occ.include(xyz);
+      if (j < c.block_type_tile_n_polar_atoms[t][0]) {
+        for (int w = 0; w < lk_max_n_water; ++w)
+          if (!tmol::portable::math::isnan(c.water_coords[atom][w][0])) {
+            b.polar.include(xyz);
+            break;
+          }
+      }
+    }
+  }
+  return result;
+}
 
 // Consecutive rotamer candidates on CPU often share the first rotamer and the
 // backbone atoms (plus their attached waters) of the second. Keep one
@@ -309,7 +385,7 @@ template <
     class Ctx,
     class Cache>
 void lk_ball_eval_rotamer_pair_cpu_cached(
-    Ctx const& ctx, int cta, Cache& cache) {
+    Ctx const& ctx, int cta, Cache& cache, RotamerBounds<Real> const* bounds) {
   common::BlockPair pair;
   if (!detail::load_lk_ball_pair<
           common::TilePairMode::InterAndIntra,
@@ -330,6 +406,15 @@ void lk_ball_eval_rotamer_pair_cpu_cached(
   auto& data = cache.data;
   auto& shared = cache.shared;
 
+  if (bounds) {
+    auto const& a = bounds[pair.rot1];
+    auto const& b = bounds[pair.rot2];
+    Real const reach = ctx.global_params[0].distance_threshold;
+    if (a.finite && b.finite && a.polar.outside(b.occ, reach * reach)
+        && b.polar.outside(a.occ, reach * reach))
+      return;
+  }
+
   if (!common::detail::same_rotamer_row(cache.previous, pair)) {
     data = LKBallScoringData<Real>{};
     detail::prepare_lk_ball_pair<Ops, tmol::Device::CPU, nt>(
@@ -346,11 +431,17 @@ void lk_ball_eval_rotamer_pair_cpu_cached(
     data.r2.pose_coords = reinterpret_cast<Real*>(&ctx.rot_coords[offset2]);
     data.totals = {};
 
-    for (int occ = 0; occ < data.r2.n_occluders; ++occ)
-      cache.r2_occ_reuse[occ] =
-          changed_occluder(
-              ctx, pair.type2, cache.previous_offset2, offset2, occ)
-          < 0;
+    if (bounds && pair.rot2 > 0 && cache.previous.rot2 == pair.rot2 - 1) {
+      unsigned const mask = bounds[pair.rot2].adjacent;
+      for (int occ = 0; occ < data.r2.n_occluders; ++occ)
+        cache.r2_occ_reuse[occ] = (mask >> occ) & 1u;
+    } else {
+      for (int occ = 0; occ < data.r2.n_occluders; ++occ)
+        cache.r2_occ_reuse[occ] =
+            changed_occluder(
+                ctx, pair.type2, cache.previous_offset2, offset2, occ)
+            < 0;
+    }
   }
   cache.previous = pair;
   cache.previous_offset2 = data.r2.rot_coord_offset;
@@ -450,9 +541,11 @@ void lk_ball_rotamer_native(ContextManager& mgr, Ctx ctx) {
 #ifdef __NVCC__
     common::detail::launch_rotamer_pairs<Ops, D, launch_t>(
         mgr, count, wide, evaluate, reuse);
-#else
+#elif !TMOL_PORTABLE_METAL
     using Cache =
         lk_ball_detail::LKBallRotamerTileCache<Real, typename Eval::Shared>;
+    static_assert(D == tmol::Device::CPU);
+    auto const bounds = lk_ball_detail::rotamer_bounds(ctx, count);
     Ops<D>::foreach_independent_range(count, [&](int begin, int end) {
       Cache cache;
       for (int i = begin; i < end; ++i)
@@ -461,7 +554,8 @@ void lk_ball_rotamer_native(ContextManager& mgr, Ctx ctx) {
               Potential,
               Ops,
               Real,
-              launch_t>(ctx, i, cache);
+              launch_t>(
+              ctx, i, cache, bounds.empty() ? nullptr : bounds.data());
     });
 #endif
   }

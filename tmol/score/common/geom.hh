@@ -11,6 +11,79 @@ namespace common {
 
 using tmol::portable::Vec;
 
+namespace detail {
+
+template <typename Real>
+TMOL_HOST_DEVICE_FUNC bool all_finite(Vec<Real, 3> v) {
+  return tmol::portable::math::isfinite(v[0])
+         && tmol::portable::math::isfinite(v[1])
+         && tmol::portable::math::isfinite(v[2]);
+}
+
+template <typename Real>
+TMOL_HOST_DEVICE_FUNC Real safe_norm(Vec<Real, 3> v) {
+  using tmol::portable::math::abs;
+  using tmol::portable::math::fmax;
+  using tmol::portable::math::isfinite;
+  Real const n = v.norm();
+  if (n > Real(0) && isfinite(n)) return n;
+  // Squaring can overflow or underflow even when the norm is representable.
+  Real const s = fmax(abs(v[0]), fmax(abs(v[1]), abs(v[2])));
+  if (s == Real(0) || !isfinite(s)) return s;
+  return s * (v / s).norm();
+}
+
+template <typename Real>
+TMOL_HOST_DEVICE_FUNC Vec<Real, 3> safe_unit(Vec<Real, 3> v, Real n) {
+  using tmol::portable::math::abs;
+  using tmol::portable::math::fmax;
+  using tmol::portable::math::isfinite;
+  if (isfinite(n)) return v / n;
+  Real const s = fmax(abs(v[0]), fmax(abs(v[1]), abs(v[2])));
+  Vec<Real, 3> const scaled = v / s;
+  return scaled / scaled.norm();
+}
+
+template <typename Real>
+TMOL_HOST_DEVICE_FUNC Vec<Real, 3> safe_scale(Real c, Vec<Real, 3> v) {
+  Vec<Real, 3> const zero{Real(0), Real(0), Real(0)};
+  if (c == Real(0) || !tmol::portable::math::isfinite(c)) return zero;
+  Vec<Real, 3> const out = c * v;
+  return all_finite(out) ? out : zero;
+}
+
+template <typename Real>
+struct DihedralJvpTerms {
+  Vec<Real, 3> normal, projection;
+};
+
+template <typename Real>
+TMOL_HOST_DEVICE_FUNC DihedralJvpTerms<Real> dihedral_endpoint_jvp(
+    Vec<Real, 3> f,
+    Vec<Real, 3> df,
+    Vec<Real, 3> n,
+    Vec<Real, 3> dn,
+    Vec<Real, 3> g,
+    Vec<Real, 3> dg,
+    Real u,
+    Real du) {
+  using tmol::portable::math::isfinite;
+  Real const a = n.dot(n);
+  if (a == Real(0) || !isfinite(a)) return {};
+  Real const da = 2 * n.dot(dn);
+  Real const fg = f.dot(g) / u;
+  Real const dfg = (df.dot(g) + f.dot(dg) - fg * du) / u;
+  Real const p = u / a, q = fg / a;
+  Real const dp = (du - p * da) / a, dq = (dfg - q * da) / a;
+  auto const normal = dp * n + p * dn;
+  auto const projection = dq * n + q * dn;
+  return {
+      all_finite(normal) ? normal : Vec<Real, 3>{},
+      all_finite(projection) ? projection : Vec<Real, 3>{}};
+}
+
+}  // namespace detail
+
 #define def auto TMOL_HOST_DEVICE_FUNC
 
 #define Real3 Vec<Real, 3>
@@ -70,19 +143,45 @@ struct interior_angle {
   }
 
   static def V_dV(Real3 A, Real3 B) -> V_dV_T {
+    using tmol::portable::math::atan2;
+    using tmol::portable::math::isfinite;
     auto CR = A.cross(B);
-    auto z_unit = CR.normalized();
+    Real dot = A.dot(B);
+    if (!detail::all_finite(A) || !detail::all_finite(B)) {
+      auto const z_unit = CR.normalized();
+      Real const inv_A_norm = Real(1) / A.norm();
+      Real const inv_B_norm = Real(1) / B.norm();
+      return {
+          atan2(CR.norm(), dot),
+          (A * inv_A_norm).cross(z_unit) * inv_A_norm,
+          -(B * inv_B_norm).cross(z_unit) * inv_B_norm};
+    }
 
-    auto A_norm = A.norm();
-    auto B_norm = B.norm();
-    // Two reciprocals rather than twelve divisions; see distance::V_dV.
-    Real const inv_A_norm = Real(1) / A_norm;
-    Real const inv_B_norm = Real(1) / B_norm;
-
+    Real3 const zero{};
+    Real const A_norm = detail::safe_norm(A);
+    Real const B_norm = detail::safe_norm(B);
+    if (A_norm == Real(0) || B_norm == Real(0)) {
+      return {atan2(CR.norm(), dot), zero, zero};
+    }
+    auto const A_unit = detail::safe_unit(A, A_norm);
+    auto const B_unit = detail::safe_unit(B, B_norm);
+    Real CR_norm = detail::safe_norm(CR);
+    // If the products themselves overflow, rescale both atan2 arguments.
+    if (!detail::all_finite(CR) || !isfinite(CR_norm) || !isfinite(dot)
+        || (CR_norm == Real(0) && dot == Real(0))) {
+      CR = A_unit.cross(B_unit);
+      CR_norm = detail::safe_norm(CR);
+      dot = A_unit.dot(B_unit);
+    }
+    Real const V = atan2(CR_norm, dot);
+    if (CR_norm == Real(0)) return {V, zero, zero};
+    auto const z_unit = CR / CR_norm;
+    auto const dA = A_unit.cross(z_unit) / A_norm;
+    auto const dB = -B_unit.cross(z_unit) / B_norm;
     return {
-        tmol::portable::math::atan2(CR.norm(), A.dot(B)),
-        (A * inv_A_norm).cross(z_unit) * inv_A_norm,
-        -(B * inv_B_norm).cross(z_unit) * inv_B_norm};
+        V,
+        detail::all_finite(dA) ? dA : zero,
+        detail::all_finite(dB) ? dB : zero};
   }
 };
 
@@ -197,14 +296,46 @@ struct dihedral_angle {
 
     auto V = from_normals(A, B, G);
 
+    if (!detail::all_finite(I) || !detail::all_finite(J)
+        || !detail::all_finite(K) || !detail::all_finite(L)) {
+      return {
+          V,
+          -(G.norm() / A.dot(A)) * A,
+          G.norm() / A.dot(A) * A + F.dot(G) / (A.dot(A) * G.norm()) * A
+              - (H.dot(G) / (B.dot(B) * G.norm())) * B,
+          -G.norm() / B.dot(B) * B - F.dot(G) / (A.dot(A) * G.norm()) * A
+              + (H.dot(G) / (B.dot(B) * G.norm())) * B,
+          G.norm() / B.dot(B) * B};
+    }
+
+    Real3 const zero{Real(0), Real(0), Real(0)};
+    Real const G_norm = G.norm();
+    if (G_norm == Real(0) || !tmol::portable::math::isfinite(G_norm)) {
+      return {V, zero, zero, zero, zero};
+    }
+    // A subnormal squared normal can have a finite quotient but no finite
+    // reciprocal. Divide the projection by |G| before the squared normal.
+    Real const a2 = A.dot(A);
+    Real const b2 = B.dot(B);
+    Real const p = a2 > Real(0) ? G_norm / a2 : Real(0);
+    Real const q = a2 > Real(0) ? (F.dot(G) / G_norm) / a2 : Real(0);
+    Real const t = b2 > Real(0) ? G_norm / b2 : Real(0);
+    Real const r = b2 > Real(0) ? (H.dot(G) / G_norm) / b2 : Real(0);
+    auto const pA = detail::safe_scale(p, A);
+    auto const qA =
+        tmol::portable::math::isfinite(p) ? detail::safe_scale(q, A) : zero;
+    auto const tB = detail::safe_scale(t, B);
+    auto const rB =
+        tmol::portable::math::isfinite(t) ? detail::safe_scale(r, B) : zero;
+    auto const dJ = pA + qA - rB;
+    auto const dK = -tB - qA + rB;
+
     return {
         V,
-        -(G.norm() / A.dot(A)) * A,
-        G.norm() / A.dot(A) * A + F.dot(G) / (A.dot(A) * G.norm()) * A
-            - (H.dot(G) / (B.dot(B) * G.norm())) * B,
-        -G.norm() / B.dot(B) * B - F.dot(G) / (A.dot(A) * G.norm()) * A
-            + (H.dot(G) / (B.dot(B) * G.norm())) * B,
-        G.norm() / B.dot(B) * B};
+        -pA,
+        detail::all_finite(dJ) ? dJ : zero,
+        detail::all_finite(dK) ? dK : zero,
+        tB};
   }
 
   struct Gradient {
@@ -226,7 +357,31 @@ struct dihedral_angle {
     auto dF = dI - dJ, dG = dJ - dK, dH = dL - dK;
     auto A = F.cross(G), B = H.cross(G);
     auto dA = dF.cross(G) + F.cross(dG), dB = dH.cross(G) + H.cross(dG);
-    Real u = G.norm(), a = A.dot(A), b = B.dot(B);
+    Real const u = G.norm();
+    if (detail::all_finite(I) && detail::all_finite(J) && detail::all_finite(K)
+        && detail::all_finite(L) && detail::all_finite(dI)
+        && detail::all_finite(dJ) && detail::all_finite(dK)
+        && detail::all_finite(dL)) {
+      using tmol::portable::math::isfinite;
+      if (u == Real(0) || !isfinite(u)) return {};
+      Real const du = G.dot(dG) / u;
+      // Differentiate each endpoint independently so a collapsed plane
+      // contributes zero without erasing curvature from the opposite plane.
+      auto const left =
+          detail::dihedral_endpoint_jvp(F, dF, A, dA, G, dG, u, du);
+      auto const right =
+          detail::dihedral_endpoint_jvp(H, dH, B, dB, G, dG, u, du);
+      auto const dJ = left.normal + left.projection - right.projection;
+      auto const dK = -right.normal - left.projection + right.projection;
+      return {
+          -left.normal,
+          detail::all_finite(dJ) ? dJ : Real3{},
+          detail::all_finite(dK) ? dK : Real3{},
+          right.normal};
+    }
+
+    // Preserve the original propagation of missing coordinates or directions.
+    Real a = A.dot(A), b = B.dot(B);
     Real du = G.dot(dG) / u, da = 2 * A.dot(dA), db = 2 * B.dot(dB);
     Real p = u / a, q = F.dot(G) / (a * u), r = H.dot(G) / (b * u), t = u / b;
     Real dp = (du - p * da) / a, dt = (du - t * db) / b;

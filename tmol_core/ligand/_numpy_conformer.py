@@ -33,9 +33,8 @@ class _DenseRefinementParameters:
     nonexact_mask: np.ndarray
     finite_upper_mask: np.ndarray
     exact_float: np.ndarray
+    sparse_bounds: tuple[np.ndarray, np.ndarray, np.ndarray] | None
     target: np.ndarray
-    lower: np.ndarray
-    upper: np.ndarray
     lower_inf: np.ndarray
     upper_inf: np.ndarray
     components: tuple[tuple[np.ndarray, float], ...]
@@ -140,6 +139,21 @@ def _prepare_dense_parameters(
     exact_mask = offdiag & np.isclose(initial_lower, initial_upper)
     nonexact_mask = offdiag & ~exact_mask
     finite_upper_mask = nonexact_mask & (upper < 1e4)
+    lower_inf = _masked_f64(nonexact_mask, lower, -np.inf)
+    upper_inf = _masked_f64(finite_upper_mask, upper, np.inf)
+    # Small matrices fit comfortably in cache; dense ufuncs win over indexing.
+    sparse_bounds = None
+    if (
+        n_atoms >= 128
+        and np.count_nonzero(exact_mask) <= exact_mask.size // 8
+        and (lower_inf <= upper_inf).all()
+    ):
+        # sqrt(max(r2, 1e-12)) is at least 1e-6. Negative or tiny upper
+        # bounds may thus be violated even when r2 is zero or negative.
+        with np.errstate(over="ignore", under="ignore"):
+            lower_sq = np.where(lower_inf > 1e-6, np.square(lower_inf), -np.inf)
+            upper_sq = np.where(upper_inf < 1e-6, -np.inf, np.square(upper_inf))
+        sparse_bounds = (np.flatnonzero(exact_mask), lower_sq, upper_sq)
     chiral = np.array(chirals, dtype=np.float64).reshape(-1, 5)
     return _DenseRefinementParameters(
         n_atoms=n_atoms,
@@ -147,11 +161,10 @@ def _prepare_dense_parameters(
         nonexact_mask=nonexact_mask,
         finite_upper_mask=finite_upper_mask,
         exact_float=exact_mask.astype(np.float64),
+        sparse_bounds=sparse_bounds,
         target=_masked_f64(exact_mask, initial_lower, 0.0),
-        lower=_masked_f64(nonexact_mask, lower, 0.0),
-        upper=_masked_f64(finite_upper_mask, upper, 0.0),
-        lower_inf=_masked_f64(nonexact_mask, lower, -np.inf),
-        upper_inf=_masked_f64(finite_upper_mask, upper, np.inf),
+        lower_inf=lower_inf,
+        upper_inf=upper_inf,
         components=tuple(
             (np.asarray(c, dtype=np.intp), 1.0 / len(c))
             for c in components
@@ -163,6 +176,55 @@ def _prepare_dense_parameters(
 
 
 prepare_parameters = _prepare_dense_parameters
+
+
+def _sparse_pair_terms(
+    r2: np.ndarray,
+    parameters: _DenseRefinementParameters,
+    bounds: tuple[np.ndarray, np.ndarray, np.ndarray],
+    residual: np.ndarray,
+    coeff: np.ndarray,
+) -> tuple[float, float] | None:
+    """Skip guaranteed zero residuals, retaining the dense loss reduction order."""
+    exact, lower_sq, upper_sq = bounds
+    lower_candidates = r2 < lower_sq
+    upper_candidates = r2 > upper_sq
+    # Dense violations make indexed gathers and their temporary vectors more
+    # expensive than the contiguous dense fallback.
+    if (
+        exact.size
+        + np.count_nonzero(lower_candidates)
+        + np.count_nonzero(upper_candidates)
+        > r2.size // 4
+    ):
+        return None
+    raw, work, deriv = r2.ravel(), residual.ravel(), coeff.ravel()
+    work.fill(0.0)
+    deriv.fill(0.0)
+    exact_loss = bound_loss = 0.0
+    for i, (indices, bound, weight) in enumerate(
+        (
+            (exact, parameters.target, W_EXACT),
+            (np.flatnonzero(lower_candidates), parameters.lower_inf, W_BOUND),
+            (np.flatnonzero(upper_candidates), parameters.upper_inf, W_BOUND),
+        )
+    ):
+        d2 = raw[indices]
+        distance = np.sqrt(np.maximum(d2, 1e-12))
+        delta = distance - bound.ravel()[indices]
+        if i == 1:
+            np.minimum(delta, 0.0, out=delta)
+        elif i == 2:
+            np.maximum(delta, 0.0, out=delta)
+        work[indices] = delta
+        if i == 0:
+            exact_loss = _sq_sum(work)
+        else:
+            bound_loss += _sq_sum(work)
+        work[indices] = 0.0
+        # Ordered lower/upper bounds ensure at most one nonzero force per pair.
+        deriv[indices] += np.where(d2 > 1e-12, ((2.0 * weight) * delta) / distance, 0.0)
+    return exact_loss, bound_loss
 
 
 def _refinement_value_and_grad(
@@ -188,41 +250,57 @@ def _refinement_value_and_grad(
     r2 *= -2.0
     r2 += sq[:, None]
     r2 += sq[None, :]
-    np.sqrt(np.maximum(r2, 1e-12, out=r), out=r)
+    bounds = parameters.sparse_bounds
+    # With finite, bounded squared norms, the Gram distances cannot overflow.
+    # Otherwise preserve the original dense IEEE behavior, including 0 * NaN.
+    sparse = None
+    if (
+        bounds is not None
+        and sq.dtype == np.float64
+        and sq.max() < np.finfo(np.float64).max / 8
+    ):
+        sparse = _sparse_pair_terms(r2, parameters, bounds, tmp, coeff)
+    if sparse is not None:
+        loss_exact, loss_bound = sparse
+    else:
+        np.sqrt(np.maximum(r2, 1e-12, out=r), out=r)
 
-    if np.isfinite(coordinates).all():
-        # Every undirected pair (i, j) appears twice in the symmetric (n, n) matrix.
-        np.subtract(r, parameters.target, out=tmp)
-        tmp *= parameters.exact_float
-        loss_exact = _sq_sum(tmp)
-        np.multiply(tmp, 2.0 * W_EXACT, out=coeff)
+        if np.isfinite(coordinates).all():
+            # Every undirected pair (i, j) appears twice in the symmetric (n, n) matrix.
+            np.subtract(r, parameters.target, out=tmp)
+            tmp *= parameters.exact_float
+            loss_exact = _sq_sum(tmp)
+            np.multiply(tmp, 2.0 * W_EXACT, out=coeff)
 
-        loss_bound = 0.0
-        for lhs, rhs, scale in (
-            (parameters.lower_inf, r, -2.0 * W_BOUND),
-            (r, parameters.upper_inf, 2.0 * W_BOUND),
-        ):
-            np.subtract(lhs, rhs, out=tmp)
+            np.subtract(parameters.lower_inf, r, out=tmp)
+            np.maximum(tmp, 0.0, out=tmp)
+            loss_bound = _sq_sum(tmp)
+            tmp *= -2.0 * W_BOUND
+            coeff += tmp
+
+            np.subtract(r, parameters.upper_inf, out=tmp)
             np.maximum(tmp, 0.0, out=tmp)
             loss_bound += _sq_sum(tmp)
-            tmp *= scale
+            tmp *= 2.0 * W_BOUND
             coeff += tmp
-        coeff /= r
-        coeff[r2 <= 1e-12] = 0.0
-    else:
-        exact_diff = np.where(parameters.exact_mask, r - parameters.target, 0.0)
-        lower_viol = np.where(
-            parameters.nonexact_mask, np.maximum(parameters.lower - r, 0.0), 0.0
-        )
-        upper_viol = np.where(
-            parameters.finite_upper_mask, np.maximum(r - parameters.upper, 0.0), 0.0
-        )
-        loss_exact = _sq_sum(exact_diff)
-        loss_bound = _sq_sum(lower_viol) + _sq_sum(upper_viol)
-        dL_dr = (2.0 * W_EXACT) * exact_diff + (2.0 * W_BOUND) * (
-            upper_viol - lower_viol
-        )
-        np.copyto(coeff, np.where(r2 > 1e-12, dL_dr / r, 0.0))
+            coeff /= r
+            coeff[r2 <= 1e-12] = 0.0
+        else:
+            exact_diff = np.where(parameters.exact_mask, r - parameters.target, 0.0)
+            lower_viol = np.where(
+                parameters.nonexact_mask, np.maximum(parameters.lower_inf - r, 0.0), 0.0
+            )
+            upper_viol = np.where(
+                parameters.finite_upper_mask,
+                np.maximum(r - parameters.upper_inf, 0.0),
+                0.0,
+            )
+            loss_exact = _sq_sum(exact_diff)
+            loss_bound = _sq_sum(lower_viol) + _sq_sum(upper_viol)
+            dL_dr = (2.0 * W_EXACT) * exact_diff + (2.0 * W_BOUND) * (
+                upper_viol - lower_viol
+            )
+            np.copyto(coeff, np.where(r2 > 1e-12, dL_dr / r, 0.0))
 
     loss = 0.5 * (W_EXACT * loss_exact + W_BOUND * loss_bound)
     np.sum(coeff, axis=1, out=scratch.row_sum)

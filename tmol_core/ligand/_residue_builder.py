@@ -31,6 +31,7 @@ logger = logging.getLogger(__name__)
 
 # Rosetta convention: rings larger than 8 atoms are treated as non-cyclic for is_in_ring.
 _MAX_RING_SIZE_TREATED_AS_RING = 8
+_MAX_FRAGMENT_JOIN_DISTANCE = 25.0
 _NON_POLYMER = PolymerProperties(False, None, None, None, "NA", ())
 _NEUTRAL_PROTONATION = ProtonationProperties((), "neutral", 7)
 
@@ -65,8 +66,14 @@ def _fragment_joins(
             d = np.linalg.norm(coords[here][:, None] - coords[there][None], axis=-1)
             i, j = np.unravel_index(np.argmin(d), d.shape)
             if best is None or d[i, j] < best[0]:
-                best = (d[i, j], int(here[i]), int(there[j]), fragment)
-        _, a, b, fragment = best
+                best = (float(d[i, j]), int(here[i]), int(there[j]), fragment)
+        dist, a, b, fragment = best
+        if not np.isfinite(dist) or dist > _MAX_FRAGMENT_JOIN_DISTANCE:
+            raise ValueError(
+                f"{res_name}: unbonded fragment separation ({dist:.2f} Å) exceeds "
+                f"single-residue limit ({_MAX_FRAGMENT_JOIN_DISTANCE:.0f} Å). "
+                "Split salts or unbonded components into separate residues."
+            )
         joins.append((a, b))
         placed |= fragment
         pending.remove(fragment)

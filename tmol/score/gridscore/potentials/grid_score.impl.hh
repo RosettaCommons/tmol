@@ -412,7 +412,7 @@ auto GridScoreDispatch<DeviceOps, D, Real, Int, Storage, HasScales, NeedGrad>::
   if constexpr (metal) {
     common::mps_launch_if<D>(
         TMOL_MPS_SOURCE(kGridScoreMetalShaderSource),
-        "grid_score_atoms_f32",
+        NeedGrad ? "grid_score_atoms_f32" : "grid_score_atoms_energy_f32",
         ctx,
         int64_t(n_poses) * n_grid_atoms,
         false);

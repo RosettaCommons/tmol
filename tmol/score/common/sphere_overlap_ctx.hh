@@ -191,8 +191,8 @@ struct RotPairListCtxT {
   }
 
   int max_n_blocks = {};
-  int block_pairs_per_pose = {};
-  int candidate_begin = {};
+  int64_t block_pairs_per_pose = {};
+  int64_t candidate_begin = {};
   Real reach = {};
 };
 

@@ -54,16 +54,15 @@ TMOL_DEVICE_FUNC OptionalMin<Real> warp_reduce_optional_min(
 
 struct BumpGraphSizes {
   int poses, blocks, rotamers, entries;
-  int block_cells, pair_cells_per_pose, pair_cells;
+  int block_cells, pair_cells;
   int64_t unique_entries;
 
   struct BlockPair {
     int pose, first, second;
   };
   TMOL_HOST_DEVICE_FUNC BlockPair pair_at(int index) const {
-    int const pose = index / pair_cells_per_pose;
-    index -= pose * pair_cells_per_pose;
-    return {pose, index / blocks, index % blocks};
+    return {
+        (index / blocks) / blocks, (index / blocks) % blocks, index % blocks};
   }
 };
 
@@ -79,16 +78,18 @@ inline BumpGraphSizes ig_bump_workspace_sizes(
         "Invalid bump graph chunk size or unique prefix");
   using score::common::checked_dispatch_product;
   using score::common::checked_dispatch_size;
-  int const pairs =
-      checked_dispatch_product(blocks, blocks, "bump block-pair dispatch");
+  int const cells = checked_dispatch_product(poses, blocks, "bump block cells");
+  int const width = checked_dispatch_size(blocks, "bump blocks");
+  // Keep the direct-address fast path only within a 4 MiB scratch budget
+  // (one int32 mark and two int64 tables per cell). Zero selects sparse.
+  int64_t const pairs = int64_t(cells) * width;
   return {
       checked_dispatch_size(poses, "bump poses"),
-      checked_dispatch_size(blocks, "bump blocks"),
+      width,
       checked_dispatch_size(rotamers, "bump rotamers"),
       checked_dispatch_size(entries, "bump entries"),
-      checked_dispatch_product(poses, blocks, "bump block cells"),
-      pairs,
-      checked_dispatch_product(poses, pairs, "bump pose block-pair dispatch"),
+      cells,
+      pairs <= (4 << 20) / 20 ? int(pairs) : 0,
       unique_entries < 0 ? entries : unique_entries};
 }
 
@@ -214,6 +215,21 @@ void launch_ig_bump_chunk_sizes(
       mgr, sizes.entries, mark_chunks);
 }
 
+template <template <Device> class Ops, Device D, class Context, class Record>
+void record_bump_entries(
+    Context& mgr, BumpGraphSizes sizes, Record record_energy) {
+  LAUNCH_BOX_32;
+  // Only the unique prefix has disjoint writes. Keep the duplicate tail
+  // serial on CPU and use the original atomic additions on CUDA.
+  auto record_duplicate_energies = ([=] TMOL_DEVICE_FUNC(int64_t offset) {
+    record_energy(sizes.unique_entries + offset);
+  });
+  Ops<D>::template forall_independent<launch_t>(
+      mgr, sizes.unique_entries, record_energy);
+  Ops<D>::template forall<launch_t>(
+      mgr, sizes.entries - sizes.unique_entries, record_duplicate_energies);
+}
+
 template <
     template <Device> class Ops,
     Device D,
@@ -243,16 +259,7 @@ void launch_ig_bump_bounds(Context& mgr, BumpGraphContext<Real, Int, D> data) {
           data.energy2b[ji + b.entry(a)], energy);
     }
   });
-  // Same split as the main accumulation below: this lambda's writes are
-  // disjoint only while the keys are distinct, so the parallel pass stops
-  // at the unique prefix and the duplicate tail runs serially.
-  auto record_duplicate_energies = ([=] TMOL_DEVICE_FUNC(int64_t offset) {
-    record_energy(sizes.unique_entries + offset);
-  });
-  Ops<D>::template forall_independent<launch_t>(
-      mgr, sizes.unique_entries, record_energy);
-  Ops<D>::template forall<launch_t>(
-      mgr, sizes.entries - sizes.unique_entries, record_duplicate_energies);
+  record_bump_entries<Ops, D>(mgr, sizes, record_energy);
 
   auto mark_absent_pairs = ([=] TMOL_DEVICE_FUNC(int index) {
     auto const [pose, block1, block2] = sizes.pair_at(index);
@@ -315,7 +322,18 @@ void launch_ig_bump_bounds(Context& mgr, BumpGraphContext<Real, Int, D> data) {
   });
   Ops<D>::template foreach_independent_workgroup<launch_t>(
       mgr, sizes.rotamers, rotamer_bounds);
+}
 
+template <
+    template <Device> class Ops,
+    Device D,
+    class Real,
+    class Int,
+    class Context>
+void reduce_ig_block_bounds(Context& mgr, BumpGraphContext<Real, Int, D> data) {
+  auto const sizes = data.sizes();
+  LAUNCH_BOX_32;
+  constexpr int nt = launch_t::sm_ptx::nt;
   // Reduce the per-rotamer bounds with one workgroup per block.
   auto block_bounds = ([=] TMOL_DEVICE_FUNC(int cta) {
     int const pose = cta / sizes.blocks;
@@ -339,6 +357,68 @@ void launch_ig_bump_bounds(Context& mgr, BumpGraphContext<Real, Int, D> data) {
   });
   Ops<D>::template foreach_workgroup<launch_t>(
       mgr, sizes.block_cells, block_bounds);
+}
+
+// Sparse bounds need only observed rotamer cells, even if a supported pair
+// of blocks has a huge Cartesian product of alternatives. Global rotamers
+// are numbered by pose, then block, then alternative. Thus each sorted row
+// visits partner blocks in the same summation order as the dense reference.
+template <
+    template <Device> class Ops,
+    Device D,
+    template <typename, size_t, Device> class Pack,
+    class Real,
+    class Int,
+    class Context>
+void sparse_ig_bump_bounds(Context& mgr, BumpGraphContext<Real, Int, D> data) {
+  auto const sizes = data.sizes();
+  auto pair_at = [=] TMOL_DEVICE_FUNC(int i) {
+    auto const [p, a, b, ba, bb] = data.entry(i);
+    return ba == bb ? IgPair{0, 0} : IgPair{a, b};
+  };
+  auto [rows, partners] = ig_observed_neighbors<Ops, D, Pack>(
+      mgr, sizes.rotamers, sizes.rotamers, sizes.entries, pair_at);
+  auto values = Pack<Real, 1, D>::zeros({partners.view.size(0)});
+  auto const rv = rows.view;
+  auto const pv = partners.view;
+  auto const ev = values.view;
+  auto record = [=] TMOL_DEVICE_FUNC(int64_t i) {
+    auto const [p, a, b, ba, bb] = data.entry(i);
+    Real const val = data.sparse_energies[i];
+    using Acc = score::common::accumulate<D, Real>;
+    if (ba == bb) {
+      Acc::add(data.energy1b[a], val);
+    } else {
+      Acc::add(ev[ig_find_edge(rv, pv, a, b)], val);
+      Acc::add(ev[ig_find_edge(rv, pv, b, a)], val);
+    }
+  };
+  record_bump_entries<Ops, D>(mgr, sizes, record);
+  LAUNCH_BOX_32;
+  Ops<D>::template forall_independent<launch_t>(
+      mgr, sizes.rotamers, [=] TMOL_DEVICE_FUNC(int r) {
+        int const pose = data.pose_for_rot[r];
+        double total = double(data.energy1b[r]);
+        int64_t i = rv[r], end = rv[r + 1];
+        while (i < end) {
+          int64_t const first = i;
+          int const block = data.block_ind_for_rot[pv[i]];
+          ig_bounds_detail::OptionalMin<Real> minimum{};
+          do {
+            minimum.update(ev[i++]);
+          } while (i < end && data.block_ind_for_rot[pv[i]] == block);
+          // Every unobserved alternative has exactly zero energy. An observed
+          // NaN is a present cell but is not a feasible partner.
+          if (i - first < data.n_rots_for_block[pose][block])
+            minimum.update(Real(0));
+          if (!minimum.has_val) {
+            data.best_energy_for_rot[r] = portable::math::infinity<Real>();
+            return;
+          }
+          total += double(minimum.value);
+        }
+        data.best_energy_for_rot[r] = static_cast<Real>(total);
+      });
 }
 
 template <
@@ -370,47 +450,53 @@ auto prepare_ig_bump_bounds(
       sparse_energies};
   auto const sizes = data.sizes();
   auto energy1b = Pack<Real, 1, D>::zeros({sizes.rotamers});
-  auto n_chunks = Pack<int32_t, 2, D>::zeros({sizes.poses, sizes.blocks});
-  auto adjacent =
-      Pack<int32_t, 3, D>::zeros({sizes.poses, sizes.blocks, sizes.blocks});
-  using PairTable = Pack<int64_t, 3, D>;
-  auto pair_counts =
-      PairTable::zeros({sizes.poses, sizes.blocks, sizes.blocks});
-  auto pair_offsets =
-      PairTable::zeros({sizes.poses, sizes.blocks, sizes.blocks});
-  data.energy1b = energy1b.view;
-  data.n_chunks_for_block = n_chunks.view;
-  data.respair_is_adjacent = adjacent.view;
-  data.n_chunks_for_block_pair = pair_counts.view;
-  data.chunk_pair_offset_for_block_pair = pair_offsets.view;
-  launch_ig_bump_block_counts<Ops, D>(mgr, data);
-  auto scan = [&](auto const& counts, auto const& offsets, int size) {
-    return Ops<D>::template scan_and_return_total<
-        tmol::portable::scan_type::exclusive>(
-        mgr,
-        counts.view.data(),
-        offsets.view.data(),
-        size,
-        tmol::portable::plus_t<int64_t>());
-  };
-  int64_t const chunk_pairs = scan(pair_counts, pair_offsets, sizes.pair_cells);
-  int const chunk_pair_dispatch =
-      score::common::checked_dispatch_size(chunk_pairs, "bump chunk pairs");
-  auto chunk_sizes = Pack<int64_t, 1, D>::zeros({chunk_pairs});
-  auto chunk_offsets = Pack<int64_t, 1, D>::zeros({chunk_pairs});
-  data.chunk_pair_adjacency = chunk_sizes.view;
-  data.chunk_pair_offsets = chunk_offsets.view;
-  launch_ig_bump_chunk_sizes<Ops, D>(mgr, data);
-  int64_t const pair_energies =
-      scan(chunk_sizes, chunk_offsets, chunk_pair_dispatch);
-  auto energy2b = Pack<Real, 1, D>::zeros({pair_energies});
   auto best_rotamer = Pack<Real, 1, D>::zeros({sizes.rotamers});
   auto best_block = Pack<Real, 2, D>::full(
       {sizes.poses, sizes.blocks}, tmol::portable::math::infinity<Real>());
-  data.energy2b = energy2b.view;
   data.best_energy_for_rot = best_rotamer.view;
   data.best_energy_per_block = best_block.view;
-  launch_ig_bump_bounds<Ops, D>(mgr, data);
+  data.energy1b = energy1b.view;
+  if (!sizes.pair_cells) {
+    sparse_ig_bump_bounds<Ops, D, Pack>(mgr, data);
+  } else {
+    auto n_chunks = Pack<int32_t, 2, D>::zeros({sizes.poses, sizes.blocks});
+    auto adjacent =
+        Pack<int32_t, 3, D>::zeros({sizes.poses, sizes.blocks, sizes.blocks});
+    using PairTable = Pack<int64_t, 3, D>;
+    auto pair_counts =
+        PairTable::zeros({sizes.poses, sizes.blocks, sizes.blocks});
+    auto pair_offsets =
+        PairTable::zeros({sizes.poses, sizes.blocks, sizes.blocks});
+    data.n_chunks_for_block = n_chunks.view;
+    data.respair_is_adjacent = adjacent.view;
+    data.n_chunks_for_block_pair = pair_counts.view;
+    data.chunk_pair_offset_for_block_pair = pair_offsets.view;
+    launch_ig_bump_block_counts<Ops, D>(mgr, data);
+    auto scan = [&](auto const& counts, auto const& offsets, int size) {
+      return Ops<D>::template scan_and_return_total<
+          tmol::portable::scan_type::exclusive>(
+          mgr,
+          counts.view.data(),
+          offsets.view.data(),
+          size,
+          tmol::portable::plus_t<int64_t>());
+    };
+    int64_t const chunk_pairs =
+        scan(pair_counts, pair_offsets, sizes.pair_cells);
+    int const chunk_pair_dispatch =
+        score::common::checked_dispatch_size(chunk_pairs, "bump chunk pairs");
+    auto chunk_sizes = Pack<int64_t, 1, D>::zeros({chunk_pairs});
+    auto chunk_offsets = Pack<int64_t, 1, D>::zeros({chunk_pairs});
+    data.chunk_pair_adjacency = chunk_sizes.view;
+    data.chunk_pair_offsets = chunk_offsets.view;
+    launch_ig_bump_chunk_sizes<Ops, D>(mgr, data);
+    int64_t const pair_energies =
+        scan(chunk_sizes, chunk_offsets, chunk_pair_dispatch);
+    auto energy2b = Pack<Real, 1, D>::zeros({pair_energies});
+    data.energy2b = energy2b.view;
+    launch_ig_bump_bounds<Ops, D>(mgr, data);
+  }
+  reduce_ig_block_bounds<Ops, D>(mgr, data);
   return std::make_tuple(std::move(best_rotamer), std::move(best_block));
 }
 }  // namespace tmol::pack::compiled

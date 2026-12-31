@@ -38,7 +38,7 @@ TMOL_HOST_DEVICE_FUNC void compute_sphere_body(
   CTA_LAUNCH_T_PARAMS;
 
   int const block_type = ctx.block_type_ind_for_rot[cta];
-  int const coord_offset = ctx.rot_coord_offset[cta];
+  int64_t const coord_offset = ctx.rot_coord_offset[cta];
 
   if (block_type < 0) return;
   int const n_atoms = ctx.block_type_n_atoms[block_type];
@@ -55,7 +55,7 @@ TMOL_HOST_DEVICE_FUNC void compute_sphere_body(
   TMOL_THREAD_PTR(Vec<Real, 3>) local_bmax_p = &local_bmax;
   TMOL_THREAD_PTR(Vec<Real, 3>) local_coords_p = &local_coords;
   auto per_thread_com = ([TMOL_CAPTURE_CTX] TMOL_DEVICE_FUNC(int tid) {
-    for (int i = tid; i < n_atoms; i += nt) {
+    for (int64_t i = tid; i < n_atoms; i += nt) {
       auto ci = ctx.rot_coords[coord_offset + i];
       for (int j = 0; j < 3; ++j) {
         (*local_coords_p)[j] += ci[j];
@@ -77,7 +77,7 @@ TMOL_HOST_DEVICE_FUNC void compute_sphere_body(
   Real d2max(0);
   TMOL_THREAD_PTR(Real) d2max_p = &d2max;
   auto per_thread_dist_to_com = ([TMOL_CAPTURE_CTX] TMOL_DEVICE_FUNC(int tid) {
-    for (int i = tid; i < n_atoms; i += nt) {
+    for (int64_t i = tid; i < n_atoms; i += nt) {
       auto ci = ctx.rot_coords[coord_offset + i];
       Real d2 =
           ((ci[0] - com[0]) * (ci[0] - com[0])
@@ -126,14 +126,14 @@ TMOL_HOST_DEVICE_FUNC void compute_sphere_body(
 template <typename Ctx>
 TMOL_HOST_DEVICE_FUNC bool decode_upper_triangle_blocks(
     TMOL_THREAD Ctx const& ctx,
-    int global_candidate,
-    int n_pairs,
+    int64_t global_candidate,
+    int64_t n_pairs,
     TMOL_THREAD int& pose,
     TMOL_THREAD int& b1,
     TMOL_THREAD int& b2) {
-  pose = global_candidate / n_pairs;
+  pose = int(global_candidate / n_pairs);
   auto const pair = common::upper_triangle_inds_from_linear_index(
-      global_candidate % n_pairs, ctx.max_n_blocks + 1);
+      global_candidate % n_pairs, int64_t(ctx.max_n_blocks) + 1);
   b1 = common::get<0>(pair);
   b2 = common::get<1>(pair) - 1;
   return ctx.pose_stack_block_type[pose][b1] >= 0

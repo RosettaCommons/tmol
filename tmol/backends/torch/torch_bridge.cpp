@@ -449,13 +449,23 @@ tensor_list build_compact_block_neighbors_op(
   const Tensor& first_bt = args[1];
   const Tensor& movable = args[6];
   TORCH_CHECK(
-      movable.dim() == 2,
-      "movable_blocks must have shape [n_poses, max_n_blocks], or [0, 0] to "
-      "treat every block as movable");
+      rot_coords.dim() == 2 && rot_coords.size(1) == 3,
+      "rot_coords must have shape [n_atoms, 3]");
   TORCH_CHECK(
       first_bt.dim() == 2,
       "first_rot_block_type must have shape [n_poses, max_n_blocks]");
   int64_t np = first_bt.size(0), mb = first_bt.size(1);
+  TORCH_CHECK(
+      movable.dim() == 2
+          && ((movable.size(0) == 0 && movable.size(1) == 0)
+              || (movable.size(0) == np && movable.size(1) == mb)),
+      "movable_blocks must have shape [n_poses, max_n_blocks], or [0, 0] to "
+      "treat every block as movable");
+  int64_t nr = args[0].dim() == 1 ? args[0].size(0) : -1;
+  for (int i : {0, 2, 3, 4, 5})
+    TORCH_CHECK(
+        args[i].dim() == 1 && (i == 5 || args[i].size(0) == nr),
+        "build_compact_block_neighbors rotamer metadata shapes must match");
   int64_t constexpr max_i = std::numeric_limits<int32_t>::max();
   TORCH_CHECK(np <= max_i, "compact block-neighbor indexing exceeds int32");
   TORCH_CHECK(
@@ -477,9 +487,7 @@ tensor_list rotamer_spheres_op(Tensor coords, tensor_list args) {
 Tensor rotamer_dispatch_page_op(
     Tensor spheres, tensor_list args, double reach, int64_t b, int64_t e) {
   TORCH_CHECK(args.size() == 5, "rotamer_dispatch_page expects 5 inputs");
-  TORCH_CHECK(
-      b >= 0 && e >= b && e <= INT32_MAX,
-      "invalid rotamer_dispatch_page range");
+  TORCH_CHECK(b >= 0 && e >= b, "invalid rotamer_dispatch_page range");
   return TMOL_WITH_MPS(
       spheres, rotamer_dispatch_page(spheres, args, reach, b, e));
 }

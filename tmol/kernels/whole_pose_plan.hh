@@ -119,21 +119,37 @@ namespace detail {
 template <class T>
 struct PlanGradients {
   T *output, *partials;
-  size_t width, size;
-  PlanGradients(T* out, size_t n, int tasks, std::vector<T>& pool)
-      : output(out), width(n), size(n * (tasks - 1)) {
-    if (pool.size() < size) pool.resize(size);
+  size_t width;
+  int capacity;
+  PlanGradients(T* out, size_t n, int workers, std::vector<T>& pool)
+      : output(out), width(n), capacity(std::max(1, workers)) {
+    size_t need = width * size_t(capacity - 1);
+    if (pool.size() < need) pool.resize(need);
     partials = pool.data();
   }
-  T* start(int task) const {
-    if (task == 0 || !width) return output;
-    auto* g = partials + (task - 1) * width;
+  T* slot(int worker) const {
+    if (worker == 0 || !width) return output;
+    auto* g = partials + size_t(worker - 1) * width;
     std::fill_n(g, width, T(0));
     return g;
   }
-  void reduce() const {
-    for (size_t off = 0; off < size; off += width)
-      for (size_t i = 0; i < width; ++i) output[i] += partials[off + i];
+  void reduce(int used_workers) const {
+    int count = std::min(used_workers, capacity) - 1;
+    if (!width || count <= 0) return;
+    size_t total = width * size_t(count);
+    auto sum_range = [&](size_t begin, size_t end) {
+      for (size_t off = 0; off < total; off += width)
+        for (size_t i = begin; i < end; ++i) output[i] += partials[off + i];
+    };
+    constexpr size_t block = 4096;
+    if (width < 2 * block || host_parallel_threads() < 2) {
+      sum_range(0, width);
+      return;
+    }
+    int chunks = int((width + block - 1) / block);
+    run_host_parallel(chunks, 2, [&](int b, int e) {
+      sum_range(size_t(b) * block, std::min(width, size_t(e) * block));
+    });
   }
 };
 
@@ -152,75 +168,152 @@ void run_cpu_plan(
   constexpr Device D = Device::CPU;
   int64_t gn = deriv ? h.natoms : 0;
   auto& lk = work.lk;
-  auto run = [&](uint64_t terms, Shard sh, double* e, A* g, A* wg, double* ch) {
+  auto run = [&](uint64_t terms,
+                 Shard sh,
+                 TView<int32_t, 1, D> task_nb,
+                 double* e,
+                 A* g,
+                 A* wg,
+                 double* ch) {
     auto g2 = contiguous_view<Vec<A, 3>, 2, D>(g, {1, gn});
     if (terms & PLAN_LJLK_ELEC)
       plan_run_ljlk_elec_impl<KernelOps, D, Real, A>(
-          h, a, nb, e, g2, deriv, sh);
+          h, a, task_nb, e, g2, deriv, sh);
     if (terms & PLAN_LK_BALL) {
       auto g1 = contiguous_view<Vec<A, 3>, 1, D>(g, {gn});
       PlanLKBallScratch<Real, A> s{lk.waters, wg, ch, lk.lockstep};
       plan_run_lk_ball_score_impl<KernelOps, D, Real, A>(
-          h, a, nb, s, e, g1, deriv, sh.count == 1, sh);
+          h, a, task_nb, s, e, g1, deriv, sh.count == 1, sh);
     }
     if (terms & PLAN_HBOND)
-      plan_run_hbond_impl<KernelOps, D, Real, A>(h, a, nb, e, g2, deriv, sh);
+      plan_run_hbond_impl<KernelOps, D, Real, A>(
+          h, a, task_nb, e, g2, deriv, sh);
     run_bonded(terms, e, g2);
   };
 
-  constexpr int max_pair = 8, max_hb = 4, n_bonded = 8;
+  constexpr int max_pair = 32, max_hb = 16, n_bonded = 8;
   static_assert(kPlanBondedMask == ((1ULL << 11) - (1ULL << 3)));
   struct alignas(64) Task {
     uint64_t term;
     Shard shard;
-    double energy;
   };
   std::array<Task, 2 * max_pair + max_hb + n_bonded> tasks;
   int n_tasks = 0, water_shards = 1, threads = host_parallel_threads();
   int pairs = nb.size(0) ? nb[0] : 0;
-  if (h.poses == 1 && threads >= 2 && (pairs >= 64 || h.blocks >= 8)) {
+  uint64_t bonded_mask = mask & kPlanBondedMask;
+  // For larger pose batches, bonded terms already parallelize across poses
+  // directly into grad with zero partial copies; for 1-2 poses, overlap them
+  // inside the nonbonded task pool to hide stragglers.
+  bool bonded_outside = h.poses >= 4 && bonded_mask != 0;
+  if (threads >= 2 && (pairs >= 64 || int64_t(h.poses) * h.blocks >= 8)) {
     auto add = [&](uint64_t term, int shards) {
       if (!(mask & term)) return;
-      for (int i = 0; i < shards; ++i)
-        tasks[n_tasks++] = {term, {i, shards}, 0};
+      for (int i = 0; i < shards; ++i) tasks[n_tasks++] = {term, {i, shards}};
     };
+    int pair_cap = h.poses > 1 ? max_pair : 8;
+    int hb_cap = h.poses > 1 ? max_hb : 4;
     if (pairs > 0) {
-      int s = std::min({threads, max_pair, std::max(1, pairs / 64)});
-      add(PLAN_LJLK_ELEC, s);
+      int s = std::min({threads, pair_cap, std::max(1, pairs / 64)});
       add(PLAN_LK_BALL, s);
       if (mask & PLAN_LK_BALL) water_shards = s;
-      add(PLAN_HBOND, std::min({threads, max_hb, std::max(1, pairs / 128)}));
+      add(PLAN_LJLK_ELEC, s);
+      add(PLAN_HBOND, std::min({threads, hb_cap, std::max(1, pairs / 128)}));
+    } else if (nb.size(0) == 0) {
+      add(PLAN_LJLK_ELEC, 1);
     }
-    for (uint64_t m = mask & kPlanBondedMask; m; m &= m - 1)
-      add(m & (~m + 1), 1);
+    if (!bonded_outside) {
+      for (uint64_t m = bonded_mask; m; m &= m - 1) add(m & (~m + 1), 1);
+    }
   }
   if (n_tasks < 2)
-    return run(mask, {}, work.accum_energy, grad, lk.water_grad, lk.channels);
+    return run(
+        mask, {}, nb, work.accum_energy, grad, lk.water_grad, lk.channels);
 
   if (water_shards > 1)
     plan_run_lk_ball_water_gen_impl<KernelOps, D, Real>(
         h, a, lk.waters, lk.lockstep);
   size_t ng = size_t(gn) * 3;
-  thread_local std::vector<A> grad_pool, water_pool;
-  PlanGradients<A> gradients(grad, ng, n_tasks, grad_pool);
-  PlanGradients<A> water(lk.water_grad, ng * 4, water_shards, water_pool);
+  size_t poses = size_t(h.poses);
+  int n_workers = std::min(threads, n_tasks);
+  if (deriv && ng > 0) {
+    size_t per_worker = ng * (water_shards > 1 ? 5 : 1) * sizeof(A);
+    constexpr size_t budget = size_t(128) << 20;
+    int cap = std::max(8, int(budget / std::max(per_worker, size_t(1))) + 1);
+    n_workers = std::min(n_workers, cap);
+  }
+  int water_workers = std::min(n_workers, water_shards);
 
-  std::atomic<int> next{0};
-  run_host_parallel(std::min(threads, n_tasks), 2, [&](int, int) {
-    for (int i; (i = next.fetch_add(1, std::memory_order_relaxed)) < n_tasks;) {
-      auto& t = tasks[i];
-      double ch[4] = {};
-      auto* wg = t.term == PLAN_LK_BALL ? water.start(t.shard.index) : nullptr;
-      run(t.term, t.shard, &t.energy, gradients.start(i), wg, ch);
+  thread_local std::vector<A> grad_pool, water_pool;
+  thread_local std::vector<double> energy_pool;
+  size_t energy_total = size_t(n_tasks) * poses;
+  if (energy_pool.size() < energy_total) energy_pool.resize(energy_total);
+  double* energies = energy_pool.data();
+  std::fill_n(energies, energy_total, 0.0);
+  PlanGradients<A> gradients(grad, ng, n_workers, grad_pool);
+  PlanGradients<A> water(lk.water_grad, ng * 4, water_workers, water_pool);
+
+  // Prevent inner pose/block loops from spawning nested host parallelism or
+  // racing on a task's private accumulators while tasks run concurrently.
+  // Static round-robin assignment keeps per-slot accumulation and reduction
+  // order bit-identical across runs.
+  run_host_parallel(n_workers, 2, [&](int b, int e) {
+    HostParallelScope serial(HostParallelHook{});
+    thread_local std::vector<double> ch_buf;
+    thread_local std::vector<int32_t> nb_buf;
+    for (int w = b; w < e; ++w) {
+      A* g = gradients.slot(w);
+      A* wg = (deriv && (mask & PLAN_LK_BALL) && w < water_workers)
+                  ? water.slot(w)
+                  : nullptr;
+      for (int i = w; i < n_tasks; i += n_workers) {
+        auto& t = tasks[i];
+        double* ch = nullptr;
+        if (!deriv && t.term == PLAN_LK_BALL) {
+          size_t n_ch = poses * 4;
+          if (ch_buf.size() < n_ch) ch_buf.resize(n_ch);
+          std::fill_n(ch_buf.data(), n_ch, 0.0);
+          ch = ch_buf.data();
+        }
+        // For multi-pose batches, launch_precomputed_block_neighbors partitions
+        // ascending neighbor lists by pose and ignores CpuNeighborShard.
+        // Passing this shard's contiguous slice preserves exact ascending order
+        // while evenly balancing pairs across heterogeneous poses.
+        TView<int32_t, 1, D> task_nb = nb;
+        if (h.poses > 1 && t.shard.count > 1 && pairs > 0) {
+          int width = pairs / t.shard.count;
+          int extra = pairs % t.shard.count;
+          int first = t.shard.index * width + std::min(t.shard.index, extra);
+          int len = width + (t.shard.index < extra);
+          if (nb_buf.size() < size_t(len) + 1) nb_buf.resize(size_t(len) + 1);
+          nb_buf[0] = len;
+          if (len > 0)
+            std::copy_n(nb.data() + 1 + first, len, nb_buf.data() + 1);
+          task_nb = contiguous_view<int32_t, 1, D>(nb_buf.data(), {len + 1});
+        }
+        run(t.term,
+            t.shard,
+            task_nb,
+            energies + size_t(i) * poses,
+            g,
+            t.term == PLAN_LK_BALL ? wg : nullptr,
+            ch);
+      }
     }
   });
-  for (int i = 0; i < n_tasks; ++i) work.accum_energy[0] += tasks[i].energy;
-  gradients.reduce();
+  for (int i = 0; i < n_tasks; ++i) {
+    const double* te = energies + size_t(i) * poses;
+    for (size_t p = 0; p < poses; ++p) work.accum_energy[p] += te[p];
+  }
+  gradients.reduce(n_workers);
   if (deriv && water_shards > 1) {
-    water.reduce();
+    water.reduce(water_workers);
     auto g1 = contiguous_view<Vec<A, 3>, 1, D>(grad, {h.natoms});
     plan_run_lk_ball_water_bwd_impl<KernelOps, D, Real, A>(
         h, a, lk.water_grad, lk.lockstep, g1);
+  }
+  if (bonded_outside) {
+    auto g2 = contiguous_view<Vec<A, 3>, 2, D>(grad, {1, gn});
+    run_bonded(bonded_mask, work.accum_energy, g2);
   }
 }
 }  // namespace detail

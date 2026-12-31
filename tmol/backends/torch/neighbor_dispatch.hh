@@ -43,6 +43,9 @@ TPack<int32_t, 1, D> resolve_pose_nb(
             TCAST(n_atoms_t),
             TPack<int32_t, 2, D>::empty({0, 0}).view,
             reach);
+  } else if constexpr (D == Device::MPS) {
+    if (nb.tensor.storage_offset() != 0)
+      return tmol::native::realigned_copy(nb.tensor);
   }
   return nb;
 }

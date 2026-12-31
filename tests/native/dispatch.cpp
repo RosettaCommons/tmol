@@ -1,5 +1,6 @@
 #include <pybind11/pybind11.h>
 #include <tmol/score/common/counting.hh>
+#include <tmol/score/common/rotamer_dispatch.hh>
 #include <tmol/score/common/upper_triangle_indices.hh>
 #include <moderngpu/meta.hxx>
 
@@ -29,8 +30,16 @@ PYBIND11_MODULE(_dispatch, m) {
       "count"_a,
       "include_diagonal"_a);
   m.def(
+      "test_rotamer_pair_window",
+      [](int poses, int blocks, int64_t begin, int64_t count) {
+        auto w = tmol::score::common::sphere_overlap::rotamer_pair_window(
+            poses, blocks, begin, count);
+        return pybind11::make_tuple(
+            w.block_pairs_per_pose, w.candidate_begin, w.n_candidates);
+      });
+  m.def(
       "test_upper_triangle_indices",
-      [](int linear_index, int dimension) {
+      [](int64_t linear_index, int64_t dimension) {
         auto result =
             tmol::score::common::upper_triangle_inds_from_linear_index(
                 linear_index, dimension);

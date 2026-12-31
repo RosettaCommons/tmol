@@ -203,6 +203,171 @@ def _ts(dev):
     return time.perf_counter()
 
 
+def _has_empty_vmap_dim(*tensors: torch.Tensor) -> bool:
+    for t in tensors:
+        cur = t
+        while torch._C._functorch.is_functorch_wrapped_tensor(cur):
+            bdim = torch._C._functorch.maybe_get_bdim(cur)
+            cur = torch._C._functorch.get_unwrapped(cur)
+            if bdim is not None and bdim >= 0 and cur.shape[bdim] == 0:
+                return True
+    return False
+
+
+def _span_layout(
+    coords: torch.Tensor,
+    bti: torch.Tensor,
+    offsets: torch.Tensor,
+    n_atoms: torch.Tensor,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    dev = coords.device
+    n_poses, max_atoms = coords.shape[:2]
+    n_bt = n_atoms.numel()
+    valid = bti >= 0
+    invalid_neg = (bti < -1).any()
+    if n_bt == 0 or bti.numel() == 0:
+        missing_bt = invalid_neg | valid.any()
+        counts = torch.zeros_like(bti)
+    else:
+        in_range = valid & (bti < n_bt)
+        missing_bt = invalid_neg | (bti >= n_bt).any()
+        counts = torch.where(in_range, n_atoms[bti.clamp(0, n_bt - 1)], 0)
+    active = valid & (counts > 0)
+    safe_counts = counts.clamp(0, max_atoms)
+    safe_starts = offsets.clamp(0, max_atoms)
+    keys = torch.where(active, safe_starts, max_atoms + 1)
+    if bti.shape[1] > 0:
+        s_starts, order = keys.sort(dim=1)
+        s_active = active.gather(1, order)
+        s_ends = torch.where(
+            s_active, s_starts + safe_counts.gather(1, order), max_atoms + 1
+        )
+        overlap = (
+            (
+                s_active[:, :-1] & s_active[:, 1:] & (s_ends[:, :-1] > s_starts[:, 1:])
+            ).any()
+            if bti.shape[1] > 1
+            else torch.zeros((), dtype=torch.bool, device=dev)
+        )
+    else:
+        s_starts = s_ends = order = keys
+        overlap = torch.zeros((), dtype=torch.bool, device=dev)
+    if bti.shape[1] > 0 and max_atoms > 0 and n_poses > 0:
+        atom_idx = torch.arange(max_atoms, dtype=torch.int64, device=dev).repeat(
+            n_poses, 1
+        )
+        idx = (
+            torch.searchsorted(s_starts.contiguous(), atom_idx.contiguous(), right=True)
+            - 1
+        )
+        clamped = idx.clamp(min=0)
+        real = (idx >= 0) & (atom_idx < s_ends.gather(1, clamped))
+        owner = order.gather(1, clamped)
+    else:
+        real = torch.zeros((n_poses, max_atoms), dtype=torch.bool, device=dev)
+        owner = torch.zeros((n_poses, max_atoms), dtype=torch.int64, device=dev)
+    oob = (
+        (valid & (counts < 0)).any()
+        | (
+            active
+            & (
+                (offsets < 0)
+                | (counts > max_atoms)
+                | (offsets > max_atoms - safe_counts)
+            )
+        ).any()
+        | overlap
+    )
+    return missing_bt, oob, real, owner
+
+
+def _span_real_atoms(pose: PoseStack) -> tuple[torch.Tensor, torch.Tensor]:
+    dev = pose.coords.device
+    bti, _ = _as_i64_tensor(pose.block_type_ind, dev)
+    offsets, _ = _as_i64_tensor(pose.block_coord_offset, dev)
+    n_atoms, _ = _as_i64_tensor(pose.packed_block_types.n_atoms, dev)
+    _, _, real, owner = _span_layout(pose.coords, bti, offsets, n_atoms)
+    return real, owner
+
+
+def _as_i64_tensor(val, dev: torch.device) -> tuple[torch.Tensor, torch.Tensor | None]:
+    if isinstance(val, torch.Tensor):
+        if val.device != dev:
+            raise ValueError(
+                f"pose topology tensor device {val.device} does not match coords device {dev}"
+            )
+        if val.is_floating_point() or val.is_complex() or val.dtype == torch.bool:
+            raise TypeError(
+                f"pose topology tensor must have integer dtype, got {val.dtype}"
+            )
+        ovf = (val.view(torch.int64) < 0).any() if val.dtype == torch.uint64 else None
+        return val.to(dtype=torch.int64), ovf
+    raw = numpy.asarray(val)
+    if raw.dtype.kind not in ("i", "u"):
+        raise TypeError(f"pose topology array must have integer dtype, got {raw.dtype}")
+    if (
+        raw.dtype.kind == "u"
+        and raw.dtype.itemsize >= 8
+        and bool((raw > numpy.iinfo(numpy.int64).max).any())
+    ):
+        raise ValueError("pose topology index exceeds int64 range")
+    arr = numpy.array(raw, dtype=numpy.int64, order="C", copy=True)
+    return torch.from_numpy(arr).to(dev), None
+
+
+def _check_finite_real_coords(pose_stack: PoseStack) -> None:
+    """Reject out-of-bounds block ranges and non-finite real-atom coordinates."""
+    coords = pose_stack.coords
+    dev = coords.device
+    bti, ovf_bti = _as_i64_tensor(pose_stack.block_type_ind, dev)
+    offsets, ovf_off = _as_i64_tensor(pose_stack.block_coord_offset, dev)
+    n_atoms, ovf_na = _as_i64_tensor(pose_stack.packed_block_types.n_atoms, dev)
+    if (
+        coords.ndim != 3
+        or coords.shape[2] != 3
+        or bti.ndim != 2
+        or offsets.ndim != 2
+        or n_atoms.ndim != 1
+    ):
+        raise ValueError(
+            "expected (n_poses, max_atoms, 3) coords, 2-D topology arrays, and 1-D "
+            f"n_atoms, got {tuple(coords.shape)}, {tuple(bti.shape)}, "
+            f"{tuple(offsets.shape)}, {tuple(n_atoms.shape)}"
+        )
+    n_poses, max_atoms = coords.shape[:2]
+    if bti.shape[0] != n_poses or offsets.shape != bti.shape:
+        raise ValueError(
+            f"pose topology shape mismatch: coords={tuple(coords.shape)}, "
+            f"block_type_ind={tuple(bti.shape)}, "
+            f"block_coord_offset={tuple(offsets.shape)}"
+        )
+    if _has_empty_vmap_dim(coords, bti, offsets, n_atoms):
+        return
+    ovf_flags = [f for f in (ovf_bti, ovf_off, ovf_na) if f is not None]
+    u64_ovf = (
+        torch.stack(ovf_flags).any()
+        if ovf_flags
+        else torch.zeros((), dtype=torch.bool, device=dev)
+    )
+    missing_bt, oob, real, _ = _span_layout(coords, bti, offsets, n_atoms)
+    real_nonfinite = (~torch.isfinite(coords).all(dim=-1) & real).any()
+    flags = torch.stack((u64_ovf, missing_bt, oob, real_nonfinite))
+    while torch._C._functorch.is_functorch_wrapped_tensor(flags):
+        bdim = torch._C._functorch.maybe_get_bdim(flags)
+        flags = torch._C._functorch.get_unwrapped(flags)
+        if bdim is not None and bdim >= 0:
+            flags = flags.any(dim=bdim)
+    has_u64_ovf, has_missing_bt, has_oob, has_nonfinite = flags.tolist()
+    if has_u64_ovf:
+        raise ValueError("pose topology index exceeds int64 range")
+    if has_missing_bt:
+        raise IndexError("block_type_ind references missing packed block types")
+    if has_oob:
+        raise ValueError("inconsistent or out-of-bounds block coordinate offsets")
+    if has_nonfinite:
+        raise ValueError("pose coordinates must be finite for all real atoms")
+
+
 class _ReusableSfxnNetwork(torch.nn.Module):
     """Shared topology-reuse predicates and weight updates for score networks."""
 
@@ -211,7 +376,9 @@ class _ReusableSfxnNetwork(torch.nn.Module):
         p = pose
         return (p.constraint_set, p.inter_residue_connections, p.inter_block_bondsep)
 
-    def _init_score_tracking(self, sfxn, pose, movable_mask, **render_kwargs):
+    def _init_score_tracking(
+        self, sfxn, pose, movable_mask, *, movable_atoms=None, **render_kwargs
+    ):
         wpsm = sfxn.render_whole_pose_scoring_module(
             pose, movable_blocks=movable_mask, **render_kwargs
         )
@@ -234,14 +401,19 @@ class _ReusableSfxnNetwork(torch.nn.Module):
             dists = ("inter_block_bondsep", *extra)
         self._layout = _sf._RenderedTopology(pose, distances=dists)
         self._frozen_indices = None
-        if movable_mask is not None:
+        if movable_atoms is not None:
+            mask = torch.as_tensor(movable_atoms, device=pose.device, dtype=torch.bool)
+            real, _ = _span_real_atoms(pose)
+            self._frozen_indices = _flat_nz(~mask & real)
+        elif movable_mask is not None:
             mask = torch.as_tensor(movable_mask, device=pose.device, dtype=torch.bool)
-            real = pose.real_atoms
+            real, owner = _span_real_atoms(pose)
             if mask.shape == pose.block_type_ind.shape:
-                frozen = torch.zeros_like(real)
-                frozen_mask = (~mask).reshape(-1)
-                n_at = pose.n_ats_per_block.reshape(-1)
-                frozen[real] = frozen_mask.repeat_interleave(n_at)
+                frozen = (
+                    real & (~mask).gather(1, owner)
+                    if mask.shape[1] > 0
+                    else torch.zeros_like(real)
+                )
             else:
                 frozen = ~mask & real
             self._frozen_indices = _flat_nz(frozen)
@@ -260,6 +432,21 @@ class _ReusableSfxnNetwork(torch.nn.Module):
             and all(a is b for a, b in zip(self._pose_refs(pose), self._topology_refs))
             and self._layout.matches(pose)
         )
+
+    def _release_graph_caches(self) -> None:
+        scorer = self.whole_pose_scoring_module
+        if type(scorer) not in (
+            _sf.WholePoseScoringModule,
+            _sf.FrozenContextScoringModule,
+        ):
+            return
+        # Drop *our* references to captures. A pending autograd backward may
+        # still own its replay graph and must be able to run after release.
+        if scorer._cuda_graphs or scorer._cuda_term_streams is not None:
+            scorer._reset_cuda_state()
+        plan = scorer._whole_pose_plan
+        if plan is not None and plan._vg_graphs:
+            plan._reset_caches()
 
     def direct_value_and_grad(self, *, copy_grad: bool = True) -> torch.Tensor | None:
         return self._direct_value_and_grad(copy_grad=copy_grad)
@@ -377,22 +564,29 @@ class CartesianSfxnNetwork(_ReusableSfxnNetwork):
                 f"coord_mask must select atoms with shape {tuple(pose_stack.coords.shape[:2])}, "
                 f"got {tuple(coord_mask.shape)}"
             )
-        eff = (
-            None
-            if coord_mask is None
-            else coord_mask.to(dtype=torch.bool) & pose_stack.real_atoms
-        )
+        real, owner = _span_real_atoms(pose_stack)
+        eff = None if coord_mask is None else coord_mask.to(dtype=torch.bool) & real
+        if eff is None:
+            movable_blocks = None
+        else:
+            counts = torch.zeros(
+                pose_stack.block_type_ind.shape, dtype=torch.int32, device=eff.device
+            )
+            if counts.shape[1] > 0 and eff.numel() > 0:
+                counts.scatter_add_(1, owner, eff.to(torch.int32))
+            movable_blocks = counts > 0
         wpsm, plan = self._init_score_tracking(
-            score_function, pose_stack, eff, cuda_graph=False
+            score_function,
+            pose_stack,
+            movable_blocks,
+            movable_atoms=eff,
+            cuda_graph=False,
         )
         coords = pose_stack.coords
         self.full_coords = coords.clone().detach()
         self._uses_default_coord_mask = eff is None
-        cm = self.coord_mask = pose_stack.real_atoms if eff is None else eff.clone()
-        if eff is None:
-            idx = pose_stack._cached("_cart_movable_atoms", lambda: _flat_nz(cm), cm)
-        else:
-            idx = _flat_nz(cm)
+        cm = self.coord_mask = real if eff is None else eff.clone()
+        idx = _flat_nz(cm)
         self._coord_flat_idx = idx
         all_mov = self._all_coords_movable = idx.numel() == cm.numel()
         flat = self.full_coords.view(-1, coords.shape[-1])
@@ -418,8 +612,9 @@ class CartesianSfxnNetwork(_ReusableSfxnNetwork):
             return False
         if coord_mask is None or coord_mask is self.coord_mask:
             return True
+        real, _ = _span_real_atoms(pose)
         return coord_mask.shape == pose.coords.shape[:2] and torch.equal(
-            coord_mask.to(dtype=torch.bool) & pose.real_atoms, self.coord_mask
+            coord_mask.to(dtype=torch.bool) & real, self.coord_mask
         )
 
     def _reset(self, sfxn, pose, coord_mask=None):
@@ -592,6 +787,11 @@ class KinForestSfxnNetwork(_ReusableSfxnNetwork):
                 self._use_direct_plan_cuda_graph = True
             else:
                 self.enable_cuda_graphs(mode)
+
+    def _release_graph_caches(self) -> None:
+        self._direct_cg = None
+        self._cuda_graphs.clear()
+        super()._release_graph_caches()
 
     def _dofs_from_coords(self, coords):
         forest = self.kin_module.kmd.forest
@@ -965,8 +1165,13 @@ class _ReusableMinimizer:
 
     def release_retained_state(self) -> None:
         """Release topology-specific scoring and optimizer state."""
+        self._replace_network(None)
+
+    def _replace_network(self, network: _ReusableSfxnNetwork | None) -> None:
         self._clear_optimizer_state()
-        self.network = None
+        if type(self.network) in (CartesianSfxnNetwork, KinForestSfxnNetwork):
+            self.network._release_graph_caches()
+        self.network = network
 
     def _cg_arg(self):
         return "forward_backward" if self.cuda_graph else False
@@ -1014,6 +1219,7 @@ class KinematicMinimizer(_ReusableMinimizer):
         _check_same_device(
             ("pose_stack", pose_stack), ("sfxn", sfxn), ("move_map", move_map)
         )
+        _check_finite_real_coords(pose_stack)
         kdt = pose_stack.coords.dtype if self.kin_dtype is None else self.kin_dtype
         mb = self.movable_blocks
         reused = (
@@ -1024,7 +1230,7 @@ class KinematicMinimizer(_ReusableMinimizer):
             )
         )
         if not reused:
-            self.network = _build_kinforest_network(
+            network = _build_kinforest_network(
                 pose_stack,
                 sfxn,
                 fold_forest,
@@ -1034,6 +1240,7 @@ class KinematicMinimizer(_ReusableMinimizer):
                 kdt,
                 mb,
             )
+            self._replace_network(network)
         return self._run_network(optimizer_cls, optimizer_kwargs, verbose)
 
 
@@ -1055,13 +1262,15 @@ class CartesianMinimizer(_ReusableMinimizer):
         _check_same_device(
             ("pose_stack", pose_stack), ("sfxn", sfxn), ("coord_mask", coord_mask)
         )
+        _check_finite_real_coords(pose_stack)
         if not (
             self.network is not None
             and self.network._reset(sfxn, pose_stack, coord_mask)
         ):
-            self.network = CartesianSfxnNetwork(
+            network = CartesianSfxnNetwork(
                 sfxn, pose_stack, coord_mask, cuda_graph=self._cg_arg()
             )
+            self._replace_network(network)
         return self._run_network(optimizer_cls, optimizer_kwargs, verbose)
 
 

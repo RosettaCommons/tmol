@@ -135,9 +135,13 @@ void run_nb_candidates(
         std::isfinite(fa[r]) && fa[r] >= 0.0,
         "rot_cand op=1 reach must be finite and nonnegative");
   check(begin >= 0, "rot_cand op=1 invalid window start");
-  auto w = rotamer_pair_window(p, m, begin, count);
+  auto w = rotamer_pair_window(
+      score::common::checked_dispatch_size(p, "rotamer pose count"),
+      score::common::checked_dispatch_size(m, "rotamer block count"),
+      begin,
+      count);
   auto counts = OwnedPack<I, 1, D>::empty({w.n_candidates});
-  auto off32 = OwnedPack<I, 1, D>::empty({w.n_candidates});
+  OwnedPack<I, 1, D> off32;
   auto ovf = OwnedPack<int64_t, 1, D>::empty({2});
   std::vector<OwnedPack<I, 2, D>> results;
   results.reserve(size_t(k_reaches));
@@ -186,6 +190,11 @@ void run_nb_candidates(
       throw std::overflow_error("conformer pair count exceeds int32");
     if (totals.sum > INT32_MAX)
       throw std::overflow_error("conformer pair indices exceed int32");
+    if (totals.sum == 0) {
+      results.push_back(OwnedPack<I, 2, D>::empty({3, 0}));
+      continue;
+    }
+    if (!off32.count) off32 = OwnedPack<I, 1, D>::empty({w.n_candidates});
     Ops::template scan<scan_type::exclusive>(
         mgr,
         counts.view.data(),

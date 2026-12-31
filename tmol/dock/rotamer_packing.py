@@ -79,14 +79,14 @@ def _score_batch(layout, backend, flex: torch.Tensor, genes: torch.Tensor):
     pose, matrix = _score_pairs(layout, backend, genes)
     with backend.receptor_terms_only():
         energies = backend.score(pose)[: genes.shape[0]].double()
-    raw_pairs = matrix[:, flex[:, None], flex[None, :]]
-    pairs = raw_pairs + raw_pairs.transpose(-1, -2)
+    raw = matrix[:, flex[:, None], flex[None, :]]
+    pairs = raw + raw.transpose(-1, -2)
     pairs.diagonal(dim1=1, dim2=2).zero_()
     own = (
-        matrix[:, flex, :].sum(dim=2)
-        + matrix[:, :, flex].sum(dim=1)
+        matrix[:, flex].sum(2)
+        + matrix[:, :, flex].sum(1)
         - matrix[:, flex, flex]
-        - pairs.sum(dim=2)
+        - pairs.sum(2)
     )
     return energies, pairs, own
 
@@ -97,8 +97,7 @@ def _schedule_pair_rows(
     """Pack disjoint (g, h) rotamer pairs onto shared scoring rows."""
     groups = len(n_rot)
     remaining = [(g, h) for g in range(groups) for h in range(g + 1, groups)]
-    free_at = [0] * groups
-    schedule: list[tuple[int, int, int, int]] = []
+    free_at, schedule = [0] * groups, []
     while remaining:
         g, h = min(
             remaining,
@@ -198,24 +197,24 @@ def build_candidate_tables(
             sc = batch_genes[:, :, -n_sc:]
             for idx, config in enumerate(batch):
                 if config is not None:
-                    group, rotamer = config
+                    g, r = config
                     sc[idx] = torch.where(
-                        library.column_group == group, col_genes[:, rotamer], sc[idx]
+                        library.column_group == g, col_genes[:, r], sc[idx]
                     )
         flat = batch_genes.reshape(len(batch) * n_cand, -1)
-        receptor, pairs, own = _score_batch(wide, backend, flex, flat)
-        receptor = receptor.reshape(shape)
+        rec, pairs, own = _score_batch(wide, backend, flex, flat)
+        rec = rec.reshape(shape)
         pairs = pairs.reshape(*shape, *pairs.shape[1:])
         own = own.reshape(*shape, own.shape[1])
         for i, config in enumerate(batch):
             if config is None:
                 # Clone: views would retain this batch's full measurement storage.
-                base_receptor, base_own = receptor[i].clone(), own[i].clone()
+                base_rec, base_own = rec[i].clone(), own[i].clone()
                 for (g, h), block in blocks.items():
                     block[:, -1, -1] = pairs[i, :, g, h]
                 continue
             group, rotamer = config
-            one_body[group][:, rotamer] = (receptor[i] - base_receptor) + (
+            one_body[group][:, rotamer] = (rec[i] - base_rec) + (
                 own[i, :, group] - base_own[:, group]
             )
             for (g, h), block in blocks.items():
@@ -237,8 +236,7 @@ def _delta_all(
     current = assignment[:, group]
     delta = one_body[group] - one_body[group][rows, current][:, None]
     for partner_group, block in group_neighbors:
-        partner = assignment[:, partner_group]
-        against = block[rows, :, partner]
+        against = block[rows, :, assignment[:, partner_group]]
         delta = delta + (against - against[rows, current][:, None])
     return delta
 
@@ -263,11 +261,9 @@ def pack_candidates(
         layout, backend, library, genes, table, table_layout
     )
     # Start where Rosetta starts: every residue holding its own conformation.
-    start = torch.tensor(
-        table.n_rotamers, dtype=torch.int64, device=genes.device
-    ).expand(genes.shape[0], -1)
+    start = torch.tensor(table.n_rotamers, dtype=torch.int64, device=genes.device)
     best = anneal_tables(
-        start,
+        start.expand(genes.shape[0], -1),
         one_body,
         blocks,
         table,
@@ -344,15 +340,14 @@ def anneal_tables(
         for i, group_choices in enumerate(choices):
             temperature = (hot - cold) * math.exp(-(i + 1)) + cold
             for group in group_choices:
-                n_r = table.n_rotamers[group]
-                if n_r < 2:
+                if (n_r := table.n_rotamers[group]) < 2:
                     continue
                 proposal = torch.randint(n_r + 1, (n_cand,), **rng)
                 cur = current[:, group]
                 prev = one_body[group][rows, cur]
                 delta = one_body[group][rows, proposal] - prev
-                for partner_group, block in neighbors[group]:
-                    p = current[:, partner_group]
+                for pg, block in neighbors[group]:
+                    p = current[:, pg]
                     delta = delta + (block[rows, proposal, p] - block[rows, cur, p])
                 scaled = torch.where(prev > 1, delta / prev.clamp(min=1e-6), delta)
                 accept = (delta < 0) | (

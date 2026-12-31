@@ -1,7 +1,5 @@
 #pragma once
 
-#include <tmol/native_scores.hh>
-
 // BIND_N declares N positional buffers. PTRS_N collects them in visit order.
 // Each entry checks N against its context’s n_views.
 
@@ -69,6 +67,12 @@
 
 // The grid covers capacity. Exit uniformly before barriers past the device
 // count in slot zero of [count, candidate...].
-#define TMOL_MPS_BLOCK_NEIGHBOR_CANDIDATE(VAR, NEIGHBORS, CTA) \
-  if (int(CTA) >= int((NEIGHBORS)[0])) return;                 \
-  int const VAR = int((NEIGHBORS)[int(CTA) + 1])
+#define TMOL_MPS_BLOCK_NEIGHBOR_CANDIDATE(VAR, NEIGHBORS, CTA)   \
+  int64_t const _tmol_nb_cap = int64_t((NEIGHBORS).size(0)) - 1; \
+  int64_t const _tmol_nb_cnt =                                   \
+      _tmol_nb_cap > 0 ? int64_t((NEIGHBORS)[0]) : int64_t(0);   \
+  int64_t const _tmol_nb_lim =                                   \
+      _tmol_nb_cnt < _tmol_nb_cap ? _tmol_nb_cnt : _tmol_nb_cap; \
+  int64_t const _tmol_nb_cta = int64_t(CTA);                     \
+  if (_tmol_nb_cta < 0 || _tmol_nb_cta >= _tmol_nb_lim) return;  \
+  int const VAR = int((NEIGHBORS)[_tmol_nb_cta + 1])

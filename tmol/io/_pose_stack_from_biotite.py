@@ -69,6 +69,7 @@ _DEVICE_PLAN_FIELDS = (
     "chain_id res_types res_not_connected disulfides covalent_bonds "
     "metal_coordination protonation_variants methyl_branch_is_equivalent"
 ).split()
+_ROUTING_KEYS = "mapped_token_id mapped_slot mapped_residue mapped_atom".split()
 _filter_supported_atoms_and_connectivity = (
     _structure_context._filter_supported_atoms_and_connectivity
 )
@@ -94,19 +95,17 @@ def _lazy_prepare_ligands(*args, **kwargs):
     return prepare_ligands(*args, **kwargs)
 
 
-def _mapped_block_atoms(
-    pose_stack: PoseStack, can_map: torch.Tensor, pose_map: torch.Tensor
-):
-    pi, pa = pose_map.unbind(dim=1)
+def _mapped_block_atoms(ps: PoseStack, can_map: torch.Tensor, pose_map: torch.Tensor):
+    pi, pa = pose_map.unbind(1)
     bi = can_map[:, 1]
-    offs = pose_stack.block_coord_offset64[pi, bi]
-    return pi, pa, bi, offs, pose_stack.block_type_ind64[pi, bi], pa - offs
+    offs = ps.block_coord_offset64[pi, bi]
+    return pi, pa, bi, offs, ps.block_type_ind64[pi, bi], pa - offs
 
 
-def _clone_pose_topology(pose_stack: PoseStack) -> PoseStack:
-    res = pose_stack.clone()
-    res.pdb_info = copy.deepcopy(pose_stack.pdb_info)
-    res.split_block_mapping = copy.deepcopy(pose_stack.split_block_mapping)
+def _clone_pose_topology(ps: PoseStack) -> PoseStack:
+    res = ps.clone()
+    res.pdb_info = copy.deepcopy(ps.pdb_info)
+    res.split_block_mapping = copy.deepcopy(ps.split_block_mapping)
     return res
 
 
@@ -147,7 +146,7 @@ class _PreparedAtom37PoseTopology:
         epi, ebi = torch.nonzero(elig, as_tuple=True)
         def_offs = ps.block_coord_offset64[epi, ebi, None] + defs[btypes[epi, ebi]]
         def_map = pose_map[epi[:, None], def_offs]
-        keep = (def_map >= 0).all(dim=-1)
+        keep = (def_map >= 0).all(-1)
         epi, ebi, def_map = epi[keep], ebi[keep], def_map[keep]
         methyl = None
         if len(epi):
@@ -157,25 +156,16 @@ class _PreparedAtom37PoseTopology:
             srows = torch.nonzero((rslot >= 0) & (swap_ba != ba), as_tuple=True)[0]
             s_can = can_map[bt[srows], swap_ba[srows]]
             methyl = (def_map, signs[btypes[epi, ebi]], rslot[srows], srows, s_can)
-        pdb_meta = tuple(
+        meta = tuple(
             (n, v)
             for n in ("atom_occupancy", "atom_b_factor")
             if (v := getattr(cf, n)) is not None
         )
-        nonleaf = (
-            ~pbt.is_leaf_atom[bt, ba],
-            (sib >= 0) & (sib_map >= 0),
-            sib_map.clamp_min(0),
-        )
+        m_sib = sib_map.clamp_min(0)
+        nl = (~pbt.is_leaf_atom[bt, ba], (sib >= 0) & (sib_map >= 0), m_sib)
+        miss = details["block_has_missing_atoms"]
         return cls(
-            _clone_pose_topology(ps),
-            can_rows,
-            ps_rows,
-            ba,
-            details["block_has_missing_atoms"],
-            nonleaf,
-            methyl,
-            pdb_meta,
+            _clone_pose_topology(ps), can_rows, ps_rows, ba, miss, nl, methyl, meta
         )
 
     def pose_from_canonical(
@@ -189,8 +179,7 @@ class _PreparedAtom37PoseTopology:
         if self.methyl is not None:
             def_map, signs, swap_blk, swap_rows, swap_can = self.methyl
             defining = src[def_map]
-            present = torch.isfinite(defining).all(dim=(-1, -2))
-            if bool(present.any()):
+            if bool((present := torch.isfinite(defining).all((-1, -2))).any()):
                 swap_p = _cd._methyl_swap_mask(defining[present], signs[present])
                 if bool(swap_p.any()):
                     swapped = torch.zeros_like(present)
@@ -200,7 +189,7 @@ class _PreparedAtom37PoseTopology:
                     mapping[swap_rows[active], 2] = swap_can[active]
                     src = canonical_coords[mapping.unbind(1)]
 
-        miss = ~torch.isfinite(src).all(dim=-1)
+        miss = ~torch.isfinite(src).all(-1)
         blk_miss = miss.new_zeros((*ps.block_type_ind.shape, ps.max_n_block_atoms))
         blk_miss[pi, bi, self.block_atom] = miss
         pose_miss = miss.new_zeros(ps.coords.shape[:2])
@@ -209,11 +198,7 @@ class _PreparedAtom37PoseTopology:
         coords[pi, pa] = src.masked_fill(miss[:, None], 0)
 
         pbt = ps.packed_block_types
-        common = (
-            ps.block_coord_offset,
-            ps.block_type_ind,
-            ps.inter_residue_connections,
-        )
+        common = ps.block_coord_offset, ps.block_type_ind, ps.inter_residue_connections
         coords = _missing._build_coords_from_icoors(
             pbt, coords, blk_miss, pose_miss, *common
         )
@@ -221,15 +206,14 @@ class _PreparedAtom37PoseTopology:
         out = _clone_pose_topology(ps)
         out.coords = coords
         if self.pdb_meta:
-            s_np, d_np = _numpy_from_tensors(mapping, ps_map)
-            s_idx, d_idx = tuple(s_np.T), tuple(d_np.T)
+            s_idx, d_idx = (tuple(a.T) for a in _numpy_from_tensors(mapping, ps_map))
             for name, vals in self.pdb_meta:
                 getattr(out.pdb_info, name)[d_idx] = vals[s_idx]
         return out, mapping
 
     def has_missing_nonleaf(self, canonical_coords: torch.Tensor) -> bool:
         pts = canonical_coords[self.canonical_atom_mapping.unbind(1)]
-        miss = ~torch.isfinite(pts).all(dim=-1)
+        miss = ~torch.isfinite(pts).all(-1)
         is_nl, has_sib, sib = self.nonleaf_check
         return bool((miss & is_nl & ~(has_sib & ~miss[sib])).any())
 
@@ -278,9 +262,9 @@ class PreparedAtom37PoseBuilder:
             return _pose_stack_from_canonical_form_and_context(
                 self._canonical_form(can_coords) if cf is None else cf,
                 self.context,
-                optimize_hydrogens=False if prepare else optimize_hydrogens,
+                optimize_hydrogens=not prepare and optimize_hydrogens,
                 return_atom_mapping=prepare,
-                optH_minimize=False if prepare else opt_h_minimize,
+                optH_minimize=not prepare and opt_h_minimize,
                 backprop_compatible_rebuild=backprop_compatible_rebuild,
                 atom37_coords=atom37_coords,
                 fragment_mapping=self.fragment_mapping,
@@ -289,8 +273,7 @@ class PreparedAtom37PoseBuilder:
         if not self._topology_cache_safe:
             return _build()
         n_poses, cache = atom37_coords.shape[0], self._pose_topologies
-        topo = cache.pop(n_poses, None)
-        cached = topo is not None
+        cached = (topo := cache.pop(n_poses, None)) is not None
         if topo is None:
             cf = self._canonical_form(can_coords)
             ps, details = _build(cf, prepare=True)
@@ -300,20 +283,18 @@ class PreparedAtom37PoseBuilder:
         elif topo.has_missing_nonleaf(can_coords):
             cache[n_poses] = topo
             return _build()
-
         ps, src_map = topo.pose_from_canonical(can_coords)
         if len(cache) >= _MAX_PREPARED_BATCH_SIZES:
             cache.pop(next(iter(cache)))
         cache[n_poses] = topo
-
         if optimize_hydrogens:
             ps = _pack_after_construction(
                 ps,
                 self.context,
                 topo.block_has_missing_atoms,
-                False,
-                backprop=backprop_compatible_rebuild,
-                optH_minimize=opt_h_minimize,
+                has_missing_atoms=False,
+                backprop_compatible_rebuild=backprop_compatible_rebuild,
+                opt_h_minimize=opt_h_minimize,
             )
             ps = _restore_canonical_input_coords(
                 ps, can_coords, src_map, topo.pose_atom_mapping
@@ -337,12 +318,11 @@ class PreparedAtom37PoseBuilder:
             )
         coords = t_coords.expand(n_poses, *t_coords.shape[1:]).clone()
         src = atom37_coords[:, self.mapped_token_id, self.mapped_slot]
-        has_inf = torch.isinf(src).any(dim=-1)
-        nan_n = torch.isnan(src).sum(dim=-1)
+        has_inf, nan_n = torch.isinf(src).any(-1), torch.isnan(src).sum(-1)
         bad = has_inf | ((nan_n > 0) & (nan_n < 3))
         coords[:, self.mapped_residue, self.mapped_atom] = src
         if self._mainchain_indices is not None:
-            absent = ~torch.isfinite(coords[:, *self._mainchain_indices]).all(dim=-1)
+            absent = ~torch.isfinite(coords[:, *self._mainchain_indices]).all(-1)
             any_bad, any_absent = torch.stack((bad.any(), absent.any())).cpu().tolist()
         else:
             absent, any_bad, any_absent = None, bool(bad.any()), False
@@ -356,21 +336,20 @@ class PreparedAtom37PoseBuilder:
         return coords
 
     def _canonical_form(self, coords: torch.Tensor) -> CanonicalForm:
-        tpl, n_poses = self.canonical_template, coords.shape[0]
+        tpl, n = self.canonical_template, coords.shape[0]
         fields = attr.asdict(tpl, recurse=False)
-        if tpl.coords.shape[0] != n_poses:
-            p_ids = torch.arange(n_poses, device=coords.device)
-            for name, val in fields.items():
-                if name == "coords" or val is None:
-                    continue
-                if name in _atom37._BOND_TEMPLATE_FIELDS:
-                    bonds = val.repeat(n_poses, 1)
-                    bonds[:, 0] = p_ids.repeat_interleave(len(val))
-                    fields[name] = bonds
-                elif isinstance(val, torch.Tensor):
-                    fields[name] = val.expand(n_poses, *val.shape[1:]).clone()
-                else:
-                    fields[name] = np.repeat(val, n_poses, axis=0)
+        if tpl.coords.shape[0] != n:
+            p_ids = torch.arange(n, device=coords.device)
+            for k, v in fields.items():
+                if k != "coords" and v is not None:
+                    if k in _atom37._BOND_TEMPLATE_FIELDS:
+                        b = v.repeat(n, 1)
+                        b[:, 0] = p_ids.repeat_interleave(len(v))
+                        fields[k] = b
+                    elif isinstance(v, torch.Tensor):
+                        fields[k] = v.expand(n, *v.shape[1:]).clone()
+                    else:
+                        fields[k] = np.repeat(v, n, axis=0)
         fields["coords"] = coords
         return CanonicalForm(**fields)
 
@@ -387,8 +366,7 @@ def prepare_atom37_pose_builder(
     topo = _atom37.prepare_atom37_biotite_topology(
         biotite_structure, context, unknown_residues=unknown_residues
     )
-    names = ("mapped_token_id", "mapped_slot", "mapped_residue", "mapped_atom")
-    routing = dict(zip(names, topo.routing, strict=True))
+    routing = dict(zip(_ROUTING_KEYS, topo.routing, strict=True))
     ambig = _atom37.has_ambiguous_his_template(topo.plan, context.canonical_ordering)
     return PreparedAtom37PoseBuilder(
         context=context,
@@ -427,16 +405,18 @@ def build_context_from_atom_array(
         **_ligand_options(locals()),
     )
     if prep.use_default_context:
-        has_m = bool(_atom_array.is_metal(prep.structure).any())
+        has_m = bool(
+            prep.structure.array_length() and _atom_array.is_metal(prep.structure).any()
+        )
         return _default_pose_build_context(dev, has_m)
     db = prep.parameter_database
     co, rts, pbt = _derived_types_for_param_db(
         db, dev, canonical_ordering=prep.canonical_ordering
     )
     return PoseBuildContext(
+        db,
+        pbt,
         canonical_ordering=co,
-        packed_block_types=pbt,
-        parameter_database=db,
         restype_set=rts,
         fragment_definitions=prep.fragment_definitions,
         cut_covalent_partners=prep.cut_covalent_partners,
@@ -470,10 +450,10 @@ def pose_stack_from_atom_array(  # noqa: C901
     **kwargs: object,
 ) -> PoseStack | tuple[PoseStack, dict] | tuple[PoseStack, PoseBuildContext]:
     """Build a PoseStack from a Biotite AtomArray or AtomArrayStack."""
+    loc = locals()
+    ctx_dev = None if context is None else context.packed_block_types.device
     dev = _check_same_device(
-        ("device", device),
-        ("context", None if context is None else context.packed_block_types.device),
-        ("atom37_coords", atom37_coords),
+        ("device", device), ("context", ctx_dev), ("atom37_coords", atom37_coords)
     )
     biotite_structure, context = _structure_context.prepare_pose_input(
         biotite_structure,
@@ -484,7 +464,7 @@ def pose_stack_from_atom_array(  # noqa: C901
         find_metal_coordination=kwargs.get("find_additional_metal_coordination", True),
         device=dev,
         param_db=param_db,
-        **_ligand_options(locals()),
+        **_ligand_options(loc),
     )
     frag_map = None
     if context.fragment_definitions:
@@ -505,10 +485,10 @@ def pose_stack_from_atom_array(  # noqa: C901
         chemical_database=chem_db,
         unknown_residues=unknown_residues,
     )
-    host_fields = plan.fields.copy()
+    fields = plan.fields.copy()
     if (disc := kwargs.pop("res_not_connected", None)) is not None:
         if (
-            disc.shape != (*host_fields["chain_id"].shape, 2)
+            disc.shape != (*fields["chain_id"].shape, 2)
             or disc.dtype != torch.bool
             or disc.device != dev
         ):
@@ -516,14 +496,13 @@ def pose_stack_from_atom_array(  # noqa: C901
                 "res_not_connected must be a boolean [pose, residue, 2] tensor on the pose device"
             )
         disc_np = disc.detach().cpu().numpy()
-        host_fields["res_not_connected"] = disc_np
-        host_fields["covalent_bonds"] = _polymer_gaps.filter_disconnected_bonds(
+        fields["res_not_connected"] = disc_np
+        fields["covalent_bonds"] = _polymer_gaps.filter_disconnected_bonds(
             context.canonical_ordering,
-            host_fields["res_types"],
-            host_fields["covalent_bonds"],
+            fields["res_types"],
+            fields["covalent_bonds"],
             disc_np,
         )
-
     return _pose_stack_from_canonical_form_and_context(
         None,
         context,
@@ -531,11 +510,11 @@ def pose_stack_from_atom_array(  # noqa: C901
         optH_minimize=optH_minimize,
         backprop_compatible_rebuild=backprop_compatible_rebuild,
         atom37_coords=atom37_coords,
-        fragment_mapping=frag_map,
         return_context=return_context,
         packer_seed=packer_seed,
         ligand_hydrogens=ligand_hydrogens,
-        _host_fields=host_fields,
+        fragment_mapping=frag_map,
+        _host_fields=fields,
         _coords_tensor=coords,
         **kwargs,
     )
@@ -589,23 +568,20 @@ def _pose_stack_from_canonical_form_and_context(
 
         ps = _apply_fragment_connections(ps, fragment_mapping)
         fragment_mapping = ps.split_block_mapping
-
     blk_miss = opts["block_has_missing_atoms"]
     nan_mask = has_nan = None
     if not optimize_hydrogens and atom37_coords is None and blk_miss is not None:
         real = ps.real_atoms if real_atoms is None else real_atoms
-        nan_mask = torch.isnan(ps.coords).any(dim=-1) & real
-        pair = torch.stack((torch.any(blk_miss), torch.any(nan_mask)))
-        has_miss, has_nan = pair.cpu().tolist()
+        nan_mask = torch.isnan(ps.coords).any(-1) & real
+        has_miss, has_nan = torch.stack((blk_miss.any(), nan_mask.any())).cpu().tolist()
     else:
-        has_miss = blk_miss is not None and bool(torch.any(blk_miss))
+        has_miss = blk_miss is not None and bool(blk_miss.any())
     if has_miss and (msg := _opt_h.format_missing_ligand_atoms_error(ps, blk_miss)):
         raise RuntimeError(msg)
     if backprop_compatible_rebuild is None:
         backprop_compatible_rebuild = atom37_coords is not None
     if backprop_compatible_rebuild and has_miss:
         raise ValueError(_opt_h.format_missing_heavy_atoms_for_pose(ps, blk_miss))
-
     if (has_miss or optimize_hydrogens) and (
         backprop_compatible_rebuild or blk_miss is not None
     ):
@@ -613,22 +589,23 @@ def _pose_stack_from_canonical_form_and_context(
             ps,
             context,
             blk_miss,
-            has_miss,
+            has_missing_atoms=has_miss,
+            backprop_compatible_rebuild=backprop_compatible_rebuild,
             optimize_hydrogens=optimize_hydrogens,
-            optH_minimize=optH_minimize,
+            opt_h_minimize=optH_minimize,
             packer_seed=packer_seed,
-            flip_NHQ=atom37_coords is None,
-            backprop=backprop_compatible_rebuild,
+            flip_nhq=atom37_coords is None,
             details=opts,
         )
-
     if atom37_coords is not None:
         from tmol.pack import FixedAAChiSampler
 
-        if _host_fields is not None:
-            can_coords, can_types = _coords_tensor, _host_fields["res_types"]
-        else:
-            can_coords, can_types = cf.coords, cf.res_types
+        can_coords, can_types = (
+            (_coords_tensor, _host_fields["res_types"])
+            if _host_fields is not None
+            else (cf.coords, cf.res_types)
+        )
+        fetch = opts.__getitem__ if want_map else opts.pop
         samplers = (
             context._dunbrack_sampler,
             FixedAAChiSampler(),
@@ -637,24 +614,17 @@ def _pose_stack_from_canonical_form_and_context(
         ps = _restore_canonical_input_coords(
             ps,
             can_coords,
-            opts["can_atom_mapping"],
-            opts["ps_atom_mapping"],
+            fetch("can_atom_mapping"),
+            fetch("ps_atom_mapping"),
+            blk_miss if has_miss else None,
+            samplers,
             canonical_res_types=can_types,
-            repacked_blocks=blk_miss if has_miss else None,
-            samplers=samplers,
         )
-        if not want_map:
-            opts.pop("can_atom_mapping", None)
-            opts.pop("ps_atom_mapping", None)
-
     if fragment_mapping is not None:
         ps.split_block_mapping = fragment_mapping
-    _assert_no_nan_coords(
-        ps,
-        real_atoms if not optimize_hydrogens and not has_miss else None,
-        nan_mask=nan_mask if not has_miss else None,
-        has_nan=has_nan if not has_miss else None,
-    )
+    nm, hn = (None, None) if has_miss else (nan_mask, has_nan)
+    ra = None if optimize_hydrogens or has_miss else real_atoms
+    _assert_no_nan_coords(ps, ra, nan_mask=nm, has_nan=hn)
     ctx = context if return_context else None
     return _structure_context.pose_build_result(
         ps, opts, context=ctx, return_missing=return_missing
@@ -665,35 +635,39 @@ def _pack_after_construction(
     pose_stack: PoseStack,
     context: PoseBuildContext,
     block_has_missing_atoms: torch.Tensor | None,
-    has_missing_atoms: bool,
     *,
-    backprop: bool,
+    has_missing_atoms: bool,
+    backprop_compatible_rebuild: bool,
     optimize_hydrogens: bool = True,
-    optH_minimize: bool,
+    opt_h_minimize: bool = False,
     packer_seed: int | None = None,
-    flip_NHQ: bool = False,
-    details: dict | None = None,
+    flip_nhq: bool = False,
+    details: dict[str, torch.Tensor] | None = None,
 ) -> PoseStack:
-    if backprop:
-        ps, new_for_old = _missing._optimize_hydrogens(
+    if backprop_compatible_rebuild:
+        ps, remap = _missing._optimize_hydrogens(
             pose_stack,
             context._opth_score_function,
             packer_seed,
-            minimize=optH_minimize,
-            flip_NHQ=flip_NHQ,
+            minimize=opt_h_minimize,
+            flip_NHQ=flip_nhq,
         )
         if details is not None:
-            _opt_h.remap_atom_mapping(details, new_for_old)
+            _opt_h.remap_atom_mapping(details, remap)
         return ps
 
     from tmol.pack._pack_rotamers import _build_missing_sidechains
 
     if has_missing_atoms:
-        sfxn = context._packing_score_function
-        n_miss = torch.count_nonzero(block_has_missing_atoms)
-        logger.info("%i blocks with missing heavy atoms", n_miss)
-    else:
-        sfxn = context._opth_score_function
+        logger.info(
+            "%i blocks with missing heavy atoms",
+            torch.count_nonzero(block_has_missing_atoms),
+        )
+    sfxn = (
+        context._packing_score_function
+        if has_missing_atoms
+        else context._opth_score_function
+    )
     ps = _build_missing_sidechains(
         pose_stack,
         sfxn,
@@ -703,9 +677,9 @@ def _pack_after_construction(
         na_sampler=context._na_sampler if has_missing_atoms else None,
         has_missing_atoms=has_missing_atoms,
         seed=packer_seed,
-        flip_NHQ=flip_NHQ,
+        flip_NHQ=flip_nhq,
     )
-    if optH_minimize and optimize_hydrogens:
+    if opt_h_minimize and optimize_hydrogens:
         ps = _missing._minimize_proton_chis(ps, context._opth_score_function)
     return ps
 
@@ -721,22 +695,25 @@ def _restore_canonical_input_coords(
     canonical_res_types: torch.Tensor | np.ndarray | None = None,
 ) -> PoseStack:
     if canonical_res_types is not None and canonical_res_types.shape[1] != 1:
-        pad = canonical_res_types == -1
-        if bool(pad.any()):
-            if isinstance(pad, np.ndarray):
-                ord_np = np.argsort(pad, axis=1, kind="stable")
-                order = torch.as_tensor(
-                    ord_np, dtype=torch.int64, device=canonical_coords.device
+        if bool((pad := canonical_res_types == -1).any()):
+            dev = canonical_coords.device
+            order = (
+                torch.as_tensor(
+                    np.argsort(pad, axis=1, kind="stable"),
+                    dtype=torch.int64,
+                    device=dev,
                 )
-            else:
-                order = torch.argsort(pad.to(torch.int8), dim=1, stable=True)
-            idx = order[..., None, None].expand_as(canonical_coords)
-            canonical_coords = torch.gather(canonical_coords, 1, idx)
+                if isinstance(pad, np.ndarray)
+                else torch.argsort(pad.to(torch.int8), dim=1, stable=True)
+            )
+            canonical_coords = torch.gather(
+                canonical_coords, 1, order[..., None, None].expand_as(canonical_coords)
+            )
     can_map = canonical_atom_mapping.to(torch.int64)
     ps_map = pose_atom_mapping.to(torch.int64)
     src = canonical_coords[can_map.unbind(1)]
-    finite = torch.isfinite(src).all(dim=-1)
-    if repacked_blocks is not None and bool(torch.any(repacked_blocks)):
+    finite = torch.isfinite(src).all(-1)
+    if repacked_blocks is not None and bool(repacked_blocks.any()):
         from tmol.pack._pack_rotamers import _atoms_placed_by_samplers
         from tmol_core.pack.input_completion import packer_atom_table
 
@@ -747,8 +724,9 @@ def _restore_canonical_input_coords(
         table = packer_atom_table(
             pbt, bts, lambda t: _atoms_placed_by_samplers(t, samplers)
         )
-        rebuilt = repacked & torch.from_numpy(table).to(pbt.device)[bt.clamp_min(0), ba]
-        finite = finite & ~rebuilt
+        finite = finite & ~(
+            repacked & torch.from_numpy(table).to(pbt.device)[bt.clamp_min(0), ba]
+        )
     coords = pose_stack.coords.clone()
     coords[ps_map[finite].unbind(1)] = src[finite]
     res = copy.copy(pose_stack)
@@ -765,20 +743,18 @@ def _assert_no_nan_coords(
 ) -> None:
     if nan_mask is None:
         real = pose_stack.real_atoms if real_atoms is None else real_atoms
-        nan_mask = torch.isnan(pose_stack.coords).any(dim=-1) & real
-    if torch.any(nan_mask) if has_nan is None else has_nan:
+        nan_mask = torch.isnan(pose_stack.coords).any(-1) & real
+    if nan_mask.any() if has_nan is None else has_nan:
         raise RuntimeError(_opt_h.format_nan_coords_error(pose_stack, nan_mask))
 
 
-def _validate_atom37_coords(
-    atom37_coords: torch.Tensor, torch_device: torch.device
-) -> None:
-    _atom37.validate_atom37_shape(atom37_coords)
-    if atom37_coords.dtype != torch.float32:
+def _validate_atom37_coords(coords: torch.Tensor, device: torch.device) -> None:
+    _atom37.validate_atom37_shape(coords)
+    if coords.dtype != torch.float32:
         raise TypeError(
-            f"atom37_coords must have dtype torch.float32; got {atom37_coords.dtype}"
+            f"atom37_coords must have dtype torch.float32; got {coords.dtype}"
         )
-    _check_same_device(("torch_device", torch_device), ("atom37_coords", atom37_coords))
+    _check_same_device(("torch_device", device), ("atom37_coords", coords))
 
 
 def canonical_form_from_biotite(
@@ -795,14 +771,11 @@ def canonical_form_from_biotite(
 ) -> CanonicalForm:
     """Convert a Biotite AtomArray or AtomArrayStack to a CanonicalForm."""
     dev = _check_same_device(("device", device), ("atom37_coords", atom37_coords))
-    co = (
-        _default_canonical_ordering()
-        if canonical_ordering is None
-        else canonical_ordering
-    )
+    if canonical_ordering is None:
+        canonical_ordering = _default_canonical_ordering()
     plan, coords = _canonical_plan(
         biotite_structure,
-        co,
+        canonical_ordering,
         atom37_coords,
         dev,
         missing_density_distance_threshold=missing_density_distance_threshold,
@@ -849,9 +822,9 @@ def _default_pose_build_context(
         else _default_packed_block_types(device)
     )
     return PoseBuildContext(
+        ParameterDatabase.get_default(),
+        pbt,
         canonical_ordering=_default_canonical_ordering(),
-        packed_block_types=pbt,
-        parameter_database=ParameterDatabase.get_default(),
         restype_set=rts,
     )
 
@@ -878,7 +851,6 @@ def _derived_types_for_param_db(
         return co, rts, _pbt_from_rts(rts, device)
 
     co, rts, tpl_pbt = _DERIVED_TYPES_CACHE.get_or_create(param_db, (device,), _build)
-    # Shallow-copy the pristine template so per-pose annotations never leak.
     return co, rts, copy.copy(tpl_pbt)
 
 
@@ -893,7 +865,7 @@ def atom_array_from_pose_stack(
     """Convert a PoseStack to a Biotite AtomArray or AtomArrayStack."""
     return _structure_export.atom_array_from_pose_stack(
         pose_stack,
-        canonical_ordering=canonical_ordering,
+        canonical_ordering,
         merge_fragments=merge_fragments,
         include_virtual_atoms=include_virtual_atoms,
     )
@@ -914,12 +886,12 @@ def pose_stack_from_file(
     return _structure_io_shared.pose_stack_from_file(
         source,
         file_format,
+        _backend="torch",
         model=model,
         assembly_id=assembly_id,
         residue_start=residue_start,
         residue_end=residue_end,
         device=device,
-        _backend="torch",
         **kwargs,
     )
 
@@ -968,10 +940,9 @@ def _canonical_form_from_atom37(
         raise ValueError("atom37_coords must have shape [pose, token, slot, 3]")
     if tuple(res_types.shape) != tuple(atom37_coords.shape[:2]):
         raise ValueError("res_types must match the coordinate pose and token axes")
-    sm_np = None if slot_map is None else slot_map.detach().cpu().numpy()
     routing = _atom37.prepare_atom37_routing(
         res_types.detach().cpu().numpy(),
-        sm_np,
+        None if slot_map is None else slot_map.detach().cpu().numpy(),
         atom37_coords.shape[2],
         canonical_ordering,
     )
@@ -1008,13 +979,13 @@ def pose_stack_from_atom37(
     **kwargs: object,
 ) -> PoseStack | tuple[PoseStack, dict] | tuple[PoseStack, PoseBuildContext]:
     """Build a differentiable PoseStack from Atom37 tensors alone."""
-    topo = dict(
-        slot_map=slot_map,
-        disulfides=disulfides,
-        cyclic_bonds=cyclic_bonds,
-        covalent_bonds=covalent_bonds,
-        res_not_connected=res_not_connected,
-    )
+    topo = {
+        "slot_map": slot_map,
+        "disulfides": disulfides,
+        "cyclic_bonds": cyclic_bonds,
+        "covalent_bonds": covalent_bonds,
+        "res_not_connected": res_not_connected,
+    }
     _check_same_device(
         ("atom37_coords", atom37_coords),
         ("res_types", res_types),
@@ -1071,12 +1042,8 @@ def _canonical_form_from_atomworks(
             f"residue_type must be in range [{lo}, {hi}] (protein only) or 0 (padding). "
             f"Got out-of-range values: {vals}"
         )
-    assert (
-        coords.ndim == 4
-        and residue_type.ndim == 2
-        and chain_iid.ndim == 2
-        and coords.device == residue_type.device == chain_iid.device
-    )
+    assert (coords.ndim, residue_type.ndim, chain_iid.ndim) == (4, 2, 2)
+    assert coords.device == residue_type.device == chain_iid.device
     rt = _aw_2_tmol_restype_map(coords.device)[residue_type]
     return _canonical_form_from_atom37(
         coords, rt, chain_iid, _canonical_ordering_for_atomworks()
@@ -1105,9 +1072,9 @@ def pose_stack_from_canonical_aa_atom37(
     cf = _canonical_form_from_atomworks(coords, residue_type, chain_iid)
     pbt = _packed_block_types_for_atomworks(cf.coords.device)
     ctx = PoseBuildContext(
+        _paramdb_for_atomworks(),
+        pbt,
         canonical_ordering=_canonical_ordering_for_atomworks(),
-        packed_block_types=pbt,
-        parameter_database=_paramdb_for_atomworks(),
         restype_set=pbt.restype_set,
     )
     return _pose_stack_from_canonical_form_and_context(
@@ -1132,17 +1099,16 @@ def pose_stack_from_atom37_and_topology(
 ) -> PoseStack | tuple[PoseStack, dict] | tuple[PoseStack, PoseBuildContext]:
     """Build a differentiable PoseStack from Atom37 coordinates and a topology."""
     _check_same_device(
-        ("atom37_coords", atom37_coords),
-        ("context", context.packed_block_types.device),
+        ("atom37_coords", atom37_coords), ("context", context.packed_block_types.device)
     )
     return pose_stack_from_atom_array(
         biotite_structure,
-        device=atom37_coords.device,
+        0.0,
+        atom37_coords,
         context=context,
-        missing_density_distance_threshold=0.0,
-        atom37_coords=atom37_coords,
         optimize_hydrogens=optimize_hydrogens,
         backprop_compatible_rebuild=backprop_compatible_rebuild,
+        device=atom37_coords.device,
         **kwargs,
     )
 
@@ -1167,10 +1133,10 @@ def extended_pose_stack_from_sequences(
     """Build a PoseStack from sequences with ideal geometry and extended torsions."""
     return _extended.extended_pose_stack_from_sequences(
         seqs,
+        backend="torch",
         context=context,
         param_db=param_db,
         termini=termini,
         return_context=return_context,
         device=device,
-        backend="torch",
     )

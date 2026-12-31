@@ -1,14 +1,24 @@
 """The protonation state tmol takes from AtomWorks for the residues it builds."""
 
+import re
+import subprocess
+import sys
+import tracemalloc
+
 import biotite.structure as struc
 import numpy as np
 import pytest
+from atomworks.io.utils.atom_array_plus import AtomArrayPlusStack
 from atomworks.io.utils.ccd import atom_array_from_ccd_code
 
 from tests.data import data_path
 from tmol_core.chemical import DEPROTONATED_VAR_IND
 from tmol_core.chemical.default import default_patched_chemical_database
-from tmol_core.io import atom_array_from_file, protonation_input as pi
+from tmol_core.io import (
+    atom_array_from_file,
+    protonation_input as pi,
+    structure_context as sc,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -178,3 +188,279 @@ def test_an_unchanged_protonated_ensemble_retains_identity():
     model = atom_array_from_ccd_code("ALA")
     stack = struc.stack([model, model.copy()])
     assert pi._with_atomworks_hydrogens(stack) is stack
+
+
+def _one_atom_residues(res_names, elements):
+    n = len(res_names)
+    arr = struc.AtomArray(n)
+    arr.chain_id = np.full(n, "A")
+    arr.res_id = np.arange(1, n + 1)
+    arr.ins_code = np.full(n, "")
+    arr.res_name = res_names
+    arr.atom_name = np.full(n, "O")
+    arr.element = elements
+    arr.coord = np.zeros((n, 3), dtype=np.float32)
+    return arr
+
+
+def _with_zero_stride_res_name(arr, name):
+    m = len(arr)
+    view = np.broadcast_to(np.array([name], dtype=arr.res_name.dtype), (m, m))
+    arr.res_name = view
+    assert arr.res_name.strides == (0, 0)
+    assert np.shares_memory(arr.res_name, view)
+    return arr
+
+
+def _o1_case(name: str):
+    if name == "lacking":
+        big = _with_zero_stride_res_name(
+            _one_atom_residues(np.full(1024, "HOH", dtype="<U5"), np.full(1024, "O")),
+            "HOH",
+        )
+        return lambda: pi._residues_lacking_hydrogens(big)
+    if name.startswith("el_"):
+        n = 256
+        arr = _one_atom_residues(np.full(n, "ALA"), np.full((n, 1), "C"))
+        arr.bonds = struc.BondList(n)
+    else:
+        m = 2048
+        arr = _with_zero_stride_res_name(
+            _one_atom_residues(np.full(m, "MSE", dtype="<U5"), np.full(m, "C")), "MSE"
+        )
+        arr.bonds = struc.BondList(m)
+    op = name.removeprefix("el_")
+    if op == "norm_ids":
+        return lambda: sc._normalize_input_identifiers(arr, {"MSE": "MET"})
+    if op == "chelated":
+        return lambda: sc._chelated_metals(arr, {"ZN": "ZN"})
+    if op == "chem_norm":
+        return lambda: sc._with_input_chemistry_normalized(arr, {"ZN": "ZN"})
+    if op == "supported":
+        return lambda: sc._supported_residues(arr, None, np.arange(len(arr)), "drop")
+    if op == "filter_stack":
+        stack = struc.AtomArrayStack(1, len(arr))
+        stack.coord[0] = arr.coord
+        for cat in arr.get_annotation_categories():
+            stack._annot[cat] = arr.get_annotation(cat)
+        stack.bonds = arr.bonds
+        return lambda: sc._filter_supported_atoms_and_connectivity(stack, None)
+    if op in ("plus_stack_3d", "plus_stack_2d"):
+        base = _one_atom_residues(
+            np.full(len(arr), "MSE", dtype="<U5"), np.full(len(arr), "C")
+        )
+        base.bonds = arr.bonds
+        stack = AtomArrayPlusStack.from_atom_array_stack(struc.stack([base]))
+        key = "element" if name.startswith("el_") else "res_name"
+        bad = arr.get_annotation(key)
+        if op == "plus_stack_3d":
+            stack.set_per_stack_annotation(key, np.broadcast_to(bad, (1, *bad.shape)))
+        else:
+            stack._annot_per_stack[key] = bad
+        return lambda: sc._filter_supported_atoms_and_connectivity(stack, None)
+    raise ValueError(f"Unknown case: {name}")
+
+
+def _assert_o1_cases_direct(cases: list[tuple[str, str]], limit: int) -> None:
+    for case, match in cases:
+        fn = _o1_case(case)
+        tracemalloc.start()
+        try:
+            cur_before, _ = tracemalloc.get_traced_memory()
+            tracemalloc.reset_peak()
+            err = None
+            try:
+                fn()
+            except ValueError as exc:
+                err = exc
+            _, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+        assert err is not None and re.search(match, str(err)), (case, err)
+        assert peak - cur_before < limit, (case, peak - cur_before)
+
+
+def _assert_o1_value_errors(
+    cases: list[tuple[str, str]], *, limit: int = 50_000
+) -> None:
+    if not tracemalloc.is_tracing():
+        _assert_o1_cases_direct(cases, limit)
+        return
+    for case, match in cases:
+        with pytest.raises(ValueError, match=match):
+            _o1_case(case)()
+    code = (
+        "import sys\n"
+        "sys.modules['torch'] = None\n"
+        "sys.modules['jax'] = None\n"
+        "from tests.core.io import test_protonation as tp\n"
+        f"tp._assert_o1_cases_direct({cases!r}, {limit!r})\n"
+    )
+    subprocess.run([sys.executable, "-c", code], check=True)
+
+
+@pytest.mark.parametrize("bad_field", ["res_name", "element"])
+def test_residues_lacking_hydrogens_rejects_2d_annotations(bad_field):
+    n = 256
+    rnames = np.full((n, 1) if bad_field == "res_name" else n, "HOH")
+    elems = np.full((n, 1) if bad_field == "element" else n, "O")
+    arr = _one_atom_residues(rnames, elems)
+    with pytest.raises(ValueError, match=f"1D {bad_field} required"):
+        pi._residues_lacking_hydrogens(arr)
+
+    _assert_o1_value_errors([("lacking", "1D res_name required")])
+
+    valid = _one_atom_residues(
+        np.array(["HOH", "ALA", "ZN"]), np.array(["O", "C", "ZN"])
+    )
+    starts, lacking = pi._residues_lacking_hydrogens(valid)
+    np.testing.assert_array_equal(starts, [0, 1, 2, 3])
+    assert lacking.shape == (3,)
+    np.testing.assert_array_equal(lacking, [False, True, False])
+
+
+def test_structure_context_direct_paths_reject_2d_annotations_o1():
+    ops = (
+        "norm_ids",
+        "chelated",
+        "chem_norm",
+        "supported",
+        "filter_stack",
+        "plus_stack_3d",
+        "plus_stack_2d",
+    )
+    _assert_o1_value_errors(
+        [
+            (case, match)
+            for op in ops
+            for case, match in (
+                (op, "1D res_name required"),
+                (f"el_{op}", "1D element required"),
+            )
+        ]
+    )
+
+
+def test_multimodel_stereo_respects_per_stack_annotations():
+    arr = struc.AtomArray(5)
+    arr.chain_id = np.full(5, "A")
+    arr.res_id = np.ones(5, dtype=int)
+    arr.ins_code = np.full(5, "")
+    arr.res_name = np.full(5, "LIG")
+    arr.atom_name = np.array(["C1", "F1", "CL1", "O1", "O2"])
+    arr.element = np.array(["C", "F", "CL", "O", "O"])
+    arr.coord = np.array(
+        [
+            [0.0, 0.0, 0.0],
+            [1.35, 0.0, 0.0],
+            [-0.45, 1.27, 0.0],
+            [-0.45, -0.64, 1.10],
+            [-0.45, -0.64, -1.10],
+        ],
+        dtype=np.float32,
+    )
+    arr.set_annotation("charge", np.array([0, 0, 0, -1, 0], dtype=int))
+    arr.bonds = struc.BondList(
+        5, np.array([[0, 1, 1], [0, 2, 1], [0, 3, 1], [0, 4, 1]])
+    )
+    stack = AtomArrayPlusStack.from_atom_array_stack(struc.stack([arr, arr.copy()]))
+    stack.to_per_stack_annotation("charge")
+    sc._validate_multimodel_ligand_stereochemistry(stack, {"LIG"})
+    stack.get_per_stack_annotation("charge")[1, 3] = 0
+    with pytest.raises(ValueError, match="inconsistent ligand stereochemistry"):
+        sc._validate_multimodel_ligand_stereochemistry(stack, {"LIG"})
+
+
+def test_charges_without_chelates_avoids_uint32_overflow():
+    n = 65_538
+    out = []
+    for offset in (0, 65_535):
+        state = struc.AtomArray(n)
+        state.element = np.full(n, "C", dtype="<U2")
+        state.element[offset : offset + 3] = ["C", "O", "ZN"]
+        state.set_annotation("charge", np.zeros(n, dtype=np.int8))
+        state.bonds = struc.BondList(
+            n,
+            np.array(
+                [
+                    [offset, offset + 1, int(struc.BondType.SINGLE)],
+                    [offset + 1, offset + 2, int(struc.BondType.SINGLE)],
+                ],
+                dtype=np.uint32,
+            ),
+        )
+        hydrogens = np.zeros(n, dtype=np.int64)
+        chelates = np.array([[offset + 1, offset + 2]], dtype=np.int64)
+        charges = pi._charges_without_chelates(state, hydrogens, chelates)
+        out.append(charges[offset : offset + 3])
+    np.testing.assert_array_equal(out[0], [0, -1, 0])
+    np.testing.assert_array_equal(out[1], out[0])
+
+
+@pytest.mark.parametrize("dtype", [np.int32, np.int64, np.uint64])
+@pytest.mark.parametrize("pattern", ["reversed", "two_triples"])
+def test_charges_without_chelates_duplicate_patterns_and_uint64(dtype, pattern):
+    n = 12
+    state = struc.AtomArray(n)
+    state.element = np.full(n, "C", dtype="<U2")
+    state.element[:6] = ["C", "O", "ZN", "C", "O", "ZN"]
+    state.set_annotation("charge", np.zeros(n, dtype=np.int8))
+    state.bonds = struc.BondList(
+        n, np.array([[0, 1, 1], [1, 2, 1], [3, 4, 1], [4, 5, 1]], dtype=np.int32)
+    )
+    hydrogens = np.zeros(n, dtype=np.int64)
+    if pattern == "reversed":
+        chelates = np.tile(np.array([[1, 2], [2, 1]], dtype=dtype), (256, 1))
+        expected = [0, -1, 0, 0, 0, 0]
+    else:
+        chelates = np.tile(np.array([[1, 2], [4, 5]], dtype=dtype), (256, 1))
+        expected = [0, -1, 0, 0, -1, 0]
+    charges = pi._charges_without_chelates(state, hydrogens, chelates)
+    np.testing.assert_array_equal(charges[:6], expected)
+    for alt in (np.asfortranarray(chelates), chelates[::-1]):
+        np.testing.assert_array_equal(
+            pi._charges_without_chelates(state, hydrogens, alt)[:6], expected
+        )
+
+
+@pytest.mark.parametrize("dtype", [np.complex64, "timedelta64[D]"])
+def test_charges_without_chelates_rejects_non_integer_dtypes(dtype):
+    state = struc.AtomArray(6)
+    state.element = np.array(["C", "O", "ZN", "C", "O", "ZN"], dtype="<U2")
+    state.set_annotation("charge", np.zeros(6, dtype=np.int8))
+    state.bonds = struc.BondList(
+        6, np.array([[0, 1, 1], [1, 2, 1], [3, 4, 1], [4, 5, 1]], dtype=np.int32)
+    )
+    with pytest.raises(IndexError):
+        pi._charges_without_chelates(
+            state, np.zeros(6, dtype=np.int64), np.array([[1, 2]], dtype=dtype)
+        )
+
+
+@pytest.mark.parametrize(
+    ("n", "dtype"),
+    [
+        (3_037_000_501, np.uint32),
+        (3_037_000_501, np.int64),
+        (5_000_000_000, np.int64),
+        (5_000_000_000, np.uint64),
+        (5_000_000_000, ">u8"),
+    ],
+)
+def test_unique_chelate_keys_no_packed_key_overflow(n, dtype):
+    x = np.array([[n - 2, n - 1]], dtype=dtype)
+    ck, donors, *_ = pi._unique_chelate_keys(x, n)
+    assert donors.tolist() == [n - 2, n - 1]
+    assert ck.tolist() == [(n - 2) * n + (n - 1)]
+
+
+@pytest.mark.parametrize("dtype", [">u8", "<u8"])
+def test_charges_without_chelates_non_native_uint64(dtype):
+    state = struc.AtomArray(3)
+    state.element = np.array(["C", "O", "ZN"], dtype="<U2")
+    state.set_annotation("charge", np.zeros(3, dtype=np.int8))
+    state.bonds = struc.BondList(3, np.array([[0, 1, 1], [1, 2, 1]], dtype=np.int32))
+    charges = pi._charges_without_chelates(
+        state, np.zeros(3, dtype=np.int64), np.array([[1, 2]], dtype=dtype)
+    )
+    assert charges.tolist() == [0, -1, 0]

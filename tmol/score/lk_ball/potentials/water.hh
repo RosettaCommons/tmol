@@ -135,8 +135,8 @@ struct build_acc_water {
 template <typename Real, int TileSize>
 struct WaterGenSharedData {
   Real coords[TileSize * 3];
+  int don_hvy_inds[TileSize];  // Residue-relative, even for out-of-tile donors.
   unsigned char don_inds[TileSize];
-  unsigned char don_hvy_inds[TileSize];
   unsigned char which_donH_for_hvy[TileSize];
   unsigned char acc_inds[TileSize];
   unsigned char acc_hybridization[TileSize];

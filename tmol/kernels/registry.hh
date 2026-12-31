@@ -93,8 +93,13 @@ void zero_values(ContextManager& context, T* data, size_t count) {
     std::memset(data, 0, count * sizeof(T));
   } else {
     LAUNCH_BOX_128;
-    Ops<D>::template forall_independent<launch_t>(
-        context, count, [=] TMOL_DEVICE_FUNC(int i) { data[i] = T(0); });
+    for (size_t off = 0; off < count; off += size_t(INT32_MAX)) {
+      int const n = int(std::min(count - off, size_t(INT32_MAX)));
+      Ops<D>::template forall_independent<launch_t>(
+          context, n, [=] TMOL_DEVICE_FUNC(int i) {
+            data[off + size_t(i)] = T(0);
+          });
+    }
   }
 }
 
@@ -220,13 +225,6 @@ struct PreciseWholePoseKernel : KernelBase {
 };
 
 namespace detail {
-template <template <Device> class Ops, Device D>
-void zero_first_i32(ContextManager& ctx, int32_t* data) {
-  LAUNCH_BOX_32;
-  Ops<D>::template forall_independent<launch_t>(
-      ctx, 1, [=] TMOL_DEVICE_FUNC(int) { data[0] = 0; });
-}
-
 template <Device D>
 TView<int32_t, 2, D> optional_movable_blocks(
     Views<D> in, size_t idx, int64_t poses, int64_t blocks) {
@@ -308,6 +306,8 @@ inline void validate_pose_neighbors(
       buffer, DType::I32, {int64_t(pose_neighbor_capacity(poses, blocks))});
 }
 
+// Fixed-capacity neighbor layout: [0] holds count K, [1..K] hold valid
+// candidate IDs, and [K+1..cap) are filled with the -1 sentinel.
 template <template <Device> class Ops, Device D, typename Real>
 void compute_pose_block_neighbors(
     ContextManager& ctx,
@@ -322,13 +322,17 @@ void compute_pose_block_neighbors(
     TView<int32_t, 1, D> neighbors,
     Real reach,
     TView<int32_t, 2, D> movable_blocks = {}) {
+  using namespace score::common::sphere_overlap;
+  check_writable_neighbor_view(neighbors);
   if (block_ind_for_rot.size(0) == 0) {
-    if (neighbors.size(0) > 0)
-      detail::zero_first_i32<Ops, D>(ctx, neighbors.data());
+    zero_values<Ops, D>(ctx, neighbors.data(), 1);
+    if constexpr (D == Device::CPU)
+      fill_neighbor_tail<Ops, int32_t>(neighbors, 0, &ctx);
+    else
+      fill_device_neighbor_tail<Ops, D, int32_t>(ctx, neighbors);
     return;
   }
-  using namespace score::common::sphere_overlap;
-  launch_block_spheres<Ops, D, Real, int32_t, true>(
+  launch_block_spheres<Ops, D, Real, int32_t, D != Device::CPU>(
       ctx,
       {xyz,
        rot_coord_offset,
@@ -381,7 +385,7 @@ TView<int32_t, 1, D> resolve_pose_neighbors(
 }
 
 struct PoseBlockNeighborsStage : StageBase {
-  static int fill(int64_t, size_t, bool) { return -1; }
+  static int fill(int64_t, size_t idx, bool) { return idx == 1 ? 0 : -1; }
   template <template <Device> class Ops, Device D, typename Real>
   static void run_typed(const StageCtx& s, double reach) {
     using I = int32_t;

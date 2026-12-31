@@ -38,15 +38,9 @@ from tmol_core.pack.rotamer_set import RotamerSet
 from tmol_core.pack.streaming import block_pair_count
 from tmol_core.pose.constraints import prepare_geometric_constraint_groups
 from tmol_core.pose.pose_stack import PoseStack
-from tmol_core.scoring import (
-    constraints as _cphys,
-    disulfide as _ds,
-    dunbrack_topology as _dun,
-    hbond as _hb,
-    ljlk as _ljlk,
-    lk_ball as _lkb,
-    plan as _plan,
-)
+from tmol_core.scoring import constraints as _cphys, disulfide as _ds
+from tmol_core.scoring import dunbrack_topology as _dun, hbond as _hb
+from tmol_core.scoring import ljlk as _ljlk, lk_ball as _lkb, plan as _plan
 from tmol_core.scoring.atom_ids import AtomNames
 from tmol_core.scoring.channels import bind_score_terms
 from tmol_core.scoring.metal import MetalCoordinationPreparation
@@ -139,10 +133,8 @@ class _AtomPairEnergyTerm(_PairEnergyTerm):
 
     def setup_packed_block_types(self, packed_block_types: PackedBlockTypes) -> dict:
         super().setup_packed_block_types(packed_block_types)
-        pbt, base, dev = packed_block_types, self._palette_key, self.device
-        key = _ac.AnnotationKey(
-            base.sources, base.settings + self.palette_settings(pbt)
-        )
+        pbt, b, dev = packed_block_types, self._palette_key, self.device
+        key = _ac.AnnotationKey(b.sources, b.settings + self.palette_settings(pbt))
         flds = tuple(self.exports.values())
 
         def build():
@@ -409,13 +401,13 @@ class LKBallEnergyTerm(AtomTypeDependentTerm, _PairEnergyTerm, HBondDependentTer
         self.ljlk_param_resolver.validate_block_type(bt)
 
         def build():
-            a = (
+            return _lkb.prepare_lk_ball_block(
+                bt,
                 bt.hbbt_params,
                 bt.atom_types,
                 self._lk_ball_type_params,
                 self.tile_size,
             )
-            return _lkb.prepare_lk_ball_block(bt, *a)
 
         k = self._lk_ball_block_key
         return _ann(bt, "_lk_ball_annotation", k, build, attr="lk_ball_params")
@@ -439,8 +431,14 @@ class LKBallEnergyTerm(AtomTypeDependentTerm, _PairEnergyTerm, HBondDependentTer
             ts = {k: _dev_tensor(v, pbt.device) for k, v in prep.items()}
             return _lkb.LKBallBlockData(**ts)
 
-        kw = {"attr": "lk_ball_params", "block_fields": ("lk_ball_params",)}
-        return _ann(pbt, "_lk_ball_annotation", self._lk_ball_packed_key, build, **kw)
+        return _ann(
+            pbt,
+            "_lk_ball_annotation",
+            self._lk_ball_packed_key,
+            build,
+            attr="lk_ball_params",
+            block_fields=("lk_ball_params",),
+        )
 
     def setup_poses(self, pose_stack: PoseStack) -> None:
         super().setup_poses(pose_stack)
@@ -472,12 +470,13 @@ class LKBallEnergyTerm(AtomTypeDependentTerm, _PairEnergyTerm, HBondDependentTer
         joint = c[0].is_cuda and c[0].dtype == torch.float32
         with torch.set_grad_enabled(torch.is_grad_enabled() and not joint):
             waters = _load_bridge().water_gen(c[0], wargs)
-        kw = {
-            "waters": waters,
-            "water_meta": wargs if joint else (),
-            "split_pairs": p[30],
-        }
-        return cls._score_ops.pose(*_lk_ball_args(c, p, pairs), nbrs, **kw)
+        return cls._score_ops.pose(
+            *_lk_ball_args(c, p, pairs),
+            nbrs,
+            waters=waters,
+            water_meta=wargs if joint else (),
+            split_pairs=p[30],
+        )
 
     def get_score_term_attributes(
         self, pose_stack: PoseStack
@@ -609,9 +608,7 @@ class _PaletteEnergyTerm(EnergyTerm):
         ps, pbt = pose_stack, pose_stack.packed_block_types
         if not self.applies_to_pose(pbt, ps.block_type_ind):
             return True
-        if self._native.lockstep:
-            return False
-        return not self.active(
+        return not self._native.lockstep and not self.active(
             ps.block_type_ind64, ps.inter_residue_connections, self._tables(pbt)
         )
 
@@ -624,22 +621,23 @@ class _PaletteEnergyTerm(EnergyTerm):
         ps, fam = pose_stack, self._native.family
         pbt, conns = ps.packed_block_types, ps.inter_residue_connections
         if fam == "bonded":
-            return [
-                conns,
-                pbt.atom_paths_from_conn,
-                *self.setup_packed_block_types(pbt),
-            ]
+            paths = pbt.atom_paths_from_conn
+            return [conns, paths, *self.setup_packed_block_types(pbt)]
         if fam == "backbone_torsion":
             bt, ds = ps.block_type_ind, pbt.atom_downstream_of_conn
             return [bt, conns, ds, *self.setup_packed_block_types(pbt)]
         tables = self._tables(pbt)
         if self.validate is not None:
             self._validate_pose(ps)
-        kw = {
-            "connection_atoms": pbt.conn_atom,
-            "downstream": lambda: pbt.atom_downstream_of_conn,
-        }
-        return [conns, *self.native_inputs(tables, **kw)]
+        connection_atoms = pbt.conn_atom
+        return [
+            conns,
+            *self.native_inputs(
+                tables,
+                connection_atoms=connection_atoms,
+                downstream=lambda: pbt.atom_downstream_of_conn,
+            ),
+        ]
 
 
 class DisulfideEnergyTerm(_PaletteEnergyTerm, _ds.DisulfidePreparation):
@@ -728,12 +726,12 @@ class _ResidueEnergyTerm(EnergyTerm):
         )
 
     def get_score_term_attributes(self, pose_stack: PoseStack) -> list[torch.Tensor]:
-        pbt, k = pose_stack.packed_block_types, self._annotation_key(self.device)
-        vals = _scoring_annotation(self, pbt, k)
+        pbt = pose_stack.packed_block_types
+        key = self._annotation_key(self.device)
+        vals = _scoring_annotation(self, pbt, key)
         bt = pose_stack.block_type_ind64.to(self.device)
         bt = bt.clone() if bt.is_inference() else bt
-        cached = self._padded_values
-        if cached is None or cached[0] is not vals:
+        if (cached := self._padded_values) is None or cached[0] is not vals:
             cached = self._padded_values = (vals, torch.cat((vals, vals.new_zeros(1))))
         bv = cached[1][bt.clamp_min(-1)]
         pv = bv.sum(dim=1, dtype=torch.float64).to(vals.dtype).unsqueeze(0)
@@ -788,8 +786,7 @@ class _WeightedTorsionTransform(torch.autograd.Function):
     def vmap(info, in_dims, atoms):
         rows = atoms.movedim(in_dims[0], 0)
         v, j = _WeightedTorsionTransform.apply(rows.flatten(0, 1))
-        sh = rows.shape[:2]
-        return (v.unflatten(1, sh), j.unflatten(1, sh)), (1, 1)
+        return (v.unflatten(1, sh := rows.shape[:2]), j.unflatten(1, sh)), (1, 1)
 
 
 def _weighted_torsion(tensor: torch.Tensor) -> torch.Tensor:
@@ -966,9 +963,8 @@ class ConstraintEnergyTerm(EnergyTerm, _cphys.ConstraintFunctions):
                 return vals, idx
             scores = vals[0]
         else:
-            scores = _constraint_scores(
-                coords, cs.constraint_params, plan.atoms, plan.groups
-            )
+            p = plan
+            scores = _constraint_scores(coords, cs.constraint_params, p.atoms, p.groups)
             idx = cs.constraint_unique_blocks.T
         if not bp and plan is not None:
             scores = torch.cat((scores, scores.new_zeros(1)))[plan.pose_rows].sum(dim=1)

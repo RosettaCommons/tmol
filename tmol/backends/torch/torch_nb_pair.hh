@@ -236,11 +236,15 @@ std::vector<Tensor> NonbondedDispatch<D>::nb_rot_fwd(
     double max_dis,
     bool pair_output,
     bool derivs) {
+  TORCH_CHECK(
+      pair_output,
+      "LJ/LK, Elec and HBond rotamer scores support only per-entry output "
+      "(output_block_pair_energies=True)");
   std::vector<Tensor> out;
   auto& mgr = shared_ctx_mgr();
   dispatch_float_dev<D>(coords, [&](auto real_tag) {
     using Real = decltype(real_tag);
-    int64_t n_atoms = coords.size(0), n_poses = a[2].size(0);
+    int64_t n_atoms = coords.size(0);
     detail::dispatch_nonbonded<Real>(
         op_id,
         [&](auto potential) {
@@ -248,14 +252,13 @@ std::vector<Tensor> NonbondedDispatch<D>::nb_rot_fwd(
           auto disp = detail::resolve_rot_dispatch<D, Real>(
               mgr, coords, a, a[14], a.back(), Real(max_dis));
           auto dV = detail::pair_derivatives<D, Real>(derivs, 1, n_atoms);
-          auto sc = TPack<Real, 2, D>::zeros(
-              {1, pair_output ? disp.view.size(1) : n_poses});
+          auto sc = TPack<Real, 2, D>::zeros({1, disp.view.size(1)});
           auto c = detail::bind_hbond_ctx<D, Real, 2, 2, 2>(coords, a);
           c.dispatch_indices = disp.view;
           c.output = sc.view;
           c.dV_dcoords = dV.view;
           c.dTdV = sc.view;
-          c.output_block_pair_energies = pair_output;
+          c.output_block_pair_energies = true;
           c.accumulate_derivs = derivs;
           launch_hbond_rotamer<decltype(potential), false, KernelOps, D>(
               mgr, c);
@@ -271,8 +274,8 @@ std::vector<Tensor> NonbondedDispatch<D>::nb_rot_fwd(
               Pair::charged ? a.back() : Tensor(),
               Real(max_dis));
           auto dV = TPack<Vec<Real, 3>, 2, D>::empty({Pair::channels, 0});
-          auto sc = TPack<Real, 2, D>::zeros(
-              {Pair::channels, pair_output ? disp.view.size(1) : n_poses});
+          auto sc =
+              TPack<Real, 2, D>::zeros({Pair::channels, disp.view.size(1)});
           auto c = detail::bind_atom_pair<typename Pair::Layout, D, Real, 2>(
               coords, a);
           c.dispatch_indices = disp.view;

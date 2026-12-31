@@ -1,11 +1,13 @@
 """Context reuse and argument validation for AtomArray inputs."""
 
+import biotite.structure as struc
 import numpy as np
 import pytest
 
 from tests.data import data_path, load_cif_structure
 from tests.scientific.score import pdb_pose
 from tmol_core.io import atom_array_from_file
+from tmol_core.io.build_context import PoseBuildContext
 from tmol_core.ligand import LigandPreparationError
 from tmol_core.pack.samplers import FixedAAChiSampler
 from tmol_core.runtime import get_runtime, to_numpy
@@ -303,3 +305,142 @@ def test_build_missing_sidechains_freezes_complete_non_opth_blocks(
     backend.assert_close(
         task.per_block_is_block_type_allowed.any(axis=2) & real, supported & real
     )
+
+
+@pytest.mark.parametrize(
+    "make_empty",
+    [lambda: struc.AtomArray(0), lambda: struc.AtomArrayStack(1, 0)],
+    ids=["array", "stack"],
+)
+def test_empty_structure_without_element_builds_context(build_context, make_empty):
+    empty = make_empty()
+    empty.bonds = struc.BondList(0)
+    empty.del_annotation("element")
+    ctx = build_context(empty)
+    assert isinstance(ctx, PoseBuildContext)
+
+
+@pytest.mark.parametrize(
+    "res_label,bad_field",
+    [("MSE", "res_name"), ("HOH", "element")],
+    ids=["mse_2d_res_name", "hoh_2d_element"],
+)
+@pytest.mark.parametrize("prepare_ligands", [False, True])
+def test_build_context_rejects_2d_annotations(
+    build_context, res_label, bad_field, prepare_ligands
+):
+    n = 256
+    arr = struc.AtomArray(n)
+    arr.chain_id = np.full(n, "A")
+    arr.res_id = np.arange(1, n + 1)
+    arr.ins_code = np.full(n, "")
+    arr.res_name = np.full((n, 1) if bad_field == "res_name" else n, res_label)
+    arr.atom_name = np.full(n, "O")
+    arr.element = np.full((n, 1) if bad_field == "element" else n, "O")
+    arr.coord = np.zeros((n, 3), dtype=np.float32)
+    arr.bonds = struc.BondList(n)
+    with pytest.raises(ValueError, match=f"1D {bad_field} required"):
+        build_context(arr, prepare_ligands=prepare_ligands)
+
+
+@pytest.mark.parametrize(
+    "first_falsy", [False, True], ids=["none_then_falsy", "falsy_then_none"]
+)
+def test_derived_types_for_param_db_preserves_falsy_canonical_ordering(
+    backend, first_falsy
+):
+    if backend.framework != "torch":
+        pytest.skip("Torch-only _derived_types_for_param_db helper")
+    import copy
+    import torch
+    from tmol.database import ParameterDatabase
+    from tmol.io import _pose_stack_from_biotite as psb
+    from tmol_core.io.canonical_ordering import CanonicalOrdering
+
+    class _FalsyOrdering:
+        def __bool__(self):
+            return False
+
+    falsy = _FalsyOrdering()
+    db = copy.copy(ParameterDatabase.get_default())
+    dev = torch.device("cpu")
+    args = (falsy, None) if first_falsy else (None, falsy)
+    co0, rts0, pbt0 = psb._derived_types_for_param_db(
+        db, dev, canonical_ordering=args[0]
+    )
+    co1, rts1, pbt1 = psb._derived_types_for_param_db(
+        db, dev, canonical_ordering=args[1]
+    )
+    co_falsy, co_none = (co0, co1) if first_falsy else (co1, co0)
+    assert co_falsy is falsy
+    assert isinstance(co_none, CanonicalOrdering)
+    assert rts0 is rts1
+    assert pbt0 is not pbt1
+
+
+def test_metal_origins_arity_and_zero_pose_export_field_titles():
+    from types import SimpleNamespace
+    from tmol_core.io.structure_context import METAL_ORIGIN, _metal_origins
+    from tmol_core.io.structure_export import _biotite_from_canonical_form_impl
+
+    for bad in ("1\tA", "1\tA\t2\tZN\textra"):
+        arr = struc.AtomArray(1)
+        (
+            arr.chain_id[:],
+            arr.res_id[:],
+            arr.res_name[:],
+            arr.atom_name[:],
+            arr.element[:],
+        ) = ("A", 1, "ZN", "ZN", "ZN")
+        arr.coord = np.zeros((1, 3), np.float32)
+        arr.set_annotation(METAL_ORIGIN, np.array([bad], dtype=object))
+        with pytest.raises(ValueError):
+            _metal_origins(arr)
+
+    ra = np.empty((0, 0), dtype=[(("polymer flag", "is_polymer"), "?")])
+    cf = SimpleNamespace(
+        coords=np.empty((0, 0, 0, 3), np.float32),
+        atom_b_factor=None,
+        atom_occupancy=None,
+        residue_annotations=ra,
+    )
+    out, _ = _biotite_from_canonical_form_impl(cf, None, False)
+    assert "is_polymer" in out.get_annotation_categories()
+    assert "polymer flag" not in out.get_annotation_categories()
+    cf_bad = SimpleNamespace(
+        coords=np.empty((0, 0, 0, 3), np.float32),
+        atom_b_factor=None,
+        atom_occupancy=None,
+        residue_annotations=np.empty((0, 0), bool),
+    )
+    with pytest.raises(TypeError):
+        _biotite_from_canonical_form_impl(cf_bad, None, False)
+    cf_empty_dt = SimpleNamespace(
+        coords=np.zeros((1, 1, 1, 3), np.float32),
+        res_types=np.zeros((1, 1), np.int32),
+        chain_id=np.zeros((1, 1), np.int32),
+        chain_labels=None,
+        res_labels=None,
+        residue_insertion_codes=None,
+        atom_b_factor=None,
+        atom_occupancy=None,
+        residue_annotations=np.empty((1, 0), dtype=[]),
+    )
+    co_1 = SimpleNamespace(
+        max_n_canonical_atoms=1,
+        restype_io_equiv_classes=["ALA"],
+        restypes_virtual_atoms={},
+        restypes_ordered_atom_names={"ALA": ["CA"]},
+        restypes_atom_elements={"ALA": {"CA": "C"}},
+    )
+    with pytest.raises(IndexError):
+        _biotite_from_canonical_form_impl(cf_empty_dt, co_1, False)
+
+
+def test_names_by_parent_dtype():
+    from tmol_core.io import protonation_input as pi
+
+    a = struc.AtomArray(1)
+    a.atom_name[:], a.element[:] = "CB", "C"
+    out = pi._names_by_parent(a, np.array([0]), np.array(["H"]), np.array([0]))
+    assert out.dtype.kind == "U" and out.tolist() == ["HCB"]

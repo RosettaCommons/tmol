@@ -3,13 +3,17 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext as _nullcontext
 import copy
+import ctypes as _ctypes
 from dataclasses import dataclass, replace
+import numbers as _numbers
 from typing import Iterator, Optional, Sequence
 
 import attrs
 import torch
+from torch.utils._mode_utils import no_dispatch as _no_dispatch
+from torch.utils._python_dispatch import _len_torch_dispatch_stack as _disp
 
 from tmol.database import ParameterDatabase
 from tmol.dock import ligand_dofs as _ld
@@ -73,6 +77,166 @@ from tmol_core.cache import MoveMapSignature, PoseTopologySignature, arrays_equa
 from tmol_core.pose.pose_stack import PoseStack
 
 _I64 = torch.int64
+_FLOAT_DTYPES = (torch.float32, torch.float64)
+_F32_MAX = float(torch.finfo(torch.float32).max)
+
+
+def _check_weight(value: float, name: str) -> float:
+    ok = not isinstance(value, bool) and isinstance(value, _numbers.Real)
+    if not ok or not (0.0 <= (v := float(value)) <= _F32_MAX):
+        raise ValueError(f"{name} must be a finite non-negative float, got {value!r}")
+    return v
+
+
+def _tver(t: Optional[torch.Tensor]):
+    return None if t is None else (id(t), object() if t.is_inference() else t._version)
+
+
+def _any_inf(*xs) -> bool:
+    return torch.is_inference_mode_enabled() or any(
+        isinstance(x, torch.Tensor) and x.is_inference() for x in xs
+    )
+
+
+_METAL_ATTRS = (
+    "block_type_ind block_type_ind64 "
+    "inter_residue_connections inter_residue_connections64"
+).split()
+_VIEW_SHARED = (
+    "grids live_ligand_intra score_function ligand_charges grid_atom_indices "
+    "lk_ball_grid kin_dtype cuda_graph ligand_atom_types"
+).split()
+
+
+def _freeze_opt(v, refs: list):
+    if isinstance(v, torch.Tensor):
+        refs.append(v)
+        return ("T", _tver(v), v.dtype, v.shape, v.device)
+    if isinstance(v, (int, float, bool, str, bytes, type(None))):
+        return (type(v), v)
+    if isinstance(v, dict):
+        return ("D", frozenset(_freeze_opt(p, refs) for p in v.items()))
+    if isinstance(v, (list, tuple, set, frozenset)):
+        f = tuple if isinstance(v, (list, tuple)) else frozenset
+        return (type(v), f(_freeze_opt(x, refs) for x in v))
+    refs.append(v)
+    return (type(v), id(v))
+
+
+def _cpu_contig(t: torch.Tensor) -> torch.Tensor:
+    with _no_dispatch() if _disp() else _nullcontext():
+        t = t.detach()
+        if t.is_neg() or t.is_conj():
+            t = t.resolve_neg().resolve_conj()
+        return t.contiguous()
+
+
+def _cpu_bytes(t: torch.Tensor) -> bytes:
+    c = _cpu_contig(t)
+    n = c.numel() * c.element_size()
+    return b"" if n == 0 else _ctypes.string_at(c.data_ptr(), n)
+
+
+def _tensor_sig(obj, refs: list | None = None, cpu_bytes: bool = False) -> tuple | None:
+    T = torch.Tensor
+    try:
+        items = [(k, v) for k, v in obj.__dict__.items() if isinstance(v, T)]
+        if refs is not None:
+            refs.extend(v for _, v in items)
+        return tuple(
+            (k, id(v), v._version, _charges_sig(v) if cpu_bytes else None)
+            for k, v in items
+        )
+    except RuntimeError:
+        return None
+
+
+def _charges_sig(q: torch.Tensor):
+    if q.is_inference():
+        return object()
+    if q.device.type == "cpu" and not isinstance(q, torch._subclasses.FakeTensor):
+        try:
+            return (q.dtype, q.shape, _cpu_bytes(q))
+        except RuntimeError:
+            return object()
+    return (_tver(q), q.dtype, q.shape, q.device)
+
+
+def _sf_sig(sf: Optional[ScoreFunction], refs: list):
+    if sf is None:
+        return None
+    twd = getattr(sf, "_trainable_weights", None) or {}
+    refs.extend((sf, sf._weights, *twd.values()))
+    tw = tuple((k.value, _tver(twd[k])) for k in sorted(twd, key=lambda x: x.value))
+    opts = _freeze_opt(sf.term_options, refs) if sf.term_options else ()
+    t = (sf._terms_version, sf._options_version, _tver(sf._weights))
+    return (id(sf), t, tuple(id(x) for x in sf.all_terms()), tw, opts)
+
+
+def _intra_sig(d: Optional[LiveLigandIntraData], refs: list):
+    if d is None:
+        return None
+    ps = d.ligand_pose_stack
+    ts = (d._weights, d._context_indices, ps.coords, ps.block_coord_offset64)
+    ts += (ps.block_type_ind64, ps.inter_residue_connections64)
+    refs.extend((d, ps, *ts))
+    m = (id(d), id(ps.packed_block_types), d.include_cart_bonded, id(d.param_db))
+    vs = tuple(_tver(t) for t in ts)
+    return (m, d.context_block_indices, _sf_sig(d.score_function, refs), vs)
+
+
+def _grid_sig(grids: GridSet) -> tuple | None:
+    g, o, c = grids.geometry, grids.geometry.origin, grids.geometry.ligand_com
+    if o.is_inference() or c.is_inference() or (ts := _tensor_sig(grids)) is None:
+        return None
+    h1 = (id(grids), grids.atom_type_names, grids.lk_ball_enabled)
+    h2 = (grids.lk_bridge_enabled, g.dims, g.voxel_spacing, g.max_radius)
+    return (h1, h2, id(o), o._version, id(c), c._version, ts)
+
+
+def _has_any_metal(ps: PoseStack, bti: Optional[torch.Tensor] = None) -> bool:
+    pbt = ps.packed_block_types
+    if (mset := pbt.__dict__.get("_dock_metal_set")) is None:
+        mset = frozenset(
+            i for i, bt in enumerate(pbt.active_block_types) if bt.metal_sites
+        )
+        pbt.__dict__["_dock_metal_set"] = mset
+    if not mset:
+        return False
+    b = (ps.block_type_ind64 if bti is None else bti).resolve_neg()
+    if b.device.type == "cpu" and not isinstance(b, torch._subclasses.FakeTensor):
+        return not mset.isdisjoint(_cpu_contig(b).numpy().ravel().tolist())
+    return bool(torch.isin(b, b.new_tensor(sorted(mset))).any())
+
+
+def _pose_blocks(ps: PoseStack, *, check_conns: bool = False):
+    bti, off = ps.block_type_ind64.resolve_neg(), ps.block_coord_offset64.resolve_neg()
+    np_, nb = bti.shape if bti.ndim == 2 else (-1, -1)
+    sh_ok = off.shape == bti.shape and ps.coords.ndim == 3
+    if not (sh_ok and ps.coords.shape[::2] == (np_, 3)):
+        raise ValueError("pose coords or block topology shapes do not match")
+    pbt, real, dev = ps.packed_block_types, bti >= 0, bti.device
+    n_bt, z = len(pbt.active_block_types), bti.new_zeros(1)
+    c_bti = bti.clamp(0, max(n_bt - 1, 0))
+    blk_n = torch.where(real, (pbt.n_atoms.to(dev) if n_bt else z)[c_bti], 0)
+    bad = real & ((off < 0) | (off > ps.coords.shape[1] - blk_n))
+    if bool(((bti < -1) | (bti >= n_bt) | bad).any()):
+        raise ValueError("pose block types or coordinate offsets are out of range")
+    if check_conns:
+        c = ps.inter_residue_connections64.resolve_neg()
+        if c.shape != (np_, nb, pbt.max_n_conn, 2):
+            raise ValueError("inter_residue_connections shape mismatch")
+        if c.numel() and not bool((c == -1).all()):
+            cb, ci = c[..., 0], c[..., 1]
+            n_c = torch.where(real, (pbt.n_conn.to(dev) if n_bt else z)[c_bti], 0)
+            slot = torch.arange(c.shape[2], dtype=_I64, device=dev)
+            pi = torch.arange(np_, dtype=_I64, device=dev)[:, None, None]
+            ok = (cb >= 0) & (cb < nb) & (slot < n_c[..., None])
+            dst = n_c[pi, cb.clamp(0, nb - 1)]
+            valid = ((cb == -1) & (ci == -1)) | (ok & (ci >= 0) & (ci < dst))
+            if not bool(valid.all()):
+                raise ValueError("inter_residue_connections out of range")
+    return bti, off, real, blk_n
 
 
 @dataclass(frozen=True)
@@ -96,12 +260,8 @@ class LigandVariantAtoms:
 
 
 def _build_gene_index(ps, dofs, forest, mask, dtype, lnodes=None, variants=None):
-    fn, src = (
-        (GeneIndex.build, dofs)
-        if variants is None
-        else (GeneIndex.build_union, variants)
-    )
-    return fn(ps, src, forest, mask, dtype, lnodes)
+    fn = GeneIndex.build if variants is None else GeneIndex.build_union
+    return fn(ps, dofs if variants is None else variants, forest, mask, dtype, lnodes)
 
 
 def _live_pose_tables(scorer: GridScorer) -> list[tuple[torch.Tensor, ...]]:
@@ -115,12 +275,12 @@ def _docking_site(ref_ps, ligand, param_db, flex, metal_ctx, vspace, bpad):
     lb = resolve_ligand_block(ref_ps, ligand)
     ref = released_ligand(ref_ps, lb)
     sc = tuple(validated_sidechain_blocks(ref, lb, () if flex is None else flex))
-    metals = (
-        tuple(reachable_metal_blocks(ref, lb, voxel_spacing=vspace, bbox_padding=bpad))
+    rm = (
+        reachable_metal_blocks(ref, lb, voxel_spacing=vspace, bbox_padding=bpad)
         if metal_ctx
         else ()
     )
-    complete = None
+    metals, complete = tuple(rm), None
     if metals:
         from tmol.io.details._canonical_details import _with_donor_patches
 
@@ -150,10 +310,8 @@ class ScoringBackend(ABC):
         self.ligand_block, self.param_db, self.kin_dtype = lb, param_db, kin_dtype
         self.sidechain_blocks = tuple(int(b) for b in sc)
         self.metal_blocks = tuple(int(b) for b in metals)
-        self.complete_block_types = complete
-        self._complete_on: dict = {}
-        self._single_variant_dofs: dict = {}
-        self.ligand_variant_dofs: Optional[LigandVariantDOFs] = None
+        self.complete_block_types, self._complete_on = complete, {}
+        self._single_variant_dofs, self.ligand_variant_dofs = {}, None
         self._rep_scale = 1.0
 
     def _on_complete(self, ps: PoseStack) -> PoseStack:
@@ -175,12 +333,14 @@ class ScoringBackend(ABC):
     @contextmanager
     def rep_scale(self, scale: float) -> Iterator[None]:
         """Scale ``fa_rep`` for the duration of the block (the GA packing ramp)."""
+        val = _check_weight(scale, "rep_scale")
         if type(self)._apply_rep_scale is ScoringBackend._apply_rep_scale:
             yield
             return
-        prev, self._rep_scale = self._rep_scale, float(scale)
-        self._apply_rep_scale()
+        prev = self._rep_scale
         try:
+            self._rep_scale = val
+            self._apply_rep_scale()
             yield
         finally:
             self._rep_scale = prev
@@ -229,18 +389,11 @@ class ExactBackend(ScoringBackend):
     ) -> None:
         if kin_dtype not in (None, torch.float32, torch.float64):
             raise ValueError("kin_dtype must be torch.float32 or torch.float64")
-        self._init_common(
-            ligand_block,
-            param_db,
-            kin_dtype,
-            sidechain_blocks,
-            metal_blocks,
-            complete_block_types,
-        )
+        args = (ligand_block, param_db, kin_dtype, sidechain_blocks, metal_blocks)
+        self._init_common(*args, complete_block_types)
         self.value_only_line_search = value_only_line_search
         self._score_functions: dict[torch.device, ScoreFunction] = {}
-        self._base_weights: dict = {}
-        self._metal_weight: Optional[float] = None
+        self._base_weights, self._metal_weight = {}, None
 
     @classmethod
     def from_pose_stack(
@@ -257,21 +410,16 @@ class ExactBackend(ScoringBackend):
         value_only_line_search: bool = False,
     ) -> "ExactBackend":
         """Build an exact continuous backend for one ligand of a complex."""
-        _, lb, sc, metals, complete = _docking_site(
-            reference_pose_stack,
-            ligand,
-            param_db,
-            flexible_residues,
-            metal_context,
-            voxel_spacing,
-            bbox_padding,
+        site = (reference_pose_stack, ligand, param_db, flexible_residues)
+        _, lb, sc, metals, comp = _docking_site(
+            *site, metal_context, voxel_spacing, bbox_padding
         )
         return cls(
             lb,
             param_db=param_db,
             sidechain_blocks=sc,
             metal_blocks=metals,
-            complete_block_types=complete,
+            complete_block_types=comp,
             kin_dtype=kin_dtype,
             value_only_line_search=value_only_line_search,
         )
@@ -295,18 +443,15 @@ class ExactBackend(ScoringBackend):
                 st: float(beta.get_weight(st))
                 for st in (ScoreType.fa_ljrep, ScoreType.metal_coordination)
             }
-            self._score_functions[dev] = sfxn
             self._apply_weights(sfxn)
+            self._score_functions[dev] = sfxn
         return sfxn
 
     def _apply_weights(self, sfxn: ScoreFunction) -> None:
-        bw = self._base_weights
+        bw, mw = self._base_weights, self._metal_weight
         sfxn.set_weight(ScoreType.fa_ljrep, bw[ScoreType.fa_ljrep] * self._rep_scale)
-        mw = self._metal_weight
-        sfxn.set_weight(
-            ScoreType.metal_coordination,
-            bw[ScoreType.metal_coordination] if mw is None else mw,
-        )
+        mc = ScoreType.metal_coordination
+        sfxn.set_weight(mc, bw[mc] if mw is None else mw)
 
     def _apply_rep_scale(self) -> None:
         for sfxn in self._score_functions.values():
@@ -314,8 +459,30 @@ class ExactBackend(ScoringBackend):
 
     def set_metal_term(self, pose_stack: PoseStack, weight: float) -> None:
         """Score the ligand's metal bonds at ``weight``."""
-        self._metal_weight = float(weight)
-        self._apply_rep_scale()
+        with torch.inference_mode(False):
+            val, prev = _check_weight(weight, "metal weight"), self._metal_weight
+            saved = [
+                (
+                    sf,
+                    sf._weights.clone(),
+                    dict(sf._trainable_weights),
+                    list(sf._by_channel),
+                )
+                for sf in self._score_functions.values()
+            ]
+            try:
+                self._metal_weight = val
+                self._apply_rep_scale()
+            except Exception:
+                self._metal_weight = prev
+                for sf, wb, tw, bc in saved:
+                    sf._weights.copy_(wb)
+                    sf._trainable_weights = tw
+                    if any(a is not b for a, b in zip(sf._by_channel, bc)):
+                        sf._by_channel[:] = bc
+                        sf._invalidate_terms()
+                    sf._weights_tensor = None
+                raise
 
     def set_ligand_variants(
         self, variants: "LigandVariantDOFs", pose_stack: PoseStack
@@ -355,19 +522,16 @@ class ExactBackend(ScoringBackend):
         """Run docking-DOF minimization and return optimizer-authored genes."""
         ps, dofs = pose_stack, docking_dofs
         variants = self._minimized_variants(ps, dofs)
-        if variants is None:
-            ff, mm = dofs.fold_forest, dofs.move_map
-        else:
-            ff, mm = per_pose_fold_forest_and_move_map(
+        ff, mm = (
+            (dofs.fold_forest, dofs.move_map)
+            if variants is None
+            else per_pose_fold_forest_and_move_map(
                 ps, dofs.ligand_block, sidechain_blocks=dofs.sidechain_blocks
             )
-        kf = _build_kinforest_network(
-            ps,
-            self._score_function(ps.device),
-            ff,
-            mm,
-            kin_dtype=self.kin_dtype or ps.coords.dtype,
         )
+        dt = self.kin_dtype or ps.coords.dtype
+        sf = self._score_function(ps.device)
+        kf = _build_kinforest_network(ps, sf, ff, mm, kin_dtype=dt)
         if initial_raw_dofs is not None:
             kf._set_initial_dofs(initial_raw_dofs)
         kw = {"value_only_line_search": self.value_only_line_search}
@@ -377,11 +541,9 @@ class ExactBackend(ScoringBackend):
         minimized.coords = minimized.coords.detach()
         raw = kf.full_dofs.detach().clone()
         raw.reshape(-1)[kf._dof_flat_idx] = kf.masked_dofs.detach()
-        gi = _build_gene_index(
-            ps, dofs, kf.kin_module.kmd.forest, kf.dof_mask, raw.dtype, None, variants
-        )
+        f = kf.kin_module.kmd.forest
+        gi = _build_gene_index(ps, dofs, f, kf.dof_mask, raw.dtype, None, variants)
         genes = gi.genes_from_raw_dofs(raw).to(dtype=ps.coords.dtype).detach()
-        del raw
         return MinimizationResult(minimized, genes, kf.masked_dofs.detach().clone())
 
 
@@ -417,14 +579,13 @@ class _LightweightGridObjective:
         self.kintree = kin.kinforest
 
         self.dof_flat_idx, width = self._freed_dofs(ps)
-        self.segment_ids = (
-            (
-                self.forest.id[self.dof_flat_idx // self.dof_mask.shape[1]]
-                // ps.max_n_pose_atoms
-            ).long()
-            if width is None
-            else torch.arange(ps.n_poses, device=dev).repeat_interleave(width)
-        )
+        if width is None:
+            nid = self.dof_flat_idx // self.dof_mask.shape[1]
+            self.segment_ids = (self.forest.id[nid] // ps.max_n_pose_atoms).long()
+        else:
+            self.segment_ids = torch.arange(ps.n_poses, device=dev).repeat_interleave(
+                width
+            )
         if bool((self.segment_ids < 0).any()):
             raise ValueError("root node DOFs cannot be minimized")
         n_nodes = int(self.forest.id.shape[0])
@@ -435,17 +596,10 @@ class _LightweightGridObjective:
         self.sidechain_nodes, self.sidechain_atom_indices = (
             _ld._sidechain_coordinate_indices(ps, dofs, self.forest, id_to_node=id2n)
         )
-        mn = (
-            torch.cat(
-                [
-                    self.ligand_nodes if b == lb else bnodes(b)
-                    for b in range(ps.max_n_blocks)
-                ],
-                dim=1,
-            )
-            if backend.sidechain_blocks or backend.metal_blocks
-            else self.ligand_nodes
-        )
+        mn = self.ligand_nodes
+        if backend.sidechain_blocks or backend.metal_blocks:
+            blks = [mn if b == lb else bnodes(b) for b in range(ps.max_n_blocks)]
+            mn = torch.cat(blks, dim=1)
         self.movable_nodes, self.movable_present = mn, mn >= 0
         self.movable_all_present = bool(self.movable_present.all())
         self.ligand_all_present = (
@@ -455,34 +609,28 @@ class _LightweightGridObjective:
         )
         self._gene_index: Optional[GeneIndex] = None
         if not self.movable_all_present:
-            self.movable_present_flat = (
-                self.movable_present.reshape(-1).nonzero().flatten()
-            )
-            self.movable_present_nodes = mn.reshape(-1)[self.movable_present_flat]
+            pf = self.movable_present.flatten().nonzero().view(-1)
+            self.movable_present_flat = pf
+            self.movable_present_nodes = mn.reshape(-1)[pf]
         self._movable_nodes_clamped = mn.clamp(min=0)
         self._movable_nodes_flat = mn.reshape(-1)
+        seq = torch.arange(1, n_nodes, dtype=mn.dtype, device=mn.device)
         contig = (
             self.movable_all_present
             and mn.numel() == n_nodes - 1
-            and bool(
-                torch.equal(
-                    self._movable_nodes_flat,
-                    torch.arange(1, n_nodes, dtype=mn.dtype, device=mn.device),
-                )
-            )
+            and bool(torch.equal(self._movable_nodes_flat, seq))
         )
         self._movable_contiguous_1_to_n = contig
         self._coord_grad_buf: Optional[torch.Tensor] = (
             torch.zeros((n_nodes, 3), dtype=kin_dtype, device=dev) if contig else None
         )
         tpl = self._build_batched_kin_template(ps)
-        if tpl is None:
-            self._forward, self._deriv = _cops._forward_with_ht_op, _cops._kin_deriv_op
-            fwd, bwd, tail = self.scan_f, self.scan_b, ()
-        else:
-            self._forward = _cops._forward_with_ht_batched_op
-            self._deriv = _cops._kin_deriv_batched_op
-            fwd, bwd, tail = tpl
+        fwd, bwd, tail = (self.scan_f, self.scan_b, ()) if tpl is None else tpl
+        self._forward, self._deriv = (
+            (_cops._forward_with_ht_op, _cops._kin_deriv_op)
+            if tpl is None
+            else (_cops._forward_with_ht_batched_op, _cops._kin_deriv_batched_op)
+        )
         self._forward_args = (*fwd, self.kintree, *tail)
         self._deriv_args = (*bwd, self.kintree, *tail)
 
@@ -493,15 +641,12 @@ class _LightweightGridObjective:
             return None
         app = (nn - 1) // np_
         limit = 128 if self.kin_dtype == torch.float32 else 64
-        if not (0 < app <= limit) or int(self.kintree[0, 1].item()) != int(
-            NodeType.root
-        ):
+        if not (0 < app <= limit) or int(self.kintree[0, 1]) != int(NodeType.root):
             return None
-        fwd = self._extract_uniform_scan_template(*self.scan_f, np_, app, False)
-        if fwd is None:
-            return None
-        bwd = self._extract_uniform_scan_template(*self.scan_b, np_, app, True)
-        return None if bwd is None else (fwd, bwd, (np_, app))
+        if fwd := self._extract_uniform_scan_template(*self.scan_f, np_, app, False):
+            bwd = self._extract_uniform_scan_template(*self.scan_b, np_, app, True)
+            return None if bwd is None else (fwd, bwd, (np_, app))
+        return None
 
     @staticmethod
     def _extract_uniform_scan_template(
@@ -522,17 +667,13 @@ class _LightweightGridObjective:
             gn = nodes[ns:ne].reshape(n_poses, pnn)
             gs = scans[ss:se].reshape(n_poses, psc)
             s0 = gs[0]
-            if int(s0[0].item()) != 0 or not torch.equal(
-                gs, s0[None] + (pidx * pnn)[:, None]
-            ):
+            if int(s0[0]) != 0 or not torch.equal(gs, s0[None] + (pidx * pnn)[:, None]):
                 return None
             n0 = torch.where(gn[0] == 0, gn[0], gn[0] - shift0)
-            exp = torch.where(
-                n0[None] == 0, n0[None], n0[None] + (prow * atoms_per_pose)[:, None]
-            )
-            if bool(((n0 < 0) | (n0 > atoms_per_pose)).any()) or not torch.equal(
-                gn, exp
-            ):
+            sh = (prow * atoms_per_pose)[:, None]
+            exp = torch.where(n0[None] == 0, n0[None], n0[None] + sh)
+            bad = (n0 < 0) | (n0 > atoms_per_pose)
+            if bool(bad.any()) or not torch.equal(gn, exp):
                 return None
             nparts.append(n0)
             sparts.append(s0)
@@ -568,14 +709,12 @@ class _LightweightGridObjective:
         return torch.cat(padded), w
 
     def _forward_kinematics(self, masked_dofs: torch.Tensor):
-        if masked_dofs.shape != self.initial_masked_dofs.shape:
+        exp = self.initial_masked_dofs.shape
+        if masked_dofs.shape != exp:
             raise ValueError(
-                f"masked DOFs have shape {tuple(masked_dofs.shape)}; "
-                f"expected {tuple(self.initial_masked_dofs.shape)}"
+                f"masked DOFs have shape {tuple(masked_dofs.shape)}; expected {tuple(exp)}"
             )
-        self.full_dofs.reshape(-1).index_copy_(
-            0, self.dof_flat_idx, masked_dofs.detach()
-        )
+        self.full_dofs.view(-1).index_copy_(0, self.dof_flat_idx, masked_dofs.detach())
         return self._forward(self.full_dofs, *self._forward_args)
 
     def energy_and_gradient(
@@ -588,9 +727,8 @@ class _LightweightGridObjective:
                 if self._movable_contiguous_1_to_n
                 else kc[self._movable_nodes_clamped]
             )
-            energies, grads = self.backend._score_ligand_coordinates_with_gradients(
-                mcoords
-            )
+            be = self.backend
+            energies, grads = be._score_ligand_coordinates_with_gradients(mcoords)
             fg = grads.reshape(-1, 3)
             if self._movable_contiguous_1_to_n:
                 cgrads = self._coord_grad_buf
@@ -618,9 +756,8 @@ class _LightweightGridObjective:
                 )
             src = initial_raw_dofs.detach().to(dtype=self.kin_dtype)
         else:
-            src = _ld._inverse_dofs_from_forest(
-                pose_stack, self.forest, self.kin_dtype
-            ).detach()
+            inv = _ld._inverse_dofs_from_forest(pose_stack, self.forest, self.kin_dtype)
+            src = inv.detach()
         self.full_dofs.copy_(src)
         del src
         self.initial_masked_dofs = self.full_dofs.reshape(-1)[self.dof_flat_idx]
@@ -639,20 +776,12 @@ class _LightweightGridObjective:
                 sidechain_atom_indices=self.sidechain_atom_indices,
             )
             if self._gene_index is None:
+                a = (ps, self.docking_dofs, self.forest, self.dof_mask)
                 self._gene_index = _build_gene_index(
-                    ps,
-                    self.docking_dofs,
-                    self.forest,
-                    self.dof_mask,
-                    self.full_dofs.dtype,
-                    self.ligand_nodes,
-                    self.variants,
+                    *a, self.full_dofs.dtype, self.ligand_nodes, self.variants
                 )
-            genes = (
-                self._gene_index.genes_from_raw_dofs(self.full_dofs)
-                .to(dtype=ps.coords.dtype)
-                .detach()
-            )
+            genes = self._gene_index.genes_from_raw_dofs(self.full_dofs)
+            genes = genes.to(dtype=ps.coords.dtype).detach()
         return MinimizationResult(
             attrs.evolve(ps, coords=coords), genes, masked_dofs.detach().clone()
         )
@@ -671,19 +800,31 @@ def variant_docking_dofs(
     return repeat_docking_dofs(backend._single_variant_dofs[key], n_poses)
 
 
-def _write_into(buffers: Optional[tuple], values: Optional[tuple]) -> Optional[tuple]:
+def _same_bufs(buffers: Optional[tuple], values: Optional[tuple]) -> bool:
+    if buffers is None or values is None or len(buffers) != len(values):
+        return False
+    return all(
+        (b.shape, b.dtype, b.device) == (v.shape, v.dtype, v.device)
+        for b, v in zip(buffers, values)
+    )
+
+
+def _write_into(
+    buffers: Optional[tuple], values: Optional[tuple], *, atomic: bool = False
+) -> Optional[tuple]:
     """Copy into matching buffers, otherwise return ``values``."""
-    if (
-        values is None
-        or buffers is None
-        or len(buffers) != len(values)
-        or any(
-            b.shape != v.shape or b.dtype != v.dtype for b, v in zip(buffers, values)
-        )
-    ):
+    if not _same_bufs(buffers, values):
         return values
-    for b, v in zip(buffers, values):
-        b.copy_(v)
+    done = []
+    try:
+        for b, v in zip(buffers, values):
+            if atomic:
+                done.append((b, b.clone()))
+            b.copy_(v)
+    except Exception:
+        for b, o in reversed(done):
+            b.copy_(o)
+        raise
     return buffers
 
 
@@ -705,7 +846,7 @@ class _PopulationMinimizer:
         pose_stack: PoseStack,
         docking_dofs: LigandDockingDOFs,
         kin_dtype: torch.dtype,
-        pose_objective: Optional[_LightweightGridObjective] = None,
+        pose_objective: _LightweightGridObjective,
     ) -> None:
         ps, cuda = pose_stack, pose_stack.device.type == "cuda"
         nt, np_ = (4 if cuda else 2), ps.n_poses
@@ -729,16 +870,11 @@ class _PopulationMinimizer:
             cvars = merge_ligand_variant_dofs(
                 dofs, cands.packed_block_types.active_block_types, cands.device
             )
-        cdofs = (
-            select_docking_dofs(docking_dofs, crows)
-            if cvars is None
-            else cvars.reference
-        )
-        craw = None
-        if pose_objective is not None:
-            fd = pose_objective.full_dofs
-            craw = fd.new_empty((1 + nt * (fd.shape[0] - 1), fd.shape[1]))
-            _tile_fixed_dofs(craw, fd, np_, nt, pm)
+        dd = docking_dofs
+        cdofs = select_docking_dofs(dd, crows) if cvars is None else cvars.reference
+        fd = pose_objective.full_dofs
+        craw = fd.new_empty((1 + nt * (fd.shape[0] - 1), fd.shape[1]))
+        _tile_fixed_dofs(craw, fd, np_, nt, pm)
         obj = self.objective = _LightweightGridObjective(
             backend, cands, cdofs, kin_dtype, craw, variants=cvars
         )
@@ -747,14 +883,7 @@ class _PopulationMinimizer:
             and np_ % scorer._type_table.size(0) == 0
             and all(np_ % tbls[0].size(0) == 0 for tbls in _live_pose_tables(scorer))
         )
-        robj = (
-            pose_objective
-            or _LightweightGridObjective(
-                backend, ps, docking_dofs, kin_dtype, None, backend.ligand_variant_dofs
-            )
-            if can_reset
-            else None
-        )
+        robj = pose_objective if can_reset else None
         self.reset_objective, self.n_trials = robj, nt
         shp = (np_, nt) if pm else (nt, np_)
 
@@ -780,13 +909,8 @@ class _PopulationMinimizer:
         self, fixed_dofs: torch.Tensor, x0: torch.Tensor, max_iter: int
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """Minimize freed DOFs ``x0`` given the population’s raw ``fixed_dofs``."""
-        _tile_fixed_dofs(
-            self.objective.full_dofs,
-            fixed_dofs,
-            x0.size(0),
-            self.n_trials,
-            self.pose_major,
-        )
+        args = (x0.size(0), self.n_trials, self.pose_major)
+        _tile_fixed_dofs(self.objective.full_dofs, fixed_dofs, *args)
         robj = self.reset_objective
         if robj is not None and robj.full_dofs.data_ptr() != fixed_dofs.data_ptr():
             robj.full_dofs.copy_(fixed_dofs)
@@ -830,14 +954,8 @@ class GridBackend(ScoringBackend):
         lk_ball_grid: bool = False,
         cuda_graph: bool = True,
     ) -> None:
-        self._init_common(
-            ligand_block,
-            param_db,
-            kin_dtype,
-            sidechain_blocks,
-            metal_blocks,
-            complete_block_types,
-        )
+        args = (ligand_block, param_db, kin_dtype, sidechain_blocks, metal_blocks)
+        self._init_common(*args, complete_block_types)
         self.grids, self.ligand_atom_types = grids, tuple(ligand_atom_types)
         self.ligand_charges = ligand_charges.detach().to("cpu", torch.float64)
         self.live_hbond, self.live_ligand_intra = live_hbond, live_ligand_intra
@@ -848,11 +966,65 @@ class GridBackend(ScoringBackend):
         self.movable_n_atoms = movable_n_atoms or len(ligand_atom_types)
         self._candidate_variant_cache, self.ligand_variants = {}, {}
         self._minimizers, self._scorers, self._atom_index_cache = {}, {}, {}
-        self._pose_atom_state = self._pose_intra_state = None
-        self._packed_ligand_variants = self._ligand_variant_rows_cache = None
+        self._pose_atom_state = self._pose_intra_state = self._search_view = None
+        self._saved_view_key = self._packed_ligand_variants = None
+        self._ligand_variant_rows_cache = self._active_scorer = None
+        self._metal_render, self._grids_sig, self._charges_sig = 0, None, None
+        with torch.inference_mode(False):
+            lp = ((live_hbond, "variant_sites"), (live_lk_ball, "variant_waters"))
+            self._base_live_tables = tuple(
+                (
+                    tuple(t.clone() for t in d._pose_tables())
+                    if d and getattr(d, a)
+                    else None
+                )
+                for d, a in lp
+            )
+        self._clear_metal()
+
+    def _clear_metal(self) -> None:
         self._metal_module = self._metal_stack = self._metal_shape = None
         self._metal_index = self._metal_present = None
-        self._metal_n_poses = self._metal_render = 0
+        self._metal_n_poses, self._metal_max_atoms, self._metal_weight = 0, 0, 0.0
+
+    def _is_plain_view(self) -> bool:
+        return not (self._metal_module or self.ligand_variants or self._pose_atom_state)
+
+    def _live_pair_sig(self, refs: list) -> tuple:
+        out = []
+        for d in (self.live_hbond, self.live_lk_ball):
+            if d is None:
+                out.append(None)
+                continue
+            refs.append(d)
+            ts = _tensor_sig(d, refs, cpu_bytes=True)
+            out.append(object() if ts is None else (id(d), d.n_ligand_atoms, ts))
+        return tuple(out)
+
+    def _view_key(self, refs: list | None = None) -> tuple:
+        r = [] if refs is None else refs
+        gs, q = _grid_sig(self.grids), self.ligand_charges
+        r.extend((self.grids, q, self.grid_atom_indices))
+        cfg = (self.lk_ball_grid, self.kin_dtype, self.cuda_graph)
+        qsig = (id(q), _charges_sig(q), _tver(self.grid_atom_indices))
+        return (
+            object() if gs is None else gs,
+            *self._live_pair_sig(r),
+            _intra_sig(self.live_ligand_intra, r),
+            (*cfg, self.ligand_atom_types),
+            qsig,
+            _sf_sig(self.score_function, r),
+        )
+
+    def _cache_search_view(self, sb: "GridBackend") -> None:
+        if not (svk := sb._saved_view_key) or torch.is_inference_mode_enabled():
+            return
+        if any(getattr(sb, a) is not getattr(self, a) for a in _VIEW_SHARED):
+            return
+        refs, srefs = [], []
+        key = self._view_key(refs)
+        if svk[:2] == (key, sb._live_pair_sig(srefs)):
+            self._search_view = (key, sb, tuple(refs))
 
     def search_view(
         self, pose_stack: PoseStack
@@ -862,13 +1034,51 @@ class GridBackend(ScoringBackend):
         sources, compact_sc, _ = movable_block_mapping(
             ps, self.ligand_block, self.sidechain_blocks, self.metal_blocks
         )
-        return _compact_pose(ps, sources), self.for_ligand_block(0), compact_sc
+        refs: list = []
+        key, sv = self._view_key(refs), self._search_view
+        self._search_view = None
+        if (
+            sv is not None
+            and sv[0] == key
+            and sv[1]._is_plain_view()
+            and self._is_plain_view()
+            and all(getattr(sv[1], a) is getattr(self, a) for a in _VIEW_SHARED)
+            and sv[1]._saved_view_key is not None
+            and sv[1]._saved_view_key[:2] == (key, sv[1]._live_pair_sig([]))
+        ):
+            sb = sv[1]
+            if sb._rep_scale != self._rep_scale:
+                sb._rep_scale = self._rep_scale
+                sb._apply_rep_scale()
+        else:
+            sb, srefs = self.for_ligand_block(0), []
+            skey = sb._live_pair_sig(srefs)
+            sb._saved_view_key = (key, skey, tuple(refs), tuple(srefs))
+        return _compact_pose(ps, sources), sb, compact_sc
 
     def for_ligand_block(self, ligand_block: int) -> "GridBackend":
         """Return a lightweight view targeting another ligand block index."""
-        out = copy.copy(self)
-        out.ligand_block = ligand_block
-        return out
+        with torch.inference_mode(False):
+            self._check_grids()
+            out = copy.copy(self)
+            out.ligand_block = ligand_block
+            out._search_view = out._saved_view_key = out._active_scorer = None
+            out._packed_ligand_variants = out._ligand_variant_rows_cache = None
+            out._minimizers, out._scorers = {}, {}
+            out._atom_index_cache, out._candidate_variant_cache = {}, {}
+            for a in ("live_hbond", "live_lk_ball"):
+                if (d := getattr(self, a)) is not None:
+                    fs = {n: getattr(d, n).clone() for n in d._variant_fields}
+                    setattr(out, a, replace(d, **fs))
+            for a in ("_complete_on", "_single_variant_dofs", "ligand_variants"):
+                setattr(out, a, dict(getattr(self, a)))
+            for a in ("_pose_atom_state", "_pose_intra_state"):
+                if (v := getattr(self, a)) is not None:
+                    setattr(out, a, tuple(t.clone() for t in v))
+            if self._metal_stack and self._metal_module:
+                out._clear_metal()
+                out.set_metal_term(self._metal_stack, self._metal_weight)
+            return out
 
     @staticmethod
     def pocket_grids(
@@ -900,19 +1110,18 @@ class GridBackend(ScoringBackend):
             device = "cuda" if torch.cuda.is_available() else "cpu"
         ctx = sidechain_context_blocks(pose_stack, blk, flex)
         excl = tuple(sorted({*flex, *ctx, *(int(b) for b in extra_excluded_blocks)}))
-        extra = {"_shared": _shared} if _shared is not None else {}
         return build_grid(
             pose_stack,
             tuple(sorted(set(atom_types))),
             param_db,
             ligand_name3=bt.name3,
-            voxel_spacing=voxel_spacing,
-            bbox_padding=bbox_padding,
             build_lk_ball=lk_ball_grid,
             score_function=score_function,
             excluded_receptor_blocks=excl,
+            voxel_spacing=voxel_spacing,
+            bbox_padding=bbox_padding,
             device=device,
-            **extra,
+            _shared=_shared,
         )
 
     @classmethod
@@ -936,14 +1145,9 @@ class GridBackend(ScoringBackend):
         metal_context: bool = True,
     ) -> "GridBackend":
         """Build the receptor grid and live terms for one ligand of a complex."""
+        site = (reference_pose_stack, ligand, param_db, flexible_residues)
         ref, lb, sc, metals, complete = _docking_site(
-            reference_pose_stack,
-            ligand,
-            param_db,
-            flexible_residues,
-            metal_context,
-            voxel_spacing,
-            bbox_padding,
+            *site, metal_context, voxel_spacing, bbox_padding
         )
         pbt = ref.packed_block_types
         bt = pbt.active_block_types[int(ref.block_type_ind64[0, lb])]
@@ -956,9 +1160,7 @@ class GridBackend(ScoringBackend):
             csc = tuple(i for i, b in enumerate(moving.source_blocks) if b in flex)
             mdofs = build_ligand_docking_dofs(mp, 0, sidechain_blocks=csc)
             forest = PoseStackKinematicsModule(mp, mdofs.fold_forest).kmd.forest
-            sc_idx = _ld._sidechain_coordinate_indices(mp, mdofs, forest)[1][0].to(
-                "cpu"
-            )
+            sc_idx = _ld._sidechain_coordinate_indices(mp, mdofs, forest)[1][0].cpu()
             query = gatoms = torch.cat((query, sc_idx)).contiguous()
         stypes = [int(ref.block_type_ind64[0, b]) for b in moving.source_blocks]
         mtypes = [pbt.active_block_types[i] for i in stypes]
@@ -967,18 +1169,19 @@ class GridBackend(ScoringBackend):
         met_types = ligand_metal_atom_types(bt, param_db.chemical) if metals else ()
         shared = _SharedReceptorTerms(moving=moving)
         if grids is None:
+            at = (*ltypes, *met_types, *extra_atom_types)
             grids = cls.pocket_grids(
                 ref,
                 lb,
                 param_db,
-                atom_types=(*ltypes, *met_types, *extra_atom_types),
+                atom_types=at,
+                lk_ball_grid=lk_ball_grid,
+                score_function=score_function,
                 flexible_residues=sc,
                 extra_excluded_blocks=metals,
                 device=grid_device,
                 voxel_spacing=voxel_spacing,
                 bbox_padding=bbox_padding,
-                lk_ball_grid=lk_ball_grid,
-                score_function=score_function,
                 _shared=shared,
             )
         else:
@@ -990,169 +1193,256 @@ class GridBackend(ScoringBackend):
         charges = torch.cat(
             [pbt.elec_partial_charge[i, : t.n_atoms] for i, t in zip(stypes, mtypes)]
         )[query.to(pbt.elec_partial_charge.device)]
-        common = dict(sidechain_blocks=sc, extra_blocks=metals)
         lam = None if complete is None else ligand_variant_atom_maps(ref, lb)
-        rec_kw = dict(
-            **common, movable_atoms=gatoms, ligand_atom_maps=lam, _shared=shared
+        rkw = dict(
+            sidechain_blocks=sc,
+            extra_blocks=metals,
+            movable_atoms=gatoms,
+            ligand_atom_maps=lam,
+            _shared=shared,
         )
+        intra = build_live_ligand_intra_data(
+            ref,
+            lb,
+            param_db,
+            score_function=score_function,
+            sidechain_blocks=sc,
+            extra_blocks=metals,
+        )
+        hb = build_live_hbond_data(ref, lb, param_db, **rkw)
+        lk = build_live_lk_ball_data(ref, lb, param_db, **rkw)
         return cls(
             grids,
             lb,
             ltypes,
             charges,
+            live_hbond=hb,
+            live_ligand_intra=intra,
+            live_lk_ball=lk,
             param_db=param_db,
             kin_dtype=kin_dtype,
-            live_hbond=build_live_hbond_data(ref, lb, param_db, **rec_kw),
-            live_ligand_intra=build_live_ligand_intra_data(
-                ref, lb, param_db, score_function=score_function, **common
-            ),
-            live_lk_ball=build_live_lk_ball_data(ref, lb, param_db, **rec_kw),
             lk_ball_grid=lk_ball_grid,
             score_function=score_function,
             sidechain_blocks=sc,
+            cuda_graph=cuda_graph,
             context_blocks=ctx,
             metal_blocks=metals,
             complete_block_types=complete,
             grid_atom_indices=gatoms,
             movable_n_atoms=moving.n_atoms,
-            cuda_graph=cuda_graph,
         )
 
-    def _sync_scorer(self, scorer: GridScorer) -> GridScorer:
-        scorer.set_pose_atom_state(*(self._pose_atom_state or (None,)))
-        scorer.set_intra_topology(*(self._pose_intra_state or (None,)))
+    def _sync_scorer(self, scorer: GridScorer, *, sync_live: bool = True) -> GridScorer:
+        with torch.inference_mode(False):
+            if sync_live:
+                hb, lk = self.live_hbond, self.live_lk_ball
+                if scorer.live_hbond is not None and hb and hb.variant_sites:
+                    scorer.live_hbond._set_variant_tables(hb._pose_tables())
+                if scorer.live_lk_ball is not None and lk and lk.variant_waters:
+                    scorer.live_lk_ball._set_pose_tables(
+                        lk._pose_tables(), scorer._grid_slot_of
+                    )
+            scorer.set_pose_atom_state(*(self._pose_atom_state or (None,)))
+            scorer.set_intra_topology(*(self._pose_intra_state or (None,)))
         return scorer
+
+    def _check_grids(self) -> bool:
+        d = self.grids.__dict__
+        if (sig := _grid_sig(self.grids)) is None:
+            self._scorers.clear()
+            for k in ("_device_copies", "_device_copies_sig"):
+                d.pop(k, None)
+            return False
+        if d.get("_device_copies_sig") != sig:
+            d.pop("_device_copies", None)
+            d["_device_copies_sig"] = sig
+        if self._grids_sig is None:
+            self._grids_sig = sig
+        elif sig != self._grids_sig:
+            self._scorers.clear()
+            self._grids_sig = sig
+        qsig = _charges_sig(self.ligand_charges)
+        if self._charges_sig is None:
+            self._charges_sig = qsig
+        elif qsig != self._charges_sig:
+            self._charges_sig = qsig
+            with torch.inference_mode(False):
+                q = self.ligand_charges.detach()
+                for s in self._scorers.values():
+                    s._charges = q.to(s.device, s._charges.dtype).clone()
+                    self._sync_scorer(s, sync_live=False)
+        return True
 
     def _scorer(self, device: torch.device, dtype: torch.dtype) -> GridScorer:
         """Return the cached grid scorer for ``(device, dtype)``."""
+        cache_ok = self._check_grids()
         key = (dev := torch.device(device), dtype)
         if (scorer := self._scorers.get(key)) is None:
-            scorer = GridScorer(
-                self.grids,
-                self.ligand_atom_types,
-                self.ligand_charges,
-                device=device,
-                dtype=dtype,
-                score_function=self.score_function
-                or beta2016_score_function(device=dev),
-                live_hbond=self.live_hbond,
-                live_lk_ball=self.live_lk_ball,
-                live_ligand_intra=self.live_ligand_intra,
-                lk_ball_grid=self.lk_ball_grid,
-                grid_atoms=self.grid_atom_indices,
-            )
-            scorer.set_rep_scale(self._rep_scale)
-            self._scorers[key] = scorer
-        return self._sync_scorer(scorer)
+            with torch.inference_mode(False):
+                g = self.grids if cache_ok else self.grids.to(dev, dtype)
+                sf = self.score_function or beta2016_score_function(device=dev)
+                scorer = GridScorer(
+                    g,
+                    self.ligand_atom_types,
+                    self.ligand_charges.detach().clone(),
+                    live_hbond=self.live_hbond,
+                    live_lk_ball=self.live_lk_ball,
+                    live_ligand_intra=self.live_ligand_intra,
+                    lk_ball_grid=self.lk_ball_grid,
+                    grid_atoms=self.grid_atom_indices,
+                    device=device,
+                    dtype=dtype,
+                    score_function=sf,
+                )
+                scorer.set_rep_scale(self._rep_scale)
+            if cache_ok:
+                self._scorers[key] = scorer
+            return self._sync_scorer(scorer, sync_live=False)
+        if self._pose_atom_state or self._pose_intra_state:
+            return self._sync_scorer(scorer, sync_live=False)
+        return scorer
 
     def set_ligand_variants(
         self, variants: "LigandVariantDOFs", pose_stack: PoseStack
     ) -> None:
         """Register the block types a search can give this ligand."""
-        _setup_scoring_parameters(pose_stack, self.param_db)
-        self.ligand_variant_dofs = variants
-        pbt, to_grid = pose_stack.packed_block_types, self.grids.atom_type_to_grid
-        n_lig = len(variants.atom_names)
-        if n_lig > len(self.ligand_atom_types):
-            raise ValueError("ligand variants are wider than the grid-scored atoms")
-        n_other, dev = len(self.ligand_atom_types) - n_lig, pose_stack.device
-        self.ligand_variants.clear()
-        for idx in sorted(variants.dofs):
-            bt, local = pbt.active_block_types[idx], variants.atom_map[idx].to("cpu")
-            types, charges = list(self.ligand_atom_types), self.ligand_charges.clone()
-            for slot, atom in enumerate(local.tolist()):
-                if atom >= 0:
-                    types[slot] = bt.atoms[atom].atom_type
-                    charges[slot] = pbt.elec_partial_charge[idx, atom]
-            if missing := sorted(set(types) - set(to_grid)):
-                raise ValueError(f"grids lack the ligand atom types {missing}")
-            ones = torch.ones(n_other, dtype=torch.bool, device=local.device)
-            pres = torch.cat((local >= 0, ones))
-            self.ligand_variants[idx] = LigandVariantAtoms(
-                local.to(dev),
-                torch.tensor([to_grid[t] for t in types], dtype=_I64, device=dev),
-                charges.to(dev),
-                pres.to(dev),
-            )
+        with torch.inference_mode(False):
+            _setup_scoring_parameters(pose_stack, self.param_db)
+            pbt, to_grid = pose_stack.packed_block_types, self.grids.atom_type_to_grid
+            n_lig = len(variants.atom_names)
+            if n_lig > len(self.ligand_atom_types):
+                raise ValueError("ligand variants are wider than the grid-scored atoms")
+            n_other, dev = len(self.ligand_atom_types) - n_lig, pose_stack.device
+            new_vars: dict[int, LigandVariantAtoms] = {}
+            for idx in sorted(variants.dofs):
+                bt = pbt.active_block_types[idx]
+                local = variants.atom_map[idx].to("cpu").clone()
+                types = list(self.ligand_atom_types)
+                charges = self.ligand_charges.clone()
+                for slot, atom in enumerate(local.tolist()):
+                    if atom >= 0:
+                        types[slot] = bt.atoms[atom].atom_type
+                        charges[slot] = pbt.elec_partial_charge[idx, atom]
+                if missing := sorted(set(types) - set(to_grid)):
+                    raise ValueError(f"grids lack the ligand atom types {missing}")
+                ones = torch.ones(n_other, dtype=torch.bool, device=local.device)
+                pres = torch.cat((local >= 0, ones))
+                new_vars[idx] = LigandVariantAtoms(
+                    local.to(dev),
+                    torch.tensor([to_grid[t] for t in types], dtype=_I64, device=dev),
+                    charges.to(dev),
+                    pres.to(dev),
+                )
+            self.ligand_variant_dofs, self.ligand_variants = variants, new_vars
+            self._atom_index_cache, self._candidate_variant_cache = {}, {}
+            self._packed_ligand_variants = self._ligand_variant_rows_cache = None
 
     def set_metal_term(self, pose_stack: PoseStack, weight: float) -> None:
         """Point the metal coordination term at this population."""
-        ps, pbt = pose_stack, pose_stack.packed_block_types
-        has_metal = any(bt.metal_sites for bt in pbt.active_block_types) and any(
-            pbt.active_block_types[i].metal_sites
-            for i in ps.block_type_ind64[0].tolist()
-            if i >= 0
-        )
-        if weight == 0.0 or not has_metal:
-            self._metal_render += self._metal_module is not None
-            self._metal_module = self._metal_stack = None
-            self._metal_n_poses = 0
-            return
+        with torch.inference_mode(False):
+            w, ps = _check_weight(weight, "metal weight"), pose_stack
+            if w and ps is None:
+                raise ValueError("pose_stack must not be None when metal weight > 0")
+            blks = _pose_blocks(ps, check_conns=True) if w else None
+            if not w or not _has_any_metal(ps, blks[0]):
+                self._metal_render += self._metal_module is not None
+                self._clear_metal()
+                return
 
-        shape = (ps.n_poses, ps.max_n_pose_atoms, ps.device)
-        if self._metal_stack is None or self._metal_shape != shape:
-            sfxn = ScoreFunction(self.param_db, device=ps.device)
-            sfxn.set_weight(ScoreType.metal_coordination, weight)
-            owned = ps.clone()
-            self._metal_module = sfxn.render_whole_pose_scoring_module(owned)
-            self._metal_stack, self._metal_shape = owned, shape
-            self._metal_render += 1
-        else:
-            for a in (
-                "block_type_ind64 block_type_ind "
-                "inter_residue_connections64 inter_residue_connections"
-            ).split():
-                getattr(self._metal_stack, a).copy_(getattr(ps, a))
-        self._metal_n_poses, self._metal_max_atoms = ps.n_poses, ps.max_n_pose_atoms
-        cur = (
-            None
-            if self._metal_index is None
-            else (self._metal_index, self._metal_present)
-        )
-        self._metal_index, self._metal_present = _write_into(
-            cur, self._packed_from_union(ps)
-        )
+            pbt, off = ps.packed_block_types, blks[1]
+            new_idx, new_pres = self._packed_from_union(ps, blks)
+            sh = (
+                ps.n_poses,
+                ps.max_n_blocks,
+                ps.max_n_pose_atoms,
+                ps.device,
+                w,
+                id(pbt),
+            )
+            st, ma = self._metal_stack, _METAL_ATTRS
+            st_bufs = None if st is None else tuple(getattr(st, a) for a in ma)
+            ps_bufs = tuple(getattr(ps, a) for a in ma)
+            same = st and self._metal_shape == sh and _same_bufs(st_bufs, ps_bufs)
+            rerender = not (same and torch.equal(st.block_coord_offset64, off))
+            if rerender:
+                pdb = self.param_db or ParameterDatabase.get_default()
+                sfxn = ScoreFunction(pdb, device=ps.device)
+                sfxn.set_weight(ScoreType.metal_coordination, w)
+                owned = ps.clone()
+                mod = sfxn.render_whole_pose_scoring_module(owned)
+            mi = self._metal_index
+            cur = None if mi is None else (mi, self._metal_present)
+            reuse = _same_bufs(cur, (new_idx, new_pres))
+            dst = (*(cur if reuse else ()), *(() if rerender else st_bufs))
+            src = (
+                *((new_idx, new_pres) if reuse else ()),
+                *(() if rerender else ps_bufs),
+            )
+            if dst and _write_into(dst, src, atomic=True) is not dst:
+                raise RuntimeError("metal term buffer shapes diverged")
+            if rerender:
+                self._metal_module, self._metal_stack = mod, owned
+                self._metal_shape, self._metal_weight = sh, w
+                self._metal_render += 1
+            self._metal_n_poses, self._metal_max_atoms = ps.n_poses, ps.max_n_pose_atoms
+            self._metal_index, self._metal_present = (
+                cur if reuse else (new_idx, new_pres)
+            )
 
-    def _packed_from_union(self, ps: PoseStack) -> tuple[torch.Tensor, torch.Tensor]:
+    def _packed_from_union(
+        self, ps: PoseStack, blocks=None
+    ) -> tuple[torch.Tensor, torch.Tensor]:
         """Map union movable-vector slots to each pose's packed coordinate indices."""
-        lmap, idxs, pres = self.ligand_local_atom_map(ps), [], []
-        for blk in range(ps.max_n_blocks):
-            if int(ps.block_type_ind64[0, blk]) < 0:
+        if blocks is None:
+            return self._layout_cache(
+                "union",
+                ps,
+                self.ligand_block,
+                lambda: self._packed_from_union(ps, _pose_blocks(ps)),
+            )
+        _, off, real, blk_n = blocks
+        mns = blk_n.max(0).values.tolist() if ps.n_poses and ps.max_n_blocks else ()
+        dev, lmap, idxs, pres = ps.device, self.ligand_local_atom_map(ps), [], []
+        for blk, max_n in enumerate(mns):
+            if not max_n:
                 continue
+            boff = off[:, blk : blk + 1]
             if blk == self.ligand_block and lmap is not None:
-                i, p = (
-                    _ld._local_atom_offsets(ps, blk, local_atoms=lmap.clamp(min=0)),
-                    lmap >= 0,
-                )
+                p, loc = real[:, blk : blk + 1] & (lmap >= 0), lmap.clamp(min=0)
             else:
-                n = ps.block_type(0, blk).n_atoms
-                i = _ld._local_atom_offsets(ps, blk, n_atoms=n)
-                p = torch.ones((ps.n_poses, n), dtype=torch.bool, device=ps.device)
-            idxs.append(i)
+                loc = torch.arange(max_n, dtype=_I64, device=dev)[None, :]
+                p = loc < blk_n[:, blk : blk + 1]
+            idxs.append(torch.where(p, boff + loc, 0))
             pres.append(p)
+        if not idxs:
+            return off.new_empty((ps.n_poses, 0)), real.new_empty((ps.n_poses, 0))
         return torch.cat(idxs, 1), torch.cat(pres, 1)
 
+    @torch.inference_mode(False)
     def _metal_energy_and_gradient(
         self, coords: torch.Tensor
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        np_ = self._metal_n_poses
-        if coords.shape[0] % np_:
+        if self._metal_module is None:
+            raise ValueError("metal term is not configured")
+        if not isinstance(coords, torch.Tensor) or coords.dtype not in _FLOAT_DTYPES:
+            raise TypeError("metal coordinates must be a float32 or float64 Tensor")
+        idx, pres, np_ = self._metal_index, self._metal_present, self._metal_n_poses
+        ok = coords.ndim == 3 and coords.shape[1:] == (idx.shape[1], 3)
+        ok = ok and coords.device == idx.device and coords.shape[0] > 0
+        if not (ok and coords.shape[0] % np_ == 0):
             raise ValueError(
-                f"metal term rendered for {np_} poses cannot score {coords.shape[0]}"
+                f"metal term ({np_} poses) cannot score {tuple(coords.shape)}"
             )
-        idx, pres = self._metal_index, self._metal_present
-        safe = torch.where(pres, idx, idx.new_zeros(()))
+        safe = torch.where(pres, idx, 0)
 
         def _chunk(c: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
             rows = torch.arange(c.shape[0], dtype=_I64, device=c.device)[:, None]
             rows = rows.expand_as(idx)
             with torch.enable_grad():
                 tr = c.detach().clone().requires_grad_(True)
-                zero = tr.new_zeros(())
+                vals = torch.where(pres[..., None], tr, 0.0)
                 packed = tr.new_zeros((c.shape[0], self._metal_max_atoms, 3)).index_put(
-                    (rows, safe),
-                    torch.where(pres[..., None], tr, zero),
-                    accumulate=True,
+                    (rows, safe), vals, accumulate=True
                 )
                 energies = self._metal_module(packed)
                 if energies.dim() > 1:
@@ -1167,66 +1457,82 @@ class GridBackend(ScoringBackend):
 
     def apply_pose_variants(self, pose_stack: PoseStack) -> None:
         """Give the scorer this population's per-pose atom types and charges."""
-        if not self.ligand_variants:
-            self._pose_atom_state = self._pose_intra_state = None
-            return
-        bts = pose_stack.block_type_ind64[:, self.ligand_block]
-        packed, rows = self._ligand_variant_rows(pose_stack)
-        local, gidx, chg, gpres = (col[rows.to(col.device)] for col in packed.columns)
-        self._pose_atom_state = _write_into(self._pose_atom_state, (gidx, chg, gpres))
-        w, np_, dev = local.shape[1], pose_stack.n_poses, pose_stack.device
-        iidx = torch.arange(self.movable_n_atoms, device=dev).expand(np_, -1).clone()
-        ipres = torch.ones((np_, self.movable_n_atoms), dtype=torch.bool, device=dev)
-        iidx[:, :w] = local.clamp(min=0)
-        ipres[:, :w] = local >= 0
-        intra = (
-            pose_stack.block_type_ind64.clone(),
-            pose_stack.inter_residue_connections64.clone(),
-            iidx,
-            ipres,
-        )
-        self._pose_intra_state = _write_into(self._pose_intra_state, intra)
-        known = set(packed.block_types)
-        for data, setter, attr in (
-            (self.live_hbond, set_hbond_pose_variants, "variant_sites"),
-            (self.live_lk_ball, set_lk_ball_pose_variants, "variant_waters"),
-        ):
-            if data is not None:
-                setter(data, bts, validate=not known <= getattr(data, attr).keys())
-        for scorer in self._scorers.values():
-            if scorer.live_hbond is not None and self.live_hbond.variant_sites:
-                scorer.live_hbond._set_variant_tables(self.live_hbond._pose_tables())
-            if scorer.live_lk_ball is not None and self.live_lk_ball.variant_waters:
-                scorer.live_lk_ball._set_pose_tables(
-                    self.live_lk_ball._pose_tables(), scorer._grid_slot_of
-                )
-            self._sync_scorer(scorer)
+        with torch.inference_mode(False):
+            if not self.ligand_variants:
+                had = self._pose_atom_state or self._pose_intra_state
+                self._pose_atom_state = self._pose_intra_state = None
+                if had:
+                    lp = zip(
+                        (self.live_hbond, self.live_lk_ball), self._base_live_tables
+                    )
+                    for d, b in lp:
+                        if d is not None and b is not None:
+                            d._set_variant_tables(b)
+                    for scorer in self._scorers.values():
+                        self._sync_scorer(scorer)
+                if getattr(self, "_metal_module", None) is not None:
+                    if had or pose_stack is None:
+                        self.set_metal_term(None, 0.0)
+                    elif (
+                        pose_stack.n_poses != self._metal_n_poses
+                        or self._metal_index.shape[1] != self.movable_n_atoms
+                    ):
+                        self.set_metal_term(pose_stack, self._metal_weight)
+                return
+            bts = pose_stack.block_type_ind64[:, self.ligand_block]
+            packed, rows = self._ligand_variant_rows(pose_stack)
+            local, gidx, chg, gpres = (
+                col[rows.to(col.device)] for col in packed.columns
+            )
+            self._pose_atom_state = _write_into(
+                self._pose_atom_state, (gidx, chg, gpres)
+            )
+            w, np_, dev = local.shape[1], pose_stack.n_poses, pose_stack.device
+            iidx = (
+                torch.arange(self.movable_n_atoms, device=dev).expand(np_, -1).clone()
+            )
+            ipres = torch.ones(
+                (np_, self.movable_n_atoms), dtype=torch.bool, device=dev
+            )
+            iidx[:, :w], ipres[:, :w] = local.clamp(min=0), local >= 0
+            bti_c = pose_stack.block_type_ind64.clone()
+            conn_c = pose_stack.inter_residue_connections64.clone()
+            self._pose_intra_state = _write_into(
+                self._pose_intra_state, (bti_c, conn_c, iidx, ipres)
+            )
+            known = set(packed.block_types)
+            for data, setter, attr in (
+                (self.live_hbond, set_hbond_pose_variants, "variant_sites"),
+                (self.live_lk_ball, set_lk_ball_pose_variants, "variant_waters"),
+            ):
+                if data is not None:
+                    setter(data, bts, validate=not known <= getattr(data, attr).keys())
+            for scorer in self._scorers.values():
+                self._sync_scorer(scorer)
+            if (
+                getattr(self, "_metal_module", None) is not None
+                and pose_stack.n_poses != self._metal_n_poses
+            ):
+                self.set_metal_term(pose_stack, self._metal_weight)
 
     def _ligand_variant_rows(
         self, pose_stack: PoseStack
     ) -> tuple[PackedVariantTables, torch.Tensor]:
-        packed = self._packed_ligand_variants = pack_variant_tables(
-            {
-                i: (v.local_atom, v.grid_index, v.charges, v.grid_present)
-                for i, v in self.ligand_variants.items()
-            },
-            self._packed_ligand_variants,
-        )
-        bts = pose_stack.block_type_ind64
+        raw = {
+            i: (v.local_atom, v.grid_index, v.charges, v.grid_present)
+            for i, v in self.ligand_variants.items()
+        }
+        packed = pack_variant_tables(raw, self._packed_ligand_variants)
+        if not _any_inf(packed.lookup, *packed.columns):
+            self._packed_ligand_variants = packed
+        bts, lb = pose_stack.block_type_ind64, self.ligand_block
         c, ok = self._ligand_variant_rows_cache, not bts.is_inference()
-        if (
-            ok
-            and c is not None
-            and c[0] is bts
-            and c[1] == bts._version
-            and c[2] == self.ligand_block
-            and c[3] is packed
-        ):
+        if ok and c and c[0] is bts and c[3] is packed and c[1:3] == (bts._version, lb):
             return packed, c[4]
-        rows = variant_rows(packed, bts[:, self.ligand_block], "variant atoms")
-        self._ligand_variant_rows_cache = (
-            (bts, bts._version, self.ligand_block, packed, rows) if ok else None
-        )
+        rows = variant_rows(packed, bts[:, lb], "variant atoms")
+        if ok and not _any_inf(rows):
+            val = (bts, bts._version, lb, packed, rows)
+            self._ligand_variant_rows_cache = val
         return packed, rows
 
     def _apply_rep_scale(self) -> None:
@@ -1241,38 +1547,33 @@ class GridBackend(ScoringBackend):
         local = packed.columns[0]
         return local[rows.to(local.device)]
 
+    def _layout_cache(self, tag: str, ps: PoseStack, lb: int, build):
+        bti, off = ps.block_type_ind64, ps.block_coord_offset64
+        pbt = ps.packed_block_types
+        ck = (tag, torch.device(ps.device), ps.coords.shape, bti.shape, off.shape, lb)
+        vmaps = tuple((i, v.local_atom) for i, v in self.ligand_variants.items())
+        tv = (id(pbt), _tver(off), _tver(bti), tuple((i, _tver(m)) for i, m in vmaps))
+        if (c := self._atom_index_cache.get(ck)) is not None and c[0] == tv:
+            return c[1]
+        res = build()
+        ts = (off, bti, *(m for _, m in vmaps))
+        if not _any_inf(*ts):
+            self._atom_index_cache[ck] = (tv, res, pbt, ts)
+        return res
+
     def _ligand_atom_indices(self, ps: PoseStack, lb: int) -> torch.Tensor:
         if lb != self.ligand_block:
             raise ValueError(
                 f"backend was built for ligand block {self.ligand_block}, not {lb}"
             )
-        ckey = (
-            torch.device(ps.device),
-            ps.n_poses,
-            ps.max_n_pose_atoms,
-            ps.max_n_blocks,
-            lb,
-            id(ps.packed_block_types),
-        )
-        layout = (ps.packed_block_types, ps.block_coord_offset64, ps.block_type_ind64)
-        vers = (
-            None
-            if any(t.is_inference() for t in layout[1:])
-            else (layout[1]._version, layout[2]._version)
-        )
-        if (
-            vers is not None
-            and (c := self._atom_index_cache.get(ckey)) is not None
-            and vers == c[1]
-            and all(a is b for a, b in zip(layout, c[0]))
-        ):
-            return c[2]
-        bts = _ld._validated_block_types(
-            ps, lb, "ligand block is absent from at least one pose"
-        )
-        if (lmap := self.ligand_local_atom_map(ps)) is not None:
-            aidx = _ld._local_atom_offsets(ps, lb, local_atoms=lmap.clamp(min=0))
-        else:
+
+        def _build() -> torch.Tensor:
+            _pose_blocks(ps)
+            bts = _ld._validated_block_types(
+                ps, lb, "ligand block is absent from at least one pose"
+            )
+            if (lmap := self.ligand_local_atom_map(ps)) is not None:
+                return _ld._local_atom_offsets(ps, lb, local_atoms=lmap.clamp(min=0))
             if not bool(torch.all(bts == bts[0])):
                 raise ValueError("GridBackend requires one homogeneous ligand type")
             n_atoms = ps.packed_block_types.active_block_types[int(bts[0])].n_atoms
@@ -1280,10 +1581,9 @@ class GridBackend(ScoringBackend):
                 raise ValueError(
                     "pose ligand atom count does not match the grid backend"
                 )
-            aidx = _ld._local_atom_offsets(ps, lb, n_atoms=n_atoms)
-        if vers is not None:
-            self._atom_index_cache[ckey] = (layout, vers, aidx)
-        return aidx
+            return _ld._local_atom_offsets(ps, lb, n_atoms=n_atoms)
+
+        return self._layout_cache("lig", ps, lb, _build)
 
     def _score_ligand_coordinates(self, coords: torch.Tensor) -> torch.Tensor:
         e = self._scorer(coords.device, coords.dtype)(coords)
@@ -1294,7 +1594,10 @@ class GridBackend(ScoringBackend):
     def _score_ligand_coordinates_with_gradients(
         self, coords: torch.Tensor
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        e, g = self._scorer(coords.device, coords.dtype).value_and_grad(coords)
+        s = self._active_scorer
+        if s is None or s.device != coords.device or s._charges.dtype != coords.dtype:
+            s = self._scorer(coords.device, coords.dtype)
+        e, g = s.value_and_grad(coords)
         if self._metal_module is not None:
             me, mg = self._metal_energy_and_gradient(coords)
             e, g = e + me.to(e.dtype), g + mg.to(g.dtype)
@@ -1302,8 +1605,11 @@ class GridBackend(ScoringBackend):
 
     def _gather_movable_coords(self, ps: PoseStack) -> torch.Tensor:
         if self.ligand_variants:
-            aidx = self._packed_from_union(ps)[0]
-        elif self.sidechain_blocks or self.metal_blocks:
+            aidx, pres = self._packed_from_union(ps)
+            c = ps.coords[torch.arange(ps.n_poses, device=ps.device)[:, None], aidx]
+            return torch.where(pres[..., None], c, 0.0)
+        if self.sidechain_blocks or self.metal_blocks:
+            self._layout_cache("flex", ps, 0, lambda: _pose_blocks(ps) and None)
             exp = 1 + len(self.sidechain_blocks) + len(self.context_blocks)
             if self.ligand_block != 0 or ps.max_n_blocks != exp:
                 raise ValueError(
@@ -1314,8 +1620,7 @@ class GridBackend(ScoringBackend):
                     "movable pose atom count does not match the grid backend topology"
                 )
             return ps.coords.contiguous()
-        else:
-            aidx = self._ligand_atom_indices(ps, self.ligand_block)
+        aidx = self._ligand_atom_indices(ps, self.ligand_block)
         return ps.coords[torch.arange(ps.n_poses, device=ps.device)[:, None], aidx]
 
     def score(self, pose_stack: PoseStack) -> torch.Tensor:
@@ -1332,20 +1637,23 @@ class GridBackend(ScoringBackend):
     @contextmanager
     def receptor_terms_only(self) -> Iterator[None]:
         """Score movable atoms against the fixed receptor only."""
-        saved = [(s, s.live_ligand_intra) for s in self._scorers.values()]
-        existing, backend_data = set(self._scorers), self.live_ligand_intra
-        for s, _ in saved:
+        saved = {k: (s, s.live_ligand_intra) for k, s in self._scorers.items()}
+        backend_data, self.live_ligand_intra = self.live_ligand_intra, None
+        for s, _ in saved.values():
             s.live_ligand_intra = None
-        self.live_ligand_intra = None
         try:
             yield
         finally:
             self.live_ligand_intra = backend_data
-            for s, data in saved:
+            for k in [
+                k for k, s in self._scorers.items() if saved.get(k, (None,))[0] is not s
+            ]:
+                del self._scorers[k]
+            for k, (s, data) in saved.items():
                 s.live_ligand_intra = data
-            for k in list(self._scorers):
-                if k not in existing:
-                    del self._scorers[k]
+                if self._scorers.get(k) is s:
+                    s.set_rep_scale(self._rep_scale)
+                    self._sync_scorer(s)
 
     def minimize(
         self,
@@ -1358,65 +1666,47 @@ class GridBackend(ScoringBackend):
         """Minimize with direct analytic grid and kinematic derivatives."""
         if docking_dofs.ligand_block != self.ligand_block:
             raise ValueError("docking DOFs target a different ligand block")
+        dt = self.kin_dtype or pose_stack.coords.dtype
         obj, minimizer = self._objective_and_minimizer_for(
-            pose_stack,
-            docking_dofs,
-            self.kin_dtype or pose_stack.coords.dtype,
-            initial_raw_dofs,
+            pose_stack, docking_dofs, dt, initial_raw_dofs
         )
-        x, energies = minimizer.minimize(
-            obj.full_dofs,
-            obj.initial_masked_dofs.reshape(pose_stack.n_poses, -1),
-            200 if maxiter is None else maxiter,
-        )
+        x0 = obj.initial_masked_dofs.reshape(pose_stack.n_poses, -1)
+        self._active_scorer = self._scorer(pose_stack.device, dt)
+        try:
+            x, energies = minimizer.minimize(
+                obj.full_dofs, x0, 200 if maxiter is None else maxiter
+            )
+        finally:
+            self._active_scorer = None
         return replace(
             obj.final_result(x.reshape(-1)),
             energies=energies.to(pose_stack.coords.dtype),
         )
 
     def _use_pose_major(self, ps: PoseStack, scorer: GridScorer) -> bool:
+        if self.ligand_variants or self._metal_module or self._pose_intra_state:
+            return False
         t1, no_intra, live_1 = _scorer_uniform_sig(scorer)
+        if not (t1 and no_intra and all(v is not False for v in live_1)):
+            return False
         types = ps.block_type_ind
-        return (
-            not self.ligand_variants
-            and self._metal_module is None
-            and t1
-            and self._pose_intra_state is None
-            and no_intra
-            and all(v is not False for v in live_1)
-            and (
-                ps.n_poses <= 1 or bool(torch.equal(types, types[:1].expand_as(types)))
-            )
-        )
+        return ps.n_poses <= 1 or bool(torch.equal(types, types[:1].expand_as(types)))
 
     def _minimizer_key(self, ps, dofs, kin_dtype) -> tuple:
+        self._check_grids()
         scorer = self._scorers.get((ps.device, kin_dtype))
         tables = [self._metal_index, self._metal_present]
         for s in self._scorers.values():
-            tables += [
-                s._type_table,
-                s._charge_table,
-                s._polar_type_table,
-                *(s._lk_tables or ()),
-                *(s._intra_packing or ()),
-                *(t for tbls in _live_pose_tables(s) for t in tbls),
-            ]
-        return (
-            dofs.ligand_block,
-            dofs.sidechain_blocks,
-            ps.n_poses,
-            ps.max_n_blocks,
-            ps.max_n_pose_atoms,
-            ps.device,
-            kin_dtype,
-            id(ps.packed_block_types),
-            bool(self.ligand_variants),
-            id(self.ligand_variant_dofs),
-            self._pose_intra_state is not None,
-            None if scorer is None else _scorer_uniform_sig(scorer),
-            self._metal_render,
-            *(None if t is None else t.data_ptr() for t in tables),
-        )
+            tables += [s._type_table, s._charge_table, s._polar_type_table]
+            tables += [*(s._lk_tables or ()), *(s._intra_packing or ())]
+            tables += [t for tbls in _live_pose_tables(s) for t in tbls]
+        sh = (ps.n_poses, ps.max_n_blocks, ps.max_n_pose_atoms, ps.device, kin_dtype)
+        vmaps = tuple((i, _tver(v.local_atom)) for i, v in self.ligand_variants.items())
+        vi = (id(ps.packed_block_types), vmaps, id(self.ligand_variant_dofs))
+        sig = None if scorer is None else _scorer_uniform_sig(scorer)
+        ptrs = tuple(None if t is None else t.data_ptr() for t in tables)
+        intra, mr = self._pose_intra_state is not None, self._metal_render
+        return (dofs.ligand_block, dofs.sidechain_blocks, sh, vi, intra, sig, mr, ptrs)
 
     def _objective_and_minimizer_for(
         self,
@@ -1432,22 +1722,19 @@ class GridBackend(ScoringBackend):
 
         def remember(layout, minimizer, obj, variants):
             nonlocal ff_bytes
+            v_refs = tuple(v.local_atom for v in self.ligand_variants.values())
+            if _any_inf(*v_refs):
+                return
             ff_bytes = ff_bytes or dofs.fold_forest.edges.tobytes()
             topo = PoseTopologySignature.from_pose(ps, allow_unversioned=True)
             mm = MoveMapSignature.from_move_map(dofs.move_map, bk)
-            self._minimizers[key] = (
-                layout,
-                minimizer,
-                obj,
-                topo,
-                (dofs, ff_bytes, mm),
-                variants,
-            )
+            meta = (dofs, ff_bytes, mm, variants, v_refs)
+            self._minimizers[key] = (layout, minimizer, obj, topo, meta)
 
         cached = self._minimizers.get(key)
-        same_var = cached is not None and cached[5] is self.ligand_variant_dofs
+        same_var = cached is not None and cached[4][3] is self.ligand_variant_dofs
         if same_var:
-            layout, minimizer, obj, topo, (c_dofs, c_ff, mm), v_ref = cached
+            layout, minimizer, obj, topo, (c_dofs, c_ff, mm, v_ref, _) = cached
             fast = (
                 c_dofs is dofs
                 and mm.matches_fast(dofs.move_map, bk)
@@ -1467,15 +1754,8 @@ class GridBackend(ScoringBackend):
         obj = _LightweightGridObjective(
             self, ps, dofs, kin_dtype, initial_raw_dofs, self.ligand_variant_dofs
         )
-        layout = (
-            *obj.scan_f,
-            *obj.scan_b,
-            obj.kintree,
-            obj.dof_flat_idx,
-            obj.segment_ids,
-            obj.movable_nodes,
-            obj.ligand_nodes,
-        )
+        nodes = (obj.kintree, obj.dof_flat_idx, obj.segment_ids)
+        layout = (*obj.scan_f, *obj.scan_b, *nodes, obj.movable_nodes, obj.ligand_nodes)
         scorer = self._scorers.get((ps.device, kin_dtype))
         if (
             same_var

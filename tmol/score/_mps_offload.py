@@ -171,10 +171,12 @@ class OffloadedWholePoseScoringModule(_OffloadedScorer):
     offset = property(lambda self: self._cpu.offset)
 
     def _run(self, coords, call):
+        self._cpu._validate_coords(coords)
         train_weights = torch.is_grad_enabled() and self.weights.requires_grad
         if coords.dtype != torch.float32 or train_weights:
             return None, call(self._cpu_fallback(), coords)
         self._sync_weights()
+        coords = coords.contiguous()
         gpu = call(self.gpu, coords.to(_MPS))
         _commit_mps()
         host = call(self.host, coords) if self.host is not None else None
@@ -203,27 +205,37 @@ class OffloadedWholePoseScoringModule(_OffloadedScorer):
         copy_grad: bool = True,
         use_graph: bool | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor] | None:
+        """Return the full score and coordinate gradient, or None if unavailable.
+
+        The float32 Metal lane needs autograd, so it declines in inference mode.
+        """
+        self._cpu._validate_coords(coords)
         if self.weights.requires_grad:
             return None
         if coords.dtype != torch.float32:
-            return self._cpu_fallback().value_and_grad(
+            res = self._cpu_fallback().value_and_grad(
                 coords, copy_grad=copy_grad, use_graph=use_graph
             )
+            return None if res is None else tuple(res)
+        if torch.is_inference_mode_enabled():
+            return None
         if self.host is not None:
             plan = self.host._get_whole_pose_plan(coords)
-            if plan is None or plan._extra_terms:
+            if plan is None or plan._extra_terms or plan._constraints_dirty():
                 return None
         self._sync_weights()
         with torch.enable_grad():
-            c_mps = coords.detach().to(_MPS).requires_grad_(True)
+            c_mps = coords.detach().contiguous().to(_MPS).requires_grad_(True)
             e_mps = self.gpu(c_mps)
             (g_mps,) = torch.autograd.grad(e_mps.sum(), c_mps)
         _commit_mps()
-        host_res = (
-            self.host.value_and_grad(coords, copy_grad=False, use_graph=use_graph)
-            if self.host is not None
-            else None
-        )
+        host_res = None
+        if self.host is not None:
+            host_res = self.host.value_and_grad(
+                coords, copy_grad=False, use_graph=use_graph
+            )
+            if host_res is None:
+                return None
         e_gpu, g_gpu = e_mps.detach().to(coords.device), g_mps.detach().to(
             coords.device
         )
@@ -252,7 +264,9 @@ class OffloadedRotamerScoringModule(_OffloadedScorer):
             idx, vals, _, _ = self._cpu_fallback()._weighted_entries_by_layout(coords)
             return list(zip(idx, vals))
         self._sync_weights()
-        idx, vals, _, _ = self.gpu._weighted_entries_by_layout(coords.to(_MPS))
+        idx, vals, _, _ = self.gpu._weighted_entries_by_layout(
+            coords.contiguous().to(_MPS)
+        )
         _commit_mps()
         if len(idx) == 1:
             self.unique_prefix_nnz = idx[0].shape[1]

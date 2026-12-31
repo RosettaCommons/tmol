@@ -10,7 +10,10 @@ import numpy
 import torch
 
 from tmol.kinematics._kinematics import CartesianMoveMap, MoveMap
-from tmol.optimization._minimizers import _ReusableMinimizer
+from tmol.optimization._minimizers import (
+    _ReusableMinimizer,
+    _check_finite_real_coords,
+)
 from tmol.pack._pack_rotamers import pack_rotamers
 from tmol_core.pack.task import PackerPalette, PackerTask
 from tmol_core.pose.pose_stack import PoseStack
@@ -19,6 +22,7 @@ from tmol.score._score_function import (
     WholePoseScoringModule,
     _global_score_hooks,
 )
+from tmol.score.common._cuda_graph import _trim_cuda_cache
 from tmol.utility._device import _check_same_device, _synchronize_device
 from tmol_core.relax import (  # noqa: F401
     CartesianRelaxMinimizer,
@@ -69,6 +73,9 @@ def fast_relax(
     to choose Cartesian or kinematic moves. Set ``release_between_stages=False``
     to retain minimizer state between stages when memory permits.
 
+    With stage release enabled, a completed CUDA relaxation also trims unused
+    allocator memory if the pose device has at least 2 GiB of reserved slack.
+
     Packing and minimization use a private copy of the score configuration.
     The supplied score function keeps its original weights throughout.
     """
@@ -77,19 +84,36 @@ def fast_relax(
         ("sfxn", sfxn),
         ("minimizer.move_map", _move_map_device(minimizer)),
     )
-    return _shared_fast_relax(
-        pose_stack,
-        sfxn,
-        execution=_TorchRelaxExecution(seed=seed),
-        minimizer=minimizer,
-        packer_palette=packer_palette,
-        task_operations=task_operations,
-        num_repeats=num_repeats,
-        ramp_constraints=ramp_constraints,
-        schedule=schedule,
-        release_between_stages=release_between_stages,
-        verbose=verbose,
-    )
+    _check_finite_real_coords(pose_stack)
+    owned = CartesianRelaxMinimizer() if minimizer is None else None
+    try:
+        result = _shared_fast_relax(
+            pose_stack,
+            sfxn,
+            execution=_TorchRelaxExecution(seed=seed),
+            minimizer=owned if minimizer is None else minimizer,
+            packer_palette=packer_palette,
+            task_operations=task_operations,
+            num_repeats=num_repeats,
+            ramp_constraints=ramp_constraints,
+            schedule=schedule,
+            release_between_stages=release_between_stages,
+            verbose=verbose,
+        )
+    except BaseException as error:
+        if owned is not None:
+            try:
+                owned.release_retained_state()
+            except Exception as cleanup_error:
+                error.add_note(
+                    f"FastRelax minimizer cleanup also failed: {cleanup_error}"
+                )
+        raise
+    if owned is not None:
+        owned.release_retained_state()
+    if release_between_stages and num_repeats:
+        _trim_cuda_cache(pose_stack.device)
+    return result
 
 
 def _coerce_weight_float(weight: float, dtype: torch.dtype) -> float:

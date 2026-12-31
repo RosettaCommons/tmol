@@ -99,11 +99,6 @@ def _place_hydrogens_jax(coords, frames):
     return coords.at[pose, target].set(xyz)
 
 
-def _place_metals_jax(coords, placements):
-    centers, targets, disp = placements
-    return coords.at[0, targets].set((coords[0, centers] + disp).astype(coords.dtype))
-
-
 def _place_frames(fn, coords, frames, pullbacks):
     if not frames:
         return coords
@@ -115,8 +110,9 @@ def _place_frames(fn, coords, frames, pullbacks):
 
 
 def _place_leaves(coords, args, pullbacks):
+    spec = jax.ShapeDtypeStruct(coords.shape, coords.dtype)
+
     def run(*cot):
-        spec = jax.ShapeDtypeStruct(coords.shape, coords.dtype)
         attrs = {"operation": len(cot), "extent": 0, "width": 0}
         ops = (coords, *args, *cot)
         return _dl.dlpack_call_ffi("tmol_leaf_atoms", ops, spec, attrs=attrs)
@@ -155,25 +151,30 @@ def _stage_raw(arrs, device):
     return _put(jax.tree.map(lambda a: _scores._convert_mode(a, "raw"), arrs), device)
 
 
+def _place_metal(coords, placement):
+    c, t, d = placement
+    return coords.at[0, t].set((coords[0, c] + d).astype(coords.dtype))
+
+
 class _JaxLeafPlan:
     def __init__(self, leaf_state, device):
         s, self.device = leaf_state, device
         src = np.asarray(s["source"], dtype=np.int64)
-        self.n_heavy = int(src.size)
+        self.n_heavy, raw = int(src.size), s["leaf_args"]
         self.source = _put(check_int32(src, "heavy atom index exceeds int32"), device)
-        raw = s["leaf_args"]
-        self.leaf_args = _stage_raw(raw, device)
+        self.leaf_args = la = _stage_raw(raw, device)
         nan = np.full((*np.asarray(raw[1]).shape, 3), np.nan, np.float32)
-        self._nan_template = _put(nan, device)
-        self._heavy_copy = _row_runs(src, device)
-        self.terminal_frames = tuple(s["terminal_frames"])
-        self.hydrogen_frames = _stage_raw(s["hydrogen_frames"], device)
+        self._nan_template, self._heavy_copy = _put(nan, device), _row_runs(src, device)
         mf = s.get("metal_frames", ())
-        self.metal_frames = (*_stage_raw(mf[:-1], device), mf[-1]) if mf else ()
-        steps = s.get("post_leaf_steps", ())
-        self.post_leaf_steps = tuple(
-            (k, _stage_raw(p, device) if k == "icoor" else p) for k, p in steps
-        )
+        self._metal = (*_stage_raw(mf[:-1], device), mf[-1]) if mf else ()
+        pf = _place_frames
+        ctx_f, hyd_f = _partial(pf, _place_ctx), _partial(pf, _place_hydrogens_jax)
+        st = [(ctx_f, tuple(s["terminal_frames"])), (_place_leaves, la)]
+        for k, p in s.get("post_leaf_steps", ()):
+            pl = (*_stage_raw(p, device), *la[2:]) if k == "icoor" else p
+            st.append((_place_leaves if k == "icoor" else ctx_f, pl))
+        st.append((hyd_f, _stage_raw(s["hydrogen_frames"], device)))
+        self._stages = tuple((fn, pl) for fn, pl in st if pl)
 
     def __call__(self, heavy, pullbacks=None, *, _check_finite=True):
         bad = heavy.shape != (self.n_heavy, 3) or heavy.dtype != _F32
@@ -182,20 +183,14 @@ class _JaxLeafPlan:
         x = self._nan_template
         if self._heavy_copy is not None:
             x = self._heavy_copy(x[0], heavy)[None]
-        x = _place_frames(_place_ctx, x, self.terminal_frames, pullbacks)
-        x = _place_leaves(x, self.leaf_args, pullbacks)
-        for kind, pl in self.post_leaf_steps:
-            if kind == "icoor":
-                x = _place_leaves(x, (*pl, *self.leaf_args[2:]), pullbacks)
-            else:
-                x = _place_frames(_place_ctx, x, pl, pullbacks)
-        x = _place_frames(_place_hydrogens_jax, x, self.hydrogen_frames, pullbacks)
-        if self.metal_frames:
-            anc, ctr, tgt, sites = self.metal_frames
+        for fn, pl in self._stages:
+            x = fn(x, pl, pullbacks)
+        if self._metal:
+            anc, ctr, tgt, sites = self._metal
             disp = _tl.metal_displacements_numpy(np.asarray(x[0, anc]), sites)
             with jax.enable_x64(True):
                 pl = (ctr, tgt, _put(disp, self.device))
-                x = _place_frames(_place_metals_jax, x, pl, pullbacks)
+                x = _place_frames(_place_metal, x, pl, pullbacks)
         if _check_finite and not _dl.dlpack_all_finite(x.reshape(-1, 3)):
             raise ValueError("Unresolved or nonfinite coordinates after leaf placement")
         return x
@@ -206,28 +201,27 @@ class _JaxOptHConformerPlan:
         s, self.device = conf_state, device
         self.coordinate_shape = tuple(s["coordinate_shape"])
         orig, forest = s["original_forest"], s["conformer_forest"]
-        cids = forest[1:, 0]
-        inv = _rot._inverse_indices(orig)
-        placed = _put((orig[0][1:], inv, forest, cids, s["nodes"], s["scans"]), device)
-        self._orig_ids, self._inv_indices = placed[:2]
-        self._forest, self._conformer_ids = placed[2:4]
-        self._scan = (*placed[4:], s["generations"])
-        dof_src = s["dof_source"]
-        self.n_total, self.dof_source = len(dof_src), _put(check_int32(dof_src), device)
+        cids, dof_src = forest[1:, 0], s["dof_source"]
+        self.n_total, inv = len(dof_src), _rot._inverse_indices(orig)
         chi_col = np.ascontiguousarray(s["chi_initial"], np.float32).reshape(-1, 1)
-        self.chi_initial_col = _put(chi_col, device)
-        chi_t = np.asarray(s["chi_target"], np.int64) * 9 + 3
-        self._chi_copy = _row_runs(chi_t, device)
+        head = (orig[0][1:], inv, forest, cids, s["nodes"], s["scans"])
+        p = _put((*head, check_int32(dof_src), chi_col), device)
+        self._orig_ids, self._inv_indices, self._forest, self._conformer_ids = p[:4]
+        self._scan = (*p[4:6], s["generations"])
+        self.dof_source, self.chi_initial_col = p[6], p[7]
+        self._chi_copy = _row_runs(
+            np.asarray(s["chi_target"], np.int64) * 9 + 3, device
+        )
         sel, self._correction = s["correction_valid"], None
         if sel.any():
             r2k = np.zeros(self.n_total, np.int32)
             r2k[cids] = np.arange(1, cids.size + 1)
             tgt = check_int32(s["correction_target"][sel])
             z, seq = np.zeros(1, np.int32), np.arange(tgt.size, dtype=np.int32)
-            atoms = r2k[s["correction_atoms"][sel]]
-            layout = flat_chi_correction(tgt, atoms, self.n_total, z, seq)
+            ca = r2k[s["correction_atoms"][sel]]
+            lay = flat_chi_correction(tgt, ca, self.n_total, z, seq)
             chi = s["chi_intended"][sel].astype(np.float32)[None]
-            self._correction = _put((chi, layout), device)
+            self._correction = _put((chi, lay), device)
         src = np.asarray(s["copy_source"], np.int64).ravel()
         self._row_copy = _row_runs(s["copy_target"], device, src)
 
@@ -236,17 +230,15 @@ class _JaxOptHConformerPlan:
         flat = coords.reshape(-1, 3)
         orig_dofs = _rot._eager_inverse(flat, self._orig_ids, self._inv_indices)
         dofs = _dl.dlpack_gather_rows(orig_dofs, self.dof_source, leading_zero=True)
-        if self._chi_copy is not None:
-            dofs = self._chi_copy(dofs.reshape(-1, 1), self.chi_initial_col)
-            dofs = dofs.reshape(self.n_total + 1, 9)
+        if (cc := self._chi_copy) is not None:
+            dofs = cc(dofs.reshape(-1, 1), self.chi_initial_col).reshape(-1, 9)
         if self._correction is not None:
             chi, layout = self._correction
             fwd = _rot._eager_forward(dofs, self._forest, self._scan)
             dofs = correct_conformer_chi(dofs, chi, fwd, *layout)
         kto = _rot._eager_forward(dofs, self._forest, self._scan)
-        res = _dl.dlpack_scatter_rows(
-            kto, self._conformer_ids, self.n_total, src_offset=1
-        )
+        cids, n = self._conformer_ids, self.n_total
+        res = _dl.dlpack_scatter_rows(kto, cids, n, src_offset=1)
         return res if self._row_copy is None else self._row_copy(res, flat)
 
 
@@ -279,29 +271,23 @@ class _JaxBoundOptH(BaseTensorOptH):
     def _anneal(self, graph, indices, values, seeds, trajectories):
         from tmol_jax.pack.graph import _annealing_arguments, _graph_from_entries
 
-        layout, max_rots = graph
-        g = _graph_from_entries(layout, indices, values, self.chunk_size)
-        args = _annealing_arguments(g)
+        (layout, max_rots), cs = graph, self.chunk_size
+        args = _annealing_arguments(_graph_from_entries(layout, indices, values, cs))
         if self.plat == "cpu":
             rng = _pk._new_seed_stream(self.device, seeds[0])
-            assign = _pk._anneal_cpu_assignments(
-                args, self.chunk_size, rng, trajectories
-            )
+            assign = _pk._anneal_cpu_assignments(args, cs, rng, trajectories)
         else:
             rows = {s: _pk.cuda_phase_seeds(s & ((1 << 64) - 1), 0) for s in set(seeds)}
-            phases = _put(np.stack([rows[s] for s in seeds]), self.device)
-            kw = dict(
-                phase_seeds=phases, chunk_size=self.chunk_size, max_rotamers=max_rots
-            )
+            ph = _put(np.stack([rows[s] for s in seeds]), self.device)
+            kw = dict(phase_seeds=ph, chunk_size=cs, max_rotamers=max_rots)
             _, assign = _pk.anneal_cuda(*args, n_trajectories=trajectories, **kw)
         return np.asarray(assign[:, 0, :], np.int32)
 
     @classmethod
     def _ig_tensors(cls, rot, device):
-        counts = rot["n_rots_for_block"]
-        max_rots = np.where(counts > 1, counts, 0).sum(axis=1).max()
+        c = rot["n_rots_for_block"]
         tabs = tuple(check_int32(rot[k]) for k in cls._layout_fields)
-        return _put(tabs, device), int(max_rots)
+        return _put(tabs, device), int(np.where(c > 1, c, 0).sum(axis=1).max())
 
 
 class _BoundCoordinates(_te.BaseBoundCoordinates):
@@ -332,9 +318,8 @@ class _BoundCoordinates(_te.BaseBoundCoordinates):
 
     def _rebuild_selected(self, coords, packed, pullbacks):
         a = self._leaf.leaf_args
-        return _place_leaves(
-            coords, (a[0], self._hydrogen_mask, *a[2:], packed), pullbacks
-        )
+        args = (a[0], self._hydrogen_mask, *a[2:], packed)
+        return _place_leaves(coords, args, pullbacks)
 
 
 class TensorModule(_te.BaseTensorModule):
@@ -405,9 +390,7 @@ class BoundEnergyTensors(_BoundCoordinates):
         """Share immutable arrays while keeping the caller's plan attributes local."""
         return copy(self)
 
-    def _score_completed(
-        self, heavy, completed, *, pullbacks, sum_terms, apply_weights
-    ):
+    def _score_completed(self, heavy, completed, pullbacks, opts):
         if self._score_dtype == _F64 and not jax.config.x64_enabled:
             raise ValueError("float64 scoring requires jax_enable_x64=True")
         live, hc = completed.astype(self._score_dtype), self._leaf._heavy_copy
@@ -415,10 +398,7 @@ class BoundEnergyTensors(_BoundCoordinates):
         if restore:
             live = hc(live[0], heavy)[None]
         e, g_full = self.scorer.eval_eager(
-            live,
-            needs_grad=pullbacks is not None,
-            sum_terms=sum_terms,
-            apply_weights=apply_weights,
+            live, needs_grad=pullbacks is not None, **opts
         )
         if g_full is None:
             return e, None
@@ -485,28 +465,29 @@ def _score_heavies(bounds, heavies, seeds, sum_terms, apply_weights, pack_batch=
             for b, h, s in zip(bounds, xs, pullbacks, strict=True)
         ]
         run_batch_opth(bounds, completed, seeds, pack_batch, pullbacks=pullbacks)
-        energies, grads = [], []
         opts = dict(sum_terms=sum_terms, apply_weights=apply_weights)
-        for b, h, comp, steps in zip(bounds, xs, completed, pullbacks, strict=True):
-            e, g = b._score_completed(h, comp, pullbacks=steps, **opts)
-            energies.append(e)
-            if needs_grad:
-                grads.append(g)
+        scored = [
+            b._score_completed(h, comp, steps, opts)
+            for b, h, comp, steps in zip(bounds, xs, completed, pullbacks, strict=True)
+        ]
+        energies = [e for e, _ in scored]
+        grads = tuple(g for _, g in scored) if needs_grad else ()
         res = energies[0] if pack_batch is None else jnp.stack(energies).squeeze(-1)
         if not _dl.dlpack_all_finite(res.reshape(-1, 1), *grads):
             raise ValueError("Nonfinite energy or gradient in tensor score")
-        return res, tuple(grads)
+        return res, grads
 
     if not sum_terms or not any(isinstance(h, jax.core.Tracer) for h in heavies):
         return evaluate(heavies, False)[0]
     dtypes = tuple(h.dtype for h in heavies)
 
     def backward(grads, cot):
-        out = [
-            (g * cot[i].astype(g.dtype)).astype(dt)
-            for i, (g, dt) in enumerate(zip(grads, dtypes, strict=True))
-        ]
-        return (tuple(out),)
+        return (
+            tuple(
+                (g * c.astype(g.dtype)).astype(dt)
+                for g, c, dt in zip(grads, cot, dtypes, strict=True)
+            ),
+        )
 
     score = jax.custom_vjp(lambda xs: evaluate(xs, False)[0])
     score.defvjp(lambda xs: evaluate(xs, True), backward)

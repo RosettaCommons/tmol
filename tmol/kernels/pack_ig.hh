@@ -385,7 +385,7 @@ struct IgEdges {
     // a binary search per directed edge in both passes on the CPU.
     if constexpr (D == Device::CPU) {
       int const word = neighbor / 32;
-      if (word < 4) {
+      if (word < 4 && adjacency.size(0)) {
         auto bits = adjacency[pose][block];
         int64_t edge = neighbor_row_offsets[pose * max_n_molten_blocks + block];
         for (int i = 0; i < word; ++i)
@@ -437,17 +437,21 @@ IgChunkGraph<D, Pack> build_ig_chunk_graph(
   TView<I, 2, D> const cnts = ret.block_rotamer_counts.view;
   TView<I, 2, D> const offs = ret.block_rotamer_offsets.view;
   int64_t const P = cnts.size(0), mm = ret.max_molten_blocks;
+  int const rows = detail::ig_prod(P, mm, "retained IG neighbor rows");
   // An empty first page establishes retained numbering with zero CSR edges.
   if (!inds.size(1)) {
     return {
-        I64::zeros({P * mm + 1}),
+        I64::zeros({int64_t(rows) + 1}),
         Pack<int32_t, 1, D>::empty({0}),
         I64::empty({0}),
         I64::empty({0}),
         0,
         detail::empty_adj_pack<Adj>::make()};
   }
-  auto adj = Adj::zeros({P, mm, (mm + 31) / 32});
+  int64_t const words = (mm + 31) / 32;
+  bool const dense = mm <= 1024 && int64_t(rows) * words <= (1 << 20);
+  auto adj =
+      dense ? Adj::zeros({P, mm, words}) : detail::empty_adj_pack<Adj>::make();
   TView<int32_t, 3, D> const adj_v = adj.view;
   int ne = detail::ig_size(inds.size(1), "build_ig sparse entries");
   LAUNCH_BOX_128;
@@ -464,17 +468,41 @@ IgChunkGraph<D, Pack> build_ig_chunk_graph(
     auto const a = ig_chunk(br1 - offs[p][mb1], cnts[p][mb1], cs);
     mark(p, mb1, mb2, a, b);
   };
-  KernelOps<D>::template forall_independent<launch_t>(
-      mgr, ne, [=] TMOL_DEVICE_FUNC(int idx) {
-        visit(idx, [&](int p, int mb1, int mb2, IgChunk, IgChunk) {
-          KernelOps<D>::bitwise_or(
-              adj_v[p][mb1][mb2 / 32], int32_t(uint32_t(1) << (mb2 % 32)));
-          KernelOps<D>::bitwise_or(
-              adj_v[p][mb2][mb1 / 32], int32_t(uint32_t(1) << (mb1 % 32)));
-        });
-      });
+  auto nb = [&]() -> detail::IgNeighbors<D, Pack> {
+    if (dense) {
+      KernelOps<D>::template forall_independent<launch_t>(
+          mgr, ne, [=] TMOL_DEVICE_FUNC(int idx) {
+            visit(idx, [&](int p, int mb1, int mb2, IgChunk, IgChunk) {
+              KernelOps<D>::bitwise_or(
+                  adj_v[p][mb1][mb2 / 32], int32_t(uint32_t(1) << (mb2 % 32)));
+              KernelOps<D>::bitwise_or(
+                  adj_v[p][mb2][mb1 / 32], int32_t(uint32_t(1) << (mb1 % 32)));
+            });
+          });
 
-  auto nb = detail::ig_neighbors<D, I, Pack>(mgr, cs, cnts, adj_v);
+      return detail::ig_neighbors<D, I, Pack>(mgr, cs, cnts, adj_v);
+    }
+    auto pair_at = [=] TMOL_DEVICE_FUNC(int idx) {
+      auto const a = inds[1][idx], b = inds[2][idx];
+      if (!keep_r[a] || !keep_r[b]) return IgPair{0, 0};
+      int const first = int(inds[0][idx] * mm);
+      return IgPair{first + int(blk[o2n[a]]), first + int(blk[o2n[b]])};
+    };
+    auto [row, blocks] = ig_observed_neighbors<KernelOps, D, Pack>(
+        mgr, rows, int(mm), ne, pair_at);
+    int const edges = blocks.view.size(0);
+    auto nch = I64::empty({edges}), off = I64::empty({edges});
+    launch_ig_count_chunk_pairs<KernelOps, D>(
+        mgr, cs, cnts, row.view, blocks.view, nch.view);
+    int64_t const total =
+        detail::ig_offsets<D>(mgr, nch.view.data(), off.view.data(), edges);
+    return {
+        std::move(row),
+        std::move(blocks),
+        std::move(off),
+        std::move(nch),
+        total};
+  }();
   int const nct = detail::ig_size(nb.total_chunks, "build_ig chunk pairs");
   auto ch_adj = I64::zeros({nct});
   auto ch_off = I64::empty({nct});

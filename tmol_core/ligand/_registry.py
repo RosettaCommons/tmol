@@ -19,6 +19,7 @@ from tmol_core.database.cartbonded import (
     AngleGroup,
     CartRes,
     ConnectionCartRes,
+    ImproperGroup,
     LengthGroup,
 )
 from tmol_core.database.context import ParameterDatabase
@@ -40,6 +41,25 @@ _DEFAULT_METAL_DEPROTONATION_CHARGES = _metal_deprotonation_charges
 
 logger = logging.getLogger(__name__)
 GENERATED_LENGTH_K, GENERATED_ANGLE_K = 300.0, 80.0
+GENERATED_PLANAR_IMPROPER_K, GENERATED_CHIRAL_IMPROPER_K = 20.0, 40.0
+_PLANAR_BOND_ORDERS = frozenset(("DOUBLE", "AROMATIC"))
+_PLANAR_SIN_TOL = math.sin(math.radians(15.0))
+_CHIRAL_SIN_TOL = math.sin(math.radians(20.0))
+
+
+def _improper_dihedral(
+    p0: np.ndarray, p1: np.ndarray, p2: np.ndarray, p3: np.ndarray
+) -> float | None:
+    """Dihedral of (p0, p1, p2, p3) matching cartbonded potentials.hh."""
+    f = p0 - p1
+    g = p1 - p2
+    h = p3 - p2
+    a = np.cross(f, g)
+    b = np.cross(h, g)
+    gn = float(np.linalg.norm(g))
+    if gn < 1e-8 or float(np.dot(a, a)) < 1e-12 or float(np.dot(b, b)) < 1e-12:
+        return None
+    return math.atan2(float(-np.dot(g / gn, np.cross(a, b))), float(np.dot(a, b)))
 
 
 def _build_cartbonded_params(
@@ -47,6 +67,7 @@ def _build_cartbonded_params(
     coords: dict[str, np.ndarray] | None = None,
     *,
     covalent_radii: dict[str, float] | None = None,
+    chiral_atoms: dict[str, tuple[str, str, str]] | None = None,
 ) -> CartRes:
     """Measure the full bond graph, including closures, from supplied or ideal coords."""
     xyz = full_ideal_coords(residue_type) if coords is None else coords
@@ -59,8 +80,13 @@ def _build_cartbonded_params(
             "independently of charge selection."
         )
 
-    nbs, lengths, angles = {}, [], []
-    for a, b, *_ in residue_type.bonds:
+    nbs, lengths, angles, planar_centers = {}, [], [], set()
+    for bond in residue_type.bonds:
+        a, b = bond[0], bond[1]
+        b_order = str(bond[2]).upper() if len(bond) > 2 else "SINGLE"
+        if b_order in _PLANAR_BOND_ORDERS:
+            planar_centers.add(a)
+            planar_centers.add(b)
         if b in nbs.get(a, ()):
             continue
         d = float(np.linalg.norm(xyz[a] - xyz[b]))
@@ -73,6 +99,7 @@ def _build_cartbonded_params(
             _invalid(f"bond {a}-{b} ({d:.3f} Å)")
         lengths.append(LengthGroup(a, b, d, GENERATED_LENGTH_K))
         nbs.setdefault(a, {})[b] = nbs.setdefault(b, {})[a] = d
+    impropers = []
     for ctr, adj in nbs.items():
         for (a, la), (b, lb) in combinations(adj.items(), 2):
             dot = float(np.dot(xyz[a] - xyz[ctr], xyz[b] - xyz[ctr]))
@@ -80,7 +107,49 @@ def _build_cartbonded_params(
             if ang == 0 or (covalent_radii is not None and ang < math.radians(40)):
                 _invalid(f"angle {a}-{ctr}-{b} ({math.degrees(ang):.1f}°)")
             angles.append(AngleGroup(a, ctr, b, ang, GENERATED_ANGLE_K))
-    return CartRes(tuple(lengths), tuple(angles), (), (), ())
+        planar = len(adj) == 3 and ctr in planar_centers
+        if planar:
+            a, b, c = sorted(adj)
+        elif chiral_atoms and len(adj) == 4 and (nbrs := chiral_atoms.get(ctr)):
+            a, b, c = nbrs
+            if not all(n in adj for n in nbrs):
+                continue
+        else:
+            continue
+        # Native lookup also matches proper paths in either direction.
+        # Swap the endpoints first to preserve the dihedral's magnitude.
+        if a in nbs[b]:
+            if c not in nbs[b]:
+                a, c = c, a
+            elif c not in nbs[a]:
+                b, c = c, b
+        multiplicity = 1 + int(a in nbs[b])
+        theta = _improper_dihedral(xyz[a], xyz[b], xyz[ctr], xyz[c])
+        if theta is None:
+            continue
+        if planar and abs(math.sin(theta)) < _PLANAR_SIN_TOL:
+            impropers.append(
+                ImproperGroup(
+                    a,
+                    b,
+                    ctr,
+                    c,
+                    k2=GENERATED_PLANAR_IMPROPER_K / multiplicity,
+                    phi2=math.pi,
+                )
+            )
+        elif not planar and abs(math.sin(theta)) > _CHIRAL_SIN_TOL:
+            impropers.append(
+                ImproperGroup(
+                    a,
+                    b,
+                    ctr,
+                    c,
+                    k1=GENERATED_CHIRAL_IMPROPER_K / multiplicity,
+                    phi1=theta + math.pi,
+                )
+            )
+    return CartRes(tuple(lengths), tuple(angles), (), tuple(impropers), ())
 
 
 def _collect_new_atom_types(

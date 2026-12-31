@@ -23,15 +23,13 @@ from tmol_core.runtime import backend_for_pose, to_numpy
 def _is_strict_descendant(parents, node, ancestor):
     if node <= 0 or node == ancestor:
         return False
-    cur = int(parents[node])
-    limit = len(parents)
-    steps = 0
+    cur, limit, steps = int(parents[node]), len(parents), 0
     while cur > 0 and steps < limit:
         if cur == ancestor:
             return True
         nxt = int(parents[cur])
         if nxt == cur:
-            break
+            return False
         cur = nxt
         steps += 1
     return False
@@ -56,10 +54,7 @@ def _subtree_query(parents):
     ):
         return walk
     starts, ends, children = _build_csr_children(parents)
-    entry = [0] * len(parents)
-    size = [1] * len(parents)
-    order = []
-    pending = [0]
+    entry, size, order, pending = [0] * len(parents), [1] * len(parents), [], [0]
     while pending:
         node = pending.pop()
         entry[node] = len(order)
@@ -101,22 +96,9 @@ def controlling_node_and_atoms(
     torsion,
 ):
     """Return (controlling_node, (a, b, c, d)) with slope +1, or (-1, None)."""
-    atom_metadata = (
-        block_type_ind,
-        offsets,
-        connections,
-        downstream_atoms,
-        max_n_pose_atoms,
-    )
+    meta = block_type_ind, offsets, connections, downstream_atoms, max_n_pose_atoms
     return _resolve_torsion(
-        torsion_uaids,
-        atom_metadata,
-        kfo_for_atom,
-        parents,
-        doftypes,
-        pose,
-        block,
-        torsion,
+        torsion_uaids, meta, kfo_for_atom, parents, doftypes, pose, block, torsion
     )
 
 
@@ -132,19 +114,14 @@ def _resolve_torsion(
     *,
     below=None,
 ):
-    block_type = int(atom_metadata[0][pose, block])
-    if block_type < 0:
+    if (block_type := int(atom_metadata[0][pose, block])) < 0:
         return -1, None
-
     nodes = []
     for k in range(4):
         atom = resolve_atom_id(
             pose, block, uaids[block_type, torsion, k], *atom_metadata
         )
-        if atom == -1:
-            return -1, None
-        node = int(kfo_for_atom[atom])
-        if node <= 0:
+        if atom == -1 or (node := int(kfo_for_atom[atom])) <= 0:
             return -1, None
         nodes.append(node)
 
@@ -186,28 +163,15 @@ def controlling_node(
     to the measured dihedral. Arrays may be structural views; executors own
     their placement and any device-to-host transfer.
     """
-    node, _ = controlling_node_and_atoms(
-        block_type_ind,
-        torsion_uaids,
-        offsets,
-        connections,
-        downstream_atoms,
-        max_n_pose_atoms,
-        kfo_for_atom,
-        parents,
-        doftypes,
-        pose,
-        block,
-        torsion,
-    )
-    return node
+    meta = block_type_ind, offsets, connections, downstream_atoms, max_n_pose_atoms
+    return _resolve_torsion(
+        torsion_uaids, meta, kfo_for_atom, parents, doftypes, pose, block, torsion
+    )[0]
 
 
 def plan_torsion_updates(requests, resolve_node_and_atoms, parents, doftypes):
     """Validate controlling nodes and partition coupled cross-cut torsions into layers."""
-    nodes = []
-    atoms_list = []
-    seen = {}
+    nodes, atoms_list, seen = [], [], {}
     for req in requests:
         pose, block, tor_ind, name = req
         node, atoms = resolve_node_and_atoms(pose, block, tor_ind)
@@ -223,8 +187,7 @@ def plan_torsion_updates(requests, resolve_node_and_atoms, parents, doftypes):
         nodes.append(node)
         atoms_list.append(atoms)
 
-    n = len(requests)
-    if n == 0:
+    if (n := len(requests)) == 0:
         return [], []
 
     # A torsion whose 4 atoms form a connected 3-edge path in the KinForest is
@@ -239,8 +202,7 @@ def plan_torsion_updates(requests, resolve_node_and_atoms, parents, doftypes):
     if not cross_cut or n == 1:
         return nodes, [list(range(n))]
 
-    deps = [[] for _ in range(n)]
-    in_degree = [0] * n
+    deps, in_degree = [[] for _ in range(n)], [0] * n
     below = (
         _subtree_query(parents) if n > 2 else partial(_is_strict_descendant, parents)
     )
@@ -256,9 +218,7 @@ def plan_torsion_updates(requests, resolve_node_and_atoms, parents, doftypes):
                 deps[j].append(i)
                 in_degree[i] += 1
 
-    layers = []
-    ready = [i for i in range(n) if in_degree[i] == 0]
-    scheduled = 0
+    layers, ready, scheduled = [], [i for i in range(n) if not in_degree[i]], 0
     while ready:
         layers.append(ready)
         scheduled += len(ready)
@@ -279,8 +239,7 @@ def plan_torsion_updates(requests, resolve_node_and_atoms, parents, doftypes):
 
 def layer_torsion_deltas(pose_stack, requests, targets, layer):
     """Re-measure current dihedrals for a dependent layer and return deltas."""
-    layer_requests = [requests[i] for i in layer]
-    current = _measure_torsions(pose_stack, layer_requests, degrees=False)
+    current = _measure_torsions(pose_stack, [requests[i] for i in layer], degrees=False)
     return [float(targets[i] - cur) for i, cur in zip(layer, current)]
 
 
@@ -304,9 +263,7 @@ def torsion_targets(requests, values, degrees=True):
         targets = np.repeat(targets, len(requests))
     if len(targets) != len(requests):
         raise ValueError("values must be a scalar or match the number of torsions")
-    if degrees:
-        targets = np.radians(targets)
-    return targets
+    return np.radians(targets) if degrees else targets
 
 
 def torsion_deltas(requests, targets, current):
@@ -324,28 +281,27 @@ def collect_torsion_labels(pose_stack, pose, resolve_node, doftype):
     """Collect residue labels and bonded kinforest nodes for one pose."""
     labels, nodes = [], []
     pdb = getattr(pose_stack, "pdb_info", None)
-    bti_row = None
-    active = None
-    if pdb is not None:
-        bti_row = to_numpy(pose_stack.block_type_ind[pose])
-        active = pose_stack.packed_block_types.active_block_types
+    bti_row = to_numpy(pose_stack.block_type_ind[pose]) if pdb is not None else None
+    active = (
+        pose_stack.packed_block_types.active_block_types if pdb is not None else None
+    )
     block_label_cache: dict[int, str] = {}
     for _, block, torsion, name in _torsion_requests(pose_stack, pose, None, None):
         node = resolve_node(pose, block, torsion)
-        if is_bonded_node(node, doftype):
-            res_lbl = block_label_cache.get(block)
-            if res_lbl is None:
-                if bti_row is not None:
-                    res_lbl = (
-                        f"{pdb.chain_labels[pose, block]} "
-                        f"{int(pdb.residue_labels[pose, block])} "
-                        f"{active[int(bti_row[block])].name3}"
-                    )
-                else:
-                    res_lbl = residue_label(pose_stack, pose, block)
-                block_label_cache[block] = res_lbl
-            labels.append(f"{res_lbl} {name}")
-            nodes.append(node)
+        if not is_bonded_node(node, doftype):
+            continue
+        if (res_lbl := block_label_cache.get(block)) is None:
+            if bti_row is not None:
+                res_lbl = (
+                    f"{pdb.chain_labels[pose, block]} "
+                    f"{int(pdb.residue_labels[pose, block])} "
+                    f"{active[int(bti_row[block])].name3}"
+                )
+            else:
+                res_lbl = residue_label(pose_stack, pose, block)
+            block_label_cache[block] = res_lbl
+        labels.append(f"{res_lbl} {name}")
+        nodes.append(node)
     return labels, nodes
 
 

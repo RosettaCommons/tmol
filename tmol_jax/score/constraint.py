@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from typing import Any, Optional, Sequence
 
 import jax
@@ -102,13 +103,45 @@ circularharmonic = ConstraintEnergyTerm.circularharmonic
 coordinate_flatbottom = ConstraintEnergyTerm.coordinate_flatbottom
 
 
+_EMPTY_MAINCHAIN_PROPS = SimpleNamespace(polymer=SimpleNamespace(mainchain_atoms=()))
+
+
+def _mainchain_coordinate_targets(ps: Any) -> tuple[jax.Array, jax.Array]:
+    """Gather declared polymer mainchain atom indices and targets safely."""
+    safe = []
+    changed = False
+    for bt in ps.packed_block_types.active_block_types:
+        if bt.properties.polymer.mainchain_atoms is None:
+            safe.append(
+                SimpleNamespace(
+                    properties=_EMPTY_MAINCHAIN_PROPS,
+                    atom_to_idx=bt.atom_to_idx,
+                )
+            )
+            changed = True
+        else:
+            safe.append(bt)
+    if not changed:
+        return common.coordinate_constraint_targets(ps, None)
+    proxy = SimpleNamespace(
+        packed_block_types=SimpleNamespace(active_block_types=safe),
+        block_type_ind=ps.block_type_ind,
+        block_coord_offset=ps.block_coord_offset,
+        coords=ps.coords,
+    )
+    return common.coordinate_constraint_targets(proxy, None)
+
+
 def create_mainchain_coordinate_constraints(
     ps: Any,
     k: float = 1.0,
     tol: float = 0.0,
-    atom_names: Sequence[str] = ("N", "CA", "C"),
+    atom_names: Optional[Sequence[str]] = ("N", "CA", "C"),
 ) -> ConstraintSet:
-    atoms, target = common.coordinate_constraint_targets(ps, atom_names)
+    if atom_names is None:
+        atoms, target = _mainchain_coordinate_targets(ps)
+    else:
+        atoms, target = common.coordinate_constraint_targets(ps, atom_names)
     cs = ConstraintSet.create_empty(ps.n_poses, device=ps.coords.device)
     if not len(atoms):
         return cs

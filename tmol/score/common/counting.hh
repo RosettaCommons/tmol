@@ -44,26 +44,28 @@ inline int checked_dispatch_product(
       checked_count_product(lhs, rhs, operation), operation);
 }
 
-inline int checked_triangular_size(
+inline int64_t checked_triangular_size_64(
     int64_t count, bool include_diagonal, char const* operation) {
   if (count < 0) {
     throw std::overflow_error(
         std::string(operation) + " received a negative dimension");
   }
-  if (!include_diagonal && count < 2) {
-    return 0;
+  if (count == 0) return 0;
+  // Halve the even factor before multiplying. For an odd count, even
+  // INT64_MAX + 1 can be halved without forming the sum.
+  if (count % 2 != 0) {
+    return checked_count_product(
+        count, count / 2 + include_diagonal, operation);
   }
-  if (include_diagonal && count == std::numeric_limits<int64_t>::max()) {
-    return checked_dispatch_size(count, operation);
-  }
-  int64_t lhs = count;
-  int64_t rhs = count + (include_diagonal ? 1 : -1);
-  if (lhs % 2 == 0) {
-    lhs /= 2;
-  } else {
-    rhs /= 2;
-  }
-  return checked_dispatch_product(lhs, rhs, operation);
+  return checked_count_product(
+      count / 2, count + (include_diagonal ? 1 : -1), operation);
+}
+
+inline int checked_triangular_size(
+    int64_t count, bool include_diagonal, char const* operation) {
+  return checked_dispatch_size(
+      checked_triangular_size_64(count, include_diagonal, operation),
+      operation);
 }
 
 }  // namespace common

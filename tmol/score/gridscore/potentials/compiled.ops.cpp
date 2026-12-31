@@ -837,8 +837,7 @@ static ScoreResult<WithGrad> grid_score_atoms(
   dispatch_grid<true>(coords, atr, scaled, name, [&](auto v) {
     using Views = decltype(v);
     using Real = typename Views::Scalar;
-    using Dispatch = typename Views::template Score<
-        WithGrad || Views::device == tmol::Device::MPS>;
+    using Dispatch = typename Views::template Score<WithGrad>;
     typename Dispatch::CtxT ctx{};
     ctx.coords = v(NT(coords));
     ctx.grid_atoms = v(NT(grid_atoms));
@@ -860,11 +859,8 @@ static ScoreResult<WithGrad> grid_score_atoms(
           v.scale(sc[2], sol),
           v.scale(sc[3], elec),
           v.scale(sc[4], lk_ball)};
-    auto out = Dispatch::atoms(interpolation_context, ctx);
-    if constexpr (!WithGrad && Dispatch::computes_gradient)
-      result = std::get<0>(out).tensor;  // Metal always produces both outputs.
-    else
-      result = score_result<WithGrad>(out);
+    result =
+        score_result<WithGrad>(Dispatch::atoms(interpolation_context, ctx));
   });
   return result;
 }

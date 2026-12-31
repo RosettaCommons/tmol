@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from functools import partial
 import inspect
 from math import pi
 import numbers
@@ -52,9 +53,14 @@ KINEMATIC_RELAX_LBFGS_OPTIONS = {
     "gradtol": 180.0 / pi,
 }
 
-_SAME_TOPO_FIELDS = tuple(
-    "packed_block_types pdb_info constraint_set block_type_ind block_coord_offset "
-    "inter_residue_connections inter_block_bondsep".split()
+_SAME_TOPO_FIELDS = (
+    "packed_block_types",
+    "pdb_info",
+    "constraint_set",
+    "block_type_ind",
+    "block_coord_offset",
+    "inter_residue_connections",
+    "inter_block_bondsep",
 )
 
 
@@ -65,24 +71,24 @@ def _normalize_schedule(
 ) -> list[tuple[float, float, float, float | None]]:
     """Return pack, minimize and constraint fractions plus rtol for each step."""
 
-    def _cst(i: int) -> float:
+    def _default_cst(i: int) -> float:
         if not constrain:
             return 0.0
-        if not ramp_constraints:
-            return 1.0
-        n = len(schedule)
-        return 0.0 if i > n // 2 else 1 - i / (n / 2)
+        return max(0.0, 1 - i / (len(schedule) / 2)) if ramp_constraints else 1.0
 
     out = []
     for i, e in enumerate(schedule):
         if isinstance(e, dict):
             p, m = float(e["fa_rep_pack_frac"]), float(e["fa_rep_min_frac"])
-            c = float(e["cst_frac"]) if constrain and "cst_frac" in e else _cst(i)
-            r = None if (rv := e.get("min_rtol")) is None else float(rv)
-            out.append((p, m, c, r))
-        elif isinstance(e, (int, float)):
-            c = _cst(i)
-            out.append((float(e), float(e), c, None))
+            c = (
+                float(e["cst_frac"])
+                if constrain and "cst_frac" in e
+                else _default_cst(i)
+            )
+            rv = e.get("min_rtol")
+            out.append((p, m, c, None if rv is None else float(rv)))
+        elif isinstance(e, (int, float)) and not isinstance(e, bool):
+            out.append((float(e), float(e), _default_cst(i), None))
         else:
             raise ValueError(
                 "Schedule entry must be a number or a dict with keys 'fa_rep_pack_frac',"
@@ -99,8 +105,8 @@ def _prepare_relax_schedule(sfxn, execution, schedule, num_repeats, ramp_constra
     ):
         raise ValueError(f"num_repeats must be a non-negative int, got {num_repeats!r}")
     sched = DEFAULT_RELAX_SCHEDULE if schedule is None else schedule
-    st, rw = sfxn._score_type, getattr(execution, "read_initial_weights", None)
-    if rw is not None:
+    st = sfxn._score_type
+    if (rw := getattr(execution, "read_initial_weights", None)) is not None:
         cst, rep = rw(sfxn)
     else:
         cst = float(sfxn.get_weight(st.constraint))
@@ -151,17 +157,17 @@ def fast_relax(
         return pose_stack.clone_sharing_topology()
 
     rel, ops = release_between_stages, task_operations
-    default_pal = packer_palette is None or type(packer_palette) is PackerPalette
-    can_cache = ops is None and default_pal
+    can_cache = ops is None and (
+        packer_palette is None or type(packer_palette) is PackerPalette
+    )
     if ops is None:
         ops = [default_relax_task_operation(pose_stack, sfxn)]
 
     best_ps = ps = pose_stack.clone_sharing_topology()
-    scorer = sfxn.render_whole_pose_scoring_module(best_ps)
     scorer_refs = None if rel else PoseTopologySignature.from_pose(best_ps)
+    scorer = sfxn.render_whole_pose_scoring_module(best_ps)
     best_score = scorer(best_ps.coords)
-    if rel:
-        scorer = None
+    scorer = None if rel else scorer
     minimizer = CartesianRelaxMinimizer() if minimizer is None else minimizer
     palette = PackerPalette() if packer_palette is None else packer_palette
 
@@ -172,10 +178,10 @@ def fast_relax(
     c_task = c_refs = None
     score_min = getattr(execution, "score_with_minimizer", None)
 
-    def capture_score(min_pose):
+    def capture_score(p):
         nonlocal cand_score
         cand_score = score_min(
-            sfxn, stage_sfxn, minimizer, min_pose, release_between_stages=rel
+            sfxn, stage_sfxn, minimizer, p, release_between_stages=rel
         )
 
     for rep in range(num_repeats):
@@ -207,29 +213,18 @@ def fast_relax(
                 **extra,
             )
         acc: dict[str, Any] = {}
-        if def_acc and cand_score is not None:
-            acc["candidate_score"] = cand_score
-        elif (
-            def_acc
-            and scorer_refs is not None
-            and scorer_refs.matches(ps, check_values=True)
-        ):
-            acc["scorer"] = scorer
+        if def_acc:
+            if cand_score is not None:
+                acc["candidate_score"] = cand_score
+            elif scorer_refs is not None and scorer_refs.matches(ps, check_values=True):
+                acc["scorer"] = scorer
         best_ps, best_score = accept_best(sfxn, best_ps, best_score, ps, verbose, **acc)
         del acc
+        cand_score = None
+        ps = best_ps
         if rep + 1 < num_repeats and be.is_mutable:
             ps = best_ps.replace(coords=be.clone(be.detach(best_ps.coords)))
-        else:
-            ps = best_ps
     return ps
-
-
-def _set_stage_weight(execution, sfxn, channel, weight) -> None:
-    setter = getattr(execution, "set_stage_weight", None)
-    if setter is not None:
-        setter(sfxn, channel, weight)
-    else:
-        sfxn.set_weight(channel, weight)
 
 
 def relax_pack_min_step(
@@ -251,31 +246,28 @@ def relax_pack_min_step(
 ):
     """Pack then minimize with the mature stage weights and lifetime hooks."""
 
-    def mark(pose):
+    def mark(pose, stage=None, weight=0.0):
+        if not verbose:
+            return 0.0
+        if stage is not None:
+            print(
+                f"{stage} with fa_rep of {weight: .2f} and constraint weight of {cst_weight: .2f}"
+            )
         execution.synchronize(pose)
         return time.perf_counter()
 
-    def log_stage(label, weight, pose):
-        if not verbose:
-            return 0.0
-        print(
-            f"{label} with fa_rep of {weight: .2f} and constraint weight of {cst_weight: .2f}"
-        )
-        return mark(pose)
-
-    t0 = mark(pose_stack) if verbose else 0.0
-    st = sfxn._score_type
+    t0, st = mark(pose_stack), sfxn._score_type
     if task is None:
         task = _make_task(pose_stack, packer_palette, task_operations)
-    _set_stage_weight(execution, sfxn, st.fa_ljrep, fa_rep_pack_weight)
-    _set_stage_weight(execution, sfxn, st.constraint, cst_weight)
-    t1 = log_stage("packing", fa_rep_pack_weight, pose_stack)
+    sw = getattr(execution, "set_stage_weight", None)
+    set_w = partial(sw, sfxn) if sw is not None else sfxn.set_weight
+    set_w(st.fa_ljrep, fa_rep_pack_weight)
+    set_w(st.constraint, cst_weight)
+    t1 = mark(pose_stack, "packing", fa_rep_pack_weight)
     packed = execution.pack(pose_stack, sfxn, task, verbose)
-    _set_stage_weight(execution, sfxn, st.fa_ljrep, fa_rep_min_weight)
-    t2 = log_stage("minimizing", fa_rep_min_weight, packed)
-    min_kw = {"verbose": verbose}
-    if min_rtol is not None:
-        min_kw["rtol"] = min_rtol
+    set_w(st.fa_ljrep, fa_rep_min_weight)
+    t2 = mark(packed, "minimizing", fa_rep_min_weight)
+    min_kw = {"verbose": verbose} | ({} if min_rtol is None else {"rtol": min_rtol})
     minimized = minimizer(packed, sfxn, **min_kw)
     if on_minimized is not None:
         on_minimized(minimized)
@@ -333,9 +325,9 @@ def accept_best(
             f" old best score: {best_pose_score[better]}\n"
             f" new best score: {c_score[better]}"
         )
-    new_pose = _select_better_pose(best, cand, better, better_np)
-    new_score = be.where(better, c_score, be.detach(best_pose_score))
-    return new_pose, new_score
+    return _select_better_pose(best, cand, better, better_np), be.where(
+        better, c_score, be.detach(best_pose_score)
+    )
 
 
 _DEFAULT_ACCEPT_BEST = accept_best
@@ -385,7 +377,6 @@ def validate_relax_move_map(move_map, expected_cls, owner_name: str, alt_msg: st
 
 
 def _select_better_pose(best, cand, better_mask, better_np):
-    import attr
     from tmol_core.pose.bond_separation import InterBlockBondsep
 
     if best.packed_block_types is not cand.packed_block_types:
@@ -404,18 +395,18 @@ def _select_better_pose(best, cand, better_mask, better_np):
         m = better_mask.reshape((-1,) + (1,) * (l.ndim - 1))
         return be.where(m, r, be.detach(l))
 
-    coords = pick("coords")
-    pdb_info = None
-    if best.pdb_info is not None:
-        pdb_info = best.pdb_info.select_poses_from(
-            cand.pdb_info, better_np, atom_width=coords.shape[1]
-        )
-    types = pick("block_type_ind")
-    updates = {
+    coords, types = pick("coords"), pick("block_type_ind")
+    updates: dict[str, Any] = {
         "coords": coords,
-        "pdb_info": pdb_info,
         "block_coord_offset": pick("block_coord_offset"),
         "block_type_ind": types,
+        "pdb_info": (
+            None
+            if best.pdb_info is None
+            else best.pdb_info.select_poses_from(
+                cand.pdb_info, better_np, atom_width=coords.shape[1]
+            )
+        ),
     }
     if best.inter_residue_connections is not cand.inter_residue_connections:
         conns = pick("inter_residue_connections")
@@ -424,7 +415,7 @@ def _select_better_pose(best, cand, better_mask, better_np):
             best.packed_block_types, types, conns, device=best.device
         )
     with be.device_scope(best.device):
-        return attr.evolve(best, **updates)
+        return best.replace(**updates)
 
 
 def _filter_optimizer_defaults(
@@ -438,11 +429,9 @@ def _filter_optimizer_defaults(
         return dict(defaults)
     if any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()):
         return dict(defaults)
-    pos_only = inspect.Parameter.POSITIONAL_ONLY
+    pos = inspect.Parameter.POSITIONAL_ONLY
     return {
-        k: v
-        for k, v in defaults.items()
-        if k in params and params[k].kind is not pos_only
+        k: v for k, v in defaults.items() if k in params and params[k].kind is not pos
     }
 
 
@@ -454,6 +443,7 @@ def _resolve_graph_mode(cuda_graph: bool | None, pose_stack: Any) -> bool:
 
 class _RelaxMinimizer:
     _optimizer_defaults: dict[str, Any] = {}
+    _factory_method: str = ""
 
     def __init__(self, move_map: Any, cuda_graph: bool | None, options: dict[str, Any]):
         self.move_map, self.cuda_graph, self.options = move_map, cuda_graph, options
@@ -467,11 +457,8 @@ class _RelaxMinimizer:
     def _minimizer_for(self, runtime=None):
         if self._minimizer is None:
             rt = get_runtime() if runtime is None else runtime
-            self._minimizer = self._create_minimizer(rt)
+            self._minimizer = getattr(rt, self._factory_method)()
         return self._minimizer
-
-    def _create_minimizer(self, runtime: Any) -> Any:
-        raise NotImplementedError
 
     @minimizer.setter
     def minimizer(self, value: Any) -> None:
@@ -484,10 +471,9 @@ class _RelaxMinimizer:
             if rtol is not None:
                 defs["rtol"] = rtol
             defs = _filter_optimizer_defaults(opts.get("optimizer_cls"), defs)
-            settings = {**defs, **(opts.get("optimizer_kwargs") or {})}
+            opts["optimizer_kwargs"] = {**defs, **(opts.get("optimizer_kwargs") or {})}
             if rtol is not None and "rtol" in defs:
-                settings["rtol"] = rtol
-            opts["optimizer_kwargs"] = settings
+                opts["optimizer_kwargs"]["rtol"] = rtol
         return opts
 
     def release_retained_state(self) -> None:
@@ -498,6 +484,8 @@ class _RelaxMinimizer:
 
 class CartesianRelaxMinimizer(_RelaxMinimizer):
     """FastRelax minimization of atom coordinates across PyTorch and JAX."""
+
+    _factory_method = "create_cartesian_minimizer"
 
     def __init__(
         self,
@@ -514,9 +502,6 @@ class CartesianRelaxMinimizer(_RelaxMinimizer):
         validate_relax_move_map(mm, CartesianMoveMap, "CartesianRelaxMinimizer", alt)
         super().__init__(mm, cuda_graph, options)
         self.max_iter = max_iter
-
-    def _create_minimizer(self, runtime: Any) -> Any:
-        return runtime.create_cartesian_minimizer()
 
     def __call__(
         self,
@@ -538,6 +523,7 @@ class KinematicRelaxMinimizer(_RelaxMinimizer):
     """FastRelax minimization of kinematic DOFs (torsions and jumps)."""
 
     _optimizer_defaults = KINEMATIC_RELAX_LBFGS_OPTIONS
+    _factory_method = "create_kinematic_minimizer"
 
     def __init__(
         self,
@@ -557,9 +543,6 @@ class KinematicRelaxMinimizer(_RelaxMinimizer):
         super().__init__(move_map, cuda_graph, options)
         self.fold_forest = fold_forest
         self._clear_defaults()
-
-    def _create_minimizer(self, runtime: Any) -> Any:
-        return runtime.create_kinematic_minimizer()
 
     def release_retained_state(self) -> None:
         """Release scorer, optimizer, and cached default topology state."""
@@ -584,17 +567,16 @@ class KinematicRelaxMinimizer(_RelaxMinimizer):
         if mm is None or ff is None:
             refs = self._default_topo_refs
             if refs is None or not refs.matches(pose_stack):
-                d_mm = None
-                if mm is None:
-                    d_mm = rt.move_map_from_pose(pose_stack)
-                    d_mm.move_all_mc = d_mm.move_all_sc = d_mm.move_all_jumps = True
-                d_ff = (
-                    None
-                    if ff is not None
-                    else FoldForest.reasonable_fold_forest(pose_stack)
-                )
+                self._clear_defaults()
                 self._default_topo_refs = PoseTopologySignature.from_pose(pose_stack)
-                self._default_move_map, self._default_fold_forest = d_mm, d_ff
+            if mm is None and self._default_move_map is None:
+                d_mm = rt.move_map_from_pose(pose_stack)
+                d_mm.move_all_mc = d_mm.move_all_sc = d_mm.move_all_jumps = True
+                self._default_move_map = d_mm
+            if ff is None and self._default_fold_forest is None:
+                self._default_fold_forest = FoldForest.reasonable_fold_forest(
+                    pose_stack
+                )
             mm = self._default_move_map if mm is None else mm
             ff = self._default_fold_forest if ff is None else ff
         return rt.run_relax_min(

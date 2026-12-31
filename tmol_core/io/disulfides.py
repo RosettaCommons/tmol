@@ -102,6 +102,7 @@ def find_disulfide_pairs(
     for i in range(n_cys):
         paired[i] = restype_variants[cys_pose_ind[i], cys_res_ind[i]]
     n_found, cutoff_dis2 = n_input_dslf, cutoff_dis * cutoff_dis
+    min_dis2 = 0.5 * 0.5
     for i in range(n_cys):
         if paired[i]:
             continue
@@ -126,7 +127,7 @@ def find_disulfide_pairs(
                     ]
                 )
             )
-            if dis2 < cutoff_dis2 and (best_dis2 < 0 or dis2 < best_dis2):
+            if min_dis2 <= dis2 < cutoff_dis2 and (best_dis2 < 0 or dis2 < best_dis2):
                 best_j, best_dis2 = j, dis2
         if best_j >= 0:
             j_res = cys_res_ind[best_j]

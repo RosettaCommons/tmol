@@ -8,9 +8,110 @@
 #include <tmol/score/common/diamond_macros.hh>
 #include <tmol/score/common/launch_box_macros.hh>
 #include <tmol/utility/portable/device.hh>
+#include <tmol/utility/portable/reduce_ops.hh>
 #include <cstdint>
+#include <utility>
 
 namespace tmol::pack::compiled {
+
+// A row is a global index (pose * width + local block, or a global rotamer).
+// The checked int32 row domain leaves the sign bit free for an invalid key.
+struct IgPair {
+  int first, second;
+  TMOL_HOST_DEVICE_FUNC int64_t key() const {
+    return (int64_t(first) << 32) | uint32_t(second);
+  }
+};
+
+template <
+    template <Device> class Ops,
+    Device D,
+    template <typename, size_t, Device> class Pack,
+    class Ctx,
+    class PairAt>
+auto ig_observed_neighbors(
+    Ctx& mgr, int rows, int width, int entries, PairAt pair_at)
+    -> std::pair<Pack<int64_t, 1, D>, Pack<int32_t, 1, D>> {
+  using Wide = Pack<int64_t, 1, D>;
+  using Narrow = Pack<int32_t, 1, D>;
+  auto row_offsets = Wide::zeros({int64_t(rows) + 1});
+  if (!entries || !rows)
+    return std::make_pair(std::move(row_offsets), Narrow::empty({0}));
+
+  // Sort canonical edges first. Only distinct supported edges (not every
+  // rotamer/term observation) need two directed slots in the final sort.
+  auto start = Narrow::zeros({1});
+  auto sort = [&](auto& keys, int n) {
+    Ops<D>::segmented_sort(
+        mgr,
+        keys.view.data(),
+        n,
+        start.view.data(),
+        1,
+        portable::less_t<int64_t>());
+  };
+  LAUNCH_BOX_128;
+  auto directed = [&]() -> Wide {
+    auto keys = Wide::empty({entries});
+    auto const kv = keys.view;
+    Ops<D>::template forall_independent<launch_t>(
+        mgr, entries, [=] TMOL_DEVICE_FUNC(int i) {
+          auto const [a, b] = pair_at(i);
+          kv[i] = a == b ? -1 : (a < b ? IgPair{a, b} : IgPair{b, a}).key();
+        });
+    sort(keys, entries);
+    auto prefix = Wide::empty({entries});
+    auto const pv = prefix.view;
+    Ops<D>::template forall_independent<launch_t>(
+        mgr, entries, [=] TMOL_DEVICE_FUNC(int i) {
+          pv[i] = kv[i] >= 0 && (!i || kv[i] != kv[i - 1]);
+        });
+    auto const unique =
+        Ops<D>::template scan_and_return_total<portable::scan_type::exclusive>(
+            mgr, pv.data(), pv.data(), entries, portable::plus_t<int64_t>());
+    int const edges =
+        score::common::checked_dispatch_product(unique, 2, "observed IG edges");
+    auto result = Wide::empty({edges});
+    auto const dv = result.view;
+    Ops<D>::template forall_independent<launch_t>(
+        mgr, entries, [=] TMOL_DEVICE_FUNC(int i) {
+          int64_t const key = kv[i];
+          if (key < 0 || (i && kv[i - 1] == key)) return;
+          int64_t const dest = 2 * pv[i];
+          dv[dest] = key;
+          dv[dest + 1] = IgPair{int(uint32_t(key)), int(key >> 32)}.key();
+        });
+    return result;
+  }();
+  int const edges = directed.view.size(0);
+  auto blocks = Narrow::empty({edges});
+  if (edges) {
+    sort(directed, edges);
+    auto const dv = directed.view;
+    auto const bv = blocks.view;
+    auto const rv = row_offsets.view;
+    // The lower bound of each row in the sorted edges is exactly its degree
+    // prefix. This also handles empty rows without a histogram or atomics.
+    Ops<D>::template forall_independent<launch_t>(
+        mgr, rows, [=] TMOL_DEVICE_FUNC(int r) {
+          int lo = 0, hi = edges;
+          while (lo < hi) {
+            int const mid = lo + (hi - lo) / 2;
+            if ((dv[mid] >> 32) < r)
+              lo = mid + 1;
+            else
+              hi = mid;
+          }
+          rv[r] = lo;
+          if (!r) rv[rows] = edges;
+        });
+    Ops<D>::template forall_independent<launch_t>(
+        mgr, edges, [=] TMOL_DEVICE_FUNC(int i) {
+          bv[i] = int(uint32_t(dv[i])) % width;
+        });
+  }
+  return std::make_pair(std::move(row_offsets), std::move(blocks));
+}
 
 template <class View>
 TMOL_HOST_DEVICE_FUNC int64_t ig_row_for_edge(View row_offsets, int edge) {

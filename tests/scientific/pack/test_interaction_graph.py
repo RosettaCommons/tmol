@@ -336,8 +336,7 @@ def test_no_bump_graph_takes_more_blocks_than_a_block_pair_table_indexes(
     empty = backend.array([], np.float32)
     empty_idx = backend.array(np.empty((3, 0), np.int32))
     assert len(_complete(backend, big_layout, empty_idx, empty, 16)) == 16
-    with pytest.raises((OverflowError, RuntimeError), match="block-pair dispatch"):
-        _complete(backend, big_layout, empty_idx, empty, 16, bump=True)
+    assert len(_complete(backend, big_layout, empty_idx, empty, 16, bump=True)) == 16
 
 
 @pytest.mark.parametrize(

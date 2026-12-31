@@ -95,8 +95,10 @@ void mps_launch_block_neighbors(
     char const* kernel,
     Ctx& ctx,
     TView<Int, 1, D> neighbor_indices) {
-  tmol::score::common::mps_launch_if<D>(
-      source, kernel, ctx, int64_t(neighbor_indices.size(0)) - 1, true);
+  int64_t const capacity = int64_t(neighbor_indices.size(0)) - 1;
+  if (capacity <= 0) return;
+  common::checked_dispatch_size(capacity, "Metal block-neighbor dispatch");
+  tmol::score::common::mps_launch_if<D>(source, kernel, ctx, capacity, true);
 }
 
 // Compute block-level bounding spheres enclosing all rotamers for each block.
@@ -211,7 +213,7 @@ struct rot_neighbor_indices_from_block_neighbors {
         pair_count_overflow_t.view,
         max_n_blocks,
         window.block_pairs_per_pose,
-        int(candidate_begin),
+        window.candidate_begin,
         reach};
 
     detail::dispatch_sphere_overlap<D>(
@@ -251,6 +253,7 @@ struct rot_neighbor_indices_from_block_neighbors {
     }
     int const total =
         common::checked_dispatch_size(total_64, "rotamer block-pair dispatch");
+    if (total == 0) return TPack<Int, 2, D>::empty({3, 0});
 
     auto pair_offsets_t =
         exclusive_scan_counts(mgr, pair_counts_t, n_candidates);
@@ -285,17 +288,7 @@ struct build_block_neighbor_indices {
       TView<Int, 1, D> block_type_n_atoms,
       TView<Int, 2, D> movable_blocks,
       Real reach) -> TPack<Int, 1, D> {
-    int const n_poses = score::common::checked_dispatch_size(
-        pose_stack_block_type.size(0), "block-neighbor candidates");
-    int const max_n_blocks = score::common::checked_dispatch_size(
-        pose_stack_block_type.size(1), "block-neighbor candidates");
-    int const n_pairs = score::common::checked_triangular_size(
-        max_n_blocks, true, "block-neighbor candidates");
-    int const n_candidates = score::common::checked_dispatch_product(
-        n_poses, n_pairs, "block-neighbor candidates");
-    auto block_spheres_t =
-        D == Device::CPU ? TPack<Real, 3, D>::zeros({n_poses, max_n_blocks, 4})
-                         : TPack<Real, 3, D>::empty({n_poses, max_n_blocks, 4});
+    auto const d = checked_neighbor_dims(pose_stack_block_type);
     BlockSpheresCtx<D, Real, Int> spheres{
         rot_coords,
         rot_coord_offset,
@@ -303,71 +296,74 @@ struct build_block_neighbor_indices {
         pose_ind_for_rot,
         block_type_ind_for_rot,
         block_type_n_atoms,
-        block_spheres_t.view};
+        {}};
     using Neighbors = TPack<Int, 1, D>;
-    int64_t const capacity = int64_t(n_candidates) + 1;
-    if constexpr (D == Device::MPS) {
-      mps_launch_if<D>(
-          TMOL_MPS_SOURCE(kSphereOverlapMetalShaderSource),
-          "compute_block_spheres_f32",
-          spheres,
-          block_ind_for_rot.size(0),
-          true);
-      auto neighbors = Neighbors::zeros({capacity});
-      BlockNeighborListCtxT<TViewBinder<D>::template View, Real, Int> ctx{
-          pose_stack_block_type,
-          spheres.block_spheres,
-          movable_blocks,
-          neighbors.view,
-          max_n_blocks,
-          n_pairs,
-          n_candidates,
-          reach};
-      mps_launch_if<D>(
-          TMOL_MPS_SOURCE(kSphereOverlapMetalShaderSource),
-          "detect_block_neighbor_list_f32",
-          ctx,
-          n_candidates,
-          false);
+    if constexpr (D == Device::CPU) {
+      Neighbors neighbors;
+      auto alloc = [&](int64_t total) {
+        return (neighbors = Neighbors::empty({total + 1})).view;
+      };
+      if (d.max_n_blocks == 1)
+        run_cpu_single_block_neighbors<DeviceOperations, Real, Int>(
+            spheres, pose_stack_block_type, movable_blocks, reach, alloc);
+      else {
+        auto block_spheres_t =
+            TPack<Real, 3, D>::zeros({d.n_poses, d.max_n_blocks, 4});
+        spheres.block_spheres = block_spheres_t.view;
+        launch_block_spheres<DeviceOperations, D, Real, Int>(mgr, spheres);
+        run_cpu_compact_block_neighbors<DeviceOperations, Real, Int>(
+            mgr,
+            pose_stack_block_type,
+            spheres.block_spheres,
+            movable_blocks,
+            reach,
+            alloc);
+      }
       return neighbors;
     } else {
-      if constexpr (D == Device::CPU) {
-        launch_block_spheres<DeviceOperations, D, Real, Int>(mgr, spheres);
-        // A successful spatial sweep only needs storage for retained pairs.
-        std::vector<Int> retained;
-        if (try_cpu_spatial_compact_block_neighbors(
-                pose_stack_block_type,
-                spheres.block_spheres,
-                movable_blocks,
-                reach,
-                retained)) {
-          auto neighbors = Neighbors::empty({int64_t(retained.size()) + 1});
-          neighbors.view[0] = static_cast<Int>(retained.size());
-          if (!retained.empty()) {
-            std::memcpy(
-                neighbors.view.data() + 1,
-                retained.data(),
-                retained.size() * sizeof(Int));
-          }
-          return neighbors;
-        }
-      }
-      // A nonempty CUDA launch resets the live count in its first lane.
-      auto neighbors = D == Device::CUDA && rot_coord_offset.size(0) != 0
-                           ? Neighbors::empty({capacity})
-                           : Neighbors::zeros({capacity});
-      if constexpr (D == Device::CUDA) {
+      auto block_spheres_t =
+          TPack<Real, 3, D>::empty({d.n_poses, d.max_n_blocks, 4});
+      spheres.block_spheres = block_spheres_t.view;
+      if constexpr (D == Device::MPS) {
+        mps_launch_if<D>(
+            TMOL_MPS_SOURCE(kSphereOverlapMetalShaderSource),
+            "compute_block_spheres_f32",
+            spheres,
+            block_ind_for_rot.size(0),
+            true);
+        auto neighbors = Neighbors::zeros({d.capacity});
+        BlockNeighborListCtxT<TViewBinder<D>::template View, Real, Int> ctx{
+            pose_stack_block_type,
+            spheres.block_spheres,
+            movable_blocks,
+            neighbors.view,
+            d.max_n_blocks,
+            d.n_pairs,
+            d.n_candidates,
+            reach};
+        mps_launch_if<D>(
+            TMOL_MPS_SOURCE(kSphereOverlapMetalShaderSource),
+            "detect_block_neighbor_list_f32",
+            ctx,
+            d.n_candidates,
+            false);
+        return neighbors;
+      } else {
+        // A nonempty CUDA launch resets the live count in its first lane.
+        auto neighbors = rot_coord_offset.size(0) != 0
+                             ? Neighbors::empty({d.capacity})
+                             : Neighbors::zeros({d.capacity});
         launch_block_spheres<DeviceOperations, D, Real, Int, true>(
             mgr, spheres, neighbors.view.data());
+        detect_compact_block_neighbors<DeviceOperations, D, Real, Int>::f(
+            mgr,
+            pose_stack_block_type,
+            spheres.block_spheres,
+            neighbors.view,
+            movable_blocks,
+            reach);
+        return neighbors;
       }
-      detect_compact_block_neighbors<DeviceOperations, D, Real, Int>::f(
-          mgr,
-          pose_stack_block_type,
-          spheres.block_spheres,
-          neighbors.view,
-          movable_blocks,
-          reach);
-      return neighbors;
     }
   }
 };

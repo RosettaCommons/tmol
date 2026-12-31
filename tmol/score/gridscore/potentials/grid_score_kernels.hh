@@ -8,6 +8,7 @@
 // and CUDA builds (TView-backed) and the Metal entry (MetalView-backed) run
 // the same source.
 
+#include <tmol/score/common/accumulate.hh>
 #include <tmol/score/common/diamond_macros.hh>
 #include <tmol/score/gridscore/potentials/grid_interp_point.hh>
 #include <tmol/utility/portable/device.hh>
@@ -22,7 +23,8 @@ namespace potentials {
 // Weighted fa_atr / fa_rep / fa_sol / fa_elec (+ the heavy-atom part of the
 // gridded LK-ball total) and the out-of-bounds penalty of one grid-scored
 // atom of one pose, with its Cartesian gradient. ``work`` indexes
-// (pose, grid atom); every work item owns its outputs.
+// (pose, grid slot). Each slot owns its energy; slots mapped to the same
+// coordinate sum their gradients (serial within a CPU pose, atomic on GPU).
 template <
     tmol::Device D,
     typename Real,
@@ -47,15 +49,6 @@ TMOL_HOST_DEVICE_FUNC void grid_score_atom_body_at(
   // An absent atom scores nothing; its coordinate is never read.
   if (type == -1) {
     ctx.energy[pose][g] = Real(0);
-    if constexpr (NeedGrad) {
-      if (atom_in_bounds) {
-        Real3 zero;
-        zero[0] = Real(0);
-        zero[1] = Real(0);
-        zero[2] = Real(0);
-        ctx.gradient[pose][atom] = zero;
-      }
-    }
     return;
   }
 
@@ -80,11 +73,8 @@ TMOL_HOST_DEVICE_FUNC void grid_score_atom_body_at(
     Real const nan = math::quiet_nan<Real>();
     ctx.energy[pose][g] = nan;
     if constexpr (NeedGrad) {
-      Real3 bad;
-      bad[0] = nan;
-      bad[1] = nan;
-      bad[2] = nan;
-      ctx.gradient[pose][atom] = bad;
+      common::accumulate<D, Real3>::add(
+          ctx.gradient[pose][atom], Real3{nan, nan, nan});
     }
     return;
   }
@@ -294,7 +284,7 @@ TMOL_HOST_DEVICE_FUNC void grid_score_atom_body_at(
     grad[0] = scale * (gx_lin + w1_rep_slope * gx_rep + pgrad[0]);
     grad[1] = scale * (gy_lin + w1_rep_slope * gy_rep + pgrad[1]);
     grad[2] = scale * (gz_lin + w1_rep_slope * gz_rep + pgrad[2]);
-    ctx.gradient[pose][atom] = grad;
+    common::accumulate<D, Real3>::add(ctx.gradient[pose][atom], grad);
   }
 }
 

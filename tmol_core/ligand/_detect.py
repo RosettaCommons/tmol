@@ -500,6 +500,12 @@ def _nonstandard_residue_info_from_file(
         _normalize_non_ring_aromatic_bonds,
     )
 
+    try:
+        with Path(path).open("rb") as stream:
+            if not any(chunk.strip() for chunk in iter(lambda: stream.read(4096), b"")):
+                raise ValueError(f"{path}: empty SDF/MOL file (no readable molecule)")
+    except FileNotFoundError as err:
+        raise ValueError(f"{path}: no readable molecule") from err
     sup = Chem.SDMolSupplier(str(path), sanitize=False, removeHs=False)
     if (mol := next(iter(sup), None)) is None:
         raise ValueError(f"{path}: no readable molecule")
@@ -512,9 +518,17 @@ def _nonstandard_residue_info_from_file(
     fix_charge_based_on_valence(mol)
     if not any(b.GetIsAromatic() for b in mol.GetBonds()):
         mol.SetProp(_SOURCE_KEKULE_PROP, "1")
-    return _nonstandard_residue_info_from_mol2_mol(
+    info = _nonstandard_residue_info_from_mol2_mol(
         mol, None, res_name, source=str(path)
     )
+    if not mol.GetConformer().Is3D():
+        # Wedge bonds are lost in AtomArray's bond table. Preserve the
+        # assignments independently of any hydrogens placed during preparation.
+        stereo = np.full(len(info.atom_array), "", dtype="U1")
+        for index, label in Chem.FindMolChiralCenters(mol):
+            stereo[index] = label
+        info.atom_array.set_annotation("tmol_sdf_stereo", stereo)
+    return info
 
 
 def _oxyacid_aromatic_bonds(mol: Chem.Mol, types: list[str]) -> dict[int, list[int]]:
@@ -727,6 +741,9 @@ def nonstandard_residue_info_from_smiles_via_mol2(
     smiles = _normalize_radical_oxygens_in_smiles(smiles)
     prep = _dimorphite_protonate_smiles(smiles, ph) if protonate else smiles
     order = _source_atom_order_from_mapped_smiles(prep)
+    # MOL2 preserves atom order but assigns chirality from generated coordinates.
+    # Keep the input tags (including those derived from observed 3D geometry).
+    parsed = Chem.MolFromSmiles(prep) if "@" in prep else None
     gen = smiles_to_charged_mol2(
         prep, seed=seed, conformer_execution=conformer_execution
     )
@@ -736,6 +753,11 @@ def nonstandard_residue_info_from_smiles_via_mol2(
     info.atom_array.set_annotation(
         "charge", np.array(gen.formal_charges, dtype=np.int8)
     )
+    mask = np.zeros(len(info.atom_array), dtype=bool)
+    if parsed is not None:
+        for atom in parsed.GetAtoms():
+            mask[atom.GetIdx()] = atom.GetChiralTag() != Chem.ChiralType.CHI_UNSPECIFIED
+    info.atom_array.set_annotation("tmol_input_chiral", mask)
     result = attr.evolve(
         info,
         source_atom_order=order,

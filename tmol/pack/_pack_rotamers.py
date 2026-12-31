@@ -125,11 +125,9 @@ def _impose_top_rotamer_assignments_cuda_same_types(
         bc0 = bc_assignment[:, 0, :].to(device=dev, dtype=torch.int64)
         choice, off = bc0.gather(1, molten), bc_off.gather(1, molten)
         bad |= flags & ((off < 0) | (choice < 0) | (choice >= lim - off))
-        sel = (
-            torch.where(flags, bc_map[(off + choice).clamp(0, lim - 1)], r_non)
-            if lim > 0
-            else r_non
-        )
+        sel = r_non
+        if lim > 0:
+            sel = torch.where(flags, bc_map[(off + choice).clamp(0, lim - 1)], r_non)
     else:
         m_tot, sel = flags.sum(dim=1), r_non
         bad |= flags
@@ -157,12 +155,11 @@ def _impose_top_rotamer_assignments_cuda_same_types(
 
     new_c = torch.zeros((n_poses * cap, 3), dtype=ps.coords.dtype, device=dev)
     if n_rows > 0:
-        tgt = dst_off
         if n_poses > 1:
-            tgt = (
-                dst_off
-                + torch.arange(n_poses, dtype=torch.int64, device=dev)[:, None] * cap
-            )
+            ar = torch.arange(n_poses, dtype=torch.int64, device=dev)[:, None]
+            tgt = dst_off + ar * cap
+        else:
+            tgt = dst_off
         s_flat, t_flat = src_off.reshape(-1).contiguous(), tgt.reshape(-1).contiguous()
         rc = rs.coords.to(new_c.dtype).contiguous()
         _copy_packed_rows(s_flat, t_flat, poff, rc, new_c, n_rows, 0)
@@ -174,11 +171,10 @@ def _impose_top_rotamer_assignments(
 ):
     sel = (r_non, n_m, bc_off, bc_map)
     if collapse is None and ps.device.type == "cuda":
-        if (
-            fast := _impose_top_rotamer_assignments_cuda_same_types(
-                ps, rs, *sel, bc_assignment
-            )
-        ) is not None:
+        fast = _impose_top_rotamer_assignments_cuda_same_types(
+            ps, rs, *sel, bc_assignment
+        )
+        if fast is not None:
             return fast
 
     dev, n_poses = ps.device, ps.n_poses
@@ -222,12 +218,11 @@ def _build_missing_sidechains(
     assert block_has_missing_atoms.device == pose_stack.device
     if has_missing_atoms is None:
         has_missing_atoms = bool(torch.any(block_has_missing_atoms))
-    opth = OptHSampler(flip_NHQ=flip_NHQ) if optimize_hydrogens else None
     task = prepare_input_completion_task(
         pose_stack,
         block_has_missing_atoms,
         dunbrack=dunbrack_sampler,
-        opth=opth,
+        opth=OptHSampler(flip_NHQ=flip_NHQ) if optimize_hydrogens else None,
         nucleic_acid=na_sampler,
         has_missing_atoms=has_missing_atoms,
     )
@@ -247,7 +242,7 @@ def _build_missing_sidechains(
     copy_conformer_rows(
         sizes, src_off, dst_off, pose_stack.coords.reshape(-1, 3), coords.reshape(-1, 3)
     )
-    return attr.evolve(res, coords=coords)
+    return res.replace(coords=coords)
 
 
 def pack_rotamers(
@@ -288,66 +283,64 @@ def pack_rotamers(
 
     prep = task if isinstance(task, PreparedOptHTask) else None
     bound = prep.bind(pose_stack) if prep is not None else None
-    max_p = packing_pose_chunk_size(pose_stack)
-    if pose_stack.n_poses > max_p:
+    if pose_stack.n_poses > (max_p := packing_pose_chunk_size(pose_stack)):
         base = prep._unprepared_task if prep is not None else task
         poses = [
             pack_chunk(p, task=ct) for p, ct in packing_chunks(pose_stack, base, max_p)
         ]
-        return _in_caller_dtype(
-            PoseStackBuilder.from_poses(poses, device=dev), pose_stack
+        new_pose = PoseStackBuilder.from_poses(poses, device=dev)
+    else:
+        t0 = _stamp(dev, verbose)
+        concrete = bound if bound is not None else SetPackerTask.from_packer_task(task)
+        chem_db = pose_stack.packed_block_types.chem_db
+        pose_stack, rotamer_set = build_rotamers(
+            pose_stack, concrete, chem_db, _annotation_plan=prep
         )
-
-    t0 = _stamp(dev, verbose)
-    concrete = bound if bound is not None else SetPackerTask.from_packer_task(task)
-    pose_stack, rotamer_set = build_rotamers(
-        pose_stack,
-        concrete,
-        pose_stack.packed_block_types.chem_db,
-        _annotation_plan=prep,
+        t1 = _stamp(dev, verbose)
+        stream_ig = _should_stream_interaction_graph(pose_stack, rotamer_set, concrete)
+        tables, *sel, collapse, _, t2, t3 = _calculate_packer_energies(
+            pose_stack,
+            sfxn,
+            rotamer_set,
+            concrete,
+            verbose=verbose,
+            stream_ig=stream_ig,
+        )
+        t4 = _stamp(dev, verbose)
+        _, assigns = _anneal_on(tables, anneal_device, dev, n_anneal_trajectories)
+        t5 = _stamp(dev, verbose)
+        with torch.no_grad() if stream_ig else contextlib.nullcontext():
+            new_pose = _impose_top_rotamer_assignments(
+                pose_stack, rotamer_set, *sel, assigns, collapse=collapse
+            )
+        if verbose:
+            t6 = _stamp(dev, True)
+            print(
+                f"pack_rotamers {t6 - t0: .2f} build rots: {t1 - t0: .2f}"
+                f" calcRPEs: {t2 - t1: .2f} build IG: {t3 - t2: .2f}"
+                f" build IG part2: {t4 - t3: .2f} run SA: {t5 - t4: .2f} pose ctor: {t6 - t5: .2f}"
+            )
+    dt = pose_stack.coords.dtype
+    return (
+        new_pose
+        if new_pose.coords.dtype == dt
+        else new_pose.replace(coords=new_pose.coords.to(dt))
     )
-    t1 = _stamp(dev, verbose)
-    stream_ig = _should_stream_interaction_graph(pose_stack, rotamer_set, concrete)
-    tables, *sel, collapse, _, t2, t3 = _calculate_packer_energies(
-        pose_stack, sfxn, rotamer_set, concrete, verbose=verbose, stream_ig=stream_ig
-    )
-    t4 = _stamp(dev, verbose)
-    _, assigns = _anneal_on(tables, anneal_device, dev, n_anneal_trajectories)
-    t5 = _stamp(dev, verbose)
-    with torch.no_grad() if stream_ig else contextlib.nullcontext():
-        new_pose = _impose_top_rotamer_assignments(
-            pose_stack, rotamer_set, *sel, assigns, collapse=collapse
-        )
-    if verbose:
-        t6 = _stamp(dev, True)
-        print(
-            f"pack_rotamers {t6 - t0: .2f} build rots: {t1 - t0: .2f}"
-            f" calcRPEs: {t2 - t1: .2f} build IG: {t3 - t2: .2f}"
-            f" build IG part2: {t4 - t3: .2f} run SA: {t5 - t4: .2f} pose ctor: {t6 - t5: .2f}"
-        )
-    return _in_caller_dtype(new_pose, pose_stack)
-
-
-def _in_caller_dtype(packed: PoseStack, original: PoseStack) -> PoseStack:
-    dt = original.coords.dtype
-    if packed.coords.dtype == dt:
-        return packed
-    return attr.evolve(packed, coords=packed.coords.to(dt))
 
 
 def _anneal_on(energy_tables, anneal_device, pose_device, n_trajectories):
     if anneal_device is None and pose_device.type == "cpu":
         from tmol.score._mps_offload import mps_offload_enabled
 
-        if mps_offload_enabled():
-            anneal_device = "mps"
+        anneal_device = "mps" if mps_offload_enabled() else None
     from tmol.pack.compiled._compiled import _bridge
 
     maximum, width, *arrays = attr.astuple(energy_tables, recurse=False)
     if anneal_device is not None:
         arrays = [t.to(anneal_device) for t in arrays]
-    n_traj = validate_anneal_trajectories(n_trajectories)
-    scores, assigns = _bridge.pack_anneal(maximum, width, n_traj, arrays)
+    scores, assigns = _bridge.pack_anneal(
+        maximum, width, validate_anneal_trajectories(n_trajectories), arrays
+    )
     if anneal_device is None:
         return scores, assigns
     return scores.to(pose_device), assigns.to(pose_device)
@@ -362,30 +355,29 @@ def _should_stream_interaction_graph(pose_stack, rotamer_set, task) -> bool:
 
     bpairs = block_pair_count(*rotamer_set.n_rots_for_block.shape)
     esize = rotamer_set.coords.element_size()
-    win = dict(
-        block_pair_window=_sf._PACK_ROTAMER_BLOCK_PAIR_WINDOW,
-        score_window=_sf._PACK_FUSED_ROTAMER_SCORE_WINDOW,
-    )
-
-    def tri(n: int) -> int:
-        return n * (n + 1) // 2
+    bpw, sw = _sf._PACK_ROTAMER_BLOCK_PAIR_WINDOW, _sf._PACK_FUSED_ROTAMER_SCORE_WINDOW
 
     def fits(pb: int) -> bool:
-        return complete_table_fits_window(bpairs, pb * 3, pb * 48, esize, **win)
+        return complete_table_fits_window(
+            bpairs, pb * 3, pb * 48, esize, block_pair_window=bpw, score_window=sw
+        )
+
+    def _tri(n: int) -> int:
+        return n * (n + 1) // 2
 
     counts = rotamer_set.n_rots_for_pose
     n_poses, max_r = counts.numel(), int(rotamer_set.max_n_rots_per_pose)
     if n_poses <= 1 or max_r <= 0:
-        return not fits(tri(max_r) if n_poses == 1 else 0)
+        return not fits(_tri(max_r) if n_poses == 1 else 0)
     # Convexity bounds avoid a CUDA sync unless a ragged batch straddles the window.
     total = int(rotamer_set.pose_for_rot.shape[0])
     if max_r <= total <= n_poses * max_r:
         q, r = divmod(total - max_r, n_poses - 1)
         k, rem = divmod(total, max_r)
-        mt = tri(max_r)
-        if fits(k * mt + tri(rem)):
+        mt = _tri(max_r)
+        if fits(k * mt + _tri(rem)):
             return False
-        if not fits(mt + (n_poses - 1 - r) * tri(q) + r * tri(q + 1)):
+        if not fits(mt + (n_poses - 1 - r) * _tri(q) + r * _tri(q + 1)):
             return True
     return not fits(rotamer_pair_bound(counts.cpu().tolist()))
 
@@ -446,17 +438,16 @@ def _calculate_packer_energies(
     return tables, g[7], g[1], g[5], g[8], collapse, g[9], t2, _stamp(dev, verbose)
 
 
-# Split-execution argument routing: int => single arg to .cpu(); (lo, mid, hi) => cached up + .to(dev).
-_SPLIT_SPECS = {
-    "_note_interaction_graph_topology": (0, 2, 3),
-    "_finalize_interaction_graph_topology": 2,
-    "_note_interaction_graph_chunk_topology": (1, 8, 9),
-    "_finalize_interaction_graph_chunk_topology": 6,
-    "_accumulate_interaction_graph_entries": (3, -3, None),
-}
-
-
 class _DeviceSplitGraphExecution:
+    # int => single arg to .cpu(); (lo, mid, hi) => cached up + .to(dev).
+    _SPECS = {
+        "_note_interaction_graph_topology": (0, 2, 3),
+        "_finalize_interaction_graph_topology": 2,
+        "_note_interaction_graph_chunk_topology": (1, 8, 9),
+        "_finalize_interaction_graph_chunk_topology": 6,
+        "_accumulate_interaction_graph_entries": (3, -3, None),
+    }
+
     def __init__(self, compiled, device):
         self._compiled, self._device, self._cached = compiled, device, {}
 
@@ -469,7 +460,7 @@ class _DeviceSplitGraphExecution:
 
     def __getattr__(self, name):
         fn = getattr(self._compiled, name)
-        if (spec := _SPLIT_SPECS.get(name)) is None:
+        if (spec := self._SPECS.get(name)) is None:
             return fn
 
         def call(*args):
@@ -515,7 +506,7 @@ def _build_device_interaction_graph(entries, chunk_size, graph_inputs):
         graph_inputs,
         chunk_size,
         None,
-        lambda c: _DeviceSplitGraphExecution(c, dev),
+        partial(_DeviceSplitGraphExecution, device=dev),
     )
     return (*base[:9], base[9].cpu(), *base[10:])
 
@@ -525,12 +516,9 @@ def _build_streaming_interaction_graph(
     rotamer_scoring_module, coords, chunk_size, graph_inputs
 ):
     wrap = _WideAccumulation if coords.device.type == "cuda" else None
-    return _run_streaming_ig(
-        lambda *, topology_only: rotamer_scoring_module._iter_weighted_sparse_entries(
-            coords, retain_shared_dispatch=False, topology_only=topology_only
-        ),
-        graph_inputs,
-        chunk_size,
-        coords.device,
-        wrap,
+    gen = partial(
+        rotamer_scoring_module._iter_weighted_sparse_entries,
+        coords,
+        retain_shared_dispatch=False,
     )
+    return _run_streaming_ig(gen, graph_inputs, chunk_size, coords.device, wrap)

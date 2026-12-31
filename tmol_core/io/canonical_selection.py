@@ -31,27 +31,22 @@ def _termini(down, up):
     return np.where(down, np.where(up, 3, 0), np.where(up, 2, 1))
 
 
-def _candidate_bounds(shape, types, termini, variants, minimum=0):
+def _candidate_bounds(shape, t, m, v, lo=0):
     nt, nm, nv = shape[:3]
+    return (t >= 0) & (t < nt) & (m >= 0) & (m < nm) & (v >= lo) & (v < nv)
+
+
+def _is_fast_int_ports(up, dn, *arrs):
     return (
-        (types >= 0)
-        & (types < nt)
-        & (termini >= 0)
-        & (termini < nm)
-        & (variants >= minimum)
-        & (variants < nv)
+        up.ndim == dn.ndim == 1
+        and dn.shape == up.shape
+        and all(a.dtype.kind in "iu" for a in (up, dn, *arrs))
     )
 
 
 def _score_candidates(
-    pres_ok: _Arr,
-    bt_ok: _Arr,
-    absent: _Arr,
-    nonterminal: _Arr,
-    nondefault: _Arr,
-    extra_w: np.int64,
-    same_atom: bool,
-) -> _Arr:
+    pres_ok, bt_ok, absent, nonterminal, nondefault, extra_w, same_atom
+):
     if same_atom and bt_ok.ndim == 1 and bt_ok.shape == (pres_ok.shape[0],):
         buf = absent[bt_ok]
         buf &= pres_ok
@@ -89,11 +84,9 @@ def select_canonical_candidates(
     sel = np.full((n_p, w), -1, dtype=ic.dtype)
     bsc = np.ascontiguousarray(np.where(real, np.int64(1 << 30), np.int64(0)))
     bix = np.zeros_like(sel)
-
     ok_b = real & _candidate_bounds(cand.shape, ic, tm, vr)
     if not np.any(ok_b) or not n_bt or not (max_k := cand.shape[3]):
         return sel, bsc, bix
-
     if (
         ok_b.shape == ic.shape == tm.shape == vr.shape == real.shape
         and pres.shape == (*real.shape, n_a)
@@ -106,7 +99,6 @@ def select_canonical_candidates(
         rows = np.nonzero(ok_b)
         key = (ic[rows], tm[rows], vr[rows])
         pa, sa, la, ia = pres[rows], bsc[rows], sel[rows], bix[rows]
-
     if (
         val.shape == cand.shape
         and cand.ndim == 4
@@ -117,7 +109,6 @@ def select_canonical_candidates(
         k0, k1, k2 = (a.astype(np.intp, copy=False) for a in key)
         key = ((k0 * cand.shape[1] + k1) * cand.shape[2] + k2,)
         cand, val = cand.reshape(-1, max_k), val.reshape(-1, max_k)
-
     ic_int = cand.dtype.kind in "iu"
     same = (
         ic_int
@@ -144,7 +135,6 @@ def select_canonical_candidates(
         if np.any(better):
             u = better if pos is None else pos[better]
             sa[u], la[u], ia[u] = sc[better], bt_ok[better], k
-
     if rows is not None:
         sel[rows], bsc[rows], bix[rows] = la, sa, ia
     return sel, bsc, bix
@@ -165,14 +155,11 @@ def canonical_chain_endings(
     disc, real, cpoly, exp = map(
         _bool_array, (disconnected, real, class_polymeric, explicit_ports)
     )
-    cyc = np.asarray(cycles).reshape(-1, 3)
-
-    n_p, w = ch.shape
+    cyc, (n_p, w) = np.asarray(cycles).reshape(-1, 3), ch.shape
     n_cls = cpoly.shape[0]
     if w == 0:
         z = np.empty(ch.shape, bool)
         return np.empty(ch.shape, tp.dtype), z, z.copy(), z.copy()
-
     if n_cls:
         ok = (tp >= 0) & (tp < n_cls)
         poly = real & ok & cpoly[np.clip(tp, 0, n_cls - 1)]
@@ -181,17 +168,14 @@ def canonical_chain_endings(
         dn_p, up_p = pv & (cp[pt, 0] >= 0), pv & (cp[pt, 1] >= 0)
     else:
         poly = dn_p = up_p = np.zeros(ch.shape, bool)
-
     first, last = real.copy(), real.copy()
     if w > 1:
         same = ch[:, :-1] == ch[:, 1:]
         brk = ~up_p[:, :-1] | ~dn_p[:, 1:] | exp[:, :-1, 1] | exp[:, 1:, 0]
         first[:, 1:] = brk | np.where(same, ~poly[:, :-1], real[:, 1:])
         last[:, :-1] = brk | np.where(same, ~poly[:, 1:], real[:, :-1])
-
     dn = ((first & ~disc[..., 0]) | (poly & ~dn_p)) & ~exp[..., 0]
     up = ((last & ~disc[..., 1]) | (poly & ~up_p)) & ~exp[..., 1]
-
     for row in cyc:
         p, r_up, r_dn = map(int, row)
         if 0 <= p < n_p:
@@ -199,21 +183,10 @@ def canonical_chain_endings(
                 up[p, r_up] = False
             if 0 <= r_dn < w:
                 dn[p, r_dn] = False
-
     return np.where(poly, _termini(dn, up), 1).astype(tp.dtype), first, last, poly
 
 
-def _term_best_matches(
-    pres_pr: _Arr,
-    candidates: _Arr,
-    valid: _Arr,
-    absent: _Arr,
-    t: int,
-    term: int,
-    v: int,
-    n_atoms: int,
-    fast: bool,
-):
+def _term_best_matches(pres_pr, candidates, valid, absent, t, term, v, n_atoms, fast):
     lo, hits = n_atoms + 1, []
     n_c, n_bt = candidates.shape[3], absent.shape[0]
     if not (n_c and 0 <= term < candidates.shape[1]):
@@ -264,12 +237,9 @@ def canonical_atom_termini(
         _bool_array, (present, broken, real, valid, absent)
     )
     tp, vr, tm, cand = map(np.asarray, (types, variants, termini, candidates))
-
     out = tm.copy()
-    dn = (tm == 0) | (tm == 3) | brk[..., 0]
-    up = (tm == 2) | (tm == 3) | brk[..., 1]
+    dn, up = (tm == 0) | (tm == 3) | brk[..., 0], (tm == 2) | (tm == 3) | brk[..., 1]
     alt_tm = _termini(dn, up).astype(tm.dtype)
-
     n_a, n_c, _ = pres.shape[2], cand.shape[3], abs_.shape[0]
     fast = (
         pres.ndim == 3
@@ -300,15 +270,13 @@ def canonical_variants(
     neutral_base: int,
 ) -> np.ndarray:
     """Fall back from neutral-terminus variants when no valid candidate exists."""
-    tp, vr, tm = np.asarray(types), np.asarray(variants), np.asarray(termini)
-    val = _bool_array(valid)
-    out = vr.copy()
+    tp, vr, tm = map(np.asarray, (types, variants, termini))
+    val, out = _bool_array(valid), vr.copy()
     if val.ndim < 4:
         val.any(axis=3)
     if np.any(ok := _candidate_bounds(val.shape, tp, tm, vr, neutral_base)):
         rows = np.nonzero(ok)
-        fb = ~val.any(axis=3)[tp[rows], tm[rows], vr[rows]]
-        if np.any(fb):
+        if np.any(fb := ~val.any(axis=3)[tp[rows], tm[rows], vr[rows]]):
             p, r = rows
             out[p[fb], r[fb]] -= neutral_base
     return out
@@ -324,10 +292,8 @@ def canonical_cycles(
     cutoff: float = 2.0,
 ) -> np.ndarray:
     """Detect head-to-tail cyclic polymer closures within ``cutoff``."""
-    tp, ch, up, dn, co = (np.asarray(x) for x in (types, chains, up, down, coordinates))
-    ep = np.asarray(explicit_pairs).reshape(-1, 3)
-
-    n_p, w = tp.shape
+    tp, ch, up, dn, co = map(np.asarray, (types, chains, up, down, coordinates))
+    ep, (n_p, w) = np.asarray(explicit_pairs).reshape(-1, 3), tp.shape
     n_cls, n_a, c2 = up.shape[0], co.shape[2], float(cutoff) * float(cutoff)
     partner = np.full((n_p, w), -1, dtype=tp.dtype)
     exp_up = {(int(p), int(la)) for p, la, _ in ep}
@@ -346,12 +312,7 @@ def canonical_cycles(
             ):
                 partner[p, la] = st
 
-    if (
-        all(a.dtype.kind in "iu" for a in (tp, ch, up, dn))
-        and ch.shape == tp.shape
-        and up.ndim == dn.ndim == 1
-        and dn.shape == up.shape
-    ):
+    if ch.shape == tp.shape and _is_fast_int_ports(up, dn, tp, ch):
         if w >= 2 and n_cls:
             ok = (tp >= 0) & (tp < n_cls) & (ch >= 0)
             poly = ok & ((up >= 0) | (dn >= 0))[np.where(ok, tp, tp.dtype.type(0))]
@@ -363,7 +324,6 @@ def canonical_cycles(
                 for st, la in zip(sts.tolist(), eds.tolist()):
                     close(p, st, la)
         return partner
-
     for p in range(n_p):
         fi = -1
         for r in range(w + 1):
@@ -388,10 +348,8 @@ def canonical_connection_errors(
     n_p, w, n_pt, _ = cn.shape
     if not (n_p and w and n_pt):
         return np.zeros((n_p, w, n_pt), dtype=bool)
-
     or_, op = cn[..., 0], cn[..., 1]
-    pres = or_ >= 0
-    pg, rg, qg = np.ogrid[:n_p, :w, :n_pt]
+    pres, (pg, rg, qg) = or_ >= 0, np.ogrid[:n_p, :w, :n_pt]
     ok = (
         pres & (or_ < w) & (op >= 0) & (op < n_pt) & (or_ != rg) & (tp[:, :, None] >= 0)
     )
@@ -400,9 +358,7 @@ def canonical_connection_errors(
     return pres & ~(ok & (tp[pg, sr] >= 0) & (rev[..., 0] == rg) & (rev[..., 1] == qg))
 
 
-def _wire_seq_fast(
-    conn_p: _Arr, a: _Arr, b: _Arr, up: _Arr, down: _Arr, tp: _Arr, max_c: int
-) -> bool:
+def _wire_seq_fast(conn_p, a, b, up, down, tp, max_c):
     ac, bc = up[tp[a]], down[tp[b]]
     ok = (ac >= 0) & (ac < max_c) & (bc >= 0) & (bc < max_c)
     if bad := not ok.all():
@@ -432,13 +388,10 @@ def canonical_wiring(
     max_connections: int,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Wire sequential, disulfide, cyclic, and explicit inter-residue connections."""
-    tp, up, dn, dp = (np.asarray(x) for x in (types, up, down, disulfide_port))
-    poly, fi, la, disc = (
-        _bool_array(x) for x in (polymeric, first, last, disconnected)
-    )
+    tp, up, dn, dp = map(np.asarray, (types, up, down, disulfide_port))
+    poly, fi, la, disc = map(_bool_array, (polymeric, first, last, disconnected))
     dslf, cyc = np.asarray(disulfides).reshape(-1, 3), np.asarray(cycles).reshape(-1, 3)
-    exp = np.asarray(explicit_connections).reshape(-1, 5)
-    n_p, w = tp.shape
+    exp, (n_p, w) = np.asarray(explicit_connections).reshape(-1, 5), tp.shape
     cn = np.full((*tp.shape, max_connections, 2), -1, dtype=tp.dtype)
     mc, st = cn.shape[2], np.zeros(n_p, dtype=tp.dtype)
     real, bad = tp >= 0, np.any((tp < -1) | (tp >= up.shape[0]), axis=1)
@@ -457,25 +410,22 @@ def canonical_wiring(
     outg = adj & poly[:, :-1] & ~la[:, :-1] & ~disc[:, :-1, 1]
     inc = adj & poly[:, 1:] & ~fi[:, 1:] & ~disc[:, 1:, 0]
     if not bad.all():
-        fast = (
-            all(a.dtype.kind in "iu" for a in (tp, up, dn))
-            and up.ndim == dn.ndim == 1
-            and dn.shape == up.shape
-            and max(w - 1, mc - 1) <= np.iinfo(tp.dtype).max
+        fast = _is_fast_int_ports(up, dn, tp) and (
+            max(w - 1, mc - 1) <= np.iinfo(tp.dtype).max
         )
         for p in np.flatnonzero(~bad).tolist():
             src, tgt = np.flatnonzero(outg[p]), np.flatnonzero(inc[p]) + 1
-            if fast:
-                if (m := min(len(src), len(tgt))) and _wire_seq_fast(
-                    cn[p], src[:m], tgt[:m], up, dn, tp[p], mc
-                ):
-                    st[p] = 2
-            else:
-                for a, b in zip(src.tolist(), tgt.tolist()):
-                    join(p, a, int(up[int(tp[p, a])]), b, int(dn[int(tp[p, b])]))
+            if n_pair := min(len(src), len(tgt)):
+                if fast:
+                    if _wire_seq_fast(
+                        cn[p], src[:n_pair], tgt[:n_pair], up, dn, tp[p], mc
+                    ):
+                        st[p] = 2
+                else:
+                    for a, b in zip(src.tolist(), tgt.tolist()):
+                        join(p, a, int(up[int(tp[p, a])]), b, int(dn[int(tp[p, b])]))
             if len(src) != len(tgt):
                 st[p] = 1
-
         for rows, lt, rt in ((dslf, dp, dp), (cyc, up, dn), (exp, None, None)):
             for row in rows:
                 if not 0 <= (rp := int(row[0])) < n_p:
@@ -487,7 +437,6 @@ def canonical_wiring(
                         join(rp, a, int(lt[int(tp[rp, a])]), b, int(rt[int(tp[rp, b])]))
                     else:
                         st[rp] = 2
-
     st[canonical_connection_errors(tp, cn).any(axis=(1, 2))] = 3
     return cn, st
 
@@ -513,36 +462,31 @@ def resolve_canonical_variants_host(
     skip_single_res_disulfide=False,
 ):
     """Resolve disulfides, metals, His tautomers and protonation on the host."""
-    from tmol_core.io import (
-        disulfides as dslf,
-        metal_detection as md,
-        protonation as pr,
-    )
+    from tmol_core.io import disulfides as ds, metal_detection as md, protonation as pr
 
     obs, cys = np.where(present[..., None], coords, np.nan), co.cys_inds
-    if (skip_single_res_disulfide and types.shape[1] == 1 and disulfides is None) or (
-        not cys.cys_co_aa_inds
-    ):
+    if (
+        skip_single_res_disulfide and types.shape[1] == 1 and disulfides is None
+    ) or not cys.cys_co_aa_inds:
         found_dslf, vr = np.empty((0, 3), np.int32), np.zeros_like(types, np.int32)
     else:
-        plan = dslf.prepare_disulfide_search(
+        plan = ds.prepare_disulfide_search(
             cys.cys_co_aa_inds,
             types,
             disulfides,
             find_additional_disulfides,
             sg_atoms=cys.sg_atoms_for_co_cys,
         )
-        found_dslf, vr = dslf.resolve_disulfides(
+        found_dslf, vr = ds.resolve_disulfides(
             plan, obs if plan.search else None, cys.sg_atom_for_co_cys
         )
         found_dslf, vr = _rows(found_dslf, 3), np.asarray(vr, np.int32)
-
     exp_arr = None
     if explicit_protonation is not None:
         exp_arr = np.asarray(explicit_protonation)
-        nt = pr.neutral_terminus_patches(co, pbt.chem_db, types, exp_arr)
-        pbt = grow_palette(pbt, nt, set())
-
+        pbt = grow_palette(
+            pbt, pr.neutral_terminus_patches(co, pbt.chem_db, types, exp_arr), set()
+        )
     chem = co, pbt.chem_db, types
     mvr, assigns = md.find_metal_geometries(
         *chem,
@@ -554,7 +498,6 @@ def resolve_canonical_variants_host(
         require_all_donors=require_all_metal_donors,
     )
     vr = np.where(mvr != 0, mvr, vr).astype(np.int32)
-
     swaps = md.hydrogens_facing_metals_swaps(*chem, obs, assigns) if assigns else []
     if swaps:
         obs, present = obs.copy(), present.copy()
@@ -563,14 +506,12 @@ def resolve_canonical_variants_host(
             present[p, r, [a, b]] = present[p, r, [b, a]]
         if on_metal_swaps is not None:
             on_metal_swaps(swaps)
-
     r_pres = present
     if his := co.his_inds.his_co_aa_inds:
         hrows = np.nonzero(types == his[0] if len(his) == 1 else np.isin(types, his))
         if len(hrows[0]):
             vr, obs, r_pres = resolve_histidine(obs, types, vr, present, hrows)
             vr, r_pres = np.asarray(vr, np.int32), _bool_array(r_pres)
-
     vr = pr.select_protonation_variants_host(
         *chem, vr, r_pres, metal_assignments=assigns, extra_bonds=extra_bonds
     ).astype(np.int32)
@@ -579,12 +520,11 @@ def resolve_canonical_variants_host(
         if len(found_dslf):
             ovr[found_dslf[:, :1], found_dslf[:, 1:]] = -1
         vr = np.where(ovr >= 0, ovr, vr)
-
     patches = md._donor_patches(*chem, assigns) + pr.neutral_terminus_patches(*chem, vr)
     mcls = {co.restype_io_equiv_classes[int(types[p, r])] for (p, r), _ in assigns}
     pbt = grow_palette(pbt, patches, mcls)
-    mrows = _rows(md._metal_connection_rows(assigns), 5)
-    return pbt, found_dslf, vr, obs, r_pres, assigns, mrows, swaps
+    mconn = _rows(md._metal_connection_rows(assigns), 5)
+    return pbt, found_dslf, vr, obs, r_pres, assigns, mconn, swaps
 
 
 def select_and_wire_canonical_host(
@@ -615,8 +555,7 @@ def select_and_wire_canonical_host(
     gaps = np.zeros(ps, bool) if gaps is None else _bool_array(gaps)
     dslf, cyc = _rows(disulfides, 3), _rows(cycles, 3)
     cov, mrows = _rows(covalent_bonds, 5), _rows(metal_rows, 5)
-
-    real, exp_p = tp >= 0, np.zeros(ps, bool)
+    pr, real, exp_p = prepared, tp >= 0, np.zeros(ps, bool)
     if len(cov):
         p = cov[:, 0]
         for col in (1, 3):
@@ -624,19 +563,22 @@ def select_and_wire_canonical_host(
             if np.any(~real[p, r]) or np.any((a < 0) | (a >= pres.shape[2])):
                 raise ValueError("covalent_bonds must refer to real canonical atoms")
             rows, sides = np.nonzero(
-                a[:, None] == prepared.co_polymer_connection_atoms[tp[p, r]]
+                a[:, None] == pr.co_polymer_connection_atoms[tp[p, r]]
             )
             exp_p[p[rows], r[rows], sides] = True
-
-    pr = prepared
-    cls_info = pr.co_equiv_class_is_polymeric, pr.co_polymer_connection_atoms
     tm, fi, la, poly = canonical_chain_endings(
-        ch, tp, gaps, real, *cls_info, cyc, exp_p
+        ch,
+        tp,
+        gaps,
+        real,
+        pr.co_equiv_class_is_polymeric,
+        pr.co_polymer_connection_atoms,
+        cyc,
+        exp_p,
     )
     cbt = np.asarray(pr.var_combo_candidate_bt_index, np.int32)
     cok, babs = pr.var_combo_is_real_candidate, pr.bt_canonical_atom_is_absent
-    bpat = pr.bt_non_term_patch_added_canonical_atom_is_present
-    pal = cbt, cok, babs
+    bpat, pal = pr.bt_non_term_patch_added_canonical_atom_is_present, (cbt, cok, babs)
     tm = canonical_atom_termini(pres, tp, vr, tm, gaps & poly[..., None], real, *pal)
     vr = canonical_variants(tp, vr, tm, cok, NEUTRAL_TERMINUS_VAR_BASE)
     sel, sc, _ = select_canonical_candidates(
@@ -647,11 +589,8 @@ def select_and_wire_canonical_host(
         parts = []
         for i, j in np.argwhere(bad).tolist():
             rt, tv, vv = int(tp[i, j]), int(tm[i, j]), int(vr[i, j])
-            eq, cs, ok = (
-                co.restype_io_equiv_classes[rt],
-                cbt[rt, tv, vv],
-                cok[rt, tv, vv],
-            )
+            eq = co.restype_io_equiv_classes[rt]
+            cs, ok = cbt[rt, tv, vv], cok[rt, tv, vv]
             if not ok.any():
                 tname = ("down", "neither", "up", "both")[tv]
                 parts.append(
@@ -683,7 +622,6 @@ def select_and_wire_canonical_host(
             raise strict_error_cls(msg + "Best candidate exceeds failure threshold")
         if logger is not None:
             logger.warning(msg)
-
     ctx = co, block_types, conjugations
     c_res = conn_io.prepare_covalent_connections(*ctx, sel, cov)
     m_res = conn_io.prepare_metal_connections(*ctx, c_res.block_types, mrows)

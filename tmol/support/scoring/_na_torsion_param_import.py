@@ -59,38 +59,26 @@ RCSB_FILES = "https://files.rcsb.org/download/"
 
 def _query_rcsb(resolution=2.3, seqid_cutoff=30):
     """Representative protein entities of protein-DNA X-ray structures."""
-    info = "rcsb_entry_info."
-    nodes = [
-        {
-            "type": "terminal",
-            "service": "text",
-            "parameters": {"attribute": a, "operator": op, "value": v},
-        }
-        for a, op, v in (
-            (info + "resolution_combined", "less_or_equal", resolution),
-            ("exptl.method", "exact_match", "X-RAY DIFFRACTION"),
-            (info + "polymer_entity_count_DNA", "greater_or_equal", 1),
-            ("entity_poly.rcsb_entity_polymer_type", "exact_match", "Protein"),
-        )
-    ]
-    query = {
-        "query": {"type": "group", "logical_operator": "and", "nodes": nodes},
-        "return_type": "polymer_entity",
-        "request_options": {
-            "group_by": {
-                "aggregation_method": "sequence_identity",
-                "similarity_cutoff": seqid_cutoff,
-            },
-            "group_by_return_type": "representatives",
-            "paginate": {"start": 0, "rows": 10000},
-            "results_verbosity": "compact",
-        },
-    }
-    req = urllib.request.Request(
-        RCSB_SEARCH,
-        data=json.dumps(query).encode(),
-        headers={"Content-Type": "application/json"},
+    info, d = "rcsb_entry_info.", dict
+    terms = (
+        (info + "resolution_combined", "less_or_equal", resolution),
+        ("exptl.method", "exact_match", "X-RAY DIFFRACTION"),
+        (info + "polymer_entity_count_DNA", "greater_or_equal", 1),
+        ("entity_poly.rcsb_entity_polymer_type", "exact_match", "Protein"),
     )
+    ps = (d(attribute=a, operator=op, value=v) for a, op, v in terms)
+    nodes = [d(type="terminal", service="text", parameters=p) for p in ps]
+    gb = d(aggregation_method="sequence_identity", similarity_cutoff=seqid_cutoff)
+    opts = d(
+        group_by=gb,
+        group_by_return_type="representatives",
+        paginate=d(start=0, rows=10000),
+        results_verbosity="compact",
+    )
+    grp = d(type="group", logical_operator="and", nodes=nodes)
+    data = json.dumps(d(query=grp, return_type="polymer_entity", request_options=opts))
+    hdr = {"Content-Type": "application/json"}
+    req = urllib.request.Request(RCSB_SEARCH, data=data.encode(), headers=hdr)
     res = json.loads(urllib.request.urlopen(req, timeout=300).read())["result_set"]
     ids = ((r if isinstance(r, str) else r["identifier"]) for r in res)
     return sorted({x.split("_")[0].lower() for x in ids})
@@ -127,10 +115,9 @@ def _read_pdb(path, max_b=None):
         for line in f:
             if line.startswith("ENDMDL"):
                 break
-            if (
-                not line.startswith("ATOM")
-                or (rn := line[17:20].strip()) not in NA_RESNAMES
-            ):
+            if not line.startswith("ATOM"):
+                continue
+            if (rn := line[17:20].strip()) not in NA_RESNAMES:
                 continue
             name, k = _norm(line[12:16]), (line[21], line[22:27])
             if k != key:
@@ -152,20 +139,18 @@ def _read_cif(path, max_b=None):
     import biotite.structure.io.pdbx as pdbx
 
     with gzip.open(path, "rt", errors="replace") as f:
-        block = pdbx.CIFFile.read(f)
-    arr = pdbx.get_structure(
-        block, model=1, extra_fields=["b_factor", "occupancy"], altloc="first"
-    )
+        blk = pdbx.CIFFile.read(f)
+    ef = ["b_factor", "occupancy"]
+    arr = pdbx.get_structure(blk, model=1, extra_fields=ef, altloc="first")
     arr = arr[np.isin(arr.res_name, list(NA_RESNAMES))]
     out, cur, key = [], None, None
-    for i in range(arr.array_length()):
-        k = (str(arr.chain_id[i]), str(arr.res_id[i]) + str(arr.ins_code[i]))
-        if k != key:
+    cols = (arr.chain_id, arr.res_id, arr.ins_code, arr.res_name, arr.b_factor)
+    for ch, rid, ins, rn, bf, an, xyz in zip(*cols, arr.atom_name, arr.coord):
+        if (k := (str(ch), f"{rid}{ins}")) != key:
             cur, key = {}, k
-            out.append((k[0], k[1], str(arr.res_name[i]), cur))
-        if max_b is not None and arr.b_factor[i] > max_b:
-            continue
-        cur.setdefault(_norm(str(arr.atom_name[i])), arr.coord[i].astype(float))
+            out.append((*k, str(rn), cur))
+        if max_b is None or not (bf > max_b):
+            cur.setdefault(_norm(str(an)), xyz.astype(float))
     return out
 
 
@@ -195,17 +180,14 @@ def _b1b2_bin(epsilon, zeta):
 
 def _sugar_pucker(atoms):
     """Rosetta's discrete pucker index, 0-9."""
-    xyz, names = [atoms[n] for n in RING], list(RING)
-    mindot, apex, exxo = 1e9, None, False
-    for _ in range(5):
-        n12 = _unit(np.cross(xyz[1] - xyz[0], xyz[2] - xyz[1]))
-        d = abs(n12 @ _unit(xyz[3] - xyz[2]))
-        if d < mindot:
-            v = xyz[4] - 0.5 * (xyz[3] + xyz[0])
-            mindot, apex, exxo = d, names[4], (n12 @ _unit(v)) > 0.0
-        xyz.append(xyz.pop(0))
-        names.append(names.pop(0))
-    i = RING.index(apex)
+    xyz, best = [atoms[n] for n in RING], (1e9, None, False)
+    for k in range(5):
+        r = xyz[k:] + xyz[:k]
+        n12 = _unit(np.cross(r[1] - r[0], r[2] - r[1]))
+        if (d := abs(n12 @ _unit(r[3] - r[2]))) < best[0]:
+            v = r[4] - 0.5 * (r[3] + r[0])
+            best = (d, RING[(k + 4) % 5], (n12 @ _unit(v)) > 0.0)
+    i, exxo = RING.index(best[1]), best[2]
     return (i + 1 if i % 2 == (0 if exxo else 1) else i - 4) + 4
 
 
@@ -215,18 +197,13 @@ def _residue_torsions(prev, cur, nxt):
     def dih(pts):
         return None if any(p is None for p in pts) else _dihedral(*pts)
 
-    bb = [
-        p_.get("O3'"),
-        *(c_.get(a) for a in ("P", "O5'", "C5'", "C4'", "C3'", "O3'")),
-        n_.get("P"),
-        n_.get("O5'"),
-    ]
-    t = {name: dih(bb[i : i + 4]) for i, name in enumerate(_TORSIONS[:6])}
+    bb_a = ("P", "O5'", "C5'", "C4'", "C3'", "O3'")
+    bb = [p_.get("O3'"), *(c_.get(a) for a in bb_a), n_.get("P"), n_.get("O5'")]
+    t = {n: dih(bb[i : i + 4]) for i, n in enumerate(_TORSIONS[:6])}
     n1, c1 = ("N9", "C4") if cur[2] in PURINE else ("N1", "C2")
-    t["chi"] = dih([c_.get(a) for a in ("O4'", "C1'", n1, c1)])
-    for name, atoms in SUGAR_TORSIONS:
-        if atoms is not None:
-            t[name] = dih([c_.get(a) for a in atoms])
+    for n, ats in (("chi", ("O4'", "C1'", n1, c1)), *SUGAR_TORSIONS):
+        if ats is not None:
+            t[n] = dih([c_.get(a) for a in ats])
     return t
 
 
@@ -247,31 +224,21 @@ def _observations(codes, pdb_dir, max_b=None, verbose=False):
         n_struct += 1
         n_res = len(residues)
         for i, res in enumerate(residues):
-            atoms, rn = res[3], res[2]
+            ch, _, rn, atoms = res
             if not all(a in atoms for a in RING):
                 continue
             ribose = "O2'" in atoms
             if (ribose and rn in DEOXY_ONLY) or (not ribose and rn in RIBO_ONLY):
                 continue
-            ch = res[0]
-            prev = residues[i - 1] if i > 0 and residues[i - 1][0] == ch else None
-            nxt = (
-                residues[i + 1] if i + 1 < n_res and residues[i + 1][0] == ch else None
-            )
-            t = _residue_torsions(prev, res, nxt)
+            p = residues[i - 1] if i > 0 and residues[i - 1][0] == ch else None
+            n = residues[i + 1] if i + 1 < n_res and residues[i + 1][0] == ch else None
+            t = _residue_torsions(p, res, n)
             if any(t[n] is None for n, _ in SUGAR_TORSIONS):
                 continue
-            obs.append(
-                dict(
-                    code=code,
-                    poly="rna" if ribose else "dna",
-                    base=BASE1[rn],
-                    pucker=_sugar_pucker(atoms),
-                    lower=t["alpha"] is None,
-                    upper=t["epsilon"] is None or t["zeta"] is None,
-                    tor=t,
-                )
-            )
+            lo, hi = t["alpha"] is None, t["epsilon"] is None or t["zeta"] is None
+            row = dict(code=code, poly="rna" if ribose else "dna", base=BASE1[rn])
+            row.update(pucker=_sugar_pucker(atoms), lower=lo, upper=hi, tor=t)
+            obs.append(row)
     return obs, n_struct, n_skipped
 
 
@@ -294,11 +261,9 @@ def _sugar_means(obs, bases):
         for name, _ in SUGAR_TORSIONS:
             b[name].append(o["tor"][name])
         b["base"].append(o["base"])
-
     offsets = [d for i in range(1, N_PUCKER + 1) for d in (-i, i)]
     shape = (4, N_PUCKER, N_SUGAR)
-    table, counts = np.zeros(shape), np.zeros(shape, int)
-    bases = tuple(bases)
+    table, counts, bases = np.zeros(shape), np.zeros(shape, int), tuple(bases)
     for slot, (name, _) in enumerate(SUGAR_TORSIONS):
         groups = enumerate(bases) if name == "chi" else [(slice(len(bases)), None)]
         for bi, dep in groups:
@@ -343,15 +308,9 @@ def _backbone_and_wells(obs, bases):
         t = o["tor"]
         ab, gb = _triple_bin(t["alpha"]), _triple_bin(t["gamma"])
         eb = _b1b2_bin(t["epsilon"], t["zeta"])
-        for slot, bidx, key in (
-            (1, ab, "alpha"),
-            (3, gb, "gamma"),
-            (5, eb, "epsilon"),
-            (6, eb, "zeta"),
-        ):
-            bins.setdefault((slot, bidx), []).append(t[key])
-        pk = o["pucker"]
-        pucker[pk] += 1
+        for slot, bidx in ((1, ab), (3, gb), (5, eb), (6, eb)):
+            bins.setdefault((slot, bidx), []).append(t[_TORSIONS[slot - 1]])
+        pucker[pk := o["pucker"]] += 1
         ag[ab - 1, gb - 1] += 1
         bibii_pk[eb - 1, 0 if pk in north else 1] += 1
         syn = 0 if t["chi"] % 360.0 >= MIN_CHI_TORSION else 1
@@ -370,14 +329,14 @@ def _backbone_and_wells(obs, bases):
             anext_bi[_triple_bin(nxt) - 1, eb] += 1
     for key, vals in bins.items():
         table[key] = float(np.mean(vals))
-    wells = dict(
-        pucker=(_offsets(pucker), pucker),
-        alpha_gamma=(_offsets(ag), ag),
-        bibii_given_pucker=(_offsets(bibii_pk, axis=0), bibii_pk),
-        alphanext_given_bibii=(_offsets(anext_bi, axis=0), anext_bi),
-        chi_syn_given_pucker=(_offsets(chi_syn, axis=0), chi_syn),
+    raw = (
+        ("pucker", pucker, None),
+        ("alpha_gamma", ag, None),
+        ("bibii_given_pucker", bibii_pk, 0),
+        ("alphanext_given_bibii", anext_bi, 0),
+        ("chi_syn_given_pucker", chi_syn, 0),
     )
-    return table, wells
+    return table, {k: (_offsets(c, ax), c) for k, c, ax in raw}
 
 
 def _observed_sdev(obs, sugar, bases):
@@ -415,32 +374,25 @@ def _emit_yaml(path, tables, provenance):
                 f"    pucker_temperature: {PUCKER_TEMPERATURE}\n"
                 f"    bin_blend_sdev: {BIN_BLEND_SDEV}\n"
             )
-        for t, _ in section(
-            out,
-            "backbone_means",
-            "mean backbone torsion by bin; alpha/gamma g+/t/g-, others BI/BII",
-        ):
+        bb_c = "mean backbone torsion by bin; alpha/gamma g+/t/g-, others BI/BII"
+        for t, _ in section(out, "backbone_means", bb_c):
             for tor in (1, 2, 3, 5, 6):
-                n_bins = 3 if tor in (1, 3) else 2
-                vs = fmt((t["backbone"][tor][b] for b in range(1, n_bins + 1)), "9.4f")
-                out.write(f"    {_TORSIONS[tor - 1] + ':':10s} [{vs}]\n")
-        for t, bases in section(
-            out,
-            "sugar_means",
-            "mean sugar torsion by pucker; only chi is base-dependent",
-        ):
+                bins = range(1, 4 if tor in (1, 3) else 3)
+                row = (t["backbone"][tor][b] for b in bins)
+                out.write(f"    {_TORSIONS[tor - 1] + ':':10s} [{fmt(row, '9.4f')}]\n")
+        sg_c = "mean sugar torsion by pucker; only chi is base-dependent"
+        for t, bases in section(out, "sugar_means", sg_c):
             for slot, (sname, _) in enumerate(SUGAR_TORSIONS):
                 out.write(f"    {sname}:\n")
-                for bi, base in enumerate(bases if sname == "chi" else ("all",)):
+                for bi, b in enumerate(bases if sname == "chi" else ("all",)):
                     row = (t["sugar"][bi, p, slot] for p in range(N_PUCKER))
-                    out.write(f"      {base}: [{fmt(row, '9.4f')}]\n")
-        for t, bases in section(
-            out,
-            "well_energies",
+                    out.write(f"      {b}: [{fmt(row, '9.4f')}]\n")
+        w_c = (
             "bin-population energies, -ln P shifted so the deepest well is 0.\n"
             "# Each bin assignment is charged once: the sugar torsions all read\n"
-            "# pucker, and beta reads the previous residue's BI/BII.",
-        ):
+            "# pucker, and beta reads the previous residue's BI/BII."
+        )
+        for t, bases in section(out, "well_energies", w_c):
             w = t["wells"]
             out.write(f"    pucker: [{fmt(w['pucker'][0])}]\n")
             for key, axes in (
@@ -454,9 +406,9 @@ def _emit_yaml(path, tables, provenance):
             out.write("    chi_syn_given_pucker:  # anti/syn, by pucker, per base\n")
             for si, state in enumerate(("anti", "syn")):
                 out.write(f"      {state}:\n")
-                for bi, base in enumerate(bases):
+                for bi, b in enumerate(bases):
                     row = w["chi_syn_given_pucker"][0][si, :, bi]
-                    out.write(f"        {base}: [{fmt(row)}]\n")
+                    out.write(f"        {b}: [{fmt(row)}]\n")
 
 
 def _validate(obs, stats_path):
@@ -465,15 +417,10 @@ def _validate(obs, stats_path):
         for line in fh:
             if (f := line.split()) and f[0] == "DNA_DIHEDRALS":
                 v = [float(x) for x in f[10:20]]
-                rows.append(
-                    dict(
-                        base=f[2],
-                        pucker=int(f[5]),
-                        lower=f[6] == "--",
-                        upper=f[8] == "--",
-                        tor={name: v[i] for i, name in enumerate(_TORSIONS)},
-                    )
-                )
+                row = dict(base=f[2], pucker=int(f[5]), lower=f[6] == "--")
+                row["upper"] = f[8] == "--"
+                row["tor"] = {name: v[i] for i, name in enumerate(_TORSIONS)}
+                rows.append(row)
     by_fp: dict[float, list] = {}
     for o in obs:
         by_fp.setdefault(round(o["tor"]["delta"], 1), []).append(o)
@@ -483,8 +430,8 @@ def _validate(obs, stats_path):
         rt = row["tor"]
         for o in by_fp.get(round(rt["delta"], 1), ()):
             if all(
-                (val := o["tor"][n]) is not None
-                and abs(_subtract_degree_angles(val, rt[n])) < 0.25
+                (v := o["tor"][n]) is not None
+                and abs(_subtract_degree_angles(v, rt[n])) < 0.25
                 for n in _TORSIONS
             ):
                 matched += 1
@@ -512,14 +459,14 @@ def _main():
 
     if args.requery:
         codes = _query_rcsb(args.resolution, args.seqid)
-        today = datetime.date.today().isoformat()
+        hdr = (
+            f"# Protein-DNA X-ray structures <= {args.resolution} A, one"
+            f" representative per {args.seqid}% seq-id cluster (protein entity).\n"
+            f"# RCSB query {datetime.date.today().isoformat()}; regenerate with"
+            f" na_torsion_param_import.py --requery\n"
+        )
         with open(args.structures, "w") as f:
-            f.write(
-                f"# Protein-DNA X-ray structures <= {args.resolution} A, one"
-                f" representative per {args.seqid}% seq-id cluster (protein entity).\n"
-                f"# RCSB query {today}; regenerate with"
-                f" na_torsion_param_import.py --requery\n" + "\n".join(codes) + "\n"
-            )
+            f.write(hdr + "\n".join(codes) + "\n")
         print(f"wrote {len(codes)} codes to {args.structures}")
         return
 
@@ -529,8 +476,7 @@ def _main():
             codes = [x.strip() for x in fh if x.strip() and not x.startswith("#")]
         o, ns, nk = _observations(codes, args.pdb_dir, args.max_b, args.verbose)
         obs += o
-        n_struct += ns
-        n_skipped += nk
+        n_struct, n_skipped = n_struct + ns, n_skipped + nk
     print(f"structures {n_struct} used, {n_skipped} skipped")
 
     if args.validate:
@@ -550,12 +496,8 @@ def _main():
         if args.verbose:
             for b, pk, s in np.argwhere(sparse).tolist():
                 print("     ", (bases[b], pk, SUGAR_TORSIONS[s][0]))
-        tables[poly] = dict(
-            sugar=sugar,
-            backbone=backbone,
-            wells=wells,
-            sdev_obs=_observed_sdev(sub, sugar, bases),
-        )
+        sdev = _observed_sdev(sub, sugar, bases)
+        tables[poly] = dict(sugar=sugar, backbone=backbone, wells=wells, sdev_obs=sdev)
 
     if args.out:
         provenance = [

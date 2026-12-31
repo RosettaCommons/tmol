@@ -55,12 +55,11 @@ class _UnsupportedPlan(Exception):
 def _pad_at(arrs, specs, width: int) -> tuple[torch.Tensor, ...]:
     out = list(arrs)
     for i, fill in specs:
-        t = out[i]
-        if t.shape[1] > width:
+        if (delta := width - (t := out[i]).shape[1]) < 0:
             raise _UnsupportedPlan()
-        if t.shape[1] != width:
+        if delta:
             pad = [0] * (2 * t.ndim)
-            pad[2 * (t.ndim - 2) + 1] = width - t.shape[1]
+            pad[2 * (t.ndim - 2) + 1] = delta
             out[i] = _F.pad(t, pad, value=fill).contiguous()
     return tuple(out)
 
@@ -82,18 +81,23 @@ def _flat_c(t):
 
 def _build_payloads(by_key, mask: int, ports: int, pre: dict) -> dict:
     pl, cg = dict(pre), torch.Tensor.contiguous
-
-    def tp(k):
-        return by_key[k][0].term_parameters
-
     if mask & _P.PLAN_LJLK_ELEC:
-        p = _P.ljlk_elec_payload(tp("ljlk"), tp("elec"))
+        p = _P.ljlk_elec_payload(
+            by_key["ljlk"][0].term_parameters, by_key["elec"][0].term_parameters
+        )
         pl[_P.PLAN_LJLK_ELEC] = _pad_at(map(_f_or_i32, p), ((2, -1),), ports)
     if mask & _P.PLAN_LK_BALL:
-        raw = _P.lk_ball_payload(tp("lk_ball"), index=_i32, real=cg, torsion=_flat_c)
+        raw = _P.lk_ball_payload(
+            by_key["lk_ball"][0].term_parameters,
+            index=_i32,
+            real=cg,
+            torsion=_flat_c,
+        )
         pl[_P.PLAN_LK_BALL] = _pad_at(raw, ((1, -1),), ports)
     if mask & _P.PLAN_HBOND:
-        raw = _P.hbond_payload(tp("hbond"), index=_i32, real=cg, polynomial=cg)
+        raw = _P.hbond_payload(
+            by_key["hbond"][0].term_parameters, index=_i32, real=cg, polynomial=cg
+        )
         pl[_P.PLAN_HBOND] = _pad_at(raw, ((1, -1),), ports)
     for key, bit in _P.PLAN_BONDED_BITS.items():
         if mask & bit:
@@ -117,8 +121,7 @@ def _build_payloads(by_key, mask: int, ports: int, pre: dict) -> dict:
 
 @_sm._reusable_setup
 def _na_torsion_payload(mod, dev):
-    p = mod.term_parameters
-    if len(p) != 25:
+    if len(p := mod.term_parameters) != 25:
         return None
     v0, v1 = float(p[23]), float(p[24])
     if not (math.isfinite(v0) and v0 > 0 and math.isfinite(v1) and v1 > 0):
@@ -133,13 +136,14 @@ def _na_torsion_payload(mod, dev):
 def _stock_constraint_opcode(fn) -> int | None:
     from tmol.score._standard_terms import ConstraintEnergyTerm as C
 
-    f = getattr(fn, "__func__", None) if getattr(fn, "__self__", None) is C else None
-    if f is None:
-        return None
-    for i, n in enumerate(_CONSTRAINT_OPS):
-        r = getattr(C, n, None)
-        if getattr(r, "__self__", None) is C and getattr(r, "__func__", None) is f:
-            return i
+    if (
+        getattr(fn, "__self__", None) is C
+        and (f := getattr(fn, "__func__", None)) is not None
+    ):
+        for i, n in enumerate(_CONSTRAINT_OPS):
+            r = getattr(C, n, None)
+            if getattr(r, "__self__", None) is C and getattr(r, "__func__", None) is f:
+                return i
     return None
 
 
@@ -148,12 +152,11 @@ def _constraint_payload(mod, dev):
     cs, plan = mod.term_parameters[:2]
     i32 = torch.int32
     if cs is None or cs.n_constraints == 0:
-        z = tuple(torch.empty(s, dtype=i32, device=dev) for s in ((0,), (0,), (0, 4)))
+        z = (torch.empty(s, dtype=i32, device=dev) for s in ((0,), (0,), (0, 4)))
         return (*z, torch.empty((0, 0), dtype=torch.float32, device=dev))
-    if plan is None:
+    if plan is None or (ps := cs.constraint_params).dtype != torch.float32:
         return None
-    ps = cs.constraint_params
-    if ps.dtype != torch.float32 or ps.requires_grad or _has_ad(ps):
+    if ps.requires_grad or _has_ad(ps):
         return None
     ops, bounded = torch.empty((int(cs.n_constraints),), dtype=i32, device=dev), []
     for fn, rows in plan.groups:
@@ -166,8 +169,7 @@ def _constraint_payload(mod, dev):
             bounded.append(rows)
     pd = ps.to(device=dev).contiguous()
     if bounded:
-        w = pd.shape[1]
-        pd = _F.pad(pd, (0, 6 - w)) if w < 6 else pd.clone()
+        pd = _F.pad(pd, (0, 6 - pd.shape[1])) if pd.shape[1] < 6 else pd.clone()
         for rows in bounded:
             pd[rows, 4] = pd[rows, 1] + 0.5 * pd[rows, 2]
             pd[rows, 5] = pd[rows, 3] * pd[rows, 3]
@@ -204,8 +206,7 @@ def _combine_plan_jvp_tangents(plan, coords, tc, gw, go):
         tw = _eval_plan_weight_tangent(plan, coords, gw)
         tc = tw if tc is None else tc + tw
     if go is not None:
-        to = go.to(coords.dtype)
-        tc = to if tc is None else tc + to
+        tc = go.to(coords.dtype) if tc is None else tc + go.to(coords.dtype)
     return tc, None
 
 
@@ -220,23 +221,26 @@ def _constraint_gradient(plan, coords, weights):
     ]
 
 
+def _setup_plan_ctx(ctx, inputs, output, *, higher_order: bool) -> None:
+    coords, plan, weights, _ = inputs
+    ctx.plan = plan
+    ctx.mark_non_differentiable(grad := output[1])
+    # Check in-place edits to the original views, even if the plan copied them.
+    extra = plan._higher_order_param_tensors if higher_order else ()
+    ctx.save_for_backward(coords, grad, weights, *extra)
+    ctx.save_for_forward(coords, grad, *((weights,) if higher_order else ()))
+
+
 class _WholePosePlanFunction(torch.autograd.Function):
     @staticmethod
     def forward(coords, plan, weights, offset):
-        return tuple(plan._vg(coords, weights, offset, auto=True, copy_grad=True))
-
-    @staticmethod
-    def _setup(ctx, inputs, output, extra_bwd=(), extra_fwd=()):
-        coords, plan, weights, _ = inputs
-        ctx.plan = plan
-        ctx.mark_non_differentiable(output[1])
-        # Check in-place edits to the original views, even if the plan copied them.
-        ctx.save_for_backward(coords, output[1], weights, *extra_bwd)
-        ctx.save_for_forward(coords, output[1], *extra_fwd)
+        if coords.is_cuda:
+            return tuple(plan._vg(coords, weights, offset, auto=True, copy_grad=True))
+        return tuple(plan._run(coords, weights, offset, True))
 
     @staticmethod
     def setup_context(ctx, inputs, output):
-        _WholePosePlanFunction._setup(ctx, inputs, output)
+        _setup_plan_ctx(ctx, inputs, output, higher_order=False)
 
     @staticmethod
     @torch.autograd.function.once_differentiable
@@ -255,9 +259,7 @@ class _HigherOrderWholePosePlanFunction(_WholePosePlanFunction):
 
     @staticmethod
     def setup_context(ctx, inputs, output):
-        _WholePosePlanFunction._setup(
-            ctx, inputs, output, inputs[1]._higher_order_param_tensors, (inputs[2],)
-        )
+        _setup_plan_ctx(ctx, inputs, output, higher_order=True)
 
     @staticmethod
     def backward(ctx, grad_out, _):
@@ -267,30 +269,27 @@ class _HigherOrderWholePosePlanFunction(_WholePosePlanFunction):
             return torch.zeros_like(coords), None, None, None
         g_u = grad
         if torch.is_grad_enabled() and p._has_constraints:
-            g_c = _constraint_gradient(p, coords, weights)
-            if g_c is None and not p._mixed_higher_order:
-                return torch.zeros_like(coords), None, None, None
-            if g_c is not None:
+            if (g_c := _constraint_gradient(p, coords, weights)) is not None:
                 g_u = (grad - g_c.detach()) + g_c if p._mixed_higher_order else g_c
+            elif not p._mixed_higher_order:
+                return torch.zeros_like(coords), None, None, None
         return g_u * grad_out.reshape(-1, 1, 1), None, None, None
 
     @staticmethod
     def jvp(ctx, gc, _, gw, go):
         coords, grad, weights = ctx.saved_for_forward
-        tc = None
-        if gc is not None:
-            tc = (grad * gc).sum(dim=(1, 2))
-            if ctx.plan._has_constraints:
-                gcd, jvp_c = gc.detach(), None
-                if _sm._is_functorch_wrapped_tensor(coords):
-                    _, jvp_c = torch.func.jvp(
-                        lambda y: ctx.plan._eval_ho(y, weights), (coords,), (gcd,)
-                    )
-                elif _sf._is_grad(coords):
-                    g_c = _constraint_gradient(ctx.plan, coords, weights)
-                    jvp_c = None if g_c is None else (g_c * gcd).sum(dim=(1, 2))
-                if jvp_c is not None:
-                    tc = (tc - jvp_c.detach()) + jvp_c
+        tc = None if gc is None else (grad * gc).sum(dim=(1, 2))
+        if gc is not None and ctx.plan._has_constraints:
+            gcd, jvp_c = gc.detach(), None
+            if _sm._is_functorch_wrapped_tensor(coords):
+                _, jvp_c = torch.func.jvp(
+                    lambda y: ctx.plan._eval_ho(y, weights), (coords,), (gcd,)
+                )
+            elif _sf._is_grad(coords):
+                g_c = _constraint_gradient(ctx.plan, coords, weights)
+                jvp_c = None if g_c is None else (g_c * gcd).sum(dim=(1, 2))
+            if jvp_c is not None:
+                tc = (tc - jvp_c.detach()) + jvp_c
         return _combine_plan_jvp_tangents(ctx.plan, coords, tc, gw, go)
 
 
@@ -343,9 +342,8 @@ class WholePosePlan:
         self._reset_caches()
 
     def _constraints_dirty(self) -> bool:
-        return _sf._constraint_snapshots_changed(
-            self._constraint_param_snapshots, check_ad=True
-        )
+        snaps = self._constraint_param_snapshots
+        return bool(snaps) and _sf._constraint_snapshots_changed(snaps, check_ad=True)
 
     def _eval_ho(self, coords, weights, frozen_offset=None, *, include_ref=False):
         if self._has_constraints:
@@ -378,26 +376,27 @@ class WholePosePlan:
         yield from self._tail_f32
         yield from (t for _, t in self._tail_f64_overrides)
         if dtype == torch.float64:
-            head, tail = self._tensors_for_dtype(dtype)
-            yield from head
-            yield from tail
+            for part in self._tensors_for_dtype(dtype):
+                yield from part
 
     def _validate(self, coords, weights, frozen_offset) -> None:
-        for lbl, t in zip(
-            ("coordinates", "weights", "offset"), (coords, weights, frozen_offset)
-        ):
-            if t is not None and t.device != self._device:
-                raise ValueError(
-                    f"WholePosePlan {lbl} on {t.device}; expected {self._device}"
-                )
-        if coords.shape != self._coordinate_shape:
+        d = self._device
+        if coords is not None and coords.device != d:
             raise ValueError(
-                f"WholePosePlan coordinate shape {tuple(coords.shape)}; expected {self._coordinate_shape}"
+                f"WholePosePlan coordinates on {coords.device}; expected {d}"
             )
+        if weights is not None and weights.device != d:
+            raise ValueError(f"WholePosePlan weights on {weights.device}; expected {d}")
+        if frozen_offset is not None and frozen_offset.device != d:
+            raise ValueError(
+                f"WholePosePlan offset on {frozen_offset.device}; expected {d}"
+            )
+        if coords.shape != self._coordinate_shape:
+            sh, exp = tuple(coords.shape), self._coordinate_shape
+            raise ValueError(f"WholePosePlan coordinate shape {sh}; expected {exp}")
         if coords.dtype not in _F_DTYPES:
-            raise TypeError(
-                f"WholePosePlan requires float32 or float64 coordinates; got {coords.dtype}"
-            )
+            msg = "WholePosePlan requires float32 or float64 coordinates; got "
+            raise TypeError(f"{msg}{coords.dtype}")
 
     def _plan_weights(self, weights: torch.Tensor, dtype: torch.dtype) -> torch.Tensor:
         # CUDA Graph replay must include the gather so it sees current weights.
@@ -446,11 +445,11 @@ class WholePosePlan:
         with torch.cuda.stream(stream):
             self._run(sc, weights, so, True, plan_w=spw)
             g = torch.cuda.CUDAGraph()
-            with (
-                capture_guard(),
-                torch.cuda.graph(g, stream=stream, capture_error_mode="thread_local"),
-            ):
-                se, sg = self._run(sc, weights, so, True, plan_w=spw)
+            with capture_guard():
+                with torch.cuda.graph(
+                    g, stream=stream, capture_error_mode="thread_local"
+                ):
+                    se, sg = self._run(sc, weights, so, True, plan_w=spw)
         cur.wait_stream(stream)
         st = [weights, weights._version, off, -1 if off is None else off._version]
         return _lru_put(self._vg_graphs, key, (g, sc, spw, so, se, sg, st))
@@ -469,8 +468,8 @@ class WholePosePlan:
             if not (torch.cuda.is_current_stream_capturing() or in_capture_guard()):
                 os = None if off is None else off.shape
                 key = (coords.shape, coords.dtype, os, self.precise_gradient)
-                last = self._last_vg
-                if last is not None and last[0] == key:
+                entry = None
+                if (last := self._last_vg) is not None and last[0] == key:
                     entry = last[1]
                 elif (
                     not auto or self._ag_hits.pop(key, False) or key in self._vg_graphs
@@ -483,7 +482,6 @@ class WholePosePlan:
                     self._last_vg = (key, entry)
                 else:
                     _lru_put(self._ag_hits, key, True)
-                    entry = None
                 if entry is not None:
                     with torch.no_grad():
                         return self._replay_vg(entry, coords, weights, off, copy_grad)
@@ -545,15 +543,14 @@ class WholePosePlan:
             len(tp := by_key["hbond"][0].term_parameters) < 23 or tp[22] is None
         ):
             demote("hbond")
-        pre, f64_ov, has_c = {}, [], False
+        pre, f64_ov, has_c = {}, (), False
         if by_key:
             adev = next(iter(by_key.values()))[0].common_parameters[3].device
             if "na_torsion" in by_key:
                 if (b := _na_torsion_payload(by_key["na_torsion"][0], adev)) is None:
                     demote("na_torsion")
                 else:
-                    pre[_P.PLAN_NA_TORSION] = b[0]
-                    f64_ov.append((b[0][-1], b[1]))
+                    pre[_P.PLAN_NA_TORSION], f64_ov = b[0], ((b[0][-1], b[1]),)
             if "constraint" in by_key:
                 if (b := _constraint_payload(by_key["constraint"][0], adev)) is None:
                     demote("constraint")
@@ -566,8 +563,7 @@ class WholePosePlan:
         if n_plan == 0:
             return None
         mods = [m for m, _ in by_key.values()]
-        anchor = mods[0]
-        offs, pfa, first, types, blk, pose = anchor.common_parameters[:6]
+        offs, pfa, first, types, blk, pose = (anchor := mods[0]).common_parameters[:6]
         dev = types.device
         csrc = next(
             (c for m in mods if (c := m._inter_residue_connections) is not None), None
@@ -618,8 +614,7 @@ class WholePosePlan:
                     found.setdefault(id(t), t)
             ho_params = tuple(found.values())
         ov = tuple(
-            (next(i for i, t in enumerate(tail) if t is f32), f64)
-            for f32, f64 in f64_ov
+            (next(i for i, t in enumerate(tail) if t is a), b) for a, b in f64_ov
         )
         return cls(
             plan_op,
@@ -670,7 +665,11 @@ class WholePosePlan:
         if coords.is_neg():
             coords = coords.resolve_neg()
         dirty = self._constraints_dirty()
-        fwd_ad = _any_tensor(_has_ad, coords, weights, frozen_offset)
+        fwd_ad = (
+            _has_ad(coords)
+            or (weights is not None and _has_ad(weights))
+            or (frozen_offset is not None and _has_ad(frozen_offset))
+        )
         need_ad = _sf._is_grad(coords) or fwd_ad
         if self._higher_order_terms is None or not (
             dirty or (not self._mixed_higher_order and fwd_ad)

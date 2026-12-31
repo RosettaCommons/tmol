@@ -173,10 +173,9 @@ def discover_structure_files(
     elif isinstance(files, Sequence):
         items = [(_unc(p).stem, p) for p in map(Path, files)]
     else:
-        msg = (
+        raise TypeError(
             "files must be a directory path, sequence of paths, or {key: path} mapping"
         )
-        raise TypeError(msg)
     _check_keys(items, "No structure files found to prepare")
     return items
 
@@ -222,10 +221,8 @@ class SqliteRowMap(Mapping[str, dict[str, Any]]):
             if (row := self._conn_or_raise().execute(sql, (key,)).fetchone()) is None:
                 return None
             raw = row[0]
-            _fail(
-                not isinstance(raw, (bytes, bytearray, memoryview)),
-                "Corrupt SQLite tensor row payload",
-            )
+            if not isinstance(raw, (bytes, bytearray, memoryview)):
+                raise ValueError("Corrupt SQLite tensor row payload")
             try:
                 fr, lim = zstandard.get_frame_parameters(raw), self._max_row_bytes
                 csz = fr.content_size
@@ -236,8 +233,8 @@ class SqliteRowMap(Mapping[str, dict[str, Any]]):
                 dec = self._dctx.decompress(raw, **kw)
             except zstandard.ZstdError as err:
                 raise ValueError("Invalid compressed SQLite tensor row") from err
-            parsed = json.loads(dec)
-            _fail(not isinstance(parsed, dict), "Corrupt SQLite tensor row JSON")
+            if not isinstance(parsed := json.loads(dec), dict):
+                raise ValueError("Corrupt SQLite tensor row JSON")
             return parsed
 
     def __len__(self) -> int:
@@ -304,13 +301,12 @@ def reusable_sealed_manifest(
         ex = json.loads(mf.read_text())
     except (OSError, json.JSONDecodeError):
         return None
-    if not isinstance(ex, dict) or not isinstance(ps := ex.get("parameters"), Mapping):
+    if not (isinstance(ex, dict) and isinstance(ps := ex.get("parameters"), Mapping)):
         return None
     pf = str(ps.get("file", "parameters.bin"))
-    bad_ext = any(k not in ex or ex[k] != v for k, v in extra.items())
     if (
-        (ex.get("schema"), ex.get("runtime_id")) != (TENSOR_STORE_SCHEMA, rid)
-        or bad_ext
+        any(k not in ex or ex[k] != v for k, v in extra.items())
+        or (ex.get("schema"), ex.get("runtime_id")) != (TENSOR_STORE_SCHEMA, rid)
         or ps.get("nbytes") != nbytes
         or pf not in ("parameters.bin", "parameters.pt")
         or (root / pf).resolve().parent != root
@@ -319,15 +315,12 @@ def reusable_sealed_manifest(
     ):
         return None
     if n_rows > thresh:
-        rs = ex.get("rows_sqlite")
-        ok = isinstance(rs, Mapping) and rs.get("count") == n_rows
-        if (
-            ok
-            and rs.get("file") == "rows.sqlite"
-            and matches_file_spec(root / "rows.sqlite", rs)
-        ):
-            return ex
-        return None
+        rs, db = ex.get("rows_sqlite"), "rows.sqlite"
+        ok = isinstance(rs, Mapping) and (rs.get("count"), rs.get("file")) == (
+            n_rows,
+            db,
+        )
+        return ex if ok and matches_file_spec(root / db, rs) else None
     r = ex.get("rows")
     return ex if isinstance(r, Mapping) and len(r) == n_rows else None
 
@@ -350,8 +343,9 @@ def write_sqlite_index(
     with closing(sqlite3.connect(tmp_db)) as conn:
         for sql in ("PRAGMA journal_mode = OFF", "PRAGMA synchronous = OFF", ddl):
             conn.execute(sql)
-        sql = "INSERT INTO rows VALUES (?, ?, ?)"
-        count = conn.executemany(sql, encoded()).rowcount
+        count = conn.executemany(
+            "INSERT INTO rows VALUES (?, ?, ?)", encoded()
+        ).rowcount
         conn.execute("CREATE INDEX idx_rows_id ON rows(id)")
         conn.commit()
     os.replace(tmp_db, db_path)
@@ -366,12 +360,12 @@ def extract_loader_keys(
     else:
         is_map = isinstance(batch, Mapping)
         has = batch.__contains__ if is_map else lambda k: hasattr(batch, k)
-        name = batch_keys or next(
-            (k for k in ("keys", "key", "ids", "id") if has(k)), None
-        )
+        keys = ("keys", "key", "ids", "id")
+        name = batch_keys or next((k for k in keys if has(k)), None)
         if not isinstance(name, str):
-            msg = "Pass batch_keys='<field>' or a callable to prefetch_loader"
-            raise TypeError(msg)
+            raise TypeError(
+                "Pass batch_keys='<field>' or a callable to prefetch_loader"
+            )
         seq = batch[name] if is_map else getattr(batch, name)
     return tuple(str(x) for x in ((seq,) if isinstance(seq, str) else seq))
 
@@ -382,11 +376,9 @@ def _json_obj(fields, *, manifest: bool = False, n_heavy: Any = _UNSET):
         if bad := _MANIFEST_FIELDS.intersection(fields):
             raise ValueError(f"Reserved fields in manifest_extra: {sorted(bad)}")
     elif n_heavy is not _UNSET:
-        bad_meta = (
-            _RECORD_FIELDS.intersection(fields)
-            or fields.get("n_heavy", n_heavy) != n_heavy
-        )
-        _fail(bad_meta, "Metadata cannot replace tensor record fields")
+        bad = _RECORD_FIELDS.intersection(fields)
+        if bad or fields.get("n_heavy", n_heavy) != n_heavy:
+            raise ValueError("Metadata cannot replace tensor record fields")
         fields = {k: v for k, v in fields.items() if k != "n_heavy"}
     if not fields:
         return {}
@@ -400,10 +392,8 @@ def _read_json(path: Path, invalid_msg: str, not_dict_msg: str | None = None):
         saved = json.loads(path.read_text())
     except json.JSONDecodeError as err:
         raise ValueError(invalid_msg) from err
-    _fail(
-        not isinstance(saved, dict),
-        invalid_msg if not_dict_msg is None else not_dict_msg,
-    )
+    if not isinstance(saved, dict):
+        raise ValueError(invalid_msg if not_dict_msg is None else not_dict_msg)
     return saved
 
 
@@ -464,10 +454,8 @@ class BaseEnergyTensorStoreWriter:
         manifest_extra: Mapping[str, Any] | None = None,
     ) -> None:
         self._store_cls = store_cls
-        _fail(
-            shard_count < 1 or not 0 <= shard_index < shard_count,
-            "Invalid shard_index / shard_count",
-        )
+        if shard_count < 1 or not 0 <= shard_index < shard_count:
+            raise ValueError("Invalid shard_index / shard_count")
         self.root = r = Path(root).resolve()
         self.runtime_id = tensor_runtime_id() if runtime_id is None else str(runtime_id)
         _fail(not self.runtime_id, "runtime_id must be non-empty")
@@ -535,9 +523,8 @@ class BaseEnergyTensorStoreWriter:
                     f"Key digest collision for {key!r} with {row['key']!r}"
                 )
             return None
-        if not self._file(self.records_dir, digest, ".bin").is_file():
-            return None
-        return _flat_row(row)
+        rec = self._file(self.records_dir, digest, ".bin")
+        return _flat_row(row) if rec.is_file() else None
 
     def has(self, key: str) -> bool:
         return self._lookup(key, storage_digest(key)) is not None
@@ -643,40 +630,29 @@ class BaseEnergyTensorStore:
         device: Any = None,
     ) -> None:
         pos = (max_batch_bytes, max_parameter_bytes, cuda_streams)
-        _fail(
-            any(type(b) is not int or b < 1 for b in pos),
-            "Byte budgets and cuda_streams must be positive integers",
-        )
+        msg = "Byte budgets and cuda_streams must be positive integers"
+        _fail(any(type(b) is not int or b < 1 for b in pos), msg)
         nn = (max_cached_gpu_bytes, prefetch_workers)
-        _fail(
-            any(type(n) is not int or n < 0 for n in nn),
-            "max_cached_gpu_bytes and prefetch_workers must be >= 0",
-        )
+        msg = "max_cached_gpu_bytes and prefetch_workers must be >= 0"
+        _fail(any(type(n) is not int or n < 0 for n in nn), msg)
         score_dtype = self._resolve_score_dtype(dtype)
         dev = self._param_cls._resolve_device(device)
         self.root = r = Path(root).resolve()
         self.records_root = r / "records" if (r / "records").is_dir() else r
-        _fail(
-            (r / ".unsealed").exists(),
-            "Tensor workspace changed after sealing. Call seal() again.",
-        )
+        msg = "Tensor workspace changed after sealing. Call seal() again."
+        _fail((r / ".unsealed").exists(), msg)
         if not (mf := r / "manifest.json").is_file():
-            msg = f"Sealed manifest.json missing under {r}; call seal()"
-            raise FileNotFoundError(msg)
+            raise FileNotFoundError(
+                f"Sealed manifest.json missing under {r}; call seal()"
+            )
         m = _read_json(mf, "Invalid EnergyTensorStore manifest JSON")
         rid = tensor_runtime_id() if runtime_id is None else str(runtime_id)
-        _fail(
-            m.get("schema") != TENSOR_STORE_SCHEMA,
-            "Unsupported EnergyTensorStore schema",
-        )
-        _fail(
-            m.get("runtime_id") != rid,
-            "EnergyTensorStore runtime_id differs from current runtime",
-        )
-        _fail(
-            not isinstance(pspec := m.get("parameters"), Mapping),
-            "Invalid EnergyTensorStore parameter manifest",
-        )
+        if m.get("schema") != TENSOR_STORE_SCHEMA:
+            raise ValueError("Unsupported EnergyTensorStore schema")
+        msg = "EnergyTensorStore runtime_id differs from current runtime"
+        _fail(m.get("runtime_id") != rid, msg)
+        if not isinstance(pspec := m.get("parameters"), Mapping):
+            raise ValueError("Invalid EnergyTensorStore parameter manifest")
         pf = str(pspec.get("file", "parameters.bin"))
         ppath = (r / pf).resolve()
         if ppath.parent != r:
@@ -684,26 +660,20 @@ class BaseEnergyTensorStore:
         p_kw = dict(device=dev, max_bytes=max_parameter_bytes, verify_keys=False)
         params = self._param_cls._load_checked(ppath, rid, file_spec=pspec, **p_kw)
         self._prepare_parameters(params, score_dtype)
-        _fail(
-            params.nbytes > max_parameter_bytes,
-            "Shared parameters exceed max_parameter_bytes",
-        )
+        if params.nbytes > max_parameter_bytes:
+            raise ValueError("Shared parameters exceed max_parameter_bytes")
         if "rows_sqlite" in m:
             rs = m["rows_sqlite"]
             bad = not isinstance(rs, Mapping) or not isinstance(rs.get("file"), str)
-            _fail(
-                bad or type(rs.get("count")) is not int or rs["count"] < 0,
-                "Invalid EnergyTensorStore SQLite row index manifest",
-            )
+            cnt = None if bad else rs.get("count")
+            msg = "Invalid EnergyTensorStore SQLite row index manifest"
+            _fail(bad or type(cnt) is not int or cnt < 0, msg)
             db = (r / rs["file"]).resolve()
-            _fail(
-                not (db.is_relative_to(r) and matches_file_spec(db, rs)),
-                "Tensor row SQLite index missing or checksum differs",
-            )
-            rows: Any = SqliteRowMap(db, expected_count=rs["count"])
-        else:
-            rows = m.get("rows")
-            _fail(not isinstance(rows, dict), "Invalid EnergyTensorStore row manifest")
+            ok = db.is_relative_to(r) and matches_file_spec(db, rs)
+            _fail(not ok, "Tensor row SQLite index missing or checksum differs")
+            rows: Any = SqliteRowMap(db, expected_count=cnt)
+        elif not isinstance(rows := m.get("rows"), dict):
+            raise ValueError("Invalid EnergyTensorStore row manifest")
         self.manifest, self.runtime_id, self.score_dtype = m, rid, score_dtype
         self.device, self.parameters, self.rows = dev, params, rows
         self.max_parameter_bytes, self.cuda_streams = max_parameter_bytes, cuda_streams
@@ -716,18 +686,14 @@ class BaseEnergyTensorStore:
         self._gpu_cache: OrderedDict[str, tuple[int, Any, int]] = OrderedDict()
         self._prefetched: OrderedDict[str, tuple[int, Future]] = OrderedDict()
         self._packed_batches: OrderedDict = OrderedDict()
-        self._cached_gpu_bytes = self._prefetched_bytes = self._loads = 0
+        self._cached_gpu_bytes = self._prefetched_bytes = self._packed_bytes = 0
         self._cache_hits = self._cache_misses = self._cache_evictions = 0
-        self._prefetch_batches = self._prefetch_hits = self._packed_bytes = 0
+        self._loads = self._prefetch_batches = self._prefetch_hits = 0
         self._prefetch_lock, self._bind_lock = threading.Lock(), threading.Lock()
         self._deferred_keys: tuple[str, ...] | None = None
-        use_ex = prefetch_workers > 0 and not closed
-        ex = (
-            ThreadPoolExecutor(prefetch_workers, "tmol-energy-store")
-            if use_ex
-            else None
-        )
-        self._executor = ex
+        self._executor = None
+        if prefetch_workers > 0 and not closed:
+            self._executor = ThreadPoolExecutor(prefetch_workers, "tmol-energy-store")
         self._pid = os.getpid()
 
     def _trim_batches(self):
@@ -742,9 +708,8 @@ class BaseEnergyTensorStore:
             if (item := self._packed_batches.get(key)) is not None:
                 self._packed_batches.move_to_end(key)
                 return item[1]
-            packed = build(
-                pack_rotamer_layouts([p._rot_np for p in plans]), self.device
-            )
+            lays = pack_rotamer_layouts([p._rot_np for p in plans])
+            packed = build(lays, self.device)
             size = _layout_bytes(packed)
             if 0 < size <= self.max_cached_gpu_bytes - self._cached_gpu_bytes:
                 self._packed_batches[key] = size, packed
@@ -1016,8 +981,7 @@ class BaseEnergyTensorStore:
         ebytes = max(int(fn()), declared) if callable(fn) else declared
         if ebytes > self.max_cached_gpu_bytes:
             return
-        avail = self.max_cached_gpu_bytes - ebytes
-        while self._cached_gpu_bytes > avail:
+        while self._cached_gpu_bytes > self.max_cached_gpu_bytes - ebytes:
             victim = next((k for k in self._gpu_cache if k not in protected), None)
             if victim is None:
                 return
@@ -1039,10 +1003,8 @@ class BaseEnergyTensorStore:
                 raise KeyError(msg) from None
             size = int(row["record"]["decoded_bytes"])
             total += size
-            _fail(
-                size < 0 or total > self.max_batch_bytes,
-                "Batch exceeds EnergyTensorStore max_batch_bytes budget",
-            )
+            msg = "Batch exceeds EnergyTensorStore max_batch_bytes budget"
+            _fail(size < 0 or total > self.max_batch_bytes, msg)
             sizes[key] = size
         return sizes
 
@@ -1131,13 +1093,11 @@ class BaseEnergyTensorStore:
         self._sync_fork(need_open=True)
         if not (sizes := self._batch_sizes(keys)):
             return {}
-        staged, missing = {}, []
         with self._bind_lock:
+            staged, missing = {}, []
             for k in sizes:
-                if (bound := self._cache_lookup(k)) is not None:
-                    staged[k] = bound
-                else:
-                    staged[k] = None
+                staged[k] = v = self._cache_lookup(k)
+                if v is None:
                     missing.append(k)
             self._cache_misses += len(missing)
         futs = {}
@@ -1241,14 +1201,11 @@ class BaseEnergyTensorStore:
         _fail(not kl, "keys must be non-empty")
         hc, is_pad = heavy_coords, hasattr(heavy_coords, "ndim")
         if is_pad:
-            _fail(
-                hc.ndim != 3 or hc.shape[::2] != (len(kl), 3),
-                "Padded heavy_coords must have shape [batch, max_n_heavy, 3]",
-            )
+            msg = "Padded heavy_coords must have shape [batch, max_n_heavy, 3]"
+            _fail(hc.ndim != 3 or hc.shape[::2] != (len(kl), 3), msg)
         else:
             _fail(len(hc) != len(kl), "heavy_coords length must match keys length")
-        if isinstance(seed, np.ndarray):
-            seed = seed.tolist()
+        seed = seed.tolist() if isinstance(seed, np.ndarray) else seed
         if isinstance(seed, Sequence) and not isinstance(seed, (str, bytes, bytearray)):
             _fail(len(seed) != len(kl), "Per-pose seed sequence must match keys length")
             seeds = [validate_seed(s) for s in seed]

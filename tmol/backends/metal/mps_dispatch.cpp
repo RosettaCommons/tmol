@@ -227,9 +227,13 @@ Tensors MpsDispatch::nb_rot_fwd(
     double max_dis,
     bool output_block_pair,
     bool compute_derivs) {
+  TORCH_CHECK(
+      output_block_pair,
+      "LJ/LK, Elec and HBond rotamer scores support only per-entry output "
+      "(output_block_pair_energies=True)");
   detail::check_mps_f32(rot_coords, "nb_rot_fwd");
   auto& mgr = shared_ctx_mgr();
-  int64_t n_atoms = rot_coords.size(0), n_poses = a[2].size(0);
+  int64_t n_atoms = rot_coords.size(0);
   auto const shader = pair_shader(op_id);
   auto disp = detail::resolve_rot_dispatch<D, Real>(
       mgr,
@@ -242,14 +246,13 @@ Tensors MpsDispatch::nb_rot_fwd(
   bool deriv = shader.layout == PairLayout::HBond && compute_derivs;
   auto dV = deriv ? VectorTable::zeros({channels, n_atoms})
                   : VectorTable::empty({channels, 0});
-  auto sc = RotamerScores::zeros(
-      {channels, output_block_pair ? disp.view.size(1) : n_poses});
+  auto sc = RotamerScores::zeros({channels, disp.view.size(1)});
   with_pair<2>(
       op_id, rot_coords, a, [&](auto c, const char* source, auto hbond) {
         c.dispatch_indices = disp.view;
         c.output = sc.view;
         c.max_n_upper_triangle_inds = 0;
-        c.output_block_pair_energies = !hbond || output_block_pair;
+        c.output_block_pair_energies = true;
         if constexpr (decltype(hbond)::value) {
           c.dTdV = sc.view;
           c.dV_dcoords = dV.view;

@@ -102,9 +102,7 @@ def _shortest_shells(n_nodes, u_src, u_dst, u_w, limit):
             if adj[w] is not None and shells[d - w] is not None
         ]
         if (ad := adj[d]) is not None:
-            terms.append(ad)
-            if not full_diag and s0 is not None:
-                terms.append(s0 @ ad)
+            terms.extend((ad, s0 @ ad) if not full_diag and s0 is not None else (ad,))
         if not terms:
             continue
         acc = sum(terms[1:], terms[0])
@@ -146,7 +144,7 @@ def _extract_linear_chain_edges(conns, valid_c, has_edge):
     hr, up, dp = cnt == 1, right.argmax(axis=-1), left.argmax(axis=-1)
     p_idx, b_l = np.arange(n_p)[:, None], np.arange(n_b - 1)[None, :]
     bad = (pc[:, :-1][p_idx, b_l, up] != dp) | (pc[:, 1:][p_idx, b_l, dp] != up)
-    return None if np.any(hr & bad) else (hr, up, dp)
+    return None if np.any(hr & bad) else (hr, up, dp, p_idx, b_l)
 
 
 def _validated_intra_d0(intra, valid_c, limit):
@@ -156,14 +154,15 @@ def _validated_intra_d0(intra, valid_c, limit):
     if dt.kind not in "fiu" or (vp & (intra < 0)).any():
         return None
     if dt.kind == "f":
-        hi_f = float(np.finfo(dt).max) > i32_max and np.any(
-            vp & (intra >= float(i32_max + 1))
+        hi = (
+            float(np.finfo(dt).max) > i32_max
+            and (vp & (intra >= float(i32_max + 1))).any()
         )
-        if np.any(vp & ~np.isfinite(intra)) or hi_f:
+        if (vp & ~np.isfinite(intra)).any() or hi:
             return None
-    elif np.iinfo(dt).max > i32_max and np.any(vp & (intra > dt.type(i32_max))):
+    elif np.iinfo(dt).max > i32_max and (vp & (intra > dt.type(i32_max))).any():
         return None
-    if np.any(valid_c & (np.diagonal(intra, axis1=-2, axis2=-1) != 0)):
+    if (valid_c & (np.diagonal(intra, axis1=-2, axis2=-1) != 0)).any():
         return None
     d0 = np.minimum(np.where(vp, intra, limit), limit).astype(np.int8, copy=False)
     return d0 if np.array_equal(d0, d0.swapaxes(-1, -2)) else None
@@ -174,11 +173,9 @@ def _linear_chain_bondsep(
 ) -> InterBlockBondsepData | None:
     """O(P*B*C^3) fast path (O(P*B*C^2) for C<=2) for symmetric |b1-b2|==1 edges."""
     lim = MAX_SIG_BOND_SEPARATION
-    if (
-        any(type(a) is not np.ndarray for a in (counts, intra_separation, connections))
-        or connections.ndim != 4
-        or connections.shape[3] != 2
-    ):
+    if any(type(a) is not np.ndarray for a in (counts, intra_separation, connections)):
+        return None
+    if connections.ndim != 4 or connections.shape[3] != 2:
         return None
     n_p, n_b, n_c = connections.shape[:3]
     if (
@@ -187,19 +184,17 @@ def _linear_chain_bondsep(
         or intra_separation.shape != (n_p, n_b, n_c, n_c)
         or counts.dtype.kind not in "iu"
         or connections.dtype.kind != "i"
-        or np.any((counts < 0) | (counts > n_c))
+        or ((counts < 0) | (counts > n_c)).any()
     ):
         return None
 
     valid_c = np.arange(n_c, dtype=np.int32)[None, None, :] < counts[:, :, None]
-    has_edge = connections[..., 0] != -1
-    edges = (
-        _extract_linear_chain_edges(connections, valid_c, has_edge)
-        if has_edge.any()
-        else ()
-    )
-    d0 = None if edges is None else _validated_intra_d0(intra_separation, valid_c, lim)
-    if d0 is None:
+    edges = ()
+    if (has_edge := connections[..., 0] != -1).any():
+        edges = _extract_linear_chain_edges(connections, valid_c, has_edge)
+    if edges is None:
+        return None
+    if (d0 := _validated_intra_d0(intra_separation, valid_c, lim)) is None:
         return None
 
     # Intra-block closure (trivial when every block has <=2 ports and diag == 0).
@@ -212,8 +207,7 @@ def _linear_chain_bondsep(
     # Propagate capped bridge distances across offsets k = 1 .. min(lim - 1, B - 1).
     k_entries: list[tuple[int, np.ndarray, np.ndarray, np.ndarray]] = []
     if edges:
-        hr, up, dp = edges
-        p_idx, b_l = np.arange(n_p)[:, None], np.arange(n_b - 1)[None, :]
+        hr, up, dp, p_idx, b_l = edges
         exit_c = d0[:, :-1][p_idx, b_l, :, up]
         enter_c = d0[:, 1:][p_idx, b_l, dp, :]
         mid_c = d0[:, 1:-1][p_idx, b_l[:, :-1], dp[:, :-1], up[:, 1:]]
@@ -243,14 +237,14 @@ def _linear_chain_bondsep(
 
     def scatter(k, mask, bridge, dist, *, rev=False):
         w = n_b - k
-        rows = cursor[:, k:] if rev else cursor[:, :w]
-        partner = blocks[:w] if rev else blocks[k:]
+        rows, partner = (
+            (cursor[:, k:], blocks[:w]) if rev else (cursor[:, :w], blocks[k:])
+        )
         idx = Ellipsis if mask.all() else np.nonzero(mask)
         slot = rows[idx]
         near_f[slot, 0] = partner if idx is Ellipsis else partner[idx[1]]
         near_f[slot, 1] = bridge[idx] if k else 0
-        vals = dist[idx]
-        bsep_f[slot] = vals.swapaxes(-1, -2) if rev else vals
+        bsep_f[slot] = dist[idx].swapaxes(-1, -2) if rev else dist[idx]
         rows[idx] += 1
 
     # Ascending partner order: -K .. -1, self, +1 .. +K.
@@ -340,15 +334,15 @@ def compact_dense_bondsep(dense):
             pairs.append(uniq + pose * blocks * blocks)
     if not pairs:
         out = InterBlockBondsepData.empty(poses, blocks, ports, 1)
-    else:
-        rows, partner = np.divmod(np.concatenate(pairs), blocks)
-        slots, slot = _row_slots(rows, poses * blocks)
-        out = InterBlockBondsepData.empty(poses, blocks, ports, slots)
-        p, b = np.divmod(rows, blocks)
-        sub = np.minimum(dense[p, b, partner], cap)
-        out.near_blocks[p, b, slot, 0] = partner
-        out.near_blocks[p, b, slot, 1] = sub.min(axis=(-1, -2))
-        out.bondsep[p, b, slot] = sub
+        return out.near_blocks, out.bondsep
+    rows, partner = np.divmod(np.concatenate(pairs), blocks)
+    slots, slot = _row_slots(rows, poses * blocks)
+    out = InterBlockBondsepData.empty(poses, blocks, ports, slots)
+    p, b = np.divmod(rows, blocks)
+    sub = np.minimum(dense[p, b, partner], cap)
+    out.near_blocks[p, b, slot, 0] = partner
+    out.near_blocks[p, b, slot, 1] = sub.min(axis=(-1, -2))
+    out.bondsep[p, b, slot] = sub
     return out.near_blocks, out.bondsep
 
 
@@ -402,17 +396,10 @@ def build_pose_connections(pbt, block_types, chains, disulfides, explicit=None):
                 raise ValueError("disulfide endpoints cannot be padding")
             connect_named(pose, row, l_, r_, "dslf", "dslf")
         for l_, ln, r_, rn in () if explicit is None else explicit[pose]:
-            if (
-                not (
-                    isinstance(l_, (int, np.integer))
-                    and isinstance(r_, (int, np.integer))
-                    and 0 <= l_ < blocks
-                    and 0 <= r_ < blocks
-                )
-                or row[l_] < 0
-                or row[r_] < 0
-                or l_ == r_
-            ):
+            ok = all(
+                isinstance(x, (int, np.integer)) and 0 <= x < blocks for x in (l_, r_)
+            )
+            if not ok or row[l_] < 0 or row[r_] < 0 or l_ == r_:
                 raise ValueError("invalid inter-residue bond endpoints")
             connect_named(pose, row, l_, r_, ln, rn)
     return conns
@@ -423,11 +410,10 @@ def bond_separation_for_pbt(pbt, block_types, connections):
     slots, cap = connections.shape[2], MAX_SIG_BOND_SEPARATION
     cached = getattr(pbt, "_conn_intra_bondsep", None)
     if cached is None or cached[0] != slots:
-        type_counts = to_numpy(pbt.n_conn)
-        table = conn_intrablock_bond_sep_table(
+        tbl = conn_intrablock_bond_sep_table(
             pbt.active_block_types, slots, fill=cap, cap=cap
         )
-        cached = (slots, type_counts, table)
+        cached = (slots, to_numpy(pbt.n_conn), tbl)
         object.__setattr__(pbt, "_conn_intra_bondsep", cached)
     _, type_counts, table = cached
     bti, conns = to_numpy(block_types), to_numpy(connections)
@@ -511,11 +497,9 @@ class InterBlockBondsep:
         ]
 
         def pad(arr, pads, fill=MAX_SIG_BOND_SEPARATION):
-            return (
-                b.pad(arr, tuple((0, hi) for hi in pads), value=fill)
-                if any(pads)
-                else arr
-            )
+            if not any(pads):
+                return arr
+            return b.pad(arr, tuple((0, hi) for hi in pads), value=fill)
 
         with b.device_scope(parts[0].device):
             if any(any(pd) for _, pd in layout):
