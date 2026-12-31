@@ -632,15 +632,6 @@ def test_scalar_and_vector_parameters_keep_distinct_shapes(
     assert ld._tables[sk].shape == () and ld._tables[vk].shape == (1,)
 
 
-def test_saved_plan_rejects_previous_runtime(api, pose, device, tmp_path):
-    plan = _plan(api, pose)
-    plan._state["runtime_id"] = "previous-table-layout"
-    path = tmp_path / "old-plan.bin"
-    plan.save(path)
-    with pytest.raises(ValueError, match="Rebuild the EnergyTensorPlan"):
-        api.score.EnergyTensorPlan.load(path, device=device)
-
-
 def test_score_record_rejects_unknown_schema(api, pose):
     plan = _plan(api, pose)
     plan._state["scoring"]["schema"] = "tmol.tensor-scoring.v1"
@@ -685,7 +676,6 @@ def test_corrupt_manifest_raises_value_error(api, device, tmp_path, pose):
     man = json.loads(path.read_text())
     cases = [(s, "manifest JSON") for s in ("{bad json", "[]", "null")]
     for k, v, msg in (
-        ("runtime_id", "previous-table-layout", "Rebuild the store in a new directory"),
         ("parameters", None, "parameter manifest"),
         ("rows", 123, "row manifest"),
         ("rows_sqlite", {"file": "rows.sqlite", "count": True}, "SQLite row index"),

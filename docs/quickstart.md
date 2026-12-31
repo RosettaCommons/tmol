@@ -1,6 +1,7 @@
 # Quickstart
 
-Load a protein, inspect its score, change its side chains, and relax it.
+Load a protein, inspect its score, change its side chains, and relax it in PyTorch.
+For the same workflow in JAX, see {doc}`jax`.
 The examples share the same `pose`, `device`, and `sfxn`.
 For an interactive introduction, try the {doc}`score playground <playground>`.
 

@@ -651,8 +651,7 @@ class BaseEnergyTensorStore:
             raise ValueError("Unsupported EnergyTensorStore schema")
         _fail(
             m.get("runtime_id") != rid,
-            "EnergyTensorStore runtime_id differs from current runtime. "
-            "Rebuild the store in a new directory from the original molecular inputs.",
+            "EnergyTensorStore runtime_id differs from current runtime",
         )
         if not isinstance(pspec := m.get("parameters"), Mapping):
             raise ValueError("Invalid EnergyTensorStore parameter manifest")

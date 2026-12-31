@@ -1071,10 +1071,7 @@ class BaseEnergyTensorPlan(_TensorRecord):
             or state.get("schema") != TENSOR_PLAN_SCHEMA
             or state.get("runtime_id") != expected
         ):
-            raise ValueError(
-                "Energy tensor schema or runtime differs. Rebuild the "
-                "EnergyTensorPlan from the original molecular inputs."
-            )
+            raise ValueError("Energy tensor schema or runtime differs")
 
     @classmethod
     def load(

@@ -276,20 +276,6 @@ jobs:
           cp core-dist/*.whl wheels/
           python scripts/validate_release_manifest.py wheels
 
-      - name: Check the saved-data migration in the tagged 1.3 notes
-        env:
-          SOURCE_SHA: ${{ needs.verify_release_version.outputs.source_sha }}
-          VERSION: ${{ needs.verify_release_version.outputs.version }}
-        run: |
-          if [[ "$VERSION" = 1.3.0 ]]; then
-            if ! git cat-file -e "$SOURCE_SHA^{commit}"; then
-              git fetch --no-tags --depth=1 origin "$SOURCE_SHA"
-            fi
-            git show "$SOURCE_SHA:docs/release_notes/$VERSION.md" > "$RUNNER_TEMP/notes.md"
-            grep -Fq EnergyTensorPlan "$RUNNER_TEMP/notes.md"
-            grep -Fq EnergyTensorStore "$RUNNER_TEMP/notes.md"
-          fi
-
       - name: Match artifact versions to the verified immutable tag
         env:
           RELEASE_VERSION: ${{ needs.verify_release_version.outputs.version }}

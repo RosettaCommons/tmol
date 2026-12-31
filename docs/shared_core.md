@@ -26,8 +26,8 @@ execute prepared plans through the same-revision private interface.
 ## Using the core without a frontend
 
 Install `tmol-core` for the host database, preparation and structure readers.
-The following code loads the patched chemistry and the default scoring
-parameters with neither framework installed.
+Starting in 1.3, the core wheel includes the default scoring tables.
+Load the patched chemistry and scoring parameters with neither framework installed.
 
 ```python
 from tmol_core.database import ParameterDatabase
@@ -42,12 +42,6 @@ Treat the returned records as read-only. Torch makes independent tensor
 storage when adapting statistical tables. Its explicit directory loader
 also accepts older parameter sets containing Torch archives. Use the
 [JAX override](jax.md#install) for a separate JAX parameter directory.
-
-The shared runtime identity now covers the portable arrays, lookup tables
-and weights independently of which frontend is installed. **Regenerate
-saved EnergyTensorPlan and EnergyTensorStore data** when upgrading from
-the previous layout. A stale record fails validation even when the
-molecular inputs have stayed the same.
 
 For applications with prepared buffers, the [native execution example](user_guide/development.md#standalone-whole-pose-pilot)
 uses C++ or CUDA without Python. Molecular preparation and the private

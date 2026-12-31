@@ -13,28 +13,26 @@ license: BSD-3-Clause
 # TMol setup
 
 Produce a verified TMol installation using the least expensive path compatible
-with the user's Python, PyTorch, platform, and device. Run commands from the TMol
+with the user's Python, frontend, platform, and device. Run commands from the TMol
 repository root only when building a checkout.
 
-Use Python 3.12+ and PyTorch 2.11+ at runtime. Source builds require PyTorch
-2.14+ headers. Source and JIT builds need a C++ compiler; CUDA builds need `nvcc`.
+Use Python 3.12-3.14. For PyTorch use 2.11+ at runtime and 2.14+ headers
+for source builds. JAX needs 0.11.2+ and a compatible jaxlib. Native
+source builds need a C++ compiler and CUDA builds also need `nvcc`.
 
 ## Select the installation path
 
-1. Inspect `python`, `torch.__version__`, `torch.version.cuda`, the platform,
-   and GPU availability before choosing a wheel.
-2. Prefer `tmol` from PyPI for CPU, or `tmol[cu12]`/`tmol[cu13]` with a
-   matching CUDA-enabled PyTorch major. Production wheels support PyTorch
-   2.11+ without minor-specific builds; Python/platform tags still apply.
-3. Use `pip install tmol` when source-distribution fallback behavior is
-   acceptable.
-4. Use an editable source build for development or an unsupported wheel lane.
-   CPU is the default; enable CUDA explicitly for development builds.
+1. Check Python, platform, installed frameworks and device availability.
+2. Use `tmol-core` for host preparation alone. For PyTorch use `tmol`
+   from PyPI or match `tmol[cu12]` or `tmol[cu13]` to `torch.version.cuda`.
+3. Use the matrix in `docs/installation.md` for 1.3 candidates. Install
+   `tmol-torch`, `tmol-jax` or both together, with the same CUDA extra.
+   JAX alone needs no PyTorch. Until publication use matching candidates
+   or a source build.
+4. For development see `docs/user_guide/development.md` for editable
+   PyTorch builds and linked runtime wheels.
 
-Read `docs/installation.md` for current supported lanes and runtime notes before
-constructing a versioned wheel URL.
-
-## Source builds
+## PyTorch source builds
 
 ```bash
 git clone https://github.com/RosettaCommons/tmol.git
@@ -50,16 +48,18 @@ For a CPU build without development dependencies, use this final command.
 python -m pip install dist/core/tmol_core-*.whl -e .
 ```
 
-For **JAX** (Torch-free or alongside PyTorch), build the three JAX wheels with
-`python scripts/build_packages.py jax --outdir dist/jax` (add `--cuda` for GPU);
-see `docs/jax.md#install`.
-
 For an existing PyTorch environment, install the small build dependencies and
 use `--no-build-isolation`; see `docs/user_guide/development.md`. Control build
 parallelism with `MAX_JOBS` and CUDA compiler parallelism with
 `TMOL_NVCC_THREADS` instead of oversubscribing a scheduler allocation.
 
-## AOT and JIT loading
+## JAX source builds
+
+Follow `docs/jax.md#install` to build and install all three wheels with
+`python scripts/build_packages.py jax --outdir dist/jax`. For CUDA add
+`--cuda` and install the matching JAX CUDA extra.
+
+## PyTorch AOT and JIT loading
 
 Normal wheel installs use ahead-of-time compiled extensions. During kernel
 development, force source compilation with:
@@ -73,6 +73,15 @@ after an AOT load failure. CPU JIT needs a C++ compiler and Ninja; CUDA JIT also
 needs a compatible `nvcc`.
 
 ## Verify
+
+Run `python -m pip check` outside the source tree. For JAX check the
+adapter and the devices independently.
+
+```bash
+python -c "import jax, tmol_jax as tmol; print(tmol.__version__, tmol.has_cuda(), jax.devices())"
+```
+
+For PyTorch check the installed build and CUDA support.
 
 ```bash
 python - <<'PY'
@@ -89,11 +98,11 @@ print("CPU threads", torch.get_num_threads())
 PY
 ```
 
-For a source checkout, finish with a narrow CPU test before attempting the full
-suite:
+For a source checkout, run this test for each installed frontend. For
+JAX substitute `jax-cpu` for `torch-cpu`.
 
 ```bash
-pytest -q tmol/tests/score/test_score_function.py -k "not cuda"
+python -m pytest -q tests/scientific/test_public_api.py --backend torch-cpu -k test_default_score_parameters
 ```
 
 ## Failure routing

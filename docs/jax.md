@@ -2,9 +2,9 @@
 
 `tmol-jax` provides a Torch-free JAX frontend for TMol scoring, coordinate
 gradients, minimization, rotamer packing, FastRelax, and differentiable Atom37
-construction. Chemistry, parameter preparation, topology, and native CPU/CUDA
-kernels are shared with PyTorch through [`tmol-core`](shared_core.md) and
-`tmol-jax-native`.
+construction. [`tmol-core`](shared_core.md) provides chemistry, parameter
+preparation and topology. In 1.3 release wheels the JAX and PyTorch adapters
+use the same native runtime for whole-pose scoring on CPU and CUDA.
 
 ## Install
 
@@ -90,9 +90,8 @@ Run `unset TMOL_JAX_DATABASE` before restarting Python to restore the core defau
 ## Switching between PyTorch and JAX
 
 For JAX alone, use `import tmol_jax as tmol`. To switch frontends, install
-matching versions of `tmol` (1.2.0 or newer) and the JAX packages from the
-same release or checkout. The older `tmol` 1.1.0 wheel on PyPI predates
-switching and ignores `TMOL_BACKEND=jax`, even if `python -m pip check` passes.
+both from the same release or checkout. Use the **Both** column in the
+[installation matrix](installation.md#choosing-a-frontend-in-1-3) for 1.3 wheels.
 
 With both frontends installed, `import tmol` defaults to PyTorch.
 `tmol.available_backends()` checks for the packages without importing them.

@@ -65,7 +65,7 @@ Build settings:
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `CMAKE_CUDA_ARCHITECTURES` | `native` | `native` compiles only for GPUs visible at configure time. `all`, used for release wheels, emits SASS for every sm_75+ target reported by `nvcc --list-gpu-code`, plus PTX for the newest target. |
+| `CMAKE_CUDA_ARCHITECTURES` | `native` | `native` compiles only for GPUs visible at configure time. `all` emits SASS for every sm_75+ target reported by `nvcc --list-gpu-code`, plus PTX for the newest target. Release builds pass an explicit architecture list. |
 | `TMOL_BUILD_TESTS` | `OFF` | Build test-only extensions. |
 | `TMOL_NVCC_THREADS` | `4` | Threads per `nvcc` invocation. |
 | `TMOL_ENABLE_CUDA` | `OFF` | Enable CUDA in a development build; CUDA operator packages enable it automatically. |
@@ -234,8 +234,9 @@ links both frameworks and every Python version to those same wheels.
 The runtime ABI is private to the release. Build candidates in a fresh directory with the native build
 dependencies installed. The CPU example needs pip, build, packaging,
 setuptools, wheel, scikit-build-core, CMake, Ninja, pybind11 and the
-headers for the requested frameworks. Skip the unused frontend command
-when testing just one framework.
+headers for the requested frameworks. For JAX alone skip the Torch alias
+and adapter. For Torch alone build `core` in place of `jax-python` and
+skip the JAX adapter.
 
 ```bash
 out=dist/linked
@@ -258,9 +259,17 @@ python scripts/build_linked.py jax cu12 --cuda-architectures 86 --runtime-dir "$
 
 Use only a trusted wheelhouse. The builder checks the runtime's platform,
 version and staged source hashes. Each adapter declares exact dependencies
-and searches for its runtime relative to its installed location. Install
-the matching local files in a clean environment with suitable framework
-builds, then check both scores and gradients from outside the checkout.
+and searches for its runtime relative to its installed location. In a clean
+environment with the matching framework builds (including JAX's CUDA extra
+for JAX on GPU), install the files from this single build together.
+
+```bash
+python -m pip install "$out"/*.whl
+python -m pip check
+```
+
+[Verify each frontend](../installation.md#verify-the-installation) and
+check scores and gradients from outside the checkout.
 Keep these candidates separate from embedded source builds, which use the
 same distribution names. Linked adapters share whole-pose scoring, workspace
 sizing, first coordinate derivatives, leaf-atom placement, histidine resolution,
@@ -315,7 +324,6 @@ and `tmol-jax`. CUDA builds use toolkit 12.8 or 13.0. Recovery requires
 the original run's `core-dist`, `sdist`, runtime and adapter artifacts.
 Keep the root, CUDA and JAX versions and dependency pins in sync.
 The core, alias and runtime packages take their version from the root.
-Include the saved-plan migration in the tagged 1.3.0 release notes.
 
 CI audits native wheels for unstable PyTorch C++ imports and tests the **same
 binary** against PyTorch 2.11 and 2.14 where CUDA availability permits. It also

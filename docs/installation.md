@@ -1,15 +1,21 @@
 # Installation
 
-In TMol 1.x, `python -m pip install tmol` installs PyTorch support.
-`tmol[cu12]` and `tmol[cu13]` keep their existing meaning. For host
-preparation alone, install `tmol-core` and [use the core directly](shared_core.md#using-the-core-without-a-frontend).
+In a fresh Python 3.12–3.14 environment, choose the package for your workload.
+
+- For **PyTorch**, use `python -m pip install tmol` for CPU, including
+  Apple silicon. For NVIDIA GPUs, see [GPU installation](#gpu-installation).
+- For **JAX or both frameworks**, use the
+  [JAX source build](jax.md#install) or matching candidate wheels until 1.3 ships.
+- For **host preparation only**, use `python -m pip install tmol-core` and
+  [import the core directly](shared_core.md#using-the-core-without-a-frontend).
+- For **native C++ or CUDA**, build the [standalone example](user_guide/development.md#standalone-whole-pose-pilot)
+  from the same revision as the prepared inputs. The interface is private.
 
 ## Choosing a frontend in 1.3
 
-These are **candidate wheel** commands. Before publication use a matching
-candidate index or the [source build](jax.md#install). Install into a fresh
-virtual environment. For PyTorch GPU support first install a compatible
-PyTorch build and match the extra to its CUDA major.
+Use these commands with a **1.3 candidate index** until publication.
+For PyTorch GPU support install a compatible PyTorch build first.
+The JAX extras install the corresponding JAX CUDA dependencies.
 
 | Target | PyTorch | JAX | Both |
 | --- | --- | --- | --- |
@@ -22,11 +28,6 @@ Use `import tmol` for PyTorch and `import tmol_jax as tmol` for JAX.
 matching versions of the core and shared runtime automatically. CUDA
 extras include CPU execution. Use one CUDA major per environment. Install
 or upgrade both frontends together and run `python -m pip check`.
-
-**Upgrading saved data** requires recreating each `EnergyTensorPlan` and
-writing each `EnergyTensorStore` into a new directory. The runtime ID now
-includes portable scoring tables, even if your molecules and weights did
-not change. Keep the old environment to read older stores.
 
 Ligand preparation and noncanonical residue parameterization need no extra
 packages.
@@ -63,6 +64,9 @@ python -m pip install tmol
 
 ## GPU installation
 
+For JAX alone, choose the JAX column above and skip the PyTorch steps.
+For PyTorch or a combined environment, follow the steps here.
+
 First install CUDA-enabled PyTorch using the
 [PyTorch installation selector](https://pytorch.org/get-started/locally/).
 Choose a build supported by your NVIDIA driver, then inspect its CUDA runtime:
@@ -85,6 +89,22 @@ The CUDA version shown by `nvidia-smi` describes driver capability; it does not
 select the TMol backend. TMol selects operators using PyTorch's CUDA major.
 
 ## Verify the installation
+
+Run `python -m pip check`, then check each installed frontend.
+
+**JAX** reports both the compiled adapter and the devices that JAX can use.
+
+```python
+import jax
+import tmol_jax
+
+print(tmol_jax.__version__, tmol_jax.has_cuda(), jax.devices())
+```
+
+For GPU execution, check that `tmol_jax.has_cuda()` is true and
+`jax.devices("gpu")` lists the intended device. Try [scoring with JAX](jax.md#scoring-minimization-packing-and-fastrelax).
+
+**PyTorch** reports the CUDA version and device availability separately.
 
 ```python
 import torch
@@ -121,17 +141,19 @@ device to check structure loading, scoring, gradients, and refinement.
 
 ## Upgrade or change backends
 
-Upgrade using the same extra so pip updates the base and operators together:
+Upgrade the frontends you use together, keeping the same extra. For a
+dual 1.3 installation on CUDA 13, run
 
 ```bash
-python -m pip install --upgrade "tmol[cu13]"  # or tmol[cu12], or tmol for CPU
+python -m pip install --upgrade "tmol-torch[cu13]" "tmol-jax[cu13]"
 python -m pip check
 ```
 
-When changing PyTorch's CUDA major, remove the old operator package and install
-the matching extra. To return to CPU-only TMol, uninstall both optional
-operator packages; keep `tmol` installed. Changing PyTorch minor does not require
-rebuilding TMol, provided its runtime meets the requirements above.
+For PyTorch alone, `python -m pip install --upgrade "tmol[cu13]"` still works.
+Use a fresh environment when switching CUDA majors or returning to CPU.
+Changing extras does not remove previously installed GPU packages.
+Changing PyTorch minor does not require rebuilding TMol if it meets the
+runtime requirements.
 
 For reproducible environments, pin your chosen versions in a requirements or
 lock file. The ordinary install commands above select the latest compatible
@@ -139,8 +161,9 @@ release.
 
 ## Use TMol in another package
 
-Declare `tmol` as a dependency for CPU support. Applications can expose `cu12`
-and `cu13` extras depending on `tmol[cu12]` and `tmol[cu13]`, respectively.
+Declare `tmol` for PyTorch, `tmol-jax` for JAX in 1.3, or `tmol-core`
+for host-only preparation. Applications can forward the `cu12` and `cu13`
+extras to their chosen frontend.
 Set a minimum TMol version when your application requires a particular API.
 Users still choose a compatible PyTorch build; retain runtime capability checks
 when GPU execution is required.
@@ -162,7 +185,10 @@ fixtures automatically.
 
 ## Build from source
 
-Source builds require PyTorch 2.14+ **build headers**, a C++17 compiler, CMake,
+For JAX alone see the [Torch-free build](jax.md#install). To reproduce the
+release layout, [build shared runtime wheels](user_guide/development.md#testing-shared-runtime-wheels).
+
+The PyTorch source build requires PyTorch 2.14+ **build headers**, a C++17 compiler, CMake,
 and Ninja. The resulting production binary supports PyTorch 2.11+ at runtime.
 A direct Git URL installs only the root project and asks the package index
 for its dependencies. For unreleased changes, build the matching `tmol-core`
