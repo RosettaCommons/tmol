@@ -7,6 +7,7 @@
 
 TMOL_NONBONDED(CUDA, ljlk_elec_weighted_rot);
 
+#ifndef TMOL_SHARED_PLAN_CUDA
 namespace tmol::kernels {
 
 template <typename Real, typename AccumReal>
@@ -20,3 +21,4 @@ template void PlanNonbondedCuda<float, double>::ljlk_elec() const;
 template void PlanNonbondedCuda<double, double>::ljlk_elec() const;
 
 }  // namespace tmol::kernels
+#endif

@@ -10,6 +10,7 @@ import re
 import shlex
 import shutil
 import subprocess
+import sys
 import tomllib
 
 import jax
@@ -110,10 +111,14 @@ class NativeBuildExt(build_ext):
         command = [*link_compiler, "-shared", *objects, "-o", str(output)]
         if library:
             command.append(str(library))
+            search = library.parent
+            if os.environ.get("TMOL_PLAN_WHEEL") == "1":
+                origin = "@loader_path" if sys.platform == "darwin" else "$ORIGIN"
+                search = f"{origin}/../{library.parent.name}"
             if cuda:
-                command.extend(["-Xlinker", f"-rpath={library.parent}"])
+                command.extend(["-Xlinker", f"-rpath={search}"])
             else:
-                command.append(f"-Wl,-rpath,{library.parent}")
+                command.append(f"-Wl,-rpath,{search}")
         if not cuda:
             command.insert(1, "-pthread")
         subprocess.run(command, check=True)
@@ -135,6 +140,15 @@ class NativeBuildExt(build_ext):
 
 extensions = []
 dependencies = ["jax>=0.11.2", f"jaxlib>={JAXLIB_VERSION}"]
+if os.environ.get("TMOL_PLAN_WHEEL") == "1":
+    target = "CUDA" if CUDA_MAJOR else "CPU"
+    if (
+        not os.environ.get(f"TMOL_PLAN_{target}_LIBRARY")
+        or os.environ.get("TMOL_JAX_NATIVE_CUDA") == "1"
+    ):
+        raise ValueError("Linked wheels require a separate runtime per target")
+    package = f"tmol-native-cu{CUDA_MAJOR}" if CUDA_MAJOR else "tmol-native"
+    dependencies.append(f"{package}=={VERSION}")
 if CUDA_MAJOR:
     dependencies.append(f"tmol-jax-native=={VERSION}")
 else:
