@@ -286,18 +286,21 @@ def test_fresh_interpreter_import_isolation(native_runtime, mode):
     assert proc.returncode == 0, proc.stdout + proc.stderr
 
 
-@pytest.mark.parametrize("failure", ("missing", "abi"))
+@pytest.mark.parametrize("failure", ("missing", "dependency", "abi"))
 @pytest.mark.jax_only
 def test_native_abi_mismatch_is_explicit(native_runtime, monkeypatch, failure):
     lib, plug = SimpleNamespace(), SimpleNamespace(
         library_path=lambda _: "/unused/plugin.so"
     )
     native_runtime.libraries.cache_clear()
-    ldr = (
-        (lambda _: (_ for _ in ()).throw(ImportError()))
-        if failure == "missing"
-        else (lambda _: plug)
-    )
+
+    def ldr(name):
+        if failure == "missing":
+            raise ModuleNotFoundError(name=name)
+        if failure == "dependency":
+            raise ModuleNotFoundError("missing dependency", name="dependency")
+        return plug
+
     monkeypatch.setattr(native_runtime, "import_module", ldr)
     monkeypatch.setattr(native_runtime.ctypes, "CDLL", lambda _: lib)
     try:
@@ -307,10 +310,15 @@ def test_native_abi_mismatch_is_explicit(native_runtime, monkeypatch, failure):
                 native_runtime.native_symbol("cpu", "test_missing_native")
             with pytest.raises(RuntimeError, match="requires tmol-jax-native"):
                 native_runtime.register("test_missing_native")
+        elif failure == "dependency":
+            with pytest.raises(ModuleNotFoundError, match="missing dependency"):
+                native_runtime.libraries()
         else:
             for v in (9, 13, 14, 15, 16, native_runtime.ABI_VERSION + 1):
                 lib.tmol_jax_native_abi_version = _const_factory(v)
-                with pytest.raises(RuntimeError, match=f"ABI mismatch.*got {v}"):
+                with pytest.raises(
+                    RuntimeError, match=rf"ABI mismatch.*got {v}.*tmol-jax\[cu13\]"
+                ):
                     native_runtime.libraries()
     finally:
         native_runtime.libraries.cache_clear()

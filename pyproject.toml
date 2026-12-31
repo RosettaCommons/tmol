@@ -135,6 +135,7 @@ wheel.packages = ["tmol"]
 wheel.install-dir = "."
 wheel.exclude = ["tmol/tests/**", "tmol/database/default/**"]
 sdist.cmake = false
+sdist.exclude = ["*.whl", "*.tar.gz"]
 editable.mode = "inplace"
 
 [tool.scikit-build.cmake.define]

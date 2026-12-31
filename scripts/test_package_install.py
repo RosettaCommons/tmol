@@ -171,8 +171,9 @@ def main():
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="tmol-install-") as temporary:
         work = Path(temporary)
-        files = work / "files"
-        files.mkdir()
+        index = work / "index"
+        files = index / "files"
+        files.mkdir(parents=True)
         candidates, requests, target = profile_candidates(args)
         packages = {}
         for candidate in candidates:
@@ -224,20 +225,11 @@ def main():
                     f"tmol=={args.upgrade_from}",
                     cwd=work,
                 )
-        with serve(work) as url:
+        with serve(index) as url:
             for name, (_, artifact) in packages.items():
                 write_index(
-                    [artifact], work / f"simple/{name}/index.html", f"{url}/files"
+                    [artifact], index / f"simple/{name}/index.html", f"{url}/files"
                 )
-            # A development checkout can still have the last public version.
-            # Constrain the origin without requesting transitive packages.
-            constraints = work / "candidates.txt"
-            constraints.write_text(
-                "".join(
-                    f"{name} @ {url}/files/{artifact.name}\n"
-                    for name, (_, artifact) in packages.items()
-                )
-            )
             build = (
                 [
                     "--no-binary=tmol",
@@ -251,10 +243,7 @@ def main():
                 *pip,
                 "install",
                 "--index-url",
-                "https://pypi.org/simple",
-                "--extra-index-url",
                 f"{url}/simple/",
-                *(["--constraint", constraints] if version == Version("1.2.0") else []),
                 *build,
                 "--report",
                 work / "install.json",

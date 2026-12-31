@@ -18,6 +18,9 @@ def validate_sdist(path: Path) -> None:
     if name != "tmol" or version.local:
         raise ValueError(f"expected a public tmol source version: {path.name}")
     with tarfile.open(path) as archive:
+        for item in archive.getmembers():
+            if item.name.endswith((".whl", ".tar.gz")):
+                raise ValueError(f"nested distribution in source archive: {item.name}")
         member = archive.getmember(f"tmol-{version}/PKG-INFO")
         if not member.isfile():
             raise ValueError("PKG-INFO must be a regular file")

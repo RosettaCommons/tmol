@@ -1,8 +1,10 @@
 """Check real pip resolution and release wheel integrity."""
 
 import base64
+from contextlib import closing
 import csv
 import hashlib
+from http.client import HTTPConnection
 import io
 import json
 from pathlib import Path
@@ -180,6 +182,20 @@ def test_validates_identity_constraints_and_record(tmp_path, name):
 def test_rejects_unstable_torch_constraints(tmp_path, torch):
     with pytest.raises(ValueError, match="stable PyTorch ABI"):
         validate_wheel(wheel(tmp_path, torch=torch))
+
+
+def test_missing_candidates_never_resolve_from_pypi(tmp_path):
+    with serve(tmp_path) as url:
+        for package in ("tmol", "tmol-native-cu13", "tmol-jax", "jax"):
+            with closing(HTTPConnection(url.removeprefix("http://"))) as client:
+                path = f"/simple/{package}/"
+                client.request("GET", path)
+                response = client.getresponse()
+                if package == "jax":
+                    assert response.status == 302
+                    assert response.getheader("Location") == "https://pypi.org" + path
+                else:
+                    assert response.status == 404
 
 
 def test_pip_resolves_packages_and_verifies_hashes(tmp_path):

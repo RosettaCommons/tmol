@@ -14,6 +14,10 @@ import numpy as np
 from tmol_core.scoring.na_torsion_params import NA_SCALAR_ATTRIBUTE_FIELDS
 
 ABI_VERSION = 17
+_INSTALL_HELP = (
+    "Reinstall tmol-jax for CPU, tmol-jax[cu12] for CUDA 12 or tmol-jax[cu13] "
+    "for CUDA 13 with all TMol packages at the same version."
+)
 # Native DLPack code order matches ffi_dtypes in xla_bridge.hh.
 _NATIVE_DTYPES = ("float32", "float64", "int32", "int64", "int8", "uint8", "bool")
 
@@ -23,7 +27,9 @@ def libraries():
     """Retain loaded adapters for the lifetime of their registered symbols."""
     try:
         package = import_module("tmol_jax_native")
-    except ImportError:
+    except ModuleNotFoundError as error:
+        if error.name != "tmol_jax_native":
+            raise
         return {}
     loaded = {}
     for platform in ("cpu", "cuda"):
@@ -34,13 +40,13 @@ def libraries():
             marker = library.tmol_jax_native_abi_version
         except AttributeError as error:
             raise RuntimeError(
-                "tmol-jax-native has no ABI marker; rebuild it"
+                f"tmol-jax-native has no ABI marker. {_INSTALL_HELP}"
             ) from error
         marker.argtypes, marker.restype = [], ctypes.c_int
         if (version := marker()) != ABI_VERSION:
             raise RuntimeError(
                 f"tmol-jax-native ABI mismatch for {platform}: expected {ABI_VERSION}, "
-                f"got {version}. Rebuild and reinstall all three JAX wheels together."
+                f"got {version}. {_INSTALL_HELP}"
             )
         loaded[platform] = library
     return loaded
@@ -50,13 +56,14 @@ def native_symbol(platform, symbol, *, missing_message=None):
     """Report missing libraries and symbols consistently across native callers."""
     if (library := libraries().get(platform)) is None:
         raise RuntimeError(
-            missing_message or f"{symbol} requires tmol-jax-native {platform} support"
+            missing_message
+            or f"{symbol} requires tmol-jax-native {platform} support. {_INSTALL_HELP}"
         )
     try:
         return getattr(library, symbol)
     except AttributeError as error:
         raise RuntimeError(
-            missing_message or f"tmol-jax-native lacks {symbol}; rebuild it"
+            missing_message or f"tmol-jax-native lacks {symbol}. {_INSTALL_HELP}"
         ) from error
 
 
@@ -70,9 +77,7 @@ def cfunc(platform, symbol, argtypes, restype, *, missing_message=None):
 @lru_cache(maxsize=None)
 def register(target):
     if not (platforms := tuple(libraries())):
-        raise RuntimeError(
-            f"{target} requires tmol-jax-native; build and install the native adapter"
-        )
+        raise RuntimeError(f"{target} requires tmol-jax-native. {_INSTALL_HELP}")
     for plat in platforms:
         symbol = native_symbol(plat, target)
         jax.ffi.register_ffi_target(
