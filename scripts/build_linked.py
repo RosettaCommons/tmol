@@ -6,6 +6,7 @@ from email.parser import BytesParser
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -85,6 +86,21 @@ def stage_torch(stage, target, version, libraries):
         )
 
 
+def _loader_entries(output, *, mac):
+    """Keep CPU and CUDA module names distinct when checking loader paths."""
+    if mac:
+        paths = re.findall(r"^\s*path (.+) \(offset \d+\)", output, re.MULTILINE)
+        needed = re.findall(r"^\s*name (.+) \(offset \d+\)", output, re.MULTILINE)
+    else:
+        paths = [
+            path
+            for entry in re.findall(r"\((?:RUNPATH|RPATH)\).*?\[(.*?)\]", output)
+            for path in entry.split(":")
+        ]
+        needed = re.findall(r"\(NEEDED\).*?\[(.*?)\]", output)
+    return set(paths), set(needed)
+
+
 def check_adapter(wheel, libraries):
     """Reject missing runtime pins, embedded kernels and build-tree search paths."""
     mac = sys.platform == "darwin"
@@ -108,13 +124,25 @@ def check_adapter(wheel, libraries):
         binary.write_bytes(archive.read(module))
         inspect = ["otool", "-l"] if mac else ["readelf", "-d"]
         nm = ["nm", "-u"] if mac else ["nm", "-D", "-u"]
-        paths = subprocess.check_output([*inspect, binary], text=True)
-        imports = subprocess.check_output([*nm, binary], text=True)
+        paths, needed = _loader_entries(
+            subprocess.check_output([*inspect, binary], text=True), mac=mac
+        )
+        imports = {
+            line.split()[-1].removeprefix("_" if mac else "")
+            for line in subprocess.check_output([*nm, binary], text=True).splitlines()
+            if line.strip()
+        }
         for device, lib in libraries.items():
             package = lib.parent.name
             if dependencies.get(canonicalize_name(package)) != f"=={info['Version']}":
                 raise ValueError(f"{wheel} must pin {package} to its version")
-            if f"{origin}/../{package}" not in paths or str(lib.parent) in paths:
+            dependency = f"@rpath/{lib.name}" if mac else lib.name
+            if (
+                f"{origin}/../{package}" not in paths
+                or dependency not in needed
+                or str(lib.parent) in paths
+                or str(lib) in needed
+            ):
                 raise ValueError(f"{module} cannot locate the installed {package}")
             for operation in ("plan", "structure", "scan"):
                 symbol = f"tmol_{device.lower()}_{operation}_v1"

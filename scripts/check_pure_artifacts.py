@@ -3,6 +3,7 @@
 
 import argparse
 from email.parser import BytesParser
+import hashlib
 import json
 from pathlib import Path
 import tarfile
@@ -50,6 +51,23 @@ def check_dependencies(name, version, requirements):
             raise ValueError(f"{name} requires a matching tmol-core=={version} pin")
 
 
+def _check_payload(artifact, package, expected, files):
+    """Verify every staged file, including tables outside the required subset."""
+    seen = set()
+    for path, data in files:
+        relative = path.removeprefix(f"{package}/")
+        if relative == "source.json":
+            continue
+        if (
+            relative in seen
+            or expected.get(relative) != hashlib.sha256(data).hexdigest()
+        ):
+            raise ValueError(f"{artifact}: unexpected or changed file {path}")
+        seen.add(relative)
+    if missing := expected.keys() - seen:
+        raise ValueError(f"{artifact}: missing staged files {sorted(missing)}")
+
+
 def check_pure(wheel, sdist, *, revision=None):
     name, version, _, _ = utils.parse_wheel_filename(wheel.name)
     if name not in _REQUIRED or utils.parse_sdist_filename(sdist.name) != (
@@ -78,12 +96,18 @@ def check_pure(wheel, sdist, *, revision=None):
         if missing:
             raise ValueError(f"{wheel} is missing {sorted(missing)}")
         source = archive.read(stamp)
+        identity = json.loads(source)
         if revision is not None:
-            identity = json.loads(source)
             if identity["revision"] != revision or identity["dirty"] is not False:
                 raise ValueError(
                     f"{wheel} was not built from clean revision {revision}"
                 )
+        files = (
+            (item.filename, archive.read(item))
+            for item in archive.infolist()
+            if not item.is_dir() and item.filename.startswith(f"{package}/")
+        )
+        _check_payload(wheel, package, identity["sha256"], files)
 
     with tarfile.open(sdist) as archive:
         paths = {path.partition("/")[2] for path in archive.getnames()}
@@ -95,6 +119,13 @@ def check_pure(wheel, sdist, *, revision=None):
             raise ValueError(f"{sdist} contains another package's files")
         if archive.extractfile(f"{package}-{version}/{stamp}").read() != source:
             raise ValueError(f"{wheel} and {sdist} were built from different sources")
+        prefix = f"{package}-{version}/"
+        files = (
+            (item.name.removeprefix(prefix), archive.extractfile(item).read())
+            for item in archive
+            if item.isfile() and item.name.startswith(f"{prefix}{package}/")
+        )
+        _check_payload(sdist, package, identity["sha256"], files)
     print(f"validated {name} {version} wheel and sdist")
 
 

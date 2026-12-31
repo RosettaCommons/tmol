@@ -174,7 +174,7 @@ jobs:
           CPU_PYTEST_WORKERS: ${{ matrix.test_workers }}
         run: .github/ci/run_cpu_tests.sh
 
-      - name: Compare PyTorch and JAX on CPU
+      - name: Compare embedded PyTorch and linked JAX on CPU
         if: matrix.platform == 'linux-x86_64'
         env:
           JAX_ENABLE_X64: "true"
@@ -182,8 +182,13 @@ jobs:
         run: |
           source .venv/bin/activate
           uv pip install 'jax>=0.11.2'
-          python scripts/build_packages.py jax --no-isolation --outdir .venv/jax-dist
-          uv pip install .venv/jax-dist/*.whl
+          # The standalone JAX lane exercises its regular embedded build.
+          out="$RUNNER_TEMP/linked-cpu"
+          python scripts/build_packages.py jax-python --no-isolation --outdir "$out"
+          python scripts/build_packages.py native --no-isolation --outdir "$out"
+          python scripts/build_linked.py jax cpu --runtime-dir "$out" --outdir "$out"
+          uv pip install "$out"/*.whl
+          uv pip check
           python -m pytest -v tests/scientific --backend torch-cpu,jax-cpu -m cross_backend
 
       - uses: actions/upload-artifact@v6
@@ -272,10 +277,10 @@ jobs:
           .jax-export/bin/python -m pip install packaging build
           PYTHONPATH="$PWD" .jax-export/bin/python scripts/build_packages.py jax-python \
             --outdir jax-dist
-          .jax-export/bin/python scripts/check_pure_artifacts.py \
-            jax-dist/tmol_core-*.whl jax-dist/tmol_core-*.tar.gz
-          .jax-export/bin/python scripts/check_pure_artifacts.py \
-            jax-dist/tmol_jax-*.whl jax-dist/tmol_jax-*.tar.gz
+          for package in tmol_core tmol_jax; do
+            .jax-export/bin/python scripts/check_pure_artifacts.py --revision "$(git rev-parse HEAD)" \
+              jax-dist/"$package"-*.whl jax-dist/"$package"-*.tar.gz
+          done
       - name: Rebuild standalone sdist without Torch
         run: |
           python -m venv .jax-sdist
@@ -296,8 +301,10 @@ jobs:
           assert ParameterDatabase.get_default().scoring.dun.rotameric_libraries
           assert not {"torch", "jax"}.intersection(sys.modules)
           PY
-          .jax-export/bin/python scripts/check_pure_artifacts.py \
-            jax-rebuilt/tmol_jax-*.whl jax-dist/tmol_jax-*.tar.gz
+          for package in tmol_core tmol_jax; do
+            .jax-export/bin/python scripts/check_pure_artifacts.py --revision "$(git rev-parse HEAD)" \
+              jax-rebuilt/"$package"-*.whl jax-dist/"$package"-*.tar.gz
+          done
       - uses: actions/upload-artifact@v6
         with:
           name: tmol-python-packages

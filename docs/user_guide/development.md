@@ -239,6 +239,7 @@ when testing just one framework.
 out=dist/linked
 python scripts/build_packages.py native --outdir "$out"
 python scripts/build_packages.py jax-python --outdir "$out"
+python scripts/build_packages.py torch-alias --outdir "$out"
 python scripts/build_linked.py torch cpu --runtime-dir "$out" --outdir "$out"
 python scripts/build_linked.py jax cpu --runtime-dir "$out" --outdir "$out"
 ```

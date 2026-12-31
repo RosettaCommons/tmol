@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 
 import build_packages  # noqa: E402
-from build_linked import runtime_library, stage_torch  # noqa: E402
+from build_linked import _loader_entries, runtime_library, stage_torch  # noqa: E402
 from build_packages import copy_sources, source_identity, stage_native  # noqa: E402
 from check_pure_artifacts import _REQUIRED, check_dependencies, check_pure  # noqa: E402
 import jax_release_manifest as release  # noqa: E402
@@ -153,6 +153,23 @@ def test_linked_torch_runtime_pins(tmp_path, target):
     assert not (tmp_path / "tmol/tests").exists()
 
 
+def test_linked_adapter_loader_uses_exact_runtime_names():
+    paths, needed = _loader_entries(
+        "(NEEDED) Shared library: [libtmol_plan_cu12.so]\n"
+        "(RUNPATH) Library runpath: [$ORIGIN/../tmol_native_cu12:$ORIGIN]",
+        mac=False,
+    )
+    assert paths == {"$ORIGIN/../tmol_native_cu12", "$ORIGIN"}
+    assert needed == {"libtmol_plan_cu12.so"}
+    paths, needed = _loader_entries(
+        "  name @rpath/libtmol_plan.dylib (offset 24)\n"
+        "  path @loader_path/../tmol_native (offset 12)\n",
+        mac=True,
+    )
+    assert paths == {"@loader_path/../tmol_native"}
+    assert needed == {"@rpath/libtmol_plan.dylib"}
+
+
 def test_cuda_adapter_selection(tmp_path, monkeypatch):
     spec = spec_from_file_location(
         "loader", ROOT / "packages/jax-native/tmol_jax_native/__init__.py"
@@ -209,10 +226,11 @@ def test_pure_artifacts_require_the_same_source_at_a_fixed_version(tmp_path):
     wheel = tmp_path / "tmol_core-1.0-py3-none-any.whl"
     sdist = tmp_path / "tmol_core-1.0.tar.gz"
     rev = "a" * 40
+    hashes = build_packages.file_hashes(package)
 
     def build(*, dirty=False, sdist_only=False):
         (package / "source.json").write_text(
-            json.dumps(dict(revision=rev, dirty=dirty, sha256={}))
+            json.dumps(dict(revision=rev, dirty=dirty, sha256=hashes))
         )
         with tarfile.open(sdist, "w:gz") as archive:
             archive.add(root, arcname=root.name)
@@ -227,6 +245,16 @@ def test_pure_artifacts_require_the_same_source_at_a_fixed_version(tmp_path):
     check_pure(wheel, sdist, revision=rev)
     with pytest.raises(ValueError, match="clean revision"):
         check_pure(wheel, sdist, revision="b" * 40)
+    table = package / "default/scoring/rama.npz"
+    table.write_bytes(b"stale table")
+    build(sdist_only=True)
+    with pytest.raises(ValueError, match=r"tar\.gz: .*rama\.npz"):
+        check_pure(wheel, sdist)
+    build()
+    with pytest.raises(ValueError, match=r"whl: .*rama\.npz"):
+        check_pure(wheel, sdist)
+    table.write_bytes(b"")
+    build()
     build(dirty=True, sdist_only=True)
     with pytest.raises(ValueError, match="different sources"):
         check_pure(wheel, sdist)
