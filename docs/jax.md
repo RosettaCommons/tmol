@@ -8,8 +8,8 @@ use the same native runtime for whole-pose scoring on CPU and CUDA.
 
 ## Install
 
-For **1.3 candidate wheels**, choose `tmol-jax`, `"tmol-jax[cu12]"` or
-`"tmol-jax[cu13]"` from the [installation matrix](installation.md#choosing-a-frontend-in-1-3).
+Choose `tmol-jax`, `"tmol-jax[cu12]"` or `"tmol-jax[cu13]"` from the
+[installation matrix](installation.md#choosing-a-frontend-in-1-3).
 The CUDA extras select JAX's matching GPU dependencies and the native CPU
 and GPU adapters. PyTorch is optional. The
 [shared wheel build](user_guide/development.md#testing-shared-runtime-wheels)
@@ -64,7 +64,7 @@ For CUDA 13 replace `cu12` with `cu13` in both commands.
 Each extra selects JAX's matching
 CUDA packages and one TMol CUDA adapter. A combined development build with
 `--cuda` already contains its adapter. Installing a second adapter raises
-an error. These builds are local until the wheels are published.
+an error. For published wheels, use the installation matrix above.
 
 Source checkouts use `tmol_core/default` directly. To experiment with a
 private copy of the tables, export them to a separate directory.

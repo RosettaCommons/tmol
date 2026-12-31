@@ -2,10 +2,11 @@
 
 In a fresh Python 3.12–3.14 environment, choose the package for your workload.
 
-- For **PyTorch**, use `python -m pip install tmol` for CPU, including
-  Apple silicon. For NVIDIA GPUs, see [GPU installation](#gpu-installation).
-- For **JAX or both frameworks**, use the
-  [JAX source build](jax.md#install) or matching candidate wheels until 1.3 ships.
+- For **PyTorch**, use `python -m pip install tmol` (or `tmol-torch`) for CPU,
+  including Apple silicon. For NVIDIA GPUs, see [GPU installation](#gpu-installation).
+- For **JAX or both frameworks**, install `tmol-jax` or both frontends from the
+  [matrix below](#choosing-a-frontend-in-1-3) (or use the
+  [JAX source build](jax.md#install)).
 - For **host preparation only**, use `python -m pip install tmol-core` and
   [import the core directly](shared_core.md#using-the-core-without-a-frontend).
 - For **native C++ or CUDA**, build the [standalone example](user_guide/development.md#standalone-whole-pose-pilot)
@@ -13,7 +14,6 @@ In a fresh Python 3.12–3.14 environment, choose the package for your workload.
 
 ## Choosing a frontend in 1.3
 
-Use these commands with a **1.3 candidate index** until publication.
 For PyTorch GPU support install a compatible PyTorch build first.
 The JAX extras install the corresponding JAX CUDA dependencies.
 
@@ -171,7 +171,7 @@ when GPU execution is required.
 ## Google Colab and notebooks
 
 Select a GPU runtime in Colab, then run the tutorial's setup cell. The shared
-bootstrap installs TMol 1.2.0 with the matching `cu12` or `cu13`
+bootstrap installs TMol 1.3.0 with the matching `cu12` or `cu13`
 extra and preserves Colab's installed PyTorch. The requirements above still
 apply. No Python- or PyTorch-specific wheel URL is needed.
 

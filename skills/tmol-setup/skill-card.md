@@ -38,4 +38,4 @@ selected Python environment and explicitly chosen build/cache directories.
 
 ## Skill version
 
-1.2.0 (2026-12)
+1.3.0 (2026-12)

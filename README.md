@@ -49,8 +49,8 @@ to match `torch.version.cuda`.
 
 **TMol 1.3** adds `tmol-torch` as an alias for `tmol` and `tmol-jax` for JAX
 without PyTorch. For both on CPU, run `pip install tmol-torch tmol-jax`.
-Until 1.3 is published, use a matching candidate index or
-[build JAX from source](https://rosettacommons.github.io/tmol/latest/jax.html#install).
+For custom builds, see the
+[JAX source build instructions](https://rosettacommons.github.io/tmol/latest/jax.html#install).
 
 | Target | PyTorch | JAX | Both |
 | --- | --- | --- | --- |
