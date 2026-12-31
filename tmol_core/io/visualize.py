@@ -34,7 +34,7 @@ def _import_py3dmol(caller: str):
     except ImportError as exc:
         raise ImportError(
             f"tmol.{caller}() requires py3Dmol. Install it with "
-            "`python -m pip install py3Dmol` or `python -m pip install -e '.[docs]'`."
+            "`pip install py3Dmol` or `pip install -e '.[docs]'`."
         ) from exc
     return py3Dmol
 

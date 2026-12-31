@@ -37,15 +37,15 @@ source builds need a C++ compiler and CUDA builds also need `nvcc`.
 ```bash
 git clone https://github.com/RosettaCommons/tmol.git
 cd tmol
-python -m pip install build
+pip install build
 python scripts/build_packages.py core --outdir dist/core
-python -m pip install dist/core/tmol_core-*.whl -e ".[dev]"
+pip install dist/core/tmol_core-*.whl -e ".[dev]"
 ```
 
 For a CPU build without development dependencies, use this final command.
 
 ```bash
-python -m pip install dist/core/tmol_core-*.whl -e .
+pip install dist/core/tmol_core-*.whl -e .
 ```
 
 For an existing PyTorch environment, install the small build dependencies and
@@ -74,7 +74,7 @@ needs a compatible `nvcc`.
 
 ## Verify
 
-Run `python -m pip check` outside the source tree. For JAX check the
+Run `pip check` outside the source tree. For JAX check the
 adapter and the devices independently.
 
 ```bash

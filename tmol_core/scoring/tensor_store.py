@@ -649,10 +649,8 @@ class BaseEnergyTensorStore:
         rid = tensor_runtime_id() if runtime_id is None else str(runtime_id)
         if m.get("schema") != TENSOR_STORE_SCHEMA:
             raise ValueError("Unsupported EnergyTensorStore schema")
-        _fail(
-            m.get("runtime_id") != rid,
-            "EnergyTensorStore runtime_id differs from current runtime",
-        )
+        msg = "EnergyTensorStore runtime_id differs from current runtime"
+        _fail(m.get("runtime_id") != rid, msg)
         if not isinstance(pspec := m.get("parameters"), Mapping):
             raise ValueError("Invalid EnergyTensorStore parameter manifest")
         pf = str(pspec.get("file", "parameters.bin"))

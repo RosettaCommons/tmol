@@ -41,7 +41,7 @@ tables = parameters.scoring.rama.rama_tables
 Treat the returned records as read-only. Torch makes independent tensor
 storage when adapting statistical tables. Its explicit directory loader
 also accepts older parameter sets containing Torch archives. Use the
-[JAX override](jax.md#install) for a separate JAX parameter directory.
+[JAX override](jax.md#custom-scoring-tables) for a separate JAX parameter directory.
 
 For applications with prepared buffers, the [native execution example](user_guide/development.md#standalone-whole-pose-pilot)
 uses C++ or CUDA without Python. Molecular preparation and the private

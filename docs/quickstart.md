@@ -7,13 +7,15 @@ For an interactive introduction, try the {doc}`score playground <playground>`.
 
 ## Install and load a protein
 
+This example uses the PyTorch frontend. For [CPU-only PyTorch](installation.md#cpu-only-pytorch)
+or [CUDA](installation.md#gpu-installation), follow the installation guide first.
+
 ```bash
-python -m pip install tmol --only-binary=tmol
+pip install tmol
 curl -fL https://files.rcsb.org/download/1UBQ.pdb -o 1ubq.pdb
 ```
 
-This installs CPU-only TMol. For CUDA, follow {doc}`installation`. The snippet
-below selects CUDA automatically when available and falls back to CPU:
+The example selects CUDA when available and otherwise uses CPU.
 
 ```python
 import torch
