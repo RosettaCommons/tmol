@@ -10,6 +10,7 @@ import pytest
 from tmol_core import relax
 from tmol_core.data import default_directory
 from . import assert_public_exports
+from .execution import both_backends
 
 
 def test_default_score_parameters(api, device):
@@ -22,16 +23,14 @@ def test_default_score_parameters(api, device):
 
 
 @pytest.mark.cross_backend
-def test_shared_molecular_calls():
-    from tmol_core.backend import get_backend
-
+def test_shared_molecular_calls(pytestconfig):
     def parameters(api, name):
         return [
             (p.name, p.kind, p.default)
             for p in signature(getattr(api, name)).parameters.values()
         ]
 
-    torch, jax = (get_backend(name) for name in ("torch", "jax"))
+    _, torch, _, _, jax, _ = both_backends(pytestconfig.getoption("backend"))
     for name in ("beta2016_score_function", "score_and_grad", "pose_stack_from_file"):
         assert parameters(torch, name) == parameters(jax, name), name
 
