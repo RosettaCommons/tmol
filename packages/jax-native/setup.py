@@ -109,6 +109,8 @@ class NativeBuildExt(build_ext):
             else compiler
         )
         command = [*link_compiler, "-shared", *objects, "-o", str(output)]
+        if sys.platform == "darwin":
+            command.append(f"-Wl,-install_name,@rpath/{output.name}")
         if library:
             command.append(str(library))
             search = library.parent
