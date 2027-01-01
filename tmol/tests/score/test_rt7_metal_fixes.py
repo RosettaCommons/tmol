@@ -290,7 +290,7 @@ def test_split_direct_validates_before_dispatch(
 
 
 @pytest.mark.parametrize("mixed", [False, True], ids=["gpu_only", "mixed"])
-@set_torch_threads(1)  # Match reduction order for bitwise split/whole-plan comparisons.
+@set_torch_threads(1)
 def test_split_noncontiguous_coords(default_database, monkeypatch, mixed):
     pose = tmol.extended_pose_stack_from_sequences("ACD", device="cpu")
     pose = pose.replace(constraint_set=_harmonic_constraint_set(pose.device))
@@ -310,15 +310,18 @@ def test_split_noncontiguous_coords(default_database, monkeypatch, mixed):
         (received,) = spy.call_args.args
         assert received.is_contiguous()
     torch.testing.assert_close(split(nc), full(nc), atol=0, rtol=0)
+    # Strides must not change results. The fused CPU plan sums gradients
+    # in a different order from the split terms.
+    direct = split.value_and_grad(nc)
+    ordinary = _ordinary_split_result(split, nc)
     torch.testing.assert_close(
-        split.value_and_grad(nc), full.value_and_grad(nc), atol=0, rtol=0
+        direct, split.value_and_grad(pose.coords), atol=0, rtol=0
     )
     torch.testing.assert_close(
-        _ordinary_split_result(split, nc),
-        _ordinary_split_result(full, nc),
-        atol=0,
-        rtol=0,
+        ordinary, _ordinary_split_result(split, pose.coords), atol=0, rtol=0
     )
+    torch.testing.assert_close(direct, full.value_and_grad(nc))
+    torch.testing.assert_close(ordinary, _ordinary_split_result(full, nc))
 
 
 @pytest.mark.parametrize("replace", [False, True], ids=["inplace", "replacement"])

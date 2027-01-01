@@ -839,19 +839,16 @@ def _derived_types_for_param_db(
     canonical_ordering: CanonicalOrdering | None = None,
 ) -> tuple[CanonicalOrdering, ResidueTypeSet, PackedBlockTypes]:
     def _build():
-        co = (
-            CanonicalOrdering.from_chemdb(param_db.chemical)
-            if canonical_ordering is None
-            else canonical_ordering
-        )
         try:
             rts = ResidueTypeSet.get_default().extended(param_db.chemical)
         except ValueError:
             rts = ResidueTypeSet.from_database(param_db.chemical)
-        return co, rts, _pbt_from_rts(rts, device)
+        return rts, _pbt_from_rts(rts, device)
 
-    co, rts, tpl_pbt = _DERIVED_TYPES_CACHE.get_or_create(param_db, (device,), _build)
-    return co, rts, copy.copy(tpl_pbt)
+    if canonical_ordering is None:
+        canonical_ordering = CanonicalOrdering.from_chemdb(param_db.chemical)
+    rts, tpl_pbt = _DERIVED_TYPES_CACHE.get_or_create(param_db, (device,), _build)
+    return canonical_ordering, rts, copy.copy(tpl_pbt)
 
 
 @_validate_args
