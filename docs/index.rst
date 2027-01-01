@@ -8,8 +8,11 @@ TMol documentation
    and differentiate scores with respect to atom coordinates. On Apple silicon,
    PyTorch can offload work to Metal.
 
+Choose a frontend and device in :doc:`installation`.
 Start with the :doc:`PyTorch quickstart <quickstart>` or the :doc:`JAX guide <jax>`
 to load, score, pack, and relax a protein.
+For preparation without a framework or native execution of prepared inputs,
+see :doc:`shared_core`.
 For fixed-topology heavy-atom scoring datasets and preprocessing recipes, see
 :doc:`Fixed-topology energy batches <workflows/tensor_energy>` and
 :doc:`Reusing OptH preparation <workflows/prepared_opth>`.

@@ -7,7 +7,6 @@ from importlib import metadata, util
 from pathlib import Path
 import sys
 
-import jax
 import numpy as np
 
 
@@ -19,8 +18,17 @@ def main():
     parser.add_argument("--expect-no-torch", action="store_true")
     parser.add_argument("--require-native-cuda", action="store_true")
     parser.add_argument("--also-torch", action="store_true")
+    parser.add_argument("--torch-first", action="store_true")
+    parser.add_argument("--shared", action="store_true")
+    parser.add_argument("--cuda-target", choices=("cu12", "cu13"))
     parser.add_argument("--manifest", type=Path)
     args = parser.parse_args()
+    if args.torch_first:
+        from tmol._cpp_lib import _ensure_loaded
+
+        _ensure_loaded()
+    import jax
+
     if args.manifest:
         sys.path.insert(0, str(Path(__file__).resolve().parent))
         from jax_release_manifest import verify_installed
@@ -44,7 +52,7 @@ def main():
     if args.expect_no_torch:
         assert tmol_jax.get_backend() is tmol_jax
 
-    if args.device == "cuda" or args.require_native_cuda:
+    if args.device == "cuda" or args.cuda_target or args.require_native_cuda:
         from tmol_jax.score._native import libraries
 
         native = libraries()
@@ -63,15 +71,16 @@ def main():
         import torch
 
         api = tmol_jax.get_backend("torch")
-        torch_pose = api.pose_stack_from_file(args.pdb, device=torch.device("cpu"))
+        device = torch.device(args.device)
+        torch_pose = api.pose_stack_from_file(args.pdb, device=device)
         # Torch's loader may place polar hydrogens differently, so compare the
         # two scorers on one set of coordinates.
-        coordinates = np.asarray(torch_pose.coords.detach())
+        coordinates = np.asarray(torch_pose.coords.detach().cpu())
         assert coordinates.shape == tuple(pose.coords.shape)
         energy, gradient = score_function.jitted_value_and_grad(pose)(coordinates)
         torch_coords = torch_pose.coords.detach().clone().requires_grad_(True)
         torch_scorer = api.beta2016_score_function(
-            device=torch.device("cpu")
+            device=device
         ).render_whole_pose_scoring_module(
             torch_pose,
         )
@@ -85,6 +94,23 @@ def main():
         np.testing.assert_allclose(
             np.asarray(gradient), torch_gradient.cpu().numpy(), atol=0.05
         )
+
+    if args.shared:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from check_loaded_runtime import check_loaded
+
+        # CPU runners also test CUDA wheels without launching GPU kernels.
+        if args.device == "cuda" or args.cuda_target:
+            import tmol_jax_native
+
+            target = tmol_jax_native.library_path("cuda").parent.name.rsplit("_", 1)[1]
+            if args.cuda_target and args.cuda_target != target:
+                raise RuntimeError(
+                    f"Expected {args.cuda_target} but JAX loaded {target}"
+                )
+            check_loaded(target)
+        if args.device == "cpu":
+            check_loaded("cpu", cuda_target=args.cuda_target)
 
     print(
         f"tmol-jax {args.version} {args.device}: "

@@ -133,10 +133,13 @@ def release_checkout(tmp_path, monkeypatch):
     remote.mkdir()
     git(remote, "init")
     (remote / "pyproject.toml").write_text('[project]\nversion = "9.9.9"\n')
-    for name in ("core", "cu12", "cu13"):
+    for name in ("core", "cu12", "cu13", "jax", "jax-native", "native", "torch"):
         package = remote / "packages" / name
         package.mkdir(parents=True)
-        (package / "pyproject.toml").write_text('[project]\nversion = "9.9.9"\n')
+        metadata = (
+            "pyproject.toml.in" if name in ("native", "torch") else "pyproject.toml"
+        )
+        (package / metadata).write_text('[project]\nversion = "9.9.9"\n')
     (remote / "scripts").mkdir()
     (remote / "scripts/release_matrix.py").write_text("# immutable matrix\n")
     (remote / "runtime.py").write_text("# tagged runtime\n")
@@ -235,7 +238,9 @@ def test_tag_push_rejects_a_different_checkout(release_checkout):
     assert not outputs.exists()
 
 
-@pytest.mark.parametrize("missing_artifact", [None, "sdist", "core-dist"])
+@pytest.mark.parametrize(
+    "missing_artifact", [None, "sdist", "core-dist", "wheel-runtime-cu12-x86_64"]
+)
 def test_candidate_recovery_still_validates_artifacts_without_rebuilding(
     release_checkout, candidate, monkeypatch, missing_artifact
 ):
@@ -248,11 +253,7 @@ def test_candidate_recovery_still_validates_artifacts_without_rebuilding(
     run.update(head_branch="v9.9.9", head_sha=sha)
     original = artifacts[0]
     original["workflow_run"]["head_sha"] = sha
-    names = {
-        f"wheel-cp{row['python-tag']}-{row['local-tag']}-{row['arch']}"
-        for row in verify_release_source.linux_wheel_rows()
-        + verify_release_source.macos_wheel_rows()
-    } | {"sdist", "core-dist"}
+    names = verify_release_source.candidate_artifacts()
     if missing_artifact:
         names.remove(missing_artifact)
     artifacts = [dict(deepcopy(original), name=name) for name in names]
@@ -326,6 +327,7 @@ def test_all_release_builds_checkout_verified_source():
     for key in ("build_sha", "source_sha"):
         assert outputs[key] == "${{ steps.source.outputs." + key + " }}"
     for name in (
+        "build_runtimes",
         "build_wheels",
         "build_cpu_wheel",
         "build_macos_cpu_wheel",
@@ -354,9 +356,14 @@ def test_install_and_publication_reuse_the_core_candidate():
         jobs["build_sdist"]["with"]["source-revision"]
         == "${{ needs.verify_release_version.outputs.source_sha }}"
     )
-    for name in ("build_sdist", "test_wheels", "test_gpu_runtime", "upload"):
+    for name in (
+        "build_sdist",
+        "test_wheels",
+        "test_gpu_runtime",
+        "validate_candidates",
+    ):
         job = jobs[name]
-        if name == "upload":
+        if name == "validate_candidates":
             steps = job["steps"]
             run = "needs.verify_release_version.outputs.candidate_run_id"
         else:
@@ -369,7 +376,9 @@ def test_install_and_publication_reuse_the_core_candidate():
             if step.get("uses", "").startswith("actions/download-artifact@")
             and step["with"].get("name") == "core-dist"
         ]
-        builds = [s for s in steps if "build_packages.py core" in s.get("run", "")]
+        builds = [
+            s for s in steps if "build_packages.py jax-python" in s.get("run", "")
+        ]
         if name == "build_sdist":
             assert download["if"] == "inputs.candidate-run-id != ''"
             (build,) = builds

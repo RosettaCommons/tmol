@@ -20,7 +20,6 @@
 #include <tmol/kernels/stage_adapter.hh>
 #include <tmol/kernels/plan_adapter.hh>
 #include <tmol/kernels/score_bonded.hh>
-#include <tmol/kernels/whole_pose_plan.hh>
 #endif
 #ifdef __CUDACC__
 #include <cuda_runtime_api.h>
@@ -293,7 +292,24 @@ ffi::Error run_kernel(Ctx ctx, Args args, RetBuf e_ret, Rets rets, Attrs... a) {
         InitializeOnce<decltype(prep)> init{prep};
         KernelCtx kc{in, energy, grad, ws, &init, decltype(init)::invoke};
         with_scope(ctx, [&] {
-          if constexpr (Kernel::real_dispatch) {
+#ifndef TMOL_JAX_ONLY_NONBONDED
+          if constexpr (
+              std::is_base_of_v<ConformerKernelBase, Kernel>
+              || std::is_same_v<Kernel, InverseKinematicsKernel>) {
+            constexpr auto op =
+                std::is_same_v<Kernel, CopyConformerDofsKernel>
+                    ? PackingOp::Dofs
+                : std::is_same_v<Kernel, AssignConformerChiKernel>
+                    ? PackingOp::Assign
+                : std::is_same_v<Kernel, CopyConformerRowsKernel>
+                    ? PackingOp::Rows
+                : std::is_same_v<Kernel, CorrectConformerChiKernel>
+                    ? PackingOp::Correct
+                    : PackingOp::Inverse;
+            run_packing<kDev>(kc, op, a...);
+          } else
+#endif
+              if constexpr (Kernel::real_dispatch) {
             dispatch_real(real, [&](auto r) {
               Kernel::template run<KernelOps, kDev, decltype(r)>(kc, a...);
             });
@@ -501,8 +517,7 @@ uint64_t tmol_whole_pose_plan_workspace_bytes(
     int dv,
     int pr) {
   try {
-    return tmol::kernels::whole_pose_plan_workspace_bytes(
-        m, p, b, a, d, bits, dv != 0, pr != 0);
+    return tmol::kernels::plan_workspace(m, p, b, a, d, bits, dv != 0, pr != 0);
   } catch (...) {
     return UINT64_MAX;
   }

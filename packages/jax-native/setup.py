@@ -64,7 +64,9 @@ class NativeBuildExt(build_ext):
                     base = arch[:-8]
                     flags.append(f"-gencode=arch=compute_{base},code=compute_{base}")
                 elif arch:
-                    flags.append(f"-gencode=arch=compute_{arch},code=sm_{arch}")
+                    flags.append(
+                        f"-gencode=arch=compute_{arch},code=[sm_{arch},compute_{arch}]"
+                    )
         else:
             flags += ["-fPIC", "-fvisibility=hidden", "-pthread", "-fno-math-errno"]
         includes = [

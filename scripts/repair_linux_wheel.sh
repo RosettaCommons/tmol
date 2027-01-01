@@ -30,6 +30,9 @@ if [ "${#wheels[@]}" -ne 1 ]; then
 fi
 
 exclude_libs=(
+  libtmol_plan.so
+  libtmol_plan_cu12.so
+  libtmol_plan_cu13.so
   libc10.so
   libc10_cuda.so
   libshm.so

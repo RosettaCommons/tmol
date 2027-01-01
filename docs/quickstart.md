@@ -1,18 +1,21 @@
 # Quickstart
 
-Load a protein, inspect its score, change its side chains, and relax it.
+Load a protein, inspect its score, change its side chains, and relax it in PyTorch.
+For the same workflow in JAX, see {doc}`jax`.
 The examples share the same `pose`, `device`, and `sfxn`.
 For an interactive introduction, try the {doc}`score playground <playground>`.
 
 ## Install and load a protein
 
+This example uses the PyTorch frontend. For [CPU-only PyTorch](installation.md#cpu-only-pytorch)
+or [CUDA](installation.md#gpu-installation), follow the installation guide first.
+
 ```bash
-python -m pip install tmol --only-binary=tmol
+pip install tmol
 curl -fL https://files.rcsb.org/download/1UBQ.pdb -o 1ubq.pdb
 ```
 
-This installs CPU-only TMol. For CUDA, follow {doc}`installation`. The snippet
-below selects CUDA automatically when available and falls back to CPU:
+The example selects CUDA when available and otherwise uses CPU.
 
 ```python
 import torch
@@ -42,20 +45,21 @@ for term, values in zip(sfxn.all_score_types(), contributions):
 The contributions already include the score-function weights. They sum to the
 total. See {ref}`score terms <glossary-score-function>` for what each measures.
 
-For a first coordinate derivative, Torch and JAX share the same call.
-The first array contains one energy per pose. The second has the shape,
-device and dtype of the coordinates and differentiates the sum of energies.
-
-```python
-energies, gradient = tmol.score_and_grad(scorer, pose.coords)
-```
-
-For a custom loss or gradients through upstream Torch operations, use autograd.
+Use PyTorch autograd to differentiate the sum of energies with respect to
+coordinates. This also works for a custom loss and upstream Torch operations.
 
 ```python
 coords = pose.coords.detach().clone().requires_grad_(True)
 scorer(coords).sum().backward()
 print(coords.grad.shape)  # [n_poses, n_atoms, 3]
+```
+
+In **TMol 1.3**, PyTorch and JAX also share a shortcut for the same
+derivative. It returns one energy per pose and a gradient with the
+shape, device and dtype of the coordinates.
+
+```python
+energies, gradient = tmol.score_and_grad(scorer, pose.coords)
 ```
 
 ## Minimize coordinates

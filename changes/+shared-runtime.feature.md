@@ -1,0 +1,1 @@
+PyTorch and JAX wheels now share the default scoring tables and a native execution library per device target. Use `tmol-torch`, `tmol-jax`, or both with matching `cu12` or `cu13` extras for CUDA. Existing `tmol` installations keep their PyTorch API.

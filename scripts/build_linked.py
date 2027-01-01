@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build a private adapter wheel against matching, locally built TMol runtimes."""
+"""Build an adapter against the matching TMol runtimes and verify its links."""
 
 import argparse
 from email.parser import BytesParser
@@ -106,6 +106,8 @@ def check_adapter(wheel, libraries):
     mac = sys.platform == "darwin"
     origin = "@loader_path" if mac else "$ORIGIN"
     with ZipFile(wheel) as archive, tempfile.TemporaryDirectory() as tmp:
+        if any("libtmol_plan" in Path(p).name for p in archive.namelist()):
+            raise ValueError(f"{wheel} must not bundle the shared runtime")
         (metadata,) = [
             p for p in archive.namelist() if p.endswith(".dist-info/METADATA")
         ]
@@ -144,10 +146,57 @@ def check_adapter(wheel, libraries):
                 or str(lib) in needed
             ):
                 raise ValueError(f"{module} cannot locate the installed {package}")
-            for operation in ("plan", "structure", "scan"):
+            for operation in ("plan", "structure", "scan", "packing", "workspace"):
+                if operation == "workspace" and device == "CUDA" and "CPU" in libraries:
+                    # The Torch CUDA module uses the same host layout as CPU.
+                    continue
                 symbol = f"tmol_{device.lower()}_{operation}_v1"
                 if symbol not in imports:
                     raise ValueError(f"{module} does not import {symbol}")
+
+
+def repair_adapter(wheel, libraries):
+    """Keep the plan library external, even when the repair tool can find it."""
+    if sys.platform != "darwin":
+        subprocess.run(
+            ["bash", ROOT / "scripts/repair_linux_wheel.sh", wheel.parent], check=True
+        )
+        (repaired,) = wheel.parent.glob("*.whl")
+        return repaired
+    from importlib.util import find_spec
+
+    repaired = wheel.parent / "repaired"
+    repaired.mkdir()
+    paths = [libraries["CPU"].parent]
+    if wheel.name.startswith("tmol-"):
+        paths.append(Path(find_spec("torch").origin).parent / "lib")
+    env = dict(os.environ, DYLD_LIBRARY_PATH=os.pathsep.join(map(str, paths)))
+    subprocess.run(
+        [
+            sys.executable,
+            shutil.which("delocate-wheel"),
+            "--check-archs",
+            "--require-archs",
+            "arm64",
+            "--exclude",
+            "libtorch",
+            "--exclude",
+            "libc10",
+            "--exclude",
+            "libshm",
+            "--exclude",
+            "libomp",
+            "--exclude",
+            "libtmol_plan",
+            "--wheel-dir",
+            repaired,
+            wheel,
+        ],
+        check=True,
+        env=env,
+    )
+    (result,) = repaired.glob("*.whl")
+    return result
 
 
 def build_linked(args, work):
@@ -190,12 +239,15 @@ def build_linked(args, work):
                 f"-Ccmake.source-dir={ROOT}",
                 f"-Cbuild-dir={work / 'build'}",
                 "-Ccmake.define.TMOL_PLAN_WHEEL=ON",
+                "-Ccmake.define.TMOL_ENABLE_CUDA=" + ("ON" if major else "OFF"),
             ]
         )
         for device, library in libraries.items():
             command.append(f"-Ccmake.define.TMOL_PLAN_{device}_LIBRARY={library}")
     subprocess.run([*command, str(stage)], env=env, check=True)
     (wheel,) = (work / "wheel").glob("*.whl")
+    if args.repair:
+        wheel = repair_adapter(wheel, libraries)
     check_adapter(wheel, libraries)
     args.outdir.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(wheel, args.outdir / wheel.name)
@@ -211,6 +263,11 @@ def main():
         "--source-revision", help="Verified Git SHA for source archives"
     )
     parser.add_argument("--cuda-architectures")
+    parser.add_argument(
+        "--repair",
+        action="store_true",
+        help="Repair release wheels before checking installed paths",
+    )
     args = parser.parse_args()
     if bool(args.cuda_architectures) != (args.target != "cpu"):
         parser.error(

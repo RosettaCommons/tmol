@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Validate and stage the CPU/API package and optional CUDA operator wheels."""
+"""Validate the complete TMol wheel graph and prepare per-project indexes."""
 
 from __future__ import annotations
 
 import argparse
 import base64
+from collections import Counter
 import csv
 import hashlib
 import html
@@ -16,13 +17,79 @@ from pathlib import Path
 from urllib.parse import quote
 
 from packaging.requirements import Requirement
-from packaging.utils import parse_wheel_filename
+from packaging.utils import canonicalize_name, parse_wheel_filename
+
+from check_pure_artifacts import check_dependencies
+from jax_release_manifest import wheel_record
+from validate_release_manifest import validate_manifest
 
 
-def validate_wheel(source: Path) -> None:
+def check_links(name, version, requirements):
+    """Require the exact device-specific closure, including conditional extras."""
+    cuda = ("cu12", "cu13")
+    dependencies = {
+        "tmol-core": set(),
+        "tmol": {"tmol-core", "tmol-native"},
+        "tmol-torch": {"tmol"},
+        "tmol-jax": {"tmol-core", "tmol-jax-native"},
+        "tmol-jax-native": {"tmol-native"},
+        "tmol-native": set(),
+    }
+    for target in cuda:
+        runtime = f"tmol-native-{target}"
+        dependencies[runtime] = set()
+        dependencies[f"tmol-ops-{target}"] = {"tmol", "tmol-native", runtime}
+        dependencies[f"tmol-jax-native-{target}"] = {"tmol-jax-native", runtime}
+    if name not in dependencies:
+        raise ValueError(f"unexpected release project: {name}")
+    base = set()
+    extras = {}
+    frontend = {"tmol": "tmol-ops", "tmol-jax": "tmol-jax-native", "tmol-torch": "tmol"}
+    for req in requirements:
+        dep = canonicalize_name(req.name)
+        if dep != "tmol" and not dep.startswith("tmol-"):
+            if name == "tmol-torch" or name.startswith("tmol-native"):
+                raise ValueError(f"{name} must not depend on {dep}")
+            continue
+        if str(req.specifier) != f"=={version}" or dep not in dependencies:
+            raise ValueError(f"{name} must pin {dep} to its version")
+        if req.marker is None and not req.extras:
+            if dep in base:
+                raise ValueError(f"{name} duplicates dependency {dep}")
+            base.add(dep)
+        else:
+            if str(req.marker) in extras:
+                raise ValueError(f"{name} duplicates extra {req.marker}")
+            extras[str(req.marker)] = (dep, req.extras)
+    if base != dependencies[name]:
+        raise ValueError(
+            f"{name} requires {sorted(dependencies[name])}, found {sorted(base)}"
+        )
+    expected = {}
+    if name in frontend:
+        for target in cuda:
+            expected[f'extra == "{target}"'] = (
+                ("tmol", {target})
+                if name == "tmol-torch"
+                else (f"{frontend[name]}-{target}", set())
+            )
+    if name == "tmol-jax":
+        jax = [r for r in requirements if canonicalize_name(r.name) == "jax"]
+        expected_jax = [
+            Requirement("jax>=0.11.2"),
+            Requirement("jax[cuda12]>=0.11.2; extra == 'cu12'"),
+            Requirement("jax[cuda13]>=0.11.2; extra == 'cu13'"),
+        ]
+        if Counter(jax) != Counter(expected_jax):
+            raise ValueError(f"unexpected JAX dependencies in {name}: {jax}")
+    if extras != expected:
+        raise ValueError(f"invalid TMol extras for {name}: {extras}")
+
+
+def validate_wheel(source: Path, *, revision=None) -> None:
     """Check package identity, stable ABI requirements, and RECORD hashes."""
     name, version, _, tags = parse_wheel_filename(source.name)
-    if name not in {"tmol", "tmol-ops-cu12", "tmol-ops-cu13"} or version.local:
+    if version.local:
         raise ValueError(f"unexpected native package wheel: {source.name}")
     prefix = f"{name.replace('-', '_')}-{version}.dist-info/"
     with zipfile.ZipFile(source) as archive:
@@ -37,17 +104,33 @@ def validate_wheel(source: Path) -> None:
         ):
             raise ValueError("wheel filename and metadata disagree")
         requirements = [Requirement(r) for r in metadata.get_all("Requires-Dist", [])]
-        if [str(r.specifier) for r in requirements if r.name == "torch"] != [">=2.11"]:
+        torch = name == "tmol" or name.startswith("tmol-ops-")
+        if torch and [
+            str(r.specifier) for r in requirements if r.name == "torch" and not r.marker
+        ] != [">=2.11"]:
             raise ValueError("wheel must target the stable PyTorch ABI (torch>=2.11)")
-        if name != "tmol":
-            if [str(r.specifier) for r in requirements if r.name == "tmol"] != [
-                f"=={version}"
-            ]:
-                raise ValueError(
-                    "operator package must require the matching TMol release"
-                )
-            if any(path.startswith("tmol/") for path in names):
-                raise ValueError("operator package must not overwrite the tmol package")
+        if not torch and any(r.name == "torch" for r in requirements):
+            raise ValueError(f"unexpected torch dependency in {name}")
+        check_links(name, version, requirements)
+        module = name.replace("-", "_")
+        if name in ("tmol-core", "tmol-jax"):
+            check_dependencies(name, version, metadata.get_all("Requires-Dist", []))
+        if name == "tmol-torch" and any(not p.startswith(prefix) for p in names):
+            raise ValueError("the Torch alias must contain only metadata")
+        if any(
+            p.startswith(("tmol/", "tmol_"))
+            and not p.startswith(
+                (prefix, module + "/", prefix.replace(".dist-info/", ".data/"))
+            )
+            for p in names
+        ):
+            raise ValueError(f"{name} must not overwrite another TMol package")
+        if not name.startswith("tmol-native") and any(
+            "libtmol_plan" in Path(p).name for p in names
+        ):
+            raise ValueError(f"{name} bundles a private copy of the shared runtime")
+        if revision and name.startswith(("tmol-native", "tmol-jax-native")):
+            wheel_record(source, module, revision)
         if any(r.url for r in requirements):
             raise ValueError("release dependencies must come from package indexes")
         wheel_metadata = BytesParser().parsebytes(archive.read(prefix + "WHEEL"))
@@ -90,13 +173,10 @@ def write_index(files: list[Path], target: Path, base_url: str) -> None:
     )
 
 
-def prepare(wheels: Path, sdist: Path, destination: Path) -> None:
+def prepare(wheels: Path, sdist: Path, destination: Path, revision: str) -> None:
     """Prepare public distributions and versioned indexes from validated assets."""
     paths = sorted(wheels.glob("*.whl"))
-    versions = {parse_wheel_filename(p.name)[1].public for p in paths}
-    if len(versions) != 1:
-        raise ValueError("expected wheel assets for one release")
-    version = versions.pop()
+    version = validate_manifest(paths).public
     if sdist.name != f"tmol-{version}.tar.gz":
         raise ValueError("source and wheel versions disagree")
     pypi = destination / "pypi"
@@ -104,7 +184,7 @@ def prepare(wheels: Path, sdist: Path, destination: Path) -> None:
     shutil.copy2(sdist, pypi / sdist.name)
     variants: dict[str, list[Path]] = {}
     for path in paths:
-        validate_wheel(path)
+        validate_wheel(path, revision=revision)
         package = parse_wheel_filename(path.name)[0]
         variants.setdefault(package, []).append(path)
         shutil.copy2(path, pypi / path.name)
@@ -121,5 +201,6 @@ if __name__ == "__main__":
     parser.add_argument("--wheels", type=Path, required=True)
     parser.add_argument("--sdist", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--revision", required=True)
     args = parser.parse_args()
-    prepare(args.wheels, args.sdist, args.output)
+    prepare(args.wheels, args.sdist, args.output, args.revision)

@@ -31,8 +31,8 @@ def test_frontends_require_matching_core_and_own_separate_namespaces():
     ver = torch["project"]["version"]
     for pkg in (torch, jax):
         assert f"tmol-core=={ver}" in pkg["project"]["dependencies"]
-    opt = jax["project"]["optional-dependencies"]
-    assert all(f"tmol-jax-native=={ver}" in opt[e] for e in ("native", "native-cuda"))
+    assert f"tmol-jax-native=={ver}" in jax["project"]["dependencies"]
+    assert set(jax["project"]["optional-dependencies"]) == {"cu12", "cu13"}
     assert torch["tool"]["scikit-build"]["wheel"]["packages"] == ["tmol"]
     assert jax["tool"]["setuptools"]["packages"]["find"]["include"] == ["tmol_jax*"]
     assert core["tool"]["setuptools"]["packages"]["find"]["include"] == ["tmol_core*"]

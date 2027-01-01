@@ -36,44 +36,56 @@ in your browser without installing anything.
 
 ### Install
 
-Requires **Python 3.12–3.14** and **PyTorch 2.11+**. For GPU use, install
-[CUDA-enabled PyTorch](https://pytorch.org/get-started/locally/) first and
-match the extra below to your `torch.version.cuda` major version:
+Use `pip install` or `uv pip install` in a fresh Python 3.12–3.14 environment.
 
-| Target | Command |
-| --- | --- |
-| CPU (including Apple silicon Metal offload) | `pip install tmol` |
-| NVIDIA GPU (CUDA 12 PyTorch) | `pip install "tmol[cu12]"` |
-| NVIDIA GPU (CUDA 13 PyTorch) | `pip install "tmol[cu13]"` |
+- `pip install tmol` installs the **PyTorch backend only**.
+- `pip install tmol-core` provides [host preparation](https://rosettacommons.github.io/tmol/latest/shared_core.html#using-the-core-without-a-frontend)
+  without PyTorch or JAX.
 
-GPU extras include CPU support and require a compatible NVIDIA driver.
-For **JAX** (or switching between PyTorch and JAX from the same checkout), see the
-[JAX build guide](https://rosettacommons.github.io/tmol/latest/jax.html#install).
-See [installation and troubleshooting](https://rosettacommons.github.io/tmol/latest/installation.html)
-for supported platforms, CPU-only PyTorch, and source builds.
+For PyTorch on NVIDIA GPUs, install [CUDA-enabled PyTorch](https://pytorch.org/get-started/locally/)
+first. Match `torch.version.cuda` with `pip install "tmol[cu12]"` or
+`pip install "tmol[cu13]"`.
+
+**TMol 1.3** adds `tmol-torch` as an alias for `tmol` and `tmol-jax` for JAX
+without PyTorch. Until 1.3 ships, use matching candidate wheels or
+[build from source](https://rosettacommons.github.io/tmol/latest/jax.html#install).
+Pass one cell to `pip install`, for example `pip install tmol-torch tmol-jax`.
+
+| Target | PyTorch | JAX | Both |
+| --- | --- | --- | --- |
+| CPU | `tmol-torch` | `tmol-jax` | `tmol-torch tmol-jax` |
+| CUDA 12 | `"tmol-torch[cu12]"` | `"tmol-jax[cu12]"` | `"tmol-torch[cu12]" "tmol-jax[cu12]"` |
+| CUDA 13 | `"tmol-torch[cu13]"` | `"tmol-jax[cu13]"` | `"tmol-torch[cu13]" "tmol-jax[cu13]"` |
+
+CUDA extras include CPU support and require a compatible NVIDIA driver.
+Both frontends install the same shared runtime automatically. See the
+[installation guide](https://rosettacommons.github.io/tmol/latest/installation.html)
+for platform requirements and verification.
 
 ### Score a protein
 
-This example downloads ubiquitin from the Protein Data Bank and prints one
-weighted score per pose. Pass a local PDB or mmCIF path to `pose_stack_from_file`
-to score your own structure.
+Download ubiquitin or use your own PDB or mmCIF file.
+
+```bash
+curl -fL https://files.rcsb.org/download/1UBQ.pdb -o 1ubq.pdb
+```
+
+Choose one import. The same calls return one score per pose in either framework.
 
 ```python
-from io import StringIO
+import tmol                  # PyTorch
+# import tmol_jax as tmol    # JAX
 
-import torch
-import tmol
-from tmol.io import fetch_cif
-
-device = torch.device("cuda" if tmol.has_cuda() and torch.cuda.is_available() else "cpu")
-pose = tmol.pose_stack_from_file(StringIO(fetch_cif("1UBQ")), device=device)
+device = "cpu"  # NVIDIA GPU: "cuda" for PyTorch, "gpu:0" for JAX
+pose = tmol.pose_stack_from_file("1ubq.pdb", device=device)
 sfxn = tmol.beta2016_score_function(device=device)
 score = sfxn.render_whole_pose_scoring_module(pose)
 print(score(pose.coords))
 ```
 
-Reuse the rendered scorer when only coordinates change; render a new one after
-packing or changing atom layout. See the
+In 1.3, `energies, gradients = tmol.score_and_grad(score, pose.coords)`
+works with either import. Reuse the scorer when only coordinates change.
+Render a new one after packing or changing atom layout. See the
 [quickstart](https://rosettacommons.github.io/tmol/latest/quickstart.html) for
 gradients, minimization, repacking, FastRelax, and batching, or the
 [model input notebook](https://colab.research.google.com/github/RosettaCommons/tmol/blob/master/docs/model_input_example.ipynb)
@@ -89,6 +101,7 @@ for scoring model predictions.
 | Side-chain packing, minimization, and FastRelax | `pack_rotamers`, `run_cart_min`, `run_kin_min`, `fast_relax` | [Packing](https://rosettacommons.github.io/tmol/latest/workflows/packing.html) · [Optimization](https://rosettacommons.github.io/tmol/latest/user_guide/optimization.html) |
 | Ligand docking (rigid or flexible pocket, PyTorch) | `GridBackend` + `run_docking` | [Ligand docking](https://rosettacommons.github.io/tmol/latest/workflows/ligand_docking.html) |
 | Torch-free JAX or dual-install switching | `import tmol_jax as tmol` / `with tmol.use_backend("jax"):` | [JAX frontend](https://rosettacommons.github.io/tmol/latest/jax.html) |
+| C++ or CUDA execution on prepared inputs | Private native API, built from the same revision | [Standalone example](https://rosettacommons.github.io/tmol/latest/user_guide/development.html#standalone-whole-pose-pilot) |
 
 ## Development
 

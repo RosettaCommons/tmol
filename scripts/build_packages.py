@@ -365,10 +365,8 @@ def build_component(args):
         stage_component(ROOT, stage, args.target, args.source_revision)
         env = os.environ.copy()
         if args.cuda_architectures:
-            env["CMAKE_ARGS"] = (
-                env.get("CMAKE_ARGS", "")
-                + f" -DCMAKE_CUDA_ARCHITECTURES={args.cuda_architectures}"
-            )
+            # CMake reads CUDAARCHS verbatim, preserving multi-architecture lists.
+            env["CUDAARCHS"] = args.cuda_architectures
         build_stage(stage, args.outdir, no_isolation=args.no_isolation, env=env)
 
 

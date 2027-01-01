@@ -6,6 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "tmol-torch"
 version = "@VERSION@"
 description = "PyTorch frontend for TMol (import tmol)"
+readme = {text = "PyTorch frontend for TMol. Use the cu12 or cu13 extra with matching CUDA-enabled PyTorch. Import tmol.", content-type = "text/markdown"}
 requires-python = ">=3.12"
 license = "BSD-3-Clause"
 dependencies = ["tmol==@VERSION@"]

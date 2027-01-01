@@ -500,7 +500,9 @@ void execute_kinematic_scan(
     TensorRef result,
     TensorSpan out,
     const int32_t* gen_ptr,
-    size_t gen_len) {
+    size_t gen_len,
+    int poses = 0,
+    int atoms_per_pose = 0) {
   using I = int32_t;
   using namespace kinematics;
   using Transform = KinTransform<Real>;
@@ -519,16 +521,26 @@ void execute_kinematic_scan(
   require_shape(args[off + 3], DType::I32, {-1});
   auto gens = generation_view(gen_ptr, gen_len);
   auto last = gens[gens.size(0) - 1];
-  check(
-      last.node_start == args[off + 2].shape[0]
-          && last.scan_start == args[off + 3].shape[0],
-      "kinematic generation endpoints disagree with plan");
-  auto workspace = out[Derivative ? 0 : 1];
-  Work work(count, gens, workspace.data);
-  require_shape(workspace, DType::U8, {int64_t(work.storage.size_bytes())});
-  if (workspace.size_bytes())
-    require_aligned<typename Work::Sum>(
-        workspace.data, "kinematic workspace is misaligned");
+  if (poses) {
+#ifdef __CUDACC__
+    constexpr int limit = Derivative || std::is_same_v<Real, float> ? 128 : 64;
+    check(
+        poses > 0 && atoms_per_pose > 0 && atoms_per_pose <= limit
+            && count == 1 + int64_t(poses) * atoms_per_pose
+            && count <= INT32_MAX
+            && gens.size(0) - 1 <= kinematics::detail::kMaxFusedGens
+            && last.node_start <= args[off + 2].shape[0]
+            && last.scan_start <= args[off + 3].shape[0],
+        "invalid batched kinematic layout");
+#else
+    throw std::invalid_argument("batched kinematic scan requires CUDA");
+#endif
+  } else {
+    check(
+        last.node_start == args[off + 2].shape[0]
+            && last.scan_start == args[off + 3].shape[0],
+        "kinematic generation endpoints disagree with plan");
+  }
   auto transforms = Derivative ? args[1] : out[0];
   require_shape(transforms, real, {count, 16});
   if constexpr (Derivative) {
@@ -537,7 +549,6 @@ void execute_kinematic_scan(
   } else {
     require_shape(result, real, {count, 3});
   }
-  if (!count) return;
   require_aligned<Transform>(
       transforms.data, "kinematic transform buffer is misaligned");
   auto dofs = ref_view<Dofs, 1, D>(args[off]);
@@ -546,6 +557,49 @@ void execute_kinematic_scan(
   auto scans = ref_view<I, 1, D>(args[off + 3]);
   auto hts = ref_view<Transform, 1, D>(transforms);
   auto coord = ref_view<Coord, 1, D>(Derivative ? args[0] : result);
+#ifdef __CUDACC__
+  if (poses) {
+    auto stream = detail::tu_cuda_stream();
+    if constexpr (Derivative) {
+      auto gd = ref_view<Dofs, 1, D>(result);
+      kin_derivatives_batched_cuda_native<Real, I, double>(
+          stream,
+          poses,
+          atoms_per_pose,
+          coord,
+          hts,
+          dofs,
+          nodes,
+          scans,
+          gens,
+          tree,
+          gd);
+    } else {
+      forward_kinematics_batched_cuda_native<Real, I>(
+          stream,
+          poses,
+          atoms_per_pose,
+          dofs,
+          nodes,
+          scans,
+          gens,
+          tree,
+          hts,
+          coord);
+    }
+    detail::check_cuda(cudaGetLastError());
+    return;
+  }
+#else
+  (void)atoms_per_pose;
+#endif
+  auto workspace = out[Derivative ? 0 : 1];
+  Work work(count, gens, workspace.data);
+  require_shape(workspace, DType::U8, {int64_t(work.storage.size_bytes())});
+  if (workspace.size_bytes())
+    require_aligned<typename Work::Sum>(
+        workspace.data, "kinematic workspace is misaligned");
+  if (!count) return;
   auto run_scan = [&](auto fwd, auto bwd) {
     if constexpr (Derivative) {
       auto f = contiguous_view<typename Work::Sum, 1, D>(work.forces, {count});

@@ -49,7 +49,7 @@ case "${NVCC_MAJOR}" in
   *) echo "CUDA 12 or 13 is required" >&2; exit 1 ;;
 esac
 retry uv pip install "torch==${TORCH_VERSION}" --index-url "https://download.pytorch.org/whl/${TORCH_INDEX}"
-retry uv pip install 'cmake>=3.24,<4' 'scikit-build-core>=0.10' ninja 'packaging>=24.2' 'pybind11>=2.12'
+retry uv pip install 'cmake>=3.24,<4' 'scikit-build-core>=0.12' ninja 'packaging>=24.2' 'pybind11>=2.12'
 assert_torch_cuda
 
 # Production uses current stable headers and the runtime's C ABI. Test-only
@@ -80,9 +80,17 @@ else
   NVCC_THREADS="${TMOL_NVCC_THREADS:-1}"
 fi
 BUILD_JOBS="${TMOL_CI_BUILD_JOBS:-$(( (${SLURM_CPUS_PER_TASK:-8} + NVCC_THREADS - 1) / NVCC_THREADS ))}"
+runtime_dir=${JAX_CUDA_DIST:-jax-cuda-dist}
+python scripts/build_packages.py native --no-isolation --outdir "$runtime_dir"
+python scripts/build_packages.py "native-cu$NVCC_MAJOR" --no-isolation --outdir "$runtime_dir" \
+  --cuda-architectures "$CUDA_ARCHS"
+uv pip install --no-deps "$runtime_dir"/tmol_native-*.whl "$runtime_dir"/tmol_native_cu"$NVCC_MAJOR"-*.whl
+platlib=$(python -c 'import sysconfig; print(sysconfig.get_path("platlib"))')
 CMAKE_BUILD_PARALLEL_LEVEL="${BUILD_JOBS}" MAX_JOBS="${BUILD_JOBS}" \
   pip install -v --no-build-isolation --no-deps \
   -Ccmake.define.TMOL_ENABLE_CUDA=ON \
+  -Ccmake.define.TMOL_PLAN_CPU_LIBRARY="$platlib/tmol_native/libtmol_plan.so" \
+  -Ccmake.define.TMOL_PLAN_CUDA_LIBRARY="$platlib/tmol_native_cu$NVCC_MAJOR/libtmol_plan_cu$NVCC_MAJOR.so" \
   -Ccmake.define.TMOL_STABLE_HEADERS="${STABLE_HEADERS}" \
   -Ccmake.define.CMAKE_CUDA_ARCHITECTURES="${CUDA_ARCHS}" \
   -Ccmake.define.TMOL_BUILD_TESTS=ON \

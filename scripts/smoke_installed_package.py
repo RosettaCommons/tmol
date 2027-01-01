@@ -15,6 +15,7 @@ parser.add_argument("--distribution", default="tmol")
 parser.add_argument("--version", required=True)
 parser.add_argument("--pdb", type=Path, required=True)
 parser.add_argument("--device", choices=("cpu", "cuda"), default="cpu")
+parser.add_argument("--shared", action="store_true")
 args = parser.parse_args()
 assert version(args.distribution) == args.version, version(args.distribution)
 assert tmol.__version__ == args.version, tmol.__version__
@@ -32,6 +33,16 @@ score = scorer(coords)
 assert score.numel() == 1 and torch.isfinite(score).all(), score
 score.sum().backward()
 assert coords.grad is not None and torch.isfinite(coords.grad).all()
+if args.shared:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from check_loaded_runtime import check_loaded
+
+    cuda = (
+        args.distribution.removeprefix("tmol-ops-")
+        if args.distribution != "tmol"
+        else None
+    )
+    check_loaded("cpu" if args.device == "cpu" else cuda, cuda_target=cuda)
 print(
     f"{args.distribution} {tmol.__version__}, torch {torch.__version__}, {device}: {score.tolist()}"
 )

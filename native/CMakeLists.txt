@@ -3,6 +3,11 @@ project(tmol_plan LANGUAGES CXX)
 option(TMOL_PLAN_CUDA "Build the private CUDA executor instead of CPU" OFF)
 set(TMOL_PLAN_CUDA_MAJOR "" CACHE STRING "Expected CUDA toolkit major for this wheel")
 find_package(Threads REQUIRED)
+if(TMOL_PLAN_CUDA)
+  # CMake initializes the target's CUDA_ARCHITECTURES when it is created.
+  enable_language(CUDA)
+  find_package(CUDAToolkit REQUIRED)
+endif()
 add_library(tmol_plan SHARED plan.cpp)
 target_compile_features(tmol_plan PUBLIC cxx_std_17)
 set(headers "${CMAKE_CURRENT_SOURCE_DIR}/..")
@@ -16,9 +21,14 @@ target_include_directories(tmol_plan PRIVATE "${headers}" "${headers}/tmol/exter
 target_link_libraries(tmol_plan PRIVATE Threads::Threads)
 set_target_properties(tmol_plan PROPERTIES CXX_VISIBILITY_PRESET hidden
   VISIBILITY_INLINES_HIDDEN YES)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  # GCC's manylinux compatibility archive adds global C++ helpers at link
+  # time. Never let an adapter resolve its STL imports from the executor.
+  set(exports "${CMAKE_CURRENT_BINARY_DIR}/tmol_plan.map")
+  file(WRITE "${exports}" "{ global: tmol_plan_*; tmol_cpu_*; tmol_cuda_*; local: *; };\n")
+  target_link_options(tmol_plan PRIVATE "LINKER:--version-script=${exports}")
+endif()
 if(TMOL_PLAN_CUDA)
-  enable_language(CUDA)
-  find_package(CUDAToolkit REQUIRED)
   if(TMOL_PLAN_CUDA_MAJOR AND NOT CUDAToolkit_VERSION_MAJOR STREQUAL TMOL_PLAN_CUDA_MAJOR)
     message(FATAL_ERROR "Requested CUDA ${TMOL_PLAN_CUDA_MAJOR}, found ${CUDAToolkit_VERSION}")
   endif()

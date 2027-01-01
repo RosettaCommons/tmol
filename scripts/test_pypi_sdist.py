@@ -8,7 +8,9 @@ import pytest
 from validate_pypi_sdist import validate_sdist
 
 
-def make_sdist(tmp_path, *, version="1.2.3", metadata_version=None, requirements=()):
+def make_sdist(
+    tmp_path, *, version="1.2.3", metadata_version=None, requirements=(), nested=None
+):
     path = tmp_path / f"tmol-{version}.tar.gz"
     metadata = (
         "Metadata-Version: 2.4\nName: tmol\n"
@@ -20,6 +22,8 @@ def make_sdist(tmp_path, *, version="1.2.3", metadata_version=None, requirements
         info = tarfile.TarInfo(f"tmol-{version}/PKG-INFO")
         info.size = len(metadata)
         archive.addfile(info, io.BytesIO(metadata))
+        if nested:
+            archive.addfile(tarfile.TarInfo(f"tmol-{version}/raw/{nested}"))
     return path
 
 
@@ -52,3 +56,9 @@ def test_rejects_local_version(tmp_path):
 def test_rejects_mismatched_version(tmp_path):
     with pytest.raises(ValueError, match="versions differ"):
         validate_sdist(make_sdist(tmp_path, metadata_version="1.2.4"))
+
+
+@pytest.mark.parametrize("nested", ["tmol_core-1.2.3.tar.gz", "tmol-1.2.3.whl"])
+def test_rejects_nested_distributions(tmp_path, nested):
+    with pytest.raises(ValueError, match="nested distribution"):
+        validate_sdist(make_sdist(tmp_path, nested=nested))

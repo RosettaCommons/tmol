@@ -1,42 +1,30 @@
 # Development
 
-For build requirements and platform support, see {doc}`installation
-</installation>`.
+For platform support, see {doc}`installation </installation>`. For JAX alone,
+follow the [JAX source build](../jax.md#source-build-with-embedded-kernels).
 
 ## Local setup
+
+The PyTorch development build defaults to CPU. Use a C++17 compiler for
+production extensions and C++20 for tests and JIT with recent PyTorch.
+CUDA builds also need `nvcc`.
 
 ```bash
 git clone https://github.com/RosettaCommons/tmol.git
 cd tmol
-python -m pip install "torch>=2.14" "scikit-build-core>=0.10" "cmake>=3.24,<4" "pybind11>=2.12" ninja packaging build
+pip install "torch>=2.14" "scikit-build-core>=0.10" "cmake>=3.24,<4" "pybind11>=2.12" ninja packaging build
 python scripts/build_packages.py core --outdir dist/core
-python -m pip install --no-build-isolation dist/core/tmol_core-*.whl -e ".[dev]" \
+pip install --no-build-isolation dist/core/tmol_core-*.whl -e ".[dev]" \
   -Ccmake.define.TMOL_BUILD_TESTS=ON
 ```
 
 After editing `tmol_core/` or switching branches,
 [refresh the core wheel](../installation.md#refresh-the-core-wheel).
 
-Build with PyTorch 2.14+ headers. Production extensions target the stable C ABI
-in PyTorch 2.11+. Test-only and JIT extensions use the local PyTorch C++ API and
-must be rebuilt when changing that runtime.
-
-TMol locates Torch libraries/headers and pybind11 from this Python interpreter.
-It does not use TorchConfig.cmake or the unstable Torch C++ ABI for production.
-
-Requirements:
-
-- Python 3.12 or newer.
-- PyTorch 2.14+ build headers; PyTorch 2.11+ runtime.
-- A C++17 compiler (C++20 for test/JIT extensions with recent PyTorch).
-- CMake 3.24 or newer.
-- CUDA toolkit with `nvcc` for CUDA builds.
-
-CPU builds are the default. To set this explicitly:
-
-```bash
-python -m pip install --no-build-isolation -e . -Ccmake.define.TMOL_ENABLE_CUDA=OFF
-```
+TMol locates PyTorch and pybind11 through the active Python interpreter.
+Production extensions use PyTorch 2.14+ headers to target the stable C ABI
+in PyTorch 2.11+. Test-only and JIT extensions use the local PyTorch C++ API.
+Rebuild them when changing PyTorch versions.
 
 ## Build extensions
 
@@ -44,28 +32,28 @@ TMol builds extensions with CMake through `scikit-build-core`.
 
 ```bash
 # Production extensions
-python -m pip install --no-build-isolation -e .
+pip install --no-build-isolation -e .
 
 # Include test-only C++/CUDA extensions
-python -m pip install --no-build-isolation -e ".[dev]" \
+pip install --no-build-isolation -e ".[dev]" \
   -Ccmake.define.TMOL_BUILD_TESTS=ON
 
 # CUDA development build, including GPU test helpers
-python -m pip install --no-build-isolation -e ".[dev]" -Ccmake.define.TMOL_ENABLE_CUDA=ON \
+pip install --no-build-isolation -e ".[dev]" -Ccmake.define.TMOL_ENABLE_CUDA=ON \
   -Ccmake.define.TMOL_BUILD_TESTS=ON -Ccmake.define.CMAKE_CUDA_ARCHITECTURES="80;90"
 
 # Separate distribution containing only CUDA operators
-python -m pip wheel --no-build-isolation --no-deps ./packages/cu13
+pip wheel --no-build-isolation --no-deps ./packages/cu13
 
 # Control parallelism
-MAX_JOBS=4 python -m pip install --no-build-isolation -e . -Ccmake.define.TMOL_NVCC_THREADS=2
+MAX_JOBS=4 pip install --no-build-isolation -e . -Ccmake.define.TMOL_NVCC_THREADS=2
 ```
 
 Build settings:
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `CMAKE_CUDA_ARCHITECTURES` | `native` | `native` compiles only for GPUs visible at configure time. `all`, used for release wheels, emits SASS for every sm_75+ target reported by `nvcc --list-gpu-code`, plus PTX for the newest target. |
+| `CMAKE_CUDA_ARCHITECTURES` | `native` | `native` compiles only for GPUs visible at configure time. `all` emits SASS for every sm_75+ target reported by `nvcc --list-gpu-code`, plus PTX for the newest target. Release builds pass an explicit architecture list. |
 | `TMOL_BUILD_TESTS` | `OFF` | Build test-only extensions. |
 | `TMOL_NVCC_THREADS` | `4` | Threads per `nvcc` invocation. |
 | `TMOL_ENABLE_CUDA` | `OFF` | Enable CUDA in a development build; CUDA operator packages enable it automatically. |
@@ -75,10 +63,10 @@ Build settings:
 
 ## Extension loading
 
-TMol can load kernels two ways:
-
-- AOT: pre-built shared libraries bundled in the installed wheel.
-- JIT: source files compiled on first use through `torch.utils.cpp_extension`.
+PyTorch loads ahead-of-time (AOT) extensions by default. In 1.3 release
+wheels the adapters link to a [shared runtime](#testing-shared-runtime-wheels)
+installed automatically. Direct source builds embed kernels by default.
+Just-in-time (JIT) builds compile on first use through `torch.utils.cpp_extension`.
 
 Environment variables:
 
@@ -87,8 +75,7 @@ Environment variables:
 | `TMOL_USE_JIT=1` | Force JIT mode. |
 | `TMOL_JIT_FALLBACK=1` | Try AOT first, then JIT if AOT is unavailable. |
 
-JIT mode requires a source checkout and build tools. Use it while editing
-kernels; use AOT mode for installed packages.
+JIT mode requires a source checkout and build tools.
 On Linux, the JIT loader detects PyTorch's OpenMP CPU backend and propagates
 the corresponding compiler and linker flags, so `at::parallel_for` has the
 same thread behavior as the CMake-built extension. `OMP_NUM_THREADS` and
@@ -149,7 +136,7 @@ dependencies. In `/tmol_host`, run
 uv venv --seed --system-site-packages --python /usr/bin/python build/container-venv
 source build/container-venv/bin/activate
 python scripts/build_packages.py core --outdir dist/core
-python -m pip install --no-build-isolation dist/core/tmol_core-*.whl -e ".[dev]" \
+pip install --no-build-isolation dist/core/tmol_core-*.whl -e ".[dev]" \
   -Ccmake.define.TMOL_BUILD_TESTS=ON -Ccmake.define.TMOL_ENABLE_CUDA=ON
 ```
 
@@ -220,8 +207,8 @@ build, pass the absolute path to the matching library as the CMake cache
 variable `TMOL_PLAN_CPU_LIBRARY` or `TMOL_PLAN_CUDA_LIBRARY` for Torch,
 and as the corresponding environment variable for the JAX native build.
 The adapter passes its current executor or stream into the same scoring
-implementation as the standalone client. These experimental adapters have
-local runtime search paths. Keep them out of release artifacts. Unset the
+implementation as the standalone client. Absolute library paths are for
+local builds only. Use relative paths for release wheels. Unset the
 variables and clear the corresponding CMake cache entries for ordinary
 builds. Verify the loaded library paths and compare
 `scripts/benchmark_scoring.py --shared-api` with the original build using
@@ -229,11 +216,14 @@ the same saved reference and thread settings.
 
 ### Testing shared runtime wheels
 
-Build private candidates in a fresh directory with the native build
-dependencies installed. The CPU example needs pip, build, packaging,
+The 1.3 release workflow builds one runtime per platform and target, then
+links both frameworks and every Python version to those same wheels.
+The runtime ABI is private to the release. Build candidates in a fresh directory
+with the native build dependencies installed. The CPU example needs pip, build, packaging,
 setuptools, wheel, scikit-build-core, CMake, Ninja, pybind11 and the
-headers for the requested frameworks. Skip the unused frontend command
-when testing just one framework.
+headers for the requested frameworks. For JAX alone skip the Torch alias
+and adapter. For Torch alone build `core` in place of `jax-python` and
+skip the JAX adapter.
 
 ```bash
 out=dist/linked
@@ -256,15 +246,30 @@ python scripts/build_linked.py jax cu12 --cuda-architectures 86 --runtime-dir "$
 
 Use only a trusted wheelhouse. The builder checks the runtime's platform,
 version and staged source hashes. Each adapter declares exact dependencies
-and searches for its runtime relative to its installed location. Install
-the matching local files in a clean environment with suitable framework
-builds, then check both scores and gradients from outside the checkout.
-Keep these candidates separate from the usual embedded builds, which
-use the same distribution names. Linked adapters share whole-pose scoring,
-its first coordinate derivative, leaf-atom placement, histidine resolution,
-hydrogen completion and the general forward and backward kinematic scans.
-The specialized batched CUDA path, packing and individual score terms
-still compile into the adapters.
+and searches for its runtime relative to its installed location. In a clean
+environment with the matching framework builds (including JAX's CUDA extra
+for JAX on GPU), install the files from this single build together.
+
+```bash
+pip install "$out"/*.whl
+pip check
+```
+
+[Verify each frontend](../installation.md#verify-the-installation) and
+check scores and gradients from outside the checkout.
+Keep these candidates separate from embedded source builds, which use the
+same distribution names. Linked adapters share whole-pose scoring, workspace
+sizing, first coordinate derivatives, leaf-atom placement, histidine resolution,
+hydrogen completion, general and batched kinematic scans, inverse kinematics,
+conformer updates and nucleic acid rotamer topology. Individual score terms
+and parts of packing still compile into the adapters.
+
+Release builders pass `--repair` to `build_linked.py`. Repair excludes
+the runtime library, then checks the adapter's imports and relative search
+path. Install tests verify the actual loaded paths, gradients, both import
+orders and removal of either frontend. Use `publish.yml` in validation-only
+mode before release. It checks all 52 wheels and three source distributions
+before publication. PyPI credentials need access to every distribution.
 
 ### Regenerating portable tables
 
@@ -289,35 +294,36 @@ matching the target and specify `--cuda-architectures`. Build a single
 `jax-native` CPU wheel for both GPU profiles. Install only one CUDA major
 in a given environment.
 
-The experimental `native`, `native-cu12` and `native-cu13` targets build
-platform wheels containing only the whole-pose library, provenance and
-license files. Default adapter builds still embed their kernels. The
-publication workflow does not distribute these pilot wheels.
+The `native`, `native-cu12` and `native-cu13` targets build platform
+wheels containing the runtime, provenance and license files. The release
+workflow links against these wheels. Direct source builds can still embed
+kernels for development and performance comparisons.
 
 ## Releasing
 
 Versioned wheel and sdist publication happens from `v*` tags. The tag version
 must match `[project].version` in `pyproject.toml`.
 
-`scripts/release_matrix.py` defines 21 native wheels: 9 CPU/API wheels and 12 CUDA
-operator wheels across Python 3.12–3.14 and supported platforms. CUDA builds
-use a toolkit floor of 12.8 or 13.0, independent of the build-time Torch minor.
-The source build also produces one platform-independent `tmol-core` wheel
-and its source distribution. All install checks and publication use the same
-core wheel. Recovery requires the original run's `core-dist`, `sdist` and
-native wheel artifacts. Keep the root, CUDA and JAX versions and dependency
-pins in sync; the core package takes its version from the root project.
+`scripts/release_matrix.py` defines 21 Torch and 21 JAX adapter wheels
+across Python 3.12–3.14, seven Python-independent runtime wheels and
+three pure Python wheels. Source distributions cover `tmol`, `tmol-core`
+and `tmol-jax`. CUDA builds use toolkit 12.8 or 13.0. Recovery requires
+the original run's `core-dist`, `sdist`, runtime and adapter artifacts.
+Keep the root, CUDA and JAX versions and dependency pins in sync.
+The core, alias and runtime packages take their version from the root.
 
 CI audits native wheels for unstable PyTorch C++ imports and tests the **same
 binary** against PyTorch 2.11 and 2.14 where CUDA availability permits. It also
 checks native scoring/gradients, actual pip resolution through staging indexes,
 source metadata, wheel contents, and RECORD hashes before publication.
 
-The `PYPI_API_TOKEN` repository secret must cover `tmol-core`, `tmol-ops-cu12`,
-`tmol-ops-cu13` and `tmol`, including permission to create any new project
-on its first upload. The workflow publishes the core and both CUDA distributions
-before `tmol` so all pinned dependencies are available. For JAX packages,
-follow the [source build instructions](../jax.md).
+The `PYPI_API_TOKEN` repository secret needs permission to upload to all
+12 projects, including permission to create new projects on first upload.
+Publication starts with `tmol-core` and the three `tmol-native` distributions.
+Next come `tmol-jax-native`, its two CUDA adapters, and the two `tmol-ops`
+CUDA packages. Finally the workflow publishes `tmol-jax`, `tmol` and the
+`tmol-torch` alias. Verify public wheel availability and run the installed
+CPU smoke tests after publication.
 
 ## Code style
 

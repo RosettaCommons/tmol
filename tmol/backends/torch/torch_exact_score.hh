@@ -15,6 +15,7 @@
 #include <tmol/backends/torch/torch_exact_common.hh>
 #include <tmol/kernels/rotamer_candidates.hh>
 #include <tmol/kernels/score_bonded.hh>
+#include <tmol/kernels/stage_adapter.hh>
 #include <tmol/score/common/launch_box_macros.hh>
 #include <tmol/score/common/pose_energy_accumulation.hh>
 
@@ -538,7 +539,7 @@ detail::TVec ExactDispatch<D>::na_topo(const detail::TVec& args_in) {
         e({n, nr}, true)};
     std::array<TensorRef, 12> inputs;
     std::array<TensorRef, 8> outputs;
-    kernels::NaRotamerTopologyStage::run<KernelOps, D, int64_t>(
+    kernels::run_structure<D, kernels::NaRotamerTopologyStage, int64_t>(
         {stage_refs(a, inputs), stage_refs(out, outputs)});
     std::rotate(out.begin() + 1, out.begin() + 2, out.end());
     return out;

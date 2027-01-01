@@ -40,6 +40,7 @@ jobs:
       candidate_run_id: ${{ steps.source.outputs.candidate_run_id }}
       source_sha: ${{ steps.source.outputs.source_sha }}
       build_sha: ${{ steps.source.outputs.build_sha }}
+      runtime_matrix: ${{ steps.matrix.outputs.runtime }}
       gpu_matrix: ${{ steps.matrix.outputs.gpu }}
       linux_cpu_matrix: ${{ steps.matrix.outputs.linux_cpu }}
       macos_matrix: ${{ steps.matrix.outputs.macos }}
@@ -60,16 +61,38 @@ jobs:
         id: matrix
         run: |
           {
+            echo "runtime=$(python scripts/release_matrix.py runtime)"
             echo "gpu=$(python scripts/release_matrix.py gpu)"
             echo "linux_cpu=$(python scripts/release_matrix.py linux-cpu)"
             echo "macos=$(python scripts/release_matrix.py macos)"
             echo "test=$(python scripts/release_matrix.py test)"
           } >> "$GITHUB_OUTPUT"
 
-  # ── GPU wheels ───────────────────────────────────────────────────────
-  build_wheels:
+  # ── Shared runtimes and GPU wheels ───────────────────────────────────────────────────────
+  build_runtimes:
     name: "${{ matrix.label }}"
     needs: verify_release_version
+    if: needs.verify_release_version.outputs.candidate_run_id == ''
+    strategy:
+      fail-fast: false
+      max-parallel: 7
+      matrix: ${{ fromJSON(needs.verify_release_version.outputs.runtime_matrix) }}
+    uses: ./.github/workflows/_build_wheel.yml
+    with:
+      runtime-only: true
+      source-ref: ${{ needs.verify_release_version.outputs.build_sha }}
+      runs-on: ${{ matrix.runs-on }}
+      label: ${{ matrix.label }}
+      arch: ${{ matrix.arch }}
+      python-tag: ${{ matrix.python-tag }}
+      local-tag: ${{ matrix.local-tag }}
+      torch-package-version: ${{ matrix.torch-package-version }}
+      torch-index-url: ${{ matrix.torch-index-url }}
+      cuda-version: ${{ matrix.cuda-version }}
+
+  build_wheels:
+    name: "${{ matrix.label }}"
+    needs: [verify_release_version, build_runtimes]
     if: needs.verify_release_version.outputs.candidate_run_id == ''
     strategy:
       fail-fast: false
@@ -92,7 +115,7 @@ jobs:
   # ── CPU-only wheel ─────────────────────────────────────────────────
   build_cpu_wheel:
     name: ${{ matrix.label }}
-    needs: verify_release_version
+    needs: [verify_release_version, build_runtimes]
     if: needs.verify_release_version.outputs.candidate_run_id == ''
     strategy:
       fail-fast: false
@@ -112,7 +135,7 @@ jobs:
   # ── Apple Silicon CPU-only wheel ───────────────────────────────────
   build_macos_cpu_wheel:
     name: ${{ matrix.label }}
-    needs: verify_release_version
+    needs: [verify_release_version, build_runtimes]
     if: needs.verify_release_version.outputs.candidate_run_id == ''
     strategy:
       fail-fast: false
@@ -188,8 +211,8 @@ jobs:
     with:
       candidate-run-id: ${{ needs.verify_release_version.outputs.candidate_run_id }}
 
-  upload:
-    name: Publish validated GitHub artifacts
+  validate_candidates:
+    name: Verify the complete wheel set and prepare publication
     needs: [verify_release_version, test_wheels, test_default_pypi, test_gpu_runtime, build_sdist]
     # Recovery skips rebuilds. Override inherited skip propagation, but require
     # every validation gate to succeed before creating public artifacts.
@@ -199,11 +222,10 @@ jobs:
           needs.test_wheels.result == 'success' &&
           needs.test_default_pypi.result == 'success' &&
           needs.test_gpu_runtime.result == 'success' &&
-          needs.build_sdist.result == 'success' &&
-          (github.event_name != 'workflow_dispatch' || !inputs.validate-only) }}
+          needs.build_sdist.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
-      contents: write
+      contents: read
       actions: read
     steps:
       - uses: actions/checkout@v5
@@ -250,7 +272,9 @@ jobs:
           ls -lh wheels/ || echo "(no wheels)"
 
       - name: Validate release wheel manifest
-        run: python scripts/validate_release_manifest.py wheels
+        run: |
+          cp core-dist/*.whl wheels/
+          python scripts/validate_release_manifest.py wheels
 
       - name: Match artifact versions to the verified immutable tag
         env:
@@ -266,11 +290,10 @@ jobs:
           sdists = list(Path("dist").glob("*.tar.gz"))
           assert len(sdists) == 1, sdists
           assert str(parse_sdist_filename(sdists[0].name)[1]) == version, sdists
-          core = Path("core-dist")
-          wheel, = core.glob("tmol_core-*.whl")
-          sdist, = core.glob("tmol_core-*.tar.gz")
-          assert parse_wheel_filename(wheel.name)[1].public == version, wheel
-          assert str(parse_sdist_filename(sdist.name)[1]) == version, sdist
+          sources = list(Path("core-dist").glob("*.tar.gz"))
+          assert sorted(parse_sdist_filename(p.name)[0] for p in sources) == ["tmol-core", "tmol-jax"]
+          for sdist in sources:
+              assert str(parse_sdist_filename(sdist.name)[1]) == version, sdist
           PY
 
       - name: Check PyPI source distributions
@@ -280,11 +303,14 @@ jobs:
           python scripts/validate_pypi_sdist.py dist/*.tar.gz
           python scripts/check_pure_artifacts.py core-dist/tmol_core-*.whl core-dist/tmol_core-*.tar.gz \
             --revision "$SOURCE_REVISION"
+          python scripts/check_pure_artifacts.py core-dist/tmol_jax-*.whl core-dist/tmol_jax-*.tar.gz \
+            --revision "$SOURCE_REVISION"
 
       - name: Prepare PyPI packages and versioned wheel indexes
         run: |
-          python scripts/release_artifacts.py --wheels wheels --sdist dist/*.tar.gz --output prepared
-          cp core-dist/tmol_core-*.whl core-dist/tmol_core-*.tar.gz prepared/pypi/
+          python scripts/release_artifacts.py --wheels wheels --sdist dist/*.tar.gz --output prepared \
+            --revision "${{ needs.verify_release_version.outputs.source_sha }}"
+          cp core-dist/*.tar.gz prepared/pypi/
           python -m twine check --strict prepared/pypi/*
 
       - uses: actions/upload-artifact@v6
@@ -292,10 +318,42 @@ jobs:
           name: publication
           path: prepared/
 
+  upload:
+    name: Publish validated GitHub artifacts
+    needs: [verify_release_version, test_wheels, test_default_pypi, test_gpu_runtime, build_sdist, validate_candidates]
+    # Recovery skips rebuilds. Override inherited skip propagation, but require
+    # every validation gate to succeed before creating public artifacts.
+    if: >-
+      ${{ !cancelled() &&
+          needs.verify_release_version.result == 'success' &&
+          needs.test_wheels.result == 'success' &&
+          needs.test_default_pypi.result == 'success' &&
+          needs.test_gpu_runtime.result == 'success' &&
+          needs.build_sdist.result == 'success' &&
+          needs.validate_candidates.result == 'success' &&
+          (github.event_name != 'workflow_dispatch' || !inputs.validate-only) }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.verify_release_version.outputs.build_sha }}
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - uses: actions/download-artifact@v7
+        with:
+          name: publication
+          path: prepared
+      - run: python -m pip install packaging
       - name: Determine version from sdist filename
         id: version
         run: |
-          set -- dist/*.tar.gz
+          set -- prepared/pypi/tmol-*.tar.gz
           test "$#" -eq 1
           SDIST=$(basename "$1")
           VERSION=${SDIST#tmol-}
@@ -337,9 +395,7 @@ jobs:
           body_path: ${{ steps.release_notes.outputs.path }}
           generate_release_notes: ${{ steps.release_notes.outputs.generate }}
           files: |
-            dist/*.tar.gz
-            wheels/*.whl
-            core-dist/*
+            prepared/pypi/*
             scripts/repair_cuda13_arm64_metadata.py
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -416,8 +472,12 @@ jobs:
           # Publish tmol-core and optional backends before exposing base-package extras.
           # Missing access to any project must not publish a broken base release.
           python -m twine upload --skip-existing prepared/pypi/tmol_core-*.whl prepared/pypi/tmol_core-*.tar.gz
-          python -m twine upload --skip-existing prepared/pypi/tmol_ops_*.whl
+          python -m twine upload --skip-existing prepared/pypi/tmol_native-*.whl prepared/pypi/tmol_native_cu*.whl
+          python -m twine upload --skip-existing prepared/pypi/tmol_jax_native-*.whl
+          python -m twine upload --skip-existing prepared/pypi/tmol_jax_native_cu*.whl prepared/pypi/tmol_ops_*.whl
+          python -m twine upload --skip-existing prepared/pypi/tmol_jax-*.whl prepared/pypi/tmol_jax-*.tar.gz
           python -m twine upload --skip-existing prepared/pypi/tmol-*.whl prepared/pypi/tmol-*.tar.gz
+          python -m twine upload --skip-existing prepared/pypi/tmol_torch-*.whl
 
   verify_public:
     name: Verify public PyPI installation
@@ -449,13 +509,16 @@ jobs:
           set --
           if [ "$RUNNER_OS" = Linux ]; then
             /tmp/tmol-public/bin/pip install 'torch==2.14.*' --index-url https://download.pytorch.org/whl/cpu
-            set -- "tmol-ops-cu12==$version" "tmol-ops-cu13==$version"
+            set -- "tmol-ops-cu12==$version" "tmol-ops-cu13==$version" \
+              "tmol-native-cu12==$version" "tmol-native-cu13==$version" \
+              "tmol-jax-native-cu12==$version" "tmol-jax-native-cu13==$version"
           fi
           # PyPI mirrors can list different subsets just after publication.
           # Retry only wheel discovery. Install and smoke-test exactly once.
           for attempt in {1..7}; do
             /tmp/tmol-public/bin/pip install --dry-run --no-deps --no-cache-dir \
-              --only-binary=:all: --index-url https://pypi.org/simple "tmol==$version" "tmol-core==$version" "$@" && break
+              --only-binary=:all: --index-url https://pypi.org/simple "tmol==$version" "tmol-core==$version" \
+              "tmol-native==$version" "tmol-jax-native==$version" "tmol-jax==$version" "tmol-torch==$version" "$@" && break
             if [ "$attempt" = 7 ]; then exit 1; fi
             sleep 30
           done
@@ -467,3 +530,7 @@ jobs:
           /tmp/tmol-public/bin/pip check
           /tmp/tmol-public/bin/python -I scripts/smoke_installed_package.py \
             --version "$version" --pdb "$GITHUB_WORKSPACE/tmol/tests/data/pdb/1ubq.pdb"
+          /tmp/tmol-public/bin/pip install "tmol-torch==$version" "tmol-jax==$version"
+          /tmp/tmol-public/bin/pip check
+          JAX_PLATFORMS=cpu /tmp/tmol-public/bin/python -I scripts/smoke_installed_jax.py \
+            --version "$version" --pdb "$GITHUB_WORKSPACE/tmol/tests/data/pdb/1ubq.pdb" --device cpu --also-torch --shared

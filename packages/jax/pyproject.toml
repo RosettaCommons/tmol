@@ -18,8 +18,6 @@ dependencies = [
 [project.optional-dependencies]
 cu12 = ["jax[cuda12]>=0.11.2", "tmol-jax-native-cu12==1.2.0"]
 cu13 = ["jax[cuda13]>=0.11.2", "tmol-jax-native-cu13==1.2.0"]
-native = ["tmol-jax-native==1.2.0"]
-native-cuda = ["tmol-jax-native==1.2.0"]
 
 [project.urls]
 Repository = "https://github.com/RosettaCommons/tmol"

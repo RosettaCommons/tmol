@@ -5,6 +5,13 @@ structure I/O, and native C++/CUDA kernels across the PyTorch (`tmol`) and JAX
 (`tmol_jax`) frontends via `tmol_core` and shared headers under `tmol/`. Neither
 `tmol-core` nor `tmol-jax` requires PyTorch at runtime.
 
+The 1.3 wheel layout separates portable data in `tmol-core` from native
+execution in `tmol-native` and a matching CUDA runtime when requested.
+The [release adapters](user_guide/development.md#testing-shared-runtime-wheels)
+load the same native libraries in a dual install. Some operations still
+compile shared headers into each adapter. Custom C++ and CUDA callers can
+execute prepared plans through the same-revision private interface.
+
 | Layer | Shared (`tmol_core` + native C++/CUDA headers) | Frontend (`tmol` / `tmol_jax`) |
 | --- | --- | --- |
 | Backend | `tmol_core.backend` registry (`TMOL_BACKEND`, `set_backend`, `use_backend`) | Lazy namespace dispatch |
@@ -19,8 +26,8 @@ structure I/O, and native C++/CUDA kernels across the PyTorch (`tmol`) and JAX
 ## Using the core without a frontend
 
 Install `tmol-core` for the host database, preparation and structure readers.
-The following code loads the patched chemistry and the default scoring
-parameters with neither framework installed.
+Starting in 1.3, the core wheel includes the default scoring tables.
+Load the patched chemistry and scoring parameters with neither framework installed.
 
 ```python
 from tmol_core.database import ParameterDatabase
@@ -34,13 +41,7 @@ tables = parameters.scoring.rama.rama_tables
 Treat the returned records as read-only. Torch makes independent tensor
 storage when adapting statistical tables. Its explicit directory loader
 also accepts older parameter sets containing Torch archives. Use the
-[JAX override](jax.md#install) for a separate JAX parameter directory.
-
-The shared runtime identity now covers the portable arrays, lookup tables
-and weights independently of which frontend is installed. **Regenerate
-saved EnergyTensorPlan and EnergyTensorStore data** when upgrading from
-the previous layout. A stale record fails validation even when the
-molecular inputs have stayed the same.
+[JAX override](jax.md#custom-scoring-tables) for a separate JAX parameter directory.
 
 For applications with prepared buffers, the [native execution example](user_guide/development.md#standalone-whole-pose-pilot)
 uses C++ or CUDA without Python. Molecular preparation and the private

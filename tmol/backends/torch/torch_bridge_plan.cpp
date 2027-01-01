@@ -5,13 +5,15 @@
 
 #include <tmol/backends/torch/torch_common.hh>
 #include <tmol/kernels/plan_adapter.hh>
-#include <tmol/kernels/whole_pose_plan.hh>
 #ifdef WITH_CUDA
 #include <tmol/utility/tensor/native_cuda.hh>
+#ifndef TMOL_SHARED_PLAN_CUDA
+#include <tmol/kernels/whole_pose_plan.hh>
+#endif
 #endif
 
 namespace tmol::kernels {
-#ifdef WITH_CUDA
+#if defined(WITH_CUDA) && !defined(TMOL_SHARED_PLAN_CUDA)
 decltype(execute_whole_pose_plan<Device::CPU>)
     execute_whole_pose_plan_cuda_entry;
 #endif
@@ -56,7 +58,7 @@ std::vector<tmol::native::Tensor> torch_whole_pose_plan_forward(
       "WholePosePlan supports CPU and CUDA tensors only");
   int const bits = st == tmol::native::ScalarType::Double ? 64 : 32;
 
-  uint64_t ws_bytes = whole_pose_plan_workspace_bytes(
+  uint64_t ws_bytes = plan_workspace(
       term_mask,
       poses,
       blocks,

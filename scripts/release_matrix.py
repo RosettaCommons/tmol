@@ -58,6 +58,26 @@ def linux_wheel_rows():
     return gpu_wheel_rows() + cpu_wheel_rows()
 
 
+def runtime_rows():
+    """One Python-independent library for each platform and backend."""
+    return [
+        dict(row, label=f"runtime {row['local-tag']} {row['arch']}")
+        for row in linux_wheel_rows() + macos_wheel_rows()
+        if row["python-version"] == PYTHON_VERSIONS[0]
+    ]
+
+
+def candidate_artifacts():
+    return (
+        {
+            f"wheel-cp{row['python-tag']}-{row['local-tag']}-{row['arch']}"
+            for row in linux_wheel_rows() + macos_wheel_rows()
+        }
+        | {f"wheel-runtime-{row['local-tag']}-{row['arch']}" for row in runtime_rows()}
+        | {"sdist", "core-dist"}
+    )
+
+
 def test_wheel_rows():
     result = []
     for row in linux_wheel_rows() + macos_wheel_rows():
@@ -77,14 +97,22 @@ def test_wheel_rows():
 
 
 def expected_wheel_keys():
-    return {
-        f"{row['local-tag']}:cp{row['python-tag']}:{row['arch']}"
-        for row in linux_wheel_rows() + macos_wheel_rows()
-    }
+    """Package, Python ABI and platform identify each release artifact."""
+    platforms = {p.split("_", 3)[-1]: p for p in RELEASE_PLATFORMS}
+    keys = {(name, "py3-none-any") for name in ("tmol-core", "tmol-torch", "tmol-jax")}
+    for row in linux_wheel_rows() + macos_wheel_rows():
+        py = "cp" + row["python-tag"]
+        platform = platforms[row["arch"]]
+        suffix = "" if row["local-tag"] == "cpu" else "-" + row["local-tag"]
+        keys.add((row["package"], f"{py}-{py}-{platform}"))
+        keys.add(("tmol-jax-native" + suffix, f"{py}-{py}-{platform}"))
+        keys.add(("tmol-native" + suffix, f"py3-none-{platform}"))
+    return keys
 
 
 if __name__ == "__main__":
     matrices = {
+        "runtime": runtime_rows,
         "gpu": gpu_wheel_rows,
         "linux-cpu": cpu_wheel_rows,
         "macos": macos_wheel_rows,
