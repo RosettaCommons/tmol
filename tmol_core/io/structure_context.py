@@ -955,6 +955,10 @@ def prepare_structure_context(
         input_hydrogen_names=ligand_hydrogens != "rebuild",
     )
     _check_multimodel_stereo(structure, out_db, default_db)
+    # Ligand preparation already built the ordering for this chemistry.
+    # Reuse it across contexts without caching caller-supplied overrides.
+    if isinstance(ordering, CanonicalOrdering):
+        ordering = type(ordering)._cached_for_chemdb(out_db.chemical, prepared=ordering)
     return ContextPreparation(
         structure,
         out_db,

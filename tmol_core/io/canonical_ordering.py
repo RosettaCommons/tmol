@@ -171,9 +171,14 @@ class CanonicalOrdering:
     def from_chemdb(  # noqa: C901
         cls, chemdb: PatchedChemicalDatabase
     ) -> "CanonicalOrdering":
-        return _CANONICAL_ORDERING_CACHE.get_or_create(
-            chemdb, (cls,), lambda: cls._build_from_chemdb(chemdb)
-        )
+        return cls._cached_for_chemdb(chemdb)
+
+    @classmethod
+    def _cached_for_chemdb(cls, chemdb, *, prepared=None):
+        def build():
+            return prepared if prepared is not None else cls._build_from_chemdb(chemdb)
+
+        return _CANONICAL_ORDERING_CACHE.get_or_create(chemdb, (cls,), build)
 
     @classmethod
     def _build_from_chemdb(  # noqa: C901
