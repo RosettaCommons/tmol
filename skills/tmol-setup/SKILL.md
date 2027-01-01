@@ -25,10 +25,9 @@ source builds need a C++ compiler and CUDA builds also need `nvcc`.
 1. Check Python, platform, installed frameworks and device availability.
 2. Use `tmol-core` for host preparation alone. For PyTorch use `tmol`
    from PyPI or match `tmol[cu12]` or `tmol[cu13]` to `torch.version.cuda`.
-3. Use the matrix in `docs/installation.md` for 1.3 candidates. Install
+3. Use the matrix in `docs/installation.md` to choose a frontend. Install
    `tmol-torch`, `tmol-jax` or both together, with the same CUDA extra.
-   JAX alone needs no PyTorch. Until publication use matching candidates
-   or a source build.
+   JAX alone needs no PyTorch. For unreleased changes, use a source build.
 4. For development see `docs/user_guide/development.md` for editable
    PyTorch builds and linked runtime wheels.
 

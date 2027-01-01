@@ -47,8 +47,8 @@ first. Match `torch.version.cuda` with `pip install "tmol[cu12]"` or
 `pip install "tmol[cu13]"`.
 
 **TMol 1.3** adds `tmol-torch` as an alias for `tmol` and `tmol-jax` for JAX
-without PyTorch. Until 1.3 ships, use matching candidate wheels or
-[build from source](https://rosettacommons.github.io/tmol/latest/jax.html#install).
+without PyTorch. For custom builds, see the
+[JAX source build instructions](https://rosettacommons.github.io/tmol/latest/jax.html#source-build-with-embedded-kernels).
 Pass one cell to `pip install`, for example `pip install tmol-torch tmol-jax`.
 
 | Target | PyTorch | JAX | Both |

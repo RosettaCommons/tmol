@@ -8,7 +8,7 @@ use the same native runtime for whole-pose scoring on CPU and CUDA.
 
 ## Install
 
-With a **1.3 candidate index**, run `pip install tmol-jax` for CPU.
+Run `pip install tmol-jax` for CPU.
 For CUDA, use `pip install "tmol-jax[cu12]"` or `pip install "tmol-jax[cu13]"`.
 Each CUDA extra installs the matching JAX dependencies and both CPU and
 GPU adapters. See the [installation matrix](installation.md#choosing-a-frontend-in-1-3)

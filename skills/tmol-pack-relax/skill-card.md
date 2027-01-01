@@ -41,4 +41,4 @@ of task masks, finite coordinates/scores, and relevant memory/timing metadata.
 
 ## Skill version
 
-1.2.0 (2026-12)
+1.3.0 (2026-12)

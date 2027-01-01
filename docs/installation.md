@@ -12,8 +12,8 @@ Use `pip install` or `uv pip install` in a fresh Python 3.12–3.14 environment.
 
 ## Choosing a frontend in 1.3
 
-Until 1.3 ships, use a matching candidate index or [build from source](jax.md#install).
 For CUDA with PyTorch, [install the matching PyTorch build first](#gpu-installation).
+The [JAX CUDA extras](jax.md#install) install the matching JAX dependencies.
 Pass one cell to `pip install`. For example, `pip install tmol-torch tmol-jax`
 installs both frontends on CPU.
 
