@@ -1,42 +1,30 @@
 # Development
 
-For build requirements and platform support, see {doc}`installation
-</installation>`.
+For platform support, see {doc}`installation </installation>`. For JAX alone,
+follow the [JAX source build](../jax.md#source-build-with-embedded-kernels).
 
 ## Local setup
+
+The PyTorch development build defaults to CPU. Use a C++17 compiler for
+production extensions and C++20 for tests and JIT with recent PyTorch.
+CUDA builds also need `nvcc`.
 
 ```bash
 git clone https://github.com/RosettaCommons/tmol.git
 cd tmol
-python -m pip install "torch>=2.14" "scikit-build-core>=0.10" "cmake>=3.24,<4" "pybind11>=2.12" ninja packaging build
+pip install "torch>=2.14" "scikit-build-core>=0.10" "cmake>=3.24,<4" "pybind11>=2.12" ninja packaging build
 python scripts/build_packages.py core --outdir dist/core
-python -m pip install --no-build-isolation dist/core/tmol_core-*.whl -e ".[dev]" \
+pip install --no-build-isolation dist/core/tmol_core-*.whl -e ".[dev]" \
   -Ccmake.define.TMOL_BUILD_TESTS=ON
 ```
 
 After editing `tmol_core/` or switching branches,
 [refresh the core wheel](../installation.md#refresh-the-core-wheel).
 
-Build with PyTorch 2.14+ headers. Production extensions target the stable C ABI
-in PyTorch 2.11+. Test-only and JIT extensions use the local PyTorch C++ API and
-must be rebuilt when changing that runtime.
-
-TMol locates Torch libraries/headers and pybind11 from this Python interpreter.
-It does not use TorchConfig.cmake or the unstable Torch C++ ABI for production.
-
-Requirements:
-
-- Python 3.12 or newer.
-- PyTorch 2.14+ build headers; PyTorch 2.11+ runtime.
-- A C++17 compiler (C++20 for test/JIT extensions with recent PyTorch).
-- CMake 3.24 or newer.
-- CUDA toolkit with `nvcc` for CUDA builds.
-
-CPU builds are the default. To set this explicitly:
-
-```bash
-python -m pip install --no-build-isolation -e . -Ccmake.define.TMOL_ENABLE_CUDA=OFF
-```
+TMol locates PyTorch and pybind11 through the active Python interpreter.
+Production extensions use PyTorch 2.14+ headers to target the stable C ABI
+in PyTorch 2.11+. Test-only and JIT extensions use the local PyTorch C++ API.
+Rebuild them when changing PyTorch versions.
 
 ## Build extensions
 
@@ -44,21 +32,21 @@ TMol builds extensions with CMake through `scikit-build-core`.
 
 ```bash
 # Production extensions
-python -m pip install --no-build-isolation -e .
+pip install --no-build-isolation -e .
 
 # Include test-only C++/CUDA extensions
-python -m pip install --no-build-isolation -e ".[dev]" \
+pip install --no-build-isolation -e ".[dev]" \
   -Ccmake.define.TMOL_BUILD_TESTS=ON
 
 # CUDA development build, including GPU test helpers
-python -m pip install --no-build-isolation -e ".[dev]" -Ccmake.define.TMOL_ENABLE_CUDA=ON \
+pip install --no-build-isolation -e ".[dev]" -Ccmake.define.TMOL_ENABLE_CUDA=ON \
   -Ccmake.define.TMOL_BUILD_TESTS=ON -Ccmake.define.CMAKE_CUDA_ARCHITECTURES="80;90"
 
 # Separate distribution containing only CUDA operators
-python -m pip wheel --no-build-isolation --no-deps ./packages/cu13
+pip wheel --no-build-isolation --no-deps ./packages/cu13
 
 # Control parallelism
-MAX_JOBS=4 python -m pip install --no-build-isolation -e . -Ccmake.define.TMOL_NVCC_THREADS=2
+MAX_JOBS=4 pip install --no-build-isolation -e . -Ccmake.define.TMOL_NVCC_THREADS=2
 ```
 
 Build settings:
@@ -75,10 +63,10 @@ Build settings:
 
 ## Extension loading
 
-TMol can load kernels two ways:
-
-- AOT: pre-built shared libraries bundled in the installed wheel.
-- JIT: source files compiled on first use through `torch.utils.cpp_extension`.
+PyTorch loads ahead-of-time (AOT) extensions by default. In 1.3 release
+wheels the adapters link to a [shared runtime](#testing-shared-runtime-wheels)
+installed automatically. Direct source builds embed kernels by default.
+Just-in-time (JIT) builds compile on first use through `torch.utils.cpp_extension`.
 
 Environment variables:
 
@@ -87,8 +75,7 @@ Environment variables:
 | `TMOL_USE_JIT=1` | Force JIT mode. |
 | `TMOL_JIT_FALLBACK=1` | Try AOT first, then JIT if AOT is unavailable. |
 
-JIT mode requires a source checkout and build tools. Use it while editing
-kernels; use AOT mode for installed packages.
+JIT mode requires a source checkout and build tools.
 On Linux, the JIT loader detects PyTorch's OpenMP CPU backend and propagates
 the corresponding compiler and linker flags, so `at::parallel_for` has the
 same thread behavior as the CMake-built extension. `OMP_NUM_THREADS` and
@@ -149,7 +136,7 @@ dependencies. In `/tmol_host`, run
 uv venv --seed --system-site-packages --python /usr/bin/python build/container-venv
 source build/container-venv/bin/activate
 python scripts/build_packages.py core --outdir dist/core
-python -m pip install --no-build-isolation dist/core/tmol_core-*.whl -e ".[dev]" \
+pip install --no-build-isolation dist/core/tmol_core-*.whl -e ".[dev]" \
   -Ccmake.define.TMOL_BUILD_TESTS=ON -Ccmake.define.TMOL_ENABLE_CUDA=ON
 ```
 
@@ -231,8 +218,8 @@ the same saved reference and thread settings.
 
 The 1.3 release workflow builds one runtime per platform and target, then
 links both frameworks and every Python version to those same wheels.
-The runtime ABI is private to the release. Build candidates in a fresh directory with the native build
-dependencies installed. The CPU example needs pip, build, packaging,
+The runtime ABI is private to the release. Build candidates in a fresh directory
+with the native build dependencies installed. The CPU example needs pip, build, packaging,
 setuptools, wheel, scikit-build-core, CMake, Ninja, pybind11 and the
 headers for the requested frameworks. For JAX alone skip the Torch alias
 and adapter. For Torch alone build `core` in place of `jax-python` and
@@ -264,8 +251,8 @@ environment with the matching framework builds (including JAX's CUDA extra
 for JAX on GPU), install the files from this single build together.
 
 ```bash
-python -m pip install "$out"/*.whl
-python -m pip check
+pip install "$out"/*.whl
+pip check
 ```
 
 [Verify each frontend](../installation.md#verify-the-installation) and

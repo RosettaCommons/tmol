@@ -33,7 +33,7 @@ class TmolExtensionNotBuiltError(Exception):
     def __str__(self) -> str:
         return (
             "tmol C++/CUDA extensions are not built.\n"
-            "  To use a release, run `python -m pip install tmol` outside the checkout.\n"
+            "  To use a release, run `pip install tmol` outside the checkout.\n"
             f"  {_SOURCE_BUILD}\n"
             "  For JIT builds in a checkout, set TMOL_JIT_FALLBACK=1 "
             "(requires a C++ compiler, Ninja and, for CUDA, nvcc).\n"

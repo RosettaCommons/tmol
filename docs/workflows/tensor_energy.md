@@ -203,7 +203,7 @@ reads legacy `parameters.pt` tables.
 Rebuild plans and stores whenever the runtime ID or scoring parameters change.
 Use a new store directory when the ID changes. The ID does not track custom
 parameters or `TMOL_JAX_DATABASE`. If you use that override,
-[refresh the JAX tables](../jax.md#install) and restart Python before
+[refresh the JAX tables](../jax.md#custom-scoring-tables) and restart Python before
 rebuilding. Saved plans keep the tables used at export.
 
 ## Preprocessing cookbook

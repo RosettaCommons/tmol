@@ -68,6 +68,26 @@ def test_release_requires_one_matching_backend_per_extra():
         check_links("tmol-native-cu13", "1.3.0", [Requirement("torch")])
 
 
+def test_jax_cuda_dependencies_are_opt_in_and_match_the_selected_major():
+    requirements = [
+        Requirement("jax>=0.11.2"),
+        Requirement("tmol-core==1.3.0"),
+        Requirement("tmol-jax-native==1.3.0"),
+        Requirement("jax[cuda12]>=0.11.2; extra == 'cu12'"),
+        Requirement("jax[cuda13]>=0.11.2; extra == 'cu13'"),
+        Requirement("tmol-jax-native-cu12==1.3.0; extra == 'cu12'"),
+        Requirement("tmol-jax-native-cu13==1.3.0; extra == 'cu13'"),
+    ]
+    check_links("tmol-jax", "1.3.0", requirements)
+    for broken in (
+        requirements[1:],
+        [Requirement("jax[cuda13]>=0.11.2"), *requirements[1:]],
+        [*requirements, Requirement("jax[cuda13]>=0.11.2; extra == 'cu12'")],
+    ):
+        with pytest.raises(ValueError, match="JAX"):
+            check_links("tmol-jax", "1.3.0", broken)
+
+
 def test_installed_binary_matches_repaired_artifact(tmp_path, monkeypatch):
     class Installed:
         def locate_file(self, name):

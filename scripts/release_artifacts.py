@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+from collections import Counter
 import csv
 import hashlib
 import html
@@ -73,16 +74,14 @@ def check_links(name, version, requirements):
                 else (f"{frontend[name]}-{target}", set())
             )
     if name == "tmol-jax":
-        for extra in ("native", "native-cuda"):
-            expected[f'extra == "{extra}"'] = ("tmol-jax-native", set())
-        for major in ("12", "13"):
-            if not any(
-                r.name == "jax"
-                and r.extras == {"cuda" + major}
-                and str(r.marker) == f'extra == "cu{major}"'
-                for r in requirements
-            ):
-                raise ValueError(f"missing JAX CUDA {major} extra")
+        jax = [r for r in requirements if canonicalize_name(r.name) == "jax"]
+        expected_jax = [
+            Requirement("jax>=0.11.2"),
+            Requirement("jax[cuda12]>=0.11.2; extra == 'cu12'"),
+            Requirement("jax[cuda13]>=0.11.2; extra == 'cu13'"),
+        ]
+        if Counter(jax) != Counter(expected_jax):
+            raise ValueError(f"unexpected JAX dependencies in {name}: {jax}")
     if extras != expected:
         raise ValueError(f"invalid TMol extras for {name}: {extras}")
 

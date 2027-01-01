@@ -8,63 +8,62 @@ use the same native runtime for whole-pose scoring on CPU and CUDA.
 
 ## Install
 
-Choose `tmol-jax`, `"tmol-jax[cu12]"` or `"tmol-jax[cu13]"` from the
-[installation matrix](installation.md#choosing-a-frontend-in-1-3).
-The CUDA extras select JAX's matching GPU dependencies and the native CPU
-and GPU adapters. PyTorch is optional. The
-[shared wheel build](user_guide/development.md#testing-shared-runtime-wheels)
-reproduces this layout locally.
+Run `pip install tmol-jax` for CPU.
+For CUDA, use `pip install "tmol-jax[cu12]"` or `pip install "tmol-jax[cu13]"`.
+Each CUDA extra installs the matching JAX dependencies and both CPU and
+GPU adapters. See the [installation matrix](installation.md#choosing-a-frontend-in-1-3)
+to include PyTorch or [build shared runtime wheels](user_guide/development.md#testing-shared-runtime-wheels)
+to reproduce the release layout locally.
 
 ### Source build with embedded kernels
 
-Build from the repository root with Python 3.12+ and a C++17 compiler.
-The core wheel contains the default chemistry, weights and portable arrays.
-Building and running the JAX frontend requires no PyTorch installation.
+Use Python 3.12–3.14 and a C++17 compiler. PyTorch is optional. From the
+repository root, build into an empty directory. For JAX alone, start with a
+fresh environment. For both frontends, use the environment where you built
+the PyTorch frontend from the same checkout.
 
 ```sh
-python -m pip install build "setuptools>=77" wheel "jax>=0.11.2"
+pip install build "setuptools>=77" wheel "jax>=0.11.2"
 python scripts/build_packages.py jax --outdir dist/jax
+pip install dist/jax/*.whl
 ```
 
-The native wheel requires `jaxlib` at least as new as the one that supplied
-its XLA headers. If you need JAX 0.11.2, use `jax==0.11.2` in the build
-command above. For several environments, build with the oldest JAX version
-you plan to use.
+This installs `tmol-core`, `tmol-jax` and `tmol-jax-native`. The native wheel
+requires the build's Python version and platform, and a `jaxlib` at least as
+new as the one that supplied its XLA headers. If you need JAX 0.11.2,
+build with `jax==0.11.2`.
 
-Install the three wheels together in a fresh environment for **JAX only**, or
-in your PyTorch environment for **both**. Use the same platform and Python
-version as the build environment.
+After switching branches, rebuild all three wheels. If their versions are
+unchanged and dependencies are already installed, run
+`pip install --force-reinstall --no-deps dist/jax/*.whl`, then `pip check`
+and restart Python.
+
+### CUDA source builds
+
+Use the matching CUDA toolkit and choose one of the following builds.
+Start each build with an empty output directory and the build dependencies
+above. These examples target an SM 86 GPU with CUDA 12.
+
+For development, compile CPU and CUDA kernels into a single adapter.
 
 ```sh
-python -m pip install dist/jax/tmol_core-*.whl dist/jax/tmol_jax-*.whl dist/jax/tmol_jax_native-*.whl
+python scripts/build_packages.py jax --cuda --cuda-architectures 86 --outdir dist/jax
+pip install "jax[cuda12]" dist/jax/*.whl
 ```
 
-After switching branches, rebuild all three wheels from the same checkout.
-If the version is unchanged, pip can keep the old builds. In an environment
-that already has the dependencies, add `--force-reinstall --no-deps` after
-`pip install` above, run `python -m pip check`, then restart Python.
-Use exact filenames if `dist/jax` contains multiple versions.
-
-`tmol-core` owns the data and `tmol-jax` provides the Python API. Scoring needs the
-compiled kernels in `tmol-jax-native`. For CUDA, add `--cuda` to the build
-command and install the matching JAX CUDA extra, such as `jax[cuda13]`.
-To target specific GPUs, pass `--cuda-architectures "80;90"` with `--cuda`.
-
-For a wheelhouse with separate GPU packages, build the three CPU wheels
-first, then run one matching CUDA build per toolkit. The following example
-uses CUDA 12 and targets an SM 86 GPU. Use a fresh environment and a
-wheelhouse containing just one TMol version.
+To distribute the GPU adapter separately, build it alongside the CPU wheels.
 
 ```sh
+python scripts/build_packages.py jax --outdir dist/jax
 python scripts/build_packages.py jax-native-cu12 --cuda-architectures 86 --outdir dist/jax
-python -m pip install --find-links dist/jax "tmol-jax[cu12]"
+pip install "jax[cuda12]" dist/jax/*.whl
 ```
 
-For CUDA 13 replace `cu12` with `cu13` in both commands.
-Each extra selects JAX's matching
-CUDA packages and one TMol CUDA adapter. A combined development build with
-`--cuda` already contains its adapter. Installing a second adapter raises
-an error. For published wheels, use the installation matrix above.
+For CUDA 13 use `jax[cuda13]` and, for the separate adapter, `jax-native-cu13`.
+Adjust `--cuda-architectures` for your GPUs, for example `"80;90"`.
+Installing a separate adapter alongside a combined build raises an error.
+
+### Custom scoring tables
 
 Source checkouts use `tmol_core/default` directly. To experiment with a
 private copy of the tables, export them to a separate directory.

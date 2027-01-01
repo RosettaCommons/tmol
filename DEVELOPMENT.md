@@ -6,7 +6,7 @@ builds, native extensions, tests, CI, and releases. See the
 changes, and the [development skill](skills/tmol-develop/SKILL.md) for a focused
 implementation and validation workflow.
 
-- Install from source with the `dev` extra; it includes optional ligand tools.
+- Install from source with the `dev` extra for testing and linting.
 - Run `pre-commit run --all-files` and the tests affected by your changes.
 - Pull requests run CPU tests on GitHub-hosted Linux and macOS runners.
 - Maintainers can dispatch CUDA validation with

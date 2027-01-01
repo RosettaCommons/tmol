@@ -544,11 +544,13 @@ def test_compact_neighbors_rejects_bad_metadata_shapes():
     ):
         with pytest.raises(RuntimeError, match=msg):
             bridge.build_compact_block_neighbors(xyz, args, 6.0)
+    # The stable Torch dispatcher can surface std::invalid_argument as RuntimeError.
+    invalid_argument = (ValueError, RuntimeError)
     for xyz, args in (
         (z23, [ok[0], ok[1], _int32_tensor([0, 2]), *ok[3:]]),
         (torch.zeros((300, 3)), big),
     ):
-        with pytest.raises(ValueError, match="destination index out of range"):
+        with pytest.raises(invalid_argument, match="destination index out of range"):
             bridge.build_compact_block_neighbors(xyz, args, 6.0)
     for msg, xyz, args in (
         ("rotamer coordinate offset out of range", z23[:1], ok),
@@ -568,7 +570,7 @@ def test_compact_neighbors_rejects_bad_metadata_shapes():
             [*ok[:5], _int32_tensor([-1]), ok[6]],
         ),
     ):
-        with pytest.raises(ValueError, match=msg):
+        with pytest.raises(invalid_argument, match=msg):
             bridge.build_compact_block_neighbors(xyz, args, 6.0)
     (pad_nb,) = bridge.build_compact_block_neighbors(
         torch.tensor([[2.0, 0.0, 0.0], [100.0, 0.0, 0.0]]),

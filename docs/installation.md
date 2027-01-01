@@ -1,36 +1,32 @@
 # Installation
 
-In a fresh Python 3.12–3.14 environment, choose the package for your workload.
+Use `pip install` or `uv pip install` in a fresh Python 3.12–3.14 environment.
 
-- For **PyTorch**, use `python -m pip install tmol` (or `tmol-torch`) for CPU,
-  including Apple silicon. For NVIDIA GPUs, see [GPU installation](#gpu-installation).
-- For **JAX or both frameworks**, install `tmol-jax` or both frontends from the
-  [matrix below](#choosing-a-frontend-in-1-3) (or use the
-  [JAX source build](jax.md#install)).
-- For **host preparation only**, use `python -m pip install tmol-core` and
-  [import the core directly](shared_core.md#using-the-core-without-a-frontend).
-- For **native C++ or CUDA**, build the [standalone example](user_guide/development.md#standalone-whole-pose-pilot)
+- `pip install tmol` installs the **PyTorch backend only**. It supports CPU
+  and Apple silicon Metal offload. For NVIDIA GPUs, see [GPU installation](#gpu-installation).
+- `pip install tmol-core` provides [host preparation](shared_core.md#using-the-core-without-a-frontend)
+  without PyTorch or JAX.
+- For **JAX or both frameworks**, choose a [1.3 install](#choosing-a-frontend-in-1-3).
+- For **standalone C++ or CUDA**, build the [native example](user_guide/development.md#standalone-whole-pose-pilot)
   from the same revision as the prepared inputs. The interface is private.
 
 ## Choosing a frontend in 1.3
 
-For PyTorch GPU support install a compatible PyTorch build first.
-The JAX extras install the corresponding JAX CUDA dependencies.
+For CUDA with PyTorch, [install the matching PyTorch build first](#gpu-installation).
+The [JAX CUDA extras](jax.md#install) install the matching JAX dependencies.
+Pass one cell to `pip install`. For example, `pip install tmol-torch tmol-jax`
+installs both frontends on CPU.
 
 | Target | PyTorch | JAX | Both |
 | --- | --- | --- | --- |
-| CPU | `python -m pip install tmol-torch` | `python -m pip install tmol-jax` | `python -m pip install tmol-torch tmol-jax` |
-| CUDA 12 | `python -m pip install "tmol-torch[cu12]"` | `python -m pip install "tmol-jax[cu12]"` | `python -m pip install "tmol-torch[cu12]" "tmol-jax[cu12]"` |
-| CUDA 13 | `python -m pip install "tmol-torch[cu13]"` | `python -m pip install "tmol-jax[cu13]"` | `python -m pip install "tmol-torch[cu13]" "tmol-jax[cu13]"` |
+| CPU | `tmol-torch` | `tmol-jax` | `tmol-torch tmol-jax` |
+| CUDA 12 | `"tmol-torch[cu12]"` | `"tmol-jax[cu12]"` | `"tmol-torch[cu12]" "tmol-jax[cu12]"` |
+| CUDA 13 | `"tmol-torch[cu13]"` | `"tmol-jax[cu13]"` | `"tmol-torch[cu13]" "tmol-jax[cu13]"` |
 
-Use `import tmol` for PyTorch and `import tmol_jax as tmol` for JAX.
-`tmol-torch` is an alias with no Python modules. Both frontends pull in
-matching versions of the core and shared runtime automatically. CUDA
-extras include CPU execution. Use one CUDA major per environment. Install
-or upgrade both frontends together and run `python -m pip check`.
-
-Ligand preparation and noncanonical residue parameterization need no extra
-packages.
+`tmol-torch` is an alias for `tmol`. Use `import tmol` for PyTorch and
+`import tmol_jax as tmol` for JAX. Both frontends install matching versions
+of the core and shared runtime automatically. Ligand preparation and
+noncanonical residue parameterization need no extra packages.
 
 ## Requirements
 
@@ -40,8 +36,8 @@ packages.
 - Linux `x86_64` or `aarch64` with glibc 2.28 or newer, or Apple Silicon with
   macOS 14 or newer. Native Windows and Intel Mac wheels are not provided;
   Windows users can use Linux through WSL2.
-- For GPU execution: Linux, an NVIDIA GPU with compute capability 7.5 or newer,
-  a CUDA build of the selected framework and a compatible NVIDIA driver. See
+- CUDA execution requires Linux, an NVIDIA GPU with compute capability 7.5 or
+  newer, a CUDA build of the selected framework and a compatible NVIDIA driver. See
   [driver compatibility](#cuda-driver-errors).
 
 For Python 3.11, TMol 0.3.0 remains available with AtomWorks 3.0 and Biotite 1.6.
@@ -49,50 +45,44 @@ For Python 3.11, TMol 0.3.0 remains available with AtomWorks 3.0 and Biotite 1.6
 TMol wheels include compiled kernels and need no local CUDA toolkit (`nvcc`).
 A dependency such as BioTraj can still need a C compiler if it has no wheel
 for your platform and Python version. To check before installing, run
-`python -m pip install --dry-run --only-binary=:all: tmol` in a fresh
+`pip install --dry-run --only-binary=:all: tmol` in a fresh
 environment. If pip reports a missing BioTraj wheel, use a Python version
 with a compatible wheel or install a C compiler and allow source builds.
 
 ## CPU-only PyTorch
 
-On Linux, install CPU-only PyTorch first to avoid downloading its CUDA libraries:
+On Linux, install CPU-only PyTorch first to avoid downloading its CUDA libraries.
 
 ```bash
-python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
-python -m pip install tmol
+pip install torch --index-url https://download.pytorch.org/whl/cpu
+pip install tmol
 ```
 
 ## GPU installation
 
-For JAX alone, choose the JAX column above and skip the PyTorch steps.
-For PyTorch or a combined environment, follow the steps here.
+CUDA extras include CPU support. Use one CUDA major per environment.
+For **JAX alone**, the JAX column installs the matching JAX CUDA packages
+and TMol kernels. Skip ahead to [verification](#verify-the-installation).
 
-First install CUDA-enabled PyTorch using the
-[PyTorch installation selector](https://pytorch.org/get-started/locally/).
-Choose a build supported by your NVIDIA driver, then inspect its CUDA runtime:
+For **PyTorch or both frontends**, install a [CUDA-enabled PyTorch build](https://pytorch.org/get-started/locally/)
+supported by your driver. Check which runtime PyTorch uses.
 
 ```bash
 python -c "import torch; print(torch.__version__, torch.version.cuda)"
 ```
 
-Choose the TMol extra from `torch.version.cuda`: `12.x` uses `cu12`, and `13.x`
-uses `cu13`. For example, with CUDA 13-enabled PyTorch:
-
-```bash
-python -m pip install "tmol[cu13]"
-```
-
-Use `"tmol[cu12]"` for CUDA 12. If `torch.version.cuda` is `None`, install a
-CUDA-enabled PyTorch build first. Pip does not detect your GPU or replace an
-installed CPU build of PyTorch just because a TMol GPU extra is requested.
-The CUDA version shown by `nvidia-smi` describes driver capability; it does not
-select the TMol backend. TMol selects operators using PyTorch's CUDA major.
+Match the extra to `torch.version.cuda`. Use `pip install "tmol[cu12]"` for
+`12.x` or `pip install "tmol[cu13]"` for `13.x`. To include JAX, use the
+**Both** column for that CUDA version. If the result is `None`, replace the
+CPU build of PyTorch first. A TMol extra cannot switch the installed PyTorch
+build. The version in `nvidia-smi` describes driver capability.
 
 ## Verify the installation
 
-Run `python -m pip check`, then check each installed frontend.
+Run `pip check` or `uv pip check` outside the checkout, then verify each
+installed frontend.
 
-**JAX** reports both the compiled adapter and the devices that JAX can use.
+### JAX
 
 ```python
 import jax
@@ -104,7 +94,7 @@ print(tmol_jax.__version__, tmol_jax.has_cuda(), jax.devices())
 For GPU execution, check that `tmol_jax.has_cuda()` is true and
 `jax.devices("gpu")` lists the intended device. Try [scoring with JAX](jax.md#scoring-minimization-packing-and-fastrelax).
 
-**PyTorch** reports the CUDA version and device availability separately.
+### PyTorch
 
 ```python
 import torch
@@ -145,11 +135,11 @@ Upgrade the frontends you use together, keeping the same extra. For a
 dual 1.3 installation on CUDA 13, run
 
 ```bash
-python -m pip install --upgrade "tmol-torch[cu13]" "tmol-jax[cu13]"
-python -m pip check
+pip install --upgrade "tmol-torch[cu13]" "tmol-jax[cu13]"
+pip check
 ```
 
-For PyTorch alone, `python -m pip install --upgrade "tmol[cu13]"` still works.
+For PyTorch alone, `pip install --upgrade "tmol[cu13]"` still works.
 Use a fresh environment when switching CUDA majors or returning to CPU.
 Changing extras does not remove previously installed GPU packages.
 Changing PyTorch minor does not require rebuilding TMol if it meets the
@@ -171,7 +161,7 @@ when GPU execution is required.
 ## Google Colab and notebooks
 
 Select a GPU runtime in Colab, then run the tutorial's setup cell. The shared
-bootstrap installs TMol 1.3.0 with the matching `cu12` or `cu13`
+bootstrap installs TMol 1.2.0 with the matching `cu12` or `cu13`
 extra and preserves Colab's installed PyTorch. The requirements above still
 apply. No Python- or PyTorch-specific wheel URL is needed.
 
@@ -196,18 +186,18 @@ wheel from the checkout and pass it to pip alongside the root project. If
 `dist/core` contains several versions, use the new wheel's exact filename.
 
 ```bash
-python -m pip install "torch>=2.14" "scikit-build-core>=0.10" "cmake>=3.24,<4" "pybind11>=2.12" ninja packaging build
+pip install "torch>=2.14" "scikit-build-core>=0.10" "cmake>=3.24,<4" "pybind11>=2.12" ninja packaging build
 python scripts/build_packages.py core --outdir dist/core
-python -m pip install --no-build-isolation dist/core/tmol_core-*.whl -e .
+pip install --no-build-isolation dist/core/tmol_core-*.whl -e .
 ```
 
 Build optional GPU operators with a CUDA toolkit of the requested major and
 CUDA-enabled build-time PyTorch:
 
 ```bash
-python -m pip install --no-build-isolation ./packages/cu13
+pip install --no-build-isolation ./packages/cu13
 # Or, with a CUDA 12 toolkit:
-python -m pip install --no-build-isolation ./packages/cu12
+pip install --no-build-isolation ./packages/cu12
 ```
 
 The toolkit minor need not match PyTorch's CUDA minor. See
@@ -223,8 +213,8 @@ wheel in an existing environment, run these commands from the checkout:
 
 ```bash
 python scripts/build_packages.py core --outdir dist/core
-python -m pip install --force-reinstall --no-deps dist/core/tmol_core-*.whl
-python -m pip check
+pip install --force-reinstall --no-deps dist/core/tmol_core-*.whl
+pip check
 ```
 
 <span id="linux-runtime-notes"></span>
@@ -233,10 +223,10 @@ python -m pip check
 
 ### CUDA driver errors
 
-The CUDA wheels contain compressed device code, which requires a driver from
-CUDA 12.4 or later, as well as a driver compatible with your PyTorch CUDA
-runtime. See NVIDIA's [compression restriction](https://docs.nvidia.com/cuda/cuda-compiler-driver-nvcc/#cmdoption-compress-mode).
-An older driver can expose the GPU to PyTorch but fail when TMol launches a
+The CUDA wheels contain compressed device code. Use a driver from CUDA 12.4
+or later that also supports the CUDA runtime of each installed framework.
+See NVIDIA's [compression restriction](https://docs.nvidia.com/cuda/cuda-compiler-driver-nvcc/#cmdoption-compress-mode).
+An older driver can expose the GPU to a framework but fail when TMol launches a
 kernel, for example with `device kernel image is invalid`. Update the driver
 or use a compatible system. Compatibility-library recovery on older drivers
 has not been verified.
@@ -260,14 +250,14 @@ This leaves the tensors on CUDA. Keep checking the child’s exit status.
 
 Some PyTorch builds pin NVIDIA cuSPARSELt wheels whose internal platform tag
 is `manylinux2014_sbsa` instead of `aarch64`. Installation succeeds, but
-`python -m pip check` reports that cuSPARSELt is unsupported. If you encounter
+`pip check` reports that cuSPARSELt is unsupported. If you encounter
 this error, use the metadata repair supplied with the
 [TMol release](https://github.com/RosettaCommons/tmol/releases):
 
 ```bash
 curl -fLO https://github.com/RosettaCommons/tmol/releases/download/v0.2.0/repair_cuda13_arm64_metadata.py
 python repair_cuda13_arm64_metadata.py
-python -m pip check
+pip check
 ```
 
 This deliberately versioned repair verifies known library hashes and ARM64

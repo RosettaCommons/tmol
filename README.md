@@ -36,21 +36,20 @@ in your browser without installing anything.
 
 ### Install
 
-Use Python 3.12–3.14 in a fresh environment. Both `pip install` and
-`uv pip install` work.
+Use `pip install` or `uv pip install` in a fresh Python 3.12–3.14 environment.
 
 - `pip install tmol` installs the **PyTorch backend only**.
 - `pip install tmol-core` provides [host preparation](https://rosettacommons.github.io/tmol/latest/shared_core.html#using-the-core-without-a-frontend)
   without PyTorch or JAX.
 
 For PyTorch on NVIDIA GPUs, install [CUDA-enabled PyTorch](https://pytorch.org/get-started/locally/)
-first, then run `pip install "tmol[cu12]"` or `pip install "tmol[cu13]"`
-to match `torch.version.cuda`.
+first. Match `torch.version.cuda` with `pip install "tmol[cu12]"` or
+`pip install "tmol[cu13]"`.
 
 **TMol 1.3** adds `tmol-torch` as an alias for `tmol` and `tmol-jax` for JAX
-without PyTorch. For both on CPU, run `pip install tmol-torch tmol-jax`.
-For custom builds, see the
-[JAX source build instructions](https://rosettacommons.github.io/tmol/latest/jax.html#install).
+without PyTorch. For custom builds, see the
+[JAX source build instructions](https://rosettacommons.github.io/tmol/latest/jax.html#source-build-with-embedded-kernels).
+Pass one cell to `pip install`, for example `pip install tmol-torch tmol-jax`.
 
 | Target | PyTorch | JAX | Both |
 | --- | --- | --- | --- |
@@ -58,8 +57,8 @@ For custom builds, see the
 | CUDA 12 | `"tmol-torch[cu12]"` | `"tmol-jax[cu12]"` | `"tmol-torch[cu12]" "tmol-jax[cu12]"` |
 | CUDA 13 | `"tmol-torch[cu13]"` | `"tmol-jax[cu13]"` | `"tmol-torch[cu13]" "tmol-jax[cu13]"` |
 
-GPU extras include CPU support and require a compatible NVIDIA driver.
-The 1.3 wheels select the shared runtime automatically. See the
+CUDA extras include CPU support and require a compatible NVIDIA driver.
+Both frontends install the same shared runtime automatically. See the
 [installation guide](https://rosettacommons.github.io/tmol/latest/installation.html)
 for platform requirements and verification.
 

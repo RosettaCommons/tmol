@@ -113,9 +113,15 @@ def test_derived_type_and_ordering_caches_release_temporary_databases(torch_devi
     assert derived1[0] is derived2[0] and derived1[1] is derived2[1]
     assert derived1[2] is not derived2[2]
     assert derived1[2].atom_is_real is derived2[2].atom_is_real
+    override = attr.evolve(derived1[0])
+    derived = _derived_types_for_param_db(
+        temp_db, torch_device, canonical_ordering=override
+    )
+    assert derived[0] is override and derived[1] is derived1[1]
+    assert _derived_types_for_param_db(temp_db, torch_device)[0] is derived1[0]
 
     db_ref, chem_ref = weakref.ref(temp_db), weakref.ref(temp_chem)
-    del co, derived1, derived2, temp_db, temp_chem
+    del co, derived1, derived2, derived, override, temp_db, temp_chem
     gc.collect()
     assert db_ref() is None and chem_ref() is None
     assert len(_CANONICAL_ORDERING_CACHE) >= 0 and len(_DERIVED_TYPES_CACHE) >= 0
