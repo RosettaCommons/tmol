@@ -26,10 +26,12 @@ def main():
         from jax_release_manifest import verify_installed
         import tmol_jax_native
 
-        verify_installed(json.loads(args.manifest.read_text()))
-        requirements = metadata.requires("tmol-jax-native")
-        for build in tmol_jax_native.build_info()["builds"].values():
-            assert f"jaxlib>={build['jaxlib_version']}" in requirements
+        manifest = json.loads(args.manifest.read_text())
+        verify_installed(manifest)
+        for target, build in tmol_jax_native.build_info()["builds"].items():
+            package = tmol_jax_native.library_path(target).parent.name
+            assert package in manifest["wheels"]
+            assert f"jaxlib>={build['jaxlib_version']}" in metadata.requires(package)
 
     if args.expect_no_torch:
         assert util.find_spec("torch") is None, "Torch leaked into JAX-only install"

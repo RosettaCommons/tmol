@@ -1,6 +1,7 @@
 """Package namespace, native license staging, and release-manifest contracts."""
 
 import json
+from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 import sys
 import tarfile
@@ -8,6 +9,7 @@ import tomllib
 import zipfile
 
 import pytest
+from packaging.requirements import Requirement
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -35,6 +37,91 @@ def test_frontends_require_matching_core_and_own_separate_namespaces():
     assert "ligand" not in torch["project"]["optional-dependencies"]
     deps = core["project"]["dependencies"]
     assert all("torch" not in r and "jax" not in r for r in deps)
+
+
+@pytest.mark.parametrize("frontend", ["torch", "jax", "both"])
+@pytest.mark.parametrize("extra", [None, "cu12", "cu13"])
+def test_frontend_profiles(tmp_path, frontend, extra):
+    build_packages.stage_component(ROOT, tmp_path, "torch-alias")
+    alias = tomllib.loads((tmp_path / "pyproject.toml").read_text())
+    assert alias["tool"]["setuptools"]["packages"] == []
+    base = _toml("")["project"]
+    version = base["version"]
+    jax = _toml("packages/jax/")["project"]
+
+    def dependencies(project):
+        reqs = list(project["dependencies"])
+        if extra:
+            reqs += project["optional-dependencies"][extra]
+        return [Requirement(req) for req in reqs]
+
+    if frontend in ("torch", "both"):
+        forwards = dependencies(alias["project"])
+        assert [r.name for r in forwards] == ["tmol"] * len(forwards)
+        assert all(str(r.specifier) == f"=={version}" for r in forwards)
+        assert forwards[0].extras == set()
+        assert forwards[-1].extras == ({extra} if extra else set())
+        ops = {r.name for r in dependencies(base) if r.name.startswith("tmol-ops")}
+        assert ops == ({f"tmol-ops-{extra}"} if extra else set())
+
+    if frontend in ("jax", "both"):
+        deps = dependencies(jax)
+        check_dependencies("tmol-jax", version, [str(r) for r in deps])
+        bindings = {r.name for r in deps if r.name.startswith("tmol-jax-native")}
+        expected = {"tmol-jax-native"}
+        if extra:
+            expected.add(f"tmol-jax-native-{extra}")
+        assert bindings == expected
+        assert all(
+            str(r.specifier) == f"=={version}" for r in deps if r.name in bindings
+        )
+        cuda = {e for r in deps if r.name == "jax" for e in r.extras}
+        assert cuda == ({extra.replace("cu", "cuda")} if extra else set())
+
+
+@pytest.mark.parametrize("major", ["12", "13"])
+def test_isolated_cuda_packages(tmp_path, major):
+    plugin, runtime = tmp_path / "xla", tmp_path / "runtime"
+    plugin.mkdir()
+    runtime.mkdir()
+    stage_native(ROOT, plugin, cuda_major=major)
+    build_packages.stage_component(ROOT, runtime, f"native-cu{major}")
+    package = tomllib.loads((plugin / "pyproject.toml").read_text())
+    assert package["project"]["name"] == f"tmol-jax-native-cu{major}"
+    assert (plugin / f"tmol_jax_native_cu{major}/__init__.py").exists()
+    assert not (plugin / "tmol_jax_native").exists()
+    lib = tomllib.loads((runtime / "pyproject.toml").read_text())
+    assert lib["project"]["name"] == f"tmol-native-cu{major}"
+    assert not lib["project"].get("dependencies")
+    build = lib["tool"]["scikit-build"]
+    assert build["wheel"]["install-dir"] == f"tmol_native_cu{major}"
+    assert build["cmake"]["define"]["TMOL_PLAN_CUDA_MAJOR"] == major
+
+
+def test_cuda_adapter_selection(tmp_path, monkeypatch):
+    spec = spec_from_file_location(
+        "loader", ROOT / "packages/jax-native/tmol_jax_native/__init__.py"
+    )
+    loader = module_from_spec(spec)
+    spec.loader.exec_module(loader)
+    installed = {}
+    monkeypatch.setattr(loader, "find_spec", installed.get)
+    monkeypatch.setattr(loader, "version", lambda name: "1.3")
+    assert loader.library_path("cuda") is None
+    for major in ("12", "13"):
+        name = f"tmol_jax_native_cu{major}"
+        root = tmp_path / name
+        root.mkdir()
+        installed[name] = spec_from_file_location(name, root / "__init__.py")
+        path = root / "_tmol_cuda.so"
+        path.touch()
+        if major == "12":
+            assert loader.library_path("cuda") == path
+    with pytest.raises(RuntimeError, match="only one"):
+        loader.library_path("cuda")
+    monkeypatch.setattr(loader, "version", lambda name: "1.3" if "-" in name else "1.2")
+    with pytest.raises(RuntimeError, match="versions differ"):
+        loader.library_path("cuda")
 
 
 def test_release_dependencies_use_normalized_project_names():
@@ -157,7 +244,8 @@ def test_native_license_files_and_metadata(tmp_path):
     assert "Copyright (c) Fabian Giesen, 2016" in notice
 
 
-def test_release_rejects_swapped_artifact_and_changed_native_binary(tmp_path):
+@pytest.mark.parametrize("cuda", [None, *release.CUDA_PACKAGES])
+def test_release_rejects_swapped_artifact_and_changed_native_binary(tmp_path, cuda):
     rev = "a" * 40
     build_json = json.dumps(dict(library_sha256=release.digest(b"native")))
 
@@ -171,18 +259,32 @@ def test_release_rejects_swapped_artifact_and_changed_native_binary(tmp_path):
             if pkg == "tmol_jax_native":
                 arc.writestr(f"{pkg}/_tmol_cpu.so", binary)
                 arc.writestr(f"{pkg}/build-cpu.json", build_json)
+            if pkg in release.CUDA_PACKAGES:
+                arc.writestr(f"{pkg}/_tmol_cuda.so", binary)
+                arc.writestr(f"{pkg}/build-cuda.json", build_json)
         return path
 
     wheels = {pkg: wheel(pkg) for pkg in release.PACKAGES}
+    if cuda:
+        wheels[cuda] = wheel(cuda)
     recs = {p: release.wheel_record(w, p, rev) for p, w in wheels.items()}
     manifest = dict(revision=rev, wheels=recs)
     release.verify_artifacts(manifest, wheels)
+    if cuda:
+        with pytest.raises(ValueError, match="wheel set"):
+            release.verify_artifacts(manifest, {p: wheels[p] for p in release.PACKAGES})
+        with pytest.raises(ValueError, match="at most one"):
+            release.check_packages({**recs, **dict.fromkeys(release.CUDA_PACKAGES)})
+        with pytest.raises(ValueError, match="bundled CUDA"):
+            release.check_packages(
+                dict(recs, tmol_jax_native={"libraries": {"_tmol_cuda.so": "digest"}})
+            )
     original = wheels["tmol_core"].read_bytes()
     wheel("tmol_core", "b" * 40)
     with pytest.raises(ValueError, match="source identity"):
         release.verify_artifacts(manifest, wheels)
     # Restore the exact archive, including ZIP timestamps covered by its digest.
     wheels["tmol_core"].write_bytes(original)
-    wheel("tmol_jax_native", binary=b"different")
+    wheel(cuda or "tmol_jax_native", binary=b"different")
     with pytest.raises(ValueError, match="binary digest mismatch"):
         release.verify_artifacts(manifest, wheels)

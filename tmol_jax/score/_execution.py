@@ -159,6 +159,20 @@ def restore_pytree_operands(tree, slots, template, operands):
     return tree.unflatten(restored)
 
 
+def score_and_grad(
+    scorer: RenderedScore, coords: jax.Array
+) -> tuple[jax.Array, jax.Array]:
+    """Return one energy per pose and the gradient of their sum w.r.t. coords.
+
+    Reuse a rendered whole-pose scorer with the default weighted reduction.
+    The operation can be called from within a JAX transformation.
+    """
+    energy, grad = scorer._apply(scorer.executor[2], coords)
+    if energy.shape != (coords.shape[0],):
+        raise ValueError("score_and_grad requires one energy per pose")
+    return energy, grad
+
+
 def _sum_value_and_grad(fn):
     def total(*args, **kwargs):
         energies = fn(*args, **kwargs)

@@ -11,7 +11,9 @@ from pathlib import Path
 
 def check(wheel: Path) -> None:
     with tempfile.TemporaryDirectory() as temporary, zipfile.ZipFile(wheel) as archive:
-        libraries = [name for name in archive.namelist() if name.endswith(".so")]
+        libraries = [
+            name for name in archive.namelist() if name.endswith((".so", ".dylib"))
+        ]
         if not libraries:
             raise ValueError(f"No native libraries in {wheel}")
         for name in libraries:

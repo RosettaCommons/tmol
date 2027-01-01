@@ -41,6 +41,7 @@ _LAZY_ATTRS = {
             "prepare_canonical_aa_atom37_builder",
         ),
         (".optimization", "run_cart_min run_cart_relax run_kin_min"),
+        (".score._execution", "score_and_grad"),
         (
             ".kinematics",
             "CartesianMoveMap EdgeType FoldForest MoveMap PoseStackKinematics "

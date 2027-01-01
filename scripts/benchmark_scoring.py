@@ -32,6 +32,9 @@ def parse_args():
     )
     parser.add_argument("--batches", nargs="+", type=int, default=[1, 8, 32])
     parser.add_argument("--repeats", type=int, default=50)
+    parser.add_argument(
+        "--shared-api", action="store_true", help="also measure score_and_grad"
+    )
     reference = parser.add_mutually_exclusive_group()
     reference.add_argument(
         "--save-reference", type=Path, help="save one pose and its results as .npz"
@@ -179,6 +182,8 @@ def main():
         if expected is None:
             expected = tuple(host(v)[:1].copy() for v in grad(coords))
         cases = [("energy", scorer), ("value_and_grad", grad)]
+        if args.shared_api:
+            cases.append(("score_and_grad", partial(api.score_and_grad, scorer)))
         if frontend == "torch" and cuda:
             cases.append(("value_and_grad_graph", partial(grad, use_graph=True)))
 

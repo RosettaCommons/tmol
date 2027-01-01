@@ -622,6 +622,7 @@ tmol.score.na_torsion.pucker_weights(ring: Array, temperature: Array | float) ->
 tmol.score.na_torsion.sugar_ring_atoms(block_type: Any, element_for_atom_type: Mapping[str, str]) -> list[int] | None
 [classmethod] tmol.score.terms.ScoreTermFactory.create_term_for_score_type(cls, score_type: ScoreType, param_db: ParameterDatabase, *, device: torch.device | None=None) -> EnergyTerm
 [classmethod] tmol.score.terms.ScoreTermFactory.factory_register(cls, creator: TermCreator) -> None
+tmol.score_and_grad(scorer: WholePoseScoringModule | FrozenContextScoringModule | _mps.OffloadedWholePoseScoringModule, coords: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]
 tmol.selection_gallery(atom_array: AtomArray, selections: Mapping[str, object], *, notes: Mapping[str, str] | None=None, width: int=720, height: int=420, highlight_color: str='#e83e8c') -> HTML
 tmol.set_backend(name: str) -> str
 tmol.set_named_torsions(pose_stack: PoseStack, poses: _IndexSelection, blocks: _IndexSelection, names: str | Iterable[str] | None, values: ArrayLike, fold_forest: FoldForest | None=None, *, degrees: bool=True) -> PoseStack

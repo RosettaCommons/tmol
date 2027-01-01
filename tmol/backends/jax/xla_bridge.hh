@@ -18,6 +18,7 @@
 #endif
 #ifndef TMOL_JAX_ONLY_NONBONDED
 #include <tmol/kernels/pack_kin_io_opt.hh>
+#include <tmol/kernels/plan_adapter.hh>
 #include <tmol/kernels/score_bonded.hh>
 #include <tmol/kernels/whole_pose_plan.hh>
 #endif
@@ -360,7 +361,11 @@ inline ffi::Error run_whole_pose_plan_ffi(
       const TensorRef* g = out.size() == 2 ? &out[0] : nullptr;
       auto& ws = out[out.size() - 1];
       U64 um = U64(m), uf = U64(f);
+#ifdef TMOL_SHARED_PLAN
+      run_shared_plan<kDev>(sp, in, en, g, ws, um, uf, d, p);
+#else
       execute_whole_pose_plan<kDev>(sp, in, en, g, ws, um, uf, d, p);
+#endif
     });
   });
 }

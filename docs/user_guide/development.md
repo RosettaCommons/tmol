@@ -192,6 +192,57 @@ CUDA packing draws phase seeds through Torch's public dispatcher rather than
 accessing `CUDAGeneratorImpl`; fixed seeds remain reproducible, but trajectories
 can differ from releases before this refactor.
 
+### Standalone whole-pose pilot
+
+The private C interface in `native/plan.h` executes a trusted prepared
+whole-pose plan. It does not prepare a topology or define a stable file
+format. Generate a fixture once from the same revision using an existing
+CPU Torch installation, then run a C++ client without a Python runtime.
+
+```bash
+TMOL_MPS_OFFLOAD=0 python -m tests.native.prepare_fixture /tmp/tmol-ubq.bin
+cmake -S native -B build/plan -DCMAKE_BUILD_TYPE=Release \
+  -DTMOL_PLAN_FIXTURE=/tmp/tmol-ubq.bin
+cmake --build build/plan
+ctest --test-dir build/plan -V
+```
+
+For CUDA configure a separate build directory with `-DTMOL_PLAN_CUDA=ON`
+and an explicit target such as `-DCMAKE_CUDA_ARCHITECTURES=86`. The client
+uploads constants once. It borrows inputs and uses caller-owned outputs,
+scratch and a nondefault stream. Keep all buffers alive until completion.
+Use one plan and scratch allocation per concurrent call. The test changes
+coordinates and checks an energy, a gradient and CUDA graph replay. This
+is a host entry point for enqueuing kernels on a stream.
+
+To compare both adapters against this library in a local development
+build, pass the absolute path to the matching library as the CMake cache
+variable `TMOL_PLAN_CPU_LIBRARY` or `TMOL_PLAN_CUDA_LIBRARY` for Torch,
+and as the corresponding environment variable for the JAX native build.
+The adapter passes its current executor or stream into the same scoring
+implementation as the standalone client. These experimental adapters have
+local runtime search paths. Keep them out of release artifacts. Unset the
+variables and clear the corresponding CMake cache entries for ordinary
+builds. Verify the loaded library paths and compare
+`scripts/benchmark_scoring.py --shared-api` with the original build using
+the same saved reference and thread settings.
+
+### Local component wheels
+
+Run `python scripts/build_packages.py torch-alias` to build a metadata-only
+`tmol-torch` that forwards to this version of `tmol`, including `cu12` and
+`cu13`. The import stays `tmol`. For a Torch-free install see
+{doc}`the JAX wheel instructions </jax>`. The `jax-native-cu12` and
+`jax-native-cu13` targets build distinct CUDA adapters. Use the toolkit
+matching the target and specify `--cuda-architectures`. Build a single
+`jax-native` CPU wheel for both GPU profiles. Install only one CUDA major
+in a given environment.
+
+The experimental `native`, `native-cu12` and `native-cu13` targets build
+platform wheels containing only the whole-pose library, provenance and
+license files. Default adapter builds still embed their kernels. The
+publication workflow does not distribute these pilot wheels.
+
 ## Releasing
 
 Versioned wheel and sdist publication happens from `v*` tags. The tag version

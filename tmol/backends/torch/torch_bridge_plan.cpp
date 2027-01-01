@@ -4,6 +4,7 @@
 #include <vector>
 
 #include <tmol/backends/torch/torch_common.hh>
+#include <tmol/kernels/plan_adapter.hh>
 #include <tmol/kernels/whole_pose_plan.hh>
 #ifdef WITH_CUDA
 #include <tmol/utility/tensor/native_cuda.hh>
@@ -105,7 +106,11 @@ std::vector<tmol::native::Tensor> torch_whole_pose_plan_forward(
   if (is_cuda) {
 #ifdef WITH_CUDA
     tmol::native::CUDAGuard guard(coords.device());
+#ifdef TMOL_SHARED_PLAN_CUDA
+    run(run_shared_plan<Device::CUDA>,
+#else
     run(execute_whole_pose_plan_cuda_entry,
+#endif
         tmol::native::current_cuda_stream());
     C10_CUDA_KERNEL_LAUNCH_CHECK();
 #else
@@ -113,7 +118,11 @@ std::vector<tmol::native::Tensor> torch_whole_pose_plan_forward(
 #endif
   } else {
     tmol::torch_bridge::TorchParallelScope scope;
+#ifdef TMOL_SHARED_PLAN_CPU
+    run(run_shared_plan<Device::CPU>, nullptr);
+#else
     run(execute_whole_pose_plan<Device::CPU>, nullptr);
+#endif
   }
 
   if (compute_grad) return {energy, grad};

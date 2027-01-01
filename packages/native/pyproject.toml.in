@@ -1,0 +1,24 @@
+[build-system]
+requires = ["scikit-build-core>=0.12"]
+build-backend = "scikit_build_core.build"
+
+[project]
+name = "@NAME@"
+version = "@VERSION@"
+description = "Private TMol whole-pose runtime prototype"
+requires-python = ">=3.12"
+license = "BSD-3-Clause AND Apache-2.0 AND MPL-2.0 AND BSD-2-Clause AND 0BSD"
+license-files = ["LICENSE", "NOTICE", "licenses/**/*"]
+
+[tool.scikit-build]
+cmake.version = ">=3.24,<4"
+cmake.source-dir = "native"
+cmake.build-type = "Release"
+wheel.packages = []
+wheel.py-api = "py3"
+wheel.install-dir = "@MODULE@"
+
+[tool.scikit-build.cmake.define]
+BUILD_TESTING = "OFF"
+TMOL_PLAN_CUDA = "@CUDA@"
+TMOL_PLAN_CUDA_MAJOR = "@MAJOR@"
