@@ -14,18 +14,19 @@ _hbond_global_param_dict = dict(
     hb_sp3_softmax_fade=2.5,
     threshold_distance=6.0,
 )
-
+# Final 3.0 is maximum H-A distance; the point kernel does not prune neighbors.
 _global_param_table = numpy.array(
-    [
-        _hbond_global_param_dict["hb_sp2_range_span"],
-        _hbond_global_param_dict["hb_sp2_BAH180_rise"],
-        _hbond_global_param_dict["hb_sp2_outer_width"],
-        _hbond_global_param_dict["hb_sp3_softmax_fade"],
-        _hbond_global_param_dict["threshold_distance"],
-        3.0,  # maximum H-A distance; the point kernel does not prune neighbors
-    ],
-    dtype=numpy.float64,
+    [*_hbond_global_param_dict.values(), 3.0], dtype=numpy.float64
 )
+_HYBRIDIZATION_EXPECTED = [("sp2", -2.40), ("sp3", -2.00), ("ring", -2.17)]
+
+
+def _t(t):
+    return torch.tensor(t).to(dtype=torch.double)
+
+
+def _tg(t):
+    return _t(t).requires_grad_(True)
 
 
 def poly_from_lists(coeffs, range, bounds):
@@ -320,36 +321,23 @@ def ring_params(compiled):
 
 
 def hbsc_subset(params):
-    return dict(
-        D=params["D"],
-        H=params["H"],
-        A=params["A"],
-        B=params["B"],
-        B0=params["B0"],
-        pair_params=params["pair_params"],
-        polynomials=params["polynomials"],
-        global_params=params["global_params"],
-    )
+    return {
+        k: params[k] for k in "D H A B B0 pair_params polynomials global_params".split()
+    }
 
 
-@pytest.mark.parametrize(
-    "hybridization,expected", [("sp2", -2.40), ("sp3", -2.00), ("ring", -2.17)]
-)
+@pytest.mark.parametrize("hybridization,expected", _HYBRIDIZATION_EXPECTED)
 def test_hbond_point_scores(compiled, request, hybridization, expected):
     params = hbsc_subset(request.getfixturevalue(f"{hybridization}_params"))
     assert compiled.hbond_score_V_dV(**params)[0] == approx(expected, abs=0.01)
 
 
-@pytest.mark.parametrize(
-    "hybridization,expected", [("sp2", -2.40), ("sp3", -2.00), ("ring", -2.17)]
-)
+@pytest.mark.parametrize("hybridization,expected", _HYBRIDIZATION_EXPECTED)
 def test_hbond_point_scores_gradcheck(compiled, request, hybridization, expected):
     params = hbsc_subset(request.getfixturevalue(f"{hybridization}_params"))
     args = tuple(
         torch.tensor(
-            value,
-            dtype=torch.double,
-            requires_grad=name in ("D", "H", "A", "B", "B0"),
+            value, dtype=torch.double, requires_grad=name in ("D", "H", "A", "B", "B0")
         )
         for name, value in params.items()
     )
@@ -359,73 +347,42 @@ def test_hbond_point_scores_gradcheck(compiled, request, hybridization, expected
 
 
 def test_AH_dist_gradcheck(compiled, sp2_params, sp3_params, ring_params):
-    def _t(t):
-        return torch.tensor(t).to(dtype=torch.double)
-
+    op = VectorizedOp(compiled.AH_dist_V_dV)
     for params in (sp2_params, sp3_params, ring_params):
-        A = _t([[0.1, 0.1, v] for v in torch.arange(0, 3, 0.1)])
-        H = _t([0, 0, 0])
-
-        gradcheck(
-            VectorizedOp(compiled.AH_dist_V_dV),
-            (A.requires_grad_(True), H.requires_grad_(True), _t(params["AHdist_poly"])),
-        )
+        A = _tg([[0.1, 0.1, v] for v in torch.arange(0, 3, 0.1)])
+        gradcheck(op, (A, _tg([0, 0, 0]), _t(params["AHdist_poly"])))
 
 
 def test_AHD_angle_gradcheck(compiled, sp2_params, sp3_params, ring_params):
-    def _t(t):
-        return torch.tensor(t).to(dtype=torch.double)
-
+    op = VectorizedOp(compiled.AHD_angle_V_dV)
     for params in (sp2_params, sp3_params, ring_params):
-        gradcheck(
-            VectorizedOp(compiled.AHD_angle_V_dV),
-            (
-                _t(params["A"]).requires_grad_(True),
-                _t(params["H"]).requires_grad_(True),
-                _t(params["D"]).requires_grad_(True),
-                _t(params["cosAHD_poly"]),
-            ),
-        )
+        args = (*(_tg(params[k]) for k in ("A", "H", "D")), _t(params["cosAHD_poly"]))
+        gradcheck(op, args)
 
 
 def test_BAH_angle_gradcheck(compiled, sp2_params, sp3_params, ring_params):
-    def _t(t):
-        return torch.tensor(t).to(dtype=torch.double)
-
+    op = VectorizedOp(compiled.BAH_angle_V_dV)
     for params in (sp2_params, sp3_params, ring_params):
-        gradcheck(
-            VectorizedOp(compiled.BAH_angle_V_dV),
-            (
-                _t(params["B"]).requires_grad_(True),
-                _t(params["B0"]).requires_grad_(True),
-                _t(params["A"]).requires_grad_(True),
-                _t(params["H"]).requires_grad_(True),
-                _t(params["acceptor_hybridization"]).to(dtype=torch.int32),
-                _t(params["cosBAH_poly"]),
-                _t(params["hb_sp3_softmax_fade"]),
-            ),
+        args = (
+            *(_tg(params[k]) for k in ("B", "B0", "A", "H")),
+            _t(params["acceptor_hybridization"]).to(dtype=torch.int32),
+            _t(params["cosBAH_poly"]),
+            _t(params["hb_sp3_softmax_fade"]),
         )
+        gradcheck(op, args)
 
 
 def test_sp2_chi_energy_gradcheck(compiled, sp2_params):
     from tmol.tests.score.common.geom import dihedral_angle_V
 
-    def _t(t):
-        return torch.tensor(t).to(dtype=torch.double)
-
-    chi = dihedral_angle_V(
-        sp2_params["B0"], sp2_params["B"], sp2_params["A"], sp2_params["H"]
+    chi = dihedral_angle_V(*(sp2_params[k] for k in ("B0", "B", "A", "H")))
+    tail = tuple(
+        _t(sp2_params[k])
+        for k in ("hb_sp2_BAH180_rise", "hb_sp2_range_span", "hb_sp2_outer_width")
     )
-
+    op = VectorizedOp(compiled.sp2chi_energy_V_dV)
     for ang in list(numpy.linspace(0.1, numpy.pi, 16, endpoint=False)):
-        params = (
-            _t(ang).requires_grad_(True),
-            _t(chi).requires_grad_(True),
-            _t(sp2_params["hb_sp2_BAH180_rise"]),
-            _t(sp2_params["hb_sp2_range_span"]),
-            _t(sp2_params["hb_sp2_outer_width"]),
-        )
-        gradcheck(VectorizedOp(compiled.sp2chi_energy_V_dV), params, eps=1e-2)
+        gradcheck(op, (_tg(ang), _tg(chi), *tail), eps=1e-2)
 
 
 @pytest.mark.parametrize(
@@ -435,8 +392,7 @@ def test_collapsed_geometry(compiled, sp2_params, site, coincident):
     params = hbsc_subset(sp2_params)
     params[site] = params[coincident]
     energy, *gradient = compiled.hbond_score_V_dV(**params)
-    assert numpy.isfinite(energy)
-    assert numpy.isfinite(gradient).all()
+    assert numpy.isfinite(energy) and numpy.isfinite(gradient).all()
     numpy.testing.assert_allclose(numpy.sum(gradient, axis=0), 0, atol=1e-12)
 
 
@@ -444,7 +400,5 @@ def test_collinear_sp2_keeps_radial_force(compiled, sp2_params):
     params = hbsc_subset(sp2_params)
     params.update(D=[3, 0, 0], H=[2, 0, 0], A=[0, 0, 0], B=[-1, 0, 0], B0=[-2, 0, 0])
     energy, *gradient = compiled.hbond_score_V_dV(**params)
-    assert energy < 0
-    assert numpy.isfinite(gradient).all()
-    assert gradient[1][0] != 0
+    assert energy < 0 and numpy.isfinite(gradient).all() and gradient[1][0] != 0
     numpy.testing.assert_array_equal(numpy.asarray(gradient)[:, 1:], 0)

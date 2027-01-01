@@ -12,9 +12,7 @@
 #include <tmol/utility/portable/device.hh>
 #include <tmol/utility/portable/metal_view.hh>
 
-namespace tmol {
-namespace pack {
-namespace compiled {
+namespace tmol::pack::compiled {
 
 template <
     template <typename, int> class View,
@@ -54,32 +52,33 @@ struct InteractionGraphEntryCtxT {
 
   template <typename F>
   TMOL_HOST_DEVICE_FUNC void visit_views(F f) {
-    f(sparse_inds);
-    f(sparse_energies);
-    f(block_ind_for_rot);
-    f(orig_block_to_molten);
-    f(rot_offset_for_block);
-    f(rotamer_for_nonmolten_block);
-    f(n_bc_rots_for_molten_block);
-    f(bc_rot_offset_for_molten_block);
-    f(neighbor_row_offsets);
-    f(neighbor_blocks);
-    f(neighbor_chunk_offset_offsets);
-    f(neighbor_chunk_bitset_offsets);
-    f(chunk_offsets);
-    f(block_adjacency);
-    f(chunk_adjacency);
-    f(bg_bg_energies);
-    f(energy1b);
-    f(energy2b);
+    ig_visit_fields(
+        f,
+        sparse_inds,
+        sparse_energies,
+        block_ind_for_rot,
+        orig_block_to_molten,
+        rot_offset_for_block,
+        rotamer_for_nonmolten_block,
+        n_bc_rots_for_molten_block,
+        bc_rot_offset_for_molten_block,
+        neighbor_row_offsets,
+        neighbor_blocks,
+        neighbor_chunk_offset_offsets,
+        neighbor_chunk_bitset_offsets,
+        chunk_offsets,
+        block_adjacency,
+        chunk_adjacency,
+        bg_bg_energies,
+        energy1b,
+        energy2b);
   }
 
   enum { n_views = 18 };
   // Launch scalars in the order the host writes and the shader reads.
   template <typename F>
   TMOL_HOST_DEVICE_FUNC void visit_scalars(F f) {
-    f(chunk_size);
-    f(max_n_molten_blocks);
+    ig_visit_fields(f, chunk_size, max_n_molten_blocks);
   }
 };
 
@@ -93,75 +92,84 @@ TMOL_HOST_DEVICE_FUNC int64_t ig_find_neighbor_edge(
       neighbor);
 }
 
+// Resolve one endpoint identically in all three passes. Background blocks
+// have no chunk or compact index, so defer those lookups until needed.
+struct IgEndpoint {
+  int rot, block;
+  int64_t molten;
+  TMOL_HOST_DEVICE_FUNC bool distinct_molten(IgEndpoint y) const {
+    return molten >= 0 && y.molten >= 0 && molten != y.molten;
+  }
+  template <class Ctx>
+  TMOL_HOST_DEVICE_FUNC bool active(TMOL_THREAD Ctx const& c, int pose) const {
+    return molten >= 0 || rot == c.rotamer_for_nonmolten_block[pose][block];
+  }
+  template <class Ctx>
+  TMOL_HOST_DEVICE_FUNC int64_t
+  edge(TMOL_THREAD Ctx const& c, int pose, IgEndpoint y) const {
+    return ig_find_neighbor_edge(c, pose, int(molten), int(y.molten));
+  }
+
+  template <typename Ctx>
+  TMOL_HOST_DEVICE_FUNC IgChunk
+  chunk(TMOL_THREAD Ctx const& c, int pose) const {
+    return ig_chunk(
+        int(rot - c.rot_offset_for_block[pose][block]),
+        int(c.n_bc_rots_for_molten_block[pose][molten]),
+        c.chunk_size);
+  }
+  template <typename Ctx>
+  TMOL_HOST_DEVICE_FUNC int64_t
+  compact(TMOL_THREAD Ctx const& c, int pose) const {
+    return c.bc_rot_offset_for_molten_block[pose][molten] + rot
+           - c.rot_offset_for_block[pose][block];
+  }
+};
+
+template <typename Ctx>
+TMOL_HOST_DEVICE_FUNC IgEndpoint
+ig_endpoint(TMOL_THREAD Ctx const& c, int pose, int index, int row) {
+  int const rot = c.sparse_inds[row][index], block = c.block_ind_for_rot[rot];
+  return {rot, block, c.orig_block_to_molten[pose][block]};
+}
+
+template <class Ops, class Words>
+TMOL_HOST_DEVICE_FUNC void ig_set_bit(Words words, int64_t start, int64_t bit) {
+  Ops::bitwise_or(
+      words[start + bit / 32], int32_t(uint32_t(1) << int(bit % 32)));
+}
+
 // Pass one: mark the two molten blocks of this entry adjacent.
-template <
-    template <tmol::Device> class DeviceDispatch,
-    tmol::Device D,
-    typename Ctx>
+template <template <Device> class Ops, Device D, class Ctx>
 TMOL_HOST_DEVICE_FUNC void ig_note_block_pair(
     TMOL_THREAD Ctx const& ctx, int index) {
   int const pose = ctx.sparse_inds[0][index];
-  int const rot1 = ctx.sparse_inds[1][index];
-  int const rot2 = ctx.sparse_inds[2][index];
-  int const block1 = ctx.block_ind_for_rot[rot1];
-  int const block2 = ctx.block_ind_for_rot[rot2];
-  int64_t const molten1 = ctx.orig_block_to_molten[pose][block1];
-  int64_t const molten2 = ctx.orig_block_to_molten[pose][block2];
-  if (molten1 < 0 || molten2 < 0 || molten1 == molten2) {
-    return;
-  }
-  int const word2 = int(molten2 / 32);
-  int const word1 = int(molten1 / 32);
-  int32_t const mask2 = int32_t(uint32_t(1) << int(molten2 % 32));
-  int32_t const mask1 = int32_t(uint32_t(1) << int(molten1 % 32));
-  DeviceDispatch<D>::bitwise_or(
-      ctx.block_adjacency[pose][molten1][word2], mask2);
-  DeviceDispatch<D>::bitwise_or(
-      ctx.block_adjacency[pose][molten2][word1], mask1);
+  auto const x = ig_endpoint(ctx, pose, index, 1);
+  auto const y = ig_endpoint(ctx, pose, index, 2);
+  if (!x.distinct_molten(y)) return;
+  ig_set_bit<Ops<D>>(ctx.block_adjacency[pose][x.molten], 0, y.molten);
+  ig_set_bit<Ops<D>>(ctx.block_adjacency[pose][y.molten], 0, x.molten);
 }
 
 // Pass two: mark the rotamer-chunk pair of this entry occupied, in both
 // directions of its block edge.
-template <
-    template <tmol::Device> class DeviceDispatch,
-    tmol::Device D,
-    typename Ctx>
+template <template <Device> class Ops, Device D, class Ctx>
 TMOL_HOST_DEVICE_FUNC void ig_note_chunk_pair(
     TMOL_THREAD Ctx const& ctx, int index) {
   int const pose = ctx.sparse_inds[0][index];
-  int const rot1 = ctx.sparse_inds[1][index];
-  int const rot2 = ctx.sparse_inds[2][index];
-  int const block1 = ctx.block_ind_for_rot[rot1];
-  int const block2 = ctx.block_ind_for_rot[rot2];
-  int64_t const molten1 = ctx.orig_block_to_molten[pose][block1];
-  int64_t const molten2 = ctx.orig_block_to_molten[pose][block2];
-  if (molten1 < 0 || molten2 < 0 || molten1 == molten2) {
-    return;
-  }
-  auto const a = ig_chunk(
-      int(rot1 - ctx.rot_offset_for_block[pose][block1]),
-      int(ctx.n_bc_rots_for_molten_block[pose][molten1]),
-      ctx.chunk_size);
-  auto const b = ig_chunk(
-      int(rot2 - ctx.rot_offset_for_block[pose][block2]),
-      int(ctx.n_bc_rots_for_molten_block[pose][molten2]),
-      ctx.chunk_size);
-  int64_t const edge12 =
-      ig_find_neighbor_edge(ctx, pose, int(molten1), int(molten2));
-  int64_t const edge21 =
-      ig_find_neighbor_edge(ctx, pose, int(molten2), int(molten1));
-  int64_t const bit12 = a.pair(b);
-  int64_t const bit21 = b.pair(a);
-  int32_t const mask12 = int32_t(uint32_t(1) << int(bit12 % 32));
-  int32_t const mask21 = int32_t(uint32_t(1) << int(bit21 % 32));
-  DeviceDispatch<D>::bitwise_or(
-      ctx.chunk_adjacency
-          [ctx.neighbor_chunk_bitset_offsets[edge12] + bit12 / 32],
-      mask12);
-  DeviceDispatch<D>::bitwise_or(
-      ctx.chunk_adjacency
-          [ctx.neighbor_chunk_bitset_offsets[edge21] + bit21 / 32],
-      mask21);
+  auto const x = ig_endpoint(ctx, pose, index, 1);
+  auto const y = ig_endpoint(ctx, pose, index, 2);
+  if (!x.distinct_molten(y)) return;
+  auto const a = x.chunk(ctx, pose), b = y.chunk(ctx, pose);
+  auto const edge12 = x.edge(ctx, pose, y), edge21 = y.edge(ctx, pose, x);
+  ig_set_bit<Ops<D>>(
+      ctx.chunk_adjacency,
+      ctx.neighbor_chunk_bitset_offsets[edge12],
+      a.pair(b));
+  ig_set_bit<Ops<D>>(
+      ctx.chunk_adjacency,
+      ctx.neighbor_chunk_bitset_offsets[edge21],
+      b.pair(a));
 }
 
 // Pass three: add this entry's energy where it belongs -- the background
@@ -174,62 +182,21 @@ TMOL_HOST_DEVICE_FUNC void ig_accumulate_entry(
   Accum const energy = Accum(ctx.sparse_energies[index]);
   if (energy == 0) return;
   int const pose = ctx.sparse_inds[0][index];
-  int const rot1 = ctx.sparse_inds[1][index];
-  int const rot2 = ctx.sparse_inds[2][index];
-  int const block1 = ctx.block_ind_for_rot[rot1];
-  int const block2 = ctx.block_ind_for_rot[rot2];
-  int64_t const molten1 = ctx.orig_block_to_molten[pose][block1];
-  int64_t const molten2 = ctx.orig_block_to_molten[pose][block2];
-  bool const kept_block1 = molten1 >= 0;
-  bool const kept_block2 = molten2 >= 0;
-
-  if (!kept_block1 && !kept_block2) {
-    if (rot1 == ctx.rotamer_for_nonmolten_block[pose][block1]
-        && rot2 == ctx.rotamer_for_nonmolten_block[pose][block2]) {
-      accumulate<D, Accum>::add(ctx.bg_bg_energies[pose], energy);
-    }
+  auto const x = ig_endpoint(ctx, pose, index, 1);
+  auto const y = ig_endpoint(ctx, pose, index, 2);
+  if (!x.active(ctx, pose) || !y.active(ctx, pose)) return;
+  if (x.molten < 0 && y.molten < 0) {
+    accumulate<D, Accum>::add(ctx.bg_bg_energies[pose], energy);
     return;
   }
-
-  int64_t bc_rot1 = -1;
-  int64_t bc_rot2 = -1;
-  if (kept_block1) {
-    bc_rot1 = ctx.bc_rot_offset_for_molten_block[pose][molten1] + rot1
-              - ctx.rot_offset_for_block[pose][block1];
-  }
-  if (kept_block2) {
-    bc_rot2 = ctx.bc_rot_offset_for_molten_block[pose][molten2] + rot2
-              - ctx.rot_offset_for_block[pose][block2];
-  }
-  if (!kept_block1) {
-    if (rot1 == ctx.rotamer_for_nonmolten_block[pose][block1]) {
-      accumulate<D, Accum>::add(ctx.energy1b[bc_rot2], energy);
-    }
+  if (x.molten < 0 || y.molten < 0 || x.block == y.block) {
+    auto const rot =
+        x.molten >= 0 ? x.compact(ctx, pose) : y.compact(ctx, pose);
+    accumulate<D, Accum>::add(ctx.energy1b[rot], energy);
     return;
   }
-  if (!kept_block2) {
-    if (rot2 == ctx.rotamer_for_nonmolten_block[pose][block2]) {
-      accumulate<D, Accum>::add(ctx.energy1b[bc_rot1], energy);
-    }
-    return;
-  }
-  if (block1 == block2) {
-    accumulate<D, Accum>::add(ctx.energy1b[bc_rot1], energy);
-    return;
-  }
-
-  auto const a = ig_chunk(
-      int(rot1 - ctx.rot_offset_for_block[pose][block1]),
-      int(ctx.n_bc_rots_for_molten_block[pose][molten1]),
-      ctx.chunk_size);
-  auto const b = ig_chunk(
-      int(rot2 - ctx.rot_offset_for_block[pose][block2]),
-      int(ctx.n_bc_rots_for_molten_block[pose][molten2]),
-      ctx.chunk_size);
-  int64_t const edge12 =
-      ig_find_neighbor_edge(ctx, pose, int(molten1), int(molten2));
-  int64_t const edge21 =
-      ig_find_neighbor_edge(ctx, pose, int(molten2), int(molten1));
+  auto const a = x.chunk(ctx, pose), b = y.chunk(ctx, pose);
+  auto const edge12 = x.edge(ctx, pose, y), edge21 = y.edge(ctx, pose, x);
   int64_t const offset12 =
       ctx.chunk_offsets[ctx.neighbor_chunk_offset_offsets[edge12] + a.pair(b)];
   int64_t const offset21 =
@@ -238,6 +205,4 @@ TMOL_HOST_DEVICE_FUNC void ig_accumulate_entry(
   accumulate<D, Accum>::add(ctx.energy2b[offset21 + b.entry(a)], energy);
 }
 
-}  // namespace compiled
-}  // namespace pack
-}  // namespace tmol
+}  // namespace tmol::pack::compiled

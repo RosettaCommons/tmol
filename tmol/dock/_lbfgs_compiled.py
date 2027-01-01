@@ -5,11 +5,7 @@ from tmol._load_ext import _load_ops
 _ops = _load_ops(
     __name__,
     __file__,
-    [
-        "lbfgs_compiled.ops.cpp",
-        "lbfgs_compiled.cpu.cpp",
-        "lbfgs_compiled.cuda.cu",
-    ],
+    ["lbfgs_compiled.ops.cpp", "lbfgs_compiled.cpu.cpp", "lbfgs_compiled.cuda.cu"],
     "tmol_dock",
 )
 

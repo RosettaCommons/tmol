@@ -1,70 +1,87 @@
 """Ligand preparation implementation for tmol.
 
-This module contains the concrete preparation pipeline implementation.
-`tmol_core.ligand.__init__` re-exports the public API from here.
+Concrete preparation pipeline; ``tmol_core.ligand.__init__`` re-exports the public API.
 """
 
-from tmol_core.chemical.default import default_patched_chemical_database
-
+from collections import OrderedDict
+from collections.abc import Callable
+from copy import deepcopy
+from dataclasses import replace
 import hashlib
 import itertools
 import logging
+import math
 import sys
 import threading
-from collections import OrderedDict
-from collections.abc import Callable
-from dataclasses import replace
 from typing import Optional
 
 import attr
-from atomworks.constants import METAL_ELEMENTS
-
 import biotite.structure as struc
 import numpy as np
+from atomworks.constants import METAL_ELEMENTS
 from rdkit import Chem
+from rdkit.Chem import AllChem
 
-from tmol_core.database.context import ParameterDatabase
 from tmol_core.chemical import AtomAlias
-from tmol_core.chemical.ideal_coords import full_ideal_coords
 from tmol_core.chemical.constants import CONJUGATION_PREFIX
+from tmol_core.chemical.default import default_patched_chemical_database
+from tmol_core.chemical.ideal_coords import full_ideal_coords
+from tmol_core.database.context import ParameterDatabase
+from tmol_core.io import protonation_input as _pi
+from tmol_core.io.extended import _rigid_transform
+from tmol_core.io.protonation_input import PROTONATION_VARIANT
 from tmol_core.io.canonical_ordering import CanonicalOrdering
-from tmol_core.io.protonation_input import (
-    PROTONATION_VARIANT,
-    _bonded_out,
-    _database_forms,
-    _hydrogen_names_by_parent,
-    _hydrogens_by_parent,
-    _with_atomworks_hydrogens,
+from tmol_core.ligand import (
+    _atom_typing,
+    _conformer_generation,
+    _conjugation_patches as conjugation,
+    _detect,
+    _generated_geometry,
+    _numpy_conformer,
+    _polymer_profile as polymer,
+    _rdkit_backend,
+    _registry,
+    _residue_builder,
 )
 from tmol_core.ligand._atom_typing import AtomTypeAssignment, _assign_tmol_atom_types
 from tmol_core.ligand._detect import (
     NonStandardResidueInfo,
-    _FORMAL_CHARGE_SPECIFIED_ANNOTATION,
-    _detect_nonstandard_residues,
-    _ff_minimization_fingerprint,
-    _is_polymer_linking_component_type,
-    _with_resolved_coordinates,
     nonstandard_residue_info_from_smiles_via_mol2,
 )
-from tmol_core.ligand._conjugation_patches import _charges_for_database_residue
-from tmol_core.ligand._graph_utils import _atom_type_elements
+from tmol_core.ligand._graph_utils import _HYDROGEN_ELEMENTS, _atom_type_elements
 from tmol_core.ligand._input_repair import _deprotonate_overprotonated_oxyacids
-from tmol_core.ligand._registry import (
-    LigandPreparation,
-    _build_cartbonded_params,
-    _inject_ligand_preparations,
-    _rebuild_canonical_ordering,
-    _collect_new_atom_types,
-)
 from tmol_core.ligand._mol3d import _authoritative_charges_by_index
-from tmol_core.ligand._residue_builder import _build_residue_type
-from tmol_core.ligand._structure_to_smiles import ligand_smiles_from_atom_array
+from tmol_core.ligand._prep_cache import _cache_path, _load, _store
 from tmol_core.ligand._rdkit_mol import _ligand_atom_array_to_rdkit_mol
-from tmol_core.ligand._polymer_profile import _na_base_reference
+from tmol_core.ligand._registry import LigandPreparation, _build_cartbonded_params
+from tmol_core.ligand._residue_builder import _build_residue_type
 from tmol_core.ligand._rotamer_reference import _cached_profiles
-from tmol_core.ligand.execution import ConformerExecution
+from tmol_core.ligand._structure_to_smiles import ligand_smiles_from_atom_array
+from tmol_core.ligand.execution import ConformerExecution, current_conformer_execution
 
 logger = logging.getLogger(__name__)
+_SKIP_HINT = (
+    ". Pass strict_ligands=False to skip it with a warning, "
+    "or supply prebuilt params via ligand_params_files."
+)
+_LIGAND_PREP_CACHE_MAXSIZE = 128
+_LIGAND_PREP_CACHE: OrderedDict[tuple, LigandPreparation] = OrderedDict()
+_LIGAND_PREP_CACHE_LOCK = threading.RLock()
+_LAST_SEEDED_COORD_GEN = 0
+_METAL_ELEMENTS = tuple(METAL_ELEMENTS)
+_COUNTERION_ELEMENTS = frozenset(("F", "CL", "BR", "I", "LI", "NA", "K", "RB", "CS"))
+_MAX_INPUT_FRAGMENT_SEPARATION = 6.0
+_MMFF_STRETCH_DELTA = 0.08
+_MMFF_CONSTRAINT_K = 20000.0
+_BOND_ORDER_NAMES = frozenset(("SINGLE", "DOUBLE", "TRIPLE", "AROMATIC"))
+_BOND_ORDERS = {
+    struc.BondType.SINGLE: Chem.BondType.SINGLE,
+    struc.BondType.DOUBLE: Chem.BondType.DOUBLE,
+    struc.BondType.TRIPLE: Chem.BondType.TRIPLE,
+    struc.BondType.AROMATIC_SINGLE: Chem.BondType.SINGLE,
+    struc.BondType.AROMATIC_DOUBLE: Chem.BondType.DOUBLE,
+    struc.BondType.AROMATIC: Chem.BondType.AROMATIC,
+}
 
 
 class LigandPreparationError(RuntimeError):
@@ -77,7 +94,11 @@ class LigandPreparationError(RuntimeError):
     """
 
 
-def _require_param_db(param_db: Optional[ParameterDatabase]) -> ParameterDatabase:
+class _DisconnectedLigandError(LigandPreparationError, ValueError):
+    """Invalid single-residue input, also catchable as a preparation failure."""
+
+
+def _require_param_db(param_db):
     if param_db is None:
         raise ValueError(
             "shared ligand preparation requires an explicit parameter database"
@@ -85,75 +106,43 @@ def _require_param_db(param_db: Optional[ParameterDatabase]) -> ParameterDatabas
     return param_db
 
 
-def _leaving_atom_names(atom_array, res_name: str) -> frozenset[str]:
-    template = getattr(atom_array, "_custom_ccd_registry", {}).get(res_name)
-    if (
-        template is not None
-        and "is_leaving_atom" in template.get_annotation_categories()
-    ):
-        return frozenset(str(n) for n in template.atom_name[template.is_leaving_atom])
+def _leaving_atom_names(atom_array, res_name):
+    tmpl = getattr(atom_array, "_custom_ccd_registry", {}).get(res_name)
+    if tmpl is not None and "is_leaving_atom" in tmpl.get_annotation_categories():
+        return frozenset(map(str, tmpl.atom_name[tmpl.is_leaving_atom]))
     return frozenset()
 
 
 def _db_residue_preparation(
-    param_db: ParameterDatabase,
-    residue_type,
-    *,
-    build_missing_cartbonded: bool = False,
-    with_baseline_sha256: bool = False,
-) -> LigandPreparation:
+    param_db, rt, *, build_missing_cartbonded=False, with_baseline_sha256=False
+):
     cart = param_db.scoring.cartbonded.residue_params
-    bonded = cart.get(residue_type.name)
+    bonded = cart.get(rt.name)
     if bonded is None and with_baseline_sha256:
-        bonded = cart.get(residue_type.base_name)
+        bonded = cart.get(rt.base_name)
     if bonded is None and build_missing_cartbonded:
-        bonded = _build_cartbonded_params(residue_type)
+        bonded = _build_cartbonded_params(rt)
     if with_baseline_sha256:
-        from tmol_core.ligand._parameter_replacements import (
-            _baseline_charges,
-            _local_identity,
-        )
+        from tmol_core.ligand import _parameter_replacements as baseline
 
-        charge_index = {
-            (p.res, p.atom): p.charge
-            for p in param_db.scoring.elec.atom_charge_parameters
-        }
-        charges = _baseline_charges(charge_index, residue_type)
-        sha = _local_identity(residue_type, charges, bonded)
+        charges = baseline._baseline_charges(baseline._atom_charge_index(param_db), rt)
+        sha = baseline._local_identity(rt, charges, bonded)
     else:
-        charges = _charges_for_database_residue(param_db, residue_type.name)
-        sha = None
-    return LigandPreparation(
-        residue_type=residue_type,
-        partial_charges=charges,
-        cartbonded_params=bonded,
-        baseline_sha256=sha,
-    )
-
-
-def _skip_or_raise(strict_ligands: bool, message: str) -> None:
-    """Raise :class:`LigandPreparationError` if strict, else log a warning."""
-    if strict_ligands:
-        raise LigandPreparationError(
-            f"{message}. Pass strict_ligands=False to skip it with a warning, "
-            "or supply prebuilt params via ligand_params_files."
+        charges, sha = (
+            conjugation._charges_for_database_residue(param_db, rt.name),
+            None,
         )
-    logger.warning("Skipping %s", message)
+    return LigandPreparation(rt, charges, bonded, baseline_sha256=sha)
 
 
 def _without_unprepared_partners(atom_array, chemistry, strict_ligands):
-    """Remove covalent bonds to unprepared residues and return their names."""
-    from tmol_core.ligand._conjugate_model import (
-        _unprepared_conjugate_partners,
-        _without_cross_bonds_to,
-    )
+    from tmol_core.ligand import _conjugate_model as cm
 
-    if atom_array.bonds is None:
+    if atom_array.bonds is None or not (
+        unp := cm._unprepared_conjugate_partners(atom_array, chemistry)
+    ):
         return atom_array, frozenset()
-    unprepared = _unprepared_conjugate_partners(atom_array, chemistry)
-    if not unprepared:
-        return atom_array, frozenset()
-    listed = ", ".join(sorted(unprepared))
+    listed = ", ".join(sorted(unp))
     if strict_ligands:
         raise LigandPreparationError(
             f"{listed}: covalently bonded but not prepared, so the connection "
@@ -166,15 +155,13 @@ def _without_unprepared_partners(atom_array, chemistry, strict_ligands):
         "are not parameterized",
         listed,
     )
-    return _without_cross_bonds_to(atom_array, unprepared), frozenset(unprepared)
+    return cm._without_cross_bonds_to(atom_array, unp), frozenset(unp)
 
 
 def _prepare_conjugate_params(atom_array, param_db, ph, strict_ligands=True):
-    from tmol_core.ligand._conjugate_context import _contextual_conjugate_types
-    from tmol_core.ligand._local_conjugate_params import (
-        ConjugateContextConflict,
-        _generate_conjugate_parameters,
-        _install_conjugate_parameters,
+    from tmol_core.ligand import (
+        _conjugate_context as cc,
+        _local_conjugate_params as lcp,
     )
 
     if atom_array.bonds is None:
@@ -185,101 +172,76 @@ def _prepare_conjugate_params(atom_array, param_db, ph, strict_ligands=True):
     models = None
     while True:
         try:
-            result = _generate_conjugate_parameters(
-                atom_array,
-                param_db,
-                ph=ph,
-                existing=param_db.scoring.cartbonded.connection_params,
-                _models=models,
+            existing = param_db.scoring.cartbonded.connection_params
+            res = lcp._generate_conjugate_parameters(
+                atom_array, param_db, ph=ph, existing=existing, _models=models
             )
             break
-        except ConjugateContextConflict as error:
-            extended, models = _contextual_conjugate_types(
-                atom_array, param_db, error.residue_name
+        except lcp.ConjugateContextConflict as err:
+            ext, models = cc._contextual_conjugate_types(
+                atom_array, param_db, err.residue_name
             )
-            if extended is param_db:
+            if ext is param_db:
                 raise
-            param_db = extended
-    if not result.connections:
+            param_db = ext
+    if not res.connections:
         return param_db, (), ()
-    param_db = _install_conjugate_parameters(param_db, result)
-    replacements = tuple(
+    param_db = lcp._install_conjugate_parameters(param_db, res)
+    repls = tuple(
         LigandPreparation(
-            residue_type=row.residue_type,
-            partial_charges=row.partial_charges,
-            cartbonded_params=row.cartbonded_params,
+            r.residue_type,
+            r.partial_charges,
+            r.cartbonded_params,
             baseline_sha256=(
-                None if row.residue_type.conjugation_context else row.baseline_sha256
+                None if r.residue_type.conjugation_context else r.baseline_sha256
             ),
         )
-        for row in result.residues
+        for r in res.residues
     )
-    return param_db, result.connections, replacements
+    return param_db, res.connections, repls
 
 
-def _write_preparations(preparations, replacements, records, param_db, path):
-    from tmol_core.ligand._params_io import write_params_file
-
-    preparations = [*preparations, *replacements]
-    if records and not preparations:
-        rt = next(
-            r for r in param_db.chemical.residues if r.name == records[0].block_type1
-        )
-        preparations.append(
-            _db_residue_preparation(param_db, rt, with_baseline_sha256=True)
-        )
-    if preparations:
-        first = preparations[0]
-        preparations[0] = replace(
-            first, connection_params=(*first.connection_params, *records)
-        )
-        write_params_file(preparations, path)
-        logger.info("Wrote params to %s", path)
-
-
-def _assert_fragment_names_available(param_db, fragment_preparations) -> None:
-    existing = {residue.name: residue for residue in param_db.chemical.residues}
-    for prep in fragment_preparations:
-        previous = existing.get(prep.residue_type.name)
-        if previous is None:
+def _assert_fragment_names_available(param_db, fragment_preparations):
+    existing = {r.name: r for r in param_db.chemical.residues}
+    for p in fragment_preparations:
+        if (prev := existing.get(p.residue_type.name)) is None:
             continue
-        previous_charges = _charges_for_database_residue(
-            param_db, prep.residue_type.name
-        )
-        previous_cartbonded = param_db.scoring.cartbonded.residue_params.get(
-            prep.residue_type.name
-        )
-        if (
-            previous != prep.residue_type
-            or previous_charges != prep.partial_charges
-            or previous_cartbonded != prep.cartbonded_params
-        ):
+        s = _db_residue_preparation(param_db, prev)
+        cur = (p.residue_type, p.partial_charges, p.cartbonded_params)
+        if (prev, s.partial_charges, s.cartbonded_params) != cur:
             raise LigandPreparationError(
-                f"{prep.residue_type.name}: generated fragment name already "
+                f"{p.residue_type.name}: generated fragment name already "
                 "exists with different chemistry"
             )
 
 
-def _assert_prepared_names_cover(atom_array, param_db) -> None:
-    """Raise if a prepared residue type lacks heavy atoms present in the input."""
+def _residue_starts(atom_array):
+    return struc.get_residue_starts(atom_array, add_exclusive_stop=True)
+
+
+def _residue_ranges(atom_array):
+    return itertools.pairwise(_residue_starts(atom_array))
+
+
+def _heavy_mask(array):
+    return ~np.isin(np.char.upper(array.element.astype(str)), _HYDROGEN_ELEMENTS)
+
+
+def _assert_prepared_names_cover(atom_array, param_db):
     prepared = {r.io_equiv_class for r in param_db.chemical.residues} - {
         r.io_equiv_class for r in default_patched_chemical_database().residues
     }
     if prepared.isdisjoint(np.char.strip(atom_array.res_name.astype(str))):
         return
-    known = _rebuild_canonical_ordering(param_db).restypes_atom_index_mapping
-    heavy = ~np.isin(np.char.upper(atom_array.element.astype(str)), ("H", "D"))
-    starts = struc.get_residue_starts(atom_array, add_exclusive_stop=True)
-    uncovered: dict[str, set[str]] = {}
-    for start, stop in zip(starts[:-1], starts[1:]):
-        name = str(atom_array.res_name[start]).strip()
-        if name not in prepared:
-            continue
-        missing = set(
-            map(str, atom_array.atom_name[start:stop][heavy[start:stop]])
-        ) - set(known[name])
-        if missing:
-            uncovered.setdefault(name, set()).update(missing)
+    known = _registry._rebuild_canonical_ordering(param_db).restypes_atom_index_mapping
+    heavy, uncovered = _heavy_mask(atom_array), {}
+    for a, b in _residue_ranges(atom_array):
+        name = str(atom_array.res_name[a]).strip()
+        if name in prepared and (
+            miss := set(map(str, atom_array.atom_name[a:b][heavy[a:b]]))
+            - set(known[name])
+        ):
+            uncovered.setdefault(name, set()).update(miss)
     if uncovered:
         listing = "; ".join(f"{n}: {sorted(a)}" for n, a in sorted(uncovered.items()))
         raise LigandPreparationError(
@@ -290,132 +252,26 @@ def _assert_prepared_names_cover(atom_array, param_db) -> None:
         )
 
 
-def _kekule_bond_orders(mol: Chem.Mol) -> dict[frozenset, str]:
-    """Bond orders of one Lewis structure of ``mol``, by atom index pair."""
-    kekule = Chem.Mol(mol)
-    try:
-        Chem.Kekulize(kekule, clearAromaticFlags=True)
-    except Exception:
-        logger.debug("kekulization failed; keeping aromatic orders", exc_info=True)
-    named = ("SINGLE", "DOUBLE", "TRIPLE", "AROMATIC")
-    return {
-        frozenset((b.GetBeginAtomIdx(), b.GetEndAtomIdx())): (
-            str(b.GetBondType()) if str(b.GetBondType()) in named else "SINGLE"
-        )
-        for b in kekule.GetBonds()
-    }
-
-
-def _hydrogen_parents(mol: Chem.Mol, atom_types) -> dict[int, list[int]]:
-    """Each hydrogen's heavy neighbours, by atom index."""
-    return {
-        at.index: [
-            n.GetIdx()
-            for n in mol.GetAtomWithIdx(at.index).GetNeighbors()
-            if n.GetAtomicNum() != 1
-        ]
-        for at in atom_types
-        if at.element == "H"
-    }
-
-
-def _name_hydrogens_by_parent(
-    mol: Chem.Mol, atom_types: list[AtomTypeAssignment]
-) -> list[AtomTypeAssignment]:
-    """Name each hydrogen after its bonded heavy-atom parent."""
-    name_by_index = {at.index: at.atom_name for at in atom_types}
-    hydrogens_of: dict[int, list[int]] = {}
-    for h, heavy in _hydrogen_parents(mol, atom_types).items():
-        if heavy:
-            hydrogens_of.setdefault(heavy[0], []).append(h)
-    parents = sorted(hydrogens_of)
-    given = _hydrogen_names_by_parent(
-        [
-            (name_by_index[p], mol.GetAtomWithIdx(p).GetSymbol(), len(hydrogens_of[p]))
-            for p in parents
-        ],
-        {at.atom_name for at in atom_types if at.element != "H"},
-    )
-    renamed = {
-        h: name
-        for p, names in zip(parents, given)
-        for h, name in zip(sorted(hydrogens_of[p]), names)
-    }
-    return [
-        at._replace(atom_name=renamed.get(at.index, at.atom_name)) for at in atom_types
-    ]
-
-
-def _name_hydrogens_from_source(
-    mol: Chem.Mol,
-    atom_types: list[AtomTypeAssignment],
-    source: NonStandardResidueInfo,
-) -> Optional[list[AtomTypeAssignment]]:
-    """Transfer source hydrogen names when hydrogens pair 1-to-1 per parent."""
-    array = source.atom_array
-    is_h = np.isin(array.element.astype(str), ("H", "D"))
-    if not is_h.any() or array.bonds is None:
-        return None
-    source_names: dict[str, list[tuple[int, str]]] = {}
-    for a, b, _ in array.bonds.as_array():
-        for h, heavy in ((a, b), (b, a)):
-            if is_h[h] and not is_h[heavy]:
-                source_names.setdefault(str(array.atom_name[heavy]), []).append(
-                    (int(h), str(array.atom_name[h]))
-                )
-    if sum(len(v) for v in source_names.values()) != int(is_h.sum()):
-        return None
-    name_by_index = {at.index: at.atom_name for at in atom_types}
-    prepared: dict[str, list[int]] = {}
-    for h, heavy in _hydrogen_parents(mol, atom_types).items():
-        if len(heavy) != 1:
+def _hydrogens_by_heavy_atom(mol, atom_types, *, parent_names=None):
+    grouped = {}
+    for at in atom_types:
+        if at.element != "H":
+            continue
+        nbrs = mol.GetAtomWithIdx(at.index).GetNeighbors()
+        heavy = [n.GetIdx() for n in nbrs if n.GetAtomicNum() != 1]
+        if parent_names is not None and len(heavy) != 1:
             return None
-        prepared.setdefault(name_by_index[heavy[0]], []).append(h)
-    if {k: len(v) for k, v in prepared.items()} != {
-        k: len(v) for k, v in source_names.items()
-    }:
-        return None
-    renamed = {
-        index: name
-        for parent, indices in prepared.items()
-        for index, (_, name) in zip(sorted(indices), sorted(source_names[parent]))
-    }
+        if heavy:
+            p = heavy[0] if parent_names is None else parent_names[heavy[0]]
+            grouped.setdefault(p, []).append(at.index)
+    return grouped
+
+
+def _rename_atoms(
+    atom_types: list[AtomTypeAssignment], renamed: dict[int, str]
+) -> list[AtomTypeAssignment]:
     return [
         at._replace(atom_name=renamed.get(at.index, at.atom_name)) for at in atom_types
-    ]
-
-
-def _rename_atoms_to_cif(
-    pipeline_mol: Chem.Mol,
-    atom_types: list[AtomTypeAssignment],
-    ligand_info: NonStandardResidueInfo,
-    source_atom_order: Optional[tuple[int, ...]],
-) -> list[AtomTypeAssignment]:
-    """Rename pipeline heavy atoms to source names using ``source_atom_order``."""
-    if not source_atom_order:
-        return atom_types
-    heavy_pipeline_idx = [
-        a.GetIdx() for a in pipeline_mol.GetAtoms() if a.GetAtomicNum() != 1
-    ]
-    if len(heavy_pipeline_idx) != len(source_atom_order):
-        logger.warning(
-            "Atom-order map size %d != pipeline heavy count %d for %s; "
-            "keeping pipeline names",
-            len(source_atom_order),
-            len(heavy_pipeline_idx),
-            ligand_info.res_name,
-        )
-        return atom_types
-
-    names = ligand_info.atom_names
-    pipeline_to_cif = {
-        pipeline_idx: names[cif_idx]
-        for pipeline_idx, cif_idx in zip(heavy_pipeline_idx, source_atom_order)
-        if 0 <= cif_idx < len(names)
-    }
-    return [
-        at._replace(atom_name=pipeline_to_cif.get(at.index, at.atom_name))
-        for at in atom_types
     ]
 
 
@@ -424,6 +280,247 @@ def _validate_geometry(geometry):
         raise ValueError(
             f'MOL2 geometry must be "optimize" or "keep", got {geometry!r}'
         )
+
+
+def _kekule_bond_orders(mol):
+    kek = Chem.Mol(mol)
+    try:
+        Chem.Kekulize(kek, clearAromaticFlags=True)
+    except Exception:
+        logger.debug("kekulization failed; keeping aromatic orders", exc_info=True)
+    return {
+        frozenset((b.GetBeginAtomIdx(), b.GetEndAtomIdx())): (
+            o if (o := str(b.GetBondType())) in _BOND_ORDER_NAMES else "SINGLE"
+        )
+        for b in kek.GetBonds()
+    }
+
+
+def _name_hydrogens(prot, atom_types, name_source, input_hydrogen_names):
+    n_by_i = {at.index: at.atom_name for at in atom_types}
+    if name_source is not None and input_hydrogen_names:
+        arr = name_source.atom_array
+        is_h = np.isin(arr.element.astype(str), _HYDROGEN_ELEMENTS)
+        if is_h.any() and arr.bonds is not None:
+            src_names = {}
+            for a, b, _ in arr.bonds.as_array():
+                if is_h[a] != is_h[b]:
+                    h, p = (a, b) if is_h[a] else (b, a)
+                    src_names.setdefault(str(arr.atom_name[p]), []).append(
+                        (int(h), str(arr.atom_name[h]))
+                    )
+            if sum(map(len, src_names.values())) == int(is_h.sum()):
+                prep = _hydrogens_by_heavy_atom(prot, atom_types, parent_names=n_by_i)
+                if prep is not None and {k: len(v) for k, v in prep.items()} == {
+                    k: len(v) for k, v in src_names.items()
+                }:
+                    renamed = {
+                        idx: nm
+                        for p, idxs in prep.items()
+                        for idx, (_, nm) in zip(sorted(idxs), sorted(src_names[p]))
+                    }
+                    return _rename_atoms(atom_types, renamed), True
+    h_of = _hydrogens_by_heavy_atom(prot, atom_types)
+    parents = sorted(h_of)
+    specs = [
+        (n_by_i[p], prot.GetAtomWithIdx(p).GetSymbol(), len(h_of[p])) for p in parents
+    ]
+    given = _pi._hydrogen_names_by_parent(
+        specs, {at.atom_name for at in atom_types if at.element != "H"}
+    )
+    renamed = {
+        h: n for p, ns in zip(parents, given) for h, n in zip(sorted(h_of[p]), ns)
+    }
+    return _rename_atoms(atom_types, renamed), False
+
+
+def _repair_mmff_stretched_bonds(mol: Chem.Mol, res_name: str) -> None:
+    """Re-minimize bonds stretched by MMFF94 empirical sp3 fallback parameters."""
+    if mol.GetNumConformers() == 0:
+        return
+    props = AllChem.MMFFGetMoleculeProperties(mol, mmffVariant="MMFF94")
+    if props is None:
+        return
+    pos = mol.GetConformer().GetPositions()
+    stretched = []
+    for bond in mol.GetBonds():
+        i, j = bond.GetBeginAtomIdx(), bond.GetEndAtomIdx()
+        if (
+            mol.GetAtomWithIdx(i).GetAtomicNum() == 1
+            or mol.GetAtomWithIdx(j).GetAtomicNum() == 1
+        ):
+            continue
+        bp_m = props.GetMMFFBondStretchParams(mol, i, j)
+        # RDKit reports full MMFF coverage even for empirical rules. Its
+        # C-C fallback has this (kb, r0) pair for both bond classes, unlike
+        # tabulated stretches (e.g. peroxide O-O and oxaziridine N-O).
+        if bp_m is not None and not (
+            mol.GetAtomWithIdx(i).GetAtomicNum()
+            == mol.GetAtomWithIdx(j).GetAtomicNum()
+            == 6
+            and bp_m[2] == 1.54
+            and math.isclose(bp_m[1], 3.40384690518)
+        ):
+            continue
+        bp_u = AllChem.GetUFFBondStretchParams(mol, i, j)
+        if bp_u is None:
+            continue
+        r_uff = bp_u[1]
+        if (bp_m is None or bp_m[2] - r_uff > _MMFF_STRETCH_DELTA) and (
+            np.linalg.norm(pos[i] - pos[j]) - r_uff > _MMFF_STRETCH_DELTA
+        ):
+            stretched.append((i, j, r_uff))
+    if not stretched:
+        return
+    relaxed = Chem.Mol(mol)
+    ff = AllChem.MMFFGetMoleculeForceField(relaxed, props)
+    if ff is None:
+        return
+    centers = {a.GetIdx() for a in relaxed.GetAtoms() if a.GetDegree() in (5, 6)}
+    for idx in {
+        k
+        for c in centers
+        for k in (c, *(n.GetIdx() for n in relaxed.GetAtomWithIdx(c).GetNeighbors()))
+    }:
+        ff.AddFixedPoint(idx)
+    for i, j, r_uff in stretched:
+        ff.MMFFAddDistanceConstraint(i, j, False, r_uff, r_uff, _MMFF_CONSTRAINT_K)
+    ff.Initialize()
+    ff.Minimize(maxIts=_rdkit_backend.MINIMIZE_STEPS)
+    new_pos = relaxed.GetConformer().GetPositions()
+    if np.isfinite(new_pos).all():
+        mol.GetConformer().SetPositions(new_pos)
+        logger.info(
+            "%s: repaired %d MMFF94-stretched reference bond(s)",
+            res_name,
+            len(stretched),
+        )
+
+
+def _chiral_heavy_triples(
+    mol: Chem.Mol, atom_types: list[AtomTypeAssignment], specified: np.ndarray | None
+) -> dict[str, tuple[str, str, str]]:
+    """Map assigned tetrahedral stereocenters to three sorted heavy neighbors."""
+    name_by_idx = {at.index: at.atom_name for at in atom_types}
+    triples: dict[str, tuple[str, str, str]] = {}
+    for idx, _tag in Chem.FindMolChiralCenters(mol, includeUnassigned=False):
+        if specified is not None and not specified[idx]:
+            continue
+        atom = mol.GetAtomWithIdx(idx)
+        if atom.GetDegree() != 4 or idx not in name_by_idx:
+            continue
+        heavy = sorted(
+            name_by_idx[n.GetIdx()]
+            for n in atom.GetNeighbors()
+            if n.GetAtomicNum() != 1 and n.GetIdx() in name_by_idx
+        )
+        if len(heavy) >= 3:
+            triples[name_by_idx[idx]] = (heavy[0], heavy[1], heavy[2])
+    return triples
+
+
+def _validate_disconnected_fragments(
+    mol: Chem.Mol, res_name: str
+) -> tuple[tuple[int, ...], ...]:
+    """Reject multi-fragment organic salts and standalone counterions."""
+    frags = Chem.GetMolFrags(mol)
+    if len(frags) <= 1:
+        return frags
+    organic_frags = sum(
+        1 for f in frags if any(mol.GetAtomWithIdx(i).GetAtomicNum() == 6 for i in f)
+    )
+    has_metal = any(
+        mol.GetAtomWithIdx(i).GetSymbol().upper() in _METAL_ELEMENTS
+        for f in frags
+        for i in f
+    )
+    has_counterion = any(
+        len(
+            heavy := [
+                mol.GetAtomWithIdx(i).GetSymbol().upper()
+                for i in f
+                if mol.GetAtomWithIdx(i).GetAtomicNum() != 1
+            ]
+        )
+        == 1
+        and heavy[0] in _COUNTERION_ELEMENTS
+        for f in frags
+    )
+    charges = [sum(mol.GetAtomWithIdx(i).GetFormalCharge() for i in f) for f in frags]
+    salt = min(charges) < 0 < max(charges)
+    if ((organic_frags >= 2 or salt) and not has_metal) or has_counterion:
+        raise _DisconnectedLigandError(
+            f"{res_name}: disconnected multi-fragment ligand ({len(frags)} unbonded "
+            "components) cannot be prepared as a single residue. Split salts or "
+            "counterions into separate residues."
+        )
+    return frags
+
+
+def _restore_fragment_offsets(
+    mol: Chem.Mol,
+    atom_types: list[AtomTypeAssignment],
+    frags: tuple[tuple[int, ...], ...],
+    source: NonStandardResidueInfo,
+    res_name: str,
+    *,
+    align: bool,
+) -> None:
+    """Validate input inter-fragment separation and restore relative centroids."""
+    src_coords = {
+        str(n): np.asarray(c, dtype=float)
+        for n, c in zip(source.atom_array.atom_name, source.atom_array.coord)
+        if np.isfinite(c).all()
+    }
+    name_by_idx = {at.index: at.atom_name for at in atom_types}
+    heavy_indices = [
+        [
+            i
+            for i in f
+            if mol.GetAtomWithIdx(i).GetAtomicNum() != 1
+            and name_by_idx.get(i) in src_coords
+        ]
+        for f in frags
+    ]
+    frag_src = [
+        np.array([src_coords[name_by_idx[i]] for i in indices])
+        for indices in heavy_indices
+    ]
+    if any(len(c) == 0 for c in frag_src):
+        return
+    # Minimum spanning distance across fragments in input 3D coordinates.
+    placed = [0]
+    pending = list(range(1, len(frags)))
+    max_link = 0.0
+    while pending:
+        best_d, best_k = float("inf"), pending[0]
+        here = np.concatenate([frag_src[p] for p in placed], axis=0)
+        for k in pending:
+            d = float(
+                np.linalg.norm(
+                    here[:, None, :] - frag_src[k][None, :, :], axis=-1
+                ).min()
+            )
+            if d < best_d:
+                best_d, best_k = d, k
+        max_link = max(max_link, best_d)
+        placed.append(best_k)
+        pending.remove(best_k)
+    if max_link > _MAX_INPUT_FRAGMENT_SEPARATION:
+        raise _DisconnectedLigandError(
+            f"{res_name}: disconnected fragments are separated by {max_link:.2f} Å "
+            f"(limit {_MAX_INPUT_FRAGMENT_SEPARATION:.1f} Å). Split unbonded "
+            "components into separate residues."
+        )
+    if not align or mol.GetNumConformers() == 0:
+        return
+    pos = np.array(mol.GetConformer().GetPositions(), dtype=float)
+    primary = max(range(len(frags)), key=lambda k: len(heavy_indices[k]))
+    rot, trans = _rigid_transform(frag_src[primary], pos[heavy_indices[primary]])
+    for f, heavy, src_xyz in zip(frags, heavy_indices, frag_src):
+        target = rot @ src_xyz.mean(axis=0) + trans
+        pos[list(f)] += target - pos[heavy].mean(axis=0)
+    mol.GetConformer().SetPositions(pos)
 
 
 def prepare_single_ligand(
@@ -435,957 +532,592 @@ def prepare_single_ligand(
     generate_heavy_chi_samples: bool = False,
     input_hydrogen_names: bool = True,
 ) -> LigandPreparation:
-    """Build a :class:`LigandPreparation` from a SMILES-derived ligand.
+    """Build parameters from explicit hydrogens and authoritative partial charges.
 
-    This is the final, naming-and-typing step of the unified pipeline. Its input
-    must already be fully resolved chemistry: explicit hydrogens at the desired
-    protonation state and authoritative per-atom partial charges (the charges
-    produced by the SMILES -> mol2 step). Protonation and charge
-    generation are *not* done here -- they happen upstream in
-    ``tmol_core.ligand.nonstandard_residue_info_from_smiles_via_mol2``.
-
-    Charges are mapped onto atoms by stable RDKit index (source atom order),
-    so they are independent of the atom renaming below and never recomputed.
-
-    Returns a :class:`LigandPreparation` -- the same struct
-    :func:`tmol_core.ligand.load_params_file` produces for each residue
-    defined in a ``.tmol`` file, so the AtomArray-driven path and the params-file
-    path converge on a single abstraction that
-    :func:`_inject_ligand_preparations` consumes.
-
-    Args:
-        ligand_info: A SMILES-derived ligand (``protonate=False`` with
-            authoritative ``partial_charges``). Raw CIF/atom-array ligands must
-            be routed through :func:`prepare_ligands` / :func:`prepare_ligand_from_cif`.
-        name_source: Optional ligand whose atom names the prepared residue should
-            adopt (mapped to the prepared heavy atoms via the atom-order map). On
-            the unified CIF path this is the original CIF ligand. Defaults to
-            ``ligand_info``.
-        geometry: ``"optimize"`` (default) relaxes a copy of the ``ligand_info``
-            conformer and applies local geometry corrections. ``"keep"`` uses
-            coordinates from ``name_source`` (by default ``ligand_info``).
-        assign_ring_chis: Include single bonds in non-aromatic rings as chi angles.
-        generate_heavy_chi_samples: Generate samples for heavy-atom chi angles.
-        input_hydrogen_names: Reuse hydrogen names from ``name_source`` when
-            they match by parent atom. Otherwise name hydrogens by parent.
-
-    Raises:
-        ValueError: If ``ligand_info`` lacks explicit hydrogens / authoritative
-            charges (there is no charge-generation fallback).
+    Route raw CIF/atom-array inputs through :func:`prepare_ligands` or
+    :func:`prepare_ligand_from_cif`; charges are not recomputed here and follow
+    source indices through renaming. Raises ``ValueError`` if ``protonate`` is
+    true or ``partial_charges`` are missing.
     """
     _validate_geometry(geometry)
+    res_name = ligand_info.res_name
     if ligand_info.protonate or not ligand_info.partial_charges:
         raise ValueError(
-            f"{ligand_info.res_name}: prepare_single_ligand requires a ligand that "
+            f"{res_name}: prepare_single_ligand requires a ligand that "
             "already carries explicit hydrogens and authoritative partial charges "
             "(protonate=False). Route raw CIF/atom-array ligands through the "
             "unified SMILES path (prepare_ligands / prepare_ligand_from_cif), which "
             "derives a SMILES and generates its partial charges. Charges are not "
             "recomputed here."
         )
-
-    source = name_source if name_source is not None else ligand_info
-    reference = (source if geometry == "keep" else ligand_info).atom_array
-    invalid = ~np.isfinite(reference.coord).all(axis=1)
-    if invalid.any():
+    source = ligand_info if name_source is None else name_source
+    ref = (source if geometry == "keep" else ligand_info).atom_array
+    if (invalid := ~np.isfinite(ref.coord).all(axis=1)).any():
         raise ValueError(
-            f"{ligand_info.res_name}: nonfinite reference coordinates for "
-            f"{', '.join(reference.atom_name[invalid])}"
+            f"{res_name}: nonfinite reference coordinates for "
+            f"{', '.join(ref.atom_name[invalid])}"
         )
-
-    from tmol_core.ligand._atom_typing import _sanitize_tolerant
-    from tmol_core.ligand._generated_geometry import (
-        _correct_generated_geometry,
-        _restore_input_geometry,
-    )
-
-    protonated = _ligand_atom_array_to_rdkit_mol(ligand_info, keep_hydrogens=True)
-    _sanitize_tolerant(protonated)
-
+    prot = _ligand_atom_array_to_rdkit_mol(ligand_info, keep_hydrogens=True)
+    _atom_typing._sanitize_tolerant(prot)
+    frags = _validate_disconnected_fragments(prot, res_name)
     if geometry == "optimize":
-        already_minimized = getattr(
-            ligand_info, "_ff_minimized_fingerprint", None
-        ) == _ff_minimization_fingerprint(ligand_info.atom_array)
-        if not already_minimized:
-            from tmol_core.ligand._rdkit_backend import (
-                MINIMIZE_STEPS,
-                _forcefield_minimize,
+        fp = _detect._ff_minimization_fingerprint(ligand_info.atom_array)
+        if getattr(ligand_info, "_ff_minimized_fingerprint", None) != fp:
+            relaxed = Chem.Mol(prot)
+            _rdkit_backend._forcefield_minimize(
+                relaxed, steps=_rdkit_backend.MINIMIZE_STEPS
             )
+            pos = relaxed.GetConformer().GetPositions()
+            if not np.isfinite(pos).all():
+                raise ValueError(f"{res_name}: nonfinite optimized coordinates")
+            prot.GetConformer().SetPositions(pos)
+        _repair_mmff_stretched_bonds(prot, res_name)
+        for applied in _generated_geometry._correct_generated_geometry(prot):
+            logger.info("%s: %s", res_name, applied)
 
-            # Allow RDKit's full default budget for conformers far from equilibrium.
-            # MMFF typing can change aromaticity. Transfer only the positions.
-            relaxed = Chem.Mol(protonated)
-            _forcefield_minimize(relaxed, steps=MINIMIZE_STEPS)
-            positions = relaxed.GetConformer().GetPositions()
-            if not np.isfinite(positions).all():
-                raise ValueError(
-                    f"{ligand_info.res_name}: nonfinite optimized coordinates"
-                )
-            protonated.GetConformer().SetPositions(positions)
-        for applied in _correct_generated_geometry(protonated):
-            logger.info("%s: %s", ligand_info.res_name, applied)
-
-    # typing promotes conjugated and amide single bonds; keep the Lewis orders
-    chemical_orders = _kekule_bond_orders(protonated)
-    atom_types, typing_state = _assign_tmol_atom_types(protonated, return_state=True)
-
-    # Charges come straight from the SMILES -> mol2 step, carried on
-    # ``ligand_info`` in source-atom order. Map them onto atoms by stable RDKit
-    # index *before* renaming so they are wholly independent of atom naming --
-    # no name-based bridging and no force-field recomputation.
-    charge_by_index = _authoritative_charges_by_index(
-        ligand_info.atom_names,
-        ligand_info.partial_charges,
-        protonated,
-        ligand_name=ligand_info.res_name,
+    chem_orders = _kekule_bond_orders(prot)
+    atom_types, typing_state = _assign_tmol_atom_types(prot, return_state=True)
+    charge_by_idx = _authoritative_charges_by_index(
+        ligand_info.atom_names, ligand_info.partial_charges, prot, ligand_name=res_name
     )
-
-    atom_types = _rename_atoms_to_cif(
-        protonated,
-        atom_types,
-        source,
-        ligand_info.source_atom_order,
+    if order := ligand_info.source_atom_order:
+        heavy_idx = [a.GetIdx() for a in prot.GetAtoms() if a.GetAtomicNum() != 1]
+        if len(heavy_idx) != len(order):
+            logger.warning(
+                "Atom-order map size %d != pipeline heavy count %d for %s; "
+                "keeping pipeline names",
+                len(order),
+                len(heavy_idx),
+                source.res_name,
+            )
+        else:
+            sn = source.atom_names
+            atom_types = _rename_atoms(
+                atom_types,
+                {p: sn[c] for p, c in zip(heavy_idx, order) if 0 <= c < len(sn)},
+            )
+    atom_types, kept_src_h = _name_hydrogens(
+        prot, atom_types, name_source, input_hydrogen_names
     )
-    from_source = (
-        _name_hydrogens_from_source(protonated, atom_types, name_source)
-        if name_source is not None and input_hydrogen_names
-        else None
-    )
-    atom_types = (
-        from_source
-        if from_source is not None
-        else _name_hydrogens_by_parent(protonated, atom_types)
-    )
-    if geometry == "keep" and source is not ligand_info:
-        _restore_input_geometry(
-            protonated,
+    if len(frags) > 1:
+        _restore_fragment_offsets(
+            prot,
             atom_types,
-            source.atom_array,
-            keep_hydrogens=from_source is not None,
+            frags,
+            source,
+            res_name,
+            align=geometry == "optimize",
         )
-
-    frame_excluded = _leaving_atom_names(source.atom_array, source.res_name)
+    if geometry == "keep" and source is not ligand_info:
+        _generated_geometry._restore_input_geometry(
+            prot, atom_types, source.atom_array, keep_hydrogens=kept_src_h
+        )
     restype = _build_residue_type(
-        protonated,
-        ligand_info.res_name,
+        prot,
+        res_name,
         atom_types,
         typing_state=typing_state,
         assign_ring_chis=assign_ring_chis,
         generate_heavy_chi_samples=generate_heavy_chi_samples,
         protonation=ligand_info.protonation,
         original_single_bonds=ligand_info.original_single_bonds,
-        frame_excluded_atoms=frame_excluded,
+        frame_excluded_atoms=_leaving_atom_names(source.atom_array, source.res_name),
     )
-    index_by_name = {at.atom_name: at.index for at in atom_types}
+    i_by_n = {at.atom_name: at.index for at in atom_types}
     restype = attr.evolve(
         restype,
         io_bond_orders=tuple(
-            (a, b, chemical)
-            for a, b, order, *_ in restype.bonds
-            if (
-                chemical := chemical_orders.get(
-                    frozenset((index_by_name[a], index_by_name[b]))
-                )
-            )
+            (b[0], b[1], ch)
+            for b in restype.bonds
+            if (ch := chem_orders.get(frozenset((i_by_n[b[0]], i_by_n[b[1]]))))
             is not None
-            and chemical != str(order).upper()
+            and ch != str(b[2]).upper()
         ),
     )
-
-    atom_type_elements: dict[str, str] = {}
+    pos, tbl = prot.GetConformer().GetPositions(), Chem.GetPeriodicTable()
+    rt_names = {a.name for a in restype.atoms}
+    at_els, charges, coords, radii = {}, {}, {}, {}
     for at in atom_types:
-        prev = atom_type_elements.get(at.atom_type)
-        if prev is not None and prev != at.element:
+        if (prev := at_els.setdefault(at.atom_type, at.element)) != at.element:
             raise RuntimeError(
-                f"{ligand_info.res_name}: inconsistent element assignment for atom type "
-                f"{at.atom_type} ({prev} vs {at.element})"
+                f"{res_name}: inconsistent element assignment "
+                f"for atom type {at.atom_type} ({prev} vs {at.element})"
             )
-        atom_type_elements[at.atom_type] = at.element
-
-    # Match the reference conformer and charges by atom index. Starting pose
-    # coordinates are loaded separately and never enter the parameter database.
-    positions = protonated.GetConformer().GetPositions()
-    table = Chem.GetPeriodicTable()
-    restype_atom_names = {a.name for a in restype.atoms}
-    charges, coords, radii = {}, {}, {}
-    for at in atom_types:
-        if at.atom_name in restype_atom_names:
-            charges[at.atom_name] = charge_by_index[at.index]
-            coords[at.atom_name] = positions[at.index]
-            radii[at.atom_name] = table.GetRcovalent(at.element)
-    missing_names = sorted(restype_atom_names - charges.keys())
-    if missing_names:
-        raise RuntimeError(
-            f"{ligand_info.res_name}: missing partial charges for atoms: {missing_names}"
-        )
-
-    return LigandPreparation(
-        residue_type=restype,
-        partial_charges=charges,
-        cartbonded_params=_build_cartbonded_params(
-            restype, coords=coords, covalent_radii=radii
-        ),
-        atom_type_elements=atom_type_elements,
+        if (an := at.atom_name) in rt_names:
+            charges[an], coords[an] = charge_by_idx[at.index], pos[at.index]
+            radii[an] = tbl.GetRcovalent(at.element)
+    if miss := sorted(rt_names - charges.keys()):
+        raise RuntimeError(f"{res_name}: missing partial charges for atoms: {miss}")
+    chiral_atoms = _chiral_heavy_triples(
+        prot, atom_types, getattr(ligand_info.atom_array, "tmol_input_chiral", None)
     )
-
-
-def _with_sampling_reference(residue_type, profile, param_db, atom_type_elements):
-    """Attach canonical torsion-library reference when required by ``profile``."""
-    if profile.backbone_type in ("dna", "rna"):
-        return attr.evolve(
-            residue_type,
-            na_base_reference=_na_base_reference(
-                residue_type, profile, param_db.chemical
-            ),
-        )
-    return residue_type
+    cart = _build_cartbonded_params(
+        restype, coords=coords, covalent_radii=radii, chiral_atoms=chiral_atoms
+    )
+    return LigandPreparation(restype, charges, cart, at_els)
 
 
 def _prepare_polymer_residue(
     atom_array,
     canonical_ordering,
-    param_db: Optional[ParameterDatabase] = None,
+    param_db=None,
     *,
-    ph: float = 7.4,
+    ph=7.4,
     profile=None,
     connection_atoms=None,
-    seed: int | None = None,
+    seed=None,
     conformer_execution=None,
-) -> LigandPreparation:
-    """Prepare one polymer residue by capping, ligand-typing, and restoring connections."""
-    from tmol_core.ligand._polymer_builder import (
-        _add_capped_junction_parameters,
-        _backbone_renames,
-        _to_polymer_residue_type,
-    )
-    from tmol_core.ligand._terminus_patches import (
-        _patch_charge_entries,
-        _terminus_patches,
-    )
-    from tmol_core.ligand._polymer_profile import (
-        _canonical_backbone_renames,
-        _complete_backbone_from_reference,
-        _cap_residue,
-        _profile_for_atom_array,
-        _CANONICAL_RING_ATOM,
-        _ring_nitrogen_angle_atom,
-        _noncanonical_junction_substitutions,
-        _substituted_wildcard_rows,
+):
+    from tmol_core.ligand import (
+        _polymer_builder as builder,
+        _terminus_patches as termini,
     )
 
     param_db = _require_param_db(param_db)
-    if atom_array.bonds is None or (
-        atom_array.array_length() > 1 and atom_array.bonds.get_bond_count() == 0
-    ):
-        raise ValueError(
-            "residue carries no bond table; read the structure with "
-            "include_bonds=True so its chemistry can be derived"
-        )
+    chemdb = param_db.chemical
+    polymer._require_residue_bonds(atom_array)
     if profile is None:
-        profile = _profile_for_atom_array(
-            atom_array, connection_atoms, param_db.chemical
-        )
+        profile = polymer._profile_for_atom_array(atom_array, connection_atoms, chemdb)
+    res_name = str(atom_array.res_name[0])
     if profile is None:
         if connection_atoms and len(connection_atoms) == 1:
             known = next(iter(connection_atoms))
             raise LigandPreparationError(
-                f"{atom_array.res_name[0]}: bonded to a neighbour only at "
-                f"{known}, and its chemistry does not say where the "
-                "backbone's other end is. Prepare it "
-                "once with prepare_polymer_residue(..., connection_atoms="
-                f'("{known}", <other end>)), save it with write_params_file, '
-                "and pass that file as params_files"
+                f"{res_name}: bonded to a neighbour only at {known}, and its "
+                "chemistry does not say where the backbone's other end is. "
+                "Prepare it once with prepare_polymer_residue(..., "
+                f'connection_atoms=("{known}", <other end>)), save it with '
+                "write_params_file, and pass that file as params_files"
             )
         raise LigandPreparationError(
-            f"{atom_array.res_name[0]}: declared a polymer residue but its atoms "
+            f"{res_name}: declared a polymer residue but its atoms "
             "match no supported backbone"
         )
-
-    # Keep track of measured atoms through renaming and reference completion.
     observed = atom_array.atom_name[np.isfinite(atom_array.coord).all(axis=1)]
-    # CCD geometry uses source names before backbone renaming or cap donation.
-    resolved = _with_resolved_coordinates(atom_array, str(atom_array.res_name[0]))
-    atom_array = atom_array if resolved is None else resolved
-
-    # Scoring and reference completion use canonical backbone names. Preserve
-    # source names as aliases so construction still accepts the original input.
-    backbone_renames_to_canonical = _canonical_backbone_renames(
-        atom_array, profile, param_db.chemical, connection_atoms
+    if (res := _detect._with_resolved_coordinates(atom_array, res_name)) is not None:
+        atom_array = res
+    bb_names = polymer._canonical_backbone_renames(
+        atom_array, profile, chemdb, connection_atoms
     )
-    atom_aliases = ()
-    if backbone_renames_to_canonical:
+    aliases = ()
+    if bb_names:
         atom_array = atom_array.copy()
-        for i, name in enumerate(atom_array.atom_name):
-            atom_array.atom_name[i] = backbone_renames_to_canonical.get(str(name), name)
-        atom_aliases = tuple(
-            AtomAlias(name=canonical, alt_name=actual)
-            for actual, canonical in sorted(backbone_renames_to_canonical.items())
-        )
-
-    # a residue seen only at a chain end is missing what that end does not
-    #    carry; put it back before capping, once the names are settled
-    atom_array = _complete_backbone_from_reference(atom_array, profile, param_db)
-
-    # an atom the structure did not resolve arrives at NaN; the molecule has to
-    #    be readable before it can be typed
-    resolved = _with_resolved_coordinates(atom_array, str(atom_array.res_name[0]))
-    if resolved is None:
-        unresolved = sorted(
-            str(n)
-            for n, missing in zip(
-                atom_array.atom_name, np.isnan(atom_array.coord).any(axis=-1)
-            )
-            if missing
-        )
-        raise LigandPreparationError(
-            f"{atom_array.res_name[0]}: {', '.join(unresolved)} are declared "
-            "but unresolved, and no component definition can place them. "
-            "Preparing the residue without them would define a different "
-            "molecule, and placing them arbitrarily would assert a "
-            "stereochemistry nothing observed. Supply a structure that "
-            "resolves them, or prebuilt params via params_files"
-        )
-    atom_array = resolved
-
-    observed = {backbone_renames_to_canonical.get(n, n) for n in observed}
-    capped, cap_names = _cap_residue(
-        atom_array, profile, rebuilt=set(atom_array.atom_name) - observed
+        for i, n in enumerate(atom_array.atom_name):
+            atom_array.atom_name[i] = bb_names.get(str(n), n)
+        aliases = tuple(AtomAlias(c, a) for a, c in sorted(bb_names.items()))
+    atom_array = polymer._complete_backbone_from_reference(
+        atom_array, profile, param_db
     )
-    # the capped molecule is built here, so its completeness is not in doubt
-    detected = _detect_nonstandard_residues(capped, canonical_ordering)
-    if not detected:
+    if (res := _detect._with_resolved_coordinates(atom_array, res_name)) is None:
+        unres = sorted(
+            map(str, atom_array.atom_name[np.isnan(atom_array.coord).any(axis=-1)])
+        )
         raise LigandPreparationError(
-            f"{atom_array.res_name[0]}: capped residue was not detected as "
+            f"{res_name}: {', '.join(unres)} are declared but unresolved, and "
+            "no component definition can place them. Preparing the residue "
+            "without them would define a different molecule, and placing them "
+            "arbitrarily would assert a stereochemistry nothing observed. "
+            "Supply a structure that resolves them, or prebuilt params via params_files"
+        )
+    atom_array = res
+    obs = {bb_names.get(n, n) for n in observed}
+    capped, cap_names = polymer._cap_residue(
+        atom_array, profile, rebuilt=set(atom_array.atom_name) - obs
+    )
+    if not (det := _detect._detect_nonstandard_residues(capped, canonical_ordering)):
+        raise LigandPreparationError(
+            f"{res_name}: capped residue was not detected as "
             "non-standard; is its name already in the database?"
         )
+    is_aa = profile.polymer_type == "amino_acid"
     prep = _prepare_ligand_via_smiles(
-        detected[0],
+        det[0],
         ph=ph,
         seed=seed,
-        # a sidechain ring rotates the way proline's does; a nucleotide's rings
-        #    are its sugar and its base, whose torsions the na_torsion term owns
-        assign_ring_chis=profile.polymer_type == "amino_acid",
-        # heavy chi are sampled to fill in what a borrowed rotamer library does
-        #    not cover; a nucleotide has its own sampler and needs none
-        generate_heavy_chi_samples=profile.polymer_type == "amino_acid",
+        assign_ring_chis=is_aa,
+        generate_heavy_chi_samples=is_aa,
         conformer_execution=conformer_execution,
     )
+    ref, ct = polymer._reference_residue(chemdb, profile), prep.residue_type
+    by_type = {**_atom_type_elements(chemdb), **(prep.atom_type_elements or {})}
+    els = {a.name: by_type.get(a.atom_type, "") for a in ct.atoms}
+    libs = {m.residue_name for m in param_db.scoring.dun.dun_lookup}
 
-    reference = (
-        next(
-            r for r in param_db.chemical.residues if r.name == profile.reference_restype
+    def new_types(r):
+        return _registry._collect_new_atom_types(
+            chemdb, r, atom_type_elements=prep.atom_type_elements
         )
-        if profile.reference_restype is not None
-        else None
-    )
-    default_elements = _atom_type_elements(param_db.chemical)
-    elements = {
-        a.name: (prep.atom_type_elements or {}).get(
-            a.atom_type, default_elements.get(a.atom_type, "")
-        )
-        for a in prep.residue_type.atoms
-    }
-    coords = _ideal_coords_by_name(prep.residue_type)
-    library_names = {m.residue_name for m in param_db.scoring.dun.dun_lookup}
-    atom_type_index = {a.name: a for a in param_db.chemical.atom_types}
-    atom_type_index.update(
-        {
-            a.name: a
-            for a in _collect_new_atom_types(
-                param_db.chemical,
-                prep.residue_type,
-                atom_type_elements=prep.atom_type_elements,
-            )
-        }
-    )
-    residue_type = _to_polymer_residue_type(
-        prep.residue_type,
-        coords,
+
+    at_idx = {a.name: a for a in (*chemdb.atom_types, *new_types(ct))}
+    rt, renamed = builder._to_polymer_residue_type(
+        ct,
+        _ideal_coords_by_name(ct),
         profile,
-        reference,
-        elements,
+        ref,
+        els,
         cap_names,
-        rotamer_references=_cached_profiles(param_db.chemical, library_names),
-        atom_type_index=atom_type_index,
+        rotamer_references=_cached_profiles(chemdb, libs),
+        atom_type_index=at_idx,
     )
-
-    if atom_aliases:
-        residue_type = attr.evolve(
-            residue_type, atom_aliases=residue_type.atom_aliases + atom_aliases
+    if aliases:
+        rt = attr.evolve(rt, atom_aliases=rt.atom_aliases + aliases)
+    if profile.backbone_type in ("dna", "rna"):
+        rt = attr.evolve(
+            rt, na_base_reference=polymer._na_base_reference(rt, profile, chemdb)
         )
-    residue_type = _with_sampling_reference(
-        residue_type, profile, param_db, prep.atom_type_elements
-    )
-
-    kept = {a.name for a in residue_type.atoms}
-    renamed, _dropped = _backbone_renames(
-        prep.residue_type, profile, elements, cap_names
-    )
+    kept = {a.name for a in rt.atoms}
     charges = {
-        renamed.get(name, name): charge
-        for name, charge in prep.partial_charges.items()
-        if renamed.get(name, name) in kept
+        rn: q
+        for n, q in prep.partial_charges.items()
+        if (rn := renamed.get(n, n)) in kept
     }
-    # Measure after transplanting backbone geometry and removing the caps.
-    cartbonded_params = _build_cartbonded_params(residue_type)
-    # Keep the existing ring-specific rows for continuing backbones.
-    substitutions = []
-    if profile.name != "cap":
-        ring_atom = _ring_nitrogen_angle_atom(atom_array, connection_atoms)
-        if ring_atom is not None and ring_atom in kept:
-            substitutions.append(((_CANONICAL_RING_ATOM,), ring_atom))
-    # Both continuing backbones and terminal caps need these chemical roles.
-    # Scoring resolves either side of a junction without renaming source atoms.
-    junctions = _noncanonical_junction_substitutions(
-        residue_type, atom_type_index, atom_array
+    chiral_atoms = {
+        ctr: (a, b, c)
+        for imp in prep.cartbonded_params.improper_parameters
+        if imp.k1 != 0.0
+        and (ctr := renamed.get(imp.atm3, imp.atm3)) in kept
+        and (a := renamed.get(imp.atm1, imp.atm1)) in kept
+        and (b := renamed.get(imp.atm2, imp.atm2)) in kept
+        and (c := renamed.get(imp.atm4, imp.atm4)) in kept
+    }
+    cart = _build_cartbonded_params(rt, chiral_atoms=chiral_atoms)
+    ring_atom = (
+        None
+        if profile.name == "cap"
+        else polymer._ring_nitrogen_angle_atom(atom_array, connection_atoms)
     )
-    references = {
-        actual: canonical
-        for mapping in junctions
-        for canonical, actual in mapping.items()
-        if actual != canonical
+    refs = {
+        act: canon
+        for m in polymer._noncanonical_junction_substitutions(rt, at_idx, atom_array)
+        for canon, act in m.items()
+        if act != canon
     }
-    if references:
-        residue_type = attr.evolve(
-            residue_type,
+    if refs:
+        rt = attr.evolve(
+            rt,
             atoms=tuple(
-                attr.evolve(atom, cartbonded_reference=references.get(atom.name))
-                for atom in residue_type.atoms
+                attr.evolve(a, cartbonded_reference=refs.get(a.name)) for a in rt.atoms
             ),
         )
-
-    cartbonded_params = _add_capped_junction_parameters(
-        cartbonded_params,
-        prep.cartbonded_params,
-        profile,
-        kept,
-        renamed,
-        references,
-        elements,
+    cart = builder._add_capped_junction_parameters(
+        cart, prep.cartbonded_params, profile, kept, renamed, refs, els
     )
-
-    for substitution in substitutions:
-        rows = _substituted_wildcard_rows(
-            param_db.scoring.cartbonded, *substitution, kept
+    if ring_atom in kept:
+        rows = polymer._substituted_wildcard_rows(
+            param_db.scoring.cartbonded,
+            (polymer._CANONICAL_RING_ATOM,),
+            ring_atom,
+            kept,
         )
-        cartbonded_params = attr.evolve(
-            cartbonded_params,
-            length_parameters=cartbonded_params.length_parameters
-            + tuple(attr.evolve(p, atm1=a[0], atm2=a[1]) for a, p in rows["length"]),
-            angle_parameters=cartbonded_params.angle_parameters
-            + tuple(
-                attr.evolve(p, atm1=a[0], atm2=a[1], atm3=a[2])
-                for a, p in rows["angle"]
-            ),
-            torsion_parameters=cartbonded_params.torsion_parameters
-            + tuple(
-                attr.evolve(p, atm1=a[0], atm2=a[1], atm3=a[2], atm4=a[3])
-                for a, p in rows["torsion"]
-            ),
-            improper_parameters=cartbonded_params.improper_parameters
-            + tuple(
-                attr.evolve(p, atm1=a[0], atm2=a[1], atm3=a[2], atm4=a[3])
-                for a, p in rows["improper"]
-            ),
+        cart = attr.evolve(
+            cart,
+            **{
+                fld: getattr(cart, fld)
+                + tuple(
+                    attr.evolve(p, **{f"atm{i}": n for i, n in enumerate(atoms, 1)})
+                    for atoms, p in rows[grp]
+                )
+                for grp, fld, _, _ in polymer._WILDCARD_GROUPS
+            },
         )
-
-    # the database's termini patches are written for an alpha backbone; any
-    #    other one brings its own, named around the atoms it already has
-    generated, variant_charges = (), None
-    if profile.backbone_type in ("nonstandard_aa", "nonstandard_na"):
-        generated = _terminus_patches(
-            param_db.chemical, residue_type, profile, atom_array, ph, charges
+    patches, var_charges = (), None
+    if profile.backbone_type in ("nonstandard_aa", "nonstandard_na") and (
+        gen := termini._terminus_patches(chemdb, rt, profile, atom_array, ph, charges)
+    ):
+        patched = chemdb.with_added_residues(
+            [rt],
+            atom_types=(*chemdb.atom_types, *new_types(rt)),
+            variants=[p for p, _, _ in gen],
         )
-        if generated:
-            patched = param_db.chemical.with_added_residues(
-                [residue_type],
-                atom_types=(
-                    *param_db.chemical.atom_types,
-                    *_collect_new_atom_types(
-                        param_db.chemical,
-                        residue_type,
-                        atom_type_elements=prep.atom_type_elements,
-                    ),
-                ),
-                variants=[patch for patch, _t, _c in generated],
-            )
-            variant_charges = _patch_charge_entries(
-                param_db, patched, residue_type, generated
-            )
-            # a patch whose terminal charges could not be measured would leave
-            #    the residue unscoreable wherever it applied, so it does not ship
-            generated = _patches_with_charges(
-                residue_type, generated, variant_charges, patched
-            )
-
+        patches, var_charges = termini._patches_with_charges(patched, rt, gen)
     return LigandPreparation(
-        residue_type=residue_type,
-        partial_charges=charges,
-        cartbonded_params=cartbonded_params,
-        atom_type_elements=prep.atom_type_elements,
-        adds_patches=tuple(patch for patch, _t, _c in generated),
-        variant_partial_charges=variant_charges or None,
+        rt, charges, cart, prep.atom_type_elements, patches, var_charges or None
     )
 
 
-def _patches_with_charges(residue_type, generated, variant_charges, patched):
-    """Filter generated terminus patches to those with mapped partial charges."""
-    built = {r.name for r in patched.residues}
-    kept = []
-    for entry in generated:
-        variant = f"{residue_type.name}:{entry[0].display_name}"
-        if variant in variant_charges:
-            kept.append(entry)
-        elif variant not in built:
-            logger.warning(
-                "%s %s patch: applying it produced no variant. Its pattern did "
-                "not match the residue it was generated for, so the residue "
-                "cannot sit at that end.",
-                residue_type.name,
-                entry[0].display_name,
-            )
-        else:
-            logger.warning(
-                "%s %s patch: charges could not be mapped onto it. The terminal "
-                "molecule did not match the patched residue atom for atom, so "
-                "the residue cannot sit at that end.",
-                residue_type.name,
-                entry[0].display_name,
-            )
-    return kept
-
-
-def _ideal_coords_by_name(residue_type) -> dict:
-    """Retain the single precision used for polymer geometry."""
+def _ideal_coords_by_name(residue_type):
     return full_ideal_coords(residue_type, dtype=np.float32)
 
 
-def _cif_heavy_atom_names(ligand_info: NonStandardResidueInfo) -> set[str]:
-    """Heavy-atom names of the (CIF) ligand, used to verify name matching."""
-    return {
-        name
-        for name, element in zip(ligand_info.atom_names, ligand_info.elements)
-        if str(element).strip().upper() not in ("H", "D")
+def _missing_cif_heavy_atom_names(prep, cif_heavy_names):
+    if not cif_heavy_names:
+        return set()
+    els = prep.atom_type_elements or {}
+    return cif_heavy_names - {
+        a.name
+        for a in prep.residue_type.atoms
+        if (els.get(a.atom_type) or "").upper() != "H"
     }
 
 
-def _missing_cif_heavy_atom_names(
-    prep: LigandPreparation, cif_heavy_names: set[str]
-) -> set[str]:
-    """Return authored heavy-atom names absent from the prepared residue."""
-    if not cif_heavy_names:
-        return set()
-    elements = prep.atom_type_elements or {}
-    restype_heavy: set[str] = set()
-    for atom in prep.residue_type.atoms:
-        element = elements.get(atom.atom_type)
-        if element is not None and element.upper() == "H":
-            continue
-        restype_heavy.add(atom.name)
-    return cif_heavy_names - restype_heavy
-
-
-_LIGAND_PREP_CACHE_MAXSIZE = 128
-_LIGAND_PREP_CACHE: OrderedDict[tuple, LigandPreparation] = OrderedDict()
-_LIGAND_PREP_CACHE_LOCK = threading.RLock()
-_LAST_SEEDED_COORD_GEN = 0
-_DEFAULT_PREPARE_SINGLE_LIGAND = prepare_single_ligand
-_DEFAULT_NONSTANDARD_FROM_SMILES = nonstandard_residue_info_from_smiles_via_mol2
-
-
-_CACHE_GUARDED_ATTRS = (
-    (
-        "tmol_core.ligand._rdkit_backend",
-        "_generate_coordinates",
-        "tmol_core.ligand._rdkit_backend",
-    ),
-    (
-        "tmol_core.ligand._rdkit_backend",
-        "_embed_ligand",
-        "tmol_core.ligand._conformer_generation",
-    ),
-    (
-        "tmol_core.ligand._rdkit_backend",
-        "_forcefield_minimize",
-        "tmol_core.ligand._rdkit_backend",
-    ),
-    (
-        "tmol_core.ligand._rdkit_backend",
-        "_partial_charges",
-        "tmol_core.ligand._rdkit_backend",
-    ),
-    (
-        "tmol_core.ligand._rdkit_backend",
-        "_mmff94_partial_charges",
-        "tmol_core.ligand._rdkit_backend",
-    ),
-    (
-        "tmol_core.ligand._rdkit_backend",
-        "mmff94_charges",
-        "tmol_core.ligand._rdkit_backend",
-    ),
-    (
-        "tmol_core.ligand._rdkit_backend",
-        "_eem_partial_charges",
-        "tmol_core.ligand._rdkit_backend",
-    ),
-    (
-        "tmol_core.ligand._rdkit_backend",
-        "smiles_to_charged_mol2",
-        "tmol_core.ligand._rdkit_backend",
-    ),
-    (
-        "tmol_core.ligand._rdkit_backend",
-        "_seeded_coordinates",
-        "tmol_core.ligand._rdkit_backend",
-    ),
-    (
-        "tmol_core.ligand._conformer_generation",
-        "_embed_ligand",
-        "tmol_core.ligand._conformer_generation",
-    ),
-)
-
-
-def _ligand_prep_cache_key(
-    smiles: str,
-    ligand_info: NonStandardResidueInfo,
-    *,
-    ph: float,
-    protonate: bool,
-    seed: int,
-    geometry: str,
-    assign_ring_chis: bool,
-    generate_heavy_chi_samples: bool,
-    input_hydrogen_names: bool,
-    execution,
-) -> tuple:
-    array = ligand_info.atom_array
-    coords_key = (
-        (array.coord.dtype.str, array.coord.shape, array.coord.tobytes())
-        if geometry == "keep"
-        else None
-    )
-    bonds_key = None if array.bonds is None else array.bonds.as_array().tobytes()
-    frame_excluded = tuple(sorted(_leaving_atom_names(array, ligand_info.res_name)))
+def _cacheable_seed(seed):
     return (
-        smiles,
-        ligand_info.res_name,
-        ligand_info.atom_names,
-        ligand_info.elements,
-        float(ph),
-        bool(protonate),
-        int(seed),
-        geometry,
-        coords_key,
-        bonds_key,
-        frame_excluded,
-        bool(assign_ring_chis),
-        bool(generate_heavy_chi_samples),
-        bool(input_hydrogen_names),
-        execution,
+        isinstance(seed, (int, np.integer))
+        and not isinstance(seed, bool)
+        and int(seed) >= 0
     )
 
 
-def _ligand_prep_cache_allowed() -> bool:
+def _ligand_prep_cache_allowed():
     global _LAST_SEEDED_COORD_GEN
-    if (
-        prepare_single_ligand is not _DEFAULT_PREPARE_SINGLE_LIGAND
-        or nonstandard_residue_info_from_smiles_via_mol2
-        is not _DEFAULT_NONSTANDARD_FROM_SMILES
+    if any(
+        getattr(m, orig.__name__, None) is not orig for m, orig in _CACHE_GUARDED_ATTRS
     ):
         return False
-    for mod_name, attr_name, expected_mod in _CACHE_GUARDED_ATTRS:
-        mod = sys.modules.get(mod_name)
-        if mod is None:
-            continue
-        fn = getattr(mod, attr_name, None)
-        if (
-            getattr(fn, "__module__", None) != expected_mod
-            or getattr(fn, "__qualname__", None) != attr_name
-        ):
-            return False
-    rdkit_backend = sys.modules.get("tmol_core.ligand._rdkit_backend")
-    if rdkit_backend is not None:
-        gen = getattr(rdkit_backend, "_SEEDED_COORDINATES_GENERATION", 0)
-        if gen != _LAST_SEEDED_COORD_GEN:
-            with _LIGAND_PREP_CACHE_LOCK:
-                if gen != _LAST_SEEDED_COORD_GEN:
-                    _LIGAND_PREP_CACHE.clear()
-                    _LAST_SEEDED_COORD_GEN = gen
+    if (gen := _rdkit_backend._SEEDED_COORDINATES_GENERATION) != _LAST_SEEDED_COORD_GEN:
+        with _LIGAND_PREP_CACHE_LOCK:
+            if gen != _LAST_SEEDED_COORD_GEN:
+                _LIGAND_PREP_CACHE.clear()
+                _LAST_SEEDED_COORD_GEN = gen
     return True
 
 
+def _input_stereo_smiles(smiles: str, array: struc.AtomArray) -> str:
+    """Exclude tags invented by hydrogen placement on a flat or unresolved site."""
+    stereo = getattr(array, "tmol_sdf_stereo", None)
+    if "@" not in smiles and stereo is None:
+        return smiles
+    mol = Chem.MolFromSmiles(smiles)
+    if mol is None:
+        return smiles
+    changed, declared = False, {}
+    for atom in mol.GetAtoms():
+        index = atom.GetAtomMapNum() - 1
+        if index < 0:
+            continue
+        if stereo is not None and stereo[index] in ("R", "S"):
+            declared[atom.GetIdx()] = stereo[index]
+            atom.SetChiralTag(Chem.ChiralType.CHI_TETRAHEDRAL_CW)
+        elif atom.GetChiralTag() != Chem.ChiralType.CHI_UNSPECIFIED:
+            neighbors = [
+                n.GetAtomMapNum() - 1 for n in atom.GetNeighbors() if n.GetAtomMapNum()
+            ]
+            vectors = array.coord[neighbors] - array.coord[index]
+            placed = vectors[np.isfinite(vectors).all(axis=1)]
+            if len(placed) < 3 or np.linalg.matrix_rank(placed, tol=1e-4) < 3:
+                atom.SetChiralTag(Chem.ChiralType.CHI_UNSPECIFIED)
+                changed = True
+    if declared:
+        # Atom maps affect CIP priorities. Determine parity without them.
+        probe = Chem.Mol(mol)
+        for atom in probe.GetAtoms():
+            atom.SetAtomMapNum(0)
+        labels = dict(Chem.FindMolChiralCenters(probe, force=True))
+        for i, expected in declared.items():
+            if i not in labels:
+                mol.GetAtomWithIdx(i).SetChiralTag(Chem.ChiralType.CHI_UNSPECIFIED)
+            elif labels[i] != expected:
+                mol.GetAtomWithIdx(i).InvertChirality()
+    return Chem.MolToSmiles(mol) if changed or declared else smiles
+
+
 def _prepare_ligand_via_smiles(
-    ligand_info: NonStandardResidueInfo,
+    ligand_info,
     *,
-    ph: float,
-    protonate: bool = True,
-    seed: int | None = None,
-    assign_ring_chis: bool = False,
-    generate_heavy_chi_samples: bool = False,
-    input_hydrogen_names: bool = True,
-    geometry: str = "optimize",
+    ph,
+    protonate=True,
+    seed=None,
+    assign_ring_chis=False,
+    generate_heavy_chi_samples=False,
+    input_hydrogen_names=True,
+    geometry="optimize",
     conformer_execution=None,
-) -> LigandPreparation:
-    """Prepare one ligand through the CIF -> SMILES -> mol2 -> params pipeline."""
-    # Source-index atom maps must not change the seeded conformer when readers
-    # or callers order the same named atoms differently.
-    array = ligand_info.atom_array[np.argsort(ligand_info.atom_array.atom_name)]
-    ligand_info = attr.evolve(
-        ligand_info,
-        atom_array=array,
-        atom_names=tuple(array.atom_name),
-        elements=tuple(array.element),
-        coords=array.coord,
-    )
+):
+    arr = ligand_info.atom_array[np.argsort(ligand_info.atom_array.atom_name)]
+    lig = attr.evolve(ligand_info, **_array_fields(arr, copy_coords=False))
     smiles = ligand_smiles_from_atom_array(
-        array,
-        res_name=ligand_info.res_name,
+        arr,
+        res_name=lig.res_name,
         with_atom_map=True,
-        keep_hydrogens=not protonate and not ligand_info.covalently_linked,
+        keep_hydrogens=not protonate and not lig.covalently_linked,
     )
-
-    cache_key: tuple | None = None
-    allow_cache = seed is not None and _ligand_prep_cache_allowed()
-    if seed is not None:
-        from tmol_core.ligand.execution import current_conformer_execution
-
-        execution = (
+    smiles = _input_stereo_smiles(smiles, arr)
+    # Even with observed coordinates, the SMILES route embeds a new conformer.
+    cache_key = path = cached = None
+    if _cacheable_seed(seed) and _ligand_prep_cache_allowed():
+        ex = (
             current_conformer_execution()
             if conformer_execution is None
             else conformer_execution
         )
-        cache_key = _ligand_prep_cache_key(
-            smiles,
-            ligand_info,
-            ph=ph,
-            protonate=protonate,
-            seed=seed,
-            geometry=geometry,
-            assign_ring_chis=assign_ring_chis,
-            generate_heavy_chi_samples=generate_heavy_chi_samples,
-            input_hydrogen_names=input_hydrogen_names,
-            execution=execution,
+        c = arr.coord
+        ckey = (
+            (c.dtype.str, c.shape, c.tobytes())
+            if (geometry == "keep" or "." in smiles)
+            else None
         )
-        if allow_cache:
-            with _LIGAND_PREP_CACHE_LOCK:
-                cached = _LIGAND_PREP_CACHE.get(cache_key)
-                if cached is not None:
-                    _LIGAND_PREP_CACHE.move_to_end(cache_key)
-                    return cached
-
+        bbytes = None if arr.bonds is None else arr.bonds.as_array().tobytes()
+        cache_key = (
+            smiles,
+            lig.res_name,
+            lig.atom_names,
+            lig.elements,
+            float(ph),
+            bool(protonate),
+            int(seed),
+            geometry,
+            ckey,
+            bbytes,
+            tuple(sorted(_leaving_atom_names(arr, lig.res_name))),
+            bool(assign_ring_chis),
+            bool(generate_heavy_chi_samples),
+            bool(input_hydrogen_names),
+            ex,
+        )
+        with _LIGAND_PREP_CACHE_LOCK:
+            if (cached := _LIGAND_PREP_CACHE.get(cache_key)) is not None:
+                _LIGAND_PREP_CACHE.move_to_end(cache_key)
+        if cached is not None:
+            return deepcopy(cached)
+        if not _LAST_SEEDED_COORD_GEN and (ex is None or ex is _numpy_conformer):
+            path = _cache_path(cache_key[:-1])
+            cached = _load(path)
     try:
-        smiles_info = nonstandard_residue_info_from_smiles_via_mol2(
-            smiles,
-            res_name=ligand_info.res_name,
-            ph=ph,
-            protonate=protonate,
-            seed=seed,
-            conformer_execution=conformer_execution,
-        )
-        prep = prepare_single_ligand(
-            smiles_info,
-            name_source=ligand_info,
-            geometry=geometry,
-            assign_ring_chis=assign_ring_chis,
-            generate_heavy_chi_samples=generate_heavy_chi_samples,
-            input_hydrogen_names=input_hydrogen_names,
-        )
+        if cached is not None:
+            prep = cached
+        else:
+            prep = _prepare_smiles(
+                smiles,
+                lig.res_name,
+                ph,
+                protonate,
+                seed,
+                conformer_execution,
+                name_source=lig,
+                geometry=geometry,
+                assign_ring_chis=assign_ring_chis,
+                generate_heavy_chi_samples=generate_heavy_chi_samples,
+                input_hydrogen_names=input_hydrogen_names,
+            )
+    except _DisconnectedLigandError:
+        raise
     except Exception as err:
         raise ValueError(
-            f"{ligand_info.res_name}: failed to prepare ligand via SMILES {smiles!r}: {err}"
+            f"{lig.res_name}: failed to prepare ligand via SMILES {smiles!r}: {err}"
         ) from err
-
-    missing_heavy_names = sorted(
-        _missing_cif_heavy_atom_names(prep, _cif_heavy_atom_names(ligand_info))
-    )
-    if missing_heavy_names:
+    cif_heavy = {
+        n
+        for n, e in zip(lig.atom_names, lig.elements)
+        if str(e).strip().upper() not in _HYDROGEN_ELEMENTS
+    }
+    if miss := sorted(_missing_cif_heavy_atom_names(prep, cif_heavy)):
         raise ValueError(
-            f"{ligand_info.res_name}: generated chemistry does not cover authored "
-            "source heavy-atom names: "
-            f"{', '.join(missing_heavy_names)}"
+            f"{lig.res_name}: generated chemistry does not cover authored "
+            f"source heavy-atom names: {', '.join(miss)}"
         )
     if cache_key is not None and _ligand_prep_cache_allowed():
+        if cached is None and not _LAST_SEEDED_COORD_GEN:
+            _store(path, prep)
         with _LIGAND_PREP_CACHE_LOCK:
             _LIGAND_PREP_CACHE[cache_key] = prep
             _LIGAND_PREP_CACHE.move_to_end(cache_key)
             while len(_LIGAND_PREP_CACHE) > _LIGAND_PREP_CACHE_MAXSIZE:
                 _LIGAND_PREP_CACHE.popitem(last=False)
+        return deepcopy(prep)
     return prep
 
 
-def _supported_elements(param_db: ParameterDatabase) -> set[str]:
-    """Element symbols tmol has atom types for."""
-    return {
-        at.element.strip().capitalize()
-        for at in param_db.chemical.atom_types
-        if at.element and at.element.strip()
-    }
-
-
 def _polymer_connection_atoms(res_name, lig, canonical_ordering, chemdb):
-    """Return ``{atom: "down" | "up"}`` for polymer backbone attachments."""
-    from tmol_core.ligand._polymer_profile import (
-        _chain_end_candidates,
-        _profile_for_atom_array,
-    )
-
     classes = canonical_ordering.restype_io_equiv_classes
     if res_name in classes:
-        conn_inds = canonical_ordering.polymer_conn_inds
-        equiv_ind = classes.index(res_name)
+        ci, eq = canonical_ordering.polymer_conn_inds, classes.index(res_name)
         names = canonical_ordering.restypes_ordered_atom_names[res_name]
-        return {
-            names[atom_ind]: name
-            for name, atom_ind in (
-                ("down", conn_inds.down_atom_for_co_restype[equiv_ind]),
-                ("up", conn_inds.up_atom_for_co_restype[equiv_ind]),
-            )
-            if atom_ind >= 0
-        }
+        ports = (
+            ("down", ci.down_atom_for_co_restype[eq]),
+            ("up", ci.up_atom_for_co_restype[eq]),
+        )
+        return {names[idx]: name for name, idx in ports if idx >= 0}
     if lig is None:
         return {}
-    profile = _profile_for_atom_array(lig.atom_array, lig.connection_atom_names, chemdb)
-    if profile is None and len(lig.connection_atom_names or ()) > 2:
-        elements = dict(zip(lig.atom_array.atom_name, lig.atom_array.element))
+    arr, conns = lig.atom_array, lig.connection_atom_names
+    prof = polymer._profile_for_atom_array(arr, conns, chemdb)
+    if prof is None and len(conns or ()) > 2:
+        els = dict(zip(arr.atom_name, arr.element))
         pairs = {
-            frozenset((nitrogen, carbonyl))
-            for nitrogen in lig.connection_atom_names
-            if elements[nitrogen] == "N"
-            for carbonyl in (_chain_end_candidates(lig.atom_array, nitrogen) or ())
-            if carbonyl in lig.connection_atom_names
+            frozenset((n, c))
+            for n in conns
+            if els[n] == "N"
+            for c in (polymer._chain_end_candidates(arr, n) or ())
+            if c in conns
         }
-        profiles = [
+        profs = [
             p
             for pair in pairs
-            if (p := _profile_for_atom_array(lig.atom_array, pair, chemdb)) is not None
+            if (p := polymer._profile_for_atom_array(arr, pair, chemdb))
         ]
-        shortest = min((len(p.mainchain_atoms) for p in profiles), default=None)
-        best = [p for p in profiles if len(p.mainchain_atoms) == shortest]
-        if len(best) == 1:
-            profile = best[0]
-    return {} if profile is None else {atom: name for name, atom in profile.connections}
+        lo = min((len(p.mainchain_atoms) for p in profs), default=None)
+        if len(best := [p for p in profs if len(p.mainchain_atoms) == lo]) == 1:
+            prof = best[0]
+    return {} if prof is None else {a: n for n, a in prof.connections}
 
 
 def _conjugation_atoms(lig, polymer_ports, any_instance=False):
-    """Return attachment atom names outside ordinary up-to-down polymer links."""
     from tmol_core.ligand._conjugate_model import _is_polymer_link
 
-    partners = lig.connection_partners
-    if not partners:
-        return frozenset()
-    own = polymer_ports.get(lig.res_name, {})
-    conjugations = set()
-    for atom, far_side in partners.items():
-        links = [
-            _is_polymer_link(
-                own.get(atom), polymer_ports[partner_name].get(partner_atom)
-            )
-            for partner_name, partner_atom in far_side
-        ]
-        if not (all(links) if any_instance else any(links)):
-            conjugations.add(atom)
-    return frozenset(conjugations)
+    own, check = polymer_ports.get(lig.res_name, {}), (all if any_instance else any)
+    return frozenset(
+        a
+        for a, ps in (lig.connection_partners or {}).items()
+        if not check(
+            _is_polymer_link(own.get(a), polymer_ports[n].get(o)) for n, o in ps
+        )
+    )
 
 
 def _retain_polymer_connected_ports(ports, ligands):
-    """Keep one-port cap profiles only when reachable from a polymer chain."""
-    neighbors = {name: set() for name in ports}
+    nbs = {n: set() for n in ports}
     members = {
-        name
-        for name, atoms in ports.items()
+        n
+        for n, atoms in ports.items()
         if atoms
         and (
-            name not in ligands
-            or ligands[name].in_polymer_entity
-            or _is_polymer_linking_component_type(ligands[name].component_type)
+            n not in ligands
+            or ligands[n].in_polymer_entity
+            or _detect._is_polymer_linking_component_type(ligands[n].component_type)
             or len(atoms) > 1
         )
     }
-    for name, lig in ligands.items():
-        for atom, partners in (lig.connection_partners or {}).items():
-            for partner, other_atom in partners:
-                if atom in ports[name] and other_atom in ports[partner]:
-                    neighbors[name].add(partner)
-                    neighbors[partner].add(name)
+    for n, lig in ligands.items():
+        for a, ps in (lig.connection_partners or {}).items():
+            for partner, oa in ps:
+                if a in ports[n] and oa in ports[partner]:
+                    nbs[n].add(partner)
+                    nbs[partner].add(n)
     pending = list(members)
     while pending:
-        for partner in neighbors[pending.pop()] - members:
-            members.add(partner)
-            pending.append(partner)
-    return {name: atoms if name in members else {} for name, atoms in ports.items()}
+        for p in nbs[pending.pop()] - members:
+            members.add(p)
+            pending.append(p)
+    return {n: atoms if n in members else {} for n, atoms in ports.items()}
+
+
+def _attachment_site(array, index):
+    return str(array.res_name[index]).strip(), str(array.atom_name[index]).strip()
+
+
+def _cross_pairs(bonds, starts):
+    pairs = bonds[:, :2]
+    res = np.searchsorted(starts, pairs, side="right")
+    return pairs[res[:, 0] != res[:, 1]]
 
 
 def _bond_lengths_by_site(atom_array):
-    """Finite, positive measurements of declared cross-residue bonds.
-
-    An unresolved or coincident endpoint supplies no measurement, so it must
-    neither override another instance's observation nor become a patch icoor.
-    """
-    if atom_array.bonds is None:
+    if atom_array.bonds is None or not len(bonds := atom_array.bonds.as_array()):
         return {}
-    bonds = atom_array.bonds.as_array()
-    if len(bonds) == 0:
-        return {}
-    starts = struc.get_residue_starts(atom_array, add_exclusive_stop=True)
-    lengths = {}
-    # Bound bond/coordinate temporaries independently of the structure size.
-    # Search residue boundaries instead of allocating an index for every atom.
-    for start in range(0, len(bonds), 4096):
-        pairs = bonds[start : start + 4096, :2]
-        residues = np.searchsorted(starts, pairs, side="right")
-        pairs = pairs[residues[:, 0] != residues[:, 1]]
-        endpoints = atom_array.coord[pairs]
-        resolved = np.isfinite(endpoints).all(axis=(1, 2))
-        pairs, endpoints = pairs[resolved], endpoints[resolved]
-        distances = np.linalg.norm(endpoints[:, 0] - endpoints[:, 1], axis=1)
-        for (first, second), distance in zip(pairs, distances):
-            if not np.isfinite(distance) or distance <= 0:
-                continue
-            for index in (first, second):
-                lengths[
-                    (
-                        str(atom_array.res_name[index]).strip(),
-                        str(atom_array.atom_name[index]).strip(),
-                    )
-                ] = float(distance)
+    starts, lengths = _residue_starts(atom_array), {}
+    for s in range(0, len(bonds), 4096):
+        pairs = _cross_pairs(bonds[s : s + 4096], starts)
+        pts = atom_array.coord[pairs]
+        ok = np.isfinite(pts).all(axis=(1, 2))
+        pairs, pts = pairs[ok], pts[ok]
+        for (a, b), dist in zip(pairs, np.linalg.norm(pts[:, 0] - pts[:, 1], axis=1)):
+            if np.isfinite(dist) and dist > 0:
+                lengths[_attachment_site(atom_array, a)] = float(dist)
+                lengths[_attachment_site(atom_array, b)] = float(dist)
     return lengths
 
 
-def _with_conjugation(
-    prep, atoms, chemdb, lengths, hydrogens, bond_types, heavy_leaving, open_geometries
-):
-    """Return ``prep`` with conjugation patches and variant charges attached."""
-    from tmol_core.ligand._conjugation_patches import (
-        _conjugation_charge_entries,
-        _conjugation_patches,
-    )
-
-    if not atoms:
-        return prep
-    residue_type = prep.residue_type
-    distances = {atom: lengths.get((residue_type.name, atom)) for atom in atoms}
-    patches = _conjugation_patches(
-        residue_type,
-        atoms,
-        chemdb,
-        distances,
-        hydrogens,
-        bond_types,
-        heavy_leaving,
-        open_geometries,
-    )
-    if not patches:
-        return prep
-    charges = _conjugation_charge_entries(
-        residue_type,
-        atoms,
-        chemdb,
-        prep.partial_charges or {},
-        hydrogens,
-        heavy_leaving,
-    )
+def _add_patches(prep, patches, charges):
     return replace(
         prep,
         adds_patches=(*prep.adds_patches, *patches),
@@ -1393,349 +1125,215 @@ def _with_conjugation(
     )
 
 
-def _canonical_conjugation_sites(atom_array, chemical_database):
-    """Undeclared attachment sites on existing types, including canonical pairs."""
+def _canonical_conjugation_sites(atom_array, chemdb):
     from tmol_core.ligand._conjugate_model import _attachment_connection_name
 
     if atom_array.bonds is None:
         return {}
-    definitions = {
-        r.name: r for r in chemical_database.residues if r.name == r.base_name
-    }
-    prepared_sites = {
-        (r.io_equiv_class, c.atom)
-        for r in chemical_database.residues
-        for c in r.connections
-        if c.name.startswith(CONJUGATION_PREFIX)
-    }
-    disulfides = {
-        (r.io_equiv_class, c.atom)
-        for r in definitions.values()
-        for c in r.connections
-        if c.name == "dslf"
-    }
-    for residue in list(definitions.values()):
-        definitions.setdefault(residue.io_equiv_class, residue)
-    starts = struc.get_residue_starts(atom_array, add_exclusive_stop=True)
-    bonds = atom_array.bonds.as_array()[:, :2]
-    residues = np.searchsorted(starts, bonds, side="right")
-    cross = bonds[residues[:, 0] != residues[:, 1]]
-    sites = {}
-    for pair in cross:
-        if all(
-            (str(atom_array.res_name[i]), str(atom_array.atom_name[i])) in disulfides
-            for i in pair
-        ):
+    defs, prep_sites, dslf = {}, set(), set()
+    for rt in chemdb.residues:
+        is_base = rt.name == rt.base_name
+        if is_base:
+            defs[rt.name] = rt
+        for c in rt.connections:
+            if c.name.startswith(CONJUGATION_PREFIX):
+                prep_sites.add((rt.io_equiv_class, c.atom))
+            elif is_base and c.name == "dslf":
+                dslf.add((rt.io_equiv_class, c.atom))
+    for rt in tuple(defs.values()):
+        defs.setdefault(rt.io_equiv_class, rt)
+    starts, sites = _residue_starts(atom_array), {}
+    rnames, anames = atom_array.res_name, atom_array.atom_name
+    for pair in _cross_pairs(atom_array.bonds.as_array(), starts):
+        if all((str(rnames[i]), str(anames[i])) in dslf for i in pair):
             continue
-        for index, partner in (pair, pair[::-1]):
-            index, partner = int(index), int(partner)
-            name = str(atom_array.res_name[index])
-            atom = str(atom_array.atom_name[index])
-            residue = definitions.get(name)
-            if residue is None:
+        for i, p in (pair, pair[::-1]):
+            i, p = int(i), int(p)
+            name, atom = str(rnames[i]), str(anames[i])
+            if (res := defs.get(name)) is None:
                 continue
-            partner_residue = definitions.get(str(atom_array.res_name[partner]))
-            connection = _attachment_connection_name(
-                atom_array, index, partner, residue, partner_residue
+            conn = _attachment_connection_name(
+                atom_array, i, p, res, defs.get(str(rnames[p]))
             )
-            if connection in ("up", "down"):
-                continue
-            if (name, atom) in prepared_sites:
-                continue
-            sites.setdefault(name, set()).add(atom)
+            if conn not in ("up", "down") and (name, atom) not in prep_sites:
+                sites.setdefault(name, set()).add(atom)
     return sites
 
 
-def _conjugation_chemistry(atom_array, chemical_database, ph):
-    """Attachment states and missing frames from the chemistry used for scoring.
-
-    Both sides need the bonded state: an acylated generated amine loses two
-    hydrogens just as a canonical lysine does. Preserve source instance identity
-    while protonating; reusable patches must agree across every instance.
-    """
+def _conjugation_chemistry(atom_array, chemdb, ph):
+    from rdkit.Chem import AllChem
     from tmol_core.ligand._conjugate_model import _iter_capped_conjugate_models
     from tmol_core.ligand._connection_params import _model_identity, _protonated_model
-    from rdkit.Chem import AllChem
 
     if atom_array.bonds is None:
         return {}, {}, {}
-    counts, bond_types, open_geometries, seen, sites = {}, {}, {}, set(), {}
-    free_types = {
-        rt.io_equiv_class: rt
-        for rt in chemical_database.residues
-        if rt.name == rt.base_name
-    }
-    for model in _iter_capped_conjugate_models(atom_array, chemical_database):
-        identity = _model_identity(model)
-        if identity in seen:
+    counts, btypes, open_geom, seen, sites = {}, {}, {}, set(), {}
+    free = {rt.io_equiv_class: rt for rt in chemdb.residues if rt.name == rt.base_name}
+    for model in _iter_capped_conjugate_models(atom_array, chemdb):
+        if (ident := _model_identity(model)) in seen:
             continue
-        seen.add(identity)
-        mol, mapping = _protonated_model(model, ph)
+        seen.add(ident)
         props = None
-        local_by_mol = {value: key for key, value in mapping.items()}
-        local_by_source = {
-            int(source): local
-            for local, source in enumerate(model.source_atom_indices)
-            if source >= 0
+        mol, mp = _protonated_model(model, ph)
+        loc_by_mol = {v: k for k, v in mp.items()}
+        loc_by_src = {
+            int(s): i for i, s in enumerate(model.source_atom_indices) if s >= 0
         }
         for first, second, _ in model.connections:
-            indices = [mapping[local_by_source[s]] for s in (first, second)]
-            order = str(mol.GetBondBetweenAtoms(*indices).GetBondType())
-            for source, partner in ((first, second), (second, first)):
-                key = (
-                    str(atom_array.res_name[source]).strip(),
-                    str(atom_array.atom_name[source]).strip(),
-                )
-                atom = mol.GetAtomWithIdx(mapping[local_by_source[source]])
-                count = sum(n.GetAtomicNum() == 1 for n in atom.GetNeighbors())
+            a, b = mp[loc_by_src[first]], mp[loc_by_src[second]]
+            order = str(mol.GetBondBetweenAtoms(a, b).GetBondType())
+            for src, ptr, ctr, rem in ((first, second, a, b), (second, first, b, a)):
+                key, atom = _attachment_site(atom_array, src), mol.GetAtomWithIdx(ctr)
+                cnt = sum(n.GetAtomicNum() == 1 for n in atom.GetNeighbors())
                 site = (
-                    f"{atom_array.chain_id[source]}:{atom_array.res_id[source]}"
-                    f"{atom_array.ins_code[source]} {key[1]} bonded to "
-                    f"{atom_array.res_name[partner]} {atom_array.atom_name[partner]}"
+                    f"{atom_array.chain_id[src]}:{atom_array.res_id[src]}"
+                    f"{atom_array.ins_code[src]} {key[1]} bonded to "
+                    f"{atom_array.res_name[ptr]} {atom_array.atom_name[ptr]}"
                 )
-                previous = counts.setdefault(key, count)
-                previous_order = bond_types.setdefault(key, order)
-                previous_site = sites.setdefault(key, site)
-                if (previous, previous_order) != (count, order):
+                prev, prev_o, prev_s = (
+                    counts.setdefault(key, cnt),
+                    btypes.setdefault(key, order),
+                    sites.setdefault(key, site),
+                )
+                if (prev, prev_o) != (cnt, order):
                     raise ValueError(
                         f"Incompatible conjugate chemistry for {key}: "
-                        f"{previous_site} keeps {previous} H with a "
-                        f"{previous_order} attachment, {site} keeps {count} H with "
-                        f"a {order} attachment; distinct chemistry needs distinct "
-                        "residue identities"
+                        f"{prev_s} keeps {prev} H with a {prev_o} attachment, "
+                        f"{site} keeps {cnt} H with a {order} attachment; "
+                        "distinct chemistry needs distinct residue identities"
                     )
-                if atom.GetAtomicNum() == 8 and atom.GetDegree() == 2 and count == 0:
-                    restype = free_types.get(key[0])
-                    if (
-                        restype is None
-                        or sum(key[1] in bond[:2] for bond in restype.bonds) != 1
-                    ):
-                        continue
-                    # Existing departing-H frames remain reusable even when
-                    # different partners have different bonded-state targets.
-                    if props is None:
-                        props = AllChem.MMFFGetMoleculeProperties(
-                            mol, mmffVariant="MMFF94"
-                        )
+                if atom.GetAtomicNum() != 8 or atom.GetDegree() != 2 or cnt != 0:
+                    continue
+                rt = free.get(key[0])
+                if rt is None or sum(key[1] in x[:2] for x in rt.bonds) != 1:
+                    continue
+                if props is None:
+                    props = AllChem.MMFFGetMoleculeProperties(mol, mmffVariant="MMFF94")
                     if props is None:
                         raise ValueError("MMFF94 does not cover this capped conjugate")
-                    remote = mapping[local_by_source[partner]]
-                    local = next(
-                        n.GetIdx() for n in atom.GetNeighbors() if n.GetIdx() != remote
+                loc = next(n.GetIdx() for n in atom.GetNeighbors() if n.GetIdx() != rem)
+                ang = props.GetMMFFAngleBendParams(mol, loc, ctr, rem)
+                bnd = props.GetMMFFBondStretchParams(mol, ctr, rem)
+                if ang is not None and bnd is not None and 0 < ang[2] < 180:
+                    val = (
+                        str(model.atom_array.atom_name[loc_by_mol[loc]]),
+                        np.deg2rad(ang[2]),
+                        bnd[2],
                     )
-                    target = props.GetMMFFAngleBendParams(
-                        mol, local, atom.GetIdx(), remote
-                    )
-                    bond = props.GetMMFFBondStretchParams(mol, atom.GetIdx(), remote)
-                    if target is not None and bond is not None and 0 < target[2] < 180:
-                        value = (
-                            str(model.atom_array.atom_name[local_by_mol[local]]),
-                            np.deg2rad(target[2]),
-                            bond[2],
-                        )
-                        if open_geometries.setdefault(key, value) != value:
-                            raise ValueError(
-                                f"Incompatible attachment geometry for {key}"
-                            )
-    return counts, bond_types, open_geometries
+                    if open_geom.setdefault(key, val) != val:
+                        raise ValueError(f"Incompatible attachment geometry for {key}")
+    return counts, btypes, open_geom
 
 
-def _canonical_conjugation_parameters(
-    param_db,
-    sites,
-    lengths,
-    hydrogen_counts,
-    bond_types,
-    heavy_leaving,
-    open_geometries,
-):
-    """Patches and charges for the database residues a component attaches to."""
-    from tmol_core.ligand._conjugation_patches import (
-        _hydrogens_on,
-        _combined_terminal_conjugation_patch,
-        _conjugation_patch,
-        _conjugation_charge_entries,
-    )
+def _canonical_conjugation_parameters(param_db, sites, lengths, site_data):
     from tmol_core.ligand._parameter_replacements import _baseline_charges
 
-    variants, charges = [], {}
-    charge_index = {}
-    charges_by_res: dict[str, dict[str, float]] = {}
-    for entry in param_db.scoring.elec.atom_charge_parameters:
-        charge_index[(entry.res, entry.atom)] = entry.charge
-        charges_by_res.setdefault(entry.res, {})[entry.atom] = entry.charge
-    bonded_records = param_db.scoring.cartbonded.residue_params
-    nterm_by_base = {
-        rt.base_name: rt
-        for rt in param_db.chemical.residues
-        if rt.name.split(":")[1:] == ["nterm"]
-    }
-    for res_name, partners in sorted(sites.items()):
-        # Patch every base type sharing this io_equiv_class (e.g. HIS and HIS_D).
-        residue_types = [
-            r
-            for r in param_db.chemical.residues
-            if r.io_equiv_class == res_name
-            and r.name == r.base_name
-            and r.name in bonded_records
-        ]
-        if not residue_types:
+    chemdb = param_db.chemical
+    variants, charges, q_idx, q_by_res = [], {}, {}, {}
+    for e in param_db.scoring.elec.atom_charge_parameters:
+        q_idx[(e.res, e.atom)] = q_by_res.setdefault(e.res, {})[e.atom] = e.charge
+    bonded = param_db.scoring.cartbonded.residue_params
+    nterm_by_base, bases = {}, {}
+    for rt in chemdb.residues:
+        if rt.name.split(":")[1:] == ["nterm"]:
+            nterm_by_base[rt.base_name] = rt
+        if rt.name == rt.base_name and rt.name in bonded:
+            bases.setdefault(rt.io_equiv_class, []).append(rt)
+    for rname, partners in sorted(sites.items()):
+        if not (rts := bases.get(rname)):
             logger.warning(
                 "No base residue type for conjugation site %s; its attachments "
                 "are not parameterized",
-                res_name,
+                rname,
             )
             continue
-        for residue_type in residue_types:
-            base = charges_by_res.get(residue_type.name, {})
-            connections = {conn.atom: conn.name for conn in residue_type.connections}
-            terminal_type = nterm_by_base.get(residue_type.base_name)
+        for rt in rts:
+            base, conns = q_by_res.get(rt.name, {}), {
+                c.atom: c.name for c in rt.connections
+            }
+            term = nterm_by_base.get(rt.base_name)
             for atom in sorted(partners):
-                count = hydrogen_counts.get((res_name, atom))
-                leaving = heavy_leaving.get((res_name, atom), ())
-                distance = lengths.get((res_name, atom))
-                order = bond_types.get((res_name, atom), "SINGLE")
-                geometry = open_geometries.get((res_name, atom))
-                base_hydrogens = len(
-                    _hydrogens_on(residue_type, atom, param_db.chemical)
+                site = site_data(rname, atom)
+                cnt = site["n_hydrogens"]
+                is_tn = (
+                    term is not None
+                    and conns.get(atom) == "down"
+                    and cnt is not None
+                    and cnt > len(conjugation._hydrogens_on(rt, atom, chemdb))
                 )
-                is_terminal_amine = (
-                    terminal_type is not None
-                    and connections.get(atom) == "down"
-                    and count is not None
-                    and count > base_hydrogens
-                )
-                patch_source = terminal_type if is_terminal_amine else residue_type
                 try:
-                    patch = _conjugation_patch(
-                        patch_source,
+                    patch, disp = conjugation._patch_and_displaced_atoms(
+                        term if is_tn else rt,
                         atom,
-                        param_db.chemical,
-                        distance,
-                        n_hydrogens=count,
-                        bond_type=order,
-                        heavy_leaving=leaving,
-                        open_geometry=geometry,
+                        chemdb,
+                        lengths.get((rname, atom)),
+                        **site,
                     )
-                except ValueError as error:
-                    # A base type of this class whose site cannot be framed
-                    # cannot take the attachment at all: CYD is the
-                    # disulfide-bonded form of cysteine, so a ligand at SG is on
-                    # CYS. Its siblings are still patched.
-                    logger.info(
-                        "No attachment patch for %s.%s: %s",
-                        residue_type.name,
-                        atom,
-                        error,
-                    )
+                except ValueError as err:
+                    logger.info("No attachment patch for %s.%s: %s", rt.name, atom, err)
                     continue
+                if patch is not None and is_tn:
+                    patch = conjugation._combined_terminal_conjugation_patch(
+                        rt, term, patch, chemdb
+                    )
                 if patch is None:
                     continue
-                if is_terminal_amine:
-                    patch = _combined_terminal_conjugation_patch(
-                        residue_type, terminal_type, patch, param_db.chemical
-                    )
-                    if patch is None:
-                        continue
-                    source_charges = _baseline_charges(charge_index, terminal_type)
-                    charge_rt = terminal_type
-                else:
-                    source_charges = base
-                    charge_rt = residue_type
-                entry = _conjugation_charge_entries(
-                    charge_rt,
-                    {atom},
-                    param_db.chemical,
-                    source_charges,
-                    {atom: count},
-                    {atom: leaving},
-                )
-                if is_terminal_amine:
-                    charges[f"{residue_type.name}:{patch.display_name}"] = next(
-                        iter(entry.values())
-                    )
-                else:
-                    charges.update(entry)
+                src_q = _baseline_charges(q_idx, term) if is_tn else base
+                if delta := conjugation._attachment_charge(atom, disp, src_q):
+                    charges[f"{rt.name}:{patch.display_name}"] = delta
+                elif is_tn:
+                    raise StopIteration
                 variants.append(patch)
     return tuple(variants), charges
 
 
-def _routes_to_polymer_path(
-    lig: NonStandardResidueInfo, chemdb=None, conjugations=None
-) -> bool:
-    """Return whether ``lig`` should be prepared via the polymer residue path."""
-    from tmol_core.ligand._polymer_profile import _profile_for_atom_array
+def _backbone_connections(lig, conjugations):
+    names = lig.connection_atom_names
+    return None if names is None else names - (conjugations or frozenset())
 
-    if not lig.covalently_linked:
-        return False
-    if conjugations is not None and conjugations >= (
-        lig.connection_atom_names or set()
+
+def _routes_to_polymer_path(lig, chemdb=None, conjugations=None):
+    if not lig.covalently_linked or (
+        conjugations is not None
+        and conjugations >= (lig.connection_atom_names or set())
     ):
         return False
-    if lig.in_polymer_entity or _is_polymer_linking_component_type(lig.component_type):
+    if lig.in_polymer_entity or _detect._is_polymer_linking_component_type(
+        lig.component_type
+    ):
         return True
-    backbone_connections = (
-        (lig.connection_atom_names - (conjugations or frozenset()))
-        if lig.connection_atom_names is not None
-        else None
-    )
     return (
-        _profile_for_atom_array(lig.atom_array, backbone_connections, chemdb)
+        polymer._profile_for_atom_array(
+            lig.atom_array, _backbone_connections(lig, conjugations), chemdb
+        )
         is not None
     )
 
 
-def _ligand_unsupported_reason(
-    lig: NonStandardResidueInfo,
-    supported_elements: set[str],
-    is_polymer: bool = False,
-) -> str | None:
-    """Why this residue cannot be prepared, or None if it can."""
+def _ligand_unsupported_reason(lig, supported_elements):
     if lig.chemistry_problem:
         return lig.chemistry_problem
-
-    metals_present = sorted(
-        {
-            e.strip().capitalize()
-            for e in lig.elements
-            if e.strip().upper() in METAL_ELEMENTS
-        }
-    )
-    if metals_present:
-        return (
-            f"{lig.res_name}: ligands containing metal atoms "
-            f"({metals_present}) are not supported"
-        )
-
-    unsupported = sorted(
-        {
-            e.strip().capitalize()
-            for e in lig.elements
-            if e and e.strip() and e.strip().capitalize() not in supported_elements
-        }
-    )
-    if unsupported:
+    els = {e.strip() for e in lig.elements}
+    if metals := sorted({e.capitalize() for e in els if e.upper() in METAL_ELEMENTS}):
+        return f"{lig.res_name}: ligands containing metal atoms ({metals}) are not supported"
+    if bad := sorted({e.capitalize() for e in els if e} - supported_elements):
         return (
             f"{lig.res_name}: ligands containing unsupported element(s) "
-            f"({', '.join(unsupported)}) are not supported; tmol has no atom "
-            "types for them"
+            f"({', '.join(bad)}) are not supported; tmol has no atom types for them"
         )
-
     return None
 
 
-def _with_ligand_array(lig, array):
-    return attr.evolve(
-        lig,
+def _array_fields(array, *, copy_coords=True):
+    return dict(
         atom_array=array,
-        atom_names=tuple(str(n) for n in array.atom_name),
-        elements=tuple(str(e) for e in array.element),
-        coords=array.coord.copy(),
+        atom_names=tuple(map(str, array.atom_name)),
+        elements=tuple(map(str, array.element)),
+        coords=array.coord.copy() if copy_coords else array.coord,
     )
 
 
-def _covalently_bonded_copy(lig, atom_array) -> bool:
-    """Whether the copy ``lig`` describes bonds covalently to a non-metal residue."""
+def _covalently_bonded_copy(lig, atom_array):
     sub = lig.atom_array
     if not lig.connection_atom_names or atom_array.bonds is None or not len(sub):
         return False
@@ -1748,65 +1346,46 @@ def _covalently_bonded_copy(lig, atom_array) -> bool:
     a, b, kind = atom_array.bonds.as_array().T.astype(np.int64)
     across = own[a] != own[b]
     far = np.where(own[a[across]], b[across], a[across])
-    element = np.char.capitalize(atom_array.element[far].astype(str))
+    el = np.char.upper(atom_array.element[far].astype(str))
     return bool(
         np.any(
-            ~np.isin(np.char.upper(element), sorted(METAL_ELEMENTS))
+            ~np.isin(el, _METAL_ELEMENTS)
             & (kind[across] != int(struc.BondType.COORDINATION))
         )
     )
 
 
-_BOND_ORDERS = {
-    struc.BondType.SINGLE: Chem.BondType.SINGLE,
-    struc.BondType.DOUBLE: Chem.BondType.DOUBLE,
-    struc.BondType.TRIPLE: Chem.BondType.TRIPLE,
-    struc.BondType.AROMATIC_SINGLE: Chem.BondType.SINGLE,
-    struc.BondType.AROMATIC_DOUBLE: Chem.BondType.DOUBLE,
-    struc.BondType.AROMATIC: Chem.BondType.AROMATIC,
-}
-
-
-def _open_valence(array: struc.AtomArray, bonded_out=frozenset()) -> np.ndarray:
-    """The heavy atoms of ``array`` with fewer hydrogens than their charge asks.
-
-    Each atom's declared formal charge and bonds set how many hydrogens it
-    carries. Atoms without a declared charge or named in ``bonded_out``
-    (bonded outside ``array``, metals included), bonds without orders, and
-    aromatic bonds with no Kekulé structure cannot tell and count as closed.
-    """
+def _open_valence(array, bonded_out=frozenset()):
     closed = np.zeros(array.array_length(), dtype=bool)
-    categories = array.get_annotation_categories()
-    if array.bonds is None or "charge" not in categories:
+    cats = array.get_annotation_categories()
+    if array.bonds is None or "charge" not in cats:
         return closed
-    is_h = np.isin(np.char.upper(array.element.astype(str)), ("H", "D"))
-    carrier = np.isin(
-        np.char.upper(array.element.astype(str)), ("C", "N", "O", "S", "P", "B", "SE")
-    )
-    if _FORMAL_CHARGE_SPECIFIED_ANNOTATION in categories:
-        carrier &= array.get_annotation(_FORMAL_CHARGE_SPECIFIED_ANNOTATION).astype(
-            bool
-        )
+    els = np.char.upper(array.element.astype(str))
+    is_h = np.isin(els, _HYDROGEN_ELEMENTS)
+    carrier = np.isin(els, ("C", "N", "O", "S", "P", "B", "SE"))
+    fc_ann = _detect._FORMAL_CHARGE_SPECIFIED_ANNOTATION
+    if fc_ann in cats:
+        carrier &= array.get_annotation(fc_ann).astype(bool)
     carrier &= ~np.isin(array.atom_name, list(bonded_out))
-    charge = array.charge
     mol = Chem.RWMol()
-    for element, formal in zip(array.element, charge):
-        atom = Chem.Atom(str(element).capitalize())
+    for el, formal in zip(array.element, array.charge):
+        atom = Chem.Atom(str(el).capitalize())
         atom.SetFormalCharge(int(formal))
         mol.AddAtom(atom)
     for a, b, kind in array.bonds.as_array():
         if kind == struc.BondType.COORDINATION:
             continue
-        order = _BOND_ORDERS.get(struc.BondType(kind))
-        if order is None:
+        if (order := _BOND_ORDERS.get(struc.BondType(kind))) is None:
             return closed
-        mol.AddBond(int(a), int(b), order)
+        a, b = int(a), int(b)
+        mol.AddBond(a, b, order)
         if order == Chem.BondType.AROMATIC:
-            mol.GetBondBetweenAtoms(int(a), int(b)).SetIsAromatic(True)
-            mol.GetAtomWithIdx(int(a)).SetIsAromatic(True)
-            mol.GetAtomWithIdx(int(b)).SetIsAromatic(True)
+            mol.GetBondBetweenAtoms(a, b).SetIsAromatic(True)
+            mol.GetAtomWithIdx(a).SetIsAromatic(True)
+            mol.GetAtomWithIdx(b).SetIsAromatic(True)
     for atom in mol.GetAtoms():
-        atom.SetNoImplicit(bool(is_h[atom.GetIdx()]) or not carrier[atom.GetIdx()])
+        i = atom.GetIdx()
+        atom.SetNoImplicit(bool(is_h[i]) or not carrier[i])
     mol.UpdatePropertyCache(strict=False)
     Chem.FastFindRings(mol)
     try:
@@ -1814,181 +1393,131 @@ def _open_valence(array: struc.AtomArray, bonded_out=frozenset()) -> np.ndarray:
     except Chem.KekulizeException:
         return closed
     mol.UpdatePropertyCache(strict=False)
-    return np.array([atom.GetNumImplicitHs() > 0 for atom in mol.GetAtoms()])
+    return np.array([a.GetNumImplicitHs() > 0 for a in mol.GetAtoms()])
 
 
-def _placeholder_coords(array: struc.AtomArray) -> np.ndarray:
-    """Unresolved atoms 1.4 A from a placed neighbour, away from its placed atoms."""
+def _placeholder_coords(array):
     coord = array.coord.copy()
     placed = np.isfinite(coord).all(axis=-1)
     if placed.all() or not placed.any() or array.bonds is None:
         return coord
-    adjacency = array.bonds.get_all_bonds()[0]
+    adj = array.bonds.get_all_bonds()[0]
     while not placed.all():
         progressed = False
         for i in np.flatnonzero(~placed):
-            parents = [p for p in adjacency[i] if p >= 0 and placed[p]]
-            if not parents:
+            if (p := next((x for x in adj[i] if x >= 0 and placed[x]), None)) is None:
                 continue
-            parent = parents[0]
-            others = [p for p in adjacency[parent] if p >= 0 and placed[p]]
-            away = coord[parent] - (
-                coord[others].mean(axis=0) if others else coord[parent] - 1.0
-            )
-            if np.linalg.norm(away) < 1e-3:
-                away = np.array([1.0, 0.0, 0.0])
-            siblings = int((~placed[adjacency[parent][adjacency[parent] >= 0]]).sum())
-            turn = np.array([0.3, -0.2, 0.25]) * (siblings - 1)
-            direction = away / np.linalg.norm(away) + turn
-            coord[i] = coord[parent] + 1.4 * direction / np.linalg.norm(direction)
+            nbs = adj[p][adj[p] >= 0]
+            others = [x for x in nbs if placed[x]]
+            away = coord[p] - (coord[others].mean(axis=0) if others else coord[p] - 1.0)
+            if (norm := np.linalg.norm(away)) < 1e-3:
+                away, norm = np.array([1.0, 0.0, 0.0]), 1.0
+            d = away / norm + np.array([0.3, -0.2, 0.25]) * (len(nbs) - len(others) - 1)
+            coord[i] = coord[p] + 1.4 * d / np.linalg.norm(d)
             placed[i] = progressed = True
         if not progressed:
             break
     return coord
 
 
-def _as_free_molecule(lig, ph, bonded_out=frozenset()):
-    """``lig`` with the hydrogens AtomWorks gives it as a free molecule at ``ph``.
-
-    A resolved heavy atom keeps its hydrogens, a chelating donor's none included,
-    unless it has a connection, an unresolved neighbour or fewer hydrogens than
-    its charge asks; ``bonded_out`` names the atoms bonded outside ``lig``.
-    Unresolved atoms take hydrogens too, at unresolved coordinates.
-    """
-    array = lig.atom_array
-    is_h = np.isin(array.element, ("H", "D"))
-    heavy = array[~is_h]
-    unresolved = ~np.isfinite(heavy.coord).all(axis=-1)
-    declared = None
-    if is_h.any() and array.bonds is not None:
-        reopened = unresolved | np.isin(
-            heavy.atom_name, list(lig.connection_atom_names or ())
-        )
-        reopened |= _open_valence(array, bonded_out)[~is_h]
+def _as_free_molecule(lig, ph, bonded_out=frozenset(), *, bonded_copy=False):
+    arr, open_sites = lig.atom_array, None
+    if not bonded_copy and np.isfinite(arr.coord).all():
+        open_sites = _open_valence(arr, bonded_out)
+        if not open_sites.any():
+            return lig
+    is_h = np.isin(arr.element, _HYDROGEN_ELEMENTS)
+    heavy = arr[~is_h]
+    unres = ~np.isfinite(heavy.coord).all(axis=-1)
+    decl = None
+    if is_h.any() and arr.bonds is not None:
+        if open_sites is None:
+            open_sites = _open_valence(arr, bonded_out)
+        conns = np.isin(heavy.atom_name, list(lig.connection_atom_names or ()))
+        reopen = unres | conns | open_sites[~is_h]
         a, b = heavy.bonds.as_array()[:, :2].T.astype(np.int64)
-        reopened[np.r_[a[unresolved[b]], b[unresolved[a]]]] = True
-        declared = np.where(reopened, -1, _hydrogens_by_parent(array)[~is_h])
+        reopen[np.r_[a[unres[b]], b[unres[a]]]] = True
+        decl = np.where(reopen, -1, _pi._hydrogens_by_parent(arr)[~is_h])
     stand_in = heavy.copy()
     stand_in.coord = _placeholder_coords(heavy)
-    protonated = _with_atomworks_hydrogens(stand_in, ph=ph, hydrogens=declared)
-    protonated.res_name[:] = heavy.res_name[0]
-    names = {str(n) for n in heavy.atom_name[unresolved]}
-    if names and protonated.bonds is not None:
-        is_h = np.isin(protonated.element, ("H", "D"))
-        lost = np.isin(protonated.atom_name, list(names)) & ~is_h
-        for h in np.flatnonzero(is_h):
-            if lost[protonated.bonds.get_bonds(int(h))[0]].any():
+    prot = _pi._with_atomworks_hydrogens(stand_in, ph=ph, hydrogens=decl)
+    prot.res_name[:] = heavy.res_name[0]
+    if (names := {str(n) for n in heavy.atom_name[unres]}) and prot.bonds is not None:
+        ph_mask = np.isin(prot.element, _HYDROGEN_ELEMENTS)
+        lost = np.isin(prot.atom_name, list(names)) & ~ph_mask
+        for h in np.flatnonzero(ph_mask):
+            if lost[prot.bonds.get_bonds(int(h))[0]].any():
                 lost[h] = True
-        protonated.coord[lost] = np.nan
-    return _with_ligand_array(lig, protonated)
+        prot.coord[lost] = np.nan
+    return attr.evolve(lig, **_array_fields(prot))
 
 
-def _hydrogen_state(array: struc.AtomArray, reopened) -> dict:
-    """{name: (hydrogens, heavy neighbours)} of each heavy atom not in ``reopened``.
-
-    Unresolved atoms, their neighbours and charges do not count: copies with
-    one set of hydrogens take one type.
-    """
-    element = np.char.upper(array.element.astype(str))
-    heavy = ~np.isin(element, ("H", "D"))
-    resolved = np.isfinite(array.coord).all(axis=-1)
-    kept = heavy & resolved & ~np.isin(array.atom_name, list(reopened))
-    count = _hydrogens_by_parent(array)
-    partners = array.bonds.get_all_bonds()[0]
-    # AtomWorks gives an atom next to an unresolved one the count it can place
-    kept &= ~((partners >= 0) & ~resolved[partners]).any(axis=-1)
+def _hydrogen_state(array, reopened):
+    heavy, ok = _heavy_mask(array), np.isfinite(array.coord).all(axis=-1)
+    kept = heavy & ok & ~np.isin(array.atom_name, list(reopened))
+    cnt, ps = _pi._hydrogens_by_parent(array), array.bonds.get_all_bonds()[0]
+    kept &= ~((ps >= 0) & ~ok[ps]).any(axis=-1)
     return {
         str(array.atom_name[i]): (
-            int(count[i]),
-            frozenset(
-                str(array.atom_name[j]) for j in partners[i] if j >= 0 and heavy[j]
-            ),
+            int(cnt[i]),
+            frozenset(str(array.atom_name[j]) for j in ps[i] if j >= 0 and heavy[j]),
         )
         for i in np.flatnonzero(kept)
     }
 
 
-def _same_state(a: dict, b: dict) -> bool:
-    """Whether every atom both copies resolve with the same heavy neighbours has one count."""
-    return all(b[n] == got for n, got in a.items() if n in b and b[n][1] == got[1])
-
-
-def _state_variants(
-    lig,
-    base,
-    atom_array,
-    ph,
-    seed,
-    generate_heavy_chi_samples,
-    input_hydrogen_names,
-    *,
-    conformer_execution=None,
-):
-    """A type for each hydrogen state a free copy of ``lig`` presents that ``base`` lacks.
-
-    A copy's state is AtomWorks' in its own context: a metal donor may lose a
-    hydrogen, a phosphate keep one. Each type is named by its state and shares
-    the base's class and variant, so a copy selects the one whose hydrogens it
-    presents. A covalently bonded copy takes its conjugated form of the base,
-    and a copy without bond orders, or one that fails to prepare, the base.
-    """
-    starts = struc.get_residue_starts(atom_array, add_exclusive_stop=True)
+def _state_variants(lig, base, atom_array, options):
     copies = [
-        (start, stop)
-        for start, stop in zip(starts[:-1], starts[1:])
-        if str(atom_array.res_name[start]) == lig.res_name
+        (a, b)
+        for a, b in _residue_ranges(atom_array)
+        if str(atom_array.res_name[a]) == lig.res_name
     ]
     if len(copies) <= 1:
         return []
-    residue_of = struc.get_all_residue_positions(atom_array)
-    out_of = _bonded_out(atom_array, residue_of, atom_array.bonds.as_array())
+    out_of = _pi._bonded_out(
+        atom_array,
+        struc.get_all_residue_positions(atom_array),
+        atom_array.bonds.as_array(),
+    )
     linked = frozenset(
         atom_array.atom_name[out_of & (atom_array.res_name == lig.res_name)]
-    )
-    linked |= lig.connection_atom_names or frozenset()
-    states = [_hydrogen_state(lig.atom_array, linked)]
-    variants = []
-    for start, stop in copies:
-        copy = atom_array[start:stop]
-        state = _hydrogen_state(copy, linked)
-        kinds = copy.bonds.as_array()[:, 2]
+    ) | (lig.connection_atom_names or frozenset())
+    states, variants = [_hydrogen_state(lig.atom_array, linked)], []
+    for a, b in copies:
+        cp = atom_array[a:b]
+        st, kinds = _hydrogen_state(cp, linked), cp.bonds.as_array()[:, 2]
+        same = any(
+            all(k[n] == got for n, got in st.items() if n in k and k[n][1] == got[1])
+            for k in states
+        )
         if (
-            any(_same_state(state, known) for known in states)
-            or out_of[start:stop].any()
+            same
+            or out_of[a:b].any()
             or not len(kinds)
             or (kinds == struc.BondType.ANY).any()
         ):
             continue
-        info = _with_ligand_array(lig, copy.copy())
+        info = attr.evolve(lig, **_array_fields(cp.copy()))
         try:
-            if not np.isfinite(copy.coord).all() or _open_valence(copy).any():
-                info = _as_free_molecule(info, ph)
             prep = _prepare_ligand_via_smiles(
-                info,
-                ph=ph,
-                protonate=False,
-                seed=seed,
-                generate_heavy_chi_samples=generate_heavy_chi_samples,
-                input_hydrogen_names=input_hydrogen_names,
-                conformer_execution=conformer_execution,
+                _as_free_molecule(info, options["ph"]), **options
             )
-        except Exception as err:  # noqa: BLE001  the copy keeps the base type
+        except Exception as err:  # noqa: BLE001
             logger.warning(
                 "%s: no type for a copy's hydrogen state (%s)", lig.res_name, err
             )
             continue
-        # the name holds the heavy graph and its hydrogens: one name, one chemistry
-        graph = sorted((n, h, sorted(nb)) for n, (h, nb) in state.items())
-        digest = hashlib.sha1(repr(graph).encode()).hexdigest()[:6].upper()
-        name = f"{base.residue_type.base_name}_{digest}"
-        residue = attr.evolve(
+        graph = sorted((n, h, sorted(nb)) for n, (h, nb) in st.items())
+        tag = hashlib.sha1(repr(graph).encode()).hexdigest()[:6].upper()
+        name = f"{base.residue_type.base_name}_{tag}"
+        states.append(st)
+        rt = attr.evolve(
             prep.residue_type,
             name=name,
             base_name=name,
             io_equiv_class=base.residue_type.io_equiv_class,
         )
-        states.append(state)
-        variants.append(replace(prep, residue_type=residue))
+        variants.append(replace(prep, residue_type=rt))
     return variants
 
 
@@ -2009,252 +1538,165 @@ def prepare_ligands(  # noqa: C901
     return_cut_partners: bool = False,
     conformer_execution: ConformerExecution | None = None,
 ) -> tuple:
-    """Detect, prepare, and register all non-standard residues.
+    """Prepare nonstandard residues and their attachments in a new database.
 
-    Scans the input AtomArray for residues not in the ParameterDatabase,
-    runs each through the unified SMILES→mol2→typing→residue-build
-    pipeline, and returns a **new** ParameterDatabase with the ligand data
-    injected. Ligand/glycan attachment chemistry uses the connected capped
-    model for local typing, bonded terms and atom construction, preserving
-    prepared residue charges. Lengths and angles use the same Cartesian
-    constants as ordinary ligand parameters. Supplied explicit connection
-    records take precedence and preserve both endpoint residue types.
-
-    Args:
-        atom_array: A biotite AtomArray from a CIF or PDB file.
-        param_db: The base ParameterDatabase (not modified). If None, the
-            default database is used.
-        ph: pH AtomWorks protonates residues without hydrogens at; each
-            ligand keeps the protonation state its hydrogens give it.
-        strict_atom_types: If True, fail when unknown atom-type element
-            mappings are encountered during registration.
-        params_files: Optional list of tmol YAML params file paths to
-            inject before detection. Residues defined in these files
-            skip residue generation. Missing attachment records are generated;
-            existing records are reused without regeneration.
-        params_output: Optional path to write all prepared ligand data
-            to a tmol YAML params file for later reuse.
-        strict_ligands: If True (default), raise :class:`LigandPreparationError`
-            when a detected non-standard residue is skipped (metal-containing or
-            covalently linked) or fails preparation, instead of silently
-            dropping it. If False, such residues are logged as warnings and
-            skipped, leaving them to be filtered out during pose construction.
-        return_cut_partners: Internal option. If True, append the residue
-            names whose covalent bonds were cut. A ligand skipped under
-            ``strict_ligands=False`` loses its bonds here, and a caller
-            that goes on to build a pose must know that, or it will reject
-            the dangling partner it was told to drop.
-        return_fragment_definitions: Internal/context-building option. If True,
-            include definitions derived from ``tmol_fragment_id`` annotations
-            as the third return value.
-        chem_comp_types: ``{comp_id: type}`` read from the input file's
-            ``_chem_comp`` table (see
-            ``tmol_core.ligand._detect._chem_comp_types_from_cif``), consulted where the
-            file does not number the residue along a polymer sequence. A
-            polymer-linking type routes the residue to
-            :func:`_prepare_polymer_residue` instead of the free-molecule
-            ligand path.
-        seed: Fixed RNG seed for the 3D conformer each residue is built from.
-            ``None`` is random, which makes the prepared residue types differ
-            between runs.
-        coordinating_atoms: {residue name: atoms bonded to a metal}, which a
-            residue's charges cannot account for. Each hydrogen state the copies
-            of a ligand present gets a type (see ``_state_variants``).
-        input_hydrogen_names: Name a ligand's hydrogens after the input's where
-            they pair up parent by parent; otherwise name them by parent.
-
-    Returns:
-        A (ParameterDatabase, CanonicalOrdering) tuple. When
-        ``return_fragment_definitions`` is true, a third element containing
-        the structure-independent ligand fragment definitions is returned. The returned
-        ParameterDatabase is a new instance with all detected ligands
-        injected; the input ``param_db`` is not modified.
-
-    Raises:
-        LigandPreparationError: If ``strict_ligands`` and any detected ligand
-            cannot be prepared and registered.
+    Returns ``(param_db, canonical_ordering)``, followed by requested fragment
+    definitions and cut partner names in that order. The input database is
+    unchanged. Connected capped models supply attachment typing and bonded
+    parameters while preserving residue charges and explicit connections.
     """
     if isinstance(atom_array, struc.AtomArrayStack):
-        if len(atom_array) == 1:
-            atom_array = atom_array[0]
-        else:
+        if len(atom_array) != 1:
             raise TypeError(
                 "prepare_ligands expects a single AtomArray, not an "
                 f"AtomArrayStack with {len(atom_array)} models. "
                 "Select a single model first (e.g. stack[0])."
             )
+        atom_array = atom_array[0]
     param_db = _require_param_db(param_db)
     if PROTONATION_VARIANT not in atom_array.get_annotation_categories():
-        atom_array = _with_atomworks_hydrogens(
-            atom_array, ph=ph, forms=_database_forms(param_db.chemical)
+        atom_array = _pi._with_atomworks_hydrogens(
+            atom_array, ph=ph, forms=_pi._database_forms(param_db.chemical)
         )
     _assert_prepared_names_cover(atom_array, param_db)
 
-    from tmol_core.ligand._fragmentation import (
-        FRAGMENT_ID_ANNOTATION,
-        _build_ligand_fragment_definition,
-        _fragment_ids_from_atom_array,
-    )
+    from tmol_core.ligand import _fragmentation as frag_api
 
-    fragment_layouts_by_name = {}
-    first_residue_by_name: dict[str, struc.AtomArray] = {}
-    if FRAGMENT_ID_ANNOTATION in atom_array.get_annotation_categories():
-        starts = struc.get_residue_starts(atom_array, add_exclusive_stop=True)
-        for start, end in zip(starts[:-1], starts[1:]):
-            ligand_name = str(atom_array.res_name[start])
-            residue = atom_array[start:end]
-            fragment_ids = _fragment_ids_from_atom_array(residue)
-            layout = (
+    layouts, first_res, ann = {}, {}, frag_api.FRAGMENT_ID_ANNOTATION
+    if ann in atom_array.get_annotation_categories():
+        for a, b in _residue_ranges(atom_array):
+            name, res = str(atom_array.res_name[a]), atom_array[a:b]
+            ids = frag_api._fragment_ids_from_atom_array(res)
+            lay = (
                 None
-                if fragment_ids is None
-                else tuple(
-                    sorted(zip(map(str, residue.atom_name), map(int, fragment_ids)))
-                )
+                if ids is None
+                else sorted(zip(map(str, res.atom_name), map(int, ids)))
             )
-            if (
-                ligand_name in fragment_layouts_by_name
-                and fragment_layouts_by_name[ligand_name] != layout
-            ):
+            if layouts.setdefault(name, lay) != lay:
                 raise LigandPreparationError(
-                    f"{ligand_name}: all residues with the same name must use the "
-                    f"same {FRAGMENT_ID_ANNOTATION} annotation"
+                    f"{name}: all residues with the same name must use the "
+                    f"same {ann} annotation"
                 )
-            fragment_layouts_by_name[ligand_name] = layout
-            first_residue_by_name.setdefault(ligand_name, residue)
+            first_res.setdefault(name, res)
 
-    params_preparations: list[LigandPreparation] = []
+    def inject(preps):
+        return _registry._inject_ligand_preparations(
+            param_db, preps, strict_atom_types=strict_atom_types
+        )
+
+    params_preps: list[LigandPreparation] = []
     if params_files:
         from tmol_core.ligand._params_file import _load_params_files
 
-        params_preparations = _load_params_files(params_files)
-        param_db = _inject_ligand_preparations(
-            param_db,
-            params_preparations,
-            strict_atom_types=strict_atom_types,
+        params_preps = _load_params_files(params_files)
+        param_db = inject(params_preps)
+    sources = {p.residue_type.name: p for p in params_preps}
+    if layouts:
+        existing = {r.name: r for r in param_db.chemical.residues}
+        for name, lay in layouts.items():
+            if lay is not None and name not in sources and name in existing:
+                sources[name] = _db_residue_preparation(
+                    param_db, existing[name], build_missing_cartbonded=True
+                )
+    co = _registry._rebuild_canonical_ordering(param_db)
+    defs, frags, src_names = {}, [], set()
+
+    def add_frag(lig_name, prep, source):
+        try:
+            defn = frag_api._build_ligand_fragment_definition(prep, source)
+        except Exception as err:
+            raise LigandPreparationError(
+                f"{lig_name}: invalid {ann} annotation ({err})"
+            ) from err
+        if lig_name not in defs and defn is not None:
+            defs[lig_name] = defn
+            frags.extend(defn.fragment_preparations)
+
+    def pack(db, ordering, partners):
+        return (
+            db,
+            ordering,
+            *((tuple(defs.values()),) if return_fragment_definitions else ()),
+            *((frozenset(partners),) if return_cut_partners else ()),
         )
 
-    fragment_source_preparations = {
-        prep.residue_type.name: prep for prep in params_preparations
-    }
-    existing_residues = {
-        residue.name: residue for residue in param_db.chemical.residues
-    }
-    for ligand_name, layout in fragment_layouts_by_name.items():
-        if layout is None or ligand_name in fragment_source_preparations:
-            continue
-        restype = existing_residues.get(ligand_name)
-        if restype is not None:
-            fragment_source_preparations[ligand_name] = _db_residue_preparation(
-                param_db, restype, build_missing_cartbonded=True
-            )
-
-    canonical_ordering = _rebuild_canonical_ordering(param_db)
-    fragment_definitions_by_name = {}
-
-    def add_fragment_definition(ligand_name, definition):
-        if ligand_name in fragment_definitions_by_name or definition is None:
-            return False
-        fragment_definitions_by_name[ligand_name] = definition
-        return True
-
-    def _flatten_fragment_preparations():
-        return [
-            fragment_prep
-            for definition in fragment_definitions_by_name.values()
-            for fragment_prep in definition.fragment_preparations
-        ]
-
-    def _pack_result(db, ordering, partners=frozenset()):
-        if return_fragment_definitions:
-            return (
-                db,
-                ordering,
-                tuple(fragment_definitions_by_name.values()),
-                *((frozenset(partners),) if return_cut_partners else ()),
-            )
-        if return_cut_partners:
-            return db, ordering, frozenset(partners)
-        return db, ordering
-
-    if fragment_source_preparations:
-        for prep in fragment_source_preparations.values():
-            source = first_residue_by_name.get(prep.residue_type.name)
-            if source is None:
-                continue
-            try:
-                definition = _build_ligand_fragment_definition(prep, source)
-            except Exception as err:
-                raise LigandPreparationError(
-                    f"{prep.residue_type.name}: invalid "
-                    f"{FRAGMENT_ID_ANNOTATION} annotation ({err})"
-                ) from err
-            add_fragment_definition(prep.residue_type.name, definition)
-        if fragment_definitions_by_name:
-            fragment_preparations = _flatten_fragment_preparations()
-            _assert_fragment_names_available(param_db, fragment_preparations)
-            param_db = _inject_ligand_preparations(
-                param_db,
-                fragment_preparations,
-                strict_atom_types=strict_atom_types,
-            )
-            canonical_ordering = _rebuild_canonical_ordering(param_db)
-
-    ligands = _detect_nonstandard_residues(
-        atom_array,
-        canonical_ordering,
-        chem_comp_types=chem_comp_types,
-    )
-
-    canonical_sites = _canonical_conjugation_sites(atom_array, param_db.chemical)
-    if not ligands and not canonical_sites:
-        logger.info("No non-standard residues detected")
-        prepared_db, records, replacements = _prepare_conjugate_params(
+    def finish(preps=None, partners=frozenset()):
+        db, recs, repls = _prepare_conjugate_params(
             atom_array, param_db, ph, strict_ligands=strict_ligands
         )
-        if prepared_db is not param_db:
-            canonical_ordering = _rebuild_canonical_ordering(prepared_db)
-        param_db = prepared_db
-        if params_output:
-            _write_preparations(
-                params_preparations, replacements, records, param_db, params_output
-            )
-        return _pack_result(param_db, canonical_ordering)
-
-    logger.info("Found %d non-standard residue type(s) to prepare", len(ligands))
-    cut_partners: frozenset[str] = frozenset()
-
-    supported_elements = _supported_elements(param_db)
-
-    preparations: list[LigandPreparation] = []
-    prepared_ligands: list[tuple[NonStandardResidueInfo, LigandPreparation]] = []
-    prepared_polymers: list[LigandPreparation] = []
-    ligands_by_name = {lig.res_name: lig for lig in ligands}
-    partner_names = set(ligands_by_name) | {
-        name
-        for lig in ligands
-        for partners in (lig.connection_partners or {}).values()
-        for name, _atom in partners
-    }
-    polymer_ports = {
-        name: _polymer_connection_atoms(
-            name, ligands_by_name.get(name), canonical_ordering, param_db.chemical
+        ordering = (
+            _registry._rebuild_canonical_ordering(db)
+            if preps or db is not param_db
+            else co
         )
-        for name in partner_names
-    }
-    polymer_ports = _retain_polymer_connected_ports(polymer_ports, ligands_by_name)
-    bond_lengths = _bond_lengths_by_site(atom_array)
-    for lig in ligands:
-        conjugations = _conjugation_atoms(lig, polymer_ports)
-        is_polymer = _routes_to_polymer_path(lig, param_db.chemical, conjugations)
-        reason = _ligand_unsupported_reason(lig, supported_elements, is_polymer)
-        if reason:
-            _skip_or_raise(strict_ligands, reason)
-            continue
+        if params_output:
+            from tmol_core.ligand._params_io import write_params_file
 
+            exp = list(params_preps)
+            if preps:
+                src_names.add(preps[0].residue_type.name)
+                exp.extend(p for p in preps if p.residue_type.name in src_names)
+            exp.extend(repls)
+            if recs and not exp:
+                rt = next(
+                    r for r in db.chemical.residues if r.name == recs[0].block_type1
+                )
+                exp.append(_db_residue_preparation(db, rt, with_baseline_sha256=True))
+            if exp:
+                exp[0] = replace(
+                    exp[0], connection_params=(*exp[0].connection_params, *recs)
+                )
+                write_params_file(exp, params_output)
+                logger.info("Wrote params to %s", params_output)
+        return pack(db, ordering, partners)
+
+    for name, prep in sources.items():
+        if name in first_res:
+            add_frag(name, prep, first_res[name])
+    if defs:
+        _assert_fragment_names_available(param_db, frags)
+        param_db = inject(frags)
+        co = _registry._rebuild_canonical_ordering(param_db)
+
+    ligands = _detect._detect_nonstandard_residues(
+        atom_array, co, chem_comp_types=chem_comp_types
+    )
+    chemdb = param_db.chemical
+    canon_sites = _canonical_conjugation_sites(atom_array, chemdb)
+    if not ligands and not canon_sites:
+        logger.info("No non-standard residues detected")
+        return finish()
+    logger.info("Found %d non-standard residue type(s) to prepare", len(ligands))
+    sup_els = {
+        at.element.strip().capitalize()
+        for at in chemdb.atom_types
+        if at.element and at.element.strip()
+    }
+    preps, frag_srcs = [], []
+    by_name = {lig.res_name: lig for lig in ligands}
+    pnames = set(by_name) | {
+        n
+        for lig in ligands
+        for ps in (lig.connection_partners or {}).values()
+        for n, _ in ps
+    }
+    ports = _retain_polymer_connected_ports(
+        {n: _polymer_connection_atoms(n, by_name.get(n), co, chemdb) for n in pnames},
+        by_name,
+    )
+    lengths = _bond_lengths_by_site(atom_array)
+    common = dict(ph=ph, seed=seed, conformer_execution=conformer_execution)
+    for lig in ligands:
+        conjs = _conjugation_atoms(lig, ports)
+        is_poly = _routes_to_polymer_path(lig, chemdb, conjs)
+        if reason := _ligand_unsupported_reason(lig, sup_els):
+            if strict_ligands:
+                raise LigandPreparationError(f"{reason}{_SKIP_HINT}")
+            logger.warning("Skipping %s", reason)
+            continue
+        name = lig.res_name
         logger.info(
-            "Preparing %s (declared component type: %s)",
-            lig.res_name,
-            lig.component_type,
+            "Preparing %s (declared component type: %s)", name, lig.component_type
         )
         try:
             bonds = lig.atom_array.bonds
@@ -2264,218 +1706,114 @@ def prepare_ligands(  # noqa: C901
                 or np.any(bonds.as_array()[:, 2] == struc.BondType.ANY)
             ):
                 raise ValueError(
-                    f"{lig.res_name}: parameter generation requires chemical bond orders. "
+                    f"{name}: parameter generation requires chemical bond orders. "
                     "Supply a typed CIF/MOL2 or a CCD component code, "
                     "or load its prepared .tmol parameters with params_files."
                 )
-            if is_polymer:
+            if is_poly:
                 prep = _prepare_polymer_residue(
                     lig.atom_array,
-                    canonical_ordering,
+                    co,
                     param_db,
-                    ph=ph,
-                    # An attached sidechain (e.g. BCX's disulfide SG) does
-                    # not change the polymer backbone's two endpoints.
-                    connection_atoms=(
-                        lig.connection_atom_names - conjugations
-                        if lig.connection_atom_names is not None
-                        else None
-                    ),
-                    seed=seed,
-                    conformer_execution=conformer_execution,
+                    connection_atoms=_backbone_connections(lig, conjs),
+                    **common,
                 )
             else:
-                # a type describes the free molecule its bonded copies patch,
-                #    with every atom and hydrogen its copies may resolve
-                source = lig
-                bonded_out = (lig.connection_atom_names or frozenset()) | (
+                src = lig
+                bout = (lig.connection_atom_names or frozenset()) | (
                     coordinating_atoms or {}
-                ).get(lig.res_name, frozenset())
-                if (
-                    _covalently_bonded_copy(lig, atom_array)
-                    or not np.isfinite(lig.atom_array.coord).all()
-                    or _open_valence(lig.atom_array, bonded_out).any()
-                ):
-                    lig = _as_free_molecule(lig, ph, bonded_out)
-                prep = _prepare_ligand_via_smiles(
-                    lig,
-                    ph=ph,
+                ).get(name, frozenset())
+                lig = _as_free_molecule(
+                    lig, ph, bout, bonded_copy=_covalently_bonded_copy(lig, atom_array)
+                )
+                opts = dict(
+                    **common,
                     protonate=False,
-                    seed=seed,
-                    generate_heavy_chi_samples=bool(conjugations),
+                    generate_heavy_chi_samples=bool(conjs),
                     input_hydrogen_names=input_hydrogen_names,
-                    conformer_execution=conformer_execution,
                 )
-                variants = _state_variants(
-                    source,
-                    prep,
-                    atom_array,
-                    ph,
-                    seed,
-                    bool(conjugations),
-                    input_hydrogen_names,
-                    conformer_execution=conformer_execution,
-                )
-        except Exception as err:  # noqa: BLE001  SMILES/typing/build failure
-            kind = "polymer residue" if is_polymer else "ligand"
+                prep = _prepare_ligand_via_smiles(lig, **opts)
+                variants = _state_variants(src, prep, atom_array, opts)
+        except Exception as err:  # noqa: BLE001
+            kind = "polymer residue" if is_poly else "ligand"
             if strict_ligands:
                 if isinstance(err, LigandPreparationError):
                     raise
                 raise LigandPreparationError(
-                    f"{lig.res_name}: failed to prepare {kind} ({err}). Pass "
-                    "strict_ligands=False to skip it with a warning, or supply "
-                    "prebuilt params via ligand_params_files."
+                    f"{lig.res_name}: failed to prepare {kind} ({err}){_SKIP_HINT}"
                 ) from err
             logger.warning(
                 "Skipping %s: %s preparation failed (%s)", lig.res_name, kind, err
             )
             continue
-        preparations.append(prep)
-        # a polymer residue is not a free molecule, so it is never fragmented
-        if is_polymer:
-            prepared_polymers.append(prep)
-        else:
-            prepared_ligands.append((lig, prep))
-            preparations.extend(variants)
+        preps.append(prep)
+        src_names.add(prep.residue_type.name)
+        if not is_poly:
+            frag_srcs.append((lig, prep.residue_type.name))
+            preps.extend(variants)
 
-    from tmol_core.ligand._conjugation_patches import _declared_heavy_leaving_groups
-
-    heavy_leaving = {}
-    hydrogen_counts, bond_types, open_geometries = {}, {}, {}
-    if preparations or canonical_sites:
-        # Base definitions suffice for identifying polymer caps. Avoid a second
-        # database injection/patch expansion merely to read the bonded state.
+    if preps or canon_sites:
         chemistry = attr.evolve(
-            param_db.chemical,
-            residues=(
-                *param_db.chemical.residues,
-                *(p.residue_type for p in preparations),
-            ),
+            chemdb, residues=(*chemdb.residues, *(p.residue_type for p in preps))
         )
-        # Everything below reads conjugate models off this array, and a residue
-        # the loop above skipped is still covalently bonded in it. Cut those
-        # bonds once, here, rather than at each model-building call site.
-        # Generated glycan definitions carry the leaving groups too. Looking
-        # only in the initial database misses O1/HO1 on a prepared sugar.
-        heavy_leaving = _declared_heavy_leaving_groups(atom_array, chemistry)
+        heavy_lv = conjugation._declared_heavy_leaving_groups(atom_array, chemistry)
         atom_array, cut = _without_unprepared_partners(
             atom_array, chemistry, strict_ligands
         )
-        cut_partners |= cut
-        # a database residue bonded to a prepared residue's sidechain is only
-        # classified once that residue's definition exists (7AG5 PRO on DNP)
-        known = {
-            n for r in param_db.chemical.residues for n in (r.name, r.io_equiv_class)
-        }
+        known = {n for r in chemdb.residues for n in (r.name, r.io_equiv_class)}
         for name, atoms in _canonical_conjugation_sites(atom_array, chemistry).items():
             if name in known:
-                canonical_sites.setdefault(name, set()).update(atoms)
-        hydrogen_counts, bond_types, open_geometries = _conjugation_chemistry(
-            atom_array, chemistry, ph
-        )
-        prepared_by_name = {}
-        for prep in preparations:
-            # a deprotonated variant is looked up as the residue it varies
-            name = prep.residue_type.io_equiv_class
+                canon_sites.setdefault(name, set()).update(atoms)
+        h_cnts, b_types, o_geom = _conjugation_chemistry(atom_array, chemistry, ph)
+
+        def site_data(name, atom):
+            k = (name, atom)
+            return dict(
+                n_hydrogens=h_cnts.get(k),
+                bond_type=b_types.get(k, "SINGLE"),
+                heavy_leaving=heavy_lv.get(k, ()),
+                open_geometry=o_geom.get(k),
+            )
+
+        prep_by_n = {}
+        for prep in preps:
             atoms = _conjugation_atoms(
-                ligands_by_name[name], polymer_ports, any_instance=True
+                by_name[prep.residue_type.io_equiv_class], ports, any_instance=True
             )
-            prepared_by_name[prep.residue_type.name] = _with_conjugation(
-                prep,
-                atoms,
-                param_db.chemical,
-                bond_lengths,
-                {atom: hydrogen_counts.get((name, atom)) for atom in atoms},
-                {atom: bond_types.get((name, atom), "SINGLE") for atom in atoms},
-                {atom: heavy_leaving.get((name, atom), ()) for atom in atoms},
-                {atom: open_geometries.get((name, atom)) for atom in atoms},
-            )
-        preparations = list(prepared_by_name.values())
-        prepared_ligands = [
-            (lig, prepared_by_name[prep.residue_type.name])
-            for lig, prep in prepared_ligands
-        ]
-        prepared_polymers = [
-            prepared_by_name[prep.residue_type.name] for prep in prepared_polymers
-        ]
+            if atoms:
+                pp, pq = conjugation._conjugation_patches(
+                    prep, atoms, chemdb, lengths, site_data
+                )
+                if pp:
+                    prep = _add_patches(prep, pp, pq)
+            prep_by_n[prep.residue_type.name] = prep
+        preps, inj = list(prep_by_n.values()), len(frags)
+        for lig, name in frag_srcs:
+            add_frag(lig.res_name, prep_by_n[name], lig.atom_array)
+        preps.extend(frags[inj:])
 
-    if prepared_ligands:
-        for lig, prep in prepared_ligands:
-            try:
-                definition = _build_ligand_fragment_definition(prep, lig.atom_array)
-            except Exception as err:
-                raise LigandPreparationError(
-                    f"{lig.res_name}: invalid {FRAGMENT_ID_ANNOTATION} annotation "
-                    f"({err})"
-                ) from err
-            if add_fragment_definition(lig.res_name, definition):
-                preparations.extend(definition.fragment_preparations)
-
-    if strict_ligands and ligands and not preparations:
+    if strict_ligands and ligands and not preps:
         raise LigandPreparationError(
-            "All "
-            f"{len(ligands)} detected non-standard residue(s) "
-            f"({', '.join(sorted({lig.res_name for lig in ligands}))}) were "
-            "skipped; none could be prepared. Pass strict_ligands=False to "
-            "continue with these residues dropped."
+            f"All {len(ligands)} detected non-standard residue(s) "
+            f"({', '.join(sorted(by_name))}) were skipped; none could be prepared. "
+            "Pass strict_ligands=False to continue with these residues dropped."
         )
-
-    if preparations or canonical_sites:
-        fragment_preparations = _flatten_fragment_preparations()
-        _assert_fragment_names_available(param_db, fragment_preparations)
-        partner_patches, partner_charges = _canonical_conjugation_parameters(
-            param_db,
-            canonical_sites,
-            bond_lengths,
-            hydrogen_counts,
-            bond_types,
-            heavy_leaving,
-            open_geometries,
+    if not preps and not canon_sites:
+        return pack(param_db, co, ())
+    _assert_fragment_names_available(param_db, frags)
+    patches, charges = _canonical_conjugation_parameters(
+        param_db, canon_sites, lengths, site_data
+    )
+    if not preps:
+        res = next(
+            r
+            for r in chemdb.residues
+            if r.io_equiv_class in canon_sites and r.name == r.base_name
         )
-        # Keep shared partner metadata with the source preparation so export
-        # and direct injection follow the same path.
-        if not preparations:
-            residue = next(
-                r
-                for r in param_db.chemical.residues
-                if r.io_equiv_class in canonical_sites and r.name == r.base_name
-            )
-            preparations.append(_db_residue_preparation(param_db, residue))
-        first = preparations[0]
-        preparations[0] = replace(
-            first,
-            adds_patches=(*first.adds_patches, *partner_patches),
-            variant_partial_charges={
-                **(first.variant_partial_charges or {}),
-                **partner_charges,
-            },
-        )
-        param_db = _inject_ligand_preparations(
-            param_db, preparations, strict_atom_types=strict_atom_types
-        )
-        param_db, records, replacements = _prepare_conjugate_params(
-            atom_array, param_db, ph, strict_ligands=strict_ligands
-        )
-        canonical_ordering = _rebuild_canonical_ordering(param_db)
-
-        if params_output:
-            # Fragment residue types are an in-memory representation in this
-            # first API version. Persist only the fully prepared source ligand.
-            sources = {p.residue_type.name for _, p in prepared_ligands}
-            sources.update(p.residue_type.name for p in prepared_polymers)
-            sources.add(preparations[0].residue_type.name)  # Shared canonical patches.
-            _write_preparations(
-                [
-                    *params_preparations,
-                    *(p for p in preparations if p.residue_type.name in sources),
-                ],
-                replacements,
-                records,
-                param_db,
-                params_output,
-            )
-
-    return _pack_result(param_db, canonical_ordering, cut_partners)
+        preps.append(_db_residue_preparation(param_db, res))
+    preps[0] = _add_patches(preps[0], patches, charges)
+    param_db = inject(preps)
+    return finish(preps, cut)
 
 
 def _ligand_info_from_cif(
@@ -2484,21 +1822,14 @@ def _ligand_info_from_cif(
     """Read one ligand through the shared format, identity and completion path."""
     if atom_array_reader is None:
         raise ValueError("ligand file preparation requires an atom-array reader")
-
     arr = atom_array_reader(cif_path)
     if struc.get_residue_count(arr) != 1:
         raise ValueError("Single-ligand preparation requires exactly one residue")
     resolved = (res_name or str(arr.res_name[0])).strip()
-    component_type = str(getattr(arr, "chem_comp_type", ["UNKNOWN"])[0]) or "UNKNOWN"
+    comp = str(getattr(arr, "chem_comp_type", ["UNKNOWN"])[0]) or "UNKNOWN"
     arr.res_name = np.full(len(arr), resolved)
-
     return NonStandardResidueInfo(
-        res_name=resolved,
-        component_type=component_type,
-        atom_names=tuple(str(n) for n in arr.atom_name),
-        elements=tuple(str(e) for e in arr.element),
-        coords=arr.coord.copy(),
-        atom_array=arr,
+        res_name=resolved, component_type=comp, **_array_fields(arr)
     )
 
 
@@ -2507,11 +1838,10 @@ def _inject_single(
     param_db: Optional[ParameterDatabase],
     strict_atom_types: bool,
 ) -> tuple[ParameterDatabase, CanonicalOrdering]:
-    """Inject one prepared ligand and return ``(param_db, canonical_ordering)``."""
-    param_db = _inject_ligand_preparations(
+    db = _registry._inject_ligand_preparations(
         _require_param_db(param_db), [prep], strict_atom_types=strict_atom_types
     )
-    return param_db, _rebuild_canonical_ordering(param_db)
+    return db, _registry._rebuild_canonical_ordering(db)
 
 
 def prepare_ligand_from_cif(
@@ -2525,28 +1855,7 @@ def prepare_ligand_from_cif(
     conformer_execution: ConformerExecution | None = None,
     atom_array_reader: Callable[[str], struc.AtomArray] | None = None,
 ) -> tuple[ParameterDatabase, CanonicalOrdering]:
-    """Prepare a single ligand from a CIF file and inject it into a database.
-
-    Runs the same full pipeline as :func:`prepare_ligand_from_smiles`; the only
-    CIF-specific step is the front end. A SMILES is derived from the CIF ligand's
-    bond table (supplemented from the CCD, never geometry perception) and run
-    through the SMILES -> mol2 -> params path (protonation, 3D conformer, MMFF94
-    charges). The prepared residue's heavy-atom names are then mapped back to the
-    CIF atom names via the atom-order map carried through the round-trip.
-
-    Args:
-        cif_path: One ligand residue in a text, compressed or binary CIF file;
-            the first model is selected. Use :func:`prepare_ligands` for arrays
-            containing multiple residues.
-        param_db: Base database (not modified); defaults to the tmol default.
-        ph: Target pH for protonation.
-        seed: Reproducible conformer seed, shared with the MOL2/SMILES entry paths.
-        strict_atom_types: Fail on unknown atom-type element mappings.
-        res_name: Optional residue name override.
-
-    Returns:
-        A ``(ParameterDatabase, CanonicalOrdering)`` with the ligand injected.
-    """
+    """Prepare one CIF residue and return the updated database and ordering."""
     lig = _ligand_info_from_cif(cif_path, res_name, atom_array_reader=atom_array_reader)
     prep = _prepare_ligand_via_smiles(
         lig, ph=ph, seed=seed, conformer_execution=conformer_execution
@@ -2565,18 +1874,45 @@ def prepare_ligand_from_smiles(
     protonate: bool = True,
     conformer_execution: ConformerExecution | None = None,
 ) -> tuple[ParameterDatabase, CanonicalOrdering]:
-    """Prepare a single ligand from a SMILES string and inject it into a database.
+    """Prepare a single ligand from a SMILES string and inject it into a database."""
+    prep = _prepare_smiles(smiles, res_name, ph, protonate, seed, conformer_execution)
+    return _inject_single(prep, param_db, strict_atom_types)
 
-    By default, Dimorphite-DL protonates the SMILES at ``ph``. TMol generates
-    a 3D MOL2 with MMFF94 partial charges, falling back to EEM with a warning.
-    Preparation relaxes a copy of the generated conformer for the bonded
-    reference and preserves the generated atom names, charges and bond orders.
 
-    Args:
-        protonate: When ``True`` (default) Dimorphite protonates ``smiles``
-            first; set ``False`` to pin an already-protonated SMILES verbatim.
-        seed: Fixed RNG seed for reproducible 3D coordinates; ``None`` is random.
-    """
+def _prepare_smiles(
+    smiles, res_name, ph, protonate, seed, conformer_execution, **options
+):
+    if "." in smiles:
+        parsed = Chem.MolFromSmiles(smiles)
+        label = res_name or "ligand"
+        if (
+            parsed is not None
+            and len(_validate_disconnected_fragments(parsed, label)) > 1
+            and "name_source" not in options
+        ):
+            raise ValueError(
+                f"{label}: disconnected multi-fragment SMILES {smiles!r} cannot be "
+                "prepared as a single residue. Split salts or counterions into "
+                "separate residues."
+            )
+    path = None
+    ex = (
+        current_conformer_execution()
+        if conformer_execution is None
+        else conformer_execution
+    )
+    if (
+        not options
+        and _cacheable_seed(seed)
+        and (ex is None or ex is _numpy_conformer)
+        and _ligand_prep_cache_allowed()
+        and not _LAST_SEEDED_COORD_GEN
+    ):
+        path = _cache_path(
+            ("smiles", smiles, res_name, float(ph), bool(protonate), int(seed))
+        )
+        if (cached := _load(path)) is not None:
+            return cached
     lig = nonstandard_residue_info_from_smiles_via_mol2(
         smiles,
         res_name=res_name,
@@ -2585,16 +1921,50 @@ def prepare_ligand_from_smiles(
         seed=seed,
         conformer_execution=conformer_execution,
     )
-    prep = prepare_single_ligand(lig)
-    return _inject_single(prep, param_db, strict_atom_types)
+    prep = prepare_single_ligand(lig, **options)
+    if path is not None and _ligand_prep_cache_allowed() and not _LAST_SEEDED_COORD_GEN:
+        _store(path, prep)
+    return prep
+
+
+# Compare identities so even wrappers using functools.wraps bypass both caches.
+_CACHE_GUARDED_ATTRS = tuple(
+    (mod, getattr(mod, name))
+    for mod, names in (
+        (
+            sys.modules[__name__],
+            "prepare_single_ligand nonstandard_residue_info_from_smiles_via_mol2 "
+            "_assign_tmol_atom_types _build_residue_type _build_cartbonded_params "
+            "_prepare_smiles _ligand_atom_array_to_rdkit_mol "
+            "_authoritative_charges_by_index",
+        ),
+        (_registry, "_build_cartbonded_params"),
+        (_generated_geometry, "_correct_generated_geometry _restore_input_geometry"),
+        (
+            _detect,
+            "smiles_to_charged_mol2 _dimorphite_protonate_smiles protonate_at_ph "
+            "_nonstandard_residue_info_from_mol2_block "
+            "_normalize_radical_oxygens_in_smiles",
+        ),
+        (
+            _rdkit_backend,
+            "_generate_coordinates _embed_ligand _forcefield_minimize _partial_charges "
+            "_mmff94_partial_charges mmff94_charges _eem_partial_charges "
+            "smiles_to_charged_mol2 _seeded_coordinates _conformer "
+            "_seeded_coordinates_cached",
+        ),
+        (_conformer_generation, "_embed_ligand"),
+        (_numpy_conformer, "planar_refine chiral_anneal stress_refine"),
+        (_atom_typing, "_assign_tmol_atom_types _sanitize_tolerant"),
+        (_residue_builder, "_build_residue_type"),
+    )
+    for name in names.split()
+)
 
 
 def _unused_ligand_name(taken) -> str:
     """Return the first ``L_n`` residue name not present in ``taken``."""
-    for i in itertools.count(1):
-        name = f"L_{i}"
-        if name not in taken:
-            return name
+    return next(f"L_{i}" for i in itertools.count(1) if f"L_{i}" not in taken)
 
 
 def _prepare_ligands_from_smiles(
@@ -2609,26 +1979,19 @@ def _prepare_ligands_from_smiles(
 ) -> tuple[ParameterDatabase, dict]:
     """Prepare one residue type per unique SMILES and inject them in one batch."""
     param_db = _require_param_db(param_db)
-    taken = {residue.name for residue in param_db.chemical.residues}
-    names: dict[str, str] = {}
-    preps: list[LigandPreparation] = []
+    taken = {r.name for r in param_db.chemical.residues}
+    names, preps = {}, []
     for smi in smiles:
         if smi in names:
             continue
         name = _unused_ligand_name(taken)
         taken.add(name)
-        lig = nonstandard_residue_info_from_smiles_via_mol2(
-            smi,
-            res_name=name,
-            ph=ph,
-            protonate=protonate,
-            seed=seed,
-            conformer_execution=conformer_execution,
+        preps.append(
+            _prepare_smiles(smi, name, ph, protonate, seed, conformer_execution)
         )
-        preps.append(prepare_single_ligand(lig))
         names[smi] = name
     if preps:
-        param_db = _inject_ligand_preparations(
+        param_db = _registry._inject_ligand_preparations(
             param_db, preps, strict_atom_types=strict_atom_types
         )
     return param_db, names
@@ -2636,31 +1999,20 @@ def _prepare_ligands_from_smiles(
 
 def _without_oxyacid_overprotonation(lig: NonStandardResidueInfo):
     """The ligand with over-protonated oxyacid groups deprotonated."""
-    array, promoted = _deprotonate_overprotonated_oxyacids(lig.atom_array)
-    if array is lig.atom_array:
+    arr, promoted = _deprotonate_overprotonated_oxyacids(lig.atom_array)
+    if arr is lig.atom_array:
         return lig
-    kept = set(str(n) for n in array.atom_name)
-    return attr.evolve(
-        lig,
-        atom_array=array,
-        atom_names=tuple(str(n) for n in array.atom_name),
-        elements=tuple(str(e) for e in array.element),
-        coords=array.coord,
-        partial_charges=(
-            {n: q for n, q in lig.partial_charges.items() if n in kept}
-            if lig.partial_charges is not None
-            else None
-        ),
-        original_single_bonds=(
-            frozenset(
-                pair
-                for pair in lig.original_single_bonds
-                if pair not in promoted and pair <= kept
-            )
-            if lig.original_single_bonds is not None
-            else None
-        ),
-    )
+    fields = _array_fields(arr, copy_coords=False)
+    kept = set(fields["atom_names"])
+    if lig.partial_charges is not None:
+        fields["partial_charges"] = {
+            n: q for n, q in lig.partial_charges.items() if n in kept
+        }
+    if lig.original_single_bonds is not None:
+        fields["original_single_bonds"] = frozenset(
+            p for p in lig.original_single_bonds if p not in promoted and p <= kept
+        )
+    return attr.evolve(lig, **fields)
 
 
 def _prepare_mol2(
@@ -2673,14 +2025,12 @@ def _prepare_mol2(
     seed=None,
     conformer_execution=None,
 ):
-    from tmol_core.ligand._detect import _nonstandard_residue_info_from_file
-
     if mode not in ("keep", "auto", "regenerate"):
         raise ValueError(
             f'MOL2 mode must be "keep", "auto", or "regenerate", got {mode!r}'
         )
     _validate_geometry(geometry)
-    lig = _nonstandard_residue_info_from_file(mol2_path, res_name=res_name)
+    lig = _detect._nonstandard_residue_info_from_file(mol2_path, res_name=res_name)
     try:
         if mode != "regenerate" and not lig.protonate:
             return prepare_single_ligand(lig, name_source=lig, geometry=geometry)
@@ -2699,8 +2049,8 @@ def _prepare_mol2(
             geometry=geometry,
             conformer_execution=conformer_execution,
         )
-    except ValueError as error:
-        raise ValueError(f"{mol2_path}: {error}") from error
+    except ValueError as err:
+        raise ValueError(f"{mol2_path}: {err}") from err
 
 
 def prepare_ligand_from_mol2(
@@ -2715,29 +2065,7 @@ def prepare_ligand_from_mol2(
     strict_atom_types: bool = False,
     conformer_execution: ConformerExecution | None = None,
 ) -> tuple[ParameterDatabase, CanonicalOrdering]:
-    """Prepare a single ligand from a Tripos mol2 file and inject it.
-
-    Load starting coordinates separately with the returned database.
-    Geometry optimization only changes the reference for ligand parameters.
-
-    Args:
-        mol2_path: Path to the ligand MOL2 or SDF file.
-        param_db: Base database (not modified); defaults to the tmol default.
-        ph: Target pH for protonation.
-        mode: ``"keep"`` requires prepared input and retains its protonation and
-            charges; ``"auto"`` (default) regenerates only unprepared input;
-            ``"regenerate"`` always runs pH-dependent preparation. Complete
-            hydrogens and supported charges do not establish the intended pH.
-        geometry: ``"optimize"`` (default) relaxes the reference conformer.
-            ``"keep"`` uses input coordinates, rebuilding hydrogens if their
-            number or attachment changes during protonation.
-        seed: Reproducible conformer seed when charges must be generated.
-        strict_atom_types: Fail on unknown atom-type element mappings.
-        res_name: Optional residue name override.
-
-    Returns:
-        A ``(ParameterDatabase, CanonicalOrdering)`` with the ligand injected.
-    """
+    """Prepare one MOL2 or SDF residue and return the updated database and ordering."""
     prep = _prepare_mol2(
         mol2_path,
         res_name,

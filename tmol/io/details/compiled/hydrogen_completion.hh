@@ -253,9 +253,7 @@ struct HydrogenCompletion {
       TView<Real, 2, D>,
       TView<Vec<Real, 3>, 2, D>);
 };
-}  // namespace tmol::io::details::compiled
 
-namespace tmol::io::details::compiled {
 template <class Real, class Int, Device D>
 struct HydrogenInputContext {
   TView<Int, 2, D> types;

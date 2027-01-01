@@ -11,6 +11,12 @@ import cattr
 from tmol_core.scoring.elec import lookup_order
 
 
+def _atom_charge_index(param_db):
+    return {
+        (p.res, p.atom): p.charge for p in param_db.scoring.elec.atom_charge_parameters
+    }
+
+
 def _baseline_charges(index, restype):
     base, variants = lookup_order(restype.name)
     names = [base + ":" + v if v else base for v in variants]
@@ -76,10 +82,7 @@ def _validate_replacements(parameter_database, rows, *, allow_missing=False):
     and local bonded record. It is not a fingerprint of the whole force field.
     """
     residues = {r.name: r for r in parameter_database.chemical.residues}
-    charge_index = {
-        (p.res, p.atom): p.charge
-        for p in parameter_database.scoring.elec.atom_charge_parameters
-    }
+    charge_index = _atom_charge_index(parameter_database)
     cart = parameter_database.scoring.cartbonded
     installed = True
     seen = {}

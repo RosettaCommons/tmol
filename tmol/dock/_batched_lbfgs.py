@@ -23,7 +23,7 @@ from tmol.score.common._cuda_graph import capture_guard
 # evaluate(x[pose, trial, dof]) -> (energy[pose, trial], gradient[pose, trial, dof])
 Evaluate = Callable[[torch.Tensor], tuple[torch.Tensor, torch.Tensor]]
 # evaluate_initial(x[pose, dof]) -> (energy[pose], gradient[pose, dof])
-EvaluateInitial = Callable[[torch.Tensor], tuple[torch.Tensor, torch.Tensor]]
+EvaluateInitial = Evaluate
 
 
 def _validate_int(name: str, value: object, *, minimum: int) -> int:
@@ -91,12 +91,12 @@ class BatchedLBFGS:
         self.active.fill_(True)
         if self._evaluate_initial is not None:
             energy, gradient = self._evaluate_initial(self.x)
-            self.f.copy_(energy)
-            self.g.copy_(gradient)
-            return
-        energy, gradient = self.evaluate(self.x[:, None].expand(-1, self.n_trials, -1))
-        self.f.copy_(energy[:, 0])
-        self.g.copy_(gradient[:, 0])
+        else:
+            trials = self.x[:, None].expand(-1, self.n_trials, -1)
+            energies, gradients = self.evaluate(trials)
+            energy, gradient = energies[:, 0], gradients[:, 0]
+        self.f.copy_(energy)
+        self.g.copy_(gradient)
 
     def _reset(self, x0: torch.Tensor) -> None:
         """Start a minimization from ``x0``: fresh history, energy and gradient."""
@@ -154,22 +154,13 @@ class BatchedLBFGS:
             self._reset_body()
         torch.cuda.current_stream(self.x.device).wait_stream(stream)
         self._graph = torch.cuda.CUDAGraph()
-        with (
-            torch.cuda.graph(
-                self._graph, stream=stream, capture_error_mode="thread_local"
-            ),
-            torch.no_grad(),
-        ):
+        capture = dict(stream=stream, capture_error_mode="thread_local")
+        with torch.cuda.graph(self._graph, **capture), torch.no_grad():
             self._iterate()
         self.x.copy_(x_init)
         self._reset_graph = torch.cuda.CUDAGraph()
         with (
-            torch.cuda.graph(
-                self._reset_graph,
-                pool=self._graph.pool(),
-                stream=stream,
-                capture_error_mode="thread_local",
-            ),
+            torch.cuda.graph(self._reset_graph, pool=self._graph.pool(), **capture),
             torch.no_grad(),
         ):
             self._reset_body()

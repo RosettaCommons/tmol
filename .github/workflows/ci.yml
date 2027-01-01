@@ -381,6 +381,7 @@ jobs:
   ci:
     name: ci
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     if: always() && !cancelled() && github.event.action != 'closed'
     needs: [lint, packaging, cpu, jax-cpu, gpu]
     steps:

@@ -104,5 +104,5 @@ Reference
    :members:
    :imported-members:
    :inherited-members: Enum, int, Generic
-   :exclude-members: native_arguments, scoring_sources, configured_terms, update_term_membership
+   :exclude-members: native_arguments, scoring_sources, configured_terms, update_term_membership, BoundEnergyTensors, EnergyTensorPlan, EnergyTensorStore, RelaxMinimizer, ScoringTensorParameters, atom37_slot_map_for_ordering, atom_label, atomworks_from_pose_stack, build_context_from_atom_array, get_named_torsions, get_polymer_type_mask, metal_blocks, pose_stack_from_atom37, pose_stack_from_atom37_and_topology, pose_stack_from_canonical_aa_atom37, prepare_atom37_pose_builder, residue_label, set_named_torsions
    :show-inheritance:

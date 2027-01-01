@@ -10,3 +10,4 @@ documented in :doc:`top_level`.
    :members:
    :imported-members:
    :show-inheritance:
+   :exclude-members: FoldForest, MoveMap

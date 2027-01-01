@@ -8,10 +8,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from tmol_core.pack.correlation import (
-    collapse_rotamer_layout,
-    interaction_graph_inputs,
-)
+from tmol_core.pack.correlation import collapse_rotamer_layout, interaction_graph_inputs
 from tmol_core.pack.streaming import (
     PACK_FUSED_ROTAMER_SCORE_WINDOW,
     PACK_ROTAMER_BLOCK_PAIR_WINDOW,
@@ -23,7 +20,8 @@ from tmol_core.pack.streaming import (
 from tmol_jax._compilation import jit_without_autotuning
 from tmol_jax._dlpack import dlpack_build_ig, dlpack_stream_ig
 from tmol_jax._ffi import validate_positive_int32
-from .scoring import nonbonded_candidate_groups, precompute_rotamer_spheres
+from .scoring import _full_candidates, precompute_rotamer_spheres
+from .scoring import nonbonded_candidate_groups  # noqa: F401 - compatibility
 
 _LAYOUT_KEYS = (
     "block_pose_counts",
@@ -85,33 +83,25 @@ def _valid_entries(values, indices, pose_for_rotamer, block_for_rotamer, pose_co
     return jnp.stack((valid, same_pose, compatible))
 
 
+def _device_indices(arrays, device):
+    return jax.device_put(tuple(np.asarray(a, np.int32) for a in arrays), device)
+
+
 def _collapse_for_graph(rotamers, values, indices):
     res = collapse_rotamer_layout(rotamers, rotamers.correlated_groups)
     if res is None:
         return interaction_graph_inputs(rotamers), values, indices, None
     collapse, group, conformer = res
-    arrays = jax.device_put(
-        tuple(
-            np.asarray(a, np.int32)
-            for a in (
-                group,
-                conformer,
-                collapse.rot_map,
-                collapse.compact_block_ind_for_rot,
-            )
-        ),
+    arrays = _device_indices(
+        (group, conformer, collapse.rot_map, collapse.compact_block_ind_for_rot),
         rotamers.device,
     )
     keep = _compatible_group(indices, *arrays[:2])
     values, indices = _remap_group(
         values, indices, keep, *arrays[2:], size=int(np.asarray(jnp.sum(keep)))
     )
-    compact = jax.device_put(
-        tuple(
-            np.asarray(x, np.int32)
-            for x in interaction_graph_inputs(rotamers, collapse)
-        ),
-        rotamers.device,
+    compact = _device_indices(
+        interaction_graph_inputs(rotamers, collapse), rotamers.device
     )
     return compact, values, indices, collapse
 
@@ -161,15 +151,17 @@ def build_interaction_graph(
         )
     else:
         layout = interaction_graph_inputs(rotamers)
-    out = dlpack_build_ig(
-        (*layout, indices, values),
-        bump_check=bump_check,
-        chunk_size=chunk_size,
-    )
-    graph = _graph_from_arrays(out, chunk_size)
+    graph = _graph_from_entries(layout, indices, values, chunk_size, bump_check)
     if grouped:
         graph["retained"]["group_collapse"] = collapse
     return graph
+
+
+def _graph_from_entries(layout, indices, values, chunk_size, bump_check=False):
+    arrays = dlpack_build_ig(
+        (*layout, indices, values), bump_check=bump_check, chunk_size=chunk_size
+    )
+    return _graph_from_arrays(arrays, chunk_size)
 
 
 def _graph_from_arrays(arrays, chunk_size):
@@ -190,14 +182,16 @@ class _GraphExecution:
         self._wide = self._wide_shapes = None
         self._n_kept = 0
 
+    @staticmethod
+    def _stream(op, arrays, *attrs):
+        # Output arities are fixed by execute_dlpack_stream_ig.
+        outputs = (len(_RETAINED_KEYS), 2, 0, 5, 0, 2, 0, 3)
+        return dlpack_stream_ig(op, arrays, n_outputs=outputs[op], iattrs=attrs)
+
     def _build_interaction_graph(self, _bump, _chunk_size, layout, _indices, empty):
         # The streaming driver starts with empty entries and no pruning.
         _, pose_offsets, counts, offsets, poses, blocks = layout
-        retained = dlpack_stream_ig(
-            0,
-            (counts, offsets, pose_offsets, poses, blocks),
-            n_outputs=len(_RETAINED_KEYS),
-        )
+        retained = self._stream(0, (counts, offsets, pose_offsets, poses, blocks))
         self._n_kept = retained[-1].shape[0]
 
         # Wide accumulation produces all energies together at finalization.
@@ -220,18 +214,18 @@ class _GraphExecution:
         )
 
     def _initialize_interaction_graph_topology(self, original, counts, _empty):
-        return dlpack_stream_ig(1, (original, counts), n_outputs=2)
+        return self._stream(1, (original, counts))
 
     def _note_interaction_graph_topology(self, blocks, mapping, adj, indices, _values):
-        dlpack_stream_ig(2, (blocks, mapping, adj, indices), n_outputs=0)
+        self._stream(2, (blocks, mapping, adj, indices))
         return (adj,)
 
     def _finalize_interaction_graph_topology(self, width, counts, adj, _empty):
-        return dlpack_stream_ig(3, (counts, adj), n_outputs=5, iattrs=(int(width),))
+        return self._stream(3, (counts, adj), int(width))
 
     def _note_interaction_graph_chunk_topology(self, width, *rest):
         # rest: offsets..adjacency (8), indices, values
-        dlpack_stream_ig(4, rest[:9], n_outputs=0, iattrs=(int(width),))
+        self._stream(4, rest[:9], int(width))
         return (rest[7],)
 
     def _finalize_interaction_graph_chunk_topology(self, width, *rest):
@@ -239,11 +233,8 @@ class _GraphExecution:
         counts, empty = rest[0], rest[6]
         wide_f64 = _uses_wide_accumulator(empty)
         bits = 64 if empty.dtype == jnp.float64 else 32
-        ch_off, energy_or_wide = dlpack_stream_ig(
-            5,
-            rest[:6],
-            n_outputs=2,
-            iattrs=(int(width), bits, self._n_kept, int(wide_f64)),
+        ch_off, energy_or_wide = self._stream(
+            5, rest[:6], int(width), bits, self._n_kept, int(wide_f64)
         )
         if wide_f64:
             p = int(counts.shape[0])
@@ -259,20 +250,16 @@ class _GraphExecution:
     def _accumulate_interaction_graph_entries(self, width, *args):
         # The wide buffer replaces the three direct energy outputs.
         wide = self._wide is not None
-        dlpack_stream_ig(
-            6,
-            (*args[:-3], self._wide) if wide else args,
-            n_outputs=0,
-            iattrs=(int(width), int(wide), *(self._wide_shapes or (0, 0, 0))),
+        arrays = (*args[:-3], self._wide) if wide else args
+        self._stream(
+            6, arrays, int(width), int(wide), *(self._wide_shapes or (0, 0, 0))
         )
         return args[-3:]
 
     def _finalize_wide(self, result):
         if self._wide is None:
             return result
-        bg, e1b, e2b = dlpack_stream_ig(
-            7, (self._wide,), n_outputs=3, iattrs=self._wide_shapes
-        )
+        bg, e1b, e2b = self._stream(7, (self._wide,), *self._wide_shapes)
         self._wide = None
         return (*result[:9], bg, e1b, *result[11:15], e2b)
 
@@ -344,34 +331,23 @@ def complete_table_bound(
     reaches, itemsize = scorer._reaches, coords.dtype.itemsize
     actual_candidates = None
     pair_count = pair_bound * len(reaches)
-    if not complete_table_fits_window(
-        block_pairs,
-        pair_count,
-        pair_count * 12,
-        itemsize,
-        block_pair_window=block_pair_window,
-        score_window=score_window,
-    ):
-        if not reaches:
-            return None
-        with jax.default_device(scorer.rotamers.device):
-            actual_candidates = tuple(
-                nonbonded_candidate_groups(
-                    scorer.rotamers,
-                    scorer.packed_block_types,
-                    reaches=reaches,
-                    coords=coords,
-                )
-            )
-        pair_count = sum(c.shape[1] for c in actual_candidates)
-        if not complete_table_fits_window(
+
+    def fits(scores, temporary):
+        return complete_table_fits_window(
             block_pairs,
-            pair_count,
-            pair_count * 12,
+            scores,
+            temporary,
             itemsize,
             block_pair_window=block_pair_window,
             score_window=score_window,
-        ):
+        )
+
+    if not fits(pair_count, pair_count * 12):
+        if not reaches:
+            return None
+        actual_candidates = _full_candidates(scorer, coords, reaches)
+        pair_count = sum(c.shape[1] for c in actual_candidates)
+        if not fits(pair_count, pair_count * 12):
             return None
     per_reach = (
         [c.shape[1] for c in actual_candidates]
@@ -392,14 +368,7 @@ def complete_table_bound(
     if (
         _cache_candidates
         and actual_candidates is not None
-        and complete_table_fits_window(
-            block_pairs,
-            score_count,
-            temporary,
-            itemsize,
-            block_pair_window=block_pair_window,
-            score_window=score_window,
-        )
+        and fits(score_count, temporary)
     ):
         scorer._cached_candidates = (coords, actual_candidates)
     return block_pairs, score_count, temporary

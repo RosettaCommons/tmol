@@ -2,9 +2,6 @@
 
 from __future__ import annotations
 
-from functools import partial
-from typing import Any, NamedTuple
-
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -24,17 +21,16 @@ from tmol_core.pack.correlation import correlated_groups_from_sample_dicts
 from tmol_core.pack.rotamer_set import ConformerContext, RotamerSet
 from tmol_core.pack.samplers import _check_task_sample_budget
 from tmol_core.pack.task import PackerTask, SetPackerTask
-from tmol_jax._dlpack import (
-    dlpack_call_ffi,
-    dlpack_gather_rows,
-    dlpack_scatter_rows,
-)
+from tmol_jax._dlpack import dlpack_call_ffi, dlpack_gather_rows, dlpack_scatter_rows
 from tmol_jax.kinematics._native import (
+    _INVERSE,
+    _inverse_outputs,
     _scan_workspace_size,
     forward_coordinates,
     inverse_coordinates,
 )
-from tmol_jax.score._native import workspace_sizes
+from tmol_jax.score._native import _workspace_spec, workspace_sizes  # noqa: F401
+from tmol_jax.types import Array, pytree_dataclass
 from ._native import (
     assign_conformer_chi,
     copy_conformer_dofs,
@@ -44,112 +40,77 @@ from ._native import (
 )
 from .samplers import prepare_atom_copy_plan, prepare_rotamer_kinematics
 
-# ---------------------------------------------------------------------------
-# Device conformer forests
-# ---------------------------------------------------------------------------
+_put = jax.device_put
+_SRC_GEO, _TGT_GEO = _AnnotationLRU(capacity=16), _AnnotationLRU(capacity=4)
+
+
+def _inverse_indices(forest):
+    """Order parent, frame axes and DOF type for the inverse kinematics ABI."""
+    return tuple(forest[i] for i in (2, 3, 4, 5, 1))
 
 
 def _eager_inverse(coordinates, ids, indices):
     gathered = dlpack_gather_rows(coordinates.reshape(-1, 3), ids, leading_zero=True)
-    count = gathered.shape[0]
-    ws = workspace_sizes(
-        "tmol_inverse_kinematics", (count,), gathered.dtype.itemsize * 8
-    )[0]
-    return dlpack_call_ffi(
-        "tmol_inverse_kinematics",
-        (gathered, *indices),
-        jax.ShapeDtypeStruct((count, 9), gathered.dtype),
-        scratch=(jax.ShapeDtypeStruct((ws,), np.uint8),),
-    )
+    out, scratch = _inverse_outputs(gathered)
+    return dlpack_call_ffi(_INVERSE, (gathered, *indices), out, scratch=(scratch,))
 
 
 def _eager_forward(dofs, forest, scan):
-    """Return coordinates in forest order so torsion correction can use them directly."""
-    count = dofs.shape[0]
-    nodes, scans, gens = scan
+    """Return forest-ordered coordinates so torsion correction uses them directly."""
+    n, (nodes, scans, gens) = dofs.shape[0], scan
     gen_flat = np.asarray(gens, np.int32).ravel()
     plat = "cuda" if dofs.device.platform == "gpu" else "cpu"
-    ws = _scan_workspace_size(
-        plat, count, tuple(gen_flat), dofs.dtype.itemsize * 8, False
-    )
-    return dlpack_call_ffi(
-        "tmol_forward_kinematics",
-        (dofs, forest, nodes, scans),
-        jax.ShapeDtypeStruct((count, 3), dofs.dtype),
-        scratch=(
-            jax.ShapeDtypeStruct((count, 16), dofs.dtype),
-            jax.ShapeDtypeStruct((int(ws),), np.uint8),
-        ),
-        attrs={"generations": gen_flat},
-        platform=plat,
-    )
+    ws = _scan_workspace_size(plat, n, tuple(gen_flat), dofs.dtype.itemsize * 8, False)
+    S, dt = jax.ShapeDtypeStruct, dofs.dtype
+    scr = (S((n, 16), dt), _workspace_spec(int(ws)))
+    ops = (dofs, forest, nodes, scans)
+    kw = dict(scratch=scr, attrs={"generations": gen_flat}, platform=plat)
+    return dlpack_call_ffi("tmol_forward_kinematics", ops, S((n, 3), dt), **kw)
 
 
 @jax.tree_util.register_pytree_node_class
 class ConformerGeometry:
     def __init__(self, layout, device):
-        self.total, self.device = layout.total, device
-        self.ids, self.forest, self.inverse_indices, fwd_scan = jax.device_put(
-            (
-                layout.forest[0, 1:],  # Omit the virtual root before device transfer.
-                layout.forest.T,
-                tuple(layout.forest[i] for i in (2, 3, 4, 5, 1)),
-                (layout.nodes, layout.scans),
-            ),
-            device,
-        )
-        self._fwd_plan = (*fwd_scan, layout.gens)
-        self._bwd_plan = None
-        self._bwd_source = (layout.forest[2], layout.nodes, layout.scans, layout.gens)
+        self.total, self.device, f = layout.total, device, layout.forest
+        # Omit the virtual root before device transfer.
+        payload = (f[0, 1:], f.T, _inverse_indices(f), (layout.nodes, layout.scans))
+        self.ids, self.forest, self.inverse_indices, fwd = _put(payload, device)
+        self._fwd_plan, self._bwd_plan = (*fwd, layout.gens), None
+        self._bwd_source = (f[2], layout.nodes, layout.scans, layout.gens)
 
     @property
     def plans(self):
         if self._bwd_plan is None:
             bwd = scan_ordering_from_forward(*self._bwd_source).backward
-            bwd_nodes, bwd_scans = jax.device_put((bwd.nodes, bwd.scans), self.device)
-            self._bwd_plan = (bwd_nodes, bwd_scans, bwd.gens)
-            self._bwd_source = None
+            dev_bwd = _put((bwd.nodes, bwd.scans), self.device)
+            self._bwd_plan, self._bwd_source = (*dev_bwd, bwd.gens), None
         return (self._fwd_plan, self._bwd_plan)
 
     def tree_flatten(self):
         plans = self.plans
-        return (
-            (
-                self.ids,
-                self.forest,
-                self.inverse_indices,
-                tuple((n, s) for n, s, _ in plans),
-            ),
-            (
-                self.total,
-                self.device,
-                tuple(tuple(map(tuple, p[2])) for p in plans),
-            ),
-        )
+        scans = tuple((n, s) for n, s, _ in plans)
+        gens = tuple(tuple(map(tuple, g)) for _, _, g in plans)
+        arrs = (self.ids, self.forest, self.inverse_indices, scans)
+        return arrs, (self.total, self.device, gens)
 
     @classmethod
     def tree_unflatten(cls, metadata, arrays):
         obj = cls.__new__(cls)
-        obj.total, obj.device, generations = metadata
+        obj.total, obj.device, gens = metadata
         obj.ids, obj.forest, obj.inverse_indices, plans = arrays
-        built = tuple(
+        p = (
             (n, s, np.asarray(g, np.int32).reshape(-1, 2))
-            for (n, s), g in zip(plans, generations)
+            for (n, s), g in zip(plans, gens)
         )
-        obj._fwd_plan, obj._bwd_plan = built
-        obj._bwd_source = None
+        obj._fwd_plan, obj._bwd_plan, obj._bwd_source = *p, None
         return obj
 
     def inverse(self, coordinates):
         if not isinstance(coordinates, jax.core.Tracer):
             return _eager_inverse(coordinates, self.ids, self.inverse_indices)
         with jax.default_device(self.device):
-            gathered = jnp.concatenate(
-                (
-                    jnp.zeros((1, 3), coordinates.dtype),
-                    coordinates.reshape(-1, 3)[self.ids],
-                )
-            )
+            root = jnp.zeros((1, 3), coordinates.dtype)
+            gathered = jnp.concatenate((root, coordinates.reshape(-1, 3)[self.ids]))
         return inverse_coordinates(gathered, self.inverse_indices)
 
     def forward(self, dofs):
@@ -161,405 +122,220 @@ class ConformerGeometry:
             return jnp.zeros((self.total, 3), dofs.dtype).at[self.ids].set(coords[1:])
 
 
-_SOURCE_GEOMETRY_CACHE = _AnnotationLRU(capacity=16)
-_TARGET_GEOMETRY_CACHE = _AnnotationLRU(capacity=4)
+@pytree_dataclass
+class _RowCopy:
+    """Keep the native row count on the host when uploading the copy indices."""
 
+    sources: Array
+    targets: Array
+    prefix: Array
+    count: int
 
-def geometry_for_task(
-    task, name, packed, max_n_atoms, atom_counts, types, device, coordinate_offsets=None
-):
-    types_arr = np.asarray(types, dtype=np.int32)
-    off_arr = (
-        None
-        if coordinate_offsets is None
-        else np.asarray(coordinate_offsets, dtype=np.int32)
-    )
-    key = AnnotationKey.from_sources(
-        packed,
-        settings=(
-            max_n_atoms,
-            device,
-            types_arr.shape,
-            types_arr.tobytes(),
-            None if off_arr is None else (off_arr.shape, off_arr.tobytes()),
-        ),
-    )
-    previous = getattr(task, name, None)
-    if previous is not None and previous[0].matches(key):
-        return previous[1:]
-
-    cache = (
-        _SOURCE_GEOMETRY_CACHE
-        if name == "_source_conformer_geometry"
-        else _TARGET_GEOMETRY_CACHE
-    )
-    hit = cache.get(key)
-    if hit is None:
-        layout = prepare_conformer_layout(
-            packed, max_n_atoms, atom_counts, types, coordinate_offsets
-        )
-        hit = (layout, ConformerGeometry(layout, device))
-        cache.store(key, hit, (), ())
-    layout, geometry = hit
-    setattr(task, name, (key, layout, geometry))
-    return layout, geometry
-
-
-# ---------------------------------------------------------------------------
-# Eager rotamer builder
-# ---------------------------------------------------------------------------
-
-
-class _AssemblyPlan(NamedTuple):
-    ideal_indices: Any
-    type_indices: Any
-    target_offsets: Any
-    selections: tuple
-    chi_plans: tuple
-    copy_arrays: tuple
-    coordinate_arrays: tuple
-    copied_arrays: Any
-    fingerprints: tuple
-    kinematic_index: Any
-    chi_atoms: Any
-    ring_corrections: Any
-    opth_metadata: tuple
-    packed_ideal: Any
+    def __call__(self, target, source, root_shift=0):
+        args = (target, source, self.sources, self.targets, self.prefix)
+        return copy_conformer_rows(*args, n_rows=self.count, root_shift=root_shift)
 
 
 def _host_i32(value):
     return check_int32(value, "conformer indices exceed the native int32 capacity")
 
 
-def _validate_payloads(samples, coords):
+def _validate_and_unpack_payloads(samples, coords):
+    """Validate sampler payloads and extract (kind, is_opth, data) tuples."""
+    dt, dev, parsed = coords.dtype, coords.device, []
     for _, choices, payload in samples:
         fields = set(payload) - {"correlated_gbts"}
-        if "opth_dof_initialization" in fields:
+        if is_opth := "opth_dof_initialization" in fields:
             if payload["opth_dof_initialization"] is not True:
                 raise ValueError("OptH DOF initialization requires a true marker")
             fields.remove("opth_dof_initialization")
         if fields == {"copy_input_coordinates"}:
             if payload["copy_input_coordinates"] is not True:
                 raise ValueError("input-coordinate payload requires a true copy marker")
+            parsed.append(("copy", is_opth, ()))
         elif fields == {"conformer_coordinates"}:
-            v = payload["conformer_coordinates"]
-            if (
-                v.ndim != 2
-                or v.shape[1] != 3
-                or v.dtype != coords.dtype
-                or v.device != coords.device
-            ):
-                raise ValueError(
-                    "conformer coordinates must match pose dtype/device and xyz shape"
-                )
+            xyz = payload["conformer_coordinates"]
+            if xyz.shape[1:] != (3,) or xyz.dtype != dt or xyz.device != dev:
+                msg = "conformer coordinates must match pose dtype/device and xyz shape"
+                raise ValueError(msg)
+            parsed.append(("direct", is_opth, xyz))
         elif fields == {"chi_for_rotamers", "chi_defining_atom_for_rotamer"}:
-            chi, atoms = (
-                payload["chi_for_rotamers"],
-                payload["chi_defining_atom_for_rotamer"],
-            )
+            chi = payload["chi_for_rotamers"]
+            atoms = payload["chi_defining_atom_for_rotamer"]
+            n = choices.size
             if (
                 chi.ndim != 2
                 or chi.shape != atoms.shape
-                or chi.shape[0] != choices.size
-                or chi.dtype != coords.dtype
+                or chi.shape[0] != n
+                or chi.dtype != dt
                 or atoms.dtype != jnp.int32
-                or chi.device != coords.device
-                or atoms.device != coords.device
+                or chi.device != dev
+                or atoms.device != dev
             ):
                 raise ValueError(
-                    "chi samples require matching pose dtype/device and int32 atom identities"
+                    "chi samples require matching pose dtype/device "
+                    "and int32 atom identities"
                 )
+            parsed.append(("chi", is_opth, (chi, atoms)))
         else:
-            raise NotImplementedError(
-                f"unsupported conformer payload fields: {sorted(fields)}"
-            )
-
-
-def _sample_conformers(poses, task):
-    samplers, samples = run_conformer_samplers(task.conformer_samplers, poses, task)
-    validate_conformer_samples(samples, (jnp.int32, jnp.int64))
-    _validate_payloads(samples, poses.coords)
-    _check_task_sample_budget(task, samples)
-    groups = correlated_groups_from_sample_dicts(task, samples)
-    plan = prepare_conformer_merge(samples)
-    active = [i for i, s in enumerate(samples) if s[1].size]
-    return (
-        tuple(samplers[i] for i in active),
-        tuple(samples[i] for i in active),
-        np.asarray(plan.considered, np.int32),
-        tuple(np.asarray(plan.destinations[i], np.int32) for i in active),
-        groups,
-    )
+            msg = f"unsupported conformer payload fields: {sorted(fields)}"
+            raise NotImplementedError(msg)
+    return parsed
 
 
 def build_rotamers(poses, task, chem_db=None):
     """Build task-selected coordinates using a bounded reusable execution plan."""
     if isinstance(poses.coords, jax.core.Tracer):
         raise TypeError("conformer assembly requires eager coordinates")
-    poses = poses._snapshot_host_topology()
-    cache_owner = task
+    poses, cache_owner = poses._snapshot_host_topology(), task
     if isinstance(task, PackerTask):
         task = SetPackerTask.from_packer_task(task)
     task._validate_pose(poses)
-    pose_chem = poses.packed_block_types.chem_db
-    if (
-        chem_db is not None
-        and chem_db is not pose_chem
-        and chem_db is not getattr(pose_chem, "_base_chem_db", None)
-    ):
+    pchem = poses.packed_block_types.chem_db
+    base = getattr(pchem, "_base_chem_db", None)
+    if chem_db is not None and chem_db is not pchem and chem_db is not base:
         raise ValueError("conformer chemistry must match the pose parameter context")
-    samplers, samples, choices, destinations, groups = _sample_conformers(poses, task)
-    copy_input = tuple(s[2].get("copy_input_coordinates", False) for s in samples)
-    direct = tuple("conformer_coordinates" in s[2] for s in samples)
-    atom_counts = np.asarray(poses.packed_block_types.n_atoms)
-    cons_bt = np.asarray(task.cons_bt_block_type)
-    for sample, enabled in zip(samples, direct):
-        if enabled:
-            if sample[2]["conformer_coordinates"].shape[0] != int(
-                atom_counts[cons_bt[np.asarray(sample[1])]].sum()
-            ):
+    all_samplers, all_samples = run_conformer_samplers(
+        task.conformer_samplers, poses, task
+    )
+    validate_conformer_samples(all_samples, (jnp.int32, jnp.int64))
+    parsed = _validate_and_unpack_payloads(all_samples, poses.coords)
+    _check_task_sample_budget(task, all_samples)
+    groups = correlated_groups_from_sample_dicts(task, all_samples)
+    merge_plan = prepare_conformer_merge(all_samples)
+    active = [i for i, s in enumerate(all_samples) if s[1].size]
+    samplers = tuple(all_samplers[i] for i in active)
+    choices = np.asarray(merge_plan.considered, np.int32)
+    dests = tuple(np.asarray(merge_plan.destinations[i], np.int32) for i in active)
+    atom_counts, cons_bt = None, np.asarray(task.cons_bt_block_type)
+    opts, payloads = [], []
+    for idx in active:
+        smp, (kind, is_opth, data) = all_samplers[idx], parsed[idx]
+        opt = (smp.flip_NHQ, task.chi_sample_budget or smp.budget) if is_opth else None
+        opts.append((kind, opt))
+        if kind == "direct":
+            if atom_counts is None:
+                atom_counts = np.asarray(poses.packed_block_types.n_atoms)
+            n_exp = int(atom_counts[cons_bt[np.asarray(all_samples[idx][1])]].sum())
+            if data.shape[0] != n_exp:
                 raise ValueError(
                     "conformer coordinate rows must cover every selected atom"
                 )
-    opth_options = tuple(
-        (
-            (s.flip_NHQ, task.chi_sample_budget or s.budget)
-            if sample[2].get("opth_dof_initialization", False)
-            else None
-        )
-        for s, sample in zip(samplers, samples)
-    )
-    key = AnnotationKey.from_sources(
-        *samplers,
-        settings=(
-            poses.coords.dtype,
-            poses.device,
-            copy_input,
-            direct,
-            opth_options,
-            groups,
-        ),
-    )
-    identities = (
-        choices,
-        np.asarray(task.cons_bt_pose),
-        np.asarray(task.cons_bt_block),
-        cons_bt,
-        np.asarray(task.global_block_ind_for_considered_block_types),
-        *destinations,
-    )
-    previous = getattr(cache_owner, "_assembly_execution", None)
-    if (
-        previous is None
-        or not previous[0].matches(key)
-        or any(
-            not np.array_equal(a, b)
-            for a, b in zip(previous[1], identities, strict=True)
-        )
+        payloads.append(data)
+    options, payloads = tuple(opts), tuple(payloads)
+    cfg = (poses.coords.dtype, poses.device, options, groups)
+    key = AnnotationKey.from_sources(*samplers, settings=cfg)
+    gbi = task.global_block_ind_for_considered_block_types
+    t_ids = (task.cons_bt_pose, task.cons_bt_block, cons_bt, gbi)
+    identities = (choices, *map(np.asarray, t_ids), *dests)
+    prev = getattr(cache_owner, "_assembly_execution", None)
+    hit = prev is not None and prev[0].matches(key)
+    if not hit or not all(
+        np.array_equal(a, b) for a, b in zip(prev[1], identities, strict=True)
     ):
-        execute, fields = _assembly_plan(
-            poses,
-            cache_owner,
-            samplers,
-            copy_input,
-            direct,
-            opth_options,
-            identities,
-            groups,
-        )
-        previous = (
-            key,
-            tuple(np.array(a, copy=True) for a in identities),
-            execute,
-            fields,
-        )
-        cache_owner._assembly_execution = previous
-    payloads = tuple(
-        (
-            ()
-            if copy
-            else (
-                s[2]["conformer_coordinates"]
-                if coord
-                else (s[2]["chi_for_rotamers"], s[2]["chi_defining_atom_for_rotamer"])
-            )
-        )
-        for copy, coord, s in zip(copy_input, direct, samples)
-    )
+        plan = _assembly_plan(poses, cache_owner, samplers, options, identities, groups)
+        prev = (key, tuple(np.array(a, copy=True) for a in identities), *plan)
+        cache_owner._assembly_execution = prev
     with jax.default_device(poses.device):
-        coordinates = previous[2](poses.coords, payloads)
-    return poses, RotamerSet(coords=coordinates, **previous[3])
+        coordinates = prev[2](poses.coords, payloads)
+    return poses, RotamerSet(coords=coordinates, **prev[3])
 
 
-def _chi_geometry(pbt, packed, dtype):
-    device = pbt.n_atoms.device
-    key = AnnotationKey.from_sources(
-        *pbt.scoring_sources, settings=(device, dtype, pbt.max_n_atoms)
-    )
-    if not hasattr(pbt, "_chi_geometry_cache"):
-        pbt._chi_geometry_cache = PreparationCache(max_entries=1)
-    return pbt._chi_geometry_cache.get_or_create(
-        "geometry",
-        key,
-        lambda: jax.device_put(
-            (
-                _host_i32(packed.kinforest_idx),
-                chi4_by_defining_atom(pbt.active_block_types, pbt.max_n_atoms),
-                ring_chi_phi_c_corrections(
-                    pbt.active_block_types, pbt.max_n_atoms
-                ).astype(dtype),
-            ),
-            device,
-        ),
-    )
-
-
-def _assembly_plan(
-    poses, task, samplers, copy_input, direct, opth_options, identities, groups
+def geometry_for_task(
+    task, name, packed, max_n_atoms, atom_counts, types, device, coordinate_offsets=None
 ):
-    pbt, device = poses.packed_block_types, poses.device
+    t = np.asarray(types, np.int32)
+    o = None if coordinate_offsets is None else np.asarray(coordinate_offsets, np.int32)
+    o_sig = None if o is None else (o.shape, o.tobytes())
+    cfg = (max_n_atoms, device, t.shape, t.tobytes(), o_sig)
+    key = AnnotationKey.from_sources(packed, settings=cfg)
+    if (prev := getattr(task, name, None)) is not None and prev[0].matches(key):
+        return prev[1:]
+    cache = _SRC_GEO if name == "_source_conformer_geometry" else _TGT_GEO
+    if (hit := cache.get(key)) is None:
+        args = (packed, max_n_atoms, atom_counts, types, coordinate_offsets)
+        layout = prepare_conformer_layout(*args)
+        hit = (layout, ConformerGeometry(layout, device))
+        cache.store(key, hit, (), ())
+    setattr(task, name, (key, *hit))
+    return hit
+
+
+def _assembly_plan(poses, task, samplers, options, identities, groups):
+    pbt, dev = poses.packed_block_types, poses.device
     packed = prepare_rotamer_kinematics(pbt)
     choices, pose_of, block_of, considered, global_blocks, *destinations = identities
     types, shape = considered[choices], poses.block_type_ind.shape
-    n_atoms_by_type = np.asarray(
-        [bt.n_atoms for bt in pbt.active_block_types], np.int32
-    )
-    layout, geometry = geometry_for_task(
-        task,
-        "_target_conformer_geometry",
-        packed,
-        pbt.max_n_atoms,
-        n_atoms_by_type,
-        types,
-        device,
-    )
-    source_types = np.asarray(poses.block_type_ind).ravel()
-    real = source_types >= 0
-    coord_offsets = (
-        np.asarray(poses.block_coord_offset)
-        + np.arange(poses.n_poses)[:, None] * poses.max_n_atoms_per_pose
-    ).ravel()
-    src_layout, src_geom = geometry_for_task(
-        task,
-        "_source_conformer_geometry",
-        packed,
-        pbt.max_n_atoms,
-        n_atoms_by_type,
-        source_types[real],
-        device,
-        coord_offsets[real],
-    )
-    source_offsets = np.zeros(len(source_types), np.int32)
-    source_offsets[real] = src_layout.offsets
-    source_residues = global_blocks[choices]
-    type_indices, target_offsets, ideal_indices = jax.device_put(
-        tuple(map(_host_i32, (types, layout.offsets, layout.ideal_indices))), device
-    )
+    n_atoms = np.asarray([bt.n_atoms for bt in pbt.active_block_types], np.int32)
+    gbase = (packed, pbt.max_n_atoms, n_atoms)
+    t_key, s_key = "_target_conformer_geometry", "_source_conformer_geometry"
+    layout, geometry = geometry_for_task(task, t_key, *gbase, types, dev)
+    src_types = np.asarray(poses.block_type_ind).ravel()
+    real = src_types >= 0
+    pose_base = np.arange(poses.n_poses)[:, None] * poses.max_n_atoms_per_pose
+    coord_offsets = (np.asarray(poses.block_coord_offset) + pose_base).ravel()
+    s_args = (*gbase, src_types[real], dev, coord_offsets[real])
+    src_layout, src_geom = geometry_for_task(task, s_key, *s_args)
+    src_offsets = np.zeros(len(src_types), np.int32)
+    src_offsets[real] = src_layout.offsets
+    src_residues = global_blocks[choices]
+    raw_idx = (types, layout.offsets, layout.ideal_indices)
+    indices = _put(tuple(map(_host_i32, raw_idx)), dev)
 
     def row_plan(selected, offsets=None):
-        prefix = np.r_[0, np.cumsum(layout.n_atoms[selected], dtype=np.int64)]
-        sources = prefix[:-1] if offsets is None else offsets[source_residues[selected]]
-        return (
-            _host_i32(sources),
-            _host_i32(layout.offsets[selected]),
-            _host_i32(prefix),
-            int(prefix[-1]),
-        )
+        prefix = np.zeros(selected.size + 1, dtype=np.int64)
+        np.cumsum(layout.n_atoms[selected], dtype=np.int64, out=prefix[1:])
+        srcs = prefix[:-1] if offsets is None else offsets[src_residues[selected]]
+        cols = (srcs, layout.offsets[selected], prefix)
+        return _RowCopy(*map(_host_i32, cols), int(prefix[-1]))
 
-    copy_plans, chi_plans, copied, opth_meta, coord_plans = [], [], [], [], []
-    for sampler, copy_flag, coord, opt, sel in zip(
-        samplers, copy_input, direct, opth_options, destinations
-    ):
-        coord_plans.append(row_plan(sel) if coord else None)
-        src = source_residues[sel]
-        chi_plans.append(
-            None
-            if (copy_flag or coord)
-            else (
-                _host_i32(source_types[src]),
-                _host_i32(source_offsets[src]),
-                _host_i32(types[sel]),
-                _host_i32(layout.offsets[sel]),
-            )
-        )
-        copy_plans.append(row_plan(sel, source_offsets) if opt is not None else None)
+    chi_plans, opth, direct, copied = {}, {}, {}, []
+    for i, (kind, opt) in enumerate(options):
+        sel = destinations[i]
+        src = src_residues[sel]
+        if kind == "direct":
+            direct[i] = row_plan(sel)
+        elif kind == "chi":
+            cols = (src_types[src], src_offsets[src], types[sel], layout.offsets[sel])
+            chi_plans[i] = tuple(map(_host_i32, cols))
         if opt is not None:
-            meta = sampler._annotate_packed_block_types(pbt, budget=opt[1])
-            opth_meta.append((meta.nhq_downstream_kfo, meta.nhq_downstream_count))
-        else:
-            opth_meta.append(None)
-        if copy_flag:
-            if not np.array_equal(source_types[src], types[sel]):
-                raise ValueError(
-                    "input conformers must retain their original chemical identity"
-                )
+            meta = samplers[i]._annotate_packed_block_types(pbt, budget=opt[1])
+            row = row_plan(sel, src_offsets)
+            opth[i] = (row, meta.nhq_downstream_kfo, meta.nhq_downstream_count, opt[0])
+        if kind == "copy":
+            if not np.array_equal(src_types[src], types[sel]):
+                msg = "input conformers must retain their original chemical identity"
+                raise ValueError(msg)
             copied.append(sel)
     copied_rows = row_plan(np.concatenate(copied), coord_offsets) if copied else None
-    chi_samplers = tuple(not (c or d) for c, d in zip(copy_input, direct))
-    if any(chi_samplers):
-        fp = prepare_atom_copy_plan(
-            pbt, [s for s, chi in zip(samplers, chi_samplers) if chi]
-        )
-        kin_idx, chi_atoms, ring_corr = _chi_geometry(pbt, packed, poses.coords.dtype)
-        sampler_ids = tuple(
-            (
-                fp.sampler_mapping[id(s)]
-                if chi and len(sel) and fp.atom_mapping.shape[1]
-                else -1
-            )
-            for s, chi, sel in zip(samplers, chi_samplers, destinations)
-        )
-        fp_arrays = (fp.source_fingerprint, fp.source_atom_mapping, fp.atom_mapping)
-    else:
-        fp_arrays, kin_idx, chi_atoms, ring_corr, sampler_ids = (), None, None, None, ()
+    ctx, geom = (pbt, poses.coords.dtype, dev, packed), (geometry, src_geom)
+    build_chi = (
+        _bind_chi(ctx, samplers, destinations, indices, geom, chi_plans, opth)
+        if chi_plans
+        else None
+    )
+    direct, copied_rows = _put((direct, copied_rows), dev)
+    z = (layout.total, 3)
 
-    plan = jax.device_put(
-        _AssemblyPlan(
-            ideal_indices=ideal_indices,
-            type_indices=type_indices,
-            target_offsets=target_offsets,
-            selections=tuple(map(_host_i32, destinations)),
-            chi_plans=tuple(chi_plans),
-            copy_arrays=tuple(None if p is None else p[:-1] for p in copy_plans),
-            coordinate_arrays=tuple(None if p is None else p[:-1] for p in coord_plans),
-            copied_arrays=None if copied_rows is None else copied_rows[:-1],
-            fingerprints=fp_arrays,
-            kinematic_index=kin_idx,
-            chi_atoms=chi_atoms,
-            ring_corrections=ring_corr,
-            opth_metadata=tuple(opth_meta),
-            packed_ideal=packed.dofs_ideal,
-        ),
-        device,
-    )
-    execute = partial(
-        _execute_assembly,
-        plan=plan,
-        # Both geometries are already on device. Flattening them again for
-        # device_put would build backward scan plans during eager packing.
-        geometry=geometry,
-        source_geometry=src_geom,
-        total=layout.total,
-        copy_input=copy_input,
-        opth_options=tuple(None if o is None else o[0] for o in opth_options),
-        sampler_indices=sampler_ids,
-        copy_counts=tuple(None if p is None else p[-1] for p in copy_plans),
-        coordinate_counts=tuple(None if p is None else p[-1] for p in coord_plans),
-        copied_count=None if copied_rows is None else copied_rows[-1],
-    )
+    def execute(coords, payloads):
+        out = build_chi(coords, payloads) if build_chi else jnp.zeros(z, coords.dtype)
+        if copied_rows is not None:
+            out = copied_rows(out, coords.reshape(-1, 3))
+        for i, copy in direct.items():
+            out = copy(out, payloads[i])
+        return out
+
     origins = prepare_conformer_origins(shape, pose_of, block_of, choices)
-    first_type = np.full(shape, -1, np.int32)
-    occ = origins.n_rots_for_block > 0
+    first_type, occ = np.full(shape, -1, np.int32), origins.n_rots_for_block > 0
     first_type[occ] = types[origins.rot_offset_for_block[occ]]
+    p_atom = np.repeat(origins.pose_for_rot, layout.n_atoms)
     host = origins.host_indices(
-        groups=groups,
-        first_rot_block_type=first_type,
-        pose_ind_for_atom=np.repeat(origins.pose_for_rot, layout.n_atoms),
+        groups=groups, first_rot_block_type=first_type, pose_ind_for_atom=p_atom
     )
     fields = dict(
-        **jax.device_put(host, device),
-        block_type_ind_for_rot=type_indices,
-        coord_offset_for_rot=target_offsets,
+        **_put(host, dev),
+        block_type_ind_for_rot=indices[0],
+        coord_offset_for_rot=indices[1],
         max_n_rots_per_pose=int(origins.n_rots_for_pose.max(initial=0)),
         correlated_groups=groups,
         context=ConformerContext(poses),
@@ -567,105 +343,51 @@ def _assembly_plan(
     return execute, fields
 
 
-def _copy_rows(target, source, arrays, count, root_shift):
-    return copy_conformer_rows(
-        target, source, *arrays, n_rows=count, root_shift=root_shift
-    )
+def _bind_chi(ctx, samplers, dests, indices, geom, chi_plans, opth):
+    pbt, dtype, dev, packed = ctx
+    geometry, src_geom = geom
+    sels = tuple(map(_host_i32, dests))
+    fp = prepare_atom_copy_plan(pbt, [samplers[i] for i in chi_plans])
+    bts, max_a = pbt.active_block_types, pbt.max_n_atoms
+    key = AnnotationKey.from_sources(*pbt.scoring_sources, settings=(dev, dtype, max_a))
+    if (cache := getattr(pbt, "_chi_geometry_cache", None)) is None:
+        cache = pbt._chi_geometry_cache = PreparationCache(max_entries=1)
 
+    def _make_chi_geom():
+        k, c = _host_i32(packed.kinforest_idx), chi4_by_defining_atom(bts, max_a)
+        r = ring_chi_phi_c_corrections(bts, max_a).astype(dtype)
+        return _put((k, c, r), dev)
 
-def _copy_coordinate_payloads(coords, payloads, arrays, counts):
-    for payload, arr, n in zip(payloads, arrays, counts):
-        if n is not None:
-            coords = _copy_rows(coords, payload, arr, n, 0)
-    return coords
+    kin_idx, chi_atoms, ring_corr = cache.get_or_create("geometry", key, _make_chi_geom)
+    has_m, sm = bool(fp.atom_mapping.shape[1]), fp.sampler_mapping
+    s_ids = {i: sm[id(samplers[i])] for i in chi_plans if has_m and len(dests[i])}
+    type_ids, tgt_offs, ideal_ids = indices
+    fp_arrs = (fp.source_fingerprint, fp.source_atom_mapping, fp.atom_mapping)
+    # Flattening the device geometries would eagerly build backward scan plans.
+    opth_flips = {i: v[3] for i, v in opth.items()}
+    o_dev = {i: v[:3] for i, v in opth.items()}
+    pack = (sels, chi_plans, fp_arrs, o_dev, packed.dofs_ideal)
+    sels, chi_plans, fp_arrs, opth_dev, ideal = _put(pack, dev)
 
+    def build_chi(coords, payloads):
+        ideal_c = ideal if ideal.dtype == coords.dtype else ideal.astype(coords.dtype)
+        dofs = dlpack_gather_rows(ideal_c.reshape(-1, 9), ideal_ids, leading_zero=True)
+        src_dofs = src_geom.inverse(coords)
+        cas = {i: (type_ids, tgt_offs, sels[i], payloads[i][1]) for i in chi_plans}
+        for i, chi_plan in chi_plans.items():
+            ca = cas[i]
+            if i in opth_dev:
+                copy, dn, cnt = opth_dev[i]
+                dofs = copy(dofs, src_dofs, root_shift=1)
+                dofs = reset_opth_dofs(dofs, ideal_c, *ca, dn, cnt, flip=opth_flips[i])
+            elif i in s_ids:
+                args = (dofs, src_dofs, *chi_plan, *fp_arrs, kin_idx)
+                dofs = copy_conformer_dofs(*args, sampler=s_ids[i])
+            dofs = assign_conformer_chi(dofs, payloads[i][0], *ca, kin_idx, ring_corr)
+        trial = geometry.forward(dofs)
+        for i, ca in cas.items():
+            p = payloads[i][0]
+            dofs = correct_conformer_chi(dofs, p, trial, *ca, chi_atoms, kin_idx)
+        return geometry.forward(dofs)
 
-def _execute_assembly(
-    coords,
-    payloads,
-    plan: _AssemblyPlan,
-    *,
-    geometry,
-    source_geometry,
-    total,
-    copy_input,
-    opth_options,
-    sampler_indices,
-    copy_counts,
-    coordinate_counts,
-    copied_count,
-):
-    chi_samplers = tuple(
-        not (c or n is not None) for c, n in zip(copy_input, coordinate_counts)
-    )
-    if not any(chi_samplers):
-        out = jnp.zeros((total, 3), coords.dtype)
-        if copied_count is not None:
-            out = _copy_rows(
-                out, coords.reshape(-1, 3), plan.copied_arrays, copied_count, 0
-            )
-        return _copy_coordinate_payloads(
-            out, payloads, plan.coordinate_arrays, coordinate_counts
-        )
-    ideal_flat = plan.packed_ideal.reshape(-1, 9)
-    if ideal_flat.dtype != coords.dtype:
-        ideal_flat = ideal_flat.astype(coords.dtype)
-    dofs = dlpack_gather_rows(ideal_flat, plan.ideal_indices, leading_zero=True)
-    src_dofs = source_geometry.inverse(coords)
-    for i, (is_chi, sel) in enumerate(zip(chi_samplers, plan.selections)):
-        if not is_chi:
-            continue
-        if opth_options[i] is not None:
-            dofs = _copy_rows(dofs, src_dofs, plan.copy_arrays[i], copy_counts[i], 1)
-            dofs = reset_opth_dofs(
-                dofs,
-                plan.packed_ideal.astype(coords.dtype),
-                plan.type_indices,
-                plan.target_offsets,
-                sel,
-                payloads[i][1],
-                plan.opth_metadata[i][0],
-                plan.opth_metadata[i][1],
-                flip=opth_options[i],
-            )
-        elif len(sel) and plan.fingerprints[2].shape[1]:
-            dofs = copy_conformer_dofs(
-                dofs,
-                src_dofs,
-                *plan.chi_plans[i],
-                *plan.fingerprints,
-                plan.kinematic_index,
-                sampler=sampler_indices[i],
-            )
-        dofs = assign_conformer_chi(
-            dofs,
-            payloads[i][0],
-            plan.type_indices,
-            plan.target_offsets,
-            sel,
-            payloads[i][1],
-            plan.kinematic_index,
-            plan.ring_corrections,
-        )
-    trial = geometry.forward(dofs)
-    for i, (is_chi, sel) in enumerate(zip(chi_samplers, plan.selections)):
-        if is_chi:
-            dofs = correct_conformer_chi(
-                dofs,
-                payloads[i][0],
-                trial,
-                plan.type_indices,
-                plan.target_offsets,
-                sel,
-                payloads[i][1],
-                plan.chi_atoms,
-                plan.kinematic_index,
-            )
-    out = geometry.forward(dofs)
-    if copied_count is not None:
-        out = _copy_rows(
-            out, coords.reshape(-1, 3), plan.copied_arrays, copied_count, 0
-        )
-    return _copy_coordinate_payloads(
-        out, payloads, plan.coordinate_arrays, coordinate_counts
-    )
+    return build_chi

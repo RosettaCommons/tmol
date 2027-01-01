@@ -62,6 +62,9 @@ def beta2016_score_function(
 
 
 __all__ = [
+    "EnergyTerm",
+    "calculate_fragment_interactions",
+    "ScoreType",
     *sorted(TERM_CLASSES.values()),
     "BoundEnergyTensors",
     "EnergyTensorPlan",
@@ -83,6 +86,9 @@ __all__ = [
 # API names defined in modules this package does not otherwise import; they
 # load on first access so importing the package stays cheap and acyclic.
 _LAZY_ATTRS = {
+    "EnergyTerm": "tmol.score._energy_term",
+    "calculate_fragment_interactions": "tmol.score._fragment_interactions",
+    "ScoreType": "tmol.score._score_types",
     **dict.fromkeys(TERM_CLASSES.values(), "tmol.score._standard_terms"),
     **dict.fromkeys(
         (

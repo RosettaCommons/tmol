@@ -1,103 +1,68 @@
-import numpy
-import torch
-from pathlib import Path
-import os
+"""Convert Rosetta backbone probability tables (rama, p_aa_pp, p_aa) to TMol format."""
+
 import argparse
-import yaml
+import os
+from pathlib import Path
+
 import attr
 import cattr
+import numpy
+import torch
+import yaml
 
-
-from tmol.numeric._bspline import BSplineInterpolation
 from tmol.database.scoring import RamaDatabase
 from tmol.database.scoring._rama import RamaTables
+from tmol.numeric._bspline import BSplineInterpolation
 from tmol.support.scoring._on_cpu import on_cpu
-
-# A conversion script from rosetta BB probability tables to
-# tmol probability tables.  tmol stores tables which contain
-# the weighted sum of p_aa_pp and rama energies.  This requires
-# several preprocessing steps:
-#  1) converting rama probs to E_rama
-#  2) converting p_aa_pp _and_ p_aa probs to E_paapp
-#  3) resampling p_aa_pp (gridded at 5,15,25...) to the
-#     rama grid (0,10,...)
-#  4) combining the weighted sum of both terms using the
-#     weights in beta16 (rama 0.5, paapp 0.61)
-# Additionally, the R3 ad hoc low-probability corrections
-# are replaced by a simple M estimate, where exp(-20) is added
-# to all table probabilities.  This values may be modulated
-# through the variable 'eps' in this script.
-#
-# Note that this may lead to large changes in energies in
-# low-probability reagions of ramachandran space
 
 
 def _parse_paa(lines):
-    prob_tables = {}
-    for line in lines:
-        cols = line.split()
-        if cols[0][0] == "#":
-            continue
-        prob_tables[cols[0]] = float(cols[1])
-    return prob_tables
+    return {
+        cols[0]: float(cols[1]) for line in lines if (cols := line.split())[0][0] != "#"
+    }
 
 
 def _parse_lines_as_ndarrays(lines, aacol=0, phipsicol=1, probcol=3):
-    prob_tables = {}
+    tables = {}
     for line in lines:
         cols = line.split()
         if cols[0][0] == "#":
             continue
         curaa = cols[aacol]
-        if curaa not in prob_tables:
-            prob_tables[curaa] = numpy.zeros((36, 36), dtype=float)
-        phi_ind, psi_ind = (
-            int(float(x)) // 10 + 18 for x in cols[phipsicol : (phipsicol + 2)]
-        )
-        prob_tables[curaa][phi_ind, psi_ind] = float(cols[probcol])
-    return prob_tables
+        if curaa not in tables:
+            tables[curaa] = numpy.zeros((36, 36), dtype=float)
+        phi, psi = (int(float(x)) // 10 + 18 for x in cols[phipsicol : phipsicol + 2])
+        tables[curaa][phi, psi] = float(cols[probcol])
+    return tables
+
+
+def _read_lines(path):
+    with open(path) as infile:
+        return infile.readlines()
 
 
 def _parse_all_tables(rama_wt, r3_rama_dir, paapp_wt, r3_paapp_dir, r3_paa_dir):
-    # load tables
-    general = _parse_lines_as_ndarrays(open(r3_rama_dir + "all.ramaProb").readlines())
-    prepro = _parse_lines_as_ndarrays(open(r3_rama_dir + "prepro.ramaProb").readlines())
-    paapp = _parse_lines_as_ndarrays(open(r3_paapp_dir + "a20.prop").readlines(), 2, 0)
-    paa = _parse_paa(open(r3_paa_dir + "P_AA").readlines())
+    general = _parse_lines_as_ndarrays(_read_lines(r3_rama_dir + "all.ramaProb"))
+    prepro = _parse_lines_as_ndarrays(_read_lines(r3_rama_dir + "prepro.ramaProb"))
+    paapp = _parse_lines_as_ndarrays(_read_lines(r3_paapp_dir + "a20.prop"), 2, 0)
+    paa = _parse_paa(_read_lines(r3_paa_dir + "P_AA"))
+
+    x = torch.arange(36, dtype=torch.float) - 0.5
+    xx, yy = torch.meshgrid(x, x, indexing="ij")
+    xs = torch.stack((xx, yy)).reshape(2, -1).transpose(0, 1).contiguous()
 
     for aa, prob in paapp.items():
-        # convert p_aa_pp to energies
-        # (do not normalize, normalization is across aas)
-        energies = -numpy.log(prob / paa[aa])
-
-        # resample, shifting -5 degrees
+        # Convert p_aa_pp to energies and resample shifted by -5 degrees.
         espline = BSplineInterpolation.from_coordinates(
-            torch.tensor(energies, dtype=torch.float)
+            torch.tensor(-numpy.log(prob / paa[aa]), dtype=torch.float)
         )
-        x = torch.arange(36, dtype=torch.float) - 0.5
-        xx, yy = torch.meshgrid((x, x))
-        Xs = torch.stack((xx, yy)).reshape(2, -1).transpose(0, 1).contiguous()
-        energies = espline.interpolate(Xs).reshape(36, 36).numpy()
+        paapp[aa] = espline.interpolate(xs).reshape(36, 36).numpy()
 
-        paapp[aa] = energies
+    for tables in (prepro, general):
+        for aa, prob in tables.items():
+            energies = -numpy.log(prob) + numpy.sum(prob * numpy.log(prob))
+            tables[aa] = rama_wt * energies + paapp_wt * paapp[aa]
 
-    for aa, prob in prepro.items():
-        # convert rama to energies; raw probs, matching R3 (prepro is jointly normalized)
-        entropy = numpy.sum(prob * numpy.log(prob))
-        energies = -numpy.log(prob) + entropy
-
-        # reweight, add in paapp
-        prepro[aa] = rama_wt * energies + paapp_wt * paapp[aa]
-
-    for aa, prob in general.items():
-        # convert rama to energies
-        entropy = numpy.sum(prob * numpy.log(prob))
-        energies = -numpy.log(prob) + entropy
-
-        # reweight, add in paapp
-        general[aa] = rama_wt * energies + paapp_wt * paapp[aa]
-
-    # numpy.savetxt("ala.csv", general['ALA'], delimiter=",")
     return (general, prepro)
 
 
@@ -106,36 +71,21 @@ def _create_rama_database(rama_wt, r3_rama_dir, paapp_wt, r3_paapp_dir, r3_paa_d
     general, prepro = _parse_all_tables(
         rama_wt, r3_rama_dir, paapp_wt, r3_paapp_dir, r3_paa_dir
     )
-
-    rama_tables = []
-    for aa, prob in general.items():
-        rama_tables.append(
-            RamaTables(
-                table_id=aa,
-                table=torch.Tensor(prob),
-                bbstep=[numpy.pi / 18.0, numpy.pi / 18.0],
-                bbstart=[-numpy.pi, -numpy.pi],
-            )
+    rama_tables = [
+        RamaTables(
+            table_id=aa + suffix,
+            table=torch.Tensor(prob),
+            bbstep=[numpy.pi / 18.0, numpy.pi / 18.0],
+            bbstart=[-numpy.pi, -numpy.pi],
         )
-
-    for aa, prob in prepro.items():
-        rama_tables.append(
-            RamaTables(
-                table_id=aa + "_prepro",
-                table=torch.Tensor(prob),
-                bbstep=[numpy.pi / 18.0, numpy.pi / 18.0],
-                bbstart=[-numpy.pi, -numpy.pi],
-            )
-        )
-
-    path_lookup = "tmol/database/default/scoring/rama.yaml"
-
-    with open(path_lookup, "r") as infile_lookup:
-        raw = yaml.safe_load(infile_lookup)
+        for tables, suffix in ((general, ""), (prepro, "_prepro"))
+        for aa, prob in tables.items()
+    ]
+    with open("tmol/database/default/scoring/rama.yaml", "r") as infile:
         rama_lookup = cattr.structure(
-            raw["rama_lookup"], attr.fields(RamaDatabase).rama_lookup.type
+            yaml.safe_load(infile)["rama_lookup"],
+            attr.fields(RamaDatabase).rama_lookup.type,
         )
-
     db = RamaDatabase("", rama_lookup, rama_tables)
     return attr.evolve(db, uniq_id=db.content_id())
 
@@ -146,25 +96,15 @@ if __name__ == "__main__":
         "--rosetta_dir", default=os.path.join(Path.home(), "Rosetta/main/")
     )
     args, _ = parser.parse_known_args()
-    parser.add_argument(
-        "--r3_rama_dir",
-        default=os.path.join(
-            args.rosetta_dir, "database/scoring/score_functions/rama/fd_beta_nov2016/"
-        ),
-    )
-    parser.add_argument(
-        "--r3_paapp_dir",
-        default=os.path.join(
-            args.rosetta_dir,
+    for flag, rel in (
+        ("--r3_rama_dir", "database/scoring/score_functions/rama/fd_beta_nov2016/"),
+        (
+            "--r3_paapp_dir",
             "database/scoring/score_functions/P_AA_pp/shapovalov/10deg/kappa131/",
         ),
-    )
-    parser.add_argument(
-        "--r3_paa_dir",
-        default=os.path.join(
-            args.rosetta_dir, "database/scoring/score_functions/P_AA_pp/"
-        ),
-    )
+        ("--r3_paa_dir", "database/scoring/score_functions/P_AA_pp/"),
+    ):
+        parser.add_argument(flag, default=os.path.join(args.rosetta_dir, rel))
     parser.add_argument(
         "--output",
         default=os.path.join(
@@ -173,7 +113,6 @@ if __name__ == "__main__":
         ),
     )
     args = parser.parse_args()
-
     torch.save(
         _create_rama_database(
             0.5, args.r3_rama_dir, 0.61, args.r3_paapp_dir, args.r3_paa_dir

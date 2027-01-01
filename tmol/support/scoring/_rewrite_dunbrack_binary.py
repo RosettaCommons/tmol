@@ -1,103 +1,105 @@
+import argparse
 import gzip
-import numpy
 import os
 from pathlib import Path
-import argparse
-import torch
-import yaml
+
 import attr
 import cattr
+import numpy as np
+import torch
+import yaml
+
 from tmol.database.scoring import DunbrackRotamerLibrary
 from tmol.database.scoring._dunbrack_libraries import (
-    RotamericDataForAA,
     RotamericAADunbrackLibrary,
+    RotamericDataForAA,
     SemiRotamericAADunbrackLibrary,
 )
 from tmol.support.scoring._on_cpu import on_cpu
 
-rotamer_aliases = {
-    "pro": numpy.array([[1, 3, 1, 1, 1, 1], [3, 1, 3, 2, 1, 1]], dtype=int)
+rotamer_aliases = {"pro": np.array([[1, 3, 1, 1, 1, 1], [3, 1, 3, 2, 1, 1]], dtype=int)}
+_NCHI_FOR_AA = {
+    aa: n
+    for n, aas in (
+        (1, "CYS SER THR VAL"),
+        (2, "ASP PHE HIS ILE LEU ASN TRP TYR"),
+        (3, "GLU MET PRO GLN"),
+        (4, "LYS ARG"),
+    )
+    for aa in aas.split()
 }
+_ROTAMERIC_AAS = "cys ile lys leu met pro arg ser thr val".split()
+_SEMIROT_AAS = "asp glu phe his asn gln trp tyr".split()
+
+
+def _strip_comments(lines):
+    return [line for line in lines if line and line[0] != "#"]
+
+
+def _read_gz_lines(path):
+    with gzip.GzipFile(path) as fid:
+        return [line.decode("utf-8") for line in fid]
+
+
+def _sorted_rotamers(lines, nchi):
+    rots = sorted({tuple(int(x) for x in line.split()[4 : 4 + nchi]) for line in lines})
+    return np.array(rots, dtype=int), {rot: i for i, rot in enumerate(rots)}
+
+
+def _iter_phi_psi(lines):
+    for line in lines:
+        cols = line.split()
+        phi, psi = (int(x) for x in cols[1:3])
+        phi_ind, psi_ind = phi // 10 + 18, psi // 10 + 18
+        if phi_ind < 36 and psi_ind < 36:
+            yield cols, phi_ind, psi_ind
 
 
 def _create_rotameric_data_for_aa(aa_lines, nchi, rotamer_alias=None):
-    rotamers = []
-    rotamers_set = set([])
-    for line in aa_lines:
-        cols = line.split()
-        rot_id = tuple([int(x) for x in cols[4 : (4 + nchi)]])
-        if rot_id not in rotamers_set:
-            rotamers.append(rot_id)
-            rotamers_set.add(rot_id)
-
-    sorted_rots = sorted(rotamers)
-    sorted_rots_array = numpy.array(sorted_rots, dtype=int)
-    rot_to_rot_ind = {x: i for i, x in enumerate(sorted_rots)}
-    nrots = len(sorted_rots)
-
-    probabilities = numpy.zeros([nrots, 36, 36], dtype=float)
-    means = numpy.zeros([nrots, 36, 36, nchi], dtype=float)
-    stdvs = numpy.zeros([nrots, 36, 36, nchi], dtype=float)
-    prob_sorted_rots_by_phi_psi = numpy.zeros([36, 36, nrots], dtype=int)
-    rotprob_by_phi_psi_order = numpy.ones([36, 36, nrots], dtype=float)
-    count_rots_in_ppbin = numpy.zeros([36, 36], dtype=int)
+    sorted_rots_array, rot_to_ind = _sorted_rotamers(aa_lines, nchi)
+    nrots = len(rot_to_ind)
+    probs = np.zeros((nrots, 36, 36), dtype=float)
+    means = np.zeros((nrots, 36, 36, nchi), dtype=float)
+    stdvs = np.zeros((nrots, 36, 36, nchi), dtype=float)
+    prob_sorted = np.zeros((36, 36, nrots), dtype=int)
+    neg_prob = np.ones((36, 36, nrots), dtype=float)
+    counts = np.zeros((36, 36), dtype=int)
     if rotamer_alias is None:
-        rotamer_alias = numpy.zeros([0, nchi], dtype=int)
+        rotamer_alias = np.zeros((0, nchi), dtype=int)
 
-    for line in aa_lines:
-        cols = line.split()
-        phi_ind, psi_ind = (int(dihe) // 10 + 18 for dihe in cols[1:3])
-        if phi_ind >= 36 or psi_ind >= 36:
-            continue
-        rot_id = tuple([int(x) for x in cols[4 : (4 + nchi)]])
-        rot_ind = rot_to_rot_ind[rot_id]
-
+    for cols, phi, psi in _iter_phi_psi(aa_lines):
+        ri = rot_to_ind[tuple(int(x) for x in cols[4 : 4 + nchi])]
         prob = float(cols[8])
-        probabilities[rot_ind, phi_ind, psi_ind] = prob
-        means[rot_ind, phi_ind, psi_ind, :] = numpy.array(
-            [float(x) for x in cols[9 : (9 + nchi)]], dtype=float
-        )
-        stdvs[rot_ind, phi_ind, psi_ind, :] = numpy.array(
-            [float(x) for x in cols[13 : (13 + nchi)]], dtype=float
-        )
-        count_for_ppbin = count_rots_in_ppbin[phi_ind, psi_ind]
-        prob_sorted_rots_by_phi_psi[phi_ind, psi_ind, count_for_ppbin] = rot_to_rot_ind[
-            rot_id
-        ]
-        rotprob_by_phi_psi_order[phi_ind, psi_ind, count_for_ppbin] = -1 * prob
-        count_rots_in_ppbin[phi_ind, psi_ind] = count_for_ppbin + 1
+        probs[ri, phi, psi] = prob
+        means[ri, phi, psi] = [float(x) for x in cols[9 : 9 + nchi]]
+        stdvs[ri, phi, psi] = [float(x) for x in cols[13 : 13 + nchi]]
+        slot = counts[phi, psi]
+        prob_sorted[phi, psi, slot] = ri
+        neg_prob[phi, psi, slot] = -prob
+        counts[phi, psi] = slot + 1
 
-    rotprob_by_phi_psi_order_inds = numpy.argsort(rotprob_by_phi_psi_order, axis=2)
-    prob_sorted_rots_by_phi_psi = numpy.take_along_axis(
-        prob_sorted_rots_by_phi_psi, rotprob_by_phi_psi_order_inds, axis=2
-    )
-
-    numpy.testing.assert_array_equal(
-        count_rots_in_ppbin, nrots * numpy.ones([36, 36], dtype=int)
-    )
+    prob_sorted = np.take_along_axis(prob_sorted, np.argsort(neg_prob, axis=2), axis=2)
+    np.testing.assert_array_equal(counts, nrots * np.ones((36, 36), dtype=int))
 
     return RotamericDataForAA(
         rotamers=torch.tensor(sorted_rots_array),
-        rotamer_probabilities=torch.tensor(probabilities, dtype=torch.float32),
+        rotamer_probabilities=torch.tensor(probs, dtype=torch.float32),
         rotamer_means=torch.tensor(means, dtype=torch.float32),
         rotamer_stdvs=torch.tensor(stdvs, dtype=torch.float32),
-        prob_sorted_rot_inds=torch.tensor(prob_sorted_rots_by_phi_psi),
+        prob_sorted_rot_inds=torch.tensor(prob_sorted),
         backbone_dihedral_start=torch.tensor([-180, -180], dtype=torch.float32),
         backbone_dihedral_step=torch.tensor([10, 10], dtype=torch.float32),
         rotamer_alias=torch.tensor(rotamer_alias),
     )
 
 
-def _strip_comments(lines):
-    return [line for line in lines if (len(line) > 0 and line[0] != "#")]
-
-
 def _create_rotameric_aa_dunbrack_library(aa3, lines, nchi_for_aa, rotamer_alias):
-    data_for_aa = _create_rotameric_data_for_aa(lines, nchi_for_aa, rotamer_alias)
-    return RotamericAADunbrackLibrary(aa3, data_for_aa)
+    return RotamericAADunbrackLibrary(
+        aa3, _create_rotameric_data_for_aa(lines, nchi_for_aa, rotamer_alias)
+    )
 
 
-def _create_semi_rotameric_aa_dunbrack_library(  # noqa: C901
+def _create_semi_rotameric_aa_dunbrack_library(
     aa3,
     nchi,
     bb_rotamer_lines,
@@ -105,219 +107,113 @@ def _create_semi_rotameric_aa_dunbrack_library(  # noqa: C901
     ref_bbdep_density_lines,
     bbind_rotamer_def_lines,
 ):
-    n_rotameric_chi = nchi - 1
-    bb_rotamer_lines = _strip_comments(bb_rotamer_lines)
+    n_rot_chi = nchi - 1
+    rot_data = _create_rotameric_data_for_aa(_strip_comments(bb_rotamer_lines), nchi)
+    allchi_to_ind = {tuple(row): i for i, row in enumerate(rot_data.rotamers.tolist())}
 
-    rotameric_data = _create_rotameric_data_for_aa(bb_rotamer_lines, nchi)
-    n_rotamers = rotameric_data.rotamers.shape[0]
-    allchi_rot_to_rot_ind = {
-        tuple(rotameric_data.rotamers[i, :].tolist()): i for i in range(n_rotamers)
-    }
-
-    # read the chi labels, the number of non-rotameric chi samples, and the
-    # non-rotameric chi start, step and period from the comments at the top
-    # of the file, in the second to last line of comments
+    # Chi labels and sampling grid live in the second-to-last header comment line.
+    chi_col = 5 + 3 * n_rot_chi
     for i, line in enumerate(ref_bbdep_density_lines):
-        if len(line) == 0 or line[0] == "#":
+        if not line or line[0] == "#":
             continue
         assert i >= 2
-        desc_line = ref_bbdep_density_lines[i - 2]
-        cols = desc_line[1:].split()
-        chi_labels = [int(x) for x in cols[(5 + 3 * n_rotameric_chi) :]]
-        nrc_n_samples = len(chi_labels)
-        nonrot_chi_start = chi_labels[0]
-        nonrot_chi_step = chi_labels[1] - nonrot_chi_start
-        nonrot_chi_period = chi_labels[-1] - nonrot_chi_start + nonrot_chi_step
+        labels = [int(x) for x in ref_bbdep_density_lines[i - 2][1:].split()[chi_col:]]
+        start = labels[0]
+        step = labels[1] - start
+        period = labels[-1] - start + step
         break
 
-    rotchi_rotamers = []
-    rotchi_rotamers_set = set([])
-    rot_cols = slice(4, 4 + n_rotameric_chi)
-    for line in bbdep_density_lines:
-        if len(line) == 0 or line[0] == "#":
-            continue
-        cols = line.split()
-        rot = tuple(int(x) for x in cols[rot_cols])
-        if rot not in rotchi_rotamers_set:
-            rotchi_rotamers.append(rot)
-            rotchi_rotamers_set.add(rot)
+    density_lines = _strip_comments(bbdep_density_lines)
+    rotchi_array, rotchi_to_ind = _sorted_rotamers(density_lines, n_rot_chi)
+    nrc_probs = np.zeros((len(rotchi_to_ind), 36, 36, len(labels)), dtype=float)
+    for cols, phi, psi in _iter_phi_psi(density_lines):
+        base_prob = float(cols[4 + n_rot_chi])
+        ri = rotchi_to_ind[tuple(int(x) for x in cols[4 : 4 + n_rot_chi])]
+        nrc_probs[ri, phi, psi] = [base_prob * float(x) for x in cols[chi_col:]]
 
-    sorted_rotchi_rotamers = sorted(rotchi_rotamers)
-    sorted_rotchi_rotamers_array = numpy.array(sorted_rotchi_rotamers, dtype=int)
-    n_rotchi_rotamers = len(sorted_rotchi_rotamers)
-    rotameric_rot_to_rot_ind = {x: i for i, x in enumerate(sorted_rotchi_rotamers)}
-
-    # non-rotameric-chi (nrc) probabilities
-    nrc_probs = numpy.zeros([n_rotchi_rotamers, 36, 36, nrc_n_samples], dtype=float)
-    for line in bbdep_density_lines:
-        if len(line) == 0 or line[0] == "#":
-            continue
+    boundaries = np.zeros((len(allchi_to_ind), 2), dtype=float)
+    for line in _strip_comments(bbind_rotamer_def_lines):
         cols = line.split()
-        phi_ind, psi_ind = (int(x) // 10 + 18 for x in cols[1:3])
-        if phi_ind >= 36 or psi_ind >= 36:
-            continue
-        base_prob = float(cols[4 + n_rotameric_chi])
-        rot = tuple(int(x) for x in cols[4 : (4 + n_rotameric_chi)])
-        chi = [base_prob * float(x) for x in cols[(5 + 3 * n_rotameric_chi) :]]
-        rot_ind = rotameric_rot_to_rot_ind[rot]
-        nrc_probs[rot_ind, phi_ind, psi_ind, :] = chi
-
-    rotamer_boundaries = numpy.zeros([n_rotamers, 2], dtype=float)
-    for line in bbind_rotamer_def_lines:
-        if len(line) == 0 or line[0] == "#":
-            continue
-        cols = line.split()
-        rot = tuple(int(x) for x in cols[0:nchi])
-        rot_ind = allchi_rot_to_rot_ind[rot]
-        # nab columns 6 and 8
-        rotamer_boundaries[rot_ind, :] = [float(x) for x in cols[6:9:2]]
+        ri = allchi_to_ind[tuple(int(x) for x in cols[:nchi])]
+        boundaries[ri] = [float(x) for x in cols[6:9:2]]
 
     return SemiRotamericAADunbrackLibrary(
         table_name=aa3,
-        rotameric_data=rotameric_data,
-        non_rot_chi_start=nonrot_chi_start,
-        non_rot_chi_step=nonrot_chi_step,
-        non_rot_chi_period=nonrot_chi_period,
-        rotameric_chi_rotamers=torch.tensor(sorted_rotchi_rotamers_array),
+        rotameric_data=rot_data,
+        non_rot_chi_start=start,
+        non_rot_chi_step=step,
+        non_rot_chi_period=period,
+        rotameric_chi_rotamers=torch.tensor(rotchi_array),
         nonrotameric_chi_probabilities=torch.tensor(nrc_probs, dtype=torch.float32),
-        rotamer_boundaries=torch.tensor(rotamer_boundaries, dtype=torch.float32),
+        rotamer_boundaries=torch.tensor(boundaries, dtype=torch.float32),
     )
 
 
 @on_cpu
 def _create_dunbrack_rotamer_library(path_to_db_dir, path_to_reference_db_dir):
-    nchi_for_aa = {
-        "CYS": 1,
-        "ASP": 2,
-        "GLU": 3,
-        "PHE": 2,
-        "HIS": 2,
-        "ILE": 2,
-        "LYS": 4,
-        "LEU": 2,
-        "MET": 3,
-        "ASN": 2,
-        "PRO": 3,
-        "GLN": 3,
-        "ARG": 4,
-        "SER": 1,
-        "THR": 1,
-        "VAL": 1,
-        "TRP": 2,
-        "TYR": 2,
-    }
+    pjoin = os.path.join
+    with open("tmol/database/default/scoring/dunbrack.yaml") as infile:
+        raw = yaml.load(infile, Loader=yaml.FullLoader)
+    dun_lookup = cattr.structure(
+        raw["dunbrack_lookup"], attr.fields(DunbrackRotamerLibrary).dun_lookup.type
+    )
 
-    path_lookup = "tmol/database/default/scoring/dunbrack.yaml"
-
-    dun_lookup = None
-    with open(path_lookup, "r") as infile_lookup:
-        raw = yaml.load(infile_lookup, Loader=yaml.FullLoader)
-        dun_lookup = cattr.structure(
-            raw["dunbrack_lookup"], attr.fields(DunbrackRotamerLibrary).dun_lookup.type
+    rdls = tuple(
+        _create_rotameric_aa_dunbrack_library(
+            aa,
+            _strip_comments(
+                _read_gz_lines(pjoin(path_to_db_dir, f"{aa}.bbdep.rotamers.lib.gz"))
+            ),
+            _NCHI_FOR_AA[aa.upper()],
+            rotamer_aliases.get(aa),
         )
-
-    # Rotameric residues:
-    # CYS, ILE, LYS, LEU, MET, PRO, ARG, SER, THR, VAL
-    rotameric_aas = [
-        "cys",
-        "ile",
-        "lys",
-        "leu",
-        "met",
-        "pro",
-        "arg",
-        "ser",
-        "thr",
-        "val",
-    ]
-    lib_files = [
-        os.path.join(path_to_db_dir, x + ".bbdep.rotamers.lib.gz")
-        for x in rotameric_aas
-    ]
-    rdls = []
-    for i, lib_file in enumerate(lib_files):
-        # print("processing", lib_file)
-        with gzip.GzipFile(lib_file) as fid:
-            lines = [x.decode("utf-8") for x in fid.readlines()]
-        lines = _strip_comments(lines)
-        aa = rotameric_aas[i]
-        rotamer_alias = None
-        if aa in rotamer_aliases:
-            rotamer_alias = rotamer_aliases[aa]
-        rot_lib = _create_rotameric_aa_dunbrack_library(
-            rotameric_aas[i], lines, nchi_for_aa[aa.upper()], rotamer_alias
-        )
-        rdls.append(rot_lib)
-
-    semirot_aas = ["asp", "glu", "phe", "his", "asn", "gln", "trp", "tyr"]
-    lib_files = [
-        (
-            os.path.join(path_to_db_dir, x + ".bbdep.rotamers.lib.gz"),
-            os.path.join(path_to_db_dir, x + ".bbdep.densities.lib.gz"),
-            os.path.join(path_to_reference_db_dir, x + ".bbdep.densities.lib.gz"),
-            os.path.join(
-                path_to_db_dir,
-                x + ".bbind.chi" + str(nchi_for_aa[x.upper()]) + ".Definitions.lib.gz",
+        for aa in _ROTAMERIC_AAS
+    )
+    srdls = tuple(
+        _create_semi_rotameric_aa_dunbrack_library(
+            aa,
+            nchi := _NCHI_FOR_AA[aa.upper()],
+            *(
+                _read_gz_lines(pjoin(d, f))
+                for d, f in (
+                    (path_to_db_dir, f"{aa}.bbdep.rotamers.lib.gz"),
+                    (path_to_db_dir, f"{aa}.bbdep.densities.lib.gz"),
+                    (path_to_reference_db_dir, f"{aa}.bbdep.densities.lib.gz"),
+                    (path_to_db_dir, f"{aa}.bbind.chi{nchi}.Definitions.lib.gz"),
+                )
             ),
         )
-        for x in semirot_aas
-    ]
-    srdls = []
-    for i, files in enumerate(lib_files):
-        # print("opening files", files)
-        with gzip.GzipFile(files[0]) as fid:
-            rotamer_lines = [x.decode("utf-8") for x in fid.readlines()]
-        with gzip.GzipFile(files[1]) as fid:
-            density_lines = [x.decode("utf-8") for x in fid.readlines()]
-        with gzip.GzipFile(files[2]) as fid:
-            ref_density_lines = [x.decode("utf-8") for x in fid.readlines()]
-        with gzip.GzipFile(files[3]) as fid:
-            bbind_rotamer_lines = [x.decode("utf-8") for x in fid.readlines()]
-        # print("processing", files[0], files[1], files[2], files[3])
-        srot_lib = _create_semi_rotameric_aa_dunbrack_library(
-            semirot_aas[i],
-            nchi_for_aa[semirot_aas[i].upper()],
-            rotamer_lines,
-            density_lines,
-            ref_density_lines,
-            bbind_rotamer_lines,
-        )
-        srdls.append(srot_lib)
-
+        for aa in _SEMIROT_AAS
+    )
     return DunbrackRotamerLibrary(
-        dun_lookup=dun_lookup,
-        rotameric_libraries=tuple(rdls),
-        semi_rotameric_libraries=tuple(srdls),
+        dun_lookup=dun_lookup, rotameric_libraries=rdls, semi_rotameric_libraries=srdls
     )
 
 
 if __name__ == "__main__":
+    pjoin = os.path.join
     parser = argparse.ArgumentParser()
-    parser.add_argument(
-        "--rosetta_dir", default=os.path.join(Path.home(), "Rosetta/main/")
-    )
+    parser.add_argument("--rosetta_dir", default=pjoin(Path.home(), "Rosetta/main/"))
     args, _ = parser.parse_known_args()
     parser.add_argument(
         "--path_to_db_dir",
-        default=os.path.join(args.rosetta_dir, "database/rotamer/beta_nov2016/"),
+        default=pjoin(args.rosetta_dir, "database/rotamer/beta_nov2016/"),
     )
     parser.add_argument(
         "--path_to_reference_db_dir",
-        default=os.path.join(args.rosetta_dir, "database/rotamer/ExtendedOpt1-5/"),
+        default=pjoin(args.rosetta_dir, "database/rotamer/ExtendedOpt1-5/"),
     )
     parser.add_argument(
         "--output",
-        default=os.path.join(
+        default=pjoin(
             os.path.dirname(os.path.realpath(__file__)),
             "../../database/default/scoring/dunbrack.bin",
         ),
     )
     args = parser.parse_args()
-
     torch.save(
         _create_dunbrack_rotamer_library(
-            args.path_to_db_dir,
-            args.path_to_reference_db_dir,
+            args.path_to_db_dir, args.path_to_reference_db_dir
         ),
         args.output,
     )

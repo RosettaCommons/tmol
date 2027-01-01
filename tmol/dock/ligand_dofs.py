@@ -1,14 +1,4 @@
-"""Docking-only ligand rigid-body and torsional DOF setup.
-
-This module deliberately lives under :mod:`tmol.dock`: resolving a logical
-ligand chi from either end of its dihedral is a docking policy, not a change to
-the residue type or to tmol's shared kinematic scan ordering.  In particular,
-the resolver below stores its logical mapping only in the returned object.  A
-``PoseStackKinematicsModule`` may lazily populate the ordinary kinematics
-caches on block types and ``PackedBlockTypes``; the builder does not alter
-existing cache contents, the default jump connection atom, or global
-``MoveMap`` defaults.
-"""
+"""Docking-only ligand rigid-body and torsional DOF setup."""
 
 from __future__ import annotations
 
@@ -17,19 +7,25 @@ from dataclasses import dataclass, field, replace
 from typing import Sequence
 
 import attrs
-import numpy
+import numpy as np
 import torch
 
-from tmol.kinematics.compiled._compiled_ops import _inverse_kin
+from tmol import kinematics as _kin
 from tmol.kinematics import BondDOFTypes, JumpDOFTypes, NodeType
+from tmol.kinematics._kinematics import MoveMap
+from tmol.kinematics.compiled._compiled_ops import _inverse_kin
+from tmol.score.gridscore._movable import validated_sidechain_blocks
 from tmol_core.kinematics.chemical import _connected_components_uf
 from tmol_core.kinematics.fold_forest import EdgeType, FoldForest
-from tmol.kinematics._kinematics import MoveMap
-from tmol.kinematics import PoseStackKinematicsModule
 from tmol_core.pose.pose_stack import PoseStack
-from tmol.score.gridscore._movable import (
-    validated_sidechain_blocks,
-)
+
+_I64 = torch.int64
+_BOND = int(NodeType.bond)
+_PHI_C, _PHI_P = int(BondDOFTypes.phi_c), int(BondDOFTypes.phi_p)
+
+
+def _priv():
+    return field(default=None, kw_only=True, repr=False)
 
 
 def _wrap_angle(angle: torch.Tensor) -> torch.Tensor:
@@ -38,40 +34,52 @@ def _wrap_angle(angle: torch.Tensor) -> torch.Tensor:
 
 def _coord_dihedrals(a, b, c, d):
     """Measure dihedrals without down-casting float64 coordinates."""
-
-    ba = a - b
-    bc = c - b
-    cd = d - c
-    all_finite = (
-        torch.isfinite(a).all(dim=1)
-        & torch.isfinite(b).all(dim=1)
-        & torch.isfinite(c).all(dim=1)
-        & torch.isfinite(d).all(dim=1)
+    ba, bc, cd = a - b, c - b, d - c
+    fin = (
+        torch.isfinite(a).all(1)
+        & torch.isfinite(b).all(1)
+        & torch.isfinite(c).all(1)
+        & torch.isfinite(d).all(1)
     )
-    bc_norm = torch.linalg.vector_norm(bc, dim=1, keepdim=True)
-    zero_bond = (bc_norm == 0) & all_finite.unsqueeze(1)
-    safe_bc_norm = torch.where(zero_bond, torch.ones_like(bc_norm), bc_norm)
-    unit_bc = torch.where(zero_bond, torch.zeros_like(bc), bc / safe_bc_norm)
-    v = ba - torch.sum(ba * unit_bc, dim=1, keepdim=True) * unit_bc
-    w = cd - torch.sum(cd * unit_bc, dim=1, keepdim=True) * unit_bc
-    x = torch.sum(v * w, dim=1)
-    y = torch.sum(torch.linalg.cross(unit_bc, v) * w, dim=1)
-    zero_xy = (x == 0) & (y == 0) & all_finite
-    degenerate = zero_bond.squeeze(1) | zero_xy
-    safe_x = torch.where(degenerate, torch.ones_like(x), x)
-    safe_y = torch.where(degenerate, torch.zeros_like(y), y)
-    return torch.where(degenerate, torch.zeros_like(x), torch.atan2(safe_y, safe_x))
+    bn = torch.linalg.vector_norm(bc, dim=1, keepdim=True)
+    zb = (bn == 0) & fin[:, None]
+    u = torch.where(zb, 0.0, bc / torch.where(zb, 1.0, bn))
+    v = ba - (ba * u).sum(1, keepdim=True) * u
+    w = cd - (cd * u).sum(1, keepdim=True) * u
+    x, y = (v * w).sum(1), (torch.linalg.cross(u, v) * w).sum(1)
+    deg = zb.squeeze(1) | ((x == 0) & (y == 0) & fin)
+    return torch.atan2(torch.where(deg, 0.0, y), torch.where(deg, 1.0, x))
+
+
+def _validated_block_types(
+    pose_stack: PoseStack,
+    block: int,
+    absent_msg: str,
+    homogeneous_msg: str | None = None,
+) -> torch.Tensor:
+    bt = pose_stack.block_type_ind64[:, block]
+    if bool(torch.any(bt < 0)):
+        raise ValueError(absent_msg)
+    if homogeneous_msg is not None and bool(torch.any(bt != bt[0])):
+        raise ValueError(homogeneous_msg)
+    return bt
+
+
+def _local_atom_offsets(pose_stack, block, n_atoms=None, local_atoms=None):
+    if local_atoms is None:
+        n = pose_stack.block_type(0, block).n_atoms if n_atoms is None else n_atoms
+        local_atoms = torch.arange(n, device=pose_stack.device)[None]
+    return pose_stack.block_coord_offset64[:, block, None] + local_atoms
+
+
+def _host_block_types(pose_stack, block):
+    host = pose_stack.block_type_ind64[:, block].tolist()
+    return host, sorted(set(host))
 
 
 @dataclass(frozen=True)
 class LigandTorsionDOF:
-    """A docking-local logical-chi to raw-kinematic-DOF mapping.
-
-    ``raw_atom`` is an atom index local to the ligand block.  Angles obey
-    ``logical_chi = wrap(sign * raw_dof + offset[pose])``.  The per-pose
-    offset is needed because raw internal-coordinate zero and named-dihedral
-    zero use different frame conventions.
-    """
+    """Docking-local logical-chi to raw-kinematic-DOF mapping."""
 
     name: str
     torsion_index: int
@@ -83,7 +91,7 @@ class LigandTorsionDOF:
 
 @dataclass(frozen=True)
 class SidechainTorsionDOF:
-    """A receptor sidechain chi to raw-kinematic-DOF mapping."""
+    """Receptor sidechain chi to raw-kinematic-DOF mapping."""
 
     block: int
     name: str
@@ -107,17 +115,48 @@ class LigandDockingDOFs:
     sidechain_torsions: tuple[SidechainTorsionDOF, ...] = ()
 
 
-def _slot_map(
-    entries: dict[str, int],
-    union_names: tuple[str, ...],
-    error_message: str,
-    device: torch.device,
-) -> tuple[tuple[int, ...], torch.Tensor]:
-    extra = set(entries) - set(union_names)
-    if extra:
-        raise ValueError(f"{error_message}: {sorted(extra)}")
-    host = tuple(entries.get(name, -1) for name in union_names)
-    return host, torch.tensor(host, dtype=torch.int64, device=device)
+def _variant_table(dofs, bts, dev, *, base=None, single_cls=None):
+    """Map new variants to the existing union or the widest input's slots."""
+    atoms = {i: tuple(a.name for a in bt.atoms[: bt.n_atoms]) for i, bt in bts.items()}
+    if base is None:
+        widest = max(atoms, key=lambda i: len(atoms[i]))
+        a_names, mismatch = atoms[widest], "the widest one lacks"
+        t_names = tuple(m.name for m in dofs[widest].torsions)
+    else:
+        a_names, t_names = base.atom_names, base.torsion_names
+        mismatch = "outside the union"
+
+    def slots(idx, names, union, kind):
+        if single_cls is not None:
+            return tuple(range(n := len(union))), torch.arange(n, device=dev)
+        entries = {name: i for i, name in enumerate(names)}
+        if extra := set(entries) - set(union):
+            msg = f"ligand block type {idx} has {kind} {mismatch}: {sorted(extra)}"
+            raise ValueError(msg)
+        host = tuple(entries.get(name, -1) for name in union)
+        return host, torch.tensor(host, dtype=_I64, device=dev)
+
+    amap, tmap, ahost, thost = {}, {}, {}, {}
+    for idx, names in atoms.items():
+        ahost[idx], amap[idx] = slots(idx, names, a_names, "atoms")
+        tn = (m.name for m in dofs[idx].torsions)
+        thost[idx], tmap[idx] = slots(idx, tn, t_names, "torsions")
+    if base is not None:
+        ahost = {i: base.atom_map_host(i) for i in base.dofs} | ahost
+        thost = {i: base.torsion_map_host(i) for i in base.dofs} | thost
+        widest = max(dofs, key=lambda i: sum(a >= 0 for a in ahost[i]))
+        amap, tmap = base.atom_map | amap, base.torsion_map | tmap
+    cls = single_cls or LigandVariantDOFs
+    return cls(
+        a_names,
+        t_names,
+        dofs,
+        amap,
+        tmap,
+        _atom_map_host=ahost,
+        _torsion_map_host=thost,
+        _reference_block_type_cache=widest,
+    )
 
 
 @dataclass(frozen=True)
@@ -129,27 +168,27 @@ class LigandVariantDOFs:
     dofs: dict[int, LigandDockingDOFs]
     atom_map: dict[int, torch.Tensor]
     torsion_map: dict[int, torch.Tensor]
-    _atom_map_host: dict[int, tuple[int, ...]] | None = field(
-        default=None, kw_only=True, repr=False
-    )
-    _torsion_map_host: dict[int, tuple[int, ...]] | None = field(
-        default=None, kw_only=True, repr=False
-    )
-    _reference_block_type_cache: int | None = field(
-        default=None, kw_only=True, repr=False
-    )
+    _atom_map_host: dict[int, tuple[int, ...]] | None = _priv()
+    _torsion_map_host: dict[int, tuple[int, ...]] | None = _priv()
+    _reference_block_type_cache: int | None = _priv()
+
+    def _host(self, cache, mapping, idx: int) -> tuple[int, ...]:
+        return cache[idx] if cache and idx in cache else tuple(mapping[idx].tolist())
 
     def atom_map_host(self, block_type_index: int) -> tuple[int, ...]:
         """Host copy of ``atom_map[block_type_index]`` without syncing CUDA."""
-        if self._atom_map_host and block_type_index in self._atom_map_host:
-            return self._atom_map_host[block_type_index]
-        return tuple(self.atom_map[block_type_index].tolist())
+        return self._host(self._atom_map_host, self.atom_map, block_type_index)
 
     def torsion_map_host(self, block_type_index: int) -> tuple[int, ...]:
         """Host copy of ``torsion_map[block_type_index]`` without syncing CUDA."""
-        if self._torsion_map_host and block_type_index in self._torsion_map_host:
-            return self._torsion_map_host[block_type_index]
-        return tuple(self.torsion_map[block_type_index].tolist())
+        return self._host(self._torsion_map_host, self.torsion_map, block_type_index)
+
+    @classmethod
+    def _from_pose(cls, pose, dofs):
+        i = int(pose.block_type_ind64[0, dofs.ligand_block])
+        return cls.single(
+            dofs, i, pose.packed_block_types.active_block_types[i], pose.device
+        )
 
     @classmethod
     def single(
@@ -160,22 +199,11 @@ class LigandVariantDOFs:
         device: torch.device,
     ) -> "LigandVariantDOFs":
         """Wrap already-built DOFs as a one-entry table."""
-        atom_names = tuple(a.name for a in block_type.atoms[: block_type.n_atoms])
-        torsion_names = tuple(m.name for m in docking_dofs.torsions)
-        n_a, n_t = len(atom_names), len(torsion_names)
-        return cls(
-            atom_names=atom_names,
-            torsion_names=torsion_names,
-            dofs={block_type_index: docking_dofs},
-            atom_map={
-                block_type_index: torch.arange(n_a, dtype=torch.int64, device=device)
-            },
-            torsion_map={
-                block_type_index: torch.arange(n_t, dtype=torch.int64, device=device)
-            },
-            _atom_map_host={block_type_index: tuple(range(n_a))},
-            _torsion_map_host={block_type_index: tuple(range(n_t))},
-            _reference_block_type_cache=block_type_index,
+        return _variant_table(
+            {block_type_index: docking_dofs},
+            {block_type_index: block_type},
+            device,
+            single_cls=cls,
         )
 
     def with_variant(
@@ -186,38 +214,11 @@ class LigandVariantDOFs:
         device: torch.device,
     ) -> "LigandVariantDOFs":
         """This table plus one more block type, on the same gene columns."""
-        names = tuple(a.name for a in block_type.atoms[: block_type.n_atoms])
-        a_host, a_tensor = _slot_map(
-            {name: i for i, name in enumerate(names)},
-            self.atom_names,
-            f"ligand block type {block_type_index} has atoms outside the union",
+        return _variant_table(
+            {**self.dofs, block_type_index: docking_dofs},
+            {block_type_index: block_type},
             device,
-        )
-        t_host, t_tensor = _slot_map(
-            {m.name: i for i, m in enumerate(docking_dofs.torsions)},
-            self.torsion_names,
-            f"ligand block type {block_type_index} has torsions outside the union",
-            device,
-        )
-        atom_map_host = {
-            **{k: self.atom_map_host(k) for k in self.dofs},
-            block_type_index: a_host,
-        }
-        torsion_map_host = {
-            **{k: self.torsion_map_host(k) for k in self.dofs},
-            block_type_index: t_host,
-        }
-        new_dofs = {**self.dofs, block_type_index: docking_dofs}
-        ref_bt = max(new_dofs, key=lambda i: sum(a >= 0 for a in atom_map_host[i]))
-        return LigandVariantDOFs(
-            atom_names=self.atom_names,
-            torsion_names=self.torsion_names,
-            dofs=new_dofs,
-            atom_map={**self.atom_map, block_type_index: a_tensor},
-            torsion_map={**self.torsion_map, block_type_index: t_tensor},
-            _atom_map_host=atom_map_host,
-            _torsion_map_host=torsion_map_host,
-            _reference_block_type_cache=ref_bt,
+            base=self,
         )
 
     @property
@@ -234,26 +235,22 @@ class LigandVariantDOFs:
         return max(self.dofs, key=lambda i: int((self.atom_map[i] >= 0).sum()))
 
 
-def _map_docking_dofs(
-    docking_dofs: LigandDockingDOFs,
-    edges: numpy.ndarray,
-    map_tensor,
-) -> LigandDockingDOFs:
-    move_map = copy.copy(docking_dofs.move_map)
-    for attribute in attrs.fields(type(move_map)):
-        value = getattr(move_map, attribute.name)
-        if isinstance(value, torch.Tensor):
-            setattr(move_map, attribute.name, map_tensor(value))
+def _map_move_tensors(src, fn):
+    mm = copy.copy(src)
+    for f in attrs.fields(type(mm)):
+        if isinstance(v := getattr(mm, f.name), torch.Tensor):
+            setattr(mm, f.name, fn(f.name, v))
+    return mm
+
+
+def _map_docking_dofs(dofs, edges, fn):
     return replace(
-        docking_dofs,
+        dofs,
         fold_forest=FoldForest.from_edges(edges),
-        move_map=move_map,
-        torsions=tuple(
-            replace(t, offset=map_tensor(t.offset)) for t in docking_dofs.torsions
-        ),
+        move_map=_map_move_tensors(dofs.move_map, lambda _, v: fn(v)),
+        torsions=tuple(replace(t, offset=fn(t.offset)) for t in dofs.torsions),
         sidechain_torsions=tuple(
-            replace(t, offset=map_tensor(t.offset))
-            for t in docking_dofs.sidechain_torsions
+            replace(t, offset=fn(t.offset)) for t in dofs.sidechain_torsions
         ),
     )
 
@@ -262,13 +259,12 @@ def repeat_docking_dofs(
     docking_dofs: LigandDockingDOFs, n_poses: int
 ) -> LigandDockingDOFs:
     """``n_poses`` copies of DOFs built on a single pose."""
-    forest = docking_dofs.fold_forest
-    if forest.edges.shape[0] != 1:
+    if (edges := docking_dofs.fold_forest.edges).shape[0] != 1:
         raise ValueError("only DOFs built on a single pose can be repeated")
     return _map_docking_dofs(
         docking_dofs,
-        numpy.repeat(forest.edges, n_poses, 0),
-        lambda value: value.repeat((n_poses,) + (1,) * (value.ndim - 1)),
+        np.repeat(edges, n_poses, 0),
+        lambda v: v.repeat((n_poses,) + (1,) * (v.ndim - 1)),
     )
 
 
@@ -276,24 +272,19 @@ def select_docking_dofs(
     docking_dofs: LigandDockingDOFs, indices: Sequence[int]
 ) -> LigandDockingDOFs:
     """Gather per-pose DOF rows at ``indices`` without rebuilding kinematics."""
-    idx_np = numpy.asarray(indices, dtype=numpy.int64)
-    idx_by_device: dict[torch.device, torch.Tensor] = {}
+    idx_np, by_dev = np.asarray(indices, dtype=np.int64), {}
 
-    def _gather(value: torch.Tensor) -> torch.Tensor:
-        if value.ndim == 0:
-            return value
-        if value.shape[0] == 1:
-            return value.expand((len(idx_np),) + value.shape[1:]).clone()
-        idx = idx_by_device.get(value.device)
-        if idx is None:
-            idx = torch.tensor(idx_np, dtype=torch.int64, device=value.device)
-            idx_by_device[value.device] = idx
-        return value[idx]
+    def _gather(v: torch.Tensor) -> torch.Tensor:
+        if v.ndim == 0:
+            return v
+        if v.shape[0] == 1:
+            return v.expand(len(idx_np), *v.shape[1:]).clone()
+        if (idx := by_dev.get(v.device)) is None:
+            idx = by_dev[v.device] = torch.tensor(idx_np, dtype=_I64, device=v.device)
+        return v[idx]
 
     return _map_docking_dofs(
-        docking_dofs,
-        docking_dofs.fold_forest.edges[idx_np],
-        _gather,
+        docking_dofs, docking_dofs.fold_forest.edges[idx_np], _gather
     )
 
 
@@ -301,84 +292,40 @@ def per_pose_fold_forest_and_move_map(
     pose_stack: PoseStack, ligand_block: int, sidechain_blocks=()
 ) -> tuple[FoldForest, MoveMap]:
     """Docking fold forest and move map for poses whose ligand forms differ."""
-    sidechain_blocks = tuple(sidechain_blocks)
-    types = pose_stack.block_type_ind64[:, ligand_block]
-    present = sorted(set(types.tolist()))
+    sc = tuple(sidechain_blocks)
+    ht, present = _host_block_types(pose_stack, ligand_block)
     if len(present) == 1:
-        dofs = build_ligand_docking_dofs(
-            pose_stack, ligand_block, sidechain_blocks=sidechain_blocks
-        )
-        return dofs.fold_forest, dofs.move_map
+        d = build_ligand_docking_dofs(pose_stack, ligand_block, sc)
+        return d.fold_forest, d.move_map
+    first = {ht[p]: p for p in range(len(ht) - 1, -1, -1)}
     built = {
-        index: build_ligand_docking_dofs(
-            pose_stack.split(int(torch.nonzero(types == index)[0])),
-            ligand_block,
-            sidechain_blocks=sidechain_blocks,
-        )
-        for index in present
+        i: build_ligand_docking_dofs(pose_stack.split(first[i]), ligand_block, sc)
+        for i in present
     }
-    host_types = types.tolist()
-    width = max(d.fold_forest.edges.shape[1] for d in built.values())
-    edges = numpy.full((pose_stack.n_poses, width, 4), -1, dtype=numpy.int64)
-    for pose, index in enumerate(host_types):
-        own = built[index].fold_forest.edges[0]
-        edges[pose, : own.shape[0]] = own
-    move_map = copy.copy(built[present[0]].move_map)
-    for attribute in attrs.fields(type(move_map)):
-        if isinstance(getattr(move_map, attribute.name), torch.Tensor):
-            setattr(
-                move_map,
-                attribute.name,
-                torch.cat(
-                    [
-                        getattr(built[index].move_map, attribute.name)
-                        for index in host_types
-                    ]
-                ),
-            )
-    return FoldForest.from_edges(edges), move_map
+    w = max(d.fold_forest.edges.shape[1] for d in built.values())
+    edges = np.full((pose_stack.n_poses, w, 4), -1, dtype=np.int64)
+    for p, i in enumerate(ht):
+        own = built[i].fold_forest.edges[0]
+        edges[p, : own.shape[0]] = own
+    mm = _map_move_tensors(
+        built[present[0]].move_map,
+        lambda k, _: torch.cat([getattr(built[i].move_map, k) for i in ht]),
+    )
+    return FoldForest.from_edges(edges), mm
 
 
 def merge_ligand_variant_dofs(
     dofs: dict[int, LigandDockingDOFs], block_types, device: torch.device
 ) -> LigandVariantDOFs:
     """Lay already-built per-variant DOFs onto the widest variant's slots."""
-    atoms = {
-        index: tuple(
-            a.name for a in block_types[index].atoms[: block_types[index].n_atoms]
-        )
-        for index in dofs
-    }
-    widest = max(atoms, key=lambda i: len(atoms[i]))
-    atom_names = atoms[widest]
-    torsion_names = tuple(m.name for m in dofs[widest].torsions)
-    atom_map: dict[int, torch.Tensor] = {}
-    torsion_map: dict[int, torch.Tensor] = {}
-    atom_map_host: dict[int, tuple[int, ...]] = {}
-    torsion_map_host: dict[int, tuple[int, ...]] = {}
-    for index, names in atoms.items():
-        atom_map_host[index], atom_map[index] = _slot_map(
-            {name: i for i, name in enumerate(names)},
-            atom_names,
-            f"ligand block type {index} has atoms the widest one lacks",
-            device,
-        )
-        torsion_map_host[index], torsion_map[index] = _slot_map(
-            {m.name: i for i, m in enumerate(dofs[index].torsions)},
-            torsion_names,
-            f"ligand block type {index} has torsions the widest one lacks",
-            device,
-        )
-    return LigandVariantDOFs(
-        atom_names=atom_names,
-        torsion_names=torsion_names,
-        dofs=dofs,
-        atom_map=atom_map,
-        torsion_map=torsion_map,
-        _atom_map_host=atom_map_host,
-        _torsion_map_host=torsion_map_host,
-        _reference_block_type_cache=widest,
-    )
+    return _variant_table(dofs, {i: block_types[i] for i in dofs}, device)
+
+
+def _gather_variant_rows(mapping, block_types, present, *, copy_uniform=True):
+    if len(present) == 1:
+        rows = mapping[block_types[0]].unsqueeze(0).expand(len(block_types), -1)
+        return rows.clone() if copy_uniform else rows
+    return torch.stack([mapping[v] for v in block_types], dim=0)
 
 
 @dataclass(frozen=True)
@@ -391,9 +338,6 @@ class GeneIndex:
     torsion_signs: torch.Tensor  # [pose, chi]
     torsion_offsets: torch.Tensor  # [pose, chi]
     ligand_nodes: torch.Tensor  # [pose, ligand atom]
-    #: Columns a pose's own ligand block type holds. A pose whose ligand
-    #: deprotonated on binding a metal loses that hydroxyl's rotor, so the gene
-    #: columns are the union over block types and the rest ride along frozen.
     torsion_valid: torch.Tensor  # [pose, chi]
     all_torsions_valid: bool = field(default=False, kw_only=True)
 
@@ -410,41 +354,23 @@ class GeneIndex:
         id_to_node: torch.Tensor | None = None,
     ) -> "GeneIndex":
         """Index a population whose poses all hold one ligand block type."""
-        block_type_index = int(
-            pose_stack.block_type_ind64[0, docking_dofs.ligand_block]
-        )
-        block_type = pose_stack.packed_block_types.active_block_types[block_type_index]
+        v = LigandVariantDOFs._from_pose(pose_stack, docking_dofs)
         return cls.build_union(
-            pose_stack,
-            LigandVariantDOFs.single(
-                docking_dofs, block_type_index, block_type, pose_stack.device
-            ),
-            forest,
-            dof_mask,
-            dtype,
-            ligand_nodes,
-            id_to_node=id_to_node,
+            pose_stack, v, forest, dof_mask, dtype, ligand_nodes, id_to_node=id_to_node
         )
 
     @staticmethod
-    def _jump_nodes(pose_stack: PoseStack, forest, dof_mask: torch.Tensor):
-        """The kinematic node of each pose's movable ligand jump."""
-        jump_mask = (forest.doftype == int(NodeType.jump)) & torch.all(
+    def _jump_nodes(ps, forest, dof_mask):
+        jm = (forest.doftype == int(NodeType.jump)) & torch.all(
             dof_mask[:, : int(JumpDOFTypes.RBdel_gamma) + 1], dim=1
         )
-        jump_node_list = torch.nonzero(jump_mask, as_tuple=False).flatten()
-        if jump_node_list.numel() != pose_stack.n_poses:
+        jl = torch.nonzero(jm, as_tuple=False).flatten()
+        if jl.numel() != ps.n_poses:
             raise ValueError("expected exactly one movable ligand jump per pose")
-        jump_pose = torch.div(
-            forest.id[jump_node_list],
-            pose_stack.max_n_pose_atoms,
-            rounding_mode="floor",
-        ).to(torch.int64)
-        jump_nodes = torch.empty(
-            pose_stack.n_poses, dtype=torch.int64, device=pose_stack.device
+        jp = torch.div(forest.id[jl], ps.max_n_pose_atoms, rounding_mode="floor").to(
+            _I64
         )
-        jump_nodes.scatter_(0, jump_pose, jump_node_list)
-        return jump_nodes
+        return torch.empty_like(jl, device=ps.device).scatter_(0, jp, jl)
 
     @classmethod
     def build_union(
@@ -458,146 +384,89 @@ class GeneIndex:
         *,
         id_to_node: torch.Tensor | None = None,
     ) -> "GeneIndex":
-        """Index a population whose poses hold different ligand block types.
+        """Index a population whose poses hold different ligand block types."""
+        ps, dev, n_p = pose_stack, pose_stack.device, pose_stack.n_poses
+        lb = variants.reference.ligand_block
+        ht = (bts := ps.block_type_ind64[:, lb]).tolist()
+        present = sorted(set(ht))
+        if unk := [v for v in present if v not in variants.dofs]:
+            raise ValueError(f"ligand block types {unk} have no docking DOFs")
 
-        Every pose gets the union's gene columns; the ones its block type does
-        not declare address a dead DOF slot of a bond node it does hold, so a
-        write lands nowhere and the frozen value comes from the previous gene.
-        """
-        device, n_poses = pose_stack.device, pose_stack.n_poses
-        ligand_block = variants.reference.ligand_block
-        block_types = pose_stack.block_type_ind64[:, ligand_block]
-        block_types_list = block_types.tolist()
-        present_variants = sorted(set(block_types_list))
-        unknown = [v for v in present_variants if v not in variants.dofs]
-        if unknown:
-            raise ValueError(f"ligand block types {unknown} have no docking DOFs")
+        jnodes = cls._jump_nodes(ps, forest, dof_mask)
+        scs = variants.reference.sidechain_torsions
+        if id_to_node is None and (ligand_nodes is None or scs):
+            id_to_node = _forest_id_to_node(ps, forest.id)
 
-        jump_nodes = cls._jump_nodes(pose_stack, forest, dof_mask)
-        sidechains = variants.reference.sidechain_torsions
-        if id_to_node is None and (ligand_nodes is None or sidechains):
-            id_to_node = _forest_id_to_node(pose_stack, forest.id)
+        def bnodes(blk, cnt, amap=None):
+            return _block_kinforest_nodes(
+                ps, blk, cnt, forest.id, amap, id_to_node=id_to_node
+            )
+
         if ligand_nodes is None:
-            local_atom_map = (
-                variants.atom_map[present_variants[0]].unsqueeze(0).expand(n_poses, -1)
-                if len(present_variants) == 1
-                else torch.stack(
-                    [variants.atom_map[i] for i in block_types_list], dim=0
-                )
+            am = _gather_variant_rows(
+                variants.atom_map, ht, present, copy_uniform=False
             )
-            ligand_nodes = _block_kinforest_nodes(
-                pose_stack,
-                ligand_block,
-                len(variants.atom_names),
-                forest.id,
-                local_atom_map,
-                id_to_node=id_to_node,
-            )
+            ligand_nodes = bnodes(lb, len(variants.atom_names), am)
 
-        n_ligand = len(variants.torsion_names)
-        n_columns = n_ligand + len(sidechains)
-        nodes = torch.zeros((n_poses, n_columns), dtype=torch.int64, device=device)
-        types = torch.full((n_poses, n_columns), 8, dtype=torch.int64, device=device)
-        signs = torch.ones((n_poses, n_columns), dtype=dtype, device=device)
-        offsets = torch.zeros((n_poses, n_columns), dtype=dtype, device=device)
-        valid = torch.zeros((n_poses, n_columns), dtype=torch.bool, device=device)
+        n_lig = len(variants.torsion_names)
+        shp, all_r = (n_p, n_lig + len(scs)), slice(None)
+        nodes = torch.zeros(shp, dtype=_I64, device=dev)
+        offsets = torch.zeros(shp, dtype=dtype, device=dev)
+        valid = torch.zeros(shp, dtype=torch.bool, device=dev)
+        types = torch.full(shp, 8, dtype=_I64, device=dev)
+        signs = torch.ones(shp, dtype=dtype, device=dev)
 
-        single_variant = len(present_variants) == 1
-        all_variants_have_column = True
-        all_columns_valid = True
-        for variant in present_variants:
-            variant_dofs = variants.dofs[variant]
-            held_host = variants.torsion_map_host(variant)
-            slot_of_local = {
-                a: s for s, a in enumerate(variants.atom_map_host(variant)) if a >= 0
-            }
-            variant_has_column = bool(sidechains)
-            rows = (
-                slice(None)
-                if single_variant
-                else torch.nonzero(block_types == variant, as_tuple=False).flatten()
-            )
-            for column, index in enumerate(held_host):
-                if index < 0:
-                    all_columns_valid = False
-                    continue
-                variant_has_column = True
-                mapping = variant_dofs.torsions[index]
-                nodes[rows, column] = ligand_nodes[
-                    rows, slot_of_local[mapping.raw_atom]
-                ]
-                types[rows, column] = int(mapping.dof_type)
-                signs[rows, column] = mapping.sign
-                offset = mapping.offset.to(device=device, dtype=dtype)
-                offsets[rows, column] = (
-                    offset
-                    if single_variant or offset.ndim == 0 or offset.shape[0] == 1
-                    else offset[rows]
-                )
-                valid[rows, column] = True
-            all_variants_have_column &= variant_has_column
+        def assign(rows, col, m, ctrl):
+            nodes[rows, col] = ctrl
+            types[rows, col], signs[rows, col] = int(m.dof_type), m.sign
+            off = m.offset.to(device=dev, dtype=dtype)
+            if rows is not all_r and off.ndim and off.shape[0] != 1:
+                off = off[rows]
+            offsets[rows, col], valid[rows, col] = off, True
 
-        sidechain_nodes_by_block: dict[int, torch.Tensor] = {}
-        for k, mapping in enumerate(sidechains):
-            column = n_ligand + k
-            block_nodes = sidechain_nodes_by_block.get(mapping.block)
-            if block_nodes is None:
-                block_nodes = _block_kinforest_nodes(
-                    pose_stack,
-                    mapping.block,
-                    pose_stack.block_type(0, mapping.block).n_atoms,
-                    forest.id,
-                    id_to_node=id_to_node,
-                )
-                sidechain_nodes_by_block[mapping.block] = block_nodes
-            nodes[:, column] = block_nodes[:, mapping.raw_atom]
-            types[:, column] = int(mapping.dof_type)
-            signs[:, column] = mapping.sign
-            offsets[:, column] = mapping.offset.to(device=device, dtype=dtype)
-            valid[:, column] = True
+        all_col = all_val = True
+        for v in present:
+            vd, has_c = variants.dofs[v], bool(scs)
+            slot = {a: s for s, a in enumerate(variants.atom_map_host(v)) if a >= 0}
+            rows = all_r if len(present) == 1 else torch.nonzero(bts == v).flatten()
+            for col, idx in enumerate(variants.torsion_map_host(v)):
+                if idx < 0:
+                    all_val = False
+                else:
+                    has_c, m = True, vd.torsions[idx]
+                    assign(rows, col, m, ligand_nodes[rows, slot[m.raw_atom]])
+            all_col &= has_c
 
-        if n_columns and not all_columns_valid:
-            first = valid.to(torch.int64).argmax(dim=1)
-            fallback = nodes[torch.arange(n_poses, device=device), first]
-            if not all_variants_have_column:
-                held_none = ~valid.any(dim=1)
-                if bool(held_none.any()):
-                    bond = (ligand_nodes >= 0) & (
-                        forest.doftype.to(device)[ligand_nodes.clamp(min=0)]
-                        == int(NodeType.bond)
-                    )
-                    if not bool(bond[held_none].any(dim=1).all()):
-                        raise ValueError(
-                            "a pose holds no torsion and no ligand bond node for "
-                            "its dead DOF writes"
-                        )
-                    bond_node = ligand_nodes.gather(
-                        1, bond.to(torch.int64).argmax(dim=1, keepdim=True)
-                    )[:, 0]
-                    fallback = torch.where(held_none, bond_node, fallback)
-            nodes = torch.where(valid, nodes, fallback[:, None])
+        sc_n = {}
+        for col, m in enumerate(scs, n_lig):
+            if m.block not in sc_n:
+                sc_n[m.block] = bnodes(m.block, ps.block_type(0, m.block).n_atoms)
+            assign(all_r, col, m, sc_n[m.block][:, m.raw_atom])
 
-        return cls(
-            jump_nodes=jump_nodes,
-            torsion_nodes=nodes,
-            torsion_dof_types=types,
-            torsion_signs=signs,
-            torsion_offsets=offsets,
-            ligand_nodes=ligand_nodes,
-            torsion_valid=valid,
-            all_torsions_valid=all_columns_valid,
-        )
+        if shp[1] and not all_val:
+            fb = nodes[_pose_indices(ps), valid.to(_I64).argmax(1)]
+            if not all_col and bool((none_m := ~valid.any(1)).any()):
+                btype = forest.doftype.to(dev)[ligand_nodes.clamp(min=0)]
+                bond = (ligand_nodes >= 0) & (btype == _BOND)
+                if not bool(bond[none_m].any(1).all()):
+                    msg = "a pose holds no torsion and no ligand bond node for its dead DOF writes"
+                    raise ValueError(msg)
+                fb_i = bond.to(_I64).argmax(1, keepdim=True)
+                fb = torch.where(none_m, ligand_nodes.gather(1, fb_i)[:, 0], fb)
+            nodes = torch.where(valid, nodes, fb[:, None])
+
+        out = (jnodes, nodes, types, signs, offsets, ligand_nodes, valid)
+        return cls(*out, all_torsions_valid=all_val)
 
     def genes_from_raw_dofs(
         self, raw_dofs: torch.Tensor, previous: torch.Tensor | None = None
     ) -> torch.Tensor:
         """Gather ``[pose, 6 + n_chi]`` genes from a raw kinematic DOF tensor."""
-        jump_dofs = raw_dofs[self.jump_nodes, :6]
-        raw_torsions = raw_dofs[self.torsion_nodes, self.torsion_dof_types]
-        chis = _wrap_angle(self.torsion_signs * raw_torsions + self.torsion_offsets)
+        raw_t = raw_dofs[self.torsion_nodes, self.torsion_dof_types]
+        chis = _wrap_angle(self.torsion_signs * raw_t + self.torsion_offsets)
         if previous is not None and not self.all_torsions_valid:
             chis = torch.where(self.torsion_valid, chis, previous[:, 6:])
-        return torch.cat((jump_dofs, chis), dim=1)
+        return torch.cat((raw_dofs[self.jump_nodes, :6], chis), dim=1)
 
     def write_raw_dofs(self, raw_dofs: torch.Tensor, genes: torch.Tensor) -> None:
         """Write genes into ``raw_dofs`` in place."""
@@ -607,397 +476,226 @@ class GeneIndex:
         )
 
 
-def _forest_id_to_node(pose_stack: PoseStack, forest_ids: torch.Tensor) -> torch.Tensor:
+def _pose_indices(pose_stack):
+    return torch.arange(pose_stack.n_poses, device=pose_stack.device)
+
+
+def _forest_id_to_node(pose_stack, forest_ids):
     """Build flat ``target_atom_id -> kinforest_node`` lookup once per forest."""
-    n_targets = pose_stack.n_poses * pose_stack.max_n_pose_atoms
-    id_to_node = torch.full(
-        (n_targets,), -1, dtype=torch.int64, device=pose_stack.device
+    dev, n = pose_stack.device, pose_stack.n_poses * pose_stack.max_n_pose_atoms
+    return torch.full((n,), -1, dtype=_I64, device=dev).scatter_(
+        0, forest_ids[1:].to(_I64), torch.arange(1, forest_ids.shape[0], device=dev)
     )
-    nodes = torch.arange(
-        1, forest_ids.shape[0], dtype=torch.int64, device=pose_stack.device
-    )
-    id_to_node.scatter_(0, forest_ids[1:].to(torch.int64), nodes)
-    return id_to_node
 
 
 def _block_kinforest_nodes(
-    pose_stack: PoseStack,
-    block: int,
-    n_atoms: int,
-    forest_ids: torch.Tensor,
-    local_atom_map: torch.Tensor | None = None,
-    *,
-    id_to_node: torch.Tensor | None = None,
-) -> torch.Tensor:
+    pose_stack, block, n_atoms, forest_ids, local_atom_map=None, *, id_to_node=None
+):
     """Return the ``[pose, block_atom]`` kinematic-node lookup."""
+    ps = pose_stack
     if id_to_node is None:
-        id_to_node = _forest_id_to_node(pose_stack, forest_ids)
-    poses = torch.arange(
-        pose_stack.n_poses, dtype=torch.int64, device=pose_stack.device
-    )
-    local_atoms = (
-        torch.arange(n_atoms, dtype=torch.int64, device=pose_stack.device).expand(
-            pose_stack.n_poses, -1
-        )
-        if local_atom_map is None
-        else local_atom_map
-    )
-    absent = local_atoms < 0
-    target_ids = (
-        poses[:, None] * pose_stack.max_n_pose_atoms
-        + pose_stack.block_coord_offset64[:, block, None]
-        + local_atoms.clamp(min=0)
-    )
-    block_nodes = id_to_node[target_ids]
-    if bool(torch.any((block_nodes < 0) & ~absent)):
+        id_to_node = _forest_id_to_node(ps, forest_ids)
+    local = local_atom_map
+    if local is None:
+        local = torch.arange(n_atoms, device=ps.device).expand(ps.n_poses, -1)
+    absent = local < 0
+    off = _pose_indices(ps)[:, None] * ps.max_n_pose_atoms
+    bn = id_to_node[off + ps.block_coord_offset64[:, block, None] + local.clamp(min=0)]
+    if bool(torch.any((bn < 0) & ~absent)):
         raise ValueError(
             f"an atom in block {block} is absent from the kinematic forest"
         )
-    return block_nodes.masked_fill(absent, -1)
+    return bn.masked_fill(absent, -1)
 
 
 _ligand_kinforest_nodes = _block_kinforest_nodes
 
 
-def _sidechain_end_local_atoms(block_type, torsion_atoms) -> set[int]:
+def _sidechain_end_local_atoms(bt, torsion_atoms):
     """Chemical component beyond the central bond, empty if the bond closes a ring."""
     _, b, c, d = torsion_atoms
     cut = (min(b, c), max(b, c))
-    edges = (
-        (i, j) for i, j in block_type.bond_indices.tolist() if i < j and (i, j) != cut
-    )
-    _, roots = _connected_components_uf(edges, block_type.n_atoms)
-    if roots[b] == roots[d]:
-        return set()
-    return {i for i, root in enumerate(roots) if root == roots[d]}
+    edges = ((i, j) for i, j in bt.bond_indices.tolist() if i < j and (i, j) != cut)
+    _, r = _connected_components_uf(edges, bt.n_atoms)
+    return set() if r[b] == r[d] else {i for i, x in enumerate(r) if x == r[d]}
 
 
-def _ligand_controller_preserves_components(
-    block_type, local_parents, torsion_atoms, raw_atom, dof_type
-):
-    """Check whether a control rotates one complete chemical component."""
-    _, atom_b, atom_c, _ = torsion_atoms
-    component = _sidechain_end_local_atoms(block_type, torsion_atoms)
-    if not component:
-        return False
-    affected = set()
-    for atom in range(block_type.n_atoms):
-        ancestor = atom if dof_type == BondDOFTypes.phi_p else local_parents[atom]
-        while ancestor != -1:
-            if ancestor == raw_atom:
-                affected.add(atom)
-                break
-            ancestor = local_parents[ancestor]
-    # Axis atoms are unchanged by rotation and may belong to either component.
-    off_axis = set(range(block_type.n_atoms)) - {atom_b, atom_c}
-    return (affected & off_axis) in (component & off_axis, off_axis - component)
+def _children(parents, start):
+    ch = {}
+    for node, par in enumerate(parents, start):
+        ch.setdefault(par, []).append(node)
+    return ch
 
 
-def _resolve_ligand_ring_controllers(
-    block_type,
-    kmd,
-    ligand_nodes,
-    torsion_atoms_host,
-    raw_atoms,
-    child_central,
-    use_reversed,
-):
-    raw_atoms = raw_atoms.clone()
-    # Copy only the first pose's ligand nodes/parents once during setup. This is
-    # discrete topology; repeated device ancestry walks add synchronization.
-    nodes = ligand_nodes[0]
-    ids, parents = torch.stack((nodes, kmd.forest.parent[nodes].long())).cpu().tolist()
-    by_id = {node: atom for atom, node in enumerate(ids)}
-    local_parents = [by_id.get(parent, -1) for parent in parents]
-    # Keep the established controller when it rotates a whole chemical
-    # component. An opposite outer atom inside a ring may instead tear that
-    # ring; the child-central phi_p can rotate the intact opposite component.
-    for torsion_index in torch.nonzero(use_reversed).flatten().cpu().tolist():
-        atoms = torsion_atoms_host[torsion_index]
-        raw_atom = int(raw_atoms[torsion_index])
-        if _ligand_controller_preserves_components(
-            block_type, local_parents, atoms, raw_atom, BondDOFTypes.phi_p
-        ):
-            continue
-        alternative = int(child_central[torsion_index])
-        alternative_nodes = ligand_nodes[:, alternative]
-        if bool(
-            torch.any(kmd.keep_atom_fixed[alternative_nodes, int(BondDOFTypes.phi_p)])
-        ) or not _ligand_controller_preserves_components(
-            block_type,
-            local_parents,
-            atoms,
-            alternative,
-            BondDOFTypes.phi_p,
-        ):
-            raise ValueError(
-                "no ligand torsion controller preserves chemical components"
-            )
-        raw_atoms[torsion_index] = alternative
-    return raw_atoms
-
-
-def _first_pose_children(forest, max_n_pose_atoms: int) -> dict[int, list[int]]:
-    """Index the first pose's tree once for discrete controller checks on the host."""
+def _first_pose_children(forest, max_n_pose_atoms):
     stop = int(torch.searchsorted(forest.id, forest.id.new_tensor(max_n_pose_atoms)))
-    children = {}
-    for node, parent in enumerate(forest.parent[1:stop].tolist(), 1):
-        children.setdefault(parent, []).append(node)
-    return children
+    return _children(forest.parent[1:stop].tolist(), 1)
 
 
-def _controlled_atoms(children, nodes, allowed, raw_atom, dof_type, required):
-    """Local atoms rotated by this controller, or None if its subtree is unsafe."""
-    root = nodes[raw_atom]
-    pending = list(children.get(root, ()))
-    affected = {root} if dof_type == BondDOFTypes.phi_p else set()
-    while pending:
-        node = pending.pop()
-        affected.add(node)
-        pending.extend(children.get(node, ()))
-    if nodes[required] not in affected or not affected.issubset(
-        nodes[i] for i in allowed
-    ):
+def _rotated_nodes(ch, root, dof_type):
+    pend = list(ch.get(root, ()))
+    aff = {root} if dof_type == BondDOFTypes.phi_p else set()
+    while pend:
+        n = pend.pop()
+        aff.add(n)
+        pend.extend(ch.get(n, ()))
+    return aff
+
+
+def _controlled_atoms(ch, nodes, allowed, raw_atom, dof_type, req):
+    aff = _rotated_nodes(ch, nodes[raw_atom], dof_type)
+    if nodes[req] not in aff or not aff.issubset(nodes[i] for i in allowed):
         return None
-    return [i for i, node in enumerate(nodes) if node in affected]
+    return [i for i, n in enumerate(nodes) if n in aff]
 
 
 def _scatter_kin_coords(
-    base_coords: torch.Tensor,
-    kin_coords: torch.Tensor,
-    ligand_nodes: torch.Tensor,
-    ligand_atom_indices: torch.Tensor,
+    base_coords,
+    kin_coords,
+    ligand_nodes,
+    ligand_atom_indices,
     *,
-    all_ligand_present: bool,
-    present_mask: torch.Tensor | None = None,
-    sidechain_nodes: torch.Tensor,
-    sidechain_atom_indices: torch.Tensor,
-) -> torch.Tensor:
+    all_ligand_present,
+    present_mask=None,
+    sidechain_nodes,
+    sidechain_atom_indices,
+):
     """Scatter rebuilt ligand and sidechain coordinates from kinematic nodes."""
     coords = base_coords.clone()
-    pose_indices = torch.arange(
-        coords.shape[0], dtype=torch.int64, device=coords.device
-    )
-    ligand_xyz = kin_coords[ligand_nodes.clamp(min=0)].to(coords.dtype)
+    rows = torch.arange(coords.shape[0], device=coords.device)[:, None]
+    lxyz = kin_coords[ligand_nodes.clamp(min=0)].to(coords.dtype)
     if all_ligand_present:
-        coords[pose_indices[:, None], ligand_atom_indices] = ligand_xyz
+        coords[rows, ligand_atom_indices] = lxyz
     else:
-        present = ligand_nodes >= 0 if present_mask is None else present_mask
-        rows = pose_indices[:, None].expand_as(ligand_atom_indices)
-        coords[rows[present], ligand_atom_indices[present]] = ligand_xyz[present]
+        p = ligand_nodes >= 0 if present_mask is None else present_mask
+        coords[rows.expand_as(ligand_atom_indices)[p], ligand_atom_indices[p]] = lxyz[p]
     if sidechain_nodes.shape[1]:
-        coords[pose_indices[:, None], sidechain_atom_indices] = kin_coords[
-            sidechain_nodes
-        ].to(coords.dtype)
+        sc_xyz = kin_coords[sidechain_nodes].to(coords.dtype)
+        coords[rows, sidechain_atom_indices] = sc_xyz
     return coords
 
 
 def _sidechain_coordinate_metadata(
-    pose_stack: PoseStack,
-    docking_dofs: LigandDockingDOFs,
-    forest,
-    *,
-    id_to_node: torch.Tensor | None = None,
-) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    pose_stack, docking_dofs, forest, *, id_to_node=None
+):
     """Gather sidechain atoms and their per-chi downstream relationships."""
-    device = pose_stack.device
-
-    if not docking_dofs.sidechain_torsions:
-        empty = torch.empty((pose_stack.n_poses, 0), dtype=torch.int64, device=device)
-        return (
-            empty,
-            empty.clone(),
-            torch.empty((0, 0), dtype=torch.bool, device=device),
-        )
-
+    ps, dev, ms = pose_stack, pose_stack.device, docking_dofs.sidechain_torsions
+    if not ms:
+        e = torch.empty((ps.n_poses, 0), dtype=_I64, device=dev)
+        return e, e.clone(), torch.empty((0, 0), dtype=torch.bool, device=dev)
     if id_to_node is None:
-        id_to_node = _forest_id_to_node(pose_stack, forest.id)
-    children = _first_pose_children(forest, pose_stack.max_n_pose_atoms)
-    mappings = docking_dofs.sidechain_torsions
-    node_parts, atom_parts, masks = [], [], []
-    for block in docking_dofs.sidechain_blocks:
-        block_type = pose_stack.block_type(0, block)
-        block_nodes = _block_kinforest_nodes(
-            pose_stack, block, block_type.n_atoms, forest.id, id_to_node=id_to_node
+        id_to_node = _forest_id_to_node(ps, forest.id)
+    ch = _first_pose_children(forest, ps.max_n_pose_atoms)
+    nparts, aparts, masks = [], [], []
+    for blk in docking_dofs.sidechain_blocks:
+        bt = ps.block_type(0, blk)
+        bn = _block_kinforest_nodes(
+            ps, blk, bt.n_atoms, forest.id, id_to_node=id_to_node
         )
-        first_nodes = block_nodes[0].tolist()
-        mask = numpy.zeros((len(mappings), block_type.n_atoms), dtype=bool)
-        for i, mapping in enumerate(mappings):
-            if mapping.block != block:
+        first, mask = bn[0].tolist(), np.zeros((len(ms), bt.n_atoms), dtype=bool)
+        for i, m in enumerate(ms):
+            if m.block != blk:
                 continue
-            atoms = _local_torsion_atoms(block_type, mapping.torsion_index)
+            atoms = _local_torsion_atoms(bt, m.torsion_index)
+            allowed = _sidechain_end_local_atoms(bt, atoms)
             moved = _controlled_atoms(
-                children,
-                first_nodes,
-                _sidechain_end_local_atoms(block_type, atoms),
-                mapping.raw_atom,
-                mapping.dof_type,
-                atoms[3],
+                ch, first, allowed, m.raw_atom, m.dof_type, atoms[3]
             )
             if moved is None:
-                raise ValueError(
-                    f"sidechain chi {mapping.name!r} in block {block} "
-                    "does not control only its own downstream sidechain atoms"
-                )
+                msg = "does not control only its own downstream sidechain atoms"
+                raise ValueError(f"sidechain chi {m.name!r} in block {blk} {msg}")
             mask[i, moved] = True
-        local = numpy.flatnonzero(mask.any(axis=0))
-        atoms = torch.as_tensor(local, device=device)
-        node_parts.append(block_nodes[:, atoms])
-        atom_parts.append(pose_stack.block_coord_offset64[:, block, None] + atoms)
-        masks.append(mask[:, local])
-    influence = torch.as_tensor(numpy.concatenate(masks, axis=1), device=device)
-    return torch.cat(node_parts, dim=1), torch.cat(atom_parts, dim=1), influence
+        loc = np.flatnonzero(mask.any(axis=0))
+        at = torch.as_tensor(loc, device=dev)
+        nparts.append(bn[:, at])
+        aparts.append(ps.block_coord_offset64[:, blk, None] + at)
+        masks.append(mask[:, loc])
+    nodes, atoms = torch.cat(nparts, 1), torch.cat(aparts, 1)
+    mask_t = torch.as_tensor(np.concatenate(masks, axis=1), device=dev)
+    return nodes, atoms, mask_t
 
 
-def _sidechain_coordinate_indices(
-    pose_stack: PoseStack,
-    docking_dofs: LigandDockingDOFs,
-    forest,
-    *,
-    id_to_node: torch.Tensor | None = None,
-) -> tuple[torch.Tensor, torch.Tensor]:
+def _sidechain_coordinate_indices(pose_stack, docking_dofs, forest, *, id_to_node=None):
     return _sidechain_coordinate_metadata(
         pose_stack, docking_dofs, forest, id_to_node=id_to_node
     )[:2]
 
 
-def _sidechain_block_local_atoms(
-    pose_stack: PoseStack,
-    docking_dofs: LigandDockingDOFs,
-    blocks: Sequence[int],
-    *,
-    skip_empty: bool = False,
-) -> tuple[tuple[int, torch.Tensor], ...]:
+def _sidechain_block_local_atoms(pose_stack, docking_dofs, blocks, *, skip_empty=False):
     """Return ``(block, local_moving_atoms)`` for each flexible sidechain block."""
-    forest = PoseStackKinematicsModule(pose_stack, docking_dofs.fold_forest).kmd.forest
-    _, indices = _sidechain_coordinate_indices(pose_stack, docking_dofs, forest)
-    moving = indices[0]
-    result = []
-    for block in blocks:
-        start = int(pose_stack.block_coord_offset64[0, block])
-        end = start + pose_stack.block_type(0, block).n_atoms
-        selected = moving[(moving >= start) & (moving < end)] - start
-        if not skip_empty or selected.numel():
-            result.append((block, selected))
-    if skip_empty and sum(int(a.numel()) for _, a in result) != int(moving.numel()):
+    ps = pose_stack
+    forest = _kin.PoseStackKinematicsModule(ps, docking_dofs.fold_forest).kmd.forest
+    moving = _sidechain_coordinate_indices(ps, docking_dofs, forest)[1][0]
+    res = []
+    for blk in blocks:
+        s = int(ps.block_coord_offset64[0, blk])
+        sel = moving[(moving >= s) & (moving < s + ps.block_type(0, blk).n_atoms)] - s
+        if not skip_empty or sel.numel():
+            res.append((blk, sel))
+    if skip_empty and sum(int(a.numel()) for _, a in res) != int(moving.numel()):
         raise ValueError("sidechain atom mapping is incomplete")
-    return tuple(result)
+    return tuple(res)
 
 
-def _local_torsion_atoms(block_type, torsion_index: int) -> tuple[int, int, int, int]:
-    uaids = block_type.ordered_torsions[torsion_index]
-    if any(int(uaid[1]) != -1 for uaid in uaids):
+def _local_torsion_atoms(bt, idx):
+    uaids, name = bt.ordered_torsions[idx], bt.torsions[idx].name
+    if any(int(u[1]) != -1 for u in uaids):
         raise ValueError(
-            f"torsion {block_type.torsions[torsion_index].name!r} reaches "
-            "another block; docking torsions must be block-local"
+            f"torsion {name!r} reaches another block; docking torsions must be block-local"
         )
-    atoms = tuple(int(uaid[0]) for uaid in uaids)
-    if any(atom < 0 for atom in atoms):
-        raise ValueError(
-            f"torsion {block_type.torsions[torsion_index].name!r} "
-            "contains an unresolved atom"
-        )
+    atoms = tuple(int(u[0]) for u in uaids)
+    if any(a < 0 for a in atoms):
+        raise ValueError(f"torsion {name!r} contains an unresolved atom")
     return atoms
 
 
-def _inverse_dofs_from_forest(
-    pose_stack: PoseStack, forest, dtype: torch.dtype
-) -> torch.Tensor:
-    kincoords = torch.zeros(
-        (forest.id.shape[0], 3), dtype=dtype, device=pose_stack.device
-    )
-    kincoords[1:] = pose_stack.coords.reshape(-1, 3)[forest.id[1:].to(torch.int64)].to(
-        dtype
-    )
-    return _inverse_kin(
-        kincoords,
-        forest.parent,
-        forest.frame_x,
-        forest.frame_y,
-        forest.frame_z,
-        forest.doftype,
-    )
+def _inverse_dofs_from_forest(pose_stack, forest, dtype):
+    kc = torch.zeros((forest.id.shape[0], 3), dtype=dtype, device=pose_stack.device)
+    kc[1:] = pose_stack.coords.reshape(-1, 3)[forest.id[1:].to(_I64)].to(dtype)
+    f = forest
+    return _inverse_kin(kc, f.parent, f.frame_x, f.frame_y, f.frame_z, f.doftype)
 
 
-def _inverse_dofs(pose_stack: PoseStack, kin_module: PoseStackKinematicsModule):
+def _inverse_dofs(pose_stack, kin_module):
     dtype = pose_stack.coords.dtype
     if dtype not in (torch.float32, torch.float64):
         raise ValueError("ligand docking kinematics require float32 or float64 coords")
     return _inverse_dofs_from_forest(pose_stack, kin_module.kmd.forest, dtype)
 
 
-def _batched_coord_dihedrals(
-    coords: torch.Tensor,
-    atom_nodes: torch.Tensor,
-) -> torch.Tensor:
+def _batched_coord_dihedrals(coords, atom_nodes):
     """Measure ``[pose, torsion, 4]`` atom-node dihedrals in one batch."""
-
-    selected = coords[atom_nodes].double()
-    shape = atom_nodes.shape[:2]
-    flattened = selected.reshape(-1, 4, 3)
-    values = _coord_dihedrals(*(flattened[:, i] for i in range(4)))
-    return values.reshape(shape)
+    return _coord_dihedrals(
+        *coords[atom_nodes].double().reshape(-1, 4, 3).unbind(1)
+    ).reshape(atom_nodes.shape[:2])
 
 
-def _logical_torsions_from_coords(
-    pose_stack: PoseStack,
-    mappings: Sequence[tuple[int, int]],
-) -> torch.Tensor:
-    """Measure ``(block, torsion index)`` dihedrals with per-pose atom indices."""
-
-    if not mappings:
-        return torch.empty(
-            (pose_stack.n_poses, 0),
-            dtype=pose_stack.coords.dtype,
-            device=pose_stack.device,
-        )
-
-    blocks = torch.tensor(
-        [block for block, _ in mappings],
-        dtype=torch.int64,
-        device=pose_stack.device,
-    )
-    torsion_atoms = torch.tensor(
-        [
-            _local_torsion_atoms(pose_stack.block_type(0, block), torsion_index)
-            for block, torsion_index in mappings
-        ],
-        dtype=torch.int64,
-        device=pose_stack.device,
-    )
-    atom_indices = (
-        pose_stack.block_coord_offset64[:, blocks, None] + torsion_atoms[None, :, :]
-    )
-    pose_indices = torch.arange(
-        pose_stack.n_poses, dtype=torch.int64, device=pose_stack.device
-    )
-    flat_atom_indices = (
-        pose_indices[:, None, None] * pose_stack.max_n_pose_atoms + atom_indices
-    )
-    return _batched_coord_dihedrals(
-        pose_stack.coords.reshape(-1, 3), flat_atom_indices
-    ).to(dtype=pose_stack.coords.dtype)
+def _pose_dihedrals(ps, pidx, offs, atoms):
+    flat = pidx[:, None, None] * ps.max_n_pose_atoms + (offs[..., None] + atoms[None])
+    return _batched_coord_dihedrals(ps.coords.reshape(-1, 3), flat)
 
 
-def _docking_torsions_from_coords(
-    pose_stack: PoseStack, docking_dofs: LigandDockingDOFs
-) -> torch.Tensor:
-    """Measure every docking torsion in gene order: ligand then sidechains."""
-    return _logical_torsions_from_coords(
-        pose_stack,
-        [(docking_dofs.ligand_block, t.torsion_index) for t in docking_dofs.torsions]
-        + [(m.block, m.torsion_index) for m in docking_dofs.sidechain_torsions],
-    )
+def _logical_torsions_from_coords(ps, dofs, *, include_ligand):
+    lig = dofs.torsions if include_ligand else ()
+    ms = [(dofs.ligand_block, t.torsion_index) for t in lig]
+    ms += [(m.block, m.torsion_index) for m in dofs.sidechain_torsions]
+    if not ms:
+        return ps.coords.new_empty((ps.n_poses, 0))
+    dev = ps.device
+    blks = torch.tensor([b for b, _ in ms], dtype=_I64, device=dev)
+    at = [_local_torsion_atoms(ps.block_type(0, b), i) for b, i in ms]
+    atoms = torch.tensor(at, dtype=_I64, device=dev)
+    return _pose_dihedrals(
+        ps, _pose_indices(ps), ps.block_coord_offset64[:, blks], atoms
+    ).to(dtype=ps.coords.dtype)
 
 
-def _sidechain_logical_torsions_from_coords(
-    pose_stack: PoseStack, docking_dofs: LigandDockingDOFs
-) -> torch.Tensor:
-    """Measure the flexible sidechains' chis."""
-    return _logical_torsions_from_coords(
-        pose_stack,
-        [(m.block, m.torsion_index) for m in docking_dofs.sidechain_torsions],
-    )
+def _docking_torsions_from_coords(pose_stack, docking_dofs):
+    return _logical_torsions_from_coords(pose_stack, docking_dofs, include_ligand=True)
+
+
+def _sidechain_logical_torsions_from_coords(pose_stack, docking_dofs):
+    return _logical_torsions_from_coords(pose_stack, docking_dofs, include_ligand=False)
 
 
 class _TorsionResponseError(ValueError):
@@ -1012,493 +710,226 @@ class _TorsionResponseError(ValueError):
 
 
 def _empirical_torsion_signs(
-    kin_module: PoseStackKinematicsModule,
-    raw_dofs: torch.Tensor,
-    ligand_nodes: torch.Tensor,
-    torsion_atoms: torch.Tensor,
-    raw_nodes: torch.Tensor,
-    dof_types: torch.Tensor,
-) -> torch.Tensor:
+    kin_module, raw_dofs, ligand_nodes, torsion_atoms, raw_nodes, dof_types
+):
     """Measure and validate declared-dihedral responses to each raw DOF."""
     if torsion_atoms.shape[0] == 0:
-        return torch.empty(0, dtype=torch.int64, device=raw_dofs.device)
+        return torch.empty(0, dtype=_I64, device=raw_dofs.device)
 
     # Measure in float64 regardless of pose dtype; fp32 forward kinematics near
     # the root jump introduces spurious non-unit slopes at delta=1e-3.
-    measure_dofs = raw_dofs.double().contiguous()
-    delta = 1.0e-3
-    base_coords = kin_module(measure_dofs)
-    atom_nodes = ligand_nodes[:, torsion_atoms]
-    base = _batched_coord_dihedrals(base_coords, atom_nodes)
-
-    perturbed_dofs = measure_dofs.clone()
-    flat_measure = measure_dofs.view(-1)
-    flat_perturbed = perturbed_dofs.view(-1)
-    flat_indices = raw_nodes * measure_dofs.shape[1] + dof_types[None, :]
-    response_rows = []
-    for torsion_index in range(torsion_atoms.shape[0]):
-        col_flat = flat_indices[:, torsion_index]
-        orig = flat_measure.index_select(0, col_flat)
-        flat_perturbed.index_copy_(0, col_flat, orig + delta)
-        perturbed_coords = kin_module(perturbed_dofs)
-        flat_perturbed.index_copy_(0, col_flat, orig)
-        changed = _batched_coord_dihedrals(perturbed_coords, atom_nodes)
-        response_rows.append(_wrap_angle(changed - base) / delta)
-    responses = torch.stack(response_rows, dim=1)
-    self_slopes = torch.diagonal(responses, dim1=1, dim2=2)
-
-    unit_tolerance = 5.0e-3
-    isolation_tolerance = 1.0e-2
-    off_diagonal = ~torch.eye(
-        responses.shape[1], dtype=torch.bool, device=responses.device
+    md, delta = raw_dofs.double().contiguous(), 1.0e-3
+    anodes = ligand_nodes[:, torsion_atoms]
+    base = _batched_coord_dihedrals(kin_module(md), anodes)
+    pert = md.clone()
+    fm, fp = md.view(-1), pert.view(-1)
+    fidx = raw_nodes * md.shape[1] + dof_types[None, :]
+    rows = []
+    for ti in range(torsion_atoms.shape[0]):
+        col = fidx[:, ti]
+        orig = fm.index_select(0, col)
+        fp.index_copy_(0, col, orig + delta)
+        changed = _batched_coord_dihedrals(kin_module(pert), anodes)
+        fp.index_copy_(0, col, orig)
+        rows.append(_wrap_angle(changed - base) / delta)
+    del pert
+    resp = torch.stack(rows, dim=1)
+    slopes = torch.diagonal(resp, dim1=1, dim2=2)
+    off = ~torch.eye(resp.shape[1], dtype=torch.bool, device=resp.device)
+    pos, p = slopes > 0, "ligand torsion raw-DOF perturbation "
+    utol, itol = 5.0e-3, 1.0e-2
+    m1 = f"{p}must have finite declared-dihedral responses; measured "
+    m2 = f"{p}must change its declared dihedral with unit magnitude (tol {utol}); measured "
+    m3 = f"{p}changes another declared dihedral by more than {itol} rad/rad; measured response matrices "
+    m4 = "ligand torsion raw-DOF slope has inconsistent signs across poses: "
+    checks = (
+        (~torch.isfinite(resp).all(), m1, resp),
+        (~((slopes.abs() - 1).abs() <= utol).all(), m2, slopes),
+        (((resp.abs() > itol) & off).any(), m3, resp),
+        ((pos != pos[0:1]).any(), m4, slopes),
     )
-    positive = self_slopes > 0
-    finite, unit, coupled, mixed_signs = torch.stack(
-        (
-            torch.isfinite(responses).all(),
-            ((self_slopes.abs() - 1).abs() <= unit_tolerance).all(),
-            ((responses.abs() > isolation_tolerance) & off_diagonal).any(),
-            (positive != positive[0:1]).any(),
-        )
-    ).tolist()
-    if not finite:
-        raise _TorsionResponseError(
-            "ligand torsion raw-DOF perturbation must have finite declared-"
-            "dihedral responses; measured ",
-            responses,
-        )
-    if not unit:
-        raise _TorsionResponseError(
-            "ligand torsion raw-DOF perturbation must change its declared "
-            f"dihedral with unit magnitude (tol {unit_tolerance}); measured ",
-            self_slopes,
-        )
-    if coupled:
-        raise _TorsionResponseError(
-            "ligand torsion raw-DOF perturbation changes another declared "
-            f"dihedral by more than {isolation_tolerance} rad/rad; measured "
-            "response matrices ",
-            responses,
-        )
-    if mixed_signs:
-        raise _TorsionResponseError(
-            "ligand torsion raw-DOF slope has inconsistent signs across poses: ",
-            self_slopes,
-        )
-    return torch.where(positive[0], 1, -1)
+    flags = torch.stack([c[0] for c in checks]).tolist()
+    for bad, (_, msg, vals) in zip(flags, checks):
+        if bad:
+            raise _TorsionResponseError(msg, vals)
+    return torch.where(pos[0], 1, -1)
 
 
-def _validate_ligand_root_jumps(
-    pose_stack: PoseStack, ligand_block: int, fold_forest: FoldForest
-) -> None:
-    edges = fold_forest.edges
-    active = numpy.arange(edges.shape[1])[None, :] < fold_forest.n_edges[:, None]
-    ligand_root = (
-        active
-        & (edges[:, :, 0] == int(EdgeType.root_jump))
-        & (edges[:, :, 2] == ligand_block)
+def _ligand_controllers(kmd, bt, bn, ahost, child, outer, pn, fixed):
+    rev, f = fixed[0], kmd.forest
+    ratoms, dtypes = torch.where(rev, outer, child), torch.where(rev, _PHI_P, _PHI_C)
+    rn = bn[:, ratoms]
+    m1 = "a reversed ligand torsion endpoint is not a child of its central atom"
+    m2 = "a reversed ligand torsion controller is not a bond node"
+    m3 = "both ends of a ligand torsion are fixed by the fold forest"
+    errs = (
+        (f.parent[rn] != pn, m1),
+        (f.doftype[rn] != _BOND, m2),
+        (kmd.keep_atom_fixed[rn, _PHI_P], m3),
     )
-    counts = numpy.sum(ligand_root, axis=1)
-    if numpy.any(counts != 1):
-        raise ValueError(
-            f"ligand block {ligand_block} must have exactly one root jump per "
-            f"pose; found {counts.tolist()}"
-        )
+    flags = torch.stack([(m & rev).any() for m, _ in errs]).tolist()
+    for bad, (_, msg) in zip(flags, errs):
+        if bad:
+            raise ValueError(msg)
+    first = bn[0]
+    ids, pars = torch.stack((first, f.parent[first].long())).cpu().tolist()
+    by_id = {n: a for a, n in enumerate(ids)}
+    lch = _children((by_id.get(p, -1) for p in pars), 0)
 
+    def preserves(ctrl, comp, off):
+        aff = _rotated_nodes(lch, ctrl, BondDOFTypes.phi_p)
+        return comp and (aff & off) in (comp & off, off - comp)
 
-def _prepare_block_torsion_geometry(
-    pose_stack: PoseStack,
-    block: int,
-    block_type,
-    torsion_indices: Sequence[int],
-    kmd,
-    label: str,
-    *,
-    check_orientation: bool = False,
-    id_to_node: torch.Tensor | None = None,
-):
-    """Resolve central bond parent/child nodes and fixed-DOF status for a block's torsions."""
-    block_nodes = _block_kinforest_nodes(
-        pose_stack, block, block_type.n_atoms, kmd.forest.id, id_to_node=id_to_node
-    )
-    torsion_atoms_host = [
-        _local_torsion_atoms(block_type, torsion_index)
-        for torsion_index in torsion_indices
-    ]
-    torsion_atoms = torch.tensor(
-        torsion_atoms_host, dtype=torch.int64, device=pose_stack.device
-    ).reshape(-1, 4)
-
-    first_nodes = block_nodes[0]
-    atom_a, atom_b, atom_c, atom_d = torsion_atoms.unbind(dim=1)
-    node_b = first_nodes[atom_b]
-    node_c = first_nodes[atom_c]
-    c_is_child = kmd.forest.parent[node_c] == node_b
-    b_is_child = kmd.forest.parent[node_b] == node_c
-    if bool(torch.any(c_is_child == b_is_child)):
-        raise ValueError(
-            f"central atoms for a {label} are not a parent/child pair "
-            "in the docking fold forest"
-        )
-
-    child_central = torch.where(c_is_child, atom_c, atom_b)
-    central_parent = torch.where(c_is_child, atom_b, atom_c)
-    reverse_outer = torch.where(c_is_child, atom_a, atom_d)
-    child_nodes = block_nodes[:, child_central]
-    parent_nodes = block_nodes[:, central_parent]
-    if check_orientation and bool(
-        torch.any(kmd.forest.parent[child_nodes] != parent_nodes)
-    ):
-        raise ValueError(f"a {label} has inconsistent tree orientation across poses")
-    if bool(torch.any(kmd.forest.doftype[child_nodes] != int(NodeType.bond))):
-        raise ValueError(f"a normal {label} controller is not a bond node")
-    normal_fixed = kmd.keep_atom_fixed[child_nodes, int(BondDOFTypes.phi_c)]
-    return (
-        block_nodes,
-        torsion_atoms_host,
-        torsion_atoms,
-        child_central,
-        reverse_outer,
-        parent_nodes,
-        normal_fixed,
-    )
-
-
-def _finalize_torsion_mappings(
-    pose_stack: PoseStack,
-    block: int,
-    kin_module: PoseStackKinematicsModule,
-    raw_dofs: torch.Tensor,
-    block_nodes: torch.Tensor,
-    torsion_atoms: torch.Tensor,
-    raw_atoms: torch.Tensor,
-    dof_types: torch.Tensor,
-    pose_indices: torch.Tensor,
-    duplicate_error: str,
-) -> tuple[list[list[int]], torch.Tensor]:
-    """Validate unique raw DOFs, measure empirical signs, and compute affine offsets."""
-    raw_nodes = block_nodes[:, raw_atoms]
-    raw_keys = raw_atoms * raw_dofs.shape[1] + dof_types
-    if torch.unique(raw_keys).numel() != raw_keys.numel():
-        raise ValueError(duplicate_error)
-
-    signs = _empirical_torsion_signs(
-        kin_module, raw_dofs, block_nodes, torsion_atoms, raw_nodes, dof_types
-    )
-    coord_atom_indices = (
-        pose_stack.block_coord_offset64[:, block, None, None]
-        + torsion_atoms[None, :, :]
-    )
-    coord_pose_indices = pose_indices[:, None, None].expand_as(coord_atom_indices)
-    logical = _batched_coord_dihedrals(
-        pose_stack.coords.reshape(-1, 3),
-        coord_pose_indices * pose_stack.max_n_pose_atoms + coord_atom_indices,
-    )
-    raw = raw_dofs[raw_nodes, dof_types[None, :]].double()
-    offsets = _wrap_angle(logical - signs[None, :] * raw).detach().clone()
-    mapping_metadata = torch.stack((raw_atoms, dof_types, signs), dim=1).cpu().tolist()
-    return mapping_metadata, offsets
-
-
-def _resolve_sidechain_torsions(
-    pose_stack: PoseStack,
-    sidechain_blocks: tuple[int, ...],
-    kin_module: PoseStackKinematicsModule,
-    raw_dofs: torch.Tensor,
-    *,
-    id_to_node: torch.Tensor | None = None,
-) -> tuple[SidechainTorsionDOF, ...]:
-    """Resolve protein chis to controllers on the isolated sidechain end."""
-    if not sidechain_blocks:
-        return ()
-
-    kmd = kin_module.kmd
-    if id_to_node is None:
-        id_to_node = _forest_id_to_node(pose_stack, kmd.forest.id)
-    children = _first_pose_children(kmd.forest, pose_stack.max_n_pose_atoms)
-    pose_indices = torch.arange(
-        pose_stack.n_poses, dtype=torch.int64, device=pose_stack.device
-    )
-    mappings: list[SidechainTorsionDOF] = []
-
-    for block in sidechain_blocks:
-        block_type = pose_stack.block_type(0, block)
-        torsion_indices = [int(index) for index in block_type.sc_torsions]
-        if not torsion_indices:
+    for ti in torch.nonzero(rev).flatten().cpu().tolist():
+        atoms = ahost[ti]
+        comp = _sidechain_end_local_atoms(bt, atoms)
+        off = set(range(bt.n_atoms)) - set(atoms[1:3])
+        if preserves(int(ratoms[ti]), comp, off):
             continue
-
-        (
-            block_nodes,
-            torsion_atoms_host,
-            torsion_atoms,
-            child_central,
-            reverse_outer,
-            parent_nodes,
-            normal_fixed,
-        ) = _prepare_block_torsion_geometry(
-            pose_stack,
-            block,
-            block_type,
-            torsion_indices,
-            kmd,
-            f"sidechain torsion in block {block}",
-            check_orientation=True,
-            id_to_node=id_to_node,
-        )
-        if bool(torch.any(normal_fixed != normal_fixed[0:1])):
+        alt = int(child[ti])
+        fixed_alt = bool(torch.any(kmd.keep_atom_fixed[bn[:, alt], _PHI_P]))
+        if fixed_alt or not preserves(alt, comp, off):
             raise ValueError(
-                f"a sidechain torsion in block {block} has inconsistent fixed-"
-                "DOF status across poses"
+                "no ligand torsion controller preserves chemical components"
             )
-        raw_atoms = torch.empty_like(child_central)
-        dof_types = torch.empty_like(child_central)
-        first_nodes = block_nodes[0].tolist()
-        for chi_index, atoms in enumerate(torsion_atoms_host):
-            sidechain_local_atoms = _sidechain_end_local_atoms(block_type, atoms)
-            candidates = []
-            if not bool(normal_fixed[0, chi_index]):
-                candidates.append((int(child_central[chi_index]), BondDOFTypes.phi_c))
+        ratoms[ti] = alt
+    return ratoms, dtypes
 
-            reversed_atom = int(reverse_outer[chi_index])
-            reversed_nodes = block_nodes[:, reversed_atom]
-            reversed_fixed = kmd.keep_atom_fixed[
-                reversed_nodes, int(BondDOFTypes.phi_p)
-            ]
-            if bool(torch.any(reversed_fixed != reversed_fixed[0:1])):
-                raise ValueError(
-                    f"a reversed sidechain torsion controller in block {block} "
-                    "has inconsistent fixed-DOF status across poses"
-                )
-            reversed_is_valid = (
-                bool(
-                    torch.all(
-                        kmd.forest.parent[reversed_nodes] == parent_nodes[:, chi_index]
-                    )
-                )
-                and bool(
-                    torch.all(kmd.forest.doftype[reversed_nodes] == int(NodeType.bond))
-                )
-                and not bool(reversed_fixed[0])
+
+def _sidechain_controllers(kmd, bt, bn, ahost, child, outer, pn, fixed, blk, tidx, ch):
+    def check_fixed(mask, what):
+        if bool(torch.any(mask != mask[0:1])):
+            raise ValueError(
+                f"a {what} in block {blk} has inconsistent fixed-DOF status across poses"
             )
-            if reversed_is_valid:
-                candidates.append((reversed_atom, BondDOFTypes.phi_p))
 
-            selected = None
-            for raw_atom, dof_type in candidates:
-                affected = _controlled_atoms(
-                    children,
-                    first_nodes,
-                    sidechain_local_atoms,
-                    raw_atom,
-                    dof_type,
-                    atoms[3],
-                )
-                if affected is not None:
-                    selected = (raw_atom, dof_type)
-                    break
-            if selected is None:
-                torsion_name = block_type.torsions[torsion_indices[chi_index]].name
-                raise ValueError(
-                    f"sidechain chi {torsion_name!r} in block {block} has no "
-                    "raw controller whose downstream set is confined to that "
-                    "residue's sidechain; exclude this residue from flexible "
-                    "sidechain selection"
-                )
-            raw_atoms[chi_index] = selected[0]
-            dof_types[chi_index] = int(selected[1])
+    check_fixed(fixed, "sidechain torsion")
+    ratoms, dtypes = torch.empty_like(child), torch.empty_like(child)
+    first = bn[0].tolist()
+    for chi, atoms in enumerate(ahost):
+        allowed = _sidechain_end_local_atoms(bt, atoms)
+        cands = [] if bool(fixed[0, chi]) else [(int(child[chi]), BondDOFTypes.phi_c)]
+        rev = bn[:, atom := int(outer[chi])]
+        rf = kmd.keep_atom_fixed[rev, _PHI_P]
+        check_fixed(rf, "reversed sidechain torsion controller")
+        if (
+            torch.all(kmd.forest.parent[rev] == pn[:, chi])
+            and torch.all(kmd.forest.doftype[rev] == _BOND)
+            and not bool(rf[0])
+        ):
+            cands.append((atom, BondDOFTypes.phi_p))
+        for ra, dt in cands:
+            if _controlled_atoms(ch, first, allowed, ra, dt, atoms[3]) is not None:
+                ratoms[chi], dtypes[chi] = ra, int(dt)
+                break
+        else:
+            name = bt.torsions[tidx[chi]].name
+            raise ValueError(
+                f"sidechain chi {name!r} in block {blk} has no raw controller whose "
+                "downstream set is confined to that residue's sidechain; exclude this "
+                "residue from flexible sidechain selection"
+            )
+    return ratoms, dtypes
 
-        mapping_metadata, offsets = _finalize_torsion_mappings(
-            pose_stack,
-            block,
-            kin_module,
-            raw_dofs,
-            block_nodes,
-            torsion_atoms,
-            raw_atoms,
-            dof_types,
-            pose_indices,
-            f"two sidechain torsions in block {block} share the same raw DOF",
+
+def _resolve_block_torsions(ctx, blk, bt, ch=None):
+    """Resolve controllers, empirical signs, and affine offsets for block torsions."""
+    ps, kin, raw_dofs, id2n, pidx = ctx
+    kmd, is_sc = kin.kmd, ch is not None
+    kind = "sidechain torsion" if is_sc else "ligand torsion"
+    loc = f" in block {blk}" if is_sc else ""
+    tidx = list(map(int, bt.sc_torsions)) if is_sc else range(bt.n_torsions)
+    if is_sc and not tidx:
+        return []
+    label = kind + loc
+    bn = _block_kinforest_nodes(ps, blk, bt.n_atoms, kmd.forest.id, id_to_node=id2n)
+    ahost = [_local_torsion_atoms(bt, i) for i in tidx]
+    tatoms = torch.tensor(ahost, dtype=_I64, device=ps.device).reshape(-1, 4)
+
+    a, b, c, d = tatoms.unbind(1)
+    nb, nc = bn[0, b], bn[0, c]
+    c_ch = kmd.forest.parent[nc] == nb
+    if bool(torch.any(c_ch == (kmd.forest.parent[nb] == nc))):
+        msg = f"central atoms for a {label} are not a parent/child pair in the docking fold forest"
+        raise ValueError(msg)
+    child, outer = torch.where(c_ch, c, b), torch.where(c_ch, a, d)
+    cn, pn = bn[:, child], bn[:, torch.where(c_ch, b, c)]
+    if is_sc and bool(torch.any(kmd.forest.parent[cn] != pn)):
+        raise ValueError(f"a {label} has inconsistent tree orientation across poses")
+    if bool(torch.any(kmd.forest.doftype[cn] != _BOND)):
+        raise ValueError(f"a normal {label} controller is not a bond node")
+    base = (kmd, bt, bn, ahost, child, outer, pn, kmd.keep_atom_fixed[cn, _PHI_C])
+    fn = _sidechain_controllers if is_sc else _ligand_controllers
+    ratoms, dtypes = fn(*base, *((blk, tidx, ch) if is_sc else ()))
+    rn = bn[:, ratoms]
+    if torch.unique(ratoms * raw_dofs.shape[1] + dtypes).numel() != ratoms.numel():
+        raise ValueError(f"two {kind}s{loc} share the same raw DOF")
+
+    signs = _empirical_torsion_signs(kin, raw_dofs, bn, tatoms, rn, dtypes)
+    logical = _pose_dihedrals(ps, pidx, ps.block_coord_offset64[:, blk, None], tatoms)
+    delta = logical - signs[None, :] * raw_dofs[rn, dtypes[None, :]].double()
+    offs = _wrap_angle(delta).detach().clone()
+    rows = torch.stack((ratoms, dtypes, signs), 1).cpu().tolist()
+    out = []
+    for i, (a, d, s) in enumerate(rows):
+        ti, tail = tidx[i], (a, BondDOFTypes(d), s, offs[:, i])
+        name = bt.torsions[ti].name
+        out.append(
+            SidechainTorsionDOF(blk, name, ti, i, *tail)
+            if is_sc
+            else LigandTorsionDOF(name, ti, *tail)
         )
-        for sc_torsion_index, (
-            torsion_index,
-            (raw_atom, dof_type, sign),
-        ) in enumerate(zip(torsion_indices, mapping_metadata)):
-            mappings.append(
-                SidechainTorsionDOF(
-                    block=block,
-                    name=block_type.torsions[torsion_index].name,
-                    torsion_index=torsion_index,
-                    sc_torsion_index=sc_torsion_index,
-                    raw_atom=raw_atom,
-                    dof_type=BondDOFTypes(dof_type),
-                    sign=sign,
-                    offset=offsets[:, sc_torsion_index],
-                )
-            )
-
-    return tuple(mappings)
+    return out
 
 
 def build_ligand_docking_dofs(
-    pose_stack: PoseStack,
-    ligand_block: int,
-    sidechain_blocks=(),
+    pose_stack: PoseStack, ligand_block: int, sidechain_blocks=()
 ) -> LigandDockingDOFs:
     """Build ligand and selected receptor-sidechain docking freedoms."""
-    if ligand_block < 0 or ligand_block >= pose_stack.max_n_blocks:
-        raise ValueError(f"ligand block {ligand_block} is out of range")
-
-    indices = pose_stack.block_type_ind64[:, ligand_block].tolist()
-    if any(i < 0 for i in indices):
-        raise ValueError(
-            f"ligand block {ligand_block} is absent from at least one pose"
-        )
-    block_type_index = indices[0]
-    if any(i != block_type_index for i in indices):
+    ps, lb = pose_stack, ligand_block
+    if lb < 0 or lb >= ps.max_n_blocks:
+        raise ValueError(f"ligand block {lb} is out of range")
+    bt_inds = ps.block_type_ind64[:, lb].tolist()
+    if any(i < 0 for i in bt_inds):
+        raise ValueError(f"ligand block {lb} is absent from at least one pose")
+    if len(set(bt_inds)) != 1:
         raise ValueError("all poses must use the same ligand block type")
+    bt = ps.packed_block_types.active_block_types[bt_inds[0]]
+    if bt.properties.polymer.is_polymer:
+        raise ValueError(f"block {lb} ({bt.name}) is polymeric")
+    sc = validated_sidechain_blocks(ps, lb, sidechain_blocks)
 
-    block_type = pose_stack.packed_block_types.active_block_types[block_type_index]
-    if block_type.properties.polymer.is_polymer:
-        raise ValueError(f"block {ligand_block} ({block_type.name}) is polymeric")
-    sidechain_blocks = validated_sidechain_blocks(
-        pose_stack, ligand_block, sidechain_blocks
-    )
-
-    fold_forest = FoldForest.reasonable_fold_forest(pose_stack)
-    _validate_ligand_root_jumps(pose_stack, ligand_block, fold_forest)
-    kin_module = PoseStackKinematicsModule(pose_stack, fold_forest)
-    kmd = kin_module.kmd
-    raw_dofs = _inverse_dofs(pose_stack, kin_module)
-    id_to_node = _forest_id_to_node(pose_stack, kmd.forest.id)
-
-    (
-        ligand_nodes,
-        torsion_atoms_host,
-        torsion_atoms,
-        child_central,
-        reverse_outer,
-        parent_nodes,
-        normal_fixed,
-    ) = _prepare_block_torsion_geometry(
-        pose_stack,
-        ligand_block,
-        block_type,
-        range(block_type.n_torsions),
-        kmd,
-        "ligand torsion",
-        id_to_node=id_to_node,
-    )
-
-    use_reversed = normal_fixed[0]
-    raw_atoms = torch.where(use_reversed, reverse_outer, child_central)
-    dof_types = torch.where(
-        use_reversed, int(BondDOFTypes.phi_p), int(BondDOFTypes.phi_c)
-    )
-    raw_nodes = ligand_nodes[:, raw_atoms]
-
-    bad_parent, bad_node, fixed_end = torch.stack(
-        (
-            ((kmd.forest.parent[raw_nodes] != parent_nodes) & use_reversed).any(),
-            (
-                (kmd.forest.doftype[raw_nodes] != int(NodeType.bond)) & use_reversed
-            ).any(),
-            (
-                kmd.keep_atom_fixed[raw_nodes, int(BondDOFTypes.phi_p)] & use_reversed
-            ).any(),
-        )
-    ).tolist()
-    if bad_parent:
-        raise ValueError(
-            "a reversed ligand torsion endpoint is not a child of its central atom"
-        )
-    if bad_node:
-        raise ValueError("a reversed ligand torsion controller is not a bond node")
-    if fixed_end:
-        raise ValueError("both ends of a ligand torsion are fixed by the fold forest")
-
-    raw_atoms = _resolve_ligand_ring_controllers(
-        block_type,
-        kmd,
-        ligand_nodes,
-        torsion_atoms_host,
-        raw_atoms,
-        child_central,
-        use_reversed,
-    )
-    pose_indices = torch.arange(
-        pose_stack.n_poses, dtype=torch.int64, device=pose_stack.device
-    )
-    mapping_metadata, offsets = _finalize_torsion_mappings(
-        pose_stack,
-        ligand_block,
-        kin_module,
-        raw_dofs,
-        ligand_nodes,
-        torsion_atoms,
-        raw_atoms,
-        dof_types,
-        pose_indices,
-        "two ligand torsions share the same raw DOF",
-    )
-    mappings = [
-        LigandTorsionDOF(
-            name=block_type.torsions[torsion_index].name,
-            torsion_index=torsion_index,
-            raw_atom=raw_atom,
-            dof_type=BondDOFTypes(dof_type),
-            sign=sign,
-            offset=offsets[:, torsion_index],
-        )
-        for torsion_index, (raw_atom, dof_type, sign) in enumerate(mapping_metadata)
+    ff = FoldForest.reasonable_fold_forest(ps)
+    e = ff.edges
+    active = np.arange(e.shape[1])[None] < ff.n_edges[:, None]
+    rj = active & (e[:, :, 0] == int(EdgeType.root_jump)) & (e[:, :, 2] == lb)
+    if np.any((counts := rj.sum(1)) != 1):
+        msg = f"ligand block {lb} must have exactly one root jump per pose; found "
+        raise ValueError(f"{msg}{counts.tolist()}")
+    del e, active, rj, counts
+    kin = _kin.PoseStackKinematicsModule(ps, ff)
+    raw_dofs, pidx = _inverse_dofs(ps, kin), _pose_indices(ps)
+    ctx = (ps, kin, raw_dofs, _forest_id_to_node(ps, kin.kmd.forest.id), pidx)
+    mappings = _resolve_block_torsions(ctx, lb, bt)
+    ch = _first_pose_children(kin.kmd.forest, ps.max_n_pose_atoms) if sc else None
+    sc_ms = [
+        m for b in sc for m in _resolve_block_torsions(ctx, b, ps.block_type(0, b), ch)
     ]
 
-    sidechain_mappings = _resolve_sidechain_torsions(
-        pose_stack, sidechain_blocks, kin_module, raw_dofs, id_to_node=id_to_node
-    )
+    def pp(v):
+        return torch.full_like(pidx, v)
 
-    move_map = MoveMap.from_pose_stack(pose_stack)
-    blocks = torch.full_like(pose_indices, ligand_block)
-    move_map.set_move_all_jump_dofs_for_root_jump(pose_indices, blocks, value=True)
-
-    def _enable_torsion_move(
-        block_ids, mapping, phi_c_setter, phi_c_index: int
-    ) -> None:
-        if mapping.dof_type == BondDOFTypes.phi_c:
-            phi_c_setter(
-                pose_indices,
-                block_ids,
-                torch.full_like(pose_indices, phi_c_index),
-                value=True,
-            )
+    mm, blks = MoveMap.from_pose_stack(ps), pp(lb)
+    mm.set_move_all_jump_dofs_for_root_jump(pidx, blks, value=True)
+    for m in (*mappings, *sc_ms):
+        is_sc = isinstance(m, SidechainTorsionDOF)
+        b = pp(m.block) if is_sc else blks
+        if m.dof_type != BondDOFTypes.phi_c:
+            fn = mm.set_move_atom_dof_for_blocks
+            args = (pp(m.raw_atom), pp(int(m.dof_type)))
+        elif is_sc:
+            fn, args = mm.set_move_sc_tor_for_blocks, (pp(m.sc_torsion_index),)
         else:
-            move_map.set_move_atom_dof_for_blocks(
-                pose_indices,
-                block_ids,
-                torch.full_like(pose_indices, mapping.raw_atom),
-                torch.full_like(pose_indices, int(mapping.dof_type)),
-                value=True,
-            )
-
-    for mapping in mappings:
-        _enable_torsion_move(
-            blocks,
-            mapping,
-            move_map.set_move_named_torsion_for_blocks,
-            mapping.torsion_index,
-        )
-    for mapping in sidechain_mappings:
-        _enable_torsion_move(
-            torch.full_like(pose_indices, mapping.block),
-            mapping,
-            move_map.set_move_sc_tor_for_blocks,
-            mapping.sc_torsion_index,
-        )
-
-    return LigandDockingDOFs(
-        fold_forest=fold_forest,
-        move_map=move_map,
-        ligand_block=ligand_block,
-        torsions=tuple(mappings),
-        sidechain_blocks=sidechain_blocks,
-        sidechain_torsions=sidechain_mappings,
-    )
+            fn, args = mm.set_move_named_torsion_for_blocks, (pp(m.torsion_index),)
+        fn(pidx, b, *args, value=True)
+    return LigandDockingDOFs(ff, mm, lb, tuple(mappings), sc, tuple(sc_ms))

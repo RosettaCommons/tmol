@@ -189,17 +189,13 @@ class EnergyTerm(ScoreTerm):
         return module
 
     @_reusable_setup
-    def _render_module(
-        self, pose_stack: PoseStack, module_cls, *, include_no_grad: bool
-    ):
+    def _render_module(self, pose_stack: PoseStack, module_cls):
         attrs, movable_slot = self._score_term_attributes_with_movable_blocks(
             pose_stack
         )
-        extra = (
-            {"score_only_in_no_grad": self.score_only_in_no_grad}
-            if include_no_grad
-            else {}
-        )
+        extra = {}
+        if module_cls is TermWholePoseScoringModule:
+            extra["score_only_in_no_grad"] = self.score_only_in_no_grad
         module = module_cls(
             self.class_name(),
             pose_stack,
@@ -216,19 +212,21 @@ class EnergyTerm(ScoreTerm):
             module._movable_blocks_slot = movable_slot
         return module
 
+    def _zero_module(self, pose_stack, max_n_blocks=None):
+        return ZeroTermPoseScoringModule(
+            self.class_name(),
+            len(self.score_types()),
+            pose_stack.n_poses,
+            pose_stack.device,
+            max_n_blocks,
+        )
+
     def render_whole_pose_scoring_module(
         self, pose_stack: PoseStack
     ) -> TermWholePoseScoringModule | ZeroTermPoseScoringModule:
         if self.pose_score_term_is_invariant_zero(pose_stack):
-            return ZeroTermPoseScoringModule(
-                self.class_name(),
-                len(self.score_types()),
-                pose_stack.n_poses,
-                pose_stack.device,
-            )
-        return self._render_module(
-            pose_stack, TermWholePoseScoringModule, include_no_grad=True
-        )
+            return self._zero_module(pose_stack)
+        return self._render_module(pose_stack, TermWholePoseScoringModule)
 
     def render_block_pair_scoring_module(
         self, pose_stack: PoseStack, *, interaction_only: bool = False
@@ -237,16 +235,8 @@ class EnergyTerm(ScoreTerm):
             interaction_only
             and self.block_pair_score_term_is_invariant_zero_off_diagonal(pose_stack)
         ):
-            return ZeroTermPoseScoringModule(
-                self.class_name(),
-                len(self.score_types()),
-                pose_stack.n_poses,
-                pose_stack.device,
-                pose_stack.max_n_blocks,
-            )
-        return self._render_module(
-            pose_stack, TermBlockPairScoringModule, include_no_grad=False
-        )
+            return self._zero_module(pose_stack, pose_stack.max_n_blocks)
+        return self._render_module(pose_stack, TermBlockPairScoringModule)
 
     @_reusable_setup
     def render_rotamer_scoring_module(

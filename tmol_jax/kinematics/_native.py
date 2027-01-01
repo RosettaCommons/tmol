@@ -7,7 +7,9 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from tmol_jax.score._native import cfunc, ffi_call, libraries, workspace_sizes
+from tmol_jax.score import _native as native
+
+_INVERSE = "tmol_inverse_kinematics"
 
 
 @partial(
@@ -15,16 +17,18 @@ from tmol_jax.score._native import cfunc, ffi_call, libraries, workspace_sizes
     static_argnames=("target", "outputs", "generations", "workspaces"),
 )
 def _execute_scan(arguments, *, target, outputs, generations, workspaces):
-    branches = {
-        platform: (
-            lambda *args, s=size: ffi_call(
-                target,
-                outputs + (jax.ShapeDtypeStruct((s,), np.uint8),),
-            )(*args, generations=np.asarray(generations, np.int32))[:-1]
-        )
-        for platform, size in workspaces
-    }
+    def scan(size, *args):
+        call = native.ffi_call(target, (*outputs, native._workspace_spec(size)))
+        return call(*args, generations=np.asarray(generations, np.int32))[:-1]
+
+    branches = {platform: partial(scan, size) for platform, size in workspaces}
     return jax.lax.platform_dependent(*arguments, **branches)
+
+
+def _inverse_outputs(coords):
+    count, dtype = coords.shape[0], coords.dtype
+    size = native.workspace_sizes(_INVERSE, (count,), dtype.itemsize * 8)[0]
+    return jax.ShapeDtypeStruct((count, 9), dtype), native._workspace_spec(size)
 
 
 def inverse_coordinates(coords, forest_arrays):
@@ -37,16 +41,11 @@ def inverse_coordinates(coords, forest_arrays):
         v.shape != (count,) or v.dtype != jnp.int32 for v in forest_arrays
     ):
         raise ValueError("kinematics requires five int32 arrays of length nodes")
-    target = "tmol_inverse_kinematics"
-    size = workspace_sizes(target, (count,), coords.dtype.itemsize * 8)[0]
-    outputs = (
-        jax.ShapeDtypeStruct((count, 9), coords.dtype),
-        jax.ShapeDtypeStruct((size,), np.uint8),
-    )
+    outputs = _inverse_outputs(coords)
 
     @jax.custom_jvp
     def initialize(x):
-        return ffi_call(target, outputs)(x, *forest_arrays)[0]
+        return native.ffi_call(_INVERSE, outputs)(x, *forest_arrays)[0]
 
     @initialize.defjvp
     def no_coordinate_derivative(primals, tangents):
@@ -90,7 +89,7 @@ def forward_coordinates(dofs, tree, forward, backward):
                     plat, count, gen_flat, x.dtype.itemsize * 8, derivative
                 ),
             )
-            for plat in libraries()
+            for plat in native.libraries()
         )
         return _execute_scan(
             (*residual, x, tree, nodes, scans),
@@ -100,21 +99,20 @@ def forward_coordinates(dofs, tree, forward, backward):
             workspaces=workspaces,
         )
 
+    def run_forward(x, indices):
+        return execute(x, *indices[:3], forward[2], False)
+
     @jax.custom_vjp
     def transform(x, indices):
-        return execute(x, indices[0], indices[1], indices[2], forward[2], False)[0]
+        return run_forward(x, indices)[0]
 
     def transform_forward(x, indices):
-        coords, hts = execute(x, indices[0], indices[1], indices[2], forward[2], False)
+        coords, hts = run_forward(x, indices)
         return coords, (x, hts, indices[0], indices[3], indices[4])
 
     def transform_backward(res, dcoords):
-        return (
-            execute(res[0], res[2], res[3], res[4], backward[2], True, dcoords, res[1])[
-                0
-            ],
-            None,
-        )
+        x, hts, *scan = res
+        return execute(x, *scan, backward[2], True, dcoords, hts)[0], None
 
     transform.defvjp(transform_forward, transform_backward)
     return transform(dofs, (tree, *forward[:2], *backward[:2]))
@@ -122,7 +120,7 @@ def forward_coordinates(dofs, tree, forward, backward):
 
 @lru_cache(maxsize=None)
 def _scan_workspace_size(platform, count, generations, bits, derivative):
-    query = cfunc(
+    query = native.cfunc(
         platform,
         "tmol_kinematic_scan_workspace_bytes",
         (

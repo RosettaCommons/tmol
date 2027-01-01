@@ -69,8 +69,7 @@ class RotamerGeneLibrary:
             generator=generator,
         )
         return torch.minimum(
-            (u * self.n_rotamers[None, :]).to(torch.int64),
-            self.n_rotamers[None, :] - 1,
+            (u * self.n_rotamers[None, :]).to(torch.int64), self.n_rotamers[None, :] - 1
         )
 
     def draw(
@@ -80,10 +79,7 @@ class RotamerGeneLibrary:
         return self._gather(self._sample_rotamers(n_genes, generator)).to(dtype)
 
     def substitute(
-        self,
-        genes: torch.Tensor,
-        group: torch.Tensor,
-        rotamer_index: torch.Tensor,
+        self, genes: torch.Tensor, group: torch.Tensor, rotamer_index: torch.Tensor
     ) -> torch.Tensor:
         """Replace one residue's chis per candidate, leaving the rest alone."""
         n_sc = self.n_sidechain_columns
@@ -148,9 +144,7 @@ def _rotamer_chis(
         device=pose_stack.device,
     )
     blocks = torch.as_tensor(
-        list(docking_dofs.sidechain_blocks),
-        dtype=torch.int64,
-        device=pose_stack.device,
+        list(docking_dofs.sidechain_blocks), dtype=torch.int64, device=pose_stack.device
     )
     mask[:, blocks] = True
     task.disable_packing_by_block_mask(~mask)

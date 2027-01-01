@@ -14,6 +14,33 @@ from tmol_core.chemical.icoor_tree import _vertex_angle
 
 logger = logging.getLogger(__name__)
 
+# C-O <= 1.36 A indicates double/delocalized rather than hydroxyl; planar sp2 sum >= 355 deg.
+_CARBOXYL_CO_MAX = 1.36
+_SP2_ANGLE_SUM_MIN = 355.0
+
+_DELOCALIZED_VALENCE = {"P": 5, "S": 6, "C": 4, "N": 4}
+_DELOCALIZED_ANION = {"O": -1, "S": -1, "N": 0}
+_NEUTRAL_VALENCE = {"N": 3, "O": 2, "P": 5, "S": 6, "C": 4}
+_OXYACID_CENTER_VALENCES = {"C": (4,), "P": (3, 5), "S": (2, 4, 6)}
+_INTEGER_BOND_ORDER = {
+    int(struc.BondType.SINGLE): 1,
+    int(struc.BondType.DOUBLE): 2,
+    int(struc.BondType.TRIPLE): 3,
+}
+
+
+def _bond_pair(bond: Chem.Bond) -> frozenset[int]:
+    return frozenset((bond.GetBeginAtomIdx(), bond.GetEndAtomIdx()))
+
+
+def _atom_pos(conf: Chem.Conformer, idx: int) -> np.ndarray:
+    return np.asarray(conf.GetAtomPosition(idx))
+
+
+def _valence_excess(atom: Chem.Atom, used: float) -> int:
+    neutral = _NEUTRAL_VALENCE.get(atom.GetSymbol())
+    return 0 if neutral is None else int(used - neutral)
+
 
 def _fit_missing_coordinates(graph, missing, ideal, observed):
     """Fit each missing fragment to nearby atoms, leaving supplied positions alone."""
@@ -21,8 +48,7 @@ def _fit_missing_coordinates(graph, missing, ideal, observed):
         return None
     placed = {}
     for group in nx.connected_components(graph.subgraph(missing)):
-        fitted = _fit_fragment(graph, group, ideal, observed)
-        if fitted is None:
+        if (fitted := _fit_fragment(graph, group, ideal, observed)) is None:
             return None
         placed.update(fitted)
     return placed
@@ -43,8 +69,7 @@ def _fit_fragment(graph, group, ideal, observed):
         target = np.array([observed[n] for n in anchors])
         if not np.isfinite(target).all():
             return None
-        # Pin a single attachment so differences in the observed geometry
-        # cannot stretch the new bond. Otherwise fit by least squares.
+        # Pin a single attachment so observed geometry differences do not stretch the bond.
         if len(attachments) == 1:
             src, dst = source[0], target[0]
         else:
@@ -52,38 +77,20 @@ def _fit_fragment(graph, group, ideal, observed):
         u, s, vt = np.linalg.svd((source - src).T @ (target - dst))
         if s[1] <= s[0] * np.finfo(s.dtype).eps:
             continue
-        d = np.sign(np.linalg.det(vt.T @ u.T))
-        rotation = vt.T @ np.diag([1.0, 1.0, d]) @ u.T
+        rotation = vt.T @ np.diag([1.0, 1.0, np.sign(np.linalg.det(vt.T @ u.T))]) @ u.T
         return {n: (ideal[n] - src) @ rotation.T + dst for n in group}
     return None
 
 
-# Below this, a C-O bond reads as double/delocalized rather than a hydroxyl
-# single bond (carboxylate ~1.25 A, C=O ~1.21, C-OH ~1.31, diol C-O ~1.41).
-_CARBOXYL_CO_MAX = 1.36
-# Sum of the three bond angles at an sp2 (planar) carbon is 360; sp3 ~328.5.
-_SP2_ANGLE_SUM_MIN = 355.0
-
-
-# Valence a delocalized center fills, and the charge its singly-bonded,
-# unprotonated terminal neighbours carry.
-_DELOCALIZED_VALENCE = {"P": 5, "S": 6, "C": 4, "N": 4}
-_DELOCALIZED_ANION = {"O": -1, "S": -1, "N": 0}
-# Bonds a neutral atom of each element carries.
-_NEUTRAL_VALENCE = {"N": 3, "O": 2, "P": 5, "S": 6, "C": 4}
-
-
-def _delocalized_neighbors(mol, center, delocalized_bonds):
+def _delocalized_neighbors(center, delocalized_bonds):
     """Neighbors sharing a delocalized bond with ``center`` only, ring or not (3GE7)."""
-    neighbors = []
+    cid, neighbors = center.GetIdx(), []
     for atom in center.GetNeighbors():
-        pair = frozenset((center.GetIdx(), atom.GetIdx()))
-        if pair not in delocalized_bonds:
+        aid = atom.GetIdx()
+        if frozenset((cid, aid)) not in delocalized_bonds:
             continue
         if any(
-            frozenset((bond.GetBeginAtomIdx(), bond.GetEndAtomIdx()))
-            in delocalized_bonds
-            and center.GetIdx() not in (bond.GetBeginAtomIdx(), bond.GetEndAtomIdx())
+            _bond_pair(bond) in delocalized_bonds and bond.GetOtherAtomIdx(aid) != cid
             for bond in atom.GetBonds()
         ):
             return []
@@ -91,105 +98,79 @@ def _delocalized_neighbors(mol, center, delocalized_bonds):
     return neighbors
 
 
-def _localize(center, neighbors, n_double, conformer, charge, charges, synthesized):
-    """Write ``n_double`` X=Y plus single bonds, charging the unprotonated remainder.
-
-    Atoms in ``charges`` (declared) keep their charge; every charge written here
-    is recorded in ``synthesized``, so a caller can compare the net it declared.
-    """
-    if conformer is not None:
-        origin = np.asarray(conformer.GetAtomPosition(center.GetIdx()))
+def _localize(center, neighbors, n_double, conf, charge, charges, synthesized):
+    """Write ``n_double`` X=Y plus single bonds, charging the unprotonated remainder."""
+    cid = center.GetIdx()
+    if conf is not None:
+        origin = _atom_pos(conf, cid)
         neighbors = sorted(
             neighbors,
-            key=lambda a: float(
-                np.linalg.norm(
-                    np.asarray(conformer.GetAtomPosition(a.GetIdx())) - origin
-                )
-            ),
+            key=lambda a: float(np.linalg.norm(_atom_pos(conf, a.GetIdx()) - origin)),
         )
     center.SetIsAromatic(False)
 
-    def protonated(atom):
-        """Whether the file drew a hydrogen atom on this neighbour."""
-        return any(n.GetAtomicNum() == 1 for n in atom.GetNeighbors())
-
-    def terminal(atom):
-        """Whether this neighbour hangs off the center by its only heavy bond."""
-        return sum(1 for n in atom.GetNeighbors() if n.GetAtomicNum() != 1) <= 1
-
     def demanded_charge(atom, order):
-        """The charge the drawn bonds demand of this neighbour at that order."""
-        neutral = _NEUTRAL_VALENCE.get(atom.GetSymbol())
-        if neutral is None:
+        if (neutral := _NEUTRAL_VALENCE.get(atom.GetSymbol())) is None:
             return 0
+        aid = atom.GetIdx()
         used = order + sum(
-            bond.GetBondTypeAsDouble()
-            for bond in atom.GetBonds()
-            if bond.GetOtherAtomIdx(atom.GetIdx()) != center.GetIdx()
-            and bond.GetBondType() != Chem.BondType.AROMATIC
+            b.GetBondTypeAsDouble()
+            for b in atom.GetBonds()
+            if b.GetOtherAtomIdx(aid) != cid
+            and b.GetBondType() != Chem.BondType.AROMATIC
         )
         return int(used - neutral)
 
     def wants_double(atom):
-        """Whether a double bond fits this neighbour's declared charge or neutrality."""
+        need = demanded_charge(atom, 2)
         declared = charges.get(atom.GetIdx())
-        if declared is not None:
-            return declared == demanded_charge(atom, 2)
-        return demanded_charge(atom, 2) <= 0
+        return need <= 0 if declared is None else declared == need
 
-    # An uncharged guanidinium has no neutral option, so the geometry decides; a
-    # declaration no arrangement fits is left unsanitizable for the fallback reader.
-    undeclared = [atom for atom in neighbors if atom.GetIdx() not in charges]
+    # Uncharged guanidinium has no neutral option, so geometry decides.
+    undeclared = [a for a in neighbors if a.GetIdx() not in charges]
     eligible = [a for a in neighbors if wants_double(a)] or undeclared or neighbors
-    n_double = min(n_double, len(eligible))
-    doubled = set(atom.GetIdx() for atom in eligible[:n_double])
+    doubled = {a.GetIdx() for a in eligible[:n_double]}
 
+    mol = center.GetOwningMol()
     for atom in neighbors:
-        bond = center.GetOwningMol().GetBondBetweenAtoms(center.GetIdx(), atom.GetIdx())
+        aid = atom.GetIdx()
+        bond = mol.GetBondBetweenAtoms(cid, aid)
         bond.SetIsAromatic(False)
         atom.SetIsAromatic(False)
-        double = atom.GetIdx() in doubled
+        double = aid in doubled
         bond.SetBondType(Chem.BondType.DOUBLE if double else Chem.BondType.SINGLE)
-        if atom.GetIdx() in charges:
+        if aid in charges:
             continue
-        if protonated(atom):
-            assigned = demanded_charge(atom, 2 if double else 1)
-        elif double or not terminal(atom):
-            assigned = 0
-        else:
-            assigned = charge
+        nbrs = atom.GetNeighbors()
+        assigned = (
+            demanded_charge(atom, 2 if double else 1)
+            if any(n.GetAtomicNum() == 1 for n in nbrs)
+            else (0 if double or len(nbrs) > 1 else charge)
+        )
         atom.SetFormalCharge(assigned)
-        synthesized[atom.GetIdx()] = assigned
+        synthesized[aid] = assigned
 
-    if center.GetIdx() not in charges:
-        # the center holds what its rewritten bonds demand (a nitro N is +1)
+    if cid not in charges:
         center.UpdatePropertyCache(strict=False)
         used = (
-            sum(bond.GetBondTypeAsDouble() for bond in center.GetBonds())
+            sum(b.GetBondTypeAsDouble() for b in center.GetBonds())
             + center.GetTotalNumHs()
         )
-        neutral = _NEUTRAL_VALENCE.get(center.GetSymbol())
-        assigned = int(used - neutral) if neutral is not None else 0
+        assigned = _valence_excess(center, used)
         center.SetFormalCharge(assigned)
         if assigned:
-            synthesized[center.GetIdx()] = assigned
+            synthesized[cid] = assigned
 
 
 def _infer_oxyacid_bonds(mol, charges, delocalized_bonds, synthesized=None):
-    """Localize delocalized bonds: Tripos ``ar``, or orders geometry or valence refute.
-
-    Such bonds joining a center to neighbours with no other one describe a
-    delocalized group (carboxylate, phosphonate, sulfonate, nitro, amidine,
-    guanidine), which has no Kekule structure as written. Each center gets its
-    valence's double bonds, on the neighbours whose declared charge and hydrogens
-    fit one, shortest first, and charges by valence.
-    """
+    """Localize delocalized bonds (carboxylate, phosphonate, sulfonate, nitro, amidine)."""
     synthesized = {} if synthesized is None else synthesized
     mol.UpdatePropertyCache(strict=False)
     if not delocalized_bonds:
         return
+    conf = mol.GetConformer() if mol.GetNumConformers() else None
     for center in mol.GetAtoms():
-        neighbors = _delocalized_neighbors(mol, center, delocalized_bonds)
+        neighbors = _delocalized_neighbors(center, delocalized_bonds)
         if len(neighbors) < 2 or len({a.GetSymbol() for a in neighbors}) != 1:
             continue
         anion = _DELOCALIZED_ANION.get(neighbors[0].GetSymbol())
@@ -197,85 +178,73 @@ def _infer_oxyacid_bonds(mol, charges, delocalized_bonds, synthesized=None):
         if anion is None or valence is None:
             continue
         spent = sum(
-            bond.GetBondTypeAsDouble()
-            for bond in center.GetBonds()
-            if frozenset((bond.GetBeginAtomIdx(), bond.GetEndAtomIdx()))
-            not in delocalized_bonds
+            b.GetBondTypeAsDouble()
+            for b in center.GetBonds()
+            if _bond_pair(b) not in delocalized_bonds
         )
         n_double = int(valence - spent - len(neighbors))
-        if not 0 < n_double <= len(neighbors):
-            continue
-        conformer = mol.GetConformer() if mol.GetNumConformers() else None
-        _localize(center, neighbors, n_double, conformer, anion, charges, synthesized)
+        if 0 < n_double <= len(neighbors):
+            _localize(center, neighbors, n_double, conf, anion, charges, synthesized)
     mol.UpdatePropertyCache(strict=False)
 
 
-def _sp2_angle_sum(
-    conf: Chem.Conformer, center: int, neighbors: list[int]
-) -> float | None:
-    """Sum of the three bond angles at ``center`` (deg); None if degenerate."""
-    pos = conf.GetPositions()
-    norms = np.linalg.norm(pos[neighbors] - pos[center], axis=1)
-    if not np.all(np.isfinite(norms) & (norms > 0)):
-        return None
-    return sum(
-        np.degrees(_vertex_angle(pos[i], pos[center], pos[j]))
-        for i, j in combinations(neighbors, 2)
-    )
-
-
 def _infer_carboxylate_bonds(rw: Chem.RWMol, conf: Chem.Conformer) -> int:
-    """Localize each planar carbon with two short terminal C-O bonds as a carboxylate,
-    whatever orders the input gives (PDBbind v2020 2XEJ); returns the count."""
+    """Localize planar carbons with two short terminal C-O bonds as carboxylates."""
     delocalized = set()
     for atom in rw.GetAtoms():
         if atom.GetAtomicNum() != 6 or atom.GetDegree() != 3:
             continue
-        c = atom.GetIdx()
-        term_os = [
-            nb.GetIdx()
-            for nb in atom.GetNeighbors()
+        c, nbrs = atom.GetIdx(), atom.GetNeighbors()
+        term_k = [
+            k
+            for k, nb in enumerate(nbrs)
             if nb.GetAtomicNum() == 8 and nb.GetDegree() == 1
         ]
-        if len(term_os) != 2:
+        if len(term_k) != 2:
             continue
-        cpos = np.asarray(conf.GetAtomPosition(c))
-        co_dists = [
-            float(np.linalg.norm(np.asarray(conf.GetAtomPosition(o)) - cpos))
-            for o in term_os
-        ]
-        if not all(0 < d <= _CARBOXYL_CO_MAX for d in co_dists):
-            continue
-        nbrs = [nb.GetIdx() for nb in atom.GetNeighbors()]
-        angle_sum = _sp2_angle_sum(conf, c, nbrs)
-        if angle_sum is None or angle_sum < _SP2_ANGLE_SUM_MIN:
-            continue
-        delocalized.update(frozenset((c, o)) for o in term_os)
-        logger.info("inferring COO- from geometry (carbon atom idx %d)", c)
+        cpos, npos = _atom_pos(conf, c), [None, None, None]
+        for k in term_k:
+            p = _atom_pos(conf, nbrs[k].GetIdx())
+            if not (0 < float(np.linalg.norm(p - cpos)) <= _CARBOXYL_CO_MAX):
+                break
+            npos[k] = p
+        else:
+            other_k = 3 - term_k[0] - term_k[1]
+            p = _atom_pos(conf, nbrs[other_k].GetIdx())
+            if not (np.isfinite(d := float(np.linalg.norm(p - cpos))) and d > 0):
+                continue
+            npos[other_k] = p
+            if (
+                sum(
+                    np.degrees(_vertex_angle(npos[i], cpos, npos[j]))
+                    for i, j in combinations(range(3), 2)
+                )
+                < _SP2_ANGLE_SUM_MIN
+            ):
+                continue
+            delocalized.update(frozenset((c, nbrs[k].GetIdx())) for k in term_k)
+            logger.info("inferring COO- from geometry (carbon atom idx %d)", c)
     if delocalized:
         _infer_oxyacid_bonds(rw, {}, delocalized)
     return len(delocalized) // 2
 
 
 def _localize_overvalent_centers(mol: Chem.Mol) -> None:
-    """Localize the double bonds to terminal atoms that put a center past its valence.
-
-    CCD R6R writes its nitro group N(=O)=O; the group becomes N(=O)[O-] with N+.
-    """
+    """Localize terminal double bonds that put a center past its valence (e.g. N(=O)=O)."""
     delocalized = set()
     for atom in mol.GetAtoms():
+        if (most := _DELOCALIZED_VALENCE.get(atom.GetSymbol())) is None:
+            continue
+        bonds = atom.GetBonds()
         doubles = [
             b
-            for b in atom.GetBonds()
+            for b in bonds
             if b.GetBondType() == Chem.BondType.DOUBLE
             and b.GetOtherAtom(atom).GetDegree() == 1
         ]
-        most = _DELOCALIZED_VALENCE.get(atom.GetSymbol())
-        valence = sum(b.GetBondTypeAsDouble() for b in atom.GetBonds())
-        if len(doubles) > 1 and most is not None and valence > most:
-            delocalized.update(
-                frozenset((b.GetBeginAtomIdx(), b.GetEndAtomIdx())) for b in doubles
-            )
+        if len(doubles) > 1 and sum(b.GetBondTypeAsDouble() for b in bonds) > most:
+            delocalized.update(_bond_pair(b) for b in doubles)
+        del bonds, doubles
     if delocalized:
         _infer_oxyacid_bonds(mol, {}, delocalized)
 
@@ -292,8 +261,7 @@ def _correct_carboxylate_bond_orders(mol: Chem.Mol) -> Chem.Mol:
 
 def _normalize_radical_oxygens(mol: Chem.Mol) -> Chem.Mol:
     """Restore formal charge on bare radical oxygens (DUD-style ``[O]``)."""
-    rw = Chem.RWMol(mol)
-    changed = False
+    rw, changed = Chem.RWMol(mol), False
     for atom in rw.GetAtoms():
         if (
             atom.GetSymbol() == "O"
@@ -311,10 +279,7 @@ def _normalize_radical_oxygens(mol: Chem.Mol) -> Chem.Mol:
 
 
 def _misplaced_hydrogens(atom: Chem.Atom, valence: int) -> list[int]:
-    """Hydrogens to drop from a neutral atom whose valence its element cannot take.
-
-    The fewest whose removal reaches an allowed valence; none if no count does.
-    """
+    """Fewest hydrogens whose removal brings an overvalent neutral atom to an allowed valence."""
     allowed = [
         v for v in Chem.GetPeriodicTable().GetValenceList(atom.GetAtomicNum()) if v >= 0
     ]
@@ -336,23 +301,17 @@ def _misplaced_hydrogens(atom: Chem.Atom, valence: int) -> list[int]:
 
 
 def _remove_misplaced_hydrogens(mol: Chem.Mol) -> Chem.Mol:
-    """Drop hydrogens that leave a neutral atom at a valence its element cannot take.
-
-    Only where dropping some of them reaches an allowed valence; the
-    protonation state is assigned afresh later (PDBbind 3OPR draws its
-    sulfinate's proton on S). Atoms with aromatic bonds are left alone.
-    """
-    rw = Chem.RWMol(mol)
-    drop = []
+    """Drop hydrogens leaving a neutral non-aromatic atom at a disallowed valence."""
+    rw, drop = Chem.RWMol(mol), []
     for atom in rw.GetAtoms():
         bonds = atom.GetBonds()
         if atom.GetAtomicNum() == 1 or any(
             b.GetBondType() == Chem.BondType.AROMATIC for b in bonds
         ):
             continue
-        valence = int(round(sum(b.GetBondTypeAsDouble() for b in bonds)))
-        misplaced = _misplaced_hydrogens(atom, valence)
-        if misplaced:
+        if misplaced := _misplaced_hydrogens(
+            atom, int(round(sum(b.GetBondTypeAsDouble() for b in bonds)))
+        ):
             drop.extend(misplaced)
             atom.SetChiralTag(Chem.ChiralType.CHI_UNSPECIFIED)
     if not drop:
@@ -362,107 +321,72 @@ def _remove_misplaced_hydrogens(mol: Chem.Mol) -> Chem.Mol:
     return rw.GetMol()
 
 
-# Valences a neutral oxyacid center takes, lowest (octet) first.
-_OXYACID_CENTER_VALENCES = {"C": (4,), "P": (3, 5), "S": (2, 4, 6)}
-_INTEGER_BOND_ORDER = {
-    int(struc.BondType.SINGLE): 1,
-    int(struc.BondType.DOUBLE): 2,
-    int(struc.BondType.TRIPLE): 3,
-}
-
-
 def _deprotonate_overprotonated_oxyacids(
     atom_array: struc.AtomArray,
 ) -> tuple[struc.AtomArray, frozenset[frozenset[str]]]:
-    """Strip the hydrogens of oxyacid groups drawn with more protons than any acid holds.
-
-    A C, P or S center is over-protonated when a terminal oxygen carries H on a
-    double bond, or when protonated terminal oxygens leave the center short of
-    the smallest neutral valence its coordination allows (P(OH)3 on a phosphate
-    ester). Every terminal oxygen of such a center loses its H, and its shortest
-    single bonds to them become double until that valence is reached, leaving the
-    protonation state to be assigned afresh.
-
-    Returns the repaired copy and the atom-name pairs whose bonds became double.
-    """
-    bonds = atom_array.bonds
-    if bonds is None:
+    """Strip protons from over-protonated C/P/S oxyacids and promote shortest C/P/S-O bonds."""
+    if atom_array.bonds is None:
         return atom_array, frozenset()
-    elements = [str(e) for e in atom_array.element]
-    neighbors = [dict() for _ in range(len(atom_array))]
-    for i, j, kind in bonds.as_array():
-        order = _INTEGER_BOND_ORDER.get(int(kind))
-        neighbors[i][j] = order
-        neighbors[j][i] = order
-
-    def heavy(index):
-        return [n for n in neighbors[index] if elements[n] not in ("H", "D")]
-
-    def hydrogens(index):
-        return [n for n in neighbors[index] if elements[n] in ("H", "D")]
+    el = [str(element) for element in atom_array.element]
+    neighbors = [{} for _ in range(len(atom_array))]
+    for i, j, kind in atom_array.bonds.as_array():
+        neighbors[i][j] = neighbors[j][i] = _INTEGER_BOND_ORDER.get(int(kind))
 
     stripped, promoted = set(), []
-    for center, element in enumerate(elements):
-        valences = _OXYACID_CENTER_VALENCES.get(element)
-        if valences is None or None in neighbors[center].values():
+    for c, element in enumerate(el):
+        valences, nbrs = _OXYACID_CENTER_VALENCES.get(element), neighbors[c]
+        if valences is None or None in nbrs.values():
             continue
         terminal = [
-            n for n in heavy(center) if elements[n] == "O" and heavy(n) == [center]
+            n
+            for n in nbrs
+            if el[n] == "O"
+            and [m for m in neighbors[n] if el[m] not in ("H", "D")] == [c]
         ]
-        protonated = [n for n in terminal if hydrogens(n)]
-        if not protonated:
+        if not (protonated := [n for n in terminal if len(neighbors[n]) > 1]):
             continue
-        # all-single bonding never exceeds the octet valence (no sulfuranes)
-        coordination = len(neighbors[center])
+        coord = len(nbrs)
         target = next(
-            (
-                v
-                for v in valences
-                if v > coordination or v == coordination <= valences[0]
-            ),
-            None,
+            (v for v in valences if v > coord or v == coord <= valences[0]), None
         )
         if target is None:
             continue
-        deficit = target - sum(neighbors[center].values())
-        oxonium = any(neighbors[center][n] == 2 for n in protonated)
-        if deficit <= 0 and not oxonium:
+        deficit = target - sum(nbrs.values())
+        if deficit <= 0 and not any(nbrs[n] == 2 for n in protonated):
             continue
         singles = sorted(
-            (n for n in terminal if neighbors[center][n] == 1),
-            key=lambda n: np.linalg.norm(
-                atom_array.coord[n] - atom_array.coord[center]
-            ),
+            (n for n in terminal if nbrs[n] == 1),
+            key=lambda n: np.linalg.norm(atom_array.coord[n] - atom_array.coord[c]),
         )
         if deficit > len(singles):
             continue
         logger.warning(
             "%s %s: terminal oxygens carry more protons than any oxyacid holds; "
             "removing them so protonation is assigned afresh",
-            atom_array.res_name[center],
-            atom_array.atom_name[center],
+            atom_array.res_name[c],
+            atom_array.atom_name[c],
         )
-        for n in terminal:
-            stripped.update(hydrogens(n))
-        promoted.extend((center, n) for n in singles[: max(deficit, 0)])
+        stripped.update(m for n in protonated for m in neighbors[n] if m != c)
+        promoted.extend((c, n) for n in singles[: max(deficit, 0)])
 
     if not stripped:
         return atom_array, frozenset()
     repaired = atom_array.copy()
-    for center, oxygen in promoted:
-        repaired.bonds.remove_bond(center, oxygen)
-        repaired.bonds.add_bond(center, oxygen, struc.BondType.DOUBLE)
+    for c, o in promoted:
+        repaired.bonds.remove_bond(c, o)
+        repaired.bonds.add_bond(c, o, struc.BondType.DOUBLE)
     if "charge" in repaired.get_annotation_categories():
-        for center, _ in promoted:
-            repaired.charge[center] = 0
-        for h in stripped:
-            for oxygen in neighbors[h]:
-                repaired.charge[oxygen] = 0
+        repaired.charge[
+            [
+                *(c for c, _ in promoted),
+                *(o for x in stripped for o in neighbors[x]),
+            ]
+        ] = 0
     keep = np.ones(len(repaired), dtype=bool)
     keep[sorted(stripped)] = False
-    names = atom_array.atom_name
     return repaired[keep], frozenset(
-        frozenset((str(names[c]), str(names[o]))) for c, o in promoted
+        frozenset((str(atom_array.atom_name[c]), str(atom_array.atom_name[o])))
+        for c, o in promoted
     )
 
 
@@ -480,40 +404,31 @@ def _sanitized(rw: Chem.RWMol, mol: Chem.Mol, failure: str) -> Chem.Mol:
 def _get_absent_substitution_leaving_groups(
     template: struc.AtomArray, residue: struc.AtomArray, connection_atoms: set[str]
 ) -> dict[str, tuple[str, ...]]:
-    """{site: unobserved terminal O/N branch} an extra bond at a template carbonyl C or
-    phosphoryl P displaces; resolved atoms and ambiguous alternatives are kept."""
+    """{site: unobserved terminal O/N branch} displaced by an extra bond at carbonyl C or phosphoryl P."""
     if template.bonds is None or not connection_atoms:
         return {}
     observed = set(residue.atom_name[np.isfinite(residue.coord).all(axis=-1)])
+    el, names = template.element, template.atom_name
+    single, double = int(struc.BondType.SINGLE), int(struc.BondType.DOUBLE)
     result = {}
     for index in np.flatnonzero(
-        np.isin(template.element, ("C", "P"))
-        & np.isin(template.atom_name, list(connection_atoms))
+        np.isin(el, ("C", "P")) & np.isin(names, list(connection_atoms))
     ):
         neighbors, orders = template.bonds.get_bonds(index)
-        if not np.any(
-            (template.element[neighbors] == "O")
-            & (orders == int(struc.BondType.DOUBLE))
-        ):
+        if not np.any((el[neighbors] == "O") & (orders == double)):
             continue
         candidates = []
-        for neighbor, order in zip(neighbors, orders, strict=True):
-            if order != int(struc.BondType.SINGLE) or template.element[
-                neighbor
-            ] not in ("N", "O"):
+        for nb, order in zip(neighbors, orders, strict=True):
+            if order != single or el[nb] not in ("N", "O"):
                 continue
-            branch, _ = template.bonds.get_bonds(neighbor)
-            if any(
-                i != index and template.element[i] not in HYDROGEN_LIKE_SYMBOLS
-                for i in branch
-            ):
+            nb_nbrs = template.bonds.get_bonds(nb)[0]
+            if any(i != index and el[i] not in HYDROGEN_LIKE_SYMBOLS for i in nb_nbrs):
                 continue
             group = tuple(
-                str(template.atom_name[i])
-                for i in (neighbor, *(i for i in branch if i != index))
+                str(names[i]) for i in (nb, *(i for i in nb_nbrs if i != index))
             )
             if observed.isdisjoint(group):
                 candidates.append(group)
         if len(candidates) == 1:
-            result[str(template.atom_name[index])] = candidates[0]
+            result[str(names[index])] = candidates[0]
     return result

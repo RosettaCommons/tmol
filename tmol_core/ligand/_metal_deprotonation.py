@@ -1,10 +1,4 @@
-"""A ligand donor that binds a metal as its conjugate base: its type and charges.
-
-A sulfonamide, hydroxamate or thiol coordinates as its anion, so the bond that
-declares the coordination also removes a hydrogen. The atom type that form takes
-comes from the ligand typer. Charge changes use the whole bound topology, with
-validated MMFF94 charges or the existing EEM model on reference coordinates.
-"""
+"""A ligand donor that binds a metal as its conjugate base: its type and charges."""
 
 import logging
 import math
@@ -18,8 +12,6 @@ from tmol_core.chemical import (
 )
 
 logger = logging.getLogger(__name__)
-
-# A charge shift below this is MMFF94 round-off, not a change worth a row.
 _CHARGE_TOLERANCE = 1e-6
 
 
@@ -36,18 +28,16 @@ def _eem_partial_charges(mol):
 
 
 def _deprotonating_donors(restype, atom_types):
-    """{donor atom: the hydrogen it gives up} for every such donor of a residue."""
+    """{donor atom: leaving hydrogen} for every deprotonating donor of a residue."""
     by_name = {t.name: t for t in atom_types}
-    found = {}
-    for atom in restype.atoms:
-        hydrogen = _metal_leaving_hydrogen(restype, atom.name, by_name)
-        if hydrogen is not None:
-            found[atom.name] = hydrogen
-    return found
+    return {
+        a.name: h
+        for a in restype.atoms
+        if (h := _metal_leaving_hydrogen(restype, a.name, by_name)) is not None
+    }
 
 
 def _molecule(restype, atom_types, omit=frozenset()):
-    """The residue as a molecule, and the atom name behind each molecule atom."""
     from tmol_core.ligand._block_type_smiles import _mol_from_block_type
 
     mol, source = _mol_from_block_type(
@@ -61,17 +51,13 @@ def _metal_bound_type(restype, atom_types, atom, hydrogen):
     from tmol_core.ligand._atom_typing import _assign_tmol_atom_types
 
     mol, names = _molecule(restype, atom_types, omit=frozenset((hydrogen,)))
-    typed = {t.index: t.atom_type for t in _assign_tmol_atom_types(mol)}
-    return typed[names.index(atom)]
+    return {t.index: t.atom_type for t in _assign_tmol_atom_types(mol)}[
+        names.index(atom)
+    ]
 
 
 def _deprotonated_charges(restype, atom_types, base_charges, donors):
-    """Charge the joint state and preserve the supplied charge offsets.
-
-    Use one charge model for both states. When MMFF cannot represent either
-    state, use the existing EEM model on the same residue reference geometry.
-    The supplied charge of each departing H belongs to its donor after removal.
-    """
+    """Charge the joint state and preserve supplied charge offsets."""
     from rdkit import Chem
     from tmol_core.ligand._rdkit_backend import _usable
 
@@ -88,14 +74,14 @@ def _deprotonated_charges(restype, atom_types, base_charges, donors):
 
         refined = cached_refined_from_raw(restype, copy_derived=False)
         coords = {
-            atom.name: refined.ideal_coords[refined.icoors_index[atom.name]]
-            for atom in refined.atoms
+            a.name: refined.ideal_coords[refined.icoors_index[a.name]]
+            for a in refined.atoms
         }
         for mol, atom_names in ((neutral, names), (anion, kept)):
-            conformer = Chem.Conformer(mol.GetNumAtoms())
-            for index, name in enumerate(atom_names):
-                conformer.SetAtomPosition(index, [float(v) for v in coords[name]])
-            mol.AddConformer(conformer, assignId=True)
+            conf = Chem.Conformer(mol.GetNumAtoms())
+            for idx, name in enumerate(atom_names):
+                conf.SetAtomPosition(idx, [float(v) for v in coords[name]])
+            mol.AddConformer(conf, assignId=True)
         before, after = _eem_partial_charges(neutral), _eem_partial_charges(anion)
         if not _usable(before, neutral) or not _usable(after, anion):
             raise ValueError(
@@ -107,14 +93,12 @@ def _deprotonated_charges(restype, atom_types, base_charges, donors):
             "represent their formal charges; EEM and MMFF94 are different models",
             restype.name,
         )
-    neutral_charge = dict(zip(names, before))
-    result = {
-        name: charge for name, charge in base_charges.items() if name not in removed
-    }
-    for name, charge in zip(kept, after):
-        result[name] += charge - neutral_charge[name]
-    for donor, hydrogen in donors.items():
-        result[donor] += base_charges[hydrogen] - neutral_charge[hydrogen]
+    neutral_q = dict(zip(names, before))
+    result = {n: q for n, q in base_charges.items() if n not in removed}
+    for name, q in zip(kept, after):
+        result[name] += q - neutral_q[name]
+    for donor, h in donors.items():
+        result[donor] += base_charges[h] - neutral_q[h]
     target = sum(base_charges.values()) - len(removed)
     if not all(math.isfinite(q) for q in result.values()) or not math.isclose(
         sum(result.values()), target, rel_tol=0, abs_tol=1e-5
@@ -126,10 +110,10 @@ def _deprotonated_charges(restype, atom_types, base_charges, donors):
 def _metal_deprotonation_charges(restype, atom_types, base_charges):
     """Sparse single-donor charge rows; combined states are resolved on demand."""
     rows = {}
-    for atom, hydrogen in _deprotonating_donors(restype, atom_types).items():
+    for atom, h in _deprotonating_donors(restype, atom_types).items():
         try:
             charges = _deprotonated_charges(
-                restype, atom_types, base_charges, {atom: hydrogen}
+                restype, atom_types, base_charges, {atom: h}
             )
         except (ValueError, RuntimeError) as error:
             logger.warning(
@@ -137,108 +121,83 @@ def _metal_deprotonation_charges(restype, atom_types, base_charges):
             )
             continue
         shifted = {
-            name: charge
-            for name, charge in charges.items()
-            if abs(charge - base_charges[name]) > _CHARGE_TOLERANCE
+            n: q
+            for n, q in charges.items()
+            if abs(q - base_charges[n]) > _CHARGE_TOLERANCE
         }
         for n_metals in range(1, MAX_DEPROTONATED_BRIDGE + 1):
-            patch = _metal_donor_connections(atom, n_metals)[-1]
-            rows[f"{restype.name}:{patch}"] = shifted
+            rows[f"{restype.name}:{_metal_donor_connections(atom, n_metals)[-1]}"] = (
+                shifted
+            )
     return rows
 
 
-def _metal_bound_charges(block_type, chem_db, residue_charges, resolve_charges):
-    """Resolve coupled donors and missing single-donor rows on demand.
+def _has_variant(residue_charges, tags):
+    return any(t in v for t in tags for v in residue_charges.values())
 
-    Complete explicit compound rows take precedence. Customized single-donor
-    rows cannot define a coupled state: callers must supply compound charges.
-    """
+
+def _metal_bound_charges(block_type, chem_db, residue_charges, resolve_charges):
+    """Resolve coupled donors and missing single-donor rows on demand."""
     base, _, exact = block_type.name.partition(":")
     tags = exact.split(":")
-    metal_tags = {tag: re.fullmatch(r"metal([0-9]*)_(.+)", tag) for tag in tags}
-    metal_tags = {tag: match for tag, match in metal_tags.items() if match is not None}
-    if not metal_tags or all(
-        atom.name in residue_charges and exact in residue_charges[atom.name]
-        for atom in block_type.atoms
-    ):
+    rc = residue_charges
+    metal_tags = {
+        t: m for t in tags if (m := re.fullmatch(r"metal([0-9]*)_(.+)", t)) is not None
+    }
+    if not metal_tags or all(exact in rc.get(a.name, ()) for a in block_type.atoms):
         return None
-    if len(metal_tags) == 1 and any(
-        tag in variants for tag in metal_tags for variants in residue_charges.values()
-    ):
+    if len(metal_tags) == 1 and _has_variant(rc, metal_tags):
         return None
     if chem_db is None:
-        charged_tags = {
-            tag
-            for charges in residue_charges.values()
-            for tag in metal_tags
-            if tag in charges
-        }
-        if len(charged_tags) > 1:
+        if len({t for v in rc.values() for t in metal_tags if t in v}) > 1:
             raise ValueError(
                 f"{block_type.name}: combined metal charges require chem_db"
             )
         return None
+
     by_name = {res.name: res for res in chem_db.residues}
-    # Metal patches remove the base residue's leaving H. Neutral coordination
-    # (including on-demand neutral termini) needs no charge-model calculation.
     original = by_name[base]
-    atom_types = {atom_type.name: atom_type for atom_type in chem_db.atom_types}
-    present = {atom.name for atom in block_type.atoms}
+    atom_types = {at.name: at for at in chem_db.atom_types}
+    present = {a.name for a in block_type.atoms}
     donors = {
-        match[2]: hydrogen
-        for match in metal_tags.values()
-        if (hydrogen := _metal_leaving_hydrogen(original, match[2], atom_types))
-        is not None
-        and hydrogen not in present
+        m[2]: h
+        for m in metal_tags.values()
+        if (h := _metal_leaving_hydrogen(original, m[2], atom_types)) is not None
+        and h not in present
     }
     if not donors:
         return None
-    if len(donors) == 1 and any(
-        tag in variants
-        for tag, match in metal_tags.items()
-        if match[2] in donors
-        for variants in residue_charges.values()
-    ):
+    donor_tags = [t for t, m in metal_tags.items() if m[2] in donors]
+    if len(donors) == 1 and _has_variant(rc, donor_tags):
         return None
-    reference_name = ":".join([base, *(tag for tag in tags if tag not in metal_tags)])
-    if reference_name not in by_name:
+
+    ref_name = ":".join([base, *(t for t in tags if t not in metal_tags)])
+    if ref_name not in by_name:
         raise ValueError(
-            f"{block_type.name}: missing reference chemistry {reference_name}; "
+            f"{block_type.name}: missing reference chemistry {ref_name}; "
             "provide explicit charges for the complete metal-bound variant"
         )
-    reference = by_name[reference_name]
-    expected = {atom.name for atom in reference.atoms} - set(donors.values())
-    if present != expected:
+    reference = by_name[ref_name]
+    if present != {a.name for a in reference.atoms} - set(donors.values()):
         raise ValueError(
             f"{block_type.name}: compound metal atom layout differs from its reference"
         )
-    # Detect user edits to individual donor tables rather than silently ignoring
-    # them when constructing a coupled state. These tables were generated from
-    # the unpatched base, even when the scored state also carries termini.
-    original_charges = resolve_charges(original)
-    generated = _metal_deprotonation_charges(
-        original, chem_db.atom_types, original_charges
-    )
+
+    orig_q = resolve_charges(original)
+    generated = _metal_deprotonation_charges(original, chem_db.atom_types, orig_q)
     for tag in metal_tags:
-        row_name = f"{base}:{tag}"
-        automatic = generated[row_name] if row_name in generated else {}
-        for atom, variants in residue_charges.items():
-            if tag not in variants:
-                continue
-            expected_charge = (
-                automatic[atom] if atom in automatic else original_charges[atom]
-            )
-            if not math.isclose(
-                variants[tag], expected_charge, rel_tol=0, abs_tol=1e-6
+        auto = generated.get(f"{base}:{tag}", {})
+        for atom, variants in rc.items():
+            if tag in variants and not math.isclose(
+                variants[tag], auto.get(atom, orig_q[atom]), rel_tol=0, abs_tol=1e-6
             ):
                 raise ValueError(
                     f"{block_type.name}: customized single-donor charges require "
                     "explicit charges for the complete metal-bound variant"
                 )
+
     result = _deprotonated_charges(
         reference, chem_db.atom_types, resolve_charges(reference), donors
     )
-    for atom in present:
-        if atom in residue_charges and exact in residue_charges[atom]:
-            result[atom] = residue_charges[atom][exact]
+    result.update({a: rc[a][exact] for a in present if exact in rc.get(a, ())})
     return result

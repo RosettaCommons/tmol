@@ -1,26 +1,13 @@
-"""Contracts every noncanonical fixture must satisfy.
-
-Two properties, checked across the whole noncanonical corpus rather than on one
-hand-picked structure:
-
-a. Parameters prepared from a CIF make a *coordinate-only* PDB sufficient. A
-   caller who prepares chemistry once must be able to load plain coordinates
-   afterwards and get the same complete structure back.
-
-b. A component's name does not change its chemistry. Once the atoms and bonds
-   are in hand, renaming a residue to something no dictionary knows must
-   produce the same structure -- otherwise a name is silently supplying
-   chemistry the file was supposed to carry.
-"""
+"""Contracts every noncanonical fixture must satisfy."""
 
 import biotite.structure as struc
 import numpy as np
 import pytest
 from biotite.structure.io import pdb
 
+from tests.data import data_path
 from tmol_core.io.canonical_ordering import CanonicalOrdering
 from tmol_core.io.structure_io import atom_array_from_file
-from tests.data import data_path
 
 SEED = 20260915
 
@@ -34,52 +21,30 @@ FIXTURES = sorted(RESIDUE_FIXTURES + _fixtures("covalent_fixtures"))
 
 
 def _described_from_an_unplaced_copy(array, names):
-    """Whether a renamed component would be described from an incomplete copy.
-
-    A residue type is described from the copy of that residue declaring the most
-    heavy atoms, preferring one that places them all. Renaming past every
-    dictionary leaves nothing else to resolve the rest from, so preparation
-    refuses exactly when every copy at that fullest declaration leaves an atom
-    unplaced -- a 5' nucleotide declaring the phosphate its terminus does not
-    carry, say. A residue whose unresolved copy declares no more than a complete
-    sibling, like the partly resolved TYS side chain in oglycan_sia_1g1s, is
-    described from that sibling and prepares normally.
-
-    This models the count and the finiteness test, not the further requirement
-    that the chosen copy carry every connection atom. Checked against all of the
-    fixtures above by renaming each and running preparation; a fixture where the
-    fullest copy is missing a connection atom name would need that clause too.
-    """
+    """Whether a renamed component would be described from an incomplete copy."""
     starts = struc.get_residue_starts(array, add_exclusive_stop=True)
     for name in names:
         copies = [
-            array[start:stop]
-            for start, stop in zip(starts[:-1], starts[1:])
-            if str(array.res_name[start]) == name
+            array[s:e]
+            for s, e in zip(starts[:-1], starts[1:])
+            if str(array.res_name[s]) == name
         ]
-        declared = [int((~np.isin(copy.element, ("H", "D"))).sum()) for copy in copies]
+        declared = [int((~np.isin(c.element, ("H", "D"))).sum()) for c in copies]
         if copies and not any(
-            np.isfinite(copy.coord).all()
-            for copy, count in zip(copies, declared)
-            if count == max(declared)
+            np.isfinite(c.coord).all()
+            for c, n in zip(copies, declared)
+            if n == max(declared)
         ):
             return True
     return False
 
 
 def _unresolved_atom_names(array):
-    """Atoms the file declares but never places.
-
-    ``atom_array_from_file`` leaves a declared heavy atom at NaN when the
-    structure resolves no position for it. A PDB record *is* a position, so
-    these are exactly the atoms no coordinate-only file can carry.
-    """
     absent = ~np.isfinite(array.coord).all(axis=-1)
     return sorted({str(name) for name in array.atom_name[absent]})
 
 
 def _noncanonical_names(array, database):
-    """Residue names the default ordering does not already describe."""
     known = set(
         CanonicalOrdering.from_chemdb(database.chemical).restype_io_equiv_classes
     )
@@ -87,12 +52,11 @@ def _noncanonical_names(array, database):
 
 
 def _pose_atom_composition(pose):
-    """Atom names per block, independent of how the blocks were named."""
     types = pose.packed_block_types.active_block_types
     return [
-        tuple(atom.name for atom in types[int(index)].atoms)
-        for index in pose.block_type_ind[0]
-        if int(index) >= 0
+        tuple(a.name for a in types[int(i)].atoms)
+        for i in pose.block_type_ind[0]
+        if int(i) >= 0
     ]
 
 
@@ -101,12 +65,15 @@ def _heavy_coords(pose, backend):
     heavy = backend.numpy(pose.real_atoms).copy()
     hydrogen = backend.numpy(pbt.atom_is_hydrogen).astype(bool)
     for p, row in enumerate(backend.numpy(pose.block_type_ind)):
-        for b, index in enumerate(row):
-            if index >= 0:
-                start = int(pose.block_coord_offset[p, b])
-                n = int(pbt.n_atoms[index])
-                heavy[p, start : start + n] &= ~hydrogen[index, :n]
+        for b, idx in enumerate(row):
+            if idx >= 0:
+                start, n = int(pose.block_coord_offset[p, b]), int(pbt.n_atoms[idx])
+                heavy[p, start : start + n] &= ~hydrogen[idx, :n]
     return backend.numpy(pose.coords)[heavy]
+
+
+def _assert_finite(pose, backend):
+    assert np.isfinite(backend.numpy(pose.coords)[backend.numpy(pose.real_atoms)]).all()
 
 
 @pytest.mark.parametrize("fixture", RESIDUE_FIXTURES)
@@ -122,38 +89,24 @@ def test_prepared_parameters_make_coordinate_only_pdb_complete(
         optimize_hydrogens=False,
         return_context=True,
     )
-    assert np.isfinite(
-        backend.numpy(prepared.coords)[backend.numpy(prepared.real_atoms)]
-    ).all()
+    _assert_finite(prepared, backend)
 
-    # A PDB with coordinates only: no CONECT records, no component blocks.
     source = atom_array_from_file(cif)
     unresolved = _unresolved_atom_names(source)
     source.bonds = None
-    pdb_path = tmp_path / "coordinates.pdb"
     written = pdb.PDBFile()
     if unresolved:
-        # This file declares atoms it never places, and a PDB record is a
-        # position -- there is no way to write them. Replaying it from
-        # coordinates alone is not something the format can express, and
-        # placing them would assert geometry nothing observed. Assert that
-        # boundary rather than a round trip that cannot happen.
         with pytest.raises(struc.BadStructureError):
             written.set_structure(source)
-            written.write(pdb_path)
         return
+    pdb_path = tmp_path / "coordinates.pdb"
     written.set_structure(source)
     written.write(pdb_path)
 
     reloaded = api.pose_stack_from_file(
-        pdb_path,
-        param_db=context.parameter_database,
-        optimize_hydrogens=False,
+        pdb_path, param_db=context.parameter_database, optimize_hydrogens=False
     )
-
-    assert np.isfinite(
-        backend.numpy(reloaded.coords)[backend.numpy(reloaded.real_atoms)]
-    ).all()
+    _assert_finite(reloaded, backend)
     assert reloaded.n_poses == prepared.n_poses
     assert _pose_atom_composition(reloaded) == _pose_atom_composition(prepared)
     assert int(reloaded.real_atoms.sum()) == int(prepared.real_atoms.sum())
@@ -164,8 +117,7 @@ def test_renamed_components_process_identically(
     fixture, api, backend, default_database
 ):
     """Unknown names preserve chemistry and known inputs need no ligand setup."""
-    cif = data_path(*fixture.split("/"))
-    array = atom_array_from_file(cif)
+    array = atom_array_from_file(data_path(*fixture.split("/")))
     noncanonical = _noncanonical_names(array, default_database)
 
     def build(atoms, *, prepare=True):
@@ -174,10 +126,8 @@ def test_renamed_components_process_identically(
         )
 
     named = build(array)
-    # Underscored codes cannot collide with a dictionary entry, so the renamed
-    # run has only the file's own atoms and bonds to work from.
     renamed_array = array.copy()
-    aliases = {name: f"_{index:02d}" for index, name in enumerate(noncanonical)}
+    aliases = {name: f"_{i:02d}" for i, name in enumerate(noncanonical)}
     for original, alias in aliases.items():
         renamed_array.res_name[renamed_array.res_name == original] = alias
 
@@ -187,16 +137,11 @@ def test_renamed_components_process_identically(
         with pytest.raises(LigandPreparationError, match="declared but unresolved"):
             build(renamed_array)
         return
-    # The mirror controls and AIB use only built-in residue types. For those
-    # structures, turning ligand preparation off must give the same pose.
+
     renamed = build(renamed_array) if aliases else build(array, prepare=False)
-    assert np.isfinite(
-        backend.numpy(renamed.coords)[backend.numpy(renamed.real_atoms)]
-    ).all()
+    _assert_finite(renamed, backend)
     assert renamed.n_poses == named.n_poses
     assert int(renamed.real_atoms.sum()) == int(named.real_atoms.sum())
-    # Names differ by construction; the atoms they carry must not. AtomWorks
-    #    places hydrogens by dictionary geometry where it knows the component.
     assert _pose_atom_composition(renamed) == _pose_atom_composition(named)
     np.testing.assert_allclose(
         _heavy_coords(renamed, backend),

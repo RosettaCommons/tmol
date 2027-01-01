@@ -1,47 +1,15 @@
-"""Support functions for pytest_benchmark.
+"""Support functions for pytest_benchmark."""
 
-Support functions for working with pytest_benchmark.
-
-Example:
-
-    Create a benchmark fixture for interactive use or as an alternative to
-    timeit-style components::
-
-        fixture = make_fixture()
-        fixture(a_simple_test_function)
-
-        stat_frame(fixture.stats).time.describe()
-
-
-    Use subfixtures to benchmark two sub-functions in single case::
-
-        def test_str_join(benchmark):
-            @subfixture(benchmark)
-            def mult():
-                return "foo" * 100
-
-            @subfixture(benchmark)
-            def add():
-                foo = ""
-                for _ in range(100):
-                    foo += "foo"
-                return foo
-
-            assert mult == add
-"""
-
+from functools import singledispatch
 import inspect
 import logging
 import types
 import warnings
 
-from functools import singledispatch
-
 import pandas
-import toolz
-
 import pytest_benchmark
 from pytest_benchmark.fixture import BenchmarkFixture
+import toolz
 
 
 def _new_benchmark_fixture(**kwargs) -> BenchmarkFixture:
@@ -72,16 +40,8 @@ def make_fixture(
     cprofile_dump=None,
     **extra_info,
 ):
-    """Create a pytest_benchmark fixture.
-
-    Args:
-        name: Reported fixture name.
-        add_stats: Callback function for post-run stats. Eg: ``results.append``
-        **extra_info: Extra kwargs stored as extra_info entries.
-    """
-
+    """Create a pytest_benchmark fixture."""
     node = types.SimpleNamespace(name=name, nodeid=name, _nodeid=name)
-
     benchmark = _new_benchmark_fixture(
         node=node,
         add_stats=add_stats if add_stats is not None else lambda s: None,
@@ -100,77 +60,51 @@ def make_fixture(
         cprofile_loops=cprofile_loops,
         cprofile_dump=cprofile_dump,
     )
-
     benchmark.extra_info.update(extra_info)
-
     return benchmark
 
 
 def make_subfixture(
     parent: BenchmarkFixture, name_suffix: str, set_mode=True, **extra_info
 ) -> BenchmarkFixture:
-    """Create subfixture, cloning parent configuration.
-
-    Args:
-        parent: Source pytest_benchmark fixture.
-        name_suffix: String suffix appending to fixture name for reporting.
-        set_mode: Set _mode, marking fixture as "used".
-        **extra_info: Kwargs are added to as extra info.
-
-    Returns:
-        Initialized subfixture.
-    """
+    """Create subfixture, cloning parent configuration."""
+    full = parent.fullname + name_suffix
     node = types.SimpleNamespace(
-        name=parent.name + name_suffix,
-        nodeid=parent.fullname + name_suffix,
-        _nodeid=parent.fullname + name_suffix,
+        name=parent.name + name_suffix, nodeid=full, _nodeid=full
     )
-
-    benchmark = _new_benchmark_fixture(
-        node=node,
-        disable_gc=parent._disable_gc,
-        timer=pytest_benchmark.utils.NameWrapper(parent._timer),
-        min_rounds=parent._min_rounds,
-        min_time=parent._min_time,
-        max_time=parent._max_time,
-        warmup=parent._warmup,
-        warmup_iterations=parent._warmup,
-        calibration_precision=parent._calibration_precision,
-        add_stats=parent._add_stats,
-        logger=parent._logger,
-        warner=parent._warner,
-        disabled=parent.disabled,
-        cprofile=parent.cprofile,
-        cprofile_loops=parent.cprofile_loops,
-        cprofile_dump=parent.cprofile_dump,
+    private_attrs = (
+        "disable_gc",
+        "min_rounds",
+        "min_time",
+        "max_time",
+        "warmup",
+        "calibration_precision",
+        "add_stats",
+        "logger",
+        "warner",
     )
-
+    public_attrs = ("disabled", "cprofile", "cprofile_loops", "cprofile_dump")
+    kwargs = {
+        **{k: getattr(parent, f"_{k}") for k in private_attrs},
+        **{k: getattr(parent, k) for k in public_attrs},
+        "timer": pytest_benchmark.utils.NameWrapper(parent._timer),
+        "warmup_iterations": parent._warmup,
+    }
+    benchmark = _new_benchmark_fixture(node=node, **kwargs)
     benchmark.extra_info.update(parent.extra_info)
     benchmark.extra_info.update(extra_info)
-
     if set_mode:
         parent._mode = "subfixture"
-
     return benchmark
 
 
 def subfixture(parent, set_mode=True, **extra_info):
-    """Decorator benchmarking function as named subfixture.
-
-    Args:
-        parent: Source pytest_benchmark fixture.
-        set_mode: Set _mode, marking fixture as "used".
-        **extra_info: Kwargs are added to as extra info.
-
-    Returns:
-        Subfixture decorator.
-
-    Example:
-    """
+    """Decorator benchmarking function as named subfixture."""
 
     def subfixture_decorator(fun):
-        sf = make_subfixture(parent, name_suffix="." + fun.__name__, **extra_info)
-        return sf(fun)
+        return make_subfixture(parent, name_suffix="." + fun.__name__, **extra_info)(
+            fun
+        )
 
     return subfixture_decorator
 
@@ -178,7 +112,6 @@ def subfixture(parent, set_mode=True, **extra_info):
 @singledispatch
 def stat_frame(benchmark_stats):
     """Convert benchmark stats object into DataFrame of run times."""
-
     return pandas.DataFrame.from_dict(
         toolz.merge(
             {"name": benchmark_stats["name"], "time": benchmark_stats["stats"]["data"]},

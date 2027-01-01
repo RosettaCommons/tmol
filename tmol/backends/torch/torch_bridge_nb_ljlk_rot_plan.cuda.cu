@@ -3,19 +3,9 @@
 #define TMOL_FAST_MATH_TU 1
 #include <tmol/backends/torch/torch_nb_ljlk_elec.hh>
 #include <tmol/kernels/plan_ljlk_elec.hh>
+#include <tmol/backends/torch/torch_instantiations.hh>
 
-namespace tmol::torch_bridge {
-
-template std::vector<Tensor>
-NonbondedDispatch<Device::CUDA>::ljlk_elec_weighted_rot(
-    const Tensor&,
-    const std::vector<Tensor>&,
-    double,
-    const Tensor&,
-    const Tensor&,
-    const Tensor&);
-
-}  // namespace tmol::torch_bridge
+TMOL_NONBONDED(CUDA, ljlk_elec_weighted_rot);
 
 namespace tmol::kernels {
 

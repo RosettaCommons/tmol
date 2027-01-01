@@ -26,8 +26,8 @@ class EnergyTerm(ScoreTerm):
     @staticmethod
     @cache
     def _registered_term_class(key):
-        module = ".constraint" if key == "constraint" else ".terms"
-        return getattr(import_module(module, __package__), TERM_CLASSES[key])
+        mod = ".constraint" if key == "constraint" else ".terms"
+        return getattr(import_module(mod, __package__), TERM_CLASSES[key])
 
     @property
     def _is_spatial(self):
@@ -35,7 +35,6 @@ class EnergyTerm(ScoreTerm):
 
     def n_bodies(self):
         if self._term_key is None:
-            # Legacy custom terms only need to declare their score channels.
             return TERM_N_BODIES[TERM_FOR_CHANNEL[self.score_types_provided()[0].name]]
         return super().n_bodies()
 
@@ -47,9 +46,8 @@ class EnergyTerm(ScoreTerm):
             pose.block_coord_offset,
             pose.block_type_ind,
             pose.inter_residue_connections,
+            *((pose.near_blocks, pose.bondsep) if self._is_spatial else ()),
         )
-        if self._is_spatial:
-            topology += (pose.near_blocks, pose.bondsep)
         if any(not isinstance(v, jax.Array) for v in topology):
             return prepare()
         return self._prepared(
@@ -70,11 +68,8 @@ class EnergyTerm(ScoreTerm):
         return {}
 
     def __call__(self, pose_stack, term_state, coords_override=None, **kwargs):
-        return self.evaluate(
-            term_state,
-            pose_stack.coords if coords_override is None else coords_override,
-            **kwargs,
-        )
+        coords = pose_stack.coords if coords_override is None else coords_override
+        return self.evaluate(term_state, coords, **kwargs)
 
     @classmethod
     def evaluate(cls, term_state, coords):
@@ -88,9 +83,9 @@ class _NativeEnergyTerm(EnergyTerm):
 
     @classmethod
     def _bind_native(cls):
-        cls._target = "tmol_" + (cls._native.pose_name or cls._term_key)
-        cls._rotamer_target = "tmol_rotamer_" + (
-            cls._native.rotamer_name or cls._term_key
+        cls._target = f"tmol_{cls._native.pose_name or cls._term_key}"
+        cls._rotamer_target = (
+            f"tmol_rotamer_{cls._native.rotamer_name or cls._term_key}"
         )
 
     @classmethod
@@ -116,13 +111,10 @@ class _NativeEnergyTerm(EnergyTerm):
             shape = (coords.shape[0],) if channels == 1 else (channels, coords.shape[0])
             values = zero_scores(coords, shape)
         else:
-            call_params = (
-                params if movable_blocks is None else (*params, movable_blocks)
-            )
             values = precise_coordinate_energy(
                 cls._target,
                 coords,
-                call_params,
+                params if movable_blocks is None else (*params, movable_blocks),
                 precise=precise,
                 channels=channels,
                 workspace_target=cls._workspace_target,
@@ -146,10 +138,8 @@ def prepared_palette(
     attr_name = "_scoring_preparations" if device is None else "_scoring_device_arrays"
     cache = getattr(pbt, attr_name, None)
     if cache is None:
-        cache = (
-            PreparationCache()
-            if device is None
-            else PreparationCache(max_entries=len(TERM_CHANNELS))
+        cache = PreparationCache(
+            **({} if device is None else {"max_entries": len(TERM_CHANNELS)})
         )
         setattr(pbt, attr_name, cache)
     return cache.get_or_create(name, key, prepare)

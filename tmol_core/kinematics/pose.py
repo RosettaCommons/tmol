@@ -11,40 +11,30 @@ _INT32_MAX = int(np.iinfo(np.int32).max)
 def _validate_block_atom_ranges(block_type, offsets, n_atoms, max_n_pose_atoms):
     """Validate non-overlapping physical atom spans and return per-pose block counts."""
     real = block_type != -1
-    if real.all():
+    dense = real.all()
+    if dense:
         starts = offsets.astype(np.int64, copy=False)
         bt_atoms = n_atoms[block_type]
-        ends = starts + bt_atoms
-        if np.any(starts < 0) or np.any(ends > max_n_pose_atoms):
-            raise ValueError("Physical atom range exceeds pose coordinate capacity")
-        if starts.shape[1] > 1 and np.any(starts[:, 1:] < ends[:, :-1]):
-            pose_idx = np.broadcast_to(
-                np.arange(starts.shape[0], dtype=np.intp)[:, None], starts.shape
-            ).ravel()
-            s_flat = starts.ravel()
-            e_flat = ends.ravel()
-            order = np.lexsort((s_flat, pose_idx))
-            if np.any(
-                (pose_idx[order[1:]] == pose_idx[order[:-1]])
-                & (s_flat[order[1:]] < e_flat[order[:-1]])
-            ):
-                raise ValueError("Physical block atom ranges overlap")
-        if 1 + bt_atoms.sum(dtype=np.int64) > _INT32_MAX:
-            raise ValueError("Kinematic atom count exceeds native int32 indexing")
-        return np.full(block_type.shape[0], block_type.shape[1], dtype=np.int64)
-
-    n_blocks = real.sum(axis=1)
-    if np.any(n_blocks == 0):
-        raise ValueError("Pose kinematics requires at least one block per pose")
-    if np.any(real[:, 1:] & ~real[:, :-1]):
-        raise ValueError("Real blocks must precede padded blocks")
-    pose, block = np.nonzero(real)
-    bt_atoms = n_atoms[block_type[pose, block]]
-    starts = offsets[pose, block].astype(np.int64, copy=False)
+    else:
+        n_blocks = real.sum(axis=1)
+        if np.any(n_blocks == 0):
+            raise ValueError("Pose kinematics requires at least one block per pose")
+        if np.any(real[:, 1:] & ~real[:, :-1]):
+            raise ValueError("Real blocks must precede padded blocks")
+        pose, block = np.nonzero(real)
+        bt_atoms = n_atoms[block_type[pose, block]]
+        starts = offsets[pose, block].astype(np.int64, copy=False)
     ends = starts + bt_atoms
     if np.any(starts < 0) or np.any(ends > max_n_pose_atoms):
         raise ValueError("Physical atom range exceeds pose coordinate capacity")
-    if np.any((pose[1:] == pose[:-1]) & (starts[1:] < ends[:-1])):
+    if dense:
+        unordered = starts.shape[1] > 1 and np.any(starts[:, 1:] < ends[:, :-1])
+        if unordered:
+            pose = np.repeat(np.arange(len(starts), dtype=np.intp), starts.shape[1])
+            starts, ends = starts.ravel(), ends.ravel()
+    else:
+        unordered = np.any((pose[1:] == pose[:-1]) & (starts[1:] < ends[:-1]))
+    if unordered:
         order = np.lexsort((starts, pose))
         if np.any(
             (pose[order[1:]] == pose[order[:-1]])
@@ -53,6 +43,8 @@ def _validate_block_atom_ranges(block_type, offsets, n_atoms, max_n_pose_atoms):
             raise ValueError("Physical block atom ranges overlap")
     if 1 + bt_atoms.sum(dtype=np.int64) > _INT32_MAX:
         raise ValueError("Kinematic atom count exceeds native int32 indexing")
+    if dense:
+        return np.full(block_type.shape[0], block_type.shape[1], dtype=np.int64)
     return n_blocks
 
 
@@ -124,105 +116,45 @@ def validate_pose_kinematics_inputs(
     )
 
 
-def _validate_connections_slow(block_type, connections, edges, n_conn, polymeric):
-    """Exact ordered error reporting when fast vectorized validation detects a fault."""
-    n_poses, max_n_blocks = block_type.shape
-    max_n_conn = connections.shape[2]
-    for p in range(n_poses):
-        for b in range(max_n_blocks):
-            bt = int(block_type[p, b])
-            for c in range(max_n_conn):
-                target = int(connections[p, b, c, 0])
-                port = int(connections[p, b, c, 1])
-                if target == -1:
-                    continue
-                if target < -1 or port < 0:
-                    raise ValueError(
-                        "Active connections require nonnegative endpoint ports"
-                    )
-                if target >= max_n_blocks or bt < 0:
-                    raise ValueError("Connection endpoint is outside physical blocks")
-                dest_type = int(block_type[p, target])
-                if (
-                    dest_type < 0
-                    or c >= int(n_conn[bt])
-                    or port >= int(n_conn[dest_type])
-                ):
-                    raise ValueError("Connection endpoint is outside physical ports")
-                if (
-                    int(connections[p, target, port, 0]) != b
-                    or int(connections[p, target, port, 1]) != c
-                ):
-                    raise ValueError("Chemical connections must be reciprocal")
-        for e in range(edges.shape[1]):
-            kind, start, stop, index = (int(x) for x in edges[p, e])
-            if kind == 3:
-                if not 0 <= index < int(n_conn[block_type[p, start]]):
-                    raise ValueError("Chemical fold edge uses an invalid source port")
-                if int(connections[p, start, index, 0]) != stop:
-                    raise ValueError("Chemical fold edge disagrees with connectivity")
-            elif kind == 0:
-                direction = 1 if stop > start else -1
-                outgoing = 1 if direction == 1 else 0
-                incoming = 1 - outgoing
-                for b in range(start, stop, direction):
-                    left_type = int(block_type[p, b])
-                    right_type = int(block_type[p, b + direction])
-                    left = int(polymeric[left_type, outgoing])
-                    right = int(polymeric[right_type, incoming])
-                    if not 0 <= left < int(n_conn[left_type]) or not 0 <= right < int(
-                        n_conn[right_type]
-                    ):
-                        raise ValueError("Polymer fold edge requires polymeric ports")
-                    if (
-                        int(connections[p, b, left, 0]) != b + direction
-                        or int(connections[p, b, left, 1]) != right
-                    ):
-                        raise ValueError(
-                            "Polymer fold edge crosses a chemical chain break"
-                        )
-
-
 def _validate_connections_and_fold_edges(
     block_type, connections, edges, n_conn, polymeric
 ):
-    target = connections[:, :, :, 0]
+    # Narrow to the valid prefix at each check. Earlier rows and earlier
+    # poses' fold edges take precedence over later connection errors.
+    error = None
+    target = connections[..., 0]
     active = target != -1
     if active.any():
         p, b, c = np.nonzero(active)
-        t = target[p, b, c]
-        pt = connections[p, b, c, 1]
+        t, pt = target[p, b, c], connections[p, b, c, 1]
         bt = block_type[p, b]
-        if (
-            np.any(t < -1)
-            or np.any(pt < 0)
-            or np.any(t >= block_type.shape[1])
-            or np.any(bt < 0)
-        ):
-            _validate_connections_slow(
-                block_type, connections, edges, n_conn, polymeric
+        bad = (t < -1) | (pt < 0) | (t >= block_type.shape[1]) | (bt < 0)
+        if bad.any():
+            i = bad.argmax()
+            error = (
+                p[i],
+                (
+                    "Active connections require nonnegative endpoint ports"
+                    if t[i] < -1 or pt[i] < 0
+                    else "Connection endpoint is outside physical blocks"
+                ),
             )
-            return
-        dest_type = block_type[p, t]
-        if (
-            np.any(dest_type < 0)
-            or np.any(c >= n_conn[bt])
-            or np.any(pt >= n_conn[dest_type])
-        ):
-            _validate_connections_slow(
-                block_type, connections, edges, n_conn, polymeric
-            )
-            return
+            p, b, c, t, pt, bt = (a[:i] for a in (p, b, c, t, pt, bt))
+        dest = block_type[p, t]
+        bad = (dest < 0) | (c >= n_conn[bt]) | (pt >= n_conn[dest])
+        if bad.any():
+            i = bad.argmax()
+            error = (p[i], "Connection endpoint is outside physical ports")
+            p, b, c, t, pt = (a[:i] for a in (p, b, c, t, pt))
         back = connections[p, t, pt]
-        if np.any(back[:, 0] != b) or np.any(back[:, 1] != c):
-            _validate_connections_slow(
-                block_type, connections, edges, n_conn, polymeric
-            )
-            return
+        bad = (back[:, 0] != b) | (back[:, 1] != c)
+        if bad.any():
+            error = (p[bad.argmax()], "Chemical connections must be reciprocal")
 
     for p, pose_edges in enumerate(edges.tolist()):
-        bt_p = block_type[p]
-        conn_p = connections[p]
+        if error is not None and p == error[0]:
+            raise ValueError(error[1])
+        bt_p, conn_p = block_type[p], connections[p]
         for kind, start, stop, index in pose_edges:
             if kind == 3:
                 if not 0 <= index < int(n_conn[bt_p[start]]):
@@ -230,33 +162,28 @@ def _validate_connections_and_fold_edges(
                 if int(conn_p[start, index, 0]) != stop:
                     raise ValueError("Chemical fold edge disagrees with connectivity")
             elif kind == 0 and start != stop:
-                if stop > start:
-                    bs = np.arange(start, stop, dtype=np.intp)
-                    bs_next = bs + 1
-                    left_types = bt_p[start:stop]
-                    right_types = bt_p[start + 1 : stop + 1]
-                    left = polymeric[left_types, 1]
-                    right = polymeric[right_types, 0]
-                else:
-                    bs = np.arange(start, stop, -1, dtype=np.intp)
-                    bs_next = bs - 1
-                    left_types = bt_p[bs]
-                    right_types = bt_p[bs_next]
-                    left = polymeric[left_types, 0]
-                    right = polymeric[right_types, 1]
-                if (
-                    np.any(left < 0)
-                    or np.any(left >= n_conn[left_types])
-                    or np.any(right < 0)
-                    or np.any(right >= n_conn[right_types])
-                ):
-                    _validate_connections_slow(
-                        block_type, connections, edges, n_conn, polymeric
+                up = int(stop > start)
+                step = 1 if up else -1
+                bs = np.arange(start, stop, step, dtype=np.intp)
+                bs_next = bs + step
+                left_types = bt_p[start:stop] if up else bt_p[bs]
+                right_types = bt_p[start + 1 : stop + 1] if up else bt_p[bs_next]
+                left = polymeric[left_types, up]
+                right = polymeric[right_types, 1 - up]
+                bad = (
+                    (left < 0)
+                    | (left >= n_conn[left_types])
+                    | (right < 0)
+                    | (right >= n_conn[right_types])
+                )
+                # Check connectivity up to the first missing port, in traversal order.
+                if bad.any():
+                    first = bad.argmax()
+                    bs, left, bs_next, right = (
+                        a[:first] for a in (bs, left, bs_next, right)
                     )
-                    return
                 fwd = conn_p[bs, left]
                 if np.any(fwd[:, 0] != bs_next) or np.any(fwd[:, 1] != right):
-                    _validate_connections_slow(
-                        block_type, connections, edges, n_conn, polymeric
-                    )
-                    return
+                    raise ValueError("Polymer fold edge crosses a chemical chain break")
+                if len(bs) != len(bad):
+                    raise ValueError("Polymer fold edge requires polymeric ports")

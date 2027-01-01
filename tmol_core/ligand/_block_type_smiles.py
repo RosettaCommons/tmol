@@ -1,57 +1,48 @@
-"""SMILES for a residue type, or for one residue of a PoseStack.
-
-Bonds come from the type's Lewis structure (chemical_bond_orders), every
-hydrogen is explicit, and formal charges follow from valence. Each
-inter-residue connection becomes a [*] attachment point; metal coordination
-is left out. Stereochemistry comes from 3D coordinates.
-"""
+"""SMILES for a residue type, or for one residue of a PoseStack."""
 
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-import numpy
+import numpy as np
 from rdkit import Chem
 
+from tmol_core.chemical import _site_connections
+from tmol_core.chemical.bond_orders import _chemical_bond_orders
+from tmol_core.chemical.ideal_coords import _build_ideal_coords
+from tmol_core.chemical.patching import PatchedChemicalDatabase
+from tmol_core.chemical.restypes import BondType, RefinedResidueType
+from tmol_core.ligand._rdkit_mol import _assign_stereochemistry_from_3d
 from tmol_core.runtime import backend_for_array
 
 if TYPE_CHECKING:
     from tmol_core.pose.pose_stack import PoseStack
 
-from tmol_core.chemical.patching import PatchedChemicalDatabase
-from tmol_core.chemical.restypes import BondType, RefinedResidueType
-from tmol_core.chemical.ideal_coords import _build_ideal_coords
-from tmol_core.chemical.bond_orders import _chemical_bond_orders
-from tmol_core.chemical import _site_connections
-from tmol_core.ligand._rdkit_mol import _assign_stereochemistry_from_3d
-
 _PERIODIC_TABLE = Chem.GetPeriodicTable()
-
 _RDKIT_ORDER = {
-    "SINGLE": Chem.BondType.SINGLE,
-    "DOUBLE": Chem.BondType.DOUBLE,
-    "TRIPLE": Chem.BondType.TRIPLE,
-    "AROMATIC": Chem.BondType.AROMATIC,
+    n: getattr(Chem.BondType, n) for n in ("SINGLE", "DOUBLE", "TRIPLE", "AROMATIC")
 }
 
 
+def _bond_valence(bonds) -> int:
+    return round(sum(b.GetBondTypeAsDouble() for b in bonds))
+
+
 def _lewis_charge(atom: Chem.Atom) -> int:
-    """Formal charge of an atom whose hydrogens are all explicit, from its valence."""
+    """Formal charge of an atom with explicit hydrogens, from its valence."""
     bonds = atom.GetBonds()
     if any(b.GetBondType() == Chem.BondType.AROMATIC for b in bonds):
         return 0
-    valence = int(round(sum(b.GetBondTypeAsDouble() for b in bonds)))
-    allowed = [v for v in _PERIODIC_TABLE.GetValenceList(atom.GetAtomicNum()) if v >= 0]
+    z = atom.GetAtomicNum()
+    valence = _bond_valence(bonds)
+    allowed = [v for v in _PERIODIC_TABLE.GetValenceList(z) if v >= 0]
     if not allowed or valence in allowed:
         return 0
     lower = [v for v in allowed if v < valence]
     if not lower:
         return valence - min(allowed)
     excess = valence - max(lower)
-    # Electron-poor elements (B, Al) take a negative charge for an extra bond.
-    if _PERIODIC_TABLE.GetNOuterElecs(atom.GetAtomicNum()) < 4:
-        return -excess
-    return excess
+    return -excess if _PERIODIC_TABLE.GetNOuterElecs(z) < 4 else excess
 
 
 def _recombine_charges(mol: Chem.RWMol, declared: set[int] | None = None) -> None:
@@ -60,11 +51,12 @@ def _recombine_charges(mol: Chem.RWMol, declared: set[int] | None = None) -> Non
     for atom in mol.GetAtoms():
         if atom.GetFormalCharge() != 1 or atom.GetIdx() in declared:
             continue
-        allowed = _PERIODIC_TABLE.GetValenceList(atom.GetAtomicNum())
-        valence = int(round(sum(b.GetBondTypeAsDouble() for b in atom.GetBonds())))
-        if valence + 1 not in allowed:
+        bonds = atom.GetBonds()
+        if _bond_valence(bonds) + 1 not in _PERIODIC_TABLE.GetValenceList(
+            atom.GetAtomicNum()
+        ):
             continue
-        for bond in atom.GetBonds():
+        for bond in bonds:
             other = bond.GetOtherAtom(atom)
             if (
                 other.GetFormalCharge() == -1
@@ -78,8 +70,7 @@ def _recombine_charges(mol: Chem.RWMol, declared: set[int] | None = None) -> Non
 
 
 def _sanitize(mol: Chem.RWMol) -> Chem.Mol:
-    """Sanitize; if an aromatic ring cannot be kekulized, charge one aromatic N:
-    +1 if three-connected (imidazolium), -1 if two-connected (imidazolate)."""
+    """Sanitize; if kekulization fails, charge one aromatic N (+1 if deg 3, else -1)."""
     try:
         Chem.SanitizeMol(mol)
         return mol
@@ -102,8 +93,7 @@ def _sanitize(mol: Chem.RWMol) -> Chem.Mol:
 
 
 def _clear_resonance_stereo(mol: Chem.Mol) -> None:
-    """Unset centers with two terminal neighbors of one element (phosphate,
-    carboxylate-like oxygens): Kekule orders make them look distinct."""
+    """Unset chiral tags on centers with duplicate terminal heavy-atom neighbors."""
     for atom in mol.GetAtoms():
         if atom.GetChiralTag() == Chem.ChiralType.CHI_UNSPECIFIED:
             continue
@@ -132,38 +122,31 @@ def _mol_from_block_type(
     hydrogens=True,
     omit=frozenset(),
 ):
-    """A residue type's real atoms (less ``omit``) as an RDKit molecule, formal
-    charges from valence, and the residue atom index behind each molecule atom.
-
-    ``attachments`` are connection indices, each bonded to a dummy atom appended
-    after the residue's own; a raw residue type takes none.
-    """
-    element_for_type = {at.name: at.element for at in chem_db.atom_types}
+    """Build an RDKit molecule for a residue type's real atoms (less ``omit``)."""
+    el_for_type = {at.name: at.element for at in chem_db.atom_types}
     virtual = set(block_type.properties.virtual)
 
-    mol = Chem.RWMol()
-    index = {}
-    source = []
+    mol, index, source = Chem.RWMol(), {}, []
     for i, atom in enumerate(block_type.atoms):
-        element = element_for_type[atom.atom_type]
-        if atom.name in virtual or atom.name in omit or not _is_element(element):
+        el = el_for_type[atom.atom_type]
+        if atom.name in virtual or atom.name in omit or not _is_element(el):
             continue
-        rd_atom = Chem.Atom(element)
+        rd_atom = Chem.Atom(el)
         rd_atom.SetNoImplicit(True)
         if atom_map and (hydrogens or rd_atom.GetAtomicNum() != 1):
             rd_atom.SetAtomMapNum(i + 1)
         index[atom.name] = mol.AddAtom(rd_atom)
         source.append(i)
 
-    for key, order in _chemical_bond_orders(block_type, chem_db).items():
-        a, b = tuple(key)
+    for (a, b), order in _chemical_bond_orders(block_type, chem_db).items():
         if a not in index or b not in index:
             continue
-        mol.AddBond(index[a], index[b], _RDKIT_ORDER[order])
+        ia, ib = index[a], index[b]
+        mol.AddBond(ia, ib, _RDKIT_ORDER[order])
         if order == "AROMATIC":
-            mol.GetBondBetweenAtoms(index[a], index[b]).SetIsAromatic(True)
-            mol.GetAtomWithIdx(index[a]).SetIsAromatic(True)
-            mol.GetAtomWithIdx(index[b]).SetIsAromatic(True)
+            mol.GetBondBetweenAtoms(ia, ib).SetIsAromatic(True)
+            for idx in (ia, ib):
+                mol.GetAtomWithIdx(idx).SetIsAromatic(True)
 
     for conn in attachments:
         dummy = mol.AddAtom(Chem.Atom(0))
@@ -176,34 +159,31 @@ def _mol_from_block_type(
 
     declared_indices: set[int] = set()
     for idx, atom in enumerate(mol.GetAtoms()):
-        if atom.GetAtomicNum() > 0:
-            declared = block_type.atoms[source[idx]].formal_charge
-            if declared is not None:
-                declared_indices.add(idx)
-            atom.SetFormalCharge(
-                declared if declared is not None else _lewis_charge(atom)
-            )
+        if atom.GetAtomicNum() <= 0:
+            continue
+        declared = block_type.atoms[source[idx]].formal_charge
+        if declared is not None:
+            declared_indices.add(idx)
+        atom.SetFormalCharge(_lewis_charge(atom) if declared is None else declared)
     _recombine_charges(mol, declared_indices)
     return _sanitize(mol), source
 
 
 def _smiles(block_type, chem_db, atom_coords, attachments, hydrogens, atom_map):
-    """SMILES from a block type, its atom coordinates, and (connection index,
-    coordinate) for each attachment point."""
     mol, source = _mol_from_block_type(
         block_type,
         chem_db,
-        attachments=[conn for conn, _ in attachments],
+        attachments=[c for c, _ in attachments],
         atom_map=atom_map,
         hydrogens=hydrogens,
     )
-    positions = [atom_coords[i] for i in source] + [xyz for _, xyz in attachments]
-
-    conformer = Chem.Conformer(mol.GetNumAtoms())
-    conformer.Set3D(True)
-    for i, xyz in enumerate(positions):
-        conformer.SetAtomPosition(i, [float(x) for x in xyz])
-    mol.AddConformer(conformer, assignId=True)
+    conf = Chem.Conformer(mol.GetNumAtoms())
+    conf.Set3D(True)
+    for i, xyz in enumerate(
+        [atom_coords[k] for k in source] + [xyz for _, xyz in attachments]
+    ):
+        conf.SetAtomPosition(i, [float(x) for x in xyz])
+    mol.AddConformer(conf, assignId=True)
     _assign_stereochemistry_from_3d(mol)
     _clear_resonance_stereo(mol)
 
@@ -222,25 +202,15 @@ def smiles_from_block_type(
     hydrogens: bool = False,
     atom_map: bool = False,
 ) -> str:
-    """Canonical SMILES of a residue type, with stereochemistry from its ideal
-    geometry and a [*] for each connection that is not a metal site.
-
-    Args:
-        block_type: A RefinedResidueType (patched types describe patched chemistry).
-        chem_db: The chemical database the type was built from (element lookup).
-        hydrogens: Keep explicit hydrogens in the SMILES.
-        atom_map: Number each atom by its block-type atom index + 1 (hydrogens
-            only when kept).
-    """
+    """Canonical SMILES of a residue type with ideal-geometry stereochemistry."""
     ideal = _build_ideal_coords(block_type)
     metal = set(_site_connections(block_type))
-    attachments = []
-    for c, conn in enumerate(block_type.connections):
-        if conn.name in metal:
-            continue
-        icoor = block_type.icoors_index.get(conn.name)
-        xyz = numpy.full(3, numpy.nan) if icoor is None else ideal[icoor]
-        attachments.append((c, xyz))
+    ic_idx = block_type.icoors_index
+    attachments = [
+        (c, np.full(3, np.nan) if (ic := ic_idx.get(conn.name)) is None else ideal[ic])
+        for c, conn in enumerate(block_type.connections)
+        if conn.name not in metal
+    ]
     return _smiles(
         block_type,
         chem_db,
@@ -260,39 +230,36 @@ def smiles_from_pose_stack(
     atom_map: bool = False,
 ) -> str:
     """Canonical SMILES of one residue of a PoseStack, with 3D stereochemistry."""
-    backend = backend_for_array(pose_stack.coords)
+    to_np = backend_for_array(pose_stack.coords).to_numpy
     pbt = pose_stack.packed_block_types
-    block_type = pose_stack.block_type(pose_ind, block_ind)
-    coords = backend.to_numpy(pose_stack.coords[pose_ind])
-    offsets = backend.to_numpy(pose_stack.block_coord_offset[pose_ind]).tolist()
-    block_types = backend.to_numpy(pose_stack.block_type_ind[pose_ind]).tolist()
-    partners = backend.to_numpy(
-        pose_stack.inter_residue_connections[pose_ind, block_ind]
-    ).tolist()
+    bt = pose_stack.block_type(pose_ind, block_ind)
+    coords = to_np(pose_stack.coords[pose_ind])
+    offsets = to_np(pose_stack.block_coord_offset[pose_ind]).tolist()
+    bt_inds = to_np(pose_stack.block_type_ind[pose_ind]).tolist()
+    partners = to_np(pose_stack.inter_residue_connections[pose_ind, block_ind]).tolist()
     offset = offsets[block_ind]
 
-    own_sites = set(_site_connections(block_type))
+    own_sites = set(_site_connections(bt))
     attachments = []
-    for c, conn in enumerate(block_type.connections):
+    for c, conn in enumerate(bt.connections):
         if conn.name in own_sites:
             continue
-        partner, partner_conn = partners[c]
-        if partner < 0:
-            attachments.append((c, numpy.full(3, numpy.nan)))
+        p, p_conn = partners[c]
+        if p < 0:
+            attachments.append((c, np.full(3, np.nan)))
             continue
-        partner_type = pbt.active_block_types[block_types[partner]]
-        if partner_type.connections[partner_conn].name in _site_connections(
-            partner_type
-        ):
+        p_bt = pbt.active_block_types[bt_inds[p]]
+        if p_bt.connections[p_conn].name in _site_connections(p_bt):
             continue
-        partner_atom = partner_type.ordered_connection_atoms[partner_conn]
-        attachments.append((c, coords[offsets[partner] + partner_atom]))
+        attachments.append(
+            (c, coords[offsets[p] + p_bt.ordered_connection_atoms[p_conn]])
+        )
 
     return _smiles(
-        block_type,
-        chem_db=pbt.chem_db,
-        atom_coords=coords[offset : offset + block_type.n_atoms],
-        attachments=attachments,
-        hydrogens=hydrogens,
-        atom_map=atom_map,
+        bt,
+        pbt.chem_db,
+        coords[offset : offset + bt.n_atoms],
+        attachments,
+        hydrogens,
+        atom_map,
     )

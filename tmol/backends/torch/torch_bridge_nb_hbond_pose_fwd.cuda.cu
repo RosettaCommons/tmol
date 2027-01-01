@@ -5,13 +5,7 @@
 
 namespace tmol::torch_bridge::detail {
 
-template std::vector<Tensor> nb_hbond_pose_fwd<Device::CUDA>(
-    int64_t,
-    const Tensor&,
-    const std::vector<Tensor>&,
-    double,
-    bool,
-    bool,
-    bool);
+template decltype(nb_hbond_pose_fwd<Device::CUDA>)
+    nb_hbond_pose_fwd<Device::CUDA>;
 
 }  // namespace tmol::torch_bridge::detail

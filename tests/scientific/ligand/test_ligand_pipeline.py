@@ -1,5 +1,6 @@
 """Prepare CIF ligands with the selected frontend and score the resulting pose."""
 
+from atomworks.io.utils.ccd import atom_array_from_ccd_code
 import numpy as np
 import pytest
 
@@ -14,7 +15,6 @@ from tmol_core.ligand._registry import _inject_ligand_preparations
 
 def test_nitric_oxide_is_not_converted_to_nitroxyl(api, device):
     """1KOI NO has no hydrogen; its radical cannot be filled with an H to prepare it."""
-
     array = atom_array_from_file(
         data_path("sweep_regressions", "nitric_oxide_1koi.cif.zst")
     )
@@ -29,8 +29,6 @@ def test_nitric_oxide_is_not_converted_to_nitroxyl(api, device):
 
 
 def test_isolated_radical_is_not_protonated(api, device):
-    from atomworks.io.utils.ccd import atom_array_from_ccd_code
-
     ligand = atom_array_from_ccd_code("NO", ccd_mirror_path=None)
     ligand.coord = np.array([[0, 0, 0], [1.15, 0, 0]], dtype=np.float32)
     ligand.del_annotation("charge")
@@ -49,7 +47,6 @@ def test_hem_metal_ligand_skipped(cif_155c_with_hem, api, default_database) -> N
     database, _ = api.ligand.prepare_ligands(
         cif_155c_with_hem, param_db=default_database, strict_ligands=False
     )
-
     assert "HEM" not in {r.name for r in database.chemical.residues}
 
 
@@ -57,7 +54,6 @@ def test_hem_metal_ligand_raises_when_strict(
     cif_155c_with_hem, api, default_database
 ) -> None:
     """Strict preparation rejects the first unsupported HEM or linked UNK."""
-
     with pytest.raises(LigandPreparationError, match="not supported"):
         api.ligand.prepare_ligands(cif_155c_with_hem, param_db=default_database)
 
@@ -67,7 +63,6 @@ def test_pse_partial_occupancy(cif_1a25_with_pse, api, default_database) -> None
     database, _ = api.ligand.prepare_ligands(
         cif_1a25_with_pse, param_db=default_database
     )
-
     assert "PSE" in {r.name for r in database.chemical.residues}
 
 
@@ -78,14 +73,13 @@ def test_inject_ligand_preparations_is_idempotent(
     ligands = _detect_nonstandard_residues(
         cif_184l_with_i4b, default_canonical_ordering()
     )
-    i4b = next(ligand for ligand in ligands if ligand.res_name == "I4B")
-    prep = _prepare_ligand_via_smiles(i4b, ph=7.4)
-
+    prep = _prepare_ligand_via_smiles(
+        next(lig for lig in ligands if lig.res_name == "I4B"), ph=7.4
+    )
     n_before = len(default_database.chemical.residues)
     extended_db = _inject_ligand_preparations(default_database, [prep])
     assert len(extended_db.chemical.residues) > n_before
     assert any(r.name == "I4B" for r in extended_db.chemical.residues)
-
     again = _inject_ligand_preparations(extended_db, [prep])
     assert len(again.chemical.residues) == len(extended_db.chemical.residues)
 
@@ -99,9 +93,8 @@ def test_ubq_passes_through_unchanged(biotite_1ubq, api, default_database) -> No
 
 def test_ljlk_halogen_params_exist(default_database) -> None:
     """All halogen types (aromatic and non-aromatic) have LJLK params."""
-
     ljlk_names = {p.name for p in default_database.scoring.ljlk.atom_type_parameters}
-    for halogen in ["F", "Cl", "Br", "I", "FR", "ClR", "BrR", "IR"]:
+    for halogen in ("F", "Cl", "Br", "I", "FR", "ClR", "BrR", "IR"):
         assert halogen in ljlk_names, f"Missing LJLK params for {halogen}"
 
 
@@ -109,12 +102,9 @@ def test_prepare_ligands_missing_ligand_atom_fails(
     cif_184l_with_i4b, api, device, default_database
 ) -> None:
     """Ligands with missing atoms are unsupported; loading must fail."""
-
     ligand_atoms = np.flatnonzero(cif_184l_with_i4b.res_name == "I4B")
     assert ligand_atoms.size, "No I4B ligand atoms to remove"
-
     keep_mask = np.arange(len(cif_184l_with_i4b)) != ligand_atoms[0]
-
     with pytest.raises(
         LigandPreparationError, match="I4B.*missing declared heavy atoms: C1"
     ):

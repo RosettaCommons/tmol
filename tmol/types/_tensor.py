@@ -14,58 +14,45 @@ from ._subscriptable import SubscriptableType
 from ._validators import _register_validator
 
 _NOTHING = object()
+_POS_KINDS = (
+    inspect.Parameter.POSITIONAL_ONLY,
+    inspect.Parameter.POSITIONAL_OR_KEYWORD,
+)
 
 
 def _make_tensor_matcher(cls):
-    tensortype = cls._tensortype
-    dtype = cls.dtype
+    tensortype, dtype = cls._tensortype, cls.dtype
     has_ellipsis, min_ndim, fixed = _compile_shape_spec(cls.shape.dims)
 
-    if has_ellipsis:
-
-        def match(v):
-            if not (isinstance(v, tensortype) and v.dtype == dtype):
+    def match(v):
+        if not (isinstance(v, tensortype) and v.dtype == dtype):
+            return False
+        s = v.shape
+        if len(s) < min_ndim or (not has_ellipsis and len(s) != min_ndim):
+            return False
+        for axis, expected in fixed:
+            if s[axis] != expected:
                 return False
-            s = v.shape
-            if len(s) < min_ndim:
-                return False
-            for axis, expected in fixed:
-                if s[axis] != expected:
-                    return False
-            return True
-
-    else:
-
-        def match(v):
-            if not (isinstance(v, tensortype) and v.dtype == dtype):
-                return False
-            s = v.shape
-            if len(s) != min_ndim:
-                return False
-            for axis, expected in fixed:
-                if s[axis] != expected:
-                    return False
-            return True
+        return True
 
     return match
 
 
 def _lookup_validate(cls):
-    for base in cls.__mro__:
-        if "validate" in base.__dict__:
-            return base.__dict__["validate"]
-    return None
+    return next(
+        (b.__dict__["validate"] for b in cls.__mro__ if "validate" in b.__dict__),
+        None,
+    )
 
 
-def _uses_default_validate(cls) -> bool:
+def _is_default_validate(cls, validate_attr) -> bool:
     return (
-        _lookup_validate(cls) is _TensorType.__dict__["validate"]
-        and type(cls.shape) is Shape
+        validate_attr is _TensorType.__dict__["validate"] and type(cls.shape) is Shape
     )
 
 
 def _make_tensor_validator(cls):
-    if not _uses_default_validate(cls):
+    if not _is_default_validate(cls, _lookup_validate(cls)):
         return cls.validate
 
     def validate(value):
@@ -78,19 +65,17 @@ def _make_tensor_validator(cls):
 class _TensorTypeMeta(SubscriptableType):
     def _get_matcher(self):
         validate_attr = _lookup_validate(self)
+        dt, sh, tt = self.dtype, self.shape, self._tensortype
         cached = self.__dict__.get("_match_cache")
         if (
             cached is not None
-            and cached[0] is self.dtype
-            and cached[1] is self.shape
-            and cached[2] is self._tensortype
+            and cached[0] is dt
+            and cached[1] is sh
+            and cached[2] is tt
             and cached[3] is validate_attr
         ):
             return cached[4]
-        if (
-            validate_attr is _TensorType.__dict__["validate"]
-            and type(self.shape) is Shape
-        ):
+        if _is_default_validate(self, validate_attr):
             match_fn = _make_tensor_matcher(self)
         else:
 
@@ -101,13 +86,7 @@ class _TensorTypeMeta(SubscriptableType):
                 except (TypeError, ValueError):
                     return False
 
-        self._match_cache = (
-            self.dtype,
-            self.shape,
-            self._tensortype,
-            validate_attr,
-            match_fn,
-        )
+        self._match_cache = (dt, sh, tt, validate_attr, match_fn)
         return match_fn
 
     def __instancecheck__(self, instance):
@@ -134,10 +113,13 @@ class _TensorType(metaclass=_TensorTypeMeta):
         if cached is not None and cached[0] is shape:
             return cached
         dims = shape.dims
-        is_scalar_1 = len(dims) == 1 and dims[0].size == 1
         subshape = tuple(d.size for d in dims[1:])
-        fixed_subshape = all(isinstance(i, int) for i in subshape)
-        meta = (shape, is_scalar_1, subshape, fixed_subshape)
+        meta = (
+            shape,
+            len(dims) == 1 and dims[0].size == 1,
+            subshape,
+            all(isinstance(i, int) for i in subshape),
+        )
         cls._tmol_shape_meta = meta
         return meta
 
@@ -152,7 +134,6 @@ class _TensorType(metaclass=_TensorTypeMeta):
             cls._shape_meta()
         else:
             raise TypeError(f"{cls} is not a generic class, fully specified.")
-
         return cls
 
     @classmethod
@@ -177,13 +158,11 @@ class _TensorType(metaclass=_TensorTypeMeta):
             shape = (shape,)
         elif not isinstance(shape, tuple):
             shape = tuple(shape)
-
         spec, _, subshape, fixed_subshape = cls._shape_meta()
         if not _compile_shape_spec(spec.dims)[0]:
             raise TypeError(f"Tensor must be of broadcast shape: {cls}")
         if not fixed_subshape:
             raise TypeError(f"Tensor must be fixed size in non-broadcast dims: {cls}")
-
         return shape + subshape
 
     @classmethod
@@ -210,7 +189,6 @@ class _TensorType(metaclass=_TensorTypeMeta):
         spec, _, subshape, _ = cls._shape_meta()
         if not _compile_shape_spec(spec.dims)[0]:
             raise TypeError(f"Tensor must be of broadcast shape: {cls}")
-
         instance_shape = instance.shape
         if not subshape:
             return instance_shape
@@ -226,8 +204,8 @@ class TensorGroup:
         attrs = cls.__attrs_attrs__
         types_sig = tuple(a.type for a in attrs)
         cached = cls.__dict__.get("_tmol_group_meta")
-        if cached is not None and cached[0] == types_sig:
-            return cached[1]
+        if cached is not None and cached[0] is attrs and cached[1] == types_sig:
+            return cached[2]
         fields_info = tuple((a.name, attrgetter(a.name), a.type) for a in attrs)
         is_pure = all(issubclass(a.type, (_TensorType, TensorGroup)) for a in attrs)
         init_params = tuple(inspect.signature(cls.__init__).parameters.values())[1:]
@@ -235,17 +213,12 @@ class TensorGroup:
             all(a.init and not a.kw_only for a in attrs)
             and len(init_params) == len(attrs)
             and all(
-                p.name == a.name
-                and p.kind
-                in (
-                    inspect.Parameter.POSITIONAL_ONLY,
-                    inspect.Parameter.POSITIONAL_OR_KEYWORD,
-                )
+                p.name == a.name and p.kind in _POS_KINDS
                 for p, a in zip(init_params, attrs)
             )
         )
         meta = (fields_info, is_pure, can_positional)
-        cls._tmol_group_meta = (types_sig, meta)
+        cls._tmol_group_meta = (attrs, types_sig, meta)
         return meta
 
     @classmethod
@@ -264,13 +237,11 @@ class TensorGroup:
             self, **{name: v for (name, _, _), v in zip(fields_info, values)}
         )
 
-    @property
-    def _pure_tensor(self):
-        return type(self)._group_meta()[1]
-
-    def _check_pure_tensor(self):
-        if not type(self)._group_meta()[1]:
+    def _tensor_fields(self):
+        fields_info, is_pure, _ = type(self)._group_meta()
+        if not is_pure:
             raise TypeError("All fields must be TensorType or TensorGroup.")
+        return fields_info
 
     @classmethod
     def _field_getters(cls):
@@ -283,26 +254,18 @@ class TensorGroup:
         return getters
 
     def __getitem__(self, idx):
-        fields_info, is_pure, _ = type(self)._group_meta()
-        if not is_pure:
-            raise TypeError("All fields must be TensorType or TensorGroup.")
-        return self._rebuild([getter(self)[idx] for _, getter, _ in fields_info])
+        return self._rebuild([g(self)[idx] for _, g, _ in self._tensor_fields()])
 
     def __setitem__(self, idx, value):
-        for getter in type(self)._field_getters():
-            getter(self)[idx] = getter(value)
+        for g in type(self)._field_getters():
+            g(self)[idx] = g(value)
 
     def reshape(self, *shape):
-        fields_info, is_pure, _ = type(self)._group_meta()
-        if not is_pure:
-            raise TypeError("All fields must be TensorType or TensorGroup.")
+        fields_info = self._tensor_fields()
         if len(shape) == 1 and isinstance(shape[0], collections.abc.Sequence):
             shape = tuple(shape[0])
         return self._rebuild(
-            [
-                getter(self).reshape(ftype._expanded_shape(shape))
-                for _, getter, ftype in fields_info
-            ]
+            [g(self).reshape(f._expanded_shape(shape)) for _, g, f in fields_info]
         )
 
     @property
@@ -315,28 +278,25 @@ class TensorGroup:
     @classmethod
     def full(cls, shape, fill_value, **kwargs):
         return cls._construct(
-            [
-                ftype.full(shape, fill_value, **kwargs)
-                for _, _, ftype in cls._group_meta()[0]
-            ]
+            [f.full(shape, fill_value, **kwargs) for _, _, f in cls._group_meta()[0]]
         )
 
     @classmethod
     def zeros(cls, shape, **kwargs):
         return cls._construct(
-            [ftype.zeros(shape, **kwargs) for _, _, ftype in cls._group_meta()[0]]
+            [f.zeros(shape, **kwargs) for _, _, f in cls._group_meta()[0]]
         )
 
     @classmethod
     def ones(cls, shape, **kwargs):
         return cls._construct(
-            [ftype.ones(shape, **kwargs) for _, _, ftype in cls._group_meta()[0]]
+            [f.ones(shape, **kwargs) for _, _, f in cls._group_meta()[0]]
         )
 
     @classmethod
     def empty(cls, shape, **kwargs):
         return cls._construct(
-            [ftype.empty(shape, **kwargs) for _, _, ftype in cls._group_meta()[0]]
+            [f.empty(shape, **kwargs) for _, _, f in cls._group_meta()[0]]
         )
 
     @classmethod
@@ -344,11 +304,10 @@ class TensorGroup:
         fields_info = cls._group_meta()[0]
         if not fields_info:
             raise AssertionError("Group contained inconsistent shapes: set()")
-        _, first_getter, first_type = fields_info[0]
-        shape = first_type._broadcasted_shape(first_getter(instance))
-        for _, getter, ftype in fields_info[1:]:
-            other = ftype._broadcasted_shape(getter(instance))
-            if other != shape:
+        _, g0, t0 = fields_info[0]
+        shape = t0._broadcasted_shape(g0(instance))
+        for _, g, ftype in fields_info[1:]:
+            if (other := ftype._broadcasted_shape(g(instance))) != shape:
                 raise AssertionError(
                     f"Group contained inconsistent shapes: {set((shape, other))}"
                 )
@@ -371,20 +330,14 @@ class TensorGroup:
         If all subtensors already have the correct dtype and device then
         ``self`` is returned.
         """
-        fields_info, is_pure, _ = type(self)._group_meta()
-        if not is_pure:
-            raise TypeError("All fields must be TensorType or TensorGroup.")
-
-        changed = False
-        values = []
-        for _, getter, _ in fields_info:
-            val = getter(self)
-            new_val = val.to(*args, **kwargs)
-            if new_val is not val:
-                changed = True
-            values.append(new_val)
-
-        return self._rebuild(values) if changed else self
+        vals = [
+            (v := g(self), v.to(*args, **kwargs)) for _, g, _ in self._tensor_fields()
+        ]
+        return (
+            self._rebuild([n for _, n in vals])
+            if any(n is not o for o, n in vals)
+            else self
+        )
 
 
 def _cat(seq, dim=0, out=None):
@@ -405,31 +358,24 @@ def _cat_tensorgroup(first, rest, dim=0, out=None):
     if out is not None:
         raise NotImplementedError("TensorGroup cat does not support 'out' parameter.")
     cls = type(first)
-    fields_info = cls._group_meta()[0]
-
     if dim < 0:
         ndim = len(cls._broadcasted_shape(first))
-        for v in rest:
-            if len(type(v)._broadcasted_shape(v)) != ndim:
-                raise ValueError("Can not broadcast cat with negative dimension.")
-
-        real_dim = ndim + dim
-        if real_dim < 0:
+        if any(len(type(v)._broadcasted_shape(v)) != ndim for v in rest):
+            raise ValueError("Can not broadcast cat with negative dimension.")
+        if (real_dim := ndim + dim) < 0:
             raise ValueError(f"Specified dim: {dim} execeeding ndim: {ndim}")
         dim = real_dim
-
     return cls._construct(
         [
-            _cat([getter(first), *(getter(e) for e in rest)], dim=dim)
-            for _, getter, _ in fields_info
+            _cat([g(first), *(g(e) for e in rest)], dim=dim)
+            for _, g, _ in cls._group_meta()[0]
         ]
     )
 
 
-_register_validator(
-    lambda t: inspect.isclass(t) and issubclass(t, _TensorType),
-    _make_tensor_validator,
-)
-_register_converter(
-    lambda t: inspect.isclass(t) and issubclass(t, _TensorType), lambda t: t.convert
-)
+def _is_tensor_type(t):
+    return inspect.isclass(t) and issubclass(t, _TensorType)
+
+
+_register_validator(_is_tensor_type, _make_tensor_validator)
+_register_converter(_is_tensor_type, lambda t: t.convert)

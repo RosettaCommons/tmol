@@ -6,9 +6,7 @@
 #include <tmol/utility/portable/device.hh>
 #include <tmol/utility/portable/metal_view.hh>
 
-namespace tmol {
-namespace pack {
-namespace compiled {
+namespace tmol::pack::compiled {
 
 template <template <typename, int> class View, typename Real, typename Int>
 struct AnnealerCtxT {
@@ -62,24 +60,26 @@ struct AnnealerCtxT {
 
   template <typename F>
   TMOL_HOST_DEVICE_FUNC void visit_views(F f) {
-    f(pose_n_res);
-    f(pose_n_rotamers);
-    f(pose_rotamer_offset);
-    f(n_rotamers_for_res);
-    f(oneb_offsets);
-    f(res_for_rot);
-    f(neighbor_row_offsets);
-    f(neighbor_blocks);
-    f(neighbor_chunk_offset_offsets);
-    f(reverse_neighbor_chunk_offset_offsets);
-    f(chunk_offsets);
-    f(energy1b);
-    f(energy2b);
-    f(scores);
-    f(current_assignments);
-    f(best_assignments);
-    f(seed_assignments);
-    f(seed_ranking);
+    ig_visit_fields(
+        f,
+        pose_n_res,
+        pose_n_rotamers,
+        pose_rotamer_offset,
+        n_rotamers_for_res,
+        oneb_offsets,
+        res_for_rot,
+        neighbor_row_offsets,
+        neighbor_blocks,
+        neighbor_chunk_offset_offsets,
+        reverse_neighbor_chunk_offset_offsets,
+        chunk_offsets,
+        energy1b,
+        energy2b,
+        scores,
+        current_assignments,
+        best_assignments,
+        seed_assignments,
+        seed_ranking);
   }
 
   enum { n_views = 18 };
@@ -87,19 +87,21 @@ struct AnnealerCtxT {
   // Launch scalars in the order the host writes and the shader reads.
   template <typename F>
   TMOL_HOST_DEVICE_FUNC void visit_scalars(F f) {
-    f(chunk_size);
-    f(max_n_res);
-    f(n_traj);
-    f(n_outer_iterations);
-    f(n_inner_iterations);
-    f(seed_lo);
-    f(seed_hi);
-    f(phase);
-    f(high_temp);
-    f(low_temp);
-    f(cooling_factor);
-    f(step_begin);
-    f(step_end);
+    ig_visit_fields(
+        f,
+        chunk_size,
+        max_n_res,
+        n_traj,
+        n_outer_iterations,
+        n_inner_iterations,
+        seed_lo,
+        seed_hi,
+        phase,
+        high_temp,
+        low_temp,
+        cooling_factor,
+        step_begin,
+        step_end);
   }
 
   // This lane's share of the total energy of an assignment.
@@ -109,32 +111,8 @@ struct AnnealerCtxT {
       TMOL_THREAD Assignment const& assignment,
       int lane,
       int n_lanes) const {
-    Real totalE = 0;
-    int const n_res = pose_n_res[pose];
-
-    for (int i = lane; i < n_res; i += n_lanes) {
-      int const irot_local = assignment[i];
-      if (irot_local < 0) continue;
-      totalE += energy1b[irot_local + oneb_offsets[pose][i]];
-
-      auto const a =
-          ig_chunk(irot_local, n_rotamers_for_res[pose][i], chunk_size);
-      int const row = pose * max_n_res + i;
-      for (int64_t edge = neighbor_row_offsets[row];
-           edge < neighbor_row_offsets[row + 1];
-           ++edge) {
-        int const j = neighbor_blocks[edge];
-        if (j <= i) continue;  // count each pair once
-        int const jrot_local = assignment[j];
-        if (jrot_local < 0) continue;
-        auto const b =
-            ig_chunk(jrot_local, n_rotamers_for_res[pose][j], chunk_size);
-        int64_t const offset =
-            chunk_offsets[neighbor_chunk_offset_offsets[edge] + a.pair(b)];
-        totalE += ig_pair_energy(energy2b, offset, a, b);
-      }
-    }
-    return totalE;
+    return ig_assignment_energy<Real, false>(
+        *this, assignment, pose, pose_n_res[pose], max_n_res, lane, n_lanes);
   }
 
   // This lane's share of the energy change from moving `res` to `new_rot`.
@@ -178,6 +156,4 @@ struct AnnealerCtxT {
   }
 };
 
-}  // namespace compiled
-}  // namespace pack
-}  // namespace tmol
+}  // namespace tmol::pack::compiled

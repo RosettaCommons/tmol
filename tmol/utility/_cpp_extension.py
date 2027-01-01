@@ -130,21 +130,13 @@ if torch.cuda.is_available():
 
 
 def _augment_kwargs(name, sources, **kwargs):
-    kwargs["extra_cflags"] = (
-        _default_flags
-        + list(kwargs.get("extra_cflags", []))
-        + _required_flags
-        + _openmp_cflags
-    )
-    kwargs["extra_cuda_cflags"] = (
-        _default_cuda_flags
-        + list(kwargs.get("extra_cuda_cflags", []))
-        + _required_cuda_flags
-    )
-    kwargs["extra_include_paths"] = (
-        list(kwargs.get("extra_include_paths", [])) + _default_include_paths
-    )
-    kwargs["extra_ldflags"] = list(kwargs.get("extra_ldflags", [])) + _openmp_ldflags
+    for key, defaults, required in (
+        ("extra_cflags", _default_flags, _required_flags + _openmp_cflags),
+        ("extra_cuda_cflags", _default_cuda_flags, _required_cuda_flags),
+        ("extra_include_paths", [], _default_include_paths),
+        ("extra_ldflags", [], _openmp_ldflags),
+    ):
+        kwargs[key] = defaults + list(kwargs.get(key, ())) + required
 
     if kwargs.get("with_cuda") is None:
         kwargs["with_cuda"] = any(map(_is_cuda_file, sources))
@@ -205,16 +197,9 @@ def _source_path(parent, name):
             return pathlib.Path(
                 os.path.normpath(root / "backends" / backend / rel / name)
             )
-    return parent / name
+    return local
 
 
 def _modulename(src_name):
-    """Adapt module name to valid cpp extension name.
-
-    Used to adapt a module __name__ to a valid extension name.
-
-    Example:
-        name = modulename(__name__)
-    """
-
+    """Convert a dotted module name to a C++ extension name."""
     return src_name.replace(".", "_")

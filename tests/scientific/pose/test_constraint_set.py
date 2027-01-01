@@ -5,9 +5,9 @@ from dataclasses import replace
 import numpy as np
 import pytest
 
-from tmol_core.runtime import get_runtime, to_numpy
 from tests.data import data_path
 from tests.scientific.score import pdb_pose, repack_rotamers, single_term
+from tmol_core.runtime import get_runtime, to_numpy
 from . import pdb_fragment
 
 
@@ -20,42 +20,97 @@ def _one_constraint(atoms, params):
     return _zero_constraint(atoms, params) + 1
 
 
+def _adjacent(backend, pose, score, row, blocks, distance=1.47):
+    atoms = np.array(
+        [
+            [
+                [row, j, pose.block_type(row, j).atom_to_idx["C"]],
+                [row, j + 1, pose.block_type(row, j + 1).atom_to_idx["N"]],
+            ]
+            for j in blocks
+        ],
+        np.int32,
+    )
+    params = np.tile(np.array([distance, 0.1], np.float32), (len(atoms), 1))
+    (term,) = score.all_terms()
+    cs = backend.api().ConstraintSet.create_empty(
+        n_poses=pose.n_poses, device=pose.device
+    )
+    return (
+        cs.add_constraints(term.harmonic, backend.array(atoms), backend.array(params)),
+        atoms,
+    )
+
+
+def _check_topology(cs, device, n_poses, expected):
+    n = len(expected)
+    assert cs.device == device and cs.n_poses == n_poses
+    assert cs.constraint_function_inds.shape == (n,)
+    assert cs.constraint_atoms.shape == (n, cs.MAX_N_ATOMS, 3)
+    np.testing.assert_array_equal(
+        to_numpy(cs.constraint_atoms[:, :2]), expected, strict=True
+    )
+    assert cs.constraint_params.shape == (n, 2)
+    assert cs.constraint_num_unique_blocks.shape == (n,)
+    assert cs.constraint_unique_blocks.shape == (n, 3)
+    assert len(cs.constraint_functions) == 1
+
+
+@pytest.fixture
+def score(api, default_database, device):
+    return single_term(api, default_database, device, "constraint")
+
+
+@pytest.fixture
+def repacked_valines(api, device, default_database):
+    pose = api.extended_pose_stack_from_sequences("VVVV", device=device)
+    return repack_rotamers(api, pose, default_database)
+
+
+@pytest.fixture
+def fragments(api, ubq_pdb, device):
+    return [pdb_fragment(api, ubq_pdb, device, end) for end in range(20, 24)]
+
+
+@pytest.fixture
+def antibody(backend, pertuzumab_pdb):
+    return pdb_pose(backend, pertuzumab_pdb)
+
+
 def test_constraint_set_empty_initialization(api, device):
-    requested_device = get_runtime().device_kind(device)
-    created = api.ConstraintSet.create_empty(n_poses=1, device=requested_device)
+    requested = get_runtime().device_kind(device)
+    created = api.ConstraintSet.create_empty(n_poses=1, device=requested)
     assert created.device == device
-    cs = created.to(requested_device)
-    assert cs.device == device
-    assert cs.n_poses == 1
-    assert cs.constraint_function_inds.shape == (0,)
-    assert cs.constraint_atoms.shape == (0, 4, 3)
-    assert cs.constraint_params.shape == (0, 1)
-    assert cs.constraint_num_unique_blocks.shape == (0,)
-    assert cs.constraint_unique_blocks.shape == (0, 3)
-    assert len(cs.constraint_functions) == 0
+    cs = created.to(requested)
+    assert cs.device == device and cs.n_poses == 1 and len(cs.constraint_functions) == 0
+    for attr, shape in (
+        ("constraint_function_inds", (0,)),
+        ("constraint_atoms", (0, 4, 3)),
+        ("constraint_params", (0, 1)),
+        ("constraint_num_unique_blocks", (0,)),
+        ("constraint_unique_blocks", (0, 3)),
+    ):
+        assert getattr(cs, attr).shape == shape
 
 
 def test_constraint_set_replicates_parameterless_constraints(api, backend, device):
     cs = api.ConstraintSet.create_empty(n_poses=2, device=device)
-    indices = backend.array([[[0, 1], [1, 2]]], np.int64)
-    result = cs.add_constraints_to_all_poses(_zero_constraint, indices)
+    result = cs.add_constraints_to_all_poses(
+        _zero_constraint, backend.array([[[0, 1], [1, 2]]], np.int64)
+    )
     assert result.constraint_atoms.device == device
     assert result.constraint_params.shape == (2, 0)
-    np.testing.assert_array_equal(
-        to_numpy(result.constraint_atoms[:, :2]),
-        np.array([[[0, 0, 1], [0, 1, 2]], [[1, 0, 1], [1, 1, 2]]], np.int32),
-        strict=True,
-    )
-    np.testing.assert_array_equal(
-        to_numpy(result.constraint_num_unique_blocks),
-        np.array([2, 2], np.int32),
-        strict=True,
-    )
-    np.testing.assert_array_equal(
-        to_numpy(result.constraint_unique_blocks),
-        np.array([[0, 0, 1], [1, 0, 1]], np.int32),
-        strict=True,
-    )
+    for got, expected in (
+        (
+            result.constraint_atoms[:, :2],
+            [[[0, 0, 1], [0, 1, 2]], [[1, 0, 1], [1, 1, 2]]],
+        ),
+        (result.constraint_num_unique_blocks, [2, 2]),
+        (result.constraint_unique_blocks, [[0, 0, 1], [1, 0, 1]]),
+    ):
+        np.testing.assert_array_equal(
+            to_numpy(got), np.array(expected, np.int32), strict=True
+        )
 
 
 def test_constraint_set_concatenation_remaps_functions_on_device(api, backend, device):
@@ -87,27 +142,27 @@ def test_constraint_set_validates_inputs(api, backend, device):
     def zeros(shape, dtype=np.int32):
         return backend.array(np.zeros(shape, dtype))
 
-    with pytest.raises(ValueError, match="atom_indices must have shape"):
-        cs.add_constraints(_zero_constraint, zeros((1, 2)))
-    with pytest.raises(ValueError, match="between 1 and 4 atoms"):
-        cs.add_constraints(_zero_constraint, zeros((1, 0, 3)))
-    with pytest.raises(TypeError, match="must contain 32- or 64-bit integers"):
-        cs.add_constraints(_zero_constraint, zeros((1, 2, 3), np.float32))
-    with pytest.raises(ValueError, match="params must have shape"):
-        cs.add_constraints(
-            _zero_constraint, zeros((1, 2, 3)), zeros((2, 0), np.float32)
-        )
-
-
-@pytest.fixture
-def score(api, default_database, device):
-    return single_term(api, default_database, device, "constraint")
-
-
-@pytest.fixture
-def repacked_valines(api, device, default_database):
-    pose = api.extended_pose_stack_from_sequences("VVVV", device=device)
-    return repack_rotamers(api, pose, default_database)
+    for atoms, params, exc, match in (
+        (zeros((1, 2)), None, ValueError, "atom_indices must have shape"),
+        (zeros((1, 0, 3)), None, ValueError, "between 1 and 4 atoms"),
+        (
+            zeros((1, 2, 3), np.float32),
+            None,
+            TypeError,
+            "must contain 32- or 64-bit integers",
+        ),
+        (
+            zeros((1, 2, 3)),
+            zeros((2, 0), np.float32),
+            ValueError,
+            "params must have shape",
+        ),
+    ):
+        with pytest.raises(exc, match=match):
+            if params is None:
+                cs.add_constraints(_zero_constraint, atoms)
+            else:
+                cs.add_constraints(_zero_constraint, atoms, params)
 
 
 def test_empty_constraint_gradients(backend, default_database, repacked_valines, score):
@@ -171,10 +226,9 @@ def test_constraint_preserves_interleaved_atom_order(
     pose, rots = repacked_valines
     (term,) = score.all_terms()
     # The angle spans two blocks, with its vertex on the second block.
-    atoms = [[0, 0, 0], [0, 1, 0], [0, 0, 1]]
     cs = api.ConstraintSet.create_empty(device=device).add_constraints(
         term.harmonic_angle,
-        backend.array([atoms], np.int32),
+        backend.array([[[0, 0, 0], [0, 1, 0], [0, 0, 1]]], np.int32),
         backend.array([[0, 1]], np.float32),
     )
     module = score.render_rotamer_scoring_module(pose.replace(constraint_set=cs), rots)
@@ -194,21 +248,27 @@ def test_constraint_render_checks_atoms_and_sparse_block_count(
     cs = api.ConstraintSet.create_empty(device=device)
     # This index would silently borrow the first atom of the next residue.
     padding = pose.block_type(0, 0).n_atoms
-    invalid = cs.add_constraints(_one_constraint, backend.array([[[0, 0, padding]]]))
-    bad_pose = pose.replace(constraint_set=invalid)
-    with pytest.raises(ValueError, match="molecular padding"):
-        score.render_whole_pose_scoring_module(bad_pose)
-    with pytest.raises(ValueError, match="molecular padding"):
-        score.render_rotamer_scoring_module(bad_pose, rots)
-    three = cs.add_constraints(
-        _one_constraint, backend.array([[[0, i, 0] for i in range(3)]])
+    bad_pose = pose.replace(
+        constraint_set=cs.add_constraints(
+            _one_constraint, backend.array([[[0, 0, padding]]])
+        )
     )
-    pose = pose.replace(constraint_set=three)
+    for fn in (
+        lambda: score.render_whole_pose_scoring_module(bad_pose),
+        lambda: score.render_rotamer_scoring_module(bad_pose, rots),
+    ):
+        with pytest.raises(ValueError, match="molecular padding"):
+            fn()
+    three = pose.replace(
+        constraint_set=cs.add_constraints(
+            _one_constraint, backend.array([[[0, i, 0] for i in range(3)]])
+        )
+    )
     np.testing.assert_allclose(
-        to_numpy(score.render_whole_pose_scoring_module(pose)(pose.coords)), [1]
+        to_numpy(score.render_whole_pose_scoring_module(three)(three.coords)), [1]
     )
     with pytest.raises(NotImplementedError, match="more than two blocks"):
-        score.render_rotamer_scoring_module(pose, rots)
+        score.render_rotamer_scoring_module(three, rots)
 
 
 def test_sparse_constraints_check_each_candidate_atom(
@@ -243,70 +303,24 @@ def test_sparse_constraints_check_each_candidate_atom(
             render(name)
 
 
-@pytest.fixture
-def fragments(api, ubq_pdb, device):
-    return [pdb_fragment(api, ubq_pdb, device, end) for end in range(20, 24)]
-
-
-def _adjacent(backend, pose, score, row, blocks, distance=1.47):
-    atoms = np.array(
-        [
-            [
-                [row, j, pose.block_type(row, j).atom_to_idx["C"]],
-                [row, j + 1, pose.block_type(row, j + 1).atom_to_idx["N"]],
-            ]
-            for j in blocks
-        ],
-        np.int32,
-    )
-    params = np.tile(np.array([distance, 0.1], np.float32), (len(atoms), 1))
-    (term,) = score.all_terms()
-    cs = backend.api().ConstraintSet.create_empty(
-        n_poses=pose.n_poses, device=pose.device
-    )
-    return (
-        cs.add_constraints(term.harmonic, backend.array(atoms), backend.array(params)),
-        atoms,
-    )
-
-
-def _check_topology(cs, device, n_poses, expected):
-    n = len(expected)
-    assert cs.device == device
-    assert cs.n_poses == n_poses
-    assert cs.constraint_function_inds.shape == (n,)
-    assert cs.constraint_atoms.shape == (n, cs.MAX_N_ATOMS, 3)
-    np.testing.assert_array_equal(
-        to_numpy(cs.constraint_atoms[:, :2]), expected, strict=True
-    )
-    assert cs.constraint_params.shape == (n, 2)
-    assert cs.constraint_num_unique_blocks.shape == (n,)
-    assert cs.constraint_unique_blocks.shape == (n, 3)
-    assert len(cs.constraint_functions) == 1
-
-
-def test_constraint_set_add_constraints(api, backend, fragments, score, device):
-    pose = api.PoseStackBuilder.from_poses(fragments[:2], device=device)
-    cs, atoms = _adjacent(backend, pose, score, 0, [3])
-    _check_topology(cs, device, 2, atoms)
-
-
-def test_constraint_set_concatenate_constraints(api, backend, fragments, score, device):
+@pytest.mark.parametrize("mode", ["add", "same_stack", "multi_stack"])
+def test_constraint_set_add_and_concatenate(
+    api, backend, fragments, score, device, mode
+):
     pose = api.PoseStackBuilder.from_poses(fragments[:2], device=device)
     first, a = _adjacent(backend, pose, score, 0, [3])
-    second, b = _adjacent(backend, pose, score, 0, [6])
-    cs = api.ConstraintSet.concatenate([first, second], from_multiple_pose_stacks=False)
-    _check_topology(cs, device, 2, np.concatenate([a, b]))
-
-
-def test_constraint_set_concatenate_constraints_2(
-    api, backend, fragments, score, device
-):
-    poses = [
-        api.PoseStackBuilder.from_poses(fragments[:n], device=device) for n in (2, 3)
-    ]
-    first, a = _adjacent(backend, poses[0], score, 0, [3])
-    second, b = _adjacent(backend, poses[1], score, 2, [6])
+    if mode == "add":
+        _check_topology(first, device, 2, a)
+        return
+    if mode == "same_stack":
+        second, b = _adjacent(backend, pose, score, 0, [6])
+        cs = api.ConstraintSet.concatenate(
+            [first, second], from_multiple_pose_stacks=False
+        )
+        _check_topology(cs, device, 2, np.concatenate([a, b]))
+        return
+    pose2 = api.PoseStackBuilder.from_poses(fragments[:3], device=device)
+    second, b = _adjacent(backend, pose2, score, 2, [6])
     cs = api.ConstraintSet.concatenate([first, second], from_multiple_pose_stacks=True)
     expected = np.concatenate([a, b])
     expected[1, :, 0] = 4
@@ -315,13 +329,13 @@ def test_constraint_set_concatenate_constraints_2(
 
 def test_split_constraint_set(api, backend, fragments, score, device):
     def energies(pose):
-        scorer = score.render_whole_pose_scoring_module(pose)
-        return to_numpy(scorer(pose.coords))
+        return to_numpy(score.render_whole_pose_scoring_module(pose)(pose.coords))
 
     poses = []
     for pose in fragments:
-        blocks = range(pose.max_n_blocks - 1)
-        cs, _ = _adjacent(backend, pose, score, 0, blocks, distance=1.6)
+        cs, _ = _adjacent(
+            backend, pose, score, 0, range(pose.max_n_blocks - 1), distance=1.6
+        )
         poses.append(pose.replace(constraint_set=cs))
     expected = [energies(pose) for pose in poses]
     batch = api.PoseStackBuilder.from_poses(poses, device=device)
@@ -344,7 +358,17 @@ def test_get_torsion_angle(backend, score):
     np.testing.assert_allclose(to_numpy(angles), [-np.pi, 0], atol=1e-5, rtol=1e-5)
 
 
-def _check_periodic(backend, score, monkeypatch, angles, x0, energy, derivative):
+@pytest.mark.parametrize(
+    "angles, x0, energy, derivative",
+    [
+        ([0.7 - 2 * np.pi, 0.7, 0.7 + 2 * np.pi], 0.2, 2.25, 4.0),
+        ([-np.pi, np.pi], np.pi - 0.4, 1.89, 3.2),
+    ],
+    ids=["periodic", "minus_pi_plus_pi_branch"],
+)
+def test_circularharmonic_periodic_and_branch_equivalence(
+    backend, score, monkeypatch, angles, x0, energy, derivative
+):
     # Inject angles outside the torsion function's principal interval.
     (term,) = score.all_terms()
     ops = replace(term._constraint_ops, torsion=lambda atoms: (atoms[:, 0, 0], 1))
@@ -358,21 +382,6 @@ def _check_periodic(backend, score, monkeypatch, angles, x0, energy, derivative)
         )
     np.testing.assert_allclose(values, energy)
     np.testing.assert_allclose(grad[:, 0, 0], derivative)
-
-
-def test_circularharmonic_periodic_values_and_derivatives(backend, score, monkeypatch):
-    x = 0.7
-    _check_periodic(
-        backend, score, monkeypatch, [x - 2 * np.pi, x, x + 2 * np.pi], 0.2, 2.25, 4.0
-    )
-
-
-def test_circularharmonic_minus_pi_plus_pi_branch_equivalence(
-    backend, score, monkeypatch
-):
-    _check_periodic(
-        backend, score, monkeypatch, [-np.pi, np.pi], np.pi - 0.4, 1.89, 3.2
-    )
 
 
 def test_bounded_matches_piecewise_definition(backend, score):
@@ -392,19 +401,18 @@ def test_bounded_matches_piecewise_definition(backend, score):
 
 def test_create_coordinate_constraints(api, backend, device, score, ubq_pdb):
     pose = pdb_pose(backend, ubq_pdb)
-    pbt = pose.packed_block_types
-    types = to_numpy(pose.block_type_ind)
+    pbt, types = pose.packed_block_types, to_numpy(pose.block_type_ind)
     heavy = to_numpy(pbt.atom_is_real).astype(bool) & ~to_numpy(
         pbt.atom_is_hydrogen
     ).astype(bool)
     mask = (types >= 0)[..., None] & heavy[types]
     targets = to_numpy(pose.expand_coords()[0])[mask]
     params = np.zeros((len(targets), 5), np.float32)
-    params[:, 1:4] = targets
-    params[:, 4] = 1
+    params[:, 1:4], params[:, 4] = targets, 1
     (term,) = score.all_terms()
-    cs = api.ConstraintSet.create_empty(device=device, n_poses=pose.n_poses)
-    cs = cs.add_constraints(
+    cs = api.ConstraintSet.create_empty(
+        device=device, n_poses=pose.n_poses
+    ).add_constraints(
         term.harmonic_coordinate,
         backend.array(np.argwhere(mask)[:, None]),
         backend.array(params),
@@ -441,15 +449,9 @@ def test_create_mainchain_coordinate_constraints(ubq_pdb, api, backend, device):
 
 def test_constrain_all_ca(ubq_pdb, api, backend):
     pose = pdb_pose(backend, ubq_pdb)
-    constraints = api.score.constrain_all_ca(pose).constraint_set
-    assert constraints is not None
-    assert constraints.constraint_params.shape[1] == 5
-    assert bool((constraints.constraint_params[:, 4] == 0.5).all())
-
-
-@pytest.fixture
-def antibody(backend, pertuzumab_pdb):
-    return pdb_pose(backend, pertuzumab_pdb)
+    ca_cs = api.score.constrain_all_ca(pose).constraint_set
+    assert ca_cs is not None and ca_cs.constraint_params.shape[1] == 5
+    assert bool((ca_cs.constraint_params[:, 4] == 0.5).all())
 
 
 def _brute_force_closest_ca_pair(backend, pose, chain_a, chain_b):
@@ -459,11 +461,11 @@ def _brute_force_closest_ca_pair(backend, pose, chain_a, chain_b):
     coords = pose.coords[0]
 
     def ca_coords(chain):
-        atoms = []
-        for b in np.flatnonzero(real & (labels == chain)):
-            bt = pose.block_type(0, b)
-            if "CA" in bt.atom_to_idx:
-                atoms.append(int(pose.block_coord_offset[0, b]) + bt.atom_to_idx["CA"])
+        atoms = [
+            int(pose.block_coord_offset[0, b]) + bt.atom_to_idx["CA"]
+            for b in np.flatnonzero(real & (labels == chain))
+            if "CA" in (bt := pose.block_type(0, b)).atom_to_idx
+        ]
         return coords[backend.array(atoms, np.int32)]
 
     a, b = ca_coords(chain_a), ca_coords(chain_b)
@@ -482,8 +484,7 @@ def test_constrain_closest_interchain_ca_pair_finds_true_minimum(
     expected = _brute_force_closest_ca_pair(backend, antibody, "C", "D")
     pose = api.score.constrain_closest_interchain_ca_pair(antibody, "C", "D")
     cs = pose.constraint_set
-    assert cs is not None
-    assert cs.constraint_atoms.shape[0] == 1
+    assert cs is not None and cs.constraint_atoms.shape[0] == 1
     assert float(cs.constraint_params[0, 0]) == pytest.approx(expected, abs=1e-4)
     for (p, b, atom), chain in zip(
         cs.constraint_atoms[0, :2].tolist(), ("C", "D"), strict=True
@@ -493,10 +494,10 @@ def test_constrain_closest_interchain_ca_pair_finds_true_minimum(
 
 
 def test_constrain_closest_interchain_ca_pair_custom_std_dev(api, antibody):
-    pose = api.score.constrain_closest_interchain_ca_pair(
+    custom = api.score.constrain_closest_interchain_ca_pair(
         antibody, "C", "D", std_dev=0.25
     )
-    assert float(pose.constraint_set.constraint_params[0, 1]) == pytest.approx(0.25)
+    assert float(custom.constraint_set.constraint_params[0, 1]) == pytest.approx(0.25)
 
 
 def test_constrain_closest_interchain_ca_pair_merges_with_existing_constraints(

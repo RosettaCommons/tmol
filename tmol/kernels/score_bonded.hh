@@ -1,6 +1,6 @@
+#pragma once
 // Framework-free TensorRef runners for bonded, torsion, Dunbrack, disulfide,
 // metal, NA, and constraint kernels.
-#pragma once
 
 #include <tuple>
 #include <tmol/kernels/registry.hh>
@@ -161,11 +161,14 @@ struct GenBonded {
   }
 };
 
-template <class Term>
-struct BondedKernelT : KernelBase {
-  static constexpr int channels = Term::channels;
-  static constexpr size_t expected = 5 + Term::tables;
-
+// The three plan adapters share the pose prefix and derivative convention.
+template <Device D, class Real>
+auto pose_inputs(const WholePoseViews<D, Real>& p) {
+  return std::tie(p.xyz, p.coord_offset, p.block_offset, p.block_type, p.conns);
+}
+enum class BondedPoseKind { Bonded, Backbone, Dunbrack };
+template <BondedPoseKind Kind>
+struct BondedPoseLaunch : KernelBase {
   template <
       template <Device> class Ops,
       Device D,
@@ -181,21 +184,45 @@ struct BondedKernelT : KernelBase {
       TView<EnergyReal, 4, D> e,
       TView<Vec<GradReal, 3>, 2, D> g,
       TView<Real, 1, D> weights = {}) {
-    score::common::bonded_pose<false, Ops>(
-        ctx,
-        p.xyz,
-        p.coord_offset,
-        p.block_offset,
-        p.block_type,
-        p.conns,
-        tables,
-        p.movable,
-        false,
-        deriv,
-        e,
-        g,
-        weights);
+    if constexpr (Kind == BondedPoseKind::Dunbrack) {
+      using I = int32_t;
+      using namespace score::dunbrack::potentials;
+      auto inputs = std::tuple_cat(pose_inputs(p), tables, std::tie(p.movable));
+      std::apply(
+          [&](const auto&... a) {
+            dunbrack_pose<false, Ops, D, Real, I, I, 4>(
+                ctx, a..., false, deriv, e, g, {}, {}, {}, {}, weights);
+          },
+          inputs);
+    } else {
+      auto args = std::tuple_cat(pose_inputs(p), std::tie(tables, p.movable));
+      std::apply(
+          [&](const auto&... a) {
+            if constexpr (Kind == BondedPoseKind::Bonded)
+              score::common::bonded_pose<false, Ops>(
+                  ctx, a..., false, deriv, e, g, weights);
+            else
+              score::backbone_torsion::potentials::
+                  backbone_torsion_pose<false, Ops>(
+                      ctx, a..., false, deriv, e, g, weights);
+          },
+          args);
+    }
   }
+};
+template <BondedPoseKind Kind, bool PreciseGradient>
+struct TorsionPoseLaunch : BondedPoseLaunch<Kind> {
+  static constexpr bool has_workspace = true;
+  static constexpr uint8_t zero_mask(Device d, DType real) {
+    return (d == Device::CUDA && real == DType::F32) ? (PreciseGradient ? 0 : 2)
+                                                     : 3;
+  }
+};
+
+template <class Term>
+struct BondedKernelT : BondedPoseLaunch<BondedPoseKind::Bonded> {
+  static constexpr int channels = Term::channels;
+  static constexpr size_t expected = 5 + Term::tables;
 
   template <template <Device> class Ops, Device D, typename Real, bool Wide>
   static void run_pose(const KernelCtx& k) {
@@ -265,8 +292,8 @@ struct RotamerBondedStage : StageBase {
     TView<Vec<Real, 3>, 2, D> grad;
     if constexpr (Bwd) {
       auto dst = out.template v<Vec<Real, 3>, 1>(0, {atoms});
-      int64_t shape[] = {channels, atoms}, strides[] = {0, 1};
-      grad = {dst.data(), shape, strides};
+      [[maybe_unused]] int64_t shape[] = {channels, atoms}, strides[] = {0, 1};
+      grad = TView<Vec<Real, 3>, 2, D>(dst.data(), shape, strides);
     }
     auto tables = Term::template bind<D, Real>(in.tail(5), connections.size(2));
     s.clear();
@@ -337,45 +364,54 @@ inline size_t backbone_gradient_values(size_t atoms, bool sparse = false) {
       atoms, sparse ? 3 : 6, "backbone gradient values");
 }
 
+namespace detail {
+template <
+    class Kernel,
+    int Channels,
+    bool PreciseGradient,
+    template <Device> class Ops,
+    Device D,
+    typename Real,
+    class Tables>
+void run_torsion_pose(
+    const KernelCtx& k,
+    const WholePoseViews<D, Real>& p,
+    const Tables& tables,
+    double* energy,
+    double* gradient) {
+  ContextManager ctx;
+  PrecisePairAccumulator<PreciseGradient, Ops, D, Real> accum(
+      ctx, k.energy, k.gradient, energy, gradient);
+  using GradReal = typename decltype(accum)::GradValue;
+  auto e = accum.template energy_view<4>({Channels, p.poses, 1, 1});
+  auto g = contiguous_view<Vec<GradReal, 3>, 2, D>(
+      accum.grad_ptr, {Channels, k.gradient ? p.poses * p.atoms : 0});
+  Kernel::template launch<Ops>(ctx, p, tables, k.gradient != nullptr, e, g);
+  accum.finish(ctx);
+}
+
+template <Device D, typename Real>
+auto bind_torsion_rotamers(Views<D> in) {
+  using I = int32_t;
+  auto xyz = in.template v<Vec<Real, 3>, 1>(0, {-1});
+  auto offsets = in.template v<I, 1>(1, {-1});
+  auto first = in.template v<I, 2>(2, {-1, -1});
+  auto poses = first.size(0), blocks = first.size(1);
+  auto types = in.template v<I, 2>(3, {poses, blocks});
+  auto conns = in.template v<Vec<I, 2>, 3>(4, {poses, blocks, -1});
+  struct Rotamers {
+    TView<Vec<Real, 3>, 1, D> xyz;
+    TView<I, 1, D> offsets;
+    TView<I, 2, D> first, types;
+    TView<Vec<I, 2>, 3, D> conns;
+  };
+  return Rotamers{xyz, offsets, first, types, conns};
+}
+}  // namespace detail
+
 template <bool PreciseGradient = false>
-struct BackboneTorsionKernelT : KernelBase {
-  static constexpr bool has_workspace = true;
-  static constexpr uint8_t zero_mask(Device d, DType real) {
-    return (d == Device::CUDA && real == DType::F32) ? (PreciseGradient ? 0 : 2)
-                                                     : 3;
-  }
-
-  template <
-      template <Device> class Ops,
-      Device D,
-      typename Real,
-      typename Tables,
-      typename EnergyReal,
-      typename GradReal>
-  static void launch(
-      ContextManager& ctx,
-      const WholePoseViews<D, Real>& p,
-      const Tables& tables,
-      bool deriv,
-      TView<EnergyReal, 4, D> e,
-      TView<Vec<GradReal, 3>, 2, D> g,
-      TView<Real, 1, D> weights = {}) {
-    score::backbone_torsion::potentials::backbone_torsion_pose<false, Ops>(
-        ctx,
-        p.xyz,
-        p.coord_offset,
-        p.block_offset,
-        p.block_type,
-        p.conns,
-        tables,
-        p.movable,
-        false,
-        deriv,
-        e,
-        g,
-        weights);
-  }
-
+struct BackboneTorsionKernelT
+    : TorsionPoseLaunch<BondedPoseKind::Backbone, PreciseGradient> {
   template <template <Device> class Ops, Device D, typename Real>
   static void run(const KernelCtx& k) {
     auto p = bind_whole_pose<D, Real>(k, 16, 2, false, true);
@@ -390,15 +426,8 @@ struct BackboneTorsionKernelT : KernelBase {
     k.prepare(sizing.storage.size_bytes());
 
     BackboneWorkspace<Real> work(p.poses, gvals, k.workspace->data);
-    ContextManager ctx;
-    PrecisePairAccumulator<PreciseGradient, Ops, D, Real> accum(
-        ctx, k.energy, k.gradient, work.energy, work.gradient);
-    using GradReal = typename decltype(accum)::GradValue;
-    auto e = accum.template energy_view<4>({2, p.poses, 1, 1});
-    auto g = contiguous_view<Vec<GradReal, 3>, 2, D>(
-        accum.grad_ptr, {2, deriv ? p.poses * p.atoms : 0});
-    launch<Ops>(ctx, p, tables, deriv, e, g);
-    accum.finish(ctx);
+    detail::run_torsion_pose<BackboneTorsionKernelT, 2, PreciseGradient, Ops>(
+        k, p, tables, work.energy, work.gradient);
   }
 };
 using BackboneTorsionKernel = BackboneTorsionKernelT<false>;
@@ -414,19 +443,15 @@ struct RotamerBackboneTorsionStageT : StageBase {
   static void run_typed(const StageCtx& s) {
     using I = int32_t;
     Views<D> in{s.a}, out{s.out};
-    auto xyz = in.template v<Vec<Real, 3>, 1>(0, {-1});
-    auto a1 = in.template v<I, 1>(1, {-1});
-    auto atoms = xyz.size(0), rots = a1.size(0);
-    auto a2 = in.template v<I, 2>(2, {-1, -1});
-    auto p = a2.size(0), b = a2.size(1);
-    auto a3 = in.template v<I, 2>(3, {p, b});
-    auto a4 = in.template v<Vec<I, 2>, 3>(4, {p, b, -1});
+    auto [xyz, offsets, first, types, conns] =
+        detail::bind_torsion_rotamers<D, Real>(in);
+    auto atoms = xyz.size(0), rots = offsets.size(0);
     auto tables = bind_backbone_tables<D, Real>(
-        in.tail(6), detail::atom_downstream(in.tail(5), a4.size(2)));
+        in.tail(6), detail::atom_downstream(in.tail(5), conns.size(2)));
     auto a16 = in.template v<I, 1>(16, {rots});
     auto a17 = in.template v<I, 1>(17, {rots});
-    auto a18 = in.template v<I, 2>(18, {p, b});
-    detail::SparseScoreArgs<D, Real> args(s, 19, 2, -1, a4);
+    auto a18 = in.template v<I, 2>(18, {first.size(0), first.size(1)});
+    detail::SparseScoreArgs<D, Real> args(s, 19, 2, -1, conns);
     if constexpr (Bwd) out.template v<Vec<Real, 3>, 1>(0, {atoms});
     if constexpr (PreciseGradient) {
       auto vals = Bwd && std::is_same_v<Real, float>
@@ -452,12 +477,12 @@ struct RotamerBackboneTorsionStageT : StageBase {
         backbone_rotamer_score_native<Bwd, Ops>(
             mgr,
             xyz,
-            a1,
-            a2,
-            a3,
+            offsets,
+            first,
+            types,
             a16,
             a17,
-            a4,
+            conns,
             tables,
             args.indices,
             args.values,
@@ -568,58 +593,30 @@ auto bind_dunbrack_tables(Views<D> in, TView<int32_t, 3, D> downstream) {
       in.template v<I, 1>(29, {types}));
 }
 
-template <bool PreciseGradient = false>
-struct DunbrackKernelT : KernelBase {
-  static constexpr bool has_workspace = true;
-  static constexpr uint8_t zero_mask(Device d, DType real) {
-    return (d == Device::CUDA && real == DType::F32) ? (PreciseGradient ? 0 : 2)
-                                                     : 3;
-  }
+namespace detail {
+template <typename Real, class Tables, class Prepare>
+auto prepare_dunbrack_workspace(
+    const Tables& tables,
+    size_t rots,
+    size_t poses,
+    bool deriv,
+    size_t gradient_values,
+    Prepare prepare) {
+  auto dihedrals = std::get<20>(tables).size(1);
+  auto workspace = [&](void* data) {
+    return DunbrackWorkspace<Real>(
+        rots, dihedrals, deriv, data, poses, gradient_values);
+  };
+  return workspace(prepare(workspace(nullptr).storage.size_bytes()));
+}
+}  // namespace detail
 
+template <bool PreciseGradient = false>
+struct DunbrackKernelT
+    : TorsionPoseLaunch<BondedPoseKind::Dunbrack, PreciseGradient> {
   static size_t gradient_values(size_t atoms) {
     return score::common::checked_dispatch_product(
         atoms, 9, "Dunbrack gradient values");
-  }
-
-  template <
-      template <Device> class Ops,
-      Device D,
-      typename Real,
-      typename Tables,
-      typename EnergyReal,
-      typename GradReal>
-  static void launch(
-      ContextManager& ctx,
-      const WholePoseViews<D, Real>& p,
-      const Tables& tables,
-      bool deriv,
-      TView<EnergyReal, 4, D> e,
-      TView<Vec<GradReal, 3>, 2, D> g,
-      TView<Real, 1, D> weights = {}) {
-    using I = int32_t;
-    std::apply(
-        [&](auto... t) {
-          score::dunbrack::potentials::
-              dunbrack_pose<false, Ops, D, Real, I, I, 4, EnergyReal, GradReal>(
-                  ctx,
-                  p.xyz,
-                  p.coord_offset,
-                  p.block_offset,
-                  p.block_type,
-                  p.conns,
-                  t...,
-                  p.movable,
-                  false,
-                  deriv,
-                  e,
-                  g,
-                  {},
-                  {},
-                  {},
-                  {},
-                  weights);
-        },
-        tables);
   }
 
   template <template <Device> class Ops, Device D, typename Real>
@@ -632,27 +629,18 @@ struct DunbrackKernelT : KernelBase {
     size_t gvals = PreciseGradient && deriv && std::is_same_v<Real, float>
                        ? gradient_values(p.poses * p.atoms)
                        : 0;
-    auto rots = p.coord_offset.size(0),
-         dihedrals = std::get<20>(tables).size(1);
-    DunbrackWorkspace<Real> sizing(
-        rots, dihedrals, deriv, nullptr, p.poses, gvals);
-    k.prepare(sizing.storage.size_bytes());
-
-    DunbrackWorkspace<Real> work(
-        rots, dihedrals, deriv, k.workspace->data, p.poses, gvals);
-    ContextManager ctx;
-    PrecisePairAccumulator<PreciseGradient, Ops, D, Real> accum(
-        ctx, k.energy, k.gradient, work.energy, work.gradient_accumulation);
-    using GradReal = typename decltype(accum)::GradValue;
-    launch<Ops>(
-        ctx,
-        p,
+    auto work = detail::prepare_dunbrack_workspace<Real>(
         tables,
+        p.coord_offset.size(0),
+        p.poses,
         deriv,
-        accum.template energy_view<4>({3, p.poses, 1, 1}),
-        contiguous_view<Vec<GradReal, 3>, 2, D>(
-            accum.grad_ptr, {3, deriv ? p.poses * p.atoms : 0}));
-    accum.finish(ctx);
+        gvals,
+        [&](size_t bytes) {
+          k.prepare(bytes);
+          return k.workspace->data;
+        });
+    detail::run_torsion_pose<DunbrackKernelT, 3, PreciseGradient, Ops>(
+        k, p, tables, work.energy, work.gradient_accumulation);
   }
 };
 using DunbrackKernel = DunbrackKernelT<false>;
@@ -670,58 +658,41 @@ struct RotamerDunbrackStageT : StageBase {
   static void run_typed(const StageCtx& s) {
     using I = int32_t;
     Views<D> in{s.a}, out{s.out};
-    auto xyz = in.template v<Vec<Real, 3>, 1>(0, {-1});
-    auto off = in.template v<I, 1>(1, {-1});
-    auto atoms = xyz.size(0), rots = off.size(0);
-    auto a2 = in.template v<I, 2>(2, {-1, -1});
-    auto poses = a2.size(0), blocks = a2.size(1);
-    auto a3 = in.template v<I, 2>(3, {poses, blocks});
-    auto a4 = in.template v<Vec<I, 2>, 3>(4, {poses, blocks, -1});
+    auto r = detail::bind_torsion_rotamers<D, Real>(in);
+    auto atoms = r.xyz.size(0), rots = r.offsets.size(0);
     auto tables = bind_dunbrack_tables<D, Real>(
-        in.tail(6), detail::atom_downstream(in.tail(5), a4.size(2)));
+        in.tail(6), detail::atom_downstream(in.tail(5), r.conns.size(2)));
     auto o0 = in.template v<I, 1>(36, {rots});
     auto o1 = in.template v<I, 1>(37, {rots});
     auto o2 = in.template v<I, 1>(38, {rots});
-    detail::SparseScoreArgs<D, Real> args(s, 39, 3, rots, a4, true);
+    detail::SparseScoreArgs<D, Real> args(s, 39, 3, rots, r.conns, true);
     if constexpr (Bwd) out.template v<Vec<Real, 3>, 2>(0, {3, atoms});
     auto assign = out.template v<I, 2>(2, {3, Bwd ? 0 : rots});
     size_t gvals = PreciseGradient && Bwd && std::is_same_v<Real, float>
                        ? DunbrackKernel::gradient_values(atoms)
                        : 0;
-    auto dihedrals = std::get<20>(tables).size(1);
-    DunbrackWorkspace<Real> sizing(rots, dihedrals, Bwd, nullptr, 0, gvals);
-    require_workspace(s.out[1], sizing.storage.size_bytes());
-    s.clear();
-
-    DunbrackWorkspace<Real> work(rots, dihedrals, Bwd, s.out[1].data, 0, gvals);
+    auto work = detail::prepare_dunbrack_workspace<Real>(
+        tables, rots, 0, Bwd, gvals, [&](size_t bytes) {
+          require_workspace(s.out[1], bytes);
+          s.clear();
+          return s.out[1].data;
+        });
     ContextManager ctx;
     OptionalAccumulator<PreciseGradient, Ops, D, Real> deriv;
     using GradReal = typename decltype(deriv)::Value;
     auto* gptr =
         Bwd ? deriv.bind(ctx, &s.out[0], work.gradient_accumulation) : nullptr;
+    auto g =
+        contiguous_view<Vec<GradReal, 3>, 2, D>(gptr, {3, Bwd ? atoms : 0});
+    using namespace score::dunbrack::potentials;
+    auto prefix = std::tie(r.xyz, r.offsets, r.first, r.types, r.conns);
+    auto inputs = std::tuple_cat(prefix, tables, std::tie(args.movable));
     std::apply(
-        [&](auto... t) {
-          score::dunbrack::potentials::
-              dunbrack_pose<Bwd, Ops, D, Real, I, I, 2>(
-                  ctx,
-                  xyz,
-                  off,
-                  a2,
-                  a3,
-                  a4,
-                  t...,
-                  args.movable,
-                  true,
-                  Bwd,
-                  args.values,
-                  contiguous_view<Vec<GradReal, 3>, 2, D>(
-                      gptr, {3, Bwd ? atoms : 0}),
-                  o0,
-                  o1,
-                  o2,
-                  assign);
+        [&](const auto&... a) {
+          dunbrack_pose<Bwd, Ops, D, Real, I, I, 2>(
+              ctx, a..., true, Bwd, args.values, g, o0, o1, o2, assign);
         },
-        tables);
+        inputs);
     deriv.finish(ctx);
   }
 
@@ -791,7 +762,175 @@ struct ConnPrefix {
   TView<I, 2, D> movable{};
 };
 
-struct Disulfide {
+struct Disulfide;
+struct MetalCoordination;
+
+// Both eager and planned scoring use the same native kernels. Only the
+// disulfide kernel puts the movable mask after the derivative flag.
+template <
+    class Term,
+    bool Bwd,
+    template <Device> class Ops,
+    Device D,
+    typename Real,
+    typename EnergyReal,
+    typename GradReal,
+    class... Tables>
+void launch_connection_pose(
+    const WholePoseViews<D, Real>& p,
+    ContextManager& ctx,
+    bool pair,
+    bool deriv,
+    TView<EnergyReal, 4, D> e,
+    TView<Vec<GradReal, 3>, 2, D> g,
+    TView<Real, 1, D> weights,
+    const Tables&... tables) {
+  auto args =
+      std::tuple_cat(std::tie(ctx), pose_inputs(p), std::tie(tables...));
+  using I = int32_t;
+  if constexpr (std::is_same_v<Term, Disulfide>) {
+    using namespace score::disulfide::potentials;
+    std::apply(
+        disulfide_pose<Bwd, Ops, D, Real, I, EnergyReal, GradReal>,
+        std::tuple_cat(args, std::tie(pair, e, g, deriv, p.movable, weights)));
+  } else {
+    static_assert(std::is_same_v<Term, MetalCoordination>);
+    using namespace score::metal::potentials;
+    std::apply(
+        metal_coordination_pose<Bwd, Ops, D, Real, I, EnergyReal, GradReal>,
+        std::tuple_cat(args, std::tie(p.movable, pair, deriv, e, g, weights)));
+  }
+}
+
+template <class Term>
+struct ConnectionDispatch {
+  template <
+      bool Bwd,
+      template <Device> class Ops,
+      Device D,
+      typename Real,
+      class... Args>
+  static void pose(
+      const WholePoseViews<D, Real>& p,
+      ContextManager& ctx,
+      bool pair,
+      bool deriv,
+      TView<Real, 4, D> e,
+      TView<Vec<Real, 3>, 2, D> g,
+      Args... t) {
+    launch_connection_pose<Term, Bwd, Ops>(p, ctx, pair, deriv, e, g, {}, t...);
+  }
+
+  template <
+      template <Device> class Ops,
+      Device D,
+      typename Real,
+      typename EnergyReal,
+      typename GradReal,
+      class Tables>
+  static void launch_plan(
+      ContextManager& ctx,
+      const WholePoseViews<D, Real>& p,
+      const Tables& tables,
+      bool deriv,
+      TView<EnergyReal, 4, D> e,
+      TView<Vec<GradReal, 3>, 2, D> g,
+      TView<Real, 1, D> weights) {
+    std::apply(
+        [&](const auto&... t) {
+          launch_connection_pose<Term, false, Ops>(
+              p, ctx, false, deriv, e, g, weights, t...);
+        },
+        tables);
+  }
+
+  template <
+      bool Fill,
+      template <Device> class Ops,
+      Device D,
+      typename Real,
+      class Tables,
+      class... Outputs>
+  static void topology(
+      ContextManager& ctx,
+      const ConnPrefix<D, Real>& c,
+      const Tables& t,
+      Outputs... out) {
+    auto common =
+        std::tie(c.block_ind, c.pose_ind, c.type_ind, c.rot_counts, c.conns);
+    auto outputs = std::tie(out...);
+    if constexpr (std::is_same_v<Term, Disulfide>) {
+      using namespace score::disulfide::potentials;
+      auto args = std::tuple_cat(common, std::tie(std::get<0>(t)), outputs);
+      std::apply(
+          [&](const auto&... a) {
+            if constexpr (Fill)
+              disulfide_rotamer_fill_native<Ops, D>(ctx, c.rot_off, a...);
+            else
+              disulfide_rotamer_count_native<Ops, D>(ctx, a...);
+          },
+          args);
+    } else {
+      using namespace score::metal::potentials;
+      // Candidate enumeration omits fan and bridge scoring parameters.
+      auto const& [t5, t6, t7, t8, t9, t10, fan, t12, t13, bridge] = t;
+      auto args = std::tuple_cat(
+          std::tie(c.first_type),
+          common,
+          std::tie(t5, t6, t7, t8, t9, t10, t12, t13),
+          outputs);
+      std::apply(
+          [&](const auto&... values) {
+            if constexpr (Fill)
+              metal_rotamer_fill_native<Ops, D, Real, int32_t>(
+                  ctx, c.rot_off, values...);
+            else
+              metal_rotamer_count_native<Ops, D, Real, int32_t>(ctx, values...);
+          },
+          args);
+    }
+  }
+  template <
+      bool Bwd,
+      template <Device> class Ops,
+      Device D,
+      typename Real,
+      class Tables>
+  static void rotamer(
+      ContextManager& ctx,
+      const ConnPrefix<D, Real>& c,
+      const Tables& t,
+      TView<int32_t, 2, D> idx,
+      TView<int32_t, 2, D> meta,
+      bool deriv,
+      bool pair,
+      TView<Real, 2, D> e,
+      TView<Vec<Real, 3>, 2, D> g,
+      TView<Real, 2, D> weights) {
+    auto coords = std::tie(ctx, c.xyz, c.coord_off);
+    if constexpr (std::is_same_v<Term, Disulfide>) {
+      auto args = std::tuple_cat(
+          coords,
+          std::tie(c.type_ind),
+          t,
+          std::tie(idx, meta, e, g, weights, c.block_ind, c.movable));
+      using namespace score::disulfide::potentials;
+      std::apply(
+          disulfide_rotamer_score_native<Bwd, Ops, D, Real, int32_t>, args);
+    } else {
+      auto blocks =
+          std::tie(c.first_type, c.block_ind, c.pose_ind, c.type_ind, c.conns);
+      auto args = std::tuple_cat(
+          coords,
+          blocks,
+          t,
+          std::tie(idx, meta, deriv, pair, e, g, weights, c.movable));
+      using namespace score::metal::potentials;
+      std::apply(metal_rotamer_score_native<Bwd, Ops, D, Real, int32_t>, args);
+    }
+  }
+};
+struct Disulfide : ConnectionDispatch<Disulfide> {
   static constexpr size_t tables = 3, identities = 2;
   static constexpr bool always_gradient = true, movable = true;
 
@@ -799,307 +938,14 @@ struct Disulfide {
   static auto bind(Views<D> in, int64_t ports) {
     return bind_disulfide_tables<D, Real>(in, ports);
   }
-
-  template <
-      bool Bwd,
-      template <Device> class Ops,
-      Device D,
-      typename Real,
-      class... Args>
-  static void pose(
-      const WholePoseViews<D, Real>& p,
-      ContextManager& ctx,
-      bool pair,
-      bool deriv,
-      TView<Real, 4, D> e,
-      TView<Vec<Real, 3>, 2, D> g,
-      Args... t) {
-    score::disulfide::potentials::disulfide_pose<Bwd, Ops, D, Real, int32_t>(
-        ctx,
-        p.xyz,
-        p.coord_offset,
-        p.block_offset,
-        p.block_type,
-        p.conns,
-        t...,
-        pair,
-        e,
-        g,
-        deriv,
-        p.movable);
-  }
-
-  template <
-      template <Device> class Ops,
-      Device D,
-      typename Real,
-      typename EnergyReal,
-      typename GradReal,
-      class Tables>
-  static void launch_plan(
-      ContextManager& ctx,
-      const WholePoseViews<D, Real>& p,
-      const Tables& tables,
-      bool deriv,
-      TView<EnergyReal, 4, D> e,
-      TView<Vec<GradReal, 3>, 2, D> g,
-      TView<Real, 1, D> weights) {
-    std::apply(
-        [&](auto... t) {
-          score::disulfide::potentials::disulfide_pose<
-              false,
-              Ops,
-              D,
-              Real,
-              int32_t,
-              EnergyReal,
-              GradReal>(
-              ctx,
-              p.xyz,
-              p.coord_offset,
-              p.block_offset,
-              p.block_type,
-              p.conns,
-              t...,
-              false,
-              e,
-              g,
-              deriv,
-              p.movable,
-              weights);
-        },
-        tables);
-  }
-
-  template <
-      bool Fill,
-      template <Device> class Ops,
-      Device D,
-      typename Real,
-      class Tables,
-      class... Outputs>
-  static void topology(
-      ContextManager& ctx,
-      const ConnPrefix<D, Real>& c,
-      const Tables& t,
-      Outputs... out) {
-    using namespace score::disulfide::potentials;
-    auto args = std::make_tuple(
-        c.block_ind,
-        c.pose_ind,
-        c.type_ind,
-        c.rot_counts,
-        c.conns,
-        std::get<0>(t));
-    std::apply(
-        [&](auto... a) {
-          if constexpr (Fill)
-            disulfide_rotamer_fill_native<Ops, D>(ctx, c.rot_off, a..., out...);
-          else
-            disulfide_rotamer_count_native<Ops, D>(ctx, a..., out...);
-        },
-        args);
-  }
-
-  template <
-      bool Bwd,
-      template <Device> class Ops,
-      Device D,
-      typename Real,
-      class Tables>
-  static void rotamer(
-      ContextManager& ctx,
-      const ConnPrefix<D, Real>& c,
-      const Tables& t,
-      TView<int32_t, 2, D> idx,
-      TView<int32_t, 2, D> meta,
-      bool,
-      bool,
-      TView<Real, 2, D> e,
-      TView<Vec<Real, 3>, 2, D> g,
-      TView<Real, 2, D> weights) {
-    std::apply(
-        [&](auto... a) {
-          score::disulfide::potentials::
-              disulfide_rotamer_score_native<Bwd, Ops, D, Real, int32_t>(
-                  ctx,
-                  c.xyz,
-                  c.coord_off,
-                  c.type_ind,
-                  a...,
-                  idx,
-                  meta,
-                  e,
-                  g,
-                  weights,
-                  c.block_ind,
-                  c.movable);
-        },
-        t);
-  }
 };
-
-struct MetalCoordination {
+struct MetalCoordination : ConnectionDispatch<MetalCoordination> {
   static constexpr size_t tables = 10, identities = 3;
   static constexpr bool always_gradient = false, movable = true;
 
   template <Device D, typename Real>
   static auto bind(Views<D> in, int64_t ports) {
     return bind_metal_tables<D, Real>(in, ports);
-  }
-
-  template <
-      bool Bwd,
-      template <Device> class Ops,
-      Device D,
-      typename Real,
-      class... Args>
-  static void pose(
-      const WholePoseViews<D, Real>& p,
-      ContextManager& ctx,
-      bool pair,
-      bool deriv,
-      TView<Real, 4, D> e,
-      TView<Vec<Real, 3>, 2, D> g,
-      Args... t) {
-    score::metal::potentials::
-        metal_coordination_pose<Bwd, Ops, D, Real, int32_t>(
-            ctx,
-            p.xyz,
-            p.coord_offset,
-            p.block_offset,
-            p.block_type,
-            p.conns,
-            t...,
-            p.movable,
-            pair,
-            deriv,
-            e,
-            g);
-  }
-
-  template <
-      template <Device> class Ops,
-      Device D,
-      typename Real,
-      typename EnergyReal,
-      typename GradReal,
-      class Tables>
-  static void launch_plan(
-      ContextManager& ctx,
-      const WholePoseViews<D, Real>& p,
-      const Tables& tables,
-      bool deriv,
-      TView<EnergyReal, 4, D> e,
-      TView<Vec<GradReal, 3>, 2, D> g,
-      TView<Real, 1, D> weights) {
-    std::apply(
-        [&](auto... t) {
-          score::metal::potentials::metal_coordination_pose<
-              false,
-              Ops,
-              D,
-              Real,
-              int32_t,
-              EnergyReal,
-              GradReal>(
-              ctx,
-              p.xyz,
-              p.coord_offset,
-              p.block_offset,
-              p.block_type,
-              p.conns,
-              t...,
-              p.movable,
-              false,
-              deriv,
-              e,
-              g,
-              weights);
-        },
-        tables);
-  }
-
-  template <
-      bool Fill,
-      template <Device> class Ops,
-      Device D,
-      typename Real,
-      class Tables,
-      class... Outputs>
-  static void topology(
-      ContextManager& ctx,
-      const ConnPrefix<D, Real>& c,
-      const Tables& t,
-      Outputs... out) {
-    using namespace score::metal::potentials;
-    auto args = std::make_tuple(
-        c.first_type,
-        c.block_ind,
-        c.pose_ind,
-        c.type_ind,
-        c.rot_counts,
-        c.conns,
-        std::get<0>(t),
-        std::get<1>(t),
-        std::get<2>(t),
-        std::get<3>(t),
-        std::get<4>(t),
-        std::get<5>(t),
-        std::get<7>(t),
-        std::get<8>(t));
-    std::apply(
-        [&](auto... a) {
-          if constexpr (Fill)
-            metal_rotamer_fill_native<Ops, D, Real, int32_t>(
-                ctx, c.rot_off, a..., out...);
-          else
-            metal_rotamer_count_native<Ops, D, Real, int32_t>(
-                ctx, a..., out...);
-        },
-        args);
-  }
-
-  template <
-      bool Bwd,
-      template <Device> class Ops,
-      Device D,
-      typename Real,
-      class Tables>
-  static void rotamer(
-      ContextManager& ctx,
-      const ConnPrefix<D, Real>& c,
-      const Tables& t,
-      TView<int32_t, 2, D> idx,
-      TView<int32_t, 2, D> meta,
-      bool deriv,
-      bool pair,
-      TView<Real, 2, D> e,
-      TView<Vec<Real, 3>, 2, D> g,
-      TView<Real, 2, D> weights) {
-    std::apply(
-        [&](auto... a) {
-          score::metal::potentials::
-              metal_rotamer_score_native<Bwd, Ops, D, Real, int32_t>(
-                  ctx,
-                  c.xyz,
-                  c.coord_off,
-                  c.first_type,
-                  c.block_ind,
-                  c.pose_ind,
-                  c.type_ind,
-                  c.conns,
-                  a...,
-                  idx,
-                  meta,
-                  deriv,
-                  pair,
-                  e,
-                  g,
-                  weights,
-                  c.movable);
-        },
-        t);
   }
 };
 
@@ -1116,12 +962,8 @@ struct ConnectionKernel : KernelBase {
     auto g = contiguous_view<Vec<Real, 3>, 2, D>(
         k.gradient ? k.gradient->data : nullptr,
         {1, k.gradient ? p.poses * p.atoms : 0});
-    std::apply(
-        [&](auto... t) {
-          Term::template pose<false, Ops>(
-              p, ctx, false, k.gradient != nullptr, e, g, t...);
-        },
-        tables);
+    Term::template launch_plan<Ops>(
+        ctx, p, tables, k.gradient != nullptr, e, g, {});
   }
 };
 
@@ -1236,6 +1078,77 @@ struct RotamerConnectionStage : StageBase {
 // ---------------------------------------------------------------------------
 // NA Torsion (whole-pose, rotamer topology, sparse rotamer)
 // ---------------------------------------------------------------------------
+// Eager operands start with coordinates. Plans pass coordinates separately
+// and append two device-resident smoothing parameters after the common tables.
+template <bool Plan, class Real, class Int, class EnergyReal, class GradReal>
+auto na_context_from_tables(
+    TensorSpan a,
+    const Real* coords,
+    double pucker_temp,
+    double blend_sdev,
+    int poses,
+    int blocks,
+    int64_t atoms,
+    EnergyReal* output,
+    GradReal* derivatives,
+    const Real* weights) {
+  auto real = ElemSpec<Real>::dtype, b = DType::Bool;
+  require_shape(a[7], real, {2, 6, 3});
+  require_shape(a[8], real, {2, 6});
+  require_shape(a[9], real, {2, 10, 4});
+  require_shape(a[10], real, {10, 10});
+  for (int k : {11, 12, 19, 20, 21}) require_shape(a[k], real, {2});
+  if constexpr (Plan) require_shape(a[22], real, {2});
+  require_shape(a[13], real, {2, 10});
+  require_shape(a[14], real, {2, 3, 3});
+  require_shape(a[15], real, {2, 2, 2});
+  require_shape(a[16], real, {2, 3, 2});
+  require_shape(a[17], real, {2, 10, 10});
+  require_shape(a[18], b, {10});
+  auto r = [&](size_t k) { return static_cast<const Real*>(a[k].data); };
+  auto iv = [&](size_t k) { return static_cast<const Int*>(a[k].data); };
+  auto bv = [&](size_t k) { return static_cast<const bool*>(a[k].data); };
+  if constexpr (Plan)
+    atoms = score::common::checked_dispatch_product(poses, atoms, "NA atoms");
+  return score::na_torsion::potentials::
+      NATorsionContext<Real, Int, EnergyReal, GradReal>{
+          coords,
+          iv(0),
+          bv(1),
+          iv(2),
+          bv(3),
+          iv(4),
+          bv(5),
+          iv(6),
+          r(7),
+          r(8),
+          r(9),
+          r(10),
+          r(11),
+          r(12),
+          r(13),
+          r(14),
+          r(15),
+          r(16),
+          r(17),
+          bv(18),
+          r(19),
+          r(20),
+          r(21),
+          Real(pucker_temp),
+          Real(blend_sdev),
+          poses,
+          blocks,
+          int(atoms),
+          int(a[10].shape[0]),
+          derivatives,
+          output,
+          weights,
+          int64_t(poses) * blocks,
+          1,
+          Plan ? r(22) : nullptr};
+}
+
 template <typename Real, typename Int>
 auto bind_na_context(
     TensorSpan a,
@@ -1251,73 +1164,38 @@ auto bind_na_context(
       std::isfinite(pucker_temp) && pucker_temp > 0 && std::isfinite(blend_sdev)
           && blend_sdev > 0,
       "NA smoothing widths must be finite and positive");
-  auto real = ElemSpec<Real>::dtype, b = DType::Bool;
-  require_shape(a[8], real, {2, 6, 3});
-  require_shape(a[9], real, {2, 6});
-  require_shape(a[10], real, {2, 10, 4});
-  require_shape(a[11], real, {10, 10});
-  for (int k : {12, 13, 20, 21, 22}) require_shape(a[k], real, {2});
-  require_shape(a[14], real, {2, 10});
-  require_shape(a[15], real, {2, 3, 3});
-  require_shape(a[16], real, {2, 2, 2});
-  require_shape(a[17], real, {2, 3, 2});
-  require_shape(a[18], real, {2, 10, 10});
-  require_shape(a[19], b, {10});
-  auto r = [&](size_t k) { return static_cast<const Real*>(a[k].data); };
-  auto iv = [&](size_t k) { return static_cast<const Int*>(a[k].data); };
-  auto bv = [&](size_t k) { return static_cast<const bool*>(a[k].data); };
-  return score::na_torsion::potentials::NATorsionContext<Real, Int>{
-      r(0),
-      iv(1),
-      bv(2),
-      iv(3),
-      bv(4),
-      iv(5),
-      bv(6),
-      iv(7),
-      r(8),
-      r(9),
-      r(10),
-      r(11),
-      r(12),
-      r(13),
-      r(14),
-      r(15),
-      r(16),
-      r(17),
-      r(18),
-      bv(19),
-      r(20),
-      r(21),
-      r(22),
-      Real(pucker_temp),
-      Real(blend_sdev),
+  return na_context_from_tables<false, Real, Int>(
+      {a.ptr + 1, a.size() - 1},
+      static_cast<const Real*>(a[0].data),
+      pucker_temp,
+      blend_sdev,
       poses,
       blocks,
       atoms,
-      int(a[11].shape[0]),
-      derivatives,
       output,
-      weights,
-      int64_t(poses) * blocks,
-      1};
+      derivatives,
+      weights);
 }
-
 template <typename Int>
-int64_t na_pose_blocks(TensorSpan a, int64_t poses) {
+int64_t check_na_blocks(TensorSpan a, int64_t poses, int64_t expected) {
   auto i = ElemSpec<Int>::dtype, b = DType::Bool;
-  require_shape(a[1], i, {poses, -1});
-  auto blocks = a[1].shape[1];
-  score::common::checked_dispatch_product(poses, blocks, "NA blocks");
-  require_shape(a[2], b, {poses, blocks});
-  require_shape(a[3], i, {poses, blocks, 10, 4});
-  require_shape(a[4], b, {poses, blocks, 10});
-  require_shape(a[5], i, {poses, blocks, 5});
-  require_shape(a[6], b, {poses, blocks, 5});
-  require_shape(a[7], i, {poses, blocks});
+  require_shape(a[0], i, {poses, expected});
+  auto blocks = a[0].shape[1];
+  if (expected == -1)
+    score::common::checked_dispatch_product(poses, blocks, "NA blocks");
+  require_shape(a[1], b, {poses, blocks});
+  require_shape(a[2], i, {poses, blocks, 10, 4});
+  require_shape(a[3], b, {poses, blocks, 10});
+  require_shape(a[4], i, {poses, blocks, 5});
+  require_shape(a[5], b, {poses, blocks, 5});
+  require_shape(a[6], i, {poses, blocks});
   return blocks;
 }
 
+template <class Int>
+int64_t na_pose_blocks(TensorSpan a, int64_t poses) {
+  return check_na_blocks<Int>({a.ptr + 1, a.size() - 1}, poses, -1);
+}
 struct NaTorsionKernel : KernelBase {
   template <template <Device> class Ops, Device D, typename Real>
   static void run(const KernelCtx& k, double pucker_temp, double blend_sdev) {
@@ -1363,90 +1241,36 @@ struct NaTorsionKernel : KernelBase {
       TView<Vec<GradReal, 3>, 2, D> grad_2d,
       TView<Real, 1, D> weights) {
     check(in.size() == 23, "WholePosePlan NA torsion expects 23 operands");
-    auto real = ElemSpec<Real>::dtype, i32 = DType::I32, b = DType::Bool;
-    require_shape(in[0], i32, {p.poses, p.blocks});
-    require_shape(in[1], b, {p.poses, p.blocks});
-    require_shape(in[2], i32, {p.poses, p.blocks, 10, 4});
-    require_shape(in[3], b, {p.poses, p.blocks, 10});
-    require_shape(in[4], i32, {p.poses, p.blocks, 5});
-    require_shape(in[5], b, {p.poses, p.blocks, 5});
-    require_shape(in[6], i32, {p.poses, p.blocks});
-    require_shape(in[7], real, {2, 6, 3});
-    require_shape(in[8], real, {2, 6});
-    require_shape(in[9], real, {2, 10, 4});
-    require_shape(in[10], real, {10, 10});
-    for (int k : {11, 12, 19, 20, 21, 22}) require_shape(in[k], real, {2});
-    require_shape(in[13], real, {2, 10});
-    require_shape(in[14], real, {2, 3, 3});
-    require_shape(in[15], real, {2, 2, 2});
-    require_shape(in[16], real, {2, 3, 2});
-    require_shape(in[17], real, {2, 10, 10});
-    require_shape(in[18], b, {10});
-    auto r = [&](size_t k) { return static_cast<const Real*>(in[k].data); };
-    auto iv = [&](size_t k) { return static_cast<const int32_t*>(in[k].data); };
-    auto bv = [&](size_t k) { return static_cast<const bool*>(in[k].data); };
-    auto natoms =
-        score::common::checked_dispatch_product(p.poses, p.atoms, "NA atoms");
-    score::na_torsion::potentials::
-        NATorsionContext<Real, int32_t, EnergyReal, GradReal>
-            ctx{reinterpret_cast<const Real*>(p.xyz.data()),
-                iv(0),
-                bv(1),
-                iv(2),
-                bv(3),
-                iv(4),
-                bv(5),
-                iv(6),
-                r(7),
-                r(8),
-                r(9),
-                r(10),
-                r(11),
-                r(12),
-                r(13),
-                r(14),
-                r(15),
-                r(16),
-                r(17),
-                bv(18),
-                r(19),
-                r(20),
-                r(21),
-                Real(0),
-                Real(0),
-                int(p.poses),
-                int(p.blocks),
-                int(natoms),
-                int(in[10].shape[0]),
-                deriv ? reinterpret_cast<GradReal*>(grad_2d.data()) : nullptr,
-                energy,
-                weights.data(),
-                int64_t(p.poses) * p.blocks,
-                1,
-                r(22)};
+    check_na_blocks<int32_t>(in, p.poses, p.blocks);
+    auto ctx = na_context_from_tables<true, Real, int32_t>(
+        in,
+        reinterpret_cast<const Real*>(p.xyz.data()),
+        0,
+        0,
+        p.poses,
+        p.blocks,
+        p.atoms,
+        energy,
+        deriv ? reinterpret_cast<GradReal*>(grad_2d.data()) : nullptr,
+        weights.data());
     using namespace score::na_torsion::potentials;
-    if (deriv)
-      launch_na_torsion_native<
-          true,
-          false,
-          Ops,
-          D,
-          Real,
-          int32_t,
-          EnergyReal,
-          GradReal,
-          true>(mgr, ctx);
-    else
-      launch_na_torsion_native<
-          false,
-          false,
-          Ops,
-          D,
-          Real,
-          int32_t,
-          EnergyReal,
-          GradReal,
-          true>(mgr, ctx);
+    using I = int32_t;
+    using E = EnergyReal;
+    using G = GradReal;
+    auto launch =
+        deriv
+            ? launch_na_torsion_native<true, false, Ops, D, Real, I, E, G, true>
+            : launch_na_torsion_native<
+                  false,
+                  false,
+                  Ops,
+                  D,
+                  Real,
+                  I,
+                  E,
+                  G,
+                  true>;
+    launch(mgr, ctx);
   }
 };
 

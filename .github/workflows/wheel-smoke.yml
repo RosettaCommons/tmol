@@ -26,30 +26,66 @@ concurrency:
 jobs:
   matrix:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     outputs:
-      linux: ${{ steps.matrix.outputs.linux }}
+      linux-cpu: ${{ steps.matrix.outputs.linux-cpu }}
+      gpu: ${{ steps.matrix.outputs.gpu }}
       macos: ${{ steps.matrix.outputs.macos }}
-      test: ${{ steps.matrix.outputs.test }}
+      test-cpu: ${{ steps.matrix.outputs.test-cpu }}
+      test-gpu: ${{ steps.matrix.outputs.test-gpu }}
     steps:
       - uses: actions/checkout@v5
       - id: matrix
         run: |
           args=()
           if [ "${{ github.event_name }}" = pull_request ]; then args+=(--smoke); fi
-          for matrix in linux macos test; do
+          for matrix in linux-cpu gpu macos; do
             echo "$matrix=$(python scripts/release_matrix.py "$matrix" "${args[@]}")" >> "$GITHUB_OUTPUT"
           done
+          python - "${args[@]}" <<'PY' >> "$GITHUB_OUTPUT"
+          import json
+          import subprocess
+          import sys
+
+          rows = json.loads(
+              subprocess.check_output(
+                  [sys.executable, "scripts/release_matrix.py", "test", *sys.argv[1:]],
+                  text=True,
+              )
+          )["include"]
+          cpu = [row for row in rows if row["local-tag"] == "cpu"]
+          gpu = [row for row in rows if row["local-tag"] != "cpu"]
+          print(f"test-cpu={json.dumps({'include': cpu})}")
+          print(f"test-gpu={json.dumps({'include': gpu})}")
+          PY
 
   test-sdist:
     uses: ./.github/workflows/_test_sdist.yml
 
-  build:
+  build-cpu:
+    name: ${{ matrix.label }}
+    needs: matrix
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.matrix.outputs.linux-cpu) }}
+    uses: ./.github/workflows/_build_wheel.yml
+    with:
+      runs-on: ${{ matrix.runs-on }}
+      label: ${{ matrix.label }}
+      arch: ${{ matrix.arch }}
+      python-tag: ${{ matrix.python-tag }}
+      local-tag: ${{ matrix.local-tag }}
+      torch-package-version: ${{ matrix.torch-package-version }}
+      torch-index-url: ${{ matrix.torch-index-url }}
+      cuda-version: ${{ matrix.cuda-version }}
+
+  build-gpu:
     name: ${{ matrix.label }}
     needs: matrix
     strategy:
       fail-fast: false
       max-parallel: 7
-      matrix: ${{ fromJSON(needs.matrix.outputs.linux) }}
+      matrix: ${{ fromJSON(needs.matrix.outputs.gpu) }}
     uses: ./.github/workflows/_build_wheel.yml
     with:
       runs-on: ${{ matrix.runs-on }}
@@ -73,12 +109,29 @@ jobs:
       torch-package-version: ${{ matrix.torch-package-version }}
       label: ${{ matrix.label }}
 
-  test:
+  test-cpu:
     name: "${{ matrix.label }} / Torch ${{ matrix.torch-package-version }}"
-    needs: [matrix, build, build-macos, test-sdist]
+    needs: [matrix, build-cpu, build-macos, test-sdist]
     strategy:
       fail-fast: false
-      matrix: ${{ fromJSON(needs.matrix.outputs.test) }}
+      matrix: ${{ fromJSON(needs.matrix.outputs.test-cpu) }}
+    uses: ./.github/workflows/_test_wheel.yml
+    with:
+      runs-on: ${{ matrix.runs-on }}
+      python-version: ${{ matrix.python-version }}
+      python-tag: ${{ matrix.python-tag }}
+      local-tag: ${{ matrix.local-tag }}
+      arch: ${{ matrix.arch }}
+      torch-package-version: ${{ matrix.torch-package-version }}
+      torch-index-url: ${{ matrix.torch-index-url }}
+      portability: ${{ matrix.portability }}
+
+  test-cuda-install:
+    name: "${{ matrix.label }} / Torch ${{ matrix.torch-package-version }}"
+    needs: [matrix, build-cpu, build-gpu, test-sdist]
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.matrix.outputs.test-gpu) }}
     uses: ./.github/workflows/_test_wheel.yml
     with:
       runs-on: ${{ matrix.runs-on }}
@@ -91,7 +144,7 @@ jobs:
       portability: ${{ matrix.portability }}
 
   test-default-pypi:
-    needs: [build, test-sdist]
+    needs: [build-cpu, test-sdist]
     uses: ./.github/workflows/_test_wheel.yml
     with:
       runs-on: ubuntu-22.04
@@ -105,5 +158,5 @@ jobs:
   test-gpu:
     # GPU execution is opt-in; ordinary PR wheel checks stay on hosted runners.
     if: github.event_name == 'workflow_dispatch'
-    needs: [build, test-sdist]
+    needs: [build-cpu, build-gpu, test-sdist]
     uses: ./.github/workflows/_test_gpu_wheel.yml

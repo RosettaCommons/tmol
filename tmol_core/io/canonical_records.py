@@ -5,13 +5,18 @@ import numpy as np
 from tmol_core.runtime import backend_for_array, to_numpy
 from .pdb_info import DEFAULT_ATOM_B_FACTOR, DEFAULT_ATOM_OCCUPANCY
 
+_HOST_BOND_TABLES = (
+    ("disulfides", 3, (1, 2)),
+    ("cyclic_bonds", 3, (1, 2)),
+    ("covalent_bonds", 5, (1, 3)),
+    ("metal_connections", 5, (1, 3)),
+    ("metal_sites", 3, (1,)),
+    ("metal_coordination", 5, (1, 3)),
+)
+
 
 class CanonicalResidueOrder:
-    """One stable permutation for canonical arrays, PDB metadata and bond tables.
-
-    Only the residue mask and small index tables need to be on the host. Coordinate
-    gathers stay on their original device so gradients flow to the input residues.
-    """
+    """One stable permutation for canonical arrays, PDB metadata and bond tables."""
 
     def __init__(self, types):
         real = to_numpy(types) != -1
@@ -50,19 +55,20 @@ class CanonicalResidueOrder:
         result = values[poses, order]
         if fill is ...:
             return result
-        mask = kept.reshape(kept.shape + (1,) * (values.ndim - 2))
-        return backend.where(mask, result, fill)
+        return backend.where(
+            kept.reshape(kept.shape + (1,) * (values.ndim - 2)), result, fill
+        )
 
     def remap(self, rows, columns, name="bond endpoints"):
         """Update only residue columns of a pose-indexed connection table."""
         if rows is None:
             return None
         result = to_numpy(rows).copy()
-        for column in columns:
-            indices = self.inverse[result[:, 0], result[:, column]]
+        for col in columns:
+            indices = self.inverse[result[:, 0], result[:, col]]
             if (indices < 0).any():
                 raise ValueError(f"{name} cannot refer to residue padding")
-            result[:, column] = indices
+            result[:, col] = indices
         if isinstance(rows, np.ndarray):
             return result
         return backend_for_array(rows).from_numpy(result, device=rows.device)
@@ -123,17 +129,11 @@ def left_justify_canonical_host(
     shape = types.shape
     layout = CanonicalResidueOrder(types)
     order = layout.order
-    for key, width, endpoints in (
-        ("disulfides", 3, (1, 2)),
-        ("cyclic_bonds", 3, (1, 2)),
-        ("covalent_bonds", 5, (1, 3)),
-        ("metal_connections", 5, (1, 3)),
-        ("metal_sites", 3, (1,)),
-        ("metal_coordination", 5, (1, 3)),
-    ):
+    for key, width, endpoints in _HOST_BOND_TABLES:
         if cf.get(key) is not None:
-            rows = extract_rows(cf, key, width, shape, endpoints)
-            cf[key] = layout.remap(rows, endpoints, key)
+            cf[key] = layout.remap(
+                extract_rows(cf, key, width, shape, endpoints), endpoints, key
+            )
 
     if cf.get("protonation_variants") is not None:
         state = np.asarray(cf["protonation_variants"])

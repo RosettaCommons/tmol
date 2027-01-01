@@ -1,14 +1,12 @@
 """RDKit molecule construction for ligands.
 
-Builds an RDKit ``Mol`` from a ligand ``AtomArray`` while preserving the
-source's explicit bond orders and aromatic/subtype annotations. Protonation
-and partial-charge generation are handled upstream by the SMILES -> mol2
-step (:func:`tmol_core.ligand.nonstandard_residue_info_from_smiles_via_mol2`),
-so this module does not protonate or recompute chemistry.
+Builds an RDKit ``Mol`` from a ligand ``AtomArray`` while preserving explicit
+bond orders and aromatic/subtype annotations. Protonation and partial charges
+are handled upstream, so this module does not protonate or recompute chemistry.
 """
 
-import logging
 from collections.abc import Collection, Mapping
+import logging
 
 import biotite.structure as struc
 import networkx
@@ -22,6 +20,7 @@ from atomworks.io.utils.ccd import get_custom_ccd_entries
 from rdkit import Chem
 
 from tmol_core.ligand._detect import NonStandardResidueInfo, _strip_metals
+from tmol_core.ligand._graph_utils import _HYDROGEN_ELEMENTS
 from tmol_core.ligand._input_repair import (
     _localize_overvalent_centers,
     _remove_misplaced_hydrogens,
@@ -29,12 +28,35 @@ from tmol_core.ligand._input_repair import (
 
 logger = logging.getLogger(__name__)
 
-
 _SOURCE_KEKULE_PROP = "_tmol_source_kekule"
 _SOURCE_AROMATIC_PROP = "_tmol_source_aromatic"
-
-
 _SOURCE_SUBTYPE_PROP = "_tmol_source_subtype"
+
+_NEUTRAL_VALENCE = {7: 3, 8: 2}
+_UNSPECIFIED = Chem.ChiralType.CHI_UNSPECIFIED
+_TETRAHEDRAL_TAGS = (
+    Chem.ChiralType.CHI_TETRAHEDRAL_CW,
+    Chem.ChiralType.CHI_TETRAHEDRAL_CCW,
+)
+_KEKULE_BOND_TYPES = frozenset(
+    (
+        int(struc.BondType.AROMATIC_SINGLE),
+        int(struc.BondType.AROMATIC_DOUBLE),
+        int(struc.BondType.AROMATIC_TRIPLE),
+    )
+)
+
+
+def _refresh_stereo(mol: Chem.Mol) -> None:
+    Chem.AssignStereochemistry(mol, cleanIt=True, force=True)
+
+
+def _bond_order_sum(atom: Chem.Atom) -> int:
+    return int(round(sum(b.GetBondTypeAsDouble() for b in atom.GetBonds())))
+
+
+def _prop(obj: Chem.Mol | Chem.Atom, key: str) -> str | None:
+    return obj.GetProp(key) if obj.HasProp(key) else None
 
 
 def _apply_source_subtypes(
@@ -48,11 +70,10 @@ def _apply_source_subtypes(
     subtypes = atom_array.tmol_source_subtype
     indices = range(mol.GetNumAtoms()) if arr_indices is None else arr_indices
     for mol_idx, arr_idx in enumerate(indices):
-        if arr_idx >= len(subtypes):
-            continue
-        sub = str(subtypes[arr_idx])
-        if sub and sub != "?":
-            mol.GetAtomWithIdx(mol_idx).SetProp(_SOURCE_SUBTYPE_PROP, sub)
+        if arr_idx < len(subtypes):
+            sub = str(subtypes[arr_idx])
+            if sub and sub != "?":
+                mol.GetAtomWithIdx(mol_idx).SetProp(_SOURCE_SUBTYPE_PROP, sub)
 
 
 def _normalize_non_ring_aromatic_bonds(mol: Chem.Mol) -> None:
@@ -81,11 +102,11 @@ def _apply_atom_array_annotations(
         return
     flags = atom_array.tmol_aromatic
     for mol_idx, arr_idx in enumerate(arr_indices):
-        a = mol.GetAtomWithIdx(mol_idx)
-        aromatic_bond = any(
-            b.GetBondType() == Chem.BondType.AROMATIC for b in a.GetBonds()
+        atom = mol.GetAtomWithIdx(mol_idx)
+        arom_bond = any(
+            b.GetBondType() == Chem.BondType.AROMATIC for b in atom.GetBonds()
         )
-        a.SetIsAromatic((bool(flags[arr_idx]) or aromatic_bond) and a.IsInRing())
+        atom.SetIsAromatic((bool(flags[arr_idx]) or arom_bond) and atom.IsInRing())
     for bond in mol.GetBonds():
         bond.SetIsAromatic(
             bond.IsInRing()
@@ -97,9 +118,7 @@ def _apply_atom_array_annotations(
 
 def _source_subtype(atom: Chem.Atom) -> str:
     """Return the source mol2 atom-type subtype tag when present, else ``""``."""
-    return (
-        atom.GetProp(_SOURCE_SUBTYPE_PROP) if atom.HasProp(_SOURCE_SUBTYPE_PROP) else ""
-    )
+    return _prop(atom, _SOURCE_SUBTYPE_PROP) or ""
 
 
 def _source_carried_kekule(mol: Chem.Mol) -> bool:
@@ -115,15 +134,7 @@ def _source_has_aromatic_annotations(mol: Chem.Mol) -> bool:
 
 
 def _remove_hs_tolerant(mol: Chem.Mol) -> Chem.Mol:
-    """Remove explicit hydrogens, retrying without sanitize on failure.
-
-    Kekulization can fail mid-pipeline for ligands with formal-charge
-    nitrogens or unusual ring patterns. Falling back to ``sanitize=False``
-    preserves the bond orders we already set (e.g. by
-    the shared AtomWorks converter); running ``_sanitize_tolerant`` here
-    instead silently rewrites DOUBLE bonds back to SINGLE via the cleanup
-    pass.
-    """
+    """Remove explicit hydrogens, falling back to ``sanitize=False`` to keep bond orders."""
     options = Chem.RemoveHsParameters()
     options.removeDegreeZero = True
     try:
@@ -137,67 +148,51 @@ def _remove_hs_tolerant(mol: Chem.Mol) -> Chem.Mol:
 
 
 def _normalize_exocyclic_aromatic_imine(mol: Chem.Mol) -> None:
-    """Demote an exocyclic aromatic C=N to single (amino tautomer).
-
-    Some mol2 files annotate these as a double-bond, leading to
-    RDKit failures in converting to smiles.  Downgrade to C-N"""
-
-    def arom_c(a):
-        return a.GetAtomicNum() == 6 and a.GetIsAromatic()
-
+    """Demote exocyclic aromatic C=N bonds to single (amino tautomer)."""
     for bond in mol.GetBonds():
         if bond.GetBondType() != Chem.BondType.DOUBLE or bond.IsInRing():
             continue
         a, b = bond.GetBeginAtom(), bond.GetEndAtom()
-        if (arom_c(a) and b.GetAtomicNum() == 7) or (
-            arom_c(b) and a.GetAtomicNum() == 7
+        if any(
+            x.GetAtomicNum() == 6 and x.GetIsAromatic() and y.GetAtomicNum() == 7
+            for x, y in ((a, b), (b, a))
         ):
             bond.SetBondType(Chem.BondType.SINGLE)
 
 
-# Neutral (uncharged) valence per element
-_NEUTRAL_VALENCE = {7: 3, 8: 2}
-
-
 def _is_counterion_oxygen(atom: Chem.Atom) -> bool:
-    """True for a terminal O bonded to a cationic N (nitro / N-oxide oxygen).
-
-    Such an O is the counter-anion of a hard N cation, never an omitted-H
-    hydroxyl, so it must be -1 even without explicit H. The N is cationic when
-    aromatic (pyridinium N-oxide) or over-valent (nitro/tertiary N-oxide);
-    a neutral hydroxylamine R2N-OH (valence-3 N) is excluded.
-    """
+    """True for a terminal O bonded to a cationic N (nitro / N-oxide oxygen)."""
     if atom.GetAtomicNum() != 8 or atom.GetDegree() != 1:
         return False
-    n = atom.GetNeighbors()[0]
-    if n.GetAtomicNum() != 7:
-        return False
-    if n.GetIsAromatic():
-        return True
-    return int(round(sum(b.GetBondTypeAsDouble() for b in n.GetBonds()))) > 3
+    nbr = atom.GetNeighbors()[0]
+    return nbr.GetAtomicNum() == 7 and (nbr.GetIsAromatic() or _bond_order_sum(nbr) > 3)
 
 
 def _assign_formal_charges_from_valence(mol: Chem.Mol) -> None:
-    """Infer formal charge from the explicit bond orders (Lewis rule).
+    """Infer formal charge from explicit bond orders (Lewis rule).
 
-    This is only run on structures containing explicit H.  For others, we
-    let dimorphite infer both protonation state and charge -- except a nitro /
-    N-oxide oxygen, which stays -1 even without H (see _is_counterion_oxygen).
+    Without explicit H, negative charges are skipped unless the atom is a
+    nitro/N-oxide counterion oxygen so Dimorphite handles omitted-H states.
     """
     has_explicit_h = any(atom.GetAtomicNum() == 1 for atom in mol.GetAtoms())
     for atom in mol.GetAtoms():
         neutral = _NEUTRAL_VALENCE.get(atom.GetAtomicNum())
         if neutral is None or atom.GetFormalCharge() != 0:
             continue
-        bonds = atom.GetBonds()
-        if any(b.GetBondType() == Chem.BondType.AROMATIC for b in bonds):
+        if any(b.GetBondType() == Chem.BondType.AROMATIC for b in atom.GetBonds()):
             continue
-        valence = sum(b.GetBondTypeAsDouble() for b in bonds)
-        charge = int(round(valence)) - neutral
+        charge = _bond_order_sum(atom) - neutral
         if charge < 0 and not has_explicit_h and not _is_counterion_oxygen(atom):
-            continue  # ambiguous: omitted H, not a real anion -- leave neutral
+            continue
         if charge != 0:
             atom.SetFormalCharge(charge)
+
+
+def _heavy_atom_indices(atom_array: struc.AtomArray) -> list[int]:
+    """Match RDKit's heavy atom order, excluding deuterium (atomic number 1)."""
+    return [
+        i for i, e in enumerate(atom_array.element) if str(e) not in _HYDROGEN_ELEMENTS
+    ]
 
 
 def _rdkit_mol_from_ligand_atom_array(
@@ -209,20 +204,8 @@ def _rdkit_mol_from_ligand_atom_array(
 ) -> Chem.Mol:
     """Build an RDKit Mol from a ligand AtomArray's explicit bond table.
 
-    The single AtomArray -> RDKit builder for the ligand pipeline: it preserves
-    the source's explicit bond orders (restoring Kekulé forms biotite's
-    ``to_mol`` collapses) and aromatic/subtype annotations. Bond perception from
-    geometry is intentionally unsupported — the input must carry chemistry-level
-    bond orders.
-
-    Args:
-        atom_array: The ligand sub-array (heavy + optional hydrogen atoms).
-        res_name: Residue code, used only for log/error messages.
-        keep_hydrogens: When True, retain explicit hydrogens from the input
-            (used for ``protonate=False`` — preserve mol2/CIF protonation).
-        repair_chemistry: When True, apply last-resort chemistry normalizations
-            that rewrite source bond orders to make an otherwise-unrepresentable
-            input build.
+    Preserves source explicit bond orders and aromatic/subtype annotations;
+    geometry-based bond perception is unsupported.
     """
     has_bonds = atom_array.bonds is not None and atom_array.bonds.get_bond_count() > 0
     if len(atom_array) == 0:
@@ -235,24 +218,20 @@ def _rdkit_mol_from_ligand_atom_array(
             "PDB/topology-only ligand chemistry is not supported."
         )
 
-    raw_types = [int(t) for _, _, t in atom_array.bonds.as_array()] if has_bonds else []
-    unsupported = sorted(
-        set(t for t in raw_types if t not in BIOTITE_BOND_TYPE_TO_RDKIT)
+    raw_types = (
+        {int(t) for _, _, t in atom_array.bonds.as_array()} if has_bonds else set()
     )
-    if unsupported:
+    if unsupported := sorted(raw_types - BIOTITE_BOND_TYPE_TO_RDKIT.keys()):
         logger.warning(
             "%s: unsupported bond type codes %s in ligand input; "
             "preserving original to_mol bond typing for those edges.",
             res_name,
             unsupported,
         )
-
-    # BondType.ANY (0) marks bonds whose order was perceived from geometry
-    # (PDB/topology); explicit SINGLE (1) is a real, provided bond order, so a
-    # fully saturated ligand is not topology-only.
-    has_custom_aromatic_flags = hasattr(atom_array, "tmol_aromatic")
-    has_topology_only_bonds = any(t == int(struc.BondType.ANY) for t in raw_types)
-    if has_topology_only_bonds and not has_custom_aromatic_flags:
+    # BondType.ANY (0) marks topology-only bonds; explicit SINGLE (1) is valid.
+    if int(struc.BondType.ANY) in raw_types and not hasattr(
+        atom_array, "tmol_aromatic"
+    ):
         raise ValueError(
             f"{res_name}: ligand has topology-only bonds with no "
             "chemistry-level bond-order/aromatic annotations. "
@@ -271,8 +250,6 @@ def _rdkit_mol_from_ligand_atom_array(
             infer_bonds=False,
         )
         if keep_hydrogens:
-            # Regeneration fills valence after covalent groups are separated;
-            # as-is preparation preserves the supplied hydrogen count exactly.
             for atom in mol.GetAtoms():
                 atom.SetNoImplicit(True)
     except Exception as exc:
@@ -280,37 +257,23 @@ def _rdkit_mol_from_ligand_atom_array(
             f"{res_name}: failed to read explicit ligand bond chemistry "
             f"from input ({exc}). Provide a CIF with explicit bond orders."
         ) from exc
-    if any(
-        t
-        in (
-            int(struc.BondType.AROMATIC_SINGLE),
-            int(struc.BondType.AROMATIC_DOUBLE),
-            int(struc.BondType.AROMATIC_TRIPLE),
-        )
-        for t in raw_types
-    ):
+
+    if raw_types & _KEKULE_BOND_TYPES:
         mol.SetProp(_SOURCE_KEKULE_PROP, "1")
     _normalize_non_ring_aromatic_bonds(mol)
     _apply_source_subtypes(mol, atom_array)
     _localize_overvalent_centers(mol)
     if repair_chemistry:
-        # Last-resort normalizations that rewrite source bond orders; only the
-        # SMILES fallback path enables these (see docstring).
         _normalize_exocyclic_aromatic_imine(mol)
         mol = fix_charge_based_on_valence(mol)
     _assign_formal_charges_from_valence(mol)
-
     _assign_stereochemistry_from_3d(mol)
 
     if keep_hydrogens:
         arr_indices = list(range(len(atom_array)))
     else:
-        # Deuterium is atomic number 1 to RDKit; treat it as hydrogen here too.
-        heavy_arr_indices = [
-            i for i, e in enumerate(atom_array.element) if str(e) not in ("H", "D")
-        ]
+        arr_indices = _heavy_atom_indices(atom_array)
         mol = _remove_hs_tolerant(_remove_misplaced_hydrogens(mol))
-        arr_indices = heavy_arr_indices
 
     _apply_atom_array_annotations(mol, atom_array, arr_indices)
     mol = _strip_metals(mol)
@@ -320,14 +283,9 @@ def _rdkit_mol_from_ligand_atom_array(
 
 
 def _ligand_atom_array_to_rdkit_mol(
-    ligand_info: NonStandardResidueInfo,
-    *,
-    keep_hydrogens: bool = False,
+    ligand_info: NonStandardResidueInfo, *, keep_hydrogens: bool = False
 ) -> Chem.Mol:
-    """Build an RDKit Mol from a detected ligand's AtomArray.
-
-    Thin wrapper over :func:`_rdkit_mol_from_ligand_atom_array`.
-    """
+    """Build an RDKit Mol from a detected ligand's AtomArray."""
     return _rdkit_mol_from_ligand_atom_array(
         ligand_info.atom_array,
         res_name=ligand_info.res_name,
@@ -349,9 +307,8 @@ def _transfer_tetrahedral_stereochemistry(
         not set(replaced_atoms) <= atom_mapping.keys()
         or len(set(atom_mapping.values())) != len(atom_mapping)
         or any(
-            not 0 <= source < reference.GetNumAtoms()
-            or not 0 <= target < mol.GetNumAtoms()
-            for source, target in atom_mapping.items()
+            not 0 <= src < reference.GetNumAtoms() or not 0 <= dst < mol.GetNumAtoms()
+            for src, dst in atom_mapping.items()
         )
     ):
         raise ValueError("Stereo correspondence requires valid, distinct atom indices")
@@ -367,27 +324,24 @@ def _transfer_tetrahedral_stereochemistry(
             raise ValueError(
                 f"Stereo correspondence maps different elements/isotopes: {source} -> {target}"
             )
-        if left.GetChiralTag() not in (
-            Chem.ChiralType.CHI_TETRAHEDRAL_CW,
-            Chem.ChiralType.CHI_TETRAHEDRAL_CCW,
+        if (
+            left.GetChiralTag() not in _TETRAHEDRAL_TAGS
+            or right.GetChiralTag() != _UNSPECIFIED
         ):
             continue
-        if right.GetChiralTag() != Chem.ChiralType.CHI_UNSPECIFIED:
-            continue
-        neighbors = [atom_mapping.get(atom.GetIdx()) for atom in left.GetNeighbors()]
-        target_neighbors = [atom.GetIdx() for atom in right.GetNeighbors()]
+        neighbors = [atom_mapping.get(a.GetIdx()) for a in left.GetNeighbors()]
+        target_neighbors = [a.GetIdx() for a in right.GetNeighbors()]
         if (
             len(neighbors) not in (3, 4)
             or set(neighbors) != set(target_neighbors)
             or left.GetTotalNumHs() != right.GetTotalNumHs()
             or any(
-                bond.GetBondType()
-                != mol.GetBondBetweenAtoms(target, neighbor).GetBondType()
-                for bond, neighbor in zip(left.GetBonds(), neighbors, strict=True)
+                bond.GetBondType() != mol.GetBondBetweenAtoms(target, nbr).GetBondType()
+                for bond, nbr in zip(left.GetBonds(), neighbors, strict=True)
             )
         ):
             continue
-        order = [target_neighbors.index(neighbor) for neighbor in neighbors]
+        order = [target_neighbors.index(nbr) for nbr in neighbors]
         invert = sum(a > b for i, a in enumerate(order) for b in order[i + 1 :]) % 2
         pending.append((right, left.GetChiralTag(), invert))
     for atom, tag, invert in pending:
@@ -395,24 +349,20 @@ def _transfer_tetrahedral_stereochemistry(
         if invert:
             atom.InvertChirality()
     if pending:
-        Chem.AssignStereochemistry(mol, cleanIt=True, force=True)
-    return sum(
-        atom.GetChiralTag() != Chem.ChiralType.CHI_UNSPECIFIED for atom, _, _ in pending
-    )
-
-
-def _double_bond_ends(mol: Chem.Mol):
-    for bond in mol.GetBonds():
-        if bond.GetBondType() == Chem.BondType.DOUBLE and not bond.GetIsAromatic():
-            i, j = bond.GetBeginAtomIdx(), bond.GetEndAtomIdx()
-            yield bond, ((i, j), (j, i))
+        _refresh_stereo(mol)
+    return sum(atom.GetChiralTag() != _UNSPECIFIED for atom, _, _ in pending)
 
 
 def _clear_undetermined_double_bond_stereo(mol: Chem.Mol, finite) -> None:
     """Drop cis/trans that rests on an unresolved atom, with its bond directions."""
-    for bond, ((i, j), _) in _double_bond_ends(mol):
-        if bond.GetStereo() == Chem.BondStereo.STEREONONE:
+    for bond in mol.GetBonds():
+        if (
+            bond.GetBondType() != Chem.BondType.DOUBLE
+            or bond.GetIsAromatic()
+            or bond.GetStereo() == Chem.BondStereo.STEREONONE
+        ):
             continue
+        i, j = bond.GetBeginAtomIdx(), bond.GetEndAtomIdx()
         if finite[[i, j, *bond.GetStereoAtoms()]].all():
             continue
         bond.SetStereo(Chem.BondStereo.STEREONONE)
@@ -429,10 +379,9 @@ def _assign_stereochemistry_from_3d(mol: Chem.Mol) -> None:
     Chem.AssignStereochemistryFrom3D(mol)
     if not finite.all():
         _clear_undetermined_double_bond_stereo(mol, finite)
-    # Record chiral H as a count without adding atoms or changing coordinates.
-    # An implicit H on a ring root can otherwise reverse SMILES stereochemistry.
+    # Record chiral H count without adding atoms so ring-root SMILES stereo stays intact.
     for atom in mol.GetAtoms():
-        if atom.GetChiralTag() != Chem.ChiralType.CHI_UNSPECIFIED and (
+        if atom.GetChiralTag() != _UNSPECIFIED and (
             hydrogens := atom.GetNumImplicitHs()
         ):
             atom.SetNumExplicitHs(atom.GetNumExplicitHs() + hydrogens)
@@ -446,7 +395,7 @@ def _assign_stereochemistry_from_3d(mol: Chem.Mol) -> None:
         known = finite[neighbors]
         if finite[center] and known.all():
             continue
-        atom.SetChiralTag(Chem.ChiralType.CHI_UNSPECIFIED)
+        atom.SetChiralTag(_UNSPECIFIED)
         if finite[center] and len(neighbors) == 4 and known.sum() == 3:
             if probe is None:
                 probe = Chem.Mol(mol)
@@ -458,7 +407,7 @@ def _assign_stereochemistry_from_3d(mol: Chem.Mol) -> None:
             )
             Chem.AssignStereochemistryFrom3D(probe)
             atom.SetChiralTag(probe.GetAtomWithIdx(center).GetChiralTag())
-    Chem.AssignStereochemistry(mol, cleanIt=True, force=True)
+    _refresh_stereo(mol)
 
 
 def _ccd_template_to_rdkit(atom_array: struc.AtomArray) -> Chem.Mol:
@@ -467,56 +416,52 @@ def _ccd_template_to_rdkit(atom_array: struc.AtomArray) -> Chem.Mol:
     if len(atom_array) == 0:
         raise ValueError("A CCD template must contain atoms")
     ccd_code = str(atom_array.res_name[0])
-    mol = atom_array_to_rdkit(
-        atom_array,
-        set_coord=True,
-        hydrogen_policy="remove",
-    )
-
+    mol = atom_array_to_rdkit(atom_array, set_coord=True, hydrogen_policy="remove")
     try:
         _assign_stereochemistry_from_3d(mol)
     except (ValueError, RuntimeError):
         logger.warning(
             f"Failed to assign geometry-derived stereochemistry to {ccd_code}."
         )
-    if "stereo" in atom_array.get_annotation_categories():
-        declared = dict(zip(atom_array.atom_name, atom_array.stereo, strict=True))
-        pending = [
-            (atom, declared[atom.GetProp("atom_name")])
-            for atom in mol.GetAtoms()
-            if atom.HasProp("atom_name")
-            and declared.get(atom.GetProp("atom_name")) in ("R", "S")
-            and atom.GetChiralTag() == Chem.ChiralType.CHI_UNSPECIFIED
-        ]
-        if pending:
-            for atom, _ in pending:
-                atom.SetChiralTag(Chem.ChiralType.CHI_TETRAHEDRAL_CW)
-            Chem.AssignStereochemistry(mol, cleanIt=True, force=True)
-            for atom, expected in pending:
-                if atom.HasProp("_CIPCode") and atom.GetProp("_CIPCode") != expected:
-                    atom.InvertChirality()
-            Chem.AssignStereochemistry(mol, cleanIt=True, force=True)
-            # An unmet R/S is an error, except the dictionary's on atoms RDKit never
-            # labels (porphyrin and corrin nitrogens), which are left with a warning.
-            is_registered = ccd_code.upper() in get_custom_ccd_entries()
-            unperceived = []
-            for atom, expected in pending:
-                if atom.HasProp("_CIPCode") and atom.GetProp("_CIPCode") == expected:
-                    continue
-                if atom.HasProp("_CIPCode") or is_registered:
-                    raise ValueError(
-                        f"Cannot assign declared {expected} configuration to {ccd_code}.{atom.GetProp('atom_name')}"
-                    )
-                # Never leave the speculative tag behind as invented chirality.
-                atom.SetChiralTag(Chem.ChiralType.CHI_UNSPECIFIED)
-                unperceived.append(atom.GetProp("atom_name"))
-            if unperceived:
-                logger.warning(
-                    "%s declares stereochemistry on %s, which RDKit does not perceive as stereocenters; "
-                    "leaving them unspecified.",
-                    ccd_code,
-                    ", ".join(unperceived),
-                )
-                Chem.AssignStereochemistry(mol, cleanIt=True, force=True)
+    if "stereo" not in atom_array.get_annotation_categories():
+        return mol
 
+    declared = dict(zip(atom_array.atom_name, atom_array.stereo, strict=True))
+    pending = [
+        (atom, name, code)
+        for atom in mol.GetAtoms()
+        if (name := _prop(atom, "atom_name")) is not None
+        and (code := declared.get(name)) in ("R", "S")
+        and atom.GetChiralTag() == _UNSPECIFIED
+    ]
+    if not pending:
+        return mol
+
+    for atom, _, _ in pending:
+        atom.SetChiralTag(Chem.ChiralType.CHI_TETRAHEDRAL_CW)
+    _refresh_stereo(mol)
+    for atom, _, expected in pending:
+        if (cip := _prop(atom, "_CIPCode")) is not None and cip != expected:
+            atom.InvertChirality()
+    _refresh_stereo(mol)
+    # An unmet R/S is an error, except dictionary labels on atoms RDKit never perceives.
+    is_registered = ccd_code.upper() in get_custom_ccd_entries()
+    unperceived = []
+    for atom, name, expected in pending:
+        if (cip := _prop(atom, "_CIPCode")) == expected:
+            continue
+        if cip is not None or is_registered:
+            raise ValueError(
+                f"Cannot assign declared {expected} configuration to {ccd_code}.{name}"
+            )
+        atom.SetChiralTag(_UNSPECIFIED)
+        unperceived.append(name)
+    if unperceived:
+        logger.warning(
+            "%s declares stereochemistry on %s, which RDKit does not perceive as stereocenters; "
+            "leaving them unspecified.",
+            ccd_code,
+            ", ".join(unperceived),
+        )
+        _refresh_stereo(mol)
     return mol

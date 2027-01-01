@@ -123,3 +123,14 @@ def test_model_specific_constructors_are_not_public(api):
     for name in ("pose_stack_from_openfold", "pose_stack_from_rosettafold2"):
         assert not hasattr(api, name)
         assert not hasattr(api.io, name)
+
+
+def test_dunbrack_factory(api):
+    assert isinstance(
+        api.pack.default_dunbrack_chi_sampler(), api.pack.DunbrackChiSampler
+    )
+    sampler = api.pack.create_dunbrack_sampler_from_database(
+        api.ParameterDatabase.get_default(), device=None
+    )
+    assert isinstance(sampler, api.pack.DunbrackChiSampler)
+    assert sampler.metadata is not None

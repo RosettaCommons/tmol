@@ -1,6 +1,6 @@
 """AtomWorks encoding metadata shared by framework input/output adapters."""
 
-import numpy
+import numpy as np
 
 # Protein token/slot data from AtomWorks 3.0.4 UNIFIED_ATOM37_ENCODING:
 # atomworks/ml/encoding_definitions.py (BSD-3-Clause).
@@ -35,28 +35,29 @@ import numpy
 # OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
+_BB = "0:N 1:CA 2:C 3:CB 4:O 36:OXT"
 _PROTEIN_SLOTS = {
     "<M>": "",
-    "ALA": "0:N 1:CA 2:C 3:CB 4:O 36:OXT",
-    "ARG": "0:N 1:CA 2:C 3:CB 4:O 5:CG 11:CD 23:NE 29:NH1 30:NH2 32:CZ 36:OXT",
-    "ASN": "0:N 1:CA 2:C 3:CB 4:O 5:CG 15:ND2 16:OD1 36:OXT",
-    "ASP": "0:N 1:CA 2:C 3:CB 4:O 5:CG 16:OD1 17:OD2 36:OXT",
-    "CYS": "0:N 1:CA 2:C 3:CB 4:O 10:SG 36:OXT",
-    "GLN": "0:N 1:CA 2:C 3:CB 4:O 5:CG 11:CD 25:NE2 26:OE1 36:OXT",
-    "GLU": "0:N 1:CA 2:C 3:CB 4:O 5:CG 11:CD 26:OE1 27:OE2 36:OXT",
+    "ALA": _BB,
+    "ARG": f"{_BB} 5:CG 11:CD 23:NE 29:NH1 30:NH2 32:CZ",
+    "ASN": f"{_BB} 5:CG 15:ND2 16:OD1",
+    "ASP": f"{_BB} 5:CG 16:OD1 17:OD2",
+    "CYS": f"{_BB} 10:SG",
+    "GLN": f"{_BB} 5:CG 11:CD 25:NE2 26:OE1",
+    "GLU": f"{_BB} 5:CG 11:CD 26:OE1 27:OE2",
     "GLY": "0:N 1:CA 2:C 4:O 36:OXT",
-    "HIS": "0:N 1:CA 2:C 3:CB 4:O 5:CG 13:CD2 14:ND1 20:CE1 25:NE2 36:OXT",
-    "ILE": "0:N 1:CA 2:C 3:CB 4:O 6:CG1 7:CG2 12:CD1 36:OXT",
-    "LEU": "0:N 1:CA 2:C 3:CB 4:O 5:CG 12:CD1 13:CD2 36:OXT",
-    "LYS": "0:N 1:CA 2:C 3:CB 4:O 5:CG 11:CD 19:CE 35:NZ 36:OXT",
-    "MET": "0:N 1:CA 2:C 3:CB 4:O 5:CG 18:SD 19:CE 36:OXT",
-    "PHE": "0:N 1:CA 2:C 3:CB 4:O 5:CG 12:CD1 13:CD2 20:CE1 21:CE2 32:CZ 36:OXT",
-    "PRO": "0:N 1:CA 2:C 3:CB 4:O 5:CG 11:CD 36:OXT",
-    "SER": "0:N 1:CA 2:C 3:CB 4:O 8:OG 36:OXT",
-    "THR": "0:N 1:CA 2:C 3:CB 4:O 7:CG2 9:OG1 36:OXT",
-    "TRP": "0:N 1:CA 2:C 3:CB 4:O 5:CG 12:CD1 13:CD2 21:CE2 22:CE3 24:NE1 28:CH2 33:CZ2 34:CZ3 36:OXT",
-    "TYR": "0:N 1:CA 2:C 3:CB 4:O 5:CG 12:CD1 13:CD2 20:CE1 21:CE2 31:OH 32:CZ 36:OXT",
-    "VAL": "0:N 1:CA 2:C 3:CB 4:O 6:CG1 7:CG2 36:OXT",
+    "HIS": f"{_BB} 5:CG 13:CD2 14:ND1 20:CE1 25:NE2",
+    "ILE": f"{_BB} 6:CG1 7:CG2 12:CD1",
+    "LEU": f"{_BB} 5:CG 12:CD1 13:CD2",
+    "LYS": f"{_BB} 5:CG 11:CD 19:CE 35:NZ",
+    "MET": f"{_BB} 5:CG 18:SD 19:CE",
+    "PHE": f"{_BB} 5:CG 12:CD1 13:CD2 20:CE1 21:CE2 32:CZ",
+    "PRO": f"{_BB} 5:CG 11:CD",
+    "SER": f"{_BB} 8:OG",
+    "THR": f"{_BB} 7:CG2 9:OG1",
+    "TRP": f"{_BB} 5:CG 12:CD1 13:CD2 21:CE2 22:CE3 24:NE1 28:CH2 33:CZ2 34:CZ3",
+    "TYR": f"{_BB} 5:CG 12:CD1 13:CD2 20:CE1 21:CE2 31:OH 32:CZ",
+    "VAL": f"{_BB} 6:CG1 7:CG2",
     "UNK": "",
 }
 ATOMWORKS_NAME3S = list(_PROTEIN_SLOTS)
@@ -71,50 +72,40 @@ _ATOMWORKS_MAX_PROTEIN_IDX = ATOMWORKS_NAME3S.index("VAL")
 
 def atomworks_restype_map(canonical_ordering):
     classes = canonical_ordering.restype_io_equiv_classes
-    return numpy.asarray(
+    return np.asarray(
         [classes.index(n) if n in classes else -1 for n in ATOMWORKS_NAME3S],
-        dtype=numpy.int64,
+        dtype=np.int64,
     )
 
 
 def canonical_to_atomworks_mappings(co):
     """Canonical residue/atom identity to AtomWorks tokens and slots."""
-    shape = (len(co.restype_io_equiv_classes), co.max_n_canonical_atoms)
-    restype = numpy.zeros(shape[0], dtype=numpy.int64)
-    atom = numpy.full(shape, -1, dtype=numpy.int64)
-    real = numpy.zeros(shape, dtype=numpy.bool_)
-    for aw_index, name3 in enumerate(ATOMWORKS_NAME3S):
-        if name3 not in co.restype_io_equiv_classes:
+    classes = co.restype_io_equiv_classes
+    shape = (len(classes), co.max_n_canonical_atoms)
+    restype = np.zeros(shape[0], dtype=np.int64)
+    atom, real = np.full(shape, -1, dtype=np.int64), np.zeros(shape, dtype=np.bool_)
+    for aw_idx, name3 in enumerate(ATOMWORKS_NAME3S):
+        if name3 not in classes:
             continue
-        index = co.restype_io_equiv_classes.index(name3)
-        restype[index] = aw_index
+        idx = classes.index(name3)
+        restype[idx] = aw_idx
         mapping = co.restypes_atom_index_mapping[name3]
         for slot, name in enumerate(ATOMWORKS_ATOM37_NAMES[name3]):
             if name and name in mapping:
-                atom[index, mapping[name]] = slot
-                real[index, mapping[name]] = True
+                can = mapping[name]
+                atom[idx, can], real[idx, can] = slot, True
     return restype, atom, real
 
 
 def atomworks_parameter_database(base):
-    """Preserve every encoded protein variant and canonical terminal patch.
-
-    The returned subset keeps the caller's parameter context and database class;
-    residue selection follows shared IO classes rather than a handpicked list.
-    """
-    covered_equiv_classes = {n for n in ATOMWORKS_NAME3S if n not in ("<M>", "UNK")}
-    chemdb = base.chemical
-    # The encoding names residues by IO equivalence class, so ask the database
-    # which unpatched types fall into each rather than listing them here; a
-    # list would silently omit a form the rest of the pipeline can produce.
-    desired_rt_names = sorted(
+    """Preserve every encoded protein variant and canonical terminal patch."""
+    covered = set(ATOMWORKS_NAME3S) - {"<M>", "UNK"}
+    desired = sorted(
         rt.name
-        for rt in chemdb.residues
-        if rt.name == rt.base_name and rt.io_equiv_class in covered_equiv_classes
+        for rt in base.chemical.residues
+        if rt.name == rt.base_name and rt.io_equiv_class in covered
     )
-    desired_variants_display_names = ["nterm", "cterm"]
-
-    return base.create_stable_subset(desired_rt_names, desired_variants_display_names)
+    return base.create_stable_subset(desired, ["nterm", "cterm"])
 
 
 def plan_atomworks_export(
@@ -124,11 +115,7 @@ def plan_atomworks_export(
     inter_residue_connections,
     n_atoms_per_type,
 ):
-    """Plan direct PoseStack -> AtomWorks atom37 scatter indices on the host.
-
-    Returns ``(tokens, chains, pose_ind, source_atom, block_ind, target_slot)``.
-    Raises ``ValueError`` if any real block is not a standard protein amino acid.
-    """
+    """Plan direct PoseStack -> AtomWorks atom37 scatter indices on the host."""
     from tmol_core.io.canonical import _create_bt_to_canonical_atom_mapping
     from tmol_core.io.canonical_ordering import CanonicalOrdering
     from tmol_core.io.chain_deduction import chain_indices, connection_masks
@@ -138,15 +125,16 @@ def plan_atomworks_export(
     classes, atoms = _create_bt_to_canonical_atom_mapping(co, pbt)
     restypes, slots, valid = canonical_to_atomworks_mappings(co)
     types = to_numpy(block_type_ind)
-    safe = numpy.maximum(types, 0)
-    tokens = numpy.where(types >= 0, restypes[classes[safe]], 0)
-    if numpy.any((types >= 0) & (tokens == 0)):
+    safe = np.maximum(types, 0)
+    tokens = np.where(types >= 0, restypes[classes[safe]], 0)
+    if np.any((types >= 0) & (tokens == 0)):
         raise ValueError(
             "AtomWorks protein encoding cannot represent nonprotein residues"
         )
-    local = numpy.arange(pbt.max_n_atoms)
-    present = (types[..., None] >= 0) & (local < to_numpy(n_atoms_per_type)[safe, None])
-    p, b, a = numpy.nonzero(present)
+    present = (types[..., None] >= 0) & (
+        np.arange(pbt.max_n_atoms) < to_numpy(n_atoms_per_type)[safe, None]
+    )
+    p, b, a = np.nonzero(present)
     canonical = atoms[types[p, b], a]
     selected = valid[classes[types[p, b]], canonical]
     p, b, a, canonical = (x[selected] for x in (p, b, a, canonical))
@@ -161,10 +149,7 @@ def plan_atomworks_export(
 
 
 def atomworks_from_pose_stack(pose_stack) -> tuple:
-    """Convert a Torch or JAX PoseStack back to AtomWorks UNIFIED_ATOM37 tensors.
-
-    Unused slots and atoms marked missing by a NaN x coordinate export as zeros.
-    """
+    """Convert a Torch or JAX PoseStack back to AtomWorks UNIFIED_ATOM37 tensors."""
     from tmol_core.runtime import backend_for_pose
 
     be = backend_for_pose(pose_stack)
@@ -172,24 +157,26 @@ def atomworks_from_pose_stack(pose_stack) -> tuple:
     device = be.device_of(pose_stack.coords)
     tokens, chains, p, source, b, target = plan_atomworks_export(
         pbt,
-        be.to_numpy(pose_stack.block_type_ind),
-        be.to_numpy(pose_stack.block_coord_offset),
-        be.to_numpy(pose_stack.inter_residue_connections),
-        be.to_numpy(pbt.n_atoms),
+        *(
+            be.to_numpy(x)
+            for x in (
+                pose_stack.block_type_ind,
+                pose_stack.block_coord_offset,
+                pose_stack.inter_residue_connections,
+                pbt.n_atoms,
+            )
+        ),
     )
-    idx_dtype = be.idx_dtype
-    f32 = be.dtype("float32")
-    p_d = be.from_numpy(p, device=device, dtype=idx_dtype)
-    b_d = be.from_numpy(b, device=device, dtype=idx_dtype)
-    src_d = be.from_numpy(source, device=device, dtype=idx_dtype)
-    tgt_d = be.from_numpy(target, device=device, dtype=idx_dtype)
+    idx_dtype, f32 = be.idx_dtype, be.dtype("float32")
+    p_d, b_d, src_d, tgt_d, tok_d, ch_d = (
+        be.from_numpy(x, device=device, dtype=idx_dtype)
+        for x in (p, b, source, target, tokens, chains)
+    )
     selected = be.cast(pose_stack.coords[p_d, src_d], f32)
-    # Mask values so the scatter has a fixed shape under JAX tracing.
     selected = be.where(be.isnan(selected[:, :1]), 0.0, selected)
-    aw_coords = be.zeros((*tokens.shape, 37, 3), dtype=f32, device=device)
-    aw_coords = be.scatter_set(aw_coords, (p_d, b_d, tgt_d), selected)
-    return (
-        aw_coords,
-        be.from_numpy(tokens, device=device, dtype=idx_dtype),
-        be.from_numpy(chains, device=device, dtype=idx_dtype),
+    aw_coords = be.scatter_set(
+        be.zeros((*tokens.shape, 37, 3), dtype=f32, device=device),
+        (p_d, b_d, tgt_d),
+        selected,
     )
+    return aw_coords, tok_d, ch_d

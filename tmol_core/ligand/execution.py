@@ -1,15 +1,12 @@
-"""Numerical boundary of ligand distance-geometry preparation.
-
-Chemistry, distance bounds, random seeds and restart selection remain shared.
-Executors return owned NumPy coordinates and retain the mature refinement
-objectives, precision and optimization settings. Execution objects are hashable
-identities because seeded conformers are cached separately for each executor.
-"""
+"""Numerical execution boundary for ligand distance-geometry preparation."""
 
 from contextlib import contextmanager
 from contextvars import ContextVar
+from functools import wraps
+from inspect import signature
 from typing import Protocol
 
+import attr
 import numpy as np
 
 _ACTIVE_CONFORMER_EXECUTION: ContextVar["ConformerExecution | None"] = ContextVar(
@@ -38,7 +35,6 @@ def current_conformer_execution() -> "ConformerExecution | None":
 class ConformerExecution(Protocol):
     def planar_refine(self, coordinates, pair_targets, max_iters: int) -> np.ndarray:
         """Refine float64 planar coordinates against exact pair distances."""
-        ...
 
     def chiral_anneal(
         self,
@@ -52,7 +48,6 @@ class ConformerExecution(Protocol):
         rng_seed: int,
     ) -> np.ndarray:
         """Run the float32 four-dimensional chiral annealing stages."""
-        ...
 
     def stress_refine(
         self,
@@ -65,55 +60,46 @@ class ConformerExecution(Protocol):
         chirals,
     ) -> np.ndarray:
         """Run the float32 final three-dimensional stress refinement."""
-        ...
 
 
 def make_frontend_execution_decorator(
     get_default_param_db, conformer_execution, ordering_cls
 ):
     """Build a frontend decorator supplying param_db, conformer executor, and ordering."""
-    from functools import wraps
-    from inspect import signature
-    import attr
     from tmol_core.io.canonical_ordering import (
         CanonicalOrdering as CoreCanonicalOrdering,
     )
+
+    init_fields = tuple(f.name for f in attr.fields(CoreCanonicalOrdering) if f.init)
 
     def _convert_ordering(result):
         if isinstance(result, CoreCanonicalOrdering) and not isinstance(
             result, ordering_cls
         ):
-            return ordering_cls(
-                **{
-                    field.name: getattr(result, field.name)
-                    for field in attr.fields(CoreCanonicalOrdering)
-                    if field.init
-                }
-            )
+            return ordering_cls(**{k: getattr(result, k) for k in init_fields})
         if isinstance(result, tuple):
-            return tuple(_convert_ordering(value) for value in result)
+            return tuple(_convert_ordering(v) for v in result)
         return result
 
     def decorate(function):
         sig = signature(function)
+        params = sig.parameters
 
         @wraps(function)
         def call(*args, **kwargs):
             bound = sig.bind(*args, **kwargs)
-            if "param_db" in sig.parameters and bound.arguments.get("param_db") is None:
-                bound.arguments["param_db"] = get_default_param_db()
-            exec_obj = bound.arguments.get("conformer_execution")
+            bargs = bound.arguments
+            if "param_db" in params and bargs.get("param_db") is None:
+                bargs["param_db"] = get_default_param_db()
+            exec_obj = bargs.get("conformer_execution")
             if exec_obj is None:
                 exec_obj = conformer_execution
-                if "conformer_execution" in sig.parameters:
-                    bound.arguments["conformer_execution"] = exec_obj
-            if (
-                "atom_array_reader" in sig.parameters
-                and bound.arguments.get("atom_array_reader") is None
-            ):
+                if "conformer_execution" in params:
+                    bargs["conformer_execution"] = exec_obj
+            if "atom_array_reader" in params and bargs.get("atom_array_reader") is None:
                 from tmol_core.io import atom_array_from_file
 
-                bound.arguments["atom_array_reader"] = atom_array_from_file
+                bargs["atom_array_reader"] = atom_array_from_file
             with use_conformer_execution(exec_obj):
                 return _convert_ordering(function(*bound.args, **bound.kwargs))
 

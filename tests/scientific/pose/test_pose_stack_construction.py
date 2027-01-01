@@ -5,14 +5,34 @@ import numpy as np
 import pytest
 
 from tests.data import DATA
+from tests.scientific.score import single_term
 from tmol_core.chemical.constants import MAX_SIG_BOND_SEPARATION as CAP
 from tmol_core.io.canonical_records import left_justify_canonical_form
 from tmol_core.io.pdb_info import DEFAULT_ATOM_B_FACTOR
 from tmol_core.pose.bond_separation import InterBlockBondsep
 from tmol_core.pose.builder import _assert_connections_are_well_formed
 from tmol_core.runtime import get_runtime, to_numpy
-from tests.scientific.score import single_term
 from . import pdb_fragment
+
+_PERTUZUMAB_DISULFIDES = np.array(
+    [[0, 22, 87], [0, 213, 435], [0, 133, 193], [0, 235, 309], [0, 359, 415]]
+)
+
+
+def _check_device(pose, device):
+    assert pose.device == device
+    for field in (
+        "packed_block_types",
+        "coords",
+        "block_coord_offset",
+        "block_coord_offset64",
+        "inter_residue_connections",
+        "inter_residue_connections64",
+        "inter_block_bondsep",
+        "block_type_ind",
+        "block_type_ind64",
+    ):
+        assert getattr(pose, field).device == device, field
 
 
 @pytest.mark.parametrize("target_on_cpu", [False, True])
@@ -23,26 +43,29 @@ def test_concatenate_pose_stacks_moves_metadata(
     cpu = runtime.resolve_device("cpu")
     target = cpu if target_on_cpu else device
     (term,) = single_term(api, default_database, device, "constraint").all_terms()
-    inputs = []
-    for source, end in [(device, 3), (cpu, 2)]:
-        pose = pdb_fragment(api, ubq_pdb, source, end)
-        atoms = np.array([[[0, 0, 0], [0, 1, 0]]], dtype=np.int32)
-        params = np.array([[1.5, 0.1]], dtype=np.float32)
-        constraints = api.ConstraintSet.create_empty(
-            n_poses=1, device=source
-        ).add_constraints(
-            term.harmonic,
-            runtime.from_numpy(atoms, device=source),
-            runtime.from_numpy(params, device=source),
+    atoms = np.array([[[0, 0, 0], [0, 1, 0]]], dtype=np.int32)
+    params = np.array([[1.5, 0.1]], dtype=np.float32)
+    inputs = [
+        pdb_fragment(api, ubq_pdb, source, end).replace(
+            constraint_set=api.ConstraintSet.create_empty(
+                n_poses=1, device=source
+            ).add_constraints(
+                term.harmonic,
+                runtime.from_numpy(atoms, device=source),
+                runtime.from_numpy(params, device=source),
+            )
         )
-        inputs.append(pose.replace(constraint_set=constraints))
-
+        for source, end in ((device, 3), (cpu, 2))
+    ]
     combined = api.PoseStackBuilder.from_poses(inputs, device=target)
-    assert combined.device == target
-    assert combined.packed_block_types.device == target
-    assert combined.packed_block_types.n_atoms.device == target
-    assert combined.constraint_set.device == target
-    assert combined.constraint_set.constraint_atoms.device == target
+    for obj in (
+        combined,
+        combined.packed_block_types,
+        combined.packed_block_types.n_atoms,
+        combined.constraint_set,
+        combined.constraint_set.constraint_atoms,
+    ):
+        assert obj.device == target
     for index, pose in enumerate(inputs):
         np.testing.assert_array_equal(
             to_numpy(combined.coords[index, : pose.coords.shape[1]]),
@@ -67,12 +90,11 @@ def test_concatenate_pose_stacks_ctor(ubq_pdb, api, device):
         [pdb_fragment(api, ubq_pdb, device, end) for end in (40, 60)],
         device=get_runtime().device_kind(device),
     )
+    max_n_conn = poses.packed_block_types.max_n_conn
     assert poses.block_type_ind.shape == (2, 60)
     assert poses.coords.shape == (2, 962, 3)
-    max_n_conn = poses.packed_block_types.max_n_conn
     assert poses.inter_block_bondsep.shape == (2, 60, 60, max_n_conn, max_n_conn)
-    assert poses.device == device
-    assert poses.block_ind_for_rot.device == device
+    assert poses.device == device and poses.block_ind_for_rot.device == device
     np.testing.assert_array_equal(
         to_numpy(poses.block_ind_for_rot),
         np.tile(np.arange(60, dtype=np.int32), 2),
@@ -82,11 +104,11 @@ def test_concatenate_pose_stacks_ctor(ubq_pdb, api, device):
 
 def test_create_pose_from_sequence(api, pbt):
     seqs = [list(seq) for seq in ("APLF", "FPD", "ASF")]
-    pose = api.PoseStackBuilder.from_block_type_names(
+    seq_pose = api.PoseStackBuilder.from_block_type_names(
         pbt, seqs, [[len(seq)] for seq in seqs]
     )
     np.testing.assert_array_equal(
-        (to_numpy(pose.block_type_ind) >= 0).sum(axis=1), [4, 3, 3]
+        (to_numpy(seq_pose.block_type_ind) >= 0).sum(axis=1), [4, 3, 3]
     )
 
 
@@ -98,37 +120,53 @@ def _check_connections(backend, connections):
 
 
 def test_assert_connections_are_well_formed_batched(backend):
-    connections = np.full((16, 3, 2, 2), -1, dtype=np.int64)
-    connections[:, 0, 0] = [1, 1]
-    connections[:, 1, 1] = [0, 0]
-    _check_connections(backend, connections)
+    valid = np.full((16, 3, 2, 2), -1, dtype=np.int64)
+    valid[:, 0, 0] = [1, 1]
+    valid[:, 1, 1] = [0, 0]
+    _check_connections(backend, valid)
 
 
-def test_assert_connections_are_well_formed_reports_malformed(backend):
-    connections = np.full((1, 3, 2, 2), -1, dtype=np.int64)
-    connections[0, 0, 0] = [1, 1]
-    connections[0, 1, 1] = [2, 0]
-    with pytest.raises(RuntimeError, match=r"malformed.*\[0, 1, 1, 2, 0\]"):
-        _check_connections(backend, connections)
-
-
-def test_assert_connections_are_well_formed_reports_out_of_range(backend):
-    connections = np.full((1, 3, 2, 2), -1, dtype=np.int64)
-    connections[0, 0, 0] = [3, 0]
-    with pytest.raises(RuntimeError, match=r"malformed.*\[0, 0, 0, 3, 0\]"):
-        _check_connections(backend, connections)
+@pytest.mark.parametrize(
+    "edits, pattern",
+    [
+        ([(0, 0, [1, 1]), (1, 1, [2, 0])], r"malformed.*\[0, 1, 1, 2, 0\]"),
+        ([(0, 0, [3, 0])], r"malformed.*\[0, 0, 0, 3, 0\]"),
+    ],
+    ids=["malformed", "out_of_range"],
+)
+def test_assert_connections_are_well_formed_reports_errors(backend, edits, pattern):
+    bad = np.full((1, 3, 2, 2), -1, dtype=np.int64)
+    for blk, conn, val in edits:
+        bad[0, blk, conn] = val
+    with pytest.raises(RuntimeError, match=pattern):
+        _check_connections(backend, bad)
 
 
 def test_blocks_without_connections_are_all_the_cap_apart(backend):
-    counts = backend.array(np.zeros((2, 3), dtype=np.int32))
-    intra = backend.array(np.full((2, 3, 3, 3), CAP, dtype=np.int32))
-    connections = backend.array(np.full((2, 3, 3, 2), -1, dtype=np.int64))
-    result = InterBlockBondsep.from_bonded_graph(counts, intra, connections)
-    assert result.shape == (2, 3, 3, 3, 3)
-    assert np.all(to_numpy(result.to_dense()) == CAP)
+    result = InterBlockBondsep.from_bonded_graph(
+        backend.array(np.zeros((2, 3), dtype=np.int32)),
+        backend.array(np.full((2, 3, 3, 3), CAP, dtype=np.int32)),
+        backend.array(np.full((2, 3, 3, 2), -1, dtype=np.int64)),
+    )
+    assert result.shape == (2, 3, 3, 3, 3) and np.all(
+        to_numpy(result.to_dense()) == CAP
+    )
 
 
-def _check_extra_connections(api, pbt, first, expected):
+@pytest.mark.parametrize(
+    "first, expected",
+    [
+        (["ALA", "ALA", "CYD--dslf-a", "ALA", "CYD--dslf-a"], [(2, 4)]),
+        (
+            ["ALA", "CYD--dslf-b", "CYD--dslf-a", "ALA", "CYD--dslf-a", "CYD--dslf-b"],
+            [(2, 4), (1, 5)],
+        ),
+    ],
+    ids=["single_disulfide", "two_disulfides"],
+)
+def test_incorporate_extra_connections_into_inter_res_conn_set(
+    api, pbt, first, expected
+):
     # Single-residue chains isolate the extra links from the polymer bonds.
     sequences = [first, ["ALA", "CYD--dslf-a", "ALA", "CYD--dslf-a"]]
     pose = api.PoseStackBuilder.from_block_type_names(
@@ -142,34 +180,6 @@ def _check_extra_connections(api, pbt, first, expected):
     np.testing.assert_array_equal(
         to_numpy(pose.inter_residue_connections), gold, strict=True
     )
-
-
-def test_incorporate_extra_connections_into_inter_res_conn_set(api, pbt):
-    _check_extra_connections(
-        api, pbt, ["ALA", "ALA", "CYD--dslf-a", "ALA", "CYD--dslf-a"], [(2, 4)]
-    )
-
-
-def test_incorporate_extra_connections_into_inter_res_conn_set2(api, pbt):
-    _check_extra_connections(
-        api,
-        pbt,
-        ["ALA", "CYD--dslf-b", "CYD--dslf-a", "ALA", "CYD--dslf-a", "CYD--dslf-b"],
-        [(2, 4), (1, 5)],
-    )
-
-
-def test_construct_pose_stack_containing_disulfides_smoke(api, pbt):
-    sequences = [
-        ["ALA", "PRO", "CYD--dslf-first", "LEU", "CYD--dslf-first", "PHE"],
-        ["PHE", "CYD--dslf-foo", "PRO", "CYD--dslf-foo", "ASP"],
-    ]
-    pose = api.PoseStackBuilder.from_block_type_names(
-        pbt, sequences, [[len(seq)] for seq in sequences]
-    )
-    connections = to_numpy(pose.inter_residue_connections)
-    np.testing.assert_array_equal(connections[0, 2, 2], [4, 2])
-    np.testing.assert_array_equal(connections[1, 1, 2], [3, 2])
 
 
 def _shortest_paths(distances):
@@ -196,18 +206,31 @@ def _distances(lengths, bridge):
     return paths.transpose(0, 2, 1, 3)
 
 
-def test_from_block_type_names_smoke(api, pbt):
+def test_construct_pose_stack_containing_disulfides_smoke(api, pbt):
     sequences = [
+        ["ALA", "PRO", "CYD--dslf-first", "LEU", "CYD--dslf-first", "PHE"],
+        ["PHE", "CYD--dslf-foo", "PRO", "CYD--dslf-foo", "ASP"],
+    ]
+    pose = api.PoseStackBuilder.from_block_type_names(
+        pbt, sequences, [[len(seq)] for seq in sequences]
+    )
+    connections = to_numpy(pose.inter_residue_connections)
+    np.testing.assert_array_equal(connections[0, 2, 2], [4, 2])
+    np.testing.assert_array_equal(connections[1, 1, 2], [3, 2])
+
+
+def test_from_block_type_names_smoke(api, pbt):
+    multi_seqs = [
         ["ALA", "PRO", "CYD--dslf-first", "LEU", "CYD--dslf-first", "PHE"],
         ["PHE", "GLY", "SER", "CYD--dslf-foo", "PRO", "CYD--dslf-foo", "ASP", "GLY"],
     ]
     chain_lengths = [[2, 4], [3, 3, 2]]
-    pose = api.PoseStackBuilder.from_block_type_names(pbt, sequences, chain_lengths)
+    multi = api.PoseStackBuilder.from_block_type_names(pbt, multi_seqs, chain_lengths)
     gold = np.full((2, 8, 8, pbt.max_n_conn, pbt.max_n_conn), CAP, np.int8)
     gold[0, :6, :6, :3, :3] = _distances(chain_lengths[0], (2, 4))
     gold[1, :, :, :3, :3] = _distances(chain_lengths[1], (3, 5))
     np.testing.assert_array_equal(
-        to_numpy(pose.inter_block_bondsep.to_dense()), gold, strict=True
+        to_numpy(multi.inter_block_bondsep.to_dense()), gold, strict=True
     )
 
 
@@ -216,18 +239,6 @@ def _heavy_pose_stack(api, array, device):
     context = api.io.build_context_from_atom_array(array, device=device)
     return api.pose_stack_from_atom_array(
         array, device=device, context=context, optimize_hydrogens=False
-    )
-
-
-def _oex_site_5xnl(api, device):
-    """5XNL's Mn4CaO5 cluster (OEX A 401, 12 connections) and residues within 3 A."""
-    path = DATA / "atomworks_regressions" / "decreasing_water_author_ids_5xnl.cif.zst"
-    array = api.atom_array_from_file(path)
-    cluster = array.coord[(array.res_name == "OEX") & (array.chain_id == "A")]
-    distance = np.linalg.norm(array.coord[:, None] - cluster[None], axis=-1)
-    residue = struc.get_all_residue_positions(array)
-    return _heavy_pose_stack(
-        api, array[np.isin(residue, residue[distance.min(axis=1) < 3.0])], device
     )
 
 
@@ -285,7 +296,17 @@ def test_the_sparse_table_holds_every_short_path_and_only_near_blocks(
             device=device,
         )
     elif structure == "oex_5xnl":
-        pose = _oex_site_5xnl(api, device)
+        # 5XNL's Mn4CaO5 cluster (OEX A 401, 12 connections) and residues within 3 A.
+        path = (
+            DATA / "atomworks_regressions" / "decreasing_water_author_ids_5xnl.cif.zst"
+        )
+        array = api.atom_array_from_file(path)
+        cluster = array.coord[(array.res_name == "OEX") & (array.chain_id == "A")]
+        distance = np.linalg.norm(array.coord[:, None] - cluster[None], axis=-1)
+        residue = struc.get_all_residue_positions(array)
+        pose = _heavy_pose_stack(
+            api, array[np.isin(residue, residue[distance.min(axis=1) < 3.0])], device
+        )
     else:
         path = DATA / "metal_fixtures" / f"{structure}.cif.zst"
         pose = _heavy_pose_stack(api, api.atom_array_from_file(path), device)
@@ -297,26 +318,11 @@ def test_the_sparse_table_holds_every_short_path_and_only_near_blocks(
     stored = near_blocks[..., 0] >= 0
     assert (stored[..., :-1] | ~stored[..., 1:]).all() and not stored[..., -1].any()
     assert (bondsep[~stored] == CAP).all() and (near_blocks[~stored][:, 1] == CAP).all()
-    slab_min = bondsep.min(axis=(3, 4)).astype(np.int32)
-    np.testing.assert_array_equal(near_blocks[..., 1], slab_min, strict=True)
+    np.testing.assert_array_equal(
+        near_blocks[..., 1], bondsep.min(axis=(3, 4)).astype(np.int32), strict=True
+    )
     near = dense.min(axis=(3, 4)) < CAP
     assert ibb.n_slots == int(near.sum(axis=2).max()) + 1
-
-
-def _check_device(pose, device):
-    assert pose.device == device
-    for field in (
-        "packed_block_types",
-        "coords",
-        "block_coord_offset",
-        "block_coord_offset64",
-        "inter_residue_connections",
-        "inter_residue_connections64",
-        "inter_block_bondsep",
-        "block_type_ind",
-        "block_type_ind64",
-    ):
-        assert getattr(pose, field).device == device, field
 
 
 def test_build_pose_stack_from_canonical_form_ubq(backend, device, ubq_pdb):
@@ -330,26 +336,33 @@ def test_build_pose_stack_from_canonical_form_ubq(backend, device, ubq_pdb):
     assert info.residue_labels.dtype == labels.dtype == label_type
     assert info.residue_insertion_codes.dtype.type is np.object_
     for table in (info.atom_occupancy, info.atom_b_factor):
-        assert table.shape == pose.coords.shape[:2]
-        assert table.dtype.type is np.float32
+        assert table.shape == pose.coords.shape[:2] and table.dtype.type is np.float32
     np.testing.assert_array_equal(info.chain_labels, [["A"] * 76])
 
 
-def test_build_pose_stack_from_canonical_form_pert(backend, device, pertuzumab_pdb):
-    _check_device(backend.canonical_pdb_pose(pertuzumab_pdb), device)
+@pytest.mark.parametrize("pdb_fixture", ["pertuzumab_pdb", "pdb_1r21"])
+def test_build_pose_stack_from_canonical_form_other_pdbs(
+    backend, device, request, pdb_fixture
+):
+    _check_device(
+        backend.canonical_pdb_pose(request.getfixturevalue(pdb_fixture)), device
+    )
 
 
-def test_build_pose_stack_from_canonical_form_1r21(backend, device, pdb_1r21):
-    _check_device(backend.canonical_pdb_pose(pdb_1r21), device)
-
-
-_PERTUZUMAB_DISULFIDES = np.array(
-    [[0, 22, 87], [0, 213, 435], [0, 133, 193], [0, 235, 309], [0, 359, 415]]
-)
-
-
-def _check_residue_gap(backend, pdb, index, *, bonds=None, segments=None):
+@pytest.mark.parametrize("case", ["ubq", "pert_dslf", "pert_antigen"])
+def test_left_justify_canonical_form_with_residue_gaps(
+    backend, ubq_pdb, pertuzumab_pdb, pertuzumab_and_nearby_erbb2_pdb_and_segments, case
+):
     """Insert two empty residues, then check every field against trailing padding."""
+    bonds = segments = None
+    if case == "ubq":
+        pdb, index = ubq_pdb[: 81 * 167], 5
+    elif case == "pert_dslf":
+        pdb, index, bonds = pertuzumab_pdb, 50, _PERTUZUMAB_DISULFIDES
+    else:
+        pdb, segments = pertuzumab_and_nearby_erbb2_pdb_and_segments
+        index = 50
+
     fields, _ = backend.canonical_pdb_input(pdb)
     if bonds is None and segments is None:
         declared = fields.get("disulfides")
@@ -401,22 +414,23 @@ def _check_residue_gap(backend, pdb, index, *, bonds=None, segments=None):
             )
 
 
-def test_assign_block_types_with_gaps(backend, ubq_pdb):
-    _check_residue_gap(backend, ubq_pdb[: 81 * 167], 5)
-
-
-def test_left_justify_can_form_with_gaps_in_dslf(backend, pertuzumab_pdb):
-    _check_residue_gap(backend, pertuzumab_pdb, 50, bonds=_PERTUZUMAB_DISULFIDES)
-
-
-def test_assign_block_types_for_pert_and_antigen(
-    backend, pertuzumab_and_nearby_erbb2_pdb_and_segments
+@pytest.mark.parametrize(
+    "with_segments, insert",
+    [(False, False), (True, False), (True, True)],
+    ids=["dslf", "disconn_segs", "disconn_segs_and_insertions"],
+)
+def test_build_pose_stack_pertuzumab_canonical_variants(
+    backend,
+    pertuzumab_pdb,
+    pertuzumab_and_nearby_erbb2_pdb_and_segments,
+    with_segments,
+    insert,
 ):
-    pdb, segments = pertuzumab_and_nearby_erbb2_pdb_and_segments
-    _check_residue_gap(backend, pdb, 50, segments=segments)
-
-
-def _pertuzumab(backend, pdb, gaps=None, *, insert=False):
+    pdb, gaps = (
+        pertuzumab_and_nearby_erbb2_pdb_and_segments
+        if with_segments
+        else (pertuzumab_pdb, None)
+    )
     fields, context = backend.canonical_pdb_input(pdb)
     bonds = _PERTUZUMAB_DISULFIDES.copy()
     if gaps is not None:
@@ -460,22 +474,6 @@ def _pertuzumab(backend, pdb, gaps=None, *, insert=False):
     _check_device(result, backend.device)
 
 
-def test_build_pose_stack_from_canonical_form_pert_w_dslf(backend, pertuzumab_pdb):
-    _pertuzumab(backend, pertuzumab_pdb)
-
-
-def test_build_pose_stack_w_disconn_segs(
-    backend, pertuzumab_and_nearby_erbb2_pdb_and_segments
-):
-    _pertuzumab(backend, *pertuzumab_and_nearby_erbb2_pdb_and_segments)
-
-
-def test_build_pose_stack_w_disconn_segs_and_insertions(
-    backend, pertuzumab_and_nearby_erbb2_pdb_and_segments
-):
-    _pertuzumab(backend, *pertuzumab_and_nearby_erbb2_pdb_and_segments, insert=True)
-
-
 def test_build_pose_stack_from_canonical_form_ubq_w_atom_mapping(backend, ubq_pdb):
     fields, context = backend.canonical_pdb_input(ubq_pdb)
     pose, mapping = backend.canonical_pose(fields, context, return_atom_mapping=True)
@@ -488,7 +486,7 @@ def test_build_pose_stack_from_canonical_form_ubq_w_atom_mapping(backend, ubq_pd
 
 
 def test_build_pose_stack_with_masked_residues(backend, device, ubq_pdb):
-    fields, context = backend.canonical_pdb_input(ubq_pdb)
+    masked, context2 = backend.canonical_pdb_input(ubq_pdb)
     for name, value in (
         ("chain_id", -1),
         ("res_types", -1),
@@ -496,12 +494,12 @@ def test_build_pose_stack_with_masked_residues(backend, device, ubq_pdb):
         ("atom_is_present", False),
         ("res_name", ""),
     ):
-        if name in fields:
-            old = fields[name]
+        if name in masked:
+            old = masked[name]
             arr = to_numpy(old).copy()
             arr[0, ::10] = value
-            fields[name] = arr if isinstance(old, np.ndarray) else backend.array(arr)
+            masked[name] = arr if isinstance(old, np.ndarray) else backend.array(arr)
     gaps = np.zeros((1, 76, 2), bool)
     gaps[0, 1::10, 0] = gaps[0, 9::10, 1] = True
-    fields["res_not_connected"] = backend.array(gaps)
-    _check_device(backend.canonical_pose(fields, context), device)
+    masked["res_not_connected"] = backend.array(gaps)
+    _check_device(backend.canonical_pose(masked, context2), device)

@@ -45,10 +45,7 @@ class NaTorsionEnergyTerm(EnergyTerm):
     device: torch.device
 
     def __init__(
-        self,
-        param_db: ParameterDatabase,
-        *,
-        device: torch.device | None = None,
+        self, param_db: ParameterDatabase, *, device: torch.device | None = None
     ):
         device = resolve_device(device)
         super().__init__(param_db=param_db, device=device)
@@ -111,7 +108,14 @@ class NaTorsionEnergyTerm(EnergyTerm):
             has_na = bool(getattr(pbt, "na_torsion_has_any", True)) and bool(
                 (pbt.na_torsion_base[bt.clamp_min(0)] >= 0)[bt >= 0].any()
             )
-            if not has_na:
+            if has_na:
+                params = _pose_indices(
+                    pose_stack.block_type_ind_for_rot,
+                    *_pose_topology_inputs(pose_stack),
+                    pose_stack.max_n_pose_atoms,
+                )
+                has_na = bool(params[1].any())
+            else:
                 shape, dev = pose_stack.block_coord_offset.shape, pose_stack.device
                 u1, u2 = pbt.na_torsion_uaids.shape[1:3]
                 r1 = pbt.na_torsion_ring.shape[1]
@@ -125,20 +129,9 @@ class NaTorsionEnergyTerm(EnergyTerm):
                     torch.zeros((*shape, r1), dtype=torch.bool, device=dev),
                     neg1.clone(),
                 )
-                pose_stack.na_torsion_pose_params = params
-                pose_stack.na_torsion_has_na = False
-                return params, False
-            params = _pose_indices(
-                pose_stack.block_type_ind_for_rot,
-                *_block_parameters(pbt),
-                pbt.atom_downstream_of_conn,
-                pose_stack.block_coord_offset,
-                pose_stack.inter_residue_connections,
-                pose_stack.max_n_pose_atoms,
-            )
             pose_stack.na_torsion_pose_params = params
-            pose_stack.na_torsion_has_na = bool(params[1].any())
-            return params, pose_stack.na_torsion_has_na
+            pose_stack.na_torsion_has_na = has_na
+            return params, has_na
 
         return _get_or_store_annotation(
             pose_stack,
@@ -171,29 +164,25 @@ class NaTorsionEnergyTerm(EnergyTerm):
     def get_score_term_attributes(
         self, pose_stack: PoseStack
     ) -> list[torch.Tensor | bool]:
+        return self._score_attributes(pose_stack, pose_stack.na_torsion_pose_params)
+
+    def _score_attributes(self, pose_stack, topology):
         return [
             self._pose_has_na(pose_stack),
-            *pose_stack.na_torsion_pose_params,
+            *topology,
             *_native_parameters(self.params),
         ]
 
     def subterm_attributes(self, pose_stack: PoseStack) -> list[torch.Tensor]:
         """Inputs to the differentiable reference implementation."""
-        pbt = pose_stack.packed_block_types
-        return [
-            *_block_parameters(pbt),
-            pbt.atom_downstream_of_conn,
-            pose_stack.block_coord_offset,
-            pose_stack.inter_residue_connections,
-            *_subterm_parameters(self.params),
-        ]
+        return [*_pose_topology_inputs(pose_stack), *_subterm_parameters(self.params)]
 
     def get_rotamer_score_term_attributes(
         self, pose_stack: PoseStack, rotamer_set: "RotamerSet"
     ) -> list[torch.Tensor | bool]:
         """Resolve candidate torsion atom indices once when rendering."""
         pbt = pose_stack.packed_block_types
-        base, is_na, torsions, _, torsion_ok, rings, ring_ok, prev = _rotamer_indices(
+        topology = _rotamer_indices(
             rotamer_set.block_type_ind_for_rot,
             rotamer_set.pose_for_rot,
             rotamer_set.block_ind_for_rot,
@@ -204,17 +193,8 @@ class NaTorsionEnergyTerm(EnergyTerm):
             pbt.atom_downstream_of_conn,
             *_block_parameters(pbt),
         )
-        return [
-            self._pose_has_na(pose_stack),
-            base,
-            is_na,
-            torsions,
-            torsion_ok,
-            rings,
-            ring_ok,
-            prev,
-            *_native_parameters(self.params),
-        ]
+        # The fourth rotamer output is a per-atom mask used only in preparation.
+        return self._score_attributes(pose_stack, topology[:3] + topology[4:])
 
 
 def _eval_na_torsion_for_pose(*args):
@@ -225,6 +205,16 @@ def _eval_na_torsion_for_pose(*args):
         return coords.new_zeros((2, *shape)), None
     scores, aux = _na_scores(coords, base, *params, reduce=not output_bp)
     return (torch.diag_embed(scores) if output_bp else scores), aux
+
+
+def _pose_topology_inputs(pose):
+    pbt = pose.packed_block_types
+    return (
+        *_block_parameters(pbt),
+        pbt.atom_downstream_of_conn,
+        pose.block_coord_offset,
+        pose.inter_residue_connections,
+    )
 
 
 def _pose_indices(*args):

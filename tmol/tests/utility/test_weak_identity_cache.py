@@ -15,71 +15,71 @@ import tmol.utility.weak_identity_cache as wic
 from tmol.utility.weak_identity_cache import WeakIdentityLRU, _cuda_devices
 
 
+class _MockCudaTensor:
+    device = torch.device("cuda:0")
+
+
+def _patch_mock_cuda(monkeypatch):
+    monkeypatch.setattr(torch.cuda, "is_initialized", lambda: True)
+    orig = wic._plan_for_type
+
+    def patch(cls):
+        return (wic._KIND_TENSOR, None) if cls is _MockCudaTensor else orig(cls)
+
+    monkeypatch.setattr(wic, "_plan_for_type", patch)
+    return _MockCudaTensor()
+
+
+def _assert_stream_wait(waits, producer, consumer, consumed, observed, expected):
+    consumed.synchronize()
+    # Host scheduling can outlast GPU sleep; verify the stream dependency itself.
+    readiness = next(ev for s, ev in waits if s == producer)
+    assert (consumer, readiness) in waits and observed.item() == expected
+
+
+def _run_cuda_hit_wait(waits, name, key, fill_val, wrap, unwrap, *, sleep=0):
+    cache, owner = WeakIdentityLRU(), Owner(name)
+    producer, consumer = torch.cuda.Stream(), torch.cuda.Stream()
+    with torch.cuda.stream(producer):
+        t = torch.zeros(1, device="cuda")
+        if sleep:
+            torch.cuda._sleep(sleep)
+        t.fill_(fill_val)
+        value = cache.get_or_create(owner, key, lambda: wrap(t))
+    with torch.cuda.stream(consumer):
+        cached = cache.get_or_create(owner, key, pytest.fail)
+        observed, consumed = unwrap(cached).clone(), torch.cuda.Event()
+        consumed.record(consumer)
+    assert cached is value
+    _assert_stream_wait(waits, producer, consumer, consumed, observed, fill_val)
+
+
 def test_type_plan_and_device_traversal_containers(monkeypatch):
     """Device discovery plans dataclasses, attrs, mappings, sequences, and cycles."""
+    from dataclasses import make_dataclass
 
     class _CustomMapping(Mapping):
         def __init__(self, data):
             self._data = data
 
-        def __getitem__(self, k):
-            return self._data[k]
+        __getitem__ = lambda self, k: self._data[k]  # noqa: E731
+        __iter__ = lambda self: iter(self._data)  # noqa: E731
+        __len__ = lambda self: len(self._data)  # noqa: E731
 
-        def __iter__(self):
-            return iter(self._data)
-
-        def __len__(self):
-            return len(self._data)
-
-    class _SubList(list):
-        pass
-
-    @dataclass
-    class _EmptyDC:
-        pass
-
-    @dataclass
-    class _OneDC:
-        a: object
-
-    @dataclass
-    class _TwoDC:
-        a: object
-        b: object
-
-    @attr.s(auto_attribs=True)
-    class _EmptyAttrs:
-        pass
-
-    @attr.s(auto_attribs=True)
-    class _OneAttrs:
-        a: object
-
-    @attr.s(auto_attribs=True)
-    class _TwoAttrs:
-        a: object
-        b: object
-
-    class _Plain:
-        pass
-
-    class _MockTensor:
-        device = torch.device("cuda:0")
-
-    monkeypatch.setattr(torch.cuda, "is_initialized", lambda: True)
-    monkeypatch.setattr(wic, "_TYPE_PLAN_MAXSIZE", 4)
-    monkeypatch.setattr(wic, "_TYPE_PLAN", {})
-    orig_plan = wic._plan_for_type
-    monkeypatch.setattr(
-        wic,
-        "_plan_for_type",
-        lambda cls: (wic._KIND_TENSOR, None) if cls is _MockTensor else orig_plan(cls),
+    _SubList, _Plain = type("_SubList", (list,), {}), type("_Plain", (), {})
+    _EmptyDC, _OneDC, _TwoDC = (
+        make_dataclass(f"_DC{n}", [(f"f{i}", object) for i in range(n)])
+        for n in range(3)
+    )
+    _EmptyAttrs, _OneAttrs, _TwoAttrs = (
+        attr.make_class(f"_A{n}", [f"f{i}" for i in range(n)]) for n in range(3)
     )
 
-    fake = _MockTensor()
-    cpu_t = torch.zeros(1)
+    monkeypatch.setattr(wic, "_TYPE_PLAN_MAXSIZE", 4)
+    monkeypatch.setattr(wic, "_TYPE_PLAN", {})
+    fake = _patch_mock_cuda(monkeypatch)
     container = {
-        "dc": (_EmptyDC(), _OneDC(cpu_t), _TwoDC(_Plain(), _SubList([fake]))),
+        "dc": (_EmptyDC(), _OneDC(torch.zeros(1)), _TwoDC(_Plain(), _SubList([fake]))),
         "attrs": (
             _EmptyAttrs(),
             _OneAttrs(1),
@@ -116,30 +116,12 @@ def test_cuda_devices_host_only_marker_applies_to_exact_class_only(monkeypatch):
     class _HostOnlySubclass(_HostOnly):
         extra: object = None
 
-    class _FakeCudaTensor(torch.Tensor):
-        pass
-
-    monkeypatch.setattr(torch.cuda, "is_initialized", lambda: True)
-
-    class _MockTensor:
-        device = torch.device("cuda:0")
-
-    monkeypatch.setattr(
-        "tmol.utility.weak_identity_cache._plan_for_type",
-        lambda cls, _orig=_cuda_devices.__globals__["_plan_for_type"]: (
-            (1, None) if cls is _MockTensor else _orig(cls)
-        ),
-    )
-    fake = _MockTensor()
-
-    # Exact host-only class is skipped without descending into its fields.
+    fake = _patch_mock_cuda(monkeypatch)
+    # Exact host-only class is skipped; subclasses and cyclic graphs are traversed.
     assert _cuda_devices(_HostOnly(fake)) == set()
-    # A subclass inheriting _tmol_host_only must still be traversed.
     assert _cuda_devices(_HostOnlySubclass(None, [fake])) == {torch.device("cuda:0")}
-    # Cyclic graphs terminate and still discover CUDA tensors.
     cycle = []
-    cycle.append(cycle)
-    cycle.append({"t": fake})
+    cycle.extend((cycle, {"t": fake}))
     assert _cuda_devices(cycle) == {torch.device("cuda:0")}
 
 
@@ -153,27 +135,9 @@ def test_cuda_hit_waits_for_subclass_of_host_only_marker(cuda_waits):
     class _DeviceChild(_HostBase):
         tensor: torch.Tensor
 
-    cache = WeakIdentityLRU()
-    owner = Owner("host-subclass")
-    producer = torch.cuda.Stream()
-    consumer = torch.cuda.Stream()
-
-    with torch.cuda.stream(producer):
-        tensor = torch.zeros(1, device="cuda")
-        tensor.fill_(41)
-        value = cache.get_or_create(owner, "child", lambda: _DeviceChild(tensor))
-
-    with torch.cuda.stream(consumer):
-        cached = cache.get_or_create(owner, "child", pytest.fail)
-        observed = cached.tensor.clone()
-        consumed = torch.cuda.Event()
-        consumed.record(consumer)
-
-    assert cached is value
-    consumed.synchronize()
-    readiness = next(event for stream, event in cuda_waits if stream == producer)
-    assert (consumer, readiness) in cuda_waits
-    assert observed.item() == 41
+    _run_cuda_hit_wait(
+        cuda_waits, "host-subclass", "child", 41, _DeviceChild, lambda c: c.tensor
+    )
 
 
 @pytest.fixture
@@ -191,69 +155,50 @@ def cuda_waits(monkeypatch):
 
 @requires_cuda
 def test_cuda_hit_waits_for_nested_value_producer_stream(cuda_waits):
-    cache = WeakIdentityLRU()
-    owner = Owner("cuda")
-    producer = torch.cuda.Stream()
-    consumer = torch.cuda.Stream()
-
-    with torch.cuda.stream(producer):
-        tensor = torch.zeros(1, device="cuda")
-        torch.cuda._sleep(200_000_000)
-        tensor.fill_(17)
-        value = cache.get_or_create(owner, "table", lambda: cached_resolver(tensor))
-
-    with torch.cuda.stream(consumer):
-        cached = cache.get_or_create(owner, "table", pytest.fail)
-        observed = cached.nested.by_name["table"][0].clone()
-        consumed = torch.cuda.Event()
-        consumed.record(consumer)
-
-    assert cached is value
-    consumed.synchronize()
-    # Host scheduling can outlast the GPU sleep. Verify the stream dependency
-    # itself, even when the event has already completed by assertion time.
-    readiness = next(event for stream, event in cuda_waits if stream == producer)
-    assert (consumer, readiness) in cuda_waits
-    assert observed.item() == 17
+    _run_cuda_hit_wait(
+        cuda_waits,
+        "cuda",
+        "table",
+        17,
+        cached_resolver,
+        lambda c: c.nested.by_name["table"][0],
+        sleep=200_000_000,
+    )
 
 
 @requires_cuda
 def test_simultaneous_cuda_miss_loser_waits_for_winner_value(cuda_waits):
-    cache = WeakIdentityLRU()
-    owner = Owner("shared")
+    cache, owner = WeakIdentityLRU(), Owner("shared")
     streams = [torch.cuda.Stream(), torch.cuda.Stream()]
-    entered = [threading.Event(), threading.Event()]
-    release = [threading.Event(), threading.Event()]
+    entered, release = [threading.Event(), threading.Event()], [
+        threading.Event(),
+        threading.Event(),
+    ]
 
-    def build_and_consume(index):
-        with torch.cuda.stream(streams[index]):
+    def build_and_consume(i):
+        with torch.cuda.stream(streams[i]):
 
             def factory():
-                tensor = torch.zeros(1, device="cuda")
-                if index == 0:
+                t = torch.zeros(1, device="cuda")
+                if i == 0:
                     torch.cuda._sleep(200_000_000)
-                tensor.fill_(29 + 12 * index)
-                entered[index].set()
-                assert release[index].wait(timeout=10)
-                return cached_resolver(tensor)
+                t.fill_(29 + 12 * i)
+                entered[i].set()
+                assert release[i].wait(timeout=10)
+                return cached_resolver(t)
 
-            result = cache.get_or_create(owner, "table", factory)
-            observed = result.nested.by_name["table"][0].clone()
-            consumed = torch.cuda.Event()
-            consumed.record(streams[index])
-            return result, observed, consumed
+            res = cache.get_or_create(owner, "table", factory)
+            obs, done = res.nested.by_name["table"][0].clone(), torch.cuda.Event()
+            done.record(streams[i])
+            return res, obs, done
 
-    with ThreadPoolExecutor(max_workers=2) as executor:
-        futures = [executor.submit(build_and_consume, index) for index in range(2)]
-        assert all(event.wait(timeout=10) for event in entered)
-
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futs = [pool.submit(build_and_consume, i) for i in range(2)]
+        assert all(ev.wait(timeout=10) for ev in entered)
         release[0].set()
-        winner, _, _ = futures[0].result(timeout=10)
+        winner, _, _ = futs[0].result(timeout=10)
         release[1].set()
-        loser, observed, consumed = futures[1].result(timeout=10)
+        loser, observed, consumed = futs[1].result(timeout=10)
 
     assert loser is winner
-    consumed.synchronize()
-    readiness = next(event for stream, event in cuda_waits if stream == streams[0])
-    assert (streams[1], readiness) in cuda_waits
-    assert observed.item() == 29
+    _assert_stream_wait(cuda_waits, streams[0], streams[1], consumed, observed, 29)

@@ -23,60 +23,36 @@ using tmol::portable::Vec;
 
 template <typename Int>
 struct RotamerCentricAcceptorBases {
-  bonded_atom::BlockCentricAtom<Int> A;
-  bonded_atom::BlockCentricAtom<Int> B;
-  bonded_atom::BlockCentricAtom<Int> B0;
+  bonded_atom::BlockCentricAtom<Int> A, B, B0;
 
   template <template <typename, int> class View, typename AtomIsHydrogenView>
   static def sp2_acceptor_base(
       bonded_atom::BlockCentricAtom<Int> A,
       bonded_atom::RotamerCentricIndexedBonds<Int, View> bonds,
       AtomIsHydrogenView bt_atom_is_hydrogen) -> RotamerCentricAcceptorBases {
-    using bonded_atom::BlockCentricAtom;
-    BlockCentricAtom<Int> B({-1, -1, -1});
-    BlockCentricAtom<Int> B0({-1, -1, -1});
-
+    using Atom = bonded_atom::BlockCentricAtom<Int>;
     // The plane needs both bases, so a candidate base that carries no second
     // one is passed over: a diatomic acceptor's other atom is a dead end, while
     // the metal it coordinates is not.
-    for (BlockCentricAtom<Int> candidate : bonds.bound_to(A)) {
-      if (candidate.atom < 0) {
-        continue;  // an unfilled connection has no atom
-      }
-      if (bt_atom_is_hydrogen[candidate.block_type][candidate.atom]) {
-        continue;
-      }
-
-      for (BlockCentricAtom<Int> other_atom : bonds.bound_to(candidate)) {
-        if (other_atom.atom < 0) {
-          continue;  // an unfilled connection has no atom
-        }
-        // If we have left the starting residue, then
-        // skip other_atom if it has walked back to the
-        // starting residue. It may very well be that other_atom != A
-        // but only because A.block is being redesigned and we
-        // are trying to define the hydrogen bond / lk-ball
-        // energy for a block type that's not the one on the Pose
-        if (candidate.block != A.block && other_atom.block == A.block) {
-          continue;
-        }
-
-        if (other_atom != A) {
+    Atom B{-1, -1, -1}, B0{-1, -1, -1};
+    for (Atom candidate : bonds.bound_to(A)) {
+      if (candidate.atom < 0) continue;
+      if (bt_atom_is_hydrogen[candidate.block_type][candidate.atom]) continue;
+      // Skip walking back to A.block after leaving it: during redesign,
+      // another atom on A.block may differ from A only because A.block uses a
+      // candidate block type.
+      for (Atom other : bonds.bound_to(candidate)) {
+        if (other.atom < 0) continue;
+        if (candidate.block != A.block && other.block == A.block) continue;
+        if (other != A) {
           B = candidate;
-          B0 = other_atom;
+          B0 = other;
           break;
         }
       }
-
-      if (B0.atom != -1) {
-        break;
-      }
+      if (B0.atom != -1) break;
     }
-
-    if (B0.atom == -1) {
-      return {A, {-1, -1, -1}, {-1, -1, -1}};
-    }
-
+    if (B0.atom == -1) return {A, {-1, -1, -1}, {-1, -1, -1}};
     return {A, B, B0};
   }
 
@@ -85,48 +61,35 @@ struct RotamerCentricAcceptorBases {
       bonded_atom::BlockCentricAtom<Int> A,
       bonded_atom::RotamerCentricIndexedBonds<Int, View> bonds,
       AtomIsHydrogenView bt_atom_is_hydrogen) -> RotamerCentricAcceptorBases {
-    using bonded_atom::BlockCentricAtom;
-    BlockCentricAtom<Int> B{-1, -1, -1};
-    BlockCentricAtom<Int> B0{-1, -1, -1};
-
+    using Atom = bonded_atom::BlockCentricAtom<Int>;
+    Atom B{-1, -1, -1}, B0{-1, -1, -1};
     // B is the primary (heavy-atom) base that A is bonded to.
-    for (BlockCentricAtom<Int> other_atom : bonds.bound_to(A)) {
-      if (other_atom.atom < 0) {
-        continue;  // an unfilled connection has no atom
-      }
-      if (!bt_atom_is_hydrogen[other_atom.block_type][other_atom.atom]) {
-        B = other_atom;
+    for (Atom other : bonds.bound_to(A)) {
+      if (other.atom < 0) continue;
+      if (!bt_atom_is_hydrogen[other.block_type][other.atom]) {
+        B = other;
         break;
       }
     }
-
-    // B0: a bonded hydrogen, else any other bonded atom, else B itself.
-    for (BlockCentricAtom<Int> other_atom : bonds.bound_to(A)) {
-      if (other_atom.atom < 0) {
-        continue;  // an unfilled connection has no atom
-      }
-      if (other_atom != B
-          && bt_atom_is_hydrogen[other_atom.block_type][other_atom.atom]) {
-        B0 = other_atom;
+    // B0: a bonded hydrogen, else any other bonded atom, else B itself
+    // (B0 == B signals no distinct second base: lk_ball skips, hbond uses B).
+    for (Atom other : bonds.bound_to(A)) {
+      if (other.atom < 0) continue;
+      if (other != B && bt_atom_is_hydrogen[other.block_type][other.atom]) {
+        B0 = other;
         break;
       }
     }
     if (B0.atom == -1) {
-      for (BlockCentricAtom<Int> other_atom : bonds.bound_to(A)) {
-        if (other_atom.atom < 0) {
-          continue;  // an unfilled connection has no atom
-        }
-        if (other_atom != B) {
-          B0 = other_atom;
+      for (Atom other : bonds.bound_to(A)) {
+        if (other.atom < 0) continue;
+        if (other != B) {
+          B0 = other;
           break;
         }
       }
     }
-    if (B0.atom == -1) {
-      B0 = B;
-    }
-
-    // B0 == B signals no distinct second base: lk_ball skips, hbond uses B0=B.
+    if (B0.atom == -1) B0 = B;
     return {A, B, B0};
   }
 
@@ -135,39 +98,24 @@ struct RotamerCentricAcceptorBases {
       bonded_atom::BlockCentricAtom<Int> A,
       bonded_atom::RotamerCentricIndexedBonds<Int, View> bonds,
       AtomIsHydrogenView bt_atom_is_hydrogen) -> RotamerCentricAcceptorBases {
-    using bonded_atom::BlockCentricAtom;
-    BlockCentricAtom<Int> B{-1, -1, -1};
-    BlockCentricAtom<Int> B0{-1, -1, -1};
-
-    for (BlockCentricAtom<Int> other_atom : bonds.bound_to(A)) {
-      if (other_atom.atom < 0) {
-        continue;  // an unfilled connection has no atom
-      }
-      if (!bt_atom_is_hydrogen[other_atom.block_type][other_atom.atom]) {
-        B = other_atom;
+    using Atom = bonded_atom::BlockCentricAtom<Int>;
+    Atom B{-1, -1, -1}, B0{-1, -1, -1};
+    for (Atom other : bonds.bound_to(A)) {
+      if (other.atom < 0) continue;
+      if (!bt_atom_is_hydrogen[other.block_type][other.atom]) {
+        B = other;
         break;
       }
     }
-
-    if (B.atom == -1) {
-      return {A, {-1, -1, -1}, {-1, -1, -1}};
-    }
-
-    for (BlockCentricAtom<Int> other_atom : bonds.bound_to(A)) {
-      if (other_atom.atom < 0) {
-        continue;  // an unfilled connection has no atom
-      }
-      if (other_atom != B
-          && !bt_atom_is_hydrogen[other_atom.block_type][other_atom.atom]) {
-        B0 = other_atom;
+    if (B.atom == -1) return {A, {-1, -1, -1}, {-1, -1, -1}};
+    for (Atom other : bonds.bound_to(A)) {
+      if (other.atom < 0) continue;
+      if (other != B && !bt_atom_is_hydrogen[other.block_type][other.atom]) {
+        B0 = other;
         break;
       }
     }
-
-    if (B0.atom == -1) {
-      return {A, {-1, -1, -1}, {-1, -1, -1}};
-    }
-
+    if (B0.atom == -1) return {A, {-1, -1, -1}, {-1, -1, -1}};
     return {A, B, B0};
   }
 
@@ -177,38 +125,29 @@ struct RotamerCentricAcceptorBases {
       Int hybridization,
       bonded_atom::RotamerCentricIndexedBonds<Int, View> bonds,
       AtomIsHydrogenView bt_atom_is_hydrogen) -> RotamerCentricAcceptorBases {
-    if (hybridization == AcceptorHybridization::sp2) {
+    if (hybridization == AcceptorHybridization::sp2)
       return sp2_acceptor_base(A, bonds, bt_atom_is_hydrogen);
-    } else if (hybridization == AcceptorHybridization::sp3) {
+    if (hybridization == AcceptorHybridization::sp3)
       return sp3_acceptor_base(A, bonds, bt_atom_is_hydrogen);
-    } else if (hybridization == AcceptorHybridization::ring) {
+    if (hybridization == AcceptorHybridization::ring)
       return ring_acceptor_base(A, bonds, bt_atom_is_hydrogen);
-    } else {
-      return {A, {-1, -1, -1}, {-1, -1, -1}};
-    }
+    return {A, {-1, -1, -1}, {-1, -1, -1}};
   }
 };
 
 template <typename Int>
 struct RotamerCentricDonorBase {
-  bonded_atom::BlockCentricAtom<Int> H;
-  bonded_atom::BlockCentricAtom<Int> D;
+  bonded_atom::BlockCentricAtom<Int> H, D;
 
   template <template <typename, int> class View, typename AtomIsHydrogenView>
   static def for_polar_H(
       bonded_atom::BlockCentricAtom<Int> H,
       bonded_atom::RotamerCentricIndexedBonds<Int, View> bonds,
       AtomIsHydrogenView bt_atom_is_hydrogen) -> RotamerCentricDonorBase<Int> {
-    using bonded_atom::BlockCentricAtom;
-
-    BlockCentricAtom<Int> D{-1, -1, -1};
-    for (BlockCentricAtom<Int> other_atom : bonds.bound_to(H)) {
-      if (other_atom.atom < 0) {
-        continue;  // an unfilled connection has no atom
-      }
-      if (!bt_atom_is_hydrogen[other_atom.block_type][other_atom.atom]) {
-        D = other_atom;
-      }
+    bonded_atom::BlockCentricAtom<Int> D{-1, -1, -1};
+    for (auto other : bonds.bound_to(H)) {
+      if (other.atom < 0) continue;
+      if (!bt_atom_is_hydrogen[other.block_type][other.atom]) D = other;
     }
     return {H, D};
   }

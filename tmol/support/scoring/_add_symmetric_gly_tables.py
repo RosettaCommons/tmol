@@ -160,7 +160,8 @@ def _save(db, path: str) -> None:
     os.replace(tmp, path)
 
 
-def _main() -> None:
+def _update_tables(update_rama, update_omega) -> None:
+    """Detach the mapped tables before replacing either source archive."""
     parser = argparse.ArgumentParser()
     parser.add_argument("--db_dir", default="tmol/database/default/scoring")
     args = parser.parse_args()
@@ -173,7 +174,7 @@ def _main() -> None:
     rama = attr.evolve(
         rama, rama_tables=tuple(_detach(t, "table") for t in rama.rama_tables)
     )
-    _save(_add_rama_tables(rama), rama_path)
+    _save(update_rama(rama, args.db_dir), rama_path)
 
     print(f"omega_bbdep: {omega_path}")
     omega = OmegaBBDepDatabase.from_file(omega_path)
@@ -183,7 +184,14 @@ def _main() -> None:
             _detach(t, "mu", "sigma") for t in omega.bbdep_omega_tables
         ),
     )
-    _save(_add_omega_tables(omega), omega_path)
+    _save(update_omega(omega, args.db_dir), omega_path)
+
+
+def _main() -> None:
+    _update_tables(
+        lambda db, _: _add_rama_tables(db),
+        lambda db, _: _add_omega_tables(db),
+    )
 
 
 if __name__ == "__main__":

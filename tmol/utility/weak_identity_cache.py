@@ -32,7 +32,6 @@ _LEAF_TYPES = frozenset(
 
 _KIND_LEAF = 0
 _KIND_TENSOR = 1
-_KIND_DICT = 2
 _KIND_MAPPING = 3
 _KIND_SEQ = 4
 _KIND_SINGLE_FIELD = 5
@@ -57,7 +56,7 @@ def _plan_for_type(cls: type) -> tuple[int, object]:
     elif issubclass(cls, torch.Tensor):
         plan = (_KIND_TENSOR, None)
     elif cls is dict:
-        plan = (_KIND_DICT, None)
+        plan = (_KIND_MAPPING, None)
     elif cls is tuple or cls is list or cls is set or cls is frozenset:
         plan = (_KIND_SEQ, None)
     elif issubclass(cls, Mapping):
@@ -109,16 +108,13 @@ def _cuda_devices(value):
             continue
         seen.add(item_id)
 
-        if kind == _KIND_DICT:
-            if item:
-                pending.extend(item.keys())
-                pending.extend(item.values())
-        elif kind == _KIND_SEQ:
+        if kind == _KIND_SEQ:
             if item:
                 pending.extend(item)
         elif kind == _KIND_MAPPING:
-            pending.extend(item.keys())
-            pending.extend(item.values())
+            if item:
+                pending.extend(item.keys())
+                pending.extend(item.values())
         elif kind == _KIND_SINGLE_FIELD:
             pending.append(getter(item))
         else:
@@ -146,10 +142,5 @@ def _wait_for_cuda_readiness(readiness):
 class WeakIdentityLRU(_WeakIdentityLRU):
     """Shared owner-identity cache with Torch CUDA stream readiness."""
 
-    @staticmethod
-    def _record_readiness(value):
-        return _record_cuda_readiness(value)
-
-    @staticmethod
-    def _wait_readiness(readiness):
-        _wait_for_cuda_readiness(readiness)
+    _record_readiness = staticmethod(_record_cuda_readiness)
+    _wait_readiness = staticmethod(_wait_for_cuda_readiness)

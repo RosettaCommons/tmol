@@ -8,6 +8,7 @@
 // and CUDA builds (TView-backed) and the Metal entry (MetalView-backed) run
 // the same source.
 
+#include <tmol/score/common/accumulate.hh>
 #include <tmol/score/common/diamond_macros.hh>
 #include <tmol/score/gridscore/potentials/grid_interp_point.hh>
 #include <tmol/utility/portable/device.hh>
@@ -22,7 +23,8 @@ namespace potentials {
 // Weighted fa_atr / fa_rep / fa_sol / fa_elec (+ the heavy-atom part of the
 // gridded LK-ball total) and the out-of-bounds penalty of one grid-scored
 // atom of one pose, with its Cartesian gradient. ``work`` indexes
-// (pose, grid atom); every work item owns its outputs.
+// (pose, grid slot). Each slot owns its energy; slots mapped to the same
+// coordinate sum their gradients (serial within a CPU pose, atomic on GPU).
 template <
     tmol::Device D,
     typename Real,
@@ -47,15 +49,6 @@ TMOL_HOST_DEVICE_FUNC void grid_score_atom_body_at(
   // An absent atom scores nothing; its coordinate is never read.
   if (type == -1) {
     ctx.energy[pose][g] = Real(0);
-    if constexpr (NeedGrad) {
-      if (atom_in_bounds) {
-        Real3 zero;
-        zero[0] = Real(0);
-        zero[1] = Real(0);
-        zero[2] = Real(0);
-        ctx.gradient[pose][atom] = zero;
-      }
-    }
     return;
   }
 
@@ -80,11 +73,8 @@ TMOL_HOST_DEVICE_FUNC void grid_score_atom_body_at(
     Real const nan = math::quiet_nan<Real>();
     ctx.energy[pose][g] = nan;
     if constexpr (NeedGrad) {
-      Real3 bad;
-      bad[0] = nan;
-      bad[1] = nan;
-      bad[2] = nan;
-      ctx.gradient[pose][atom] = bad;
+      common::accumulate<D, Real3>::add(
+          ctx.gradient[pose][atom], Real3{nan, nan, nan});
     }
     return;
   }
@@ -145,21 +135,16 @@ TMOL_HOST_DEVICE_FUNC void grid_score_atom_body_at(
   int const nx = dims[0];
   int const ny = dims[1];
   int const nz = dims[2];
-  bool const z_contig = (first[2] >= 0 && first[2] + 3 < nz);
-#if !defined(__CUDA_ARCH__)
-  int const iz0 = z_contig ? first[2] : mirror_stencil_tap(first[2], nz);
-  int const iz1 = z_contig ? (iz0 + 1) : mirror_stencil_tap(first[2] + 1, nz);
-  int const iz2 = z_contig ? (iz0 + 2) : mirror_stencil_tap(first[2] + 2, nz);
-  int const iz3 = z_contig ? (iz0 + 3) : mirror_stencil_tap(first[2] + 3, nz);
+#if defined(__CUDA_ARCH__)
+  bool const z_contig = first[2] >= 0 && first[2] + 3 < nz;
+#else
+  GridTaps const taps = grid_taps(first[2], nz);
 #endif
-
-  Real const wz0 = wz[0], wz1 = wz[1], wz2 = wz[2], wz3 = wz[3];
-  Real const dwz0 = dwz[0], dwz1 = dwz[1], dwz2 = dwz[2], dwz3 = dwz[3];
-
   Real v_lin = Real(0), gx_lin = Real(0), gy_lin = Real(0), gz_lin = Real(0);
   Real v_rep = Real(0), gx_rep = Real(0), gy_rep = Real(0), gz_rep = Real(0);
 
-#if defined(__CUDA_ARCH__)
+#if !TMOL_PORTABLE_METAL
+  // All input grids are checked contiguous before dispatch.
   // Only the channel base can exceed the host-checked 3D index range.
   int64_t const plane_offset = int64_t(t) * nx * ny * nz;
   auto const* __restrict__ atr_p = ctx.atr.data() + plane_offset;
@@ -175,7 +160,7 @@ TMOL_HOST_DEVICE_FUNC void grid_score_atom_body_at(
 #endif
   for (int i = 0; i < 4; ++i) {
     int const ix = mirror_stencil_tap(first[0] + i, nx);
-#if defined(__CUDA_ARCH__)
+#if !TMOL_PORTABLE_METAL
     int const x_base = ix * ny;
 #endif
     Real cy_lin = Real(0), dy_lin = Real(0), dz_lin = Real(0);
@@ -185,99 +170,40 @@ TMOL_HOST_DEVICE_FUNC void grid_score_atom_body_at(
 #endif
     for (int j = 0; j < 4; ++j) {
       int const iy = mirror_stencil_tap(first[1] + j, ny);
-      Real l0, l1, l2, l3;
-      Real rp0, rp1, rp2, rp3;
-#if defined(__CUDA_ARCH__)
+#if !TMOL_PORTABLE_METAL
       uint32_t const row_off = uint32_t((x_base + iy) * nz);
-      Real c0, c1, c2, c3;
-      ldg_grid_row4<Real>(
-          atr_p + row_off, z_contig, first[2], nz, c0, c1, c2, c3);
-      l0 = w0 * c0;
-      l1 = w0 * c1;
-      l2 = w0 * c2;
-      l3 = w0 * c3;
-      ldg_grid_row4<Real>(
-          sol_p + row_off, z_contig, first[2], nz, c0, c1, c2, c3);
-      l0 += w2 * c0;
-      l1 += w2 * c1;
-      l2 += w2 * c2;
-      l3 += w2 * c3;
-      ldg_grid_row4<Real>(
-          elec_p + row_off, z_contig, first[2], nz, c0, c1, c2, c3);
-      l0 += w3_charge * c0;
-      l1 += w3_charge * c1;
-      l2 += w3_charge * c2;
-      l3 += w3_charge * c3;
-      if (with_lk) {
-        ldg_grid_row4<Real>(
-            lk_p + row_off, z_contig, first[2], nz, c0, c1, c2, c3);
-        if constexpr (Ctx::has_scales) {
-          l0 += w_lk * c0;
-          l1 += w_lk * c1;
-          l2 += w_lk * c2;
-          l3 += w_lk * c3;
-        } else {
-          l0 += c0;
-          l1 += c1;
-          l2 += c2;
-          l3 += c3;
-        }
-      }
-      ldg_grid_row4<Real>(
-          rep_p + row_off, z_contig, first[2], nz, rp0, rp1, rp2, rp3);
+      auto load = [&](auto ptr) {
+#if defined(__CUDA_ARCH__)
+        return load_grid_row<Real>(ptr + row_off, z_contig, first[2], nz);
 #else
-      {
-        auto const r = ctx.atr[t][ix][iy];
-        l0 = w0 * load_grid_coeff<Real>(r[iz0]);
-        l1 = w0 * load_grid_coeff<Real>(r[iz1]);
-        l2 = w0 * load_grid_coeff<Real>(r[iz2]);
-        l3 = w0 * load_grid_coeff<Real>(r[iz3]);
-      }
-      {
-        auto const r = ctx.sol[t][ix][iy];
-        l0 += w2 * load_grid_coeff<Real>(r[iz0]);
-        l1 += w2 * load_grid_coeff<Real>(r[iz1]);
-        l2 += w2 * load_grid_coeff<Real>(r[iz2]);
-        l3 += w2 * load_grid_coeff<Real>(r[iz3]);
-      }
-      {
-        auto const r = ctx.elec[0][ix][iy];
-        l0 += w3_charge * load_grid_coeff<Real>(r[iz0]);
-        l1 += w3_charge * load_grid_coeff<Real>(r[iz1]);
-        l2 += w3_charge * load_grid_coeff<Real>(r[iz2]);
-        l3 += w3_charge * load_grid_coeff<Real>(r[iz3]);
-      }
-      if (with_lk) {
-        auto const r = ctx.lk_ball[t][ix][iy];
-        if constexpr (Ctx::has_scales) {
-          l0 += w_lk * load_grid_coeff<Real>(r[iz0]);
-          l1 += w_lk * load_grid_coeff<Real>(r[iz1]);
-          l2 += w_lk * load_grid_coeff<Real>(r[iz2]);
-          l3 += w_lk * load_grid_coeff<Real>(r[iz3]);
-        } else {
-          l0 += load_grid_coeff<Real>(r[iz0]);
-          l1 += load_grid_coeff<Real>(r[iz1]);
-          l2 += load_grid_coeff<Real>(r[iz2]);
-          l3 += load_grid_coeff<Real>(r[iz3]);
-        }
-      }
-
-      {
-        auto const r = ctx.rep[t][ix][iy];
-        rp0 = load_grid_coeff<Real>(r[iz0]);
-        rp1 = load_grid_coeff<Real>(r[iz1]);
-        rp2 = load_grid_coeff<Real>(r[iz2]);
-        rp3 = load_grid_coeff<Real>(r[iz3]);
-      }
+        return taps.load<Real>(ptr + row_off);
 #endif
-
-      Real const cz_lin = wz0 * l0 + wz1 * l1 + wz2 * l2 + wz3 * l3;
-      Real const cz_rep = wz0 * rp0 + wz1 * rp1 + wz2 * rp2 + wz3 * rp3;
-
+      };
+      auto linear = load(atr_p).scaled(w0);
+      linear.add(load(sol_p).scaled(w2));
+      linear.add(load(elec_p).scaled(w3_charge));
+      if (with_lk) {
+        auto lk = load(lk_p);
+#else
+      auto linear = taps.load<Real>(ctx.atr[t][ix][iy]).scaled(w0);
+      linear.add(taps.load<Real>(ctx.sol[t][ix][iy]).scaled(w2));
+      linear.add(taps.load<Real>(ctx.elec[0][ix][iy]).scaled(w3_charge));
+      if (with_lk) {
+        auto lk = taps.load<Real>(ctx.lk_ball[t][ix][iy]);
+#endif
+        if constexpr (Ctx::has_scales)
+          linear.add(lk.scaled(w_lk));
+        else
+          linear.add(lk);
+      }
+#if !TMOL_PORTABLE_METAL
+      auto rep = load(rep_p);
+#else
+      auto rep = taps.load<Real>(ctx.rep[t][ix][iy]);
+#endif
+      Real const cz_lin = linear.dot(wz), cz_rep = rep.dot(wz);
       if constexpr (NeedGrad) {
-        Real const dz_lin_ij = dwz0 * l0 + dwz1 * l1 + dwz2 * l2 + dwz3 * l3;
-        Real const dz_rep_ij =
-            dwz0 * rp0 + dwz1 * rp1 + dwz2 * rp2 + dwz3 * rp3;
+        Real const dz_lin_ij = linear.dot(dwz), dz_rep_ij = rep.dot(dwz);
         Real wy_j, dwy_j;
         cubic_bspline_weight_and_deriv_tap(frac_y, j, wy_j, dwy_j);
         cy_lin += wy_j * cz_lin;
@@ -323,42 +249,24 @@ TMOL_HOST_DEVICE_FUNC void grid_score_atom_body_at(
   }
 
   Real penalty = Real(0);
-  Real pgrad0 = Real(0), pgrad1 = Real(0), pgrad2 = Real(0);
+  Real pgrad[3] = {};
   if (outside_mask != 0) {
     Real3 const xyz_o = ctx.coords[pose][atom];
     Real const oob = ctx.out_of_bounds_penalty;
-    if (outside_mask & 1) {
-      Real const p = (xyz_o[0] - ctx.origin[0]) / voxel_spacing;
-      Real const u = Real(nx - 1);
-      Real const off = p < Real(0) ? p : (p - u);
+#if defined(__CUDA_ARCH__)
+#pragma unroll
+#endif
+    for (int axis = 0; axis < 3; ++axis) {
+      if (!(outside_mask & (1 << axis))) continue;
+      Real const p = (xyz_o[axis] - ctx.origin[axis]) / voxel_spacing;
+      Real const off = p < Real(0) ? p : (p - Real(dims[axis] - 1));
       penalty += oob * off * off;
-      if constexpr (NeedGrad) {
-        pgrad0 = Real(2) * oob * off;
-        gx_lin = Real(0);
-        gx_rep = Real(0);
-      }
+      if constexpr (NeedGrad) pgrad[axis] = Real(2) * oob * off;
     }
-    if (outside_mask & 2) {
-      Real const p = (xyz_o[1] - ctx.origin[1]) / voxel_spacing;
-      Real const u = Real(ny - 1);
-      Real const off = p < Real(0) ? p : (p - u);
-      penalty += oob * off * off;
-      if constexpr (NeedGrad) {
-        pgrad1 = Real(2) * oob * off;
-        gy_lin = Real(0);
-        gy_rep = Real(0);
-      }
-    }
-    if (outside_mask & 4) {
-      Real const p = (xyz_o[2] - ctx.origin[2]) / voxel_spacing;
-      Real const u = Real(nz - 1);
-      Real const off = p < Real(0) ? p : (p - u);
-      penalty += oob * off * off;
-      if constexpr (NeedGrad) {
-        pgrad2 = Real(2) * oob * off;
-        gz_lin = Real(0);
-        gz_rep = Real(0);
-      }
+    if constexpr (NeedGrad) {
+      if (outside_mask & 1) gx_lin = gx_rep = Real(0);
+      if (outside_mask & 2) gy_lin = gy_rep = Real(0);
+      if (outside_mask & 4) gz_lin = gz_rep = Real(0);
     }
   }
 
@@ -373,10 +281,10 @@ TMOL_HOST_DEVICE_FUNC void grid_score_atom_body_at(
     Real const scale = Real(1) / voxel_spacing;
     Real const w1_rep_slope = w1 * Real(-4) * inv_rep4 * inv_rep;
     Real3 grad;
-    grad[0] = scale * (gx_lin + w1_rep_slope * gx_rep + pgrad0);
-    grad[1] = scale * (gy_lin + w1_rep_slope * gy_rep + pgrad1);
-    grad[2] = scale * (gz_lin + w1_rep_slope * gz_rep + pgrad2);
-    ctx.gradient[pose][atom] = grad;
+    grad[0] = scale * (gx_lin + w1_rep_slope * gx_rep + pgrad[0]);
+    grad[1] = scale * (gy_lin + w1_rep_slope * gy_rep + pgrad[1]);
+    grad[2] = scale * (gz_lin + w1_rep_slope * gz_rep + pgrad[2]);
+    common::accumulate<D, Real3>::add(ctx.gradient[pose][atom], grad);
   }
 }
 

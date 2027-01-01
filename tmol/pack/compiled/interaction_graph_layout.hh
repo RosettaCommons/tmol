@@ -51,24 +51,15 @@ TMOL_HOST_DEVICE_FUNC IgChunk ig_chunk(int local, int count, int width) {
 
 template <int ChunkSize>
 TMOL_HOST_DEVICE_FUNC IgChunk ig_chunk_fast(int local, int count, int width) {
-  if constexpr (ChunkSize == 16) {
-    int const index = static_cast<int>(static_cast<unsigned int>(local) >> 4);
-    int const start = index << 4;
+  if constexpr (ChunkSize == 16 || ChunkSize == 32) {
+    int const index = int(unsigned(local) / ChunkSize);
+    int const start = index * ChunkSize;
     int const remaining = count - start;
     return {
         index,
-        static_cast<int>(static_cast<unsigned int>(count - 1) >> 4) + 1,
-        local & 15,
-        remaining < 16 ? remaining : 16};
-  } else if constexpr (ChunkSize == 32) {
-    int const index = static_cast<int>(static_cast<unsigned int>(local) >> 5);
-    int const start = index << 5;
-    int const remaining = count - start;
-    return {
-        index,
-        static_cast<int>(static_cast<unsigned int>(count - 1) >> 5) + 1,
-        local & 31,
-        remaining < 32 ? remaining : 32};
+        int(unsigned(count - 1) / ChunkSize) + 1,
+        local & (ChunkSize - 1),
+        remaining < ChunkSize ? remaining : ChunkSize};
   } else {
     return ig_chunk(local, count, width);
   }
@@ -80,16 +71,20 @@ struct IgChunkPos {
 
 template <int ChunkSize>
 TMOL_HOST_DEVICE_FUNC IgChunkPos ig_chunk_pos(int local, int width) {
-  if constexpr (ChunkSize == 16) {
-    return {
-        static_cast<int>(static_cast<unsigned int>(local) >> 4), local & 15};
-  } else if constexpr (ChunkSize == 32) {
-    return {
-        static_cast<int>(static_cast<unsigned int>(local) >> 5), local & 31};
+  if constexpr (ChunkSize == 16 || ChunkSize == 32) {
+    return {int(unsigned(local) / ChunkSize), local & (ChunkSize - 1)};
   } else {
     int const index = local / width;
     return {index, local - index * width};
   }
+}
+
+// Keep a single stateful visitor as it advances through host/Metal bindings.
+template <class F, class First, class... Rest>
+TMOL_HOST_DEVICE_FUNC void ig_visit_fields(
+    TMOL_THREAD F& f, TMOL_THREAD First& first, TMOL_THREAD Rest&... rest) {
+  f(first);
+  if constexpr (sizeof...(Rest)) ig_visit_fields(f, rest...);
 }
 
 // Missing chunks carry offset -1 and contribute zero.
@@ -100,6 +95,39 @@ TMOL_HOST_DEVICE_FUNC float ig_pair_energy(
     IgChunk row,
     IgChunk col) {
   return offset < 0 ? 0.f : energies[offset + row.entry(col)];
+}
+
+// Rank assignments in residue order, counting each directed pair only once.
+// CPU uses one lane and also permits a placeholder rotamer on an empty row.
+template <class Real, bool CheckEmpty, class Graph, class Assignment>
+TMOL_HOST_DEVICE_FUNC Real ig_assignment_energy(
+    TMOL_THREAD Graph const& g,
+    TMOL_THREAD Assignment const& assignment,
+    int pose,
+    int n_res,
+    int width,
+    int lane,
+    int stride) {
+  auto counts = g.n_rotamers_for_res[pose];
+  Real sum = 0;
+  for (int i = lane; i < n_res; i += stride) {
+    int const rot = assignment[i];
+    if (rot < 0 || (CheckEmpty && counts[i] == 0)) continue;
+    sum += g.energy1b[g.oneb_offsets[pose][i] + rot];
+    auto const a = ig_chunk(rot, counts[i], g.chunk_size);
+    int const row = pose * width + i;
+    for (int64_t edge = g.neighbor_row_offsets[row];
+         edge < g.neighbor_row_offsets[row + 1];
+         ++edge) {
+      int const j = g.neighbor_blocks[edge];
+      if (j <= i || assignment[j] < 0) continue;
+      auto const b = ig_chunk(assignment[j], counts[j], g.chunk_size);
+      int64_t const offset =
+          g.chunk_offsets[g.neighbor_chunk_offset_offsets[edge] + a.pair(b)];
+      sum += ig_pair_energy(g.energy2b, offset, a, b);
+    }
+  }
+  return sum;
 }
 
 struct IgMoveEnergies {

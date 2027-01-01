@@ -101,19 +101,18 @@ TMOL_DEVICE_FUNC inline void evaluate_atom_pair_block(
   using Real = typename Ctx::Scalar;
   using Data =
       AtomPairScoringData<Real, typename Ctx::Tables, Potential::channels>;
-  constexpr int nt = Shared::nt;
-  constexpr int TileSize = atom_pair_tile_size;
-  BlockPair pair;
-  constexpr int channels = Potential::channels;
-  constexpr bool derivatives = Mode != PairEvaluationMode::Energy;
-  constexpr bool weighted = Mode == PairEvaluationMode::Backward;
+  using Residue = typename Data::Residue;
+  constexpr int nt = Shared::nt, TileSize = atom_pair_tile_size,
+                channels = Potential::channels;
+  constexpr bool derivatives = Mode != PairEvaluationMode::Energy,
+                 weighted = Mode == PairEvaluationMode::Backward;
   using Scores = tmol::portable::array<Real, channels>;
+  BlockPair pair;
   Scores weights{};
   if (!pair.load<Mode>(ctx, cta, weights)) return;
 
   auto const gradients = ctx.dV_dcoords;
   Data data{};
-  using Residue = typename Data::Residue;
   bool const crossover_3full = pair.crossover_3full(ctx);
   count_pair::prepare<DeviceDispatch, D, nt>(ctx, pair, data, shared.m, lane);
   data.global_params = ctx.params.global_params[0];
@@ -220,15 +219,13 @@ TMOL_DEVICE_FUNC inline void evaluate_atom_pair_block(
       for (int term = 0; term < channels; ++term) {
         if constexpr (Ctx::is_rotamer) {
           ctx.output[term][cta] = totals[term];
+        } else if (ctx.output_block_pair_energies) {
+          ctx.output[term][pair.pose][pair.block1][pair.block2] = totals[term];
+        } else if constexpr (D == tmol::Device::CPU && !Ctx::charged) {
+          cpu_pose_accum[channels * pair.pose + term] += totals[term];
         } else {
-          int const p = pair.pose;
-          if (ctx.output_block_pair_energies) {
-            ctx.output[term][p][pair.block1][pair.block2] = totals[term];
-          } else if constexpr (D == tmol::Device::CPU && !Ctx::charged) {
-            cpu_pose_accum[channels * p + term] += totals[term];
-          } else {
-            accumulate<D, Real>::add(ctx.output[term][p][0][0], totals[term]);
-          }
+          accumulate<D, Real>::add(
+              ctx.output[term][pair.pose][0][0], totals[term]);
         }
       }
     };

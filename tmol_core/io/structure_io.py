@@ -5,6 +5,7 @@ is built from it, and a pose is written by way of one.
 """
 
 import io
+import re
 import tempfile
 from pathlib import Path
 from typing import IO, Literal, Optional, Union
@@ -12,34 +13,53 @@ from typing import IO, Literal, Optional, Union
 import biotite.structure as struc
 import numpy
 from biotite.structure.io.pdb import PDBFile
-from biotite.structure.io.pdbx import CIFCategory, CIFFile
+from biotite.structure.io.pdbx import CIFCategory
 
-from tmol_core.io.atom_array import FORMAL_CHARGE_SPECIFIED
+from tmol_core.io.atom_array import (
+    FORMAL_CHARGE_SPECIFIED,
+    template_array as _template_array,
+)
 
 StructureFormat = Literal["pdb", "cif", "mol2", "sdf"]
 READ_FORMATS = ("pdb", "cif", "mol2", "sdf")
 WRITE_FORMATS = ("pdb", "cif")
-
 StructureSource = Union[str, Path, IO]
 
 _FORMAT_FOR_EXTENSION = {
-    ".pdb": "pdb",
-    ".ent": "pdb",
-    ".cif": "cif",
-    ".mmcif": "cif",
-    ".bcif": "cif",
+    **dict.fromkeys((".pdb", ".ent"), "pdb"),
+    **dict.fromkeys((".cif", ".mmcif", ".bcif"), "cif"),
     ".mol2": "mol2",
-    ".sdf": "sdf",
-    ".mol": "sdf",
+    **dict.fromkeys((".sdf", ".mol"), "sdf"),
 }
 _COMPRESSION_EXTENSIONS = (".gz", ".gzip", ".zst")
 _EXTENSION_FOR_FORMAT = {"pdb": ".pdb", "cif": ".cif", "mol2": ".mol2", "sdf": ".sdf"}
 _MISSING_CIF_VALUE = ("", ".", "?")
+_LINE_BREAK = r"\n\r\x0b\x0c\x1c-\x1e\x85\u2028\u2029"
+_NON_EMPTY_LINE = re.compile(f"[^{_LINE_BREAK}]+")
 _PDB_RECORDS = ("ATOM  ", "HETATM", "HEADER", "MODEL ", "CRYST1", "REMARK", "COMPND")
+_PDB_LINE = re.compile(rf"(?:^|[{_LINE_BREAK}])(?:{'|'.join(_PDB_RECORDS)})")
+_ORDER_FOR_BOND_TYPE = {
+    struc.BondType.SINGLE: "sing",
+    struc.BondType.DOUBLE: "doub",
+    struc.BondType.TRIPLE: "trip",
+}
+_CONN_FIELDS = (
+    ("label_asym_id", "ptnr{}_label_asym_id"),
+    ("label_comp_id", "ptnr{}_label_comp_id"),
+    ("label_seq_id", "ptnr{}_label_seq_id"),
+    ("label_atom_id", "ptnr{}_label_atom_id"),
+    ("pdbx_PDB_ins_code", "pdbx_ptnr{}_PDB_ins_code"),
+)
+_CONN_EP_KEYS = tuple(
+    tuple(k.format(p) for f, k in _CONN_FIELDS if f != "label_comp_id")
+    for p in ("1", "2")
+)
 
 
-def _is_text(source) -> bool:
-    return isinstance(source, str) and "\n" in source
+def _is_path_source(source) -> bool:
+    return isinstance(source, Path) or (
+        isinstance(source, str) and bool(source.strip()) and "\n" not in source
+    )
 
 
 def _uncompressed_path(path) -> Path:
@@ -56,49 +76,63 @@ def _format_from_extension(path) -> Optional[str]:
 def _format_from_contents(text: str) -> Optional[str]:
     if "@<TRIPOS>" in text:
         return "mol2"
-    lines = [line for line in text.splitlines() if line.strip()]
-    if not lines:
+    stream = (m.group(0) for m in _NON_EMPTY_LINE.finditer(text) if m.group(0).strip())
+    head = [line for _, line in zip(range(5), stream)]
+    if not head:
         return None
-    if lines[0].startswith("data_") or "\n_atom_site." in text:
+    if head[0].startswith("data_") or "\n_atom_site." in text:
         return "cif"
     if (
         "M  END" in text
         or "$$$$" in text
-        or any(line.rstrip().endswith(("V2000", "V3000")) for line in lines[:5])
+        or any(line.rstrip().endswith(("V2000", "V3000")) for line in head)
     ):
         return "sdf"
-    return "pdb" if any(line.startswith(_PDB_RECORDS) for line in lines) else None
+    return "pdb" if _PDB_LINE.search(text) else None
 
 
-def _read_contents(source) -> Union[str, bytes]:
-    if _is_text(source):
-        return source
+def _read_decoded(source) -> tuple[Union[str, bytes], bool]:
+    if isinstance(source, str) and ("\n" in source or not source.strip()):
+        return source, False
     if isinstance(source, (str, Path)):
-        return Path(source).read_bytes()
-    contents = source.read()
-    if hasattr(source, "seek"):
-        source.seek(0)
-    return contents
+        contents = Path(source).read_bytes()
+    else:
+        contents = source.read()
+        if hasattr(source, "seek"):
+            source.seek(0)
+    if not isinstance(contents, bytes):
+        return contents, False
+    try:
+        return contents.decode(), False
+    except UnicodeDecodeError:
+        return contents, True
 
 
-def _infer_format(source) -> str:
-    if isinstance(source, (str, Path)) and not _is_text(source):
-        fmt = _format_from_extension(source)
-        if fmt is not None:
-            return fmt
-    contents = _read_contents(source)
-    if isinstance(contents, bytes):
-        try:
-            contents = contents.decode()
-        except UnicodeDecodeError:
-            return "cif"
-    fmt = _format_from_contents(contents)
-    if fmt is None:
+def _require_inferred_format(contents, binary: bool) -> str:
+    if binary:
+        return "cif"
+    if (fmt := _format_from_contents(contents)) is None:
         raise ValueError(
             "Cannot infer the structure format; pass file_format= as one of "
             f"{READ_FORMATS}"
         )
     return fmt
+
+
+def _infer_format(source) -> str:
+    if _is_path_source(source) and (fmt := _format_from_extension(source)) is not None:
+        return fmt
+    return _require_inferred_format(*_read_decoded(source))
+
+
+def _read_path(path, fmt, model, assembly_id, res_name):
+    if fmt in ("mol2", "sdf"):
+        from tmol_core.io.assemble import _atom_array_from_small_molecule
+
+        return _atom_array_from_small_molecule(path, res_name=res_name)
+    from tmol_core.io.cif import _atom_array_from_pdbx
+
+    return _atom_array_from_pdbx(path, model=model, assembly_id=assembly_id)
 
 
 def _validate_format(fmt, allowed):
@@ -120,63 +154,38 @@ def atom_array_from_file(
     Declared unresolved heavy atoms have NaN coordinates. Chemistry the file
     leaves out is supplemented from the component dictionary; a MOL2/SDF
     molecule is registered as its own component.
-
-    Args:
-        source: A path, the file's text, or a stream. CIF paths may be gzip or
-            Zstandard compressed, or binary CIF.
-        file_format: One of "pdb", "cif", "mol2", "sdf". Inferred from the
-            extension, or else the contents, when None.
-        model: Model to read from a PDB/CIF.
-        assembly_id: Biological assembly to build from a CIF.
-        res_name: Component code for a MOL2/SDF molecule; the file's when None.
     """
-    fmt = file_format or _infer_format(source)
-    _validate_format(fmt, READ_FORMATS)
+    if file_format:
+        _validate_format(file_format, READ_FORMATS)
+    if _is_path_source(source):
+        ext_fmt = _format_from_extension(source)
+        if (fmt := file_format or ext_fmt) is not None and ext_fmt == fmt:
+            return _read_path(Path(source), fmt, model, assembly_id, res_name)
+    contents, binary = _read_decoded(source)
+    fmt = file_format or _require_inferred_format(contents, binary)
     if (
-        isinstance(source, (str, Path))
-        and not _is_text(source)
-        and _format_from_extension(source) == fmt
+        not file_format
+        and not isinstance(source, (str, Path))
+        and hasattr(source, "seek")
     ):
-        return _atom_array_from_path(Path(source), fmt, model, assembly_id, res_name)
-    # the readers dispatch on extension, so contents without one go via a file
-    contents = _read_contents(source)
-    binary = isinstance(contents, bytes)
-    if binary:
-        try:
-            contents = contents.decode()
-            binary = False
-        except UnicodeDecodeError:
-            pass
-    suffix = ".bcif" if binary else _EXTENSION_FOR_FORMAT[fmt]
+        contents, binary = _read_decoded(source)
+    suffix = ".bcif" if binary and fmt == "cif" else _EXTENSION_FOR_FORMAT[fmt]
     with tempfile.TemporaryDirectory() as scratch:
         path = Path(scratch) / f"input{suffix}"
-        if binary:
-            path.write_bytes(contents)
-        else:
-            path.write_text(contents)
-        return _atom_array_from_path(path, fmt, model, assembly_id, res_name)
-
-
-def _atom_array_from_path(path, fmt, model, assembly_id, res_name):
-    if fmt in ("mol2", "sdf"):
-        from tmol_core.io.assemble import _atom_array_from_small_molecule
-
-        return _atom_array_from_small_molecule(path, res_name=res_name)
-    from tmol_core.io.cif import _atom_array_from_pdbx
-
-    return _atom_array_from_pdbx(path, model=model, assembly_id=assembly_id)
-
-
-def _pdb_text(atom_array) -> str:
-    pdb_file = PDBFile()
-    pdb_file.set_structure(atom_array)
-    output = io.StringIO()
-    pdb_file.write(output)
-    return output.getvalue()
+        path.write_bytes(contents) if binary else path.write_text(contents)
+        try:
+            return _read_path(path, fmt, model, assembly_id, res_name)
+        except ValueError as err:
+            msg = str(err)
+            if str(path) in msg:
+                msg = msg.replace(f"{path}: ", "").replace(str(path), f"<{fmt} input>")
+                raise ValueError(msg) from None
+            raise
 
 
 def _cif_text(atom_array) -> str:
-    from atomworks.io.files import CIFWriteConfig, atom_array_to_file
+    from atomworks.io.files import CIFWriteConfig
+    from atomworks.io.utils.io_utils import _to_cif_or_bcif
 
     config = CIFWriteConfig(
         id="tmol",
@@ -191,9 +200,7 @@ def _cif_text(atom_array) -> str:
     models = (
         list(atom_array) if isinstance(atom_array, struc.AtomArrayStack) else atom_array
     )
-    cif = CIFFile.read(
-        io.StringIO(atom_array_to_file(models, file_type="cif", config=config))
-    )
+    cif = _to_cif_or_bcif(models, config, as_bcif=False)
     _number_label_seq_ids(cif.block)
     _write_explicit_formal_charges(cif.block, atom_array)
     _declare_links_without_valence(cif.block, atom_array)
@@ -203,158 +210,194 @@ def _cif_text(atom_array) -> str:
 
 
 def _write_explicit_formal_charges(block, atom_array):
-    model = (
-        atom_array[0] if isinstance(atom_array, struc.AtomArrayStack) else atom_array
-    )
-    categories = model.get_annotation_categories()
-    if "charge" not in categories or "atom_site" not in block or not len(model):
+    model = _template_array(atom_array)
+    cats = model.get_annotation_categories()
+    if "charge" not in cats or "atom_site" not in block or not len(model):
         return
-    n_atoms = len(model)
-    site = block["atom_site"]
+    n_atoms, site = len(model), block["atom_site"]
     n_rows = len(site["label_atom_id"])
-    if n_rows % n_atoms != 0:
+    if n_rows % n_atoms:
         return
     charges = numpy.asarray(model.charge, dtype=int)
+    nonzero = charges != 0
     known = (
         numpy.asarray(model.get_annotation(FORMAL_CHARGE_SPECIFIED), dtype=bool)
-        | (charges != 0)
-        if FORMAL_CHARGE_SPECIFIED in categories
+        | nonzero
+        if FORMAL_CHARGE_SPECIFIED in cats
         else numpy.ones(n_atoms, dtype=bool)
     )
-    formatted = numpy.array(
-        [
-            "?" if not is_known else (f"{q:+d}" if q != 0 else "0")
-            for q, is_known in zip(charges.tolist(), known.tolist())
-        ],
-        dtype=str,
-    )
+    fmt = numpy.where(known, "0", "?")
+    if (nz := numpy.flatnonzero(nonzero)).size:
+        vals = [f"{q:+d}" for q in charges[nz].tolist()]
+        fmt = fmt.astype(f"<U{max(len(s) for s in vals)}")
+        fmt[nz] = vals
     n_models = n_rows // n_atoms
-    site["pdbx_formal_charge"] = (
-        numpy.tile(formatted, n_models) if n_models > 1 else formatted
-    )
-
-
-_ORDER_FOR_BOND_TYPE = {
-    struc.BondType.SINGLE: "sing",
-    struc.BondType.DOUBLE: "doub",
-    struc.BondType.TRIPLE: "trip",
-}
+    site["pdbx_formal_charge"] = numpy.tile(fmt, n_models) if n_models > 1 else fmt
 
 
 def _declare_links_without_valence(block, atom_array):
-    model = (
-        atom_array[0] if isinstance(atom_array, struc.AtomArrayStack) else atom_array
-    )
+    model = _template_array(atom_array)
     if model.bonds is None:
         return
-    bonds = model.bonds.as_array()
-    residue = struc.get_all_residue_positions(model)
     from atomworks.io.utils.link_chemistry import DEFAULT_VALENCE
 
-    no_valence = ~numpy.isin(model.element, list(DEFAULT_VALENCE))
+    no_val = ~numpy.isin(model.element, list(DEFAULT_VALENCE))
+    if not no_val.any():
+        return
+    bonds = model.bonds.as_array()
+    starts = struc.get_residue_starts(model, add_exclusive_stop=True)
+    residue = numpy.repeat(
+        numpy.arange(len(starts) - 1, dtype=numpy.int32), numpy.diff(starts)
+    )
     i, j = bonds[:, 0], bonds[:, 1]
     links = bonds[
         (residue[i] != residue[j])
-        & (no_valence[i] | no_valence[j])
+        & (no_val[i] | no_val[j])
         & numpy.isin(bonds[:, 2], list(_ORDER_FOR_BOND_TYPE))
     ]
+    del bonds, starts, residue, no_val, i, j
     if not len(links):
         return
-    site = block["atom_site"]
-    n = len(model)
-    atom_fields = {
-        "label_asym_id": site["label_asym_id"].as_array(str)[:n],
-        "label_comp_id": site["label_comp_id"].as_array(str)[:n],
-        "label_seq_id": site["label_seq_id"].as_array(str)[:n],
-        "label_atom_id": site["label_atom_id"].as_array(str)[:n],
-    }
-    ins_code = site["pdbx_PDB_ins_code"].as_array(str)[:n]
+    site, n = block["atom_site"], len(model)
+    vals = {f: site[f].as_array(str)[:n] for f, _ in _CONN_FIELDS}
+    ptnr_cols = tuple(
+        (p == "2", k.format(p), vals[f]) for p in ("1", "2") for f, k in _CONN_FIELDS
+    )
 
-    def partner(p, atom):
-        fields = {f"ptnr{p}_{f}": v[atom] for f, v in atom_fields.items()}
-        fields[f"pdbx_ptnr{p}_PDB_ins_code"] = ins_code[atom]
-        return fields
-
-    def endpoint(row, p):
-        return tuple(
-            row[f"ptnr{p}_{f}"]
-            for f in ("label_asym_id", "label_seq_id", "label_atom_id")
-        ) + (row[f"pdbx_ptnr{p}_PDB_ins_code"],)
+    def ep_key(row):
+        return frozenset(tuple(row[k] for k in ks) for ks in _CONN_EP_KEYS)
 
     rows = []
     if "struct_conn" in block:
-        existing = block["struct_conn"]
-        columns = {c: existing[c].as_array(str) for c in existing}
-        rows = [dict(zip(columns, values)) for values in zip(*columns.values())]
-    declared = {frozenset((endpoint(r, "1"), endpoint(r, "2"))) for r in rows}
-    for a, b, bond_type in links:
+        sc = block["struct_conn"]
+        cols = {c: sc[c].as_array(str).tolist() for c in sc}
+        rows = [dict(zip(cols, r)) for r in zip(*cols.values())]
+    declared = {ep_key(r) for r in rows}
+    for a, b, btype in links.tolist():
         row = {
             "id": str(len(rows) + 1),
             "conn_type_id": "covale",
-            "pdbx_value_order": _ORDER_FOR_BOND_TYPE[bond_type],
-            **partner("1", a),
-            **partner("2", b),
+            "pdbx_value_order": _ORDER_FOR_BOND_TYPE[btype],
+            **{k: str(v[b if is_b else a]) for is_b, k, v in ptnr_cols},
         }
-        key = frozenset((endpoint(row, "1"), endpoint(row, "2")))
-        if key not in declared:
+        if (key := ep_key(row)) not in declared:
             declared.add(key)
             rows.append(row)
-    columns = list(dict.fromkeys(c for r in rows for c in r))
+    cols = list(dict.fromkeys(c for r in rows for c in r))
     block["struct_conn"] = CIFCategory(
-        {c: numpy.array([r.get(c, "?") for r in rows]) for c in columns}
+        {c: numpy.array([r.get(c, "?") for r in rows]) for c in cols}
     )
+
+
+def _unique_where(values, selector, targets=None, chunk=4096):
+    found = set()
+    for start in range(0, len(values), chunk):
+        stop = start + chunk
+        mask = (
+            selector[start:stop]
+            if targets is None
+            else numpy.isin(selector[start:stop], targets)
+        )
+        if mask.any():
+            found.update(values[start:stop][mask].tolist())
+    return found
 
 
 def _number_label_seq_ids(block):
     site = block["atom_site"]
-    asym = site["label_asym_id"].as_array(str)
-    seq = site["label_seq_id"].as_array(str)
     ins = site["pdbx_PDB_ins_code"].as_array(str)
-    chains = set(asym[~numpy.isin(ins, _MISSING_CIF_VALUE)])
-    if not chains:
+    has_ins = ~numpy.isin(ins, _MISSING_CIF_VALUE)
+    if not has_ins.any():
         return
-    entities = set()
+    asym, seq = site["label_asym_id"].as_array(str), site["label_seq_id"].as_array(str)
+    chains, entities = _unique_where(asym, has_ins), set()
+    del has_ins
     if "label_entity_id" in site:
-        entity_col = site["label_entity_id"].as_array(str)
-        entities = set(entity_col[numpy.isin(asym, list(chains))])
-        chains.update(asym[numpy.isin(entity_col, list(entities))])
-    label = {}
-    count = dict.fromkeys(chains, 0)
-    for key in zip(asym, seq, ins):
-        if key[0] in chains and key[1] not in _MISSING_CIF_VALUE and key not in label:
-            count[key[0]] += 1
-            label[key] = str(count[key[0]])
-    site["label_seq_id"] = numpy.array(
-        [label.get(k, k[1]) for k in zip(asym, seq, ins)]
-    )
-    if entities and "entity_poly_seq" in block:
-        poly_seq = block["entity_poly_seq"]
-        poly_entity = poly_seq["entity_id"].as_array(str)
-        poly_num = poly_seq["num"].as_array(str)
-        entity_count = dict.fromkeys(entities, 0)
-        new_nums = []
-        for ent, num in zip(poly_entity, poly_num):
-            if ent in entity_count:
-                entity_count[ent] += 1
-                new_nums.append(str(entity_count[ent]))
+        ent = site["label_entity_id"].as_array(str)
+        entities = _unique_where(ent, asym, list(chains))
+        chains.update(_unique_where(asym, ent, list(entities)))
+        del ent
+    n_rows = len(asym)
+    label, count, new_seq = {}, dict.fromkeys(chains, 0), [None] * n_rows
+    for start in range(0, n_rows, 4096):
+        stop, out = min(start + 4096, n_rows), []
+        for k in zip(
+            asym[start:stop].tolist(),
+            seq[start:stop].tolist(),
+            ins[start:stop].tolist(),
+        ):
+            if k[0] in chains and k[1] not in _MISSING_CIF_VALUE:
+                if k not in label:
+                    count[k[0]] += 1
+                    label[k] = str(count[k[0]])
+                out.append(label[k])
             else:
-                new_nums.append(num)
-        poly_seq["num"] = numpy.array(new_nums)
-    if "struct_conn" not in block:
+                out.append(k[1])
+        new_seq[start:stop] = out
+    del asym, seq, ins, count, out
+    arr = numpy.array(new_seq)
+    del new_seq
+    site["label_seq_id"] = arr
+    del arr
+    if entities and "entity_poly_seq" in block:
+        ps, ec, nums = block["entity_poly_seq"], dict.fromkeys(entities, 0), []
+        for e, n in zip(ps["entity_id"].as_array(str), ps["num"].as_array(str)):
+            if e in ec:
+                ec[e] += 1
+                n = str(ec[e])
+            nums.append(n)
+        ps["num"] = numpy.array(nums)
+    if "struct_conn" in block:
+        conn = block["struct_conn"]
+        for p in ("1", "2"):
+            ps = conn[f"ptnr{p}_label_seq_id"].as_array(str)
+            ic = f"pdbx_ptnr{p}_PDB_ins_code"
+            pi = conn[ic].as_array(str) if ic in conn else [""] * len(ps)
+            ks = zip(conn[f"ptnr{p}_label_asym_id"].as_array(str), ps, pi)
+            conn[f"ptnr{p}_label_seq_id"] = numpy.array(
+                [label.get(k, k[1]) for k in ks]
+            )
+
+
+def _validate_pdb_columns(
+    atom_array: Union[struc.AtomArray, struc.AtomArrayStack],
+) -> None:
+    """Reject identifiers that the fixed-width PDB writer would corrupt or drop."""
+    model = _template_array(atom_array)
+    if not len(model):
         return
-    conn = block["struct_conn"]
-    for p in ("1", "2"):
-        n = len(conn[f"ptnr{p}_label_seq_id"].as_array(str))
-        code = f"pdbx_ptnr{p}_PDB_ins_code"
-        keys = zip(
-            conn[f"ptnr{p}_label_asym_id"].as_array(str),
-            conn[f"ptnr{p}_label_seq_id"].as_array(str),
-            conn[code].as_array(str) if code in conn else [""] * n,
+    categories = model.get_annotation_categories()
+    if len(model) > 99999 or (
+        "atom_id" in categories
+        and numpy.any((model.atom_id > 99999) | (model.atom_id < 1))
+    ):
+        raise ValueError(
+            "PDB atom_id must be in [1, 99999]. Write as CIF (file_format='cif')."
         )
-        conn[f"ptnr{p}_label_seq_id"] = numpy.array([label.get(k, k[1]) for k in keys])
-
-
-_WRITERS = {"pdb": _pdb_text, "cif": _cif_text}
+    if "altloc_id" in categories and not numpy.isin(model.altloc_id, ("", " ")).all():
+        raise ValueError(
+            "PDB export cannot preserve altloc_id. Write as CIF (file_format='cif')."
+        )
+    for field in ("chain_id", "res_name", "atom_name", "element", "ins_code"):
+        for value in set(model.get_annotation(field)):
+            if not value.isascii() or not value.isprintable() or " " in value:
+                raise ValueError(
+                    f"Invalid PDB {field} {value!r}. Write as CIF (file_format='cif')."
+                )
+    bad_chains = sorted({str(c) for c in model.chain_id if len(str(c)) > 1})
+    if bad_chains:
+        raise ValueError(
+            "PDB format requires single-character chain IDs; found "
+            f"{', '.join(repr(c) for c in bad_chains)}. "
+            "Write as CIF instead (file_format='cif')."
+        )
+    res_ids = numpy.asarray(model.res_id, dtype=numpy.int64)
+    lo, hi = int(res_ids.min()), int(res_ids.max())
+    if lo < -999 or hi > 9999:
+        raise ValueError(
+            f"PDB format requires residue IDs in [-999, 9999]; found range "
+            f"[{lo}, {hi}]. Write as CIF instead (file_format='cif')."
+        )
 
 
 def file_from_atom_array(
@@ -377,7 +420,14 @@ def file_from_atom_array(
             raise ValueError("Pass file_format= when writing without a path")
         file_format = _format_from_extension(path)
     _validate_format(file_format, WRITE_FORMATS)
-    text = _WRITERS[file_format](atom_array)
+    if file_format == "pdb":
+        _validate_pdb_columns(atom_array)
+        pdb_file, out = PDBFile(), io.StringIO()
+        pdb_file.set_structure(atom_array)
+        pdb_file.write(out)
+        text = out.getvalue()
+    else:
+        text = _cif_text(atom_array)
     if path is None:
         return text
     path = Path(path)

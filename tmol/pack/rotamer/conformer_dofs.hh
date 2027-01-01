@@ -5,14 +5,31 @@
 #include <tmol/score/common/launch_box_macros.hh>
 #include <tmol/utility/portable/device.hh>
 #include <cmath>
+#include <cstddef>
+#include <type_traits>
 #include <tmol/score/common/accumulate.hh>
 #include <tmol/score/common/geom.hh>
 
 namespace tmol::pack::rotamer {
-// Static topology and caller-owned DOFs. All indices address compact forests
-// including their virtual-root row only where explicitly added below.
+template <template <Device> class Ops, Device D, class E, class C, class F>
+void for_each_chi_atom(E& context, C const& c, char const* label, F f) {
+  LAUNCH_BOX_128;
+  int n = score::common::checked_dispatch_product(
+      c.atoms.size(0), c.atoms.size(1), label);
+  Ops<D>::template forall<launch_t>(context, n, f);
+}
+
+template <template <Device> class Ops, Device D, class E, class C, class F>
+void for_each_mainchain_atom(E& context, C const& c, char const* label, F f) {
+  LAUNCH_BOX_128;
+  int n = score::common::checked_dispatch_product(
+      c.source_types.size(0), c.source_atoms.size(1), label);
+  Ops<D>::template forall<launch_t>(context, n, f);
+}
+
 template <template <typename, int> class View, typename Real, typename Int>
 struct MainchainDofCopy {
+  // Compact forests include the virtual root only where explicitly added.
   View<Int, 1> source_types, source_offsets, target_types, target_offsets;
   View<Int, 1> source_fingerprint;
   View<Int, 2> source_atoms;
@@ -35,12 +52,12 @@ struct MainchainDofIndexPlan {
   int sampler;
 };
 
-struct MainchainDofRows {
+struct ConformerRowIndices {
   int64_t source, target;
 };
-template <typename Ctx>
-TMOL_DEVICE_FUNC MainchainDofRows
-mainchain_dof_lookup(Ctx const& c, int index) {
+template <class C>
+TMOL_DEVICE_FUNC ConformerRowIndices
+mainchain_dof_lookup(C const& c, int index) {
   int width = c.source_atoms.size(1), row = index / width, atom = index % width;
   auto source_type = c.source_types[row],
        fingerprint = c.source_fingerprint[source_type];
@@ -58,78 +75,60 @@ mainchain_dof_lookup(Ctx const& c, int index) {
 template <
     template <Device> class Ops,
     Device D,
-    typename Context,
-    typename Ctx,
-    typename Indices>
-void launch_mainchain_row_indices(Context& context, Ctx c, Indices indices) {
-  LAUNCH_BOX_128;
-  int n = score::common::checked_dispatch_product(
-      c.source_types.size(0), c.source_atoms.size(1), "mainchain copy atoms");
-  Ops<D>::template forall<launch_t>(
-      context, n, [=] TMOL_DEVICE_FUNC(int index) {
+    class E,
+    class C,
+    class Indices>
+void launch_mainchain_row_indices(E& context, C c, Indices indices) {
+  for_each_mainchain_atom<Ops, D>(
+      context, c, "mainchain copy atoms", [=] TMOL_DEVICE_FUNC(int index) {
         auto rows = mainchain_dof_lookup(c, index);
         indices[0][index] = rows.source;
         indices[1][index] = rows.target;
       });
 }
-template <typename Real, typename Ctx>
+template <class Real, class C>
 TMOL_DEVICE_FUNC bool finite_mainchain_value(
-    Ctx const& c, int64_t source, int dof, Real& value) {
+    C const& c, int64_t source, int dof, Real& value) {
   if (source < 0) return false;
   value = c.source_dofs[source][dof];
   return std::isfinite(value);
 }
-template <typename Real, typename Ctx>
-TMOL_DEVICE_FUNC void copy_mainchain_dof(Ctx const& c, int index) {
-  auto rows = mainchain_dof_lookup(c, index);
-  if (rows.source < 0) return;
-  for (int dof = 0; dof < 9; ++dof) {
-    Real value;
-    // Missing sidechain-dependent hydrogens preserve the initialized ideal DOF.
-    if (finite_mainchain_value(c, rows.source, dof, value))
-      c.target_dofs[rows.target][dof] = value;
-  }
-}
+
+// The derivative plan must select exactly the finite DOFs copied forward.
 template <
     template <Device> class Ops,
     Device D,
-    typename Real,
-    typename Context,
-    typename Ctx,
-    typename Indices>
-void launch_mainchain_dof_indices(Context& context, Ctx c, Indices indices) {
-  LAUNCH_BOX_128;
-  int n = score::common::checked_dispatch_product(
-      c.source_types.size(0), c.source_atoms.size(1), "mainchain copy atoms");
-  Ops<D>::template forall<launch_t>(
-      context, n, [=] TMOL_DEVICE_FUNC(int index) {
+    class T,
+    class E,
+    class C,
+    class Indices>
+void launch_mainchain_dof_indices(E& context, C c, Indices indices) {
+  constexpr bool copy = std::is_same_v<Indices, std::nullptr_t>;
+  auto label = copy ? "conformer mainchain DOFs" : "mainchain copy atoms";
+  for_each_mainchain_atom<Ops, D>(
+      context, c, label, [=] TMOL_DEVICE_FUNC(int index) {
         auto rows = mainchain_dof_lookup(c, index);
+        if (copy && rows.source < 0) return;
+        // NVCC requires the first capture outside the constexpr branch.
+        [[maybe_unused]] auto output = indices;
         for (int dof = 0; dof < 9; ++dof) {
-          Real value;
+          T value;
           bool finite = finite_mainchain_value(c, rows.source, dof, value);
-          int64_t slot = int64_t(index) * 9 + dof;
-          indices[0][slot] = finite ? rows.source * 9 + dof : -1;
-          indices[1][slot] = finite ? rows.target * 9 + dof : -1;
+          if constexpr (copy) {
+            // Missing sidechain-dependent hydrogens preserve the ideal DOF.
+            if (finite) c.target_dofs[rows.target][dof] = value;
+          } else {
+            int64_t slot = int64_t(index) * 9 + dof;
+            output[0][slot] = finite ? rows.source * 9 + dof : -1;
+            output[1][slot] = finite ? rows.target * 9 + dof : -1;
+          }
         }
       });
 }
 
-template <
-    template <Device> class Ops,
-    Device D,
-    typename Real,
-    typename Context,
-    typename Ctx>
-void launch_copy_mainchain_dofs(Context& context, Ctx c) {
-  LAUNCH_BOX_128;
-  int count = score::common::checked_dispatch_product(
-      c.source_types.size(0),
-      c.source_atoms.size(1),
-      "conformer mainchain DOFs");
-  Ops<D>::template forall<launch_t>(
-      context, count, [=] TMOL_DEVICE_FUNC(int i) {
-        copy_mainchain_dof<Real>(c, i);
-      });
+template <template <Device> class Ops, Device D, class T, class E, class C>
+void launch_copy_mainchain_dofs(E& context, C c) {
+  launch_mainchain_dof_indices<Ops, D, T>(context, c, nullptr);
 }
 
 template <template <typename, int> class View, typename Real, typename Int>
@@ -145,21 +144,13 @@ struct ChiDofIndices {
   int64_t destination, type;
   int atom;
 };
-template <typename Ctx>
-TMOL_DEVICE_FUNC ChiDofIndices chi_dof_lookup(Ctx const& c, int index) {
+template <class C>
+TMOL_DEVICE_FUNC ChiDofIndices chi_dof_lookup(C const& c, int index) {
   int width = c.atoms.size(1), row = index / width, column = index % width;
   int atom = c.atoms[row][column];
   if (atom < 0) return {-1, -1, -1};
   auto conformer = c.conformers[row], type = c.types[conformer];
   return {c.kinematic_index[type][atom] + c.offsets[conformer] + 1, type, atom};
-}
-template <typename Real, typename Ctx>
-TMOL_DEVICE_FUNC void assign_chi_dof(Ctx const& c, int index) {
-  auto i = chi_dof_lookup(c, index);
-  if (i.destination < 0) return;
-  int width = c.atoms.size(1);
-  c.dofs[i.destination][3] =
-      c.chi[index / width][index % width] - c.ring_corrections[i.type][i.atom];
 }
 
 template <template <typename, int> class View, typename Int>
@@ -170,13 +161,10 @@ struct ChiDofIndexPlan {
   View<int64_t, 2> indices;
   int64_t correction_width;
 };
-template <template <Device> class Ops, Device D, typename Context, typename Ctx>
-void launch_chi_dof_indices(Context& context, Ctx c) {
-  LAUNCH_BOX_128;
-  int n = score::common::checked_dispatch_product(
-      c.atoms.size(0), c.atoms.size(1), "conformer chi indices");
-  Ops<D>::template forall<launch_t>(
-      context, n, [=] TMOL_DEVICE_FUNC(int index) {
+template <template <Device> class Ops, Device D, class E, class C>
+void launch_chi_dof_indices(E& context, C c) {
+  for_each_chi_atom<Ops, D>(
+      context, c, "conformer chi indices", [=] TMOL_DEVICE_FUNC(int index) {
         auto i = chi_dof_lookup(c, index);
         c.indices[0][index] = i.destination < 0 ? -1 : i.destination * 9 + 3;
         c.indices[1][index] =
@@ -184,19 +172,15 @@ void launch_chi_dof_indices(Context& context, Ctx c) {
       });
 }
 
-template <
-    template <Device> class Ops,
-    Device D,
-    typename Real,
-    typename Context,
-    typename Ctx>
-void launch_assign_chi_dofs(Context& context, Ctx c) {
-  LAUNCH_BOX_128;
-  int count = score::common::checked_dispatch_product(
-      c.atoms.size(0), c.atoms.size(1), "conformer chi DOFs");
-  Ops<D>::template forall<launch_t>(
-      context, count, [=] TMOL_DEVICE_FUNC(int i) {
-        assign_chi_dof<Real>(c, i);
+template <template <Device> class Ops, Device D, class T, class E, class C>
+void launch_assign_chi_dofs(E& context, C c) {
+  for_each_chi_atom<Ops, D>(
+      context, c, "conformer chi DOFs", [=] TMOL_DEVICE_FUNC(int index) {
+        auto i = chi_dof_lookup(c, index);
+        if (i.destination < 0) return;
+        int width = c.atoms.size(1);
+        c.dofs[i.destination][3] = c.chi[index / width][index % width]
+                                   - c.ring_corrections[i.type][i.atom];
       });
 }
 // Copy complete current conformers without materializing two per-atom index
@@ -208,12 +192,9 @@ struct ConformerRowCopy {
   View<Real, 2> source_values, target_values;
 };
 
-struct ConformerRowIndices {
-  int64_t source, target;
-};
-template <typename Ctx>
+template <class C>
 TMOL_DEVICE_FUNC ConformerRowIndices
-conformer_row_lookup(Ctx const& c, int row, int root_shift) {
+conformer_row_lookup(C const& c, int row, int root_shift) {
   int begin = 0, end = c.source_offsets.size(0);
   // Find the selected conformer containing this packed atom. Equal offsets
   // skip empty conformers, including leading and trailing empty segments.
@@ -225,29 +206,24 @@ conformer_row_lookup(Ctx const& c, int row, int root_shift) {
       end = middle;
   }
   auto local = row - c.packed_offsets[begin];
-  int64_t source = c.source_offsets[begin] + local + root_shift;
-  int64_t target = c.target_offsets[begin] + local + root_shift;
-  return {source, target};
+  return {
+      c.source_offsets[begin] + local + root_shift,
+      c.target_offsets[begin] + local + root_shift};
 }
 
-template <typename Ctx>
-TMOL_DEVICE_FUNC void copy_conformer_row(
-    Ctx const& c, int row, int root_shift) {
-  auto indices = conformer_row_lookup(c, row, root_shift);
-  auto source = indices.source, target = indices.target;
-  for (int component = 0; component < c.target_values.size(1); ++component)
-    c.target_values[target][component] = c.source_values[source][component];
-}
-
-template <template <Device> class Ops, Device D, typename Context, typename Ctx>
+template <template <Device> class Ops, Device D, class E, class C>
 void launch_copy_conformer_rows(
-    Context& context, Ctx c, int64_t n_rows, int root_shift) {
+    E& context, C c, int64_t n_rows, int root_shift) {
   LAUNCH_BOX_128;
   int count =
       score::common::checked_dispatch_size(n_rows, "conformer row copy");
   Ops<D>::template forall<launch_t>(
-      context, count, [=] TMOL_DEVICE_FUNC(int i) {
-        copy_conformer_row(c, i, root_shift);
+      context, count, [=] TMOL_DEVICE_FUNC(int row) {
+        auto const [source, target] = conformer_row_lookup(c, row, root_shift);
+        for (int component = 0; component < c.target_values.size(1);
+             ++component)
+          c.target_values[target][component] =
+              c.source_values[source][component];
       });
 }
 
@@ -256,8 +232,8 @@ struct ConformerRowIndexPlan {
   View<Int, 1> source_offsets, target_offsets, packed_offsets;
   View<int64_t, 2> indices;
 };
-template <template <Device> class Ops, Device D, typename Context, typename Ctx>
-void launch_conformer_row_indices(Context& context, Ctx c, int root_shift) {
+template <template <Device> class Ops, Device D, class E, class C>
+void launch_conformer_row_indices(E& context, C c, int root_shift) {
   LAUNCH_BOX_128;
   int n = score::common::checked_dispatch_size(
       c.indices.size(1), "conformer row indices");
@@ -320,9 +296,9 @@ struct ChiCorrectionIndexPlan {
 struct ChiCorrectionRows {
   int64_t destination, points[4];
 };
-template <typename Ctx>
+template <class C>
 TMOL_DEVICE_FUNC ChiCorrectionRows
-chi_correction_lookup(Ctx const& c, int index) {
+chi_correction_lookup(C const& c, int index) {
   int width = c.atoms.size(1), row = index / width, column = index % width;
   int atom = c.atoms[row][column];
   ChiCorrectionRows result{-1, {-1, -1, -1, -1}};
@@ -340,15 +316,12 @@ chi_correction_lookup(Ctx const& c, int index) {
 template <
     template <Device> class Ops,
     Device D,
-    typename Context,
-    typename Ctx,
-    typename Indices>
-void launch_chi_correction_indices(Context& context, Ctx c, Indices indices) {
-  LAUNCH_BOX_128;
-  int n = score::common::checked_dispatch_product(
-      c.atoms.size(0), c.atoms.size(1), "chi correction indices");
-  Ops<D>::template forall<launch_t>(
-      context, n, [=] TMOL_DEVICE_FUNC(int index) {
+    class E,
+    class C,
+    class Indices>
+void launch_chi_correction_indices(E& context, C c, Indices indices) {
+  for_each_chi_atom<Ops, D>(
+      context, c, "chi correction indices", [=] TMOL_DEVICE_FUNC(int index) {
         auto rows = chi_correction_lookup(c, index);
         indices[0][index] = rows.destination;
         for (int point = 0; point < 4; ++point)
@@ -357,43 +330,30 @@ void launch_chi_correction_indices(Context& context, Ctx c, Indices indices) {
       });
 }
 
-template <Device D, typename Real, typename Ctx>
-TMOL_DEVICE_FUNC void correct_chi_dof(Ctx const& c, int index) {
-  auto rows = chi_correction_lookup(c, index);
-  if (rows.destination < 0) return;
-  int row = index / c.atoms.size(1), column = index % c.atoms.size(1);
-  double xyz[4][3];
-  for (int point = 0; point < 4; ++point)
-    for (int component = 0; component < 3; ++component)
-      xyz[point][component] =
-          double(c.trial_coords[rows.points[point]][component]);
-  // Float32 reconstruction historically computes geometry in double and
-  // rounds the measured angle before forming its double-precision delta.
-  // Float64 reconstruction retains the measured double precision.
-  Real measured = Real(conformer_coordinate_dihedral(xyz));
-  double delta = double(c.chi[row][column]) - double(measured);
-  constexpr double pi = 3.14159265358979323846;
-  double wrapped = std::fmod(delta + pi, 2 * pi);
-  if (wrapped < 0) wrapped += 2 * pi;
-  delta = wrapped - pi;
-  auto destination = rows.destination / 9;
-  Real correction = Real(delta);
-  score::common::accumulate<D, Real>::add(c.dofs[destination][3], correction);
-}
+template <template <Device> class Ops, Device D, class T, class E, class C>
+void launch_correct_chi_dofs(E& context, C c) {
+  for_each_chi_atom<Ops, D>(
+      context, c, "conformer chi correction", [=] TMOL_DEVICE_FUNC(int index) {
+        auto rows = chi_correction_lookup(c, index);
+        if (rows.destination < 0) return;
+        int row = index / c.atoms.size(1), column = index % c.atoms.size(1);
+        double xyz[4][3];
+        for (int point = 0; point < 4; ++point)
+          for (int component = 0; component < 3; ++component)
+            xyz[point][component] =
+                double(c.trial_coords[rows.points[point]][component]);
+        // Float32 reconstruction historically computes geometry in double and
+        // rounds the measured angle before forming its double-precision delta.
+        // Float64 reconstruction retains the measured double precision.
+        T measured = T(conformer_coordinate_dihedral(xyz));
+        double delta = double(c.chi[row][column]) - double(measured);
+        constexpr double pi = 3.14159265358979323846;
+        double wrapped = std::fmod(delta + pi, 2 * pi);
+        if (wrapped < 0) wrapped += 2 * pi;
+        delta = wrapped - pi;
 
-template <
-    template <Device> class Ops,
-    Device D,
-    typename Real,
-    typename Context,
-    typename Ctx>
-void launch_correct_chi_dofs(Context& context, Ctx c) {
-  LAUNCH_BOX_128;
-  int count = score::common::checked_dispatch_product(
-      c.atoms.size(0), c.atoms.size(1), "conformer chi correction");
-  Ops<D>::template forall<launch_t>(
-      context, count, [=] TMOL_DEVICE_FUNC(int i) {
-        correct_chi_dof<D, Real>(c, i);
+        score::common::accumulate<D, T>::add(
+            c.dofs[rows.destination / 9][3], T(delta));
       });
 }
 
@@ -408,11 +368,11 @@ struct ChiCorrectionDerivatives {
 template <
     template <Device> class Ops,
     Device D,
-    typename Real,
+    class Real,
     bool Second,
-    typename Context,
-    typename Ctx>
-void launch_chi_correction_derivatives(Context& context, Ctx c) {
+    class E,
+    class C>
+void launch_chi_correction_derivatives(E& context, C c) {
   LAUNCH_BOX_128;
   int n = score::common::checked_dispatch_size(
       c.indices.size(1), "chi correction derivatives");
@@ -422,31 +382,23 @@ void launch_chi_correction_derivatives(Context& context, Ctx c) {
         if (destination < 0) return;
         using V = tmol::portable::Vec<double, 3>;
         using Geometry = score::common::dihedral_angle<double>;
-        V xyz[4], direction[4];
+        V xyz[4], d[4];
         for (int p = 0; p < 4; ++p)
           for (int k = 0; k < 3; ++k) {
             auto atom = c.indices[p + 1][index];
             xyz[p][k] = double(c.coords[atom][k]);
-            if constexpr (Second)
-              direction[p][k] = double(c.direction[atom][k]);
+            if constexpr (Second) d[p][k] = double(c.direction[atom][k]);
           }
         auto gradient = Geometry::V_dV(xyz[0], xyz[1], xyz[2], xyz[3]);
         V values[4] = {
             gradient.dV_dI, gradient.dV_dJ, gradient.dV_dK, gradient.dV_dL};
         if constexpr (Second) {
           double product = 0;
-          for (int p = 0; p < 4; ++p) product += values[p].dot(direction[p]);
+          for (int p = 0; p < 4; ++p) product += values[p].dot(d[p]);
           score::common::accumulate<D, Real>::add(
               c.grad_weights[destination / 9][destination % 9], Real(-product));
           auto hvp = Geometry::gradient_jvp(
-              xyz[0],
-              xyz[1],
-              xyz[2],
-              xyz[3],
-              direction[0],
-              direction[1],
-              direction[2],
-              direction[3]);
+              xyz[0], xyz[1], xyz[2], xyz[3], d[0], d[1], d[2], d[3]);
           values[0] = hvp.dI;
           values[1] = hvp.dJ;
           values[2] = hvp.dK;

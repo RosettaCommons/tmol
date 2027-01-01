@@ -1,13 +1,51 @@
 """Validate lookup names and coverage in the frontend scoring databases."""
 
+from concurrent.futures import ThreadPoolExecutor
 import itertools
 import time
-from concurrent.futures import ThreadPoolExecutor
 
 import attr
 
 from tmol_core.scoring.cartbonded import CROSS_RES_PREFIX
 from tmol_core.scoring.elec import count_pair_table, representative_mapping_for_block
+
+_CART_GROUPS = [
+    ("length_parameters", 2),
+    ("angle_parameters", 3),
+    ("torsion_parameters", 4),
+    ("improper_parameters", 4),
+    ("hxltorsion_parameters", 4),
+]
+
+# Centroid, virtual and connection placeholders.
+INERT_ATOMS = {"CEN", "NV", "Vrt", "CN"}
+
+# groups the kernel resolves by joining one residue's path to the partner's
+PATH_JOIN_GROUPS = {"length_parameters", "angle_parameters", "torsion_parameters"}
+
+
+def _cart_rows(cartbonded):
+    for res, params in cartbonded.residue_params.items():
+        for group, natoms in _CART_GROUPS:
+            for row in getattr(params, group):
+                if getattr(row, "K", None) == 0:  # Disulfide placeholders
+                    continue
+                atoms = [
+                    getattr(row, f"atm{i}")
+                    for i in range(1, natoms + 1)
+                    if getattr(row, f"atm{i}", None) is not None
+                ]
+                yield res, group, atoms
+
+
+def _bond_paths(database):
+    # The same covalent path is reachable in both directions.
+    return {
+        residue.name: {
+            (u, v) for a, b, *_ in residue.bonds for u, v in ((a, b), (b, a))
+        }
+        for residue in database.chemical.residues
+    }
 
 
 def test_concurrent_first_load_is_shared_per_database_class(api, default_database):
@@ -48,7 +86,6 @@ def test_hbond_mapper_arguments_and_lazy_defaults(api, default_database):
 
 def test_hbond_defs(default_database):
     db = default_database.scoring.hbond
-
     atom_types = {t.name: t for t in default_database.chemical.atom_types}
 
     # All donor types have unique names, every defined atom has a valid donor
@@ -56,7 +93,6 @@ def test_hbond_defs(default_database):
     # type is flagged as a donor.
     donor_types = {t.name: t for t in db.donor_type_params}
     assert len(donor_types) == len(db.donor_type_params), "donor types not unique."
-
     for dt in db.donor_type_params:
         assert dt.weight
 
@@ -87,11 +123,10 @@ def test_hbond_defs(default_database):
     assert len(poly_params) == len(db.polynomial_parameters)
 
     # Every set of pair parameters defines references defined donor/acceptor
-    # types and polynomal params
+    # types and polynomial params.
     for pair in db.pair_parameters:
         assert pair.donor_type in donor_types
         assert pair.acceptor_type in acceptor_types
-
         assert pair.AHdist in poly_params
         assert pair.cosAHD in poly_params
         assert pair.cosBAH in poly_params
@@ -116,36 +151,6 @@ def test_rama(default_database):
     assert rules <= tables
     symmetric = default_database.with_symmetric_gly().scoring.rama
     assert tables <= rules | {row.table_id for row in symmetric.rama_lookup}
-
-
-_CART_GROUPS = [
-    ("length_parameters", 2),
-    ("angle_parameters", 3),
-    ("torsion_parameters", 4),
-    ("improper_parameters", 4),
-    ("hxltorsion_parameters", 4),
-]
-
-# Centroid, virtual and connection placeholders.
-INERT_ATOMS = {"CEN", "NV", "Vrt", "CN"}
-
-
-def _cart_rows(cartbonded):
-    for res, params in cartbonded.residue_params.items():
-        for group, natoms in _CART_GROUPS:
-            for row in getattr(params, group):
-                if getattr(row, "K", None) == 0:  # Disulfide placeholders
-                    continue
-                atoms = [
-                    getattr(row, f"atm{i}")
-                    for i in range(1, natoms + 1)
-                    if getattr(row, f"atm{i}", None) is not None
-                ]
-                yield res, group, atoms
-
-
-# groups the kernel resolves by joining one residue's path to the partner's
-PATH_JOIN_GROUPS = {"length_parameters", "angle_parameters", "torsion_parameters"}
 
 
 def test_cross_marked_atoms_form_a_trailing_run(default_database):
@@ -182,16 +187,6 @@ def test_cross_marked_impropers_name_their_centre_locally(default_database):
                 continue
             assert sum(marked) == 1, f"{res} improper {atoms}: expected one cross atom"
             assert not marked[2], f"{res} improper {atoms}: centre must be local"
-
-
-def _bond_paths(database):
-    # The same covalent path is reachable in both directions.
-    return {
-        residue.name: {
-            (u, v) for a, b, *_ in residue.bonds for u, v in ((a, b), (b, a))
-        }
-        for residue in database.chemical.residues
-    }
 
 
 def test_residue_parameters_match_a_bonded_variant(default_database):

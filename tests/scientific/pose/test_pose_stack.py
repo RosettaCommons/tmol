@@ -16,8 +16,48 @@ def ragged(api, ubq_pdb, device):
     return ragged_ubiquitin(api, ubq_pdb, device)
 
 
+@pytest.fixture
+def irregular_poses(api, device, ubiquitin):
+    poses = [ubiquitin(end) for end in range(20, 24)]
+    return poses, api.PoseStackBuilder.from_poses(poses, device=device)
+
+
 def test_n_poses(ragged):
     assert ragged.n_poses == 2
+
+
+def test_max_n_blocks(ragged):
+    assert ragged.max_n_blocks == 60
+
+
+def test_max_n_atoms(ragged):
+    assert ragged.max_n_atoms == ragged.packed_block_types.max_n_atoms
+
+
+def test_max_n_block_atoms(ragged):
+    assert ragged.max_n_block_atoms == ragged.packed_block_types.max_n_atoms
+
+
+def test_max_n_pose_atoms(ragged):
+    blocks = ragged.packed_block_types.active_block_types
+    types = to_numpy(ragged.block_type_ind)[1]
+    assert ragged.max_n_pose_atoms == sum(blocks[i].n_atoms for i in types)
+
+
+def test_n_ats_per_pose_block(ragged):
+    blocks = ragged.packed_block_types.active_block_types
+    types = to_numpy(ragged.block_type_ind)
+    expected = [[blocks[i].n_atoms if i >= 0 else 0 for i in row] for row in types]
+    np.testing.assert_array_equal(to_numpy(ragged.n_ats_per_block), expected)
+
+
+def test_real_atoms(ragged):
+    counts = to_numpy(ragged.n_ats_per_block).sum(axis=1)
+    np.testing.assert_array_equal(
+        to_numpy(ragged.real_atoms),
+        np.arange(ragged.max_n_pose_atoms) < counts[:, None],
+        strict=True,
+    )
 
 
 def test_dense_host_distances_refresh_after_edit(ragged, backend):
@@ -72,37 +112,6 @@ def test_derived_indices_follow_in_place_edits(api, device, backend):
             )
 
 
-def test_max_n_blocks(ragged):
-    assert ragged.max_n_blocks == 60
-
-
-def test_max_n_atoms(ragged):
-    assert ragged.max_n_atoms == ragged.packed_block_types.max_n_atoms
-
-
-def test_max_n_block_atoms(ragged):
-    assert ragged.max_n_block_atoms == ragged.packed_block_types.max_n_atoms
-
-
-def test_max_n_pose_atoms(ragged):
-    blocks = ragged.packed_block_types.active_block_types
-    types = to_numpy(ragged.block_type_ind)[1]
-    assert ragged.max_n_pose_atoms == sum(blocks[i].n_atoms for i in types)
-
-
-def test_n_ats_per_pose_block(ragged):
-    blocks = ragged.packed_block_types.active_block_types
-    types = to_numpy(ragged.block_type_ind)
-    expected = [[blocks[i].n_atoms if i >= 0 else 0 for i in row] for row in types]
-    np.testing.assert_array_equal(to_numpy(ragged.n_ats_per_block), expected)
-
-
-def test_real_atoms(ragged):
-    counts = to_numpy(ragged.n_ats_per_block).sum(axis=1)
-    expected = np.arange(ragged.max_n_pose_atoms) < counts[:, None]
-    np.testing.assert_array_equal(to_numpy(ragged.real_atoms), expected, strict=True)
-
-
 def test_real_atoms_tracks_palette_counts(ragged, monkeypatch, backend):
     pbt = ragged.packed_block_types
     before = ragged.real_atoms
@@ -130,29 +139,22 @@ def test_expand_coords(ragged, backend, dtype):
         strict=True,
     )
 
-    def expand(x):
-        return ragged.replace(coords=x).expand_coords()[0]
-
     with backend.double_precision():
         x = backend.array(coords)
         _, mask = ragged.replace(coords=x).expand_coords()
-        values, grad = backend.scorer_value_and_grad(expand, x)
+        values, grad = backend.scorer_value_and_grad(
+            lambda c: ragged.replace(coords=c).expand_coords()[0], x
+        )
     np.testing.assert_array_equal(values, expanded, strict=True)
     np.testing.assert_array_equal(to_numpy(mask), real, strict=True)
     expected = np.broadcast_to(to_numpy(ragged.real_atoms)[..., None], coords.shape)
     np.testing.assert_array_equal(grad, expected.astype(dtype), strict=True)
 
 
-@pytest.fixture
-def irregular_poses(api, device, ubiquitin):
-    poses = [ubiquitin(end) for end in range(20, 24)]
-    return poses, api.PoseStackBuilder.from_poses(poses, device=device)
-
-
 def test_pdb_info_split(irregular_poses):
     poses, batch = irregular_poses
     for i, original in enumerate(poses):
-        split = batch.pdb_info.split(i)
+        pdb_split = batch.pdb_info.split(i)
         for name, length in (
             ("residue_labels", "max_n_blocks"),
             ("residue_insertion_codes", "max_n_blocks"),
@@ -160,7 +162,7 @@ def test_pdb_info_split(irregular_poses):
             ("atom_occupancy", "max_n_pose_atoms"),
             ("atom_b_factor", "max_n_pose_atoms"),
         ):
-            field = getattr(split, name)
+            field = getattr(pdb_split, name)
             assert field.shape == (1, getattr(batch, length))
             np.testing.assert_equal(
                 getattr(original.pdb_info, name), field[:, : getattr(original, length)]
@@ -239,23 +241,20 @@ def test_pose_constructor_preserves_supplied_index_views(api, backend, ragged):
 @pytest.mark.jax_only
 def test_wide_index_views_preserve_precision_across_contexts(backend, ragged):
     pose = ragged.replace()
+    names = (
+        "block_type_ind64",
+        "block_coord_offset64",
+        "inter_residue_connections64",
+        "chain_id64",
+    )
     with backend.module.enable_x64(False):
-        views = {
-            name: getattr(pose, name)
-            for name in (
-                "block_type_ind64",
-                "block_coord_offset64",
-                "inter_residue_connections64",
-                "chain_id64",
-            )
-        }
+        views = {name: getattr(pose, name) for name in names}
         assert not backend.module.config.x64_enabled
     with backend.double_precision():
         fresh = pose.replace()
         for name, view in views.items():
-            assert view.dtype == np.int64
+            assert view.dtype == np.int64 and view is getattr(pose, name)
             backend.assert_close(view, getattr(fresh, name))
-            assert view is getattr(pose, name)
 
 
 def test_packed_types_preserve_explicit_residue_metadata(api, backend, pbt):
@@ -280,10 +279,9 @@ def test_packed_types_preserve_explicit_residue_metadata(api, backend, pbt):
     source.clear()
     if backend.framework == "jax":
         copied = backend.module.tree.map(lambda x: x, copied)
-    assert copied.n_types == pbt.n_types
+    assert copied.n_types == pbt.n_types and copied.n_atoms is pbt.n_atoms
     assert copied.restype_set is pbt.restype_set
     assert copied.restype_index is pbt.restype_index
-    assert copied.n_atoms is pbt.n_atoms
     on_cpu = copied.to("cpu")
     assert on_cpu.restype_index is pbt.restype_index
     assert on_cpu.restype_set is pbt.restype_set
@@ -293,15 +291,15 @@ def test_packed_types_preserve_explicit_residue_metadata(api, backend, pbt):
 def test_packed_types_keep_the_original_order(api, default_restype_set, device):
     types = default_restype_set
     first, second, other = types.residue_types[:3]
-    source = [first, second]
+    ordered = [first, second]
     packed = api.PackedBlockTypes.from_restype_list(
-        types.chem_db, types, source, device=device
+        types.chem_db, types, ordered, device=device
     )
-    source[:] = [second, first, other]
+    ordered[:] = [second, first, other]
     assert packed.n_types == packed.n_atoms.shape[0] == 2
     assert packed.active_block_types[0] is first
     assert packed.restype_index.tolist() == [first.name, second.name]
-    np.testing.assert_array_equal(packed.inds_for_restypes(source), [1, 0, -1])
+    np.testing.assert_array_equal(packed.inds_for_restypes(ordered), [1, 0, -1])
 
 
 def test_packed_types_reject_ambiguous_lookup(api, default_restype_set, device):
@@ -309,39 +307,40 @@ def test_packed_types_reject_ambiguous_lookup(api, default_restype_set, device):
 
     types = default_restype_set
     first = types.residue_types[0]
-    packed = api.PackedBlockTypes.from_restype_list(
+    dup = api.PackedBlockTypes.from_restype_list(
         types.chem_db, types, [first, first], device=device
     )
     with pytest.raises(InvalidIndexError):
-        packed.inds_for_restypes([first])
+        dup.inds_for_restypes([first])
 
 
 def test_determine_real_atoms(pbt):
     counts = np.array([bt.n_atoms for bt in pbt.active_block_types])
-    expected = np.arange(pbt.max_n_atoms) < counts[:, None]
-    np.testing.assert_array_equal(to_numpy(pbt.atom_is_real), expected, strict=True)
+    np.testing.assert_array_equal(
+        to_numpy(pbt.atom_is_real),
+        np.arange(pbt.max_n_atoms) < counts[:, None],
+        strict=True,
+    )
 
 
 def test_packed_residue_type_atoms_downstream_of_conn(pbt, device):
     types = pbt.active_block_types
     assert pbt.atom_downstream_of_conn.device == device
-    actual = to_numpy(pbt.atom_downstream_of_conn)
-    assert actual.shape == (
+    downstream = to_numpy(pbt.atom_downstream_of_conn)
+    assert downstream.shape == (
         pbt.n_types,
         max(len(bt.connections) for bt in types),
         pbt.max_n_atoms,
     )
-    for row, bt in zip(actual, types, strict=True):
+    for row, bt in zip(downstream, types, strict=True):
         np.testing.assert_array_equal(
             row[: len(bt.connections), : bt.n_atoms], bt.atom_downstream_of_conn
         )
 
 
 def test_packed_block_types_ordered_torsions(pbt, device):
-    assert pbt.n_torsions.device == device
-    assert pbt.torsion_uaids.device == device
-    torsions = to_numpy(pbt.torsion_uaids)
-    real = to_numpy(pbt.torsion_is_real)
+    assert pbt.n_torsions.device == device and pbt.torsion_uaids.device == device
+    torsions, real = to_numpy(pbt.torsion_uaids), to_numpy(pbt.torsion_is_real)
     for i, bt in enumerate(pbt.active_block_types):
         n = len(bt.ordered_torsions)
         np.testing.assert_array_equal(torsions[i, :n], bt.ordered_torsions)
@@ -359,6 +358,7 @@ def test_packed_block_types_device(
         types.residue_types,
         device=get_runtime().device_kind(device),
     )
+    assert pbt.device == device
     for name in (
         "atom_is_real",
         "atom_is_hydrogen",
@@ -377,7 +377,6 @@ def test_packed_block_types_device(
         "up_conn_inds",
     ):
         assert getattr(pbt, name).device == device, name
-    assert pbt.device == device
 
 
 def test_residue_types_beyond_the_kernel_connection_capacity_are_refused(
@@ -413,15 +412,12 @@ def test_repeat_pose_stack_matches_builder(ragged, api, backend):
 
 
 def test_select_blocks_keeps_selected_atoms_and_clears_dropped_links(
-    ragged,
-    api,
-    backend,
+    ragged, api, backend
 ):
     single = ragged.split(0)
     blocks = [3, 4, 9]
     selected = api.pose.select_blocks(single, blocks)
     assert selected.max_n_blocks == 3
-
     for new, old in enumerate(blocks):
         n_atoms = single.block_type(0, old).n_atoms
         old_start = int(single.block_coord_offset64[0, old])
@@ -430,13 +426,10 @@ def test_select_blocks_keeps_selected_atoms_and_clears_dropped_links(
             selected.coords[0, new_start : new_start + n_atoms],
             single.coords[0, old_start : old_start + n_atoms],
         )
-
     partners = to_numpy(selected.inter_residue_connections64)[0, :, :, 0]
-    # blocks 3 and 4 stay bonded to each other; the link 4-5 and 9's links go away
     assert set(partners.flatten().tolist()) <= {-1, 0, 1}
     assert (partners[0] == 1).any() and (partners[1] == 0).any()
     assert (partners[2] == -1).all()
-
     np.testing.assert_array_equal(
         selected.pdb_info.residue_labels[0], single.pdb_info.residue_labels[0, blocks]
     )
@@ -454,7 +447,6 @@ def test_select_then_replace_poses_round_trips(ragged, api, backend):
     subset = api.pose.select_poses(stack, poses)
     assert subset.n_poses == 2
     backend.assert_close(subset.coords, stack.coords[poses])
-
     edited = subset.coords + 10.0
     merged = api.pose.replace_poses(stack, poses, subset.replace(coords=edited))
     backend.assert_close(merged.coords[poses], edited)

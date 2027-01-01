@@ -6,10 +6,7 @@
 #include <tmol/utility/tensor/TensorPack.h>
 #include <tmol/utility/tensor/context_manager.hh>
 
-namespace tmol {
-namespace score {
-namespace gridscore {
-namespace potentials {
+namespace tmol::score::gridscore::potentials {
 
 template <typename Real>
 struct GridBuildLKWeights {
@@ -59,7 +56,4 @@ struct GridBuildDispatch {
       TView<Real, 1, D> elec);  // [voxel]
 };
 
-}  // namespace potentials
-}  // namespace gridscore
-}  // namespace score
-}  // namespace tmol
+}  // namespace tmol::score::gridscore::potentials

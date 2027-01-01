@@ -19,16 +19,29 @@ using namespace tmol::score::gridscore::potentials;
 typedef GridScoreAtomsCtxT<tmol::portable::MetalView, float, int64_t> AtomsCtx;
 
 // One thread per (pose, grid-scored atom).
-kernel void grid_score_atoms_f32(
-    device const int64_t* meta [[buffer(0)]],
-      TMOL_MPS_BIND_13,
-    uint index [[thread_position_in_grid]]) {
+template <bool NeedGrad>
+inline void score_atom(
+    device void* const* ptrs, device const int64_t* meta, uint index) {
   static_assert(
       AtomsCtx::n_views == 13,
       "buffer bindings here must cover every view visit_views enumerates");
-  device void* ptrs[13] = {TMOL_MPS_PTRS_13};
   AtomsCtx ctx = tmol::score::common::mps_build_ctx<AtomsCtx>(ptrs, meta);
   // The grid is rounded up to whole threadgroups; drop the tail.
-  if (int(index) >= ctx.n_items) return;
-  grid_score_atom_body<tmol::Device::MPS, float, int64_t>(ctx, int(index));
+  if (index >= uint(ctx.n_items)) return;
+  grid_score_atom_body<tmol::Device::MPS, float, int64_t, AtomsCtx, NeedGrad>(
+      ctx, int(index));
+}
+
+kernel void grid_score_atoms_f32(
+    device const int64_t* meta [[buffer(0)]], TMOL_MPS_BIND_13,
+    uint index [[thread_position_in_grid]]) {
+  device void* ptrs[13] = {TMOL_MPS_PTRS_13};
+  score_atom<true>(ptrs, meta, index);
+}
+
+kernel void grid_score_atoms_energy_f32(
+    device const int64_t* meta [[buffer(0)]], TMOL_MPS_BIND_13,
+    uint index [[thread_position_in_grid]]) {
+  device void* ptrs[13] = {TMOL_MPS_PTRS_13};
+  score_atom<false>(ptrs, meta, index);
 }

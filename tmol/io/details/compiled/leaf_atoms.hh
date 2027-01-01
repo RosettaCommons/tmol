@@ -5,22 +5,15 @@
 #include <tmol/utility/tensor/TensorAccessor.h>
 #include <tmol/score/common/uaid_util.hh>
 
-namespace tmol {
-namespace io {
-namespace details {
-namespace compiled {
+namespace tmol::io::details::compiled {
 
 using tmol::portable::Vec;
 
 template <typename Int, typename Real, tmol::Device Dev>
 struct select_leaf_ancestors {
   struct anc_and_geom {
-    Int anc0;
-    Int anc1;
-    Int anc2;
-    Real D;
-    Real theta;
-    Real phi;
+    Int anc0, anc1, anc2;
+    Real D, theta, phi;
     // built from the primary (rather than the backup) ancestors
     bool primary;
 
@@ -67,7 +60,4 @@ struct select_leaf_ancestors {
   }
 };
 
-}  // namespace compiled
-}  // namespace details
-}  // namespace io
-}  // namespace tmol
+}  // namespace tmol::io::details::compiled

@@ -9,7 +9,7 @@ from itertools import batched, groupby
 import jax
 import numpy as np
 
-from tmol_jax.score._native import cfunc, native_symbol
+from tmol_jax.score._native import _NATIVE_DTYPES, cfunc, native_symbol
 
 _CAPSULE_NAME = b"dltensor"
 _P_VOID = ctypes.POINTER(ctypes.c_void_p)
@@ -73,49 +73,19 @@ _DLManagedTensor._fields_ = [
     ("deleter", _DELETER_FN),
 ]
 
-_DTYPE_CODE = {
-    np.dtype(np.float32): 0,
-    np.dtype(np.float64): 1,
-    np.dtype(np.int32): 2,
-    np.dtype(np.int64): 3,
-    np.dtype(np.int8): 4,
-    np.dtype(np.uint8): 5,
-    np.dtype(np.bool_): 6,
-}
-
+_DTYPE_CODE = {np.dtype(name): i for i, name in enumerate(_NATIVE_DTYPES)}
+_BUFFERS = (_P_VOID, _C_I32, _P_VOID)
+_FFI_METADATA = (_P_I32, _P_I32, _P_I64, _P_I32, _P_I32, _C_I32)
+_FFI_BUFFERS = (_P_VOID, _C_I32, *_FFI_METADATA, _P_VOID)
+_ATTRIBUTES = (ctypes.POINTER(_C_CHARP), _P_I32, _P_I64, _P_F64, _P_I32, _P_I32, _C_I32)
 _SIGNATURES = {
-    "tmol_dlpack_build_ig": (_P_VOID, _C_I32, _P_VOID, _C_I64, _C_I64, _C_I64),
-    "tmol_dlpack_stream_ig": (_C_I64, _P_VOID, _C_I32, _P_VOID, _P_I64, _C_I64),
-    "tmol_dlpack_anneal": (_P_VOID, _C_I32, _P_VOID, _C_I64, _C_I64, _C_I64, _C_I64),
-    "tmol_dlpack_rotamer_candidates": (
-        _C_I64,
-        _P_VOID,
-        _C_I32,
-        _P_VOID,
-        _P_I64,
-        _P_F64,
-    ),
-    "tmol_dlpack_combine_channels": (_P_VOID, _C_I32, _P_VOID, _C_I32, _P_I32, _P_F64),
-    "tmol_dlpack_index_rows": (_C_I32, _P_VOID, _C_I32, _P_VOID, _C_I64, _C_I64),
-    "tmol_dlpack_call_ffi": (
-        _C_VOID,
-        _P_VOID,
-        _C_I32,
-        _P_I32,
-        _P_I32,
-        _P_I64,
-        _P_I32,
-        _P_I32,
-        _C_I32,
-        _P_VOID,
-        ctypes.POINTER(_C_CHARP),
-        _P_I32,
-        _P_I64,
-        _P_F64,
-        _P_I32,
-        _P_I32,
-        _C_I32,
-    ),
+    "tmol_dlpack_build_ig": (*_BUFFERS, _C_I64, _C_I64, _C_I64),
+    "tmol_dlpack_stream_ig": (_C_I64, *_BUFFERS, _P_I64, _C_I64),
+    "tmol_dlpack_anneal": (*_BUFFERS, _C_I64, _C_I64, _C_I64, _C_I64),
+    "tmol_dlpack_rotamer_candidates": (_C_I64, *_BUFFERS, _P_I64, _P_F64),
+    "tmol_dlpack_combine_channels": (*_BUFFERS, _C_I32, _P_I32, _P_F64),
+    "tmol_dlpack_index_rows": (_C_I32, *_BUFFERS, _C_I64, _C_I64),
+    "tmol_dlpack_call_ffi": (_C_VOID, *_FFI_BUFFERS, *_ATTRIBUTES),
 }
 
 
@@ -216,24 +186,24 @@ def _invoke(
     return tuple(results)
 
 
+def _eager(name, inputs, count, *args, op=None, platform=None):
+    prefix = () if op is None else (int(op),)
+    return _invoke(
+        f"tmol_dlpack_{name}",
+        inputs,
+        count,
+        lambda *buffers: (*prefix, *buffers, *args),
+        platform=platform,
+    )
+
+
 def dlpack_build_ig(inputs, *, bump_check: bool, chunk_size: int):
     # Export i64 buffers as uint8[..., 8] so read_i64 works under x64=False and x64=True.
-    return _invoke(
-        "tmol_dlpack_build_ig",
-        inputs,
-        15,
-        lambda ip, n, op: (ip, n, op, int(bool(bump_check)), int(chunk_size), 1),
-    )
+    return _eager("build_ig", inputs, 15, int(bool(bump_check)), int(chunk_size), 1)
 
 
 def dlpack_stream_ig(op: int, inputs, *, n_outputs: int, iattrs=()):
-    i_arr = _c_arr(_C_I64, iattrs)
-    return _invoke(
-        "tmol_dlpack_stream_ig",
-        inputs,
-        n_outputs,
-        lambda ip, n, out: (int(op), ip, n, out, i_arr, 1),
-    )
+    return _eager("stream_ig", inputs, n_outputs, _c_arr(_C_I64, iattrs), 1, op=op)
 
 
 def dlpack_anneal(
@@ -245,31 +215,13 @@ def dlpack_anneal(
     n_trajectories: int,
     threads: int = 1,
 ):
-    return _invoke(
-        "tmol_dlpack_anneal",
-        inputs,
-        2,
-        lambda ip, n, op: (
-            ip,
-            n,
-            op,
-            int(chunk_size),
-            int(max_rotamers),
-            int(n_trajectories),
-            int(threads),
-        ),
-        platform=platform,
-    )
+    args = map(int, (chunk_size, max_rotamers, n_trajectories, threads))
+    return _eager("anneal", inputs, 2, *args, platform=platform)
 
 
 def dlpack_rotamer_candidates(op: int, inputs, *, n_outputs: int, iattrs=(), fattrs=()):
     i_arr, f_arr = _c_arr(_C_I64, iattrs), _c_arr(ctypes.c_double, fattrs)
-    return _invoke(
-        "tmol_dlpack_rotamer_candidates",
-        inputs,
-        n_outputs,
-        lambda ip, n, out: (int(op), ip, n, out, i_arr, f_arr),
-    )
+    return _eager("rotamer_candidates", inputs, n_outputs, i_arr, f_arr, op=op)
 
 
 @lru_cache(maxsize=128)
@@ -309,10 +261,11 @@ def dlpack_call_ffi(
 
     attrs = attrs or {}
     n_attrs = len(attrs)
-    a_names = (_C_CHARP * max(n_attrs, 1))()
-    a_kinds = (_C_I32 * max(n_attrs, 1))()
-    a_i64 = (_C_I64 * max(n_attrs, 1))()
-    a_f64 = (ctypes.c_double * max(n_attrs, 1))()
+    scalars = tuple(
+        (ctype * max(n_attrs, 1))()
+        for ctype in (_C_CHARP, _C_I32, _C_I64, ctypes.c_double)
+    )
+    a_names, a_kinds, a_i64, a_f64 = scalars
     i32_flat, i32_offs = [], [0] * (n_attrs + 1)
     for i, (k, v) in enumerate(attrs.items()):
         a_names[i] = k.encode("utf-8")
@@ -340,10 +293,7 @@ def dlpack_call_ffi(
             n,
             *metadata,
             op,
-            a_names,
-            a_kinds,
-            a_i64,
-            a_f64,
+            *scalars,
             i32_arr_c,
             i32_offs_c,
             n_attrs,
@@ -359,21 +309,12 @@ def dlpack_combine_channels(values, sel_idx, weights, accum=None):
         raise ValueError("each selected channel requires one weight")
     sel_c = _c_arr(_C_I32, [int(i) for i in sel_idx])
     w_c = _c_arr(ctypes.c_double, [float(w) for w in weights])
-    return _invoke(
-        "tmol_dlpack_combine_channels",
-        (values,) if accum is None else (values, accum),
-        1,
-        lambda ip, n, op: (ip, n, op, len(sel_idx), sel_c, w_c),
-    )[0]
+    inputs = (values,) if accum is None else (values, accum)
+    return _eager("combine_channels", inputs, 1, len(sel_idx), sel_c, w_c)[0]
 
 
 def _index_rows(mode: int, inputs, p0: int = 0, p1: int = 0):
-    return _invoke(
-        "tmol_dlpack_index_rows",
-        inputs,
-        1,
-        lambda ip, n, op: (mode, ip, n, op, int(p0), int(p1)),
-    )[0]
+    return _eager("index_rows", inputs, 1, int(p0), int(p1), op=mode)[0]
 
 
 def dlpack_gather_rows(src, idx, *, leading_zero: bool = False):
@@ -382,7 +323,7 @@ def dlpack_gather_rows(src, idx, *, leading_zero: bool = False):
 
 
 def dlpack_scatter_rows(src, dst_idx, out_rows: int, *, src_offset: int = 0):
-    """Zero-compile row scatter: out[dst_idx[i]] = src[i + src_offset]."""
+    """Scatter src[i + src_offset] to distinct, in-bounds dst_idx[i] rows."""
     return _index_rows(1, (src, dst_idx), out_rows, src_offset)
 
 

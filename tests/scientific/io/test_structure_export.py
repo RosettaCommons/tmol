@@ -5,6 +5,7 @@ import pytest
 
 from tests.data import data_path
 from tests.scientific.pose import block_type_names
+from tests.scientific.score import pdb_pose
 from tmol_core.io import atom_array_from_file, file_from_atom_array
 from tmol_core.io.chain_deduction import chain_indices_for_pose
 from tmol_core.io.structure_context import RESIDUE_ANNOTATIONS
@@ -18,8 +19,11 @@ def _export(api, build_pose, path):
         prepare_ligands=True,
         return_context=True,
     )
-    atoms = api.atom_array_from_pose_stack(pose, context.canonical_ordering)
-    return pose, context, atoms
+    return (
+        pose,
+        context,
+        api.atom_array_from_pose_stack(pose, context.canonical_ordering),
+    )
 
 
 def _assert_same_connections(rebuilt, original):
@@ -28,6 +32,23 @@ def _assert_same_connections(rebuilt, original):
         to_numpy(original.inter_residue_connections64),
         strict=True,
     )
+
+
+def _residue_key(array, i):
+    return (array.chain_id[i], array.res_id[i], array.ins_code[i])
+
+
+def _heavy_atom_mask(pose):
+    pbt = pose.packed_block_types
+    element = {at.name: at.element for at in pbt.chem_db.atom_types}
+    mask = np.zeros(pose.coords.shape[:2], dtype=bool)
+    types, offsets = to_numpy(pose.block_type_ind), to_numpy(pose.block_coord_offset)
+    for p, block in zip(*np.nonzero(types >= 0)):
+        bt = pbt.active_block_types[types[p, block]]
+        offset = offsets[p, block]
+        for i, atom in enumerate(bt.atoms):
+            mask[p, offset + i] = element[atom.atom_type] not in ("H", "Vr")
+    return mask
 
 
 @pytest.mark.parametrize(
@@ -41,7 +62,6 @@ def _assert_same_connections(rebuilt, original):
     ids=lambda p: p[1].split(".")[0],
 )
 def test_export_rebuilds_the_pose_exactly(api, build_pose, path):
-    """An exported structure carries every bond its pose needs to be rebuilt."""
     pose, context, exported = _export(api, build_pose, path)
     rebuilt = build_pose(exported, context=context)
     np.testing.assert_array_equal(
@@ -63,10 +83,6 @@ ANNOTATED_INPUTS = pytest.mark.parametrize(
     [("cif", "1BL8.cif"), ("cif", "155c__1__1.A__1.B.cif")],
     ids=["1bl8_ions", "155c_heme"],
 )
-
-
-def _residue_key(array, i):
-    return (array.chain_id[i], array.res_id[i], array.ins_code[i])
 
 
 @ANNOTATED_INPUTS
@@ -95,9 +111,7 @@ def test_export_keeps_the_input_residue_annotations(api, build_pose, device, pat
 def test_export_without_is_polymer_takes_it_from_block_types(api, build_pose, path):
     """An input without is_polymer exports each atom's from its block type."""
     structure = atom_array_from_file(data_path(*path))
-
-    # a HETATM cap bonded into its chain, such as ACE, is a polymer block type
-    expected = {
+    expected_poly = {
         _residue_key(structure, i): structure.is_polymer[i]
         for i in range(structure.array_length())
     }
@@ -107,22 +121,8 @@ def test_export_without_is_polymer_takes_it_from_block_types(api, build_pose, pa
     exported = api.atom_array_from_pose_stack(pose, context.canonical_ordering)
     assert "chain_type" not in exported.get_annotation_categories()
     for i in range(exported.array_length()):
-        assert exported.is_polymer[i] == expected[_residue_key(exported, i)]
+        assert exported.is_polymer[i] == expected_poly[_residue_key(exported, i)]
     assert exported.is_polymer.any() and not exported.is_polymer.all()
-
-
-def _heavy_atom_mask(pose):
-    pbt = pose.packed_block_types
-    element = {at.name: at.element for at in pbt.chem_db.atom_types}
-    mask = np.zeros(pose.coords.shape[:2], dtype=bool)
-    types = to_numpy(pose.block_type_ind)
-    offsets = to_numpy(pose.block_coord_offset)
-    for p, block in zip(*np.nonzero(types >= 0)):
-        bt = pbt.active_block_types[types[p, block]]
-        offset = offsets[p, block]
-        for i, atom in enumerate(bt.atoms):
-            mask[p, offset + i] = element[atom.atom_type] not in ("H", "Vr")
-    return mask
 
 
 @pytest.mark.parametrize("route", ["memory", "cif"])
@@ -145,7 +145,6 @@ def _heavy_atom_mask(pose):
 )
 @pytest.mark.filterwarnings("ignore:Renumbering chain")
 def test_export_rebuilds_without_its_context(api, build_pose, path, route, tmp_path):
-    """An exported structure alone carries the chemistry to rebuild its pose."""
     pose, _, exported = _export(api, build_pose, path)
     if route == "cif":
         exported = atom_array_from_file(
@@ -171,8 +170,7 @@ def test_export_preserves_halide_formal_charges_across_pdb_roundtrip(
 ):
     """Exported formal charges allow monatomic halide ions to survive PDB round-trips."""
     pose, _, exported = _export(api, build_pose, ("cif", "184l__1__1.A__1.E.cif"))
-    cl = exported[exported.res_name == "CL"]
-    assert cl.charge.tolist() == [-1, -1]
+    assert exported[exported.res_name == "CL"].charge.tolist() == [-1, -1]
     reloaded = atom_array_from_file(
         file_from_atom_array(exported, tmp_path / "184l.pdb")
     )
@@ -187,28 +185,29 @@ def test_export_cif_preserves_neutral_and_charged_residue_formal_charges(
 ):
     """Exported CIF/PDB preserves neutral backbone N and charged aromatic HIS rings."""
     pose = api.extended_pose_stack_from_sequences(["AAA"], device=device)
-    exported = api.atom_array_from_pose_stack(pose)
     reloaded = atom_array_from_file(
-        file_from_atom_array(exported, file_format=file_format),
+        file_from_atom_array(
+            api.atom_array_from_pose_stack(pose), file_format=file_format
+        ),
         file_format=file_format,
     )
-    n_charges = reloaded.charge[reloaded.atom_name == "N"].tolist()
-    oxt_charges = reloaded.charge[reloaded.atom_name == "OXT"].tolist()
-    assert n_charges == [1, 0, 0]
-    assert oxt_charges == [-1]
+    assert reloaded.charge[reloaded.atom_name == "N"].tolist() == [1, 0, 0]
+    assert reloaded.charge[reloaded.atom_name == "OXT"].tolist() == [-1]
     assert int(reloaded.charge.sum()) == 0
 
-    his_pose = api.extended_pose_stack_from_sequences(
-        ["AX[HIS_POS]X[HIS_DEP]A"], device=device
+    his_exported = api.atom_array_from_pose_stack(
+        api.extended_pose_stack_from_sequences(
+            ["AX[HIS_POS]X[HIS_DEP]A"], device=device
+        )
     )
-    his_exported = api.atom_array_from_pose_stack(his_pose)
     his_reloaded = atom_array_from_file(
         file_from_atom_array(his_exported, file_format=file_format),
         file_format=file_format,
     )
     for atoms in (his_exported, his_reloaded):
-        by_res = [int(atoms.charge[atoms.res_id == rid].sum()) for rid in (1, 2, 3, 4)]
-        assert by_res == [1, 1, -1, -1]
+        assert [
+            int(atoms.charge[atoms.res_id == rid].sum()) for rid in (1, 2, 3, 4)
+        ] == [1, 1, -1, -1]
 
 
 @pytest.mark.parametrize(
@@ -219,7 +218,6 @@ def test_export_cif_preserves_neutral_and_charged_residue_formal_charges(
 def test_export_preserves_ambiguous_carbon_formal_charge(
     api, build_pose, smiles, expected_charge, expected_smiles
 ):
-    """Carbocation and carbanion ligands keep their declared formal charge on export."""
     biotite_struc = pytest.importorskip("biotite.structure")
     Chem = pytest.importorskip("rdkit.Chem")
     AllChem = pytest.importorskip("rdkit.Chem.AllChem")
@@ -227,18 +225,18 @@ def test_export_preserves_ambiguous_carbon_formal_charge(
 
     mol = Chem.AddHs(Chem.MolFromSmiles(smiles))
     AllChem.EmbedMolecule(mol, randomSeed=1)
-    conf = mol.GetConformer()
-    n_atoms = mol.GetNumAtoms()
+    conf, n_atoms = mol.GetConformer(), mol.GetNumAtoms()
     atoms = biotite_struc.AtomArray(n_atoms)
-    atoms.chain_id[:] = "L"
-    atoms.res_id[:] = 1
-    atoms.res_name[:] = "LIG"
-    atoms.hetero[:] = True
+    atoms.chain_id[:], atoms.res_id[:], atoms.res_name[:], atoms.hetero[:] = (
+        "L",
+        1,
+        "LIG",
+        True,
+    )
     charges = np.zeros(n_atoms, dtype=np.int8)
     for i, atom in enumerate(mol.GetAtoms()):
         symbol = atom.GetSymbol()
-        atoms.element[i] = symbol
-        atoms.atom_name[i] = f"{symbol}{i + 1}"
+        atoms.element[i], atoms.atom_name[i] = symbol, f"{symbol}{i + 1}"
         atoms.coord[i] = list(conf.GetAtomPosition(i))
         charges[i] = atom.GetFormalCharge()
     atoms.set_annotation("charge", charges)
@@ -270,14 +268,14 @@ def test_export_preserves_ambiguous_carbon_formal_charge(
     assert (
         smiles_from_block_type(bt, pose.packed_block_types.chem_db) == expected_smiles
     )
-
     exported = api.atom_array_from_pose_stack(pose)
     reloaded = atom_array_from_file(
         file_from_atom_array(exported, file_format="cif"), file_format="cif"
     )
     for structure in (exported, reloaded):
-        c1_charge = structure.charge[structure.atom_name == "C1"].tolist()
-        assert c1_charge == [expected_charge]
+        assert structure.charge[structure.atom_name == "C1"].tolist() == [
+            expected_charge
+        ]
         assert int(structure.charge.sum()) == expected_charge
 
 
@@ -286,8 +284,6 @@ def _atoms(pdb):
 
 
 def test_atom_records_from_pose_stack_1(ubq_pdb, backend):
-    from tests.scientific.score import pdb_pose
-
     pose = pdb_pose(backend, ubq_pdb)
     assert _atoms(backend.pdb_text(pose)) == _atoms(ubq_pdb)
 
@@ -306,12 +302,9 @@ def test_atom_records_from_pose_stack_2(ubq_pdb, api, device, backend):
     pdb = backend.pdb_text(api.PoseStackBuilder.from_poses(poses, device=device))
     assert _atoms(pdb) == 220
     if backend.framework == "torch":
-        assert pdb.startswith("MODEL 1\n")
-        assert len(pdb) == 14778
+        assert pdb.startswith("MODEL 1\n") and len(pdb) == 14778
     else:
-        assert pdb.startswith("MODEL        1\n")
-        # The JAX writer includes element columns and padded model numbers.
-        assert len(pdb) == 17436
+        assert pdb.startswith("MODEL        1\n") and len(pdb) == 17436
 
 
 def test_atom_records_for_multi_chain_pdb(pertuzumab_pdb, backend):
@@ -327,13 +320,13 @@ def test_deduce_chains_for_monomer(ubiquitin):
 
 @pytest.mark.parametrize("copies", [1, 2], ids=["two", "four"])
 def test_deduce_chains_monomers(ubiquitin, api, device, copies):
-    poses = api.PoseStackBuilder.from_poses(
+    stacked = api.PoseStackBuilder.from_poses(
         [ubiquitin(5), ubiquitin(7)] * copies, device=device
     )
     expected = np.array(
         [[0, 0, 0, 0, 0, -1, -1], [0, 0, 0, 0, 0, 0, 0]] * copies, np.int32
     )
-    np.testing.assert_equal(expected, chain_indices_for_pose(poses))
+    np.testing.assert_equal(expected, chain_indices_for_pose(stacked))
 
 
 def test_deduce_chains_dslf_dimer(pertuzumab_pdb, backend):

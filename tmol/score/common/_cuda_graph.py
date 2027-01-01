@@ -18,11 +18,33 @@ from tmol.score.common._scoring_module import (
 
 _CAPTURE_LOCK = threading.RLock()
 _CAPTURE_STATE = threading.local()
+_CUDA_EMPTY_CACHE_SLACK_BYTES = 2 * 1024**3
 
 
 def in_capture_guard() -> bool:
     """Return whether the current thread is inside ``capture_guard()``."""
     return getattr(_CAPTURE_STATE, "depth", 0) > 0
+
+
+def _trim_cuda_cache(device: torch.device) -> None:
+    """Trim excessive allocator slack without racing a TMol capture."""
+    if device.type != "cuda" or in_capture_guard() or not torch.cuda.is_available():
+        return
+    if not _CAPTURE_LOCK.acquire(blocking=False):
+        return
+    try:
+        with torch.cuda.device(device):
+            if torch.cuda.is_current_stream_capturing():
+                return
+            # Read both counters from one snapshot, even if other threads are allocating.
+            stats = torch.cuda.memory_stats(device)
+            slack = stats.get("reserved_bytes.all.current", 0) - stats.get(
+                "allocated_bytes.all.current", 0
+            )
+            if slack >= _CUDA_EMPTY_CACHE_SLACK_BYTES:
+                torch.cuda.empty_cache()
+    finally:
+        _CAPTURE_LOCK.release()
 
 
 @contextmanager
@@ -227,6 +249,12 @@ def _record_autograd(module, coords, differentiable):
     return forward, output, backward, grad_output, gradients
 
 
+def _replay_with_input(graph, buffer, value):
+    if not _same_logical_buffer(value, buffer):
+        buffer.copy_(value)
+    graph.replay()
+
+
 class _InferenceCUDAGraph:
     """Forward-only graph replay with a fixed-address input buffer."""
 
@@ -240,9 +268,7 @@ class _InferenceCUDAGraph:
 
     def __call__(self, coords: torch.Tensor) -> torch.Tensor:
         _validate_graph_input(coords, self._coords)
-        if not _same_logical_buffer(coords, self._coords):
-            self._coords.copy_(coords)
-        self._graph.replay()
+        _replay_with_input(self._graph, self._coords, coords)
         return self._output
 
 
@@ -253,9 +279,7 @@ class _ReplayScoringGraph(torch.autograd.Function):
         ctx.save_for_backward(coords, *capture._parameters_for_capture)
         token = object()
         ctx.token = capture._pending[0] = token
-        if not _same_logical_buffer(coords, capture._coords):
-            capture._coords.copy_(coords)
-        capture._forward_graph.replay()
+        _replay_with_input(capture._forward_graph, capture._coords, coords)
         return capture._output.clone()
 
     @staticmethod
@@ -267,13 +291,9 @@ class _ReplayScoringGraph(torch.autograd.Function):
         # Accessing saved_tensors enforces PyTorch's in-place version checks.
         coords = ctx.saved_tensors[0]
         if capture._pending[0] is not ctx.token:
-            if not _same_logical_buffer(coords, capture._coords):
-                capture._coords.copy_(coords)
-            capture._forward_graph.replay()
+            _replay_with_input(capture._forward_graph, capture._coords, coords)
         capture._pending[0] = None
-        if not _same_logical_buffer(grad_output, capture._grad_output):
-            capture._grad_output.copy_(grad_output)
-        capture._backward_graph.replay()
+        _replay_with_input(capture._backward_graph, capture._grad_output, grad_output)
         grad_inputs = capture._grad_inputs
         if len(grad_inputs) == 1:
             g0 = grad_inputs[0]
@@ -293,21 +313,16 @@ class CapturedScoringGraph(torch.nn.Module):
         super().__init__()
         if torch.is_autocast_enabled() and torch.is_autocast_cache_enabled():
             raise RuntimeError("Captured scoring requires autocast cache_enabled=False")
-        hooked = next(
-            (
-                name or "the module"
-                for name, child in module.named_modules()
-                if child._backward_hooks
+        for name, child in module.named_modules():
+            if (
+                child._backward_hooks
                 or child._backward_pre_hooks
                 or child._forward_hooks
                 or child._forward_pre_hooks
-            ),
-            None,
-        )
-        if hooked is not None:
-            raise AssertionError(
-                f"Scoring modules must not have hooks before capture: {hooked}"
-            )
+            ):
+                raise AssertionError(
+                    f"Scoring modules must not have hooks before capture: {name or 'the module'}"
+                )
         if any(buffer.requires_grad for buffer in module.buffers()):
             raise AssertionError(
                 "Captured scoring buffers must have requires_grad=False"

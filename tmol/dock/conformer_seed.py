@@ -35,10 +35,7 @@ def _atom_type_elements(packed_block_types) -> dict[str, str]:
 
 
 def _mapping_is_valid(
-    mol: Chem.Mol,
-    block_type,
-    packed_block_types,
-    mapping: tuple[int, ...],
+    mol: Chem.Mol, block_type, packed_block_types, mapping: tuple[int, ...]
 ) -> bool:
     """Check mapped atom elements and connectivity against the ligand block."""
 
@@ -58,9 +55,7 @@ def _mapping_is_valid(
 
 
 def _graph_atom_mapping(
-    mol: Chem.Mol,
-    block_type,
-    packed_block_types,
+    mol: Chem.Mol, block_type, packed_block_types
 ) -> tuple[int, ...]:
     """Find an element/connectivity isomorphism from block atoms to mol atoms."""
 
@@ -96,10 +91,7 @@ def _graph_atom_mapping(
 
 
 def _block_atom_mapping(
-    mol: Chem.Mol,
-    source_names: tuple[str, ...],
-    block_type,
-    packed_block_types,
+    mol: Chem.Mol, source_names: tuple[str, ...], block_type, packed_block_types
 ) -> tuple[int, ...]:
     """Map ligand-block atom indices to mol2/RDKit atom indices."""
 
@@ -115,10 +107,8 @@ def _block_atom_mapping(
     # need not be the same physical atom as mol2 "C1", e.g. hsp90), so a
     # name-based map that fails the connectivity check must fall back to a graph
     # isomorphism rather than raising.
-    candidates: list[tuple[int, ...]] = []
-    if block_names == source_names:
-        candidates.append(identity)
-    if set(block_names) == set(source_names):
+    candidates = []
+    if block_names != source_names and set(block_names) == set(source_names):
         source_index = {name: index for index, name in enumerate(source_names)}
         candidates.append(tuple(source_index[name] for name in block_names))
     if len(block_names) == mol.GetNumAtoms():
@@ -158,16 +148,13 @@ def _cluster_representatives(
         for j in range(i)
     ]
     clusters = Butina.ClusterData(
-        distances,
-        coords.shape[0],
-        cluster_rmsd,
-        isDistData=True,
-        reordering=True,
+        distances, coords.shape[0], cluster_rmsd, isDistData=True, reordering=True
     )
-    representatives = [
-        min(cluster, key=lambda index: (energies[index], index)) for cluster in clusters
-    ]
-    representatives.sort(key=lambda index: (energies[index], index))
+
+    def rank(index):
+        return energies[index], index
+
+    representatives = sorted((min(c, key=rank) for c in clusters), key=rank)
     return np.asarray(representatives[:MAX_LIBRARY_SIZE], dtype=np.int64)
 
 
@@ -213,10 +200,7 @@ def generate_conformer_library(
     if not conformer_ids:
         raise ValueError("ETKDGv3 produced no ligand conformers")
     optimization = AllChem.MMFFOptimizeMoleculeConfs(
-        work,
-        numThreads=1,
-        maxIters=400,
-        mmffVariant="MMFF94",
+        work, numThreads=1, maxIters=400, mmffVariant="MMFF94"
     )
     statuses = np.asarray([entry[0] for entry in optimization], dtype=np.int32)
     energies = np.asarray([entry[1] for entry in optimization], dtype=np.float64)

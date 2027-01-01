@@ -1,8 +1,4 @@
-"""Prepared AtomArray chemistry, canonical layout and host metadata.
-
-Tensor frontends only place these arrays and, for Atom37, overlay differentiable
-coordinates. No tensor values enter the shared topology policy.
-"""
+"""Prepared AtomArray chemistry, canonical layout and host metadata."""
 
 from dataclasses import dataclass
 
@@ -38,9 +34,7 @@ class CanonicalAtomArrayPlan:
 
 def canonical_reference_coords(atoms, n_residues, max_atoms, valid, residues, slots):
     """Scatter Biotite reference coordinates into canonical float32 ``[P, R, A, 3]``."""
-    raw = atoms.coord
-    if raw.ndim == 2:
-        raw = raw[None]
+    raw = atoms.coord[None] if atoms.coord.ndim == 2 else atoms.coord
     coords = np.full((len(raw), n_residues, max_atoms, 3), np.nan, np.float32)
     coords[:, residues, slots] = raw[:, valid]
     return coords
@@ -56,7 +50,7 @@ def bonds_for_poses(bonds, n_poses):
 
 
 def _optional_metadata(
-    atoms, n_poses, n_res, max_atoms, valid, residues, slots, starts
+    atoms, n_poses, n_res, max_atoms, valid, residues, slots, starts, categories, repeat
 ):
     b_factors, occupancy = populate_optional_atom_metadata(
         atoms, n_poses, n_res, max_atoms, residues, slots, valid
@@ -66,24 +60,19 @@ def _optional_metadata(
         ("metal_origins", context._metal_origins(atoms)),
         ("residue_annotations", context._residue_annotations(atoms)),
     ):
-        result[key] = (
-            None if values is None else np.repeat(values[None], n_poses, axis=0)
-        )
-    categories = atoms.get_annotation_categories()
-    result["protonation_variants"] = None
-    if PROTONATION_VARIANT in categories:
-        values = atoms.get_annotation(PROTONATION_VARIANT)[starts]
-        result["protonation_variants"] = np.repeat(
-            values[None], n_poses, axis=0
-        ).astype(np.int64)
-    from tmol_core.io.methyl_branches import _SOURCE_EQUIVALENT
+        result[key] = None if values is None else repeat(values)
+    del values
+    from .methyl_branches import _SOURCE_EQUIVALENT
 
-    result["methyl_branch_is_equivalent"] = None
-    if _SOURCE_EQUIVALENT in categories:
-        values = atoms.get_annotation(_SOURCE_EQUIVALENT)[starts]
-        result["methyl_branch_is_equivalent"] = np.repeat(
-            values[None], n_poses, axis=0
-        ).astype(bool)
+    for key, ann, dtype in (
+        ("protonation_variants", PROTONATION_VARIANT, np.int64),
+        ("methyl_branch_is_equivalent", _SOURCE_EQUIVALENT, bool),
+    ):
+        result[key] = (
+            repeat(atoms.get_annotation(ann)[starts]).astype(dtype)
+            if ann in categories
+            else None
+        )
     return result
 
 
@@ -91,14 +80,13 @@ def _primary_atoms(atoms):
     """Keep the primary PDB alternate and trim fixed-width identity fields."""
     if "altloc_id" in atoms.get_annotation_categories():
         atoms = atoms[..., np.isin(np.char.strip(atoms.altloc_id), ("", "A", "1"))]
-    names = np.char.strip(atoms.res_name)
-    labels = np.char.strip(atoms.atom_name)
-    if not np.array_equal(names, atoms.res_name) or not np.array_equal(
-        labels, atoms.atom_name
+    names, labels = np.char.strip(atoms.res_name), np.char.strip(atoms.atom_name)
+    if not (
+        np.array_equal(names, atoms.res_name)
+        and np.array_equal(labels, atoms.atom_name)
     ):
         atoms = atoms.copy()
-        atoms.res_name = names
-        atoms.atom_name = labels
+        atoms.res_name, atoms.atom_name = names, labels
     return atoms
 
 
@@ -114,20 +102,7 @@ def prepare_canonical_atom_array(
     chemical_database=None,
     unknown_residues="drop",
 ):
-    """Resolve prepared chemistry once for all poses with the same topology.
-
-    With ``prepare_input=False``, map supplied identities directly, retaining
-    incomplete backbones and requiring every supplied atom to be defined.
-    Both paths share residue filtering, bond validation and metadata mapping.
-
-    ``atom37_n_poses`` requests fixed topology and metadata for an external
-    coordinate tensor. It disables coordinate-based filtering and gap detection,
-    and leaves ``fields['coords']`` unset (None); the frontend validates and
-    overlays that tensor without detaching its gradients. Ordinary coordinates
-    retain the mature float32 canonical storage contract. An explicit
-    ``chemical_database`` additionally annotates complete supplied terminal
-    chemistry without generating atoms or protonating incomplete input.
-    """
+    """Resolve prepared chemistry once for all poses with the same topology."""
     if isinstance(atoms, struc.AtomArrayStack) and not atoms.stack_depth():
         raise ValueError("structure contains no models")
     if prepare_input:
@@ -185,14 +160,13 @@ def prepare_canonical_atom_array(
         template, co, atom_residues, types, valid, slots
     )
     metals = metal_coordination_from_biotite(template, atom_residues, valid, slots)
-    coords = None
     if atom37_n_poses is None:
         coords = canonical_reference_coords(
             atoms, len(names), co.max_n_canonical_atoms, valid, residues, slots
         )
         n_poses = len(coords)
     else:
-        n_poses = atom37_n_poses
+        coords, n_poses = None, atom37_n_poses
     if EXPLICIT_TERMINI in categories:
         stated = atoms.get_annotation(EXPLICIT_TERMINI)[starts]
         closed = (chains[:-1] == chains[1:]) & (
@@ -227,9 +201,7 @@ def prepare_canonical_atom_array(
         covalent_bonds=bonds_for_poses(bonds, n_poses),
         disulfides=bonds_for_poses(disulfides, n_poses),
         metal_coordination=bonds_for_poses(metals, n_poses),
-    )
-    fields.update(
-        _optional_metadata(
+        **_optional_metadata(
             atoms,
             n_poses,
             len(names),
@@ -238,6 +210,8 @@ def prepare_canonical_atom_array(
             residues,
             slots,
             starts,
-        )
+            categories,
+            repeat,
+        ),
     )
     return CanonicalAtomArrayPlan(atoms, names, valid, residues, slots, fields)

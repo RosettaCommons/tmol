@@ -1,5 +1,5 @@
-// Shared Pack-templated interaction-graph & annealer core for Torch and JAX.
 #pragma once
+// Shared Pack-templated interaction-graph & annealer core for Torch and JAX.
 
 #include <algorithm>
 #include <cstdint>
@@ -43,84 +43,117 @@ using IgEntryContext = pack::compiled::InteractionGraphEntryCtxT<
     Int,
     Accum>;
 
-template <Device D, typename Int, typename Inputs>
+namespace detail {
+inline int ig_size(int64_t n, const char* what) {
+  return score::common::checked_dispatch_size(n, what);
+}
+inline int ig_prod(int64_t a, int64_t b, const char* what) {
+  return score::common::checked_dispatch_product(a, b, what);
+}
+
+template <Device D, class T>
+T ig_read1(ContextManager& mgr, const T* ptr) {
+  return KernelOps<D>::reduce(mgr, ptr, 1, tmol::portable::plus_t<T>());
+}
+
+template <Device D>
+void ig_scan(ContextManager& mgr, const int64_t* src, int64_t* dst, int n) {
+  KernelOps<D>::template scan<tmol::portable::scan_type::exclusive>(
+      mgr, src, dst, n, tmol::portable::plus_t<int64_t>());
+}
+
+template <Device D>
+int64_t ig_offsets(
+    ContextManager& mgr, const int64_t* src, int64_t* dst, int n) {
+  return KernelOps<D>::template scan_and_return_total<
+      tmol::portable::scan_type::exclusive>(
+      mgr, src, dst, n, tmol::portable::plus_t<int64_t>());
+}
+
+template <Device D>
+int64_t ig_chunk_offsets(
+    ContextManager& mgr,
+    TView<int64_t, 1, D> sizes,
+    TView<int64_t, 1, D> offsets,
+    int count) {
+  auto total = ig_offsets<D>(mgr, sizes.data(), offsets.data(), count);
+  pack::compiled::launch_ig_sentinel_empty_chunks<KernelOps, D>(
+      mgr, sizes, offsets);
+  return total;
+}
+
+template <class Ctx, class Inputs>
+void bind_ig_csr(
+    Ctx& c, Inputs const& in, int row_slot, int64_t poses, int chunk_size) {
+  int64_t const max_m = c.n_bc_rots_for_molten_block.size(1);
+  int64_t const rows = ig_prod(poses, max_m, "IG neighbor rows");
+  c.neighbor_row_offsets = in.template v<int64_t, 1>(row_slot, {rows + 1});
+  c.neighbor_blocks = in.template v<int32_t, 1>(row_slot + 1, {-1});
+  c.chunk_size = chunk_size;
+  c.max_n_molten_blocks = int(max_m);
+}
+}  // namespace detail
+
+template <Device D, class Int, class Inputs>
 auto bind_ig_blocks(Inputs const& in) {
   IgEntryContext<D, Int> c{};
   c.block_ind_for_rot = in.template v<int32_t, 1>(0, {-1});
   c.orig_block_to_molten = in.template v<int64_t, 2>(1, {-1, -1});
-  c.block_adjacency =
-      in.template v<int32_t, 3>(2, {c.orig_block_to_molten.size(0), -1, -1});
-  int64_t const blocks = score::common::checked_dispatch_size(
-      c.block_adjacency.size(1), "IG molten blocks");
+  auto p = c.orig_block_to_molten.size(0);
+  c.block_adjacency = in.template v<int32_t, 3>(2, {p, -1, -1});
+  int64_t const blocks =
+      detail::ig_size(c.block_adjacency.size(1), "IG molten blocks");
   if (c.block_adjacency.size(2) != (blocks + 31) / 32)
     throw std::invalid_argument("invalid IG block adjacency width");
   c.sparse_inds = in.template v<int32_t, 2>(3, {3, -1});
   return c;
 }
 
-template <Device D, typename Int, typename Inputs>
+template <Device D, class Int, class Inputs>
 auto bind_ig_chunks(Inputs const& in, int chunk_size) {
   IgEntryContext<D, Int> c{};
   c.rot_offset_for_block = in.template v<Int, 2>(0, {-1, -1});
-  auto const poses = c.rot_offset_for_block.size(0);
+  auto p = c.rot_offset_for_block.size(0), b = c.rot_offset_for_block.size(1);
   c.block_ind_for_rot = in.template v<int32_t, 1>(1, {-1});
-  c.orig_block_to_molten =
-      in.template v<int64_t, 2>(2, {poses, c.rot_offset_for_block.size(1)});
-  c.n_bc_rots_for_molten_block = in.template v<Int, 2>(3, {poses, -1});
-  int64_t const rows = score::common::checked_dispatch_product(
-      poses, c.n_bc_rots_for_molten_block.size(1), "IG neighbor rows");
-  c.neighbor_row_offsets = in.template v<int64_t, 1>(4, {rows + 1});
-  c.neighbor_blocks = in.template v<int32_t, 1>(5, {-1});
-  c.neighbor_chunk_bitset_offsets =
-      in.template v<int64_t, 1>(6, {c.neighbor_blocks.size(0)});
+  c.orig_block_to_molten = in.template v<int64_t, 2>(2, {p, b});
+  c.n_bc_rots_for_molten_block = in.template v<Int, 2>(3, {p, -1});
+  detail::bind_ig_csr(c, in, 4, p, chunk_size);
+  auto ne = c.neighbor_blocks.size(0);
+  c.neighbor_chunk_bitset_offsets = in.template v<int64_t, 1>(6, {ne});
   c.chunk_adjacency = in.template v<int32_t, 1>(7, {-1});
   c.sparse_inds = in.template v<int32_t, 2>(8, {3, -1});
-  c.chunk_size = chunk_size;
-  c.max_n_molten_blocks = int(c.n_bc_rots_for_molten_block.size(1));
   return c;
 }
 
-template <
-    Device D,
-    typename Int,
-    typename Real,
-    typename Accum = Real,
-    typename Inputs>
+template <Device D, class Int, class Real, class Accum = Real, class Inputs>
 auto bind_ig_energies(Inputs const& in, int chunk_size) {
   IgEntryContext<D, Int, Real, Accum> c{};
   c.sparse_inds = in.template v<int32_t, 2>(0, {3, -1});
   c.sparse_energies = in.template v<Real, 1>(1, {c.sparse_inds.size(1)});
   c.block_ind_for_rot = in.template v<int32_t, 1>(2, {-1});
   c.orig_block_to_molten = in.template v<int64_t, 2>(3, {-1, -1});
-  auto const poses = c.orig_block_to_molten.size(0);
-  auto const blocks = c.orig_block_to_molten.size(1);
-  c.rot_offset_for_block = in.template v<Int, 2>(4, {poses, blocks});
-  c.rotamer_for_nonmolten_block = in.template v<int64_t, 2>(5, {poses, blocks});
-  c.n_bc_rots_for_molten_block = in.template v<Int, 2>(6, {poses, -1});
-  c.bc_rot_offset_for_molten_block =
-      in.template v<Int, 2>(7, {poses, c.n_bc_rots_for_molten_block.size(1)});
-  int64_t const rows = score::common::checked_dispatch_product(
-      poses, c.n_bc_rots_for_molten_block.size(1), "IG neighbor rows");
-  c.neighbor_row_offsets = in.template v<int64_t, 1>(8, {rows + 1});
-  c.neighbor_blocks = in.template v<int32_t, 1>(9, {-1});
-  c.neighbor_chunk_offset_offsets =
-      in.template v<int64_t, 1>(10, {c.neighbor_blocks.size(0)});
+  auto p = c.orig_block_to_molten.size(0), b = c.orig_block_to_molten.size(1);
+  c.rot_offset_for_block = in.template v<Int, 2>(4, {p, b});
+  c.rotamer_for_nonmolten_block = in.template v<int64_t, 2>(5, {p, b});
+  c.n_bc_rots_for_molten_block = in.template v<Int, 2>(6, {p, -1});
+  auto mm = c.n_bc_rots_for_molten_block.size(1);
+  c.bc_rot_offset_for_molten_block = in.template v<Int, 2>(7, {p, mm});
+  detail::bind_ig_csr(c, in, 8, p, chunk_size);
+  auto ne = c.neighbor_blocks.size(0);
+  c.neighbor_chunk_offset_offsets = in.template v<int64_t, 1>(10, {ne});
   c.chunk_offsets = in.template v<int64_t, 1>(11, {-1});
-  c.chunk_size = chunk_size;
-  c.max_n_molten_blocks = int(c.n_bc_rots_for_molten_block.size(1));
   if constexpr (std::is_same_v<Real, Accum>) {
-    c.bg_bg_energies = in.template v<Real, 1>(12, {poses});
+    c.bg_bg_energies = in.template v<Real, 1>(12, {p});
     c.energy1b = in.template v<Real, 1>(13, {-1});
     c.energy2b = in.template v<Real, 1>(14, {-1});
   }
   return c;
 }
 
-template <Device D, typename Launch, bool Chunks, typename Ctx>
+template <Device D, class Launch, bool Chunks, class Ctx>
 void run_ig_note(ContextManager& mgr, Ctx c) {
-  int n = score::common::checked_dispatch_size(
-      c.sparse_inds.size(1), "IG topology");
-  if (n == 0) return;
+  int n = detail::ig_size(c.sparse_inds.size(1), "IG topology");
+  if (!n) return;
   KernelOps<D>::template forall_independent<Launch>(
       mgr, n, [c] TMOL_DEVICE_FUNC(int i) {
         // Adjacent entries in a page often share a left rotamer and a
@@ -147,11 +180,10 @@ void run_ig_note(ContextManager& mgr, Ctx c) {
       });
 }
 
-template <Device D, typename Ctx>
+template <Device D, class Ctx>
 void run_ig_accumulate(ContextManager& mgr, Ctx c) {
-  int n = score::common::checked_dispatch_size(
-      c.sparse_inds.size(1), "IG accumulate entries");
-  if (n == 0) return;
+  int n = detail::ig_size(c.sparse_inds.size(1), "IG accumulate entries");
+  if (!n) return;
   LAUNCH_BOX_128;
   KernelOps<D>::template forall<launch_t>(
       mgr, n, [=] TMOL_DEVICE_FUNC(int idx) {
@@ -159,185 +191,133 @@ void run_ig_accumulate(ContextManager& mgr, Ctx c) {
       });
 }
 
-template <
-    Device D,
-    typename Int,
-    template <typename, size_t, Device> class Pack>
+template <Device D, class I, template <class, size_t, Device> class Pack>
 struct RetainedTopology {
-  Pack<Int, 1, D> block_pose_counts;
-  Pack<Int, 1, D> rotamer_pose_counts;
-  Pack<Int, 1, D> rotamer_pose_offsets;
-  Pack<Int, 2, D> block_rotamer_counts;
-  Pack<Int, 2, D> block_rotamer_offsets;
-  Pack<Int, 1, D> block_for_rotamer;
+  Pack<I, 1, D> block_pose_counts, rotamer_pose_counts, rotamer_pose_offsets;
+  Pack<I, 2, D> block_rotamer_counts, block_rotamer_offsets;
+  Pack<I, 1, D> block_for_rotamer;
   Pack<int64_t, 2, D> fixed;
-  Pack<int64_t, 1, D> inverse_rotamers;
-  Pack<int64_t, 1, D> old_to_new_rot;
+  Pack<int64_t, 1, D> inverse_rotamers, old_to_new_rot;
   Pack<int64_t, 2, D> keep_block;
-  int64_t max_molten_blocks = 0;
-  int64_t n_kept_rotamers = 0;
+  int64_t max_molten_blocks = 0, n_kept_rotamers = 0;
 };
 
-template <
-    Device D,
-    typename Int,
-    template <typename, size_t, Device> class Pack>
-RetainedTopology<D, Int, Pack> compute_retained_topology(
+template <Device D, class I, template <class, size_t, Device> class Pack>
+RetainedTopology<D, I, Pack> compute_retained_topology(
     ContextManager& mgr,
-    TView<Int, 2, D> n_rots_for_block,
-    TView<Int, 2, D> rot_offset_for_block,
-    TView<Int, 1, D> rot_offset_for_pose,
-    TView<Int, 1, D> pose_for_rot,
-    TView<int32_t, 1, D> block_ind_for_rot,
-    TView<int64_t, 1, D> keep_rotamer) {
+    TView<I, 2, D> n_rb,
+    TView<I, 2, D> r_off_b,
+    TView<I, 1, D> r_off_p,
+    TView<I, 1, D> p_for_r,
+    TView<int32_t, 1, D> b_for_r,
+    TView<int64_t, 1, D> keep_r) {
   using namespace pack::compiled;
-  int64_t poses = n_rots_for_block.size(0);
-  int64_t blocks = n_rots_for_block.size(1);
-  int64_t rots = pose_for_rot.size(0);
-  int const rots_d =
-      score::common::checked_dispatch_size(rots, "retained rotamers");
-  int64_t cells = score::common::checked_dispatch_product(
-      poses, blocks, "retained block cells");
+  using P1 = Pack<I, 1, D>;
+  using P2 = Pack<I, 2, D>;
+  using I1 = Pack<int64_t, 1, D>;
+  using I2 = Pack<int64_t, 2, D>;
+  int64_t P = n_rb.size(0), B = n_rb.size(1), R = p_for_r.size(0);
+  int const Rd = detail::ig_size(R, "retained rotamers");
+  int64_t cells = detail::ig_prod(P, B, "retained block cells");
 
-  auto keep_block = Pack<int64_t, 2, D>::zeros({poses, blocks});
-  auto fixed = Pack<int64_t, 2, D>::full({poses, blocks}, int64_t(-1));
+  auto keep_block = I2::zeros({P, B});
+  auto fixed = I2::full({P, B}, int64_t(-1));
+  auto& kbv = keep_block.view;
   launch_ig_keep_blocks<KernelOps, D>(
-      mgr,
-      n_rots_for_block,
-      rot_offset_for_block,
-      keep_rotamer,
-      keep_block.view,
-      fixed.view);
+      mgr, n_rb, r_off_b, keep_r, kbv, fixed.view);
 
-  auto old_to_new_rot = Pack<int64_t, 1, D>::empty({rots});
-  auto block_to_molten = Pack<int64_t, 1, D>::empty({cells});
-  constexpr auto exclusive = tmol::portable::scan_type::exclusive;
-  tmol::portable::plus_t<int64_t> plus;
-  int64_t n_kept = 0, n_molten_64 = 0;
+  auto old_to_new_rot = I1::empty({R});
+  auto b2m = I1::empty({cells});
+  auto& o2nv = old_to_new_rot.view;
+  auto& b2mv = b2m.view;
+  int64_t nk = 0, nm64 = 0;
 #ifdef __CUDACC__
   if constexpr (D == Device::CUDA) {
-    // If both scans are empty, their totals are known and capture needs no
-    // readback. Otherwise read both sizes once on the caller's stream.
-    if (rots || cells) {
+    // Empty scans need no readback; otherwise read both totals once.
+    if (R || cells) {
       auto stream = detail::tu_cuda_stream();
       detail::require_not_capturing(stream, "retained IG allocation sizes");
-      KernelOps<D>::template scan<exclusive>(
-          mgr, keep_rotamer.data(), old_to_new_rot.view.data(), rots_d, plus);
-      KernelOps<D>::template scan<exclusive>(
-          mgr,
-          keep_block.view.data(),
-          block_to_molten.view.data(),
-          int(cells),
-          plus);
-      auto& scratch = KernelOps<D>::scalar_scratch();
+      detail::ig_scan<D>(mgr, keep_r.data(), o2nv.data(), Rd);
+      detail::ig_scan<D>(mgr, kbv.data(), b2mv.data(), int(cells));
+      auto& sc = KernelOps<D>::scalar_scratch();
       using Totals = int64_t[2];
-      auto totals = *scratch.template device_slot<Totals>();
-      auto host = *scratch.template host_slot<Totals>();
-      auto rot_scan = old_to_new_rot.view.data(),
-           block_scan = block_to_molten.view.data();
-      auto flags = keep_block.view.data();
+      auto tot = *sc.template device_slot<Totals>();
+      auto host = *sc.template host_slot<Totals>();
+      auto *rs = o2nv.data(), *bs = b2mv.data();
+      auto* fl = kbv.data();
       LAUNCH_BOX_32;
       KernelOps<D>::template forall<launch_t>(
           mgr, 1, [=] TMOL_DEVICE_FUNC(int) {
-            totals[0] = rots ? rot_scan[rots - 1] + keep_rotamer[rots - 1] : 0;
-            totals[1] = cells ? block_scan[cells - 1] + flags[cells - 1] : 0;
+            tot[0] = R ? rs[R - 1] + keep_r[R - 1] : 0;
+            tot[1] = cells ? bs[cells - 1] + fl[cells - 1] : 0;
           });
       detail::check_cuda(cudaMemcpyAsync(
-          host, totals, 2 * sizeof(int64_t), cudaMemcpyDeviceToHost, stream));
+          host, tot, sizeof(Totals), cudaMemcpyDeviceToHost, stream));
       detail::check_cuda(cudaStreamSynchronize(stream));
-      n_kept = host[0];
-      n_molten_64 = host[1];
+      nk = host[0];
+      nm64 = host[1];
     }
   } else
 #endif
   {
-    n_kept = KernelOps<D>::template scan_and_return_total<exclusive>(
-        mgr, keep_rotamer.data(), old_to_new_rot.view.data(), rots_d, plus);
-    n_molten_64 = KernelOps<D>::template scan_and_return_total<exclusive>(
-        mgr,
-        keep_block.view.data(),
-        block_to_molten.view.data(),
-        int(cells),
-        plus);
+    nk = detail::ig_offsets<D>(mgr, keep_r.data(), o2nv.data(), Rd);
+    nm64 = detail::ig_offsets<D>(mgr, kbv.data(), b2mv.data(), int(cells));
   }
-  auto inv_rot = Pack<int64_t, 1, D>::empty({n_kept});
+  auto inverse_rotamers = I1::empty({nk});
   launch_ig_invert_rotamers<KernelOps, D>(
-      mgr, keep_rotamer, old_to_new_rot.view, inv_rot.view);
-  int n_molten = score::common::checked_dispatch_size(
-      n_molten_64, "retained molten blocks");
-  auto inv_blk = Pack<int64_t, 1, D>::empty({n_molten});
-  launch_ig_invert_blocks<KernelOps, D>(
-      mgr, keep_block.view, block_to_molten.view, inv_blk.view);
+      mgr, keep_r, o2nv, inverse_rotamers.view);
+  int nm = detail::ig_size(nm64, "retained molten blocks");
+  auto ib = I1::empty({nm});
+  launch_ig_invert_blocks<KernelOps, D>(mgr, kbv, b2mv, ib.view);
 
-  auto blk_pose_off = Pack<Int, 1, D>::zeros({poses});
-  launch_ig_pose_block_offsets<KernelOps, D>(
-      mgr, keep_block.view, block_to_molten.view, blk_pose_off.view);
-  auto blk_pose_cnt = Pack<Int, 1, D>::empty({poses});
-  launch_ig_pose_block_counts<KernelOps, D>(
-      mgr, blk_pose_off.view, blk_pose_cnt.view, n_molten);
+  auto bpo = P1::zeros({P});
+  auto block_pose_counts = P1::empty({P});
+  auto& bpcv = block_pose_counts.view;
+  auto& bpov = bpo.view;
+  launch_ig_pose_block_offsets<KernelOps, D>(mgr, kbv, b2mv, bpov);
+  launch_ig_pose_block_counts<KernelOps, D>(mgr, bpov, bpcv, nm);
+  int64_t mm =
+      P == 1
+          ? nm
+          : int64_t(
+                KernelOps<D>::reduce(
+                    mgr, bpcv.data(), int(P), tmol::portable::maximum_t<I>()));
 
-  int64_t max_m = poses == 1 ? n_molten
-                             : int64_t(
-                                   KernelOps<D>::reduce(
-                                       mgr,
-                                       blk_pose_cnt.view.data(),
-                                       int(poses),
-                                       tmol::portable::maximum_t<Int>()));
-
-  auto rot_pose_off = Pack<Int, 1, D>::empty({poses});
-  auto rot_pose_cnt = Pack<Int, 1, D>::empty({poses});
-  launch_ig_pose_rotamer_offsets<KernelOps, D>(
-      mgr,
-      rot_offset_for_pose,
-      old_to_new_rot.view,
-      rot_pose_off.view,
-      int(n_kept));
+  auto rotamer_pose_offsets = P1::empty({P});
+  auto rotamer_pose_counts = P1::empty({P});
+  auto& rpov = rotamer_pose_offsets.view;
+  int const Bi = int(B), nki = int(nk);
+  launch_ig_pose_rotamer_offsets<KernelOps, D>(mgr, r_off_p, o2nv, rpov, nki);
   launch_ig_pose_rotamer_counts<KernelOps, D>(
-      mgr, rot_pose_off.view, rot_pose_cnt.view, int(n_kept));
+      mgr, rpov, rotamer_pose_counts.view, nki);
 
-  auto blk_rot_off = Pack<Int, 2, D>::zeros({poses, max_m});
-  auto blk_rot_cnt = Pack<Int, 2, D>::zeros({poses, max_m});
-  auto blk_for_rot = Pack<Int, 1, D>::empty({n_kept});
+  auto block_rotamer_offsets = P2::zeros({P, mm});
+  auto block_rotamer_counts = P2::zeros({P, mm});
+  auto block_for_rotamer = P1::empty({nk});
+  auto& brov = block_rotamer_offsets.view;
+  auto& brcv = block_rotamer_counts.view;
+  auto& bfrv = block_for_rotamer.view;
+  auto& irv = inverse_rotamers.view;
+  auto& ibv = ib.view;
   launch_ig_block_rotamer_offsets<KernelOps, D>(
-      mgr,
-      inv_blk.view,
-      blk_pose_off.view,
-      rot_offset_for_block,
-      old_to_new_rot.view,
-      blk_rot_off.view);
+      mgr, ibv, bpov, r_off_b, o2nv, brov);
   launch_ig_block_rotamer_counts<KernelOps, D>(
-      mgr,
-      inv_blk.view,
-      blk_pose_off.view,
-      blk_pose_cnt.view,
-      blk_rot_off.view,
-      rot_pose_off.view,
-      blk_rot_cnt.view,
-      int(blocks),
-      int(n_kept));
+      mgr, ibv, bpov, bpcv, brov, rpov, brcv, Bi, nki);
   launch_ig_rotamer_blocks<KernelOps, D>(
-      mgr,
-      inv_rot.view,
-      block_ind_for_rot,
-      pose_for_rot,
-      block_to_molten.view,
-      blk_pose_off.view,
-      blk_for_rot.view,
-      int(blocks));
-
+      mgr, irv, b_for_r, p_for_r, b2mv, bpov, bfrv, Bi);
   return {
-      std::move(blk_pose_cnt),
-      std::move(rot_pose_cnt),
-      std::move(rot_pose_off),
-      std::move(blk_rot_cnt),
-      std::move(blk_rot_off),
-      std::move(blk_for_rot),
+      std::move(block_pose_counts),
+      std::move(rotamer_pose_counts),
+      std::move(rotamer_pose_offsets),
+      std::move(block_rotamer_counts),
+      std::move(block_rotamer_offsets),
+      std::move(block_for_rotamer),
       std::move(fixed),
-      std::move(inv_rot),
+      std::move(inverse_rotamers),
       std::move(old_to_new_rot),
       std::move(keep_block),
-      max_m,
-      n_kept};
+      mm,
+      nk};
 }
 
 namespace detail {
@@ -352,68 +332,43 @@ inline int ig_host_threads() {
 }
 
 // Both complete and streamed graphs store sorted, directed neighbor rows.
-template <Device D, template <typename, size_t, Device> class Pack>
+template <Device D, template <class, size_t, Device> class Pack>
 struct IgNeighbors {
   Pack<int64_t, 1, D> rows;
   Pack<int32_t, 1, D> blocks;
-  Pack<int64_t, 1, D> chunk_offsets;
-  Pack<int64_t, 1, D> chunk_counts;
+  Pack<int64_t, 1, D> chunk_offsets, chunk_counts;
   int64_t total_chunks;
 };
 
-template <
-    Device D,
-    typename Int,
-    template <typename, size_t, Device> class Pack>
+template <Device D, class I, template <class, size_t, Device> class Pack>
 IgNeighbors<D, Pack> ig_neighbors(
     ContextManager& mgr,
     int cs,
-    TView<Int, 2, D> nrm,
+    TView<I, 2, D> nrm,
     TView<int32_t, 3, D> adj,
-    bool need_chunk_total = true) {
+    bool need_total = true) {
   using namespace pack::compiled;
-  int rows = score::common::checked_dispatch_product(
-      nrm.size(0), nrm.size(1), "interaction-graph block dispatch");
-  auto nb_cnt = Pack<int64_t, 1, D>::zeros({int64_t(rows) + 1});
-  launch_ig_count_neighbors<KernelOps, D>(mgr, adj, nb_cnt.view);
-  auto nb_row = Pack<int64_t, 1, D>::empty({int64_t(rows) + 1});
-  int edges = score::common::checked_dispatch_size(
-      KernelOps<D>::template scan_and_return_total<
-          tmol::portable::scan_type::exclusive>(
-          mgr,
-          nb_cnt.view.data(),
-          nb_row.view.data(),
-          rows + 1,
-          tmol::portable::plus_t<int64_t>()),
+  using I64 = Pack<int64_t, 1, D>;
+  int const rows =
+      ig_prod(nrm.size(0), nrm.size(1), "interaction-graph block dispatch");
+  int const ro = ig_size(int64_t(rows) + 1, "interaction-graph row offsets");
+  auto cnt = I64::zeros({int64_t(ro)});
+  auto row = I64::empty({int64_t(ro)});
+  launch_ig_count_neighbors<KernelOps, D>(mgr, adj, cnt.view);
+  int edges = ig_size(
+      ig_offsets<D>(mgr, cnt.view.data(), row.view.data(), ro),
       "interaction-graph edge dispatch");
-  auto nb_blk = Pack<int32_t, 1, D>::empty({edges});
-  auto n_ch = Pack<int64_t, 1, D>::empty({edges});
+  auto blk = Pack<int32_t, 1, D>::empty({edges});
+  auto nch = I64::empty({int64_t(edges)});
+  auto off = I64::empty({int64_t(edges)});
   launch_ig_fill_neighbors<KernelOps, D>(
-      mgr, cs, nrm, adj, nb_row.view, nb_blk.view, n_ch.view);
-  auto nb_ch_off = Pack<int64_t, 1, D>::empty({edges});
-  constexpr auto exclusive = tmol::portable::scan_type::exclusive;
-  int64_t chunks = 0;
-  if (need_chunk_total) {
-    chunks = KernelOps<D>::template scan_and_return_total<exclusive>(
-        mgr,
-        n_ch.view.data(),
-        nb_ch_off.view.data(),
-        edges,
-        tmol::portable::plus_t<int64_t>());
-  } else {
-    KernelOps<D>::template scan<exclusive>(
-        mgr,
-        n_ch.view.data(),
-        nb_ch_off.view.data(),
-        edges,
-        tmol::portable::plus_t<int64_t>());
-  }
-  return {
-      std::move(nb_row),
-      std::move(nb_blk),
-      std::move(nb_ch_off),
-      std::move(n_ch),
-      chunks};
+      mgr, cs, nrm, adj, row.view, blk.view, nch.view);
+  int64_t ch = 0;
+  if (need_total)
+    ch = ig_offsets<D>(mgr, nch.view.data(), off.view.data(), edges);
+  else
+    ig_scan<D>(mgr, nch.view.data(), off.view.data(), edges);
+  return {std::move(row), std::move(blk), std::move(off), std::move(nch), ch};
 }
 
 template <Device D>
@@ -430,13 +385,13 @@ struct IgEdges {
     // a binary search per directed edge in both passes on the CPU.
     if constexpr (D == Device::CPU) {
       int const word = neighbor / 32;
-      if (word < 4) {
+      if (word < 4 && adjacency.size(0)) {
         auto bits = adjacency[pose][block];
         int64_t edge = neighbor_row_offsets[pose * max_n_molten_blocks + block];
         for (int i = 0; i < word; ++i)
           edge += pack::compiled::ig_popcount32(bits[i]);
-        uint32_t mask = (uint32_t(1) << (neighbor % 32)) - 1;
-        edge += pack::compiled::ig_popcount32(bits[word] & mask);
+        edge += pack::compiled::ig_popcount32(
+            bits[word] & ((uint32_t(1) << (neighbor % 32)) - 1));
         return chunk_offsets[edge];
       }
     }
@@ -447,88 +402,115 @@ struct IgEdges {
 
 }  // namespace detail
 
-template <Device D, template <typename, size_t, Device> class Pack>
+template <Device D, template <class, size_t, Device> class Pack>
 struct IgChunkGraph {
   Pack<int64_t, 1, D> nb_row_off;
   Pack<int32_t, 1, D> nb_blks;
-  Pack<int64_t, 1, D> nb_ch_off;
-  Pack<int64_t, 1, D> ch_off;
+  Pack<int64_t, 1, D> nb_ch_off, ch_off;
   int64_t n_2b = 0;
   Pack<int32_t, 3, D> adjacency;
 };
 
-template <
-    Device D,
-    typename Int,
-    template <typename, size_t, Device> class Pack>
+namespace detail {
+template <class T, class = void>
+struct empty_adj_pack {
+  static T make() { return T::zeros({0, 0, 0}); }
+};
+template <class T>
+struct empty_adj_pack<T, std::void_t<decltype(T{})>> {
+  static T make() { return T{}; }
+};
+}  // namespace detail
+
+template <Device D, class I, template <class, size_t, Device> class Pack>
 IgChunkGraph<D, Pack> build_ig_chunk_graph(
     ContextManager& mgr,
-    int chunk_size,
-    TView<int32_t, 2, D> sparse_inds,
-    TView<int64_t, 1, D> keep_rot,
-    RetainedTopology<D, Int, Pack> const& ret) {
+    int cs,
+    TView<int32_t, 2, D> inds,
+    TView<int64_t, 1, D> keep_r,
+    RetainedTopology<D, I, Pack> const& ret) {
   using namespace pack::compiled;
-  auto const old_to_new_rot = ret.old_to_new_rot.view;
-  auto const block_for_rot = ret.block_for_rotamer.view;
-  auto const block_rot_counts = ret.block_rotamer_counts.view;
-  auto const block_rot_offsets = ret.block_rotamer_offsets.view;
-  int64_t const poses = block_rot_counts.size(0);
-  int64_t const max_m = ret.max_molten_blocks;
-  // An empty first page establishes the streaming graph's retained numbering.
-  // Its CSR contains zero row offsets and no edges or chunks.
-  if (!sparse_inds.size(1)) {
+  using I64 = Pack<int64_t, 1, D>;
+  using Adj = Pack<int32_t, 3, D>;
+  TView<int64_t, 1, D> const o2n = ret.old_to_new_rot.view;
+  TView<I, 1, D> const blk = ret.block_for_rotamer.view;
+  TView<I, 2, D> const cnts = ret.block_rotamer_counts.view;
+  TView<I, 2, D> const offs = ret.block_rotamer_offsets.view;
+  int64_t const P = cnts.size(0), mm = ret.max_molten_blocks;
+  int const rows = detail::ig_prod(P, mm, "retained IG neighbor rows");
+  // An empty first page establishes retained numbering with zero CSR edges.
+  if (!inds.size(1)) {
     return {
-        Pack<int64_t, 1, D>::zeros({poses * max_m + 1}),
+        I64::zeros({int64_t(rows) + 1}),
         Pack<int32_t, 1, D>::empty({0}),
-        Pack<int64_t, 1, D>::empty({0}),
-        Pack<int64_t, 1, D>::empty({0}),
+        I64::empty({0}),
+        I64::empty({0}),
         0,
-        {}};
+        detail::empty_adj_pack<Adj>::make()};
   }
-  auto adj = Pack<int32_t, 3, D>::zeros({poses, max_m, (max_m + 31) / 32});
-  auto adj_v = adj.view;
-  int n_entries = score::common::checked_dispatch_size(
-      sparse_inds.size(1), "build_ig sparse entries");
+  int64_t const words = (mm + 31) / 32;
+  bool const dense = mm <= 1024 && int64_t(rows) * words <= (1 << 20);
+  auto adj =
+      dense ? Adj::zeros({P, mm, words}) : detail::empty_adj_pack<Adj>::make();
+  TView<int32_t, 3, D> const adj_v = adj.view;
+  int ne = detail::ig_size(inds.size(1), "build_ig sparse entries");
   LAUNCH_BOX_128;
   // Both passes need only one mark per run within a retained chunk.
-  // Unordered entries can repeat a mark. Energy accumulation visits them all.
   auto visit = [=] TMOL_DEVICE_FUNC(int idx, auto mark) {
-    int const p = sparse_inds[0][idx], r1 = sparse_inds[1][idx],
-              r2 = sparse_inds[2][idx];
-    if (!keep_rot[r1] || !keep_rot[r2]) return;
-    int const br1 = old_to_new_rot[r1], br2 = old_to_new_rot[r2];
-    int const mb1 = block_for_rot[br1], mb2 = block_for_rot[br2];
+    int const p = inds[0][idx], r1 = inds[1][idx], r2 = inds[2][idx];
+    if (!keep_r[r1] || !keep_r[r2]) return;
+    int const br1 = o2n[r1], br2 = o2n[r2], mb1 = blk[br1], mb2 = blk[br2];
     if (mb1 == mb2) return;
-    auto const b = ig_chunk(
-        br2 - block_rot_offsets[p][mb2], block_rot_counts[p][mb2], chunk_size);
-    if (b.offset && idx && sparse_inds[1][idx - 1] == r1
-        && sparse_inds[2][idx - 1] == r2 - 1 && keep_rot[r2 - 1])
+    auto const b = ig_chunk(br2 - offs[p][mb2], cnts[p][mb2], cs);
+    if (b.offset && idx && inds[1][idx - 1] == r1 && inds[2][idx - 1] == r2 - 1
+        && keep_r[r2 - 1])
       return;
-    auto const a = ig_chunk(
-        br1 - block_rot_offsets[p][mb1], block_rot_counts[p][mb1], chunk_size);
+    auto const a = ig_chunk(br1 - offs[p][mb1], cnts[p][mb1], cs);
     mark(p, mb1, mb2, a, b);
   };
-  KernelOps<D>::template forall_independent<launch_t>(
-      mgr, n_entries, [=] TMOL_DEVICE_FUNC(int idx) {
-        visit(idx, [&](int p, int mb1, int mb2, IgChunk, IgChunk) {
-          KernelOps<D>::bitwise_or(
-              adj_v[p][mb1][mb2 / 32], int32_t(uint32_t(1) << (mb2 % 32)));
-          KernelOps<D>::bitwise_or(
-              adj_v[p][mb2][mb1 / 32], int32_t(uint32_t(1) << (mb1 % 32)));
-        });
-      });
+  auto nb = [&]() -> detail::IgNeighbors<D, Pack> {
+    if (dense) {
+      KernelOps<D>::template forall_independent<launch_t>(
+          mgr, ne, [=] TMOL_DEVICE_FUNC(int idx) {
+            visit(idx, [&](int p, int mb1, int mb2, IgChunk, IgChunk) {
+              KernelOps<D>::bitwise_or(
+                  adj_v[p][mb1][mb2 / 32], int32_t(uint32_t(1) << (mb2 % 32)));
+              KernelOps<D>::bitwise_or(
+                  adj_v[p][mb2][mb1 / 32], int32_t(uint32_t(1) << (mb1 % 32)));
+            });
+          });
 
-  auto [nb_row_off, nb_blks, nb_ch_off, counts, chunks] =
-      detail::ig_neighbors<D, Int, Pack>(
-          mgr, chunk_size, block_rot_counts, adj_v);
-  int const n_ch_tot =
-      score::common::checked_dispatch_size(chunks, "build_ig chunk pairs");
-  auto ch_adj = Pack<int64_t, 1, D>::zeros({n_ch_tot});
-  auto ch_adj_v = ch_adj.view;
+      return detail::ig_neighbors<D, I, Pack>(mgr, cs, cnts, adj_v);
+    }
+    auto pair_at = [=] TMOL_DEVICE_FUNC(int idx) {
+      auto const a = inds[1][idx], b = inds[2][idx];
+      if (!keep_r[a] || !keep_r[b]) return IgPair{0, 0};
+      int const first = int(inds[0][idx] * mm);
+      return IgPair{first + int(blk[o2n[a]]), first + int(blk[o2n[b]])};
+    };
+    auto [row, blocks] = ig_observed_neighbors<KernelOps, D, Pack>(
+        mgr, rows, int(mm), ne, pair_at);
+    int const edges = blocks.view.size(0);
+    auto nch = I64::empty({edges}), off = I64::empty({edges});
+    launch_ig_count_chunk_pairs<KernelOps, D>(
+        mgr, cs, cnts, row.view, blocks.view, nch.view);
+    int64_t const total =
+        detail::ig_offsets<D>(mgr, nch.view.data(), off.view.data(), edges);
+    return {
+        std::move(row),
+        std::move(blocks),
+        std::move(off),
+        std::move(nch),
+        total};
+  }();
+  int const nct = detail::ig_size(nb.total_chunks, "build_ig chunk pairs");
+  auto ch_adj = I64::zeros({nct});
+  auto ch_off = I64::empty({nct});
+  TView<int64_t, 1, D> const ch_adj_v = ch_adj.view;
   detail::IgEdges<D> const edges{
-      nb_row_off.view, nb_blks.view, nb_ch_off.view, adj_v, int(max_m)};
+      nb.rows.view, nb.blocks.view, nb.chunk_offsets.view, adj_v, int(mm)};
   KernelOps<D>::template forall_independent<launch_t>(
-      mgr, n_entries, [=] TMOL_DEVICE_FUNC(int idx) {
+      mgr, ne, [=] TMOL_DEVICE_FUNC(int idx) {
         visit(idx, [&](int p, int mb1, int mb2, IgChunk a, IgChunk b) {
           int64_t const size = int64_t(a.size) * b.size;
           KernelOps<D>::store_idempotent(
@@ -538,149 +520,135 @@ IgChunkGraph<D, Pack> build_ig_chunk_graph(
         });
       });
 
-  auto ch_off = Pack<int64_t, 1, D>::empty({n_ch_tot});
-  int64_t n_2b = KernelOps<D>::template scan_and_return_total<
-      tmol::portable::scan_type::exclusive>(
-      mgr,
-      ch_adj.view.data(),
-      ch_off.view.data(),
-      n_ch_tot,
-      tmol::portable::plus_t<int64_t>());
-  launch_ig_sentinel_empty_chunks<KernelOps, D>(mgr, ch_adj.view, ch_off.view);
-
-  if constexpr (D != Device::CPU) adj = {};
-  return {
-      std::move(nb_row_off),
-      std::move(nb_blks),
-      std::move(nb_ch_off),
-      std::move(ch_off),
-      n_2b,
-      std::move(adj)};
+  int64_t const n_2b =
+      detail::ig_chunk_offsets<D>(mgr, ch_adj.view, ch_off.view, nct);
+  if constexpr (D == Device::CPU) {
+    return {
+        std::move(nb.rows),
+        std::move(nb.blocks),
+        std::move(nb.chunk_offsets),
+        std::move(ch_off),
+        n_2b,
+        std::move(adj)};
+  } else {
+    return {
+        std::move(nb.rows),
+        std::move(nb.blocks),
+        std::move(nb.chunk_offsets),
+        std::move(ch_off),
+        n_2b,
+        detail::empty_adj_pack<Adj>::make()};
+  }
 }
 
 template <
     Device D,
-    typename Real,
-    typename AccReal,
-    typename Int,
-    template <typename, size_t, Device> class Pack>
+    class Real,
+    class AccReal,
+    class I,
+    template <class, size_t, Device> class Pack>
 void accumulate_build_ig_entries(
     ContextManager& mgr,
-    int chunk_size,
-    TView<int32_t, 2, D> sparse_inds,
-    TView<Real, 1, D> sparse_e,
-    TView<int32_t, 1, D> blk_for_rot,
-    TView<int64_t, 1, D> keep_rot,
-    RetainedTopology<D, Int, Pack> const& ret,
-    IgChunkGraph<D, Pack> const& graph,
+    int cs,
+    TView<int32_t, 2, D> inds,
+    TView<Real, 1, D> vals,
+    TView<int32_t, 1, D> b_for_r,
+    TView<int64_t, 1, D> keep_r,
+    RetainedTopology<D, I, Pack> const& ret,
+    IgChunkGraph<D, Pack> const& g,
     TView<AccReal, 1, D> bg,
     TView<AccReal, 1, D> e1b,
     TView<AccReal, 1, D> e2b) {
-  int n_entries = score::common::checked_dispatch_size(
-      sparse_inds.size(1), "build_ig accumulate entries");
-  if (n_entries == 0) return;
-  auto const keep_blk = ret.keep_block.view;
-  auto const fixed = ret.fixed.view;
-  auto const o2n = ret.old_to_new_rot.view;
-  auto const block = ret.block_for_rotamer.view;
-  auto const counts = ret.block_rotamer_counts.view;
-  auto const offsets = ret.block_rotamer_offsets.view;
-  auto const ch_off = graph.ch_off.view;
+  int ne = detail::ig_size(inds.size(1), "build_ig accumulate entries");
+  if (!ne) return;
+  using Acc = score::common::accumulate<D, AccReal>;
+  TView<int64_t, 2, D> const kb = ret.keep_block.view;
+  TView<int64_t, 2, D> const fix = ret.fixed.view;
+  TView<int64_t, 1, D> const o2n = ret.old_to_new_rot.view;
+  TView<I, 1, D> const blk = ret.block_for_rotamer.view;
+  TView<I, 2, D> const cnts = ret.block_rotamer_counts.view;
+  TView<I, 2, D> const offs = ret.block_rotamer_offsets.view;
+  TView<int64_t, 1, D> const ch_off = g.ch_off.view;
+  TView<int64_t, 1, D> const ro = g.nb_row_off.view;
+  TView<int64_t, 1, D> const co = g.nb_ch_off.view;
   detail::IgEdges<D> const edges{
-      graph.nb_row_off.view,
-      graph.nb_blks.view,
-      graph.nb_ch_off.view,
-      graph.adjacency.view,
-      int(ret.max_molten_blocks)};
-  auto accum_entry = [=] TMOL_DEVICE_FUNC(int idx) {
-    AccReal const val = AccReal(sparse_e[idx]);
+      ro, g.nb_blks.view, co, g.adjacency.view, int(ret.max_molten_blocks)};
+  auto accum = [=] TMOL_DEVICE_FUNC(int idx) {
+    AccReal const val = AccReal(vals[idx]);
     if (val == 0) return;
-    int p = sparse_inds[0][idx], r1 = sparse_inds[1][idx],
-        r2 = sparse_inds[2][idx];
-    int b1 = blk_for_rot[r1], b2 = blk_for_rot[r2];
-    bool kb1 = keep_blk[p][b1] != 0, kb2 = keep_blk[p][b2] != 0;
+    int const p = inds[0][idx], r1 = inds[1][idx], r2 = inds[2][idx];
+    int const b1 = b_for_r[r1], b2 = b_for_r[r2];
+    bool const kb1 = kb[p][b1] != 0, kb2 = kb[p][b2] != 0;
     if (!kb1 && !kb2) {
-      if (r1 == fixed[p][b1] && r2 == fixed[p][b2])
-        score::common::accumulate<D, AccReal>::add(bg[p], val);
+      if (r1 == fix[p][b1] && r2 == fix[p][b2]) Acc::add(bg[p], val);
       return;
     }
-    if (kb1 && !kb2) {
-      if (keep_rot[r1] && r2 == fixed[p][b2])
-        score::common::accumulate<D, AccReal>::add(e1b[o2n[r1]], val);
+    if (kb1 != kb2) {
+      int const mr = kb1 ? r1 : r2, fr = kb1 ? r2 : r1, fb = kb1 ? b2 : b1;
+      if (keep_r[mr] && fr == fix[p][fb]) Acc::add(e1b[o2n[mr]], val);
       return;
     }
-    if (!kb1 && kb2) {
-      if (keep_rot[r2] && r1 == fixed[p][b1])
-        score::common::accumulate<D, AccReal>::add(e1b[o2n[r2]], val);
-      return;
-    }
-    if (!keep_rot[r1] || !keep_rot[r2]) return;
-    int br1 = int(o2n[r1]), br2 = int(o2n[r2]);
+    if (!keep_r[r1] || !keep_r[r2]) return;
+    int const br1 = int(o2n[r1]), br2 = int(o2n[r2]);
     if (b1 == b2) {
-      score::common::accumulate<D, AccReal>::add(e1b[br1], val);
+      Acc::add(e1b[br1], val);
       return;
     }
-    int const mb1 = int(block[br1]), mb2 = int(block[br2]);
+    int const mb1 = int(blk[br1]), mb2 = int(blk[br2]);
     auto const a = pack::compiled::ig_chunk(
-        br1 - int(offsets[p][mb1]), int(counts[p][mb1]), chunk_size);
+        br1 - int(offs[p][mb1]), int(cnts[p][mb1]), cs);
     auto const b = pack::compiled::ig_chunk(
-        br2 - int(offsets[p][mb2]), int(counts[p][mb2]), chunk_size);
+        br2 - int(offs[p][mb2]), int(cnts[p][mb2]), cs);
     int64_t const ij = ch_off[edges.chunk_start(p, mb1, mb2) + a.pair(b)];
     int64_t const ji = ch_off[edges.chunk_start(p, mb2, mb1) + b.pair(a)];
-    score::common::accumulate<D, AccReal>::add(e2b[ij + a.entry(b)], val);
-    score::common::accumulate<D, AccReal>::add(e2b[ji + b.entry(a)], val);
+    Acc::add(e2b[ij + a.entry(b)], val);
+    Acc::add(e2b[ji + b.entry(a)], val);
   };
   if constexpr (D == Device::CPU) {
-    int const n_poses = int(counts.size(0));
-    if (n_poses == 1 && n_entries >= 32768 && detail::ig_host_threads() > 1) {
-      // Each directed two-body cell and its transpose have one owner, even
-      // for reversed/duplicate entries. Fixed interactions belong to the
-      // molten endpoint (or bucket zero for background). Group contiguous
-      // runs, preserving the original addition order within each bucket.
+    int const np = int(cnts.size(0));
+    if (np == 1 && ne >= 32768 && detail::ig_host_threads() > 1) {
+      // Group contiguous runs by unique cell owner to preserve serial order.
       constexpr int buckets = 64;
       std::vector<std::pair<int, int>> runs[buckets];
-      int previous = -1, start = 0;
-      for (int i = 0; i < n_entries; ++i) {
-        int const a = blk_for_rot[sparse_inds[1][i]],
-                  b = blk_for_rot[sparse_inds[2][i]];
-        bool const ka = keep_blk[0][a], kb = keep_blk[0][b];
-        int const owner =
-            (ka ? (kb ? std::min(a, b) : a) : (kb ? b : 0)) % buckets;
-        if (owner != previous) {
-          if (previous >= 0) runs[previous].emplace_back(start, i);
+      int prev = -1, start = 0;
+      for (int i = 0; i < ne; ++i) {
+        int const a = b_for_r[inds[1][i]], b = b_for_r[inds[2][i]];
+        bool const ka = kb[0][a], kbb = kb[0][b];
+        int const own =
+            (ka ? (kbb ? std::min(a, b) : a) : (kbb ? b : 0)) % buckets;
+        if (own != prev) {
+          if (prev >= 0) runs[prev].emplace_back(start, i);
           start = i;
-          previous = owner;
+          prev = own;
         }
       }
-      runs[previous].emplace_back(start, n_entries);
-      KernelOps<D>::foreach_pose_range(buckets, [&](int begin, int end) {
-        for (int b = begin; b < end; ++b)
+      runs[prev].emplace_back(start, ne);
+      KernelOps<D>::foreach_pose_range(buckets, [&](int b0, int b1) {
+        for (int b = b0; b < b1; ++b)
           for (auto [first, last] : runs[b])
-            for (int i = first; i < last; ++i) accum_entry(i);
+            for (int i = first; i < last; ++i) accum(i);
       });
       return;
     }
-    if (n_poses >= 2 && n_entries >= 4096) {
-      // Disjoint poses own disjoint bg, e1b, and e2b slices; scanning in entry
-      // order per pose preserves exact serial floating-point accumulation.
-      KernelOps<D>::foreach_pose_range(n_poses, [&](int p_begin, int p_end) {
-        for (int idx = 0; idx < n_entries; ++idx) {
-          int const p = sparse_inds[0][idx];
-          if (p >= p_begin && p < p_end) accum_entry(idx);
+    if (np >= 2 && ne >= 4096) {
+      KernelOps<D>::foreach_pose_range(np, [&](int p0, int p1) {
+        for (int i = 0; i < ne; ++i) {
+          int const p = inds[0][i];
+          if (p >= p0 && p < p1) accum(i);
         }
       });
       return;
     }
   }
   LAUNCH_BOX_128;
-  KernelOps<D>::template forall<launch_t>(mgr, n_entries, accum_entry);
+  KernelOps<D>::template forall<launch_t>(mgr, ne, accum);
 }
 
 template <
     Device D,
-    typename Real,
-    typename I,
-    template <typename, size_t, Device> class Pack>
+    class Real,
+    class I,
+    template <class, size_t, Device> class Pack>
 struct CompleteInteractionGraph {
   RetainedTopology<D, I, Pack> retained;
   IgChunkGraph<D, Pack> graph;
@@ -690,255 +658,194 @@ struct CompleteInteractionGraph {
 // Both adapters use the same pruning, topology, accumulation and rounding.
 template <
     Device D,
-    typename Real,
-    typename I,
-    template <typename, size_t, Device> class Pack,
-    typename Inputs>
+    class Real,
+    class I,
+    template <class, size_t, Device> class Pack,
+    class Inputs>
 CompleteInteractionGraph<D, Real, I, Pack> build_complete_ig(
     ContextManager& mgr,
     Inputs const& in,
-    int chunk_size,
+    int cs,
     bool bump_check,
     int64_t n_unique,
     bool wide_cuda,
     bool validate_entries) {
   using namespace pack::compiled;
-  auto n_rots_pose = in.template v<I, 1>(0, {-1});
-  int64_t poses = n_rots_pose.size(0);
-  auto rot_off_pose = in.template v<I, 1>(1, {poses});
-  auto n_rots_blk = in.template v<I, 2>(2, {poses, -1});
-  int64_t blocks = n_rots_blk.size(1);
-  auto rot_off_blk = in.template v<I, 2>(3, {poses, blocks});
-  auto pose_for_rot = in.template v<I, 1>(4, {-1});
-  int64_t rots = pose_for_rot.size(0);
-  auto blk_for_rot = in.template v<int32_t, 1>(5, {rots});
-  auto sparse_inds = in.template v<int32_t, 2>(6, {3, -1});
-  int64_t n_entries = sparse_inds.size(1);
-  auto sparse_e = in.template v<Real, 1>(7, {n_entries});
-  int n_entries_d = score::common::checked_dispatch_size(
-      n_entries, "build_ig sparse entries");
+  auto nrp = in.template v<I, 1>(0, {-1});
+  int64_t const P = nrp.size(0);
+  auto rop = in.template v<I, 1>(1, {P});
+  auto nrb = in.template v<I, 2>(2, {P, -1});
+  int64_t const B = nrb.size(1);
+  auto rob = in.template v<I, 2>(3, {P, B});
+  auto pfr = in.template v<I, 1>(4, {-1});
+  int64_t const R = pfr.size(0);
+  auto bfr = in.template v<int32_t, 1>(5, {R});
+  auto inds = in.template v<int32_t, 2>(6, {3, -1});
+  int64_t const n_entries = inds.size(1);
+  auto vals = in.template v<Real, 1>(7, {n_entries});
+  int ne = detail::ig_size(n_entries, "build_ig sparse entries");
 
-  if (validate_entries && n_entries_d > 0) {
+  if (validate_entries && ne > 0) {
     auto flags = Pack<int32_t, 1, D>::zeros({1});
-    auto fl_v = flags.view;
-    int64_t np_i = poses, nr_i = rots;
+    TView<int32_t, 1, D> const fv = flags.view;
     LAUNCH_BOX_128;
     KernelOps<D>::template forall_independent<launch_t>(
-        mgr, n_entries_d, [=] TMOL_DEVICE_FUNC(int idx) {
-          int p = sparse_inds[0][idx], r1 = sparse_inds[1][idx],
-              r2 = sparse_inds[2][idx];
-          Real v = sparse_e[idx];
-          if (!(v == v) || v - v != Real(0) || p < 0 || p >= np_i || r1 < 0
-              || r1 >= nr_i || r2 < 0 || r2 >= nr_i) {
-            KernelOps<D>::bitwise_or(fl_v[0], 1);
+        mgr, ne, [=] TMOL_DEVICE_FUNC(int idx) {
+          int const p = inds[0][idx], r1 = inds[1][idx], r2 = inds[2][idx];
+          Real const v = vals[idx];
+          if (!(v == v) || v - v != Real(0) || p < 0 || p >= P || r1 < 0
+              || r1 >= R || r2 < 0 || r2 >= R) {
+            KernelOps<D>::bitwise_or(fv[0], 1);
             return;
           }
-          if (pose_for_rot[r1] != p || pose_for_rot[r2] != p)
-            KernelOps<D>::bitwise_or(fl_v[0], 2);
-          if (r1 != r2 && blk_for_rot[r1] == blk_for_rot[r2])
-            KernelOps<D>::bitwise_or(fl_v[0], 4);
+          if (pfr[r1] != p || pfr[r2] != p) KernelOps<D>::bitwise_or(fv[0], 2);
+          if (r1 != r2 && bfr[r1] == bfr[r2])
+            KernelOps<D>::bitwise_or(fv[0], 4);
         });
-    int32_t f = KernelOps<D>::reduce(
-        mgr, flags.view.data(), 1, tmol::portable::plus_t<int32_t>());
-    if (f & 1)
-      throw std::invalid_argument("invalid energy or sparse conformer index");
-    if (f & 2)
-      throw std::invalid_argument("sparse entries cannot join different poses");
-    if (f & 4)
-      throw std::invalid_argument(
-          "sparse entries cannot join distinct alternatives of one block");
+    int32_t f = detail::ig_read1<D>(mgr, flags.view.data());
+    static constexpr const char* kErrs[] = {
+        "invalid energy or sparse conformer index",
+        "sparse entries cannot join different poses",
+        "sparse entries cannot join distinct alternatives of one block"};
+    for (int b = 0; b < 3; ++b)
+      if (f & (1 << b)) throw std::invalid_argument(kErrs[b]);
   }
 
-  auto keep_rot =
-      Pack<int64_t, 1, D>::full({rots}, bump_check ? int64_t(0) : int64_t(1));
+  auto kr = Pack<int64_t, 1, D>::full({R}, int64_t(!bump_check));
   if (bump_check) {
-    auto bounds = prepare_ig_bump_bounds<KernelOps, D, Real, I, Pack>(
-        mgr,
-        chunk_size,
-        n_rots_blk,
-        rot_off_blk,
-        pose_for_rot,
-        blk_for_rot,
-        sparse_inds,
-        sparse_e,
-        n_unique);
+    auto [lo, hi] = prepare_ig_bump_bounds<KernelOps, D, Real, I, Pack>(
+        mgr, cs, nrb, rob, pfr, bfr, inds, vals, n_unique);
     launch_ig_keep_rotamers<KernelOps, D>(
-        mgr,
-        pose_for_rot,
-        blk_for_rot,
-        std::get<0>(bounds).view,
-        std::get<1>(bounds).view,
-        keep_rot.view);
+        mgr, pfr, bfr, lo.view, hi.view, kr.view);
   }
 
   auto ret = compute_retained_topology<D, I, Pack>(
-      mgr,
-      n_rots_blk,
-      rot_off_blk,
-      rot_off_pose,
-      pose_for_rot,
-      blk_for_rot,
-      keep_rot.view);
-  auto graph = build_ig_chunk_graph<D, I, Pack>(
-      mgr, chunk_size, sparse_inds, keep_rot.view, ret);
+      mgr, nrb, rob, rop, pfr, bfr, kr.view);
+  auto g = build_ig_chunk_graph<D, I, Pack>(mgr, cs, inds, kr.view, ret);
 
-  int64_t const n_kept = ret.n_kept_rotamers;
-  int64_t const n_2b = graph.n_2b;
+  int64_t const nk = ret.n_kept_rotamers, n2b = g.n_2b;
   bool const wide =
       wide_cuda && D == Device::CUDA && std::is_same_v<Real, float>;
-  auto output = [=](int64_t n) {
-    using Buffer = Pack<Real, 1, D>;
-    return wide ? Buffer::empty({n}) : Buffer::zeros({n});
-  };
-  auto bg = output(poses), e1b = output(n_kept), e2b = output(n_2b);
-  auto accumulate = [&](auto& background, auto& one_body, auto& two_body) {
+  using Out = Pack<Real, 1, D>;
+  auto mk = [=](int64_t n) { return wide ? Out::empty({n}) : Out::zeros({n}); };
+  auto bg = mk(P), e1b = mk(nk), e2b = mk(n2b);
+  auto run_acc = [&](auto& b, auto& s1, auto& s2) {
     accumulate_build_ig_entries(
-        mgr,
-        chunk_size,
-        sparse_inds,
-        sparse_e,
-        blk_for_rot,
-        keep_rot.view,
-        ret,
-        graph,
-        background.view,
-        one_body.view,
-        two_body.view);
+        mgr, cs, inds, vals, bfr, kr.view, ret, g, b.view, s1.view, s2.view);
   };
   if (wide) {
-    auto w_bg = Pack<double, 1, D>::zeros({poses});
-    auto w_1b = Pack<double, 1, D>::zeros({n_kept});
-    auto w_2b = Pack<double, 1, D>::zeros({n_2b});
-    accumulate(w_bg, w_1b, w_2b);
+    using W = Pack<double, 1, D>;
+    auto wb = W::zeros({P}), w1 = W::zeros({nk}), w2 = W::zeros({n2b});
+    run_acc(wb, w1, w2);
     Real *db = bg.view.data(), *d1 = e1b.view.data(), *d2 = e2b.view.data();
-    const double *sb = w_bg.view.data(), *s1 = w_1b.view.data(),
-                 *s2 = w_2b.view.data();
-    int n_tot_d = score::common::checked_dispatch_size(
-        poses + n_kept + n_2b, "build_ig wide cast");
+    const double *sb = wb.view.data(), *s1 = w1.view.data(),
+                 *s2 = w2.view.data();
+    int nt = detail::ig_size(P + nk + n2b, "build_ig wide cast");
     LAUNCH_BOX_128;
     KernelOps<D>::template forall_independent<launch_t>(
-        mgr, n_tot_d, [=] TMOL_DEVICE_FUNC(int i) {
+        mgr, nt, [=] TMOL_DEVICE_FUNC(int i) {
           int64_t idx = i;
-          if (idx < poses)
+          if (idx < P)
             db[idx] = float(sb[idx]);
-          else if (idx < poses + n_kept)
-            d1[idx - poses] = float(s1[idx - poses]);
+          else if (idx < P + nk)
+            d1[idx - P] = float(s1[idx - P]);
           else
-            d2[idx - poses - n_kept] = float(s2[idx - poses - n_kept]);
+            d2[idx - P - nk] = float(s2[idx - P - nk]);
         });
   } else {
-    accumulate(bg, e1b, e2b);
+    run_acc(bg, e1b, e2b);
   }
-
-  return {
+  return CompleteInteractionGraph<D, Real, I, Pack>{
       std::move(ret),
-      std::move(graph),
+      std::move(g),
       std::move(bg),
       std::move(e1b),
       std::move(e2b)};
 }
 
-template <Device D, template <typename, size_t, Device> class Pack>
+template <Device D, template <class, size_t, Device> class Pack>
 struct StreamNeighborsResult {
   Pack<int64_t, 1, D> nb_row;
   Pack<int32_t, 1, D> nb_blk;
-  Pack<int64_t, 1, D> nb_ch_off;
-  Pack<int64_t, 1, D> nb_bs_off;
+  Pack<int64_t, 1, D> nb_ch_off, nb_bs_off;
   Pack<int32_t, 1, D> ch_adj;
 };
 
-template <
-    Device D,
-    typename Int,
-    template <typename, size_t, Device> class Pack>
+template <Device D, class I, template <class, size_t, Device> class Pack>
 StreamNeighborsResult<D, Pack> stream_ig_finalize_neighbors(
-    ContextManager& mgr,
-    int cs,
-    TView<Int, 2, D> nrm,
-    TView<int32_t, 3, D> adj) {
-  using namespace pack::compiled;
-  auto [nb_row, nb_blk, nb_ch_off, n_ch, chunks] =
-      detail::ig_neighbors<D, Int, Pack>(mgr, cs, nrm, adj, false);
-  int const edges = int(nb_blk.view.size(0));
-  auto n_cw = Pack<int64_t, 1, D>::empty({edges});
-  launch_ig_count_chunk_words<KernelOps, D>(mgr, n_ch.view, n_cw.view);
-  auto nb_bs_off = Pack<int64_t, 1, D>::empty({edges});
-  int64_t n_words = KernelOps<D>::template scan_and_return_total<
-      tmol::portable::scan_type::exclusive>(
-      mgr,
-      n_cw.view.data(),
-      nb_bs_off.view.data(),
-      edges,
-      tmol::portable::plus_t<int64_t>());
-  auto ch_adj = Pack<int32_t, 1, D>::zeros({n_words});
+    ContextManager& mgr, int cs, TView<I, 2, D> nrm, TView<int32_t, 3, D> adj) {
+  using I64 = Pack<int64_t, 1, D>;
+  auto nb = detail::ig_neighbors<D, I, Pack>(mgr, cs, nrm, adj, false);
+  int const edges = int(nb.blocks.view.size(0));
+  auto ncw = I64::empty({edges}), bso = I64::empty({edges});
+  pack::compiled::launch_ig_count_chunk_words<KernelOps, D>(
+      mgr, nb.chunk_counts.view, ncw.view);
+  int64_t nw =
+      detail::ig_offsets<D>(mgr, ncw.view.data(), bso.view.data(), edges);
+  auto ca = Pack<int32_t, 1, D>::zeros({nw});
   return {
-      std::move(nb_row),
-      std::move(nb_blk),
-      std::move(nb_ch_off),
-      std::move(nb_bs_off),
-      std::move(ch_adj)};
+      std::move(nb.rows),
+      std::move(nb.blocks),
+      std::move(nb.chunk_offsets),
+      std::move(bso),
+      std::move(ca)};
 }
 
-template <Device D, template <typename, size_t, Device> class Pack>
+template <Device D, template <class, size_t, Device> class Pack>
 struct StreamChunksResult {
   Pack<int64_t, 1, D> ch_off;
   int64_t n_2b = 0;
 };
 
-template <
-    Device D,
-    typename Int,
-    template <typename, size_t, Device> class Pack>
+template <Device D, class I, template <class, size_t, Device> class Pack>
 StreamChunksResult<D, Pack> stream_ig_finalize_chunks(
     ContextManager& mgr,
     int cs,
-    TView<Int, 2, D> nrm,
-    TView<int64_t, 1, D> nb_row,
-    TView<int32_t, 1, D> nb_blk,
-    TView<int64_t, 1, D> nb_ch_off,
-    TView<int64_t, 1, D> nb_bs_off,
-    TView<int32_t, 1, D> ch_adj,
+    TView<I, 2, D> nrm,
+    TView<int64_t, 1, D> row,
+    TView<int32_t, 1, D> blk,
+    TView<int64_t, 1, D> nco,
+    TView<int64_t, 1, D> bso,
+    TView<int32_t, 1, D> cadj,
     bool overwrite_nb_ch_off) {
   using namespace pack::compiled;
-  int edges = score::common::checked_dispatch_size(
-      nb_blk.size(0), "streaming interaction-graph edge dispatch");
-  auto n_ch = Pack<int64_t, 1, D>::empty({edges});
-  launch_ig_count_chunk_pairs<KernelOps, D>(
-      mgr, cs, nrm, nb_row, nb_blk, n_ch.view);
-  int64_t n_cp = overwrite_nb_ch_off
-                     ? KernelOps<D>::template scan_and_return_total<
-                           tmol::portable::scan_type::exclusive>(
-                           mgr,
-                           n_ch.view.data(),
-                           nb_ch_off.data(),
-                           edges,
-                           tmol::portable::plus_t<int64_t>())
-                     : KernelOps<D>::reduce(
-                           mgr,
-                           n_ch.view.data(),
-                           edges,
-                           tmol::portable::plus_t<int64_t>());
-  int n_cp_d = score::common::checked_dispatch_size(n_cp, "stream chunk pairs");
-  auto cp_sz = Pack<int64_t, 1, D>::zeros({n_cp});
+  using I64 = Pack<int64_t, 1, D>;
+  int edges =
+      detail::ig_size(blk.size(0), "streaming interaction-graph edge dispatch");
+  int64_t n_cp = 0;
+  if (overwrite_nb_ch_off) {
+    // Torch callers may supply an unrelated output buffer.
+    auto nch = I64::empty({edges});
+    launch_ig_count_chunk_pairs<KernelOps, D>(mgr, cs, nrm, row, blk, nch.view);
+    n_cp = detail::ig_offsets<D>(mgr, nch.view.data(), nco.data(), edges);
+  } else if (edges) {
+    // The immutable prefix already accounts for all but the last edge.
+    auto term = I64::empty({1});
+    TView<int64_t, 1, D> const out = term.view;
+    LAUNCH_BOX_32;
+    KernelOps<D>::template forall<launch_t>(mgr, 1, [=] TMOL_DEVICE_FUNC(int) {
+      int const last = edges - 1, r = ig_row_for_edge(row, last);
+      int const p = r / nrm.size(1);
+      int64_t const l = (nrm[p][r % nrm.size(1)] - 1) / cs + 1;
+      int64_t const rt = (nrm[p][blk[last]] - 1) / cs + 1;
+      out[0] = nco[last] + l * rt;
+    });
+    n_cp = detail::ig_read1<D>(mgr, out.data());
+  }
+  int n_cpd = detail::ig_size(n_cp, "stream chunk pairs");
+  auto sz = I64::zeros({n_cp});
+  auto coff = I64::empty({n_cp});
   launch_ig_fill_chunk_pair_sizes<KernelOps, D>(
-      mgr, cs, nrm, nb_row, nb_blk, nb_ch_off, nb_bs_off, ch_adj, cp_sz.view);
-  auto ch_off = Pack<int64_t, 1, D>::empty({n_cp});
-  int64_t n_2b = KernelOps<D>::template scan_and_return_total<
-      tmol::portable::scan_type::exclusive>(
-      mgr,
-      cp_sz.view.data(),
-      ch_off.view.data(),
-      n_cp_d,
-      tmol::portable::plus_t<int64_t>());
-  launch_ig_sentinel_empty_chunks<KernelOps, D>(mgr, cp_sz.view, ch_off.view);
-  return {std::move(ch_off), n_2b};
+      mgr, cs, nrm, row, blk, nco, bso, cadj, sz.view);
+  int64_t n2b = detail::ig_chunk_offsets<D>(mgr, sz.view, coff.view, n_cpd);
+  return {std::move(coff), n2b};
 }
 
 template <
     Device D,
-    template <typename, size_t, Device> class Pack,
-    typename Inputs,
-    typename ParallelFor>
+    template <class, size_t, Device> class Pack,
+    class Inputs,
+    class ParallelFor>
 std::pair<Pack<float, 2, D>, Pack<int32_t, 3, D>> run_anneal_core(
     int64_t max_rotamers,
     int64_t chunk_size,
@@ -949,85 +856,60 @@ std::pair<Pack<float, 2, D>, Pack<int32_t, 3, D>> run_anneal_core(
     ParallelFor&& parallel_for) {
   using namespace pack::compiled;
   using I = int32_t;
-  auto pose_n = in.template v<I, 1>(0, {-1});
-  int64_t poses = pose_n.size(0);
-  auto n_rot_p = in.template v<I, 1>(1, {poses});
-  auto off_p = in.template v<I, 1>(2, {poses});
-  auto n_rot_r = in.template v<I, 2>(3, {poses, -1});
-  int64_t res = n_rot_r.size(1);
-  auto oneb = in.template v<I, 2>(4, {poses, res});
-  auto res_rot = in.template v<I, 1>(5, {-1});
-  int64_t rots = res_rot.size(0);
-  int64_t const pose_res = int64_t(
-      score::common::checked_dispatch_product(poses, res, "anneal poses*res"));
-  auto nb_row = in.template v<int64_t, 1>(6, {pose_res + 1});
-  auto nb_blk = in.template v<I, 1>(7, {-1});
-  auto nb_coff = in.template v<int64_t, 1>(8, {nb_blk.size(0)});
-  auto coff = in.template v<int64_t, 1>(9, {-1});
-  auto e1b = in.template v<float, 1>(10, {rots});
-  auto e2b = in.template v<float, 1>(11, {-1});
+  auto pn = in.template v<I, 1>(0, {-1});
+  int64_t const P = pn.size(0);
+  auto np = in.template v<I, 1>(1, {P});
+  auto op = in.template v<I, 1>(2, {P});
+  auto nr = in.template v<I, 2>(3, {P, -1});
+  int64_t const res = nr.size(1);
+  auto ob = in.template v<I, 2>(4, {P, res});
+  auto rr = in.template v<I, 1>(5, {-1});
+  int64_t const R = rr.size(0);
+  int64_t const pr = detail::ig_prod(P, res, "anneal poses*res");
+  auto row = in.template v<int64_t, 1>(6, {pr + 1});
+  auto nb = in.template v<I, 1>(7, {-1});
+  int64_t const E = nb.size(0);
+  auto nc = in.template v<int64_t, 1>(8, {E});
+  auto co = in.template v<int64_t, 1>(9, {-1});
+  auto e1 = in.template v<float, 1>(10, {R});
+  auto e2 = in.template v<float, 1>(11, {-1});
 
   if constexpr (D == Device::CUDA) {
 #ifdef __CUDACC__
-    (void)rots;
+    check(
+        max_rotamers >= 0 && max_rotamers <= INT32_MAX / 2,
+        "CUDA annealer rotamer maximum exceeds dispatch capacity");
     constexpr size_t phases = 3 * sizeof(uint64_t);
     size_t const bytes = seeds.size_bytes();
-    bool const per_pose = poses > 1 && bytes == size_t(poses) * phases;
+    bool const per_pose = P > 1 && bytes == size_t(P) * phases;
     check(
         seeds.data && (per_pose || bytes == phases)
             && reinterpret_cast<uintptr_t>(seeds.data) % alignof(uint64_t) == 0,
         "anneal CUDA requires three aligned phase seeds, shared or per pose");
-    auto cuda_seeds = static_cast<uint64_t const*>(seeds.data);
     (void)cpu_threads;
     (void)parallel_for;
-    AnnealerTrajectoryCounts counts{int(n_trajectories)};
-    auto scores = Pack<float, 2, D>::empty({poses, counts.final});
-    auto assign = Pack<int32_t, 3, D>::zeros({poses, counts.final, res});
-    size_t ws_bytes = size_t(
-        CudaAnnealerWorkspace(
-            poses, res, max_rotamers, nb_blk.size(0), nullptr, -1, counts.high)
-            .bytes);
-    auto ws_buf = Pack<uint8_t, 1, D>::empty({int64_t(ws_bytes)});
-    CudaAnnealerWorkspace ws(
-        poses,
-        res,
-        max_rotamers,
-        nb_blk.size(0),
-        ws_buf.view.data(),
-        ws_bytes,
-        counts.high);
-    CudaInteractionGraph<D, int, float> graph{
-        pose_n,
-        n_rot_p,
-        off_p,
-        n_rot_r,
-        oneb,
-        res_rot,
-        int32_t(chunk_size),
-        nb_row,
-        nb_blk,
-        nb_coff,
-        ws.reverse_offsets,
-        coff,
-        e1b,
-        e2b};
-    auto run = [&](auto width) {
-      run_cuda_annealer<decltype(width)::value>(
-          detail::tu_cuda_stream(),
-          graph,
-          cuda_seeds,
-          ws,
-          scores.view,
-          assign.view,
-          per_pose);
+    AnnealerTrajectoryCounts cnt{int(n_trajectories)};
+    auto sc = Pack<float, 2, D>::empty({P, cnt.final});
+    auto asg = Pack<int32_t, 3, D>::zeros({P, cnt.final, res});
+    auto mk_ws = [&](void* d, int64_t sz) {
+      return CudaAnnealerWorkspace(P, res, R, nb.size(0), d, sz, cnt.high);
     };
+    size_t wb = size_t(mk_ws(nullptr, -1).bytes);
+    auto wbuf = Pack<uint8_t, 1, D>::empty({int64_t(wb)});
+    auto ws = mk_ws(wbuf.view.data(), wb);
+    auto cs32 = int32_t(chunk_size);
+    auto rev = ws.reverse_offsets;
+    CudaInteractionGraph<D, int, float> g{
+        pn, np, op, nr, ob, rr, cs32, row, nb, nc, rev, co, e1, e2};
+    auto* sd = static_cast<uint64_t const*>(seeds.data);
+    auto st = detail::tu_cuda_stream();
     if (chunk_size == 16)
-      run(std::integral_constant<int, 16>{});
+      run_cuda_annealer<16>(st, g, sd, ws, sc.view, asg.view, per_pose);
     else if (chunk_size == 32)
-      run(std::integral_constant<int, 32>{});
+      run_cuda_annealer<32>(st, g, sd, ws, sc.view, asg.view, per_pose);
     else
-      run(std::integral_constant<int, 0>{});
-    return {std::move(scores), std::move(assign)};
+      run_cuda_annealer<0>(st, g, sd, ws, sc.view, asg.view, per_pose);
+    return {std::move(sc), std::move(asg)};
 #else
     throw std::runtime_error(
         "CUDA run_anneal_core called without CUDA support");
@@ -1035,48 +917,30 @@ std::pair<Pack<float, 2, D>, Pack<int32_t, 3, D>> run_anneal_core(
   } else {
 #ifndef __CUDACC__
     (void)max_rotamers;
-    uint64_t cpu_seed;
+    uint64_t seed;
     check(
-        seeds.data && seeds.size_bytes() == sizeof(cpu_seed),
+        seeds.data && seeds.size_bytes() == sizeof(seed),
         "anneal CPU requires an 8-byte seed");
-    std::memcpy(&cpu_seed, seeds.data, sizeof(cpu_seed));
-    AnnealerTrajectoryCounts counts(int(n_trajectories), true);
-    bool const cpu_funnel = cpu_threads >= FunnelSchedule::min_cpu_threads;
-    int final_n = cpu_funnel ? counts.final : 1;
-    auto scores = Pack<float, 2, D>::zeros({poses, final_n});
-    auto assign = Pack<int32_t, 3, D>::zeros({poses, final_n, res});
-    auto cur_assign =
-        Pack<int32_t, 3, D>::zeros({cpu_funnel ? 0 : poses, 1, res});
-    auto rot_scr = Pack<int32_t, 1, D>::zeros({cpu_funnel ? 0 : rots});
-    CpuAnnealerContext c{};
-    c.pose_n_res = pose_n;
-    c.n_rotamers_for_pose = n_rot_p;
-    c.rotamer_offset_for_pose = off_p;
-    c.res_for_rot = res_rot;
-    c.quench_order = rot_scr.view;
-    c.neighbor_blocks = nb_blk;
-    c.n_rotamers_for_res = n_rot_r;
-    c.oneb_offsets = oneb;
-    c.neighbor_row_offsets = nb_row;
-    c.neighbor_chunk_offset_offsets = nb_coff;
-    c.chunk_offsets = coff;
-    c.energy1b = e1b;
-    c.energy2b = e2b;
-    c.scores = scores.view;
-    c.current_rotamer_assignments = cur_assign.view;
-    c.best_rotamer_assignments = assign.view;
-    c.chunk_size = int(chunk_size);
-    if (cpu_funnel) {
-      size_t ws_bytes =
-          size_t(CpuFunnelWorkspace(poses, res, counts.high).bytes);
-      auto ws_buf = Pack<uint8_t, 1, D>::empty({int64_t(ws_bytes)});
-      CpuFunnelWorkspace ws(
-          poses, res, counts.high, ws_buf.view.data(), ws_bytes);
-      run_cpu_funnel(c, ws, cpu_seed, parallel_for);
+    std::memcpy(&seed, seeds.data, sizeof(seed));
+    AnnealerTrajectoryCounts cnt(int(n_trajectories), true);
+    bool const funnel = cpu_threads >= FunnelSchedule::min_cpu_threads;
+    int fn = funnel ? cnt.final : 1;
+    auto sc = Pack<float, 2, D>::zeros({P, fn});
+    auto asg = Pack<int32_t, 3, D>::zeros({P, fn, res}),
+         cur = Pack<int32_t, 3, D>::zeros({funnel ? 0 : P, 1, res});
+    auto rscr = Pack<int32_t, 1, D>::zeros({funnel ? 0 : R});
+    CpuInteractionGraph g0{nr, ob, row, nc, co, nb, e1, e2, int(chunk_size)};
+    CpuAnnealerContext c{
+        g0, pn, np, op, rr, rscr.view, sc.view, cur.view, asg.view};
+    if (funnel) {
+      size_t wb = size_t(CpuFunnelWorkspace(P, res, cnt.high).bytes);
+      auto wbuf = Pack<uint8_t, 1, D>::empty({int64_t(wb)});
+      CpuFunnelWorkspace ws(P, res, cnt.high, wbuf.view.data(), wb);
+      run_cpu_funnel(c, ws, seed, parallel_for);
     } else {
-      run_cpu_annealer(c, cpu_seed);
+      run_cpu_annealer(c, seed);
     }
-    return {std::move(scores), std::move(assign)};
+    return {std::move(sc), std::move(asg)};
 #else
     throw std::runtime_error("CPU run_anneal_core called from CUDA TU");
 #endif

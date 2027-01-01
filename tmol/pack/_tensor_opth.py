@@ -69,15 +69,10 @@ class _OptHConformerPlan:
         generations = _as_tensor(state.pop("generations"), device="cpu")
         state.pop("rotamer_indices")
         # Filter chi corrections on CPU when possible to avoid CUDA boolean-mask syncs.
-        corr = {
-            k: state.pop(k)
-            for k in (
-                "correction_valid",
-                "correction_target",
-                "correction_atoms",
-                "chi_intended",
-            )
-        }
+        valid = state.pop("correction_valid")
+        targets = state.pop("correction_target")
+        atoms = state.pop("correction_atoms")
+        intended = state.pop("chi_intended")
         st = _move_tensor_state(state, device)
         self.coordinate_shape = st["coordinate_shape"]
         self._original = KinForest(*st["original_forest"])
@@ -88,33 +83,38 @@ class _OptHConformerPlan:
         self.dof_source = st["dof_source"]
         self.chi_target, self.chi_initial = st["chi_target"], st["chi_initial"]
         self.copy_target, self.copy_source = st["copy_target"], st["copy_source"]
-        self._correction = None
-        sel = _as_tensor(corr["correction_valid"], dtype=torch.bool)
+        sel = _as_tensor(valid, dtype=torch.bool)
         if sel.is_cuda:
             sel = sel.nonzero(as_tuple=False).squeeze(-1)
         work = sel.device
-        target = _as_tensor(corr["correction_target"], device=work)[sel]
-        if target.numel():
-            cids = (
-                self._conformer_ids.to(work)
-                if work.type == "cuda"
-                else _as_tensor(state["conformer_forest"], device="cpu")[1:, 0].long()
-            )
-            r2k = torch.zeros(len(self.dof_source), dtype=torch.long, device=work)
-            r2k[cids] = torch.arange(1, cids.numel() + 1, device=work)
-            layout = flat_chi_correction(
-                target,
-                r2k[_as_tensor(corr["correction_atoms"], device=work)[sel]],
-                len(r2k),
-                target.new_zeros(1),
-                torch.arange(len(target), device=work, dtype=torch.int32),
-            )
-            chi = _as_tensor(corr["chi_intended"], device=work)[sel].float()[None]
-            if work != device:
-                zero = layout[0].to(device)
-                layout = (zero, zero, zero, *(t.to(device) for t in layout[3:]))
-                chi = chi.to(device)
-            self._correction = (chi, layout)
+
+        def selected(values):
+            return _as_tensor(values, device=work)[sel]
+
+        target = selected(targets)
+        if not target.numel():
+            self._correction = None
+            return
+        cids = (
+            self._conformer_ids.to(work)
+            if work.type == "cuda"
+            else _as_tensor(state["conformer_forest"], device="cpu")[1:, 0].long()
+        )
+        r2k = torch.zeros(len(self.dof_source), dtype=torch.long, device=work)
+        r2k[cids] = torch.arange(1, cids.numel() + 1, device=work)
+        layout = flat_chi_correction(
+            target,
+            r2k[selected(atoms)],
+            len(r2k),
+            target.new_zeros(1),
+            torch.arange(len(target), device=work, dtype=torch.int32),
+        )
+        chi = selected(intended).float()[None]
+        if work != device:
+            zero = layout[0].to(device)
+            layout = (zero, zero, zero, *(t.to(device) for t in layout[3:]))
+            chi = chi.to(device)
+        self._correction = (chi, layout)
 
     def build(self, coords: torch.Tensor) -> torch.Tensor:
         from tmol.kinematics.compiled._compiled_ops import _forward_with_ht_op
@@ -125,25 +125,24 @@ class _OptHConformerPlan:
         flat = coords.reshape(-1, 3)
         orig = flat.index_select(0, self._original_ids)
         orig[0] = 0
-        dofs = torch.empty(
-            (len(self.dof_source) + 1, 9), dtype=torch.float32, device=coords.device
-        )
+        dofs = coords.new_empty((len(self.dof_source) + 1, 9))
         dofs[0].zero_()
         torch.index_select(
             self._original.inverse(orig), 0, self.dof_source, out=dofs[1:]
         )
         dofs[self.chi_target, 3] = self.chi_initial
 
+        def fold():
+            return _forward_with_ht_op(dofs, *self._forward)[0]
+
         if self._correction is not None:
             from tmol.pack.rotamer._conformer_compiled import correct_chi_dofs
 
             chi, layout = self._correction
-            trial = _forward_with_ht_op(dofs, *self._forward)[0]
+            trial = fold()
             correct_chi_dofs(*layout[:4], chi, trial, *layout[4:], dofs)
-        res = torch.zeros(
-            (len(self.dof_source), 3), dtype=torch.float32, device=coords.device
-        )
-        res[self._conformer_ids] = _forward_with_ht_op(dofs, *self._forward)[0][1:]
+        res = coords.new_zeros((len(self.dof_source), 3))
+        res[self._conformer_ids] = fold()[1:]
         if self.copy_target.numel() > 0:
             res[self.copy_target] = flat[self.copy_source]
         return res
@@ -201,23 +200,14 @@ class _BoundTensorOptH(BaseTensorOptH):
         self.device = device = parameters.device
         self.plat = device.type
         rot_idx, topology = state["conformers"]["rotamer_indices"], state["topology"]
-        keys = (
-            *((rot_idx, k) for k in (*self._layout_fields, "coord_offset_for_rot")),
-            *(
-                (topology, k)
-                for k in ("destination", "block_for_atom", "atom_in_block")
-            ),
+        # Batch metadata transfers into a single CUDA wait.
+        layout = {k: rot_idx[k] for k in (*self._layout_fields, "coord_offset_for_rot")}
+        layout.update(
+            (k, topology[k]) for k in ("destination", "block_for_atom", "atom_in_block")
         )
-        if cuda_items := [
-            (k, src[k]) for src, k in keys if torch.is_tensor(src[k]) and src[k].is_cuda
-        ]:
-            host = dict(
-                zip(
-                    (k for k, _ in cuda_items),
-                    _numpy_from_tensors(*(t for _, t in cuda_items)),
-                    strict=True,
-                )
-            )
+        cuda = {k: v for k, v in layout.items() if torch.is_tensor(v) and v.is_cuda}
+        if cuda:
+            host = dict(zip(cuda, _numpy_from_tensors(*cuda.values()), strict=True))
             rot_idx, topology = {**rot_idx, **host}, {**topology, **host}
         self._prepare_topology(rot_idx, topology, self.plat)
         if self._has_molten_blocks:

@@ -1,10 +1,6 @@
 // Exact-math CUDA Torch bridge: pose forward scoring (compiled WITHOUT
 // --use_fast_math).
 #include <tmol/backends/torch/torch_exact_score.hh>
+#include <tmol/backends/torch/torch_instantiations.hh>
 
-namespace tmol::torch_bridge {
-
-template std::vector<Tensor> ExactDispatch<Device::CUDA>::pose_fwd(
-    int64_t, const Tensor&, const std::vector<Tensor>&, bool, bool);
-
-}  // namespace tmol::torch_bridge
+TMOL_EXACT(CUDA, pose_fwd);

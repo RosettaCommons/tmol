@@ -36,6 +36,7 @@ on:
 jobs:
   build-wheel:
     runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: 90
     name: ${{ inputs.label }}
     steps:
       - uses: actions/checkout@v5

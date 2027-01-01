@@ -65,30 +65,24 @@ void constraint_candidate_fill_native(
     TView<Vec<Index, 3>, 1, D> sparse_indices) {
   LAUNCH_BOX_128;
   int const n = ctx.atoms.size(0);
-  auto fill = [ctx,
-               expanded,
-               offsets,
-               owners,
-               source_rows,
-               atom_indices,
-               sparse_indices,
-               n] TMOL_DEVICE_FUNC(int output) {
+  auto fill = [=] TMOL_DEVICE_FUNC(int output) {
     Int const owner = expanded ? owners[output] : Int(output);
     Int const source = expanded ? owner % n : owner;
     source_rows[output] = source;
     auto const blocks = ctx.unique_blocks[source];
     if (!expanded) {
+      auto wrap = [](Int idx, int64_t size) -> Int {
+        return idx < 0 ? static_cast<Int>(size + idx) : idx;
+      };
       sparse_indices[output] = Vec<Index, 3>{blocks[0], blocks[1], blocks[2]};
       for (int a = 0; a < 4; ++a) {
         auto const atom = ctx.atoms[source][a];
         // Preserve Python indexing for unused padded atom slots. Callbacks
         // define how many of the four slots are physically meaningful.
-        Int const pose =
-            atom[0] < 0 ? ctx.first_conformer.size(0) + atom[0] : atom[0];
-        Int const block =
-            atom[1] < 0 ? ctx.first_conformer.size(1) + atom[1] : atom[1];
-        Int rot = ctx.first_conformer[pose][block];
-        if (rot < 0) rot += ctx.coordinate_offsets.size(0);
+        Int const pose = wrap(atom[0], ctx.first_conformer.size(0));
+        Int const block = wrap(atom[1], ctx.first_conformer.size(1));
+        Int const rot = wrap(
+            ctx.first_conformer[pose][block], ctx.coordinate_offsets.size(0));
         atom_indices[output][a] = ctx.coordinate_offsets[rot] + atom[2];
       }
       return;
@@ -111,8 +105,8 @@ void constraint_candidate_fill_native(
     Int const second_offset = two ? ctx.coordinate_offsets[second] : Int(0);
     for (int a = 0; a < 4; ++a) {
       auto const atom = ctx.atoms[source][a];
-      Int const offset = atom[1] == first_block ? first_offset : second_offset;
-      atom_indices[output][a] = offset + atom[2];
+      atom_indices[output][a] =
+          (atom[1] == first_block ? first_offset : second_offset) + atom[2];
     }
   };
   Ops<D>::template forall<launch_t>(mgr, source_rows.size(0), fill);
@@ -191,8 +185,7 @@ void launch_constraint_plan_native(
   auto eval = [=] TMOL_DEVICE_FUNC(int i) {
     Real const w = weights[0];
     if (w == Real(0)) return;
-    int const op = int(opcodes[i]);
-    int const pose = int(poses[i]);
+    int const op = int(opcodes[i]), pose = int(poses[i]);
     auto const a = atoms[i];
     auto const p = params[i];
     Real energy = Real(0);
@@ -219,8 +212,7 @@ void launch_constraint_plan_native(
         Vec<Real, 3> const u = coords[a[0]] - coords[a[1]];
         Vec<Real, 3> const v = coords[a[2]] - coords[a[1]];
         Vec<Real, 3> const c = u.cross(v);
-        Real const y = c.norm();
-        Real const x = u.dot(v);
+        Real const y = c.norm(), x = u.dot(v);
         bool const collapsed = (x == Real(0) && y == Real(0));
         Real const angle =
             collapsed ? Real(0) : tmol::portable::math::atan2(y, x);
@@ -230,8 +222,7 @@ void launch_constraint_plan_native(
           Real const r2 = x * x + y * y;
           Real const dE_dangle = (Real(2) * z / p[1]) * w;
           Real const dE_dx = dE_dangle * (-y / r2);
-          Real const dE_dy = dE_dangle * (x / r2);
-          Vec<Real, 3> const dE_dc = (dE_dy / y) * c;
+          Vec<Real, 3> const dE_dc = (dE_dangle * (x / r2) / y) * c;
           Vec<Real, 3> const du = dE_dx * v + v.cross(dE_dc);
           Vec<Real, 3> const dv = dE_dx * u + dE_dc.cross(u);
           accumulate_constraint_grad<D, GradReal, Real>(dV_dx, a[0], du);
@@ -246,14 +237,11 @@ void launch_constraint_plan_native(
         Real const lb = p[0], ub = p[1], sd = p[2], rswitch = p[3];
         Vec<Real, 3> const diff = coords[a[0]] - coords[a[1]];
         Real const dist = diff.norm();
+        bool const has_cut = op == CONSTRAINT_BOUNDED_WITH_CUTOFF;
         Real const upper_cut =
-            (op == CONSTRAINT_BOUNDED_WITH_CUTOFF && params.size(1) >= 5)
-                ? p[4]
-                : ub + Real(0.5) * sd;
+            (has_cut && params.size(1) >= 5) ? p[4] : ub + Real(0.5) * sd;
         Real const rswitch_sq =
-            (op == CONSTRAINT_BOUNDED_WITH_CUTOFF && params.size(1) >= 6)
-                ? p[5]
-                : rswitch * rswitch;
+            (has_cut && params.size(1) >= 6) ? p[5] : rswitch * rswitch;
         Real dE_ddist = Real(0);
         if (dist > upper_cut) {
           energy = Real(2) * rswitch * ((dist - ub) / sd) - rswitch_sq;
@@ -277,26 +265,22 @@ void launch_constraint_plan_native(
       case CONSTRAINT_CIRCULAR_HARMONIC: {
         using Angle = score::common::weighted_dihedral<Real>;
         typename Angle::V_dV_T res;
-        if (compute_derivs) {
+        if (compute_derivs)
           res = Angle::V_dV(
               coords[a[0]], coords[a[1]], coords[a[2]], coords[a[3]]);
-        } else {
+        else
           res.value =
               Angle::V(coords[a[0]], coords[a[1]], coords[a[2]], coords[a[3]]);
-        }
-        Real const angle = res.value.angle;
-        Real const wt = res.value.weight;
+        Real const angle = res.value.angle, wt = res.value.weight;
         Real const two_pi = Real(2) * tmol::portable::math::pi<Real>();
-        Real const delta = angle - p[0];
-        Real const turns = delta / two_pi;
+        Real const turns = (angle - p[0]) / two_pi;
         Real const sgn =
             turns > Real(0) ? Real(1) : (turns < Real(0) ? Real(-1) : Real(0));
         Real const shifted = turns + sgn * Real(0.5);
         Real const rounded = shifted >= Real(0)
                                  ? tmol::portable::math::floor(shifted)
                                  : tmol::portable::math::ceil(shifted);
-        Real const nearest = angle - rounded * two_pi;
-        Real const z = (nearest - p[0]) / p[1];
+        Real const z = (angle - rounded * two_pi - p[0]) / p[1];
         Real const term = z * z + p[2];
         energy = wt * term;
         if (compute_derivs) {

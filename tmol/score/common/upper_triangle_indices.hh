@@ -15,31 +15,23 @@ TMOL_HOST_DEVICE_FUNC int64_t upper_triangle_row_start(int64_t i, int64_t n) {
 }
 
 TMOL_HOST_DEVICE_FUNC tuple<int, int> upper_triangle_inds_from_linear_index(
-    int k,  // the linear index
-    int n   // for an n-x-n matrix
+    int64_t k,  // the linear index in [0, n*(n-1)/2)
+    int64_t n   // dimension, up to INT32_MAX + 1 (indices still fit in int)
 ) {
-  // from
-  // https://stackoverflow.com/questions/27086195/linear-index-upper-triangular-matrix
-  //
-  // The closed form needs a square root, and Metal has no double, so the
-  // estimate is computed in single precision and then corrected to the exact
-  // answer. float carries 24 mantissa bits, so for any n tmol can represent
-  // the estimate is off by well under one row and the correction loops run at
-  // most one step each -- but they are written as loops so the result is exact
-  // regardless of the precision the estimate was computed in.
-  int64_t const n64 = n;
-  int64_t const discriminant = -8 * int64_t(k) + 4 * n64 * (n64 - 1) - 7;
-  int i = n - 2
-          - int(tmol::portable::math::floor(
-              tmol::portable::math::sqrt(float(discriminant)) / 2.0f - 0.5f));
+  // Count back from the last pair before converting to float. This avoids
+  // integer overflow in the discriminant and works on Metal (no double).
+  int64_t const remaining = n * (n - 1) / 2 - 1 - k;
+  int64_t i =
+      n - 2
+      - int64_t(
+          tmol::portable::math::sqrt(2.0f * float(remaining) + 0.25f) - 0.5f);
 
   if (i < 0) i = 0;
-  if (i > n - 2) i = n - 2;
-  while (i > 0 && upper_triangle_row_start(i, n64) > int64_t(k)) --i;
-  while (i < n - 2 && upper_triangle_row_start(i + 1, n64) <= int64_t(k)) ++i;
+  while (i > 0 && upper_triangle_row_start(i, n) > k) --i;
+  while (i < n - 2 && upper_triangle_row_start(i + 1, n) <= k) ++i;
 
-  int const j = int(int64_t(k) - upper_triangle_row_start(i, n64) + i + 1);
-  return make_tuple(i, j);
+  int const j = int(k - upper_triangle_row_start(i, n) + i + 1);
+  return make_tuple(int(i), j);
 }
 
 }  // namespace common

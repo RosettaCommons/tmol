@@ -247,3 +247,53 @@ def test_cartbonded_from_cartres_dict_canonical_hash_and_injection():
         _FakeDB(chem, _FakeScoring(evolved_b)), (), cartbonded_params={"L2": res_c}
     ).scoring.cartbonded
     assert upd_a.database_hash != upd_b.database_hash
+
+
+def test_disk_cache_invalidates_same_size_preserved_mtime_by_default(
+    tmp_path, monkeypatch
+):
+    """Same-size replacement preserving mtime must invalidate the disk cache."""
+    src_dir = tmp_path / "db"
+    sub_dir = src_dir / "sub"
+    sub_dir.mkdir(parents=True)
+    f_a = src_dir / "a.bin"
+    f_b = sub_dir / "b.bin"
+    f_a.write_bytes(b"alpha-1")
+    f_b.write_bytes(b"beta-1")
+    old_ns = 1_700_000_000_000_000_000
+    for path in (f_a, f_b):
+        os.utime(path, ns=(old_ns, old_ns))
+
+    cache_dir = tmp_path / "cache"
+    monkeypatch.setenv("TMOL_CACHE_DIR", str(cache_dir))
+    monkeypatch.delenv("TMOL_DISABLE_PARAM_CACHE", raising=False)
+
+    builds = 0
+
+    def build():
+        nonlocal builds
+        builds += 1
+        return {
+            "files": sorted(
+                (p.relative_to(src_dir).as_posix(), p.read_bytes())
+                for p in src_dir.rglob("*")
+                if p.is_file()
+            ),
+            "builds": builds,
+        }
+
+    first = load_or_build_snapshot("content-ns", (str(src_dir),), build)
+    assert builds == 1
+    assert ("sub/b.bin", b"beta-1") in first["files"]
+
+    # Warm hit reuses cached snapshot without rebuilding.
+    second = load_or_build_snapshot("content-ns", (str(src_dir),), build)
+    assert second == first and builds == 1
+
+    # Same-size replacement preserving old atime/mtime must invalidate by default.
+    st_b = f_b.stat()
+    f_b.write_bytes(b"beta-2")
+    os.utime(f_b, ns=(st_b.st_atime_ns, st_b.st_mtime_ns))
+    updated = load_or_build_snapshot("content-ns", (str(src_dir),), build)
+    assert builds == 2
+    assert ("sub/b.bin", b"beta-2") in updated["files"]

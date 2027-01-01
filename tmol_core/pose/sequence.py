@@ -9,6 +9,7 @@ Grammar, one string per pose:
     :          chain break
 """
 
+from itertools import product
 from typing import Dict, List, Optional, Sequence, Tuple, Union
 
 import attr
@@ -207,19 +208,9 @@ def _apply_termini(seq_names, seq_chains, rt_by_name, patched):
                 wanted.append(_NTERM_VARIANTS)
             if pos == start + chain_len - 1 and rt.up_connection_ind != -1:
                 wanted.append(_CTERM_VARIANTS)
-            for variants in _variant_combinations(wanted):
+            for variants in product(*wanted) if wanted else ():
                 patched_name = patched.get((name, frozenset(variants)))
                 if patched_name is not None:
                     seq_names[pos] = patched_name
                     break
         start += chain_len
-
-
-def _variant_combinations(wanted):
-    """Candidate variant sets, most-preferred first."""
-    if not wanted:
-        return []
-    combos = [()]
-    for variants in wanted:
-        combos = [combo + (v,) for combo in combos for v in variants]
-    return combos

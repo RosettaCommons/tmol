@@ -8,10 +8,7 @@
 #include <tmol/score/gridscore/potentials/grid_interp_point.hh>
 #include <tmol/score/gridscore/potentials/grid_interp_pose_score.hh>
 
-namespace tmol {
-namespace score {
-namespace gridscore {
-namespace potentials {
+namespace tmol::score::gridscore::potentials {
 
 template <
     template <tmol::Device> class DeviceOps,
@@ -87,7 +84,4 @@ auto GridInterpDispatch<DeviceOps, D, Real, Int, Storage, HasScales>::
       values_t, derivatives_t, penalties_t, penalty_derivatives_t);
 }
 
-}  // namespace potentials
-}  // namespace gridscore
-}  // namespace score
-}  // namespace tmol
+}  // namespace tmol::score::gridscore::potentials

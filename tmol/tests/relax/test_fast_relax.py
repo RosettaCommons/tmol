@@ -1,688 +1,535 @@
+import contextlib
+import copy
 import gc
 import weakref
 
+import attrs
 import numpy
 import pytest
 import torch
+from torch.testing import assert_close
 
-from tmol import fast_relax
-import tmol.relax._fast_relax as fast_relax_module
 import tmol
+import tmol.pack._pack_rotamers as pr_mod
+import tmol.relax._fast_relax as fr_mod
+import tmol_core.relax as sr
+from tests.scientific.execution import torch_pdb_pose
 from tests.scientific.score import relax_protein, relax_score
-from tmol.optimization._minimizers import CartesianMinimizer
-
-from tmol import (
-    CartesianRelaxMinimizer,
-    KinematicRelaxMinimizer,
-    PoseStackBuilder,
-    PackerPalette,
-    CartesianMoveMap,
-    MoveMap,
-    EdgeType,
-    FoldForest,
-    pose_stack_from_file,
-)
+from tmol import CartesianRelaxMinimizer, KinematicRelaxMinimizer
+from tmol.optimization._lbfgs_armijo import LBFGS_Armijo
+from tmol.optimization._minimizers import CartesianMinimizer, CartesianSfxnNetwork
 from tmol.pack import FixedAAChiSampler, IncludeCurrentSampler
+from tmol.score.constraint._utility import constrain_all_ca
+
+_MINIMIZERS = [CartesianRelaxMinimizer, KinematicRelaxMinimizer]
+_REQ_CUDA = pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+
+
+def _assert_exact(a, b):
+    assert_close(a, b, atol=0, rtol=0)
+
+
+def _pose(pdb, dev, end=None, start=0, *, opt_h=False, mddt=0.0, **kw):
+    if not opt_h:
+        kw.setdefault("optimize_hydrogens", False)
+        if mddt is not None:
+            kw.setdefault("missing_density_distance_threshold", mddt)
+    return tmol.pose_stack_from_file(
+        pdb, device=dev, residue_start=start, residue_end=end, **kw
+    )
+
+
+def _sfxn(db, dev, *, cst=None):
+    sf = relax_score(tmol, db, dev)
+    if cst is not None:
+        sf.set_weight(tmol.ScoreType.constraint, cst)
+    return sf
+
+
+def _pose_sfxn(pdb, db, dev, end=None, *, opt_h=False, cst=None):
+    return _pose(pdb, dev, end, opt_h=opt_h), _sfxn(db, dev, cst=cst)
+
+
+def _stack(poses, dev):
+    return tmol.PoseStackBuilder.from_poses(poses, device=dev)
+
+
+def _relax_prot(ps, sf, minimizer):
+    relax_protein(
+        tmol,
+        ps,
+        sf,
+        minimizer=minimizer,
+        packer_palette=tmol.PackerPalette(),
+        verbose=True,
+    )
+
+
+def _need_cuda(dev):
+    if dev == torch.device("cpu"):
+        pytest.skip("CUDA only test")
+
+
+@contextlib.contextmanager
+def _single_thread():
+    orig = torch.get_num_threads()
+    torch.set_num_threads(1)
+    try:
+        yield
+    finally:
+        torch.set_num_threads(orig)
+
+
+def _relax(pose, sf, *, num_repeats=1, seed=0, **kw):
+    return tmol.fast_relax(pose, sf, num_repeats=num_repeats, seed=seed, **kw)
+
+
+def _score(sf, pose):
+    return sf.render_whole_pose_scoring_module(pose)(pose.coords)
+
+
+def _assert_kin_cache(km, *, cleared):
+    for n in ("_default_topo_refs", "_default_move_map", "_default_fold_forest"):
+        assert (getattr(km, n) is None) is cleared
+
+
+def _count(mp, obj, name, *, pred=None):
+    cnt, orig = [0], getattr(obj, name)
+
+    def wrap(*a, **kw):
+        if pred is None:
+            cnt[0] += 1
+            return orig(*a, **kw)
+        r = orig(*a, **kw)
+        if pred(r):
+            cnt[0] += 1
+        return r
+
+    mp.setattr(obj, name, wrap)
+    return cnt
+
+
+class _HookedCartesianMinimizer(CartesianRelaxMinimizer):
+    def __init__(self, *, before=None, after=None, **kw):
+        super().__init__(**kw)
+        self._before, self._after = before, after
+
+    def __call__(self, cur, st_sc, **kw):
+        if self._before is not None:
+            self._before(self, cur, st_sc)
+        res = super().__call__(cur, st_sc, **kw)
+        if self._after is not None:
+            self._after(self, cur, st_sc, res)
+        return res
+
+
+def _record_reuse(mp):
+    cls = fr_mod._TorchRelaxExecution
+    res, orig = [], cls.score_with_minimizer
+
+    def rec(*a, **kw):
+        r = orig(*a, **kw)
+        res.append(r)
+        return r
+
+    mp.setattr(cls, "score_with_minimizer", staticmethod(rec))
+    return res
+
+
+def _reuse_vs_fresh(mp, run_once):
+    rs = _record_reuse(mp)
+    reused = run_once()
+    mp.setattr(
+        fr_mod._TorchRelaxExecution,
+        "score_with_minimizer",
+        staticmethod(lambda *a, **kw: None),
+    )
+    return rs, reused, run_once()
+
+
+def _assert_reuse(rs, out_r, out_f, dev):
+    assert sum(r is not None for r in rs) == 1
+    atol = 1e-5 if dev.type == "cuda" else 0
+    assert_close(out_r.coords, out_f.coords, atol=atol, rtol=0)
+    return atol
 
 
 @pytest.mark.parametrize("n_poses", [1])
 def test_cart_relax_ubq(default_database, ubq_pdb, torch_device, n_poses):
-    """Cartesian fast-relax on ubiquitin using CartesianSfxnNetwork.
-
-    Exercise the default Cartesian minimizer with CUDA graph capture.
-    """
-    if torch_device == torch.device("cpu"):
-        pytest.skip("CUDA only test")
-
-    p = pose_stack_from_file(
-        ubq_pdb,
-        device=torch_device,
-        residue_start=0,
-        residue_end=76,
-        optimize_hydrogens=False,
-        missing_density_distance_threshold=0.0,
-    )
-
-    pose_stack = PoseStackBuilder.from_poses([p] * n_poses, device=torch_device)
-    sfxn = relax_score(tmol, default_database, torch_device)
-
-    # CartesianMoveMap with coord_mask=None moves all atoms.
-    cart_mm = CartesianMoveMap()
-    relax_protein(
-        tmol,
-        pose_stack,
-        sfxn,
-        minimizer=CartesianRelaxMinimizer(cart_mm, cuda_graph=True),
-        packer_palette=PackerPalette(),
-        verbose=True,
+    _need_cuda(torch_device)
+    p = _pose(ubq_pdb, torch_device, 76)
+    _relax_prot(
+        _stack([p] * n_poses, torch_device),
+        _sfxn(default_database, torch_device),
+        CartesianRelaxMinimizer(tmol.CartesianMoveMap(), cuda_graph=True),
     )
 
 
 def test_fast_relax_releases_minimizer_state_between_packing_stages(
     default_database, ubq_pdb, dun_sampler, torch_device, monkeypatch
 ):
-    """Preserve pack/min results while releasing prior minimization storage."""
-    pose = pose_stack_from_file(
-        ubq_pdb,
-        device=torch_device,
-        residue_start=0,
-        residue_end=8,
-        optimize_hydrogens=False,
-        missing_density_distance_threshold=0.0,
-    )
-    palette = PackerPalette()
-    schedule = [0.2, 1.0]
-    optimizer_kwargs = {
-        "max_iter": 1,
-        "fixed_iterations": True,
-        "gradtol": 0.0,
-        "atol": 0.0,
-        "rtol": 0.0,
-    }
+    pose = _pose(ubq_pdb, torch_device, 8)
+    pal, sched = tmol.PackerPalette(), [0.2, 1.0]
+    okw = dict(max_iter=1, fixed_iterations=True, gradtol=0.0, atol=0.0, rtol=0.0)
+    is_cuda = torch_device.type == "cuda"
+
+    def cmem():
+        torch.cuda.synchronize(torch_device)
+        return torch.cuda.memory_allocated(torch_device)
 
     def task_op(task):
         task.restrict_to_repacking()
-        task.add_conformer_sampler(dun_sampler)
-        task.add_conformer_sampler(FixedAAChiSampler())
-        task.add_conformer_sampler(IncludeCurrentSampler())
+        for s in (dun_sampler, FixedAAChiSampler(), IncludeCurrentSampler()):
+            task.add_conformer_sampler(s)
 
-    reference_coordinates = []
+    ref_c = []
 
-    class RecordingMinimizer:
-        def __init__(self, release_between_stages):
-            self.minimizer = CartesianMinimizer(cuda_graph=torch_device.type == "cuda")
-            self.release_between_stages = release_between_stages
-            self.energies = []
-            self.gradients = []
-            self.released_allocations = []
-            self.network_refs = []
-            self.optimizer_refs = []
+    class RecMin:
+        def __init__(self, rel):
+            self.minimizer, self.rel = CartesianMinimizer(cuda_graph=is_cuda), rel
+            self.es, self.gs, self.allocs, self.nrefs, self.orefs = [], [], [], [], []
 
-        def __call__(self, current, score_function, *, verbose):
-            result = self.minimizer(
-                current,
-                score_function,
-                optimizer_kwargs=optimizer_kwargs,
-            )
-            network = self.minimizer.network
-            self.network_refs.append(weakref.ref(network))
-            self.optimizer_refs.append(weakref.ref(self.minimizer.optimizer))
-            # Compare scorer values and derivatives at identical coordinates: CUDA
-            # minimization roundoff changes gradients even for equivalent scorers.
-            minimized_coords = network.masked_coords.detach().clone()
-            stage = len(self.energies)
-            if stage == len(reference_coordinates):
-                reference_coordinates.append(minimized_coords.clone())
+        def __call__(self, cur, sf, *, verbose):
+            res = self.minimizer(cur, sf, optimizer_kwargs=okw)
+            net = self.minimizer.network
+            self.nrefs.append(weakref.ref(net))
+            self.orefs.append(weakref.ref(self.minimizer.optimizer))
+            mc = net.masked_coords.detach().clone()
+            st = len(self.es)
+            if st == len(ref_c):
+                ref_c.append(mc.clone())
             with torch.no_grad():
-                network.masked_coords.copy_(reference_coordinates[stage])
-            network.zero_grad()
-            energy = network()
-            energy.sum().backward()
-            self.energies.append(energy.detach().clone())
-            self.gradients.append(network.masked_coords.grad.detach().clone())
+                net.masked_coords.copy_(ref_c[st])
+            net.zero_grad()
+            e = net()
+            e.sum().backward()
+            self.es.append(e.detach().clone())
+            self.gs.append(net.masked_coords.grad.detach().clone())
             with torch.no_grad():
-                network.masked_coords.copy_(minimized_coords)
-            return result
+                net.masked_coords.copy_(mc)
+            return res
 
         def release_retained_state(self):
-            if not self.release_between_stages:
+            if not self.rel:
                 return
             self.minimizer.release_retained_state()
-            if torch_device.type == "cuda":
-                torch.cuda.synchronize(torch_device)
-                self.released_allocations.append(
-                    torch.cuda.memory_allocated(torch_device)
-                )
+            if is_cuda:
+                self.allocs.append(cmem())
 
-    original_pack_rotamers = fast_relax_module.pack_rotamers
+    orig_pack = fr_mod.pack_rotamers
 
-    def run(release_between_stages):
-        assignments = []
-        pack_entry_allocations = []
+    def run(rel):
+        asns, pallocs = [], []
 
-        def record_pack(current, score_function, task, verbose=False):
-            if torch_device.type == "cuda":
-                torch.cuda.synchronize(torch_device)
-                pack_entry_allocations.append(torch.cuda.memory_allocated(torch_device))
-            packed = original_pack_rotamers(
-                current, score_function, task, verbose=verbose
+        def rec_pack(cur, sf, task, verbose=False):
+            if is_cuda:
+                pallocs.append(cmem())
+            pk = orig_pack(cur, sf, task, verbose=verbose)
+            asns.append(
+                (pk.block_type_ind.detach().clone(), pk.coords.detach().clone())
             )
-            assignments.append(
-                (packed.block_type_ind.detach().clone(), packed.coords.detach().clone())
-            )
-            return packed
+            return pk
 
-        monkeypatch.setattr(fast_relax_module, "pack_rotamers", record_pack)
-        score_function = relax_score(tmol, default_database, torch_device)
-        minimizer = RecordingMinimizer(release_between_stages)
+        monkeypatch.setattr(fr_mod, "pack_rotamers", rec_pack)
+        m = RecMin(rel)
         torch.manual_seed(742)
-        result = fast_relax(
+        res = tmol.fast_relax(
             pose,
-            score_function,
-            minimizer=minimizer,
-            packer_palette=palette,
+            _sfxn(default_database, torch_device),
+            minimizer=m,
+            packer_palette=pal,
             task_operations=[task_op],
             num_repeats=1,
-            schedule=schedule,
+            schedule=sched,
         )
-        return result, assignments, minimizer, pack_entry_allocations
+        return res, asns, m, pallocs
 
-    original_threads = torch.get_num_threads()
-    torch.set_num_threads(1)
-    try:
-        retained_result, retained_assignments, retained, _ = run(False)
-        retained.minimizer.release_retained_state()
-        released_result, released_assignments, released, pack_allocations = run(True)
-    finally:
-        torch.set_num_threads(original_threads)
+    with _single_thread():
+        ret_r, ret_a, ret_m, _ = run(False)
+        ret_m.minimizer.release_retained_state()
+        rel_r, rel_a, rel_m, pallocs = run(True)
 
-    # CUDA atomic reductions vary even between identical retained-state runs.
-    # Allow float32 coordinate rounding; discrete assignments remain exact.
-    coord_atol = 1e-6 if torch_device.type == "cuda" else 0
-    torch.testing.assert_close(
-        released_result.coords, retained_result.coords, rtol=0, atol=coord_atol
-    )
-    assert len(released_assignments) == len(retained_assignments) == len(schedule)
-    for released_assignment, retained_assignment in zip(
-        released_assignments, retained_assignments
-    ):
-        torch.testing.assert_close(
-            released_assignment[0], retained_assignment[0], rtol=0, atol=0
-        )
-        torch.testing.assert_close(
-            released_assignment[1], retained_assignment[1], rtol=0, atol=coord_atol
-        )
-    for released_energy, retained_energy in zip(released.energies, retained.energies):
-        torch.testing.assert_close(
-            released_energy, retained_energy, rtol=1e-6, atol=1e-6
-        )
-    for released_gradient, retained_gradient in zip(
-        released.gradients, retained.gradients
-    ):
-        torch.testing.assert_close(
-            released_gradient, retained_gradient, rtol=1e-5, atol=1e-5
-        )
-
-    assert released.minimizer.network is None
-    assert released.minimizer.optimizer is None
-    assert all(reference() is None for reference in released.network_refs)
-    assert all(reference() is None for reference in released.optimizer_refs)
-    if torch_device.type == "cuda":
-        assert len(pack_allocations) == len(schedule)
-        assert len(released.released_allocations) == len(schedule)
-        assert (
-            max(pack_allocations) - min(pack_allocations) < 2 * 1024**2
-        ), pack_allocations
-        assert (
-            max(released.released_allocations) - min(released.released_allocations)
-            < 2 * 1024**2
-        ), released.released_allocations
+    atol = 1e-6 if is_cuda else 0
+    assert_close(rel_r.coords, ret_r.coords, rtol=0, atol=atol)
+    assert len(rel_a) == len(ret_a) == len(sched)
+    for a, b in zip(rel_a, ret_a):
+        _assert_exact(a[0], b[0])
+        assert_close(a[1], b[1], rtol=0, atol=atol)
+    for a, b in zip(rel_m.es, ret_m.es):
+        assert_close(a, b, rtol=1e-6, atol=1e-6)
+    for a, b in zip(rel_m.gs, ret_m.gs):
+        assert_close(a, b, rtol=1e-5, atol=1e-5)
+    assert rel_m.minimizer.network is None and rel_m.minimizer.optimizer is None
+    assert all(r() is None for r in (*rel_m.nrefs, *rel_m.orefs))
+    if is_cuda:
+        assert len(pallocs) == len(rel_m.allocs) == len(sched)
+        for al in (pallocs, rel_m.allocs):
+            assert max(al) - min(al) < 2 * 1024**2, al
 
 
 @pytest.mark.parametrize("n_poses", [1])
 def test_fast_relax_pertuz(
     default_database, erbb2_and_pertuzumab_pdb, torch_device, n_poses
 ):
-    if torch_device == torch.device("cpu"):
-        pytest.skip("CUDA only test")
-
-    res_not_connected = torch.zeros(
-        (1, 564 - 9 + 214 + 216 + 6, 2), dtype=torch.bool, device=torch_device
+    _need_cuda(torch_device)
+    n0 = 563 - 9
+    nc = torch.zeros(
+        (1, n0 + 1 + 214 + 216 + 6, 2), dtype=torch.bool, device=torch_device
     )
-    res_not_connected[0, 100, 1] = True
-    res_not_connected[0, 101, 0] = True
-
-    p = pose_stack_from_file(
-        erbb2_and_pertuzumab_pdb,
-        device=torch_device,
-        res_not_connected=res_not_connected,
-        optimize_hydrogens=False,
-        missing_density_distance_threshold=0.0,
-    )
-
-    pose_stack = PoseStackBuilder.from_poses([p] * n_poses, device=torch_device)
-    sfxn = relax_score(tmol, default_database, torch_device)
-
+    nc[0, 100, 1] = nc[0, 101, 0] = True
+    p = _pose(erbb2_and_pertuzumab_pdb, torch_device, start=None, res_not_connected=nc)
+    ps = _stack([p] * n_poses, torch_device)
+    sf = _sfxn(default_database, torch_device)
+    et = tmol.EdgeType
     edges = numpy.array(
         [
-            [EdgeType.root_jump, -1, 0, 0],
-            [EdgeType.polymer, 0, 100, 0],
-            [EdgeType.jump, 0, 101, 0],
-            [EdgeType.polymer, 101, 563 - 9, 0],
-            [EdgeType.jump, 0, 563 - 9 + 1, 1],
-            [EdgeType.jump, 0, 563 - 9 + 214 + 1, 2],
-            [EdgeType.polymer, 563 - 9 + 1, 563 - 9 + 214, 0],
-            [EdgeType.polymer, 563 - 9 + 214 + 1, 563 - 9 + 214 + 216 + 6, 0],
+            [et.root_jump, -1, 0, 0],
+            [et.polymer, 0, 100, 0],
+            [et.jump, 0, 101, 0],
+            [et.polymer, 101, n0, 0],
+            [et.jump, 0, n0 + 1, 1],
+            [et.jump, 0, n0 + 215, 2],
+            [et.polymer, n0 + 1, n0 + 214, 0],
+            [et.polymer, n0 + 215, n0 + 214 + 216 + 6, 0],
         ],
         dtype=numpy.int32,
     )
-    edges = numpy.tile(edges, (n_poses, 1, 1)).reshape(n_poses, -1, 4)
-
-    fold_forest = FoldForest.from_edges(edges)
-    mm = MoveMap.from_pose_stack(pose_stack)
-    # keep Jump 0 fixed, as this is the jump connecting the ends of the missing loop and we don't want that moving
-    mm.set_move_all_jump_dofs_for_jump(
-        torch.arange(n_poses, dtype=torch.int64, device=torch_device), 1
+    ff = tmol.FoldForest.from_edges(
+        numpy.tile(edges, (n_poses, 1, 1)).reshape(n_poses, -1, 4)
     )
-    mm.set_move_all_jump_dofs_for_jump(
-        torch.arange(n_poses, dtype=torch.int64, device=torch_device), 2
-    )
+    mm = tmol.MoveMap.from_pose_stack(ps)
+    pidx = torch.arange(n_poses, dtype=torch.int64, device=torch_device)
+    for j in (1, 2):
+        mm.set_move_all_jump_dofs_for_jump(pidx, j)
     mm.move_all_named_torsions = True
-
-    relax_protein(
-        tmol,
-        pose_stack,
-        sfxn,
-        minimizer=KinematicRelaxMinimizer(fold_forest=fold_forest, move_map=mm),
-        packer_palette=PackerPalette(),
-        verbose=True,
-    )
+    _relax_prot(ps, sf, KinematicRelaxMinimizer(fold_forest=ff, move_map=mm))
 
 
 def test_fast_relax_for_different_shapes(
     ubq_pdb, erbb2_and_pertuzumab_pdb, default_database, torch_device
 ):
-    if torch_device == torch.device("cpu"):
-        pytest.skip("CUDA only test")
-
-    res_not_connected = torch.zeros((1, 40, 2), dtype=torch.bool, device=torch_device)
-    res_not_connected[0, 0, 0] = True
-    res_not_connected[0, 39, 1] = True
-
-    p1 = pose_stack_from_file(
-        ubq_pdb,
-        device=torch_device,
-        residue_start=10,
-        residue_end=50,
-        res_not_connected=res_not_connected,
-        optimize_hydrogens=False,
-        missing_density_distance_threshold=0.0,
+    _need_cuda(torch_device)
+    nc = torch.zeros((1, 40, 2), dtype=torch.bool, device=torch_device)
+    nc[0, 0, 0] = nc[0, 39, 1] = True
+    ps = _stack(
+        [
+            _pose(ubq_pdb, torch_device, 50, 10, res_not_connected=nc),
+            _pose(ubq_pdb, torch_device),
+            _pose(erbb2_and_pertuzumab_pdb, torch_device, start=None),
+        ],
+        torch_device,
     )
-    p2 = pose_stack_from_file(
-        ubq_pdb,
-        device=torch_device,
-        optimize_hydrogens=False,
-        missing_density_distance_threshold=0.0,
-    )
-
-    p3 = pose_stack_from_file(
-        erbb2_and_pertuzumab_pdb,
-        device=torch_device,
-        optimize_hydrogens=False,
-        missing_density_distance_threshold=0.0,
-    )  # lets pretend residues 100 and 101 are connected.
-
-    pose_stack = PoseStackBuilder.from_poses([p1, p2, p3], device=torch_device)
-    sfxn = relax_score(tmol, default_database, torch_device)
-
-    fold_forest = FoldForest.reasonable_fold_forest(pose_stack)
-    mm = MoveMap.from_pose_stack(pose_stack)
-    mm.move_all_jumps = True
-    mm.move_all_named_torsions = True
-
-    relax_protein(
-        tmol,
-        pose_stack,
-        sfxn,
-        minimizer=KinematicRelaxMinimizer(fold_forest=fold_forest, move_map=mm),
-        packer_palette=PackerPalette(),
-        verbose=True,
-    )
+    mm = tmol.MoveMap.from_pose_stack(ps)
+    mm.move_all_jumps = mm.move_all_named_torsions = True
+    sf = _sfxn(default_database, torch_device)
+    ff = tmol.FoldForest.reasonable_fold_forest(ps)
+    _relax_prot(ps, sf, KinematicRelaxMinimizer(fold_forest=ff, move_map=mm))
 
 
 def test_fast_relax_retains_zero_weight_terms_and_cuda_imposition(
-    ubq_pdb, default_database, torch_device
+    ubq_pdb, default_database, torch_device, monkeypatch
 ):
-    from tmol.optimization._minimizers import CartesianSfxnNetwork
-    from tmol.score.constraint._utility import constrain_all_ca
-
-    # Slice without histidine so block_type_ind stays fixed across all stages.
-    pose = pose_stack_from_file(
-        ubq_pdb, device=torch_device, residue_start=0, residue_end=20
+    pose = constrain_all_ca(_pose(ubq_pdb, torch_device, 20, opt_h=True))
+    sf = _sfxn(default_database, torch_device, cst=1.0)
+    assert not sf._retain_zero_weight_terms
+    builds = _count(monkeypatch, CartesianSfxnNetwork, "__init__")
+    sched = (
+        dict(fa_rep_pack_frac=0.1, fa_rep_min_frac=0.2, cst_frac=1.0, min_rtol=1e-2),
+        dict(fa_rep_pack_frac=0.5, fa_rep_min_frac=1.0, cst_frac=0.0, min_rtol=1e-2),
     )
-    pose = constrain_all_ca(pose)
-    sfxn = relax_score(tmol, default_database, torch_device)
-    sfxn.set_weight(tmol.ScoreType.constraint, 1.0)
-    assert not sfxn._retain_zero_weight_terms
-
-    builds = 0
-    orig_init = CartesianSfxnNetwork.__init__
-
-    def count_init(self, *args, **kwargs):
-        nonlocal builds
-        builds += 1
-        return orig_init(self, *args, **kwargs)
-
-    CartesianSfxnNetwork.__init__ = count_init
-    try:
-        out = tmol.fast_relax(
-            pose,
-            sfxn,
-            num_repeats=2,
-            seed=0,
-            schedule=(
-                {
-                    "fa_rep_pack_frac": 0.1,
-                    "fa_rep_min_frac": 0.2,
-                    "cst_frac": 1.0,
-                    "min_rtol": 1e-2,
-                },
-                {
-                    "fa_rep_pack_frac": 0.5,
-                    "fa_rep_min_frac": 1.0,
-                    "cst_frac": 0.0,
-                    "min_rtol": 1e-2,
-                },
-            ),
-            release_between_stages=False,
-        )
-    finally:
-        CartesianSfxnNetwork.__init__ = orig_init
-
-    assert builds == 1
-    assert not sfxn._retain_zero_weight_terms
-    assert torch.isfinite(out.coords).all()
+    out = _relax(pose, sf, num_repeats=2, schedule=sched, release_between_stages=False)
+    assert (
+        builds[0] == 1
+        and not sf._retain_zero_weight_terms
+        and torch.isfinite(out.coords).all()
+    )
 
     if torch_device.type == "cuda":
-        # Verify CUDA same-types imposition matches the general host-planned path.
-        import tmol.pack._pack_rotamers as pr
-        from tmol_core.relax import default_relax_task_operation
-
-        task = tmol.PackerTask(pose, PackerPalette())
-        default_relax_task_operation(pose, sfxn)(task)
-        fast_hits = 0
-        orig_fast = pr._impose_top_rotamer_assignments_cuda_same_types
-
-        def count_fast(*args, **kwargs):
-            nonlocal fast_hits
-            res = orig_fast(*args, **kwargs)
-            if res is not None:
-                fast_hits += 1
-            return res
-
-        pr._impose_top_rotamer_assignments_cuda_same_types = count_fast
-        try:
-            fast_pose = tmol.pack_rotamers(pose, sfxn, task, seed=0)
-        finally:
-            pr._impose_top_rotamer_assignments_cuda_same_types = orig_fast
-        assert fast_hits == 1
-
-        pr._impose_top_rotamer_assignments_cuda_same_types = lambda *a, **kw: None
-        try:
-            ref_pose = tmol.pack_rotamers(pose, sfxn, task, seed=0)
-        finally:
-            pr._impose_top_rotamer_assignments_cuda_same_types = orig_fast
-
-        assert torch.equal(fast_pose.block_type_ind, ref_pose.block_type_ind)
-        assert torch.equal(fast_pose.block_coord_offset, ref_pose.block_coord_offset)
-        assert torch.allclose(fast_pose.coords, ref_pose.coords, atol=0.0, rtol=0.0)
+        task = tmol.PackerTask(pose, tmol.PackerPalette())
+        sr.default_relax_task_operation(pose, sf)(task)
+        fn = "_impose_top_rotamer_assignments_cuda_same_types"
+        hits = _count(monkeypatch, pr_mod, fn, pred=lambda r: r is not None)
+        fast = tmol.pack_rotamers(pose, sf, task, seed=0)
+        assert hits[0] == 1
+        monkeypatch.setattr(pr_mod, fn, lambda *a, **kw: None)
+        ref = tmol.pack_rotamers(pose, sf, task, seed=0)
+        for f in ("block_type_ind", "block_coord_offset", "coords"):
+            _assert_exact(getattr(fast, f), getattr(ref, f))
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+@_REQ_CUDA
 def test_cold_relax_reuses_graph_across_weight_ramp(ubq_pdb):
-    device = torch.device("cuda")
-    pose = pose_stack_from_file(ubq_pdb, device=device, residue_end=20)
-    score = tmol.beta2016_score_function(device=device)
-    captures = []
+    dev = torch.device("cuda")
+    pose, sc = _pose(ubq_pdb, dev, 20, opt_h=True), tmol.beta2016_score_function(
+        device=dev
+    )
+    caps = []
 
-    class RecordingMinimizer(CartesianRelaxMinimizer):
-        def __call__(self, current, stage_score, **kwargs):
-            gc.collect()
-            result = super().__call__(current, stage_score, **kwargs)
-            module = self.minimizer.network.whole_pose_scoring_module
-            graph = module._whole_pose_plan._last_vg[1][0]
-            captures.append((graph, module.weights, module.weights.clone()))
-            return result
+    def after(m, _c, _s, _r):
+        mod = m.minimizer.network.whole_pose_scoring_module
+        caps.append(
+            (mod._whole_pose_plan._last_vg[1][0], mod.weights, mod.weights.clone())
+        )
 
     stream = torch.cuda.current_stream()
-    result = fast_relax(
-        pose,
-        score,
-        minimizer=RecordingMinimizer(max_iter=3),
-        num_repeats=1,
-        seed=0,
-        release_between_stages=False,
+    hook = _HookedCartesianMinimizer(
+        before=lambda *_: gc.collect(), after=after, max_iter=3
     )
+    res = _relax(pose, sc, minimizer=hook, release_between_stages=False)
     gc.collect()
     assert torch.cuda.current_stream() == stream
-    assert torch.isfinite(result.coords).all()
-    assert len(captures) == 4
-    graph, weights, initial = captures[0]
-    for current_graph, current_weights, snapshot in captures[1:]:
-        assert current_graph is graph and current_weights is weights
-        assert torch.count_nonzero(snapshot != initial) == 1
+    assert torch.isfinite(res.coords).all() and len(caps) == 4
+    g0, w0, init = caps[0]
+    for g, w, snap in caps[1:]:
+        assert g is g0 and w is w0
+        assert torch.count_nonzero(snap != init) == 1
 
 
 def test_fast_relax_ramp_constraints_option(ubq_pdb, default_database, torch_device):
-    from tmol.score.constraint._utility import constrain_all_ca
-    from tmol_core.relax import DEFAULT_RELAX_SCHEDULE, _normalize_schedule
-
-    ramped = _normalize_schedule(
-        DEFAULT_RELAX_SCHEDULE, constrain=True, ramp_constraints=True
+    cases = (
+        (True, True, [1.0, 0.5, 0.0, 0.0]),
+        (True, False, [1.0, 1.0, 1.0, 1.0]),
+        (False, False, [0.0, 0.0, 0.0, 0.0]),
     )
-    flat = _normalize_schedule(
-        DEFAULT_RELAX_SCHEDULE, constrain=True, ramp_constraints=False
-    )
-    disabled = _normalize_schedule(
-        DEFAULT_RELAX_SCHEDULE, constrain=False, ramp_constraints=False
-    )
-    assert [step[2] for step in ramped] == [1.0, 0.5, 0.0, 0.0]
-    assert [step[2] for step in flat] == [1.0, 1.0, 1.0, 1.0]
-    assert [step[2] for step in disabled] == [0.0, 0.0, 0.0, 0.0]
-
-    pose = constrain_all_ca(
-        pose_stack_from_file(ubq_pdb, device=torch_device, residue_end=15)
-    )
-    sfxn = relax_score(tmol, default_database, torch_device)
-    sfxn.set_weight(tmol.ScoreType.constraint, 2.0)
-
-    for ramp, expected in (
-        (False, [2.0, 2.0, 2.0, 2.0]),
-        (True, [2.0, 1.0, 0.0, 0.0]),
-    ):
-        seen_cst_weights = []
-
-        class RecordingMinimizer(CartesianRelaxMinimizer):
-            def __call__(self, current, stage_score, **kwargs):
-                seen_cst_weights.append(
-                    float(stage_score.get_weight(tmol.ScoreType.constraint))
-                )
-                return super().__call__(current, stage_score, **kwargs)
-
-        fast_relax(
-            pose,
-            sfxn,
-            minimizer=RecordingMinimizer(max_iter=2),
-            num_repeats=1,
-            seed=0,
-            ramp_constraints=ramp,
+    scheds = [
+        sr._normalize_schedule(
+            sr.DEFAULT_RELAX_SCHEDULE, constrain=cst, ramp_constraints=ramp
         )
-        assert seen_cst_weights == expected
+        for cst, ramp, _ in cases
+    ]
+    for sched, (_, _, exp) in zip(scheds, cases, strict=True):
+        assert [step[2] for step in sched] == exp
+
+    pose = constrain_all_ca(_pose(ubq_pdb, torch_device, 15, opt_h=True))
+    sf = _sfxn(default_database, torch_device, cst=2.0)
+    for ramp, exp in ((False, [2.0, 2.0, 2.0, 2.0]), (True, [2.0, 1.0, 0.0, 0.0])):
+        seen = []
+        hook = _HookedCartesianMinimizer(
+            before=lambda _m, _c, s: seen.append(
+                float(s.get_weight(tmol.ScoreType.constraint))
+            ),
+            max_iter=2,
+        )
+        _relax(pose, sf, minimizer=hook, ramp_constraints=ramp)
+        assert seen == exp
 
 
 def test_relax_minimizer_forwards_options_and_rejects_unknown(
     ubq_pdb, default_database, torch_device
 ):
-    from tmol.optimization._lbfgs_armijo import LBFGS_Armijo
+    pose, sf = _pose_sfxn(ubq_pdb, default_database, torch_device, 15, opt_h=True)
+    for cls in _MINIMIZERS:
+        with pytest.raises(TypeError, match="unexpected option"):
+            cls(bogus_option=1)(pose, sf)
 
-    pose = pose_stack_from_file(ubq_pdb, device=torch_device, residue_end=15)
-    sfxn = relax_score(tmol, default_database, torch_device)
-
-    with pytest.raises(TypeError, match="unexpected option"):
-        CartesianRelaxMinimizer(bogus_option=1)(pose, sfxn)
-    with pytest.raises(TypeError, match="unexpected option"):
-        KinematicRelaxMinimizer(bogus_option=1)(pose, sfxn)
-
-    called_custom_opt = False
+    called = False
 
     class TrackingLBFGS(LBFGS_Armijo):
-        def __init__(self, *args, **kwargs):
-            nonlocal called_custom_opt
-            called_custom_opt = True
-            super().__init__(*args, **kwargs)
+        def __init__(self, *a, **kw):
+            nonlocal called
+            called = True
+            super().__init__(*a, **kw)
 
-    movable_blocks = torch.ones(
-        pose.block_type_ind.shape, dtype=torch.bool, device=torch_device
-    )
+    mov = torch.ones(pose.block_type_ind.shape, dtype=torch.bool, device=torch_device)
     km = KinematicRelaxMinimizer(
         kin_dtype=torch.float64,
-        movable_blocks=movable_blocks,
+        movable_blocks=mov,
         optimizer_cls=TrackingLBFGS,
         max_iter=2,
     )
-    out = km(pose, sfxn)
-    assert called_custom_opt
-    assert km.minimizer.kin_dtype == torch.float64
-    assert km.minimizer.network.kin_dtype == torch.float64
-    assert km.minimizer.movable_blocks is movable_blocks
+    out = km(pose, sf)
+    assert called
+    assert km.minimizer.movable_blocks is mov
+    assert km.minimizer.kin_dtype == km.minimizer.network.kin_dtype == torch.float64
     assert torch.isfinite(out.coords).all()
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
-@pytest.mark.parametrize(
-    "minimizer_cls", [CartesianRelaxMinimizer, KinematicRelaxMinimizer]
-)
-def test_fast_relax_outer_graph_capture_count_and_release(ubq_pdb, minimizer_cls):
-    device = torch.device("cuda")
-    pose = pose_stack_from_file(ubq_pdb, device=device, residue_end=15)
-    sfxn = tmol.beta2016_score_function(device=device)
-
-    captures = 0
-    orig_begin = torch.cuda.CUDAGraph.capture_begin
-
-    def counted_begin(self, *args, **kwargs):
-        nonlocal captures
-        captures += 1
-        return orig_begin(self, *args, **kwargs)
-
-    torch.cuda.CUDAGraph.capture_begin = counted_begin
-    try:
-        cached_min = minimizer_cls(cuda_graph=True)
-        captures = 0
-        out_cached = fast_relax(
-            pose,
-            sfxn,
-            minimizer=cached_min,
-            num_repeats=1,
-            seed=0,
-            release_between_stages=False,
-        )
-        cached_captures = captures
-
-        captures = 0
-        out_released = fast_relax(
-            pose,
-            sfxn,
-            minimizer=minimizer_cls(cuda_graph=True),
-            num_repeats=1,
-            seed=0,
-            release_between_stages=True,
-        )
-        released_captures = captures
-    finally:
-        torch.cuda.CUDAGraph.capture_begin = orig_begin
-
-    out_eager = fast_relax(
-        pose,
-        sfxn,
-        minimizer=minimizer_cls(cuda_graph=False),
-        num_repeats=1,
-        seed=0,
-        release_between_stages=True,
+@_REQ_CUDA
+@pytest.mark.parametrize("minimizer_cls", _MINIMIZERS)
+def test_fast_relax_outer_graph_capture_count_and_release(
+    ubq_pdb, minimizer_cls, monkeypatch
+):
+    dev = torch.device("cuda")
+    pose, sf = _pose(ubq_pdb, dev, 15, opt_h=True), tmol.beta2016_score_function(
+        device=dev
     )
+    caps = _count(monkeypatch, torch.cuda.CUDAGraph, "capture_begin")
 
-    assert cached_captures == 1
-    assert released_captures == 4
-    torch.testing.assert_close(out_cached.coords, out_released.coords, atol=0, rtol=0)
-    torch.testing.assert_close(out_cached.coords, out_eager.coords, atol=0, rtol=0)
+    def run(cg, rel):
+        caps[0] = 0
+        m = minimizer_cls(cuda_graph=cg)
+        return m, _relax(pose, sf, minimizer=m, release_between_stages=rel), caps[0]
 
-    opt = cached_min.minimizer._lbfgs_factory.optimizer
+    cm, out_c, n_c = run(True, False)
+    _, out_r, n_r = run(True, True)
+    _, out_e, _ = run(False, True)
+    assert n_c == 1 and n_r == 4
+    _assert_exact(out_c.coords, out_r.coords)
+    _assert_exact(out_c.coords, out_e.coords)
+
+    opt = cm.minimizer._lbfgs_factory.optimizer
     assert opt is not None and opt._outer_graph_cache is not None
     if minimizer_cls is KinematicRelaxMinimizer:
-        topo_refs = cached_min._default_topo_refs
-        default_mm = cached_min._default_move_map
-        default_ff = cached_min._default_fold_forest
-        assert (
-            topo_refs is not None and default_mm is not None and default_ff is not None
-        )
-    cached_min.release_retained_state()
+        _assert_kin_cache(cm, cleared=False)
+    cm.release_retained_state()
     assert opt._outer_graph_cache is None
     if minimizer_cls is KinematicRelaxMinimizer:
-        assert cached_min._default_topo_refs is None
-        assert cached_min._default_move_map is None
-        assert cached_min._default_fold_forest is None
+        _assert_kin_cache(cm, cleared=True)
 
 
 def test_kinematic_relax_minimizer_invalidates_default_fold_forest_on_chain_id_change(
     dna_pdb, default_database, torch_device
 ):
-    import attrs
-    from tests.scientific.execution import torch_pdb_pose
-
-    pose = torch_pdb_pose(dna_pdb, torch_device)
-    sfxn = relax_score(tmol, default_database, torch_device)
+    pose, sf = torch_pdb_pose(dna_pdb, torch_device), _sfxn(
+        default_database, torch_device
+    )
     km = KinematicRelaxMinimizer(max_iter=1, cuda_graph=False)
-
-    km(pose, sfxn)
-    ff_two_chains = km._default_fold_forest
-    assert ff_two_chains is not None
-
-    pose_one_chain = attrs.evolve(pose, chain_id=torch.zeros_like(pose.chain_id))
-    km(pose_one_chain, sfxn)
-    ff_one_chain = km._default_fold_forest
-    assert ff_one_chain is not None
-    assert ff_one_chain is not ff_two_chains
-    expected_one_chain = FoldForest.reasonable_fold_forest(pose_one_chain)
-    numpy.testing.assert_array_equal(ff_one_chain.edges, expected_one_chain.edges)
-    assert not numpy.array_equal(ff_one_chain.edges, ff_two_chains.edges)
-
+    km(pose, sf)
+    ff2 = km._default_fold_forest
+    assert ff2 is not None
+    p1 = attrs.evolve(pose, chain_id=torch.zeros_like(pose.chain_id))
+    km(p1, sf)
+    ff1 = km._default_fold_forest
+    assert ff1 is not None and ff1 is not ff2
+    numpy.testing.assert_array_equal(
+        ff1.edges, tmol.FoldForest.reasonable_fold_forest(p1).edges
+    )
+    assert not numpy.array_equal(ff1.edges, ff2.edges)
     km.release_retained_state()
-    assert km._default_topo_refs is None
-    assert km._default_move_map is None
-    assert km._default_fold_forest is None
+    _assert_kin_cache(km, cleared=True)
 
 
-@pytest.mark.parametrize(
-    "minimizer_cls", [CartesianRelaxMinimizer, KinematicRelaxMinimizer]
-)
+@pytest.mark.parametrize("minimizer_cls", _MINIMIZERS)
 def test_relax_minimizers_work_with_torch_lbfgs(
     ubq_pdb, default_database, torch_device, minimizer_cls
 ):
-    pose = pose_stack_from_file(ubq_pdb, device=torch_device, residue_end=15)
-    sfxn = relax_score(tmol, default_database, torch_device)
-    minimizer = minimizer_cls(optimizer_cls=torch.optim.LBFGS, max_iter=1)
-
-    out = minimizer(pose, sfxn, rtol=0.01)
+    pose, sf = _pose_sfxn(ubq_pdb, default_database, torch_device, 15, opt_h=True)
+    out = minimizer_cls(optimizer_cls=torch.optim.LBFGS, max_iter=1)(
+        pose, sf, rtol=0.01
+    )
     assert torch.isfinite(out.coords).all()
 
 
 def test_fast_relax_zero_repeats_returns_clone_and_validates(
     ubq_pdb, default_database, torch_device, monkeypatch
 ):
-    pose = pose_stack_from_file(ubq_pdb, device=torch_device, residue_end=12)
-    sfxn = relax_score(tmol, default_database, torch_device)
+    pose, sf = _pose_sfxn(ubq_pdb, default_database, torch_device, 12, opt_h=True)
 
-    def fail(*args, **kwargs):
+    def fail(*_a, **_kw):
         raise AssertionError("num_repeats=0 must not score, pack, or minimize")
 
-    monkeypatch.setattr(sfxn, "render_whole_pose_scoring_module", fail)
-    monkeypatch.setattr(fast_relax_module, "pack_rotamers", fail)
-
+    monkeypatch.setattr(sf, "render_whole_pose_scoring_module", fail)
+    monkeypatch.setattr(fr_mod, "pack_rotamers", fail)
     with pytest.raises(ValueError, match="at least one step"):
-        fast_relax(pose, sfxn, num_repeats=0, schedule=[])
-
+        tmol.fast_relax(pose, sf, num_repeats=0, schedule=[])
     with pytest.warns(UserWarning, match="not 1.0"):
-        out = fast_relax(pose, sfxn, num_repeats=0, schedule=[0.5])
-
-    assert out is not pose
-    assert out.coords is not pose.coords
-    torch.testing.assert_close(out.coords, pose.coords, atol=0, rtol=0)
-    torch.testing.assert_close(out.block_type_ind, pose.block_type_ind, atol=0, rtol=0)
+        out = tmol.fast_relax(pose, sf, num_repeats=0, schedule=[0.5])
+    assert out is not pose and out.coords is not pose.coords
+    _assert_exact(out.coords, pose.coords)
+    _assert_exact(out.block_type_ind, pose.block_type_ind)
 
 
-@pytest.mark.parametrize(
-    "minimizer_cls", [CartesianRelaxMinimizer, KinematicRelaxMinimizer]
-)
+@pytest.mark.parametrize("minimizer_cls", _MINIMIZERS)
 @pytest.mark.parametrize("release_between_stages", [True, False])
 @pytest.mark.parametrize("with_constraints", [False, True])
 def test_fast_relax_minimizer_score_reuse_matches_fresh_scoring(
@@ -694,457 +541,226 @@ def test_fast_relax_minimizer_score_reuse_matches_fresh_scoring(
     release_between_stages,
     with_constraints,
 ):
-    from tmol.score.constraint._utility import constrain_all_ca
-
-    # Slice includes His68 so packing can flip histidine tautomers.
-    pose = pose_stack_from_file(
-        ubq_pdb,
-        device=torch_device,
-        residue_start=60,
-        residue_end=76,
-        optimize_hydrogens=False,
-        missing_density_distance_threshold=0.0,
-    )
-    sfxn = relax_score(tmol, default_database, torch_device)
+    pose = _pose(ubq_pdb, torch_device, 76, 60)
+    sf = _sfxn(default_database, torch_device, cst=1.0 if with_constraints else None)
     if with_constraints:
         pose = constrain_all_ca(pose)
-        sfxn.set_weight(tmol.ScoreType.constraint, 1.0)
-
-    schedule = [
-        {"fa_rep_pack_frac": 0.1, "fa_rep_min_frac": 0.2, "min_rtol": 1e-2},
-        {"fa_rep_pack_frac": 0.5, "fa_rep_min_frac": 1.0, "min_rtol": 1e-2},
+    sched = [
+        dict(fa_rep_pack_frac=0.1, fa_rep_min_frac=0.2, min_rtol=1e-2),
+        dict(fa_rep_pack_frac=0.5, fa_rep_min_frac=1.0, min_rtol=1e-2),
     ]
 
-    hits = 0
-    orig_reuse = fast_relax_module._TorchRelaxExecution.score_with_minimizer
-
-    def counted_reuse(*args, **kwargs):
-        nonlocal hits
-        res = orig_reuse(*args, **kwargs)
-        if res is not None:
-            hits += 1
-        return res
-
-    original_threads = torch.get_num_threads()
-    torch.set_num_threads(1)
-    try:
-        monkeypatch.setattr(
-            fast_relax_module._TorchRelaxExecution,
-            "score_with_minimizer",
-            staticmethod(counted_reuse),
-        )
-        out_reused = fast_relax(
+    def run_once():
+        m = minimizer_cls(max_iter=3, cuda_graph=torch_device.type == "cuda")
+        return _relax(
             pose,
-            sfxn,
-            minimizer=minimizer_cls(max_iter=3, cuda_graph=torch_device.type == "cuda"),
-            num_repeats=1,
-            seed=0,
-            schedule=schedule,
+            sf,
+            minimizer=m,
+            schedule=sched,
             ramp_constraints=with_constraints,
             release_between_stages=release_between_stages,
         )
 
-        monkeypatch.setattr(
-            fast_relax_module._TorchRelaxExecution,
-            "score_with_minimizer",
-            staticmethod(lambda *a, **kw: None),
-        )
-        out_fresh = fast_relax(
-            pose,
-            sfxn,
-            minimizer=minimizer_cls(max_iter=3, cuda_graph=torch_device.type == "cuda"),
-            num_repeats=1,
-            seed=0,
-            schedule=schedule,
-            ramp_constraints=with_constraints,
-            release_between_stages=release_between_stages,
-        )
-    finally:
-        torch.set_num_threads(original_threads)
-
-    assert hits == 1
-    torch.testing.assert_close(
-        out_reused.block_type_ind, out_fresh.block_type_ind, atol=0, rtol=0
-    )
-    atol = 1e-5 if torch_device.type == "cuda" else 0
-    torch.testing.assert_close(out_reused.coords, out_fresh.coords, atol=atol, rtol=0)
-    scorer = sfxn.render_whole_pose_scoring_module(out_reused)
+    with _single_thread():
+        rs, out_r, out_f = _reuse_vs_fresh(monkeypatch, run_once)
+    atol = _assert_reuse(rs, out_r, out_f, torch_device)
+    _assert_exact(out_r.block_type_ind, out_f.block_type_ind)
     with torch.no_grad():
-        s_reused = scorer(out_reused.coords)
-        s_fresh = sfxn.render_whole_pose_scoring_module(out_fresh)(out_fresh.coords)
-    torch.testing.assert_close(s_reused, s_fresh, atol=atol, rtol=0)
+        assert_close(_score(sf, out_r), _score(sf, out_f), atol=atol, rtol=0)
 
 
 def test_fast_relax_skips_minimizer_score_reuse_with_movable_blocks(
     ubq_pdb, default_database, torch_device, monkeypatch
 ):
-    pose = pose_stack_from_file(
-        ubq_pdb,
-        device=torch_device,
-        residue_end=15,
-        optimize_hydrogens=False,
-        missing_density_distance_threshold=0.0,
-    )
-    sfxn = relax_score(tmol, default_database, torch_device)
-    movable_blocks = torch.zeros(
-        pose.block_type_ind.shape, dtype=torch.bool, device=torch_device
-    )
-    movable_blocks[0, :5] = True
-
-    reuse_results = []
-    orig_reuse = fast_relax_module._TorchRelaxExecution.score_with_minimizer
-
-    def record_reuse(*args, **kwargs):
-        res = orig_reuse(*args, **kwargs)
-        reuse_results.append(res)
-        return res
-
-    monkeypatch.setattr(
-        fast_relax_module._TorchRelaxExecution,
-        "score_with_minimizer",
-        staticmethod(record_reuse),
-    )
-
-    out = fast_relax(
-        pose,
-        sfxn,
-        minimizer=KinematicRelaxMinimizer(
-            movable_blocks=movable_blocks,
-            max_iter=2,
-            cuda_graph=False,
-        ),
-        num_repeats=1,
-        seed=0,
-        schedule=[{"fa_rep_pack_frac": 0.5, "fa_rep_min_frac": 1.0, "min_rtol": 1e-2}],
-        release_between_stages=True,
-    )
-    assert reuse_results == [None]
-    assert torch.isfinite(out.coords).all()
+    pose, sf = _pose_sfxn(ubq_pdb, default_database, torch_device, 15)
+    mov = torch.zeros(pose.block_type_ind.shape, dtype=torch.bool, device=torch_device)
+    mov[0, :5] = True
+    rs = _record_reuse(monkeypatch)
+    m = KinematicRelaxMinimizer(movable_blocks=mov, max_iter=2, cuda_graph=False)
+    sched = [dict(fa_rep_pack_frac=0.5, fa_rep_min_frac=1.0, min_rtol=1e-2)]
+    out = _relax(pose, sf, minimizer=m, schedule=sched, release_between_stages=True)
+    assert rs == [None] and torch.isfinite(out.coords).all()
 
 
 def test_fast_relax_rescores_when_release_retained_state_overridden(
     ubq_pdb, default_database, torch_device, monkeypatch
 ):
-    pose = pose_stack_from_file(
-        ubq_pdb,
-        device=torch_device,
-        residue_end=12,
-        optimize_hydrogens=False,
-        missing_density_distance_threshold=0.0,
-    )
-    sfxn = relax_score(tmol, default_database, torch_device)
-    init_score = sfxn.render_whole_pose_scoring_module(pose)(pose.coords)
+    pose, sf = _pose_sfxn(ubq_pdb, default_database, torch_device, 12)
+    init = _score(sf, pose)
 
-    class CorruptingReleaseMinimizer(CartesianRelaxMinimizer):
-        def __call__(self, current, stage_score, **kwargs):
-            result = super().__call__(current, stage_score, **kwargs)
-            self._last_pose = result
-            return result
+    class CorruptMin(CartesianRelaxMinimizer):
+        def __call__(self, cur, st_sc, **kw):
+            self._last = super().__call__(cur, st_sc, **kw)
+            return self._last
 
         def release_retained_state(self):
-            # Collapse all atoms to the origin after minimization so the
-            # post-release pose is much worse than the input pose.
-            self._last_pose.coords.zero_()
+            self._last.coords.zero_()
             super().release_retained_state()
 
-    reuse_results = []
-    orig_reuse = fast_relax_module._TorchRelaxExecution.score_with_minimizer
+    rs = _record_reuse(monkeypatch)
+    m = CorruptMin(max_iter=2, cuda_graph=False)
+    out = _relax(pose, sf, minimizer=m, schedule=[1.0], release_between_stages=True)
+    assert rs == [None] and torch.all(_score(sf, out) <= init)
+    _assert_exact(out.coords, pose.coords)
 
-    def record_reuse(*args, **kwargs):
-        res = orig_reuse(*args, **kwargs)
-        reuse_results.append(res)
-        return res
 
-    monkeypatch.setattr(
-        fast_relax_module._TorchRelaxExecution,
-        "score_with_minimizer",
-        staticmethod(record_reuse),
+def test_accept_best_recovers_nonfinite_score(ubq_pdb, torch_device):
+    best = _pose(ubq_pdb, torch_device, 10, mddt=None)
+    cand, sc = best.replace(coords=best.coords + 1), best.coords.new_tensor([-10.0])
+    for inv in (float("nan"), float("inf"), -float("inf")):
+        w, r = sr.accept_best(
+            None, best, sc.new_tensor([inv]), cand, candidate_score=sc
+        )
+        assert torch.equal(r, sc) and torch.equal(w.coords, cand.coords)
+
+
+def test_accept_best_rejects_nonfinite_candidates_in_batch(ubq_pdb, torch_device):
+    best = _stack([_pose(ubq_pdb, torch_device, 10, mddt=None)] * 5, torch_device)
+    cand, scs = best.replace(coords=best.coords + 1), best.coords.new_tensor(
+        [-10.0] * 5
     )
-
-    out = fast_relax(
-        pose,
-        sfxn,
-        minimizer=CorruptingReleaseMinimizer(max_iter=2, cuda_graph=False),
-        num_repeats=1,
-        seed=0,
-        schedule=[1.0],
-        release_between_stages=True,
-    )
-    assert reuse_results == [None]
-    out_score = sfxn.render_whole_pose_scoring_module(out)(out.coords)
-    assert torch.all(out_score <= init_score)
-    torch.testing.assert_close(out.coords, pose.coords, atol=0, rtol=0)
+    props = scs.new_tensor([-float("inf"), -11, float("inf"), -9, float("nan")])
+    w, r = sr.accept_best(None, best, scs, cand, candidate_score=props)
+    assert torch.equal(r, scs.new_tensor([-10, -11, -10, -10, -10]))
+    exp = best.coords.clone()
+    exp[1] = cand.coords[1]
+    assert torch.equal(w.coords, exp)
 
 
 def test_accept_best_all_winners_preserves_grad_ownership_and_constraints(
     ubq_pdb, default_database, torch_device, monkeypatch
 ):
-    import copy
-    import tmol_core.relax as shared_relax
-    from tmol.score.constraint._utility import constrain_all_ca
-
-    best = pose_stack_from_file(
-        ubq_pdb,
-        device=torch_device,
-        residue_end=10,
-        optimize_hydrogens=False,
-        missing_density_distance_threshold=0.0,
-    )
-    cand_coords = best.coords.detach().clone().requires_grad_(True)
-    candidate = best.replace(
-        coords=cand_coords,
+    best = _pose(ubq_pdb, torch_device, 10)
+    cc = best.coords.detach().clone().requires_grad_(True)
+    cand = best.replace(
+        coords=cc,
         block_type_ind=best.block_type_ind.clone(),
         block_coord_offset=best.block_coord_offset.clone(),
         pdb_info=copy.deepcopy(best.pdb_info),
     )
-    sfxn = relax_score(tmol, default_database, torch_device)
-    best_score = torch.tensor([10.0], dtype=torch.float32, device=torch_device)
-    cand_score = torch.tensor([1.0], dtype=torch.float32, device=torch_device)
+    sf = _sfxn(default_database, torch_device)
+    bs, cs = (best.coords.new_tensor([v]) for v in (10.0, 1.0))
+    w, ws = sr.accept_best(sf, best, bs, cand, candidate_score=cs)
+    _assert_exact(ws, cs)
+    assert w.coords.requires_grad
+    w.coords.sum().backward()
+    assert cc.grad is not None
+    _assert_exact(cc.grad, torch.ones_like(cc))
 
-    winner, winner_score = shared_relax.accept_best(
-        sfxn, best, best_score, candidate, candidate_score=cand_score
+    fs = ("coords", "block_type_ind", "block_coord_offset")
+    for f in (*fs, "pdb_info"):
+        assert getattr(w, f) is not getattr(cand, f)
+    orig = (
+        w.coords.detach().clone(),
+        w.block_type_ind.clone(),
+        w.block_coord_offset.clone(),
     )
-    torch.testing.assert_close(winner_score, cand_score, atol=0, rtol=0)
-    assert winner.coords.requires_grad
-    winner.coords.sum().backward()
-    assert cand_coords.grad is not None
-    torch.testing.assert_close(
-        cand_coords.grad, torch.ones_like(cand_coords), atol=0, rtol=0
-    )
-
-    assert winner.coords is not candidate.coords
-    assert winner.block_type_ind is not candidate.block_type_ind
-    assert winner.block_coord_offset is not candidate.block_coord_offset
-    assert winner.pdb_info is not candidate.pdb_info
-
-    orig_winner_coords = winner.coords.detach().clone()
-    orig_winner_bt = winner.block_type_ind.clone()
-    orig_winner_off = winner.block_coord_offset.clone()
-    orig_winner_bfac = winner.pdb_info.atom_b_factor.copy()
+    obf = w.pdb_info.atom_b_factor.copy()
     with torch.no_grad():
-        candidate.coords.add_(5.0)
-        candidate.block_type_ind.fill_(0)
-        candidate.block_coord_offset.fill_(0)
-    candidate.pdb_info.atom_b_factor.fill(99.0)
-    torch.testing.assert_close(
-        winner.coords.detach(), orig_winner_coords, atol=0, rtol=0
-    )
-    torch.testing.assert_close(winner.block_type_ind, orig_winner_bt, atol=0, rtol=0)
-    torch.testing.assert_close(
-        winner.block_coord_offset, orig_winner_off, atol=0, rtol=0
-    )
-    numpy.testing.assert_array_equal(winner.pdb_info.atom_b_factor, orig_winner_bfac)
+        cand.coords.add_(5.0)
+        cand.block_type_ind.fill_(0)
+        cand.block_coord_offset.fill_(0)
+    cand.pdb_info.atom_b_factor.fill(99.0)
+    _assert_exact((w.coords.detach(), w.block_type_ind, w.block_coord_offset), orig)
+    numpy.testing.assert_array_equal(w.pdb_info.atom_b_factor, obf)
 
-    # Immutable backend (JAX) all-winners path preserves newly attached constraints.
-    constrained_candidate = constrain_all_ca(best.clone_sharing_topology())
-    assert best.constraint_set is None
-    assert constrained_candidate.constraint_set is not None
-    torch_backend = shared_relax.backend_for_pose(best)
-    monkeypatch.setattr(type(torch_backend), "is_mutable", False)
-    imm_winner, _ = shared_relax.accept_best(
-        sfxn, best, best_score, constrained_candidate, candidate_score=cand_score
-    )
-    assert imm_winner.constraint_set is constrained_candidate.constraint_set
+    ccand = constrain_all_ca(best.clone_sharing_topology())
+    assert best.constraint_set is None and ccand.constraint_set is not None
+    monkeypatch.setattr(type(sr.backend_for_pose(best)), "is_mutable", False)
+    iw, _ = sr.accept_best(sf, best, bs, ccand, candidate_score=cs)
+    assert iw.constraint_set is ccand.constraint_set
 
 
 def test_fast_relax_reactivates_removed_fa_ljrep_term(
     ubq_pdb, default_database, torch_device
 ):
-    pose = pose_stack_from_file(
-        ubq_pdb,
-        device=torch_device,
-        residue_end=10,
-        optimize_hydrogens=False,
-        missing_density_distance_threshold=0.0,
+    pose, sf = _pose_sfxn(ubq_pdb, default_database, torch_device, 10)
+    rep = tmol.ScoreType.fa_ljrep
+    sf.remove_term_for_score_type(rep)
+    assert float(
+        sf.get_weight(rep)
+    ) != 0.0 and not sf.score_type_covered_by_contained_term(rep)
+    seen = []
+    hook = _HookedCartesianMinimizer(
+        before=lambda _m, _c, s: seen.append(
+            s.score_type_covered_by_contained_term(rep)
+        ),
+        max_iter=1,
+        cuda_graph=False,
     )
-    sfxn = relax_score(tmol, default_database, torch_device)
-    sfxn.remove_term_for_score_type(tmol.ScoreType.fa_ljrep)
-    assert float(sfxn.get_weight(tmol.ScoreType.fa_ljrep)) != 0.0
-    assert not sfxn.score_type_covered_by_contained_term(tmol.ScoreType.fa_ljrep)
-
-    seen_active = []
-
-    class InspectingMinimizer(CartesianRelaxMinimizer):
-        def __call__(self, current, stage_score, **kwargs):
-            seen_active.append(
-                stage_score.score_type_covered_by_contained_term(
-                    tmol.ScoreType.fa_ljrep
-                )
-            )
-            return super().__call__(current, stage_score, **kwargs)
-
-    out = fast_relax(
-        pose,
-        sfxn,
-        minimizer=InspectingMinimizer(max_iter=1, cuda_graph=False),
-        num_repeats=1,
-        seed=0,
-        schedule=[1.0],
-    )
-    assert seen_active == [True]
-    assert not sfxn.score_type_covered_by_contained_term(tmol.ScoreType.fa_ljrep)
-    assert torch.isfinite(out.coords).all()
+    out = _relax(pose, sf, minimizer=hook, schedule=[1.0])
+    assert seen == [True] and torch.isfinite(out.coords).all()
+    assert not sf.score_type_covered_by_contained_term(rep)
 
 
 def test_fast_relax_handles_inference_tensors_and_tensor_options(
     ubq_pdb, default_database, torch_device, monkeypatch
 ):
-    pose = pose_stack_from_file(
-        ubq_pdb,
-        device=torch_device,
-        residue_end=10,
-        optimize_hydrogens=False,
-        missing_density_distance_threshold=0.0,
-    )
-    sfxn = relax_score(tmol, default_database, torch_device)
-    sfxn.set_option("custom_vec", torch.tensor([1.0, 2.0], device=torch_device))
-    sfxn.set_option("custom_np", numpy.array([3.0, 4.0]))
+    pose, sf = _pose_sfxn(ubq_pdb, default_database, torch_device, 10)
 
-    hits = 0
-    orig_reuse = fast_relax_module._TorchRelaxExecution.score_with_minimizer
+    def vec(v):
+        return torch.tensor(v, device=torch_device)
 
-    def counted_reuse(*args, **kwargs):
-        nonlocal hits
-        res = orig_reuse(*args, **kwargs)
-        if res is not None:
-            hits += 1
-        return res
+    sf.set_option("custom_vec", vec([1.0, 2.0]))
+    sf.set_option("custom_np", numpy.array([3.0, 4.0]))
+    rs = _record_reuse(monkeypatch)
+    m = CartesianRelaxMinimizer(max_iter=2, cuda_graph=False)
+    out = _relax(pose, sf, minimizer=m, schedule=[1.0], release_between_stages=True)
+    assert sum(r is not None for r in rs) == 1 and torch.isfinite(out.coords).all()
+    assert not fr_mod._options_equal({"a": vec([1.0, 2.0])}, {"a": vec([1.0, 3.0])})
 
-    monkeypatch.setattr(
-        fast_relax_module._TorchRelaxExecution,
-        "score_with_minimizer",
-        staticmethod(counted_reuse),
-    )
+    saw_inf = []
 
-    out = fast_relax(
-        pose,
-        sfxn,
-        minimizer=CartesianRelaxMinimizer(max_iter=2, cuda_graph=False),
-        num_repeats=1,
-        seed=0,
-        schedule=[1.0],
-        release_between_stages=True,
-    )
-    assert hits == 1
-    assert torch.isfinite(out.coords).all()
-    assert not fast_relax_module._options_equal(
-        {"a": torch.tensor([1.0, 2.0], device=torch_device)},
-        {"a": torch.tensor([1.0, 3.0], device=torch_device)},
-    )
-
-    # Under inference_mode, ScoreFunction.clone() keeps reusable non-inference
-    # weight tensors while _tensor_version and fast_relax still handle inference
-    # tensors cleanly.
-    saw_inference_weights = []
-
-    def noop_min(current, stage_score, **kw):
-        saw_inference_weights.append(stage_score._weights.is_inference())
-        return current
+    def noop(cur, st_sc, **kw):
+        saw_inf.append(st_sc._weights.is_inference())
+        return cur
 
     with torch.inference_mode():
-        assert (
-            fast_relax_module._tensor_version(torch.zeros(1, device=torch_device))
-            is None
-        )
-        inf_sfxn = relax_score(tmol, default_database, torch_device)
-        inf_sfxn.set_option("inf_vec", torch.tensor([1.0, 2.0], device=torch_device))
-        inf_out = fast_relax(
-            pose,
-            inf_sfxn,
-            minimizer=noop_min,
-            num_repeats=1,
-            seed=0,
-            schedule=[0.5, 1.0],
-        )
-        assert saw_inference_weights == [False, False]
-        assert torch.isfinite(inf_out.coords).all()
+        assert fr_mod._tensor_version(torch.zeros(1, device=torch_device)) is None
+        isf = _sfxn(default_database, torch_device)
+        isf.set_option("inf_vec", vec([1.0, 2.0]))
+        iout = _relax(pose, isf, minimizer=noop, schedule=[0.5, 1.0])
+        assert saw_inf == [False, False] and torch.isfinite(iout.coords).all()
 
 
 @pytest.mark.parametrize("grad_enabled", [True, False])
 def test_fast_relax_score_with_minimizer_matches_caller_grad_mode(
     ubq_pdb, default_database, torch_device, monkeypatch, grad_enabled
 ):
-    pose = pose_stack_from_file(
-        ubq_pdb,
-        device=torch_device,
-        residue_end=10,
-        optimize_hydrogens=False,
-        missing_density_distance_threshold=0.0,
-    )
-    seen_grad_modes = []
+    pose = _pose(ubq_pdb, torch_device, 10)
+    seen = []
 
-    def grad_sensitive_constraint(atoms, params):
-        enabled = torch.is_grad_enabled()
-        seen_grad_modes.append(enabled)
-        dist = torch.linalg.norm(atoms[:, 0] - atoms[:, 1], dim=-1)
-        bias = 100.0 if enabled else 0.0
-        return (dist - params[:, 0]) ** 2 + bias
+    def grad_cst(atoms, params):
+        en = torch.is_grad_enabled()
+        seen.append(en)
+        d = torch.linalg.norm(atoms[:, 0] - atoms[:, 1], dim=-1)
+        return (d - params[:, 0]) ** 2 + (100.0 if en else 0.0)
 
     cs = tmol.ConstraintSet.create_empty(n_poses=pose.n_poses, device=torch_device)
-    atoms = torch.tensor(
-        [[[0, 0, 0], [0, 1, 0]]], dtype=torch.int32, device=torch_device
-    )
-    params = torch.tensor([[3.8]], dtype=torch.float32, device=torch_device)
-    pose = pose.replace(
-        constraint_set=cs.add_constraints(grad_sensitive_constraint, atoms, params)
-    )
-    sfxn = relax_score(tmol, default_database, torch_device)
-    sfxn.set_weight(tmol.ScoreType.constraint, 1.0)
+    ats = torch.tensor([[[0, 0, 0], [0, 1, 0]]], dtype=torch.int32, device=torch_device)
+    prs = torch.tensor([[3.8]], dtype=torch.float32, device=torch_device)
+    pose = pose.replace(constraint_set=cs.add_constraints(grad_cst, ats, prs))
+    sf = _sfxn(default_database, torch_device, cst=1.0)
 
-    class GradScopedMinimizer(CartesianRelaxMinimizer):
-        def __call__(self, current, stage_score, **kwargs):
+    class GradMin(CartesianRelaxMinimizer):
+        def __call__(self, cur, st_sc, **kw):
             with torch.enable_grad():
-                return super().__call__(current, stage_score, **kwargs)
+                return super().__call__(cur, st_sc, **kw)
 
-    hits = 0
-    orig_reuse = fast_relax_module._TorchRelaxExecution.score_with_minimizer
-
-    def counted_reuse(*args, **kwargs):
-        nonlocal hits
-        res = orig_reuse(*args, **kwargs)
-        if res is not None:
-            hits += 1
-        return res
+    def run_once():
+        seen.clear()
+        m = GradMin(max_iter=2, cuda_graph=False)
+        out = _relax(
+            pose,
+            sf,
+            minimizer=m,
+            schedule=[1.0],
+            ramp_constraints=False,
+            release_between_stages=True,
+        )
+        return out, seen[-1]
 
     with torch.set_grad_enabled(grad_enabled):
-        monkeypatch.setattr(
-            fast_relax_module._TorchRelaxExecution,
-            "score_with_minimizer",
-            staticmethod(counted_reuse),
-        )
-        seen_grad_modes.clear()
-        out_reused = fast_relax(
-            pose,
-            sfxn,
-            minimizer=GradScopedMinimizer(max_iter=2, cuda_graph=False),
-            num_repeats=1,
-            seed=0,
-            schedule=[1.0],
-            ramp_constraints=False,
-            release_between_stages=True,
-        )
-        reused_last_grad_mode = seen_grad_modes[-1]
-
-        monkeypatch.setattr(
-            fast_relax_module._TorchRelaxExecution,
-            "score_with_minimizer",
-            staticmethod(lambda *a, **kw: None),
-        )
-        seen_grad_modes.clear()
-        out_fresh = fast_relax(
-            pose,
-            sfxn,
-            minimizer=GradScopedMinimizer(max_iter=2, cuda_graph=False),
-            num_repeats=1,
-            seed=0,
-            schedule=[1.0],
-            ramp_constraints=False,
-            release_between_stages=True,
-        )
-        fresh_last_grad_mode = seen_grad_modes[-1]
-
-    assert hits == 1
-    assert reused_last_grad_mode is grad_enabled
-    assert fresh_last_grad_mode is grad_enabled
-    atol = 1e-5 if torch_device.type == "cuda" else 0
-    torch.testing.assert_close(out_reused.coords, out_fresh.coords, atol=atol, rtol=0)
+        rs, (out_r, rm), (out_f, fm) = _reuse_vs_fresh(monkeypatch, run_once)
+    _assert_reuse(rs, out_r, out_f, torch_device)
+    assert rm is grad_enabled and fm is grad_enabled

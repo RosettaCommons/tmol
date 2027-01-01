@@ -13,3 +13,4 @@ rotamer construction, :class:`tmol.pack.SetPackerTask`, and
    :imported-members:
    :inherited-members:
    :show-inheritance:
+   :exclude-members: PackerPalette, PackerTask, pack_rotamers, mutate_residue, mutate_to_sequence

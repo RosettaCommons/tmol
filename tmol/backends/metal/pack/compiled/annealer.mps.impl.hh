@@ -1,7 +1,6 @@
 #pragma once
 
-// Metal keeps trajectory state on the GPU and ranks each round on the host.
-// The three rounds use the same survivor counts as CUDA.
+// Metal keeps trajectory state on device and ranks each round on the host.
 
 #include <tmol/pack/compiled/annealer_policy.hh>
 #include <tmol/pack/compiled/interaction_graph_layout.hh>
@@ -16,6 +15,7 @@
 #include <tmol/utility/tensor/native.hh>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <numeric>
 #include <stdexcept>
@@ -23,88 +23,163 @@
 #include <utility>
 #include <vector>
 
-namespace tmol {
-namespace pack {
-namespace compiled {
+namespace tmol::pack::compiled {
 
 template <typename Real, typename Int, tmol::Device D>
 using AnnealerCtx =
     AnnealerCtxT<tmol::score::common::TViewBinder<D>::template View, Real, Int>;
 
-// Rank each pose's trajectories by score, best first, and return the ranking
-// as [n_poses, n_out] source indices for the next round.
 inline TPack<int32_t, 2, tmol::Device::CPU> rank_trajectories(
-    TPack<float, 3, tmol::Device::CPU> const& scores_cpu,
-    int n_traj,
+    TPack<float, 2, tmol::Device::CPU> const& scores_cpu,
     int n_out,
     int expansions) {
-  auto scores = scores_cpu.view[0];
+  auto scores = scores_cpu.view;
   int const n_poses = scores.size(0);
   auto ranking_t =
       TPack<int32_t, 2, tmol::Device::CPU>::zeros({n_poses, n_out});
-  auto ranking = ranking_t.view;
 
-  std::vector<int> order(n_traj);
+  std::vector<int> order(scores.size(1));
   for (int pose = 0; pose < n_poses; ++pose) {
     std::iota(order.begin(), order.end(), 0);
-    // Stable, so equal scores keep trajectory order and the ranking is
-    // reproducible run to run.
+    // Keep trajectory order for equal scores, with NaNs last.
     std::stable_sort(order.begin(), order.end(), [&](int a, int b) {
-      return scores[pose][a] < scores[pose][b];
+      float const lhs = scores[pose][a], rhs = scores[pose][b];
+      return std::isnan(rhs) ? !std::isnan(lhs) : lhs < rhs;
     });
-    for (int k = 0; k < n_out; ++k) {
-      // Survivor k / expansions seeds `expansions` trajectories each.
-      ranking[pose][k] = int32_t(order[k / expansions]);
-    }
+    for (int k = 0; k < n_out; ++k)
+      ranking_t.view[pose][k] = order[k / expansions];
   }
   return ranking_t;
 }
 
-// The graph is fixed for the whole run, so resolve the transposed chunk-table
-// offsets once per edge rather than binary-searching a neighbour row for
-// every proposal in every trajectory. CUDA does this in a kernel; the
-// neighbour arrays are small beside the energy tables, so doing it on the
-// host costs one round trip per packing call and keeps the device side to a
-// single entry point.
-inline TPack<int64_t, 1, tmol::Device::CPU> build_reverse_chunk_offsets(
-    TView<int64_t, 1, tmol::Device::CPU> neighbor_row_offsets,
-    TView<int32_t, 1, tmol::Device::CPU> neighbor_blocks,
-    TView<int64_t, 1, tmol::Device::CPU> neighbor_chunk_offset_offsets,
-    int n_poses,
-    int max_n_res) {
-  int64_t const n_edges = neighbor_blocks.size(0);
-  auto reverse_t = TPack<int64_t, 1, tmol::Device::CPU>::zeros({n_edges});
-  auto reverse = reverse_t.view;
+// Only the active prefix of a pose has residue metadata. An empty residue has
+// no meaningful one-body offset, and empty poses need no proposal range.
+inline int validate_annealer_poses(
+    TView<int32_t, 1, Device::CPU> n_res,
+    TView<int32_t, 1, Device::CPU> n_rots,
+    TView<int32_t, 1, Device::CPU> pose_offsets,
+    TView<int32_t, 2, Device::CPU> counts,
+    TView<int32_t, 2, Device::CPU> oneb_offsets,
+    TView<int32_t, 1, Device::CPU> res_for_rot) {
+  int maximum = 0;
+  for (int p = 0; p < n_res.size(0); ++p) {
+    if (n_res[p] < 0 || n_res[p] > counts.size(1) || n_rots[p] < 0) {
+      throw std::invalid_argument("invalid Metal annealer pose counts");
+    }
+    int64_t const begin = pose_offsets[p], end = begin + n_rots[p];
+    if (n_rots[p] && (begin < 0 || end > res_for_rot.size(0))) {
+      throw std::invalid_argument("invalid Metal annealer pose_rotamer_offset");
+    }
+    int64_t total = 0;
+    for (int i = 0; i < n_res[p]; ++i) {
+      int const count = counts[p][i];
+      if (count == 0) continue;
+      int64_t const first = oneb_offsets[p][i];
+      if (count < 0 || first < begin || first + count > end) {
+        throw std::invalid_argument("invalid Metal annealer one-body range");
+      }
+      total += count;
+      for (int64_t r = first; r < first + count; ++r) {
+        if (res_for_rot[r] != i) {
+          throw std::invalid_argument("invalid Metal annealer res_for_rot");
+        }
+      }
+    }
+    if (total != n_rots[p]) {
+      throw std::invalid_argument(
+          "inconsistent Metal annealer pose_n_rotamers");
+    }
+    maximum = std::max(maximum, n_rots[p]);
+  }
+  return maximum;
+}
 
+// Check each edge's possibly sparse, ragged chunk table before the shader can
+// use it. Bases may include gaps; only the referenced ranges must exist.
+inline void validate_annealer_chunks(
+    int64_t start,
+    int a,
+    int b,
+    int width,
+    TView<int64_t, 1, Device::CPU> offsets,
+    int64_t n_energies) {
+  if (!a || !b) return;  // Unassigned residues never access a pair table.
+  int64_t const na = (int64_t(a) + width - 1) / width;
+  int64_t const nb = (int64_t(b) + width - 1) / width;
+  if (start < 0 || start > offsets.size(0) - na * nb) {
+    throw std::invalid_argument("invalid Metal annealer neighbor chunk range");
+  }
+  for (int64_t i = 0; i < a; i += width) {
+    int64_t const height = std::min<int64_t>(a - i, width);
+    for (int64_t j = 0; j < b; j += width) {
+      int64_t const offset = offsets[start++];
+      int64_t const size = height * std::min<int64_t>(b - j, width);
+      if (offset != -1 && (offset < 0 || offset > n_energies - size)) {
+        throw std::invalid_argument("invalid Metal annealer two-body range");
+      }
+    }
+  }
+}
+
+// Resolve transposed chunk offsets once per edge for all trajectories. A
+// reverse lookup can visit a later row, so validate all rows before searching.
+inline TPack<int64_t, 1, tmol::Device::CPU> build_reverse_chunk_offsets(
+    TView<int64_t, 1, tmol::Device::CPU> rows,
+    TView<int32_t, 1, tmol::Device::CPU> blocks,
+    TView<int64_t, 1, tmol::Device::CPU> chunks,
+    TView<int32_t, 1, Device::CPU> n_res,
+    TView<int32_t, 2, Device::CPU> counts,
+    TView<int64_t, 1, Device::CPU> chunk_offsets,
+    int chunk_size,
+    int64_t n_energies) {
+  int const n_poses = n_res.size(0), max_n_res = counts.size(1);
+  int64_t const n_edges = blocks.size(0);
+  if (rows[0] != 0 || rows[int64_t(n_poses) * max_n_res] != n_edges) {
+    throw std::invalid_argument("invalid Metal annealer CSR endpoints");
+  }
   for (int pose = 0; pose < n_poses; ++pose) {
     for (int block = 0; block < max_n_res; ++block) {
       int const row = pose * max_n_res + block;
-      for (int64_t edge = neighbor_row_offsets[row];
-           edge < neighbor_row_offsets[row + 1];
-           ++edge) {
-        int64_t const back = ig_find_edge(
-            neighbor_row_offsets,
-            neighbor_blocks,
-            pose * max_n_res + neighbor_blocks[edge],
-            block);
-        reverse[edge] = neighbor_chunk_offset_offsets[back];
+      if (rows[row + 1] < rows[row] || rows[row + 1] > n_edges) {
+        throw std::invalid_argument("invalid Metal annealer CSR row offsets");
+      }
+      int previous = -1;
+      for (int64_t edge = rows[row]; edge < rows[row + 1]; ++edge) {
+        int const neighbor = blocks[edge];
+        if (block >= n_res[pose] || neighbor <= previous
+            || neighbor >= n_res[pose] || neighbor == block) {
+          throw std::invalid_argument("invalid Metal annealer CSR neighbor");
+        }
+        previous = neighbor;
+        validate_annealer_chunks(
+            chunks[edge],
+            counts[pose][block],
+            counts[pose][neighbor],
+            chunk_size,
+            chunk_offsets,
+            n_energies);
+      }
+    }
+  }
+  auto reverse_t = TPack<int64_t, 1, tmol::Device::CPU>::empty({n_edges});
+  for (int pose = 0; pose < n_poses; ++pose) {
+    for (int block = 0; block < n_res[pose]; ++block) {
+      int const row = pose * max_n_res + block;
+      for (int64_t edge = rows[row]; edge < rows[row + 1]; ++edge) {
+        int const other = pose * max_n_res + blocks[edge];
+        int64_t const back = ig_find_edge(rows, blocks, other, block);
+        if (back == rows[other + 1] || blocks[back] != block) {
+          throw std::invalid_argument(
+              "Metal annealer CSR missing reverse edge");
+        }
+        reverse_t.view[edge] = chunks[back];
       }
     }
   }
   return reverse_t;
 }
 
-// Drive the funnel.
-//
-// Unlike the CPU and CUDA backends this takes tensors rather than views: the
-// host has to read the scores between rounds to rank them, and an MPS
-// tensor's data pointer is an opaque buffer handle, not host-addressable
-// memory. Only a tensor can cross the device boundary, so the Metal annealer
-// is reached through its own entry point instead of AnnealerDispatch.
-//
-// Returns [n_poses, 1] scores and [n_poses, 1, max_n_res] assignments -- the
-// same shape the CPU backend returns, which is what
-// impose_top_rotamer_assignments consumes.
+// MPS pointers are opaque handles. Transfer tensors for host ranking.
 inline std::tuple<tmol::native::Tensor, tmol::native::Tensor> anneal_mps(
     int64_t max_n_rotamers_per_pose,
     tmol::native::Tensor pose_n_res,
@@ -127,14 +202,38 @@ inline std::tuple<tmol::native::Tensor, tmol::native::Tensor> anneal_mps(
   auto const cpu_device = nat::Device(nat::kCPU);
   auto const device = energy1b.device();
 
+  for (auto energy : {&energy1b, &energy2b}) {
+    if (!energy->is_mps() || energy->scalar_type() != nat::kFloat32
+        || energy->dim() != 1) {
+      throw std::invalid_argument(
+          "Metal annealer energies must be 1D float32 MPS tensors");
+    }
+  }
+  if (pose_n_res.dim() != 1 || pose_n_rotamers.sizes() != pose_n_res.sizes()
+      || pose_rotamer_offset.sizes() != pose_n_res.sizes()
+      || n_rotamers_for_res.dim() != 2
+      || n_rotamers_for_res.size(0) != pose_n_res.size(0)
+      || oneb_offsets.sizes() != n_rotamers_for_res.sizes()
+      || res_for_rot.dim() != 1 || energy1b.sizes() != res_for_rot.sizes()
+      || chunk_offsets.dim() != 1) {
+    throw std::invalid_argument("invalid Metal annealer graph tensor shapes");
+  }
   if (chunk_size < 1 || chunk_size > INT32_MAX || max_n_rotamers_per_pose < 0
       || max_n_rotamers_per_pose > INT32_MAX || pose_n_res.size(0) > INT32_MAX
-      || n_rotamers_for_res.size(1) > INT32_MAX) {
+      || n_rotamers_for_res.size(1) > INT32_MAX
+      || res_for_rot.size(0) > INT32_MAX || n_hitemp_traj < 4
+      || n_hitemp_traj > INT32_MAX) {
     throw std::invalid_argument("Metal annealer dimensions exceed int32");
   }
   int const n_poses = int(pose_n_res.size(0));
   int const max_n_res = int(n_rotamers_for_res.size(1));
-  int const max_n_rotamers = int(max_n_rotamers_per_pose);
+  int64_t const n_rows = int64_t(n_poses) * max_n_res;
+  if (neighbor_row_offsets.dim() != 1
+      || neighbor_row_offsets.size(0) != n_rows + 1
+      || neighbor_blocks.dim() != 1
+      || neighbor_chunk_offset_offsets.sizes() != neighbor_blocks.sizes()) {
+    throw std::invalid_argument("invalid Metal annealer CSR tensor shapes");
+  }
 
   using S = FunnelSchedule;
   AnnealerTrajectoryCounts const counts{static_cast<int>(n_hitemp_traj)};
@@ -143,37 +242,42 @@ inline std::tuple<tmol::native::Tensor, tmol::native::Tensor> anneal_mps(
   int const n_quench = counts.final;
   int const n_traj_max = std::max({n_hitemp, n_lotemp, n_quench});
 
-  int const inner_hitemp = int(max_n_rotamers * float(S::inner_mult_hitemp));
-  int const inner_lotemp = int(max_n_rotamers * float(S::inner_mult_lotemp));
-
-  if (int64_t(n_poses) * n_traj_max > INT32_MAX
-      || int64_t(n_poses) * max_n_res > INT32_MAX) {
+  if (int64_t(n_poses) * n_traj_max > INT32_MAX || n_rows > INT32_MAX) {
     throw std::invalid_argument("Metal annealer schedule exceeds int32");
   }
 
-  // The transposed chunk-offset table, built once on the host from the
-  // neighbour arrays. They are small beside the energy tables.
-  TPack<int64_t, 1, Cpu> const row_offsets_cpu(
-      neighbor_row_offsets.to(cpu_device));
-  TPack<int32_t, 1, Cpu> const blocks_cpu(neighbor_blocks.to(cpu_device));
-  TPack<int64_t, 1, Cpu> const chunk_offset_offsets_cpu(
-      neighbor_chunk_offset_offsets.to(cpu_device));
+  TPack<int32_t, 1, Cpu> const n_res_cpu(pose_n_res.to(cpu_device));
+  TPack<int32_t, 1, Cpu> const n_rots_cpu(pose_n_rotamers.to(cpu_device));
+  TPack<int32_t, 2, Cpu> const counts_cpu(n_rotamers_for_res.to(cpu_device));
+  int const actual_max = validate_annealer_poses(
+      n_res_cpu.view,
+      n_rots_cpu.view,
+      TPack<int32_t, 1, Cpu>(pose_rotamer_offset.to(cpu_device)).view,
+      counts_cpu.view,
+      TPack<int32_t, 2, Cpu>(oneb_offsets.to(cpu_device)).view,
+      TPack<int32_t, 1, Cpu>(res_for_rot.to(cpu_device)).view);
+  // Preserve schedules with a sufficient (possibly padded) upper bound.
+  int const max_n_rotamers = std::max(int(max_n_rotamers_per_pose), actual_max);
+  int const inner_hitemp = int(max_n_rotamers * float(S::inner_mult_hitemp));
+  int const inner_lotemp = int(max_n_rotamers * float(S::inner_mult_lotemp));
+
   auto reverse_cpu = build_reverse_chunk_offsets(
-      row_offsets_cpu.view,
-      blocks_cpu.view,
-      chunk_offset_offsets_cpu.view,
-      n_poses,
-      max_n_res);
+      TPack<int64_t, 1, Cpu>(neighbor_row_offsets.to(cpu_device)).view,
+      TPack<int32_t, 1, Cpu>(neighbor_blocks.to(cpu_device)).view,
+      TPack<int64_t, 1, Cpu>(neighbor_chunk_offset_offsets.to(cpu_device)).view,
+      n_res_cpu.view,
+      counts_cpu.view,
+      TPack<int64_t, 1, Cpu>(chunk_offsets.to(cpu_device)).view,
+      int(chunk_size),
+      energy2b.size(0));
   TPack<int64_t, 1, Dev> const reverse_dev(reverse_cpu.tensor.to(device));
 
-  // Per-trajectory state, allocated once at the widest round. A round narrower
-  // than that launches fewer units and leaves the tail untouched; the views
-  // carry their own strides, so indexing does not depend on the width in use.
+  // Allocate once at the widest round.
   auto scores_t = TPack<float, 3, Dev>::zeros({2, n_poses, n_traj_max});
-  auto current_t =
-      TPack<int32_t, 3, Dev>::empty({n_poses, n_traj_max, max_n_res});
-  auto best_t = TPack<int32_t, 3, Dev>::zeros({n_poses, n_traj_max, max_n_res});
-  auto seed_t = TPack<int32_t, 3, Dev>::zeros({n_poses, n_traj_max, max_n_res});
+  using Assignments = TPack<int32_t, 3, Dev>;
+  auto current_t = Assignments::empty({n_poses, n_traj_max, max_n_res});
+  auto best_t = Assignments::zeros({n_poses, n_traj_max, max_n_res});
+  auto seed_t = Assignments::zeros({n_poses, n_traj_max, max_n_res});
   TPack<int32_t, 2, Dev> round_ranking;
 
   // Each (phase, trajectory) has a distinct stream under the same seed.
@@ -211,9 +315,6 @@ inline std::tuple<tmol::native::Tensor, tmol::native::Tensor> anneal_mps(
       kAnnealPhaseHitemp,
       round_ranking.view};
 
-  // Keep the full set of trajectories in flight, but bound the work in
-  // each Metal command buffer. Long, uninterrupted sweeps can time out on
-  // slower GPUs. A blocking score read commits each slice before the next.
   auto run_round = [&] {
     // Cap each trajectory at 16K steps. Scale down for wider rounds.
     constexpr int64_t width = AnnealerTrajectoryCounts::default_high;
@@ -236,15 +337,21 @@ inline std::tuple<tmol::native::Tensor, tmol::native::Tensor> anneal_mps(
           ctx,
           units,
           true);
-      TPack<float, 3, Cpu> scores_cpu(scores_t.tensor.to(cpu_device));
-      if (ctx.step_end == steps) return scores_cpu;
+      if (ctx.step_end == steps) {
+        return TPack<float, 2, Cpu>(scores_t.tensor.select(0, 0)
+                                        .narrow(1, 0, ctx.n_traj)
+                                        .to(cpu_device));
+      }
+      // The blocking copy commits and waits for this watchdog-bounded slice.
+      // The stable shim has no MPS stream fence. Use one fixed-size sentinel.
+      (void)neighbor_row_offsets.narrow(0, 0, 1).to(cpu_device);
       ctx.step_begin = ctx.step_end;
     }
   };
 
   auto run_and_seed = [&](int n_out, int expansions) {
     auto scores_cpu = run_round();
-    auto ranking = rank_trajectories(scores_cpu, ctx.n_traj, n_out, expansions);
+    auto ranking = rank_trajectories(scores_cpu, n_out, expansions);
     round_ranking = TPack<int32_t, 2, Dev>(ranking.tensor.to(device));
     ctx.seed_ranking = round_ranking.view;
     // Keep survivor assignments read-only without copying the entire table.
@@ -253,10 +360,8 @@ inline std::tuple<tmol::native::Tensor, tmol::native::Tensor> anneal_mps(
     ctx.seed_assignments = seed_t.view;
   };
 
-  // Start at high temperature, then expand the best quarter.
   run_and_seed(n_lotemp, S::lotemp_expansions);
 
-  // Run at low temperature and keep the best quarter.
   ctx.phase = kAnnealPhaseLotemp;
   ctx.n_traj = n_lotemp;
   ctx.n_outer_iterations = S::outer_lotemp;
@@ -265,35 +370,31 @@ inline std::tuple<tmol::native::Tensor, tmol::native::Tensor> anneal_mps(
   ctx.low_temp = S::low_temp_later;
   run_and_seed(n_quench, 1);
 
-  // Quench the remaining trajectories.
   ctx.phase = kAnnealPhaseQuench;
   ctx.n_traj = n_quench;
   ctx.n_outer_iterations = 1;
   ctx.n_inner_iterations = max_n_rotamers;
   auto const final_scores_cpu = run_round();
 
-  // Keep the best quenched trajectory per pose, in the shape the CPU backend
-  // returns.
-  TPack<int32_t, 3, Cpu> const final_best_cpu(best_t.tensor.to(cpu_device));
   auto out_scores = TPack<float, 2, Cpu>::zeros({n_poses, 1});
-  auto out_assignments = TPack<int32_t, 3, Cpu>::zeros({n_poses, 1, max_n_res});
+  auto winner_rows = TPack<int32_t, 1, Cpu>::empty({n_poses});
   for (int pose = 0; pose < n_poses; ++pose) {
     int argbest = 0;
     for (int traj = 1; traj < n_quench; ++traj) {
-      if (final_scores_cpu.view[0][pose][traj]
-          < final_scores_cpu.view[0][pose][argbest]) {
+      if (final_scores_cpu.view[pose][traj]
+          < final_scores_cpu.view[pose][argbest]) {
         argbest = traj;
       }
     }
-    out_scores.view[pose][0] = final_scores_cpu.view[0][pose][argbest];
-    for (int i = 0; i < max_n_res; ++i) {
-      out_assignments.view[pose][0][i] = final_best_cpu.view[pose][argbest][i];
-    }
+    out_scores.view[pose][0] = final_scores_cpu.view[pose][argbest];
+    winner_rows.view[pose] = pose * n_traj_max + argbest;
   }
 
-  return {out_scores.tensor.to(device), out_assignments.tensor.to(device)};
+  auto out_assignments =
+      best_t.tensor.reshape({int64_t(n_poses) * n_traj_max, max_n_res})
+          .index_select(0, winner_rows.tensor.to(device))
+          .unsqueeze(1);
+  return {out_scores.tensor.to(device), out_assignments};
 }
 
-}  // namespace compiled
-}  // namespace pack
-}  // namespace tmol
+}  // namespace tmol::pack::compiled

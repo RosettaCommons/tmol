@@ -4,10 +4,7 @@
 #include <tmol/utility/tensor/context_manager.hh>
 #include <tmol/utility/tensor/owned_host_tensor.hh>
 
-namespace tmol {
-namespace pack {
-namespace rotamer {
-namespace dunbrack {
+namespace tmol::pack::rotamer::dunbrack {
 
 template <typename Real, typename Int = int32_t>
 using HostDunbrackSampling = NativeDunbrackChiSampler<
@@ -62,7 +59,4 @@ DunbrackSamplingHostLayout<Int> prepare_dunbrack_sampling_layout(
                 context, chi_counts.data(), count, portable::maximum_t<Int>());
   return {counts, offsets, total, max_chi};
 }
-}  // namespace dunbrack
-}  // namespace rotamer
-}  // namespace pack
-}  // namespace tmol
+}  // namespace tmol::pack::rotamer::dunbrack

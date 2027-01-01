@@ -11,12 +11,29 @@ from rdkit import Chem
 from tmol_core.chemical import Icoor
 from tmol_core.chemical.icoor_tree import _icoor_geometry_from_coords
 
+_HYDROGEN_ELEMENTS = ("H", "D")
 _RDKIT_BOND_NAMES = {
     Chem.BondType.SINGLE: "SINGLE",
     Chem.BondType.DOUBLE: "DOUBLE",
     Chem.BondType.TRIPLE: "TRIPLE",
     Chem.BondType.AROMATIC: "AROMATIC",
 }
+
+
+def _residue_types(residue) -> dict[str, str]:
+    """Map atom name to atom type for a residue type."""
+    return {a.name: a.atom_type for a in residue.atoms}
+
+
+def _component(adjacency, start, blocked=None) -> set:
+    """Return the connected component containing ``start`` without crossing ``blocked``."""
+    seen, stack = set(), [start]
+    while stack:
+        atom = stack.pop()
+        if atom != blocked and atom not in seen:
+            seen.add(atom)
+            stack.extend(adjacency[atom])
+    return seen
 
 
 def _bond_adjacency(
@@ -87,6 +104,16 @@ def _icoors_from_coords(
         )
         for name, (d, theta, phi) in zip(order, geometry.tolist())
     ]
+
+
+def _reserve_chi_name(taken: set[str]) -> str:
+    """Reserve the first free chi across patches that may apply together."""
+    number = 1
+    while f"chi{number}" in taken:
+        number += 1
+    name = f"chi{number}"
+    taken.add(name)
+    return name
 
 
 def _atom_type_elements(chemdb) -> dict[str, str]:

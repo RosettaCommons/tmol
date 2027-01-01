@@ -14,7 +14,7 @@ import numpy as np
 import yaml
 
 from tmol_core.chemical import RawResidueType
-from tmol_core.ligand._params_file import TMOL_FORMAT_VERSION
+from tmol_core.ligand._params_file import TMOL_FORMAT_VERSION, _CART_GROUPS
 from tmol_core.ligand.execution import ConformerExecution
 from tmol_core.database.cartbonded import CartRes
 from tmol_core.database.elec import PartialCharges
@@ -32,8 +32,6 @@ logger = logging.getLogger(__name__)
 # style so writer output is byte-close to the reference, which keeps regression
 # diffs readable and the injection-equivalence tests strict.
 
-_OMIT_IF_EMPTY_FIELDS = ("torsions",)
-
 
 def _unstructure_residue(rt: RawResidueType) -> dict[str, Any]:
     """Unstructure a RawResidueType to a YAML-friendly dict.
@@ -47,9 +45,8 @@ def _unstructure_residue(rt: RawResidueType) -> dict[str, Any]:
         del d["properties"]["protonation"]["method"]
 
     # Drop empty optional collections that Frank's references omit.
-    for f in _OMIT_IF_EMPTY_FIELDS:
-        if f in d and not d[f]:
-            del d[f]
+    if not d.get("torsions"):
+        d.pop("torsions", None)
 
     # A connection's bond is not in a ring unless a cut through one made it so.
     # Emitting the default on every connection of every file buys nothing; the
@@ -64,11 +61,18 @@ def _unstructure_residue(rt: RawResidueType) -> dict[str, Any]:
         for k in ("a", "b", "c", "d"):
             ua = tor.get(k)
             if isinstance(ua, dict):
-                if ua.get("connection") is None:
-                    ua.pop("connection", None)
-                if ua.get("bond_sep_from_conn") is None:
-                    ua.pop("bond_sep_from_conn", None)
+                for key in ("connection", "bond_sep_from_conn"):
+                    if ua.get(key) is None:
+                        ua.pop(key, None)
                 tor[k] = _flow_atom(ua)
+    # Block-style outer sequences, with one flow-style record per line.
+    for key, record in (
+        ("atoms", _flow_atom),
+        ("bonds", _FlowList),
+        ("icoors", _flow_atom),
+    ):
+        if key in d:
+            d[key] = [record(item) for item in d[key]]
     return d
 
 
@@ -76,41 +80,25 @@ class _FlowList(list):
     """Marker subtype: yaml dumper emits this list in flow style ([...])."""
 
 
-def _flow_list_representer(dumper: Any, data: _FlowList) -> Any:
-    """Represent a list in compact flow-style YAML."""
-    return dumper.represent_sequence("tag:yaml.org,2002:seq", data, flow_style=True)
-
-
-def _flow_dict_representer(dumper: Any, data: dict[str, Any]) -> Any:
-    """Represent a dict in compact flow-style YAML."""
-    return dumper.represent_mapping("tag:yaml.org,2002:map", data, flow_style=True)
-
-
-class _CompactDumper(yaml.SafeDumper):
-    """SafeDumper variant that emits ``_FlowList`` marker lists in flow style."""
-
-
-_CompactDumper.add_representer(_FlowList, _flow_list_representer)
-
-
 class _FlowDict(dict):
     """Marker subtype for compact, flow-style records."""
 
 
-_CompactDumper.add_representer(_FlowDict, _flow_dict_representer)
+class _CompactDumper(yaml.SafeDumper):
+    """Use flow style only for marked records and convert Biotite NumPy scalars."""
+
+    def _sequence(self, data):
+        return self.represent_sequence("tag:yaml.org,2002:seq", data, flow_style=True)
+
+    def _mapping(self, data):
+        return self.represent_mapping("tag:yaml.org,2002:map", data, flow_style=True)
 
 
-def _np_scalar_representer(dumper: Any, data: Any) -> Any:
-    """Represent numpy scalar types (np.str_, np.float64, ...) as native Python.
-
-    Residue data coming from biotite/numpy arrays carries numpy scalar types
-    (e.g. ``np.str_`` atom names) that PyYAML's SafeDumper cannot serialize.
-    Coerce each to its native Python equivalent before emission.
-    """
-    return dumper.represent_data(data.item())
-
-
-_CompactDumper.add_multi_representer(np.generic, _np_scalar_representer)
+_CompactDumper.add_representer(_FlowList, _CompactDumper._sequence)
+_CompactDumper.add_representer(_FlowDict, _CompactDumper._mapping)
+_CompactDumper.add_multi_representer(
+    np.generic, lambda d, x: d.represent_data(x.item())
+)
 
 
 def _flow_atom(d: dict[str, Any]) -> dict[str, Any]:
@@ -141,22 +129,6 @@ def _compactify_patch(d: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
-def _compactify_residue(d: dict[str, Any]) -> dict[str, Any]:
-    """Block-style outer list with flow-style entries (matches Frank's tmol).
-
-    Each atom / bond / icoor lives on its own line via the block-style outer
-    ``-`` marker, but its fields are emitted on a single line via the flow-style
-    dict / list. Mirrors Frank's hand-curated layout.
-    """
-    if "atoms" in d:
-        d["atoms"] = [_flow_atom(a) for a in d["atoms"]]
-    if "bonds" in d:
-        d["bonds"] = [_FlowList(b) for b in d["bonds"]]
-    if "icoors" in d:
-        d["icoors"] = [_flow_atom(ic) for ic in d["icoors"]]
-    return d
-
-
 def _write_tmol_params_file(
     path: str | Path,
     residue_types: list[RawResidueType],
@@ -184,21 +156,13 @@ def _write_tmol_params_file(
     cartbonded_payload: dict[str, Any] = {}
     for k, v in cartbonded.items():
         cb = cattr.unstructure(v)
-        for group_key in (
-            "length_parameters",
-            "angle_parameters",
-            "torsion_parameters",
-            "improper_parameters",
-            "hxltorsion_parameters",
-        ):
+        for group_key in _CART_GROUPS:
             if group_key in cb:
                 cb[group_key] = _FlowList(_flow_atom(g) for g in cb[group_key])
         cartbonded_payload[k] = cb
 
     chemical: dict[str, Any] = {
-        "residues": [
-            _compactify_residue(_unstructure_residue(r)) for r in residue_types
-        ],
+        "residues": [_unstructure_residue(r) for r in residue_types],
     }
     if patches:
         chemical["adds_patches"] = [

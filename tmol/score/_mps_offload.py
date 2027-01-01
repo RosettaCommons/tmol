@@ -1,28 +1,5 @@
 """Run a CPU score function's Metal-capable terms on the Apple GPU.
 
-MPS is an overlay on the CPU backend, not a device poses are placed on. The
-caller works with CPU tensors throughout: poses, coordinates, rotamer sets,
-the packer's bookkeeping and the minimizer's degrees of freedom all live on
-the host, and every result handed back is a host tensor. Only the expensive
-operations run on Metal -- the pairwise score terms, the interaction-graph
-energy accumulation and simulated annealing -- and their inputs are copied to
-the GPU when each one runs, with only results copied back. Nothing asks the
-caller to move anything, and ``TMOL_MPS_OFFLOAD=0`` removes the overlay
-without changing a result's device or shape.
-
-The pairwise terms that dominate scoring have Metal kernels; the rest of the
-machinery does not. A CPU ``ScoreFunction`` prepares each term once, copies
-the selected terms' native arguments to Metal and sums the two halves.
-Memory is unified, so moving coordinates across costs little, and the
-halves run concurrently: the Metal work is committed before the host half
-starts.
-
-Placement is per term and per use, because a Metal kernel is not always the
-faster one. Whole-pose scoring offloads LJ/LK and electrostatics only: lk_ball's
-backward and hbond's pose kernel measure slower on Metal than on the host.
-For packing, lk_ball and hbond win too. Differentiable rotamer scoring stays
-on the CPU because Metal lacks the sparse backward kernels.
-
 Set ``TMOL_MPS_OFFLOAD=0`` to keep everything on the host.
 """
 
@@ -32,14 +9,14 @@ import attr
 import torch
 
 from tmol.score._score_types import ScoreType
-from tmol_core.scoring.channels import NATIVE_SCORES, PAIR_LAYOUTS, TERM_CHANNELS
-from tmol_core.scoring.plan import HBOND_POLY_TABLE
 from tmol.score.common._scoring_module import (
+    TermRotamerScoringModule,
     _PoseInputs,
     _RotamerInputs,
-    TermRotamerScoringModule,
 )
 from tmol.score.hbond._params import _metal_polynomials
+from tmol_core.scoring.channels import NATIVE_SCORES, PAIR_LAYOUTS, TERM_CHANNELS
+from tmol_core.scoring.plan import HBOND_POLY_TABLE
 
 WHOLE_POSE_SCORE_TYPES = frozenset(
     ScoreType[lane]
@@ -50,7 +27,6 @@ WHOLE_POSE_SCORE_TYPES = frozenset(
 ROTAMER_SCORE_TYPES = frozenset(
     ScoreType[lane] for key in PAIR_LAYOUTS for lane in TERM_CHANNELS[key]
 )
-
 _MPS = torch.device("mps")
 
 
@@ -66,12 +42,7 @@ def mps_offload_enabled() -> bool:
 
 
 def _commit_mps():
-    """Start the queued Metal work without waiting for it.
-
-    PyTorch holds the MPS command buffer open until something forces it, so
-    without this the GPU half would only start once its result is read and
-    would overlap nothing. Recording an event commits the buffer.
-    """
+    """Start queued Metal work without waiting so host and GPU overlap."""
     torch.mps.Event().record()
 
 
@@ -91,7 +62,6 @@ class OffloadPlan:
         for i, term in enumerate(terms):
             types = term.score_types()
             n = len(types)
-            # Only stock terms have a known native Metal argument layout.
             on_gpu = getattr(term, "_is_stock", False) and all(
                 st in offloadable for st in types
             )
@@ -116,7 +86,6 @@ class OffloadPlan:
                 return value
             if value.is_floating_point():
                 return value.to(_MPS)
-            # Separate Parameter wrappers can refer to the same integer view.
             key = (value.data_ptr(), value.dtype, value.shape, value.stride())
             if key not in topology:
                 topology[key] = value.to(_MPS)
@@ -124,14 +93,13 @@ class OffloadPlan:
 
         first = modules[self.gpu_indices[0]]
         common = tuple(map(move, first.common_parameters))
-        if isinstance(first, TermRotamerScoringModule):
-            inputs = _RotamerInputs(common)
-        else:
-            # Only CPU/CUDA plans need the extra connection and distance tables.
-            inputs = _PoseInputs(
+        inputs = (
+            _RotamerInputs(common)
+            if isinstance(first, TermRotamerScoringModule)
+            else _PoseInputs(
                 common, move(first._neighbor_block_type_n_atoms), None, None
             )
-
+        )
         gpu = []
         for i in self.gpu_indices:
             term, module = terms[i], modules[i]
@@ -160,10 +128,7 @@ class _OffloadedScorer:
     """Keep the original term and weight order, including for CPU fallback."""
 
     def __init__(self, plan, cpu, host_module, gpu_module):
-        self.plan = plan
-        self._cpu = cpu
-        self.host = host_module
-        self.gpu = gpu_module
+        self.plan, self._cpu, self.host, self.gpu = plan, cpu, host_module, gpu_module
         modules = list(cpu.term_modules)
         for i, m in zip(plan.gpu_indices, gpu_module.term_modules, strict=True):
             modules[i] = m
@@ -179,7 +144,6 @@ class _OffloadedScorer:
         self._cpu.weights = value
 
     def _cpu_fallback(self):
-        """A separate CPU term cannot see changes made to a rendered GPU term."""
         if self.gpu._requires_eager_terms():
             raise ValueError(
                 "A CPU fallback cannot apply Metal score hooks or parameter edits. "
@@ -207,29 +171,32 @@ class OffloadedWholePoseScoringModule(_OffloadedScorer):
     offset = property(lambda self: self._cpu.offset)
 
     def _run(self, coords, call):
+        self._cpu._validate_coords(coords)
         train_weights = torch.is_grad_enabled() and self.weights.requires_grad
         if coords.dtype != torch.float32 or train_weights:
             return None, call(self._cpu_fallback(), coords)
         self._sync_weights()
+        coords = coords.contiguous()
         gpu = call(self.gpu, coords.to(_MPS))
         _commit_mps()
         host = call(self.host, coords) if self.host is not None else None
         return host, gpu.to(coords.device)
 
     def __call__(self, coords, sum_terms=True, apply_weights=True):
-        def call(module, c):
-            return module(c, sum_terms=sum_terms, apply_weights=apply_weights)
-
-        host, gpu = self._run(coords, call)
+        host, gpu = self._run(
+            coords,
+            lambda module, c: module(
+                c, sum_terms=sum_terms, apply_weights=apply_weights
+            ),
+        )
         if sum_terms:
             return gpu if host is None else host + gpu
         return self.plan.unsplit_lanes(host, gpu)
 
     def unweighted_scores(self, coords):
-        def call(module, c):
-            return module.unweighted_scores(c)
-
-        return self.plan.unsplit_lanes(*self._run(coords, call))
+        return self.plan.unsplit_lanes(
+            *self._run(coords, lambda module, c: module.unweighted_scores(c))
+        )
 
     def value_and_grad(
         self,
@@ -238,51 +205,54 @@ class OffloadedWholePoseScoringModule(_OffloadedScorer):
         copy_grad: bool = True,
         use_graph: bool | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor] | None:
+        """Return the full score and coordinate gradient, or None if unavailable.
+
+        The float32 Metal lane needs autograd, so it declines in inference mode.
+        """
+        self._cpu._validate_coords(coords)
         if self.weights.requires_grad:
             return None
         if coords.dtype != torch.float32:
-            return self._cpu_fallback().value_and_grad(
+            res = self._cpu_fallback().value_and_grad(
                 coords, copy_grad=copy_grad, use_graph=use_graph
             )
+            return None if res is None else tuple(res)
+        if torch.is_inference_mode_enabled():
+            return None
         if self.host is not None:
             plan = self.host._get_whole_pose_plan(coords)
-            if plan is None or plan._extra_terms:
+            if plan is None or plan._extra_terms or plan._constraints_dirty():
                 return None
         self._sync_weights()
         with torch.enable_grad():
-            c_mps = coords.detach().to(_MPS).requires_grad_(True)
+            c_mps = coords.detach().contiguous().to(_MPS).requires_grad_(True)
             e_mps = self.gpu(c_mps)
             (g_mps,) = torch.autograd.grad(e_mps.sum(), c_mps)
         _commit_mps()
-        host_res = (
-            self.host.value_and_grad(coords, copy_grad=False, use_graph=use_graph)
-            if self.host is not None
-            else None
+        host_res = None
+        if self.host is not None:
+            host_res = self.host.value_and_grad(
+                coords, copy_grad=False, use_graph=use_graph
+            )
+            if host_res is None:
+                return None
+        e_gpu, g_gpu = e_mps.detach().to(coords.device), g_mps.detach().to(
+            coords.device
         )
-        e_gpu = e_mps.detach().to(coords.device)
-        g_gpu = g_mps.detach().to(coords.device)
-        if host_res is None:
-            return e_gpu, g_gpu
-        return host_res[0] + e_gpu, host_res[1] + g_gpu
+        return (
+            (e_gpu, g_gpu)
+            if host_res is None
+            else (host_res[0] + e_gpu, host_res[1] + g_gpu)
+        )
 
 
 class OffloadedRotamerScoringModule(_OffloadedScorer):
-    """A RotamerScoringModule split between the host and the GPU.
-
-    The packer's CPU interaction-graph builder accumulates without atomics, so
-    it runs in parallel only over entries with distinct (pose, rot1, rot2)
-    keys and serially over the rest. ``unique_prefix_nnz`` tells it how many
-    leading entries are distinct. The GPU terms share one rotamer-pair
-    dispatch, which visits each pair once, so when the GPU half comes back as
-    a single layout it is distinct throughout. It goes first, and it is
-    nearly the whole table: the host terms only add entries at pairs it
-    already holds. The host half, coalesced and small, is the tail.
-    """
+    """A RotamerScoringModule split between the host and the GPU."""
 
     def __init__(self, plan, cpu, host_module, gpu_module):
         super().__init__(plan, cpu, host_module, gpu_module)
-        term = gpu_module.term_modules[0]
-        self.shape = (term.n_poses, term.n_rots, term.n_rots)
+        t = gpu_module.term_modules[0]
+        self.shape = (t.n_poses, t.n_rots, t.n_rots)
         self.unique_prefix_nnz = None
 
     def _layouts(self, coords):
@@ -291,19 +261,17 @@ class OffloadedRotamerScoringModule(_OffloadedScorer):
             torch.is_grad_enabled()
             and (coords.requires_grad or self.weights.requires_grad)
         ):
-            indices, values, _, _ = self._cpu_fallback()._weighted_entries_by_layout(
-                coords
-            )
-            return list(zip(indices, values))
-
+            idx, vals, _, _ = self._cpu_fallback()._weighted_entries_by_layout(coords)
+            return list(zip(idx, vals))
         self._sync_weights()
-        indices, values, _, _ = self.gpu._weighted_entries_by_layout(coords.to(_MPS))
+        idx, vals, _, _ = self.gpu._weighted_entries_by_layout(
+            coords.contiguous().to(_MPS)
+        )
         _commit_mps()
-        if len(indices) == 1:
-            self.unique_prefix_nnz = indices[0].shape[1]
-        entries = list(zip(indices, values))
+        if len(idx) == 1:
+            self.unique_prefix_nnz = idx[0].shape[1]
+        entries = list(zip(idx, vals))
         if self.host is not None:
-            # Run and coalesce the host terms before reading any GPU result.
             host = self.host(coords).coalesce()
             entries.append((host.indices().int(), host.values()))
         return entries
@@ -312,23 +280,17 @@ class OffloadedRotamerScoringModule(_OffloadedScorer):
         """Return int32 indices and scores on the host, with distinct entries first."""
         entries = self._layouts(coords)
         if not entries:
-            return torch.empty(
-                (3, 0), device="cpu", dtype=torch.int32
-            ), coords.new_empty(0)
+            return (
+                torch.empty((3, 0), device="cpu", dtype=torch.int32),
+                coords.new_empty(0),
+            )
         return (
             torch.cat([idx.cpu() for idx, _ in entries], dim=1),
             torch.cat([vals.cpu() for _, vals in entries]),
         )
 
     def forward_device_entries(self, coords):
-        """Return the table as ``[(indices, values)]`` layouts on the GPU.
-
-        For a packer that builds its interaction graph on the GPU. The GPU
-        half stays where it was computed, one layout per dispatch; the host
-        half is coalesced and copied up, so no (pose, rot1, rot2) key gets
-        more than one entry from each half -- which keeps the graph builder's
-        atomic sums independent of thread order.
-        """
+        """Return the table as ``[(indices, values)]`` layouts on the GPU."""
         if coords.dtype != torch.float32:
             raise TypeError("Metal interaction graphs require float32 coordinates")
         return [(i.to(_MPS), v.to(_MPS)) for i, v in self._layouts(coords)]

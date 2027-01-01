@@ -65,7 +65,9 @@ TMOL_DEVICE_FUNC Vec<Real, 3> dunbrack_weights(
     int block,
     int rotamer) {
   Vec<Real, 3> result;
+#ifdef __CUDACC__
 #pragma unroll
+#endif
   for (int term = 0; term < 3; ++term) {
     if constexpr (!Backward)
       result[term] = fused ? weights[term] : Real(1);
@@ -80,12 +82,24 @@ TMOL_DEVICE_FUNC Vec<Real, 3> dunbrack_weights(
 // All lanes in an active residue pass the same exits. Adjacent padded or
 // frozen residues need not participate in its shuffle.
 template <int Lanes, typename T>
-TMOL_HOST_DEVICE_FUNC T from_lane(T value, int source) {
+TMOL_HOST_DEVICE_FUNC T from_lane(T value, [[maybe_unused]] int source) {
 #ifdef __CUDA_ARCH__
   if constexpr (Lanes == 4)
     return __shfl_sync(0xfu << (threadIdx.x & 28), value, source, 4);
 #endif
   return value;
+}
+
+template <typename Axis, typename Real, typename View>
+TMOL_DEVICE_FUNC Axis make_cubic_axis(
+    Real angle,
+    View const& starts,
+    View const& steps,
+    View const& periods,
+    int index,
+    int dim) {
+  return Axis::make(
+      angle, starts[index][dim], steps[index][dim], periods[index][dim]);
 }
 
 template <typename Evaluate, typename Derivs, typename Lanes>
@@ -179,34 +193,37 @@ void dunbrack_pose(
   int const count = OutRank == 2 ? n_rots
                                  : common::checked_dispatch_product(
                                        n_poses, max_n_blocks, "Dunbrack pose");
+  if (count <= 0) return;
   auto func = ([=] TMOL_DEVICE_FUNC(int group, auto deriv_tag, auto lane_tag) {
     constexpr bool calc_derivs = Backward || decltype(deriv_tag)::value;
     constexpr int lanes = decltype(lane_tag)::value;
     (void)dV_dx;
-    int ind = group, lane = 0;
+    int64_t ind = group;
+    int lane = 0;
 #ifdef __CUDA_ARCH__
     if constexpr (D == Device::CUDA && lanes > 1) {
       int const tid = threadIdx.x & 31;
-      ind = group * (32 / lanes) + tid / lanes;
+      ind = int64_t(group) * (32 / lanes) + tid / lanes;
       lane = tid % lanes;
     }
 #endif
     if (ind >= count) return;
+    int const idx = int(ind);
     int pose_index, block_index;
     if (OutRank == 2) {
-      pose_index = pose_ind_for_rot[ind];
-      block_index = block_ind_for_rot[ind];
+      pose_index = pose_ind_for_rot[idx];
+      block_index = block_ind_for_rot[idx];
     } else if (D == Device::CUDA && n_poses >= 2) {
       // Spread each warp's atomic adds across poses. Corresponding residues
       // also share residue type and library coefficients in batched conformers.
-      pose_index = ind % n_poses;
-      block_index = ind / n_poses;
+      pose_index = idx % n_poses;
+      block_index = idx / n_poses;
     } else {
-      pose_index = ind / max_n_blocks;
-      block_index = ind % max_n_blocks;
+      pose_index = idx / max_n_blocks;
+      block_index = idx % max_n_blocks;
     }
     int const block_type_index =
-        OutRank == 2 ? block_type_ind_for_rot[ind]
+        OutRank == 2 ? block_type_ind_for_rot[idx]
                      : first_rot_block_type[pose_index][block_index];
     if (block_type_index < 0) return;  // Padded block.
     if (common::region_is_frozen(
@@ -217,7 +234,7 @@ void dunbrack_pose(
       return;
 
     int const rotamer_index =
-        OutRank == 2 ? ind : first_rot_for_block[pose_index][block_index];
+        OutRank == 2 ? idx : first_rot_for_block[pose_index][block_index];
     // Use an ordinary condition so NVCC captures the dispatch view.
     if (lane == 0 && !Backward && OutRank == 2 && output_block_pair_energies) {
       dispatch_indices[0][rotamer_index] = pose_index;
@@ -236,9 +253,7 @@ void dunbrack_pose(
         pose_index,
         block_index,
         rotamer_index);
-    if (Backward && weights[0] == Real(0) && weights[1] == Real(0)
-        && weights[2] == Real(0))
-      return;
+    if (Backward && weights.isZero()) return;
 
     auto const local_offset = rot_coord_offset[rotamer_index];
     int const n_dihedrals = block_n_dihedrals[block_type_index];
@@ -258,26 +273,21 @@ void dunbrack_pose(
                                        pose_stack_inter_block_connections,
                                        block_type_atom_downstream_of_conn);
       };
-      a0 = resolve_one(0);
-      if (a0 < 0) return false;
-      a1 = resolve_one(1);
-      if (a1 < 0) return false;
-      a2 = resolve_one(2);
-      if (a2 < 0) return false;
-      a3 = resolve_one(3);
-      return a3 >= 0;
+      return (a0 = resolve_one(0)) >= 0 && (a1 = resolve_one(1)) >= 0
+             && (a2 = resolve_one(2)) >= 0 && (a3 = resolve_one(3)) >= 0;
     };
-    auto measure_angle = [&](int index, Real fallback) -> Real {
-      Int a0, a1, a2, a3;
-      if (!resolve_atoms(index, a0, a1, a2, a3)) return fallback;
+    auto dihedral_v = [&](Int a0, Int a1, Int a2, Int a3) -> Real {
       return dihedral_angle<Real>::V(
           rot_coords[a0], rot_coords[a1], rot_coords[a2], rot_coords[a3]);
     };
-    auto emit_dihedral = [&](int term, int index, Real scale) {
-      if (scale == Real(0)) return;
+    auto measure_angle = [&](int index, Real fallback) -> Real {
+      Int a0, a1, a2, a3;
+      return resolve_atoms(index, a0, a1, a2, a3) ? dihedral_v(a0, a1, a2, a3)
+                                                  : fallback;
+    };
+    auto emit_dihedral_atoms = [&](int index, Real scale, auto emit_atom) {
       Int a0, a1, a2, a3;
       if (!resolve_atoms(index, a0, a1, a2, a3)) return;
-      auto dst = dV_dx[weighted ? 0 : term];
       dihedral_grad_emit<Real>(
           rot_coords[a0],
           rot_coords[a1],
@@ -287,8 +297,15 @@ void dunbrack_pose(
           [&](int slot, Vec<Real, 3> const& g) {
             Int const atom =
                 slot == 0 ? a0 : (slot == 1 ? a1 : (slot == 2 ? a2 : a3));
-            detail::emit_dunbrack_derivative<D>(dst[atom], g);
+            emit_atom(atom, g);
           });
+    };
+    auto emit_dihedral = [&](int term, int index, Real scale) {
+      if (scale == Real(0)) return;
+      auto dst = dV_dx[weighted ? 0 : term];
+      emit_dihedral_atoms(index, scale, [&](Int atom, Vec<Real, 3> const& g) {
+        detail::emit_dunbrack_derivative<D>(dst[atom], g);
+      });
     };
 
     Real const mirror =
@@ -317,12 +334,7 @@ void dunbrack_pose(
       if (base + lane < n_chi) {
         Int a0, a1, a2, a3;
         bool const valid = resolve_atoms(2 + base + lane, a0, a1, a2, a3);
-        Real const chi = valid ? dihedral_angle<Real>::V(
-                                     rot_coords[a0],
-                                     rot_coords[a1],
-                                     rot_coords[a2],
-                                     rot_coords[a3])
-                               : Real(0);
+        Real const chi = valid ? dihedral_v(a0, a1, a2, a3) : Real(0);
         if constexpr (lanes == 4) {
           if (base == 0) chi0 = chi;
         } else {
@@ -360,7 +372,7 @@ void dunbrack_pose(
     Real prob_g0 = Real(0), prob_g1 = Real(0);
     Real dev_g0 = Real(0), dev_g1 = Real(0);
     Real semi_g0 = Real(0), semi_g1 = Real(0);
-    auto add_energy = [=] TMOL_DEVICE_FUNC(int term, Real value) {
+    auto add_energy = [&](int term, Real value) {
       if (!Backward)
         detail::emit_dunbrack_energy<D>(
             values,
@@ -382,37 +394,52 @@ void dunbrack_pose(
     int const table_set = block_rotamer_table_set[block_type_index];
     using Axis = CubicAxis<Real, calc_derivs>;
     {
-      auto const bb0 = Axis::make(
+      auto const bb0 = detail::make_cubic_axis<Axis>(
           phi,
-          rotameric_bb_start[table_set][0],
-          rotameric_bb_step[table_set][0],
-          rotameric_bb_periodicity[table_set][0]);
-      auto const bb1 = Axis::make(
+          rotameric_bb_start,
+          rotameric_bb_step,
+          rotameric_bb_periodicity,
+          table_set,
+          0);
+      auto const bb1 = detail::make_cubic_axis<Axis>(
           psi,
-          rotameric_bb_start[table_set][1],
-          rotameric_bb_step[table_set][1],
-          rotameric_bb_periodicity[table_set][1]);
+          rotameric_bb_start,
+          rotameric_bb_step,
+          rotameric_bb_periodicity,
+          table_set,
+          1);
+      auto eval_2d = [&](auto const& tables,
+                         auto const& sizes,
+                         auto const& strides,
+                         int row) -> Vec<Real, 3> {
+        Real v, d0, d1;
+        auto const sz = sizes[row], st = strides[row];
+        eval_cubic_2d(
+            tables.data() + int64_t(row) * int64_t(tables.stride(0)),
+            sz[0],
+            st[0],
+            sz[1],
+            st[1],
+            bb0,
+            bb1,
+            v,
+            d0,
+            d1);
+        return {v, d0, d1};
+      };
 
       if (lane == 0 && block_rotameric_index[block_type_index] != -1) {
         int const row = block_probability_table_offset[block_type_index]
                         + rotameric_assignment;
-        Real val, d0, d1;
-        eval_cubic_2d(
-            rotameric_neglnprob_tables.data()
-                + row * rotameric_neglnprob_tables.stride(0),
-            rotprob_table_sizes[row][0],
-            rotprob_table_strides[row][0],
-            rotprob_table_sizes[row][1],
-            rotprob_table_strides[row][1],
-            bb0,
-            bb1,
-            val,
-            d0,
-            d1);
-        add_energy(0, val);
+        auto const r = eval_2d(
+            rotameric_neglnprob_tables,
+            rotprob_table_sizes,
+            rotprob_table_strides,
+            row);
+        add_energy(0, r[0]);
         if constexpr (calc_derivs) {
-          prob_g0 = d0;
-          prob_g1 = d1;
+          prob_g0 = r[1];
+          prob_g1 = r[2];
         }
       }
 
@@ -420,52 +447,29 @@ void dunbrack_pose(
       for (int i = lane; i < n_chi; i += lanes) {
         int const row = block_mean_table_offset[block_type_index]
                         + total_chis * rotameric_assignment + i;
-        auto const s0 = rotmean_table_sizes[row][0];
-        auto const st0 = rotmean_table_strides[row][0];
-        auto const s1 = rotmean_table_sizes[row][1];
-        auto const st1 = rotmean_table_strides[row][1];
-        Real mean_v, mean_d0, mean_d1;
-        eval_cubic_2d(
-            rotameric_mean_tables.data()
-                + row * rotameric_mean_tables.stride(0),
-            s0,
-            st0,
-            s1,
-            st1,
-            bb0,
-            bb1,
-            mean_v,
-            mean_d0,
-            mean_d1);
-        Real sdev_v, sdev_d0, sdev_d1;
-        eval_cubic_2d(
-            rotameric_sdev_tables.data()
-                + row * rotameric_sdev_tables.stride(0),
-            s0,
-            st0,
-            s1,
-            st1,
-            bb0,
-            bb1,
-            sdev_v,
-            sdev_d0,
-            sdev_d1);
-        Real chi;
-        if constexpr (lanes == 4) {
-          chi = i < 4 ? chi0 : measure_angle(i + 2, Real(0));
-        } else {
-          chi = i == 0   ? chi0
-                : i == 1 ? chi1
-                : i == 2 ? chi2
-                : i == 3 ? chi3
-                         : measure_angle(i + 2, Real(0));
-        }
+        auto const mean = eval_2d(
+            rotameric_mean_tables,
+            rotmean_table_sizes,
+            rotmean_table_strides,
+            row);
+        auto const sdev = eval_2d(
+            rotameric_sdev_tables,
+            rotmean_table_sizes,
+            rotmean_table_strides,
+            row);
+        Real const chi = (lanes == 4)
+                             ? (i < 4 ? chi0 : measure_angle(i + 2, Real(0)))
+                             : (i == 0   ? chi0
+                                : i == 1 ? chi1
+                                : i == 2 ? chi2
+                                : i == 3 ? chi3
+                                         : measure_angle(i + 2, Real(0)));
         auto const dev = chi_deviation(
             chi,
-            mean_v,
-            Vec<Real, 2>{mean_d0, mean_d1},
-            sdev_v,
-            Vec<Real, 2>{sdev_d0, sdev_d1});
+            mean[0],
+            Vec<Real, 2>{mean[1], mean[2]},
+            sdev[0],
+            Vec<Real, 2>{sdev[1], sdev[2]});
         penalty += get<0>(dev);
         if constexpr (calc_derivs) {
           auto const g = get<1>(dev);
@@ -484,30 +488,24 @@ void dunbrack_pose(
       Real const semi_chi = measure_angle(total_chis + 1, Real(0));
       int const row = block_semirotameric_tableset_offset[block_type_index]
                       + semirotameric_rotind2tableind[table];
-      auto const s0 = Axis::make(
-          phi,
-          semirot_start[semi][0],
-          semirot_step[semi][0],
-          semirot_periodicity[semi][0]);
-      auto const s1 = Axis::make(
-          psi,
-          semirot_start[semi][1],
-          semirot_step[semi][1],
-          semirot_periodicity[semi][1]);
-      auto const s2 = Axis::make(
-          semi_chi,
-          semirot_start[semi][2],
-          semirot_step[semi][2],
-          semirot_periodicity[semi][2]);
+      auto const s0 = detail::make_cubic_axis<Axis>(
+          phi, semirot_start, semirot_step, semirot_periodicity, semi, 0);
+      auto const s1 = detail::make_cubic_axis<Axis>(
+          psi, semirot_start, semirot_step, semirot_periodicity, semi, 1);
+      auto const s2 = detail::make_cubic_axis<Axis>(
+          semi_chi, semirot_start, semirot_step, semirot_periodicity, semi, 2);
+      auto const sz = semirot_table_sizes[row];
+      auto const st = semirot_table_strides[row];
       Real value, d0, d1, d2;
       eval_cubic_3d(
-          semirotameric_tables.data() + row * semirotameric_tables.stride(0),
-          semirot_table_sizes[row][0],
-          semirot_table_strides[row][0],
-          semirot_table_sizes[row][1],
-          semirot_table_strides[row][1],
-          semirot_table_sizes[row][2],
-          semirot_table_strides[row][2],
+          semirotameric_tables.data()
+              + int64_t(row) * int64_t(semirotameric_tables.stride(0)),
+          sz[0],
+          st[0],
+          sz[1],
+          st[1],
+          sz[2],
+          st[2],
           s0,
           s1,
           s2,
@@ -530,24 +528,13 @@ void dunbrack_pose(
           return;
         }
         if (p == Real(0) && v == Real(0) && s == Real(0)) return;
-        Int a0, a1, a2, a3;
-        if (!resolve_atoms(dim, a0, a1, a2, a3)) return;
-        dihedral_grad_emit<Real>(
-            rot_coords[a0],
-            rot_coords[a1],
-            rot_coords[a2],
-            rot_coords[a3],
-            Real(1),
-            [&](int slot, Vec<Real, 3> const& g) {
-              Int const atom =
-                  slot == 0 ? a0 : (slot == 1 ? a1 : (slot == 2 ? a2 : a3));
-              if (p != Real(0))
-                detail::emit_dunbrack_derivative<D>(dV_dx[0][atom], g * p);
-              if (v != Real(0))
-                detail::emit_dunbrack_derivative<D>(dV_dx[1][atom], g * v);
-              if (s != Real(0))
-                detail::emit_dunbrack_derivative<D>(dV_dx[2][atom], g * s);
-            });
+        Real const gs[3] = {p, v, s};
+        emit_dihedral_atoms(dim, Real(1), [&](Int atom, Vec<Real, 3> const& g) {
+#pragma unroll
+          for (int t = 0; t < 3; ++t)
+            if (gs[t] != Real(0))
+              detail::emit_dunbrack_derivative<D>(dV_dx[t][atom], g * gs[t]);
+        });
       };
       Real const p0 = detail::from_lane<lanes>(prob_g0, 0) * weights[0];
       Real const v0 = sum_chis(dev_g0);

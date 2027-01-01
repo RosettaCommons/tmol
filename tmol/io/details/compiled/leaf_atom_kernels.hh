@@ -66,22 +66,17 @@ void launch_pose_leaf_atoms(
   assert(c.pose_stack_inter_block_connections.size(1) == max_n_blocks);
   assert(c.block_type_atom_downstream_of_conn.size(0) == n_block_types);
   assert(c.block_type_atom_downstream_of_conn.size(1) == max_n_conn);
-  assert(c.block_type_atom_ancestors.size(0) == n_block_types);
-  assert(c.block_type_atom_ancestors.size(1) == max_n_block_atoms);
-  assert(
-      c.block_type_atom_ancestors.size(2)
-      == 3);  // parent, grandparent, great grandparent
-  assert(c.block_type_atom_icoors.size(0) == n_block_types);
-  assert(c.block_type_atom_icoors.size(1) == max_n_block_atoms);
-  assert(c.block_type_atom_icoors.size(2) == 3);  // phi, theta, D
-  assert(c.block_type_atom_ancestors_backup.size(0) == n_block_types);
-  assert(c.block_type_atom_ancestors_backup.size(1) == max_n_block_atoms);
-  assert(
-      c.block_type_atom_ancestors_backup.size(2)
-      == 3);  // parent, grandparent, great grandparent
-  assert(c.block_type_atom_icoors_backup.size(0) == n_block_types);
-  assert(c.block_type_atom_icoors_backup.size(1) == max_n_block_atoms);
-  assert(c.block_type_atom_icoors_backup.size(2) == 3);  // phi, theta, D
+  // Both frames store three ancestors and three coordinates (phi, theta, D).
+  auto check_frame = [&](auto const& view) {
+    (void)view;
+    assert(view.size(0) == n_block_types);
+    assert(view.size(1) == max_n_block_atoms);
+    assert(view.size(2) == 3);
+  };
+  check_frame(c.block_type_atom_ancestors);
+  check_frame(c.block_type_atom_icoors);
+  check_frame(c.block_type_atom_ancestors_backup);
+  check_frame(c.block_type_atom_icoors_backup);
 
   bool const use_dihedrals = c.pose_stack_atom_dihedral.size(0) > 0;
 
@@ -98,17 +93,14 @@ void launch_pose_leaf_atoms(
     int const block_ind = ind / max_n_block_atoms;
     int const atom_ind = ind % max_n_block_atoms;
     int const block_type = c.pose_stack_block_type[pose_ind][block_ind];
-    if (block_type < 0) {
-      return;
-    }
+    if (block_type < 0) return;
     int const n_block_type_atoms = c.block_type_n_atoms[block_type];
-    if (atom_ind >= n_block_type_atoms) {
-      return;
-    }
+    if (atom_ind >= n_block_type_atoms) return;
     auto const block_offset =
         c.pose_stack_block_coord_offset[pose_ind][block_ind];
 
-    int const atom = block_offset + atom_ind;
+    auto const index = block_offset + atom_ind;
+    int const atom = index;
     bool const rebuild =
         c.selected.data()
             ? c.missing(pose_ind, atom)
@@ -127,11 +119,8 @@ void launch_pose_leaf_atoms(
             packed[atom]);
         if (!std::isfinite(packed[atom].squaredNorm())) geom.phi = Real(NAN);
       } else if (use_dihedrals && geom.primary) {
-        Real const dihedral =
-            c.pose_stack_atom_dihedral[pose_ind][block_offset + atom_ind];
-        if (!std::isnan(dihedral)) {
-          geom.phi = dihedral;
-        }
+        Real const dihedral = c.pose_stack_atom_dihedral[pose_ind][index];
+        if (!std::isnan(dihedral)) geom.phi = dihedral;
       }
 
       // An atom that cannot be placed is left NaN rather than at the origin
@@ -140,8 +129,7 @@ void launch_pose_leaf_atoms(
       Vec<Real, 3> const unbuildable = Vec<Real, 3>::Constant(Real(NAN));
 
       if (geom.anc0 == -1) {
-        if constexpr (!Backward)
-          output[pose_ind][block_offset + atom_ind] = unbuildable;
+        if constexpr (!Backward) output[pose_ind][index] = unbuildable;
         return;
       }
 
@@ -155,8 +143,7 @@ void launch_pose_leaf_atoms(
           || std::isnan(coord1[1]) || std::isnan(coord1[2])
           || std::isnan(coord2[0]) || std::isnan(coord2[1])
           || std::isnan(coord2[2])) {
-        if constexpr (!Backward)
-          output[pose_ind][block_offset + atom_ind] = unbuildable;
+        if constexpr (!Backward) output[pose_ind][index] = unbuildable;
         return;
       }
 
@@ -164,7 +151,7 @@ void launch_pose_leaf_atoms(
         auto coord_derivs = score::common::build_coordinate<Real>::dV(
             coord0, coord1, coord2, geom.D, geom.theta, geom.phi);
 
-        Vec<Real, 3> dE_dH = dE_d_new_coords[pose_ind][block_offset + atom_ind];
+        Vec<Real, 3> dE_dH = dE_d_new_coords[pose_ind][index];
 
         score::common::accumulate<Dev, Vec<Real, 3>>::add(
             output[pose_ind][geom.anc0], coord_derivs.dp * dE_dH);
@@ -174,19 +161,15 @@ void launch_pose_leaf_atoms(
             output[pose_ind][geom.anc2], coord_derivs.dggp * dE_dH);
 
       } else {
-        Vec<Real, 3> new_coord = score::common::build_coordinate<Real>::V(
+        output[pose_ind][index] = score::common::build_coordinate<Real>::V(
             coord0, coord1, coord2, geom.D, geom.theta, geom.phi);
-
-        output[pose_ind][block_offset + atom_ind] = new_coord;
       }
     } else {
       if constexpr (Backward) {
         score::common::accumulate<Dev, Vec<Real, 3>>::add(
-            output[pose_ind][block_offset + atom_ind],
-            dE_d_new_coords[pose_ind][block_offset + atom_ind]);
+            output[pose_ind][index], dE_d_new_coords[pose_ind][index]);
       } else {
-        output[pose_ind][block_offset + atom_ind] =
-            c.orig_coords[pose_ind][block_offset + atom_ind];
+        output[pose_ind][index] = c.orig_coords[pose_ind][index];
       }
     }
   });

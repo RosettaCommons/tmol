@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
-from typing import Any, Dict, List
 
 import jax
 import numpy as np
@@ -30,22 +29,21 @@ from tmol_core.io.optimize_hydrogens import (
 from tmol_core.pack.input_completion import prepare_input_completion_task
 from tmol_jax.io._completion import (
     CanonicalReplay,
+    _device_leaf_metadata,
     _rows,
     apply_input_policy,
     canonical_construction_result,
     canonical_metadata_for_pose,
     complete_missing_atoms,
-    leaf_execution_metadata,
     leaf_icoor_and_downstream,
     prepare_metal_completion,
     select_and_connect,
 )
+from tmol_jax.io._completion import leaf_execution_metadata  # noqa: F401
 from tmol_jax.io._native import generate_leaf_atoms
 
 
-def _normalise_res_names(
-    cf: Dict[str, Any], n_poses: int, max_n_res: int
-) -> List[List[str]]:
+def _normalise_res_names(cf, co, max_n_res):
     if "res_name" in cf or "res_names" in cf:
         raw = cf.get("res_name", cf.get("res_names"))
         seq = raw.tolist() if isinstance(raw, np.ndarray) else raw
@@ -54,25 +52,18 @@ def _normalise_res_names(
             row.extend("" for _ in range(max_n_res - len(row)))
         return res_names
     if "res_types" in cf:
-        types = np.asarray(cf["res_types"])
-        co = cf.get("canonical_ordering")
-        if co is None or not hasattr(co, "restype_io_equiv_classes"):
-            raise ValueError(
-                "pose_stack_from_canonical_form: got res_types but no "
-                "canonical_ordering to resolve them. Either pass "
-                "'res_name' directly or include 'canonical_ordering'."
-            )
-        classes = list(co.restype_io_equiv_classes)
-        return [
-            [
-                classes[idx] if 0 <= (idx := int(types[p, r])) < len(classes) else ""
-                for r in range(max_n_res)
-            ]
-            for p in range(n_poses)
-        ]
+        # _canonical_coordinates checked the bounds. Padding (-1) selects "".
+        classes = np.asarray([*co.restype_io_equiv_classes, ""], dtype=object)
+        return classes[np.asarray(cf["res_types"])].tolist()
     raise ValueError(
         "pose_stack_from_canonical_form: canonical_form_dict must include "
         "'res_name' (list[list[str]]) or 'res_types' (+ 'canonical_ordering')."
+    )
+
+
+def _leaf_flags(pbt):
+    return prepare_leaf_atom_flags(
+        pbt.active_block_types, np.asarray(pbt.atom_is_hydrogen), pbt.max_n_atoms
     )
 
 
@@ -84,9 +75,7 @@ def _canonical_metadata(pbt, co):
     if cached is not None and cached[0].matches(key):
         return cached[1:]
     prepared = prepare_canonical_selection(co, pbt.active_block_types, pbt.max_n_atoms)
-    flags = prepare_leaf_atom_flags(
-        pbt.active_block_types, np.asarray(pbt.atom_is_hydrogen), pbt.max_n_atoms
-    )
+    flags = _leaf_flags(pbt)
     object.__setattr__(pbt, "_canonical_input_metadata", (key, prepared, flags))
     return prepared, flags
 
@@ -100,8 +89,12 @@ def _canonical_rows(value, shape, default, name):
     return array
 
 
+def _missing_nonleaf(residue, available):
+    return ~available & ~residue.leaf_atom_ann.buildable(available)
+
+
 def _require_rebuildable(residue, available):
-    missing = ~available & ~residue.leaf_atom_ann.buildable(available)
+    missing = _missing_nonleaf(residue, available)
     if missing.any():
         atoms = ", ".join(residue.atoms[i].name for i in np.flatnonzero(missing))
         raise ValueError(f"missing non-leaf atoms on {residue.name}: {atoms}")
@@ -126,12 +119,9 @@ def _canonical_coordinates(cf, co):
         raise ValueError("float64 coordinates require jax_enable_x64=True")
     validate_canonical_coordinate_shape(coords.shape)
     shape = coords.shape[:2]
-    present = np.asarray(
-        cf.get("atom_is_present", np.isfinite(coords).all(axis=-1)), bool
-    )
-    if present.shape != coords.shape[:-1] or np.any(
-        present & ~np.isfinite(coords).all(axis=-1)
-    ):
+    finite = np.isfinite(coords).all(axis=-1)
+    present = np.asarray(cf.get("atom_is_present", finite), bool)
+    if present.shape != finite.shape or np.any(present & ~finite):
         raise ValueError("atom_is_present must match finite canonical coordinates")
     if "res_types" in cf:
         source_types = np.asarray(cf["res_types"])
@@ -153,9 +143,8 @@ def _input_missing_nonleaf(result, rows, masks, pbt, packer_atoms, requested):
     missing_nonleaf = np.zeros(result.block_type_ind.shape, bool)
     for p, row in enumerate(rows):
         for r, kind in enumerate(row):
-            mask = masks[p][r]
             block = pbt.active_block_types[kind]
-            missing = ~mask & ~block.leaf_atom_ann.buildable(mask)
+            missing = _missing_nonleaf(block, masks[p][r])
             if missing.any() and packer_atoms is not None:
                 missing &= packer_atoms(block)
             missing_nonleaf[p, r] = np.any(missing)
@@ -197,7 +186,7 @@ def pose_stack_from_canonical_form(
     co = cf.get("canonical_ordering") or default_canonical_ordering()
     coords, present = _canonical_coordinates(cf, co)
     shape = coords.shape[:2]
-    names = _normalise_res_names(dict(cf, canonical_ordering=co), *shape)
+    names = _normalise_res_names(cf, co, shape[1])
     if len(names) != shape[0] or any(len(row) != shape[1] for row in names):
         raise ValueError("residue names must match the canonical coordinate shape")
     classes = {name: i for i, name in enumerate(co.restype_io_equiv_classes)}
@@ -229,31 +218,12 @@ def pose_stack_from_canonical_form(
     gaps = np.asarray(cf.get("res_gap", np.zeros((*shape, 2), bool)), bool)
     if disconnected.shape != (*shape, 2) or gaps.shape != (*shape, 2):
         raise ValueError("res_not_connected and res_gap require [poses, residues, 2]")
-    (
-        order,
-        types,
-        coords,
-        present,
-        chains,
-        labels,
-        numbers,
-        disconnected,
-        gaps,
-        real,
-        chain_indices,
-    ) = left_justify_canonical_host(
-        cf,
-        types,
-        coords,
-        present,
-        chains,
-        labels,
-        numbers,
-        disconnected,
-        gaps,
-        compact_padding=compact_padding,
-        extract_rows=_rows,
+    fields = types, coords, present, chains, labels, numbers, disconnected, gaps
+    order, *fields, real, chain_indices = left_justify_canonical_host(
+        cf, *fields, compact_padding=compact_padding, extract_rows=_rows
     )
+    types, coords, present, chains, labels, numbers, disconnected, gaps = fields
+    del fields
     selected, connections, coords, present, pbt, assignments = select_and_connect(
         co, pbt, cf, types, chain_indices, coords, present, gaps
     )
@@ -420,33 +390,21 @@ def optimize_hydrogens(
     pose_stack, sfxn, *, seed=None, minimize=False, flip_NHQ=False, context=None
 ):
     if context is None:
-        context = SimpleNamespace(
-            _opth_score_function=sfxn,
-            _packing_score_function=sfxn,
-            _dunbrack_sampler=None,
-            _na_sampler=None,
-        )
+        context = SimpleNamespace(_opth_score_function=sfxn)
     zeros = np.zeros(pose_stack.block_type_ind.shape, dtype=bool)
-    device, dihedrals_dev = pose_stack.device, [None]
+    device, dihedrals_dev = pose_stack.device, None
 
     def rebuild_wave(packed, coords, targets, missing_atoms, dihedrals):
-        if dihedrals_dev[0] is None:
-            dihedrals_dev[0] = jax.device_put(dihedrals, device)
-        meta = jax.device_put(
-            leaf_execution_metadata(packed, targets, missing_atoms), device
-        )
-        return generate_leaf_atoms(coords, meta, dihedrals=dihedrals_dev[0])
+        nonlocal dihedrals_dev
+        if dihedrals_dev is None:
+            dihedrals_dev = jax.device_put(dihedrals, device)
+        meta = _device_leaf_metadata(packed, targets, missing_atoms, device)
+        return generate_leaf_atoms(coords, meta, dihedrals=dihedrals_dev)
 
     return optimize_hydrogens_pose(
         pose_stack,
         pack=lambda pose: complete_input(
-            pose,
-            zeros,
-            context,
-            optimize_hydrogens=True,
-            seed=seed,
-            flip_NHQ=flip_NHQ,
-            optH_minimize=minimize,
+            pose, zeros, context, seed=seed, flip_NHQ=flip_NHQ, optH_minimize=minimize
         ),
         measure_plan=lambda orig, packed: measure_opth_dihedrals(
             orig, packed, flip_NHQ=flip_NHQ

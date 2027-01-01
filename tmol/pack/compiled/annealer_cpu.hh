@@ -1,5 +1,7 @@
 #pragma once
 
+#include <tmol/pack/compiled/annealer_policy.hh>
+#include <cmath>
 #include <tmol/pack/compiled/interaction_graph_layout.hh>
 #include <tmol/utility/portable/math.hh>
 #include <tmol/utility/tensor/TensorAccessor.h>
@@ -54,27 +56,8 @@ struct CpuInteractionGraph {
   int chunk_size;
 
   float total(int pose, int n_res, Assignment assignment) const {
-    int const start = pose * n_rotamers_for_res.size(1);
-    auto counts = n_rotamers_for_res[pose];
-    float sum = 0;
-    for (int i = 0; i < n_res; ++i) {
-      int const rot = assignment[i];
-      if (rot < 0 || counts[i] == 0) continue;
-      sum += energy1b[oneb_offsets[pose][i] + rot];
-      auto const a = ig_chunk(rot, counts[i], chunk_size);
-      int const row = start + i;
-      for (int64_t edge = neighbor_row_offsets[row];
-           edge < neighbor_row_offsets[row + 1];
-           ++edge) {
-        int const j = neighbor_blocks[edge];
-        if (j <= i || assignment[j] < 0) continue;
-        auto const b = ig_chunk(assignment[j], counts[j], chunk_size);
-        int64_t const offset =
-            chunk_offsets[neighbor_chunk_offset_offsets[edge] + a.pair(b)];
-        sum += ig_pair_energy(energy2b, offset, a, b);
-      }
-    }
-    return sum;
+    return ig_assignment_energy<float, true>(
+        *this, assignment, pose, n_res, n_rotamers_for_res.size(1), 0, 1);
   }
 
   struct Neighbor {
@@ -162,66 +145,103 @@ struct CpuAnnealerContext : CpuInteractionGraph {
       res_for_rot, quench_order;
   View<float, 2> scores;
   View<int32_t, 3> current_rotamer_assignments, best_rotamer_assignments;
+
+  void copy(int pose, Assignment from, Assignment to) const {
+    for (int r = 0; r < pose_n_res[pose]; ++r) to[r] = from[r];
+  }
+
+  template <bool Funnel>
+  Assignment trajectory(
+      int pose,
+      std::mt19937_64& rng,
+      Assignment cur,
+      Assignment best,
+      Neighbors const& edges,
+      bool high = false) const {
+    auto const counts = n_rotamers_for_res[pose];
+    if (!Funnel || high) {
+      for (int i = 0; i < pose_n_res[pose]; ++i)
+        cur[i] = counts[i] == 0 ? -1 : detail::random_below(rng, counts[i]);
+    }
+    copy(pose, cur, best);
+    int const n = n_rotamers_for_pose[pose],
+              offset = rotamer_offset_for_pose[pose];
+    if (!n) return high ? best : cur;
+    using S = FunnelSchedule;
+    float temperature =
+        Funnel ? (high ? S::high_temp_initial : S::high_temp_later) : 100.f;
+    float const low =
+        Funnel ? (high ? S::low_temp_initial : S::low_temp_later) : 0.3f;
+    int const rounds = Funnel ? (high ? S::outer_hitemp : S::outer_lotemp) : 20;
+    float const mult = high ? S::inner_mult_hitemp : S::inner_mult_lotemp;
+    int64_t const steps = Funnel ? int(n * mult) : 5LL * n;
+    std::uniform_real_distribution<float> uniform;
+    auto energy = [&] { return total(pose, pose_n_res[pose], cur); };
+    double current = energy(), minimum = current;
+    int since_refresh = 0;
+    for (int i = 0; i < rounds; ++i) {
+      bool const quench = !Funnel && i == rounds - 1;
+      if (quench) {
+        copy(pose, best, cur);
+        current = energy();
+      }
+      for (int64_t j = 0; j < steps; ++j) {
+        int global;
+        if (quench) {
+          if (j % n == 0)
+            detail::set_quench_order(quench_order, n, offset, rng);
+          global = quench_order[j % n];
+        } else {
+          global = offset + detail::random_below(rng, n);
+        }
+        int const res = res_for_rot[global];
+        int const rot = Funnel ? detail::random_below(rng, counts[res])
+                               : global - oneb_offsets[pose][res];
+        float const roll = uniform(rng);
+        if (Funnel && rot == cur[res]) continue;
+        double previous;
+        double const d =
+            delta(pose, cur, res, rot, edges, Funnel ? nullptr : &previous);
+        if (Funnel ? (d < 0 || roll < std::exp(-d / temperature))
+                   : detail::pass_metropolis(
+                         temperature, roll, d, previous, quench)) {
+          cur[res] = rot;
+          current += d;
+          // Single refreshes accepted moves before ranking. Funnel refreshes
+          // all nontrivial proposals after ranking, including rejections.
+          if (!Funnel && ++since_refresh > 1000) {
+            current = energy();
+            since_refresh = 0;
+          }
+          if (current < minimum) {
+            copy(pose, cur, best);
+            minimum = current;
+          }
+        }
+        if (Funnel && ++since_refresh > 10000) {
+          current = energy();
+          since_refresh = 0;
+        }
+      }
+      temperature =
+          Funnel ? S::cooling_factor * (temperature - low) + low
+                 : (100.f - low) * tmol::portable::math::exp(-(i + 1)) + low;
+    }
+    if (Funnel) copy(pose, best, cur);
+    // High-temperature runs quench best, preserving cur for the next phase.
+    return high ? best : cur;
+  }
 };
 
 // Single-trajectory schedule for small CPU thread pools.
 inline void run_cpu_annealer(CpuAnnealerContext const& c, uint64_t seed) {
-  constexpr int rounds = 20;
-  constexpr float high = 100.f, low = 0.3f;
   std::mt19937_64 rng(seed);
-  std::uniform_real_distribution<float> uniform(0.0f, 1.0f);
   for (int pose = 0; pose < c.pose_n_res.size(0); ++pose) {
     int const n_res = c.pose_n_res[pose];
-    int const n_rots = c.n_rotamers_for_pose[pose];
-    int const offset = c.rotamer_offset_for_pose[pose];
     auto const neighbors = c.neighbors(pose, n_res);
     auto cur = c.current_rotamer_assignments[pose][0];
     auto best = c.best_rotamer_assignments[pose][0];
-    for (int i = 0; i < n_res; ++i) {
-      int const count = c.n_rotamers_for_res[pose][i];
-      cur[i] = best[i] = count == 0 ? -1 : detail::random_below(rng, count);
-    }
-
-    float temperature = high;
-    double best_energy = c.total(pose, n_res, cur);
-    double current_energy = best_energy;
-    int accepted = 0;
-    for (int i = 0; i < rounds; ++i) {
-      bool const quench = i == rounds - 1;
-      if (quench) {
-        for (int j = 0; j < n_res; ++j) cur[j] = best[j];
-        current_energy = c.total(pose, n_res, cur);
-      }
-
-      for (int64_t j = 0; j < 5LL * n_rots; ++j) {
-        int global;
-        if (quench) {
-          if (j % n_rots == 0)
-            detail::set_quench_order(c.quench_order, n_rots, offset, rng);
-          global = c.quench_order[j % n_rots];
-        } else {
-          global = offset + detail::random_below(rng, n_rots);
-        }
-        int const res = c.res_for_rot[global];
-        int const rot = global - c.oneb_offsets[pose][res];
-        double previous;
-        double const delta = c.delta(pose, cur, res, rot, neighbors, &previous);
-        if (!detail::pass_metropolis(
-                temperature, uniform(rng), delta, previous, quench))
-          continue;
-        cur[res] = rot;
-        current_energy += delta;
-        if (++accepted > 1000) {
-          current_energy = c.total(pose, n_res, cur);
-          accepted = 0;
-        }
-        if (current_energy < best_energy) {
-          for (int k = 0; k < n_res; ++k) best[k] = cur[k];
-          best_energy = current_energy;
-        }
-      }
-      temperature = (high - low) * tmol::portable::math::exp(-(i + 1)) + low;
-    }
+    c.trajectory<false>(pose, rng, cur, best, neighbors);
     c.scores[pose][0] = c.total(pose, n_res, best);
   }
 }

@@ -8,20 +8,21 @@ import numpy as np
 import pytest
 
 from tests.data import data_path
-from tests.scientific.molecules import MolecularCase
 from tests.scientific.ligand.fragments import (
     annotate_at_bridge,
     build_complex,
     load_fixture,
 )
 from tests.scientific.ligand.preparation import conjugate_array
+from tests.scientific.molecules import MolecularCase
 from tmol_core.database.cartbonded import CartBondedDatabase
 from tmol_core.database.context import _inject_residue_params
 from tmol_core.ligand import load_params_file, write_params_file
-from tmol_core.ligand._registry import _inject_ligand_preparations
 from tmol_core.ligand._parameter_replacements import _local_identity
+from tmol_core.ligand._registry import _inject_ligand_preparations
 from tmol_core.runtime import to_numpy
 from tmol_core.scoring.cartbonded import CartBondedPreparation
+
 from . import pdb_pose, perturb_coords, repack_rotamers
 from .cartbonded import assert_close, harmonic
 
@@ -35,55 +36,62 @@ def _modified(original, path, target=2.3, force=199.0):
         if tuple(getattr(row, f"atm{i + 1}") for i in range(len(path))) == path
     )
     new = attr.evolve(old, x0=target, K=force)
-    updated = tuple(new if row is old else row for row in rows)
-    return attr.evolve(original, **{field: updated}), old, new
-
-
-@pytest.mark.parametrize("kind", ["length", "angle"])
-@pytest.mark.parametrize("block_pairs", [False, True])
-@pytest.mark.parametrize("changed_first", [False, True])
-def test_exact_variant_parameters_are_isolated(
-    api, backend, device, default_database, kind, block_pairs, changed_first
-):
-    pose = api.extended_pose_stack_from_sequences(["AAA", "AAAA"], device=device)
-    pbt = pose.packed_block_types
-    types = to_numpy(pose.block_type_ind)
-    names = {pbt.active_block_types[t].name for t in types[types >= 0]}
-    assert len(names) == 3
-    target = next(n for n in names if "nterm" in n and "cterm" not in n)
-    path = ("CA", "CB") if kind == "length" else ("N", "CA", "CB")
-    _check_alanine(
-        backend, default_database, pose, target, path, changed_first, block_pairs
+    return (
+        attr.evolve(
+            original, **{field: tuple(new if row is old else row for row in rows)}
+        ),
+        old,
+        new,
     )
 
 
+@pytest.mark.parametrize(
+    "case, path",
+    [
+        ("variant", ("CA", "CB")),
+        ("variant", ("N", "CA", "CB")),
+        ("base", ("CA", "CB")),
+    ],
+    ids=["variant_length", "variant_angle", "base_length"],
+)
 @pytest.mark.parametrize("block_pairs", [False, True])
 @pytest.mark.parametrize("changed_first", [False, True])
-def test_injected_parameters_have_independent_scoring_annotations(
-    ubq_pdb, default_database, backend, block_pairs, changed_first
+def test_variant_and_injected_parameters_are_isolated(
+    api,
+    backend,
+    device,
+    ubq_pdb,
+    default_database,
+    case,
+    path,
+    block_pairs,
+    changed_first,
 ):
-    pose = pdb_pose(backend, ubq_pdb, (24, 30))
-    _check_alanine(
-        backend, default_database, pose, "ALA", ("CA", "CB"), changed_first, block_pairs
-    )
+    if case == "variant":
+        pose = api.extended_pose_stack_from_sequences(["AAA", "AAAA"], device=device)
+        pbt = pose.packed_block_types
+        types = to_numpy(pose.block_type_ind)
+        names = {pbt.active_block_types[t].name for t in types[types >= 0]}
+        assert len(names) == 3
+        target = next(n for n in names if "nterm" in n and "cterm" not in n)
+    else:
+        pose = pdb_pose(backend, ubq_pdb, (24, 30))
+        types = to_numpy(pose.block_type_ind)
+        target = "ALA"
 
-
-def _check_alanine(
-    backend, default_database, pose, target, path, changed_first, block_pairs
-):
     base = target == "ALA"
-    types = to_numpy(pose.block_type_ind)
     original = default_database.scoring.cartbonded.residue_params["ALA"]
     replacement, old, new = _modified(original, path)
     changed = _inject_residue_params(
         default_database, [], cartbonded_params={target: replacement}
     )
     databases = (default_database, changed)
-    modules = {}
-    for i in ((1, 0) if changed_first else (0, 1)):
-        modules[i] = backend.term_renderer(
+    modules = {
+        i: backend.term_renderer(
             "cartbonded", databases[i], pose, block_pairs=block_pairs
         )()
+        for i in ((1, 0) if changed_first else (0, 1))
+    }
     assert default_database.scoring.cartbonded.residue_params["ALA"] is original
     assert changed.scoring.cartbonded.hash != default_database.scoring.cartbonded.hash
     offsets = to_numpy(pose.block_coord_offset)
@@ -92,7 +100,6 @@ def _check_alanine(
         for i, j in np.argwhere(types >= 0)
         if target in (pose.block_type(i, j).name, pose.block_type(i, j).base_name)
     ]
-
     assert selected
 
     def energy(coords):
@@ -110,7 +117,7 @@ def _check_alanine(
         delta = 0.0
         for i, j, bt in selected:
 
-            def xyz(name):
+            def xyz(name, i=i, j=j, bt=bt):
                 return coords[i, offsets[i, j] + bt.atom_to_idx[name]]
 
             diff = harmonic(backend.xp, xyz, new) - harmonic(backend.xp, xyz, old)
@@ -164,10 +171,9 @@ def test_variant_rotamer_energies_and_gradients(api, backend, device, default_da
         starts = to_numpy(rotamers.coord_offset_for_rot)[r1[selected]]
 
         def reference(x):
-            def xyz(name):
-                return x[starts + bt.atom_to_idx[name]]
-
-            return harmonic(backend.xp, xyz, new) - harmonic(backend.xp, xyz, old)
+            return harmonic(
+                backend.xp, lambda n: x[starts + bt.atom_to_idx[n]], new
+            ) - harmonic(backend.xp, lambda n: x[starts + bt.atom_to_idx[n]], old)
 
         values, expected_grad = backend.scorer_value_and_grad(
             reference, coords, weights=backend.array(weights[0, selected], np.float64)
@@ -220,10 +226,9 @@ def test_biotin_variant_params_survive_bundle_reload(
     start = int(pose.block_coord_offset[0, bi])
 
     def reference(coords):
-        def xyz(name):
-            return coords[0, start + bt.atom_to_idx[name]]
-
-        return harmonic(backend.xp, xyz, new) - harmonic(backend.xp, xyz, old)
+        return harmonic(
+            backend.xp, lambda n: coords[0, start + bt.atom_to_idx[n]], new
+        ) - harmonic(backend.xp, lambda n: coords[0, start + bt.atom_to_idx[n]], old)
 
     with backend.double_precision():
         coords = backend.array(to_numpy(pose.coords), np.float64)
@@ -266,23 +271,21 @@ def test_fragment_cut_energy_and_gradient_preserve_source_parameters(
     coordinates = [
         to_numpy(pose.coords).astype(np.float64) for pose in (whole, fragmented)
     ]
-    indices = []
-    for pose in (whole, fragmented):
-        atom_map = {}
-        for bi, ti in enumerate(pose.block_type_ind[0].tolist()):
-            bt = pose.packed_block_types.active_block_types[ti]
-            atom_map.update(
-                (atom.name, int(pose.block_coord_offset[0, bi]) + ai)
-                for ai, atom in enumerate(bt.atoms)
+    indices = [
+        {
+            atom.name: int(pose.block_coord_offset[0, bi]) + ai
+            for bi, ti in enumerate(pose.block_type_ind[0].tolist())
+            for ai, atom in enumerate(
+                pose.packed_block_types.active_block_types[ti].atoms
             )
-        indices.append(atom_map)
+        }
+        for pose in (whole, fragmented)
+    ]
     assert indices[0].keys() == indices[1].keys()
     last = max(mapping.entries, key=lambda entry: entry.block_ind)
     bt = fragmented.packed_block_types.active_block_types[
         int(fragmented.block_type_ind[0, last.block_ind])
     ]
-    # Move one complete piece so cross-cut springs have substantial nonzero
-    # energy and force. Equilibrium fixtures can hide a missing term.
     for xyz, atom_map in zip(coordinates, indices):
         xyz[0, [atom_map[atom.name] for atom in bt.atoms]] += [0.23, -0.11, 0.17]
     with backend.double_precision():
@@ -305,23 +308,6 @@ def _sweep_pose(api, device, sample):
         structure, device=device, return_context=True, optimize_hydrogens=False
     )
     return pose, context.parameter_database
-
-
-def test_real_pose_bonds_and_angles_are_parameterized(api, backend, device):
-    """9CF0 starts DNA and RNA chains with a 5'-phosphate."""
-    pose, database = _sweep_pose(api, device, "five_prime_phosphate_9cf0.cif.zst")
-    pbt = pose.packed_block_types
-    used = {int(i) for i in to_numpy(pose.block_type_ind).flat if i >= 0}
-    names = {pbt.active_block_types[i].name for i in used}
-    assert {"DA:na5primephos", "RU:na5primephos"} <= names
-    _assert_bonds_and_angles_parameterized(backend, database, pbt, used, pose=pose)
-
-
-def test_default_bonds_and_angles_are_parameterized(default_database, pbt, backend):
-    used = {i for i, bt in enumerate(pbt.active_block_types) if bt.base_name != "HOH"}
-    names = {pbt.active_block_types[i].name for i in used}
-    assert {"PRO:nterm", "DPRO:nterm", "PRO:cterm:nterm", "DPRO:cterm:nterm"} <= names
-    _assert_bonds_and_angles_parameterized(backend, default_database, pbt, used)
 
 
 def _assert_bonds_and_angles_parameterized(backend, database, pbt, used, *, pose=None):
@@ -347,8 +333,9 @@ def _assert_bonds_and_angles_parameterized(backend, database, pbt, used, *, pose
     missing = []
     for i in sorted(used):
         block_type = pbt.active_block_types[i]
-        virtual = set(block_type.properties.virtual)
-        virtual.update(a.name for a in block_type.atoms if a.atom_type == "Vrt")
+        virtual = set(block_type.properties.virtual) | {
+            a.name for a in block_type.atoms if a.atom_type == "Vrt"
+        }
         start = offsets[i] + type_offsets[i][0]
         for j in range(start, start + counts[i][0] + counts[i][1]):
             atoms = [block_type.atoms[a].name for a in subgraphs[j] if a >= 0]
@@ -357,8 +344,27 @@ def _assert_bonds_and_angles_parameterized(backend, database, pbt, used, *, pose
     assert not missing, f"unparameterized lengths/angles: {missing}"
 
 
+def test_real_bonds_and_angles_are_parameterized(api, backend, device):
+    pose, database = _sweep_pose(api, device, "five_prime_phosphate_9cf0.cif.zst")
+    real_pbt = pose.packed_block_types
+    used = {int(i) for i in to_numpy(pose.block_type_ind).flat if i >= 0}
+    assert {"DA:na5primephos", "RU:na5primephos"} <= {
+        real_pbt.active_block_types[i].name for i in used
+    }
+    _assert_bonds_and_angles_parameterized(backend, database, real_pbt, used, pose=pose)
+
+
+def test_default_bonds_and_angles_are_parameterized(backend, default_database, pbt):
+    default_used = {
+        i for i, bt in enumerate(pbt.active_block_types) if bt.base_name != "HOH"
+    }
+    assert {"PRO:nterm", "DPRO:nterm", "PRO:cterm:nterm", "DPRO:cterm:nterm"} <= {
+        pbt.active_block_types[i].name for i in default_used
+    }
+    _assert_bonds_and_angles_parameterized(backend, default_database, pbt, default_used)
+
+
 def _bond_lengths(pose_stack, block_type_name):
-    """Every bond length of the blocks of one type, keyed by block and atom names."""
     coords = to_numpy(pose_stack.coords[0])
     pbt = pose_stack.packed_block_types
     lengths = {}
@@ -369,21 +375,14 @@ def _bond_lengths(pose_stack, block_type_name):
         offset = int(pose_stack.block_coord_offset[0, block])
         for i, j in block_type.bond_indices.tolist():
             if i < j:
-                key = (block, block_type.atoms[i].name, block_type.atoms[j].name)
-                lengths[key] = float(
-                    np.linalg.norm(coords[offset + i] - coords[offset + j])
+                lengths[(block, block_type.atoms[i].name, block_type.atoms[j].name)] = (
+                    float(np.linalg.norm(coords[offset + i] - coords[offset + j]))
                 )
     return lengths
 
 
-@pytest.fixture
-def his_pos(api, device):
-    return _sweep_pose(api, device, "his_pos_nmr_2lny.cif.zst")
-
-
-def test_his_pos_keeps_its_bonds_in_minimization(api, device, his_pos):
-    """Without HIS_POS parameters minimization stretched the ring in 2LNY by 4 Å."""
-    pose, database = his_pos
+def test_his_pos_minimization_preserves_bond_lengths(api, device):
+    pose, database = _sweep_pose(api, device, "his_pos_nmr_2lny.cif.zst")
     before = _bond_lengths(pose, "HIS_POS")
     assert len(before) == 18
     sfxn = api.beta2016_score_function(device=device, param_db=database)
@@ -392,24 +391,19 @@ def test_his_pos_keeps_its_bonds_in_minimization(api, device, his_pos):
         assert abs(after[bond] - length) <= 0.1, bond
 
 
-def test_a_residue_type_without_parameters_is_reported(
-    backend, his_pos, caplog, monkeypatch
-):
-    pose, database = his_pos
+def test_unparameterized_residue_warns_once(api, backend, device, caplog, monkeypatch):
+    pose, database = _sweep_pose(api, device, "his_pos_nmr_2lny.cif.zst")
     cartbonded = database.scoring.cartbonded
     without_his_pos = attr.evolve(
         cartbonded,
         residue_params={
-            name: params
-            for name, params in cartbonded.residue_params.items()
-            if name != "HIS_POS"
+            k: v for k, v in cartbonded.residue_params.items() if k != "HIS_POS"
         },
     )
 
-    def reported(cartbonded):
-        # an evolved (distinct) database is set up afresh rather than from cache
+    def reported(cb):
         param_db = attr.evolve(
-            database, scoring=attr.evolve(database.scoring, cartbonded=cartbonded)
+            database, scoring=attr.evolve(database.scoring, cartbonded=cb)
         )
         monkeypatch.setattr(CartBondedPreparation, "_warned_unparameterized", set())
         caplog.clear()
@@ -429,10 +423,8 @@ def test_a_residue_type_without_parameters_is_reported(
 def test_planarity_impropers_resist_both_displacements(backend, default_database):
     residues = {r.name: r for r in default_database.chemical.residues}
     params = default_database.scoring.cartbonded.residue_params
-    names = "ASN ASP GLN GLU DASN DASP DGLN DGLU DA DC DG DT RA RC RG RU".split()
     rows = []
-    for name in names:
-        # A proper torsion follows a path. An improper is centred on atom 3.
+    for name in "ASN ASP GLN GLU DASN DASP DGLN DGLU DA DC DG DT RA RC RG RU".split():
         bonds = {frozenset(b[:2]) for b in residues[name].bonds}
         for p in params[name].torsion_parameters:
             atoms = (p.atm1, p.atm2, p.atm3, p.atm4)
@@ -441,11 +433,10 @@ def test_planarity_impropers_resist_both_displacements(backend, default_database
         for p in params[name].improper_parameters:
             for neighbour in (p.atm1, p.atm2, p.atm4):
                 assert frozenset((p.atm3, neighbour)) in bonds, (name, p)
-            if p.atm3 != "CA":  # exclude backbone chirality
+            if p.atm3 != "CA":
                 rows.append((name, p))
     assert len(rows) == 8 + 40
 
-    # One single-residue pose per restraint. Only the fourth atom moves.
     case = MolecularCase((), tuple((n,) for n, _ in rows), ((1,),) * len(rows))
     backend.molecule(case, terms=("cart_impropers",))
     xyz = backend.coords().copy()

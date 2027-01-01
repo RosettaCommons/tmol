@@ -46,16 +46,28 @@ T unbox(StableIValue value) {
   } else
     return stable::detail::to<T>(value);
 }
+namespace detail {
+inline stable::Tensor stable_handle(const Tensor& value) {
+  return value.defined() ? value.handle() : stable::Tensor();
+}
+inline bool is_float_tensor(const Tensor& t) {
+  return t.defined()
+         && (t.scalar_type() == ScalarType::Float
+             || t.scalar_type() == ScalarType::Double);
+}
+template <class T>
+inline bool is_float_tensor(const T&) {
+  return false;
+}
+}  // namespace detail
 inline StableIValue box(double value) { return stable::detail::from(value); }
 inline StableIValue box(const Tensor& value) {
-  return stable::detail::from(
-      value.defined() ? value.handle() : stable::Tensor());
+  return stable::detail::from(detail::stable_handle(value));
 }
 inline StableIValue box(const std::vector<Tensor>& values) {
   std::vector<stable::Tensor> tensors;
   tensors.reserve(values.size());
-  for (auto& value : values)
-    tensors.push_back(value.defined() ? value.handle() : stable::Tensor());
+  for (auto& value : values) tensors.push_back(detail::stable_handle(value));
   return stable::detail::from(tensors);
 }
 template <class T>
@@ -71,89 +83,66 @@ void box_result(StableIValue* stack, const std::tuple<T...>& values) {
 template <auto fn, class Result, class... Args, size_t... I>
 void invoke_boxed(
     StableIValue* stack, Result (*)(Args...), std::index_sequence<I...>) {
-  auto unpack = [&] {
-    return std::tuple<std::decay_t<Args>...>{
-        unbox<std::decay_t<Args>>(stack[I])...};
-  };
-  auto args = [&] {
+  std::tuple<std::decay_t<Args>...> args{
+      unbox<std::decay_t<Args>>(stack[I])...};
+  if (GradMode::is_enabled()) {
     // Whole-pose accumulation checks that every static parameter is frozen.
     // Its direct term calls always pass coordinates first, so no per-tensor
     // Python export or GIL acquisition is needed to discover gradient edges.
-    if (GradMode::is_enabled() && autograd::score_capture
-        && autograd::score_capture->enabled) {
-      auto values = unpack();
+    if (autograd::score_capture && autograd::score_capture->enabled) {
       if constexpr (sizeof...(Args) > 0) {
-        auto& first = std::get<0>(values);
+        auto& first = std::get<0>(args);
         if constexpr (std::is_same_v<std::decay_t<decltype(first)>, Tensor>)
           first.needs_grad = true;
       }
-      return values;
-    }
-    if (GradMode::is_enabled()) {
+    } else if ((detail::is_float_tensor(std::get<I>(args)) || ...)) {
       py::gil_scoped_acquire gil;
-      auto values = unpack();
-      if (GradMode::is_enabled()) {
-        std::vector<Tensor*> targets;
-        std::vector<Tensor> tensors;
-        auto collect = [&](auto& value) {
-          if constexpr (std::is_same_v<std::decay_t<decltype(value)>, Tensor>) {
-            if (value.defined()
-                && (value.scalar_type() == ScalarType::Float
-                    || value.scalar_type() == ScalarType::Double)) {
-              if (tensor_api().export_tensor) {
-                value.needs_grad = py::cast<bool>(
-                    to_python(value).attr(tensor_api().requires_grad));
-              } else {
-                targets.push_back(&value);
-                tensors.push_back(value);
-              }
-            }
-          }
-        };
-        std::apply([&](auto&... value) { (collect(value), ...); }, values);
-        if (!targets.empty()) {
-          auto objects = to_python_tensors(tensors);
-          for (size_t j = 0; j < targets.size(); ++j) {
-            targets[j]->original = tensors[j].original;
-            targets[j]->needs_grad =
-                py::cast<bool>(objects[j].attr(tensor_api().requires_grad));
+      const auto& api = tensor_api();
+      std::vector<Tensor*> targets;
+      std::vector<Tensor> tensors;
+      auto collect = [&](auto& value) {
+        if constexpr (std::is_same_v<std::decay_t<decltype(value)>, Tensor>) {
+          if (!detail::is_float_tensor(value)) return;
+          if (api.export_tensor) {
+            value.needs_grad =
+                py::cast<bool>(to_python(value).attr(api.requires_grad));
+          } else {
+            targets.push_back(&value);
+            tensors.push_back(value);
           }
         }
+      };
+      (collect(std::get<I>(args)), ...);
+      if (!targets.empty()) {
+        auto objects = to_python_tensors(tensors);
+        for (size_t j = 0; j < targets.size(); ++j)
+          targets[j]->needs_grad =
+              py::cast<bool>(objects[j].attr(api.requires_grad));
       }
-      return values;
     }
-    return unpack();
-  }();
+  }
   if constexpr (std::is_void_v<Result>)
     std::apply(fn, std::move(args));
   else
     box_result(stack, std::apply(fn, std::move(args)));
 }
 struct Library {
+  using Kind = stable::detail::StableLibrary::Kind;
   stable::detail::StableLibrary definitions, implementations;
   std::vector<std::string> operators;
   explicit Library(const char* name)
-      : definitions(
-            stable::detail::StableLibrary::Kind::FRAGMENT,
-            name,
-            nullptr,
-            __FILE__,
-            __LINE__),
+      : definitions(Kind::FRAGMENT, name, nullptr, __FILE__, __LINE__),
         implementations(
-            stable::detail::StableLibrary::Kind::IMPL,
-            name,
-            "CompositeExplicitAutograd",
-            __FILE__,
-            __LINE__) {}
+            Kind::IMPL, name, "CompositeExplicitAutograd", __FILE__, __LINE__) {
+  }
   void def(const char* schema) { definitions.def(schema); }
   template <class Result, class... Args, Result (*fn)(Args...)>
   void def(
       const char* schema, std::integral_constant<Result (*)(Args...), fn>) {
     std::string name(schema), signature(schema);
-    auto paren = name.find('(');
-    if (paren != std::string::npos)
+    if (auto paren = name.find('('); paren != std::string::npos) {
       name.resize(paren);
-    else {
+    } else {
       signature += "(";
       size_t n = 0;
       ((signature += (n ? ", " : "") + schema_type<std::decay_t<Args>>() + " _"

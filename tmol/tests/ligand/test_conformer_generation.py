@@ -32,9 +32,11 @@ def _torch_refinement_loss(
         delta = coords[torch.as_tensor(pi)] - coords[torch.as_tensor(pj)]
         return torch.sqrt(torch.clamp_min((delta * delta).sum(dim=1), 1e-12))
 
-    d_exact = _pair_dist(exact)
-    d_lower = _pair_dist(nonexact)
-    d_upper = _pair_dist(finite_upper)
+    d_exact, d_lower, d_upper = (
+        _pair_dist(exact),
+        _pair_dist(nonexact),
+        _pair_dist(finite_upper),
+    )
     loss = (
         core_cg.W_EXACT * ((d_exact - torch.as_tensor(initial_lower[exact])) ** 2).sum()
         + core_cg.W_BOUND
@@ -97,19 +99,16 @@ def test_refinement_value_and_grad_matches_torch_float64_autograd(
     u0 = l0 + rng.uniform(0.5, 4.0, (n, n))
     u0 = 0.5 * (u0 + u0.T)
     for i in range(n - 1):
-        l0[i, i + 1] = u0[i, i + 1] = 1.54
-        l0[i + 1, i] = u0[i + 1, i] = 1.54
-    lower = l0.copy()
-    upper = u0.copy()
+        l0[i, i + 1] = u0[i, i + 1] = l0[i + 1, i] = u0[i + 1, i] = 1.54
+    lower, upper = l0.copy(), u0.copy()
     upper[0, 10] = upper[10, 0] = 1e6
-    all_components = [
+    components = [
         [0, 1, 2, 3, 4],
         [5, 6, 7, 8],
         [9, 10, 11, 12],
         [13, 14, 15, 16],
         [17, 18, 19, 20],
-    ]
-    components = all_components[:n_components]
+    ][:n_components]
     chirals = (
         [(0, 1, 2, 3, 1.0), (4, 5, 6, 7, -1.0), (8, 9, 10, 11, 1.0)]
         if use_chirals
@@ -118,9 +117,11 @@ def test_refinement_value_and_grad_matches_torch_float64_autograd(
 
     coords = rng.standard_normal((n, dim)) + shift
     params_np = cg._prepare_dense_parameters(l0, u0, lower, upper, components, chirals)
-    scratch = cg._RefinementScratch(n)
     loss_np, grad_np = cg._refinement_value_and_grad(
-        coords, params_np, fourth_dimension=fourth_dimension, scratch=scratch
+        coords,
+        params_np,
+        fourth_dimension=fourth_dimension,
+        scratch=cg._RefinementScratch(n),
     )
 
     coords_th = torch.tensor(coords, dtype=torch.float64, requires_grad=True)
@@ -135,21 +136,18 @@ def test_refinement_value_and_grad_matches_torch_float64_autograd(
         fourth_dimension=fourth_dimension,
     )
     loss_th.backward()
-
     assert loss_np == pytest.approx(float(loss_th.detach()), rel=1e-12, abs=1e-12)
     np.testing.assert_allclose(grad_np, coords_th.grad.numpy(), rtol=1e-12, atol=1e-12)
 
 
 def test_planar_value_and_grad_matches_torch_float64_autograd():
-    rng = np.random.default_rng(7)
-    y0 = rng.standard_normal((10, 2))
+    y0 = np.random.default_rng(7).standard_normal((10, 2))
     pairs = [(0, 1, 1.4), (1, 2, 1.4), (2, 3, 1.4), (0, 3, 2.4), (5, 6, 1.5)]
     pi = np.asarray([p[0] for p in pairs], dtype=np.intp)
     pj = np.asarray([p[1] for p in pairs], dtype=np.intp)
     tg = np.asarray([p[2] for p in pairs], dtype=np.float64)
 
     loss_np, grad_np = cg._planar_value_and_grad(y0, pi, pj, tg)
-
     y_th = torch.tensor(y0, dtype=torch.float64, requires_grad=True)
     delta = y_th[torch.as_tensor(pi)] - y_th[torch.as_tensor(pj)]
     dist = torch.sqrt(torch.clamp_min((delta * delta).sum(dim=1), 1e-12))
@@ -177,38 +175,45 @@ class _ReferenceTwoLoopExecution:
         return state
 
 
-def test_compact_two_loop_matches_reference_across_eviction_and_reset():
-    rng = np.random.default_rng(99)
-    n, m = 45, 7
-    compact = cg._CompactTwoLoop(m, n)
-    s_hist: list[np.ndarray] = []
-    y_hist: list[np.ndarray] = []
-    rho_hist: list[float] = []
-
-    for step in range(25):
-        if step == 14:
-            # Simulate a curvature reset (history cleared and restarted).
+@pytest.mark.parametrize(
+    ("seed", "n", "cap", "n_steps", "reset_step", "noise", "fixed_scale"),
+    [(99, 45, 7, 25, 14, 0.25, None), (7, 90, 50, 75, None, 0.3, 0.8)],
+    ids=["eviction-and-reset", "rollover"],
+)
+def test_compact_two_loop_matches_reference(
+    seed, n, cap, n_steps, reset_step, noise, fixed_scale
+):
+    rng = np.random.default_rng(seed)
+    compact = cg._CompactTwoLoop(cap, n)
+    s_hist, y_hist, rho_hist = [], [], []
+    for step in range(n_steps):
+        if step == reset_step:
             s_hist.clear()
             y_hist.clear()
             rho_hist.clear()
         else:
             s = rng.standard_normal(n)
-            y = s + 0.25 * rng.standard_normal(n)
+            y = s + noise * rng.standard_normal(n)
             sy = float(np.dot(s, y))
             assert sy > 0.0
             s_hist.append(s)
             y_hist.append(y)
             rho_hist.append(1.0 / sy)
-            if len(s_hist) > m:
+            if len(s_hist) > cap:
                 s_hist.pop(0)
                 y_hist.pop(0)
                 rho_hist.pop(0)
-
         grad = rng.standard_normal(n)
         scale = (
-            0.7
-            if not s_hist
-            else float(np.dot(s_hist[-1], y_hist[-1]) / np.dot(y_hist[-1], y_hist[-1]))
+            fixed_scale
+            if fixed_scale is not None
+            else (
+                0.7
+                if not s_hist
+                else float(
+                    np.dot(s_hist[-1], y_hist[-1]) / np.dot(y_hist[-1], y_hist[-1])
+                )
+            )
         )
         got = compact(grad, s_hist, y_hist, rho_hist, scale)
         want = two_loop_direction(
@@ -226,28 +231,25 @@ def test_compact_two_loop_matches_reference_across_eviction_and_reset():
 def test_refinement_entry_points_preserve_dtypes_under_meta_and_threads():
     rng = np.random.default_rng(11)
     n = 6
-    l0 = np.full((n, n), 1.5)
-    u0 = np.full((n, n), 3.0)
+    l0, u0 = np.full((n, n), 1.5), np.full((n, n), 3.0)
     np.fill_diagonal(l0, 0.0)
     np.fill_diagonal(u0, 0.0)
     for i in range(n - 1):
-        l0[i, i + 1] = u0[i, i + 1] = 1.5
-        l0[i + 1, i] = u0[i + 1, i] = 1.5
-    coords3 = rng.standard_normal((n, 3))
-    y0 = rng.standard_normal((n, 2))
+        l0[i, i + 1] = u0[i, i + 1] = l0[i + 1, i] = u0[i + 1, i] = 1.5
+    coords3, y0 = rng.standard_normal((n, 3)), rng.standard_normal((n, 2))
     pairs = [(i, i + 1, 1.5) for i in range(n - 1)]
 
     def run_once():
         with torch.device("meta"):
-            a = cg.chiral_anneal(coords3, l0, u0, l0, u0, [], [(0, 1, 2, 3, 1.0)], 7)
-            s = cg.stress_refine(coords3, l0, u0, l0, u0, [], [])
-            p = cg.planar_refine(y0, pairs, 20)
-        return a, s, p
+            return (
+                cg.chiral_anneal(coords3, l0, u0, l0, u0, [], [(0, 1, 2, 3, 1.0)], 7),
+                cg.stress_refine(coords3, l0, u0, l0, u0, [], []),
+                cg.planar_refine(y0, pairs, 20),
+            )
 
     a0, s0, p0 = run_once()
-    assert a0.dtype == np.float32 and np.isfinite(a0).all()
-    assert s0.dtype == np.float32 and np.isfinite(s0).all()
-    assert p0.dtype == np.float64 and np.isfinite(p0).all()
+    for arr, dt in ((a0, np.float32), (s0, np.float32), (p0, np.float64)):
+        assert arr.dtype == dt and np.isfinite(arr).all()
 
     with ThreadPoolExecutor(max_workers=4) as pool:
         results = list(pool.map(lambda _: run_once(), range(4)))
@@ -277,8 +279,6 @@ def test_octahedral_sf5_and_sf6_angles():
     expected = np.array([90.0] * 12 + [180.0] * 3)
     assert np.max(np.abs(_sulfur_angles("FS(F)(F)(F)(F)F") - expected)) < 0.1
     ph_sf5 = _sulfur_angles("FS(F)(F)(F)(F)c1ccccc1")
-    # Steric repulsion from the phenyl ortho carbons produces ~1 deg umbrella tilt
-    # of equatorial fluorines (~2.1 deg on trans F-S-F), vs ~11.6 deg without the fix.
     assert np.max(np.abs(ph_sf5[:12] - 90.0)) < 1.5
     assert np.max(np.abs(ph_sf5[12:] - 180.0)) < 2.5
 
@@ -288,8 +288,7 @@ def test_declared_octahedral_stereo_survives_conformer_generation(permutation):
     rdkit_chem = pytest.importorskip("rdkit.Chem")
     from tmol_core.ligand._rdkit_backend import _conformer
 
-    smiles = f"F[S@OH{permutation}](Cl)(Br)(I)(C)N"
-    mol = _conformer(smiles, seed=7)
+    mol = _conformer(f"F[S@OH{permutation}](Cl)(Br)(I)(C)N", seed=7)
     sulfur = next(a for a in mol.GetAtoms() if a.GetAtomicNum() == 16)
     rdkit_chem.AssignAtomChiralTagsFromStructure(mol, replaceExistingTags=True)
     assert sulfur.GetChiralTag() == rdkit_chem.ChiralType.CHI_OCTAHEDRAL
@@ -301,8 +300,8 @@ def test_medium_ring_unspecified_double_bond_is_planar_cis_and_explicit_trans_ho
     from rdkit.Chem import rdMolTransforms
     from tmol_core.ligand._rdkit_backend import _conformer
 
-    def _endocyclic_dihedral(smiles: str) -> float:
-        mol = _conformer(smiles, seed=0)
+    def _endocyclic_dihedral(smiles: str, seed: int = 0) -> float:
+        mol = _conformer(smiles, seed=seed)
         db = next(
             b for b in mol.GetBonds() if b.GetBondType() == rdkit_chem.BondType.DOUBLE
         )
@@ -323,33 +322,13 @@ def test_medium_ring_unspecified_double_bond_is_planar_cis_and_explicit_trans_ho
     assert _endocyclic_dihedral("C1=CCCCCCCC1") < 5.0
     assert _endocyclic_dihedral("C1/C=C/CCCCC1") > 120.0
     for seed in range(4):
-        mol = _conformer("[H]C1/C=C/CCCCC1", seed=seed)
-        db = next(
-            b for b in mol.GetBonds() if b.GetBondType() == rdkit_chem.BondType.DOUBLE
-        )
-        i, j = db.GetBeginAtomIdx(), db.GetEndAtomIdx()
-        ri = next(
-            n.GetIdx()
-            for n in mol.GetAtomWithIdx(i).GetNeighbors()
-            if n.GetIdx() != j and n.GetAtomicNum() == 6
-        )
-        rj = next(
-            n.GetIdx()
-            for n in mol.GetAtomWithIdx(j).GetNeighbors()
-            if n.GetIdx() != i and n.GetAtomicNum() == 6
-        )
-        assert (
-            abs(rdMolTransforms.GetDihedralDeg(mol.GetConformer(), ri, i, j, rj))
-            > 120.0
-        )
+        assert _endocyclic_dihedral("[H]C1/C=C/CCCCC1", seed=seed) > 120.0
 
 
 def test_planar_refinement_gradient_matches_torch_autograd_for_ill_conditioned_plane():
-    a = np.sqrt(17.5 / 4.0)
-    b = np.sqrt(0.022188 / 4.0)
+    a, b = np.sqrt(17.5 / 4.0), np.sqrt(0.022188 / 4.0)
     base_pts = np.array(
-        [[a, b, 0.0], [a, -b, 0.0], [-a, b, 0.0], [-a, -b, 0.0]],
-        dtype=np.float64,
+        [[a, b, 0.0], [a, -b, 0.0], [-a, b, 0.0], [-a, -b, 0.0]], dtype=np.float64
     )
     l0 = np.zeros((4, 4), dtype=np.float64)
     u0 = np.full((4, 4), 1e5, dtype=np.float64)
@@ -357,53 +336,19 @@ def test_planar_refinement_gradient_matches_torch_autograd_for_ill_conditioned_p
     params = cg._prepare_dense_parameters(l0, u0, l0, u0, [[0, 1, 2, 3]], [])
 
     for seed in (*range(50), 123):
-        rng = np.random.default_rng(seed)
-        q, _ = np.linalg.qr(rng.standard_normal((3, 3)))
+        q, _ = np.linalg.qr(np.random.default_rng(seed).standard_normal((3, 3)))
         pts = base_pts @ q.T
         loss_np, grad_np = cg._refinement_value_and_grad(pts, params)
-
         pts_t = torch.tensor(pts, dtype=torch.float64, requires_grad=True)
         loss_t = _torch_refinement_loss(pts_t, l0, u0, l0, u0, [[0, 1, 2, 3]], [])
         loss_t.backward()
-
         assert abs(loss_np - float(loss_t.detach())) < 1e-13
         assert np.max(np.abs(grad_np - pts_t.grad.numpy())) < 1e-12
 
 
-def test_planar_refine_raises_floating_point_error_on_nonfinite_coordinates():
-    with pytest.raises(
-        FloatingPointError, match="ligand refinement produced nonfinite coordinates"
-    ):
-        cg.planar_refine(
-            np.array([[0.0, 0.0], [1e200, 0.0]], dtype=np.float64),
-            [(0, 1, 1.5)],
-            20,
-        )
-
-
-def test_refinement_raises_floating_point_error_on_fp32_overflow_and_planar_nan():
-    overflow_coords = np.array([[1e39, 0.0, 0.0]], dtype=np.float64)
-    zero_bounds = np.zeros((1, 1), dtype=np.float64)
-    with pytest.raises(
-        FloatingPointError, match="ligand refinement produced nonfinite coordinates"
-    ):
-        cg.stress_refine(
-            overflow_coords, zero_bounds, zero_bounds, zero_bounds, zero_bounds, [], []
-        )
-    with pytest.raises(
-        FloatingPointError, match="ligand refinement produced nonfinite coordinates"
-    ):
-        cg.chiral_anneal(
-            overflow_coords,
-            zero_bounds,
-            zero_bounds,
-            zero_bounds,
-            zero_bounds,
-            [],
-            [],
-            0,
-        )
-
+def test_refinement_raises_floating_point_error_on_nonfinite_and_fp32_overflow():
+    overflow = np.array([[1e39, 0.0, 0.0]], dtype=np.float64)
+    z1 = np.zeros((1, 1), dtype=np.float64)
     nan_plane = np.array(
         [[np.nan, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [1.0, 1.0, 0.0]],
         dtype=np.float64,
@@ -412,18 +357,21 @@ def test_refinement_raises_floating_point_error_on_fp32_overflow_and_planar_nan(
     u4 = np.full((4, 4), 1e5, dtype=np.float64)
     np.fill_diagonal(u4, 0.0)
     params = cg._prepare_dense_parameters(l4, u4, l4, u4, [[0, 1, 2, 3]], [])
-    with pytest.raises(
-        FloatingPointError, match="ligand refinement produced nonfinite coordinates"
+
+    for fn in (
+        lambda: cg.planar_refine(
+            np.array([[0.0, 0.0], [1e200, 0.0]], dtype=np.float64), [(0, 1, 1.5)], 20
+        ),
+        lambda: cg.stress_refine(overflow, z1, z1, z1, z1, [], []),
+        lambda: cg.chiral_anneal(overflow, z1, z1, z1, z1, [], [], 0),
+        lambda: cg._refinement_value_and_grad(nan_plane, params),
+        lambda: cg.stress_refine(nan_plane, l4, u4, l4, u4, [[0, 1, 2, 3]], []),
+        lambda: cg.chiral_anneal(nan_plane, l4, u4, l4, u4, [[0, 1, 2, 3]], [], 0),
     ):
-        cg._refinement_value_and_grad(nan_plane, params)
-    with pytest.raises(
-        FloatingPointError, match="ligand refinement produced nonfinite coordinates"
-    ):
-        cg.stress_refine(nan_plane, l4, u4, l4, u4, [[0, 1, 2, 3]], [])
-    with pytest.raises(
-        FloatingPointError, match="ligand refinement produced nonfinite coordinates"
-    ):
-        cg.chiral_anneal(nan_plane, l4, u4, l4, u4, [[0, 1, 2, 3]], [], 0)
+        with pytest.raises(
+            FloatingPointError, match="ligand refinement produced nonfinite coordinates"
+        ):
+            fn()
 
 
 @pytest.mark.parametrize(
@@ -439,91 +387,54 @@ def test_explicit_h_alkene_stereo_preserved_when_retaining_hydrogens(
 ):
     rdkit_chem = pytest.importorskip("rdkit.Chem")
     expected = getattr(rdkit_chem.BondStereo, expected_name)
-
     params = rdkit_chem.SmilesParserParams()
     params.removeHs = False
-    mol = rdkit_chem.AddHs(rdkit_chem.MolFromSmiles(smiles, params))
-    coords = core_cg._embed_ligand(mol, smiles, seed=0)
-    conf = rdkit_chem.Conformer(mol.GetNumAtoms())
-    conf.SetPositions(np.asarray(coords, dtype=np.float64))
-    mol.AddConformer(conf, assignId=True)
-    rdkit_chem.AssignStereochemistryFrom3D(mol)
-    db = next(
-        b for b in mol.GetBonds() if b.GetBondType() == rdkit_chem.BondType.DOUBLE
-    )
-    assert db.GetStereo() == expected
-
-    # Also verify the default removeHs=True + AddHs path agrees.
-    mol_stripped = rdkit_chem.AddHs(rdkit_chem.MolFromSmiles(smiles))
-    coords_stripped = core_cg._embed_ligand(mol_stripped, smiles, seed=0)
-    conf_stripped = rdkit_chem.Conformer(mol_stripped.GetNumAtoms())
-    conf_stripped.SetPositions(np.asarray(coords_stripped, dtype=np.float64))
-    mol_stripped.AddConformer(conf_stripped, assignId=True)
-    rdkit_chem.AssignStereochemistryFrom3D(mol_stripped)
-    db_stripped = next(
-        b
-        for b in mol_stripped.GetBonds()
-        if b.GetBondType() == rdkit_chem.BondType.DOUBLE
-    )
-    assert db_stripped.GetStereo() == expected
+    for raw_mol in (
+        rdkit_chem.MolFromSmiles(smiles, params),
+        rdkit_chem.MolFromSmiles(smiles),
+    ):
+        mol = rdkit_chem.AddHs(raw_mol)
+        coords = core_cg._embed_ligand(mol, smiles, seed=0)
+        conf = rdkit_chem.Conformer(mol.GetNumAtoms())
+        conf.SetPositions(np.asarray(coords, dtype=np.float64))
+        mol.AddConformer(conf, assignId=True)
+        rdkit_chem.AssignStereochemistryFrom3D(mol)
+        db = next(
+            b for b in mol.GetBonds() if b.GetBondType() == rdkit_chem.BondType.DOUBLE
+        )
+        assert db.GetStereo() == expected
 
 
 def test_multimetal_chelate_bfs_excludes_other_metals_and_is_order_invariant():
     rdkit_chem = pytest.importorskip("rdkit.Chem")
-
     smiles_variants = (
         "[O-]12->[Pt+4]34(<-[Cl-]->[Na+]<-1(<-[O-]->4CC2)<-[Cl-]->3)(<-[Cl-])<-[Cl-]",
         "[Cl-]1->[Na+]23<-[O-]4CC[O-]->2->[Pt+4]<-1<-4(<-[Cl-])(<-[Cl-])<-[Cl-]->3",
         "[Pt+4]123(<-[Cl-])(<-[O-]4CC[O-]->3->[Na+]<-4(<-[Cl-]->2)<-[Cl-]->1)<-[Cl-]",
     )
-    canonical_signatures = []
+    sigs = []
     for smiles in smiles_variants:
         mol = rdkit_chem.AddHs(rdkit_chem.MolFromSmiles(smiles))
         pt = next(a for a in mol.GetAtoms() if a.GetAtomicNum() == 78)
-        neighbors = [n.GetIdx() for n in pt.GetNeighbors()]
-        angles = core_cg._octahedral_angles(mol, pt, neighbors)
+        angles = core_cg._octahedral_angles(
+            mol, pt, [n.GetIdx() for n in pt.GetNeighbors()]
+        )
         oxygens = {a.GetIdx() for a in mol.GetAtoms() if a.GetAtomicNum() == 8}
-        o_pt_o = [ang for a, _, c, ang in angles if {a, c} == oxygens]
-        assert o_pt_o == [90.0]
-
+        assert [ang for a, _, c, ang in angles if {a, c} == oxygens] == [90.0]
         ranks = rdkit_chem.CanonicalRankAtoms(mol, breakTies=False)
-        sig = sorted(
-            (min(ranks[a], ranks[c]), max(ranks[a], ranks[c]), ang)
-            for a, _, c, ang in angles
+        sigs.append(
+            sorted(
+                (min(ranks[a], ranks[c]), max(ranks[a], ranks[c]), ang)
+                for a, _, c, ang in angles
+            )
         )
-        canonical_signatures.append(sig)
-
-    assert canonical_signatures[0] == canonical_signatures[1] == canonical_signatures[2]
-
-
-def test_compact_two_loop_rollover_matches_reference():
-    rng = np.random.default_rng(7)
-    n_vars, cap = 90, 50
-    compact = cg._CompactTwoLoop(cap, n_vars)
-    steps, diffs, rhos = [], [], []
-    for _ in range(cap + 25):
-        s = rng.standard_normal(n_vars)
-        y = s + 0.3 * rng.standard_normal(n_vars)
-        g = rng.standard_normal(n_vars)
-        steps.append(s)
-        diffs.append(y)
-        rhos.append(1.0 / float(np.dot(s, y)))
-        if len(steps) > cap:
-            steps.pop(0)
-            diffs.pop(0)
-            rhos.pop(0)
-        got = compact(g, steps, diffs, rhos, 0.8)
-        ref = two_loop_direction(
-            g, steps, diffs, rhos, 0.8, len(steps), _ReferenceTwoLoopExecution
-        )
-        np.testing.assert_allclose(got, ref, atol=1e-11, rtol=1e-11)
+    assert sigs[0] == sigs[1] == sigs[2]
 
 
 def test_eem_partial_charges_returns_none_for_coincident_atoms():
     rdkit_chem = pytest.importorskip("rdkit.Chem")
     from tmol_core.ligand._rdkit_backend import _eem_partial_charges
 
-    # Two coincident atoms in water.
     water = rdkit_chem.MolFromMolBlock(
         "\n  water\n\n"
         "  3  2  0  0  0  0  0  0  0  0999 V2000\n"
@@ -537,7 +448,6 @@ def test_eem_partial_charges_returns_none_for_coincident_atoms():
     )
     assert _eem_partial_charges(water) is None
 
-    # All-zero coordinates for methane.
     ch4 = rdkit_chem.AddHs(rdkit_chem.MolFromSmiles("C"))
     conf = rdkit_chem.Conformer(ch4.GetNumAtoms())
     for idx in range(ch4.GetNumAtoms()):

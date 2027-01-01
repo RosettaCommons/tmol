@@ -1,6 +1,7 @@
 """Preserve terminal chemistry stated by atoms, independently of gap geometry."""
 
 from collections import Counter
+from functools import partial as _partial
 
 import biotite.structure as struc
 import numpy as np
@@ -16,35 +17,58 @@ _H_SYMBOLS = frozenset({"H", "D", "h", "d"})
 _METAL_SET = frozenset(METAL_ELEMENTS)
 
 
+def _seq_same(a, b) -> bool:
+    return a is b or (len(a) == len(b) and all(x is y for x, y in zip(a, b)))
+
+
+def _is_h_element(elems):
+    return (elems == "H") | (elems == "D") | (elems == "h") | (elems == "d")
+
+
+def _polymer_connections(residues):
+    return frozenset(
+        (r.io_equiv_class, c.atom)
+        for r in residues
+        for c in r.connections
+        if c.name in ("up", "down")
+    )
+
+
 def _snapshot_matches(residues, atom_types, snap_residues, snap_atom_types) -> bool:
     """True when ``residues`` and ``atom_types`` match the cached identity snapshots."""
-    return (
-        residues is snap_residues
-        or (
-            len(residues) == len(snap_residues)
-            and all(a is b for a, b in zip(residues, snap_residues))
-        )
-    ) and (
-        atom_types is snap_atom_types
-        or (
-            len(atom_types) == len(snap_atom_types)
-            and all(a is b for a, b in zip(atom_types, snap_atom_types))
-        )
+    return _seq_same(residues, snap_residues) and _seq_same(atom_types, snap_atom_types)
+
+
+def _parent_snap_ok(res_snap, at_snap, plen, parent, p_res, p_at):
+    ok = _snapshot_matches(res_snap[:plen], at_snap[: len(p_at)], p_res, p_at)
+    return ok and _snapshot_matches(parent.residues, parent.atom_types, p_res, p_at)
+
+
+def _cached_db_state(cache, db, extra_owner, build, res_idx):
+    owners = (db,) if extra_owner is None else (db, extra_owner)
+    entry = cache.get_or_create_many(owners, (), build)
+    ok = _snapshot_matches(
+        db.residues, db.atom_types, entry[res_idx], entry[res_idx + 1]
     )
+    return entry if ok else build()
 
 
 def _parent_prefix(database):
     """Return ``(parent, prefix_len)`` when ``database`` safely appends to a live parent."""
-    parent_ref = getattr(database, "_parent_db", None)
-    prefix_len = getattr(database, "_prefix_len", None)
-    if parent_ref is None or prefix_len is None or prefix_len <= 0:
+    ref = getattr(database, "_parent_db", None)
+    plen = getattr(database, "_prefix_len", None)
+    if not ref or not plen or plen <= 0 or (parent := ref()) is None:
         return None, None
-    parent = parent_ref()
     if (
-        parent is None
-        or len(parent.residues) != prefix_len
-        or len(database.residues) < prefix_len
+        len(parent.residues) != plen
+        or len(database.residues) < plen
         or len(database.atom_types) < len(parent.atom_types)
+        or not _snapshot_matches(
+            database.residues[:plen],
+            database.atom_types[: len(parent.atom_types)],
+            parent.residues,
+            parent.atom_types,
+        )
         or (
             database.name3_aliases is not parent.name3_aliases
             and database.name3_aliases != parent.name3_aliases
@@ -55,38 +79,25 @@ def _parent_prefix(database):
         )
     ):
         return None, None
-    if not all(
-        a is b for a, b in zip(database.residues[:prefix_len], parent.residues)
-    ) or not all(
-        a is b
-        for a, b in zip(
-            database.atom_types[: len(parent.atom_types)], parent.atom_types
-        )
-    ):
-        return None, None
     if len(database.atom_types) > len(parent.atom_types):
-        parent_at_names = {a.name for a in parent.atom_types}
-        if any(
-            a.name in parent_at_names
-            for a in database.atom_types[len(parent.atom_types) :]
+        if not {x.name for x in parent.atom_types}.isdisjoint(
+            x.name for x in database.atom_types[len(parent.atom_types) :]
         ):
             return None, None
-    tail = database.residues[prefix_len:]
-    if tail:
-        parent_names = {r.name for r in parent.residues}
-        parent_base_names = {r.base_name for r in parent.residues}
-        if any(
-            r.name in parent_names or r.base_name in parent_base_names for r in tail
+    if ref := database.residues[plen:]:
+        if not {x.name for x in parent.residues}.isdisjoint(x.name for x in ref):
+            return None, None
+        if not {x.base_name for x in parent.residues}.isdisjoint(
+            x.base_name for x in ref
         ):
             return None, None
-    return parent, prefix_len
+    return parent, plen
 
 
 def _min_cap_by_atom(capacity):
-    out: dict[str, int] = {}
+    out = {}
     for (_, atom), val in capacity.items():
-        prev = out.get(atom)
-        if prev is None or val < prev:
+        if atom not in out or val < out[atom]:
             out[atom] = val
     return out, np.array(sorted(out), dtype=str)
 
@@ -100,84 +111,45 @@ def _accumulate_hydrogen_capacities(
             and residue.io_equiv_class not in allowed_classes
         ):
             continue
-        hydrogens = {
-            a.name for a in residue.atoms if element[a.atom_type] in ("H", "D")
-        }
+        hs = {a.name for a in residue.atoms if element[a.atom_type] in ("H", "D")}
         counts = Counter(
-            parent_atom
-            for a, b, *_ in residue.bonds
-            for parent_atom, hydrogen in ((a, b), (b, a))
-            if hydrogen in hydrogens
+            p for a, b, *_ in residue.bonds for p, h in ((a, b), (b, a)) if h in hs
         )
         for atom in residue.atoms:
             key = residue.io_equiv_class, atom.name
             if key in connections:
-                prev = capacity.get(key)
-                c = counts[atom.name]
-                capacity[key] = c if prev is None or c > prev else prev
+                prev, c = capacity.get(key), counts[atom.name]
+                if prev is None or c > prev:
+                    capacity[key] = c
 
 
 def _connection_hydrogen_capacities_state(database):
     """Compute ``(capacity, connections, classes, res_snap, at_snap, min_cap)`` incrementally."""
-    res_snap = tuple(database.residues)
-    at_snap = tuple(database.atom_types)
-    parent, prefix_len = _parent_prefix(database)
+    res_snap, at_snap = tuple(database.residues), tuple(database.atom_types)
+    parent, plen = _parent_prefix(database)
+    residues, connections, classes, capacity, allowed = res_snap, None, None, {}, None
     if parent is not None:
-        p_cap, p_conn, p_cls, p_res, p_at, p_min = (
-            _CONNECTION_HYDROGEN_CAPACITIES.get_or_create(
-                parent, (), lambda: _connection_hydrogen_capacities_state(parent)
-            )
+        pe = _CONNECTION_HYDROGEN_CAPACITIES.get_or_create(
+            parent, (), _partial(_connection_hydrogen_capacities_state, parent)
         )
-        if _snapshot_matches(
-            res_snap[:prefix_len], at_snap[: len(p_at)], p_res, p_at
-        ) and _snapshot_matches(parent.residues, parent.atom_types, p_res, p_at):
-            tail = res_snap[prefix_len:]
-            if not tail:
-                return p_cap, p_conn, p_cls, res_snap, at_snap, p_min
-            tail_conn = {
-                (r.io_equiv_class, c.atom)
-                for r in tail
-                for c in r.connections
-                if c.name in ("up", "down")
-            }
-            brand_new = tail_conn - p_conn
+        if _parent_snap_ok(res_snap, at_snap, plen, parent, pe[3], pe[4]):
+            p_cap, p_conn, p_cls = pe[:3]
+            if not (tail := res_snap[plen:]):
+                return p_cap, p_conn, p_cls, res_snap, at_snap, pe[5]
+            brand_new = _polymer_connections(tail) - p_conn
             if not any(cls in p_cls for cls, _ in brand_new):
-                connections = p_conn | brand_new if brand_new else p_conn
-                conn_classes = {cls for cls, _ in connections}
-                tail_classes = {r.io_equiv_class for r in tail}
-                if not brand_new and tail_classes.isdisjoint(conn_classes):
-                    return (
-                        p_cap,
-                        p_conn,
-                        p_cls | tail_classes,
-                        res_snap,
-                        at_snap,
-                        p_min,
-                    )
-                element = {a.name: a.element.upper() for a in at_snap}
-                capacity = dict(p_cap)
-                _accumulate_hydrogen_capacities(
-                    tail, element, connections, capacity, conn_classes
-                )
-                return (
-                    capacity,
-                    connections,
-                    p_cls | tail_classes,
-                    res_snap,
-                    at_snap,
-                    _min_cap_by_atom(capacity),
-                )
-
+                connections = p_conn | brand_new
+                allowed = {cls for cls, _ in connections}
+                tail_cls = {r.io_equiv_class for r in tail}
+                classes = p_cls | tail_cls
+                if not brand_new and tail_cls.isdisjoint(allowed):
+                    return p_cap, p_conn, classes, res_snap, at_snap, pe[5]
+                residues, capacity = tail, dict(p_cap)
     element = {a.name: a.element.upper() for a in at_snap}
-    connections = frozenset(
-        (r.io_equiv_class, c.atom)
-        for r in res_snap
-        for c in r.connections
-        if c.name in ("up", "down")
-    )
-    classes = frozenset(r.io_equiv_class for r in res_snap)
-    capacity = {}
-    _accumulate_hydrogen_capacities(res_snap, element, connections, capacity)
+    if connections is None:
+        connections = _polymer_connections(res_snap)
+        classes = frozenset(r.io_equiv_class for r in res_snap)
+    _accumulate_hydrogen_capacities(residues, element, connections, capacity, allowed)
     return capacity, connections, classes, res_snap, at_snap, _min_cap_by_atom(capacity)
 
 
@@ -188,590 +160,345 @@ def _connection_hydrogen_capacities(database):
 
 def _validate_connection_hydrogens(structure, database):
     """Reject stated terminal H that no available residue form can retain."""
-    template = (
-        structure[0] if isinstance(structure, struc.AtomArrayStack) else structure
-    )
-    if template.bonds is None:
+    tpl = structure[0] if isinstance(structure, struc.AtomArrayStack) else structure
+    if tpl.bonds is None or not (is_h := _is_h_element(tpl.element)).any():
         return
-    elems = template.element
-    is_h = (elems == "H") | (elems == "D") | (elems == "h") | (elems == "d")
-    if not is_h.any():
-        return
-    entry = _CONNECTION_HYDROGEN_CAPACITIES.get_or_create(
-        database, (), lambda: _connection_hydrogen_capacities_state(database)
-    )
-    if not _snapshot_matches(
-        database.residues, database.atom_types, entry[3], entry[4]
-    ):
-        entry = _connection_hydrogen_capacities_state(database)
-    capacities = entry[0]
-    min_cap_by_atom, conn_atom_arr = entry[5]
-    bonds = template.bonds.as_array()
-    if not len(bonds):
-        return
+    fn = _partial(_connection_hydrogen_capacities_state, database)
+    entry = _cached_db_state(_CONNECTION_HYDROGEN_CAPACITIES, database, None, fn, 3)
+    capacities, (min_cap, conn_atoms) = entry[0], entry[5]
+    bonds = tpl.bonds.as_array()
     bonds = bonds[bonds[:, 2] != struc.BondType.COORDINATION, :2]
-    if not len(bonds):
-        return
     parents = np.r_[bonds[is_h[bonds[:, 1]], 0], bonds[is_h[bonds[:, 0]], 1]]
     if not len(parents):
         return
     counts = np.bincount(parents)
-    nz_parents = np.flatnonzero(counts)
-    cand_parents = nz_parents[np.isin(template.atom_name[nz_parents], conn_atom_arr)]
-    if not len(cand_parents):
-        return
-    aliases = None
-    for parent in cand_parents.tolist():
-        atom = str(template.atom_name[parent])
-        count = int(counts[parent])
-        if count <= min_cap_by_atom[atom]:
+    nz, aliases = np.flatnonzero(counts), None
+    for parent in nz[np.isin(tpl.atom_name[nz], conn_atoms)].tolist():
+        atom, count = str(tpl.atom_name[parent]), int(counts[parent])
+        if count <= min_cap[atom]:
             continue
         if aliases is None:
             aliases = {a.name3: a.read_as for a in database.name3_aliases}
-        name = str(template.res_name[parent])
+        name = str(tpl.res_name[parent])
         maximum = capacities.get((aliases.get(name, name), atom))
         if maximum is not None and count > maximum:
+            loc = f"{tpl.chain_id[parent]}:{tpl.res_id[parent]}{tpl.ins_code[parent]}"
             raise ValueError(
-                "Unsupported terminal hydrogen count at "
-                f"{template.chain_id[parent]}:{template.res_id[parent]}"
-                f"{template.ins_code[parent]}:{name}/{atom}: supplied {count}, "
-                f"database forms support at most {maximum}; provide parameters "
-                "for the declared terminal chemistry"
+                f"Unsupported terminal hydrogen count at {loc}:{name}/{atom}: "
+                f"supplied {count}, database forms support at most {maximum}; "
+                "provide parameters for the declared terminal chemistry"
             )
 
 
-def _cow_add(mapping, copied, key, value) -> bool:
+def _set_put(mapping, copied, key, values, *, single: bool = False) -> bool:
     existing = mapping.get(key)
     if existing is None:
-        mapping[key] = {value}
-        copied.add(key)
-        return True
-    if value in existing:
+        mapping[key] = {values} if single else set(values)
+    elif single and values in existing:
         return False
-    if key not in copied:
-        existing = set(existing)
-        mapping[key] = existing
+    else:
+        if copied is not None and key not in copied:
+            existing = set(existing)
+            mapping[key] = existing
+        existing.add(values) if single else existing.update(values)
+    if copied is not None:
         copied.add(key)
-    existing.add(value)
     return True
 
 
-def _cow_update(mapping, copied, key, values) -> None:
-    existing = mapping.get(key)
-    if existing is None:
-        mapping[key] = set(values)
-        copied.add(key)
-        return
-    if key not in copied:
-        existing = set(existing)
-        mapping[key] = existing
-        copied.add(key)
-    existing.update(values)
-
-
-def _build_component_lookups(neighbors, end_atoms, elements):
-    """Build per-component fast lookup tables for ``_with_stated_termini``."""
-    term_by_comp: dict[str, set[str]] = {}
-    all_term_names: set[str] = set()
+def _build_component_lookups(end_atoms, elements):
+    term, all_names, elems = {}, set(), {}
     for (comp, name), side in end_atoms.items():
         if side:
-            term_by_comp.setdefault(comp, set()).add(name)
-            all_term_names.add(name)
-    elems_by_comp: dict[str, dict[str, set[str]]] = {}
-    single_h_parent: dict[str, dict[str, str]] = {}
+            term.setdefault(comp, set()).add(name)
+            all_names.add(name)
     for (comp, name), el_set in elements.items():
-        elems_by_comp.setdefault(comp, {})[name] = el_set
-        if "H" in el_set:
-            cands = neighbors.get((comp, name))
-            if cands and len(cands) == 1:
-                single_h_parent.setdefault(comp, {})[name] = next(iter(cands))
-    return (
-        {c: frozenset(n) for c, n in term_by_comp.items()},
-        np.array(sorted(all_term_names), dtype=str),
-        elems_by_comp,
-        single_h_parent,
-    )
+        elems.setdefault(comp, {})[name] = el_set
+    term = {c: frozenset(n) for c, n in term.items()}
+    return term, np.array(sorted(all_names), dtype=str), elems
 
 
-def _ingest_residues(
-    residues,
-    element,
-    neighbors,
-    end_atoms,
-    ports,
-    elements,
-    aliases,
-    equivalence,
-    copied_neighbors=None,
-    copied_elements=None,
-    copied_aliases=None,
-):
-    touched = set()
-    cow = copied_neighbors is not None
-    for residue in residues:
-        component = residue.io_equiv_class
-        equivalence[residue.base_name] = component
-        for atom in residue.atoms:
-            key = (component, atom.name)
-            el = element[atom.atom_type]
-            if cow:
-                if _cow_add(elements, copied_elements, key, el):
-                    end_atoms.setdefault(key, 0)
-                    touched.add(key)
-            else:
-                elements.setdefault(key, set()).add(el)
-                end_atoms.setdefault(key, 0)
-        for alias in residue.atom_aliases:
-            key = (component, alias.name)
-            if cow:
-                if _cow_add(aliases, copied_aliases, key, alias.alt_name):
-                    touched.add(key)
-            else:
-                aliases.setdefault(key, set()).add(alias.alt_name)
-        for a, b, *_ in residue.bonds:
-            for src, dst in ((a, b), (b, a)):
-                key = (component, src)
-                if cow:
-                    if _cow_add(neighbors, copied_neighbors, key, dst):
-                        touched.add(key)
-                else:
-                    neighbors.setdefault(key, set()).add(dst)
-        for connection in residue.connections:
-            if connection.name in ("down", "up"):
-                ports[component, 1 if connection.name == "down" else 2] = (
-                    connection.atom
-                )
-    return touched
+def _parent_term_state(database, co, res_snap, at_snap, is_default_co):
+    if not is_default_co or (pair := _parent_prefix(database))[0] is None:
+        return None, None, 0
+    from tmol_core.io.canonical_ordering import CanonicalOrdering
 
-
-def _apply_termini_and_aliases(
-    co,
-    termini_items,
-    keys,
-    neighbors,
-    end_atoms,
-    elements,
-    aliases,
-    equivalence,
-    cn=None,
-    ce=None,
-):
-    for (base, patch), atoms in termini_items:
-        side = int(patch in co.down_termini_patches) + 2 * int(
-            patch in co.up_termini_patches
-        )
-        comp = equivalence[base]
-        for atom in atoms:
-            key = (comp, atom)
-            end_atoms[key] = end_atoms.get(key, 0) | side
-            if keys is not None:
-                keys.add(key)
-    for key in aliases if keys is None else keys:
-        alts = aliases.get(key)
-        if not alts:
-            continue
-        comp, _ = key
-        src_nbrs, src_elems, src_end = neighbors.get(key), elements[key], end_atoms[key]
-        for alt in alts:
-            ak = (comp, alt)
-            if cn is not None:
-                if src_nbrs is not None:
-                    _cow_update(neighbors, cn, ak, src_nbrs)
-                _cow_update(elements, ce, ak, src_elems)
-            else:
-                if src_nbrs is not None:
-                    neighbors.setdefault(ak, set()).update(src_nbrs)
-                elements.setdefault(ak, set()).update(src_elems)
-            end_atoms[ak] = end_atoms.get(ak, 0) | src_end
+    parent, plen = pair
+    pco = CanonicalOrdering.from_chemdb(parent)
+    p_t, c_t = pco.termini_only_atoms, co.termini_only_atoms
+    if (
+        pco.down_termini_patches != co.down_termini_patches
+        or pco.up_termini_patches != co.up_termini_patches
+        or not all(c_t.get(k) == v for k, v in p_t.items())
+    ):
+        return None, None, 0
+    fn = _partial(_terminal_chemistry_state, parent, pco, is_default_co=True)
+    cand = _TERMINAL_CHEMISTRY.get_or_create_many((parent,), (), fn)
+    if _parent_snap_ok(res_snap, at_snap, plen, parent, cand[7], cand[8]):
+        return cand, pco, plen
+    return None, None, 0
 
 
 def _terminal_chemistry_state(database, co, *, is_default_co: bool):  # noqa: C901
     from tmol_core.io.canonical_ordering import CanonicalOrdering
 
     if co is None:
-        co = CanonicalOrdering.from_chemdb(database)
-        is_default_co = True
+        co, is_default_co = CanonicalOrdering.from_chemdb(database), True
     res_snap, at_snap = tuple(database.residues), tuple(database.atom_types)
-
-    if is_default_co:
-        parent, prefix_len = _parent_prefix(database)
-        if parent is not None:
-            parent_co = CanonicalOrdering.from_chemdb(parent)
-            if (
-                parent_co.down_termini_patches == co.down_termini_patches
-                and parent_co.up_termini_patches == co.up_termini_patches
-                and all(
-                    co.termini_only_atoms.get(k) == v
-                    for k, v in parent_co.termini_only_atoms.items()
-                )
-            ):
-                pe = _TERMINAL_CHEMISTRY.get_or_create_many(
-                    (parent,),
-                    (),
-                    lambda: _terminal_chemistry_state(
-                        parent, parent_co, is_default_co=True
-                    ),
-                )
-                if _snapshot_matches(
-                    res_snap[:prefix_len], at_snap[: len(pe[8])], pe[7], pe[8]
-                ) and _snapshot_matches(
-                    parent.residues, parent.atom_types, pe[7], pe[8]
-                ):
-                    tail = res_snap[prefix_len:]
-                    new_termini = [
-                        (k, v)
-                        for k, v in co.termini_only_atoms.items()
-                        if v and parent_co.termini_only_atoms.get(k) != v
-                    ]
-                    if not tail and not new_termini:
-                        return (*pe[:7], res_snap, at_snap, pe[9])
-                    element = {a.name: a.element for a in at_snap}
-                    neighbors, end_atoms, ports = dict(pe[0]), dict(pe[1]), dict(pe[2])
-                    elements, aliases, equivalence = (
-                        dict(pe[4]),
-                        dict(pe[5]),
-                        dict(pe[6]),
-                    )
-                    cn, ce, ca = set(), set(), set()
-                    touched = _ingest_residues(
-                        tail,
-                        element,
-                        neighbors,
-                        end_atoms,
-                        ports,
-                        elements,
-                        aliases,
-                        equivalence,
-                        cn,
-                        ce,
-                        ca,
-                    )
-                    _apply_termini_and_aliases(
-                        co,
-                        new_termini,
-                        touched,
-                        neighbors,
-                        end_atoms,
-                        elements,
-                        aliases,
-                        equivalence,
-                        cn,
-                        ce,
-                    )
-                    return (
-                        neighbors,
-                        end_atoms,
-                        ports,
-                        pe[3],
-                        elements,
-                        aliases,
-                        equivalence,
-                        res_snap,
-                        at_snap,
-                        _build_component_lookups(neighbors, end_atoms, elements),
-                    )
-
-    element = {a.name: a.element for a in at_snap}
-    neighbors, end_atoms, ports, elements, aliases, equivalence = (
-        {},
-        {},
-        {},
-        {},
-        {},
-        {},
-    )
-    _ingest_residues(
-        res_snap, element, neighbors, end_atoms, ports, elements, aliases, equivalence
-    )
-    _apply_termini_and_aliases(
-        co,
-        co.termini_only_atoms.items(),
-        None,
-        neighbors,
-        end_atoms,
-        elements,
-        aliases,
-        equivalence,
-    )
-    residue_aliases = {alias.name3: alias.read_as for alias in database.name3_aliases}
-    return (
-        neighbors,
-        end_atoms,
-        ports,
-        residue_aliases,
-        elements,
-        aliases,
-        equivalence,
-        res_snap,
-        at_snap,
-        _build_component_lookups(neighbors, end_atoms, elements),
-    )
+    pe, pco, plen = _parent_term_state(database, co, res_snap, at_snap, is_default_co)
+    if pe is not None:
+        residues, p_t = res_snap[plen:], pco.termini_only_atoms
+        t_items = [
+            (k, v) for k, v in co.termini_only_atoms.items() if v and p_t.get(k) != v
+        ]
+        if not residues and not t_items:
+            return (*pe[:7], res_snap, at_snap, pe[9])
+        nbrs, ends, ports, elems, aliases, equiv = [
+            dict(pe[i]) for i in (0, 1, 2, 4, 5, 6)
+        ]
+        cn, ce, ca = set(), set(), set()
+    else:
+        residues, t_items = res_snap, co.termini_only_atoms.items()
+        nbrs, ends, ports, elems, aliases, equiv = ({} for _ in range(6))
+        cn = ce = ca = None
+    element, touched = {a.name: a.element for a in at_snap}, set()
+    for residue in residues:
+        comp = residue.io_equiv_class
+        equiv[residue.base_name] = comp
+        for atom in residue.atoms:
+            k = (comp, atom.name)
+            if _set_put(elems, ce, k, element[atom.atom_type], single=True):
+                ends.setdefault(k, 0)
+                touched.add(k)
+        for alias in residue.atom_aliases:
+            k = (comp, alias.name)
+            if _set_put(aliases, ca, k, alias.alt_name, single=True):
+                touched.add(k)
+        for a, b, *_ in residue.bonds:
+            for s, d in ((a, b), (b, a)):
+                if _set_put(nbrs, cn, (comp, s), d, single=True):
+                    touched.add((comp, s))
+        for conn in residue.connections:
+            if conn.name in ("down", "up"):
+                ports[comp, 1 if conn.name == "down" else 2] = conn.atom
+    dn_p, up_p = co.down_termini_patches, co.up_termini_patches
+    for (base, patch), atoms in t_items:
+        side, comp = int(patch in dn_p) + 2 * int(patch in up_p), equiv[base]
+        for atom in atoms:
+            k = (comp, atom)
+            ends[k] = ends.get(k, 0) | side
+            if pe is not None:
+                touched.add(k)
+    for k in touched if pe is not None else aliases:
+        if not (alts := aliases.get(k)):
+            continue
+        comp, _ = k
+        s_nbrs, s_elems, s_end = nbrs.get(k), elems[k], ends[k]
+        for alt in alts:
+            ak = (comp, alt)
+            if s_nbrs is not None:
+                _set_put(nbrs, cn, ak, s_nbrs)
+            _set_put(elems, ce, ak, s_elems)
+            ends[ak] = ends.get(ak, 0) | s_end
+    res_al = pe[3] if pe else {a.name3: a.read_as for a in database.name3_aliases}
+    lookups = _build_component_lookups(ends, elems)
+    return nbrs, ends, ports, res_al, elems, aliases, equiv, res_snap, at_snap, lookups
 
 
-def _terminal_chemistry(database, co):
+def _resolve_co(database, co):
     from tmol_core.io.canonical_ordering import CanonicalOrdering
 
     default_co = CanonicalOrdering.from_chemdb(database)
     is_default = co is None or co is default_co
-    effective_co = default_co if is_default else co
-    return _terminal_chemistry_state(database, effective_co, is_default_co=is_default)[
-        :5
-    ]
+    return (default_co if is_default else co), is_default
+
+
+def _terminal_chemistry(database, co):
+    eff, is_def = _resolve_co(database, co)
+    return _terminal_chemistry_state(database, eff, is_default_co=is_def)[:5]
 
 
 def _custom_bond_dict(template):
     return {
         name: {
-            (str(entry.atom_name[i]), str(entry.atom_name[j])): int(kind)
-            for i, j, kind in entry.bonds.as_array()
+            (str(e.atom_name[i]), str(e.atom_name[j])): int(k)
+            for i, j, k in e.bonds.as_array()
         }
-        for name, entry in getattr(template, "_custom_ccd_registry", {}).items()
-        if entry.bonds is not None
+        for name, e in getattr(template, "_custom_ccd_registry", {}).items()
+        if e.bonds is not None
     }
 
 
 def _inferred_residue_bonds(template):
     """Use source component definitions before generated database hydrogen names."""
-    custom = _custom_bond_dict(template)
-    if not custom:
-        return struc.BondList(len(template))
-    return struc.connect_via_residue_names(
-        template, inter_residue=False, custom_bond_dict=custom
-    )
+    if custom := _custom_bond_dict(template):
+        return struc.connect_via_residue_names(template, False, custom_bond_dict=custom)
+    return struc.BondList(len(template))
 
 
 def _lookup_terminal_chemistry(database, co):
-    from tmol_core.io.canonical_ordering import CanonicalOrdering
-
-    default_co = CanonicalOrdering.from_chemdb(database)
-    is_default_co = co is None or co is default_co
-    effective_co = default_co if is_default_co else co
-    owners = (database,) if is_default_co else (database, co)
-    entry = _TERMINAL_CHEMISTRY.get_or_create_many(
-        owners,
-        (),
-        lambda: _terminal_chemistry_state(
-            database, effective_co, is_default_co=is_default_co
-        ),
+    co, is_def = _resolve_co(database, co)
+    fn = _partial(_terminal_chemistry_state, database, co, is_default_co=is_def)
+    entry = _cached_db_state(
+        _TERMINAL_CHEMISTRY, database, None if is_def else co, fn, 7
     )
-    if not _snapshot_matches(
-        database.residues, database.atom_types, entry[7], entry[8]
-    ):
-        entry = _terminal_chemistry_state(
-            database, effective_co, is_default_co=is_default_co
-        )
     return (*entry[:5], entry[9])
+
+
+def _masked_adjacency(bond_arr, mask, *, with_type: bool = False):
+    adj = {}
+    if not len(bond_arr):
+        return adj
+    keep = mask[bond_arr[:, 0]] | mask[bond_arr[:, 1]]
+    for a, b, bt in bond_arr[keep].tolist():
+        if mask[a]:
+            adj.setdefault(a, []).append((b, bt) if with_type else b)
+        if mask[b]:
+            adj.setdefault(b, []).append((a, bt) if with_type else a)
+    return adj
+
+
+def _res_of(bounds, idx):
+    return (np.searchsorted(bounds, idx, side="right") - 1).tolist()
+
+
+def _check_conflicts(tpl, adj, ports, atoms, begin, end, comp, stated, coord_t):
+    for side in (1, 2):
+        parent = atoms.get(ports.get((comp, side)))
+        if not (stated & side) or parent is None:
+            continue
+        for nb, kind in adj.get(parent, ()):
+            if (
+                not begin <= nb < end
+                and kind != coord_t
+                and str(tpl.element[nb]).upper() not in _NONCOVALENT_NEIGHBORS
+            ):
+                p = f"{tpl.chain_id[parent]}:{tpl.res_id[parent]}:{comp}/{tpl.atom_name[parent]}"
+                n = f"{tpl.chain_id[nb]}:{tpl.res_id[nb]}:{tpl.res_name[nb]}/{tpl.atom_name[nb]}"
+                msg = (
+                    f"Stated terminus conflicts with a covalent connection: {p} -- {n}"
+                )
+                raise ValueError(msg)
 
 
 def _with_stated_termini(structure, database, co=None, *, bonds=None):  # noqa: C901
     """Fill missing hydrogen bonds and preserve stated terminal chemistry."""
-    parents, terminal_atoms, ports, residue_aliases, elements, lookups = (
-        _lookup_terminal_chemistry(database, co)
-    )
-    terminal_by_comp, all_terminal_names, elems_by_comp, single_h_parent = lookups
-    template = (
-        structure[0] if isinstance(structure, struc.AtomArrayStack) else structure
-    )
-    n_atoms = len(template)
-    bounds = struc.get_residue_starts(template, add_exclusive_stop=True)
-    source_bonds = template.bonds if bonds is None else bonds
+    chem = _lookup_terminal_chemistry(database, co)
+    parents, term_atoms, ports, res_aliases, _, (t_by_c, all_t, e_by_c) = chem
+    tpl = structure[0] if isinstance(structure, struc.AtomArrayStack) else structure
+    n_atoms = len(tpl)
+    bounds = struc.get_residue_starts(tpl, add_exclusive_stop=True)
+    source_bonds = tpl.bonds if bonds is None else bonds
     if source_bonds is None:
-        source_bonds = _inferred_residue_bonds(template)
+        source_bonds = _inferred_residue_bonds(tpl)
     bond_arr = source_bonds.as_array()
     bound = np.zeros(n_atoms, dtype=bool)
     if len(bond_arr):
-        bound[bond_arr[:, 0]] = True
-        bound[bond_arr[:, 1]] = True
-
-    unbound_idx = np.flatnonzero(~bound)
-    unbound_h_idx = np.empty(0, dtype=np.intp)
-    if len(unbound_idx):
-        ub_elems = template.element[unbound_idx]
-        ub_h = (
-            (ub_elems == "H")
-            | (ub_elems == "D")
-            | (ub_elems == "h")
-            | (ub_elems == "d")
-        )
-        if ub_h.any():
-            unbound_h_idx = unbound_idx[ub_h]
-    has_unbound_h = len(unbound_h_idx) > 0
-
-    term_hits = (
-        np.flatnonzero(np.isin(template.atom_name, all_terminal_names))
-        if len(all_terminal_names)
-        else np.empty(0, dtype=np.intp)
+        bound[bond_arr[:, :2]] = True
+    unbound = np.flatnonzero(~bound)
+    unbound_h = (
+        unbound[_is_h_element(tpl.element[unbound])] if len(unbound) else unbound
     )
-    has_explicit_cat = EXPLICIT_TERMINI in template.get_annotation_categories()
-    if not len(term_hits) and not has_unbound_h and not has_explicit_cat:
+    term_hits = np.flatnonzero(np.isin(tpl.atom_name, all_t)) if len(all_t) else ()
+    has_explicit = EXPLICIT_TERMINI in tpl.get_annotation_categories()
+    if not len(term_hits) and not len(unbound_h) and not has_explicit:
         return structure
-
-    term_res_set = (
-        set((np.searchsorted(bounds, term_hits, side="right") - 1).tolist())
-        if len(term_hits)
-        else set()
-    )
-    ub_by_res: dict[int, list[int]] = {}
-    if has_unbound_h:
-        ub_res = (np.searchsorted(bounds, unbound_h_idx, side="right") - 1).tolist()
-        for r_idx, a_idx in zip(ub_res, unbound_h_idx.tolist()):
-            ub_by_res.setdefault(r_idx, []).append(a_idx)
-
-    aname_list = template.atom_name.tolist()
-    elem_list = template.element.tolist()
-    rname_list = template.res_name[bounds[:-1]].tolist()
-    bounds_list = bounds.tolist()
-
-    work = []
-    any_term = False
-    for r in sorted(term_res_set | ub_by_res.keys()):
-        begin, end = bounds_list[r], bounds_list[r + 1]
-        res_name = rname_list[r]
-        component = residue_aliases.get(res_name, res_name)
-        has_term = False
-        if r in term_res_set:
-            term_names = terminal_by_comp.get(component)
-            if term_names:
-                for i in range(begin, end):
-                    if aname_list[i] in term_names:
-                        has_term = True
-                        break
+    term_res, ub_by_res = set(_res_of(bounds, term_hits)), {}
+    for r_i, a_i in zip(_res_of(bounds, unbound_h), unbound_h.tolist()):
+        ub_by_res.setdefault(r_i, []).append(a_i)
+    aname, elem = tpl.atom_name.tolist(), tpl.element.tolist()
+    rname, b_list = tpl.res_name[bounds[:-1]].tolist(), bounds.tolist()
+    work, term_mask = [], np.zeros(n_atoms, dtype=bool)
+    for r in sorted(term_res | ub_by_res.keys()):
+        begin, end = b_list[r], b_list[r + 1]
+        comp = res_aliases.get(rname[r], rname[r])
+        tn = t_by_c.get(comp) if r in term_res else None
+        has_term = bool(tn and any(aname[i] in tn for i in range(begin, end)))
         ub_list = ub_by_res.get(r)
         if has_term or ub_list:
-            work.append((begin, end, component, has_term, ub_list))
-            if has_term:
-                any_term = True
-
-    if not work and not has_explicit_cat:
-        return structure
-
-    flags = np.zeros(n_atoms, dtype=np.uint8)
-    added_bonds = []
-    adj: dict[int, list[tuple[int, int]]] = {}
-    if any_term and len(bond_arr):
-        term_mask = np.zeros(n_atoms, dtype=bool)
-        for begin, end, _, has_term, _ in work:
+            work.append((begin, end, comp, has_term, ub_list))
             if has_term:
                 term_mask[begin:end] = True
-        keep = term_mask[bond_arr[:, 0]] | term_mask[bond_arr[:, 1]]
-        for a, b, bt in bond_arr[keep].tolist():
-            if term_mask[a]:
-                adj.setdefault(a, []).append((b, bt))
-            if term_mask[b]:
-                adj.setdefault(b, []).append((a, bt))
-
-    inferred_nbrs: dict[int, list[int]] = {}
-    if has_unbound_h and _custom_bond_dict(template):
-        unbound_h_set = set(unbound_h_idx.tolist())
-        inf_arr = _inferred_residue_bonds(template).as_array()
-        if len(inf_arr):
-            ub_mask = np.zeros(n_atoms, dtype=bool)
-            ub_mask[unbound_h_idx] = True
-            hit = ub_mask[inf_arr[:, 0]] | ub_mask[inf_arr[:, 1]]
-            for a, b, _ in inf_arr[hit].tolist():
-                if a in unbound_h_set:
-                    inferred_nbrs.setdefault(a, []).append(b)
-                if b in unbound_h_set:
-                    inferred_nbrs.setdefault(b, []).append(a)
-
-    coord_arr = template.coord
-    coord_type = int(struc.BondType.COORDINATION)
-    single_bond = struc.BondType.SINGLE
-
-    for begin, end, component, has_term, ub_list in work:
-        atoms = {aname_list[i]: i for i in range(begin, end)}
-        c_elems = elems_by_comp.get(component, {})
-        if not has_term:
-            c_h_par = single_h_parent.get(component)
-            if len(atoms) < end - begin:
-                ub_set = set(ub_list)
-                iter_ub = [idx for idx in atoms.values() if idx in ub_set]
-            else:
-                iter_ub = ub_list
-            for index in iter_ub:
-                name = aname_list[index]
-                if inferred_nbrs and index in inferred_nbrs:
-                    if "H" not in c_elems.get(name, ()):
-                        continue
-                    nbrs = inferred_nbrs[index]
-                    if len(nbrs) == 1:
-                        nb = nbrs[0]
-                        if (
-                            begin <= nb < end
-                            and atoms.get(aname_list[nb]) == nb
-                            and elem_list[nb].upper() in c_elems.get(aname_list[nb], ())
-                        ):
-                            added_bonds.append((index, nb, single_bond))
-                elif c_h_par is not None:
-                    pname = c_h_par.get(name)
-                    if pname is not None:
-                        cand = atoms.get(pname)
-                        if cand is not None and elem_list[cand].upper() in c_elems.get(
-                            pname, ()
-                        ):
-                            added_bonds.append((index, cand, single_bond))
-            continue
-
+    if not work and not has_explicit:
+        return structure
+    flags, added_bonds, inferred = np.zeros(n_atoms, dtype=np.uint8), [], {}
+    adj = (
+        _masked_adjacency(bond_arr, term_mask, with_type=True)
+        if term_mask.any()
+        else {}
+    )
+    if len(unbound_h) and _custom_bond_dict(tpl):
+        ub_mask = np.zeros(n_atoms, dtype=bool)
+        ub_mask[unbound_h] = True
+        inferred = _masked_adjacency(_inferred_residue_bonds(tpl).as_array(), ub_mask)
+    coord_t, single_b = int(struc.BondType.COORDINATION), struc.BondType.SINGLE
+    for begin, end, comp, has_term, ub_list in work:
+        atoms = {aname[i]: i for i in range(begin, end)}
+        c_elems = e_by_c.get(comp, {})
         ub_set = set(ub_list) if ub_list else ()
-        local_resolved = np.isfinite(coord_arr[begin:end]).all(axis=-1).tolist()
-        stated = 0
-        valid_parents = {
-            i for n, i in atoms.items() if elem_list[i].upper() in c_elems.get(n, ())
-        }
-        for name, index in atoms.items():
-            raw_kind = elem_list[index].upper()
-            kind = "H" if raw_kind == "D" else raw_kind
-            terminal = terminal_atoms.get((component, name), 0)
-            is_unbound = index in ub_set
-            if not terminal and not is_unbound:
-                continue
-            if kind not in c_elems.get(name, ()):
-                continue
-            candidates = parents.get((component, name), ())
-            expected = {atoms[n] for n in candidates if n in atoms} & valid_parents
-            if is_unbound:
-                neighbors = inferred_nbrs.get(index, [])
-                if not neighbors and len(candidates) == 1:
-                    neighbors = list(expected)
-                if len(neighbors) == 1 and neighbors[0] in valid_parents:
-                    added_bonds.append((index, neighbors[0], single_bond))
-            else:
-                neighbors = [
-                    nb
-                    for nb, bt in adj.get(index, ())
-                    if bt != coord_type and elem_list[nb].upper() not in _METAL_SET
-                ]
-            if kind != "H":
-                neighbors = [n for n in neighbors if elem_list[n] not in _H_SYMBOLS]
-            if local_resolved[index - begin] and set(neighbors) <= expected:
-                stated |= terminal
-        flags[begin:end] = stated
-        if stated:
-            for side in (1, 2):
-                parent = atoms.get(ports.get((component, side)))
-                if not stated & side or parent is None:
+        if not has_term:
+            it = (
+                ub_list
+                if len(atoms) == end - begin
+                else [i for i in atoms.values() if i in ub_set]
+            )
+            for idx in it:
+                name = aname[idx]
+                if "H" not in c_elems.get(name, ()):
                     continue
-                for neighbor, kind in adj.get(parent, ()):
+                if idx in inferred:
+                    nbrs = inferred[idx]
+                    if len(nbrs) != 1:
+                        continue
+                    nb = nbrs[0]
+                    pn = aname[nb]
+                    if not (begin <= nb < end and atoms.get(pn) == nb):
+                        continue
+                else:
+                    cands = parents.get((comp, name), ())
                     if (
-                        not begin <= neighbor < end
-                        and kind != coord_type
-                        and elem_list[neighbor].upper() not in _NONCOVALENT_NEIGHBORS
+                        len(cands) != 1
+                        or (nb := atoms.get(pn := next(iter(cands)))) is None
                     ):
-                        raise ValueError(
-                            "Stated terminus conflicts with a covalent connection: "
-                            f"{template.chain_id[parent]}:{template.res_id[parent]}:"
-                            f"{component}/{aname_list[parent]} -- "
-                            f"{template.chain_id[neighbor]}:{template.res_id[neighbor]}:"
-                            f"{template.res_name[neighbor]}/{aname_list[neighbor]}"
-                        )
-    if not added_bonds and not flags.any() and not has_explicit_cat:
+                        continue
+                if elem[nb].upper() in c_elems.get(pn, ()):
+                    added_bonds.append((idx, nb, single_b))
+            continue
+        local_ok = np.isfinite(tpl.coord[begin:end]).all(-1).tolist()
+        valid_p = {i for n, i in atoms.items() if elem[i].upper() in c_elems.get(n, ())}
+        stated = 0
+        for name, idx in atoms.items():
+            raw = elem[idx].upper()
+            kind = "H" if raw == "D" else raw
+            terminal = term_atoms.get((comp, name), 0)
+            is_ub = idx in ub_set
+            if (not terminal and not is_ub) or kind not in c_elems.get(name, ()):
+                continue
+            cands = parents.get((comp, name), ())
+            expected = {atoms[n] for n in cands if n in atoms} & valid_p
+            if is_ub:
+                nbrs = inferred.get(idx, [])
+                if not nbrs and len(cands) == 1:
+                    nbrs = list(expected)
+                if len(nbrs) == 1 and nbrs[0] in valid_p:
+                    added_bonds.append((idx, nbrs[0], single_b))
+            else:
+                nbrs = [n for n, t in adj.get(idx, ()) if t != coord_t]
+                nbrs = [n for n in nbrs if elem[n].upper() not in _METAL_SET]
+            if kind != "H":
+                nbrs = [n for n in nbrs if elem[n] not in _H_SYMBOLS]
+            if local_ok[idx - begin] and set(nbrs) <= expected:
+                stated |= terminal
+        if has_term:
+            flags[begin:end] = stated
+            _check_conflicts(tpl, adj, ports, atoms, begin, end, comp, stated, coord_t)
+    if not added_bonds and not flags.any() and not has_explicit:
         return structure
     result = structure.copy()
     if added_bonds:
-        result.bonds = source_bonds.merge(
-            struc.BondList(n_atoms, np.asarray(added_bonds))
-        )
-    elif bonds is None and template.bonds is None:
+        add_bl = struc.BondList(n_atoms, np.asarray(added_bonds))
+        result.bonds = source_bonds.merge(add_bl)
+    elif bonds is None and tpl.bonds is None:
         result.bonds = source_bonds
     result.set_annotation(EXPLICIT_TERMINI, flags)
     return result

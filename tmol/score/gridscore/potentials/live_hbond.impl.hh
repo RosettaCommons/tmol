@@ -14,19 +14,13 @@ namespace score {
 namespace gridscore {
 namespace potentials {
 
-namespace live_hbond_detail {
-
 template <
-    bool NeedGrad,
     template <tmol::Device> class DeviceOps,
     tmol::Device D,
     typename Real,
-    typename Int>
-std::conditional_t<
-    NeedGrad,
-    std::tuple<TPack<Real, 1, D>, TPack<HBVec<Real, 3>, 2, D>>,
-    TPack<Real, 1, D>>
-forward_impl(
+    typename Int,
+    bool NeedGrad>
+auto LiveHBondDispatch<DeviceOps, D, Real, Int, NeedGrad>::forward(
     ContextManager& mgr,
     TView<HBVec<Real, 3>, 2, D> ligand_coords,
     TView<Int, 3, D> ligand_donor_atoms,
@@ -45,7 +39,11 @@ forward_impl(
     TView<Int, 1, D> receptor_acceptor_cell_indices,
     TView<hbond::potentials::HBondPairParams<Real>, 2, D> pair_params,
     TView<hbond::potentials::HBondPolynomials<double>, 2, D> pair_polynomials,
-    TView<hbond::potentials::HBondGlobalParams<Real>, 1, D> global_params) {
+    TView<hbond::potentials::HBondGlobalParams<Real>, 1, D> global_params)
+    -> std::conditional_t<
+        NeedGrad,
+        std::tuple<TPack<Real, 1, D>, TPack<HBVec<Real, 3>, 2, D>>,
+        TPack<Real, 1, D>> {
   using hbond::potentials::hbond_score;
 
   int const n_poses = ligand_coords.size(0);
@@ -247,104 +245,6 @@ forward_impl(
   } else {
     return energies_t;
   }
-}
-
-}  // namespace live_hbond_detail
-
-template <
-    template <tmol::Device> class DeviceOps,
-    tmol::Device D,
-    typename Real,
-    typename Int>
-auto LiveHBondDispatch<DeviceOps, D, Real, Int>::forward(
-    ContextManager& mgr,
-    TView<HBVec<Real, 3>, 2, D> ligand_coords,
-    TView<Int, 3, D> ligand_donor_atoms,
-    TView<Int, 2, D> ligand_donor_types,
-    TView<Int, 3, D> ligand_acceptor_atoms,
-    TView<Int, 2, D> ligand_acceptor_types,
-    TView<HBVec<Real, 3>, 2, D> receptor_donors,
-    TView<Int, 1, D> receptor_donor_types,
-    TView<HBVec<Real, 3>, 2, D> receptor_acceptors,
-    TView<Int, 1, D> receptor_acceptor_types,
-    TView<Real, 1, D> cell_origin,
-    TView<Int, 1, D> cell_dims,
-    TView<Int, 1, D> receptor_donor_cell_offsets,
-    TView<Int, 1, D> receptor_donor_cell_indices,
-    TView<Int, 1, D> receptor_acceptor_cell_offsets,
-    TView<Int, 1, D> receptor_acceptor_cell_indices,
-    TView<hbond::potentials::HBondPairParams<Real>, 2, D> pair_params,
-    TView<hbond::potentials::HBondPolynomials<double>, 2, D> pair_polynomials,
-    TView<hbond::potentials::HBondGlobalParams<Real>, 1, D> global_params)
-    -> std::tuple<TPack<Real, 1, D>, TPack<HBVec<Real, 3>, 2, D>> {
-  return live_hbond_detail::forward_impl<true, DeviceOps, D, Real, Int>(
-      mgr,
-      ligand_coords,
-      ligand_donor_atoms,
-      ligand_donor_types,
-      ligand_acceptor_atoms,
-      ligand_acceptor_types,
-      receptor_donors,
-      receptor_donor_types,
-      receptor_acceptors,
-      receptor_acceptor_types,
-      cell_origin,
-      cell_dims,
-      receptor_donor_cell_offsets,
-      receptor_donor_cell_indices,
-      receptor_acceptor_cell_offsets,
-      receptor_acceptor_cell_indices,
-      pair_params,
-      pair_polynomials,
-      global_params);
-}
-
-template <
-    template <tmol::Device> class DeviceOps,
-    tmol::Device D,
-    typename Real,
-    typename Int>
-auto LiveHBondDispatch<DeviceOps, D, Real, Int>::forward_energy(
-    ContextManager& mgr,
-    TView<HBVec<Real, 3>, 2, D> ligand_coords,
-    TView<Int, 3, D> ligand_donor_atoms,
-    TView<Int, 2, D> ligand_donor_types,
-    TView<Int, 3, D> ligand_acceptor_atoms,
-    TView<Int, 2, D> ligand_acceptor_types,
-    TView<HBVec<Real, 3>, 2, D> receptor_donors,
-    TView<Int, 1, D> receptor_donor_types,
-    TView<HBVec<Real, 3>, 2, D> receptor_acceptors,
-    TView<Int, 1, D> receptor_acceptor_types,
-    TView<Real, 1, D> cell_origin,
-    TView<Int, 1, D> cell_dims,
-    TView<Int, 1, D> receptor_donor_cell_offsets,
-    TView<Int, 1, D> receptor_donor_cell_indices,
-    TView<Int, 1, D> receptor_acceptor_cell_offsets,
-    TView<Int, 1, D> receptor_acceptor_cell_indices,
-    TView<hbond::potentials::HBondPairParams<Real>, 2, D> pair_params,
-    TView<hbond::potentials::HBondPolynomials<double>, 2, D> pair_polynomials,
-    TView<hbond::potentials::HBondGlobalParams<Real>, 1, D> global_params)
-    -> TPack<Real, 1, D> {
-  return live_hbond_detail::forward_impl<false, DeviceOps, D, Real, Int>(
-      mgr,
-      ligand_coords,
-      ligand_donor_atoms,
-      ligand_donor_types,
-      ligand_acceptor_atoms,
-      ligand_acceptor_types,
-      receptor_donors,
-      receptor_donor_types,
-      receptor_acceptors,
-      receptor_acceptor_types,
-      cell_origin,
-      cell_dims,
-      receptor_donor_cell_offsets,
-      receptor_donor_cell_indices,
-      receptor_acceptor_cell_offsets,
-      receptor_acceptor_cell_indices,
-      pair_params,
-      pair_polynomials,
-      global_params);
 }
 
 }  // namespace potentials

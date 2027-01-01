@@ -2,23 +2,9 @@
 // PyTorch bridge.
 #include <tmol/backends/torch/torch_nb_ljlk_elec.hh>
 #include <tmol/backends/torch/torch_nb_lk_ball.hh>
+#include <tmol/backends/torch/torch_instantiations.hh>
 
-namespace tmol::torch_bridge {
-
-// Instantiate only the members defined in this translation unit.
-using NonbondedCpu = NonbondedDispatch<Device::CPU>;
-
-template decltype(NonbondedCpu::ljlk_elec_pose_fwd)
-    NonbondedDispatch<Device::CPU>::ljlk_elec_pose_fwd;
-template decltype(NonbondedCpu::ljlk_elec_weighted_rot)
-    NonbondedDispatch<Device::CPU>::ljlk_elec_weighted_rot;
-template decltype(NonbondedCpu::lk_ball_pose_fwd)
-    NonbondedDispatch<Device::CPU>::lk_ball_pose_fwd;
-template decltype(NonbondedCpu::lk_ball_pose_bwd)
-    NonbondedDispatch<Device::CPU>::lk_ball_pose_bwd;
-template decltype(NonbondedCpu::lk_ball_rot_fwd)
-    NonbondedDispatch<Device::CPU>::lk_ball_rot_fwd;
-template decltype(NonbondedCpu::lk_ball_rot_bwd)
-    NonbondedDispatch<Device::CPU>::lk_ball_rot_bwd;
-
-}  // namespace tmol::torch_bridge
+TMOL_NONBONDED(CPU, ljlk_elec_pose_fwd);
+TMOL_NONBONDED(CPU, ljlk_elec_weighted_rot);
+TMOL_NB_LK_BALL_POSE(CPU);
+TMOL_NB_LK_BALL_ROT(CPU);

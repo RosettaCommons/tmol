@@ -74,20 +74,15 @@ def _native_int32(value, name, ndim=1):
     return result
 
 
-def _parent_is_ordered(parent):
+def _validate_parent_tree(parent):
     n = len(parent)
     if not n:
         return True
-    if parent[0] != 0:
-        return False
     p = parent[1:]
-    return bool(np.all((p >= 0) & (p < np.arange(1, n, dtype=np.int32))))
-
-
-def _validate_parent_tree(parent):
-    if _parent_is_ordered(parent):
+    if parent[0] == 0 and bool(
+        np.all((p >= 0) & (p < np.arange(1, n, dtype=np.int32)))
+    ):
         return True
-    n = len(parent)
     if np.any(parent < 0) or np.any(parent >= n):
         raise ValueError(f"parent contains an index outside [0, {n})")
     if parent[0] != 0:
@@ -113,34 +108,24 @@ def _validate_parent_tree(parent):
 
 
 def prepare_kinematic_forest(parent, frame_x, frame_y, frame_z, doftype):
-    """Validate and snapshot indices for the shared native kinematic kernels.
-
-    Nonempty forests include a virtual root at index zero. Every other node
-    reaches that root through an acyclic parent chain; parents need not precede
-    children in storage. Frames address the same coordinate array. Coordinate
-    geometry and scan ordering are separate from these index invariants.
-    """
-    arrays = {}
-    for name, value in (
-        ("parent", parent),
-        ("frame_x", frame_x),
-        ("frame_y", frame_y),
-        ("frame_z", frame_z),
-        ("doftype", doftype),
-    ):
-        arrays[name] = _native_int32(value, name)
+    """Validate and snapshot indices for the shared native kinematic kernels."""
+    names = ("parent", "frame_x", "frame_y", "frame_z", "doftype")
+    arrays = {
+        name: _native_int32(val, name)
+        for name, val in zip(names, (parent, frame_x, frame_y, frame_z, doftype))
+    }
     n = len(arrays["parent"])
-    if any(len(value) != n for value in arrays.values()):
+    if any(len(v) != n for v in arrays.values()):
         raise ValueError("kinematic forest arrays must have the same length")
-    for name in ("parent", "frame_x", "frame_y", "frame_z"):
-        array = arrays[name]
-        if np.any(array < 0) or np.any(array >= n):
+    for name in names[:4]:
+        arr = arrays[name]
+        if np.any(arr < 0) or np.any(arr >= n):
             raise ValueError(f"{name} contains an index outside [0, {n})")
     kinds = arrays["doftype"]
     if np.any((kinds < NodeType.root) | (kinds > NodeType.bond)):
         raise ValueError("doftype must be root (0), jump (1), or bond (2)")
     if n:
-        if any(value[0] != 0 for value in arrays.values()):
+        if any(v[0] != 0 for v in arrays.values()):
             raise ValueError("node zero must be the virtual root with zero indices")
         if np.any(kinds[1:] == NodeType.root):
             raise ValueError("only node zero may have root doftype")

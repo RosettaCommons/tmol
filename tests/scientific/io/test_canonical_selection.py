@@ -8,7 +8,6 @@ import pytest
 from tmol_core.io.canonical_ordering import histidine_atom_indices
 from tmol_core.runtime import to_numpy
 
-# 5T0Y, chain L, residue 209, with hydrogens added by Reduce.
 _HIS = {
     "N": (-100.575, 9.344, 3.020),
     "CA": (-100.536, 9.519, 1.572),
@@ -29,6 +28,59 @@ _HIS = {
     "HE1": (-96.263, 12.649, 1.512),
     "HE2": (-95.990, 11.326, 3.453),
 }
+
+_CYS_COORDS = [
+    [
+        [-60.489, -22.492, -9.505],
+        [-60.175, -22.416, -8.082],
+        [-58.707, -22.056, -7.882],
+        [-57.818, -22.854, -8.180],
+        [-60.494, -23.741, -7.387],
+        [-60.229, -23.740, -5.597],
+        [-59.879, -22.870, -9.979],
+        [-60.724, -21.722, -7.685],
+        [-61.420, -23.970, -7.564],
+        [-59.948, -24.439, -7.782],
+    ],
+    [
+        [-64.451, -25.696, -3.612],
+        [-63.153, -26.354, -3.688],
+        [-62.485, -26.357, -2.317],
+        [-62.596, -25.392, -1.561],
+        [-62.254, -25.670, -4.721],
+        [-61.805, -23.962, -4.330],
+        [-64.416, -24.837, -3.620],
+        [-63.291, -27.272, -3.971],
+        [-61.441, -26.190, -4.817],
+        [-62.703, -25.684, -5.581],
+    ],
+    [
+        [-73.572, -35.750, 16.917],
+        [-73.371, -36.324, 15.590],
+        [-73.263, -37.844, 15.674],
+        [-72.168, -38.391, 15.810],
+        [-72.119, -35.735, 14.933],
+        [-71.884, -36.185, 13.193],
+        [-73.206, -36.198, 17.554],
+        [-74.140, -36.101, 15.042],
+        [-72.159, -34.768, 15.001],
+        [-71.341, -36.022, 15.435],
+    ],
+    [
+        [-71.413, -31.922, 10.130],
+        [-70.357, -32.833, 10.549],
+        [-70.083, -33.823, 9.420],
+        [-71.011, -34.345, 8.800],
+        [-70.729, -33.562, 11.846],
+        [-72.042, -34.800, 11.712],
+        [-72.142, -32.309, 9.887],
+        [-69.552, -32.324, 10.734],
+        [-69.933, -33.996, 12.191],
+        [-70.999, -32.900, 12.502],
+    ],
+]
+
+_PAIRS = [(0, 22, 87), (0, 133, 193), (0, 213, 435), (0, 235, 309), (0, 359, 415)]
 
 
 def _histidine(backend, co, coords, present):
@@ -52,7 +104,6 @@ def _histidine(backend, co, coords, present):
         present,
         backend.array(histidine_atom_indices(co.his_inds)),
     )
-    # The coordinate adapter consumes the remapping and omits the decision codes.
     _, _, state = histidine_state(*args)
     return read_i64(state), *histidine_coordinates(*args)
 
@@ -83,7 +134,6 @@ def test_resolve_his(backend, canonical_defaults, proton, aliases, resolution, v
     state, variants, resolved, mask = _histidine(
         backend, co, backend.array(coords), backend.array(present)
     )
-    # Native state numbers follow HisTautomerResolution in params_types.hh.
     states = {"HD1": 1, "HE2": 2, "NH_is_ND1": 3, "NN_is_ND1": 4}
     if backend.framework == "torch":
         from tmol.io.details import _canonical_details as his
@@ -99,8 +149,7 @@ def test_resolve_his(backend, canonical_defaults, proton, aliases, resolution, v
         )
     np.testing.assert_equal(to_numpy(state), np.array([[states[resolution]]], np.int32))
     np.testing.assert_equal(to_numpy(variants), np.array([[variant]], np.int32))
-    expected = coords.copy()
-    expected_mask = present.copy()
+    expected, expected_mask = coords.copy(), present.copy()
     for name, supplied in aliases.items():
         expected[0, 0, index(name)] = coords[0, 0, index(supplied)]
         expected_mask[0, 0, index(name)] = True
@@ -139,58 +188,11 @@ def test_find_disulfide_pairs(backend, canonical_defaults):
     )
     coords = np.zeros((1, 4, co.max_n_canonical_atoms, 3), np.float32)
     types = np.full((1, 4), co.cys_inds.cys_co_aa_inds[0], np.int32)
-    names = "N CA C O CB SG H HA HB2 HB3".split()
-    slots = [co.restypes_ordered_atom_names["CYS"].index(name) for name in names]
-    coords[0][:, slots] = [
-        [
-            [-60.489, -22.492, -9.505],
-            [-60.175, -22.416, -8.082],
-            [-58.707, -22.056, -7.882],
-            [-57.818, -22.854, -8.180],
-            [-60.494, -23.741, -7.387],
-            [-60.229, -23.740, -5.597],
-            [-59.879, -22.870, -9.979],
-            [-60.724, -21.722, -7.685],
-            [-61.420, -23.970, -7.564],
-            [-59.948, -24.439, -7.782],
-        ],
-        [
-            [-64.451, -25.696, -3.612],
-            [-63.153, -26.354, -3.688],
-            [-62.485, -26.357, -2.317],
-            [-62.596, -25.392, -1.561],
-            [-62.254, -25.670, -4.721],
-            [-61.805, -23.962, -4.330],
-            [-64.416, -24.837, -3.620],
-            [-63.291, -27.272, -3.971],
-            [-61.441, -26.190, -4.817],
-            [-62.703, -25.684, -5.581],
-        ],
-        [
-            [-73.572, -35.750, 16.917],
-            [-73.371, -36.324, 15.590],
-            [-73.263, -37.844, 15.674],
-            [-72.168, -38.391, 15.810],
-            [-72.119, -35.735, 14.933],
-            [-71.884, -36.185, 13.193],
-            [-73.206, -36.198, 17.554],
-            [-74.140, -36.101, 15.042],
-            [-72.159, -34.768, 15.001],
-            [-71.341, -36.022, 15.435],
-        ],
-        [
-            [-71.413, -31.922, 10.130],
-            [-70.357, -32.833, 10.549],
-            [-70.083, -33.823, 9.420],
-            [-71.011, -34.345, 8.800],
-            [-70.729, -33.562, 11.846],
-            [-72.042, -34.800, 11.712],
-            [-72.142, -32.309, 9.887],
-            [-69.552, -32.324, 10.734],
-            [-69.933, -33.996, 12.191],
-            [-70.999, -32.900, 12.502],
-        ],
+    slots = [
+        co.restypes_ordered_atom_names["CYS"].index(name)
+        for name in "N CA C O CB SG H HA HB2 HB3".split()
     ]
+    coords[0][:, slots] = _CYS_COORDS
     if backend.framework == "torch":
         types, coords = backend.array(types), backend.array(coords)
     found, variants = _disulfides(backend, context, types, coords)
@@ -198,8 +200,13 @@ def test_find_disulfide_pairs(backend, canonical_defaults):
     np.testing.assert_equal(to_numpy(variants), np.ones((1, 4), np.int32))
 
 
-# Two intra-chain disulfides per chain and one between chains.
-_PAIRS = [(0, 22, 87), (0, 133, 193), (0, 213, 435), (0, 235, 309), (0, 359, 415)]
+def test_find_disulf_w_no_cys(backend, ubq_pdb):
+    fields, ubq_ctx = backend.canonical_pdb_input(ubq_pdb)
+    pairs, _ = _disulfides(backend, ubq_ctx, fields["res_types"], fields["coords"])
+    assert pairs.shape == (0, 3)
+    assert to_numpy(pairs).dtype == (
+        np.int64 if backend.framework == "torch" else np.int32
+    )
 
 
 @pytest.mark.parametrize(
@@ -239,18 +246,7 @@ def test_find_disulf(backend, pertuzumab_pdb, provided, search, expected):
     np.testing.assert_equal(to_numpy(variants), expected_variants)
 
 
-def test_find_disulf_w_no_cys(backend, ubq_pdb):
-    fields, context = backend.canonical_pdb_input(ubq_pdb)
-    pairs, _ = _disulfides(backend, context, fields["res_types"], fields["coords"])
-    assert pairs.shape == (0, 3)
-    assert to_numpy(pairs).dtype == (
-        np.int64 if backend.framework == "torch" else np.int32
-    )
-
-
-@pytest.fixture
-def polymer():
-    # A three-residue polymer followed by a ligand and padding in each pose.
+def _make_polymer():
     chains = np.array([[0, 0, 0, 0, -1]] * 2, np.int32)
     types = np.array([[0, 0, 0, 1, -1]] * 2, np.int32)
     coords = np.full((2, 5, 2, 3), np.nan, np.float32)
@@ -293,25 +289,12 @@ def _assert_closures(backend, result):
         np.testing.assert_array_equal(result, np.array(expected, np.int32), strict=True)
 
 
-def test_closes_each_polymer_before_trailing_ligand(backend, polymer):
-    _assert_closures(backend, _closures(backend, polymer))
+def test_closes_each_polymer_before_trailing_ligand(backend):
+    _assert_closures(backend, _closures(backend, _make_polymer()))
 
 
-@pytest.mark.parametrize("change", ["nan", "far", "different_chain", "single"])
-def test_does_not_infer_invalid_closures(change, backend, polymer):
-    chains, types, coords = polymer
-    if change == "nan":
-        coords[:, 2, 1] = np.nan
-    elif change == "far":
-        coords[:, 2, 1] = 10
-    elif change == "different_chain":
-        chains[:, 2] = 1
-    else:
-        types[:, 1:3] = 1
-    assert _closures(backend, polymer).shape == (0, 3)
-
-
-def test_explicit_rows_survive_disable_and_are_not_duplicated(backend, polymer):
+def test_explicit_rows_survive_disable_and_are_not_duplicated(backend):
+    polymer = _make_polymer()
     explicit = np.array([[0, 2, 0]], np.int64)
     if backend.framework == "torch":
         explicit = backend.array(explicit)
@@ -323,6 +306,20 @@ def test_explicit_rows_survive_disable_and_are_not_duplicated(backend, polymer):
     _assert_closures(backend, _closures(backend, polymer, explicit))
 
 
-def test_empty_batch(backend, polymer):
-    empty = tuple(field[:, :0] for field in polymer)
+def test_empty_batch(backend):
+    empty = tuple(field[:, :0] for field in _make_polymer())
     assert _closures(backend, empty).shape == (0, 3)
+
+
+@pytest.mark.parametrize("change", ["nan", "far", "different_chain", "single"])
+def test_does_not_infer_invalid_closures(change, backend):
+    chains, types, coords = _make_polymer()
+    if change == "nan":
+        coords[:, 2, 1] = np.nan
+    elif change == "far":
+        coords[:, 2, 1] = 10
+    elif change == "different_chain":
+        chains[:, 2] = 1
+    else:
+        types[:, 1:3] = 1
+    assert _closures(backend, (chains, types, coords)).shape == (0, 3)

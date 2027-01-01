@@ -1,6 +1,9 @@
 #pragma once
 
+#include <tmol/utility/portable/qualifiers.hh>
+
 #if !TMOL_PORTABLE_METAL
+#include <stdexcept>
 #include <type_traits>
 #endif
 
@@ -510,56 +513,27 @@ struct hbond_score {
       TMOL_DEVICE_REF(HBondPairParams<Real> const) pair_params,
       TMOL_DEVICE_REF(HBondPolynomials<PolyReal> const) polynomials,
       HBondGlobalParams<Real> global_params) -> Real {
-    Real E = Real(0);
-
-    // A-H Distance Component
-    E += AH_dist_V(A, H, polynomials.AHdist_poly);
-
-    // AHD Angle Component
-    E += AHD_angle_V(A, H, D, polynomials.cosAHD_poly);
-
-    // BAH Angle Component
-    E += BAH_angle_V(
-        B,
-        B0,
-        A,
+    return V_lazy(
+        [=] { return D; },
         H,
-        int(pair_params.acceptor_hybridization),
-        polynomials.cosBAH_poly,
-        global_params.hb_sp3_softmax_fade);
-
-    // B0BAH Chi Component
-    E += B0BAH_chi_V(
-        B0,
-        B,
         A,
-        H,
-        int(pair_params.acceptor_hybridization),
-        global_params.hb_sp2_BAH180_rise,
-        global_params.hb_sp2_range_span,
-        global_params.hb_sp2_outer_width);
-
-    // Donor/Acceptor Weighting
-    float const ad_weight =
-        pair_params.acceptor_weight * pair_params.donor_weight;
-
-    E *= ad_weight;
-
-    // Truncate and Fade [-0.1,0.1] to [-0.1,0.0]
-    if (E > Real(0.1)) {
-      E = Real(0);
-
-    } else if (E > Real(-0.1)) {
-      E = (Real(-0.025) + Real(0.5) * E - Real(2.5) * E * E);
-    }
-
-    return E;
+        [=] { return B; },
+        [=] { return B0; },
+        pair_params,
+        polynomials,
+        global_params);
   }
+
+ private:
+  // Retain only the two scalars needed again by the surviving gradient path.
+  struct AngularTerms {
+    Real first, second;  // sp2: BAH and B0BAH. sp3: softmax numerators.
+  };
 
   // Lazy-load energy evaluation: keeps only H, A and at most one auxiliary
   // coordinate vector (D or B/B0) live at a time.
   template <typename PolyReal, typename LoadD, typename LoadB, typename LoadB0>
-  static def V_lazy(
+  static def raw_energy(
       LoadD load_D,
       Real3 H,
       Real3 A,
@@ -567,7 +541,8 @@ struct hbond_score {
       LoadB0 load_B0,
       TMOL_DEVICE_REF(HBondPairParams<Real> const) pair_params,
       TMOL_DEVICE_REF(HBondPolynomials<PolyReal> const) polynomials,
-      HBondGlobalParams<Real> global_params) -> Real {
+      HBondGlobalParams<Real> global_params,
+      TMOL_THREAD AngularTerms& terms) -> Real {
     Real E = AH_dist_V(A, H, polynomials.AHdist_poly);
     E += AHD_angle_V(A, H, load_D(), polynomials.cosAHD_poly);
     int const hyb = int(pair_params.acceptor_hybridization);
@@ -576,6 +551,7 @@ struct hbond_score {
       E += _BAH_angle_base_form_V(B, A, H, polynomials.cosBAH_poly);
       Real const BAH = pt_interior_angle<Real>::V(B, A, H);
       Real const B0BAH = dihedral_angle<Real>::V(load_B0(), B, A, H);
+      terms = {BAH, B0BAH};
       E += sp2chi_energy_V(
           BAH,
           B0BAH,
@@ -592,15 +568,38 @@ struct hbond_score {
       Real const PxH = _BAH_angle_base_form_V(B, A, H, polynomials.cosBAH_poly);
       Real const PxH0 =
           _BAH_angle_base_form_V(load_B0(), A, H, polynomials.cosBAH_poly);
-      E += log(exp(PxH * fade) + exp(PxH0 * fade)) / fade;
+      terms = {exp(PxH * fade), exp(PxH0 * fade)};
+      E += log(terms.first + terms.second) / fade;
     } else {
 #if !defined(__CUDACC__) && !TMOL_PORTABLE_METAL
       throw std::runtime_error("Invalid acceptor_hybridization.");
 #endif
     }
-    float const ad_weight =
-        pair_params.acceptor_weight * pair_params.donor_weight;
-    E *= ad_weight;
+    return E * float(pair_params.acceptor_weight * pair_params.donor_weight);
+  }
+
+ public:
+  template <typename PolyReal, typename LoadD, typename LoadB, typename LoadB0>
+  static def V_lazy(
+      LoadD load_D,
+      Real3 H,
+      Real3 A,
+      LoadB load_B,
+      LoadB0 load_B0,
+      TMOL_DEVICE_REF(HBondPairParams<Real> const) pair_params,
+      TMOL_DEVICE_REF(HBondPolynomials<PolyReal> const) polynomials,
+      HBondGlobalParams<Real> global_params) -> Real {
+    AngularTerms terms{};
+    Real const E = raw_energy(
+        load_D,
+        H,
+        A,
+        load_B,
+        load_B0,
+        pair_params,
+        polynomials,
+        global_params,
+        terms);
     if (E > Real(0.1)) {
       return Real(0);
     } else if (E > Real(-0.1)) {
@@ -629,42 +628,19 @@ struct hbond_score {
       HBondGlobalParams<Real> global_params,
       Emit emit) -> Real {
     int const hyb = int(pair_params.acceptor_hybridization);
-    Real E = AH_dist_V(A, H, polynomials.AHdist_poly);
-    E += AHD_angle_V(A, H, load_D(), polynomials.cosAHD_poly);
-    {
-      Real3 const B = load_B();
-      if (hyb == AcceptorHybridization::sp2) {
-        E += _BAH_angle_base_form_V(B, A, H, polynomials.cosBAH_poly);
-        Real const BAH = pt_interior_angle<Real>::V(B, A, H);
-        Real const B0BAH = dihedral_angle<Real>::V(load_B0(), B, A, H);
-        E += sp2chi_energy_V(
-            BAH,
-            B0BAH,
-            global_params.hb_sp2_BAH180_rise,
-            global_params.hb_sp2_range_span,
-            global_params.hb_sp2_outer_width);
-      } else if (hyb == AcceptorHybridization::ring) {
-        Real3 const Bm = (B + load_B0()) * Real(0.5);
-        E += _BAH_angle_base_form_V(Bm, A, H, polynomials.cosBAH_poly);
-      } else if (hyb == AcceptorHybridization::sp3) {
-        using tmol::portable::math::exp;
-        using tmol::portable::math::log;
-        Real const fade = global_params.hb_sp3_softmax_fade;
-        Real const PxH =
-            _BAH_angle_base_form_V(B, A, H, polynomials.cosBAH_poly);
-        Real const PxH0 =
-            _BAH_angle_base_form_V(load_B0(), A, H, polynomials.cosBAH_poly);
-        E += log(exp(PxH * fade) + exp(PxH0 * fade)) / fade;
-      } else {
-#if !defined(__CUDACC__) && !TMOL_PORTABLE_METAL
-        throw std::runtime_error("Invalid acceptor_hybridization.");
-#endif
-      }
-    }
-
+    AngularTerms terms{};
+    Real const E = raw_energy(
+        load_D,
+        H,
+        A,
+        load_B,
+        load_B0,
+        pair_params,
+        polynomials,
+        global_params,
+        terms);
     float const ad_weight =
         pair_params.acceptor_weight * pair_params.donor_weight;
-    E *= ad_weight;
     if (E > Real(0.1)) return Real(0);
 
     Real fade_deriv = Real(1);
@@ -703,13 +679,11 @@ struct hbond_score {
         dE_dH += get<3>(bah);
       }
       Real3 const B0 = load_B0();
-      Real const BAH = pt_interior_angle<Real>::V(B, A, H);
-      Real const B0BAH = dihedral_angle<Real>::V(B0, B, A, H);
       Real dE_dBAH, dE_dB0BAH;
       {
         auto const sp2 = sp2chi_energy_V_dV(
-            BAH,
-            B0BAH,
+            terms.first,
+            terms.second,
             global_params.hb_sp2_BAH180_rise,
             global_params.hb_sp2_range_span,
             global_params.hb_sp2_outer_width);
@@ -744,15 +718,9 @@ struct hbond_score {
       dE_dA += get<2>(bah);
       dE_dH += get<3>(bah);
     } else if (hyb == AcceptorHybridization::sp3) {
-      using tmol::portable::math::exp;
-      Real const fade = global_params.hb_sp3_softmax_fade;
       Real3 const B = load_B();
-      Real const PxH = _BAH_angle_base_form_V(B, A, H, polynomials.cosBAH_poly);
       Real3 const B0 = load_B0();
-      Real const PxH0 =
-          _BAH_angle_base_form_V(B0, A, H, polynomials.cosBAH_poly);
-      Real const e0 = exp(PxH * fade);
-      Real const e1 = exp(PxH0 * fade);
+      Real const e0 = terms.first, e1 = terms.second;
       Real const inv_sum = Real(1) / (e0 + e1);
       Real const w0 = e0 * inv_sum;
       Real const w1 = e1 * inv_sum;

@@ -12,16 +12,15 @@ from tmol.io.details._canonical_details import _translated
 
 from tmol_core.pose.pose_stack import PoseStack
 from tmol_core.scoring.tensor_leaf import (
-    metal_displacements_numpy,
     hydrogen_positions,
+    metal_displacements_numpy,
     place_context_frames,
     prepare_tensor_leaf_plan_numpy,
 )
 
 
 def _hydrogen_sqrt(squared: torch.Tensor) -> torch.Tensor:
-    # Some x86 vector kernels round float32 sqrt differently from XLA.
-    # Promote only the CPU square root, keeping the XYZ sum in its input dtype.
+    # Promote only CPU float32 sqrt to match XLA rounding.
     if squared.device.type == "cpu" and squared.dtype == torch.float32:
         return squared.double().sqrt().float()
     return squared.sqrt()
@@ -61,11 +60,7 @@ class _TensorLeafPlan:
         def run_probe(
             coords_np: np.ndarray, args_np: tuple[np.ndarray, ...]
         ) -> np.ndarray:
-            c_t = torch.from_numpy(coords_np).to(pose.device)
-            a_t = tuple(
-                torch.from_numpy(np.ascontiguousarray(x)).to(pose.device)
-                for x in args_np
-            )
+            c_t, a_t = _move_tensor_state((coords_np, args_np), pose.device)
             return _load_bridge().leaf_atoms(c_t, a_t).detach().cpu().numpy()
 
         return prepare_tensor_leaf_plan_numpy(pose, source, run_leaf_probe=run_probe)
@@ -79,15 +74,14 @@ class _TensorLeafPlan:
             or heavy.device != self.source.device
         ):
             raise ValueError("Heavy coordinates differ from the prepared layout")
+        bridge = _load_bridge()
         coords = heavy.new_full((*self.leaf_args[1].shape, 3), float("nan"))
         coords[0, self.source] = heavy
         place_context_frames(coords, self.terminal_frames, torch)
-        built = _load_bridge().leaf_atoms(coords, self.leaf_args)
+        built = bridge.leaf_atoms(coords, self.leaf_args)
         for kind, payload in self.post_leaf_steps:
             if kind == "icoor":
-                built = _load_bridge().leaf_atoms(
-                    built, [*payload, *self.leaf_args[2:]]
-                )
+                built = bridge.leaf_atoms(built, [*payload, *self.leaf_args[2:]])
             else:
                 place_context_frames(built, payload, torch)
         if self.hydrogen_frames:
@@ -97,8 +91,9 @@ class _TensorLeafPlan:
             built[pose, target] = xyz
         if self.metal_frames:
             anchors, centers, targets, sites = self.metal_frames
-            xyz = built[0, anchors].detach().cpu().numpy()
-            disp = metal_displacements_numpy(xyz, sites)
+            disp = metal_displacements_numpy(
+                built[0, anchors].detach().cpu().numpy(), sites
+            )
             built[0, targets] = _translated(
                 built[0, centers], disp, disp.dtype == np.float64
             )

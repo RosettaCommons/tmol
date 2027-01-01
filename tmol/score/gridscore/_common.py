@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, fields
 from functools import partial
 from typing import TYPE_CHECKING, Any, ClassVar, NamedTuple
@@ -11,28 +12,44 @@ import torch
 if TYPE_CHECKING:
     from ._movable import MovableAtoms
 
+_INT_DTYPES = (torch.uint8, torch.int8, torch.int16, torch.int32, torch.int64)
+
 
 def _cell_width_f64(cell_width: float, dtype: torch.dtype) -> float:
-    if dtype == torch.float32:
-        return float(torch.tensor(cell_width, dtype=torch.float32).item())
-    return float(cell_width)
+    return (
+        float(torch.tensor(cell_width, dtype=torch.float32).item())
+        if dtype == torch.float32
+        else float(cell_width)
+    )
+
+
+def _contiguous_on(device: torch.device, tensor: torch.Tensor) -> torch.Tensor:
+    return tensor.contiguous().to(device, non_blocking=device.type == "cuda")
+
+
+def _table_row_indices(
+    n_poses: int, rows: int, device: torch.device, msg: str
+) -> torch.Tensor:
+    if n_poses % rows:
+        raise ValueError(msg)
+    return torch.arange(n_poses, device=device) % rows
 
 
 def cell_grid(
     points: torch.Tensor, cell_width: float
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Return the cell-grid origin and dimensions covering ``points``."""
-    if points.shape[0] == 0:
+    if not points.shape[0]:
         return (
             torch.zeros(3, dtype=points.dtype, device=points.device),
             torch.ones(3, dtype=torch.int64, device=points.device),
         )
-    width = _cell_width_f64(cell_width, points.dtype)
-    pmin = points.amin(dim=0)
-    origin = (torch.floor(pmin.to(torch.float64) / width) * width).to(points.dtype)
-    origin = torch.minimum(origin, pmin)
-    extent = (points.amax(dim=0).to(torch.float64) - origin.to(torch.float64)) / width
-    return origin, extent.floor().long() + 1
+    w, pmin = _cell_width_f64(cell_width, points.dtype), points.amin(dim=0)
+    origin = torch.minimum(
+        (torch.floor(pmin.to(torch.float64) / w) * w).to(points.dtype), pmin
+    )
+    ext = (points.amax(dim=0).to(torch.float64) - origin.to(torch.float64)) / w
+    return origin, ext.floor().long() + 1
 
 
 def build_cell_list(
@@ -44,26 +61,34 @@ def build_cell_list(
     label: str = "receptor site",
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Return CSR ``(offsets, indices)`` binning ``anchors`` into a cell grid."""
-    n_cells = int(dims.prod())
-    if anchors.shape[0] == 0:
+    n_cells, dev = int(dims.prod()), anchors.device
+    if not anchors.shape[0]:
         return (
-            torch.zeros(n_cells + 1, dtype=torch.int64, device=anchors.device),
-            torch.empty(0, dtype=torch.int64, device=anchors.device),
+            torch.zeros(n_cells + 1, dtype=torch.int64, device=dev),
+            torch.empty(0, dtype=torch.int64, device=dev),
         )
-    width = _cell_width_f64(cell_width, anchors.dtype)
-    cells = torch.floor(
-        (anchors.to(torch.float64) - origin.to(torch.float64)) / width
-    ).to(torch.int64)
+    w = _cell_width_f64(cell_width, anchors.dtype)
+    cells = torch.floor((anchors.to(torch.float64) - origin.to(torch.float64)) / w).to(
+        torch.int64
+    )
     if bool(((cells < 0) | (cells >= dims)).any()):
         raise RuntimeError(f"{label} fell outside its cell structure")
     linear = (cells[:, 0] * dims[1] + cells[:, 1]) * dims[2] + cells[:, 2]
     sorted_cells, order = linear.sort(stable=True)
-    offsets = torch.searchsorted(
-        sorted_cells, torch.arange(n_cells + 1, device=anchors.device)
-    )
+    offsets = torch.searchsorted(sorted_cells, torch.arange(n_cells + 1, device=dev))
     if source_indices is not None:
         order = source_indices[order]
     return offsets.contiguous(), order.to(torch.int64).contiguous()
+
+
+def _receptor_cells(points, cutoff, *, label="receptor site", **groups):
+    origin, dims = cell_grid(points, cutoff)
+    cells = {"cell_origin": origin.contiguous(), "cell_dims": dims.contiguous()}
+    for name, (anchors, inds) in groups.items():
+        cells[f"{name}_cell_offsets"], cells[f"{name}_cell_indices"] = build_cell_list(
+            anchors, origin, dims, cutoff, inds, label
+        )
+    return cells
 
 
 def validate_ligand_coords(
@@ -72,37 +97,64 @@ def validate_ligand_coords(
     """Check the ligand batch shape before launching a live grid term."""
     if ligand_coords.ndim != 3 or ligand_coords.shape[-1] != 3:
         raise ValueError("ligand_coords must have shape [n_poses, n_atoms, 3]")
-    if ligand_coords.shape[0] == 0 or ligand_coords.shape[1] == 0:
+    if not ligand_coords.shape[0] or not ligand_coords.shape[1]:
         raise ValueError(f"live {label} scoring requires poses and ligand atoms")
     if ligand_coords.shape[1] != n_atoms:
         raise ValueError(f"ligand atom count does not match live {label} topology")
 
 
 class _AnalyticScore(torch.autograd.Function):
-    """Attach the Cartesian gradient returned by a grid or live scorer."""
-
     @staticmethod
     def forward(ctx, coords, value_and_grad):
-        energy, gradients = value_and_grad(coords)
-        ctx.save_for_backward(gradients)
+        energy, grads = value_and_grad(coords)
+        ctx.save_for_backward(grads)
         return energy
 
     @staticmethod
     def backward(ctx, grad_energy):
-        (gradients,) = ctx.saved_tensors
-        weights = grad_energy[..., None, None]
+        (grads,) = ctx.saved_tensors
+        w = grad_energy[..., None, None]
         if grad_energy.ndim == 1:
-            return gradients * weights, None
-        return torch.where(weights != 0, gradients * weights, 0.0).sum(1), None
+            return grads * w, None
+        return torch.where(w != 0, grads * w, 0.0).sum(1), None
+
+
+def _live_operator(kernel, field_names: tuple[str, ...], *, with_cell_list=False):
+    if with_cell_list:
+
+        def op(data, ligand_coords, *, use_cell_list=True):
+            return kernel(
+                ligand_coords.contiguous(),
+                *[getattr(data, n) for n in field_names],
+                use_cell_list,
+            )
+
+        return op
+
+    def op(data, ligand_coords):
+        return kernel(
+            ligand_coords.contiguous(), *[getattr(data, n) for n in field_names]
+        )
+
+    return op
 
 
 def live_energy(op, data, coords, label, *, energy_op=None):
     validate_ligand_coords(coords, data.n_ligand_atoms, label)
     if torch.is_grad_enabled() and coords.requires_grad:
         return _AnalyticScore.apply(coords, partial(op, data))
-    if energy_op is not None:
-        return energy_op(data, coords)
-    return op(data, coords)[0]
+    return energy_op(data, coords) if energy_op is not None else op(data, coords)[0]
+
+
+def _live_energy_with_gradients(
+    op: Callable[[Any, torch.Tensor], tuple[torch.Tensor, torch.Tensor]],
+    data: Any,
+    coords: torch.Tensor,
+    label: str,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    validate_ligand_coords(coords, data.n_ligand_atoms, label)
+    with torch.no_grad():
+        return op(data, coords.detach())
 
 
 class LiveData:
@@ -111,30 +163,36 @@ class LiveData:
     _float64_fields: ClassVar[frozenset] = frozenset()
 
     def _rebuild_cell_lists(self, values: dict[str, Any]) -> None:
-        """Rebuild spatial cell indices after a coordinate dtype change."""
+        pass
 
     def to(self, device: torch.device | str, dtype: torch.dtype):
         """Copy on ``device`` with coordinates and parameters in ``dtype``."""
-        values = {}
+        vals = {}
         for f in fields(self):
-            value = getattr(self, f.name)
-            if isinstance(value, torch.Tensor):
-                target_dtype = (
+            v = getattr(self, f.name)
+            if isinstance(v, torch.Tensor):
+                td = (
                     (torch.float64 if f.name in self._float64_fields else dtype)
-                    if value.is_floating_point()
-                    else value.dtype
+                    if v.is_floating_point()
+                    else v.dtype
                 )
-                value = value.to(device=device, dtype=target_dtype).contiguous()
-            values[f.name] = value
+                v = v.to(device=device, dtype=td).contiguous()
+            vals[f.name] = v
         if hasattr(self, "cell_origin") and dtype != self.cell_origin.dtype:
-            self._rebuild_cell_lists(values)
-        return type(self)(**values)
+            self._rebuild_cell_lists(vals)
+        return type(self)(**vals)
+
+    @classmethod
+    def _initial_tables(cls, *tables):
+        return {
+            n: r[None].contiguous()
+            for n, r in zip(cls._variant_fields, tables, strict=True)
+        }
 
     def _pose_tables(self):
-        return tuple(getattr(self, name) for name in self._variant_fields)
+        return tuple(getattr(self, n) for n in self._variant_fields)
 
     def _stack_variants(self, variants, block_types, label, *, validate=True):
-        """``stack_variant_tables`` with the stacked rows cached on this data."""
         packed = pack_variant_tables(
             variants, getattr(self, "_packed_variant_tables", None)
         )
@@ -144,33 +202,27 @@ class LiveData:
         )
 
     def _set_variant_tables(self, tables):
-        """Keep the live tensor addresses stable when only the variants change."""
-        for name, table in zip(self._variant_fields, tables, strict=True):
-            current = getattr(self, name)
-            if current.shape != table.shape:
-                current = current.new_empty(table.shape)
-                object.__setattr__(self, name, current)
-            current.copy_(table)
-
-
-def _pad_rows(tensor, width, fill):
-    """Right-pad a variant table to the shared site count."""
-    missing = width - tensor.size(0)
-    if not missing:
-        return tensor
-    return torch.cat((tensor, tensor.new_full((missing, *tensor.shape[1:]), fill)))
+        for n, t in zip(self._variant_fields, tables, strict=True):
+            cur = getattr(self, n)
+            if cur.shape != t.shape:
+                cur = cur.new_empty(t.shape)
+                object.__setattr__(self, n, cur)
+            cur.copy_(t)
 
 
 def pad_variant_tables(variants, fills):
     """Align each column across variants using its kernel's padding sentinel."""
     widths = [
-        max(row.size(0) for row in column)
-        for column in zip(*variants.values(), strict=True)
+        max(r.size(0) for r in col) for col in zip(*variants.values(), strict=True)
     ]
-    for index, rows in variants.items():
-        variants[index] = tuple(
-            _pad_rows(row, width, fill)
-            for row, width, fill in zip(rows, widths, fills, strict=True)
+    for idx, rows in variants.items():
+        variants[idx] = tuple(
+            (
+                torch.cat((r, r.new_full((m, *r.shape[1:]), f)))
+                if (m := w - r.size(0))
+                else r
+            )
+            for r, w, f in zip(rows, widths, fills, strict=True)
         )
 
 
@@ -191,42 +243,29 @@ def pack_variant_tables(
     """Stack each column over block types, reusing ``cached`` for the same rows."""
     if not variants:
         raise ValueError("variants must be non-empty")
-    block_types = tuple(variants)
-    if any(k < 0 for k in block_types):
-        raise ValueError(f"variant block types must be non-negative, got {block_types}")
-    rows = tuple(tuple(row) for row in variants.values())
-    versions = tuple(
-        tuple(None if t.is_inference() else t._version for t in row) for row in rows
+    bts = tuple(variants)
+    if any(k < 0 for k in bts):
+        raise ValueError(f"variant block types must be non-negative, got {bts}")
+    rows = tuple(tuple(r) for r in variants.values())
+    vers = tuple(
+        tuple(None if t.is_inference() else t._version for t in r) for r in rows
     )
     if (
         cached is not None
-        and cached.block_types == block_types
-        and cached.versions == versions
+        and cached.block_types == bts
+        and cached.versions == vers
         and all(
             a is b
-            for old, new in zip(cached.rows, rows, strict=True)
-            for a, b in zip(old, new, strict=True)
+            for o, n in zip(cached.rows, rows, strict=True)
+            for a, b in zip(o, n, strict=True)
         )
-        and all(v is not None for row in versions for v in row)
+        and all(v is not None for r in vers for v in r)
     ):
         return cached
-    columns = tuple(torch.stack(column) for column in zip(*rows, strict=True))
-    lookup = torch.full((max(block_types) + 1,), -1, dtype=torch.int64, device="cpu")
-    lookup[list(block_types)] = torch.arange(
-        len(block_types), dtype=torch.int64, device="cpu"
-    )
-    return PackedVariantTables(
-        block_types, rows, versions, lookup.to(columns[0].device), columns
-    )
-
-
-_INTEGER_DTYPES = (
-    torch.uint8,
-    torch.int8,
-    torch.int16,
-    torch.int32,
-    torch.int64,
-)
+    cols = tuple(torch.stack(c) for c in zip(*rows, strict=True))
+    lut = torch.full((max(bts) + 1,), -1, dtype=torch.int64, device="cpu")
+    lut[list(bts)] = torch.arange(len(bts), dtype=torch.int64, device="cpu")
+    return PackedVariantTables(bts, rows, vers, lut.to(cols[0].device), cols)
 
 
 def variant_rows(
@@ -237,7 +276,7 @@ def variant_rows(
     validate: bool = True,
 ) -> torch.Tensor:
     """Each pose's stacked row, validating block types with one boolean sync."""
-    if block_types.dtype not in _INTEGER_DTYPES:
+    if block_types.dtype not in _INT_DTYPES:
         raise TypeError(
             f"block_types must be an integer tensor, got {block_types.dtype}"
         )
@@ -245,10 +284,8 @@ def variant_rows(
     clamped = block_types.clamp(0, packed.lookup.numel() - 1)
     rows = packed.lookup[clamped]
     if validate and not bool(((rows >= 0) & (clamped == block_types)).all()):
-        unknown = sorted(
-            set(block_types.reshape(-1).tolist()).difference(packed.block_types)
-        )
-        raise ValueError(f"ligand block types {unknown} have no {label}")
+        unk = sorted(set(block_types.reshape(-1).tolist()) - set(packed.block_types))
+        raise ValueError(f"ligand block types {unk} have no {label}")
     return rows
 
 
@@ -264,12 +301,10 @@ def stack_variant_tables(
     packed = pack_variant_tables(variants, packed)
     if not isinstance(block_types, torch.Tensor):
         block_types = torch.tensor(
-            tuple(map(int, block_types)),
-            dtype=torch.int64,
-            device=packed.lookup.device,
+            tuple(map(int, block_types)), dtype=torch.int64, device=packed.lookup.device
         )
     rows = variant_rows(packed, block_types, label, validate=validate)
-    return tuple(column[rows.to(column.device)] for column in packed.columns)
+    return tuple(c[rows.to(c.device)] for c in packed.columns)
 
 
 def derived_atom_indices(pose_stack) -> torch.Tensor:
@@ -283,8 +318,6 @@ def derived_atom_indices(pose_stack) -> torch.Tensor:
 
 @dataclass
 class _SharedReceptorTerms:
-    """Per-build cache sharing receptor terms and geometry across grid and live data."""
-
     ljlk_term: Any = None
     elec_term: Any = None
     hbond_term: Any = None
@@ -295,15 +328,12 @@ class _SharedReceptorTerms:
 
 
 def _get_shared(shared: _SharedReceptorTerms | None, attr: str, factory, *args):
-    """Return ``shared.<attr>`` if cached, otherwise compute and store it."""
+    if shared is not None and (cached := getattr(shared, attr)) is not None:
+        return cached
+    val = factory(*args)
     if shared is not None:
-        cached = getattr(shared, attr)
-        if cached is not None:
-            return cached
-    value = factory(*args)
-    if shared is not None:
-        setattr(shared, attr, value)
-    return value
+        setattr(shared, attr, val)
+    return val
 
 
 def _prepared_term(term_type, pose_stack, param_db):

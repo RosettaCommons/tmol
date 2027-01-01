@@ -13,6 +13,23 @@ from tmol_core.ligand._detect import _dimorphite_protonate_smiles
 from tests.data import data_path
 from tests.core.ligand._components import serine_bonded_to_boronate
 
+_eq = np.testing.assert_array_equal
+
+
+def _smiles(array):
+    return ligand_smiles_from_atom_array(array, with_atom_map=True)
+
+
+def _protonated_mmff_mol(model, *, single_frag=False):
+    smi = _dimorphite_protonate_smiles(_smiles(model.atom_array), ph=7.4)
+    mol = Chem.AddHs(Chem.MolFromSmiles(smi))
+    if single_frag:
+        assert len(Chem.GetMolFrags(mol)) == 1
+    props = AllChem.MMFFGetMoleculeProperties(mol)
+    assert props is not None
+    src_to_loc = {int(s): i for i, s in enumerate(model.source_atom_indices) if s >= 0}
+    return mol, props, src_to_loc
+
 
 @pytest.mark.parametrize("duplicate", [False, True])
 def test_capped_group_identity_and_mmff_coverage(conjugate_input, duplicate):
@@ -24,84 +41,63 @@ def test_capped_group_identity_and_mmff_coverage(conjugate_input, duplicate):
         array = array + second
     models = _capped_conjugate_models(array, db.chemical)
     # The source N-glycan fixture also contains an unanchored disaccharide.
-    expected_links = {"biotin": 1, "nglycan": 8, "oglycan": 6}[fixture]
-    assert sum(len(m.connections) for m in models) == expected_links * (
+    exp_links = {"biotin": 1, "nglycan": 8, "oglycan": 6}[fixture]
+    assert sum(len(m.connections) for m in models) == exp_links * (
         2 if duplicate else 1
     )
-    source_bonds = {
-        (int(a), int(b)): int(order) for a, b, order in array.bonds.as_array()
-    }
-    source_residues = struc.get_residue_starts(array, add_exclusive_stop=True)
-    residues = np.repeat(np.arange(len(source_residues) - 1), np.diff(source_residues))
+    src_bonds = {(int(a), int(b)): int(o) for a, b, o in array.bonds.as_array()}
+    starts = struc.get_residue_starts(array, add_exclusive_stop=True)
+    residues = np.repeat(np.arange(len(starts) - 1), np.diff(starts))
     seen = set()
-    for model in models:
-        atoms = model.source_atom_indices
-        retained = atoms >= 0
-        assert np.isnan(model.atom_array.coord).all()
-        assert len(set(atoms[retained])) == int(retained.sum())
-        assert not (set(atoms[retained]) & seen)
-        seen.update(atoms[retained])
-        np.testing.assert_array_equal(
-            model.source_residue_indices[retained], residues[atoms[retained]]
-        )
+    for m in models:
+        arr, atoms = m.atom_array, m.source_atom_indices
+        ret = atoms >= 0
+        kept_idx = atoms[ret]
+        kept = set(kept_idx)
+        assert np.isnan(arr.coord).all() and len(kept) == int(ret.sum())
+        assert not (kept & seen)
+        seen.update(kept)
+        _eq(m.source_residue_indices[ret], residues[kept_idx])
         for name in array.get_annotation_categories():
-            np.testing.assert_array_equal(
-                model.atom_array.get_annotation(name)[retained],
-                array.get_annotation(name)[atoms[retained]],
-            )
+            _eq(arr.get_annotation(name)[ret], array.get_annotation(name)[kept_idx])
         if duplicate:
-            assert np.all(atoms[retained] < len(original)) or np.all(
-                atoms[retained] >= len(original)
-            )
-        for a, b, order in model.atom_array.bonds.as_array():
+            n = len(original)
+            assert np.all(kept_idx < n) or np.all(kept_idx >= n)
+        for a, b, o in arr.bonds.as_array():
             if atoms[a] >= 0 and atoms[b] >= 0:
                 key = tuple(sorted((int(atoms[a]), int(atoms[b]))))
-                assert source_bonds[key] == int(order)
-        source_to_local = {
-            int(source): i for i, source in enumerate(atoms) if source >= 0
-        }
-        smi = _dimorphite_protonate_smiles(
-            ligand_smiles_from_atom_array(model.atom_array, with_atom_map=True), ph=7.4
-        )
-        mol = Chem.AddHs(Chem.MolFromSmiles(smi))
-        assert len(Chem.GetMolFrags(mol)) == 1
-        props = AllChem.MMFFGetMoleculeProperties(mol)
-        assert props is not None
+                assert src_bonds[key] == int(o)
+        mol, props, src_to_loc = _protonated_mmff_mol(m, single_frag=True)
         mapping = {
-            at.GetAtomMapNum() - 1: at.GetIdx()
-            for at in mol.GetAtoms()
-            if at.GetAtomicNum() > 1
+            a.GetAtomMapNum() - 1: a.GetIdx()
+            for a in mol.GetAtoms()
+            if a.GetAtomicNum() > 1
         }
-        assert set(mapping) == set(range(len(model.atom_array)))
-        for a, b, order in model.connections:
-            ia, ib = mapping[source_to_local[a]], mapping[source_to_local[b]]
-            assert props.GetMMFFBondStretchParams(mol, ia, ib) is not None
-            for center, other in ((ia, ib), (ib, ia)):
-                for neighbor in mol.GetAtomWithIdx(center).GetNeighbors():
-                    if neighbor.GetIdx() != other:
-                        assert (
-                            props.GetMMFFAngleBendParams(
-                                mol, neighbor.GetIdx(), center, other
-                            )
-                            is not None
-                        )
-        # The neutral cap model of the biotin amide does not contain the
-        # artificial ammonium present in the earlier uncapped diagnostic.
+        assert set(mapping) == set(range(len(arr)))
+        bond_p, angle_p = props.GetMMFFBondStretchParams, props.GetMMFFAngleBendParams
+        for a, b, _ in m.connections:
+            ia, ib = mapping[src_to_loc[a]], mapping[src_to_loc[b]]
+            assert bond_p(mol, ia, ib) is not None
+            for ctr, oth in ((ia, ib), (ib, ia)):
+                nbrs = [
+                    n.GetIdx()
+                    for n in mol.GetAtomWithIdx(ctr).GetNeighbors()
+                    if n.GetIdx() != oth
+                ]
+                assert all(angle_p(mol, n, ctr, oth) is not None for n in nbrs)
+        # Neutral cap model of biotin amide avoids the artificial ammonium charge.
         if fixture == "biotin":
             assert Chem.GetFormalCharge(mol) == 0
-    np.testing.assert_array_equal(array.coord[: len(original)], original.coord)
+    _eq(array.coord[: len(original)], original.coord)
 
 
 @pytest.mark.parametrize("conjugate_input", ["biotin"], indirect=True)
 def test_two_lysine_anchors_keep_distinct_chemical_contexts(conjugate_input):
     _, original, db = conjugate_input
     array = original.copy()
-    (first_model,) = _capped_conjugate_models(array, db.chemical)
+    (m0,) = _capped_conjugate_models(array, db.chemical)
     first_nz = next(
-        i
-        for link in first_model.connections
-        for i in link[:2]
-        if array.atom_name[i] == "NZ"
+        i for link in m0.connections for i in link[:2] if array.atom_name[i] == "NZ"
     )
     second_nz = next(
         int(i) for i in np.flatnonzero(array.atom_name == "NZ") if i != first_nz
@@ -111,24 +107,11 @@ def test_two_lysine_anchors_keep_distinct_chemical_contexts(conjugate_input):
     )
     array.bonds.add_bond(second_nz, carbon, struc.BondType.SINGLE)
     (model,) = _capped_conjugate_models(array, db.chemical)
-    assert len(model.connections) == 2
-    assert len(set(model.source_residue_indices)) == 3
-    smi = _dimorphite_protonate_smiles(
-        ligand_smiles_from_atom_array(model.atom_array, with_atom_map=True), ph=7.4
-    )
-    mol = Chem.AddHs(Chem.MolFromSmiles(smi))
-    props = AllChem.MMFFGetMoleculeProperties(mol)
-    assert props is not None
-    source_to_local = {
-        int(source): i
-        for i, source in enumerate(model.source_atom_indices)
-        if source >= 0
-    }
+    assert len(model.connections) == 2 and len(set(model.source_residue_indices)) == 3
+    mol, props, src_to_loc = _protonated_mmff_mol(model)
     sites = [
-        next(
-            a for a in mol.GetAtoms() if a.GetAtomMapNum() == source_to_local[index] + 1
-        )
-        for index in (first_nz, second_nz)
+        next(a for a in mol.GetAtoms() if a.GetAtomMapNum() == src_to_loc[idx] + 1)
+        for idx in (first_nz, second_nz)
     ]
     assert [sum(n.GetAtomicNum() == 1 for n in a.GetNeighbors()) for a in sites] == [
         1,
@@ -142,90 +125,73 @@ def test_two_lysine_anchors_keep_distinct_chemical_contexts(conjugate_input):
 
 def test_group_topology_is_independent_of_coordinates(conjugate_input):
     _, original, db = conjugate_input
-    reference = _capped_conjugate_models(original, db.chemical)
+    ref = _capped_conjugate_models(original, db.chemical)
     changed = original.copy()
     changed.coord[:] = np.random.default_rng(37).normal(size=changed.coord.shape) * 100
-    for coordinates_missing in (False, True):
-        if coordinates_missing:
+    for missing in (False, True):
+        if missing:
             changed.coord[:] = np.nan
         models = _capped_conjugate_models(changed, db.chemical)
-        assert len(models) == len(reference)
-        for actual, expected in zip(models, reference):
-            np.testing.assert_array_equal(
-                actual.source_atom_indices, expected.source_atom_indices
-            )
-            np.testing.assert_array_equal(
-                actual.source_residue_indices, expected.source_residue_indices
-            )
-            np.testing.assert_array_equal(
-                actual.atom_array.bonds.as_array(), expected.atom_array.bonds.as_array()
-            )
-            assert actual.connections == expected.connections
-            assert ligand_smiles_from_atom_array(
-                actual.atom_array, with_atom_map=True
-            ) == ligand_smiles_from_atom_array(expected.atom_array, with_atom_map=True)
+        assert len(models) == len(ref)
+        for act, exp in zip(models, ref):
+            _eq(act.source_atom_indices, exp.source_atom_indices)
+            _eq(act.source_residue_indices, exp.source_residue_indices)
+            _eq(act.atom_array.bonds.as_array(), exp.atom_array.bonds.as_array())
+            assert act.connections == exp.connections
+            assert _smiles(act.atom_array) == _smiles(exp.atom_array)
 
 
 def test_capped_generation_preserves_observed_stereochemistry(api, conjugate_input):
     from tmol_core.ligand._connection_params import (
-        _parameterized_model,
+        _generate_conjugate_connection_params as gen_conn,
         _model_identity,
-        _generate_conjugate_connection_params,
+        _parameterized_model,
     )
     from tmol_core.ligand._rdkit_mol import _ligand_atom_array_to_rdkit_mol
 
-    _, array, database = conjugate_input
+    _, array, db = conjugate_input
+    chi_none, det = Chem.ChiralType.CHI_UNSPECIFIED, np.linalg.det
     identities = []
     for reflected in (False, True):
         source = array.copy()
         if reflected:
             source.coord *= -1
-        models = _capped_conjugate_models(source, database.chemical)
-        identities.append([_model_identity(model) for model in models])
+        models = _capped_conjugate_models(source, db.chemical)
+        identities.append([_model_identity(m) for m in models])
         checked = 0
-        for model in models:
-            assert np.isnan(model.atom_array.coord).all()
-            mol, _, mapping = _parameterized_model(model, ph=7.4)
-            assert any(
-                a.GetChiralTag() != Chem.ChiralType.CHI_UNSPECIFIED
-                for a in mol.GetAtoms()
-            )
-            assert model.molecule.GetNumConformers() == 0
+        for m in models:
+            assert np.isnan(m.atom_array.coord).all()
+            mol, _, mapping = _parameterized_model(m, ph=7.4)
+            assert any(a.GetChiralTag() != chi_none for a in mol.GetAtoms())
+            assert m.molecule.GetNumConformers() == 0
             smiles = Chem.MolToSmiles(Chem.RemoveHs(mol), ignoreAtomMapNumbers=True)
             info = api.ligand.nonstandard_residue_info_from_smiles_via_mol2(
                 smiles, res_name="CONJ", protonate=False, seed=20250828
             )
-            generated = _ligand_atom_array_to_rdkit_mol(info, keep_hydrogens=True)
-            heavy = [a.GetIdx() for a in generated.GetAtoms() if a.GetAtomicNum() > 1]
-            generated_indices = dict(zip(info.source_atom_order, heavy, strict=True))
-            local_indices = {index: local for local, index in mapping.items()}
-            xyz = generated.GetConformer().GetPositions()
+            gen = _ligand_atom_array_to_rdkit_mol(info, keep_hydrogens=True)
+            heavy = [a.GetIdx() for a in gen.GetAtoms() if a.GetAtomicNum() > 1]
+            gen_idx = dict(zip(info.source_atom_order, heavy, strict=True))
+            loc_idx = {i: loc for loc, i in mapping.items()}
+            xyz = gen.GetConformer().GetPositions()
             for atom in mol.GetAtoms():
-                if atom.GetChiralTag() == Chem.ChiralType.CHI_UNSPECIFIED:
+                if atom.GetChiralTag() == chi_none:
                     continue
-                neighbors = [
-                    n.GetIdx() for n in atom.GetNeighbors() if n.GetAtomicNum() > 1
-                ]
-                indices = [local_indices[i] for i in [atom.GetIdx(), *neighbors[:3]]]
-                original = model.source_atom_indices[indices]
-                if len(indices) != 4 or (original < 0).any():
+                nbrs = [n.GetIdx() for n in atom.GetNeighbors() if n.GetAtomicNum() > 1]
+                indices = [loc_idx[i] for i in [atom.GetIdx(), *nbrs[:3]]]
+                orig = m.source_atom_indices[indices]
+                if len(indices) != 4 or (orig < 0).any():
                     continue
-                before = source.coord[original].astype(float)
+                before = source.coord[orig].astype(float)
                 if not np.isfinite(before).all():
                     continue
-                after = xyz[[generated_indices[i] for i in indices]]
-                # Signed local volumes independently compare the observed and
-                # regenerated handedness using the same three named neighbours.
-                assert (
-                    np.linalg.det(before[1:] - before[0])
-                    * np.linalg.det(after[1:] - after[0])
-                    > 0
-                )
+                after = xyz[[gen_idx[i] for i in indices]]
+                # Signed local volumes compare observed vs regenerated handedness.
+                assert det(before[1:] - before[0]) * det(after[1:] - after[0]) > 0
                 checked += 1
         assert checked > 0
     assert identities[0] != identities[1]
     with pytest.raises(ValueError, match="Incompatible conjugate chemistry"):
-        _generate_conjugate_connection_params(array + source, database)
+        gen_conn(array + source, db)
 
 
 @pytest.mark.parametrize(
@@ -233,46 +199,35 @@ def test_capped_generation_preserves_observed_stereochemistry(api, conjugate_inp
 )
 def test_declared_input_classes_resolve_prepared_polymer_types(api, fixture):
     from tmol_core.ligand._connection_params import (
-        _generate_conjugate_connection_params,
+        _generate_conjugate_connection_params as gen_conn,
     )
 
     array = atom_array_from_file(data_path("ncaa_fixtures", fixture + ".cif"))
-    database, ordering = api.ligand.prepare_ligands(array, seed=20250828)
+    db, ordering = api.ligand.prepare_ligands(array, seed=20250828)
     assert any(
         r.io_equiv_class in array.res_name and r.io_equiv_class != r.name
-        for r in database.chemical.residues
+        for r in db.chemical.residues
         if r.name == r.base_name
     )
     assert set(array.res_name) <= set(ordering.restype_io_equiv_classes)
-    # Ordinary polymer and curated disulfide links need no generated attachment
-    # records, regardless of internal names such as DARG versus input DAR.
-    assert _generate_conjugate_connection_params(array, database) == ()
+    # Ordinary polymer and curated disulfide links need no generated attachments.
+    assert gen_conn(array, db) == ()
 
 
 def test_unprepared_covalent_partner_is_refused_or_cut_but_never_a_crash(
     default_database,
 ):
-    """A bonded residue preparation skipped must not escape as a bare ValueError.
-
-    ``_ligand_unsupported_reason`` skips a boron ligand whatever the flag says,
-    and the residue stays covalently bonded in the input. The conjugate model
-    refuses to guess connectivity for a residue it has no definition for, so
-    strict preparation has to own that refusal and ``strict_ligands=False`` has
-    to honour its own contract and drop the link.
-    """
+    """Unprepared covalent partners raise LigandPreparationError or drop cleanly."""
     from tmol_core.ligand import LigandPreparationError
     from tmol_core.ligand._preparation import _prepare_conjugate_params
 
     array = serine_bonded_to_boronate()
-    param_db = default_database
-
     with pytest.raises(LigandPreparationError, match="covalently bonded but not"):
-        _prepare_conjugate_params(array, param_db, 7.4, strict_ligands=True)
-
+        _prepare_conjugate_params(array, default_database, 7.4, strict_ligands=True)
     prepared, records, replacements = _prepare_conjugate_params(
-        array, param_db, 7.4, strict_ligands=False
+        array, default_database, 7.4, strict_ligands=False
     )
-    assert prepared is param_db and not records and not replacements
+    assert prepared is default_database and not records and not replacements
 
 
 @pytest.mark.parametrize(
@@ -293,12 +248,7 @@ def test_unprepared_covalent_partner_is_refused_or_cut_but_never_a_crash(
 def test_a_polymer_port_links_only_to_the_complementary_port(
     api, device, stem, expected
 ):
-    """Preparation and pose construction agree on which bonds are polymer links.
-
-    A bond links two residues only from one's up port to the other's down port;
-    anywhere else both ends are conjugation sites, in every copy.
-    """
-
+    """Only complementary up-to-down ports form polymer links; all others conjugate."""
     array = atom_array_from_file(data_path("sweep_regressions", stem + ".cif.zst"))
     pose = api.pose_stack_from_atom_array(
         array,
@@ -307,28 +257,27 @@ def test_a_polymer_port_links_only_to_the_complementary_port(
         ligand_seed=0,
         optimize_hydrogens=False,
     )
-    types = pose.packed_block_types.active_block_types
-    blocks = pose.block_type_ind64[0].tolist()
-    assert [types[i].name for i in blocks if i >= 0] == expected
+    bts = pose.packed_block_types.active_block_types
+    assert [
+        bts[i].name for i in pose.block_type_ind64[0].tolist() if i >= 0
+    ] == expected
 
 
 def test_incompatible_attachment_chemistry_names_both_sites(api):
-    """5LNU A:403 KIK alkylates one lysine NZ (2 H kept) and is an enamine on
-    another (1 H)."""
+    """5LNU KIK alkylates one lysine NZ (2 H kept) and forms an enamine on another."""
     array = atom_array_from_file(
         data_path("sweep_regressions", "kik_lysine_crosslink_5lnu.cif.zst")
     )
     with pytest.raises(ValueError, match="Incompatible conjugate chemistry") as exc:
         api.ligand.prepare_ligands(array, seed=0)
-    assert "A:98 NZ bonded to KIK C1 keeps 2 H" in str(exc.value)
-    assert "A:166 NZ bonded to KIK C5 keeps 1 H" in str(exc.value)
+    msg = str(exc.value)
+    assert "A:98 NZ bonded to KIK C1 keeps 2 H" in msg
+    assert "A:166 NZ bonded to KIK C5 keeps 1 H" in msg
 
 
 def test_a_ligand_holding_mercury_is_refused_as_a_metal_ligand(api, device):
-    """CCD EMC (ethylmercury, found bonded to cysteines) holds Hg, which is a metal
-    like any other, so its ligand is refused as one holding a metal."""
+    """CCD EMC holds Hg and is refused as a ligand containing metal atoms."""
     from atomworks.io.utils.ccd import atom_array_from_ccd_code
-
     from tmol_core.ligand import LigandPreparationError
 
     ligand = atom_array_from_ccd_code("EMC")

@@ -13,7 +13,6 @@ Run from the repository root:
     python -m tmol.support.scoring._add_aib_tables
 """
 
-import argparse
 import os
 
 import attr
@@ -25,9 +24,8 @@ import yaml
 from tmol.database.scoring import OmegaBBDepDatabase, RamaDatabase
 from tmol.support.scoring._add_symmetric_gly_tables import (
     _check_registration,
-    _detach,
     _mirror,
-    _save,
+    _update_tables,
 )
 
 # source table -> name of its max-symmetrized copy
@@ -90,29 +88,10 @@ def _add_omega(db: OmegaBBDepDatabase, yaml_path: str) -> OmegaBBDepDatabase:
 
 
 def _main() -> None:
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--db_dir", default="tmol/database/default/scoring")
-    args = parser.parse_args()
-
-    rama_path = os.path.join(args.db_dir, "rama.zip")
-    omega_path = os.path.join(args.db_dir, "omega_bbdep.zip")
-
-    print(f"rama: {rama_path}")
-    rama = RamaDatabase.from_file(rama_path)
-    rama = attr.evolve(
-        rama, rama_tables=tuple(_detach(t, "table") for t in rama.rama_tables)
+    _update_tables(
+        lambda db, root: _add_rama(db, os.path.join(root, "rama.yaml")),
+        lambda db, root: _add_omega(db, os.path.join(root, "omega_bbdep.yaml")),
     )
-    _save(_add_rama(rama, os.path.join(args.db_dir, "rama.yaml")), rama_path)
-
-    print(f"omega_bbdep: {omega_path}")
-    omega = OmegaBBDepDatabase.from_file(omega_path)
-    omega = attr.evolve(
-        omega,
-        bbdep_omega_tables=tuple(
-            _detach(t, "mu", "sigma") for t in omega.bbdep_omega_tables
-        ),
-    )
-    _save(_add_omega(omega, os.path.join(args.db_dir, "omega_bbdep.yaml")), omega_path)
 
 
 if __name__ == "__main__":

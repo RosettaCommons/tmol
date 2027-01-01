@@ -1,6 +1,16 @@
 #pragma once
-#include "native_pose_kinematics.hh"
-#include <list>
+// Mature pose topology assembly. Allocation and dispatch belong to the caller;
+// chemistry and traversal algorithms are shared by every framework adapter.
+#include "kinematics_math.hh"
+#include "params_types.hh"
+#include <cstddef>
+#include <cstdint>
+#include <limits>
+#include <stdexcept>
+#include <tuple>
+#include <tmol/utility/tensor/TensorAccessor.h>
+#include <tmol/score/unresolved_atom_types.hh>
+
 #include <vector>
 #include <tmol/utility/portable/reduce_ops.hh>
 #include <tmol/score/common/accumulate.hh>
@@ -10,2959 +20,1900 @@
 
 namespace tmol {
 namespace kinematics {
+// Pack<T,N,D> owns contiguous storage, exposes .view, and supplies zeros,
+// ones and full factories. Returned packs must retain their allocation.
+// Context is forwarded unchanged to the caller's typed DeviceDispatch.
 template <
     template <tmol::Device> class DeviceDispatch,
     tmol::Device D,
     typename Int,
     template <typename, size_t, tmol::Device> class Pack,
     typename Context>
-auto NativeKinForestFromStencil<DeviceDispatch, D, Int, Pack, Context>::
-    assemble_pose(
-        Context& mgr,
-        int64_t max_n_pose_atoms,
-        TView<Int, 2, D> block_coord_offset,
-        TView<Int, 2, D> block_type,
-        TView<Int, 4, D> inter_residue_connections,
-        TView<Int, 3, D> ff_edges,
-        TView<Int, 1, D> block_type_n_atoms,
-        TView<bool, 2, D> block_type_atom_is_real,
-        TView<Int, 1, D> block_type_n_conn,
-        TView<Int, 2, D> block_type_conn_atom,
-        TView<Int, 2, D> block_type_polymeric_conn,
-        TView<Int, 1, D> jump_atom,
-        TView<Int, 3, D> parents,
-        TView<Int, 3, D> dof_type,
-        TView<Int, 3, D> n_gens,
-        TView<Int, 5, D> conn_info,
-        TView<Int, 5, D> nodes_for_gen,
-        TView<Int, 4, D> n_scan_path_segs,
-        TView<Int, 5, D> scan_path_seg_starts,
-        TView<bool, 5, D> scan_path_seg_is_real,
-        TView<bool, 5, D> scan_path_seg_is_inter_block,
-        TView<Int, 5, D> scan_path_seg_lengths,
-        TView<Int, 3, Device::CPU> ff_edges_cpu,
-        TView<Int, 2, Device::CPU> block_type_cpu,
-        TView<Int, 4, Device::CPU> connections_cpu,
-        TView<Int, 5, Device::CPU> conn_info_cpu,
-        TView<Int, 2, Device::CPU> polymeric_conn_cpu,
-        TView<Int, 1, Device::CPU> n_conn_cpu)
-        -> std::tuple<
-            Pack<Int, 1, D>,
-            Pack<Int, 1, D>,
-            Pack<Int, 1, D>,
-            Pack<Int, 1, D>,
-            Pack<Int, 1, D>,
-            Pack<Int, 1, D>,
-            Pack<Int, 1, D>,
-            Pack<Int, 1, D>,
-            Pack<Int, 2, D>,
-            Pack<Int, 1, D>,
-            Pack<Int, 1, D>,
-            Pack<Int, 2, D>,
-            Pack<Int, 3, D>,
-            Pack<bool, 2, D>,
-            Pack<Int, 3, D>,
-            Pack<Int, 2, D>> {
-  // Fold-edge scheduling is host preparation even for device execution.
-  auto delays = calculate_ff_edge_delays(
-      mgr,
-      block_coord_offset,
-      block_type,
-      ff_edges_cpu,
-      conn_info,
-      nodes_for_gen,
-      scan_path_seg_starts,
-      block_type_cpu,
-      connections_cpu,
-      conn_info_cpu,
-      polymeric_conn_cpu,
-      n_conn_cpu);
-  auto delay_cpu = std::get<7>(delays).view;
-  Int max_delay = 0;
-  for (int p = 0; p < delay_cpu.size(0); ++p)
-    for (int e = 0; e < delay_cpu.size(1); ++e)
-      max_delay = std::max(max_delay, delay_cpu[p][e]);
-  auto dfs_order = Pack<Int, 2, D>::from_cpu(std::get<0>(delays));
-  auto n_edges = Pack<Int, 1, D>::from_cpu(std::get<1>(delays));
-  auto first_edge = Pack<Int, 2, D>::from_cpu(std::get<3>(delays));
-  auto ff_parent = Pack<Int, 2, D>::from_cpu(std::get<4>(delays));
-  auto first_child = Pack<Int, 2, D>::from_cpu(std::get<6>(delays));
-  auto delay = Pack<Int, 2, D>::from_cpu(std::get<7>(delays));
-  auto toposort = Pack<Int, 1, D>::from_cpu(std::get<8>(delays));
-  auto [atom_for_jump, atom_for_root_jump] =
-      get_jump_atom_indices(mgr, ff_edges, block_type, jump_atom);
-  auto block_in_and_first_out = get_block_parent_connectivity_from_toposort(
-      mgr,
-      block_type,
-      inter_residue_connections,
-      ff_parent.view,
-      dfs_order.view,
-      n_edges.view,
-      ff_edges,
-      first_edge.view,
-      first_child.view,
-      delay.view,
-      toposort.view,
-      block_type_n_conn,
-      block_type_polymeric_conn);
-  auto [block_offset, mapping, atom_kfo_index] = get_kfo_indices_for_atoms(
-      mgr,
-      block_coord_offset,
-      block_type,
-      block_type_n_atoms,
-      block_type_atom_is_real);
-  auto [parent, grandparents] = get_kfo_atom_parents(
-      mgr,
-      block_type,
-      inter_residue_connections,
-      ff_parent.view,
-      block_in_and_first_out.view,
-      parents,
-      mapping.view,
-      atom_kfo_index.view,
-      jump_atom,
-      block_type_n_conn,
-      block_type_conn_atom);
-  auto [n_children, child_span, children, is_jump] = get_children(
-      mgr,
-      block_type,
-      block_in_and_first_out.view,
-      mapping.view,
-      parent.view,
-      block_type_n_conn);
-  auto [id, frame_x, frame_y, frame_z, keep_atom_fixed] = get_id_and_frame_xyz(
-      mgr,
-      max_n_pose_atoms,
-      block_coord_offset,
-      mapping.view,
-      parent.view,
-      child_span.view,
-      children.view,
-      is_jump.view);
-  auto [nodes_fw, scans_fw, gens_fw, nodes_bw, scans_bw, gens_bw] = get_scans2(
-      mgr,
-      max_n_pose_atoms,
-      block_coord_offset,
-      block_type,
-      inter_residue_connections,
-      ff_edges,
-      max_delay,
-      delay.view,
-      toposort.view,
-      first_edge.view,
-      ff_parent.view,
-      block_in_and_first_out.view,
-      parents,
-      mapping.view,
-      atom_kfo_index.view,
-      jump_atom,
-      block_type_n_conn,
-      block_type_polymeric_conn,
-      n_gens,
-      conn_info,
-      nodes_for_gen,
-      n_scan_path_segs,
-      scan_path_seg_starts,
-      scan_path_seg_is_real,
-      scan_path_seg_is_inter_block,
-      scan_path_seg_lengths);
-  auto doftype = Pack<Int, 1, D>::zeros({id.view.size(0)});
-  auto doftype_view = doftype.view;
-  auto atom_mapping = mapping.view;
-  auto block_inout = block_in_and_first_out.view;
-  LAUNCH_BOX_32;
-  DeviceDispatch<D>::template forall<launch_t>(
-      mgr, id.view.size(0) - 1, [=] TMOL_DEVICE_FUNC(int index) {
-        int const k = index + 1;
-        int const pose = atom_mapping[k][0];
-        int const block = atom_mapping[k][1];
-        int const atom = atom_mapping[k][2];
-        doftype_view[k] = dof_type[block_type[pose][block]]
-                                  [block_inout[pose][block][0]][atom];
-      });
-  return std::make_tuple(
-      id,
-      doftype,
-      parent,
-      frame_x,
-      frame_y,
-      frame_z,
-      nodes_fw,
-      scans_fw,
-      gens_fw,
-      nodes_bw,
-      scans_bw,
-      gens_bw,
-      block_in_and_first_out,
-      keep_atom_fixed,
-      atom_for_jump,
-      atom_for_root_jump);
-}
+struct NativeKinForestFromStencil {
+ private:
+  TMOL_HOST_DEVICE_FUNC static void merge_freedom(Int& current, Int encoded) {
+#ifdef __CUDA_ARCH__
+    atomicMax(&current, encoded);
+#else
+    if (encoded > current) current = encoded;
+#endif
+  }
 
-template <
-    template <tmol::Device> class DeviceDispatch,
-    tmol::Device D,
-    typename Int,
-    template <typename, size_t, tmol::Device> class Pack,
-    typename Context>
-auto NativeKinForestFromStencil<DeviceDispatch, D, Int, Pack, Context>::
-    get_kfo_indices_for_atoms(
-        Context& mgr,
-        TView<Int, 2, D> pose_stack_block_coord_offset,
-        TView<Int, 2, D> pose_stack_block_type,
-        TView<Int, 1, D> block_type_n_atoms,
-        TView<bool, 2, D> block_type_atom_is_real)
-        -> std::tuple<Pack<Int, 2, D>, Pack<Int, 2, D>, Pack<Int, 3, D>> {
-  int const n_poses = pose_stack_block_coord_offset.size(0);
-  int const max_n_blocks = pose_stack_block_coord_offset.size(1);
-  int const max_n_atoms_per_block = block_type_atom_is_real.size(1);
-  auto block_n_atoms_tp = Pack<Int, 2, D>::zeros({n_poses, max_n_blocks});
-  auto block_kfo_offset_tp = Pack<Int, 2, D>::zeros({n_poses, max_n_blocks});
-  auto block_n_atoms = block_n_atoms_tp.view;
-  auto block_kfo_offset = block_kfo_offset_tp.view;
+  TMOL_HOST_DEVICE_FUNC static bool valid_index(Int b, int64_t limit) {
+    int64_t const v = static_cast<int64_t>(b);
+    return v >= 0 && v < limit;
+  }
 
-  LAUNCH_BOX_32;
-
-  // 1. Look up n atoms per block, adding one for the root to block[0][0]
-  // 2. Scan to get offsets
-  // 3. Read back n-kfo-atoms total???
-  // 4. Write down KFO index for each real atom
-
-  auto get_n_atoms_for_block = ([=] TMOL_DEVICE_FUNC(int ind) {
-    int const pose = ind / max_n_blocks;
-    int const block = ind % max_n_blocks;
-    int const block_type = pose_stack_block_type[pose][block];
-
-    // add in an extra atom for the root!
-    int const root_offset = (pose == 0 && block == 0) ? 1 : 0;
-    int n_block_atoms = 0;
-    if (block_type != -1) {
-      n_block_atoms = block_type_n_atoms[block_type];
+  static int checked_int_extent(int64_t n) {
+    if (n < 0 || n > static_cast<int64_t>(std::numeric_limits<int>::max())) {
+      throw std::overflow_error("kinematics extent exceeds 32-bit int limit");
     }
-    block_n_atoms[pose][block] = n_block_atoms + root_offset;
-  });
+    return static_cast<int>(n);
+  }
 
-  DeviceDispatch<D>::template forall<launch_t>(
-      mgr, n_poses * max_n_blocks, get_n_atoms_for_block);
-  Int n_kfo_atoms = DeviceDispatch<D>::template scan_and_return_total<
-      tmol::portable::scan_type::exclusive>(
-      mgr,
-      block_n_atoms.data(),
-      block_kfo_offset.data(),
-      n_poses * max_n_blocks,
-      tmol::portable::plus_t<Int>());
-
-  auto kfo_2_orig_mapping_tp = Pack<Int, 2, D>::full({n_kfo_atoms, 3}, -1);
-  auto atom_kfo_index_tp =
-      Pack<Int, 3, D>::full({n_poses, max_n_blocks, max_n_atoms_per_block}, -1);
-  auto kfo_2_orig_mapping = kfo_2_orig_mapping_tp.view;
-  auto atom_kfo_index = atom_kfo_index_tp.view;
-
-  auto get_kfo_mapping = ([=] TMOL_DEVICE_FUNC(int ind) {
-    int const pose = ind / (max_n_blocks * max_n_atoms_per_block);
-    ind = ind - pose * (max_n_blocks * max_n_atoms_per_block);
-    int const block = ind / max_n_atoms_per_block;
-    int const atom = ind % max_n_atoms_per_block;
-    int const block_type = pose_stack_block_type[pose][block];
-
-    int kfo_offset = block_kfo_offset[pose][block];
-
-    if (pose == 0 && block == 0) {
-      kfo_offset = 1;
-      if (atom == 0) {
-        block_kfo_offset[pose][block] = 1;
-      }
+  static int64_t checked_int_product(int64_t a, int64_t b) {
+    constexpr int64_t kMaxInt = std::numeric_limits<int>::max();
+    if (a < 0 || b < 0 || (a > 0 && b > kMaxInt / a)) {
+      throw std::overflow_error(
+          "kinematics extent product exceeds 32-bit int limit");
     }
-    if (block_type != -1) {
-      // correct [0, 0]
-      bool atom_is_real = block_type_atom_is_real[block_type][atom];
-      if (atom_is_real) {
-        int kfo_ind = kfo_offset + atom;
-        atom_kfo_index[pose][block][atom] = kfo_ind;
-        kfo_2_orig_mapping[kfo_ind][0] = pose;
-        kfo_2_orig_mapping[kfo_ind][1] = block;
-        kfo_2_orig_mapping[kfo_ind][2] = atom;
-      }
+    return a * b;
+  }
+
+  TMOL_HOST_DEVICE_FUNC static bool is_nonroot_ff_edge(Int etype) {
+    return etype == static_cast<Int>(ff_polymer_edge)
+           || etype == static_cast<Int>(ff_jump_edge)
+           || etype == static_cast<Int>(ff_chemical_edge);
+  }
+
+  TMOL_HOST_DEVICE_FUNC static bool is_known_ff_edge(Int etype) {
+    return etype == static_cast<Int>(ff_root_jump_edge)
+           || is_nonroot_ff_edge(etype);
+  }
+
+  template <typename EdgeRow>
+  TMOL_HOST_DEVICE_FUNC static bool load_valid_ff_edge(
+      EdgeRow const& row,
+      int64_t max_n_blocks,
+      Int& etype,
+      Int& start,
+      Int& end) {
+    etype = row[0];
+    if (!is_known_ff_edge(etype)) return false;
+    end = row[2];
+    if (!valid_index(end, max_n_blocks)) return false;
+    start = row[1];
+    if (etype == static_cast<Int>(ff_root_jump_edge)) {
+      return start == Int(-1);
     }
-  });
-  DeviceDispatch<D>::template forall<launch_t>(
-      mgr, n_poses * max_n_blocks * max_n_atoms_per_block, get_kfo_mapping);
+    return valid_index(start, max_n_blocks);
+  }
 
-  return std::make_tuple(
-      block_kfo_offset_tp, kfo_2_orig_mapping_tp, atom_kfo_index_tp);
-}
+ public:
+  // Assemble a validated FoldForest and prepared palette in one native call.
+  // CPU mirrors describe the same immutable topology as the device views.
+  // Pack::from_cpu supplies the explicit preparation-time transfer policy.
+  static auto assemble_pose(
+      Context& mgr,
+      int64_t max_n_pose_atoms,
+      TView<Int, 2, D> block_coord_offset,
+      TView<Int, 2, D> block_type,
+      TView<Int, 4, D> inter_residue_connections,
+      TView<Int, 3, D> ff_edges,
+      TView<Int, 1, D> block_type_n_atoms,
+      TView<bool, 2, D> block_type_atom_is_real,
+      TView<Int, 1, D> block_type_n_conn,
+      TView<Int, 2, D> block_type_conn_atom,
+      TView<Int, 2, D> block_type_polymeric_conn,
+      TView<Int, 1, D> jump_atom,
+      TView<Int, 3, D> parents,
+      TView<Int, 3, D> dof_type,
+      TView<Int, 3, D> n_gens,
+      TView<Int, 5, D> conn_info,
+      TView<Int, 5, D> nodes_for_gen,
+      TView<Int, 4, D> n_scan_path_segs,
+      TView<Int, 5, D> scan_path_seg_starts,
+      TView<bool, 5, D> scan_path_seg_is_real,
+      TView<bool, 5, D> scan_path_seg_is_inter_block,
+      TView<Int, 5, D> scan_path_seg_lengths,
+      TView<Int, 3, Device::CPU> ff_edges_cpu,
+      TView<Int, 2, Device::CPU> block_type_cpu,
+      TView<Int, 4, Device::CPU> connections_cpu,
+      TView<Int, 5, Device::CPU> conn_info_cpu,
+      TView<Int, 2, Device::CPU> polymeric_conn_cpu,
+      TView<Int, 1, Device::CPU> n_conn_cpu)
+      -> std::tuple<
+          Pack<Int, 1, D>,
+          Pack<Int, 1, D>,
+          Pack<Int, 1, D>,
+          Pack<Int, 1, D>,
+          Pack<Int, 1, D>,
+          Pack<Int, 1, D>,
+          Pack<Int, 1, D>,
+          Pack<Int, 1, D>,
+          Pack<Int, 2, D>,
+          Pack<Int, 1, D>,
+          Pack<Int, 1, D>,
+          Pack<Int, 2, D>,
+          Pack<Int, 3, D>,
+          Pack<bool, 2, D>,
+          Pack<Int, 3, D>,
+          Pack<Int, 2, D>> {
+    // Fold-edge scheduling is host preparation even for device execution.
+    auto
+        [dfs_cpu,
+         n_edges_cpu,
+         unused_edge_parent,
+         first_edge_cpu,
+         ff_parent_cpu,
+         unused_depth,
+         first_child_cpu,
+         delay_cpu_t,
+         toposort_cpu] =
+            calculate_ff_edge_delays(
+                mgr,
+                block_coord_offset,
+                block_type,
+                ff_edges_cpu,
+                conn_info,
+                nodes_for_gen,
+                scan_path_seg_starts,
+                block_type_cpu,
+                connections_cpu,
+                conn_info_cpu,
+                polymeric_conn_cpu,
+                n_conn_cpu);
+    (void)unused_edge_parent;
+    (void)unused_depth;
+    auto delay_cpu = delay_cpu_t.view;
+    Int max_delay = 0;
+    for (int p = 0; p < delay_cpu.size(0); ++p)
+      for (int e = 0; e < delay_cpu.size(1); ++e)
+        max_delay = std::max(max_delay, delay_cpu[p][e]);
+    auto dfs_order = Pack<Int, 2, D>::from_cpu(dfs_cpu);
+    auto n_edges = Pack<Int, 1, D>::from_cpu(n_edges_cpu);
+    auto first_edge = Pack<Int, 2, D>::from_cpu(first_edge_cpu);
+    auto ff_parent = Pack<Int, 2, D>::from_cpu(ff_parent_cpu);
+    auto first_child = Pack<Int, 2, D>::from_cpu(first_child_cpu);
+    auto delay = Pack<Int, 2, D>::from_cpu(delay_cpu_t);
+    auto toposort = Pack<Int, 1, D>::from_cpu(toposort_cpu);
+    auto [atom_for_jump, atom_for_root_jump] =
+        get_jump_atom_indices(mgr, ff_edges, block_type, jump_atom);
+    auto block_in_and_first_out = get_block_parent_connectivity_from_toposort(
+        mgr,
+        block_type,
+        inter_residue_connections,
+        ff_parent.view,
+        dfs_order.view,
+        n_edges.view,
+        ff_edges,
+        first_edge.view,
+        first_child.view,
+        delay.view,
+        toposort.view,
+        block_type_n_conn,
+        block_type_polymeric_conn);
+    auto [block_offset, mapping, atom_kfo_index] = get_kfo_indices_for_atoms(
+        mgr,
+        block_coord_offset,
+        block_type,
+        block_type_n_atoms,
+        block_type_atom_is_real);
+    auto [parent, grandparents] = get_kfo_atom_parents(
+        mgr,
+        block_type,
+        inter_residue_connections,
+        ff_parent.view,
+        block_in_and_first_out.view,
+        parents,
+        mapping.view,
+        atom_kfo_index.view,
+        jump_atom,
+        block_type_n_conn,
+        block_type_conn_atom);
+    auto [n_children, child_span, children, is_jump] = get_children(
+        mgr,
+        block_type,
+        block_in_and_first_out.view,
+        mapping.view,
+        parent.view,
+        block_type_n_conn);
+    auto [id, frame_x, frame_y, frame_z, keep_atom_fixed] =
+        get_id_and_frame_xyz(
+            mgr,
+            max_n_pose_atoms,
+            block_coord_offset,
+            mapping.view,
+            parent.view,
+            child_span.view,
+            children.view,
+            is_jump.view);
+    (void)n_gens;
+    (void)scan_path_seg_is_real;
+    (void)scan_path_seg_is_inter_block;
+    auto [nodes_fw, scans_fw, gens_fw, nodes_bw, scans_bw, gens_bw] =
+        get_scans2_impl(
+            mgr,
+            block_type,
+            ff_edges,
+            max_delay,
+            delay.view,
+            toposort.view,
+            first_edge.view,
+            block_in_and_first_out.view,
+            atom_kfo_index.view,
+            jump_atom,
+            block_type_n_conn,
+            block_type_polymeric_conn,
+            conn_info,
+            nodes_for_gen,
+            n_scan_path_segs,
+            scan_path_seg_starts,
+            scan_path_seg_lengths);
+    auto doftype = Pack<Int, 1, D>::zeros({id.view.size(0)});
+    auto doftype_view = doftype.view;
+    auto atom_mapping = mapping.view;
+    auto block_inout = block_in_and_first_out.view;
+    LAUNCH_BOX_32;
+    DeviceDispatch<D>::template forall<launch_t>(
+        mgr,
+        std::max<int>(0, int(id.view.size(0)) - 1),
+        [=] TMOL_DEVICE_FUNC(int index) {
+          int const k = index + 1;
+          int const pose = atom_mapping[k][0], block = atom_mapping[k][1],
+                    atom = atom_mapping[k][2];
+          doftype_view[k] = dof_type[block_type[pose][block]]
+                                    [block_inout[pose][block][0]][atom];
+        });
+    return std::make_tuple(
+        id,
+        doftype,
+        parent,
+        frame_x,
+        frame_y,
+        frame_z,
+        nodes_fw,
+        scans_fw,
+        gens_fw,
+        nodes_bw,
+        scans_bw,
+        gens_bw,
+        block_in_and_first_out,
+        keep_atom_fixed,
+        atom_for_jump,
+        atom_for_root_jump);
+  }
 
-// P -- number of Poses
-// L -- length of the longest Pose
-// C -- the maximum number of inter-residue connections
-// T -- number of block types
-// O -- number of output connection types; i.e. max-n-conn + 1
-// A -- maximum number of atoms in a block
-// C = maximum number of inter-residue connections in any block type
-// E = maximum number of edges in any one FoldTree of the FoldForest
-// I = maximum number of input connections in any block type
-// O = maximum number of output connections in any block type
-// G = maximum number of generations in any block type
-// N = maximum number of nodes in any generation in any block type
-// S = maximum number of scan path segments in any generation in any block type
-template <
-    template <tmol::Device> class DeviceDispatch,
-    tmol::Device D,
-    typename Int,
-    template <typename, size_t, tmol::Device> class Pack,
-    typename Context>
-auto NativeKinForestFromStencil<DeviceDispatch, D, Int, Pack, Context>::
-    get_block_parent_connectivity_from_toposort(
-        Context& mgr,
-        TView<Int, 2, D> pose_stack_block_type,                 // P x L
-        TView<Int, 4, D> pose_stack_inter_residue_connections,  // P x L x C x 2
-        TView<Int, 2, D> pose_stack_ff_parent,
-        TView<Int, 2, D> dfs_order_of_ff_edges,
-        TView<Int, 1, D> n_ff_edges,               // P
-        TView<Int, 3, D> ff_edges,                 // P x E x 4
-        TView<Int, 2, D> first_ff_edge_for_block,  // P x L
-        // TView<Int, 2, D> max_n_gens_for_ff_edge, // P x E
-        TView<Int, 2, D> first_child_of_ff_edge,    // P x E
-        TView<Int, 2, D> delay_for_edge,            // P x E
-        TView<Int, 1, D> topo_sort_index_for_edge,  // (P*E)
-        TView<Int, 1, D> block_type_n_conn,         // T
-        TView<Int, 2, D>
-            block_type_polymeric_conn_index  // T x 2 - 2 is for "down" and "up"
-                                             // connections.
+  static auto get_kfo_indices_for_atoms(
+      Context& mgr,
+      TView<Int, 2, D> pose_stack_block_coord_offset,
+      TView<Int, 2, D> pose_stack_block_type,
+      TView<Int, 1, D> block_type_n_atoms,
+      TView<bool, 2, D> block_type_atom_is_real)
+      -> std::tuple<Pack<Int, 2, D>, Pack<Int, 2, D>, Pack<Int, 3, D>> {
+    int const n_poses = pose_stack_block_coord_offset.size(0);
+    int const max_n_blocks = pose_stack_block_coord_offset.size(1);
+    int const max_n_atoms_per_block = block_type_atom_is_real.size(1);
+    auto block_n_atoms_tp = Pack<Int, 2, D>::zeros({n_poses, max_n_blocks});
+    auto block_kfo_offset_tp = Pack<Int, 2, D>::zeros({n_poses, max_n_blocks});
+    auto block_n_atoms = block_n_atoms_tp.view;
+    auto block_kfo_offset = block_kfo_offset_tp.view;
+    LAUNCH_BOX_32;
 
-        ) -> Pack<Int, 3, D> {
-  using namespace tmol::score::common;
-  LAUNCH_BOX_32;
-  int const n_poses = pose_stack_block_type.size(0);
-  int const max_n_blocks = pose_stack_block_type.size(1);
-  int const max_n_ff_edges_per_pose = ff_edges.size(1);
+    // Count the virtual root with block [0][0] before scanning atom offsets.
+    DeviceDispatch<D>::template forall<launch_t>(
+        mgr, n_poses * max_n_blocks, [=] TMOL_DEVICE_FUNC(int ind) {
+          int const pose = ind / max_n_blocks, block = ind % max_n_blocks;
+          int const block_type = pose_stack_block_type[pose][block];
+          int const root_offset = (pose == 0 && block == 0) ? 1 : 0;
+          block_n_atoms[pose][block] =
+              (block_type != -1 ? block_type_n_atoms[block_type] : 0)
+              + root_offset;
+        });
+    Int n_kfo_atoms = DeviceDispatch<D>::template scan_and_return_total<
+        tmol::portable::scan_type::exclusive>(
+        mgr,
+        block_n_atoms.data(),
+        block_kfo_offset.data(),
+        n_poses * max_n_blocks,
+        tmol::portable::plus_t<Int>());
 
-  auto pose_stack_block_in_and_first_out_t =
-      Pack<Int, 3, D>::full({n_poses, max_n_blocks, 2}, -1);
-  auto pose_stack_block_in_and_first_out =
-      pose_stack_block_in_and_first_out_t.view;
+    auto kfo_2_orig_mapping_tp = Pack<Int, 2, D>::full({n_kfo_atoms, 3}, -1);
+    auto atom_kfo_index_tp = Pack<Int, 3, D>::full(
+        {n_poses, max_n_blocks, max_n_atoms_per_block}, -1);
+    auto kfo_2_orig_mapping = kfo_2_orig_mapping_tp.view;
+    auto atom_kfo_index = atom_kfo_index_tp.view;
 
-  // 1. Get the parent block of each block
-  auto get_parent_connections = ([=] TMOL_DEVICE_FUNC(int i) {
-    int const pose = i / max_n_blocks;
-    int const block = i % max_n_blocks;
-    int const block_type = pose_stack_block_type[pose][block];
-    if (block_type == -1) {
-      return;
-    }
-    int const ff_edge = first_ff_edge_for_block[pose][block];
-    int const edge_type = ff_edges[pose][ff_edge][0];
-    int const parent_block = pose_stack_ff_parent[pose][block];
-    if (parent_block != -1) {
-      int const parent_ff_edge = first_ff_edge_for_block[pose][parent_block];
-      if (ff_edge == parent_ff_edge) {
-        // parent is in the same FF edge
-        if (edge_type == ff_polymer_edge || edge_type == ff_chemical_edge) {
-          int const parent_block_type =
-              pose_stack_block_type[pose][parent_block];
-          int conn_to_parent, conn_to_child;
-          if (edge_type == ff_chemical_edge) {
-            conn_to_child = ff_edges[pose][ff_edge][3];
-            conn_to_parent =
-                pose_stack_inter_residue_connections[pose][parent_block]
-                                                    [conn_to_child][1];
+    DeviceDispatch<D>::template forall<launch_t>(
+        mgr,
+        n_poses * max_n_blocks * max_n_atoms_per_block,
+        [=] TMOL_DEVICE_FUNC(int ind) {
+          int const pose = ind / (max_n_blocks * max_n_atoms_per_block);
+          int const rem = ind - pose * (max_n_blocks * max_n_atoms_per_block);
+          int const block = rem / max_n_atoms_per_block;
+          int const atom = rem % max_n_atoms_per_block;
+          int const block_type = pose_stack_block_type[pose][block];
+          int kfo_offset = 1;
+          if (pose == 0 && block == 0) {
+            if (atom == 0) block_kfo_offset[0][0] = 1;
           } else {
-            conn_to_parent =
-                block_type_polymeric_conn_index[block_type]
-                                               [(parent_block < block) ? 0 : 1];
-            conn_to_child =
-                block_type_polymeric_conn_index[parent_block_type]
-                                               [(parent_block < block) ? 1 : 0];
+            kfo_offset = block_kfo_offset[pose][block];
           }
-          pose_stack_block_in_and_first_out[pose][block][0] = conn_to_parent;
-          pose_stack_block_in_and_first_out[pose][parent_block][1] =
-              conn_to_child;
-        } else {
-          // The "first edge" for the root block may in fact be a jump
-          pose_stack_block_in_and_first_out[pose][block][0] =
-              block_type_n_conn[block_type];
-        }
-      } else {
-        if (edge_type == ff_polymer_edge) {
-          // polymer edge
-          int conn_to_parent =
-              block_type_polymeric_conn_index[block_type]
-                                             [(parent_block < block) ? 0 : 1];
-          pose_stack_block_in_and_first_out[pose][block][0] = conn_to_parent;
-
-        } else if (edge_type == ff_chemical_edge) {
-          int const conn_to_child = ff_edges[pose][ff_edge][3];
-          pose_stack_block_in_and_first_out[pose][block][0] =
-              pose_stack_inter_residue_connections[pose][parent_block]
-                                                  [conn_to_child][1];
-        } else {
-          // jump edge
-          // assert edge_type == 1
-          pose_stack_block_in_and_first_out[pose][block][0] =
-              block_type_n_conn[block_type];
-        }
-      }
-    } else {
-      // looking at the root block
-      // "root connection" index is n_conn + 1
-      pose_stack_block_in_and_first_out[pose][block][0] =
-          block_type_n_conn[block_type] + 1;
-      int const edge_type = ff_edges[pose][ff_edge][0];
-      int const end_block = ff_edges[pose][ff_edge][2];
-      if (edge_type == ff_polymer_edge) {
-        // polymer edge
-        int conn_toward_end =
-            block_type_polymeric_conn_index[block_type]
-                                           [(block < end_block) ? 1 : 0];
-        pose_stack_block_in_and_first_out[pose][block][1] = conn_toward_end;
-      } else if (edge_type == ff_chemical_edge) {
-        pose_stack_block_in_and_first_out[pose][block][1] =
-            ff_edges[pose][ff_edge][3];
-      } else {
-        // jump edge
-        // assert edge_type == 1
-        pose_stack_block_in_and_first_out[pose][block][1] =
-            block_type_n_conn[block_type];
-      }
-    }
-  });
-  DeviceDispatch<D>::template forall<launch_t>(
-      mgr, n_poses * max_n_blocks, get_parent_connections);
-
-  // Also handle the first output connection for the end residue of each edge
-  auto set_output_conn_for_edge_end = ([=] TMOL_DEVICE_FUNC(int i) {
-    int const pose = i / max_n_ff_edges_per_pose;
-    int const edge = i % max_n_ff_edges_per_pose;
-    int const edge_type = ff_edges[pose][edge][0];
-    if (edge_type == -1) {
-      return;
-    }
-
-    int const edge_end_block = ff_edges[pose][edge][2];
-    int const block_type = pose_stack_block_type[pose][edge_end_block];
-    int const edge_first_child = first_child_of_ff_edge[pose][edge];
-    if (edge_first_child != -1) {
-      int const first_child_edge_type = ff_edges[pose][edge_first_child][0];
-      if (first_child_edge_type == ff_polymer_edge) {
-        // polymer edge
-        int const first_child_end_block = ff_edges[pose][edge_first_child][2];
-        pose_stack_block_in_and_first_out[pose][edge_end_block][1] =
-            block_type_polymeric_conn_index
-                [block_type][(edge_end_block < first_child_end_block) ? 1 : 0];
-      } else if (first_child_edge_type == ff_chemical_edge) {
-        pose_stack_block_in_and_first_out[pose][edge_end_block][1] =
-            ff_edges[pose][edge_first_child][3];
-      } else {
-        // jump edge
-        // assert edge_type == 1
-        // jump connection denoted by n_conn.
-        pose_stack_block_in_and_first_out[pose][edge_end_block][1] =
-            block_type_n_conn[block_type];
-      }
-    } else {
-      // leaf nodes: these are denoted with an output connection of n_conn + 1
-      int const n_conn = block_type_n_conn[block_type];
-      pose_stack_block_in_and_first_out[pose][edge_end_block][1] = n_conn + 1;
-    }
-  });
-  DeviceDispatch<D>::template forall<launch_t>(
-      mgr, n_poses * max_n_ff_edges_per_pose, set_output_conn_for_edge_end);
-
-  return pose_stack_block_in_and_first_out_t;
-}
-
-// P -- number of Poses
-// L -- length of the longest Pose
-// C -- the maximum number of inter-residue connections
-// T -- number of block types
-// O -- number of output connection types; i.e. max-n-conn + 2
-// A -- maximum number of atoms in a block
-template <
-    template <tmol::Device> class DeviceDispatch,
-    tmol::Device D,
-    typename Int,
-    template <typename, size_t, tmol::Device> class Pack,
-    typename Context>
-auto NativeKinForestFromStencil<DeviceDispatch, D, Int, Pack, Context>::
-    get_kfo_atom_parents(
-        Context& mgr,
-        TView<Int, 2, D> pose_stack_block_type,                 // P x L
-        TView<Int, 4, D> pose_stack_inter_residue_connections,  // P x L x C x 2
-        TView<Int, 2, D> pose_stack_ff_parent,                  // P x L
-        TView<Int, 3, D> pose_stack_block_in_and_first_out,     // P x L x 2
-        TView<Int, 3, D> block_type_parents,                    // T x O x A
-        TView<Int, 2, D> kfo_2_orig_mapping,                    // K x 3
-        TView<Int, 3, D> atom_kfo_index,                        // P x L x A
-        TView<Int, 1, D> block_type_jump_atom,                  // T
-        TView<Int, 1, D> block_type_n_conn,                     // T
-        TView<Int, 2, D> block_type_conn_atom                   // T x C
-        ) -> std::tuple<Pack<Int, 1, D>, Pack<Int, 1, D>> {
-  int const n_kfo_atoms = kfo_2_orig_mapping.size(0);
-
-  LAUNCH_BOX_32;
-
-  auto kfo_parent_atoms_t = Pack<Int, 1, D>::zeros({n_kfo_atoms});
-  auto kfo_grandparent_atoms_t = Pack<Int, 1, D>::zeros({n_kfo_atoms});
-  auto kfo_parent_atoms = kfo_parent_atoms_t.view;
-  auto kfo_grandparent_atoms = kfo_grandparent_atoms_t.view;
-
-  auto get_parent_atoms = ([=] TMOL_DEVICE_FUNC(int i) {
-    int const pose = kfo_2_orig_mapping[i][0];
-    int const block = kfo_2_orig_mapping[i][1];
-    int const atom = kfo_2_orig_mapping[i][2];
-    if (pose == -1) {
-      return;
-    }
-    int const block_type = pose_stack_block_type[pose][block];
-    int const conn_to_parent =
-        pose_stack_block_in_and_first_out[pose][block][0];
-
-    int const bt_parent_for_atom =
-        block_type_parents[block_type][conn_to_parent][atom];
-    if (bt_parent_for_atom < 0) {
-      // Inter-residue connection
-      int const parent_block = pose_stack_ff_parent[pose][block];
-      if (parent_block == -1) {
-        // Root connection -- the root is at 0
-        kfo_parent_atoms[i] = 0;
-      } else {
-        int const n_conn = block_type_n_conn[block_type];
-        if (conn_to_parent == n_conn) {
-          // Jump connection
-          int const parent_block_type =
-              pose_stack_block_type[pose][parent_block];
-          int const jump_atom = block_type_jump_atom[parent_block_type];
-          kfo_parent_atoms[i] = atom_kfo_index[pose][parent_block][jump_atom];
-        } else {
-          // Use inter-block connectivity info from PoseStack
-          int const parent_block_type =
-              pose_stack_block_type[pose][parent_block];
-          int const parent_conn =
-              pose_stack_inter_residue_connections[pose][block][conn_to_parent]
-                                                  [1];
-          int const parent_conn_atom =
-              block_type_conn_atom[parent_block_type][parent_conn];
-          kfo_parent_atoms[i] =
-              atom_kfo_index[pose][parent_block][parent_conn_atom];
-        }
-      }
-    } else {
-      // Intra-residue parent
-      kfo_parent_atoms[i] = atom_kfo_index[pose][block][bt_parent_for_atom];
-    }
-  });
-  DeviceDispatch<D>::template forall<launch_t>(
-      mgr, n_kfo_atoms, get_parent_atoms);
-
-  // second step: look up parent's parent. All atoms have a parent, even the
-  // root which is its own parent.
-  auto get_grandparent_atoms = ([=] TMOL_DEVICE_FUNC(int i) {
-    int const parent = kfo_parent_atoms[i];
-    kfo_grandparent_atoms[i] = kfo_parent_atoms[parent];
-  });
-  DeviceDispatch<D>::template forall<launch_t>(
-      mgr, n_kfo_atoms, get_grandparent_atoms);
-  return {kfo_parent_atoms_t, kfo_grandparent_atoms_t};
-}
-
-template <
-    template <tmol::Device> class DeviceDispatch,
-    tmol::Device D,
-    typename Int,
-    template <typename, size_t, tmol::Device> class Pack,
-    typename Context>
-auto NativeKinForestFromStencil<DeviceDispatch, D, Int, Pack, Context>::
-    get_children(
-        Context& mgr,
-        TView<Int, 2, D> pose_stack_block_type,  // x
-        TView<Int, 3, D>
-            pose_stack_block_in_and_first_out,  // x
-                                                // pose_stack_ff_conn_to_parent
-        TView<Int, 2, D> kfo_2_orig_mapping,    // x
-        TView<Int, 1, D> kfo_parent_atoms,      // x
-        TView<Int, 1, D> block_type_n_conn      // x
-        )
-        -> std::tuple<
-            Pack<Int, 1, D>,
-            Pack<Int, 1, D>,
-            Pack<Int, 1, D>,
-            Pack<bool, 1, D>> {
-  using namespace tmol::score::common;
-  int const n_kfo_atoms = kfo_2_orig_mapping.size(0);
-
-  LAUNCH_BOX_32;
-
-  // Now let's go and assign child-atom lists for each atom
-  auto child_list_t = Pack<Int, 1, D>::full({n_kfo_atoms}, -1);
-  auto child_list_span_t = Pack<Int, 1, D>::zeros({n_kfo_atoms + 1});
-  auto n_children_t = Pack<Int, 1, D>::zeros(
-      {n_kfo_atoms + 1});  // leave one extra space for scan
-  auto inserted_t = Pack<Int, 1, D>::zeros({n_kfo_atoms});
-  auto is_atom_jump_t = Pack<bool, 1, D>::zeros({n_kfo_atoms});
-
-  auto child_list = child_list_t.view;
-  auto child_list_span = child_list_span_t.view;
-  auto n_children = n_children_t.view;
-  auto inserted = inserted_t.view;
-  auto is_atom_jump = is_atom_jump_t.view;
-
-  auto count_children_for_parent = ([=] TMOL_DEVICE_FUNC(int i) {
-    int const parent = kfo_parent_atoms[i];
-    if (parent == i) return;
-    accumulate<D, Int>::add(n_children[parent], 1);
-    int const pose = kfo_2_orig_mapping[i][0];
-    int const block = kfo_2_orig_mapping[i][1];
-    is_atom_jump[i] =
-        parent == 0
-        || (kfo_2_orig_mapping[parent][1] != block
-            && pose_stack_block_in_and_first_out[pose][block][0]
-                   >= block_type_n_conn[pose_stack_block_type[pose][block]]);
-  });
-  DeviceDispatch<D>::template forall<launch_t>(
-      mgr, n_kfo_atoms, count_children_for_parent);
-
-  // Now get the beginning and end indices for the child-list ranges.
-  DeviceDispatch<D>::template scan<tmol::portable::scan_type::exclusive>(
-      mgr,
-      n_children.data(),
-      child_list_span.data(),
-      n_kfo_atoms + 1,
-      tmol::portable::plus_t<Int>());
-
-  // Okay, now ask each atom to insert itself into its parent's child-list
-  auto fill_child_list = ([=] TMOL_DEVICE_FUNC(int i) {
-    int const parent = kfo_parent_atoms[i];
-    if (parent == i) {
-      // nothing to be done for the root
-      return;
-    }
-    int const offset = accumulate<D, Int>::add(inserted[parent], 1);
-    child_list[child_list_span[parent] + offset] = i;
-  });
-  DeviceDispatch<D>::template forall<launch_t>(
-      mgr, n_kfo_atoms, fill_child_list);
-
-  // Finally, we need to sort the child lists by atom index because
-  // the fill_child_list operation is not deterministic on the GPU
-  // and we want to ensure that the child-lists are deterministic
-  // because they will determine the connectivity of the KinForest.
-  // The legacy implementation ultimately sorted each complete child span in
-  // ascending atom-index order, regardless of whether a child is a jump.
-  // Include the terminal span offset so unused child-list storage is isolated
-  // from the final atom's span.
-  DeviceDispatch<D>::segmented_sort(
-      mgr,
-      child_list.data(),
-      n_kfo_atoms,
-      child_list_span.data(),
-      n_kfo_atoms + 1,
-      tmol::portable::less_t<Int>());
-  return {n_children_t, child_list_span_t, child_list_t, is_atom_jump_t};
-}
-
-template <
-    template <tmol::Device> class DeviceDispatch,
-    tmol::Device D,
-    typename Int,
-    template <typename, size_t, tmol::Device> class Pack,
-    typename Context>
-auto NativeKinForestFromStencil<DeviceDispatch, D, Int, Pack, Context>::
-    get_id_and_frame_xyz(
-        Context& mgr,
-        int64_t const max_n_pose_atoms,
-        TView<Int, 2, D> pose_stack_block_coord_offset,
-        TView<Int, 2, D> kfo_2_orig_mapping,  // K x 3
-        TView<Int, 1, D> parents,             // K
-        TView<Int, 1, D> child_list_span,     // K+1
-        TView<Int, 1, D> child_list,          // K
-        TView<bool, 1, D> is_atom_jump        // K
-        )
-        -> std::tuple<
-            Pack<Int, 1, D>,
-            Pack<Int, 1, D>,
-            Pack<Int, 1, D>,
-            Pack<Int, 1, D>,
-            Pack<bool, 2, D>> {
-  LAUNCH_BOX_32;
-  int const n_kintree_nodes = parents.size(0);
-
-  auto id_t = Pack<Int, 1, D>::zeros({n_kintree_nodes});
-  auto frame_x_t = Pack<Int, 1, D>::zeros({n_kintree_nodes});
-  auto frame_y_t = Pack<Int, 1, D>::zeros({n_kintree_nodes});
-  auto frame_z_t = Pack<Int, 1, D>::zeros({n_kintree_nodes});
-  auto keep_dof_fixed_t = Pack<bool, 2, D>::zeros({n_kintree_nodes, 9});
-  auto id = id_t.view;
-  auto frame_x = frame_x_t.view;
-  auto frame_y = frame_y_t.view;
-  auto frame_z = frame_z_t.view;
-  auto keep_dof_fixed = keep_dof_fixed_t.view;
-
-  auto first_pass_frame_xyz = ([=] TMOL_DEVICE_FUNC(int i) {
-    if (i == 0) {
-      id[i] = -1;
-    } else {
-      int const pose = kfo_2_orig_mapping[i][0];
-      int const block = kfo_2_orig_mapping[i][1];
-      int const atom = kfo_2_orig_mapping[i][2];
-      // ID represents the position of the atom in a flattened
-      // version of the pose-stack coords tensor
-      id[i] = pose * max_n_pose_atoms
-              + pose_stack_block_coord_offset[pose][block] + atom;
-    }
-    frame_x[i] = i;
-    int parent = parents[i];
-    frame_y[i] = parent;
-    frame_z[i] = parents[parent];
-  });
-  DeviceDispatch<D>::template forall<launch_t>(
-      mgr, n_kintree_nodes, first_pass_frame_xyz);
-
-  auto stub_defined_for_jump_atom = ([=] TMOL_DEVICE_FUNC(int jump_atom) {
-    int first_nonjump_child = -1;
-    for (int child_ind = child_list_span[jump_atom];
-         child_ind < child_list_span[jump_atom + 1];
-         ++child_ind) {
-      int child_atom = child_list[child_ind];
-      if (is_atom_jump[child_atom]) {
-        continue;
-      }
-      if (first_nonjump_child == -1) {
-        first_nonjump_child = child_atom;
-      } else {
-        return true;
-      }
-    }
-    if (first_nonjump_child != -1) {
-      for (int grandchild_ind = child_list_span[first_nonjump_child];
-           grandchild_ind < child_list_span[first_nonjump_child + 1];
-           ++grandchild_ind) {
-        if (!is_atom_jump[child_list[grandchild_ind]]) {
-          return true;
-        }
-      }
-    }
-    return false;
-  });
-
-  // "Recursive" function for finding an acceptible set of
-  // child1 and child2 atoms for a jump atom. Handles cases when
-  // there are too few children, or when the children are
-  // themselves jumps.
-  auto get_c1_and_c2_atoms = ([=] TMOL_DEVICE_FUNC(int jump_atom) {
-    while (true) {
-      int first_nonjump_child = -1;
-      int second_nonjump_child = -1;
-      for (int child_ind = child_list_span[jump_atom];
-           child_ind < child_list_span[jump_atom + 1];
-           ++child_ind) {
-        int child_atom = child_list[child_ind];
-        if (is_atom_jump[child_atom]) {
-          continue;
-        }
-        if (first_nonjump_child == -1) {
-          first_nonjump_child = child_atom;
-        } else {
-          second_nonjump_child = child_atom;
-          break;
-        }
-      }
-      if (first_nonjump_child == -1) {
-        // No non-jump children. "Recurse" to parent, but not past the root
-        // (its own parent): a lone atom, e.g. a metal ion, has no frame atoms.
-        int jump_parent = parents[jump_atom];
-        if (jump_parent == jump_atom) {
-          return std::make_tuple(-1, -1);
-        }
-        jump_atom = jump_parent;
-        continue;
-      }
-      for (int grandchild_ind = child_list_span[first_nonjump_child];
-           grandchild_ind < child_list_span[first_nonjump_child + 1];
-           ++grandchild_ind) {
-        int grandchild_atom = child_list[grandchild_ind];
-        if (!is_atom_jump[grandchild_atom]) {
-          return std::make_tuple(first_nonjump_child, grandchild_atom);
-        }
-      }
-      if (second_nonjump_child == -1) {
-        // Insufficient non-jump descendants. "Recurse" to parent
-        int jump_parent = parents[jump_atom];
-        if (jump_parent == jump_atom) {
-          return std::make_tuple(-1, -1);
-        }
-        jump_atom = jump_parent;
-        continue;
-      }
-      return std::make_tuple(first_nonjump_child, second_nonjump_child);
-    }
-  });
-
-  auto fix_jump_node = ([=] TMOL_DEVICE_FUNC(int i) {
-    int c1 = 0;
-    int c2 = 0;
-    if (is_atom_jump[i]) {
-      bool is_root = parents[i] == 0;
-      if (is_root) {
-        auto result = get_c1_and_c2_atoms(i);
-        c1 = std::get<0>(result);
-        c2 = std::get<1>(result);
-        if (c1 < 0) {
-          // With too few atoms for a stub, retain the first-pass frames.
-          return;
-        }
-
-        frame_x[i] = c1;
-        frame_y[i] = i;
-        frame_z[i] = c2;
-
-        frame_x[c1] = c1;
-        frame_y[c1] = i;
-        frame_z[c1] = c2;
-
-        for (int j = child_list_span[i] + 1; j < child_list_span[i + 1]; ++j) {
-          int child = child_list[j];
-          if (is_atom_jump[child]) {
-            continue;
+          if (block_type != -1 && block_type_atom_is_real[block_type][atom]) {
+            int const kfo_ind = kfo_offset + atom;
+            atom_kfo_index[pose][block][atom] = kfo_ind;
+            kfo_2_orig_mapping[kfo_ind][0] = pose;
+            kfo_2_orig_mapping[kfo_ind][1] = block;
+            kfo_2_orig_mapping[kfo_ind][2] = atom;
           }
-          if (child == c1) {
-            continue;
-          }
-          frame_x[child] = child;
-          frame_y[child] = i;
-          frame_z[child] = c1;
+        });
+
+    return std::make_tuple(
+        block_kfo_offset_tp, kfo_2_orig_mapping_tp, atom_kfo_index_tp);
+  }
+
+  // Shape keys: poses P, blocks L, block types T, atoms A, edges E,
+  // connections C (input I, output O), generations G, nodes N, segments S.
+  static auto get_block_parent_connectivity_from_toposort(
+      Context& mgr,
+      TView<Int, 2, D> pose_stack_block_type,                 // P x L
+      TView<Int, 4, D> pose_stack_inter_residue_connections,  // P x L x C x 2
+      TView<Int, 2, D> pose_stack_ff_parent,
+      TView<Int, 2, D> /*dfs_order_of_ff_edges*/,
+      TView<Int, 1, D> /*n_ff_edges*/,           // P
+      TView<Int, 3, D> ff_edges,                 // P x E x 4
+      TView<Int, 2, D> first_ff_edge_for_block,  // P x L
+
+      TView<Int, 2, D> first_child_of_ff_edge,        // P x E
+      TView<Int, 2, D> /*delay_for_edge*/,            // P x E
+      TView<Int, 1, D> /*topo_sort_index_for_edge*/,  // (P*E)
+      TView<Int, 1, D> block_type_n_conn,             // T
+      TView<Int, 2, D>
+          block_type_polymeric_conn_index  // T x 2 - 2 is for "down" and "up"
+                                           // connections.
+      ) -> Pack<Int, 3, D> {
+    using namespace tmol::score::common;
+    LAUNCH_BOX_32;
+    int const n_poses = pose_stack_block_type.size(0);
+    int const max_n_blocks = pose_stack_block_type.size(1);
+    int const max_n_ff_edges_per_pose = ff_edges.size(1);
+
+    auto connections_t = Pack<Int, 3, D>::full({n_poses, max_n_blocks, 2}, -1);
+    auto connections = connections_t.view;
+
+    // Jumps use n_conn. Roots and leaves use the extra slot n_conn + 1.
+    auto output_connection =
+        [=] TMOL_DEVICE_FUNC(int pose, int block, int type, int edge) -> Int {
+      if (edge == -1) return block_type_n_conn[type] + 1;
+      auto const info = ff_edges[pose][edge];
+      if (info[0] == ff_polymer_edge)
+        return block_type_polymeric_conn_index[type][block < info[2] ? 1 : 0];
+      if (info[0] == ff_chemical_edge) return info[3];
+      return block_type_n_conn[type];
+    };
+    auto get_parent_connections = [=] TMOL_DEVICE_FUNC(int i) {
+      int const pose = i / max_n_blocks;
+      int const block = i % max_n_blocks;
+      int const type = pose_stack_block_type[pose][block];
+      if (type == -1) return;
+      int const edge = first_ff_edge_for_block[pose][block];
+      int const parent = pose_stack_ff_parent[pose][block];
+      if (parent == -1) {
+        connections[pose][block][0] = block_type_n_conn[type] + 1;
+        connections[pose][block][1] =
+            output_connection(pose, block, type, edge);
+        return;
+      }
+      int const kind = ff_edges[pose][edge][0];
+      if (kind != ff_polymer_edge && kind != ff_chemical_edge) {
+        connections[pose][block][0] = block_type_n_conn[type];
+        return;
+      }
+      bool const same_edge = first_ff_edge_for_block[pose][parent] == edge;
+      if (kind == ff_polymer_edge) {
+        connections[pose][block][0] =
+            block_type_polymeric_conn_index[type][parent < block ? 0 : 1];
+        if (same_edge) {
+          int const parent_type = pose_stack_block_type[pose][parent];
+          connections[pose][parent][1] =
+              block_type_polymeric_conn_index[parent_type]
+                                             [parent < block ? 1 : 0];
         }
-
       } else {
-        if (stub_defined_for_jump_atom(i)) {
-          auto result = get_c1_and_c2_atoms(i);
-          c1 = std::get<0>(result);
-          c2 = std::get<1>(result);
+        int const exit = ff_edges[pose][edge][3];
+        connections[pose][block][0] =
+            pose_stack_inter_residue_connections[pose][parent][exit][1];
+        if (same_edge) connections[pose][parent][1] = exit;
+      }
+    };
+    DeviceDispatch<D>::template forall<launch_t>(
+        mgr, n_poses * max_n_blocks, get_parent_connections);
 
-          frame_x[i] = c1;
-          frame_y[i] = i;
-          frame_z[i] = c2;
+    // Also handle the first output connection for the end residue of each edge
+    auto set_output_conn_for_edge_end = ([=] TMOL_DEVICE_FUNC(int i) {
+      int const pose = i / max_n_ff_edges_per_pose;
+      int const edge = i % max_n_ff_edges_per_pose;
+      Int edge_type, start_raw, end_raw;
+      if (!load_valid_ff_edge(
+              ff_edges[pose][edge],
+              max_n_blocks,
+              edge_type,
+              start_raw,
+              end_raw))
+        return;
 
-          frame_x[c1] = c1;
-          frame_y[c1] = i;
-          frame_z[c1] = c2;
+      int const edge_end_block = static_cast<int>(end_raw);
+      int const block_type = pose_stack_block_type[pose][edge_end_block];
+      if (block_type == -1) return;
+      int const edge_first_child = first_child_of_ff_edge[pose][edge];
+      connections[pose][edge_end_block][1] =
+          output_connection(pose, edge_end_block, block_type, edge_first_child);
+    });
+    DeviceDispatch<D>::template forall<launch_t>(
+        mgr, n_poses * max_n_ff_edges_per_pose, set_output_conn_for_edge_end);
 
-          for (int j = child_list_span[i] + 1; j < child_list_span[i + 1];
-               ++j) {
-            int child = child_list[j];
-            if (is_atom_jump[child]) {
-              continue;
-            }
-            if (child == c1) {
-              continue;
-            }
-            frame_x[child] = child;
-            frame_y[child] = i;
-            frame_z[child] = c1;
-          }
-        } else {
-          int parent = parents[i];
-          auto result = get_c1_and_c2_atoms(parent);
-          c1 = std::get<0>(result);
-          c2 = std::get<1>(result);
-          if (c1 < 0) {
-            // With too few atoms for a stub, retain the first-pass frames.
+    return connections_t;
+  }
+
+  static auto get_kfo_atom_parents(
+      Context& mgr,
+      TView<Int, 2, D> pose_stack_block_type,                 // P x L
+      TView<Int, 4, D> pose_stack_inter_residue_connections,  // P x L x C x 2
+      TView<Int, 2, D> pose_stack_ff_parent,                  // P x L
+      TView<Int, 3, D> pose_stack_block_in_and_first_out,     // P x L x 2
+      TView<Int, 3, D> block_type_parents,                    // T x O x A
+      TView<Int, 2, D> kfo_2_orig_mapping,                    // K x 3
+      TView<Int, 3, D> atom_kfo_index,                        // P x L x A
+      TView<Int, 1, D> block_type_jump_atom,                  // T
+      TView<Int, 1, D> block_type_n_conn,                     // T
+      TView<Int, 2, D> block_type_conn_atom                   // T x C
+      ) -> std::tuple<Pack<Int, 1, D>, Pack<Int, 1, D>> {
+    int const n_kfo_atoms = kfo_2_orig_mapping.size(0);
+    LAUNCH_BOX_32;
+
+    auto kfo_parent_atoms_t = Pack<Int, 1, D>::zeros({n_kfo_atoms});
+    auto kfo_grandparent_atoms_t = Pack<Int, 1, D>::zeros({n_kfo_atoms});
+    auto kfo_parent_atoms = kfo_parent_atoms_t.view;
+    auto kfo_grandparent_atoms = kfo_grandparent_atoms_t.view;
+
+    DeviceDispatch<D>::template forall<launch_t>(
+        mgr, n_kfo_atoms, [=] TMOL_DEVICE_FUNC(int i) {
+          int const pose = kfo_2_orig_mapping[i][0];
+          if (pose == -1) return;
+          int const block = kfo_2_orig_mapping[i][1];
+          int const atom = kfo_2_orig_mapping[i][2];
+          int const block_type = pose_stack_block_type[pose][block];
+          int const conn_to_parent =
+              pose_stack_block_in_and_first_out[pose][block][0];
+          int const bt_parent =
+              block_type_parents[block_type][conn_to_parent][atom];
+          if (bt_parent >= 0) {
+            kfo_parent_atoms[i] = atom_kfo_index[pose][block][bt_parent];
             return;
           }
+          int const parent_block = pose_stack_ff_parent[pose][block];
+          if (parent_block == -1) {
+            kfo_parent_atoms[i] = 0;
+            return;
+          }
+          int const ptype = pose_stack_block_type[pose][parent_block];
+          int const patom =
+              conn_to_parent == block_type_n_conn[block_type]
+                  ? block_type_jump_atom[ptype]
+                  : block_type_conn_atom[ptype]
+                                        [pose_stack_inter_residue_connections
+                                             [pose][block][conn_to_parent][1]];
+          kfo_parent_atoms[i] = atom_kfo_index[pose][parent_block][patom];
+        });
 
+    DeviceDispatch<D>::template forall<launch_t>(
+        mgr, n_kfo_atoms, [=] TMOL_DEVICE_FUNC(int i) {
+          kfo_grandparent_atoms[i] = kfo_parent_atoms[kfo_parent_atoms[i]];
+        });
+    return {kfo_parent_atoms_t, kfo_grandparent_atoms_t};
+  }
+
+  static auto get_children(
+      Context& mgr,
+      TView<Int, 2, D> pose_stack_block_type,
+      TView<Int, 3, D> pose_stack_block_in_and_first_out,
+      TView<Int, 2, D> kfo_2_orig_mapping,
+      TView<Int, 1, D> kfo_parent_atoms,
+      TView<Int, 1, D> block_type_n_conn)
+      -> std::tuple<
+          Pack<Int, 1, D>,
+          Pack<Int, 1, D>,
+          Pack<Int, 1, D>,
+          Pack<bool, 1, D>> {
+    using namespace tmol::score::common;
+    int const n_kfo_atoms = kfo_2_orig_mapping.size(0);
+    LAUNCH_BOX_32;
+
+    auto child_list_t = Pack<Int, 1, D>::full({n_kfo_atoms}, -1);
+    auto child_list_span_t = Pack<Int, 1, D>::zeros({n_kfo_atoms + 1});
+    auto n_children_t = Pack<Int, 1, D>::zeros({n_kfo_atoms + 1});
+    auto inserted_t = Pack<Int, 1, D>::zeros({n_kfo_atoms});
+    auto is_atom_jump_t = Pack<bool, 1, D>::zeros({n_kfo_atoms});
+    auto child_list = child_list_t.view;
+    auto child_list_span = child_list_span_t.view;
+    auto n_children = n_children_t.view;
+    auto inserted = inserted_t.view;
+    auto is_atom_jump = is_atom_jump_t.view;
+
+    DeviceDispatch<D>::template forall<
+        launch_t>(mgr, n_kfo_atoms, [=] TMOL_DEVICE_FUNC(int i) {
+      int const parent = kfo_parent_atoms[i];
+      if (parent == i) return;
+      accumulate<D, Int>::add(n_children[parent], 1);
+      int const pose = kfo_2_orig_mapping[i][0];
+      int const block = kfo_2_orig_mapping[i][1];
+      is_atom_jump[i] =
+          parent == 0
+          || (kfo_2_orig_mapping[parent][1] != block
+              && pose_stack_block_in_and_first_out[pose][block][0]
+                     >= block_type_n_conn[pose_stack_block_type[pose][block]]);
+    });
+
+    DeviceDispatch<D>::template scan<tmol::portable::scan_type::exclusive>(
+        mgr,
+        n_children.data(),
+        child_list_span.data(),
+        n_kfo_atoms + 1,
+        tmol::portable::plus_t<Int>());
+
+    DeviceDispatch<D>::template forall<launch_t>(
+        mgr, n_kfo_atoms, [=] TMOL_DEVICE_FUNC(int i) {
+          int const parent = kfo_parent_atoms[i];
+          if (parent == i) return;
+          int const offset = accumulate<D, Int>::add(inserted[parent], 1);
+          child_list[child_list_span[parent] + offset] = i;
+        });
+
+    // GPU insertion order varies. Sort each span by atom index, including
+    // jumps. The terminal offset excludes unused storage from the last span.
+    DeviceDispatch<D>::segmented_sort(
+        mgr,
+        child_list.data(),
+        n_kfo_atoms,
+        child_list_span.data(),
+        n_kfo_atoms + 1,
+        tmol::portable::less_t<Int>());
+    return {n_children_t, child_list_span_t, child_list_t, is_atom_jump_t};
+  }
+
+  static auto get_id_and_frame_xyz(
+      Context& mgr,
+      int64_t const max_n_pose_atoms,
+      TView<Int, 2, D> pose_stack_block_coord_offset,
+      TView<Int, 2, D> kfo_2_orig_mapping,  // K x 3
+      TView<Int, 1, D> parents,             // K
+      TView<Int, 1, D> child_list_span,     // K+1
+      TView<Int, 1, D> child_list,          // K
+      TView<bool, 1, D> is_atom_jump        // K
+      )
+      -> std::tuple<
+          Pack<Int, 1, D>,
+          Pack<Int, 1, D>,
+          Pack<Int, 1, D>,
+          Pack<Int, 1, D>,
+          Pack<bool, 2, D>> {
+    LAUNCH_BOX_32;
+    int const n_kintree_nodes = checked_int_extent(parents.size(0));
+
+    auto id_t = Pack<Int, 1, D>::zeros({n_kintree_nodes});
+    auto frame_x_t = Pack<Int, 1, D>::zeros({n_kintree_nodes});
+    auto frame_y_t = Pack<Int, 1, D>::zeros({n_kintree_nodes});
+    auto frame_z_t = Pack<Int, 1, D>::zeros({n_kintree_nodes});
+    auto keep_dof_fixed_t = Pack<bool, 2, D>::zeros({n_kintree_nodes, 9});
+    auto id = id_t.view;
+    auto frame_x = frame_x_t.view;
+    auto frame_y = frame_y_t.view;
+    auto frame_z = frame_z_t.view;
+    auto keep_dof_fixed = keep_dof_fixed_t.view;
+
+    DeviceDispatch<D>::template forall<launch_t>(
+        mgr, n_kintree_nodes, [=] TMOL_DEVICE_FUNC(int i) {
+          if (i == 0) {
+            id[i] = -1;
+          } else {
+            int const pose = kfo_2_orig_mapping[i][0],
+                      block = kfo_2_orig_mapping[i][1],
+                      atom = kfo_2_orig_mapping[i][2];
+            id[i] = pose * max_n_pose_atoms
+                    + pose_stack_block_coord_offset[pose][block] + atom;
+          }
+          frame_x[i] = i;
+          int const parent = parents[i];
+          frame_y[i] = parent;
+          frame_z[i] = parents[parent];
+        });
+
+    DeviceDispatch<D>::template forall<launch_t>(
+        mgr, n_kintree_nodes, [=] TMOL_DEVICE_FUNC(int i) {
+          if (!is_atom_jump[i]) return;
+          // Prefer a child and its first bonded child, then two bonded
+          // siblings. An incomplete stub inherits the nearest usable ancestor.
+          int source = i, c1 = -1, c2 = -1;
+          while (true) {
+            c1 = -1;
+            for (int j = child_list_span[source];
+                 j < child_list_span[source + 1];
+                 ++j) {
+              int const child = child_list[j];
+              if (is_atom_jump[child]) continue;
+              if (c1 == -1) {
+                c1 = child;
+              } else {
+                c2 = child;
+                break;
+              }
+            }
+            if (c1 != -1) {
+              for (int j = child_list_span[c1]; j < child_list_span[c1 + 1];
+                   ++j) {
+                int const child = child_list[j];
+                if (!is_atom_jump[child]) {
+                  c2 = child;
+                  break;
+                }
+              }
+            }
+            if (c2 != -1) break;
+            if (parents[source] == source) return;
+            source = parents[source];
+          }
           frame_x[i] = c1;
           frame_y[i] = i;
           frame_z[i] = c2;
-
-          // The jump may have 1 non-jump child. It's not clear
-          // what frame the child should have.
-          for (int j = child_list_span[i]; j < child_list_span[i + 1]; ++j) {
-            int child = child_list[j];
-            if (is_atom_jump[child]) {
-              continue;
-            }
-            frame_x[child] = c1;
+          // A root jump always establishes the first child's frame, even when
+          // the search reached the virtual root. Other inherited stubs do not.
+          bool const local = parents[i] == 0 || source == i;
+          if (local) {
+            frame_x[c1] = c1;
+            frame_y[c1] = i;
+            frame_z[c1] = c2;
+          }
+          for (int j = child_list_span[i] + (local ? 1 : 0);
+               j < child_list_span[i + 1];
+               ++j) {
+            int const child = child_list[j];
+            if (is_atom_jump[child] || (local && child == c1)) continue;
+            frame_x[child] = local ? child : c1;
             frame_y[child] = i;
-            frame_z[child] = c2;
+            frame_z[child] = local ? c1 : c2;
           }
+        });
+
+    // Fix degenerate bonded angles and torsions where the atom also defines
+    // its parent or grandparent jump frame.
+    int const n_dofs = 9;
+    DeviceDispatch<D>::template forall<launch_t>(
+        mgr, n_kintree_nodes * n_dofs, [=] TMOL_DEVICE_FUNC(int i) {
+          int const atom = i / n_dofs, dof = i % n_dofs;
+          if (is_atom_jump[atom]) {
+            if (atom == 0 || dof >= 6) keep_dof_fixed[atom][dof] = true;
+            return;
+          }
+          int const parent = parents[atom];
+          if (is_atom_jump[parent]) {
+            if ((frame_y[parent] == atom
+                 && (dof == bond_dof_theta || dof == bond_dof_phi_p))
+                || (frame_z[parent] == atom && dof == bond_dof_phi_p))
+              keep_dof_fixed[atom][dof] = true;
+            return;
+          }
+          int const grandparent = parents[parent];
+          if (is_atom_jump[grandparent] && frame_z[grandparent] == atom) {
+            // Only the frame-z atom writes its parent's phi_c.
+            if (dof == bond_dof_phi_c)
+              keep_dof_fixed[parent][dof] = true;
+            else if (dof == bond_dof_phi_p)
+              keep_dof_fixed[atom][dof] = true;
+          }
+        });
+
+    return {id_t, frame_x_t, frame_y_t, frame_z_t, keep_dof_fixed_t};
+  }
+
+  static auto get_jump_atom_indices(
+      Context& mgr,
+      TView<Int, 3, D> ff_edges,               // P x E x 4
+      TView<Int, 2, D> pose_stack_block_type,  // P x L
+      TView<Int, 1, D> block_type_jump_atom    // T
+      ) -> std::tuple<Pack<Int, 3, D>, Pack<Int, 2, D>> {
+    // Jumps map (pose, edge) to (downstream block, atom). Root jumps map
+    // (pose, block) directly to the atom. Both use -1 for absent entries.
+    LAUNCH_BOX_32;
+    int const n_poses = checked_int_extent(pose_stack_block_type.size(0));
+    int64_t const max_n_blocks = pose_stack_block_type.size(1);
+    int const max_n_edges = checked_int_extent(ff_edges.size(1));
+    checked_int_product(n_poses, max_n_edges);
+    assert(ff_edges.size(0) == n_poses);
+    assert(pose_stack_block_type.size(1));
+
+    auto atom_for_jump_t = Pack<Int, 3, D>::full({n_poses, max_n_edges, 2}, -1);
+    auto atom_for_root_jump_t = Pack<Int, 2, D>::full(
+        {static_cast<int64_t>(n_poses), max_n_blocks}, -1);
+    auto atom_for_jump = atom_for_jump_t.view;
+    auto atom_for_root_jump = atom_for_root_jump_t.view;
+
+    int64_t const n_block_types = block_type_jump_atom.size(0);
+    DeviceDispatch<D>::template forall<launch_t>(
+        mgr, n_poses * max_n_edges, [=] TMOL_DEVICE_FUNC(int i) {
+          int const pose = i / max_n_edges, edge = i % max_n_edges;
+          Int edge_type, start_raw, end_raw;
+          if (!load_valid_ff_edge(
+                  ff_edges[pose][edge],
+                  max_n_blocks,
+                  edge_type,
+                  start_raw,
+                  end_raw)
+              || (edge_type != static_cast<Int>(ff_jump_edge)
+                  && edge_type != static_cast<Int>(ff_root_jump_edge)))
+            return;
+          int64_t const end_block = static_cast<int64_t>(end_raw);
+          Int const bt_raw = pose_stack_block_type[pose][end_block];
+          if (!valid_index(bt_raw, n_block_types)) return;
+          Int const jump_atom =
+              block_type_jump_atom[static_cast<int64_t>(bt_raw)];
+          if (edge_type == static_cast<Int>(ff_jump_edge)) {
+            Int const jump_ind_raw = ff_edges[pose][edge][3];
+            if (!valid_index(jump_ind_raw, max_n_edges)) return;
+            int const jump_ind = static_cast<int>(jump_ind_raw);
+            atom_for_jump[pose][jump_ind][0] = end_raw;
+            atom_for_jump[pose][jump_ind][1] = jump_atom;
+          } else {
+            atom_for_root_jump[pose][end_block] = jump_atom;
+          }
+        });
+    return {atom_for_jump_t, atom_for_root_jump_t};
+  }
+
+  static auto calculate_ff_edge_delays(
+      Context& /*mgr*/,
+
+      TView<Int, 2, D> /*pose_stack_block_coord_offset*/,  // P x L
+      TView<Int, 2, D> pose_stack_block_type,              // x - P x L
+      TView<Int, 3, Device::CPU> ff_edges_cpu,  // y - P x E x 4 -- 0: type, 1:
+                                                // start, 2: stop, 3: jump ind
+      TView<Int, 5, D> block_type_kts_conn_info,  // y - T x I x O x C x 2 -- 2
+                                                  // is for gen (0) and scan (1)
+      TView<Int, 5, D> block_type_nodes_for_gens,  // y - T x I x O x G x N
+      TView<Int, 5, D>
+          block_type_scan_path_seg_starts,  // y - T x I x O x G x S
+      TView<Int, 2, Device::CPU> pose_stack_block_type_cpu,
+      TView<Int, 4, Device::CPU> pose_stack_inter_res_conn_cpu,
+      TView<Int, 5, Device::CPU> block_type_kts_conn_info_cpu,
+      TView<Int, 2, Device::CPU> block_type_polymeric_conn_index_cpu,
+      TView<Int, 1, Device::CPU> block_type_n_conn_cpu)
+      -> std::tuple<
+          Pack<Int, 2, Device::CPU>,  // dfs_order_of_ff_edges_t
+          Pack<Int, 1, Device::CPU>,  // n_ff_edges_t
+          Pack<Int, 2, Device::CPU>,  // ff_edge_parent_t
+          Pack<Int, 2, Device::CPU>,  // first_ff_edge_for_block_cpu_t
+          Pack<Int, 2, Device::CPU>,  // pose_stack_ff_parent_t
+          Pack<Int, 2, Device::CPU>,  // max_gen_depth_of_ff_edge_t
+          Pack<Int, 2, Device::CPU>,  // first_child_of_ff_edge_t
+          Pack<Int, 2, Device::CPU>,  // delay_for_edge_t
+          Pack<Int, 1, Device::CPU>   // toposort_order_of_edges_t
+          > {
+    (void)block_type_kts_conn_info;
+    (void)block_type_scan_path_seg_starts;
+    int const n_poses = pose_stack_block_type.size(0);
+    int const max_n_blocks = pose_stack_block_type.size(1);
+    int const max_n_edges_per_ff = ff_edges_cpu.size(1);
+
+    int const max_n_gens_per_bt = block_type_nodes_for_gens.size(3);
+
+    // Traverse each fold tree depth first so parents precede children.
+    auto dfs_order_t =
+        Pack<Int, 2, Device::CPU>::zeros({n_poses, max_n_edges_per_ff});
+    auto ff_edge_parent_t =
+        Pack<Int, 2, Device::CPU>::full({n_poses, max_n_edges_per_ff}, -1);
+    auto n_ff_edges_t = Pack<Int, 1, Device::CPU>::zeros({n_poses});
+    auto first_ff_edge_for_block_cpu_t =
+        Pack<Int, 2, Device::CPU>::full({n_poses, max_n_blocks}, -1);
+    auto pose_stack_ff_parent_t =
+        Pack<Int, 2, Device::CPU>::full({n_poses, max_n_blocks}, -1);
+    auto first_child_of_ff_edge_t =
+        Pack<Int, 2, Device::CPU>::full({n_poses, max_n_edges_per_ff}, -1);
+    auto max_gen_depth_of_ff_edge_t =
+        Pack<Int, 2, Device::CPU>::zeros({n_poses, max_n_edges_per_ff});
+    auto delay_for_edge_t =
+        Pack<Int, 2, Device::CPU>::zeros({n_poses, max_n_edges_per_ff});
+    auto topo_sort_index_for_edge_t =
+        Pack<Int, 1, Device::CPU>::full({n_poses * max_n_edges_per_ff}, -1);
+
+    auto dfs_order = dfs_order_t.view;
+    auto ff_edge_parent = ff_edge_parent_t.view;
+    auto n_ff_edges = n_ff_edges_t.view;
+    auto first_ff_edge_for_block = first_ff_edge_for_block_cpu_t.view;
+    auto pose_stack_ff_parent = pose_stack_ff_parent_t.view;
+    auto first_child_of_ff_edge = first_child_of_ff_edge_t.view;
+    auto max_gen_depth_of_ff_edge = max_gen_depth_of_ff_edge_t.view;
+    auto delay_for_edge = delay_for_edge_t.view;
+    auto topo_sort_index_for_edge = topo_sort_index_for_edge_t.view;
+
+    std::vector<std::vector<std::vector<std::pair<int, int>>>> ff_children;
+    std::vector<std::vector<int>> edge_parent_for_block;
+    ff_children.reserve(n_poses);
+    edge_parent_for_block.reserve(n_poses);
+    for (int pose = 0; pose < n_poses; ++pose) {
+      ff_children.emplace_back(max_n_blocks);
+      edge_parent_for_block.emplace_back(max_n_blocks, -1);
+    }
+    std::vector<std::vector<int>> root_jump_blocks(n_poses);
+    std::vector<int> dfs_counts(n_poses, 0);
+
+    constexpr int64_t kIntMax =
+        static_cast<int64_t>(std::numeric_limits<Int>::max());
+
+    for (int pose = 0; pose < n_poses; ++pose) {
+      int64_t n_non_sentinel = 0;
+      for (int edge = 0; edge < max_n_edges_per_ff; ++edge) {
+        Int etype, start_raw, end_raw;
+        if (!load_valid_ff_edge(
+                ff_edges_cpu[pose][edge],
+                max_n_blocks,
+                etype,
+                start_raw,
+                end_raw))
+          continue;
+        if (static_cast<int64_t>(edge) > kIntMax) {
+          throw std::overflow_error("ff_edges index exceeds Int numeric limit");
+        }
+        ++n_non_sentinel;
+        int const end = static_cast<int>(end_raw);
+        if (etype == static_cast<Int>(ff_root_jump_edge)) {
+          edge_parent_for_block[pose][end] = edge;
+          root_jump_blocks[pose].push_back(end);
+        } else {
+          int const start = static_cast<int>(start_raw);
+          edge_parent_for_block[pose][end] = edge;
+          ff_children[pose][start].push_back({end, edge});
+        }
+      }
+      if (n_non_sentinel > kIntMax) {
+        throw std::overflow_error("ff_edges count exceeds Int numeric limit");
+      }
+      n_ff_edges[pose] = static_cast<Int>(n_non_sentinel);
+      for (int edge = 0; edge < max_n_edges_per_ff; ++edge) {
+        Int const etype = ff_edges_cpu[pose][edge][0];
+        if (is_nonroot_ff_edge(etype)) {
+          Int const start_raw = ff_edges_cpu[pose][edge][1],
+                    end_raw = ff_edges_cpu[pose][edge][2];
+          if (valid_index(start_raw, max_n_blocks)
+              && valid_index(end_raw, max_n_blocks))
+            ff_edge_parent[pose][edge] =
+                edge_parent_for_block[pose][static_cast<int>(start_raw)];
+        }
+      }
+
+      // Depth-first traversal so parents precede children.
+      int count_dfs = 0;
+      std::vector<std::pair<int, int>> stack;
+      for (int root_block : root_jump_blocks[pose])
+        stack.push_back({root_block, edge_parent_for_block[pose][root_block]});
+      while (!stack.empty()) {
+        auto const [block, edge] = stack.back();
+        stack.pop_back();
+        dfs_order[pose][count_dfs++] = edge;
+        for (auto const& child : ff_children[pose][block])
+          stack.push_back(child);
+      }
+      dfs_counts[pose] = count_dfs;
+
+      // An edge builds its end block and any interior polymer blocks.
+      for (int k = 0; k < count_dfs; ++k) {
+        int const edge = dfs_order[pose][k];
+        if (edge == -1) break;
+        Int etype, start_raw, end_raw;
+        if (!load_valid_ff_edge(
+                ff_edges_cpu[pose][edge],
+                max_n_blocks,
+                etype,
+                start_raw,
+                end_raw))
+          continue;
+        int const end = static_cast<int>(end_raw);
+        if (etype == static_cast<Int>(ff_polymer_edge)) {
+          int const start = static_cast<int>(start_raw);
+          int const inc = (start < end) ? 1 : -1;
+          for (int b = start + inc, prev = start; b != end + inc;
+               prev = b, b += inc) {
+            first_ff_edge_for_block[pose][b] = edge;
+            pose_stack_ff_parent[pose][b] = prev;
+          }
+        } else if (
+            etype == static_cast<Int>(ff_jump_edge)
+            || etype == static_cast<Int>(ff_chemical_edge)) {
+          int const start = static_cast<int>(start_raw);
+          first_ff_edge_for_block[pose][end] = edge;
+          pose_stack_ff_parent[pose][end] = start;
+        } else if (etype == static_cast<Int>(ff_root_jump_edge)) {
+          first_ff_edge_for_block[pose][end] = edge;
+          pose_stack_ff_parent[pose][end] = -1;
         }
       }
     }
-  });
-  DeviceDispatch<D>::template forall<launch_t>(
-      mgr, n_kintree_nodes, fix_jump_node);
 
-  // Step 3: mark the DOFs that should always be held fixed:
-  // For a "bonded atom", this happens for "theta" when its
-  // parent is a jump, and it's the "c1" atom of its parent;
-  // thus the atom appears twice in the
-  // definition of theta: atom-parent-frame_y[parent] (where
-  // frame_y[parent] == atom).
-  // It also happens for "phi_p" and "phi_c" if the atom's parent
-  // or grand parent is a jump and the atom is the frame_y
-  // or frame_z atom.
-  // For a "jump atom", this only applies to the root of the kintree
-  // (aka the root of the kinforest.)
+    // Departure generation of a child edge is a property of the parent block's
+    // atom tree. The first child continues the parent's path at generation 0.
+    auto conn_to_parent_of_block = [&](int pose, int block, int edge) -> int {
+      Int const etype = ff_edges_cpu[pose][edge][0];
+      Int const estart = ff_edges_cpu[pose][edge][1];
+      int const bt = pose_stack_block_type_cpu[pose][block];
+      if (etype == static_cast<Int>(ff_polymer_edge))
+        return block_type_polymeric_conn_index_cpu
+            [bt]
+            [static_cast<int64_t>(estart) < static_cast<int64_t>(block) ? 0
+                                                                        : 1];
+      if (etype == static_cast<Int>(ff_chemical_edge))
+        return pose_stack_inter_res_conn_cpu[pose][estart]
+                                            [ff_edges_cpu[pose][edge][3]][1];
+      return block_type_n_conn_cpu[bt]
+             + (etype == static_cast<Int>(ff_root_jump_edge) ? 1 : 0);
+    };
+    auto conn_toward_child = [&](int pose, int block, int child_edge) -> int {
+      Int const etype = ff_edges_cpu[pose][child_edge][0];
+      Int const eend = ff_edges_cpu[pose][child_edge][2];
+      int const bt = pose_stack_block_type_cpu[pose][block];
+      if (etype == static_cast<Int>(ff_polymer_edge))
+        return block_type_polymeric_conn_index_cpu
+            [bt]
+            [static_cast<int64_t>(block) < static_cast<int64_t>(eend) ? 1 : 0];
+      if (etype == static_cast<Int>(ff_chemical_edge))
+        return ff_edges_cpu[pose][child_edge][3];
+      return block_type_n_conn_cpu[bt];
+    };
+    auto departure_gen = [&](int pose,
+                             int block,
+                             int edge,
+                             int first_child,
+                             int child_edge) -> int {
+      if (child_edge == first_child) return 0;
+      int const bt = pose_stack_block_type_cpu[pose][block];
+      int const n_conn = block_type_n_conn_cpu[bt];
+      int const child_conn = conn_toward_child(pose, block, child_edge);
+      if (child_conn < 0 || child_conn >= n_conn) return 1;
+      int const in_conn = conn_to_parent_of_block(pose, block, edge);
+      int const out_conn = first_child == -1
+                               ? n_conn + 1
+                               : conn_toward_child(pose, block, first_child);
+      int const gen =
+          block_type_kts_conn_info_cpu[bt][in_conn][out_conn][child_conn][0];
+      return gen < 0 ? 1 : gen;
+    };
 
-  int const n_dofs = 9;
-  auto mark_fixed_dofs = ([=] TMOL_DEVICE_FUNC(int i) {
-    int atom = i / n_dofs;
-    int dof = i % n_dofs;
-    bool is_jump = is_atom_jump[atom];
-    if (is_jump) {
-      if (atom == 0) {
-        keep_dof_fixed[atom][dof] = true;
-      } else if (dof >= 6) {
-        // We only minimize the first six dofs for jump atoms
-        // in any case.
-        keep_dof_fixed[atom][dof] = true;
-      }
-    } else {
-      int parent = parents[atom];
-      if (is_atom_jump[parent]) {
-        if (frame_y[parent] == atom
-            && (dof == bond_dof_theta || dof == bond_dof_phi_p)) {
-          // bond_dof_d and bond_dof_phi_c are okay to move here;
-          // well, it's possible that phi_c should be held fixed, but
-          // that will be determined when we find the grandchild
-          // of the jump; phi_c should be disabled here if the jumps'
-          // grandchild is jump's the frame_z atom.
-          keep_dof_fixed[atom][dof] = true;
-        } else if (frame_z[parent] == atom && dof == bond_dof_phi_p) {
-          // we might also be concerned about the "phi_c" that would move
-          // this atom, except that DOF does not exist: its parent is a
-          // jump atom and therefore does not have a phi_c DOF.
-          keep_dof_fixed[atom][dof] = true;
+    // Reverse DFS: pick deepest first child and compute subtree gen depth.
+    // Forward DFS: propagate delays from root (0) to children.
+    int max_delay = 0;
+    for (int pose = 0; pose < n_poses; ++pose) {
+      int const n_dfs = dfs_counts[pose];
+      for (int k = n_dfs - 1; k >= 0; --k) {
+        int const edge = dfs_order[pose][k];
+        if (edge < 0) continue;
+        Int const end_raw = ff_edges_cpu[pose][edge][2];
+        if (!valid_index(end_raw, max_n_blocks)) continue;
+        int const end = static_cast<int>(end_raw);
+        int max_child_depth = -1, first_child = -1;
+        for (auto const& child : ff_children[pose][end]) {
+          int const d = max_gen_depth_of_ff_edge[pose][child.second];
+          if (d > max_child_depth) {
+            max_child_depth = d;
+            first_child = child.second;
+          }
         }
-      } else {
-        int grandparent = parents[parent];
-        if (is_atom_jump[grandparent]) {
-          if (frame_z[grandparent] == atom) {
-            if (dof == bond_dof_phi_c) {
-              // NOTE! The dof we are turning off here is the parent's phi_c
-              // DOF, not the atom's phi_c DOF. By construction, there is
-              // only one value of i that will disable this DOF so no race
-              // condition will occur.
-              keep_dof_fixed[parent][dof] = true;
-            } else if (dof == bond_dof_phi_p) {
-              keep_dof_fixed[atom][dof] = true;
+        first_child_of_ff_edge[pose][edge] = first_child;
+
+        int edge_gen_depth = max_n_gens_per_bt;
+        for (auto const& child : ff_children[pose][end]) {
+          int const dep =
+              departure_gen(pose, end, edge, first_child, child.second);
+          edge_gen_depth = std::max(
+              edge_gen_depth,
+              int(max_gen_depth_of_ff_edge[pose][child.second]) + dep);
+        }
+        max_gen_depth_of_ff_edge[pose][edge] = edge_gen_depth;
+      }
+      for (int k = 0; k < n_dfs; ++k) {
+        int const edge = dfs_order[pose][k];
+        if (edge < 0) continue;
+        Int const end_raw = ff_edges_cpu[pose][edge][2];
+        if (!valid_index(end_raw, max_n_blocks)) continue;
+        int const end = static_cast<int>(end_raw);
+        int const first_child = first_child_of_ff_edge[pose][edge];
+        int const edge_delay = delay_for_edge[pose][edge];
+        for (auto const& child : ff_children[pose][end]) {
+          int const d =
+              edge_delay
+              + departure_gen(pose, end, edge, first_child, child.second);
+          delay_for_edge[pose][child.second] = d;
+          max_delay = std::max(max_delay, d);
+        }
+      }
+    }
+
+    // Order paths by delay, then breadth-first by path root, following each
+    // first-child chain before moving on to the next path.
+    std::vector<std::vector<int>> roots_by_gen(max_delay + 1);
+    for (int pose = 0; pose < n_poses; ++pose)
+      for (int root_block : root_jump_blocks[pose])
+        roots_by_gen[0].push_back(
+            pose * max_n_edges_per_ff
+            + first_ff_edge_for_block[pose][root_block]);
+
+    int64_t topo_sort_ind = 0;
+    for (size_t delay = 0; delay < roots_by_gen.size(); ++delay) {
+      auto roots = std::move(roots_by_gen[delay]);
+      for (int root_edge : roots) {
+        int const pose = root_edge / max_n_edges_per_ff;
+        for (int cur = root_edge % max_n_edges_per_ff; cur != -1;
+             cur = first_child_of_ff_edge[pose][cur]) {
+          if (topo_sort_ind > kIntMax) {
+            throw std::overflow_error(
+                "toposort edge index exceeds Int numeric limit");
+          }
+          topo_sort_index_for_edge[pose * max_n_edges_per_ff + cur] =
+              static_cast<Int>(topo_sort_ind++);
+          int const first_child = first_child_of_ff_edge[pose][cur];
+          for (auto const& child :
+               ff_children[pose][ff_edges_cpu[pose][cur][2]]) {
+            if (child.second != first_child) {
+              if (delay + 1 >= roots_by_gen.size())
+                roots_by_gen.resize(delay + 2);
+              roots_by_gen[delay + 1].push_back(
+                  pose * max_n_edges_per_ff + child.second);
             }
           }
         }
       }
     }
-  });
-  DeviceDispatch<D>::template forall<launch_t>(
-      mgr, n_kintree_nodes * n_dofs, mark_fixed_dofs);
 
-  return {id_t, frame_x_t, frame_y_t, frame_z_t, keep_dof_fixed_t};
-}
-
-template <
-    template <tmol::Device> class DeviceDispatch,
-    tmol::Device D,
-    typename Int,
-    template <typename, size_t, tmol::Device> class Pack,
-    typename Context>
-auto NativeKinForestFromStencil<DeviceDispatch, D, Int, Pack, Context>::
-    get_jump_atom_indices(
-        Context& mgr,
-        TView<Int, 3, D>
-            ff_edges,  // P x E x 4 -- 0: type, 1: start, 2: stop, 3: jump ind
-        TView<Int, 2, D> pose_stack_block_type,  // P x L
-        TView<Int, 1, D> block_type_jump_atom    // T
-        ) -> std::tuple<Pack<Int, 3, D>, Pack<Int, 2, D>> {
-  // Get the atom indices for both jumps and root-jumps.
-  // Jumps are placed in an n-poses x max-n-edges tensor
-  // with the last dimension giving 0) the block index of
-  // the downstream end of the jump and 1) the atom index
-  // on that block. Root jumps are placed in an
-  // n-poses x max-n-blocks tensor where a non-sentinel entry
-  // represents the index of the atom on a root-jump block.
-  LAUNCH_BOX_32;
-
-  int const n_poses = pose_stack_block_type.size(0);
-  int const max_n_blocks = pose_stack_block_type.size(1);
-  int const max_n_edges = ff_edges.size(1);  //  too many; could count fewer
-
-  assert(ff_edges.size(0) == n_poses);
-  assert(pose_stack_block_type.size(1));
-
-  // Last dimensions:
-  // 1: end block
-  // 2: atom on end block
-  auto pose_stack_atom_for_jump_t =
-      Pack<Int, 3, D>::full({n_poses, max_n_edges, 2}, -1);
-  auto pose_stack_atom_for_jump = pose_stack_atom_for_jump_t.view;
-  auto pose_stack_atom_for_root_jump_t =
-      Pack<Int, 2, D>::full({n_poses, max_n_blocks}, -1);
-  auto pose_stack_atom_for_root_jump = pose_stack_atom_for_root_jump_t.view;
-
-  auto set_jump_and_root_jump_atom_indices = ([=] TMOL_DEVICE_FUNC(int i) {
-    int const pose = i / max_n_edges;
-    int const edge = i % max_n_edges;
-    int const edge_type = ff_edges[pose][edge][0];
-    int const jump_ind = ff_edges[pose][edge][3];
-    if (edge_type != ff_jump_edge && edge_type != ff_root_jump_edge) {
-      return;
-    }
-    int const end_block = ff_edges[pose][edge][2];
-    int const end_block_type = pose_stack_block_type[pose][end_block];
-    int const jump_atom = block_type_jump_atom[end_block_type];
-    if (edge_type == ff_jump_edge) {
-      pose_stack_atom_for_jump[pose][jump_ind][0] = end_block;
-      pose_stack_atom_for_jump[pose][jump_ind][1] = jump_atom;
-    } else {
-      pose_stack_atom_for_root_jump[pose][end_block] = jump_atom;
-    }
-  });
-  DeviceDispatch<D>::template forall<launch_t>(
-      mgr, n_poses * max_n_edges, set_jump_and_root_jump_atom_indices);
-
-  return {pose_stack_atom_for_jump_t, pose_stack_atom_for_root_jump_t};
-}
-
-// P = number of poses
-// L = length of the longest pose
-// T = number of block types
-// A = maximum number of atoms in any block type
-// C = maximum number of inter-residue connections in any block type
-// E = maximum number of edges in any one FoldTree of the FoldForest
-// I = maximum number of input connections in any block type
-// O = maximum number of output connections in any block type
-// G = maximum number of generations in any block type
-// N = maximum number of nodes in any generation in any block type
-// S = maximum number of scan path segs in any generation in any block type
-template <
-    template <tmol::Device> class DeviceDispatch,
-    tmol::Device D,
-    typename Int,
-    template <typename, size_t, tmol::Device> class Pack,
-    typename Context>
-auto NativeKinForestFromStencil<DeviceDispatch, D, Int, Pack, Context>::
-    calculate_ff_edge_delays(
-        Context& mgr,
-        // TView<Int, 1, Device::CPU> pose_stack_n_res,  // P
-        TView<Int, 2, D> pose_stack_block_coord_offset,  // P x L
-        TView<Int, 2, D> pose_stack_block_type,          // x - P x L
-        TView<Int, 3, Device::CPU>
-            ff_edges_cpu,  // y - P x E x 4 -- 0: type, 1:
-                           // start, 2: stop, 3: jump ind
-        TView<Int, 5, D>
-            block_type_kts_conn_info,  // y - T x I x O x C x 2 -- 2 is
-                                       // for gen (0) and scan (1)
-        TView<Int, 5, D> block_type_nodes_for_gens,  // y - T x I x O x G x N
-        TView<Int, 5, D>
-            block_type_scan_path_seg_starts,  // y - T x I x O x G x S
-        TView<Int, 2, Device::CPU> pose_stack_block_type_cpu,
-        TView<Int, 4, Device::CPU> pose_stack_inter_res_conn_cpu,
-        TView<Int, 5, Device::CPU> block_type_kts_conn_info_cpu,
-        TView<Int, 2, Device::CPU> block_type_polymeric_conn_index_cpu,
-        TView<Int, 1, Device::CPU> block_type_n_conn_cpu)
-        -> std::tuple<
-            Pack<Int, 2, Device::CPU>,  // dfs_order_of_ff_edges_t
-            Pack<Int, 1, Device::CPU>,  // n_ff_edges_t
-            Pack<Int, 2, Device::CPU>,  // ff_edge_parent_t
-            Pack<Int, 2, Device::CPU>,  // first_ff_edge_for_block_cpu_t
-            Pack<Int, 2, Device::CPU>,  // pose_stack_ff_parent_t
-            Pack<Int, 2, Device::CPU>,  // max_gen_depth_of_ff_edge_t
-            Pack<Int, 2, Device::CPU>,  // first_child_of_ff_edge_t
-            Pack<Int, 2, Device::CPU>,  // delay_for_edge_t
-            Pack<Int, 1, Device::CPU>   // toposort_order_of_edges_t
-            > {
-  // For each block, we need to know which FoldForest edge builds it.
-  // For each FF edge, we need to know its generational delay.
-  // With that, we can calculate the generational delay for each block.
-  // For each scan-path segment, we need to know its offset into the nodes
-  // tensor. For each scan-path segment, we need to know its offset into the
-  // scan-path segment list. Then we can ask each scan-path segment how many
-  // nodes it has, and generate the offsets using scan. We need to know how many
-  // scan-path segments there are. We need to map scan-path segment index to
-  // block, generation, and scan-path-segment-within-the-generation.
-
-  // In order to know the index for any scan-path segment, we have
-  // to count the number of block-scan paths that come before it. This can be
-  // tricky because some block-scan paths continue into other blocks, and we do
-  // not know a priori how many block-scan paths there are downstream of such a
-  // block-scan path. For each (inter-block) scan path, we have to calculate how
-  // many block-scan paths comprise it. Each scan path can be readily identified
-  // from the fold forest. Each block type should identify which scan paths are
-  // inter-block so it's easy to figure out for each block-scan path extend into
-  // other blocks: not all do.
-
-  // Step N-5:
-
-  // Step N-4: count the number of blocks that build each (perhaps-multi-res)
-  // scan path.
-
-  // Step N-3: perform a segmented scan on the number of blocks that build each
-  // (perhaps-multi-res) scan path.
-
-  // Step N-2: write the number of atoms in each scan path to the appropriate
-  // place in the n_atoms_for_scan_path_for_gen tensor.
-
-  // Step N-1: perform a scan on the number of atoms in each scan path to get
-  // the nodes tensor offset.
-
-  // Step N: copy the scan path stencils into the nodes tensor, adding the
-  // pose-stack- and block- offsets to the atom indices. Note that the upstream
-  // jump atom must be added for jump edges that are the roots of paths.
-
-  int const n_poses = pose_stack_block_type.size(0);
-  int const max_n_blocks = pose_stack_block_type.size(1);
-  int const max_n_edges_per_ff = ff_edges_cpu.size(1);
-
-  int const max_n_input_conn = block_type_kts_conn_info.size(1);
-  int const max_n_output_conn = block_type_kts_conn_info.size(1);
-  int const max_n_gens_per_bt = block_type_nodes_for_gens.size(3);
-  int const max_n_nodes_per_gen = block_type_nodes_for_gens.size(4);
-  int const max_n_scan_path_segs_per_gen =
-      block_type_scan_path_seg_starts.size(4);
-
-  // Step 1:
-  // Construct a depth-first traversal of the fold-forest edges to determine a
-  // partial order (and incidental total order) of the edges in the fold forest.
-  // Do this by inserting all edges into an edge-list representation and then
-  // starting at the root.
-  auto dfs_order_of_ff_edges_t =
-      Pack<Int, 2, Device::CPU>::zeros({n_poses, max_n_edges_per_ff});
-  auto dfs_order_of_ff_edges = dfs_order_of_ff_edges_t.view;
-
-  // ff_edge_parent is the index of the ff edge that is a parent of
-  // the given edge.
-  auto ff_edge_parent_t =
-      Pack<Int, 2, Device::CPU>::full({n_poses, max_n_edges_per_ff}, -1);
-  auto ff_edge_parent = ff_edge_parent_t.view;
-
-  auto n_ff_edges_t =
-      Pack<Int, 1, Device::CPU>::full({n_poses}, max_n_edges_per_ff);
-  auto n_ff_edges = n_ff_edges_t.view;
-
-  std::vector<std::vector<std::list<std::tuple<int, int>>>> ff_children(
-      n_poses);
-  std::vector<std::vector<int>> edge_parent_for_block(n_poses);
-  std::vector<std::list<int>> root_jump_blocks(n_poses);
-  for (int pose = 0; pose < n_poses; ++pose) {
-    ff_children[pose].resize(max_n_blocks);
-    edge_parent_for_block[pose].resize(max_n_blocks, -1);
-  }
-  for (int pose = 0; pose < n_poses; ++pose) {
-    for (int edge = 0; edge < max_n_edges_per_ff; ++edge) {
-      int const ff_edge_type = ff_edges_cpu[pose][edge][0];
-      if (ff_edge_type == -1) {
-        n_ff_edges[pose] =
-            edge;  // we are one past the last edge, thus at the number of edges
-        continue;
-      }
-      int const ff_edge_start = ff_edges_cpu[pose][edge][1];
-      int const ff_edge_end = ff_edges_cpu[pose][edge][2];
-      if (ff_edge_type == ff_root_jump_edge) {
-        assert(ff_edge_start == -1);
-        root_jump_blocks[pose].push_back(ff_edge_end);
-        edge_parent_for_block[pose][ff_edge_end] = edge;
-      } else {
-        // The edge that ends at a given block
-        edge_parent_for_block[pose][ff_edge_end] = edge;
-        ff_children[pose][ff_edge_start].push_back(
-            std::make_tuple(ff_edge_end, edge));
-      }
-    }
-    for (int edge = 0; edge < max_n_edges_per_ff; ++edge) {
-      int const ff_edge_type = ff_edges_cpu[pose][edge][0];
-      if (ff_edge_type == -1 || ff_edge_type == ff_root_jump_edge) {
-        continue;
-      }
-      int const ff_edge_start = ff_edges_cpu[pose][edge][1];
-      ff_edge_parent[pose][edge] = edge_parent_for_block[pose][ff_edge_start];
-    }
+    return {
+        dfs_order_t,
+        n_ff_edges_t,
+        ff_edge_parent_t,
+        first_ff_edge_for_block_cpu_t,
+        pose_stack_ff_parent_t,
+        max_gen_depth_of_ff_edge_t,
+        first_child_of_ff_edge_t,
+        delay_for_edge_t,
+        topo_sort_index_for_edge_t};
   }
 
-  // Now let's perform the depth-first traversals for each pose.
-  for (int pose = 0; pose < n_poses; ++pose) {
-    int count_dfs_ind = 0;
-    std::vector<std::tuple<int, int>> stack;
-    for (auto const& root_jump_block : root_jump_blocks[pose]) {
-      int const root_jump_edge = edge_parent_for_block[pose][root_jump_block];
-      stack.push_back({root_jump_block, root_jump_edge});
-    }
-
-    while (!stack.empty()) {
-      std::tuple<int, int> const child_edge_tuple = stack.back();
-      stack.pop_back();
-      int const block = std::get<0>(child_edge_tuple);
-      int const edge = std::get<1>(child_edge_tuple);
-      dfs_order_of_ff_edges[pose][count_dfs_ind] = edge;
-      count_dfs_ind += 1;
-      for (auto const& child : ff_children[pose][block]) {
-        stack.push_back(child);
-      }
-    }
-  }
-
-  // Step 2:
-  // Step N-10:
-  // Write down for each residue the first edge in the fold forest that builds
-  // it using the partial order of the fold-forest edges. Note that an edge's
-  // start residue is not first built by that edge. In the same traversal, let's
-  // also calculate the maximum number of generations of any block type of any
-  // edge????? OR let's just assume that every edge has the same number of
-  // generations for now and TO DO: write a segmented scan on max() to identify
-  // the number of generations for each particular residue that is built by an
-  // edge.
-  // NOTE: root-jump blocks will be left with their "first_ff_edge_for_block"
-  // as -1.
-  auto first_ff_edge_for_block_cpu_t =
-      Pack<Int, 2, Device::CPU>::full({n_poses, max_n_blocks}, -1);
-  auto first_ff_edge_for_block_cpu = first_ff_edge_for_block_cpu_t.view;
-
-  auto pose_stack_ff_parent_t =
-      Pack<Int, 2, Device::CPU>::full({n_poses, max_n_blocks}, -1);
-  auto pose_stack_ff_parent = pose_stack_ff_parent_t.view;
-
-  for (int pose = 0; pose < n_poses; ++pose) {
-    for (int edge_dfs_ind = 0; edge_dfs_ind < max_n_edges_per_ff;
-         ++edge_dfs_ind) {
-      int const edge = dfs_order_of_ff_edges[pose][edge_dfs_ind];
-      if (edge == -1) {
-        break;
-      }
-      int const ff_edge_type = ff_edges_cpu[pose][edge][0];
-      int const ff_edge_start = ff_edges_cpu[pose][edge][1];
-      int const ff_edge_end = ff_edges_cpu[pose][edge][2];
-      if (ff_edge_type == ff_polymer_edge) {
-        int const increment = (ff_edge_start < ff_edge_end) ? 1 : -1;
-        int const stop = ff_edge_end + increment;
-        int prev_res = ff_edge_start;
-        for (int block = ff_edge_start + increment; block != stop;
-             block += increment) {
-          first_ff_edge_for_block_cpu[pose][block] = edge;
-          pose_stack_ff_parent[pose][block] = prev_res;
-          prev_res = block;
-        }
-      } else if (
-          ff_edge_type == ff_jump_edge || ff_edge_type == ff_chemical_edge) {
-        // the first block is not built by this edge, but the second is
-        first_ff_edge_for_block_cpu[pose][ff_edge_end] = edge;
-        pose_stack_ff_parent[pose][ff_edge_end] = ff_edge_start;
-      } else if (ff_edge_type == ff_root_jump_edge) {
-        // root jump edge! The first block is not built by the jump,
-        // but the second block is.
-        // root-jump blocks will be marked as having their parent
-        // as -1: "the root"
-        assert(ff_edge_start == -1);
-        first_ff_edge_for_block_cpu[pose][ff_edge_end] = edge;
-        pose_stack_ff_parent[pose][ff_edge_end] = ff_edge_start;
-      }
-    }
-  }
-
-  // Step 3:
-  // Step N-9:
-  // Find the maximum number of generations of any block type of any edge in the
-  // fold forest. TEMP!!!
-  auto max_n_gens_for_ff_edge_t = Pack<Int, 2, Device::CPU>::full(
-      {n_poses, max_n_edges_per_ff}, max_n_gens_per_bt);
-  auto max_n_gens_for_ff_edge = max_n_gens_for_ff_edge_t.view;
-
-  // Step 4:
-  // Step N-8:
-  // Decompose the fold-forest into paths, minimizing the maximu number of
-  // generations. Determine the generational delay of each edge. Then determine
-  // the input and output connections for each block. <-- Do  on GPU, entirely
-  // parallelizable.
-  auto first_child_of_ff_edge_t =
-      Pack<Int, 2, Device::CPU>::full({n_poses, max_n_edges_per_ff}, -1);
-  // The generation in which a child edge departs its parent block is a
-  // property of the parent block type's own atom tree -- two exits branching
-  // from different atoms share a generation, while one lying past the other
-  // needs the next. It cannot be inferred from the child's rank, so read it.
-  auto conn_to_parent_of_block = [&](int pose, int block, int edge) -> int {
-    int const etype = ff_edges_cpu[pose][edge][0];
-    int const estart = ff_edges_cpu[pose][edge][1];
-    int const bt = pose_stack_block_type_cpu[pose][block];
-    if (etype == ff_polymer_edge) {
-      return block_type_polymeric_conn_index_cpu[bt][(estart < block) ? 0 : 1];
-    } else if (etype == ff_chemical_edge) {
-      int const conn_on_parent = ff_edges_cpu[pose][edge][3];
-      return pose_stack_inter_res_conn_cpu[pose][estart][conn_on_parent][1];
-    } else if (etype == ff_root_jump_edge) {
-      return block_type_n_conn_cpu[bt] + 1;  // the root's own "input"
-    }
-    return block_type_n_conn_cpu[bt];  // jump
-  };
-
-  auto conn_toward_child = [&](int pose, int block, int child_edge) -> int {
-    int const etype = ff_edges_cpu[pose][child_edge][0];
-    int const eend = ff_edges_cpu[pose][child_edge][2];
-    int const bt = pose_stack_block_type_cpu[pose][block];
-    if (etype == ff_polymer_edge) {
-      return block_type_polymeric_conn_index_cpu[bt][(block < eend) ? 1 : 0];
-    } else if (etype == ff_chemical_edge) {
-      return ff_edges_cpu[pose][child_edge][3];
-    }
-    return block_type_n_conn_cpu[bt];  // jump
-  };
-
-  // Which generation of `block` the edge to `child_edge` departs in. The first
-  // child continues the parent's scan path and so departs in generation 0.
-  auto departure_gen = [&](int pose,
-                           int block,
-                           int edge,
-                           int first_child,
-                           int child_edge) -> int {
-    if (child_edge == first_child) {
-      return 0;
-    }
-    int const bt = pose_stack_block_type_cpu[pose][block];
-    int const n_conn = block_type_n_conn_cpu[bt];
-    int const child_conn = conn_toward_child(pose, block, child_edge);
-    if (child_conn < 0 || child_conn >= n_conn) {
-      return 1;  // a jump child hangs off the block rather than a connection
-    }
-    int const in_conn = conn_to_parent_of_block(pose, block, edge);
-    int const out_conn = (first_child == -1)
-                             ? n_conn + 1
-                             : conn_toward_child(pose, block, first_child);
-    int const gen =
-        block_type_kts_conn_info_cpu[bt][in_conn][out_conn][child_conn][0];
-    return (gen < 0) ? 1 : gen;
-  };
-
-  auto max_gen_depth_of_ff_edge_t =
-      Pack<Int, 2, Device::CPU>::zeros({n_poses, max_n_edges_per_ff});
-  auto delay_for_edge_t =
-      Pack<Int, 2, Device::CPU>::zeros({n_poses, max_n_edges_per_ff});
-  auto first_child_of_ff_edge = first_child_of_ff_edge_t.view;
-  auto max_gen_depth_of_ff_edge = max_gen_depth_of_ff_edge_t.view;
-  auto delay_for_edge = delay_for_edge_t.view;
-  for (int pose = 0; pose < n_poses; ++pose) {
-    // traverse edges in reverse order
-    for (int edge_in_dfs_ind = n_ff_edges[pose] - 1; edge_in_dfs_ind >= 0;
-         edge_in_dfs_ind--) {
-      int const edge = dfs_order_of_ff_edges[pose][edge_in_dfs_ind];
-      int const ff_edge_type = ff_edges_cpu[pose][edge][0];
-      int const ff_edge_start = ff_edges_cpu[pose][edge][1];
-      int const ff_edge_end = ff_edges_cpu[pose][edge][2];
-
-      int const ff_edge_max_n_gens = max_n_gens_for_ff_edge[pose][edge];
-      // The first child continues this edge's scan path and so departs in
-      // generation 0; it is chosen as the deepest child to keep the total
-      // number of generations down. That choice is only an optimization --
-      // correctness comes from the departure generations read below.
-      int max_child_gen_depth = -1;
-      int first_child = -1;
-      for (auto const& child : ff_children[pose][ff_edge_end]) {
-        int const child_edge = std::get<1>(child);
-        int const child_gen_depth = max_gen_depth_of_ff_edge[pose][child_edge];
-        if (child_gen_depth > max_child_gen_depth) {
-          max_child_gen_depth = child_gen_depth;
-          first_child = child_edge;
-        }
-      }
-      first_child_of_ff_edge[pose][edge] = first_child;
-
-      // The subtree needs enough generations for this edge's own blocks and
-      // for every child, each offset by the generation it departs in.
-      int edge_gen_depth = ff_edge_max_n_gens;
-      for (auto const& child : ff_children[pose][ff_edge_end]) {
-        int const child_edge = std::get<1>(child);
-        int const child_depth = max_gen_depth_of_ff_edge[pose][child_edge];
-        int const departure =
-            departure_gen(pose, ff_edge_end, edge, first_child, child_edge);
-        if (edge_gen_depth < child_depth + departure) {
-          edge_gen_depth = child_depth + departure;
-        }
-      }
-      max_gen_depth_of_ff_edge[pose][edge] = edge_gen_depth;
-    }
-  }
-
-  // Step 5:
-  // Step N-7:
-  // Compute the delay for each edge given the path decomposition of the
-  // fold-forest.
-  int max_delay = 0;
-  for (int pose = 0; pose < n_poses; ++pose) {
-    // Now select the first edges to be built from each root-jump block,
-    // set the root-jump edge that builds it to have a delay of 0,
-    // set its first descendant to have a delay of 0, and set all other
-    // edges leaving the root-jump block to have a delay of 1
-    for (auto root_jump_block : root_jump_blocks[pose]) {
-      int const root_edge = first_ff_edge_for_block_cpu[pose][root_jump_block];
-      delay_for_edge[pose][root_edge] = 0;
-
-      int max_root_child_gen_depth = -1;
-      int max_root_child_edge = -1;
-      for (auto const& child : ff_children[pose][root_jump_block]) {
-        int const child_edge = std::get<1>(child);
-        int const child_gen_depth = max_gen_depth_of_ff_edge[pose][child_edge];
-        if (child_gen_depth > max_root_child_gen_depth) {
-          max_root_child_gen_depth = child_gen_depth;
-          max_root_child_edge = child_edge;
-        }
-      }
-      if (max_root_child_edge == -1) {
-        // Not all root-jump blocks have children
-        continue;
-      }
-      delay_for_edge[pose][max_root_child_edge] = 0;
-      for (auto const& child : ff_children[pose][root_jump_block]) {
-        int const child_edge = std::get<1>(child);
-        if (child_edge == max_root_child_edge) {
-          continue;
-        }
-        delay_for_edge[pose][child_edge] = 1;
-        // TO DO: figure out if this is necessary
-        // Should not be after explicit root-jump refactor
-        if (max_delay < 1) {
-          max_delay = 1;
-        }
-      }
-    }
-
-    for (int edge_in_dfs_ind = 0; edge_in_dfs_ind < n_ff_edges[pose];
-         ++edge_in_dfs_ind) {
-      int const edge = dfs_order_of_ff_edges[pose][edge_in_dfs_ind];
-      int const ff_edge_type = ff_edges_cpu[pose][edge][0];
-      int const ff_edge_start = ff_edges_cpu[pose][edge][1];
-      int const ff_edge_end = ff_edges_cpu[pose][edge][2];
-      int const first_child = first_child_of_ff_edge[pose][edge];
-      int const edge_delay = delay_for_edge[pose][edge];
-      for (auto const& child : ff_children[pose][ff_edge_end]) {
-        int const child_edge = std::get<1>(child);
-        int const departure =
-            departure_gen(pose, ff_edge_end, edge, first_child, child_edge);
-        delay_for_edge[pose][child_edge] = edge_delay + departure;
-        if (max_delay < edge_delay + departure) {
-          max_delay = edge_delay + departure;
-        }
-      }
-    }
-  }
-
-  // Step 6
-  // Step N-6:
-  // Construct a topological sort of the fold-forest edges.
-  // The sorting is done by edge delay first and then by breadth-
-  // first-traversal order of the first edge in each unbroken
-  // path of edges and their first descendants, and finally
-  // by the order of each edge in the path of edges that builds it
-  // E.g. the edge (0,1,2) < (1,0,1) and (0,1,2) < (0,2,0) and
-  // (0,2,0) < (1,1,0) and (0, 1, 2) < (0, 1, 3)
-  std::vector<std::list<int>> roots_of_subpaths_by_generation(max_delay + 1);
-  auto topo_sort_index_for_edge_t =
-      Pack<Int, 1, Device::CPU>::full({n_poses * max_n_edges_per_ff}, -1);
-  auto topo_sort_index_for_edge = topo_sort_index_for_edge_t.view;
-  // Put all the root edges into the roots_of_subpaths_for_generation[0] list
-  for (int pose = 0; pose < n_poses; ++pose) {
-    // append all the root-jump edges
-    for (auto root_jump_block : root_jump_blocks[pose]) {
-      int const root_jump_edge =
-          first_ff_edge_for_block_cpu[pose][root_jump_block];
-      roots_of_subpaths_by_generation[0].push_back(
-          pose * max_n_edges_per_ff + root_jump_edge);
-    }
-  }
-  // Now let's assign a toplogical sort order to each edge:
-  // Note that we are using a "global" indexing of the edges, ie
-  // one that spans all poses in the PoseStack.
-  int topo_sort_ind = 0;
-  for (int delay = 0; delay < max_delay + 1; ++delay) {
-    for (auto const& root_edge : roots_of_subpaths_by_generation[delay]) {
-      int const pose = root_edge / max_n_edges_per_ff;
-
-      int subpath_root_edge = root_edge % max_n_edges_per_ff;
-      while (subpath_root_edge != -1) {
-        // Write down the next edge in this path,
-        // which we will recusively consider the root of
-        // another subpath
-        topo_sort_index_for_edge
-            [pose * max_n_edges_per_ff + subpath_root_edge] = topo_sort_ind;
-        topo_sort_ind += 1;
-        int const first_child = first_child_of_ff_edge[pose][subpath_root_edge];
-        int const subpath_end_block = ff_edges_cpu[pose][subpath_root_edge][2];
-        for (auto const& child_edge_pair :
-             ff_children[pose][subpath_end_block]) {
-          int const next_child_edge = std::get<1>(child_edge_pair);
-          if (next_child_edge != first_child) {
-            // Write down this edge as the root of another scan path
-            // that we will traverse in the next pass
-            roots_of_subpaths_by_generation[delay + 1].push_back(
-                pose * max_n_edges_per_ff + next_child_edge);
-          }
-        }
-        // Move to the next node in this path
-        subpath_root_edge = first_child;
-      }
-    }
-  }
-
-  return {
-      dfs_order_of_ff_edges_t,
-      n_ff_edges_t,
-      ff_edge_parent_t,
-      first_ff_edge_for_block_cpu_t,
-      pose_stack_ff_parent_t,
-      max_gen_depth_of_ff_edge_t,
-      first_child_of_ff_edge_t,
-      delay_for_edge_t,
-      topo_sort_index_for_edge_t};
-}
-
-// P = number of poses
-// L = length of the longest pose
-// T = number of block types
-// A = maximum number of atoms in any block type
-// C = maximum number of inter-residue connections in any block type
-// E = maximum number of edges in any one FoldTree of the FoldForest
-// I = maximum number of input connections in any block type
-// O = maximum number of output connections in any block type
-// G = maximum number of generations in any block type
-// N = maximum number of nodes in any generation in any block type
-// S = maximum number of scan path segmentss in any generation in any block type
-template <
-    template <tmol::Device> class DeviceDispatch,
-    tmol::Device D,
-    typename Int,
-    template <typename, size_t, tmol::Device> class Pack,
-    typename Context>
-auto NativeKinForestFromStencil<DeviceDispatch, D, Int, Pack, Context>::
-    get_scans2(
-        Context& mgr,
-        int64_t const max_n_atoms_per_pose,
-        TView<Int, 2, D> pose_stack_block_coord_offset,         // P x L
-        TView<Int, 2, D> pose_stack_block_type,                 // P x L
-        TView<Int, 4, D> pose_stack_inter_residue_connections,  // P x L x C x 2
-        TView<Int, 3, D>
-            ff_edges,  // P x E x 4 -- 0: type, 1: start, 2: stop, 3: jump ind
-        int64_t const max_delay,
-        TView<Int, 2, D> delay_for_edge,            // P x E
-        TView<Int, 1, D> topo_sort_index_for_edge,  // (P*E)
-        TView<Int, 2, D> first_ff_edge_for_block,   // P x L
-        TView<Int, 2, D> pose_stack_ff_parent,      // P x L
-        // TView<Int, 2, D> pose_stack_ff_conn_to_parent,       // P x L
-        TView<Int, 3, D> pose_stack_block_in_and_first_out,  // P x L x 2
-        TView<Int, 3, D> block_type_parents,                 // T x O x A
-        TView<Int, 2, D> kfo_2_orig_mapping,                 // K x 3
-        TView<Int, 3, D> atom_kfo_index,                     // P x L x A
-        TView<Int, 1, D> block_type_jump_atom,               // T
-        TView<Int, 1, D> block_type_n_conn,                  // T
-        TView<Int, 2, D>
-            block_type_polymeric_conn_index,  // T x 2 - 2 is for "down" and
-                                              // "up" connections.
-        TView<Int, 3, D> block_type_n_gens,   // T x I x O
-        TView<Int, 5, D>
-            block_type_kts_conn_info,  // T x I x O x C x 2 - 2 is for
-                                       // gen (0) and scan-path-seg (1)
-        TView<Int, 5, D> block_type_nodes_for_gens,        // T x I x O x G x N
-        TView<Int, 4, D> block_type_n_scan_path_segs,      // T x I x O x G
-        TView<Int, 5, D> block_type_scan_path_seg_starts,  // T x I x O x G x S
-        TView<bool, 5, D>
-            block_type_scan_path_seg_is_real,  // T x I x O x G x S
-        TView<bool, 5, D>
-            block_type_scan_path_seg_is_inter_block,      // T x I x O x G x S
-        TView<Int, 5, D> block_type_scan_path_seg_length  // T x I x O x G x S
-        )
-        -> std::tuple<
-            Pack<Int, 1, D>,
-            Pack<Int, 1, D>,
-            Pack<Int, 2, D>,
-            Pack<Int, 1, D>,
-            Pack<Int, 1, D>,
-            Pack<Int, 2, D>> {
-  // The final step is to construct the nodes, scans, and gens tensors
-  // from the per-block-type stencils.
-  //
-
-  // For each block, we need to know which FoldForest edge builds it.
-  // For each FF edge, we need to know its generational delay.
-  // With that, we can calculate the generational delay for each block.
-  // For each block-scan-path, we need to know its offset into the nodes
-  // tensor. For each block-scan path, we need to know its offset into the
-  // block-scans list. Then we can ask each block-scan path how many nodes it
-  // has, and generate the offset using scan. We need to know how many
-  // block scan paths there are. We need to map block-scan path index
-  // to block, generation, and scan-within-the-generation.
-
-  // In order to know the block-scan-path index for any block-scan path, we
-  // have to count the number of block-scan paths that come before it. This
-  // can be tricky because some block-scan paths continue into other blocks,
-  // and we do not know a priori how many block-scan paths there are
-  // downstream of such a block-scan path. For each (inter-block) scan path,
-  // we have to calculate how many block-scan paths comprise it. Each scan
-  // path can be readily identified from the fold forest. Each block type
-  // should identify which scan paths are inter-block so it's easy to
-  // figure out for each block-scan path extend into other blocks: not all
-  // do.
-
-  // Step N-5:
-
-  // Step N-4: count the number of blocks that build each
-  // (perhaps-multi-res) scan path.
-
-  // Step N-3: perform a segmented scan on the number of blocks that build
-  // each (perhaps-multi-res) scan path.
-
-  // Step N-2: write the number of atoms in each scan path to the
-  // appropriate place in the n_atoms_for_scan_path_for_gen tensor.
-
-  // Step N-1: perform a scan on the number of atoms in each scan path to
-  // get the nodes tensor offset.
-
-  // Step N: copy the scan path stencils into the nodes tensor, adding the
-  // pose-stack- and block- offsets to the atom indices. Note that the
-  // upstream jump atom must be added for jump edges that are the roots of
-  // paths.
-
-  // Note that gens_fw and gen_bw will both be on the device and must be
-  // moved to the CPU.
-  using namespace score::common;
-  LAUNCH_BOX_32;
-
-  int const n_poses = pose_stack_block_type.size(0);
-  int const max_n_blocks = pose_stack_block_type.size(1);
-  int const max_n_edges_per_ff = ff_edges.size(1);
-  int const max_n_input_conn = block_type_kts_conn_info.size(1);
-  int const max_n_output_conn = block_type_kts_conn_info.size(1);
-  int const max_n_gens_per_bt = block_type_nodes_for_gens.size(3);
-  // How many generations of segmented scan we will actually be performing
-  // It represents the multiple generations that any one block type requires
-  // as well as the generation delay that edges in the FoldForest can have.
-  int const n_gens_total = max_n_gens_per_bt + max_delay + 1;
-  int const max_n_nodes_per_gen = block_type_nodes_for_gens.size(4);
-  int const max_n_scan_path_segs_per_gen =
-      block_type_scan_path_seg_starts.size(4);
-
-  auto n_kin_atoms_offset_for_block_t =
-      Pack<Int, 2, D>::zeros({n_poses, max_n_blocks});
-  auto n_sps_for_ffedge_for_gen_by_topo_sort_t =
-      Pack<Int, 2, D>::zeros({n_gens_total, n_poses * max_n_edges_per_ff});
-  auto n_sps_for_ffedge_for_gen_segment_starts_t =
-      Pack<Int, 1, D>::zeros({n_gens_total});
-  auto n_kin_atoms_offset_for_block = n_kin_atoms_offset_for_block_t.view;
-  auto n_sps_for_ffedge_for_gen_by_topo_sort =
-      n_sps_for_ffedge_for_gen_by_topo_sort_t.view;
-  auto n_sps_for_ffedge_for_gen_segment_starts =
-      n_sps_for_ffedge_for_gen_segment_starts_t.view;
-
-  // Step 6:
-  // Determine the roots of the forward and backwards scan paths.
-  // For each edge, we will determine whether it's the root of a
-  // forward scan path by looking at its delay and the delay for the
-  // edge that builds the start block and if they are the same delay
-  // then the edge is built as a continuation of the path that goes
-  // through its parent. That means this edge is not the root of a
-  // scan path and it also means that the parent is not the root of
-  // a backwards scan path. If the delays are different, then the
-  // edge is the root of a scan path and, while seeing that the delays
-  // are different means that this edge must have an "older sibling"
-  // that is the continuation of the path of the parent edge, we
-  // will not mark the parent as being not a backwards-scan-path
-  // root but instead leave that marking to the iteration when we
-  // examine the older sibling. We start by marking no edges as
-  // roots of forward scan paths and proceed to mark them as we
-  // iterate; we start by marking all edges as roots of backwards-
-  // scan paths and proceed to eliminate them as we iterate.
-  //
-  // Along the way, we will encounter exactly one edge for each
-  // tree in this forest that is labeled as having itself as its
-  // parent (or, rather, an edge that is the first edge to build
-  // the start block) and this edge is the root of the fold tree.
-  // Note the terminology difference: "scan path" vs "scan path
-  // segment".
-
-  auto is_edge_end_block_scan_path_seg_root_of_bw_scan_path_t =
-      Pack<Int, 4, D>::zeros(
-          {n_poses,
-           max_n_blocks,
-           max_n_gens_per_bt,
-           max_n_scan_path_segs_per_gen});
-  auto is_edge_end_block_scan_path_seg_root_of_bw_scan_path =
-      is_edge_end_block_scan_path_seg_root_of_bw_scan_path_t.view;
-  auto mark_ff_edge_end_block_output_conns_as_potential_bw_sp_roots =
-      ([=] TMOL_DEVICE_FUNC(int i) {
-        int const pose = i / max_n_edges_per_ff;
-        int const edge = i % max_n_edges_per_ff;
-        int const ff_edge_type = ff_edges[pose][edge][0];
-        if (ff_edge_type == -1) {
-          // Sentinel value: this is not a real edge
-          return;
-        }
-
-        int const ff_edge_end = ff_edges[pose][edge][2];
-        int const end_bt = pose_stack_block_type[pose][ff_edge_end];
-        int const end_bt_n_conn = block_type_n_conn[end_bt];
-        int const end_in_conn =
-            pose_stack_block_in_and_first_out[pose][ff_edge_end][0];
-        int const end_out_conn =
-            pose_stack_block_in_and_first_out[pose][ff_edge_end][1];
-        for (int j = 0; j < end_bt_n_conn; ++j) {
-          if (j == end_in_conn || j == end_out_conn) {
-            continue;
-          }
-          int const j_gen =
-              block_type_kts_conn_info[end_bt][end_in_conn][end_out_conn][j][0];
-          int const j_sps =
-              block_type_kts_conn_info[end_bt][end_in_conn][end_out_conn][j][1];
-          if (j_gen == -1) {
-            // If we have a leaf of the fold forest, then all scan path segments
-            // will be roots of backwards scan paths.
-            continue;
-          }
-          is_edge_end_block_scan_path_seg_root_of_bw_scan_path[pose]
-                                                              [ff_edge_end]
-                                                              [j_gen][j_sps] =
-                                                                  true;
-        }
-      });
-  DeviceDispatch<D>::template forall<launch_t>(
-      mgr,
-      n_poses * max_n_edges_per_ff,
-      mark_ff_edge_end_block_output_conns_as_potential_bw_sp_roots);
-
-  auto is_ff_edge_root_of_scan_path_t =
-      Pack<bool, 2, D>::zeros({n_poses, max_n_edges_per_ff});
-  auto is_ff_edge_root_of_fold_tree_t =
-      Pack<bool, 2, D>::zeros({n_poses, max_n_edges_per_ff});
-  auto is_ff_edge_root_of_scan_path_bw_t =
-      Pack<bool, 2, D>::ones({n_poses, max_n_edges_per_ff});
-
-  auto is_ff_edge_root_of_scan_path = is_ff_edge_root_of_scan_path_t.view;
-  auto is_ff_edge_root_of_fold_tree = is_ff_edge_root_of_fold_tree_t.view;
-  auto is_ff_edge_root_of_scan_path_bw = is_ff_edge_root_of_scan_path_bw_t.view;
-  auto mark_ff_edge_as_root_of_scan_path = ([=] TMOL_DEVICE_FUNC(int i) {
-    int const pose = i / max_n_edges_per_ff;
-    int const edge = i % max_n_edges_per_ff;
-    int const ff_edge_type = ff_edges[pose][edge][0];
-    if (ff_edge_type == -1) {
-      // Sentinel value: this is not a real edge
-      return;
-    }
-    if (ff_edge_type == ff_root_jump_edge) {
-      // we are looking at the root of the fold tree
-      is_ff_edge_root_of_fold_tree[pose][edge] = true;
-      is_ff_edge_root_of_scan_path[pose][edge] = true;
-    } else {
-      int const ff_edge_start = ff_edges[pose][edge][1];
-      int const ff_edge_end = ff_edges[pose][edge][2];
-      int const first_edge_for_start =
-          first_ff_edge_for_block[pose][ff_edge_start];
-      int const ff_edge_delay = delay_for_edge[pose][edge];
-      int const first_edge_delay = delay_for_edge[pose][first_edge_for_start];
-
-      if (ff_edge_delay != first_edge_delay) {
-        // this edge is not the first child of the parent edge
-        // which means it must root its own scan path
-        is_ff_edge_root_of_scan_path[pose][edge] = true;
-      } else {
-        // the parent edge continues on into this edge
-        // so mark "first_edge_for_start" as not a root of a backwards
-        // scan path
-        is_ff_edge_root_of_scan_path_bw[pose][first_edge_for_start] = false;
-      }
-
-      // Find the SPS on the end block of first_edge_for_start / start
-      // block of "edge" that connects it to the next residue on the edge
-      // and mark it as NOT being a root of a backwards scan path.
-      int const start_bt = pose_stack_block_type[pose][ff_edge_start];
-      if (ff_edge_type == ff_jump_edge) {
-        // jump edge: noop
-      } else {
-        // the connection on the start block that this edge exits through:
-        // for a chemical edge it is named by the edge; for a polymer edge
-        // it depends on whether we are going N->C or C->N
-        int const conn_ind =
-            (ff_edge_type == ff_chemical_edge
-                 ? ff_edges[pose][edge][3]
-                 : ((ff_edge_start < ff_edge_end) ? 1 : 0));
-        int const in_conn =
-            pose_stack_block_in_and_first_out[pose][ff_edge_start][0];
-        int const out_conn =
-            pose_stack_block_in_and_first_out[pose][ff_edge_start][1];
-        int const gen =
-            block_type_kts_conn_info[start_bt][in_conn][out_conn][conn_ind][0];
-        int const sps =
-            block_type_kts_conn_info[start_bt][in_conn][out_conn][conn_ind][1];
-        if (gen != -1) {
-          is_edge_end_block_scan_path_seg_root_of_bw_scan_path[pose]
-                                                              [ff_edge_start]
-                                                              [gen][sps] =
-                                                                  false;
-        }
-      }
-    }
-  });
-  DeviceDispatch<D>::template forall<launch_t>(
-      mgr, n_poses * max_n_edges_per_ff, mark_ff_edge_as_root_of_scan_path);
-
-  // Step 7
-  // Mark the scan-path segments that root each (jump & non-jump) fold-forest
-  // edge. This will store the per-pose indexing of the fold-forest edge rather
-  // than the global indexing, but they can be interconverted easily:
-  // pose_ff_edge_index = global_edge_index % max_n_edges_per_ff
-  // global_edge_index = pose * max_n_edges_per_ff + pose_ff_edge_index
-
-  auto non_jump_ff_edge_rooted_at_scan_path_seg_t = Pack<Int, 4, D>::full(
-      {n_poses, max_n_blocks, max_n_gens_per_bt, max_n_scan_path_segs_per_gen},
-      -1);
-  auto non_jump_ff_edge_rooted_at_scan_path_seg =
-      non_jump_ff_edge_rooted_at_scan_path_seg_t.view;
-  auto non_jump_ff_edge_rooted_at_scan_path_seg_bw_t = Pack<Int, 4, D>::full(
-      {n_poses, max_n_blocks, max_n_gens_per_bt, max_n_scan_path_segs_per_gen},
-      -1);
-  auto non_jump_ff_edge_rooted_at_scan_path_seg_bw =
-      non_jump_ff_edge_rooted_at_scan_path_seg_bw_t.view;
-  auto jump_ff_edge_rooted_at_scan_path_seg_t = Pack<Int, 4, D>::full(
-      {n_poses, max_n_blocks, max_n_gens_per_bt, max_n_scan_path_segs_per_gen},
-      -1);
-  auto jump_ff_edge_rooted_at_scan_path_seg =
-      jump_ff_edge_rooted_at_scan_path_seg_t.view;
-  auto jump_ff_edge_rooted_at_scan_path_seg_bw_t = Pack<Int, 4, D>::full(
-      {n_poses, max_n_blocks, max_n_gens_per_bt, max_n_scan_path_segs_per_gen},
-      -1);
-  auto jump_ff_edge_rooted_at_scan_path_seg_bw =
-      jump_ff_edge_rooted_at_scan_path_seg_bw_t.view;
-
-  auto mark_scan_path_segs_that_root_fold_forest_edges = ([=] TMOL_DEVICE_FUNC(
-                                                              int i) {
-    int const pose = i / max_n_edges_per_ff;
-    int const edge = i % max_n_edges_per_ff;
-    int const ff_edge_type = ff_edges[pose][edge][0];
-    if (ff_edge_type == -1) {
-      // Not an actual edge of the fold tree
-      return;
-    }
-    bool const is_root = is_ff_edge_root_of_fold_tree[pose][edge];
-    int const ff_edge_start = ff_edges[pose][edge][1];
-    int const ff_edge_end = ff_edges[pose][edge][2];
-    if (ff_edge_type == ff_jump_edge) {
-      // Jump edge
-      // A jump edge uses only one atom of the start block
-      // and we will append that atom to the nodes list for
-      // the first scan path of the end block. We need not
-      // look up the scan path on the end block that builds
-      // this edge because it will always be the first, but
-      // we do need to know whether we are looking at the root
-      // of the fold tree.
-      // NEW LOGIC: a jump edge is never the root of the fold
-      // tree
-
-      jump_ff_edge_rooted_at_scan_path_seg[pose][ff_edge_end][0][0] = edge;
-      jump_ff_edge_rooted_at_scan_path_seg_bw[pose][ff_edge_end][0][0] = edge;
-    } else if (ff_edge_type == ff_root_jump_edge) {
-      jump_ff_edge_rooted_at_scan_path_seg[pose][ff_edge_end][0][0] = edge;
-      jump_ff_edge_rooted_at_scan_path_seg_bw[pose][ff_edge_end][0][0] = edge;
-    } else {
-      int const start_block_type = pose_stack_block_type[pose][ff_edge_start];
-      int const start_block_in =
-          pose_stack_block_in_and_first_out[pose][ff_edge_start][0];
-      int const start_block_out =
-          pose_stack_block_in_and_first_out[pose][ff_edge_start][1];
-      int const start_block_type_out_conn_ind =
-          (ff_edge_type == ff_chemical_edge
-               ? ff_edges[pose][edge][3]
-               : block_type_polymeric_conn_index
-                     [start_block_type][(ff_edge_start < ff_edge_end) ? 1 : 0]);
-
-      int const exiting_scan_path_seg_gen =
-          block_type_kts_conn_info[start_block_type][start_block_in]
-                                  [start_block_out]
-                                  [start_block_type_out_conn_ind][0];
-      int const exiting_scan_path_seg =
-          block_type_kts_conn_info[start_block_type][start_block_in]
-                                  [start_block_out]
-                                  [start_block_type_out_conn_ind][1];
-      // TO DO: remove "is_root" condition; guaranteed to be false
-      if (exiting_scan_path_seg_gen != 0) {
-        non_jump_ff_edge_rooted_at_scan_path_seg[pose][ff_edge_start]
-                                                [exiting_scan_path_seg_gen]
-                                                [exiting_scan_path_seg] = edge;
-        non_jump_ff_edge_rooted_at_scan_path_seg_bw[pose][ff_edge_end][0][0] =
-            edge;
-      } else {
-        // This edge exits the ff_edge_start residue through the primary
-        // exit path. Therefore, when we are later looking to identify the
-        // SPS that roots this edge so that we can make sure that we treat
-        // it as the root of a scan path, we do not have to: the edge that
-        // builds this residue will either be the root of a scan path, or
-        // it will not, but in any event, this edge will not. (will not what?)
-        // NO.
-        // Okay, so, we have the edge that builds the start residue already;
-        // and the SPS for this residue already brings us to the connection
-        // atom for the next residue, so let's just say that the edge is
-        // "rooted" at the start + increment residue, with increment being
-        // 1 for N->C and -1 for C->N.
-        // We know that it's the generation 0 SPS for the next residue,
-        // so we don't have to look that up.
-        int const increment = (ff_edge_start < ff_edge_end) ? 1 : -1;
-        int const next_residue =
-            (ff_edge_type == ff_chemical_edge ? ff_edge_end
-                                              : ff_edge_start + increment);
-        non_jump_ff_edge_rooted_at_scan_path_seg[pose][next_residue][0][0] =
-            edge;
-        non_jump_ff_edge_rooted_at_scan_path_seg_bw[pose][ff_edge_end][0][0] =
-            edge;
-      }
-    }
-  });
-  DeviceDispatch<D>::template forall<launch_t>(
-      mgr,
-      n_poses * max_n_edges_per_ff,
-      mark_scan_path_segs_that_root_fold_forest_edges);
-
-  // Step 8
-  // Step N-4:
-  // Count the number of scan-path segs that build each ff-edge for
-  // each generation with edges ordered by their topological-sort index
-  auto n_blocks_that_build_tsedge_for_gen_tp =
-      Pack<Int, 1, D>::zeros({n_poses * max_n_edges_per_ff * n_gens_total});
-  auto n_blocks_that_build_tsedge_for_gen =
-      n_blocks_that_build_tsedge_for_gen_tp.view;
-  auto n_blocks_that_build_tsedge_for_gen_bw_tp =
-      Pack<Int, 1, D>::zeros({n_poses * max_n_edges_per_ff * n_gens_total});
-  auto n_blocks_that_build_tsedge_for_gen_bw =
-      n_blocks_that_build_tsedge_for_gen_bw_tp.view;
-  auto count_n_blocks_for_ffedge_for_gen_by_topo_sort = ([=] TMOL_DEVICE_FUNC(
-                                                             int ind) {
-    int i = ind;
-    int const pose = i / (max_n_gens_per_bt * max_n_edges_per_ff);
-    i = i - pose * (max_n_gens_per_bt * max_n_edges_per_ff);
-    int const edge = i / max_n_gens_per_bt;
-    int const gen = i % max_n_gens_per_bt;
-
-    int const edge_type = ff_edges[pose][edge][0];
-    if (edge_type == -1) {
-      return;
-    }
-    // Look, we can be extra generous and allocate space
-    // for a block that is not truly built by this edge,
-    // if, e.g., the edge is a jump/root-jump and the start
-    // block would have already been built by another edge.
-    int const ff_edge_start = ff_edges[pose][edge][1];
-    int const ff_edge_end = ff_edges[pose][edge][2];
-    int const n_blocks =
-        (edge_type == ff_polymer_edge
-             ? (ff_edge_end > ff_edge_start ? ff_edge_end - ff_edge_start + 1
-                                            : ff_edge_start - ff_edge_end + 1)
-             : 2);
-    int const edge_delay = delay_for_edge[pose][edge];
-    int const ff_edge_gen = gen + edge_delay;
-    int const ff_edge_gen_bw = (n_gens_total - 1) - ff_edge_gen;
-    int const edge_toposort_index =
-        topo_sort_index_for_edge[pose * max_n_edges_per_ff + edge];
-    int const edge_toposort_index_bw =
-        n_poses * max_n_edges_per_ff - 1 - edge_toposort_index;
-
-    n_blocks_that_build_tsedge_for_gen
-        [ff_edge_gen * n_poses * max_n_edges_per_ff + edge_toposort_index] =
-            n_blocks;
-    n_blocks_that_build_tsedge_for_gen_bw
-        [ff_edge_gen_bw * n_poses * max_n_edges_per_ff
-         + edge_toposort_index_bw] = n_blocks;
-  });
-  DeviceDispatch<D>::template forall<launch_t>(
-      mgr,
-      n_poses * max_n_edges_per_ff * max_n_gens_per_bt,
-      count_n_blocks_for_ffedge_for_gen_by_topo_sort);
-
-  // Step 10
-  // Step N-3:
-  // Now, run scan on n_blocks_that_build_edge_for_gen to get
-  // block_offset_for_tsedge_for_gen
-  int const n_gens_x_n_edges = n_gens_total * n_poses * max_n_edges_per_ff;
-  auto block_offset_for_tsedge_for_gen_tp =
-      Pack<Int, 1, D>::zeros({n_gens_x_n_edges});
-  auto block_offset_for_tsedge_for_gen =
-      block_offset_for_tsedge_for_gen_tp.view;
-  auto block_offset_for_tsedge_for_gen_bw_tp =
-      Pack<Int, 1, D>::zeros({n_gens_x_n_edges});
-  auto block_offset_for_tsedge_for_gen_bw =
-      block_offset_for_tsedge_for_gen_bw_tp.view;
-
-  // SCAN!
-  int n_blocks_building_edges_total =
-      DeviceDispatch<D>::template scan_and_return_total<
-          tmol::portable::scan_type::exclusive>(
-          mgr,
-          n_blocks_that_build_tsedge_for_gen.data(),
-          block_offset_for_tsedge_for_gen.data(),
-          n_gens_total * n_poses * max_n_edges_per_ff,
-          tmol::portable::plus_t<Int>());
-  // second scan for backward pass
-  DeviceDispatch<D>::template scan<tmol::portable::scan_type::exclusive>(
-      mgr,
-      n_blocks_that_build_tsedge_for_gen_bw.data(),
-      block_offset_for_tsedge_for_gen_bw.data(),
-      n_gens_total * n_poses * max_n_edges_per_ff,
-      tmol::portable::plus_t<Int>());
-
-  auto is_scan_path_seg_root_of_scan_path_t = Pack<Int, 1, D>::full(
-      {n_blocks_building_edges_total * max_n_scan_path_segs_per_gen}, 0);
-  auto is_scan_path_seg_root_of_scan_path_bw_t = Pack<Int, 1, D>::full(
-      {n_blocks_building_edges_total * max_n_scan_path_segs_per_gen}, 0);
-  auto is_scan_path_seg_root_of_scan_path =
-      is_scan_path_seg_root_of_scan_path_t.view;
-  auto is_scan_path_seg_root_of_scan_path_bw =
-      is_scan_path_seg_root_of_scan_path_bw_t.view;
-
-  // convenience function for determining the rank of a block within the
-  // fold-forest edge that builds it.
-  auto polymer_edge_index_for_block =
-      ([=] TMOL_DEVICE_FUNC(
-           TView<Int, 3, D> const& ff_edges,
-           int pose,
-           int edge_on_pose,
-           int block) -> std::tuple<int, int> {
-        // For a polymer edge (peptide edge), return the index of a particular
-        // block on that edge; e.g., for the edge 10->25, block 15 is at index
-        // 5, and for the edge 25->10, block 24 is at index 1.
-        int const ff_start_block = ff_edges[pose][edge_on_pose][1];
-        int const ff_end_block = ff_edges[pose][edge_on_pose][2];
-        if (ff_start_block < ff_end_block) {
-          return {block - ff_start_block, ff_end_block - block};
-        } else {
-          return {ff_start_block - block, block - ff_end_block};
-        }
-      });
-
-  // Step 11
-  // Step N-2:
-  // Alright, now let's write down the number of atoms for each scan path seg
-  // for each generation. UNSURE IF NEXT STEP NEEDED: While we're at it, record
-  // the number of atoms for each real block so we can calculate the kin-atom
-  // offset. Block (0,0) will say it holds natoms(0,0) + 1 to account for the
-  // root of the kinforest, node "0."
-  auto n_atoms_for_scan_path_seg_for_gen_t = Pack<Int, 1, D>::zeros(
-      {n_blocks_building_edges_total * max_n_scan_path_segs_per_gen});
-  auto n_atoms_for_scan_path_seg_for_gen_bw_t = Pack<Int, 1, D>::zeros(
-      {n_blocks_building_edges_total * max_n_scan_path_segs_per_gen});
-  auto n_scan_paths_for_gen_t = Pack<Int, 1, D>::zeros({n_gens_total + 1});
-  auto n_scan_paths_for_gen_bw_t = Pack<Int, 1, D>::zeros({n_gens_total + 1});
-
-  auto temp_n_nodes_for_gen_t = Pack<Int, 1, D>::zeros({n_gens_total + 1});
-  auto temp_n_scan_paths_for_gen_t = Pack<Int, 1, D>::zeros({n_gens_total + 1});
-  auto temp_n_nodes_for_gen_bw_t = Pack<Int, 1, D>::zeros({n_gens_total + 1});
-  auto temp_n_scan_paths_for_gen_bw_t =
-      Pack<Int, 1, D>::zeros({n_gens_total + 1});
-
-  auto n_atoms_for_scan_path_seg_for_gen =
-      n_atoms_for_scan_path_seg_for_gen_t.view;
-  auto n_atoms_for_scan_path_seg_for_gen_bw =
-      n_atoms_for_scan_path_seg_for_gen_bw_t.view;
-  auto n_scan_paths_for_gen = n_scan_paths_for_gen_t.view;
-  auto n_scan_paths_for_gen_bw = n_scan_paths_for_gen_bw_t.view;
-
-  auto temp_n_nodes_for_gen = temp_n_nodes_for_gen_t.view;
-  auto temp_n_scan_paths_for_gen = temp_n_scan_paths_for_gen_t.view;
-  auto temp_n_nodes_for_gen_bw = temp_n_nodes_for_gen_bw_t.view;
-  auto temp_n_scan_paths_for_gen_bw = temp_n_scan_paths_for_gen_bw_t.view;
-
-  auto collect_n_atoms_for_scan_path_segs = ([=] TMOL_DEVICE_FUNC(int ind) {
-    int i = ind;
-    int const pose =
-        i / (max_n_blocks * max_n_gens_per_bt * max_n_scan_path_segs_per_gen);
-    i = i
-        - pose * max_n_blocks * max_n_gens_per_bt
-              * max_n_scan_path_segs_per_gen;
-    int const block = i / (max_n_gens_per_bt * max_n_scan_path_segs_per_gen);
-    i = i - block * max_n_gens_per_bt * max_n_scan_path_segs_per_gen;
-    int const gen = i / max_n_scan_path_segs_per_gen;
-    int const scan_path_seg = i % max_n_scan_path_segs_per_gen;
-
-    int const block_type = pose_stack_block_type[pose][block];
-    if (block_type == -1) {
-      return;
-    }
-
-    // During the (gen 0, scan-path-seg 0) iteration, record the number of atoms
-    // for this block -- IS THIS REALLY NEEDED??? WE ALREADY HAVE
-    // atom_ind_2_kfo_index
-
-    int const input_conn = pose_stack_block_in_and_first_out[pose][block][0];
-    int const first_out_conn =
-        pose_stack_block_in_and_first_out[pose][block][1];
-    if (scan_path_seg >= block_type_n_scan_path_segs[block_type][input_conn]
-                                                    [first_out_conn][gen]) {
-      return;
-    }
-
-    // Note again: "scan path" -- a contiguous, possibly-multi-block stretch of
-    // atoms to be updated together vs "scan path segment" the portion of a scan
-    // path belonging to a single block. Some scan path segments are scan paths;
-    // ie. they start and stop within the same block.
-    bool is_root_of_scan_path = false;
-    bool is_root_of_scan_path_bw = false;
-
-    if (gen != 0 || scan_path_seg != 0) {
-      is_root_of_scan_path = true;
-      is_root_of_scan_path_bw = true;
-    }
-
-    int ff_edge_on_pose = first_ff_edge_for_block[pose][block];
-    int ff_edge_global_index = ff_edge_on_pose + pose * max_n_edges_per_ff;
-    // note: the delay must be set based on the first FF edge for block;
-    // even if this scan path segment is the root of another FF edge, we keep
-    // the delay of the first FF edge for the block because the delay .
-    int const ff_edge_delay = delay_for_edge[pose][ff_edge_on_pose];
-
-    int const nj_ff_edge_rooted_at_scan_path_seg =
-        non_jump_ff_edge_rooted_at_scan_path_seg[pose][block][gen]
-                                                [scan_path_seg];
-    int const nj_ff_edge_rooted_at_scan_path_seg_bw =
-        non_jump_ff_edge_rooted_at_scan_path_seg_bw[pose][block][gen]
-                                                   [scan_path_seg];
-    int extra_atom_count = 0;
-    bool is_root_path = false;
-    if (nj_ff_edge_rooted_at_scan_path_seg != -1) {
-      ff_edge_on_pose = nj_ff_edge_rooted_at_scan_path_seg;
-      ff_edge_global_index = ff_edge_on_pose + pose * max_n_edges_per_ff;
-      if (is_ff_edge_root_of_scan_path[pose][ff_edge_on_pose]) {
-        is_root_of_scan_path = true;
-      }
-      if (!is_edge_end_block_scan_path_seg_root_of_bw_scan_path
-              [pose][block][gen][scan_path_seg]) {
-        is_root_of_scan_path_bw = false;
-      }
-      if (is_ff_edge_root_of_fold_tree[pose][ff_edge_on_pose]) {
-        // The scan path leaving the root of the fold forest (atom 0)
-        // requires an extra atom that will not be listed in the
-        // block-type's-scan path, so we add it here.
-        // THIS SHOULD NOW BE IMPOSSIBLE
-        is_root_path = true;
-        extra_atom_count = 1;
-      }
-    }
-    if (nj_ff_edge_rooted_at_scan_path_seg_bw != -1) {
-      assert(ff_edge_on_pose == nj_ff_edge_rooted_at_scan_path_seg_bw);
-      assert(
-          ff_edge_global_index == ff_edge_on_pose + pose * max_n_edges_per_ff);
-      if (is_ff_edge_root_of_scan_path_bw[pose][ff_edge_on_pose]) {
-        is_root_of_scan_path_bw = true;
-      }
-    }
-
-    int const ff_edge_type = ff_edges[pose][ff_edge_on_pose][0];
-    if (ff_edge_type == ff_jump_edge || ff_edge_type == ff_root_jump_edge) {
-      int const j_ff_edge_rooted_at_scan_path_seg =
-          jump_ff_edge_rooted_at_scan_path_seg[pose][block][gen][scan_path_seg];
-      if (j_ff_edge_rooted_at_scan_path_seg != -1) {
-        ff_edge_on_pose = j_ff_edge_rooted_at_scan_path_seg;
-        ff_edge_global_index = ff_edge_on_pose + pose * max_n_edges_per_ff;
-
-        is_root_path = is_ff_edge_root_of_fold_tree[pose][ff_edge_on_pose];
-        assert(is_root_path == (ff_edge_type == ff_root_jump_edge));
-        if (is_ff_edge_root_of_scan_path[pose][ff_edge_on_pose]) {
-          // Jump edge that's rooted at this scan path. For this
-          // edge we must add an extra atom representing the
-          // start-block atom: it will not be listed as one
-          // of the atoms in the block-type's-scan path. This works
-          // both for jump edges in the middle of a fold tree as
-          // well as for the jump edge that connects the root of the
-          // fold forest (atom 0) to the root of the fold tree for
-          // this Pose; in the latter case, the start block for the
-          // jump is considered the block that roots the scan path
-          // seg, rather than non-root-jump edges that consider the
-          // end block as rooting the scan path seg, so the atom
-          // on the start block will already be accounted for.
-          is_root_of_scan_path = true;
-          extra_atom_count = 1;
-        }
-      }
-      int const j_ff_edge_rooted_at_scan_path_seg_bw =
-          jump_ff_edge_rooted_at_scan_path_seg_bw[pose][block][gen]
-                                                 [scan_path_seg];
-      if (j_ff_edge_rooted_at_scan_path_seg_bw != -1) {
-        assert(ff_edge_on_pose == j_ff_edge_rooted_at_scan_path_seg_bw);
-        assert(
-            ff_edge_global_index
-            == ff_edge_on_pose + pose * max_n_edges_per_ff);
-        if (is_ff_edge_root_of_scan_path_bw[pose][ff_edge_on_pose]) {
-          is_root_of_scan_path_bw = true;
-        }
-      }
-    }
-
-    int const ff_edge_gen = gen + ff_edge_delay;
-    int const ff_edge_gen_bw = (n_gens_total - 1) - ff_edge_gen;
-    int block_position_on_ff_edge = 0;
-    int block_position_on_ff_edge_bw = 0;
-    if (ff_edge_type != ff_polymer_edge) {
-      // jump, root-jump and chemical edges all span exactly two blocks:
-      // the start block is position 0 and the end block position 1
-      block_position_on_ff_edge =
-          (block == ff_edges[pose][ff_edge_on_pose][1] ? 0 : 1);
-      block_position_on_ff_edge_bw =
-          (block == ff_edges[pose][ff_edge_on_pose][1] ? 1 : 0);
-    } else {
-      auto fw_and_bw_block_positions =
-          polymer_edge_index_for_block(ff_edges, pose, ff_edge_on_pose, block);
-      block_position_on_ff_edge = std::get<0>(fw_and_bw_block_positions);
-      block_position_on_ff_edge_bw = std::get<1>(fw_and_bw_block_positions);
-    }
-
-    int const edge_toposort_index =
-        topo_sort_index_for_edge[ff_edge_global_index];
-    int const edge_toposort_index_bw =
-        n_poses * max_n_edges_per_ff - 1 - edge_toposort_index;
-
-    int boftsfg = block_offset_for_tsedge_for_gen
-        [ff_edge_gen * n_poses * max_n_edges_per_ff + edge_toposort_index];
-    int boftsfg_bw = block_offset_for_tsedge_for_gen_bw
-        [ff_edge_gen_bw * n_poses * max_n_edges_per_ff
-         + edge_toposort_index_bw];
-
-    int sps_index_in_n_atoms_offset =
-        (block_position_on_ff_edge + boftsfg) * max_n_scan_path_segs_per_gen
-        + scan_path_seg;
-    int sps_index_in_n_atoms_offset_bw =
-        (block_position_on_ff_edge_bw + boftsfg_bw)
-            * max_n_scan_path_segs_per_gen
-        + scan_path_seg;
-    int n_atoms_for_scan_path_seg =
-        block_type_scan_path_seg_length[block_type][input_conn][first_out_conn]
-                                       [gen][scan_path_seg];
-
-    n_atoms_for_scan_path_seg_for_gen[sps_index_in_n_atoms_offset] =
-        n_atoms_for_scan_path_seg + extra_atom_count;  // ...TADA!
-
-    n_atoms_for_scan_path_seg_for_gen_bw[sps_index_in_n_atoms_offset_bw] =
-        n_atoms_for_scan_path_seg + extra_atom_count;
-
-    if (is_root_of_scan_path) {
-      is_scan_path_seg_root_of_scan_path[sps_index_in_n_atoms_offset] = 1;
-      accumulate<D, Int>::add(n_scan_paths_for_gen[ff_edge_gen], 1);
-    }
-    if (is_root_of_scan_path_bw) {
-      is_scan_path_seg_root_of_scan_path_bw[sps_index_in_n_atoms_offset_bw] = 1;
-      accumulate<D, Int>::add(n_scan_paths_for_gen_bw[ff_edge_gen_bw], 1);
-    }
-  });
-  DeviceDispatch<D>::template forall<launch_t>(
-      mgr,
-      n_poses * max_n_blocks * max_n_gens_per_bt * max_n_scan_path_segs_per_gen,
-      collect_n_atoms_for_scan_path_segs);
-
-  // Step 12
-  // And with the number of atoms for each scan path segment, we can now
-  // calculate their offsets in the nodes tensor using scan
-  auto nodes_offset_for_scan_path_seg_for_gen_tp = Pack<Int, 1, D>::zeros(
-      {n_blocks_building_edges_total * max_n_scan_path_segs_per_gen});
-  auto nodes_offset_for_scan_path_seg_for_gen_bw_tp = Pack<Int, 1, D>::zeros(
-      {n_blocks_building_edges_total * max_n_scan_path_segs_per_gen});
-  auto root_scan_path_offset_tp = Pack<Int, 1, D>::zeros(
-      {n_blocks_building_edges_total * max_n_scan_path_segs_per_gen});
-  auto root_scan_path_offset_bw_tp = Pack<Int, 1, D>::zeros(
-      {n_blocks_building_edges_total * max_n_scan_path_segs_per_gen});
-  auto n_scan_path_offsets_for_gen_t =
-      Pack<Int, 1, D>::zeros({n_gens_total + 1});
-  auto n_scan_path_offsets_for_gen_bw_t =
-      Pack<Int, 1, D>::zeros({n_gens_total + 1});
-
-  auto temp_nodes_offset_for_gen_t = Pack<Int, 1, D>::zeros({n_gens_total + 1});
-  auto temp_nodes_offset_for_gen_bw_t =
-      Pack<Int, 1, D>::zeros({n_gens_total + 1});
-
-  auto nodes_offset_for_scan_path_seg_for_gen =
-      nodes_offset_for_scan_path_seg_for_gen_tp.view;
-  auto nodes_offset_for_scan_path_seg_for_gen_bw =
-      nodes_offset_for_scan_path_seg_for_gen_bw_tp.view;
-  auto root_scan_path_offset = root_scan_path_offset_tp.view;
-  auto root_scan_path_offset_bw = root_scan_path_offset_bw_tp.view;
-  auto n_scan_path_offsets_for_gen = n_scan_path_offsets_for_gen_t.view;
-  auto n_scan_path_offsets_for_gen_bw = n_scan_path_offsets_for_gen_bw_t.view;
-
-  auto temp_nodes_offset_for_gen = temp_nodes_offset_for_gen_t.view;
-  auto temp_nodes_offset_for_gen_bw = temp_nodes_offset_for_gen_bw_t.view;
-
-  int n_nodes_total = DeviceDispatch<D>::template scan_and_return_total<
-      tmol::portable::scan_type::exclusive>(
-      mgr,
-      n_atoms_for_scan_path_seg_for_gen.data(),
-      nodes_offset_for_scan_path_seg_for_gen.data(),
-      n_blocks_building_edges_total * max_n_scan_path_segs_per_gen,
-      tmol::portable::plus_t<Int>());
-  DeviceDispatch<D>::template scan<tmol::portable::scan_type::exclusive>(
-      mgr,
-      n_atoms_for_scan_path_seg_for_gen_bw.data(),
-      nodes_offset_for_scan_path_seg_for_gen_bw.data(),
-      n_blocks_building_edges_total * max_n_scan_path_segs_per_gen,
-      tmol::portable::plus_t<Int>());
-  int n_scan_path_roots_total =
-      DeviceDispatch<D>::template scan_and_return_total<
-          tmol::portable::scan_type::exclusive>(
-          mgr,
-          is_scan_path_seg_root_of_scan_path.data(),
-          root_scan_path_offset.data(),
-          n_blocks_building_edges_total * max_n_scan_path_segs_per_gen,
-          tmol::portable::plus_t<Int>());
-  DeviceDispatch<D>::template scan<tmol::portable::scan_type::exclusive>(
-      mgr,
-      is_scan_path_seg_root_of_scan_path_bw.data(),
-      root_scan_path_offset_bw.data(),
-      n_blocks_building_edges_total * max_n_scan_path_segs_per_gen,
-      tmol::portable::plus_t<Int>());
-
-  DeviceDispatch<D>::template scan<tmol::portable::scan_type::exclusive>(
-      mgr,
-      n_scan_paths_for_gen.data(),
-      n_scan_path_offsets_for_gen.data(),
-      n_gens_total + 1,
-      tmol::portable::plus_t<Int>());
-  DeviceDispatch<D>::template scan<tmol::portable::scan_type::exclusive>(
-      mgr,
-      n_scan_paths_for_gen_bw.data(),
-      n_scan_path_offsets_for_gen_bw.data(),
-      n_gens_total + 1,
-      tmol::portable::plus_t<Int>());
-
-  DeviceDispatch<D>::template scan<tmol::portable::scan_type::exclusive>(
-      mgr,
-      temp_n_nodes_for_gen.data(),
-      temp_nodes_offset_for_gen.data(),
-      n_gens_total + 1,
-      tmol::portable::plus_t<Int>());
-  DeviceDispatch<D>::template scan<tmol::portable::scan_type::exclusive>(
-      mgr,
-      temp_n_nodes_for_gen_bw.data(),
-      temp_nodes_offset_for_gen_bw.data(),
-      n_gens_total + 1,
-      tmol::portable::plus_t<Int>());
-
-  // Step 13
-  // Step N:
-  // And we can now, finally, copy the scan-path-segment stencils into
-  // the nodes tensor
-  // Fill both the forward- and backward paths at the same time.
-  auto nodes_fw_t = Pack<Int, 1, D>::full(n_nodes_total, -1);
-  auto nodes_fw = nodes_fw_t.view;
-  auto scans_fw_t = Pack<Int, 1, D>::full({n_scan_path_roots_total}, -1);
-  auto scans_fw = scans_fw_t.view;
-  auto gens_fw_t = Pack<Int, 2, D>::full({n_gens_total + 1, 2}, -1);
-  auto gens_fw = gens_fw_t.view;
-
-  auto nodes_bw_t = Pack<Int, 1, D>::full(n_nodes_total, -1);
-  auto nodes_bw = nodes_bw_t.view;
-  auto scans_bw_t = Pack<Int, 1, D>::full({n_scan_path_roots_total}, -1);
-  auto scans_bw = scans_bw_t.view;
-  auto gens_bw_t = Pack<Int, 2, D>::full({n_gens_total + 1, 2}, -1);
-  auto gens_bw = gens_bw_t.view;
-
-  auto n_scans_per_gen_t = Pack<Int, 1, D>::full({n_gens_total}, 0);
-  auto n_nodes_per_gen_t = Pack<Int, 1, D>::full({n_gens_total}, 0);
-  auto n_scans_per_gen = n_scans_per_gen_t.view;
-  auto n_nodes_per_gen = n_nodes_per_gen_t.view;
-
-  auto fill_nodes_tensor_from_scan_path_seg_stencils = ([=] TMOL_DEVICE_FUNC(
-                                                            int ind) {
-    int i = ind;
-    int const pose =
-        i / (max_n_blocks * max_n_gens_per_bt * max_n_scan_path_segs_per_gen);
-    i = i
-        - pose * max_n_blocks * max_n_gens_per_bt
-              * max_n_scan_path_segs_per_gen;
-    int const block = i / (max_n_gens_per_bt * max_n_scan_path_segs_per_gen);
-    i = i - block * max_n_gens_per_bt * max_n_scan_path_segs_per_gen;
-    int const gen = i / max_n_scan_path_segs_per_gen;
-    int const scan_path_seg = i % max_n_scan_path_segs_per_gen;
-
-    if (ind <= n_gens_total) {
-      int const gen_bw = n_gens_total - ind;
-      int const tsedge0_block_offset =
-          ind < n_gens_total ? block_offset_for_tsedge_for_gen
-                                   [ind * n_poses * max_n_edges_per_ff]
-                             : n_blocks_building_edges_total;
-      int const tsedge0_block_offset_bw =
-          gen_bw < n_gens_total ? block_offset_for_tsedge_for_gen_bw
-                                      [gen_bw * n_poses * max_n_edges_per_ff]
-                                : n_blocks_building_edges_total;
-      int const tsedge0_for_gen =
-          tsedge0_block_offset < n_blocks_building_edges_total
-              ? tsedge0_block_offset * max_n_scan_path_segs_per_gen
-              : -1;
-      int const tsedge0_for_gen_bw =
-          tsedge0_block_offset_bw < n_blocks_building_edges_total
-              ? tsedge0_block_offset_bw * max_n_scan_path_segs_per_gen
-              : -1;
-      int const tsedge0_node_offset =
-          ind < n_gens_total
-                  && tsedge0_block_offset < n_blocks_building_edges_total
-              ? nodes_offset_for_scan_path_seg_for_gen[tsedge0_for_gen]
-              : n_nodes_total;
-      int const tsedge0_node_offset_bw =
-          gen_bw < n_gens_total
-                  && tsedge0_block_offset_bw < n_blocks_building_edges_total
-              ? nodes_offset_for_scan_path_seg_for_gen_bw[tsedge0_for_gen_bw]
-              : n_nodes_total;
-      int const tsedge0_root_offset =
-          ind < n_gens_total
-                  && tsedge0_block_offset < n_blocks_building_edges_total
-              ? root_scan_path_offset[tsedge0_for_gen]
-              : n_scan_path_roots_total;
-      int const tsedge0_root_offset_bw =
-          gen_bw < n_gens_total
-                  && tsedge0_block_offset_bw < n_blocks_building_edges_total
-              ? root_scan_path_offset_bw[tsedge0_for_gen_bw]
-              : n_scan_path_roots_total;
-
-      gens_fw[ind][0] = tsedge0_node_offset;
-      gens_fw[ind][1] = tsedge0_root_offset;
-      gens_bw[gen_bw][0] = tsedge0_node_offset_bw;
-      gens_bw[gen_bw][1] = tsedge0_root_offset_bw;
-    }
-
-    if (pose >= n_poses) {
-      // it is possible, though unlikely, that the max(n_segments, n_gens_total
-      // + 1) where n_segments = n_poses * max_n_blocks * max_n_gens_per_bt *
-      // max_n_scan_path_segs_per_gen is n_gens_total+1, and so we must check
-      // that this thread index is in bounds before proceeding.
-      return;
-    }
-
-    int const block_type = pose_stack_block_type[pose][block];
-    if (block_type == -1) {
-      return;
-    }
-    int const input_conn = pose_stack_block_in_and_first_out[pose][block][0];
-    int const first_out_conn =
-        pose_stack_block_in_and_first_out[pose][block][1];
-    assert(input_conn >= 0 && input_conn < max_n_input_conn + 2);
-    assert(first_out_conn >= 0 && first_out_conn <= max_n_output_conn + 1);
-    if (scan_path_seg >= block_type_n_scan_path_segs[block_type][input_conn]
-                                                    [first_out_conn][gen]) {
-      return;
-    }
-
+  struct SegmentLoc {
+    bool valid = false;
+    int pose = 0, block = 0, block_type = -1, input_conn = 0,
+        first_out_conn = 0, gen = 0, segment = 0;
+    int local_edge = 0, nonjump_edge = -1, jump_edge = -1;
+    int ff_edge_gen = 0, ff_edge_gen_bw = 0;
+    int segment_index = 0, segment_index_bw = 0, segment_length = 0,
+        extra_atom_count = 0;
     bool is_edge_ft_root = false;
-    bool is_bt_scan_path_seg_root_of_own_scan_path = false;
-    int ff_edge_on_pose = first_ff_edge_for_block[pose][block];
-    int ff_edge_global_index = ff_edge_on_pose + pose * max_n_edges_per_ff;
-    // note: this must be set based on the first FF edge for block;
-    // even if this scan path is the root of another FF edge, we keep
-    // the delay of the first FF edge for the block.
-    int const ff_edge_delay = delay_for_edge[pose][ff_edge_on_pose];
-    int const nj_ff_edge_rooted_at_scan_path_seg =
-        non_jump_ff_edge_rooted_at_scan_path_seg[pose][block][gen]
-                                                [scan_path_seg];
+  };
 
-    int extra_atom_count = 0;
-    if (nj_ff_edge_rooted_at_scan_path_seg != -1) {
-      ff_edge_on_pose = nj_ff_edge_rooted_at_scan_path_seg;
-      ff_edge_global_index = ff_edge_on_pose + pose * max_n_edges_per_ff;
-      is_edge_ft_root = is_ff_edge_root_of_fold_tree[pose][ff_edge_on_pose];
-      if (is_ff_edge_root_of_fold_tree[pose][ff_edge_on_pose]) {
-        // The path leaving the root of the fold forest (atom 0)
-        // requires an extra atom that will not be listed in the
-        // block-type's-scan path, so we add it here.
-        // THIS SHOULD NOW BE IMPOSSIBLE
-        extra_atom_count = 1;
+  struct SegmentLocator {
+    int n_poses, max_n_blocks, max_edges, max_generations, n_gens_total,
+        max_segments;
+    TView<Int, 2, D> block_types;
+    TView<Int, 3, D> ff_edges;
+    TView<Int, 2, D> delay_for_edge;
+    TView<Int, 1, D> topo_sort_index_for_edge;
+    TView<Int, 2, D> first_edges;
+    TView<Int, 3, D> block_connections;
+    TView<Int, 4, D> segment_counts;
+    TView<Int, 5, D> segment_lengths;
+    TView<bool, 2, D> edge_starts_path;
+    TView<bool, 2, D> tree_root;
+    TView<Int, 4, D> nonjump_edges;
+    TView<Int, 4, D> jump_edges;
+    TView<Int, 1, D> block_offsets;
+    TView<Int, 1, D> block_offsets_bw;
+
+    TMOL_DEVICE_FUNC SegmentLoc operator()(int ind) const {
+      SegmentLoc s;
+      if (n_poses <= 0 || max_n_blocks <= 0 || max_edges <= 0
+          || max_generations <= 0 || max_segments <= 0)
+        return s;
+      int const pose = ind / (max_n_blocks * max_generations * max_segments);
+      if (pose >= n_poses) return s;
+      int rem = ind - pose * max_n_blocks * max_generations * max_segments;
+      int const block = rem / (max_generations * max_segments);
+      rem -= block * max_generations * max_segments;
+      int const gen = rem / max_segments, segment = rem % max_segments;
+      int const bt = block_types[pose][block];
+      if (bt == -1) return s;
+      int const in_c = block_connections[pose][block][0];
+      int const out_c = block_connections[pose][block][1];
+      assert(in_c >= 0 && static_cast<int64_t>(in_c) < segment_counts.size(1));
+      assert(
+          out_c >= 0 && static_cast<int64_t>(out_c) < segment_counts.size(2));
+      int local_edge = first_edges[pose][block];
+      if (local_edge < 0 || segment >= segment_counts[bt][in_c][out_c][gen])
+        return s;
+
+      // Keep the building edge's delay even when another edge starts here.
+      int const edge_delay = delay_for_edge[pose][local_edge];
+      int const nj = nonjump_edges[pose][block][gen][segment];
+      int extra = 0;
+      bool is_ft_root = false;
+      if (nj != -1) {
+        local_edge = nj;
+        is_ft_root = tree_root[pose][local_edge];
+        if (is_ft_root) extra = 1;
       }
-    }
-    int const ff_edge_type = ff_edges[pose][ff_edge_on_pose][0];
-    if (ff_edge_type == ff_jump_edge || ff_edge_type == ff_root_jump_edge) {
-      int const j_ff_edge_rooted_at_scan_path_seg =
-          jump_ff_edge_rooted_at_scan_path_seg[pose][block][gen][scan_path_seg];
-      if (j_ff_edge_rooted_at_scan_path_seg != -1) {
-        is_edge_ft_root = is_ff_edge_root_of_fold_tree[pose][ff_edge_on_pose];
-        if (is_ff_edge_root_of_scan_path[pose][ff_edge_on_pose]) {
-          // Jump edge that's rooted at this scan path. For this
-          // edge we must add an extra atom representing the
-          // start-block atom: it will not be listed as one
-          // of the atoms in the block-type's-scan path. This works
-          // both for jump edges in the middle of a fold tree as
-          // well as for the jump edge that connects the root of the
-          // fold forest (atom 0) to the root of the fold tree for
-          // this Pose; in the latter case, the start block for the
-          // jump is considered the block that roots the scan path
-          // seg, rather than non-root-jump edges that consider the
-          // end block as rooting the scan path seg, so the atom
-          // on the start block will already be accounted for.
-          extra_atom_count = 1;
+      int const etype = ff_edges[pose][local_edge][0];
+      int je = -1;
+      if (etype == ff_jump_edge || etype == ff_root_jump_edge) {
+        je = jump_edges[pose][block][gen][segment];
+        if (je != -1) {
+          local_edge = je;
+          is_ft_root = tree_root[pose][local_edge];
+          assert(is_ft_root == (etype == ff_root_jump_edge));
+          if (edge_starts_path[pose][local_edge]) extra = 1;
         }
       }
+      int const ff_gen = gen + edge_delay;
+      int const ff_gen_bw = (n_gens_total - 1) - ff_gen;
+      int const start = ff_edges[pose][local_edge][1];
+      int const end = ff_edges[pose][local_edge][2];
+      int rank_fw, rank_bw;
+      if (etype != ff_polymer_edge) {
+        rank_fw = block == start ? 0 : 1;
+        rank_bw = 1 - rank_fw;
+      } else {
+        rank_fw = start < end ? block - start : start - block;
+        rank_bw = start < end ? end - block : block - end;
+      }
+      int const erank = topo_sort_index_for_edge[pose * max_edges + local_edge];
+      int const erank_bw = n_poses * max_edges - 1 - erank;
+      int const base_fw = block_offsets[ff_gen * n_poses * max_edges + erank];
+      int const base_bw =
+          block_offsets_bw[ff_gen_bw * n_poses * max_edges + erank_bw];
+
+      s.valid = true;
+      s.pose = pose;
+      s.block = block;
+      s.block_type = bt;
+      s.input_conn = in_c;
+      s.first_out_conn = out_c;
+      s.gen = gen;
+      s.segment = segment;
+      s.local_edge = local_edge;
+      s.nonjump_edge = nj;
+      s.jump_edge = je;
+      s.ff_edge_gen = ff_gen;
+      s.ff_edge_gen_bw = ff_gen_bw;
+      s.segment_index = (rank_fw + base_fw) * max_segments + segment;
+      s.segment_index_bw = (rank_bw + base_bw) * max_segments + segment;
+      s.segment_length = segment_lengths[bt][in_c][out_c][gen][segment];
+      s.extra_atom_count = extra;
+      s.is_edge_ft_root = is_ft_root;
+      return s;
     }
-    int const ff_edge_gen = gen + ff_edge_delay;
-    int const ff_edge_gen_bw = (n_gens_total - 1) - ff_edge_gen;
-    int block_position_on_ff_edge = 0;
-    int block_position_on_ff_edge_bw = 0;
-    if (ff_edge_type != ff_polymer_edge) {
-      // jump, root-jump and chemical edges all span exactly two blocks:
-      // the start block is position 0 and the end block position 1
-      block_position_on_ff_edge =
-          (block == ff_edges[pose][ff_edge_on_pose][1] ? 0 : 1);
-      block_position_on_ff_edge_bw =
-          (block == ff_edges[pose][ff_edge_on_pose][1] ? 1 : 0);
-    } else {
-      auto fw_and_bw_block_positions =
-          polymer_edge_index_for_block(ff_edges, pose, ff_edge_on_pose, block);
-      block_position_on_ff_edge = std::get<0>(fw_and_bw_block_positions);
-      block_position_on_ff_edge_bw = std::get<1>(fw_and_bw_block_positions);
+  };
+
+  static auto get_scans2(
+      Context& mgr,
+      int64_t const /*max_n_atoms_per_pose*/,
+      TView<Int, 2, D> /*pose_stack_block_coord_offset*/,
+      TView<Int, 2, D> block_types,
+      TView<Int, 4, D> /*pose_stack_inter_residue_connections*/,
+      TView<Int, 3, D> ff_edges,
+      int64_t const max_delay,
+      TView<Int, 2, D> delay_for_edge,
+      TView<Int, 1, D> topo_sort_index_for_edge,
+      TView<Int, 2, D> first_edges,
+      TView<Int, 2, D> /*pose_stack_ff_parent*/,
+      TView<Int, 3, D> block_connections,
+      TView<Int, 3, D> /*block_type_parents*/,
+      TView<Int, 2, D> /*kfo_2_orig_mapping*/,
+      TView<Int, 3, D> atom_kfo_index,
+      TView<Int, 1, D> block_type_jump_atom,
+      TView<Int, 1, D> block_type_n_conn,
+      TView<Int, 2, D> block_type_polymeric_conn_index,
+      TView<Int, 3, D> /*block_type_n_gens*/,
+      TView<Int, 5, D> conn_info,
+      TView<Int, 5, D> stencil_nodes,
+      TView<Int, 4, D> segment_counts,
+      TView<Int, 5, D> segment_starts,
+      TView<bool, 5, D> /*block_type_scan_path_seg_is_real*/,
+      TView<bool, 5, D> /*block_type_scan_path_seg_is_inter_block*/,
+      TView<Int, 5, D> segment_lengths)
+      -> std::tuple<
+          Pack<Int, 1, D>,
+          Pack<Int, 1, D>,
+          Pack<Int, 2, D>,
+          Pack<Int, 1, D>,
+          Pack<Int, 1, D>,
+          Pack<Int, 2, D>> {
+    return get_scans2_impl(
+        mgr,
+        block_types,
+        ff_edges,
+        max_delay,
+        delay_for_edge,
+        topo_sort_index_for_edge,
+        first_edges,
+        block_connections,
+        atom_kfo_index,
+        block_type_jump_atom,
+        block_type_n_conn,
+        block_type_polymeric_conn_index,
+        conn_info,
+        stencil_nodes,
+        segment_counts,
+        segment_starts,
+        segment_lengths);
+  }
+
+  static auto get_scans2_impl(
+      Context& mgr,
+      TView<Int, 2, D> block_types,  // P x L
+      TView<Int, 3, D> ff_edges,     // P x E x 4
+      int64_t const max_delay,
+      TView<Int, 2, D> delay_for_edge,                   // P x E
+      TView<Int, 1, D> topo_sort_index_for_edge,         // (P*E)
+      TView<Int, 2, D> first_edges,                      // P x L
+      TView<Int, 3, D> block_connections,                // P x L x 2
+      TView<Int, 3, D> atom_kfo_index,                   // P x L x A
+      TView<Int, 1, D> block_type_jump_atom,             // T
+      TView<Int, 1, D> block_type_n_conn,                // T
+      TView<Int, 2, D> block_type_polymeric_conn_index,  // T x 2
+      TView<Int, 5, D> conn_info,                        // T x I x O x C x 2
+      TView<Int, 5, D> stencil_nodes,                    // T x I x O x G x N
+      TView<Int, 4, D> segment_counts,                   // T x I x O x G
+      TView<Int, 5, D> segment_starts,                   // T x I x O x G x S
+      TView<Int, 5, D> segment_lengths                   // T x I x O x G x S
+      )
+      -> std::tuple<
+          Pack<Int, 1, D>,
+          Pack<Int, 1, D>,
+          Pack<Int, 2, D>,
+          Pack<Int, 1, D>,
+          Pack<Int, 1, D>,
+          Pack<Int, 2, D>> {
+    // A segment is the part of a scan path within one block. Lay out segments
+    // by generation, topologically sorted edge, block on edge, then segment.
+    // Prefix sums of segment lengths and root flags locate nodes and scans.
+    // Reverse both generation and edge order for the backward pass.
+    using namespace score::common;
+    LAUNCH_BOX_32;
+
+    int64_t const n_poses_64 = block_types.size(0);
+    int64_t const max_n_blocks_64 = block_types.size(1);
+    int64_t const max_edges_64 = ff_edges.size(1);
+    int const max_generations = checked_int_extent(stencil_nodes.size(3));
+    int64_t const max_segments_64 = segment_starts.size(4);
+    constexpr int64_t kMaxInt = std::numeric_limits<int>::max();
+    if (max_delay < 0
+        || static_cast<int64_t>(max_delay)
+               > kMaxInt - static_cast<int64_t>(max_generations) - 2) {
+      throw std::overflow_error(
+          "get_scans2 max_delay exceeds 32-bit int limit");
+    }
+    int const n_gens_total = static_cast<int>(
+        static_cast<int64_t>(max_generations) + static_cast<int64_t>(max_delay)
+        + 1);
+
+    if (n_poses_64 == 0 || max_n_blocks_64 == 0 || max_edges_64 == 0
+        || max_generations == 0 || max_segments_64 == 0) {
+      return {
+          Pack<Int, 1, D>::zeros({0}),
+          Pack<Int, 1, D>::zeros({0}),
+          Pack<Int, 2, D>::zeros({n_gens_total + 1, 2}),
+          Pack<Int, 1, D>::zeros({0}),
+          Pack<Int, 1, D>::zeros({0}),
+          Pack<Int, 2, D>::zeros({n_gens_total + 1, 2})};
     }
 
-    int edge_toposort_index = topo_sort_index_for_edge[ff_edge_global_index];
-    int const edge_toposort_index_bw =
-        n_poses * max_n_edges_per_ff - 1 - edge_toposort_index;
-    int boftsfg = block_offset_for_tsedge_for_gen
-        [ff_edge_gen * n_poses * max_n_edges_per_ff + edge_toposort_index];
-    int boftsfg_bw = block_offset_for_tsedge_for_gen_bw
-        [ff_edge_gen_bw * n_poses * max_n_edges_per_ff
-         + edge_toposort_index_bw];
+    int const n_poses = checked_int_extent(n_poses_64);
+    int const max_n_blocks = checked_int_extent(max_n_blocks_64);
+    int const max_edges = checked_int_extent(max_edges_64);
+    int const max_segments = checked_int_extent(max_segments_64);
+    checked_int_product(checked_int_product(n_poses, max_edges), n_gens_total);
+    checked_int_product(
+        checked_int_product(
+            checked_int_product(n_poses, max_n_blocks), max_generations),
+        max_segments);
 
-    // What is the block offset for the first edge (topo-sort edge 0) for
-    // this generation?
-    int const tsedge0_block_offset =
-        ff_edge_gen < n_gens_total
-            ? block_offset_for_tsedge_for_gen
-                  [ff_edge_gen * n_poses * max_n_edges_per_ff]
-            : n_blocks_building_edges_total;
-    int const tsedge0_block_offset_bw =
-        ff_edge_gen_bw < n_gens_total
-            ? block_offset_for_tsedge_for_gen_bw
-                  [ff_edge_gen_bw * n_poses * max_n_edges_per_ff]
-            : n_blocks_building_edges_total;  // What is the offset for the
-                                              // first scan path segment for
-                                              // tsegde0?
-    int const tsedge0_for_gen =
-        tsedge0_block_offset < n_blocks_building_edges_total
-            ? tsedge0_block_offset * max_n_scan_path_segs_per_gen
-            : -1;
-    int const tsedge0_for_gen_bw =
-        tsedge0_block_offset_bw < n_blocks_building_edges_total
-            ? tsedge0_block_offset_bw * max_n_scan_path_segs_per_gen
-            : -1;
-    // What is the index of the first scan path segment in the nodes tensor?
-    int const tsedge0_node_offset =
-        ff_edge_gen < n_gens_total
-                && tsedge0_block_offset < n_blocks_building_edges_total
-            ? nodes_offset_for_scan_path_seg_for_gen[tsedge0_for_gen]
-            : n_nodes_total;
-    int const tsedge0_node_offset_bw =
-        ff_edge_gen_bw < n_gens_total
-                && tsedge0_block_offset_bw < n_blocks_building_edges_total
-            ? nodes_offset_for_scan_path_seg_for_gen_bw[tsedge0_for_gen_bw]
-            : n_nodes_total;
-    // What is the index of the first scan path for tsegde0?
-    int const tsedge0_root_offset =
-        ff_edge_gen < n_gens_total
-                && tsedge0_block_offset < n_blocks_building_edges_total
-            ? root_scan_path_offset[tsedge0_for_gen]
-            : n_scan_path_roots_total;
-    int const tsedge0_root_offset_bw =
-        ff_edge_gen_bw < n_gens_total
-                && tsedge0_block_offset_bw < n_blocks_building_edges_total
-            ? root_scan_path_offset_bw[tsedge0_for_gen_bw]
-            : n_scan_path_roots_total;
+    // A child at the same delay continues its parent's forward path and
+    // clears the parent's backward root. Delayed children start new paths.
+    auto segment_ends_path_t = Pack<Int, 4, D>::zeros(
+        {n_poses, max_n_blocks, max_generations, max_segments});
+    auto segment_ends_path = segment_ends_path_t.view;
+    DeviceDispatch<D>::template forall<launch_t>(
+        mgr, n_poses * max_edges, [=] TMOL_DEVICE_FUNC(int i) {
+          int const pose = i / max_edges, edge = i % max_edges;
+          Int etype, start_raw, end_raw;
+          if (!load_valid_ff_edge(
+                  ff_edges[pose][edge], max_n_blocks, etype, start_raw, end_raw)
+              || topo_sort_index_for_edge[pose * max_edges + edge] < 0)
+            return;
+          int const end = static_cast<int>(end_raw);
+          int const bt = block_types[pose][end];
+          int const in_c = block_connections[pose][end][0];
+          int const out_c = block_connections[pose][end][1];
+          int const n_conn = block_type_n_conn[bt];
+          for (int j = 0; j < n_conn; ++j) {
+            if (j == in_c || j == out_c) continue;
+            int const j_gen = conn_info[bt][in_c][out_c][j][0];
+            if (j_gen != -1)
+              segment_ends_path[pose][end][j_gen]
+                               [conn_info[bt][in_c][out_c][j][1]] = true;
+          }
+        });
 
-    int sps_index_in_n_atoms_offset =
-        (block_position_on_ff_edge + boftsfg) * max_n_scan_path_segs_per_gen
-        + scan_path_seg;
-    int sps_index_in_n_atoms_offset_bw =
-        (block_position_on_ff_edge_bw + boftsfg_bw)
-            * max_n_scan_path_segs_per_gen
-        + scan_path_seg;
+    auto edge_starts_path_t = Pack<bool, 2, D>::zeros({n_poses, max_edges});
+    auto tree_root_t = Pack<bool, 2, D>::zeros({n_poses, max_edges});
+    auto edge_starts_path_bw_t = Pack<bool, 2, D>::ones({n_poses, max_edges});
+    auto nonjump_edges_t = Pack<Int, 4, D>::full(
+        {n_poses, max_n_blocks, max_generations, max_segments}, -1);
+    auto nonjump_edges_bw_t = Pack<Int, 4, D>::full(
+        {n_poses, max_n_blocks, max_generations, max_segments}, -1);
+    auto jump_edges_t = Pack<Int, 4, D>::full(
+        {n_poses, max_n_blocks, max_generations, max_segments}, -1);
+    auto edge_starts_path = edge_starts_path_t.view;
+    auto tree_root = tree_root_t.view;
+    auto edge_starts_path_bw = edge_starts_path_bw_t.view;
+    auto nonjump_edges = nonjump_edges_t.view;
+    auto nonjump_edges_bw = nonjump_edges_bw_t.view;
+    auto jump_edges = jump_edges_t.view;
 
-    int const nodes_offset =
-        nodes_offset_for_scan_path_seg_for_gen[sps_index_in_n_atoms_offset];
-    int const nodes_offset_bw = nodes_offset_for_scan_path_seg_for_gen_bw
-        [sps_index_in_n_atoms_offset_bw];
+    // Mark path roots and map each root segment to its pose-local edge index.
+    DeviceDispatch<D>::template forall<launch_t>(
+        mgr, n_poses * max_edges, [=] TMOL_DEVICE_FUNC(int i) {
+          int const pose = i / max_edges, edge = i % max_edges;
+          Int etype, start_raw, end_raw;
+          if (!load_valid_ff_edge(
+                  ff_edges[pose][edge], max_n_blocks, etype, start_raw, end_raw)
+              || topo_sort_index_for_edge[pose * max_edges + edge] < 0)
+            return;
+          int const start = static_cast<int>(start_raw);
+          int const end = static_cast<int>(end_raw);
+          if (etype == static_cast<Int>(ff_root_jump_edge)) {
+            tree_root[pose][edge] = true;
+            edge_starts_path[pose][edge] = true;
+            jump_edges[pose][end][0][0] = edge;
+            return;
+          }
+          int const first_start = first_edges[pose][start];
+          if (delay_for_edge[pose][edge] != delay_for_edge[pose][first_start])
+            edge_starts_path[pose][edge] = true;
+          else
+            edge_starts_path_bw[pose][first_start] = false;
 
-    int const n_atoms_for_scan_path_seg =
-        block_type_scan_path_seg_length[block_type][input_conn][first_out_conn]
-                                       [gen][scan_path_seg];
+          if (etype == static_cast<Int>(ff_jump_edge)) {
+            jump_edges[pose][end][0][0] = edge;
+            return;
+          }
+          int const start_bt = block_types[pose][start];
+          int const in_c = block_connections[pose][start][0];
+          int const out_c = block_connections[pose][start][1];
+          int const clear_conn = etype == static_cast<Int>(ff_chemical_edge)
+                                     ? ff_edges[pose][edge][3]
+                                     : (start < end ? 1 : 0);
+          int const cgen = conn_info[start_bt][in_c][out_c][clear_conn][0];
+          if (cgen != -1)
+            segment_ends_path[pose][start][cgen]
+                             [conn_info[start_bt][in_c][out_c][clear_conn][1]] =
+                                 false;
 
-    // NOW WE ARE READY!!!
-    if (extra_atom_count == 1) {
-      // We must add an extra atom to the nodes tensor for the parent's
-      // jump atom
-      // UNLESS this is actually the root path, in which case, we
-      // have to add node 0.
-      int parent_atom_ind = 0;
-      if (!is_edge_ft_root) {
-        // find the jump atom of the parent block type
-        int const parent_block = ff_edges[pose][ff_edge_on_pose][1];
-        int const parent_block_type = pose_stack_block_type[pose][parent_block];
-        int const parent_local_jump_atom =
-            block_type_jump_atom[parent_block_type];
-        parent_atom_ind =
-            atom_kfo_index[pose][parent_block][parent_local_jump_atom];
+          int const out_conn =
+              etype == static_cast<Int>(ff_chemical_edge)
+                  ? ff_edges[pose][edge][3]
+                  : block_type_polymeric_conn_index[start_bt]
+                                                   [start < end ? 1 : 0];
+          int const exit_gen = conn_info[start_bt][in_c][out_c][out_conn][0];
+          int const exit_seg = conn_info[start_bt][in_c][out_c][out_conn][1];
+          if (exit_gen != 0) {
+            nonjump_edges[pose][start][exit_gen][exit_seg] = edge;
+          } else {
+            int const next_res = etype == static_cast<Int>(ff_chemical_edge)
+                                     ? end
+                                     : start + (start < end ? 1 : -1);
+            nonjump_edges[pose][next_res][0][0] = edge;
+          }
+          nonjump_edges_bw[pose][end][0][0] = edge;
+        });
+
+    // Count blocks per generation and topologically sorted edge.
+    int const n_gens_x_n_edges = n_gens_total * n_poses * max_edges;
+    auto block_counts_tp = Pack<Int, 1, D>::zeros({n_gens_x_n_edges});
+    auto block_counts_bw_tp = Pack<Int, 1, D>::zeros({n_gens_x_n_edges});
+    auto block_offsets_tp = Pack<Int, 1, D>::zeros({n_gens_x_n_edges});
+    auto block_offsets_bw_tp = Pack<Int, 1, D>::zeros({n_gens_x_n_edges});
+    auto block_counts = block_counts_tp.view;
+    auto block_counts_bw = block_counts_bw_tp.view;
+    auto block_offsets = block_offsets_tp.view;
+    auto block_offsets_bw = block_offsets_bw_tp.view;
+
+    DeviceDispatch<D>::template forall<launch_t>(
+        mgr,
+        n_poses * max_edges * max_generations,
+        [=] TMOL_DEVICE_FUNC(int i) {
+          int const pose = i / (max_generations * max_edges);
+          int const rem = i - pose * (max_generations * max_edges);
+          int const edge = rem / max_generations, gen = rem % max_generations;
+          Int etype, start_raw, end_raw;
+          if (!load_valid_ff_edge(
+                  ff_edges[pose][edge],
+                  max_n_blocks,
+                  etype,
+                  start_raw,
+                  end_raw))
+            return;
+          int const erank = topo_sort_index_for_edge[pose * max_edges + edge];
+          if (erank < 0) return;
+          int const start = static_cast<int>(start_raw);
+          int const end = static_cast<int>(end_raw);
+          int const n_blocks =
+              etype == static_cast<Int>(ff_polymer_edge)
+                  ? (end > start ? end - start + 1 : start - end + 1)
+                  : 2;
+          int const ff_gen = gen + delay_for_edge[pose][edge];
+          int const ff_gen_bw = (n_gens_total - 1) - ff_gen;
+          int const erank_bw = n_poses * max_edges - 1 - erank;
+          block_counts[ff_gen * n_poses * max_edges + erank] = n_blocks;
+          block_counts_bw[ff_gen_bw * n_poses * max_edges + erank_bw] =
+              n_blocks;
+        });
+
+    // Forward and backward counts have the same total. Only read it once.
+    auto scan_pair = [&](auto counts,
+                         auto reverse_counts,
+                         auto offsets,
+                         auto reverse_offsets,
+                         int size) {
+      using namespace tmol::portable;
+      int total = DeviceDispatch<D>::template scan_and_return_total<
+          scan_type::exclusive>(
+          mgr, counts.data(), offsets.data(), size, plus_t<Int>());
+      DeviceDispatch<D>::template scan<scan_type::exclusive>(
+          mgr,
+          reverse_counts.data(),
+          reverse_offsets.data(),
+          size,
+          plus_t<Int>());
+      return total;
+    };
+    int const total_blocks = scan_pair(
+        block_counts,
+        block_counts_bw,
+        block_offsets,
+        block_offsets_bw,
+        n_gens_x_n_edges);
+    if (total_blocks < 0) {
+      throw std::overflow_error("get_scans2 total_blocks overflow");
+    }
+    int const n_segments =
+        static_cast<int>(checked_int_product(total_blocks, max_segments));
+
+    SegmentLocator const locate_segment{
+        n_poses,          max_n_blocks,
+        max_edges,        max_generations,
+        n_gens_total,     max_segments,
+        block_types,      ff_edges,
+        delay_for_edge,   topo_sort_index_for_edge,
+        first_edges,      block_connections,
+        segment_counts,   segment_lengths,
+        edge_starts_path, tree_root,
+        nonjump_edges,    jump_edges,
+        block_offsets,    block_offsets_bw};
+
+    auto root_flags_t = Pack<Int, 1, D>::zeros({n_segments});
+    auto root_flags_bw_t = Pack<Int, 1, D>::zeros({n_segments});
+    auto node_counts_t = Pack<Int, 1, D>::zeros({n_segments});
+    auto node_counts_bw_t = Pack<Int, 1, D>::zeros({n_segments});
+    auto root_flags = root_flags_t.view;
+    auto root_flags_bw = root_flags_bw_t.view;
+    auto node_counts = node_counts_t.view;
+    auto node_counts_bw = node_counts_bw_t.view;
+
+    DeviceDispatch<D>::template forall<launch_t>(
+        mgr,
+        n_poses * max_n_blocks * max_generations * max_segments,
+        [=] TMOL_DEVICE_FUNC(int ind) {
+          SegmentLoc const s = locate_segment(ind);
+          if (!s.valid) return;
+          bool is_root_fw = (s.gen != 0 || s.segment != 0);
+          bool is_root_bw = is_root_fw;
+          if (s.nonjump_edge != -1) {
+            if (edge_starts_path[s.pose][s.local_edge]) is_root_fw = true;
+            if (!segment_ends_path[s.pose][s.block][s.gen][s.segment])
+              is_root_bw = false;
+          }
+          int const nj_bw = nonjump_edges_bw[s.pose][s.block][s.gen][s.segment];
+          if (nj_bw != -1) {
+            assert(s.local_edge == nj_bw);
+            if (edge_starts_path_bw[s.pose][s.local_edge]) is_root_bw = true;
+          }
+          if (s.jump_edge != -1) {
+            if (edge_starts_path[s.pose][s.local_edge]) is_root_fw = true;
+            if (edge_starts_path_bw[s.pose][s.local_edge]) is_root_bw = true;
+          }
+          int const count = s.segment_length + s.extra_atom_count;
+          node_counts[s.segment_index] = count;
+          node_counts_bw[s.segment_index_bw] = count;
+          if (is_root_fw) root_flags[s.segment_index] = 1;
+          if (is_root_bw) root_flags_bw[s.segment_index_bw] = 1;
+        });
+
+    auto node_offsets_tp = Pack<Int, 1, D>::zeros({n_segments});
+    auto node_offsets_bw_tp = Pack<Int, 1, D>::zeros({n_segments});
+    auto root_offsets_tp = Pack<Int, 1, D>::zeros({n_segments});
+    auto root_offsets_bw_tp = Pack<Int, 1, D>::zeros({n_segments});
+    auto node_offsets = node_offsets_tp.view;
+    auto node_offsets_bw = node_offsets_bw_tp.view;
+    auto root_offsets = root_offsets_tp.view;
+    auto root_offsets_bw = root_offsets_bw_tp.view;
+
+    int const n_nodes_total = scan_pair(
+        node_counts, node_counts_bw, node_offsets, node_offsets_bw, n_segments);
+    int const total_roots = scan_pair(
+        root_flags, root_flags_bw, root_offsets, root_offsets_bw, n_segments);
+
+    auto nodes_fw_t = Pack<Int, 1, D>::full(n_nodes_total, -1);
+    auto scans_fw_t = Pack<Int, 1, D>::full({total_roots}, -1);
+    auto gens_fw_t = Pack<Int, 2, D>::full({n_gens_total + 1, 2}, -1);
+    auto nodes_bw_t = Pack<Int, 1, D>::full(n_nodes_total, -1);
+    auto scans_bw_t = Pack<Int, 1, D>::full({total_roots}, -1);
+    auto gens_bw_t = Pack<Int, 2, D>::full({n_gens_total + 1, 2}, -1);
+    auto nodes_fw = nodes_fw_t.view, scans_fw = scans_fw_t.view;
+    auto gens_fw = gens_fw_t.view;
+    auto nodes_bw = nodes_bw_t.view, scans_bw = scans_bw_t.view;
+    auto gens_bw = gens_bw_t.view;
+
+    int const fill_count = std::max(
+        n_poses * max_n_blocks * max_generations * max_segments,
+        n_gens_total + 1);
+    DeviceDispatch<D>::template forall<
+        launch_t>(mgr, fill_count, [=] TMOL_DEVICE_FUNC(int ind) {
+      // Generation entries are written concurrently, so derive offsets from
+      // the completed prefix sums instead of reading gens_fw or gens_bw.
+      auto gen_first_seg = [&](int g, auto const& blocks) {
+        if (n_poses <= 0 || max_edges <= 0 || max_segments <= 0
+            || total_blocks <= 0 || g >= n_gens_total)
+          return -1;
+        int const first = blocks[g * n_poses * max_edges];
+        return first < total_blocks ? first * max_segments : -1;
+      };
+      if (ind <= n_gens_total) {
+        auto write_gen = [&](int g,
+                             auto const& blocks,
+                             auto const& nodes,
+                             auto const& roots,
+                             auto& gens) {
+          int const seg = gen_first_seg(g, blocks);
+          gens[g][0] = seg >= 0 ? int(nodes[seg]) : n_nodes_total;
+          gens[g][1] = seg >= 0 ? int(roots[seg]) : total_roots;
+        };
+        write_gen(ind, block_offsets, node_offsets, root_offsets, gens_fw);
+        write_gen(
+            n_gens_total - ind,
+            block_offsets_bw,
+            node_offsets_bw,
+            root_offsets_bw,
+            gens_bw);
       }
 
-      nodes_fw[nodes_offset] = parent_atom_ind;
-      nodes_bw[nodes_offset_bw + n_atoms_for_scan_path_seg] = parent_atom_ind;
-    }
-
-    int const bt_scan_path_seg_start =
-        block_type_scan_path_seg_starts[block_type][input_conn][first_out_conn]
-                                       [gen][scan_path_seg];
-    for (int j = 0; j < n_atoms_for_scan_path_seg; ++j) {
-      int const j_atom_ind =
-          atom_kfo_index[pose][block]
-                        [block_type_nodes_for_gens[block_type][input_conn]
-                                                  [first_out_conn][gen]
-                                                  [bt_scan_path_seg_start + j]];
-
-      nodes_fw[nodes_offset + j + extra_atom_count] = j_atom_ind;
-      nodes_bw[nodes_offset_bw + n_atoms_for_scan_path_seg - 1 - j] =
-          j_atom_ind;
-    }
-    if (is_scan_path_seg_root_of_scan_path[sps_index_in_n_atoms_offset]) {
-      int const sps_offset = root_scan_path_offset[sps_index_in_n_atoms_offset];
-      scans_fw[sps_offset] = nodes_offset - tsedge0_node_offset;
-    }
-    if (is_scan_path_seg_root_of_scan_path_bw[sps_index_in_n_atoms_offset_bw]) {
-      int const sps_offset_bw =
-          root_scan_path_offset_bw[sps_index_in_n_atoms_offset_bw];
-      scans_bw[sps_offset_bw] = nodes_offset_bw - tsedge0_node_offset_bw;
-    }
-  });
-
-  int const n_iter_for_fntfspss = std::max(
-      n_poses * max_n_blocks * max_n_gens_per_bt * max_n_scan_path_segs_per_gen,
-      n_gens_total + 1);
-  DeviceDispatch<D>::template forall<launch_t>(
-      mgr, n_iter_for_fntfspss, fill_nodes_tensor_from_scan_path_seg_stencils);
-
-  return {nodes_fw_t, scans_fw_t, gens_fw_t, nodes_bw_t, scans_bw_t, gens_bw_t};
-}
-
-template <
-    template <tmol::Device> class DeviceDispatch,
-    tmol::Device D,
-    typename Int,
-    template <typename, size_t, tmol::Device> class Pack,
-    typename Context>
-auto NativeKinForestFromStencil<DeviceDispatch, D, Int, Pack, Context>::
-    create_minimizer_map(
-        Context& mgr,
-        TView<Int, 1, D> kinforest_id,       // K
-        TView<Int, 1, D> kinforest_parent,   // K
-        TView<Int, 1, D> kinforest_doftype,  // K
-        int64_t max_n_atoms_per_pose_in,
-        TView<Int, 2, D> pose_stack_block_coord_offset,
-        TView<Int, 2, D> pose_stack_block_type,
-        TView<Vec<Int, 2>, 3, D> pose_stack_inter_block_connections,
-        TView<Int, 3, D> pose_stack_atom_for_jump,       // P x E x 2
-        TView<Int, 2, D> pose_stack_atom_for_root_jump,  // P x L
-        TView<bool, 2, D> keep_dof_fixed,                // K x 9
-        TView<Int, 1, D> bt_n_atoms,
-        TView<Int, 1, D> bt_n_named_torsions,
-        TView<UnresolvedAtomID<Int>, 3, D> bt_torsion_uaids,
-        TView<bool, 2, D> bt_named_torsion_is_mc,
-        TView<Int, 2, D> bt_which_mcsc_torsion_for_named_torsion,
-        TView<Int, 3, D> bt_atom_downstream_of_conn,
-        bool move_all_jumps,
-        bool move_all_root_jumps,
-        bool move_all_mcs,
-        bool move_all_scs,
-        bool move_all_named_torsions,
-        bool non_ideal,
-        TView<bool, 2, D> move_jumps,
-        TView<bool, 2, D> move_jumps_mask,
-        TView<bool, 2, D> move_root_jumps,
-        TView<bool, 2, D> move_root_jumps_mask,
-        TView<bool, 2, D> move_mcs,
-        TView<bool, 2, D> move_mcs_mask,
-        TView<bool, 2, D> move_scs,
-        TView<bool, 2, D> move_scs_mask,
-        TView<bool, 2, D> move_named_torsions,
-        TView<bool, 2, D> move_named_torsions_mask,
-        TView<bool, 3, D> move_jump_dof,
-        TView<bool, 3, D> move_jump_dof_mask,
-        TView<bool, 3, D> move_root_jump_dof,
-        TView<bool, 3, D> move_root_jump_dof_mask,
-        TView<bool, 3, D> move_mc,
-        TView<bool, 3, D> move_mc_mask,
-        TView<bool, 3, D> move_sc,
-        TView<bool, 3, D> move_sc_mask,
-        TView<bool, 3, D> move_named_torsion,
-        TView<bool, 3, D> move_named_torsion_mask,
-        TView<bool, 4, D> move_atom_dof,
-        TView<bool, 4, D> move_atom_dof_mask) -> Pack<bool, 2, D> {
-  // "Optimal" launch-box size untested; going w/ nt=32, vt=1
-  using namespace score::common;
-  LAUNCH_BOX_32;
-
-  int const n_poses = pose_stack_block_type.size(0);
-  int const n_blocks = pose_stack_block_type.size(1);
-  int const n_kinforest_atoms = kinforest_id.size(0);
-  int const max_n_jumps_per_pose = pose_stack_atom_for_jump.size(1);
-  int const max_n_torsions = bt_torsion_uaids.size(1);
-  int const max_n_atoms_per_block = move_atom_dof.size(2);
-  using score::common::checked_dispatch_product;
-  int const max_n_atoms_per_pose = score::common::checked_dispatch_size(
-      max_n_atoms_per_pose_in, "minimizer map pose width");
-  int const n_pose_atoms = checked_dispatch_product(
-      n_poses, max_n_atoms_per_pose, "minimizer map atoms");
-  int const n_pose_blocks =
-      checked_dispatch_product(n_poses, n_blocks, "minimizer map blocks");
-  int const n_torsions_total = checked_dispatch_product(
-      n_pose_blocks, max_n_torsions, "minimizer map torsions");
-  int const n_jumps = checked_dispatch_product(
-      n_poses, max_n_jumps_per_pose, "minimizer map jumps");
-  int const n_block_atoms = checked_dispatch_product(
-      n_pose_blocks, max_n_atoms_per_block, "minimizer map block atoms");
-
-  auto pose_atom_ordered_minimizer_map_t =
-      Pack<bool, 2, D>::zeros({n_pose_atoms, 9});
-  auto pose_atom_ordered_minimizer_map = pose_atom_ordered_minimizer_map_t.view;
-  auto minimizer_map_t = Pack<bool, 2, D>::zeros({n_kinforest_atoms, 9});
-  auto minimizer_map = minimizer_map_t.view;
-
-  // Map pose atoms to their KinForest node so each named torsion can check
-  // whether its central bond (uaids 1 and 2) is an actual BOND edge in the
-  // kinematic forest.
-  auto kfo_for_atom_t = Pack<Int, 1, D>::full({n_pose_atoms}, -1);
-  auto kfo_for_atom = kfo_for_atom_t.view;
-  auto fill_kfo_for_atom = ([=] TMOL_DEVICE_FUNC(int i) {
-    if (i > 0) {
-      int const pose_atom = kinforest_id[i];
-      if (pose_atom >= 0 && pose_atom < n_pose_atoms) {
-        kfo_for_atom[pose_atom] = i;
+      SegmentLoc const s = locate_segment(ind);
+      if (!s.valid) return;
+      int const off_fw = node_offsets[s.segment_index];
+      int const off_bw = node_offsets_bw[s.segment_index_bw];
+      if (s.extra_atom_count == 1) {
+        int parent_atom = 0;
+        if (!s.is_edge_ft_root) {
+          int const pblock = ff_edges[s.pose][s.local_edge][1];
+          int const pbt = block_types[s.pose][pblock];
+          parent_atom =
+              atom_kfo_index[s.pose][pblock][block_type_jump_atom[pbt]];
+        }
+        nodes_fw[off_fw] = parent_atom;
+        nodes_bw[off_bw + s.segment_length] = parent_atom;
       }
-    }
-  });
-  DeviceDispatch<D>::template forall<launch_t>(
-      mgr, n_kinforest_atoms, fill_kfo_for_atom);
-
-  // Resolve each named torsion's central bond directly against the KinForest
-  // topology and merge aliased torsions deterministically by MoveMap rule
-  // specificity: (level << 1) | value, where higher level wins and ties
-  // resolve to True. Explicit atom choices override torsions and jumps.
-  // Fixed DOFs win during reindexing.
-  auto torsion_freedom_t = Pack<Int, 1, D>::zeros({n_pose_atoms});
-  auto torsion_freedom = torsion_freedom_t.view;
-
-  auto set_torsion_freedom = ([=] TMOL_DEVICE_FUNC(int i) {
-    int const pose = i / (n_blocks * max_n_torsions);
-    i = i - pose * n_blocks * max_n_torsions;
-    int const block = i / max_n_torsions;
-    int const torsion = i % max_n_torsions;
-
-    int const block_type = pose_stack_block_type[pose][block];
-    if (block_type < 0) {
-      return;
-    }
-    int const n_torsions = bt_n_named_torsions[block_type];
-    if (torsion >= n_torsions) {
-      return;
-    }
-
-    auto resolve_pose_atom = ([&] TMOL_DEVICE_FUNC(int atom_slot) -> int {
-      auto resolved_ind = score::common::resolve_local_atom_ind_from_uaid(
-          bt_torsion_uaids[block_type][torsion][atom_slot],
-          block,
-          pose,
-          pose_stack_block_coord_offset,
-          pose_stack_block_type,
-          pose_stack_inter_block_connections,
-          bt_atom_downstream_of_conn);
-      int const res_block = std::get<0>(resolved_ind);
-      int const res_atom = std::get<1>(resolved_ind);
-      if (res_block < 0 || res_atom < 0) {
-        return -1;
+      int const sstart = segment_starts[s.block_type][s.input_conn]
+                                       [s.first_out_conn][s.gen][s.segment];
+      for (int j = 0; j < s.segment_length; ++j) {
+        int const atom_ind =
+            atom_kfo_index[s.pose][s.block]
+                          [stencil_nodes[s.block_type][s.input_conn]
+                                        [s.first_out_conn][s.gen][sstart + j]];
+        nodes_fw[off_fw + j + s.extra_atom_count] = atom_ind;
+        nodes_bw[off_bw + s.segment_length - 1 - j] = atom_ind;
       }
-      int const block_offset = pose_stack_block_coord_offset[pose][res_block];
-      if (block_offset < 0 || block_offset + res_atom >= max_n_atoms_per_pose) {
-        return -1;
+      if (root_flags[s.segment_index]) {
+        int const seg0 = gen_first_seg(s.ff_edge_gen, block_offsets);
+        scans_fw[root_offsets[s.segment_index]] =
+            off_fw - (seg0 >= 0 ? int(node_offsets[seg0]) : n_nodes_total);
       }
-      return pose * max_n_atoms_per_pose + block_offset + res_atom;
+      if (root_flags_bw[s.segment_index_bw]) {
+        int const seg0 = gen_first_seg(s.ff_edge_gen_bw, block_offsets_bw);
+        scans_bw[root_offsets_bw[s.segment_index_bw]] =
+            off_bw - (seg0 >= 0 ? int(node_offsets_bw[seg0]) : n_nodes_total);
+      }
     });
 
-    int const pose_atom_b = resolve_pose_atom(1);
-    int const pose_atom_c = resolve_pose_atom(2);
-    if (pose_atom_b < 0 || pose_atom_c < 0) {
-      return;
-    }
-    int const node_b = kfo_for_atom[pose_atom_b];
-    int const node_c = kfo_for_atom[pose_atom_c];
-    if (node_b <= 0 || node_c <= 0) {
-      return;
-    }
+    return {
+        nodes_fw_t, scans_fw_t, gens_fw_t, nodes_bw_t, scans_bw_t, gens_bw_t};
+  }
 
-    int tor_atom_global_index = -1;
-    if (kinforest_parent[node_c] == node_b
-        && kinforest_doftype[node_c] == BOND) {
-      tor_atom_global_index = pose_atom_c;
-    } else if (
-        kinforest_parent[node_b] == node_c
-        && kinforest_doftype[node_b] == BOND) {
-      tor_atom_global_index = pose_atom_b;
-    } else {
-      return;
-    }
+  static auto create_minimizer_map(
+      Context& mgr,
+      TView<Int, 1, D> kinforest_id,       // K
+      TView<Int, 1, D> kinforest_parent,   // K
+      TView<Int, 1, D> kinforest_doftype,  // K
+      int64_t max_n_atoms_per_pose_in,
+      TView<Int, 2, D> pose_stack_block_coord_offset,
+      TView<Int, 2, D> pose_stack_block_type,
+      TView<Vec<Int, 2>, 3, D> pose_stack_inter_block_connections,
+      TView<Int, 3, D> pose_stack_atom_for_jump,       // P x E x 2
+      TView<Int, 2, D> pose_stack_atom_for_root_jump,  // P x L
+      TView<bool, 2, D> keep_dof_fixed,                // K x 9
+      TView<Int, 1, D> bt_n_atoms,
+      TView<Int, 1, D> bt_n_named_torsions,
+      TView<UnresolvedAtomID<Int>, 3, D> bt_torsion_uaids,
+      TView<bool, 2, D> bt_named_torsion_is_mc,
+      TView<Int, 2, D> bt_which_mcsc_torsion_for_named_torsion,
+      TView<Int, 3, D> bt_atom_downstream_of_conn,
+      bool move_all_jumps,
+      bool move_all_root_jumps,
+      bool move_all_mcs,
+      bool move_all_scs,
+      bool move_all_named_torsions,
+      bool non_ideal,
+      TView<bool, 2, D> move_jumps,
+      TView<bool, 2, D> move_jumps_mask,
+      TView<bool, 2, D> move_root_jumps,
+      TView<bool, 2, D> move_root_jumps_mask,
+      TView<bool, 2, D> move_mcs,
+      TView<bool, 2, D> move_mcs_mask,
+      TView<bool, 2, D> move_scs,
+      TView<bool, 2, D> move_scs_mask,
+      TView<bool, 2, D> move_named_torsions,
+      TView<bool, 2, D> move_named_torsions_mask,
+      TView<bool, 3, D> move_jump_dof,
+      TView<bool, 3, D> move_jump_dof_mask,
+      TView<bool, 3, D> move_root_jump_dof,
+      TView<bool, 3, D> move_root_jump_dof_mask,
+      TView<bool, 3, D> move_mc,
+      TView<bool, 3, D> move_mc_mask,
+      TView<bool, 3, D> move_sc,
+      TView<bool, 3, D> move_sc_mask,
+      TView<bool, 3, D> move_named_torsion,
+      TView<bool, 3, D> move_named_torsion_mask,
+      TView<bool, 4, D> move_atom_dof,
+      TView<bool, 4, D> move_atom_dof_mask) -> Pack<bool, 2, D> {
+    using namespace score::common;
+    LAUNCH_BOX_32;
 
-    int const which_mcsc_torsion =
-        bt_which_mcsc_torsion_for_named_torsion[block_type][torsion];
+    int const n_poses = pose_stack_block_type.size(0);
+    int const n_blocks = pose_stack_block_type.size(1);
+    int const n_kinforest_atoms = kinforest_id.size(0);
+    int const max_n_jumps_per_pose = pose_stack_atom_for_jump.size(1);
+    int const max_n_torsions = bt_torsion_uaids.size(1);
+    int const max_n_atoms_per_block = move_atom_dof.size(2);
+    using score::common::checked_dispatch_product;
+    int const max_n_atoms_per_pose = score::common::checked_dispatch_size(
+        max_n_atoms_per_pose_in, "minimizer map pose width");
+    int const n_pose_atoms = checked_dispatch_product(
+        n_poses, max_n_atoms_per_pose, "minimizer map atoms");
+    int const n_pose_blocks =
+        checked_dispatch_product(n_poses, n_blocks, "minimizer map blocks");
+    int const n_torsions_total = checked_dispatch_product(
+        n_pose_blocks, max_n_torsions, "minimizer map torsions");
+    int const n_jumps = checked_dispatch_product(
+        n_poses, max_n_jumps_per_pose, "minimizer map jumps");
+    int const n_block_atoms = checked_dispatch_product(
+        n_pose_blocks, max_n_atoms_per_block, "minimizer map block atoms");
 
-    auto heirarchy_of_specifications = ([&] TMOL_DEVICE_FUNC(
-                                            auto const& move_mcsc_tor_mask,
-                                            auto const& move_mcsc_tor,
-                                            auto const& move_mcs_scs_mask,
-                                            auto const& move_mcs_scs,
-                                            auto move_all_mcs_scs) {
-      int level;
-      bool setting;
-      if (move_named_torsion_mask[pose][block][torsion]) {
-        // First: Look whether there are instructions specifically for this
-        // named torsion
-        level = 5;
-        setting = move_named_torsion[pose][block][torsion];
-      } else if (move_mcsc_tor_mask[pose][block][which_mcsc_torsion]) {
-        // Next: did we have "move mc/sc" instructions for this torsion among
-        // the set of mc/sc torsions
-        level = 4;
-        setting = move_mcsc_tor[pose][block][which_mcsc_torsion];
-      } else if (move_mcs_scs_mask[pose][block]) {
-        // Next: look at the "move mcs/scs" directives for this block
-        level = 3;
-        setting = move_mcs_scs[pose][block];
-      } else if (move_named_torsions_mask[pose][block]) {
-        // Next: look at the "move named torsions" directive for this block
-        level = 2;
-        setting = move_named_torsions[pose][block];
-      } else {
-        // Otherwise, fall back on the "global" settings
-        level = 1;
-        setting = move_all_mcs_scs || move_all_named_torsions;
-      }
+    auto pose_atom_ordered_minimizer_map_t =
+        Pack<bool, 2, D>::zeros({n_pose_atoms, 9});
+    auto pose_atom_ordered_minimizer_map =
+        pose_atom_ordered_minimizer_map_t.view;
+    auto minimizer_map_t = Pack<bool, 2, D>::zeros({n_kinforest_atoms, 9});
+    auto minimizer_map = minimizer_map_t.view;
 
-      Int const encoded = (level << 1) | (setting ? 1 : 0);
-#ifdef __CUDA_ARCH__
-      atomicMax(&torsion_freedom[tor_atom_global_index], encoded);
-#else
-      if (encoded > torsion_freedom[tor_atom_global_index]) {
-        torsion_freedom[tor_atom_global_index] = encoded;
-      }
-#endif
-    });
+    // Map pose atoms to their KinForest node so each named torsion can check
+    // whether its central bond (uaids 1 and 2) is an actual BOND edge.
+    auto kfo_for_atom_t = Pack<Int, 1, D>::full({n_pose_atoms}, -1);
+    auto kfo_for_atom = kfo_for_atom_t.view;
+    DeviceDispatch<D>::template forall<launch_t>(
+        mgr, n_kinforest_atoms, [=] TMOL_DEVICE_FUNC(int i) {
+          if (i > 0) {
+            int const pose_atom = kinforest_id[i];
+            if (pose_atom >= 0 && pose_atom < n_pose_atoms)
+              kfo_for_atom[pose_atom] = i;
+          }
+        });
 
-    if (bt_named_torsion_is_mc[block_type][torsion]) {
-      heirarchy_of_specifications(
-          move_mc_mask, move_mc, move_mcs_mask, move_mcs, move_all_mcs);
-    } else {
-      heirarchy_of_specifications(
-          move_sc_mask, move_sc, move_scs_mask, move_scs, move_all_scs);
-    }
-  });
-  DeviceDispatch<D>::template forall<launch_t>(
-      mgr, n_torsions_total, set_torsion_freedom);
+    // Resolve each named torsion's central bond directly against the KinForest
+    // topology and merge aliased torsions deterministically by MoveMap rule
+    // specificity: (level << 1) | value, where higher level wins and ties
+    // resolve to True. Explicit atom choices override torsions and jumps.
+    // Fixed DOFs win during reindexing.
+    auto torsion_freedom_t = Pack<Int, 1, D>::zeros({n_pose_atoms});
+    auto torsion_freedom = torsion_freedom_t.view;
 
-  auto apply_torsion_freedom = ([=] TMOL_DEVICE_FUNC(int atom) {
-    Int const best = torsion_freedom[atom];
-    if (best > 0) {
-      bool const setting = (best & 1) != 0;
-      pose_atom_ordered_minimizer_map[atom][bond_dof_phi_c] = setting;
-      if (non_ideal) {
-        for (int j = 0; j < 3; ++j) {
-          // additionally enable child-phi, theta, and d DOFs for this atom
-          pose_atom_ordered_minimizer_map[atom][j] = setting;
-        }
-      }
-    }
-  });
-  DeviceDispatch<D>::template forall<launch_t>(
-      mgr, n_pose_atoms, apply_torsion_freedom);
+    DeviceDispatch<D>::template forall<launch_t>(
+        mgr, n_torsions_total, [=] TMOL_DEVICE_FUNC(int i) {
+          int const pose = i / (n_blocks * max_n_torsions);
+          int const rem = i - pose * n_blocks * max_n_torsions;
+          int const block = rem / max_n_torsions;
+          int const torsion = rem % max_n_torsions;
+          int const block_type = pose_stack_block_type[pose][block];
+          if (block_type < 0 || torsion >= bt_n_named_torsions[block_type])
+            return;
 
-  auto set_jump_freedom = ([=] TMOL_DEVICE_FUNC(int i) {
-    int const pose = i / max_n_jumps_per_pose;
-    int const jump = i % max_n_jumps_per_pose;
-    int const block = pose_stack_atom_for_jump[pose][jump][0];
-    int const atom = pose_stack_atom_for_jump[pose][jump][1];
-    if (block == -1) {
-      return;
-    }
+          auto resolve_pose_atom = [&](int slot) -> int {
+            auto const [res_block, res_atom] =
+                score::common::resolve_local_atom_ind_from_uaid(
+                    bt_torsion_uaids[block_type][torsion][slot],
+                    block,
+                    pose,
+                    pose_stack_block_coord_offset,
+                    pose_stack_block_type,
+                    pose_stack_inter_block_connections,
+                    bt_atom_downstream_of_conn);
+            if (res_block < 0 || res_atom < 0) return -1;
+            int const block_offset =
+                pose_stack_block_coord_offset[pose][res_block];
+            if (block_offset < 0
+                || block_offset + res_atom >= max_n_atoms_per_pose)
+              return -1;
+            return pose * max_n_atoms_per_pose + block_offset + res_atom;
+          };
 
-    int const jump_atom_global_index =
-        pose * max_n_atoms_per_pose + pose_stack_block_coord_offset[pose][block]
-        + atom;
+          int const pose_atom_b = resolve_pose_atom(1);
+          int const pose_atom_c = resolve_pose_atom(2);
+          if (pose_atom_b < 0 || pose_atom_c < 0) return;
+          int const node_b = kfo_for_atom[pose_atom_b];
+          int const node_c = kfo_for_atom[pose_atom_c];
+          if (node_b <= 0 || node_c <= 0) return;
 
-    // Now we look at the specification heirarchy for this jump's 6 DOFs
-    for (int jump_dof = 0; jump_dof < 6; ++jump_dof) {
-      if (move_jump_dof_mask[pose][jump][jump_dof]) {
-        pose_atom_ordered_minimizer_map[jump_atom_global_index][jump_dof] =
-            move_jump_dof[pose][jump][jump_dof];
-      } else if (move_jumps_mask[pose][jump]) {
-        pose_atom_ordered_minimizer_map[jump_atom_global_index][jump_dof] =
-            move_jumps[pose][jump];
-      } else {
-        pose_atom_ordered_minimizer_map[jump_atom_global_index][jump_dof] =
-            move_all_jumps;
-      }
-    }
-  });
-  DeviceDispatch<D>::template forall<launch_t>(mgr, n_jumps, set_jump_freedom);
+          int tor_atom_global_index = -1;
+          if (kinforest_parent[node_c] == node_b
+              && kinforest_doftype[node_c] == BOND)
+            tor_atom_global_index = pose_atom_c;
+          else if (
+              kinforest_parent[node_b] == node_c
+              && kinforest_doftype[node_b] == BOND)
+            tor_atom_global_index = pose_atom_b;
+          else
+            return;
 
-  auto set_root_jump_freedom = ([=] TMOL_DEVICE_FUNC(int i) {
-    int const pose = i / n_blocks;
-    int const block = i % n_blocks;
-    int const atom = pose_stack_atom_for_root_jump[pose][block];
-    if (atom == -1) {
-      return;
-    }
+          int const which_mcsc =
+              bt_which_mcsc_torsion_for_named_torsion[block_type][torsion];
+          auto apply_hierarchy = [&](auto const& mcsc_tor_mask,
+                                     auto const& mcsc_tor,
+                                     auto const& mcs_scs_mask,
+                                     auto const& mcs_scs,
+                                     bool all_mcs_scs) {
+            int level = 1;
+            bool setting = all_mcs_scs || move_all_named_torsions;
+            if (move_named_torsion_mask[pose][block][torsion]) {
+              level = 5;
+              setting = move_named_torsion[pose][block][torsion];
+            } else if (mcsc_tor_mask[pose][block][which_mcsc]) {
+              level = 4;
+              setting = mcsc_tor[pose][block][which_mcsc];
+            } else if (mcs_scs_mask[pose][block]) {
+              level = 3;
+              setting = mcs_scs[pose][block];
+            } else if (move_named_torsions_mask[pose][block]) {
+              level = 2;
+              setting = move_named_torsions[pose][block];
+            }
+            merge_freedom(
+                torsion_freedom[tor_atom_global_index],
+                Int((level << 1) | (setting ? 1 : 0)));
+          };
+          if (bt_named_torsion_is_mc[block_type][torsion])
+            apply_hierarchy(
+                move_mc_mask, move_mc, move_mcs_mask, move_mcs, move_all_mcs);
+          else
+            apply_hierarchy(
+                move_sc_mask, move_sc, move_scs_mask, move_scs, move_all_scs);
+        });
 
-    int const jump_atom_global_index =
-        pose * max_n_atoms_per_pose + pose_stack_block_coord_offset[pose][block]
-        + atom;
+    DeviceDispatch<D>::template forall<launch_t>(
+        mgr, n_pose_atoms, [=] TMOL_DEVICE_FUNC(int atom) {
+          Int const best = torsion_freedom[atom];
+          if (best <= 0) return;
+          bool const setting = (best & 1) != 0;
+          pose_atom_ordered_minimizer_map[atom][bond_dof_phi_c] = setting;
+          if (non_ideal)
+            for (int j = 0; j < 3; ++j)
+              pose_atom_ordered_minimizer_map[atom][j] = setting;
+        });
 
-    // Now we look at the specification heirarchy for this root-jump's 6 DOFs
-    for (int jump_dof = 0; jump_dof < 6; ++jump_dof) {
-      if (move_root_jump_dof_mask[pose][block][jump_dof]) {
-        pose_atom_ordered_minimizer_map[jump_atom_global_index][jump_dof] =
-            move_root_jump_dof[pose][block][jump_dof];
-      } else if (move_root_jumps_mask[pose][block]) {
-        pose_atom_ordered_minimizer_map[jump_atom_global_index][jump_dof] =
-            move_root_jumps[pose][block];
-      } else {
-        pose_atom_ordered_minimizer_map[jump_atom_global_index][jump_dof] =
-            move_all_root_jumps;
-      }
-    }
-  });
-  DeviceDispatch<D>::template forall<launch_t>(
-      mgr, n_pose_blocks, set_root_jump_freedom);
+    // Individual DOFs override the jump setting, then the global default.
+    auto apply_jump = [=] TMOL_DEVICE_FUNC(
+                          int pose,
+                          int block,
+                          int atom,
+                          int jump,
+                          TView<bool, 3, D> const& dof_mask,
+                          TView<bool, 3, D> const& dofs,
+                          TView<bool, 2, D> const& mask,
+                          TView<bool, 2, D> const& jumps,
+                          bool all) {
+      int const index = pose * max_n_atoms_per_pose
+                        + pose_stack_block_coord_offset[pose][block] + atom;
+      for (int j = 0; j < 6; ++j)
+        pose_atom_ordered_minimizer_map[index][j] =
+            dof_mask[pose][jump][j] ? dofs[pose][jump][j]
+            : mask[pose][jump]      ? jumps[pose][jump]
+                                    : all;
+    };
+    DeviceDispatch<D>::template forall<launch_t>(
+        mgr, n_jumps, [=] TMOL_DEVICE_FUNC(int i) {
+          int const pose = i / max_n_jumps_per_pose;
+          int const jump = i % max_n_jumps_per_pose;
+          int const block = pose_stack_atom_for_jump[pose][jump][0];
+          if (block != -1)
+            apply_jump(
+                pose,
+                block,
+                pose_stack_atom_for_jump[pose][jump][1],
+                jump,
+                move_jump_dof_mask,
+                move_jump_dof,
+                move_jumps_mask,
+                move_jumps,
+                move_all_jumps);
+        });
 
-  auto set_atom_freedom = ([=] TMOL_DEVICE_FUNC(int i) {
-    int const pose = i / (n_blocks * max_n_atoms_per_block);
-    i = i - pose * n_blocks * max_n_atoms_per_block;
-    int const block = i / max_n_atoms_per_block;
-    int const atom = i % max_n_atoms_per_block;
+    DeviceDispatch<D>::template forall<launch_t>(
+        mgr, n_pose_blocks, [=] TMOL_DEVICE_FUNC(int i) {
+          int const pose = i / n_blocks, block = i % n_blocks;
+          int const atom = pose_stack_atom_for_root_jump[pose][block];
+          if (atom != -1)
+            apply_jump(
+                pose,
+                block,
+                atom,
+                block,
+                move_root_jump_dof_mask,
+                move_root_jump_dof,
+                move_root_jumps_mask,
+                move_root_jumps,
+                move_all_root_jumps);
+        });
 
-    int const block_type = pose_stack_block_type[pose][block];
-    if (block_type < 0 || atom >= bt_n_atoms[block_type]) {
-      return;
-    }
-    int const block_offset = pose_stack_block_coord_offset[pose][block];
-    if (block_offset < 0 || block_offset + atom >= max_n_atoms_per_pose) {
-      return;
-    }
-    int const pose_atom = pose * max_n_atoms_per_pose + block_offset + atom;
+    DeviceDispatch<D>::template forall<launch_t>(
+        mgr, n_block_atoms, [=] TMOL_DEVICE_FUNC(int i) {
+          int const pose = i / (n_blocks * max_n_atoms_per_block);
+          int const rem = i - pose * n_blocks * max_n_atoms_per_block;
+          int const block = rem / max_n_atoms_per_block;
+          int const atom = rem % max_n_atoms_per_block;
+          int const block_type = pose_stack_block_type[pose][block];
+          if (block_type < 0 || atom >= bt_n_atoms[block_type]) return;
+          int const block_offset = pose_stack_block_coord_offset[pose][block];
+          if (block_offset < 0 || block_offset + atom >= max_n_atoms_per_pose)
+            return;
+          int const pose_atom =
+              pose * max_n_atoms_per_pose + block_offset + atom;
+          for (int dof = 0; dof < bond_dof_n_movable_dofs; ++dof)
+            if (move_atom_dof_mask[pose][block][atom][dof])
+              pose_atom_ordered_minimizer_map[pose_atom][dof] =
+                  move_atom_dof[pose][block][atom][dof];
+        });
 
-    for (int dof = 0; dof < bond_dof_n_movable_dofs; ++dof) {
-      if (move_atom_dof_mask[pose][block][atom][dof]) {
-        pose_atom_ordered_minimizer_map[pose_atom][dof] =
-            move_atom_dof[pose][block][atom][dof];
-      }
-    }
-  });
-  DeviceDispatch<D>::template forall<launch_t>(
-      mgr, n_block_atoms, set_atom_freedom);
+    DeviceDispatch<D>::template forall<launch_t>(
+        mgr, n_kinforest_atoms, [=] TMOL_DEVICE_FUNC(int i) {
+          if (i == 0) return;
+          int const pose_atom = kinforest_id[i];
+          for (int dof = 0; dof < 9; ++dof)
+            minimizer_map[i][dof] =
+                keep_dof_fixed[i][dof]
+                    ? false
+                    : pose_atom_ordered_minimizer_map[pose_atom][dof];
+        });
 
-  auto reindex_minimizer_map = ([=] TMOL_DEVICE_FUNC(int i) {
-    int const pose_atom = kinforest_id[i];
-    if (i > 0) {
-      for (int dof = 0; dof < 9; ++dof) {
-        if (keep_dof_fixed[i][dof]) {
-          minimizer_map[i][dof] = 0;
-        } else {
-          minimizer_map[i][dof] =
-              pose_atom_ordered_minimizer_map[pose_atom][dof];
-        }
-      }
-    }
-  });
-  DeviceDispatch<D>::template forall<launch_t>(
-      mgr, n_kinforest_atoms, reindex_minimizer_map);
-
-  return minimizer_map_t;
-}
-
+    return minimizer_map_t;
+  }
+};
 }  // namespace kinematics
 }  // namespace tmol

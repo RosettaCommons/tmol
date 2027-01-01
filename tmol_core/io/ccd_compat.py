@@ -4,24 +4,30 @@ import biotite.structure as struc
 import networkx as nx
 import numpy as np
 
+_HYDROGENS = frozenset(("H", "D"))
+
 
 def _heavy_graph(atoms, shared_names):
     graph = nx.Graph()
-    leaving = getattr(atoms, "is_leaving_atom", [None] * len(atoms))
-    stereo = getattr(atoms, "stereo", ["N"] * len(atoms))
-    for i, (name, element) in enumerate(zip(atoms.atom_name, atoms.element)):
-        if element not in ("H", "D"):
+    leaving = getattr(atoms, "is_leaving_atom", None)
+    stereo = getattr(atoms, "stereo", None)
+    elems, names = atoms.element, atoms.atom_name
+    charges = None
+    for i, (name, elem) in enumerate(zip(names, elems)):
+        if elem not in _HYDROGENS:
+            if charges is None:
+                charges = atoms.charge
             neighbors, _ = atoms.bonds.get_bonds(i)
             graph.add_node(
                 i,
-                identity=(str(element), str(name) if name in shared_names else None),
-                charge=int(atoms.charge[i]),
-                leaving=leaving[i],
-                hydrogens=tuple(
-                    sorted(e for e in atoms.element[neighbors] if e in ("H", "D"))
-                ),
-                stereo=stereo[i],
+                identity=(str(elem), str(name) if name in shared_names else None),
+                charge=int(charges[i]),
+                leaving=None if leaving is None else leaving[i],
+                hydrogens=tuple(sorted(e for e in elems[neighbors] if e in _HYDROGENS)),
+                stereo="N" if stereo is None else stereo[i],
             )
+    if not graph:
+        return graph
     for i, j, order in atoms.bonds.as_array():
         if i in graph and j in graph:
             graph.add_edge(i, j, order=int(order))
@@ -31,25 +37,24 @@ def _heavy_graph(atoms, shared_names):
 def _unique_component_mapping(template, reference, residues, connections):
     from atomworks.io.utils.link_chemistry import get_leaving_atom_groups
 
-    shared = set(template.atom_name) & set(reference.atom_name)
-    source = _heavy_graph(template, shared)
-    target = _heavy_graph(reference, shared)
-    if (
-        source.number_of_nodes() != target.number_of_nodes()
-        or source.number_of_edges() != target.number_of_edges()
-    ):
+    tmpl_names, ref_names = template.atom_name, reference.atom_name
+    shared = set(tmpl_names) & set(ref_names)
+    source, target = _heavy_graph(template, shared), _heavy_graph(reference, shared)
+    if source.order() != target.order() or source.size() != target.size():
         return None
     matcher = nx.algorithms.isomorphism.GraphMatcher(
         source,
         target,
-        node_match=lambda a, b: all(
-            a[k] == b[k] for k in ("identity", "charge", "hydrogens")
-        )
-        and (a["leaving"] is None or a["leaving"] == b["leaving"])
-        and (a["stereo"] not in ("R", "S") or a["stereo"] == b["stereo"]),
+        node_match=lambda a, b: (
+            a["identity"] == b["identity"]
+            and a["charge"] == b["charge"]
+            and a["hydrogens"] == b["hydrogens"]
+            and (a["leaving"] is None or a["leaving"] == b["leaving"])
+            and (a["stereo"] not in ("R", "S") or a["stereo"] == b["stereo"])
+        ),
         edge_match=lambda a, b: a == b,
     )
-    heavy = set(reference.atom_name[list(target)])
+    heavy = set(ref_names[list(target)])
     leaving = {
         (anchor, name)
         for anchor, groups in get_leaving_atom_groups(reference).items()
@@ -67,11 +72,8 @@ def _unique_component_mapping(template, reference, residues, connections):
     for count, mapping in enumerate(matcher.isomorphisms_iter()):
         if count == 128:
             return None
-        names = {
-            str(reference.atom_name[j]): str(template.atom_name[i])
-            for i, j in mapping.items()
-        }
-        if any((names[anchor], names[name]) in retained for anchor, name in leaving):
+        names = {str(ref_names[j]): str(tmpl_names[i]) for i, j in mapping.items()}
+        if any((names[a], names[n]) in retained for a, n in leaving):
             continue
         if chosen is not None:
             return None
@@ -95,35 +97,34 @@ def _supplement_mixed_name_templates(array, block=None):
             continue
         if template.bonds is None or reference.bonds is None:
             continue
-        heavy = ~np.isin(template.element, ["H", "D"])
+        heavy = (template.element != "H") & (template.element != "D")
         if set(template.atom_name[heavy]) <= set(reference.atom_name):
             continue
         copies = [
             i for i, start in enumerate(bounds[:-1]) if array.res_name[start] == code
         ]
-        candidate = _with_authored_stereo(template, block, code)
         mapping = _unique_component_mapping(
-            candidate,
+            _with_authored_stereo(template, block, code),
             reference,
             [array[bounds[i] : bounds[i + 1]] for i in copies],
-            [(linked[i] if i in linked else set()) for i in copies],
+            [linked.get(i, ()) for i in copies],
         )
         if mapping is None:
             continue
+        t_elem, r_elem = template.element, reference.element
         for i, j in list(mapping.items()):
-            src_neighbors, _ = template.bonds.get_bonds(i)
-            ref_neighbors, _ = reference.bonds.get_bonds(j)
-            src_h = [k for k in src_neighbors if template.element[k] in ("H", "D")]
-            ref_h = [k for k in ref_neighbors if reference.element[k] in ("H", "D")]
-            if (
-                len(src_h) == len(ref_h) == 1
-                and template.element[src_h[0]] == reference.element[ref_h[0]]
-            ):
+            src_h = [
+                k for k in template.bonds.get_bonds(i)[0] if t_elem[k] in _HYDROGENS
+            ]
+            ref_h = [
+                k for k in reference.bonds.get_bonds(j)[0] if r_elem[k] in _HYDROGENS
+            ]
+            if len(src_h) == len(ref_h) == 1 and t_elem[src_h[0]] == r_elem[ref_h[0]]:
                 mapping[src_h[0]] = ref_h[0]
-        supplemented = template.copy()
         ideal = _aligned_reference_coords(template, reference, mapping)
         if ideal is None:
             continue
+        supplemented = template.copy()
         if not has_flags:
             supplemented.set_annotation(
                 "is_leaving_atom", np.zeros(len(template), dtype=bool)
@@ -141,11 +142,10 @@ def _with_authored_stereo(template, block, code):
         "stereo" in template.get_annotation_categories()
         or block is None
         or "chem_comp_atom" not in block
+        or "pdbx_stereo_config" not in block["chem_comp_atom"]
     ):
         return template
     atoms = block["chem_comp_atom"]
-    if "pdbx_stereo_config" not in atoms:
-        return template
     selected = atoms["comp_id"].as_array(str) == code
     stereo = dict(
         zip(
@@ -155,8 +155,7 @@ def _with_authored_stereo(template, block, code):
     )
     candidate = template.copy()
     candidate.set_annotation(
-        "stereo",
-        np.array([(stereo[n] if n in stereo else "N") for n in template.atom_name]),
+        "stereo", np.array([stereo.get(n, "N") for n in template.atom_name])
     )
     return candidate
 

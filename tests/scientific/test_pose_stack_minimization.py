@@ -9,8 +9,8 @@ import pytest
 from tests.data import data_path
 from tests.scientific.pose import distinct_proteins
 from tests.scientific.score import pdb_pose, relax_protein, relax_score
-import tmol_core.relax as shared_relax
 from tmol_core.io import atom_array_from_file
+import tmol_core.relax as shared_relax
 from tmol_core.runtime import get_runtime, to_numpy
 
 
@@ -27,6 +27,16 @@ def stack(api, device, proteins):
 @pytest.fixture
 def sfxn(api, device):
     return api.beta2016_score_function(device=device)
+
+
+@pytest.fixture
+def ubiquitin(backend, ubq_pdb):
+    return pdb_pose(backend, ubq_pdb)
+
+
+@pytest.fixture
+def relax_sfxn(api, default_database, device):
+    return relax_score(api, default_database, device)
 
 
 def _energies(pose, sfxn):
@@ -56,14 +66,9 @@ def _compare(backend, poses, stack, sfxn, *, kinematic=False):
 
     run(poses, stack)
     if kinematic and backend.name == "torch-cuda":
-        # Also exercise double coordinates and internal degrees of freedom.
-
-        def as_double(pose):
-            return pose.replace(coords=pose.coords.double())
-
         run(
-            [as_double(p) for p in poses],
-            as_double(stack),
+            [p.replace(coords=p.coords.double()) for p in poses],
+            stack.replace(coords=stack.coords.double()),
             kin_dtype=backend.xp.float64,
         )
 
@@ -75,25 +80,24 @@ def test_score_stack_of_distinct_poses_matches_individual(proteins, stack, sfxn)
     )
 
 
-def test_cart_min_stack_of_distinct_poses(backend, proteins, stack, sfxn):
-    _compare(backend, proteins, stack, sfxn)
-
-
-def test_kin_min_stack_of_distinct_poses(backend, proteins, stack, sfxn):
-    _compare(backend, proteins, stack, sfxn, kinematic=True)
-
-
-def test_cart_min_stack_of_identical_poses(api, backend, device, proteins, sfxn):
-    poses = [proteins[0]] * 3
-    _compare(
-        backend, poses, api.PoseStackBuilder.from_poses(poses, device=device), sfxn
+@pytest.mark.parametrize(
+    "identical, kinematic",
+    [(False, False), (False, True), (True, False)],
+    ids=["distinct_cart", "distinct_kin", "identical_cart"],
+)
+def test_stack_minimization_matches_individual(
+    api, backend, device, proteins, stack, sfxn, identical, kinematic
+):
+    poses = [proteins[0]] * 3 if identical else proteins
+    batch = (
+        api.PoseStackBuilder.from_poses(poses, device=device) if identical else stack
     )
+    _compare(backend, poses, batch, sfxn, kinematic=kinematic)
 
 
-def _sweep_regression_poses(api, device):
-    """Use one database for 2LNY (HIS_POS), 1MBO (heme) and 1COI (capped peptide)."""
-    database = None
-    poses = []
+def test_stack_of_sweep_regressions_matches_individual(api, backend, device):
+    """Check lk_ball gradients at acceptors without a base and across metal links."""
+    database, poses = None, []
     for name in (
         "his_pos_nmr_2lny.cif.zst",
         "oxygen_acceptor_1mbo.cif.zst",
@@ -109,16 +113,10 @@ def _sweep_regression_poses(api, device):
             optimize_hydrogens=False,
         )
         database = context.parameter_database
-        # metal donor forms extend the database per pose
         if pose.packed_block_types.chem_db is not database.chemical:
             database = attr.evolve(database, chemical=pose.packed_block_types.chem_db)
         poses.append(pose)
-    return poses, api.beta2016_score_function(device=device, param_db=database)
-
-
-def test_stack_of_sweep_regressions_matches_individual(api, backend, device):
-    """Check lk_ball gradients at acceptors without a base and across metal links."""
-    poses, sfxn = _sweep_regression_poses(api, device)
+    sfxn = api.beta2016_score_function(device=device, param_db=database)
     stack = api.PoseStackBuilder.from_poses(poses, device=device)
     energies, grads = backend.score_and_grad(stack, sfxn)
     for i, pose in enumerate(poses):
@@ -143,12 +141,9 @@ def test_stack_of_sweep_regressions_matches_individual(api, backend, device):
 def test_accept_best_with_different_atom_counts(
     api, backend, default_database, device, monkeypatch, grow
 ):
-    """Packing can change atom counts without changing every pose's winner."""
-
     small = api.extended_pose_stack_from_sequences(["AGA", "AGA"], device=device)
     large = api.extended_pose_stack_from_sequences(["AKA", "AKA"], device=device)
     small_width = small.coords.shape[1]
-    # Both alternatives must use one catalog, as they do after packing.
     combined = api.PoseStackBuilder.from_poses([small, large], device=device)
     small, large = (
         api.PoseStackBuilder.from_poses(
@@ -156,7 +151,6 @@ def test_accept_best_with_different_atom_counts(
         )
         for i in (0, 2)
     )
-
     small = attr.evolve(
         small,
         coords=small.coords[:, :small_width],
@@ -168,20 +162,22 @@ def test_accept_best_with_different_atom_counts(
     )
     assert small.coords.shape[1] < large.coords.shape[1]
     assert small.packed_block_types is large.packed_block_types
-    best, candidate = (small, large) if grow else (large, small)
-    # distinct b-factors show which pose each row's pdb_info came from
     best, candidate = (
         attr.evolve(
             pose,
             pdb_info=attr.evolve(
                 pose.pdb_info,
-                atom_b_factor=np.full_like(pose.pdb_info.atom_b_factor, b_factor),
+                atom_b_factor=np.full_like(pose.pdb_info.atom_b_factor, bf),
             ),
         )
-        for pose, b_factor in ((best, 1.0), (candidate, 2.0))
+        for pose, bf in (
+            ((small, 1.0), (large, 2.0)) if grow else ((large, 1.0), (small, 2.0))
+        )
     )
-    original_best = to_numpy(best.coords).copy()
-    original_candidate = to_numpy(candidate.coords).copy()
+    original_best, original_candidate = (
+        to_numpy(best.coords).copy(),
+        to_numpy(candidate.coords).copy(),
+    )
     sfxn = api.ScoreFunction(default_database, device=device)
     monkeypatch.setattr(
         sfxn,
@@ -223,16 +219,6 @@ def test_accept_best_with_different_atom_counts(
     np.testing.assert_array_equal(
         to_numpy(candidate.coords), original_candidate, strict=True
     )
-
-
-@pytest.fixture
-def ubiquitin(backend, ubq_pdb):
-    return pdb_pose(backend, ubq_pdb)
-
-
-@pytest.fixture
-def relax_sfxn(api, default_database, device):
-    return relax_score(api, default_database, device)
 
 
 def test_fast_relax_keeps_stage_weights_private(api, ubiquitin, relax_sfxn):
@@ -279,8 +265,7 @@ def test_kinematic_relax_default_move_map(api, ubiquitin):
     move_map = run.call_args.args[-1]
     options = run.call_args.kwargs["optimizer_kwargs"]
     assert run.call_args.kwargs["max_iter"] == 7
-    assert options["patience"] == 3
-    assert options["rtol"] == 0.005
+    assert options["patience"] == 3 and options["rtol"] == 0.005
     assert settings == {"rtol": 0.02, "patience": 3}
     assert move_map.move_all_mc and move_map.move_all_sc and move_map.move_all_jumps
 
@@ -288,55 +273,17 @@ def test_kinematic_relax_default_move_map(api, ubiquitin):
 def test_relax_minimizer_graph_mode(backend, ubiquitin):
     graph_mode = shared_relax._resolve_graph_mode
     assert graph_mode(None, ubiquitin) == (backend.requested_device == "cuda")
-    assert graph_mode(True, ubiquitin)
-    assert not graph_mode(False, ubiquitin)
+    assert graph_mode(True, ubiquitin) and not graph_mode(False, ubiquitin)
 
 
-@pytest.mark.parametrize("n_poses", [1])
-def test_fast_relax_ubq(api, ubiquitin, relax_sfxn, n_poses):
-    stack = api.PoseStackBuilder.from_poses(
-        [ubiquitin] * n_poses, device=ubiquitin.device
-    )
-    relax_protein(api, stack, relax_sfxn, verbose=True, seed=11)
-
-
-@pytest.mark.parametrize("n_poses", [1])
-def test_kin_fast_relax_ubq(api, device, ubq_pdb, relax_sfxn, n_poses):
-    pose = api.pose_stack_from_file(
-        ubq_pdb,
-        device=device,
-        residue_start=0,
-        residue_end=76,
-        optimize_hydrogens=False,
-        missing_density_distance_threshold=0.0,
-        ligand_hydrogens="input",
-    )
-    pose = api.PoseStackBuilder.from_poses([pose] * n_poses, device=device)
-    moves = api.MoveMap.from_pose_stack(pose)
-    moves.move_all_jumps = moves.move_all_named_torsions = True
-    minimizer = api.KinematicRelaxMinimizer(
-        fold_forest=api.FoldForest.reasonable_fold_forest(pose), move_map=moves
-    )
-    relax_protein(
-        api,
-        pose,
-        relax_sfxn,
-        verbose=True,
-        seed=11,
-        minimizer=minimizer,
-        packer_palette=api.PackerPalette(),
-    )
-
-
-def test_constraint_ramp_uses_original_weight(
-    api, ubq_pdb, device, relax_sfxn, monkeypatch
+def test_fast_relax_constraint_ramp_uses_original_weight(
+    api, relax_sfxn, ubq_pdb, device, monkeypatch
 ):
     pose = api.pose_stack_from_file(
         ubq_pdb, device=device, residue_end=5, optimize_hydrogens=False
     )
-    sfxn = relax_sfxn
-    sfxn.set_weight(api.ScoreType.constraint, 2.0)
-    rep_start = float(sfxn.get_weight(api.ScoreType.fa_ljrep))
+    relax_sfxn.set_weight(api.ScoreType.constraint, 2.0)
+    rep_start = float(relax_sfxn.get_weight(api.ScoreType.fa_ljrep))
     seen = []
 
     def step(pose_stack, sfxn, cst_weight, fa_rep_min_weight, **kwargs):
@@ -357,9 +304,9 @@ def test_constraint_ramp_uses_original_weight(
         for frac in (0.5, 0.25, 0.0)
     ]
     with pytest.warns(UserWarning, match="Final schedule step"):
-        api.fast_relax(pose, sfxn, schedule=schedule, num_repeats=1)
+        api.fast_relax(pose, relax_sfxn, schedule=schedule, num_repeats=1)
     assert seen == [1.0, 0.5, 0.0]
-    assert float(sfxn.get_weight(api.ScoreType.constraint)) == 2.0
+    assert float(relax_sfxn.get_weight(api.ScoreType.constraint)) == 2.0
 
     def fail(pose_stack, sfxn, **kwargs):
         sfxn.set_weight(api.ScoreType.fa_ljrep, 0.25)
@@ -368,6 +315,37 @@ def test_constraint_ramp_uses_original_weight(
 
     monkeypatch.setattr(shared_relax, "relax_pack_min_step", fail)
     with pytest.raises(RuntimeError, match="interrupted minimization"):
-        api.fast_relax(pose, sfxn, schedule=[1.0], num_repeats=1)
-    assert float(sfxn.get_weight(api.ScoreType.fa_ljrep)) == rep_start
-    assert float(sfxn.get_weight(api.ScoreType.constraint)) == 2.0
+        api.fast_relax(pose, relax_sfxn, schedule=[1.0], num_repeats=1)
+    assert float(relax_sfxn.get_weight(api.ScoreType.fa_ljrep)) == rep_start
+    assert float(relax_sfxn.get_weight(api.ScoreType.constraint)) == 2.0
+
+
+@pytest.mark.parametrize("kinematic", [False, True], ids=["cart", "kin"])
+def test_fast_relax_ubq(api, device, ubq_pdb, ubiquitin, relax_sfxn, kinematic):
+    if kinematic:
+        pose = api.pose_stack_from_file(
+            ubq_pdb,
+            device=device,
+            residue_start=0,
+            residue_end=76,
+            optimize_hydrogens=False,
+            missing_density_distance_threshold=0.0,
+            ligand_hydrogens="input",
+        )
+        stack = api.PoseStackBuilder.from_poses([pose], device=device)
+        moves = api.MoveMap.from_pose_stack(stack)
+        moves.move_all_jumps = moves.move_all_named_torsions = True
+        relax_protein(
+            api,
+            stack,
+            relax_sfxn,
+            verbose=True,
+            seed=11,
+            minimizer=api.KinematicRelaxMinimizer(
+                fold_forest=api.FoldForest.reasonable_fold_forest(stack), move_map=moves
+            ),
+            packer_palette=api.PackerPalette(),
+        )
+    else:
+        stack = api.PoseStackBuilder.from_poses([ubiquitin], device=ubiquitin.device)
+        relax_protein(api, stack, relax_sfxn, verbose=True, seed=11)

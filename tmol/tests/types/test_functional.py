@@ -1,17 +1,18 @@
 import gc
+import inspect
+import typing
 import weakref
 from contextlib import contextmanager
+from typing import List, Tuple, Union
 
 import numpy
 import pytest
 
-import typing
-from typing import Union, Tuple, List
-
-from tmol.types._functional import _validate_args, _convert_args
 from tmol.types._array import NDArray
-from tmol.types._validators import _get_validator
 from tmol.types._converters import _get_converter
+from tmol.types._functional import _convert_args, _validate_args
+from tmol.types._torch import Tensor
+from tmol.types._validators import _get_validator, _register_validator
 
 
 class _ForwardReturn:
@@ -36,10 +37,9 @@ def test_nested_sequence_validation_preserves_lists_and_tuples():
 
     accept([["ALA"], ("GLY",)])
     accept((("ALA", "GLY"),))
-    with pytest.raises(TypeError, match="Invalid argument: value"):
-        accept([[1]])
-    with pytest.raises(TypeError, match="Invalid argument: value"):
-        accept({"ALA"})
+    for bad in ([[1]], {"ALA"}):
+        with pytest.raises(TypeError, match="Invalid argument: value"):
+            accept(bad)
 
 
 @contextmanager
@@ -112,265 +112,173 @@ def f(*args, **kwargs):
     return (args, kwargs)
 
 
-@_validate_args
-def int_func(val: int):
+def _int_fn(val: int):
     assert isinstance(val, int)
 
 
-@_validate_args
-def union_func(val: typing.Optional[int]):
+def _union_fn(val: typing.Optional[int]):
     assert isinstance(val, (int, type(None)))
 
 
-@_validate_args
-def anytuple_func(val: typing.Tuple):
+def _anytuple_fn(val: typing.Tuple):
     assert isinstance(val, tuple)
 
 
-@_validate_args
-def nest_tuple_func(val: typing.Tuple[typing.Tuple[int, int], "str"]):
+def _nest_tuple_fn(val: typing.Tuple[typing.Tuple[int, int], "str"]):
     (i, i2), s = val
-
-    assert isinstance(i, int)
-    assert isinstance(i2, int)
-    assert isinstance(s, str)
+    assert isinstance(i, int) and isinstance(i2, int) and isinstance(s, str)
 
 
-@_validate_args
-def tuple_func(val: typing.Tuple[str, int]):
+def _tuple_fn(val: typing.Tuple[str, int]):
     s, i = val
-    assert isinstance(s, str)
-    assert isinstance(i, int)
+    assert isinstance(s, str) and isinstance(i, int)
 
 
-@_validate_args
-def ellipsis_tuple_func(val: typing.Tuple[int, ...]):
+def _ellipsis_tuple_fn(val: typing.Tuple[int, ...]):
     for i in val:
         assert isinstance(i, int)
 
 
-@_validate_args
-def str_func(val: str):
+def _str_fn(val: str):
     assert isinstance(val, str)
 
 
-@_validate_args
-def array_func(val: NDArray[float][..., 3]):
-    assert isinstance(val, numpy.ndarray)
-    assert val.ndim >= 1
-    assert val.shape[-1] == 3
+def _array_fn(val: NDArray[float][..., 3]):
+    assert isinstance(val, numpy.ndarray) and val.ndim >= 1 and val.shape[-1] == 3
 
 
-@_validate_args
-def union_array_func(val: Union[float, NDArray[float][:]]):
+def _union_array_fn(val: Union[float, NDArray[float][:]]):
     if isinstance(val, numpy.ndarray):
         assert val.ndim == 1
     else:
         assert isinstance(val, float)
 
 
-@_validate_args
-def tuple_array_func(
-    val: Tuple[float, NDArray[float][:]],
-) -> NDArray[float][:]:
+def _tuple_array_fn(val: Tuple[float, NDArray[float][:]]) -> NDArray[float][:]:
     m, v = val
-
-    assert isinstance(m, float)
-    assert isinstance(v, numpy.ndarray)
-
+    assert isinstance(m, float) and isinstance(v, numpy.ndarray)
     return m * v
 
 
-@_validate_args
-def list_int_func(val: List[int]) -> int:
-    tot = 0
-    for x in val:
-        tot += x
-    return tot
+def _list_int_fn(val: List[int]) -> int:
+    return sum(val)
 
 
-@_validate_args
-def list_func(val: List) -> str:
-    return ", ".join([str(x) for x in val])
+def _list_fn(val: List) -> str:
+    return ", ".join(str(x) for x in val)
 
 
-@_validate_args
-def list_union_func(val: List[Union[int, str]]):
-    return ", ".join([str(x) for x in val])
+def _list_union_fn(val: List[Union[int, str]]):
+    return ", ".join(str(x) for x in val)
 
 
-validate_examples = [
-    {
-        "func": int_func,
-        "valid": [f(1), f(2), f(val=2)],
-        "invalid": [f(), f(1.1), f(None), f("one"), f(1, 2)],
-    },
-    {
-        "func": str_func,
-        "valid": [f("one"), f("two"), f("")],
-        "invalid": [f(None), f(b"bytes"), f(1), f(1, 2)],
-    },
-    {
-        "func": array_func,
-        "valid": [
+_VALIDATE_EXAMPLES = [
+    (_int_fn, [f(1), f(2), f(val=2)], [f(), f(1.1), f(None), f("one"), f(1, 2)]),
+    (_str_fn, [f("one"), f("two"), f("")], [f(None), f(b"bytes"), f(1), f(1, 2)]),
+    (
+        _array_fn,
+        [
             f(numpy.array([1, 2, 3], dtype=float)),
             f(numpy.arange(30).reshape(-1, 3).astype(float)),
         ],
-        "invalid": [f(None), f([[1, 2, 3]]), f(numpy.arange(30).reshape(-1, 3))],
-    },
-    {
-        "func": union_array_func,
-        "valid": [
+        [f(None), f([[1, 2, 3]]), f(numpy.arange(30).reshape(-1, 3))],
+    ),
+    (
+        _union_array_fn,
+        [
             f(numpy.array([1, 2, 3], dtype=float)),
             f(numpy.arange(30).astype(float)),
             f(1.1),
             f(numpy.pi),
         ],
-        "invalid": [
-            f(None),
-            f(1),
-            f("1.1"),
-            f(numpy.arange(30).reshape(-1, 3).astype(float)),
-        ],
-    },
-    {
-        "func": tuple_array_func,
-        "valid": [f((1.1, numpy.array([1, 2, 3], dtype=float)))],
-        "invalid": [
-            f((1, numpy.array([1, 2, 3], dtype=float))),  # First entry type
-            f((1.1, numpy.array([[1.1, 2.2], [3.3, 4.4]]))),  # Send entry shape
+        [f(None), f(1), f("1.1"), f(numpy.arange(30).reshape(-1, 3).astype(float))],
+    ),
+    (
+        _tuple_array_fn,
+        [f((1.1, numpy.array([1, 2, 3], dtype=float)))],
+        [
+            f((1, numpy.array([1, 2, 3], dtype=float))),
+            f((1.1, numpy.array([[1.1, 2.2], [3.3, 4.4]]))),
             f((1.1, 1.1)),
             f(None),
             f(1),
             f("1.1"),
             f(numpy.arange(30).reshape(-1, 3).astype(float)),
         ],
-    },
-    {
-        "func": list_int_func,
-        "valid": [f([1]), f([1, 2]), f([1, 2, 3])],
-        "invalid": [f(1), f(1.1), f((1, 2)), f([1, "a"]), f([1, 1.1])],
-    },
-    {
-        "func": list_func,
-        "valid": [f([1]), f([1, 2]), f([1, 2, 3]), f([1, "a"]), f([1, 1.1])],
-        "invalid": [f(1), f(1.1), f((1, 2)), f("a"), f(set(["a", "b"]))],
-    },
-    {
-        "func": list_union_func,
-        "valid": [f([1]), f([1, 2]), f([1, "2", 3]), f([1, "a"]), f(["a"])],
-        "invalid": [f([1, 1.1]), f(1), f(1.1), f((1, 2)), f("a"), f(set(["a", "b"]))],
-    },
-    {
-        "func": union_func,
-        "valid": [f(1), f(2), f(None), f(val=2), f(val=None)],
-        "invalid": [f(), f(1.1), f("one"), f(1, 2), f(None, 2)],
-    },
-    {
-        "func": tuple_func,
-        "valid": [f(("a", 1))],
-        "invalid": [f((1, "a")), f(("a",)), f("a", 1), f((None, 1))],
-    },
-    {
-        "func": nest_tuple_func,
-        "valid": [f(((1, 1), "a"))],
-        "invalid": [f((1, 1, "a")), f(((), "a")), f(("a",)), f("a", 1), f((None, 1))],
-    },
-    {
-        "func": anytuple_func,
-        "valid": [f(("a", 1)), f((1, "a")), f(()), f((("a", 1), 1, 1))],
-        "invalid": [f("a"), f(("a", 1), 1), f(None), f()],
-    },
-    {
-        "func": ellipsis_tuple_func,
-        "valid": [f(()), f((1,)), f((1, 1)), f((1, 1, 1, 1, 1))],
-        "invalid": [f(), f(1), f((1, 1, 1, "a", 1)), f(1, 1, 1)],
-    },
+    ),
+    (
+        _list_int_fn,
+        [f([1]), f([1, 2]), f([1, 2, 3])],
+        [f(1), f(1.1), f((1, 2)), f([1, "a"]), f([1, 1.1])],
+    ),
+    (
+        _list_fn,
+        [f([1]), f([1, 2]), f([1, 2, 3]), f([1, "a"]), f([1, 1.1])],
+        [f(1), f(1.1), f((1, 2)), f("a"), f(set(["a", "b"]))],
+    ),
+    (
+        _list_union_fn,
+        [f([1]), f([1, 2]), f([1, "2", 3]), f([1, "a"]), f(["a"])],
+        [f([1, 1.1]), f(1), f(1.1), f((1, 2)), f("a"), f(set(["a", "b"]))],
+    ),
+    (
+        _union_fn,
+        [f(1), f(2), f(None), f(val=2), f(val=None)],
+        [f(), f(1.1), f("one"), f(1, 2), f(None, 2)],
+    ),
+    (_tuple_fn, [f(("a", 1))], [f((1, "a")), f(("a",)), f("a", 1), f((None, 1))]),
+    (
+        _nest_tuple_fn,
+        [f(((1, 1), "a"))],
+        [f((1, 1, "a")), f(((), "a")), f(("a",)), f("a", 1), f((None, 1))],
+    ),
+    (
+        _anytuple_fn,
+        [f(("a", 1)), f((1, "a")), f(()), f((("a", 1), 1, 1))],
+        [f("a"), f(("a", 1), 1), f(None), f()],
+    ),
+    (
+        _ellipsis_tuple_fn,
+        [f(()), f((1,)), f((1, 1)), f((1, 1, 1, 1, 1))],
+        [f(), f(1), f((1, 1, 1, "a", 1)), f(1, 1, 1)],
+    ),
 ]
 
-
-@pytest.mark.parametrize("example", validate_examples)
-def test_func_validation(example):
-    func, valid, invalid = (example["func"], example["valid"], example["invalid"])
-
-    for args, kwargs in valid:
-        func(*args, **kwargs)
-
-    for args, kwargs in invalid:
-        with pytest.raises((TypeError, ValueError)):
-            func(*args, **kwargs)
-
-
-@_convert_args
-def int_cfunc(val: int):
-    assert isinstance(val, int)
-
-
-@_convert_args
-def str_cfunc(val: str):
-    assert isinstance(val, str)
-
-
-@_convert_args
-def array_cfunc(val: NDArray[float][..., 3]):
-    assert isinstance(val, numpy.ndarray)
-    assert val.ndim >= 1
-    assert val.shape[-1] == 3
-
-
-@_convert_args
-def union_cfunc(val: typing.Optional[int]):
-    assert isinstance(val, (int, type(None)))
-
-
-@_convert_args
-def tuple_cfunc(val: typing.Tuple[str, int]):
-    s, i = val
-    assert isinstance(s, str)
-    assert isinstance(i, int)
-
-
-convert_examples = [
-    {
-        "func": int_cfunc,
-        "valid": [f(1), f(1.1), f("1"), f(2), f(val="2")],
-        "invalid": [f(), f(None), f("one"), f("1.1"), f(1, 2)],
-    },
-    {
-        "func": str_cfunc,
-        "valid": [f(1), f("two"), f("bytes"), f(""), f(None), f(1.1)],
-        "invalid": [f(1, 2), f()],
-    },
-    {
-        "func": array_cfunc,
-        "valid": [
+_CONVERT_EXAMPLES = [
+    (
+        _int_fn,
+        [f(1), f(1.1), f("1"), f(2), f(val="2")],
+        [f(), f(None), f("one"), f("1.1"), f(1, 2)],
+    ),
+    (_str_fn, [f(1), f("two"), f("bytes"), f(""), f(None), f(1.1)], [f(1, 2), f()]),
+    (
+        _array_fn,
+        [
             f(numpy.array([1, 2, 3], dtype=float)),
             f([[1, 2, 3]]),
             f(numpy.arange(30).reshape(-1, 3).astype(float)),
             f(numpy.arange(30).reshape(-1, 3)),
         ],
-        "invalid": [f(None), f([["one", "two", "three"]])],
-    },
-    {
-        "func": union_cfunc,
-        "valid": [f(None), f(1), f(1.1), f("1")],
-        "invalid": [f(), f(numpy.nan), f("one"), f(1, 2), f(None, 2)],
-    },
-    {
-        "func": tuple_cfunc,
-        "valid": [f(("a", 1))],
-        "invalid": [f((1, "a")), f(("a",)), f("a", 1), f((None, 1))],
-    },
+        [f(None), f([["one", "two", "three"]])],
+    ),
+    (
+        _union_fn,
+        [f(None), f(1), f(1.1), f("1")],
+        [f(), f(numpy.nan), f("one"), f(1, 2), f(None, 2)],
+    ),
+    (_tuple_fn, [f(("a", 1))], [f((1, "a")), f(("a",)), f("a", 1), f((None, 1))]),
 ]
 
 
-@pytest.mark.parametrize("example", convert_examples)
-def test_func_conversion(example):
-    func, valid, invalid = (example["func"], example["valid"], example["invalid"])
-
+@pytest.mark.parametrize(
+    ("deco", "raw_fn", "valid", "invalid"),
+    [(_validate_args, *ex) for ex in _VALIDATE_EXAMPLES]
+    + [(_convert_args, *ex) for ex in _CONVERT_EXAMPLES],
+)
+def test_func_validation_and_conversion(deco, raw_fn, valid, invalid):
+    func = deco(raw_fn)
     for args, kwargs in valid:
         func(*args, **kwargs)
-
     for args, kwargs in invalid:
         with pytest.raises((TypeError, ValueError)):
             func(*args, **kwargs)
@@ -388,7 +296,6 @@ def test_return_annotation():
 
     assert _validate_args(ret_valid)(1, 2) == 3
     assert _validate_args(ret_none)(1, 2) == 3
-
     with pytest.raises(TypeError):
         _validate_args(ret_invalid)(1, 2)
 
@@ -436,8 +343,6 @@ def test_generic_tuple_subclass_validation_and_conversion():
 
 @pytest.mark.parametrize("deco", [_validate_args, _convert_args])
 def test_decorator_preserves_signature_and_defaults(deco):
-    import inspect
-
     def raw(x: int = 1, /, *args: tuple, k: int = 4, **kwargs: dict):
         return x, args, k, kwargs
 
@@ -473,9 +378,6 @@ def test_decorator_preserves_signature_and_defaults(deco):
 
 
 def test_validate_args_revalidates_stateful_default_and_ephemeral_classes_gc():
-    from tmol.types._torch import Tensor
-    from tmol.types._validators import _register_validator
-
     class StatefulType:
         pass
 

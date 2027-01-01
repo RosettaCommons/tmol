@@ -49,18 +49,14 @@ class HBondDependentTerm(BondDependentTerm):
     ):
         device = resolve_device(device)
         super().__init__(param_db=param_db, device=device)
-        self._chemical_database = param_db.chemical
-        self.hbond_database = param_db.scoring.hbond
-        self._hbond_chemistry = HBondChemicalData.from_database(
-            param_db.chemical, self.hbond_database
-        )
+        sources = (param_db.chemical, param_db.scoring.hbond)
+        self._chemical_database, self.hbond_database = sources
+        self._hbond_chemistry = HBondChemicalData.from_database(*sources)
         self._hbond_block_key = AnnotationKey.from_sources(
-            param_db.chemical, param_db.scoring.hbond, settings=(self.tile_size,)
+            *sources, settings=(self.tile_size,)
         )
         self._hbond_packed_key = AnnotationKey.from_sources(
-            param_db.chemical,
-            param_db.scoring.hbond,
-            settings=(self.device, self.tile_size),
+            *sources, settings=(self.device, self.tile_size)
         )
 
     @cached_property

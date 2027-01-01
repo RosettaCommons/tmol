@@ -10,11 +10,8 @@ from rdkit import Chem
 
 logger = logging.getLogger(__name__)
 
-# Bond orders that make an atom sp2, and hence conjugate its substituents.
+# Bond orders that make an atom sp2; ideal substituent half-angle is 60 deg.
 _SP2_BONDS = (Chem.BondType.DOUBLE, Chem.BondType.AROMATIC)
-
-# Ideal sp2 substituent angle: each N-H sits 120 deg off the N->heavy bond,
-# i.e. 60 deg either side of the bisector pointing away from that neighbor.
 _SP2_HALF_ANGLE = math.radians(60.0)
 
 
@@ -29,20 +26,17 @@ def _restore_input_geometry(mol, atom_types, source, *, keep_hydrogens):
             conf.SetAtomPosition(atom.index, coords[atom.atom_name].tolist())
     if keep_hydrogens:
         return
-
-    # If protonation changed, place H in the input frame. Removing H preserves
-    # the heavy-atom order, even when H atoms were interleaved with their parents.
+    # Rebuilt H coordinates stay aligned because RemoveHs preserves heavy-atom order.
     rebuilt = Chem.AddHs(Chem.RemoveHs(mol), addCoords=True)
     positions = rebuilt.GetConformer()
-
-    def parents(molecule):
-        return (a for a in molecule.GetAtoms() if a.GetAtomicNum() != 1)
-
-    def hydrogens(atom):
-        return [n.GetIdx() for n in atom.GetNeighbors() if n.GetAtomicNum() == 1]
-
-    for atom, parent in zip(parents(mol), parents(rebuilt), strict=True):
-        for h, new_h in zip(hydrogens(atom), hydrogens(parent), strict=True):
+    for atom, parent in zip(
+        (a for a in mol.GetAtoms() if a.GetAtomicNum() != 1),
+        (a for a in rebuilt.GetAtoms() if a.GetAtomicNum() != 1),
+        strict=True,
+    ):
+        existing_h = [n.GetIdx() for n in atom.GetNeighbors() if n.GetAtomicNum() == 1]
+        rebuilt_h = [n.GetIdx() for n in parent.GetNeighbors() if n.GetAtomicNum() == 1]
+        for h, new_h in zip(existing_h, rebuilt_h, strict=True):
             conf.SetAtomPosition(h, positions.GetAtomPosition(new_h))
 
 
@@ -51,20 +45,14 @@ def _unit(v):
     return None if n < 1e-6 else v / n
 
 
-def _is_sp2(atom) -> bool:
-    """True if the atom carries a double/aromatic bond (resonance -> sp2)."""
-    return any(b.GetBondType() in _SP2_BONDS for b in atom.GetBonds())
-
-
 def _planarize_conjugated_nh2(mol: Chem.Mol) -> list[str]:  # noqa: C901
-    """Make -NH2 groups conjugated to an sp2 center planar.
-
-    Both hydrogens are rebuilt in the neighbor's plane, 120 deg off the C-N
-    bond, preserving each N-H bond length and each hydrogen's original side so
-    the correction is minimal.
-    """
+    """Make -NH2 groups conjugated to an sp2 center planar, preserving side and N-H lengths."""
     conf = mol.GetConformer()
     fixed: list[str] = []
+    cos_h, sin_h = math.cos(_SP2_HALF_ANGLE), math.sin(_SP2_HALF_ANGLE)
+
+    def pos(atom):
+        return np.array(conf.GetAtomPosition(atom.GetIdx()), dtype=float)
 
     for atom in mol.GetAtoms():
         if atom.GetAtomicNum() != 7:
@@ -74,9 +62,8 @@ def _planarize_conjugated_nh2(mol: Chem.Mol) -> list[str]:  # noqa: C901
         if len(hs) != 2 or len(heavy) != 1:
             continue
         nbr = heavy[0]
-        if not _is_sp2(nbr):
-            continue  # sp3 neighbor: a genuine pyramidal amine, leave it alone
-        # the sp2 neighbor's other heavy atoms define the conjugation plane
+        if not any(b.GetBondType() in _SP2_BONDS for b in nbr.GetBonds()):
+            continue
         refs = [
             n
             for n in nbr.GetNeighbors()
@@ -84,38 +71,30 @@ def _planarize_conjugated_nh2(mol: Chem.Mol) -> list[str]:  # noqa: C901
         ]
         if len(refs) < 2:
             continue
-
-        pos = lambda i: np.array(conf.GetAtomPosition(i), dtype=float)  # noqa: E731
-        n_xyz = pos(atom.GetIdx())
-        a_xyz = pos(nbr.GetIdx())
-        normal = _unit(
-            np.cross(pos(refs[0].GetIdx()) - a_xyz, pos(refs[1].GetIdx()) - a_xyz)
-        )
-        if normal is None:
-            continue  # degenerate/collinear reference atoms
-        bisector = _unit(n_xyz - a_xyz)  # in plane, pointing away from nbr
-        if bisector is None:
-            continue
-        in_plane = _unit(np.cross(normal, bisector))  # in plane, perp to C-N
+        n_xyz, a_xyz = pos(atom), pos(nbr)
+        normal = _unit(np.cross(pos(refs[0]) - a_xyz, pos(refs[1]) - a_xyz))
+        bisector = None if normal is None else _unit(n_xyz - a_xyz)
+        in_plane = None if bisector is None else _unit(np.cross(normal, bisector))
         if in_plane is None:
             continue
-
-        # keep each H on the side it already occupies; if the generated geometry
-        # is degenerate and both land on one side, split them.
-        offsets = [pos(h.GetIdx()) - n_xyz for h in hs]
+        offsets = [pos(h) - n_xyz for h in hs]
         sides = [1.0 if float(np.dot(v, in_plane)) >= 0.0 else -1.0 for v in offsets]
         if sides[0] == sides[1]:
             sides = [1.0, -1.0]
-
-        before = _angle_sum_deg(n_xyz, a_xyz, [n_xyz + v for v in offsets])
+        vs = [_unit(v) for v in (a_xyz - n_xyz, *offsets)]
+        if any(v is None for v in vs):
+            before = None
+        else:
+            before = 0.0
+            for i in range(3):
+                for j in range(i + 1, 3):
+                    dot = max(-1.0, min(1.0, float(np.dot(vs[i], vs[j]))))
+                    before += math.degrees(math.acos(dot))
         for h, v, side in zip(hs, offsets, sides):
-            d = float(np.linalg.norm(v))
-            new = n_xyz + d * (
-                math.cos(_SP2_HALF_ANGLE) * bisector
-                + side * math.sin(_SP2_HALF_ANGLE) * in_plane
+            new = n_xyz + float(np.linalg.norm(v)) * (
+                cos_h * bisector + side * sin_h * in_plane
             )
             conf.SetAtomPosition(h.GetIdx(), new.tolist())
-
         if before is not None and before < 355.0:
             fixed.append(
                 f"planarized conjugated NH2 on atom {atom.GetIdx()} "
@@ -124,29 +103,11 @@ def _planarize_conjugated_nh2(mol: Chem.Mol) -> list[str]:  # noqa: C901
     return fixed
 
 
-def _angle_sum_deg(center, a, hs):
-    """Sum of the three bond angles about a 3-substituent center, in degrees."""
-    vs = [_unit(np.asarray(x) - center) for x in [a] + list(hs)]
-    if any(v is None for v in vs):
-        return None
-    total = 0.0
-    for i in range(3):
-        for j in range(i + 1, 3):
-            total += math.degrees(
-                math.acos(max(-1.0, min(1.0, float(np.dot(vs[i], vs[j])))))
-            )
-    return total
-
-
-# Corrections applied, in order, to every generated structure.
 _CORRECTIONS = (_planarize_conjugated_nh2,)
 
 
 def _correct_generated_geometry(mol: Chem.Mol) -> list[str]:
-    """Repair known defects in the generated conformer, in place.
-
-    Apply all corrections specified in _CORRECTIONS.
-    """
+    """Repair known defects in the generated conformer, in place."""
     if mol.GetNumConformers() == 0:
         return []
     applied: list[str] = []

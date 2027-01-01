@@ -1,6 +1,6 @@
+#pragma once
 // Fused LJLK+Elec nonbonded Torch dispatch implementations (compiled WITH
 // --use_fast_math on CUDA).
-#pragma once
 
 #include <cstdint>
 #include <type_traits>
@@ -16,17 +16,17 @@ namespace tmol::torch_bridge {
 
 template <Device D>
 std::vector<Tensor> NonbondedDispatch<D>::ljlk_elec_pose_fwd(
-    const Tensor& rot_coords,
-    const std::vector<Tensor>& a,
+    const Tensor& coords,
+    TensorArgs a,
     const Tensor& score_weights,
     bool weighted,
     bool require_grad,
     int64_t n_valid_rots) {
-  return dispatch_float_ret<D>(rot_coords, [&](auto real) {
+  return dispatch_float_ret<D>(coords, [&](auto real) {
     using Real = decltype(real);
     using Grad = std::conditional_t<D == Device::CUDA, double, Real>;
     auto& mgr = shared_ctx_mgr();
-    auto c = detail::bind_fused_pair<D, Real, 4>(rot_coords, a);
+    auto c = detail::bind_fused_pair<D, Real, 4>(coords, a);
     TView<int32_t, 1, D> neighbors = TCAST(a[25]);
     if (weighted) c.score_weights = TCAST(score_weights);
     auto run = [&](auto tag) {
@@ -36,9 +36,7 @@ std::vector<Tensor> NonbondedDispatch<D>::ljlk_elec_pose_fwd(
       auto scores = TPack<Real, 4, D>::empty({channels, poses, 1, 1});
       c.output = scores.view;
       auto deriv =
-          require_grad
-              ? TPack<Vec<Grad, 3>, 2, D>::zeros({channels, rot_coords.size(0)})
-              : TPack<Vec<Grad, 3>, 2, D>::empty({channels, 0});
+          detail::pair_derivatives<D, Grad>(require_grad, channels, coords);
       std::vector<double> cpu_totals;
       TPack<double, 1, D> cuda_totals;
       double* totals;
@@ -67,29 +65,27 @@ std::vector<Tensor> NonbondedDispatch<D>::ljlk_elec_pose_fwd(
 
 template <Device D>
 std::vector<Tensor> NonbondedDispatch<D>::ljlk_elec_weighted_rot(
-    const Tensor& rot_coords,
-    const std::vector<Tensor>& a,
+    const Tensor& coords,
+    TensorArgs a,
     double max_dis,
     const Tensor& score_weights,
     const Tensor& output_gradients,
-    const Tensor& shared_dispatch_indices) {
-  return dispatch_float_ret<D>(rot_coords, [&](auto real) {
+    const Tensor& shared) {
+  return dispatch_float_ret<D>(coords, [&](auto real) {
     using Real = decltype(real);
     using Grad = std::conditional_t<D == Device::CUDA, double, Real>;
     auto& mgr = shared_ctx_mgr();
     auto disp = detail::resolve_rot_dispatch<D, Real>(
-        mgr, rot_coords, a, a[14], shared_dispatch_indices, Real(max_dis));
-    auto c = detail::bind_fused_pair<D, Real, 2>(rot_coords, a);
+        mgr, coords, a, a[14], shared, Real(max_dis));
+    auto c = detail::bind_fused_pair<D, Real, 2>(coords, a);
     c.dispatch_indices = disp.view;
     c.score_weights = TCAST(score_weights);
     TView<Real, 1, D> upstream = TCAST(output_gradients);
-    bool const bwd =
-        shared_dispatch_indices.size(0) == 3 && upstream.size(0) != 0;
+    bool const bwd = shared.size(0) == 3 && upstream.size(0) != 0;
     auto scores =
         TPack<Real, 4, D>::empty({1, 1, 1, bwd ? 0 : disp.view.size(1)});
     c.output = scores.view;
-    auto deriv = bwd ? TPack<Vec<Grad, 3>, 2, D>::zeros({1, rot_coords.size(0)})
-                     : TPack<Vec<Grad, 3>, 2, D>::empty({1, 0});
+    auto deriv = detail::pair_derivatives<D, Grad>(bwd, 1, coords);
     auto run = [&](auto backward) {
       score::ljlk::potentials::ljlk_elec_native_forward<
           decltype(backward)::value,

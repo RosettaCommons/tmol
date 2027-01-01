@@ -27,12 +27,8 @@ def _host_record(value):
     if isinstance(value, torch.Tensor):
         return value.numpy(force=True)
     if attr.has(type(value)):
-        return SimpleNamespace(
-            **{
-                f.name: _host_record(getattr(value, f.name))
-                for f in attr.fields(type(value))
-            }
-        )
+        fields = attr.asdict(value, recurse=False)
+        return SimpleNamespace(**{k: _host_record(v) for k, v in fields.items()})
     if isinstance(value, (list, tuple)):
         return type(value)(_host_record(v) for v in value)
     return value
@@ -56,6 +52,8 @@ def _device_arrays(value, device, memo=None):
         return memo[key]
     if isinstance(value, tuple):
         return tuple(_device_arrays(v, device, memo) for v in value)
+    if isinstance(value, dict):
+        return {k: _device_arrays(v, device, memo) for k, v in value.items()}
     return value
 
 
@@ -98,11 +96,7 @@ class DunbrackParamResolver(ValidateAttrs):
         extra = prepare_dunbrack_sampling_extra(
             self._sampling_source, _fit_coefficients
         )
-        memo = {}
-        dev_extra = {
-            name: _device_arrays(value, self.device, memo)
-            for name, value in extra.items()
-        }
+        dev_extra = _device_arrays(extra, self.device)
         view = SamplingDunbrackDatabaseView(
             **dunbrack_sampling_tables(self.scoring_db, self.scoring_db_aux, dev_extra)
         )
@@ -126,15 +120,13 @@ class DunbrackParamResolver(ValidateAttrs):
         prepared = prepare_dunbrack_tables(
             host_db, _fit_coefficients, include_sampling=False
         )
-        memo = {}
-
-        def record(arrays):
-            return {k: _device_arrays(v, device, memo) for k, v in arrays.items()}
-
+        scoring, aux = _device_arrays(
+            (prepared.scoring_db, prepared.scoring_db_aux), device
+        )
         resolver = cls(
             block_parameters=prepared.block_parameters,
-            scoring_db=record(prepared.scoring_db),
-            scoring_db_aux=record(prepared.scoring_db_aux),
+            scoring_db=scoring,
+            scoring_db_aux=aux,
             all_table_indices=_table_dataframe(prepared.all_table_indices),
             rotameric_table_indices=_table_dataframe(prepared.rotameric_table_indices),
             semirotameric_table_indices=_table_dataframe(

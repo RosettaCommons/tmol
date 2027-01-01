@@ -17,6 +17,14 @@ template struct GridScoreDispatch<
     tmol::Device::MPS,
     float,
     int64_t>;
+template struct GridScoreDispatch<
+    common::DeviceOperations,
+    tmol::Device::MPS,
+    float,
+    int64_t,
+    float,
+    false,
+    false>;
 
 }  // namespace potentials
 }  // namespace gridscore

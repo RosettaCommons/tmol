@@ -1,6 +1,6 @@
+#pragma once
 // Standalone atom-pair, HBond, and weighted fused sum nonbonded Torch
 // dispatch implementations (compiled WITH --use_fast_math on CUDA).
-#pragma once
 
 #include <cstdint>
 #include <tuple>
@@ -23,12 +23,12 @@ namespace detail {
 template <Device D>
 std::vector<Tensor> nb_hbond_pose_fwd(
     int64_t op_id,
-    const Tensor& rot_coords,
-    const std::vector<Tensor>& a,
+    const Tensor& coords,
+    TensorArgs a,
     double max_dis,
-    bool output_block_pair,
-    bool compute_derivs,
-    bool allow_split_pairs);
+    bool pair_output,
+    bool derivs,
+    bool split);
 
 template <class Real, class HBond, class Pair>
 void dispatch_nonbonded(int64_t id, HBond hbond, Pair pair) {
@@ -52,13 +52,13 @@ void dispatch_nonbonded(int64_t id, HBond hbond, Pair pair) {
 template <Device D, typename Real>
 inline Tensor nb_pose_bwd_typed(
     int64_t op_id,
-    const Tensor& rot_coords,
-    const std::vector<Tensor>& a,
+    const Tensor& coords,
+    TensorArgs a,
     const Tensor& block_neighbors,
     const Tensor& dTdV) {
   auto& mgr = shared_ctx_mgr();
   using Int = int32_t;
-  int64_t n_atoms = rot_coords.size(0);
+  int64_t n_atoms = coords.size(0);
   int64_t n_poses = a[2].size(0), max_blocks = a[2].size(1);
   TView<Int, 1, D> nb = TCAST(block_neighbors);
   auto dV = TPack<Vec<Real, 3>, 1, D>::zeros({n_atoms});
@@ -68,7 +68,7 @@ inline Tensor nb_pose_bwd_typed(
       op_id,
       [&](auto potential) {
         using namespace score::hbond::potentials;
-        auto c = detail::bind_hbond_ctx<D, Real, 4, 1, 1>(rot_coords, a);
+        auto c = detail::bind_hbond_ctx<D, Real, 4, 1, 1>(coords, a);
         c.dispatch_indices = nb;
         c.output = TCAST(dTdV);
         c.dTdV = c.output;
@@ -92,7 +92,7 @@ inline Tensor nb_pose_bwd_typed(
       [&](auto pair) {
         using Pair = decltype(pair);
         auto c = detail::bind_atom_pair<typename Pair::Layout, D, Real, 4>(
-            rot_coords, a);
+            coords, a);
         c.dTdV = TCAST(dTdV);
         int64_t gs[] = {1, n_atoms}, st[] = {n_atoms, 1};
         c.dV_dcoords = TView<Vec<Real, 3>, 2, D>(dV.view.data(), gs, st);
@@ -158,60 +158,48 @@ inline Tensor weighted_fused_sum_bwd_typed(
 template <Device D>
 std::vector<Tensor> NonbondedDispatch<D>::nb_pose_fwd(
     int64_t op_id,
-    const Tensor& rot_coords,
-    const std::vector<Tensor>& a,
+    const Tensor& coords,
+    TensorArgs a,
     double max_dis,
-    bool output_block_pair,
-    bool compute_derivs,
-    bool allow_split_pairs) {
+    bool pair_output,
+    bool derivs,
+    bool split) {
   switch (op_id) {
-#define TMOL_HBOND_CASE(name, type, id)  \
-  case id:                               \
-    return detail::nb_hbond_pose_fwd<D>( \
-        op_id,                           \
-        rot_coords,                      \
-        a,                               \
-        max_dis,                         \
-        output_block_pair,               \
-        compute_derivs,                  \
-        allow_split_pairs);
+#define TMOL_HBOND_CASE(name, type, id) case id:
     TMOL_HBOND_SCORES(TMOL_HBOND_CASE)
 #undef TMOL_HBOND_CASE
+    return detail::nb_hbond_pose_fwd<D>(
+        op_id, coords, a, max_dis, pair_output, derivs, split);
     default:
       break;
   }
   std::vector<Tensor> out;
   auto& mgr = shared_ctx_mgr();
-  dispatch_float_dev<D>(rot_coords, [&](auto real_tag) {
+  dispatch_float_dev<D>(coords, [&](auto real_tag) {
     using Real = decltype(real_tag);
-    int64_t n_atoms = rot_coords.size(0);
+    int64_t n_atoms = coords.size(0);
     int64_t n_poses = a[2].size(0), max_blocks = a[2].size(1);
-    bool accum_derivs = compute_derivs && !output_block_pair;
-    auto nb = detail::resolve_pose_nb<D, Real>(
-        mgr, rot_coords, a, a[13], Real(max_dis));
+    bool accum_derivs = derivs && !pair_output;
+    auto nb =
+        detail::resolve_pose_nb<D, Real>(mgr, coords, a, a[13], Real(max_dis));
     auto run_pair = [&](auto pair) {
       using Pair = decltype(pair);
-      auto dV =
-          accum_derivs
-              ? TPack<Vec<Real, 3>, 2, D>::zeros({Pair::channels, n_atoms})
-              : TPack<Vec<Real, 3>, 2, D>::empty({Pair::channels, 0});
-      auto sc = output_block_pair
-                    ? TPack<Real, 4, D>::zeros(
-                          {Pair::channels, n_poses, max_blocks, max_blocks})
-                    : TPack<Real, 4, D>::zeros({Pair::channels, n_poses, 1, 1});
+      auto dV = detail::pair_derivatives<D, Real>(
+          accum_derivs, Pair::channels, n_atoms);
+      auto sc = detail::pose_scores<D, Real>(
+          Pair::channels, n_poses, max_blocks, pair_output);
       std::vector<double> cpu_tot;
       if constexpr (D == Device::CPU && !Pair::charged)
-        if (!output_block_pair)
-          cpu_tot.resize(size_t(Pair::channels) * n_poses, 0.0);
-      auto c = detail::bind_atom_pair<typename Pair::Layout, D, Real, 4>(
-          rot_coords, a);
+        if (!pair_output) cpu_tot.resize(size_t(Pair::channels) * n_poses, 0.0);
+      auto c =
+          detail::bind_atom_pair<typename Pair::Layout, D, Real, 4>(coords, a);
       c.output = sc.view;
       c.dV_dcoords = dV.view;
       c.max_n_upper_triangle_inds = score::common::checked_triangular_size(
           max_blocks, true, "atom-pair dispatch");
-      c.output_block_pair_energies = output_block_pair;
+      c.output_block_pair_energies = pair_output;
       Pair::template pose<KernelOps, D>(
-          mgr, c, nb.view, int(n_poses), compute_derivs, cpu_tot.data());
+          mgr, c, nb.view, int(n_poses), derivs, cpu_tot.data());
       out = {sc.tensor, dV.tensor, nb.tensor};
     };
     switch (op_id) {
@@ -230,48 +218,48 @@ std::vector<Tensor> NonbondedDispatch<D>::nb_pose_fwd(
 template <Device D>
 Tensor NonbondedDispatch<D>::nb_pose_bwd(
     int64_t op_id,
-    const Tensor& rot_coords,
-    const std::vector<Tensor>& a,
+    const Tensor& coords,
+    TensorArgs a,
     const Tensor& block_neighbors,
     const Tensor& dTdV) {
-  return dispatch_float_ret<D>(rot_coords, [&](auto r) {
+  return dispatch_float_ret<D>(coords, [&](auto r) {
     return nb_pose_bwd_typed<D, decltype(r)>(
-        op_id, rot_coords, a, block_neighbors, dTdV);
+        op_id, coords, a, block_neighbors, dTdV);
   });
 }
 
 template <Device D>
 std::vector<Tensor> NonbondedDispatch<D>::nb_rot_fwd(
     int64_t op_id,
-    const Tensor& rot_coords,
-    const std::vector<Tensor>& a,
+    const Tensor& coords,
+    TensorArgs a,
     double max_dis,
-    bool output_block_pair,
-    bool compute_derivs) {
+    bool pair_output,
+    bool derivs) {
+  TORCH_CHECK(
+      pair_output,
+      "LJ/LK, Elec and HBond rotamer scores support only per-entry output "
+      "(output_block_pair_energies=True)");
   std::vector<Tensor> out;
   auto& mgr = shared_ctx_mgr();
-  dispatch_float_dev<D>(rot_coords, [&](auto real_tag) {
+  dispatch_float_dev<D>(coords, [&](auto real_tag) {
     using Real = decltype(real_tag);
-    int64_t n_atoms = rot_coords.size(0), n_poses = a[2].size(0);
+    int64_t n_atoms = coords.size(0);
     detail::dispatch_nonbonded<Real>(
         op_id,
         [&](auto potential) {
           using namespace score::hbond::potentials;
           auto disp = detail::resolve_rot_dispatch<D, Real>(
-              mgr, rot_coords, a, a[14], a.back(), Real(max_dis));
-          auto dV = compute_derivs
-                        ? TPack<Vec<Real, 3>, 2, D>::zeros({1, n_atoms})
-                        : TPack<Vec<Real, 3>, 2, D>::empty({1, 0});
-          auto sc = output_block_pair
-                        ? TPack<Real, 2, D>::zeros({1, disp.view.size(1)})
-                        : TPack<Real, 2, D>::zeros({1, n_poses});
-          auto c = detail::bind_hbond_ctx<D, Real, 2, 2, 2>(rot_coords, a);
+              mgr, coords, a, a[14], a.back(), Real(max_dis));
+          auto dV = detail::pair_derivatives<D, Real>(derivs, 1, n_atoms);
+          auto sc = TPack<Real, 2, D>::zeros({1, disp.view.size(1)});
+          auto c = detail::bind_hbond_ctx<D, Real, 2, 2, 2>(coords, a);
           c.dispatch_indices = disp.view;
           c.output = sc.view;
           c.dV_dcoords = dV.view;
           c.dTdV = sc.view;
-          c.output_block_pair_energies = output_block_pair;
-          c.accumulate_derivs = compute_derivs;
+          c.output_block_pair_energies = true;
+          c.accumulate_derivs = derivs;
           launch_hbond_rotamer<decltype(potential), false, KernelOps, D>(
               mgr, c);
           out = {sc.tensor, dV.tensor, disp.tensor};
@@ -280,18 +268,16 @@ std::vector<Tensor> NonbondedDispatch<D>::nb_rot_fwd(
           using Pair = decltype(pair);
           auto disp = detail::resolve_rot_dispatch<D, Real>(
               mgr,
-              rot_coords,
+              coords,
               a,
               a[14],
               Pair::charged ? a.back() : Tensor(),
               Real(max_dis));
           auto dV = TPack<Vec<Real, 3>, 2, D>::empty({Pair::channels, 0});
-          auto sc = output_block_pair
-                        ? TPack<Real, 2, D>::zeros(
-                              {Pair::channels, disp.view.size(1)})
-                        : TPack<Real, 2, D>::zeros({Pair::channels, n_poses});
+          auto sc =
+              TPack<Real, 2, D>::zeros({Pair::channels, disp.view.size(1)});
           auto c = detail::bind_atom_pair<typename Pair::Layout, D, Real, 2>(
-              rot_coords, a);
+              coords, a);
           c.dispatch_indices = disp.view;
           c.output = sc.view;
           c.output_block_pair_energies = true;
@@ -305,21 +291,21 @@ std::vector<Tensor> NonbondedDispatch<D>::nb_rot_fwd(
 template <Device D>
 Tensor NonbondedDispatch<D>::nb_rot_bwd(
     int64_t op_id,
-    const Tensor& rot_coords,
-    const std::vector<Tensor>& a,
+    const Tensor& coords,
+    TensorArgs a,
     const Tensor& dispatch_indices,
     const Tensor& dTdV) {
   Tensor out;
   auto& mgr = shared_ctx_mgr();
-  dispatch_float_dev<D>(rot_coords, [&](auto real_tag) {
+  dispatch_float_dev<D>(coords, [&](auto real_tag) {
     using Real = decltype(real_tag);
-    int64_t n_atoms = rot_coords.size(0), n_poses = a[2].size(0);
+    int64_t n_atoms = coords.size(0), n_poses = a[2].size(0);
     detail::dispatch_nonbonded<Real>(
         op_id,
         [&](auto potential) {
           using namespace score::hbond::potentials;
           auto dV = TPack<Vec<Real, 3>, 1, D>::zeros({n_atoms});
-          auto c = detail::bind_hbond_ctx<D, Real, 2, 2, 1>(rot_coords, a);
+          auto c = detail::bind_hbond_ctx<D, Real, 2, 2, 1>(coords, a);
           c.dispatch_indices = TCAST(dispatch_indices);
           c.output = TCAST(dTdV);
           c.dTdV = c.output;
@@ -338,7 +324,7 @@ Tensor NonbondedDispatch<D>::nb_rot_bwd(
           auto dV = TPack<Vec<Grad, 3>, 2, D>::zeros({1, n_atoms});
           auto c =
               detail::bind_atom_pair<typename Pair::Layout, D, Real, 2, Grad>(
-                  rot_coords, a);
+                  coords, a);
           c.dispatch_indices = TCAST(dispatch_indices);
           c.dTdV = TCAST(dTdV);
           c.dV_dcoords = dV.view;

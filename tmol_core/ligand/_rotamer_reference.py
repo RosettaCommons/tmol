@@ -1,14 +1,12 @@
 """Pick the canonical rotamer library a noncanonical residue samples from.
 
-The reference supplies chi geometry only: nothing here reaches the scoring
-term, which resolves its library from the residue's own name. A candidate is
-adopted only when the residue has a chain of rotatable bonds corresponding to
-the reference's chi, so the borrowed numbers name the torsions the library
-measured -- including which atom each is measured to, which fixes the value.
+The reference supplies chi geometry only: scoring resolves its library from the
+residue's own name. A candidate is adopted only when the residue has a rotatable
+bond chain corresponding to the reference's chi.
 """
 
-import itertools
 from collections import deque
+import itertools
 from typing import Mapping, Optional
 
 import attr
@@ -32,14 +30,12 @@ class ReferenceRefused(Exception):
 
 
 def _planar_atoms(adjacency, coords) -> frozenset:
-    """Return heavy atoms whose three bond angles sum past ``PLANAR_ANGLE_SUM``."""
     planar = set()
     for atom, neighbours in adjacency.items():
         if len(neighbours) != 3 or atom not in coords:
             continue
-        neighbours = sorted(neighbours)
         try:
-            vectors = [coords[n] - coords[atom] for n in neighbours]
+            vectors = [coords[n] - coords[atom] for n in sorted(neighbours)]
         except KeyError:
             continue
         norms = [numpy.linalg.norm(v) for v in vectors]
@@ -83,9 +79,7 @@ class SidechainGraph:
         return frozenset(self.mainchain)
 
     def sidechain_neighbours(self, atom):
-        return frozenset(
-            n for n in self.adjacency.get(atom, ()) if n not in self.mainchain_set
-        )
+        return frozenset(self.adjacency.get(atom, ())).difference(self.mainchain)
 
     def attachments(self):
         """Mainchain atoms carrying a sidechain, in sequence order."""
@@ -93,24 +87,22 @@ class SidechainGraph:
 
     def anchor(self, attachment):
         """The mainchain atom chi1 is measured from: the one toward N."""
-        position = self.mainchain.index(attachment)
-        if position > 0:
-            return self.mainchain[position - 1]
+        pos = self.mainchain.index(attachment)
+        if pos > 0:
+            return self.mainchain[pos - 1]
         return self.mainchain[1] if len(self.mainchain) > 1 else None
 
     def bridges_backbone(self):
         """Return whether any sidechain component touches more than one mainchain atom."""
-        seen = set()
+        mainchain, seen = self.mainchain_set, set()
         for attachment in self.attachments():
             for start in self.sidechain_neighbours(attachment):
                 if start in seen:
                     continue
-                component, stack = {start}, [start]
-                touching = {attachment}
+                component, stack, touching = {start}, [start], {attachment}
                 while stack:
-                    node = stack.pop()
-                    for nbr in self.adjacency.get(node, ()):
-                        if nbr in self.mainchain_set:
+                    for nbr in self.adjacency.get(stack.pop(), ()):
+                        if nbr in mainchain:
                             touching.add(nbr)
                         elif nbr not in component:
                             component.add(nbr)
@@ -121,8 +113,7 @@ class SidechainGraph:
         return False
 
 
-def _degenerate_turn(graph: "SidechainGraph", previous: str, atom: str) -> bool:
-    """Return whether ``previous-atom`` turns three identical terminal substituents."""
+def _degenerate_turn(graph: SidechainGraph, previous: str, atom: str) -> bool:
     substituents = [n for n in graph.adjacency.get(atom, ()) if n != previous]
     return (
         len(substituents) >= 3
@@ -135,11 +126,9 @@ def _degenerate_turn(graph: "SidechainGraph", previous: str, atom: str) -> bool:
 
 
 def _chi_paths(graph: SidechainGraph, n_chi: int) -> list:
-    """Return every valid ``n_chi`` rotatable-bond path ``p0..pN+1`` on ``graph``."""
     if n_chi < 1:
         return []
-    mainchain = graph.mainchain_set
-    paths = []
+    mainchain, paths = graph.mainchain_set, []
 
     def extend(path):
         depth = len(path) - 1
@@ -149,10 +138,9 @@ def _chi_paths(graph: SidechainGraph, n_chi: int) -> list:
         if depth == n_chi and _degenerate_turn(graph, path[-2], path[-1]):
             return
         for nbr in sorted(graph.adjacency.get(path[-1], ())):
-            if nbr in path:
-                continue
-            if depth < n_chi and (
-                nbr in mainchain or frozenset((path[-1], nbr)) in graph.rigid
+            if nbr in path or (
+                depth < n_chi
+                and (nbr in mainchain or frozenset((path[-1], nbr)) in graph.rigid)
             ):
                 continue
             extend(path + [nbr])
@@ -164,29 +152,26 @@ def _chi_paths(graph: SidechainGraph, n_chi: int) -> list:
 
 
 def _longest_chi(graph: SidechainGraph) -> int:
-    """Return the maximum number of rotatable sidechain chi along any single chain."""
-    mainchain = graph.mainchain_set
-    best = 0
+    mainchain, best = graph.mainchain_set, 0
 
-    def walk(path):
+    def walk(path, turns):
         nonlocal best
-        turns = sum(
-            1
-            for i in range(len(path) - 2)
-            if frozenset((path[i], path[i + 1])) not in graph.rigid
-            and not _degenerate_turn(graph, path[i], path[i + 1])
-        )
-        if turns > best:
-            best = turns
-        if len(path) > 2 and path[-1] in mainchain:
-            return
+        if len(path) > 2:
+            prev, atom = path[-3], path[-2]
+            if frozenset((prev, atom)) not in graph.rigid and not _degenerate_turn(
+                graph, prev, atom
+            ):
+                turns += 1
+                best = max(best, turns)
+            if path[-1] in mainchain:
+                return
         for nbr in sorted(graph.adjacency.get(path[-1], ())):
             if nbr not in path:
-                walk(path + [nbr])
+                walk(path + [nbr], turns)
 
     for attachment in graph.attachments():
         for start in sorted(graph.sidechain_neighbours(attachment)):
-            walk([attachment, start])
+            walk([attachment, start], 0)
     return best
 
 
@@ -204,28 +189,27 @@ class ReferenceProfile:
         return len(self.path) - 2
 
 
-def _character(graph, atom) -> tuple:
-    """Return ``(is_donor, is_acceptor, element)`` for ``atom``."""
-    return (atom in graph.donor, atom in graph.acceptor, graph.element[atom])
-
-
-def _distances(graph, path) -> dict:
-    """Return shortest bond distances from the sidechain root to all sidechain atoms."""
-    root = path[1] if len(path) > 1 else path[0]
-    distance = {root: 0}
-    queue = deque([root])
+def _sidechain_edges(graph, roots):
+    queue = deque(roots)
+    seen = set(queue) | graph.mainchain_set
     while queue:
         node = queue.popleft()
         for nbr in sorted(graph.adjacency.get(node, ())):
-            if nbr in distance or nbr in graph.mainchain_set:
-                continue
-            distance[nbr] = distance[node] + 1
-            queue.append(nbr)
+            if nbr not in seen:
+                seen.add(nbr)
+                queue.append(nbr)
+                yield nbr, node
+
+
+def _distances(graph, path) -> dict:
+    root = path[1] if len(path) > 1 else path[0]
+    distance = {root: 0}
+    for atom, parent in _sidechain_edges(graph, (root,)):
+        distance[atom] = distance[parent] + 1
     return distance
 
 
 def _parity(graph, atom, neighbours) -> Optional[float]:
-    """Return signed volume at ``atom`` in the frame of its first three neighbours."""
     if graph.coords is None or atom in graph.planar or len(neighbours) < 3:
         return None
     try:
@@ -237,29 +221,8 @@ def _parity(graph, atom, neighbours) -> Optional[float]:
 
 
 def _embed(graph, path, reference, horizon):
-    """Map ``reference``'s sidechain onto ``graph`` with matching handedness, or None."""
     forward = {reference.path[i]: path[i] for i in range(horizon + 1)}
-    used = set(forward.values())
-    ref_graph = reference.graph
-
-    order = []
-    seen = set(forward)
-    queue = deque(forward)
-    while queue:
-        node = queue.popleft()
-        for nbr in sorted(ref_graph.adjacency.get(node, ())):
-            if nbr in seen or nbr in ref_graph.mainchain_set:
-                continue
-            seen.add(nbr)
-            order.append((nbr, node))
-            queue.append(nbr)
-
-    def consistent(ref_atom, atom):
-        nbrs = graph.adjacency.get(atom, ())
-        return all(
-            (image := forward.get(nbr)) is None or image in nbrs
-            for nbr in ref_graph.adjacency.get(ref_atom, ())
-        )
+    used, ref_graph = set(forward.values()), reference.graph
 
     def handed(ref_atom, atom):
         placed = [
@@ -269,94 +232,79 @@ def _embed(graph, path, reference, horizon):
         theirs = _parity(ref_graph, ref_atom, placed)
         return mine is None or theirs is None or mine * theirs > 0
 
-    def extend(index):
-        if index == len(order):
-            return dict(forward)
-        ref_atom, ref_from = order[index]
-        anchor = forward.get(ref_from)
-        candidates = (
-            sorted(n for n in graph.adjacency.get(anchor, ()) if n not in used)
-            if anchor is not None
-            else []
-        )
-        for atom in candidates:
-            if not consistent(ref_atom, atom):
+    if any(not handed(reference.path[i], path[i]) for i in range(horizon + 1)):
+        return None
+
+    # Unmatched atoms may always be skipped; snapshot traversal before growing forward.
+    for ref_atom, ref_from in list(_sidechain_edges(ref_graph, forward)):
+        if (anchor := forward.get(ref_from)) is None:
+            continue
+        ref_nbrs = ref_graph.adjacency.get(ref_atom, ())
+        for atom in sorted(n for n in graph.adjacency.get(anchor, ()) if n not in used):
+            nbrs = graph.adjacency.get(atom, ())
+            if not all(
+                (img := forward.get(n)) is None or img in nbrs for n in ref_nbrs
+            ):
                 continue
             forward[ref_atom] = atom
-            used.add(atom)
             if handed(ref_atom, atom) and all(
                 handed(r, forward[r]) for r in forward if r in ref_graph.adjacency
             ):
-                found = extend(index + 1)
-                if found is not None:
-                    del forward[ref_atom]
-                    used.discard(atom)
-                    return found
+                used.add(atom)
+                break
             del forward[ref_atom]
-            used.discard(atom)
-        return extend(index + 1)
-
-    if any(not handed(reference.path[pos], path[pos]) for pos in range(horizon + 1)):
-        return None
-    return extend(0)
-
-
-def _substitution_cost(graph, mine, reference, theirs) -> float:
-    """Return substitution penalty between two corresponding atoms."""
-    a = _character(graph, mine)
-    b = _character(reference, theirs)
-    return (SUBSTITUTE_POLAR if any(a[:2]) != any(b[:2]) else 0.0) + (
-        SUBSTITUTE_ELEMENT if a[2] != b[2] else 0.0
-    )
+    return forward
 
 
 def _path_cost(
     graph: SidechainGraph, path: tuple, reference: ReferenceProfile
 ) -> float:
-    """Score how well ``reference``'s sidechain matches ``graph`` along ``path``."""
-    horizon = len(path) - 1
-    for position in range(horizon):
-        if (path[position] in graph.planar) != (
-            reference.path[position] in reference.graph.planar
-        ):
+    horizon, ref_graph = len(path) - 1, reference.graph
+    for i in range(horizon):
+        if (path[i] in graph.planar) != (reference.path[i] in ref_graph.planar):
             raise ReferenceRefused(
-                f"{path[position]} and {reference.path[position]} differ in "
+                f"{path[i]} and {reference.path[i]} differ in "
                 "hybridization on the chi path"
             )
-
-    mapping = _embed(graph, path, reference, horizon)
-    if mapping is None:
+    if (mapping := _embed(graph, path, reference, horizon)) is None:
         raise ReferenceRefused("no correspondence of the right handedness")
-
-    ours = _distances(graph, path)
-    theirs = _distances(reference.graph, reference.path)
+    ours, theirs = _distances(graph, path), _distances(ref_graph, reference.path)
+    polar, ref_polar = (
+        graph.donor | graph.acceptor,
+        ref_graph.donor | ref_graph.acceptor,
+    )
     image = set(mapping.values())
-
     cost = sum(
         (FADE ** ours[atom])
-        * _substitution_cost(graph, atom, reference.graph, ref_atom)
+        * (
+            (SUBSTITUTE_POLAR if (atom in polar) != (ref_atom in ref_polar) else 0.0)
+            + (
+                SUBSTITUTE_ELEMENT
+                if graph.element[atom] != ref_graph.element[ref_atom]
+                else 0.0
+            )
+        )
         for ref_atom, atom in mapping.items()
         if atom in ours
     )
-    cost += sum(FADE**d for ref_atom, d in theirs.items() if ref_atom not in mapping)
-    cost += sum(FADE**d for atom, d in ours.items() if atom not in image)
+    cost += sum(FADE**d for r, d in theirs.items() if r not in mapping)
+    cost += sum(FADE**d for a, d in ours.items() if a not in image)
     return cost
 
 
 def _reference_cost(graph: SidechainGraph, reference: ReferenceProfile):
-    """Return ``(cost, best_path)`` for ``reference``, or raise ``ReferenceRefused``."""
     if reference.n_chi == 0:
         raise ReferenceRefused("reference defines no chi")
     if graph.chirality != reference.graph.chirality:
         raise ReferenceRefused(
             f"chirality {graph.chirality} against {reference.graph.chirality}"
         )
-    if graph.bridges_backbone() != reference.graph.bridges_backbone():
+    bridges = graph.bridges_backbone()
+    if bridges != reference.graph.bridges_backbone():
         raise ReferenceRefused(
             "sidechain rejoins the backbone "
-            + ("only here" if graph.bridges_backbone() else "only in the reference")
+            + ("only here" if bridges else "only in the reference")
         )
-
     declared = _longest_chi(graph)
     if declared == 0:
         raise ReferenceRefused("no rotatable sidechain bond")
@@ -382,49 +330,36 @@ def _reference_cost(graph: SidechainGraph, reference: ReferenceProfile):
     return min(scored, key=lambda entry: (entry[0], entry[1]))
 
 
-def _declared_chi(residue_type, element) -> tuple:
-    """Return declared non-proton chi atom tuples for ``residue_type``."""
+def _declared_chi_path_and_tuples(residue_type, described) -> tuple[tuple, tuple]:
     by_name = {t.name: t for t in residue_type.torsions}
-    path = _declared_chi_path(residue_type, element)
-    return tuple(
-        (t.a.atom, t.b.atom, t.c.atom, t.d.atom)
-        for index in range(1, len(path) - 1)
-        for t in (by_name["chi%d" % index],)
-    )
-
-
-def _declared_chi_path(residue_type, element) -> tuple:
-    """Return the linear heavy-atom chi path declared by ``residue_type``."""
-    by_name = {t.name: t for t in residue_type.torsions}
-    path = []
+    path, chi = [], []
     for index in itertools.count(1):
-        torsion = by_name.get("chi%d" % index)
+        torsion = by_name.get(f"chi{index}")
         if torsion is None:
             break
         atoms = (torsion.b.atom, torsion.c.atom, torsion.d.atom)
-        if any(a is None for a in atoms) or element[atoms[2]].upper() == "H":
+        if any(a is None for a in atoms) or described[atoms[2]].element.upper() == "H":
             break
         if not path:
             path = list(atoms)
-            continue
-        if atoms[0] != path[-2] or atoms[1] != path[-1]:
+        elif atoms[0] == path[-2] and atoms[1] == path[-1]:
+            path.append(atoms[2])
+        else:
             break
-        path.append(atoms[2])
-    return tuple(path)
+        chi.append((torsion.a.atom, *atoms))
+    return tuple(path), tuple(chi)
 
 
-def _element_map(atoms, atom_type_index, owner: str) -> dict:
-    """Return ``{atom_name: element}`` from ``atom_type_index``, raising on unknown types."""
-    elements = {}
+def _atom_records(atoms, atom_type_index, owner: str) -> dict:
+    records = {}
     for atom in atoms:
-        record = atom_type_index.get(atom.atom_type)
-        if record is None:
+        if (record := atom_type_index.get(atom.atom_type)) is None:
             raise ValueError(
                 f"{owner}: atom {atom.name} has atom type {atom.atom_type}, "
                 "which the atom type index does not describe"
             )
-        elements[atom.name] = record.element
-    return elements
+        records[atom.name] = record
+    return records
 
 
 def _build_sidechain_graph(
@@ -439,12 +374,10 @@ def _build_sidechain_graph(
     *,
     strict_bonds: bool = True,
 ) -> SidechainGraph:
-    """Construct a ``SidechainGraph`` from atoms, bonds, polymer metadata, and coords."""
-    element = _element_map(atoms, atom_type_index, name)
-    described = {a.name: atom_type_index[a.atom_type] for a in atoms}
+    described = _atom_records(atoms, atom_type_index, name)
+    element = {n: r.element for n, r in described.items()}
     heavy = {n for n, symbol in element.items() if symbol.upper() != "H"}
-    adjacency = {n: set() for n in element}
-    rigid = set()
+    adjacency, rigid = {n: set() for n in element}, set()
     for bond in bonds:
         first, second = bond[0], bond[1]
         if not strict_bonds and (first not in adjacency or second not in adjacency):
@@ -473,7 +406,6 @@ def _build_sidechain_graph(
 
 
 def _graph_from_residue_type(residue_type, atom_type_index, coords=None):
-    """Build a ``SidechainGraph`` for ``residue_type``."""
     polymer = residue_type.properties.polymer
     return _build_sidechain_graph(
         residue_type.name,
@@ -488,15 +420,14 @@ def _graph_from_residue_type(residue_type, atom_type_index, coords=None):
 
 
 def _reference_profiles(chemical_database, library_names) -> list:
-    """Build ``ReferenceProfile`` entries for canonical residues owning a rotamer library."""
     atom_type_index = {a.name: a for a in chemical_database.atom_types}
     wanted = {name.upper() for name in library_names}
     profiles = []
     for residue in chemical_database.residues:
         if residue.name.upper() not in wanted:
             continue
-        element = _element_map(residue.atoms, atom_type_index, residue.name)
-        path = _declared_chi_path(residue, element)
+        described = _atom_records(residue.atoms, atom_type_index, residue.name)
+        path, chi = _declared_chi_path_and_tuples(residue, described)
         if len(path) < 3:
             continue
         refined = cattr.structure(cattr.unstructure(residue), RefinedResidueType)
@@ -505,9 +436,7 @@ def _reference_profiles(chemical_database, library_names) -> list:
             for index, icoor in enumerate(refined.icoors)
         }
         graph = _graph_from_residue_type(residue, atom_type_index, coords=coords)
-        profiles.append(
-            ReferenceProfile(residue.name, graph, path, _declared_chi(residue, element))
-        )
+        profiles.append(ReferenceProfile(residue.name, graph, path, chi))
     return profiles
 
 
@@ -517,14 +446,11 @@ _PROFILE_CACHE = WeakIdentityLRU()
 def _cached_profiles(chemical_database, library_names) -> list:
     names = tuple(sorted(library_names))
     return _PROFILE_CACHE.get_or_create(
-        chemical_database,
-        names,
-        lambda: _reference_profiles(chemical_database, names),
+        chemical_database, names, lambda: _reference_profiles(chemical_database, names)
     )
 
 
 def _anchor_atom(mainchain, attachment) -> Optional[str]:
-    """Return the mainchain atom N-terminal to ``attachment``, or None."""
     mainchain = tuple(mainchain)
     if attachment not in mainchain:
         return None
@@ -533,23 +459,15 @@ def _anchor_atom(mainchain, attachment) -> Optional[str]:
 
 
 def _transferred_chi(reference: ReferenceProfile, path, anchor) -> Optional[tuple]:
-    """Transfer ``reference.chi`` onto ``path`` using ``anchor`` for chi1's first atom."""
     if len(path) != len(reference.path):
         return None
-    position = {atom: index for index, atom in enumerate(reference.path)}
-    reference_anchor = _anchor_atom(reference.graph.mainchain, reference.path[0])
-    out = []
-    for atoms in reference.chi:
-        mapped = []
-        for atom in atoms:
-            if atom in position:
-                mapped.append(path[position[atom]])
-            elif atom == reference_anchor and anchor is not None:
-                mapped.append(anchor)
-            else:
-                return None
-        out.append(tuple(mapped))
-    return tuple(out)
+    mapping = dict(zip(reference.path, path))
+    ref_anchor = _anchor_atom(reference.graph.mainchain, reference.path[0])
+    if anchor is not None:
+        mapping.setdefault(ref_anchor, anchor)
+    if not all(atom in mapping for atoms in reference.chi for atom in atoms):
+        return None
+    return tuple(tuple(mapping[atom] for atom in atoms) for atoms in reference.chi)
 
 
 def _reference_chi_for_graph(
@@ -564,8 +482,7 @@ def _reference_chi_for_graph(
             continue
         if cost <= max_cost:
             scored.append((cost, candidate.name, candidate, path))
-    scored.sort(key=lambda entry: (entry[0], entry[1]))
-    for _cost, name, candidate, path in scored:
+    for _cost, name, candidate, path in sorted(scored, key=lambda e: (e[0], e[1])):
         chi = _transferred_chi(candidate, path, _anchor_atom(graph.mainchain, path[0]))
         if chi is not None:
             return name, chi

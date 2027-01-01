@@ -1,12 +1,24 @@
 import numpy
 import pytest
+import scipy.sparse as sp
 
+from tmol_core.chemical.default import default_patched_chemical_database
+from tmol_core.chemical.restypes import ResidueTypeSet
 from tmol_core.kinematics.check_fold_forest import (
-    _mark_polymeric_bonds_in_foldforest_edges,
     _bfs_proper_forest,
+    _mark_polymeric_bonds_in_foldforest_edges,
     _validate_fold_forest,
 )
-from tmol_core.kinematics.fold_forest import EdgeType, _build_pose_fold_forest
+from tmol_core.kinematics.chemical import (
+    _annotate_block_type_with_gen_scan_path_segs,
+    _annotate_block_type_with_residue_kinforest_data,
+)
+from tmol_core.kinematics.fold_forest import (
+    EdgeType,
+    FoldForest,
+    _build_pose_fold_forest,
+)
+from tmol_core.kinematics.pose import validate_pose_kinematics_inputs
 
 
 def _edges(*trees):
@@ -41,10 +53,7 @@ def _connections(*paths):
 @pytest.mark.parametrize(
     "trees, paths",
     [
-        (
-            [[_polymer(0, end), _root()] for end in (7, 10, 4)],
-            [range(11)],
-        ),
+        ([[_polymer(0, end), _root()] for end in (7, 10, 4)], [range(11)]),
         (
             [
                 [_root(), _polymer(0, 7)],
@@ -114,58 +123,60 @@ def _three_trees(*, before=5, after=6, extra=()):
     )
 
 
-def test_validate_fold_forest_1():
+def test_validate_fold_forest_valid():
     _validate_fold_forest(numpy.array([8, 11, 5], dtype=numpy.int64), _three_trees())
 
 
-def test_validate_fold_forest_2():
-    _assert_forest_error(
-        [8, 11, 5],
-        _three_trees(after=7),
-        "FOLD FOREST ERROR: Block 6 unreachable in pose 1",
-    )
+_COMMON_2C = [_root(4), _polymer(1, 0), _polymer(1, 2), _jump(4, 1), _polymer(4, 3)]
 
 
-def test_validate_fold_forest_2b():
-    # A jump from 5 to 3 skips block 4, while a polymer edge visits it.
-    _assert_forest_error(
-        [6, 6],
-        _edges(
-            [_root(2), _polymer(2, 0), _jump(2, 5), _polymer(5, 3)],
-            [_root(5), _polymer(2, 0), _jump(5, 2), _jump(5, 3, 1)],
+@pytest.mark.parametrize(
+    ("sizes", "edges", "message"),
+    [
+        (
+            [8, 11, 5],
+            _three_trees(after=7),
+            "FOLD FOREST ERROR: Block 6 unreachable in pose 1",
         ),
-        "FOLD FOREST ERROR: Block 4 unreachable in pose 1",
-    )
-
-
-def test_validate_fold_forest_2c():
-    common = [_root(4), _polymer(1, 0), _polymer(1, 2), _jump(4, 1), _polymer(4, 3)]
-    _assert_forest_error(
-        [4, 5, 6],
-        _edges(
-            [_root(2), _polymer(1, 0), _polymer(1, 2), _jump(1, 3)],
-            [*common, _polymer(4, 5)],
-            common,
+        (
+            [6, 6],
+            _edges(
+                [_root(2), _polymer(2, 0), _jump(2, 5), _polymer(5, 3)],
+                [_root(5), _polymer(2, 0), _jump(5, 2), _jump(5, 3, 1)],
+            ),
+            "FOLD FOREST ERROR: Block 4 unreachable in pose 1",
         ),
-        "FOLD FOREST ERROR: Bad edge 5 in pose 1 gives end index 5 out of range; (n_blocks[1] = 5)",
-    )
-
-
-def test_validate_fold_forest_3():
-    _assert_forest_error(
-        [8, 11, 5],
-        _three_trees(after=5, extra=[_polymer(6, 3)]),
-        "FOLD FOREST ERROR: Cycle detected in pose 0 at block 3\n"
-        "FOLD FOREST ERROR: Cycle detected in pose 1 at block 5",
-    )
-
-
-def test_validate_fold_forest_4():
-    _assert_forest_error(
-        [6, 11, 5],
-        _three_trees(before=6, after=7),
-        "FOLD FOREST ERROR: Bad edge 1 in pose 0 gives end index 7 out of range; (n_blocks[0] = 6)",
-    )
+        (
+            [4, 5, 6],
+            _edges(
+                [_root(2), _polymer(1, 0), _polymer(1, 2), _jump(1, 3)],
+                [*_COMMON_2C, _polymer(4, 5)],
+                _COMMON_2C,
+            ),
+            "FOLD FOREST ERROR: Bad edge 5 in pose 1 gives end index 5 out of range; (n_blocks[1] = 5)",
+        ),
+        (
+            [8, 11, 5],
+            _three_trees(after=5, extra=[_polymer(6, 3)]),
+            "FOLD FOREST ERROR: Cycle detected in pose 0 at block 3\n"
+            "FOLD FOREST ERROR: Cycle detected in pose 1 at block 5",
+        ),
+        (
+            [6, 11, 5],
+            _three_trees(before=6, after=7),
+            "FOLD FOREST ERROR: Bad edge 1 in pose 0 gives end index 7 out of range; (n_blocks[0] = 6)",
+        ),
+    ],
+    ids=[
+        "unreachable",
+        "jump-skips-block",
+        "out-of-range-5",
+        "cycles",
+        "out-of-range-7",
+    ],
+)
+def test_validate_fold_forest_errors(sizes, edges, message):
+    _assert_forest_error(sizes, edges, message)
 
 
 @pytest.mark.parametrize(
@@ -198,10 +209,9 @@ def test_invalid_jump_index(index, reason):
     )
 
 
-# Two synthetic block types for the connectivity-only tests below.
-# Type 0 is a polymer residue: down in slot 0, up in slot 1, a non-kinematic
-# disulfide in slot 2, and slot 3 free for a conjugation. Type 1 is a non-polymer residue
-# (a sugar, a ligand) whose four connections are all conjugations.
+# Two synthetic block types for connectivity-only tests:
+# Type 0 = polymer (down=0, up=1, non-kinematic disulfide=2, conjugation=3);
+# Type 1 = non-polymer (all 4 slots are conjugations).
 _UP_C = numpy.array([1, -1], dtype=numpy.int64)
 _DOWN_C = numpy.array([0, -1], dtype=numpy.int64)
 _KINEMATIC_C = numpy.array([[1, 1, 0, 1], [1, 1, 1, 1]], dtype=bool)
@@ -209,17 +219,12 @@ _N_CONN = numpy.array([4, 4], dtype=numpy.int64)
 
 
 def _linear_polymer_pose(segments, chain_ids, block_types=None, bonds=()):
-    """Connectivity for one pose built from disjoint polymer segments.
-
-    segments is a list of (first, last) inclusive residue ranges bonded
-    up-to-down along the backbone; chain_ids gives each residue's biological
-    chain. block_types names each residue's synthetic type, defaulting to the
-    polymer type; bonds adds (res1, conn1, res2, conn2) connections on top.
-    """
     n_res = len(chain_ids)
-    bti = numpy.zeros(n_res, dtype=numpy.int64)
-    if block_types is not None:
-        bti = numpy.array(block_types, dtype=numpy.int64)
+    bti = (
+        numpy.zeros(n_res, dtype=numpy.int64)
+        if block_types is None
+        else numpy.array(block_types, dtype=numpy.int64)
+    )
     irc = numpy.full((n_res, 4, 2), -1, dtype=numpy.int64)
     for first, last in segments:
         for r in range(first, last):
@@ -231,34 +236,11 @@ def _linear_polymer_pose(segments, chain_ids, block_types=None, bonds=()):
     return (
         bti,
         irc,
-        _UP_C,
-        _DOWN_C,
-        _KINEMATIC_C,
-        _N_CONN,
+        _UP_C.copy(),
+        _DOWN_C.copy(),
+        _KINEMATIC_C.copy(),
+        _N_CONN.copy(),
         numpy.array(chain_ids, dtype=numpy.int64),
-    )
-
-
-def test_fold_forest_numbers_only_true_jumps():
-    """A chain-internal break alongside separate chains must number contiguously.
-
-    Residues 0-5 are one biological chain broken between 2 and 3, so the second
-    segment is reached by a true jump; residues 6-8 are a second chain and are
-    root-jumped. The true jump is emitted after a root jump, which is what used
-    to push its index past the number of jumps.
-    """
-    edges = _build_pose_fold_forest(
-        *_linear_polymer_pose([(0, 2), (3, 5), (6, 8)], [0] * 6 + [1] * 3)
-    )
-    by_type = _typed_edges(edges)
-
-    assert by_type[EdgeType.root_jump] == [(-1, 0, -1), (-1, 6, -1)]
-    assert by_type[EdgeType.jump] == [(2, 3, 0)]
-    assert by_type[EdgeType.polymer] == [(0, 2, -1), (3, 5, -1), (6, 8, -1)]
-
-    _validate_fold_forest(
-        numpy.array([9], dtype=numpy.int64),
-        numpy.array([edges], dtype=numpy.int64),
     )
 
 
@@ -269,88 +251,97 @@ def _typed_edges(edges):
     return by_type
 
 
-def test_fold_forest_routes_through_a_conjugation():
-    """A glycan tree is reached through its bonds, not by jumps.
-
-    Residues 0-3 are a protein chain; residue 2 carries a sugar at 4, which
-    branches to 5 and 6. Every sugar must be built by a chemical edge naming
-    the connection on its parent, so that a torsion about a glycosidic bond
-    moves everything beyond it.
-    """
-    edges = _build_pose_fold_forest(
-        *_linear_polymer_pose(
+@pytest.mark.parametrize(
+    (
+        "segments",
+        "chain_ids",
+        "block_types",
+        "bonds",
+        "expected",
+        "absent",
+        "chem_count",
+    ),
+    [
+        (
+            [(0, 2), (3, 5), (6, 8)],
+            [0] * 6 + [1] * 3,
+            None,
+            (),
+            {
+                EdgeType.root_jump: [(-1, 0, -1), (-1, 6, -1)],
+                EdgeType.jump: [(2, 3, 0)],
+                EdgeType.polymer: [(0, 2, -1), (3, 5, -1), (6, 8, -1)],
+            },
+            (),
+            None,
+        ),
+        (
             [(0, 3)],
             [0] * 7,
-            block_types=[0] * 4 + [1] * 3,
-            bonds=[(2, 3, 4, 0), (4, 1, 5, 0), (4, 2, 6, 0)],
-        )
-    )
-    by_type = _typed_edges(edges)
-
-    assert by_type[EdgeType.root_jump] == [(-1, 0, -1)]
-    # The glycan's parent must be the endpoint of an edge that builds it.
-    assert by_type[EdgeType.polymer] == [(0, 2, -1), (2, 3, -1)]
-    assert by_type[EdgeType.chemical] == [(2, 4, 3), (4, 5, 1), (4, 6, 2)]
-    assert EdgeType.jump not in by_type
-
-    _validate_fold_forest(
-        numpy.array([7], dtype=numpy.int64),
-        numpy.array([edges], dtype=numpy.int64),
-    )
-
-
-def test_fold_forest_leaves_disulfides_alone():
-    """A disulfide is not routed through; its two chains stay independent."""
-    edges = _build_pose_fold_forest(
-        *_linear_polymer_pose([(0, 2), (3, 5)], [0] * 3 + [1] * 3, bonds=[(0, 2, 5, 2)])
-    )
-    by_type = _typed_edges(edges)
-
-    assert by_type[EdgeType.root_jump] == [(-1, 0, -1), (-1, 3, -1)]
-    assert EdgeType.chemical not in by_type
-
-
-def test_fold_forest_breaks_a_cycle_at_a_chemical_bond():
-    """A conjugation that would close a cycle is the bond that gets dropped."""
-    edges = _build_pose_fold_forest(
-        *_linear_polymer_pose(
+            [0] * 4 + [1] * 3,
+            [(2, 3, 4, 0), (4, 1, 5, 0), (4, 2, 6, 0)],
+            {
+                EdgeType.root_jump: [(-1, 0, -1)],
+                EdgeType.polymer: [(0, 2, -1), (2, 3, -1)],
+                EdgeType.chemical: [(2, 4, 3), (4, 5, 1), (4, 6, 2)],
+            },
+            (EdgeType.jump,),
+            None,
+        ),
+        (
+            [(0, 2), (3, 5)],
+            [0] * 3 + [1] * 3,
+            None,
+            [(0, 2, 5, 2)],
+            {EdgeType.root_jump: [(-1, 0, -1), (-1, 3, -1)]},
+            (EdgeType.chemical,),
+            None,
+        ),
+        (
             [(0, 3)],
             [0] * 6,
-            block_types=[0] * 4 + [1] * 2,
-            bonds=[(0, 3, 4, 0), (4, 1, 5, 0), (5, 1, 3, 3)],
-        )
-    )
-    by_type = _typed_edges(edges)
-
-    # three bonds join the two ligands to the chain, but a tree can use only
-    # two of them; the chain itself is never broken
-    assert by_type[EdgeType.polymer] == [(0, 3, -1)]
-    assert len(by_type[EdgeType.chemical]) == 2
-
-    _validate_fold_forest(
-        numpy.array([6], dtype=numpy.int64),
-        numpy.array([edges], dtype=numpy.int64),
-    )
-
-
-def test_fold_forest_builds_outward_from_a_mid_chain_conjugation():
-    """A bond landing mid-chain builds that chain in both directions."""
+            [0] * 4 + [1] * 2,
+            [(0, 3, 4, 0), (4, 1, 5, 0), (5, 1, 3, 3)],
+            {EdgeType.polymer: [(0, 3, -1)]},
+            (),
+            2,
+        ),
+        (
+            [(0, 2), (3, 6)],
+            [0] * 3 + [1] * 4,
+            None,
+            [(1, 3, 5, 3)],
+            {
+                EdgeType.chemical: [(1, 5, 3)],
+                EdgeType.polymer: [(0, 1, -1), (1, 2, -1), (5, 3, -1), (5, 6, -1)],
+            },
+            (EdgeType.jump,),
+            None,
+        ),
+    ],
+    ids=[
+        "true-jump-numbering",
+        "glycan-conjugation",
+        "ignore-disulfide",
+        "break-chemical-cycle",
+        "mid-chain-conjugation",
+    ],
+)
+def test_build_pose_fold_forest_routing(
+    segments, chain_ids, block_types, bonds, expected, absent, chem_count
+):
     edges = _build_pose_fold_forest(
-        *_linear_polymer_pose([(0, 2), (3, 6)], [0] * 3 + [1] * 4, bonds=[(1, 3, 5, 3)])
+        *_linear_polymer_pose(segments, chain_ids, block_types=block_types, bonds=bonds)
     )
     by_type = _typed_edges(edges)
-
-    assert by_type[EdgeType.chemical] == [(1, 5, 3)]
-    assert by_type[EdgeType.polymer] == [
-        (0, 1, -1),
-        (1, 2, -1),
-        (5, 3, -1),
-        (5, 6, -1),
-    ]
-    assert EdgeType.jump not in by_type
-
+    for edge_type, rows in expected.items():
+        assert by_type[edge_type] == rows
+    for edge_type in absent:
+        assert edge_type not in by_type
+    if chem_count is not None:
+        assert len(by_type[EdgeType.chemical]) == chem_count
     _validate_fold_forest(
-        numpy.array([7], dtype=numpy.int64),
+        numpy.array([len(chain_ids)], dtype=numpy.int64),
         numpy.array([edges], dtype=numpy.int64),
     )
 
@@ -374,16 +365,6 @@ def test_fold_forest_builds_outward_from_a_mid_chain_conjugation():
 )
 def test_fold_forest_negative_sentinels_and_legacy_mst(n_blocks, edges, expected_error):
     """Negative edge sentinels never wrap via Python indexing; legacy sparse MSTs rebuild."""
-    import scipy.sparse as sp
-
-    from tmol_core.chemical.default import default_patched_chemical_database
-    from tmol_core.chemical.restypes import ResidueTypeSet
-    from tmol_core.kinematics.chemical import (
-        _annotate_block_type_with_gen_scan_path_segs,
-        _annotate_block_type_with_residue_kinforest_data,
-    )
-    from tmol_core.kinematics.pose import validate_pose_kinematics_inputs
-
     nb = numpy.array(n_blocks, dtype=numpy.int64)
     ed = numpy.array(edges, dtype=numpy.int64)
     if expected_error is None:
@@ -433,32 +414,22 @@ def test_validate_fold_forest_bfs_fallback_still_checks_split_edges():
         _validate_fold_forest(n_blocks, edges)
 
 
-def test_fold_forest_from_connectivity_empty_inputs():
+@pytest.mark.parametrize(
+    ("n_blocks", "fill", "n_bt"),
+    [(0, 0, 1), (3, -1, 0)],
+    ids=["zero-blocks", "all-padding-empty-palette"],
+)
+def test_fold_forest_from_connectivity_empty_inputs(n_blocks, fill, n_bt):
     """Zero-block and all-padding empty-palette poses preserve exact empty shapes."""
-    from tmol_core.kinematics.fold_forest import FoldForest
-
-    empty_blocks = FoldForest.from_connectivity(
-        numpy.zeros((1, 0), dtype=numpy.int32),
-        numpy.full((1, 0, 1, 2), -1, dtype=numpy.int32),
-        numpy.zeros((1, 0), dtype=numpy.int32),
-        numpy.array([-1], dtype=numpy.int32),
-        numpy.array([-1], dtype=numpy.int32),
-        numpy.array([0], dtype=numpy.int32),
-        numpy.zeros((1, 1), dtype=bool),
+    ff = FoldForest.from_connectivity(
+        numpy.full((1, n_blocks), fill, dtype=numpy.int32),
+        numpy.full((1, n_blocks, 1, 2), -1, dtype=numpy.int32),
+        numpy.full((1, n_blocks), fill, dtype=numpy.int32),
+        numpy.full((n_bt,), -1, dtype=numpy.int32),
+        numpy.full((n_bt,), -1, dtype=numpy.int32),
+        numpy.zeros((n_bt,), dtype=numpy.int32),
+        numpy.zeros((n_bt, 1), dtype=bool),
     )
-    assert empty_blocks.max_n_edges == 0
-    assert empty_blocks.edges.shape == (1, 0, 4)
-    numpy.testing.assert_array_equal(empty_blocks.n_edges, [0])
-
-    all_padding = FoldForest.from_connectivity(
-        numpy.full((1, 3), -1, dtype=numpy.int32),
-        numpy.full((1, 3, 1, 2), -1, dtype=numpy.int32),
-        numpy.full((1, 3), -1, dtype=numpy.int32),
-        numpy.zeros((0,), dtype=numpy.int32),
-        numpy.zeros((0,), dtype=numpy.int32),
-        numpy.zeros((0,), dtype=numpy.int32),
-        numpy.zeros((0, 1), dtype=bool),
-    )
-    assert all_padding.max_n_edges == 0
-    assert all_padding.edges.shape == (1, 0, 4)
-    numpy.testing.assert_array_equal(all_padding.n_edges, [0])
+    assert ff.max_n_edges == 0
+    assert ff.edges.shape == (1, 0, 4)
+    numpy.testing.assert_array_equal(ff.n_edges, [0])

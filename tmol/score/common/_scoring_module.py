@@ -67,10 +67,9 @@ def _parameter_versions(tensors):
 
 
 def _parameters_changed(versions):
-    for t, version in versions.items():
-        if t.requires_grad or version is None or t._version != version:
-            return True
-    return False
+    return any(
+        t.requires_grad or v is None or t._version != v for t, v in versions.items()
+    )
 
 
 class _CoordinateIndependentScore(torch.autograd.Function):
@@ -215,14 +214,14 @@ class TermPoseScoringModule(TermScoringModule):
 
     def _score_flat(self, coords, flat, shared_block_neighbors=None):
         tail = self._static_tail_for_coords(coords)
-        if self.block_neighbor_cutoff is not None:
-            neighbors = (
-                self._empty_block_neighbors
-                if shared_block_neighbors is None
-                else shared_block_neighbors
-            )
-            return self.term_score_poses(flat, *tail, neighbors)[0]
-        return self.term_score_poses(flat, *tail)[0]
+        if self.block_neighbor_cutoff is None:
+            return self.term_score_poses(flat, *tail)[0]
+        nb = (
+            self._empty_block_neighbors
+            if shared_block_neighbors is None
+            else shared_block_neighbors
+        )
+        return self.term_score_poses(flat, *tail, nb)[0]
 
 
 class TermWholePoseScoringModule(TermPoseScoringModule):
@@ -319,7 +318,7 @@ class TermRotamerScoringModule(TermScoringModule):
     ):
         super().__init__(classname, term_parameters, term_score_poses)
         prepared = isinstance(rotamer_set, _RotamerInputs)
-        common = (
+        self.common_parameters = common = (
             rotamer_set.common
             if prepared
             else tuple(
@@ -327,9 +326,7 @@ class TermRotamerScoringModule(TermScoringModule):
                 for t in rotamer_score_inputs(rotamer_set, lockstep_group_for_block)
             )
         )
-        self.common_parameters = common
-        self.n_poses = common[7].shape[0]
-        self.n_rots = common[0].shape[0]
+        self.n_poses, self.n_rots = common[7].shape[0], common[0].shape[0]
         self.block_neighbor_cutoff = block_neighbor_cutoff
         self.accepts_shared_dispatch = accepts_shared_dispatch
         self.rotamer_dispatch_key = rotamer_dispatch_key
@@ -345,11 +342,12 @@ class TermRotamerScoringModule(TermScoringModule):
         flat = coords.flatten(start_dim=0, end_dim=-2)
         tail = self._static_tail_for_coords(coords)
         if self.accepts_shared_dispatch:
-            if shared_dispatch_indices is None:
-                shared_dispatch_indices = self._empty_dispatch_indices
-            scores, indices = self.term_score_poses(
-                flat, *tail, shared_dispatch_indices
+            idx = (
+                self._empty_dispatch_indices
+                if shared_dispatch_indices is None
+                else shared_dispatch_indices
             )
+            scores, indices = self.term_score_poses(flat, *tail, idx)
         else:
             scores, indices = self.term_score_poses(flat, *tail)
         return scores, indices

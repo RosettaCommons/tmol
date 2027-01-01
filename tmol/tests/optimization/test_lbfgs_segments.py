@@ -58,58 +58,51 @@ def test_trial_trajectory_matches_expanded_steps(torch_device, starts):
     torch.testing.assert_close(run(LBFGS_Armijo), run(ExpandedSteps), rtol=0, atol=0)
 
 
-def test_dense_segment_layout_helpers(torch_device):
-    """Contiguous equal segments need no indexed padding or gathering."""
-    x = torch.nn.Parameter(torch.zeros(12, device=torch_device))
-    segment_ids = torch.arange(3, device=torch_device).repeat_interleave(4)
-    optimizer = LBFGS_Armijo([x], segment_ids=segment_ids)
-    values = torch.arange(12, dtype=x.dtype, device=torch_device)
-    expected = values.view(3, 4)
-
-    assert optimizer._segments_are_dense
-    torch.testing.assert_close(optimizer._pad(values), expected)
-    torch.testing.assert_close(optimizer._unpad(expected), values)
-    torch.testing.assert_close(optimizer._seg_sum(values), expected.sum(-1))
-    torch.testing.assert_close(optimizer._seg_amax(values), expected.amax(-1))
-
-    out = torch.empty_like(expected)
-    assert optimizer._pad(values, out=out) is out
-    torch.testing.assert_close(out, expected)
-
-
-def test_contiguous_unequal_segments_use_padding(torch_device):
-    """Contiguous segments are dense only when they also have equal lengths."""
-    x = torch.nn.Parameter(torch.zeros(7, device=torch_device))
-    segment_ids = torch.tensor([0, 0, 0, 0, 1, 1, 1], device=torch_device)
-    optimizer = LBFGS_Armijo([x], segment_ids=segment_ids)
-    values = torch.arange(7, dtype=x.dtype, device=torch_device)
-
-    assert not optimizer._segments_are_dense
-    torch.testing.assert_close(
-        optimizer._seg_sum(values), torch.tensor([6.0, 15.0], device=torch_device)
-    )
-    out = torch.empty((2, 4), dtype=x.dtype, device=torch_device)
-    assert optimizer._pad(values, out=out) is out
-    torch.testing.assert_close(
-        out,
-        torch.tensor(
-            [[0.0, 1.0, 2.0, 3.0], [4.0, 5.0, 6.0, 0.0]],
-            dtype=x.dtype,
-            device=torch_device,
+@pytest.mark.parametrize(
+    "seg_list,is_dense,expected_sum,expected_pad",
+    [
+        (
+            [0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2],
+            True,
+            [6.0, 22.0, 38.0],
+            [[0.0, 1.0, 2.0, 3.0], [4.0, 5.0, 6.0, 7.0], [8.0, 9.0, 10.0, 11.0]],
         ),
+        (
+            [0, 0, 0, 0, 1, 1, 1],
+            False,
+            [6.0, 15.0],
+            [[0.0, 1.0, 2.0, 3.0], [4.0, 5.0, 6.0, 0.0]],
+        ),
+        ([0, 1, 0, 1, 0, 1], False, [6.0, 9.0], None),
+    ],
+    ids=["dense_equal", "contiguous_unequal", "interleaved"],
+)
+def test_segment_layout_helpers(
+    torch_device, seg_list, is_dense, expected_sum, expected_pad
+):
+    """Contiguous equal segments are dense; unequal or interleaved use indexed padding."""
+    n = len(seg_list)
+    x = torch.nn.Parameter(torch.zeros(n, device=torch_device))
+    optimizer = LBFGS_Armijo(
+        [x], segment_ids=torch.tensor(seg_list, device=torch_device)
     )
+    values = torch.arange(n, dtype=x.dtype, device=torch_device)
 
-
-def test_equal_interleaved_segments_use_indexed_padding(torch_device):
-    x = torch.nn.Parameter(torch.zeros(6, device=torch_device))
-    segment_ids = torch.tensor([0, 1, 0, 1, 0, 1], device=torch_device)
-    optimizer = LBFGS_Armijo([x], segment_ids=segment_ids)
-    values = torch.arange(6, dtype=x.dtype, device=torch_device)
-
-    assert not optimizer._segments_are_dense
+    assert optimizer._segments_are_dense is is_dense
+    if is_dense:
+        exp = torch.tensor(expected_pad, dtype=x.dtype, device=torch_device)
+        torch.testing.assert_close(optimizer._pad(values), exp)
+        torch.testing.assert_close(optimizer._unpad(exp), values)
     torch.testing.assert_close(
-        optimizer._seg_sum(values), torch.tensor([6.0, 9.0], device=torch_device)
+        optimizer._seg_sum(values), torch.tensor(expected_sum, device=torch_device)
     )
+    if is_dense:
+        torch.testing.assert_close(optimizer._seg_amax(values), exp.amax(-1))
+    if expected_pad is not None:
+        exp = torch.tensor(expected_pad, dtype=x.dtype, device=torch_device)
+        out = torch.empty_like(exp)
+        assert optimizer._pad(values, out=out) is out
+        torch.testing.assert_close(out, exp)
 
 
 def test_idle_reset_mask_retains_storage(torch_device):
@@ -132,8 +125,7 @@ def test_idle_reset_mask_retains_storage(torch_device):
     ctx.any_was_reset = True
     optimizer._restart_failed_segments(ctx)
     assert ctx.was_reset.data_ptr() == storage
-    assert not ctx.was_reset.any()
-    assert not ctx.any_was_reset
+    assert not ctx.was_reset.any() and not ctx.any_was_reset
 
 
 @pytest.mark.parametrize(
@@ -149,7 +141,7 @@ def test_lbfgs_two_loop_benchmark(benchmark, dtype):
     dirs = torch.randn_like(stps)
     positive = (stps * dirs).sum(dim=1, keepdim=True) >= 0
     dirs = torch.where(positive, dirs, -dirs) + 0.5 * stps
-    _lbfgs_two_loop(grad, dirs, stps)  # warmup / load
+    _lbfgs_two_loop(grad, dirs, stps)
     torch.cuda.synchronize()
 
     @benchmark
@@ -164,8 +156,7 @@ def test_double_scratch_matches_fresh_promotion(layout, torch_device):
     torch.manual_seed(29)
     batch = 1 if layout == "single" else 3
     history_batch = 1 if layout == "broadcast" else batch
-    capacity = 8
-    steps = torch.randn(capacity, history_batch, 37, device=torch_device)
+    steps = torch.randn(8, history_batch, 37, device=torch_device)
     directions = 2 * steps + 0.1 * torch.randn_like(steps)
     grad = torch.randn(batch, 37, device=torch_device)
     scratch = tuple(
@@ -182,10 +173,7 @@ def test_double_scratch_matches_fresh_promotion(layout, torch_device):
 
 
 def _quadratic(center, scale=1.0, offset=0.0):
-    def energy(x):
-        return offset + scale * 0.5 * ((x - center) ** 2).sum()
-
-    return energy
+    return lambda x: offset + scale * 0.5 * ((x - center) ** 2).sum()
 
 
 def _rosenbrock(x):
@@ -266,11 +254,7 @@ def _mixed_curvature(device):
     """Blocks that want very different step sizes: gentle, stiff, and a valley."""
     gen = torch.Generator().manual_seed(3)
     return BlockProblem(
-        blocks=[
-            _quadratic(3.0),
-            _quadratic(0.0, scale=1.0e4),
-            _rosenbrock,
-        ],
+        blocks=[_quadratic(3.0), _quadratic(0.0, scale=1.0e4), _rosenbrock],
         starts=[
             torch.randn(6, generator=gen, dtype=torch.float64),
             torch.randn(6, generator=gen, dtype=torch.float64),
@@ -280,72 +264,49 @@ def _mixed_curvature(device):
     )
 
 
-def test_segmented_min_matches_one_block_at_a_time(torch_device):
-    """The headline invariant: a stack minimizes exactly as its blocks do alone."""
-    problem = _mixed_curvature(torch_device)
-    kwargs = dict(lr=1.0, max_iter=50, gradtol=1e-10)
-
-    _, _, together = problem.minimize_together(**kwargs)
-    alone = problem.minimize_alone(**kwargs)
-
-    for i, (a, b) in enumerate(zip(together, alone)):
-        torch.testing.assert_close(a, b, rtol=1e-8, atol=1e-9, msg=f"block {i}")
-
-
-def test_unsegmented_min_does_not_match(torch_device):
-    """Guard on the premise: one shared step size is what breaks the invariant."""
-    problem = _mixed_curvature(torch_device)
-    kwargs = dict(lr=1.0, max_iter=50, gradtol=1e-10)
-
-    _, _, together = problem.minimize_together(segmented=False, **kwargs)
-    alone = problem.minimize_alone(**kwargs)
-
-    worst = max(float((a - b).abs().max()) for a, b in zip(together, alone))
-    assert worst > 1e-3, worst
-
-
-def test_constant_energy_offset_does_not_change_where_a_block_stops(torch_device):
-    """Convergence must not depend on a constant part of the objective.
-
-    A kinematic minimization carries bond and angle energies it cannot change,
-    which used to enter the relative tolerance and stop the run thousands of
-    times too early.
-    """
-
-    def problem_with(offset):
-        return BlockProblem(
-            blocks=[_quadratic(0.0, offset=offset), _rosenbrock],
-            starts=[
-                torch.ones(8, dtype=torch.float64),
-                torch.full((10,), -1.2, dtype=torch.float64),
-            ],
-            device=torch_device,
-        )
-
-    kwargs = dict(lr=1.0, max_iter=300, gradtol=1e-10)
-    _, _, plain = problem_with(0.0).minimize_together(**kwargs)
-    _, _, offset = problem_with(1.0e8).minimize_together(**kwargs)
-
-    # the offset lives entirely in block 0, so block 1 must be untouched by it
-    torch.testing.assert_close(offset[1], plain[1], rtol=1e-6, atol=1e-8)
-    assert _rosenbrock(offset[1]) < 1e-4, _rosenbrock(offset[1])
-
-
-def test_energy_converged_block_stops_where_it_would_alone(torch_device):
-    """A block must not keep moving while a slower stack-mate finishes."""
-    problem = BlockProblem(
-        blocks=[_quadratic(0.0, offset=1.0e8), _rosenbrock],
+def _offset_and_rosenbrock(device, offset):
+    return BlockProblem(
+        blocks=[_quadratic(0.0, offset=offset), _rosenbrock],
         starts=[
             torch.ones(8, dtype=torch.float64),
             torch.full((10,), -1.2, dtype=torch.float64),
         ],
-        device=torch_device,
+        device=device,
     )
-    kwargs = dict(lr=1.0, max_iter=50, gradtol=0.0)
-    together = problem.minimize_together(**kwargs)[2]
-    alone = problem.minimize_alone(**kwargs)
 
-    for i, (in_stack, by_itself) in enumerate(zip(together, alone)):
+
+def test_segmented_min_matches_one_block_at_a_time_and_unsegmented_differs(
+    torch_device,
+):
+    """A stack minimizes as its blocks do alone; unsegmented breaks the invariant."""
+    problem = _mixed_curvature(torch_device)
+    kwargs = dict(lr=1.0, max_iter=50, gradtol=1e-10)
+
+    alone = problem.minimize_alone(**kwargs)
+    _, _, together = problem.minimize_together(**kwargs)
+    for i, (a, b) in enumerate(zip(together, alone)):
+        torch.testing.assert_close(a, b, rtol=1e-8, atol=1e-9, msg=f"block {i}")
+
+    _, _, unseg = problem.minimize_together(segmented=False, **kwargs)
+    worst = max(float((a - b).abs().max()) for a, b in zip(unseg, alone))
+    assert worst > 1e-3, worst
+
+
+def test_constant_energy_offset_and_energy_convergence_isolation(torch_device):
+    """Constant energy offsets and faster stack-mates must not perturb other blocks."""
+    kwargs = dict(lr=1.0, max_iter=300, gradtol=1e-10)
+    _, _, plain = _offset_and_rosenbrock(torch_device, 0.0).minimize_together(**kwargs)
+    _, _, offset = _offset_and_rosenbrock(torch_device, 1.0e8).minimize_together(
+        **kwargs
+    )
+    torch.testing.assert_close(offset[1], plain[1], rtol=1e-6, atol=1e-8)
+    assert _rosenbrock(offset[1]) < 1e-4, _rosenbrock(offset[1])
+
+    prob = _offset_and_rosenbrock(torch_device, 1.0e8)
+    kw50 = dict(lr=1.0, max_iter=50, gradtol=0.0)
+    for i, (in_stack, by_itself) in enumerate(
+        zip(prob.minimize_together(**kw50)[2], prob.minimize_alone(**kw50))
+    ):
         torch.testing.assert_close(
             in_stack, by_itself, rtol=1e-8, atol=1e-9, msg=f"block {i}"
         )
@@ -353,23 +314,15 @@ def test_energy_converged_block_stops_where_it_would_alone(torch_device):
 
 def test_noise_floor_stops_before_grinding_on_noise(torch_device):
     """The floor scales with |f|, so a huge objective stops at a coarser dE."""
-    coarse = BlockProblem(
-        blocks=[_quadratic(0.0, offset=1.0e8)],
-        starts=[torch.ones(8, dtype=torch.float64)],
-        device=torch_device,
-    )
-    fine = BlockProblem(
-        blocks=[_quadratic(0.0)],
-        starts=[torch.ones(8, dtype=torch.float64)],
-        device=torch_device,
-    )
     kwargs = dict(lr=1.0, max_iter=300, gradtol=0.0, rtol=0.0, atol=0.0)
-
-    coarse_opt, coarse_x, _ = coarse.minimize_together(**kwargs)
-    fine_opt, fine_x, _ = fine.minimize_together(**kwargs)
-
-    # both stop on the floor rather than at max_iter, and the offset objective
-    # stops first because 100 * eps * 1e8 is a much larger absolute change
+    coarse_opt, coarse_x, _ = BlockProblem(
+        [_quadratic(0.0, offset=1.0e8)],
+        [torch.ones(8, dtype=torch.float64)],
+        torch_device,
+    ).minimize_together(**kwargs)
+    fine_opt, fine_x, _ = BlockProblem(
+        [_quadratic(0.0)], [torch.ones(8, dtype=torch.float64)], torch_device
+    ).minimize_together(**kwargs)
     assert coarse_opt.state[coarse_x]["n_iter"] < 300
     assert coarse_opt.state[coarse_x]["n_iter"] <= fine_opt.state[fine_x]["n_iter"]
 
@@ -377,24 +330,16 @@ def test_noise_floor_stops_before_grinding_on_noise(torch_device):
 def test_gradtol_does_not_freeze_nonstationary_segment(torch_device):
     """The gradient criterion alone must not freeze a large-gradient segment."""
     problem = BlockProblem(
-        blocks=[_quadratic(0.0), _rosenbrock],
-        starts=[
+        [_quadratic(0.0), _rosenbrock],
+        [
             torch.ones(4, dtype=torch.float64),
             torch.full((8,), -1.2, dtype=torch.float64),
         ],
-        device=torch_device,
+        torch_device,
     )
     optimizer, x, _ = problem.minimize_together(
-        lr=1.0,
-        max_iter=20,
-        gradtol=1e-8,
-        # Isolate the gradient criterion tested here. Energy convergence is
-        # independently covered by test_energy_converged_block_stops_where_it_would_alone.
-        rtol=0.0,
-        atol=0.0,
+        lr=1.0, max_iter=20, gradtol=1e-8, rtol=0.0, atol=0.0
     )
-
-    # the quadratic block reaches its minimum; the rosenbrock valley does not
     grads = torch.split(x.grad.detach(), problem.sizes)
     assert grads[0].abs().max() <= 1e-8, grads[0]
     assert grads[1].abs().max() > 1.0, grads[1]
@@ -402,101 +347,65 @@ def test_gradtol_does_not_freeze_nonstationary_segment(torch_device):
 
 
 def test_failed_line_search_retires_only_that_segment(torch_device):
-    """A segment whose line search cannot succeed is retired, not retried forever.
-
-    Its objective reports a downhill gradient but never changes value, so no step
-    is ever accepted; it backtracks to the floor and fails every time it is
-    asked. Retiring it after one restart keeps it from spending a full
-    backtracking sweep per iteration for the rest of the run.
-    """
+    """A segment whose line search cannot succeed is retired, not retried forever."""
     problem = BlockProblem(
-        blocks=[_inconsistent, _rosenbrock],
-        starts=[
+        [_inconsistent, _rosenbrock],
+        [
             torch.ones(4, dtype=torch.float64),
             torch.full((8,), -1.2, dtype=torch.float64),
         ],
-        device=torch_device,
+        torch_device,
     )
     optimizer, x, finals = problem.minimize_together(lr=1.0, max_iter=50, gradtol=1e-10)
     state = optimizer.state[x]
-
     assert state["stalled"].tolist() == [True, False]
-    # a failing segment costs a full backtracking sweep (~20 evals); once retired
-    # the per-iteration cost is the healthy segment's alone
     assert state["func_evals"] < 4 * state["n_iter"], state["func_evals"]
-    # and the healthy segment still reaches the minimum it reaches alone
     alone = problem.minimize_alone(lr=1.0, max_iter=50, gradtol=1e-10)
     torch.testing.assert_close(finals[1], alone[1], rtol=1e-8, atol=1e-9)
 
 
 def test_gradtol_uses_gradient_magnitude(torch_device):
     """A large negative gradient component must not read as converged."""
-    # minimum at x = 10, so the gradient at the start is large and negative
     start = torch.zeros(4, dtype=torch.float64, device=torch_device)
-
-    def run(**kwargs):
+    seg_ids = torch.zeros(4, dtype=torch.int64, device=torch_device)
+    for kw in ({}, {"segment_ids": seg_ids}):
         x = torch.nn.Parameter(start.clone())
-        optimizer = LBFGS_Armijo([x], lr=1.0, max_iter=50, gradtol=1.0, **kwargs)
+        opt = LBFGS_Armijo([x], lr=1.0, max_iter=50, gradtol=1.0, **kw)
 
-        def closure():
-            optimizer.zero_grad()
+        def closure(opt=opt, x=x):
+            opt.zero_grad()
             E = ((x - 10.0) ** 2).sum()
             E.backward()
             return E
 
-        optimizer.step(closure)
-        return x.detach().clone()
-
-    segment_ids = torch.zeros(4, dtype=torch.int64, device=torch_device)
-    for minimized in (run(), run(segment_ids=segment_ids)):
+        opt.step(closure)
         torch.testing.assert_close(
-            minimized, torch.full_like(minimized, 10.0), rtol=1e-6, atol=1e-6
+            x.detach(), torch.full_like(x, 10.0), rtol=1e-6, atol=1e-6
         )
 
 
-def test_stack_size_does_not_change_a_block(torch_device):
-    """One block alone must follow the path it follows in a stack.
-
-    Everything the optimizer decides -- step size, history, convergence -- has
-    to be per segment for this to hold, including when there is only one. Not
-    bit-identical: batched reductions tile differently for one segment than for
-    four, and a rosenbrock valley amplifies the last bits.
-    """
-    start = torch.full((8,), -1.2, dtype=torch.float64, device=torch_device)
+def test_stack_composition_does_not_change_a_block(torch_device):
+    """One block alone matches both identical copies and mixed stacks."""
     kwargs = dict(lr=1.0, max_iter=60, gradtol=1e-10)
+    start = torch.full((8,), -1.2, dtype=torch.float64)
 
-    def run(n_copies):
-        problem = BlockProblem(
-            blocks=[_rosenbrock] * n_copies,
-            starts=[start.clone() for _ in range(n_copies)],
-            device=torch_device,
-        )
-        return problem.minimize_together(**kwargs)[2]
-
-    alone = run(1)[0]
-    for i, in_stack in enumerate(run(4)):
+    alone = BlockProblem(
+        [_rosenbrock], [start.clone()], torch_device
+    ).minimize_together(**kwargs)[2][0]
+    copies = BlockProblem(
+        [_rosenbrock] * 4, [start.clone() for _ in range(4)], torch_device
+    ).minimize_together(**kwargs)[2]
+    for i, in_stack in enumerate(copies):
         torch.testing.assert_close(
             in_stack, alone, rtol=1e-8, atol=1e-9, msg=f"copy {i}"
         )
 
-
-def test_mixed_stack_does_not_change_a_block(torch_device):
-    """Nor may the *other* blocks in the stack change where a block lands."""
-    kwargs = dict(lr=1.0, max_iter=60, gradtol=1e-10)
-    start = torch.full((8,), -1.2, dtype=torch.float64, device=torch_device)
-
-    alone = BlockProblem([_rosenbrock], [start.clone()], torch_device)
     mixed = BlockProblem(
         [_quadratic(0.0, scale=1.0e4, offset=1.0e8), _rosenbrock],
         [torch.ones(6, dtype=torch.float64), start.clone()],
         torch_device,
-    )
-    torch.testing.assert_close(
-        mixed.minimize_together(**kwargs)[2][1],
-        alone.minimize_together(**kwargs)[2][0],
-        rtol=1e-8,
-        atol=1e-9,
-    )
+    ).minimize_together(**kwargs)[2][1]
+    torch.testing.assert_close(mixed, alone, rtol=1e-8, atol=1e-9)
 
 
 @requires_cuda
@@ -542,8 +451,6 @@ def test_device_polling_preserves_segment_state(fixed_iterations):
 
 def test_segmented_lbfgs_subnormal_rtol_zero_converges(torch_device):
     """With atol=0.0 and rtol=0.0, FP32 subnormal losses (1e-40) do not prematurely stop."""
-    import types
-
     p = torch.nn.Parameter(torch.zeros((1,), device=torch_device, dtype=torch.float32))
     opt = LBFGS_Armijo([p], rtol=0.0, atol=0.0, gradtol=None, patience=1)
     smallest = float(
@@ -552,7 +459,7 @@ def test_segmented_lbfgs_subnormal_rtol_zero_converges(torch_device):
             torch.tensor(1.0, dtype=torch.float32),
         ).item()
     )
-    ctx = types.SimpleNamespace(
+    ctx = SimpleNamespace(
         loss_vec=torch.tensor([1.0e-40], device=torch_device, dtype=torch.float32),
         prev_loss_vec=torch.tensor(
             [1.0e-40 + smallest], device=torch_device, dtype=torch.float32
@@ -570,7 +477,6 @@ def test_segmented_lbfgs_subnormal_rtol_zero_converges(torch_device):
     opt._update_convergence(ctx)
     assert not bool(ctx.converged.item())
 
-    # End-to-end optimization starting at subnormal loss x^2 = 1e-40 with atol=0.0, rtol=0.0.
     x = torch.nn.Parameter(
         torch.tensor([1.0e-20], device=torch_device, dtype=torch.float32)
     )

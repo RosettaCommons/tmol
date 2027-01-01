@@ -1,14 +1,10 @@
-"""Left-align selected entries in each row and pad unused slots with -1.
-
-For example, the mask [[0, 1, 0, 1], [1, 1, 0, 1]] selects column indices
-[[1, 3, -1], [0, 1, 3]]. A destination mask can place those entries elsewhere.
-"""
+"""Left-align selected entries in each row and pad unused slots with -1."""
 
 import torch
 
-from tmol_core.array import condense_indices as _condense_numpy_inds  # noqa: F401
 from tmol.types._functional import _validate_args
 from tmol.types._torch import Tensor
+from tmol_core.array import condense_indices as _condense_numpy_inds  # noqa: F401
 
 
 def _condensed_mask(selection, device):
@@ -26,7 +22,7 @@ def _condense_torch_inds(selection: Tensor[bool][:, :], device: torch.device):
 
 
 def _fill_selected(values, mask, default_fill):
-    """Write the selected values into true slots in row-major order."""
+    """Write selected values into true slots in row-major order."""
     result = values.new_full((*mask.shape, *values.shape[1:]), default_fill)
     result[mask] = values
     return result
@@ -36,7 +32,6 @@ def _fill_selected(values, mask, default_fill):
 def _take_values_w_sentineled_index(
     value_tensor, sentineled_index_tensor: Tensor[torch.int64][:, :], default_fill=-1
 ):
-    """Gather a vector at each non-sentinel index, keeping the index shape."""
     assert value_tensor.ndim == 1
     valid = sentineled_index_tensor != -1
     return _fill_selected(
@@ -51,18 +46,14 @@ def _take_values_w_sentineled_index_and_dest(
     sentineled_dest_tensor,
     default_fill=-1,
 ):
-    """Gather non-sentinel indices into the destination's non-sentinel slots."""
     assert value_tensor.ndim == 1 and sentineled_dest_tensor.ndim == 2
-    indices = sentineled_index_tensor[sentineled_index_tensor != -1]
-    return _fill_selected(
-        value_tensor[indices], sentineled_dest_tensor != -1, default_fill
-    )
+    idx = sentineled_index_tensor[sentineled_index_tensor != -1]
+    return _fill_selected(value_tensor[idx], sentineled_dest_tensor != -1, default_fill)
 
 
 def _take_values_w_sentineled_dest(
     value_tensor, values_to_take, sentineled_dest_tensor, default_fill=-1
 ):
-    """Place the masked subset into the destination's non-sentinel slots."""
     assert value_tensor.shape == values_to_take.shape
     return _fill_selected(
         value_tensor[values_to_take], sentineled_dest_tensor != -1, default_fill
@@ -70,13 +61,9 @@ def _take_values_w_sentineled_dest(
 
 
 def _condense_subset(values, values_to_keep, default_fill=-1):
-    """Left-align the selected vectors of a [stack, entry, channel] tensor."""
     assert values.ndim == 3 and values.shape[:2] == values_to_keep.shape
-    return _fill_selected(
-        values[values_to_keep],
-        _condensed_mask(values_to_keep, values.device),
-        default_fill,
-    )
+    mask = _condensed_mask(values_to_keep, values.device)
+    return _fill_selected(values[values_to_keep], mask, default_fill)
 
 
 @_validate_args
@@ -86,7 +73,6 @@ def _take_condensed_3d_subset(
     condensed_dst_inds: Tensor[torch.int64][:, 2],
     default_fill=-1,
 ):
-    """Gather vectors with reusable source indices and (row, column) destinations."""
     assert values.ndim == 3
     keep = condensed_inds_to_keep
     rows, cols = condensed_dst_inds.unbind(1)

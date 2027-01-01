@@ -25,17 +25,6 @@ _CI_CIF_CODES = [
 ]
 
 
-@pytest.mark.parametrize("pdb_code", _CI_CIF_CODES)
-def test_load_score_roundtrip_cif(api, device, build_pose, pdb_code, tmp_path):
-    """Load a local CIF, build a pose, score and re-export the first model."""
-    atoms = load_structure("cif", f"{pdb_code}.cif")
-    pose = build_pose(atoms[0] if isinstance(atoms, struc.AtomArrayStack) else atoms)
-    sfxn = api.beta2016_score_function(device=device)
-    scorer = sfxn.render_whole_pose_scoring_module(pose)
-    assert np.isfinite(to_numpy(scorer.unweighted_scores(pose.coords))).all()
-    api.file_from_pose_stack(pose, tmp_path / f"{pdb_code}_roundtrip.cif")
-
-
 def _write_cif(atoms, tmp_path):
     cif = CIFFile()
     set_structure(cif, atoms)
@@ -44,13 +33,29 @@ def _write_cif(atoms, tmp_path):
     return path
 
 
+def _energy(score, pose):
+    assert np.isfinite(real_coords(pose)).all()
+    return to_numpy(score.render_whole_pose_scoring_module(pose)(pose.coords)).sum()
+
+
+@pytest.mark.parametrize("pdb_code", _CI_CIF_CODES)
+def test_load_score_roundtrip_cif(api, device, build_pose, pdb_code, tmp_path):
+    """Load a local CIF, build a pose, score and re-export the first model."""
+    atoms = load_structure("cif", f"{pdb_code}.cif")
+    pose = build_pose(atoms[0] if isinstance(atoms, struc.AtomArrayStack) else atoms)
+    scorer = api.beta2016_score_function(
+        device=device
+    ).render_whole_pose_scoring_module(pose)
+    assert np.isfinite(to_numpy(scorer.unweighted_scores(pose.coords))).all()
+    api.file_from_pose_stack(pose, tmp_path / f"{pdb_code}_roundtrip.cif")
+
+
 @pytest.mark.parametrize("hydrogen_offset", [0.0, 0.173])
 def test_default_cif_roundtrip_preserves_authored_hydrogens_and_score(
     api, backend, device, build_pose, biotite_1ubq, tmp_path, hydrogen_offset
 ):
     starts = struc.get_residue_starts(biotite_1ubq)
-    initial = build_pose(biotite_1ubq[: starts[3]])
-    authored = api.atom_array_from_pose_stack(initial)
+    authored = api.atom_array_from_pose_stack(build_pose(biotite_1ubq[: starts[3]]))
     hydrogens = authored.element == "H"
     assert hydrogens.any()
     authored.coord[hydrogens] += np.array(
@@ -67,10 +72,12 @@ def test_default_cif_roundtrip_preserves_authored_hydrogens_and_score(
     parsed = atom_array_from_file(path)
     after = api.pose_stack_from_file(path, device=device, optimize_hydrogens=False)
     after_array = api.atom_array_from_pose_stack(after)
-
-    np.testing.assert_array_equal(parsed.atom_name, before_array.atom_name)
-    np.testing.assert_array_equal(after_array.atom_name, before_array.atom_name)
-    np.testing.assert_array_equal(after_array.element, before_array.element)
+    for got, want in (
+        (parsed.atom_name, before_array.atom_name),
+        (after_array.atom_name, before_array.atom_name),
+        (after_array.element, before_array.element),
+    ):
+        np.testing.assert_array_equal(got, want)
     np.testing.assert_allclose(after_array.coord, before_array.coord, atol=5e-4)
     np.testing.assert_allclose(
         to_numpy(after.coords),
@@ -98,27 +105,25 @@ def test_default_cif_roundtrip_preserves_histidine_tautomer_hydrogen(
     from biotite.structure import info
 
     authored = info.residue("HIS")
-    authored.chain_id[:] = "A"
-    authored.res_id[:] = 1
+    authored.chain_id[:], authored.res_id[:] = "A", 1
     authored = authored[authored.atom_name != "HE2"]
     hd1 = authored.atom_name == "HD1"
     assert hd1.sum() == 1
     authored.coord[hd1] += np.array([0.173, -0.119, 0.087])
     authored.coord[:] = np.round(authored.coord, 3)
 
-    before = build_pose(authored)
-    before_array = api.atom_array_from_pose_stack(before)
-    assert "HD1" in before_array.atom_name
-    assert "HE2" not in before_array.atom_name
+    before_array = api.atom_array_from_pose_stack(build_pose(authored))
+    assert "HD1" in before_array.atom_name and "HE2" not in before_array.atom_name
     np.testing.assert_array_equal(
         before_array.coord[before_array.atom_name == "HD1"], authored.coord[hd1]
     )
 
-    path = _write_cif(before_array, tmp_path)
-    after = api.pose_stack_from_file(path, device=device, optimize_hydrogens=False)
-    after_array = api.atom_array_from_pose_stack(after)
-    assert "HD1" in after_array.atom_name
-    assert "HE2" not in after_array.atom_name
+    after_array = api.atom_array_from_pose_stack(
+        api.pose_stack_from_file(
+            _write_cif(before_array, tmp_path), device=device, optimize_hydrogens=False
+        )
+    )
+    assert "HD1" in after_array.atom_name and "HE2" not in after_array.atom_name
     np.testing.assert_allclose(
         after_array.coord[after_array.atom_name == "HD1"],
         before_array.coord[before_array.atom_name == "HD1"],
@@ -139,14 +144,13 @@ def test_an_excised_residue_leaves_the_others_their_residue_metadata(
 ):
     """Residue annotations and metal origins move with the surviving residues."""
     structure = atom_array_from_file(data_path(*path))
-    # The bonded ACE cap requires ligand preparation.
     structure = structure[~np.isin(structure.res_name, ("HOH", "ACE"))]
     context = build_context(structure)
     fields = backend.canonical_form(
         structure, canonical_ordering=context.canonical_ordering
     )
     fields["res_types"][0, 5] = -1
-    fields.pop("res_name", None)  # derive names from the edited residue types
+    fields.pop("res_name", None)
     bonds = to_numpy(fields["covalent_bonds"])
     fields["covalent_bonds"] = backend.array(bonds[(bonds[:, [1, 3]] != 5).all(1)])
     info = backend.canonical_pose(fields, context).pdb_info
@@ -164,13 +168,14 @@ def test_an_excised_residue_leaves_the_others_their_residue_metadata(
 
 
 def test_return_block_has_missing_atoms_is_honoured(biotite_1ubq, build_pose):
-    pose, extra = build_pose(biotite_1ubq, return_block_has_missing_atoms=True)
+    pose_flag, extra = build_pose(biotite_1ubq, return_block_has_missing_atoms=True)
     assert list(extra) == ["block_has_missing_atoms"]
     missing = extra["block_has_missing_atoms"]
-    assert missing.shape == pose.block_type_ind.shape
-    assert missing.device == pose.device
-    alone = build_pose(biotite_1ubq, return_block_has_missing_atoms=False)
-    assert isinstance(alone, type(pose))
+    assert missing.shape == pose_flag.block_type_ind.shape
+    assert missing.device == pose_flag.device
+    assert isinstance(
+        build_pose(biotite_1ubq, return_block_has_missing_atoms=False), type(pose_flag)
+    )
 
 
 def test_build_flips_and_maps_atoms(biotite_1ubq, backend, build_pose, build_context):
@@ -189,15 +194,13 @@ def test_build_flips_and_maps_atoms(biotite_1ubq, backend, build_pose, build_con
             packer_seed=0,
         )
         assert block_type_names(pose)[67] == ("HIS" if optimize else "HIS_D")
-        # Follow each input atom through the change of histidine tautomer.
         can = tuple(to_numpy(details["can_atom_mapping"]).T)
         ps = tuple(to_numpy(details["ps_atom_mapping"]).T)
         np.testing.assert_array_equal(can[0], ps[0])
         assert pose.coords.device == backend.device
         if backend.framework == "torch":
             assert fields["coords"].device == pose.device
-        source = to_numpy(fields["coords"])[can]
-        target = to_numpy(pose.coords)[ps]
+        source, target = to_numpy(fields["coords"])[can], to_numpy(pose.coords)[ps]
         types = to_numpy(pose.block_type_ind)[can[:2]]
         atoms = ps[1] - to_numpy(pose.block_coord_offset)[can[:2]]
         pbt = pose.packed_block_types
@@ -211,13 +214,9 @@ def test_build_flips_and_maps_atoms(biotite_1ubq, backend, build_pose, build_con
         kept = heavy & ~nhq & np.isfinite(source).all(-1)
         assert kept.any()
         np.testing.assert_array_equal(target[kept], source[kept], strict=True)
-        moved = np.linalg.norm(target - source, axis=-1) > 0.5
-        assert (heavy & moved).any() == optimize
-
-
-def _energy(score, pose):
-    assert np.isfinite(real_coords(pose)).all()
-    return to_numpy(score.render_whole_pose_scoring_module(pose)(pose.coords)).sum()
+        assert (heavy & (np.linalg.norm(target - source, axis=-1) > 0.5)).any() == (
+            optimize
+        )
 
 
 def test_loader_minimizes_optimized_hydrogens_on_request(api, biotite_1ubq, device):
@@ -234,7 +233,6 @@ def test_loader_optimizes_input_hydrogens_as_master(
 ):
     from tmol_core.pack.input_completion import prepare_input_completion_task
 
-    # Compare the loader with an explicit optH pack scored with the full beta2016.
     given = build_pose(biotite_1ubq)
     score = api.beta2016_score_function(device=device)
     task = prepare_input_completion_task(
@@ -251,15 +249,13 @@ def test_loader_optimizes_input_hydrogens_as_master(
     backend.assert_close(loaded.coords[real], packed.coords[real], atol=1e-3)
     hydrogen = hydrogen_mask(given)
     shift = np.linalg.norm(real_coords(loaded) - real_coords(given), axis=-1)
-    assert (shift[hydrogen] > 0.1).any()
-    assert (shift[~hydrogen] > 0.5).any()
+    assert (shift[hydrogen] > 0.1).any() and (shift[~hydrogen] > 0.5).any()
     assert _energy(score, loaded) < _energy(score, given)
 
 
 def test_file_load_raises_on_missing_heavy_atoms_only_for_backprop(
     biotite_1ubq, api, device
 ):
-    # Only the packer can rebuild the distal atoms of Gln2.
     structure = biotite_1ubq[
         ~(
             (biotite_1ubq.res_id == 2)
@@ -282,14 +278,11 @@ def test_canonical_form_from_biotite_smoke(biotite_1r21, backend):
 def test_direct_canonical_reader_keeps_incomplete_primary_alternate(api):
     """Direct mapping accepts incomplete backbones without changing the source."""
     atoms = struc.AtomArray(2)
-    atoms.res_name[:] = "ALA"
-    atoms.atom_name[:] = " CA "
-    atoms.element[:] = "C"
+    atoms.res_name[:], atoms.atom_name[:], atoms.element[:] = "ALA", " CA ", "C"
     atoms.coord[:] = [[1, 2, 3], [4, 5, 6]]
     atoms.set_annotation("altloc_id", np.array(["A", "B"]))
     fields = api.io.canonical_form_from_biotite(struc.stack([atoms, atoms]))
-    assert fields["res_types"].shape == (2, 1)
-    assert fields["res_num"].dtype == np.int32
+    assert fields["res_types"].shape == (2, 1) and fields["res_num"].dtype == np.int32
     assert fields["atom_b_factor"] is fields["atom_occupancy"] is None
     np.testing.assert_array_equal(
         fields["coords"][fields["atom_is_present"]], [[1, 2, 3], [1, 2, 3]]
@@ -302,10 +295,10 @@ def test_direct_canonical_reader_keeps_incomplete_primary_alternate(api):
 
 @pytest.mark.jax_only
 def test_canonical_reader_rejects_residue_number_overflow(api, biotite_1ubq):
-    atoms = biotite_1ubq[biotite_1ubq.res_id == 1]
-    atoms.res_id[:] = 2**31
+    overflow = biotite_1ubq[biotite_1ubq.res_id == 1]
+    overflow.res_id[:] = 2**31
     with pytest.raises(ValueError, match="residue numbers must fit in int32"):
-        api.io.canonical_form_from_biotite(atoms)
+        api.io.canonical_form_from_biotite(overflow)
 
 
 def test_canonical_form_multipose_metadata_propagation(
@@ -318,8 +311,7 @@ def test_canonical_form_multipose_metadata_propagation(
     depth = biotite_1r21.stack_depth()
     for name in ("atom_b_factor", "atom_occupancy"):
         values = fields[name]
-        assert values is not None
-        assert values.shape[0] == depth
+        assert values is not None and values.shape[0] == depth
         assert float(values[1].sum()) > 0.0
 
     fields["res_ins_codes"][:, 0] = "A"
@@ -333,8 +325,9 @@ def test_canonical_form_multipose_metadata_propagation(
         fields["coords"] = backend.array(fields["coords"])
     restored = atom_array_from_canonical_fields(fields, co)
     assert restored.stack_depth() == depth
-    assert set(restored.chain_id) == {"long_author_chain"}
-    assert restored.ins_code[0] == "A"
+    assert (
+        set(restored.chain_id) == {"long_author_chain"} and restored.ins_code[0] == "A"
+    )
     missing_row = np.flatnonzero(
         (restored.res_id == restored.res_id[0]) & (restored.atom_name == "CB")
     )[0]
@@ -351,7 +344,6 @@ def test_canonical_form_multipose_metadata_propagation(
     else:
         np.testing.assert_array_equal(canonical["coords"], coords, strict=True)
 
-    # AtomArrayStack shares annotations across all models.
     for name in ("atom_b_factor", "atom_occupancy"):
         changed = fields[name].copy()
         changed[1, 0, 0] += 1
@@ -360,8 +352,9 @@ def test_canonical_form_multipose_metadata_propagation(
     empty = dict(fields, coords=backend.array(np.full_like(coords, np.nan)))
     empty_array = atom_array_from_canonical_fields(empty, co)
     assert empty_array.array_length() == 0
-    empty_canonical = backend.canonical_form(empty_array, canonical_ordering=co)
-    assert empty_canonical["res_types"].shape == (depth, 0)
+    assert backend.canonical_form(empty_array, canonical_ordering=co)[
+        "res_types"
+    ].shape == (depth, 0)
 
 
 @pytest.mark.parametrize("n_models", [1, 3, 23])
@@ -385,18 +378,45 @@ def test_pose_stack_from_and_to_biotite_multiple_poses(
     assert_finite_score(backend, pose)
 
 
-def test_pose_stack_from_biotite_1ubq_err_smoke(build_pose, biotite_1ubq_err):
-    # The input contains a residue with an unrecognized name.
-    starts = struc.get_residue_starts(biotite_1ubq_err)
-    build_pose(biotite_1ubq_err[starts[-5] : starts[-1]])
-
-
-def test_pose_stack_from_biotite_1ubq_cif_smoke(build_pose, biotite_1ubq_cif):
-    build_pose(biotite_1ubq_cif)
-
-
-def test_pose_stack_from_and_to_biotite_1ubq_smoke(api, build_pose, biotite_1ubq):
-    api.atom_array_from_pose_stack(build_pose(biotite_1ubq))
+@pytest.mark.parametrize(
+    "fixture, model, slice_range, export",
+    [
+        ("biotite_1ubq_err", None, (-5, -1), False),
+        ("biotite_1ubq_cif", None, None, False),
+        ("biotite_1ubq", None, None, True),
+        ("biotite_1ubq", None, (None, 30), False),
+        ("biotite_1r21", 0, (None, 3), False),
+        ("biotite_1r21", 0, (-5, -1), False),
+        ("biotite_1r21", 0, (52, 55), False),
+        ("biotite_1bl8", None, None, True),
+        ("biotite_1bl8", None, (None, 6), True),
+    ],
+    ids=[
+        "1ubq_err",
+        "1ubq_cif",
+        "1ubq_roundtrip",
+        "1ubq_slice",
+        "1r21_nterm",
+        "1r21_cterm",
+        "1r21_his_d",
+        "1bl8_missing_sc",
+        "1bl8_single_sc",
+    ],
+)
+def test_pose_stack_from_biotite_smoke_variants(
+    request, api, build_pose, fixture, model, slice_range, export
+):
+    atoms = request.getfixturevalue(fixture)
+    if slice_range is not None:
+        starts = struc.get_residue_starts(atoms)
+        lo, hi = slice_range
+        sl = slice(
+            None if lo is None else starts[lo], None if hi is None else starts[hi]
+        )
+        atoms = atoms[sl] if model is None else atoms[model, sl]
+    pose = build_pose(atoms)
+    if export:
+        api.atom_array_from_pose_stack(pose)
 
 
 def test_pose_stack_from_and_to_biotite_1ubq_defaults_absent_metadata(
@@ -415,54 +435,20 @@ def test_pose_stack_from_and_to_biotite_1ubq_keeps_explicit_occupancy(
     biotite_1ubq.occupancy[:] = 0.5
     biotite_1ubq.occupancy[biotite_1ubq.res_id == 1] = 0.0
     restored = api.atom_array_from_pose_stack(build_pose(biotite_1ubq))
-    heavy = restored.element != "H"
-    first = restored.res_id == 1
+    heavy, first = restored.element != "H", restored.res_id == 1
     np.testing.assert_array_equal(restored.occupancy[heavy & first], 0.0)
     np.testing.assert_array_equal(restored.occupancy[heavy & ~first], 0.5)
 
 
-def test_pose_stack_from_biotite_1ubq_slice_smoke(build_pose, biotite_1ubq):
-    starts = struc.get_residue_starts(biotite_1ubq)
-    build_pose(biotite_1ubq[: starts[30]])
-
-
-def test_pose_stack_from_biotite_n_term_smoke(build_pose, biotite_1r21):
-    starts = struc.get_residue_starts(biotite_1r21)
-    build_pose(biotite_1r21[0, : starts[3]])
-
-
-def test_pose_stack_from_biotite_c_term_smoke(build_pose, biotite_1r21):
-    starts = struc.get_residue_starts(biotite_1r21)
-    build_pose(biotite_1r21[0, starts[-5] : starts[-1]])
-
-
-def test_pose_stack_from_biotite_his_d_smoke(build_pose, biotite_1r21):
-    starts = struc.get_residue_starts(biotite_1r21)
-    build_pose(biotite_1r21[0, starts[52] : starts[55]])
-
-
-def test_pose_stack_from_biotite_missing_sidechain_smoke(api, build_pose, biotite_1bl8):
-    api.atom_array_from_pose_stack(build_pose(biotite_1bl8))
-
-
-def test_pose_stack_from_biotite_missing_single_sidechain_smoke(
-    api, build_pose, biotite_1bl8
-):
-    starts = struc.get_residue_starts(biotite_1bl8)
-    api.atom_array_from_pose_stack(build_pose(biotite_1bl8[: starts[6]]))
-
-
 def test_ligand_build_from_mol2_bond_orders(build_pose, default_database):
     """The mol2 carboxylate bond orders must not produce hydroxyl hydrogens."""
-    mol2_path = data_path("protein_ligand_test", "ace.lig.mol2")
     atoms = nonstandard_residue_info_from_mol2(
-        str(mol2_path), res_name="LG1"
+        str(data_path("protein_ligand_test", "ace.lig.mol2")), res_name="LG1"
     ).atom_array
     pose, context = build_pose(
         atoms, prepare_ligands=True, param_db=default_database, return_context=True
     )
     assert np.isfinite(to_numpy(pose.coords)[to_numpy(pose.real_atoms)]).all()
-
     chem = context.parameter_database.chemical
     lg1 = next(rt for rt in chem.residues if rt.name == "LG1")
     element = {at.name: at.element for at in chem.atom_types}
@@ -476,11 +462,9 @@ def test_a_capped_peptide_builds_a_pose_stack(stem, build_pose, default_database
     """A terminal cap is a whole residue type with no terminus patch."""
     structure = atom_array_from_file(data_path("ncaa_fixtures", f"{stem}.cif"))
     pose = build_pose(structure, prepare_ligands=True, param_db=default_database)
-    assert pose.n_poses == 1
-    assert int(pose.max_n_blocks) == 3
+    assert pose.n_poses == 1 and int(pose.max_n_blocks) == 3
     names = [name for name in block_type_names(pose) if name is not None]
-    assert names[0] == "ACE"
-    assert names[-1] == ("NME" if stem.endswith("nme") else "NH2")
+    assert names[0] == "ACE" and names[-1] == ("NME" if stem.endswith("nme") else "NH2")
 
 
 def test_an_amide_cap_places_its_hydrogens_in_the_amide_plane(
@@ -501,13 +485,10 @@ def test_an_amide_cap_places_its_hydrogens_in_the_amide_plane(
     last = max(arr.res_id)
     N, H1, H2 = (coord(last, n) for n in ("N", "H1", "H2"))
     C, CA = (coord(last - 1, n) for n in ("C", "CA"))
-
     assert np.linalg.norm(N - H1) == pytest.approx(1.02, abs=0.05)
     assert np.linalg.norm(N - H2) == pytest.approx(1.02, abs=0.05)
     for a, b, c in ((H1, N, H2), (C, N, H1), (C, N, H2)):
         assert np.degrees(struc.angle(a, b, c)) == pytest.approx(120.0, abs=1.0)
-
-    # trans and cis to the partner's own substituent: what makes it planar
     assert abs(np.degrees(struc.dihedral(CA, C, N, H1))) == pytest.approx(
         180.0, abs=1.0
     )
@@ -546,8 +527,6 @@ def test_disulfide_input_authority_through_scoring(source, build_pose, backend):
         array.bonds = None
         array.coord[sulfur[1]] = array.coord[sulfur[0]] + [2.03, 0, 0]
     elif source == "conflict":
-        # 1Y1W declares CYS I:75–78 and I:78–103 simultaneously. Reject
-        # the shared SG before writing nonreciprocal connection tensors.
         third = first.copy()
         third.chain_id[:] = "C"
         third.coord += 30
@@ -572,8 +551,7 @@ def test_ligand_proton_chi_samples_build_finite_coords(api, device):
     lg1 = next(
         rt for rt in context.parameter_database.chemical.residues if rt.name == "LG1"
     )
-    assert lg1.torsions
-    assert lg1.chi_samples
+    assert lg1.torsions and lg1.chi_samples
     exported = api.atom_array_from_pose_stack(pose_stack, context.canonical_ordering)
     assert exported.element[exported.atom_name == "QZ"].tolist() == ["C"]
     rebuilt = api.pose_stack_from_atom_array(

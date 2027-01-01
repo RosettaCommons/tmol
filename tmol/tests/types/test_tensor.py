@@ -1,52 +1,15 @@
-import pytest
-
+import attr
 import numpy
+import pytest
 import torch
 
-import attr
-
-from tmol.types._tensor import TensorGroup
-from tmol.types._array import NDArray
-from tmol.types._torch import Tensor, _like_kwargs
 import tmol.types._tensor as tensor
 from tmol.tests import requires_cuda
-
-
-def test_attr_checking():
-    @attr.s(auto_attribs=True, frozen=True, slots=True)
-    class NoBroadcastShape(TensorGroup):
-        no_broadcast: NDArray[int][:]
-        broadcast: NDArray[int][..., 2]
-
-    @attr.s(auto_attribs=True, frozen=True, slots=True)
-    class NonFixedShape(TensorGroup):
-        non_fixed: NDArray[int][..., :]
-        broadcast: NDArray[int][..., 2]
-
-    # Safely initialize with manual input
-    inv = NoBroadcastShape(numpy.arange(10), numpy.arange(20).reshape(10, 2))
-
-    r = inv[:5]
-    numpy.testing.assert_allclose(r.no_broadcast, numpy.arange(5))
-    numpy.testing.assert_allclose(r.broadcast, numpy.arange(20).reshape(10, 2)[:5])
-
-    # Require broadcast shape for constructors
-    with pytest.raises(TypeError):
-        NoBroadcastShape.empty(5)
-
-    with pytest.raises(TypeError):
-        NonFixedShape.empty(5)
-
-    @attr.s(auto_attribs=True, frozen=True, slots=True)
-    class InvalidAttrType(TensorGroup):
-        array: NDArray[int][...]
-        other: str
-
-    # Detect attribute type errors on indexing
-    v = InvalidAttrType(numpy.arange(10), "arange")
-
-    with pytest.raises(TypeError):
-        v[:5]
+from tmol.types._array import Casting, NDArray
+from tmol.types._shape import Shape
+from tmol.types._tensor import TensorGroup
+from tmol.types._torch import Tensor, _like_kwargs
+from tmol.types._validators import _get_validator
 
 
 @attr.s(auto_attribs=True, frozen=True, slots=True)
@@ -62,29 +25,81 @@ class MultiGroup(TensorGroup):
     idx: Tensor[int][..., 2]
 
 
+@attr.s(auto_attribs=True, frozen=True)
+class _HetSubGroup(TensorGroup):
+    s: Tensor[torch.float32][..., 3, 3]
+
+
+@attr.s(auto_attribs=True, frozen=True)
+class _HetGroup(TensorGroup):
+    s: Tensor[torch.float32][..., 3]
+    d: Tensor[torch.float64][...]
+    sub: _HetSubGroup
+
+
+def _assert_multi_shapes(group, batch_shape):
+    assert group.g1.a.shape == batch_shape
+    assert group.g1.b.shape == (*batch_shape, 5)
+    assert group.g2.a.shape == batch_shape
+    assert group.g2.b.shape == (*batch_shape, 5)
+    assert group.idx.shape == (*batch_shape, 2)
+
+
+def _assert_het_kwargs(group, s_kw, d_kw, sub_kw):
+    assert _like_kwargs(group.s) == s_kw
+    assert _like_kwargs(group.d) == d_kw
+    assert _like_kwargs(group.sub.s) == sub_kw
+
+
+def _like(dtype, device):
+    return dict(dtype=dtype, layout=torch.strided, device=device)
+
+
+def test_attr_checking():
+    @attr.s(auto_attribs=True, frozen=True, slots=True)
+    class NoBroadcastShape(TensorGroup):
+        no_broadcast: NDArray[int][:]
+        broadcast: NDArray[int][..., 2]
+
+    @attr.s(auto_attribs=True, frozen=True, slots=True)
+    class NonFixedShape(TensorGroup):
+        non_fixed: NDArray[int][..., :]
+        broadcast: NDArray[int][..., 2]
+
+    # Safely initialize with manual input
+    inv = NoBroadcastShape(numpy.arange(10), numpy.arange(20).reshape(10, 2))
+    r = inv[:5]
+    numpy.testing.assert_allclose(r.no_broadcast, numpy.arange(5))
+    numpy.testing.assert_allclose(r.broadcast, numpy.arange(20).reshape(10, 2)[:5])
+
+    # Require broadcast shape for constructors
+    for cls in (NoBroadcastShape, NonFixedShape):
+        with pytest.raises(TypeError):
+            cls.empty(5)
+
+    @attr.s(auto_attribs=True, frozen=True, slots=True)
+    class InvalidAttrType(TensorGroup):
+        array: NDArray[int][...]
+        other: str
+
+    # Detect attribute type errors on indexing
+    v = InvalidAttrType(numpy.arange(10), "arange")
+    with pytest.raises(TypeError):
+        v[:5]
+
+
 def test_nested_group():
     s = MultiGroup.ones((3, 5))
-    assert s.g1.a.shape == (3, 5)
-    assert s.g1.b.shape == (3, 5, 5)
-    assert s.g2.a.shape == (3, 5)
-    assert s.g2.b.shape == (3, 5, 5)
-    assert s.idx.shape == (3, 5, 2)
-
-    assert s[0].g1.a.shape == (5,)
-    assert s[0].g1.b.shape == (5, 5)
-    assert s[0].g2.a.shape == (5,)
-    assert s[0].g2.b.shape == (5, 5)
-    assert s[0].idx.shape == (5, 2)
+    _assert_multi_shapes(s, (3, 5))
+    _assert_multi_shapes(s[0], (5,))
 
     sg = SubGroup.full((5), numpy.pi)
     numpy.testing.assert_allclose(sg.a, torch.full((5,), numpy.pi))
     numpy.testing.assert_allclose(sg.b, torch.full((5, 5), numpy.pi))
 
-    # FrozenInstance prevents direct assignment to members
+    # FrozenInstance prevents direct assignment to members; slice assignment updates them.
     with pytest.raises(attr.exceptions.FrozenInstanceError):
         s[0].g1 = sg
-
-    # Slice assignment updates member tensors
     s[0].g1[:] = sg
 
     numpy.testing.assert_allclose(s.g1.a[0], torch.full((5,), numpy.pi))
@@ -94,47 +109,13 @@ def test_nested_group():
 
 
 def test_tensor_group_reshape():
-    # Test reshape operations over nested groups
     start = MultiGroup.full(10, numpy.pi)
+    _assert_multi_shapes(start, (10,))
 
-    assert start.g1.a.shape == (10,)
-    assert start.g1.b.shape == (10, 5)
-
-    assert start.g2.a.shape == (10,)
-    assert start.g2.b.shape == (10, 5)
-
-    assert start.idx.shape == (10, 2)
-
-    # Standard reshape, but with a list
     reshape = start.reshape((2, 5))
-
-    assert reshape.g1.a.shape == (2, 5)
-    assert reshape.g1.b.shape == (2, 5, 5)
-
-    assert reshape.g2.a.shape == (2, 5)
-    assert reshape.g2.b.shape == (2, 5, 5)
-
-    assert reshape.idx.shape == (2, 5, 2)
-
-    # Test args shape and implied dimension
-    rereshape = start.reshape(5, -1)
-    assert rereshape.g1.a.shape == (5, 2)
-    assert rereshape.g1.b.shape == (5, 2, 5)
-
-    assert rereshape.g2.a.shape == (5, 2)
-    assert rereshape.g2.b.shape == (5, 2, 5)
-
-    assert rereshape.idx.shape == (5, 2, 2)
-
-    # Test flatten to implied dimension
-    restore = reshape.reshape(-1)
-    assert restore.g1.a.shape == (10,)
-    assert restore.g1.b.shape == (10, 5)
-
-    assert restore.g2.a.shape == (10,)
-    assert restore.g2.b.shape == (10, 5)
-
-    assert restore.idx.shape == (10, 2)
+    _assert_multi_shapes(reshape, (2, 5))
+    _assert_multi_shapes(start.reshape(5, -1), (5, 2))
+    _assert_multi_shapes(reshape.reshape(-1), (10,))
 
 
 def test_tensor_group_invalid_reshape():
@@ -145,7 +126,6 @@ def test_tensor_group_invalid_reshape():
         c: Tensor[float][..., 2]
 
     inv = InvalidType(a=1, b=torch.empty(10), c=torch.empty((10, 2)))
-
     with pytest.raises(TypeError):
         inv.reshape((5, 2))
 
@@ -155,56 +135,30 @@ def test_tensor_group_invalid_reshape():
         valid_tensor.reshape(20)
 
 
-def test_tensorgroup_smoke():
+@pytest.mark.parametrize(
+    ("array_type", "backend"),
+    [(NDArray, numpy), (Tensor, torch)],
+    ids=["numpy", "torch"],
+)
+def test_tensorgroup_smoke(array_type, backend):
     @attr.s(auto_attribs=True, frozen=True, slots=True)
-    class NumpyTensorGroup(TensorGroup):
-        a: NDArray[float][...]
-        coord: NDArray[float][..., 3]
+    class SimpleGroup(TensorGroup):
+        a: array_type[float][...]
+        coord: array_type[float][..., 3]
 
-    val = NumpyTensorGroup.zeros((10,))
-    numpy.testing.assert_allclose(val.a, numpy.zeros(10))
-    numpy.testing.assert_allclose(val.coord, numpy.zeros((10, 3)))
+    for ctor, ref_fn, arg, extra in (
+        (SimpleGroup.zeros, backend.zeros, (10,) if backend is numpy else 10, ()),
+        (SimpleGroup.ones, backend.ones, 10, ()),
+        (SimpleGroup.full, backend.full, 10, (numpy.pi,)),
+    ):
+        val = ctor(arg, *extra)
+        numpy.testing.assert_allclose(val.a, ref_fn((10,), *extra))
+        numpy.testing.assert_allclose(val.coord, ref_fn((10, 3), *extra))
 
-    val = NumpyTensorGroup.ones(10)
-    numpy.testing.assert_allclose(val.a, numpy.ones(10))
-    numpy.testing.assert_allclose(val.coord, numpy.ones((10, 3)))
-
-    val = NumpyTensorGroup.full(10, numpy.pi)
-    numpy.testing.assert_allclose(val.a, numpy.full(10, numpy.pi))
-    numpy.testing.assert_allclose(val.coord, numpy.full((10, 3), numpy.pi))
-
-    val = NumpyTensorGroup.empty(10)
-    assert val.a.shape == (10,)
-    assert val.coord.shape == (10, 3)
-
-    val = NumpyTensorGroup.empty((10, 100))
-    assert val.a.shape == (10, 100)
-    assert val.coord.shape == (10, 100, 3)
-
-    @attr.s(auto_attribs=True, frozen=True, slots=True)
-    class TorchTensorGroup(TensorGroup):
-        a: Tensor[float][...]
-        coord: Tensor[float][..., 3]
-
-    val = TorchTensorGroup.zeros(10)
-    numpy.testing.assert_allclose(val.a, torch.zeros((10,)))
-    numpy.testing.assert_allclose(val.coord, torch.zeros((10, 3)))
-
-    val = TorchTensorGroup.ones(10)
-    numpy.testing.assert_allclose(val.a, torch.ones((10,)))
-    numpy.testing.assert_allclose(val.coord, torch.ones((10, 3)))
-
-    val = TorchTensorGroup.full(10, numpy.pi)
-    numpy.testing.assert_allclose(val.a, torch.full((10,), numpy.pi))
-    numpy.testing.assert_allclose(val.coord, torch.full((10, 3), numpy.pi))
-
-    val = TorchTensorGroup.empty(10)
-    assert val.a.shape == (10,)
-    assert val.coord.shape == (10, 3)
-
-    val = TorchTensorGroup.empty((10, 100))
-    assert val.a.shape == (10, 100)
-    assert val.coord.shape == (10, 100, 3)
+    for shape in ((10,), (10, 100)):
+        val = SimpleGroup.empty(shape[0] if len(shape) == 1 else shape)
+        assert val.a.shape == shape
+        assert val.coord.shape == (*shape, 3)
 
 
 def test_tensorgroup_cat():
@@ -218,149 +172,66 @@ def test_tensorgroup_cat():
         s: S
         foo: Tensor[int][..., 2]
 
-    m1 = M.full((3, 3), 1)
-    m2 = M.full((3, 7), 2)
+    m1, m2 = M.full((3, 3), 1), M.full((3, 7), 2)
+    for dim in (1, -1):
+        m3 = tensor._cat((m1, m2), dim=dim)
+        assert len(m3) == 3
+        assert m3.foo.shape == (3, 10, 2)
+        assert m3.s.shape == (3, 10)
+        numpy.testing.assert_array_equal(
+            m3.foo, numpy.concatenate((m1.foo, m2.foo), axis=1)
+        )
+        numpy.testing.assert_array_equal(
+            m3.s.a, numpy.concatenate((m1.s.a, m2.s.a), axis=1)
+        )
+        numpy.testing.assert_array_equal(
+            m3.s.b, numpy.concatenate((m1.s.b, m2.s.b), axis=1)
+        )
 
-    # Simple valid cat
-    m3 = tensor._cat((m1, m2), dim=1)
-
-    assert len(m3) == 3
-
-    assert m3.foo.shape == (3, 10, 2)
-    numpy.testing.assert_array_equal(
-        m3.foo, numpy.concatenate((m1.foo, m2.foo), axis=1)
-    )
-
-    assert m3.s.shape == (3, 10)
-    numpy.testing.assert_array_equal(
-        m3.s.a, numpy.concatenate((m1.s.a, m2.s.a), axis=1)
-    )
-    numpy.testing.assert_array_equal(
-        m3.s.b, numpy.concatenate((m1.s.b, m2.s.b), axis=1)
-    )
-
-    # Negative dimension spec
-    m3 = tensor._cat((m1, m2), dim=-1)
-
-    assert m3.foo.shape == (3, 10, 2)
-    numpy.testing.assert_array_equal(
-        m3.foo, numpy.concatenate((m1.foo, m2.foo), axis=1)
-    )
-
-    assert m3.s.shape == (3, 10)
-    numpy.testing.assert_array_equal(
-        m3.s.a, numpy.concatenate((m1.s.a, m2.s.a), axis=1)
-    )
-    numpy.testing.assert_array_equal(
-        m3.s.b, numpy.concatenate((m1.s.b, m2.s.b), axis=1)
-    )
-
-    # Invalid dimension, mismatch shape
-    with pytest.raises(RuntimeError):
-        tensor._cat((m1, m2))
-
-    # Invalid dimension, exeeds bounds
-    with pytest.raises(IndexError):
-        tensor._cat((m1, m2), dim=3)
-
-    with pytest.raises(ValueError):
-        tensor._cat((m1, m2), dim=-5)
+    for exc, kw in (
+        (RuntimeError, {}),
+        (IndexError, {"dim": 3}),
+        (ValueError, {"dim": -5}),
+    ):
+        with pytest.raises(exc):
+            tensor._cat((m1, m2), **kw)
 
 
 def test_tensorgroup_to_dtypes():
-    @attr.s(auto_attribs=True, frozen=True)
-    class STG(TensorGroup):
-        s: Tensor[torch.float][..., 3, 3]
+    cpu = torch.device("cpu")
+    cpu_f, cpu_d = _like(torch.float, cpu), _like(torch.double, cpu)
 
-    @attr.s(auto_attribs=True, frozen=True)
-    class TG(TensorGroup):
-        s: Tensor[torch.float][..., 3]
-        d: Tensor[torch.double][...]
-        sub: STG
+    cpu_het = _HetGroup.full(10, numpy.pi)
+    _assert_het_kwargs(cpu_het, cpu_f, cpu_d, cpu_f)
 
-    cpu_float = dict(
-        dtype=torch.float, layout=torch.strided, device=torch.device("cpu")
-    )
+    cpu_float = cpu_het.to(torch.float)
+    _assert_het_kwargs(cpu_float, cpu_f, cpu_f, cpu_f)
+    _assert_het_kwargs(cpu_het.to(torch.double), cpu_d, cpu_d, cpu_d)
 
-    cpu_double = dict(
-        dtype=torch.double, layout=torch.strided, device=torch.device("cpu")
-    )
-
-    cpu_het_group = TG.full(10, numpy.pi)
-    assert _like_kwargs(cpu_het_group.s) == cpu_float
-    assert _like_kwargs(cpu_het_group.d) == cpu_double
-    assert _like_kwargs(cpu_het_group.sub.s) == cpu_float
-
-    cpu_float_group = cpu_het_group.to(torch.float)
-    assert _like_kwargs(cpu_float_group.s) == cpu_float
-    assert _like_kwargs(cpu_float_group.d) == cpu_float
-    assert _like_kwargs(cpu_float_group.sub.s) == cpu_float
-
-    cpu_double_group = cpu_het_group.to(torch.double)
-    assert _like_kwargs(cpu_double_group.s) == cpu_double
-    assert _like_kwargs(cpu_double_group.d) == cpu_double
-    assert _like_kwargs(cpu_double_group.sub.s) == cpu_double
-
-    # Assert noop if not changes needed
-    assert cpu_het_group.to(torch.float) is not cpu_het_group
-    assert cpu_float_group.to(torch.float) is cpu_float_group
+    # Assert noop if no changes needed.
+    assert cpu_het.to(torch.float) is not cpu_het
+    assert cpu_float.to(torch.float) is cpu_float
 
 
 @requires_cuda
 def test_tensorgroup_to_device():
-    @attr.s(auto_attribs=True, frozen=True)
-    class STG(TensorGroup):
-        s: Tensor[torch.float32][..., 3, 3]
+    cpu = torch.device("cpu")
+    cuda = torch.device("cuda", torch.cuda.current_device())
+    cpu_f, cpu_d = _like(torch.float, cpu), _like(torch.double, cpu)
+    cuda_f, cuda_d = _like(torch.float, cuda), _like(torch.double, cuda)
 
-    @attr.s(auto_attribs=True, frozen=True)
-    class TG(TensorGroup):
-        s: Tensor[torch.float32][..., 3]
-        d: Tensor[torch.float64][...]
-        sub: STG
+    cpu_het = _HetGroup.full(10, numpy.pi)
+    _assert_het_kwargs(cpu_het, cpu_f, cpu_d, cpu_f)
 
-    cpu_float = dict(
-        dtype=torch.float, layout=torch.strided, device=torch.device("cpu")
-    )
-    cpu_double = dict(
-        dtype=torch.double, layout=torch.strided, device=torch.device("cpu")
-    )
-    cuda_float = dict(
-        dtype=torch.float,
-        layout=torch.strided,
-        device=torch.device("cuda", torch.cuda.current_device()),
-    )
-    cuda_double = dict(
-        dtype=torch.double,
-        layout=torch.strided,
-        device=torch.device("cuda", torch.cuda.current_device()),
-    )
+    cuda_het = cpu_het.to(torch.device("cuda"))
+    _assert_het_kwargs(cuda_het, cuda_f, cuda_d, cuda_f)
 
-    cpu_het_group = TG.full(10, numpy.pi)
-    assert _like_kwargs(cpu_het_group.s) == cpu_float
-    assert _like_kwargs(cpu_het_group.d) == cpu_double
-    assert _like_kwargs(cpu_het_group.sub.s) == cpu_float
-
-    cuda_het_group = cpu_het_group.to(torch.device("cuda"))
-    assert _like_kwargs(cuda_het_group.s) == cuda_float
-    assert _like_kwargs(cuda_het_group.d) == cuda_double
-    assert _like_kwargs(cuda_het_group.sub.s) == cuda_float
-
-    cuda_float_group = cpu_het_group.to(torch.device("cuda"), torch.float)
-    assert _like_kwargs(cuda_float_group.s) == cuda_float
-    assert _like_kwargs(cuda_float_group.d) == cuda_float
-    assert _like_kwargs(cuda_float_group.sub.s) == cuda_float
-
-    cuda_double_group = cuda_float_group.to(torch.double)
-    assert _like_kwargs(cuda_double_group.s) == cuda_double
-    assert _like_kwargs(cuda_double_group.d) == cuda_double
-    assert _like_kwargs(cuda_double_group.sub.s) == cuda_double
+    cuda_float = cpu_het.to(torch.device("cuda"), torch.float)
+    _assert_het_kwargs(cuda_float, cuda_f, cuda_f, cuda_f)
+    _assert_het_kwargs(cuda_float.to(torch.double), cuda_d, cuda_d, cuda_d)
 
 
 def test_tensor_subclass_overrides_and_cache_isolation():
-    from tmol.types._array import Casting
-    from tmol.types._shape import Shape
-    from tmol.types._validators import _get_validator
-
     class PositiveArray(NDArray[int][:]):
         @classmethod
         def validate(cls, value):
@@ -382,10 +253,9 @@ def test_tensor_subclass_overrides_and_cache_isolation():
     assert FixedTrailing.validate(z)
 
     # Cache keys distinguish dtype metadata, int vs float slices, and mutated casting.
-    dt_foo = numpy.dtype("i4", metadata={"unit": "foo"})
-    dt_bar = numpy.dtype("i4", metadata={"unit": "bar"})
-    assert NDArray[dt_foo].zeros(1).dtype.metadata == {"unit": "foo"}
-    assert NDArray[dt_bar].zeros(1).dtype.metadata == {"unit": "bar"}
+    for unit in ("foo", "bar"):
+        dt = numpy.dtype("i4", metadata={"unit": unit})
+        assert NDArray[dt].zeros(1).dtype.metadata == {"unit": unit}
 
     assert str(Tensor[torch.double][:, :3].shape) == "[:,3]"
     with pytest.raises(ValueError):

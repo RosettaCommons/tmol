@@ -1,5 +1,5 @@
-// Shared Torch tensor / TView helpers for unified Torch and Metal bridges.
 #pragma once
+// Shared Torch tensor / TView helpers for unified Torch and Metal bridges.
 
 #include <cstdint>
 #include <initializer_list>

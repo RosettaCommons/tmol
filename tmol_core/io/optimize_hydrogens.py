@@ -11,6 +11,10 @@ from tmol_core.runtime import to_numpy
 # refolding the unchanged atoms moves them by orders of magnitude less.
 MOVED_TOLERANCE = 1e-3
 
+# Bounded chunk size for coordinate displacement checks to keep temporary
+# allocations O(chunk) rather than O(n_atoms).
+_DISPLACEMENT_CHUNK = 8192
+
 # Stop after two consecutive steps that each improve the score by less than 0.05.
 PROTON_CHI_MIN_OPTIONS = {"atol": 0.05, "patience": 2}
 
@@ -26,13 +30,13 @@ def proton_chi_torsion_mask(active_block_types, max_n_torsions: int) -> np.ndarr
     return table
 
 
-def _pdb_block_label(pdb_info, pi: int, bi: int) -> str:
-    if pdb_info is None or pdb_info.residue_labels is None:
-        return ""
-    return (
-        f" chain={pdb_info.chain_labels[pi][bi]}"
-        f" resid={pdb_info.residue_labels[pi][bi]}"
+def _block_prefix(pi: int, bi: int, bt, pdb_info) -> str:
+    label = (
+        ""
+        if pdb_info is None or pdb_info.residue_labels is None
+        else f" chain={pdb_info.chain_labels[pi][bi]} resid={pdb_info.residue_labels[pi][bi]}"
     )
+    return f"pose={pi} block={bi} bt={bt.name}{label}"
 
 
 def format_missing_block_atoms(
@@ -49,8 +53,7 @@ def format_missing_block_atoms(
     bad = []
     for pi, bi in zip(*np.nonzero(block_has_missing_atoms)):
         pi, bi = int(pi), int(bi)
-        bt_ind = int(block_type_ind[pi, bi])
-        if bt_ind < 0:
+        if (bt_ind := int(block_type_ind[pi, bi])) < 0:
             continue
         bt = active_block_types[bt_ind]
         if skip_polymer and bt.properties.polymer.is_polymer:
@@ -58,8 +61,7 @@ def format_missing_block_atoms(
         start = int(block_coord_offset[pi, bi])
         missing = np.isnan(coords[pi, start : start + len(bt.atoms)]).any(axis=-1)
         names = [bt.atoms[a].name for a in np.flatnonzero(missing).tolist()]
-        label = _pdb_block_label(pdb_info, pi, bi)
-        bad.append(f"pose={pi} block={bi} bt={bt.name}{label} missing_atoms={names}")
+        bad.append(f"{_block_prefix(pi, bi, bt, pdb_info)} missing_atoms={names}")
     return bad
 
 
@@ -89,30 +91,28 @@ def format_missing_heavy_atoms_error(
     )
 
 
-def format_missing_heavy_atoms_for_pose(pose, block_has_missing_atoms) -> str:
-    """Format missing-heavy-atom diagnostics for a Torch or JAX PoseStack."""
-    return format_missing_heavy_atoms_error(
+def _missing_atom_inputs(pose, block_has_missing_atoms):
+    return (
         pose.packed_block_types.active_block_types,
         to_numpy(pose.block_type_ind),
         to_numpy(pose.block_coord_offset),
         to_numpy(pose.coords),
         to_numpy(block_has_missing_atoms),
-        pdb_info=getattr(pose, "pdb_info", None),
-    )
+    ), getattr(pose, "pdb_info", None)
+
+
+def format_missing_heavy_atoms_for_pose(pose, block_has_missing_atoms) -> str:
+    """Format missing-heavy-atom diagnostics for a Torch or JAX PoseStack."""
+    args, pdb_info = _missing_atom_inputs(pose, block_has_missing_atoms)
+    return format_missing_heavy_atoms_error(*args, pdb_info=pdb_info)
 
 
 def format_missing_ligand_atoms_error(pose, block_has_missing_atoms) -> str | None:
     """Return an error string if any non-polymer block has missing heavy atoms."""
-    bad = format_missing_block_atoms(
-        pose.packed_block_types.active_block_types,
-        to_numpy(pose.block_type_ind),
-        to_numpy(pose.block_coord_offset),
-        to_numpy(pose.coords),
-        to_numpy(block_has_missing_atoms),
-        pdb_info=getattr(pose, "pdb_info", None),
-        skip_polymer=True,
-    )
-    if not bad:
+    args, pdb_info = _missing_atom_inputs(pose, block_has_missing_atoms)
+    if not (
+        bad := format_missing_block_atoms(*args, pdb_info=pdb_info, skip_polymer=True)
+    ):
         return None
     return (
         "Ligand (non-polymer) block(s) have missing heavy atoms; "
@@ -124,19 +124,17 @@ def format_missing_ligand_atoms_error(pose, block_has_missing_atoms) -> str | No
 
 def format_nan_coords_error(pose, nan_atom_mask) -> str | None:
     """Return a descriptive error string for flagged NaN real atoms, or None."""
-    mask = to_numpy(nan_atom_mask)
-    if not mask.any():
+    if not (mask := to_numpy(nan_atom_mask)).any():
         return None
     active_block_types = pose.packed_block_types.active_block_types
     block_type_ind = to_numpy(pose.block_type_ind)
     block_coord_offset = to_numpy(pose.block_coord_offset)
-    pdb_info = getattr(pose, "pdb_info", None)
-    bad = []
+    pdb_info, bad = getattr(pose, "pdb_info", None), []
     for pi, at_idx in zip(*np.nonzero(mask)):
         pi, at_idx = int(pi), int(at_idx)
         valid_blocks = np.flatnonzero(block_type_ind[pi] >= 0)
         sel = np.flatnonzero(block_coord_offset[pi, valid_blocks] <= at_idx)
-        if sel.size == 0:
+        if not sel.size:
             continue
         bi = int(valid_blocks[sel[-1]])
         offset = at_idx - int(block_coord_offset[pi, bi])
@@ -144,9 +142,8 @@ def format_nan_coords_error(pose, nan_atom_mask) -> str | None:
         atom_name = (
             bt.atoms[offset].name if 0 <= offset < len(bt.atoms) else f"#{offset}"
         )
-        label = _pdb_block_label(pdb_info, pi, bi)
         bad.append(
-            f"pose={pi} block={bi} bt={bt.name}{label} atom={atom_name} "
+            f"{_block_prefix(pi, bi, bt, pdb_info)} atom={atom_name} "
             f"(global_atom_idx={at_idx})"
         )
     tail = f"\n  ... and {len(bad) - 20} more" if len(bad) > 20 else ""
@@ -161,10 +158,13 @@ def real_block_atoms(
     block_type_ind: np.ndarray, n_atoms_per_type: np.ndarray, max_n_atoms: int
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Return ``(pose, block, atom)`` index arrays for every real atom."""
-    safe = np.maximum(block_type_ind, 0)
-    n_atoms = np.where(block_type_ind >= 0, n_atoms_per_type[safe], 0)
-    real = np.arange(max_n_atoms) < n_atoms[..., None]
-    return tuple(x.astype(np.int64) for x in np.nonzero(real))
+    n_atoms = np.where(
+        block_type_ind >= 0, n_atoms_per_type[np.maximum(block_type_ind, 0)], 0
+    )
+    return tuple(
+        x.astype(np.int64)
+        for x in np.nonzero(np.arange(max_n_atoms) < n_atoms[..., None])
+    )
 
 
 def map_source_atoms_host(
@@ -178,13 +178,17 @@ def map_source_atoms_host(
 ) -> np.ndarray:
     """Map each real atom in a packed pose back to its source pose atom index (-1 if new)."""
     source = old_offsets[pose, block].astype(np.int64) + atom
-    retyped = (old_types != new_types)[pose, block]
-    for i in np.flatnonzero(retyped).tolist():
+    for i in np.flatnonzero((old_types != new_types)[pose, block]).tolist():
         p, b, a = int(pose[i]), int(block[i]), int(atom[i])
         name = active_block_types[int(new_types[p, b])].atoms[a].name
         old = active_block_types[int(old_types[p, b])].atom_to_idx.get(name)
         source[i] = -1 if old is None else int(old_offsets[p, b]) + old
     return source
+
+
+def _check_axis_bounds(arr, size):
+    if arr.size and (int(arr.min()) < -size or int(arr.max()) >= size):
+        raise IndexError(f"index out of bounds for axis with size {size}")
 
 
 def plan_optimized_leaf_dihedrals(
@@ -219,27 +223,47 @@ def plan_optimized_leaf_dihedrals(
             active_block_types, old_types, old_offsets, packed_types, pose, block, atom
         )
         has_source = source >= 0
-        ref_coords = np.full_like(packed_coords, np.nan)
-        ref_coords[pose[has_source], ind[has_source]] = old_coords[
-            pose[has_source], source[has_source]
-        ]
     else:
-        source, has_source, ref_coords = ind, np.ones_like(ind, dtype=bool), old_coords
+        source, has_source = ind, np.ones(len(ind), dtype=bool)
 
-    disp = np.linalg.norm(packed_coords[pose, ind] - ref_coords[pose, ind], axis=-1)
-    moved = ~has_source | (disp > MOVED_TOLERANCE)
+    if retyped:
+        np.empty((0,) + packed_coords.shape[2:], dtype=packed_coords.dtype)[:] = (
+            old_coords[pose[:0], source[:0]]
+        )
+    else:
+        _ = packed_coords[pose[:0], ind[:0]] - old_coords[pose[:0], source[:0]]
+    if len(ind):
+        _check_axis_bounds(pose, packed_coords.shape[0])
+        _check_axis_bounds(ind, packed_coords.shape[1])
+
+    moved = ~has_source
+    if has_source.any():
+        for start in range(0, len(ind), _DISPLACEMENT_CHUNK):
+            stop = start + _DISPLACEMENT_CHUNK
+            c = has_source[start:stop]
+            if not c.any():
+                continue
+            p_s, i_s, s_s = pose[start:stop], ind[start:stop], source[start:stop]
+            all_c = bool(c.all())
+            if not all_c:
+                p_s, i_s, s_s = p_s[c], i_s[c], s_s[c]
+            ref = old_coords[p_s, s_s]
+            if retyped and ref.dtype != packed_coords.dtype:
+                ref = ref.astype(packed_coords.dtype, copy=False)
+            disp = np.linalg.norm(packed_coords[p_s, i_s] - ref, axis=-1)
+            if all_c:
+                moved[start:stop] = disp > MOVED_TOLERANCE
+            else:
+                moved[start:stop][c] = disp > MOVED_TOLERANCE
     if not flip_NHQ:
         moved &= atom_is_hydrogen[types, atom] != 0
-
-    m_pose, m_block, m_atom, m_ind, m_types = (
-        x[moved] for x in (pose, block, atom, ind, types)
-    )
+    m_pose, m_block, m_atom, m_ind = (x[moved] for x in (pose, block, atom, ind))
     dihedrals = np.full(packed_coords.shape[:2], np.nan, dtype=packed_coords.dtype)
     if len(m_ind):
         from tmol_core.chemical.atom_resolution import resolve_selected_uaids
 
         _, flat, ok = resolve_selected_uaids(
-            anc_uaids[m_types, m_atom],
+            anc_uaids[types[moved], m_atom],
             m_pose[:, None],
             m_block[:, None],
             packed_types,
@@ -249,7 +273,9 @@ def plan_optimized_leaf_dihedrals(
         )
         frame = np.where(ok, flat, -1)
         framed = (frame >= 0).all(axis=1)
-        fc = packed_coords[m_pose[:, None], np.maximum(frame, 0)].astype(np.float64)
+        all_framed = bool(framed.all())
+        ff = frame if all_framed else np.maximum(frame, 0)
+        fc = packed_coords[m_pose[:, None], ff].astype(np.float64)
         measured = numpy_coord_dihedrals(
             fc[:, 2],
             fc[:, 1],
@@ -257,13 +283,14 @@ def plan_optimized_leaf_dihedrals(
             packed_coords[m_pose, m_ind].astype(np.float64),
             output_dtype=np.float64,
         )
-        dihedrals[m_pose[framed], m_ind[framed]] = measured[framed].astype(
-            packed_coords.dtype
-        )
+        if all_framed:
+            dihedrals[m_pose, m_ind] = measured.astype(packed_coords.dtype)
+        elif framed.any():
+            dihedrals[m_pose[framed], m_ind[framed]] = measured[framed].astype(
+                packed_coords.dtype
+            )
     else:
-        frame = np.zeros((0, 3), dtype=np.int64)
-        framed = np.zeros((0,), dtype=bool)
-
+        frame, framed = np.zeros((0, 3), dtype=np.int64), np.zeros((0,), dtype=bool)
     return {
         "retyped": retyped,
         "dihedrals": dihedrals,
@@ -287,10 +314,7 @@ def iter_leaf_rebuild_waves(
 ):
     """Yield ``(targets, missing_atoms)`` boolean masks outward from placed atoms."""
     m_pose, m_block, m_atom, m_ind = (
-        plan["moved_pose"],
-        plan["moved_block"],
-        plan["moved_atom"],
-        plan["moved_ind"],
+        plan[k] for k in ("moved_pose", "moved_block", "moved_atom", "moved_ind")
     )
     if not len(m_ind):
         return
@@ -306,24 +330,22 @@ def iter_leaf_rebuild_waves(
                 & framed
                 & placed[m_pose[:, None], np.maximum(frame, 0)].all(axis=1)
             )
-            if not np.any(ready):
+            if not ready.any():
                 ready = unbuilt
         targets = np.zeros((*block_shape, max_n_atoms), dtype=bool)
         targets[m_pose[ready], m_block[ready], m_atom[ready]] = True
         yield targets, ~placed
         placed[m_pose[ready], m_ind[ready]] = True
         unbuilt &= ~ready
-        if not flip_NHQ or not np.any(unbuilt):
+        if not flip_NHQ or not unbuilt.any():
             break
 
 
 def build_new_for_old_atom_map(plan, old_coords_shape):
     """Map each input pose atom index to its index in the retyped pose (-1 if gone)."""
     new_for_old = np.full(old_coords_shape[:2], -1, dtype=np.int64)
-    has_source = plan["has_source"]
-    new_for_old[plan["pose"][has_source], plan["source"][has_source]] = plan["ind"][
-        has_source
-    ]
+    src = plan["has_source"]
+    new_for_old[plan["pose"][src], plan["source"][src]] = plan["ind"][src]
     return new_for_old
 
 
@@ -355,32 +377,27 @@ def run_optimize_hydrogens(
     to_device_int64,
     flip_NHQ=False,
 ):
-    """Run the two-phase differentiable optH pipeline shared by Torch and JAX.
-
-    Phase 1 runs discrete optH packing/minimization via ``pack`` and measures
-    moved-leaf dihedrals via ``measure_plan``. Phase 2 scatters retained input
-    atoms (if any residue was retyped) and rebuilds moved leaves wave-by-wave
-    with measured dihedrals while preserving input coordinate gradients.
-    """
+    """Run the two-phase differentiable optH pipeline shared by Torch and JAX."""
     packed = pack(pose_stack)
     plan = measure_plan(pose_stack, packed)
-    pbt = packed.packed_block_types
     retyped = plan["retyped"]
     coords = scatter_retyped(pose_stack, packed, plan) if retyped else pose_stack.coords
-    initial_placed = ~np.isnan(to_numpy(coords)).any(axis=-1)
-    for targets, missing_atoms in iter_leaf_rebuild_waves(
-        plan,
-        initial_placed,
-        packed.block_type_ind.shape,
-        pbt.max_n_atoms,
-        flip_NHQ=flip_NHQ,
-    ):
-        coords = rebuild_wave(packed, coords, targets, missing_atoms, plan["dihedrals"])
+    if len(plan["moved_ind"]):
+        placed = ~np.isnan(to_numpy(coords)).any(axis=-1)
+        for targets, missing in iter_leaf_rebuild_waves(
+            plan,
+            placed,
+            packed.block_type_ind.shape,
+            packed.packed_block_types.max_n_atoms,
+            flip_NHQ=flip_NHQ,
+        ):
+            coords = rebuild_wave(packed, coords, targets, missing, plan["dihedrals"])
     result = replace_pose(packed if retyped else pose_stack, pose_stack, coords)
     if not retyped:
         return result, None
-    new_for_old = build_new_for_old_atom_map(plan, pose_stack.coords.shape)
-    return result, to_device_int64(new_for_old)
+    return result, to_device_int64(
+        build_new_for_old_atom_map(plan, pose_stack.coords.shape)
+    )
 
 
 def measure_opth_dihedrals_pose(
@@ -412,20 +429,16 @@ def optimize_hydrogens_pose(
     """Backend-agnostic wrapper over :func:`run_optimize_hydrogens`."""
     be, device = pose_stack._backend(), pose_stack.device
 
+    def to_idx(arr):
+        return be.from_numpy(arr, device=device, dtype=be.idx_dtype)
+
     def scatter_retyped(orig, packed, plan):
         src = plan["has_source"]
-        p = be.from_numpy(plan["pose"][src], device=device, dtype=be.idx_dtype)
-        dst = be.from_numpy(plan["ind"][src], device=device, dtype=be.idx_dtype)
-        s = be.from_numpy(plan["source"][src], device=device, dtype=be.idx_dtype)
+        p, dst, s = (to_idx(plan[k][src]) for k in ("pose", "ind", "source"))
         base = be.full(
             packed.coords.shape, float("nan"), dtype=packed.coords.dtype, device=device
         )
         return be.scatter_set(base, (p, dst), orig.coords[p, s])
-
-    def replace_pose(base, orig, coords):
-        return base.replace(
-            coords=coords, pdb_info=orig.pdb_info, constraint_set=orig.constraint_set
-        )
 
     return run_optimize_hydrogens(
         pose_stack,
@@ -434,10 +447,10 @@ def optimize_hydrogens_pose(
         scatter_retyped=scatter_retyped,
         rebuild_wave=rebuild_wave,
         to_numpy=be.to_numpy,
-        replace_pose=replace_pose,
-        to_device_int64=lambda arr: be.from_numpy(
-            arr, device=device, dtype=be.idx_dtype
+        replace_pose=lambda base, orig, coords: base.replace(
+            coords=coords, pdb_info=orig.pdb_info, constraint_set=orig.constraint_set
         ),
+        to_device_int64=to_idx,
         flip_NHQ=flip_NHQ,
     )
 
@@ -454,7 +467,7 @@ def minimize_proton_chis_pose(pose_stack, sfxn, *, move_map_cls, run_kin_min):
     selected = (types >= 0)[..., None] & proton_chi_torsion_mask(
         pbt.active_block_types, max_n_torsions
     )[np.maximum(types, 0)]
-    if not np.any(selected):
+    if not selected.any():
         return pose_stack
     mm = move_map_cls.from_pose_stack(pose_stack)
     mm.set_move_named_torsion_for_blocks(*np.nonzero(selected))

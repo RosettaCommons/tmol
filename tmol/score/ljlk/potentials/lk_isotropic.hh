@@ -132,11 +132,16 @@ struct lk_close_range {
 
 template <typename Real>
 struct lk_isotropic_pair {
-  struct V_dV_t {
-    Real V;
-    Real dV_ddist;
+  using V_dV_t = typename f_desolv<Real>::V_dV_t;
 
-    def astuple() { return make_tuple(V, dV_ddist); }
+  struct Direction {
+    Real radius, coeff, inv_lambda2, volume;
+
+    template <bool Derivatives>
+    def eval(Real d, Real inv_d, Real inv_d2) const -> V_dV_t {
+      return f_desolv<Real>::template eval_precomputed_inv_d<Derivatives>(
+          d, inv_d, inv_d2, radius, coeff, inv_lambda2, volume);
+    }
   };
 
   // Unified energy/derivative core; tests close-spline knot indices in d^2*20
@@ -156,20 +161,48 @@ struct lk_isotropic_pair {
     if (bonded_path_length < Real(4) || dist > max_dis) {
       return {Real(0), Real(0)};
     }
+    return spline<false, Derivatives>(
+        dist,
+        dist2,
+        connectivity_weight<Real>(bonded_path_length),
+        lj_sigma_ij,
+        {lj_radius_i, lk_coeff_i, lk_inv_lambda2_i, lk_volume_j},
+        {},
+        max_dis,
+        is_cc_pair);
+  }
+
+  // Share the reciprocal across directions for the symmetric score.
+  template <bool Both, bool Derivatives>
+  static def desolv(Real d, Direction ij, Direction ji) -> V_dV_t {
+    Real const inv_d = Real(1) / d;
+    Real const inv_d2 = inv_d * inv_d;
+    auto const first = ij.template eval<Derivatives>(d, inv_d, inv_d2);
+    if constexpr (!Both) return first;
+    auto const second = ji.template eval<Derivatives>(d, inv_d, inv_d2);
+    return {
+        first.V + second.V,
+        Derivatives ? first.dV_ddist + second.dV_ddist : Real(0)};
+  }
+
+  template <bool Both, bool Derivatives>
+  static def spline(
+      Real dist,
+      Real dist2,
+      Real weight,
+      Real lj_sigma_ij,
+      Direction ij,
+      Direction ji,
+      Real max_dis,
+      bool is_cc_pair) -> V_dV_t {
     Real const cpoly_far_dmax = max_dis;
-    Real const cpoly_far_dmin = max_dis - Real(1.5);
-    Real const weight = connectivity_weight<Real>(bonded_path_length);
+    Real const cpoly_far_dmin = cpoly_far_dmax - Real(1.5);
 
     Real lk = Real(0);
     Real d_lk_d_dist = Real(0);
 
     if (dist > cpoly_far_dmin) {
-      auto const f_at_dmin = f_desolv<Real>::V_dV_precomputed(
-          cpoly_far_dmin,
-          lj_radius_i,
-          lk_coeff_i,
-          lk_inv_lambda2_i,
-          lk_volume_j);
+      auto const f_at_dmin = desolv<Both, true>(cpoly_far_dmin, ij, ji);
       if constexpr (Derivatives) {
         tie(lk, d_lk_d_dist) = interpolate_to_zero_V_dV(
             dist,
@@ -195,27 +228,16 @@ struct lk_isotropic_pair {
     Real const d2_20 = Real(20) * dist2;
 
     if (d2_20 > upper_bin) {
-      Real const inv_dist = Real(1) / dist;
-      auto const f_at_dist =
-          f_desolv<Real>::template eval_precomputed_inv_d<Derivatives>(
-              dist,
-              inv_dist,
-              inv_dist * inv_dist,
-              lj_radius_i,
-              lk_coeff_i,
-              lk_inv_lambda2_i,
-              lk_volume_j);
+      auto const f_at_dist = desolv<Both, Derivatives>(dist, ij, ji);
       lk = f_at_dist.V;
       if constexpr (Derivatives) d_lk_d_dist = f_at_dist.dV_ddist;
     } else {
-      Real const f_min = f_desolv<Real>::V_precomputed(
-          minimum, lj_radius_i, lk_coeff_i, lk_inv_lambda2_i, lk_volume_j);
+      Real const f_min = desolv<Both, false>(minimum, ij, ji).V;
       Real const lower_bin = tmol::portable::math::fmax(Real(0), n - Real(29));
       if (d2_20 > lower_bin) {
         Real const lower = tmol::portable::math::sqrt(lower_bin / Real(20));
         Real const upper = tmol::portable::math::sqrt(upper_bin / Real(20));
-        auto const f_at_upper = f_desolv<Real>::V_dV_precomputed(
-            upper, lj_radius_i, lk_coeff_i, lk_inv_lambda2_i, lk_volume_j);
+        auto const f_at_upper = desolv<Both, true>(upper, ij, ji);
         if constexpr (Derivatives) {
           tie(lk, d_lk_d_dist) = interpolate_V_dV<Real>(
               dist,
@@ -239,7 +261,6 @@ struct lk_isotropic_pair {
         lk = f_min;
       }
     }
-
     return {weight * lk, Derivatives ? weight * d_lk_d_dist : Real(0)};
   }
 
@@ -295,37 +316,6 @@ template <typename Real>
 struct lk_isotropic_score {
   using V_dV_t = typename lk_isotropic_pair<Real>::V_dV_t;
 
-  // Evaluate both i->j and j->i desolvation at distance d with a single 1/d.
-  template <bool Derivatives>
-  static def f_desolv_pair(
-      Real d,
-      TMOL_DEVICE_REF(LJLKTypeParams<Real> const) i,
-      TMOL_DEVICE_REF(LJLKTypeParams<Real> const) j) -> V_dV_t {
-    Real const inv_d = Real(1) / d;
-    Real const inv_d2 = inv_d * inv_d;
-    auto const f_ij =
-        f_desolv<Real>::template eval_precomputed_inv_d<Derivatives>(
-            d,
-            inv_d,
-            inv_d2,
-            i.lj_radius,
-            i.lk_coeff,
-            i.lk_inv_lambda2,
-            j.lk_volume);
-    auto const f_ji =
-        f_desolv<Real>::template eval_precomputed_inv_d<Derivatives>(
-            d,
-            inv_d,
-            inv_d2,
-            j.lj_radius,
-            j.lk_coeff,
-            j.lk_inv_lambda2,
-            i.lk_volume);
-    return {
-        f_ij.V + f_ji.V,
-        Derivatives ? (f_ij.dV_ddist + f_ji.dV_ddist) : Real(0)};
-  }
-
   template <bool Derivatives>
   static def eval_with_sigma(
       Real dist,
@@ -335,76 +325,18 @@ struct lk_isotropic_score {
       TMOL_DEVICE_REF(LJLKTypeParams<Real> const) i,
       TMOL_DEVICE_REF(LJLKTypeParams<Real> const) j,
       LJGlobalParams<Real> global) -> V_dV_t {
-    Real const cpoly_far_dmax = global.max_dis;
-    Real const cpoly_far_dmin = cpoly_far_dmax - Real(1.5);
-
-    Real lk = Real(0);
-    Real d_lk_d_dist = Real(0);
-
-    if (dist > cpoly_far_dmin) {
-      auto const f_at_dmin = f_desolv_pair<true>(cpoly_far_dmin, i, j);
-      if constexpr (Derivatives) {
-        tie(lk, d_lk_d_dist) = interpolate_to_zero_V_dV(
-            dist,
-            cpoly_far_dmin,
-            f_at_dmin.V,
-            f_at_dmin.dV_ddist,
-            cpoly_far_dmax);
-      } else {
-        lk = interpolate_to_zero(
-            dist,
-            cpoly_far_dmin,
-            f_at_dmin.V,
-            f_at_dmin.dV_ddist,
-            cpoly_far_dmax);
-      }
-      return {weight * lk, Derivatives ? weight * d_lk_d_dist : Real(0)};
-    }
-
     bool const is_cc_pair = ((ljlk_flag_bits(i.flags) & ljlk_flag_bits(j.flags))
                              & LJLK_FLAG_IS_CARBON_LK)
                             != 0u;
-    Real minimum = lj_sigma_ij * Real(0.89);
-    if (is_cc_pair) minimum = tmol::portable::math::fmax(minimum, Real(4.2));
-    Real const n = tmol::portable::math::floor(Real(20) * minimum * minimum);
-    Real const upper_bin = tmol::portable::math::fmin(n + Real(21), Real(405));
-    Real const d2_20 = Real(20) * dist2;
-
-    if (d2_20 > upper_bin) {
-      auto const f_at_dist = f_desolv_pair<Derivatives>(dist, i, j);
-      lk = f_at_dist.V;
-      if constexpr (Derivatives) d_lk_d_dist = f_at_dist.dV_ddist;
-    } else {
-      Real const f_min = f_desolv_pair<false>(minimum, i, j).V;
-      Real const lower_bin = tmol::portable::math::fmax(Real(0), n - Real(29));
-      if (d2_20 > lower_bin) {
-        Real const lower = tmol::portable::math::sqrt(lower_bin / Real(20));
-        Real const upper = tmol::portable::math::sqrt(upper_bin / Real(20));
-        auto const f_at_upper = f_desolv_pair<true>(upper, i, j);
-        if constexpr (Derivatives) {
-          tie(lk, d_lk_d_dist) = interpolate_V_dV<Real>(
-              dist,
-              lower,
-              f_min,
-              Real(0),
-              upper,
-              f_at_upper.V,
-              f_at_upper.dV_ddist);
-        } else {
-          lk = interpolate<Real>(
-              dist,
-              lower,
-              f_min,
-              Real(0),
-              upper,
-              f_at_upper.V,
-              f_at_upper.dV_ddist);
-        }
-      } else {
-        lk = f_min;
-      }
-    }
-    return {weight * lk, Derivatives ? weight * d_lk_d_dist : Real(0)};
+    return lk_isotropic_pair<Real>::template spline<true, Derivatives>(
+        dist,
+        dist2,
+        weight,
+        lj_sigma_ij,
+        {i.lj_radius, i.lk_coeff, i.lk_inv_lambda2, j.lk_volume},
+        {j.lj_radius, j.lk_coeff, j.lk_inv_lambda2, i.lk_volume},
+        global.max_dis,
+        is_cc_pair);
   }
 
   static def V(

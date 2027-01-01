@@ -18,35 +18,33 @@ from check_pure_artifacts import _REQUIRED, check_dependencies, check_pure  # no
 import jax_release_manifest as release  # noqa: E402
 
 
+def _toml(prefix=""):
+    return tomllib.loads((ROOT / f"{prefix}pyproject.toml").read_text())
+
+
 def test_frontends_require_matching_core_and_own_separate_namespaces():
-    torch = tomllib.loads((ROOT / "pyproject.toml").read_text())
-    jax = tomllib.loads((ROOT / "packages/jax/pyproject.toml").read_text())
-    core = tomllib.loads((ROOT / "packages/core/pyproject.toml").read_text())
-    dep = f'tmol-core=={torch["project"]["version"]}'
-    native_dep = f'tmol-jax-native=={torch["project"]["version"]}'
-    assert dep in torch["project"]["dependencies"]
-    assert dep in jax["project"]["dependencies"]
-    assert native_dep in jax["project"]["optional-dependencies"]["native"]
-    assert native_dep in jax["project"]["optional-dependencies"]["native-cuda"]
+    torch, jax, core = (_toml(p) for p in ("", "packages/jax/", "packages/core/"))
+    ver = torch["project"]["version"]
+    for pkg in (torch, jax):
+        assert f"tmol-core=={ver}" in pkg["project"]["dependencies"]
+    opt = jax["project"]["optional-dependencies"]
+    assert all(f"tmol-jax-native=={ver}" in opt[e] for e in ("native", "native-cuda"))
     assert torch["tool"]["scikit-build"]["wheel"]["packages"] == ["tmol"]
     assert jax["tool"]["setuptools"]["packages"]["find"]["include"] == ["tmol_jax*"]
     assert core["tool"]["setuptools"]["packages"]["find"]["include"] == ["tmol_core*"]
     assert "ligand" not in torch["project"]["optional-dependencies"]
-    assert all(
-        "torch" not in r and "jax" not in r for r in core["project"]["dependencies"]
-    )
+    deps = core["project"]["dependencies"]
+    assert all("torch" not in r and "jax" not in r for r in deps)
 
 
 def test_release_dependencies_use_normalized_project_names():
     for name in ("TOrch", "tmol_jax", "tmol.jax"):
         with pytest.raises(ValueError, match="cannot depend"):
             check_dependencies("tmol-core", "1.0", [name])
-    requirements = ["TMol_Core==1.0"]
-    check_dependencies("tmol-jax", "1.0", requirements)
+    reqs = ["TMol_Core==1.0"]
+    check_dependencies("tmol-jax", "1.0", reqs)
     with pytest.raises(ValueError, match="matching tmol-core"):
-        check_dependencies(
-            "tmol-jax", "1.0", [*requirements, 'tmol.core==0; extra == "foo"']
-        )
+        check_dependencies("tmol-jax", "1.0", [*reqs, 'tmol.core==0; extra == "foo"'])
 
 
 def test_archive_requires_verified_revision(tmp_path):
@@ -68,11 +66,12 @@ def test_pure_artifacts_require_the_same_source_at_a_fixed_version(tmp_path):
     (root / "pyproject.toml").touch()
     wheel = tmp_path / "tmol_core-1.0-py3-none-any.whl"
     sdist = tmp_path / "tmol_core-1.0.tar.gz"
-    revision = "a" * 40
+    rev = "a" * 40
 
     def build(*, dirty=False, sdist_only=False):
-        source = dict(revision=revision, dirty=dirty, sha256={})
-        (package / "source.json").write_text(json.dumps(source))
+        (package / "source.json").write_text(
+            json.dumps(dict(revision=rev, dirty=dirty, sha256={}))
+        )
         with tarfile.open(sdist, "w:gz") as archive:
             archive.add(root, arcname=root.name)
         if not sdist_only:
@@ -83,7 +82,7 @@ def test_pure_artifacts_require_the_same_source_at_a_fixed_version(tmp_path):
                 archive.writestr("tmol_core-1.0.dist-info/METADATA", "")
 
     build()
-    check_pure(wheel, sdist, revision=revision)
+    check_pure(wheel, sdist, revision=rev)
     with pytest.raises(ValueError, match="clean revision"):
         check_pure(wheel, sdist, revision="b" * 40)
     build(dirty=True, sdist_only=True)
@@ -91,21 +90,16 @@ def test_pure_artifacts_require_the_same_source_at_a_fixed_version(tmp_path):
         check_pure(wheel, sdist)
     build(dirty=True)
     with pytest.raises(ValueError, match="clean revision"):
-        check_pure(wheel, sdist, revision=revision)
+        check_pure(wheel, sdist, revision=rev)
 
 
 def test_stage_sources_only_copies_requested_inputs(tmp_path):
     src, dst = tmp_path / "src", tmp_path / "dst"
     (src / "nested").mkdir(parents=True)
     for name in (
-        "kernel.hh",
-        "._kernel.hh",
-        ".DS_Store",
-        "kernel.cu",
-        "cache.pyc",
-        "_compiled.cpython-312-darwin.so",
-        "generated.o",
-    ):
+        "kernel.hh ._kernel.hh .DS_Store kernel.cu cache.pyc "
+        "_compiled.cpython-312-darwin.so generated.o"
+    ).split():
         (src / "nested" / name).touch()
     copy_sources(src, dst, ".hh")
     assert list((dst / "nested").iterdir()) == [dst / "nested/kernel.hh"]
@@ -118,9 +112,8 @@ def test_check_export_reports_differences_without_writing(
         (destination / "data.npz").write_bytes(b"current")
 
     monkeypatch.setattr(build_packages, "export_parameters", export)
-    monkeypatch.setattr(
-        sys, "argv", ["build_packages.py", "check-export", "--outdir", str(tmp_path)]
-    )
+    argv = ["build_packages.py", "check-export", "--outdir", str(tmp_path)]
+    monkeypatch.setattr(sys, "argv", argv)
     export(None, tmp_path)
     build_packages.main()
     (tmp_path / "data.npz").write_bytes(b"old")
@@ -133,43 +126,25 @@ def test_check_export_reports_differences_without_writing(
 
 def test_native_license_files_and_metadata(tmp_path):
     stage_native(ROOT, tmp_path)
-    sources = json.loads((tmp_path / "tmol_jax_native/source.json").read_text())[
-        "sha256"
-    ]
+    src_json = tmp_path / "tmol_jax_native/source.json"
+    sources = json.loads(src_json.read_text())["sha256"]
     for name in (
-        "tmol_jax_native/__init__.py",
-        "xla_bridge.cpp",
-        "include/tmol/native_scores.hh",
-        "include/tmol/utility/nvtx.hh",
-        "include/tmol/extern/Eigen/Core",
-        "include/tmol/extern/moderngpu/kernel_scan.hxx",
-    ):
+        "tmol_jax_native/__init__.py xla_bridge.cpp include/tmol/native_scores.hh "
+        "include/tmol/utility/nvtx.hh include/tmol/extern/Eigen/Core "
+        "include/tmol/extern/moderngpu/kernel_scan.hxx"
+    ).split():
         assert sources[name] == release.digest((tmp_path / name).read_bytes())
-    assert not any(
-        "__pycache__" in name or name.endswith((".so", ".o")) for name in sources
-    )
-    proj = tomllib.loads((ROOT / "packages/jax-native/pyproject.toml").read_text())[
-        "project"
-    ]
-    assert set(proj["license"].split(" AND ")) == {
-        "BSD-3-Clause",
-        "Apache-2.0",
-        "MPL-2.0",
-        "BSD-2-Clause",
-        "0BSD",
-    }
+    assert not any("__pycache__" in n or n.endswith((".so", ".o")) for n in sources)
+    proj = _toml("packages/jax-native/")["project"]
+    expected = set("BSD-3-Clause Apache-2.0 MPL-2.0 BSD-2-Clause 0BSD".split())
+    assert set(proj["license"].split(" AND ")) == expected
     assert proj["urls"]["Repository"] == "https://github.com/RosettaCommons/tmol"
-    declared = {
-        p.relative_to(tmp_path)
-        for pat in proj["license-files"]
-        for p in tmp_path.glob(pat)
-        if p.is_file()
-    }
-    staged = {
-        p.relative_to(tmp_path)
-        for p in (tmp_path / "licenses").rglob("*")
-        if p.is_file()
-    } | {Path("LICENSE"), Path("NOTICE")}
+
+    def rel(paths):
+        return {p.relative_to(tmp_path) for p in paths if p.is_file()}
+
+    declared = rel(p for pat in proj["license-files"] for p in tmp_path.glob(pat))
+    staged = rel((tmp_path / "licenses").rglob("*")) | {Path("LICENSE"), Path("NOTICE")}
     assert declared == staged
     for src in (ROOT / "tmol/extern/Eigen").glob("COPYING.*"):
         assert (tmp_path / "licenses/Eigen" / src.name).read_bytes() == src.read_bytes()
@@ -184,6 +159,7 @@ def test_native_license_files_and_metadata(tmp_path):
 
 def test_release_rejects_swapped_artifact_and_changed_native_binary(tmp_path):
     rev = "a" * 40
+    build_json = json.dumps(dict(library_sha256=release.digest(b"native")))
 
     def wheel(pkg, source_rev=rev, binary=b"native"):
         path = tmp_path / f"{pkg}-0.2.0-py3-none-any.whl"
@@ -194,17 +170,12 @@ def test_release_rejects_swapped_artifact_and_changed_native_binary(tmp_path):
             )
             if pkg == "tmol_jax_native":
                 arc.writestr(f"{pkg}/_tmol_cpu.so", binary)
-                arc.writestr(
-                    f"{pkg}/build-cpu.json",
-                    json.dumps(dict(library_sha256=release.digest(b"native"))),
-                )
+                arc.writestr(f"{pkg}/build-cpu.json", build_json)
         return path
 
     wheels = {pkg: wheel(pkg) for pkg in release.PACKAGES}
-    manifest = dict(
-        revision=rev,
-        wheels={p: release.wheel_record(w, p, rev) for p, w in wheels.items()},
-    )
+    recs = {p: release.wheel_record(w, p, rev) for p, w in wheels.items()}
+    manifest = dict(revision=rev, wheels=recs)
     release.verify_artifacts(manifest, wheels)
     original = wheels["tmol_core"].read_bytes()
     wheel("tmol_core", "b" * 40)

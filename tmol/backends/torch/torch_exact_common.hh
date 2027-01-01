@@ -1,5 +1,5 @@
-// Shared lightweight helpers for exact-math Torch kernel dispatch headers.
 #pragma once
+// Shared lightweight helpers for exact-math Torch kernel dispatch headers.
 
 #include <array>
 #include <cstddef>

@@ -3,15 +3,14 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <optional>
 
 #include <tmol/score/common/diamond_macros.hh>
 #include <tmol/score/common/accumulate.hh>
 #include <tmol/score/common/gen_coord.hh>
 #include <tmol/score/common/launch_box_macros.hh>
-#include <tmol/score/common/tview_binder.hh>
 #include <tmol/score/gridscore/potentials/grid_interp_point.hh>
 #include <tmol/score/gridscore/potentials/grid_score.hh>
-#include <tmol/score/gridscore/potentials/grid_score_ctx.hh>
 #include <tmol/score/gridscore/potentials/grid_score_kernels.hh>
 #include <tmol/backends/metal/score/common/mps_launch.hh>
 #ifdef WITH_MPS
@@ -19,297 +18,233 @@
 #endif
 #include <tmol/score/lk_ball/potentials/water.hh>
 
-namespace tmol {
-namespace score {
-namespace gridscore {
-namespace potentials {
+namespace tmol::score::gridscore::potentials {
 
 namespace grid_score_detail {
 
 // Reused across the grid contraction and the chain rule. Donors only use
 // the donor-H displacement and its length; their third atom can be -1.
-template <typename Real>
+template <typename Real, typename Int>
 struct WaterFrame {
-  GridVec<Real, 3> a, b, c, ab, cb;
+  using Real3 = GridVec<Real, 3>;
+  Int kind, a0, a1, a2;
+  Real3 params;
+  bool ring;
+  Real water_distance;
+  Real3 a, b, c, ab, cb;
   Real length, squared_length;
+
+  template <tmol::Device D>
+  TMOL_HOST_DEVICE_FUNC Real3
+  position(TView<Real3, 2, D> const& coords, int pose) {
+    a = coords[pose][a0];
+    b = coords[pose][a1];
+    if (kind == 1) {
+      ab = b - a;
+      squared_length = ab.squaredNorm();
+      length = tmol::portable::math::sqrt(squared_length);
+      return squared_length > 0 ? a + water_distance * (ab / length) : a;
+    }
+    c = coords[pose][a2];
+    if (ring) b = (b + c) / Real(2);
+    ab = a - b;
+    cb = c - b;
+    length = ab.norm();
+    Real3 const res = common::build_coordinate<Real>::V_from_axes(
+        a,
+        length == 0 ? ab : ab / length,
+        cb,
+        water_distance,
+        params[1],
+        params[2]);
+    return (std::isfinite(res[0]) && std::isfinite(res[1])
+            && std::isfinite(res[2]))
+               ? res
+               : a;
+  }
+
+  template <tmol::Device D>
+  TMOL_HOST_DEVICE_FUNC void propagate(
+      TView<Real3, 2, D> gradient, int pose, Real3 const& dE_dW) const {
+    auto add = [&](Int atom, Real3 const& v) {
+      common::accumulate<D, Real3>::add(gradient[pose][atom], v);
+    };
+    if (kind == 1) {
+      auto const deriv =
+          lk_ball::potentials::build_don_water<Real>::dV_from_frame(
+              ab, squared_length, water_distance / length);
+      add(a0, deriv.dD * dE_dW);
+      add(a1, deriv.dH * dE_dW);
+      return;
+    }
+    auto const deriv = common::build_coordinate<Real>::dV_from_frame(
+        a, b, c, ab, cb, length, water_distance, params[1], params[2]);
+    add(a0, deriv.dp * dE_dW);
+    if (ring) {
+      Real3 const half = Real(0.5) * deriv.dgp * dE_dW;
+      add(a1, half);
+      add(a2, half);
+    } else {
+      add(a1, deriv.dgp * dE_dW);
+    }
+    add(a2, deriv.dggp * dE_dW);
+  }
 };
 
-// Position of one LK-ball water from the current ligand coordinates.
-template <tmol::Device D, typename Real, typename Int>
-TMOL_HOST_DEVICE_FUNC GridVec<Real, 3> water_position(
-    TView<GridVec<Real, 3>, 2, D> const& coords,
-    int pose,
-    Int kind,
-    Int a0,
-    Int a1,
-    Int a2,
-    GridVec<Real, 3> const& params,
-    bool ring,
-    Real water_distance,
-    WaterFrame<Real>& f) {
-  using Real3 = GridVec<Real, 3>;
-  f.a = coords[pose][a0];
-  f.b = coords[pose][a1];
-  if (kind == 1) {
-    f.ab = f.b - f.a;
-    f.squared_length = f.ab.squaredNorm();
-    f.length = tmol::portable::math::sqrt(f.squared_length);
-    return f.squared_length > 0 ? f.a + water_distance * (f.ab / f.length)
-                                : f.a;
-  }
-  f.c = coords[pose][a2];
-  if (ring) f.b = (f.b + f.c) / Real(2);
-  f.ab = f.a - f.b;
-  f.cb = f.c - f.b;
-  f.length = f.ab.norm();
-  Real3 const result = common::build_coordinate<Real>::V_from_axes(
-      f.a,
-      f.length == 0 ? f.ab : f.ab / f.length,
-      f.cb,
-      water_distance,
-      params[1],
-      params[2]);
-  bool const finite = std::isfinite(result[0]) && std::isfinite(result[1])
-                      && std::isfinite(result[2]);
-  return finite ? result : f.a;
-}
-
-// Adds dE/d(water position) to the gradient of the atoms that built the water.
-template <tmol::Device D, typename Real, typename Int>
-TMOL_HOST_DEVICE_FUNC void propagate_water_gradient(
-    WaterFrame<Real> const& f,
-    TView<GridVec<Real, 3>, 2, D> gradient,
-    int pose,
-    Int kind,
-    Int a0,
-    Int a1,
-    Int a2,
-    GridVec<Real, 3> const& params,
-    bool ring,
-    Real water_distance,
-    GridVec<Real, 3> const& dE_dW) {
-  using Real3 = GridVec<Real, 3>;
-  if (kind == 1) {
-    auto const deriv =
-        lk_ball::potentials::build_don_water<Real>::dV_from_frame(
-            f.ab, f.squared_length, water_distance / f.length);
-    common::accumulate<D, Real3>::add(gradient[pose][a0], deriv.dD * dE_dW);
-    common::accumulate<D, Real3>::add(gradient[pose][a1], deriv.dH * dE_dW);
-    return;
-  }
-  auto const deriv = common::build_coordinate<Real>::dV_from_frame(
-      f.a,
-      f.b,
-      f.c,
-      f.ab,
-      f.cb,
-      f.length,
-      water_distance,
-      params[1],
-      params[2]);
-  common::accumulate<D, Real3>::add(gradient[pose][a0], deriv.dp * dE_dW);
-  if (ring) {
-    common::accumulate<D, Real3>::add(
-        gradient[pose][a1], Real(0.5) * deriv.dgp * dE_dW);
-    common::accumulate<D, Real3>::add(
-        gradient[pose][a2], Real(0.5) * deriv.dgp * dE_dW);
-  } else {
-    common::accumulate<D, Real3>::add(gradient[pose][a1], deriv.dgp * dE_dW);
-  }
-  common::accumulate<D, Real3>::add(gradient[pose][a2], deriv.dggp * dE_dW);
-}
-
-template <tmol::Device D, typename Real, typename Storage, bool HasScales>
-TMOL_HOST_DEVICE_FUNC void sample_water_slot(
-    GridVec<Real, 3> const& water,
-    TView<Real, 1, D> const& origin,
-    Real voxel_spacing,
-    int const dims[3],
-    int ptype,
-    TView<Storage, 4, D> const& water_grid,
-    TView<Storage, 4, D> const& bridge_grid,
-    TView<Real, 1, D> const& water_scale,
-    TView<Real, 1, D> const& bridge_scale,
-    bool has_water_scale,
-    bool has_bridge_scale,
-    bool bridge_enabled,
-    float const* packed,
-    Real& value_water,
-    Real (&slope_water)[3],
-    Real& value_bridge,
-    Real (&slope_bridge)[3]) {
-  Real const position[3] = {
-      (water[0] - origin[0]) / voxel_spacing,
-      (water[1] - origin[1]) / voxel_spacing,
-      (water[2] - origin[2]) / voxel_spacing};
-  auto const stencil = make_grid_stencil<Real>(position, dims, Real(0));
-  if (!stencil.valid) {
-    Real const nan = std::numeric_limits<Real>::quiet_NaN();
-    value_water = value_bridge = nan;
-    for (int axis = 0; axis < 3; ++axis) {
-      slope_water[axis] = slope_bridge[axis] = nan;
-    }
-    return;
-  }
-  bool paired = false;
-#if defined(__CUDA_ARCH__)
-  if constexpr (
-      D == tmol::Device::CUDA
-      && std::is_same_v<Storage, float> && std::is_same_v<Real, float>) {
-    if (packed) {
-      auto const* plane = reinterpret_cast<float2 const*>(packed)
-                          + int64_t(ptype) * dims[0] * dims[1] * dims[2];
-      contract_grid_pair(
-          plane,
-          dims[0],
-          dims[1],
-          dims[2],
-          stencil,
-          value_water,
-          slope_water,
-          value_bridge,
-          slope_bridge);
-      paired = true;
-    }
-  }
-#else
-  (void)packed;
-#endif
-  if (!paired) {
-    contract_grid<D, Real>(
-        water_grid, ptype, stencil, value_water, slope_water);
-  }
-  if constexpr (HasScales) {
-    if (has_water_scale) {
-      Real const ws = water_scale[ptype];
-      value_water *= ws;
-      for (int axis = 0; axis < 3; ++axis) slope_water[axis] *= ws;
-    }
-  }
-  if (bridge_enabled) {
-    if (!paired) {
-      contract_grid<D, Real>(
-          bridge_grid, ptype, stencil, value_bridge, slope_bridge);
-    }
-    if constexpr (HasScales) {
-      if (has_bridge_scale) {
-        Real const bs = bridge_scale[ptype];
-        value_bridge *= bs;
-        for (int axis = 0; axis < 3; ++axis) slope_bridge[axis] *= bs;
-      }
-    }
-  } else {
-    value_bridge = Real(0);
-    slope_bridge[0] = slope_bridge[1] = slope_bridge[2] = Real(0);
-  }
-}
-
-template <tmol::Device D, typename Real, typename Storage, bool HasScales>
-TMOL_HOST_DEVICE_FUNC void sample_water_slot_value(
-    GridVec<Real, 3> const& water,
-    TView<Real, 1, D> const& origin,
-    Real voxel_spacing,
-    int const dims[3],
-    int ptype,
-    TView<Storage, 4, D> const& water_grid,
-    TView<Storage, 4, D> const& bridge_grid,
-    TView<Real, 1, D> const& water_scale,
-    TView<Real, 1, D> const& bridge_scale,
-    bool has_water_scale,
-    bool has_bridge_scale,
-    bool bridge_enabled,
-    float const* packed,
-    Real& value_water,
-    Real& value_bridge) {
-  Real const position[3] = {
-      (water[0] - origin[0]) / voxel_spacing,
-      (water[1] - origin[1]) / voxel_spacing,
-      (water[2] - origin[2]) / voxel_spacing};
-  auto const stencil = make_grid_value_stencil<Real>(position, dims);
-  if (!stencil.valid) {
-    Real const nan = std::numeric_limits<Real>::quiet_NaN();
-    value_water = value_bridge = nan;
-    return;
-  }
-  bool paired = false;
-#if defined(__CUDA_ARCH__)
-  if constexpr (
-      D == tmol::Device::CUDA
-      && std::is_same_v<Storage, float> && std::is_same_v<Real, float>) {
-    if (packed) {
-      auto const* plane = reinterpret_cast<float2 const*>(packed)
-                          + int64_t(ptype) * dims[0] * dims[1] * dims[2];
-      contract_grid_pair_value(
-          plane, dims[0], dims[1], dims[2], stencil, value_water, value_bridge);
-      paired = true;
-    }
-  }
-#else
-  (void)packed;
-#endif
-  if (!paired) {
-    value_water = contract_grid_value<D, Real>(water_grid, ptype, stencil);
-  }
-  if constexpr (HasScales) {
-    if (has_water_scale) {
-      value_water *= water_scale[ptype];
-    }
-  }
-  if (bridge_enabled) {
-    if (!paired) {
-      value_bridge = contract_grid_value<D, Real>(bridge_grid, ptype, stencil);
-    }
-    if constexpr (HasScales) {
-      if (has_bridge_scale) {
-        value_bridge *= bridge_scale[ptype];
-      }
-    }
-  } else {
-    value_bridge = Real(0);
-  }
-}
+template <typename Real>
+struct SoftStat {
+  Real max, sum;
+};
 
 template <
-    bool NeedGrad,
+    tmol::Device D,
+    typename Real,
+    typename Storage,
+    bool HasScales,
+    bool NeedGrad>
+struct WaterSampler {
+  using Real3 = GridVec<Real, 3>;
+  TView<Real, 1, D> origin;
+  Real voxel_spacing;
+  int dims[3];
+  TView<Storage, 4, D> water_grid, bridge_grid;
+  TView<Real, 1, D> water_scale, bridge_scale;
+  bool has_water_scale, has_bridge_scale, bridge_enabled;
+  float const* packed;
+
+  TMOL_HOST_DEVICE_FUNC Real
+  polar_energy(Real fade, SoftStat<Real> w, SoftStat<Real> b) const {
+    Real result = fade * (w.max + std::log(w.sum));
+    if (bridge_enabled) result -= fade * (b.max + std::log(b.sum));
+    return result;
+  }
+
+  TMOL_HOST_DEVICE_FUNC void sample(
+      Real3 const& water,
+      int ptype,
+      Real& vw,
+      Real (&sw)[3],
+      Real& vb,
+      Real (&sb)[3]) const {
+    Real const position[3] = {
+        (water[0] - origin[0]) / voxel_spacing,
+        (water[1] - origin[1]) / voxel_spacing,
+        (water[2] - origin[2]) / voxel_spacing};
+    auto const stencil =
+        make_grid_stencil<Real, NeedGrad>(position, dims, Real(0));
+    auto fill = [](Real v, Real& dst, Real(&slope)[3]) {
+      dst = v;
+      if constexpr (NeedGrad) slope[0] = slope[1] = slope[2] = v;
+    };
+    if (!stencil.valid) {
+      Real const nan = std::numeric_limits<Real>::quiet_NaN();
+      fill(nan, vw, sw);
+      fill(nan, vb, sb);
+      return;
+    }
+    bool paired = false;
+#if defined(__CUDA_ARCH__)
+    if constexpr (
+        D == tmol::Device::CUDA
+        && std::is_same_v<Storage, float> && std::is_same_v<Real, float>) {
+      if (packed) {
+        auto const* plane = reinterpret_cast<float2 const*>(packed)
+                            + int64_t(ptype) * dims[0] * dims[1] * dims[2];
+        contract_grid_pair(
+            plane, dims[0], dims[1], dims[2], stencil, vw, sw, vb, sb);
+        paired = true;
+      }
+    }
+#else
+    (void)packed;
+#endif
+    auto scale = [](Real factor, Real& val, Real(&sl)[3]) {
+      val *= factor;
+      if constexpr (NeedGrad)
+        for (int axis = 0; axis < 3; ++axis) sl[axis] *= factor;
+    };
+    if (!paired) contract_grid<D, Real>(water_grid, ptype, stencil, vw, sw);
+    if constexpr (HasScales)
+      if (has_water_scale) scale(water_scale[ptype], vw, sw);
+    if (bridge_enabled) {
+      if (!paired) contract_grid<D, Real>(bridge_grid, ptype, stencil, vb, sb);
+      if constexpr (HasScales)
+        if (has_bridge_scale) scale(bridge_scale[ptype], vb, sb);
+    } else {
+      fill(Real(0), vb, sb);
+    }
+  }
+  TMOL_HOST_DEVICE_FUNC Real3
+  dE_dW(Real ww, Real exp_b, Real sum_b, Real const* sw, Real const* sb) const {
+    Real const wb = bridge_enabled ? (exp_b / sum_b) : Real(0);
+    Real const scale = Real(1) / voxel_spacing;
+    return {
+        (ww * sw[0] + wb * sb[0]) * scale,
+        (ww * sw[1] + wb * sb[1]) * scale,
+        (ww * sw[2] + wb * sb[2]) * scale};
+  }
+};
+
+}  // namespace grid_score_detail
+template <
     template <tmol::Device> class DeviceOps,
     tmol::Device D,
     typename Real,
     typename Int,
     typename Storage,
-    bool HasScales>
-void waters_impl(
-    ContextManager& mgr,
-    TView<GridVec<Real, 3>, 2, D> coords,
-    TView<Int, 2, D> polar_atoms,
-    TView<Int, 3, D> water_kinds,
-    TView<Int, 4, D> water_atoms,
-    TView<GridVec<Real, 3>, 3, D> water_params,
-    TView<Int, 3, D> water_is_ring,
-    TView<Int, 2, D> polar_types,
-    TView<Storage, 4, D> water_grid,
-    TView<Storage, 4, D> bridge_grid,
-    TView<Real, 1, D> origin,
-    Real voxel_spacing,
-    Real water_distance,
-    Real fade,
-    bool bridge_enabled,
-    TView<Real, 1, D> energy,
-    TView<GridVec<Real, 3>, 2, D> gradient,
-    float const* packed,
-    TView<Real, 1, D> water_scale,
-    TView<Real, 1, D> bridge_scale) {
-  using Real3 = GridVec<Real, 3>;
-  int const n_poses = coords.size(0);
-  int const n_tables = water_kinds.size(0);
-  int const n_polar = polar_atoms.size(1);
-  int const n_water_types = water_grid.size(0);
-  int const dims[3] = {
-      int(water_grid.size(1)),
-      int(water_grid.size(2)),
-      int(water_grid.size(3))};
-  bool const has_water_scale = HasScales && (water_scale.size(0) > 0);
-  bool const has_bridge_scale = HasScales && (bridge_scale.size(0) > 0);
-  (void)gradient;
+    bool HasScales,
+    bool NeedGrad>
+void GridScoreDispatch<DeviceOps, D, Real, Int, Storage, HasScales, NeedGrad>::
+    waters(
+        ContextManager& mgr,
+        TView<GridVec<Real, 3>, 2, D> coords,
+        TView<Int, 2, D> polar_atoms,
+        TView<Int, 3, D> water_kinds,
+        TView<Int, 4, D> water_atoms,
+        TView<GridVec<Real, 3>, 3, D> water_params,
+        TView<Int, 3, D> water_is_ring,
+        TView<Int, 2, D> polar_types,
+        TView<Storage, 4, D> water_grid,
+        TView<Storage, 4, D> bridge_grid,
+        TView<Real, 1, D> origin,
+        Real voxel_spacing,
+        Real water_distance,
+        Real fade,
+        bool bridge_enabled,
+        TView<Real, 1, D> energy,
+        TView<GridVec<Real, 3>, 2, D> gradient,
+        float const* packed,
+        TView<Real, 1, D> water_scale,
+        TView<Real, 1, D> bridge_scale) {
+  using namespace grid_score_detail;
+  int const n_poses = coords.size(0), n_tables = water_kinds.size(0);
+  int const n_polar = polar_atoms.size(1), n_water_types = water_grid.size(0);
+  WaterSampler<D, Real, Storage, HasScales, NeedGrad> const sampler{
+      origin,
+      voxel_spacing,
+      {int(water_grid.size(1)),
+       int(water_grid.size(2)),
+       int(water_grid.size(3))},
+      water_grid,
+      bridge_grid,
+      water_scale,
+      bridge_scale,
+      HasScales && water_scale.size(0) > 0,
+      HasScales && bridge_scale.size(0) > 0,
+      bridge_enabled,
+      D == tmol::Device::CUDA ? packed : nullptr};
+  auto bind_frame =
+      [=] TMOL_DEVICE_FUNC(
+          WaterFrame<Real, Int>& f, int table, int polar, int slot, Int kind) {
+        auto const a = water_atoms[table][polar][slot];
+        f.kind = kind;
+        f.a0 = a[0];
+        f.a1 = a[1];
+        f.a2 = a[2];
+        f.params = water_params[table][polar][slot];
+        f.ring = water_is_ring[table][polar][slot] != 0;
+        f.water_distance = water_distance;
+      };
 
 #ifdef __CUDACC__
   if constexpr (D == tmol::Device::CUDA) {
@@ -318,16 +253,12 @@ void waters_impl(
     LAUNCH_BOX_128;
     DeviceOps<D>::template forall_grouped<launch_t>(
         mgr, n_poses, n_polar * 4, [=] TMOL_DEVICE_FUNC(int work) {
-          int const polar_work = work >> 2;
-          int const slot = work & 3;
-          int const pose = polar_work % n_poses;
-          int const polar = polar_work / n_poses;
+          int const polar_work = work >> 2, slot = work & 3;
+          int const pose = polar_work % n_poses, polar = polar_work / n_poses;
           int const table = pose % n_tables;
           Int const ptype_raw = polar_types[table][polar];
           if (ptype_raw < 0 || ptype_raw >= n_water_types) return;
-          int const ptype = int(ptype_raw);
           unsigned const mask = __activemask();
-
           Int const kind = water_kinds[table][polar][slot];
           bool const active = kind != 0;
           int any = active ? 1 : 0;
@@ -335,81 +266,15 @@ void waters_impl(
           any |= __shfl_xor_sync(mask, any, 2);
           if (!any) return;
 
-          Int a0 = 0, a1 = 0, a2 = 0;
-          WaterFrame<Real> frame;
-          Real3 params;
-          bool is_ring = false;
-          Real value_water = Real(0), value_bridge = Real(0);
+          WaterFrame<Real, Int> frame;
+          Real vw = Real(0), vb = Real(0);
           Real sw[3] = {Real(0), Real(0), Real(0)};
           Real sb[3] = {Real(0), Real(0), Real(0)};
-          (void)origin;
-          (void)voxel_spacing;
-          (void)dims;
-          (void)polar_types;
-          (void)water_grid;
-          (void)bridge_grid;
-          (void)water_scale;
-          (void)bridge_scale;
-          (void)has_water_scale;
-          (void)has_bridge_scale;
-          (void)bridge_enabled;
-          (void)packed;
-          (void)gradient;
-
+          (void)gradient;  // NVCC requires capture outside if constexpr.
           if (active) {
-            a0 = water_atoms[table][polar][slot][0];
-            a1 = water_atoms[table][polar][slot][1];
-            a2 = water_atoms[table][polar][slot][2];
-            params = water_params[table][polar][slot];
-            is_ring = water_is_ring[table][polar][slot] != 0;
-            Real3 const water = water_position<D, Real, Int>(
-                coords,
-                pose,
-                kind,
-                a0,
-                a1,
-                a2,
-                params,
-                is_ring,
-                water_distance,
-                frame);
-            if constexpr (NeedGrad) {
-              sample_water_slot<D, Real, Storage, HasScales>(
-                  water,
-                  origin,
-                  voxel_spacing,
-                  dims,
-                  ptype,
-                  water_grid,
-                  bridge_grid,
-                  water_scale,
-                  bridge_scale,
-                  has_water_scale,
-                  has_bridge_scale,
-                  bridge_enabled,
-                  packed,
-                  value_water,
-                  sw,
-                  value_bridge,
-                  sb);
-            } else {
-              sample_water_slot_value<D, Real, Storage, HasScales>(
-                  water,
-                  origin,
-                  voxel_spacing,
-                  dims,
-                  ptype,
-                  water_grid,
-                  bridge_grid,
-                  water_scale,
-                  bridge_scale,
-                  has_water_scale,
-                  has_bridge_scale,
-                  bridge_enabled,
-                  packed,
-                  value_water,
-                  value_bridge);
-            }
+            bind_frame(frame, table, polar, slot, kind);
+            sampler.sample(
+                frame.position(coords, pose), int(ptype_raw), vw, sw, vb, sb);
           }
 
           auto shfl_max4 = [mask](Real x) -> Real {
@@ -427,201 +292,97 @@ void waters_impl(
           };
 
           Real const neg_inf = -std::numeric_limits<Real>::infinity();
-          Real const w_scaled = active ? (value_water / fade) : neg_inf;
-          Real const max_water = shfl_max4(w_scaled);
-          Real const exp_water =
-              active ? std::exp(w_scaled - max_water) : Real(0);
-          Real const sum_water = shfl_sum4(exp_water);
-
-          Real max_bridge = neg_inf;
-          Real exp_bridge = Real(0);
-          Real sum_bridge = Real(1);
-          if (bridge_enabled) {
-            Real const b_scaled = active ? (-value_bridge / fade) : neg_inf;
-            max_bridge = shfl_max4(b_scaled);
-            exp_bridge = active ? std::exp(b_scaled - max_bridge) : Real(0);
-            sum_bridge = shfl_sum4(exp_bridge);
+          Real const w_scaled = active ? (vw / fade) : neg_inf;
+          Real const max_w = shfl_max4(w_scaled);
+          Real const exp_w = active ? std::exp(w_scaled - max_w) : Real(0);
+          Real const sum_w = shfl_sum4(exp_w);
+          Real max_b = neg_inf, exp_b = Real(0), sum_b = Real(1);
+          if (sampler.bridge_enabled) {
+            Real const b_scaled = active ? (-vb / fade) : neg_inf;
+            max_b = shfl_max4(b_scaled);
+            exp_b = active ? std::exp(b_scaled - max_b) : Real(0);
+            sum_b = shfl_sum4(exp_b);
           }
-
-          if (slot == 0) {
-            Real polar_energy = fade * (max_water + std::log(sum_water));
-            if (bridge_enabled) {
-              polar_energy -= fade * (max_bridge + std::log(sum_bridge));
-            }
-            common::accumulate<D, Real>::add(energy[pose], polar_energy);
-          }
-
-          if constexpr (NeedGrad) {
-            if (active) {
-              Real const scale = Real(1) / voxel_spacing;
-              Real const weight_water = exp_water / sum_water;
-              Real const weight_bridge =
-                  bridge_enabled ? (exp_bridge / sum_bridge) : Real(0);
-              Real3 dE_dW;
-              for (int axis = 0; axis < 3; ++axis) {
-                dE_dW[axis] =
-                    (weight_water * sw[axis] + weight_bridge * sb[axis])
-                    * scale;
-              }
-              propagate_water_gradient<D, Real, Int>(
-                  frame,
+          if (slot == 0)
+            common::accumulate<D, Real>::add(
+                energy[pose],
+                sampler.polar_energy(fade, {max_w, sum_w}, {max_b, sum_b}));
+          if constexpr (NeedGrad)
+            if (active)
+              frame.propagate(
                   gradient,
                   pose,
-                  kind,
-                  a0,
-                  a1,
-                  a2,
-                  params,
-                  is_ring,
-                  water_distance,
-                  dE_dW);
-            }
-          }
+                  sampler.dE_dW(exp_w / sum_w, exp_b, sum_b, sw, sb));
         });
   } else {
 #endif
     LAUNCH_BOX_32;
     DeviceOps<D>::template forall_grouped<launch_t>(
         mgr, n_poses, n_polar, [=] TMOL_DEVICE_FUNC(int work) {
-          int const pose = work / n_polar;
-          int const polar = work % n_polar;
+          int const pose = work / n_polar, polar = work % n_polar;
           int const table = pose % n_tables;
           Int const ptype_raw = polar_types[table][polar];
           if (ptype_raw < 0 || ptype_raw >= n_water_types) return;
-          int const ptype = int(ptype_raw);
-          (void)origin;
-          (void)voxel_spacing;
-          (void)dims;
-          (void)polar_types;
-          (void)water_grid;
-          (void)bridge_grid;
-          (void)water_scale;
-          (void)bridge_scale;
-          (void)has_water_scale;
-          (void)has_bridge_scale;
-          (void)bridge_enabled;
+          WaterFrame<Real, Int> frames[4];
+          Real vw[4], vb[4], sw[4][3], sb[4][3];
           (void)gradient;
-          WaterFrame<Real> frames[4];
-          bool active[4];
-          bool any_water = false;
-          Real value_water[4], value_bridge[4];
-          Real slope_water[4][3], slope_bridge[4][3];
+          bool active[4], any_water = false;
           for (int slot = 0; slot < 4; ++slot) {
-            active[slot] = water_kinds[table][polar][slot] != 0;
+            Int const kind = water_kinds[table][polar][slot];
+            active[slot] = kind != 0;
             any_water = any_water || active[slot];
             if (!active[slot]) continue;
-            Real3 const water = water_position<D, Real, Int>(
-                coords,
-                pose,
-                water_kinds[table][polar][slot],
-                water_atoms[table][polar][slot][0],
-                water_atoms[table][polar][slot][1],
-                water_atoms[table][polar][slot][2],
-                water_params[table][polar][slot],
-                water_is_ring[table][polar][slot] != 0,
-                water_distance,
-                frames[slot]);
-            if constexpr (NeedGrad) {
-              sample_water_slot<D, Real, Storage, HasScales>(
-                  water,
-                  origin,
-                  voxel_spacing,
-                  dims,
-                  ptype,
-                  water_grid,
-                  bridge_grid,
-                  water_scale,
-                  bridge_scale,
-                  has_water_scale,
-                  has_bridge_scale,
-                  bridge_enabled,
-                  nullptr,
-                  value_water[slot],
-                  slope_water[slot],
-                  value_bridge[slot],
-                  slope_bridge[slot]);
-            } else {
-              sample_water_slot_value<D, Real, Storage, HasScales>(
-                  water,
-                  origin,
-                  voxel_spacing,
-                  dims,
-                  ptype,
-                  water_grid,
-                  bridge_grid,
-                  water_scale,
-                  bridge_scale,
-                  has_water_scale,
-                  has_bridge_scale,
-                  bridge_enabled,
-                  nullptr,
-                  value_water[slot],
-                  value_bridge[slot]);
-            }
+            bind_frame(frames[slot], table, polar, slot, kind);
+            sampler.sample(
+                frames[slot].position(coords, pose),
+                int(ptype_raw),
+                vw[slot],
+                sw[slot],
+                vb[slot],
+                sb[slot]);
           }
           if (!any_water) return;
 
-          Real max_water = -std::numeric_limits<Real>::infinity();
-          Real max_bridge = -std::numeric_limits<Real>::infinity();
-          for (int slot = 0; slot < 4; ++slot) {
-            if (!active[slot]) continue;
-            max_water = std::max(max_water, value_water[slot] / fade);
-            if (bridge_enabled) {
-              max_bridge = std::max(max_bridge, -value_bridge[slot] / fade);
-            }
-          }
-          Real sum_water = 0, sum_bridge = 0;
-          for (int slot = 0; slot < 4; ++slot) {
-            if (!active[slot]) continue;
-            sum_water += std::exp(value_water[slot] / fade - max_water);
-            if (bridge_enabled) {
-              sum_bridge += std::exp(-value_bridge[slot] / fade - max_bridge);
-            }
-          }
-          Real polar_energy = fade * (max_water + std::log(sum_water));
-          if (bridge_enabled) {
-            polar_energy -= fade * (max_bridge + std::log(sum_bridge));
-          }
-          common::accumulate<D, Real>::add(energy[pose], polar_energy);
-
-          if constexpr (NeedGrad) {
-            Real const scale = Real(1) / voxel_spacing;
-            for (int slot = 0; slot < 4; ++slot) {
-              if (!active[slot]) continue;
-              Real const weight_water =
-                  std::exp(value_water[slot] / fade - max_water) / sum_water;
-              Real const weight_bridge =
-                  bridge_enabled
-                      ? std::exp(-value_bridge[slot] / fade - max_bridge)
-                            / sum_bridge
-                      : Real(0);
-              Real3 dE_dW;
-              for (int axis = 0; axis < 3; ++axis) {
-                dE_dW[axis] = (weight_water * slope_water[slot][axis]
-                               + weight_bridge * slope_bridge[slot][axis])
-                              * scale;
+          Real const neg_inf = -std::numeric_limits<Real>::infinity();
+          auto soft_reduce = [&](bool is_bridge,
+                                 Real(&exps)[4]) -> SoftStat<Real> {
+            Real mx = neg_inf, sum = Real(0);
+            for (int slot = 0; slot < 4; ++slot)
+              if (active[slot])
+                mx = std::max(mx, (is_bridge ? -vb[slot] : vw[slot]) / fade);
+            for (int slot = 0; slot < 4; ++slot)
+              if (active[slot]) {
+                exps[slot] =
+                    std::exp((is_bridge ? -vb[slot] : vw[slot]) / fade - mx);
+                sum += exps[slot];
               }
-              propagate_water_gradient<D, Real, Int>(
-                  frames[slot],
-                  gradient,
-                  pose,
-                  water_kinds[table][polar][slot],
-                  water_atoms[table][polar][slot][0],
-                  water_atoms[table][polar][slot][1],
-                  water_atoms[table][polar][slot][2],
-                  water_params[table][polar][slot],
-                  water_is_ring[table][polar][slot] != 0,
-                  water_distance,
-                  dE_dW);
-            }
-          }
+            return {mx, sum};
+          };
+
+          Real exp_w[4], exp_b[4];
+          auto const w = soft_reduce(false, exp_w);
+          auto const b = sampler.bridge_enabled
+                             ? soft_reduce(true, exp_b)
+                             : SoftStat<Real>{neg_inf, Real(0)};
+          common::accumulate<D, Real>::add(
+              energy[pose], sampler.polar_energy(fade, w, b));
+          if constexpr (NeedGrad)
+            for (int slot = 0; slot < 4; ++slot)
+              if (active[slot])
+                frames[slot].propagate(
+                    gradient,
+                    pose,
+                    sampler.dE_dW(
+                        exp_w[slot] / w.sum,
+                        sampler.bridge_enabled ? exp_b[slot] : Real(0),
+                        b.sum,
+                        sw[slot],
+                        sb[slot]));
         });
 #ifdef __CUDACC__
   }
 #endif
 }
-
-}  // namespace grid_score_detail
 
 template <
     template <tmol::Device> class DeviceOps,
@@ -629,78 +390,29 @@ template <
     typename Real,
     typename Int,
     typename Storage,
-    bool HasScales>
-auto GridScoreDispatch<DeviceOps, D, Real, Int, Storage, HasScales>::atoms(
-    ContextManager& mgr,
-    TView<GridVec<Real, 3>, 2, D> coords,
-    TView<Int, 1, D> grid_atoms,
-    TView<Int, 2, D> atom_types,
-    TView<Real, 2, D> charges,
-    TView<Storage, 4, D> atr,
-    TView<Storage, 4, D> rep,
-    TView<Storage, 4, D> sol,
-    TView<Storage, 4, D> elec,
-    TView<Storage, 4, D> lk_ball,
-    TView<Real, 1, D> origin,
-    Real voxel_spacing,
-    TView<Real, 1, D> weights,
-    Real out_of_bounds_penalty,
-    TView<Real, 1, D> atr_scale,
-    TView<Real, 1, D> rep_scale,
-    TView<Real, 1, D> sol_scale,
-    TView<Real, 1, D> elec_scale,
-    TView<Real, 1, D> lk_ball_scale)
-    -> std::tuple<TPack<Real, 2, D>, TPack<GridVec<Real, 3>, 2, D>> {
-  int const n_poses = coords.size(0);
-  int const n_atoms = coords.size(1);
-  int const n_grid_atoms = grid_atoms.size(0);
-  int const n_types = atr.size(0);
-  bool const with_lk_ball = lk_ball.size(0) > 0;
+    bool HasScales,
+    bool NeedGrad>
+auto GridScoreDispatch<DeviceOps, D, Real, Int, Storage, HasScales, NeedGrad>::
+    atoms(ContextManager& mgr, CtxT ctx) -> AtomResult {
+  constexpr bool metal = D == tmol::Device::MPS && !HasScales;
+  int const n_poses = ctx.coords.size(0), n_grid_atoms = ctx.grid_atoms.size(0);
   auto energy_t = TPack<Real, 2, D>::empty({n_poses, n_grid_atoms});
-  auto gradient_t = TPack<GridVec<Real, 3>, 2, D>::zeros({n_poses, n_atoms});
-  auto energy = energy_t.view;
-  auto gradient = gradient_t.view;
-
-  using CtxT = GridScoreAtomsCtxT<
-      common::TViewBinder<D>::template View,
-      Real,
-      Int,
-      Storage,
-      HasScales>;
-  CtxT ctx;
-  ctx.coords = coords;
-  ctx.grid_atoms = grid_atoms;
-  ctx.atom_types = atom_types;
-  ctx.charges = charges;
-  ctx.atr = atr;
-  ctx.rep = rep;
-  ctx.sol = sol;
-  ctx.elec = elec;
-  ctx.lk_ball = lk_ball;
-  if constexpr (HasScales) {
-    ctx.scales.atr_scale = atr_scale;
-    ctx.scales.rep_scale = rep_scale;
-    ctx.scales.sol_scale = sol_scale;
-    ctx.scales.elec_scale = elec_scale;
-    ctx.scales.lk_ball_scale = lk_ball_scale;
-  }
-  ctx.origin = origin;
-  ctx.weights = weights;
-  ctx.energy = energy;
-  ctx.gradient = gradient;
+  ctx.energy = energy_t.view;
   ctx.n_items = n_poses * n_grid_atoms;
   ctx.n_grid_atoms = n_grid_atoms;
-  ctx.n_types = n_types;
-  ctx.with_lk_ball = with_lk_ball;
-  ctx.voxel_spacing = voxel_spacing;
-  ctx.out_of_bounds_penalty = out_of_bounds_penalty;
-
-  if constexpr (D == tmol::Device::MPS && !HasScales) {
-    // Metal cannot launch a device lambda; the same body is reached through
-    // a named entry, one thread per (pose, grid atom).
+  ctx.n_types = ctx.atr.size(0);
+  ctx.with_lk_ball = ctx.lk_ball.size(0) > 0;
+  std::optional<TPack<GridVec<Real, 3>, 2, D>> gradient_t;
+  if constexpr (NeedGrad) {
+    gradient_t.emplace(
+        TPack<GridVec<Real, 3>, 2, D>::zeros(
+            {n_poses, int(ctx.coords.size(1))}));
+    ctx.gradient = gradient_t->view;
+  }
+  if constexpr (metal) {
     common::mps_launch_if<D>(
         TMOL_MPS_SOURCE(kGridScoreMetalShaderSource),
-        "grid_score_atoms_f32",
+        NeedGrad ? "grid_score_atoms_f32" : "grid_score_atoms_energy_f32",
         ctx,
         int64_t(n_poses) * n_grid_atoms,
         false);
@@ -708,229 +420,16 @@ auto GridScoreDispatch<DeviceOps, D, Real, Int, Storage, HasScales>::atoms(
     LAUNCH_BOX_128;
     DeviceOps<D>::template forall_grouped<launch_t>(
         mgr, n_poses, n_grid_atoms, [ctx, n_poses] TMOL_DEVICE_FUNC(int work) {
-          if constexpr (D == tmol::Device::CUDA) {
-            int const pose = work % n_poses;
-            int const g = work / n_poses;
-            grid_score_atom_body_at<D, Real, Int, CtxT, true>(ctx, pose, g);
-          } else {
-            grid_score_atom_body<D, Real, Int, CtxT, true>(ctx, work);
-          }
+          if constexpr (D == tmol::Device::CUDA)
+            grid_score_atom_body_at<D, Real, Int, CtxT, NeedGrad>(
+                ctx, work % n_poses, work / n_poses);
+          else
+            grid_score_atom_body<D, Real, Int, CtxT, NeedGrad>(ctx, work);
         });
   }
-  return {energy_t, gradient_t};
-}
-
-template <
-    template <tmol::Device> class DeviceOps,
-    tmol::Device D,
-    typename Real,
-    typename Int,
-    typename Storage,
-    bool HasScales>
-auto GridScoreDispatch<DeviceOps, D, Real, Int, Storage, HasScales>::
-    atoms_energy(
-        ContextManager& mgr,
-        TView<GridVec<Real, 3>, 2, D> coords,
-        TView<Int, 1, D> grid_atoms,
-        TView<Int, 2, D> atom_types,
-        TView<Real, 2, D> charges,
-        TView<Storage, 4, D> atr,
-        TView<Storage, 4, D> rep,
-        TView<Storage, 4, D> sol,
-        TView<Storage, 4, D> elec,
-        TView<Storage, 4, D> lk_ball,
-        TView<Real, 1, D> origin,
-        Real voxel_spacing,
-        TView<Real, 1, D> weights,
-        Real out_of_bounds_penalty,
-        TView<Real, 1, D> atr_scale,
-        TView<Real, 1, D> rep_scale,
-        TView<Real, 1, D> sol_scale,
-        TView<Real, 1, D> elec_scale,
-        TView<Real, 1, D> lk_ball_scale) -> TPack<Real, 2, D> {
-  if constexpr (D == tmol::Device::MPS && !HasScales) {
-    return std::get<0>(atoms(
-        mgr,
-        coords,
-        grid_atoms,
-        atom_types,
-        charges,
-        atr,
-        rep,
-        sol,
-        elec,
-        lk_ball,
-        origin,
-        voxel_spacing,
-        weights,
-        out_of_bounds_penalty,
-        atr_scale,
-        rep_scale,
-        sol_scale,
-        elec_scale,
-        lk_ball_scale));
-  } else {
-    int const n_poses = coords.size(0);
-    int const n_grid_atoms = grid_atoms.size(0);
-    int const n_types = atr.size(0);
-    bool const with_lk_ball = lk_ball.size(0) > 0;
-    auto energy_t = TPack<Real, 2, D>::empty({n_poses, n_grid_atoms});
-    auto energy = energy_t.view;
-
-    using CtxT = GridScoreAtomsCtxT<
-        common::TViewBinder<D>::template View,
-        Real,
-        Int,
-        Storage,
-        HasScales>;
-    CtxT ctx;
-    ctx.coords = coords;
-    ctx.grid_atoms = grid_atoms;
-    ctx.atom_types = atom_types;
-    ctx.charges = charges;
-    ctx.atr = atr;
-    ctx.rep = rep;
-    ctx.sol = sol;
-    ctx.elec = elec;
-    ctx.lk_ball = lk_ball;
-    if constexpr (HasScales) {
-      ctx.scales.atr_scale = atr_scale;
-      ctx.scales.rep_scale = rep_scale;
-      ctx.scales.sol_scale = sol_scale;
-      ctx.scales.elec_scale = elec_scale;
-      ctx.scales.lk_ball_scale = lk_ball_scale;
-    }
-    ctx.origin = origin;
-    ctx.weights = weights;
-    ctx.energy = energy;
-    ctx.n_items = n_poses * n_grid_atoms;
-    ctx.n_grid_atoms = n_grid_atoms;
-    ctx.n_types = n_types;
-    ctx.with_lk_ball = with_lk_ball;
-    ctx.voxel_spacing = voxel_spacing;
-    ctx.out_of_bounds_penalty = out_of_bounds_penalty;
-
-    LAUNCH_BOX_128;
-    DeviceOps<D>::template forall_grouped<launch_t>(
-        mgr, n_poses, n_grid_atoms, [ctx, n_poses] TMOL_DEVICE_FUNC(int work) {
-          if constexpr (D == tmol::Device::CUDA) {
-            int const pose = work % n_poses;
-            int const g = work / n_poses;
-            grid_score_atom_body_at<D, Real, Int, CtxT, false>(ctx, pose, g);
-          } else {
-            grid_score_atom_body<D, Real, Int, CtxT, false>(ctx, work);
-          }
-        });
+  if constexpr (NeedGrad)
+    return {energy_t, *gradient_t};
+  else
     return energy_t;
-  }
 }
-
-template <
-    template <tmol::Device> class DeviceOps,
-    tmol::Device D,
-    typename Real,
-    typename Int,
-    typename Storage,
-    bool HasScales>
-void GridScoreDispatch<DeviceOps, D, Real, Int, Storage, HasScales>::waters(
-    ContextManager& mgr,
-    TView<GridVec<Real, 3>, 2, D> coords,
-    TView<Int, 2, D> polar_atoms,
-    TView<Int, 3, D> water_kinds,
-    TView<Int, 4, D> water_atoms,
-    TView<GridVec<Real, 3>, 3, D> water_params,
-    TView<Int, 3, D> water_is_ring,
-    TView<Int, 2, D> polar_types,
-    TView<Storage, 4, D> water_grid,
-    TView<Storage, 4, D> bridge_grid,
-    TView<Real, 1, D> origin,
-    Real voxel_spacing,
-    Real water_distance,
-    Real fade,
-    bool bridge_enabled,
-    TView<Real, 1, D> energy,
-    TView<GridVec<Real, 3>, 2, D> gradient,
-    float const* packed,
-    TView<Real, 1, D> water_scale,
-    TView<Real, 1, D> bridge_scale) {
-  grid_score_detail::
-      waters_impl<true, DeviceOps, D, Real, Int, Storage, HasScales>(
-          mgr,
-          coords,
-          polar_atoms,
-          water_kinds,
-          water_atoms,
-          water_params,
-          water_is_ring,
-          polar_types,
-          water_grid,
-          bridge_grid,
-          origin,
-          voxel_spacing,
-          water_distance,
-          fade,
-          bridge_enabled,
-          energy,
-          gradient,
-          packed,
-          water_scale,
-          bridge_scale);
-}
-
-template <
-    template <tmol::Device> class DeviceOps,
-    tmol::Device D,
-    typename Real,
-    typename Int,
-    typename Storage,
-    bool HasScales>
-void GridScoreDispatch<DeviceOps, D, Real, Int, Storage, HasScales>::
-    waters_energy(
-        ContextManager& mgr,
-        TView<GridVec<Real, 3>, 2, D> coords,
-        TView<Int, 2, D> polar_atoms,
-        TView<Int, 3, D> water_kinds,
-        TView<Int, 4, D> water_atoms,
-        TView<GridVec<Real, 3>, 3, D> water_params,
-        TView<Int, 3, D> water_is_ring,
-        TView<Int, 2, D> polar_types,
-        TView<Storage, 4, D> water_grid,
-        TView<Storage, 4, D> bridge_grid,
-        TView<Real, 1, D> origin,
-        Real voxel_spacing,
-        Real water_distance,
-        Real fade,
-        bool bridge_enabled,
-        TView<Real, 1, D> energy,
-        float const* packed,
-        TView<Real, 1, D> water_scale,
-        TView<Real, 1, D> bridge_scale) {
-  TView<GridVec<Real, 3>, 2, D> no_gradient{};
-  grid_score_detail::
-      waters_impl<false, DeviceOps, D, Real, Int, Storage, HasScales>(
-          mgr,
-          coords,
-          polar_atoms,
-          water_kinds,
-          water_atoms,
-          water_params,
-          water_is_ring,
-          polar_types,
-          water_grid,
-          bridge_grid,
-          origin,
-          voxel_spacing,
-          water_distance,
-          fade,
-          bridge_enabled,
-          energy,
-          no_gradient,
-          packed,
-          water_scale,
-          bridge_scale);
-}
-
-}  // namespace potentials
-}  // namespace gridscore
-}  // namespace score
-}  // namespace tmol
+}  // namespace tmol::score::gridscore::potentials

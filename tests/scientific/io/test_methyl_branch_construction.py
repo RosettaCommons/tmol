@@ -1,5 +1,6 @@
 """Construction and replay must use the same live methyl-label permutation."""
 
+import attr
 import numpy as np
 import pytest
 
@@ -7,6 +8,8 @@ from tests.scientific.io.atom37 import atomized_atom37
 from tests.scientific.io.hydrogens import methyl_input
 from tmol_core.io.methyl_branches import build_methyl_branch_plan, methyl_type_tables_np
 from tmol_core.runtime import get_runtime, to_numpy
+
+_SWAP = np.array([0, 1, 3, 2])
 
 
 @pytest.fixture(params=["VAL", "LEU"])
@@ -18,6 +21,28 @@ def methyl_array(biotite_1ubq, request):
         & (source.chain_id == source.chain_id[first])
         & (source.element != "H")
     ].copy()
+
+
+@pytest.fixture
+def branch(backend):
+    native, pose, _ = methyl_input(backend.array)
+    return native, pose
+
+
+@pytest.fixture
+def naming(api, backend):
+    with backend.double_precision():
+        native, pose, xyz = methyl_input(backend.array)
+        yield (
+            backend.array(xyz),
+            backend.array(np.arange(4)),
+            api.io.build_methyl_branch_plan(native, pose),
+        )
+
+
+@pytest.fixture
+def positive_branch(api):
+    return (api.io.MethylBranch("VAL", (0, 1, 2, 3), 1),)
 
 
 def _swap(array):
@@ -57,16 +82,41 @@ def _tensor_input(backend, atoms, context, n_poses):
     padding = backend.array(
         np.full((n_poses, 1, 37 - len(atoms), 3), np.nan, np.float32)
     )
-
-    def pack(x):
-        return backend.xp.concatenate((x[:, None, :, 1], padding), axis=2)
-
-    return pack, dict(
-        res_types=backend.array(np.full((n_poses, 1), rt, np.int32)),
-        chain_id=backend.array(np.zeros((n_poses, 1), np.int32)),
-        slot_map=backend.array(slots),
-        context=context,
+    return (
+        lambda x: backend.xp.concatenate((x[:, None, :, 1], padding), axis=2),
+        dict(
+            res_types=backend.array(np.full((n_poses, 1), rt, np.int32)),
+            chain_id=backend.array(np.zeros((n_poses, 1), np.int32)),
+            slot_map=backend.array(slots),
+            context=context,
+        ),
     )
+
+
+def _rotation(backend, matrix):
+    q, _ = np.linalg.qr(matrix)
+    if np.linalg.det(q) < 0:
+        q[:, 0] *= -1
+    return backend.array(q)
+
+
+def _geometry(backend, v, dtype=np.float64):
+    return backend.array(
+        [[0, 0, 0], [1, 0, 0], [0, 1, 0], [np.sqrt(1 - v * v), 0, v]], dtype
+    )
+
+
+def _gradient(backend, normalize, x):
+    weights = backend.xp.arange(12, dtype=x.dtype, device=x.device).reshape(4, 3)
+    return backend.scorer_value_and_grad(lambda y: normalize(y)[0], x, weights=weights)[
+        1
+    ]
+
+
+def _check_gradients(backend, normalize, x):
+    grad = _gradient(backend, normalize, x)
+    swapped = _gradient(backend, normalize, x[_SWAP])
+    np.testing.assert_array_equal(grad, swapped[_SWAP], strict=True)
 
 
 @pytest.mark.parametrize("adapter", ["direct", "prepared", "tensor"])
@@ -89,8 +139,9 @@ def test_methyl_construction_and_replay(
         original = reference[:, permutation] if swapped else reference
         coords = backend.array(original.copy())
         pose, pullback = backend.atom37_pose(coords, atoms, context, **options)
-        shape = pose.coords.shape
-        weights = np.arange(np.prod(shape), dtype=np.float32).reshape(shape)
+        weights = np.arange(np.prod(pose.coords.shape), dtype=np.float32).reshape(
+            pose.coords.shape
+        )
         gradient = pullback(weights)
         np.testing.assert_array_equal(to_numpy(coords), original)
         outputs.append(to_numpy(pose.coords))
@@ -124,27 +175,22 @@ def test_supplied_hydrogens_metadata_and_atom_mapping(
         built, details = backend.canonical_pose(
             fields, context, return_atom_mapping=True
         )
-        src = to_numpy(details["can_atom_mapping"])
-        dst = to_numpy(details["ps_atom_mapping"])
-        source = original[tuple(src.T)]
+        source = original[tuple(to_numpy(details["can_atom_mapping"]).T)]
         finite = np.isfinite(source).all(-1)
+        dst = to_numpy(details["ps_atom_mapping"])[finite]
         np.testing.assert_allclose(
-            to_numpy(built.coords)[tuple(dst[finite].T)],
-            source[finite],
-            rtol=1.3e-6,
-            atol=1e-5,
+            to_numpy(built.coords)[tuple(dst.T)], source[finite], rtol=1.3e-6, atol=1e-5
         )
         np.testing.assert_array_equal(to_numpy(fields["coords"]), original)
         results.append(built)
-    first, second = results
     np.testing.assert_allclose(
-        to_numpy(first.coords),
-        to_numpy(second.coords),
+        to_numpy(results[0].coords),
+        to_numpy(results[1].coords),
         rtol=0,
         atol=1e-6,
         equal_nan=False,
     )
-    _assert_metadata(first, second)
+    _assert_metadata(*results)
 
 
 @pytest.mark.parametrize(
@@ -160,7 +206,6 @@ def test_source_distinctions_exclude_automatic_naming(
     array.set_annotation(annotation, values)
     context = api.io.build_context_from_atom_array(array, device=device)
     array, x = atomized_atom37(array)
-    # Both orientations preserve authored labels for distinguished branches.
     for permutation in (np.arange(len(array)), _swap(array)):
         coords = x[:, permutation]
         pose = api.io.pose_stack_from_atom37_and_topology(
@@ -168,8 +213,11 @@ def test_source_distinctions_exclude_automatic_naming(
         )
         native = api.atom_array_from_pose_stack(pose)
         indices = {name: i for i, name in enumerate(native.atom_name)}
-        observed = native.coord[[indices[name] for name in array.atom_name]]
-        np.testing.assert_allclose(observed, coords[0, :, 1], atol=1e-6)
+        np.testing.assert_allclose(
+            native.coord[[indices[n] for n in array.atom_name]],
+            coords[0, :, 1],
+            atol=1e-6,
+        )
 
 
 @pytest.mark.parametrize("volume", [0.0, 1e-10, -1e-10])
@@ -204,8 +252,8 @@ def test_prepared_metadata_tracks_each_frames_source_atoms(
     array, reference = atomized_atom37(methyl_array)
     context = api.io.build_context_from_atom_array(array, device=device)
     builder = api.io.prepare_atom37_pose_builder(array, context)
-    for permutation in (_swap(array), np.arange(len(array)), _swap(array)):
-        coords = backend.array(reference[:, permutation].copy())
+    for perm in (_swap(array), np.arange(len(array)), _swap(array)):
+        coords = backend.array(reference[:, perm].copy())
         cached, _ = backend.atom37_pose(coords, array, context, builder=builder)
         direct, _ = backend.atom37_pose(coords, array, context)
         _assert_metadata(cached, direct)
@@ -218,8 +266,7 @@ def test_methyl_exchange_preserves_native_score_and_gradient(
     context = api.io.build_context_from_atom_array(array, device=device)
     builder = api.io.prepare_atom37_pose_builder(array, context)
     permutation = _swap(array)
-    scores, gradients = [], []
-    scorer = None
+    scores, gradients, scorer = [], [], None
     for swap in (False, True):
         coords = backend.array(reference[:, permutation] if swap else reference)
         pose, pullback = backend.atom37_pose(coords, array, context, builder=builder)
@@ -229,17 +276,11 @@ def test_methyl_exchange_preserves_native_score_and_gradient(
             ).render_whole_pose_scoring_module(pose)
         score, weights = backend.scorer_value_and_grad(scorer, pose.coords)
         assert np.isfinite(score).all()
-        gradient = pullback(weights)
+        grad = pullback(weights)
         scores.append(score)
-        gradients.append(gradient[:, permutation] if swap else gradient)
+        gradients.append(grad[:, permutation] if swap else grad)
     np.testing.assert_allclose(*scores, rtol=0, atol=1e-5)
     np.testing.assert_allclose(*gradients, rtol=1e-5, atol=1e-5)
-
-
-@pytest.fixture
-def branch(backend):
-    native, pose, _ = methyl_input(backend.array)
-    return native, pose
 
 
 def test_chemistry_guards(branch):
@@ -280,8 +321,8 @@ def test_heavy_only_source_and_single_pose(branch, backend):
         == diagnostics["qualified_residues"]
         == diagnostics["candidate_residues"]
         == 1
+        and diagnostics["skipped_residues"] == 0
     )
-    assert diagnostics["skipped_residues"] == 0
     pose.block_type_ind64 = backend.array([[0], [0]])
     with pytest.raises(ValueError, match="single"):
         build_methyl_branch_plan(native, pose)
@@ -312,9 +353,7 @@ def test_explicit_and_implicit_h_contract(branch):
     source = native.copy()
     source.set_annotation("nhyd", np.zeros(len(source), int))
     assert len(build_methyl_branch_plan(native, pose, source=source)) == 1
-    # Explicit bonds take precedence over a stale hydrogen count.
-    source.nhyd[:] = 3
-    source.nhyd[0] = 1
+    source.nhyd[:], source.nhyd[0] = 3, 1
     assert len(build_methyl_branch_plan(native, pose, source=source)) == 1
     heavy = source[:4]
     assert len(build_methyl_branch_plan(native, pose, source=heavy)) == 1
@@ -333,8 +372,7 @@ def test_native_formal_charge_neutrality(branch):
 def test_source_hidden_substituents(branch):
     native, pose = branch
     source = native.copy()
-    source.atom_name[5] = "D11"
-    source.element[5] = "D"
+    source.atom_name[5], source.element[5] = "D11", "D"
     assert build_methyl_branch_plan(native, pose, source=source) == ()
     for a, b, order in ((2, 1, 1), (0, 2, 2), (0, 2, None), (2, 5, None)):
         source = native.copy()
@@ -350,8 +388,6 @@ def test_source_hidden_substituents(branch):
 
 
 def test_modified_native_atom_types_are_not_equivalent(api, backend, pbt):
-    import attr
-
     def signs(packed):
         if backend.framework == "torch":
             from tmol.io.details._canonical_details import _methyl_type_tables
@@ -375,65 +411,32 @@ def test_modified_native_atom_types_are_not_equivalent(api, backend, pbt):
     assert not signs(modified)[changed].any()
 
 
-_SWAP = np.array([0, 1, 3, 2])
-
-
-@pytest.fixture
-def naming(api, backend):
-    with backend.double_precision():
-        native, pose, xyz = methyl_input(backend.array)
-        yield backend.array(xyz), backend.array(
-            np.arange(4)
-        ), api.io.build_methyl_branch_plan(native, pose)
-
-
 def test_val_leu_identity_and_relabel(api, backend):
     with backend.double_precision():
         for residue in ("VAL", "LEU"):
             native, pose, xyz = methyl_input(backend.array, residue)
-            x, mapping = backend.array(xyz), backend.array(np.arange(4))
+            x, m = backend.array(xyz), backend.array(np.arange(4))
             plan = api.io.build_methyl_branch_plan(native, pose, source=native)
             assert len(plan) == 1
-            normalize = api.io.normalize_methyl_branches
-            out, p = normalize(x, mapping, plan)
+            out, p = api.io.normalize_methyl_branches(x, m, plan)
             backend.assert_close(out, x)
             assert p.tolist() == [0, 1, 2, 3]
             swapped = x[_SWAP]
-            out, p = normalize(swapped, mapping, plan)
+            out, p = api.io.normalize_methyl_branches(swapped, m, plan)
             backend.assert_close(out, x)
             backend.assert_close(out, swapped[p])
-            backend.assert_close(normalize(out, mapping, plan)[0], out)
-
-
-def _rotation(backend, matrix):
-    q, _ = np.linalg.qr(matrix)
-    if np.linalg.det(q) < 0:
-        q[:, 0] *= -1
-    return backend.array(q)
+            backend.assert_close(api.io.normalize_methyl_branches(out, m, plan)[0], out)
 
 
 def test_distortion_rotation_translation(api, backend, naming):
     x, mapping, plan = naming
-    x = x + backend.array(
+    distorted = x + backend.array(
         [[0, 0, 0], [0.1, 0.2, -0.1], [0.03, -0.05, 0.1], [0.12, 0, 0.03]]
     )
     q = _rotation(backend, np.random.default_rng(42).normal(size=(3, 3)))
-    transformed = x @ q + backend.array([3.0, 7.0, -2.0])
+    transformed = distorted @ q + backend.array([3.0, 7.0, -2.0])
     out, _ = api.io.normalize_methyl_branches(transformed[_SWAP], mapping, plan)
     backend.assert_close(out, transformed)
-
-
-def _gradient(backend, normalize, x):
-    weights = backend.xp.arange(12, dtype=x.dtype, device=x.device).reshape(4, 3)
-    return backend.scorer_value_and_grad(lambda y: normalize(y)[0], x, weights=weights)[
-        1
-    ]
-
-
-def _check_gradients(backend, normalize, x):
-    grad = _gradient(backend, normalize, x)
-    swapped = _gradient(backend, normalize, x[_SWAP])
-    np.testing.assert_array_equal(grad, swapped[_SWAP], strict=True)
 
 
 def test_gradient_is_permutation_equivariant(api, backend, naming):
@@ -465,28 +468,22 @@ def test_bad_geometry(api, backend, naming):
             api.io.normalize_methyl_branches(backend.array(bad), mapping, plan)
 
 
-def _geometry(backend, v, dtype=np.float64):
-    return backend.array(
-        [[0, 0, 0], [1, 0, 0], [0, 1, 0], [np.sqrt(1 - v * v), 0, v]], dtype
-    )
-
-
 def test_distorted_nonplanar_geometry_remains_scoreable(api, backend, naming):
     _, mapping, plan = naming
 
-    def normalize(x):
-        return api.io.normalize_methyl_branches(x, mapping, plan)
+    def normalize(coords):
+        return api.io.normalize_methyl_branches(coords, mapping, plan)
 
     for dtype in (np.float32, np.float64):
         for v in (0.050001, 0.05, 0.04999, 1e-4, 1e-10):
             for signed in (-v, v):
-                x = _geometry(backend, signed, dtype)
-                out, permutation = normalize(x)
+                g = _geometry(backend, signed, dtype)
+                out, perm = normalize(g)
                 assert to_numpy(out).dtype == dtype
-                backend.assert_close(out, x[permutation])
-                backend.assert_close(out, normalize(x[_SWAP])[0])
+                backend.assert_close(out, g[perm])
+                backend.assert_close(out, normalize(g[_SWAP])[0])
                 backend.assert_close(normalize(out)[0], out)
-                _check_gradients(backend, normalize, x)
+                _check_gradients(backend, normalize, g)
 
 
 def test_planar_or_unresolved_orientation_still_fails(api, backend, naming):
@@ -501,9 +498,9 @@ def test_near_planar_orientation_under_rigid_transform(api, backend, naming):
     q = _rotation(backend, [[1, 2, 3], [4, 2, 1], [1, 5, 2]])
     translation = backend.array([0.25, -0.125, 0.0625])
     for v in (-1e-9, 1e-9):
-        x = _geometry(backend, v)
-        original, _ = api.io.normalize_methyl_branches(x, mapping, plan)
-        actual, _ = api.io.normalize_methyl_branches(x @ q + translation, mapping, plan)
+        g = _geometry(backend, v)
+        original, _ = api.io.normalize_methyl_branches(g, mapping, plan)
+        actual, _ = api.io.normalize_methyl_branches(g @ q + translation, mapping, plan)
         backend.assert_close(actual, original @ q + translation)
 
 
@@ -530,11 +527,6 @@ def test_no_reference_access(api, backend, branch):
         backend.assert_close(out, x)
 
 
-@pytest.fixture
-def positive_branch(api):
-    return (api.io.MethylBranch("VAL", (0, 1, 2, 3), 1),)
-
-
 @pytest.mark.parametrize("swapped", [False, True])
 def test_reused_indices_keep_coordinate_decisions_and_gradients(
     api, backend, positive_branch, swapped
@@ -558,15 +550,17 @@ def test_reused_indices_keep_coordinate_decisions_and_gradients(
         _gradient(backend, lambda x: normalize(x, prepared), xyz),
         strict=True,
     )
-    # The same indices must make a fresh decision on the opposite geometry.
     backend.assert_close(normalize(xyz[_SWAP], prepared)[0], expected[0])
 
 
 def test_preparation_preserves_mapping_and_geometry_failures(
     api, backend, positive_branch
 ):
-    prepare = api.io.prepare_methyl_branch_indices
-    plan = positive_branch
+    prepare, normalize, plan = (
+        api.io.prepare_methyl_branch_indices,
+        api.io.normalize_methyl_branches,
+        positive_branch,
+    )
     mapping = backend.array(np.arange(4))
     for bad in ([0, 1, 2, 2], [0, 1, 2, -1]):
         with pytest.raises(ValueError):
@@ -576,7 +570,7 @@ def test_preparation_preserves_mapping_and_geometry_failures(
     prepared = prepare(mapping, plan)
     for n, error in ((4, "coincident"), (3, "mapping")):
         with pytest.raises(ValueError, match=error):
-            api.io.normalize_methyl_branches(
+            normalize(
                 backend.array(np.zeros((n, 3), np.float32)),
                 backend.array(np.arange(4)),
                 plan,
@@ -611,31 +605,31 @@ def test_stale_prepared_indices_are_rejected(api, backend, positive_branch):
 
 
 def test_prepared_indices_recheck_numpy_mapping(api, backend, positive_branch):
-    mapping = np.arange(4)
+    np_map = np.arange(4)
     xyz = _geometry(backend, 1.0, np.float32)
-    prepared = api.io.prepare_methyl_branch_indices(
-        mapping, positive_branch, device=xyz.device
+    np_prep = api.io.prepare_methyl_branch_indices(
+        np_map, positive_branch, device=xyz.device
     )
     normalize = api.io.normalize_methyl_branches
-    out, _ = normalize(xyz, mapping, positive_branch, prepared=prepared)
-    backend.assert_close(out, xyz)
-    mapping[2], mapping[3] = 3, 2
+    coords, _ = normalize(xyz, np_map, positive_branch, prepared=np_prep)
+    backend.assert_close(coords, xyz)
+    np_map[2], np_map[3] = 3, 2
     with pytest.raises(ValueError, match="mapping"):
-        normalize(xyz, mapping, positive_branch, prepared=prepared)
+        normalize(xyz, np_map, positive_branch, prepared=np_prep)
 
 
 def test_uncached_naming_accepts_host_mapping_for_cuda_coordinates(
     api, backend, positive_branch
 ):
     be = get_runtime()
-    mapping = be.from_numpy(np.arange(4), device="cpu", dtype=be.idx_dtype)
-    xyz = backend.array(np.eye(4, 3, dtype=np.float32))
+    host_map = be.from_numpy(np.arange(4), device="cpu", dtype=be.idx_dtype)
+    eye = backend.array(np.eye(4, 3, dtype=np.float32))
     expected = api.io.normalize_methyl_branches(
-        be.to_device(xyz, "cpu"), mapping, positive_branch
+        be.to_device(eye, "cpu"), host_map, positive_branch
     )
-    actual = api.io.normalize_methyl_branches(xyz, mapping, positive_branch)
+    actual = api.io.normalize_methyl_branches(eye, host_map, positive_branch)
     for a, b in zip(actual, expected, strict=True):
-        assert a.device == xyz.device
+        assert a.device == eye.device
         backend.assert_close(be.to_device(a, "cpu"), b)
 
 

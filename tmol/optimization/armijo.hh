@@ -35,6 +35,19 @@ struct ArmijoPoint {
     return status == LS_INCREASE || status == LS_BACKTRACK;
   }
 
+  template <typename RealView, typename IntView, typename BoolView>
+  TMOL_HOST_DEVICE_FUNC void store(
+      int i,
+      RealView accepted,
+      RealView values,
+      IntView phases,
+      BoolView searching) const {
+    accepted[i] = step;
+    values[i] = value;
+    phases[i] = status;
+    searching[i] = active();
+  }
+
   TMOL_HOST_DEVICE_FUNC Real trial(Real alpha, Real factor) const {
     return status == LS_INCREASE    ? alpha / factor
            : status == LS_BACKTRACK ? alpha * factor * factor
@@ -152,10 +165,7 @@ void launch_armijo_classify(
             derphi0[i],
             sigma_increase,
             sigma_decrease);
-        accepted[i] = point.step;
-        phi_accepted[i] = point.value;
-        status[i] = point.status;
-        active[i] = point.active();
+        point.store(i, accepted, phi_accepted, status, active);
       });
 }
 
@@ -220,10 +230,7 @@ void launch_armijo_update(
             derphi0[i],
             sigma_decrease,
             minstep);
-        next_accepted[i] = point.step;
-        next_phi_accepted[i] = point.value;
-        next_status[i] = point.status;
-        active[i] = point.active();
+        point.store(i, next_accepted, next_phi_accepted, next_status, active);
       });
 }
 

@@ -49,12 +49,38 @@ struct Term {
 
   TMOL_DEVICE_FUNC void add_real_gradient(
       int atom, Vec<Real, 3> const& value) const {
-#pragma unroll
-    for (int axis = 0; axis < 3; ++axis)
-      common::accumulate<D, GradReal>::add(
-          gradient[atom][axis], GradReal(value[axis]));
+    add_gradient(
+        atom, {GradReal(value[0]), GradReal(value[1]), GradReal(value[2])});
   }
 };
+
+template <bool Coalesce>
+TMOL_DEVICE_FUNC bool warp_any(bool cond, unsigned warp_mask) {
+#ifdef __CUDA_ARCH__
+  if constexpr (Coalesce) return __any_sync(warp_mask, cond);
+#endif
+  (void)warp_mask;
+  return cond;
+}
+
+template <typename Real>
+TMOL_DEVICE_FUNC Vec<Real, 3> inv_norm2_cross(
+    Vec<Real, 3> const& a, Vec<Real, 3> const& b) {
+  auto const c = a.cross(b);
+  return c * (Real(1) / c.dot(c));
+}
+
+template <typename Real>
+TMOL_DEVICE_FUNC Vec<Real, 2> backbone_grid_pos(
+    RamaTableParams<Real> const& params,
+    Real phi,
+    Real psi,
+    Vec<Real, 2>& inv_step) {
+  inv_step = {Real(1) / params.bbsteps[0], Real(1) / params.bbsteps[1]};
+  return {
+      (phi - params.bbstarts[0]) * inv_step[0],
+      (psi - params.bbstarts[1]) * inv_step[1]};
+}
 
 // Equivalent to common::dihedral_angle<Real>::V, using the identity
 // -G . ((F x G) x (H x G)) / |G| = (A . H) * |G| to avoid a cross product
@@ -85,6 +111,36 @@ TMOL_DEVICE_FUNC Real dihedral_v(
   return dihedral_from_normals(F.cross(G), H.cross(G), K - L, G.norm());
 }
 
+template <typename Real, typename Int, Device D>
+TMOL_DEVICE_FUNC Real
+dihedral_v(TView<Vec<Real, 3>, 1, D> coords, Vec<Int, 4> const& atoms) {
+  return dihedral_v(
+      coords[atoms[0]], coords[atoms[1]], coords[atoms[2]], coords[atoms[3]]);
+}
+
+struct WarpCtx {
+  int lane = 0, warp_n = 1;
+  unsigned mask = 1u;
+};
+
+template <typename Real>
+struct TorsionGeom {
+  Real n = Real(0), q = Real(0), r = Real(0);
+
+  TMOL_DEVICE_FUNC static TorsionGeom make(
+      Vec<Real, 3> const& g, Real dot_fg, Real dot_hg) {
+    Real const n = g.norm();
+    Real const inv_n = Real(1) / n;
+    return {n, dot_fg * inv_n, dot_hg * inv_n};
+  }
+};
+
+template <typename Real>
+struct ChainGeom {
+  Vec<Real, 3> u0{}, u1{}, u2{}, u3{};
+  TorsionGeom<Real> t0{}, t1{}, t2{};
+};
+
 // Warp-coalesced atomic gradient emission for sparse rotamer scoring, where
 // consecutive pairs share the same lower/residue-i backbone atoms.
 template <typename Real, typename GradReal, Device D>
@@ -99,26 +155,22 @@ TMOL_DEVICE_FUNC void add_warp_coalesced_gradient(
     unsigned warp_mask) {
 #ifdef __CUDA_ARCH__
   if (!__any_sync(warp_mask, ok)) return;
-  GradReal gx = ok ? GradReal(grad[0]) : GradReal(0);
-  GradReal gy = ok ? GradReal(grad[1]) : GradReal(0);
-  GradReal gz = ok ? GradReal(grad[2]) : GradReal(0);
+  Vec<GradReal, 3> g =
+      ok ? Vec<GradReal,
+               3>{GradReal(grad[0]), GradReal(grad[1]), GradReal(grad[2])}
+         : Vec<GradReal, 3>{};
   if (need_reduce) {
 #pragma unroll
     for (int offset = 16; offset > 0; offset >>= 1) {
-      GradReal const ox = __shfl_down_sync(warp_mask, gx, offset);
-      GradReal const oy = __shfl_down_sync(warp_mask, gy, offset);
-      GradReal const oz = __shfl_down_sync(warp_mask, gz, offset);
-      if (offset < run_rem) {
-        gx += ox;
-        gy += oy;
-        gz += oz;
-      }
+      Vec<GradReal, 3> o;
+#pragma unroll
+      for (int axis = 0; axis < 3; ++axis)
+        o[axis] = __shfl_down_sync(warp_mask, g[axis], offset);
+      if (offset < run_rem) g += o;
     }
-    if (is_head && dst >= 0
-        && (gx != GradReal(0) || gy != GradReal(0) || gz != GradReal(0)))
-      out.add_gradient(dst, {gx, gy, gz});
+    if (is_head && dst >= 0 && !g.isZero()) out.add_gradient(dst, g);
   } else if (ok) {
-    out.add_gradient(dst, {gx, gy, gz});
+    out.add_gradient(dst, g);
   }
 #else
   (void)is_head;
@@ -129,67 +181,77 @@ TMOL_DEVICE_FUNC void add_warp_coalesced_gradient(
 #endif
 }
 
-template <bool Coalesce, typename Output, typename Fn0, typename Fn1>
+template <bool Coalesce, typename Real, typename Output>
 TMOL_DEVICE_FUNC void emit_atom_gradient_pair(
     int atom,
     Output const& out0,
     bool ok0,
-    Fn0&& grad0,
+    Vec<Real, 3> const& grad0,
     Output const& out1,
     bool ok1,
-    Fn1&& grad1,
+    Vec<Real, 3> const& grad1,
     bool merged,
-    int lane,
-    int warp_n,
-    unsigned warp_mask) {
-  if constexpr (Coalesce) {
+    WarpCtx warp) {
 #ifdef __CUDA_ARCH__
+  if constexpr (Coalesce) {
     int const dst = (ok0 || (!merged && ok1)) ? atom : -1;
-    if (!__any_sync(warp_mask, dst >= 0)) return;
-    int const prev = __shfl_up_sync(warp_mask, dst, 1);
-    bool const is_head = (lane == 0) || (dst != prev);
-    unsigned const heads = __ballot_sync(warp_mask, is_head);
-    bool const need_reduce = (heads != warp_mask);
+    if (!__any_sync(warp.mask, dst >= 0)) return;
+    int const prev = __shfl_up_sync(warp.mask, dst, 1);
+    bool const is_head = (warp.lane == 0) || (dst != prev);
+    unsigned const heads = __ballot_sync(warp.mask, is_head);
+    bool const need_reduce = (heads != warp.mask);
     int run_rem = 1;
     if (need_reduce) {
-      unsigned const above = (heads >> lane) >> 1;
-      run_rem = above ? __ffs(above) : (warp_n - lane);
+      unsigned const above = (heads >> warp.lane) >> 1;
+      run_rem = above ? __ffs(above) : (warp.warp_n - warp.lane);
     }
     add_warp_coalesced_gradient(
-        out0, dst, ok0, grad0(), is_head, need_reduce, run_rem, warp_mask);
+        out0, dst, ok0, grad0, is_head, need_reduce, run_rem, warp.mask);
     if (!merged) {
       add_warp_coalesced_gradient(
-          out1, dst, ok1, grad1(), is_head, need_reduce, run_rem, warp_mask);
+          out1, dst, ok1, grad1, is_head, need_reduce, run_rem, warp.mask);
     }
-#else
-    (void)lane;
-    (void)warp_n;
-    (void)warp_mask;
-    if (ok0) out0.add_real_gradient(atom, grad0());
-    if (!merged && ok1) out1.add_real_gradient(atom, grad1());
-#endif
-  } else {
-    (void)lane;
-    (void)warp_n;
-    (void)warp_mask;
-    if (ok0) out0.add_real_gradient(atom, grad0());
-    if (!merged && ok1) out1.add_real_gradient(atom, grad1());
+    return;
   }
+#endif
+  (void)warp;
+  if (ok0) out0.add_real_gradient(atom, grad0);
+  if (!merged && ok1) out1.add_real_gradient(atom, grad1);
 }
 
 // Coordinate derivative at atom i (0..3) of a Blondel/Karplus torsion.
 template <typename Real>
 TMOL_DEVICE_FUNC Vec<Real, 3> torsion_atom_derivative(
     int i,
-    Real n,
-    Real q,
-    Real r,
+    TorsionGeom<Real> const& g,
     Vec<Real, 3> const& a,
     Vec<Real, 3> const& b) {
-  if (i == 0) return (-n) * a;
-  if (i == 1) return (n + q) * a - r * b;
-  if (i == 2) return (-q) * a + (r - n) * b;
-  return n * b;
+  if (i == 0) return (-g.n) * a;
+  if (i == 1) return (g.n + g.q) * a - g.r * b;
+  if (i == 2) return (-g.q) * a + (g.r - g.n) * b;
+  return g.n * b;
+}
+
+template <typename Real>
+TMOL_DEVICE_FUNC bool chain_atom_active(
+    int k, bool lane_active, Vec<Real, 3> const& s) {
+  return lane_active
+         && ((k <= 3 && s[0] != Real(0))
+             || (1 <= k && k <= 4 && s[1] != Real(0))
+             || (2 <= k && s[2] != Real(0)));
+}
+
+template <typename Real>
+TMOL_DEVICE_FUNC Vec<Real, 3> chain_atom_gradient(
+    int k, Vec<Real, 3> const& s, ChainGeom<Real> const& c) {
+  Vec<Real, 3> g{};
+  if (k <= 3 && s[0] != Real(0))
+    g = s[0] * torsion_atom_derivative(k, c.t0, c.u0, c.u1);
+  if (1 <= k && k <= 4 && s[1] != Real(0))
+    g += s[1] * torsion_atom_derivative(k - 1, c.t1, c.u1, c.u2);
+  if (2 <= k && s[2] != Real(0))
+    g += s[2] * torsion_atom_derivative(k - 2, c.t2, c.u2, c.u3);
+  return g;
 }
 
 // Blondel/Karplus torsion gradient without recomputing atan2.
@@ -203,28 +265,17 @@ TMOL_DEVICE_FUNC void add_dihedral_gradient(
     Real scale1,
     bool merged,
     bool lane_active,
-    int lane = 0,
-    int warp_n = 1,
-    unsigned warp_mask = 1u) {
+    WarpCtx warp) {
   bool const active = lane_active && (scale0 != Real(0) || scale1 != Real(0));
   Vec<Real, 3> A{}, B{};
-  Real norm_G = Real(0), q = Real(0), r = Real(0);
+  TorsionGeom<Real> geom{};
   if (active) {
-    auto const I = coords[atoms[0]];
-    auto const J = coords[atoms[1]];
-    auto const K = coords[atoms[2]];
-    auto const L = coords[atoms[3]];
-    auto const F = I - J;
-    auto const G = J - K;
-    auto const H = L - K;
-    auto const cA = F.cross(G);
-    auto const cB = H.cross(G);
-    norm_G = G.norm();
-    Real const inv_norm_G = Real(1) / norm_G;
-    A = cA * (Real(1) / cA.dot(cA));
-    B = cB * (Real(1) / cB.dot(cB));
-    q = F.dot(G) * inv_norm_G;
-    r = H.dot(G) * inv_norm_G;
+    auto const F = coords[atoms[0]] - coords[atoms[1]];
+    auto const G = coords[atoms[1]] - coords[atoms[2]];
+    auto const H = coords[atoms[3]] - coords[atoms[2]];
+    geom = TorsionGeom<Real>::make(G, F.dot(G), H.dot(G));
+    A = inv_norm2_cross(F, G);
+    B = inv_norm2_cross(H, G);
   }
   bool const ok0 = active && (scale0 != Real(0));
   bool const ok1 = active && !merged && (scale1 != Real(0));
@@ -235,19 +286,17 @@ TMOL_DEVICE_FUNC void add_dihedral_gradient(
                      : (k == 2) ? atoms[2]
                                 : atoms[3];
     Vec<Real, 3> d{};
-    if (active) d = torsion_atom_derivative(k, norm_G, q, r, A, B);
+    if (active) d = torsion_atom_derivative(k, geom, A, B);
     emit_atom_gradient_pair<Coalesce>(
         atom,
         out0,
         ok0,
-        [&]() { return ok0 ? (scale0 * d) : Vec<Real, 3>{}; },
+        ok0 ? (scale0 * d) : Vec<Real, 3>{},
         out1,
         ok1,
-        [&]() { return ok1 ? (scale1 * d) : Vec<Real, 3>{}; },
+        ok1 ? (scale1 * d) : Vec<Real, 3>{},
         merged,
-        lane,
-        warp_n,
-        warp_mask);
+        warp);
   }
 }
 
@@ -255,117 +304,60 @@ TMOL_DEVICE_FUNC void add_dihedral_gradient(
 // (C_{i-1}, N_i, CA_i, C_i, N_{i+1}, CA_{i+1}) shared by phi, psi, and omega.
 // Reuses the 4 adjacent bond-plane normals (normalized by 1/|c|^2) and emits
 // at most 6 atom updates per output channel instead of 12.
-template <bool Coalesce, typename Real, typename Output, Device D>
+template <bool Coalesce, typename Real, typename Int, typename Output, Device D>
 TMOL_DEVICE_FUNC void add_chain_gradient(
     TView<Vec<Real, 3>, 1, D> coords,
-    int a0,
-    int a1,
-    int a2,
-    int a3,
-    int a4,
-    int a5,
+    Int const (&atoms)[6],
     Output const& out0,
-    Real s0_phi,
-    Real s0_psi,
-    Real s0_om,
+    Vec<Real, 3> const& s0,
     Output const& out1,
-    Real s1_phi,
-    Real s1_psi,
-    Real s1_om,
+    Vec<Real, 3> const& s1,
     bool merged,
     bool lane_active,
-    int lane = 0,
-    int warp_n = 1,
-    unsigned warp_mask = 1u) {
-  bool const need_phi = lane_active && (s0_phi != Real(0) || s1_phi != Real(0));
-  bool const need_psi = lane_active && (s0_psi != Real(0) || s1_psi != Real(0));
-  bool const need_om = lane_active && (s0_om != Real(0) || s1_om != Real(0));
-  Vec<Real, 3> u0{}, u1{}, u2{}, u3{};
-  Real n1 = Real(0), n2 = Real(0), n3 = Real(0);
-  Real q0 = Real(0), r0 = Real(0);
-  Real q1 = Real(0), r1 = Real(0);
-  Real q2 = Real(0), r2 = Real(0);
+    WarpCtx warp) {
+  bool const need_phi = lane_active && (s0[0] != Real(0) || s1[0] != Real(0));
+  bool const need_psi = lane_active && (s0[1] != Real(0) || s1[1] != Real(0));
+  bool const need_om = lane_active && (s0[2] != Real(0) || s1[2] != Real(0));
+  ChainGeom<Real> c{};
   if (need_phi || need_psi || need_om) {
-    auto P_prev = coords[a0];
-    auto P_cur = coords[a1];
+    auto P_prev = coords[atoms[0]];
+    auto P_cur = coords[atoms[1]];
     auto const v0 = P_prev - P_cur;
-    P_prev = coords[a2];
+    P_prev = coords[atoms[2]];
     auto const v1 = P_cur - P_prev;
-    if (need_phi) {
-      auto const c0 = v0.cross(v1);
-      u0 = c0 * (Real(1) / c0.dot(c0));
-    }
-    P_cur = coords[a3];
+    if (need_phi) c.u0 = inv_norm2_cross(v0, v1);
+    P_cur = coords[atoms[3]];
     auto const v2 = P_prev - P_cur;
     Real const d12 = v1.dot(v2);
-    if (need_phi || need_psi) {
-      auto const c1 = v1.cross(v2);
-      u1 = c1 * (Real(1) / c1.dot(c1));
-    }
-    if (need_phi) {
-      n1 = v1.norm();
-      Real const inv_n1 = Real(1) / n1;
-      q0 = v0.dot(v1) * inv_n1;
-      r0 = -d12 * inv_n1;
-    }
-    P_prev = coords[a4];
+    if (need_phi || need_psi) c.u1 = inv_norm2_cross(v1, v2);
+    if (need_phi) c.t0 = TorsionGeom<Real>::make(v1, v0.dot(v1), -d12);
+    P_prev = coords[atoms[4]];
     auto const v3 = P_cur - P_prev;
     Real const d23 = v2.dot(v3);
-    if (need_psi || need_om) {
-      auto const c2 = v2.cross(v3);
-      u2 = c2 * (Real(1) / c2.dot(c2));
-    }
-    if (need_psi) {
-      n2 = v2.norm();
-      Real const inv_n2 = Real(1) / n2;
-      q1 = d12 * inv_n2;
-      r1 = -d23 * inv_n2;
-    }
+    if (need_psi || need_om) c.u2 = inv_norm2_cross(v2, v3);
+    if (need_psi) c.t1 = TorsionGeom<Real>::make(v2, d12, -d23);
     if (need_om) {
-      auto const v4 = P_prev - coords[a5];
-      auto const c3 = v3.cross(v4);
-      u3 = c3 * (Real(1) / c3.dot(c3));
-      n3 = v3.norm();
-      Real const inv_n3 = Real(1) / n3;
-      q2 = d23 * inv_n3;
-      r2 = -v3.dot(v4) * inv_n3;
+      auto const v4 = P_prev - coords[atoms[5]];
+      c.u3 = inv_norm2_cross(v3, v4);
+      c.t2 = TorsionGeom<Real>::make(v3, d23, -v3.dot(v4));
     }
   }
   // A zero scale must skip the whole derivative, even on atoms shared with
   // a singular torsion in the other channel. Unroll to fold the atom cases.
 #pragma unroll
   for (int k = 0; k < 6; ++k) {
-    int const atom = k == 0   ? a0
-                     : k == 1 ? a1
-                     : k == 2 ? a2
-                     : k == 3 ? a3
-                     : k == 4 ? a4
-                              : a5;
-    auto const phi = [&](Real sp) { return k <= 3 && sp != Real(0); };
-    auto const psi = [&](Real sq) { return 1 <= k && k <= 4 && sq != Real(0); };
-    auto const om = [&](Real so) { return 2 <= k && so != Real(0); };
-    auto active = [&](Real sp, Real sq, Real so) {
-      return lane_active && (phi(sp) || psi(sq) || om(so));
-    };
-    auto gradient = [&](Real sp, Real sq, Real so) {
-      Vec<Real, 3> g{};
-      if (phi(sp)) g = sp * torsion_atom_derivative(k, n1, q0, r0, u0, u1);
-      if (psi(sq)) g += sq * torsion_atom_derivative(k - 1, n2, q1, r1, u1, u2);
-      if (om(so)) g += so * torsion_atom_derivative(k - 2, n3, q2, r2, u2, u3);
-      return g;
-    };
+    bool const ok0 = chain_atom_active(k, lane_active, s0);
+    bool const ok1 = !merged && chain_atom_active(k, lane_active, s1);
     emit_atom_gradient_pair<Coalesce>(
-        atom,
+        atoms[k],
         out0,
-        active(s0_phi, s0_psi, s0_om),
-        [&]() { return gradient(s0_phi, s0_psi, s0_om); },
+        ok0,
+        ok0 ? chain_atom_gradient(k, s0, c) : Vec<Real, 3>{},
         out1,
-        active(s1_phi, s1_psi, s1_om),
-        [&]() { return gradient(s1_phi, s1_psi, s1_om); },
+        ok1,
+        ok1 ? chain_atom_gradient(k, s1, c) : Vec<Real, 3>{},
         merged,
-        lane,
-        warp_n,
-        warp_mask);
+        warp);
   }
 }
 
@@ -428,20 +420,14 @@ struct BackboneInputs : LockstepViews<Int, D, HasRotamers> {
     int other_type = first_type[pose][other_block];
     if (other_rot < 0 || other_type < 0) return -1;
     if constexpr (HasRotamers) {
-      int source_block = -1;
-      int source_rot = -1;
-      if (common::same_rotamer_group(
-              this->groups, pose, other_block, a.index)) {
-        source_block = a.index;
-        source_rot = a.rotamer;
-      } else if (
-          common::same_rotamer_group(
-              this->groups, pose, other_block, b.index)) {
-        source_block = b.index;
-        source_rot = b.rotamer;
-      }
-      if (source_block >= 0) {
-        other_rot += source_rot - first_rot[pose][source_block];
+      bool const match_a =
+          common::same_rotamer_group(this->groups, pose, other_block, a.index);
+      bool const match_b = !match_a
+                           && common::same_rotamer_group(
+                               this->groups, pose, other_block, b.index);
+      if (match_a || match_b) {
+        auto const& src = match_a ? a : b;
+        other_rot += src.rotamer - first_rot[pose][src.index];
         other_type = this->rotamer_types[other_rot];
         if (other_type < 0) return -1;
       }
@@ -504,15 +490,7 @@ struct BackboneInputs : LockstepViews<Int, D, HasRotamers> {
       eval_rama = (r >= 0) && (!Backward || rama.weight != Real(0));
       eval_omega = (o >= 0) && (!Backward || omega.weight != Real(0));
     }
-    if constexpr (Coalesce) {
-#ifdef __CUDA_ARCH__
-      if (!__any_sync(warp_mask, eval_rama || eval_omega)) return;
-#else
-      if (!eval_rama && !eval_omega) return;
-#endif
-    } else {
-      if (!eval_rama && !eval_omega) return;
-    }
+    if (!warp_any<Coalesce>(eval_rama || eval_omega, warp_mask)) return;
 
     int const a_offset =
         (eval_rama || eval_omega) && a.rotamer >= 0 ? offsets[a.rotamer] : -1;
@@ -553,44 +531,26 @@ struct BackboneInputs : LockstepViews<Int, D, HasRotamers> {
       om_val = dihedral_from_normals(c2, c3, v4, v3.norm());
     } else {
       if (valid) {
-        phi_val = dihedral_v(
-            coords[phi_atoms[0]],
-            coords[phi_atoms[1]],
-            coords[phi_atoms[2]],
-            coords[phi_atoms[3]]);
-        psi_val = dihedral_v(
-            coords[psi_atoms[0]],
-            coords[psi_atoms[1]],
-            coords[psi_atoms[2]],
-            coords[psi_atoms[3]]);
+        phi_val = dihedral_v(coords, phi_atoms);
+        psi_val = dihedral_v(coords, psi_atoms);
       }
-      if (has_om) {
-        om_val = dihedral_v(
-            coords[om_atoms[0]],
-            coords[om_atoms[1]],
-            coords[om_atoms[2]],
-            coords[om_atoms[3]]);
-      }
+      if (has_om) om_val = dihedral_v(coords, om_atoms);
     }
 
     Real dphi_rama = Real(0), dpsi_rama = Real(0);
     Real dphi_omega = Real(0), dpsi_omega = Real(0);
     Vec<Real, 2> dgrid{};
     if (valid && eval_rama) {
-      auto const& params = tables.rama_params[r];
-      Real const inv_step0 = Real(1) / params.bbsteps[0];
-      Real const inv_step1 = Real(1) / params.bbsteps[1];
-      Vec<Real, 2> const pos{
-          (phi_val - params.bbstarts[0]) * inv_step0,
-          (psi_val - params.bbstarts[1]) * inv_step1};
+      Vec<Real, 2> inv_step{};
+      auto const pos =
+          backbone_grid_pos(tables.rama_params[r], phi_val, psi_val, inv_step);
       Real const val =
           sample<Derivatives, !Backward, Int>(tables.rama[r], pos, dgrid);
-      if constexpr (!Backward) {
+      if constexpr (!Backward)
         e_rama += EnergyReal(val) * EnergyReal(rama.weight);
-      }
       if constexpr (Derivatives) {
-        dphi_rama = (dgrid[0] * inv_step0) * rama.weight;
-        dpsi_rama = (dgrid[1] * inv_step1) * rama.weight;
+        dphi_rama = (dgrid[0] * inv_step[0]) * rama.weight;
+        dpsi_rama = (dgrid[1] * inv_step[1]) * rama.weight;
       }
     }
 
@@ -602,103 +562,59 @@ struct BackboneInputs : LockstepViews<Int, D, HasRotamers> {
       if (!valid || (om_val > -Real(0.5) * pi && om_val < Real(0.5) * pi)) {
         val = simple_omega<Derivatives, !Backward>(om_val, dangle);
       } else {
-        auto const& params = tables.omega_params[o];
-        Real const inv_step0 = Real(1) / params.bbsteps[0];
-        Real const inv_step1 = Real(1) / params.bbsteps[1];
-        Vec<Real, 2> const pos{
-            (phi_val - params.bbstarts[0]) * inv_step0,
-            (psi_val - params.bbstarts[1]) * inv_step1};
+        Vec<Real, 2> inv_step{};
+        auto const pos = backbone_grid_pos(
+            tables.omega_params[o], phi_val, psi_val, inv_step);
         val = trans_omega<Derivatives, !Backward, Int>(
             om_val, tables.omega[o], pos, dgrid, dangle);
         if constexpr (Derivatives) {
-          dphi_omega = (dgrid[0] * inv_step0) * omega.weight;
-          dpsi_omega = (dgrid[1] * inv_step1) * omega.weight;
+          dphi_omega = (dgrid[0] * inv_step[0]) * omega.weight;
+          dpsi_omega = (dgrid[1] * inv_step[1]) * omega.weight;
         }
       }
-      if constexpr (!Backward) {
+      if constexpr (!Backward)
         e_omega += EnergyReal(val) * EnergyReal(omega.weight);
-      }
-      if constexpr (Derivatives) {
-        s_om = dangle * omega.weight;
-      }
+      if constexpr (Derivatives) s_om = dangle * omega.weight;
     }
 
     if constexpr (Derivatives) {
       bool const merged = (rama.gradient.data() == omega.gradient.data());
-      Real const s0_phi =
-          valid ? (merged ? (dphi_rama + dphi_omega) : dphi_rama) : Real(0);
-      Real const s1_phi = (valid && !merged) ? dphi_omega : Real(0);
-      Real const s0_psi =
-          valid ? (merged ? (dpsi_rama + dpsi_omega) : dpsi_rama) : Real(0);
-      Real const s1_psi = (valid && !merged) ? dpsi_omega : Real(0);
-      Real const s0_om = merged ? s_om : Real(0);
-      Real const s1_om = merged ? Real(0) : s_om;
-      bool const any_grad =
-          (s0_phi != Real(0) || s1_phi != Real(0) || s0_psi != Real(0)
-           || s1_psi != Real(0) || s0_om != Real(0) || s1_om != Real(0));
+      Vec<Real, 3> const s0{
+          valid ? (merged ? (dphi_rama + dphi_omega) : dphi_rama) : Real(0),
+          valid ? (merged ? (dpsi_rama + dpsi_omega) : dpsi_rama) : Real(0),
+          merged ? s_om : Real(0)};
+      Vec<Real, 3> const s1{
+          (valid && !merged) ? dphi_omega : Real(0),
+          (valid && !merged) ? dpsi_omega : Real(0),
+          merged ? Real(0) : s_om};
+      bool const any_grad = !s0.isZero() || !s1.isZero();
       bool const run_chain = chain && any_grad;
       bool const run_fallback = !chain && any_grad;
-      bool do_chain = run_chain;
-      bool do_fallback = run_fallback;
-      if constexpr (Coalesce) {
-#ifdef __CUDA_ARCH__
-        do_chain = __any_sync(warp_mask, run_chain);
-        do_fallback = __any_sync(warp_mask, run_fallback);
-#endif
-      }
-      if (do_chain) {
-        add_chain_gradient<Coalesce>(
-            coords,
+      WarpCtx const warp{lane, warp_n, warp_mask};
+      if (warp_any<Coalesce>(run_chain, warp_mask)) {
+        Int const chain_atoms[6] = {
             phi_atoms[0],
             phi_atoms[1],
             phi_atoms[2],
             phi_atoms[3],
             psi_atoms[3],
-            om_atoms[3],
-            rama,
-            s0_phi,
-            s0_psi,
-            s0_om,
-            omega,
-            s1_phi,
-            s1_psi,
-            s1_om,
-            merged,
-            run_chain,
-            lane,
-            warp_n,
-            warp_mask);
+            om_atoms[3]};
+        add_chain_gradient<Coalesce>(
+            coords, chain_atoms, rama, s0, omega, s1, merged, run_chain, warp);
       }
-      if (do_fallback) {
+      if (warp_any<Coalesce>(run_fallback, warp_mask)) {
 #pragma unroll 1
         for (int t = 0; t < 3; ++t) {
-          Real const s0 = (t == 0) ? s0_phi : (t == 1) ? s0_psi : s0_om;
-          Real const s1 = (t == 0) ? s1_phi : (t == 1) ? s1_psi : s1_om;
-          bool const need = run_fallback && (s0 != Real(0) || s1 != Real(0));
-          if constexpr (Coalesce) {
-#ifdef __CUDA_ARCH__
-            if (!__any_sync(warp_mask, need)) continue;
-#else
-            if (!need) continue;
-#endif
-          } else {
-            if (!need) continue;
-          }
+          Real const c0 = (t == 0) ? s0[0] : (t == 1) ? s0[1] : s0[2];
+          Real const c1 = (t == 0) ? s1[0] : (t == 1) ? s1[1] : s1[2];
+          if (!warp_any<Coalesce>(
+                  run_fallback && (c0 != Real(0) || c1 != Real(0)), warp_mask))
+            continue;
           Vec<Int, 4> const atoms = (t == 0)   ? phi_atoms
                                     : (t == 1) ? psi_atoms
                                                : om_atoms;
           add_dihedral_gradient<Coalesce>(
-              coords,
-              atoms,
-              rama,
-              s0,
-              omega,
-              s1,
-              merged,
-              run_fallback,
-              lane,
-              warp_n,
-              warp_mask);
+              coords, atoms, rama, c0, omega, c1, merged, run_fallback, warp);
         }
       }
     }

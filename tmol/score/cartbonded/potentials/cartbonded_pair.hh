@@ -48,12 +48,56 @@ TMOL_DEVICE_FUNC int hash_lookup_4(
 template <Device D, typename Real, typename Output>
 TMOL_DEVICE_FUNC void emit_atom_grad(
     Output& out, int channel, Real w, int atom, Vec<Real, 3> const& grad) {
+  if (w == Real(0)) return;
   using Grad = std::remove_reference_t<decltype(out.gradient[0][0][0])>;
   auto dst = out.gradient[out.weights.size(0) ? 0 : channel];
 #pragma unroll
   for (int axis = 0; axis < 3; ++axis) {
     common::accumulate<D, Grad>::add(dst[atom][axis], Grad(grad[axis] * w));
   }
+}
+
+template <typename Term, int32_t BTag, typename Int>
+TMOL_DEVICE_FUNC Term
+pack_cached_term(Int a0, Int a1, Int a2, Int a3, int param) {
+  Term t{};
+  t.param = int32_t(param);
+  Int const atoms[4] = {a0, a1, a2, a3};
+#pragma unroll
+  for (int k = 0; k < 4; ++k) {
+    if (atoms[k] >= BTag) {
+      t.local[k] = int32_t(atoms[k] - BTag);
+      t.is_b |= static_cast<decltype(t.is_b)>(1u << k);
+    } else {
+      t.local[k] = atoms[k] >= 0 ? int32_t(atoms[k]) : -1;
+    }
+  }
+  return t;
+}
+
+template <typename Term>
+TMOL_DEVICE_FUNC bool cached_term_less(Term const& u, Term const& v) {
+  if (u.param != v.param) return u.param < v.param;
+  if (u.is_b != v.is_b) return u.is_b < v.is_b;
+  for (int k = 0; k < 4; ++k)
+    if (u.local[k] != v.local[k]) return u.local[k] < v.local[k];
+  return false;
+}
+
+template <typename Cache>
+TMOL_DEVICE_FUNC bool cache_matches(
+    Cache const& c, common::BondedBlock a, common::BondedBlock b) {
+  return c.type1 == a.type && c.conn1 == a.conn && c.type2 == b.type
+         && c.conn2 == b.conn;
+}
+
+template <typename Cache>
+TMOL_DEVICE_FUNC void set_cache_key(
+    Cache& c, common::BondedBlock a, common::BondedBlock b) {
+  c.type1 = a.type;
+  c.conn1 = a.conn;
+  c.type2 = b.type;
+  c.conn2 = b.conn;
 }
 
 }  // namespace detail
@@ -100,14 +144,10 @@ struct CartBondedTables {
       evaluate<nt>(tid, coords, a, b, out);
       return;
     }
-    if (cache.type1 != a.type || cache.conn1 != a.conn || cache.type2 != b.type
-        || cache.conn2 != b.conn) {
+    if (!detail::cache_matches(cache, a, b)) {
       __syncwarp();
       if (tid == 0) {
-        cache.type1 = a.type;
-        cache.conn1 = a.conn;
-        cache.type2 = b.type;
-        cache.conn2 = b.conn;
+        detail::set_cache_key(cache, a, b);
         cache.count = 0;
       }
       __syncwarp();
@@ -117,21 +157,9 @@ struct CartBondedTables {
       auto record = [&](Int a0, Int a1, Int a2, Int a3, int param) {
         int const slot = atomicAdd(&cache.count, 1);
         if (slot < CudaConnectionCache::max_terms) {
-          typename CudaConnectionCache::Term t{
-              {-1, -1, -1, -1}, int32_t(param), 0u};
-          auto set_slot = [&](int k, Int a) {
-            if (a >= b_tag) {
-              t.local[k] = int32_t(a - b_tag);
-              t.is_b |= (1u << k);
-            } else if (a >= 0) {
-              t.local[k] = int32_t(a);
-            }
-          };
-          set_slot(0, a0);
-          set_slot(1, a1);
-          set_slot(2, a2);
-          set_slot(3, a3);
-          cache.terms[slot] = t;
+          cache.terms[slot] = detail::
+              pack_cached_term<typename CudaConnectionCache::Term, b_tag>(
+                  a0, a1, a2, a3, param);
         }
       };
       paths<nt>(tid, a_tag, b_tag_block, record);
@@ -142,19 +170,10 @@ struct CartBondedTables {
       // scheduling.
       if (tid == 0 && cache.count > 1
           && cache.count <= CudaConnectionCache::max_terms) {
-        auto term_less = [](typename CudaConnectionCache::Term const& u,
-                            typename CudaConnectionCache::Term const& v) {
-          if (u.param != v.param) return u.param < v.param;
-          if (u.is_b != v.is_b) return u.is_b < v.is_b;
-          if (u.local[0] != v.local[0]) return u.local[0] < v.local[0];
-          if (u.local[1] != v.local[1]) return u.local[1] < v.local[1];
-          if (u.local[2] != v.local[2]) return u.local[2] < v.local[2];
-          return u.local[3] < v.local[3];
-        };
         for (int i = 1; i < cache.count; ++i) {
           auto key = cache.terms[i];
           int j = i - 1;
-          while (j >= 0 && term_less(key, cache.terms[j])) {
+          while (j >= 0 && detail::cached_term_less(key, cache.terms[j])) {
             cache.terms[j + 1] = cache.terms[j];
             --j;
           }
@@ -169,8 +188,7 @@ struct CartBondedTables {
       return;
     }
     for (int i = tid; i < n_terms; i += nt) {
-      auto const& term = cache.terms[i];
-      score_cached(coords, a, b, term, out);
+      score_cached(coords, a, b, cache.terms[i], out);
     }
   }
 #else
@@ -195,28 +213,16 @@ struct CartBondedTables {
       evaluate<1>(0, coords, a, b, out);
       return;
     }
-    if (cache.type1 != a.type || cache.conn1 != a.conn || cache.type2 != b.type
-        || cache.conn2 != b.conn) {
-      cache.type1 = a.type;
-      cache.conn1 = a.conn;
-      cache.type2 = b.type;
-      cache.conn2 = b.conn;
+    if (!detail::cache_matches(cache, a, b)) {
+      detail::set_cache_key(cache, a, b);
       cache.terms.clear();
       constexpr int32_t b_tag = 1 << 20;
       common::BondedBlock a_tag{a.type, a.conn, 0};
       common::BondedBlock b_tag_block{b.type, b.conn, b_tag};
       auto record = [&](Int a0, Int a1, Int a2, Int a3, int param) {
-        typename ConnectionCache::Term t{{-1, -1, -1, -1}, 0, int32_t(param)};
-        Int const atoms[4] = {a0, a1, a2, a3};
-        for (int k = 0; k < 4; ++k) {
-          if (atoms[k] >= b_tag) {
-            t.local[k] = int32_t(atoms[k] - b_tag);
-            t.is_b |= uint8_t(1u << k);
-          } else if (atoms[k] >= 0) {
-            t.local[k] = int32_t(atoms[k]);
-          }
-        }
-        cache.terms.push_back(t);
+        cache.terms.push_back(
+            detail::pack_cached_term<typename ConnectionCache::Term, b_tag>(
+                a0, a1, a2, a3, param));
       };
       paths<1>(0, a_tag, b_tag_block, record);
       impropers<1>(0, a_tag, b_tag_block, record);
@@ -234,82 +240,97 @@ struct CartBondedTables {
       common::BondedBlock a,
       common::BondedBlock b,
       Output& out) const {
-    // Atom slots are padded with -1. Parameter 0 selects the output channel.
-    auto score_torsion = [&](Int a0, Int a1, Int a2, Int a3, int param) {
-      int const channel = static_cast<int>(params[param][0]);
-      Real const w = out.weight(channel);
-      if (Output::backward && w == Real(0)) return;
-      Real const E = cbtorsion_eval_indexed<Output::derivatives, Real>(
-          coords,
-          a0,
-          a1,
-          a2,
-          a3,
-          params,
-          param,
-          [&](int atom, Vec<Real, 3> const& grad) {
-            if constexpr (Output::derivatives)
-              detail::emit_atom_grad<D>(out, channel, w, atom, grad);
-          });
-      out.add_score(channel, E);
-    };
-    auto score = [&](Int a0, Int a1, Int a2, Int a3, int param) {
-      int const channel = static_cast<int>(params[param][0]);
-      Real const w = out.weight(channel);
-      if (Output::backward && w == Real(0)) return;
-
-      if (a2 < 0) {
-        auto const x = coords[a0], y = coords[a1];
-        Real const x0 = params[param][1], K = params[param][2];
-        if constexpr (Output::derivatives) {
-          Real const E = cblength_eval_emit(
-              x, y, K, x0, [&](int slot, Vec<Real, 3> const& grad) {
-                detail::emit_atom_grad<D>(
-                    out, channel, w, slot == 0 ? a0 : a1, grad);
-              });
-          out.add_score(channel, E);
-        } else {
-          out.scores[0] += cblength_V(x, y, K, x0);
-        }
-      } else if (a3 < 0) {
-        auto const x = coords[a0], y = coords[a1], z = coords[a2];
-        Real const x0 = params[param][1], K = params[param][2];
-        if constexpr (Output::derivatives) {
-          Real const E = cbangle_eval_emit(
-              x, y, z, K, x0, [&](int slot, Vec<Real, 3> const& grad) {
-                Int const atom = slot == 0 ? a0 : (slot == 1 ? a1 : a2);
-                detail::emit_atom_grad<D>(out, channel, w, atom, grad);
-              });
-          out.add_score(channel, E);
-        } else {
-          out.scores[1] += cbangle_V(x, y, z, K, x0);
-        }
-      } else {
-        score_torsion(a0, a1, a2, a3, param);
-      }
-    };
     if (a.conn < 0) {
-      int const end = a.type + 1 == offsets.size(0) ? subgraphs.size(0)
-                                                    : offsets[a.type + 1];
+      if (offsets.size(0) == 0) return;
+      int64_t const end = a.type + 1 >= offsets.size(0) ? subgraphs.size(0)
+                                                        : offsets[a.type + 1];
       for (int64_t i = int64_t(offsets[a.type]) + tid; i < end; i += nt) {
         int const param = parameter_indices[i];
-        if (param >= 0) {
-          auto const sg = subgraphs[i];
-          score(
-              sg[0] < 0 ? Int(-1) : sg[0] + a.offset,
-              sg[1] < 0 ? Int(-1) : sg[1] + a.offset,
-              sg[2] < 0 ? Int(-1) : sg[2] + a.offset,
-              sg[3] < 0 ? Int(-1) : sg[3] + a.offset,
-              param);
-        }
+        if (param < 0) continue;
+        auto const sg = subgraphs[i];
+        score_term(
+            coords,
+            sg[0] < 0 ? Int(-1) : sg[0] + a.offset,
+            sg[1] < 0 ? Int(-1) : sg[1] + a.offset,
+            sg[2] < 0 ? Int(-1) : sg[2] + a.offset,
+            sg[3] < 0 ? Int(-1) : sg[3] + a.offset,
+            param,
+            out);
       }
     } else {
-      paths<nt>(tid, a, b, score);
-      impropers<nt>(tid, a, b, score_torsion);
+      paths<nt>(tid, a, b, [&](Int a0, Int a1, Int a2, Int a3, int param) {
+        score_term<false>(coords, a0, a1, a2, a3, param, out);
+      });
+      impropers<nt>(tid, a, b, [&](Int a0, Int a1, Int a2, Int a3, int param) {
+        score_term<true>(coords, a0, a1, a2, a3, param, out);
+      });
     }
   }
 
  private:
+  // Atom slots are padded with -1. Parameter 0 selects the output channel.
+  template <bool TorsionOnly = false, typename Output>
+  TMOL_DEVICE_FUNC void score_term(
+      TView<Vec<Real, 3>, 1, D> const& coords,
+      Int a0,
+      Int a1,
+      Int a2,
+      Int a3,
+      int param,
+      Output& out) const {
+    int const channel = static_cast<int>(params[param][0]);
+    Real const w = Output::derivatives ? out.weight(channel) : Real(0);
+    if constexpr (Output::backward) {
+      if (w == Real(0)) return;
+    }
+    if constexpr (!TorsionOnly) {
+      if (a2 < 0 || a3 < 0) {
+        auto const x = coords[a0], y = coords[a1];
+        Real const x0 = params[param][1], K = params[param][2];
+        if (a2 < 0) {
+          if constexpr (Output::derivatives) {
+            out.add_score(
+                channel,
+                cblength_eval_emit(
+                    x, y, K, x0, [&](int slot, Vec<Real, 3> const& grad) {
+                      detail::emit_atom_grad<D>(
+                          out, channel, w, slot == 0 ? a0 : a1, grad);
+                    }));
+          } else {
+            out.scores[0] += cblength_V(x, y, K, x0);
+          }
+        } else {
+          auto const z = coords[a2];
+          if constexpr (Output::derivatives) {
+            out.add_score(
+                channel,
+                cbangle_eval_emit(
+                    x, y, z, K, x0, [&](int slot, Vec<Real, 3> const& grad) {
+                      Int const atom = slot == 0 ? a0 : (slot == 1 ? a1 : a2);
+                      detail::emit_atom_grad<D>(out, channel, w, atom, grad);
+                    }));
+          } else {
+            out.scores[1] += cbangle_V(x, y, z, K, x0);
+          }
+        }
+        return;
+      }
+    }
+    Real const E = cbtorsion_eval_indexed<Output::derivatives, Real>(
+        coords,
+        a0,
+        a1,
+        a2,
+        a3,
+        params,
+        param,
+        [&](int atom, Vec<Real, 3> const& grad) {
+          if constexpr (Output::derivatives)
+            detail::emit_atom_grad<D>(out, channel, w, atom, grad);
+        });
+    out.add_score(channel, E);
+  }
+
   template <typename Term, typename Output>
   TMOL_DEVICE_FUNC void score_cached(
       TView<Vec<Real, 3>, 1, D> const& coords,
@@ -317,30 +338,13 @@ struct CartBondedTables {
       common::BondedBlock b,
       Term const& term,
       Output& out) const {
-    int const param = term.param;
-    int const channel = static_cast<int>(params[param][0]);
-    int const a0 = term.local[0] + ((term.is_b & 1u) ? b.offset : a.offset);
-    int const a1 = term.local[1] + ((term.is_b & 2u) ? b.offset : a.offset);
-    if (term.local[2] < 0) {
-      out.scores[0] += cblength_V(
-          coords[a0], coords[a1], params[param][2], params[param][1]);
-    } else if (term.local[3] < 0) {
-      int const a2 = term.local[2] + ((term.is_b & 4u) ? b.offset : a.offset);
-      out.scores[1] += cbangle_V(
-          coords[a0],
-          coords[a1],
-          coords[a2],
-          params[param][2],
-          params[param][1]);
-    } else {
-      int const a2 = term.local[2] + ((term.is_b & 4u) ? b.offset : a.offset);
-      int const a3 = term.local[3] + ((term.is_b & 8u) ? b.offset : a.offset);
-      auto noop = [](int, Vec<Real, 3> const&) {};
-      out.add_score(
-          channel,
-          cbtorsion_eval_indexed<false, Real>(
-              coords, a0, a1, a2, a3, params, param, noop));
-    }
+    auto decode = [&](int k) -> Int {
+      if (term.local[k] < 0) return Int(-1);
+      return Int(
+          term.local[k] + ((term.is_b & (1u << k)) ? b.offset : a.offset));
+    };
+    score_term(
+        coords, decode(0), decode(1), decode(2), decode(3), term.param, out);
   }
 
   // A connection-centered improper has the center at position 2.
@@ -374,31 +378,18 @@ struct CartBondedTables {
         ++n_nbr;
       }
       // a planarity centre has exactly three substituents, one across
-      if (n_nbr != 2) continue;
-      // a centre the Rosetta terms do not type belongs to the generic
-      // term, which carries its own improper for it
-      if (!is_rosetta[a.type][centre]) continue;
+      if (n_nbr != 2 || !is_rosetta[a.type][centre]) continue;
 
       // Six permutations of {0: nbr0, 1: nbr1, 2: partner} for slots (0, 1, 3),
       // with centre fixed at slot 2.
       int const o0 = ordering >> 1;
-      int const o1 =
-          ordering == 0
-              ? 1
-              : (ordering == 1
-                     ? 2
-                     : (ordering == 2
-                            ? 0
-                            : (ordering == 3 ? 2 : (ordering == 4 ? 0 : 1))));
+      int const o1 = (ordering & 1) ? (o0 == 2 ? 1 : 2) : (o0 == 0 ? 1 : 0);
       int const o3 = 3 - o0 - o1;
       auto pick = [&](int which) -> Int {
         return which == 0 ? nbr0 : (which == 1 ? nbr1 : partner);
       };
 
-      Int const l0 = pick(o0);
-      Int const l1 = pick(o1);
-      Int const l2 = centre;
-      Int const l3 = pick(o3);
+      Int const l0 = pick(o0), l1 = pick(o1), l2 = centre, l3 = pick(o3);
       Int const a0 = l0 + (o0 == 2 ? b.offset : a.offset);
       Int const a1 = l1 + (o1 == 2 ? b.offset : a.offset);
       Int const a2 = l2 + a.offset;
@@ -435,7 +426,7 @@ struct CartBondedTables {
           second.conn,
           connection_hash_keys);
       if (found != -1) {
-        int const start = connection_spans[found][0];
+        int64_t const start = connection_spans[found][0];
         int const signed_count = connection_spans[found][1];
         int const sign = signed_count < 0 ? -1 : 1;
         int const count = sign * signed_count;

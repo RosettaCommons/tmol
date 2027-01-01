@@ -3,6 +3,7 @@
 import biotite.structure as struc
 import biotite.structure.io
 import numpy as np
+from numpy.testing import assert_allclose, assert_array_equal
 import pytest
 
 from tests.data import data_path
@@ -12,6 +13,8 @@ from tmol_core.io import atom_array_from_file
 from tmol_core.io.atom37 import Atom37MappingError, validate_mainchain_coords
 from tmol_core.runtime import get_runtime, to_numpy
 
+_CLOSE = dict(rtol=1.3e-6, atol=1e-5)
+
 
 @pytest.fixture
 def residue(biotite_1ubq, api, device):
@@ -19,55 +22,91 @@ def residue(biotite_1ubq, api, device):
     return atoms, xyz, api.io.build_context_from_atom_array(atoms, device=device)
 
 
+def _same_coords(a, b):
+    assert_allclose(to_numpy(a.coords), to_numpy(b.coords), equal_nan=False, **_CLOSE)
+
+
+def _prep(api, atoms, dev):
+    ctx = api.io.build_context_from_atom_array(atoms, device=dev)
+    return ctx, api.io.prepare_atom37_pose_builder(atoms, ctx)
+
+
+def _aidx(pose, blk, name, p=0):
+    return (
+        int(pose.block_coord_offset[p, blk]) + pose.block_type(p, blk).atom_to_idx[name]
+    )
+
+
+def _uweight(pose, blk, name):
+    w = np.zeros(pose.coords.shape, np.float32)
+    w[0, _aidx(pose, blk, name)] = 1
+    return w
+
+
+def _find(atoms, name, i=0):
+    return int(np.flatnonzero(atoms.atom_name == name)[i])
+
+
+def _same_topo(a, b, *, strict=False):
+    for k in ("block_type_ind", "inter_residue_connections"):
+        assert_array_equal(
+            to_numpy(getattr(a, k)), to_numpy(getattr(b, k)), strict=strict
+        )
+
+
+def _can_grad(backend, atoms, xyz):
+    def coords(x):
+        fs = backend.canonical_form(atoms, atom37_coords=x)
+        assert fs["atom_b_factor"].shape[0] == len(x)
+        return backend.xp.nan_to_num(fs["coords"])
+
+    return backend.scorer_value_and_grad(coords, backend.array(xyz))
+
+
+def _slot_map(api, ctx, dev):
+    co = ctx.canonical_ordering
+    return api.io.atom37_slot_map_for_ordering(
+        co, co.restypes_ordered_atom_names, device=dev
+    )
+
+
+def _opth_kw(backend, val):
+    return {"optimize_hydrogens" if backend.framework == "torch" else "opt_h": val}
+
+
 @pytest.fixture
 def build(backend, residue, adapter):
-    atoms, xyz, context = residue
+    atoms, xyz, ctx = residue
 
-    def construct(structure=atoms):
-        builder = (
-            backend.api().io.prepare_atom37_pose_builder(structure, context)
-            if adapter == "prepared"
-            else None
-        )
-        return backend.atom37_pose(
-            backend.array(xyz.copy()), structure, context, builder=builder
-        )
+    def construct(s=atoms):
+        io = backend.api().io
+        b = io.prepare_atom37_pose_builder(s, ctx) if adapter == "prepared" else None
+        return backend.atom37_pose(backend.array(xyz.copy()), s, ctx, builder=b)
 
     return construct
-
-
-def _canonical_grad(backend, atoms, xyz):
-    def coordinates(x):
-        fields = backend.canonical_form(atoms, atom37_coords=x)
-        assert fields["atom_b_factor"].shape[0] == len(x)
-        return backend.xp.nan_to_num(fields["coords"])
-
-    return backend.scorer_value_and_grad(coordinates, backend.array(xyz))
 
 
 def test_canonical_form_routes_batched_atom37_and_gradients(
     biotite_1ubq, backend, api, device
 ):
     atoms, xyz = atomized_atom37(first_residues(biotite_1ubq, 2), n_poses=2)
-    coords, grad = _canonical_grad(backend, atoms, xyz)
+    coords, grad = _can_grad(backend, atoms, xyz)
     assert coords.shape[0] == 2
-    co = api.io.build_context_from_atom_array(atoms, device=device).canonical_ordering
-    nitrogen = co.restypes_atom_index_mapping[atoms.res_name[0]]["N"]
-    np.testing.assert_array_equal(coords[:, 0, nitrogen], xyz[:, 0, 1], strict=True)
-    np.testing.assert_array_equal(grad[:, 0, 1], 1)
+    ctx = api.io.build_context_from_atom_array(atoms, device=device)
+    ni = ctx.canonical_ordering.restypes_atom_index_mapping[atoms.res_name[0]]["N"]
+    assert_array_equal(coords[:, 0, ni], xyz[:, 0, 1], strict=True)
+    assert_array_equal(grad[:, 0, 1], 1)
     assert not np.count_nonzero(grad[:, :, 0])
 
 
 def test_all_nan_atom37_coordinate_is_missing_not_reference_fallback(residue, backend):
-    atoms, xyz, context = residue
-    oxygen = int(np.flatnonzero(atoms.atom_name == "O")[0])
-    xyz[:, oxygen, 1] = np.nan
-    fields = backend.canonical_form(atoms, atom37_coords=backend.array(xyz))
-    co = context.canonical_ordering
-    index = co.restypes_atom_index_mapping[atoms.res_name[oxygen]]["O"]
-    assert np.isnan(to_numpy(fields["coords"])[0, 0, index]).all()
-    _, grad = _canonical_grad(backend, atoms, xyz)
-    assert not np.count_nonzero(grad[:, oxygen, 1])
+    atoms, xyz, ctx = residue
+    ox = _find(atoms, "O")
+    xyz[:, ox, 1] = np.nan
+    fs = backend.canonical_form(atoms, atom37_coords=backend.array(xyz))
+    idx = ctx.canonical_ordering.restypes_atom_index_mapping[atoms.res_name[ox]]["O"]
+    assert np.isnan(to_numpy(fs["coords"])[0, 0, idx]).all()
+    assert not np.count_nonzero(_can_grad(backend, atoms, xyz)[1][:, ox, 1])
 
 
 @pytest.mark.parametrize(
@@ -84,12 +123,8 @@ def test_atom37_coordinate_mapping_validation(residue, backend, field, value, me
     if value is None:
         atoms.del_annotation(field)
     else:
-        atoms.set_annotation(
-            field,
-            np.full(
-                len(atoms), xyz.shape[1] if value == "past_end" else value, np.int64
-            ),
-        )
+        val = xyz.shape[1] if value == "past_end" else value
+        atoms.set_annotation(field, np.full(len(atoms), val, np.int64))
     with pytest.raises(Atom37MappingError, match=message):
         backend.canonical_form(atoms, atom37_coords=backend.array(xyz))
 
@@ -112,50 +147,42 @@ def test_missing_mainchain_coords_are_reported_entry_major(backend):
     coords[2, 1, 2] = np.inf
     with pytest.raises(Atom37MappingError) as err:
         validate_mainchain_coords(backend.array(coords), entries)
-    reported = str(err.value)
-    assert (
-        reported.index("pose=2 residue=A:1:N")
-        < reported.index("pose=0 residue=A:2:CA")
-        < reported.index("pose=2 residue=A:2:CA")
-    )
+    m = str(err.value)
+    pos = [
+        m.index(s)
+        for s in (
+            "pose=2 residue=A:1:N",
+            "pose=0 residue=A:2:CA",
+            "pose=2 residue=A:2:CA",
+        )
+    ]
+    assert pos == sorted(pos)
 
 
 def test_partly_absent_mainchain_triplets_are_still_missing(backend):
-    coords = np.zeros((1, 1, 2, 3), np.float32)
-    coords[0, 0, 0, 1] = np.nan
+    p = np.zeros((1, 1, 2, 3), np.float32)
+    p[0, 0, 0, 1] = np.nan
     with pytest.raises(Atom37MappingError, match="pose=0 residue=A:1:N"):
-        validate_mainchain_coords(backend.array(coords), ((0, 0, "A:1:N"),))
-
-
-def _same_coords(a, b):
-    np.testing.assert_allclose(
-        to_numpy(a.coords), to_numpy(b.coords), rtol=1.3e-6, atol=1e-5, equal_nan=False
-    )
+        validate_mainchain_coords(backend.array(p), ((0, 0, "A:1:N"),))
 
 
 @pytest.mark.parametrize("adapter", ["direct", "prepared"])
 def test_atom37_mapped_coordinates_are_reference_independent(residue, build):
-    atoms, _, _ = residue
-    unresolved = atoms.copy()
-    unresolved.coord[:] = np.nan
-    expected, _ = build()
-    actual, pullback = build(unresolved)
-    assert actual.max_n_blocks == 1
-    _same_coords(actual, expected)
-    assert np.count_nonzero(pullback()) > 0
+    unres = residue[0].copy()
+    unres.coord[:] = np.nan
+    exp, _ = build()
+    act, pb = build(unres)
+    assert act.max_n_blocks == 1 and np.count_nonzero(pb()) > 0
+    _same_coords(act, exp)
 
 
 @pytest.mark.parametrize("adapter", ["direct", "prepared"])
 @pytest.mark.parametrize(
     ("triplet", "message"),
-    [
-        ([np.nan, 1.0, 2.0], "partial NaN"),
-        ([np.inf, 1.0, 2.0], "contains infinity"),
-    ],
+    [([np.nan, 1.0, 2.0], "partial NaN"), ([np.inf, 1.0, 2.0], "contains infinity")],
 )
 def test_atom37_rejects_malformed_mapped_triplets(residue, build, triplet, message):
-    _, xyz, _ = residue
-    xyz[0, 0, 1] = triplet
+    residue[1][0, 0, 1] = triplet
     with pytest.raises(Atom37MappingError, match=message):
         build()
 
@@ -166,13 +193,12 @@ def test_atom37_required_mainchain_missing_from_both_sources_errors(
     residue, build, reference_missing
 ):
     atoms, xyz, _ = residue
-    nitrogen = np.flatnonzero(atoms.atom_name == "N")[0]
+    n = _find(atoms, "N")
     if reference_missing:
-        atoms.coord[nitrogen] = np.nan
-    xyz[:, nitrogen, 1] = np.nan
-    with pytest.raises(
-        Atom37MappingError, match="Required mainchain.*Atom37/Biotite.*never fall back"
-    ):
+        atoms.coord[n] = np.nan
+    xyz[:, n, 1] = np.nan
+    msg = "Required mainchain.*Atom37/Biotite.*never fall back"
+    with pytest.raises(Atom37MappingError, match=msg):
         build()
 
 
@@ -182,96 +208,76 @@ def test_atom37_missing_leaf_completion_is_deterministic_and_differentiable(
     residue, build, reference_missing
 ):
     atoms, xyz, _ = residue
-    oxygen = np.flatnonzero(atoms.atom_name == "O")[0]
-    atoms.coord[oxygen] = np.nan if reference_missing else 100.0
-    xyz[:, oxygen, 1] = np.nan
-    first, pullback = build()
-    second, _ = build()
-    _same_coords(first, second)
-    target = (
-        int(first.block_coord_offset[0, 0]) + first.block_type(0, 0).atom_to_idx["O"]
-    )
-    rebuilt = to_numpy(first.coords)[0, target]
-    assert np.isfinite(rebuilt).all()
-    if not reference_missing:
-        assert not np.all(rebuilt == 100)
-    weights = np.zeros(first.coords.shape, np.float32)
-    weights[0, target] = 1
-    grad = pullback(weights)
-    assert np.count_nonzero(grad) > 0
-    assert np.count_nonzero(grad[:, oxygen, 1]) == 0
+    ox = _find(atoms, "O")
+    atoms.coord[ox] = np.nan if reference_missing else 100.0
+    xyz[:, ox, 1] = np.nan
+    first, pb = build()
+    _same_coords(first, build()[0])
+    reb = to_numpy(first.coords)[0, _aidx(first, 0, "O")]
+    assert np.isfinite(reb).all() and (reference_missing or not np.all(reb == 100))
+    grad = pb(_uweight(first, 0, "O"))
+    assert np.count_nonzero(grad) > 0 and np.count_nonzero(grad[:, ox, 1]) == 0
 
 
 @pytest.mark.parametrize("filename", ["1ubq.pdb", "1bna.pdb", "3zp8.pdb"])
 def test_atom37_pose_supports_protein_dna_and_rna(api, backend, device, filename):
-    source = biotite.structure.io.load_structure(data_path("pdb", filename), model=1)
-    assert isinstance(source, struc.AtomArray)
-    atoms, xyz = atomized_atom37(first_residues(source, 2), device, n_poses=2)
-    context = api.io.build_context_from_atom_array(atoms, device=device)
-    pose, pullback = backend.atom37_pose(xyz, atoms, context, optimize=True)
+    src = biotite.structure.io.load_structure(data_path("pdb", filename), model=1)
+    assert isinstance(src, struc.AtomArray)
+    atoms, xyz = atomized_atom37(first_residues(src, 2), device, n_poses=2)
+    ctx = api.io.build_context_from_atom_array(atoms, device=device)
+    pose, pb = backend.atom37_pose(xyz, atoms, ctx, optimize=True)
     assert pose.n_poses == 2
     assert np.isfinite(to_numpy(pose.coords)[to_numpy(pose.real_atoms)]).all()
-    assert np.count_nonzero(pullback()) > 0
+    assert np.count_nonzero(pb()) > 0
 
 
 def test_pose_stack_from_biotite_accepts_atom37_directly(
     residue, api, backend, build_pose
 ):
-    atoms, xyz, context = residue
-    pose = build_pose(atoms, context=context, atom37_coords=backend.array(xyz))
-    assert pose.n_poses == 1
-    assert np.isfinite(real_coords(pose)).all()
-
-    # The input fixes placement even when the caller defaults to CUDA.
+    atoms, xyz, ctx = residue
+    pose = build_pose(atoms, context=ctx, atom37_coords=backend.array(xyz))
+    assert pose.n_poses == 1 and np.isfinite(real_coords(pose)).all()
     coords = get_runtime().from_numpy(xyz, device="cpu")
-    inferred = api.pose_stack_from_atom_array(
+    inf = api.pose_stack_from_atom_array(
         atoms, atom37_coords=coords, optimize_hydrogens=False
     )
-    assert inferred.coords.device == coords.device
-    assert np.isfinite(real_coords(inferred)).all()
+    assert inf.coords.device == coords.device and np.isfinite(real_coords(inf)).all()
 
 
 def test_atom37_pose_can_return_atom_mapping(residue, api, backend):
-    atoms, xyz, context = residue
-    pose, details = api.io.pose_stack_from_atom37_and_topology(
+    atoms, xyz, ctx = residue
+    fn = api.io.pose_stack_from_atom37_and_topology
+    mapped, det = fn(
         backend.array(xyz),
         atoms,
-        context,
+        ctx,
         optimize_hydrogens=False,
         return_atom_mapping=True,
     )
-    n_real = int(pose.real_atoms.sum())
-    assert details["can_atom_mapping"].shape[0] == n_real
-    assert details["ps_atom_mapping"].shape[0] == n_real
+    n = int(mapped.real_atoms.sum())
+    assert det["can_atom_mapping"].shape[0] == det["ps_atom_mapping"].shape[0] == n
 
 
 def test_atom37_gradients_survive_hydrogen_optimization(residue, backend):
-    atoms, xyz, context = residue
-    _, pullback = backend.atom37_pose(backend.array(xyz), atoms, context, optimize=True)
-    assert np.count_nonzero(pullback()) > 0
+    atoms, xyz, ctx = residue
+    _, pb = backend.atom37_pose(backend.array(xyz), atoms, ctx, optimize=True)
+    assert np.count_nonzero(pb()) > 0
 
 
 def test_geometric_gap_drops_bond_inferred_from_consecutive_numbering(
     tmp_path, backend
 ):
     """Renumbering after a deletion must not reconnect the resulting geometry gap."""
-    lines = []
-    for line in data_path("pdb", "1ubq.pdb").read_text().splitlines():
-        if not line.startswith("ATOM"):
-            continue
-        resnum = int(line[22:26])
-        if resnum > 10 or resnum == 5:
-            continue
-        if resnum > 5:
-            line = f"{line[:22]}{resnum - 1:4d}{line[26:]}"
-        lines.append(line)
+    lines = [
+        f"{s[:22]}{int(s[22:26]) - 1:4d}{s[26:]}" if int(s[22:26]) > 5 else s
+        for s in data_path("pdb", "1ubq.pdb").read_text().splitlines()
+        if s.startswith("ATOM") and int(s[22:26]) <= 10 and int(s[22:26]) != 5
+    ]
     path = tmp_path / "ubq_gap.pdb"
-    path.write_text("\n".join(lines + ["END"]) + "\n")
-
-    fields = backend.canonical_form(atom_array_from_file(path))
-    gaps = to_numpy(fields["res_not_connected"])
+    path.write_text("\n".join([*lines, "END"]) + "\n")
+    fs = backend.canonical_form(atom_array_from_file(path))
+    gaps, bonds = to_numpy(fs["res_not_connected"]), to_numpy(fs["covalent_bonds"])
     assert gaps[0, 3, 1] and gaps[0, 4, 0]
-    bonds = to_numpy(fields["covalent_bonds"])
     assert not np.any((np.sort(bonds[:, [1, 3]], axis=1) == [3, 4]).all(axis=1))
 
 
@@ -282,149 +288,97 @@ def test_geometric_gap_drops_bond_inferred_from_consecutive_numbering(
 def test_prepared_atom37_builder_matches_direct_pose(
     filename, closed, api, backend, device
 ):
-    structure = first_residues(
-        biotite.structure.io.load_structure(data_path("pdb", filename), model=1), 2
-    )
+    raw = biotite.structure.io.load_structure(data_path("pdb", filename), model=1)
+    s = first_residues(raw, 2)
     if closed:
-        # Closing the peptide changes the terminal hydrogen complement.
-        structure = structure[structure.element != "H"]
-        structure.bonds = struc.BondList(structure.array_length())
-        structure.bonds.add_bond(
-            int(np.flatnonzero(structure.atom_name == "C")[-1]),
-            int(np.flatnonzero(structure.atom_name == "N")[0]),
-            struc.BondType.SINGLE,
-        )
-    structure, atom37 = atomized_atom37(structure, device, n_poses=2)
-    context = api.io.build_context_from_atom_array(structure, device=device)
-    builder = api.io.prepare_atom37_pose_builder(structure, context)
+        s = s[s.element != "H"]
+        s.bonds = struc.BondList(s.array_length())
+        s.bonds.add_bond(_find(s, "C", -1), _find(s, "N"), struc.BondType.SINGLE)
+    s, a37 = atomized_atom37(s, device, n_poses=2)
+    ctx, bldr = _prep(api, s, device)
     if closed:
-        bonds = backend.atom37_covalent_bonds(builder, atom37)
-        assert bonds.shape == (2, 5)
-        assert bonds[:, 0].tolist() == [0, 1]
-
-    expected, _ = backend.atom37_pose(atom37, structure, context)
-    actual, _ = backend.atom37_pose(atom37, structure, context, builder=builder)
-    _same_coords(actual, expected)
-    for name in ("block_type_ind", "inter_residue_connections"):
-        np.testing.assert_array_equal(
-            to_numpy(getattr(actual, name)),
-            to_numpy(getattr(expected, name)),
-            strict=True,
-        )
+        bonds = backend.atom37_covalent_bonds(bldr, a37)
+        assert bonds.shape == (2, 5) and bonds[:, 0].tolist() == [0, 1]
+    exp = backend.atom37_pose(a37, s, ctx)[0]
+    act = backend.atom37_pose(a37, s, ctx, builder=bldr)[0]
+    _same_coords(act, exp)
+    _same_topo(act, exp, strict=True)
 
 
 @pytest.mark.parametrize(
-    ("residue_start", "residue_stop", "res_name"),
-    [(4, 8, "THR"), (64, 68, "HIS")],
+    ("residue_start", "residue_stop", "res_name"), [(4, 8, "THR"), (64, 68, "HIS")]
 )
 def test_explicit_opth_flags_preserve_previous_results(
     biotite_1ubq, api, backend, device, residue_start, residue_stop, res_name
 ):
-    starts = struc.get_residue_starts(biotite_1ubq, add_exclusive_stop=True)
-    structure = biotite_1ubq[starts[residue_start] : starts[residue_stop]].copy()
-    assert res_name in structure.res_name
-    structure = structure[structure.element != "H"]
-    structure, xyz = atomized_atom37(structure, device)
-    context = api.io.build_context_from_atom_array(structure, device=device)
-    builder = api.io.prepare_atom37_pose_builder(structure, context)
-    preserved, _ = backend.atom37_pose(xyz, structure, context, builder=builder)
-    expected, _ = backend.atom37_pose(xyz, structure, context, optimize=True, seed=0)
-    actual, pullback = backend.atom37_pose(
-        xyz, structure, context, builder=builder, optimize=True, seed=0
-    )
-    _same_coords(actual, expected)
-    # optH turns hydroxyl hydrogens but keeps the histidine tautomer.
-    for pose in (expected, preserved):
-        np.testing.assert_array_equal(
-            to_numpy(actual.block_type_ind), to_numpy(pose.block_type_ind)
-        )
-    assert not np.allclose(to_numpy(actual.coords), to_numpy(preserved.coords))
-    assert np.count_nonzero(pullback()) > 0
+    st = struc.get_residue_starts(biotite_1ubq, add_exclusive_stop=True)
+    s = biotite_1ubq[st[residue_start] : st[residue_stop]].copy()
+    assert res_name in s.res_name
+    s, xyz = atomized_atom37(s[s.element != "H"], device)
+    ctx, bldr = _prep(api, s, device)
+    pres = backend.atom37_pose(xyz, s, ctx, builder=bldr)[0]
+    exp = backend.atom37_pose(xyz, s, ctx, optimize=True, seed=0)[0]
+    act, pb = backend.atom37_pose(xyz, s, ctx, builder=bldr, optimize=True, seed=0)
+    _same_coords(act, exp)
+    for p in (exp, pres):
+        assert_array_equal(to_numpy(act.block_type_ind), to_numpy(p.block_type_ind))
+    assert not np.allclose(to_numpy(act.coords), to_numpy(pres.coords))
+    assert np.count_nonzero(pb()) > 0
 
 
 def test_atom37_opth_does_not_flip(biotite_1ubq, backend, api, device):
     from .hydrogens import hydrogen_mask
 
-    structure = biotite_1ubq[biotite_1ubq.element != "H"]
+    s = biotite_1ubq[biotite_1ubq.element != "H"]
 
-    def od1(pose):
-        rows = []
-        for b in range(pose.max_n_blocks):
-            bt = pose.block_type(0, b)
-            if bt.base_name == "ASN":
-                rows.append(int(pose.block_coord_offset[0, b]) + bt.atom_to_idx["OD1"])
-        return pose.coords[0, rows]
+    def od1(p):
+        asns = [
+            b for b in range(p.max_n_blocks) if p.block_type(0, b).base_name == "ASN"
+        ]
+        return p.coords[0, [_aidx(p, b, "OD1") for b in asns]]
 
-    # The file input flips amides. Neither Atom37 entry point should do so.
-    unflipped = api.pose_stack_from_atom_array(
-        structure, device=device, optimize_hydrogens=False
+    unfl = api.pose_stack_from_atom_array(s, device=device, optimize_hydrogens=False)
+    loaded = api.pose_stack_from_atom_array(s, device=device, packer_seed=0)
+    assert (np.linalg.norm(to_numpy(od1(loaded) - od1(unfl)), axis=-1) > 0.5).any()
+
+    atoms, xyz = atomized_atom37(s, device)
+    ctx, bldr = _prep(api, atoms, device)
+    fn = api.io.pose_stack_from_atom37_and_topology
+    giv = fn(xyz, atoms, ctx, optimize_hydrogens=False)
+    real, hyd = giv.real_atoms, backend.array(hydrogen_mask(giv))
+    ps = (
+        fn(xyz, atoms, ctx, optimize_hydrogens=True, packer_seed=0),
+        bldr(xyz, **_opth_kw(backend, True)),
     )
-    loaded = api.pose_stack_from_atom_array(structure, device=device, packer_seed=0)
-    assert (np.linalg.norm(to_numpy(od1(loaded) - od1(unflipped)), axis=-1) > 0.5).any()
-
-    atoms, xyz = atomized_atom37(structure, device)
-    context = api.io.build_context_from_atom_array(atoms, device=device)
-    builder = api.io.prepare_atom37_pose_builder(atoms, context)
-    build = api.io.pose_stack_from_atom37_and_topology
-    given = build(xyz, atoms, context, optimize_hydrogens=False)
-    real = given.real_atoms
-    hydrogen = backend.array(hydrogen_mask(given))
-    prepared = (
-        dict(optimize_hydrogens=True)
-        if backend.framework == "torch"
-        else dict(opt_h=True)
-    )
-    for pose in (
-        build(xyz, atoms, context, optimize_hydrogens=True, packer_seed=0),
-        builder(xyz, **prepared),
-    ):
-        backend.assert_close(pose.block_type_ind, given.block_type_ind)
-        actual, expected = pose.coords[real], given.coords[real]
-        backend.assert_close(actual[~hydrogen], expected[~hydrogen])
-        assert bool((actual[hydrogen] != expected[hydrogen]).any())
+    for p in ps:
+        backend.assert_close(p.block_type_ind, giv.block_type_ind)
+        act, exp = p.coords[real], giv.coords[real]
+        backend.assert_close(act[~hyd], exp[~hyd])
+        assert bool((act[hyd] != exp[hyd]).any())
 
 
 def test_atom37_missing_heavy_atoms_need_backprop_compatible_rebuild_off(
     biotite_1ubq, api, backend, device
 ):
     atoms, xyz = atomized_atom37(first_residues(biotite_1ubq, 3))
-    # GLN2 CD is a non-leaf atom that only the packer can build.
-    cd = np.flatnonzero((atoms.res_id == 2) & (atoms.atom_name == "CD"))[0]
-    xyz[:, cd] = np.nan
+    xyz[:, np.flatnonzero((atoms.res_id == 2) & (atoms.atom_name == "CD"))[0]] = np.nan
     x = backend.array(xyz)
     if backend.framework == "torch":
         x.requires_grad_()
-    context = api.io.build_context_from_atom_array(atoms, device=device)
-    builder = api.io.prepare_atom37_pose_builder(atoms, context)
-    off = (
-        dict(optimize_hydrogens=False)
-        if backend.framework == "torch"
-        else dict(opt_h=False)
-    )
-    for build in (
-        lambda: api.io.pose_stack_from_atom37_and_topology(x, atoms, context),
-        lambda: builder(x),
-        lambda: builder(x, **off),
-    ):
+    ctx, bldr = _prep(api, atoms, device)
+    fn = api.io.pose_stack_from_atom37_and_topology
+    kw = _opth_kw(backend, False)
+    for call in (lambda: fn(x, atoms, ctx), lambda: bldr(x), lambda: bldr(x, **kw)):
         with pytest.raises(ValueError, match=r"(?s)missing heavy atoms.*bt=GLN"):
-            build()
+            call()
 
-    for prepared in (None, builder):
-        pose, pullback = backend.atom37_pose(
-            x, atoms, context, builder=prepared, optimize=True, backprop=False, seed=0
-        )
-        assert np.isfinite(real_coords(pose)).all()
-        bt = pose.block_type(0, 1)
-        start = int(pose.block_coord_offset[0, 1])
-
-        def weight(name):
-            result = np.zeros(pose.coords.shape, np.float32)
-            result[0, start + bt.atom_to_idx[name]] = 1
-            return result
-
-        for name in ("CD", "CB", "OE1"):
-            assert np.count_nonzero(pullback(weight(name), retain_graph=True)) == 0
-        assert np.count_nonzero(pullback(weight("CA"))) > 0
+    for prep in (None, bldr):
+        opts = dict(builder=prep, optimize=True, backprop=False, seed=0)
+        p, pb = backend.atom37_pose(x, atoms, ctx, **opts)
+        assert np.isfinite(real_coords(p)).all()
+        for nm in ("CD", "CB", "OE1"):
+            assert np.count_nonzero(pb(_uweight(p, 1, nm), retain_graph=True)) == 0
+        assert np.count_nonzero(pb(_uweight(p, 1, "CA"))) > 0
 
 
 @pytest.mark.parametrize("prebuilt", [True, False])
@@ -432,167 +386,155 @@ def test_atom37_pose_uses_ligand_context(api, backend, device, prebuilt):
     path = data_path("protein_ligand_test", "cif_inputs", "ace.ligand.cif.zst")
     params = data_path("protein_ligand_test", "ace.xtal-lig.mmff94.tmol")
     atoms, xyz = atomized_atom37(atom_array_from_file(path), device)
-    context = api.io.build_context_from_atom_array(
+    ctx = api.io.build_context_from_atom_array(
         atoms,
         device=device,
         prepare_ligands=True,
         ligand_params_files=[str(params)] if prebuilt else None,
         ligand_seed=20260909,
     )
-    pose, pullback = backend.atom37_pose(xyz, atoms, context, optimize=True)
+    pose, pb = backend.atom37_pose(xyz, atoms, ctx, optimize=True)
     pbt = pose.packed_block_types
-    assert any(block.name == "LG1" for block in pbt.active_block_types)
-    assert np.isfinite(real_coords(pose)).all()
-    assert np.count_nonzero(pullback()) > 0
+    assert any(b.name == "LG1" for b in pbt.active_block_types)
+    assert np.isfinite(real_coords(pose)).all() and np.count_nonzero(pb()) > 0
     if prebuilt:
         return
 
     with backend.double_precision():
         coords = backend.array(to_numpy(pose.coords), np.float64)
         if backend.framework == "torch":
-            from tmol.io.details._missing_atoms import _apply_h_geometric_completion
-
-            missing = pbt.h_completion_ann.eligible[
-                pose.block_type_ind.clamp_min(0).long()
-            ]
-            assert missing.any()
-
-            def complete(x):
-                return _apply_h_geometric_completion(
-                    pbt,
-                    x,
-                    missing,
-                    pose.block_coord_offset,
-                    pose.block_type_ind,
-                    pose.inter_residue_connections,
-                )[pose.real_atoms]
-
-            assert backend.module.autograd.gradcheck(
-                complete, (coords.requires_grad_(),), fast_mode=True
+            from tmol.io.details._missing_atoms import (
+                _apply_h_geometric_completion as comp,
             )
+
+            bti = pose.block_type_ind
+            miss = pbt.h_completion_ann.eligible[bti.clamp_min(0).long()]
+            assert miss.any()
+            args = (pose.block_coord_offset, bti, pose.inter_residue_connections)
+
+            def fn(x):
+                return comp(pbt, x, miss, *args)[pose.real_atoms]
+
+            gc_ok = backend.module.autograd.gradcheck
+            assert gc_ok(fn, (coords.requires_grad_(),), fast_mode=True)
         else:
             from jax.test_util import check_grads
-            from tmol_jax.io._completion import (
-                _completion_info,
-                complete_hydrogens,
-                execution_metadata,
-            )
+            from tmol_jax.io import _completion as comp
 
-            missing = _completion_info(pbt).eligible[
-                np.maximum(0, to_numpy(pose.block_type_ind))
-            ]
-            assert missing.any()
-            metadata = execution_metadata(pose.replace(coords=coords), missing)
-            check_grads(
-                lambda x: complete_hydrogens(x, *metadata)[pose.real_atoms],
-                (coords,),
-                order=1,
-                modes=("rev",),
-                eps=1e-6,
-                atol=1e-5,
-                rtol=1e-3,
-            )
+            bti = np.maximum(0, to_numpy(pose.block_type_ind))
+            miss = comp._completion_info(pbt).eligible[bti]
+            assert miss.any()
+            meta = comp.execution_metadata(pose.replace(coords=coords), miss)
+
+            def fn(x):
+                return comp.complete_hydrogens(x, *meta)[pose.real_atoms]
+
+            opts = dict(order=1, modes=("rev",), eps=1e-6, atol=1e-5, rtol=1e-3)
+            check_grads(fn, (coords,), **opts)
 
 
 @pytest.fixture
 def gln_missing_oe1(api, device):
     """Gly-Gln-Gly as an AtomArray plus Atom37 coordinates lacking only GLN OE1."""
-    atoms = [
-        (150, "GLY", "N", "N", (24.148, 3.226, -38.132), 0),
-        (150, "GLY", "CA", "C", (25.358, 2.929, -38.869), 1),
-        (150, "GLY", "C", "C", (25.349, 3.550, -40.252), 2),
-        (150, "GLY", "O", "O", (26.407, 3.790, -40.828), 3),
-        (151, "GLN", "N", "N", (24.168, 3.897, -40.736), 0),
-        (151, "GLN", "CA", "C", (23.942, 4.335, -42.120), 1),
-        (151, "GLN", "C", "C", (24.898, 5.482, -42.454), 2),
-        (151, "GLN", "O", "O", (25.628, 5.426, -43.444), 3),
-        (151, "GLN", "CB", "C", (22.499, 4.818, -42.276), 4),
-        (151, "GLN", "CG", "C", (21.669, 4.013, -43.253), 5),
-        (151, "GLN", "CD", "C", (22.148, 4.168, -44.684), 6),
-        (151, "GLN", "OE1", "O", (0.0, 0.0, 0.0), 7),
-        (151, "GLN", "NE2", "N", (21.510, 5.069, -45.424), 8),
-        (152, "GLY", "N", "N", (24.901, 6.515, -41.618), 0),
-        (152, "GLY", "CA", "C", (25.774, 7.657, -41.836), 1),
-        (152, "GLY", "C", "C", (27.245, 7.372, -41.574), 2),
-        (152, "GLY", "O", "O", (28.111, 7.789, -42.339), 3),
+    res_spec = [
+        (
+            150,
+            "GLY",
+            "N CA C O",
+            [
+                (24.148, 3.226, -38.132),
+                (25.358, 2.929, -38.869),
+                (25.349, 3.550, -40.252),
+                (26.407, 3.790, -40.828),
+            ],
+        ),
+        (
+            151,
+            "GLN",
+            "N CA C O CB CG CD OE1 NE2",
+            [
+                (24.168, 3.897, -40.736),
+                (23.942, 4.335, -42.120),
+                (24.898, 5.482, -42.454),
+                (25.628, 5.426, -43.444),
+                (22.499, 4.818, -42.276),
+                (21.669, 4.013, -43.253),
+                (22.148, 4.168, -44.684),
+                (0.0, 0.0, 0.0),
+                (21.510, 5.069, -45.424),
+            ],
+        ),
+        (
+            152,
+            "GLY",
+            "N CA C O",
+            [
+                (24.901, 6.515, -41.618),
+                (25.774, 7.657, -41.836),
+                (27.245, 7.372, -41.574),
+                (28.111, 7.789, -42.339),
+            ],
+        ),
     ]
-    single, double = struc.BondType.SINGLE, struc.BondType.DOUBLE
-    bonds = [
-        (0, 1, single), (1, 2, single), (2, 3, double), (2, 4, single),
-        (4, 5, single), (5, 6, single), (6, 7, double), (5, 8, single),
-        (8, 9, single), (9, 10, single), (10, 11, double), (10, 12, single),
-        (6, 13, single), (13, 14, single), (14, 15, single), (15, 16, double),
-    ]  # fmt: skip
-    array = struc.AtomArray(len(atoms))
-    array.coord = np.asarray([a[4] for a in atoms], dtype=np.float32)
-    array.res_id = np.asarray([a[0] for a in atoms], dtype=np.int32)
-    array.res_name = np.asarray([a[1] for a in atoms])
-    array.atom_name = np.asarray([a[2] for a in atoms])
-    array.element = np.asarray([a[3] for a in atoms])
-    array.chain_id = np.asarray(["A"] * len(atoms))
-    array.hetero = np.zeros(len(atoms), dtype=bool)
-    array.bonds = struc.BondList(
-        len(atoms), np.asarray([(a, b, int(k)) for a, b, k in bonds], dtype=np.uint32)
+    rows = [
+        (r, rn, an, an[0], c, i)
+        for r, rn, ans, cs in res_spec
+        for i, (an, c) in enumerate(zip(ans.split(), cs, strict=True))
+    ]
+    rid, rname, aname, elem, coord, slot = zip(*rows, strict=True)
+    n = len(rows)
+    arr = struc.AtomArray(n)
+    arr.coord, arr.res_id = np.asarray(coord, np.float32), np.asarray(rid, np.int32)
+    arr.res_name, arr.atom_name, arr.element = map(np.asarray, (rname, aname, elem))
+    arr.chain_id, arr.hetero = np.full(n, "A"), np.zeros(n, bool)
+    s, d = int(struc.BondType.SINGLE), int(struc.BondType.DOUBLE)
+    dbl = {(2, 3), (6, 7), (10, 11), (15, 16)}
+    edges = [(i, i + 1) for i in range(n - 1) if i not in (3, 7, 11, 12)] + [
+        (2, 4),
+        (5, 8),
+        (10, 12),
+        (6, 13),
+    ]
+    arr.bonds = struc.BondList(
+        n, np.asarray([(a, b, d if (a, b) in dbl else s) for a, b in edges], np.uint32)
     )
-    token = array.res_id - 150
-    slot = np.asarray([a[5] for a in atoms])
-    array.set_annotation("token_id", token)
-    array.set_annotation("atom37_slot", slot)
+    tok, sl = arr.res_id - 150, np.asarray(slot)
+    arr.set_annotation("token_id", tok)
+    arr.set_annotation("atom37_slot", sl)
     xyz = np.full((1, 3, 37, 3), np.nan, np.float32)
-    xyz[0, token, slot] = array.coord
+    xyz[0, tok, sl] = arr.coord
     xyz[0, 1, 7] = np.nan
-    context = api.io.build_context_from_atom_array(array, device=device)
-    return array, xyz, context, api.io.prepare_atom37_pose_builder(array, context)
+    return arr, xyz, *_prep(api, arr, device)
 
 
 def test_missing_gln_oe1_is_built_from_ne2_when_replayed(backend, gln_missing_oe1):
     """The cached replay path builds a missing OE1 from NE2, as the direct one does."""
-    structure, xyz, context, builder = gln_missing_oe1
-    atom37 = backend.array(xyz)
-    direct, first, replayed = (
-        backend.atom37_pose(atom37, structure, context, builder=plan)[0]
-        for plan in (None, builder, builder)
-    )
-    _same_coords(replayed, direct)
-    for pose in (direct, first, replayed):
+    arr, xyz, ctx, bldr = gln_missing_oe1
+    a37 = backend.array(xyz)
+    ps = [backend.atom37_pose(a37, arr, ctx, builder=p)[0] for p in (None, bldr, bldr)]
+    _same_coords(ps[2], ps[0])
+    for pose in ps:
         bt = pose.block_type(0, 1)
-        offset = int(pose.block_coord_offset[0, 1])
-        coords = to_numpy(pose.coords)[0, offset:]
-        oxygen = coords[bt.atom_to_idx["OE1"]]
-        assert 1.15 < np.linalg.norm(coords[bt.atom_to_idx["CD"]] - oxygen) < 1.35
-        assert np.linalg.norm(coords[bt.atom_to_idx["NE2"]] - oxygen) < 2.5
+        c = to_numpy(pose.coords)[0, int(pose.block_coord_offset[0, 1]) :]
+        ox = c[bt.atom_to_idx["OE1"]]
+        assert 1.15 < np.linalg.norm(c[bt.atom_to_idx["CD"]] - ox) < 1.35
+        assert np.linalg.norm(c[bt.atom_to_idx["NE2"]] - ox) < 2.5
 
 
 def test_cached_terminal_chi_routes_use_current_atom_presence(backend, gln_missing_oe1):
-    structure, xyz, context, builder = gln_missing_oe1
+    arr, xyz, ctx, bldr = gln_missing_oe1
 
-    def build(coords):
-        return backend.atom37_pose(
-            backend.array(coords), structure, context, builder=builder
-        )
+    def run(c):
+        return backend.atom37_pose(backend.array(c), arr, ctx, builder=bldr)
 
-    expected, _ = build(xyz)
-    # The sibling cannot supply a missing terminal atom if both are missing.
-    both_missing = xyz.copy()
-    both_missing[0, 1, 8] = np.nan
+    exp, _ = run(xyz)
+    both = xyz.copy()
+    both[0, 1, 8] = np.nan
     with pytest.raises(ValueError, match="missing"):
-        build(both_missing)
-    actual, pullback = build(xyz)
-    _same_coords(actual, expected)
-    oxygen = (
-        int(actual.block_coord_offset[0, 1])
-        + actual.block_type(0, 1).atom_to_idx["OE1"]
-    )
-    weights = np.zeros(actual.coords.shape, np.float32)
-    weights[0, oxygen] = 1
-    assert np.count_nonzero(pullback(weights)[0, 1, 8]) > 0
-
-
-def _full_slot_map(api, context, device):
-    co = context.canonical_ordering
-    return api.io.atom37_slot_map_for_ordering(
-        co, co.restypes_ordered_atom_names, device=device
-    )
+        run(both)
+    act, pb = run(xyz)
+    _same_coords(act, exp)
+    assert np.count_nonzero(pb(_uweight(act, 1, "OE1"))[0, 1, 8]) > 0
 
 
 @pytest.mark.parametrize(
@@ -610,84 +552,56 @@ def test_tensor_path_matches_the_atom_array_path(
     """Build from tensors alone, including noncanonical chemistry and connections."""
     atoms = biotite.structure.io.load_structure(data_path(*source), model=1)
     assert isinstance(atoms, struc.AtomArray)
-    context = build_context(atoms)
-    co = context.canonical_ordering
-    fields = backend.canonical_form(
-        atoms, canonical_ordering=co, missing_density_distance_threshold=0.0
+    ctx = build_context(atoms)
+    co = ctx.canonical_ordering
+    kw = dict(missing_density_distance_threshold=0.0)
+    fs = backend.canonical_form(atoms, canonical_ordering=co, **kw)
+    ref = build_pose(atoms, context=ctx, **kw)
+    sm = _slot_map(api, ctx, device)
+    tys = to_numpy(fs["res_types"])
+    inds = to_numpy(sm)[tys.clip(min=0)]
+    p, r, sl = np.nonzero((inds >= 0) & (tys[..., None] >= 0))
+    slots = np.full((*inds.shape, 3), np.nan, np.float32)
+    slots[p, r, sl] = to_numpy(fs["coords"])[p, r, inds[p, r, sl]]
+    keys = "res_types chain_id disulfides cyclic_bonds covalent_bonds res_not_connected"
+    top = {k: fs.get(k) for k in keys.split()} | {"context": ctx, "slot_map": sm}
+    pose, pb = backend.atom37_pose(
+        backend.array(slots), None, ctx, tensor=(lambda x: x, top)
     )
-    reference = build_pose(
-        atoms, context=context, missing_density_distance_threshold=0.0
-    )
-    slot_map = _full_slot_map(api, context, device)
-    types = to_numpy(fields["res_types"])
-    indices = to_numpy(slot_map)[types.clip(min=0)]
-    p, r, slot = np.nonzero((indices >= 0) & (types[..., None] >= 0))
-    slots = np.full((*indices.shape, 3), np.nan, np.float32)
-    slots[p, r, slot] = to_numpy(fields["coords"])[p, r, indices[p, r, slot]]
-    topology = {
-        key: fields.get(key)
-        for key in (
-            "res_types",
-            "chain_id",
-            "disulfides",
-            "cyclic_bonds",
-            "covalent_bonds",
-            "res_not_connected",
-        )
-    }
-    topology.update(context=context, slot_map=slot_map)
-    pose, pullback = backend.atom37_pose(
-        backend.array(slots), None, context, tensor=(lambda x: x, topology)
-    )
-    assert pose.n_poses == reference.n_poses
-    for name in ("block_type_ind", "inter_residue_connections"):
-        np.testing.assert_array_equal(
-            to_numpy(getattr(pose, name)), to_numpy(getattr(reference, name))
-        )
-    pbt = pose.packed_block_types
-    assert [bt.name for bt in pbt.active_block_types] == [
-        bt.name for bt in reference.packed_block_types.active_block_types
+    assert pose.n_poses == ref.n_poses
+    _same_topo(pose, ref)
+    assert [bt.name for bt in pose.packed_block_types.active_block_types] == [
+        bt.name for bt in ref.packed_block_types.active_block_types
     ]
-    # Terminal atoms are rebuilt from ideal geometry. Bound their number
-    # as well as their errors so the exception cannot grow silently.
     real = to_numpy(pose.real_atoms)
-    rebuilt = np.zeros_like(real)
-    offsets = to_numpy(pose.block_coord_offset)
-    for p, b in zip(*np.nonzero(to_numpy(pose.block_type_ind) >= 0)):
+    reb, offs = np.zeros_like(real), to_numpy(pose.block_coord_offset)
+    for p, b in zip(*np.nonzero(to_numpy(pose.block_type_ind) >= 0), strict=True):
         bt = pose.block_type(p, b)
-        excluded = co.termini_only_atoms_by_class.get(bt.io_equiv_class, ())
-        for name in excluded:
-            if name in bt.atom_to_idx:
-                rebuilt[p, offsets[p, b] + bt.atom_to_idx[name]] = True
-    shared = rebuilt & to_numpy(reference.real_atoms)
-    assert shared.sum() <= 8
-    for mask, atol in ((real & ~rebuilt, 1e-3), (shared, 0.1)):
-        np.testing.assert_allclose(
-            to_numpy(pose.coords)[mask],
-            to_numpy(reference.coords)[mask],
-            rtol=0,
-            atol=atol,
-            equal_nan=False,
-        )
-    assert np.count_nonzero(pullback()) > 0
+        for nm in co.termini_only_atoms_by_class.get(bt.io_equiv_class, ()):
+            if nm in bt.atom_to_idx:
+                reb[p, offs[p, b] + bt.atom_to_idx[nm]] = True
+    sh = reb & to_numpy(ref.real_atoms)
+    assert sh.sum() <= 8 and np.count_nonzero(pb()) > 0
+    pc, rc = to_numpy(pose.coords), to_numpy(ref.coords)
+    for mask, atol in ((real & ~reb, 1e-3), (sh, 0.1)):
+        assert_allclose(pc[mask], rc[mask], rtol=0, atol=atol, equal_nan=False)
 
 
 @pytest.fixture
 def protein_slots(biotite_1ubq, build_context, api, device):
-    context = build_context(biotite_1ubq)
-    return context, _full_slot_map(api, context, device)
+    ctx = build_context(biotite_1ubq)
+    return ctx, _slot_map(api, ctx, device)
 
 
 def test_slot_map_leaves_terminus_atoms_unmapped(protein_slots):
     """Amino-acid terminal H1/H2/H3 are ordinary base atoms in other classes."""
-    context, slots = protein_slots
-    co = context.canonical_ordering
-    checked = 0
-    for i, name in enumerate(co.restype_io_equiv_classes):
-        terminal = co.termini_only_atoms_by_class.get(name, ())
-        for slot, atom in enumerate(co.restypes_ordered_atom_names[name]):
-            if atom in terminal:
-                assert int(slots[i, slot]) == -1
+    ctx, slots = protein_slots
+    co, checked = ctx.canonical_ordering, 0
+    for i, nm in enumerate(co.restype_io_equiv_classes):
+        term = co.termini_only_atoms_by_class.get(nm, ())
+        for sl, at in enumerate(co.restypes_ordered_atom_names[nm]):
+            if at in term:
+                assert int(slots[i, sl]) == -1
                 checked += 1
     assert checked > 0
 
@@ -695,131 +609,101 @@ def test_slot_map_leaves_terminus_atoms_unmapped(protein_slots):
 def test_tensor_path_rejects_more_slots_than_the_map_covers(
     protein_slots, biotite_1ubq, backend, api
 ):
-    context, slots = protein_slots
-    fields = backend.canonical_form(
-        biotite_1ubq, canonical_ordering=context.canonical_ordering
-    )
-    types = fields["res_types"]
-    coords = backend.array(np.zeros((*types.shape, slots.shape[1] + 1, 3), np.float32))
+    ctx, slots = protein_slots
+    fs = backend.canonical_form(biotite_1ubq, canonical_ordering=ctx.canonical_ordering)
+    tys = fs["res_types"]
+    wide = backend.array(np.zeros((*tys.shape, slots.shape[1] + 1, 3), np.float32))
     with pytest.raises(ValueError, match="slot map covers"):
-        api.io.pose_stack_from_atom37(
-            coords, types, fields["chain_id"], context, slot_map=slots
-        )
+        api.io.pose_stack_from_atom37(wide, tys, fs["chain_id"], ctx, slot_map=slots)
 
 
 def test_tensor_path_refuses_a_residue_type_the_slot_map_cannot_route(
     protein_slots, backend, api
 ):
-    context, slots = protein_slots
-    ala = context.canonical_ordering.restype_io_equiv_classes.index("ALA")
-    blanked = to_numpy(slots).copy()
-    blanked[ala] = -1
+    ctx, slots = protein_slots
+    ala = ctx.canonical_ordering.restype_io_equiv_classes.index("ALA")
+    blank = to_numpy(slots).copy()
+    blank[ala] = -1
     coords = backend.array(np.zeros((1, 1, slots.shape[1], 3), np.float32))
+    rt, ch, sm = (
+        backend.array([[ala]], np.int32),
+        backend.array([[0]], np.int32),
+        backend.array(blank),
+    )
     with pytest.raises(ValueError, match="routes no atom of residue type"):
-        api.io.pose_stack_from_atom37(
-            coords,
-            backend.array([[ala]], np.int32),
-            backend.array([[0]], np.int32),
-            context,
-            slot_map=backend.array(blanked),
-        )
+        api.io.pose_stack_from_atom37(coords, rt, ch, ctx, slot_map=sm)
 
 
 def test_atom37_opth_keeps_input_hydrogens(
     biotite_1ubq, backend, api, device, build_context, complete_sidechains
 ):
-    # Drop every other SER/THR hydroxyl hydrogen. A TYR without HH is deprotonated.
-    atoms = biotite_1ubq
-    drop = np.flatnonzero(
-        np.isin(atoms.atom_name, ["HG", "HG1"])
-        & np.isin(atoms.res_name, ["SER", "THR"])
-    )[::2]
-    dropped = {(int(atoms.res_id[i]) - 1, str(atoms.atom_name[i])) for i in drop}
-    atoms, xyz = atomized_atom37(atoms[~np.isin(np.arange(len(atoms)), drop)], device)
-    context = build_context(atoms)
-    build = api.io.pose_stack_from_atom37_and_topology
-    given = build(xyz, atoms, context, optimize_hydrogens=False)
-    unrestricted = complete_sidechains(
-        given,
-        api.beta2016_score_function(device=device),
-        None,
-        backend.array(np.zeros(given.block_type_ind.shape, bool)),
+    ats = biotite_1ubq
+    m = np.isin(ats.atom_name, ["HG", "HG1"]) & np.isin(ats.res_name, ["SER", "THR"])
+    drop = np.flatnonzero(m)[::2]
+    dropped = {(int(ats.res_id[i]) - 1, str(ats.atom_name[i])) for i in drop}
+    ats, xyz = atomized_atom37(ats[~np.isin(np.arange(len(ats)), drop)], device)
+    ctx, fn = build_context(ats), api.io.pose_stack_from_atom37_and_topology
+    giv = fn(xyz, ats, ctx, optimize_hydrogens=False)
+    z = backend.array(np.zeros(giv.block_type_ind.shape, bool))
+    unres = complete_sidechains(
+        giv, api.beta2016_score_function(device=device), None, z
     )
-    pose = build(xyz, atoms, context, packer_seed=0)
-    backend.assert_close(pose.block_type_ind, given.block_type_ind)
-
-    # Locate the missing hydrogens independently in the packed atom order.
-    missing = np.zeros(pose.coords.shape[:2], bool)
-    for block, name in dropped:
-        offset = int(pose.block_coord_offset[0, block])
-        missing[0, offset + pose.block_type(0, block).atom_to_idx[name]] = True
-    assert (missing & to_numpy(pose.real_atoms)).sum() == len(dropped)
-    missing = backend.array(missing)
-    backend.assert_close(pose.coords[missing], unrestricted.coords[missing], atol=1e-3)
-    shift = to_numpy(pose.coords[missing] - given.coords[missing])
-    assert (np.linalg.norm(shift, axis=-1) > 1e-2).any()
-    observed = pose.real_atoms & ~missing
-    backend.assert_close(pose.coords[observed], given.coords[observed])
+    pose = fn(xyz, ats, ctx, packer_seed=0)
+    backend.assert_close(pose.block_type_ind, giv.block_type_ind)
+    miss = np.zeros(pose.coords.shape[:2], bool)
+    for blk, nm in dropped:
+        miss[0, _aidx(pose, blk, nm)] = True
+    assert (miss & to_numpy(pose.real_atoms)).sum() == len(dropped)
+    miss = backend.array(miss)
+    backend.assert_close(pose.coords[miss], unres.coords[miss], atol=1e-3)
+    diff = to_numpy(pose.coords[miss] - giv.coords[miss])
+    assert (np.linalg.norm(diff, axis=-1) > 1e-2).any()
+    keep = pose.real_atoms & ~miss
+    backend.assert_close(pose.coords[keep], giv.coords[keep])
 
 
 def test_prepared_atom37_builder_replays_variable_leaf_presence(
     biotite_1ubq, backend, api, build_context
 ):
-    structure = first_residues(biotite_1ubq, 2)
-    oxygen = int(np.flatnonzero(structure.atom_name == "O")[0])
-    structure.coord[oxygen] = np.nan
-    structure, xyz = atomized_atom37(structure, n_poses=2)
-    x = backend.array(xyz)
-    context = build_context(structure)
-    builder = api.io.prepare_atom37_pose_builder(structure, context)
-    if backend.framework == "torch":
+    s = first_residues(biotite_1ubq, 2)
+    ox = _find(s, "O")
+    s.coord[ox] = np.nan
+    s, xyz = atomized_atom37(s, n_poses=2)
+    x, ctx = backend.array(xyz), build_context(s)
+    bldr = api.io.prepare_atom37_pose_builder(s, ctx)
+    is_torch = backend.framework == "torch"
+    if is_torch:
         from functools import partial
 
-        replay = partial(builder, optimize_hydrogens=False)
+        rep = partial(bldr, optimize_hydrogens=False)
         x.requires_grad_()
-        first = replay(x)
+    else:
+        rep = bldr.prepare(x, opt_h=False)
+    first = rep(x)
 
-        def gradient(loss, *, retain=False):
+    def grad(loss, *, retain=False):
+        if is_torch:
             return backend.module.autograd.grad(
                 loss(first.coords), x, retain_graph=retain
             )[0]
-
-    else:
-        replay = builder.prepare(x, opt_h=False)
-        first = replay(x)
-
-        def gradient(loss, *, retain=False):
-            return backend.module.grad(lambda coords: loss(replay.coordinates(coords)))(
-                x
-            )
+        return backend.module.grad(lambda c: loss(rep.coordinates(c)))(x)
 
     assert np.isfinite(real_coords(first)).all()
-    guidance = gradient(lambda c: (c[first.real_atoms] ** 2).sum(), retain=True)
-    assert np.isfinite(to_numpy(guidance)).all()
-    assert np.count_nonzero(to_numpy(guidance[:, oxygen, 1])) == 0
+    gd = to_numpy(grad(lambda c: (c[first.real_atoms] ** 2).sum(), retain=True))
+    assert np.isfinite(gd).all() and np.count_nonzero(gd[:, ox, 1]) == 0
+    exp = np.zeros_like(xyz)
+    exp[:, _find(s, "CA"), 1] = 1
+    ca_g = grad(lambda c: c[:, _aidx(first, 0, "CA")].sum())
+    backend.assert_close(ca_g, backend.array(exp), **_CLOSE)
 
-    ca_source = int(np.flatnonzero(structure.atom_name == "CA")[0])
-    ca = int(first.block_coord_offset[0, 0]) + first.block_type(0, 0).atom_to_idx["CA"]
-    expected = np.zeros_like(xyz)
-    expected[:, ca_source, 1] = 1
-    backend.assert_close(
-        gradient(lambda c: c[:, ca].sum()),
-        backend.array(expected),
-        rtol=1.3e-6,
-        atol=1e-5,
-    )
-
-    observed = xyz.copy()
-    observed[:, oxygen, 1] = [1, 2, 3]
-    second = backend.array(observed)
-    direct = api.io.pose_stack_from_atom37_and_topology(
-        second, structure, context, optimize_hydrogens=False
-    )
-    actual = replay(second)
+    obs = xyz.copy()
+    obs[:, ox, 1] = [1, 2, 3]
+    sec = backend.array(obs)
+    fn = api.io.pose_stack_from_atom37_and_topology
+    direct, act = fn(sec, s, ctx, optimize_hydrogens=False), rep(sec)
     assert np.isfinite(real_coords(first)).all()
-    if backend.framework == "torch":
-        assert builder._topology_cache_safe
-        assert set(builder._pose_topologies) == {x.shape[0]}
+    if is_torch:
+        assert bldr._topology_cache_safe and set(bldr._pose_topologies) == {x.shape[0]}
     else:
-        assert actual.packed_block_types is first.packed_block_types
-    backend.assert_close(actual.coords, direct.coords, rtol=1.3e-6, atol=1e-5)
+        assert act.packed_block_types is first.packed_block_types
+    backend.assert_close(act.coords, direct.coords, **_CLOSE)

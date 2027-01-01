@@ -13,10 +13,17 @@
 #include <tmol/utility/portable/metal_view.hh>
 #include <tmol/utility/portable/reduce_ops.hh>
 
+#if !TMOL_PORTABLE_METAL
+#include <atomic>
+#endif
+
 namespace tmol {
 namespace score {
 namespace common {
 namespace sphere_overlap {
+
+namespace math = tmol::portable::math;
+using tmol::portable::Vec;
 
 // One workgroup per rotamer. Pose scoring has one rotamer per block.
 // The context maps the result to [pose, block, :] or [rotamer, :].
@@ -31,25 +38,24 @@ TMOL_HOST_DEVICE_FUNC void compute_sphere_body(
   CTA_LAUNCH_T_PARAMS;
 
   int const block_type = ctx.block_type_ind_for_rot[cta];
-  int const coord_offset = ctx.rot_coord_offset[cta];
+  int64_t const coord_offset = ctx.rot_coord_offset[cta];
 
   if (block_type < 0) return;
   int const n_atoms = ctx.block_type_n_atoms[block_type];
 
-  tmol::portable::Vec<Real, 3> local_coords{0, 0, 0};
+  Vec<Real, 3> local_coords{0, 0, 0};
   bool const store_aabb = ctx.has_aabb();
-  Real const finite_max = tmol::portable::math::finite_max<Real>();
-  tmol::portable::Vec<Real, 3> local_bmin{finite_max, finite_max, finite_max};
-  tmol::portable::Vec<Real, 3> local_bmax{
-      -finite_max, -finite_max, -finite_max};
-  TMOL_THREAD_PTR(tmol::portable::Vec<Real, 3>) local_bmin_p = &local_bmin;
-  TMOL_THREAD_PTR(tmol::portable::Vec<Real, 3>) local_bmax_p = &local_bmax;
+  Real const finite_max = math::finite_max<Real>();
+  Vec<Real, 3> local_bmin{finite_max, finite_max, finite_max};
+  Vec<Real, 3> local_bmax{-finite_max, -finite_max, -finite_max};
   // CUDA forbids by-reference capture in an extended __device__ lambda, so
   // the thread-local accumulators are reached through pointers captured by
   // value. Each thread has its own copy of the enclosing frame.
-  TMOL_THREAD_PTR(tmol::portable::Vec<Real, 3>) local_coords_p = &local_coords;
+  TMOL_THREAD_PTR(Vec<Real, 3>) local_bmin_p = &local_bmin;
+  TMOL_THREAD_PTR(Vec<Real, 3>) local_bmax_p = &local_bmax;
+  TMOL_THREAD_PTR(Vec<Real, 3>) local_coords_p = &local_coords;
   auto per_thread_com = ([TMOL_CAPTURE_CTX] TMOL_DEVICE_FUNC(int tid) {
-    for (int i = tid; i < n_atoms; i += nt) {
+    for (int64_t i = tid; i < n_atoms; i += nt) {
       auto ci = ctx.rot_coords[coord_offset + i];
       for (int j = 0; j < 3; ++j) {
         (*local_coords_p)[j] += ci[j];
@@ -59,29 +65,25 @@ TMOL_HOST_DEVICE_FUNC void compute_sphere_body(
         }
       }
     }
-    for (int j = 0; j < 3; ++j) {
-      (*local_coords_p)[j] /= n_atoms;
-    }
+    for (int j = 0; j < 3; ++j) (*local_coords_p)[j] /= n_atoms;
   });
   DeviceDispatch<D>::template for_each_in_workgroup<nt>(per_thread_com, lane);
 
   DeviceDispatch<D>::synchronize_workgroup(lane);
-  tmol::portable::Vec<Real, 3> com =
+  Vec<Real, 3> com =
       DeviceDispatch<D>::template shuffle_reduce_and_broadcast_in_workgroup<nt>(
           local_coords, tmol::portable::plus_t<Real>(), lane);
 
   Real d2max(0);
   TMOL_THREAD_PTR(Real) d2max_p = &d2max;
   auto per_thread_dist_to_com = ([TMOL_CAPTURE_CTX] TMOL_DEVICE_FUNC(int tid) {
-    for (int i = tid; i < n_atoms; i += nt) {
+    for (int64_t i = tid; i < n_atoms; i += nt) {
       auto ci = ctx.rot_coords[coord_offset + i];
       Real d2 =
           ((ci[0] - com[0]) * (ci[0] - com[0])
            + (ci[1] - com[1]) * (ci[1] - com[1])
            + (ci[2] - com[2]) * (ci[2] - com[2]));
-      if (d2 > *d2max_p) {
-        *d2max_p = d2;
-      }
+      if (d2 > *d2max_p) *d2max_p = d2;
     }
   });
   DeviceDispatch<D>::template for_each_in_workgroup<nt>(
@@ -107,12 +109,11 @@ TMOL_HOST_DEVICE_FUNC void compute_sphere_body(
     if (tid != 0) return;
     auto out = ctx.sphere(cta);
     for (int j = 0; j < 3; ++j) out[j] = com[j];
-    out[3] = tmol::portable::math::sqrt(d2max);
+    out[3] = math::sqrt(d2max);
     if (store_aabb) {
-      bool const valid = n_atoms > 0 && tmol::portable::math::isfinite(com[0])
-                         && tmol::portable::math::isfinite(com[1])
-                         && tmol::portable::math::isfinite(com[2]);
-      Real const nan_v = tmol::portable::math::quiet_nan<Real>();
+      bool const valid = n_atoms > 0 && math::isfinite(com[0])
+                         && math::isfinite(com[1]) && math::isfinite(com[2]);
+      Real const nan_v = math::quiet_nan<Real>();
       for (int j = 0; j < 3; ++j) {
         out[4 + j] = valid ? local_bmin[j] : nan_v;
         out[7 + j] = valid ? local_bmax[j] : nan_v;
@@ -122,28 +123,57 @@ TMOL_HOST_DEVICE_FUNC void compute_sphere_body(
   DeviceDispatch<D>::template for_each_in_workgroup<nt>(write_sphere, lane);
 }
 
+template <typename Ctx>
+TMOL_HOST_DEVICE_FUNC bool decode_upper_triangle_blocks(
+    TMOL_THREAD Ctx const& ctx,
+    int64_t global_candidate,
+    int64_t n_pairs,
+    TMOL_THREAD int& pose,
+    TMOL_THREAD int& b1,
+    TMOL_THREAD int& b2) {
+  pose = int(global_candidate / n_pairs);
+  auto const pair = common::upper_triangle_inds_from_linear_index(
+      global_candidate % n_pairs, int64_t(ctx.max_n_blocks) + 1);
+  b1 = common::get<0>(pair);
+  b2 = common::get<1>(pair) - 1;
+  return ctx.pose_stack_block_type[pose][b1] >= 0
+         && ctx.pose_stack_block_type[pose][b2] >= 0;
+}
+
+template <tmol::Device D, typename Real, typename Int, typename Ctx>
+TMOL_HOST_DEVICE_FUNC bool rot_pair_candidate_blocks(
+    TMOL_THREAD Ctx const& ctx,
+    int candidate,
+    TMOL_THREAD int& pose,
+    TMOL_THREAD int& b1,
+    TMOL_THREAD int& b2) {
+  return decode_upper_triangle_blocks(
+      ctx,
+      ctx.candidate_begin + candidate,
+      ctx.block_pairs_per_pose,
+      pose,
+      b1,
+      b2);
+}
+
 // Whether candidate (pose, upper-triangle block pair) belongs in the compact
 // block-neighbor list: both blocks present, not both frozen, and bounding
 // spheres within reach. Same test as detect_compact_block_neighbors.
 template <tmol::Device D, typename Real, typename Int, typename Ctx>
 TMOL_HOST_DEVICE_FUNC bool block_pair_is_neighbor(
     TMOL_THREAD Ctx const& ctx, int candidate) {
-  int const pose_ind = candidate / ctx.n_pairs;
-  auto pair = common::upper_triangle_inds_from_linear_index(
-      candidate % ctx.n_pairs, ctx.max_n_blocks + 1);
-  int const block_ind1 = common::get<0>(pair);
-  int const block_ind2 = common::get<1>(pair) - 1;
-
-  if (ctx.pose_stack_block_type[pose_ind][block_ind1] < 0) return false;
-  if (ctx.pose_stack_block_type[pose_ind][block_ind2] < 0) return false;
+  int pose_ind, block_ind1, block_ind2;
+  if (!decode_upper_triangle_blocks(
+          ctx, candidate, ctx.n_pairs, pose_ind, block_ind1, block_ind2)) {
+    return false;
+  }
   if (ctx.movable_blocks.size(0) != 0
       && ctx.movable_blocks[pose_ind][block_ind1] == 0
       && ctx.movable_blocks[pose_ind][block_ind2] == 0) {
     return false;
   }
 
-  Real sphere1[4];
-  Real sphere2[4];
+  Real sphere1[4], sphere2[4];
   for (int i = 0; i < 4; ++i) {
     sphere1[i] = ctx.block_spheres[pose_ind][block_ind1][i];
     sphere2[i] = ctx.block_spheres[pose_ind][block_ind2][i];
@@ -187,11 +217,11 @@ TMOL_HOST_DEVICE_FUNC void compute_block_spheres_from_rot_body(
 
   Real rmax = 0;
   for (int r = 0; r < n_rots; ++r) {
-    Real dx = ctx.rot_spheres[rot_start + r][0] - cx;
-    Real dy = ctx.rot_spheres[rot_start + r][1] - cy;
-    Real dz = ctx.rot_spheres[rot_start + r][2] - cz;
-    Real d = tmol::portable::math::sqrt(dx * dx + dy * dy + dz * dz)
-             + ctx.rot_spheres[rot_start + r][3];
+    Real const dx = ctx.rot_spheres[rot_start + r][0] - cx;
+    Real const dy = ctx.rot_spheres[rot_start + r][1] - cy;
+    Real const dz = ctx.rot_spheres[rot_start + r][2] - cz;
+    Real const d = math::sqrt(dx * dx + dy * dy + dz * dz)
+                   + ctx.rot_spheres[rot_start + r][3];
     if (d > rmax) rmax = d;
   }
 
@@ -200,7 +230,7 @@ TMOL_HOST_DEVICE_FUNC void compute_block_spheres_from_rot_body(
   ctx.block_spheres[pose][block][2] = cz;
   ctx.block_spheres[pose][block][3] = rmax;
   if (ctx.rot_spheres.size(1) >= 10 && ctx.block_spheres.size(2) >= 10) {
-    Real const finite_max = tmol::portable::math::finite_max<Real>();
+    Real const finite_max = math::finite_max<Real>();
     Real bmin0 = finite_max, bmin1 = finite_max, bmin2 = finite_max;
     Real bmax0 = -finite_max, bmax1 = -finite_max, bmax2 = -finite_max;
     bool valid = true;
@@ -211,12 +241,9 @@ TMOL_HOST_DEVICE_FUNC void compute_block_spheres_from_rot_body(
       Real const hi0 = ctx.rot_spheres[rot_start + r][7];
       Real const hi1 = ctx.rot_spheres[rot_start + r][8];
       Real const hi2 = ctx.rot_spheres[rot_start + r][9];
-      if (!(tmol::portable::math::isfinite(lo0)
-            && tmol::portable::math::isfinite(lo1)
-            && tmol::portable::math::isfinite(lo2)
-            && tmol::portable::math::isfinite(hi0)
-            && tmol::portable::math::isfinite(hi1)
-            && tmol::portable::math::isfinite(hi2))) {
+      if (!(math::isfinite(lo0) && math::isfinite(lo1) && math::isfinite(lo2)
+            && math::isfinite(hi0) && math::isfinite(hi1)
+            && math::isfinite(hi2))) {
         valid = false;
         break;
       }
@@ -227,7 +254,7 @@ TMOL_HOST_DEVICE_FUNC void compute_block_spheres_from_rot_body(
       if (hi1 > bmax1) bmax1 = hi1;
       if (hi2 > bmax2) bmax2 = hi2;
     }
-    Real const nan_v = tmol::portable::math::quiet_nan<Real>();
+    Real const nan_v = math::quiet_nan<Real>();
     ctx.block_spheres[pose][block][4] = valid ? bmin0 : nan_v;
     ctx.block_spheres[pose][block][5] = valid ? bmin1 : nan_v;
     ctx.block_spheres[pose][block][6] = valid ? bmin2 : nan_v;
@@ -246,40 +273,30 @@ namespace detail {
 // NVCC from fusing or reordering FMAs differently between passes. On CPU and
 // Metal these lower to ordinary inline arithmetic matching CUDA's non-FMA
 // evaluation order.
-template <typename Real>
-TMOL_HOST_DEVICE_FUNC Real strict_add(Real a, Real b) {
 #ifdef __CUDA_ARCH__
-  if constexpr (sizeof(Real) == sizeof(float)) {
-    return __fadd_rn(a, b);
-  } else {
-    return __dadd_rn(a, b);
+#define TMOL_STRICT_BINOP(NAME, FOP, DOP, OP)                      \
+  template <typename Real>                                         \
+  TMOL_HOST_DEVICE_FUNC Real strict_##NAME(Real a, Real b) {       \
+    if constexpr (sizeof(Real) == sizeof(float)) return FOP(a, b); \
+    return DOP(a, b);                                              \
   }
 #else
-  return a + b;
-#endif
-}
-
-template <typename Real>
-TMOL_HOST_DEVICE_FUNC Real strict_sub(Real a, Real b) {
-#ifdef __CUDA_ARCH__
-  if constexpr (sizeof(Real) == sizeof(float)) {
-    return __fsub_rn(a, b);
-  } else {
-    return __dsub_rn(a, b);
+#define TMOL_STRICT_BINOP(NAME, FOP, DOP, OP)                \
+  template <typename Real>                                   \
+  TMOL_HOST_DEVICE_FUNC Real strict_##NAME(Real a, Real b) { \
+    return a OP b;                                           \
   }
-#else
-  return a - b;
 #endif
-}
+TMOL_STRICT_BINOP(add, __fadd_rn, __dadd_rn, +)
+TMOL_STRICT_BINOP(sub, __fsub_rn, __dsub_rn, -)
+TMOL_STRICT_BINOP(div, __fdiv_rn, __ddiv_rn, /)
+#undef TMOL_STRICT_BINOP
 
 template <typename Real>
 TMOL_HOST_DEVICE_FUNC Real strict_mul(Real a, Real b) {
 #ifdef __CUDA_ARCH__
-  if constexpr (sizeof(Real) == sizeof(float)) {
-    return __fmul_rn(a, b);
-  } else {
-    return __dmul_rn(a, b);
-  }
+  if constexpr (sizeof(Real) == sizeof(float)) return __fmul_rn(a, b);
+  return __dmul_rn(a, b);
 #else
   Real r = a * b;
 #if !defined(__METAL_VERSION__) && (defined(__GNUC__) || defined(__clang__))
@@ -294,40 +311,57 @@ TMOL_HOST_DEVICE_FUNC Real strict_mul(Real a, Real b) {
 }
 
 template <typename Real>
-TMOL_HOST_DEVICE_FUNC Real strict_div(Real a, Real b) {
-#ifdef __CUDA_ARCH__
-  if constexpr (sizeof(Real) == sizeof(float)) {
-    return __fdiv_rn(a, b);
-  } else {
-    return __ddiv_rn(a, b);
-  }
-#else
-  return a / b;
-#endif
-}
-
-template <typename Real>
 TMOL_HOST_DEVICE_FUNC Real strict_sum_sq3(Real a, Real b, Real c) {
   return strict_add(
       strict_add(strict_mul(a, a), strict_mul(b, b)), strict_mul(c, c));
 }
 
 template <typename Real>
-TMOL_HOST_DEVICE_FUNC bool spheres_within_reach(
-    Real x1,
-    Real y1,
-    Real z1,
-    Real rad1,
-    Real x2,
-    Real y2,
-    Real z2,
-    Real rad2,
-    Real reach) {
-  Real const dx = strict_sub(x1, x2);
-  Real const dy = strict_sub(y1, y2);
-  Real const dz = strict_sub(z1, z2);
-  Real const threshold = strict_add(strict_add(rad1, rad2), reach);
-  return strict_sum_sq3(dx, dy, dz) < strict_mul(threshold, threshold);
+TMOL_HOST_DEVICE_FUNC Real
+strict_axis_gap(Real min1, Real max1, Real min2, Real max2) {
+  Real const a = strict_sub(min1, max2), b = strict_sub(min2, max1);
+  return a > Real(0) ? a : (b > Real(0) ? b : Real(0));
+}
+
+template <typename Real>
+struct Sphere4 {
+  Real x, y, z, r;
+
+  template <typename View>
+  TMOL_HOST_DEVICE_FUNC static Sphere4 load(
+      TMOL_THREAD View const& v, int idx) {
+    return {Real(v[idx][0]), Real(v[idx][1]), Real(v[idx][2]), Real(v[idx][3])};
+  }
+
+  TMOL_HOST_DEVICE_FUNC bool within(Sphere4 o, Real reach) const {
+    Real const thr = strict_add(strict_add(r, o.r), reach);
+    return strict_sum_sq3(
+               strict_sub(x, o.x), strict_sub(y, o.y), strict_sub(z, o.z))
+           < strict_mul(thr, thr);
+  }
+};
+
+template <typename Flag>
+TMOL_HOST_DEVICE_FUNC void mark_pair_count_overflow(TMOL_DEVICE_REF(Flag)
+                                                        flag) {
+#if TMOL_PORTABLE_METAL
+  metal::atomic_store_explicit(
+      reinterpret_cast<device metal::atomic_uint*>(&flag),
+      1u,
+      metal::memory_order_relaxed);
+#elif defined(__CUDA_ARCH__)
+  if constexpr (sizeof(Flag) == sizeof(unsigned long long)) {
+    atomicExch(reinterpret_cast<unsigned long long*>(&flag), 1ULL);
+  } else {
+    atomicExch(reinterpret_cast<unsigned int*>(&flag), 1u);
+  }
+#elif defined(__cpp_lib_atomic_ref) && __cpp_lib_atomic_ref >= 201806L
+  std::atomic_ref<Flag>(flag).store(Flag(1), std::memory_order_relaxed);
+#elif defined(__GNUC__) || defined(__clang__)
+  __atomic_store_n(&flag, Flag(1), __ATOMIC_RELAXED);
+#else
+  flag = Flag(1);
+#endif
 }
 
 }  // namespace detail
@@ -351,18 +385,12 @@ TMOL_HOST_DEVICE_FUNC bool aabb_gap_within_reach(
     Real max2y,
     Real max2z,
     Real reach) {
-  Real const xa = detail::strict_sub(min1x, max2x);
-  Real const xb = detail::strict_sub(min2x, max1x);
-  Real const gx = xa > Real(0) ? xa : (xb > Real(0) ? xb : Real(0));
-  Real const ya = detail::strict_sub(min1y, max2y);
-  Real const yb = detail::strict_sub(min2y, max1y);
-  Real const gy = ya > Real(0) ? ya : (yb > Real(0) ? yb : Real(0));
-  Real const za = detail::strict_sub(min1z, max2z);
-  Real const zb = detail::strict_sub(min2z, max1z);
-  Real const gz = za > Real(0) ? za : (zb > Real(0) ? zb : Real(0));
-  Real const min_normal = tmol::portable::math::min_normal<Real>();
-  Real const finite_max = tmol::portable::math::finite_max<Real>();
-  Real const slack = Real(1) + Real(8) * tmol::portable::math::epsilon<Real>();
+  Real const gx = detail::strict_axis_gap(min1x, max1x, min2x, max2x);
+  Real const gy = detail::strict_axis_gap(min1y, max1y, min2y, max2y);
+  Real const gz = detail::strict_axis_gap(min1z, max1z, min2z, max2z);
+  Real const min_normal = math::min_normal<Real>();
+  Real const finite_max = math::finite_max<Real>();
+  Real const slack = Real(1) + Real(8) * math::epsilon<Real>();
   // Under IEEE-754 or FTZ subtraction, fl(b - a) <= (b - a)*(1 + eps) +
   // min_normal. By the Euclidean triangle inequality, adding 2 * min_normal (>
   // sqrt(3) * min_normal) keeps both per-axis and L2 tests conservative across
@@ -376,11 +404,50 @@ TMOL_HOST_DEVICE_FUNC bool aabb_gap_within_reach(
   if (tol2 >= min_normal && tol2 < finite_max * Real(0.5)) {
     return detail::strict_sum_sq3(gx, gy, gz) <= tol2;
   }
-  Real const sx = detail::strict_div(gx, axis_tol);
-  Real const sy = detail::strict_div(gy, axis_tol);
-  Real const sz = detail::strict_div(gz, axis_tol);
-  return detail::strict_sum_sq3(sx, sy, sz) <= slack;
+  return detail::strict_sum_sq3(
+             detail::strict_div(gx, axis_tol),
+             detail::strict_div(gy, axis_tol),
+             detail::strict_div(gz, axis_tol))
+         <= slack;
 }
+
+template <typename Real>
+struct RotamerBounds {
+  Real minx, miny, minz, maxx, maxy, maxz;
+
+  template <typename View>
+  TMOL_HOST_DEVICE_FUNC void load_view(TMOL_THREAD View const& v, int r) {
+    minx = Real(v[r][4]);
+    miny = Real(v[r][5]);
+    minz = Real(v[r][6]);
+    maxx = Real(v[r][7]);
+    maxy = Real(v[r][8]);
+    maxz = Real(v[r][9]);
+  }
+
+  template <typename Ctx>
+  TMOL_HOST_DEVICE_FUNC void load(TMOL_THREAD Ctx const& ctx, int r) {
+    load_view(ctx.rot_spheres, r);
+  }
+
+  TMOL_HOST_DEVICE_FUNC bool within(
+      TMOL_THREAD RotamerBounds const& o, Real reach) const {
+    return aabb_gap_within_reach(
+        minx,
+        miny,
+        minz,
+        maxx,
+        maxy,
+        maxz,
+        o.minx,
+        o.miny,
+        o.minz,
+        o.maxx,
+        o.maxy,
+        o.maxz,
+        reach);
+  }
+};
 
 // Whether two rotamers' bounding spheres (and AABBs, when present) reach each
 // other.
@@ -390,55 +457,65 @@ TMOL_HOST_DEVICE_FUNC bool rot_spheres_overlap_view(
     int rot1,
     int rot2,
     Real reach) {
-  if (!detail::spheres_within_reach(
-          rot_spheres[rot1][0],
-          rot_spheres[rot1][1],
-          rot_spheres[rot1][2],
-          rot_spheres[rot1][3],
-          rot_spheres[rot2][0],
-          rot_spheres[rot2][1],
-          rot_spheres[rot2][2],
-          rot_spheres[rot2][3],
-          reach)) {
-    return false;
-  }
+  auto const s1 = detail::Sphere4<Real>::load(rot_spheres, rot1);
+  auto const s2 = detail::Sphere4<Real>::load(rot_spheres, rot2);
+  if (!s1.within(s2, reach)) return false;
   if (rot_spheres.size(1) >= 10 && reach > Real(0)) {
-    return aabb_gap_within_reach(
-        rot_spheres[rot1][4],
-        rot_spheres[rot1][5],
-        rot_spheres[rot1][6],
-        rot_spheres[rot1][7],
-        rot_spheres[rot1][8],
-        rot_spheres[rot1][9],
-        rot_spheres[rot2][4],
-        rot_spheres[rot2][5],
-        rot_spheres[rot2][6],
-        rot_spheres[rot2][7],
-        rot_spheres[rot2][8],
-        rot_spheres[rot2][9],
-        reach);
+    RotamerBounds<Real> b1, b2;
+    b1.load_view(rot_spheres, rot1);
+    b2.load_view(rot_spheres, rot2);
+    return b1.within(b2, reach);
   }
   return true;
 }
 
-// Shared prologue of the count and fill passes: resolve a linear candidate
-// index into the pose and the two blocks of a packed upper-triangle pair, and
-// read the per-block rotamer ranges. Returns false when the candidate is dead.
-template <tmol::Device D, typename Real, typename Int, typename Ctx>
-TMOL_HOST_DEVICE_FUNC bool rot_pair_candidate_blocks(
+TMOL_HOST_DEVICE_FUNC bool any_sphere_hit(bool hit) {
+#ifdef __CUDA_ARCH__
+  return __any_sync(0xffffffffu, hit);
+#else
+  return hit;
+#endif
+}
+
+template <bool Fill, typename Ctx>
+TMOL_HOST_DEVICE_FUNC void emit_rot_hits(
     TMOL_THREAD Ctx const& ctx,
-    int candidate,
-    TMOL_THREAD int& pose,
-    TMOL_THREAD int& b1,
-    TMOL_THREAD int& b2) {
-  int const global_candidate = ctx.candidate_begin + candidate;
-  pose = global_candidate / ctx.block_pairs_per_pose;
-  auto pair = common::upper_triangle_inds_from_linear_index(
-      global_candidate % ctx.block_pairs_per_pose, ctx.max_n_blocks + 1);
-  b1 = common::get<0>(pair);
-  b2 = common::get<1>(pair) - 1;
-  return ctx.pose_stack_block_type[pose][b1] >= 0
-         && ctx.pose_stack_block_type[pose][b2] >= 0;
+    int pose,
+    int r1,
+    int off2,
+    int j,
+    int base_out,
+    int lane,
+    bool hit,
+    TMOL_THREAD int64_t& count) {
+#ifdef __CUDA_ARCH__
+  unsigned const mask = __ballot_sync(0xffffffffu, hit);
+  int const hits = __popc(mask);
+#else
+  (void)lane;
+  int const hits = hit;
+#endif
+  if constexpr (Fill) {
+    if (hit) {
+#ifdef __CUDA_ARCH__
+      int const rank = __popc(mask & ((1u << lane) - 1));
+#else
+      int const rank = 0;
+#endif
+      int const out = base_out + int(count) + rank;
+      ctx.indices[0][out] = pose;
+      ctx.indices[1][out] = r1;
+      ctx.indices[2][out] = off2 + j;
+    }
+  } else {
+    (void)ctx;
+    (void)pose;
+    (void)r1;
+    (void)off2;
+    (void)j;
+    (void)base_out;
+  }
+  count += hits;
 }
 
 // Both passes visit pairs in row-major order. On CUDA a warp owns a block
@@ -483,270 +560,58 @@ TMOL_HOST_DEVICE_FUNC void rot_pair_body(
       }
     }
   } else {
+    using S4 = detail::Sphere4<Real>;
     bool const use_aabb = ctx.rot_spheres.size(1) >= 10 && ctx.reach > Real(0);
-    if constexpr (!Fill) {
+    if (!Fill || nr2 <= width) {
+      int const base_out = Fill ? ctx.pair_offsets[candidate] : 0;
       for (int64_t begin = 0; begin < nr2; begin += width) {
         int const j = int(begin) + lane;
         bool const active = j < nr2;
-        Real x2 = Real(0), y2 = Real(0), z2 = Real(0), rad2 = Real(0);
-        Real min2x = Real(0), min2y = Real(0), min2z = Real(0);
-        Real max2x = Real(0), max2y = Real(0), max2z = Real(0);
+        S4 s2{Real(0), Real(0), Real(0), Real(0)};
+        RotamerBounds<Real> right{};
         if (active) {
           int const r2 = off2 + j;
-          x2 = ctx.rot_spheres[r2][0];
-          y2 = ctx.rot_spheres[r2][1];
-          z2 = ctx.rot_spheres[r2][2];
-          rad2 = ctx.rot_spheres[r2][3];
-          if (use_aabb) {
-            min2x = ctx.rot_spheres[r2][4];
-            min2y = ctx.rot_spheres[r2][5];
-            min2z = ctx.rot_spheres[r2][6];
-            max2x = ctx.rot_spheres[r2][7];
-            max2y = ctx.rot_spheres[r2][8];
-            max2z = ctx.rot_spheres[r2][9];
-          }
+          s2 = S4::load(ctx.rot_spheres, r2);
+          if (use_aabb) right.load(ctx, r2);
         }
         for (int i = 0; i < nr1; ++i) {
           int const r1 = off1 + i;
-          Real const x1 = ctx.rot_spheres[r1][0];
-          Real const y1 = ctx.rot_spheres[r1][1];
-          Real const z1 = ctx.rot_spheres[r1][2];
-          Real const rad1 = ctx.rot_spheres[r1][3];
-          bool hit = false;
-          if (active) {
-            hit = detail::spheres_within_reach(
-                x1, y1, z1, rad1, x2, y2, z2, rad2, ctx.reach);
+          S4 const s1 = S4::load(ctx.rot_spheres, r1);
+          bool hit = active && s1.within(s2, ctx.reach);
+          if (use_aabb && any_sphere_hit(hit)) {
+            RotamerBounds<Real> left;
+            left.load(ctx, r1);
+            if (hit) hit = left.within(right, ctx.reach);
           }
-#ifdef __CUDA_ARCH__
-          if (use_aabb && __any_sync(0xffffffffu, hit)) {
-            Real const min1x = ctx.rot_spheres[r1][4];
-            Real const min1y = ctx.rot_spheres[r1][5];
-            Real const min1z = ctx.rot_spheres[r1][6];
-            Real const max1x = ctx.rot_spheres[r1][7];
-            Real const max1y = ctx.rot_spheres[r1][8];
-            Real const max1z = ctx.rot_spheres[r1][9];
-            if (hit) {
-              hit = aabb_gap_within_reach(
-                  min1x,
-                  min1y,
-                  min1z,
-                  max1x,
-                  max1y,
-                  max1z,
-                  min2x,
-                  min2y,
-                  min2z,
-                  max2x,
-                  max2y,
-                  max2z,
-                  ctx.reach);
-            }
-          }
-          count += __popc(__ballot_sync(0xffffffffu, hit));
-#else
-          if (hit && use_aabb) {
-            hit = aabb_gap_within_reach(
-                ctx.rot_spheres[r1][4],
-                ctx.rot_spheres[r1][5],
-                ctx.rot_spheres[r1][6],
-                ctx.rot_spheres[r1][7],
-                ctx.rot_spheres[r1][8],
-                ctx.rot_spheres[r1][9],
-                min2x,
-                min2y,
-                min2z,
-                max2x,
-                max2y,
-                max2z,
-                ctx.reach);
-          }
-          count += hit;
-#endif
+          emit_rot_hits<Fill>(
+              ctx, pose, r1, off2, j, base_out, lane, hit, count);
         }
       }
-    } else if (nr2 <= width) {
-      int const j = lane;
-      bool const active = j < nr2;
-      Real x2 = Real(0), y2 = Real(0), z2 = Real(0), rad2 = Real(0);
-      Real min2x = Real(0), min2y = Real(0), min2z = Real(0);
-      Real max2x = Real(0), max2y = Real(0), max2z = Real(0);
-      if (active) {
-        int const r2 = off2 + j;
-        x2 = ctx.rot_spheres[r2][0];
-        y2 = ctx.rot_spheres[r2][1];
-        z2 = ctx.rot_spheres[r2][2];
-        rad2 = ctx.rot_spheres[r2][3];
-        if (use_aabb) {
-          min2x = ctx.rot_spheres[r2][4];
-          min2y = ctx.rot_spheres[r2][5];
-          min2z = ctx.rot_spheres[r2][6];
-          max2x = ctx.rot_spheres[r2][7];
-          max2y = ctx.rot_spheres[r2][8];
-          max2z = ctx.rot_spheres[r2][9];
-        }
-      }
+    } else if constexpr (Fill) {
       int const base_out = ctx.pair_offsets[candidate];
       for (int i = 0; i < nr1; ++i) {
         int const r1 = off1 + i;
-        Real const x1 = ctx.rot_spheres[r1][0];
-        Real const y1 = ctx.rot_spheres[r1][1];
-        Real const z1 = ctx.rot_spheres[r1][2];
-        Real const rad1 = ctx.rot_spheres[r1][3];
-        bool hit = false;
-        if (active) {
-          hit = detail::spheres_within_reach(
-              x1, y1, z1, rad1, x2, y2, z2, rad2, ctx.reach);
-        }
-#ifdef __CUDA_ARCH__
-        if (use_aabb && __any_sync(0xffffffffu, hit)) {
-          Real const min1x = ctx.rot_spheres[r1][4];
-          Real const min1y = ctx.rot_spheres[r1][5];
-          Real const min1z = ctx.rot_spheres[r1][6];
-          Real const max1x = ctx.rot_spheres[r1][7];
-          Real const max1y = ctx.rot_spheres[r1][8];
-          Real const max1z = ctx.rot_spheres[r1][9];
-          if (hit) {
-            hit = aabb_gap_within_reach(
-                min1x,
-                min1y,
-                min1z,
-                max1x,
-                max1y,
-                max1z,
-                min2x,
-                min2y,
-                min2z,
-                max2x,
-                max2y,
-                max2z,
-                ctx.reach);
-          }
-        }
-        unsigned const mask = __ballot_sync(0xffffffffu, hit);
-        int const rank = __popc(mask & ((1u << lane) - 1));
-        int const hits = __popc(mask);
-#else
-        if (hit && use_aabb) {
-          hit = aabb_gap_within_reach(
-              ctx.rot_spheres[r1][4],
-              ctx.rot_spheres[r1][5],
-              ctx.rot_spheres[r1][6],
-              ctx.rot_spheres[r1][7],
-              ctx.rot_spheres[r1][8],
-              ctx.rot_spheres[r1][9],
-              min2x,
-              min2y,
-              min2z,
-              max2x,
-              max2y,
-              max2z,
-              ctx.reach);
-        }
-        int const rank = 0, hits = hit;
-#endif
-        if (hit) {
-          int const out = base_out + int(count) + rank;
-          ctx.indices[0][out] = pose;
-          ctx.indices[1][out] = r1;
-          ctx.indices[2][out] = off2 + j;
-        }
-        count += hits;
-      }
-    } else {
-      int const base_out = ctx.pair_offsets[candidate];
-      for (int i = 0; i < nr1; ++i) {
-        int const r1 = off1 + i;
-        Real const x1 = ctx.rot_spheres[r1][0];
-        Real const y1 = ctx.rot_spheres[r1][1];
-        Real const z1 = ctx.rot_spheres[r1][2];
-        Real const rad1 = ctx.rot_spheres[r1][3];
+        S4 const s1 = S4::load(ctx.rot_spheres, r1);
         bool loaded_aabb1 = false;
-        Real min1x = Real(0), min1y = Real(0), min1z = Real(0);
-        Real max1x = Real(0), max1y = Real(0), max1z = Real(0);
+        RotamerBounds<Real> left;
         for (int64_t begin = 0; begin < nr2; begin += width) {
           int const j = int(begin) + lane;
-          bool hit = false;
-          if (j < nr2) {
-            int const r2 = off2 + j;
-            hit = detail::spheres_within_reach(
-                x1,
-                y1,
-                z1,
-                rad1,
-                ctx.rot_spheres[r2][0],
-                ctx.rot_spheres[r2][1],
-                ctx.rot_spheres[r2][2],
-                ctx.rot_spheres[r2][3],
-                ctx.reach);
-          }
-#ifdef __CUDA_ARCH__
-          if (use_aabb && __any_sync(0xffffffffu, hit)) {
+          bool hit =
+              j < nr2
+              && s1.within(S4::load(ctx.rot_spheres, off2 + j), ctx.reach);
+          if (use_aabb && any_sphere_hit(hit)) {
             if (!loaded_aabb1) {
-              min1x = ctx.rot_spheres[r1][4];
-              min1y = ctx.rot_spheres[r1][5];
-              min1z = ctx.rot_spheres[r1][6];
-              max1x = ctx.rot_spheres[r1][7];
-              max1y = ctx.rot_spheres[r1][8];
-              max1z = ctx.rot_spheres[r1][9];
+              left.load(ctx, r1);
               loaded_aabb1 = true;
             }
             if (hit) {
-              int const r2 = off2 + j;
-              hit = aabb_gap_within_reach(
-                  min1x,
-                  min1y,
-                  min1z,
-                  max1x,
-                  max1y,
-                  max1z,
-                  ctx.rot_spheres[r2][4],
-                  ctx.rot_spheres[r2][5],
-                  ctx.rot_spheres[r2][6],
-                  ctx.rot_spheres[r2][7],
-                  ctx.rot_spheres[r2][8],
-                  ctx.rot_spheres[r2][9],
-                  ctx.reach);
+              RotamerBounds<Real> right;
+              right.load(ctx, off2 + j);
+              hit = left.within(right, ctx.reach);
             }
           }
-          unsigned const mask = __ballot_sync(0xffffffffu, hit);
-          int const rank = __popc(mask & ((1u << lane) - 1));
-          int const hits = __popc(mask);
-#else
-          if (hit && use_aabb) {
-            if (!loaded_aabb1) {
-              min1x = ctx.rot_spheres[r1][4];
-              min1y = ctx.rot_spheres[r1][5];
-              min1z = ctx.rot_spheres[r1][6];
-              max1x = ctx.rot_spheres[r1][7];
-              max1y = ctx.rot_spheres[r1][8];
-              max1z = ctx.rot_spheres[r1][9];
-              loaded_aabb1 = true;
-            }
-            int const r2 = off2 + j;
-            hit = aabb_gap_within_reach(
-                min1x,
-                min1y,
-                min1z,
-                max1x,
-                max1y,
-                max1z,
-                ctx.rot_spheres[r2][4],
-                ctx.rot_spheres[r2][5],
-                ctx.rot_spheres[r2][6],
-                ctx.rot_spheres[r2][7],
-                ctx.rot_spheres[r2][8],
-                ctx.rot_spheres[r2][9],
-                ctx.reach);
-          }
-          int const rank = 0, hits = hit;
-#endif
-          if (hit) {
-            int const out = base_out + int(count) + rank;
-            ctx.indices[0][out] = pose;
-            ctx.indices[1][out] = r1;
-            ctx.indices[2][out] = off2 + j;
-          }
-          count += hits;
+          emit_rot_hits<true>(
+              ctx, pose, r1, off2, j, base_out, lane, hit, count);
         }
       }
     }
@@ -754,7 +619,7 @@ TMOL_HOST_DEVICE_FUNC void rot_pair_body(
   if constexpr (!Fill) {
     if (lane != 0) return;
     if (count > int64_t(sphere_overlap_int_max<Int>())) {
-      ctx.pair_count_overflow[0] = 1;
+      detail::mark_pair_count_overflow(ctx.pair_count_overflow[0]);
       return;
     }
     ctx.pair_counts[candidate] = Int(count);

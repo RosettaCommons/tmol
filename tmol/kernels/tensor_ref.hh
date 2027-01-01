@@ -2,8 +2,6 @@
 #pragma once
 
 #include <algorithm>
-#include <array>
-#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <initializer_list>
@@ -27,18 +25,9 @@ using tmol::portable::Vec;
 enum class DType : uint8_t { F32, F64, I32, I64, I8, U8, Bool };
 
 inline size_t dtype_bytes(DType dtype) {
-  switch (dtype) {
-    case DType::F32:
-    case DType::I32:
-      return 4;
-    case DType::F64:
-    case DType::I64:
-      return 8;
-    case DType::I8:
-    case DType::U8:
-    case DType::Bool:
-      return 1;
-  }
+  static constexpr uint8_t kBytes[] = {4, 8, 4, 8, 1, 1, 1};
+  static_assert(size_t(DType::Bool) == sizeof(kBytes) - 1);
+  if (auto i = size_t(dtype); i < sizeof(kBytes)) return kBytes[i];
   throw std::invalid_argument("unknown native dtype");
 }
 
@@ -190,24 +179,23 @@ inline void check_ref(
     size_t ndims,
     int lanes = 1,
     size_t align = 1) {
-  size_t extra = size_t(lanes > 1);
   check(
-      b.ndim <= 6 && b.dtype == dtype && size_t(b.ndim) == ndims + extra,
+      b.ndim <= 6 && b.dtype == dtype && size_t(b.ndim) == ndims + (lanes > 1),
       "native kernel buffer dtype/rank mismatch");
   for (size_t i = 0; i < ndims; ++i)
     check(
         b.shape[i] >= 0 && (!dims || dims[i] < 0 || b.shape[i] == dims[i])
             && b.shape[i] <= INT32_MAX,
         "native kernel buffer shape mismatch");
-  if (lanes > 1)
-    check(b.shape[ndims] == lanes, "native kernel vector width mismatch");
+  check(
+      lanes <= 1 || b.shape[ndims] == lanes,
+      "native kernel vector width mismatch");
   check(
       b.data != nullptr || b.numel() == 0,
       "native kernel buffer null data pointer");
-  if (align > 1 && b.data != nullptr)
-    check(
-        reinterpret_cast<uintptr_t>(b.data) % align == 0,
-        "native kernel buffer alignment mismatch");
+  check(
+      align <= 1 || !b.data || reinterpret_cast<uintptr_t>(b.data) % align == 0,
+      "native kernel buffer alignment mismatch");
 }
 
 inline void require_shape(
@@ -305,8 +293,7 @@ struct Views {
       size_t idx, std::initializer_list<int64_t> dims) const {
     check(dims.size() <= 6, "native kernel rank exceeds 6");
     CheckedRef<D> r{(*this)[idx], {}, uint8_t(dims.size()), true};
-    size_t i = 0;
-    for (int64_t d : dims) r.dims[i++] = d;
+    std::copy(dims.begin(), dims.end(), r.dims);
     return r;
   }
   const TensorRef& operator[](size_t idx) const {

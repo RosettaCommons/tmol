@@ -8,6 +8,7 @@
 #include <cstring>
 #include <initializer_list>
 #include <memory>
+#include <mutex>
 #include <new>
 #include <stdexcept>
 #include <type_traits>
@@ -126,7 +127,69 @@ inline TensorRef dlpack_to_ref(const DLManagedTensor* mt) {
 struct OwnedDlpackCtx {
   DLManagedTensor tensor{};
   int64_t shape[7] = {};
+  OwnedDlpackCtx* next = nullptr;
 };
+
+#ifdef __CUDACC__
+namespace detail {
+// DLPack callbacks can outlive static destructors during Python/XLA shutdown.
+struct DeferredOwned {
+  std::mutex mutex;
+  OwnedDlpackCtx* head = nullptr;
+  static DeferredOwned& instance() {
+    static DeferredOwned* state = new DeferredOwned();
+    return *state;
+  }
+};
+
+inline void defer_owned(OwnedDlpackCtx* ctx) {
+  auto& state = DeferredOwned::instance();
+  std::lock_guard<std::mutex> lock(state.mutex);
+  ctx->next = state.head;
+  state.head = ctx;
+}
+
+inline void drain_owned(int device, OwnedDlpackCtx* batch = nullptr) {
+  if (is_stream_capturing(tu_cuda_stream())) {
+    if (batch) defer_owned(batch);
+    return;
+  }
+  // Detach before fencing: concurrent releases need their own later fence.
+  {
+    auto& state = DeferredOwned::instance();
+    std::lock_guard<std::mutex> lock(state.mutex);
+    auto** link = &state.head;
+    while (*link) {
+      auto* ctx = *link;
+      if (ctx->tensor.dl_tensor.device.device_id != device) {
+        link = &ctx->next;
+        continue;
+      }
+      *link = ctx->next;
+      ctx->next = batch;
+      batch = ctx;
+    }
+  }
+  if (!batch) return;
+  RelaxedCaptureModeGuard guard;
+  // XLA may have pending copies on unrelated nonblocking streams. cudaFree
+  // does not fence async allocations and DLPack has no last-use event.
+  bool ready = guard.exchanged && cudaDeviceSynchronize() == cudaSuccess;
+  while (batch) {
+    auto* ctx = batch;
+    batch = ctx->next;
+    if (!ready
+        || cudaFree(ctx->tensor.dl_tensor.data)
+               == cudaErrorStreamCaptureUnsupported) {
+      defer_owned(ctx);
+    } else {
+      delete ctx;
+    }
+  }
+  (void)cudaGetLastError();
+}
+}  // namespace detail
+#endif
 
 template <Device D>
 inline void owned_dlpack_deleter(DLManagedTensor* self) {
@@ -134,17 +197,22 @@ inline void owned_dlpack_deleter(DLManagedTensor* self) {
   std::unique_ptr<OwnedDlpackCtx> ctx(
       static_cast<OwnedDlpackCtx*>(self->manager_ctx));
   auto& tensor = self->dl_tensor;
+  if (!tensor.data) return;
 #ifdef __CUDACC__
   if constexpr (D == Device::CUDA) {
+    if (!ctx) return;
     int previous = -1;
-    bool known = cudaGetDevice(&previous) == cudaSuccess;
     int device = tensor.device.device_id;
-    if ((!known || previous != device) && cudaSetDevice(device) != cudaSuccess)
-      return;
-    // The producer synchronized before export. The original stream may be
-    // gone by the time Python releases the descriptor.
-    cudaFreeAsync(tensor.data, nullptr);
-    if (known && previous != device) cudaSetDevice(previous);
+    bool known = cudaGetDevice(&previous) == cudaSuccess;
+    if (!known
+        || (previous != device && cudaSetDevice(device) != cudaSuccess)) {
+      (void)cudaGetLastError();
+      detail::defer_owned(ctx.release());
+    } else {
+      detail::drain_owned(device, ctx.release());
+    }
+    if (known && previous != device) (void)cudaSetDevice(previous);
+    (void)cudaGetLastError();
     return;
   }
 #endif
@@ -156,6 +224,9 @@ inline void* alloc_owned_bytes(size_t bytes) {
   size_t n = align_bytes<64>(std::max<size_t>(bytes, 64));
 #ifdef __CUDACC__
   if constexpr (D == Device::CUDA) {
+    int device;
+    detail::check_cuda(cudaGetDevice(&device));
+    detail::drain_owned(device);
     void* ptr = nullptr;
     detail::check_cuda(cudaMallocAsync(&ptr, n, detail::tu_cuda_stream()));
     return ptr;

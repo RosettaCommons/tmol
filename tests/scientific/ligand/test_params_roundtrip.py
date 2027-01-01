@@ -22,15 +22,24 @@ from tmol_core.ligand._registry import _inject_ligand_preparations
 from tmol_core.runtime import to_numpy
 from .preparation import conjugate_array, single_prep
 
+_SEED = 20250828
+BACKBONES = {
+    "alpha_aa": "collagen_hyp_1bkv",
+    "nonstandard_aa": "beta_peptide_3c3g",
+    "dna": "na_dna_5mc_1d17",
+    "nonstandard_na": "na_dna_ttd_1ttd",
+}
+SCORE_GOLDEN_ATOL = 5e-4
+
 
 @pytest.mark.parametrize("ph, protonate", [(2, True), (10, True), (10, False)])
 def test_saved_smiles_protonation(api, tmp_path, ph, protonate):
     info = api.ligand.nonstandard_residue_info_from_smiles_via_mol2(
         "CC(=O)O", ph=ph, protonate=protonate, seed=17
     )
-    path = tmp_path / "acid.tmol"
-    write_params_file(api.ligand.prepare_single_ligand(info), path)
-    (prep,) = load_params_file(path)
+    (prep,) = _roundtrip_params(
+        api.ligand.prepare_single_ligand(info), tmp_path / "acid.tmol"
+    )
     metadata = prep.residue_type.properties.protonation
     assert metadata.pH == ph
     assert metadata.method == ("dimorphite" if protonate else "input")
@@ -51,6 +60,17 @@ def _assert_close(actual, expected, *, exact=False):
     )
 
 
+def _pose_from_array(api, array, device, db, **kwargs):
+    return api.pose_stack_from_atom_array(
+        array, device=device, param_db=db, optimize_hydrogens=False, **kwargs
+    )
+
+
+def _roundtrip_params(prep, path):
+    write_params_file(prep, path)
+    return load_params_file(path)
+
+
 def _unweighted_scores(backend, pose, database):
     score = backend.api().beta2016_score_function(
         device=backend.device, param_db=database
@@ -65,16 +85,6 @@ def _unweighted_scores(backend, pose, database):
     return score.all_score_types(), values, gradients
 
 
-BACKBONES = {
-    "alpha_aa": "collagen_hyp_1bkv",
-    "nonstandard_aa": "beta_peptide_3c3g",
-    "dna": "na_dna_5mc_1d17",
-    "nonstandard_na": "na_dna_ttd_1ttd",
-}
-
-SCORE_GOLDEN_ATOL = 5e-4
-
-
 @pytest.mark.parametrize("backbone_class", sorted(BACKBONES))
 def test_noncanonical_parameter_replay_and_minimization(
     backbone_class, api, backend, device, tmp_path
@@ -85,10 +95,9 @@ def test_noncanonical_parameter_replay_and_minimization(
     supplied = array.coord.copy()
     path = tmp_path / "prepared.tmol"
     prepare_ligands = api.ligand.prepare_ligands
-    prepared, _ = prepare_ligands(array, seed=20250828, params_output=str(path))
+    prepared, _ = prepare_ligands(array, seed=_SEED, params_output=str(path))
     restored, _ = prepare_ligands(array, params_files=[str(path)])
-    # Embedding can vary by architecture, even with a fixed seed. Use the
-    # committed conformer for absolute scores and check generated params by replay.
+    # Use committed conformer for absolute scores; check generated params by replay.
     pinned, _ = prepare_ligands(
         array,
         params_files=[
@@ -97,12 +106,8 @@ def test_noncanonical_parameter_replay_and_minimization(
     )
     poses, scores, gradients = [], [], []
     for database in (prepared, restored, pinned):
-        pose, context = api.pose_stack_from_atom_array(
-            array,
-            device=device,
-            param_db=database,
-            optimize_hydrogens=False,
-            return_context=True,
+        pose, context = _pose_from_array(
+            api, array, device, database, return_context=True
         )
         poses.append(pose)
         active = [
@@ -165,10 +170,9 @@ def test_conjugate_params_roundtrip(
     base = default_database
     path = tmp_path / "conjugate.tmol"
     prepared, _ = api.ligand.prepare_ligands(
-        array, param_db=base, seed=20250828, params_output=str(path)
+        array, param_db=base, seed=_SEED, params_output=str(path)
     )
-    # Distinct files with overlapping definitions must coalesce too; simply
-    # avoiding repeated reads of one path does not establish that contract.
+    # Distinct files with overlapping definitions must coalesce too.
     paths = [path]
     for i in range(1, bundle_copies):
         other = tmp_path / f"conjugate_{i}.tmol"
@@ -181,12 +185,8 @@ def test_conjugate_params_roundtrip(
     assert before.keys() == after.keys()
     for name, residue in before.items():
         for field in attr.fields(type(residue)):
-            assert getattr(residue, field.name) == getattr(after[name], field.name), (
-                name,
-                field.name,
-                getattr(residue, field.name),
-                getattr(after[name], field.name),
-            )
+            lhs, rhs = getattr(residue, field.name), getattr(after[name], field.name)
+            assert lhs == rhs, (name, field.name, lhs, rhs)
 
     assert _charges(prepared) == _charges(loaded)
     assert (
@@ -194,10 +194,7 @@ def test_conjugate_params_roundtrip(
         == loaded.scoring.cartbonded.residue_params
     )
     before_pose, after_pose = [
-        api.pose_stack_from_atom_array(
-            array, device=device, param_db=db, optimize_hydrogens=False
-        )
-        for db in (prepared, loaded)
+        _pose_from_array(api, array, device, db) for db in (prepared, loaded)
     ]
     assert before_pose.device == after_pose.device
     assert_same_connections(before_pose, after_pose)
@@ -208,19 +205,19 @@ def test_conjugate_params_roundtrip(
     )
     _assert_close(to_numpy(before_pose.coords), to_numpy(after_pose.coords))
     assert block_type_names(before_pose) == block_type_names(after_pose)
-    terms, values, gradients = _unweighted_scores(backend, before_pose, prepared)
-    restored_terms, restored_values, restored_gradients = _unweighted_scores(
-        backend, after_pose, loaded
+    (terms, values, gradients), (restored_terms, restored_values, restored_grads) = (
+        _unweighted_scores(backend, p, db)
+        for p, db in ((before_pose, prepared), (after_pose, loaded))
     )
     assert terms == restored_terms
     _assert_close(values, restored_values)
-    _assert_close(gradients, restored_gradients)
+    _assert_close(gradients, restored_grads)
 
     # The source ligand may already be installed before its attachment bundle.
     preps = load_params_file(path)
     sources = [p for p in preps if p.baseline_sha256 is None]
     source_names = {p.residue_type.name for p in sources}
-    partial = [
+    partial_preps = [
         replace(
             p,
             adds_patches=tuple(
@@ -237,7 +234,7 @@ def test_conjugate_params_roundtrip(
         )
         for p in sources
     ]
-    existing = _inject_ligand_preparations(base, partial)
+    existing = _inject_ligand_preparations(base, partial_preps)
     enriched = _inject_ligand_preparations(existing, preps)
     assert {r.name: r for r in enriched.chemical.residues} == after
     assert _charges(enriched) == _charges(loaded)
@@ -253,8 +250,7 @@ def test_connection_params_bundle_scores_after_reload(
     plain = replace(prep, atom_type_elements=None)
     prep = replace(plain, connection_params=(record,))
     path = tmp_path / "connections.tmol"
-    write_params_file(prep, path)
-    loaded = load_params_file(path)
+    loaded = _roundtrip_params(prep, path)
     assert loaded[0].connection_params == (record,)
     assert yaml.safe_load(path.read_text())["version"] == TMOL_FORMAT_VERSION
     base = (
@@ -309,28 +305,20 @@ def test_unresolved_biotin_attachment_has_finite_exported_geometry(
             array.coord[index] = np.nan
     source = array.coord.copy()
     path = tmp_path / "unresolved-biotin.tmol"
-    database, _ = api.ligand.prepare_ligands(
-        array, seed=20250828, params_output=str(path)
-    )
+    database, _ = api.ligand.prepare_ligands(array, seed=_SEED, params_output=str(path))
     np.testing.assert_array_equal(array.coord, source)
     for rt in database.chemical.residues:
         for ic in rt.icoors:
-            assert all(np.isfinite(x) for x in (ic.d, ic.theta, ic.phi)), (
-                rt.name,
-                ic,
-            )
+            assert all(np.isfinite(x) for x in (ic.d, ic.theta, ic.phi)), (rt.name, ic)
     restored = _inject_ligand_preparations(default_database, load_params_file(path))
     assert database.chemical.residues == restored.chemical.residues
     # Re-injection must also accept the same finite patch metadata.
     _inject_ligand_preparations(database, load_params_file(path))
     for db in (database, restored):
-        pose = api.pose_stack_from_atom_array(
-            array, device=device, param_db=db, optimize_hydrogens=False
-        )
+        pose = _pose_from_array(api, array, device, db)
         assert np.isfinite(to_numpy(pose.coords)).all()
         active = block_type_names(pose)
-        assert any("conj_NZ" in name for name in active)
-        assert "BTN:conj_C11" in active
+        assert any("conj_NZ" in name for name in active) and "BTN:conj_C11" in active
         assert_finite_score(backend, pose, db)
 
 
@@ -345,15 +333,8 @@ def test_reference_bundle_version_and_roundtrip(tmp_path, default_database, in_p
         prep = replace(prep, adds_patches=(attr.evolve(patch, modify_atoms=atoms),))
     else:
         rt = prep.residue_type
-        prep = replace(
-            prep,
-            residue_type=attr.evolve(
-                rt,
-                atoms=tuple(
-                    attr.evolve(a, genbonded_type=a.atom_type) for a in rt.atoms
-                ),
-            ),
-        )
+        atoms = tuple(attr.evolve(a, genbonded_type=a.atom_type) for a in rt.atoms)
+        prep = replace(prep, residue_type=attr.evolve(rt, atoms=atoms))
     path = tmp_path / "refs.tmol"
     write_params_file(prep, path)
     assert yaml.safe_load(path.read_text())["version"] == TMOL_FORMAT_VERSION
@@ -390,7 +371,7 @@ def test_legacy_conjugate_warns_once_and_preserves_saved_bonds(
         data_path("covalent_fixtures", "nglycan_tree_1ax2.cif")
     )
     path = tmp_path / "glycan.tmol"
-    api.ligand.prepare_ligands(array, seed=20250828, params_output=str(path))
+    api.ligand.prepare_ligands(array, seed=_SEED, params_output=str(path))
     load_params_file(path)
     assert "Regenerate the .tmol file" not in caplog.text
 
@@ -407,6 +388,5 @@ def test_legacy_conjugate_warns_once_and_preserves_saved_bonds(
     loaded = load_params_file(path)
     load_params_file(path)
     assert caplog.text.count("Regenerate the .tmol file") == 1
-    assert str(path) in caplog.text
-    assert "CG–ND2" in caplog.text
+    assert str(path) in caplog.text and "CG–ND2" in caplog.text
     assert any(("ND2", "CG", single, False) in p.residue_type.bonds for p in loaded)

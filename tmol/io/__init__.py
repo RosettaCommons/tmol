@@ -3,6 +3,9 @@
 from tmol_core._exports import lazy_exports as _lazy_exports
 
 __all__ = [
+    "pose_stack_from_atom_array",
+    "atom_array_from_file",
+    "pose_stack_from_file",
     "METHYL_NAMING_PROTOCOL",
     "MethylBranch",
     "PoseBuildContext",
@@ -23,6 +26,9 @@ __all__ = [
 ]
 
 _LAZY_ATTRS = {
+    "pose_stack_from_atom_array": "tmol.io._pose_stack_from_biotite",
+    "atom_array_from_file": "tmol.io._pose_stack_from_biotite",
+    "pose_stack_from_file": "tmol.io._pose_stack_from_biotite",
     "METHYL_NAMING_PROTOCOL": "tmol_core.io.methyl_branches",
     "MethylBranch": "tmol_core.io.methyl_branches",
     "PoseBuildContext": "tmol_core.io.build_context",

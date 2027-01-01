@@ -30,15 +30,13 @@ def _gradients(backend, fn, *inputs):
 
 def _two_loop(grad, y, s):
     """Apply the original recursion independently of both compact solvers."""
-    rho = 1 / (y * s).sum(-1)
-    alpha = np.empty_like(rho)
-    result = -grad
+    rho, alpha, res = 1 / (y * s).sum(-1), np.empty(len(y), dtype=grad.dtype), -grad
     for i in reversed(range(len(y))):
-        alpha[i] = rho[i] * (s[i] @ result)
-        result = result - alpha[i] * y[i]
+        alpha[i] = rho[i] * (s[i] @ res)
+        res = res - alpha[i] * y[i]
     for i in range(len(y)):
-        result = result + (alpha[i] - rho[i] * (y[i] @ result)) * s[i]
-    return result
+        res = res + (alpha[i] - rho[i] * (y[i] @ res)) * s[i]
+    return res
 
 
 def _history(n, m, dtype, seed=0):
@@ -50,15 +48,9 @@ def _history(n, m, dtype, seed=0):
     return grad, y + 0.5 * s, s
 
 
-def _check(actual, expected, *, atol=1e-12, rtol=1e-10):
-    np.testing.assert_allclose(
-        to_numpy(actual),
-        to_numpy(expected),
-        atol=atol,
-        rtol=rtol,
-        strict=True,
-        equal_nan=False,
-    )
+def _check(a, b, *, atol=1e-12, rtol=1e-10):
+    kw = dict(atol=atol, rtol=rtol, strict=True, equal_nan=False)
+    np.testing.assert_allclose(to_numpy(a), to_numpy(b), **kw)
 
 
 def _check_reference(result, expected):
@@ -86,25 +78,24 @@ def _batch(backend, n, m, dtype, count):
 @pytest.mark.parametrize("dtype", _dtypes)
 def test_lbfgs_two_loop_batched_matches_reference(backend, direction, dtype):
     arrays, cases = _batch(backend, 17, 4, dtype, 3)
-    _check_reference(direction(*arrays), np.stack([_two_loop(*case) for case in cases]))
+    _check_reference(direction(*arrays), np.stack([_two_loop(*c) for c in cases]))
 
 
 def test_batched_two_loop_matches_one_problem_at_a_time(backend, direction):
-    (grad, y, s), _ = _batch(backend, 13, 7, np.float64, 4)
-    batched = direction(grad, y, s)
-    for i in range(grad.shape[0]):
-        _check(batched[i], direction(grad[i], y[:, i], s[:, i]))
+    (g, y, s), _ = _batch(backend, 13, 7, np.float64, 4)
+    batched = direction(g, y, s)
+    for i in range(g.shape[0]):
+        _check(batched[i], direction(g[i], y[:, i], s[:, i]))
 
 
 def test_two_loop_ignores_zeroed_history_slots(backend, direction):
-    (grad, y, s), _ = _batch(backend, 9, 7, np.float64, 3)
-    full = direction(grad, y, s)
+    (g, y, s), _ = _batch(backend, 9, 7, np.float64, 3)
+    full = direction(g, y, s)
     mask = np.ones((*y.shape[:2], 1))
     mask[3, 1] = 0
-    keep = backend.array(np.flatnonzero(mask[:, 1, 0]))
-    mask = backend.array(mask)
-    zeroed = direction(grad, y * mask, s * mask)
-    _check(zeroed[1], direction(grad[1], y[keep, 1], s[keep, 1]))
+    keep, mask = backend.array(np.flatnonzero(mask[:, 1, 0])), backend.array(mask)
+    zeroed = direction(g, y * mask, s * mask)
+    _check(zeroed[1], direction(g[1], y[keep, 1], s[keep, 1]))
     _check(zeroed[0], full[0])
 
 
@@ -122,22 +113,22 @@ def test_lbfgs_two_loop_diagonal_history(
     backend, direction, dtype, layout, differentiable
 ):
     batch = 1 if layout == "single" else 3
-    history_batch = 1 if layout == "broadcast" else batch
-    stride = 2 if layout in ("strided", "single") else 1
-    steps = np.zeros((5, history_batch, 7 * stride), dtype=dtype)
+    hb = 1 if layout == "broadcast" else batch
+    st = 2 if layout in ("strided", "single") else 1
+    steps = np.zeros((5, hb, 7 * st), dtype=dtype)
     for i in range(3):
-        steps[i, :, i * stride] = 1
-    steps = backend.array(steps)[..., ::stride]
-    diagonal = backend.array([2, 4, 8, 1, 1, 1, 1], dtype)
+        steps[i, :, i * st] = 1
+    steps = backend.array(steps)[..., ::st]
+    diag = backend.array([2, 4, 8, 1, 1, 1, 1], dtype)
     grad = backend.array(np.arange(1, batch * 7 + 1, dtype=dtype).reshape(batch, 7))
 
     def solve(g):
-        return direction(g, steps * diagonal, steps)
+        return direction(g, steps * diag, steps)
 
-    _check(solve(grad), -grad / diagonal, atol=0, rtol=0)
+    _check(solve(grad), -grad / diag, atol=0, rtol=0)
     if differentiable:
-        (derivative,) = _gradients(backend, lambda g: solve(g).sum(), grad)
-        _check(derivative, -backend.xp.ones_like(grad) / diagonal, atol=0, rtol=0)
+        (deriv,) = _gradients(backend, lambda g: solve(g).sum(), grad)
+        _check(deriv, -backend.xp.ones_like(grad) / diag, atol=0, rtol=0)
 
 
 @pytest.mark.parametrize("dtype", _dtypes)
@@ -148,38 +139,35 @@ def test_circular_history_matches_chronological_history(
 ):
     rng = np.random.default_rng(713)
     batch = 1 if layout == "single" else 3
-    history_batch = 1 if layout == "broadcast" else batch
-    stride = 2 if layout == "strided" else 1
-    steps = rng.standard_normal((8, history_batch, 37 * stride), dtype=dtype)
-    y = 2 * steps[..., ::stride] + 0.1 * rng.standard_normal(
-        (8, history_batch, 37), dtype=dtype
-    )
+    hb = 1 if layout == "broadcast" else batch
+    st = 2 if layout == "strided" else 1
+    steps = rng.standard_normal((8, hb, 37 * st), dtype=dtype)
+    y = 2 * steps[..., ::st] + 0.1 * rng.standard_normal((8, hb, 37), dtype=dtype)
     # A rejected slot and a completely reset segment.
     steps[2] = y[2] = 0
-    if history_batch > 1:
+    if hb > 1:
         steps[:, 1] = y[:, 1] = 0
     args = (
         backend.array(rng.standard_normal((batch, 37), dtype=dtype)),
         backend.array(y),
-        backend.array(steps)[..., ::stride],
+        backend.array(steps)[..., ::st],
     )
+    roll = backend.xp.roll
 
-    def circular(g, y, s):
+    def circ(g, y, s):
         return direction(g, y, s, history_start)
 
-    def chronological(g, y, s):
-        roll = backend.xp.roll
+    def chron(g, y, s):
         return direction(g, roll(y, -history_start, 0), roll(s, -history_start, 0))
 
-    def gradients(fn):
-        return _gradients(backend, lambda *inputs: (fn(*inputs) ** 2).sum(), *args)
-
     tol = 1e-12 if dtype == np.float64 else 1e-6
-    _check(circular(*args), chronological(*args), atol=tol, rtol=tol)
-    for actual, expected in zip(
-        gradients(circular), gradients(chronological), strict=True
-    ):
-        _check(actual, expected, atol=tol, rtol=tol)
+    _check(circ(*args), chron(*args), atol=tol, rtol=tol)
+    g1, g2 = (
+        _gradients(backend, lambda *xs, f=fn: (f(*xs) ** 2).sum(), *args)
+        for fn in (circ, chron)
+    )
+    for a, e in zip(g1, g2, strict=True):
+        _check(a, e, atol=tol, rtol=tol)
 
 
 @pytest.mark.jax_only
@@ -189,31 +177,17 @@ def test_jax_update_convergence_huge_fp32_no_overflow(backend):
     from tmol_jax._compilation import jit_without_autotuning
     from tmol_jax.optimization.armijo import _update_convergence
 
+    f32 = jnp.float32
+    z0, kw = f32(0.0), dict(shape=(1, 2), has_gtol=False, has_atol=False, has_rtol=True)
     fn = jit_without_autotuning(
-        lambda g, loss, prev_loss, conv, stalled, needs_reset, small_steps, rtol: _update_convergence(
-            g,
-            loss,
-            prev_loss,
-            conv,
-            stalled,
-            needs_reset,
-            small_steps,
-            None,
-            jnp.float32(0.0),
-            jnp.float32(0.0),
-            rtol,
-            jnp.int32(1),
-            shape=(1, 2),
-            has_gtol=False,
-            has_atol=False,
-            has_rtol=True,
+        lambda g, lo, pr, co, st, rs, sp, rt: _update_convergence(
+            g, lo, pr, co, st, rs, sp, None, z0, z0, rt, jnp.int32(1), **kw
         )
     )
-    g = jnp.ones((2,), jnp.float32)
-    false = jnp.zeros((1,), jnp.bool_)
-    zero_steps = jnp.zeros((1,), jnp.int32)
-
-    cases = [
+    g = jnp.ones((2,), f32)
+    f0, sp0 = jnp.zeros((1,), jnp.bool_), jnp.zeros((1,), jnp.int32)
+    fixed = (f0, f0, f0, sp0)
+    cases = (
         (2.4e38, 2.2e38, 1e-3, False),
         (2.0e38, 1.9998e38, 1e-3, True),
         (3.4e38, -3.4e38, 1e-3, False),
@@ -224,19 +198,10 @@ def test_jax_update_convergence_huge_fp32_no_overflow(backend):
         (float("inf"), 1.0, 0.01, False),
         (float("inf"), float("inf"), 0.01, False),
         (float("nan"), 1.0, 0.01, False),
-    ]
-    for loss_val, prev_val, rtol_val, expected in cases:
-        converged, _, _ = fn(
-            g,
-            jnp.array([loss_val], jnp.float32),
-            jnp.array([prev_val], jnp.float32),
-            false,
-            false,
-            false,
-            zero_steps,
-            jnp.float32(rtol_val),
-        )
-        assert bool(converged[0]) is expected, (loss_val, prev_val, rtol_val)
+    )
+    for lo, pr, rt, exp in cases:
+        conv, _, _ = fn(g, jnp.array([lo], f32), jnp.array([pr], f32), *fixed, f32(rt))
+        assert bool(conv[0]) is exp, (lo, pr, rt)
 
 
 @pytest.mark.parametrize("compiled", [False, True])
@@ -247,51 +212,39 @@ def test_jax_armijo_nonfinite_preserves_backup_coords(backend, compiled):
     import jax.numpy as jnp
     from tmol_jax.optimization.armijo import armijo_minimize
 
-    # 1. Two poses, pose 1 has NaN gradient, default gradtol=None:
-    # pose 0 converges to 0.0, pose 1 stays unconverged at 0.85 (never NaN).
-    x0 = jnp.array([2.0, 0.85], dtype=jnp.float32)
-    seg_ids = jnp.array([0, 1], dtype=jnp.int32)
+    f32 = jnp.float32
 
+    def a32(v, dt=f32):
+        return jnp.array(v, dtype=dt)
+
+    def run(val, vg, x0, **kw):
+        co = (val, vg, (), False) if compiled else None
+        opts = dict(
+            value_and_grad=vg, value_only=val, _compiled_objective=co, max_iter=10
+        )
+        return armijo_minimize(val, x0, **opts, **kw)
+
+    # 1. Pose 1 has NaN gradient: pose 0 converges to 0.0, pose 1 stays at 0.85.
     def _nan_val(x, _ops=None):
-        return jnp.array([0.5 * x[0] * x[0], 0.5 * x[1] * x[1]], dtype=jnp.float32)
+        return a32([0.5 * x[0] * x[0], 0.5 * x[1] * x[1]])
 
     def _nan_vg(x, _ops=None):
-        loss = _nan_val(x)
-        grad = jnp.array([x[0], jnp.nan], dtype=jnp.float32)
-        return loss, grad
+        return _nan_val(x), a32([x[0], jnp.nan])
 
-    res = armijo_minimize(
-        _nan_val,
-        x0,
-        segment_ids=seg_ids,
-        value_and_grad=_nan_vg,
-        value_only=_nan_val,
-        _compiled_objective=(_nan_val, _nan_vg, (), False) if compiled else None,
-        max_iter=10,
-    )
+    res = run(_nan_val, _nan_vg, a32([2.0, 0.85]), segment_ids=a32([0, 1], jnp.int32))
     assert np.array_equal(np.asarray(res["converged"]), np.array([True, False]))
     np.testing.assert_allclose(np.asarray(res["x"]), np.array([0.0, 0.85]), atol=1e-5)
 
     # 2. Divergent -exp(100*x) starting at x=0.85 in FP32 must keep finite coords.
-    x_div = jnp.array([0.85], dtype=jnp.float32)
-
     def _div_val(x, _ops=None):
-        return -jnp.exp(jnp.float32(100.0) * x)
+        return -jnp.exp(f32(100.0) * x)
 
-    _div_vg_single = jax.value_and_grad(lambda x: -jnp.exp(jnp.float32(100.0) * x[0]))
+    _div_vg_single = jax.value_and_grad(lambda x: -jnp.exp(f32(100.0) * x[0]))
 
     def _div_vg(x, _ops=None):
         v, g = _div_vg_single(x)
-        return jnp.array([v], dtype=jnp.float32), g
+        return a32([v]), g
 
-    res_div = armijo_minimize(
-        _div_val,
-        x_div,
-        value_and_grad=_div_vg,
-        value_only=_div_val,
-        _compiled_objective=(_div_val, _div_vg, (), False) if compiled else None,
-        max_iter=10,
-    )
-    assert not bool(np.asarray(res_div["converged"]).any())
-    assert np.all(np.isfinite(np.asarray(res_div["x"])))
-    assert np.all(np.isfinite(np.asarray(res_div["per_segment_fun"])))
+    rd = run(_div_val, _div_vg, a32([0.85]))
+    assert not bool(np.asarray(rd["converged"]).any())
+    assert all(np.all(np.isfinite(np.asarray(rd[k]))) for k in ("x", "per_segment_fun"))

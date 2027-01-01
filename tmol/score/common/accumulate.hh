@@ -34,22 +34,8 @@ struct accumulate<
     target += val;
     return old_target;
   }
-
-  template <class A>
-  static def add_one_dst(
-      TMOL_THREAD A& target, int ind, TMOL_THREAD const T& val) -> void {
-    target[ind] += val;
-  }
-
-  template <class A>
-  static def add_two_dim_one_dst(
-      TMOL_THREAD A& target, int ind0, int ind1, TMOL_THREAD const T& val)
-      -> void {
-    target[ind0][ind1] += val;
-  }
 };
 
-// template partial specialization for Eigen matrices
 template <tmol::Device D, int N, typename T>
 struct accumulate<
     D,
@@ -62,15 +48,6 @@ struct accumulate<
 #pragma unroll
     for (int i = 0; i < N; i++) {
       accumulate<D, T>::add(target[i], val[i]);
-    }
-  }
-
-  template <class A>
-  static def add_one_dst(
-      TMOL_THREAD A& target, int ind, TMOL_THREAD const V& val) -> void {
-#pragma unroll
-    for (int i = 0; i < N; i++) {
-      accumulate<D, T>::add_two_dim_one_dst(target, ind, i, val[i]);
     }
   }
 };
@@ -125,11 +102,6 @@ struct accumulate_grad : accumulate<D, T> {};
 // `const T&` value argument deduces T as `thread float` and then conflicts
 // with the T deduced from the device-space target. Deducing from a by-value
 // parameter yields the plain scalar type.
-//
-// There is no coalesced-group equivalent of the CUDA add_one_dst
-// optimization, which pre-reduces within a warp before issuing one atomicAdd.
-// Metal's simdgroup functions cannot do the ballot-driven variant, so these
-// issue one atomic per lane.
 template <typename T>
 struct accumulate<
     tmol::Device::MPS,
@@ -149,17 +121,6 @@ struct accumulate<
         val,
         metal::memory_order_relaxed);
   }
-
-  template <class A>
-  static def add_one_dst(TMOL_THREAD A& target, int ind, T val) -> void {
-    add(target[ind], val);
-  }
-
-  template <class A>
-  static def add_two_dim_one_dst(
-      TMOL_THREAD A& target, int ind0, int ind1, T val) -> void {
-    add(target[ind0][ind1], val);
-  }
 };
 
 // Vectors accumulate component-wise, as elsewhere, but the target lives in a
@@ -177,14 +138,6 @@ struct accumulate<
   static def add(device V& target, V val) -> void {
     for (int i = 0; i < N; i++) {
       accumulate<tmol::Device::MPS, T>::add(target[i], val[i]);
-    }
-  }
-
-  template <class A>
-  static def add_one_dst(TMOL_THREAD A& target, int ind, V val) -> void {
-    for (int i = 0; i < N; i++) {
-      accumulate<tmol::Device::MPS, T>::add_two_dim_one_dst(
-          target, ind, i, val[i]);
     }
   }
 };
@@ -236,17 +189,6 @@ struct accumulate_grad<
   static def add(threadgroup T& target, T val) -> void {
     accumulate<tmol::Device::MPS, T>::add(target, snap(val));
   }
-
-  template <class A>
-  static def add_one_dst(TMOL_THREAD A& target, int ind, T val) -> void {
-    add(target[ind], val);
-  }
-
-  template <class A>
-  static def add_two_dim_one_dst(
-      TMOL_THREAD A& target, int ind0, int ind1, T val) -> void {
-    add(target[ind0][ind1], val);
-  }
 };
 
 #endif
@@ -288,88 +230,6 @@ struct accumulate<
       return T{};
 #endif
     }
-  }
-
-  // Use this function to accummulate into an array, target, at a position,
-  // ind, when most threads in a warp are going to write to the same
-  // address to reduce the number of calls to atomicAdd and the
-  // serialization this function creates.
-  //
-  // This function will iterate across the range of indices in the target
-  // that will be written to (first figuring out this range with a min-
-  // and max- reduction and two shuffles), reduce the values being summed
-  // into the iterated dest within the coallesced group that wants to
-  // write to that index, and then have thread 0 of the group perform
-  // the single atomicAdd.
-  //
-  // A is an array-like class that will be indexed by [ind].
-  // "ind" is the index that this thread should write to.
-  template <typename A>
-  static def add_one_dst(
-      TMOL_THREAD A& target, int ind, TMOL_THREAD const T& val) -> void {
-#ifdef __CUDA_ARCH__
-    auto g = cooperative_groups::coalesced_threads();
-#if __CUDA_ARCH__ >= 700
-    auto g2 = cooperative_groups::labeled_partition(g, ind);
-    T warp_sum = reduce_tile_shfl(g2, val, tmol::portable::plus_t<T>());
-    if (g2.thread_rank() == 0 && warp_sum != 0) {
-      add(target[ind], warp_sum);
-    }
-#else
-    int min_ind = reduce_tile_shfl(g, ind, tmol::portable::minimum_t<int>());
-    min_ind = g.shfl(min_ind, 0);
-    int max_ind = reduce_tile_shfl(g, ind, tmol::portable::maximum_t<int>());
-    max_ind = g.shfl(max_ind, 0);
-
-    for (int iter_ind = min_ind; iter_ind <= max_ind; ++iter_ind) {
-      if (iter_ind == ind) {
-        auto g2 = cooperative_groups::coalesced_threads();
-        T warp_sum = reduce_tile_shfl(g2, val, tmol::portable::plus_t<T>());
-        if (g2.thread_rank() == 0 && warp_sum != 0) {
-          add(target[ind], warp_sum);
-        }
-      }
-      g.sync();
-    }
-#endif
-#endif
-  }
-
-  // All threads must write to the same ind1; threads may write to different
-  // ind0s.
-  template <class A>
-  static def add_two_dim_one_dst(
-      TMOL_THREAD A& target, int ind0, int ind1, TMOL_THREAD const T& val)
-      -> void {
-    // basically
-    // target[ind0][ind1] += val;
-    // where all threads have the same ind1 and may have different ind0s
-#ifdef __CUDA_ARCH__
-    auto g = cooperative_groups::coalesced_threads();
-#if __CUDA_ARCH__ >= 700
-    auto g2 = cooperative_groups::labeled_partition(g, ind0);
-    T warp_sum = reduce_tile_shfl(g2, val, tmol::portable::plus_t<T>());
-    if (g2.thread_rank() == 0 && warp_sum != 0) {
-      add(target[ind0][ind1], warp_sum);
-    }
-#else
-    int min_ind0 = reduce_tile_shfl(g, ind0, tmol::portable::minimum_t<int>());
-    min_ind0 = g.shfl(min_ind0, 0);
-    int max_ind0 = reduce_tile_shfl(g, ind0, tmol::portable::maximum_t<int>());
-    max_ind0 = g.shfl(max_ind0, 0);
-
-    for (int iter_ind = min_ind0; iter_ind <= max_ind0; ++iter_ind) {
-      if (iter_ind == ind0) {
-        auto g2 = cooperative_groups::coalesced_threads();
-        T warp_sum = reduce_tile_shfl(g2, val, tmol::portable::plus_t<T>());
-        if (g2.thread_rank() == 0 && warp_sum != 0) {
-          add(target[ind0][ind1], warp_sum);
-        }
-      }
-      g.sync();
-    }
-#endif
-#endif
   }
 };
 

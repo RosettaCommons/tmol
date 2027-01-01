@@ -6,10 +6,25 @@
 #include <tmol/utility/tensor/TensorPack.h>
 #include <tmol/utility/tensor/context_manager.hh>
 
-namespace tmol {
-namespace dock {
+namespace tmol::dock {
 
 constexpr int MAX_HISTORY = 32;
+
+namespace detail {
+template <
+    template <tmol::Device> class DeviceDispatch,
+    tmol::Device D,
+    typename Real>
+struct LbfgsBackend;
+}  // namespace detail
+
+#define TMOL_LBFGS_HISTORY                                                 \
+  TView<Real, 2, D> g, TView<Real, 3, D> s_hist, TView<Real, 3, D> y_hist, \
+      TView<Real, 2, D> rho
+#define TMOL_LBFGS_TRIALS                                   \
+  TView<int64_t, 1, D> small, TView<bool, 1, D> active,     \
+      TView<Real, 3, D> trial_x, TView<Real, 2, D> trial_f, \
+      TView<Real, 3, D> trial_g, TView<Real, 2, D> alpha
 
 // Fused state transitions of the pose-batched L-BFGS (see _batched_lbfgs.py).
 // Each work item is one pose; every pose runs a fixed sequence of arithmetic,
@@ -19,6 +34,10 @@ template <
     tmol::Device D,
     typename Real>
 struct LBFGSDispatch {
+ private:
+  using Backend = detail::LbfgsBackend<DeviceDispatch, D, Real>;
+
+ public:
   // Two-loop recursion, descent safeguard and the trial points x + a_t d for
   // a_t = scale * 2^-t, t < n_trials. Resets the history (rho) of poses whose
   // direction is not a descent direction. Returns (trial_x [pose, t, dof],
@@ -27,10 +46,7 @@ struct LBFGSDispatch {
   direction(
       ContextManager& mgr,
       TView<Real, 2, D> x,
-      TView<Real, 2, D> g,
-      TView<Real, 3, D> s_hist,
-      TView<Real, 3, D> y_hist,
-      TView<Real, 2, D> rho,
+      TMOL_LBFGS_HISTORY,
       TView<Real, 1, D> gamma,
       TView<Real, 1, D> shrink,
       int64_t n_trials);
@@ -41,18 +57,10 @@ struct LBFGSDispatch {
       ContextManager& mgr,
       TView<Real, 2, D> x,
       TView<Real, 1, D> f,
-      TView<Real, 2, D> g,
-      TView<Real, 3, D> s_hist,
-      TView<Real, 3, D> y_hist,
-      TView<Real, 2, D> rho,
+      TMOL_LBFGS_HISTORY,
       TView<Real, 1, D> gamma,
       TView<Real, 1, D> shrink,
-      TView<int64_t, 1, D> small,
-      TView<bool, 1, D> active,
-      TView<Real, 3, D> trial_x,
-      TView<Real, 2, D> trial_f,
-      TView<Real, 3, D> trial_g,
-      TView<Real, 2, D> alpha,
+      TMOL_LBFGS_TRIALS,
       TView<Real, 1, D> gd,
       Real c1,
       Real atol,
@@ -66,10 +74,7 @@ struct LBFGSDispatch {
   static void direction_ring(
       ContextManager& mgr,
       TView<Real, 2, D> x,
-      TView<Real, 2, D> g,
-      TView<Real, 3, D> s_hist,
-      TView<Real, 3, D> y_hist,
-      TView<Real, 2, D> rho,
+      TMOL_LBFGS_HISTORY,
       TView<int32_t, 2, D> hist_state,
       TView<Real, 2, D> pose_scalars,
       TView<Real, 3, D> trial_x,
@@ -79,22 +84,17 @@ struct LBFGSDispatch {
   static void update_ring(
       ContextManager& mgr,
       TView<Real, 2, D> x,
-      TView<Real, 2, D> g,
-      TView<Real, 3, D> s_hist,
-      TView<Real, 3, D> y_hist,
-      TView<Real, 2, D> rho,
+      TMOL_LBFGS_HISTORY,
       TView<int32_t, 2, D> hist_state,
       TView<Real, 2, D> pose_scalars,
-      TView<int64_t, 1, D> small,
-      TView<bool, 1, D> active,
-      TView<Real, 3, D> trial_x,
-      TView<Real, 2, D> trial_f,
-      TView<Real, 3, D> trial_g,
-      TView<Real, 2, D> alpha,
+      TMOL_LBFGS_TRIALS,
       Real c1,
       Real atol,
       int64_t patience);
 };
+
+#undef TMOL_LBFGS_HISTORY
+#undef TMOL_LBFGS_TRIALS
 
 // Greedy independent set in rank order over a symmetric [n, n] conflict matrix.
 template <tmol::Device D>
@@ -103,5 +103,4 @@ struct DiversityDispatch {
       ContextManager& mgr, TView<bool, 2, D> too_close);
 };
 
-}  // namespace dock
-}  // namespace tmol
+}  // namespace tmol::dock

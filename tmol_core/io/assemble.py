@@ -1,5 +1,4 @@
-"""Read a MOL2/SDF molecule as its own component, and join an input split across
-files (a PDB protein, a MOL2 ligand) into one structure."""
+"""Read MOL2/SDF small molecules and assemble multi-file structure inputs."""
 
 from __future__ import annotations
 
@@ -39,18 +38,16 @@ def _atom_array_from_small_molecule(
 
 def _component_template(residue: struc.AtomArray) -> struc.AtomArray:
     template = residue.copy()
-    cats = template.get_annotation_categories()
+    cats, n = template.get_annotation_categories(), template.array_length()
     if "is_aromatic" not in cats:
-        aromatic = (
+        raw = (
             template.get_annotation("tmol_aromatic")
             if "tmol_aromatic" in cats
-            else np.zeros(template.array_length(), dtype=bool)
+            else np.zeros(n, dtype=bool)
         )
-        template.set_annotation("is_aromatic", np.asarray(aromatic, dtype=bool))
+        template.set_annotation("is_aromatic", np.asarray(raw, dtype=bool))
     if "is_leaving_atom" not in cats:
-        template.set_annotation(
-            "is_leaving_atom", np.zeros(template.array_length(), dtype=bool)
-        )
+        template.set_annotation("is_leaving_atom", np.zeros(n, dtype=bool))
     return template
 
 
@@ -59,20 +56,17 @@ def _with_unique_chain_ids(parts: list[struc.AtomArray]) -> list[struc.AtomArray
     result = []
     for part in parts:
         part = part.copy()
-        for collision in sorted({str(c) for c in np.unique(part.chain_id)} & taken):
+        ids = {str(c) for c in np.unique(part.chain_id)}
+        for collision in sorted(ids & taken):
             replacement = next(
-                (
-                    c
-                    for c in _CHAIN_ID_POOL
-                    if c not in taken and c not in part.chain_id
-                ),
-                None,
+                (c for c in _CHAIN_ID_POOL if c not in taken and c not in ids), None
             )
             if replacement is None:
                 raise ValueError("Ran out of chain IDs while assembling the input")
             part.chain_id[part.chain_id == collision] = replacement
+            ids.add(replacement)
             taken.add(replacement)
-        taken.update(str(c) for c in np.unique(part.chain_id))
+        taken |= ids
         result.append(part)
     return result
 
@@ -82,15 +76,13 @@ def _assemble_input(*parts: struc.AtomArray) -> struc.AtomArray:
         raise ValueError("assemble_input requires at least one structure")
     prepared = _with_unique_chain_ids(list(parts))
     union = {
-        cat: part.get_annotation(cat)
+        cat: part.get_annotation(cat).dtype
         for part in prepared
         for cat in part.get_annotation_categories()
     }
     for part in prepared:
-        cats = part.get_annotation_categories()
-        for cat, sample in union.items():
+        cats, n = part.get_annotation_categories(), part.array_length()
+        for cat, dtype in union.items():
             if cat not in cats:
-                part.set_annotation(
-                    cat, np.zeros(part.array_length(), dtype=sample.dtype)
-                )
+                part.set_annotation(cat, np.zeros(n, dtype=dtype))
     return concatenate_atom_array_plus(prepared)

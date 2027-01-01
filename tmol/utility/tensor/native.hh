@@ -18,9 +18,9 @@ using Device = stable::Device;
 using DeviceType = torch::headeronly::DeviceType;
 using IntList = torch::headeronly::IntHeaderOnlyArrayRef;
 using Error = std::runtime_error;
-constexpr auto kCPU = torch::headeronly::DeviceType::CPU;
-constexpr auto kCUDA = torch::headeronly::DeviceType::CUDA;
-constexpr auto kMPS = torch::headeronly::DeviceType::MPS;
+constexpr auto kCPU = DeviceType::CPU;
+constexpr auto kCUDA = DeviceType::CUDA;
+constexpr auto kMPS = DeviceType::MPS;
 constexpr auto kInt32 = ScalarType::Int;
 constexpr auto kFloat32 = ScalarType::Float;
 constexpr auto kFloat64 = ScalarType::Double;
@@ -28,17 +28,9 @@ constexpr auto kFloat64 = ScalarType::Double;
 struct TensorOptions {
   ScalarType scalar = ScalarType::Float;
   Device target{kCPU};
-  TensorOptions dtype(ScalarType value) const {
-    auto o = *this;
-    o.scalar = value;
-    return o;
-  }
+  TensorOptions dtype(ScalarType value) const { return {value, target}; }
   ScalarType dtype() const { return scalar; }
-  TensorOptions device(Device value) const {
-    auto o = *this;
-    o.target = value;
-    return o;
-  }
+  TensorOptions device(Device value) const { return {scalar, value}; }
   Device device() const { return target; }
 };
 
@@ -95,9 +87,7 @@ struct Tensor {
   Device device() const { return device_; }
   ScalarType scalar_type() const { return dtype_; }
   bool requires_grad() const { return needs_grad; }
-  TensorOptions options() const {
-    return TensorOptions().dtype(scalar_type()).device(device());
-  }
+  TensorOptions options() const { return {dtype_, device_}; }
   void* data_ptr() const { return data_; }
   template <class T>
   const T* const_data_ptr() const {
@@ -113,10 +103,8 @@ struct Tensor {
   Tensor reshape(IntList shape) const;
   Tensor select(int64_t d, int64_t i) const;
   Tensor narrow(int64_t d, int64_t start, int64_t length) const;
-  bool is_cuda() const { return device().is_cuda(); }
-  bool is_mps() const {
-    return device().type() == torch::headeronly::DeviceType::MPS;
-  }
+  bool is_cuda() const { return device_.is_cuda(); }
+  bool is_mps() const { return device_.type() == kMPS; }
   bool is_contiguous() const {
     if (numel() == 0) return true;
     int64_t expected = 1;
@@ -127,9 +115,8 @@ struct Tensor {
     }
     return true;
   }
-  bool is_neg() const {
-    return false;
-  }  // The Negative dispatch path resolves lazy negative views.
+  // The Negative dispatch path resolves lazy negative views.
+  bool is_neg() const { return false; }
   Tensor contiguous() const;
   Tensor unsqueeze(int64_t d) const;
   Tensor squeeze(int64_t d) const;
@@ -155,16 +142,18 @@ struct Tensor {
   }
 };
 inline Tensor empty(IntList shape, TensorOptions options) {
+  using stable::detail::from;
+  using stable::detail::to;
   std::vector<int64_t> strides(shape.size(), 1);
-  for (int64_t d = static_cast<int64_t>(shape.size()) - 1; d > 0; --d)
+  for (int64_t d = int64_t(shape.size()) - 1; d > 0; --d)
     strides[d - 1] = strides[d] * std::max<int64_t>(shape[d], 1);
   AtenTensorHandle result;
   STABLE_TORCH_ERROR_CODE_CHECK(aoti_torch_empty_strided(
       shape.size(),
       shape.data(),
       strides.data(),
-      stable::detail::to<int32_t>(stable::detail::from(options.scalar)),
-      stable::detail::to<int32_t>(stable::detail::from(options.target.type())),
+      to<int32_t>(from(options.scalar)),
+      to<int32_t>(from(options.target.type())),
       options.target.index(),
       &result));
   return stable::Tensor(result);
@@ -220,15 +209,15 @@ inline int get_num_threads() {
   return static_cast<int>(n);
 }
 inline Tensor random_seed_tensor(IntList shape, Device device) {
-  auto result =
-      empty(shape, TensorOptions().dtype(ScalarType::Long).device(device));
+  using stable::detail::from;
+  auto result = empty(shape, {ScalarType::Long, device});
   // Use the dispatcher to acquire/advance Torch's generator under its own lock.
   // This also preserves CUDA Graph replay semantics without GeneratorImpl ABI.
   std::array<StableIValue, 4> stack{
-      stable::detail::from(*result.value),
-      stable::detail::from(std::numeric_limits<int64_t>::min()),
-      stable::detail::from(std::optional<int64_t>()),
-      stable::detail::from(std::optional<stable::Tensor>())};
+      from(*result.value),
+      from(std::numeric_limits<int64_t>::min()),
+      from(std::optional<int64_t>()),
+      from(std::optional<stable::Tensor>())};
   STABLE_TORCH_ERROR_CODE_CHECK(torch_call_dispatcher(
       "aten::random_", "from", stack.data(), TORCH_ABI_VERSION));
   // The dispatcher transfers an owning tensor result back through the stack.
@@ -258,26 +247,12 @@ struct GradMode {
 #define STABLE_TORCH_ERROR_CODE_CHECK TORCH_ERROR_CODE_CHECK
 #endif
 namespace tmol::native {
-using at::Device;
-using at::empty;
-using at::Error;
-using at::full;
-using at::get_num_threads;
+using at::Device, at::empty, at::Error, at::full, at::get_num_threads, at::ones,
+    at::parallel_for, at::ScalarType, at::Tensor, at::TensorOptions, at::zeros;
 using IntList = at::IntArrayRef;
-using at::ones;
-using at::parallel_for;
-using at::ScalarType;
-using at::Tensor;
-using at::TensorOptions;
-using at::zeros;
 using c10::DeviceType;
-using torch::GradMode;
-using torch::kCPU;
-using torch::kCUDA;
-using torch::kFloat32;
-using torch::kFloat64;
-using torch::kInt32;
-using torch::kMPS;
+using torch::GradMode, torch::kCPU, torch::kCUDA, torch::kFloat32,
+    torch::kFloat64, torch::kInt32, torch::kMPS;
 namespace autograd = torch::autograd;
 inline ScalarType scalar_type_from_options(const TensorOptions& o) {
   return c10::typeMetaToScalarType(o.dtype());
