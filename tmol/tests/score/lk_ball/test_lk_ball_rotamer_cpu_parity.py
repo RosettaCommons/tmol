@@ -27,7 +27,9 @@ def lk_rotamers():
     )
     sf = tmol.ScoreFunction(db, device=cpu)
     sf.set_weight(tmol.ScoreType.lk_ball, 1.0)
-    (term,) = sf.render_rotamer_scoring_module(pose, rots).term_modules
+    (term,) = sf.render_rotamer_scoring_module(
+        pose, rots, _allow_mps_offload=False
+    ).term_modules
     return term, rots, pose.packed_block_types
 
 
