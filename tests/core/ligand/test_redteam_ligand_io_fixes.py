@@ -8,7 +8,6 @@ import errno
 import functools
 import io
 import math
-from pathlib import Path
 from unittest.mock import patch
 
 import attr
@@ -22,6 +21,7 @@ from scipy.spatial.transform import Rotation
 from tests.data import data_path
 from tmol_core.chemical.default import default_patched_chemical_database
 from tmol_core.chemical.ideal_coords import full_ideal_coords
+from tmol_core.data import scoring_directory
 from tmol_core.database.context import ParameterDatabase
 from tmol_core.database.scoring import load_scoring_parameters
 from tmol_core.io.structure_io import atom_array_from_file, file_from_atom_array
@@ -56,7 +56,7 @@ def _core_param_db() -> ParameterDatabase:
         ref: object
 
     params = load_scoring_parameters(
-        str(Path("tmol/database/default/scoring")),
+        str(scoring_directory()),
         dun_loader=lambda _: None,
         rama_loader=lambda _: None,
         omega_loader=lambda _: None,

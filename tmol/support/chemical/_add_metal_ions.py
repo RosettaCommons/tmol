@@ -9,7 +9,9 @@ import yaml
 from tmol_core.chemical import _ideal_distances
 from tmol_core.chemical.ideal_coords import _normalize
 
-_DB_DIR = os.path.join(os.path.dirname(__file__), "..", "..", "database", "default")
+from tmol_core.data import default_directory
+
+_DB_DIR = str(default_directory())
 CHEM_DIR = os.path.join(_DB_DIR, "chemical")
 SCORING_DIR = os.path.join(_DB_DIR, "scoring")
 SITE_DONOR = "Owat"

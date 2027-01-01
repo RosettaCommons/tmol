@@ -8,9 +8,9 @@ kernels are shared with PyTorch through [`tmol-core`](shared_core.md) and
 
 ## Install
 
-Build from a [PyTorch source installation](installation.md#build-from-source) with
-Python 3.12+ and a C++17 compiler. The exporter uses PyTorch to read the
-repository's tables. The resulting wheels run without PyTorch.
+Build from the repository root with Python 3.12+ and a C++17 compiler.
+The core wheel contains the default chemistry, weights and portable arrays.
+Building and running the JAX frontend requires no PyTorch installation.
 
 ```sh
 python -m pip install build "setuptools>=77" wheel "jax>=0.11.2"
@@ -36,7 +36,7 @@ that already has the dependencies, add `--force-reinstall --no-deps` after
 `pip install` above, run `python -m pip check`, then restart Python.
 Use exact filenames if `dist/jax` contains multiple versions.
 
-`tmol-core` and `tmol-jax` contain Python code and data. Scoring needs the
+`tmol-core` owns the data and `tmol-jax` provides the Python API. Scoring needs the
 compiled kernels in `tmol-jax-native`. For CUDA, add `--cuda` to the build
 command and install the matching JAX CUDA extra, such as `jax[cuda13]`.
 To target specific GPUs, pass `--cuda-architectures "80;90"` with `--cuda`.
@@ -57,15 +57,15 @@ CUDA packages and one TMol CUDA adapter. A combined development build with
 `--cuda` already contains its adapter. Installing a second adapter raises
 an error. These builds are local until the wheels are published.
 
-For source development with the native plugin already installed, you can
-refresh the tables separately.
+Source checkouts use `tmol_core/default` directly. To experiment with a
+private copy of the tables, export them to a separate directory.
 
 ```sh
 python scripts/build_packages.py export --outdir .venv/jax-db
 export TMOL_JAX_DATABASE="$PWD/.venv/jax-db"
 ```
 
-`TMOL_JAX_DATABASE` overrides the tables in the wheel. After switching
+`TMOL_JAX_DATABASE` overrides the core defaults for JAX. After switching
 branches or editing the database, compare the override with a fresh export.
 
 ```sh
@@ -76,8 +76,7 @@ The check lists files that differ byte for byte and leaves your tables intact.
 To pick up changes, rerun the export, restart Python and rebuild any saved
 plans or stores that should use the new parameters. You can keep a custom
 override even when it differs.
-To use the installed wheel's tables again, run `unset TMOL_JAX_DATABASE`
-before starting Python outside the checkout.
+Run `unset TMOL_JAX_DATABASE` before restarting Python to restore the core defaults.
 
 ## Switching between PyTorch and JAX
 

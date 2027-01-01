@@ -3,12 +3,6 @@
 from __future__ import annotations
 
 import importlib
-import os
-
-import torch
-
-from tmol_core.chemical.default import default_patched_chemical_database
-from tmol_core.database._disk_cache import load_or_build_snapshot
 from tmol_core.database.context import ParameterDatabase as _ParameterDatabase
 from tmol_core.database.context import _inject_residue_params  # noqa: F401
 
@@ -44,28 +38,13 @@ def __getattr__(name: str):
     return value
 
 
-def _load_default_scoring(scoring_path: str) -> ScoringDatabase:
-    return load_or_build_snapshot(
-        "scoring-torch",
-        (scoring_path,),
-        lambda: ScoringDatabase.from_file(scoring_path),
-        extra_versions=(f"torch{torch.__version__}",),
-    )
-
-
 class ParameterDatabase(_ParameterDatabase):
     """Immutable parameter context with Torch scoring-table storage."""
 
     _backend = "torch"
+    _dunbrack_attribute = "dun"
     _load_scoring = staticmethod(ScoringDatabase.from_file)
     _with_mirrored_libraries = staticmethod(_with_mirrored_libraries)
-
-    @classmethod
-    def _load_default(cls):
-        default_root = os.path.join(os.path.dirname(__file__), "default")
-        patched_chemdb = default_patched_chemical_database()
-        scoring = _load_default_scoring(os.path.join(default_root, "scoring"))
-        return cls._from_scoring_and_chemical(scoring, patched_chemdb)
 
 
 __all__ = ["ChemicalDatabase", "ParameterDatabase", "ScoringDatabase"]

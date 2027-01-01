@@ -100,7 +100,7 @@ class RamaDatabase:
         """Load rama energy tables from a numpy ``.npz`` archive.
 
         Uses the flat per-table layout written by
-        ``scripts/build_packages.py export``.
+        ``scripts/build_packages.py convert-legacy``.
         """
         return _load_backbone_tables(npz_path, RamaTables, ("table",))
 
@@ -201,7 +201,7 @@ class DunbrackRotamerLibrary(_LazyMirroredLibraryMixin):
         """Load the Dunbrack rotamer libraries from a numpy ``.npz``.
 
         The archive layout matches the one written by
-        ``scripts/build_packages.py export`` -- flat arrays keyed by
+        ``scripts/build_packages.py convert-legacy`` -- flat arrays keyed by
         ``rot{i}__...`` / ``semi{i}__...`` prefixes, plus ``__n_rot``
         and ``__n_semi`` counters.
         """
@@ -228,7 +228,13 @@ class DunbrackRotamerLibrary(_LazyMirroredLibraryMixin):
                             "non_rot_chi_step",
                             "non_rot_chi_period",
                         ):
-                            extra[key] = float(data[prefix + key])
+                            # Preserve scalar types in the content identity.
+                            value = data[prefix + key]
+                            if value.ndim or value.dtype.kind not in "iuf":
+                                raise ValueError(
+                                    f"invalid numeric scalar {prefix}{key}"
+                                )
+                            extra[key] = value.item()
                         for key in (
                             "rotameric_chi_rotamers",
                             "nonrotameric_chi_probabilities",
@@ -272,10 +278,24 @@ class NumPyScoringDatabase:
         return self.dunbrack
 
     @classmethod
-    def from_file(cls, path):
-        """Load shared scalar parameters and NumPy tables from an explicit path."""
-        path = os.path.abspath(path)
+    def from_file(cls, path=None):
+        """Load scalar parameters and portable tables from core or a custom path."""
+        from tmol_core.data import scoring_directory
+        from ._disk_cache import load_or_build_snapshot
 
+        if path is None or os.path.abspath(path) == str(scoring_directory()):
+            root = str(scoring_directory())
+            # One format and cache key for all consumers, including Torch.
+            records = load_or_build_snapshot(
+                "scoring-numpy-v2", (root,), lambda: NumPyScoringDatabase._read(root)
+            )
+            if cls is NumPyScoringDatabase:
+                return records
+            return cls(**attr.asdict(records, recurse=False))
+        return cls._read(os.path.abspath(path))
+
+    @classmethod
+    def _read(cls, path):
         parameters = load_scoring_parameters(
             path,
             dun_loader=lambda root: DunbrackRotamerLibrary.from_file(

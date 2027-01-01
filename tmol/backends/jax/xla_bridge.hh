@@ -17,7 +17,7 @@
 #include <tmol/kernels/score_nonbonded.hh>
 #endif
 #ifndef TMOL_JAX_ONLY_NONBONDED
-#include <tmol/kernels/pack_kin_io_opt.hh>
+#include <tmol/kernels/stage_adapter.hh>
 #include <tmol/kernels/plan_adapter.hh>
 #include <tmol/kernels/score_bonded.hh>
 #include <tmol/kernels/whole_pose_plan.hh>
@@ -321,7 +321,14 @@ ffi::Error run_stage(
     };
     InitializeOnce<decltype(clear)> init{clear};
     StageCtx sc{in, out, op, ext, wid, &init, decltype(init)::invoke};
-    with_scope(c, [&] { Stage::template run<KernelOps, kDev>(sc, a...); });
+    with_scope(c, [&] {
+#ifndef TMOL_JAX_ONLY_NONBONDED
+      if constexpr (structure_stage<Stage>) {
+        run_structure<kDev, Stage>(sc);
+      } else
+#endif
+        Stage::template run<KernelOps, kDev>(sc, a...);
+    });
   });
 }
 
@@ -337,7 +344,7 @@ ffi::Error run_kinematic_scan(
     TensorRef res = ffi_to_tensor_ref(*ret);
     XlaPolicy::Scope guard(ctx);
     dispatch_real(require_real(res), [&](auto r) {
-      execute_kinematic_scan<kDev, decltype(r), Deriv>(
+      run_scan<kDev, decltype(r), Deriv>(
           in, res, out, gens.begin(), gens.size());
     });
   });

@@ -61,9 +61,9 @@ def test_cubic_hermite_endpoints_and_finite_difference_derivatives(
 
 
 def _write_synthetic_scoring_dir(dst: Path) -> Path:
-    import tmol.database
+    from tmol_core.data import scoring_directory
 
-    src = Path(tmol.database.__file__).parent / "default" / "scoring"
+    src = scoring_directory()
     dst.mkdir(parents=True, exist_ok=True)
     for yml in src.glob("*.yaml"):
         shutil.copy(yml, dst / yml.name)

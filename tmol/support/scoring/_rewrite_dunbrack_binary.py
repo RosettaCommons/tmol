@@ -152,7 +152,7 @@ def _create_semi_rotameric_aa_dunbrack_library(
 @on_cpu
 def _create_dunbrack_rotamer_library(path_to_db_dir, path_to_reference_db_dir):
     pjoin = os.path.join
-    with open("tmol/database/default/scoring/dunbrack.yaml") as infile:
+    with open("tmol_core/default/scoring/dunbrack.yaml") as infile:
         raw = yaml.load(infile, Loader=yaml.FullLoader)
     dun_lookup = cattr.structure(
         raw["dunbrack_lookup"], attr.fields(DunbrackRotamerLibrary).dun_lookup.type

@@ -19,7 +19,7 @@
 #include <tmol/backends/cpu/score/common/device_operations.cpu.impl.hh>
 #endif
 
-#include <tmol/kernels/pack_kin_io_opt.hh>
+#include <tmol/kernels/stage_adapter.hh>
 #include <tmol/kinematics/compiled/native_pose_kinematics.impl.hh>
 #include <tmol/pack/rotamer/conformer_dofs.hh>
 #include <tmol/pack/rotamer/dunbrack/dispatch.impl.hh>
@@ -298,7 +298,7 @@ auto kin_scan(
         TensorSpan ins{in + (Deriv ? 0 : 2), Deriv ? 6 : 4};
         TensorSpan outs{aux + (Deriv ? 1 : 0), Deriv ? 1 : 2};
         auto* gp = gens.const_data_ptr<int32_t>();
-        auto& fn = kernels::execute_kinematic_scan<D, Real, Deriv>;
+        auto& fn = kernels::run_scan<D, Real, Deriv>;
         fn(ins, to_ref(out), outs, gp, size_t(gens.numel()));
       }
 #ifdef __CUDACC__

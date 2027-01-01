@@ -10,11 +10,13 @@ import zipfile
 
 import pytest
 from packaging.requirements import Requirement
+from packaging.tags import sys_tags
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 
 import build_packages  # noqa: E402
+from build_linked import _loader_entries, runtime_library, stage_torch  # noqa: E402
 from build_packages import copy_sources, source_identity, stage_native  # noqa: E402
 from check_pure_artifacts import _REQUIRED, check_dependencies, check_pure  # noqa: E402
 import jax_release_manifest as release  # noqa: E402
@@ -98,6 +100,76 @@ def test_isolated_cuda_packages(tmp_path, major):
     assert build["cmake"]["define"]["TMOL_PLAN_CUDA_MAJOR"] == major
 
 
+def test_linked_adapter_requires_a_single_matching_runtime(tmp_path):
+    version = _toml("")["project"]["version"]
+    directory = tmp_path / "dist"
+    directory.mkdir()
+    platform = next(sys_tags()).platform
+    stem = f"tmol_native-{version}-py3-none"
+    wheel = directory / f"{stem}-{platform}.whl"
+    (directory / f"{stem}-unsupported.whl").touch()
+    (directory / f"tmol_native-0.0-py3-none-{platform}.whl").touch()
+
+    def resolve(name):
+        work = tmp_path / name
+        work.mkdir()
+        return runtime_library(directory, "cpu", version, work, None)
+
+    with pytest.raises(ValueError, match="one compatible"):
+        resolve("missing")
+    with zipfile.ZipFile(wheel, "w") as archive:
+        archive.writestr("tmol_native/source.json", '{"sha256": {}}')
+    with pytest.raises(ValueError, match="native sources"):
+        resolve("stale")
+
+    source = tmp_path / "runtime"
+    source.mkdir()
+    build_packages.stage_component(ROOT, source, "native")
+    ext = "dylib" if sys.platform == "darwin" else "so"
+    with zipfile.ZipFile(wheel, "w") as archive:
+        archive.write(source / "source.json", "tmol_native/source.json")
+        archive.writestr(f"tmol_native/libtmol_plan.{ext}", b"private library")
+    library = resolve("matched")
+    assert library.parent.name == "tmol_native"
+    assert library.read_bytes() == b"private library"
+    (directory / f"tmol_native-{version}-1-py3-none-{platform}.whl").touch()
+    with pytest.raises(ValueError, match="one compatible"):
+        resolve("ambiguous")
+
+
+@pytest.mark.parametrize("target", ["cpu", "cu12", "cu13"])
+def test_linked_torch_runtime_pins(tmp_path, target):
+    version = _toml("")["project"]["version"]
+    libraries = {"CPU": tmp_path / "tmol_native/libtmol_plan.so"}
+    expected = {f"tmol-native=={version}"}
+    if target != "cpu":
+        libraries["CUDA"] = tmp_path / f"tmol_native_{target}/libtmol_plan_{target}.so"
+        expected.add(f"tmol-native-{target}=={version}")
+    stage_torch(tmp_path, target, version, libraries)
+    project = tomllib.loads((tmp_path / "pyproject.toml").read_text())["project"]
+    base = _toml("" if target == "cpu" else f"packages/{target}/")["project"]
+    assert set(project["dependencies"]) == expected | set(base["dependencies"])
+    assert not (tmp_path / "tmol/database/default").exists()
+    assert not (tmp_path / "tmol/tests").exists()
+
+
+def test_linked_adapter_loader_uses_exact_runtime_names():
+    paths, needed = _loader_entries(
+        "(NEEDED) Shared library: [libtmol_plan_cu12.so]\n"
+        "(RUNPATH) Library runpath: [$ORIGIN/../tmol_native_cu12:$ORIGIN]",
+        mac=False,
+    )
+    assert paths == {"$ORIGIN/../tmol_native_cu12", "$ORIGIN"}
+    assert needed == {"libtmol_plan_cu12.so"}
+    paths, needed = _loader_entries(
+        "  name @rpath/libtmol_plan.dylib (offset 24)\n"
+        "  path @loader_path/../tmol_native (offset 12)\n",
+        mac=True,
+    )
+    assert paths == {"@loader_path/../tmol_native"}
+    assert needed == {"@rpath/libtmol_plan.dylib"}
+
+
 def test_cuda_adapter_selection(tmp_path, monkeypatch):
     spec = spec_from_file_location(
         "loader", ROOT / "packages/jax-native/tmol_jax_native/__init__.py"
@@ -154,10 +226,11 @@ def test_pure_artifacts_require_the_same_source_at_a_fixed_version(tmp_path):
     wheel = tmp_path / "tmol_core-1.0-py3-none-any.whl"
     sdist = tmp_path / "tmol_core-1.0.tar.gz"
     rev = "a" * 40
+    hashes = build_packages.file_hashes(package)
 
     def build(*, dirty=False, sdist_only=False):
         (package / "source.json").write_text(
-            json.dumps(dict(revision=rev, dirty=dirty, sha256={}))
+            json.dumps(dict(revision=rev, dirty=dirty, sha256=hashes))
         )
         with tarfile.open(sdist, "w:gz") as archive:
             archive.add(root, arcname=root.name)
@@ -172,6 +245,16 @@ def test_pure_artifacts_require_the_same_source_at_a_fixed_version(tmp_path):
     check_pure(wheel, sdist, revision=rev)
     with pytest.raises(ValueError, match="clean revision"):
         check_pure(wheel, sdist, revision="b" * 40)
+    table = package / "default/scoring/rama.npz"
+    table.write_bytes(b"stale table")
+    build(sdist_only=True)
+    with pytest.raises(ValueError, match=r"tar\.gz: .*rama\.npz"):
+        check_pure(wheel, sdist)
+    build()
+    with pytest.raises(ValueError, match=r"whl: .*rama\.npz"):
+        check_pure(wheel, sdist)
+    table.write_bytes(b"")
+    build()
     build(dirty=True, sdist_only=True)
     with pytest.raises(ValueError, match="different sources"):
         check_pure(wheel, sdist)

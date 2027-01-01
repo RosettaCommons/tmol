@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from functools import cache
-from pathlib import Path
 from typing import Optional
 
 import torch
@@ -11,24 +10,18 @@ import torch
 from tmol.database import ParameterDatabase
 from tmol.utility import resolve_device
 from tmol_core._exports import lazy_exports as _lazy_exports
+from tmol_core.data import default_directory
 from tmol_core.scoring.channels import TERM_CLASSES
 
 from ._score_function import ScoreFunction  # noqa: F401
 
-_BETA2016_SFXN = (
-    Path(__file__).resolve().parent.parent
-    / "database"
-    / "score_functions"
-    / "beta2016.sfxn"
-)
+_BETA2016_SFXN = default_directory() / "score_functions" / "beta2016.sfxn"
 
 
 def _non_memoized_beta2016(
     device: torch.device, param_db: Optional[ParameterDatabase] = None
 ) -> "ScoreFunction":
     """Build a beta_nov2016 score function without memoization."""
-    if param_db is None:
-        param_db = ParameterDatabase.get_default()
     return ScoreFunction.from_sfxn_file(_BETA2016_SFXN, param_db, device=device)
 
 

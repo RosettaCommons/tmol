@@ -56,6 +56,7 @@ from tmol_core.scoring import (
     metal,
 )
 from tmol_core.scoring.plan import split_plan_terms
+from tmol_core.data import scoring_directory
 from tmol_core.weak_identity_cache import WeakIdentityLRU
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -90,6 +91,11 @@ def test_entire_tmol_core_package_is_framework_free():
         "from tmol_core.io.canonical_ordering import CanonicalOrdering\n"
         "co = CanonicalOrdering.from_chemdb(default_patched_chemical_database())\n"
         "assert len(co.restype_io_equiv_classes) > 0\n"
+        "from tmol_core.database import ParameterDatabase\n"
+        "db = ParameterDatabase.get_default()\n"
+        "assert db is ParameterDatabase.get_default()\n"
+        "assert db.scoring.dun.rotameric_libraries\n"
+        "assert not db.scoring.rama.rama_tables[0].table.flags.writeable\n"
         "assert not any(m.split('.')[0] in BLOCKED for m in sys.modules)\n"
     )
     proc = subprocess.run(
@@ -179,7 +185,7 @@ def test_metal_donor_order_is_independent_of_palette_history(chemistry, base, pr
 
 def test_chemical_and_scoring_host_contracts(chemistry):
     scoring = load_scoring_parameters(
-        str(ROOT / "tmol/database/default/scoring"),
+        str(scoring_directory()),
         dun_loader=lambda _: None,
         rama_loader=lambda _: None,
         omega_loader=lambda _: None,
@@ -502,19 +508,27 @@ def test_tensor_runtime_id_tracks_data_across_install_layouts(tmp_path, monkeypa
     from tmol_core.scoring import tensor_energy
 
     core = tmp_path / "tmol_core"
-    src = tmp_path / "tmol" / "database" / "default" / "chemical"
     dst = core / "default" / "chemical"
-    src.mkdir(parents=True)
-    dst.parent.mkdir(parents=True)
+    dst.mkdir(parents=True)
     monkeypatch.setattr(data, "__file__", str(core / "data.py"))
     monkeypatch.setattr(
         tensor_energy, "__file__", str(core / "scoring" / "tensor_energy.py")
     )
     compute = tensor_energy.tensor_runtime_id.__wrapped__
-    (src / "chemical.yaml").write_text("version: 1")
+    (dst / "chemical.yaml").write_text("version: 1")
     source_id = compute()
-    src.rename(dst)
+    # Adding a frontend must never change the core dataset identity.
+    other = tmp_path / "tmol" / "database" / "default" / "scoring"
+    other.mkdir(parents=True)
+    (other / "cartbonded.yaml").write_text("version: 0")
     assert compute() == source_id
+    tables = core / "default" / "scoring"
+    tables.mkdir()
+    (tables / "rama.npz").write_bytes(b"first")
+    tables_id = compute()
+    (tables / "rama.npz").write_bytes(b"second")
+    assert compute() != tables_id
+    source_id = compute()
     (dst / "chemical.yaml").write_text("version: 2")
     assert compute() != source_id
 

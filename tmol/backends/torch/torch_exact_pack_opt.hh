@@ -17,7 +17,7 @@
 
 #include <tmol/kernels/lbfgs_armijo.hh>
 #include <tmol/kernels/pack_ig.hh>
-#include <tmol/kernels/pack_kin_io_opt.hh>
+#include <tmol/kernels/stage_adapter.hh>
 
 namespace tmol::torch_bridge {
 
@@ -56,7 +56,7 @@ Tensor ExactDispatch<D>::leaf_atoms(
     Tensor out = tmol::native::zeros(a[0].sizes(), a[0].options());
     std::array<TensorRef, 15> inputs;
     TensorRef output = to_ref(out);
-    kernels::LeafAtomStage::run<KernelOps, D>(
+    kernels::run_structure<D, kernels::LeafAtomStage>(
         {stage_refs(a, inputs), {&output, 1}, backward});
     return out;
   });
@@ -80,7 +80,7 @@ std::vector<Tensor> ExactDispatch<D>::io_op(
           tmol::native::empty(a[2].sizes(), a[2].options()),
           tmol::native::empty(a[5].sizes(), indices),
           tmol::native::zeros(a[2].sizes(), indices)};
-      kernels::HistidineStage::run<KernelOps, D>(
+      kernels::run_structure<D, kernels::HistidineStage>(
           {stage_refs(a, inputs), stage_refs(out, outputs)});
       return out;
     }
@@ -102,9 +102,9 @@ std::vector<Tensor> ExactDispatch<D>::io_op(
         stage_refs(a, inputs), stage_refs(out, outputs), mode};
     std::memcpy(&stage.extent, &tolerance, sizeof(tolerance));
     if (a[1].scalar_type() == tmol::native::ScalarType::Long)
-      kernels::HydrogenStage::run<KernelOps, D, int64_t>(stage);
+      kernels::run_structure<D, kernels::HydrogenStage, int64_t>(stage);
     else
-      kernels::HydrogenStage::run<KernelOps, D>(stage);
+      kernels::run_structure<D, kernels::HydrogenStage>(stage);
     return out;
   });
 }

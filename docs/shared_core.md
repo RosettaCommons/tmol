@@ -8,13 +8,44 @@ structure I/O, and native C++/CUDA kernels across the PyTorch (`tmol`) and JAX
 | Layer | Shared (`tmol_core` + native C++/CUDA headers) | Frontend (`tmol` / `tmol_jax`) |
 | --- | --- | --- |
 | Backend | `tmol_core.backend` registry (`TMOL_BACKEND`, `set_backend`, `use_backend`) | Lazy namespace dispatch |
-| Chemistry | Records, YAML/units, patching, `RefinedResidueType`, `PackedBlockTypesData`, aliases, ideal coordinates | Database defaults and device transfer |
-| Parameters | Scoring records, generated overlays, lookup/validation, `channels.ScoreType` coercion, table preparation | Archive readers, device caches |
+| Chemistry | Default chemistry, records, YAML/units, patching, `RefinedResidueType`, `PackedBlockTypesData`, aliases, ideal coordinates | Device transfer |
+| Parameters | Default weights, NumPy tables, overlays, lookup/validation, `channels.ScoreType` coercion, table preparation | Tensor storage, device caches, legacy Torch archive compatibility |
 | Topology | Packed metadata, connections, graph distances, canonical construction, pose concatenation | Coordinate storage and device execution |
 | Scoring | Whole-pose and sparse native kernels, scalar physics, coordinate derivatives, `ScoreTermLifecycle` | Allocations, registration, AD rules |
 | Packing | Sampler plans, native interaction graphs, bump bounds, annealing, coordinate imposition | Task APIs and execution scheduling |
 | Optimization | Native segmented Armijo transitions, L-BFGS / strong-Wolfe policies, `tmol_core.relax` FastRelax protocol | Array storage and framework objectives |
 | Structure I/O | Biotite/AtomWorks readers & writers, protonation, ligand prep/fragmentation, Atom37 routing, optH planning, `py3Dmol` view | Tensor assembly and differentiable replay |
+
+## Using the core without a frontend
+
+Install `tmol-core` for the host database, preparation and structure readers.
+The following code loads the patched chemistry and the default scoring
+parameters with neither framework installed.
+
+```python
+from tmol_core.database import ParameterDatabase
+
+parameters = ParameterDatabase.get_default()
+residue_types = parameters.chemical.residues
+tables = parameters.scoring.rama.rama_tables
+```
+
+`tmol_core/default` is the canonical source for all three installations.
+Treat the returned records as read-only. Torch makes independent tensor
+storage when adapting statistical tables. Its explicit directory loader
+also accepts older parameter sets containing Torch archives. Use the
+[JAX override](jax.md#install) for a separate JAX parameter directory.
+
+The shared runtime identity now covers the portable arrays, lookup tables
+and weights independently of which frontend is installed. **Regenerate
+saved EnergyTensorPlan and EnergyTensorStore data** when upgrading from
+the previous layout. A stale record fails validation even when the
+molecular inputs have stayed the same.
+
+For applications with prepared buffers, the [native execution example](user_guide/development.md#standalone-whole-pose-pilot)
+uses C++ or CUDA without Python. Molecular preparation and the private
+binary interface have different compatibility requirements. Generate
+the inputs and build the consumer from the same checkout.
 
 ## Changing a score term
 

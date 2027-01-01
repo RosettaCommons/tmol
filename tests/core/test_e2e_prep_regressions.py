@@ -14,7 +14,7 @@ import numpy as np
 import pytest
 import zstandard
 
-from tests.data import DATA
+from tmol_core.data import scoring_directory
 from tmol_core.chemical.default import (
     default_canonical_ordering,
     default_patched_chemical_database,
@@ -162,9 +162,7 @@ def test_same_owner_database_edits_invalidate_caches():
     renamed_metals = structure_context._metal_atom_names(metal_db)
     assert "ZZZ" in renamed_metals and orig_cls not in renamed_metals
 
-    raw_gen = GenBondedDatabase.from_file(
-        DATA.parents[1] / "database/default/scoring/genbonded.yaml"
-    )
+    raw_gen = GenBondedDatabase.from_file(scoring_directory() / "genbonded.yaml")
     gen_db = attrs.evolve(
         raw_gen,
         atom_hierarchy={k: list(v) for k, v in raw_gen.atom_hierarchy.items()},
@@ -177,9 +175,7 @@ def test_same_owner_database_edits_invalidate_caches():
 
 
 def test_cartbonded_reordered_palettes_remap_cached_matches():
-    db = CartBondedDatabase.from_file(
-        DATA.parents[1] / "database/default/scoring/cartbonded.yaml"
-    )
+    db = CartBondedDatabase.from_file(scoring_directory() / "cartbonded.yaml")
     prep = cartbonded.CartBondedPreparation(db, ())
     blocks = [
         refined_from_raw(r)

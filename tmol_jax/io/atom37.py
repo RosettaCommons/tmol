@@ -362,9 +362,20 @@ def _run_eager_atom37(builder, coords, ns, context=None):
     return (res, context) if ret_ctx else res
 
 
-def prepare_atom37_pose_builder(structure, context, *, unknown_residues="drop"):
+def prepare_atom37_pose_builder(
+    biotite_structure=None, context=None, *, unknown_residues="drop", structure=None
+):
+    """Prepare repeated Atom37 builds. Accept the earlier JAX keyword structure."""
+    if structure is not None:
+        if biotite_structure is not None:
+            raise TypeError("Pass only one of biotite_structure and structure")
+        biotite_structure = structure
+    if biotite_structure is None or context is None:
+        raise TypeError(
+            "prepare_atom37_pose_builder requires biotite_structure and context"
+        )
     top = _a37.prepare_atom37_biotite_topology(
-        structure, context, unknown_residues=unknown_residues
+        biotite_structure, context, unknown_residues=unknown_residues
     )
     tmpl = _st._canonical_form_from_plan(top.plan)
     tmpl.update(find_additional_disulfides=False, find_additional_cyclic_closures=False)

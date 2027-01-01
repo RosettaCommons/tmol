@@ -200,7 +200,11 @@ PyTorch and [JAX](../jax.md#shared-pytorch-jax-precompiled-energy-stores) read t
 same binary plans and sealed stores when runtime IDs match. Only PyTorch
 reads legacy `parameters.pt` tables.
 
-Rebuild plans and stores when the runtime ID or scoring parameters change.
+The move to portable tables in `tmol_core/default` changes the runtime ID.
+Regenerate any plans and stores created with the earlier frontend-specific
+tables, even if the score weights and molecular inputs are unchanged.
+
+Rebuild plans and stores whenever the runtime ID or scoring parameters change.
 Use a new store directory when the ID changes. The ID does not track custom
 parameters or `TMOL_JAX_DATABASE`. If you use that override,
 [refresh the JAX tables](../jax.md#install) and restart Python before

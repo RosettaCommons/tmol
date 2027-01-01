@@ -32,4 +32,4 @@ version = {file = "VERSION"}
 include = ["tmol_jax*"]
 
 [tool.setuptools.package-data]
-tmol_jax = ["NOTICE", "database/default/**/*.yaml", "database/default/**/*.npz", "database/default/score_functions/*.sfxn"]
+tmol_jax = ["NOTICE"]

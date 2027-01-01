@@ -121,12 +121,12 @@ tmol.PoseStack.to(self, device: Device) -> PoseStack
 [classmethod] tmol.PoseStackBuilder.from_block_types_and_coords(cls, pbt: PackedBlockTypes, block_type_inds_per_pose: Sequence[Any], coords_per_pose: Sequence[Any], chain_id_per_pose: Sequence[Any], res_num_per_pose: Sequence[Any], res_name_per_pose: Sequence[Any] | None=None, disulfide_pairs_per_pose: Sequence[Any] | None=None, *, connections_per_pose: Sequence[Any] | None=None, _connection_table: Any=None, _logical_chain_ids: Any=None) -> PoseStack
 [classmethod] tmol.PoseStackBuilder.from_poses(cls, pose_stacks: Sequence[PoseStack], *, device: Device | None=None) -> PoseStack
 tmol.RelaxMinimizer.__call__(self, pose_stack: PoseT, sfxn: ScoreT, *, rtol: float | None=None, verbose: bool=False) -> PoseT
-tmol.ScoreFunction.__init__(self, param_db: ParameterDatabase, *, device: torch.device | None=None)
+tmol.ScoreFunction.__init__(self, param_db: ParameterDatabase | None=None, *, device: torch.device | None=None)
 tmol.ScoreFunction.all_score_types(self) -> list[Any]
 tmol.ScoreFunction.all_terms(self) -> list[Any]
 tmol.ScoreFunction.clone(self) -> Self
 tmol.ScoreFunction.configured_terms(self) -> list[ScoreTerm]
-[classmethod] tmol.ScoreFunction.from_sfxn_file(cls, path: str | os.PathLike[str], param_db: ParameterDatabase, *, device: torch.device | None=None) -> 'ScoreFunction'
+[classmethod] tmol.ScoreFunction.from_sfxn_file(cls, path: str | os.PathLike[str], param_db: ParameterDatabase | None=None, *, device: torch.device | None=None) -> 'ScoreFunction'
 [classmethod] tmol.ScoreFunction.get_sorted_terms(cls, term_list: Sequence[ScoreTerm]) -> tuple[list[ScoreTerm], list[Enum]]
 tmol.ScoreFunction.get_weight(self, score_type: Enum) -> SupportsFloat
 tmol.ScoreFunction.multi_body_terms(self) -> list[Any]
@@ -550,12 +550,12 @@ tmol.score.EnergyTerm.setup_block_type(self, block_type: RefinedResidueType) -> 
 tmol.score.EnergyTerm.setup_packed_block_types(self, packed_block_types: PackedBlockTypes) -> None
 tmol.score.EnergyTerm.setup_poses(self, pose_stack: PoseStack) -> None
 tmol.score.EnergyTerm.takes_movable_blocks(self) -> bool
-tmol.score.ScoreFunction.__init__(self, param_db: ParameterDatabase, *, device: torch.device | None=None)
+tmol.score.ScoreFunction.__init__(self, param_db: ParameterDatabase | None=None, *, device: torch.device | None=None)
 tmol.score.ScoreFunction.all_score_types(self) -> list[Any]
 tmol.score.ScoreFunction.all_terms(self) -> list[Any]
 tmol.score.ScoreFunction.clone(self) -> Self
 tmol.score.ScoreFunction.configured_terms(self) -> list[ScoreTerm]
-[classmethod] tmol.score.ScoreFunction.from_sfxn_file(cls, path: str | os.PathLike[str], param_db: ParameterDatabase, *, device: torch.device | None=None) -> 'ScoreFunction'
+[classmethod] tmol.score.ScoreFunction.from_sfxn_file(cls, path: str | os.PathLike[str], param_db: ParameterDatabase | None=None, *, device: torch.device | None=None) -> 'ScoreFunction'
 [classmethod] tmol.score.ScoreFunction.get_sorted_terms(cls, term_list: Sequence[ScoreTerm]) -> tuple[list[ScoreTerm], list[Enum]]
 tmol.score.ScoreFunction.get_weight(self, score_type: Enum) -> SupportsFloat
 tmol.score.ScoreFunction.multi_body_terms(self) -> list[Any]

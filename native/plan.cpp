@@ -4,6 +4,7 @@
 #include <iterator>
 #include <memory>
 #include <tmol/kernels/plan_adapter.hh>
+#include <tmol/kernels/stage_adapter.hh>
 #include <tmol/kernels/whole_pose_plan.hh>
 
 using namespace tmol::kernels;
@@ -36,7 +37,7 @@ int boundary(char* error, size_t capacity, F fn) noexcept {
   } catch (const std::exception& e) {
     return fail(e.what());
   } catch (...) {
-    return fail("unknown native scoring error");
+    return fail("unknown native execution error");
   }
 }
 
@@ -75,9 +76,79 @@ void execute(const PlanInvocation& call) {
   check(status == cudaSuccess, cudaGetErrorString(status));
 #endif
 }
+template <typename F>
+void execute_stage(StageExecutor executor, F fn) {
+#ifdef __CUDACC__
+  detail::StreamScope scope(static_cast<cudaStream_t>(executor.stream));
+#else
+  detail::HostParallelScope scope(executor.host);
+#endif
+  fn();
+#ifdef __CUDACC__
+  detail::check_cuda(cudaGetLastError());
+#endif
+}
 }  // namespace
 
 namespace tmol::kernels {
+#ifdef __CUDACC__
+int tmol_cuda_structure_v1(
+#else
+int tmol_cpu_structure_v1(
+#endif
+    StageExecutor executor,
+    StructureOp kind,
+    const StageCtx* ctx,
+    char* error,
+    size_t capacity) {
+  return boundary(error, capacity, [&] {
+    check(ctx, "missing structure stage");
+    execute_stage(executor, [&] {
+      switch (kind) {
+        case StructureOp::Leaf:
+          return LeafAtomStage::run<KernelOps, target>(*ctx);
+        case StructureOp::Histidine:
+          return HistidineStage::run<KernelOps, target>(*ctx);
+        case StructureOp::Hydrogen:
+          return HydrogenStage::run<KernelOps, target>(*ctx);
+        case StructureOp::Hydrogen64:
+          return HydrogenStage::run<KernelOps, target, int64_t>(*ctx);
+      }
+      throw std::invalid_argument("unknown structure stage");
+    });
+  });
+}
+
+#ifdef __CUDACC__
+int tmol_cuda_scan_v1(
+#else
+int tmol_cpu_scan_v1(
+#endif
+    StageExecutor executor,
+    const ScanInvocation* scan,
+    char* error,
+    size_t capacity) {
+  return boundary(error, capacity, [&] {
+    check(scan, "missing kinematic scan");
+    execute_stage(executor, [&] {
+      dispatch_real_bool(
+          require_real(scan->result),
+          scan->derivative,
+          [&](auto real, auto deriv) {
+            execute_kinematic_scan<
+                target,
+                decltype(real),
+                decltype(deriv)::value>(
+                scan->inputs,
+                scan->result,
+                scan->outputs,
+                scan->generations,
+                scan->count);
+          });
+    });
+  });
+}
+
 #ifdef __CUDACC__
 int tmol_cuda_plan_v1(
 #else

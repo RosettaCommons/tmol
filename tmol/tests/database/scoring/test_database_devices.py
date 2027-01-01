@@ -98,7 +98,7 @@ def test_concurrent_explicit_reads_keep_torch_aliases():
 def test_loaded_libraries_are_on_cpu_under_other_default_device(default_database):
     scoring = default_database.scoring
     with torch.device("meta"):
-        loaded = type(scoring).from_file(SCORING_DIR)
+        loaded = type(scoring).from_file()
     for library in (loaded.dun, loaded.rama, loaded.omega_bbdep):
         devices = {t.device for t in _tensors(library)}
         assert devices == {torch.device("cpu")}

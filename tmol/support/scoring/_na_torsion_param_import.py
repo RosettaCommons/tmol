@@ -5,7 +5,7 @@ nu ring torsions, emitting both under ``dna:`` and ``rna:`` keys.
 
     python -m tmol.support.scoring._na_torsion_param_import \
         --pdb-dir ~/na_structures \
-        --out tmol/database/default/scoring/na_torsion.yaml
+        --out tmol_core/default/scoring/na_torsion.yaml
     python -m tmol.support.scoring._na_torsion_param_import --requery
     python -m tmol.support.scoring._na_torsion_param_import \
         --pdb-dir ~/na_structures --validate ~/rosetta/database/scoring/dna/\
