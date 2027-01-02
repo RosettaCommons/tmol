@@ -102,32 +102,57 @@ repacking policy. Use `sample` for angles alone or `build_rotamers` for
 coordinates and NumPy indices. The latter keeps one copy of the input
 coordinates at each masked or unsampled residue. It reuses the native
 backbone transfer, torsion correction and kinematics kernels that run in
-the CPU adapters. Use the frontend packing APIs for scoring and assignment,
-or supply precomputed sparse energies to the independent C++ example below.
+the CPU adapters.
+
+To repack a structure, run the sampler, score the resulting rotamers with
+beta2016 and anneal in one call. Use the returned pose for subsequent scoring.
+Repacking can select another histidine tautomer and change the atom layout.
+
+```python
+from tmol_core._host_relax import fast_relax
+from tmol_core._native import CpuPlan
+from tmol_core.scoring._host import prepare_score
+
+packed = sampler.pack(pose.coords, seed=12, include_current=True)
+relaxed = fast_relax(packed, db, host, seed=12, num_repeats=1, max_iter=20)
+with CpuPlan(host, prepare_score(relaxed, db, host)) as score:
+    energy, gradient = score.value_and_grad(relaxed.coords)
+```
+
+The private host path uses unpadded float32 poses and a complete sparse
+energy table. It supports repacking with Dunbrack and optional input
+conformations. Cartesian relaxation takes one pose, uses the shared FastRelax
+schedule and runs strong-Wolfe L-BFGS. The minimizer and sampler choices
+can lead to different endpoints from the frontend defaults. For design,
+streamed packing, constraints or kinematic minimization, use a frontend.
+Pass `offload=False` to keep the corresponding operation on CPU.
 
 ## Native packing from sparse energies
 
 The private C++17 example in `tests/native/anneal_consumer.cpp` starts with
-recorded 1UBQ one- and two-body rotamer energies. It builds the interaction
+1UBQ one- and two-body rotamer energies computed by the NumPy host workflow.
+It builds the interaction
 graph, runs seeded annealing twice, maps assignments to the original residues,
 and independently sums the selected sparse entries. It checks both the full
 and bump-pruned graph. Rotamer generation and coordinate imposition are
 outside this example.
 
-Run these commands from one source checkout. Only the fixture exporter
-needs Python, NumPy and pytest. The executable runs without Python, Torch
-or JAX.
+Run these commands from one source checkout with the matching core
+dependencies installed. The executable runs without Python, Torch or JAX.
 
 ```bash
-mkdir -p build/pack
-python -m tests.native.prepare_packing build/pack/1ubq.bin
 cmake -S native -B build/pack -DCMAKE_BUILD_TYPE=Release \
   -DTMOL_PACK_FIXTURE="$PWD/build/pack/1ubq.bin"
 cmake --build build/pack --target anneal_consumer
+ext=so
+if [ "$(uname)" = Darwin ]; then ext=dylib; fi
+PYTHONPATH=. python tests/native/prepare_fixture.py build/pack/score.bin \
+  --library "build/pack/libtmol_plan.$ext" --packing build/pack/1ubq.bin
 ctest --test-dir build/pack -R 'prepared_annealing|packing_1ubq' -V
 ```
 
-For CUDA, use a separate build directory with `-DTMOL_PLAN_CUDA=ON` and
+For CUDA, reuse the exported file in a separate build directory with
+`-DTMOL_PLAN_CUDA=ON` and
 your GPU architecture, for example `-DCMAKE_CUDA_ARCHITECTURES=86`.
 The example uploads the inputs once per graph and uses a nondefault stream.
 

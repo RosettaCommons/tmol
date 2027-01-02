@@ -35,8 +35,15 @@ Problem ubiquitin(const char* path) {
   in.read(reinterpret_cast<char*>(&blocks), sizeof(blocks));
   in.read(reinterpret_cast<char*>(&entries), sizeof(entries));
   check(
-      !std::memcmp(magic, "TMOLIG01", 8) && blocks == 76 && entries == 305944,
+      !std::memcmp(magic, "TMOLIG01", 8) && blocks == 76 && entries > blocks
+          && entries <= INT32_MAX / 3,
       "invalid 1UBQ energy fixture");
+  auto start = in.tellg();
+  in.seekg(0, std::ios::end);
+  check(
+      in.tellg() - start == 4LL * (blocks + 3LL * entries),
+      "invalid 1UBQ fixture length");
+  in.seekg(start);
   Problem p;
   p.counts.resize(blocks);
   p.indices.resize(3 * entries);
@@ -51,7 +58,7 @@ Problem ubiquitin(const char* path) {
     check(n > 0, "missing 1UBQ rotamers");
     total += n;
   }
-  check(total == 1518, "wrong 1UBQ rotamer count");
+  check(total > blocks && total <= entries, "wrong 1UBQ rotamer count");
   return p;
 }
 

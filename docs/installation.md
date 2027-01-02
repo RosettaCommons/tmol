@@ -7,8 +7,9 @@ Use `pip install` or `uv pip install` in a fresh Python 3.12–3.14 environment.
 - `pip install tmol-core` provides [host preparation](shared_core.md#using-the-core-without-a-frontend)
   without PyTorch or JAX.
 - For **JAX or both frameworks**, choose a [1.3 install](#choosing-a-frontend-in-1-3).
-- `pip install tmol-core tmol-native` adds CPU kernels for standalone scoring
-  and conformer sampling. For C++ or CUDA, build the [native example](user_guide/development.md#standalone-whole-pose-pilot)
+- `pip install tmol-core tmol-native` adds CPU kernels for standalone scoring,
+  [packing and Cartesian relaxation](workflows/packing.md#native-side-chain-sampling-and-rotamers-from-numpy).
+  For C++ or CUDA, build the [native example](user_guide/development.md#standalone-whole-pose-pilot)
   from the same revision as the prepared inputs. The interface is private.
 
 ## Choosing a frontend in 1.3

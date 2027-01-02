@@ -140,8 +140,8 @@ jobs:
           OMP_NUM_THREADS: "1"
         run: |
           source .venv/bin/activate
-          python -m tests.native.prepare_fixture "$RUNNER_TEMP/ubq.bin" --check-torch
-          python -m tests.native.prepare_packing "$RUNNER_TEMP/packing.bin"
+          python -m tests.native.prepare_fixture "$RUNNER_TEMP/ubq.bin" --check-torch \
+            --packing "$RUNNER_TEMP/packing.bin"
           cmake -S native -B "$RUNNER_TEMP/plan" -DCMAKE_BUILD_TYPE=Release \
             -DTMOL_PLAN_FIXTURE="$RUNNER_TEMP/ubq.bin" \
             -DTMOL_PACK_FIXTURE="$RUNNER_TEMP/packing.bin"
@@ -305,10 +305,11 @@ jobs:
           PY
           cmake -S native -B "$RUNNER_TEMP/host" -DCMAKE_BUILD_TYPE=Release \
             -DTMOL_PLAN_FIXTURE="$RUNNER_TEMP/host.bin"
-          cmake --build "$RUNNER_TEMP/host" --parallel 2 --target plan_consumer
+          cmake --build "$RUNNER_TEMP/host" --parallel 2 --target plan_consumer anneal_consumer
           .jax-sdist/bin/python -I tests/native/prepare_fixture.py "$RUNNER_TEMP/host.bin" \
-            --library "$RUNNER_TEMP/host/libtmol_plan.so"
+            --library "$RUNNER_TEMP/host/libtmol_plan.so" --packing "$RUNNER_TEMP/packing.bin"
           "$RUNNER_TEMP/host/plan_consumer" "$RUNNER_TEMP/host.bin"
+          "$RUNNER_TEMP/host/anneal_consumer" "$RUNNER_TEMP/packing.bin"
           for package in tmol_core tmol_jax; do
             .jax-export/bin/python scripts/check_pure_artifacts.py --revision "$(git rev-parse HEAD)" \
               jax-rebuilt/"$package"-*.whl jax-dist/"$package"-*.tar.gz

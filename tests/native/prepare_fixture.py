@@ -10,7 +10,8 @@ import numpy as np
 from tmol_core._native import CpuPlan, Host, _DTYPES
 from tmol_core.database import ParameterDatabase
 from tmol_core.io._host import prepare_pose
-from tmol_core.pack._host import PreparedDunbrackSampler
+from tmol_core.pack._host import PreparedDunbrackSampler, pack_sparse
+from tmol_core.pack._host_scoring import prepare_rotamer_score
 from tmol_core.scoring._host import prepare_score
 
 
@@ -33,7 +34,24 @@ def verify_torch(source, cases):
         np.testing.assert_allclose(dy, gradient.detach().numpy(), atol=0.05, rtol=1e-7)
 
 
-def prepare(path, library, *, check_torch=False):
+def export_packing(path, pose, rotamers, db, host):
+    score = prepare_rotamer_score(pose, rotamers, db, host)
+    values, indices = score(rotamers.coords)
+    counts = rotamers.n_rots_for_block
+    energies, selected = pack_sparse(host, counts, indices, values, seed=42)
+    keep = np.zeros(rotamers.n_rotamers_total, bool)
+    keep[selected] = True
+    expected = values[keep[indices[1]] & keep[indices[2]]].sum(dtype=np.float64)
+    np.testing.assert_allclose(energies, expected, atol=1e-3)
+    with path.open("wb") as stream:
+        stream.write(struct.pack("<8sii", b"TMOLIG01", counts.size, values.size))
+        counts.tofile(stream)
+        indices[1:].tofile(stream)
+        values.tofile(stream)
+    print(f"{values.size} sparse entries, selected energy {energies.item()}")
+
+
+def prepare(path, library, *, check_torch=False, packing=None):
     if sys.byteorder != "little":
         raise RuntimeError("native test fixtures require little-endian arrays")
     host = Host(library)
@@ -47,6 +65,8 @@ def prepare(path, library, *, check_torch=False):
         and np.isfinite(rotamers.coords).all()
     ):
         raise ValueError("invalid native 1UBQ rotamers")
+    if packing is not None:
+        export_packing(packing, pose, rotamers, db, host)
     prepared = prepare_score(pose, db, host)
     inputs, terms, flags, reach, precise = prepared
     x = pose.coords
@@ -87,6 +107,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path)
     parser.add_argument(
+        "--packing", type=Path, help="export live 1UBQ rotamer energies"
+    )
+    parser.add_argument(
         "--library", type=Path, help="CPU library from the same checkout"
     )
     parser.add_argument(
@@ -95,4 +118,6 @@ if __name__ == "__main__":
         help="compare against Torch after preparation",
     )
     args = parser.parse_args()
-    prepare(args.output, args.library, check_torch=args.check_torch)
+    prepare(
+        args.output, args.library, check_torch=args.check_torch, packing=args.packing
+    )

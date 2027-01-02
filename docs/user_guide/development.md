@@ -203,7 +203,8 @@ the packaged CPU runtime. Add `--check-torch` in a Torch environment to
 compare the initial and perturbed energies and gradients. The host builder
 currently targets unpadded structures with a fixed residue palette and
 rebuildable missing atoms. It skips hydrogen optimization. The separate
-[packing example](../workflows/packing.md) replays recorded rotamer energies.
+[packing example](../workflows/packing.md) builds sparse rotamer energies
+from the structure and passes them to a standalone C++ annealer.
 
 The `prepared_optimizer` test runs an L-BFGS history update, search direction
 and Armijo step on caller-owned buffers. See `tests/native/optimizer_consumer.cpp`

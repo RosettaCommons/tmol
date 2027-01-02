@@ -4,9 +4,14 @@ import numpy as np
 import pytest
 
 from tests.data import DATA
+from tmol_core._host_relax import fast_relax
+from tmol_core._native import CpuPlan
 from tmol_core.database import ParameterDatabase
 from tmol_core.io._host import prepare_pose
 from tmol_core.pack._host import PreparedDunbrackSampler, impose_rotamers, pack_sparse
+from tmol_core.pack.task import PackerTask
+from tmol_core.runtime import to_numpy
+from tmol_core.scoring._host import prepare_score
 
 
 @pytest.mark.parametrize("prune", [False, True])
@@ -55,3 +60,50 @@ def test_host_imposition_and_seeded_replay(host):
         np.testing.assert_array_equal(
             packed.coords[0, start : start + n], rot.coords[src : src + n]
         )
+
+
+@pytest.mark.parametrize("include_current", [False, True])
+def test_seeded_live_repacking(host, backend, api, device, include_current):
+    if backend.requested_device != "cpu":
+        pytest.skip("standalone live packing uses CPU")
+    db = ParameterDatabase.get_default()
+    path = DATA / "pdb/1ubq.pdb"
+    pose = prepare_pose(path, db, host)
+    front = api.pose_stack_from_file(path, device=device, optimize_hydrogens=False)
+    task = PackerTask(front)
+    task.restrict_to_repacking()
+    task.add_conformer_sampler(api.pack.default_dunbrack_chi_sampler(device=device))
+    if include_current:
+        task.add_conformer_sampler(api.pack.IncludeCurrentSampler())
+    score = api.beta2016_score_function(device=device, offload=False)
+    expected = api.pack_rotamers(front, score, task, seed=12)
+    actual = PreparedDunbrackSampler(pose, db, host).pack(
+        pose.coords, seed=12, include_current=include_current, offload=False
+    )
+    np.testing.assert_array_equal(
+        actual.block_type_ind, to_numpy(expected.block_type_ind)
+    )
+    np.testing.assert_array_equal(actual.coords, to_numpy(expected.coords))
+
+
+def test_cartesian_host_relax_rebuilds_after_repacking(host):
+    db = ParameterDatabase.get_default()
+    pose = prepare_pose(DATA / "pdb/1ubq.pdb", db, host)
+    saved = pose.coords.copy()
+    with CpuPlan(host, prepare_score(pose, db, host, offload=False)) as score:
+        start = score(pose.coords)
+    # The first soft repulsion stage permits a change in histidine tautomer.
+    result = fast_relax(
+        pose,
+        db,
+        host,
+        seed=12,
+        num_repeats=1,
+        schedule=[0.04, 1.0],
+        max_iter=5,
+        offload=False,
+    )
+    with CpuPlan(host, prepare_score(result, db, host, offload=False)) as score:
+        assert score(result.coords).item() < start.item()
+    np.testing.assert_array_equal(saved, pose.coords)
+    assert not np.shares_memory(result.coords, pose.coords)

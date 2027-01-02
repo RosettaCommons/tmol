@@ -40,8 +40,8 @@ Use `pip install` or `uv pip install` in a fresh Python 3.12–3.14 environment.
 - `pip install tmol` installs the **PyTorch backend only**.
 - `pip install tmol-core` provides [host preparation](https://rosettacommons.github.io/tmol/latest/shared_core.html#using-the-core-without-a-frontend)
   without PyTorch or JAX.
-- `pip install tmol-core tmol-native` adds native CPU execution without
-  either frontend. The [standalone C++ and CUDA example](https://rosettacommons.github.io/tmol/latest/user_guide/development.html#standalone-whole-pose-pilot)
+- `pip install tmol-core tmol-native` adds CPU scoring, [repacking and Cartesian relaxation](https://rosettacommons.github.io/tmol/latest/workflows/packing.html#native-side-chain-sampling-and-rotamers-from-numpy)
+  without either frontend. The [standalone C++ and CUDA example](https://rosettacommons.github.io/tmol/latest/user_guide/development.html#standalone-whole-pose-pilot)
   uses a private interface and requires matching source revisions.
 
 For PyTorch on NVIDIA GPUs, install [CUDA-enabled PyTorch](https://pytorch.org/get-started/locally/)

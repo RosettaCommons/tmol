@@ -10,6 +10,7 @@ from tmol_core._host_ops import HostCall, bind_host
 from tmol_core.array import check_int32, host_offsets
 from tmol_core.geometry import numpy_coord_dihedrals
 from tmol_core.scoring.dunbrack import prepare_dunbrack_tables
+from tmol_core.scoring.score_function import validate_offload
 from .annealing import (
     DEFAULT_ANNEAL_TRAJECTORIES,
     cpu_seed_stream,
@@ -61,6 +62,7 @@ def pack_sparse(
     offload=False,
 ):
     """Return scores and batch-global assignments for unpadded host poses."""
+    validate_offload(offload)
     if counts.ndim != 2 or counts.dtype != np.int32:
         raise ValueError("expected int32 rotamer counts shaped [poses, blocks]")
     if indices.shape != (3, values.size) or indices.dtype != np.int32:
@@ -71,17 +73,17 @@ def pack_sparse(
         counts,
         indices,
         values,
-        next_cpu_seed(cpu_seed_stream(search_seed(seed))),
+        search_seed(seed),
         interaction_graph_chunk_size("cpu"),
         validate_anneal_trajectories(n_anneal_trajectories),
         bump_check,
-        offload,
+        offload is True,
     )
 
 
 def impose_rotamers(pose, rotamers, selected):
-    """Gather the chosen Cartesian rotamers into a fixed-topology host pose."""
-    _, _, _, source, target, _, changed = plan_pose_imposition(
+    """Gather Cartesian coordinates and preserve any selected protonation changes."""
+    _, types, offsets, source, target, capacity, changed = plan_pose_imposition(
         pose.block_type_ind,
         selected,
         rotamers.block_type_ind_for_rot,
@@ -92,8 +94,12 @@ def impose_rotamers(pose, rotamers, selected):
         len(rotamers.coords),
     )
     if changed:
-        raise ValueError("standalone repacking must preserve residue types")
-    coords = np.zeros_like(pose.coords)
+        # The repacking palette preserves connection ports, but a tautomer
+        # change still requires a new block layout for scoring and sampling.
+        pose = replace(
+            pose, block_type_ind=types.astype(np.int32), block_coord_offset=offsets
+        )
+    coords = np.zeros((len(types), capacity, 3), pose.coords.dtype)
     coords.reshape(-1, 3)[target] = rotamers.coords[source]
     return replace(pose, coords=coords)
 
@@ -147,6 +153,7 @@ class PreparedDunbrackSampler:
     """Prepare a fixed repacking task, then sample angles or build coordinates."""
 
     def __init__(self, pose, database, host, *, block_mask=None):
+        self._pose, self._database, self._host = pose, database, host
         pbt, ids = pose.packed_block_types, pose.block_type_ind
         types = pbt.active_block_types
         if pbt.chem_db is not database.chemical:
@@ -290,7 +297,9 @@ class PreparedDunbrackSampler:
         )
         return coords, offsets.copy()
 
-    def build_rotamers(self, coords: np.ndarray) -> RotamerSet:
+    def build_rotamers(
+        self, coords: np.ndarray, *, include_current=False
+    ) -> RotamerSet:
         """Sample, reconstruct and retain the current state at uncovered blocks."""
         samples = self.sample(coords)
         flat = np.asarray(coords).reshape(-1, 3)
@@ -299,10 +308,15 @@ class PreparedDunbrackSampler:
         covered = np.zeros(self._ids.size, bool)
         np.logical_or.at(covered, physical, samples.counts > 0)
         original = rows.cons_bt_block_type == self._ids.ravel()[physical]
-        fallback = fallback_mask(original, False, False, covered[physical], True)
-        copies = (fallback.astype(np.int32), np.flatnonzero(fallback).astype(np.int32))
-        merge = prepare_conformer_merge((copies, (samples.counts, samples.owners)))
-        copied, selected = merge.destinations
+        copy = (
+            original
+            if include_current
+            else fallback_mask(original, False, False, covered[physical], True)
+        )
+        copies = (copy.astype(np.int32), np.flatnonzero(copy).astype(np.int32))
+        # A current-state sampler follows the Dunbrack samples for each block.
+        merge = prepare_conformer_merge(((samples.counts, samples.owners), copies))
+        selected, copied = merge.destinations
         types = check_int32(rows.cons_bt_block_type[merge.considered])
         n_atoms = self._pbt.n_atoms[types]
         if selected.size:
@@ -324,3 +338,42 @@ class PreparedDunbrackSampler:
             coord_offset_for_rot=offsets,
             max_n_rots_per_pose=int(origins.n_rots_for_pose.max()),
         )
+
+    def pack(
+        self,
+        coords,
+        *,
+        seed,
+        include_current=False,
+        bump_check=False,
+        n_anneal_trajectories=DEFAULT_ANNEAL_TRAJECTORIES,
+        offload=None,
+    ):
+        """Repack live host coordinates with the same CPU seed stream as JAX."""
+        return self._pack(
+            coords,
+            cpu_seed_stream(search_seed(seed)),
+            include_current=include_current,
+            bump_check=bump_check,
+            n_anneal_trajectories=n_anneal_trajectories,
+            offload=offload,
+        )
+
+    def _pack(self, coords, rng, *, include_current, fa_rep_weight=None, **options):
+        from ._host_scoring import prepare_rotamer_score
+
+        pose = replace(self._pose, coords=np.asarray(coords))
+        rot = self.build_rotamers(coords, include_current=include_current)
+        score = prepare_rotamer_score(
+            pose, rot, self._database, self._host, fa_rep_weight=fa_rep_weight
+        )
+        values, indices = score(rot.coords)
+        _, selected = pack_sparse(
+            self._host,
+            rot.n_rots_for_block,
+            indices,
+            values,
+            seed=next_cpu_seed(rng),
+            **options,
+        )
+        return impose_rotamers(pose, rot, selected)
