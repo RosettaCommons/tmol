@@ -30,15 +30,23 @@ def metal_submissions(backend, monkeypatch):
     return count
 
 
+@pytest.mark.parametrize("term", ["beta2016", "lk_ball", "hbond"])
 def test_native_metal_plan(
-    api, backend, device, ubiquitin, monkeypatch, metal_submissions
+    api, backend, device, ubiquitin, monkeypatch, metal_submissions, term
 ):
     count = metal_submissions
     pose = ubiquitin()
 
     def evaluate(offload, expect_gpu):
         sf = api.beta2016_score_function(device=device, offload=offload)
-        before = count()
+        if term != "beta2016":
+            # A radial pair kernel must not mask missing water or hbond dispatch.
+            sf = api.ScoreFunction(sf.param_db, device=device, offload=offload)
+            sf.set_weight(api.ScoreType[term], 0.75)
+            if term == "lk_ball":
+                sf.set_weight(api.ScoreType.lk_ball_iso, -0.25)
+                sf.set_weight(api.ScoreType.lk_bridge, 0.125)
+                sf.set_weight(api.ScoreType.lk_bridge_uncpl, -0.125)
         score = sf.clone().render_whole_pose_scoring_module(pose)
         if backend.framework == "jax":
             import jax
@@ -53,7 +61,11 @@ def test_native_metal_plan(
             def run(x):
                 return api.score_and_grad(score, x)
 
+        before = count()
         result = tuple(map(to_numpy, run(pose.coords)))
+        assert (count() > before) == expect_gpu
+        before = count()
+        np.testing.assert_allclose(to_numpy(score(pose.coords)), result[0], atol=0.005)
         assert (count() > before) == expect_gpu
         return result
 

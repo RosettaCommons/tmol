@@ -558,11 +558,17 @@ void execute_whole_pose_plan_typed(
 #ifdef TMOL_METAL_OFFLOAD
   std::unique_ptr<MetalPairs> pairs;
   if constexpr (std::is_same_v<AccumReal, float>) {
-    constexpr uint64_t eligible = PLAN_LJLK_ELEC | PLAN_HBOND;
-    if ((flags & PLAN_ALLOW_METAL) && (term_mask & eligible) && h.natoms
-        && neighbors.size(0) && neighbors[0] > 0) {
-      pairs = launch_metal_pairs(h, a, neighbors, deriv);
-      if (pairs) term_mask &= ~eligible;
+    constexpr uint64_t other_pairs = PLAN_LJLK_ELEC | PLAN_HBOND;
+    if ((flags & PLAN_ALLOW_METAL) && (term_mask & (other_pairs | PLAN_LK_BALL))
+        && h.natoms && neighbors.size(0) && neighbors[0] > 0) {
+      // When the host can overlap LK-ball with the other Metal terms,
+      // keep it there for small batches and multi-threaded executors.
+      bool water = (term_mask & PLAN_LK_BALL)
+                   && (!(term_mask & other_pairs)
+                       || (detail::host_parallel_threads() == 1
+                           && neighbors[0] >= 4096));
+      pairs = launch_metal_pairs(h, a, neighbors, deriv, water);
+      if (pairs) term_mask &= ~(other_pairs | (water ? PLAN_LK_BALL : 0));
     }
   }
 #endif

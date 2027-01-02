@@ -69,14 +69,14 @@ using PoseScores = TPack<Real, 4, D>;
 using RotamerScores = TPack<Real, 2, D>;
 using score::common::mps_launch_if;
 using score::common::sphere_overlap::mps_launch_block_neighbors;
-constexpr auto water_source = TMOL_MPS_SOURCE(kLKBallMetalShaderSource);
+constexpr auto water_source = TMOL_MPS_SOURCE(tmol_cpu_lk_ball_shader_v1);
 constexpr auto hbond_source = TMOL_MPS_SOURCE(tmol_cpu_hbond_shader_v1);
 constexpr auto atom_source = TMOL_MPS_SOURCE(tmol_cpu_pair_shader_v1);
 
 template <class Ctx>
 void launch_water(const char* entry, Ctx& c) {
   mps_launch_if<D>(
-      TMOL_MPS_SOURCE(kWaterGenMetalShaderSource),
+      TMOL_MPS_SOURCE(tmol_cpu_water_shader_v1),
       entry,
       c,
       c.inputs.rot_coord_offset.size(0),

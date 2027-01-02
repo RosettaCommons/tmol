@@ -16,10 +16,13 @@
 #include <tmol/backends/metal/score/common/pose_total_reduce_mps_kernels_source.h>
 #include <tmol/backends/metal/score/gridscore/potentials/grid_score_mps_kernels_source.h>
 #include <tmol/backends/metal/score/hbond/potentials/hbond_mps_kernels_source.h>
+#include <tmol/backends/metal/score/lk_ball/potentials/gen_pose_waters_mps_kernels_source.h>
+#include <tmol/backends/metal/score/lk_ball/potentials/lk_ball_mps_kernels_source.h>
 #include <tmol/kernels/grid.hh>
 #include <tmol/kernels/anneal.hh>
 #include <tmol/kernels/nonbonded_tables.hh>
 #include <tmol/kernels/plan_hbond.hh>
+#include <tmol/kernels/plan_lk_ball.hh>
 #include <tmol/score/common/pose_total_reduce_ctx.hh>
 
 #import <Foundation/Foundation.h>
@@ -120,13 +123,13 @@ struct Batch {
     check(encoder != nil, "unable to create Metal command encoder");
   }
 
-  id<MTLBuffer> allocate(size_t bytes, const void* src = nullptr) {
+  id<MTLBuffer> allocate(size_t bytes, const void* src = nullptr, int fill = 0) {
     auto b = [runtime.device newBufferWithLength:bytes options:MTLResourceStorageModeShared];
     check(b != nil, "unable to allocate Metal buffer");
     if (src) {
       std::memcpy(b.contents, src, bytes);
     } else {
-      std::memset(b.contents, 0, bytes);
+      std::memset(b.contents, fill, bytes);
     }
     buffers[src ? src : b.contents] = b;
     return b;
@@ -167,11 +170,14 @@ struct PairTask : MetalPairs {
   struct Result {
     int channels, offset;
     id<MTLBuffer> energies, gradients;
+    bool weighted = false;
   };
   std::vector<Result> results;
   const Header& h;
 
-  PairTask(Runtime& rt, const Header& header, TensorSpan a, TView<int32_t, 1, CPU> nb, bool deriv)
+  PairTask(
+      Runtime& rt, const Header& header, TensorSpan a,
+      TView<int32_t, 1, CPU> nb, bool deriv, bool offload_water)
       : h(header) {
     Batch batch(rt);
     command = batch.command;
@@ -257,15 +263,50 @@ struct PairTask : MetalPairs {
           tmol_cpu_hbond_shader_v1,
           deriv ? "hbond_pose_eval_energies_derivs_f32" : "hbond_pose_eval_energies_f32");
     }
+    if (offload_water) {
+      using namespace score::lk_ball::potentials;
+      using Binder = TViewBinder<CPU>;
+      int32_t lockstep = -1;
+      auto water = plan_bind_lk_ball_water_inputs(h, a, &lockstep);
+      auto water_table = [&](int fill) {
+        auto b = batch.allocate(3 * sizeof(float) * h.natoms * lk_max_n_water, nullptr, fill);
+        return contiguous_view<Vec<float, 3>, 2, CPU>(b.contents, {h.natoms, lk_max_n_water});
+      };
+      // Absent water sites use NaN. Keep the table and all adjoints on Metal.
+      WaterGenCtxT<Binder::template View, float, int32_t> build{water, water_table(0xff)};
+      batch.encode(tmol_cpu_water_shader_v1, "water_gen_build_waters_f32", build, h.rots);
+      LKBallCtx<float, int32_t, CPU, 4> c{};
+      bind_plan_lk_ball(c, h, a, water);
+      c.water_coords = build.water_coords;
+      c.block_neighbors = nb;
+      c.n_block_pairs = checked_triangular_size(h.blocks, true, "Metal LK-ball dispatch");
+      int channels = deriv ? 1 : 4;
+      auto energies = batch.allocate(channels * h.poses * sizeof(float));
+      c.output = contiguous_view<float, 4, CPU>(energies.contents, {channels, h.poses, 1, 1});
+      id<MTLBuffer> gradients = nil;
+      if (deriv) {
+        gradients = batch.allocate(3 * sizeof(float) * h.natoms);
+        c.dTdV = lk_ball_weights<CPU>(h.weights.data() + 5, h.poses);
+        c.dV_d_pose_coords = contiguous_view<Vec<float, 3>, 1, CPU>(gradients.contents, {h.natoms});
+        c.dV_d_water_coords = water_table(0);
+        batch.encode(tmol_cpu_lk_ball_shader_v1, "lk_ball_eval_weighted_derivs_f32", c, nb[0]);
+        WaterGenDerivCtxT<Binder::template View, float, int32_t> backward{
+            water, c.dV_d_water_coords, c.dV_d_pose_coords};
+        batch.encode(tmol_cpu_water_shader_v1, "water_gen_build_water_derivs_f32", backward, h.rots);
+      } else {
+        batch.encode(tmol_cpu_lk_ball_shader_v1, "lk_ball_eval_energies_by_block_f32", c, nb[0]);
+      }
+      results.push_back({channels, 5, energies, gradients, deriv});
+    }
     batch.submit();
   }
 
   void accumulate(double* energy, float* gradient) override {
     @autoreleasepool {
       wait_for(command);
-      for (auto& [channels, offset, energies, gradients] : results)
+      for (auto& [channels, offset, energies, gradients, weighted] : results)
         for (int i = 0; i < channels; ++i) {
-          auto w = h.weights[offset + i];
+          auto w = weighted ? 1.0f : h.weights[offset + i];
           auto e = static_cast<float*>(energies.contents) + i * h.poses;
           for (int p = 0; p < h.poses; ++p) energy[p] += double(w) * e[p];
           if (gradients) {
@@ -279,7 +320,8 @@ struct PairTask : MetalPairs {
 }  // namespace
 
 std::unique_ptr<MetalPairs> launch_metal_pairs(
-    const Header& h, TensorSpan a, TView<int32_t, 1, CPU> neighbors, bool derivative) {
+    const Header& h, TensorSpan a, TView<int32_t, 1, CPU> neighbors,
+    bool derivative, bool offload_water) {
   @autoreleasepool {
     auto* rt = active_runtime();
     if (!rt) return nullptr;
@@ -290,14 +332,18 @@ std::unique_ptr<MetalPairs> launch_metal_pairs(
     if (cells > INT32_MAX) return nullptr;
     uint64_t const channels = (h.layout.ljlk ? 4 : 0) + (h.layout.hb ? 1 : 0);
     uint64_t const elements = cells + h.poses + (derivative ? 3 * h.natoms : 0);
-    uint64_t const bytes = elements * channels * sizeof(float);
+    uint64_t const water_xyz = 3ULL * h.natoms * score::lk_ball::potentials::lk_max_n_water;
+    uint64_t const water = !offload_water ? 0
+        : derivative ? 2 * water_xyz + 3 * h.natoms + h.poses
+                     : water_xyz + 4 * h.poses;
+    uint64_t const bytes = (elements * channels + water) * sizeof(float);
     if (bytes > rt->device.maxBufferLength || bytes > rt->device.recommendedMaxWorkingSetSize)
       return nullptr;
     // The tail is capacity padding. Only upload the count and active indices.
     auto const used = int64_t(neighbors[0]) + 1;
     check(used <= neighbors.size(0), "Metal neighbor count exceeds capacity");
     auto active = contiguous_view<int32_t, 1, CPU>(neighbors.data(), {used});
-    return std::make_unique<PairTask>(*rt, h, a, active, derivative);
+    return std::make_unique<PairTask>(*rt, h, a, active, derivative, offload_water);
   }
 }
 

@@ -24,7 +24,7 @@ WHOLE_POSE_SCORE_TYPES = frozenset(
     if NATIVE_SCORES[key].family == "atom_pair"
     for lane in TERM_CHANNELS[key]
 )
-ROTAMER_SCORE_TYPES = frozenset(
+PAIR_SCORE_TYPES = frozenset(
     ScoreType[lane] for key in PAIR_LAYOUTS for lane in TERM_CHANNELS[key]
 )
 _MPS = torch.device("mps")
@@ -54,9 +54,10 @@ class OffloadPlan:
     gpu_indices: tuple[int, ...]
     host_lanes: torch.Tensor
     gpu_lanes: torch.Tensor
+    native: bool = False
 
     @classmethod
-    def for_terms(cls, terms, offloadable):
+    def for_terms(cls, terms, offloadable, *, native=False):
         host, gpu, host_lanes, gpu_lanes = [], [], [], []
         lane = 0
         for i, term in enumerate(terms):
@@ -75,6 +76,7 @@ class OffloadPlan:
             tuple(gpu),
             torch.tensor(host_lanes, dtype=torch.int64, device="cpu"),
             torch.tensor(gpu_lanes, dtype=torch.int64, device="cpu"),
+            native,
         )
 
     def split_modules(self, terms, modules):

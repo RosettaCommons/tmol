@@ -112,7 +112,15 @@ def _runtime_operations(device, *, torch, mac):
     if mac and device == "CPU":
         yield "anneal_metal"
         if torch:
-            for name in ("pair", "reduce", "hbond", "grid", "anneal"):
+            for name in (
+                "pair",
+                "reduce",
+                "hbond",
+                "grid",
+                "anneal",
+                "water",
+                "lk_ball",
+            ):
                 yield f"{name}_shader"
 
 
