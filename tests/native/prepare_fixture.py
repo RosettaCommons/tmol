@@ -10,6 +10,7 @@ import numpy as np
 from tmol_core._native import CpuPlan, Host, _DTYPES
 from tmol_core.database import ParameterDatabase
 from tmol_core.io._host import prepare_pose
+from tmol_core.pack._host import PreparedDunbrackSampler
 from tmol_core.scoring._host import prepare_score
 
 
@@ -39,6 +40,11 @@ def prepare(path, library, *, check_torch=False):
     db = ParameterDatabase.get_default()
     source = Path(__file__).parents[2] / "tmol/tests/data/pdb/1ubq.pdb"
     pose = prepare_pose(source, db, host)
+    samples = PreparedDunbrackSampler(pose, db, host).sample(pose.coords)
+    if not (
+        samples.counts.sum() == len(samples.chi) > 0 and np.isfinite(samples.chi).all()
+    ):
+        raise ValueError("invalid native 1UBQ chi samples")
     prepared = prepare_score(pose, db, host)
     inputs, terms, flags, reach, precise = prepared
     x = pose.coords

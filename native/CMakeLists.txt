@@ -25,7 +25,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   # GCC's manylinux compatibility archive adds global C++ helpers at link
   # time. Never let an adapter resolve its STL imports from the executor.
   set(exports "${CMAKE_CURRENT_BINARY_DIR}/tmol_plan.map")
-  file(WRITE "${exports}" "{ global: tmol_plan_*; tmol_cpu_*; tmol_cuda_*; local: *; };\n")
+  file(WRITE "${exports}" "{ global: tmol_plan_*; tmol_cpu_*; tmol_cuda_*; tmol_kinematic_host_*; local: *; };\n")
   target_link_options(tmol_plan PRIVATE "LINKER:--version-script=${exports}")
 endif()
 if(TMOL_PLAN_CUDA)

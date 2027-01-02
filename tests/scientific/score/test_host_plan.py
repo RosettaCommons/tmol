@@ -1,26 +1,17 @@
 """Reproduce the private native plan with both public molecular APIs."""
 
-import os
 from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 import pytest
 
 from tests.data import DATA, read_text
-from tmol_core._native import CpuPlan, Host
+from tmol_core._native import CpuPlan
 from tmol_core.database import ParameterDatabase
 from tmol_core.io._host import prepare_pose
 from tmol_core.optimization._host import minimize_cartesian
 from tmol_core.runtime import to_numpy
 from tmol_core.scoring._host import prepare_score
-
-
-@pytest.fixture(scope="module")
-def host():
-    path = os.getenv("TMOL_PLAN_CPU_LIBRARY")
-    if not path:
-        pytest.importorskip("tmol_native")
-    return Host(path)
 
 
 @pytest.mark.parametrize("name", ["1ubq", "1bna", "bysize_015_res_1lu6"])

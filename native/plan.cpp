@@ -9,6 +9,9 @@
 #include <tmol/kernels/stage_adapter.hh>
 #include <tmol/kernels/whole_pose_plan.hh>
 #include <tmol/kernels/hbond_topology.hh>
+#ifndef __CUDACC__
+#include <tmol/kernels/host_ops.impl.hh>
+#endif
 
 using namespace tmol::kernels;
 

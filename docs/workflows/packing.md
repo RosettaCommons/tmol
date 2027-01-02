@@ -65,6 +65,38 @@ the bytes of float32 graph energies; sparse score layouts remain streamed one
 at a time. A seed alone does not guarantee identical results across devices or
 different numerical implementations.
 
+## Native side-chain sampling from NumPy
+
+The private CPU interface below uses matching `tmol-core` and `tmol-native`
+builds. It runs without Torch or JAX. From a checkout, prepare a repacking
+task once and supply coordinates in the same atom order, shape and dtype.
+
+```python
+from tmol_core._native import Host
+from tmol_core.database import ParameterDatabase
+from tmol_core.io._host import prepare_pose
+from tmol_core.pack._host import PreparedDunbrackSampler
+
+host = Host()
+db = ParameterDatabase.get_default()
+pose = prepare_pose("tmol/tests/data/pdb/1ubq.pdb", db, host)
+sampler = PreparedDunbrackSampler(pose, db, host)
+samples = sampler.sample(pose.coords)
+residues = sampler.rows.cons_bt_block[samples.owners]
+angles = samples.chi[samples.defining_atoms >= 0]  # radians
+```
+
+An optional boolean `block_mask` shaped like `pose.block_type_ind` selects
+residues at preparation time. Each call recomputes backbone-dependent chi
+samples. Counts refer to task choices, including unsampled choices.
+`samples.owners` maps each conformer to a choice. The number of conformers
+can change with the coordinates.
+
+This path accepts unpadded host poses and uses the default Dunbrack
+repacking policy. It returns internal angles. Use the frontend packing
+APIs for Cartesian conformer assembly, scoring and assignment, or supply
+precomputed sparse energies to the independent C++ example below.
+
 ## Native packing from sparse energies
 
 The private C++17 example in `tests/native/anneal_consumer.cpp` starts with

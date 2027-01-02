@@ -7,10 +7,11 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from tmol_core.array import check_int32
+from tmol_core._host_ops import HostCall
 from tmol_core.pack.dunbrack import (
     DUNBRACK_SAMPLING_TABLE_ARGUMENTS as _TABLE_ARGUMENTS,
 )
+from tmol_core.pack.sampling_request import sampling_array, sampling_table_arrays
 from tmol_jax._compilation import jit_without_autotuning
 from tmol_jax._dlpack import dlpack_call_ffi
 from tmol_jax._ffi import encode_i64
@@ -86,28 +87,6 @@ def copy_conformer_rows(
     )
 
 
-_INT64_TABLES = frozenset(
-    f"{table}_table_{field}"
-    for table in ("rotprob", "rotmean", "semirot")
-    for field in ("sizes", "strides")
-) | {"n_rotamers_for_tableset", "sorted_rotamer_2_rotamer"}
-
-
-def _sampling_array(value, dtype, wide=False):
-    value = np.asarray(value)
-    if value.dtype.kind == "f":
-        return value.astype(dtype, copy=False)
-    if value.dtype.kind == "b":
-        return value
-    if value.dtype.kind not in "iu":
-        raise TypeError("sampling indices must be integers")
-    return (
-        value.astype(np.int64, copy=False)
-        if wide
-        else check_int32(value, "sampling indices exceed int32")
-    )
-
-
 def _sampling_buffer(value):
     value = np.ascontiguousarray(value)
     return encode_i64(value) if value.dtype == np.int64 else value
@@ -122,14 +101,7 @@ class SamplingStorage:
     def host(self, dtype):
         dtype = np.dtype(dtype)
         if dtype not in self._host:
-            db = self.tables.sampling_db
-            arrays = tuple(
-                np.ascontiguousarray(_sampling_array(db[n], dtype, n in _INT64_TABLES))
-                for n in _TABLE_ARGUMENTS
-            )
-            for v in arrays:
-                v.setflags(write=False)
-            self._host[dtype] = arrays
+            self._host[dtype] = sampling_table_arrays(self.tables, dtype)
         return self._host[dtype]
 
     def device(self, dtype, device):
@@ -169,18 +141,22 @@ def sample_chi(tables, coordinates, *request, max_samples_per_restype=0):
     if dtype == np.float64 and not jax.config.x64_enabled:
         raise ValueError("float64 sampling requires JAX x64 to preserve output dtype")
     all_tables = tables.host(dtype)
-    req = tuple(_sampling_array(value, dtype) for value in request)
+    req = tuple(sampling_array(value, dtype) for value in request)
     if device is None or device.platform == "cpu":
         return jax.device_put(
             invoke(
-                12, np.asarray(coordinates), *all_tables, *req, max_samples_per_restype
+                HostCall.SAMPLE_CHI,
+                np.asarray(coordinates),
+                *all_tables,
+                *req,
+                max_samples_per_restype,
             ),
             device or jax.devices("cpu")[0],
         )
     if len(req) != 9:
         raise ValueError("native sampling requires nine prepared request arrays")
     counts, offsets, dimensions = invoke(
-        13,
+        HostCall.SAMPLE_LAYOUT,
         req[3],
         all_tables[_TABLE_ARGUMENTS.index("n_rotamers_for_tableset")],
         req[8],
@@ -221,7 +197,9 @@ def sample_chi(tables, coordinates, *request, max_samples_per_restype=0):
             ),
         )
         host_offsets, total = invoke(
-            14, np.asarray(jax.device_get(plan[3])), max_samples_per_restype
+            HostCall.SAMPLE_OFFSETS,
+            np.asarray(jax.device_get(plan[3])),
+            max_samples_per_restype,
         )
         device_offsets = jax.device_put(_sampling_buffer(host_offsets), device)
         count = int(total[0])

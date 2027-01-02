@@ -189,7 +189,8 @@ jobs:
           python scripts/build_linked.py jax cpu --runtime-dir "$out" --outdir "$out"
           uv pip install "$out"/*.whl
           uv pip check
-          python -m pytest -q tests/scientific/score/test_host_plan.py --backend torch-cpu,jax-cpu
+          python -m pytest -q tests/scientific/score/test_host_plan.py \
+            tests/scientific/pack/test_host_sampling.py --backend torch-cpu,jax-cpu
           python -m pytest -v tests/scientific --backend torch-cpu,jax-cpu -m cross_backend
 
       - uses: actions/upload-artifact@v6

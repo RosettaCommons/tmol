@@ -76,9 +76,10 @@ def cuda_memory_info(device):
 
 
 def cuda_phase_seeds(seed, call):
+    from tmol_core._host_ops import HostCall
     from tmol_jax._host import invoke
 
-    (values,) = invoke(17, np.uint64(seed).view(np.int64), call)
+    (values,) = invoke(HostCall.PHASE_SEEDS, np.uint64(seed).view(np.int64), call)
     return values.view(np.uint8).reshape(3, 8)
 
 
