@@ -1,0 +1,1200 @@
+<!DOCTYPE html>
+
+
+<html lang="en" data-content_root="../../../../" >
+
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>tmol.score.gridscore.scorer &#8212; TMol</title>
+  
+  
+  
+  <script data-cfasync="false">
+    document.documentElement.dataset.mode = localStorage.getItem("mode") || "";
+    document.documentElement.dataset.theme = localStorage.getItem("theme") || "";
+  </script>
+  <!--
+    this give us a css class that will be invisible only if js is disabled
+  -->
+  <noscript>
+    <style>
+      .pst-js-only { display: none !important; }
+
+    </style>
+  </noscript>
+  
+  
+  <link href="../../../../_static/styles/theme.css?digest=366ec14ee10bffa6bf17" rel=stylesheet>
+<link href="../../../../_static/styles/pydata-sphinx-theme.css?digest=366ec14ee10bffa6bf17" rel=stylesheet>
+
+    <link rel="stylesheet" type="text/css" href="../../../../_static/pygments.css?v=8f2a1f02" />
+    <link rel="stylesheet" type="text/css" href="../../../../_static/togglebutton.css?v=9c3e77be" />
+    <link rel="stylesheet" type="text/css" href="../../../../_static/custom.css?v=adb9cd23" />
+    <link rel="stylesheet" type="text/css" href="../../../../_static/page_feedback.css?v=d37b03bb" />
+  
+  
+  <script defer src="../../../../_static/scripts/fontawesome.js?digest=366ec14ee10bffa6bf17"></script>
+  
+  <link rel=preload as=script href="../../../../_static/scripts/bootstrap.js?digest=366ec14ee10bffa6bf17">
+<link rel=preload as=script href="../../../../_static/scripts/pydata-sphinx-theme.js?digest=366ec14ee10bffa6bf17">
+
+    <script src="../../../../_static/documentation_options.js?v=84a24d03"></script>
+    <script src="../../../../_static/doctools.js?v=fd6eb6e6"></script>
+    <script src="../../../../_static/sphinx_highlight.js?v=6ffebe34"></script>
+    <script>let toggleHintShow = 'show code';</script>
+    <script>let toggleHintHide = 'hide code';</script>
+    <script>let toggleOpenOnPrint = 'true';</script>
+    <script src="../../../../_static/togglebutton.js?v=b8b12719"></script>
+    <script>var togglebuttonSelector = '#Setup .nbinput, .nbinput.collapse-code';</script>
+    <script>DOCUMENTATION_OPTIONS.pagename = '_modules/tmol/score/gridscore/scorer';</script>
+    <script>DOCUMENTATION_OPTIONS.search_as_you_type = false;</script>
+    <script src="../../../../_static/tmol-explorers.js?v=089c5f52"></script>
+    <script async="async" defer="defer" src="https://scripts.simpleanalyticscdn.com/latest.js"></script>
+    <script src="../../../../_static/page_feedback.js?v=8b09ebf1"></script>
+    <link rel="canonical" href="https://rosettacommons.github.io/tmol/latest/_modules/tmol/score/gridscore/scorer.html" />
+    <link rel="icon" href="../../../../_static/favicon.ico"/>
+    <link rel="index" title="Index" href="../../../../genindex.html" />
+    <link rel="search" title="Search" href="../../../../search.html" />
+  
+  <meta name="viewport" content="width=device-width, initial-scale=1"/>
+  <meta name="color-scheme" content="light dark"/>
+  <meta name="docsearch:language" content="en"/>
+  <meta name="docsearch:version" content="1.2.0" />
+  
+    
+    <script src="../../../../_static/searchtools.js"></script>
+    <script src="../../../../_static/language_data.js"></script>
+    <script src="../../../../searchindex.js"></script>
+  
+  
+  <link rel="icon" type="image/svg+xml" sizes="any" href="../../../../_static/brand/favicon.svg">
+  <link rel="apple-touch-icon" sizes="180x180" href="../../../../_static/brand/apple-touch-icon.png">
+
+  </head>
+  <body data-default-mode="">
+  
+  
+  <div id="pst-skip-link" class="skip-link d-print-none"><a href="#main-content">Skip to main content</a></div>
+
+  
+  <div id="pst-scroll-pixel-helper"></div>
+  
+  <button type="button" class="btn rounded-pill" id="pst-back-to-top">
+    <i class="fa-solid fa-arrow-up"></i>Back to top</button>
+  
+  
+  
+  
+  
+  <dialog id="pst-search-dialog" tabindex="-1">
+    
+<form class="bd-search d-flex align-items-center"
+      action="../../../../search.html"
+      method="get">
+  <i class="fa-solid fa-magnifying-glass"></i>
+  <input type="search"
+         class="form-control"
+         name="q"
+         placeholder="Search the docs ..."
+         aria-label="Search the docs ..."
+         autocomplete="off"
+         autocorrect="off"
+         autocapitalize="off"
+         spellcheck="false"/>
+  <span class="search-button__kbd-shortcut" aria-hidden="true"><kbd class="kbd-shortcut__modifier">Ctrl</kbd>+<kbd>K</kbd></span>
+</form>
+  </dialog>
+
+  <div class="pst-async-banner-revealer d-none">
+  <aside id="bd-header-version-warning" class="d-none d-print-none" aria-label="Version warning"></aside>
+</div>
+
+  
+    <header id="pst-header" class="bd-header navbar navbar-expand-lg bd-navbar d-print-none">
+<div class="bd-header__inner bd-page-width">
+  <button type="button" class="pst-navbar-icon sidebar-toggle primary-toggle" aria-label="Site navigation" aria-expanded="false" aria-controls="pst-primary-sidebar-modal">
+    <span class="fa-solid fa-bars"></span>
+  </button>
+  
+  
+  <div class="col-lg-3 navbar-header-items__start">
+    
+      <div class="navbar-item">
+
+  
+    
+  
+
+<a class="navbar-brand logo" href="../../../../index.html">
+  
+  
+  
+  
+  
+    
+    
+      
+    
+    
+    <img src="../../../../_static/tmol-logo-light.svg" class="logo__image only-light" alt="TMol documentation — Home"/>
+    <img src="../../../../_static/tmol-logo-dark.svg" class="logo__image only-dark pst-js-only" alt="TMol documentation — Home"/>
+  
+  
+</a></div>
+    
+  </div>
+  
+  <div class="col-lg-9 navbar-header-items">
+    
+    <div class="me-auto navbar-header-items__center">
+      
+        <div class="navbar-item">
+<nav>
+  <ul class="bd-navbar-elements navbar-nav">
+    
+<li class="nav-item ">
+  <a class="nav-link nav-internal" href="../../../../installation.html">
+    Installation
+  </a>
+</li>
+
+
+<li class="nav-item ">
+  <a class="nav-link nav-internal" href="../../../../quickstart.html">
+    Quickstart
+  </a>
+</li>
+
+
+<li class="nav-item ">
+  <a class="nav-link nav-internal" href="../../../../jax.html">
+    JAX frontend
+  </a>
+</li>
+
+
+<li class="nav-item ">
+  <a class="nav-link nav-internal" href="../../../../shared_core.html">
+    Shared core
+  </a>
+</li>
+
+
+<li class="nav-item ">
+  <a class="nav-link nav-internal" href="../../../../terminology.html">
+    Glossary
+  </a>
+</li>
+
+            <li class="nav-item dropdown">
+                <button class="btn dropdown-toggle nav-item" type="button"
+                data-bs-toggle="dropdown" aria-expanded="false"
+                aria-controls="pst-nav-more-links">
+                    More
+                </button>
+                <ul id="pst-nav-more-links" class="dropdown-menu">
+                    
+<li class=" ">
+  <a class="nav-link dropdown-item nav-internal" href="../../../../examples_index.html">
+    Tutorials
+  </a>
+</li>
+
+
+<li class=" ">
+  <a class="nav-link dropdown-item nav-internal" href="../../../../api_reference.html">
+    API reference
+  </a>
+</li>
+
+
+<li class=" ">
+  <a class="nav-link dropdown-item nav-internal" href="../../../../contributor_guide.html">
+    Contributing
+  </a>
+</li>
+
+
+<li class=" ">
+  <a class="nav-link dropdown-item nav-internal" href="../../../../release_notes/index.html">
+    Release notes
+  </a>
+</li>
+
+                </ul>
+            </li>
+            
+  </ul>
+</nav></div>
+      
+    </div>
+    
+    
+    <div class="navbar-header-items__end">
+      
+        <div class="navbar-item navbar-persistent--container">
+          
+
+<button type="button" class="btn search-button-field search-button__button pst-js-only" title="Search" aria-keyshortcuts="Control+K" data-bs-placement="bottom" data-bs-toggle="tooltip">
+ <i class="fa-solid fa-magnifying-glass"></i>
+ <span class="search-button__default-text">Search</span>
+ <span class="search-button__kbd-shortcut" aria-hidden="true"><kbd class="kbd-shortcut__modifier">Ctrl</kbd>+<kbd class="kbd-shortcut__modifier">K</kbd></span>
+</button>
+        </div>
+      
+      
+        <div class="navbar-item">
+
+<div class="theme-switch-container dropdown pst-js-only" data-bs-toggle="tooltip" data-bs-placement="bottom" title="Color mode">
+  <button type="button" class="btn btn-sm nav-link pst-navbar-icon theme-switch-button dropdown-toggle" aria-label="Color mode" data-bs-toggle="dropdown">
+    <i class="theme-switch fa-solid fa-sun fa-lg" data-mode="light" title="Light"></i>
+    <i class="theme-switch fa-solid fa-moon fa-lg" data-mode="dark" title="Dark"></i>
+    <i class="theme-switch fa-solid fa-circle-half-stroke fa-lg" data-mode="auto" title="System Settings"></i>
+  </button>
+  <ul class="dropdown-menu dropdown-menu-end">
+    <li><button type="button" class="dropdown-item d-flex align-items-center theme-change-button" data-mode="auto"><i class="fa-solid fa-circle-half-stroke fa-lg me-1"></i>System Settings</button></li>
+    <li><button type="button" class="dropdown-item d-flex align-items-center theme-change-button" data-mode="light"><i class="fa-solid fa-sun fa-lg me-1"></i>Light</button></li>
+    <li><button type="button" class="dropdown-item d-flex align-items-center theme-change-button" data-mode="dark"><i class="fa-solid fa-moon fa-lg me-1"></i>Dark</button></li>
+  </ul>
+</div></div>
+      
+        <div class="navbar-item"><ul class="navbar-icon-links"
+    aria-label="Icon Links">
+        <li class="nav-item">
+          
+          
+          
+          
+          
+          
+          
+          
+          <a href="https://github.com/RosettaCommons/tmol" title="GitHub" class="nav-link pst-navbar-icon" rel="noopener" target="_blank" data-bs-toggle="tooltip" data-bs-placement="bottom"><i class="fa-brands fa-github fa-lg" aria-hidden="true"></i><span class="visually-hidden">GitHub</span></a>
+        </li>
+        <li class="nav-item">
+          
+          
+          
+          
+          
+          
+          
+          
+          <a href="https://arxiv.org/abs/2611.21857" title="Paper (arXiv)" class="nav-link pst-navbar-icon" rel="noopener" target="_blank" data-bs-toggle="tooltip" data-bs-placement="bottom"><i class="fa-solid fa-file-lines fa-lg" aria-hidden="true"></i><span class="visually-hidden">Paper (arXiv)</span></a>
+        </li>
+</ul></div>
+      
+    </div>
+    
+  </div>
+  
+  
+    <div class="navbar-persistent--mobile">
+
+<button type="button" class="btn search-button-field search-button__button pst-js-only" title="Search" aria-keyshortcuts="Control+K" data-bs-placement="bottom" data-bs-toggle="tooltip">
+ <i class="fa-solid fa-magnifying-glass"></i>
+ <span class="search-button__default-text">Search</span>
+ <span class="search-button__kbd-shortcut" aria-hidden="true"><kbd class="kbd-shortcut__modifier">Ctrl</kbd>+<kbd class="kbd-shortcut__modifier">K</kbd></span>
+</button>
+    </div>
+  
+
+  
+</div>
+
+    </header>
+  
+
+  <div class="bd-container">
+    <div class="bd-container__inner bd-page-width">
+      
+      
+      
+        
+      
+      <dialog id="pst-primary-sidebar-modal" tabindex="-1"></dialog>
+      <div id="pst-primary-sidebar" class="bd-sidebar-primary bd-sidebar hide-on-wide">
+        
+
+  
+  <div class="sidebar-header-items sidebar-primary__section">
+    
+    
+      <div class="sidebar-header-items__center">
+        
+          
+          
+            <div class="navbar-item">
+<nav>
+  <ul class="bd-navbar-elements navbar-nav">
+    
+<li class="nav-item ">
+  <a class="nav-link nav-internal" href="../../../../installation.html">
+    Installation
+  </a>
+</li>
+
+
+<li class="nav-item ">
+  <a class="nav-link nav-internal" href="../../../../quickstart.html">
+    Quickstart
+  </a>
+</li>
+
+
+<li class="nav-item ">
+  <a class="nav-link nav-internal" href="../../../../jax.html">
+    JAX frontend
+  </a>
+</li>
+
+
+<li class="nav-item ">
+  <a class="nav-link nav-internal" href="../../../../shared_core.html">
+    Shared core
+  </a>
+</li>
+
+
+<li class="nav-item ">
+  <a class="nav-link nav-internal" href="../../../../terminology.html">
+    Glossary
+  </a>
+</li>
+
+
+<li class="nav-item ">
+  <a class="nav-link nav-internal" href="../../../../examples_index.html">
+    Tutorials
+  </a>
+</li>
+
+
+<li class="nav-item ">
+  <a class="nav-link nav-internal" href="../../../../api_reference.html">
+    API reference
+  </a>
+</li>
+
+
+<li class="nav-item ">
+  <a class="nav-link nav-internal" href="../../../../contributor_guide.html">
+    Contributing
+  </a>
+</li>
+
+
+<li class="nav-item ">
+  <a class="nav-link nav-internal" href="../../../../release_notes/index.html">
+    Release notes
+  </a>
+</li>
+
+  </ul>
+</nav></div>
+          
+        
+      </div>
+    
+    
+    
+      <div class="sidebar-header-items__end">
+        
+          <div class="navbar-item">
+
+<div class="theme-switch-container dropdown pst-js-only" data-bs-toggle="tooltip" data-bs-placement="bottom" title="Color mode">
+  <button type="button" class="btn btn-sm nav-link pst-navbar-icon theme-switch-button dropdown-toggle" aria-label="Color mode" data-bs-toggle="dropdown">
+    <i class="theme-switch fa-solid fa-sun fa-lg" data-mode="light" title="Light"></i>
+    <i class="theme-switch fa-solid fa-moon fa-lg" data-mode="dark" title="Dark"></i>
+    <i class="theme-switch fa-solid fa-circle-half-stroke fa-lg" data-mode="auto" title="System Settings"></i>
+  </button>
+  <ul class="dropdown-menu dropdown-menu-end">
+    <li><button type="button" class="dropdown-item d-flex align-items-center theme-change-button" data-mode="auto"><i class="fa-solid fa-circle-half-stroke fa-lg me-1"></i>System Settings</button></li>
+    <li><button type="button" class="dropdown-item d-flex align-items-center theme-change-button" data-mode="light"><i class="fa-solid fa-sun fa-lg me-1"></i>Light</button></li>
+    <li><button type="button" class="dropdown-item d-flex align-items-center theme-change-button" data-mode="dark"><i class="fa-solid fa-moon fa-lg me-1"></i>Dark</button></li>
+  </ul>
+</div></div>
+        
+          <div class="navbar-item"><ul class="navbar-icon-links"
+    aria-label="Icon Links">
+        <li class="nav-item">
+          
+          
+          
+          
+          
+          
+          
+          
+          <a href="https://github.com/RosettaCommons/tmol" title="GitHub" class="nav-link pst-navbar-icon" rel="noopener" target="_blank" data-bs-toggle="tooltip" data-bs-placement="bottom"><i class="fa-brands fa-github fa-lg" aria-hidden="true"></i><span class="visually-hidden">GitHub</span></a>
+        </li>
+        <li class="nav-item">
+          
+          
+          
+          
+          
+          
+          
+          
+          <a href="https://arxiv.org/abs/2611.21857" title="Paper (arXiv)" class="nav-link pst-navbar-icon" rel="noopener" target="_blank" data-bs-toggle="tooltip" data-bs-placement="bottom"><i class="fa-solid fa-file-lines fa-lg" aria-hidden="true"></i><span class="visually-hidden">Paper (arXiv)</span></a>
+        </li>
+</ul></div>
+        
+      </div>
+    
+  </div>
+  
+  
+  <div class="sidebar-primary-items__end sidebar-primary__section">
+      <div class="sidebar-primary-item">
+<div id="ethical-ad-placement"
+      class="flat"
+      data-ea-publisher="readthedocs"
+      data-ea-type="readthedocs-sidebar"
+      data-ea-manual="true">
+</div></div>
+  </div>
+
+
+      </div>
+      
+      <main id="main-content" class="bd-main" role="main">
+        
+        
+          <div class="bd-content">
+            <div class="bd-article-container">
+              
+              <div class="bd-header-article d-print-none">
+<div class="header-article-items header-article__inner">
+  
+    <div class="header-article-items__start">
+      
+        <div class="header-article-item">
+
+<nav aria-label="Breadcrumb" class="d-print-none">
+  <ul class="bd-breadcrumbs">
+    
+    <li class="breadcrumb-item breadcrumb-home">
+      <a href="../../../../index.html" class="nav-link" aria-label="Home">
+        <i class="fa-solid fa-house"></i>
+      </a>
+    </li>
+    
+    <li class="breadcrumb-item"><a href="../../../index.html" class="nav-link">Module code</a></li>
+    
+    
+    <li class="breadcrumb-item"><a href="../../score.html" class="nav-link">tmol.score</a></li>
+    
+    <li class="breadcrumb-item active" aria-current="page"><span class="ellipsis">tmol.score.gridscore.scorer</span></li>
+  </ul>
+</nav>
+</div>
+      
+    </div>
+  
+  
+</div>
+</div>
+              
+              
+  
+              
+                
+<div id="searchbox"></div>
+                <article class="bd-article">
+                  
+  <h1>Source code for tmol.score.gridscore.scorer</h1><div class="highlight"><pre>
+<span></span><span class="sd">"""Scoring of ligand pose batches against a rigid receptor."""</span>
+
+<span class="kn">from</span><span class="w"> </span><span class="nn">__future__</span><span class="w"> </span><span class="kn">import</span> <span class="n">annotations</span>
+
+<span class="kn">from</span><span class="w"> </span><span class="nn">contextlib</span><span class="w"> </span><span class="kn">import</span> <span class="n">nullcontext</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">typing</span><span class="w"> </span><span class="kn">import</span> <span class="n">Sequence</span>
+
+<span class="kn">import</span><span class="w"> </span><span class="nn">torch</span>
+
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score</span><span class="w"> </span><span class="kn">import</span> <span class="n">ScoreFunction</span><span class="p">,</span> <span class="n">_mps_offload</span><span class="p">,</span> <span class="n">beta2016_score_function</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tmol.score._score_types</span><span class="w"> </span><span class="kn">import</span> <span class="n">ScoreType</span>
+
+<span class="kn">from</span><span class="w"> </span><span class="nn">._common</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
+    <span class="n">_AnalyticScore</span><span class="p">,</span>
+    <span class="n">_table_row_indices</span><span class="p">,</span>
+    <span class="n">validate_ligand_coords</span> <span class="k">as</span> <span class="n">_validate_ligand_coords</span><span class="p">,</span>
+<span class="p">)</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">.grid</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
+    <span class="n">GRID_LK_BALL_FADE</span><span class="p">,</span>
+    <span class="n">GRID_LK_BALL_WATER_DISTANCE</span><span class="p">,</span>
+    <span class="n">GRID_SCORE_TYPES</span><span class="p">,</span>
+    <span class="n">LK_BALL_SCORE_TYPES</span><span class="p">,</span>
+    <span class="n">LOW_PRECISION_GRID_DTYPES</span><span class="p">,</span>
+    <span class="n">OUT_OF_BOUNDS_PENALTY</span><span class="p">,</span>
+    <span class="n">GridSet</span><span class="p">,</span>
+    <span class="n">_BASE_GRID_NAMES</span><span class="p">,</span>
+    <span class="n">_score_weights</span><span class="p">,</span>
+    <span class="n">ixform_rep</span><span class="p">,</span>
+<span class="p">)</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">.live_hbond</span><span class="w"> </span><span class="kn">import</span> <span class="n">LiveHBondData</span><span class="p">,</span> <span class="n">_live_hbond_energy_op</span><span class="p">,</span> <span class="n">_live_hbond_op</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">.live_ligand_intra</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
+    <span class="n">LiveLigandIntraData</span><span class="p">,</span>
+    <span class="n">_evaluate_ligand_intra</span><span class="p">,</span>
+    <span class="n">_intra_scorer</span><span class="p">,</span>
+<span class="p">)</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">.live_lk_ball</span><span class="w"> </span><span class="kn">import</span> <span class="n">LiveLKBallData</span><span class="p">,</span> <span class="n">_live_lk_ball_energy_op</span><span class="p">,</span> <span class="n">_live_lk_ball_op</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">.potentials.compiled</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
+    <span class="n">grid_score_atoms</span><span class="p">,</span>
+    <span class="n">grid_score_atoms_energy</span><span class="p">,</span>
+    <span class="n">grid_score_atoms_energy_scaled</span><span class="p">,</span>
+    <span class="n">grid_score_atoms_scaled</span><span class="p">,</span>
+    <span class="n">grid_score_waters</span><span class="p">,</span>
+    <span class="n">grid_score_waters_energy</span><span class="p">,</span>
+    <span class="n">grid_score_waters_energy_packed</span><span class="p">,</span>
+    <span class="n">grid_score_waters_energy_scaled</span><span class="p">,</span>
+    <span class="n">grid_score_waters_packed</span><span class="p">,</span>
+    <span class="n">grid_score_waters_scaled</span><span class="p">,</span>
+    <span class="n">interpolate_with_derivatives</span><span class="p">,</span>
+    <span class="n">interpolate_with_derivatives_scaled</span><span class="p">,</span>
+<span class="p">)</span>
+
+<span class="n">_NULLCONTEXT</span> <span class="o">=</span> <span class="n">nullcontext</span><span class="p">()</span>
+<span class="n">_REP_WEIGHT_INDEX</span> <span class="o">=</span> <span class="n">GRID_SCORE_TYPES</span><span class="o">.</span><span class="n">index</span><span class="p">(</span><span class="n">ScoreType</span><span class="o">.</span><span class="n">fa_ljrep</span><span class="p">)</span>
+<span class="n">_ATOM_OPS</span> <span class="o">=</span> <span class="p">(</span><span class="n">grid_score_atoms_energy</span><span class="p">,</span> <span class="n">grid_score_atoms</span><span class="p">)</span>
+<span class="n">_SCALED_ATOM_OPS</span> <span class="o">=</span> <span class="p">(</span><span class="n">grid_score_atoms_energy_scaled</span><span class="p">,</span> <span class="n">grid_score_atoms_scaled</span><span class="p">)</span>
+<span class="n">_WATER_OPS</span> <span class="o">=</span> <span class="p">(</span><span class="n">grid_score_waters_energy</span><span class="p">,</span> <span class="n">grid_score_waters</span><span class="p">)</span>
+<span class="n">_SCALED_WATER_OPS</span> <span class="o">=</span> <span class="p">(</span><span class="n">grid_score_waters_energy_scaled</span><span class="p">,</span> <span class="n">grid_score_waters_scaled</span><span class="p">)</span>
+<span class="n">_PACKED_WATER_OPS</span> <span class="o">=</span> <span class="p">(</span><span class="n">grid_score_waters_energy_packed</span><span class="p">,</span> <span class="n">grid_score_waters_packed</span><span class="p">)</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_cpu_precision</span><span class="p">():</span>
+    <span class="k">if</span> <span class="n">torch</span><span class="o">.</span><span class="n">is_autocast_enabled</span><span class="p">(</span><span class="s2">"cpu"</span><span class="p">):</span>
+        <span class="k">return</span> <span class="n">torch</span><span class="o">.</span><span class="n">amp</span><span class="o">.</span><span class="n">autocast</span><span class="p">(</span><span class="s2">"cpu"</span><span class="p">,</span> <span class="n">enabled</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span>
+    <span class="k">return</span> <span class="n">_NULLCONTEXT</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_copy_or_clone</span><span class="p">(</span><span class="n">buf</span><span class="p">,</span> <span class="n">src</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">clone</span><span class="o">=</span><span class="kc">True</span><span class="p">):</span>
+    <span class="k">if</span> <span class="n">buf</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="n">buf</span><span class="o">.</span><span class="n">shape</span> <span class="o">==</span> <span class="n">src</span><span class="o">.</span><span class="n">shape</span><span class="p">:</span>
+        <span class="k">return</span> <span class="n">buf</span><span class="o">.</span><span class="n">copy_</span><span class="p">(</span><span class="n">src</span><span class="p">)</span>
+    <span class="k">return</span> <span class="p">(</span>
+        <span class="n">src</span><span class="o">.</span><span class="n">clone</span><span class="p">(</span><span class="n">memory_format</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">contiguous_format</span><span class="p">)</span> <span class="k">if</span> <span class="n">clone</span> <span class="k">else</span> <span class="n">src</span><span class="o">.</span><span class="n">contiguous</span><span class="p">()</span>
+    <span class="p">)</span>
+
+
+<span class="k">class</span><span class="w"> </span><span class="nc">_Interpolation</span><span class="p">(</span><span class="n">torch</span><span class="o">.</span><span class="n">autograd</span><span class="o">.</span><span class="n">Function</span><span class="p">):</span>
+    <span class="nd">@staticmethod</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">forward</span><span class="p">(</span><span class="n">ctx</span><span class="p">,</span> <span class="n">coeffs</span><span class="p">,</span> <span class="n">indices</span><span class="p">,</span> <span class="n">grid_indices</span><span class="p">):</span>
+        <span class="n">args</span> <span class="o">=</span> <span class="p">(</span><span class="n">coeffs</span><span class="o">.</span><span class="n">contiguous</span><span class="p">(),</span> <span class="n">indices</span><span class="o">.</span><span class="n">contiguous</span><span class="p">(),</span> <span class="n">grid_indices</span><span class="o">.</span><span class="n">contiguous</span><span class="p">())</span>
+        <span class="n">vals</span><span class="p">,</span> <span class="n">d</span><span class="p">,</span> <span class="n">pens</span><span class="p">,</span> <span class="n">pd</span> <span class="o">=</span> <span class="n">interpolate_with_derivatives</span><span class="p">(</span><span class="o">*</span><span class="n">args</span><span class="p">,</span> <span class="n">OUT_OF_BOUNDS_PENALTY</span><span class="p">)</span>
+        <span class="n">ctx</span><span class="o">.</span><span class="n">save_for_backward</span><span class="p">(</span><span class="n">d</span><span class="p">,</span> <span class="n">pd</span><span class="p">)</span>
+        <span class="k">return</span> <span class="n">vals</span><span class="p">,</span> <span class="n">pens</span>
+
+    <span class="nd">@staticmethod</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">backward</span><span class="p">(</span><span class="n">ctx</span><span class="p">,</span> <span class="n">grad_values</span><span class="p">,</span> <span class="n">grad_penalties</span><span class="p">):</span>
+        <span class="n">d</span><span class="p">,</span> <span class="n">pd</span> <span class="o">=</span> <span class="n">ctx</span><span class="o">.</span><span class="n">saved_tensors</span>
+        <span class="n">g</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">zeros_like</span><span class="p">(</span><span class="n">d</span><span class="p">)</span>
+        <span class="k">for</span> <span class="n">dv</span><span class="p">,</span> <span class="n">gv</span> <span class="ow">in</span> <span class="p">((</span><span class="n">d</span><span class="p">,</span> <span class="n">grad_values</span><span class="p">),</span> <span class="p">(</span><span class="n">pd</span><span class="p">,</span> <span class="n">grad_penalties</span><span class="p">)):</span>
+            <span class="k">if</span> <span class="n">gv</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+                <span class="n">g</span><span class="o">.</span><span class="n">add_</span><span class="p">(</span><span class="n">dv</span> <span class="o">*</span> <span class="n">gv</span><span class="p">[:,</span> <span class="kc">None</span><span class="p">])</span>
+        <span class="k">return</span> <span class="kc">None</span><span class="p">,</span> <span class="n">g</span><span class="p">,</span> <span class="kc">None</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">interpolate_grid</span><span class="p">(</span>
+    <span class="n">coefficients</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span>
+    <span class="n">indices</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span>
+    <span class="n">grid_indices</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span>
+    <span class="n">penalty</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span><span class="p">,</span>
+<span class="p">):</span>
+<span class="w">    </span><span class="sd">"""Boundary-clamped tricubic B-spline values at zero-based ``indices``."""</span>
+    <span class="n">vals</span><span class="p">,</span> <span class="n">pens</span> <span class="o">=</span> <span class="n">_Interpolation</span><span class="o">.</span><span class="n">apply</span><span class="p">(</span><span class="n">coefficients</span><span class="p">,</span> <span class="n">indices</span><span class="p">,</span> <span class="n">grid_indices</span><span class="p">)</span>
+    <span class="k">return</span> <span class="p">(</span><span class="n">vals</span><span class="p">,</span> <span class="n">pens</span><span class="p">)</span> <span class="k">if</span> <span class="n">penalty</span> <span class="k">else</span> <span class="n">vals</span>
+
+
+<div class="viewcode-block" id="GridScorer">
+<a class="viewcode-back" href="../../../../api/score.html#tmol.score.gridscore.GridScorer">[docs]</a>
+<span class="k">class</span><span class="w"> </span><span class="nc">GridScorer</span><span class="p">:</span>
+<span class="w">    </span><span class="sd">"""Energy and analytic Cartesian gradient of ligand pose batches."""</span>
+
+    <span class="nd">@torch</span><span class="o">.</span><span class="n">inference_mode</span><span class="p">(</span><span class="kc">False</span><span class="p">)</span>
+    <span class="nd">@torch</span><span class="o">.</span><span class="n">no_grad</span><span class="p">()</span>
+    <span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span>
+        <span class="bp">self</span><span class="p">,</span>
+        <span class="n">grids</span><span class="p">:</span> <span class="n">GridSet</span><span class="p">,</span>
+        <span class="n">ligand_atom_types</span><span class="p">:</span> <span class="n">Sequence</span><span class="p">[</span><span class="nb">str</span><span class="p">],</span>
+        <span class="n">ligand_charges</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span>
+        <span class="o">*</span><span class="p">,</span>
+        <span class="n">score_function</span><span class="p">:</span> <span class="n">ScoreFunction</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+        <span class="n">live_hbond</span><span class="p">:</span> <span class="n">LiveHBondData</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+        <span class="n">live_lk_ball</span><span class="p">:</span> <span class="n">LiveLKBallData</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+        <span class="n">live_ligand_intra</span><span class="p">:</span> <span class="n">LiveLigandIntraData</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+        <span class="n">grid_atoms</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+        <span class="n">grid_dtype</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">dtype</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+        <span class="n">lk_ball_grid</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span><span class="p">,</span>
+        <span class="n">dtype</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">dtype</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+        <span class="n">device</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span> <span class="o">|</span> <span class="nb">str</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+    <span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="n">dev</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">empty</span><span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">)</span><span class="o">.</span><span class="n">device</span>
+        <span class="n">dt</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">get_default_dtype</span><span class="p">()</span> <span class="k">if</span> <span class="n">dtype</span> <span class="ow">is</span> <span class="kc">None</span> <span class="k">else</span> <span class="n">dtype</span>
+        <span class="n">g</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">grids</span> <span class="o">=</span> <span class="n">grids</span><span class="o">.</span><span class="n">on</span><span class="p">(</span><span class="n">device</span><span class="o">=</span><span class="n">dev</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">dt</span><span class="p">,</span> <span class="n">grid_dtype</span><span class="o">=</span><span class="n">grid_dtype</span><span class="p">)</span>
+        <span class="n">gdt</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">grid_dtype</span> <span class="o">=</span> <span class="n">g</span><span class="o">.</span><span class="n">fa_atr_coeffs</span><span class="o">.</span><span class="n">dtype</span>
+        <span class="n">f32</span> <span class="o">=</span> <span class="n">dt</span> <span class="o">==</span> <span class="n">torch</span><span class="o">.</span><span class="n">float32</span>
+        <span class="c1"># Unscaled native kernels contract in coefficient dtype; CPU float32 may request float64 grids.</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_double_grid</span> <span class="o">=</span> <span class="n">dev</span><span class="o">.</span><span class="n">type</span> <span class="o">==</span> <span class="s2">"cpu"</span> <span class="ow">and</span> <span class="n">f32</span> <span class="ow">and</span> <span class="n">gdt</span> <span class="o">==</span> <span class="n">torch</span><span class="o">.</span><span class="n">float64</span>
+        <span class="k">if</span> <span class="ow">not</span> <span class="bp">self</span><span class="o">.</span><span class="n">_double_grid</span> <span class="ow">and</span> <span class="n">gdt</span> <span class="ow">not</span> <span class="ow">in</span> <span class="p">(</span><span class="o">*</span><span class="n">LOW_PRECISION_GRID_DTYPES</span><span class="p">,</span> <span class="n">dt</span><span class="p">):</span>
+            <span class="n">msg</span> <span class="o">=</span> <span class="sa">f</span><span class="s2">"grid_dtype=</span><span class="si">{</span><span class="n">gdt</span><span class="si">}</span><span class="s2"> must match compute dtype </span><span class="si">{</span><span class="n">dt</span><span class="si">}</span><span class="s2"> for unscaled float32/float64 coefficients"</span>
+            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="n">msg</span><span class="p">)</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_empty_scale</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">empty</span><span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">float32</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">dev</span><span class="p">)</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">live_hbond</span> <span class="o">=</span> <span class="n">live_hbond</span> <span class="ow">and</span> <span class="n">live_hbond</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">dev</span><span class="p">,</span> <span class="n">dt</span><span class="p">)</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">live_lk_ball</span> <span class="o">=</span> <span class="n">live_lk_ball</span> <span class="ow">and</span> <span class="n">live_lk_ball</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">dev</span><span class="p">,</span> <span class="n">dt</span><span class="p">)</span>
+        <span class="n">li</span> <span class="o">=</span> <span class="n">live_ligand_intra</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">live_ligand_intra</span> <span class="o">=</span> <span class="n">li</span> <span class="ow">and</span> <span class="n">li</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">dev</span><span class="p">,</span> <span class="n">dt</span><span class="p">,</span> <span class="n">score_function</span><span class="o">=</span><span class="n">score_function</span><span class="p">)</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">lk_ball_grid</span> <span class="o">=</span> <span class="n">lk_ball_grid</span>
+        <span class="k">if</span> <span class="n">lk_ball_grid</span> <span class="ow">and</span> <span class="bp">self</span><span class="o">.</span><span class="n">live_lk_ball</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"gridded LK-ball requires the ligand water topology"</span><span class="p">)</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_grid_atoms</span> <span class="o">=</span> <span class="n">ga</span> <span class="o">=</span> <span class="kc">None</span> <span class="k">if</span> <span class="n">grid_atoms</span> <span class="ow">is</span> <span class="kc">None</span> <span class="k">else</span> <span class="n">grid_atoms</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">dev</span><span class="p">)</span>
+        <span class="n">to_grid</span> <span class="o">=</span> <span class="n">grids</span><span class="o">.</span><span class="n">atom_type_to_grid</span>
+        <span class="k">if</span> <span class="nb">any</span><span class="p">(</span><span class="n">n</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">to_grid</span> <span class="k">for</span> <span class="n">n</span> <span class="ow">in</span> <span class="n">ligand_atom_types</span><span class="p">):</span>
+            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"ligand atom types are absent from the grid"</span><span class="p">)</span>
+        <span class="n">gi</span> <span class="o">=</span> <span class="p">[</span><span class="n">to_grid</span><span class="p">[</span><span class="n">n</span><span class="p">]</span> <span class="k">for</span> <span class="n">n</span> <span class="ow">in</span> <span class="n">ligand_atom_types</span><span class="p">]</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_grid_index</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">tensor</span><span class="p">(</span><span class="n">gi</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">int64</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">dev</span><span class="p">)</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_charges</span> <span class="o">=</span> <span class="n">ligand_charges</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">device</span><span class="o">=</span><span class="n">dev</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">dt</span><span class="p">)</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_intra_packing</span> <span class="o">=</span> <span class="kc">None</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_grid_atom_index</span> <span class="o">=</span> <span class="p">(</span>
+            <span class="n">torch</span><span class="o">.</span><span class="n">arange</span><span class="p">(</span><span class="nb">len</span><span class="p">(</span><span class="n">ligand_atom_types</span><span class="p">),</span> <span class="n">device</span><span class="o">=</span><span class="n">dev</span><span class="p">)</span> <span class="k">if</span> <span class="n">ga</span> <span class="ow">is</span> <span class="kc">None</span> <span class="k">else</span> <span class="n">ga</span>
+        <span class="p">)</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_empty_lk_coeffs</span> <span class="o">=</span> <span class="n">g</span><span class="o">.</span><span class="n">fa_atr_coeffs</span><span class="o">.</span><span class="n">new_empty</span><span class="p">((</span><span class="mi">0</span><span class="p">,</span> <span class="o">*</span><span class="n">g</span><span class="o">.</span><span class="n">geometry</span><span class="o">.</span><span class="n">dims</span><span class="p">))</span>
+        <span class="n">sfxn</span> <span class="o">=</span> <span class="n">score_function</span> <span class="ow">or</span> <span class="n">beta2016_score_function</span><span class="p">(</span><span class="n">device</span><span class="o">=</span><span class="n">dev</span><span class="p">)</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_weights</span> <span class="o">=</span> <span class="n">_score_weights</span><span class="p">(</span><span class="n">sfxn</span><span class="p">,</span> <span class="n">GRID_SCORE_TYPES</span><span class="p">,</span> <span class="n">dev</span><span class="p">,</span> <span class="n">dt</span><span class="p">)</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_base_weights</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_weights</span><span class="o">.</span><span class="n">clone</span><span class="p">()</span>
+        <span class="n">hb_w</span> <span class="o">=</span> <span class="n">_score_weights</span><span class="p">(</span><span class="n">sfxn</span><span class="p">,</span> <span class="p">(</span><span class="n">ScoreType</span><span class="o">.</span><span class="n">hbond</span><span class="p">,),</span> <span class="n">dev</span><span class="p">,</span> <span class="n">dt</span><span class="p">)[</span><span class="mi">0</span><span class="p">]</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_hbond_weight</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">_hbond_weight_scalar</span> <span class="o">=</span> <span class="n">hb_w</span><span class="p">,</span> <span class="nb">float</span><span class="p">(</span><span class="n">hb_w</span><span class="p">)</span>
+        <span class="n">lkw</span> <span class="o">=</span> <span class="n">_score_weights</span><span class="p">(</span><span class="n">sfxn</span><span class="p">,</span> <span class="n">LK_BALL_SCORE_TYPES</span><span class="p">,</span> <span class="n">dev</span><span class="p">,</span> <span class="n">dt</span><span class="p">)</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_lk_ball_weights</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">_lk_ball_weights_114</span> <span class="o">=</span> <span class="n">lkw</span><span class="p">,</span> <span class="n">lkw</span><span class="o">.</span><span class="n">view</span><span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="mi">1</span><span class="p">,</span> <span class="mi">4</span><span class="p">)</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_grid_slot_of</span> <span class="o">=</span> <span class="kc">None</span>
+        <span class="k">if</span> <span class="n">lk_ball_grid</span><span class="p">:</span>
+            <span class="n">gw</span> <span class="o">=</span> <span class="n">g</span><span class="o">.</span><span class="n">lk_ball_weights</span>
+            <span class="k">if</span> <span class="p">(</span><span class="n">g</span><span class="o">.</span><span class="n">lk_ball_enabled</span> <span class="ow">or</span> <span class="n">g</span><span class="o">.</span><span class="n">lk_bridge_enabled</span><span class="p">)</span> <span class="ow">and</span> <span class="n">gw</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+                <span class="n">msg</span> <span class="o">=</span> <span class="s2">"Rebuild the LK-ball grid: its construction weights are missing"</span>
+                <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="n">msg</span><span class="p">)</span>
+            <span class="k">if</span> <span class="n">gw</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="ow">not</span> <span class="n">torch</span><span class="o">.</span><span class="n">allclose</span><span class="p">(</span><span class="n">gw</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">dev</span><span class="p">,</span> <span class="n">dt</span><span class="p">),</span> <span class="n">lkw</span><span class="p">):</span>
+                <span class="n">msg</span> <span class="o">=</span> <span class="s2">"lk_ball weights must match those used in grid construction"</span>
+                <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="n">msg</span><span class="p">)</span>
+            <span class="n">gai</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_grid_atom_index</span>
+            <span class="n">slot</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_grid_index</span><span class="o">.</span><span class="n">new_full</span><span class="p">((</span><span class="bp">self</span><span class="o">.</span><span class="n">live_lk_ball</span><span class="o">.</span><span class="n">n_ligand_atoms</span><span class="p">,),</span> <span class="o">-</span><span class="mi">1</span><span class="p">)</span>
+            <span class="n">slot</span><span class="p">[</span><span class="n">gai</span><span class="p">]</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">arange</span><span class="p">(</span><span class="n">gai</span><span class="o">.</span><span class="n">numel</span><span class="p">(),</span> <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">int64</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">dev</span><span class="p">)</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_grid_slot_of</span> <span class="o">=</span> <span class="n">slot</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_type_table</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_grid_index</span><span class="p">[</span><span class="kc">None</span><span class="p">]</span><span class="o">.</span><span class="n">clone</span><span class="p">()</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_charge_table</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_charges</span><span class="p">[</span><span class="kc">None</span><span class="p">]</span><span class="o">.</span><span class="n">clone</span><span class="p">()</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_polar_type_table</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_lk_tables</span> <span class="o">=</span> <span class="kc">None</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_refresh_polar_tables</span><span class="p">()</span>
+
+        <span class="k">def</span><span class="w"> </span><span class="nf">scales</span><span class="p">(</span><span class="o">*</span><span class="n">vals</span><span class="p">):</span>
+            <span class="k">if</span> <span class="ow">not</span> <span class="n">g</span><span class="o">.</span><span class="n">has_coeff_scales</span><span class="p">:</span>
+                <span class="k">return</span> <span class="p">()</span>
+            <span class="k">return</span> <span class="nb">tuple</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_empty_scale</span> <span class="k">if</span> <span class="n">t</span> <span class="ow">is</span> <span class="kc">None</span> <span class="k">else</span> <span class="n">t</span> <span class="k">for</span> <span class="n">t</span> <span class="ow">in</span> <span class="n">vals</span><span class="p">)</span>
+
+        <span class="n">lk_sc</span> <span class="o">=</span> <span class="n">g</span><span class="o">.</span><span class="n">lk_ball_scales</span> <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_lk_heavy_coeffs</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span> <span class="k">else</span> <span class="kc">None</span>
+        <span class="n">base_sc</span> <span class="o">=</span> <span class="p">(</span><span class="nb">getattr</span><span class="p">(</span><span class="n">g</span><span class="p">,</span> <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">n</span><span class="si">}</span><span class="s2">_scales"</span><span class="p">)</span> <span class="k">for</span> <span class="n">n</span> <span class="ow">in</span> <span class="n">_BASE_GRID_NAMES</span><span class="p">)</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_atom_scales</span> <span class="o">=</span> <span class="n">scales</span><span class="p">(</span><span class="o">*</span><span class="n">base_sc</span><span class="p">,</span> <span class="n">lk_sc</span><span class="p">)</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_water_scales</span> <span class="o">=</span> <span class="n">scales</span><span class="p">(</span><span class="n">g</span><span class="o">.</span><span class="n">lk_ball_water_scales</span><span class="p">,</span> <span class="n">g</span><span class="o">.</span><span class="n">lk_bridge_scales</span><span class="p">)</span>
+        <span class="n">f32_g</span><span class="p">,</span> <span class="n">is_cuda</span> <span class="o">=</span> <span class="n">f32</span> <span class="ow">and</span> <span class="n">gdt</span> <span class="o">==</span> <span class="n">torch</span><span class="o">.</span><span class="n">float32</span><span class="p">,</span> <span class="n">dev</span><span class="o">.</span><span class="n">type</span> <span class="o">==</span> <span class="s2">"cuda"</span>
+        <span class="n">can_w</span> <span class="o">=</span> <span class="n">g</span><span class="o">.</span><span class="n">lk_bridge_enabled</span> <span class="ow">and</span> <span class="ow">not</span> <span class="bp">self</span><span class="o">.</span><span class="n">_water_scales</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_can_pack_waters</span> <span class="o">=</span> <span class="n">can_w</span> <span class="ow">and</span> <span class="n">f32_g</span> <span class="ow">and</span> <span class="n">is_cuda</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_device_index</span> <span class="o">=</span> <span class="n">dev</span><span class="o">.</span><span class="n">index</span> <span class="k">if</span> <span class="n">is_cuda</span> <span class="k">else</span> <span class="kc">None</span>
+        <span class="n">mps_ok</span> <span class="o">=</span> <span class="n">dev</span><span class="o">.</span><span class="n">type</span> <span class="o">==</span> <span class="s2">"cpu"</span> <span class="ow">and</span> <span class="n">f32_g</span> <span class="ow">and</span> <span class="ow">not</span> <span class="bp">self</span><span class="o">.</span><span class="n">_atom_scales</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_mps</span> <span class="o">=</span> <span class="p">{}</span> <span class="k">if</span> <span class="n">mps_ok</span> <span class="ow">and</span> <span class="n">_mps_offload</span><span class="o">.</span><span class="n">mps_offload_enabled</span><span class="p">()</span> <span class="k">else</span> <span class="kc">None</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_water_pair_cache</span> <span class="o">=</span> <span class="kc">None</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">_packed_waters</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
+        <span class="k">if</span> <span class="ow">not</span> <span class="bp">self</span><span class="o">.</span><span class="n">_can_pack_waters</span> <span class="ow">or</span> <span class="n">torch</span><span class="o">.</span><span class="n">compiler</span><span class="o">.</span><span class="n">is_compiling</span><span class="p">():</span>
+            <span class="k">return</span> <span class="kc">None</span>
+        <span class="k">if</span> <span class="p">(</span>
+            <span class="n">torch</span><span class="o">.</span><span class="n">is_inference_mode_enabled</span><span class="p">()</span>
+            <span class="ow">or</span> <span class="n">torch</span><span class="o">.</span><span class="n">cuda</span><span class="o">.</span><span class="n">is_current_stream_capturing</span><span class="p">()</span>
+        <span class="p">):</span>
+            <span class="k">return</span> <span class="kc">None</span>
+        <span class="n">w</span><span class="p">,</span> <span class="n">b</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">grids</span><span class="o">.</span><span class="n">lk_ball_water_coeffs</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">grids</span><span class="o">.</span><span class="n">lk_bridge_coeffs</span>
+        <span class="k">if</span> <span class="n">w</span><span class="o">.</span><span class="n">numel</span><span class="p">()</span> <span class="o">*</span> <span class="mi">8</span> <span class="o">&gt;</span> <span class="mi">256</span> <span class="o">*</span> <span class="mi">1024</span><span class="o">**</span><span class="mi">2</span> <span class="ow">or</span> <span class="n">w</span><span class="o">.</span><span class="n">is_inference</span><span class="p">()</span> <span class="ow">or</span> <span class="n">b</span><span class="o">.</span><span class="n">is_inference</span><span class="p">():</span>
+            <span class="k">return</span> <span class="kc">None</span>
+        <span class="n">stream</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">_C</span><span class="o">.</span><span class="n">_cuda_getCurrentRawStream</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_device_index</span><span class="p">)</span>
+        <span class="n">key</span> <span class="o">=</span> <span class="p">(</span>
+            <span class="n">stream</span><span class="p">,</span>
+            <span class="o">*</span><span class="p">((</span><span class="nb">id</span><span class="p">(</span><span class="n">t</span><span class="p">),</span> <span class="n">t</span><span class="o">.</span><span class="n">data_ptr</span><span class="p">(),</span> <span class="n">t</span><span class="o">.</span><span class="n">_version</span><span class="p">,</span> <span class="n">t</span><span class="o">.</span><span class="n">shape</span><span class="p">,</span> <span class="n">t</span><span class="o">.</span><span class="n">stride</span><span class="p">())</span> <span class="k">for</span> <span class="n">t</span> <span class="ow">in</span> <span class="p">(</span><span class="n">w</span><span class="p">,</span> <span class="n">b</span><span class="p">)),</span>
+        <span class="p">)</span>
+        <span class="n">c</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_water_pair_cache</span>
+        <span class="k">if</span> <span class="n">c</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="n">c</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span> <span class="o">==</span> <span class="n">key</span> <span class="ow">and</span> <span class="n">c</span><span class="p">[</span><span class="mi">2</span><span class="p">]</span> <span class="ow">is</span> <span class="n">w</span> <span class="ow">and</span> <span class="n">c</span><span class="p">[</span><span class="mi">3</span><span class="p">]</span> <span class="ow">is</span> <span class="n">b</span><span class="p">:</span>
+            <span class="k">return</span> <span class="n">c</span><span class="p">[</span><span class="mi">1</span><span class="p">]</span>
+        <span class="n">ok</span> <span class="o">=</span> <span class="n">w</span><span class="o">.</span><span class="n">shape</span> <span class="o">==</span> <span class="n">b</span><span class="o">.</span><span class="n">shape</span> <span class="ow">and</span> <span class="n">w</span><span class="o">.</span><span class="n">ndim</span> <span class="o">==</span> <span class="mi">4</span> <span class="ow">and</span> <span class="n">w</span><span class="o">.</span><span class="n">dtype</span> <span class="o">==</span> <span class="n">b</span><span class="o">.</span><span class="n">dtype</span> <span class="o">==</span> <span class="n">torch</span><span class="o">.</span><span class="n">float32</span>
+        <span class="n">dev</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">device</span>
+        <span class="n">same</span> <span class="o">=</span> <span class="n">w</span><span class="o">.</span><span class="n">is_contiguous</span><span class="p">()</span> <span class="ow">and</span> <span class="n">b</span><span class="o">.</span><span class="n">is_contiguous</span><span class="p">()</span> <span class="ow">and</span> <span class="n">w</span><span class="o">.</span><span class="n">device</span> <span class="o">==</span> <span class="n">b</span><span class="o">.</span><span class="n">device</span> <span class="o">==</span> <span class="n">dev</span>
+        <span class="k">if</span> <span class="ow">not</span> <span class="p">(</span><span class="n">ok</span> <span class="ow">and</span> <span class="n">same</span><span class="p">):</span>
+            <span class="n">msg</span> <span class="o">=</span> <span class="s2">"water and bridge must be matching contiguous 4D float32 grids on the scoring device"</span>
+            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="n">msg</span><span class="p">)</span>
+        <span class="n">packed</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">stack</span><span class="p">((</span><span class="n">w</span><span class="p">,</span> <span class="n">b</span><span class="p">),</span> <span class="n">dim</span><span class="o">=-</span><span class="mi">1</span><span class="p">)</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_water_pair_cache</span> <span class="o">=</span> <span class="p">(</span><span class="n">key</span><span class="p">,</span> <span class="n">packed</span><span class="p">,</span> <span class="n">w</span><span class="p">,</span> <span class="n">b</span><span class="p">)</span>
+        <span class="k">return</span> <span class="n">packed</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">_refresh_polar_tables</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
+        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_grid_slot_of</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_has_grid_waters</span> <span class="o">=</span> <span class="kc">False</span>
+            <span class="k">return</span>
+        <span class="n">data</span><span class="p">,</span> <span class="n">rows</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">live_lk_ball</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">_type_table</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span>
+        <span class="n">tables</span> <span class="o">=</span> <span class="nb">tuple</span><span class="p">(</span><span class="nb">getattr</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">n</span><span class="p">)</span> <span class="k">for</span> <span class="n">n</span> <span class="ow">in</span> <span class="n">data</span><span class="o">.</span><span class="n">_water_fields</span><span class="p">)</span>
+        <span class="n">lk_rows</span><span class="p">,</span> <span class="n">tt</span> <span class="o">=</span> <span class="n">tables</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">],</span> <span class="bp">self</span><span class="o">.</span><span class="n">_type_table</span>
+        <span class="k">if</span> <span class="n">rows</span> <span class="o">==</span> <span class="mi">1</span> <span class="ow">and</span> <span class="n">lk_rows</span> <span class="o">&gt;</span> <span class="mi">1</span><span class="p">:</span>
+            <span class="n">tt</span> <span class="o">=</span> <span class="n">tt</span><span class="o">.</span><span class="n">expand</span><span class="p">(</span><span class="n">lk_rows</span><span class="p">,</span> <span class="o">-</span><span class="mi">1</span><span class="p">)</span>
+        <span class="k">elif</span> <span class="n">rows</span> <span class="o">%</span> <span class="n">lk_rows</span><span class="p">:</span>
+            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"LK-ball tables and grid tables disagree on rows"</span><span class="p">)</span>
+        <span class="k">elif</span> <span class="n">rows</span> <span class="o">!=</span> <span class="n">lk_rows</span><span class="p">:</span>
+            <span class="n">sp</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">arange</span><span class="p">(</span><span class="n">rows</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">device</span><span class="p">)</span> <span class="o">%</span> <span class="n">lk_rows</span>
+            <span class="n">tables</span> <span class="o">=</span> <span class="nb">tuple</span><span class="p">(</span><span class="n">t</span><span class="p">[</span><span class="n">sp</span><span class="p">]</span> <span class="k">for</span> <span class="n">t</span> <span class="ow">in</span> <span class="n">tables</span><span class="p">)</span>
+        <span class="n">pol</span> <span class="o">=</span> <span class="n">tables</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span>
+        <span class="n">pos</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_grid_slot_of</span><span class="p">[</span><span class="n">pol</span><span class="o">.</span><span class="n">clamp</span><span class="p">(</span><span class="nb">min</span><span class="o">=</span><span class="mi">0</span><span class="p">)]</span>
+        <span class="n">valid</span> <span class="o">=</span> <span class="p">(</span><span class="n">pol</span> <span class="o">&gt;=</span> <span class="mi">0</span><span class="p">)</span> <span class="o">&amp;</span> <span class="p">(</span><span class="n">pos</span> <span class="o">&gt;=</span> <span class="mi">0</span><span class="p">)</span>
+        <span class="n">types</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">where</span><span class="p">(</span><span class="n">valid</span><span class="p">,</span> <span class="n">tt</span><span class="o">.</span><span class="n">gather</span><span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="n">pos</span><span class="o">.</span><span class="n">clamp</span><span class="p">(</span><span class="nb">min</span><span class="o">=</span><span class="mi">0</span><span class="p">)),</span> <span class="n">tt</span><span class="o">.</span><span class="n">new_full</span><span class="p">((),</span> <span class="o">-</span><span class="mi">1</span><span class="p">))</span>
+        <span class="n">pt</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_polar_type_table</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_polar_type_table</span> <span class="o">=</span> <span class="n">_copy_or_clone</span><span class="p">(</span><span class="n">pt</span><span class="p">,</span> <span class="n">types</span><span class="p">,</span> <span class="n">clone</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span>
+        <span class="n">prev</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_lk_tables</span> <span class="ow">or</span> <span class="p">(</span><span class="kc">None</span><span class="p">,)</span> <span class="o">*</span> <span class="nb">len</span><span class="p">(</span><span class="n">tables</span><span class="p">)</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_lk_tables</span> <span class="o">=</span> <span class="nb">tuple</span><span class="p">(</span><span class="n">_copy_or_clone</span><span class="p">(</span><span class="n">b</span><span class="p">,</span> <span class="n">t</span><span class="p">)</span> <span class="k">for</span> <span class="n">b</span><span class="p">,</span> <span class="n">t</span> <span class="ow">in</span> <span class="nb">zip</span><span class="p">(</span><span class="n">prev</span><span class="p">,</span> <span class="n">tables</span><span class="p">))</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_has_grid_waters</span> <span class="o">=</span> <span class="nb">bool</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_lk_heavy_coeffs</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span> <span class="ow">and</span> <span class="n">types</span><span class="o">.</span><span class="n">numel</span><span class="p">())</span>
+
+    <span class="nd">@property</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">_lk_heavy_coeffs</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">:</span>
+        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">lk_ball_grid</span> <span class="ow">and</span> <span class="bp">self</span><span class="o">.</span><span class="n">grids</span><span class="o">.</span><span class="n">lk_ball_enabled</span><span class="p">:</span>
+            <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">grids</span><span class="o">.</span><span class="n">lk_ball_coeffs</span>
+        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_empty_lk_coeffs</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">_mps_copy</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">slot</span><span class="p">:</span> <span class="nb">int</span><span class="p">,</span> <span class="n">src</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">:</span>
+        <span class="n">c</span><span class="p">,</span> <span class="n">ver</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_mps</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">slot</span><span class="p">),</span> <span class="kc">None</span> <span class="k">if</span> <span class="n">src</span><span class="o">.</span><span class="n">is_inference</span><span class="p">()</span> <span class="k">else</span> <span class="n">src</span><span class="o">.</span><span class="n">_version</span>
+        <span class="k">if</span> <span class="n">c</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="n">c</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span> <span class="ow">is</span> <span class="n">src</span> <span class="ow">and</span> <span class="n">ver</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="n">c</span><span class="p">[</span><span class="mi">1</span><span class="p">]</span> <span class="o">==</span> <span class="n">ver</span><span class="p">:</span>
+            <span class="k">return</span> <span class="n">c</span><span class="p">[</span><span class="mi">2</span><span class="p">]</span>
+        <span class="n">dt</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">int64</span> <span class="k">if</span> <span class="n">slot</span> <span class="o">&lt;</span> <span class="mi">2</span> <span class="k">else</span> <span class="n">torch</span><span class="o">.</span><span class="n">float32</span>
+        <span class="k">if</span> <span class="n">src</span><span class="o">.</span><span class="n">dtype</span> <span class="o">!=</span> <span class="n">dt</span> <span class="ow">or</span> <span class="n">src</span><span class="o">.</span><span class="n">device</span><span class="o">.</span><span class="n">type</span> <span class="o">!=</span> <span class="s2">"cpu"</span><span class="p">:</span>
+            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="sa">f</span><span class="s2">"grid offload input </span><span class="si">{</span><span class="n">slot</span><span class="si">}</span><span class="s2"> must be CPU </span><span class="si">{</span><span class="n">dt</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
+        <span class="k">with</span> <span class="n">torch</span><span class="o">.</span><span class="n">inference_mode</span><span class="p">(</span><span class="kc">False</span><span class="p">):</span>
+            <span class="n">copy</span> <span class="o">=</span> <span class="n">src</span><span class="o">.</span><span class="n">detach</span><span class="p">()</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="s2">"mps"</span><span class="p">)</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_mps</span><span class="p">[</span><span class="n">slot</span><span class="p">]</span> <span class="o">=</span> <span class="p">(</span><span class="n">src</span><span class="p">,</span> <span class="n">ver</span><span class="p">,</span> <span class="n">copy</span><span class="p">)</span>
+        <span class="k">return</span> <span class="n">copy</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">_atom_args</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
+        <span class="n">g</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">grids</span>
+        <span class="n">q</span><span class="p">,</span> <span class="n">orig</span><span class="p">,</span> <span class="n">w</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_charge_table</span><span class="p">,</span> <span class="n">g</span><span class="o">.</span><span class="n">geometry</span><span class="o">.</span><span class="n">origin</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">_weights</span>
+        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_double_grid</span><span class="p">:</span>
+            <span class="n">q</span><span class="p">,</span> <span class="n">orig</span><span class="p">,</span> <span class="n">w</span> <span class="o">=</span> <span class="n">q</span><span class="o">.</span><span class="n">double</span><span class="p">(),</span> <span class="n">orig</span><span class="o">.</span><span class="n">double</span><span class="p">(),</span> <span class="n">w</span><span class="o">.</span><span class="n">double</span><span class="p">()</span>
+        <span class="n">base</span> <span class="o">=</span> <span class="p">[</span><span class="nb">getattr</span><span class="p">(</span><span class="n">g</span><span class="p">,</span> <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">n</span><span class="si">}</span><span class="s2">_coeffs"</span><span class="p">)</span> <span class="k">for</span> <span class="n">n</span> <span class="ow">in</span> <span class="n">_BASE_GRID_NAMES</span><span class="p">]</span>
+        <span class="n">head</span> <span class="o">=</span> <span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_grid_atom_index</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">_type_table</span><span class="p">,</span> <span class="n">q</span><span class="p">,</span> <span class="o">*</span><span class="n">base</span><span class="p">)</span>
+        <span class="n">ins</span> <span class="o">=</span> <span class="p">(</span><span class="o">*</span><span class="n">head</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">_lk_heavy_coeffs</span><span class="p">,</span> <span class="n">orig</span><span class="p">,</span> <span class="n">w</span><span class="p">)</span>
+        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_mps</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="c1"># Cache the source, not an ephemeral unsqueezed electrostatics view.</span>
+            <span class="n">ins</span> <span class="o">=</span> <span class="nb">tuple</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_mps_copy</span><span class="p">(</span><span class="n">i</span><span class="p">,</span> <span class="n">s</span><span class="p">)</span> <span class="k">for</span> <span class="n">i</span><span class="p">,</span> <span class="n">s</span> <span class="ow">in</span> <span class="nb">enumerate</span><span class="p">(</span><span class="n">ins</span><span class="p">))</span>
+        <span class="o">*</span><span class="n">head</span><span class="p">,</span> <span class="n">elec</span><span class="p">,</span> <span class="n">lk</span><span class="p">,</span> <span class="n">orig</span><span class="p">,</span> <span class="n">w</span> <span class="o">=</span> <span class="n">ins</span>
+        <span class="n">tail</span> <span class="o">=</span> <span class="p">(</span><span class="n">orig</span><span class="p">,</span> <span class="n">g</span><span class="o">.</span><span class="n">geometry</span><span class="o">.</span><span class="n">voxel_spacing</span><span class="p">,</span> <span class="n">w</span><span class="p">,</span> <span class="n">OUT_OF_BOUNDS_PENALTY</span><span class="p">)</span>
+        <span class="k">return</span> <span class="p">(</span><span class="o">*</span><span class="n">head</span><span class="p">,</span> <span class="n">elec</span><span class="p">[</span><span class="kc">None</span><span class="p">],</span> <span class="n">lk</span><span class="p">,</span> <span class="o">*</span><span class="bp">self</span><span class="o">.</span><span class="n">_atom_scales</span><span class="p">,</span> <span class="o">*</span><span class="n">tail</span><span class="p">)</span>
+
+    <span class="nd">@property</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">device</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span><span class="p">:</span>
+        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_grid_index</span><span class="o">.</span><span class="n">device</span>
+
+<div class="viewcode-block" id="GridScorer.set_rep_scale">
+<a class="viewcode-back" href="../../../../api/score.html#tmol.score.gridscore.GridScorer.set_rep_scale">[docs]</a>
+    <span class="k">def</span><span class="w"> </span><span class="nf">set_rep_scale</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">scale</span><span class="p">:</span> <span class="nb">float</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+<span class="w">        </span><span class="sd">"""Scale the repulsive weight in place, preserving captured CUDA graph addresses."""</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_weights</span><span class="o">.</span><span class="n">copy_</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_base_weights</span><span class="p">)</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_weights</span><span class="p">[</span><span class="n">_REP_WEIGHT_INDEX</span><span class="p">]</span> <span class="o">*=</span> <span class="n">scale</span>
+        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">live_ligand_intra</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">live_ligand_intra</span><span class="o">.</span><span class="n">set_rep_scale</span><span class="p">(</span><span class="n">scale</span><span class="p">)</span></div>
+
+
+<div class="viewcode-block" id="GridScorer.set_pose_atom_state">
+<a class="viewcode-back" href="../../../../api/score.html#tmol.score.gridscore.GridScorer.set_pose_atom_state">[docs]</a>
+    <span class="k">def</span><span class="w"> </span><span class="nf">set_pose_atom_state</span><span class="p">(</span>
+        <span class="bp">self</span><span class="p">,</span>
+        <span class="n">grid_index</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span> <span class="o">|</span> <span class="kc">None</span><span class="p">,</span>
+        <span class="n">charges</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+        <span class="n">present</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+    <span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+<span class="w">        </span><span class="sd">"""Give each pose its own ``[pose, atom]`` grid types, charges and mask."""</span>
+        <span class="k">if</span> <span class="n">grid_index</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_set_tables</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_grid_index</span><span class="p">[</span><span class="kc">None</span><span class="p">],</span> <span class="bp">self</span><span class="o">.</span><span class="n">_charges</span><span class="p">[</span><span class="kc">None</span><span class="p">])</span>
+            <span class="k">return</span>
+        <span class="k">if</span> <span class="n">charges</span> <span class="ow">is</span> <span class="kc">None</span> <span class="ow">or</span> <span class="n">present</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"per-pose grid state needs charges and a presence mask"</span><span class="p">)</span>
+        <span class="n">na</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_grid_index</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span>
+        <span class="n">names</span> <span class="o">=</span> <span class="p">(</span><span class="s2">"grid index"</span><span class="p">,</span> <span class="s2">"charges"</span><span class="p">,</span> <span class="s2">"presence"</span><span class="p">)</span>
+        <span class="k">for</span> <span class="n">name</span><span class="p">,</span> <span class="n">t</span> <span class="ow">in</span> <span class="nb">zip</span><span class="p">(</span><span class="n">names</span><span class="p">,</span> <span class="p">(</span><span class="n">grid_index</span><span class="p">,</span> <span class="n">charges</span><span class="p">,</span> <span class="n">present</span><span class="p">)):</span>
+            <span class="k">if</span> <span class="n">t</span><span class="o">.</span><span class="n">dim</span><span class="p">()</span> <span class="o">!=</span> <span class="mi">2</span> <span class="ow">or</span> <span class="n">t</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">1</span><span class="p">]</span> <span class="o">!=</span> <span class="n">na</span><span class="p">:</span>
+                <span class="n">msg</span> <span class="o">=</span> <span class="sa">f</span><span class="s2">"per-pose </span><span class="si">{</span><span class="n">name</span><span class="si">}</span><span class="s2"> must be [pose, </span><span class="si">{</span><span class="n">na</span><span class="si">}</span><span class="s2">], got </span><span class="si">{</span><span class="nb">tuple</span><span class="p">(</span><span class="n">t</span><span class="o">.</span><span class="n">shape</span><span class="p">)</span><span class="si">}</span><span class="s2">"</span>
+                <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="n">msg</span><span class="p">)</span>
+        <span class="k">del</span> <span class="n">t</span>
+        <span class="n">sh</span> <span class="o">=</span> <span class="p">(</span><span class="n">grid_index</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">],</span> <span class="n">na</span><span class="p">)</span>
+        <span class="n">grid_index</span> <span class="o">=</span> <span class="n">grid_index</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">device</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">device</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">int64</span><span class="p">)</span>
+        <span class="n">charges</span> <span class="o">=</span> <span class="n">charges</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">device</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">device</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">_charges</span><span class="o">.</span><span class="n">dtype</span><span class="p">)</span><span class="o">.</span><span class="n">expand</span><span class="p">(</span><span class="n">sh</span><span class="p">)</span>
+        <span class="n">present</span> <span class="o">=</span> <span class="n">present</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">device</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">device</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">bool</span><span class="p">)</span><span class="o">.</span><span class="n">expand</span><span class="p">(</span><span class="n">sh</span><span class="p">)</span>
+        <span class="n">grid_index</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">where</span><span class="p">(</span><span class="n">present</span><span class="p">,</span> <span class="n">grid_index</span><span class="p">,</span> <span class="n">grid_index</span><span class="o">.</span><span class="n">new_full</span><span class="p">((),</span> <span class="o">-</span><span class="mi">1</span><span class="p">))</span>
+        <span class="k">del</span> <span class="n">present</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_set_tables</span><span class="p">(</span><span class="n">grid_index</span><span class="p">,</span> <span class="n">charges</span><span class="p">)</span></div>
+
+
+<div class="viewcode-block" id="GridScorer.set_intra_topology">
+<a class="viewcode-back" href="../../../../api/score.html#tmol.score.gridscore.GridScorer.set_intra_topology">[docs]</a>
+    <span class="k">def</span><span class="w"> </span><span class="nf">set_intra_topology</span><span class="p">(</span>
+        <span class="bp">self</span><span class="p">,</span>
+        <span class="n">block_types</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span> <span class="o">|</span> <span class="kc">None</span><span class="p">,</span>
+        <span class="n">connections</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+        <span class="n">packed_index</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+        <span class="n">present</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+    <span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+<span class="w">        </span><span class="sd">"""Set per-pose ligand-intra block types, bonds and slot order, or reset on ``None``."""</span>
+        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">live_ligand_intra</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="k">return</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">live_ligand_intra</span><span class="o">.</span><span class="n">set_pose_topology</span><span class="p">(</span><span class="n">block_types</span><span class="p">,</span> <span class="n">connections</span><span class="p">)</span>
+        <span class="k">if</span> <span class="n">block_types</span> <span class="ow">is</span> <span class="kc">None</span> <span class="ow">or</span> <span class="n">packed_index</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_intra_packing</span> <span class="o">=</span> <span class="kc">None</span>
+            <span class="k">return</span>
+        <span class="k">if</span> <span class="n">present</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"per-pose intra packing needs a presence mask"</span><span class="p">)</span>
+        <span class="n">packed_index</span> <span class="o">=</span> <span class="n">packed_index</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">device</span><span class="p">,</span> <span class="n">torch</span><span class="o">.</span><span class="n">int64</span><span class="p">)</span>
+        <span class="n">present</span> <span class="o">=</span> <span class="n">present</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">device</span><span class="p">,</span> <span class="n">torch</span><span class="o">.</span><span class="n">bool</span><span class="p">)</span><span class="o">.</span><span class="n">expand</span><span class="p">(</span><span class="n">packed_index</span><span class="o">.</span><span class="n">shape</span><span class="p">)</span>
+        <span class="n">p0</span><span class="p">,</span> <span class="n">p1</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_intra_packing</span> <span class="ow">or</span> <span class="p">(</span><span class="kc">None</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_intra_packing</span> <span class="o">=</span> <span class="p">(</span>
+            <span class="n">_copy_or_clone</span><span class="p">(</span><span class="n">p0</span><span class="p">,</span> <span class="n">packed_index</span><span class="p">),</span>
+            <span class="n">_copy_or_clone</span><span class="p">(</span><span class="n">p1</span><span class="p">,</span> <span class="n">present</span><span class="p">),</span>
+        <span class="p">)</span></div>
+
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">_set_tables</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">types</span><span class="p">,</span> <span class="n">charges</span><span class="p">):</span>
+        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_type_table</span><span class="o">.</span><span class="n">shape</span> <span class="o">!=</span> <span class="n">types</span><span class="o">.</span><span class="n">shape</span><span class="p">:</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_polar_type_table</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_lk_tables</span> <span class="o">=</span> <span class="kc">None</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_type_table</span> <span class="o">=</span> <span class="n">_copy_or_clone</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_type_table</span><span class="p">,</span> <span class="n">types</span><span class="p">)</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_charge_table</span> <span class="o">=</span> <span class="n">_copy_or_clone</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_charge_table</span><span class="p">,</span> <span class="n">charges</span><span class="p">)</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_refresh_polar_tables</span><span class="p">()</span>
+
+<div class="viewcode-block" id="GridScorer.grid_channels">
+<a class="viewcode-back" href="../../../../api/score.html#tmol.score.gridscore.GridScorer.grid_channels">[docs]</a>
+    <span class="k">def</span><span class="w"> </span><span class="nf">grid_channels</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">coords</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">:</span>
+<span class="w">        </span><span class="sd">"""Weighted ``fa_atr, fa_rep, fa_sol, fa_elec`` per pose, without OOB penalty."""</span>
+        <span class="k">with</span> <span class="n">torch</span><span class="o">.</span><span class="n">no_grad</span><span class="p">():</span>
+            <span class="n">gc</span> <span class="o">=</span> <span class="n">coords</span><span class="o">.</span><span class="n">detach</span><span class="p">()</span><span class="o">.</span><span class="n">double</span><span class="p">()</span> <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_double_grid</span> <span class="k">else</span> <span class="n">coords</span><span class="o">.</span><span class="n">detach</span><span class="p">()</span>
+            <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_grid_atoms</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+                <span class="n">gc</span> <span class="o">=</span> <span class="n">gc</span><span class="o">.</span><span class="n">index_select</span><span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">_grid_atoms</span><span class="p">)</span>
+            <span class="n">np_</span><span class="p">,</span> <span class="n">na</span><span class="p">,</span> <span class="n">_</span> <span class="o">=</span> <span class="n">gc</span><span class="o">.</span><span class="n">shape</span>
+            <span class="n">g</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">grids</span>
+            <span class="n">zidx</span> <span class="o">=</span> <span class="n">g</span><span class="o">.</span><span class="n">geometry</span><span class="o">.</span><span class="n">zero_based_index_from_cartesian</span>
+            <span class="n">inds</span> <span class="o">=</span> <span class="n">zidx</span><span class="p">(</span><span class="n">gc</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="o">-</span><span class="mi">1</span><span class="p">,</span> <span class="mi">3</span><span class="p">))</span><span class="o">.</span><span class="n">contiguous</span><span class="p">()</span>
+            <span class="n">msg</span> <span class="o">=</span> <span class="s2">"grid tables need one row per pool pose, dividing the batch"</span>
+            <span class="n">row</span> <span class="o">=</span> <span class="n">_table_row_indices</span><span class="p">(</span><span class="n">np_</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">_type_table</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">],</span> <span class="bp">self</span><span class="o">.</span><span class="n">device</span><span class="p">,</span> <span class="n">msg</span><span class="p">)</span>
+            <span class="n">at</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_type_table</span><span class="p">[</span><span class="n">row</span><span class="p">]</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="o">-</span><span class="mi">1</span><span class="p">)</span>
+            <span class="n">q</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_charge_table</span><span class="p">[</span><span class="n">row</span><span class="p">]</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="o">-</span><span class="mi">1</span><span class="p">)</span>
+            <span class="n">keep</span><span class="p">,</span> <span class="n">at</span> <span class="o">=</span> <span class="n">at</span> <span class="o">&gt;=</span> <span class="mi">0</span><span class="p">,</span> <span class="n">at</span><span class="o">.</span><span class="n">clamp</span><span class="p">(</span><span class="nb">min</span><span class="o">=</span><span class="mi">0</span><span class="p">)</span>
+
+            <span class="k">def</span><span class="w"> </span><span class="nf">interp</span><span class="p">(</span><span class="n">name</span><span class="p">,</span> <span class="n">grid_idx</span><span class="o">=</span><span class="n">at</span><span class="p">,</span> <span class="n">pen</span><span class="o">=</span><span class="mf">0.0</span><span class="p">):</span>
+                <span class="n">c</span><span class="p">,</span> <span class="n">sc</span> <span class="o">=</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">g</span><span class="p">,</span> <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">name</span><span class="si">}</span><span class="s2">_coeffs"</span><span class="p">),</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">g</span><span class="p">,</span> <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">name</span><span class="si">}</span><span class="s2">_scales"</span><span class="p">)</span>
+                <span class="n">c</span> <span class="o">=</span> <span class="n">c</span><span class="p">[</span><span class="kc">None</span><span class="p">]</span> <span class="k">if</span> <span class="n">name</span> <span class="o">==</span> <span class="s2">"fa_elec"</span> <span class="k">else</span> <span class="n">c</span>
+                <span class="k">if</span> <span class="n">sc</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">or</span> <span class="n">c</span><span class="o">.</span><span class="n">dtype</span> <span class="ow">in</span> <span class="n">LOW_PRECISION_GRID_DTYPES</span><span class="p">:</span>
+                    <span class="n">s</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_empty_scale</span> <span class="k">if</span> <span class="n">sc</span> <span class="ow">is</span> <span class="kc">None</span> <span class="k">else</span> <span class="n">sc</span>
+                    <span class="k">return</span> <span class="n">interpolate_with_derivatives_scaled</span><span class="p">(</span>
+                        <span class="n">c</span><span class="p">,</span> <span class="n">s</span><span class="p">,</span> <span class="n">inds</span><span class="p">,</span> <span class="n">grid_idx</span><span class="p">,</span> <span class="n">pen</span>
+                    <span class="p">)[</span><span class="mi">0</span><span class="p">]</span>
+                <span class="k">return</span> <span class="n">interpolate_with_derivatives</span><span class="p">(</span><span class="n">c</span><span class="p">,</span> <span class="n">inds</span><span class="p">,</span> <span class="n">grid_idx</span><span class="p">,</span> <span class="n">pen</span><span class="p">)[</span><span class="mi">0</span><span class="p">]</span>
+
+            <span class="n">atr</span> <span class="o">=</span> <span class="n">interp</span><span class="p">(</span><span class="s2">"fa_atr"</span><span class="p">,</span> <span class="n">pen</span><span class="o">=</span><span class="n">OUT_OF_BOUNDS_PENALTY</span><span class="p">)</span>
+            <span class="n">rep</span><span class="p">,</span> <span class="n">sol</span> <span class="o">=</span> <span class="n">interp</span><span class="p">(</span><span class="s2">"fa_rep"</span><span class="p">),</span> <span class="n">interp</span><span class="p">(</span><span class="s2">"fa_sol"</span><span class="p">)</span>
+            <span class="n">elec</span> <span class="o">=</span> <span class="n">interp</span><span class="p">(</span><span class="s2">"fa_elec"</span><span class="p">,</span> <span class="n">torch</span><span class="o">.</span><span class="n">zeros_like</span><span class="p">(</span><span class="n">at</span><span class="p">))</span>
+            <span class="n">vals</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">stack</span><span class="p">((</span><span class="n">atr</span><span class="p">,</span> <span class="n">ixform_rep</span><span class="p">(</span><span class="n">rep</span><span class="p">),</span> <span class="n">sol</span><span class="p">,</span> <span class="n">q</span> <span class="o">*</span> <span class="n">elec</span><span class="p">),</span> <span class="n">dim</span><span class="o">=</span><span class="mi">1</span><span class="p">)</span>
+            <span class="n">vals</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">where</span><span class="p">(</span><span class="n">keep</span><span class="p">[:,</span> <span class="kc">None</span><span class="p">],</span> <span class="n">vals</span><span class="p">,</span> <span class="n">vals</span><span class="o">.</span><span class="n">new_zeros</span><span class="p">(()))</span>
+            <span class="n">channels</span> <span class="o">=</span> <span class="p">(</span><span class="n">vals</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="n">np_</span><span class="p">,</span> <span class="n">na</span><span class="p">,</span> <span class="mi">4</span><span class="p">)</span> <span class="o">*</span> <span class="bp">self</span><span class="o">.</span><span class="n">_weights</span><span class="p">)</span><span class="o">.</span><span class="n">sum</span><span class="p">(</span><span class="n">dim</span><span class="o">=</span><span class="mi">1</span><span class="p">)</span>
+            <span class="k">return</span> <span class="n">channels</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">coords</span><span class="o">.</span><span class="n">dtype</span><span class="p">)</span> <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_double_grid</span> <span class="k">else</span> <span class="n">channels</span></div>
+
+
+<div class="viewcode-block" id="GridScorer.value_and_grad">
+<a class="viewcode-back" href="../../../../api/score.html#tmol.score.gridscore.GridScorer.value_and_grad">[docs]</a>
+    <span class="k">def</span><span class="w"> </span><span class="nf">value_and_grad</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">coords</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">tuple</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">]:</span>
+<span class="w">        </span><span class="sd">"""Per-pose energy ``[pose]`` and gradient ``[pose, atom, 3]``, graph-free."""</span>
+        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_score</span><span class="p">(</span><span class="n">coords</span><span class="p">,</span> <span class="n">need_gradient</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span></div>
+
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">_score</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">coords</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">need_gradient</span><span class="p">):</span>
+        <span class="k">if</span> <span class="n">coords</span><span class="o">.</span><span class="n">dtype</span> <span class="o">!=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_charges</span><span class="o">.</span><span class="n">dtype</span> <span class="ow">or</span> <span class="n">coords</span><span class="o">.</span><span class="n">device</span> <span class="o">!=</span> <span class="bp">self</span><span class="o">.</span><span class="n">device</span><span class="p">:</span>
+            <span class="n">msg</span> <span class="o">=</span> <span class="sa">f</span><span class="s2">"scorer works on </span><span class="si">{</span><span class="bp">self</span><span class="o">.</span><span class="n">device</span><span class="si">}</span><span class="s2"> </span><span class="si">{</span><span class="bp">self</span><span class="o">.</span><span class="n">_charges</span><span class="o">.</span><span class="n">dtype</span><span class="si">}</span><span class="s2"> coordinates"</span>
+            <span class="k">raise</span> <span class="ne">TypeError</span><span class="p">(</span><span class="n">msg</span><span class="p">)</span>
+        <span class="n">di</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_device_index</span>
+        <span class="n">switch</span> <span class="o">=</span> <span class="n">di</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="n">torch</span><span class="o">.</span><span class="n">_C</span><span class="o">.</span><span class="n">_cuda_getDevice</span><span class="p">()</span> <span class="o">!=</span> <span class="n">di</span>
+        <span class="n">guard</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">cuda</span><span class="o">.</span><span class="n">device</span><span class="p">(</span><span class="n">coords</span><span class="o">.</span><span class="n">device</span><span class="p">)</span> <span class="k">if</span> <span class="n">switch</span> <span class="k">else</span> <span class="n">_NULLCONTEXT</span>
+        <span class="k">with</span> <span class="n">guard</span><span class="p">,</span> <span class="n">torch</span><span class="o">.</span><span class="n">no_grad</span><span class="p">():</span>
+            <span class="n">coords</span><span class="p">,</span> <span class="n">g</span> <span class="o">=</span> <span class="n">coords</span><span class="o">.</span><span class="n">detach</span><span class="p">()</span><span class="o">.</span><span class="n">contiguous</span><span class="p">(),</span> <span class="bp">self</span><span class="o">.</span><span class="n">grids</span>
+            <span class="n">orig</span><span class="p">,</span> <span class="n">sp</span> <span class="o">=</span> <span class="n">g</span><span class="o">.</span><span class="n">geometry</span><span class="o">.</span><span class="n">origin</span><span class="p">,</span> <span class="n">g</span><span class="o">.</span><span class="n">geometry</span><span class="o">.</span><span class="n">voxel_spacing</span>
+            <span class="n">args</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_atom_args</span><span class="p">()</span>
+            <span class="n">ops</span> <span class="o">=</span> <span class="n">_SCALED_ATOM_OPS</span> <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_atom_scales</span> <span class="k">else</span> <span class="n">_ATOM_OPS</span>
+            <span class="n">grid_coords</span> <span class="o">=</span> <span class="n">coords</span><span class="o">.</span><span class="n">double</span><span class="p">()</span> <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_double_grid</span> <span class="k">else</span> <span class="n">coords</span>
+            <span class="n">res</span> <span class="o">=</span> <span class="n">ops</span><span class="p">[</span><span class="n">need_gradient</span><span class="p">](</span><span class="n">grid_coords</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">args</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span><span class="o">.</span><span class="n">device</span><span class="p">),</span> <span class="o">*</span><span class="n">args</span><span class="p">)</span>
+            <span class="n">atom_e</span><span class="p">,</span> <span class="n">grad</span> <span class="o">=</span> <span class="n">res</span> <span class="k">if</span> <span class="n">need_gradient</span> <span class="k">else</span> <span class="p">(</span><span class="n">res</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span>
+            <span class="k">del</span> <span class="n">res</span><span class="p">,</span> <span class="n">args</span>
+            <span class="n">live</span> <span class="o">=</span> <span class="kc">None</span>
+            <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_mps</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+                <span class="n">_mps_offload</span><span class="o">.</span><span class="n">_commit_mps</span><span class="p">()</span>
+                <span class="n">live</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_accumulate_live_terms</span><span class="p">(</span><span class="n">coords</span><span class="p">,</span> <span class="kc">None</span><span class="p">,</span> <span class="kc">None</span><span class="p">,</span> <span class="n">need_gradient</span><span class="p">)</span>
+                <span class="n">atom_e</span> <span class="o">=</span> <span class="n">atom_e</span><span class="o">.</span><span class="n">cpu</span><span class="p">()</span>
+                <span class="n">grad</span> <span class="o">=</span> <span class="n">grad</span><span class="o">.</span><span class="n">cpu</span><span class="p">()</span> <span class="k">if</span> <span class="n">need_gradient</span> <span class="k">else</span> <span class="kc">None</span>
+            <span class="n">energies</span> <span class="o">=</span> <span class="n">atom_e</span><span class="o">.</span><span class="n">sum</span><span class="p">(</span><span class="n">dim</span><span class="o">=</span><span class="mi">1</span><span class="p">)</span>
+            <span class="k">del</span> <span class="n">atom_e</span>
+            <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_has_grid_waters</span><span class="p">:</span>
+                <span class="n">ws</span><span class="p">,</span> <span class="n">pair</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_water_scales</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">_packed_waters</span><span class="p">()</span>
+                <span class="n">tail</span> <span class="o">=</span> <span class="p">[</span><span class="n">t</span> <span class="k">for</span> <span class="n">t</span> <span class="ow">in</span> <span class="p">(</span><span class="n">grad</span><span class="p">,</span> <span class="n">pair</span><span class="p">)</span> <span class="k">if</span> <span class="n">t</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">]</span>
+                <span class="n">tables</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_lk_tables</span>
+                <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_double_grid</span><span class="p">:</span>
+                    <span class="n">tables</span> <span class="o">=</span> <span class="p">[</span>
+                        <span class="n">t</span><span class="o">.</span><span class="n">double</span><span class="p">()</span> <span class="k">if</span> <span class="n">t</span><span class="o">.</span><span class="n">is_floating_point</span><span class="p">()</span> <span class="k">else</span> <span class="n">t</span> <span class="k">for</span> <span class="n">t</span> <span class="ow">in</span> <span class="n">tables</span>
+                    <span class="p">]</span>
+                    <span class="n">orig</span> <span class="o">=</span> <span class="n">orig</span><span class="o">.</span><span class="n">double</span><span class="p">()</span>
+                <span class="n">w_in</span> <span class="o">=</span> <span class="p">(</span><span class="n">grid_coords</span><span class="p">,</span> <span class="o">*</span><span class="n">tables</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">_polar_type_table</span><span class="p">)</span>
+                <span class="n">w_g</span> <span class="o">=</span> <span class="p">(</span><span class="n">g</span><span class="o">.</span><span class="n">lk_ball_water_coeffs</span><span class="p">,</span> <span class="n">g</span><span class="o">.</span><span class="n">lk_bridge_coeffs</span><span class="p">,</span> <span class="o">*</span><span class="n">ws</span><span class="p">)</span>
+                <span class="n">w_c</span> <span class="o">=</span> <span class="p">(</span><span class="n">orig</span><span class="p">,</span> <span class="n">sp</span><span class="p">,</span> <span class="n">GRID_LK_BALL_WATER_DISTANCE</span><span class="p">,</span> <span class="n">GRID_LK_BALL_FADE</span><span class="p">)</span>
+                <span class="n">ops</span> <span class="o">=</span> <span class="n">_PACKED_WATER_OPS</span> <span class="k">if</span> <span class="n">pair</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="k">else</span> <span class="n">_WATER_OPS</span>
+                <span class="n">ops</span> <span class="o">=</span> <span class="n">_SCALED_WATER_OPS</span> <span class="k">if</span> <span class="n">ws</span> <span class="k">else</span> <span class="n">ops</span>
+                <span class="n">energies</span> <span class="o">=</span> <span class="n">ops</span><span class="p">[</span><span class="n">need_gradient</span><span class="p">](</span>
+                    <span class="o">*</span><span class="n">w_in</span><span class="p">,</span> <span class="o">*</span><span class="n">w_g</span><span class="p">,</span> <span class="o">*</span><span class="n">w_c</span><span class="p">,</span> <span class="n">g</span><span class="o">.</span><span class="n">lk_bridge_enabled</span><span class="p">,</span> <span class="n">energies</span><span class="p">,</span> <span class="o">*</span><span class="n">tail</span>
+                <span class="p">)</span>
+            <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_double_grid</span><span class="p">:</span>
+                <span class="n">energies</span> <span class="o">=</span> <span class="n">energies</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">coords</span><span class="o">.</span><span class="n">dtype</span><span class="p">)</span>
+                <span class="n">grad</span> <span class="o">=</span> <span class="n">grad</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">coords</span><span class="o">.</span><span class="n">dtype</span><span class="p">)</span> <span class="k">if</span> <span class="n">need_gradient</span> <span class="k">else</span> <span class="kc">None</span>
+            <span class="k">if</span> <span class="n">live</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+                <span class="bp">self</span><span class="o">.</span><span class="n">_accumulate_live_terms</span><span class="p">(</span><span class="n">coords</span><span class="p">,</span> <span class="n">energies</span><span class="p">,</span> <span class="n">grad</span><span class="p">,</span> <span class="n">need_gradient</span><span class="p">)</span>
+            <span class="k">else</span><span class="p">:</span>
+                <span class="k">for</span> <span class="n">e</span><span class="p">,</span> <span class="n">gr</span> <span class="ow">in</span> <span class="n">live</span><span class="p">:</span>
+                    <span class="n">energies</span><span class="o">.</span><span class="n">add_</span><span class="p">(</span><span class="n">e</span><span class="p">)</span>
+                    <span class="k">if</span> <span class="n">need_gradient</span><span class="p">:</span>
+                        <span class="n">grad</span><span class="o">.</span><span class="n">add_</span><span class="p">(</span><span class="n">gr</span><span class="p">)</span>
+        <span class="k">return</span> <span class="n">energies</span><span class="p">,</span> <span class="n">grad</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">_intra_term</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">coords</span><span class="p">,</span> <span class="n">need_gradient</span><span class="o">=</span><span class="kc">True</span><span class="p">):</span>
+        <span class="n">data</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">live_ligand_intra</span>
+        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_intra_packing</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="k">return</span> <span class="n">_evaluate_ligand_intra</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">coords</span><span class="p">,</span> <span class="n">need_gradient</span><span class="o">=</span><span class="n">need_gradient</span><span class="p">)</span>
+        <span class="n">packed</span><span class="p">,</span> <span class="n">safe</span><span class="p">,</span> <span class="n">pres</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_packed_intra_coords</span><span class="p">(</span><span class="n">coords</span><span class="p">)</span>
+        <span class="n">e</span><span class="p">,</span> <span class="n">g</span> <span class="o">=</span> <span class="n">_evaluate_ligand_intra</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">packed</span><span class="p">,</span> <span class="n">need_gradient</span><span class="o">=</span><span class="n">need_gradient</span><span class="p">)</span>
+        <span class="k">if</span> <span class="ow">not</span> <span class="n">need_gradient</span><span class="p">:</span>
+            <span class="k">return</span> <span class="n">e</span><span class="p">,</span> <span class="kc">None</span>
+        <span class="n">spread</span> <span class="o">=</span> <span class="n">g</span><span class="o">.</span><span class="n">gather</span><span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="n">safe</span><span class="p">[</span><span class="o">...</span><span class="p">,</span> <span class="kc">None</span><span class="p">]</span><span class="o">.</span><span class="n">expand</span><span class="p">(</span><span class="o">-</span><span class="mi">1</span><span class="p">,</span> <span class="o">-</span><span class="mi">1</span><span class="p">,</span> <span class="mi">3</span><span class="p">))</span>
+        <span class="k">return</span> <span class="n">e</span><span class="p">,</span> <span class="n">torch</span><span class="o">.</span><span class="n">where</span><span class="p">(</span><span class="n">pres</span><span class="p">[</span><span class="o">...</span><span class="p">,</span> <span class="kc">None</span><span class="p">],</span> <span class="n">spread</span><span class="p">,</span> <span class="n">g</span><span class="o">.</span><span class="n">new_zeros</span><span class="p">(()))</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">_packed_intra_coords</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">coords</span><span class="p">):</span>
+        <span class="n">idx</span><span class="p">,</span> <span class="n">pres</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_intra_packing</span>
+        <span class="n">np_</span><span class="p">,</span> <span class="n">dev</span> <span class="o">=</span> <span class="n">coords</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">],</span> <span class="n">coords</span><span class="o">.</span><span class="n">device</span>
+        <span class="n">msg</span> <span class="o">=</span> <span class="s2">"per-pose intra packing needs one row per pool pose, dividing the batch"</span>
+        <span class="n">row</span> <span class="o">=</span> <span class="n">_table_row_indices</span><span class="p">(</span><span class="n">np_</span><span class="p">,</span> <span class="n">idx</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">],</span> <span class="n">dev</span><span class="p">,</span> <span class="n">msg</span><span class="p">)</span>
+        <span class="n">idx</span><span class="p">,</span> <span class="n">pres</span> <span class="o">=</span> <span class="n">idx</span><span class="p">[</span><span class="n">row</span><span class="p">],</span> <span class="n">pres</span><span class="p">[</span><span class="n">row</span><span class="p">]</span>
+        <span class="n">rows</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">arange</span><span class="p">(</span><span class="n">np_</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">dev</span><span class="p">)[:,</span> <span class="kc">None</span><span class="p">]</span><span class="o">.</span><span class="n">expand_as</span><span class="p">(</span><span class="n">idx</span><span class="p">)</span>
+        <span class="n">safe</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">where</span><span class="p">(</span><span class="n">pres</span><span class="p">,</span> <span class="n">idx</span><span class="p">,</span> <span class="n">idx</span><span class="o">.</span><span class="n">new_zeros</span><span class="p">(()))</span>
+        <span class="n">vals</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">where</span><span class="p">(</span><span class="n">pres</span><span class="p">[</span><span class="o">...</span><span class="p">,</span> <span class="kc">None</span><span class="p">],</span> <span class="n">coords</span><span class="p">,</span> <span class="n">coords</span><span class="o">.</span><span class="n">new_zeros</span><span class="p">(()))</span>
+        <span class="n">out</span> <span class="o">=</span> <span class="n">coords</span><span class="o">.</span><span class="n">new_zeros</span><span class="p">(</span><span class="n">coords</span><span class="o">.</span><span class="n">shape</span><span class="p">)</span>
+        <span class="n">packed</span> <span class="o">=</span> <span class="n">out</span><span class="o">.</span><span class="n">index_put_</span><span class="p">((</span><span class="n">rows</span><span class="p">,</span> <span class="n">safe</span><span class="p">),</span> <span class="n">vals</span><span class="p">,</span> <span class="n">accumulate</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+        <span class="k">return</span> <span class="n">packed</span><span class="p">,</span> <span class="n">safe</span><span class="p">,</span> <span class="n">pres</span>
+
+<div class="viewcode-block" id="GridScorer.block_pair_energies">
+<a class="viewcode-back" href="../../../../api/score.html#tmol.score.gridscore.GridScorer.block_pair_energies">[docs]</a>
+    <span class="k">def</span><span class="w"> </span><span class="nf">block_pair_energies</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">coords</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">:</span>
+<span class="w">        </span><span class="sd">"""Weighted movable block-pair energies, ``[pose, block, block]``."""</span>
+        <span class="k">if</span> <span class="p">(</span><span class="n">live_intra</span> <span class="o">:=</span> <span class="bp">self</span><span class="o">.</span><span class="n">live_ligand_intra</span><span class="p">)</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"this scorer has no movable-movable term"</span><span class="p">)</span>
+        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_intra_packing</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="n">coords</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_packed_intra_coords</span><span class="p">(</span><span class="n">coords</span><span class="p">)[</span><span class="mi">0</span><span class="p">]</span>
+        <span class="k">with</span> <span class="n">torch</span><span class="o">.</span><span class="n">no_grad</span><span class="p">():</span>
+            <span class="n">fn</span><span class="p">,</span> <span class="n">_</span> <span class="o">=</span> <span class="n">_intra_scorer</span><span class="p">(</span><span class="n">live_intra</span><span class="p">,</span> <span class="n">coords</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">],</span> <span class="n">block_pairs</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+            <span class="k">return</span> <span class="n">fn</span><span class="p">(</span><span class="n">coords</span><span class="o">.</span><span class="n">contiguous</span><span class="p">())</span></div>
+
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">_weighted_lk_grad</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">g</span><span class="p">):</span>
+        <span class="k">if</span> <span class="n">g</span><span class="o">.</span><span class="n">device</span><span class="o">.</span><span class="n">type</span> <span class="o">==</span> <span class="s2">"cpu"</span><span class="p">:</span>
+            <span class="k">with</span> <span class="n">_cpu_precision</span><span class="p">():</span>
+                <span class="n">out</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">matmul</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_lk_ball_weights_114</span><span class="p">,</span> <span class="n">g</span><span class="o">.</span><span class="n">view</span><span class="p">(</span><span class="n">g</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">],</span> <span class="mi">4</span><span class="p">,</span> <span class="o">-</span><span class="mi">1</span><span class="p">))</span>
+            <span class="k">return</span> <span class="n">out</span><span class="o">.</span><span class="n">view</span><span class="p">(</span><span class="n">g</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">],</span> <span class="n">g</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">2</span><span class="p">],</span> <span class="mi">3</span><span class="p">)</span>
+        <span class="k">return</span> <span class="p">(</span><span class="n">g</span> <span class="o">*</span> <span class="bp">self</span><span class="o">.</span><span class="n">_lk_ball_weights</span><span class="p">[</span><span class="kc">None</span><span class="p">,</span> <span class="p">:,</span> <span class="kc">None</span><span class="p">,</span> <span class="kc">None</span><span class="p">])</span><span class="o">.</span><span class="n">sum</span><span class="p">(</span><span class="n">dim</span><span class="o">=</span><span class="mi">1</span><span class="p">)</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">_accumulate_live_terms</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">coords</span><span class="p">,</span> <span class="n">energies</span><span class="p">,</span> <span class="n">grad</span><span class="p">,</span> <span class="n">need_gradient</span><span class="p">):</span>
+        <span class="n">deferred</span> <span class="o">=</span> <span class="p">[]</span> <span class="k">if</span> <span class="n">energies</span> <span class="ow">is</span> <span class="kc">None</span> <span class="k">else</span> <span class="kc">None</span>
+
+        <span class="k">def</span><span class="w"> </span><span class="nf">emit</span><span class="p">(</span><span class="n">e</span><span class="p">,</span> <span class="n">g</span><span class="p">,</span> <span class="n">alpha</span><span class="o">=</span><span class="mi">1</span><span class="p">,</span> <span class="n">w</span><span class="o">=</span><span class="kc">None</span><span class="p">):</span>
+            <span class="k">if</span> <span class="n">energies</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+                <span class="k">if</span> <span class="n">w</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+                    <span class="n">e</span><span class="p">,</span> <span class="n">g</span> <span class="o">=</span> <span class="n">w</span> <span class="o">*</span> <span class="n">e</span><span class="p">,</span> <span class="p">(</span><span class="n">w</span> <span class="o">*</span> <span class="n">g</span> <span class="k">if</span> <span class="n">need_gradient</span> <span class="k">else</span> <span class="n">g</span><span class="p">)</span>
+                <span class="n">deferred</span><span class="o">.</span><span class="n">append</span><span class="p">((</span><span class="n">e</span><span class="p">,</span> <span class="n">g</span><span class="p">))</span>
+            <span class="k">else</span><span class="p">:</span>
+                <span class="n">energies</span><span class="o">.</span><span class="n">add_</span><span class="p">(</span><span class="n">e</span><span class="p">,</span> <span class="n">alpha</span><span class="o">=</span><span class="n">alpha</span><span class="p">)</span>
+                <span class="k">if</span> <span class="n">need_gradient</span><span class="p">:</span>
+                    <span class="n">grad</span><span class="o">.</span><span class="n">add_</span><span class="p">(</span><span class="n">g</span><span class="p">,</span> <span class="n">alpha</span><span class="o">=</span><span class="n">alpha</span><span class="p">)</span>
+
+        <span class="k">def</span><span class="w"> </span><span class="nf">run_live</span><span class="p">(</span><span class="n">op</span><span class="p">,</span> <span class="n">eop</span><span class="p">,</span> <span class="n">data</span><span class="p">,</span> <span class="n">label</span><span class="p">):</span>
+            <span class="n">_validate_ligand_coords</span><span class="p">(</span><span class="n">coords</span><span class="p">,</span> <span class="n">data</span><span class="o">.</span><span class="n">n_ligand_atoms</span><span class="p">,</span> <span class="n">label</span><span class="p">)</span>
+            <span class="k">return</span> <span class="n">op</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">coords</span><span class="p">)</span> <span class="k">if</span> <span class="n">need_gradient</span> <span class="k">else</span> <span class="p">(</span><span class="n">eop</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">coords</span><span class="p">),</span> <span class="kc">None</span><span class="p">)</span>
+
+        <span class="k">if</span> <span class="p">(</span><span class="n">hb</span> <span class="o">:=</span> <span class="bp">self</span><span class="o">.</span><span class="n">live_hbond</span><span class="p">)</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="n">e</span><span class="p">,</span> <span class="n">g</span> <span class="o">=</span> <span class="n">run_live</span><span class="p">(</span><span class="n">_live_hbond_op</span><span class="p">,</span> <span class="n">_live_hbond_energy_op</span><span class="p">,</span> <span class="n">hb</span><span class="p">,</span> <span class="s2">"hbond"</span><span class="p">)</span>
+            <span class="n">emit</span><span class="p">(</span><span class="n">e</span><span class="p">,</span> <span class="n">g</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">_hbond_weight_scalar</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">_hbond_weight</span><span class="p">)</span>
+        <span class="k">if</span> <span class="ow">not</span> <span class="bp">self</span><span class="o">.</span><span class="n">lk_ball_grid</span> <span class="ow">and</span> <span class="p">(</span><span class="n">lk</span> <span class="o">:=</span> <span class="bp">self</span><span class="o">.</span><span class="n">live_lk_ball</span><span class="p">)</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="n">e</span><span class="p">,</span> <span class="n">g</span> <span class="o">=</span> <span class="n">run_live</span><span class="p">(</span><span class="n">_live_lk_ball_op</span><span class="p">,</span> <span class="n">_live_lk_ball_energy_op</span><span class="p">,</span> <span class="n">lk</span><span class="p">,</span> <span class="s2">"LK-ball"</span><span class="p">)</span>
+            <span class="n">wg</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_weighted_lk_grad</span><span class="p">(</span><span class="n">g</span><span class="p">)</span> <span class="k">if</span> <span class="n">need_gradient</span> <span class="k">else</span> <span class="kc">None</span>
+            <span class="k">del</span> <span class="n">g</span>
+            <span class="k">if</span> <span class="n">energies</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="bp">self</span><span class="o">.</span><span class="n">_device_index</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+                <span class="k">with</span> <span class="n">_cpu_precision</span><span class="p">():</span>
+                    <span class="n">energies</span><span class="o">.</span><span class="n">addmv_</span><span class="p">(</span><span class="n">e</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">_lk_ball_weights</span><span class="p">)</span>
+                <span class="k">if</span> <span class="n">need_gradient</span><span class="p">:</span>
+                    <span class="n">grad</span><span class="o">.</span><span class="n">add_</span><span class="p">(</span><span class="n">wg</span><span class="p">)</span>
+            <span class="k">else</span><span class="p">:</span>
+                <span class="n">emit</span><span class="p">((</span><span class="n">e</span> <span class="o">*</span> <span class="bp">self</span><span class="o">.</span><span class="n">_lk_ball_weights</span><span class="p">)</span><span class="o">.</span><span class="n">sum</span><span class="p">(</span><span class="n">dim</span><span class="o">=</span><span class="mi">1</span><span class="p">),</span> <span class="n">wg</span><span class="p">)</span>
+            <span class="k">del</span> <span class="n">e</span><span class="p">,</span> <span class="n">wg</span>
+        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">live_ligand_intra</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="n">emit</span><span class="p">(</span><span class="o">*</span><span class="bp">self</span><span class="o">.</span><span class="n">_intra_term</span><span class="p">(</span><span class="n">coords</span><span class="p">,</span> <span class="n">need_gradient</span><span class="p">))</span>
+        <span class="k">return</span> <span class="n">deferred</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="fm">__call__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">coords</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">:</span>
+<span class="w">        </span><span class="sd">"""Per-pose energy, differentiable with respect to ``coords``."""</span>
+        <span class="k">if</span> <span class="n">torch</span><span class="o">.</span><span class="n">is_grad_enabled</span><span class="p">()</span> <span class="ow">and</span> <span class="n">coords</span><span class="o">.</span><span class="n">requires_grad</span><span class="p">:</span>
+            <span class="k">return</span> <span class="n">_AnalyticScore</span><span class="o">.</span><span class="n">apply</span><span class="p">(</span><span class="n">coords</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">value_and_grad</span><span class="p">)</span>
+        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_score</span><span class="p">(</span><span class="n">coords</span><span class="p">,</span> <span class="n">need_gradient</span><span class="o">=</span><span class="kc">False</span><span class="p">)[</span><span class="mi">0</span><span class="p">]</span></div>
+
+</pre></div>
+
+                </article>
+              
+  <div class="page-feedback d-print-none" data-source="inline">
+    
+  <p class="page-feedback-question">Was this page helpful?</p>
+  <div class="page-feedback-buttons">
+    <button type="button" class="page-feedback-button" data-helpful="yes" aria-label="Yes" title="Yes">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 10v12"/><path d="M15 5.88 14 10h5.83a2 2 0 0 1 1.92 2.56l-2.33 8A2 2 0 0 1 17.5 22H4a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2h2.76a2 2 0 0 0 1.79-1.11L12 2a3.13 3.13 0 0 1 3 3.88Z"/></svg>
+    </button>
+    <button type="button" class="page-feedback-button" data-helpful="no" aria-label="No" title="No">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M17 14V2"/><path d="M9 18.12 10 14H4.17a2 2 0 0 1-1.92-2.56l2.33-8A2 2 0 0 1 6.5 2H20a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-2.76a2 2 0 0 0-1.79 1.11L12 22a3.13 3.13 0 0 1-3-3.88Z"/></svg>
+    </button>
+  </div>
+  <form class="page-feedback-comment" hidden>
+    <fieldset class="page-feedback-reasons">
+      <legend>Sorry about that. What went wrong? (optional)</legend>
+      
+      <label><input type="radio" name="page-feedback-reason-inline" value="It's unclear or hard to follow"> It's unclear or hard to follow</label>
+      
+      <label><input type="radio" name="page-feedback-reason-inline" value="It's outdated or incorrect"> It's outdated or incorrect</label>
+      
+      <label><input type="radio" name="page-feedback-reason-inline" value="An example or command didn't work"> An example or command didn't work</label>
+      
+      <label><input type="radio" name="page-feedback-reason-inline" value="I didn't find what I needed"> I didn't find what I needed</label>
+      
+    </fieldset>
+    <label for="page-feedback-comment-inline">Tell us more (optional)</label>
+    <textarea id="page-feedback-comment-inline" rows="3" maxlength="1000"></textarea>
+    <p class="page-feedback-privacy">Please don't include personal information such as your name or email.</p>
+    <div class="page-feedback-comment-actions">
+      <button type="submit" class="page-feedback-send">Send</button>
+      <button type="button" class="page-feedback-skip">Skip</button>
+    </div>
+  </form>
+  <p class="page-feedback-thanks" role="status" hidden>Thanks for your feedback!</p>
+
+  </div>
+  <dialog class="page-feedback-popup" data-source="popup" aria-label="Page feedback">
+    <div class="page-feedback-popup-body">
+      <button type="button" class="page-feedback-popup-close" aria-label="Close" title="Close">&times;</button>
+      
+  <p class="page-feedback-question">Was this page helpful?</p>
+  <div class="page-feedback-buttons">
+    <button type="button" class="page-feedback-button" data-helpful="yes" aria-label="Yes" title="Yes">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 10v12"/><path d="M15 5.88 14 10h5.83a2 2 0 0 1 1.92 2.56l-2.33 8A2 2 0 0 1 17.5 22H4a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2h2.76a2 2 0 0 0 1.79-1.11L12 2a3.13 3.13 0 0 1 3 3.88Z"/></svg>
+    </button>
+    <button type="button" class="page-feedback-button" data-helpful="no" aria-label="No" title="No">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M17 14V2"/><path d="M9 18.12 10 14H4.17a2 2 0 0 1-1.92-2.56l2.33-8A2 2 0 0 1 6.5 2H20a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-2.76a2 2 0 0 0-1.79 1.11L12 22a3.13 3.13 0 0 1-3-3.88Z"/></svg>
+    </button>
+  </div>
+  <form class="page-feedback-comment" hidden>
+    <fieldset class="page-feedback-reasons">
+      <legend>Sorry about that. What went wrong? (optional)</legend>
+      
+      <label><input type="radio" name="page-feedback-reason-popup" value="It's unclear or hard to follow"> It's unclear or hard to follow</label>
+      
+      <label><input type="radio" name="page-feedback-reason-popup" value="It's outdated or incorrect"> It's outdated or incorrect</label>
+      
+      <label><input type="radio" name="page-feedback-reason-popup" value="An example or command didn't work"> An example or command didn't work</label>
+      
+      <label><input type="radio" name="page-feedback-reason-popup" value="I didn't find what I needed"> I didn't find what I needed</label>
+      
+    </fieldset>
+    <label for="page-feedback-comment-popup">Tell us more (optional)</label>
+    <textarea id="page-feedback-comment-popup" rows="3" maxlength="1000"></textarea>
+    <p class="page-feedback-privacy">Please don't include personal information such as your name or email.</p>
+    <div class="page-feedback-comment-actions">
+      <button type="submit" class="page-feedback-send">Send</button>
+      <button type="button" class="page-feedback-skip">Skip</button>
+    </div>
+  </form>
+  <p class="page-feedback-thanks" role="status" hidden>Thanks for your feedback!</p>
+
+    </div>
+  </dialog>
+
+              
+              
+              
+              
+                <footer class="prev-next-footer d-print-none">
+                  
+<div class="prev-next-area">
+</div>
+                </footer>
+              
+            </div>
+            
+            
+              
+            
+          </div>
+          <footer class="bd-footer-content">
+            
+          </footer>
+        
+      </main>
+    </div>
+  </div>
+  
+  
+  <script defer src="../../../../_static/scripts/bootstrap.js?digest=366ec14ee10bffa6bf17"></script>
+<script defer src="../../../../_static/scripts/pydata-sphinx-theme.js?digest=366ec14ee10bffa6bf17"></script>
+
+  <footer class="bd-footer">
+<div class="bd-footer__inner bd-page-width">
+  
+    <div class="footer-items__start">
+      
+        <div class="footer-item">
+
+  <p class="copyright">
+    
+      © Copyright 2018-2026, Institute for Protein Design.
+      <br/>
+    
+  </p>
+</div>
+      
+        <div class="footer-item">
+
+  <p class="sphinx-version">
+    Created using <a href="https://www.sphinx-doc.org/">Sphinx</a> 9.1.1.
+  </p>
+</div>
+      
+    </div>
+  
+  
+  
+    <div class="footer-items__end">
+      
+        <div class="footer-item">
+<p class="theme-version">
+  <!-- # L10n: Setting the PST URL as an argument as this does not need to be localized -->
+  Built with the <a href="https://pydata-sphinx-theme.readthedocs.io/en/stable/index.html">PyData Sphinx Theme</a> 0.26.0.
+</p></div>
+      
+    </div>
+  
+</div>
+
+  </footer>
+  </body>
+</html>
