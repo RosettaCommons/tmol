@@ -49,6 +49,22 @@ def test_host_plan_matches_frontend(backend, api, device, host, filename):
         score.value_and_grad(pose.coords)
 
 
+def test_host_reuses_only_compatible_tables(host):
+    from tmol_core.scoring._host import _dunbrack, _pair_tables
+
+    db = ParameterDatabase.get_default()
+    pose = prepare_pose(DATA / "pdb/1ubq.pdb", db, host)
+    pbt, ids = pose.packed_block_types, pose.block_type_ind
+    library = db.scoring.dunbrack
+    tables = _dunbrack(host, pbt, ids, library)
+    assert _dunbrack(host, pbt, ids[:, ::-1], library) is tables
+    assert _dunbrack(host, pbt, ids[:, :1], library) is not tables
+    assert _pair_tables(pbt, db, host) is _pair_tables(pbt, db, host)
+    plan = prepare_score(pose, db, host)
+    assert all(not a.flags.writeable for a in plan.inputs[2:])
+    assert pose.coords.flags.writeable and ids.flags.writeable
+
+
 def test_host_checks_spline_inputs(host):
     with pytest.raises(ValueError, match="rank"):
         host.spline(np.zeros(4, np.float32))

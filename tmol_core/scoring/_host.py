@@ -7,6 +7,8 @@ import numpy as np
 from tmol_core._native import CpuPlan, HostOp
 from tmol_core.array import check_int32
 from tmol_core.scoring import (
+    _cached_or_build_many,
+    _freeze_array,
     channels,
     dunbrack,
     dunbrack_topology,
@@ -24,6 +26,12 @@ from tmol_core.scoring.score_function import (
     beta2016_weights,
     validate_offload,
 )
+from tmol_core.weak_identity_cache import WeakIdentityLRU
+
+# Whole-pose scoring and live repacking repeatedly use the same coefficient
+# tables. Bound retention to one active library subset and its live owners.
+_DUNBRACK_TABLES = WeakIdentityLRU(capacity=1)
+_PAIR_TABLES = WeakIdentityLRU(capacity=1)
 
 
 class PreparedScore(NamedTuple):
@@ -99,25 +107,32 @@ def _dunbrack(host, pbt, ids, library, *additional):
     active = dunbrack_topology.active_scoring_libraries(lookup, ids, *additional)
     if not active:
         return ()
+    return _cached_or_build_many(
+        _DUNBRACK_TABLES,
+        (pbt, library, host.lib),
+        active,
+        lambda: _dunbrack_inputs(host, pbt, library, active),
+    )
+
+
+def _dunbrack_inputs(host, pbt, library, active):
     tables = dunbrack.prepare_dunbrack_tables(
         library,
         lambda values: list(map(host.spline, values)),
-        table_indices=tuple(sorted(active)),
+        table_indices=active,
         include_sampling=False,
     )
     blocks = dunbrack_blocks(pbt, tables)
     raw = (*tables.scoring_db.values(), *blocks.values())
-    return (
-        pbt.atom_downstream_of_conn,
-        *(
-            (
-                check_int32(a)
-                if np.issubdtype(a.dtype, np.integer)
-                else a.astype(np.float32, copy=False)
-            )
-            for a in raw
-        ),
+    inputs = tuple(
+        (
+            check_int32(a)
+            if np.issubdtype(a.dtype, np.integer)
+            else a.astype(np.float32, copy=False)
+        )
+        for a in raw
     )
+    return (pbt.atom_downstream_of_conn, *inputs)
 
 
 class _Term:
@@ -144,6 +159,15 @@ _PREPARATIONS = {
 
 def _pair_tables(pbt, db, host):
     """Build the same pair potentials for fixed and sampled conformations."""
+    return _cached_or_build_many(
+        _PAIR_TABLES,
+        (pbt, db, host.lib),
+        (),
+        lambda: _prepare_pair_tables(pbt, db, host),
+    )
+
+
+def _prepare_pair_tables(pbt, db, host):
     lj, el = (_PREPARATIONS[k](db, host) for k in channels.FUSED_PAIR_TERMS)
     radial = plan.fused_radial_tables(radial_tables(lj, pbt), radial_tables(el, pbt))
     reaches = dict(ljlk=lj.reach(), elec=el.reach())
@@ -250,8 +274,12 @@ def prepare_score(pose, db, host, *, offload=None, movable_blocks=None):
         if frozen is not None:
             flags |= plan.PLAN_HAS_OFFSET
             head = (*head, frozen)
-        inputs = tuple(
-            np.ascontiguousarray(a) for a in (pose.coords, weights, *head, *tail)
+        # Plans borrow shared tables. Freeze only their views, leaving the
+        # caller's coordinate and topology arrays untouched.
+        inputs = (
+            np.ascontiguousarray(pose.coords),
+            weights,
+            *(_freeze_array(np.ascontiguousarray(a).view()) for a in (*head, *tail)),
         )
         return PreparedScore(inputs, mask, flags, reach, False)
 
