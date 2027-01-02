@@ -1,50 +1,58 @@
-"""Export one trusted, same-build test case for the standalone plan consumer."""
+"""Prepare the standalone test inputs with NumPy and the CPU native library."""
 
 import argparse
 from pathlib import Path
 import struct
 import sys
 
-import torch
+import numpy as np
 
-import tmol
-
-DTYPES = (
-    torch.float32,
-    torch.float64,
-    torch.int32,
-    torch.int64,
-    torch.int8,
-    torch.uint8,
-    torch.bool,
-)
+from tmol_core._native import CpuPlan, Host, _DTYPES
+from tmol_core.database import ParameterDatabase
+from tmol_core.io._host import prepare_pose
+from tmol_core.scoring._host import prepare_score
 
 
-def prepare(path):
+def verify_torch(source, cases):
+    """Compare with the public frontend independently of operand preparation."""
+    import torch
+
+    import tmol
+
+    pose = tmol.pose_stack_from_file(
+        source, optimize_hydrogens=False, device=torch.device("cpu")
+    )
+    np.testing.assert_array_equal(pose.coords.numpy(), cases[0][0])
+    score = tmol.beta2016_score_function(
+        device=pose.device
+    ).render_whole_pose_scoring_module(pose)
+    for x, y, dy in cases:
+        value, gradient = score.value_and_grad(torch.from_numpy(x))
+        np.testing.assert_allclose(y, value.detach().numpy(), atol=0.005, rtol=1e-7)
+        np.testing.assert_allclose(dy, gradient.detach().numpy(), atol=0.05, rtol=1e-7)
+
+
+def prepare(path, library, *, check_torch=False):
     if sys.byteorder != "little":
         raise RuntimeError("native test fixtures require little-endian arrays")
-    device = torch.device("cpu")
-    pose = tmol.pose_stack_from_file(
-        Path(__file__).parents[2] / "tmol/tests/data/pdb/1ubq.pdb",
-        optimize_hydrogens=False,
-        device=device,
-    )
-    scorer = tmol.beta2016_score_function(
-        device=device
-    ).render_whole_pose_scoring_module(pose)
-    # Reuse the adapter's real operand packing and never serialize a handle.
-    plan = scorer._prepare_whole_pose_plan()._fork()
-    plan._plan_op = lambda *args: args
+    host = Host(library)
+    db = ParameterDatabase.get_default()
+    source = Path(__file__).parents[2] / "tmol/tests/data/pdb/1ubq.pdb"
+    pose = prepare_pose(source, db, host)
+    prepared = prepare_score(pose, db, host)
+    inputs, terms, flags, reach, precise = prepared
     x = pose.coords
-    inputs, terms, flags, reach, _, precise = plan._run(
-        x, scorer.weights, scorer.offset, True
-    )
-    moved = x.clone()
+    moved = x.copy()
     moved[0, 0, 0] += 0.04
-    y, dy = scorer.value_and_grad(x)
-    z, dz = scorer.value_and_grad(moved)
-    if torch.equal(y, z) or torch.equal(dy, dz):
+    with CpuPlan(host, prepared) as score:
+        y, dy = score.value_and_grad(x)
+        z, dz = score.value_and_grad(moved)
+    if not all(np.isfinite(a).all() for a in (y, dy, z, dz)):
+        raise ValueError("nonfinite reference energy or gradient")
+    if np.array_equal(y, z) or np.array_equal(dy, dz):
         raise ValueError("fixture must exercise changing coordinates")
+    if check_torch:
+        verify_torch(source, [(x, y, dy), (moved, z, dz)])
     with path.open("wb") as file:
         # TMOLUBQ1 fixes the fixture schema, beta2016, pose atom order and
         # angstrom units. This is not a portable plan serialization format.
@@ -53,11 +61,10 @@ def prepare(path):
                 "<8sIIQQdB", b"TMOLUBQ1", 1, len(inputs), terms, flags, reach, precise
             )
         )
-        for tensor in (*inputs, y, dy, moved, z, dz):
-            array = tensor.detach().contiguous().numpy()
+        for array in (*inputs, y, dy, moved, z, dz):
             file.write(
                 struct.pack(
-                    "<BBQ", DTYPES.index(tensor.dtype), array.ndim, array.nbytes
+                    "<BBQ", _DTYPES.index(array.dtype), array.ndim, array.nbytes
                 )
             )
             file.write(struct.pack(f"<{array.ndim}q", *array.shape))
@@ -70,4 +77,13 @@ def prepare(path):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path)
-    prepare(parser.parse_args().output)
+    parser.add_argument(
+        "--library", type=Path, help="CPU library from the same checkout"
+    )
+    parser.add_argument(
+        "--check-torch",
+        action="store_true",
+        help="compare against Torch after preparation",
+    )
+    args = parser.parse_args()
+    prepare(args.output, args.library, check_torch=args.check_torch)

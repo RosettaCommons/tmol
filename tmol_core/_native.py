@@ -1,0 +1,205 @@
+"""Private synchronous NumPy calls into the same-revision CPU runtime."""
+
+import ctypes as ct
+from enum import IntEnum
+from functools import lru_cache
+from pathlib import Path
+import sys
+from weakref import finalize
+
+import numpy as np
+
+_DTYPES = tuple(map(np.dtype, ("f4", "f8", "i4", "i8", "i1", "u1", "?")))
+
+
+class HostOp(IntEnum):
+    """Keep in sync with TmolHostOp in native/plan.h."""
+
+    HISTIDINE = 0
+    LEAF_ATOMS = 1
+    HYDROGEN = 2
+    HBOND_BASES = 3
+    SPLINE = 4
+
+
+class _Buffer(ct.Structure):
+    _fields_ = [
+        ("data", ct.c_void_p),
+        ("bytes", ct.c_size_t),
+        ("shape", ct.c_int64 * 6),
+        ("rank", ct.c_uint8),
+        ("dtype", ct.c_uint8),
+    ]
+
+    @classmethod
+    def borrow(cls, value):
+        if value.ndim > 6 or not value.flags.c_contiguous or not value.flags.aligned:
+            raise ValueError("native arrays must be contiguous, aligned and rank <= 6")
+        return cls(
+            value.ctypes.data,
+            value.nbytes,
+            (ct.c_int64 * 6)(*value.shape),
+            value.ndim,
+            _DTYPES.index(value.dtype),
+        )
+
+
+def _buffers(arrays):
+    return (_Buffer * len(arrays))(*map(_Buffer.borrow, arrays))
+
+
+_PTR = ct.POINTER(_Buffer)
+_SIZE = ct.c_size_t
+_ERROR = (ct.c_char_p, _SIZE)
+
+
+class _Executor(ct.Structure):
+    _fields_ = [
+        ("stream", ct.c_void_p),
+        ("parallel", ct.c_void_p),
+        ("context", ct.c_void_p),
+        ("threads", ct.c_int),
+    ]
+
+
+@lru_cache
+def library(path=None):
+    if path is None:
+        import tmol_native
+
+        name = "libtmol_plan.dylib" if sys.platform == "darwin" else "libtmol_plan.so"
+        candidates = [Path(p) / name for p in tmol_native.__path__]
+        (path,) = [p for p in candidates if p.is_file()]
+    lib = ct.CDLL(str(path))
+    lib.tmol_cpu_prepare_v1.argtypes = [ct.c_int, _PTR, _SIZE, _PTR, _SIZE, *_ERROR]
+    lib.tmol_cpu_prepare_v1.restype = ct.c_int
+    lib.tmol_cpu_hbond_reach_v1.argtypes = []
+    lib.tmol_cpu_hbond_reach_v1.restype = ct.c_double
+    lib.tmol_plan_prepare.argtypes = [
+        ct.c_uint32,
+        _PTR,
+        _SIZE,
+        ct.c_uint64,
+        ct.c_uint64,
+        ct.c_double,
+        ct.c_int,
+        ct.POINTER(ct.c_void_p),
+        ct.POINTER(_SIZE),
+        *_ERROR,
+    ]
+    lib.tmol_plan_prepare.restype = ct.c_int
+    lib.tmol_plan_run.argtypes = [
+        ct.c_void_p,
+        _Executor,
+        _Buffer,
+        _Buffer,
+        _PTR,
+        ct.c_void_p,
+        _SIZE,
+        *_ERROR,
+    ]
+    lib.tmol_plan_run.restype = ct.c_int
+    lib.tmol_plan_destroy.argtypes = [ct.c_void_p]
+    lib.tmol_plan_destroy.restype = None
+    return lib
+
+
+def checked(fn, *args):
+    error = ct.create_string_buffer(512)
+    if fn(*args, error, len(error)):
+        raise ValueError(error.value.decode(errors="replace"))
+
+
+class Host:
+    """Keep preparation local to a single native library."""
+
+    def __init__(self, path=None):
+        self.lib = library(path)
+
+    def stage(self, op, inputs, *outputs):
+        arrays = tuple(np.require(a, requirements=["C", "A"]) for a in inputs)
+        if any(not a.flags.writeable for a in outputs):
+            raise ValueError("native outputs must be writable")
+        checked(
+            self.lib.tmol_cpu_prepare_v1,
+            op,
+            _buffers(arrays),
+            len(arrays),
+            _buffers(outputs),
+            len(outputs),
+        )
+        return outputs[0]
+
+    def spline(self, values):
+        return self.stage(HostOp.SPLINE, (), np.array(values, order="C", copy=True))
+
+    def histidine(self, atom_indices, coords, types, variants, present, rows):
+        remap = np.empty(present.shape, np.int64)
+        output = np.empty(types.shape, np.int32)
+        args = (coords, types, variants, *rows, present, atom_indices)
+        self.stage(
+            HostOp.HISTIDINE, args, output, remap, np.zeros(types.shape, np.int64)
+        )
+        return (
+            output,
+            np.take_along_axis(coords, remap[..., None], axis=2),
+            np.take_along_axis(present, remap, axis=2),
+        )
+
+
+class CpuPlan:
+    """Own a same-revision CPU plan, its immutable inputs and its workspace."""
+
+    def __init__(self, host, prepared):
+        self._lib = host.lib
+        self._prepared = prepared
+        self._handle = ct.c_void_p()
+        nbytes = _SIZE()
+        inputs, terms, flags, reach, precise = prepared
+        checked(
+            self._lib.tmol_plan_prepare,
+            1,
+            _buffers(inputs),
+            len(inputs),
+            terms,
+            flags,
+            reach,
+            precise,
+            ct.byref(self._handle),
+            ct.byref(nbytes),
+        )
+        self._destroy = finalize(self, self._lib.tmol_plan_destroy, self._handle)
+        self._scratch = np.empty(nbytes.value + 255, np.uint8)
+        self._scratch = self._scratch[-self._scratch.ctypes.data % 256 :][
+            : nbytes.value
+        ]
+
+    def close(self):
+        self._destroy()
+        self._prepared = self._scratch = None
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+
+    def value_and_grad(self, coords):
+        if not self._destroy.alive:
+            raise RuntimeError("plan is closed")
+        template = self._prepared.inputs[0]
+        if coords.shape != template.shape or coords.dtype != template.dtype:
+            raise ValueError("coordinate shape and dtype must match the prepared plan")
+        energy = np.empty(template.shape[:1], coords.dtype)
+        gradient = np.empty_like(coords)
+        checked(
+            self._lib.tmol_plan_run,
+            self._handle,
+            _Executor(),
+            _Buffer.borrow(coords),
+            _Buffer.borrow(energy),
+            ct.byref(_Buffer.borrow(gradient)),
+            self._scratch.ctypes.data,
+            self._scratch.nbytes,
+        )
+        return energy, gradient

@@ -30,6 +30,24 @@ typedef struct {
 } TmolExecutor;
 
 #define TMOL_EXPORT __attribute__((visibility("default")))
+// Host preparation uses the same typed contiguous buffers as the scorer.
+// The caller initializes output buffers, including -1 for absent HBond bases.
+typedef enum {
+  TMOL_HISTIDINE,
+  TMOL_LEAF_ATOMS,
+  TMOL_HYDROGEN,
+  TMOL_HBOND_BASES,
+  TMOL_SPLINE
+} TmolHostOp;
+TMOL_EXPORT int tmol_cpu_prepare_v1(
+    TmolHostOp op,
+    const TmolBuffer* inputs,
+    size_t count,
+    const TmolBuffer* outputs,
+    size_t nout,
+    char* error,
+    size_t capacity);
+TMOL_EXPORT double tmol_cpu_hbond_reach_v1(void);
 TMOL_EXPORT int tmol_plan_prepare(
     uint32_t abi,
     const TmolBuffer* inputs,

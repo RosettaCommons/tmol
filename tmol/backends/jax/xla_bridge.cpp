@@ -14,25 +14,8 @@ int tmol_bspline_coefficients(
     size_t error_size) {
   using namespace tmol::kernels;
   try {
-    check(
-        data && shape && rank >= 2 && rank <= 4 && (bits == 32 || bits == 64),
-        "invalid spline buffer, rank or precision");
-    int64_t size = 1;
-    for (int i = 0; i < rank; ++i) {
-      check(
-          shape[i] > 0 && shape[i] <= INT32_MAX / size,
-          "spline extents must be positive and fit int32");
-      size *= shape[i];
-    }
-    dispatch_real(bits == 32 ? DType::F32 : DType::F64, [&](auto real) {
-      using Real = decltype(real);
-      if (rank == 2)
-        fit_spline<Real, 2>(data, shape);
-      else if (rank == 3)
-        fit_spline<Real, 3>(data, shape);
-      else
-        fit_spline<Real, 4>(data, shape);
-    });
+    check(bits == 32 || bits == 64, "invalid spline precision");
+    fit_spline_table(data, bits == 32 ? DType::F32 : DType::F64, rank, shape);
     return 0;
   } catch (const std::exception& e) {
     return write_dlpack_error(e.what(), error, error_size);

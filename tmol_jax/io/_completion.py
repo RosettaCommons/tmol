@@ -1,7 +1,6 @@
 """JAX canonical variant resolution, selection, metal/context/leaf/H completion, and metadata."""
 
 from functools import partial
-import logging
 from operator import attrgetter
 
 import attrs
@@ -9,21 +8,18 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from tmol_core.array import fits_int32
 from tmol_core.io import (
-    canonical_selection as _cs,
+    canonical_build as _build,
     context as _ctx,
     metal_detection as _md,
     missing_atoms as _ma,
 )
 from tmol_core.io.atom37 import canonical_atom_indices
-from tmol_core.io.canonical import prepare_conjugations
 from tmol_core.io.canonical_ordering import histidine_atom_indices
 from tmol_jax._compilation import jit_without_autotuning as _jit
 from tmol_jax._ffi import encode_i64 as _wide, stage
 from . import _native
 
-logger = logging.getLogger(__name__)
 _S = jax.ShapeDtypeStruct
 _block_layout = attrgetter(
     "block_coord_offset", "block_type_ind", "inter_residue_connections"
@@ -223,27 +219,8 @@ def grow_palette(pbt, co, patches, metal_classes):
     return expanded
 
 
-def _rows(cf, name, width, shape, endpoints):
-    val = cf.get(name)
-    src = np.asarray(() if val is None else val)
-    if src.size and (src.dtype.kind not in "iu" or not fits_int32(src)):
-        raise ValueError(f"{name} requires integer indices within the int32 range")
-    vals = src.astype(np.int32).reshape(-1, width)
-    if len(vals):
-        if np.any((vals[:, 0] < 0) | (vals[:, 0] >= shape[0])):
-            raise ValueError(f"{name}: pose index outside input")
-        for col in endpoints:
-            if np.any((vals[:, col] < 0) | (vals[:, col] >= shape[1])):
-                raise ValueError(f"{name}: residue index outside input")
-    return vals
-
-
 def resolve_input_variants(co, pbt, cf, types, coords, present, bonds):
-    dev, g = pbt.n_atoms.device, cf.get
-    disulfides = _rows(cf, "disulfides", 3, types.shape, (1, 2))
-    declared, required = _md.declared_metal_sites(
-        g("metal_sites"), g("metal_coordination")
-    )
+    dev = pbt.n_atoms.device
 
     def _resolve_his(obs, t, v, pres, hrows):
         h_idx = histidine_atom_indices(co.his_inds)
@@ -251,81 +228,31 @@ def resolve_input_variants(co, pbt, cf, types, coords, present, bonds):
         vo, co_, po = _native.histidine_coordinates(*jax.device_put(args, dev))
         return np.asarray(vo), np.asarray(co_), np.asarray(po, dtype=bool)
 
-    return _cs.resolve_canonical_variants_host(
+    return _build.resolve_input_variants(
         co,
         pbt,
+        cf,
         types,
         coords,
         present,
-        disulfides=disulfides if "disulfides" in cf else None,
-        find_additional_disulfides=g("find_additional_disulfides", True),
-        explicit_protonation=g("protonation_variants"),
-        declared_metal_sites=declared,
-        required_metal_donors=required,
-        find_additional_metal_coordination=g(
-            "find_additional_metal_coordination", True
-        ),
-        require_all_metal_donors=g("require_all_metal_donors", False),
-        extra_bonds=bonds,
-        grow_palette=lambda cur, patches, mcls: grow_palette(cur, co, patches, mcls),
+        bonds,
+        grow_palette=grow_palette,
         resolve_histidine=_resolve_his,
-    )[:-1]
-
-
-def _conjugations(pbt, prepared):
-    cached = getattr(pbt, "_canonical_conjugations", None)
-    if cached is None or cached[0] is not prepared:
-        cached = (prepared, prepare_conjugations(pbt.active_block_types))
-        object.__setattr__(pbt, "_canonical_conjugations", cached)
-    return cached[1]
-
-
-def _cyclic_closures(cf, types, chains, coords, connection_atoms):
-    cycles = _rows(cf, "cyclic_bonds", 3, types.shape, (1, 2))
-    if cf.get("find_additional_cyclic_closures", True):
-        ports = connection_atoms.astype(np.int32, copy=False)
-        partners = _cs.canonical_cycles(
-            types, chains, ports[:, 1], ports[:, 0], coords, cycles
-        )
-        p, r = np.nonzero(partners >= 0)
-        if len(p):
-            extra = np.stack((p, r, partners[p, r]), axis=1).astype(np.int32)
-            cycles = np.concatenate((cycles, extra))
-    return cycles
+    )
 
 
 def select_and_connect(co, pbt, cf, types, chains, coords, present, gaps):
-    from .pose_stack_construction import _canonical_metadata
-
-    covalent_bonds = _rows(cf, "covalent_bonds", 5, types.shape, (1, 3))
-    pbt, disulfides, variants, coords, present, assigns, mrows = resolve_input_variants(
-        co, pbt, cf, types, coords, present, covalent_bonds
-    )
-    prepared, _ = _canonical_metadata(pbt, co)
-    cycles = _cyclic_closures(
-        cf, types, chains, coords, prepared.co_polymer_connection_atoms
-    )
-    metal_rows = np.concatenate(
-        (mrows, _rows(cf, "metal_connections", 5, types.shape, (1, 3)))
-    )
-    selected, conns = _cs.select_and_wire_canonical_host(
+    return _build.select_and_connect(
         co,
-        pbt.active_block_types,
-        prepared,
-        _conjugations(pbt, prepared),
-        present=present,
-        chains=chains,
-        types=types,
-        variants=variants,
-        disulfides=disulfides,
-        gaps=gaps,
-        cycles=cycles,
-        covalent_bonds=covalent_bonds,
-        metal_rows=metal_rows,
-        max_n_conn=pbt.max_n_conn,
-        logger=logger,
+        pbt,
+        cf,
+        types,
+        chains,
+        coords,
+        present,
+        gaps,
+        resolve_variants=resolve_input_variants,
     )
-    return selected, conns, coords, present, pbt, assigns
 
 
 def _plan(b):

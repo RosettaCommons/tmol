@@ -43,4 +43,12 @@ void plan_run_ljlk_elec_impl(
       shard);
 }
 
+#if defined(__CUDACC__) && defined(TMOL_FAST_MATH_TU)
+template <typename Real, typename AccumReal>
+void PlanNonbondedCuda<Real, AccumReal>::ljlk_elec() const {
+  plan_run_ljlk_elec_impl<KernelOps, D, Real, AccumReal>(
+      h, inputs, neighbors, energy, grad, deriv);
+}
+#endif
+
 }  // namespace tmol::kernels

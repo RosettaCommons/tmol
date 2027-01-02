@@ -55,4 +55,12 @@ void plan_run_hbond_impl(
       ctx, score, neighbors, h.movable.size(0) == 0, shard);
 }
 
+#if defined(__CUDACC__) && defined(TMOL_FAST_MATH_TU)
+template <typename Real, typename AccumReal>
+void PlanNonbondedCuda<Real, AccumReal>::hbond() const {
+  plan_run_hbond_impl<KernelOps, D, Real, AccumReal>(
+      h, inputs, neighbors, energy, grad, deriv, {}, block_bounds);
+}
+#endif
+
 }  // namespace tmol::kernels

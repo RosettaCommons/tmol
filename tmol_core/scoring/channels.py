@@ -251,12 +251,13 @@ def bind_score_term(cls):
     return cls
 
 
+def preparation_class(path):
+    module, cls = path.split(".")
+    return getattr(import_module(f".{module}", __package__), cls)
+
+
 def bind_score_terms(namespace, palette, residue, atom_pair):
     """Expose ordinary named classes while allowing legacy annotation overrides."""
-
-    def preparation(path):
-        module, cls = path.split(".")
-        return getattr(import_module(f".{module}", __package__), cls)
 
     for term in _TERMS.values():
         name, spec = term.name, term.native
@@ -264,10 +265,10 @@ def bind_score_terms(namespace, palette, residue, atom_pair):
             bind_score_term(namespace[name])
             continue
         if term.residue_value:
-            bases = (preparation(term.residue_value), residue)
+            bases = (preparation_class(term.residue_value), residue)
         elif spec and spec.preparation:
             frontend = atom_pair if spec.family == "atom_pair" else palette
-            bases = (frontend, preparation(spec.preparation))
+            bases = (frontend, preparation_class(spec.preparation))
         elif spec and spec.pair_layout:
             # Inherit the layout's chemistry and options, never its scoring target.
             bases = (namespace[TERM_CLASSES[spec.pair_layout]],)

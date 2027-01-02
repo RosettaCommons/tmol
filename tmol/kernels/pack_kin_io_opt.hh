@@ -874,6 +874,28 @@ void fit_spline(void* data, const int64_t* shape) {
       computeCoeffs(contiguous_view<Real, Rank, Device::CPU>(data, sizes));
 }
 
+inline void fit_spline_table(
+    void* data, DType dtype, int rank, const int64_t* shape) {
+  check(
+      data && shape && rank >= 2 && rank <= 4, "invalid spline buffer or rank");
+  int64_t size = 1;
+  for (int i = 0; i < rank; ++i) {
+    check(
+        shape[i] > 0 && shape[i] <= INT32_MAX / size,
+        "spline extents must be positive and fit int32");
+    size *= shape[i];
+  }
+  dispatch_real(dtype, [&](auto real) {
+    using Real = decltype(real);
+    if (rank == 2)
+      fit_spline<Real, 2>(data, shape);
+    else if (rank == 3)
+      fit_spline<Real, 3>(data, shape);
+    else
+      fit_spline<Real, 4>(data, shape);
+  });
+}
+
 struct HostArray {
   const void* data = nullptr;
   int64_t shape[5] = {};
