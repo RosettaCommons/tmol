@@ -101,6 +101,14 @@ class DunbrackSamplingMetadata:
             )
         return tuple(t.c.atom for t in rt.torsions if t.name == "chi1")
 
+    # Fingerprint preparation needs just the ownership policy, no live arrays.
+    defines_rotamers_for_residue_type = defines_rotamers
+    first_sc_atoms_for_residue_type = sidechain_roots
+
+    @classmethod
+    def sampler_name(cls):
+        return "DunbrackChiSampler"
+
 
 def prepare_dunbrack_sampler_residue(  # noqa: C901
     restype, metadata, *, expanded_limit, limit, prepare_kinematics

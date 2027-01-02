@@ -17,6 +17,11 @@ class ConformerLayout:
     gens: numpy.ndarray
     ideal_indices: numpy.ndarray
 
+    @property
+    def inverse_indices(self):
+        """Order parent, frame axes and DOF type for inverse kinematics."""
+        return tuple(self.forest[i] for i in (2, 3, 4, 5, 1))
+
 
 def prepare_conformer_layout(
     metadata, max_n_atoms, n_atoms_by_type, conformer_type, coordinate_offsets=None

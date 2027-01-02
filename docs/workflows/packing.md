@@ -65,7 +65,7 @@ the bytes of float32 graph energies; sparse score layouts remain streamed one
 at a time. A seed alone does not guarantee identical results across devices or
 different numerical implementations.
 
-## Native side-chain sampling from NumPy
+## Native side-chain sampling and rotamers from NumPy
 
 The private CPU interface below uses matching `tmol-core` and `tmol-native`
 builds. It runs without Torch or JAX. From a checkout, prepare a repacking
@@ -84,6 +84,11 @@ sampler = PreparedDunbrackSampler(pose, db, host)
 samples = sampler.sample(pose.coords)
 residues = sampler.rows.cons_bt_block[samples.owners]
 angles = samples.chi[samples.defining_atoms >= 0]  # radians
+
+# To sample and build Cartesian coordinates in one call
+rotamers = sampler.build_rotamers(pose.coords)
+xyz = rotamers.coords  # packed [atom, 3] in Angstroms
+offsets = rotamers.coord_offset_for_rot
 ```
 
 An optional boolean `block_mask` shaped like `pose.block_type_ind` selects
@@ -93,9 +98,12 @@ samples. Counts refer to task choices, including unsampled choices.
 can change with the coordinates.
 
 This path accepts unpadded host poses and uses the default Dunbrack
-repacking policy. It returns internal angles. Use the frontend packing
-APIs for Cartesian conformer assembly, scoring and assignment, or supply
-precomputed sparse energies to the independent C++ example below.
+repacking policy. Use `sample` for angles alone or `build_rotamers` for
+coordinates and NumPy indices. The latter keeps one copy of the input
+coordinates at each masked or unsampled residue. It reuses the native
+backbone transfer, torsion correction and kinematics kernels that run in
+the CPU adapters. Use the frontend packing APIs for scoring and assignment,
+or supply precomputed sparse energies to the independent C++ example below.
 
 ## Native packing from sparse energies
 

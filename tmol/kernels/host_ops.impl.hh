@@ -1,7 +1,7 @@
 #pragma once
 // Dynamic host results for pose kinematics and Dunbrack sampling. Compile
 // once in the CPU runtime, or directly in an embedded CPU adapter.
-#include <tmol/kernels/pack_kin_io_opt.hh>
+#include <tmol/kernels/host_conformers.hh>
 
 #pragma GCC visibility push(default)
 extern "C" {
@@ -55,6 +55,10 @@ int tmol_kinematic_host_prepare(
       HOST_OP(13, &tmol::kernels::sampling_host_layout);
       HOST_OP(14, &tmol::kernels::sampling_host_offsets);
       HOST_OP(17, &tmol::kernels::annealing_phase_seeds);
+      HOST_REAL_OP(
+          18,
+          &tmol::kernels::host_conformer_coords<float>,
+          &tmol::kernels::host_conformer_coords<double>);
       default:
         throw std::invalid_argument("unknown native pose operation");
     }

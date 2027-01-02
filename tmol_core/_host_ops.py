@@ -21,6 +21,7 @@ class HostCall(IntEnum):
     SAMPLE_LAYOUT = 13
     SAMPLE_OFFSETS = 14
     PHASE_SEEDS = 17
+    CONFORMER_COORDS = 18
 
 
 class _Array(ct.Structure):
@@ -91,7 +92,11 @@ def _prepare_array(argument, allow_real, preserve_int64=False):
 
 def _invoke(bindings, operation, *arguments):
     arrays, scalars, records = [], [], []
-    real = operation in (HostCall.INVERSE_KINEMATICS, HostCall.SAMPLE_CHI)
+    real = operation in (
+        HostCall.INVERSE_KINEMATICS,
+        HostCall.SAMPLE_CHI,
+        HostCall.CONFORMER_COORDS,
+    )
     wide = operation in (HostCall.SAMPLE_CHI, HostCall.SAMPLE_LAYOUT)
     for arg in arguments:
         if isinstance(arg, (int, bool, np.integer, np.bool_)):
@@ -147,7 +152,11 @@ def _invoke(bindings, operation, *arguments):
                 if elements
                 else np.empty(shape, dtype=dtype)
             )
-        if operation in (HostCall.CREATE_MINIMIZER_MAP, HostCall.INVERSE_KINEMATICS):
+        if operation in (
+            HostCall.CREATE_MINIMIZER_MAP,
+            HostCall.INVERSE_KINEMATICS,
+            HostCall.CONFORMER_COORDS,
+        ):
             return outputs[0]
         return tuple(outputs)
     finally:
