@@ -242,9 +242,10 @@ indices to the [rigid ligand aligner](workflows/ligand_docking.md#rigid-placemen
 JAX builds the four receptor grids in float64 on CPU. CPU and CUDA scoring
 use float32 by default and support reverse differentiation through
 `scorer(ligand_coords)`. The grids cover Lennard-Jones attraction and
-repulsion, Lazaridis-Karplus solvation and electrostatics. For live hydrogen
-bonds, LK-ball waters, intraligand energies or genetic-algorithm docking,
-use the PyTorch frontend.
+repulsion, Lazaridis-Karplus solvation and electrostatics. Use
+[`ExactLigandScorer`](workflows/ligand_docking.md#exact-rescoring) to rerank
+a shortlist with the full beta2016 complex energy and compute ligand gradients.
+Live terms during grid search and genetic-algorithm docking require PyTorch.
 
 ## Shared PyTorch + JAX precompiled energy stores
 
@@ -281,6 +282,7 @@ Both frontends also accept the same `.bin` files via `EnergyTensorPlan.load`.
 | Rigid receptor grids and gradients | CPU, CUDA and Metal offload | CPU, CUDA and Metal offload, with grid construction on CPU |
 | [Repeated hydrogen packing](workflows/prepared_opth.md) | `tmol.pack.PreparedOptHTask` | `tmol_jax.pack.PreparedOptHTask` (eager) |
 | Rigid ligand placement (`LigandAligner.dock`) | Yes | Yes |
+| Exact fixed-receptor rescoring (`ExactLigandScorer`) | Yes | Yes |
 | Genetic-algorithm docking (`run_docking`) | Yes | PyTorch only |
 
 ## Validation and known limits

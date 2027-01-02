@@ -47,18 +47,24 @@ def test_host_checks_spline_inputs(host):
         host.spline(np.zeros((4, 4), np.int32))
 
 
-def test_host_rigid_grid_screen(host, tmp_path, monkeypatch):
-    from tmol_core.dock import LigandAligner
+@pytest.fixture(scope="module")
+def cdk2_host(host, tmp_path_factory):
     from tmol_core.ligand import inject_params_file
-    from tmol_core.scoring.gridscore import GridScorer, build_grid, ligand_grid_inputs
 
     data = DATA / "protein_ligand_test"
     database = inject_params_file(
         ParameterDatabase.get_default(), data / "cdk2.xtal-lig.mmff94.tmol"
     )
-    source = tmp_path / "cdk2.cif"
+    source = tmp_path_factory.mktemp("host") / "cdk2.cif"
     source.write_text(read_text(data / "cdk2.tmol.nomin.cif.zst"))
-    pose = prepare_pose(source, database, host)
+    return prepare_pose(source, database, host), database
+
+
+def test_host_rigid_grid_screen(host, cdk2_host, monkeypatch):
+    from tmol_core.dock import ExactLigandScorer, LigandAligner
+    from tmol_core.scoring.gridscore import GridScorer, build_grid, ligand_grid_inputs
+
+    pose, database = cdk2_host
     xyz, names, charges, heavy = ligand_grid_inputs(pose, database)
     grids = build_grid(
         pose, names, database, voxel_spacing=0.5, bbox_padding=2.0, host=host
@@ -84,6 +90,13 @@ def test_host_rigid_grid_screen(host, tmp_path, monkeypatch):
     np.testing.assert_array_equal(accelerated.candidate_indices, cpu.candidate_indices)
     np.testing.assert_allclose(accelerated.energies, cpu.energies, rtol=2e-5, atol=1e-3)
 
+    exact = ExactLigandScorer(pose, database, n_placements=5, host=host, offload=True)
+    before = count()
+    ranked = accelerated.rescore(exact)
+    assert (count() > before) == host.lib.tmol_plan_metal_available()
+    np.testing.assert_array_equal(ranked.candidate_indices, [21, 115, 6, 114, 60])
+    np.testing.assert_allclose(ranked.energies[:2], [758.617, 763.994], atol=0.005)
+
     score = GridScorer(grids, names, charges, dtype=np.float64)
     x = xyz[None].astype(np.float64)
     delta = np.zeros_like(x)
@@ -91,6 +104,39 @@ def test_host_rigid_grid_screen(host, tmp_path, monkeypatch):
     _, grad = score.value_and_grad(x)
     fd = (score(x + delta) - score(x - delta)) / 2e-5
     np.testing.assert_allclose(grad[0, 0, 1], fd, atol=1e-6)
+
+
+def test_host_exact_ligand_score(host, cdk2_host, monkeypatch):
+    from tmol_core.dock import ExactLigandScorer
+    from tmol_core.scoring.grid import ligand_block_slice
+
+    pose, database = cdk2_host
+    _, _, atoms = ligand_block_slice(pose, "LG1")
+    x = pose.coords[:, atoms] + np.array(
+        [[[0, 0, 0]], [[0.08, -0.05, 0.12]]], np.float32
+    )
+    with pytest.raises(ValueError, match="positive integer"):
+        ExactLigandScorer(pose, database, host=host, n_placements=0)
+    with pytest.raises(TypeError, match="offload"):
+        ExactLigandScorer(pose, database, host=host, offload=1)
+    # The automatic threshold counts eight moving ligands here.
+    monkeypatch.setenv("TMOL_MPS_OFFLOAD", "1")
+    x = np.tile(x, (4, 1, 1))
+    count = host.lib.tmol_plan_metal_submissions
+    before = count()
+    exact = ExactLigandScorer(pose, database, host=host, n_placements=len(x))
+    with pytest.raises(ValueError, match="shape"):
+        exact(x[:1])
+    energy, grad = exact.value_and_grad(x)
+    np.testing.assert_allclose(exact(x), energy, atol=0.005)
+    assert count() == before
+    with CpuPlan(host, prepare_score(pose, database, host, offload=False)) as full:
+        coords = pose.coords.copy()
+        for i, placement in enumerate(x):
+            coords[0, atoms] = placement
+            expected, derivative = full.value_and_grad(coords)
+            np.testing.assert_allclose(energy[i], expected[0], atol=0.005)
+            np.testing.assert_allclose(grad[i], derivative[0, atoms], atol=1e-4)
 
 
 def test_host_cartesian_minimization(host):

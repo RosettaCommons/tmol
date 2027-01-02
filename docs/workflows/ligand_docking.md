@@ -75,7 +75,9 @@ pose = prepare_pose("complex.cif", db, host)
 xyz, types, charges, heavy = ligand_grid_inputs(pose, db)
 grids = build_grid(pose, types, db, host=host)
 scorer = GridScorer(grids, types, charges)
-result = LigandAligner().dock(xyz.astype(np.float32), scorer, heavy, seed=42)
+result = LigandAligner().dock(
+    xyz.astype(np.float32), scorer, heavy, n_placements=10, seed=42
+)
 energies, gradients = scorer.value_and_grad(result.coordinates)
 ```
 
@@ -84,6 +86,32 @@ Large FP32 batches can use Metal on compatible Macs. Use `offload=False` for
 CPU execution, or set `dtype=np.float64` and pass FP64 coordinates for double
 precision on CPU. For a custom batched energy function, pass it in place of
 `scorer` and supply `pocket_bounds=[[xmin, ymin, zmin], [xmax, ymax, zmax]]`.
+
+### Exact rescoring
+
+After grid screening, rerank a short list with the full beta2016 energy of the
+complex. This includes hydrogen bonds, LK-ball waters and ligand-internal terms.
+Use `ExactLigandScorer` from the same module as `LigandAligner` (`tmol.dock`,
+`tmol_jax.dock` or `tmol_core.dock`).
+
+```python
+from tmol_core.dock import ExactLigandScorer
+
+exact = ExactLigandScorer(pose, db, n_placements=len(result.energies))
+ranked = result.rescore(exact)
+energies, ligand_gradients = exact.value_and_grad(ranked.coordinates)
+```
+
+The scorer caches the energy of interactions between fixed receptor blocks.
+Reuse it for the same receptor, ligand topology and batch size. Pass coordinates
+in ligand atom order with the same dtype and device as the reference pose.
+For CPU inputs, automatic Metal offload counts only the moving ligand in
+each complex. Set `offload=True` to request Metal on compatible Macs.
+Torch autograd and JAX `jit` and `grad` work on the tensor scorer. The eager
+`rescore` call keeps each original candidate index and rigid transform with its
+coordinates.
+The result reports total complex energies without minimization, metal bond
+redetection or a binding free energy estimate.
 
 ## Scoring backends
 

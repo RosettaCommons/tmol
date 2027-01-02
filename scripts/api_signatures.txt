@@ -236,6 +236,9 @@ tmol.dock.ExactBackend.score(self, pose_stack: PoseStack) -> torch.Tensor
 tmol.dock.ExactBackend.search_view(self, pose_stack: PoseStack) -> tuple[PoseStack, 'ExactBackend', tuple[int, ...]]
 tmol.dock.ExactBackend.set_ligand_variants(self, variants: 'LigandVariantDOFs', pose_stack: PoseStack) -> None
 tmol.dock.ExactBackend.set_metal_term(self, pose_stack: PoseStack, weight: float) -> None
+tmol.dock.ExactLigandScorer.__call__(self, coords: Array) -> Array
+tmol.dock.ExactLigandScorer.__init__(self, pose_stack: PoseStack | HostPose, param_db: ParameterDatabase, *, n_placements: int=1, ligand_name3: str='LG1', host: Host | None=None, offload: bool | None=None) -> None
+tmol.dock.ExactLigandScorer.value_and_grad(self, coords: Array) -> tuple[Array, Array]
 tmol.dock.GASchedule.__init__(*, generations: int=10, npool: int=800, rmsdthreshold: float=2.0, pmut: float=0.2, detect_metal: bool=True, metal_tolerance: float=0.55, metal_weight: float=1.0, maxiter: int=50, initial_perturbation: DockingPerturbation=DockingPerturbation(), pack_outer_scale: float=0.5, pack_inner_scale: float=1.0, ramp: tuple[float, ...]=(0.1, 1.0))
 [property] tmol.dock.GASchedule.pack_inner_mult(self) -> float
 [property] tmol.dock.GASchedule.pack_outer(self) -> int
@@ -685,6 +688,9 @@ tmol_core.database.na_torsion.NaTorsionDatabase.__init__(global_parameters: Dict
 [classmethod] tmol_core.database.na_torsion.NaTorsionDatabase.from_file(cls, path: str | os.PathLike[str]) -> 'NaTorsionDatabase'
 tmol_core.database.ref.RefDatabase.__init__(weights: dict[str, float])
 [classmethod] tmol_core.database.ref.RefDatabase.from_file(cls, path: str | os.PathLike[str], generated: Iterable[str | os.PathLike[str]]=()) -> 'RefDatabase'
+tmol_core.dock.ExactLigandScorer.__call__(self, coords: Array) -> Array
+tmol_core.dock.ExactLigandScorer.__init__(self, pose_stack: PoseStack | HostPose, param_db: ParameterDatabase, *, n_placements: int=1, ligand_name3: str='LG1', host: Host | None=None, offload: bool | None=None) -> None
+tmol_core.dock.ExactLigandScorer.value_and_grad(self, coords: Array) -> tuple[Array, Array]
 tmol_core.io.build_context.PoseBuildContext.__init__(parameter_database: Any, packed_block_types: Any, *, canonical_ordering: Any=None, restype_set: Any=None, fragment_definitions: tuple[Any, ...]=(), ligand_names: dict[str, str]=_factory_default, cut_covalent_partners: frozenset[str]=frozenset())
 tmol_core.io.methyl_branches.MethylBranch.__init__(residue: str, packed_indices: tuple[int, int, int, int], desired_sign: int)
 tmol_core.io.methyl_branches.PreparedMethylBranchIndices.__init__(rows: Array, desired_sign: Array, n_heavy: int, *, _plan: tuple[MethylBranch, ...] | None=None, _mapping_ref: weakref.ReferenceType[Array] | None=None, _mapping_version: int | None=None, _packed_signature: tuple[int, ...] | None=None)

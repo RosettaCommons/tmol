@@ -105,6 +105,11 @@ def _terms_in_channel_order(by_channel):
     return result, channels
 
 
+def validate_offload(offload):
+    if offload is not None and not isinstance(offload, bool):
+        raise TypeError("offload must be a bool or None")
+
+
 class ScoreTermLifecycle:
     """Shared score configuration. Adapters supply a ScoreType, storage and dispatch.
 
@@ -115,8 +120,7 @@ class ScoreTermLifecycle:
     _score_type: type
 
     def __init__(self, param_db, *, offload: bool | None = None):
-        if offload is not None and not isinstance(offload, bool):
-            raise TypeError("offload must be a bool or None")
+        validate_offload(offload)
         self._offload = offload
         self._param_db = param_db
         self.term_options = {}
@@ -322,24 +326,23 @@ def _normalized_movable_blocks_np(
 ) -> Any:
     """Return int32 NumPy ``[n_poses, max_n_blocks]`` movable mask, or ``None``."""
     import numpy as np
-    from tmol_core.runtime import backend_for_array
+    from tmol_core.runtime import to_numpy
 
     if movable_blocks is None:
         return None
-    b = backend_for_array(pose_stack.coords)
-    raw = b.to_numpy(movable_blocks)
-    types = b.to_numpy(pose_stack.block_type_ind)
+    raw = to_numpy(movable_blocks)
+    types = to_numpy(pose_stack.block_type_ind)
     block_shape = tuple(types.shape)
     real = types >= 0
     if raw.shape == block_shape:
         mask = (raw != 0).astype(np.int32)
     elif raw.shape == tuple(pose_stack.coords.shape[:2]):
-        offsets = b.to_numpy(pose_stack.block_coord_offset)
+        offsets = to_numpy(pose_stack.block_coord_offset)
         pbt = pose_stack.packed_block_types
         n_atoms = (
             pbt._host_data.n_atoms
             if getattr(pbt, "_host_data", None) is not None
-            else b.to_numpy(pbt.n_atoms)
+            else to_numpy(pbt.n_atoms)
         )
         prefix = np.zeros((raw.shape[0], raw.shape[1] + 1), dtype=np.int32)
         np.cumsum(raw != 0, axis=1, out=prefix[:, 1:])

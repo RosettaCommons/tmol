@@ -191,6 +191,57 @@ def test_rigid_search_matches_numpy(backend):
     np.testing.assert_allclose(
         backend.numpy(actual.coordinates), expected.coordinates, atol=1e-6
     )
+    rescored = actual.rescore(lambda x: -score(x))
+    np.testing.assert_array_equal(
+        backend.numpy(rescored.candidate_indices), expected.candidate_indices[::-1]
+    )
+
+
+def test_exact_ligand_score_matches_full_complex(backend, api, device):
+    from tests.scientific.ligand.interface import load_complex
+    from tmol_core.pose.block_selection import repeat_pose_stack
+    from tmol_core.scoring.grid import ligand_block_slice
+
+    if backend.framework == "jax":
+        from tmol_jax.dock import ExactLigandScorer
+    else:
+        from tmol.dock import ExactLigandScorer
+
+    pose, database = load_complex(api, "cdk2", device)
+    _, _, atoms = ligand_block_slice(pose, "LG1")
+    if backend.framework == "torch":
+        pose.coords.requires_grad_()
+    exact = ExactLigandScorer(pose, database, n_placements=2, offload=False)
+    if backend.framework == "torch":
+        pose.coords = pose.coords.detach()
+    batch = repeat_pose_stack(pose, 2)
+    xyz = backend.numpy(batch.coords).copy()
+    xyz[1, atoms] += [0.08, -0.05, 0.12]
+    coords = backend.array(xyz)
+    with pytest.raises(ValueError, match="frontend"):
+        exact(xyz[:, atoms])
+    sf = api.beta2016_score_function(database, device=device, offload=False)
+    full = sf.render_whole_pose_scoring_module(batch)
+    y, dy = api.score_and_grad(full, coords)
+    ligand = coords[:, atoms]
+    if backend.framework == "torch":
+        assert not exact(ligand).requires_grad
+    score = (
+        backend.module.jit(exact.value_and_grad)
+        if backend.framework == "jax"
+        else exact.value_and_grad
+    )
+    energy, gradient = score(ligand)
+    assert energy.device == gradient.device == coords.device
+    np.testing.assert_allclose(
+        backend.numpy(energy), backend.numpy(y), atol=0.005, rtol=1e-5
+    )
+    np.testing.assert_allclose(
+        backend.numpy(gradient), backend.numpy(dy[:, atoms]), atol=0.005, rtol=1e-5
+    )
+    val, grad = backend.scalar_value_and_grad(lambda x: exact(x).sum(), ligand)
+    np.testing.assert_allclose(val, backend.numpy(energy).sum(), atol=0.005, rtol=1e-5)
+    np.testing.assert_allclose(grad, backend.numpy(gradient), atol=0.005, rtol=1e-5)
 
 
 @pytest.mark.cross_backend

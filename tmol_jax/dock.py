@@ -6,6 +6,7 @@ import jax
 import jax.numpy as jnp
 
 from tmol_core.dock import (
+    ExactLigandScorer,
     LigandAligner as _LigandAligner,
     LigandAlignment,
     diverse_indices,
@@ -26,4 +27,4 @@ class LigandAligner(_LigandAligner):
         return _select(heavy, count, self.cluster_rmsd)
 
 
-__all__ = ["LigandAligner", "LigandAlignment"]
+__all__ = ["ExactLigandScorer", "LigandAligner", "LigandAlignment"]

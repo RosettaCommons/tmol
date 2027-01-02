@@ -54,6 +54,16 @@ def test_stable_energy_ties_and_diversity_backfill():
     )
     np.testing.assert_array_equal(result.candidate_indices, [0, 1, 2])
 
+    reranked = result.rescore(lambda x: np.array([3.0, 1.0, 1.0]))
+    np.testing.assert_array_equal(reranked.energies, [1.0, 1.0, 3.0])
+    for field in ("coordinates", "rotations", "centroids", "candidate_indices"):
+        expected = getattr(result, field)[[1, 2, 0]]
+        np.testing.assert_array_equal(getattr(reranked, field), expected)
+    with pytest.raises(ValueError, match="one energy"):
+        result.rescore(lambda x: x.sum(axis=1))
+    with pytest.raises(ValueError, match="nonfinite"):
+        result.rescore(lambda x: np.full(len(x), np.nan))
+
 
 @pytest.mark.parametrize("heavy", ([], [0, 0], [1.5], [3], [-1]))
 def test_reject_invalid_heavy_atoms(heavy):

@@ -20,7 +20,7 @@ from tmol_core.scoring.grid import (
     probe_atom_types_from_name3,
     scorer_parameters,
 )
-from tmol_core.scoring.score_function import beta2016_weights
+from tmol_core.scoring.score_function import beta2016_weights, validate_offload
 
 
 @dataclass(frozen=True)
@@ -89,8 +89,7 @@ class GridScorer:
         self.dtype = np.dtype(dtype)
         if self.dtype not in (np.float32, np.float64):
             raise TypeError("grid compute dtype must be float32 or float64")
-        if offload is not None and not isinstance(offload, bool):
-            raise TypeError("offload must be a bool or None")
+        validate_offload(offload)
         self._offload = offload
         preset = beta2016_weights()
         params = scorer_parameters(

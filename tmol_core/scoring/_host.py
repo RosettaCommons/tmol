@@ -4,7 +4,7 @@ from typing import NamedTuple
 
 import numpy as np
 
-from tmol_core._native import HostOp
+from tmol_core._native import CpuPlan, HostOp
 from tmol_core.array import check_int32
 from tmol_core.scoring import (
     channels,
@@ -19,7 +19,11 @@ from tmol_core.scoring import (
     plan,
     ref,
 )
-from tmol_core.scoring.score_function import beta2016_weights
+from tmol_core.scoring.score_function import (
+    _normalized_movable_blocks_np,
+    beta2016_weights,
+    validate_offload,
+)
 
 
 class PreparedScore(NamedTuple):
@@ -138,8 +142,13 @@ _PREPARATIONS = {
 }
 
 
-def prepare_score(pose, db, host, *, offload=None):
+def prepare_score(pose, db, host, *, offload=None, movable_blocks=None):
+    """Prepare a weighted scorer, caching fixed-block interactions if requested."""
+    validate_offload(offload)
     pbt, ids = pose.packed_block_types, pose.block_type_ind
+    movable = _normalized_movable_blocks_np(
+        pose, movable_blocks, collapse_all_movable=True
+    )
     topo = pose.topology()
     payloads, reaches = {}, {}
 
@@ -218,17 +227,33 @@ def prepare_score(pose, db, host, *, offload=None):
         key for key, bit in plan.PLAN_BITS.items() if bit in payloads or key == "ref"
     ]
     mask, reach, _ = plan.compute_plan_mask_and_reach(keys, reaches.get)
-    head, tail, flags = plan.assemble_plan_operands(
-        header=topo, term_mask=mask, ref=offset, payloads=payloads
-    )
-    if plan.use_native_metal(offload, ids.shape):
-        flags |= plan.PLAN_ALLOW_METAL
     preset = beta2016_weights()
     weights = np.zeros(plan.PLAN_WEIGHT_COUNT, np.float32)
     for key in keys:
         for name in channels.TERM_CHANNELS[key]:
             weights[plan.PLAN_WEIGHT_SLOT[name]] = preset.get(name, 0)
-    inputs = tuple(
-        np.ascontiguousarray(a) for a in (pose.coords, weights, *head, *tail)
-    )
-    return PreparedScore(inputs, mask, flags, reach, False)
+
+    def prepared(moving=None, frozen=None):
+        head, tail, flags = plan.assemble_plan_operands(
+            header=topo, term_mask=mask, movable=moving, ref=offset, payloads=payloads
+        )
+        if plan.use_native_metal(offload, ids.shape):
+            flags |= plan.PLAN_ALLOW_METAL
+        if frozen is not None:
+            flags |= plan.PLAN_HAS_OFFSET
+            head = (*head, frozen)
+        inputs = tuple(
+            np.ascontiguousarray(a) for a in (pose.coords, weights, *head, *tail)
+        )
+        return PreparedScore(inputs, mask, flags, reach, False)
+
+    whole = prepared()
+    if movable is None:
+        return whole
+    # The receptor contribution stays constant as long as fixed atoms do.
+    # Evaluate it once, sharing all term tables and one workspace at a time.
+    with CpuPlan(host, whole) as score:
+        total = score(whole.inputs[0])
+    with CpuPlan(host, prepared(movable)) as score:
+        frozen = total - score(whole.inputs[0])
+    return prepared(movable, frozen)

@@ -1,14 +1,22 @@
-"""Shared fixed-conformer search. NumPy callers supply a batched energy function."""
+"""Shared fixed-conformer search and exact scoring of ligand shortlists."""
 
 from __future__ import annotations
 
 import math
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from functools import partial
+from typing import TYPE_CHECKING
 
 import numpy as np
 
-from tmol_core.runtime import Array, to_numpy
+from tmol_core.runtime import Array, backend_for_array, to_numpy
+
+if TYPE_CHECKING:
+    from tmol_core._native import Host
+    from tmol_core.database import ParameterDatabase
+    from tmol_core.io._host import HostPose
+    from tmol_core.pose.pose_stack import PoseStack
 
 
 def unit_quaternions(xp, uniforms, *, w_first=True):
@@ -60,6 +68,16 @@ def diverse_indices(xp, while_loop, coords, count, threshold, distance_to=None):
     return xp.argsort(~kept, stable=True)[:count]
 
 
+def _check_array(runtime, reference, array):
+    if runtime is np:
+        if not isinstance(array, np.ndarray):
+            raise TypeError("expected a NumPy array")
+    elif not runtime.is_array(array) or (
+        not runtime.is_tracer(array) and array.device != reference.device
+    ):
+        raise ValueError("docking arrays must share a frontend and device")
+
+
 @dataclass(frozen=True)
 class LigandAlignment:
     """Ranked placements of a fixed conformer and their rigid transforms."""
@@ -69,6 +87,128 @@ class LigandAlignment:
     candidate_indices: Array
     rotations: Array
     centroids: Array
+
+    def rescore(self, scorer: Callable[[Array], Array]) -> LigandAlignment:
+        """Stably rerank placements and their transforms with a batched scorer."""
+        energy = scorer(self.coordinates)
+        if energy.shape != self.energies.shape:
+            raise ValueError("scorer must return one energy per placement")
+        runtime = (
+            np
+            if isinstance(self.coordinates, np.ndarray)
+            else backend_for_array(self.coordinates)
+        )
+        _check_array(runtime, self.coordinates, energy)
+        if not runtime.isfinite(energy).all():
+            raise ValueError("nonfinite rigid placement energy")
+        order = runtime.argsort(energy, stable=True)
+        return LigandAlignment(
+            self.coordinates[order],
+            energy[order],
+            self.candidate_indices[order],
+            self.rotations[order],
+            self.centroids[order],
+        )
+
+
+class ExactLigandScorer:
+    """Score fixed-topology ligand placements with the full beta2016 complex.
+
+    Prepare once for a fixed number of placements. Receptor coordinates and
+    connectivity are held fixed. Only the ligand's Cartesian gradient is returned.
+    NumPy poses run on the host. Tensor poses stay on their original device.
+    """
+
+    def __init__(
+        self,
+        pose_stack: PoseStack | HostPose,
+        param_db: ParameterDatabase,
+        *,
+        n_placements: int = 1,
+        ligand_name3: str = "LG1",
+        host: Host | None = None,
+        offload: bool | None = None,
+    ) -> None:
+        from tmol_core.pose.pose_stack import _CORE_ARRAYS
+        from tmol_core.scoring.grid import ligand_block_slice
+        from tmol_core.scoring.plan import use_native_metal
+
+        if (
+            isinstance(n_placements, bool)
+            or not isinstance(n_placements, (int, np.integer))
+            or n_placements < 1
+        ):
+            raise ValueError("n_placements must be a positive integer")
+        block, _, self._atoms = ligand_block_slice(pose_stack, ligand_name3)
+        if offload is None:
+            # Only one block moves per pose, independent of receptor size.
+            offload = use_native_metal(None, (n_placements, 1))
+        movable = np.zeros((n_placements, pose_stack.block_type_ind.shape[1]), np.int32)
+        movable[:, block] = 1
+        if isinstance(pose_stack.coords, np.ndarray):
+            from tmol_core._native import CpuPlan, Host
+            from tmol_core.scoring._host import prepare_score
+
+            host = Host() if host is None else host
+            batch = replace(
+                pose_stack,
+                **{
+                    key: np.repeat(getattr(pose_stack, key), n_placements, axis=0)
+                    for key in _CORE_ARRAYS
+                },
+            )
+            prepared = prepare_score(
+                batch, param_db, host, offload=offload, movable_blocks=movable
+            )
+            self._runtime = np
+            self._score = CpuPlan(host, prepared)
+            self._score_grad = self._score.value_and_grad
+        else:
+            from tmol_core.backend import get_backend
+            from tmol_core.pose.block_selection import repeat_pose_stack
+
+            if host is not None:
+                raise ValueError("host is only used for NumPy poses")
+            self._runtime = backend_for_array(pose_stack.coords)
+            api = get_backend(self._runtime.name)
+            batch = repeat_pose_stack(pose_stack, n_placements)
+            # The fixed receptor contribution has no coordinate gradient.
+            batch.coords = self._runtime.detach(batch.coords)
+            sf = api.beta2016_score_function(
+                param_db=param_db, device=batch.device, offload=offload
+            )
+            self._score = sf.render_whole_pose_scoring_module(
+                batch, movable_blocks=movable
+            )
+            self._score_grad = partial(api.score_and_grad, self._score)
+        self._reference = batch.coords
+        self._shape = (n_placements, self._atoms.stop - self._atoms.start, 3)
+
+    def _complex(self, coords):
+        ref, b = self._reference, self._runtime
+        _check_array(b, ref, coords)
+        if coords.shape != self._shape or coords.dtype != ref.dtype:
+            raise ValueError(
+                f"expected {ref.dtype} ligand coordinates of shape {self._shape}"
+            )
+        if b is np:
+            out = ref.copy()
+            out[:, self._atoms] = coords
+            return out
+        return b.scatter_set(ref, (slice(None), self._atoms), coords)
+
+    def __call__(self, coords: Array) -> Array:
+        """Return full complex energies, one per placement."""
+        return self._score(self._complex(coords))
+
+    def value_and_grad(self, coords: Array) -> tuple[Array, Array]:
+        """Return complex energies and derivatives with respect to ligand coordinates."""
+        energies, gradients = self._score_grad(self._complex(coords))
+        ligand = gradients[:, self._atoms]
+        # A small view would otherwise retain gradients for the entire receptor.
+        return energies, (
+            ligand.copy() if self._runtime is np else self._runtime.clone(ligand)
+        )
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -155,7 +295,7 @@ class LigandAligner:
             self._pool_size(n_placements),
         )
         result = self._rank(centered, heavy, n_placements, candidates)
-        if not np.isfinite(to_numpy(result.energies)).all():
+        if not xp.isfinite(result.energies).all():
             raise ValueError("nonfinite rigid placement energy")
         return result
 

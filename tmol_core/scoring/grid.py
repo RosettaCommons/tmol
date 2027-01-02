@@ -80,8 +80,8 @@ def probe_atom_types_from_name3(pose_stack, ligand_name3="LG1"):
     return tuple(sorted(names))
 
 
-def ligand_grid_inputs(pose, database, ligand_name3="LG1"):
-    """Get coordinates, types, charges and heavy indices for one ligand block."""
+def ligand_block_slice(pose, ligand_name3):
+    """Locate a single fixed-topology ligand and its contiguous coordinate rows."""
     if pose.block_type_ind.shape[0] != 1:
         raise ValueError("ligand inputs require exactly one pose")
     pbt = pose.packed_block_types
@@ -96,7 +96,15 @@ def ligand_grid_inputs(pose, database, ligand_name3="LG1"):
     index, row = matches[0]
     block = blocks[row]
     start = int(pose.block_coord_offset[0, index])
-    xyz = pose.coords[0, start : start + block.n_atoms]
+    return index, row, slice(start, start + block.n_atoms)
+
+
+def ligand_grid_inputs(pose, database, ligand_name3="LG1"):
+    """Get coordinates, types, charges and heavy indices for one ligand block."""
+    _, row, atoms = ligand_block_slice(pose, ligand_name3)
+    pbt = pose.packed_block_types
+    block = pbt.active_block_types[row]
+    xyz = pose.coords[0, atoms]
     types = tuple(a.atom_type for a in block.atoms)
     charges = partial_charges_for_block(
         block, partial_charge_table(database.scoring.elec), chem_db=database.chemical
