@@ -96,3 +96,41 @@ def test_native_metal_grid(api, backend, device, metal_submissions):
     reference = evaluate(False)
     for actual, expected in zip(evaluate(True), reference):
         np.testing.assert_allclose(actual, expected, atol=2e-5, rtol=2e-5)
+
+
+def test_native_metal_annealing(backend, device, metal_submissions):
+    from tests.scientific.pack.test_interaction_graph import _annealer_tables
+
+    tables = _annealer_tables([4, 3, 5], 2)
+    if backend.framework == "torch":
+        from tmol._cpp_lib import _native
+        from tmol.pack._pack_rotamers import _anneal_on, PackerEnergyTables
+
+        if not getattr(_native, "has_native_metal", False):
+            pytest.skip("needs linked Torch adapter")
+        graph = PackerEnergyTables(12, 2, *map(backend.array, tables))
+
+        def run(offload):
+            return _anneal_on(graph, None, device, 16, offload=offload)
+
+    else:
+        from tmol_jax._ffi import encode_i64
+        from tmol_jax.pack.packing import anneal_cpu
+
+        buffers = tuple(
+            backend.array(encode_i64(a) if a.dtype == np.int64 else a) for a in tables
+        )
+
+        def run(offload):
+            return anneal_cpu(
+                *buffers, chunk_size=2, seed=42, n_trajectories=16, offload=offload
+            )
+
+    before = metal_submissions()
+    run(False)
+    assert metal_submissions() == before
+    score, assignments = map(to_numpy, run(True))
+    assert metal_submissions() >= before + 3
+    # A ragged graph with one empty pose. All-zero choices are the unique optimum.
+    np.testing.assert_array_equal(score[:, 0], 0)
+    np.testing.assert_array_equal(assignments[:, 0], 0)

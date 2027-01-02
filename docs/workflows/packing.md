@@ -112,6 +112,12 @@ PreparedPacking<Device::CPU> graph({inputs.data(), inputs.size()}, 16);
 auto [scores, assignments] = graph.anneal(seed);
 ```
 
+On Apple silicon with macOS 15 or newer, `graph.anneal(seed, 128, true)`
+requests the native Metal annealer for 128 initial trajectories. The graph,
+seed and outputs stay in host memory. The runtime keeps the working
+assignments on the GPU between rounds. CPU and Metal use different proposal
+streams, so a fixed seed gives reproducibility within a schedule.
+
 Assignments are local to the retained rotamers of each variable residue.
 Include `graph.table.background` when reporting total energies. The example
 uses the retained offsets, inverse rotamer map and fixed assignments to

@@ -381,7 +381,8 @@ void execute_dlpack_anneal(
     int64_t cs,
     int64_t mr,
     int64_t nt,
-    int64_t th) {
+    int64_t th,
+    bool allow_metal = false) {
   check(
       in.size() == 13 && cs >= 1 && cs <= INT32_MAX && mr >= 0
           && mr <= INT32_MAX && nt >= 4 && nt <= INT32_MAX,
@@ -392,8 +393,8 @@ void execute_dlpack_anneal(
     hook.num_threads = int(th);
   }
   detail::HostParallelScope scope(hook);
-  auto [scores, assign] =
-      run_anneal_core<D, OwnedPack>(mr, cs, nt, Views<D>{in}, in[12]);
+  auto [scores, assign] = run_anneal_core<D, OwnedPack>(
+      mr, cs, nt, Views<D>{in}, in[12], allow_metal);
   detail::release_outputs(out, false, scores, assign);
 }
 

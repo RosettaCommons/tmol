@@ -393,6 +393,24 @@ int tmol_dlpack_anneal(
       anneal, in, out_ptrs, chunk_size, max_rotamers, n_trajectories, threads);
 }
 
+int tmol_dlpack_anneal_metal(
+    TMOL_DL_BUFFERS,
+    int64_t chunk_size,
+    int64_t max_rotamers,
+    int64_t n_trajectories,
+    int64_t threads,
+    TMOL_DL_ERROR) {
+  TMOL_DL_EXEC(
+      anneal,
+      in,
+      out_ptrs,
+      chunk_size,
+      max_rotamers,
+      n_trajectories,
+      threads,
+      true);
+}
+
 int tmol_dlpack_rotamer_candidates(
     int64_t op,
     TMOL_DL_BUFFERS,

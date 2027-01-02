@@ -39,9 +39,22 @@ struct AnnealInvocation<Device::CPU> {
   pack::compiled::CpuFunnelWorkspace* workspace;
   uint64_t seed;
 };
+#ifdef TMOL_METAL_OFFLOAD
+bool anneal_metal(const AnnealInvocation<Device::CPU>&, int, int);
+#endif
 #endif
 
 extern "C" {
+#if defined(__APPLE__) && !defined(__CUDACC__)
+__attribute__((visibility("default"))) int tmol_cpu_anneal_metal_v1(
+    StageExecutor,
+    const AnnealInvocation<Device::CPU>*,
+    int,
+    int,
+    bool*,
+    char*,
+    size_t);
+#endif
 __attribute__((visibility("default"))) int tmol_cpu_anneal_v1(
     StageExecutor, const AnnealInvocation<Device::CPU>*, char*, size_t);
 __attribute__((visibility("default"))) int tmol_cuda_anneal_v1(
@@ -100,7 +113,8 @@ std::pair<Pack<float, 2, D>, Pack<int32_t, 3, D>> run_anneal_core(
     int64_t chunk_size,
     int64_t n_trajectories,
     Inputs const& in,
-    TensorRef const& seeds) {
+    TensorRef const& seeds,
+    bool allow_metal = false) {
   using namespace pack::compiled;
   using I = int32_t;
   auto pn = in.template v<I, 1>(0, {-1});
@@ -156,7 +170,10 @@ std::pair<Pack<float, 2, D>, Pack<int32_t, 3, D>> run_anneal_core(
 #endif
   } else {
 #ifndef __CUDACC__
-    (void)max_rotamers;
+    check(
+        max_rotamers >= 0 && max_rotamers <= INT32_MAX
+            && n_trajectories <= INT32_MAX,
+        "annealing dimensions exceed int32");
     uint64_t seed;
     check(
         seeds.data && seeds.size_bytes() == sizeof(seed),
@@ -174,6 +191,19 @@ std::pair<Pack<float, 2, D>, Pack<int32_t, 3, D>> run_anneal_core(
                       : Assignments::zeros({P, fn, res});
     CpuInteractionGraph g0{nr, ob, row, nc, co, nb, e1, e2, int(chunk_size)};
     CpuAnnealerContext c{g0, pn, np, op, rr, {}, sc.view, {}, asg.view};
+#ifdef __APPLE__
+    // Let Metal own its persistent trajectory buffers. Allocate CPU
+    // workspace only if the device or requested schedule is unavailable.
+    if constexpr (shared_stages<D>) {
+      if (allow_metal) {
+        bool ran = false;
+        AnnealInvocation<D> call{&c, nullptr, seed};
+        call_stage_entry<D>(
+            tmol_cpu_anneal_metal_v1, &call, cnt.high, int(max_rotamers), &ran);
+        if (ran) return {std::move(sc), std::move(asg)};
+      }
+    }
+#endif
     if (funnel) {
       size_t wb = size_t(CpuFunnelWorkspace(P, res, cnt.high).bytes);
       auto wbuf = Pack<uint8_t, 1, D>::empty({int64_t(wb)});
