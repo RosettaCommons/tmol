@@ -6,6 +6,11 @@ import numpy
 KINFOREST_FIELDS = ("id", "doftype", "parent", "frame_x", "frame_y", "frame_z")
 
 
+def inverse_kinematics_indices(forest):
+    """Order parent, frame axes and DOF type for inverse kinematics."""
+    return tuple(forest[i] for i in (2, 3, 4, 5, 1))
+
+
 @dataclass(frozen=True)
 class ConformerLayout:
     n_atoms: numpy.ndarray
@@ -19,8 +24,7 @@ class ConformerLayout:
 
     @property
     def inverse_indices(self):
-        """Order parent, frame axes and DOF type for inverse kinematics."""
-        return tuple(self.forest[i] for i in (2, 3, 4, 5, 1))
+        return inverse_kinematics_indices(self.forest)
 
 
 def prepare_conformer_layout(

@@ -13,6 +13,7 @@ import numpy as np
 
 from tmol_core.array import check_int32
 from tmol_core.io.tensor_plan import flat_chi_correction
+from tmol_core.pack.conformer_layout import inverse_kinematics_indices
 from tmol_core.pack.tensor_opth import BaseTensorOptH, run_batch_opth, validate_seed
 from tmol_core.scoring import tensor_energy as _te, tensor_leaf as _tl
 from tmol_core.scoring.tensor_store import BaseEnergyTensorStore
@@ -202,7 +203,7 @@ class _JaxOptHConformerPlan:
         self.coordinate_shape = tuple(s["coordinate_shape"])
         orig, forest = s["original_forest"], s["conformer_forest"]
         cids, dof_src = forest[1:, 0], s["dof_source"]
-        self.n_total, inv = len(dof_src), _rot._inverse_indices(orig)
+        self.n_total, inv = len(dof_src), inverse_kinematics_indices(orig)
         chi_col = np.ascontiguousarray(s["chi_initial"], np.float32).reshape(-1, 1)
         head = (orig[0][1:], inv, forest, cids, s["nodes"], s["scans"])
         p = _put((*head, check_int32(dof_src), chi_col), device)
