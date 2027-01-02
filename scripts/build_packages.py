@@ -221,7 +221,6 @@ def convert_legacy(source, destination):
 
 def stage_native_headers(root, stage):
     source, include = root / "tmol", stage / "include/tmol"
-    # Grid scoring is only available in the Torch frontend.
     potentials = (source / "score").glob("[!.]*/potentials")
     for relative in (
         "io/details/compiled",
@@ -234,7 +233,7 @@ def stage_native_headers(root, stage):
         "score/common",
         "utility/portable",
         "utility/tensor",
-        *(p.relative_to(source) for p in potentials if p.parent.name != "gridscore"),
+        *(p.relative_to(source) for p in potentials),
     ):
         copy_sources(source / relative, include / relative, ".h", ".hh", ".cuh")
     for relative in (

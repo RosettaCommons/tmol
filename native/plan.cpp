@@ -5,6 +5,7 @@
 #include <memory>
 #include <tmol/kernels/anneal.hh>
 #include <tmol/kernels/plan_adapter.hh>
+#include <tmol/kernels/grid_adapter.hh>
 #include <tmol/kernels/stage_adapter.hh>
 #include <tmol/kernels/whole_pose_plan.hh>
 
@@ -98,6 +99,25 @@ void execute_stage(StageExecutor executor, F fn) {
 }  // namespace
 
 namespace tmol::kernels {
+#ifdef __CUDACC__
+int tmol_cuda_grid_v1(
+#else
+int tmol_cpu_grid_v1(
+#endif
+    StageExecutor executor,
+    const StageCtx* ctx,
+    double spacing,
+    double penalty,
+    char* error,
+    size_t capacity) {
+  return boundary(error, capacity, [&] {
+    check(ctx, "missing grid stage");
+    execute_stage(executor, [&] {
+      execute_grid<KernelOps, target>(*ctx, spacing, penalty);
+    });
+  });
+}
+
 #ifdef __CUDACC__
 uint64_t tmol_cuda_workspace_v1(
 #else

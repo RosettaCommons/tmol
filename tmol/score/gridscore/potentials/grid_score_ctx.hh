@@ -6,7 +6,6 @@
 // CUDA builds instantiate it with TView, a Metal translation unit -- which
 // cannot include the torch tensor layer -- with tmol::portable::MetalView.
 
-#include <tmol/backends/metal/score/common/mps_layout.hh>
 #include <tmol/utility/portable/device.hh>
 #include <tmol/utility/portable/matrix.hh>
 

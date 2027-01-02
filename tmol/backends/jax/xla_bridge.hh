@@ -17,6 +17,7 @@
 #include <tmol/kernels/score_nonbonded.hh>
 #endif
 #ifndef TMOL_JAX_ONLY_NONBONDED
+#include <tmol/kernels/grid_adapter.hh>
 #include <tmol/kernels/stage_adapter.hh>
 #include <tmol/kernels/plan_adapter.hh>
 #include <tmol/kernels/score_bonded.hh>
@@ -604,6 +605,10 @@ TMOL_JS(
     TMOL_JNA);
 TMOL_JST(tmol_na_rotamer_topology, NaRotamerTopologyStage);
 TMOL_JST(tmol_leaf_atoms, LeafAtomStage);
+TMOL_JS(
+    tmol_grid,
+    (tmol::jax::run_stage<tmol::kernels::GridStage, double, double>),
+    TMOL_JA(double, "spacing") TMOL_JA(double, "penalty"));
 TMOL_JST(tmol_histidine, HistidineStage);
 TMOL_JST(tmol_hydrogen_completion, HydrogenStage);
 TMOL_JSTR(tmol_pose_block_neighbors, PoseBlockNeighborsStage);

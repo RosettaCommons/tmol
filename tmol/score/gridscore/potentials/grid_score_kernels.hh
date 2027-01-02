@@ -2,9 +2,7 @@
 
 // Body of the per-atom grid-scoring kernel.
 //
-// Separate from grid_score.impl.hh -- which holds the host launchers and so
-// reaches the torch tensor layer -- so that a Metal translation unit can
-// include just the kernel. The body takes its state as a context, so the CPU
+// The body takes its state as a context, so the CPU
 // and CUDA builds (TView-backed) and the Metal entry (MetalView-backed) run
 // the same source.
 
