@@ -40,11 +40,13 @@ def prepare(path, library, *, check_torch=False):
     db = ParameterDatabase.get_default()
     source = Path(__file__).parents[2] / "tmol/tests/data/pdb/1ubq.pdb"
     pose = prepare_pose(source, db, host)
-    samples = PreparedDunbrackSampler(pose, db, host).sample(pose.coords)
+    rotamers = PreparedDunbrackSampler(pose, db, host).build_rotamers(pose.coords)
     if not (
-        samples.counts.sum() == len(samples.chi) > 0 and np.isfinite(samples.chi).all()
+        (rotamers.n_rots_for_block > 0).all()
+        and rotamers.n_rotamers_total > pose.block_type_ind.size
+        and np.isfinite(rotamers.coords).all()
     ):
-        raise ValueError("invalid native 1UBQ chi samples")
+        raise ValueError("invalid native 1UBQ rotamers")
     prepared = prepare_score(pose, db, host)
     inputs, terms, flags, reach, precise = prepared
     x = pose.coords
@@ -76,7 +78,8 @@ def prepare(path, library, *, check_torch=False):
             file.write(struct.pack(f"<{array.ndim}q", *array.shape))
             array.tofile(file)
     print(
-        f"{len(inputs)} inputs, {path.stat().st_size} bytes, energies {y.item()}, {z.item()}"
+        f"{rotamers.n_rotamers_total} rotamers, {len(inputs)} inputs, "
+        f"{path.stat().st_size} bytes, energies {y.item()}, {z.item()}"
     )
 
 
