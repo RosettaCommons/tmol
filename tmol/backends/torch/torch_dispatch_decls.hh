@@ -287,7 +287,8 @@ struct ExactDispatch {
       int64_t max_n_rots_per_pose,
       int64_t chunk_size_in,
       int64_t n_hitemp_traj,
-      const std::vector<Tensor>& a);
+      const std::vector<Tensor>& a,
+      bool allow_metal = false);
 };
 
 }  // namespace tmol::torch_bridge

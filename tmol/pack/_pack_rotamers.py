@@ -340,18 +340,23 @@ def pack_rotamers(
 def _anneal_on(
     energy_tables, anneal_device, pose_device, n_trajectories, *, offload=None
 ):
-    if offload is not False and anneal_device is None and pose_device.type == "cpu":
-        from tmol.score._mps_offload import mps_offload_enabled
-
-        anneal_device = "mps" if mps_offload_enabled() else None
     from tmol.pack.compiled._compiled import _bridge
 
     maximum, width, *arrays = attr.astuple(energy_tables, recurse=False)
+    trials = validate_anneal_trajectories(n_trajectories)
+    if offload is not False and anneal_device is None and pose_device.type == "cpu":
+        from tmol._cpp_lib import _native
+        from tmol.score._mps_offload import mps_offload_enabled
+
+        if mps_offload_enabled():
+            if getattr(_native, "has_native_metal", False) and all(
+                t.is_cpu for t in arrays
+            ):
+                return _bridge.pack_anneal(maximum, width, trials, arrays, True)
+            anneal_device = "mps"
     if anneal_device is not None:
         arrays = [t.to(anneal_device) for t in arrays]
-    scores, assigns = _bridge.pack_anneal(
-        maximum, width, validate_anneal_trajectories(n_trajectories), arrays
-    )
+    scores, assigns = _bridge.pack_anneal(maximum, width, trials, arrays)
     if anneal_device is None:
         return scores, assigns
     return scores.to(pose_device), assigns.to(pose_device)

@@ -75,13 +75,15 @@ _DLManagedTensor._fields_ = [
 
 _DTYPE_CODE = {np.dtype(name): i for i, name in enumerate(_NATIVE_DTYPES)}
 _BUFFERS = (_P_VOID, _C_I32, _P_VOID)
+_ANNEAL = (*_BUFFERS, _C_I64, _C_I64, _C_I64, _C_I64)
 _FFI_METADATA = (_P_I32, _P_I32, _P_I64, _P_I32, _P_I32, _C_I32)
 _FFI_BUFFERS = (_P_VOID, _C_I32, *_FFI_METADATA, _P_VOID)
 _ATTRIBUTES = (ctypes.POINTER(_C_CHARP), _P_I32, _P_I64, _P_F64, _P_I32, _P_I32, _C_I32)
 _SIGNATURES = {
     "tmol_dlpack_build_ig": (*_BUFFERS, _C_I64, _C_I64, _C_I64),
     "tmol_dlpack_stream_ig": (_C_I64, *_BUFFERS, _P_I64, _C_I64),
-    "tmol_dlpack_anneal": (*_BUFFERS, _C_I64, _C_I64, _C_I64, _C_I64),
+    "tmol_dlpack_anneal": _ANNEAL,
+    "tmol_dlpack_anneal_metal": _ANNEAL,
     "tmol_dlpack_rotamer_candidates": (_C_I64, *_BUFFERS, _P_I64, _P_F64),
     "tmol_dlpack_combine_channels": (*_BUFFERS, _C_I32, _P_I32, _P_F64),
     "tmol_dlpack_index_rows": (_C_I32, *_BUFFERS, _C_I64, _C_I64),
@@ -214,9 +216,11 @@ def dlpack_anneal(
     max_rotamers: int,
     n_trajectories: int,
     threads: int = 1,
+    allow_metal: bool = False,
 ):
     args = map(int, (chunk_size, max_rotamers, n_trajectories, threads))
-    return _eager("anneal", inputs, 2, *args, platform=platform)
+    schedule = "anneal_metal" if allow_metal else "anneal"
+    return _eager(schedule, inputs, 2, *args, platform=platform)
 
 
 def dlpack_rotamer_candidates(op: int, inputs, *, n_outputs: int, iattrs=(), fattrs=()):

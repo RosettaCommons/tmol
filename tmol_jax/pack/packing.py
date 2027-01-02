@@ -6,6 +6,7 @@ import ctypes
 from dataclasses import dataclass
 from functools import partial
 import os
+import sys
 import time
 
 import jax
@@ -127,19 +128,34 @@ def _run_anneal(arguments, seed_arg, chunk_size, platform, label, n_traj, **kw):
     )
 
 
-def _anneal_cpu_assignments(arguments, chunk_size, rng, trajectories):
+def _anneal_cpu_assignments(arguments, chunk_size, rng, trajectories, *, offload=False):
     w0, w1 = rng.randint(0, 1 << 32, 2, dtype=np.uint64)
     seed = (int(w0) << 32) | int(w1)
     return anneal_cpu(
-        *arguments, chunk_size=chunk_size, seed=seed, n_trajectories=trajectories
+        *arguments,
+        chunk_size=chunk_size,
+        seed=seed,
+        n_trajectories=trajectories,
+        offload=offload,
     )[1]
 
 
 def anneal_cpu(
-    *arguments, chunk_size, seed, n_trajectories=DEFAULT_ANNEAL_TRAJECTORIES
+    *arguments,
+    chunk_size,
+    seed,
+    n_trajectories=DEFAULT_ANNEAL_TRAJECTORIES,
+    offload=False,
 ):
     return _run_anneal(
-        arguments, seed, chunk_size, "cpu", "CPU", n_trajectories, max_rotamers=0
+        arguments,
+        seed,
+        chunk_size,
+        "cpu",
+        "CPU",
+        n_trajectories,
+        max_rotamers=0,
+        allow_metal=offload and sys.platform == "darwin",
     )
 
 
@@ -341,13 +357,19 @@ def _pack_rotamers(
         raise TypeError("anneal_device must be a JAX device or a device string")
     if device.platform not in ("cpu", "gpu"):
         raise ValueError(dev_err)
+    if (
+        pose_stack.device.platform == "cpu"
+        and sfxn.offload is False
+        and device.platform != "cpu"
+    ):
+        raise ValueError("a non-CPU anneal_device conflicts with offload=False")
     if seed_state is None:
         seed_state = _new_seed_stream(device, seed)
     task._validate_pose(pose_stack)
     if pose_stack.n_poses > (limit := packing_pose_chunk_size(pose_stack)):
         chunks = [
             _pack_rotamers(
-                pose, sfxn, ctask, seed, chunk_size, device, seed_state, n_traj
+                pose, sfxn, ctask, seed, chunk_size, anneal_device, seed_state, n_traj
             )
             for pose, ctask in packing_chunks(pose_stack, task, limit)
         ]
@@ -374,7 +396,15 @@ def _pack_rotamers(
     if device != pose.device:
         arguments = jax.device_put(arguments, device)
     if device.platform == "cpu":
-        assignments = _anneal_cpu_assignments(arguments, chunk_size, seed_state, n_traj)
+        # A different proposal stream can change the best assignment for
+        # the same seed. Preserve the existing CPU schedule unless requested.
+        assignments = _anneal_cpu_assignments(
+            arguments,
+            chunk_size,
+            seed_state,
+            n_traj,
+            offload=sfxn.offload is True and anneal_device is None,
+        )
     else:
         seeds = cuda_phase_seeds(seed, seed_state[0])
         seed_state[0] += 1

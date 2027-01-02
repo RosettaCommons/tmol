@@ -1,5 +1,6 @@
 // Standalone sparse graph preparation and annealing. No Python or framework.
 #include "packing.hh"
+#include "plan.h"
 
 #include <algorithm>
 #include <cmath>
@@ -11,6 +12,7 @@
 
 namespace {
 using namespace tmol::kernels;
+bool metal = false;
 
 #ifdef __CUDACC__
 constexpr Device target = Device::CUDA;
@@ -108,8 +110,8 @@ void exercise(Problem& problem, int threads, int width, bool prune) {
   };
   detail::HostParallelScope scope({dispatch, &phases, threads});
 #endif
-  auto [scores, best] = graph.anneal(seed, 16);
-  auto [again, repeated] = graph.anneal(seed, 16);
+  auto [scores, best] = graph.anneal(seed, 16, metal);
+  auto [again, repeated] = graph.anneal(seed, 16, metal);
   size_t winners = target == Device::CPU && threads == 1 ? 1 : 10;
   auto const& table = graph.table;
   auto const& retained = table.retained;
@@ -118,7 +120,10 @@ void exercise(Problem& problem, int threads, int width, bool prune) {
           && best.count == winners * retained.max_molten_blocks,
       "wrong trajectory count");
 #ifndef __CUDACC__
-  check(phases == (threads == 1 ? 0 : 6), "host executor was not forwarded");
+  check(
+      phases == (metal || threads == 1 ? 0 : 6),
+      "host executor was not forwarded");
+  check(bool(tmol_plan_metal_submissions()) == metal, "wrong annealing device");
 #endif
   auto score = host(scores);
   auto choices = host(best);
@@ -188,7 +193,15 @@ void run(const char* path) {
 }  // namespace
 
 int main(int argc, char** argv) {
-  check(argc >= 1 && argc <= 2, "usage: anneal_consumer [1ubq.bin]");
+#ifndef __CUDACC__
+  if (argc > 1 && !std::strcmp(argv[1], "--metal")) {
+    if (!tmol_plan_metal_available()) return 77;
+    metal = true;
+    ++argv;
+    --argc;
+  }
+#endif
+  check(argc >= 1 && argc <= 2, "usage: anneal_consumer [--metal] [1ubq.bin]");
 #ifdef __CUDACC__
   cudaStream_t stream;
   detail::check_cuda(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking));

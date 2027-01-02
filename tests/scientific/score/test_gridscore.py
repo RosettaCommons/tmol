@@ -107,6 +107,10 @@ def test_jax_grid_precision_and_inputs(backend):
     grids = _grids(backend)
     with pytest.raises(ValueError, match="absent"):
         GridScorer(grids, ("missing",), [1.0])
+    with pytest.raises(TypeError, match="integer"):
+        GridScorer(grids, ("a",), [1.0], grid_atoms=[0.1])
+    with pytest.raises(OverflowError, match="int32"):
+        GridScorer(grids, ("a",), [1.0], grid_atoms=[2**32])
     with backend.double_precision():
         with pytest.raises(ValueError, match="compact storage"):
             GridScorer(grids, ("a",), [0], dtype=np.float64, grid_dtype=np.float16)
@@ -119,28 +123,65 @@ def test_jax_grid_precision_and_inputs(backend):
             score(coords.astype(np.float32))
 
 
+@pytest.mark.jax_only
+def test_jax_rigid_receptor_screen(backend):
+    from tests.scientific.ligand.interface import LIGAND_RES_NAME, load_complex
+    from tmol_core.scoring.elec import partial_charge_table, partial_charges_for_block
+    from tmol_jax.score.gridscore import GridScorer, build_grid
+    from tmol_jax.score.gridscore.grid import probe_atom_types_from_name3
+
+    pose, params = load_complex(backend.api(), "cdk2", backend.device)
+    types = probe_atom_types_from_name3(pose, LIGAND_RES_NAME)
+    grid = build_grid(
+        pose, types, params, voxel_spacing=0.5, bbox_padding=2.0, device=backend.device
+    )
+    blocks = pose.packed_block_types.active_block_types
+    (ligand,) = [
+        i
+        for i, t in enumerate(backend.numpy(pose.block_type_ind[0]))
+        if t >= 0 and blocks[t].name3 == LIGAND_RES_NAME
+    ]
+    block = pose.block_type(0, ligand)
+    start = int(pose.block_coord_offset[0, ligand])
+    xyz = pose.coords[:, start : start + block.n_atoms].astype(np.float32)
+    charges = partial_charges_for_block(
+        block, partial_charge_table(params.scoring.elec), chem_db=params.chemical
+    )
+    scorer = GridScorer(
+        grid, [atom.atom_type for atom in block.atoms], charges, device=backend.device
+    )
+    translated = xyz + backend.array([[[0, 0, 0]], [[1, 0, -1]]], np.float32)
+    jax = backend.module
+    energy, grad = jax.jit(scorer.value_and_grad)(translated)
+    derivative = jax.jit(jax.grad(lambda x: scorer(x).sum()))(translated)
+    np.testing.assert_allclose(energy[0], -18.26793, atol=2e-4)
+    assert energy[0] < energy[1]
+    np.testing.assert_allclose(grad, derivative, atol=1e-5, rtol=1e-5)
+
+
 @pytest.mark.cross_backend
 def test_cdk2_grid_agrees_on_torch_and_jax(request):
     torch, _, cpu, jax, _, device = both_backends(request.config.getoption("backend"))
     from tests.scientific.ligand.interface import LIGAND_RES_NAME
     from tmol.tests.ligand import complexes
     from tmol.score.gridscore import GridScorer, build_grid
-    from tmol_jax.score.gridscore import GridGeometry, GridSet
+    from tmol_jax.score.gridscore import build_grid as jax_build_grid
     from tmol_jax.score.gridscore import GridScorer as JaxGridScorer
 
-    pose, params = complexes.load_target_pose()
-    # Build identical raw grids once. Each frontend prepares the coefficients.
     from tmol.score.gridscore.grid import probe_atom_types_from_name3
 
+    pose, params = complexes.load_target_pose()
     types = probe_atom_types_from_name3(pose, LIGAND_RES_NAME)
-    grid = build_grid(
-        pose,
-        types,
-        params,
-        ligand_name3=LIGAND_RES_NAME,
-        voxel_spacing=0.5,
-        bbox_padding=2.0,
-    )
+    options = dict(ligand_name3=LIGAND_RES_NAME, voxel_spacing=0.5, bbox_padding=2.0)
+    grid = build_grid(pose, types, params, device="cpu", **options)
+    jgrid = jax_build_grid(pose, types, params, device=device, **options)
+    for channel in ("fa_atr", "fa_rep", "fa_sol", "fa_elec"):
+        np.testing.assert_allclose(
+            getattr(jgrid, channel),
+            getattr(grid, channel).numpy(),
+            atol=1e-12,
+            rtol=1e-12,
+        )
     coords, names, charges = complexes.ligand_scoring_inputs(pose)
     poses = coords.float()[None] + torch.tensor(
         [[[0.0, 0.0, 0.0]], [[0.08, -0.05, 0.12]]]
@@ -150,22 +191,6 @@ def test_cdk2_grid_agrees_on_torch_and_jax(request):
         def array(x):
             return jax.device_put(x.numpy(), device)
 
-        geometry = grid.geometry
-        jgrid = GridSet(
-            GridGeometry(
-                array(geometry.origin),
-                geometry.dims,
-                geometry.voxel_spacing,
-                array(geometry.ligand_com),
-                geometry.max_radius,
-            ),
-            grid.atom_type_names,
-            array(grid.atom_type_indices),
-            *(
-                array(getattr(grid, name))
-                for name in ("fa_atr", "fa_rep", "fa_sol", "fa_elec")
-            ),
-        )
         for storage in ("float32", "float16", "bfloat16", "float8_e4m3fn"):
             t = GridScorer(
                 grid,

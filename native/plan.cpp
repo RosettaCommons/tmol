@@ -199,6 +199,26 @@ int tmol_cpu_packing_v1(
   });
 }
 
+#if defined(__APPLE__) && !defined(__CUDACC__)
+int tmol_cpu_anneal_metal_v1(
+    StageExecutor,
+    const AnnealInvocation<target>* call,
+    int trajectories,
+    int maximum,
+    bool* ran,
+    char* error,
+    size_t capacity) {
+  return boundary(error, capacity, [&] {
+    check(call && call->context && ran, "missing Metal annealing stage");
+#ifdef TMOL_METAL_OFFLOAD
+    *ran = anneal_metal(*call, trajectories, maximum);
+#else
+    *ran = false;
+#endif
+  });
+}
+#endif
+
 #ifdef __CUDACC__
 int tmol_cuda_anneal_v1(
 #else

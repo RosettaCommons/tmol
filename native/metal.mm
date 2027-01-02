@@ -8,6 +8,8 @@
 #include <mutex>
 #include <string>
 #include <unordered_map>
+#include <tmol/backends/metal/pack/compiled/annealer_host.hh>
+#include <tmol/backends/metal/pack/compiled/annealer_mps_kernels_source.h>
 #include <tmol/backends/metal/plan.hh>
 #include <tmol/backends/metal/score/common/atom_pair_mps_kernels_source.h>
 #include <tmol/backends/metal/score/common/mps_launch.hh>
@@ -15,6 +17,7 @@
 #include <tmol/backends/metal/score/gridscore/potentials/grid_score_mps_kernels_source.h>
 #include <tmol/backends/metal/score/hbond/potentials/hbond_mps_kernels_source.h>
 #include <tmol/kernels/grid.hh>
+#include <tmol/kernels/anneal.hh>
 #include <tmol/kernels/nonbonded_tables.hh>
 #include <tmol/kernels/plan_hbond.hh>
 #include <tmol/score/common/pose_total_reduce_ctx.hh>
@@ -109,8 +112,10 @@ struct Batch {
   id<MTLComputeCommandEncoder> encoder;
   std::unordered_map<const void*, id<MTLBuffer>> buffers;
 
-  explicit Batch(Runtime& rt) : runtime(rt) {
-    command = [rt.queue commandBuffer];
+  explicit Batch(Runtime& rt) : runtime(rt) { begin(); }
+
+  void begin() {
+    command = [runtime.queue commandBuffer];
     encoder = [command computeCommandEncoder];
     check(encoder != nil, "unable to create Metal command encoder");
   }
@@ -310,4 +315,92 @@ bool score_metal_grid(MetalGrid<Int>& ctx, bool gradient) {
 }
 template bool score_metal_grid(MetalGrid<int32_t>&, bool);
 template bool score_metal_grid(MetalGrid<int64_t>&, bool);
+
+bool anneal_metal(const AnnealInvocation<CPU>& call, int trajectories, int hint) {
+  using namespace pack::compiled;
+  @autoreleasepool {
+    auto* rt = active_runtime();
+    auto const& c = *call.context;
+    int const poses = c.pose_n_res.size(0);
+    int const residues = c.n_rotamers_for_res.size(1);
+    if (!rt || !poses || !residues || !c.energy1b.size(0)) return false;
+    auto const counts = AnnealerTrajectoryCounts(trajectories, true);
+    int const width = std::max(counts.high, counts.low);
+    int const units = checked_dispatch_product(poses, width, "Metal trajectories");
+    auto const actual = validate_annealer_poses(
+        c.pose_n_res,
+        c.n_rotamers_for_pose,
+        c.rotamer_offset_for_pose,
+        c.n_rotamers_for_res,
+        c.oneb_offsets,
+        c.res_for_rot);
+    int const maximum = std::max(hint, actual);
+    Batch batch(*rt);
+    int64_t const edges = c.neighbor_blocks.size(0);
+    auto reverse = contiguous_view<int64_t, 1, CPU>(
+        edges ? batch.allocate(sizeof(int64_t) * edges).contents : nullptr, {edges});
+    build_reverse_chunk_offsets(
+        reverse,
+        c.neighbor_row_offsets,
+        c.neighbor_blocks,
+        c.neighbor_chunk_offset_offsets,
+        c.pose_n_res,
+        c.n_rotamers_for_res,
+        c.chunk_offsets,
+        c.chunk_size,
+        c.energy2b.size(0));
+    auto assignments = [&] {
+      return contiguous_view<int32_t, 3, CPU>(
+          batch.allocate(sizeof(int32_t) * units * residues).contents, {poses, width, residues});
+    };
+    auto scores = batch.allocate(2 * sizeof(float) * units);
+    auto ranked = contiguous_view<int32_t, 2, CPU>(
+        batch.allocate(sizeof(int32_t) * units).contents, {poses, width});
+    AnnealerCtx<float, int32_t, CPU> ctx{
+        c.pose_n_res,
+        c.n_rotamers_for_pose,
+        c.rotamer_offset_for_pose,
+        c.n_rotamers_for_res,
+        c.oneb_offsets,
+        c.res_for_rot,
+        c.neighbor_row_offsets,
+        c.neighbor_blocks,
+        c.neighbor_chunk_offset_offsets,
+        reverse,
+        c.chunk_offsets,
+        c.energy1b,
+        c.energy2b,
+        contiguous_view<float, 3, CPU>(scores.contents, {2, poses, width}),
+        assignments(),
+        assignments(),
+        assignments(),
+        c.chunk_size,
+        residues};
+    auto results = contiguous_view<float, 2, CPU>(scores.contents, {poses, width});
+    ctx.seed_ranking = ranked;
+    auto launch = [&](int64_t n, bool) {
+      @autoreleasepool {
+        if (batch.command.status == MTLCommandBufferStatusCompleted) batch.begin();
+        batch.encode(kAnnealerMetalShaderSource, "annealer_run_f32", ctx, n);
+        batch.submit();
+        wait_for(batch.command);
+      }
+    };
+    auto rank = [&](int n_out, int expansions) {
+      rank_trajectories(results, ranked, ctx.n_traj, n_out, expansions);
+    };
+    run_metal_funnel(ctx, counts, maximum, call.seed, launch, rank);
+    int const winners = c.scores.size(1);
+    rank(winners, 1);
+    for (int p = 0; p < poses; ++p) {
+      for (int t = 0; t < winners; ++t) {
+        auto best = ranked[p][t];
+        c.scores[p][t] = results[p][best];
+        for (int r = 0; r < residues; ++r)
+          c.best_rotamer_assignments[p][t][r] = ctx.best_assignments[p][best][r];
+      }
+    }
+    return true;
+  }
+}
 }  // namespace tmol::kernels

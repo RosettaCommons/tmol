@@ -1,6 +1,7 @@
 #pragma once
 
 #include <tmol/score/gridscore/potentials/grid_build.impl.hh>
+#include <tmol/backends/torch/torch_exact_common.hh>
 #include <tmol/backends/torch/grid.hh>
 #include <tmol/kernels/grid_adapter.hh>
 #include <tmol/score/gridscore/potentials/grid_score.impl.hh>
@@ -9,6 +10,11 @@
 
 namespace tmol::score::gridscore::potentials {
 
+static_assert(
+    !enable_tensor_view<grid_build_detail::PairEval<float>>::enabled
+        && !enable_tensor_view<grid_build_detail::PairEval<double>>::enabled,
+    "PairEval must not opt into enable_tensor_view");
+
 using common::DeviceOperations;
 constexpr auto grid_device = TMOL_GRID_DEVICE;
 // Every scoring family has both gradient and energy-only entry points.
@@ -16,17 +22,11 @@ constexpr auto grid_device = TMOL_GRID_DEVICE;
   template struct Dispatch<DeviceOperations, grid_device, __VA_ARGS__, true>; \
   template struct Dispatch<DeviceOperations, grid_device, __VA_ARGS__, false>
 #define TMOL_GRID_REAL(Real)                          \
-  template struct GridBuildDispatch<                  \
-      DeviceOperations,                               \
-      grid_device,                                    \
-      Real,                                           \
-      int64_t>;                                       \
   TMOL_GRID_SCORES(LiveHBondDispatch, Real, int64_t); \
   TMOL_GRID_SCORES(LiveLKBallDispatch, Real, int64_t)
 TMOL_GRID_REAL(float);
 TMOL_GRID_REAL(double);
 #undef TMOL_GRID_REAL
-
 // Float32 uses empty scales for unscaled inputs to reuse the same kernels.
 #define TMOL_GRID_STORAGE(Real, Storage, Scales) \
   TMOL_GRID_SCORES(GridScoreDispatch, Real, int64_t, Storage, Scales)
@@ -47,6 +47,19 @@ void run_grid<TMOL_GRID_DEVICE>(
     double spacing,
     double penalty) {
   with_device_guard<TMOL_GRID_DEVICE>(anchor, [&] {
+#ifdef __CUDACC__
+    // Keep GPU scratch allocations on the caller's caching allocator.
+    if (stage.op == int64_t(kernels::GridOp::Build)) {
+      return kernels::dispatch_real(
+          kernels::require_real(stage.a[0]), [&](auto real) {
+            kernels::build_receptor_grid<
+                score::common::DeviceOperations,
+                Device::CUDA,
+                decltype(real),
+                TorchPack>(stage, spacing);
+          });
+    }
+#endif
     kernels::GridStage::run<KernelOps, TMOL_GRID_DEVICE>(
         stage, spacing, penalty);
   });

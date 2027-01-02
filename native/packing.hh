@@ -87,8 +87,8 @@ class PreparedPacking {
 
   auto anneal(
       TensorRef seeds,
-      int trajectories =
-          pack::compiled::AnnealerTrajectoryCounts::default_high) {
+      int trajectories = pack::compiled::AnnealerTrajectoryCounts::default_high,
+      bool allow_metal = false) {
     auto inputs = std::apply(
         [](auto&... p) { return std::array{borrow(p)...}; },
         table.annealing_inputs());
@@ -97,7 +97,8 @@ class PreparedPacking {
         width,
         trajectories,
         Views<D>{{inputs.data(), inputs.size()}},
-        seeds);
+        seeds,
+        allow_metal);
   }
 };
 }  // namespace tmol::kernels

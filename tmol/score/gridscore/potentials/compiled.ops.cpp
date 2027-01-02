@@ -29,8 +29,6 @@ namespace tmol::score::gridscore::potentials {
 
 using tmol::native::ScalarType;
 using tmol::native::Tensor;
-using tmol::score::elec::potentials::ElecGlobalParams;
-using tmol::score::ljlk::potentials::LJGlobalParams;
 
 ContextManager interpolation_context;
 
@@ -487,7 +485,7 @@ std::vector<Tensor> build_grid(
   chk(host_tbl(ljlk_global_params) && host_tbl(elec_global_params),
       "global parameter tensors must be contiguous CPU [1, *] tensors matching "
       "receptor dtype");
-  auto const* w = host_values<double>(lk_ball_weights, 4, "lk_ball_weights");
+  host_values<double>(lk_ball_weights, 4, "lk_ball_weights");
 
   auto opts = rc.options();
   auto mk = [&](tmol::native::IntList s) {
@@ -500,44 +498,30 @@ std::vector<Tensor> build_grid(
          lk_ball = mk({lp, lv}), lk_water = mk({lp, lv}),
          lk_bridge = mk({lp, lv});
 
-  TMOL_DISPATCH_FLOATING_DEVICE(
-      opts, "build_grid", ([&] {
-        using Real = scalar_t;
-        auto host_row = [](auto tag, NamedTensor x) {
-          TView<decltype(tag), 1, tmol::Device::CPU> v = x;
-          chk(v.size(0) == 1, "expected one row of global parameters");
-          return v[0];
-        };
-        slice_apply<0, 6>(in, [&](auto const&... rec) {
-          slice_apply<6, 5>(in, [&](auto const&... box) {
-            GridBuildDispatch<
-                common::DeviceOperations,
-                device_t,
-                Real,
-                int64_t>::
-                build(
-                    interpolation_context,
-                    rec.arg...,
-                    host_row(LJGlobalParams<Real>{}, NT(ljlk_global_params)),
-                    host_row(ElecGlobalParams<Real>{}, NT(elec_global_params)),
-                    GridBuildLKWeights<Real>{
-                        Real(w[0]), Real(w[1]), Real(w[2]), Real(w[3])},
-                    box.arg...,
-                    nx,
-                    ny,
-                    nz,
-                    Real(voxel_spacing),
-                    build_lk_ball,
-                    NT(atr),
-                    NT(rep),
-                    NT(sol),
-                    NT(lk_ball),
-                    NT(lk_water),
-                    NT(lk_bridge),
-                    NT(elec_grid));
-          });
-        });
-      }));
+  {
+    using namespace tmol::torch_bridge;
+    TensorRef args[15];
+    for (size_t i = 0; i < in.size(); ++i) args[i] = to_ref(in[i].arg.raw());
+    args[11] = to_ref(ljlk_global_params);
+    args[12] = to_ref(elec_global_params);
+    args[13] = to_ref(lk_ball_weights);
+    args[14] = to_ref(dims);
+    TensorRef outputs[] = {
+        to_ref(atr),
+        to_ref(rep),
+        to_ref(sol),
+        to_ref(elec_grid),
+        to_ref(lk_ball),
+        to_ref(lk_water),
+        to_ref(lk_bridge)};
+    tmol::kernels::StageCtx stage{
+        {args, std::size(args)},
+        {outputs, build_lk_ball ? 7u : 4u},
+        int64_t(tmol::kernels::GridOp::Build)};
+    dispatch_cpu_cuda(rc, "build_grid", [&](auto tag) {
+      run_grid<decltype(tag)::value>(rc, stage, voxel_spacing, 0.0);
+    });
+  }
   if (build_lk_ball)
     return {atr, rep, sol, elec_grid, lk_ball, lk_water, lk_bridge};
   return {atr, rep, sol, elec_grid};

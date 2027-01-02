@@ -350,7 +350,8 @@ std::vector<Tensor> ExactDispatch<D>::pack_anneal(
     int64_t max_n_rots_per_pose,
     int64_t chunk_size_in,
     int64_t n_hitemp_traj,
-    const std::vector<Tensor>& a) {
+    const std::vector<Tensor>& a,
+    bool allow_metal) {
   return with_device_ret<D>(a[10], [&]() -> std::vector<Tensor> {
     auto seeds = a.size() == 13
                      ? a[12]
@@ -361,7 +362,8 @@ std::vector<Tensor> ExactDispatch<D>::pack_anneal(
         chunk_size_in,
         n_hitemp_traj,
         TorchViews<D>{a},
-        to_ref(seeds));
+        to_ref(seeds),
+        allow_metal);
     return {scores.tensor, best.tensor};
   });
 }

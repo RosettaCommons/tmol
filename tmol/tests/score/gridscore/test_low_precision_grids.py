@@ -134,6 +134,16 @@ def test_low_precision_grid_dtype_validation(cdk2_lk_grids_and_ligand):
         cpu_grids.to("cpu", dtype=torch.float64, grid_dtype=torch.float16)
 
 
+def test_fp8_all_encodings_match_decoded_grid(torch_device):
+    channels = torch.arange(256, device=torch_device)
+    bits = channels.to(torch.uint8).view(torch.float8_e4m3fn).reshape(256, 1, 1, 1)
+    xyz = torch.zeros((256, 3), dtype=torch.float32, device=torch_device)
+    sample = _compiled.interpolate_with_derivatives
+    actual = sample(bits, xyz, channels, 0.0)
+    expected = sample(bits.float(), xyz, channels, 0.0)
+    assert_close(actual, expected, atol=0, rtol=0, equal_nan=True)
+
+
 @pytest.mark.parametrize("offset,nz", [(0, 8), (1, 8), (1, 5), (1, 2), (1, 1)])
 def test_fp8_row_taps_match_decoded_grid(torch_device, offset, nz):
     # Odd rows and a one-byte storage offset force unaligned loads across mirror planes.

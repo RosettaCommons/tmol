@@ -221,6 +221,28 @@ and `prepare_atom37_pose_builder` share the PyTorch defaults
 - `extended_pose_stack_from_sequences`, `mutate_residue`, `mutate_to_sequence`,
   and `pack_rotamers` share their task and topology policies with PyTorch.
 
+## Rigid receptor grids
+
+For a single complex, prepare the receptor once and score a batch of ligand
+coordinates shaped `[pose, atom, 3]`. Supply the ligand atom types and partial
+charges in coordinate order. The default ligand residue name is `LG1`.
+
+```python
+import jax
+from tmol_jax.score.gridscore import GridScorer, build_grid
+
+grids = build_grid(pose, ligand_atom_types, context.parameter_database)
+scorer = GridScorer(grids, ligand_atom_types, ligand_charges)
+energies, gradients = jax.jit(scorer.value_and_grad)(ligand_coords)
+```
+
+JAX builds the four receptor grids in float64 on CPU. CPU and CUDA scoring
+use float32 by default and support reverse differentiation through
+`scorer(ligand_coords)`. The grids cover Lennard-Jones attraction and
+repulsion, Lazaridis-Karplus solvation and electrostatics. For live hydrogen
+bonds, LK-ball waters, intraligand energies or genetic-algorithm docking,
+use the PyTorch frontend.
+
 ## Shared PyTorch + JAX precompiled energy stores
 
 Open the store from the [PyTorch example](workflows/tensor_energy.md#score-a-batch)
@@ -253,6 +275,7 @@ Both frontends also accept the same `.bin` files via `EnergyTensorPlan.load`.
 | Shared binary `EnergyTensorPlan` / `EnergyTensorStore` | Yes (default `float64`; `dtype=torch.float32` optional) | Yes (`float64` when x64 enabled, else `float32`) |
 | Side-chain packing (`pack_rotamers`) & `fast_relax` | `create_dunbrack_sampler_from_database(param_db, device=device)` | `DunbrackChiSampler.from_database(param_db)` |
 | Minimization (`run_cart_min`, `run_kin_min`) | Eager CPU; CUDA graphs by default on CUDA | CPU and CUDA (call the minimizer eagerly; the default Armijo loop is compiled internally) |
+| Rigid receptor grid scoring and gradients | CPU and CUDA | CPU and CUDA, CPU grid construction |
 | `PreparedOptHTask` & ligand docking (`tmol.dock`) | Yes | PyTorch only |
 
 ## Validation and known limits
