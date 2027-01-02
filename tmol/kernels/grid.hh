@@ -12,8 +12,20 @@ namespace tmol::kernels {
 
 namespace grids = score::gridscore::potentials;
 
-enum class GridOp : int64_t { Interpolate, Atoms, Prefilter };
+enum class GridOp : int64_t { Interpolate, Atoms, Prefilter, AcceleratedAtoms };
 enum class GridStorage : int64_t { Real, Half, BF16, E4M3 };
+
+#ifdef TMOL_METAL_OFFLOAD
+template <typename Int>
+using MetalGrid = grids::GridScoreAtomsCtxT<
+    TViewBinder<Device::CPU>::template View,
+    float,
+    Int,
+    float,
+    true>;
+template <typename Int>
+bool score_metal_grid(MetalGrid<Int>& ctx, bool gradient);
+#endif
 
 // The private tensor ABI transports compact coefficients as bytes. The two
 // 16-bit formats have an extra final byte pair, never a new compute dtype.
@@ -132,8 +144,19 @@ void score_grid_atoms(const StageCtx& s, Real spacing, Real penalty) {
   ContextManager mgr;
   if constexpr (Gradient) {
     ctx.gradient = out(1, {poses, ctx.coords.size(1)});
-    zero_values<Ops, D>(mgr, static_cast<Real*>(out[1].data), out[1].numel());
   }
+#ifdef TMOL_METAL_OFFLOAD
+  if constexpr (
+      D == Device::CPU
+      && std::is_same_v<Real, float> && std::is_same_v<Storage, float>) {
+    if (s.op == int64_t(GridOp::AcceleratedAtoms) && s.a.size() == 11
+        && ctx.n_items > 0 && ctx.coords.size(1) > 0
+        && score_metal_grid(ctx, Gradient))
+      return;
+  }
+#endif
+  if constexpr (Gradient)
+    zero_values<Ops, D>(mgr, static_cast<Real*>(out[1].data), out[1].numel());
   LAUNCH_BOX_128;
   Ops<D>::template forall_grouped<launch_t>(
       mgr, poses, slots, [ctx, poses] TMOL_DEVICE_FUNC(int work) {
@@ -154,7 +177,8 @@ void execute_grid_typed(const StageCtx& s, Real spacing, Real penalty) {
     if (s.op == int64_t(GridOp::Interpolate))
       return interpolate_grid<Ops, D, Real, Int, Storage>(s, penalty);
     check(
-        s.op == int64_t(GridOp::Atoms)
+        (s.op == int64_t(GridOp::Atoms)
+         || s.op == int64_t(GridOp::AcceleratedAtoms))
             && (s.out.size() == 1 || s.out.size() == 2),
         "invalid grid operation or outputs");
     if (s.out.size() == 2)

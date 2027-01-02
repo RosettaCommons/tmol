@@ -12,7 +12,9 @@
 #include <tmol/backends/metal/score/common/atom_pair_mps_kernels_source.h>
 #include <tmol/backends/metal/score/common/mps_launch.hh>
 #include <tmol/backends/metal/score/common/pose_total_reduce_mps_kernels_source.h>
+#include <tmol/backends/metal/score/gridscore/potentials/grid_score_mps_kernels_source.h>
 #include <tmol/backends/metal/score/hbond/potentials/hbond_mps_kernels_source.h>
+#include <tmol/kernels/grid.hh>
 #include <tmol/kernels/nonbonded_tables.hh>
 #include <tmol/kernels/plan_hbond.hh>
 #include <tmol/score/common/pose_total_reduce_ctx.hh>
@@ -82,6 +84,24 @@ struct Runtime {
     return p;
   }
 };
+
+Runtime* active_runtime() {
+  const char* setting = std::getenv("TMOL_MPS_OFFLOAD");
+  if (setting
+      && (!std::strcmp(setting, "0") || !strcasecmp(setting, "false")
+          || !strcasecmp(setting, "off")))
+    return nullptr;
+  if (@available(macOS 15.0, *)) {
+    static Runtime runtime;
+    if (runtime.device && runtime.device.hasUnifiedMemory) return &runtime;
+  }
+  return nullptr;
+}
+
+void wait_for(id<MTLCommandBuffer> command) {
+  [command waitUntilCompleted];
+  check_metal(command.status == MTLCommandBufferStatusCompleted, command.error);
+}
 
 struct Batch {
   Runtime& runtime;
@@ -237,8 +257,7 @@ struct PairTask : MetalPairs {
 
   void accumulate(double* energy, float* gradient) override {
     @autoreleasepool {
-      [command waitUntilCompleted];
-      check_metal(command.status == MTLCommandBufferStatusCompleted, command.error);
+      wait_for(command);
       for (auto& [channels, offset, energies, gradients] : results)
         for (int i = 0; i < channels; ++i) {
           auto w = h.weights[offset + i];
@@ -257,18 +276,38 @@ struct PairTask : MetalPairs {
 std::unique_ptr<MetalPairs> launch_metal_pairs(
     const Header& h, TensorSpan a, TView<int32_t, 1, CPU> neighbors, bool derivative) {
   @autoreleasepool {
-    const char* setting = std::getenv("TMOL_MPS_OFFLOAD");
-    if (setting
-        && (!std::strcmp(setting, "0") || !strcasecmp(setting, "false")
-            || !strcasecmp(setting, "off")))
-      return nullptr;
-    if (@available(macOS 15.0, *)) {
-      static Runtime runtime;
-      if (runtime.device && runtime.device.hasUnifiedMemory) {
-        return std::make_unique<PairTask>(runtime, h, a, neighbors, derivative);
-      }
-    }
+    if (auto* rt = active_runtime())
+      return std::make_unique<PairTask>(*rt, h, a, neighbors, derivative);
     return nullptr;
   }
 }
+
+template <typename Int>
+bool score_metal_grid(MetalGrid<Int>& ctx, bool gradient) {
+  @autoreleasepool {
+    auto* rt = active_runtime();
+    if (!rt) return false;
+    Batch batch(*rt);
+    auto energy = batch.allocate(size_t(ctx.n_items) * sizeof(float));
+    batch.buffers[ctx.energy.data()] = energy;
+    id<MTLBuffer> gradients = nil;
+    if (gradient) {
+      gradients =
+          batch.allocate(size_t(ctx.coords.size(0)) * ctx.coords.size(1) * 3 * sizeof(float));
+      batch.buffers[ctx.gradient.data()] = gradients;
+    }
+    auto name = std::is_same_v<Int, int64_t>
+                    ? (gradient ? "grid_score_atoms_f32" : "grid_score_atoms_energy_f32")
+                    : (gradient ? "grid_score_atoms_i32_f32" : "grid_score_atoms_energy_i32_f32");
+    auto groups = 1 + (ctx.n_items - 1) / TMOL_MPS_THREADGROUP_SIZE;
+    batch.encode(kGridScoreMetalShaderSource, name, ctx, groups);
+    batch.submit();
+    wait_for(batch.command);
+    std::memcpy(ctx.energy.data(), energy.contents, energy.length);
+    if (gradient) std::memcpy(ctx.gradient.data(), gradients.contents, gradients.length);
+    return true;
+  }
+}
+template bool score_metal_grid(MetalGrid<int32_t>&, bool);
+template bool score_metal_grid(MetalGrid<int64_t>&, bool);
 }  // namespace tmol::kernels

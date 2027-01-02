@@ -1,6 +1,7 @@
 """JAX bindings for the shared native receptor-grid scorer."""
 
 from functools import partial
+import sys
 
 import jax
 import jax.numpy as jnp
@@ -78,15 +79,18 @@ def interpolate_grid(coefficients, indices, grid_indices, penalty=False):
     return result if penalty else result[0]
 
 
-@partial(jit_without_autotuning, static_argnames=("spacing", "storage", "gradient"))
-def _atoms(coords, params, spacing, storage, gradient):
+@partial(
+    jit_without_autotuning,
+    static_argnames=("spacing", "storage", "operation", "gradient"),
+)
+def _atoms(coords, params, spacing, storage, operation, gradient):
     energies = _S((coords.shape[0], params[0].shape[0]), coords.dtype)
     outputs = (energies, _S(coords.shape, coords.dtype)) if gradient else energies
     result = stage(
         (coords, *params),
         "tmol_grid",
         outputs,
-        1,
+        operation,
         storage,
         spacing=np.float64(spacing),
         penalty=np.float64(OUT_OF_BOUNDS_PENALTY),
@@ -96,14 +100,17 @@ def _atoms(coords, params, spacing, storage, gradient):
     return result.sum(axis=1)
 
 
-@partial(jax.custom_vjp, nondiff_argnums=(2, 3))
-def _score(coords, params, spacing, storage):
-    return _atoms(coords, params, spacing, storage, False)
+@partial(jax.custom_vjp, nondiff_argnums=(2, 3, 4))
+def _score(coords, params, spacing, storage, operation):
+    return _atoms(coords, params, spacing, storage, operation, False)
 
 
 _score.defvjp(
     lambda *args: _atoms(*args, True),
-    lambda spacing, storage, grad, weight: (grad * weight[:, None, None], None),
+    lambda spacing, storage, operation, grad, weight: (
+        grad * weight[:, None, None],
+        None,
+    ),
 )
 
 
@@ -152,6 +159,13 @@ class GridScorer:
         ):
             raise ValueError("each grid atom needs one type and charge")
         score_function = score_function or beta2016_score_function(device=dev)
+        self._offload = (
+            score_function.offload
+            if sys.platform == "darwin"
+            and dev.platform == "cpu"
+            and gd == dt == np.float32
+            else False
+        )
         weights = [score_function.get_weight(ScoreType[name]) for name in GRID_CHANNELS]
         with jax.default_device(dev):
 
@@ -184,7 +198,15 @@ class GridScorer:
     def _args(self, coords):
         if coords.ndim != 3 or coords.shape[-1] != 3 or coords.dtype != self.dtype:
             raise TypeError(f"expected {self.dtype} [pose, atom, 3] coordinates")
-        return coords, self._params, self._spacing, self._storage
+        # GridOp in tmol/kernels/grid.hh. Bound the cost of copying grids for
+        # small calls. An explicit request also permits timing smaller batches.
+        use_metal = self._offload
+        if use_metal is None:
+            items = coords.shape[0] * self._params[0].size
+            use_metal = (
+                items >= 131072 and sum(x.nbytes for x in self._params) <= 64 * items
+            )
+        return coords, self._params, self._spacing, self._storage, 3 if use_metal else 1
 
     def __call__(self, coords):
         """One energy per pose, differentiable with respect to coordinates."""

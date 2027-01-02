@@ -113,7 +113,9 @@ and returned scores stay on the CPU.
 
 On Apple silicon with macOS 15 or newer, linked Torch and JAX wheels
 can run float32 whole-pose pair scoring in the native Metal runtime.
-Large batches use this path automatically. Use
+Large batches use this path automatically. JAX can also offload unscaled
+float32 receptor-grid scores and their coordinate gradients when the
+batch is large enough to offset copying the grid. Use
 `beta2016_score_function(device="cpu", offload=True)` to try it on smaller
 batches, or `offload=False` for strict CPU execution, including packing
 and relaxation with that score function. JAX keeps its arrays on the CPU
