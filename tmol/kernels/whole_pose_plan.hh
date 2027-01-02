@@ -17,6 +17,9 @@
 #endif
 #include <tmol/kernels/registry.hh>
 #include <tmol/kernels/score_bonded.hh>
+#ifdef TMOL_METAL_OFFLOAD
+#include <tmol/backends/metal/plan.hh>
+#endif
 
 namespace tmol::kernels {
 
@@ -552,8 +555,24 @@ void execute_whole_pose_plan_typed(
   }
 #else
   build_neighbors();
+#ifdef TMOL_METAL_OFFLOAD
+  std::unique_ptr<MetalPairs> pairs;
+  if constexpr (std::is_same_v<AccumReal, float>) {
+    constexpr uint64_t eligible = PLAN_LJLK_ELEC | PLAN_HBOND;
+    if ((flags & PLAN_ALLOW_METAL) && (term_mask & eligible) && h.natoms
+        && neighbors.size(0) && neighbors[0] > 0) {
+      pairs = launch_metal_pairs(h, a, neighbors, deriv);
+      if (pairs) term_mask &= ~eligible;
+    }
+  }
+#endif
   detail::run_cpu_plan(
       h, a, work, term_mask, neighbors, acc_g_ptr, deriv, run_bonded);
+#ifdef TMOL_METAL_OFFLOAD
+  if constexpr (std::is_same_v<AccumReal, float>) {
+    if (pairs) pairs->accumulate(acc_e, acc_g_ptr);
+  }
+#endif
 #endif
 
   // Step 3: Single fused finalize kernel (energy + ref + offset + grad cast).

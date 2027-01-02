@@ -231,7 +231,14 @@ class ScoreFunction(ScoreTermLifecycle):
 
     _score_type = ScoreType
 
-    def __init__(self, param_db=None, *, device=None, weight_dtype=np.float32):
+    def __init__(
+        self,
+        param_db=None,
+        *,
+        offload: bool | None = None,
+        device=None,
+        weight_dtype=np.float32,
+    ):
         del device
         if param_db is None:
             from tmol_jax.database import ParameterDatabase
@@ -242,14 +249,20 @@ class ScoreFunction(ScoreTermLifecycle):
             raise TypeError("score weight storage requires float32 or float64")
         if dt == np.dtype(np.float64) and not jax.config.x64_enabled:
             raise RuntimeError("float64 score weights require jax_enable_x64=True")
-        super().__init__(param_db)
+        super().__init__(param_db, offload=offload)
         self._weights, self._executors = {}, {}
 
     @classmethod
     def from_sfxn_file(
-        cls, path, param_db=None, *, device=None, weight_dtype=np.float32
+        cls,
+        path,
+        param_db=None,
+        *,
+        offload: bool | None = None,
+        device=None,
+        weight_dtype=np.float32,
     ):
-        sfxn = cls(param_db, device=device, weight_dtype=weight_dtype)
+        sfxn = cls(param_db, device=device, weight_dtype=weight_dtype, offload=offload)
         return sfxn._load_weights(path)
 
     terms = property(lambda self: list(self.all_terms()))
@@ -257,6 +270,7 @@ class ScoreFunction(ScoreTermLifecycle):
 
     def _clone_weights(self):
         cloned = type(self)(self._param_db, weight_dtype=self.weight_dtype)
+        cloned._offload = self.offload
         cloned._weights = self._weights.copy()
         return cloned
 
@@ -343,6 +357,7 @@ class ScoreFunction(ScoreTermLifecycle):
 
                 fused_state = prepare_nonbonded(ps, fused_terms)
         db_ref, w_dtype = weakref.ref(self._param_db), self.weight_dtype
+        offload = self.offload
         has_fused, terms = bool(fused_terms), tuple(t for t, _ in entries)
         mask = normalized_movable_blocks(ps, movable_blocks, collapse_all_movable=True)
         n_sp = int(has_fused) + sum(t._is_spatial for t in terms)
@@ -363,6 +378,10 @@ class ScoreFunction(ScoreTermLifecycle):
             wp = _build_whole_pose_plan(ps, entries, fused_state, mask)
         if wp is not None:
             head, tail, pmask, flags, reach, ex_entries = wp
+            if device.platform == "cpu" and _pl.use_native_metal(
+                offload, ps.block_type_ind.shape
+            ):
+                flags |= _pl.PLAN_ALLOW_METAL
             ex_terms, ex_states = zip(*ex_entries) if ex_entries else ((), ())
             ex_specs = tuple(_term_spec_entry(t, ps) for t in ex_terms)
             ex_cls = tuple(map(type, ex_terms))
@@ -440,6 +459,7 @@ class ScoreFunction(ScoreTermLifecycle):
                 or other.term_options != opts_snap
                 or other._param_db is not db_ref()
                 or other.weight_dtype != w_dtype
+                or other.offload != offload
             ):
                 return other.render_whole_pose_scoring_module(
                     ps, sum_terms=s_t, apply_weights=a_w, **rkw

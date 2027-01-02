@@ -589,6 +589,14 @@ def test_grid_offload_live_uploads(rt7_mock_mps_grid, monkeypatch):
     coords = torch.tensor([[[1.5, 1.25, 1.5], [2.0, 1.8, 1.25]]]).repeat(2, 1, 1)
     kwargs = dict(device="cpu", dtype=torch.float32, grid_atoms=index)
     off = GridScorer(grids, ["C", "C"], charges, **kwargs)
+    strict = GridScorer(
+        grids,
+        ["C", "C"],
+        charges,
+        score_function=tmol.beta2016_score_function(device="cpu", offload=False),
+        **kwargs,
+    )
+    assert strict._mps is None
     monkeypatch.setattr(mps, "mps_offload_enabled", lambda: False)
     host = GridScorer(grids, ["C", "C"], charges, **kwargs)
     assert off._mps is not None and host._mps is None

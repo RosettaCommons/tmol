@@ -9,6 +9,12 @@
 
 using namespace tmol::kernels;
 
+static_assert(PLAN_ALLOW_METAL == TMOL_PLAN_ALLOW_METAL);
+#ifndef TMOL_METAL_OFFLOAD
+uint64_t tmol_plan_metal_submissions() { return 0; }
+int tmol_plan_metal_available() { return 0; }
+#endif
+
 struct TmolPlan {
   std::vector<TensorRef> refs;
   uint64_t terms, flags;
@@ -232,7 +238,7 @@ int tmol_plan_prepare(
         out && scratch && inputs && count >= 11 && count <= 224,
         "invalid operands");
     check(
-        terms < (PLAN_CONSTRAINT << 1) && flags < (PLAN_HAS_DOWNSTREAM << 1),
+        terms < (PLAN_CONSTRAINT << 1) && flags < (PLAN_ALLOW_METAL << 1),
         "unknown plan mask");
     auto plan = std::make_unique<TmolPlan>();
     plan->refs.reserve(count);

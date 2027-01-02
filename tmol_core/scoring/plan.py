@@ -1,6 +1,7 @@
 """Common scoring arguments, native plan layout and weight order."""
 
 from operator import attrgetter
+import sys
 from typing import Any, NamedTuple
 
 from tmol_core.scoring.channels import (
@@ -32,6 +33,8 @@ PLAN_HAS_REF = 1 << 1
 PLAN_HAS_OFFSET = 1 << 2
 PLAN_HAS_ATOM_PATHS = 1 << 3
 PLAN_HAS_DOWNSTREAM = 1 << 4
+# Execution policy only. This bit consumes no additional operands.
+PLAN_ALLOW_METAL = 1 << 5
 
 PLAN_FLAG_ORDER = (
     PLAN_HAS_MOVABLE,
@@ -40,6 +43,15 @@ PLAN_FLAG_ORDER = (
     PLAN_HAS_ATOM_PATHS,
     PLAN_HAS_DOWNSTREAM,
 )
+
+
+def use_native_metal(offload: bool | None, block_shape) -> bool:
+    """Reserve automatic native offload for large CPU batches on macOS."""
+    if sys.platform != "darwin" or offload is False:
+        return False
+    # Avoid paying the GPU launch and copy costs on short, single-pose work.
+    poses, blocks = block_shape
+    return offload is True or (poses >= 8 and poses * blocks >= 512)
 
 
 # Native WholePosePlan ABI layout matching tmol/kernels/plan_nonbonded.hh:

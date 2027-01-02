@@ -262,6 +262,13 @@ def pack_rotamers(
         return pose_stack.clone()
 
     dev = pose_stack.device
+    if (
+        dev.type == "cpu"
+        and sfxn.offload is False
+        and anneal_device is not None
+        and resolve_device(anneal_device).type != "cpu"
+    ):
+        raise ValueError("a non-CPU anneal_device conflicts with offload=False")
     pack_chunk = partial(
         pack_rotamers,
         sfxn=sfxn,
@@ -307,7 +314,9 @@ def pack_rotamers(
             stream_ig=stream_ig,
         )
         t4 = _stamp(dev, verbose)
-        _, assigns = _anneal_on(tables, anneal_device, dev, n_anneal_trajectories)
+        _, assigns = _anneal_on(
+            tables, anneal_device, dev, n_anneal_trajectories, offload=sfxn.offload
+        )
         t5 = _stamp(dev, verbose)
         with torch.no_grad() if stream_ig else contextlib.nullcontext():
             new_pose = _impose_top_rotamer_assignments(
@@ -328,8 +337,10 @@ def pack_rotamers(
     )
 
 
-def _anneal_on(energy_tables, anneal_device, pose_device, n_trajectories):
-    if anneal_device is None and pose_device.type == "cpu":
+def _anneal_on(
+    energy_tables, anneal_device, pose_device, n_trajectories, *, offload=None
+):
+    if offload is not False and anneal_device is None and pose_device.type == "cpu":
         from tmol.score._mps_offload import mps_offload_enabled
 
         anneal_device = "mps" if mps_offload_enabled() else None

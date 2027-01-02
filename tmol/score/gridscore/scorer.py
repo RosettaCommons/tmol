@@ -190,7 +190,12 @@ class GridScorer:
         can_w = g.lk_bridge_enabled and not self._water_scales
         self._can_pack_waters = can_w and f32_g and is_cuda
         self._device_index = dev.index if is_cuda else None
-        mps_ok = dev.type == "cpu" and f32_g and not self._atom_scales
+        mps_ok = (
+            sfxn.offload is not False
+            and dev.type == "cpu"
+            and f32_g
+            and not self._atom_scales
+        )
         self._mps = {} if mps_ok and _mps_offload.mps_offload_enabled() else None
         self._water_pair_cache = None
 

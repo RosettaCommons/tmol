@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from functools import cache
+from functools import lru_cache
 from typing import Optional
 
 import torch
@@ -19,16 +19,18 @@ _BETA2016_SFXN = default_directory() / "score_functions" / "beta2016.sfxn"
 
 
 def _non_memoized_beta2016(
-    device: torch.device, param_db: Optional[ParameterDatabase] = None
+    device: torch.device, param_db: Optional[ParameterDatabase] = None, offload=None
 ) -> "ScoreFunction":
     """Build a beta_nov2016 score function without memoization."""
-    return ScoreFunction.from_sfxn_file(_BETA2016_SFXN, param_db, device=device)
+    return ScoreFunction.from_sfxn_file(
+        _BETA2016_SFXN, param_db, device=device, offload=offload
+    )
 
 
-@cache
-def _memoized_beta2016(device: torch.device) -> "ScoreFunction":
+@lru_cache(maxsize=None, typed=True)
+def _memoized_beta2016(device: torch.device, offload=None) -> "ScoreFunction":
     """Build and cache a score function keyed by device."""
-    sfxn = _non_memoized_beta2016(device, None)
+    sfxn = _non_memoized_beta2016(device, None, offload)
     sfxn.weights_tensor()
     return sfxn
 
@@ -36,6 +38,7 @@ def _memoized_beta2016(device: torch.device) -> "ScoreFunction":
 def beta2016_score_function(
     param_db: Optional[ParameterDatabase] = None,
     *,
+    offload: bool | None = None,
     device: torch.device | None = None,
 ) -> "ScoreFunction":
     """Return a ScoreFunction implementing Rosetta3's ``beta_nov2016_cart``.
@@ -43,6 +46,7 @@ def beta2016_score_function(
     Args:
         param_db: Optional parameter database. When omitted, uses the default
             parameter database and clones a cached score function per device.
+        offload: Set to ``False`` for strict CPU execution on Apple silicon.
         device: Target torch device. ``None`` uses PyTorch's default device.
 
     Returns:
@@ -50,8 +54,8 @@ def beta2016_score_function(
     """
     device = resolve_device(device)
     if param_db is not None:
-        return _non_memoized_beta2016(device, param_db)
-    return _memoized_beta2016(device).clone()
+        return _non_memoized_beta2016(device, param_db, offload)
+    return _memoized_beta2016(device, offload).clone()
 
 
 __all__ = [

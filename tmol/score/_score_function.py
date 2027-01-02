@@ -825,6 +825,7 @@ class ScoreFunction(ScoreTermLifecycle):
         self,
         param_db: ParameterDatabase | None = None,
         *,
+        offload: bool | None = None,
         device: torch.device | None = None,
     ):
         device = resolve_device(device)
@@ -832,7 +833,7 @@ class ScoreFunction(ScoreTermLifecycle):
             param_db = ParameterDatabase.get_default()
         n = ScoreType.n_score_types.value
         self._weights = torch.zeros((n,), dtype=torch.float32, device=device)
-        super().__init__(param_db)
+        super().__init__(param_db, offload=offload)
         self._trainable_weights, self._synced_options = {}, {}
         self._weights_tensor = self._weight_indices_tensor = None
         self._device, self._render_state = device, _RenderCacheState()
@@ -866,6 +867,7 @@ class ScoreFunction(ScoreTermLifecycle):
             c._by_body = None
         else:
             c = type(self)(self._param_db, device=self._device)
+            c._offload = self.offload
         tw, wt = self._trainable_weights, self._weights_tensor
         c._weights = self._weights.clone()
         c._weights_tensor = None if tw or wt is None else wt.clone()
@@ -1036,7 +1038,18 @@ class ScoreFunction(ScoreTermLifecycle):
             if mask is None:
                 scorer._rendered_topology = topo
         if plan is not None and not scorer._has_trainable_term_parameters:
-            scorer = _offload_whole_pose(plan, terms, scorer)
+            from tmol._cpp_lib import _native
+            from tmol_core.scoring.plan import PLAN_ALLOW_METAL, use_native_metal
+
+            if (
+                getattr(_native, "has_native_metal", False)
+                and use_native_metal(self.offload, ps.block_type_ind.shape)
+                and (native := base._get_whole_pose_plan(coords)) is not None
+                and not native._extra_terms
+            ):
+                native._base_flags |= PLAN_ALLOW_METAL
+            else:
+                scorer = _offload_whole_pose(plan, terms, scorer)
         elif cuda_graph:
             scorer.enable_cuda_graphs(
                 coords, mode="both" if cuda_graph is True else cuda_graph
@@ -1128,7 +1141,8 @@ class ScoreFunction(ScoreTermLifecycle):
 
     def _mps_offload_plan(self, ps, offloadable, *, rotamer_set=None):
         if (
-            self._device.type != "cpu"
+            self.offload is False
+            or self._device.type != "cpu"
             or ps.device.type != "cpu"
             or self._trainable_weights
             or not mps_offload_enabled()
@@ -1202,10 +1216,11 @@ class ScoreFunction(ScoreTermLifecycle):
         path: str | os.PathLike[str],
         param_db: ParameterDatabase | None = None,
         *,
+        offload: bool | None = None,
         device: torch.device | None = None,
     ) -> "ScoreFunction":
         """Read a YAML ``.sfxn`` file with ``version``, ``weights`` and ``options``."""
-        return cls(param_db, device=device)._load_weights(path)
+        return cls(param_db, device=device, offload=offload)._load_weights(path)
 
 
 def _ljlk_elec_native_arguments(ljlk, elec, coords, flat_coords=None):

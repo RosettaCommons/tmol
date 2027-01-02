@@ -1,0 +1,274 @@
+// CPU plans share the same shader sources, typed views and argument layout
+// as explicit MPS tensors. Borrowed CPU arrays never outlive the FFI call.
+#include "plan.h"
+
+#include <atomic>
+#include <cstdlib>
+#include <cstring>
+#include <mutex>
+#include <string>
+#include <unordered_map>
+#include <tmol/backends/metal/plan.hh>
+#include <tmol/backends/metal/score/common/atom_pair_mps_kernels_source.h>
+#include <tmol/backends/metal/score/common/mps_launch.hh>
+#include <tmol/backends/metal/score/common/pose_total_reduce_mps_kernels_source.h>
+#include <tmol/backends/metal/score/hbond/potentials/hbond_mps_kernels_source.h>
+#include <tmol/kernels/nonbonded_tables.hh>
+#include <tmol/kernels/plan_hbond.hh>
+#include <tmol/score/common/pose_total_reduce_ctx.hh>
+
+#import <Foundation/Foundation.h>
+#import <Metal/Metal.h>
+
+namespace {
+std::atomic<uint64_t> submissions{0};
+}
+
+uint64_t tmol_plan_metal_submissions() { return submissions.load(std::memory_order_relaxed); }
+
+int tmol_plan_metal_available() {
+  @autoreleasepool {
+    if (@available(macOS 15.0, *)) {
+      return MTLCreateSystemDefaultDevice().hasUnifiedMemory;
+    }
+    return 0;
+  }
+}
+
+namespace tmol::kernels {
+namespace {
+using namespace score::common;
+constexpr auto CPU = Device::CPU;
+using Header = PlanHeader<CPU, float>;
+
+void check_metal(bool success, NSError* error) {
+  if (!success) {
+    throw std::runtime_error(
+        error ? error.localizedDescription.UTF8String : "Metal command failed");
+  }
+}
+
+struct Runtime {
+  id<MTLDevice> device = MTLCreateSystemDefaultDevice();
+  id<MTLCommandQueue> queue = [device newCommandQueue];
+  std::mutex mutex;
+  std::unordered_map<const char*, id<MTLLibrary>> libraries;
+  std::unordered_map<std::string, id<MTLComputePipelineState>> pipelines;
+
+  id<MTLComputePipelineState> pipeline(const char* source, const char* name) {
+    std::lock_guard lock(mutex);
+    auto& p = pipelines[name];
+    if (p) return p;
+    auto& library = libraries[source];
+    NSError* error = nil;
+    if (!library) {
+      // The process may be a Python interpreter built against an older SDK.
+      // Its default Metal language version does not support shader lambdas.
+      auto options = [MTLCompileOptions new];
+      if (@available(macOS 15.0, *)) {
+        options.languageVersion = MTLLanguageVersion3_2;
+        // The hydrogen-bond polynomial and compensated reductions depend
+        // on the residual of each separate arithmetic operation.
+        options.mathMode = MTLMathModeSafe;
+        options.mathFloatingPointFunctions = MTLMathFloatingPointFunctionsPrecise;
+      }
+      library = [device newLibraryWithSource:@(source) options:options error:&error];
+      check_metal(library != nil, error);
+    }
+    auto fn = [library newFunctionWithName:@(name)];
+    check(fn != nil, "missing Metal kernel");
+    p = [device newComputePipelineStateWithFunction:fn error:&error];
+    check_metal(p != nil, error);
+    return p;
+  }
+};
+
+struct Batch {
+  Runtime& runtime;
+  id<MTLCommandBuffer> command;
+  id<MTLComputeCommandEncoder> encoder;
+  std::unordered_map<const void*, id<MTLBuffer>> buffers;
+
+  explicit Batch(Runtime& rt) : runtime(rt) {
+    command = [rt.queue commandBuffer];
+    encoder = [command computeCommandEncoder];
+    check(encoder != nil, "unable to create Metal command encoder");
+  }
+
+  id<MTLBuffer> allocate(size_t bytes, const void* src = nullptr) {
+    auto b = [runtime.device newBufferWithLength:bytes options:MTLResourceStorageModeShared];
+    check(b != nil, "unable to allocate Metal buffer");
+    if (src) {
+      std::memcpy(b.contents, src, bytes);
+    } else {
+      std::memset(b.contents, 0, bytes);
+    }
+    buffers[src ? src : b.contents] = b;
+    return b;
+  }
+
+  template <class Ctx>
+  void encode(const char* source, const char* name, Ctx& ctx, size_t groups) {
+    auto args = mps_collect(ctx);
+    [encoder setComputePipelineState:runtime.pipeline(source, name)];
+    [encoder setBytes:args.meta.data()
+               length:args.meta.size() * sizeof(int64_t)
+              atIndex:TMOL_META_BUFFER_INDEX];
+    for (size_t i = 0; i < args.buffers.size(); ++i) {
+      auto view = args.buffers[i];
+      auto slot = i + TMOL_FIRST_VIEW_BUFFER_INDEX;
+      if (!view.n_bytes) {
+        int64_t placeholder = 0;
+        [encoder setBytes:&placeholder length:sizeof(placeholder) atIndex:slot];
+        continue;
+      }
+      auto b = buffers[view.data];
+      if (!b || b.length < size_t(view.n_bytes)) b = allocate(view.n_bytes, view.data);
+      [encoder setBuffer:b offset:0 atIndex:slot];
+    }
+    [encoder dispatchThreadgroups:MTLSizeMake(groups, 1, 1)
+            threadsPerThreadgroup:MTLSizeMake(TMOL_MPS_THREADGROUP_SIZE, 1, 1)];
+  }
+
+  void submit() {
+    [encoder endEncoding];
+    [command commit];
+    submissions.fetch_add(1, std::memory_order_relaxed);
+  }
+};
+
+struct PairTask : MetalPairs {
+  id<MTLCommandBuffer> command;
+  struct Result {
+    int channels, offset;
+    id<MTLBuffer> energies, gradients;
+  };
+  std::vector<Result> results;
+  const Header& h;
+
+  PairTask(Runtime& rt, const Header& header, TensorSpan a, TView<int32_t, 1, CPU> nb, bool deriv)
+      : h(header) {
+    Batch batch(rt);
+    command = batch.command;
+    auto width = checked_dispatch_product(h.blocks, h.blocks, "Metal pair cells");
+    auto count = checked_dispatch_product(width, h.poses, "Metal pair cells");
+    auto encode = [&](auto& c, int channels, int offset, const char* source, const char* kernel) {
+      auto cells = batch.allocate(channels * size_t(count) * sizeof(float));
+      auto energies = batch.allocate(channels * h.poses * sizeof(float));
+      id<MTLBuffer> gradients = nil;
+      c.max_n_upper_triangle_inds =
+          checked_triangular_size(h.blocks, true, "Metal atom-pair dispatch");
+      c.output_block_pair_energies = true;
+      c.output =
+          contiguous_view<float, 4, CPU>(cells.contents, {channels, h.poses, h.blocks, h.blocks});
+      if (deriv) {
+        gradients = batch.allocate(channels * h.natoms * 3 * sizeof(float));
+        c.dV_dcoords =
+            contiguous_view<Vec<float, 3>, 2, CPU>(gradients.contents, {channels, h.natoms});
+      }
+      batch.encode(source, kernel, c, nb[0]);
+      PoseTotalReduceCtxT<TViewBinder<CPU>::template View, float> reduce{};
+      reduce.n_cells = width;
+      reduce.cells = c.output;
+      reduce.totals = contiguous_view<float, 4, CPU>(energies.contents, {channels, h.poses, 1, 1});
+      results.push_back({channels, offset, energies, gradients});
+      batch.encode(
+          kPoseTotalReduceMetalShaderSource, "pose_total_reduce_f32", reduce, channels * h.poses);
+    };
+    if (h.layout.ljlk) {
+      FusedPairContext<CPU, float> fused{};
+      bind_pair_inputs(fused, h);
+      bind_fused_tables<CPU, float>(fused, Views<CPU>{a}.tail(h.layout.ljlk));
+      auto pair = [&](auto& c, auto params, int channels, int offset, const char* kernel) {
+        bind_pair_inputs(c, h);
+        c.block_type_n_interblock_bonds = fused.block_type_n_interblock_bonds;
+        c.block_type_atoms_forming_chemical_bonds = fused.block_type_atoms_forming_chemical_bonds;
+        c.block_type_all_atoms_ligand_typed = fused.block_type_all_atoms_ligand_typed;
+        c.params = params;
+        c.block_neighbors = nb;
+        encode(c, channels, offset, kAtomPairMetalShaderSource, kernel);
+      };
+      using LJ = score::ljlk::potentials::AtomPairLayout;
+      using Elec = score::elec::potentials::AtomPairLayout;
+      AtomPairContext<LJ, CPU, float, 4> lj{};
+      AtomPairContext<Elec, CPU, float, 4> elec{};
+      pair(
+          lj,
+          fused.ljlk,
+          3,
+          0,
+          deriv ? "ljlk_eval_energies_f32" : "ljlk_eval_energies_by_block_f32");
+      pair(
+          elec,
+          fused.elec,
+          1,
+          3,
+          deriv ? "elec_eval_energies_f32" : "elec_eval_energies_by_block_f32");
+    }
+    if (h.layout.hb) {
+      score::hbond::potentials::HBondCtx<float, int32_t, CPU, 4, 1, 2> c{};
+      bind_plan_hbond(c, h, a);
+      c.dispatch_indices = nb;
+      c.accumulate_derivs = deriv;
+      // Metal reads each double as an unevaluated pair of float32 values.
+      auto ptr = c.pair_polynomials.data();
+      auto size = a[h.layout.hb + 15].size_bytes();
+      if (size) {
+        auto buffer = batch.allocate(size);
+        auto out = static_cast<float*>(buffer.contents);
+        auto bytes = reinterpret_cast<const char*>(ptr);
+        for (size_t i = 0; i < size / sizeof(double); ++i) {
+          double x;
+          std::memcpy(&x, bytes + i * sizeof(double), sizeof(double));
+          out[2 * i] = float(x);
+          out[2 * i + 1] = float(x - out[2 * i]);
+        }
+        batch.buffers[ptr] = buffer;
+      }
+      encode(
+          c,
+          1,
+          4,
+          kHBondMetalShaderSource,
+          deriv ? "hbond_pose_eval_energies_derivs_f32" : "hbond_pose_eval_energies_f32");
+    }
+    batch.submit();
+  }
+
+  void accumulate(double* energy, float* gradient) override {
+    @autoreleasepool {
+      [command waitUntilCompleted];
+      check_metal(command.status == MTLCommandBufferStatusCompleted, command.error);
+      for (auto& [channels, offset, energies, gradients] : results)
+        for (int i = 0; i < channels; ++i) {
+          auto w = h.weights[offset + i];
+          auto e = static_cast<float*>(energies.contents) + i * h.poses;
+          for (int p = 0; p < h.poses; ++p) energy[p] += double(w) * e[p];
+          if (gradients) {
+            auto g = static_cast<float*>(gradients.contents) + i * h.natoms * 3;
+            for (int64_t j = 0; j < h.natoms * 3; ++j) gradient[j] += w * g[j];
+          }
+        }
+    }
+  }
+};
+}  // namespace
+
+std::unique_ptr<MetalPairs> launch_metal_pairs(
+    const Header& h, TensorSpan a, TView<int32_t, 1, CPU> neighbors, bool derivative) {
+  @autoreleasepool {
+    const char* setting = std::getenv("TMOL_MPS_OFFLOAD");
+    if (setting
+        && (!std::strcmp(setting, "0") || !strcasecmp(setting, "false")
+            || !strcasecmp(setting, "off")))
+      return nullptr;
+    if (@available(macOS 15.0, *)) {
+      static Runtime runtime;
+      if (runtime.device && runtime.device.hasUnifiedMemory) {
+        return std::make_unique<PairTask>(runtime, h, a, neighbors, derivative);
+      }
+    }
+    return nullptr;
+  }
+}
+}  // namespace tmol::kernels
