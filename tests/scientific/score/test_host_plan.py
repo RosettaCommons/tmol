@@ -9,6 +9,7 @@ from tests.data import DATA
 from tmol_core._native import CpuPlan, Host
 from tmol_core.database import ParameterDatabase
 from tmol_core.io._host import prepare_pose
+from tmol_core.optimization._host import minimize_cartesian
 from tmol_core.runtime import to_numpy
 from tmol_core.scoring._host import prepare_score
 
@@ -51,3 +52,22 @@ def test_host_checks_spline_inputs(host):
         host.spline(np.zeros(4, np.float32))
     with pytest.raises(ValueError, match="float32 or float64"):
         host.spline(np.zeros((4, 4), np.int32))
+
+
+def test_host_cartesian_minimization(host):
+    database = ParameterDatabase.get_default()
+    pose = prepare_pose(DATA / "pdb/1ubq.pdb", database, host)
+    initial = pose.coords.copy()
+    movable = np.zeros(initial.shape[:2], dtype=bool)
+    movable[:, :20] = True
+    with CpuPlan(host, prepare_score(pose, database, host)) as score:
+        before, _ = score.value_and_grad(initial)
+        with pytest.raises(ValueError, match="atom mask"):
+            minimize_cartesian(score, initial, max_iter=5, movable=movable[0])
+        res = minimize_cartesian(score, pose.coords, max_iter=5, movable=movable)
+        after, grad = score.value_and_grad(res["x"])
+    assert res["fun"] == after.item() < before.item()
+    np.testing.assert_array_equal(initial, pose.coords)
+    np.testing.assert_array_equal(initial[~movable], res["x"][~movable])
+    np.testing.assert_array_equal(grad[movable], res["grad"][movable])
+    np.testing.assert_array_equal(0, res["grad"][~movable])

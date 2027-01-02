@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 
 from tmol_core.optimization import lbfgs, strong_wolfe
+from tmol_core.optimization._host import NumPyStrongWolfe as _NumPySWExec
 from tmol_core.optimization.setup import prepare_segments_host
 
 
@@ -30,15 +31,6 @@ class _NumPyCompactExec:
         for i in range(a.shape[0]):
             out[i] = np.linalg.solve(a[i], b[i])
         return out
-
-
-class _NumPySWExec:
-    clone = staticmethod(np.copy)
-    dot = staticmethod(lambda x, y: float(np.dot(x, y)))
-    abs_max = staticmethod(lambda x: float(np.max(np.abs(x))) if x.size else 0.0)
-    abs_sum = staticmethod(lambda x: float(np.sum(np.abs(x))))
-    sqrt = staticmethod(math.sqrt)
-    add_scaled = staticmethod(lambda x, y, alpha: x + alpha * y)
 
 
 def test_core_optimization_imports_are_torch_free():
