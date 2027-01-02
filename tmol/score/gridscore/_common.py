@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass, fields
 from functools import partial
+import math
 from typing import TYPE_CHECKING, Any, ClassVar, NamedTuple
 
 import torch
@@ -61,7 +62,8 @@ def build_cell_list(
     label: str = "receptor site",
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Return CSR ``(offsets, indices)`` binning ``anchors`` into a cell grid."""
-    n_cells, dev = int(dims.prod()), anchors.device
+    # The host needs this size. Avoid compiling a GPU reduction for three ints.
+    n_cells, dev = math.prod(dims.tolist()), anchors.device
     if not anchors.shape[0]:
         return (
             torch.zeros(n_cells + 1, dtype=torch.int64, device=dev),
