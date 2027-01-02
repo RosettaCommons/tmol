@@ -1,4 +1,4 @@
-"""Fixed-conformer placement using JAX arrays and the shared search policy."""
+"""Ligand placement using JAX arrays and the shared search policy."""
 
 from functools import partial
 
@@ -22,6 +22,8 @@ class LigandAligner(_LigandAligner):
     """Sample rigid ligand poses and select diverse low-energy placements on device."""
 
     _xp = jnp
+    # TF32 truncation of the rotation matrix can change the selected poses.
+    _place = jax.default_matmul_precision("highest")(_LigandAligner._place)
 
     def _select(self, energies, heavy, count):
         return _select(heavy, count, self.cluster_rmsd)
