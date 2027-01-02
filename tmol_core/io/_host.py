@@ -29,27 +29,13 @@ class HostPose:
     packed_block_types: PackedBlockTypesData
 
     def topology(self):
-        from tmol_core.scoring.plan import PairTopology
+        from tmol_core.scoring.plan import fixed_pair_topology, pose_arguments
 
         pbt, ids = self.packed_block_types, self.block_type_ind
         conns = self.inter_residue_connections
         near = bond_separation_for_pbt(pbt, ids, conns)
-        poses, blocks = ids.shape
-        first = np.arange(ids.size, dtype=np.int32).reshape(ids.shape)
-        off = (
-            self.block_coord_offset
-            + np.arange(poses, dtype=np.int32)[:, None] * self.coords.shape[1]
-        )
-        return PairTopology(
-            off.ravel(),
-            first,
-            ids,
-            conns,
-            first.ravel() % blocks,
-            first.ravel() // blocks,
-            near.near_blocks,
-            near.bondsep,
-            pbt.n_atoms,
+        return fixed_pair_topology(
+            pose_arguments(self), pbt, near.near_blocks, near.bondsep
         )
 
 

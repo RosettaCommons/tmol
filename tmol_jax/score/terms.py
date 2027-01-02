@@ -37,12 +37,6 @@ class NaTorsionTermState(NamedTuple):
     attributes: dict
 
 
-def _validate_native_connections(pbt):
-    if pbt.max_n_conn > 12:
-        msg = "native nonbonded scoring supports at most 12 ports per residue"
-        raise NotImplementedError(msg)
-
-
 def _pose_topology(pose, *, spatial=True):
     """Build the native indices without requiring neighbor tables for bonded terms."""
     pose = pose._snapshot_host_topology()
@@ -52,14 +46,11 @@ def _pose_topology(pose, *, spatial=True):
         args, pbt = _nat.pose_arguments(pose), pose.packed_block_types
         poses, blocks = args[2].shape
         if spatial:
-            _validate_native_connections(pbt)
             near, sep = pose.near_blocks, pose.bondsep
         else:
             e = InterBlockBondsepData.empty(poses, blocks, args[3].shape[2], 0)
             near, sep = e.near_blocks, e.bondsep
-        bids = np.tile(np.arange(blocks, dtype=np.int32), poses)
-        pids = np.repeat(np.arange(poses, dtype=np.int32), blocks)
-        t = _pl.PairTopology(*args, bids, pids, near, sep, pbt.n_atoms)
+        t = _pl.fixed_pair_topology(args, pbt, near, sep, spatial=spatial)
         return _put(t, pose.coords.device)
 
     return pose._cached(key, build)

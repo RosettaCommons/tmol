@@ -9,7 +9,8 @@ from itertools import batched, groupby
 import jax
 import numpy as np
 
-from tmol_jax.score._native import _NATIVE_DTYPES, cfunc, native_symbol
+from tmol_core._native import NATIVE_DTYPES
+from tmol_jax.score._native import cfunc, native_symbol
 
 _CAPSULE_NAME = b"dltensor"
 _P_VOID = ctypes.POINTER(ctypes.c_void_p)
@@ -73,7 +74,7 @@ _DLManagedTensor._fields_ = [
     ("deleter", _DELETER_FN),
 ]
 
-_DTYPE_CODE = {np.dtype(name): i for i, name in enumerate(_NATIVE_DTYPES)}
+_DTYPE_CODE = {np.dtype(name): i for i, name in enumerate(NATIVE_DTYPES)}
 _BUFFERS = (_P_VOID, _C_I32, _P_VOID)
 _ANNEAL = (*_BUFFERS, _C_I64, _C_I64, _C_I64, _C_I64)
 _FFI_METADATA = (_P_I32, _P_I32, _P_I64, _P_I32, _P_I32, _C_I32)

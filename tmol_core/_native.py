@@ -10,7 +10,9 @@ from weakref import finalize
 
 import numpy as np
 
-_DTYPES = tuple(map(np.dtype, ("f4", "f8", "i4", "i8", "i1", "u1", "?")))
+# TmolBuffer and the XLA/DLPack bridge use the same DType order.
+NATIVE_DTYPES = ("float32", "float64", "int32", "int64", "int8", "uint8", "bool")
+_DTYPES = tuple(map(np.dtype, NATIVE_DTYPES))
 
 
 class HostOp(IntEnum):

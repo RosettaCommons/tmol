@@ -81,6 +81,43 @@ def rotamer_indices(view):
     return (*rotamer_head(view), view.block_ind_for_rot, view.pose_for_rot)
 
 
+def pose_arguments(pose):
+    """Flatten host offsets while preserving the original type and connection arrays."""
+    import numpy as np
+
+    bti = np.asarray(pose.block_type_ind)
+    poses, blocks = bti.shape
+    width = pose.coords.shape[1]
+    if max(bti.size, poses * width) > np.iinfo(np.int32).max:
+        raise ValueError("native pose indices exceed int32")
+    first = np.arange(bti.size, dtype=np.int32).reshape(poses, blocks)
+    first[bti < 0] = -1
+    offsets = (
+        np.asarray(pose.block_coord_offset)
+        + np.arange(poses, dtype=np.int32)[:, None] * width
+    )
+    return offsets.ravel(), first, pose.block_type_ind, pose.inter_residue_connections
+
+
+def fixed_pair_topology(args, pbt, near, sep, *, spatial=True):
+    """Assign one rotamer per block to the common whole-pose pair layout."""
+    import numpy as np
+
+    if spatial:
+        validate_native_connections(pbt)
+    poses, blocks = args[2].shape
+    bids = np.tile(np.arange(blocks, dtype=np.int32), poses)
+    pids = np.repeat(np.arange(poses, dtype=np.int32), blocks)
+    return PairTopology(*args, bids, pids, near, sep, pbt.n_atoms)
+
+
+def validate_native_connections(pbt):
+    if pbt.max_n_conn > 12:
+        raise NotImplementedError(
+            "native nonbonded scoring supports at most 12 ports per residue"
+        )
+
+
 def pose_score_inputs(pose):
     """Whole-pose arguments shared by every term, in native order."""
     return (

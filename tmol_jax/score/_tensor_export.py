@@ -14,12 +14,12 @@ from tmol_core.scoring.na_torsion_params import NA_SCALAR_ATTRIBUTE_FIELDS
 from tmol_core.scoring.plan import (
     pose_score_inputs,
     rotamer_score_inputs,
+    validate_native_connections,
 )
 from tmol_core.scoring.ref import reference_energies
 from tmol_core.scoring.score_record import ScoreRecord
 from tmol_jax.score._native import atom_downstream_of_conn
 from tmol_jax.score.terms import (
-    _validate_native_connections,
     na_block_parameters,
     prepare_dunbrack_blocks,
     prepare_dunbrack_parameters,
@@ -59,7 +59,7 @@ def _export_term_numpy(  # noqa: C901
     args: tuple[Any, ...]
 
     if layout in ("ljlk", "elec"):
-        _validate_native_connections(pbt)
+        validate_native_connections(pbt)
         tables, cutoff = term._radial_tables(pose_stack)
         # Reuse the common connection tables in each record.
         atoms, *tail = jax.device_get((tables[0], *tables[3:]))
