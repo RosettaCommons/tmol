@@ -7,6 +7,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
+from tmol_core.array import check_int32
 from tmol_core.scoring.grid import (
     GRID_CHANNELS,
     GRID_NAMES,
@@ -148,12 +149,16 @@ class GridScorer:
             raise ValueError("float64 scoring requires jax_enable_x64=True")
         self.grid_dtype = gd = np.dtype(dt if grid_dtype is None else grid_dtype)
         self._storage = storage = _storage(gd, dt)
-        self.grids = grids
+        # Retain only the coefficients used by the scorer, especially in FP8.
         self._spacing = float(grids.geometry.voxel_spacing)
         types = grid_indices(grids.atom_type_to_grid, ligand_atom_types)
-        slots = (
-            np.arange(len(types), dtype=np.int32) if grid_atoms is None else grid_atoms
-        )
+        if grid_atoms is None:
+            slots = np.arange(len(types), dtype=np.int32)
+        else:
+            slots = np.asarray(grid_atoms)
+            if not np.issubdtype(slots.dtype, np.integer):
+                raise TypeError("grid_atoms must contain integer indices")
+            slots = check_int32(slots)
         if np.shape(slots) != (len(types),) or np.shape(ligand_charges) != (
             len(types),
         ):

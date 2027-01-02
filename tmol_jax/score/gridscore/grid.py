@@ -1,13 +1,23 @@
 """Mirror-boundary receptor grids over prepared atom-type channels."""
 
+import math
 from dataclasses import dataclass, field
 
 import jax
 import jax.numpy as jnp
 import numpy as np
 
-from tmol_core.scoring.grid import GRID_NAMES, check_grid_shape, validate_geometry
-from tmol_jax._ffi import stage
+from tmol_core.scoring.grid import (
+    DEFAULT_BBOX_PADDING,
+    DEFAULT_VOXEL_SPACING,
+    GRID_NAMES,
+    check_grid_shape,
+    prepare_receptor_grid,
+    validate_geometry,
+    validate_grid_request,
+)
+from tmol_core.scoring.grid import probe_atom_types_from_name3  # noqa: F401
+from tmol_jax._ffi import resolve_device, stage
 
 
 def compute_cubic_bspline_coefficients(values):
@@ -83,3 +93,57 @@ class GridSet:
     @property
     def atom_type_to_grid(self):
         return {name: index for index, name in enumerate(self.atom_type_names)}
+
+
+def build_grid(
+    pose_stack,
+    probe_atom_types,
+    param_db,
+    *,
+    ligand_name3="LG1",
+    voxel_spacing=DEFAULT_VOXEL_SPACING,
+    bbox_padding=DEFAULT_BBOX_PADDING,
+    excluded_receptor_blocks=(),
+    device=None,
+):
+    """Prepare rigid receptor channels on CPU and place the grids on device."""
+    names = validate_grid_request(
+        pose_stack, probe_atom_types, excluded_receptor_blocks
+    )
+    geometry, args = prepare_receptor_grid(
+        pose_stack,
+        names,
+        param_db,
+        ligand_name3,
+        excluded_receptor_blocks,
+        voxel_spacing,
+        bbox_padding,
+    )
+    origin, dims, spacing, com, radius = geometry
+    dev = resolve_device(device)
+    cpu = jax.devices("cpu")[0]
+    voxels = math.prod(dims)
+    k = len(names)
+    if k * voxels >= 2**31 - 1:
+        raise ValueError("grid dimensions must fit 32-bit work indices")
+    values = jax.ShapeDtypeStruct((k, voxels), np.float64)
+    elec = jax.ShapeDtypeStruct((voxels,), np.float64)
+    with jax.enable_x64(), jax.default_device(cpu):
+        grids = stage(
+            jax.device_put(args, cpu),
+            "tmol_grid",
+            (values, values, values, elec),
+            3,
+            spacing=np.float64(spacing),
+            penalty=np.float64(0),
+        )
+    with jax.enable_x64(), jax.default_device(dev):
+        geometry = GridGeometry(
+            jax.device_put(origin, dev), dims, spacing, jax.device_put(com, dev), radius
+        )
+        return GridSet(
+            geometry,
+            names,
+            jax.device_put(args[4], dev),
+            *(jax.device_put(g.reshape(*g.shape[:-1], *dims), dev) for g in grids),
+        )
