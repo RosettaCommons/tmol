@@ -43,10 +43,11 @@ storage when adapting statistical tables. Its explicit directory loader
 also accepts older parameter sets containing Torch archives. Use the
 [JAX override](jax.md#custom-scoring-tables) for a separate JAX parameter directory.
 
-For applications with prepared buffers, the [native execution example](user_guide/development.md#standalone-whole-pose-pilot)
-uses C++ or CUDA without Python. Molecular preparation and the private
-binary interface have different compatibility requirements. Generate
-the inputs and build the consumer from the same checkout.
+The [native execution example](user_guide/development.md#standalone-whole-pose-pilot)
+uses `tmol-core` with the matching CPU library to prepare 1UBQ for scoring
+without either frontend. A separate C++ client runs the prepared plan on CPU
+or CUDA without Python. Use the same checkout for preparation and execution
+because the binary interface is private.
 
 ## Changing a score term
 

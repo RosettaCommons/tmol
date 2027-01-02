@@ -3,6 +3,7 @@
 import ctypes as ct
 from enum import IntEnum
 from functools import lru_cache
+from importlib.metadata import distribution
 from pathlib import Path
 import sys
 from weakref import finalize
@@ -65,16 +66,17 @@ class _Executor(ct.Structure):
 @lru_cache
 def library(path=None):
     if path is None:
-        import tmol_native
-
         name = "libtmol_plan.dylib" if sys.platform == "darwin" else "libtmol_plan.so"
-        candidates = [Path(p) / name for p in tmol_native.__path__]
-        (path,) = [p for p in candidates if p.is_file()]
+        path = distribution("tmol-native").locate_file(Path("tmol_native") / name)
     lib = ct.CDLL(str(path))
     lib.tmol_cpu_prepare_v1.argtypes = [ct.c_int, _PTR, _SIZE, _PTR, _SIZE, *_ERROR]
     lib.tmol_cpu_prepare_v1.restype = ct.c_int
     lib.tmol_cpu_hbond_reach_v1.argtypes = []
     lib.tmol_cpu_hbond_reach_v1.restype = ct.c_double
+    lib.tmol_plan_metal_submissions.argtypes = []
+    lib.tmol_plan_metal_submissions.restype = ct.c_uint64
+    lib.tmol_plan_metal_available.argtypes = []
+    lib.tmol_plan_metal_available.restype = ct.c_int
     lib.tmol_plan_prepare.argtypes = [
         ct.c_uint32,
         _PTR,

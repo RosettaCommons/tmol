@@ -181,18 +181,29 @@ can differ from releases before this refactor.
 
 ### Standalone whole-pose pilot
 
-The private C interface in `native/plan.h` executes a trusted prepared
-whole-pose plan. It does not prepare a topology or define a stable file
-format. Generate a fixture once from the same revision using an existing
-CPU Torch installation, then run a C++ client without a Python runtime.
+Use the same checkout for `tmol-core`, the native runtime and the C++ client.
+The fixture builder reads 1UBQ, resolves residues and missing atoms, and
+prepares beta2016 tables using NumPy and the CPU library. Neither Torch
+nor JAX is needed. The private interface in `native/plan.h` accepts trusted
+contiguous arrays. The fixture format is only for testing one build.
 
 ```bash
-TMOL_MPS_OFFLOAD=0 python -m tests.native.prepare_fixture /tmp/tmol-ubq.bin
 cmake -S native -B build/plan -DCMAKE_BUILD_TYPE=Release \
   -DTMOL_PLAN_FIXTURE=/tmp/tmol-ubq.bin
 cmake --build build/plan
+ext=so
+if [ "$(uname)" = Darwin ]; then ext=dylib; fi
+PYTHONPATH=. python tests/native/prepare_fixture.py /tmp/tmol-ubq.bin \
+  --library "build/plan/libtmol_plan.$ext"
 ctest --test-dir build/plan -V
 ```
+
+With the matching `tmol-native` wheel installed, omit `--library` to use
+the packaged CPU runtime. Add `--check-torch` in a Torch environment to
+compare the initial and perturbed energies and gradients. The host builder
+currently targets unpadded structures with a fixed residue palette and
+rebuildable missing atoms. It skips hydrogen optimization. The separate
+[packing example](../workflows/packing.md) replays recorded rotamer energies.
 
 For CUDA configure a separate build directory with `-DTMOL_PLAN_CUDA=ON`
 and an explicit target such as `-DCMAKE_CUDA_ARCHITECTURES=86`. The client

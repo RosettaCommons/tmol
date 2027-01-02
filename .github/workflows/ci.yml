@@ -140,7 +140,7 @@ jobs:
           OMP_NUM_THREADS: "1"
         run: |
           source .venv/bin/activate
-          python -m tests.native.prepare_fixture "$RUNNER_TEMP/ubq.bin"
+          python -m tests.native.prepare_fixture "$RUNNER_TEMP/ubq.bin" --check-torch
           python -m tests.native.prepare_packing "$RUNNER_TEMP/packing.bin"
           cmake -S native -B "$RUNNER_TEMP/plan" -DCMAKE_BUILD_TYPE=Release \
             -DTMOL_PLAN_FIXTURE="$RUNNER_TEMP/ubq.bin" \
@@ -189,6 +189,7 @@ jobs:
           python scripts/build_linked.py jax cpu --runtime-dir "$out" --outdir "$out"
           uv pip install "$out"/*.whl
           uv pip check
+          python -m pytest -q tests/scientific/score/test_host_plan.py --backend torch-cpu,jax-cpu
           python -m pytest -v tests/scientific --backend torch-cpu,jax-cpu -m cross_backend
 
       - uses: actions/upload-artifact@v6
@@ -301,6 +302,12 @@ jobs:
           assert ParameterDatabase.get_default().scoring.dun.rotameric_libraries
           assert not {"torch", "jax"}.intersection(sys.modules)
           PY
+          cmake -S native -B "$RUNNER_TEMP/host" -DCMAKE_BUILD_TYPE=Release \
+            -DTMOL_PLAN_FIXTURE="$RUNNER_TEMP/host.bin"
+          cmake --build "$RUNNER_TEMP/host" --parallel 2 --target plan_consumer
+          .jax-sdist/bin/python -I tests/native/prepare_fixture.py "$RUNNER_TEMP/host.bin" \
+            --library "$RUNNER_TEMP/host/libtmol_plan.so"
+          "$RUNNER_TEMP/host/plan_consumer" "$RUNNER_TEMP/host.bin"
           for package in tmol_core tmol_jax; do
             .jax-export/bin/python scripts/check_pure_artifacts.py --revision "$(git rev-parse HEAD)" \
               jax-rebuilt/"$package"-*.whl jax-dist/"$package"-*.tar.gz

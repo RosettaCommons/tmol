@@ -1,12 +1,11 @@
 """CPU arrays stay in their frontend when native Metal work is enabled."""
 
-import ctypes
-from pathlib import Path
 import sys
 
 import numpy as np
 import pytest
 
+from tmol_core._native import library
 from tmol_core.runtime import to_numpy
 
 
@@ -22,13 +21,11 @@ def test_offload_survives_score_function_clone(api, device, offload):
 def metal_submissions(backend, monkeypatch):
     if sys.platform != "darwin" or backend.requested_device != "cpu":
         pytest.skip("requires CPU buffers on Apple silicon")
-    package = pytest.importorskip("tmol_native")
-    library = Path(next(iter(package.__path__))) / "libtmol_plan.dylib"
-    runtime = ctypes.CDLL(str(library))
+    pytest.importorskip("tmol_native")
+    runtime = library()
     if not runtime.tmol_plan_metal_available():
         pytest.skip("needs Metal 3.2 and unified memory")
     count = runtime.tmol_plan_metal_submissions
-    count.restype = ctypes.c_uint64
     monkeypatch.setenv("TMOL_MPS_OFFLOAD", "1")
     return count
 

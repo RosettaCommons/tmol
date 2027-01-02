@@ -83,16 +83,9 @@ def render_scorer(sfxn, platform, structure):
     scorer = sfxn.render_whole_pose_scoring_module(structure)
     if platform == "mps" and not hasattr(scorer, "gpu"):
         # Native Metal keeps the frontend and all public arrays on CPU.
-        import ctypes
-        import importlib.util
+        from tmol_core._native import library
 
-        spec = importlib.util.find_spec("tmol_native")
-        if spec is None:
-            raise RuntimeError("Metal offload is unavailable")
-        path = Path(next(iter(spec.submodule_search_locations)))
-        library = ctypes.CDLL(str(path / "libtmol_plan.dylib"))
-        count = library.tmol_plan_metal_submissions
-        count.restype = ctypes.c_uint64
+        count = library().tmol_plan_metal_submissions
         before = count()
         result = scorer(structure.coords)
         if hasattr(result, "block_until_ready"):

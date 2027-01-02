@@ -139,7 +139,7 @@ _PREPARATIONS = {
 }
 
 
-def prepare_score(pose, db, host):
+def prepare_score(pose, db, host, *, offload=None):
     pbt, ids = pose.packed_block_types, pose.block_type_ind
     topo = pose.topology()
     payloads, reaches = {}, {}
@@ -222,6 +222,8 @@ def prepare_score(pose, db, host):
     head, tail, flags = plan.assemble_plan_operands(
         header=topo, term_mask=mask, ref=offset, payloads=payloads
     )
+    if plan.use_native_metal(offload, ids.shape):
+        flags |= plan.PLAN_ALLOW_METAL
     preset = load_score_function_record(
         default_directory() / "score_functions/beta2016.sfxn"
     )
