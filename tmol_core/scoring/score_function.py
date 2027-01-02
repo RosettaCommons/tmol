@@ -7,9 +7,12 @@ import logging
 import math
 from collections.abc import Sequence
 from enum import Enum
+from functools import cache
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Self, SupportsFloat
 
 from tmol_core._yaml import _safe_load
+from tmol_core.data import default_directory
 from .channels import FUSED_PAIR_TERMS, TERM_CHANNELS, ScoreTerm, coerce_score_type
 
 if TYPE_CHECKING:
@@ -53,6 +56,15 @@ def load_score_function_record(path, *, logger=None):
             )
 
     return data
+
+
+@cache
+def beta2016_weights():
+    """Immutable preset weights for native host plans."""
+    data = load_score_function_record(
+        default_directory() / "score_functions/beta2016.sfxn"
+    )
+    return MappingProxyType(data["weights"])
 
 
 def apply_score_function_record(score_fn, data, score_type_enum):

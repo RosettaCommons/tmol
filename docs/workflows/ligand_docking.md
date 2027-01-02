@@ -52,9 +52,38 @@ best_coords, best_energy = result.coordinates[0], result.energies[0]
 
 The eager search samples rotations and translations, scores candidates in
 batches, then keeps low-energy poses separated by heavy-atom RMSD. It leaves
-ligand torsions and receptor coordinates fixed. With NumPy alone, import
-`LigandAligner` from `tmol_core.dock` and supply a batched scoring function
-and `pocket_bounds=[[xmin, ymin, zmin], [xmax, ymax, zmax]]`.
+ligand torsions and receptor coordinates fixed.
+
+### NumPy and the native runtime
+
+Matching builds of `tmol-core` and `tmol-native` can run the rigid search
+without PyTorch or JAX. The host preparation interface is internal. Use a
+single complex with a known ligand (`LG1` here) and its prepared parameters.
+
+```python
+import numpy as np
+from tmol_core._native import Host
+from tmol_core.database import ParameterDatabase
+from tmol_core.dock import LigandAligner
+from tmol_core.io._host import prepare_pose
+from tmol_core.ligand import inject_params_file
+from tmol_core.scoring.gridscore import GridScorer, build_grid, ligand_grid_inputs
+
+host = Host()
+db = inject_params_file(ParameterDatabase.get_default(), "ligand.tmol")
+pose = prepare_pose("complex.cif", db, host)
+xyz, types, charges, heavy = ligand_grid_inputs(pose, db)
+grids = build_grid(pose, types, db, host=host)
+scorer = GridScorer(grids, types, charges)
+result = LigandAligner().dock(xyz.astype(np.float32), scorer, heavy, seed=42)
+energies, gradients = scorer.value_and_grad(result.coordinates)
+```
+
+The four grid terms cover attraction, repulsion, solvation and electrostatics.
+Large FP32 batches can use Metal on compatible Macs. Use `offload=False` for
+CPU execution, or set `dtype=np.float64` and pass FP64 coordinates for double
+precision on CPU. For a custom batched energy function, pass it in place of
+`scorer` and supply `pocket_bounds=[[xmin, ymin, zmin], [xmax, ymax, zmax]]`.
 
 ## Scoring backends
 

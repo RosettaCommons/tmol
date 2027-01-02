@@ -284,6 +284,44 @@ double tmol_cpu_hbond_reach_v1() {
   return tmol::score::hbond::potentials::hbond_neighbor_reach();
 }
 
+template <typename F>
+static int host_stage(
+    const TmolBuffer* inputs,
+    size_t count,
+    const TmolBuffer* outputs,
+    size_t nout,
+    char* error,
+    size_t capacity,
+    F run) {
+  return boundary(error, capacity, [&] {
+    TensorRef in[18], out[4];
+    check(
+        (!count || inputs) && count <= std::size(in) && outputs && nout
+            && nout <= std::size(out),
+        "invalid host stage buffers");
+    for (size_t i = 0; i < count; ++i) in[i] = view(inputs[i]);
+    for (size_t i = 0; i < nout; ++i) out[i] = view(outputs[i]);
+    run(StageCtx{{in, count}, {out, nout}});
+  });
+}
+
+int tmol_cpu_grid_buffers_v1(
+    int64_t operation,
+    double spacing,
+    double penalty,
+    const TmolBuffer* inputs,
+    size_t count,
+    const TmolBuffer* outputs,
+    size_t nout,
+    char* error,
+    size_t capacity) {
+  return host_stage(
+      inputs, count, outputs, nout, error, capacity, [&](StageCtx ctx) {
+        ctx.op = operation;
+        execute_grid<KernelOps, target>(ctx, spacing, penalty);
+      });
+}
+
 int tmol_cpu_prepare_v1(
     TmolHostOp op,
     const TmolBuffer* inputs,
@@ -292,33 +330,28 @@ int tmol_cpu_prepare_v1(
     size_t nout,
     char* error,
     size_t capacity) {
-  return boundary(error, capacity, [&] {
-    TensorRef in[18], out[3];
-    check(
-        (!count || inputs) && count <= std::size(in) && outputs && nout
-            && nout <= std::size(out),
-        "invalid host preparation buffers");
-    for (size_t i = 0; i < count; ++i) in[i] = view(inputs[i]);
-    for (size_t i = 0; i < nout; ++i) out[i] = view(outputs[i]);
-    StageCtx ctx{{in, count}, {out, nout}};
-    switch (op) {
-      case TMOL_HISTIDINE:
-        return HistidineStage::run<KernelOps, target>(ctx);
-      case TMOL_LEAF_ATOMS:
-        return LeafAtomStage::run<KernelOps, target>(ctx);
-      case TMOL_HYDROGEN:
-        return HydrogenStage::run<KernelOps, target>(ctx);
-      case TMOL_HBOND_BASES:
-        check(out[0].ndim == 2, "invalid HBond base output");
-        ctx.extent = out[0].shape[0];
-        return HBondBaseIndicesStage::run<KernelOps, target>(ctx);
-      case TMOL_SPLINE:
-        check(!count && nout == 1, "expected one in-place spline table");
-        return fit_spline_table(
-            out[0].data, out[0].dtype, out[0].ndim, out[0].shape);
-    }
-    throw std::invalid_argument("unknown host preparation operation");
-  });
+  return host_stage(
+      inputs, count, outputs, nout, error, capacity, [&](StageCtx ctx) {
+        check(nout <= 3, "invalid host preparation buffers");
+        auto const out = ctx.out;
+        switch (op) {
+          case TMOL_HISTIDINE:
+            return HistidineStage::run<KernelOps, target>(ctx);
+          case TMOL_LEAF_ATOMS:
+            return LeafAtomStage::run<KernelOps, target>(ctx);
+          case TMOL_HYDROGEN:
+            return HydrogenStage::run<KernelOps, target>(ctx);
+          case TMOL_HBOND_BASES:
+            check(out[0].ndim == 2, "invalid HBond base output");
+            ctx.extent = out[0].shape[0];
+            return HBondBaseIndicesStage::run<KernelOps, target>(ctx);
+          case TMOL_SPLINE:
+            check(!count && nout == 1, "expected one in-place spline table");
+            return fit_spline_table(
+                out[0].data, out[0].dtype, out[0].ndim, out[0].shape);
+        }
+        throw std::invalid_argument("unknown host preparation operation");
+      });
 }
 #endif
 

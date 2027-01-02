@@ -51,9 +51,16 @@ def _buffers(arrays):
     return (_Buffer * len(arrays))(*map(_Buffer.borrow, arrays))
 
 
+def _outputs(arrays):
+    if any(not a.flags.writeable for a in arrays):
+        raise ValueError("native outputs must be writable")
+    return _buffers(arrays)
+
+
 _PTR = ct.POINTER(_Buffer)
 _SIZE = ct.c_size_t
 _ERROR = (ct.c_char_p, _SIZE)
+_STAGE = (_PTR, _SIZE, _PTR, _SIZE, *_ERROR)
 
 
 class _Executor(ct.Structure):
@@ -71,8 +78,15 @@ def library(path=None):
         name = "libtmol_plan.dylib" if sys.platform == "darwin" else "libtmol_plan.so"
         path = distribution("tmol-native").locate_file(Path("tmol_native") / name)
     lib = ct.CDLL(str(path))
-    lib.tmol_cpu_prepare_v1.argtypes = [ct.c_int, _PTR, _SIZE, _PTR, _SIZE, *_ERROR]
+    lib.tmol_cpu_prepare_v1.argtypes = [ct.c_int, *_STAGE]
     lib.tmol_cpu_prepare_v1.restype = ct.c_int
+    lib.tmol_cpu_grid_buffers_v1.argtypes = [
+        ct.c_int64,
+        ct.c_double,
+        ct.c_double,
+        *_STAGE,
+    ]
+    lib.tmol_cpu_grid_buffers_v1.restype = ct.c_int
     lib.tmol_cpu_hbond_reach_v1.argtypes = []
     lib.tmol_cpu_hbond_reach_v1.restype = ct.c_double
     lib.tmol_plan_metal_submissions.argtypes = []
@@ -120,19 +134,26 @@ class Host:
     def __init__(self, path=None):
         self.lib = library(path)
 
-    def stage(self, op, inputs, *outputs):
+    @staticmethod
+    def _invoke(function, options, inputs, outputs):
         arrays = tuple(np.require(a, requirements=["C", "A"]) for a in inputs)
-        if any(not a.flags.writeable for a in outputs):
-            raise ValueError("native outputs must be writable")
         checked(
-            self.lib.tmol_cpu_prepare_v1,
-            op,
+            function,
+            *options,
             _buffers(arrays),
             len(arrays),
-            _buffers(outputs),
+            _outputs(outputs),
             len(outputs),
         )
         return outputs[0]
+
+    def stage(self, op, inputs, *outputs):
+        return self._invoke(self.lib.tmol_cpu_prepare_v1, (op,), inputs, outputs)
+
+    def grid(self, op, spacing, penalty, inputs, *outputs):
+        return self._invoke(
+            self.lib.tmol_cpu_grid_buffers_v1, (op, spacing, penalty), inputs, outputs
+        )
 
     def spline(self, values):
         return self.stage(HostOp.SPLINE, (), np.array(values, order="C", copy=True))
@@ -148,6 +169,33 @@ class Host:
             output,
             np.take_along_axis(coords, remap[..., None], axis=2),
             np.take_along_axis(present, remap, axis=2),
+        )
+
+
+class GridPlan:
+    """Keep immutable grid operands alive and reuse their native descriptors."""
+
+    def __init__(self, host, spacing, penalty, params):
+        self._run = host.lib.tmol_cpu_grid_buffers_v1
+        self._options = spacing, penalty
+        self.params = tuple(np.require(a, requirements=["C", "A"]) for a in params)
+        self._inputs = (_Buffer * (1 + len(params)))(
+            _Buffer(), *map(_Buffer.borrow, self.params)
+        )
+
+    def run(self, op, coords, *outputs):
+        # A concurrent call can supply different coordinates to the same grid.
+        inputs = type(self._inputs).from_buffer_copy(self._inputs)
+        coords = np.require(coords, requirements=["C", "A"])
+        inputs[0] = _Buffer.borrow(coords)
+        checked(
+            self._run,
+            op,
+            *self._options,
+            inputs,
+            len(inputs),
+            _outputs(outputs),
+            len(outputs),
         )
 
 

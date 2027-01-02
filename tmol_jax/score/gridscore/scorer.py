@@ -1,18 +1,17 @@
 """JAX bindings for the shared native receptor-grid scorer."""
 
 from functools import partial
-import sys
 
 import jax
 import jax.numpy as jnp
 import numpy as np
 
-from tmol_core.array import check_int32
 from tmol_core.scoring.grid import (
     GRID_CHANNELS,
-    GRID_NAMES,
+    INTERPOLATE,
     OUT_OF_BOUNDS_PENALTY,
-    grid_indices,
+    grid_operation,
+    scorer_parameters,
 )
 from tmol_jax._compilation import jit_without_autotuning
 from tmol_jax._ffi import resolve_device, stage
@@ -48,7 +47,7 @@ def _interpolate(coefficients, indices, channels):
         (indices, channels, _pack(coefficients, storage)),
         "tmol_grid",
         (values, slopes, values, slopes),
-        0,
+        INTERPOLATE,
         storage,
         spacing=np.float64(1),
         penalty=np.float64(OUT_OF_BOUNDS_PENALTY),
@@ -152,24 +151,10 @@ class GridScorer:
         # Retain only the coefficients used by the scorer, especially in FP8.
         self.geometry = grids.geometry
         self._spacing = float(grids.geometry.voxel_spacing)
-        types = grid_indices(grids.atom_type_to_grid, ligand_atom_types)
-        if grid_atoms is None:
-            slots = np.arange(len(types), dtype=np.int32)
-        else:
-            slots = np.asarray(grid_atoms)
-            if not np.issubdtype(slots.dtype, np.integer):
-                raise TypeError("grid_atoms must contain integer indices")
-            slots = check_int32(slots)
-        if np.shape(slots) != (len(types),) or np.shape(ligand_charges) != (
-            len(types),
-        ):
-            raise ValueError("each grid atom needs one type and charge")
         score_function = score_function or beta2016_score_function(device=dev)
         self._offload = (
             score_function.offload
-            if sys.platform == "darwin"
-            and dev.platform == "cpu"
-            and gd == dt == np.float32
+            if dev.platform == "cpu" and gd == dt == np.float32
             else False
         )
         weights = [score_function.get_weight(ScoreType[name]) for name in GRID_CHANNELS]
@@ -178,41 +163,29 @@ class GridScorer:
             def array(x):
                 return jnp.asarray(x, dtype=dt, device=dev)
 
-            coeffs, scales = [], []
-            for name in GRID_NAMES:
-                c = array(getattr(grids, f"{name}_coeffs"))
-                if name == "fa_elec":
-                    c = c[None]
-                if storage:
-                    c, scale = _compress(c, gd)
-                    scales.append(scale)
-                coeffs.append(_pack(c, storage))
-            empty = jnp.empty((0, *grids.geometry.dims), dtype=gd)
-            if scales:
-                scales.append(jnp.empty((0,), dtype=dt))
-            self._params = (
-                jnp.asarray(slots, dtype=jnp.int32, device=dev),
-                jnp.asarray(types, dtype=jnp.int32, device=dev).reshape(1, -1),
-                array(ligand_charges)[None],
-                *coeffs,
-                _pack(empty, storage),
-                array(grids.geometry.origin),
-                array(weights),
-                *scales,
+            scales = []
+
+            def pack(c):
+                c, scale = _compress(c, gd)
+                scales.append(scale)
+                return _pack(c, storage)
+
+            self._params = scorer_parameters(
+                grids,
+                ligand_atom_types,
+                ligand_charges,
+                grid_atoms,
+                weights,
+                integer=lambda x: jnp.asarray(x, dtype=jnp.int32, device=dev),
+                real=array,
+                pack=pack if storage else None,
             )
+            if scales:
+                self._params += (*scales, jnp.empty((0,), dtype=dt))
 
     def _args(self, coords):
-        if coords.ndim != 3 or coords.shape[-1] != 3 or coords.dtype != self.dtype:
-            raise TypeError(f"expected {self.dtype} [pose, atom, 3] coordinates")
-        # GridOp in tmol/kernels/grid.hh. Bound the cost of copying grids for
-        # small calls. An explicit request also permits timing smaller batches.
-        use_metal = self._offload
-        if use_metal is None:
-            items = coords.shape[0] * self._params[0].size
-            use_metal = (
-                items >= 131072 and sum(x.nbytes for x in self._params) <= 64 * items
-            )
-        return coords, self._params, self._spacing, self._storage, 4 if use_metal else 1
+        operation = grid_operation(coords, self._params, self.dtype, self._offload)
+        return coords, self._params, self._spacing, self._storage, operation
 
     def __call__(self, coords):
         """One energy per pose, differentiable with respect to coordinates."""

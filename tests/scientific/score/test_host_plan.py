@@ -5,7 +5,7 @@ import os
 import numpy as np
 import pytest
 
-from tests.data import DATA
+from tests.data import DATA, read_text
 from tmol_core._native import CpuPlan, Host
 from tmol_core.database import ParameterDatabase
 from tmol_core.io._host import prepare_pose
@@ -52,6 +52,52 @@ def test_host_checks_spline_inputs(host):
         host.spline(np.zeros(4, np.float32))
     with pytest.raises(ValueError, match="float32 or float64"):
         host.spline(np.zeros((4, 4), np.int32))
+
+
+def test_host_rigid_grid_screen(host, tmp_path, monkeypatch):
+    from tmol_core.dock import LigandAligner
+    from tmol_core.ligand import inject_params_file
+    from tmol_core.scoring.gridscore import GridScorer, build_grid, ligand_grid_inputs
+
+    data = DATA / "protein_ligand_test"
+    database = inject_params_file(
+        ParameterDatabase.get_default(), data / "cdk2.xtal-lig.mmff94.tmol"
+    )
+    source = tmp_path / "cdk2.cif"
+    source.write_text(read_text(data / "cdk2.tmol.nomin.cif.zst"))
+    pose = prepare_pose(source, database, host)
+    xyz, names, charges, heavy = ligand_grid_inputs(pose, database)
+    grids = build_grid(
+        pose, names, database, voxel_spacing=0.5, bbox_padding=2.0, host=host
+    )
+    xyz = xyz.astype(np.float32)
+    aligner = LigandAligner(n_candidates=128)
+    monkeypatch.setenv("TMOL_MPS_OFFLOAD", "1")
+    count = host.lib.tmol_plan_metal_submissions
+
+    def run(offload):
+        score = GridScorer(grids, names, charges, offload=offload)
+        before = count()
+        y, grad = score.value_and_grad(xyz[None])
+        assert (count() > before) == (offload and host.lib.tmol_plan_metal_available())
+        np.testing.assert_allclose(y, -18.26793, atol=2e-4)
+        np.testing.assert_allclose(
+            grad[0, 0], [-0.128173, -0.801572, 1.165617], atol=2e-4
+        )
+        return aligner.dock(xyz, score, heavy, n_placements=5, seed=12)
+
+    cpu, accelerated = run(False), run(True)
+    np.testing.assert_array_equal(cpu.candidate_indices, [115, 21, 6, 114, 60])
+    np.testing.assert_array_equal(accelerated.candidate_indices, cpu.candidate_indices)
+    np.testing.assert_allclose(accelerated.energies, cpu.energies, rtol=2e-5, atol=1e-3)
+
+    score = GridScorer(grids, names, charges, dtype=np.float64)
+    x = xyz[None].astype(np.float64)
+    delta = np.zeros_like(x)
+    delta[0, 0, 1] = 1e-5
+    _, grad = score.value_and_grad(x)
+    fd = (score(x + delta) - score(x - delta)) / 2e-5
+    np.testing.assert_allclose(grad[0, 0, 1], fd, atol=1e-6)
 
 
 def test_host_cartesian_minimization(host):

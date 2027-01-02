@@ -1,10 +1,13 @@
 """Shared molecular channel order and input checks for receptor grids."""
 
 import math
+import sys
+from dataclasses import dataclass, field
 
 import numpy as np
 
-from tmol_core.runtime import to_numpy
+from tmol_core.array import check_int32
+from tmol_core.runtime import Array, to_numpy
 from tmol_core.scoring.elec import (
     elec_global_columns,
     native_elec_global_parameters,
@@ -22,6 +25,20 @@ GRID_NAMES = ("fa_atr", "fa_rep", "fa_sol", "fa_elec")
 GRID_CHANNELS = ("fa_ljatr", "fa_ljrep", "fa_lk", "fa_elec")
 OUT_OF_BOUNDS_PENALTY = 50.0
 DEFAULT_VOXEL_SPACING, DEFAULT_BBOX_PADDING = 0.25, 4.0
+# GridOp in tmol/kernels/grid.hh.
+INTERPOLATE, ATOMS, PREFILTER, BUILD, ACCELERATED_ATOMS = range(5)
+
+
+def grid_operation(coords, params, dtype, offload):
+    """Check inputs and amortize transfers across large FP32 jobs."""
+    if coords.ndim != 3 or coords.shape[-1] != 3 or coords.dtype != dtype:
+        raise TypeError(f"expected {dtype} [pose, atom, 3] coordinates")
+    if sys.platform != "darwin" or offload is False or dtype != np.float32:
+        return ATOMS
+    if offload is None:
+        items = coords.shape[0] * params[0].size
+        offload = items >= 131072 and sum(x.nbytes for x in params) <= 64 * items
+    return ACCELERATED_ATOMS if offload else ATOMS
 
 
 def validate_geometry(dims, voxel_spacing):
@@ -63,12 +80,38 @@ def probe_atom_types_from_name3(pose_stack, ligand_name3="LG1"):
     return tuple(sorted(names))
 
 
+def ligand_grid_inputs(pose, database, ligand_name3="LG1"):
+    """Get coordinates, types, charges and heavy indices for one ligand block."""
+    if pose.block_type_ind.shape[0] != 1:
+        raise ValueError("ligand inputs require exactly one pose")
+    pbt = pose.packed_block_types
+    blocks = pbt.active_block_types
+    matches = [
+        (i, t)
+        for i, t in enumerate(to_numpy(pose.block_type_ind[0]))
+        if t >= 0 and blocks[t].name3 == ligand_name3
+    ]
+    if len(matches) != 1:
+        raise ValueError(f"expected one ligand block {ligand_name3!r}")
+    index, row = matches[0]
+    block = blocks[row]
+    start = int(pose.block_coord_offset[0, index])
+    xyz = pose.coords[0, start : start + block.n_atoms]
+    types = tuple(a.atom_type for a in block.atoms)
+    charges = partial_charges_for_block(
+        block, partial_charge_table(database.scoring.elec), chem_db=database.chemical
+    )
+    hydrogens = pbt.host_data.atom_is_hydrogen[row, : block.n_atoms]
+    return xyz, types, charges, np.flatnonzero(hydrogens == 0)
+
+
 def validate_grid_request(pose, probe_atom_types, excluded_receptor_blocks):
-    if pose.n_poses != 1:
-        raise ValueError("M2b grid construction supports exactly one pose")
+    n_poses, n_blocks = pose.block_type_ind.shape
+    if n_poses != 1:
+        raise ValueError("grid construction supports exactly one pose")
     if len(set(excluded_receptor_blocks)) != len(excluded_receptor_blocks):
         raise ValueError("excluded_receptor_blocks must not contain duplicates")
-    if any(b < 0 or b >= pose.max_n_blocks for b in excluded_receptor_blocks):
+    if any(b < 0 or b >= n_blocks for b in excluded_receptor_blocks):
         raise ValueError("excluded receptor block is out of range")
     if not (names := tuple(sorted(set(probe_atom_types)))):
         raise ValueError("at least one probe atom type is required")
@@ -113,6 +156,7 @@ def prepare_receptor_grid(
     pose, probe_names, database, ligand_name3, excluded, spacing, padding
 ):
     """Bind the host receptor, probe types, native radial terms, and cell list."""
+    probe_names = validate_grid_request(pose, probe_names, excluded)
     pbt = pose.packed_block_types
     probes = probe_type_indices(database, probe_names)
     blocks = pbt.active_block_types
@@ -131,6 +175,9 @@ def prepare_receptor_grid(
         raise ValueError("a receptor grid requires ligand and receptor atoms")
     geometry = grid_geometry(coords[offsets[lb] + la], spacing, padding)
     origin, dims = geometry[:2]
+    voxels = math.prod(dims)
+    if voxels <= 0 or len(probes) * voxels >= 2**31 - 1:
+        raise ValueError("grid dimensions must fit 32-bit work indices")
 
     fields = ljlk_palette_fields(pbt, database)
     fields = {k: v.astype(np.float64) for k, v in fields.items()}
@@ -176,4 +223,95 @@ def prepare_receptor_grid(
         np.zeros(4),
         np.asarray(dims, dtype=np.int64),
     )
-    return geometry, args
+    typed = (len(probes), voxels)
+    return probe_names, geometry, args, (typed, typed, typed, (voxels,))
+
+
+def scorer_parameters(
+    grids, names, charges, slots, weights, *, integer, real, pack=None
+):
+    """Build the immutable grid-atom stage arguments on the selected device."""
+    types = grid_indices(grids.atom_type_to_grid, names)
+    if slots is None:
+        slots = np.arange(len(types), dtype=np.int32)
+    else:
+        slots = np.asarray(slots)
+        if not np.issubdtype(slots.dtype, np.integer):
+            raise TypeError("grid_atoms must contain integer indices")
+        slots = check_int32(slots)
+    if slots.shape != (len(types),) or np.shape(charges) != (len(types),):
+        raise ValueError("each grid atom needs one type and charge")
+    coeffs = []
+    for name in GRID_NAMES:
+        c = real(getattr(grids, f"{name}_coeffs"))
+        if name == "fa_elec":
+            c = c[None]
+        coeffs.append(pack(c) if pack is not None else c)
+    return (
+        integer(slots),
+        integer(types).reshape(1, -1),
+        real(charges)[None],
+        *coeffs,
+        coeffs[0][:0],
+        real(grids.geometry.origin),
+        real(weights),
+    )
+
+
+@dataclass(frozen=True)
+class GridGeometry:
+    """Cubic grid geometry with zero-based tensor indices."""
+
+    _xp = np
+
+    origin: Array
+    dims: tuple[int, int, int]
+    voxel_spacing: float
+    ligand_com: Array
+    max_radius: float
+
+    def __post_init__(self):
+        validate_geometry(self.dims, self.voxel_spacing)
+
+    def cartesian_from_zero_based_index(self, index):
+        return self.origin + self.voxel_spacing * self._xp.asarray(
+            index, dtype=self.origin.dtype
+        )
+
+    def zero_based_index_from_cartesian(self, xyz):
+        return (xyz - self.origin) / self.voxel_spacing
+
+
+@dataclass(frozen=True)
+class ReceptorChannels:
+    """Rigid-receptor values with transformed repulsion and shared electrostatics."""
+
+    geometry: GridGeometry
+    atom_type_names: tuple[str, ...]
+    atom_type_indices: Array
+    fa_atr: Array
+    fa_rep: Array
+    fa_sol: Array
+    fa_elec: Array
+    fa_atr_coeffs: Array = field(init=False)
+    fa_rep_coeffs: Array = field(init=False)
+    fa_sol_coeffs: Array = field(init=False)
+    fa_elec_coeffs: Array = field(init=False)
+
+    def _prefilter(self, values):
+        raise NotImplementedError
+
+    def __post_init__(self):
+        n = len(self.atom_type_names)
+        if not n or self.atom_type_indices.shape != (n,):
+            raise ValueError("atom_type_indices must have one entry per grid type")
+        for name in GRID_NAMES:
+            values = getattr(self, name)
+            dims = self.geometry.dims
+            if values.shape != (dims if name == "fa_elec" else (n, *dims)):
+                raise ValueError(f"{name} shape does not match the grid geometry")
+            object.__setattr__(self, f"{name}_coeffs", self._prefilter(values))
+
+    @property
+    def atom_type_to_grid(self):
+        return {name: index for index, name in enumerate(self.atom_type_names)}

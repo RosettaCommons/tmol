@@ -6,7 +6,6 @@ import numpy as np
 
 from tmol_core._native import HostOp
 from tmol_core.array import check_int32
-from tmol_core.data import default_directory
 from tmol_core.scoring import (
     channels,
     dunbrack,
@@ -20,7 +19,7 @@ from tmol_core.scoring import (
     plan,
     ref,
 )
-from tmol_core.scoring.score_function import load_score_function_record
+from tmol_core.scoring.score_function import beta2016_weights
 
 
 class PreparedScore(NamedTuple):
@@ -224,13 +223,11 @@ def prepare_score(pose, db, host, *, offload=None):
     )
     if plan.use_native_metal(offload, ids.shape):
         flags |= plan.PLAN_ALLOW_METAL
-    preset = load_score_function_record(
-        default_directory() / "score_functions/beta2016.sfxn"
-    )
+    preset = beta2016_weights()
     weights = np.zeros(plan.PLAN_WEIGHT_COUNT, np.float32)
     for key in keys:
         for name in channels.TERM_CHANNELS[key]:
-            weights[plan.PLAN_WEIGHT_SLOT[name]] = preset["weights"].get(name, 0)
+            weights[plan.PLAN_WEIGHT_SLOT[name]] = preset.get(name, 0)
     inputs = tuple(
         np.ascontiguousarray(a) for a in (pose.coords, weights, *head, *tail)
     )

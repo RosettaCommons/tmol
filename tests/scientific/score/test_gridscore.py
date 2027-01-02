@@ -126,7 +126,7 @@ def test_jax_grid_precision_and_inputs(backend):
 @pytest.mark.jax_only
 def test_jax_rigid_receptor_screen(backend):
     from tests.scientific.ligand.interface import LIGAND_RES_NAME, load_complex
-    from tmol_core.scoring.elec import partial_charge_table, partial_charges_for_block
+    from tmol_core.scoring.grid import ligand_grid_inputs
     from tmol_jax.dock import LigandAligner
     from tmol_jax.score.gridscore import GridScorer, build_grid
     from tmol_jax.score.gridscore.grid import probe_atom_types_from_name3
@@ -136,21 +136,9 @@ def test_jax_rigid_receptor_screen(backend):
     grid = build_grid(
         pose, types, params, voxel_spacing=0.5, bbox_padding=2.0, device=backend.device
     )
-    blocks = pose.packed_block_types.active_block_types
-    (ligand,) = [
-        i
-        for i, t in enumerate(backend.numpy(pose.block_type_ind[0]))
-        if t >= 0 and blocks[t].name3 == LIGAND_RES_NAME
-    ]
-    block = pose.block_type(0, ligand)
-    start = int(pose.block_coord_offset[0, ligand])
-    xyz = pose.coords[:, start : start + block.n_atoms].astype(np.float32)
-    charges = partial_charges_for_block(
-        block, partial_charge_table(params.scoring.elec), chem_db=params.chemical
-    )
-    scorer = GridScorer(
-        grid, [atom.atom_type for atom in block.atoms], charges, device=backend.device
-    )
+    xyz, names, charges, heavy = ligand_grid_inputs(pose, params, LIGAND_RES_NAME)
+    xyz = xyz.astype(np.float32)
+    scorer = GridScorer(grid, names, charges, device=backend.device)
     translated = xyz + backend.array([[[0, 0, 0]], [[1, 0, -1]]], np.float32)
     jax = backend.module
     energy, grad = jax.jit(scorer.value_and_grad)(translated)
@@ -158,13 +146,10 @@ def test_jax_rigid_receptor_screen(backend):
     np.testing.assert_allclose(energy[0], -18.26793, atol=2e-4)
     assert energy[0] < energy[1]
     np.testing.assert_allclose(grad, derivative, atol=1e-5, rtol=1e-5)
-    type_index = int(pose.block_type_ind[0, ligand])
-    hydrogen = pose.packed_block_types.host_data.atom_is_hydrogen
-    heavy = np.flatnonzero(~hydrogen[type_index, : block.n_atoms].astype(bool))
     result = LigandAligner(
         n_candidates=32, score_batch_size=16, diversity_pool_size=16
-    ).dock(xyz[0], scorer, heavy_atom_indices=heavy, n_placements=3)
-    assert result.coordinates.shape == (3, block.n_atoms, 3)
+    ).dock(xyz, scorer, heavy_atom_indices=heavy, n_placements=3)
+    assert result.coordinates.shape == (3, len(names), 3)
     assert np.all(np.diff(result.energies) >= 0)
     np.testing.assert_allclose(
         result.energies, scorer(result.coordinates), atol=1e-4, rtol=1e-5
@@ -213,6 +198,7 @@ def test_cdk2_grid_agrees_on_torch_and_jax(request):
     torch, _, cpu, jax, _, device = both_backends(request.config.getoption("backend"))
     from tests.scientific.ligand.interface import LIGAND_RES_NAME
     from tmol.dock import LigandAligner
+    from tmol_core.scoring.grid import ligand_grid_inputs
     from tmol.tests.ligand import complexes
     from tmol.score.gridscore import GridScorer, build_grid
     from tmol_jax.score.gridscore import build_grid as jax_build_grid
@@ -265,10 +251,7 @@ def test_cdk2_grid_agrees_on_torch_and_jax(request):
                     value, reference.cpu().numpy(), atol=2e-4, rtol=2e-5
                 )
             if storage == "float32":
-                block = complexes.find_ligand_block(pose)
-                type_index = int(pose.block_type_ind[0, block])
-                hydrogen = pose.packed_block_types.host_data.atom_is_hydrogen
-                heavy = np.flatnonzero(~hydrogen[type_index, : len(names)].astype(bool))
+                _, _, _, heavy = ligand_grid_inputs(pose, params, LIGAND_RES_NAME)
                 dock = dict(heavy_atom_indices=heavy, n_placements=5, seed=12)
                 expected = LigandAligner(n_candidates=128).dock(
                     poses[0].to(cpu), t, **dock

@@ -50,6 +50,16 @@ TMOL_EXPORT int tmol_cpu_prepare_v1(
     char* error,
     size_t capacity);
 TMOL_EXPORT double tmol_cpu_hbond_reach_v1(void);
+TMOL_EXPORT int tmol_cpu_grid_buffers_v1(
+    int64_t operation,
+    double spacing,
+    double penalty,
+    const TmolBuffer* inputs,
+    size_t count,
+    const TmolBuffer* outputs,
+    size_t nout,
+    char* error,
+    size_t capacity);
 TMOL_EXPORT int tmol_plan_prepare(
     uint32_t abi,
     const TmolBuffer* inputs,
