@@ -281,9 +281,23 @@ struct PairTask : MetalPairs {
 std::unique_ptr<MetalPairs> launch_metal_pairs(
     const Header& h, TensorSpan a, TView<int32_t, 1, CPU> neighbors, bool derivative) {
   @autoreleasepool {
-    if (auto* rt = active_runtime())
-      return std::make_unique<PairTask>(*rt, h, a, neighbors, derivative);
-    return nullptr;
+    auto* rt = active_runtime();
+    if (!rt) return nullptr;
+    // The pair shaders use dense block cells, unlike the CPU reduction.
+    // Decline shapes beyond Metal's index or working-set limits before
+    // allocating the first temporary buffer.
+    uint64_t const cells = uint64_t(h.rots) * h.blocks;
+    if (cells > INT32_MAX) return nullptr;
+    uint64_t const channels = (h.layout.ljlk ? 4 : 0) + (h.layout.hb ? 1 : 0);
+    uint64_t const elements = cells + h.poses + (derivative ? 3 * h.natoms : 0);
+    uint64_t const bytes = elements * channels * sizeof(float);
+    if (bytes > rt->device.maxBufferLength || bytes > rt->device.recommendedMaxWorkingSetSize)
+      return nullptr;
+    // The tail is capacity padding. Only upload the count and active indices.
+    auto const used = int64_t(neighbors[0]) + 1;
+    check(used <= neighbors.size(0), "Metal neighbor count exceeds capacity");
+    auto active = contiguous_view<int32_t, 1, CPU>(neighbors.data(), {used});
+    return std::make_unique<PairTask>(*rt, h, a, active, derivative);
   }
 }
 
