@@ -3,6 +3,7 @@
 #include <cstdio>
 #include <iterator>
 #include <memory>
+#include <tmol/kernels/anneal.hh>
 #include <tmol/kernels/plan_adapter.hh>
 #include <tmol/kernels/stage_adapter.hh>
 #include <tmol/kernels/whole_pose_plan.hh>
@@ -172,6 +173,21 @@ int tmol_cpu_packing_v1(
             execute_packing<target, Index, decltype(r)>(*call);
           });
     });
+  });
+}
+
+#ifdef __CUDACC__
+int tmol_cuda_anneal_v1(
+#else
+int tmol_cpu_anneal_v1(
+#endif
+    StageExecutor executor,
+    const AnnealInvocation<target>* call,
+    char* error,
+    size_t capacity) {
+  return boundary(error, capacity, [&] {
+    check(call, "missing annealing stage");
+    execute_stage(executor, [&] { execute_anneal(*call); });
   });
 }
 

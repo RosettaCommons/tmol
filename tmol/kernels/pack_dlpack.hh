@@ -7,6 +7,7 @@
 #include <stdexcept>
 #include <vector>
 
+#include <tmol/kernels/anneal.hh>
 #include <tmol/kernels/dlpack.hh>
 #include <tmol/kernels/ops.hh>
 #include <tmol/kernels/pack_ig.hh>
@@ -272,15 +273,8 @@ void execute_dlpack_stream_ig(
     }
     case 1: {
       check(in.size() == 2, "stream_ig op=1 expects 2 inputs");
-      auto nr = v2(in, 0);
-      int64_t p = nr.size(0), b = nr.size(1), m = v2(in, 1, p).size(1);
-      checked_dispatch_product(p, b, "stream_ig block cells");
-      auto rows = checked_dispatch_product(p, m, "stream_ig molten rows");
-      auto words = (m + 31) / 32;
-      checked_dispatch_product(rows, words, "stream_ig adjacency words");
-      auto adj = OwnedPack<I, 3, D>::zeros({p, m, words});
-      auto o2m = OwnedPack<int64_t, 2, D>::full({p, b}, int64_t(-1));
-      launch_ig_initialize_pose<KernelOps, D>(mgr, nr, o2m.view);
+      auto [adj, o2m] =
+          stream_ig_initialize<D, I, OwnedPack>(mgr, v2(in, 0), v2(in, 1));
       return emit(adj, o2m);
     }
     case 2: {
@@ -406,9 +400,14 @@ void execute_dlpack_anneal(
       in.size() == 13 && cs >= 1 && cs <= INT32_MAX && mr >= 0
           && mr <= INT32_MAX && nt >= 4 && nt <= INT32_MAX,
       "anneal expects 13 inputs and valid positive parameters");
-  detail::ThreadExecutor exec{th};
+  auto hook = detail::tu_host_parallel();
+  if constexpr (D == Device::CPU) {
+    check(th >= 1 && th <= INT32_MAX, "invalid CPU annealer thread count");
+    hook.num_threads = int(th);
+  }
+  detail::HostParallelScope scope(hook);
   auto [scores, assign] =
-      run_anneal_core<D, OwnedPack>(mr, cs, nt, Views<D>{in}, in[12], th, exec);
+      run_anneal_core<D, OwnedPack>(mr, cs, nt, Views<D>{in}, in[12]);
   detail::release_outputs(out, false, scores, assign);
 }
 

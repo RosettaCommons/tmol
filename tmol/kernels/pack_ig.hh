@@ -1,5 +1,5 @@
 #pragma once
-// Shared Pack-templated interaction-graph & annealer core for Torch and JAX.
+// Shared Pack-templated interaction-graph core for Torch and JAX.
 
 #include <algorithm>
 #include <cstdint>
@@ -16,7 +16,6 @@
 
 #include <tmol/kernels/ops.hh>
 #include <tmol/kernels/tensor_ref.hh>
-#include <tmol/pack/compiled/annealer_policy.hh>
 #include <tmol/pack/compiled/interaction_graph_bounds.hh>
 #include <tmol/pack/compiled/interaction_graph_retention.hh>
 #include <tmol/pack/compiled/interaction_graph_topology.hh>
@@ -25,12 +24,6 @@
 #include <tmol/score/common/counting.hh>
 #include <tmol/score/common/launch_box_macros.hh>
 #include <tmol/score/common/tview_binder.hh>
-
-#ifdef __CUDACC__
-#include <tmol/pack/compiled/cuda_annealer.cuh>
-#else
-#include <tmol/pack/compiled/annealer_cpu_funnel.hh>
-#endif
 
 namespace tmol::kernels {
 
@@ -763,6 +756,21 @@ CompleteInteractionGraph<D, Real, I, Pack> build_complete_ig(
       std::move(e2b)};
 }
 
+template <Device D, class I, template <class, size_t, Device> class Pack>
+auto stream_ig_initialize(
+    ContextManager& mgr, TView<I, 2, D> nr, TView<I, 2, D> nrm) {
+  int64_t p = nr.size(0), b = nr.size(1), m = nrm.size(1);
+  check(nrm.size(0) == p, "stream_ig pose counts differ");
+  detail::ig_prod(p, b, "stream_ig block cells");
+  auto rows = detail::ig_prod(p, m, "stream_ig molten rows");
+  auto words = (m + 31) / 32;
+  detail::ig_prod(rows, words, "stream_ig adjacency words");
+  auto adj = Pack<int32_t, 3, D>::zeros({p, m, words});
+  auto o2m = Pack<int64_t, 2, D>::full({p, b}, -1);
+  pack::compiled::launch_ig_initialize_pose<KernelOps, D>(mgr, nr, o2m.view);
+  return std::make_pair(std::move(adj), std::move(o2m));
+}
+
 template <Device D, template <class, size_t, Device> class Pack>
 struct StreamNeighborsResult {
   Pack<int64_t, 1, D> nb_row;
@@ -839,112 +847,6 @@ StreamChunksResult<D, Pack> stream_ig_finalize_chunks(
       mgr, cs, nrm, row, blk, nco, bso, cadj, sz.view);
   int64_t n2b = detail::ig_chunk_offsets<D>(mgr, sz.view, coff.view, n_cpd);
   return {std::move(coff), n2b};
-}
-
-template <
-    Device D,
-    template <class, size_t, Device> class Pack,
-    class Inputs,
-    class ParallelFor>
-std::pair<Pack<float, 2, D>, Pack<int32_t, 3, D>> run_anneal_core(
-    int64_t max_rotamers,
-    int64_t chunk_size,
-    int64_t n_trajectories,
-    Inputs const& in,
-    TensorRef const& seeds,
-    int64_t cpu_threads,
-    ParallelFor&& parallel_for) {
-  using namespace pack::compiled;
-  using I = int32_t;
-  auto pn = in.template v<I, 1>(0, {-1});
-  int64_t const P = pn.size(0);
-  auto np = in.template v<I, 1>(1, {P});
-  auto op = in.template v<I, 1>(2, {P});
-  auto nr = in.template v<I, 2>(3, {P, -1});
-  int64_t const res = nr.size(1);
-  auto ob = in.template v<I, 2>(4, {P, res});
-  auto rr = in.template v<I, 1>(5, {-1});
-  int64_t const R = rr.size(0);
-  int64_t const pr = detail::ig_prod(P, res, "anneal poses*res");
-  auto row = in.template v<int64_t, 1>(6, {pr + 1});
-  auto nb = in.template v<I, 1>(7, {-1});
-  int64_t const E = nb.size(0);
-  auto nc = in.template v<int64_t, 1>(8, {E});
-  auto co = in.template v<int64_t, 1>(9, {-1});
-  auto e1 = in.template v<float, 1>(10, {R});
-  auto e2 = in.template v<float, 1>(11, {-1});
-
-  if constexpr (D == Device::CUDA) {
-#ifdef __CUDACC__
-    check(
-        max_rotamers >= 0 && max_rotamers <= INT32_MAX / 2,
-        "CUDA annealer rotamer maximum exceeds dispatch capacity");
-    constexpr size_t phases = 3 * sizeof(uint64_t);
-    size_t const bytes = seeds.size_bytes();
-    bool const per_pose = P > 1 && bytes == size_t(P) * phases;
-    check(
-        seeds.data && (per_pose || bytes == phases)
-            && reinterpret_cast<uintptr_t>(seeds.data) % alignof(uint64_t) == 0,
-        "anneal CUDA requires three aligned phase seeds, shared or per pose");
-    (void)cpu_threads;
-    (void)parallel_for;
-    AnnealerTrajectoryCounts cnt{int(n_trajectories)};
-    auto sc = Pack<float, 2, D>::empty({P, cnt.final});
-    auto asg = Pack<int32_t, 3, D>::zeros({P, cnt.final, res});
-    auto mk_ws = [&](void* d, int64_t sz) {
-      return CudaAnnealerWorkspace(P, res, R, nb.size(0), d, sz, cnt.high);
-    };
-    size_t wb = size_t(mk_ws(nullptr, -1).bytes);
-    auto wbuf = Pack<uint8_t, 1, D>::empty({int64_t(wb)});
-    auto ws = mk_ws(wbuf.view.data(), wb);
-    auto cs32 = int32_t(chunk_size);
-    auto rev = ws.reverse_offsets;
-    CudaInteractionGraph<D, int, float> g{
-        pn, np, op, nr, ob, rr, cs32, row, nb, nc, rev, co, e1, e2};
-    auto* sd = static_cast<uint64_t const*>(seeds.data);
-    auto st = detail::tu_cuda_stream();
-    if (chunk_size == 16)
-      run_cuda_annealer<16>(st, g, sd, ws, sc.view, asg.view, per_pose);
-    else if (chunk_size == 32)
-      run_cuda_annealer<32>(st, g, sd, ws, sc.view, asg.view, per_pose);
-    else
-      run_cuda_annealer<0>(st, g, sd, ws, sc.view, asg.view, per_pose);
-    return {std::move(sc), std::move(asg)};
-#else
-    throw std::runtime_error(
-        "CUDA run_anneal_core called without CUDA support");
-#endif
-  } else {
-#ifndef __CUDACC__
-    (void)max_rotamers;
-    uint64_t seed;
-    check(
-        seeds.data && seeds.size_bytes() == sizeof(seed),
-        "anneal CPU requires an 8-byte seed");
-    std::memcpy(&seed, seeds.data, sizeof(seed));
-    AnnealerTrajectoryCounts cnt(int(n_trajectories), true);
-    bool const funnel = cpu_threads >= FunnelSchedule::min_cpu_threads;
-    int fn = funnel ? cnt.final : 1;
-    auto sc = Pack<float, 2, D>::zeros({P, fn});
-    auto asg = Pack<int32_t, 3, D>::zeros({P, fn, res}),
-         cur = Pack<int32_t, 3, D>::zeros({funnel ? 0 : P, 1, res});
-    auto rscr = Pack<int32_t, 1, D>::zeros({funnel ? 0 : R});
-    CpuInteractionGraph g0{nr, ob, row, nc, co, nb, e1, e2, int(chunk_size)};
-    CpuAnnealerContext c{
-        g0, pn, np, op, rr, rscr.view, sc.view, cur.view, asg.view};
-    if (funnel) {
-      size_t wb = size_t(CpuFunnelWorkspace(P, res, cnt.high).bytes);
-      auto wbuf = Pack<uint8_t, 1, D>::empty({int64_t(wb)});
-      CpuFunnelWorkspace ws(P, res, cnt.high, wbuf.view.data(), wb);
-      run_cpu_funnel(c, ws, seed, parallel_for);
-    } else {
-      run_cpu_annealer(c, seed);
-    }
-    return {std::move(sc), std::move(asg)};
-#else
-    throw std::runtime_error("CPU run_anneal_core called from CUDA TU");
-#endif
-  }
 }
 
 }  // namespace tmol::kernels

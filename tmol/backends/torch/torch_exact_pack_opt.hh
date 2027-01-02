@@ -9,12 +9,7 @@
 #include <vector>
 
 #include <tmol/backends/torch/torch_exact_common.hh>
-#ifdef __CUDACC__
-#include <tmol/pack/compiled/cuda_annealer.cuh>
-#else
-#include <tmol/pack/compiled/annealer_cpu_funnel.hh>
-#endif
-
+#include <tmol/kernels/anneal.hh>
 #include <tmol/kernels/lbfgs_armijo.hh>
 #include <tmol/kernels/pack_ig.hh>
 #include <tmol/kernels/stage_adapter.hh>
@@ -168,17 +163,12 @@ std::vector<Tensor> ExactDispatch<D>::pack_stream_ig(
     using Real = decltype(r);
     auto& mgr = shared_ctx_mgr();
     using Int = int64_t;
-    using namespace pack::compiled;
     TorchViews<D> in{a};
     int const cs = int(chunk_size_in);
     LAUNCH_BOX_128;
     if (op == 0) {
-      TView<Int, 2, D> nr = TCAST(a[0]);
-      TView<Int, 2, D> nrm = TCAST(a[1]);
-      int p = int(nr.size(0)), b = int(nr.size(1)), m = int(nrm.size(1));
-      auto adj = TPack<int32_t, 3, D>::zeros({p, m, (m + 31) / 32});
-      auto o2m = TPack<int64_t, 2, D>::full({p, b}, -1);
-      launch_ig_initialize_pose<KernelOps, D>(mgr, nr, o2m.view);
+      auto [adj, o2m] = kernels::stream_ig_initialize<D, Int, TorchPack>(
+          mgr, TCAST(a[0]), TCAST(a[1]));
       return {adj.tensor, o2m.tensor};
     }
     if (op == 1) {
@@ -383,11 +373,7 @@ std::vector<Tensor> ExactDispatch<D>::pack_anneal(
         chunk_size_in,
         n_hitemp_traj,
         TorchViews<D>{a},
-        to_ref(seeds),
-        D == Device::CPU ? native::get_num_threads() : 1,
-        [](int64_t begin, int64_t end, int64_t grain, auto fn) {
-          native::parallel_for(begin, end, grain, fn);
-        });
+        to_ref(seeds));
     return {scores.tensor, best.tensor};
   });
 }
