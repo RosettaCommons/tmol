@@ -206,7 +206,7 @@ class GridScorer:
             use_metal = (
                 items >= 131072 and sum(x.nbytes for x in self._params) <= 64 * items
             )
-        return coords, self._params, self._spacing, self._storage, 3 if use_metal else 1
+        return coords, self._params, self._spacing, self._storage, 4 if use_metal else 1
 
     def __call__(self, coords):
         """One energy per pose, differentiable with respect to coordinates."""

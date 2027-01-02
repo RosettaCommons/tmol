@@ -7,9 +7,46 @@
 
 using namespace tmol::kernels;
 
+// Two identical neutral probes with unit LJ radius and well depth have their
+// minimum at distance two. No prepared frontend tables or atom buffers needed.
+void build_one_voxel() {
+  float xyz[3] = {2, 0, 0}, origin[3] = {}, charge = 0;
+  float type[6] = {1, 1, 0, 0, 1, 0}, lj[5] = {6, 0.6f, 3, 3, 2};
+  float elec[11] = {80, 6, 0.44f, 1.6f, 5.5f};
+  int64_t index = 0, cells[2] = {0, 1}, dims[3] = {1, 1, 1};
+  double weights[4] = {};
+  TensorRef inputs[] = {
+      {xyz, {1, 3}, 2},
+      {&index, {1}, 1, DType::I64},
+      {&charge, {1}, 1},
+      {nullptr, {0, 4, 3}, 3},
+      {&index, {1}, 1, DType::I64},
+      {type, {1, 6}, 2},
+      {cells, {2}, 1, DType::I64},
+      {&index, {1}, 1, DType::I64},
+      {origin, {3}, 1},
+      {dims, {3}, 1, DType::I64},
+      {origin, {3}, 1},
+      {lj, {1, 5}, 2},
+      {elec, {1, 11}, 2},
+      {weights, {4}, 1, DType::F64},
+      {dims, {3}, 1, DType::I64}};
+  float atr, rep, sol, potential;
+  TensorRef outputs[] = {
+      {&atr, {1, 1}, 2},
+      {&rep, {1, 1}, 2},
+      {&sol, {1, 1}, 2},
+      {&potential, {1}, 1}};
+  GridStage::run<KernelOps, Device::CPU>(
+      {{inputs, 15}, {outputs, 4}, int64_t(GridOp::Build)}, 0.5, 0.0);
+  if (atr != -1 || rep != 1 || sol != 0 || potential != 0)
+    throw std::runtime_error("incorrect receptor grid");
+}
+
 int main(int argc, char**) {
   bool const metal = argc > 1;
   if (metal && !tmol_plan_metal_available()) return 77;
+  build_one_voxel();
   float xyz[2][3] = {{0, 0, 0}, {-1, 0, 0}};
   int32_t index[2] = {0, 0};
   float one = 1, values[2], gradients[2][3], penalties[2], slopes[2][3];

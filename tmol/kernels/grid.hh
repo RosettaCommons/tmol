@@ -3,6 +3,8 @@
 #pragma once
 
 #include <tmol/kernels/registry.hh>
+#include <tmol/kernels/dlpack.hh>
+#include <tmol/kernels/grid_build.hh>
 #include <tmol/score/gridscore/potentials/bspline_prefilter.impl.hh>
 #include <tmol/score/gridscore/potentials/grid_interp_pose_score.hh>
 #include <tmol/score/gridscore/potentials/grid_score_ctx.hh>
@@ -12,7 +14,13 @@ namespace tmol::kernels {
 
 namespace grids = score::gridscore::potentials;
 
-enum class GridOp : int64_t { Interpolate, Atoms, Prefilter, AcceleratedAtoms };
+enum class GridOp : int64_t {
+  Interpolate,
+  Atoms,
+  Prefilter,
+  Build,
+  AcceleratedAtoms
+};
 enum class GridStorage : int64_t { Real, Half, BF16, E4M3 };
 
 #ifdef TMOL_METAL_OFFLOAD
@@ -199,6 +207,17 @@ void execute_grid_typed(const StageCtx& s, Real spacing, Real penalty) {
 
 template <template <Device> class Ops, Device D>
 void execute_grid(const StageCtx& s, double spacing, double penalty) {
+  if (s.op == int64_t(GridOp::Build)) {
+    if constexpr (D == Device::CPU) {
+      check(s.a.size() && s.a.ptr, "missing receptor");
+      return dispatch_real(require_real(s.a[0]), [&](auto real) {
+        build_receptor_grid<Ops, D, decltype(real), OwnedPack>(s, spacing);
+      });
+    } else {
+      throw std::invalid_argument(
+          "receptor grid preparation requires host parameters");
+    }
+  }
   if (s.op == int64_t(GridOp::Prefilter)) {
     check(
         s.a.size() == 1 && s.out.size() == 1 && s.a.ptr && s.out.ptr

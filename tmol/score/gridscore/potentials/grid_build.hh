@@ -3,7 +3,6 @@
 #include <tmol/score/elec/potentials/potentials.hh>
 #include <tmol/score/ljlk/potentials/lj.hh>
 #include <tmol/utility/tensor/TensorAccessor.h>
-#include <tmol/utility/tensor/TensorPack.h>
 #include <tmol/utility/tensor/context_manager.hh>
 
 namespace tmol::score::gridscore::potentials {
@@ -23,7 +22,8 @@ template <
     template <tmol::Device> class DeviceOps,
     tmol::Device D,
     typename Real,
-    typename Int>
+    typename Int,
+    template <typename, size_t, tmol::Device> class Pack>
 struct GridBuildDispatch {
   static void build(
       ContextManager& mgr,
