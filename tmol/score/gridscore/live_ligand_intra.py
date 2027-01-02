@@ -44,7 +44,7 @@ def _intra_score_function(
             ScoreType.gen_torsions,
             *(_CART_SCORE_TYPES if include_cart_bonded else ()),
         )
-    res = ScoreFunction(param_db, device=device)
+    res = ScoreFunction(param_db, device=device, offload=beta.offload)
     res.set_options(dict(beta.term_options))
     if sts:
         for st, w in zip(
