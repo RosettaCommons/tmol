@@ -1,6 +1,7 @@
 """Reproduce the private native plan with both public molecular APIs."""
 
 import os
+from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 import pytest
@@ -40,6 +41,7 @@ def test_host_plan_matches_frontend(backend, api, device, host, name):
             x[0, 0, 0] += delta
             ref, grad = api.score_and_grad(scorer, backend.array(x))
             y, dy = score.value_and_grad(x)
+            np.testing.assert_allclose(score(x), y, atol=0.005, rtol=1e-6)
             np.testing.assert_allclose(y, to_numpy(ref), atol=0.005, rtol=1e-6)
             np.testing.assert_allclose(dy, to_numpy(grad), atol=0.05, rtol=1e-6)
     score.close()
@@ -112,6 +114,10 @@ def test_host_cartesian_minimization(host):
             minimize_cartesian(score, initial, max_iter=5, movable=movable[0])
         res = minimize_cartesian(score, pose.coords, max_iter=5, movable=movable)
         after, grad = score.value_and_grad(res["x"])
+        cases = [initial, res["x"]] * 3
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            values = list(pool.map(score, cases))
+        np.testing.assert_allclose(values, [before, after] * 3, atol=0.005)
     assert res["fun"] == after.item() < before.item()
     np.testing.assert_array_equal(initial, pose.coords)
     np.testing.assert_array_equal(initial[~movable], res["x"][~movable])

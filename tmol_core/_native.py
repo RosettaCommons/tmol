@@ -6,6 +6,7 @@ from functools import lru_cache
 from importlib.metadata import distribution
 from pathlib import Path
 import sys
+from threading import Lock
 from weakref import finalize
 
 import numpy as np
@@ -203,6 +204,9 @@ class CpuPlan:
     """Own a same-revision CPU plan, its immutable inputs and its workspace."""
 
     def __init__(self, host, prepared):
+        # ctypes releases the GIL while the plan updates its coordinate pointer
+        # and writes shared scratch. Serialize reuse and destruction per plan.
+        self._lock = Lock()
         self._lib = host.lib
         self._prepared = prepared
         self._handle = ct.c_void_p()
@@ -227,8 +231,9 @@ class CpuPlan:
         ]
 
     def close(self):
-        self._destroy()
-        self._prepared = self._scratch = None
+        with self._lock:
+            self._destroy()
+            self._prepared = self._scratch = None
 
     def __enter__(self):
         return self
@@ -236,22 +241,30 @@ class CpuPlan:
     def __exit__(self, *exc):
         self.close()
 
+    def __call__(self, coords):
+        with self._lock:
+            return self._run(coords, None)
+
     def value_and_grad(self, coords):
+        with self._lock:
+            gradient = np.empty_like(coords)
+            return self._run(coords, gradient), gradient
+
+    def _run(self, coords, gradient):
         if not self._destroy.alive:
             raise RuntimeError("plan is closed")
         template = self._prepared.inputs[0]
         if coords.shape != template.shape or coords.dtype != template.dtype:
             raise ValueError("coordinate shape and dtype must match the prepared plan")
         energy = np.empty(template.shape[:1], coords.dtype)
-        gradient = np.empty_like(coords)
         checked(
             self._lib.tmol_plan_run,
             self._handle,
             _Executor(),
             _Buffer.borrow(coords),
             _Buffer.borrow(energy),
-            ct.byref(_Buffer.borrow(gradient)),
+            None if gradient is None else ct.byref(_Buffer.borrow(gradient)),
             self._scratch.ctypes.data,
             self._scratch.nbytes,
         )
-        return energy, gradient
+        return energy
