@@ -100,6 +100,23 @@ def test_isolated_cuda_packages(tmp_path, major):
     assert build["cmake"]["define"]["TMOL_PLAN_CUDA_MAJOR"] == major
 
 
+def test_cpu_runtime_source_is_portable(tmp_path, monkeypatch):
+    # A Linux-built CPU sdist must also contain the Apple Silicon build inputs.
+    monkeypatch.setattr(sys, "platform", "linux")
+    build_packages.stage_component(ROOT, tmp_path, "native")
+    sources = json.loads((tmp_path / "source.json").read_text())["sha256"]
+    for path in (
+        "native/Metal.cmake",
+        "native/metal.mm",
+        "cmake/TmolMetalShader.cmake",
+        "cmake/EmbedMetalSource.cmake",
+        "cmake/mslstub/metal_math",
+        "include/tmol/native_scores.hh",
+        "include/tmol/backends/metal/score/common/atom_pair_mps_kernels.metal.in",
+    ):
+        assert sources[path] == release.digest((tmp_path / path).read_bytes())
+
+
 def test_linked_adapter_requires_a_single_matching_runtime(tmp_path):
     version = _toml("")["project"]["version"]
     directory = tmp_path / "dist"

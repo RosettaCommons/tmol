@@ -198,7 +198,7 @@ struct PairTask : MetalPairs {
       reduce.totals = contiguous_view<float, 4, CPU>(energies.contents, {channels, h.poses, 1, 1});
       results.push_back({channels, offset, energies, gradients});
       batch.encode(
-          kPoseTotalReduceMetalShaderSource, "pose_total_reduce_f32", reduce, channels * h.poses);
+          tmol_cpu_reduce_shader_v1, "pose_total_reduce_f32", reduce, channels * h.poses);
     };
     if (h.layout.ljlk) {
       FusedPairContext<CPU, float> fused{};
@@ -211,7 +211,7 @@ struct PairTask : MetalPairs {
         c.block_type_all_atoms_ligand_typed = fused.block_type_all_atoms_ligand_typed;
         c.params = params;
         c.block_neighbors = nb;
-        encode(c, channels, offset, kAtomPairMetalShaderSource, kernel);
+        encode(c, channels, offset, tmol_cpu_pair_shader_v1, kernel);
       };
       using LJ = score::ljlk::potentials::AtomPairLayout;
       using Elec = score::elec::potentials::AtomPairLayout;
@@ -254,7 +254,7 @@ struct PairTask : MetalPairs {
           c,
           1,
           4,
-          kHBondMetalShaderSource,
+          tmol_cpu_hbond_shader_v1,
           deriv ? "hbond_pose_eval_energies_derivs_f32" : "hbond_pose_eval_energies_f32");
     }
     batch.submit();
@@ -319,7 +319,7 @@ bool score_metal_grid(MetalGrid<Int>& ctx, bool gradient) {
                     ? (gradient ? "grid_score_atoms_f32" : "grid_score_atoms_energy_f32")
                     : (gradient ? "grid_score_atoms_i32_f32" : "grid_score_atoms_energy_i32_f32");
     auto groups = 1 + (ctx.n_items - 1) / TMOL_MPS_THREADGROUP_SIZE;
-    batch.encode(kGridScoreMetalShaderSource, name, ctx, groups);
+    batch.encode(tmol_cpu_grid_shader_v1, name, ctx, groups);
     batch.submit();
     wait_for(batch.command);
     std::memcpy(ctx.energy.data(), energy.contents, energy.length);
@@ -395,7 +395,7 @@ bool anneal_metal(const AnnealInvocation<CPU>& call, int trajectories, int hint)
     auto launch = [&](int64_t n, bool) {
       @autoreleasepool {
         if (batch.command.status == MTLCommandBufferStatusCompleted) batch.begin();
-        batch.encode(kAnnealerMetalShaderSource, "annealer_run_f32", ctx, n);
+        batch.encode(tmol_cpu_anneal_shader_v1, "annealer_run_f32", ctx, n);
         batch.submit();
         wait_for(batch.command);
       }

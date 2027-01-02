@@ -241,7 +241,7 @@ PYBIND11_MODULE(_C, m) {
 #endif
 #ifdef WITH_MPS
   m.attr("has_mps") = true;
-#ifdef TMOL_SHARED_PLAN_CPU
+#ifdef TMOL_SHARED_METAL
   m.attr("has_native_metal") = true;
 #endif
 #else

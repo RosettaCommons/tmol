@@ -33,7 +33,7 @@ auto GridScoreDispatch<DeviceOps, D, Real, Int, Storage, HasScales, NeedGrad>::
     ctx.gradient = gradient_t->view;
   }
   common::mps_launch_if<D>(
-      TMOL_MPS_SOURCE(kGridScoreMetalShaderSource),
+      TMOL_MPS_SOURCE(tmol_cpu_grid_shader_v1),
       NeedGrad ? "grid_score_atoms_f32" : "grid_score_atoms_energy_f32",
       ctx,
       int64_t(n_poses) * n_grid_atoms,

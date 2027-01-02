@@ -137,7 +137,7 @@ inline std::tuple<tmol::native::Tensor, tmol::native::Tensor> anneal_mps(
 
   auto launch = [&](int64_t units, bool last) {
     score::common::mps_launch_if<Dev>(
-        TMOL_MPS_SOURCE(kAnnealerMetalShaderSource),
+        TMOL_MPS_SOURCE(tmol_cpu_anneal_shader_v1),
         "annealer_run_f32",
         ctx,
         units,
