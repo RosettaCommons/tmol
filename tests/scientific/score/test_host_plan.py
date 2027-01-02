@@ -131,6 +131,103 @@ def test_host_rigid_grid_screen(host, cdk2_host, monkeypatch):
     np.testing.assert_allclose(grad[0, 0, 1], fd, atol=1e-6)
 
 
+def test_host_torsion_screen_matches_frontend(backend, api, device, host, cdk2_host):
+    from tests.scientific.ligand.interface import load_complex
+    from tmol_core import dock
+    from tmol_core.scoring import gridscore
+
+    if backend.framework == "jax":
+        from tmol_jax import dock as frontend
+        from tmol_jax.score import gridscore as grids
+    else:
+        from tmol import dock as frontend
+        from tmol.score import gridscore as grids
+
+    pose, db = cdk2_host
+    tensor_pose, tensor_db = load_complex(api, "cdk2", device)
+    xyz, names, charges, heavy = gridscore.ligand_grid_inputs(pose, db)
+    options = dict(voxel_spacing=0.5, bbox_padding=2.0)
+    grid = gridscore.build_grid(pose, names, db, host=host, **options)
+    tensor_grid = grids.build_grid(
+        tensor_pose, names, tensor_db, device=device, **options
+    )
+    score = gridscore.GridScorer(grid, names, charges, offload=False)
+    tensor_score = grids.GridScorer(
+        tensor_grid, names, backend.array(charges, np.float32), device=device
+    )
+    search = dict(n_candidates=128, score_batch_size=35)
+    placement = dict(heavy_atom_indices=heavy, n_placements=5, seed=12)
+    for selected in ((), ("chi2", "chi1")):
+        rotate = dock.LigandTorsions(pose, names=selected)
+        tensor_rotate = frontend.LigandTorsions(tensor_pose, names=selected)
+        assert rotate.names == tensor_rotate.names == selected
+        sample = dict(n_conformers=13 if selected else 1, seed=21)
+        angles = rotate.sample_deltas(**sample)
+        tensor_angles = tensor_rotate.sample_deltas(**sample)
+        np.testing.assert_array_equal(to_numpy(tensor_angles), angles)
+        coords = rotate(angles)
+        tensor_coords = tensor_rotate(tensor_angles)
+        np.testing.assert_allclose(to_numpy(tensor_coords), coords, atol=1e-5)
+        if not selected:
+            np.testing.assert_array_equal(coords[0], xyz)
+        expected = dock.LigandAligner(**search).dock(coords, score, **placement)
+        actual = frontend.LigandAligner(**search).dock(
+            tensor_coords, tensor_score, **placement
+        )
+        np.testing.assert_array_equal(
+            to_numpy(actual.candidate_indices), expected.candidate_indices
+        )
+        np.testing.assert_allclose(
+            to_numpy(actual.energies), expected.energies, atol=0.002, rtol=2e-5
+        )
+        np.testing.assert_allclose(
+            to_numpy(actual.coordinates), expected.coordinates, atol=2e-5
+        )
+        selected_angles = angles[expected.conformer_indices]
+        replay = rotate(selected_angles, placement=expected)
+        np.testing.assert_allclose(replay, expected.coordinates, atol=5e-6)
+        _, cartesian = score.value_and_grad(replay)
+        projected = rotate.project_gradients(replay, cartesian)
+        assert projected.shape == selected_angles.shape
+
+        # Compare the host projection with independent frontend AD at these poses.
+        _, grad = backend.scalar_value_and_grad(
+            lambda x: tensor_score(tensor_rotate(x, placement=actual)).sum(),
+            tensor_angles[actual.conformer_indices],
+        )
+        np.testing.assert_allclose(grad, projected, atol=0.005, rtol=0.0002)
+        _, tensor_cartesian = tensor_score.value_and_grad(actual.coordinates)
+        np.testing.assert_allclose(
+            to_numpy(
+                tensor_rotate.project_gradients(actual.coordinates, tensor_cartesian)
+            ),
+            grad,
+            atol=0.005,
+            rtol=0.0002,
+        )
+
+
+def test_host_torsion_inputs(cdk2_host):
+    from tmol_core.dock import LigandTorsions
+    from tmol_core.scoring.grid import ligand_block_slice
+
+    pose, _ = cdk2_host
+    _, _, atoms = ligand_block_slice(pose, "LG1")
+    rotate = LigandTorsions(pose, names="chi1")
+    angles = rotate.sample_deltas(2, max_delta=0)
+    np.testing.assert_array_equal(rotate(angles)[0], pose.coords[0, atoms])
+    with pytest.raises(ValueError, match="duplicate ligand torsion"):
+        LigandTorsions(pose, names=["chi1", "chi1"])
+    with pytest.raises(ValueError, match="no torsion"):
+        LigandTorsions(pose, names="missing")
+    with pytest.raises(ValueError, match="shape"):
+        rotate(angles[:, :0])
+    with pytest.raises(ValueError, match="max_delta"):
+        rotate.sample_deltas(5, max_delta=np.nan)
+    with pytest.raises(ValueError, match="positive integer"):
+        rotate.sample_deltas(0)
+
+
 def test_host_exact_ligand_score(host, cdk2_host, monkeypatch):
     from tmol_core.dock import ExactLigandScorer
     from tmol_core.scoring.grid import ligand_block_slice

@@ -4,7 +4,7 @@ import pytest
 import torch
 
 from tmol import pose_stack_from_atom_array
-from tmol.dock import ligand_dofs as ld
+from tmol.dock import LigandTorsions, ligand_dofs as ld
 from tmol.kinematics import PoseStackKinematicsModule
 from tmol.ligand import (
     nonstandard_residue_info_from_mol2,
@@ -30,6 +30,7 @@ def test_ring_adjacent_torsions_preserve_geometry(torch_device, n_poses, ligand)
         optimize_hydrogens=False,
     )
     pose.coords = pose.coords.double()
+    torsions = LigandTorsions(pose)
     pose = repeat_pose_stack(pose, n_poses)
     docking = ld.build_ligand_docking_dofs(pose, 0)
     kin = PoseStackKinematicsModule(pose, docking.fold_forest)
@@ -105,3 +106,29 @@ def test_ring_adjacent_torsions_preserve_geometry(torch_device, n_poses, ligand)
         ld._batched_coord_dihedrals(coords, atom_nodes) - original_chis
     )
     torch.testing.assert_close(response, expected, rtol=0, atol=1e-8)
+
+    # The shared rotation path and the GA may keep different rigid frames.
+    # A full pair-distance matrix catches both ring damage and moved substituents.
+    assert torsions.names == tuple(t.name for t in docking.torsions)
+    requested = expected.detach().requires_grad_()
+    shared = torsions(requested)
+    actual = ld._coord_dihedrals(
+        *shared[:, torsion_atoms].reshape(-1, 4, 3).unbind(1)
+    ).reshape_as(expected)
+    torch.testing.assert_close(
+        ld._wrap_angle(actual - original_chis), expected, rtol=0, atol=1e-8
+    )
+
+    def distances(xyz):
+        return torch.cdist(xyz, xyz, compute_mode="donot_use_mm_for_euclid_dist")
+
+    torch.testing.assert_close(
+        distances(shared), distances(coords[nodes]), rtol=0, atol=1e-8
+    )
+    weight = torch.linspace(
+        -1, 1, shared.numel(), device=shared.device, dtype=shared.dtype
+    ).reshape_as(shared)
+    (grad,) = torch.autograd.grad((shared * weight).sum(), requested)
+    torch.testing.assert_close(
+        torsions.project_gradients(shared, weight), grad, rtol=0, atol=1e-8
+    )

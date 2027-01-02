@@ -113,6 +113,35 @@ conformer uses its own radius to fit inside the grid unless you supply shared
 MMFF94 filters the library. Grid scores omit ligand strain, so use exact
 rescoring to include ligand-internal energy when comparing conformers.
 
+### Sampling ligand torsions
+
+Use `LigandTorsions` from the same module as `LigandAligner` to vary named
+torsions of an unconnected ligand block. It prepares the rotation axes and
+moving atoms once. Each bond must separate two intact chemical components.
+Rotating a substituent next to a ring keeps the ring intact.
+
+```python
+from tmol_core.dock import LigandTorsions
+
+rotate = LigandTorsions(pose)  # or select names=("chi1", "chi2")
+deltas = rotate.sample_deltas(64, max_delta=0.5, seed=7)
+result = LigandAligner(n_candidates=4000).dock(
+    rotate(deltas), scorer, heavy, n_placements=10, seed=42
+)
+selected_deltas = deltas[result.conformer_indices]
+coords = rotate(selected_deltas, placement=result)
+energies, gradient = scorer.value_and_grad(coords)
+angle_gradient = rotate.project_gradients(coords, gradient)
+```
+
+Here each angle varies by up to 0.5 radians in either direction. You can also
+supply angles shaped `[conformer, torsion]` in `rotate.names` order, with the
+reference pose's dtype and device. Zero deltas recover the input geometry.
+Passing `placement=result` holds each selected orientation and ligand jump atom
+fixed while you vary the angles. Torch autograd and JAX `jit` and `grad` work
+through `scorer(rotate(deltas))`. The search ranks the sampled conformers
+without minimizing them. Use exact rescoring to include ligand strain.
+
 ### Exact rescoring
 
 After grid screening, rerank a short list with the full beta2016 energy of the

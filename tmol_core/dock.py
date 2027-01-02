@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 from functools import partial
 from typing import TYPE_CHECKING
 
 import numpy as np
 
+from tmol_core.kinematics.chemical import _connected_components_uf
 from tmol_core.runtime import Array, backend_for_array, to_numpy
 
 if TYPE_CHECKING:
@@ -78,6 +79,219 @@ def _check_array(runtime, reference, array):
         raise ValueError("docking arrays must share a frontend and device")
 
 
+def _check_count(value, name):
+    if isinstance(value, bool) or not isinstance(value, (int, np.integer)) or value < 1:
+        raise ValueError(f"{name} must be a positive integer")
+
+
+def _local_torsion_atoms(bt, idx):
+    uaids, name = bt.ordered_torsions[idx], bt.torsions[idx].name
+    if any(int(u[1]) != -1 for u in uaids):
+        raise ValueError(
+            f"torsion {name!r} reaches another block; docking torsions must be block-local"
+        )
+    atoms = tuple(int(u[0]) for u in uaids)
+    if any(a < 0 for a in atoms):
+        raise ValueError(f"torsion {name!r} contains an unresolved atom")
+    return atoms
+
+
+def _sidechain_end_local_atoms(bt, torsion_atoms):
+    """Chemical component beyond the central bond, empty if the bond closes a ring."""
+    _, b, c, d = torsion_atoms
+    cut = (min(b, c), max(b, c))
+    edges = ((i, j) for i, j in bt.bond_indices.tolist() if i < j and (i, j) != cut)
+    _, r = _connected_components_uf(edges, bt.n_atoms)
+    return set() if r[b] == r[d] else {i for i, x in enumerate(r) if x == r[d]}
+
+
+def _ligand_axes(bt, requests):
+    """Orient intact chemical components away from the ligand jump atom."""
+    if _connected_components_uf(bt.bond_indices.tolist(), bt.n_atoms)[0] != 1:
+        raise ValueError("ligand torsions require a connected ligand")
+    axes = np.empty((len(requests), 2), dtype=np.intp)
+    moving = np.zeros((len(requests), bt.n_atoms), dtype=bool)
+    seen = set()
+    for i, (_, _, idx, name) in enumerate(requests):
+        atoms = _local_torsion_atoms(bt, idx)
+        a, b, c, _ = atoms
+        component = _sidechain_end_local_atoms(bt, atoms)
+        if len(set(atoms)) != 4 or c not in component or a in component:
+            raise ValueError(
+                f"torsion {name!r} does not separate two ligand components"
+            )
+        if bt.default_jump_connection_atom_index in component:
+            component = set(range(bt.n_atoms)) - component
+            b, c = c, b
+        if (b, c) in seen:
+            raise ValueError(f"duplicate ligand torsion bond for {name!r}")
+        seen.add((b, c))
+        axes[i] = b, c
+        moving[i, list(component - {c})] = True
+    # Bond cuts rooted at the same atom are nested or disjoint. Sorting by
+    # membership makes each moving set contiguous. Visit the smallest first
+    # so every rotation axis stays at its reference position until used.
+    order = np.argsort(moving.sum(axis=1), stable=True)
+    permutation = np.lexsort(moving[order]) if len(order) else np.arange(bt.n_atoms)
+    parts = []
+    for i in order.tolist():
+        ids = np.flatnonzero(moving[i, permutation])
+        parts.append((i, slice(int(ids[0]), int(ids[-1]) + 1)))
+    return axes, permutation, parts
+
+
+class LigandTorsions:
+    """Prepare named ligand rotations once for sampling or differentiable scoring.
+
+    Angle columns follow ``names`` (by default all declared ligand torsions).
+    Deltas are in radians relative to the reference pose. Each rotation moves
+    the whole component opposite the ligand jump atom and keeps rings intact.
+    """
+
+    def __init__(
+        self,
+        pose_stack: PoseStack | HostPose,
+        *,
+        ligand_name3: str = "LG1",
+        names: str | Sequence[str] | None = None,
+    ) -> None:
+        from tmol_core.pose.query import torsion_requests
+        from tmol_core.scoring.grid import ligand_block_slice
+
+        block, row, atoms = ligand_block_slice(pose_stack, ligand_name3)
+        types = pose_stack.packed_block_types.active_block_types
+        if types[row].properties.polymer.is_polymer or np.any(
+            to_numpy(pose_stack.inter_residue_connections[0, block, :, 0]) >= 0
+        ):
+            raise ValueError("expected an unconnected nonpolymer ligand block")
+        requests = torsion_requests(types, pose_stack.block_type_ind, 0, block, names)
+        self.names = tuple(name for _, _, _, name in requests)
+        axes, permutation, parts = _ligand_axes(types[row], requests)
+        self._anchor = int(types[row].default_jump_connection_atom_index)
+        reference = pose_stack.coords[0, atoms]
+        xyz = to_numpy(reference).copy()
+        if xyz.dtype not in (np.float32, np.float64) or not np.isfinite(xyz).all():
+            raise ValueError("expected finite float32 or float64 ligand coordinates")
+        pivots = xyz[axes[:, 1]]
+        axis = pivots - xyz[axes[:, 0]]
+        lengths = np.linalg.norm(axis, axis=1, keepdims=True)
+        if np.any(lengths == 0):
+            raise ValueError("ligand torsions require nonzero bond lengths")
+        if isinstance(reference, np.ndarray):
+            self._runtime = np
+            self._array = np.asarray
+        else:
+            self._runtime = backend_for_array(reference)
+            self._array = partial(self._runtime.from_numpy, device=reference.device)
+        # Row-vector generators for Rodrigues rotations. Only the angles
+        # change between batches, so prepare both matrix coefficients once.
+        generator = np.cross((axis / lengths)[:, None], np.eye(3, dtype=xyz.dtype))
+        self._generator = self._array(generator)
+        self._squared = self._array(generator @ generator)
+        self._xyz = self._array(xyz)
+        relative = self._array(xyz[permutation] - pivots[:, None])
+        self._parts = tuple((i, part, relative[i, part]) for i, part in parts)
+        self._bonds = self._array(axes.astype(np.int32))
+        self._order = self._array(permutation.astype(np.int32))
+        self._restore = self._array(np.argsort(permutation).astype(np.int32))
+
+    def sample_deltas(
+        self, n_conformers: int, *, max_delta: float = math.pi, seed: int = 0
+    ) -> Array:
+        """Sample independent uniform angle changes in [-max_delta, max_delta]."""
+        _check_count(n_conformers, "n_conformers")
+        if not math.isfinite(max_delta) or not 0 <= max_delta <= math.pi:
+            raise ValueError("max_delta must be in [0, pi] radians")
+        angles = np.random.default_rng(seed).uniform(
+            -max_delta, max_delta, (n_conformers, len(self.names))
+        )
+        return self._array(angles, dtype=self._xyz.dtype)
+
+    def __call__(
+        self, deltas: Array, *, placement: LigandAlignment | None = None
+    ) -> Array:
+        """Return [conformer, atom, 3] coordinates for [conformer, torsion] deltas.
+
+        For a shortlist from this reference, pass one delta row per placement.
+        The placement fixes the ligand jump atom and rigid orientation.
+        """
+        b, xyz = self._runtime, self._xyz
+        _check_array(b, xyz, deltas)
+        if (
+            deltas.ndim != 2
+            or deltas.shape[1] != len(self.names)
+            or deltas.dtype != xyz.dtype
+        ):
+            raise ValueError(
+                f"expected {xyz.dtype} deltas of shape [conformer, {len(self.names)}]"
+            )
+        if self.names:
+            coords = self._rotate(deltas)
+        else:
+            # Keep the rigid limit differentiable with a zero-column Jacobian.
+            coords = xyz + b.sum(deltas, axis=1)[:, None, None]
+        if placement is None:
+            return coords
+        self._check_coords(placement.coordinates)
+        if len(placement.coordinates) != len(deltas):
+            raise ValueError("expected one torsion row per placement")
+        origin = placement.coordinates[:, self._anchor, None]
+        return origin + (coords - xyz[self._anchor]) @ placement.rotations.swapaxes(
+            1, 2
+        )
+
+    def _rotate(self, deltas):
+        b, xyz = self._runtime, self._xyz
+        # Accumulate displacements to avoid repeated rounding of absolute
+        # coordinates. The half-angle formula keeps 1 - cos(theta) accurate.
+        sine = b.sin(deltas)[..., None, None]
+        versine = (2 * b.sin(0.5 * deltas) ** 2)[..., None, None]
+        change = (sine * self._generator + versine * self._squared).swapaxes(0, 1)
+        offsets = b.zeros((len(deltas), *xyz.shape), dtype=xyz.dtype, device=xyz.device)
+        for i, part, relative in self._parts:
+            shifted = offsets[:, part]
+            movement = (relative + shifted) @ change[i]
+            if b is np or b.is_mutable:
+                shifted += movement
+            else:
+                offsets = b.scatter_set(
+                    offsets, (slice(None), part), shifted + movement
+                )
+        if b is np:
+            ordered = np.take(offsets, self._restore, axis=1)
+            ordered += xyz
+            return ordered
+        return xyz + offsets[:, self._restore]
+
+    def _check_coords(self, array):
+        _check_array(self._runtime, self._xyz, array)
+        if array.dtype != self._xyz.dtype or array.shape[1:] != self._xyz.shape:
+            raise ValueError("expected ligand coordinates matching the prepared ligand")
+
+    def project_gradients(self, coordinates: Array, gradients: Array) -> Array:
+        """Project Cartesian gradients onto the named rotations at fixed placement."""
+        self._check_coords(coordinates)
+        self._check_coords(gradients)
+        if gradients.shape != coordinates.shape:
+            raise ValueError("expected one Cartesian gradient per coordinate")
+        b = self._runtime
+        if not self.names:
+            return b.zeros(
+                (len(coordinates), 0), dtype=coordinates.dtype, device=self._xyz.device
+            )
+        # A unit change in angle moves each atom by axis x (position - pivot).
+        bonds = coordinates[:, self._bonds]
+        pivot = bonds[:, :, 1]
+        axis = pivot - bonds[:, :, 0]
+        axis = axis / b.sqrt(b.sum(axis * axis, axis=-1))[..., None]
+        xyz, grad = coordinates[:, self._order], gradients[:, self._order]
+        columns = [None] * len(self.names)
+        for i, part, _ in self._parts:
+            tangent = b.cross(axis[:, i, None], xyz[:, part] - pivot[:, i, None])
+            columns[i] = b.sum(grad[:, part] * tangent, axis=(1, 2))
+        return b.stack(columns, axis=1)
+
+
 @dataclass(frozen=True)
 class LigandAlignment:
     """Ranked ligand placements with their source conformers and transforms."""
@@ -140,12 +354,7 @@ class ExactLigandScorer:
         from tmol_core.scoring.grid import ligand_block_slice
         from tmol_core.scoring.plan import use_native_metal
 
-        if (
-            isinstance(n_placements, bool)
-            or not isinstance(n_placements, (int, np.integer))
-            or n_placements < 1
-        ):
-            raise ValueError("n_placements must be a positive integer")
+        _check_count(n_placements, "n_placements")
         block, _, self._atoms = ligand_block_slice(pose_stack, ligand_name3)
         if offload is None:
             # Only one block moves per pose, independent of receptor size.

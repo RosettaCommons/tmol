@@ -20,7 +20,7 @@ ligand prepared from a MOL2/SDF names its atoms by element plus the input file's
 1-based atom index (``Cl8``).
 """
 
-from tmol_core.dock import ExactLigandScorer
+from tmol_core.dock import ExactLigandScorer, LigandTorsions
 
 from .ga import (
     DockingResult,
@@ -43,6 +43,7 @@ __all__ = [
     "GASchedule",
     "GridBackend",
     "LigandAligner",
+    "LigandTorsions",
     "RandomPlacement",
     "run_docking",
     "select_pocket_residues",

@@ -9,6 +9,7 @@ from tmol_core.dock import (
     ExactLigandScorer,
     LigandAligner as _LigandAligner,
     LigandAlignment,
+    LigandTorsions as _LigandTorsions,
     diverse_indices,
 )
 
@@ -16,6 +17,12 @@ from tmol_core.dock import (
 @partial(jax.jit, static_argnames=("count",))
 def _select(heavy, count, threshold):
     return diverse_indices(jnp, jax.lax.while_loop, heavy, count, threshold)
+
+
+class LigandTorsions(_LigandTorsions):
+    """Apply ligand bond rotations without TF32 truncation on CUDA."""
+
+    __call__ = jax.default_matmul_precision("highest")(_LigandTorsions.__call__)
 
 
 class LigandAligner(_LigandAligner):
@@ -29,4 +36,4 @@ class LigandAligner(_LigandAligner):
         return _select(heavy, count, self.cluster_rmsd)
 
 
-__all__ = ["ExactLigandScorer", "LigandAligner", "LigandAlignment"]
+__all__ = ["ExactLigandScorer", "LigandAligner", "LigandAlignment", "LigandTorsions"]

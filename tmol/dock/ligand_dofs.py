@@ -15,7 +15,7 @@ from tmol.kinematics import BondDOFTypes, JumpDOFTypes, NodeType
 from tmol.kinematics._kinematics import MoveMap
 from tmol.kinematics.compiled._compiled_ops import _inverse_kin
 from tmol.score.gridscore._movable import validated_sidechain_blocks
-from tmol_core.kinematics.chemical import _connected_components_uf
+from tmol_core.dock import _local_torsion_atoms, _sidechain_end_local_atoms
 from tmol_core.kinematics.fold_forest import EdgeType, FoldForest
 from tmol_core.pose.pose_stack import PoseStack
 
@@ -511,15 +511,6 @@ def _block_kinforest_nodes(
 _ligand_kinforest_nodes = _block_kinforest_nodes
 
 
-def _sidechain_end_local_atoms(bt, torsion_atoms):
-    """Chemical component beyond the central bond, empty if the bond closes a ring."""
-    _, b, c, d = torsion_atoms
-    cut = (min(b, c), max(b, c))
-    edges = ((i, j) for i, j in bt.bond_indices.tolist() if i < j and (i, j) != cut)
-    _, r = _connected_components_uf(edges, bt.n_atoms)
-    return set() if r[b] == r[d] else {i for i, x in enumerate(r) if x == r[d]}
-
-
 def _children(parents, start):
     ch = {}
     for node, par in enumerate(parents, start):
@@ -635,18 +626,6 @@ def _sidechain_block_local_atoms(pose_stack, docking_dofs, blocks, *, skip_empty
     if skip_empty and sum(int(a.numel()) for _, a in res) != int(moving.numel()):
         raise ValueError("sidechain atom mapping is incomplete")
     return tuple(res)
-
-
-def _local_torsion_atoms(bt, idx):
-    uaids, name = bt.ordered_torsions[idx], bt.torsions[idx].name
-    if any(int(u[1]) != -1 for u in uaids):
-        raise ValueError(
-            f"torsion {name!r} reaches another block; docking torsions must be block-local"
-        )
-    atoms = tuple(int(u[0]) for u in uaids)
-    if any(a < 0 for a in atoms):
-        raise ValueError(f"torsion {name!r} contains an unresolved atom")
-    return atoms
 
 
 def _inverse_dofs_from_forest(pose_stack, forest, dtype):

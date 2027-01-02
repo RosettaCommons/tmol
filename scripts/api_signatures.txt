@@ -260,6 +260,10 @@ tmol.dock.LigandAligner.__init__(*, n_candidates: int=4000, cluster_rmsd: float=
 tmol.dock.LigandAligner.align(self, layout: 'LigandGeneLayout', backend: 'GridBackend', n_placements: int, pocket_bounds: torch.Tensor | None, generator: torch.Generator) -> LigandAlignment
 tmol.dock.LigandAligner.dock(self, ligand_coords: Array, scorer: Callable[[Array], Array], heavy_atom_indices: Array, *, pocket_bounds: Array | None=None, n_placements: int=1, seed: int=0) -> LigandAlignment
 tmol.dock.LigandAligner.seed_genes(self, layout: 'LigandGeneLayout', backend: 'GridBackend', random_genes: torch.Tensor, pocket_bounds: torch.Tensor | None, generator: torch.Generator) -> torch.Tensor
+tmol.dock.LigandTorsions.__call__(self, deltas: Array, *, placement: LigandAlignment | None=None) -> Array
+tmol.dock.LigandTorsions.__init__(self, pose_stack: PoseStack | HostPose, *, ligand_name3: str='LG1', names: str | Sequence[str] | None=None) -> None
+tmol.dock.LigandTorsions.project_gradients(self, coordinates: Array, gradients: Array) -> Array
+tmol.dock.LigandTorsions.sample_deltas(self, n_conformers: int, *, max_delta: float=math.pi, seed: int=0) -> Array
 tmol.dock.RandomPlacement.__init__(*, pocket_padding_angstrom: float=2.0)
 tmol.dock.RefineProtocol.__init__(steps: tuple[dict[str, float], ...], *, cycles: int=1, max_iter: int=50, top_k: int=20, space: str='cartesian', opt_h: bool=False, backbone_neighbors: int=0, sidechains: str | tuple[int, ...]='backend', repack: bool=False, redetect_metal: bool=True)
 tmol.dock.RefineProtocol.ramp(self) -> tuple[tuple[float, float, int], ...]
@@ -691,6 +695,10 @@ tmol_core.database.ref.RefDatabase.__init__(weights: dict[str, float])
 tmol_core.dock.ExactLigandScorer.__call__(self, coords: Array) -> Array
 tmol_core.dock.ExactLigandScorer.__init__(self, pose_stack: PoseStack | HostPose, param_db: ParameterDatabase, *, n_placements: int=1, ligand_name3: str='LG1', host: Host | None=None, offload: bool | None=None) -> None
 tmol_core.dock.ExactLigandScorer.value_and_grad(self, coords: Array) -> tuple[Array, Array]
+tmol_core.dock.LigandTorsions.__call__(self, deltas: Array, *, placement: LigandAlignment | None=None) -> Array
+tmol_core.dock.LigandTorsions.__init__(self, pose_stack: PoseStack | HostPose, *, ligand_name3: str='LG1', names: str | Sequence[str] | None=None) -> None
+tmol_core.dock.LigandTorsions.project_gradients(self, coordinates: Array, gradients: Array) -> Array
+tmol_core.dock.LigandTorsions.sample_deltas(self, n_conformers: int, *, max_delta: float=math.pi, seed: int=0) -> Array
 tmol_core.io.build_context.PoseBuildContext.__init__(parameter_database: Any, packed_block_types: Any, *, canonical_ordering: Any=None, restype_set: Any=None, fragment_definitions: tuple[Any, ...]=(), ligand_names: dict[str, str]=_factory_default, cut_covalent_partners: frozenset[str]=frozenset())
 tmol_core.io.methyl_branches.MethylBranch.__init__(residue: str, packed_indices: tuple[int, int, int, int], desired_sign: int)
 tmol_core.io.methyl_branches.PreparedMethylBranchIndices.__init__(rows: Array, desired_sign: Array, n_heavy: int, *, _plan: tuple[MethylBranch, ...] | None=None, _mapping_ref: weakref.ReferenceType[Array] | None=None, _mapping_version: int | None=None, _packed_signature: tuple[int, ...] | None=None)
