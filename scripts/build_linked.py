@@ -152,7 +152,9 @@ def check_adapter(wheel, libraries):
                 "scan",
                 "packing",
                 "anneal",
+                "grid",
                 "workspace",
+                *(("anneal_metal",) if mac and device == "CPU" else ()),
             ):
                 if operation == "workspace" and device == "CUDA" and "CPU" in libraries:
                     # The Torch CUDA module uses the same host layout as CPU.

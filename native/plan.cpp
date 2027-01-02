@@ -8,9 +8,7 @@
 #include <tmol/kernels/grid_adapter.hh>
 #include <tmol/kernels/stage_adapter.hh>
 #include <tmol/kernels/whole_pose_plan.hh>
-#ifndef __CUDACC__
-#include <tmol/kernels/score_nonbonded.hh>
-#endif
+#include <tmol/kernels/hbond_topology.hh>
 
 using namespace tmol::kernels;
 
@@ -169,6 +167,8 @@ int tmol_cpu_structure_v1(
           return NaRotamerTopologyStage::run<KernelOps, target>(*ctx);
         case StructureOp::NaTopology64:
           return NaRotamerTopologyStage::run<KernelOps, target, int64_t>(*ctx);
+        case StructureOp::HBondBases:
+          return HBondBaseIndicesStage::run<KernelOps, target>(*ctx);
       }
       throw std::invalid_argument("unknown structure stage");
     });

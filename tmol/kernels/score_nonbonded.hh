@@ -528,23 +528,6 @@ struct HBondKernel : KernelBase {
   }
 };
 
-struct HBondBaseIndicesStage : StageBase {
-  static int fill(int64_t, size_t, bool) { return 0xff; }
-  template <template <Device> class Ops, Device D>
-  static void run(const StageCtx& s) {
-    using namespace score::hbond::potentials;
-    check(
-        (s.op == 0 || s.op == 1) && s.a.size() == (s.op ? 19 : 18)
-            && s.out.size() == 1 && s.extent >= 0 && s.extent <= INT32_MAX / 3,
-        "invalid HBond base-indices operands");
-    auto b = bind_hbond_bases<D>(Views<D>{s.a}, s.op == 1);
-    b.derived_atom_inds = Views<D>{s.out}(0, {s.extent, 3});
-    s.clear();
-    ContextManager ctx;
-    launch_hbond_bases<Ops, D>(ctx, b);
-  }
-};
-
 template <template <class, class> class Score>
 struct RotamerHBondStage : StageBase {
   static int fill(int64_t, size_t idx, bool) { return idx == 0 ? 0 : -1; }

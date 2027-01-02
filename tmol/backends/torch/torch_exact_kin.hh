@@ -10,7 +10,6 @@
 #include <utility>
 #include <vector>
 
-#include <tmol/backends/torch/hbond_bases.hh>
 #include <tmol/backends/torch/torch_exact_common.hh>
 #include <tmol/backends/torch/water_gen.hh>
 #ifdef __CUDACC__
@@ -23,7 +22,7 @@
 #include <tmol/kinematics/compiled/native_pose_kinematics.impl.hh>
 #include <tmol/pack/rotamer/conformer_dofs.hh>
 #include <tmol/pack/rotamer/dunbrack/dispatch.impl.hh>
-#include <tmol/score/hbond/potentials/native_hbond_bases.hh>
+#include <tmol/kernels/hbond_topology.hh>
 #include <tmol/score/lk_ball/potentials/constants.hh>
 #include <tmol/score/lk_ball/potentials/gen_pose_waters_native.hh>
 #include <tmol/score/lk_ball/potentials/params_types.hh>
@@ -412,11 +411,13 @@ Tensor ExactDispatch<D>::kin_deriv_batched(
 template <Device D>
 Tensor ExactDispatch<D>::hbond_base_indices(
     int64_t n_atoms, const std::vector<Tensor>& a) {
-  using score::hbond::potentials::launch_hbond_bases;
   return with_device_ret<D>(a[0], [&] {
-    return detail::hbond_base_indices<D>(n_atoms, a, [](auto& c) {
-      launch_hbond_bases<kin_detail::DevOps, D>(shared_ctx_mgr(), c);
-    });
+    std::array<TensorRef, 19> inputs;
+    auto indices = TPack<int32_t, 2, D>::full({n_atoms, 3}, -1);
+    auto output = to_ref(indices.tensor);
+    kernels::run_structure<D, kernels::HBondBaseIndicesStage>(
+        {stage_refs(a, inputs), {&output, 1}, 1, n_atoms});
+    return indices.tensor;
   });
 }
 
