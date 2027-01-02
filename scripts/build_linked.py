@@ -101,6 +101,21 @@ def _loader_entries(output, *, mac):
     return set(paths), set(needed)
 
 
+def _runtime_operations(device, *, torch, mac):
+    """Names of the shared entry points used by one release adapter."""
+    yield from ("plan", "structure", "scan", "packing", "anneal", "grid")
+    # The Torch CUDA module queries the CPU runtime for its workspace layout.
+    if not torch or device == "CPU":
+        yield "workspace"
+    if torch:
+        yield from ("lbfgs", "armijo")
+    if mac and device == "CPU":
+        yield "anneal_metal"
+        if torch:
+            for name in ("pair", "reduce", "hbond", "grid", "anneal"):
+                yield f"{name}_shader"
+
+
 def check_adapter(wheel, libraries):
     """Reject missing runtime pins, embedded kernels and build-tree search paths."""
     mac = sys.platform == "darwin"
@@ -146,20 +161,9 @@ def check_adapter(wheel, libraries):
                 or str(lib) in needed
             ):
                 raise ValueError(f"{module} cannot locate the installed {package}")
-            for operation in (
-                "plan",
-                "structure",
-                "scan",
-                "packing",
-                "anneal",
-                "grid",
-                "workspace",
-                *(("lbfgs", "armijo") if Path(module).name.startswith("_C.") else ()),
-                *(("anneal_metal",) if mac and device == "CPU" else ()),
+            for operation in _runtime_operations(
+                device, torch=Path(module).name.startswith("_C."), mac=mac
             ):
-                if operation == "workspace" and device == "CUDA" and "CPU" in libraries:
-                    # The Torch CUDA module uses the same host layout as CPU.
-                    continue
                 symbol = f"tmol_{device.lower()}_{operation}_v1"
                 if symbol not in imports:
                     raise ValueError(f"{module} does not import {symbol}")
