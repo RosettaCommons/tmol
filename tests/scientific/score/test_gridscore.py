@@ -127,6 +127,7 @@ def test_jax_grid_precision_and_inputs(backend):
 def test_jax_rigid_receptor_screen(backend):
     from tests.scientific.ligand.interface import LIGAND_RES_NAME, load_complex
     from tmol_core.scoring.elec import partial_charge_table, partial_charges_for_block
+    from tmol_jax.dock import LigandAligner
     from tmol_jax.score.gridscore import GridScorer, build_grid
     from tmol_jax.score.gridscore.grid import probe_atom_types_from_name3
 
@@ -157,16 +158,66 @@ def test_jax_rigid_receptor_screen(backend):
     np.testing.assert_allclose(energy[0], -18.26793, atol=2e-4)
     assert energy[0] < energy[1]
     np.testing.assert_allclose(grad, derivative, atol=1e-5, rtol=1e-5)
+    type_index = int(pose.block_type_ind[0, ligand])
+    hydrogen = pose.packed_block_types.host_data.atom_is_hydrogen
+    heavy = np.flatnonzero(~hydrogen[type_index, : block.n_atoms].astype(bool))
+    result = LigandAligner(
+        n_candidates=32, score_batch_size=16, diversity_pool_size=16
+    ).dock(xyz[0], scorer, heavy_atom_indices=heavy, n_placements=3)
+    assert result.coordinates.shape == (3, block.n_atoms, 3)
+    assert np.all(np.diff(result.energies) >= 0)
+    np.testing.assert_allclose(
+        result.energies, scorer(result.coordinates), atol=1e-4, rtol=1e-5
+    )
+
+
+def test_rigid_search_matches_numpy(backend):
+    from tmol_core.dock import LigandAligner
+
+    if backend.framework == "jax":
+        from tmol_jax.dock import LigandAligner as DeviceAligner
+    else:
+        from tmol.dock import LigandAligner as DeviceAligner
+
+    xyz = np.array([[0, -1, 0], [0, 1, 0], [0, 0, 1]], dtype=np.float32)
+    options = dict(
+        heavy_atom_indices=[0, 1],
+        pocket_bounds=[[-1, -1, -1], [1, 1, 1]],
+        n_placements=5,
+        seed=17,
+    )
+    config = dict(
+        n_candidates=37, diversity_pool_size=20, score_batch_size=8, cluster_rmsd=0.8
+    )
+
+    def score(poses):
+        return (poses**2).sum(axis=(1, 2))
+
+    expected = LigandAligner(**config).dock(xyz, score, **options)
+    actual = DeviceAligner(**config).dock(
+        backend.array(xyz, np.float32), score, **options
+    )
+    np.testing.assert_array_equal(
+        backend.numpy(actual.candidate_indices), expected.candidate_indices
+    )
+    np.testing.assert_allclose(
+        backend.numpy(actual.energies), expected.energies, atol=1e-5
+    )
+    np.testing.assert_allclose(
+        backend.numpy(actual.coordinates), expected.coordinates, atol=1e-6
+    )
 
 
 @pytest.mark.cross_backend
 def test_cdk2_grid_agrees_on_torch_and_jax(request):
     torch, _, cpu, jax, _, device = both_backends(request.config.getoption("backend"))
     from tests.scientific.ligand.interface import LIGAND_RES_NAME
+    from tmol.dock import LigandAligner
     from tmol.tests.ligand import complexes
     from tmol.score.gridscore import GridScorer, build_grid
     from tmol_jax.score.gridscore import build_grid as jax_build_grid
     from tmol_jax.score.gridscore import GridScorer as JaxGridScorer
+    from tmol_jax.dock import LigandAligner as JaxAligner
 
     from tmol.score.gridscore.grid import probe_atom_types_from_name3
 
@@ -212,4 +263,23 @@ def test_cdk2_grid_agrees_on_torch_and_jax(request):
             for value, reference in zip(actual, expected):
                 np.testing.assert_allclose(
                     value, reference.cpu().numpy(), atol=2e-4, rtol=2e-5
+                )
+            if storage == "float32":
+                block = complexes.find_ligand_block(pose)
+                type_index = int(pose.block_type_ind[0, block])
+                hydrogen = pose.packed_block_types.host_data.atom_is_hydrogen
+                heavy = np.flatnonzero(~hydrogen[type_index, : len(names)].astype(bool))
+                dock = dict(heavy_atom_indices=heavy, n_placements=5, seed=12)
+                expected = LigandAligner(n_candidates=128).dock(
+                    poses[0].to(cpu), t, **dock
+                )
+                actual = JaxAligner(n_candidates=128).dock(array(poses[0]), j, **dock)
+                np.testing.assert_array_equal(
+                    actual.candidate_indices, expected.candidate_indices.cpu().numpy()
+                )
+                np.testing.assert_allclose(
+                    actual.energies,
+                    expected.energies.cpu().numpy(),
+                    atol=1e-3,
+                    rtol=2e-5,
                 )

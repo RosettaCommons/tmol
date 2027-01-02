@@ -34,6 +34,28 @@ score; `result.ranked_energies` holds scores in candidate rank order (see
 [Refinement and ranking](#refinement-and-ranking) for finalized results). Build the pose
 on the device the search should run on; the genetic algorithm runs there.
 
+## Rigid placement
+
+For a fixed conformer, use the same search that seeds the genetic algorithm.
+Pass one ligand's coordinates shaped `[atom, 3]`, a callable that returns one
+energy per placement and the indices of its heavy atoms. A
+[grid scorer](../jax.md#rigid-receptor-grids) provides default pocket bounds.
+
+```python
+from tmol_jax.dock import LigandAligner  # or from tmol.dock for PyTorch
+
+result = LigandAligner(n_candidates=4000).dock(
+    ligand_coords, scorer, heavy_atom_indices=heavy, n_placements=10, seed=42
+)
+best_coords, best_energy = result.coordinates[0], result.energies[0]
+```
+
+The eager search samples rotations and translations, scores candidates in
+batches, then keeps low-energy poses separated by heavy-atom RMSD. It leaves
+ligand torsions and receptor coordinates fixed. With NumPy alone, import
+`LigandAligner` from `tmol_core.dock` and supply a batched scoring function
+and `pocket_bounds=[[xmin, ymin, zmin], [xmax, ymax, zmax]]`.
+
 ## Scoring backends
 
 `GridBackend` precomputes the rigid receptor's contribution on a grid around the

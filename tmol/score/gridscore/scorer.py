@@ -126,6 +126,7 @@ class GridScorer:
         dev = torch.empty(0, device=device).device
         dt = torch.get_default_dtype() if dtype is None else dtype
         g = self.grids = grids.on(device=dev, dtype=dt, grid_dtype=grid_dtype)
+        self.geometry = g.geometry
         gdt = self.grid_dtype = g.fa_atr_coeffs.dtype
         f32 = dt == torch.float32
         # Unscaled native kernels contract in coefficient dtype; CPU float32 may request float64 grids.

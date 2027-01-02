@@ -150,6 +150,7 @@ class GridScorer:
         self.grid_dtype = gd = np.dtype(dt if grid_dtype is None else grid_dtype)
         self._storage = storage = _storage(gd, dt)
         # Retain only the coefficients used by the scorer, especially in FP8.
+        self.geometry = grids.geometry
         self._spacing = float(grids.geometry.voxel_spacing)
         types = grid_indices(grids.atom_type_to_grid, ligand_atom_types)
         if grid_atoms is None:

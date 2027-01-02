@@ -236,6 +236,9 @@ scorer = GridScorer(grids, ligand_atom_types, ligand_charges)
 energies, gradients = jax.jit(scorer.value_and_grad)(ligand_coords)
 ```
 
+To search for placements, pass one ligand conformation and its heavy-atom
+indices to the [rigid ligand aligner](workflows/ligand_docking.md#rigid-placement).
+
 JAX builds the four receptor grids in float64 on CPU. CPU and CUDA scoring
 use float32 by default and support reverse differentiation through
 `scorer(ligand_coords)`. The grids cover Lennard-Jones attraction and
@@ -277,7 +280,8 @@ Both frontends also accept the same `.bin` files via `EnergyTensorPlan.load`.
 | Minimization (`run_cart_min`, `run_kin_min`) | Eager CPU; CUDA graphs by default on CUDA | CPU and CUDA (call the minimizer eagerly; the default Armijo loop is compiled internally) |
 | Rigid receptor grids and gradients | CPU, CUDA and Metal offload | CPU, CUDA and Metal offload, with grid construction on CPU |
 | [Repeated hydrogen packing](workflows/prepared_opth.md) | `tmol.pack.PreparedOptHTask` | `tmol_jax.pack.PreparedOptHTask` (eager) |
-| Full ligand docking search (`tmol.dock`) | Yes | PyTorch only |
+| Rigid ligand placement (`LigandAligner.dock`) | Yes | Yes |
+| Genetic-algorithm docking (`run_docking`) | Yes | PyTorch only |
 
 ## Validation and known limits
 

@@ -92,7 +92,7 @@ __all__ = [
     *_LAZY_ATTRS,
 ]
 _SUBMODULES = set(
-    "chemical database io kinematics ligand optimization pack pose relax score".split()
+    "chemical database dock io kinematics ligand optimization pack pose relax score".split()
 )
 
 __getattr__, __dir__ = _lazy_exports(globals(), _LAZY_ATTRS, submodules=_SUBMODULES)

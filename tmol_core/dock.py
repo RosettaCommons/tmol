@@ -1,0 +1,221 @@
+"""Shared fixed-conformer search. NumPy callers supply a batched energy function."""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Callable
+from dataclasses import dataclass
+
+import numpy as np
+
+from tmol_core.runtime import Array, to_numpy
+
+
+def unit_quaternions(xp, uniforms, *, w_first=True):
+    """Shoemake uniform random unit quaternions on SO(3)."""
+    u1, u2, u3 = uniforms
+    u2, u3 = 2 * math.pi * u2, 2 * math.pi * u3
+    r, s = xp.sqrt(1 - u1), xp.sqrt(u1)
+    q = (r * xp.sin(u2), r * xp.cos(u2), s * xp.sin(u3), s * xp.cos(u3))
+    return xp.stack((q[3], *q[:3]) if w_first else q, 1)
+
+
+def rotation_matrices(xp, components):
+    """Build Rosetta's column-vector rotation matrix from (w, x, y, z)."""
+    w, x, y, z = components
+    r0 = (1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w))
+    r1 = (2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w))
+    r2 = (2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y))
+    return xp.stack((*r0, *r1, *r2), -1).reshape((*w.shape, 3, 3))
+
+
+def eager_loop(test, step, state):
+    while test(state):
+        state = step(state)
+    return state
+
+
+def diverse_indices(xp, while_loop, coords, count, threshold, distance_to=None):
+    """Greedily retain RMS niches in energy order, then fill with rejected poses."""
+    rank = xp.arange(coords.shape[0], device=getattr(coords, "device", None))
+    empty = xp.zeros_like(rank, dtype=xp.bool)
+
+    def test(state):
+        _, blocked, n = state
+        return (n < count) & (~blocked).any()
+
+    def step(state):
+        kept, blocked, n = state
+        i = xp.argmin(xp.where(blocked, coords.shape[0], rank))
+        if distance_to is None:
+            delta = coords - coords[i]
+            distance = xp.sqrt((delta * delta).sum(axis=(1, 2)))
+        else:
+            distance = distance_to(i)
+        rms = distance / math.sqrt(coords.shape[1])
+        chosen = rank == i
+        return kept | chosen, blocked | chosen | ~(rms >= threshold), n + 1
+
+    kept, _, _ = while_loop(test, step, (empty, empty, 0))
+    return xp.argsort(~kept, stable=True)[:count]
+
+
+@dataclass(frozen=True)
+class LigandAlignment:
+    """Ranked placements of a fixed conformer and their rigid transforms."""
+
+    coordinates: Array
+    energies: Array
+    candidate_indices: Array
+    rotations: Array
+    centroids: Array
+
+
+@dataclass(frozen=True, kw_only=True)
+class LigandAligner:
+    """Sample and rank fixed-conformer rigid placements against a batched scorer."""
+
+    n_candidates: int = 4000
+    cluster_rmsd: float = 2.0
+    diversity_pool_size: int = 512
+    score_batch_size: int = 4096
+
+    _xp = np
+
+    def dock(
+        self,
+        ligand_coords: Array,
+        scorer: Callable[[Array], Array],
+        heavy_atom_indices: Array,
+        *,
+        pocket_bounds: Array | None = None,
+        n_placements: int = 1,
+        seed: int = 0,
+    ) -> LigandAlignment:
+        """Rank rigid placements of an [atom, 3] ligand, with no torsion search.
+
+        Supply a callable returning one energy per placement. The heavy atoms
+        define the rotation center and RMS diversity. Bounds are the two XYZ
+        corners for sampled centroids and default to the scorer's grid interior.
+        """
+        xp = self._xp
+        if ligand_coords.ndim != 2 or ligand_coords.shape[1] != 3:
+            raise ValueError("ligand_coords must have shape [atom, 3]")
+        if ligand_coords.dtype not in (xp.float32, xp.float64):
+            raise TypeError("ligand_coords must be float32 or float64")
+        if not 0 < n_placements <= self.n_candidates:
+            raise ValueError("n_placements must be between 1 and n_candidates")
+        if self.score_batch_size <= 0 or self.diversity_pool_size <= 0:
+            raise ValueError(
+                "score_batch_size and diversity_pool_size must be positive"
+            )
+        if not math.isfinite(self.cluster_rmsd) or self.cluster_rmsd < 0:
+            raise ValueError("cluster_rmsd must be finite and nonnegative")
+        indices = to_numpy(heavy_atom_indices)
+        if (
+            indices.ndim != 1
+            or not len(indices)
+            or indices.dtype.kind not in "iu"
+            or indices.min() < 0
+            or indices.max() >= len(ligand_coords)
+            or np.unique(indices).size != indices.size
+        ):
+            raise ValueError("heavy_atom_indices must be distinct valid ligand indices")
+        device, dtype = ligand_coords.device, ligand_coords.dtype
+        heavy = xp.asarray(indices.astype(np.int64, copy=False), device=device)
+        centered = ligand_coords - ligand_coords[heavy].mean(axis=0)
+        if pocket_bounds is None:
+            geometry = getattr(scorer, "geometry", None)
+            if geometry is None:
+                raise ValueError(
+                    "pocket_bounds are required for a scorer without a grid"
+                )
+            bounds = self._grid_bounds(geometry, centered)
+        else:
+            corners = to_numpy(pocket_bounds)
+            if corners.shape != (2, 3) or not (
+                np.isfinite(corners).all() and (corners[1] >= corners[0]).all()
+            ):
+                raise ValueError(
+                    "pocket_bounds must contain ordered finite XYZ corners"
+                )
+            bounds = xp.asarray(corners, dtype=dtype, device=device)
+
+        # The same seed gives the same candidate transforms in every frontend.
+        rng = np.random.default_rng(seed)
+        positions = rng.random((self.n_candidates, 3))
+        q = unit_quaternions(np, rng.random((self.n_candidates, 3)).T)
+        rotations = rotation_matrices(np, q.T)
+        candidates = self._preselect(
+            centered,
+            bounds,
+            xp.asarray(positions, dtype=dtype, device=device),
+            xp.asarray(rotations, dtype=dtype, device=device),
+            scorer,
+            self._pool_size(n_placements),
+        )
+        result = self._rank(centered, heavy, n_placements, candidates)
+        if not np.isfinite(to_numpy(result.energies)).all():
+            raise ValueError("nonfinite rigid placement energy")
+        return result
+
+    def _grid_bounds(self, geometry, centered):
+        xp = self._xp
+        options = dict(dtype=centered.dtype, device=centered.device)
+        origin = xp.asarray(geometry.origin, **options)
+        shape = xp.asarray(geometry.dims, **options)
+        grid_max = origin + (shape - 1) * geometry.voxel_spacing
+        radius = xp.linalg.vector_norm(centered, axis=1).max()
+        lower, upper = origin + radius, grid_max - radius
+        center = 0.5 * (origin + grid_max)
+        invalid = lower > upper
+        return xp.stack(
+            (xp.where(invalid, center, lower), xp.where(invalid, center, upper))
+        )
+
+    def _place(self, centered, centroids, rotations):
+        return self._xp.einsum("ae,mde->mad", centered, rotations) + centroids[:, None]
+
+    def _pool_size(self, count):
+        if count == 1:
+            return count
+        return min(self.n_candidates, max(count, self.diversity_pool_size))
+
+    def _preselect(self, centered, bounds, unit_positions, rotations, score, count):
+        xp = self._xp
+        centers = bounds[0] + unit_positions * (bounds[1] - bounds[0])
+        selected = best = None
+        for start in range(0, self.n_candidates, self.score_batch_size):
+            end = min(start + self.score_batch_size, self.n_candidates)
+            placed = self._place(centered, centers[start:end], rotations[start:end])
+            energies = score(placed)
+            if energies.shape != (end - start,):
+                raise ValueError("scorer must return one energy per placement")
+            indices = xp.arange(start, end, device=centers.device)
+            if selected is not None:
+                energies = xp.concatenate((best, energies))
+                indices = xp.concatenate((selected, indices))
+            keep = xp.argsort(energies, stable=True)[:count]
+            selected, best = indices[keep], energies[keep]
+        if selected is None:
+            raise RuntimeError("aligner candidate sampling produced no placements")
+        return centers[selected], rotations[selected], best, selected
+
+    def _select(self, energies, heavy, count):
+        return diverse_indices(np, eager_loop, heavy, count, self.cluster_rmsd)
+
+    def _rank(self, centered, heavy, count, candidates):
+        centers, rotations, energies, indices = candidates
+        placed = self._place(centered, centers, rotations)
+        if count == 1:
+            selected = slice(count)
+        else:
+            selected = self._select(energies, placed[:, heavy], count)
+            selected = selected[self._xp.argsort(energies[selected], stable=True)]
+        return LigandAlignment(
+            coordinates=placed[selected],
+            energies=energies[selected],
+            candidate_indices=indices[selected],
+            rotations=rotations[selected],
+            centroids=centers[selected],
+        )
