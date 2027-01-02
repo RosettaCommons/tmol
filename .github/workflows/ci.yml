@@ -142,7 +142,9 @@ jobs:
           source .venv/bin/activate
           python -m tests.native.prepare_fixture "$RUNNER_TEMP/ubq.bin" --check-torch \
             --packing "$RUNNER_TEMP/packing.bin"
+          runtime=$(python -c 'from tmol_core._native import runtime_path; print(runtime_path())')
           cmake -S native -B "$RUNNER_TEMP/plan" -DCMAKE_BUILD_TYPE=Release \
+            -DTMOL_PLAN_LIBRARY="$runtime" \
             -DTMOL_PLAN_FIXTURE="$RUNNER_TEMP/ubq.bin" \
             -DTMOL_PACK_FIXTURE="$RUNNER_TEMP/packing.bin"
           cmake --build "$RUNNER_TEMP/plan"

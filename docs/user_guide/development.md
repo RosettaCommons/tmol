@@ -199,7 +199,18 @@ ctest --test-dir build/plan -V
 ```
 
 With the matching `tmol-native` wheel installed, omit `--library` to use
-the packaged CPU runtime. Add `--check-torch` in a Torch environment to
+the packaged CPU runtime. To link the C++ clients against that same
+binary without recompiling the runtime, pass its path to CMake as well.
+
+```bash
+runtime=$(python -c 'from tmol_core._native import runtime_path; print(runtime_path())')
+cmake -S native -B build/client -DCMAKE_BUILD_TYPE=Release \
+  -DTMOL_PLAN_LIBRARY="$runtime" -DTMOL_PLAN_FIXTURE=/tmp/tmol-ubq.bin
+cmake --build build/client
+ctest --test-dir build/client --output-on-failure
+```
+
+Add `--check-torch` to the fixture builder in a Torch environment to
 compare the initial and perturbed energies and gradients. The host builder
 accepts unpadded structures with known residue parameters and rebuildable
 missing atoms. It resolves terminal and metal-donor variants, including
@@ -214,7 +225,11 @@ for a standalone CPU and CUDA example. The caller supplies objective values
 and gradients and controls the iteration loop.
 
 For CUDA configure a separate build directory with `-DTMOL_PLAN_CUDA=ON`
-and an explicit target such as `-DCMAKE_CUDA_ARCHITECTURES=86`. The client
+and an explicit target such as `-DCMAKE_CUDA_ARCHITECTURES=86`. To reuse a
+prebuilt GPU runtime, set `TMOL_PLAN_LIBRARY` to the absolute path of
+`libtmol_plan_cu12.so` or `libtmol_plan_cu13.so` matching the toolkit major.
+Use `runtime_path("cu12")` or `runtime_path("cu13")` for the installed path.
+Keep the CPU runtime for Python preparation. The CUDA client
 uploads constants once. It borrows inputs and uses caller-owned outputs,
 scratch and a nondefault stream. Keep all buffers alive until completion.
 Use one plan and scratch allocation per concurrent call. The test changes

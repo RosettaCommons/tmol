@@ -74,12 +74,20 @@ class _Executor(ct.Structure):
     ]
 
 
+def runtime_path(target="cpu"):
+    """Locate a matching installed runtime without importing a tensor library."""
+    if target not in ("cpu", "cu12", "cu13"):
+        raise ValueError("target must be cpu, cu12 or cu13")
+    suffix = "" if target == "cpu" else f"_{target}"
+    package = f"tmol_native{suffix}"
+    ext = "dylib" if sys.platform == "darwin" else "so"
+    name = f"libtmol_plan{suffix}.{ext}"
+    return Path(distribution(package).locate_file(f"{package}/{name}")).resolve()
+
+
 @lru_cache
 def library(path=None):
-    if path is None:
-        name = "libtmol_plan.dylib" if sys.platform == "darwin" else "libtmol_plan.so"
-        path = distribution("tmol-native").locate_file(Path("tmol_native") / name)
-    lib = ct.CDLL(str(path))
+    lib = ct.CDLL(str(runtime_path() if path is None else path))
     lib.tmol_cpu_prepare_v1.argtypes = [ct.c_int, *_STAGE]
     lib.tmol_cpu_prepare_v1.restype = ct.c_int
     lib.tmol_cpu_grid_buffers_v1.argtypes = [
