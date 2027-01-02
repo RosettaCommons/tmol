@@ -14,10 +14,19 @@ from tmol_core.runtime import to_numpy
 from tmol_core.scoring._host import prepare_score
 
 
-@pytest.mark.parametrize("name", ["1ubq", "1bna", "bysize_015_res_1lu6"])
-def test_host_plan_matches_frontend(backend, api, device, host, name):
+@pytest.mark.parametrize(
+    "filename",
+    [
+        "pdb/1ubq.pdb",
+        "pdb/1bna.pdb",
+        "pdb/bysize_015_res_1lu6.pdb",
+        "metal_fixtures/fe_rubredoxin_30oh.cif.zst",
+        "metal_fixtures/sf4_ferredoxin_1fdn.cif.zst",
+    ],
+)
+def test_host_plan_matches_frontend(backend, api, device, host, filename):
     default_database = ParameterDatabase.get_default()
-    source = DATA / "pdb" / f"{name}.pdb"
+    source = DATA / filename
     pose = prepare_pose(source, default_database, host)
     front = api.pose_stack_from_file(source, device=device, optimize_hydrogens=False)
     np.testing.assert_allclose(pose.coords, to_numpy(front.coords), atol=1e-4)

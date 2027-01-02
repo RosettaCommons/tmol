@@ -40,6 +40,7 @@ from .kinematics import annotate_residue_rotamer_kinematics, pack_rotamer_kinema
 from .palette import prepare_packer_palette
 from .pose_imposition import plan_pose_imposition
 from .rotamer_set import RotamerSet
+from .samplers import matches_pose_chemistry
 from .sampling_request import (
     apply_frozen_chi,
     prepare_dunbrack_sampling_request,
@@ -156,7 +157,7 @@ class PreparedDunbrackSampler:
         self._pose, self._database, self._host = pose, database, host
         pbt, ids = pose.packed_block_types, pose.block_type_ind
         types = pbt.active_block_types
-        if pbt.chem_db is not database.chemical:
+        if not matches_pose_chemistry(pbt, database):
             raise ValueError("sampling requires the prepared pose's chemical database")
         if not ids.size or np.any(ids < 0) or np.any(ids >= len(types)):
             raise ValueError("sampling requires nonempty unpadded host poses")

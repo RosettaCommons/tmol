@@ -143,6 +143,13 @@ def _check_task_sample_budget(task: Any, samples: list[Any]) -> None:
     validate_task_sample_budget(int(arr[idx]), idx, shape, budget)
 
 
+def matches_pose_chemistry(pbt, database):
+    """Local donor and terminal variants retain their source parameter context."""
+    chem = pbt.chem_db
+    expected = database.chemical
+    return chem is expected or getattr(chem, "_base_chem_db", None) is expected
+
+
 def _selection_inputs(
     sampler: Any, pose_stack: PoseStack, task: Any, *, check_database: bool = False
 ) -> tuple[Any, Any, int]:
@@ -161,11 +168,8 @@ def _selection_inputs(
         )
     if check_database:
         param_db = getattr(sampler, "_parameter_database", None)
-        pose_chem = pose_stack.packed_block_types.chem_db
-        if (
-            param_db is not None
-            and pose_chem is not param_db.chemical
-            and getattr(pose_chem, "_base_chem_db", None) is not param_db.chemical
+        if param_db is not None and not matches_pose_chemistry(
+            pose_stack.packed_block_types, param_db
         ):
             raise ValueError(
                 "sampler database does not match the pose chemistry context"

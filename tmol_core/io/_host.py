@@ -9,7 +9,7 @@ from tmol_core._native import HostOp
 from tmol_core.array import exclusive_cumsum
 from tmol_core.chemical.packed import PackedBlockTypesData
 from tmol_core.chemical.restypes import ResidueTypeSet
-from tmol_core.io import canonical_build as build, missing_atoms
+from tmol_core.io import canonical_build as build, metal_detection, missing_atoms
 from tmol_core.io.canonical_atom_array import prepare_canonical_atom_array
 from tmol_core.io.canonical_ordering import (
     CanonicalOrdering,
@@ -39,13 +39,7 @@ class HostPose:
         )
 
 
-def _grow_palette(pbt, co, patches, metals):
-    if patches or metals:
-        raise NotImplementedError("native preparation requires a fixed residue palette")
-    return pbt
-
-
-def _complete(host, coords, pbt, types, offsets, conns, masks):
+def _complete(host, coords, pbt, types, offsets, conns, masks, assignments):
     missing = np.zeros((*types.shape, pbt.max_n_atoms), bool)
     flat = np.zeros(coords.shape[:2], bool)
     for p, row in enumerate(masks):
@@ -54,6 +48,14 @@ def _complete(host, coords, pbt, types, offsets, conns, masks):
             missing[p, r, : len(available)] = flat[
                 p, start : start + len(available)
             ] = ~available
+    if assignments:
+        for p, r, atom, parent, shift, wide in metal_detection.metal_virtual_placements(
+            pbt.active_block_types, types, missing, assignments
+        ):
+            start = offsets[p, r]
+            offset = shift if wide else np.asarray(shift, dtype=coords.dtype)
+            coords[p, start + atom] = coords[p, start + parent] + offset
+            missing[p, r, atom] = flat[p, start + atom] = False
     if not flat.any():
         return coords
     palette = pbt.active_block_types, pbt.atom_is_hydrogen, pbt.max_n_atoms
@@ -117,10 +119,10 @@ def prepare_pose(path, database, host):
     xyz = fields["coords"]
     resolve = partial(
         build.resolve_input_variants,
-        grow_palette=_grow_palette,
+        grow_palette=build.grow_palette,
         resolve_histidine=partial(host.histidine, histidine_atom_indices(co.his_inds)),
     )
-    ids, conns, xyz, present, pbt, _ = build.select_and_connect(
+    ids, conns, xyz, present, pbt, assignments = build.select_and_connect(
         co,
         pbt,
         fields,
@@ -143,5 +145,7 @@ def prepare_pose(path, database, host):
         allow_nonleaf=False,
     )
     offsets = exclusive_cumsum(pbt.n_atoms[ids])
-    coords = _complete(host, np.stack(xyz), pbt, ids, offsets, conns, masks)
+    coords = _complete(
+        host, np.stack(xyz), pbt, ids, offsets, conns, masks, assignments
+    )
     return HostPose(coords, offsets, ids, conns, pbt)

@@ -8,6 +8,7 @@ import numpy as np
 from tmol_core._host_ops import HostCall, bind_host
 from tmol_core.array import check_int32, host_offsets
 from tmol_core.pack.rotamer_set import _ROTAMER_LEAVES
+from tmol_core.pack.samplers import matches_pose_chemistry
 from tmol_core.pack.streaming import block_pair_count
 from tmol_core.scoring import _host, channels, hbond, plan
 from tmol_core.scoring.score_function import beta2016_weights
@@ -172,7 +173,7 @@ def prepare_rotamer_score(pose, rotamers, database, host, *, fa_rep_weight=None)
     A supplied fa_rep_weight replaces just the preset fa_ljrep coefficient.
     """
     pbt = pose.packed_block_types
-    if pbt.chem_db is not database.chemical:
+    if not matches_pose_chemistry(pbt, database):
         raise ValueError("rotamer scoring requires the pose's chemical database")
     preset = dict(beta2016_weights())
     if fa_rep_weight is not None:

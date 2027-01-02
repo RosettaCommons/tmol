@@ -201,8 +201,10 @@ ctest --test-dir build/plan -V
 With the matching `tmol-native` wheel installed, omit `--library` to use
 the packaged CPU runtime. Add `--check-torch` in a Torch environment to
 compare the initial and perturbed energies and gradients. The host builder
-currently targets unpadded structures with a fixed residue palette and
-rebuildable missing atoms. It skips hydrogen optimization. The separate
+accepts unpadded structures with known residue parameters and rebuildable
+missing atoms. It resolves terminal and metal-donor variants, including
+virtual sites on ions and metal clusters. It skips hydrogen optimization.
+The separate
 [packing example](../workflows/packing.md) builds sparse rotamer energies
 from the structure and passes them to a standalone C++ annealer.
 

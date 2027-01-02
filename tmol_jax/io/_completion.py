@@ -191,32 +191,10 @@ def prepare_metal_completion(pose, available, assignments, *, return_plan=False)
 
 
 def grow_palette(pbt, co, patches, metal_classes):
-    from tmol_jax.chemical.restypes import _refined_from_raw
-    from tmol_jax.pose.packed_block_types import PackedBlockTypes
-
-    root = getattr(pbt, "_donor_patch_root", pbt)
-    newest, dev = getattr(root, "_donor_patch_newest", root), pbt.n_atoms.device
-    if newest.n_atoms.device != dev:
-        newest = pbt
-    mset = set(metal_classes)
-    if not patches and mset <= {t.io_equiv_class for t in pbt.active_block_types}:
+    if not patches and not metal_classes:
         return pbt
-    known = {p.name for p in newest.chem_db.variants}
-    extra = tuple(p for p in patches if p.name not in known)
-    if not extra and mset <= {t.io_equiv_class for t in newest.active_block_types}:
-        return newest
-    chem = newest.chem_db.with_variants_applied(extra)
-    base_db = getattr(newest.chem_db, "_base_chem_db", newest.chem_db)
-    object.__setattr__(chem, "_base_chem_db", base_db)
-    existing = {t.name for t in newest.active_block_types}
-    refined = tuple(newest.active_block_types) + tuple(
-        _refined_from_raw(t) for t in chem.residues if t.name not in existing
-    )
-    with jax.default_device(dev):
-        expanded = PackedBlockTypes.from_restypes(chem, refined)
-    object.__setattr__(expanded, "_donor_patch_root", root)
-    object.__setattr__(root, "_donor_patch_newest", expanded)
-    return expanded
+    with jax.default_device(pbt.n_atoms.device):
+        return _build.grow_palette(pbt, co, patches, metal_classes)
 
 
 def resolve_input_variants(co, pbt, cf, types, coords, present, bonds):

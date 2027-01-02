@@ -74,6 +74,20 @@ def _rows(cf, name, width, shape, endpoints):
     return vals
 
 
+def grow_palette(pbt, co, patches, metal_classes):
+    """Keep existing block IDs stable when activating metal and donor types."""
+    from tmol_core.chemical.restypes import cached_refined_from_raw
+
+    def create(current, chem):
+        existing = {t.name for t in current.active_block_types}
+        added = tuple(
+            cached_refined_from_raw(t) for t in chem.residues if t.name not in existing
+        )
+        return type(current).from_restypes(chem, (*current.active_block_types, *added))
+
+    return _cs.grow_variant_palette(pbt, patches, metal_classes, create)
+
+
 def resolve_input_variants(
     co, pbt, cf, types, coords, present, bonds, *, grow_palette, resolve_histidine
 ):
