@@ -8,7 +8,12 @@ from tmol_core._native import CpuPlan
 from tmol_core.optimization._host import minimize_cartesian
 from tmol_core.pack._host import PreparedDunbrackSampler
 from tmol_core.pack.annealing import cpu_seed_stream, search_seed
-from tmol_core.relax import _improved_score, _relax_steps, _run_relax_cycles
+from tmol_core.relax import (
+    _improved_score,
+    _relax_steps,
+    _run_relax_cycles,
+    _validate_repeats,
+)
 from tmol_core.scoring._host import prepare_score
 from tmol_core.scoring.plan import PLAN_WEIGHT_SLOT
 
@@ -21,7 +26,8 @@ def fast_relax(
     The host task retains the current rotamer at each position. This private
     path uses Cartesian coordinates and the default repacking palette.
     """
-    steps = _relax_steps(schedule, num_repeats, False, False)
+    _validate_repeats(num_repeats)
+    steps = _relax_steps(schedule, False, False)
     if pose.coords.shape[0] != 1 or pose.coords.dtype != np.float32:
         raise ValueError("host relaxation requires one float32 pose")
     if max_iter < 0:

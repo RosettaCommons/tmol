@@ -97,13 +97,16 @@ def _normalize_schedule(
     return out
 
 
-def _relax_steps(schedule, num_repeats, use_constraints, ramp_constraints):
+def _validate_repeats(num_repeats):
     if (
         isinstance(num_repeats, bool)
         or not isinstance(num_repeats, numbers.Integral)
         or num_repeats < 0
     ):
         raise ValueError(f"num_repeats must be a non-negative int, got {num_repeats!r}")
+
+
+def _relax_steps(schedule, use_constraints, ramp_constraints):
     sched = DEFAULT_RELAX_SCHEDULE if schedule is None else schedule
     if not use_constraints and ramp_constraints:
         print(
@@ -122,13 +125,14 @@ def _relax_steps(schedule, num_repeats, use_constraints, ramp_constraints):
 
 
 def _prepare_relax_schedule(sfxn, execution, schedule, num_repeats, ramp_constraints):
+    _validate_repeats(num_repeats)
     st = sfxn._score_type
     if (rw := getattr(execution, "read_initial_weights", None)) is not None:
         cst, rep = rw(sfxn)
     else:
         cst = float(sfxn.get_weight(st.constraint))
         rep = float(sfxn.get_weight(st.fa_ljrep))
-    return _relax_steps(schedule, num_repeats, cst != 0, ramp_constraints), cst, rep
+    return _relax_steps(schedule, cst != 0, ramp_constraints), cst, rep
 
 
 def _run_relax_cycles(initial, score, steps, repeats, stage, accept, restart=None):

@@ -86,6 +86,12 @@ def test_seeded_live_repacking(host, backend, api, device, include_current):
     np.testing.assert_array_equal(actual.coords, to_numpy(expected.coords))
 
 
+@pytest.mark.parametrize("repeats", [-1, True, 1.5])
+def test_host_relax_validates_repeats_before_preparation(repeats):
+    with pytest.raises(ValueError, match="num_repeats"):
+        fast_relax(None, None, None, seed=12, num_repeats=repeats, max_iter=5)
+
+
 def test_cartesian_host_relax_rebuilds_after_repacking(host):
     db = ParameterDatabase.get_default()
     pose = prepare_pose(DATA / "pdb/1ubq.pdb", db, host)
