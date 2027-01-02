@@ -1,10 +1,10 @@
-"""Shared fixed-conformer search and exact scoring of ligand shortlists."""
+"""Shared conformer placement and exact scoring of ligand shortlists."""
 
 from __future__ import annotations
 
 import math
 from collections.abc import Callable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from functools import partial
 from typing import TYPE_CHECKING
 
@@ -80,13 +80,19 @@ def _check_array(runtime, reference, array):
 
 @dataclass(frozen=True)
 class LigandAlignment:
-    """Ranked placements of a fixed conformer and their rigid transforms."""
+    """Ranked ligand placements with their source conformers and transforms."""
 
     coordinates: Array
     energies: Array
     candidate_indices: Array
     rotations: Array
     centroids: Array
+    _n_conformers: int = field(default=1, kw_only=True, repr=False)
+
+    @property
+    def conformer_indices(self) -> Array:
+        """Row in the input library that supplied each rigid placement."""
+        return self.candidate_indices % self._n_conformers
 
     def rescore(self, scorer: Callable[[Array], Array]) -> LigandAlignment:
         """Stably rerank placements and their transforms with a batched scorer."""
@@ -102,12 +108,13 @@ class LigandAlignment:
         if not runtime.isfinite(energy).all():
             raise ValueError("nonfinite rigid placement energy")
         order = runtime.argsort(energy, stable=True)
-        return LigandAlignment(
-            self.coordinates[order],
-            energy[order],
-            self.candidate_indices[order],
-            self.rotations[order],
-            self.centroids[order],
+        return replace(
+            self,
+            coordinates=self.coordinates[order],
+            energies=energy[order],
+            candidate_indices=self.candidate_indices[order],
+            rotations=self.rotations[order],
+            centroids=self.centroids[order],
         )
 
 
@@ -213,7 +220,7 @@ class ExactLigandScorer:
 
 @dataclass(frozen=True, kw_only=True)
 class LigandAligner:
-    """Sample and rank fixed-conformer rigid placements against a batched scorer."""
+    """Sample and rank rigid placements of one or more ligand conformers."""
 
     n_candidates: int = 4000
     cluster_rmsd: float = 2.0
@@ -232,15 +239,23 @@ class LigandAligner:
         n_placements: int = 1,
         seed: int = 0,
     ) -> LigandAlignment:
-        """Rank rigid placements of an [atom, 3] ligand, with no torsion search.
+        """Rank rigid placements of [atom, 3] or [conformer, atom, 3] inputs.
 
-        Supply a callable returning one energy per placement. The heavy atoms
-        define the rotation center and RMS diversity. Bounds are the two XYZ
-        corners for sampled centroids and default to the scorer's grid interior.
+        Candidates cycle through conformers in input order within one total
+        budget. Each rotation is about the heavy-atom centroid. Explicit bounds
+        are shared, otherwise each conformer uses its own grid-interior bounds.
+        The scorer returns one energy per placement. Torsions stay fixed.
         """
         xp = self._xp
-        if ligand_coords.ndim != 2 or ligand_coords.shape[1] != 3:
-            raise ValueError("ligand_coords must have shape [atom, 3]")
+        if ligand_coords.ndim not in (2, 3) or ligand_coords.shape[-1] != 3:
+            raise ValueError(
+                "ligand_coords must have shape [atom, 3] or [conformer, atom, 3]"
+            )
+        if ligand_coords.ndim == 3:
+            if not 0 < len(ligand_coords) <= self.n_candidates:
+                raise ValueError("conformer count must be between 1 and n_candidates")
+            if len(ligand_coords) == 1:
+                ligand_coords = ligand_coords[0]
         if ligand_coords.dtype not in (xp.float32, xp.float64):
             raise TypeError("ligand_coords must be float32 or float64")
         if not 0 < n_placements <= self.n_candidates:
@@ -257,13 +272,14 @@ class LigandAligner:
             or not len(indices)
             or indices.dtype.kind not in "iu"
             or indices.min() < 0
-            or indices.max() >= len(ligand_coords)
+            or indices.max() >= ligand_coords.shape[-2]
             or np.unique(indices).size != indices.size
         ):
             raise ValueError("heavy_atom_indices must be distinct valid ligand indices")
         device, dtype = ligand_coords.device, ligand_coords.dtype
         heavy = xp.asarray(indices.astype(np.int64, copy=False), device=device)
-        centered = ligand_coords - ligand_coords[heavy].mean(axis=0)
+        center = ligand_coords[..., heavy, :].mean(axis=-2)
+        centered = ligand_coords - center[..., None, :]
         if pocket_bounds is None:
             geometry = getattr(scorer, "geometry", None)
             if geometry is None:
@@ -305,7 +321,8 @@ class LigandAligner:
         origin = xp.asarray(geometry.origin, **options)
         shape = xp.asarray(geometry.dims, **options)
         grid_max = origin + (shape - 1) * geometry.voxel_spacing
-        radius = xp.linalg.vector_norm(centered, axis=1).max()
+        radii = xp.linalg.vector_norm(centered, axis=-1)
+        radius = xp.amax(radii, axis=-1)[..., None]
         lower, upper = origin + radius, grid_max - radius
         center = 0.5 * (origin + grid_max)
         invalid = lower > upper
@@ -313,8 +330,14 @@ class LigandAligner:
             (xp.where(invalid, center, lower), xp.where(invalid, center, upper))
         )
 
-    def _place(self, centered, centroids, rotations):
-        return self._xp.einsum("ae,mde->mad", centered, rotations) + centroids[:, None]
+    def _place(self, centered, centroids, rotations, indices):
+        if centered.ndim == 2:
+            xyz = self._xp.einsum("ae,mde->mad", centered, rotations)
+        else:
+            # Gather only this scoring batch, never a library x candidate product.
+            conformers = centered[indices % len(centered)]
+            xyz = conformers @ rotations.swapaxes(1, 2)
+        return xyz + centroids[:, None]
 
     def _pool_size(self, count):
         if count == 1:
@@ -323,15 +346,23 @@ class LigandAligner:
 
     def _preselect(self, centered, bounds, unit_positions, rotations, score, count):
         xp = self._xp
-        centers = bounds[0] + unit_positions * (bounds[1] - bounds[0])
+        lower, extent = bounds[0], bounds[1] - bounds[0]
+        if bounds.ndim == 3:
+            rows = xp.arange(self.n_candidates, device=unit_positions.device) % len(
+                centered
+            )
+            lower, extent = lower[rows], extent[rows]
+        centers = lower + unit_positions * extent
         selected = best = None
         for start in range(0, self.n_candidates, self.score_batch_size):
             end = min(start + self.score_batch_size, self.n_candidates)
-            placed = self._place(centered, centers[start:end], rotations[start:end])
+            indices = xp.arange(start, end, device=centers.device)
+            placed = self._place(
+                centered, centers[start:end], rotations[start:end], indices
+            )
             energies = score(placed)
             if energies.shape != (end - start,):
                 raise ValueError("scorer must return one energy per placement")
-            indices = xp.arange(start, end, device=centers.device)
             if selected is not None:
                 energies = xp.concatenate((best, energies))
                 indices = xp.concatenate((selected, indices))
@@ -346,7 +377,7 @@ class LigandAligner:
 
     def _rank(self, centered, heavy, count, candidates):
         centers, rotations, energies, indices = candidates
-        placed = self._place(centered, centers, rotations)
+        placed = self._place(centered, centers, rotations, indices)
         if count == 1:
             selected = slice(count)
         else:
@@ -358,4 +389,5 @@ class LigandAligner:
             candidate_indices=indices[selected],
             rotations=rotations[selected],
             centroids=centers[selected],
+            _n_conformers=len(centered) if centered.ndim == 3 else 1,
         )

@@ -87,6 +87,32 @@ CPU execution, or set `dtype=np.float64` and pass FP64 coordinates for double
 precision on CPU. For a custom batched energy function, pass it in place of
 `scorer` and supply `pocket_bounds=[[xmin, ymin, zmin], [xmax, ymax, zmax]]`.
 
+### Screening multiple conformers
+
+Pass coordinates shaped `[conformer, atom, 3]` in ligand-block atom order to
+search across a library in NumPy, PyTorch or JAX. Supply your own conformers
+or generate them from a matching MOL2 file with the same RDKit ETKDGv3 and
+MMFF94 procedure used to initialize the PyTorch genetic algorithm.
+
+```python
+from tmol_core.dock_conformers import conformers_from_pose
+
+library = conformers_from_pose(pose, "ligand.mol2", n_conformers=48)
+conformers = library.coordinates_like(xyz)
+result = LigandAligner(n_candidates=4000).dock(
+    conformers, scorer, heavy, n_placements=10, seed=42
+)
+source_rows = result.conformer_indices
+```
+
+The 48 embedding attempts may yield fewer conformers after filtering and
+clustering. The search cycles through them in order, splitting 4,000 placements
+across the entire library. Allow at least one candidate per conformer. Each
+conformer uses its own radius to fit inside the grid unless you supply shared
+`pocket_bounds`. Torsions and receptor atoms stay fixed during placement.
+MMFF94 filters the library. Grid scores omit ligand strain, so use exact
+rescoring to include ligand-internal energy when comparing conformers.
+
 ### Exact rescoring
 
 After grid screening, rerank a short list with the full beta2016 energy of the

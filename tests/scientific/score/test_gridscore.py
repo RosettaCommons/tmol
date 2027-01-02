@@ -156,7 +156,8 @@ def test_jax_rigid_receptor_screen(backend):
     )
 
 
-def test_rigid_search_matches_numpy(backend):
+@pytest.mark.parametrize("ensemble", [False, True])
+def test_rigid_search_matches_numpy(backend, ensemble):
     from tmol_core.dock import LigandAligner
 
     if backend.framework == "jax":
@@ -165,6 +166,8 @@ def test_rigid_search_matches_numpy(backend):
         from tmol.dock import LigandAligner as DeviceAligner
 
     xyz = np.array([[0, -1, 0], [0, 1, 0], [0, 0, 1]], dtype=np.float32)
+    if ensemble:
+        xyz = np.stack((xyz, 0.75 * xyz, 1.2 * xyz))
     options = dict(
         heavy_atom_indices=[0, 1],
         pocket_bounds=[[-1, -1, -1], [1, 1, 1]],
@@ -184,6 +187,9 @@ def test_rigid_search_matches_numpy(backend):
     )
     np.testing.assert_array_equal(
         backend.numpy(actual.candidate_indices), expected.candidate_indices
+    )
+    np.testing.assert_array_equal(
+        backend.numpy(actual.conformer_indices), expected.conformer_indices
     )
     np.testing.assert_allclose(
         backend.numpy(actual.energies), expected.energies, atol=1e-5
@@ -247,8 +253,9 @@ def test_exact_ligand_score_matches_full_complex(backend, api, device):
 @pytest.mark.cross_backend
 def test_cdk2_grid_agrees_on_torch_and_jax(request):
     torch, _, cpu, jax, _, device = both_backends(request.config.getoption("backend"))
-    from tests.scientific.ligand.interface import LIGAND_RES_NAME
+    from tests.scientific.ligand.interface import LIGAND_RES_NAME, PLI_DATA_DIR
     from tmol.dock import LigandAligner
+    from tmol_core.dock_conformers import conformers_from_pose
     from tmol_core.scoring.grid import ligand_grid_inputs
     from tmol.tests.ligand import complexes
     from tmol.score.gridscore import GridScorer, build_grid
@@ -304,16 +311,22 @@ def test_cdk2_grid_agrees_on_torch_and_jax(request):
             if storage == "float32":
                 _, _, _, heavy = ligand_grid_inputs(pose, params, LIGAND_RES_NAME)
                 dock = dict(heavy_atom_indices=heavy, n_placements=5, seed=12)
-                expected = LigandAligner(n_candidates=128).dock(
-                    poses[0].to(cpu), t, **dock
+                library = conformers_from_pose(
+                    pose, PLI_DATA_DIR / "cdk2.lig.mol2", n_conformers=20
                 )
-                actual = JaxAligner(n_candidates=128).dock(array(poses[0]), j, **dock)
-                np.testing.assert_array_equal(
-                    actual.candidate_indices, expected.candidate_indices.cpu().numpy()
-                )
-                np.testing.assert_allclose(
-                    actual.energies,
-                    expected.energies.cpu().numpy(),
-                    atol=1e-3,
-                    rtol=2e-5,
-                )
+                for ensemble in (False, True):
+                    x, y = poses[0].to(cpu), array(poses[0])
+                    if ensemble:
+                        x, y = map(library.coordinates_like, (x, y))
+                    expected = LigandAligner(n_candidates=128).dock(x, t, **dock)
+                    actual = JaxAligner(n_candidates=128).dock(y, j, **dock)
+                    np.testing.assert_array_equal(
+                        actual.candidate_indices,
+                        expected.candidate_indices.cpu().numpy(),
+                    )
+                    np.testing.assert_allclose(
+                        actual.energies,
+                        expected.energies.cpu().numpy(),
+                        atol=1e-3,
+                        rtol=2e-5,
+                    )

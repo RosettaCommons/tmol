@@ -9,6 +9,7 @@ import torch
 import tmol.dock.ga as ga_module
 from tmol.dock import ExactBackend, GASchedule
 from tmol.dock.conformer_seed import generate_conformer_library
+from tmol_core.dock_conformers import conformers_from_pose
 from tmol.dock.ga import run_docking
 from tmol.tests.dock.test_ga import _TranslationImprovingBackend
 from tests.scientific.ligand.interface import PLI_DATA_DIR
@@ -37,10 +38,9 @@ def test_conformer_library_is_deterministic_and_identity_mapped(
 ):
     reference, _ = load_target_pose()
     ligand_block = find_ligand_block(reference)
-    repeated = generate_conformer_library(
+    repeated = conformers_from_pose(
+        reference,
         CDK2_MOL2,
-        reference.block_type(0, ligand_block),
-        reference.packed_block_types,
         n_conformers=20,
         energy_window=20.0,
         cluster_rmsd=0.5,
