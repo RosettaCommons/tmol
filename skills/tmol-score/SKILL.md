@@ -44,7 +44,7 @@ coordinate-only update with the same layout can reuse it.
 | Fixed-shape CUDA full-atom replay | `render_whole_pose_scoring_module(pose, cuda_graph="forward")` | Use `"forward_backward"` when differentiating; clone outputs needed across replays. |
 | Heavy-atom scoring on one topology | `EnergyTensorPlan.from_pose(pose)` + `plan.bind(...)` | PyTorch `bind()` defaults to `float64`; pass `dtype=torch.float32` or `optimize_hydrogens=False` when appropriate. |
 | Heavy-atom dataset training / batching | `EnergyTensorStore.from_poses(...)` / `from_files(...)` | Offline deduplicated tables + batched CUDA OptH + `store.prefetch_loader(...)`; shared across PyTorch and JAX. |
-| Repeated OptH on a live `PoseStack` | `PreparedOptHTask(pose, flip_NHQ=...)` | Reuses topology setup with `pack_rotamers`; supports `flip_NHQ=True` (PyTorch only). |
+| Repeated OptH on a live `PoseStack` | `PreparedOptHTask(pose, flip_NHQ=...)` | Import from `tmol.pack` or `tmol_jax.pack` and reuse with `pack_rotamers`. Both support `flip_NHQ=True`. Call eagerly in JAX. |
 | Torch-free JAX scoring & AD | `import tmol_jax as tmol` (JAX-only) or `with tmol.use_backend("jax"):` (dual install) | Native CPU/CUDA kernels with `scorer.value_and_grad()` and shared `EnergyTensorStore`; see `docs/jax.md`. |
 
 See `docs/workflows/tensor_energy.md` for preprocessing recipes, sizing rules

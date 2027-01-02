@@ -33,6 +33,7 @@ from tmol_jax._compilation import jit_without_autotuning
 from tmol_jax._dlpack import dlpack_anneal, dlpack_gather_rows, dlpack_scatter_rows
 from tmol_jax._ffi import encode_i64, read_i64, resolve_device, validate_positive_int32
 from tmol_jax.score._native import cfunc
+from ._prepared_opth import PreparedOptHTask
 from .graph import (
     _annealing_arguments,
     build_interaction_graph,
@@ -365,13 +366,18 @@ def _pack_rotamers(
         raise ValueError("a non-CPU anneal_device conflicts with offload=False")
     if seed_state is None:
         seed_state = _new_seed_stream(device, seed)
-    task._validate_pose(pose_stack)
+    prep = task if isinstance(task, PreparedOptHTask) else None
+    if prep is not None:
+        task = prep.bind(pose_stack)
+    else:
+        task._validate_pose(pose_stack)
     if pose_stack.n_poses > (limit := packing_pose_chunk_size(pose_stack)):
+        base = prep._unprepared_task if prep is not None else task
         chunks = [
             _pack_rotamers(
                 pose, sfxn, ctask, seed, chunk_size, anneal_device, seed_state, n_traj
             )
-            for pose, ctask in packing_chunks(pose_stack, task, limit)
+            for pose, ctask in packing_chunks(pose_stack, base, limit)
         ]
         return PoseStackBuilder.from_poses(chunks, device=pose_stack.device)
     kind = "cuda" if pose_stack.device.platform == "gpu" else pose_stack.device.platform

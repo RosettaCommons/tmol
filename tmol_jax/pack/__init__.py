@@ -3,6 +3,7 @@
 from tmol_core.pack.mutation import mutate_residue, mutate_to_sequence
 from tmol_core.pack.rotamer_set import RotamerSet
 from tmol_core.pack.task import PackerPalette, PackerTask, SetPackerTask
+from ._prepared_opth import PreparedOptHTask
 from .packing import (
     impose_top_rotamer_assignments,
     pack_rotamers,
@@ -52,5 +53,6 @@ __all__ = [
     "NaChiRotamerSampler",
     "FixedAAChiSampler",
     "OptHSampler",
+    "PreparedOptHTask",
     "prepare_atom_copy_plan",
 ]

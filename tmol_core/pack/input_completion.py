@@ -12,6 +12,7 @@ def prepare_input_completion_task(
 ):
     """Assign disjoint missing-heavy-atom and complete OptH packing positions.
 
+    Pass `missing=None` to prepare OptH for a complete pose.
     Use the original residue types for sampler lookups. The real-block mask
     excludes any padded indices clamped to zero for the lookup.
     """
@@ -35,7 +36,7 @@ def prepare_input_completion_task(
         missing_na = missing & supported(nucleic_acid)
         if missing_na.any():
             task.add_conformer_sampler_by_block_mask(nucleic_acid, missing_na)
-    complete = ~missing
+    complete = real if missing is None else ~missing
     if opth is None:
         task.disable_packing_by_block_mask(complete)
     else:

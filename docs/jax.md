@@ -270,13 +270,14 @@ Both frontends also accept the same `.bin` files via `EnergyTensorPlan.load`.
 
 | Feature | PyTorch (`tmol`) | JAX (`tmol_jax`) |
 | --- | --- | --- |
-| Whole-pose and batched scoring + gradients | Yes (CPU, CUDA, Metal offload) | Yes (CPU, CUDA; first-order JVP and reverse AD) |
+| Whole-pose and batched scoring + gradients | Yes (CPU, CUDA, Metal offload) | Yes (CPU, CUDA and Metal offload, first-order JVP and reverse AD) |
 | Block-pair scoring + gradients | Yes (CPU, CUDA; no Metal offload) | Yes (CPU, CUDA; reverse AD) |
 | Shared binary `EnergyTensorPlan` / `EnergyTensorStore` | Yes (default `float64`; `dtype=torch.float32` optional) | Yes (`float64` when x64 enabled, else `float32`) |
 | Side-chain packing (`pack_rotamers`) & `fast_relax` | `create_dunbrack_sampler_from_database(param_db, device=device)` | `DunbrackChiSampler.from_database(param_db)` |
 | Minimization (`run_cart_min`, `run_kin_min`) | Eager CPU; CUDA graphs by default on CUDA | CPU and CUDA (call the minimizer eagerly; the default Armijo loop is compiled internally) |
-| Rigid receptor grid scoring and gradients | CPU and CUDA | CPU and CUDA, CPU grid construction |
-| `PreparedOptHTask` & ligand docking (`tmol.dock`) | Yes | PyTorch only |
+| Rigid receptor grids and gradients | CPU, CUDA and Metal offload | CPU, CUDA and Metal offload, with grid construction on CPU |
+| [Repeated hydrogen packing](workflows/prepared_opth.md) | `tmol.pack.PreparedOptHTask` | `tmol_jax.pack.PreparedOptHTask` (eager) |
+| Full ligand docking search (`tmol.dock`) | Yes | PyTorch only |
 
 ## Validation and known limits
 

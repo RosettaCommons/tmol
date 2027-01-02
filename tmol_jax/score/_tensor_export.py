@@ -9,8 +9,6 @@ import numpy as np
 
 from tmol_core.io.tensor_plan import conformer_record, packing_topology
 from tmol_core.pack.rotamer_set import RotamerSet
-from tmol_core.pack.input_completion import prepare_input_completion_task
-from tmol_core.pack.task import SetPackerTask
 from tmol_core.scoring.channels import RESIDUE_SCORES, TERM_CHANNELS
 from tmol_core.scoring.na_torsion_params import NA_SCALAR_ATTRIBUTE_FIELDS
 from tmol_core.scoring.plan import (
@@ -229,22 +227,17 @@ def _export_opth_packing_numpy(
     *,
     share_block_types: bool,
 ) -> dict[str, Any] | None:
-    from tmol_jax.pack.rotamers import build_rotamers
-    from tmol_jax.pack.samplers import (
-        OptHSampler,
+    from tmol_jax.pack import (
+        PreparedOptHTask,
+        build_rotamers,
         prepare_rotamer_kinematics,
     )
 
     pbt = pose_stack.packed_block_types
-    task = prepare_input_completion_task(
-        pose_stack,
-        np.zeros(pose_stack.block_type_ind.shape, dtype=bool),
-        opth=OptHSampler(flip_NHQ=False),
-        has_missing_atoms=False,
-    )
-    if not bool(task.per_block_is_block_type_allowed.any()):
+    task = PreparedOptHTask(pose_stack, flip_NHQ=False)
+    if not task.enabled:
         return None
-    set_task = SetPackerTask.from_packer_task(task)
+    set_task = task.bind(pose_stack)
     _, rotamers = build_rotamers(pose_stack, set_task, pbt.chem_db)
     conformers = conformer_record(
         pose_stack, set_task, rotamers, prepare_rotamer_kinematics(pbt)
