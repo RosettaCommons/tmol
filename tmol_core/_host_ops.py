@@ -22,6 +22,11 @@ class HostCall(IntEnum):
     SAMPLE_OFFSETS = 14
     PHASE_SEEDS = 17
     CONFORMER_COORDS = 18
+    ROTAMER_CANDIDATES = 19
+    ROTAMER_SCORE = 20
+    ROTAMER_HBOND_BASES = 21
+    ROTAMER_CONNECTIONS = 22
+    ROTAMER_NA_TOPOLOGY = 23
 
 
 class _Array(ct.Structure):
@@ -39,6 +44,7 @@ _SCALARS = {
     3: (ct.c_float, np.float32),
     4: (ct.c_double, np.float64),
     5: (ct.c_int64, np.int64),
+    6: (ct.c_int8, np.int8),
 }
 
 
@@ -72,7 +78,7 @@ def bind_host(resolve):
     return partial(_invoke, tuple(bind(*spec) for spec in specs))
 
 
-def _prepare_array(argument, allow_real, preserve_int64=False):
+def _prepare_array(argument, allow_real, preserve_int64=False, preserve_int8=False):
     arr = np.asarray(argument)
     dt = arr.dtype
     if dt.kind == "b":
@@ -81,6 +87,8 @@ def _prepare_array(argument, allow_real, preserve_int64=False):
         st = 3 if dt.itemsize == 4 else 4
     elif preserve_int64 and dt == np.dtype("int64"):
         st = 5
+    elif preserve_int8 and dt == np.dtype("int8"):
+        st = 6
     elif dt.kind in "iu":
         arr, st = check_int32(arr, "native host indices exceed int32"), 1
     else:
@@ -96,8 +104,15 @@ def _invoke(bindings, operation, *arguments):
         HostCall.INVERSE_KINEMATICS,
         HostCall.SAMPLE_CHI,
         HostCall.CONFORMER_COORDS,
+        HostCall.ROTAMER_CANDIDATES,
+        HostCall.ROTAMER_SCORE,
+        HostCall.ROTAMER_CONNECTIONS,
     )
-    wide = operation in (HostCall.SAMPLE_CHI, HostCall.SAMPLE_LAYOUT)
+    wide = operation in (
+        HostCall.SAMPLE_CHI,
+        HostCall.SAMPLE_LAYOUT,
+        HostCall.ROTAMER_SCORE,
+    )
     for arg in arguments:
         if isinstance(arg, (int, bool, np.integer, np.bool_)):
             val = int(arg)
@@ -105,7 +120,12 @@ def _invoke(bindings, operation, *arguments):
                 raise OverflowError("native host scalar exceeds int64")
             scalars.append(val)
             continue
-        arr, st = _prepare_array(arg, real, preserve_int64=wide)
+        arr, st = _prepare_array(
+            arg,
+            real,
+            preserve_int64=wide,
+            preserve_int8=operation == HostCall.ROTAMER_SCORE,
+        )
         arrays.append(arr)
         records.append(
             _Array(arr.ctypes.data, (ct.c_int64 * 5)(*arr.shape), arr.ndim, st)
@@ -156,6 +176,8 @@ def _invoke(bindings, operation, *arguments):
             HostCall.CREATE_MINIMIZER_MAP,
             HostCall.INVERSE_KINEMATICS,
             HostCall.CONFORMER_COORDS,
+            HostCall.ROTAMER_HBOND_BASES,
+            HostCall.ROTAMER_SCORE,
         ):
             return outputs[0]
         return tuple(outputs)

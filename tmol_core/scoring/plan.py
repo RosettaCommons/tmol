@@ -75,6 +75,10 @@ class PairTopology(NamedTuple):
 rotamer_head = attrgetter(
     "coord_offset_for_rot", "rot_offset_for_block", "first_rot_block_type"
 )
+_ROT_BASE = ("coord_offset_for_rot", "block_ind_for_rot", "pose_for_rot")
+_ROT_TAIL = ("first_rot_block_type", "rot_offset_for_block")
+radial_rotamer_inputs = attrgetter(*_ROT_BASE, "block_type_ind_for_rot", *_ROT_TAIL)
+water_inputs = attrgetter(_ROT_BASE[0], _ROT_BASE[2], _ROT_BASE[1], *_ROT_TAIL)
 
 
 def rotamer_indices(view):

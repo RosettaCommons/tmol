@@ -1,7 +1,7 @@
 #pragma once
 // Dynamic host results for pose kinematics and Dunbrack sampling. Compile
 // once in the CPU runtime, or directly in an embedded CPU adapter.
-#include <tmol/kernels/host_conformers.hh>
+#include <tmol/kernels/host_rotamer_score.hh>
 
 #pragma GCC visibility push(default)
 extern "C" {
@@ -59,6 +59,21 @@ int tmol_kinematic_host_prepare(
           18,
           &tmol::kernels::host_conformer_coords<float>,
           &tmol::kernels::host_conformer_coords<double>);
+      case 19:
+        tmol::kernels::host_rotamer_candidates(in, *out);
+        break;
+      case 20:
+        tmol::kernels::host_rotamer_score(in, *out);
+        break;
+      case 21:
+        tmol::kernels::host_rotamer_hbond_bases(in, *out);
+        break;
+      case 22:
+        tmol::kernels::host_rotamer_connections(in, *out);
+        break;
+      case 23:
+        tmol::kernels::host_rotamer_na_topology(in, *out);
+        break;
       default:
         throw std::invalid_argument("unknown native pose operation");
     }

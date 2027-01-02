@@ -94,9 +94,9 @@ def dunbrack_blocks(pbt, tables):
     return dunbrack_topology.pack_dunbrack_blocks(blocks)
 
 
-def _dunbrack(host, pbt, ids, library):
+def _dunbrack(host, pbt, ids, library, *additional):
     lookup = dunbrack_topology.scoring_library_indices(pbt.active_block_types, library)
-    active = dunbrack_topology.active_scoring_libraries(lookup, ids)
+    active = dunbrack_topology.active_scoring_libraries(lookup, ids, *additional)
     if not active:
         return ()
     tables = dunbrack.prepare_dunbrack_tables(
@@ -142,6 +142,60 @@ _PREPARATIONS = {
 }
 
 
+def _pair_tables(pbt, db, host):
+    """Build the same pair potentials for fixed and sampled conformations."""
+    lj, el = (_PREPARATIONS[k](db, host) for k in channels.FUSED_PAIR_TERMS)
+    radial = plan.fused_radial_tables(radial_tables(lj, pbt), radial_tables(el, pbt))
+    reaches = dict(ljlk=lj.reach(), elec=el.reach())
+    hbb, hb = hbond.prepare_hbond_palette(
+        pbt.active_block_types, pbt.max_n_atoms, db.chemical, db.scoring.hbond
+    )
+    bonds = pbt.bond_topology
+    hb_params, reaches["hbond"] = hbond_tables(
+        pbt, db, hb, bonds, host.lib.tmol_cpu_hbond_reach_v1()
+    )
+    gp = db.scoring.ljlk.global_parameters
+    lk = lk_ball.prepare_lk_ball_palette(pbt, hbb, ljlk.ljlk_palette_fields(pbt, db))
+    reaches["lk_ball"] = gp.max_dis
+    return radial, hb_params, water_tables(pbt, gp, hb, lk, bonds), reaches
+
+
+def _reference_values(pbt, db):
+    reference = ref.ReferenceEnergy()
+    reference.setup_residue(db)
+    return np.asarray(
+        list(map(reference.block_type_value, pbt.active_block_types)), np.float32
+    )
+
+
+def _bonded_tables(pose, db, host, *, sampled=False):
+    pbt, ids = pose.packed_block_types, pose.block_type_ind
+    conns = pose.inter_residue_connections
+    for key in ("cartbonded", "genbonded", "backbone_torsion", "disulfide", "metal"):
+        t = _PREPARATIONS[key](db, host)
+        include_empty = sampled and key != "backbone_torsion"
+        if not include_empty and not t.applies_to_pose(pbt, ids):
+            continue
+        tabs = t.prepare_native(pbt)
+        if key in ("cartbonded", "genbonded"):
+            tabs = (pbt.atom_paths_from_conn, *tabs)
+        elif key == "backbone_torsion":
+            tabs = (pbt.atom_downstream_of_conn, *tabs)
+        else:
+            if not sampled and not t.active(ids, conns, tabs):
+                continue
+            if t.validate is not None:
+                t.validate(ids, conns, tabs)
+            tabs = t.native_inputs(
+                tabs,
+                connection_atoms=pbt.conn_atom,
+                downstream=lambda: pbt.atom_downstream_of_conn,
+            )
+            if key == "disulfide" and not sampled:
+                tabs = (tabs[1], tabs[0], tabs[2])
+        yield plan.PLAN_BITS[key], tabs
+
+
 def prepare_score(pose, db, host, *, offload=None, movable_blocks=None):
     """Prepare a weighted scorer, caching fixed-block interactions if requested."""
     validate_offload(offload)
@@ -150,23 +204,8 @@ def prepare_score(pose, db, host, *, offload=None, movable_blocks=None):
         pose, movable_blocks, collapse_all_movable=True
     )
     topo = pose.topology()
-    payloads, reaches = {}, {}
-
-    def term(key):
-        return _PREPARATIONS[key](db, host)
-
-    lj, el = map(term, channels.FUSED_PAIR_TERMS)
-    payloads[plan.PLAN_LJLK_ELEC] = plan.fused_radial_tables(
-        radial_tables(lj, pbt), radial_tables(el, pbt)
-    )
-    reaches.update(ljlk=lj.reach(), elec=el.reach())
-    hbb, hb = hbond.prepare_hbond_palette(
-        pbt.active_block_types, pbt.max_n_atoms, db.chemical, db.scoring.hbond
-    )
-    bonds = pbt.bond_topology
-    (tabs, *params), reaches["hbond"] = hbond_tables(
-        pbt, db, hb, bonds, host.lib.tmol_cpu_hbond_reach_v1()
-    )
+    radial, (tabs, *params), (pre, suf), reaches = _pair_tables(pbt, db, host)
+    payloads = {plan.PLAN_LJLK_ELEC: radial}
     base = (
         *plan.rotamer_indices(topo),
         topo.connections,
@@ -177,11 +216,7 @@ def prepare_score(pose, db, host, *, offload=None, movable_blocks=None):
     )
     # The plan header already carries the atom counts for both pair terms.
     payloads[plan.PLAN_HBOND] = (*tabs[1:], *params, indices)
-    gp = db.scoring.ljlk.global_parameters
-    lk = lk_ball.prepare_lk_ball_palette(pbt, hbb, ljlk.ljlk_palette_fields(pbt, db))
-    pre, suf = water_tables(pbt, gp, hb, lk, bonds)
     payloads[plan.PLAN_LK_BALL] = (*pre[1:], *suf)
-    reaches["lk_ball"] = gp.max_dis
     if tables := _dunbrack(host, pbt, ids, db.scoring.dunbrack):
         payloads[plan.PLAN_DUNBRACK] = tables
     na_arrays = na_topology(
@@ -194,35 +229,8 @@ def prepare_score(pose, db, host, *, offload=None, movable_blocks=None):
             *tabs,
             np.asarray(tuple(attrs.values()), dtype=pose.coords.dtype),
         )
-    for key in ("cartbonded", "genbonded", "backbone_torsion", "disulfide", "metal"):
-        t = term(key)
-        if not t.applies_to_pose(pbt, ids):
-            continue
-        tabs = t.prepare_native(pbt)
-        if key in ("cartbonded", "genbonded"):
-            tabs = (pbt.atom_paths_from_conn, *tabs)
-        elif key == "backbone_torsion":
-            tabs = (pbt.atom_downstream_of_conn, *tabs)
-        else:
-            if not t.active(ids, topo.connections, tabs):
-                continue
-            if t.validate is not None:
-                t.validate(ids, topo.connections, tabs)
-            tabs = t.native_inputs(
-                tabs,
-                connection_atoms=pbt.conn_atom,
-                downstream=lambda: pbt.atom_downstream_of_conn,
-            )
-            if key == "disulfide":
-                tabs = (tabs[1], tabs[0], tabs[2])
-        payloads[plan.PLAN_BITS[key]] = tabs
-
-    reference = ref.ReferenceEnergy()
-    reference.setup_residue(db)
-    values = np.asarray(
-        list(map(reference.block_type_value, pbt.active_block_types)), np.float32
-    )
-    offset = ref.reference_energies(ids, values)[1]
+    payloads.update(_bonded_tables(pose, db, host))
+    offset = ref.reference_energies(ids, _reference_values(pbt, db))[1]
     keys = [
         key for key, bit in plan.PLAN_BITS.items() if bit in payloads or key == "ref"
     ]

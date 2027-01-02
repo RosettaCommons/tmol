@@ -10,7 +10,7 @@ struct HostDecode<TensorRef> {
   static TensorRef get(HostArguments& args) {
     auto& a = args.array();
     constexpr DType types[] = {
-        DType::I32, DType::Bool, DType::F32, DType::F64, DType::I64};
+        DType::I32, DType::Bool, DType::F32, DType::F64, DType::I64, DType::I8};
     TensorRef ref{
         const_cast<void*>(a.data),
         {},

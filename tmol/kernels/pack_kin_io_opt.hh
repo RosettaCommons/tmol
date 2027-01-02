@@ -900,7 +900,7 @@ struct HostArray {
   const void* data = nullptr;
   int64_t shape[5] = {};
   int32_t rank = 0;
-  int32_t scalar_type = 0;  // 1:i32, 2:bool, 3:f32, 4:f64, 5:i64
+  int32_t scalar_type = 0;  // 1:i32, 2:bool, 3:f32, 4:f64, 5:i64, 6:i8
 };
 
 template <typename T>
@@ -936,7 +936,7 @@ struct HostElement<Eigen::Matrix<T, N, 1, Options, MaxRows, 1>> {
 
 inline size_t host_array_size(const HostArray& a) {
   check(
-      a.rank >= 1 && a.rank <= 5 && a.scalar_type >= 1 && a.scalar_type <= 5,
+      a.rank >= 1 && a.rank <= 5 && a.scalar_type >= 1 && a.scalar_type <= 6,
       "invalid native host array rank or dtype");
   size_t count = 1;
   for (int i = 0; i < a.rank; ++i) {

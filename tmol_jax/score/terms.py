@@ -1,7 +1,6 @@
 """Standard JAX energy terms over shared ``tmol_core.scoring``."""
 
 from functools import partial as _partial
-from operator import attrgetter
 from typing import NamedTuple
 
 import jax
@@ -26,10 +25,6 @@ from tmol_jax.score.energy_term import EnergyTerm, _NativeEnergyTerm, prepared_p
 
 _DUN_TABLES, _DUN_DEVICE_TABLES = WeakIdentityLRU(16), WeakIdentityLRU(16)
 _S, _put = jax.ShapeDtypeStruct, jax.device_put
-_ROT_BASE = ("coord_offset_for_rot", "block_ind_for_rot", "pose_for_rot")
-_ROT_TAIL = ("first_rot_block_type", "rot_offset_for_block")
-radial_rotamer_inputs = attrgetter(*_ROT_BASE, "block_type_ind_for_rot", *_ROT_TAIL)
-water_inputs = attrgetter(_ROT_BASE[0], _ROT_BASE[2], _ROT_BASE[1], *_ROT_TAIL)
 
 
 class NaTorsionTermState(NamedTuple):
@@ -79,7 +74,7 @@ def _radial_inputs(pose, rotamers):
         off, start, types, blocks, poses = _pl.rotamer_indices(t)
         inds = off, start, blocks, poses, types
     else:
-        inds = radial_rotamer_inputs(rotamers)
+        inds = _pl.radial_rotamer_inputs(rotamers)
     return (*inds, t.near_blocks, t.bondsep, t.n_atoms)
 
 
@@ -228,7 +223,7 @@ class LKBallEnergyTerm(_PairEnergyTerm):
         r = rotamers
         view = topo if r is None else r
         ex = () if r is None else (r.block_type_ind_for_rot, r.group_for_block)
-        head = (*water_inputs(view), topo.connections, *pre)
+        head = (*_pl.water_inputs(view), topo.connections, *pre)
         return (*head, topo.near_blocks, topo.bondsep, *suf, *ex), float(gp.max_dis)
 
     @classmethod
