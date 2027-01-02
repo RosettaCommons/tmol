@@ -441,6 +441,34 @@ def canonical_wiring(
     return cn, st
 
 
+def grow_variant_palette(pbt, patches, metal_classes, create):
+    """Reuse the latest compatible palette and append only missing variants."""
+
+    def covers(palette):
+        return not metal_classes or set(metal_classes) <= {
+            t.io_equiv_class for t in palette.active_block_types
+        }
+
+    if not patches and covers(pbt):
+        return pbt
+    root = getattr(pbt, "_donor_patch_root", pbt)
+    newest = getattr(root, "_donor_patch_newest", root)
+    if getattr(newest.n_atoms, "device", None) != getattr(pbt.n_atoms, "device", None):
+        newest = pbt
+    known = {patch.name for patch in newest.chem_db.variants}
+    extra = tuple(p for p in patches if p.name not in known)
+    if not extra and covers(newest):
+        return newest
+    chem = newest.chem_db.with_variants_applied(extra)
+    if chem is not newest.chem_db:
+        base = getattr(newest.chem_db, "_base_chem_db", newest.chem_db)
+        object.__setattr__(chem, "_base_chem_db", base)
+    expanded = create(newest, chem)
+    object.__setattr__(expanded, "_donor_patch_root", root)
+    object.__setattr__(root, "_donor_patch_newest", expanded)
+    return expanded
+
+
 def resolve_canonical_variants_host(
     co,
     pbt,

@@ -1,12 +1,11 @@
 """Native complete and streaming interaction graphs on identical sparse inputs."""
 
 from contextlib import contextmanager
-import itertools
 
 import numpy as np
 import pytest
 
-from tests.data import ubiquitin_interaction_graph
+from tests.data import ubiquitin_interaction_graph, ubiquitin_pair_entries
 from tmol_core.pack.annealing import MIN_CPU_FUNNEL_THREADS
 from tmol_core.pack.correlation import interaction_graph_inputs
 from tmol_core.runtime import get_runtime, to_numpy
@@ -161,18 +160,11 @@ def _ubiquitin_entries(backend, api, pose, batch):
         coord_offset_for_rot=backend.array(np.zeros(len(blocks), np.int32)),
         coords=backend.array(np.zeros((pose.max_n_block_atoms, 3), np.float32)),
     )
-    entries, energies = [], []
-    for p, row in enumerate(to_numpy(offsets)):
-        for i, j in itertools.combinations(range(len(row)), 2):
-            table = two.get(f"{i + 1}-{j + 1}")
-            if table is not None:
-                a, b = np.indices(table.shape, dtype=np.int32).reshape(2, -1)
-                entries.append((np.full_like(a, p), row[i] + a, row[j] + b))
-                energies.append(table.ravel())
+    entries, energies = ubiquitin_pair_entries(two, to_numpy(offsets))
     return (
         rotamers,
-        backend.array(np.concatenate(entries, axis=1), np.int32),
-        backend.array(np.concatenate(energies), np.float32),
+        backend.array(entries, np.int32),
+        backend.array(energies, np.float32),
     )
 
 

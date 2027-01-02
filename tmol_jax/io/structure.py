@@ -108,7 +108,7 @@ def pose_stack_from_residue_blocks(
     from tmol_core.pose.builder import PoseStackBuilder
     from tmol_jax.chemical.restypes import _refined_from_raw
     from ._completion import complete_missing_atoms
-    from .pose_stack_construction import _leaf_flags
+    from tmol_core.io.canonical_build import _leaf_flags
 
     if context is not None and parameter_database is not None:
         raise ValueError("pass either context or parameter_database")

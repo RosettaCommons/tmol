@@ -398,15 +398,14 @@ def _annealer_source() -> str:
 
 
 def test_metal_readback_respects_slice_boundaries() -> None:
-    source = _annealer_source().split("auto run_round =", 1)[1]
-    source = source.split("auto run_and_seed", 1)[0]
+    source = _annealer_source().split("auto launch =", 1)[1]
+    partial, readback = source.split("auto read_scores =", 1)
     assert (
         "scores_t.tensor.to(cpu_device)" not in source
     ), "both score planes downloaded"
-    terminal = source.index("if (ctx.step_end == steps)")
-    assert ".to(cpu_device)" not in source[:terminal], "score download on partial slice"
-    assert "select(0, 0)" in source[terminal:], "resume-only score plane downloaded"
-    partial = source.split("ctx.step_begin = ctx.step_end", 1)[0]
+    assert "scores_t" not in partial, "score download on partial slice"
+    assert "select(0, 0)" in readback, "resume-only score plane downloaded"
+    assert "if (!last)" in partial
     assert "neighbor_row_offsets.narrow(0, 0, 1).to(cpu_device)" in partial
 
 
@@ -589,6 +588,14 @@ def test_grid_offload_live_uploads(rt7_mock_mps_grid, monkeypatch):
     coords = torch.tensor([[[1.5, 1.25, 1.5], [2.0, 1.8, 1.25]]]).repeat(2, 1, 1)
     kwargs = dict(device="cpu", dtype=torch.float32, grid_atoms=index)
     off = GridScorer(grids, ["C", "C"], charges, **kwargs)
+    strict = GridScorer(
+        grids,
+        ["C", "C"],
+        charges,
+        score_function=tmol.beta2016_score_function(device="cpu", offload=False),
+        **kwargs,
+    )
+    assert strict._mps is None
     monkeypatch.setattr(mps, "mps_offload_enabled", lambda: False)
     host = GridScorer(grids, ["C", "C"], charges, **kwargs)
     assert off._mps is not None and host._mps is None

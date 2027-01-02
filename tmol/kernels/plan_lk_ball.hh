@@ -79,6 +79,27 @@ void plan_run_lk_ball_water_bwd_impl(
       ctx, water, wg, accum_grad);
 }
 
+template <Device D, typename Real, class Score>
+void bind_plan_lk_ball(
+    Score& score,
+    const PlanHeader<D, Real>& h,
+    TensorSpan a,
+    const score::lk_ball::potentials::WaterGenInputs<Real, int32_t, D>& water) {
+  Views<D> in{a};
+  size_t t0 = h.layout.lk;
+  bind_pair_inputs(score, h);
+  score.pose_stack_inter_residue_connections = h.conns;
+  score.block_type_n_interblock_bonds =
+      in.template v<int32_t, 1>(t0, {h.types});
+  score.block_type_atoms_forming_chemical_bonds =
+      water.block_type_atoms_forming_chemical_bonds;
+  bind_lk_ball_tables<Real>(
+      score,
+      in.tail(t0 + 18),
+      water.block_type_atom_all_bond_ranges.size(1),
+      water.block_type_tile_n_donH.size(1));
+}
+
 template <
     template <Device> class Ops,
     Device D,
@@ -96,19 +117,9 @@ void plan_run_lk_ball_score_impl(
     score::common::sphere_overlap::CpuNeighborShard shard = {}) {
   using I = int32_t;
   using namespace score::lk_ball::potentials;
-  Views<D> in{a};
-  size_t t0 = h.layout.lk;
   auto water = plan_bind_lk_ball_water_inputs<D, Real>(h, a, lk.lockstep);
-
-  auto const ta = water.block_type_atom_all_bond_ranges.size(1);
-  auto const tiles = water.block_type_tile_n_donH.size(1);
   LKBallCtx<Real, I, D, 4, AccumReal, double> score{};
-  bind_pair_inputs(score, h);
-  score.pose_stack_inter_residue_connections = h.conns;
-  score.block_type_n_interblock_bonds = in.template v<I, 1>(t0, {h.types});
-  score.block_type_atoms_forming_chemical_bonds =
-      water.block_type_atoms_forming_chemical_bonds;
-  bind_lk_ball_tables<Real>(score, in.tail(t0 + 18), ta, tiles);
+  bind_plan_lk_ball(score, h, a, water);
   score.water_coords = contiguous_view<Vec<Real, 3>, 2, D>(
       lk.waters, {h.natoms, lk_max_n_water});
 
@@ -147,5 +158,26 @@ void plan_run_lk_ball_score_impl(
       accum_energy[p] += lk.energy(h.weights.data() + 5, h.poses, p);
   }
 }
+
+#if defined(__CUDACC__) && defined(TMOL_FAST_MATH_TU)
+template <typename Real, typename AccumReal>
+void PlanNonbondedCuda<Real, AccumReal>::generate_waters() const {
+  plan_run_lk_ball_water_gen_impl<KernelOps, D, Real>(
+      h, inputs, lk.waters, lk.lockstep);
+}
+
+template <typename Real, typename AccumReal>
+void PlanNonbondedCuda<Real, AccumReal>::lk_ball(bool generate) {
+  plan_run_lk_ball_score_impl<KernelOps, D, Real, AccumReal>(
+      h,
+      inputs,
+      neighbors,
+      lk,
+      energy,
+      contiguous_view<Vec<AccumReal, 3>, 1, D>(grad.data(), {grad.size(1)}),
+      deriv,
+      generate);
+}
+#endif
 
 }  // namespace tmol::kernels

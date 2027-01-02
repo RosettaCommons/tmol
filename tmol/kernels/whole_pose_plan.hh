@@ -17,6 +17,9 @@
 #endif
 #include <tmol/kernels/registry.hh>
 #include <tmol/kernels/score_bonded.hh>
+#ifdef TMOL_METAL_OFFLOAD
+#include <tmol/backends/metal/plan.hh>
+#endif
 
 namespace tmol::kernels {
 
@@ -374,6 +377,21 @@ void execute_whole_pose_plan_typed(
     return size_t(checked_dispatch_product(x, y, msg));
   };
   bool has_lk = (term_mask & PLAN_LK_BALL) != 0;
+#ifdef TMOL_METAL_OFFLOAD
+  std::unique_ptr<MetalPairs> pairs;
+  if constexpr (std::is_same_v<AccumReal, float>) {
+    // Keep neighbors and water scratch on the GPU for unmasked batches.
+    // Launch before initialization so the host can start bonded work.
+    if ((flags & PLAN_ALLOW_METAL) && has_spatial && h.natoms && h.rots >= 512
+        && h.blocks >= 32 && !h.movable.size(0)) {
+      pairs = launch_metal_pairs(h, a, {}, deriv, has_lk, shared_reach);
+      if (pairs) {
+        term_mask &= ~detail::kPlanSpatialMask;
+        has_spatial = has_lk = false;
+      }
+    }
+  }
+#endif
   size_t n_e = size_t(h.poses);
   size_t n_g = deriv ? prod(h.natoms, 3, "WholePosePlan grad") : 0;
   size_t n_lk_w = has_lk ? prod(h.natoms, 12, "WholePosePlan lk waters") : 0;
@@ -552,8 +570,29 @@ void execute_whole_pose_plan_typed(
   }
 #else
   build_neighbors();
+#ifdef TMOL_METAL_OFFLOAD
+  if constexpr (std::is_same_v<AccumReal, float>) {
+    constexpr uint64_t other_pairs = PLAN_LJLK_ELEC | PLAN_HBOND;
+    if ((flags & PLAN_ALLOW_METAL) && (term_mask & (other_pairs | PLAN_LK_BALL))
+        && h.natoms && neighbors.size(0) && neighbors[0] > 0) {
+      // When the host can overlap LK-ball with the other Metal terms,
+      // keep it there for small batches and multi-threaded executors.
+      bool water = (term_mask & PLAN_LK_BALL)
+                   && (!(term_mask & other_pairs)
+                       || (detail::host_parallel_threads() == 1
+                           && neighbors[0] >= 4096));
+      pairs = launch_metal_pairs(h, a, neighbors, deriv, water, shared_reach);
+      if (pairs) term_mask &= ~(other_pairs | (water ? PLAN_LK_BALL : 0));
+    }
+  }
+#endif
   detail::run_cpu_plan(
       h, a, work, term_mask, neighbors, acc_g_ptr, deriv, run_bonded);
+#ifdef TMOL_METAL_OFFLOAD
+  if constexpr (std::is_same_v<AccumReal, float>) {
+    if (pairs) pairs->accumulate(acc_e, acc_g_ptr);
+  }
+#endif
 #endif
 
   // Step 3: Single fused finalize kernel (energy + ref + offset + grad cast).

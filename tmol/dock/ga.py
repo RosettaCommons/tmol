@@ -51,6 +51,7 @@ from tmol.score.gridscore._movable import (
     resolve_ligand_block,
 )
 from tmol_core.chemical import _is_metal_cluster
+from tmol_core.dock import rotation_matrices, unit_quaternions
 from tmol_core.io.pdb_info import PDBInfo
 from tmol_core.pose.builder import PoseStackBuilder
 from tmol_core.pose.pose_stack import PoseStack
@@ -747,11 +748,7 @@ def _rotation_matrix_to_zyx(rotation: torch.Tensor) -> torch.Tensor:
 
 def _quaternion_rotation_matrix(quaternion: torch.Tensor) -> torch.Tensor:
     """Build Rosetta's column-vector rotation matrix from ``[..., w,x,y,z]``."""
-    w, x, y, z = torch.unbind(quaternion, dim=-1)
-    r0 = (1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w))
-    r1 = (2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w))
-    r2 = (2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y))
-    return torch.stack((*r0, *r1, *r2), dim=-1).reshape(quaternion.shape[:-1] + (3, 3))
+    return rotation_matrices(torch, torch.unbind(quaternion, dim=-1))
 
 
 def _apply_rosetta_rotation_mutation(
@@ -774,13 +771,10 @@ def _random_quaternions(
     w_first: bool = True,
 ) -> torch.Tensor:
     """Shoemake uniform random unit quaternions on SO(3)."""
-    u1, u2, u3 = torch.rand(
+    uniforms = torch.rand(
         (n, 3), dtype=dtype, device=device, generator=generator
     ).unbind(1)
-    u2, u3 = 2 * math.pi * u2, 2 * math.pi * u3
-    r, s = torch.sqrt(1 - u1), torch.sqrt(u1)
-    q = (r * torch.sin(u2), r * torch.cos(u2), s * torch.sin(u3), s * torch.cos(u3))
-    return torch.stack((q[3], *q[:3]) if w_first else q, dim=1)
+    return unit_quaternions(torch, uniforms, w_first=w_first)
 
 
 def _random_rotation_genes(n: int, **sampling) -> torch.Tensor:

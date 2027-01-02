@@ -1073,6 +1073,16 @@ int main() {
   assert(!(block_pair_is_neighbor<Device::CPU, float, int32_t>(neg_ctx, 1)));
   assert(!(block_pair_is_neighbor<Device::CPU, float, int32_t>(neg_ctx, 2)));
 
+  // The ten-column Metal plan view can reject overlapping spheres whose
+  // bounding boxes are farther apart than the scoring cutoff.
+  float boxes[20] = {0, 0, 0, 3, 0, -3, 0, 0, 3, 0,
+                     4, 0, 0, 3, 4, -3, 0, 4, 3, 0};
+  neg_ctx.block_spheres = contiguous_view<float, 3, Device::CPU>(boxes, {1, 2, 10});
+  neg_ctx.reach = 3.0f;
+  assert(!(block_pair_is_neighbor<Device::CPU, float, int32_t>(neg_ctx, 1)));
+  neg_ctx.reach = 4.0f;
+  assert((block_pair_is_neighbor<Device::CPU, float, int32_t>(neg_ctx, 1)));
+
   // 32-bit boundary safety in PartitionedNeighborEvaluator and MPS candidate macro.
   int calls = 0, out_cand = 0;
   int32_t dummy[2] = {0, 0};

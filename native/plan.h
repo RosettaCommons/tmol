@@ -12,6 +12,8 @@ extern "C" {
 #endif
 
 #define TMOL_PLAN_ABI 1
+// Permit Metal acceleration of eligible float32 terms on CPU buffers.
+#define TMOL_PLAN_ALLOW_METAL (1ULL << 5)
 typedef struct TmolPlan TmolPlan;
 typedef struct {
   void* data;
@@ -30,6 +32,56 @@ typedef struct {
 } TmolExecutor;
 
 #define TMOL_EXPORT __attribute__((visibility("default")))
+// Host preparation uses the same typed contiguous buffers as the scorer.
+// The caller initializes output buffers, including -1 for absent HBond bases.
+typedef enum {
+  TMOL_HISTIDINE,
+  TMOL_LEAF_ATOMS,
+  TMOL_HYDROGEN,
+  TMOL_HBOND_BASES,
+  TMOL_SPLINE
+} TmolHostOp;
+TMOL_EXPORT int tmol_cpu_prepare_v1(
+    TmolHostOp op,
+    const TmolBuffer* inputs,
+    size_t count,
+    const TmolBuffer* outputs,
+    size_t nout,
+    char* error,
+    size_t capacity);
+TMOL_EXPORT double tmol_cpu_hbond_reach_v1(void);
+// Synchronously replay identical ordered index pages for block and chunk
+// support (passes 0 and 1), then supply matching energies (pass 2).
+// Return 1 for a page valid until the next call, 0 at pass end, -1 on error.
+typedef int (*TmolReadPage)(
+    void*, int, TmolBuffer* indices, TmolBuffer* values);
+// Pass unpadded per-block counts, then either append all [pose, left, right]
+// entries and scores to inputs or supply a reader (unpruned layouts only).
+// Both entry indices and returned rotamer ids are batch-global.
+TMOL_EXPORT int tmol_cpu_pack_v1(
+    TmolReadPage read,
+    void* context,
+    uint64_t seed,
+    int chunk_size,
+    int trajectories,
+    int bump_check,
+    int allow_metal,
+    const TmolBuffer* inputs,
+    size_t count,
+    const TmolBuffer* outputs,
+    size_t nout,
+    char* error,
+    size_t capacity);
+TMOL_EXPORT int tmol_cpu_grid_buffers_v1(
+    int64_t operation,
+    double spacing,
+    double penalty,
+    const TmolBuffer* inputs,
+    size_t count,
+    const TmolBuffer* outputs,
+    size_t nout,
+    char* error,
+    size_t capacity);
 TMOL_EXPORT int tmol_plan_prepare(
     uint32_t abi,
     const TmolBuffer* inputs,
@@ -53,6 +105,9 @@ TMOL_EXPORT int tmol_plan_run(
     char* error,
     size_t capacity);
 TMOL_EXPORT void tmol_plan_destroy(TmolPlan* plan);
+// Process-wide number of command buffers committed by this runtime.
+TMOL_EXPORT uint64_t tmol_plan_metal_submissions(void);
+TMOL_EXPORT int tmol_plan_metal_available(void);
 #undef TMOL_EXPORT
 #ifdef __cplusplus
 }

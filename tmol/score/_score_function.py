@@ -825,6 +825,7 @@ class ScoreFunction(ScoreTermLifecycle):
         self,
         param_db: ParameterDatabase | None = None,
         *,
+        offload: bool | None = None,
         device: torch.device | None = None,
     ):
         device = resolve_device(device)
@@ -832,7 +833,7 @@ class ScoreFunction(ScoreTermLifecycle):
             param_db = ParameterDatabase.get_default()
         n = ScoreType.n_score_types.value
         self._weights = torch.zeros((n,), dtype=torch.float32, device=device)
-        super().__init__(param_db)
+        super().__init__(param_db, offload=offload)
         self._trainable_weights, self._synced_options = {}, {}
         self._weights_tensor = self._weight_indices_tensor = None
         self._device, self._render_state = device, _RenderCacheState()
@@ -866,6 +867,7 @@ class ScoreFunction(ScoreTermLifecycle):
             c._by_body = None
         else:
             c = type(self)(self._param_db, device=self._device)
+            c._offload = self.offload
         tw, wt = self._trainable_weights, self._weights_tensor
         c._weights = self._weights.clone()
         c._weights_tensor = None if tw or wt is None else wt.clone()
@@ -1000,7 +1002,7 @@ class ScoreFunction(ScoreTermLifecycle):
         ps = self._prepare_pose(pose_stack)
         pbt, coords, dev = ps.packed_block_types, ps.coords, ps.coords.device
         off = _allow_mps_offload and not cuda_graph
-        plan = self._mps_offload_plan(ps, _mps.WHOLE_POSE_SCORE_TYPES) if off else None
+        plan = self._mps_offload_plan(ps) if off else None
         m_np, i32 = _csf._normalized_movable_blocks_np(ps, movable_blocks), torch.int32
         mask = None if m_np is None else torch.as_tensor(m_np, device=dev, dtype=i32)
         terms, cs, cst = self.all_terms(), ps.get_constraint_set(), ScoreType.constraint
@@ -1036,7 +1038,19 @@ class ScoreFunction(ScoreTermLifecycle):
             if mask is None:
                 scorer._rendered_topology = topo
         if plan is not None and not scorer._has_trainable_term_parameters:
-            scorer = _offload_whole_pose(plan, terms, scorer)
+            from tmol_core.scoring.plan import PLAN_ALLOW_METAL
+
+            if (
+                plan.native
+                and (native := base._get_whole_pose_plan(coords)) is not None
+                and not native._extra_terms
+            ):
+                native._base_flags |= PLAN_ALLOW_METAL
+            else:
+                if plan.native:
+                    plan = OffloadPlan.for_terms(terms, _mps.WHOLE_POSE_SCORE_TYPES)
+                if plan is not None:
+                    scorer = _offload_whole_pose(plan, terms, scorer)
         elif cuda_graph:
             scorer.enable_cuda_graphs(
                 coords, mode="both" if cuda_graph is True else cuda_graph
@@ -1108,11 +1122,7 @@ class ScoreFunction(ScoreTermLifecycle):
     ) -> "RotamerScoringModule":
         """Render a weighted sparse COO scorer for candidate conformers."""
         ps, rs, op = self._prepare_pose(pose_stack), rotamer_set, self._mps_offload_plan
-        plan = (
-            op(ps, _mps.ROTAMER_SCORE_TYPES, rotamer_set=rs)
-            if _allow_mps_offload
-            else None
-        )
+        plan = op(ps, rotamer_set=rs) if _allow_mps_offload else None
         terms = self.all_terms()
         mods = self._render_terms(
             terms, lambda t: t.render_rotamer_scoring_module(ps, rs)
@@ -1126,9 +1136,10 @@ class ScoreFunction(ScoreTermLifecycle):
         gmod = RotamerScoringModule(w[plan.gpu_lanes].to("mps"), gpu)
         return OffloadedRotamerScoringModule(plan, cpu, hmod, gmod)
 
-    def _mps_offload_plan(self, ps, offloadable, *, rotamer_set=None):
+    def _mps_offload_plan(self, ps, *, rotamer_set=None):
         if (
-            self._device.type != "cpu"
+            self.offload is False
+            or self._device.type != "cpu"
             or ps.device.type != "cpu"
             or self._trainable_weights
             or not mps_offload_enabled()
@@ -1137,7 +1148,21 @@ class ScoreFunction(ScoreTermLifecycle):
             or (rotamer_set is not None and rotamer_set.coords.dtype == torch.float64)
         ):
             return None
-        return OffloadPlan.for_terms(self.all_terms(), offloadable)
+        from tmol._cpp_lib import _native
+        from tmol_core.scoring.plan import use_native_metal
+
+        native = (
+            rotamer_set is None
+            and getattr(_native, "has_native_metal", False)
+            # With multiple Torch workers, overlapping CPU LK-ball with
+            # persistent MPS inputs wins over staging the full plan each call.
+            and (self.offload is True or torch.get_num_threads() == 1)
+            and use_native_metal(self.offload, ps.block_type_ind.shape)
+        )
+        types = _mps.PAIR_SCORE_TYPES
+        if rotamer_set is None and not native:
+            types = _mps.WHOLE_POSE_SCORE_TYPES
+        return OffloadPlan.for_terms(self.all_terms(), types, native=native)
 
     @_sm._reusable_setup
     def pre_work_initialization(self, pose_stack: PoseStack) -> None:
@@ -1202,10 +1227,11 @@ class ScoreFunction(ScoreTermLifecycle):
         path: str | os.PathLike[str],
         param_db: ParameterDatabase | None = None,
         *,
+        offload: bool | None = None,
         device: torch.device | None = None,
     ) -> "ScoreFunction":
         """Read a YAML ``.sfxn`` file with ``version``, ``weights`` and ``options``."""
-        return cls(param_db, device=device)._load_weights(path)
+        return cls(param_db, device=device, offload=offload)._load_weights(path)
 
 
 def _ljlk_elec_native_arguments(ljlk, elec, coords, flat_coords=None):

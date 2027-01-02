@@ -1,12 +1,11 @@
 #pragma once
 
-// Torch’s stable ABI exposes Metal dispatch through shim_mps.h only.
+// The native plan and the Torch MPS adapter share the shader argument layout.
 
 #include <tmol/backends/metal/score/common/mps_float_scalar.hh>
 #include <tmol/backends/metal/score/common/mps_layout.hh>
 #include <tmol/score/common/workgroup_lane.hh>
 #include <tmol/utility/tensor/TensorAccessor.h>
-#include <tmol/utility/tensor/native.hh>
 
 #include <array>
 #include <cstdint>
@@ -45,15 +44,17 @@ struct MpsViewRecorder {
 
     // Span the highest reachable index even for non-contiguous views.
     int64_t extent = 1;
+    bool empty = false;
     for (size_t d = 0; d < N; ++d) {
       sizes[d] = view.size(int64_t(d));
       strides[d] = view.stride(int64_t(d));
+      empty |= sizes[d] == 0;
       if (sizes[d] > 0) extent += (sizes[d] - 1) * strides[d];
     }
 
     args->buffers[i] = MpsBuffer{
         const_cast<void*>(static_cast<void const*>(view.data())),
-        view.data() == nullptr ? 0 : extent * int64_t(sizeof(T))};
+        view.data() == nullptr || empty ? 0 : extent * int64_t(sizeof(T))};
   }
 };
 

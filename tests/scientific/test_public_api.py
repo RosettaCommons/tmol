@@ -27,7 +27,7 @@ def test_shared_molecular_calls(pytestconfig):
     def parameters(api, name):
         return [
             (p.name, p.kind, p.default)
-            for p in signature(getattr(api, name)).parameters.values()
+            for p in signature(attrgetter(name)(api)).parameters.values()
         ]
 
     _, torch, _, _, jax, _ = both_backends(pytestconfig.getoption("backend"))
@@ -39,6 +39,9 @@ def test_shared_molecular_calls(pytestconfig):
         "calculate_fragment_interactions",
         "get_named_torsions",
         "set_named_torsions",
+        "pack.PreparedOptHTask",
+        "pack.PreparedOptHTask.bind",
+        "pack.PreparedOptHTask.snapshot",
         "fast_relax",
     ):
         assert parameters(torch, name) == parameters(jax, name), name

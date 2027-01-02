@@ -1,5 +1,5 @@
 #pragma once
-// Shared Pack-templated interaction-graph & annealer core for Torch and JAX.
+// Shared Pack-templated interaction-graph core for Torch and JAX.
 
 #include <algorithm>
 #include <cstdint>
@@ -16,7 +16,6 @@
 
 #include <tmol/kernels/ops.hh>
 #include <tmol/kernels/tensor_ref.hh>
-#include <tmol/pack/compiled/annealer_policy.hh>
 #include <tmol/pack/compiled/interaction_graph_bounds.hh>
 #include <tmol/pack/compiled/interaction_graph_retention.hh>
 #include <tmol/pack/compiled/interaction_graph_topology.hh>
@@ -25,12 +24,6 @@
 #include <tmol/score/common/counting.hh>
 #include <tmol/score/common/launch_box_macros.hh>
 #include <tmol/score/common/tview_binder.hh>
-
-#ifdef __CUDACC__
-#include <tmol/pack/compiled/cuda_annealer.cuh>
-#else
-#include <tmol/pack/compiled/annealer_cpu_funnel.hh>
-#endif
 
 namespace tmol::kernels {
 
@@ -150,29 +143,28 @@ auto bind_ig_energies(Inputs const& in, int chunk_size) {
   return c;
 }
 
+// Adjacent entries often share a left rotamer and a contiguous run on the
+// right. Only the first needs to mark support. Every energy still contributes.
+template <class Ctx>
+TMOL_HOST_DEVICE_FUNC bool repeated_ig_support(
+    Ctx const& c, int i, bool chunks) {
+  if (!i || c.sparse_inds[1][i] != c.sparse_inds[1][i - 1]) return false;
+  int right = c.sparse_inds[2][i];
+  if (right <= 0 || c.sparse_inds[2][i - 1] != right - 1) return false;
+  int block = c.block_ind_for_rot[right];
+  if (block != c.block_ind_for_rot[right - 1]) return false;
+  if (!chunks) return true;
+  int local = right - c.rot_offset_for_block[c.sparse_inds[0][i]][block];
+  return local % c.chunk_size != 0;
+}
+
 template <Device D, class Launch, bool Chunks, class Ctx>
 void run_ig_note(ContextManager& mgr, Ctx c) {
   int n = detail::ig_size(c.sparse_inds.size(1), "IG topology");
   if (!n) return;
   KernelOps<D>::template forall_independent<Launch>(
       mgr, n, [c] TMOL_DEVICE_FUNC(int i) {
-        // Adjacent entries in a page often share a left rotamer and a
-        // contiguous run on the right. Only the first entry needs to mark
-        // identical support. Energy accumulation still visits every entry.
-        if constexpr (D == Device::CUDA) {
-          if (i && c.sparse_inds[1][i] == c.sparse_inds[1][i - 1]) {
-            int const right = c.sparse_inds[2][i];
-            if (right > 0 && c.sparse_inds[2][i - 1] == right - 1) {
-              int const block = c.block_ind_for_rot[right];
-              if (block == c.block_ind_for_rot[right - 1]) {
-                if constexpr (!Chunks) return;
-                auto local =
-                    right - c.rot_offset_for_block[c.sparse_inds[0][i]][block];
-                if (local % c.chunk_size != 0) return;
-              }
-            }
-          }
-        }
+        if (repeated_ig_support(c, i, Chunks)) return;
         if constexpr (Chunks)
           pack::compiled::ig_note_chunk_pair<KernelOps, D>(c, i);
         else
@@ -200,6 +192,19 @@ struct RetainedTopology {
   Pack<int64_t, 1, D> inverse_rotamers, old_to_new_rot;
   Pack<int64_t, 2, D> keep_block;
   int64_t max_molten_blocks = 0, n_kept_rotamers = 0;
+
+  auto layout() {
+    return std::tie(
+        block_pose_counts,
+        rotamer_pose_counts,
+        rotamer_pose_offsets,
+        block_rotamer_counts,
+        block_rotamer_offsets,
+        block_for_rotamer);
+  }
+  auto outputs() {
+    return std::tuple_cat(layout(), std::tie(fixed, inverse_rotamers));
+  }
 };
 
 template <Device D, class I, template <class, size_t, Device> class Pack>
@@ -653,7 +658,65 @@ struct CompleteInteractionGraph {
   RetainedTopology<D, I, Pack> retained;
   IgChunkGraph<D, Pack> graph;
   Pack<Real, 1, D> background, energy1b, energy2b;
+
+  auto neighbors() {
+    return std::tie(
+        graph.nb_row_off, graph.nb_blks, graph.nb_ch_off, graph.ch_off);
+  }
+  // Both adapters publish this order. Scratch maps stay with the builder.
+  auto outputs() {
+    return std::tuple_cat(
+        retained.outputs(),
+        std::tie(background, energy1b),
+        neighbors(),
+        std::tie(energy2b));
+  }
+  auto annealing_inputs() {
+    static_assert(std::is_same_v<I, int32_t> && std::is_same_v<Real, float>);
+    return std::tuple_cat(
+        retained.layout(), neighbors(), std::tie(energy1b, energy2b));
+  }
 };
+
+template <
+    Device D,
+    class Real,
+    class I,
+    template <class, size_t, Device> class Pack>
+void validate_ig_entries(
+    ContextManager& mgr,
+    int64_t P,
+    TView<I, 1, D> pfr,
+    TView<int32_t, 1, D> bfr,
+    TView<int32_t, 2, D> inds,
+    TView<Real, 1, D> vals,
+    bool topology_only = false) {
+  int64_t const R = pfr.size(0);
+  int const ne = detail::ig_size(inds.size(1), "build_ig sparse entries");
+  if (!ne) return;
+  auto flags = Pack<int32_t, 1, D>::zeros({1});
+  TView<int32_t, 1, D> const fv = flags.view;
+  LAUNCH_BOX_128;
+  KernelOps<D>::template forall_independent<launch_t>(
+      mgr, ne, [=] TMOL_DEVICE_FUNC(int idx) {
+        int const p = inds[0][idx], r1 = inds[1][idx], r2 = inds[2][idx];
+        Real const v = topology_only ? Real(0) : vals[idx];
+        if (!(v == v) || v - v != Real(0) || p < 0 || p >= P || r1 < 0
+            || r1 >= R || r2 < 0 || r2 >= R) {
+          KernelOps<D>::bitwise_or(fv[0], 1);
+          return;
+        }
+        if (pfr[r1] != p || pfr[r2] != p) KernelOps<D>::bitwise_or(fv[0], 2);
+        if (r1 != r2 && bfr[r1] == bfr[r2]) KernelOps<D>::bitwise_or(fv[0], 4);
+      });
+  int32_t f = detail::ig_read1<D>(mgr, flags.view.data());
+  static constexpr const char* kErrs[] = {
+      "invalid energy or sparse conformer index",
+      "sparse entries cannot join different poses",
+      "sparse entries cannot join distinct alternatives of one block"};
+  for (int b = 0; b < 3; ++b)
+    if (f & (1 << b)) throw std::invalid_argument(kErrs[b]);
+}
 
 // Both adapters use the same pruning, topology, accumulation and rounding.
 template <
@@ -683,33 +746,9 @@ CompleteInteractionGraph<D, Real, I, Pack> build_complete_ig(
   auto inds = in.template v<int32_t, 2>(6, {3, -1});
   int64_t const n_entries = inds.size(1);
   auto vals = in.template v<Real, 1>(7, {n_entries});
-  int ne = detail::ig_size(n_entries, "build_ig sparse entries");
-
-  if (validate_entries && ne > 0) {
-    auto flags = Pack<int32_t, 1, D>::zeros({1});
-    TView<int32_t, 1, D> const fv = flags.view;
-    LAUNCH_BOX_128;
-    KernelOps<D>::template forall_independent<launch_t>(
-        mgr, ne, [=] TMOL_DEVICE_FUNC(int idx) {
-          int const p = inds[0][idx], r1 = inds[1][idx], r2 = inds[2][idx];
-          Real const v = vals[idx];
-          if (!(v == v) || v - v != Real(0) || p < 0 || p >= P || r1 < 0
-              || r1 >= R || r2 < 0 || r2 >= R) {
-            KernelOps<D>::bitwise_or(fv[0], 1);
-            return;
-          }
-          if (pfr[r1] != p || pfr[r2] != p) KernelOps<D>::bitwise_or(fv[0], 2);
-          if (r1 != r2 && bfr[r1] == bfr[r2])
-            KernelOps<D>::bitwise_or(fv[0], 4);
-        });
-    int32_t f = detail::ig_read1<D>(mgr, flags.view.data());
-    static constexpr const char* kErrs[] = {
-        "invalid energy or sparse conformer index",
-        "sparse entries cannot join different poses",
-        "sparse entries cannot join distinct alternatives of one block"};
-    for (int b = 0; b < 3; ++b)
-      if (f & (1 << b)) throw std::invalid_argument(kErrs[b]);
-  }
+  detail::ig_size(n_entries, "build_ig sparse entries");
+  if (validate_entries)
+    validate_ig_entries<D, Real, I, Pack>(mgr, P, pfr, bfr, inds, vals);
 
   auto kr = Pack<int64_t, 1, D>::full({R}, int64_t(!bump_check));
   if (bump_check) {
@@ -761,6 +800,21 @@ CompleteInteractionGraph<D, Real, I, Pack> build_complete_ig(
       std::move(bg),
       std::move(e1b),
       std::move(e2b)};
+}
+
+template <Device D, class I, template <class, size_t, Device> class Pack>
+auto stream_ig_initialize(
+    ContextManager& mgr, TView<I, 2, D> nr, TView<I, 2, D> nrm) {
+  int64_t p = nr.size(0), b = nr.size(1), m = nrm.size(1);
+  check(nrm.size(0) == p, "stream_ig pose counts differ");
+  detail::ig_prod(p, b, "stream_ig block cells");
+  auto rows = detail::ig_prod(p, m, "stream_ig molten rows");
+  auto words = (m + 31) / 32;
+  detail::ig_prod(rows, words, "stream_ig adjacency words");
+  auto adj = Pack<int32_t, 3, D>::zeros({p, m, words});
+  auto o2m = Pack<int64_t, 2, D>::full({p, b}, -1);
+  pack::compiled::launch_ig_initialize_pose<KernelOps, D>(mgr, nr, o2m.view);
+  return std::make_pair(std::move(adj), std::move(o2m));
 }
 
 template <Device D, template <class, size_t, Device> class Pack>
@@ -839,112 +893,6 @@ StreamChunksResult<D, Pack> stream_ig_finalize_chunks(
       mgr, cs, nrm, row, blk, nco, bso, cadj, sz.view);
   int64_t n2b = detail::ig_chunk_offsets<D>(mgr, sz.view, coff.view, n_cpd);
   return {std::move(coff), n2b};
-}
-
-template <
-    Device D,
-    template <class, size_t, Device> class Pack,
-    class Inputs,
-    class ParallelFor>
-std::pair<Pack<float, 2, D>, Pack<int32_t, 3, D>> run_anneal_core(
-    int64_t max_rotamers,
-    int64_t chunk_size,
-    int64_t n_trajectories,
-    Inputs const& in,
-    TensorRef const& seeds,
-    int64_t cpu_threads,
-    ParallelFor&& parallel_for) {
-  using namespace pack::compiled;
-  using I = int32_t;
-  auto pn = in.template v<I, 1>(0, {-1});
-  int64_t const P = pn.size(0);
-  auto np = in.template v<I, 1>(1, {P});
-  auto op = in.template v<I, 1>(2, {P});
-  auto nr = in.template v<I, 2>(3, {P, -1});
-  int64_t const res = nr.size(1);
-  auto ob = in.template v<I, 2>(4, {P, res});
-  auto rr = in.template v<I, 1>(5, {-1});
-  int64_t const R = rr.size(0);
-  int64_t const pr = detail::ig_prod(P, res, "anneal poses*res");
-  auto row = in.template v<int64_t, 1>(6, {pr + 1});
-  auto nb = in.template v<I, 1>(7, {-1});
-  int64_t const E = nb.size(0);
-  auto nc = in.template v<int64_t, 1>(8, {E});
-  auto co = in.template v<int64_t, 1>(9, {-1});
-  auto e1 = in.template v<float, 1>(10, {R});
-  auto e2 = in.template v<float, 1>(11, {-1});
-
-  if constexpr (D == Device::CUDA) {
-#ifdef __CUDACC__
-    check(
-        max_rotamers >= 0 && max_rotamers <= INT32_MAX / 2,
-        "CUDA annealer rotamer maximum exceeds dispatch capacity");
-    constexpr size_t phases = 3 * sizeof(uint64_t);
-    size_t const bytes = seeds.size_bytes();
-    bool const per_pose = P > 1 && bytes == size_t(P) * phases;
-    check(
-        seeds.data && (per_pose || bytes == phases)
-            && reinterpret_cast<uintptr_t>(seeds.data) % alignof(uint64_t) == 0,
-        "anneal CUDA requires three aligned phase seeds, shared or per pose");
-    (void)cpu_threads;
-    (void)parallel_for;
-    AnnealerTrajectoryCounts cnt{int(n_trajectories)};
-    auto sc = Pack<float, 2, D>::empty({P, cnt.final});
-    auto asg = Pack<int32_t, 3, D>::zeros({P, cnt.final, res});
-    auto mk_ws = [&](void* d, int64_t sz) {
-      return CudaAnnealerWorkspace(P, res, R, nb.size(0), d, sz, cnt.high);
-    };
-    size_t wb = size_t(mk_ws(nullptr, -1).bytes);
-    auto wbuf = Pack<uint8_t, 1, D>::empty({int64_t(wb)});
-    auto ws = mk_ws(wbuf.view.data(), wb);
-    auto cs32 = int32_t(chunk_size);
-    auto rev = ws.reverse_offsets;
-    CudaInteractionGraph<D, int, float> g{
-        pn, np, op, nr, ob, rr, cs32, row, nb, nc, rev, co, e1, e2};
-    auto* sd = static_cast<uint64_t const*>(seeds.data);
-    auto st = detail::tu_cuda_stream();
-    if (chunk_size == 16)
-      run_cuda_annealer<16>(st, g, sd, ws, sc.view, asg.view, per_pose);
-    else if (chunk_size == 32)
-      run_cuda_annealer<32>(st, g, sd, ws, sc.view, asg.view, per_pose);
-    else
-      run_cuda_annealer<0>(st, g, sd, ws, sc.view, asg.view, per_pose);
-    return {std::move(sc), std::move(asg)};
-#else
-    throw std::runtime_error(
-        "CUDA run_anneal_core called without CUDA support");
-#endif
-  } else {
-#ifndef __CUDACC__
-    (void)max_rotamers;
-    uint64_t seed;
-    check(
-        seeds.data && seeds.size_bytes() == sizeof(seed),
-        "anneal CPU requires an 8-byte seed");
-    std::memcpy(&seed, seeds.data, sizeof(seed));
-    AnnealerTrajectoryCounts cnt(int(n_trajectories), true);
-    bool const funnel = cpu_threads >= FunnelSchedule::min_cpu_threads;
-    int fn = funnel ? cnt.final : 1;
-    auto sc = Pack<float, 2, D>::zeros({P, fn});
-    auto asg = Pack<int32_t, 3, D>::zeros({P, fn, res}),
-         cur = Pack<int32_t, 3, D>::zeros({funnel ? 0 : P, 1, res});
-    auto rscr = Pack<int32_t, 1, D>::zeros({funnel ? 0 : R});
-    CpuInteractionGraph g0{nr, ob, row, nc, co, nb, e1, e2, int(chunk_size)};
-    CpuAnnealerContext c{
-        g0, pn, np, op, rr, rscr.view, sc.view, cur.view, asg.view};
-    if (funnel) {
-      size_t wb = size_t(CpuFunnelWorkspace(P, res, cnt.high).bytes);
-      auto wbuf = Pack<uint8_t, 1, D>::empty({int64_t(wb)});
-      CpuFunnelWorkspace ws(P, res, cnt.high, wbuf.view.data(), wb);
-      run_cpu_funnel(c, ws, seed, parallel_for);
-    } else {
-      run_cpu_annealer(c, seed);
-    }
-    return {std::move(sc), std::move(asg)};
-#else
-    throw std::runtime_error("CPU run_anneal_core called from CUDA TU");
-#endif
-  }
 }
 
 }  // namespace tmol::kernels

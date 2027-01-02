@@ -51,7 +51,7 @@ from tmol_core.pack.samplers import (  # noqa: F401
     _selection_inputs,
     conjugated_groups_for_pose as conjugated_groups,
 )
-from tmol_core.pack.sampling_request import build_dunbrack_request
+from tmol_core.pack.sampling_request import build_dunbrack_request, sampling_output_rows
 from tmol_core.pack.task import chi_sample_budget
 from tmol_core.scoring.na_torsion_params import prepare_na_torsion_parameters
 from tmol_core.weak_identity_cache import WeakIdentityLRU
@@ -236,13 +236,10 @@ class DunbrackChiSampler(ChiSampler):
                 stor, flat_coords, *req.kernel_args, max_samples_per_restype=max_s
             )
             # The request owns host row indices; upload only the merged rows.
-            sel, rows = req.bbt_to_gbt, np.asarray(identities)
-            out_counts = np.zeros(req.n_gbt, np.int32)
-            out_counts[sel] = np.asarray(counts)
-            gbt = sel[rows].astype(np.int32, copy=False)
-            btypes = req.block_type_ind_for_bbt[rows]
-            defining = metadata.chi_defining_atom[btypes].astype(np.int32, copy=False)
-            res = jax.device_put((out_counts, gbt, defining), chi.device)
+            rows = sampling_output_rows(
+                metadata, req, np.asarray(counts), np.asarray(identities)
+            )
+            res = jax.device_put(rows, chi.device)
             if (pad := req.max_n_chi - chi.shape[1]) > 0:
                 padded = np.pad(np.asarray(chi), ((0, 0), (0, pad)))
                 chi = jax.device_put(padded, chi.device)

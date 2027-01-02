@@ -7,17 +7,16 @@ from types import SimpleNamespace
 import jax
 import numpy as np
 
-from tmol_core.cache import AnnotationKey
-from tmol_core.io.canonical import prepare_canonical_selection
+from tmol_core.io.canonical_build import (
+    _canonical_metadata,
+    _missing_nonleaf,
+    _require_rebuildable,
+    _rows,
+    map_canonical_blocks,
+)
 from tmol_core.io.canonical_records import left_justify_canonical_host
 from tmol_core.io.canonical_selection import validate_canonical_coordinate_shape
-from tmol_core.io.methyl_branches import (
-    _ORIENTATION_ROUNDOFF_BOUND,
-    methyl_type_tables_np,
-    normalized_methyl_volume_np,
-)
 from tmol_core.io.missing_atoms import (
-    prepare_leaf_atom_flags,
     validate_ligand_hydrogens,
 )
 from tmol_core.io.optimize_hydrogens import (
@@ -30,7 +29,6 @@ from tmol_core.pack.input_completion import prepare_input_completion_task
 from tmol_jax.io._completion import (
     CanonicalReplay,
     _device_leaf_metadata,
-    _rows,
     apply_input_policy,
     canonical_construction_result,
     canonical_metadata_for_pose,
@@ -61,25 +59,6 @@ def _normalise_res_names(cf, co, max_n_res):
     )
 
 
-def _leaf_flags(pbt):
-    return prepare_leaf_atom_flags(
-        pbt.active_block_types, np.asarray(pbt.atom_is_hydrogen), pbt.max_n_atoms
-    )
-
-
-def _canonical_metadata(pbt, co):
-    key = AnnotationKey.from_sources(
-        co, pbt.chem_db, *pbt.active_block_types, settings=(pbt.max_n_atoms,)
-    )
-    cached = getattr(pbt, "_canonical_input_metadata", None)
-    if cached is not None and cached[0].matches(key):
-        return cached[1:]
-    prepared = prepare_canonical_selection(co, pbt.active_block_types, pbt.max_n_atoms)
-    flags = _leaf_flags(pbt)
-    object.__setattr__(pbt, "_canonical_input_metadata", (key, prepared, flags))
-    return prepared, flags
-
-
 def _canonical_rows(value, shape, default, name):
     array = np.asarray(default if value is None else value, dtype=object)
     if array.ndim == 1:
@@ -87,28 +66,6 @@ def _canonical_rows(value, shape, default, name):
     if array.shape != shape:
         raise ValueError(f"{name} must have shape {shape}; got {array.shape}")
     return array
-
-
-def _missing_nonleaf(residue, available):
-    return ~available & ~residue.leaf_atom_ann.buildable(available)
-
-
-def _require_rebuildable(residue, available):
-    missing = _missing_nonleaf(residue, available)
-    if missing.any():
-        atoms = ", ".join(residue.atoms[i].name for i in np.flatnonzero(missing))
-        raise ValueError(f"missing non-leaf atoms on {residue.name}: {atoms}")
-
-
-def _map_residue_atoms(residue, source, present, mapping, allow_nonleaf=False):
-    mapping = mapping[: residue.n_atoms]
-    valid = (mapping >= 0) & (mapping < source.shape[0])
-    safe = np.where(valid, mapping, 0)
-    available = valid & present[safe]
-    coords = np.where(available[:, None], source[safe], 0)
-    if not allow_nonleaf:
-        _require_rebuildable(residue, available)
-    return coords, available
 
 
 def _canonical_coordinates(cf, co):
@@ -231,42 +188,19 @@ def pose_stack_from_canonical_form(
     methyl_equiv = cf.get("methyl_branch_is_equivalent")
     if methyl_equiv is not None:
         methyl_equiv = np.take_along_axis(np.asarray(methyl_equiv, bool), order, axis=1)
-    methyl_defs, methyl_desired, methyl_swaps = methyl_type_tables_np(
-        pbt.active_block_types, pbt.chem_db, pbt.max_n_atoms
+    rows, xyz, masks, methyl_perms = map_canonical_blocks(
+        pbt,
+        prepared,
+        selected,
+        real,
+        coords,
+        present,
+        methyl_equiv,
+        allow_nonleaf=build_missing_context or bool(assignments),
     )
-    rows, xyz, masks, authors, residue_numbers, residue_names, chain_rows = (
-        [] for _ in range(7)
-    )
-    methyl_perms = {}
+    authors, residue_numbers, residue_names, chain_rows = [], [], [], []
     for p in range(shape[0]):
         indices = np.flatnonzero(real[p])
-        kinds = selected[p, indices]
-        mapped = []
-        for b_out, (r, kind) in enumerate(zip(indices, kinds)):
-            block_xyz, block_mask = _map_residue_atoms(
-                pbt.active_block_types[kind],
-                coords[p, r],
-                present[p, r],
-                prepared.bt_canonical_atom_ind_map[kind],
-                allow_nonleaf=build_missing_context or bool(assignments),
-            )
-            desired_sign = int(methyl_desired[kind])
-            if desired_sign != 0 and (methyl_equiv is None or bool(methyl_equiv[p, r])):
-                def_idx = methyl_defs[kind]
-                if bool(block_mask[def_idx].all()):
-                    vol = float(normalized_methyl_volume_np(block_xyz[def_idx]))
-                    if abs(vol) <= _ORIENTATION_ROUNDOFF_BOUND:
-                        raise ValueError(
-                            "Cannot canonically name a planar or numerically unresolved methyl-branch center"
-                        )
-                    if vol * desired_sign < 0:
-                        perm = methyl_swaps[kind, : len(block_mask)]
-                        block_xyz, block_mask = block_xyz[perm], block_mask[perm]
-                        methyl_perms[(p, b_out)] = perm
-            mapped.append((block_xyz, block_mask))
-        rows.append(kinds)
-        xyz.append(np.concatenate([x for x, _ in mapped]))
-        masks.append([m for _, m in mapped])
         authors.append([str(labels[p, r]) for r in indices])
         residue_numbers.append([int(numbers[p, r]) for r in indices])
         residue_names.append(

@@ -1,6 +1,9 @@
 // CPU XLA FFI translation unit and host setup/workspace/spline C exports.
 #include "xla_bridge.hh"
 #include "dlpack_ffi.hh"
+#ifndef TMOL_SHARED_PLAN
+#include <tmol/kernels/host_ops.impl.hh>
+#endif
 
 #pragma GCC visibility push(default)
 extern "C" {
@@ -14,25 +17,8 @@ int tmol_bspline_coefficients(
     size_t error_size) {
   using namespace tmol::kernels;
   try {
-    check(
-        data && shape && rank >= 2 && rank <= 4 && (bits == 32 || bits == 64),
-        "invalid spline buffer, rank or precision");
-    int64_t size = 1;
-    for (int i = 0; i < rank; ++i) {
-      check(
-          shape[i] > 0 && shape[i] <= INT32_MAX / size,
-          "spline extents must be positive and fit int32");
-      size *= shape[i];
-    }
-    dispatch_real(bits == 32 ? DType::F32 : DType::F64, [&](auto real) {
-      using Real = decltype(real);
-      if (rank == 2)
-        fit_spline<Real, 2>(data, shape);
-      else if (rank == 3)
-        fit_spline<Real, 3>(data, shape);
-      else
-        fit_spline<Real, 4>(data, shape);
-    });
+    check(bits == 32 || bits == 64, "invalid spline precision");
+    fit_spline_table(data, bits == 32 ? DType::F32 : DType::F64, rank, shape);
     return 0;
   } catch (const std::exception& e) {
     return write_dlpack_error(e.what(), error, error_size);
@@ -152,91 +138,6 @@ uint64_t tmol_workspace_bytes(
 
 double tmol_hbond_neighbor_reach() {
   return tmol::score::hbond::potentials::hbond_neighbor_reach();
-}
-
-size_t tmol_kinematic_host_array_size() {
-  return sizeof(tmol::kernels::HostArray);
-}
-
-int tmol_kinematic_host_prepare(
-    int32_t operation,
-    const tmol::kernels::HostArray* arrays,
-    int64_t array_count,
-    const int64_t* scalars,
-    int64_t scalar_count,
-    void** result,
-    char* error,
-    size_t error_size) {
-  if (!result) return 1;
-  *result = nullptr;
-  try {
-    using Planner = tmol::kinematics::HostPoseKinematics<>;
-    tmol::ContextManager ctx;
-    tmol::kernels::HostArguments in(arrays, array_count, scalars, scalar_count);
-    auto out = std::make_unique<tmol::kernels::HostResult>();
-#define HOST_OP(ID, FN)                            \
-  case ID:                                         \
-    tmol::kernels::invoke_host(FN, ctx, in, *out); \
-    break
-#define HOST_REAL_OP(ID, F32, F64)                                           \
-  case ID:                                                                   \
-    tmol::kernels::check(array_count >= 1, "missing host coordinate array"); \
-    if (arrays[0].scalar_type == 3)                                          \
-      tmol::kernels::invoke_host(F32, ctx, in, *out);                        \
-    else if (arrays[0].scalar_type == 4)                                     \
-      tmol::kernels::invoke_host(F64, ctx, in, *out);                        \
-    else                                                                     \
-      throw std::invalid_argument("host coordinates must be float32/64");    \
-    break
-    switch (operation) {
-      HOST_OP(2, &Planner::get_children);
-      HOST_OP(8, &Planner::create_minimizer_map);
-      HOST_OP(10, &Planner::assemble_pose);
-      HOST_REAL_OP(
-          11,
-          &tmol::kernels::host_inverse_kinematics<float>,
-          &tmol::kernels::host_inverse_kinematics<double>);
-      HOST_REAL_OP(
-          12,
-          &tmol::pack::rotamer::dunbrack::HostDunbrackSampling<float>::f,
-          &tmol::pack::rotamer::dunbrack::HostDunbrackSampling<double>::f);
-      HOST_OP(13, &tmol::kernels::sampling_host_layout);
-      HOST_OP(14, &tmol::kernels::sampling_host_offsets);
-      HOST_OP(17, &tmol::kernels::annealing_phase_seeds);
-      default:
-        throw std::invalid_argument("unknown native pose operation");
-    }
-#undef HOST_OP
-#undef HOST_REAL_OP
-    *result = out.release();
-    return 0;
-  } catch (const std::exception& e) {
-    if (error && error_size) std::snprintf(error, error_size, "%s", e.what());
-  } catch (...) {
-    if (error && error_size)
-      std::snprintf(error, error_size, "unknown native pose preparation error");
-  }
-  return 1;
-}
-
-int64_t tmol_kinematic_host_result_count(const void* result) {
-  return result ? static_cast<const tmol::kernels::HostResult*>(result)
-                      ->arrays.size()
-                : -1;
-}
-
-int tmol_kinematic_host_result_array(
-    const void* result, int64_t index, tmol::kernels::HostArray* array) {
-  if (!result || !array || index < 0) return 1;
-  const auto& vals =
-      static_cast<const tmol::kernels::HostResult*>(result)->arrays;
-  if (size_t(index) >= vals.size()) return 1;
-  *array = vals[index].array;
-  return 0;
-}
-
-void tmol_kinematic_host_release(void* result) {
-  delete static_cast<tmol::kernels::HostResult*>(result);
 }
 
 }  // extern "C"

@@ -40,11 +40,7 @@ void dispatch_sphere_overlap(
     char const* shader, Ctx& ctx, int64_t count, bool wg, Generic&& launch) {
   if constexpr (D == tmol::Device::MPS) {
     tmol::score::common::mps_launch_if<D>(
-        TMOL_MPS_SOURCE(kSphereOverlapMetalShaderSource),
-        shader,
-        ctx,
-        count,
-        wg);
+        TMOL_MPS_SOURCE(tmol_cpu_neighbors_shader_v1), shader, ctx, count, wg);
   } else {
     (void)shader;
     (void)ctx;
@@ -326,7 +322,7 @@ struct build_block_neighbor_indices {
       spheres.block_spheres = block_spheres_t.view;
       if constexpr (D == Device::MPS) {
         mps_launch_if<D>(
-            TMOL_MPS_SOURCE(kSphereOverlapMetalShaderSource),
+            TMOL_MPS_SOURCE(tmol_cpu_neighbors_shader_v1),
             "compute_block_spheres_f32",
             spheres,
             block_ind_for_rot.size(0),
@@ -342,7 +338,7 @@ struct build_block_neighbor_indices {
             d.n_candidates,
             reach};
         mps_launch_if<D>(
-            TMOL_MPS_SOURCE(kSphereOverlapMetalShaderSource),
+            TMOL_MPS_SOURCE(tmol_cpu_neighbors_shader_v1),
             "detect_block_neighbor_list_f32",
             ctx,
             d.n_candidates,

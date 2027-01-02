@@ -10,12 +10,15 @@ from .score_function import ScoreFunction
 from .score_types import ScoreType
 
 
-def beta2016_score_function(param_db=None, *, device=None):
+def beta2016_score_function(param_db=None, *, offload: bool | None = None, device=None):
     """Load every shared beta2016 weight using the supplied parameter context."""
     from tmol_jax.database import default_directory
 
     return ScoreFunction.from_sfxn_file(
-        default_directory() / "score_functions/beta2016.sfxn", param_db, device=device
+        default_directory() / "score_functions/beta2016.sfxn",
+        param_db,
+        device=device,
+        offload=offload,
     )
 
 

@@ -314,18 +314,13 @@ def _his_atom_inds_tensor(his_inds: HisSpecialCaseIndices, device: torch.device)
 
 
 def _with_donor_patches(pbt, patches):
-    if not patches:
-        return pbt
-    root = getattr(pbt, "_donor_patch_root", pbt)
-    newest = getattr(root, "_donor_patch_newest", root)
-    known = {v.name for v in newest.chem_db.variants}
-    if extra := tuple(p for p in patches if p.name not in known):
-        db = newest.chem_db.with_variants_applied(extra)
-        rts = newest.restype_set.extended(db)
-        fn = PackedBlockTypes.from_restype_list
-        newest = fn(db, rts, rts.residue_types, device=pbt.device)
-        newest._donor_patch_root, root._donor_patch_newest = root, newest
-    return newest
+    def create(current, db):
+        rts = current.restype_set.extended(db)
+        return PackedBlockTypes.from_restype_list(
+            db, rts, rts.residue_types, device=pbt.device
+        )
+
+    return _sel.grow_variant_palette(pbt, patches, (), create)
 
 
 def _translated(metal, offset, wide):

@@ -47,9 +47,11 @@ python scripts/benchmark_scoring.py torch-cuda --save-reference /tmp/ubq.npz
 JAX_ENABLE_X64=true python scripts/benchmark_scoring.py jax-cuda --reference /tmp/ubq.npz
 ```
 
-Use `torch-cpu`, `torch-mps` (CPU with Metal offload), or `jax-cpu` for local
+Use `torch-cpu`, `torch-mps`, `jax-cpu` or `jax-mps` for local
 measurements. Set `OMP_NUM_THREADS` before launching Torch. Choose the input
 with `--pdb` and the batch sizes with `--batches 1 8 32`.
+The MPS choices use CPU arrays and request Metal offload. With the native
+runtime the benchmark verifies actual command submissions before timing.
 
 Each row reports median batch latency, interquartile range and poses per
 second over 50 synchronized calls after 10 warmups. Rendering and compilation

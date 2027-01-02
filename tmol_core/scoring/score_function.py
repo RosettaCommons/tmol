@@ -7,9 +7,12 @@ import logging
 import math
 from collections.abc import Sequence
 from enum import Enum
+from functools import cache
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Self, SupportsFloat
 
 from tmol_core._yaml import _safe_load
+from tmol_core.data import default_directory
 from .channels import FUSED_PAIR_TERMS, TERM_CHANNELS, ScoreTerm, coerce_score_type
 
 if TYPE_CHECKING:
@@ -55,6 +58,15 @@ def load_score_function_record(path, *, logger=None):
     return data
 
 
+@cache
+def beta2016_weights():
+    """Immutable preset weights for native host plans."""
+    data = load_score_function_record(
+        default_directory() / "score_functions/beta2016.sfxn"
+    )
+    return MappingProxyType(data["weights"])
+
+
 def apply_score_function_record(score_fn, data, score_type_enum):
     """Apply loaded ``weights`` and optional ``options`` onto a ScoreFunction."""
     for name, weight in data["weights"].items():
@@ -93,6 +105,11 @@ def _terms_in_channel_order(by_channel):
     return result, channels
 
 
+def validate_offload(offload):
+    if offload is not None and not isinstance(offload, bool):
+        raise TypeError("offload must be a bool or None")
+
+
 class ScoreTermLifecycle:
     """Shared score configuration. Adapters supply a ScoreType, storage and dispatch.
 
@@ -102,7 +119,9 @@ class ScoreTermLifecycle:
 
     _score_type: type
 
-    def __init__(self, param_db):
+    def __init__(self, param_db, *, offload: bool | None = None):
+        validate_offload(offload)
+        self._offload = offload
         self._param_db = param_db
         self.term_options = {}
         self._options_version = 0
@@ -112,6 +131,11 @@ class ScoreTermLifecycle:
         self._ordered = None
         self._by_body = None
         self._retain_zero_weight_terms = False
+
+    @property
+    def offload(self) -> bool | None:
+        """Allow CPU acceleration, disable it with False or select automatically."""
+        return self._offload
 
     @property
     def param_db(self) -> ParameterDatabase:
@@ -302,24 +326,23 @@ def _normalized_movable_blocks_np(
 ) -> Any:
     """Return int32 NumPy ``[n_poses, max_n_blocks]`` movable mask, or ``None``."""
     import numpy as np
-    from tmol_core.runtime import backend_for_array
+    from tmol_core.runtime import to_numpy
 
     if movable_blocks is None:
         return None
-    b = backend_for_array(pose_stack.coords)
-    raw = b.to_numpy(movable_blocks)
-    types = b.to_numpy(pose_stack.block_type_ind)
+    raw = to_numpy(movable_blocks)
+    types = to_numpy(pose_stack.block_type_ind)
     block_shape = tuple(types.shape)
     real = types >= 0
     if raw.shape == block_shape:
         mask = (raw != 0).astype(np.int32)
     elif raw.shape == tuple(pose_stack.coords.shape[:2]):
-        offsets = b.to_numpy(pose_stack.block_coord_offset)
+        offsets = to_numpy(pose_stack.block_coord_offset)
         pbt = pose_stack.packed_block_types
         n_atoms = (
             pbt._host_data.n_atoms
             if getattr(pbt, "_host_data", None) is not None
-            else b.to_numpy(pbt.n_atoms)
+            else to_numpy(pbt.n_atoms)
         )
         prefix = np.zeros((raw.shape[0], raw.shape[1] + 1), dtype=np.int32)
         np.cumsum(raw != 0, axis=1, out=prefix[:, 1:])

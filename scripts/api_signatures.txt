@@ -121,15 +121,16 @@ tmol.PoseStack.to(self, device: Device) -> PoseStack
 [classmethod] tmol.PoseStackBuilder.from_block_types_and_coords(cls, pbt: PackedBlockTypes, block_type_inds_per_pose: Sequence[Any], coords_per_pose: Sequence[Any], chain_id_per_pose: Sequence[Any], res_num_per_pose: Sequence[Any], res_name_per_pose: Sequence[Any] | None=None, disulfide_pairs_per_pose: Sequence[Any] | None=None, *, connections_per_pose: Sequence[Any] | None=None, _connection_table: Any=None, _logical_chain_ids: Any=None) -> PoseStack
 [classmethod] tmol.PoseStackBuilder.from_poses(cls, pose_stacks: Sequence[PoseStack], *, device: Device | None=None) -> PoseStack
 tmol.RelaxMinimizer.__call__(self, pose_stack: PoseT, sfxn: ScoreT, *, rtol: float | None=None, verbose: bool=False) -> PoseT
-tmol.ScoreFunction.__init__(self, param_db: ParameterDatabase | None=None, *, device: torch.device | None=None)
+tmol.ScoreFunction.__init__(self, param_db: ParameterDatabase | None=None, *, offload: bool | None=None, device: torch.device | None=None)
 tmol.ScoreFunction.all_score_types(self) -> list[Any]
 tmol.ScoreFunction.all_terms(self) -> list[Any]
 tmol.ScoreFunction.clone(self) -> Self
 tmol.ScoreFunction.configured_terms(self) -> list[ScoreTerm]
-[classmethod] tmol.ScoreFunction.from_sfxn_file(cls, path: str | os.PathLike[str], param_db: ParameterDatabase | None=None, *, device: torch.device | None=None) -> 'ScoreFunction'
+[classmethod] tmol.ScoreFunction.from_sfxn_file(cls, path: str | os.PathLike[str], param_db: ParameterDatabase | None=None, *, offload: bool | None=None, device: torch.device | None=None) -> 'ScoreFunction'
 [classmethod] tmol.ScoreFunction.get_sorted_terms(cls, term_list: Sequence[ScoreTerm]) -> tuple[list[ScoreTerm], list[Enum]]
 tmol.ScoreFunction.get_weight(self, score_type: Enum) -> SupportsFloat
 tmol.ScoreFunction.multi_body_terms(self) -> list[Any]
+[property] tmol.ScoreFunction.offload(self) -> bool | None
 tmol.ScoreFunction.one_body_terms(self) -> list[Any]
 [property] tmol.ScoreFunction.param_db(self) -> ParameterDatabase
 tmol.ScoreFunction.pre_work_initialization(self, pose_stack: PoseStack) -> None
@@ -155,7 +156,7 @@ tmol.atom_for_residue_label(pose_stack: PoseStack, pose_ind: int, chain_id: str,
 tmol.atom_label(pose_stack: PoseStack, pose: int, atom: int) -> str
 tmol.atomworks_from_pose_stack(pose_stack: PoseStack) -> tuple
 tmol.available_backends() -> tuple[str, ...]
-tmol.beta2016_score_function(param_db: Optional[ParameterDatabase]=None, *, device: torch.device | None=None) -> 'ScoreFunction'
+tmol.beta2016_score_function(param_db: Optional[ParameterDatabase]=None, *, offload: bool | None=None, device: torch.device | None=None) -> 'ScoreFunction'
 tmol.block_for_residue_label(pose_stack: PoseStack, pose_index: int, chain: str, residue_id: str) -> int
 tmol.blocks_for_residue_labels(pose_stack: PoseStack, pose_index: int, chain: str, residue_numbers: Array) -> Array
 tmol.build_context_from_atom_array(biotite_structure: biotite.structure.AtomArray | biotite.structure.AtomArrayStack, ligand_ph: float=7.4, ligand_params_files: list[str] | None=None, ligand_params_output: str | None=None, chem_comp_types: dict | None=None, ligand_hydrogens: str='names', ligand_seed: int | None=None, param_db: ParameterDatabase | None=None, *, prepare_ligands: bool=False, strict_atom_types: bool=False, strict_ligands: bool=True, device: torch.device | None=None) -> PoseBuildContext
@@ -235,6 +236,9 @@ tmol.dock.ExactBackend.score(self, pose_stack: PoseStack) -> torch.Tensor
 tmol.dock.ExactBackend.search_view(self, pose_stack: PoseStack) -> tuple[PoseStack, 'ExactBackend', tuple[int, ...]]
 tmol.dock.ExactBackend.set_ligand_variants(self, variants: 'LigandVariantDOFs', pose_stack: PoseStack) -> None
 tmol.dock.ExactBackend.set_metal_term(self, pose_stack: PoseStack, weight: float) -> None
+tmol.dock.ExactLigandScorer.__call__(self, coords: Array) -> Array
+tmol.dock.ExactLigandScorer.__init__(self, pose_stack: PoseStack | HostPose, param_db: ParameterDatabase, *, n_placements: int=1, ligand_name3: str='LG1', host: Host | None=None, offload: bool | None=None) -> None
+tmol.dock.ExactLigandScorer.value_and_grad(self, coords: Array) -> tuple[Array, Array]
 tmol.dock.GASchedule.__init__(*, generations: int=10, npool: int=800, rmsdthreshold: float=2.0, pmut: float=0.2, detect_metal: bool=True, metal_tolerance: float=0.55, metal_weight: float=1.0, maxiter: int=50, initial_perturbation: DockingPerturbation=DockingPerturbation(), pack_outer_scale: float=0.5, pack_inner_scale: float=1.0, ramp: tuple[float, ...]=(0.1, 1.0))
 [property] tmol.dock.GASchedule.pack_inner_mult(self) -> float
 [property] tmol.dock.GASchedule.pack_outer(self) -> int
@@ -252,9 +256,14 @@ tmol.dock.GridBackend.score(self, pose_stack: PoseStack) -> torch.Tensor
 tmol.dock.GridBackend.search_view(self, pose_stack: PoseStack) -> tuple[PoseStack, 'GridBackend', tuple[int, ...]]
 tmol.dock.GridBackend.set_ligand_variants(self, variants: 'LigandVariantDOFs', pose_stack: PoseStack) -> None
 tmol.dock.GridBackend.set_metal_term(self, pose_stack: PoseStack, weight: float) -> None
-tmol.dock.LigandAligner.__init__(*, n_candidates: int=4000, seed_fraction: float=0.5, cluster_rmsd: float=2.0, diversity_pool_size: int=512, score_batch_size: int=4096)
+tmol.dock.LigandAligner.__init__(*, n_candidates: int=4000, cluster_rmsd: float=2.0, diversity_pool_size: int=512, score_batch_size: int=4096, seed_fraction: float=0.5)
 tmol.dock.LigandAligner.align(self, layout: 'LigandGeneLayout', backend: 'GridBackend', n_placements: int, pocket_bounds: torch.Tensor | None, generator: torch.Generator) -> LigandAlignment
+tmol.dock.LigandAligner.dock(self, ligand_coords: Array, scorer: Callable[[Array], Array], heavy_atom_indices: Array, *, pocket_bounds: Array | None=None, n_placements: int=1, seed: int=0) -> LigandAlignment
 tmol.dock.LigandAligner.seed_genes(self, layout: 'LigandGeneLayout', backend: 'GridBackend', random_genes: torch.Tensor, pocket_bounds: torch.Tensor | None, generator: torch.Generator) -> torch.Tensor
+tmol.dock.LigandTorsions.__call__(self, deltas: Array, *, placement: LigandAlignment | None=None) -> Array
+tmol.dock.LigandTorsions.__init__(self, pose_stack: PoseStack | HostPose, *, ligand_name3: str='LG1', names: str | Sequence[str] | None=None) -> None
+tmol.dock.LigandTorsions.project_gradients(self, coordinates: Array, gradients: Array) -> Array
+tmol.dock.LigandTorsions.sample_deltas(self, n_conformers: int, *, max_delta: float=math.pi, seed: int=0) -> Array
 tmol.dock.RandomPlacement.__init__(*, pocket_padding_angstrom: float=2.0)
 tmol.dock.RefineProtocol.__init__(steps: tuple[dict[str, float], ...], *, cycles: int=1, max_iter: int=50, top_k: int=20, space: str='cartesian', opt_h: bool=False, backbone_neighbors: int=0, sidechains: str | tuple[int, ...]='backend', repack: bool=False, redetect_metal: bool=True)
 tmol.dock.RefineProtocol.ramp(self) -> tuple[tuple[float, float, int], ...]
@@ -267,8 +276,9 @@ tmol.dock.ga.GASchedule.__init__(*, generations: int=10, npool: int=800, rmsdthr
 tmol.dock.ga.RandomPlacement.__init__(*, pocket_padding_angstrom: float=2.0)
 tmol.dock.ga.run_docking(pose_stack: PoseStack, backend: ScoringBackend, *, schedule: GASchedule=GASchedule(), seed: int=0, initialization: Literal['random', 'jitter', 'conformer', 'aligner']='random', pocket_bounds: torch.Tensor | None=None, random_placement: RandomPlacement=RandomPlacement(), ligand_mol2: str | Path | None=None, n_conformers: int=200, seed_fraction: float=0.5, energy_window: float=20.0, cluster_rmsd: float=0.5, ligand_aligner: LigandAligner=LigandAligner(), finalize: bool | 'RefineProtocol'=False, top_k: int | None=None) -> DockingResult
 tmol.dock.ga.select_pocket_residues(pose_stack: PoseStack, ligand: int | str | torch.Tensor, cutoff: float=4.0) -> torch.Tensor
-tmol.dock.ligand_aligner.LigandAligner.__init__(*, n_candidates: int=4000, seed_fraction: float=0.5, cluster_rmsd: float=2.0, diversity_pool_size: int=512, score_batch_size: int=4096)
+tmol.dock.ligand_aligner.LigandAligner.__init__(*, n_candidates: int=4000, cluster_rmsd: float=2.0, diversity_pool_size: int=512, score_batch_size: int=4096, seed_fraction: float=0.5)
 tmol.dock.ligand_aligner.LigandAligner.align(self, layout: 'LigandGeneLayout', backend: 'GridBackend', n_placements: int, pocket_bounds: torch.Tensor | None, generator: torch.Generator) -> LigandAlignment
+tmol.dock.ligand_aligner.LigandAligner.dock(self, ligand_coords: Array, scorer: Callable[[Array], Array], heavy_atom_indices: Array, *, pocket_bounds: Array | None=None, n_placements: int=1, seed: int=0) -> LigandAlignment
 tmol.dock.ligand_aligner.LigandAligner.seed_genes(self, layout: 'LigandGeneLayout', backend: 'GridBackend', random_genes: torch.Tensor, pocket_bounds: torch.Tensor | None, generator: torch.Generator) -> torch.Tensor
 tmol.dock.run_docking(pose_stack: PoseStack, backend: ScoringBackend, *, schedule: GASchedule=GASchedule(), seed: int=0, initialization: Literal['random', 'jitter', 'conformer', 'aligner']='random', pocket_bounds: torch.Tensor | None=None, random_placement: RandomPlacement=RandomPlacement(), ligand_mol2: str | Path | None=None, n_conformers: int=200, seed_fraction: float=0.5, energy_window: float=20.0, cluster_rmsd: float=0.5, ligand_aligner: LigandAligner=LigandAligner(), finalize: bool | 'RefineProtocol'=False, top_k: int | None=None) -> DockingResult
 tmol.dock.scoring_backend.ExactBackend.__init__(self, ligand_block: int, *, sidechain_blocks: Sequence[int]=(), metal_blocks: Sequence[int]=(), complete_block_types: PackedBlockTypes | None=None, kin_dtype: Optional[torch.dtype]=None, param_db: Optional[ParameterDatabase]=None, value_only_line_search: bool=False) -> None
@@ -550,15 +560,16 @@ tmol.score.EnergyTerm.setup_block_type(self, block_type: RefinedResidueType) -> 
 tmol.score.EnergyTerm.setup_packed_block_types(self, packed_block_types: PackedBlockTypes) -> None
 tmol.score.EnergyTerm.setup_poses(self, pose_stack: PoseStack) -> None
 tmol.score.EnergyTerm.takes_movable_blocks(self) -> bool
-tmol.score.ScoreFunction.__init__(self, param_db: ParameterDatabase | None=None, *, device: torch.device | None=None)
+tmol.score.ScoreFunction.__init__(self, param_db: ParameterDatabase | None=None, *, offload: bool | None=None, device: torch.device | None=None)
 tmol.score.ScoreFunction.all_score_types(self) -> list[Any]
 tmol.score.ScoreFunction.all_terms(self) -> list[Any]
 tmol.score.ScoreFunction.clone(self) -> Self
 tmol.score.ScoreFunction.configured_terms(self) -> list[ScoreTerm]
-[classmethod] tmol.score.ScoreFunction.from_sfxn_file(cls, path: str | os.PathLike[str], param_db: ParameterDatabase | None=None, *, device: torch.device | None=None) -> 'ScoreFunction'
+[classmethod] tmol.score.ScoreFunction.from_sfxn_file(cls, path: str | os.PathLike[str], param_db: ParameterDatabase | None=None, *, offload: bool | None=None, device: torch.device | None=None) -> 'ScoreFunction'
 [classmethod] tmol.score.ScoreFunction.get_sorted_terms(cls, term_list: Sequence[ScoreTerm]) -> tuple[list[ScoreTerm], list[Enum]]
 tmol.score.ScoreFunction.get_weight(self, score_type: Enum) -> SupportsFloat
 tmol.score.ScoreFunction.multi_body_terms(self) -> list[Any]
+[property] tmol.score.ScoreFunction.offload(self) -> bool | None
 tmol.score.ScoreFunction.one_body_terms(self) -> list[Any]
 [property] tmol.score.ScoreFunction.param_db(self) -> ParameterDatabase
 tmol.score.ScoreFunction.pre_work_initialization(self, pose_stack: PoseStack) -> None
@@ -577,7 +588,7 @@ tmol.score.ScoreFunction.update_term_membership(self, score_type: Any, weight: f
 tmol.score.ScoreFunction.weights_tensor(self) -> Tensor[torch.float32][:]
 [classmethod] tmol.score.ScoreTermFactory.create_term_for_score_type(cls, score_type: ScoreType, param_db: ParameterDatabase, *, device: torch.device | None=None) -> EnergyTerm
 [classmethod] tmol.score.ScoreTermFactory.factory_register(cls, creator: TermCreator) -> None
-tmol.score.beta2016_score_function(param_db: Optional[ParameterDatabase]=None, *, device: torch.device | None=None) -> 'ScoreFunction'
+tmol.score.beta2016_score_function(param_db: Optional[ParameterDatabase]=None, *, offload: bool | None=None, device: torch.device | None=None) -> 'ScoreFunction'
 tmol.score.calculate_fragment_interactions(pose_stack: PoseStack, partner_mask: Tensor[torch.bool][:, :], sfxn: ScoreFunction, *, mapping: SplitBlockMapping | _LegacyFragmentMapping | None=None, sum_terms: bool=False) -> FragmentInteractionScores
 tmol.score.create_mainchain_coordinate_constraints(pose_stack: PoseStack) -> PoseStack
 tmol.score.gridscore.GridScorer.__call__(self, coords: torch.Tensor) -> torch.Tensor
@@ -681,6 +692,13 @@ tmol_core.database.na_torsion.NaTorsionDatabase.__init__(global_parameters: Dict
 [classmethod] tmol_core.database.na_torsion.NaTorsionDatabase.from_file(cls, path: str | os.PathLike[str]) -> 'NaTorsionDatabase'
 tmol_core.database.ref.RefDatabase.__init__(weights: dict[str, float])
 [classmethod] tmol_core.database.ref.RefDatabase.from_file(cls, path: str | os.PathLike[str], generated: Iterable[str | os.PathLike[str]]=()) -> 'RefDatabase'
+tmol_core.dock.ExactLigandScorer.__call__(self, coords: Array) -> Array
+tmol_core.dock.ExactLigandScorer.__init__(self, pose_stack: PoseStack | HostPose, param_db: ParameterDatabase, *, n_placements: int=1, ligand_name3: str='LG1', host: Host | None=None, offload: bool | None=None) -> None
+tmol_core.dock.ExactLigandScorer.value_and_grad(self, coords: Array) -> tuple[Array, Array]
+tmol_core.dock.LigandTorsions.__call__(self, deltas: Array, *, placement: LigandAlignment | None=None) -> Array
+tmol_core.dock.LigandTorsions.__init__(self, pose_stack: PoseStack | HostPose, *, ligand_name3: str='LG1', names: str | Sequence[str] | None=None) -> None
+tmol_core.dock.LigandTorsions.project_gradients(self, coordinates: Array, gradients: Array) -> Array
+tmol_core.dock.LigandTorsions.sample_deltas(self, n_conformers: int, *, max_delta: float=math.pi, seed: int=0) -> Array
 tmol_core.io.build_context.PoseBuildContext.__init__(parameter_database: Any, packed_block_types: Any, *, canonical_ordering: Any=None, restype_set: Any=None, fragment_definitions: tuple[Any, ...]=(), ligand_names: dict[str, str]=_factory_default, cut_covalent_partners: frozenset[str]=frozenset())
 tmol_core.io.methyl_branches.MethylBranch.__init__(residue: str, packed_indices: tuple[int, int, int, int], desired_sign: int)
 tmol_core.io.methyl_branches.PreparedMethylBranchIndices.__init__(rows: Array, desired_sign: Array, n_heavy: int, *, _plan: tuple[MethylBranch, ...] | None=None, _mapping_ref: weakref.ReferenceType[Array] | None=None, _mapping_version: int | None=None, _packed_signature: tuple[int, ...] | None=None)

@@ -44,11 +44,6 @@ _put = jax.device_put
 _SRC_GEO, _TGT_GEO = _AnnotationLRU(capacity=16), _AnnotationLRU(capacity=4)
 
 
-def _inverse_indices(forest):
-    """Order parent, frame axes and DOF type for the inverse kinematics ABI."""
-    return tuple(forest[i] for i in (2, 3, 4, 5, 1))
-
-
 def _eager_inverse(coordinates, ids, indices):
     gathered = dlpack_gather_rows(coordinates.reshape(-1, 3), ids, leading_zero=True)
     out, scratch = _inverse_outputs(gathered)
@@ -73,7 +68,7 @@ class ConformerGeometry:
     def __init__(self, layout, device):
         self.total, self.device, f = layout.total, device, layout.forest
         # Omit the virtual root before device transfer.
-        payload = (f[0, 1:], f.T, _inverse_indices(f), (layout.nodes, layout.scans))
+        payload = (f[0, 1:], f.T, layout.inverse_indices, (layout.nodes, layout.scans))
         self.ids, self.forest, self.inverse_indices, fwd = _put(payload, device)
         self._fwd_plan, self._bwd_plan = (*fwd, layout.gens), None
         self._bwd_source = (f[2], layout.nodes, layout.scans, layout.gens)
@@ -326,12 +321,7 @@ def _assembly_plan(poses, task, samplers, options, identities, groups):
         return out
 
     origins = prepare_conformer_origins(shape, pose_of, block_of, choices)
-    first_type, occ = np.full(shape, -1, np.int32), origins.n_rots_for_block > 0
-    first_type[occ] = types[origins.rot_offset_for_block[occ]]
-    p_atom = np.repeat(origins.pose_for_rot, layout.n_atoms)
-    host = origins.host_indices(
-        groups=groups, first_rot_block_type=first_type, pose_ind_for_atom=p_atom
-    )
+    host = origins.layout_indices(types, layout.n_atoms, groups)
     fields = dict(
         **_put(host, dev),
         block_type_ind_for_rot=indices[0],

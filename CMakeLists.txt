@@ -522,17 +522,9 @@ if(TMOL_ENABLE_MPS)
   )
   target_compile_definitions(_C PRIVATE WITH_MPS)
 
-  tmol_embed_metal_shader(_C pack/compiled/annealer_mps_kernels kAnnealerMetalShaderSource)
+  tmol_common_metal_shaders(_C LINK)
   tmol_embed_metal_shader(_C pack/compiled/streaming_interaction_graph_mps_kernels kStreamingInteractionGraphMetalShaderSource)
-  tmol_embed_metal_shader(_C score/common/pose_total_reduce_mps_kernels kPoseTotalReduceMetalShaderSource)
-  tmol_embed_metal_shader(_C score/common/sphere_overlap_mps_kernels kSphereOverlapMetalShaderSource)
-  tmol_embed_metal_shader(_C score/common/atom_pair_mps_kernels kAtomPairMetalShaderSource)
-  tmol_embed_metal_shader(_C score/gridscore/potentials/grid_score_mps_kernels kGridScoreMetalShaderSource)
   tmol_embed_metal_shader(_C score/hbond/potentials/gen_hbond_bases_mps_kernels kHBondBasesMetalShaderSource)
-  tmol_embed_metal_shader(_C score/hbond/potentials/hbond_mps_kernels kHBondMetalShaderSource)
-  tmol_embed_metal_shader(_C score/ljlk/potentials/ljlk_elec_mps_kernels kLJLKElecMetalShaderSource)
-  tmol_embed_metal_shader(_C score/lk_ball/potentials/gen_pose_waters_mps_kernels kWaterGenMetalShaderSource)
-  tmol_embed_metal_shader(_C score/lk_ball/potentials/lk_ball_mps_kernels kLKBallMetalShaderSource)
 endif()
 
 # Register native operators through the stable dispatcher ABI.

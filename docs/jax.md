@@ -221,6 +221,34 @@ and `prepare_atom37_pose_builder` share the PyTorch defaults
 - `extended_pose_stack_from_sequences`, `mutate_residue`, `mutate_to_sequence`,
   and `pack_rotamers` share their task and topology policies with PyTorch.
 
+## Rigid receptor grids
+
+For a single complex, prepare the receptor once and score a batch of ligand
+coordinates shaped `[pose, atom, 3]`. Supply the ligand atom types and partial
+charges in coordinate order. The default ligand residue name is `LG1`.
+
+```python
+import jax
+from tmol_jax.score.gridscore import GridScorer, build_grid
+
+grids = build_grid(pose, ligand_atom_types, context.parameter_database)
+scorer = GridScorer(grids, ligand_atom_types, ligand_charges)
+energies, gradients = jax.jit(scorer.value_and_grad)(ligand_coords)
+```
+
+To search for placements, pass one ligand conformation or a batch of conformers
+and its heavy-atom indices to the [ligand aligner](workflows/ligand_docking.md#rigid-placement).
+Use [`tmol_jax.dock.LigandTorsions`](workflows/ligand_docking.md#sampling-ligand-torsions)
+to sample named ligand torsions or differentiate grid scores with respect to them.
+
+JAX builds the four receptor grids in float64 on CPU. CPU and CUDA scoring
+use float32 by default and support reverse differentiation through
+`scorer(ligand_coords)`. The grids cover Lennard-Jones attraction and
+repulsion, Lazaridis-Karplus solvation and electrostatics. Use
+[`ExactLigandScorer`](workflows/ligand_docking.md#exact-rescoring) to rerank
+a shortlist with the full beta2016 complex energy and compute ligand gradients.
+Live terms during grid search and genetic-algorithm docking require PyTorch.
+
 ## Shared PyTorch + JAX precompiled energy stores
 
 Open the store from the [PyTorch example](workflows/tensor_energy.md#score-a-batch)
@@ -248,12 +276,17 @@ Both frontends also accept the same `.bin` files via `EnergyTensorPlan.load`.
 
 | Feature | PyTorch (`tmol`) | JAX (`tmol_jax`) |
 | --- | --- | --- |
-| Whole-pose and batched scoring + gradients | Yes (CPU, CUDA, Metal offload) | Yes (CPU, CUDA; first-order JVP and reverse AD) |
+| Whole-pose and batched scoring + gradients | Yes (CPU, CUDA, Metal offload) | Yes (CPU, CUDA and Metal offload, first-order JVP and reverse AD) |
 | Block-pair scoring + gradients | Yes (CPU, CUDA; no Metal offload) | Yes (CPU, CUDA; reverse AD) |
 | Shared binary `EnergyTensorPlan` / `EnergyTensorStore` | Yes (default `float64`; `dtype=torch.float32` optional) | Yes (`float64` when x64 enabled, else `float32`) |
 | Side-chain packing (`pack_rotamers`) & `fast_relax` | `create_dunbrack_sampler_from_database(param_db, device=device)` | `DunbrackChiSampler.from_database(param_db)` |
 | Minimization (`run_cart_min`, `run_kin_min`) | Eager CPU; CUDA graphs by default on CUDA | CPU and CUDA (call the minimizer eagerly; the default Armijo loop is compiled internally) |
-| `PreparedOptHTask` & ligand docking (`tmol.dock`) | Yes | PyTorch only |
+| Rigid receptor grids and gradients | CPU, CUDA and Metal offload | CPU, CUDA and Metal offload, with grid construction on CPU |
+| [Repeated hydrogen packing](workflows/prepared_opth.md) | `tmol.pack.PreparedOptHTask` | `tmol_jax.pack.PreparedOptHTask` (eager) |
+| Rigid ligand placement (`LigandAligner.dock`) | Yes | Yes |
+| Ligand torsion sampling and gradients (`LigandTorsions`) | Yes | Yes |
+| Exact fixed-receptor rescoring (`ExactLigandScorer`) | Yes | Yes |
+| Genetic-algorithm docking (`run_docking`) | Yes | PyTorch only |
 
 ## Validation and known limits
 

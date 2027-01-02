@@ -194,3 +194,19 @@ def ubiquitin_interaction_graph():
 
     with data_path("pack", "1ubq_ig").open("rb") as stream:
         return pickle.load(stream)
+
+
+def ubiquitin_pair_entries(two, offsets):
+    """Sparse pair coordinates and values in the recorded rotamer order."""
+    import itertools
+    import numpy as np
+
+    entries, energies = [], []
+    for p, row in enumerate(offsets):
+        for i, j in itertools.combinations(range(len(row)), 2):
+            table = two.get(f"{i + 1}-{j + 1}")
+            if table is not None:
+                a, b = np.indices(table.shape, dtype=np.int32).reshape(2, -1)
+                entries.append((np.full_like(a, p), row[i] + a, row[j] + b))
+                energies.append(table.ravel())
+    return np.concatenate(entries, axis=1), np.concatenate(energies)

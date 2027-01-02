@@ -12,14 +12,13 @@ import jax.numpy as jnp
 import numpy as np
 
 from tmol_core.scoring.na_torsion_params import NA_SCALAR_ATTRIBUTE_FIELDS
+from tmol_core.scoring.plan import pose_arguments as _host_pose_arguments
 
 ABI_VERSION = 17
 _INSTALL_HELP = (
     "Reinstall tmol-jax for CPU, tmol-jax[cu12] for CUDA 12 or tmol-jax[cu13] "
     "for CUDA 13 with all TMol packages at the same version."
 )
-# Native DLPack code order matches ffi_dtypes in xla_bridge.hh.
-_NATIVE_DTYPES = ("float32", "float64", "int32", "int64", "int8", "uint8", "bool")
 
 
 @lru_cache(maxsize=1)
@@ -217,22 +216,9 @@ def precise_coordinate_energy(
 def pose_arguments(pose):
     """Flattened coordinate offsets and pose/block indices for native kernels."""
     pose = pose._snapshot_host_topology()
-    return pose._cached("native_pose_arguments", lambda: _pose_arguments(pose))
-
-
-def _pose_arguments(pose):
-    bti = np.asarray(pose.block_type_ind)
-    poses, blocks = bti.shape
-    first = np.where(
-        bti >= 0, np.arange(poses * blocks, dtype=np.int32).reshape(poses, blocks), -1
-    )
-    off = (
-        np.asarray(pose.block_coord_offset)
-        + np.arange(poses, dtype=np.int32)[:, None] * pose.coords.shape[1]
-    ).reshape(-1)
-    return jax.device_put(
-        (off, first, pose.block_type_ind, pose.inter_residue_connections),
-        device=pose.coords.device,
+    return pose._cached(
+        "native_pose_arguments",
+        lambda: jax.device_put(_host_pose_arguments(pose), device=pose.coords.device),
     )
 
 

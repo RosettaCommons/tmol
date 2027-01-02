@@ -30,6 +30,7 @@ enum PlanFlagBit : uint64_t {
   PLAN_HAS_OFFSET = 1ULL << 2,
   PLAN_HAS_ATOM_PATHS = 1ULL << 3,
   PLAN_HAS_DOWNSTREAM = 1ULL << 4,
+  PLAN_ALLOW_METAL = 1ULL << 5,
 };
 
 // Canonical weight vector layout (length 26):

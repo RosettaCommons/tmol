@@ -16,11 +16,10 @@
   <a href="https://github.com/RosettaCommons/tmol/blob/master/LICENSE"><img src="https://img.shields.io/badge/license-BSD--3--Clause-blue.svg" alt="License"></a>
 </p>
 
-TMol provides all-atom scoring, packing, minimization, and FastRelax in PyTorch
-and JAX, plus ligand docking in PyTorch. Both frontends support batches of
-proteins, nucleic acids, ligands, and complexes on CPU or CUDA, with gradients
-through coordinate scoring. On Apple silicon, the PyTorch frontend can offload
-work to Metal.
+TMol provides all-atom scoring, packing, minimization, FastRelax and ligand
+placement in PyTorch and JAX. Both frontends support batches of
+proteins, nucleic acids, ligands and complexes on CPU or CUDA, with gradients
+through coordinate scoring. PyTorch also supports genetic-algorithm docking.
 
 [Paper](https://arxiv.org/abs/2611.21857) ·
 [Documentation](https://rosettacommons.github.io/tmol/) ·
@@ -41,6 +40,9 @@ Use `pip install` or `uv pip install` in a fresh Python 3.12–3.14 environment.
 - `pip install tmol` installs the **PyTorch backend only**.
 - `pip install tmol-core` provides [host preparation](https://rosettacommons.github.io/tmol/latest/shared_core.html#using-the-core-without-a-frontend)
   without PyTorch or JAX.
+- `pip install tmol-core tmol-native` adds CPU scoring, [repacking and Cartesian relaxation](https://rosettacommons.github.io/tmol/latest/workflows/packing.html#native-side-chain-sampling-and-rotamers-from-numpy)
+  without either frontend. The [standalone C++ and CUDA example](https://rosettacommons.github.io/tmol/latest/user_guide/development.html#standalone-whole-pose-pilot)
+  uses a private interface and requires matching source revisions.
 
 For PyTorch on NVIDIA GPUs, install [CUDA-enabled PyTorch](https://pytorch.org/get-started/locally/)
 first. Match `torch.version.cuda` with `pip install "tmol[cu12]"` or
@@ -83,6 +85,10 @@ score = sfxn.render_whole_pose_scoring_module(pose)
 print(score(pose.coords))
 ```
 
+On Apple silicon with macOS 15 or newer, both frontends can accelerate
+eligible CPU workloads with Metal while keeping arrays on the CPU. Use
+`tmol.beta2016_score_function(device="cpu", offload=False)` for strict CPU execution.
+
 In 1.3, `energies, gradients = tmol.score_and_grad(score, pose.coords)`
 works with either import. Reuse the scorer when only coordinates change.
 Render a new one after packing or changing atom layout. See the
@@ -99,7 +105,8 @@ for scoring model predictions.
 | Heavy-atom scoring & ML dataset training (PyTorch + JAX) | `EnergyTensorPlan` / `EnergyTensorStore` | [Fixed-topology energy batches](https://rosettacommons.github.io/tmol/latest/workflows/tensor_energy.html) |
 | Repeated OptH on a live `PoseStack` | `PreparedOptHTask` + `pack_rotamers` | [Reusing OptH preparation](https://rosettacommons.github.io/tmol/latest/workflows/prepared_opth.html) |
 | Side-chain packing, minimization, and FastRelax | `pack_rotamers`, `run_cart_min`, `run_kin_min`, `fast_relax` | [Packing](https://rosettacommons.github.io/tmol/latest/workflows/packing.html) · [Optimization](https://rosettacommons.github.io/tmol/latest/user_guide/optimization.html) |
-| Ligand docking (rigid or flexible pocket, PyTorch) | `GridBackend` + `run_docking` | [Ligand docking](https://rosettacommons.github.io/tmol/latest/workflows/ligand_docking.html) |
+| Ligand placement and torsion sampling (PyTorch, JAX or NumPy) | `LigandAligner.dock`, `LigandTorsions` | [Rigid placement](https://rosettacommons.github.io/tmol/latest/workflows/ligand_docking.html#rigid-placement) · [Torsions](https://rosettacommons.github.io/tmol/latest/workflows/ligand_docking.html#sampling-ligand-torsions) |
+| Genetic-algorithm docking (PyTorch) | `GridBackend` + `run_docking` | [Ligand docking](https://rosettacommons.github.io/tmol/latest/workflows/ligand_docking.html) |
 | Torch-free JAX or dual-install switching | `import tmol_jax as tmol` / `with tmol.use_backend("jax"):` | [JAX frontend](https://rosettacommons.github.io/tmol/latest/jax.html) |
 | C++ or CUDA execution on prepared inputs | Private native API, built from the same revision | [Standalone example](https://rosettacommons.github.io/tmol/latest/user_guide/development.html#standalone-whole-pose-pilot) |
 

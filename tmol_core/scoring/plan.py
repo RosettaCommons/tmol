@@ -1,6 +1,7 @@
 """Common scoring arguments, native plan layout and weight order."""
 
 from operator import attrgetter
+import sys
 from typing import Any, NamedTuple
 
 from tmol_core.scoring.channels import (
@@ -32,6 +33,8 @@ PLAN_HAS_REF = 1 << 1
 PLAN_HAS_OFFSET = 1 << 2
 PLAN_HAS_ATOM_PATHS = 1 << 3
 PLAN_HAS_DOWNSTREAM = 1 << 4
+# Execution policy only. This bit consumes no additional operands.
+PLAN_ALLOW_METAL = 1 << 5
 
 PLAN_FLAG_ORDER = (
     PLAN_HAS_MOVABLE,
@@ -40,6 +43,15 @@ PLAN_FLAG_ORDER = (
     PLAN_HAS_ATOM_PATHS,
     PLAN_HAS_DOWNSTREAM,
 )
+
+
+def use_native_metal(offload: bool | None, block_shape) -> bool:
+    """Reserve automatic native offload for large CPU batches on macOS."""
+    if sys.platform != "darwin" or offload is False:
+        return False
+    # Avoid paying the GPU launch and copy costs on short, single-pose work.
+    poses, blocks = block_shape
+    return offload is True or (poses >= 8 and poses * blocks >= 512)
 
 
 # Native WholePosePlan ABI layout matching tmol/kernels/plan_nonbonded.hh:
@@ -63,10 +75,51 @@ class PairTopology(NamedTuple):
 rotamer_head = attrgetter(
     "coord_offset_for_rot", "rot_offset_for_block", "first_rot_block_type"
 )
+_ROT_BASE = ("coord_offset_for_rot", "block_ind_for_rot", "pose_for_rot")
+_ROT_TAIL = ("first_rot_block_type", "rot_offset_for_block")
+radial_rotamer_inputs = attrgetter(*_ROT_BASE, "block_type_ind_for_rot", *_ROT_TAIL)
+water_inputs = attrgetter(_ROT_BASE[0], _ROT_BASE[2], _ROT_BASE[1], *_ROT_TAIL)
 
 
 def rotamer_indices(view):
     return (*rotamer_head(view), view.block_ind_for_rot, view.pose_for_rot)
+
+
+def pose_arguments(pose):
+    """Flatten host offsets while preserving the original type and connection arrays."""
+    import numpy as np
+
+    bti = np.asarray(pose.block_type_ind)
+    poses, blocks = bti.shape
+    width = pose.coords.shape[1]
+    if max(bti.size, poses * width) > np.iinfo(np.int32).max:
+        raise ValueError("native pose indices exceed int32")
+    first = np.arange(bti.size, dtype=np.int32).reshape(poses, blocks)
+    first[bti < 0] = -1
+    offsets = (
+        np.asarray(pose.block_coord_offset)
+        + np.arange(poses, dtype=np.int32)[:, None] * width
+    )
+    return offsets.ravel(), first, pose.block_type_ind, pose.inter_residue_connections
+
+
+def fixed_pair_topology(args, pbt, near, sep, *, spatial=True):
+    """Assign one rotamer per block to the common whole-pose pair layout."""
+    import numpy as np
+
+    if spatial:
+        validate_native_connections(pbt)
+    poses, blocks = args[2].shape
+    bids = np.tile(np.arange(blocks, dtype=np.int32), poses)
+    pids = np.repeat(np.arange(poses, dtype=np.int32), blocks)
+    return PairTopology(*args, bids, pids, near, sep, pbt.n_atoms)
+
+
+def validate_native_connections(pbt):
+    if pbt.max_n_conn > 12:
+        raise NotImplementedError(
+            "native nonbonded scoring supports at most 12 ports per residue"
+        )
 
 
 def pose_score_inputs(pose):

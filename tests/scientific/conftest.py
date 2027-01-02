@@ -76,6 +76,16 @@ def default_database(api):
     return api.ParameterDatabase.get_default()
 
 
+@pytest.fixture(scope="module")
+def host():
+    from tmol_core._native import Host
+
+    path = os.getenv("TMOL_PLAN_CPU_LIBRARY")
+    if not path:
+        pytest.importorskip("tmol_native")
+    return Host(path)
+
+
 @pytest.fixture
 def device(backend):
     return backend.device

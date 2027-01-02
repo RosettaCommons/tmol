@@ -15,9 +15,9 @@ from tmol_core.runtime import (
     register_pytree_hook,
 )
 from tmol_jax._ffi import resolve_device as _jax_resolve_device
-from tmol_jax.score._native import _NATIVE_DTYPES
+from tmol_core._native import NATIVE_DTYPES
 
-_JAX_DTYPES = {name: getattr(jnp, name) for name in _NATIVE_DTYPES}
+_JAX_DTYPES = {name: getattr(jnp, name) for name in NATIVE_DTYPES}
 
 
 class JaxBackend(Backend):

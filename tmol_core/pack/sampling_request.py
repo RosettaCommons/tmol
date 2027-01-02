@@ -3,7 +3,56 @@
 from dataclasses import dataclass
 import numpy as np
 
+from tmol_core.array import check_int32
 from tmol_core.chemical.atom_resolution import resolve_uaids, torsion_atom_indices
+from tmol_core.scoring.dunbrack import DUNBRACK_SAMPLING_TABLE_ARGUMENTS
+
+_INT64_TABLES = frozenset(
+    f"{table}_table_{field}"
+    for table in ("rotprob", "rotmean", "semirot")
+    for field in ("sizes", "strides")
+) | {"n_rotamers_for_tableset", "sorted_rotamer_2_rotamer"}
+
+
+def sampling_array(value, dtype, wide=False):
+    value = np.asarray(value)
+    if value.dtype.kind == "f":
+        return value.astype(dtype, copy=False)
+    if value.dtype.kind == "b":
+        return value
+    if value.dtype.kind not in "iu":
+        raise TypeError("sampling indices must be integers")
+    return (
+        value.astype(np.int64, copy=False)
+        if wide
+        else check_int32(value, "sampling indices exceed int32")
+    )
+
+
+def sampling_table_arrays(tables, dtype):
+    """Keep the native table order and 64-bit index widths on every host."""
+    db = tables.sampling_db
+    arrays = tuple(
+        np.ascontiguousarray(sampling_array(db[n], dtype, n in _INT64_TABLES))
+        for n in DUNBRACK_SAMPLING_TABLE_ARGUMENTS
+    )
+    for v in arrays:
+        v.setflags(write=False)
+    return arrays
+
+
+def sampling_output_rows(metadata, request, counts, identities):
+    """Map library rows to the full task, including unsampled choices."""
+    sel = request.bbt_to_gbt
+    result = np.zeros(request.n_gbt, np.int32)
+    result[sel] = counts
+    owners = sel[identities].astype(np.int32, copy=False)
+    types = request.block_type_ind_for_bbt[identities]
+    return (
+        result,
+        owners,
+        metadata.chi_defining_atom[types].astype(np.int32, copy=False),
+    )
 
 
 @dataclass(frozen=True)

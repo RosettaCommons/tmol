@@ -29,12 +29,16 @@ from tmol_core.kinematics.torsion_updates import (  # noqa: F401
     require_bonded_node,
     set_named_torsions,
 )
+from tmol_core._host_ops import HostCall
 from tmol_jax._host import invoke
 from tmol_jax.types import pytree_dataclass
 from ._native import forward_coordinates, inverse_coordinates
 
 _OPERATIONS = dict(
-    get_children=2, create_minimizer_map=8, assemble_pose=10, inverse_kinematics=11
+    get_children=HostCall.GET_CHILDREN,
+    create_minimizer_map=HostCall.CREATE_MINIMIZER_MAP,
+    assemble_pose=HostCall.ASSEMBLE_POSE,
+    inverse_kinematics=HostCall.INVERSE_KINEMATICS,
 )
 _STENCIL_FIELDS = tuple(
     "jump_atom parents dof_type n_gens scan_path_seg_that_builds_output_conn "

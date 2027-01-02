@@ -12,13 +12,15 @@ struct StageExecutor {
 };
 
 struct NaRotamerTopologyStage;
+struct HBondBaseIndicesStage;
 enum class StructureOp {
   Leaf,
   Histidine,
   Hydrogen,
   Hydrogen64,
   NaTopology,
-  NaTopology64
+  NaTopology64,
+  HBondBases
 };
 
 enum class PackingOp { Dofs, Assign, Rows, Correct, Inverse };
@@ -50,6 +52,8 @@ __attribute__((visibility("default"))) PackingEntry tmol_cpu_packing_v1;
 __attribute__((visibility("default"))) PackingEntry tmol_cuda_packing_v1;
 __attribute__((visibility("default"))) StructureEntry tmol_cpu_structure_v1;
 __attribute__((visibility("default"))) StructureEntry tmol_cuda_structure_v1;
+__attribute__((visibility("default"))) int tmol_cpu_rotamer_radial_v1(
+    StageExecutor, const StageCtx*, double, char*, size_t);
 __attribute__((visibility("default"))) ScanEntry tmol_cpu_scan_v1;
 __attribute__((visibility("default"))) ScanEntry tmol_cuda_scan_v1;
 }
@@ -84,6 +88,7 @@ template <typename Stage>
 inline constexpr bool structure_stage =
     std::is_same_v<Stage, LeafAtomStage>
     || std::is_same_v<Stage, HistidineStage>
+    || std::is_same_v<Stage, HBondBaseIndicesStage>
     || std::is_same_v<Stage, NaRotamerTopologyStage>
     || std::is_same_v<Stage, HydrogenStage>;
 
@@ -94,8 +99,9 @@ inline void run_structure(const StageCtx& ctx) {
     constexpr auto entry =
         D == Device::CPU ? tmol_cpu_structure_v1 : tmol_cuda_structure_v1;
     constexpr auto kind =
-        std::is_same_v<Stage, LeafAtomStage>    ? StructureOp::Leaf
-        : std::is_same_v<Stage, HistidineStage> ? StructureOp::Histidine
+        std::is_same_v<Stage, LeafAtomStage>           ? StructureOp::Leaf
+        : std::is_same_v<Stage, HistidineStage>        ? StructureOp::Histidine
+        : std::is_same_v<Stage, HBondBaseIndicesStage> ? StructureOp::HBondBases
         : std::is_same_v<Stage, NaRotamerTopologyStage>
             ? (std::is_same_v<Index, int64_t> ? StructureOp::NaTopology64
                                               : StructureOp::NaTopology)

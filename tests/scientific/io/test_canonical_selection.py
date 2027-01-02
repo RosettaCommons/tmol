@@ -275,7 +275,7 @@ def _closures(backend, polymer, explicit=None, search=True):
             search,
         )
 
-    from tmol_jax.io._completion import _cyclic_closures
+    from tmol_core.io.canonical_build import _cyclic_closures
 
     fields = dict(cyclic_bonds=explicit, find_additional_cyclic_closures=search)
     return _cyclic_closures(fields, types, chains, coords, ports)

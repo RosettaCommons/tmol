@@ -52,7 +52,7 @@ struct pose_total_reduce {
     int const n_workgroups = n_terms * n_poses;
     if (D == tmol::Device::MPS) {
       tmol::score::common::mps_launch_if<D>(
-          TMOL_MPS_SOURCE(kPoseTotalReduceMetalShaderSource),
+          TMOL_MPS_SOURCE(tmol_cpu_reduce_shader_v1),
           "pose_total_reduce_f32",
           ctx,
           n_workgroups,

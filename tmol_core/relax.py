@@ -97,21 +97,17 @@ def _normalize_schedule(
     return out
 
 
-def _prepare_relax_schedule(sfxn, execution, schedule, num_repeats, ramp_constraints):
+def _validate_repeats(num_repeats):
     if (
         isinstance(num_repeats, bool)
         or not isinstance(num_repeats, numbers.Integral)
         or num_repeats < 0
     ):
         raise ValueError(f"num_repeats must be a non-negative int, got {num_repeats!r}")
+
+
+def _relax_steps(schedule, use_constraints, ramp_constraints):
     sched = DEFAULT_RELAX_SCHEDULE if schedule is None else schedule
-    st = sfxn._score_type
-    if (rw := getattr(execution, "read_initial_weights", None)) is not None:
-        cst, rep = rw(sfxn)
-    else:
-        cst = float(sfxn.get_weight(st.constraint))
-        rep = float(sfxn.get_weight(st.fa_ljrep))
-    use_constraints = cst != 0
     if not use_constraints and ramp_constraints:
         print(
             "Warning: ramp_constraints is True but sfxn's 'constraint' weight is 0; no constraints will be used."
@@ -125,7 +121,35 @@ def _prepare_relax_schedule(sfxn, execution, schedule, num_repeats, ramp_constra
             f"Final schedule step has fa_rep min fraction {steps[-1][1]:.4f}, not 1.0!",
             stacklevel=3,
         )
-    return steps, cst, rep
+    return steps
+
+
+def _prepare_relax_schedule(sfxn, execution, schedule, num_repeats, ramp_constraints):
+    _validate_repeats(num_repeats)
+    st = sfxn._score_type
+    if (rw := getattr(execution, "read_initial_weights", None)) is not None:
+        cst, rep = rw(sfxn)
+    else:
+        cst = float(sfxn.get_weight(st.constraint))
+        rep = float(sfxn.get_weight(st.fa_ljrep))
+    return _relax_steps(schedule, cst != 0, ramp_constraints), cst, rep
+
+
+def _run_relax_cycles(initial, score, steps, repeats, stage, accept, restart=None):
+    """Run each ramp from the previous winner and compare at full weights."""
+    best = current = initial
+    for rep in range(repeats):
+        for i, step in enumerate(steps):
+            current = stage(current, *step, i + 1 == len(steps))
+        best, score = accept(best, score, current)
+        current = best
+        if restart is not None and rep + 1 < repeats:
+            current = restart(best)
+    return current
+
+
+def _improved_score(isfinite, candidate, best):
+    return isfinite(candidate) & (~isfinite(best) | (candidate < best))
 
 
 def _make_task(pose, palette, operations):
@@ -163,7 +187,7 @@ def fast_relax(
     if ops is None:
         ops = [default_relax_task_operation(pose_stack, sfxn)]
 
-    best_ps = ps = pose_stack.clone_sharing_topology()
+    best_ps = pose_stack.clone_sharing_topology()
     scorer_refs = None if rel else PoseTopologySignature.from_pose(best_ps)
     scorer = sfxn.render_whole_pose_scoring_module(best_ps)
     best_score = scorer(best_ps.coords)
@@ -175,7 +199,7 @@ def fast_relax(
     stage_sfxn._retain_zero_weight_terms = True
     if (init_w := getattr(execution, "init_stage_weights", None)) is not None:
         init_w(stage_sfxn, cst_start, rep_start)
-    c_task = c_refs = None
+    c_task = c_refs = cand_score = None
     score_min = getattr(execution, "score_with_minimizer", None)
 
     def capture_score(p):
@@ -184,47 +208,57 @@ def fast_relax(
             sfxn, stage_sfxn, minimizer, p, release_between_stages=rel
         )
 
-    for rep in range(num_repeats):
-        cand_score = None
+    def stage(ps, pf, mf, cf, rtol, last):
+        nonlocal c_refs, c_task
         def_step = relax_pack_min_step is _DEFAULT_RELAX_PACK_MIN_STEP
         def_acc = accept_best is _DEFAULT_ACCEPT_BEST
-        for idx, (pf, mf, cf, rtol) in enumerate(steps):
-            extra: dict[str, Any] = {}
-            if def_step and can_cache:
-                if c_refs is None or not c_refs.matches(ps, check_values=False):
-                    c_task = _make_task(ps, palette, ops)
-                    c_refs = PoseTopologySignature.from_pose(ps)
-                extra["task"] = c_task
-            if def_step and def_acc and idx + 1 == len(steps) and score_min is not None:
-                extra["on_minimized"] = capture_score
-            ps = relax_pack_min_step(
-                execution=execution,
-                pose_stack=ps,
-                sfxn=stage_sfxn,
-                packer_palette=palette,
-                fa_rep_pack_weight=pf * rep_start,
-                fa_rep_min_weight=mf * rep_start,
-                cst_weight=cf * cst_start,
-                task_operations=ops,
-                minimizer=minimizer,
-                min_rtol=rtol,
-                verbose=verbose,
-                release_between_stages=rel,
-                **extra,
-            )
+        extra: dict[str, Any] = {}
+        if def_step and can_cache:
+            if c_refs is None or not c_refs.matches(ps, check_values=False):
+                c_task = _make_task(ps, palette, ops)
+                c_refs = PoseTopologySignature.from_pose(ps)
+            extra["task"] = c_task
+        if def_step and def_acc and last and score_min is not None:
+            extra["on_minimized"] = capture_score
+        return relax_pack_min_step(
+            execution=execution,
+            pose_stack=ps,
+            sfxn=stage_sfxn,
+            packer_palette=palette,
+            fa_rep_pack_weight=pf * rep_start,
+            fa_rep_min_weight=mf * rep_start,
+            cst_weight=cf * cst_start,
+            task_operations=ops,
+            minimizer=minimizer,
+            min_rtol=rtol,
+            verbose=verbose,
+            release_between_stages=rel,
+            **extra,
+        )
+
+    def accept(best, score, ps):
+        nonlocal cand_score
         acc: dict[str, Any] = {}
-        if def_acc:
+        if accept_best is _DEFAULT_ACCEPT_BEST:
             if cand_score is not None:
                 acc["candidate_score"] = cand_score
             elif scorer_refs is not None and scorer_refs.matches(ps, check_values=True):
                 acc["scorer"] = scorer
-        best_ps, best_score = accept_best(sfxn, best_ps, best_score, ps, verbose, **acc)
-        del acc
         cand_score = None
-        ps = best_ps
-        if rep + 1 < num_repeats and be.is_mutable:
-            ps = best_ps.replace(coords=be.clone(be.detach(best_ps.coords)))
-    return ps
+        return accept_best(sfxn, best, score, ps, verbose, **acc)
+
+    def restart(best):
+        return best.replace(coords=be.clone(be.detach(best.coords)))
+
+    return _run_relax_cycles(
+        best_ps,
+        best_score,
+        steps,
+        num_repeats,
+        stage,
+        accept,
+        restart if be.is_mutable else None,
+    )
 
 
 def relax_pack_min_step(
@@ -302,9 +336,7 @@ def accept_best(
         fn = sfxn.render_whole_pose_scoring_module(cand) if scorer is None else scorer
         c_score = fn(cand.coords)
     be = backend_for_pose(best)
-    better = be.isfinite(c_score) & (
-        ~be.isfinite(best_pose_score) | (c_score < best_pose_score)
-    )
+    better = _improved_score(be.isfinite, c_score, best_pose_score)
     if (
         not verbose
         and all(getattr(best, k) is getattr(cand, k) for k in _SAME_TOPO_FIELDS)

@@ -105,7 +105,7 @@ TMOL_HOST_DEVICE_FUNC void solve_line_strided(
 
 #ifdef __CUDACC__
 
-__global__ void bspline_strided_axis_kernel(
+static __global__ void bspline_strided_axis_kernel(
     double* __restrict__ data, int64_t n, int64_t stride, int64_t lines) {
   int64_t const step = static_cast<int64_t>(gridDim.x) * blockDim.x;
   for (int64_t line =
@@ -247,7 +247,6 @@ void BSplinePrefilterDispatch<DeviceOps, D>::prefilter_3d_inplace(
 
 #ifdef __CUDACC__
   if constexpr (D == tmol::Device::CUDA) {
-    auto stream_scope = DeviceOps<tmol::Device::CUDA>::torch_stream();
     cudaStream_t stream = tmol::kernels::detail::tu_cuda_stream();
     constexpr int64_t kMaxGridX = 1LL << 20;
     auto capped_blocks = [](int64_t lines, int64_t per_block) -> int {

@@ -25,7 +25,14 @@ def parse_args():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "backend",
-        choices=("torch-cpu", "torch-mps", "torch-cuda", "jax-cpu", "jax-cuda"),
+        choices=(
+            "torch-cpu",
+            "torch-mps",
+            "torch-cuda",
+            "jax-cpu",
+            "jax-mps",
+            "jax-cuda",
+        ),
     )
     parser.add_argument(
         "--pdb", type=Path, default=Path("tmol/tests/data/pdb/1ubq.pdb")
@@ -75,7 +82,16 @@ def check_result(mode, result, expected, batch, host):
 def render_scorer(sfxn, platform, structure):
     scorer = sfxn.render_whole_pose_scoring_module(structure)
     if platform == "mps" and not hasattr(scorer, "gpu"):
-        raise RuntimeError("Metal offload is unavailable")
+        # Native Metal keeps the frontend and all public arrays on CPU.
+        from tmol_core._native import library
+
+        count = library().tmol_plan_metal_submissions
+        before = count()
+        result = scorer(structure.coords)
+        if hasattr(result, "block_until_ready"):
+            result.block_until_ready()
+        if count() == before:
+            raise RuntimeError("Metal offload was requested but no commands were sent")
     return scorer
 
 
@@ -120,7 +136,6 @@ def main():
         import tmol as api
 
         torch.manual_seed(1234)
-        os.environ["TMOL_MPS_OFFLOAD"] = "1" if platform == "mps" else "0"
         device = (
             torch.device("cuda", torch.cuda.current_device())
             if cuda
@@ -155,7 +170,8 @@ def main():
 
     read = partial(api.pose_stack_from_file, device=device, optimize_hydrogens=False)
     pose = read(args.pdb)
-    sfxn = api.beta2016_score_function(device=device)
+    os.environ["TMOL_MPS_OFFLOAD"] = "1" if platform == "mps" else "0"
+    sfxn = api.beta2016_score_function(device=device, offload=platform == "mps")
     render = partial(render_scorer, sfxn, platform)
     if args.relaxed:
         compare_relaxed(pose, args.relaxed, read, render, host)

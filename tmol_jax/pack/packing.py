@@ -6,6 +6,7 @@ import ctypes
 from dataclasses import dataclass
 from functools import partial
 import os
+import sys
 import time
 
 import jax
@@ -14,6 +15,9 @@ import numpy as np
 
 from tmol_core.pack.annealing import (
     DEFAULT_ANNEAL_TRAJECTORIES,
+    cpu_seed_stream,
+    next_cpu_seed,
+    search_seed as _seed_value,
     validate_anneal_trajectories,
 )
 from tmol_core.pack.pose_imposition import (
@@ -32,6 +36,7 @@ from tmol_jax._compilation import jit_without_autotuning
 from tmol_jax._dlpack import dlpack_anneal, dlpack_gather_rows, dlpack_scatter_rows
 from tmol_jax._ffi import encode_i64, read_i64, resolve_device, validate_positive_int32
 from tmol_jax.score._native import cfunc
+from ._prepared_opth import PreparedOptHTask
 from .graph import (
     _annealing_arguments,
     build_interaction_graph,
@@ -74,9 +79,10 @@ def cuda_memory_info(device):
 
 
 def cuda_phase_seeds(seed, call):
+    from tmol_core._host_ops import HostCall
     from tmol_jax._host import invoke
 
-    (values,) = invoke(17, np.uint64(seed).view(np.int64), call)
+    (values,) = invoke(HostCall.PHASE_SEEDS, np.uint64(seed).view(np.int64), call)
     return values.view(np.uint8).reshape(3, 8)
 
 
@@ -127,19 +133,32 @@ def _run_anneal(arguments, seed_arg, chunk_size, platform, label, n_traj, **kw):
     )
 
 
-def _anneal_cpu_assignments(arguments, chunk_size, rng, trajectories):
-    w0, w1 = rng.randint(0, 1 << 32, 2, dtype=np.uint64)
-    seed = (int(w0) << 32) | int(w1)
+def _anneal_cpu_assignments(arguments, chunk_size, rng, trajectories, *, offload=False):
     return anneal_cpu(
-        *arguments, chunk_size=chunk_size, seed=seed, n_trajectories=trajectories
+        *arguments,
+        chunk_size=chunk_size,
+        seed=next_cpu_seed(rng),
+        n_trajectories=trajectories,
+        offload=offload,
     )[1]
 
 
 def anneal_cpu(
-    *arguments, chunk_size, seed, n_trajectories=DEFAULT_ANNEAL_TRAJECTORIES
+    *arguments,
+    chunk_size,
+    seed,
+    n_trajectories=DEFAULT_ANNEAL_TRAJECTORIES,
+    offload=False,
 ):
     return _run_anneal(
-        arguments, seed, chunk_size, "cpu", "CPU", n_trajectories, max_rotamers=0
+        arguments,
+        seed,
+        chunk_size,
+        "cpu",
+        "CPU",
+        n_trajectories,
+        max_rotamers=0,
+        allow_metal=offload and sys.platform == "darwin",
     )
 
 
@@ -279,14 +298,8 @@ def impose_top_rotamer_assignments(pose, rotamers, graph, assignments):
     ).apply(rotamers.coords)
 
 
-def _seed_value(seed):
-    if not isinstance(seed, (int, np.integer)) or not -(1 << 63) <= int(seed) < 1 << 64:
-        raise ValueError("search seed must be an integer in [-2**63, 2**64)")
-    return int(seed) & ((1 << 64) - 1)
-
-
 def _new_seed_stream(device, seed):
-    return np.random.RandomState(seed & 0xFFFFFFFF) if device.platform == "cpu" else [0]
+    return cpu_seed_stream(seed) if device.platform == "cpu" else [0]
 
 
 def pack_rotamers(
@@ -341,15 +354,26 @@ def _pack_rotamers(
         raise TypeError("anneal_device must be a JAX device or a device string")
     if device.platform not in ("cpu", "gpu"):
         raise ValueError(dev_err)
+    if (
+        pose_stack.device.platform == "cpu"
+        and sfxn.offload is False
+        and device.platform != "cpu"
+    ):
+        raise ValueError("a non-CPU anneal_device conflicts with offload=False")
     if seed_state is None:
         seed_state = _new_seed_stream(device, seed)
-    task._validate_pose(pose_stack)
+    prep = task if isinstance(task, PreparedOptHTask) else None
+    if prep is not None:
+        task = prep.bind(pose_stack)
+    else:
+        task._validate_pose(pose_stack)
     if pose_stack.n_poses > (limit := packing_pose_chunk_size(pose_stack)):
+        base = prep._unprepared_task if prep is not None else task
         chunks = [
             _pack_rotamers(
-                pose, sfxn, ctask, seed, chunk_size, device, seed_state, n_traj
+                pose, sfxn, ctask, seed, chunk_size, anneal_device, seed_state, n_traj
             )
-            for pose, ctask in packing_chunks(pose_stack, task, limit)
+            for pose, ctask in packing_chunks(pose_stack, base, limit)
         ]
         return PoseStackBuilder.from_poses(chunks, device=pose_stack.device)
     kind = "cuda" if pose_stack.device.platform == "gpu" else pose_stack.device.platform
@@ -374,7 +398,15 @@ def _pack_rotamers(
     if device != pose.device:
         arguments = jax.device_put(arguments, device)
     if device.platform == "cpu":
-        assignments = _anneal_cpu_assignments(arguments, chunk_size, seed_state, n_traj)
+        # A different proposal stream can change the best assignment for
+        # the same seed. Preserve the existing CPU schedule unless requested.
+        assignments = _anneal_cpu_assignments(
+            arguments,
+            chunk_size,
+            seed_state,
+            n_traj,
+            offload=sfxn.offload is True and anneal_device is None,
+        )
     else:
         seeds = cuda_phase_seeds(seed, seed_state[0])
         seed_state[0] += 1

@@ -147,6 +147,7 @@ class _SparseScore(NamedTuple):
     uses_waters: bool = False
     precise_gradient: bool = False
     always_gradient: bool = False
+    allow_metal: bool = False
 
     @classmethod
     def fused(cls, params, weights, reach, gpu):
@@ -187,7 +188,7 @@ class _SparseScore(NamedTuple):
                 scr = () if ws is None else (_nat._workspace_spec(ws[0]),)
                 op, extra = 0, (indices,)
         ops = (coords, *_nat.cast_float_params(self.parameters, coords.dtype), *extra)
-        attrs = _ffi_attrs(op, reach=float(self.reach))
+        attrs = _ffi_attrs(op, reach=float(self.reach), width=int(self.allow_metal))
         return _call(t, ops, _S(shp, coords.dtype), scratch=scr, attrs=attrs)
 
 
@@ -501,6 +502,12 @@ class RotamerScorer:
                 mov = (movable_blocks,) if has_m else ()
                 args = (pose, rotamers, term, fixed_pose, fused, w_fused, mov, bcands)
                 ev, st, bcands = _prepare_rotamer_term(*args)
+                if (
+                    w_fused is not None
+                    and score_function.offload is True
+                    and pose.device.platform == "cpu"
+                ):
+                    st = st._replace(allow_metal=True)
                 if st is not None:
                     entries.append((prov, w, ev, st))
         self.entries, self._reaches = _bind_entries(entries, shared)

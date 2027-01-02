@@ -16,9 +16,8 @@
 
 #include <tmol/score/common/counting.hh>
 #include <tmol/score/common/device_operations.hh>
-#include <tmol/score/gridscore/potentials/bspline_prefilter.hh>
 #include <tmol/score/gridscore/potentials/grid_build.hh>
-#include <tmol/score/gridscore/potentials/grid_interp_pose_score.hh>
+#include <tmol/backends/torch/grid.hh>
 #include <tmol/score/gridscore/potentials/grid_score.hh>
 #include <tmol/score/gridscore/potentials/live_hbond.hh>
 #include <tmol/score/gridscore/potentials/live_lk_ball.hh>
@@ -30,8 +29,6 @@ namespace tmol::score::gridscore::potentials {
 
 using tmol::native::ScalarType;
 using tmol::native::Tensor;
-using tmol::score::elec::potentials::ElecGlobalParams;
-using tmol::score::ljlk::potentials::LJGlobalParams;
 
 ContextManager interpolation_context;
 
@@ -251,14 +248,6 @@ struct GridViews {
       Storage,
       has_scales,
       G>;
-  using Interp = GridInterpDispatch<
-      common::DeviceOperations,
-      Dev,
-      Real,
-      int64_t,
-      Storage,
-      has_scales>;
-
   struct Arg {
     NamedTensor x;
     template <class T, size_t R, tmol::PtrTag P>
@@ -294,18 +283,13 @@ struct GridViews {
   }
 };
 
-template <bool AllowMetal = false, class Fn>
+template <class Fn>
 void dispatch_grid(
     Tensor const& c, Tensor const& g, bool scaled, char const* name, Fn fn) {
   if (!scaled) {
     auto opt = c.options();
-    if constexpr (AllowMetal) {
-      TMOL_DISPATCH_FLOATING_DEVICE_MPS(
-          opt, name, ([&] { fn(GridViews<device_t, scalar_t>{}); }));
-    } else {
-      TMOL_DISPATCH_FLOATING_DEVICE(
-          opt, name, ([&] { fn(GridViews<device_t, scalar_t>{}); }));
-    }
+    TMOL_DISPATCH_FLOATING_DEVICE(
+        opt, name, ([&] { fn(GridViews<device_t, scalar_t>{}); }));
     return;
   }
   auto const st = g.scalar_type();
@@ -400,9 +384,10 @@ Tensor bspline_prefilter_3d_inplace(Tensor coefficients) {
       "spatial grid dimensions must be positive");
   if (c.numel() == 0) return coefficients;
   dispatch_cpu_cuda(c, "bspline_prefilter_3d_inplace", [&](auto tag) {
-    constexpr auto D = decltype(tag)::value;
-    BSplinePrefilterDispatch<common::DeviceOperations, D>::prefilter_3d_inplace(
-        interpolation_context, view_tensor<double, 4, D>(c));
+    auto ref = tmol::torch_bridge::to_ref(c);
+    tmol::kernels::StageCtx stage{
+        {&ref, 1}, {&ref, 1}, int64_t(tmol::kernels::GridOp::Prefilter)};
+    tmol::torch_bridge::run_grid<decltype(tag)::value>(c, stage, 1.0, 0.0);
   });
   return coefficients;
 }
@@ -500,7 +485,7 @@ std::vector<Tensor> build_grid(
   chk(host_tbl(ljlk_global_params) && host_tbl(elec_global_params),
       "global parameter tensors must be contiguous CPU [1, *] tensors matching "
       "receptor dtype");
-  auto const* w = host_values<double>(lk_ball_weights, 4, "lk_ball_weights");
+  host_values<double>(lk_ball_weights, 4, "lk_ball_weights");
 
   auto opts = rc.options();
   auto mk = [&](tmol::native::IntList s) {
@@ -513,44 +498,30 @@ std::vector<Tensor> build_grid(
          lk_ball = mk({lp, lv}), lk_water = mk({lp, lv}),
          lk_bridge = mk({lp, lv});
 
-  TMOL_DISPATCH_FLOATING_DEVICE(
-      opts, "build_grid", ([&] {
-        using Real = scalar_t;
-        auto host_row = [](auto tag, NamedTensor x) {
-          TView<decltype(tag), 1, tmol::Device::CPU> v = x;
-          chk(v.size(0) == 1, "expected one row of global parameters");
-          return v[0];
-        };
-        slice_apply<0, 6>(in, [&](auto const&... rec) {
-          slice_apply<6, 5>(in, [&](auto const&... box) {
-            GridBuildDispatch<
-                common::DeviceOperations,
-                device_t,
-                Real,
-                int64_t>::
-                build(
-                    interpolation_context,
-                    rec.arg...,
-                    host_row(LJGlobalParams<Real>{}, NT(ljlk_global_params)),
-                    host_row(ElecGlobalParams<Real>{}, NT(elec_global_params)),
-                    GridBuildLKWeights<Real>{
-                        Real(w[0]), Real(w[1]), Real(w[2]), Real(w[3])},
-                    box.arg...,
-                    nx,
-                    ny,
-                    nz,
-                    Real(voxel_spacing),
-                    build_lk_ball,
-                    NT(atr),
-                    NT(rep),
-                    NT(sol),
-                    NT(lk_ball),
-                    NT(lk_water),
-                    NT(lk_bridge),
-                    NT(elec_grid));
-          });
-        });
-      }));
+  {
+    using namespace tmol::torch_bridge;
+    TensorRef args[15];
+    for (size_t i = 0; i < in.size(); ++i) args[i] = to_ref(in[i].arg.raw());
+    args[11] = to_ref(ljlk_global_params);
+    args[12] = to_ref(elec_global_params);
+    args[13] = to_ref(lk_ball_weights);
+    args[14] = to_ref(dims);
+    TensorRef outputs[] = {
+        to_ref(atr),
+        to_ref(rep),
+        to_ref(sol),
+        to_ref(elec_grid),
+        to_ref(lk_ball),
+        to_ref(lk_water),
+        to_ref(lk_bridge)};
+    tmol::kernels::StageCtx stage{
+        {args, std::size(args)},
+        {outputs, build_lk_ball ? 7u : 4u},
+        int64_t(tmol::kernels::GridOp::Build)};
+    dispatch_cpu_cuda(rc, "build_grid", [&](auto tag) {
+      run_grid<decltype(tag)::value>(rc, stage, voxel_spacing, 0.0);
+    });
+  }
   if (build_lk_ball)
     return {atr, rep, sol, elec_grid, lk_ball, lk_water, lk_bridge};
   return {atr, rep, sol, elec_grid};
@@ -593,18 +564,28 @@ static Interpolation interpolate_with_derivatives(
   chk(std::isfinite(out_of_bounds_penalty) && out_of_bounds_penalty >= 0.0,
       "out_of_bounds_penalty must be finite and nonnegative");
 
-  Interpolation outputs;
-  dispatch_grid(input, c, scaled, "grid_interp_derivatives", [&](auto v) {
-    using Real = typename decltype(v)::Scalar;
-    auto res = decltype(v)::Interp::forward_with_derivatives(
-        interpolation_context,
-        v.grid(NT(coefficients)),
-        v(NT(indices)),
-        v(NT(grid_indices)),
-        Real(out_of_bounds_penalty),
-        v.scale(sc[0], c));
-    outputs = std::apply(
-        [](auto const&... p) { return Interpolation{p.tensor...}; }, res);
+  using namespace tmol::torch_bridge;
+  const auto n = idx.size(0);
+  auto opts = idx.options();
+  Interpolation outputs{
+      tmol::native::empty({n}, opts),
+      tmol::native::empty({n, 3}, opts),
+      tmol::native::empty({n}, opts),
+      tmol::native::empty({n, 3}, opts)};
+  TensorRef args[] = {to_ref(idx), to_ref(gi), grid_ref(c), {}};
+  if constexpr (sizeof...(Scales)) {
+    chk(sc[0].device() == c.device(), "grid scale tensor device mismatch");
+    args[3] = to_ref(sc[0]);
+  }
+  auto refs = std::apply(
+      [](auto const&... t) { return std::array{to_ref(t)...}; }, outputs);
+  tmol::kernels::StageCtx stage{
+      {args, 3 + sizeof...(Scales)},
+      {refs.data(), refs.size()},
+      int64_t(tmol::kernels::GridOp::Interpolate),
+      int64_t(grid_storage(c))};
+  dispatch_cpu_cuda(input, "grid interpolation", [&](auto tag) {
+    run_grid<decltype(tag)::value>(input, stage, 1.0, out_of_bounds_penalty);
   });
   return outputs;
 }
@@ -831,38 +812,71 @@ static ScoreResult<WithGrad> grid_score_atoms(
   chk(fits_grid_work(coords, n_types, grid_atoms.size(0), 1),
       "grid_score_atoms dimensions exceed kernel integer range");
 
-  ScoreResult<WithGrad> result;
-  constexpr auto name =
-      WithGrad ? "grid_score_atoms" : "grid_score_atoms_energy";
-  dispatch_grid<true>(coords, atr, scaled, name, [&](auto v) {
-    using Views = decltype(v);
-    using Real = typename Views::Scalar;
-    using Dispatch = typename Views::template Score<WithGrad>;
+#ifdef WITH_MPS
+  if (coords.device().type() == tmol::native::kMPS) {
+    chk(!scaled && coords.scalar_type() == ScalarType::Float,
+        "Metal grids require float32 coefficients and coordinates");
+    using Dispatch = GridScoreDispatch<
+        common::DeviceOperations,
+        Device::MPS,
+        float,
+        int64_t,
+        float,
+        false,
+        WithGrad>;
     typename Dispatch::CtxT ctx{};
-    ctx.coords = v(NT(coords));
-    ctx.grid_atoms = v(NT(grid_atoms));
-    ctx.atom_types = v(NT(atom_types));
-    ctx.charges = v(NT(charges));
-    ctx.atr = v.grid(NT(atr));
-    ctx.rep = v.grid(NT(rep));
-    ctx.sol = v.grid(NT(sol));
-    ctx.elec = v.grid(NT(elec));
-    ctx.lk_ball = v.grid(NT(lk_ball));
-    ctx.origin = v(NT(origin));
-    ctx.weights = v(NT(weights));
-    ctx.voxel_spacing = Real(voxel_spacing);
-    ctx.out_of_bounds_penalty = Real(out_of_bounds_penalty);
-    if constexpr (Views::has_scales)
-      ctx.scales = {
-          v.scale(sc[0], atr),
-          v.scale(sc[1], rep),
-          v.scale(sc[2], sol),
-          v.scale(sc[3], elec),
-          v.scale(sc[4], lk_ball)};
-    result =
-        score_result<WithGrad>(Dispatch::atoms(interpolation_context, ctx));
+    ctx.coords = NT(coords);
+    ctx.grid_atoms = NT(grid_atoms);
+    ctx.atom_types = NT(atom_types);
+    ctx.charges = NT(charges);
+    ctx.atr = NT(atr);
+    ctx.rep = NT(rep);
+    ctx.sol = NT(sol);
+    ctx.elec = NT(elec);
+    ctx.lk_ball = NT(lk_ball);
+    ctx.origin = NT(origin);
+    ctx.weights = NT(weights);
+    ctx.voxel_spacing = float(voxel_spacing);
+    ctx.out_of_bounds_penalty = float(out_of_bounds_penalty);
+    return score_result<WithGrad>(Dispatch::atoms(interpolation_context, ctx));
+  }
+#endif
+
+  using namespace tmol::torch_bridge;
+  auto energy = tmol::native::empty(
+      {coords.size(0), grid_atoms.size(0)}, coords.options());
+  Tensor grad;
+  TensorRef outputs[2] = {to_ref(energy), {}};
+  if constexpr (WithGrad) {
+    grad = tmol::native::empty(coords.sizes(), coords.options());
+    outputs[1] = to_ref(grad);
+  }
+  TensorRef args[11 + sizeof...(Scales)] = {
+      to_ref(coords),
+      to_ref(grid_atoms),
+      to_ref(atom_types),
+      to_ref(charges),
+      grid_ref(atr),
+      grid_ref(rep),
+      grid_ref(sol),
+      grid_ref(elec),
+      grid_ref(lk_ball),
+      to_ref(origin),
+      to_ref(weights)};
+  for (size_t i = 0; i < sizeof...(Scales); ++i) args[11 + i] = to_ref(sc[i]);
+  tmol::kernels::StageCtx stage{
+      {args, std::size(args)},
+      {outputs, WithGrad ? 2u : 1u},
+      int64_t(tmol::kernels::GridOp::Atoms),
+      int64_t(grid_storage(atr))};
+  dispatch_cpu_cuda(coords, "grid scoring", [&](auto tag) {
+    run_grid<decltype(tag)::value>(
+        coords, stage, voxel_spacing, out_of_bounds_penalty);
   });
-  return result;
+  if constexpr (WithGrad)
+    return {energy, grad};
+  else
+    return energy;
 }
 
 namespace {

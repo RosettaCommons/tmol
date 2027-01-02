@@ -4,7 +4,7 @@
 #include <cstdint>
 
 #include <tmol/kernels/nonbonded_tables.hh>
-#include <tmol/kernels/tensor_ref.hh>
+#include <tmol/kernels/registry.hh>
 #include <tmol/score/common/block_pair.hh>
 #include <tmol/score/hbond/potentials/native_hbond_bases.hh>
 
@@ -66,5 +66,22 @@ auto bind_hbond_bases(Views<D> in, bool sparse) {
   b.block_type_tile_hybridization = in(17, {d.types, tiles, 32});
   return b;
 }
+
+struct HBondBaseIndicesStage : StageBase {
+  static int fill(int64_t, size_t, bool) { return 0xff; }
+  template <template <Device> class Ops, Device D>
+  static void run(const StageCtx& s) {
+    using namespace score::hbond::potentials;
+    check(
+        (s.op == 0 || s.op == 1) && s.a.size() == (s.op ? 19 : 18)
+            && s.out.size() == 1 && s.extent >= 0 && s.extent <= INT32_MAX / 3,
+        "invalid HBond base-indices operands");
+    auto b = bind_hbond_bases<D>(Views<D>{s.a}, s.op == 1);
+    b.derived_atom_inds = Views<D>{s.out}(0, {s.extent, 3});
+    s.clear();
+    ContextManager ctx;
+    launch_hbond_bases<Ops, D>(ctx, b);
+  }
+};
 
 }  // namespace tmol::kernels

@@ -7,7 +7,9 @@ Use `pip install` or `uv pip install` in a fresh Python 3.12–3.14 environment.
 - `pip install tmol-core` provides [host preparation](shared_core.md#using-the-core-without-a-frontend)
   without PyTorch or JAX.
 - For **JAX or both frameworks**, choose a [1.3 install](#choosing-a-frontend-in-1-3).
-- For **standalone C++ or CUDA**, build the [native example](user_guide/development.md#standalone-whole-pose-pilot)
+- `pip install tmol-core tmol-native` adds CPU kernels for standalone scoring,
+  [packing and Cartesian relaxation](workflows/packing.md#native-side-chain-sampling-and-rotamers-from-numpy).
+  For C++ or CUDA, build the [native example](user_guide/development.md#standalone-whole-pose-pilot)
   from the same revision as the prepared inputs. The interface is private.
 
 ## Choosing a frontend in 1.3
@@ -110,6 +112,28 @@ Use `torch.device("cpu")` for CPU execution, including on Apple silicon.
 TMol automatically runs selected pair energies, the packer's interaction
 graph and simulated annealing on Metal when available. Poses, coordinates
 and returned scores stay on the CPU.
+
+On Apple silicon with macOS 15 or newer, linked Torch and JAX wheels
+use the same native Metal runtime as standalone TMol for float32 whole-pose
+LJ/LK, electrostatics, hydrogen bonds and LK-ball, including water placement
+and coordinate gradients. Large unmasked batches can build neighbors and
+score these terms in one Metal command buffer. By default, multithreaded
+Torch keeps its persistent MPS inputs and overlaps CPU LK-ball work with
+Metal pair scoring. Set `offload=True` to request the shared native path
+for supported terms. JAX can also offload unscaled
+float32 receptor-grid scores and their coordinate gradients when the
+batch is large enough to offset copying the grid. Use
+`beta2016_score_function(device="cpu", offload=True)` to try it on smaller
+batches, or `offload=False` for strict CPU execution, including packing
+and relaxation with that score function. In JAX and standalone packing,
+`offload=True` also enables Metal for large pages of fused, weighted
+float32 LJ/LK and electrostatic rotamer energies. Smaller pages and
+JAX transformations stay on CPU. In JAX, this setting also selects
+Metal annealing when available. The default JAX annealer keeps
+its CPU proposal stream so seeded packing remains reproducible. JAX keeps
+its arrays on the CPU and needs neither PyTorch nor a JAX Metal plugin.
+Set `TMOL_MPS_OFFLOAD=0`
+before rendering to disable automatic Apple GPU work process-wide.
 
 Float64 coordinates, gradients with respect to score weights and gradients
 through sparse rotamer scores use the CPU scorer. If you also need hooks

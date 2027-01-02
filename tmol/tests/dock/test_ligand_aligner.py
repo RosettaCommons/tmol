@@ -106,6 +106,20 @@ def test_candidate_generation_and_scoring_are_streamed():
     )
 
 
+@pytest.mark.parametrize("threshold", [0.0, 0.9, 2.0, 50.0])
+def test_shortlist_matches_full_diversity_matrix(threshold):
+    from tmol.dock._diversity import select_diverse_low_energy
+
+    energies = torch.arange(128, dtype=torch.float32)
+    heavy = torch.randn((128, 12, 3), generator=torch.Generator().manual_seed(7))
+    heavy[1] = torch.nan
+    expected, _ = select_diverse_low_energy(
+        energies, heavy, npool=8, rmsdthreshold=threshold
+    )
+    actual = LigandAligner(cluster_rmsd=threshold)._select(energies, heavy, 8)
+    torch.testing.assert_close(actual, expected)
+
+
 @pytest.mark.parametrize("npool,seed_fraction", [(1, 1.0), (4, 0.0), (4, 1.0)])
 def test_aligner_seed_fraction_boundaries(cpu_aligner_case, npool, seed_fraction):
     case = cpu_aligner_case

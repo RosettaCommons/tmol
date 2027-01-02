@@ -17,6 +17,8 @@
 #include <tmol/kernels/score_nonbonded.hh>
 #endif
 #ifndef TMOL_JAX_ONLY_NONBONDED
+#include <tmol/kernels/grid_adapter.hh>
+#include <tmol/kernels/hbond_topology.hh>
 #include <tmol/kernels/stage_adapter.hh>
 #include <tmol/kernels/plan_adapter.hh>
 #include <tmol/kernels/score_bonded.hh>
@@ -341,6 +343,12 @@ ffi::Error run_stage(
 #ifndef TMOL_JAX_ONLY_NONBONDED
       if constexpr (structure_stage<Stage>) {
         run_structure<kDev, Stage>(sc);
+#ifndef TMOL_JAX_EXCLUDE_NONBONDED
+      } else if constexpr (
+          shared_stages<kDev> && std::is_same_v<Stage, RotamerRadialStage>) {
+        static_assert(kDev == Device::CPU);
+        call_stage_entry<kDev>(tmol_cpu_rotamer_radial_v1, &sc, a...);
+#endif
       } else
 #endif
         Stage::template run<KernelOps, kDev>(sc, a...);
@@ -501,7 +509,6 @@ TMOL_WATER_PAIR_SCORES(TMOL_JWP)
   TMOL_JSTR(tmol_rotamer_##n, RotamerHBondStage<t>);
 TMOL_HBOND_SCORES(TMOL_JHB)
 #undef TMOL_JHB
-TMOL_JST(tmol_hbond_base_indices, HBondBaseIndicesStage);
 #endif
 
 #ifndef TMOL_JAX_ONLY_NONBONDED
@@ -604,7 +611,12 @@ TMOL_JS(
     TMOL_JNA);
 TMOL_JST(tmol_na_rotamer_topology, NaRotamerTopologyStage);
 TMOL_JST(tmol_leaf_atoms, LeafAtomStage);
+TMOL_JS(
+    tmol_grid,
+    (tmol::jax::run_stage<tmol::kernels::GridStage, double, double>),
+    TMOL_JA(double, "spacing") TMOL_JA(double, "penalty"));
 TMOL_JST(tmol_histidine, HistidineStage);
+TMOL_JST(tmol_hbond_base_indices, HBondBaseIndicesStage);
 TMOL_JST(tmol_hydrogen_completion, HydrogenStage);
 TMOL_JSTR(tmol_pose_block_neighbors, PoseBlockNeighborsStage);
 #undef TMOL_JWP_A

@@ -150,6 +150,17 @@ class ConformerOrigins(NamedTuple):
     pose_for_rot: Array
     block_ind_for_rot: Array
 
+    def layout_indices(self, types, n_atoms, groups=()):
+        """Map physical blocks and individual atoms to their packed rotamers."""
+        occupied = self.n_rots_for_block > 0
+        first = np.full(occupied.shape, -1, np.int32)
+        first[occupied] = types[self.rot_offset_for_block[occupied]]
+        return self.host_indices(
+            groups=groups,
+            first_rot_block_type=first,
+            pose_ind_for_atom=np.repeat(self.pose_for_rot, n_atoms),
+        )
+
     def host_indices(self, *, pose_ind_for_atom, groups=(), **extra):
         """Check all host indices before transferring a native conformer layout."""
         counts = self.n_rots_for_block

@@ -34,6 +34,140 @@ score; `result.ranked_energies` holds scores in candidate rank order (see
 [Refinement and ranking](#refinement-and-ranking) for finalized results). Build the pose
 on the device the search should run on; the genetic algorithm runs there.
 
+## Rigid placement
+
+For a fixed conformer, use the same search that seeds the genetic algorithm.
+Pass one ligand's coordinates shaped `[atom, 3]`, a callable that returns one
+energy per placement and the indices of its heavy atoms. A
+[grid scorer](../jax.md#rigid-receptor-grids) provides default pocket bounds.
+
+```python
+from tmol_jax.dock import LigandAligner  # or from tmol.dock for PyTorch
+
+result = LigandAligner(n_candidates=4000).dock(
+    ligand_coords, scorer, heavy_atom_indices=heavy, n_placements=10, seed=42
+)
+best_coords, best_energy = result.coordinates[0], result.energies[0]
+```
+
+The eager search samples rotations and translations, scores candidates in
+batches, then keeps low-energy poses separated by heavy-atom RMSD. It leaves
+ligand torsions and receptor coordinates fixed.
+
+### NumPy and the native runtime
+
+Matching builds of `tmol-core` and `tmol-native` can run the rigid search
+without PyTorch or JAX. The host preparation interface is internal. Use a
+single complex with a known ligand (`LG1` here) and its prepared parameters.
+
+```python
+import numpy as np
+from tmol_core._native import Host
+from tmol_core.database import ParameterDatabase
+from tmol_core.dock import LigandAligner
+from tmol_core.io._host import prepare_pose
+from tmol_core.ligand import inject_params_file
+from tmol_core.scoring.gridscore import GridScorer, build_grid, ligand_grid_inputs
+
+host = Host()
+db = inject_params_file(ParameterDatabase.get_default(), "ligand.tmol")
+pose = prepare_pose("complex.cif", db, host)
+xyz, types, charges, heavy = ligand_grid_inputs(pose, db)
+grids = build_grid(pose, types, db, host=host)
+scorer = GridScorer(grids, types, charges)
+result = LigandAligner().dock(
+    xyz.astype(np.float32), scorer, heavy, n_placements=10, seed=42
+)
+energies, gradients = scorer.value_and_grad(result.coordinates)
+```
+
+The four grid terms cover attraction, repulsion, solvation and electrostatics.
+Large FP32 batches can use Metal on compatible Macs. Use `offload=False` for
+CPU execution, or set `dtype=np.float64` and pass FP64 coordinates for double
+precision on CPU. For a custom batched energy function, pass it in place of
+`scorer` and supply `pocket_bounds=[[xmin, ymin, zmin], [xmax, ymax, zmax]]`.
+
+### Screening multiple conformers
+
+Pass coordinates shaped `[conformer, atom, 3]` in ligand-block atom order to
+search across a library in NumPy, PyTorch or JAX. Supply your own conformers
+or generate them from a matching MOL2 file with the same RDKit ETKDGv3 and
+MMFF94 procedure used to initialize the PyTorch genetic algorithm.
+
+```python
+from tmol_core.dock_conformers import conformers_from_pose
+
+library = conformers_from_pose(pose, "ligand.mol2", n_conformers=48)
+conformers = library.coordinates_like(xyz)
+result = LigandAligner(n_candidates=4000).dock(
+    conformers, scorer, heavy, n_placements=10, seed=42
+)
+source_rows = result.conformer_indices
+```
+
+The 48 embedding attempts may yield fewer conformers after filtering and
+clustering. The search cycles through them in order, splitting 4,000 placements
+across the entire library. Allow at least one candidate per conformer. Each
+conformer uses its own radius to fit inside the grid unless you supply shared
+`pocket_bounds`. Torsions and receptor atoms stay fixed during placement.
+MMFF94 filters the library. Grid scores omit ligand strain, so use exact
+rescoring to include ligand-internal energy when comparing conformers.
+
+### Sampling ligand torsions
+
+Use `LigandTorsions` from the same module as `LigandAligner` to vary named
+torsions of an unconnected ligand block. It prepares the rotation axes and
+moving atoms once. Each bond must separate two intact chemical components.
+Rotating a substituent next to a ring keeps the ring intact.
+
+```python
+from tmol_core.dock import LigandTorsions
+
+rotate = LigandTorsions(pose)  # or select names=("chi1", "chi2")
+deltas = rotate.sample_deltas(64, max_delta=0.5, seed=7)
+result = LigandAligner(n_candidates=4000).dock(
+    rotate(deltas), scorer, heavy, n_placements=10, seed=42
+)
+selected_deltas = deltas[result.conformer_indices]
+coords = rotate(selected_deltas, placement=result)
+energies, gradient = scorer.value_and_grad(coords)
+angle_gradient = rotate.project_gradients(coords, gradient)
+```
+
+Here each angle varies by up to 0.5 radians in either direction. You can also
+supply angles shaped `[conformer, torsion]` in `rotate.names` order, with the
+reference pose's dtype and device. Zero deltas recover the input geometry.
+Passing `placement=result` holds each selected orientation and ligand jump atom
+fixed while you vary the angles. Torch autograd and JAX `jit` and `grad` work
+through `scorer(rotate(deltas))`. The search ranks the sampled conformers
+without minimizing them. Use exact rescoring to include ligand strain.
+
+### Exact rescoring
+
+After grid screening, rerank a short list with the full beta2016 energy of the
+complex. This includes hydrogen bonds, LK-ball waters and ligand-internal terms.
+Use `ExactLigandScorer` from the same module as `LigandAligner` (`tmol.dock`,
+`tmol_jax.dock` or `tmol_core.dock`).
+
+```python
+from tmol_core.dock import ExactLigandScorer
+
+exact = ExactLigandScorer(pose, db, n_placements=len(result.energies))
+ranked = result.rescore(exact)
+energies, ligand_gradients = exact.value_and_grad(ranked.coordinates)
+```
+
+The scorer caches the energy of interactions between fixed receptor blocks.
+Reuse it for the same receptor, ligand topology and batch size. Pass coordinates
+in ligand atom order with the same dtype and device as the reference pose.
+For CPU inputs, automatic Metal offload counts only the moving ligand in
+each complex. Set `offload=True` to request Metal on compatible Macs.
+Torch autograd and JAX `jit` and `grad` work on the tensor scorer. The eager
+`rescore` call keeps each original candidate index and rigid transform with its
+coordinates.
+The result reports total complex energies without minimization, metal bond
+redetection or a binding free energy estimate.
+
 ## Scoring backends
 
 `GridBackend` precomputes the rigid receptor's contribution on a grid around the

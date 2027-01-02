@@ -5,6 +5,9 @@
 #include <tmol/kernels/hbond_topology.hh>
 #include <tmol/kernels/plan_nonbonded.hh>
 #include <tmol/kernels/registry.hh>
+#ifdef TMOL_METAL_OFFLOAD
+#include <tmol/backends/metal/plan.hh>
+#endif
 
 namespace tmol::kernels {
 
@@ -378,6 +381,12 @@ struct RotamerNonbondedStage : StageBase {
             if constexpr (!Bwd)
               c.output =
                   contiguous_view<Real, 4, D>(s.out[0].data, {1, 1, 1, n});
+#ifdef TMOL_METAL_OFFLOAD
+            // This stage uses width for the eager scorer's explicit opt-in.
+            if constexpr (
+                !Bwd && D == Device::CPU && std::is_same_v<Real, float>)
+              if (s.width == 1 && metal_rotamer_radial(c)) return;
+#endif
             auto wg = contiguous_view<Real, 1, D>(dtdv.data(), {Bwd ? n : 0});
             score::ljlk::potentials::
                 ljlk_elec_native_forward<Bwd, true, true, Ops, D>(
@@ -395,6 +404,8 @@ struct RotamerNonbondedStage : StageBase {
         });
   }
 };
+
+using RotamerRadialStage = RotamerNonbondedStage<FusedPairKernel<true>>;
 
 // ---------------------------------------------------------------------------
 // HBond (whole-pose, base indices, sparse rotamer)
@@ -525,23 +536,6 @@ struct HBondKernel : KernelBase {
   template <template <Device> class Ops, Device D, typename Real>
   static void run(const KernelCtx& k) {
     run_impl<Ops, D, Real>(kernel_call(k));
-  }
-};
-
-struct HBondBaseIndicesStage : StageBase {
-  static int fill(int64_t, size_t, bool) { return 0xff; }
-  template <template <Device> class Ops, Device D>
-  static void run(const StageCtx& s) {
-    using namespace score::hbond::potentials;
-    check(
-        (s.op == 0 || s.op == 1) && s.a.size() == (s.op ? 19 : 18)
-            && s.out.size() == 1 && s.extent >= 0 && s.extent <= INT32_MAX / 3,
-        "invalid HBond base-indices operands");
-    auto b = bind_hbond_bases<D>(Views<D>{s.a}, s.op == 1);
-    b.derived_atom_inds = Views<D>{s.out}(0, {s.extent, 3});
-    s.clear();
-    ContextManager ctx;
-    launch_hbond_bases<Ops, D>(ctx, b);
   }
 };
 

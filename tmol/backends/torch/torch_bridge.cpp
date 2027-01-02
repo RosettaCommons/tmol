@@ -548,7 +548,11 @@ tensor_list pack_stream_ig_op(int64_t op, int64_t chunk, tensor_list args) {
 }
 
 tensor_list pack_anneal_op(
-    int64_t max_rots, int64_t chunk, int64_t n_traj, tensor_list args) {
+    int64_t max_rots,
+    int64_t chunk,
+    int64_t n_traj,
+    tensor_list args,
+    bool allow_metal) {
   // Tensor plans supply their own seeds instead of advancing the global RNG.
   bool const seeded = args.size() == 13;
   check_pack_inputs(args, seeded ? 13 : 12, chunk);
@@ -562,6 +566,12 @@ tensor_list pack_anneal_op(
     throw std::invalid_argument(
         "annealer trajectory count is outside int32 capacity");
   (void)pack::compiled::AnnealerTrajectoryCounts(int(n_traj), true);
+  if (allow_metal) {
+    TORCH_CHECK(
+        args[10].device().is_cpu(), "Metal offload requires CPU graph buffers");
+    return ExactDispatch<Device::CPU>::pack_anneal(
+        max_rots, chunk, n_traj, args, true);
+  }
   return TMOL_WITH_MPS(args[10], pack_anneal(max_rots, chunk, n_traj, args));
 }
 
@@ -740,7 +750,10 @@ TMOL_LIBRARY(tmol_bridge, m) {
       "pack_stream_ig(int op, int chunk_size, Tensor(a!)[] args) -> "
       "Tensor(a!)[]",
       TMOL_FN(&pack_stream_ig_op));
-  TMOL_REGISTER(pack_anneal);
+  m.def(
+      "pack_anneal(int max_rots, int chunk, int n_traj, Tensor[] args, bool "
+      "allow_metal=False) -> Tensor[]",
+      TMOL_FN(&pack_anneal_op));
 }
 
 #undef TMOL_AUTOGRAD

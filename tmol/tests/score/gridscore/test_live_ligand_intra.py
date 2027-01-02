@@ -75,6 +75,27 @@ def test_intra_cuda_graph_replays_values_and_gradients(flexible):
         assert_close(gradient, exp_g)
 
 
+def test_intra_preserves_offload_policy(default_database, monkeypatch):
+    pose = extended_pose_stack_from_sequences("LAA", device="cpu")
+    sf = ScoreFunction(default_database, device=pose.device, offload=True)
+    sf.set_weight(ScoreType.fa_elec, 1)
+    data = LiveLigandIntraData(pose, sf, default_database, False)
+    data = data.to("cpu", torch.float32)
+    assert data.score_function.offload is True
+
+    strict = ScoreFunction(default_database, device=pose.device, offload=False)
+    strict.set_weight(ScoreType.fa_elec, 1)
+    data = data.to("cpu", torch.float32, score_function=strict)
+    monkeypatch.setattr(
+        "tmol.score._score_function.mps_offload_enabled",
+        lambda: pytest.fail("strict CPU ligand scoring probed Metal"),
+    )
+    energy, grad = score_ligand_intra_with_gradients(
+        data, data.ligand_pose_stack.coords
+    )
+    assert torch.isfinite(energy).all() and torch.isfinite(grad).all()
+
+
 def test_clearing_intra_topology_restores_cached_batches(
     torch_device, default_database
 ):

@@ -7,7 +7,7 @@ import biotite.structure as struc
 import numpy as np
 from atomworks.constants import METAL_ELEMENTS
 
-from tmol_core.io.atom_array import EXPLICIT_TERMINI
+from tmol_core.io.atom_array import EXPLICIT_TERMINI, INFERRED_POLYMER_BOND
 from tmol_core.weak_identity_cache import WeakIdentityLRU
 
 _TERMINAL_CHEMISTRY = WeakIdentityLRU()
@@ -362,7 +362,8 @@ def _res_of(bounds, idx):
     return (np.searchsorted(bounds, idx, side="right") - 1).tolist()
 
 
-def _check_conflicts(tpl, adj, ports, atoms, begin, end, comp, stated, coord_t):
+def _closed_links(tpl, adj, ports, atoms, begin, end, comp, stated, coord_t):
+    """Only inferred polymer links can be superseded by a supplied terminus."""
     for side in (1, 2):
         parent = atoms.get(ports.get((comp, side)))
         if not (stated & side) or parent is None:
@@ -373,6 +374,11 @@ def _check_conflicts(tpl, adj, ports, atoms, begin, end, comp, stated, coord_t):
                 and kind != coord_t
                 and str(tpl.element[nb]).upper() not in _NONCOVALENT_NEIGHBORS
             ):
+                if INFERRED_POLYMER_BOND in tpl.get_annotation_categories():
+                    tags = tpl.get_annotation(INFERRED_POLYMER_BOND)
+                    if tags[parent] and tags[parent] == tags[nb]:
+                        yield min(parent, nb), max(parent, nb)
+                        continue
                 p = f"{tpl.chain_id[parent]}:{tpl.res_id[parent]}:{comp}/{tpl.atom_name[parent]}"
                 n = f"{tpl.chain_id[nb]}:{tpl.res_id[nb]}:{tpl.res_name[nb]}/{tpl.atom_name[nb]}"
                 msg = (
@@ -422,6 +428,7 @@ def _with_stated_termini(structure, database, co=None, *, bonds=None):  # noqa: 
     if not work and not has_explicit:
         return structure
     flags, added_bonds, inferred = np.zeros(n_atoms, dtype=np.uint8), [], {}
+    closed_links = set()
     adj = (
         _masked_adjacency(bond_arr, term_mask, with_type=True)
         if term_mask.any()
@@ -491,7 +498,9 @@ def _with_stated_termini(structure, database, co=None, *, bonds=None):  # noqa: 
                 stated |= terminal
         if has_term:
             flags[begin:end] = stated
-            _check_conflicts(tpl, adj, ports, atoms, begin, end, comp, stated, coord_t)
+            closed_links.update(
+                _closed_links(tpl, adj, ports, atoms, begin, end, comp, stated, coord_t)
+            )
     if not added_bonds and not flags.any() and not has_explicit:
         return structure
     result = structure.copy()
@@ -500,5 +509,10 @@ def _with_stated_termini(structure, database, co=None, *, bonds=None):  # noqa: 
         result.bonds = source_bonds.merge(add_bl)
     elif bonds is None and tpl.bonds is None:
         result.bonds = source_bonds
+    if closed_links:
+        tags = result.get_annotation(INFERRED_POLYMER_BOND)
+        for i, j in closed_links:
+            result.bonds.remove_bond(i, j)
+            tags[i] = tags[j] = ""
     result.set_annotation(EXPLICIT_TERMINI, flags)
     return result

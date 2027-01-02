@@ -64,6 +64,14 @@ class PackedBlockTypesData:
     def n_types(self):
         return len(self.active_block_types)
 
+    @property
+    def host_data(self):
+        return self
+
+    @property
+    def scoring_sources(self):
+        return self.active_block_types
+
     @cached_property
     def kinematic_conn(self):
         return self.join_kinematic_connections(self.active_block_types, self.max_n_conn)

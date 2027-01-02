@@ -35,7 +35,6 @@ from tmol_jax.score.energy_term import EnergyTerm
 from tmol_jax.score.terms import (
     NaTorsionTermState,
     pose_block_neighbors,
-    radial_rotamer_inputs,
 )
 
 if TYPE_CHECKING:
@@ -208,7 +207,7 @@ class _JaxRotamerScorer:
                     continue
                 (lj, lw), (el, ew) = (by_name[n] for n in plan.FUSED_PAIR_NAMES)
                 lp, ep = lj["arguments"], el["arguments"]
-                hdr = (*radial_rotamer_inputs(rot), *dec.radial_header(lp))
+                hdr = (*plan.radial_rotamer_inputs(rot), *dec.radial_header(lp))
                 params = (*hdr, *dec.fused_pair(lp, ep))
                 w = _put(np.asarray([*lw, *ew], np.float32), dev)
                 r = max(float(lj["cutoff"]), float(el["cutoff"]))

@@ -19,6 +19,19 @@ from tmol.score._standard_terms import ElecEnergyTerm, LJLKEnergyTerm, LKBallEne
 from tmol.utility import resolve_device
 from tmol_core.pose.pose_stack import PoseStack
 from tmol_core.scoring.elec import elec_global_columns, native_elec_global_parameters
+from tmol_core.scoring.grid import OUT_OF_BOUNDS_PENALTY  # noqa: F401
+from tmol_core.scoring.grid import (
+    DEFAULT_BBOX_PADDING,
+    DEFAULT_VOXEL_SPACING,
+    GRID_CHANNELS,
+    GRID_NAMES as _BASE_GRID_NAMES,
+    check_grid_shape as _check_grid_shape,
+    grid_geometry,
+    probe_atom_types_from_name3 as _probe_atom_types_from_name3,
+    probe_type_indices,
+    validate_geometry,
+    validate_grid_request,
+)
 from tmol_core.scoring.ljlk import (
     LJLK_GRID_TYPE_FIELDS,
     ljlk_global_columns,
@@ -40,20 +53,18 @@ from .live_lk_ball import (
 )
 from .potentials import compiled as _ops
 
-DEFAULT_VOXEL_SPACING, DEFAULT_BBOX_PADDING = 0.25, 4.0
-_SERIALIZATION_VERSION, OUT_OF_BOUNDS_PENALTY = 3, 50.0
+_SERIALIZATION_VERSION = 3
 GRID_LK_BALL_WATER_DISTANCE, GRID_LK_BALL_FADE = 2.65, 1.0
 _FP8_E4M3_MAX, _FP16_MAX, _GPU_GEMM_MAX_AXIS = 448.0, 65504.0, 192
 LOW_PRECISION_GRID_DTYPES = (torch.float16, torch.bfloat16, torch.float8_e4m3fn)
 SUPPORTED_GRID_DTYPES = (torch.float32, torch.float64, *LOW_PRECISION_GRID_DTYPES)
-_BASE_GRID_NAMES = ("fa_atr", "fa_rep", "fa_sol", "fa_elec")
 _LK_GRID_NAMES = ("lk_ball", "lk_ball_water", "lk_bridge")
 _META_FIELDS = ("atom_type_indices", "lk_ball_weights")
 _ALL_GRID_NAMES = _BASE_GRID_NAMES + _LK_GRID_NAMES
 _SPLINE_PAIRS = tuple((f"{n}_coeffs", f"{n}_scales") for n in _ALL_GRID_NAMES)
 _SPLINE_FIELDS = tuple(k for p in _SPLINE_PAIRS for k in p)
 _ST = ScoreType
-GRID_SCORE_TYPES = (_ST.fa_ljatr, _ST.fa_ljrep, _ST.fa_lk, _ST.fa_elec)
+GRID_SCORE_TYPES = tuple(_ST[name] for name in GRID_CHANNELS)
 LK_BALL_SCORE_TYPES = (_ST.lk_ball_iso, _ST.lk_ball, _ST.lk_bridge, _ST.lk_bridge_uncpl)
 LIVE_SCORE_TYPES = (_ST.hbond, *LK_BALL_SCORE_TYPES)
 _QUANT_MAX = {torch.float16: _FP16_MAX, torch.float8_e4m3fn: _FP8_E4M3_MAX}
@@ -168,13 +179,6 @@ def _solve_bspline_float64(coefficients):
     return c
 
 
-def _check_grid_shape(values):
-    if values.ndim < 3:
-        raise ValueError("grid values must have at least three dimensions")
-    if any(s <= 0 for s in values.shape[-3:]):
-        raise ValueError("spatial grid dimensions must be positive")
-
-
 def compute_cubic_bspline_coefficients(values: torch.Tensor) -> torch.Tensor:
     """Compute separable cubic B-spline coefficients with mirror boundaries."""
     _check_grid_shape(values)
@@ -196,10 +200,7 @@ class GridGeometry:
     max_radius: float
 
     def __post_init__(self):
-        if len(self.dims) != 3 or any(d <= 0 for d in self.dims):
-            raise ValueError("dims must contain three positive integers")
-        if not math.isfinite(self.voxel_spacing) or self.voxel_spacing <= 0:
-            raise ValueError("voxel_spacing must be finite and positive")
+        validate_geometry(self.dims, self.voxel_spacing)
 
     def cartesian_from_zero_based_index(
         self, index: Sequence[int] | torch.Tensor
@@ -389,32 +390,20 @@ def compute_grid_geometry(
     bbox_padding: float = DEFAULT_BBOX_PADDING,
 ) -> GridGeometry:
     """Compute the exact M2 ligand-centered cubic grid geometry."""
-    if not ligand_coords.shape[0]:
-        raise ValueError("at least one ligand atom is required")
     if not ligand_coords.dtype.is_floating_point:
         raise TypeError("ligand_coords must have a floating-point dtype")
-    c = ligand_coords.detach().to(device="cpu", dtype=torch.float64)
-    com = torch.mean(c, dim=0)
-    rad = max(float(torch.linalg.vector_norm(c - com, dim=1).max()), 1.5 * bbox_padding)
-    half = rad + bbox_padding
-    dim = math.ceil(2 * half / voxel_spacing)
-    return GridGeometry(com - half, (dim, dim, dim), float(voxel_spacing), com, rad)
+    c = ligand_coords.detach().to(device="cpu", dtype=torch.float64).numpy()
+    origin, dims, spacing, com, radius = grid_geometry(c, voxel_spacing, bbox_padding)
+    return GridGeometry(
+        torch.from_numpy(origin), dims, spacing, torch.from_numpy(com), radius
+    )
 
 
 def probe_atom_types_from_name3(
     pose_stack: PoseStack, ligand_name3: str = "LG1"
 ) -> tuple[str, ...]:
     """Return the sorted unique chemical atom types in matching ligand blocks."""
-    bts = pose_stack.packed_block_types.active_block_types
-    names = {
-        a.atom_type
-        for i in pose_stack.block_type_ind.reshape(-1).tolist()
-        if i >= 0 and bts[i].name3 == ligand_name3
-        for a in bts[i].atoms
-    }
-    if not names:
-        raise ValueError(f"no ligand block type with name3={ligand_name3!r}")
-    return tuple(sorted(names))
+    return _probe_atom_types_from_name3(pose_stack, ligand_name3)
 
 
 def _setup_scoring_parameters(pose_stack, param_db):
@@ -551,24 +540,14 @@ def build_grid(
 ) -> GridSet:
     """Build beta16 all-atom grids and optional Rosetta-style LK-ball grids."""
     ps, ex = pose_stack, excluded_receptor_blocks
-    if ps.n_poses != 1:
-        raise ValueError("M2b grid construction supports exactly one pose")
-    if len(set(ex)) != len(ex):
-        raise ValueError("excluded_receptor_blocks must not contain duplicates")
-    if any(b < 0 or b >= ps.max_n_blocks for b in ex):
-        raise ValueError("excluded receptor block is out of range")
-    if not (names := tuple(sorted(set(probe_atom_types)))):
-        raise ValueError("at least one probe atom type is required")
+    names = validate_grid_request(ps, probe_atom_types, ex)
 
     terms = None if _shared is None else (_shared.ljlk_term, _shared.elec_term)
     if terms is None or any(t is None for t in terms):
         terms = _setup_scoring_parameters(ps, param_db)
         if _shared is not None:
             _shared.ljlk_term, _shared.elec_term = terms
-    rows = {a.name: i for i, a in enumerate(param_db.chemical.atom_types)}
-    if unk := [n for n in names if n not in rows]:
-        raise ValueError(f"unknown probe atom types: {unk}")
-    pidx = torch.tensor([rows[n] for n in names], dtype=torch.int64, device="cpu")
+    pidx = torch.from_numpy(probe_type_indices(param_db, names))
 
     ref_w = lkw = None
     if build_lk_ball:

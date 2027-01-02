@@ -5,25 +5,6 @@
 
 namespace tmol::kernels {
 
-template <typename Real, typename AccumReal>
-void PlanNonbondedCuda<Real, AccumReal>::generate_waters() const {
-  plan_run_lk_ball_water_gen_impl<KernelOps, D, Real>(
-      h, inputs, lk.waters, lk.lockstep);
-}
-
-template <typename Real, typename AccumReal>
-void PlanNonbondedCuda<Real, AccumReal>::lk_ball(bool generate) {
-  plan_run_lk_ball_score_impl<KernelOps, D, Real, AccumReal>(
-      h,
-      inputs,
-      neighbors,
-      lk,
-      energy,
-      contiguous_view<Vec<AccumReal, 3>, 1, D>(grad.data(), {grad.size(1)}),
-      deriv,
-      generate);
-}
-
 template void PlanNonbondedCuda<float, float>::generate_waters() const;
 template void PlanNonbondedCuda<float, double>::generate_waters() const;
 template void PlanNonbondedCuda<double, double>::generate_waters() const;

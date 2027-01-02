@@ -205,17 +205,18 @@ class RotamerSet:
 
     @property
     def device(self) -> Device:
+        if isinstance(self.coords, np.ndarray):
+            return "cpu"
         return backend_for_array(self.coords).device_of(self.coords)
 
     def to_atom_array(self, pbt: PackedBlockTypes) -> AtomArray:
         """Export named conformers as Biotite models using the shared policy."""
-        be = backend_for_array(self.coords)
         return atom_array_from_rotamers(
             pbt.active_block_types,
-            be.to_numpy(self.coords),
-            be.to_numpy(self.block_type_ind_for_rot),
-            be.to_numpy(self.block_ind_for_rot),
-            be.to_numpy(self.coord_offset_for_rot),
+            to_numpy(self.coords),
+            to_numpy(self.block_type_ind_for_rot),
+            to_numpy(self.block_ind_for_rot),
+            to_numpy(self.coord_offset_for_rot),
         )
 
 

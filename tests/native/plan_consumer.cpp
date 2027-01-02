@@ -248,10 +248,14 @@ void test(const Fixture& f, bool concurrent) {
 
 int main(int argc, char** argv) {
   try {
-    bool concurrent = argc == 3 && !std::strcmp(argv[2], "--concurrent");
+    bool concurrent = argc >= 3 && !std::strcmp(argv[2], "--concurrent");
+    bool metal = argc >= 3 && !std::strcmp(argv[argc - 1], "--metal");
     require(
-        argc == 2 || concurrent, "usage: plan_consumer ubq.bin [--concurrent]");
+        argc == 2 + int(concurrent) + int(metal),
+        "usage: plan_consumer ubq.bin [--concurrent] [--metal]");
     Fixture fixture(argv[1]);
+    if (metal && !tmol_plan_metal_available()) return 77;
+    if (metal) fixture.flags |= TMOL_PLAN_ALLOW_METAL;
     if (concurrent) {
       auto other = std::async(std::launch::async, [&] { test(fixture, true); });
       test(fixture, true);
@@ -259,6 +263,9 @@ int main(int argc, char** argv) {
     } else {
       test(fixture, false);
     }
+    require(
+        (tmol_plan_metal_submissions() > 0) == metal,
+        "unexpected Metal submission count");
     return 0;
   } catch (const std::exception& e) {
     std::cerr << e.what() << std::endl;

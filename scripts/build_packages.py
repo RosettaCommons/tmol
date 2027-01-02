@@ -44,7 +44,7 @@ def source_identity(root, revision=None):
     if revision is not None and revision != actual:
         raise ValueError("source revision disagrees with the checkout")
     # Check all tracked changes, but only new files under build inputs.
-    inputs = ("tmol", "tmol_core", "tmol_jax", "scripts", "packages", "native")
+    inputs = ("tmol", "tmol_core", "tmol_jax", "scripts", "packages", "native", "cmake")
     dirty = git("status", "--porcelain", "--untracked-files=no") or git(
         "ls-files", "--others", "--exclude-standard", "--", *inputs
     )
@@ -219,9 +219,16 @@ def convert_legacy(source, destination):
     np.savez_compressed(destination / "scoring/dunbrack.npz", **arrays)
 
 
+def stage_score_registry(root, stage):
+    subprocess.run(
+        [sys.executable, "-S", "-m", "tmol_core.scoring.native", stage / "include"],
+        cwd=root,
+        check=True,
+    )
+
+
 def stage_native_headers(root, stage):
     source, include = root / "tmol", stage / "include/tmol"
-    # Grid scoring is only available in the Torch frontend.
     potentials = (source / "score").glob("[!.]*/potentials")
     for relative in (
         "io/details/compiled",
@@ -234,7 +241,7 @@ def stage_native_headers(root, stage):
         "score/common",
         "utility/portable",
         "utility/tensor",
-        *(p.relative_to(source) for p in potentials if p.parent.name != "gridscore"),
+        *(p.relative_to(source) for p in potentials),
     ):
         copy_sources(source / relative, include / relative, ".h", ".hh", ".cuh")
     for relative in (
@@ -301,11 +308,7 @@ def stage_native(root, stage, source_revision=None, *, cuda_major=None):
         )
     copy_sources(root / "tmol/backends/jax", stage, ".cpp", ".cu", ".hh")
     stage_native_headers(root, stage)
-    subprocess.run(
-        [sys.executable, "-S", "-m", "tmol_core.scoring.native", stage / "include"],
-        cwd=root,
-        check=True,
-    )
+    stage_score_registry(root, stage)
     stamp_package(root, stage, module, source_revision, sources=stage)
     stage_native_licenses(root, stage)
     (stage / "MANIFEST.in").write_text(
@@ -350,8 +353,25 @@ def stage_component(root, stage, target, revision=None):
             .replace("@MAJOR@", major)
         )
         copy_sources(
-            root / "native", stage / "native", ".h", ".cpp", ".cu", "CMakeLists.txt"
+            root / "native",
+            stage / "native",
+            ".h",
+            ".hh",
+            ".cpp",
+            ".cu",
+            "CMakeLists.txt",
         )
+        # A CPU source archive can be built on a different platform.
+        if not major:
+            copy_sources(root / "native", stage / "native", ".mm", ".cmake")
+            copy_sources(root / "cmake", stage / "cmake", ".cmake", "metal_math")
+            copy_sources(
+                root / "tmol/backends/metal",
+                stage / "include/tmol/backends/metal",
+                ".hh",
+                ".in",
+            )
+            stage_score_registry(root, stage)
         stage_native_headers(root, stage)
         stage_native_licenses(root, stage)
         shutil.copyfile(template / "NOTICE", stage / "NOTICE")

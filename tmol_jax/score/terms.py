@@ -1,7 +1,6 @@
 """Standard JAX energy terms over shared ``tmol_core.scoring``."""
 
 from functools import partial as _partial
-from operator import attrgetter
 from typing import NamedTuple
 
 import jax
@@ -14,9 +13,9 @@ from tmol_core.database.content_hash import _content_hash
 from tmol_core.pack.streaming import block_pair_count
 from tmol_core.pose.bond_separation import InterBlockBondsepData
 from tmol_core.scoring import channels as _ch, dunbrack as _db, dunbrack_topology as _dt
+from tmol_core.scoring import _host
 from tmol_core.scoring import hbond as _hb, ljlk as _lj, lk_ball as _lk
-from tmol_core.scoring import na_torsion as _nt, na_torsion_params as _na
-from tmol_core.scoring import na_torsion_topology as _ntt, plan as _pl, ref as _ref
+from tmol_core.scoring import plan as _pl, ref as _ref
 from tmol_core.weak_identity_cache import WeakIdentityLRU
 from tmol_jax._dlpack import dlpack_call_ffi
 from tmol_jax._ffi import stage
@@ -26,21 +25,11 @@ from tmol_jax.score.energy_term import EnergyTerm, _NativeEnergyTerm, prepared_p
 
 _DUN_TABLES, _DUN_DEVICE_TABLES = WeakIdentityLRU(16), WeakIdentityLRU(16)
 _S, _put = jax.ShapeDtypeStruct, jax.device_put
-_ROT_BASE = ("coord_offset_for_rot", "block_ind_for_rot", "pose_for_rot")
-_ROT_TAIL = ("first_rot_block_type", "rot_offset_for_block")
-radial_rotamer_inputs = attrgetter(*_ROT_BASE, "block_type_ind_for_rot", *_ROT_TAIL)
-water_inputs = attrgetter(_ROT_BASE[0], _ROT_BASE[2], _ROT_BASE[1], *_ROT_TAIL)
 
 
 class NaTorsionTermState(NamedTuple):
     parameters: tuple
     attributes: dict
-
-
-def _validate_native_connections(pbt):
-    if pbt.max_n_conn > 12:
-        msg = "native nonbonded scoring supports at most 12 ports per residue"
-        raise NotImplementedError(msg)
 
 
 def _pose_topology(pose, *, spatial=True):
@@ -52,14 +41,11 @@ def _pose_topology(pose, *, spatial=True):
         args, pbt = _nat.pose_arguments(pose), pose.packed_block_types
         poses, blocks = args[2].shape
         if spatial:
-            _validate_native_connections(pbt)
             near, sep = pose.near_blocks, pose.bondsep
         else:
             e = InterBlockBondsepData.empty(poses, blocks, args[3].shape[2], 0)
             near, sep = e.near_blocks, e.bondsep
-        bids = np.tile(np.arange(blocks, dtype=np.int32), poses)
-        pids = np.repeat(np.arange(poses, dtype=np.int32), blocks)
-        t = _pl.PairTopology(*args, bids, pids, near, sep, pbt.n_atoms)
+        t = _pl.fixed_pair_topology(args, pbt, near, sep, spatial=spatial)
         return _put(t, pose.coords.device)
 
     return pose._cached(key, build)
@@ -88,7 +74,7 @@ def _radial_inputs(pose, rotamers):
         off, start, types, blocks, poses = _pl.rotamer_indices(t)
         inds = off, start, blocks, poses, types
     else:
-        inds = radial_rotamer_inputs(rotamers)
+        inds = _pl.radial_rotamer_inputs(rotamers)
     return (*inds, t.near_blocks, t.bondsep, t.n_atoms)
 
 
@@ -154,9 +140,7 @@ class _AtomPairEnergyTerm(_PairEnergyTerm):
         pbt, dev = pose.packed_block_types, pose.coords.device
 
         def prepare():
-            pal = self.palette_tables(pbt)
-            der = self.parameter_tables(self.parameter_sets(), pal, np)
-            return _put(self.tables(pbt, pal, der), dev)
+            return _put(_host.radial_tables(self, pbt), dev)
 
         cfg = (*self.palette_settings(pbt), *self.parameter_settings())
         k, db = f"{self._term_key}_native", self.param_db
@@ -190,10 +174,9 @@ class HBondEnergyTerm(_PairEnergyTerm):
 
         def build():
             _, hb = prepare_hbond_metadata(pbt, db)
-            raw = _hb.native_hbond_parameters(db.chemical, db.scoring.hbond)
-            pair, poly, glob = _hb.hbond_parameter_tables(raw)
-            reach = max(_nat.hbond_neighbor_reach(), abs(float(glob[0, 5])))
-            htab = _hb.hbond_tables(pbt, hb, prepare_bond_metadata(pbt))
+            (htab, pair, poly, glob), reach = _host.hbond_tables(
+                pbt, db, hb, prepare_bond_metadata(pbt), _nat.hbond_neighbor_reach()
+            )
             return _put((htab, pair, poly.view(np.uint8), glob), dev), reach
 
         (tabs, *params), reach = prepared_palette(pbt, db, "hbond", build, device=dev)
@@ -232,19 +215,15 @@ class LKBallEnergyTerm(_PairEnergyTerm):
 
         def build():
             hb, lk = prepared_palette(pbt, db, "lk_ball", meta)
-            bonds, flds = prepare_bond_metadata(pbt), _lk.WATER_TORSION_FIELDS
-            tors = (np.asarray(getattr(gp, n), np.float32) for n in flds)
-            wgp = _lk.native_water_gen_global_parameters(gp)
-            pre = _lk.water_tables(pbt, hb, wgp, tors, bonds)
-            lgp = _lk.native_lk_ball_global_parameters(gp)
-            suf = _lk.lk_ball_tables(lk, bonds["bond_separation"], lgp)
-            return _put((pre, suf), dev)
+            return _put(
+                _host.water_tables(pbt, gp, hb, lk, prepare_bond_metadata(pbt)), dev
+            )
 
         pre, suf = prepared_palette(pbt, db, "lk_ball", build, device=dev)
         r = rotamers
         view = topo if r is None else r
         ex = () if r is None else (r.block_type_ind_for_rot, r.group_for_block)
-        head = (*water_inputs(view), topo.connections, *pre)
+        head = (*_pl.water_inputs(view), topo.connections, *pre)
         return (*head, topo.near_blocks, topo.bondsep, *suf, *ex), float(gp.max_dis)
 
     @classmethod
@@ -272,12 +251,11 @@ def _prepare_dunbrack_snapshot(
 
 def prepare_dunbrack_blocks(pbt, tables):
     """Use the same library-specific block layout for scoring and plan export."""
-    bp, f = tables.block_parameters, _dt.prepare_dunbrack_block
     return prepared_palette(
         pbt,
         tables,
         "dunbrack_blocks",
-        lambda: _dt.pack_dunbrack_blocks([f(b, *bp) for b in pbt.active_block_types]),
+        lambda: _host.dunbrack_blocks(pbt, tables),
     )
 
 
@@ -407,18 +385,13 @@ class _PaletteEnergyTerm(_NativeEnergyTerm):
 
 
 def na_block_parameters(pbt):
-    def prepare():
-        elems = {at.name: at.element for at in pbt.chem_db.atom_types}
-        blocks = [_nt._block_type_params(bt, elems) for bt in pbt.active_block_types]
-        return _na.pack_na_block_parameters(blocks)
-
-    return prepared_palette(pbt, pbt.chem_db, "na_blocks", prepare)
+    return prepared_palette(
+        pbt, pbt.chem_db, "na_blocks", lambda: _host.na_block_parameters(pbt)
+    )
 
 
 def na_parameter_state(database, device=None):
-    p = _na.prepare_na_torsion_parameters(database.scoring.na_torsion)
-    tabs = tuple(p[n] for n in _na.NA_NATIVE_PARAMETER_FIELDS)
-    attrs = {n: np.float64(p[n]) for n in _na.NA_SCALAR_ATTRIBUTE_FIELDS}
+    tabs, attrs = _host.na_parameter_state(database)
     return NaTorsionTermState(_put(tabs, device), attrs)
 
 
@@ -437,21 +410,13 @@ class NaTorsionEnergyTerm(EnergyTerm):
 
         def prepare():
             packed = na_block_parameters(pbt)
-            bti = np.asarray(pose_stack.block_type_ind)
-            if not np.any(packed["base"][bti[bti >= 0]] >= 0):
-                return NaTorsionTermState((), {})
-            shp = pose_stack.coords.shape
-            if max(bti.size, shp[0] * shp[1]) > np.iinfo(np.int32).max:
-                raise ValueError("native NA topology exceeds int32 indexing")
-            ds = _nat.atom_downstream_of_conn(pbt)
-            offs = np.asarray(pose_stack.block_coord_offset)
-            conns = np.asarray(pose_stack.inter_residue_connections)
-            topo = _ntt.prepare_na_torsion_topology(
-                bti, *packed.values(), ds, offs, conns, shp[1]
+            arrs = _host.na_topology(
+                pose_stack, packed, lambda: _nat.atom_downstream_of_conn(pbt)
             )
+            if not arrs:
+                return NaTorsionTermState((), {})
             dev = pose_stack.coords.device
             _, st = na_packed_state(pbt, self.param_db, dev)
-            arrs = tuple(a.astype(np.int32) if a.dtype.kind == "i" else a for a in topo)
             return NaTorsionTermState(_put(arrs, dev) + st.parameters, st.attributes)
 
         return _prepare_for_palette(self, pose_stack, pbt, prepare)

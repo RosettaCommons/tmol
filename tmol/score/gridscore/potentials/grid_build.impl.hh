@@ -425,10 +425,6 @@ struct PairEval {
     return {d, inv_d, {s * s, Real(1) - s}, f};
   }
 };
-static_assert(
-    !enable_tensor_view<PairEval<float>>::enabled
-        && !enable_tensor_view<PairEval<double>>::enabled,
-    "PairEval must not opt into enable_tensor_view");
 
 template <typename Real, typename K>
 TMOL_HOST_DEVICE_FUNC void accumulate_lj(
@@ -959,8 +955,9 @@ template <
     template <tmol::Device> class DeviceOps,
     tmol::Device D,
     typename Real,
-    typename Int>
-TPack<Knots<BuildLKBall, Real>, 2, D> prepare_knots(
+    typename Int,
+    template <typename, size_t, tmol::Device> class Pack>
+Pack<Knots<BuildLKBall, Real>, 2, D> prepare_knots(
     ContextManager& mgr,
     TView<Int, 1, D> probe_types,
     TView<LJLKTypeParams<Real>, 1, D> type_params,
@@ -974,7 +971,7 @@ TPack<Knots<BuildLKBall, Real>, 2, D> prepare_knots(
 
   auto const n_pairs =
       common::checked_dispatch_product(n_probes, n_types, "grid type pairs");
-  auto knots_t = TPack<KnotsT, 2, D>::empty({n_types, n_probes});
+  auto knots_t = Pack<KnotsT, 2, D>::empty({n_types, n_probes});
   auto knots = knots_t.view;
   auto prepare = [=] TMOL_DEVICE_FUNC(int item) {
     ((void)heavy_water, (void)water_water, (void)lk_weights);
@@ -1066,14 +1063,15 @@ template <
     tmol::Device D,
     typename Real,
     typename Int,
+    template <typename, size_t, tmol::Device> class Pack,
     typename KnotsT>
-std::pair<TPack<FarKnots<BuildLKBall, Real>, 2, D>, TPack<uint8_t, 1, D>>
+std::pair<Pack<FarKnots<BuildLKBall, Real>, 2, D>, Pack<uint8_t, 1, D>>
 prepare_far_knots(ContextManager& mgr, TView<KnotsT, 2, D> knots, Real lk_far) {
   LAUNCH_BOX_128;
   using FarKnotsT = FarKnots<BuildLKBall, Real>;
   Int const n_types = knots.size(0), n_probes = knots.size(1);
-  auto far_knots_t = TPack<FarKnotsT, 2, D>::empty({n_types, n_probes});
-  auto far_simple_t = TPack<uint8_t, 1, D>::empty({n_types});
+  auto far_knots_t = Pack<FarKnotsT, 2, D>::empty({n_types, n_probes});
+  auto far_simple_t = Pack<uint8_t, 1, D>::empty({n_types});
   auto far_knots = far_knots_t.view;
   auto far_simple = far_simple_t.view;
   auto compute = [=] TMOL_DEVICE_FUNC(int t) {
@@ -1318,8 +1316,9 @@ template <
     template <tmol::Device> class DeviceOps,
     tmol::Device D,
     typename Real,
-    typename Int>
-void GridBuildDispatch<DeviceOps, D, Real, Int>::build(
+    typename Int,
+    template <typename, size_t, tmol::Device> class Pack>
+void GridBuildDispatch<DeviceOps, D, Real, Int, Pack>::build(
     ContextManager& mgr,
     TView<Real, 2, D> receptor_coords,
     TView<Int, 1, D> receptor_types,
@@ -1355,7 +1354,7 @@ void GridBuildDispatch<DeviceOps, D, Real, Int>::build(
   Int const n_types = type_params.size(0);
   LAUNCH_BOX_128;
 
-  auto probe_info_t = TPack<ProbeInfo<Real>, 1, D>::empty({n_probes});
+  auto probe_info_t = Pack<ProbeInfo<Real>, 1, D>::empty({n_probes});
   auto probe_info = probe_info_t.view;
   auto prep_probes = [=] TMOL_DEVICE_FUNC(int p) {
     Int const pt = probe_types[p];
@@ -1384,11 +1383,11 @@ void GridBuildDispatch<DeviceOps, D, Real, Int>::build(
           ? common::checked_dispatch_size(n_indices, "grid cell atoms")
           : 0;
   Int const n_water_slots = build_lk_ball ? n_indices : Int(0);
-  auto sorted_coords_t = TPack<Real, 2, D>::empty({n_indices, 3});
-  auto sorted_types_t = TPack<Int, 1, D>::empty({n_indices});
-  auto sorted_charges_t = TPack<Real, 1, D>::empty({n_indices});
-  auto sorted_waters_t = TPack<Real, 3, D>::empty({n_water_slots, 4, 3});
-  auto sorted_water_mask_t = TPack<uint8_t, 1, D>::empty({n_water_slots});
+  auto sorted_coords_t = Pack<Real, 2, D>::empty({n_indices, 3});
+  auto sorted_types_t = Pack<Int, 1, D>::empty({n_indices});
+  auto sorted_charges_t = Pack<Real, 1, D>::empty({n_indices});
+  auto sorted_waters_t = Pack<Real, 3, D>::empty({n_water_slots, 4, 3});
+  auto sorted_water_mask_t = Pack<uint8_t, 1, D>::empty({n_water_slots});
   SortedAtoms<D, Real, Int> const atoms{
       sorted_coords_t.view,
       sorted_types_t.view,
@@ -1443,12 +1442,12 @@ void GridBuildDispatch<DeviceOps, D, Real, Int>::build(
 
   auto run_tiles = [&](auto lk_ball_tag) {
     constexpr bool BuildLKBall = decltype(lk_ball_tag)::value;
-    auto knots_t = prepare_knots<BuildLKBall, DeviceOps, D, Real, Int>(
+    auto knots_t = prepare_knots<BuildLKBall, DeviceOps, D, Real, Int, Pack>(
         mgr, probe_types, type_params, lj_global, lk_weights);
     if (n_x <= 0 || n_y <= 0 || n_z <= 0 || n_probes <= 0) return;
 #ifdef __CUDACC__
     if constexpr (D == tmol::Device::CUDA) {
-      auto far = prepare_far_knots<BuildLKBall, DeviceOps, D, Real, Int>(
+      auto far = prepare_far_knots<BuildLKBall, DeviceOps, D, Real, Int, Pack>(
           mgr, knots_t.view, lj_global.max_dis - Real(1.5));
       constexpr int kTileSize = BuildLKBall ? 13 : 16;
       Int const tx = (n_x + 3) / 4, ty = (n_y + 3) / 4, tz = (n_z + 3) / 4;
@@ -1461,7 +1460,6 @@ void GridBuildDispatch<DeviceOps, D, Real, Int>::build(
       unsigned int const grid_x =
           static_cast<unsigned int>(common::checked_dispatch_size(
               static_cast<int64_t>(tx) * ty * tz, "grid voxel tiles"));
-      auto stream_scope = DeviceOps<tmol::Device::CUDA>::torch_stream();
       cudaStream_t stream = tmol::kernels::detail::tu_cuda_stream();
       constexpr Int kMaxGridY = 65535;
       for (Int tb = 0; tb < n_tiles; tb += kMaxGridY) {

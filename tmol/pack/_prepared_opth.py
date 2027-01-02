@@ -2,10 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
-import attr
 import torch
 
 from tmol.pack.rotamer._build_rotamers import _annotate_everything
@@ -17,22 +16,17 @@ from tmol.utility.weak_identity_cache import (
     _record_cuda_readiness,
     _wait_for_cuda_readiness,
 )
-from tmol_core.pack.task import PackerPalette, PackerTask, SetPackerTask
+from tmol_core.pack.prepared_opth import (
+    PreparedOptHBase,
+    _TOPOLOGY_CHANGED,
+    require_arrays_equal,
+    topology_arrays,
+)
+from tmol_core.pack.task import SetPackerTask
 from tmol_core.pose.bond_separation import InterBlockBondsep, compact_dense_bondsep
 
 if TYPE_CHECKING:
     from tmol_core.pose.pose_stack import PoseStack
-
-_MISSING = object()
-_TOPOLOGY_CHANGED = "Prepared OptH topology changed"
-
-
-def _is_seq(val: Any) -> bool:
-    return isinstance(val, Sequence) and not isinstance(val, (str, bytes))
-
-
-def _is_pair(val: Any) -> bool:
-    return _is_seq(val) and len(val) == 2
 
 
 def _clone_val(val: Any) -> Any:
@@ -46,45 +40,6 @@ def _clone_val(val: Any) -> Any:
 def _clone_topology(topo: Mapping[str, Any], sep: Any) -> tuple[dict[str, Any], Any]:
     with torch.inference_mode(False):
         return {n: _clone_val(t) for n, t in topo.items()}, _clone_val(sep)
-
-
-def _tracked_tensors(obj: Any) -> tuple[torch.Tensor, ...] | None:
-    if isinstance(obj, InterBlockBondsep):
-        pair = (obj.near_blocks, obj.bondsep)
-        return pair if all(isinstance(t, torch.Tensor) for t in pair) else None
-    return (obj,) if isinstance(obj, torch.Tensor) else None
-
-
-def _require_tensors_equal(
-    checks: Sequence[tuple[str, Any, Any, torch.dtype | None]], prefix: str
-) -> None:
-    """Validate tensor or bondsep values, batching CUDA comparisons into one sync."""
-    cuda_checks: list[tuple[str, torch.Tensor]] = []
-    for name, actual, expected, dtype in checks:
-        a_t, e_t = _tracked_tensors(actual), _tracked_tensors(expected)
-        if a_t is None or e_t is None or len(a_t) != len(e_t):
-            raise ValueError(f"{prefix}: {name}")
-        for a, e in zip(a_t, e_t, strict=True):
-            dt = e.dtype if dtype is None else dtype
-            if a.device != e.device or a.shape != e.shape or a.dtype != dt:
-                raise ValueError(f"{prefix}: {name}")
-            equal = (a == e).all()
-            if a.device.type == "cuda":
-                cuda_checks.append((name, equal))
-            elif not equal:
-                raise ValueError(f"{prefix}: {name}")
-    if cuda_checks:
-        results = torch.stack([ok for _, ok in cuda_checks]).cpu().tolist()
-        for (name, _), ok in zip(cuda_checks, results):
-            if not ok:
-                raise ValueError(f"{prefix}: {name}")
-
-
-def _is_allowed_annotation_name(name: Any, allowed: frozenset[str]) -> bool:
-    try:
-        return isinstance(name, str) and name in allowed
-    except TypeError:
-        return False
 
 
 def _live_cache_value(
@@ -102,22 +57,8 @@ def _live_cache_value(
     return value
 
 
-class PreparedOptHTask:
+class PreparedOptHTask(PreparedOptHBase):
     """Prepare fixed-chemistry OptH once, then pack fresh coordinates normally."""
-
-    _pose_fields = ("block_coord_offset", "block_type_ind", "inter_residue_connections")
-    _common_fields = frozenset(
-        "rotamer_kinforest _opth_sampler_key mc_fingerprints".split()
-    )
-    _residue_fields = _common_fields | frozenset(
-        "opth_sampler_cache _mc_fingerprint_annotations "
-        "_mc_sampler_labels _mc_sampler_aliases".split()
-    )
-    _packed_fields = _common_fields | {"opth_sample_cache", "_opth_sampler_host_cache"}
-    _required_snapshot_keys = frozenset(
-        "protocol packed_block_types topology bondsep "
-        "coordinate_shape flip_NHQ sampler_id annotations".split()
-    )
 
     device: torch.device
     enabled: bool
@@ -130,9 +71,7 @@ class PreparedOptHTask:
         *,
         flip_NHQ: bool = True,
     ) -> None:
-        pbt = self._pbt = pose_stack.packed_block_types
-        self._chem_db = pbt.chem_db
-        backend = pose_stack._backend()
+        backend = self._capture_layout(pose_stack, "torch")
 
         def track(name: str, tensor: Any) -> tuple[str, torch.Tensor, int]:
             if (version := backend.array_version(tensor)) is None:
@@ -142,82 +81,27 @@ class PreparedOptHTask:
                 )
             return name, tensor, version
 
-        topo: dict[str, torch.Tensor | None] = {
-            **{n: getattr(pose_stack, n) for n in self._pose_fields},
-            "chain_id": pose_stack._chain_id,
-        }
-        self._topology_by_name = topo
-        self._bondsep = sep = pose_stack.inter_block_bondsep
-        if (bondsep_tensors := _tracked_tensors(sep)) is None:
-            raise ValueError(
-                "Prepared OptH requires inter_block_bondsep to be a PyTorch tensor "
-                "or InterBlockBondsep"
-            )
-        self._all_versions = tuple(
-            track(n, t) for n, t in topo.items() if n != "chain_id" or t is not None
-        ) + tuple(track("inter_block_bondsep", t) for t in bondsep_tensors)
-        self._topology_snapshot, self._bondsep_snapshot = _clone_topology(topo, sep)
-        self._shape, self.device = tuple(pose_stack.coords.shape), pose_stack.device
+        self._all_versions = tuple(track(n, t) for n, t in self._topology_arrays())
+        self._topology_snapshot, self._bondsep_snapshot = _clone_topology(
+            self._topology_by_name, self._bondsep
+        )
         self._expected_derived: dict[str, Any] = {}
         self._verified_derived: dict[
             str, tuple[tuple[torch.Tensor, ...], tuple[int, ...]]
         ] = {}
         self._check_derived_caches(pose_stack)
-        self._sampler, self._flip_NHQ = OptHSampler(flip_NHQ=flip_NHQ), flip_NHQ
-        if state is not None:
-            self._validate_state(pose_stack, state, flip_NHQ)
         had_bti64 = "block_type_ind64" in self._verified_derived
-        task = PackerTask(pose_stack, PackerPalette())
+        self._prepare_task(pose_stack, OptHSampler(flip_NHQ=flip_NHQ), state)
         types = pose_stack.block_type_ind64
         if not had_bti64 and (ver := backend.array_version(types)) is not None:
             self._verified_derived["block_type_ind64"] = ((types,), (ver,))
-        enabled = (types >= 0) & self._sampler.defines_rotamers_for_block_types(
-            pbt, types.clamp_min(0)
-        )
-        task.restrict_to_repacking()
-        task.add_conformer_sampler_by_block_mask(self._sampler, enabled)
-        task.disable_packing_by_block_mask((types >= 0) & ~enabled)
-        self.enabled, self._unprepared_task = bool(enabled.any()), task
-        self._task = SetPackerTask.from_packer_task(task)
         if state is None:
             _annotate_everything(
-                self._chem_db, tuple(self._task.conformer_samplers), pbt
+                self._chem_db, tuple(self._task.conformer_samplers), self._pbt
             )
-        else:
-            prev_id, cur_id = state["sampler_id"], id(self._sampler)
-
-            def remap(m: Mapping[int, Any]) -> dict[int, Any]:
-                return {cur_id if k == prev_id else k: v for k, v in m.items()}
-
-            for owner, values in state["annotations"]:
-                for name, value in values:
-                    if name == "_mc_sampler_aliases":
-                        value = remap(value)
-                    elif owner is pbt and name == "mc_fingerprints":
-                        value = attr.evolve(
-                            value, sampler_mapping=remap(value.sampler_mapping)
-                        )
-                    setattr(owner, name, value)
-        self._annotations = tuple(
-            (
-                owner,
-                tuple(
-                    (n, v)
-                    for n in names
-                    if (v := getattr(owner, n, _MISSING)) is not _MISSING
-                ),
-            )
-            for owner, names in self._annotation_owners(pbt)
-        )
+        self._capture_annotations(state)
         self._readiness = _record_cuda_readiness(
             tuple(values for _, values in self._annotations)
-        )
-
-    @classmethod
-    def _annotation_owners(cls, pbt: Any) -> tuple[tuple[Any, frozenset[str]], ...]:
-        return (
-            *((rt, cls._residue_fields) for rt in pbt.active_block_types),
-            (pbt, cls._packed_fields),
         )
 
     def _expected_derived_value(self, name: str) -> tuple[Any, torch.dtype | None]:
@@ -292,8 +176,7 @@ class PreparedOptHTask:
         for name, cached in entries.items():
             if cached is None:
                 continue
-            if (actual := _tracked_tensors(cached)) is None:
-                raise ValueError(f"{_TOPOLOGY_CHANGED}: {name}")
+            actual = topology_arrays(cached)
             versions = tuple(backend.array_version(t) for t in actual)
             verified = self._verified_derived.get(name)
             if (
@@ -308,7 +191,7 @@ class PreparedOptHTask:
             if None not in versions:
                 to_record[name] = actual, versions
         if checks:
-            _require_tensors_equal(checks, _TOPOLOGY_CHANGED)
+            require_arrays_equal(backend, checks, _TOPOLOGY_CHANGED)
             self._verified_derived.update(to_record)
 
     def _check_topology_versions(self) -> None:
@@ -321,79 +204,14 @@ class PreparedOptHTask:
         self._check_topology_versions()
         _wait_for_cuda_readiness(self._readiness)
         topo, bondsep = _clone_topology(self._topology_snapshot, self._bondsep_snapshot)
-        return {
-            "protocol": "prepared_opth_annotations_v1",
-            "packed_block_types": self._pbt,
-            "topology": topo,
-            "bondsep": bondsep,
-            "coordinate_shape": self._shape,
-            "flip_NHQ": self._flip_NHQ,
-            "sampler_id": id(self._sampler),
-            "annotations": self._annotations,
-        }
+        return self._snapshot(topo, bondsep)
 
     @classmethod
     def _validate_state(
         cls, pose_stack: PoseStack, state: Mapping[str, Any], flip_NHQ: bool
     ) -> None:
-        if (
-            not isinstance(state, Mapping)
-            or not cls._required_snapshot_keys <= state.keys()
-            or state["protocol"] != "prepared_opth_annotations_v1"
-            or state["packed_block_types"] is not pose_stack.packed_block_types
-            or state["coordinate_shape"] != tuple(pose_stack.coords.shape)
-            or state["flip_NHQ"] != flip_NHQ
-            or type(state["sampler_id"]) is not int
-        ):
-            raise ValueError(
-                "Prepared OptH snapshot has different chemistry, topology or settings"
-            )
-        topology = state["topology"]
-        if not isinstance(topology, Mapping) or any(
-            name not in topology for name in (*cls._pose_fields, "chain_id")
-        ):
-            raise ValueError("Prepared OptH snapshot topology is incomplete")
-
-        prefix = "Prepared OptH snapshot topology differs"
-        actual_chain, expected_chain = pose_stack._chain_id, topology["chain_id"]
-        if (expected_chain is None) != (actual_chain is None):
-            raise ValueError(f"{prefix}: chain_id")
-        checks = [
-            *((n, getattr(pose_stack, n), topology[n], None) for n in cls._pose_fields),
-            (
-                "inter_block_bondsep",
-                pose_stack.inter_block_bondsep,
-                state["bondsep"],
-                None,
-            ),
-        ]
-        if expected_chain is not None:
-            checks.append(("chain_id", actual_chain, expected_chain, None))
-        _require_tensors_equal(checks, prefix)
-
-        owners = cls._annotation_owners(pose_stack.packed_block_types)
-        malformed = "Prepared OptH snapshot annotations are malformed"
-        diff_owners = "Prepared OptH snapshot annotations have different owners"
+        super()._validate_state(pose_stack, state, flip_NHQ)
         annotations = state["annotations"]
-        if not _is_seq(annotations):
-            raise ValueError(malformed)
-        if len(owners) != len(annotations):
-            raise ValueError(diff_owners)
-        for (owner, allowed), entry in zip(owners, annotations):
-            if not _is_pair(entry):
-                raise ValueError(malformed)
-            expected, values = entry
-            if owner is not expected:
-                raise ValueError(diff_owners)
-            if not _is_seq(values):
-                raise ValueError(malformed)
-            if any(
-                not _is_pair(p) or not _is_allowed_annotation_name(p[0], allowed)
-                for p in values
-            ):
-                raise ValueError(
-                    "Prepared OptH snapshot contains an unsupported annotation attribute"
-                )
         if any(
             d != pose_stack.device
             for d in _cuda_devices(tuple(v for _, v in annotations))
@@ -404,23 +222,8 @@ class PreparedOptHTask:
 
     def bind(self, pose_stack: PoseStack) -> SetPackerTask:
         """Reject topology edits rather than silently reusing a stale task."""
-        if (
-            pose_stack.packed_block_types is not self._pbt
-            or self._pbt.chem_db is not self._chem_db
-            or pose_stack.inter_block_bondsep is not self._bondsep
-            or tuple(pose_stack.coords.shape) != self._shape
-            or pose_stack.device != self.device
-        ):
-            raise ValueError(
-                "Prepared OptH requires its original topology, coordinate layout and device"
-            )
+        self._check_layout(pose_stack)
         self._check_topology_versions()
-        for name, tensor in self._topology_by_name.items():
-            if (
-                getattr(pose_stack, "_chain_id" if name == "chain_id" else name)
-                is not tensor
-            ):
-                raise ValueError(f"{_TOPOLOGY_CHANGED}: {name}")
         self._check_derived_caches(pose_stack)
         return self._task
 
@@ -430,6 +233,4 @@ class PreparedOptHTask:
         if self.bind(pose_stack) is not task or chem_db is not self._chem_db:
             raise ValueError("Prepared OptH task or chemical database changed")
         _wait_for_cuda_readiness(self._readiness)
-        for owner, values in self._annotations:
-            for name, value in values:
-                setattr(owner, name, value)
+        self._apply_annotations()
