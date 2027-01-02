@@ -116,9 +116,11 @@ and returned scores stay on the CPU.
 On Apple silicon with macOS 15 or newer, linked Torch and JAX wheels
 use the same native Metal runtime as standalone TMol for float32 whole-pose
 LJ/LK, electrostatics, hydrogen bonds and LK-ball, including water placement
-and coordinate gradients. Large batches use this path automatically. For
-small batches or multithreaded scoring, LK-ball can run on the CPU while
-Metal handles other terms. JAX can also offload unscaled
+and coordinate gradients. Large unmasked batches can build neighbors and
+score these terms in one Metal command buffer. By default, multithreaded
+Torch keeps its persistent MPS inputs and overlaps CPU LK-ball work with
+Metal pair scoring. Set `offload=True` to request the shared native path
+for supported terms. JAX can also offload unscaled
 float32 receptor-grid scores and their coordinate gradients when the
 batch is large enough to offset copying the grid. Use
 `beta2016_score_function(device="cpu", offload=True)` to try it on smaller

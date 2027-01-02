@@ -64,6 +64,9 @@ struct Runtime {
   std::mutex mutex;
   std::unordered_map<const char*, id<MTLLibrary>> libraries;
   std::unordered_map<std::string, id<MTLComputePipelineState>> pipelines;
+  // One bounded set of allocations from the last completed whole-pose call.
+  // A concurrent call takes exclusive ownership or starts with empty scratch.
+  std::vector<id<MTLBuffer>> scratch;
 
   id<MTLComputePipelineState> pipeline(const char* source, const char* name) {
     std::lock_guard lock(mutex);
@@ -116,8 +119,22 @@ struct Batch {
   id<MTLCommandBuffer> command;
   id<MTLComputeCommandEncoder> encoder;
   std::unordered_map<const void*, id<MTLBuffer>> buffers;
+  std::vector<id<MTLBuffer>> scratch;
+  size_t cursor = 0, remaining = 0;
 
   explicit Batch(Runtime& rt) : runtime(rt) { begin(); }
+
+  void borrow_scratch() {
+    std::lock_guard lock(runtime.mutex);
+    scratch.swap(runtime.scratch);
+    remaining = 32u << 20;
+  }
+
+  void return_scratch() {
+    scratch.resize(cursor);
+    std::lock_guard lock(runtime.mutex);
+    scratch.swap(runtime.scratch);
+  }
 
   void begin() {
     command = [runtime.queue commandBuffer];
@@ -126,8 +143,19 @@ struct Batch {
   }
 
   id<MTLBuffer> allocate(size_t bytes, const void* src = nullptr, int fill = 0) {
-    auto b = [runtime.device newBufferWithLength:bytes options:MTLResourceStorageModeShared];
+    id<MTLBuffer> b = cursor < scratch.size() ? scratch[cursor] : nil;
+    if (!b || b.length != bytes)
+      b = [runtime.device newBufferWithLength:bytes options:MTLResourceStorageModeShared];
     check(b != nil, "unable to allocate Metal buffer");
+    if (remaining && b.allocatedSize <= remaining) {
+      if (cursor == scratch.size()) scratch.push_back(b);
+      else scratch[cursor] = b;
+      ++cursor;
+      remaining -= b.allocatedSize;
+    } else if (cursor < scratch.size()) {
+      scratch.resize(cursor);
+    }
+    // Neither input addresses nor contents are stable between executions.
     if (src) {
       std::memcpy(b.contents, src, bytes);
     } else {
@@ -209,7 +237,7 @@ id<MTLBuffer> encode_neighbors(
 }
 
 struct PairTask : MetalPairs {
-  id<MTLCommandBuffer> command;
+  Batch batch;
   struct Result {
     int channels, offset;
     id<MTLBuffer> energies, gradients;
@@ -221,9 +249,8 @@ struct PairTask : MetalPairs {
   PairTask(
       Runtime& rt, const Header& header, TensorSpan a,
       TView<int32_t, 1, CPU> nb, bool deriv, bool offload_water, float reach)
-      : h(header) {
-    Batch batch(rt);
-    command = batch.command;
+      : batch(rt), h(header) {
+    batch.borrow_scratch();
     auto indirect = nb.size(0) ? nil : encode_neighbors(batch, h, reach, nb);
     auto groups = indirect ? 0 : nb[0];
     auto width = checked_dispatch_product(h.blocks, h.blocks, "Metal pair cells");
@@ -350,7 +377,7 @@ struct PairTask : MetalPairs {
 
   void accumulate(double* energy, float* gradient) override {
     @autoreleasepool {
-      wait_for(command);
+      wait_for(batch.command);
       for (auto& [channels, offset, energies, gradients, weighted] : results)
         for (int i = 0; i < channels; ++i) {
           auto w = weighted ? 1.0f : h.weights[offset + i];
@@ -361,6 +388,7 @@ struct PairTask : MetalPairs {
             for (int64_t j = 0; j < h.natoms * 3; ++j) gradient[j] += w * g[j];
           }
         }
+      batch.return_scratch();
     }
   }
 };

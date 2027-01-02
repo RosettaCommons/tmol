@@ -78,9 +78,18 @@ def test_native_metal_plan(
         return result
 
     ref = evaluate(False, False)
-    metal = evaluate(None if batch > 1 else True, True)
+    metal = evaluate(True, True)
     np.testing.assert_allclose(metal[0], ref[0], atol=0.005)
     np.testing.assert_allclose(metal[1], ref[1], atol=0.05)
+    if batch > 1:
+        native = True
+        if backend.framework == "torch":
+            import torch
+
+            native = torch.get_num_threads() == 1
+        automatic = evaluate(None, native)
+        np.testing.assert_allclose(automatic[0], ref[0], atol=0.005)
+        np.testing.assert_allclose(automatic[1], ref[1], atol=0.05)
     monkeypatch.setenv("TMOL_MPS_OFFLOAD", "0")
     disabled = evaluate(True, False)
     np.testing.assert_allclose(disabled[0], ref[0], atol=0.005)

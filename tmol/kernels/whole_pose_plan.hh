@@ -380,11 +380,10 @@ void execute_whole_pose_plan_typed(
 #ifdef TMOL_METAL_OFFLOAD
   std::unique_ptr<MetalPairs> pairs;
   if constexpr (std::is_same_v<AccumReal, float>) {
-    // The two sphere passes pay off for large, unmasked single-thread
-    // plans. Launch before initialization to skip the host water scratch.
-    if ((flags & PLAN_ALLOW_METAL) && has_spatial && h.natoms && h.rots >= 1536
-        && h.blocks >= 32 && !h.movable.size(0)
-        && detail::host_parallel_threads() == 1) {
+    // Keep neighbors and water scratch on the GPU for unmasked batches.
+    // Launch before initialization so the host can start bonded work.
+    if ((flags & PLAN_ALLOW_METAL) && has_spatial && h.natoms && h.rots >= 512
+        && h.blocks >= 32 && !h.movable.size(0)) {
       pairs = launch_metal_pairs(h, a, {}, deriv, has_lk, shared_reach);
       if (pairs) {
         term_mask &= ~detail::kPlanSpatialMask;

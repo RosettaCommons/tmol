@@ -1154,6 +1154,9 @@ class ScoreFunction(ScoreTermLifecycle):
         native = (
             rotamer_set is None
             and getattr(_native, "has_native_metal", False)
+            # With multiple Torch workers, overlapping CPU LK-ball with
+            # persistent MPS inputs wins over staging the full plan each call.
+            and (self.offload is True or torch.get_num_threads() == 1)
             and use_native_metal(self.offload, ps.block_type_ind.shape)
         )
         types = _mps.PAIR_SCORE_TYPES

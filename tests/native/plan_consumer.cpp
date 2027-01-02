@@ -248,11 +248,11 @@ void test(const Fixture& f, bool concurrent) {
 
 int main(int argc, char** argv) {
   try {
-    bool concurrent = argc == 3 && !std::strcmp(argv[2], "--concurrent");
-    bool metal = argc == 3 && !std::strcmp(argv[2], "--metal");
+    bool concurrent = argc >= 3 && !std::strcmp(argv[2], "--concurrent");
+    bool metal = argc >= 3 && !std::strcmp(argv[argc - 1], "--metal");
     require(
-        argc == 2 || concurrent || metal,
-        "usage: plan_consumer ubq.bin [--concurrent|--metal]");
+        argc == 2 + int(concurrent) + int(metal),
+        "usage: plan_consumer ubq.bin [--concurrent] [--metal]");
     Fixture fixture(argv[1]);
     if (metal && !tmol_plan_metal_available()) return 77;
     if (metal) fixture.flags |= TMOL_PLAN_ALLOW_METAL;

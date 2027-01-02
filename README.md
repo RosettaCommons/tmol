@@ -16,8 +16,8 @@
   <a href="https://github.com/RosettaCommons/tmol/blob/master/LICENSE"><img src="https://img.shields.io/badge/license-BSD--3--Clause-blue.svg" alt="License"></a>
 </p>
 
-TMol provides all-atom scoring, packing, minimization, FastRelax and rigid
-ligand placement in PyTorch and JAX. Both frontends support batches of
+TMol provides all-atom scoring, packing, minimization, FastRelax and ligand
+placement in PyTorch and JAX. Both frontends support batches of
 proteins, nucleic acids, ligands and complexes on CPU or CUDA, with gradients
 through coordinate scoring. PyTorch also supports genetic-algorithm docking.
 
@@ -105,7 +105,7 @@ for scoring model predictions.
 | Heavy-atom scoring & ML dataset training (PyTorch + JAX) | `EnergyTensorPlan` / `EnergyTensorStore` | [Fixed-topology energy batches](https://rosettacommons.github.io/tmol/latest/workflows/tensor_energy.html) |
 | Repeated OptH on a live `PoseStack` | `PreparedOptHTask` + `pack_rotamers` | [Reusing OptH preparation](https://rosettacommons.github.io/tmol/latest/workflows/prepared_opth.html) |
 | Side-chain packing, minimization, and FastRelax | `pack_rotamers`, `run_cart_min`, `run_kin_min`, `fast_relax` | [Packing](https://rosettacommons.github.io/tmol/latest/workflows/packing.html) · [Optimization](https://rosettacommons.github.io/tmol/latest/user_guide/optimization.html) |
-| Rigid ligand placement (PyTorch, JAX or NumPy) | `LigandAligner.dock` | [Rigid placement](https://rosettacommons.github.io/tmol/latest/workflows/ligand_docking.html#rigid-placement) |
+| Ligand placement and torsion sampling (PyTorch, JAX or NumPy) | `LigandAligner.dock`, `LigandTorsions` | [Rigid placement](https://rosettacommons.github.io/tmol/latest/workflows/ligand_docking.html#rigid-placement) · [Torsions](https://rosettacommons.github.io/tmol/latest/workflows/ligand_docking.html#sampling-ligand-torsions) |
 | Genetic-algorithm docking (PyTorch) | `GridBackend` + `run_docking` | [Ligand docking](https://rosettacommons.github.io/tmol/latest/workflows/ligand_docking.html) |
 | Torch-free JAX or dual-install switching | `import tmol_jax as tmol` / `with tmol.use_backend("jax"):` | [JAX frontend](https://rosettacommons.github.io/tmol/latest/jax.html) |
 | C++ or CUDA execution on prepared inputs | Private native API, built from the same revision | [Standalone example](https://rosettacommons.github.io/tmol/latest/user_guide/development.html#standalone-whole-pose-pilot) |
