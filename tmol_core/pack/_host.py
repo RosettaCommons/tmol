@@ -10,6 +10,13 @@ from tmol_core._host_ops import HostCall, bind_host
 from tmol_core.array import check_int32, host_offsets
 from tmol_core.geometry import numpy_coord_dihedrals
 from tmol_core.scoring.dunbrack import prepare_dunbrack_tables
+from .annealing import (
+    DEFAULT_ANNEAL_TRAJECTORIES,
+    cpu_seed_stream,
+    next_cpu_seed,
+    search_seed,
+    validate_anneal_trajectories,
+)
 from .chi import (
     DEFAULT_CHI_SAMPLE_LIMIT,
     chi4_by_defining_atom,
@@ -30,6 +37,7 @@ from .fingerprint import (
 )
 from .kinematics import annotate_residue_rotamer_kinematics, pack_rotamer_kinematics
 from .palette import prepare_packer_palette
+from .pose_imposition import plan_pose_imposition
 from .rotamer_set import RotamerSet
 from .sampling_request import (
     apply_frozen_chi,
@@ -37,7 +45,57 @@ from .sampling_request import (
     sampling_output_rows,
     sampling_table_arrays,
 )
+from .streaming import interaction_graph_chunk_size
 from .task import prepare_packing_task_rows
+
+
+def pack_sparse(
+    host,
+    counts,
+    indices,
+    values,
+    *,
+    seed,
+    bump_check=False,
+    n_anneal_trajectories=DEFAULT_ANNEAL_TRAJECTORIES,
+    offload=False,
+):
+    """Return scores and batch-global assignments for unpadded host poses."""
+    if counts.ndim != 2 or counts.dtype != np.int32:
+        raise ValueError("expected int32 rotamer counts shaped [poses, blocks]")
+    if indices.shape != (3, values.size) or indices.dtype != np.int32:
+        raise ValueError("expected int32 indices shaped [3, entries]")
+    if values.ndim != 1 or values.dtype != np.float32:
+        raise ValueError("expected float32 sparse energies shaped [entries]")
+    return host.pack(
+        counts,
+        indices,
+        values,
+        next_cpu_seed(cpu_seed_stream(search_seed(seed))),
+        interaction_graph_chunk_size("cpu"),
+        validate_anneal_trajectories(n_anneal_trajectories),
+        bump_check,
+        offload,
+    )
+
+
+def impose_rotamers(pose, rotamers, selected):
+    """Gather the chosen Cartesian rotamers into a fixed-topology host pose."""
+    _, _, _, source, target, _, changed = plan_pose_imposition(
+        pose.block_type_ind,
+        selected,
+        rotamers.block_type_ind_for_rot,
+        pose.packed_block_types.n_atoms,
+        rotamers.coord_offset_for_rot,
+        pose.block_coord_offset,
+        pose.coords.shape[1],
+        len(rotamers.coords),
+    )
+    if changed:
+        raise ValueError("standalone repacking must preserve residue types")
+    coords = np.zeros_like(pose.coords)
+    coords.reshape(-1, 3)[target] = rotamers.coords[source]
+    return replace(pose, coords=coords)
 
 
 class ChiSamples(NamedTuple):

@@ -50,6 +50,20 @@ TMOL_EXPORT int tmol_cpu_prepare_v1(
     char* error,
     size_t capacity);
 TMOL_EXPORT double tmol_cpu_hbond_reach_v1(void);
+// Pack unpadded poses from per-block counts and sparse [pose, left, right]
+// entries. Both entry indices and returned rotamer ids are batch-global.
+TMOL_EXPORT int tmol_cpu_pack_buffers_v1(
+    uint64_t seed,
+    int chunk_size,
+    int trajectories,
+    int bump_check,
+    int allow_metal,
+    const TmolBuffer* inputs,
+    size_t count,
+    const TmolBuffer* outputs,
+    size_t nout,
+    char* error,
+    size_t capacity);
 TMOL_EXPORT int tmol_cpu_grid_buffers_v1(
     int64_t operation,
     double spacing,

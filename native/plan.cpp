@@ -12,6 +12,7 @@
 #include <tmol/kernels/hbond_topology.hh>
 #ifndef __CUDACC__
 #include <tmol/kernels/host_ops.impl.hh>
+#include "packing.hh"
 #endif
 
 using namespace tmol::kernels;
@@ -341,6 +342,58 @@ static int host_stage(
     for (size_t i = 0; i < nout; ++i) out[i] = view(outputs[i]);
     run(StageCtx{{in, count}, {out, nout}});
   });
+}
+
+int tmol_cpu_pack_buffers_v1(
+    uint64_t seed,
+    int chunk_size,
+    int trajectories,
+    int bump_check,
+    int allow_metal,
+    const TmolBuffer* inputs,
+    size_t count,
+    const TmolBuffer* outputs,
+    size_t nout,
+    char* error,
+    size_t capacity) {
+  return host_stage(
+      inputs, count, outputs, nout, error, capacity, [&](StageCtx ctx) {
+        check(count == 3 && nout == 2, "invalid sparse packing buffers");
+        auto counts = Views<target>{ctx.a}.v<int32_t, 2>(0, {-1, -1});
+        auto p = counts.size(0), b = counts.size(1);
+        auto cells = tmol::score::common::checked_dispatch_product(
+            p, b, "packing block count");
+        check(cells > 0, "empty packing layout");
+        Views<target> out{ctx.out};
+        auto energy = out.v<float, 1>(0, {p});
+        auto selected = out.v<int32_t, 2>(1, {p, b});
+        std::vector<int32_t> n(counts.data(), counts.data() + cells);
+        check(*std::min_element(n.begin(), n.end()) > 0, "empty rotamer block");
+        PackingLayout layout(p, std::move(n));
+        auto args = layout.inputs(ctx.a[1], ctx.a[2]);
+        detail::HostParallelScope scope(detail::eager_host_parallel());
+        PreparedPacking<target> graph(
+            {args.data(), args.size()}, chunk_size, bump_check);
+        auto [scores, choices] = graph.anneal(
+            {&seed, {1}, 1, DType::I64}, trajectories, allow_metal);
+        auto const& r = graph.table.retained;
+        for (int i = 0; i < p; ++i) {
+          energy[i] = scores.view[i][0] + graph.table.background.view[i];
+          int m = 0;
+          for (int j = 0; j < b; ++j) {
+            auto rot = r.fixed.view[i][j];
+            if (rot < 0) {
+              int choice = choices.view[i][0][m];
+              check(
+                  choice >= 0 && choice < r.block_rotamer_counts.view[i][m],
+                  "invalid annealing assignment");
+              auto offset = r.block_rotamer_offsets.view[i][m++];
+              rot = r.inverse_rotamers.view[offset + choice];
+            }
+            selected[i][j] = rot;
+          }
+        }
+      });
 }
 
 int tmol_cpu_grid_buffers_v1(

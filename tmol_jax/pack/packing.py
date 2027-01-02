@@ -15,6 +15,9 @@ import numpy as np
 
 from tmol_core.pack.annealing import (
     DEFAULT_ANNEAL_TRAJECTORIES,
+    cpu_seed_stream,
+    next_cpu_seed,
+    search_seed as _seed_value,
     validate_anneal_trajectories,
 )
 from tmol_core.pack.pose_imposition import (
@@ -131,12 +134,10 @@ def _run_anneal(arguments, seed_arg, chunk_size, platform, label, n_traj, **kw):
 
 
 def _anneal_cpu_assignments(arguments, chunk_size, rng, trajectories, *, offload=False):
-    w0, w1 = rng.randint(0, 1 << 32, 2, dtype=np.uint64)
-    seed = (int(w0) << 32) | int(w1)
     return anneal_cpu(
         *arguments,
         chunk_size=chunk_size,
-        seed=seed,
+        seed=next_cpu_seed(rng),
         n_trajectories=trajectories,
         offload=offload,
     )[1]
@@ -297,14 +298,8 @@ def impose_top_rotamer_assignments(pose, rotamers, graph, assignments):
     ).apply(rotamers.coords)
 
 
-def _seed_value(seed):
-    if not isinstance(seed, (int, np.integer)) or not -(1 << 63) <= int(seed) < 1 << 64:
-        raise ValueError("search seed must be an integer in [-2**63, 2**64)")
-    return int(seed) & ((1 << 64) - 1)
-
-
 def _new_seed_stream(device, seed):
-    return np.random.RandomState(seed & 0xFFFFFFFF) if device.platform == "cpu" else [0]
+    return cpu_seed_stream(seed) if device.platform == "cpu" else [0]
 
 
 def pack_rotamers(

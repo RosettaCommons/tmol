@@ -353,7 +353,13 @@ def stage_component(root, stage, target, revision=None):
             .replace("@MAJOR@", major)
         )
         copy_sources(
-            root / "native", stage / "native", ".h", ".cpp", ".cu", "CMakeLists.txt"
+            root / "native",
+            stage / "native",
+            ".h",
+            ".hh",
+            ".cpp",
+            ".cu",
+            "CMakeLists.txt",
         )
         # A CPU source archive can be built on a different platform.
         if not major:

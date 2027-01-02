@@ -194,14 +194,19 @@ std::pair<Pack<float, 2, D>, Pack<int32_t, 3, D>> run_anneal_core(
 #ifdef __APPLE__
     // Let Metal own its persistent trajectory buffers. Allocate CPU
     // workspace only if the device or requested schedule is unavailable.
-    if constexpr (shared_stages<D>) {
-      if (allow_metal) {
+    if (allow_metal) {
+      AnnealInvocation<D> call{&c, nullptr, seed};
+#ifdef TMOL_METAL_OFFLOAD
+      if (anneal_metal(call, cnt.high, int(max_rotamers)))
+        return {std::move(sc), std::move(asg)};
+#else
+      if constexpr (shared_stages<D>) {
         bool ran = false;
-        AnnealInvocation<D> call{&c, nullptr, seed};
         call_stage_entry<D>(
             tmol_cpu_anneal_metal_v1, &call, cnt.high, int(max_rotamers), &ran);
         if (ran) return {std::move(sc), std::move(asg)};
       }
+#endif
     }
 #endif
     if (funnel) {

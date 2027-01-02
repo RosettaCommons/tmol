@@ -156,6 +156,20 @@ class Host:
             self.lib.tmol_cpu_grid_buffers_v1, (op, spacing, penalty), inputs, outputs
         )
 
+    def pack(self, counts, indices, values, seed, width, trajectories, prune, offload):
+        pack = self.lib.tmol_cpu_pack_buffers_v1
+        pack.argtypes = [ct.c_uint64, *([ct.c_int] * 4), *_STAGE]
+        pack.restype = ct.c_int
+        energies = np.empty(len(counts), np.float32)
+        selected = np.empty(counts.shape, np.int32)
+        self._invoke(
+            pack,
+            (seed, width, trajectories, prune, offload),
+            (counts, indices, values),
+            (energies, selected),
+        )
+        return energies, selected
+
     def spline(self, values):
         return self.stage(HostOp.SPLINE, (), np.array(values, order="C", copy=True))
 

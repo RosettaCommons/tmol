@@ -2,8 +2,26 @@
 
 from operator import index
 
+import numpy as np
+
 DEFAULT_ANNEAL_TRAJECTORIES = 128
 MIN_CPU_FUNNEL_THREADS = 8
+
+
+def search_seed(seed):
+    if not isinstance(seed, (int, np.integer)) or not -(1 << 63) <= int(seed) < 1 << 64:
+        raise ValueError("search seed must be an integer in [-2**63, 2**64)")
+    return int(seed) & ((1 << 64) - 1)
+
+
+def cpu_seed_stream(seed):
+    return np.random.RandomState(seed & 0xFFFFFFFF)
+
+
+def next_cpu_seed(rng):
+    """Draw the two MT19937 words used by the CPU packing schedule."""
+    w0, w1 = rng.randint(0, 1 << 32, 2, dtype=np.uint64)
+    return (int(w0) << 32) | int(w1)
 
 
 def validate_anneal_trajectories(value):
