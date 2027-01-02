@@ -14,6 +14,7 @@
 #include <tmol/backends/metal/score/common/atom_pair_mps_kernels_source.h>
 #include <tmol/backends/metal/score/common/mps_launch.hh>
 #include <tmol/backends/metal/score/common/pose_total_reduce_mps_kernels_source.h>
+#include <tmol/backends/metal/score/common/sphere_overlap_mps_kernels_source.h>
 #include <tmol/backends/metal/score/gridscore/potentials/grid_score_mps_kernels_source.h>
 #include <tmol/backends/metal/score/hbond/potentials/hbond_mps_kernels_source.h>
 #include <tmol/backends/metal/score/lk_ball/potentials/gen_pose_waters_mps_kernels_source.h>
@@ -136,7 +137,9 @@ struct Batch {
   }
 
   template <class Ctx>
-  void encode(const char* source, const char* name, Ctx& ctx, size_t groups) {
+  void encode(
+      const char* source, const char* name, Ctx& ctx, size_t groups,
+      id<MTLBuffer> indirect = nil) {
     auto args = mps_collect(ctx);
     [encoder setComputePipelineState:runtime.pipeline(source, name)];
     [encoder setBytes:args.meta.data()
@@ -154,8 +157,12 @@ struct Batch {
       if (!b || b.length < size_t(view.n_bytes)) b = allocate(view.n_bytes, view.data);
       [encoder setBuffer:b offset:0 atIndex:slot];
     }
-    [encoder dispatchThreadgroups:MTLSizeMake(groups, 1, 1)
-            threadsPerThreadgroup:MTLSizeMake(TMOL_MPS_THREADGROUP_SIZE, 1, 1)];
+    auto size = MTLSizeMake(TMOL_MPS_THREADGROUP_SIZE, 1, 1);
+    if (indirect)
+      [encoder dispatchThreadgroupsWithIndirectBuffer:indirect
+                                indirectBufferOffset:0 threadsPerThreadgroup:size];
+    else
+      [encoder dispatchThreadgroups:MTLSizeMake(groups, 1, 1) threadsPerThreadgroup:size];
   }
 
   void submit() {
@@ -164,6 +171,36 @@ struct Batch {
     submissions.fetch_add(1, std::memory_order_relaxed);
   }
 };
+
+id<MTLBuffer> encode_neighbors(
+    Batch& batch, const Header& h, float reach, TView<int32_t, 1, CPU>& nb) {
+  using namespace sphere_overlap;
+  auto d = checked_neighbor_dims(h.block_type);
+  auto spheres = batch.allocate(10 * h.rots * sizeof(float));
+  BlockSpheresCtx<CPU, float, int32_t> blocks{
+      h.xyz, h.coord_offset, h.block_ind, h.pose_ind, h.type_ind, h.type_n_atoms,
+      contiguous_view<float, 3, CPU>(spheres.contents, {h.poses, h.blocks, 10})};
+  for (int i = 0; i < h.rots; ++i)
+    checked_sphere_rot_n_atoms(blocks, i, h.poses, h.blocks);
+  auto indices = batch.allocate(d.capacity * sizeof(int32_t));
+  nb = contiguous_view<int32_t, 1, CPU>(indices.contents, {d.capacity});
+  BlockNeighborListCtxT<TViewBinder<CPU>::template View, float, int32_t> list{
+      h.block_type, blocks.block_spheres, h.movable, nb, d.max_n_blocks,
+      d.n_pairs, d.n_candidates, reach};
+  auto source = tmol_cpu_neighbors_shader_v1;
+  batch.encode(source, "compute_block_spheres_f32", blocks, h.rots);
+  constexpr size_t width = TMOL_MPS_THREADGROUP_SIZE;
+  batch.encode(
+      source, "detect_block_neighbor_list_f32", list, (d.n_candidates + width - 1) / width);
+  auto args = batch.allocate(sizeof(MTLDispatchThreadgroupsIndirectArguments));
+  auto shape = batch.runtime.pipeline(source, "block_neighbor_dispatch_args");
+  [batch.encoder setComputePipelineState:shape];
+  [batch.encoder setBuffer:indices offset:0 atIndex:0];
+  [batch.encoder setBuffer:args offset:0 atIndex:1];
+  auto one = MTLSizeMake(1, 1, 1);
+  [batch.encoder dispatchThreadgroups:one threadsPerThreadgroup:one];
+  return args;
+}
 
 struct PairTask : MetalPairs {
   id<MTLCommandBuffer> command;
@@ -177,10 +214,12 @@ struct PairTask : MetalPairs {
 
   PairTask(
       Runtime& rt, const Header& header, TensorSpan a,
-      TView<int32_t, 1, CPU> nb, bool deriv, bool offload_water)
+      TView<int32_t, 1, CPU> nb, bool deriv, bool offload_water, float reach)
       : h(header) {
     Batch batch(rt);
     command = batch.command;
+    auto indirect = nb.size(0) ? nil : encode_neighbors(batch, h, reach, nb);
+    auto groups = indirect ? 0 : nb[0];
     auto width = checked_dispatch_product(h.blocks, h.blocks, "Metal pair cells");
     auto count = checked_dispatch_product(width, h.poses, "Metal pair cells");
     auto encode = [&](auto& c, int channels, int offset, const char* source, const char* kernel) {
@@ -197,7 +236,7 @@ struct PairTask : MetalPairs {
         c.dV_dcoords =
             contiguous_view<Vec<float, 3>, 2, CPU>(gradients.contents, {channels, h.natoms});
       }
-      batch.encode(source, kernel, c, nb[0]);
+      batch.encode(source, kernel, c, groups, indirect);
       PoseTotalReduceCtxT<TViewBinder<CPU>::template View, float> reduce{};
       reduce.n_cells = width;
       reduce.cells = c.output;
@@ -289,12 +328,14 @@ struct PairTask : MetalPairs {
         c.dTdV = lk_ball_weights<CPU>(h.weights.data() + 5, h.poses);
         c.dV_d_pose_coords = contiguous_view<Vec<float, 3>, 1, CPU>(gradients.contents, {h.natoms});
         c.dV_d_water_coords = water_table(0);
-        batch.encode(tmol_cpu_lk_ball_shader_v1, "lk_ball_eval_weighted_derivs_f32", c, nb[0]);
+        batch.encode(
+            tmol_cpu_lk_ball_shader_v1, "lk_ball_eval_weighted_derivs_f32", c, groups, indirect);
         WaterGenDerivCtxT<Binder::template View, float, int32_t> backward{
             water, c.dV_d_water_coords, c.dV_d_pose_coords};
         batch.encode(tmol_cpu_water_shader_v1, "water_gen_build_water_derivs_f32", backward, h.rots);
       } else {
-        batch.encode(tmol_cpu_lk_ball_shader_v1, "lk_ball_eval_energies_by_block_f32", c, nb[0]);
+        batch.encode(
+            tmol_cpu_lk_ball_shader_v1, "lk_ball_eval_energies_by_block_f32", c, groups, indirect);
       }
       results.push_back({channels, 5, energies, gradients, deriv});
     }
@@ -321,7 +362,7 @@ struct PairTask : MetalPairs {
 
 std::unique_ptr<MetalPairs> launch_metal_pairs(
     const Header& h, TensorSpan a, TView<int32_t, 1, CPU> neighbors,
-    bool derivative, bool offload_water) {
+    bool derivative, bool offload_water, float reach) {
   @autoreleasepool {
     auto* rt = active_runtime();
     if (!rt) return nullptr;
@@ -333,17 +374,27 @@ std::unique_ptr<MetalPairs> launch_metal_pairs(
     uint64_t const channels = (h.layout.ljlk ? 4 : 0) + (h.layout.hb ? 1 : 0);
     uint64_t const elements = cells + h.poses + (derivative ? 3 * h.natoms : 0);
     uint64_t const water_xyz = 3ULL * h.natoms * score::lk_ball::potentials::lk_max_n_water;
+    if (offload_water && water_xyz > INT32_MAX) return nullptr;
     uint64_t const water = !offload_water ? 0
         : derivative ? 2 * water_xyz + 3 * h.natoms + h.poses
                      : water_xyz + 4 * h.poses;
-    uint64_t const bytes = (elements * channels + water) * sizeof(float);
+    uint64_t const spatial = neighbors.size(0) ? 0
+        : 10 * h.rots + pose_neighbor_capacity(h.poses, h.blocks);
+    uint64_t const bytes = (elements * channels + water + spatial) * sizeof(float);
     if (bytes > rt->device.maxBufferLength || bytes > rt->device.recommendedMaxWorkingSetSize)
       return nullptr;
     // The tail is capacity padding. Only upload the count and active indices.
-    auto const used = int64_t(neighbors[0]) + 1;
-    check(used <= neighbors.size(0), "Metal neighbor count exceeds capacity");
-    auto active = contiguous_view<int32_t, 1, CPU>(neighbors.data(), {used});
-    return std::make_unique<PairTask>(*rt, h, a, active, derivative, offload_water);
+    if (neighbors.size(0)) {
+      auto const used = int64_t(neighbors[0]) + 1;
+      check(used <= neighbors.size(0), "Metal neighbor count exceeds capacity");
+      neighbors = contiguous_view<int32_t, 1, CPU>(neighbors.data(), {used});
+    } else {
+      // Only canonical whole-pose rows guarantee exclusive sphere writes.
+      for (int i = 0; i < h.rots; ++i)
+        if (h.type_ind[i] >= 0 && h.pose_ind[i] * h.blocks + h.block_ind[i] != i)
+          return nullptr;
+    }
+    return std::make_unique<PairTask>(*rt, h, a, neighbors, derivative, offload_water, reach);
   }
 }
 

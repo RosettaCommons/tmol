@@ -156,6 +156,10 @@ TMOL_HOST_DEVICE_FUNC bool rot_pair_candidate_blocks(
       b2);
 }
 
+template <typename View, typename Real>
+TMOL_HOST_DEVICE_FUNC bool rot_spheres_overlap_view(
+    TMOL_THREAD View const& spheres, int a, int b, Real reach);
+
 // Whether candidate (pose, upper-triangle block pair) belongs in the compact
 // block-neighbor list: both blocks present, not both frozen, and bounding
 // spheres within reach. Same test as detect_compact_block_neighbors.
@@ -173,17 +177,8 @@ TMOL_HOST_DEVICE_FUNC bool block_pair_is_neighbor(
     return false;
   }
 
-  Real sphere1[4], sphere2[4];
-  for (int i = 0; i < 4; ++i) {
-    sphere1[i] = ctx.block_spheres[pose_ind][block_ind1][i];
-    sphere2[i] = ctx.block_spheres[pose_ind][block_ind2][i];
-  }
-  Real const d2 =
-      ((sphere1[0] - sphere2[0]) * (sphere1[0] - sphere2[0])
-       + (sphere1[1] - sphere2[1]) * (sphere1[1] - sphere2[1])
-       + (sphere1[2] - sphere2[2]) * (sphere1[2] - sphere2[2]));
-  Real const threshold = sphere1[3] + sphere2[3] + ctx.reach;
-  return d2 < threshold * threshold;
+  auto const spheres = ctx.block_spheres[pose_ind];
+  return rot_spheres_overlap_view(spheres, block_ind1, block_ind2, ctx.reach);
 }
 
 // Largest value the dispatch index type can hold, without <limits>, which

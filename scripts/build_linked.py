@@ -114,6 +114,7 @@ def _runtime_operations(device, *, torch, mac):
         if torch:
             for name in (
                 "pair",
+                "neighbors",
                 "reduce",
                 "hbond",
                 "grid",

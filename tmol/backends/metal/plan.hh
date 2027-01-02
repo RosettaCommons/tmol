@@ -17,6 +17,7 @@ std::unique_ptr<MetalPairs> launch_metal_pairs(
     TensorSpan a,
     TView<int32_t, 1, Device::CPU> neighbors,
     bool derivative,
-    bool water);
+    bool water,
+    float reach);
 
 }  // namespace tmol::kernels

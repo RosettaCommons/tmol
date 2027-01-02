@@ -524,7 +524,6 @@ if(TMOL_ENABLE_MPS)
 
   tmol_common_metal_shaders(_C LINK)
   tmol_embed_metal_shader(_C pack/compiled/streaming_interaction_graph_mps_kernels kStreamingInteractionGraphMetalShaderSource)
-  tmol_embed_metal_shader(_C score/common/sphere_overlap_mps_kernels kSphereOverlapMetalShaderSource)
   tmol_embed_metal_shader(_C score/hbond/potentials/gen_hbond_bases_mps_kernels kHBondBasesMetalShaderSource)
   tmol_embed_metal_shader(_C score/ljlk/potentials/ljlk_elec_mps_kernels kLJLKElecMetalShaderSource)
 endif()

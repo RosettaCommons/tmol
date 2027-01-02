@@ -30,12 +30,20 @@ def metal_submissions(backend, monkeypatch):
     return count
 
 
-@pytest.mark.parametrize("term", ["beta2016", "lk_ball", "hbond"])
+@pytest.mark.parametrize(
+    "term, batch",
+    [("beta2016", 1), ("lk_ball", 1), ("hbond", 1), ("hbond", 24), ("beta2016", 24)],
+)
 def test_native_metal_plan(
-    api, backend, device, ubiquitin, monkeypatch, metal_submissions, term
+    api, backend, device, ubiquitin, monkeypatch, metal_submissions, term, batch
 ):
     count = metal_submissions
     pose = ubiquitin()
+    if batch > 1:
+        # Exercise device-built neighbors with padding and unequal pose sizes.
+        pose = api.PoseStackBuilder.from_poses(
+            [pose] * (batch - 1) + [ubiquitin(12)], device=device
+        )
 
     def evaluate(offload, expect_gpu):
         sf = api.beta2016_score_function(device=device, offload=offload)
@@ -63,14 +71,14 @@ def test_native_metal_plan(
 
         before = count()
         result = tuple(map(to_numpy, run(pose.coords)))
-        assert (count() > before) == expect_gpu
+        assert count() - before == int(expect_gpu)
         before = count()
         np.testing.assert_allclose(to_numpy(score(pose.coords)), result[0], atol=0.005)
-        assert (count() > before) == expect_gpu
+        assert count() - before == int(expect_gpu)
         return result
 
     ref = evaluate(False, False)
-    metal = evaluate(True, True)
+    metal = evaluate(None if batch > 1 else True, True)
     np.testing.assert_allclose(metal[0], ref[0], atol=0.005)
     np.testing.assert_allclose(metal[1], ref[1], atol=0.05)
     monkeypatch.setenv("TMOL_MPS_OFFLOAD", "0")

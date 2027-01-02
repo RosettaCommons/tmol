@@ -81,6 +81,15 @@ kernel void detect_block_neighbor_list_f32(
   }
 }
 
+// The native scorer uses a single indirect launch shape for every pair
+// term, avoiding both a count readback and dispatch over unused slots.
+kernel void block_neighbor_dispatch_args(
+    device const int32_t* neighbors [[buffer(0)]],
+    device uint* groups [[buffer(1)]]) {
+  groups[0] = uint(neighbors[0]);
+  groups[1] = groups[2] = 1;
+}
+
 // ---------------------------------------------------------------------------
 // Rotamer-pair dispatch: the list of rotamer pairs the packer has to score.
 

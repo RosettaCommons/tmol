@@ -377,6 +377,22 @@ void execute_whole_pose_plan_typed(
     return size_t(checked_dispatch_product(x, y, msg));
   };
   bool has_lk = (term_mask & PLAN_LK_BALL) != 0;
+#ifdef TMOL_METAL_OFFLOAD
+  std::unique_ptr<MetalPairs> pairs;
+  if constexpr (std::is_same_v<AccumReal, float>) {
+    // The two sphere passes pay off for large, unmasked single-thread
+    // plans. Launch before initialization to skip the host water scratch.
+    if ((flags & PLAN_ALLOW_METAL) && has_spatial && h.natoms && h.rots >= 1536
+        && h.blocks >= 32 && !h.movable.size(0)
+        && detail::host_parallel_threads() == 1) {
+      pairs = launch_metal_pairs(h, a, {}, deriv, has_lk, shared_reach);
+      if (pairs) {
+        term_mask &= ~detail::kPlanSpatialMask;
+        has_spatial = has_lk = false;
+      }
+    }
+  }
+#endif
   size_t n_e = size_t(h.poses);
   size_t n_g = deriv ? prod(h.natoms, 3, "WholePosePlan grad") : 0;
   size_t n_lk_w = has_lk ? prod(h.natoms, 12, "WholePosePlan lk waters") : 0;
@@ -556,7 +572,6 @@ void execute_whole_pose_plan_typed(
 #else
   build_neighbors();
 #ifdef TMOL_METAL_OFFLOAD
-  std::unique_ptr<MetalPairs> pairs;
   if constexpr (std::is_same_v<AccumReal, float>) {
     constexpr uint64_t other_pairs = PLAN_LJLK_ELEC | PLAN_HBOND;
     if ((flags & PLAN_ALLOW_METAL) && (term_mask & (other_pairs | PLAN_LK_BALL))
@@ -567,7 +582,7 @@ void execute_whole_pose_plan_typed(
                    && (!(term_mask & other_pairs)
                        || (detail::host_parallel_threads() == 1
                            && neighbors[0] >= 4096));
-      pairs = launch_metal_pairs(h, a, neighbors, deriv, water);
+      pairs = launch_metal_pairs(h, a, neighbors, deriv, water, shared_reach);
       if (pairs) term_mask &= ~(other_pairs | (water ? PLAN_LK_BALL : 0));
     }
   }
