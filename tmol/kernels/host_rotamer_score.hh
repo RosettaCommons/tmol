@@ -178,6 +178,8 @@ inline void host_rotamer_score(HostArguments& args, HostResult& out) {
   using namespace host_sparse;
   detail::HostParallelScope scope(detail::eager_host_parallel());
   auto term = args.scalar();
+  bool metal = term == PLAN_LJLK_ELEC && args.scalar_count > 1
+               && HostDecode<bool>::get(args);
   auto reach = HostDecode<CpuView<double>>::get(args);
   auto weights = HostDecode<CpuView<double>>::get(args);
   auto accum = HostDecode<TensorRef>::get(args);
@@ -229,14 +231,14 @@ inline void host_rotamer_score(HostArguments& args, HostResult& out) {
       {assign.view.data(), {3, n}, 2, DType::I32}};
   StageCtx c{{refs.data(), refs.size()}, {outputs, nout}};
   using HB = RotamerHBondStage<score::hbond::potentials::hbond_score>;
-  using Radial = RotamerNonbondedStage<FusedPairKernel<true>>;
   switch (term) {
     case PLAN_NA_TORSION:
       RotamerNaTorsionStage::run_typed<KernelOps, cpu, float, false>(
           c, reach[0], reach[1]);
       break;
     case PLAN_LJLK_ELEC:
-      Radial::run<KernelOps, cpu>(c, reach[0]);
+      c.width = metal;
+      RotamerRadialStage::run<KernelOps, cpu>(c, reach[0]);
       break;
     case PLAN_HBOND:
       HB::run<KernelOps, cpu>(c, reach[0]);

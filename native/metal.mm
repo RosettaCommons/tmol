@@ -17,6 +17,7 @@
 #include <tmol/backends/metal/score/common/sphere_overlap_mps_kernels_source.h>
 #include <tmol/backends/metal/score/gridscore/potentials/grid_score_mps_kernels_source.h>
 #include <tmol/backends/metal/score/hbond/potentials/hbond_mps_kernels_source.h>
+#include <tmol/backends/metal/score/ljlk/potentials/ljlk_elec_mps_kernels_source.h>
 #include <tmol/backends/metal/score/lk_ball/potentials/gen_pose_waters_mps_kernels_source.h>
 #include <tmol/backends/metal/score/lk_ball/potentials/lk_ball_mps_kernels_source.h>
 #include <tmol/kernels/grid.hh>
@@ -140,7 +141,12 @@ struct Batch {
   void encode(
       const char* source, const char* name, Ctx& ctx, size_t groups,
       id<MTLBuffer> indirect = nil) {
-    auto args = mps_collect(ctx);
+    encode_args(source, name, mps_collect(ctx), groups, indirect);
+  }
+
+  void encode_args(
+      const char* source, const char* name, const MpsArgs& args,
+      size_t groups, id<MTLBuffer> indirect = nil) {
     [encoder setComputePipelineState:runtime.pipeline(source, name)];
     [encoder setBytes:args.meta.data()
                length:args.meta.size() * sizeof(int64_t)
@@ -359,6 +365,34 @@ struct PairTask : MetalPairs {
   }
 };
 }  // namespace
+
+bool metal_rotamer_radial(FusedPairContext<CPU, float>& c) {
+  @autoreleasepool {
+    auto n = c.dispatch_indices.size(1);
+    // Keep small pages on CPU to avoid copying the full rotamer metadata.
+    if (n < 4096 || n > INT32_MAX) return false;
+    auto* rt = active_runtime();
+    if (!rt) return false;
+    auto args = mps_collect(c);
+    auto remaining = rt->device.recommendedMaxWorkingSetSize;
+    for (auto v : args.buffers) {
+      if (size_t(v.n_bytes) > rt->device.maxBufferLength || size_t(v.n_bytes) > remaining)
+        return false;
+      remaining -= v.n_bytes;
+    }
+    Batch batch(*rt);
+    size_t bytes = n * sizeof(float);
+    auto result = batch.allocate(bytes);
+    batch.buffers[c.output.data()] = result;
+    batch.encode_args(
+        tmol_cpu_rotamer_shader_v1,
+        "ljlk_elec_eval_weighted_rotamer_energies_f32", args, n);
+    batch.submit();
+    wait_for(batch.command);
+    std::memcpy(c.output.data(), result.contents, bytes);
+    return true;
+  }
+}
 
 std::unique_ptr<MetalPairs> launch_metal_pairs(
     const Header& h, TensorSpan a, TView<int32_t, 1, CPU> neighbors,

@@ -18,7 +18,7 @@ from tmol_core.pack.streaming import (
     rotamer_pair_bound,
 )
 from tmol_core.scoring import _host, channels, hbond, plan
-from tmol_core.scoring.score_function import beta2016_weights
+from tmol_core.scoring.score_function import beta2016_weights, validate_offload
 
 # A page of three int32 rows and one float32 score occupies at most 16 MiB.
 _HOST_SCORE_WINDOW = 1024 * 1024
@@ -232,7 +232,7 @@ def _snapshot(pose, rotamers):
     return r
 
 
-def _score_groups(r, preset, spatial, fixed, ref):
+def _score_groups(r, preset, spatial, fixed, ref, offload):
     # Follow the public channel order. Terms sharing a candidate list also
     # share the weighted accumulator and only emit their indices once.
     groups = {}
@@ -259,6 +259,9 @@ def _score_groups(r, preset, spatial, fixed, ref):
             attrs, params = np.asarray(params[0], np.float64), params[1:]
         else:
             params = tuple(check_int32(p) if p.dtype == np.int64 else p for p in params)
+        if bit == plan.PLAN_LJLK_ELEC and offload is True:
+            # The host ABI passes scalar options separately from array operands.
+            params += (True,)
         group = ("reach", reach) if ids is None else id(ids)
         _, terms = groups.setdefault(group, (ids, []))
         terms.append((bit, attrs, np.array(weights, np.float64), params))
@@ -301,13 +304,16 @@ def _group_waters(invoke, coords, terms):
     return ()
 
 
-def prepare_rotamer_score(pose, rotamers, database, host, *, fa_rep_weight=None):
+def prepare_rotamer_score(
+    pose, rotamers, database, host, *, fa_rep_weight=None, offload=None
+):
     """Prepare a fixed repacking layout and rescore live Cartesian coordinates.
 
     The weighted sparse table uses global rotamer IDs, including in batches.
     Rows with the same (pose, left, right) key add across distinct candidate lists.
     A supplied fa_rep_weight replaces just the preset fa_ljrep coefficient.
     """
+    validate_offload(offload)
     pbt = pose.packed_block_types
     if not matches_pose_chemistry(pbt, database):
         raise ValueError("rotamer scoring requires the pose's chemical database")
@@ -328,7 +334,7 @@ def prepare_rotamer_score(pose, rotamers, database, host, *, fa_rep_weight=None)
     )
     counts = r.n_rots_for_block
     count = block_pair_count(*counts.shape)
-    groups = _score_groups(r, preset, spatial, fixed, ref)
+    groups = _score_groups(r, preset, spatial, fixed, ref, offload)
     pairs = rotamer_pair_bound(counts.sum(1))
     entries = sum(pairs if ids is None else ids.shape[1] for ids, _ in groups)
     # Joining the groups temporarily holds the original pages and their copy.

@@ -294,7 +294,7 @@ Tensors MpsDispatch::ljlk_elec_weighted_rot(
   c.output = out_t.view;
   if (n_pairs > 0)
     mps_launch_if<D>(
-        TMOL_MPS_SOURCE(kLJLKElecMetalShaderSource),
+        TMOL_MPS_SOURCE(tmol_cpu_rotamer_shader_v1),
         "ljlk_elec_eval_weighted_rotamer_energies_f32",
         c,
         n_pairs,

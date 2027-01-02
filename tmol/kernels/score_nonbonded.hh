@@ -5,6 +5,9 @@
 #include <tmol/kernels/hbond_topology.hh>
 #include <tmol/kernels/plan_nonbonded.hh>
 #include <tmol/kernels/registry.hh>
+#ifdef TMOL_METAL_OFFLOAD
+#include <tmol/backends/metal/plan.hh>
+#endif
 
 namespace tmol::kernels {
 
@@ -378,6 +381,12 @@ struct RotamerNonbondedStage : StageBase {
             if constexpr (!Bwd)
               c.output =
                   contiguous_view<Real, 4, D>(s.out[0].data, {1, 1, 1, n});
+#ifdef TMOL_METAL_OFFLOAD
+            // This stage uses width for the eager scorer's explicit opt-in.
+            if constexpr (
+                !Bwd && D == Device::CPU && std::is_same_v<Real, float>)
+              if (s.width == 1 && metal_rotamer_radial(c)) return;
+#endif
             auto wg = contiguous_view<Real, 1, D>(dtdv.data(), {Bwd ? n : 0});
             score::ljlk::potentials::
                 ljlk_elec_native_forward<Bwd, true, true, Ops, D>(
@@ -395,6 +404,8 @@ struct RotamerNonbondedStage : StageBase {
         });
   }
 };
+
+using RotamerRadialStage = RotamerNonbondedStage<FusedPairKernel<true>>;
 
 // ---------------------------------------------------------------------------
 // HBond (whole-pose, base indices, sparse rotamer)

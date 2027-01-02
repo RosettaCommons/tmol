@@ -123,8 +123,11 @@ float32 receptor-grid scores and their coordinate gradients when the
 batch is large enough to offset copying the grid. Use
 `beta2016_score_function(device="cpu", offload=True)` to try it on smaller
 batches, or `offload=False` for strict CPU execution, including packing
-and relaxation with that score function. In JAX, `offload=True` also
-selects Metal annealing when available. The default JAX annealer keeps
+and relaxation with that score function. In JAX and standalone packing,
+`offload=True` also enables Metal for large pages of fused, weighted
+float32 LJ/LK and electrostatic rotamer energies. Smaller pages and
+JAX transformations stay on CPU. In JAX, this setting also selects
+Metal annealing when available. The default JAX annealer keeps
 its CPU proposal stream so seeded packing remains reproducible. JAX keeps
 its arrays on the CPU and needs neither PyTorch nor a JAX Metal plugin.
 Set `TMOL_MPS_OFFLOAD=0`

@@ -109,6 +109,8 @@ def _runtime_operations(device, *, torch, mac):
         yield "workspace"
     if torch:
         yield from ("lbfgs", "armijo")
+    elif device == "CPU":
+        yield "rotamer_radial"
     if mac and device == "CPU":
         yield "anneal_metal"
         if torch:
@@ -117,6 +119,7 @@ def _runtime_operations(device, *, torch, mac):
                 "neighbors",
                 "reduce",
                 "hbond",
+                "rotamer",
                 "grid",
                 "anneal",
                 "water",

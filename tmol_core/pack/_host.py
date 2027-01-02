@@ -373,7 +373,12 @@ class PreparedDunbrackSampler:
         pose = replace(self._pose, coords=np.asarray(coords))
         rot = self.build_rotamers(coords, include_current=include_current)
         score = prepare_rotamer_score(
-            pose, rot, self._database, self._host, fa_rep_weight=fa_rep_weight
+            pose,
+            rot,
+            self._database,
+            self._host,
+            fa_rep_weight=fa_rep_weight,
+            offload=options.get("offload"),
         )
         if score.stream and not options.get("bump_check"):
             options["pages"] = score.pages(rot.coords)

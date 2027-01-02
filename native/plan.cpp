@@ -214,6 +214,22 @@ int tmol_cpu_structure_v1(
   });
 }
 
+#ifndef __CUDACC__
+int tmol_cpu_rotamer_radial_v1(
+    StageExecutor executor,
+    const StageCtx* ctx,
+    double reach,
+    char* error,
+    size_t capacity) {
+  return boundary(error, capacity, [&] {
+    check(ctx, "missing weighted rotamer stage");
+    execute_stage(executor, [&] {
+      RotamerRadialStage::run<KernelOps, target>(*ctx, reach);
+    });
+  });
+}
+#endif
+
 #ifdef __CUDACC__
 int tmol_cuda_packing_v1(
 #else

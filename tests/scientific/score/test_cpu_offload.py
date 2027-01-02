@@ -115,6 +115,46 @@ def test_native_metal_grid(api, backend, device, metal_submissions):
         np.testing.assert_allclose(actual, expected, atol=2e-5, rtol=2e-5)
 
 
+@pytest.mark.jax_only
+def test_native_metal_sparse(
+    api, device, backend, host, monkeypatch, metal_submissions
+):
+    import jax
+    from tests.scientific.pack.test_host_sparse import _prepare
+    from tmol_core.pack._host_scoring import prepare_rotamer_score
+
+    db, pose, rot, front, expected_rot = _prepare(api, device, host, "1ubq")
+    x = backend.array(rot.coords)
+
+    def evaluate(offload, expect_gpu):
+        run = prepare_rotamer_score(pose, rot, db, host, offload=offload)
+        sf = api.beta2016_score_function(device=device, offload=offload)
+        score = sf.render_rotamer_scoring_module(front, expected_rot)
+        before = metal_submissions()
+        values, ids = run(rot.coords)
+        assert metal_submissions() - before == int(expect_gpu)
+        before = metal_submissions()
+        ev, ei = backend.sparse_scores(score, x)
+        assert metal_submissions() - before == int(expect_gpu)
+        np.testing.assert_array_equal(ei, ids)
+        np.testing.assert_array_equal(ev, values)
+        if expect_gpu:
+            prepared = score.prepare(x)
+            derivative = jax.jit(jax.grad(lambda y: prepared(y)[0].sum()))
+            before = metal_submissions()
+            assert np.isfinite(np.asarray(derivative(x))).all()
+            assert metal_submissions() == before
+        return values, ids
+
+    reference, indices = evaluate(False, False)
+    np.testing.assert_array_equal(evaluate(None, False)[0], reference)
+    values, ids = evaluate(True, True)
+    np.testing.assert_array_equal(ids, indices)
+    np.testing.assert_allclose(values, reference, rtol=2e-5, atol=2e-4)
+    monkeypatch.setenv("TMOL_MPS_OFFLOAD", "0")
+    np.testing.assert_array_equal(evaluate(True, False)[0], reference)
+
+
 def test_native_metal_annealing(backend, device, metal_submissions):
     from tests.scientific.pack.test_interaction_graph import _annealer_tables
 

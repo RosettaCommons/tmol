@@ -52,6 +52,8 @@ __attribute__((visibility("default"))) PackingEntry tmol_cpu_packing_v1;
 __attribute__((visibility("default"))) PackingEntry tmol_cuda_packing_v1;
 __attribute__((visibility("default"))) StructureEntry tmol_cpu_structure_v1;
 __attribute__((visibility("default"))) StructureEntry tmol_cuda_structure_v1;
+__attribute__((visibility("default"))) int tmol_cpu_rotamer_radial_v1(
+    StageExecutor, const StageCtx*, double, char*, size_t);
 __attribute__((visibility("default"))) ScanEntry tmol_cpu_scan_v1;
 __attribute__((visibility("default"))) ScanEntry tmol_cuda_scan_v1;
 }

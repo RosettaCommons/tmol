@@ -343,6 +343,10 @@ ffi::Error run_stage(
 #ifndef TMOL_JAX_ONLY_NONBONDED
       if constexpr (structure_stage<Stage>) {
         run_structure<kDev, Stage>(sc);
+      } else if constexpr (
+          kDev == Device::CPU
+          && shared_stages<kDev> && std::is_same_v<Stage, RotamerRadialStage>) {
+        call_stage_entry<kDev>(tmol_cpu_rotamer_radial_v1, &sc, a...);
       } else
 #endif
         Stage::template run<KernelOps, kDev>(sc, a...);

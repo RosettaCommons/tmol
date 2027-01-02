@@ -20,12 +20,7 @@ def _coalesce(values, indices):
     return unique, np.bincount(inverse.reshape(-1), weights=values)
 
 
-@pytest.mark.parametrize(
-    "name,rep", [("1ubq", None), ("1ubq", 0.11), ("1bna", None), ("6DMZ_A", None)]
-)
-def test_host_sparse_replay(backend, api, device, host, name, rep):
-    if backend.requested_device != "cpu":
-        pytest.skip("standalone sparse scoring uses CPU")
+def _prepare(api, device, host, name):
     source = DATA / "pdb" / f"{name}.pdb"
     db = ParameterDatabase.get_default()
     pose = prepare_pose(source, db, host)
@@ -33,7 +28,6 @@ def test_host_sparse_replay(backend, api, device, host, name, rep):
     mask[:, :3] = name == "1ubq"
     sampler = PreparedDunbrackSampler(pose, db, host, block_mask=mask)
     rot = sampler.build_rotamers(pose.coords)
-    score = prepare_rotamer_score(pose, rot, db, host, fa_rep_weight=rep)
     front = api.pose_stack_from_file(source, device=device, optimize_hydrogens=False)
     task = PackerTask(front)
     task.restrict_to_repacking()
@@ -44,6 +38,17 @@ def test_host_sparse_replay(backend, api, device, host, name, rep):
     front, expected_rot = api.pack.build_rotamers(
         front, concrete, front.packed_block_types.chem_db
     )
+    return db, pose, rot, front, expected_rot
+
+
+@pytest.mark.parametrize(
+    "name,rep", [("1ubq", None), ("1ubq", 0.11), ("1bna", None), ("6DMZ_A", None)]
+)
+def test_host_sparse_replay(backend, api, device, host, name, rep):
+    if backend.requested_device != "cpu":
+        pytest.skip("standalone sparse scoring uses CPU")
+    db, pose, rot, front, expected_rot = _prepare(api, device, host, name)
+    score = prepare_rotamer_score(pose, rot, db, host, fa_rep_weight=rep)
     sf = api.beta2016_score_function(device=device)
     if rep is not None:
         sf.set_weight(api.ScoreType.fa_ljrep, rep)

@@ -1,9 +1,12 @@
 #pragma once
 
 #include <memory>
+#include <tmol/kernels/nonbonded_tables.hh>
 #include <tmol/kernels/plan_layout.hh>
 
 namespace tmol::kernels {
+
+bool metal_rotamer_radial(FusedPairContext<Device::CPU, float>& ctx);
 
 // Begin the GPU work before running the independent CPU terms. The owned
 // command keeps its inputs alive even when a CPU term raises an exception.
