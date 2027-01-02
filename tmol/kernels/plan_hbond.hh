@@ -17,6 +17,19 @@ template <>
 struct IsDualPoly<score::hbond::potentials::HBondPolynomials<double>>
     : std::true_type {};
 
+template <Device D, typename Real, class Score>
+void bind_plan_hbond(Score& score, const PlanHeader<D, Real>& h, TensorSpan a) {
+  using I = int32_t;
+  Views<D> in{a};
+  size_t t0 = h.layout.hb;
+  auto bond_ranges = in.template v<Vec<I, 2>, 2>(t0 + 4, {h.types, -1});
+  bind_pair_inputs(score, h);
+  score.block_type_n_interblock_bonds = in.template v<I, 1>(t0, {h.types});
+  score.block_type_atoms_forming_chemical_bonds =
+      in.template v<I, 2>(t0 + 1, {h.types, h.ports});
+  bind_hbond_tables<D, Real>(score, in.tail(t0 + 6), bond_ranges.size(1));
+}
+
 template <
     template <Device> class Ops,
     Device D,
@@ -33,16 +46,8 @@ void plan_run_hbond_impl(
     const Real* block_bounds = nullptr) {
   using I = int32_t;
   using namespace score::hbond::potentials;
-  Views<D> in{a};
-  size_t t0 = h.layout.hb;
-  auto bond_ranges = in.template v<Vec<I, 2>, 2>(t0 + 4, {h.types, -1});
-  auto ta = bond_ranges.size(1);
   HBondCtx<Real, I, D, 4, 3, 2, double, AccumReal> score{};
-  bind_pair_inputs(score, h);
-  score.block_type_n_interblock_bonds = in.template v<I, 1>(t0 + 0, {h.types});
-  score.block_type_atoms_forming_chemical_bonds =
-      in.template v<I, 2>(t0 + 1, {h.types, h.ports});
-  bind_hbond_tables<D, Real>(score, in.tail(t0 + 6), ta);
+  bind_plan_hbond(score, h, a);
   score.output =
       contiguous_view<double, 4, D>(accum_energy, {1, h.poses, 1, 1});
   score.dV_dcoords = accum_grad;

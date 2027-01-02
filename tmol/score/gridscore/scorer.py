@@ -9,6 +9,7 @@ import torch
 
 from tmol.score import ScoreFunction, _mps_offload, beta2016_score_function
 from tmol.score._score_types import ScoreType
+from tmol_core.scoring.grid import grid_indices
 
 from ._common import (
     _AnalyticScore,
@@ -141,10 +142,7 @@ class GridScorer:
         if lk_ball_grid and self.live_lk_ball is None:
             raise ValueError("gridded LK-ball requires the ligand water topology")
         self._grid_atoms = ga = None if grid_atoms is None else grid_atoms.to(dev)
-        to_grid = grids.atom_type_to_grid
-        if any(n not in to_grid for n in ligand_atom_types):
-            raise ValueError("ligand atom types are absent from the grid")
-        gi = [to_grid[n] for n in ligand_atom_types]
+        gi = grid_indices(grids.atom_type_to_grid, ligand_atom_types)
         self._grid_index = torch.tensor(gi, dtype=torch.int64, device=dev)
         self._charges = ligand_charges.to(device=dev, dtype=dt)
         self._intra_packing = None
@@ -190,7 +188,12 @@ class GridScorer:
         can_w = g.lk_bridge_enabled and not self._water_scales
         self._can_pack_waters = can_w and f32_g and is_cuda
         self._device_index = dev.index if is_cuda else None
-        mps_ok = dev.type == "cpu" and f32_g and not self._atom_scales
+        mps_ok = (
+            sfxn.offload is not False
+            and dev.type == "cpu"
+            and f32_g
+            and not self._atom_scales
+        )
         self._mps = {} if mps_ok and _mps_offload.mps_offload_enabled() else None
         self._water_pair_cache = None
 

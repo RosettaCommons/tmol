@@ -221,7 +221,6 @@ def convert_legacy(source, destination):
 
 def stage_native_headers(root, stage):
     source, include = root / "tmol", stage / "include/tmol"
-    # Grid scoring is only available in the Torch frontend.
     potentials = (source / "score").glob("[!.]*/potentials")
     for relative in (
         "io/details/compiled",
@@ -234,7 +233,7 @@ def stage_native_headers(root, stage):
         "score/common",
         "utility/portable",
         "utility/tensor",
-        *(p.relative_to(source) for p in potentials if p.parent.name != "gridscore"),
+        *(p.relative_to(source) for p in potentials),
     ):
         copy_sources(source / relative, include / relative, ".h", ".hh", ".cuh")
     for relative in (
@@ -352,6 +351,26 @@ def stage_component(root, stage, target, revision=None):
         copy_sources(
             root / "native", stage / "native", ".h", ".cpp", ".cu", "CMakeLists.txt"
         )
+        if sys.platform == "darwin" and not major:
+            copy_sources(root / "native", stage / "native", ".mm", ".cmake")
+            copy_sources(root / "cmake", stage / "cmake", ".cmake", "metal_math")
+            copy_sources(
+                root / "tmol/backends/metal",
+                stage / "include/tmol/backends/metal",
+                ".hh",
+                ".in",
+            )
+            subprocess.run(
+                [
+                    sys.executable,
+                    "-S",
+                    "-m",
+                    "tmol_core.scoring.native",
+                    stage / "include",
+                ],
+                cwd=root,
+                check=True,
+            )
         stage_native_headers(root, stage)
         stage_native_licenses(root, stage)
         shutil.copyfile(template / "NOTICE", stage / "NOTICE")

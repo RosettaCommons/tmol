@@ -1,4 +1,5 @@
 #include <tmol/backends/metal/score/common/mps_launch.hh>
+#include <tmol/utility/tensor/native.hh>
 
 #include <torch/csrc/inductor/aoti_torch/c/shim_mps.h>
 #include <torch/csrc/stable/ops.h>

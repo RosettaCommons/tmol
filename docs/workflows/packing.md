@@ -65,6 +65,58 @@ the bytes of float32 graph energies; sparse score layouts remain streamed one
 at a time. A seed alone does not guarantee identical results across devices or
 different numerical implementations.
 
+## Native packing from sparse energies
+
+The private C++17 example in `tests/native/anneal_consumer.cpp` starts with
+recorded 1UBQ one- and two-body rotamer energies. It builds the interaction
+graph, runs seeded annealing twice, maps assignments to the original residues,
+and independently sums the selected sparse entries. It checks both the full
+and bump-pruned graph. Rotamer generation and coordinate imposition are
+outside this example.
+
+Run these commands from one source checkout. Only the fixture exporter
+needs Python, NumPy and pytest. The executable runs without Python, Torch
+or JAX.
+
+```bash
+mkdir -p build/pack
+python -m tests.native.prepare_packing build/pack/1ubq.bin
+cmake -S native -B build/pack -DCMAKE_BUILD_TYPE=Release \
+  -DTMOL_PACK_FIXTURE="$PWD/build/pack/1ubq.bin"
+cmake --build build/pack --target anneal_consumer
+ctest --test-dir build/pack -R 'prepared_annealing|packing_1ubq' -V
+```
+
+For CUDA, use a separate build directory with `-DTMOL_PLAN_CUDA=ON` and
+your GPU architecture, for example `-DCMAKE_CUDA_ARCHITECTURES=86`.
+The example uploads the inputs once per graph and uses a nondefault stream.
+
+For custom callers, `PackingLayout` in `native/packing.hh` takes counts in
+pose-major block order. Each column of the `int32[3, N]` sparse indices is
+`(pose, left_rotamer, right_rotamer)`, with zero-based global rotamer IDs
+and one `float32` energy per column. Diagonal entries supply one-body energies.
+Supply each pair once. Place all eight input arrays on the selected device,
+then construct `PreparedPacking` once and reuse it for different seeds. CPU
+uses one 64-bit seed and CUDA uses three phase seeds per run or per pose.
+Keep buffers alive on the same stream until their last use. Build the client
+and runtime from the same revision.
+
+For example, given host `TensorRef` values for the indices, energies and seed,
+the CPU call is
+
+```cpp
+using namespace tmol::kernels;
+PackingLayout layout(1, counts);
+auto inputs = layout.inputs(indices, energies);
+PreparedPacking<Device::CPU> graph({inputs.data(), inputs.size()}, 16);
+auto [scores, assignments] = graph.anneal(seed);
+```
+
+Assignments are local to the retained rotamers of each variable residue.
+Include `graph.table.background` when reporting total energies. The example
+uses the retained offsets, inverse rotamer map and fixed assignments to
+recover the original rotamer IDs.
+
 ## Examples and reference
 
 {ref}`Scoring and optimization tutorial </tutorial/01_tmol_tutorial.ipynb#2.-scoring-and-optimization>` · {ref}`Packer extensions </tutorial/01_tmol_tutorial.ipynb#8.-advanced-topics>` · {doc}`Packing API </api/pack>`

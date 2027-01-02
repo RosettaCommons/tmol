@@ -19,6 +19,13 @@ from tmol.score._standard_terms import ElecEnergyTerm, LJLKEnergyTerm, LKBallEne
 from tmol.utility import resolve_device
 from tmol_core.pose.pose_stack import PoseStack
 from tmol_core.scoring.elec import elec_global_columns, native_elec_global_parameters
+from tmol_core.scoring.grid import OUT_OF_BOUNDS_PENALTY  # noqa: F401
+from tmol_core.scoring.grid import (
+    GRID_CHANNELS,
+    GRID_NAMES as _BASE_GRID_NAMES,
+    check_grid_shape as _check_grid_shape,
+    validate_geometry,
+)
 from tmol_core.scoring.ljlk import (
     LJLK_GRID_TYPE_FIELDS,
     ljlk_global_columns,
@@ -41,19 +48,18 @@ from .live_lk_ball import (
 from .potentials import compiled as _ops
 
 DEFAULT_VOXEL_SPACING, DEFAULT_BBOX_PADDING = 0.25, 4.0
-_SERIALIZATION_VERSION, OUT_OF_BOUNDS_PENALTY = 3, 50.0
+_SERIALIZATION_VERSION = 3
 GRID_LK_BALL_WATER_DISTANCE, GRID_LK_BALL_FADE = 2.65, 1.0
 _FP8_E4M3_MAX, _FP16_MAX, _GPU_GEMM_MAX_AXIS = 448.0, 65504.0, 192
 LOW_PRECISION_GRID_DTYPES = (torch.float16, torch.bfloat16, torch.float8_e4m3fn)
 SUPPORTED_GRID_DTYPES = (torch.float32, torch.float64, *LOW_PRECISION_GRID_DTYPES)
-_BASE_GRID_NAMES = ("fa_atr", "fa_rep", "fa_sol", "fa_elec")
 _LK_GRID_NAMES = ("lk_ball", "lk_ball_water", "lk_bridge")
 _META_FIELDS = ("atom_type_indices", "lk_ball_weights")
 _ALL_GRID_NAMES = _BASE_GRID_NAMES + _LK_GRID_NAMES
 _SPLINE_PAIRS = tuple((f"{n}_coeffs", f"{n}_scales") for n in _ALL_GRID_NAMES)
 _SPLINE_FIELDS = tuple(k for p in _SPLINE_PAIRS for k in p)
 _ST = ScoreType
-GRID_SCORE_TYPES = (_ST.fa_ljatr, _ST.fa_ljrep, _ST.fa_lk, _ST.fa_elec)
+GRID_SCORE_TYPES = tuple(_ST[name] for name in GRID_CHANNELS)
 LK_BALL_SCORE_TYPES = (_ST.lk_ball_iso, _ST.lk_ball, _ST.lk_bridge, _ST.lk_bridge_uncpl)
 LIVE_SCORE_TYPES = (_ST.hbond, *LK_BALL_SCORE_TYPES)
 _QUANT_MAX = {torch.float16: _FP16_MAX, torch.float8_e4m3fn: _FP8_E4M3_MAX}
@@ -168,13 +174,6 @@ def _solve_bspline_float64(coefficients):
     return c
 
 
-def _check_grid_shape(values):
-    if values.ndim < 3:
-        raise ValueError("grid values must have at least three dimensions")
-    if any(s <= 0 for s in values.shape[-3:]):
-        raise ValueError("spatial grid dimensions must be positive")
-
-
 def compute_cubic_bspline_coefficients(values: torch.Tensor) -> torch.Tensor:
     """Compute separable cubic B-spline coefficients with mirror boundaries."""
     _check_grid_shape(values)
@@ -196,10 +195,7 @@ class GridGeometry:
     max_radius: float
 
     def __post_init__(self):
-        if len(self.dims) != 3 or any(d <= 0 for d in self.dims):
-            raise ValueError("dims must contain three positive integers")
-        if not math.isfinite(self.voxel_spacing) or self.voxel_spacing <= 0:
-            raise ValueError("voxel_spacing must be finite and positive")
+        validate_geometry(self.dims, self.voxel_spacing)
 
     def cartesian_from_zero_based_index(
         self, index: Sequence[int] | torch.Tensor

@@ -3,7 +3,9 @@
 #include <cstdio>
 #include <iterator>
 #include <memory>
+#include <tmol/kernels/anneal.hh>
 #include <tmol/kernels/plan_adapter.hh>
+#include <tmol/kernels/grid_adapter.hh>
 #include <tmol/kernels/stage_adapter.hh>
 #include <tmol/kernels/whole_pose_plan.hh>
 #ifndef __CUDACC__
@@ -11,6 +13,12 @@
 #endif
 
 using namespace tmol::kernels;
+
+static_assert(PLAN_ALLOW_METAL == TMOL_PLAN_ALLOW_METAL);
+#ifndef TMOL_METAL_OFFLOAD
+uint64_t tmol_plan_metal_submissions() { return 0; }
+int tmol_plan_metal_available() { return 0; }
+#endif
 
 struct TmolPlan {
   std::vector<TensorRef> refs;
@@ -95,6 +103,25 @@ void execute_stage(StageExecutor executor, F fn) {
 
 namespace tmol::kernels {
 #ifdef __CUDACC__
+int tmol_cuda_grid_v1(
+#else
+int tmol_cpu_grid_v1(
+#endif
+    StageExecutor executor,
+    const StageCtx* ctx,
+    double spacing,
+    double penalty,
+    char* error,
+    size_t capacity) {
+  return boundary(error, capacity, [&] {
+    check(ctx, "missing grid stage");
+    execute_stage(executor, [&] {
+      execute_grid<KernelOps, target>(*ctx, spacing, penalty);
+    });
+  });
+}
+
+#ifdef __CUDACC__
 uint64_t tmol_cuda_workspace_v1(
 #else
 uint64_t tmol_cpu_workspace_v1(
@@ -169,6 +196,21 @@ int tmol_cpu_packing_v1(
             execute_packing<target, Index, decltype(r)>(*call);
           });
     });
+  });
+}
+
+#ifdef __CUDACC__
+int tmol_cuda_anneal_v1(
+#else
+int tmol_cpu_anneal_v1(
+#endif
+    StageExecutor executor,
+    const AnnealInvocation<target>* call,
+    char* error,
+    size_t capacity) {
+  return boundary(error, capacity, [&] {
+    check(call, "missing annealing stage");
+    execute_stage(executor, [&] { execute_anneal(*call); });
   });
 }
 
@@ -278,7 +320,7 @@ int tmol_plan_prepare(
         out && scratch && inputs && count >= 11 && count <= 224,
         "invalid operands");
     check(
-        terms < (PLAN_CONSTRAINT << 1) && flags < (PLAN_HAS_DOWNSTREAM << 1),
+        terms < (PLAN_CONSTRAINT << 1) && flags < (PLAN_ALLOW_METAL << 1),
         "unknown plan mask");
     auto plan = std::make_unique<TmolPlan>();
     plan->refs.reserve(count);

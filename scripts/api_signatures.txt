@@ -121,15 +121,16 @@ tmol.PoseStack.to(self, device: Device) -> PoseStack
 [classmethod] tmol.PoseStackBuilder.from_block_types_and_coords(cls, pbt: PackedBlockTypes, block_type_inds_per_pose: Sequence[Any], coords_per_pose: Sequence[Any], chain_id_per_pose: Sequence[Any], res_num_per_pose: Sequence[Any], res_name_per_pose: Sequence[Any] | None=None, disulfide_pairs_per_pose: Sequence[Any] | None=None, *, connections_per_pose: Sequence[Any] | None=None, _connection_table: Any=None, _logical_chain_ids: Any=None) -> PoseStack
 [classmethod] tmol.PoseStackBuilder.from_poses(cls, pose_stacks: Sequence[PoseStack], *, device: Device | None=None) -> PoseStack
 tmol.RelaxMinimizer.__call__(self, pose_stack: PoseT, sfxn: ScoreT, *, rtol: float | None=None, verbose: bool=False) -> PoseT
-tmol.ScoreFunction.__init__(self, param_db: ParameterDatabase | None=None, *, device: torch.device | None=None)
+tmol.ScoreFunction.__init__(self, param_db: ParameterDatabase | None=None, *, offload: bool | None=None, device: torch.device | None=None)
 tmol.ScoreFunction.all_score_types(self) -> list[Any]
 tmol.ScoreFunction.all_terms(self) -> list[Any]
 tmol.ScoreFunction.clone(self) -> Self
 tmol.ScoreFunction.configured_terms(self) -> list[ScoreTerm]
-[classmethod] tmol.ScoreFunction.from_sfxn_file(cls, path: str | os.PathLike[str], param_db: ParameterDatabase | None=None, *, device: torch.device | None=None) -> 'ScoreFunction'
+[classmethod] tmol.ScoreFunction.from_sfxn_file(cls, path: str | os.PathLike[str], param_db: ParameterDatabase | None=None, *, offload: bool | None=None, device: torch.device | None=None) -> 'ScoreFunction'
 [classmethod] tmol.ScoreFunction.get_sorted_terms(cls, term_list: Sequence[ScoreTerm]) -> tuple[list[ScoreTerm], list[Enum]]
 tmol.ScoreFunction.get_weight(self, score_type: Enum) -> SupportsFloat
 tmol.ScoreFunction.multi_body_terms(self) -> list[Any]
+[property] tmol.ScoreFunction.offload(self) -> bool | None
 tmol.ScoreFunction.one_body_terms(self) -> list[Any]
 [property] tmol.ScoreFunction.param_db(self) -> ParameterDatabase
 tmol.ScoreFunction.pre_work_initialization(self, pose_stack: PoseStack) -> None
@@ -155,7 +156,7 @@ tmol.atom_for_residue_label(pose_stack: PoseStack, pose_ind: int, chain_id: str,
 tmol.atom_label(pose_stack: PoseStack, pose: int, atom: int) -> str
 tmol.atomworks_from_pose_stack(pose_stack: PoseStack) -> tuple
 tmol.available_backends() -> tuple[str, ...]
-tmol.beta2016_score_function(param_db: Optional[ParameterDatabase]=None, *, device: torch.device | None=None) -> 'ScoreFunction'
+tmol.beta2016_score_function(param_db: Optional[ParameterDatabase]=None, *, offload: bool | None=None, device: torch.device | None=None) -> 'ScoreFunction'
 tmol.block_for_residue_label(pose_stack: PoseStack, pose_index: int, chain: str, residue_id: str) -> int
 tmol.blocks_for_residue_labels(pose_stack: PoseStack, pose_index: int, chain: str, residue_numbers: Array) -> Array
 tmol.build_context_from_atom_array(biotite_structure: biotite.structure.AtomArray | biotite.structure.AtomArrayStack, ligand_ph: float=7.4, ligand_params_files: list[str] | None=None, ligand_params_output: str | None=None, chem_comp_types: dict | None=None, ligand_hydrogens: str='names', ligand_seed: int | None=None, param_db: ParameterDatabase | None=None, *, prepare_ligands: bool=False, strict_atom_types: bool=False, strict_ligands: bool=True, device: torch.device | None=None) -> PoseBuildContext
@@ -550,15 +551,16 @@ tmol.score.EnergyTerm.setup_block_type(self, block_type: RefinedResidueType) -> 
 tmol.score.EnergyTerm.setup_packed_block_types(self, packed_block_types: PackedBlockTypes) -> None
 tmol.score.EnergyTerm.setup_poses(self, pose_stack: PoseStack) -> None
 tmol.score.EnergyTerm.takes_movable_blocks(self) -> bool
-tmol.score.ScoreFunction.__init__(self, param_db: ParameterDatabase | None=None, *, device: torch.device | None=None)
+tmol.score.ScoreFunction.__init__(self, param_db: ParameterDatabase | None=None, *, offload: bool | None=None, device: torch.device | None=None)
 tmol.score.ScoreFunction.all_score_types(self) -> list[Any]
 tmol.score.ScoreFunction.all_terms(self) -> list[Any]
 tmol.score.ScoreFunction.clone(self) -> Self
 tmol.score.ScoreFunction.configured_terms(self) -> list[ScoreTerm]
-[classmethod] tmol.score.ScoreFunction.from_sfxn_file(cls, path: str | os.PathLike[str], param_db: ParameterDatabase | None=None, *, device: torch.device | None=None) -> 'ScoreFunction'
+[classmethod] tmol.score.ScoreFunction.from_sfxn_file(cls, path: str | os.PathLike[str], param_db: ParameterDatabase | None=None, *, offload: bool | None=None, device: torch.device | None=None) -> 'ScoreFunction'
 [classmethod] tmol.score.ScoreFunction.get_sorted_terms(cls, term_list: Sequence[ScoreTerm]) -> tuple[list[ScoreTerm], list[Enum]]
 tmol.score.ScoreFunction.get_weight(self, score_type: Enum) -> SupportsFloat
 tmol.score.ScoreFunction.multi_body_terms(self) -> list[Any]
+[property] tmol.score.ScoreFunction.offload(self) -> bool | None
 tmol.score.ScoreFunction.one_body_terms(self) -> list[Any]
 [property] tmol.score.ScoreFunction.param_db(self) -> ParameterDatabase
 tmol.score.ScoreFunction.pre_work_initialization(self, pose_stack: PoseStack) -> None
@@ -577,7 +579,7 @@ tmol.score.ScoreFunction.update_term_membership(self, score_type: Any, weight: f
 tmol.score.ScoreFunction.weights_tensor(self) -> Tensor[torch.float32][:]
 [classmethod] tmol.score.ScoreTermFactory.create_term_for_score_type(cls, score_type: ScoreType, param_db: ParameterDatabase, *, device: torch.device | None=None) -> EnergyTerm
 [classmethod] tmol.score.ScoreTermFactory.factory_register(cls, creator: TermCreator) -> None
-tmol.score.beta2016_score_function(param_db: Optional[ParameterDatabase]=None, *, device: torch.device | None=None) -> 'ScoreFunction'
+tmol.score.beta2016_score_function(param_db: Optional[ParameterDatabase]=None, *, offload: bool | None=None, device: torch.device | None=None) -> 'ScoreFunction'
 tmol.score.calculate_fragment_interactions(pose_stack: PoseStack, partner_mask: Tensor[torch.bool][:, :], sfxn: ScoreFunction, *, mapping: SplitBlockMapping | _LegacyFragmentMapping | None=None, sum_terms: bool=False) -> FragmentInteractionScores
 tmol.score.create_mainchain_coordinate_constraints(pose_stack: PoseStack) -> PoseStack
 tmol.score.gridscore.GridScorer.__call__(self, coords: torch.Tensor) -> torch.Tensor

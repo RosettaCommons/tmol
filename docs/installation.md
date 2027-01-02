@@ -111,6 +111,17 @@ TMol automatically runs selected pair energies, the packer's interaction
 graph and simulated annealing on Metal when available. Poses, coordinates
 and returned scores stay on the CPU.
 
+On Apple silicon with macOS 15 or newer, linked Torch and JAX wheels
+can run float32 whole-pose pair scoring in the native Metal runtime.
+Large batches use this path automatically. JAX can also offload unscaled
+float32 receptor-grid scores and their coordinate gradients when the
+batch is large enough to offset copying the grid. Use
+`beta2016_score_function(device="cpu", offload=True)` to try it on smaller
+batches, or `offload=False` for strict CPU execution, including packing
+and relaxation with that score function. JAX keeps its arrays on the CPU
+and needs neither PyTorch nor a JAX Metal plugin. Set `TMOL_MPS_OFFLOAD=0`
+before rendering to disable automatic Apple GPU work process-wide.
+
 Float64 coordinates, gradients with respect to score weights and gradients
 through sparse rotamer scores use the CPU scorer. If you also need hooks
 or edits on a rendered Metal term, set `TMOL_MPS_OFFLOAD=0` before rendering

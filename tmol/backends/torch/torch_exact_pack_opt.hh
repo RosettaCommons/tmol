@@ -9,12 +9,7 @@
 #include <vector>
 
 #include <tmol/backends/torch/torch_exact_common.hh>
-#ifdef __CUDACC__
-#include <tmol/pack/compiled/cuda_annealer.cuh>
-#else
-#include <tmol/pack/compiled/annealer_cpu_funnel.hh>
-#endif
-
+#include <tmol/kernels/anneal.hh>
 #include <tmol/kernels/lbfgs_armijo.hh>
 #include <tmol/kernels/pack_ig.hh>
 #include <tmol/kernels/stage_adapter.hh>
@@ -121,15 +116,15 @@ std::vector<Tensor> ExactDispatch<D>::pack_build_ig(
     using Int = int64_t;
     // Preserve native precision for bump-checked tables. Otherwise sum CUDA
     // duplicates in double and round once, without widening the input table.
-    auto [ret, graph, bg_tp, e1_tp, e2_tp] =
-        kernels::build_complete_ig<D, Real, Int, TorchPack>(
-            mgr,
-            TorchViews<D>{a},
-            int(chunk_size_in),
-            bump_check,
-            n_unique_entries,
-            /*wide_cuda=*/!bump_check,
-            /*validate_entries=*/false);
+    auto graph = kernels::build_complete_ig<D, Real, Int, TorchPack>(
+        mgr,
+        TorchViews<D>{a},
+        int(chunk_size_in),
+        bump_check,
+        n_unique_entries,
+        /*wide_cuda=*/!bump_check,
+        /*validate_entries=*/false);
+    auto& ret = graph.retained;
     int const n_poses = int(ret.rotamer_pose_counts.view.size(0));
     int64_t const max_bc_pose =
         n_poses == 1 ? ret.n_kept_rotamers
@@ -141,23 +136,11 @@ std::vector<Tensor> ExactDispatch<D>::pack_build_ig(
                                tmol::portable::maximum_t<Int>()));
     auto max_bc_tp = TPack<int64_t, 1, Device::CPU>::full({1}, max_bc_pose);
 
-    return {
-        max_bc_tp.tensor,
-        ret.block_pose_counts.tensor,
-        ret.rotamer_pose_counts.tensor,
-        ret.rotamer_pose_offsets.tensor,
-        ret.block_rotamer_counts.tensor,
-        ret.block_rotamer_offsets.tensor,
-        ret.block_for_rotamer.tensor,
-        ret.fixed.tensor,
-        ret.inverse_rotamers.tensor,
-        bg_tp.tensor,
-        e1_tp.tensor,
-        graph.nb_row_off.tensor,
-        graph.nb_blks.tensor,
-        graph.nb_ch_off.tensor,
-        graph.ch_off.tensor,
-        e2_tp.tensor};
+    return std::apply(
+        [&](auto&... p) {
+          return std::vector<Tensor>{max_bc_tp.tensor, p.tensor...};
+        },
+        graph.outputs());
   });
 }
 
@@ -168,17 +151,12 @@ std::vector<Tensor> ExactDispatch<D>::pack_stream_ig(
     using Real = decltype(r);
     auto& mgr = shared_ctx_mgr();
     using Int = int64_t;
-    using namespace pack::compiled;
     TorchViews<D> in{a};
     int const cs = int(chunk_size_in);
     LAUNCH_BOX_128;
     if (op == 0) {
-      TView<Int, 2, D> nr = TCAST(a[0]);
-      TView<Int, 2, D> nrm = TCAST(a[1]);
-      int p = int(nr.size(0)), b = int(nr.size(1)), m = int(nrm.size(1));
-      auto adj = TPack<int32_t, 3, D>::zeros({p, m, (m + 31) / 32});
-      auto o2m = TPack<int64_t, 2, D>::full({p, b}, -1);
-      launch_ig_initialize_pose<KernelOps, D>(mgr, nr, o2m.view);
+      auto [adj, o2m] = kernels::stream_ig_initialize<D, Int, TorchPack>(
+          mgr, TCAST(a[0]), TCAST(a[1]));
       return {adj.tensor, o2m.tensor};
     }
     if (op == 1) {
@@ -383,11 +361,7 @@ std::vector<Tensor> ExactDispatch<D>::pack_anneal(
         chunk_size_in,
         n_hitemp_traj,
         TorchViews<D>{a},
-        to_ref(seeds),
-        D == Device::CPU ? native::get_num_threads() : 1,
-        [](int64_t begin, int64_t end, int64_t grain, auto fn) {
-          native::parallel_for(begin, end, grain, fn);
-        });
+        to_ref(seeds));
     return {scores.tensor, best.tensor};
   });
 }

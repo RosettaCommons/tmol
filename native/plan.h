@@ -12,6 +12,8 @@ extern "C" {
 #endif
 
 #define TMOL_PLAN_ABI 1
+// Permit Metal acceleration of eligible float32 terms on CPU buffers.
+#define TMOL_PLAN_ALLOW_METAL (1ULL << 5)
 typedef struct TmolPlan TmolPlan;
 typedef struct {
   void* data;
@@ -71,6 +73,9 @@ TMOL_EXPORT int tmol_plan_run(
     char* error,
     size_t capacity);
 TMOL_EXPORT void tmol_plan_destroy(TmolPlan* plan);
+// Process-wide number of command buffers committed by this runtime.
+TMOL_EXPORT uint64_t tmol_plan_metal_submissions(void);
+TMOL_EXPORT int tmol_plan_metal_available(void);
 #undef TMOL_EXPORT
 #ifdef __cplusplus
 }

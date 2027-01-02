@@ -1,6 +1,8 @@
 #pragma once
+#include <tmol/kernels/host_parallel.hh>
 #include <tmol/pack/compiled/annealer_cpu.hh>
 #include <tmol/pack/compiled/annealer_workspace.hh>
+#include <tmol/score/common/counting.hh>
 #include <algorithm>
 #include <cstring>
 #include <numeric>
@@ -74,12 +76,8 @@ struct FunnelAnnealer {
 
 // High-temperature trajectories, the best seeding low-temperature ones, the
 // best of those fully quenched; trajectories run in parallel.
-template <typename ParallelFor>
-void run_funnel(
-    FunnelAnnealer const& a,
-    CpuFunnelWorkspace& w,
-    uint64_t seed,
-    ParallelFor parallel_for) {
+inline void run_funnel(
+    FunnelAnnealer const& a, CpuFunnelWorkspace& w, uint64_t seed) {
   auto const& graph = a.graph;
   int const n_poses = graph.pose_n_res.size(0);
   std::mt19937_64 master(seed);
@@ -87,18 +85,19 @@ void run_funnel(
   auto phase = [&](auto scores, bool lite, auto fn) {
     int const n_traj = scores.size(1);
     auto const phase_seed = master();
-    parallel_for(
-        0, int64_t(n_poses) * n_traj, 1, [&](int64_t begin, int64_t end) {
-          std::vector<std::pair<int, int>> order;
-          for (int64_t i = begin; i < end; ++i) {
-            int const pose = i / n_traj, t = i % n_traj;
-            auto rng = trajectory_rng(phase_seed, pose, t);
-            auto ranked = fn(pose, t, rng);
-            if (!graph.n_rotamers_for_pose[pose]) continue;
-            a.quench(pose, rng, ranked, order, lite);
-            scores[pose][t] = graph.total(pose, graph.pose_n_res[pose], ranked);
-          }
-        });
+    auto count = score::common::checked_dispatch_product(
+        n_poses, n_traj, "CPU annealer trajectories");
+    kernels::detail::run_host_parallel(count, 1, [&](int begin, int end) {
+      std::vector<std::pair<int, int>> order;
+      for (int64_t i = begin; i < end; ++i) {
+        int const pose = i / n_traj, t = i % n_traj;
+        auto rng = trajectory_rng(phase_seed, pose, t);
+        auto ranked = fn(pose, t, rng);
+        if (!graph.n_rotamers_for_pose[pose]) continue;
+        a.quench(pose, rng, ranked, order, lite);
+        scores[pose][t] = graph.total(pose, graph.pose_n_res[pose], ranked);
+      }
+    });
     std::vector<std::vector<int>> ranks(n_poses, std::vector<int>(n_traj));
     for (int pose = 0; pose < n_poses; ++pose) {
       auto& rank = ranks[pose];
@@ -143,12 +142,8 @@ void run_funnel(
 }
 
 }  // namespace detail
-template <typename ParallelFor>
-void run_cpu_funnel(
-    CpuAnnealerContext const& c,
-    CpuFunnelWorkspace& w,
-    uint64_t seed,
-    ParallelFor parallel_for) {
+inline void run_cpu_funnel(
+    CpuAnnealerContext const& c, CpuFunnelWorkspace& w, uint64_t seed) {
   int const poses = c.pose_n_res.size(0),
             residues = c.n_rotamers_for_res.size(1);
   auto const best = c.best_rotamer_assignments;
@@ -168,6 +163,6 @@ void run_cpu_funnel(
   a.neighbors.reserve(poses);
   for (int pose = 0; pose < poses; ++pose)
     a.neighbors.push_back(c.neighbors(pose, c.pose_n_res[pose]));
-  detail::run_funnel(a, w, seed, parallel_for);
+  detail::run_funnel(a, w, seed);
 }
 }  // namespace tmol::pack::compiled

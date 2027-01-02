@@ -146,7 +146,14 @@ def check_adapter(wheel, libraries):
                 or str(lib) in needed
             ):
                 raise ValueError(f"{module} cannot locate the installed {package}")
-            for operation in ("plan", "structure", "scan", "packing", "workspace"):
+            for operation in (
+                "plan",
+                "structure",
+                "scan",
+                "packing",
+                "anneal",
+                "workspace",
+            ):
                 if operation == "workspace" and device == "CUDA" and "CPU" in libraries:
                     # The Torch CUDA module uses the same host layout as CPU.
                     continue

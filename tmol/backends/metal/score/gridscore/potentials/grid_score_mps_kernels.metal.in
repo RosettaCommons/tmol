@@ -16,32 +16,31 @@
 
 using namespace tmol::score::gridscore::potentials;
 
-typedef GridScoreAtomsCtxT<tmol::portable::MetalView, float, int64_t> AtomsCtx;
-
 // One thread per (pose, grid-scored atom).
-template <bool NeedGrad>
+template <bool NeedGrad, class Int>
 inline void score_atom(
     device void* const* ptrs, device const int64_t* meta, uint index) {
+  using AtomsCtx = GridScoreAtomsCtxT<tmol::portable::MetalView, float, Int>;
   static_assert(
       AtomsCtx::n_views == 13,
       "buffer bindings here must cover every view visit_views enumerates");
   AtomsCtx ctx = tmol::score::common::mps_build_ctx<AtomsCtx>(ptrs, meta);
   // The grid is rounded up to whole threadgroups; drop the tail.
   if (index >= uint(ctx.n_items)) return;
-  grid_score_atom_body<tmol::Device::MPS, float, int64_t, AtomsCtx, NeedGrad>(
+  grid_score_atom_body<tmol::Device::MPS, float, Int, AtomsCtx, NeedGrad>(
       ctx, int(index));
 }
 
-kernel void grid_score_atoms_f32(
-    device const int64_t* meta [[buffer(0)]], TMOL_MPS_BIND_13,
-    uint index [[thread_position_in_grid]]) {
-  device void* ptrs[13] = {TMOL_MPS_PTRS_13};
-  score_atom<true>(ptrs, meta, index);
-}
+#define TMOL_GRID_ATOMS(NAME, GRAD, INT)                                 \
+  kernel void NAME(                                                      \
+      device const int64_t* meta [[buffer(0)]], TMOL_MPS_BIND_13,        \
+      uint index [[thread_position_in_grid]]) {                          \
+    device void* ptrs[13] = {TMOL_MPS_PTRS_13};                          \
+    score_atom<GRAD, INT>(ptrs, meta, index);                             \
+  }
 
-kernel void grid_score_atoms_energy_f32(
-    device const int64_t* meta [[buffer(0)]], TMOL_MPS_BIND_13,
-    uint index [[thread_position_in_grid]]) {
-  device void* ptrs[13] = {TMOL_MPS_PTRS_13};
-  score_atom<false>(ptrs, meta, index);
-}
+TMOL_GRID_ATOMS(grid_score_atoms_f32, true, int64_t)
+TMOL_GRID_ATOMS(grid_score_atoms_energy_f32, false, int64_t)
+TMOL_GRID_ATOMS(grid_score_atoms_i32_f32, true, int32_t)
+TMOL_GRID_ATOMS(grid_score_atoms_energy_i32_f32, false, int32_t)
+#undef TMOL_GRID_ATOMS

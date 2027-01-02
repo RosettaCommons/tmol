@@ -102,7 +102,10 @@ class ScoreTermLifecycle:
 
     _score_type: type
 
-    def __init__(self, param_db):
+    def __init__(self, param_db, *, offload: bool | None = None):
+        if offload is not None and not isinstance(offload, bool):
+            raise TypeError("offload must be a bool or None")
+        self._offload = offload
         self._param_db = param_db
         self.term_options = {}
         self._options_version = 0
@@ -112,6 +115,11 @@ class ScoreTermLifecycle:
         self._ordered = None
         self._by_body = None
         self._retain_zero_weight_terms = False
+
+    @property
+    def offload(self) -> bool | None:
+        """Allow CPU acceleration, disable it with False or select automatically."""
+        return self._offload
 
     @property
     def param_db(self) -> ParameterDatabase:
