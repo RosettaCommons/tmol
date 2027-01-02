@@ -27,6 +27,7 @@ class HostCall(IntEnum):
     ROTAMER_HBOND_BASES = 21
     ROTAMER_CONNECTIONS = 22
     ROTAMER_NA_TOPOLOGY = 23
+    ROTAMER_WATERS = 24
 
 
 class _Array(ct.Structure):
@@ -107,6 +108,7 @@ def _invoke(bindings, operation, *arguments):
         HostCall.ROTAMER_CANDIDATES,
         HostCall.ROTAMER_SCORE,
         HostCall.ROTAMER_CONNECTIONS,
+        HostCall.ROTAMER_WATERS,
     )
     wide = operation in (
         HostCall.SAMPLE_CHI,
@@ -124,7 +126,8 @@ def _invoke(bindings, operation, *arguments):
             arg,
             real,
             preserve_int64=wide,
-            preserve_int8=operation == HostCall.ROTAMER_SCORE,
+            preserve_int8=operation
+            in (HostCall.ROTAMER_SCORE, HostCall.ROTAMER_WATERS),
         )
         arrays.append(arr)
         records.append(
@@ -178,6 +181,7 @@ def _invoke(bindings, operation, *arguments):
             HostCall.CONFORMER_COORDS,
             HostCall.ROTAMER_HBOND_BASES,
             HostCall.ROTAMER_SCORE,
+            HostCall.ROTAMER_WATERS,
         ):
             return outputs[0]
         return tuple(outputs)

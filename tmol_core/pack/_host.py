@@ -54,9 +54,10 @@ from .task import prepare_packing_task_rows
 def pack_sparse(
     host,
     counts,
-    indices,
-    values,
+    indices=None,
+    values=None,
     *,
+    pages=None,
     seed,
     bump_check=False,
     n_anneal_trajectories=DEFAULT_ANNEAL_TRAJECTORIES,
@@ -66,10 +67,15 @@ def pack_sparse(
     validate_offload(offload)
     if counts.ndim != 2 or counts.dtype != np.int32:
         raise ValueError("expected int32 rotamer counts shaped [poses, blocks]")
-    if indices.shape != (3, values.size) or indices.dtype != np.int32:
-        raise ValueError("expected int32 indices shaped [3, entries]")
-    if values.ndim != 1 or values.dtype != np.float32:
-        raise ValueError("expected float32 sparse energies shaped [entries]")
+    if pages is None:
+        if values is None or values.ndim != 1 or values.dtype != np.float32:
+            raise ValueError("expected float32 sparse energies shaped [entries]")
+        if (
+            indices is None
+            or indices.shape != (3, values.size)
+            or indices.dtype != np.int32
+        ):
+            raise ValueError("expected int32 indices shaped [3, entries]")
     return host.pack(
         counts,
         indices,
@@ -79,6 +85,7 @@ def pack_sparse(
         validate_anneal_trajectories(n_anneal_trajectories),
         bump_check,
         offload is True,
+        pages=pages,
     )
 
 
@@ -368,7 +375,11 @@ class PreparedDunbrackSampler:
         score = prepare_rotamer_score(
             pose, rot, self._database, self._host, fa_rep_weight=fa_rep_weight
         )
-        values, indices = score(rot.coords)
+        if score.stream and not options.get("bump_check"):
+            options["pages"] = score.pages(rot.coords)
+            indices = values = None
+        else:
+            values, indices = score(rot.coords)
         _, selected = pack_sparse(
             self._host,
             rot.n_rots_for_block,

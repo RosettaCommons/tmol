@@ -143,29 +143,28 @@ auto bind_ig_energies(Inputs const& in, int chunk_size) {
   return c;
 }
 
+// Adjacent entries often share a left rotamer and a contiguous run on the
+// right. Only the first needs to mark support. Every energy still contributes.
+template <class Ctx>
+TMOL_HOST_DEVICE_FUNC bool repeated_ig_support(
+    Ctx const& c, int i, bool chunks) {
+  if (!i || c.sparse_inds[1][i] != c.sparse_inds[1][i - 1]) return false;
+  int right = c.sparse_inds[2][i];
+  if (right <= 0 || c.sparse_inds[2][i - 1] != right - 1) return false;
+  int block = c.block_ind_for_rot[right];
+  if (block != c.block_ind_for_rot[right - 1]) return false;
+  if (!chunks) return true;
+  int local = right - c.rot_offset_for_block[c.sparse_inds[0][i]][block];
+  return local % c.chunk_size != 0;
+}
+
 template <Device D, class Launch, bool Chunks, class Ctx>
 void run_ig_note(ContextManager& mgr, Ctx c) {
   int n = detail::ig_size(c.sparse_inds.size(1), "IG topology");
   if (!n) return;
   KernelOps<D>::template forall_independent<Launch>(
       mgr, n, [c] TMOL_DEVICE_FUNC(int i) {
-        // Adjacent entries in a page often share a left rotamer and a
-        // contiguous run on the right. Only the first entry needs to mark
-        // identical support. Energy accumulation still visits every entry.
-        if constexpr (D == Device::CUDA) {
-          if (i && c.sparse_inds[1][i] == c.sparse_inds[1][i - 1]) {
-            int const right = c.sparse_inds[2][i];
-            if (right > 0 && c.sparse_inds[2][i - 1] == right - 1) {
-              int const block = c.block_ind_for_rot[right];
-              if (block == c.block_ind_for_rot[right - 1]) {
-                if constexpr (!Chunks) return;
-                auto local =
-                    right - c.rot_offset_for_block[c.sparse_inds[0][i]][block];
-                if (local % c.chunk_size != 0) return;
-              }
-            }
-          }
-        }
+        if (repeated_ig_support(c, i, Chunks)) return;
         if constexpr (Chunks)
           pack::compiled::ig_note_chunk_pair<KernelOps, D>(c, i);
         else
@@ -679,6 +678,46 @@ struct CompleteInteractionGraph {
   }
 };
 
+template <
+    Device D,
+    class Real,
+    class I,
+    template <class, size_t, Device> class Pack>
+void validate_ig_entries(
+    ContextManager& mgr,
+    int64_t P,
+    TView<I, 1, D> pfr,
+    TView<int32_t, 1, D> bfr,
+    TView<int32_t, 2, D> inds,
+    TView<Real, 1, D> vals,
+    bool topology_only = false) {
+  int64_t const R = pfr.size(0);
+  int const ne = detail::ig_size(inds.size(1), "build_ig sparse entries");
+  if (!ne) return;
+  auto flags = Pack<int32_t, 1, D>::zeros({1});
+  TView<int32_t, 1, D> const fv = flags.view;
+  LAUNCH_BOX_128;
+  KernelOps<D>::template forall_independent<launch_t>(
+      mgr, ne, [=] TMOL_DEVICE_FUNC(int idx) {
+        int const p = inds[0][idx], r1 = inds[1][idx], r2 = inds[2][idx];
+        Real const v = topology_only ? Real(0) : vals[idx];
+        if (!(v == v) || v - v != Real(0) || p < 0 || p >= P || r1 < 0
+            || r1 >= R || r2 < 0 || r2 >= R) {
+          KernelOps<D>::bitwise_or(fv[0], 1);
+          return;
+        }
+        if (pfr[r1] != p || pfr[r2] != p) KernelOps<D>::bitwise_or(fv[0], 2);
+        if (r1 != r2 && bfr[r1] == bfr[r2]) KernelOps<D>::bitwise_or(fv[0], 4);
+      });
+  int32_t f = detail::ig_read1<D>(mgr, flags.view.data());
+  static constexpr const char* kErrs[] = {
+      "invalid energy or sparse conformer index",
+      "sparse entries cannot join different poses",
+      "sparse entries cannot join distinct alternatives of one block"};
+  for (int b = 0; b < 3; ++b)
+    if (f & (1 << b)) throw std::invalid_argument(kErrs[b]);
+}
+
 // Both adapters use the same pruning, topology, accumulation and rounding.
 template <
     Device D,
@@ -707,33 +746,9 @@ CompleteInteractionGraph<D, Real, I, Pack> build_complete_ig(
   auto inds = in.template v<int32_t, 2>(6, {3, -1});
   int64_t const n_entries = inds.size(1);
   auto vals = in.template v<Real, 1>(7, {n_entries});
-  int ne = detail::ig_size(n_entries, "build_ig sparse entries");
-
-  if (validate_entries && ne > 0) {
-    auto flags = Pack<int32_t, 1, D>::zeros({1});
-    TView<int32_t, 1, D> const fv = flags.view;
-    LAUNCH_BOX_128;
-    KernelOps<D>::template forall_independent<launch_t>(
-        mgr, ne, [=] TMOL_DEVICE_FUNC(int idx) {
-          int const p = inds[0][idx], r1 = inds[1][idx], r2 = inds[2][idx];
-          Real const v = vals[idx];
-          if (!(v == v) || v - v != Real(0) || p < 0 || p >= P || r1 < 0
-              || r1 >= R || r2 < 0 || r2 >= R) {
-            KernelOps<D>::bitwise_or(fv[0], 1);
-            return;
-          }
-          if (pfr[r1] != p || pfr[r2] != p) KernelOps<D>::bitwise_or(fv[0], 2);
-          if (r1 != r2 && bfr[r1] == bfr[r2])
-            KernelOps<D>::bitwise_or(fv[0], 4);
-        });
-    int32_t f = detail::ig_read1<D>(mgr, flags.view.data());
-    static constexpr const char* kErrs[] = {
-        "invalid energy or sparse conformer index",
-        "sparse entries cannot join different poses",
-        "sparse entries cannot join distinct alternatives of one block"};
-    for (int b = 0; b < 3; ++b)
-      if (f & (1 << b)) throw std::invalid_argument(kErrs[b]);
-  }
+  detail::ig_size(n_entries, "build_ig sparse entries");
+  if (validate_entries)
+    validate_ig_entries<D, Real, I, Pack>(mgr, P, pfr, bfr, inds, vals);
 
   auto kr = Pack<int64_t, 1, D>::full({R}, int64_t(!bump_check));
   if (bump_check) {

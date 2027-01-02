@@ -73,6 +73,7 @@ void connection_rows(std::vector<TensorRef>& refs, HostResult& out) {
 
 inline void host_rotamer_candidates(HostArguments& args, HostResult& out) {
   using namespace host_sparse;
+  detail::HostParallelScope scope(detail::eager_host_parallel());
   auto op = args.scalar();
   check(op >= 0 && op <= 3, "invalid host candidate operation");
   int64_t window[3]{};
@@ -80,6 +81,7 @@ inline void host_rotamer_candidates(HostArguments& args, HostResult& out) {
   if (op == 1) {
     reaches = HostDecode<CpuView<double>>::get(args);
     window[1] = args.scalar();
+    if (args.next_scalar < args.scalar_count) window[0] = args.scalar();
     window[2] = reaches.size(0);
     check(window[2] > 0, "missing rotamer reaches");
   }
@@ -150,9 +152,31 @@ inline void host_rotamer_na_topology(HostArguments& args, HostResult& out) {
   out.capture(std::make_tuple(base, active, tor, ok, rings, ring_ok, prev));
 }
 
+// Generate the coordinate-dependent waters once for the whole page sequence.
+using HostLK = RotamerLKBallStage<score::lk_ball::potentials::lk_ball_score>;
+inline void host_rotamer_waters(HostArguments& args, HostResult& out) {
+  using namespace host_sparse;
+  detail::HostParallelScope scope(detail::eager_host_parallel());
+  auto reach = HostDecode<CpuView<double>>::get(args);
+  auto refs = operands(args);
+  check(reach.size(0) == 1 && refs.size() == 36, "invalid water inputs");
+  require_shape(refs[0], DType::F32, {-1, 3});
+  auto n = refs[0].shape[0];
+  constexpr auto sites = score::lk_ball::potentials::lk_max_n_water;
+  auto waters = OwnedHostTensor<float, 3, cpu>::empty({n, sites, 3});
+  TensorRef outputs[] = {
+      {waters.view.data(), {n, sites, 3}, 3, DType::F32},
+      {nullptr, {0}, 1, DType::U8}};
+  refs.push_back({nullptr, {3, 0}, 2, DType::I32});
+  HostLK::run<KernelOps, cpu>(
+      {{refs.data(), refs.size()}, {outputs, 2}, 2}, reach[0]);
+  out.capture(waters);
+}
+
 // Use the original sparse forward stages, workspaces and weighted reductions.
 inline void host_rotamer_score(HostArguments& args, HostResult& out) {
   using namespace host_sparse;
+  detail::HostParallelScope scope(detail::eager_host_parallel());
   auto term = args.scalar();
   auto reach = HostDecode<CpuView<double>>::get(args);
   auto weights = HostDecode<CpuView<double>>::get(args);
@@ -165,13 +189,15 @@ inline void host_rotamer_score(HostArguments& args, HostResult& out) {
   require_shape(refs[0], DType::F32, {-1, 3});
   int64_t atoms = refs[0].shape[0];
   bool dun = term == PLAN_DUNBRACK;
+  bool waters = term == PLAN_LK_BALL && refs.size() == 38;
+  auto const& ids = waters ? refs[36] : refs.back();
   if (dun)
     check(refs.size() == 39, "invalid Dunbrack score inputs");
   else if (na)
     check(refs.size() == 23, "invalid NA score inputs");
   else
-    require_shape(refs.back(), DType::I32, {3, -1});
-  int64_t n = (dun || na) ? refs[1].shape[0] : refs.back().shape[1];
+    require_shape(ids, DType::I32, {3, -1});
+  int64_t n = (dun || na) ? refs[1].shape[0] : ids.shape[1];
   int64_t lanes = weights.size(0);
   check(
       lanes > 0 && lanes <= 8 && n <= INT32_MAX / lanes,
@@ -179,8 +205,9 @@ inline void host_rotamer_score(HostArguments& args, HostResult& out) {
   require_shape(accum, DType::F32, {accum.numel() ? n : 0});
   size_t bytes = 0, nout = 1;
   if (term == PLAN_LK_BALL) {
-    bytes = LKBallWorkspace<float, false, true>(0, 0, atoms, false)
-                .storage.size_bytes();
+    if (!waters)
+      bytes = LKBallWorkspace<float, false, true>(0, 0, atoms, false)
+                  .storage.size_bytes();
     nout = 2;
   } else if (term == PLAN_HBOND) {
     bytes = HBondWorkspace<float, true>(0, 0, atoms).storage.size_bytes();
@@ -202,7 +229,6 @@ inline void host_rotamer_score(HostArguments& args, HostResult& out) {
       {assign.view.data(), {3, n}, 2, DType::I32}};
   StageCtx c{{refs.data(), refs.size()}, {outputs, nout}};
   using HB = RotamerHBondStage<score::hbond::potentials::hbond_score>;
-  using LK = RotamerLKBallStage<score::lk_ball::potentials::lk_ball_score>;
   using Radial = RotamerNonbondedStage<FusedPairKernel<true>>;
   switch (term) {
     case PLAN_NA_TORSION:
@@ -216,7 +242,8 @@ inline void host_rotamer_score(HostArguments& args, HostResult& out) {
       HB::run<KernelOps, cpu>(c, reach[0]);
       break;
     case PLAN_LK_BALL:
-      LK::run<KernelOps, cpu>(c, reach[0]);
+      c.op = waters ? 3 : 0;
+      HostLK::run<KernelOps, cpu>(c, reach[0]);
       break;
     case PLAN_CARTBONDED:
       RotamerBondedStage<CartBonded>::run_typed<KernelOps, cpu, float, false>(

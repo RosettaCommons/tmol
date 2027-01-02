@@ -50,9 +50,17 @@ TMOL_EXPORT int tmol_cpu_prepare_v1(
     char* error,
     size_t capacity);
 TMOL_EXPORT double tmol_cpu_hbond_reach_v1(void);
-// Pack unpadded poses from per-block counts and sparse [pose, left, right]
-// entries. Both entry indices and returned rotamer ids are batch-global.
-TMOL_EXPORT int tmol_cpu_pack_buffers_v1(
+// Synchronously replay identical ordered index pages for block and chunk
+// support (passes 0 and 1), then supply matching energies (pass 2).
+// Return 1 for a page valid until the next call, 0 at pass end, -1 on error.
+typedef int (*TmolReadPage)(
+    void*, int, TmolBuffer* indices, TmolBuffer* values);
+// Pass unpadded per-block counts, then either append all [pose, left, right]
+// entries and scores to inputs or supply a reader (unpruned layouts only).
+// Both entry indices and returned rotamer ids are batch-global.
+TMOL_EXPORT int tmol_cpu_pack_v1(
+    TmolReadPage read,
+    void* context,
     uint64_t seed,
     int chunk_size,
     int trajectories,

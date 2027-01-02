@@ -119,12 +119,17 @@ with CpuPlan(host, prepare_score(relaxed, db, host)) as score:
     energy, gradient = score.value_and_grad(relaxed.coords)
 ```
 
-The private host path uses unpadded float32 poses and a complete sparse
-energy table. It supports repacking with Dunbrack and optional input
-conformations. Cartesian relaxation takes one pose, uses the shared FastRelax
+The private host path uses unpadded float32 poses and supports repacking
+with Dunbrack and optional input conformations. Small jobs and jobs with
+`bump_check=True` use a complete sparse energy table. For larger unpruned
+jobs the sampler automatically streams spatial candidates and scores into
+the native interaction graph. The score pages are bounded. The prepared
+bonded topology, coordinates and final graph still scale with the input.
+
+Cartesian relaxation takes one pose, uses the shared FastRelax
 schedule and runs strong-Wolfe L-BFGS. The minimizer and sampler choices
 can lead to different endpoints from the frontend defaults. For design,
-streamed packing, constraints or kinematic minimization, use a frontend.
+constraints or kinematic minimization, use a frontend.
 Pass `offload=False` to keep the corresponding operation on CPU.
 
 ## Native packing from sparse energies

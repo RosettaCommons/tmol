@@ -1,6 +1,7 @@
 """Private synchronous CPU beta2016 scoring for packed NumPy rotamers."""
 
 from functools import partial
+from typing import Callable, NamedTuple
 
 import attr
 import numpy as np
@@ -9,9 +10,75 @@ from tmol_core._host_ops import HostCall, bind_host
 from tmol_core.array import check_int32, host_offsets
 from tmol_core.pack.rotamer_set import _ROTAMER_LEAVES
 from tmol_core.pack.samplers import matches_pose_chemistry
-from tmol_core.pack.streaming import block_pair_count
+from tmol_core.pack.streaming import (
+    PACK_ROTAMER_BLOCK_PAIR_WINDOW,
+    block_pair_count,
+    complete_table_fits_window,
+    packing_windows,
+    rotamer_pair_bound,
+)
 from tmol_core.scoring import _host, channels, hbond, plan
 from tmol_core.scoring.score_function import beta2016_weights
+
+# A page of three int32 rows and one float32 score occupies at most 16 MiB.
+_HOST_SCORE_WINDOW = 1024 * 1024
+
+
+def _spatial_windows(layout, limit):
+    """Bound each upper-triangular dispatch before pruning by distance."""
+    counts, offsets = layout
+    begin = size = used = 0
+    for pose, row in enumerate(counts):
+        for i, n in enumerate(row):
+            # A diagonal block emits its own rotamers, not their product.
+            bounds = (np.cumsum(row[i:], dtype=np.int64) - n + 1) * n
+            start = 0
+            while start < len(bounds):
+                offset = int(bounds[start - 1]) if start else 0
+                stop = min(
+                    start + PACK_ROTAMER_BLOCK_PAIR_WINDOW - size,
+                    int(bounds.searchsorted(offset + limit - used, side="right")),
+                )
+                if stop == start:
+                    if size:
+                        yield begin, size, layout
+                        begin, size, used = begin + size, 0, 0
+                        continue
+                    # Preserve left-major pair order even when one very dense
+                    # pair needs multiple calls. The original spheres enclose
+                    # every subrange and global rotamer IDs are unchanged.
+                    j = i + start
+                    page = counts.copy(), offsets.copy()
+                    step = limit if i == j else max(1, limit // int(row[j]))
+                    for left, height in packing_windows(int(n), step):
+                        page[0][pose, i] = height
+                        page[1][pose, i] = offsets[pose, i] + left
+                        if i == j:
+                            yield begin, 1, page
+                            continue
+                        for right, width in packing_windows(int(row[j]), limit):
+                            page[0][pose, j] = width
+                            page[1][pose, j] = offsets[pose, j] + right
+                            yield begin, 1, page
+                    start += 1
+                    begin += 1
+                    continue
+                size += stop - start
+                used += int(bounds[stop - 1]) - offset
+                start = stop
+    if size:
+        yield begin, size, layout
+
+
+class _PreparedScore(NamedTuple):
+    pages: Callable
+    stream: bool
+
+    def __call__(self, coords):
+        indices, values = zip(
+            *self.pages(coords, bounded=self.stream)(topology_only=False)
+        )
+        return np.concatenate(values), np.concatenate(indices, axis=1)
 
 
 def _diagonal(poses):
@@ -165,6 +232,75 @@ def _snapshot(pose, rotamers):
     return r
 
 
+def _score_groups(r, preset, spatial, fixed, ref):
+    # Follow the public channel order. Terms sharing a candidate list also
+    # share the weighted accumulator and only emit their indices once.
+    groups = {}
+    for key, names in channels.TERM_CHANNELS.items():
+        if key == "elec" or not any(name in preset for name in names):
+            continue
+        bit = plan.PLAN_BITS[key]
+        weights = [preset[k] for k in names]
+        if key == "ref":
+            groups[key] = (_diagonal(r.pose_for_rot), [(bit, None, None, ref)])
+            continue
+        if bit in spatial:
+            params, reach = spatial[bit]
+            ids = None
+            if bit == plan.PLAN_LJLK_ELEC:
+                weights = [1.0]
+        elif bit in fixed:
+            params, ids = fixed[bit]
+            reach = 0.0
+        else:
+            continue
+        attrs = np.asarray([reach], np.float64)
+        if bit == plan.PLAN_NA_TORSION:
+            attrs, params = np.asarray(params[0], np.float64), params[1:]
+        else:
+            params = tuple(check_int32(p) if p.dtype == np.int64 else p for p in params)
+        group = ("reach", reach) if ids is None else id(ids)
+        _, terms = groups.setdefault(group, (ids, []))
+        terms.append((bit, attrs, np.array(weights, np.float64), params))
+    return tuple(groups.values())
+
+
+_DIAGONAL_TERMS = (0, plan.PLAN_DUNBRACK, plan.PLAN_NA_TORSION)
+_OWNER_TERMS = (
+    plan.PLAN_CARTBONDED,
+    plan.PLAN_GENBONDED,
+    plan.PLAN_DISULFIDE,
+    plan.PLAN_METAL,
+)
+
+
+def _score_page(invoke, coords, ids, terms, part, waters):
+    values = np.empty(0, np.float32)
+    for bit, reach, weights, params in terms:
+        if bit == 0:
+            return params  # preweighted reference energies
+        if not params:
+            values = np.zeros(ids.shape[1], np.float32)
+            continue
+        if bit in _OWNER_TERMS:
+            # Owner and connection records follow the fixed candidate columns.
+            params = (*params[:-1], params[-1][..., part])
+        tail = () if bit in _DIAGONAL_TERMS else (ids,)
+        if bit == plan.PLAN_LK_BALL:
+            tail += waters
+        values = invoke(
+            HostCall.ROTAMER_SCORE, bit, reach, weights, values, coords, *params, *tail
+        )
+    return values
+
+
+def _group_waters(invoke, coords, terms):
+    for bit, reach, _, params in terms:
+        if bit == plan.PLAN_LK_BALL:
+            return (invoke(HostCall.ROTAMER_WATERS, reach, coords, *params),)
+    return ()
+
+
 def prepare_rotamer_score(pose, rotamers, database, host, *, fa_rep_weight=None):
     """Prepare a fixed repacking layout and rescore live Cartesian coordinates.
 
@@ -190,39 +326,15 @@ def prepare_rotamer_score(pose, rotamers, database, host, *, fa_rep_weight=None)
     ref = (
         _host._reference_values(pbt, database)[r.block_type_ind_for_rot] * preset["ref"]
     )
-    reaches = np.asarray(
-        list(dict.fromkeys(reach for _, reach in spatial.values())), np.float64
-    )
-    count = block_pair_count(*r.n_rots_for_block.shape)
-    # Follow the public channel order. Terms sharing a candidate list also
-    # share the weighted accumulator and only emit their indices once.
-    entries = []
-    for key, names in channels.TERM_CHANNELS.items():
-        if key == "elec" or not any(name in preset for name in names):
-            continue
-        bit = plan.PLAN_BITS[key]
-        weights = [preset[k] for k in names]
-        if key == "ref":
-            entries.append((bit, None, None, None, _diagonal(r.pose_for_rot)))
-            continue
-        if bit in spatial:
-            params, reach = spatial[bit]
-            ids = None
-            if bit == plan.PLAN_LJLK_ELEC:
-                weights = [1.0]
-        elif bit in fixed:
-            params, ids = fixed[bit]
-            reach = 0.0
-        else:
-            continue
-        attrs = np.asarray([reach], np.float64)
-        if bit == plan.PLAN_NA_TORSION:
-            attrs, params = np.asarray(params[0], np.float64), params[1:]
-        else:
-            params = tuple(check_int32(p) if p.dtype == np.int64 else p for p in params)
-        entries.append((bit, attrs, np.array(weights, np.float64), params, ids))
+    counts = r.n_rots_for_block
+    count = block_pair_count(*counts.shape)
+    groups = _score_groups(r, preset, spatial, fixed, ref)
+    pairs = rotamer_pair_bound(counts.sum(1))
+    entries = sum(pairs if ids is None else ids.shape[1] for ids, _ in groups)
+    # Joining the groups temporarily holds the original pages and their copy.
+    stream = not complete_table_fits_window(count, entries, 2 * 16 * entries, 4)
 
-    def score(coords):
+    def pages(coords, *, bounded=True):
         if (
             coords.shape != r.coords.shape
             or coords.dtype != np.float32
@@ -232,6 +344,7 @@ def prepare_rotamer_score(pose, rotamers, database, host, *, fa_rep_weight=None)
                 f"expected finite float32 coordinates with shape {r.coords.shape}"
             )
         layout = (r.n_rots_for_block, r.rot_offset_for_block)
+        limit = _HOST_SCORE_WINDOW if bounded else entries
         spheres, sites = invoke(
             HostCall.ROTAMER_CANDIDATES,
             0,
@@ -241,43 +354,57 @@ def prepare_rotamer_score(pose, rotamers, database, host, *, fa_rep_weight=None)
             pbt.n_atoms,
             *layout,
         )
-        candidates = invoke(
-            HostCall.ROTAMER_CANDIDATES,
-            1,
-            count,
-            reaches,
-            sites,
-            r.first_rot_block_type,
-            *layout,
-            spheres,
-            r.group_for_block,
-        )
-        by_reach = dict(zip(reaches, candidates, strict=True))
-        combined = {}
-        empty = np.empty(0, np.float32)
-        for bit, reach, weights, params, fixed_ids in entries:
-            ids = by_reach[reach[0]] if fixed_ids is None else fixed_ids
-            if bit == 0:
-                values = ref
-            elif not params:
-                values = np.zeros(ids.shape[1], np.float32)
-            else:
-                accum = combined[id(ids)][0] if id(ids) in combined else empty
-                tail = (
-                    () if bit in (plan.PLAN_DUNBRACK, plan.PLAN_NA_TORSION) else (ids,)
-                )
-                values = invoke(
-                    HostCall.ROTAMER_SCORE,
-                    bit,
-                    reach,
-                    weights,
-                    accum,
-                    coords,
-                    *params,
-                    *tail,
-                )
-            combined[id(ids)] = (values, ids)
-        values, indices = zip(*combined.values())
-        return np.concatenate(values), np.concatenate(indices, axis=1)
 
-    return score
+        def candidates(ids, reach):
+            if ids is not None:
+                yield ids
+                return
+            windows = (
+                _spatial_windows(layout, limit) if bounded else ((0, count, layout),)
+            )
+            for start, n, blocks in windows:
+                (ids,) = invoke(
+                    HostCall.ROTAMER_CANDIDATES,
+                    1,
+                    n,
+                    start,
+                    reach,
+                    sites,
+                    r.first_rot_block_type,
+                    *blocks,
+                    spheres,
+                    r.group_for_block,
+                )
+                if ids.shape[1]:
+                    yield ids
+                del ids
+
+        def replay(*, topology_only):
+            score = partial(_score_page, invoke, coords)
+            for fixed_ids, terms in groups:
+                waters = ()
+                if bounded and not topology_only:
+                    waters = _group_waters(invoke, coords, terms)
+                first, reach, _, _ = terms[0]
+                diagonal = first in _DIAGONAL_TERMS
+                for ids in candidates(fixed_ids, reach):
+                    values = (
+                        score(ids, terms, slice(None), waters)
+                        if diagonal and not topology_only
+                        else None
+                    )
+                    for start, n in packing_windows(ids.shape[1], limit):
+                        part = slice(start, start + n)
+                        page = np.ascontiguousarray(ids[:, part])
+                        if topology_only:
+                            yield page, None
+                        elif diagonal:
+                            yield page, values[part]
+                        else:
+                            yield page, score(page, terms, part, waters)
+                        del page
+                    del values, ids
+
+        return replay
+
+    return _PreparedScore(pages, stream)

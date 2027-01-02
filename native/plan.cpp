@@ -344,7 +344,9 @@ static int host_stage(
   });
 }
 
-int tmol_cpu_pack_buffers_v1(
+int tmol_cpu_pack_v1(
+    TmolReadPage read,
+    void* context,
     uint64_t seed,
     int chunk_size,
     int trajectories,
@@ -358,7 +360,10 @@ int tmol_cpu_pack_buffers_v1(
     size_t capacity) {
   return host_stage(
       inputs, count, outputs, nout, error, capacity, [&](StageCtx ctx) {
-        check(count == 3 && nout == 2, "invalid sparse packing buffers");
+        check(
+            count == (read ? 1u : 3u) && nout == 2,
+            "invalid sparse packing buffers");
+        check(!read || !bump_check, "streamed packing cannot prune rotamers");
         auto counts = Views<target>{ctx.a}.v<int32_t, 2>(0, {-1, -1});
         auto p = counts.size(0), b = counts.size(1);
         auto cells = tmol::score::common::checked_dispatch_product(
@@ -370,10 +375,24 @@ int tmol_cpu_pack_buffers_v1(
         std::vector<int32_t> n(counts.data(), counts.data() + cells);
         check(*std::min_element(n.begin(), n.end()) > 0, "empty rotamer block");
         PackingLayout layout(p, std::move(n));
-        auto args = layout.inputs(ctx.a[1], ctx.a[2]);
+        auto args = layout.inputs(
+            read ? TensorRef{nullptr, {3, 0}, 2, DType::I32} : ctx.a[1],
+            read ? TensorRef{nullptr, {0}, 1, DType::F32} : ctx.a[2]);
+        TensorSpan inputs{args.data(), args.size()};
         detail::HostParallelScope scope(detail::eager_host_parallel());
-        PreparedPacking<target> graph(
-            {args.data(), args.size()}, chunk_size, bump_check);
+        auto page = [&](int pass, TensorRef* refs) {
+          TmolBuffer ids{}, values{};
+          int status = read(context, pass, &ids, &values);
+          check(
+              status == 0 || status == 1, "failed to read sparse packing page");
+          if (!status) return false;
+          refs[0] = view(ids);
+          if (pass == 2) refs[1] = view(values);
+          return true;
+        };
+        using Packing = PreparedPacking<target>;
+        auto graph = read ? Packing::stream(inputs, chunk_size, page)
+                          : Packing(inputs, chunk_size, bump_check);
         auto [scores, choices] = graph.anneal(
             {&seed, {1}, 1, DType::I64}, trajectories, allow_metal);
         auto const& r = graph.table.retained;

@@ -62,6 +62,7 @@ _PTR = ct.POINTER(_Buffer)
 _SIZE = ct.c_size_t
 _ERROR = (ct.c_char_p, _SIZE)
 _STAGE = (_PTR, _SIZE, _PTR, _SIZE, *_ERROR)
+_ReadPage = ct.CFUNCTYPE(ct.c_int, ct.c_void_p, ct.c_int, _PTR, _PTR)
 
 
 class _Executor(ct.Structure):
@@ -156,19 +157,64 @@ class Host:
             self.lib.tmol_cpu_grid_buffers_v1, (op, spacing, penalty), inputs, outputs
         )
 
-    def pack(self, counts, indices, values, seed, width, trajectories, prune, offload):
-        pack = self.lib.tmol_cpu_pack_buffers_v1
-        pack.argtypes = [ct.c_uint64, *([ct.c_int] * 4), *_STAGE]
+    def pack(
+        self,
+        counts,
+        indices,
+        values,
+        seed,
+        width,
+        trajectories,
+        prune,
+        offload,
+        *,
+        pages=None,
+    ):
+        if pages is not None and (indices is not None or values is not None):
+            raise ValueError("supply either sparse arrays or a page reader")
+        iterator = current = failure = None
+        end = object()
+
+        def read(_, stage, ids, scores):
+            nonlocal iterator, current, failure
+            try:
+                # The native reader borrows these arrays until the next call.
+                current = None
+                if iterator is None:
+                    iterator = iter(pages(topology_only=stage != 2))
+                current = next(iterator, end)
+                if current is end:
+                    iterator = None
+                    return 0
+                ids[0] = _Buffer.borrow(current[0])
+                if stage == 2:
+                    scores[0] = _Buffer.borrow(current[1])
+                return 1
+            except BaseException as exc:
+                # ctypes cannot propagate exceptions across the C callback.
+                failure = exc
+                return -1
+
+        pack = self.lib.tmol_cpu_pack_v1
+        pack.argtypes = [
+            _ReadPage,
+            ct.c_void_p,
+            ct.c_uint64,
+            *([ct.c_int] * 4),
+            *_STAGE,
+        ]
         pack.restype = ct.c_int
-        energies = np.empty(len(counts), np.float32)
-        selected = np.empty(counts.shape, np.int32)
-        self._invoke(
-            pack,
-            (seed, width, trajectories, prune, offload),
-            (counts, indices, values),
-            (energies, selected),
-        )
-        return energies, selected
+        reader = _ReadPage(read) if pages is not None else _ReadPage()
+        inputs = (counts,) if pages is not None else (counts, indices, values)
+        options = (reader, None, seed, width, trajectories, prune, offload)
+        outputs = (np.empty(len(counts), np.float32), np.empty(counts.shape, np.int32))
+        try:
+            self._invoke(pack, options, inputs, outputs)
+        except ValueError:
+            if failure is not None:
+                raise failure from None
+            raise
+        return outputs
 
     def spline(self, values):
         return self.stage(HostOp.SPLINE, (), np.array(values, order="C", copy=True))

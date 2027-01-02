@@ -74,6 +74,9 @@ int tmol_kinematic_host_prepare(
       case 23:
         tmol::kernels::host_rotamer_na_topology(in, *out);
         break;
+      case 24:
+        tmol::kernels::host_rotamer_waters(in, *out);
+        break;
       default:
         throw std::invalid_argument("unknown native pose operation");
     }

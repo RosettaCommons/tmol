@@ -9,7 +9,8 @@ import pytest
 from tests.data import DATA
 from tmol_core.database import ParameterDatabase
 from tmol_core.io._host import prepare_pose
-from tmol_core.pack._host import PreparedDunbrackSampler
+from tmol_core.pack import _host_scoring
+from tmol_core.pack._host import PreparedDunbrackSampler, pack_sparse
 from tmol_core.pack._host_scoring import prepare_rotamer_score
 from tmol_core.pack.task import PackerTask, SetPackerTask
 
@@ -113,3 +114,84 @@ def test_host_sparse_global_indices(host):
     for endpoints in ids[1:]:
         np.testing.assert_array_equal(r.pose_for_rot[endpoints], ids[0])
     np.testing.assert_array_equal(values[ids[0] == 0], values[ids[0] == 1])
+
+
+def test_host_streamed_energy_bound_and_seeded_parity(host, monkeypatch):
+    db = ParameterDatabase.get_default()
+    pose = prepare_pose(DATA / "pdb/1ubq.pdb", db, host)
+    mask = np.zeros_like(pose.block_type_ind, bool)
+    mask[:, :3] = True
+    sampler = PreparedDunbrackSampler(pose, db, host, block_mask=mask)
+    r = sampler.build_rotamers(pose.coords)
+    score = prepare_rotamer_score(pose, r, db, host, fa_rep_weight=0.11)
+    assert not score.stream
+    coords = r.coords.copy()
+    coords[: r.coord_offset_for_rot[1], 0] += 25
+    values, ids = score(coords)
+    # Force multiple pages even within one block pair. Check live buffer sizes,
+    # not allocator-dependent process RSS or the final interaction graph.
+    limit = 512
+    monkeypatch.setattr(_host_scoring, "_HOST_SCORE_WINDOW", limit)
+    assert np.prod(np.sort(r.n_rots_for_block[0])[-2:]) > limit
+    pages = score.pages(coords)
+    for topology in (True, False):
+        offset = 0
+        for page, energy in pages(topology_only=topology):
+            stop = offset + page.shape[1]
+            assert page.nbytes <= 3 * 4 * limit
+            np.testing.assert_array_equal(page, ids[:, offset:stop])
+            if topology:
+                assert energy is None
+            else:
+                assert energy.nbytes <= 4 * limit
+                np.testing.assert_array_equal(energy, values[offset:stop])
+            offset = stop
+        assert offset == len(values) > limit
+    expected = pack_sparse(host, r.n_rots_for_block, ids, values, seed=13)
+    actual = pack_sparse(host, r.n_rots_for_block, pages=pages, seed=13)
+    for a, b in zip(expected, actual, strict=True):
+        np.testing.assert_array_equal(a, b)
+
+    packed = sampler.pack(pose.coords, seed=13)
+    monkeypatch.setattr(_host_scoring, "complete_table_fits_window", lambda *_: False)
+    streamed = sampler.pack(pose.coords, seed=13)
+    np.testing.assert_array_equal(packed.coords, streamed.coords)
+    np.testing.assert_array_equal(packed.block_type_ind, streamed.block_type_ind)
+
+
+def test_host_stream_rejects_bad_pages(host):
+    counts = np.array([[20, 20, 2]], np.int32)
+    ids = np.array([[0], [0], [20]], np.int32)
+
+    def run(pages):
+        return pack_sparse(host, counts, pages=pages, seed=17)
+
+    def broken(*, topology_only):
+        if not topology_only:
+            raise RuntimeError("error while scoring")
+        yield ids, None
+
+    with pytest.raises(RuntimeError, match="error while scoring"):
+        run(broken)
+    with pytest.raises(ValueError, match="invalid energy"):
+        run(lambda **_: [(ids, np.array([np.nan], np.float32))])
+    with pytest.raises(ValueError, match="index"):
+        run(lambda **_: [(ids + 50, None)])
+    with pytest.raises(ValueError):
+        run(lambda **_: [(ids, np.ones(2, np.float32))])
+    with pytest.raises(ValueError, match="cannot prune"):
+        pack_sparse(host, counts, pages=broken, seed=17, bump_check=True)
+    with pytest.raises(ValueError, match="changed entry count"):
+        run(lambda topology_only: [(ids, None)] if topology_only else [])
+
+    # Replayed support must be present in the allocated block and chunk tables.
+    for right, message in [(40, "missing replay block"), (37, "missing replay chunk")]:
+
+        def changed(*, topology_only):
+            other = ids.copy()
+            if not topology_only:
+                other[2, 0] = right
+            yield other, np.ones(1, np.float32)
+
+        with pytest.raises(ValueError, match=message):
+            run(changed)
