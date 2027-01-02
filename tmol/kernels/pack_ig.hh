@@ -193,6 +193,19 @@ struct RetainedTopology {
   Pack<int64_t, 1, D> inverse_rotamers, old_to_new_rot;
   Pack<int64_t, 2, D> keep_block;
   int64_t max_molten_blocks = 0, n_kept_rotamers = 0;
+
+  auto layout() {
+    return std::tie(
+        block_pose_counts,
+        rotamer_pose_counts,
+        rotamer_pose_offsets,
+        block_rotamer_counts,
+        block_rotamer_offsets,
+        block_for_rotamer);
+  }
+  auto outputs() {
+    return std::tuple_cat(layout(), std::tie(fixed, inverse_rotamers));
+  }
 };
 
 template <Device D, class I, template <class, size_t, Device> class Pack>
@@ -646,6 +659,24 @@ struct CompleteInteractionGraph {
   RetainedTopology<D, I, Pack> retained;
   IgChunkGraph<D, Pack> graph;
   Pack<Real, 1, D> background, energy1b, energy2b;
+
+  auto neighbors() {
+    return std::tie(
+        graph.nb_row_off, graph.nb_blks, graph.nb_ch_off, graph.ch_off);
+  }
+  // Both adapters publish this order. Scratch maps stay with the builder.
+  auto outputs() {
+    return std::tuple_cat(
+        retained.outputs(),
+        std::tie(background, energy1b),
+        neighbors(),
+        std::tie(energy2b));
+  }
+  auto annealing_inputs() {
+    static_assert(std::is_same_v<I, int32_t> && std::is_same_v<Real, float>);
+    return std::tuple_cat(
+        retained.layout(), neighbors(), std::tie(energy1b, energy2b));
+  }
 };
 
 // Both adapters use the same pruning, topology, accumulation and rounding.

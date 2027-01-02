@@ -134,15 +134,17 @@ jobs:
           TMOL_BUILD_TESTS: "ON"
         run: .github/ci/build_cpu_package.sh
 
-      - name: Check standalone whole-pose execution
+      - name: Check standalone scoring and packing
         env:
           TMOL_MPS_OFFLOAD: "0"
           OMP_NUM_THREADS: "1"
         run: |
           source .venv/bin/activate
           python -m tests.native.prepare_fixture "$RUNNER_TEMP/ubq.bin"
+          python -m tests.native.prepare_packing "$RUNNER_TEMP/packing.bin"
           cmake -S native -B "$RUNNER_TEMP/plan" -DCMAKE_BUILD_TYPE=Release \
-            -DTMOL_PLAN_FIXTURE="$RUNNER_TEMP/ubq.bin"
+            -DTMOL_PLAN_FIXTURE="$RUNNER_TEMP/ubq.bin" \
+            -DTMOL_PACK_FIXTURE="$RUNNER_TEMP/packing.bin"
           cmake --build "$RUNNER_TEMP/plan"
           ctest --test-dir "$RUNNER_TEMP/plan" --output-on-failure --no-tests=error
 

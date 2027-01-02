@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdint>
 #include <stdexcept>
+#include <tuple>
 #include <vector>
 
 #include <tmol/kernels/anneal.hh>
@@ -26,21 +27,9 @@ inline void sync_dlpack_cuda() {
 #endif
 }
 template <class... Packs>
-DlOut release_packs(DlOut out, bool u8, Packs&... packs) {
-  ((*out++ = std::move(packs).release_dlpack(u8)), ...);
-  return out;
-}
-template <class... Packs>
 void release_outputs(DlOut out, bool u8, Packs&... packs) {
   sync_dlpack_cuda();
-  release_packs(out, u8, packs...);
-}
-template <class Topo>
-DlOut release_topo_packs(DlOut out, bool u8, Topo& r) {
-  out = release_packs(out, u8, r.block_pose_counts, r.rotamer_pose_counts);
-  out = release_packs(out, u8, r.rotamer_pose_offsets, r.block_rotamer_counts);
-  out = release_packs(out, u8, r.block_rotamer_offsets, r.block_for_rotamer);
-  return release_packs(out, u8, r.fixed, r.inverse_rotamers);
+  ((*out++ = std::move(packs).release_dlpack(u8)), ...);
 }
 template <Device D, class T = int32_t>
 auto v1(const Views<D>& in, size_t i, int64_t d = -1) {
@@ -218,12 +207,11 @@ template <Device D, typename Real>
 void execute_dlpack_build_ig_typed(
     TensorSpan in, DLManagedTensor** out, int64_t bc, int64_t cs, bool u8) {
   ContextManager mgr;
-  auto [ret, g, bg, e1b, e2b] = build_complete_ig<D, Real, int32_t, OwnedPack>(
+  auto graph = build_complete_ig<D, Real, int32_t, OwnedPack>(
       mgr, Views<D>{in}, int(cs), bc, 0, true, true);
-  detail::sync_dlpack_cuda();
-  auto* p = detail::release_topo_packs(out, u8, ret);
-  p = detail::release_packs(p, u8, bg, e1b, g.nb_row_off, g.nb_blks);
-  detail::release_packs(p, u8, g.nb_ch_off, g.ch_off, e2b);
+  std::apply(
+      [&](auto&... p) { detail::release_outputs(out, u8, p...); },
+      graph.outputs());
 }
 
 template <Device D>
@@ -267,9 +255,7 @@ void execute_dlpack_stream_ig(
       auto keep = OwnedPack<int64_t, 1, D>::full({pr.size(0)}, int64_t(1));
       auto ret = compute_retained_topology<D, I, OwnedPack>(
           mgr, nr, rb, rp, pr, bf, keep.view);
-      detail::sync_dlpack_cuda();
-      detail::release_topo_packs(out, u8, ret);
-      return;
+      return std::apply(emit, ret.outputs());
     }
     case 1: {
       check(in.size() == 2, "stream_ig op=1 expects 2 inputs");

@@ -116,15 +116,15 @@ std::vector<Tensor> ExactDispatch<D>::pack_build_ig(
     using Int = int64_t;
     // Preserve native precision for bump-checked tables. Otherwise sum CUDA
     // duplicates in double and round once, without widening the input table.
-    auto [ret, graph, bg_tp, e1_tp, e2_tp] =
-        kernels::build_complete_ig<D, Real, Int, TorchPack>(
-            mgr,
-            TorchViews<D>{a},
-            int(chunk_size_in),
-            bump_check,
-            n_unique_entries,
-            /*wide_cuda=*/!bump_check,
-            /*validate_entries=*/false);
+    auto graph = kernels::build_complete_ig<D, Real, Int, TorchPack>(
+        mgr,
+        TorchViews<D>{a},
+        int(chunk_size_in),
+        bump_check,
+        n_unique_entries,
+        /*wide_cuda=*/!bump_check,
+        /*validate_entries=*/false);
+    auto& ret = graph.retained;
     int const n_poses = int(ret.rotamer_pose_counts.view.size(0));
     int64_t const max_bc_pose =
         n_poses == 1 ? ret.n_kept_rotamers
@@ -136,23 +136,11 @@ std::vector<Tensor> ExactDispatch<D>::pack_build_ig(
                                tmol::portable::maximum_t<Int>()));
     auto max_bc_tp = TPack<int64_t, 1, Device::CPU>::full({1}, max_bc_pose);
 
-    return {
-        max_bc_tp.tensor,
-        ret.block_pose_counts.tensor,
-        ret.rotamer_pose_counts.tensor,
-        ret.rotamer_pose_offsets.tensor,
-        ret.block_rotamer_counts.tensor,
-        ret.block_rotamer_offsets.tensor,
-        ret.block_for_rotamer.tensor,
-        ret.fixed.tensor,
-        ret.inverse_rotamers.tensor,
-        bg_tp.tensor,
-        e1_tp.tensor,
-        graph.nb_row_off.tensor,
-        graph.nb_blks.tensor,
-        graph.nb_ch_off.tensor,
-        graph.ch_off.tensor,
-        e2_tp.tensor};
+    return std::apply(
+        [&](auto&... p) {
+          return std::vector<Tensor>{max_bc_tp.tensor, p.tensor...};
+        },
+        graph.outputs());
   });
 }
 
