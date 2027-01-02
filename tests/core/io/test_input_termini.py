@@ -44,15 +44,32 @@ def _assert_incremental_caches_match(ext, ref, *, check_all=True):
         assert _database_forms(ext) == _database_forms(ref)
 
 
-def test_supplied_terminus_does_not_remove_an_explicit_covalent_bond():
+@pytest.mark.parametrize("inferred", [False, True])
+def test_supplied_terminus_supersedes_only_inferred_polymer_links(inferred):
+    from tmol_core.io.atomworks_reader import (
+        INFERRED_POLYMER_BOND,
+        _mark_inferred_polymer_bonds,
+    )
+
     structure = atom_array_from_file(
         data_path("sweep_regressions", "stated_terminus_5lh4.pdb")
     )
     c = np.flatnonzero((structure.res_id == 130) & (structure.atom_name == "C"))[0]
     n = np.flatnonzero((structure.res_id == 132) & (structure.atom_name == "N"))[0]
+    database = default_patched_chemical_database()
+    expected = _with_stated_termini(structure, database)
     structure.bonds.add_bond(int(c), int(n), 1)
-    with pytest.raises(ValueError, match="Stated terminus.*ALA/N -- A:130:SER/C"):
-        _with_stated_termini(structure, default_patched_chemical_database())
+    if not inferred:
+        with pytest.raises(ValueError, match="Stated terminus.*ALA/N -- A:130:SER/C"):
+            _with_stated_termini(structure, database)
+        return
+    _mark_inferred_polymer_bonds(structure, set())
+    original = structure.bonds.copy()
+    marked = _with_stated_termini(structure, database)
+    assert marked.bonds == expected.bonds
+    assert not marked.get_annotation(INFERRED_POLYMER_BOND)[c]
+    assert structure.get_annotation(INFERRED_POLYMER_BOND)[c]
+    assert structure.bonds == original
 
 
 def test_nonterminal_hydrogens_do_not_close_polymer_connections():
