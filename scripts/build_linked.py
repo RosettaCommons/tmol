@@ -154,6 +154,7 @@ def check_adapter(wheel, libraries):
                 "anneal",
                 "grid",
                 "workspace",
+                *(("lbfgs", "armijo") if Path(module).name.startswith("_C.") else ()),
                 *(("anneal_metal",) if mac and device == "CPU" else ()),
             ):
                 if operation == "workspace" and device == "CUDA" and "CPU" in libraries:

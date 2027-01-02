@@ -10,7 +10,11 @@
 
 #include <tmol/backends/torch/torch_exact_common.hh>
 #include <tmol/kernels/anneal.hh>
-#include <tmol/kernels/lbfgs_armijo.hh>
+#include <tmol/kernels/optimization_adapter.hh>
+#if (defined(__CUDACC__) && !defined(TMOL_SHARED_PLAN_CUDA)) \
+    || (!defined(__CUDACC__) && !defined(TMOL_SHARED_PLAN_CPU))
+#include <tmol/kernels/optimization.impl.hh>
+#endif
 #include <tmol/kernels/pack_ig.hh>
 #include <tmol/kernels/stage_adapter.hh>
 
@@ -36,7 +40,7 @@ std::vector<Tensor> ExactDispatch<D>::armijo(
     if (op == 3 || op == 4) outs.push_back(tmol::native::empty({n}, bopts));
     std::array<TensorRef, 8> inputs;
     std::array<TensorRef, 5> outputs;
-    kernels::ArmijoStage::run<KernelOps, D>(
+    kernels::run_armijo<D>(
         {stage_refs(a, inputs), stage_refs(outs, outputs), op}, f0, f1);
     return outs;
   });
@@ -202,146 +206,31 @@ std::vector<Tensor> ExactDispatch<D>::pack_stream_ig(
   });
 }
 
-// Tensor slots follow the native pointer parameters. Derive their dtypes from
-// the signature so the bridge cannot silently diverge from the CUDA launcher.
-struct LbfgsCall {
-  std::array<const Tensor*, 22> buffers{};
-  size_t count = 0;
-
-  explicit LbfgsCall(const std::vector<Tensor>& args) : count(args.size()) {
-    TORCH_CHECK(count <= buffers.size(), "too many lbfgs_op operands");
-    for (size_t i = 0; i < count; ++i) buffers[i] = &args[i];
-  }
-
-  template <typename... Args, size_t N>
-  void operator()(void (*launch)(Args...), const int64_t (&values)[N]) const {
-    constexpr size_t pointers = (size_t(std::is_pointer_v<Args>) + ...);
-    static_assert(sizeof...(Args) == pointers + N);
-    TORCH_CHECK(count == pointers, "invalid lbfgs_op tensor count");
-    size_t tensor = 0, scalar = 0;
-    auto next = [&](auto tag) {
-      using T = decltype(tag);
-      if constexpr (std::is_pointer_v<T>) {
-        using Element = std::remove_cv_t<std::remove_pointer_t<T>>;
-        auto buffer = buffers[tensor++];
-        return buffer ? buffer->data_ptr<Element>() : nullptr;
-      } else {
-        return T(values[scalar++]);
-      }
-    };
-    // Braced initialization consumes both sequences left to right.
-    std::apply(launch, std::tuple<Args...>{next(Args{})...});
-  }
-};
-
 template <Device D>
 void ExactDispatch<D>::lbfgs_op(
     int64_t op, const std::vector<Tensor>& args, int64_t i0, int64_t i1) {
-  auto dev = args[0].device();
-  for (size_t i = 1; i < args.size(); ++i)
-    TORCH_CHECK(
-        args[i].device() == dev, "lbfgs_op operands must share a device");
-  dispatch_float_dev<D>(args[0], [&](auto real_tag) {
-    using Real = decltype(real_tag);
-    constexpr size_t counts[] = {7, 10, 22, 17, 18};
+  with_device_guard<D>(args.at(0), [&] {
+    std::array<TensorRef, 22> refs;
+    TORCH_CHECK(args.size() <= refs.size(), "too many lbfgs_op operands");
+    // Only read-only inputs may be copied. Output aliases must stay intact.
+    constexpr size_t first[] = {0, 6, 3, 5, 6};
     TORCH_CHECK(op >= 0 && op < 5, "invalid lbfgs_op");
-    size_t const count = counts[op];
-    TORCH_CHECK(
-        args.size() == count,
-        "lbfgs_op(",
-        op,
-        ") requires ",
-        count,
-        " tensors");
-    LbfgsCall call(args);
-    auto check_buffers = [&](size_t first, size_t last) {
-      for (size_t i = 0; i < count; ++i)
-        TORCH_CHECK(
-            (i >= first && i < last) || args[i].is_contiguous(),
-            "lbfgs_op(",
-            op,
-            ") buffers must be contiguous");
-    };
-    auto check_sy = [&](size_t index, int64_t poses, int64_t capacity) {
-      const auto& sy = args[index];
+    std::array<Tensor, 4> owned;
+    for (size_t i = 0; i < args.size(); ++i) {
+      auto& t = args[i];
       TORCH_CHECK(
-          sy.dim() == 3 && sy.size(0) == poses && sy.size(1) == capacity
-              && sy.size(2) == capacity,
-          "lbfgs_op(",
-          op,
-          ") SY must have shape [P, M_cap, M_cap]");
-    };
-    if (op == 0) {
-      Tensor grad = ensure_contig(args[0]);
-      check_buffers(0, 1);
-      TORCH_CHECK(grad.dim() == 2, "lbfgs_op(0) grad must be 2D [P, N]");
-      int64_t const P = grad.size(0), N = grad.size(1);
-      TORCH_CHECK(
-          args[1].dim() == 3 && args[1].size(0) == P && args[1].size(2) == N
-              && args[2].sizes() == args[1].sizes(),
-          "lbfgs_op(0) Y/S must have shape [P, M_cap, N]");
-      int64_t const M_cap = args[1].size(1);
-      check_sy(3, P, M_cap);
-      TORCH_CHECK(
-          args[4].sizes() == grad.sizes() && args[6].sizes() == grad.sizes(),
-          "lbfgs_op(0) q_buf/d_out must have shape [P, N]");
-      TORCH_CHECK(
-          i0 >= 0 && args[5].numel() >= 4 * P * i0,
-          "lbfgs_op(0) small_buf requires at least 4 * P * m elements");
-      call.buffers[0] = &grad;
-      call(kernels::lbfgs_direction_native<D, Real>, {P, M_cap, N, i0, i1});
-    } else if (op == 1) {
-      Tensor y = ensure_contig(args[6]), s = ensure_contig(args[7]),
-             x = ensure_contig(args[8]), keep = ensure_contig(args[9]);
-      check_buffers(6, 10);
-      TORCH_CHECK(
-          args[2].dim() == 3 && args[3].sizes() == args[2].sizes(),
-          "lbfgs_op(1) Y/S must have shape [P, M_cap, N]");
-      int64_t const P = args[2].size(0), M_cap = args[2].size(1),
-                    N = args[2].size(2), PN = P * N;
-      check_sy(4, P, M_cap);
-      TORCH_CHECK(
-          args[0].numel() == PN && args[1].numel() == PN
-              && args[5].numel() == PN && y.numel() == PN && s.numel() == PN
-              && x.numel() == PN,
-          "lbfgs_op(1) vector operands must have P * N elements");
-      bool const has_keep = keep.numel() > 0;
-      TORCH_CHECK(
-          !has_keep || keep.numel() == P,
-          "lbfgs_op(1) keep mask must be empty or length P");
-      call.buffers[6] = &y;
-      call.buffers[7] = &s;
-      call.buffers[8] = &x;
-      call.buffers[9] = has_keep ? &keep : nullptr;
-      call(
-          kernels::lbfgs_update_history_native<D, Real>,
-          {P, M_cap, N, i0, i1, has_keep});
-    } else {
-      // Classification omits the previous gradient (slot 4 in update).
-      bool const prep = op == 2, classify = op == 3;
-      size_t const input = prep ? 3 : classify ? 5 : 6;
-      TORCH_CHECK(
-          args[count - 2].numel() >= 7, "invalid L-BFGS control buffer");
-      Tensor contiguous = ensure_contig(args[input]);
-      check_buffers(input, input + 1);
-      call.buffers[input] = &contiguous;
-      if (prep) {
-        TORCH_CHECK(args[0].dim() == 2, "lbfgs_op(2) x must be 2D [P, N]");
-        call(
-            kernels::lbfgs_step_prep_cuda_native<D, Real>,
-            {args[0].size(0), args[6].size(0), args[0].size(1), i0, i1});
+          t.device() == args[0].device(),
+          "lbfgs_op operands must share a device");
+      if (!t.is_contiguous() && i >= first[op]
+          && i - first[op] < (op == 1 ? 4 : 1)) {
+        auto& copy = owned[i - first[op]];
+        copy = t.contiguous();
+        refs[i] = to_ref(copy);
       } else {
-        if (classify) {
-          for (size_t i = count; i > 4; --i)
-            call.buffers[i] = call.buffers[i - 1];
-          call.buffers[4] = nullptr;
-          ++call.count;
-        }
-        call(
-            kernels::launch_lbfgs_armijo_phase<D, Real>,
-            {!classify, args[0].size(0), args[0].size(1)});
+        refs[i] = to_ref(t);
       }
     }
+    kernels::run_lbfgs<D>({{refs.data(), args.size()}, op, i0, i1});
   });
 }
 

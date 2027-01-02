@@ -4,6 +4,7 @@
 #include <iterator>
 #include <memory>
 #include <tmol/kernels/anneal.hh>
+#include <tmol/kernels/optimization.impl.hh>
 #include <tmol/kernels/plan_adapter.hh>
 #include <tmol/kernels/grid_adapter.hh>
 #include <tmol/kernels/stage_adapter.hh>
@@ -103,6 +104,40 @@ void execute_stage(StageExecutor executor, F fn) {
 }  // namespace
 
 namespace tmol::kernels {
+#ifdef __CUDACC__
+int tmol_cuda_lbfgs_v1(
+#else
+int tmol_cpu_lbfgs_v1(
+#endif
+    StageExecutor executor,
+    const LbfgsCall* call,
+    char* error,
+    size_t capacity) {
+  return boundary(error, capacity, [&] {
+    check(call, "missing L-BFGS stage");
+    execute_stage(executor, [&] { execute_lbfgs<target>(*call); });
+  });
+}
+
+#ifdef __CUDACC__
+int tmol_cuda_armijo_v1(
+#else
+int tmol_cpu_armijo_v1(
+#endif
+    StageExecutor executor,
+    const StageCtx* ctx,
+    double first,
+    double second,
+    char* error,
+    size_t capacity) {
+  return boundary(error, capacity, [&] {
+    check(ctx, "missing Armijo stage");
+    execute_stage(executor, [&] {
+      ArmijoStage::run<KernelOps, target>(*ctx, first, second);
+    });
+  });
+}
+
 #ifdef __CUDACC__
 int tmol_cuda_grid_v1(
 #else

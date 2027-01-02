@@ -205,6 +205,11 @@ currently targets unpadded structures with a fixed residue palette and
 rebuildable missing atoms. It skips hydrogen optimization. The separate
 [packing example](../workflows/packing.md) replays recorded rotamer energies.
 
+The `prepared_optimizer` test runs an L-BFGS history update, search direction
+and Armijo step on caller-owned buffers. See `tests/native/optimizer_consumer.cpp`
+for a standalone CPU and CUDA example. The caller supplies objective values
+and gradients and controls the iteration loop.
+
 For CUDA configure a separate build directory with `-DTMOL_PLAN_CUDA=ON`
 and an explicit target such as `-DCMAKE_CUDA_ARCHITECTURES=86`. The client
 uploads constants once. It borrows inputs and uses caller-owned outputs,
@@ -272,8 +277,10 @@ Keep these candidates separate from embedded source builds, which use the
 same distribution names. Linked adapters share whole-pose scoring, workspace
 sizing, first coordinate derivatives, leaf-atom placement, histidine resolution,
 hydrogen completion, general and batched kinematic scans, inverse kinematics,
-conformer updates and nucleic acid rotamer topology. Individual score terms
-and parts of packing still compile into the adapters.
+conformer updates, nucleic acid rotamer topology, grid scoring and annealing.
+The Torch adapter also calls the runtime for segmented L-BFGS and Armijo
+operations. JAX retains its compiled array loop. Individual score terms and
+parts of packing still compile into the adapters.
 
 Release builders pass `--repair` to `build_linked.py`. Repair excludes
 the runtime library, then checks the adapter's imports and relative search
